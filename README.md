@@ -3,9 +3,13 @@
 A stack for UI apps and games on WebAssembly, written in WebAssembly's
 own text format. There is no C and no Rust underneath: every function of
 a module is WAT, written in **schwa**, which is WAT with names, types,
-macros and libraries, all resolved by Chez Scheme as a module is built.
-Chez runs only then; what comes out is a plain `.wat` file and the
-`.wasm` assembled from it.
+constants, macros and libraries, all resolved as a module is built. What
+comes out is a plain `.wat` file and the `.wasm` assembled from it.
+
+Schwa is built by Chez Scheme for now, and nothing in a `.schwa` file is
+Chez's: its macros are patterns and templates written in schwa, and its
+constants are worked out by the compiler itself. That is so that schwa
+can come to build itself.
 
 Everything is drawn on the GPU, by one shader, from a list of records:
 the idea of Schevana's drawing, carried over. The first game is
@@ -39,8 +43,8 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 ## The tree
 
 - `meta/`: the meta layer, in Chez. `schwa.ss` is the language,
-  `library.ss` its libraries, `prelude.ss` its own words, and `asm.ss`
-  the assembler.
+  `library.ss` its libraries, `ops.ss` its operators, and `asm.ss` the
+  assembler. `prelude.schwa` is schwa's own macros, written in schwa.
 - `ggg/`: the stack's own libraries, from `base` up to `shell`, and its
   layers (`stack.ss`).
 - `kits/`: libraries for apps to build on. There are none yet.
@@ -78,9 +82,6 @@ the file is its definitions:
 - A macro writes names as its own library means them, even ones the
   user can't see, and its operands keep their user's meaning.
 - A global is set only by its own library's code: an importer reads it.
-- The Chez code in a library (macros, what computes a constant) has a
-  Chez environment of its own, so its helpers are private too. An
-  imported constant is there as a Chez variable.
 
 A test may import `(internals library)`, which gives everything the
 library defines, so that no library exports a name for a test's sake.
@@ -116,7 +117,7 @@ included.
 
 ## Schwa
 
-A library's top-level forms define functions, globals, constants,
+A library is made of definitions: functions, globals, constants,
 layouts of memory, and macros. A function's body is WAT in folded form:
 
 ```scheme
@@ -130,18 +131,65 @@ layouts of memory, and macros. A function's body is WAT in folded form:
         0.0)))
 ```
 
-- A bare name is a local, a global or a constant, and a form whose head
-  is a function is a call. Any WAT instruction can be written as it is:
-  `(i32.load8_u offset=4 p)`.
-- Every form has a type, found bottom-up. `+` on two f32 is `f32.add`,
-  a literal takes the type its place wants, and a mistake is an error
-  at build time, with its file and line and the form.
-- `(macro (name arg ...) body)` is a Chez procedure from forms to a
-  form; `(define-op ...)` is one from typed operands to an instruction.
-  A body is quasiquoted, so `,(/ pi 4)` is worked out by Chez.
-- `layout` gives a record's fields as operators that are places for
-  `set!`; `buffer` and `data` reserve static memory at fixed addresses;
-  a string in the code is placed in memory, and stands for its address.
+- **Names.** A bare name is a local, a global or a constant, and a form
+  whose head is a function is a call. Any WAT instruction can be written
+  as it is: `(i32.load8_u offset=4 p)`.
+- **Types.** Every form has a type, found bottom-up. `+` on two f32 is
+  `f32.add`, a literal takes the type its place wants, and a mistake is
+  an error at build time, with its file and line and the form.
+- **Memory.** `layout` gives a record's fields as operators that are
+  places for `set!`; `buffer` and `data` reserve static memory at fixed
+  addresses; a string in the code is placed in memory, and stands for
+  its address.
+
+### Constants
+
+What is made of numbers alone is worked out as the module is built:
+`(/ pi 2)` in a body is one constant, and so is a buffer's size, as in
+`(buffer recs (* rec-most rec.size))`. Whole numbers stay whole, and one
+over another is whole if it goes evenly and a float if not.
+
+An `if` whose test is known then is the branch it takes, and the other
+is never looked at. `(static-assert test "message")` refuses to build
+the module unless the test holds.
+
+### Macros
+
+A macro is patterns and the templates they stand for, written in schwa:
+
+```scheme
+(macro (for (i from to) body ...)
+  (let ([i i32 from]
+        [end i32 to])
+    (block out
+      (loop top
+        (br_if out (i32.ge_s i end))
+        body ...
+        (set! i (i32.add i 1))
+        (br top)))))
+
+(macro cond
+  [(cond) (begin)]
+  [(cond ['else body ...]) (begin body ...)]
+  [(cond [test body ...]) (if test (then body ...))]
+  [(cond [test body ...] more ...)
+   (if test (then body ...) (else (cond more ...)))])
+```
+
+- In a pattern a symbol is a variable; `'else` is the word itself; a
+  number or a string is itself; `part ...` takes any number of parts.
+  The first rule that fits is used.
+- A variable that a template makes is its own: `end`, `out` and `top`
+  above can't be mistaken for the user's, nor for another `for`'s. Its
+  other words mean what they do in the macro's library.
+- A macro may use itself, and a known `if` is how it ends:
+  `(macro (power x n) (if (> n 0) (* x (power x (- n 1))) 1))`.
+- A word that means nothing in the macro's library is the user's
+  variable of that name, for the macro that wants one.
+
+A macro can't yet run code of its own as the module is built. That is
+for when schwa builds itself, and its compiler and a module's code are
+in one place.
 
 `meta/asm.ss` then assembles the `.wat` text, read by WAT's own rules,
 so the text is the module's source of truth. It knows the subset that
@@ -182,3 +230,6 @@ has its place above `heap-base` and nothing in it yet.
 - There is one app per module and no windows.
 - WebGPU only: a browser without it shows a note and nothing else.
 - An import can't rename what it brings, or give it a prefix.
+- A macro stands for code in a function, not for a definition.
+- Schwa's reader is still Chez's, so its numbers, strings and comments
+  are written as Scheme's.

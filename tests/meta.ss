@@ -7,9 +7,8 @@
 ;;; functions; the meta layer must refuse it with a message that holds
 ;;; the words given, or accept it where none are.
 
-(for-each load
-          '("meta/instrs.ss" "meta/schwa.ss" "meta/prelude.ss" "meta/asm.ss"
-            "meta/library.ss" "ggg/stack.ss"))
+(load "meta/load.ss")
+(load "ggg/stack.ss")
 
 (define failed 0)
 (define checked 0)
@@ -57,16 +56,20 @@
 (library! '(tests meta kit)
   '((layer kit)
     (import (tests meta part))
-    (export shown also pt count reveal twice reset! on-event handed))
+    (export shown also pt count reveal twice reset! pick on-event
+            handed))
   '(func (shown) -> i32 1)
   '(func (also) -> i32 2)
   '(func (hidden) -> i32 3)
   '(layout pt [x f32] [y f32])
   '(var count i32 0)
-  '(var n i32 5)
-  '(macro (reveal) '(hidden))
-  '(macro (twice x) `(+ ,x ,x))
-  '(macro (reset!) '(set! count 0))
+  '(var n f32 5.0)
+  '(macro (reveal) (hidden))
+  '(macro (twice x) (+ x x))
+  '(macro (reset!) (set! count 0))
+  '(macro pick
+     [(pick 'first a b) a]
+     [(pick 'second a b) b])
   '(hook (on-event [what i32])))
 
 (library! '(tests meta other) '((layer kit) (export shown))
@@ -130,6 +133,8 @@
   '(func (f) -> i32 pt))
 
 ;;; ---------------------------------------------------------------- macros
+;;; The kit's n is a float that it keeps to itself, so a name that came
+;;; to mean it where an i32 is wanted would be refused.
 
 (check-user "a macro writes names of its own library" #f (list kit)
   '(func (f) -> i32 (reveal)))
@@ -139,11 +144,41 @@
 (check-user "an operand keeps its user's meaning" #f (list kit)
   '(var n i32 1)
   '(func (f) -> i32 (twice (+ n 1))))
-(check-user "a bare name that means two things is refused"
-  "means one thing"
-  (list kit)
+(check-user "a bare one too" #f (list kit)
   '(var n i32 1)
   '(func (f) -> i32 (twice n)))
+(check-user "a rule is chosen by its pattern" #f (list kit)
+  '(func (f [x i32] [y f32]) -> f32 (drop (pick first x y)) (pick second x y)))
+(check-user "a use must fit a pattern" "no pattern that this fits"
+  (list kit)
+  '(func (f [x i32]) -> i32 (pick third x x)))
+(check-user "what took many wants its ..." "wants ..." '()
+  '(macro (all x ...) (+ x))
+  '(func (f) -> i32 (all 1 2)))
+(check-user "a macro that uses itself ends by a known test" #f '()
+  '(macro (power x n) (if (> n 0) (* x (power x (- n 1))) 1))
+  '(func (f [x f32]) -> f32 (power x 3)))
+(check-user "static-assert refuses what doesn't hold" "rgb takes"
+  '((ggg gfx))
+  '(func (f) -> i64 (rgb #x1000000)))
+(check-user "and what isn't known" "must be known" '((ggg gfx))
+  '(func (f [n i64]) -> i64 (rgb n)))
+
+;;; ---------------------------------------------------------------- constants
+
+(check-user "a constant is worked out as the module is built" #f
+  '((ggg math))
+  '(const quarter (/ pi 4))
+  '(buffer room (* 4 (+ 1 2)))
+  '(var start i32 (+ room 4))
+  '(func (f) -> f32 quarter))
+(check-user "it can't wait for the module to run" "must be known"
+  '((ggg math))
+  '(const late (sin 1.0)))
+(check-user "a library is made of definitions" "is not a definition" '()
+  '(define x 1))
+(check-user "a variable needs a function" "needs a function" '()
+  '(const x (let ([y 1]) y)))
 
 ;;; ---------------------------------------------------------------- globals
 

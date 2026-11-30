@@ -17,9 +17,8 @@
                    (path-root (path-last top)))]
          [wat (format "out/~a.wat" name)]
          [wasm (format "out/~a.wasm" name)])
-    (for-each load
-              '("meta/instrs.ss" "meta/schwa.ss" "meta/prelude.ss"
-                "meta/asm.ss" "meta/library.ss" "ggg/stack.ss"))
+    (load "meta/load.ss")
+    (load "ggg/stack.ss")
     (load-library! (path->library-name top))
     (unless (file-directory? "out") (mkdir "out"))
     (when (file-exists? wat) (delete-file wat))

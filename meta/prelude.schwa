@@ -1,0 +1,54 @@
+;;; meta/prelude.schwa — schwa's own macros, which every library can name
+;;; without importing them: the forms for control. They are written in
+;;; schwa, as any library's are; the operators are in ops.ss, and the
+;;; forms that the expander knows itself in schwa.ss.
+
+(library (meta prelude)
+  (export when unless cond while for inc! dec! check-near))
+
+(macro (when test body ...)
+  (if test (then body ...)))
+
+(macro (unless test body ...)
+  (if (not test) (then body ...)))
+
+;; (cond [test form ...] ... [else form ...])
+(macro cond
+  [(cond) (begin)]
+  [(cond ['else body ...]) (begin body ...)]
+  [(cond [test body ...]) (if test (then body ...))]
+  [(cond [test body ...] more ...)
+   (if test (then body ...) (else (cond more ...)))])
+
+(macro (while test body ...)
+  (block out
+    (loop top
+      (br_if out (not test))
+      body ...
+      (br top))))
+
+;; (for (i from to) form ...) runs the forms with i, an i32, from `from`
+;; up to but not including `to`, which is worked out once.
+(macro (for (i from to) body ...)
+  (let ([i i32 from]
+        [end i32 to])
+    (block out
+      (loop top
+        (br_if out (i32.ge_s i end))
+        body ...
+        (set! i (i32.add i 1))
+        (br top)))))
+
+;; (inc! place) and (inc! place by); the place is written out twice, so
+;; it should be cheap to find.
+(macro inc!
+  [(inc! place) (set! place (+ place 1))]
+  [(inc! place by) (set! place (+ place by))])
+
+(macro dec!
+  [(dec! place) (set! place (- place 1))]
+  [(dec! place by) (set! place (- place by))])
+
+;; (check-near a b eps), in a test: checks that a is within eps of b.
+(macro (check-near a b eps)
+  (check (< (abs (- a b)) eps)))

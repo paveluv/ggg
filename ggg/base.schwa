@@ -14,7 +14,8 @@
   (layer base)
   (export imax
           frame-reset! frame-alloc
-          str-len str-byte str=? string-of))
+          str-len str-byte str=?
+          sb-begin sb-byte sb-str sb-int sb-end string-of))
 
 (func (imax [a i32] [b i32]) -> i32 (select a b (> a b)))
 
@@ -43,8 +44,8 @@
 ;;; UTF-8 after it. A string written in the code is one, placed by the
 ;;; meta layer.
 
-(macro (str-len s) `(i32.load ,s))
-(macro (str-byte s i) `(i32.load8_u offset=4 (+ ,s ,i)))
+(macro (str-len s) (i32.load s))
+(macro (str-byte s i) (i32.load8_u offset=4 (+ s i)))
 
 (func (str=? [a i32] [b i32]) -> i32
   (let ([n (str-len a)])
@@ -91,14 +92,13 @@
 ;; (string-of part ...) returns a string that lasts the frame, made of
 ;; its parts: "text" as it is, (int n) a whole number in decimal, and
 ;; (str s) a string.
-(macro (string-of . parts)
-  `(begin
-     (sb-begin)
-     ,@(map (lambda (p)
-              (cond
-                [(string? p) `(sb-str ,p)]
-                [(and (pair? p) (eq? (car p) 'int)) `(sb-int ,(cadr p))]
-                [(and (pair? p) (eq? (car p) 'str)) `(sb-str ,(cadr p))]
-                [else (schwa-error "string-of: ~s is not a part" p)]))
-            parts)
-     (sb-end)))
+(macro (string-of part ...)
+  (begin
+    (sb-begin)
+    (string-part part) ...
+    (sb-end)))
+
+(macro string-part
+  [(string-part ('int n)) (sb-int n)]
+  [(string-part ('str s)) (sb-str s)]
+  [(string-part text) (sb-str text)])

@@ -4,10 +4,8 @@
 ;;; the libraries compute and write to memory, with no GPU. Build and run
 ;;; them with ./build test.
 ;;;
-;;; What a check compares with is worked out by Chez as the module is
-;;; built: ,(sin 0.5) is Chez's sine, which the module's must match. The
-;;; tests see inside the libraries they import as internals, so that no
-;;; library exports a name for a test.
+;;; The tests see inside the libraries they import as internals, so that
+;;; no library exports a name for a test.
 
 (library (tests units)
   (import (internals (ggg base))
@@ -45,25 +43,138 @@
   (check (str=? (string-of (int #x7fffffff)) "2147483647"))
   (check (str=? (string-of (int -2147483648)) "-2147483648")))
 
-;;; ---------------------------------------------------------------- math
+;;; ---------------------------------------------------------------- schwa
+;;; The language itself, where a mistake would show only as a module runs.
 
-(define test-angles
-  '(0.0 0.1 0.5 0.785 1.0 1.5708 2.0 3.0 3.14159 4.0 5.5 6.2832 10.0 100.0
-    -0.3 -1.2 -2.9 -7.0 -50.0))
+;; What is made of numbers alone is worked out as the module is built:
+;; whole numbers stay whole, and one over another is whole only if it
+;; goes evenly.
+(const six (* 2 3))
+(const half (/ 1 2))
+(data test-bytes u8 1 2 255 (+ 250 six))
+(data test-words i32 -1 (* six 1000) #xffffffff)
+(data test-floats f32 half (/ six 4) (sqrt 16))
+
+(test constants
+  (check (= six 6))
+  (check (= (/ six 3) 2))
+  (check (= half 0.5))
+  (check (= (i32.load8_u test-bytes) 1))
+  (check (= (i32.load8_u offset=2 test-bytes) 255))
+  (check (= (i32.load8_u offset=3 test-bytes) 0))
+  (check (= (i32.load test-words) -1))
+  (check (= (i32.load offset=4 test-words) 6000))
+  (check (= (i32.load offset=8 test-words) -1))
+  (check (= (f32.load test-floats) 0.5))
+  (check (= (f32.load offset=4 test-floats) 1.5))
+  (check (= (f32.load offset=8 test-floats) 4.0)))
+
+;; A macro's own variable is not its user's, whatever each is called.
+(macro (add-ten x)
+  (let ([t 10])
+    (+ t x)))
+
+;; One rule of several is chosen by what is written, and ... takes any
+;; number of parts, here in two depths.
+(macro sum-rows
+  [(sum-rows) 0]
+  [(sum-rows (n more ...) row ...) (+ n more ... (sum-rows row ...))])
+
+;; An if whose test is known is the branch it takes, so a macro that
+;; uses itself ends where its number does.
+(macro (count-down n)
+  (if (> n 0)
+      (+ 1 (count-down (- n 1)))
+      0))
+
+(macro kind-of
+  [(kind-of 'left) 1]
+  [(kind-of 'right) 2]
+  [(kind-of "text") 3]
+  [(kind-of 7) 4]
+  [(kind-of _) 0])
+
+(test macros
+  (let ([t 5]
+        [end 3]
+        [sum 0])
+    (check (= (add-ten t) 15))
+    (check (= t 5))
+    ;; for has an end of its own, which this end is not
+    (for (i 0 2)
+      (for (j 0 2)
+        (inc! sum end)))
+    (check (= sum 12))
+    (while (> sum 10)
+      (dec! sum))
+    (check (= sum 10)))
+  (check (= (sum-rows) 0))
+  (check (= (sum-rows (1 2 3) (4) (5 6)) 21))
+  (check (= (count-down 5) 5))
+  (check (= (kind-of left) 1))
+  (check (= (kind-of right) 2))
+  (check (= (kind-of "text") 3))
+  (check (= (kind-of 7) 4))
+  (check (= (kind-of 8) 0))
+  (check (= (cond [0 1] [else 2]) 2)))
+
+;;; ---------------------------------------------------------------- math
+;;; The tables are what sine, cosine and arctangent are at some angles,
+;;; to nine places, worked out once elsewhere.
+
+(const angle-count 19)
+(data test-angles f32
+  0.0 0.1 0.5 0.785 1.0 1.5708 2.0 3.0 3.14159 4.0 5.5 6.2832 10.0 100.0
+  -0.3 -1.2 -2.9 -7.0 -50.0)
+(data test-sines f32
+  0.0 0.099833417 0.479425539 0.706825181 0.841470985 1.0 0.909297427
+  0.141120008 2.654e-6 -0.756802495 -0.705540326 1.4693e-5 -0.544021111
+  -0.506365641 -0.295520207 -0.932039086 -0.239249329 -0.656986599
+  0.262374854)
+(data test-cosines f32
+  1.0 0.995004165 0.877582562 0.707388269 0.540302306 -3.673e-6
+  -0.416146837 -0.989992497 -1.0 -0.653643621 0.708669774 1.0
+  -0.839071529 0.862318872 0.955336489 0.362357754 -0.970958165
+  0.753902254 0.964966028)
+
+(macro (f32-at table i) (f32.load (+ table (* 4 i))))
 
 (test sines
-  ,@(map (lambda (x) `(check-near (sin ,x) ,(sin x) 2e-6)) test-angles)
-  ,@(map (lambda (x) `(check-near (cos ,x) ,(cos x) 2e-6)) test-angles))
+  (for (i 0 angle-count)
+    (let ([x (f32-at test-angles i)])
+      (check-near (sin x) (f32-at test-sines i) 2e-6)
+      (check-near (cos x) (f32-at test-cosines i) 2e-6)))
+  (check-near (sin (/ pi 6)) 0.5 2e-6)
+  (check-near (cos (/ pi 3)) 0.5 2e-6)
+  (check-near (sin (/ pi 4)) (/ (sqrt 2) 2) 2e-6)
+  (check (= (sin 0.0) 0.0))
+  (check (= (cos 0.0) 1.0)))
+
+;; The arctangent of each y over each x, row by row.
+(data test-ys f32 0.5 1.0 0.01 -0.2 -3.0 7.0)
+(data test-xs f32 1.0 0.3 0.0 -0.4 -2.0 50.0)
+(data test-atans f32
+  0.463647609 1.030376827 1.570796327 2.245537269 2.89661399 0.009999667
+  0.785398163 1.279339532 1.570796327 1.951302704 2.677945045
+  0.019997334 0.009999667 0.033320996 1.570796327 3.11659786 3.136592695
+  2e-4 -0.19739556 -0.588002604 -1.570796327 -2.677945045 -3.041924001
+  -0.003999979 -1.249045772 -1.471127674 -1.570796327 -1.703347859
+  -2.15879893 -0.059928155 1.428899272 1.527965394 1.570796327
+  1.627877109 1.849095986 0.139095941)
 
 (test arctangents
-  ,@(apply append
-           (map (lambda (y)
-                  (map (lambda (x)
-                         `(check-near (atan2 ,y ,x) ,(atan y x) 2e-6))
-                       '(1.0 0.3 0.0 -0.4 -2.0 50.0)))
-                '(0.5 1.0 0.01 -0.2 -3.0 7.0)))
+  (for (i 0 6)
+    (for (j 0 6)
+      (check-near (atan2 (f32-at test-ys i) (f32-at test-xs j))
+                  (f32-at test-atans (+ (* 6 i) j))
+                  2e-6)))
   (check (= (atan2 0.0 0.0) 0.0))
-  (check-near (atan2 0.0 -1.0) ,(atan 0.0 -1.0) 2e-6))
+  (check-near (atan2 0.0 -1.0) pi 2e-6)
+  (check-near (atan2 -1.0 -1.0) (* -3 (/ pi 4)) 2e-6)
+  ;; an angle comes back from its sine and cosine, all the way around
+  (for (i -310 311)
+    (let ([a (/ (f32 i) 100.0)])
+      (check-near (atan2 (sin a) (cos a)) a 4e-6))))
 
 (test floats
   (check-near (fmod 7.5 2.0) 1.5 1e-6)
@@ -77,7 +188,7 @@
 (test random-numbers
   (rng-seed! 0)
   (let ([first (random)])
-    (check-near first ,(/ 48271 2147483647.0) 1e-6)
+    (check-near first (/ 48271 2147483647.0) 1e-6)
     (for (i 0 1000)
       (let ([r (random-in 2.0 3.0)])
         (check (and (>= r 2.0) (< r 3.0)))))
@@ -125,7 +236,7 @@
   (gfx-begin)
   (let ([g (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000) (rgb #xffffff)
                             (rgb #xff0000))])
-    (check (= g ,(expt 2 32)))
+    (check (= g (shl 1 32)))
     (check (= extra-top 9))
     (check (= (i32.load extras) gradient-linear))
     (check (= (f32.load offset=16 extras) 8.0))
@@ -145,6 +256,18 @@
     (check (= (rec.y1 r) 9.0))
     (check (= (rec.a r) 9.0))
     (check (= (rec.b r) 3.0))))
+
+;; The shader's source is its file's text after the constants, which the
+;; module writes as it starts: the first two lines hold 0 and 1.
+(test shader-source
+  (frame-reset!)
+  (let ([s (gfx-shader-source)])
+    (check (> (str-len gfx-wgsl) 1000))
+    (check (> (str-len s) (str-len gfx-wgsl)))
+    (check (= (str-byte s 0) #\c))
+    (check (= (str-byte s 22) #\0))
+    (check (= (str-byte s 25) 10))
+    (check (= (str-byte s 52) #\1))))
 
 ;;; ---------------------------------------------------------------- libraries
 ;;; The kit in tests/fixtures is two libraries, each with a helper of its

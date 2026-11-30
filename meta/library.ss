@@ -27,6 +27,8 @@
 ;;; A test may import (internals library): everything the library
 ;;; defines, exported or not, with leave to set its globals. So a library
 ;;; exports nothing for a test's sake.
+;;;
+;;; A file is read as data: nothing in it is Chez's to evaluate.
 
 (define *libs* (make-hashtable equal-hash equal?))  ; name -> library
 
@@ -96,18 +98,14 @@
       [(layout-def? d) (cons name (layout-def-names d))]
       [else (list name)])))
 
-;; Gives a library's code a name that an import brings. A constant is
-;; given to its Chez code too.
+;; Gives a library's code a name that an import brings.
 (define (import-name! lib name d)
   (let ([old (lib-ref lib name)])
     (cond
       [(eq? old d) (void)]
       [old (schwa-error "~s comes from both ~a and ~a" name
                         (lib-label (def-lib old)) (lib-label (def-lib d)))]
-      [else
-       (hashtable-set! (lib-scope lib) name d)
-       (when (konst? d)
-         (define-top-level-value name (konst-value d) (lib-env lib)))])))
+      [else (hashtable-set! (lib-scope lib) name d)])))
 
 (define (import! lib spec)
   (let-values ([(name kind names) (import-spec spec)])
@@ -150,19 +148,17 @@
 
 ;;; ---------------------------------------------------------------- loading
 
-;; Evaluates one of a library's forms, which is Chez code, in the
-;; library's own Chez environment.
-(define (eval-form lib x)
+;; Makes the definition that one of a library's forms is, with where
+;; the form is for an error to say.
+(define (load-form! lib x)
   (fluid-let ([*cur-where* (let ([line (form-line x)])
                              (if line
                                  (format "~a:~a" (lib-path lib) line)
                                  (lib-path lib)))])
-    (guard (c [(not (schwa-error? c)) (schwa-error "~a" (condition-text c))])
-      (eval x (lib-env lib)))))
+    (define-form! (form-datum x))))
 
 ;; Makes the library named from its forms, the header first, and returns
-;; it. Its Chez code gets a copy of this environment, where the meta
-;; layer is: what it defines there is its own.
+;; it.
 (define (load-library-forms! name path forms)
   (let* ([header (and (pair? forms) (form-datum (car forms)))]
          [clauses (if (and (pair? header) (eq? (car header) 'library)
@@ -171,10 +167,8 @@
                       (fluid-let ([*cur-where* path])
                         (schwa-error "the file doesn't begin (library ~s ...)"
                                      name)))]
-         [lib (make-lib name path (top-layer)
-                        (copy-environment (interaction-environment) #t)
-                        (make-eq-hashtable) (make-eq-hashtable)
-                        (make-eq-hashtable) '() #f)])
+         [lib (make-lib name path (top-layer) (make-eq-hashtable)
+                        (make-eq-hashtable) (make-eq-hashtable) '() #f)])
     ;; what the clauses of a kind hold, all together
     (define (clause kind)
       (apply append
@@ -182,7 +176,6 @@
     (hashtable-set! *libs* name lib)
     (guard (c [#t (hashtable-delete! *libs* name) (raise c)])
       (fluid-let ([*lib* lib]
-                  [*ctx* #f]
                   [*cur-fn* #f]
                   [*cur-forms* '()]
                   [*cur-where* path])
@@ -196,7 +189,7 @@
             (layer-index (car layers))
             (lib-layer-set! lib (car layers))))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
-        (for-each (lambda (x) (eval-form lib x)) (cdr forms))
+        (for-each (lambda (x) (load-form! lib x)) (cdr forms))
         (for-each (lambda (n) (export! lib n)) (clause 'export))))
     (lib-ready?-set! lib #t)
     lib))
@@ -216,3 +209,12 @@
        (unless (file-exists? path)
          (schwa-error "there is no library ~s: no file ~a" name path))
        (load-library-forms! name path (read-forms path)))]))
+
+;; Loads schwa's own macros, the ones written in schwa (prelude.schwa),
+;; and gives their names to every library, as the operators' are.
+(define (load-prelude!)
+  (let ([lib (load-library! '(meta prelude))])
+    (let-values ([(names defs) (hashtable-entries (lib-exports lib))])
+      (vector-for-each
+       (lambda (name d) (hashtable-set! *prelude* name d))
+       names defs))))

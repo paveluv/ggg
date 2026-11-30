@@ -25,7 +25,7 @@
 
 ;;; ---------------------------------------------------------------- records
 ;;; What the shader shares with this file is given here once, and written
-;;; into the shader's source as constants (gfx-wgsl).
+;;; into the shader's source as constants (gfx-shader-source).
 
 (const kind-box 0)        ; a box, rounded or not, filled or a line
 (const kind-segment 1)    ; a line with round ends
@@ -83,9 +83,8 @@
 
 ;; (rgb #xRRGGBB) is that color, opaque.
 (macro (rgb n)
-  (unless (and (integer? n) (<= 0 n #xffffff))
-    (schwa-error "rgb: ~s is not #xRRGGBB" n))
-  `(i64.const ,(+ #xff000000 n)))
+  (static-assert (and (>= n 0) (<= n #xffffff)) "rgb takes #xRRGGBB")
+  (i64 (bit-or #xff000000 n)))
 
 ;; Returns color c with its alpha times a.
 (func (alpha [c paint] [a f32]) -> paint
@@ -113,22 +112,21 @@
 (var gfx-oy f32 0.0)
 
 ;; A logical x, y or length in device pixels.
-(macro (dev-x x) `(+ (* ,x gfx-scale) gfx-ox))
-(macro (dev-y y) `(+ (* ,y gfx-scale) gfx-oy))
-(macro (dev d) `(* ,d gfx-scale))
+(macro (dev-x x) (+ (* x gfx-scale) gfx-ox))
+(macro (dev-y y) (+ (* y gfx-scale) gfx-oy))
+(macro (dev d) (* d gfx-scale))
 
 ;; (with-translation (x y) form ...) draws the forms with the origin
 ;; moved to (x, y). It is a form, not a function taking one, so it costs
 ;; two locals and no call.
-(macro (with-translation at . body)
-  (let ([ox (fresh 'ox)] [oy (fresh 'oy)])
-    `(let ([,ox gfx-ox]
-           [,oy gfx-oy])
-       (set! gfx-ox (dev-x ,(car at)))
-       (set! gfx-oy (dev-y ,(cadr at)))
-       ,@body
-       (set! gfx-ox ,ox)
-       (set! gfx-oy ,oy))))
+(macro (with-translation (x y) body ...)
+  (let ([ox gfx-ox]
+        [oy gfx-oy])
+    (set! gfx-ox (dev-x x))
+    (set! gfx-oy (dev-y y))
+    body ...
+    (set! gfx-ox ox)
+    (set! gfx-oy oy)))
 
 ;;; ---------------------------------------------------------------- shapes
 
@@ -252,18 +250,15 @@
 ;; spreads them out from a center. Either can go wherever a color can,
 ;; and the points are the screen's, not the shape's: two shapes painted
 ;; with one gradient match.
-(macro (linear-gradient x0 y0 x1 y1 . colors)
-  `(begin
-     (grad-begin gradient-linear (dev-x ,x0) (dev-y ,y0) (dev-x ,x1)
-                 (dev-y ,y1))
-     ,@(map (lambda (c) `(grad-color ,c)) colors)
-     (grad-end)))
+(macro (linear-gradient x0 y0 x1 y1 color ...)
+  (grad-begin gradient-linear (dev-x x0) (dev-y y0) (dev-x x1) (dev-y y1))
+  (grad-color color) ...
+  (grad-end))
 
-(macro (radial-gradient cx cy r . colors)
-  `(begin
-     (grad-begin gradient-radial (dev-x ,cx) (dev-y ,cy) (dev ,r) 0.0)
-     ,@(map (lambda (c) `(grad-color ,c)) colors)
-     (grad-end)))
+(macro (radial-gradient cx cy r color ...)
+  (grad-begin gradient-radial (dev-x cx) (dev-y cy) (dev r) 0.0)
+  (grad-color color) ...
+  (grad-end))
 
 ;;; ---------------------------------------------------------------- text
 ;;; The host draws a font's glyphs into an atlas on the GPU, once, at the
@@ -283,13 +278,13 @@
 ;; What the host writes for a font (host.schwa, font-load).
 (layout font-metrics
   [ascent f32] [descent f32]
-  [glyphs (bytes ,(* glyph-count glyph.size))])
+  [glyphs (bytes (* glyph-count glyph.size))])
 
 ;; A font: what was asked for, and what the host made of it. An app
 ;; keeps one in a static buffer of font.size bytes.
 (layout font
   [family i32] [px f32] [weight i32]
-  [metrics (bytes ,font-metrics.size)])
+  [metrics (bytes font-metrics.size)])
 
 ;; The fonts made so far, to load again when the scale changes.
 (const font-most 16)
@@ -315,7 +310,7 @@
 (func (glyph-of [m i32] [c i32]) -> i32
   (let ([k (- c glyph-first)])
     (when (>=u k glyph-count)
-      (set! k ,(- (char->integer #\?) glyph-first)))
+      (set! k (- #\? glyph-first)))
     (+ (font-metrics.glyphs m) (* k glyph.size))))
 
 ;; Returns the width of string s in font f.
@@ -345,27 +340,32 @@
 
 ;;; ---------------------------------------------------------------- frames
 
-;; Returns name as WGSL writes a constant's: KIND_BOX for kind-box.
-(define (gfx-wgsl-name name)
-  (list->string
-   (map (lambda (c) (if (char=? c #\-) #\_ (char-upcase c)))
-        (string->list (symbol->string name)))))
+;; The shader's source, less the constants that it shares with this
+;; file.
+(string-file gfx-wgsl "gfx.wgsl")
 
-;; The shader's source: this file's constants, then gfx.wgsl.
-(define gfx-wgsl
-  (string-append
-   (apply string-append
-          (map (lambda (name)
-                 (format "const ~a: u32 = ~au;\n" (gfx-wgsl-name name)
-                         (konst-value (lookup name))))
-               '(kind-box kind-segment kind-polygon kind-glyph
-                 paint-solid paint-gradient
-                 gradient-linear gradient-radial)))
-   (read-file "ggg/gfx.wgsl")))
+;; Appends a constant's declaration to the string being built, as the
+;; shader's source wants it.
+(func (wgsl-const [name i32] [value i32])
+  (sb-str "const ")
+  (sb-str name)
+  (sb-str ": u32 = ")
+  (sb-int value)
+  (sb-str "u;\n"))
 
-;; The shader's source as a string in memory, there only in a module
-;; that draws.
-(macro (gfx-shader-source) (intern-string! gfx-wgsl))
+;; Returns the shader's source: this file's constants, then gfx.wgsl.
+(func (gfx-shader-source) -> i32
+  (sb-begin)
+  (wgsl-const "KIND_BOX" kind-box)
+  (wgsl-const "KIND_SEGMENT" kind-segment)
+  (wgsl-const "KIND_POLYGON" kind-polygon)
+  (wgsl-const "KIND_GLYPH" kind-glyph)
+  (wgsl-const "PAINT_SOLID" paint-solid)
+  (wgsl-const "PAINT_GRADIENT" paint-gradient)
+  (wgsl-const "GRADIENT_LINEAR" gradient-linear)
+  (wgsl-const "GRADIENT_RADIAL" gradient-radial)
+  (sb-str gfx-wgsl)
+  (sb-end))
 
 ;; Readies the GPU to draw records.
 (func (gfx-init)

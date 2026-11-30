@@ -17,10 +17,10 @@
 
 ;; The cracks a lost life leaves in the jar: three of four points each,
 ;; as x and y from its middle.
-(data ff-cracks
-  (f32-bytes -5 -21 1 -9 -4 1 4 12
-             20 -9 9 -3 13 6 3 15
-             -21 5 -10 3 -13 12 -5 20))
+(data ff-cracks f32
+  -5 -21 1 -9 -4 1 4 12
+  20 -9 9 -3 13 6 3 15
+  -21 5 -10 3 -13 12 -5 20)
 
 ;; The field's size, the jar and where it heads, and how the game
 ;; stands.
@@ -65,9 +65,9 @@
 (buffer ff-small font.size)
 (buffer ff-big font.size)
 
-(macro (ff-bug-at i) `(+ ff-bugs (* ,i ff-bug.size)))
-(macro (ff-spark-at i) `(+ ff-sparks (* ,i ff-spark.size)))
-(macro (ff-star-at i) `(+ ff-stars (* ,i ff-star.size)))
+(macro (ff-bug-at i) (+ ff-bugs (* i ff-bug.size)))
+(macro (ff-spark-at i) (+ ff-sparks (* i ff-spark.size)))
+(macro (ff-star-at i) (+ ff-stars (* i ff-star.size)))
 
 ;;; ---------------------------------------------------------------- rules
 
@@ -361,12 +361,12 @@
     (fill-circle x y 2.5 (mix (rgb #x3c3a26) (rgb #xf8ffc8) k))))
 
 ;; (ff-along draw u v arg ...) is (draw x' y' arg ...), where (x', y')
-;; is u ahead of and v beside the moth being drawn. It means the x, y, c
-;; and s of where it is written: the moth's middle, and its heading's
-;; cosine and sine.
-(macro (ff-along draw u v . args)
-  `(,draw (+ x (- (* ,u c) (* ,v s))) (+ y (+ (* ,u s) (* ,v c)))
-          ,@args))
+;; is u ahead of and v beside the moth being drawn. Its x, y, c and s are
+;; no names of this library, so they are the variables of those names
+;; where it is used: the moth's middle, and its heading's cosine and
+;; sine.
+(macro (ff-along draw u v arg ...)
+  (draw (+ x (- (* u c) (* v s))) (+ y (+ (* u s) (* v c))) arg ...))
 
 ;; Draws a moth's wings on one side: the hind wing, then the fore wing,
 ;; reaching v from its body.

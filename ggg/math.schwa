@@ -27,58 +27,64 @@
     (sqrt (+ (* dx dx) (* dy dy)))))
 
 ;;; ---------------------------------------------------------------- series
-;;; The coefficients are worked out here, exactly, as a module is built,
-;;; and the module holds them as constants in a chain of multiplies and
-;;; adds.
+;;; A series' coefficients are written as the fractions they are, which
+;;; are worked out as the module is built: the module holds them as
+;;; constants in a row of multiplies and adds.
 
-;; (poly x c0 c1 c2 ...) is c0 + x (c1 + x (c2 + ...)), worked out from
+;; (poly x c0 c1 ... cn) is c0 + x (c1 + x (c2 + ...)), worked out from
 ;; the inside in a variable of x's type, so that a long series is a row
 ;; of short steps. x is written out at every step, so it should be a
 ;; variable.
-(macro (poly x c0 . cs)
-  (let ([acc (fresh 'acc)]
-        [cs (reverse cs)])
-    `(let ([,acc (* ,x ,(car cs))])
-       ,@(map (lambda (c) `(set! ,acc (* ,x (+ ,c ,acc)))) (cdr cs))
-       (+ ,c0 ,acc))))
+(macro (poly x c0 c ... cn)
+  (let ([sum (* x cn)])
+    (poly-steps sum x c ...)
+    (+ c0 sum)))
 
-(define (math-factorial n)
-  (if (zero? n) 1 (* n (math-factorial (- n 1)))))
-
-(define (math-sign k) (if (even? k) 1 -1))
+;; The steps for the coefficients between the first and the last, from
+;; the last of them back.
+(macro poly-steps
+  [(poly-steps sum x) (begin)]
+  [(poly-steps sum x c ... cn)
+   (set! sum (* x (+ cn sum)))
+   (poly-steps sum x c ...)])
 
 ;; sin r = r (1 - r²/3! + r⁴/5! - ...), to r¹¹: within 2e-9 for |r| up to
-;; π/4. cos r = 1 - r²/2! + r⁴/4! - ..., to r¹²: within 2e-10.
-(define math-sin-series
-  (map (lambda (k) (/ (math-sign k) (math-factorial (+ (* 2 k) 1))))
-       (iota 6)))
-(define math-cos-series
-  (map (lambda (k) (/ (math-sign k) (math-factorial (* 2 k))))
-       (iota 7)))
-;; atan z = z (1 - z²/3 + z⁴/5 - ...), to z¹⁹: within 5e-10 for |z| up to
-;; tan π/8.
-(define math-atan-series
-  (map (lambda (k) (/ (math-sign k) (+ (* 2 k) 1)))
-       (iota 10)))
-
+;; π/4.
 (func (sin-near-0 [r f64]) -> f64
   (let ([r2 (* r r)])
-    (* r (poly r2 ,@math-sin-series))))
+    (* r (poly r2
+               1
+               (/ -1 (* 2 3))
+               (/ 1 (* 2 3 4 5))
+               (/ -1 (* 2 3 4 5 6 7))
+               (/ 1 (* 2 3 4 5 6 7 8 9))
+               (/ -1 (* 2 3 4 5 6 7 8 9 10 11))))))
 
+;; cos r = 1 - r²/2! + r⁴/4! - ..., to r¹²: within 2e-10.
 (func (cos-near-0 [r f64]) -> f64
   (let ([r2 (* r r)])
-    (poly r2 ,@math-cos-series)))
+    (poly r2
+          1
+          (/ -1 2)
+          (/ 1 (* 2 3 4))
+          (/ -1 (* 2 3 4 5 6))
+          (/ 1 (* 2 3 4 5 6 7 8))
+          (/ -1 (* 2 3 4 5 6 7 8 9 10))
+          (/ 1 (* 2 3 4 5 6 7 8 9 10 11 12)))))
 
+;; atan z = z (1 - z²/3 + z⁴/5 - ...), to z¹⁹: within 5e-10 for |z| up to
+;; tan π/8.
 (func (atan-near-0 [z f64]) -> f64
   (let ([z2 (* z z)])
-    (* z (poly z2 ,@math-atan-series))))
+    (* z (poly z2 1 (/ -1 3) (/ 1 5) (/ -1 7) (/ 1 9) (/ -1 11) (/ 1 13)
+               (/ -1 15) (/ 1 17) (/ -1 19)))))
 
 ;; Returns sin (x + turns π/2): x less the nearest multiple of π/2 is
 ;; within π/4 of 0, where the series are good, and which series, with
 ;; which sign, goes by the multiple.
 (func (sin-turned [x f32] [turns i32]) -> f32
-  (let ([k (nearest (* (f64 x) ,(/ 2 pi)))]
-        [r (- (f64 x) (* k ,(/ pi 2)))]
+  (let ([k (nearest (* (f64 x) (/ 2 pi)))]
+        [r (- (f64 x) (* k (/ pi 2)))]
         [quarter (+ (i32 k) turns)]
         [s (if (bit-and quarter 1) (cos-near-0 r) (sin-near-0 r))])
     (f32 (if (bit-and quarter 2) (- s) s))))
@@ -96,10 +102,10 @@
     ;; the angle within the first eighth of a turn, then unfolded: past
     ;; tan π/8, atan z = π/4 + atan ((z - 1) / (z + 1))
     (let ([z (/ lo hi)]
-          [a (if (> z ,(- (sqrt 2) 1))
-                 (+ ,(/ pi 4) (atan-near-0 (/ (- z 1.0) (+ z 1.0))))
+          [a (if (> z (- (sqrt 2) 1))
+                 (+ (/ pi 4) (atan-near-0 (/ (- z 1.0) (+ z 1.0))))
                  (atan-near-0 z))]
-          [a (if (> ay ax) (- ,(/ pi 2) a) a)]
+          [a (if (> ay ax) (- (/ pi 2) a) a)]
           [a (if (< x 0.0) (- pi a) a)])
       (f32 (if (< y 0.0) (- a) a)))))
 
@@ -116,7 +122,7 @@
 (func (random) -> f32
   (set! rng-state (rem (* rng-state 48271) 2147483647))
   ;; the state's top 24 bits, which an f32 holds exactly
-  (* (f32 (shr-u rng-state 7)) ,(/ 1.0 16777216)))
+  (* (f32 (shr-u rng-state 7)) (/ 1.0 16777216)))
 
 (func (random-in [lo f32] [hi f32]) -> f32
   (+ lo (* (- hi lo) (random))))

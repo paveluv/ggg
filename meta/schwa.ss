@@ -1,21 +1,24 @@
 ;;; meta/schwa.ss — schwa, the language the stack is written in:
-;;; WebAssembly text, written as Scheme data and expanded by Chez.
+;;; WebAssembly text with names, types, macros and libraries, all of them
+;;; resolved as a module is built. Here it is in Chez; nothing in a schwa
+;;; file is Chez's, so that schwa can one day build itself.
 ;;;
 ;;; A schwa file is a library (library.ss): a header that names it, what
-;;; it imports and what it exports, then Chez forms (func, var, const,
-;;; layout, buffer, data, macro, ...) that register its definitions. A
-;;; function's body is WAT in folded form, with these conveniences, all
-;;; resolved here, at build time:
+;;; it imports and what it exports, then its definitions (func, var,
+;;; const, layout, buffer, data, macro, ...). A function's body is WAT in
+;;; folded form, with these conveniences:
 ;;;
 ;;;   names      a bare symbol is a local, a global or a constant, and a
 ;;;              form whose head is a function is a call;
 ;;;   types      every form has a type, found bottom-up, so a literal
 ;;;              takes the type its place wants and a mistake is an error
 ;;;              here, with the form that made it;
-;;;   macros     a macro is a Chez procedure from forms to a form, and an
-;;;              operator one from typed operands to an instruction;
-;;;   libraries  a name means what it does in the library where it is
-;;;              written, in what a macro writes too.
+;;;   constants  what is made of numbers alone is worked out here, an if
+;;;              on such a test keeping only the branch it takes;
+;;;   macros     a macro is patterns and the templates they stand for,
+;;;              written in schwa, and the names a template writes mean
+;;;              what they do in the macro's own library;
+;;;   libraries  a name is its library's own unless exported.
 ;;;
 ;;; What comes out is plain WAT (print-module), which asm.ss assembles.
 
@@ -29,7 +32,7 @@
 (define *cur-where* #f)
 
 (define (short-form x)
-  (let ([s (format "~s" x)])
+  (let ([s (format "~s" (form->datum x))])
     (if (> (string-length s) 160)
         (string-append (substring s 0 157) "...")
         s)))
@@ -68,14 +71,6 @@
 ;; Returns name as WAT writes an identifier.
 (define ($ name) (sym "$" name))
 
-;; Returns a name that no source can write, for a macro's own locals and
-;; labels.
-(define fresh
-  (let ([n 0])
-    (lambda (base)
-      (set! n (+ n 1))
-      (sym base "~" n))))
-
 ;;; ---------------------------------------------------------------- types
 
 (define value-types '(i32 i64 f32 f64))
@@ -87,18 +82,13 @@
 ;; for ((alias paint i64) lets a signature say what a number is for).
 (define (resolve-type t)
   (cond
-    [(value-type? t) t]
-    [(and (symbol? t) (lookup t))
+    [(and (id? t) (value-type? (id-name t))) (id-name t)]
+    [(and (id? t) (lookup t))
      => (lambda (d)
           (if (talias? d)
               (talias-type d)
-              (schwa-error "~s is not a type" t)))]
-    [else (schwa-error "~s is not a type" t)]))
-
-(define (type-name? x)
-  (and (symbol? x)
-       (or (value-type? x)
-           (let ([d (lookup x)]) (and d (talias? d))))))
+              (schwa-error "~s is not a type" (id-name t))))]
+    [else (schwa-error "~s is not a type" (form->datum t))]))
 
 ;;; ---------------------------------------------------------------- layers
 ;;; A library belongs to a layer, and imports only libraries of its own
@@ -124,8 +114,10 @@
           [(eq? (car ls) l) i]
           [else (loop (cdr ls) (+ i 1))])))
 
-;; The layer of a library that names none: the top one, an app's.
-(define (top-layer) (car (last-pair *layers*)))
+;; The layer of a library that names none: the top one, an app's. Before
+;; any layer is declared there is none, as for schwa's own prelude.
+(define (top-layer)
+  (and (pair? *layers*) (car (last-pair *layers*))))
 
 ;; Whether a library of layer `from` may import one of layer `to`.
 (define (layer-may-import? from to)
@@ -137,14 +129,12 @@
 ;;; ---------------------------------------------------------------- libraries
 ;;; A library is a file's definitions and what it lets others see of them
 ;;; (library.ss reads the files). Its code can name what it defines and
-;;; what its imports export, and nothing else; its Chez code has a Chez
-;;; environment of its own.
+;;; what its imports export, and nothing else.
 
 (define-record-type lib
   (fields name                  ; as (ggg gfx)
           path                  ; its file
           (mutable layer)
-          (mutable env)         ; its Chez code's environment
           defs                  ; what it defines: name -> definition
           scope                 ; what its code can name: its own and its
                                 ; imports'
@@ -154,7 +144,8 @@
 
 (define *lib* #f)                       ; the library being loaded
 
-;; What schwa itself defines (prelude.ss), which every library can name.
+;; What schwa itself defines (ops.ss, prelude.schwa), which every library
+;; can name.
 (define *prelude* (make-eq-hashtable))
 
 ;; Returns what name means in a library's code, or #f.
@@ -186,9 +177,12 @@
 (define-record-type gvar
   (fields name type init mutable? lib seq (mutable id)))
 (define-record-type konst (fields name value lib))
-(define-record-type macro (fields name proc lib))
-;; An operator's proc takes its operands as nodes and returns a node. One
-;; that names a place in memory has a setter too, for set!.
+;; A macro's rules are ((pattern template ...) ...), tried in order.
+(define-record-type macro (fields name rules lib))
+;; An operator's proc takes its operands as nodes and returns a node, so
+;; that it can choose an instruction by their types. One that names a
+;; place in memory has a setter too, for set!. The operators are schwa's
+;; own (ops.ss) and a layout's fields.
 (define-record-type op (fields name proc setter lib))
 (define-record-type talias (fields name type lib))
 ;; A layout's own name stands for the names it defines, where names are
@@ -214,6 +208,7 @@
 ;; none is.
 (define (def! name d)
   (cond
+    [(not (symbol? name)) (schwa-error "~s is not a name" name)]
     [(or (hashtable-ref *special* name #f)
          (hashtable-ref *instrs* name #f)
          (hashtable-ref *memory-instrs* name #f)
@@ -233,69 +228,228 @@
      (hashtable-set! (lib-defs *lib*) name d)
      (hashtable-set! (lib-scope *lib*) name d)]))
 
-;;; ---------------------------------------------------------------- contexts
-;;; A context says whose code a form is, and so what its names mean. A
-;;; function's body is its library's code. What a macro writes is the
-;;; macro's library's code, except its operands, which stay the code of
-;;; where the macro was used: a macro can write names that only its own
-;;; library can see, and its user's names keep their meaning.
+;;; ---------------------------------------------------------------- identifiers
+;;; A name in code is an identifier: a symbol, as the library's own code
+;;; has it, or a symbol that a macro's template wrote, which remembers
+;;; the use of the macro that it came from. So a name always means what
+;;; it does where it was written:
 ;;;
-;;; The operands are known by their pairs, which the macro's result
-;;; holds as they are. A symbol has no such identity, so a symbol that
-;;; the operands mention and the result holds may be either's: it must
-;;; mean the same thing to both, or to one only. (A local of the function
-;;; is always the user's: fresh gives a macro names for its own.)
+;;;   - a symbol of a function's body is a local of the function, or else
+;;;     a name of the body's library;
+;;;   - a name that a template wrote is a variable that the same use of
+;;;     the macro made (two uses, or the macro and its user, never share
+;;;     one by accident), or else a name of the macro's library, even one
+;;;     that the user can't see;
+;;;   - and failing both, it is what the same name means where the macro
+;;;     was used. That is how a macro can speak of its user's variables
+;;;     when it means to.
+;;;
+;;; What a macro's operands hold is put into the template as it is, so it
+;;; keeps the meaning it had where the user wrote it.
 
-(define-record-type ctx
-  (fields lib                   ; the library whose code this is
-          outer                 ; where the macro was used; #f for a body
-          macro                 ; the macro's name
-          pairs                 ; the pairs in the macro's operands
-          symbols))             ; the symbols in them
+;; One use of a macro, expanded.
+(define-record-type expn
+  (fields macro                 ; the macro's name
+          lib                   ; the macro's library
+          outer                 ; the use whose template wrote this one, or
+                                ; #f if the library's own code did
+          serial
+          idents))              ; the names its template wrote: symbol ->
+                                ; identifier
 
-(define *ctx* #f)                       ; the context being expanded in
+(define-record-type ident (fields name expn))
 
-(define (resolve c name)
-  (let ([own (lib-ref (ctx-lib c) name)])
-    (cond
-      [(not (ctx-outer c)) own]
-      [(not (hashtable-contains? (ctx-symbols c) name))
-       (or own (resolve (ctx-outer c) name))]
-      [else
-       (let ([theirs (resolve (ctx-outer c) name)])
-         (when (and own theirs (not (eq? own theirs)))
-           (schwa-error
-            "~s means one thing to the macro ~s, of ~a, and another where \
-             it is used"
-            name (ctx-macro c) (lib-label (ctx-lib c))))
-         (or theirs own))])))
+(define *serial* 0)
 
-;; Returns what name means: in the code being expanded, or while a
-;; library loads, in that library.
-(define (lookup name)
-  (if *ctx*
-      (resolve *ctx* name)
-      (lib-ref *lib* name)))
+(define (make-expn* m head)
+  (set! *serial* (+ *serial* 1))
+  (make-expn (macro-name m) (macro-lib m)
+             (and (ident? head) (ident-expn head))
+             *serial* (make-eq-hashtable)))
 
-;; Returns the context that a form was written in: a macro's operand
-;; belongs where the macro was used.
-(define (home-ctx form)
-  (let loop ([c *ctx*])
-    (if (and (ctx-outer c) (hashtable-contains? (ctx-pairs c) form))
-        (loop (ctx-outer c))
-        c)))
+;; Returns the identifier that a template's symbol is in a use of its
+;; macro: one for each name, so that eq? tells whether two are the same.
+(define (expn-ident e name)
+  (or (hashtable-ref (expn-idents e) name #f)
+      (let ([id (make-ident name e)])
+        (hashtable-set! (expn-idents e) name id)
+        id)))
 
-;; Returns the pairs and the symbols in a macro's operands, as two
-;; tables.
-(define (operand-marks operands)
-  (let ([pairs (make-eq-hashtable)] [symbols (make-eq-hashtable)])
-    (let walk ([x operands])
-      (cond [(pair? x)
-             (hashtable-set! pairs x #t)
-             (walk (car x))
-             (walk (cdr x))]
-            [(symbol? x) (hashtable-set! symbols x #t)]))
-    (values pairs symbols)))
+(define (id? x) (or (symbol? x) (ident? x)))
+(define (id-name x) (if (ident? x) (ident-name x) x))
+(define (named? x name) (and (id? x) (eq? (id-name x) name)))
+
+;; Returns a form as its user would have written it.
+(define (form->datum x)
+  (cond [(ident? x) (ident-name x)]
+        [(pair? x) (cons (form->datum (car x)) (form->datum (cdr x)))]
+        [else x]))
+
+;; The library whose own code is being read: the function's being
+;; expanded, or the one being loaded.
+(define (base-lib)
+  (if *cur-fn* (fn-body-lib *cur-fn*) *lib*))
+
+;; Returns the identifier with id's name where id's macro was used.
+(define (use-site-id id)
+  (let ([outer (expn-outer (ident-expn id))])
+    (if outer
+        (expn-ident outer (ident-name id))
+        (ident-name id))))
+
+;; Returns what an identifier means among the variables in scope, vars,
+;; and the libraries: a variable's entry in vars, or a definition, or #f;
+;; and the library whose code the name turned out to be.
+(define (resolve id vars)
+  (cond
+    [(assq id vars) => (lambda (b) (values b #f))]
+    [(symbol? id) (values (lib-ref (base-lib) id) (base-lib))]
+    [else
+     (let* ([lib (expn-lib (ident-expn id))]
+            [d (lib-ref lib (ident-name id))])
+       (if d
+           (values d lib)
+           (resolve (use-site-id id) vars)))]))
+
+;; Returns the definition that an identifier names, or #f.
+(define (lookup id)
+  (let-values ([(what lib) (resolve id '())])
+    what))
+
+;;; ---------------------------------------------------------------- macros
+;;; A macro is rules, each a pattern and what it stands for:
+;;;
+;;;   (macro (when test body ...)
+;;;     (if test (then body ...)))
+;;;
+;;;   (macro cond
+;;;     [(cond) (begin)]
+;;;     [(cond ['else body ...]) (begin body ...)]
+;;;     [(cond [test body ...] more ...)
+;;;      (if test (then body ...) (else (cond more ...)))])
+;;;
+;;; In a pattern a symbol is a variable, which takes whatever is there;
+;;; _ takes it and forgets it; 'word is the word itself; a number or a
+;;; string is itself; and a list takes a list, in which `part ...` takes
+;;; any number of parts in a row. The first rule whose pattern fits is
+;;; used. In its template a variable is what it took, `part ...` is
+;;; written once for each part taken, and every other symbol is the
+;;; macro's own word.
+
+(define-record-type multi (fields items))   ; what a variable took by ...
+
+(define (ellipsis? x) (eq? x '...))
+
+(define (quoted? p)
+  (and (pair? p) (eq? (car p) 'quote) (pair? (cdr p)) (null? (cddr p))))
+
+;; Returns the variables of a pattern.
+(define (pattern-vars p)
+  (cond
+    [(symbol? p) (if (or (eq? p '_) (ellipsis? p)) '() (list p))]
+    [(quoted? p) '()]
+    [(pair? p) (append (pattern-vars (car p)) (pattern-vars (cdr p)))]
+    [else '()]))
+
+;; Returns what the pattern's variables take if form fits it, as
+;; ((variable . taken) ...) ahead of binds, or #f if it doesn't.
+(define (match p form binds)
+  (cond
+    [(eq? p '_) binds]
+    [(symbol? p) (cons (cons p form) binds)]
+    [(quoted? p) (and (named? form (cadr p)) binds)]
+    [(null? p) (and (null? form) binds)]
+    [(not (pair? p)) (and (equal? p form) binds)]
+    [(and (pair? (cdr p)) (ellipsis? (cadr p)))
+     ;; (part ... then the rest, which is of a known length)
+     (let ([after (length (cddr p))])
+       (and (list? form)
+            (>= (length form) after)
+            (let* ([n (- (length form) after)]
+                   [each (map (lambda (x) (match (car p) x '()))
+                              (list-head form n))])
+              (and (not (memq #f each))
+                   (match (cddr p) (list-tail form n)
+                          (append
+                           (map (lambda (v)
+                                  (cons v
+                                        (make-multi
+                                         (map (lambda (b) (cdr (assq v b)))
+                                              each))))
+                                (pattern-vars (car p)))
+                           binds))))))]
+    [(pair? form)
+     (let ([binds (match (car p) (car form) binds)])
+       (and binds (match (cdr p) (cdr form) binds)))]
+    [else #f]))
+
+;; Returns the symbols of a template.
+(define (template-symbols t)
+  (cond [(symbol? t) (list t)]
+        [(pair? t) (append (template-symbols (car t))
+                           (template-symbols (cdr t)))]
+        [else '()]))
+
+;; Returns a template written out for one use of its macro: its
+;; variables as what they took, and its own words as identifiers of the
+;; use.
+(define (instantiate t binds e)
+  (cond
+    [(symbol? t)
+     (cond
+       [(assq t binds)
+        => (lambda (b)
+             (when (multi? (cdr b))
+               (schwa-error "the macro ~s: ~s took many, and wants ... \
+                             after it"
+                            (expn-macro e) t))
+             (cdr b))]
+       [else (expn-ident e t)])]
+    [(pair? t)
+     (cond
+       [(and (pair? (cdr t)) (ellipsis? (cadr t)))
+        (append (instantiate-each (car t) binds e)
+                (instantiate (cddr t) binds e))]
+       [else (cons (instantiate (car t) binds e)
+                   (instantiate (cdr t) binds e))])]
+    [else t]))
+
+;; Returns the template written once for each thing its variables took.
+(define (instantiate-each t binds e)
+  (let* ([vars (filter (lambda (v)
+                         (let ([b (assq v binds)])
+                           (and b (multi? (cdr b)))))
+                       (template-symbols t))]
+         [lists (map (lambda (v) (multi-items (cdr (assq v binds)))) vars)])
+    (when (null? vars)
+      (schwa-error "the macro ~s: nothing before a ... took many"
+                   (expn-macro e)))
+    (unless (apply = (map length lists))
+      (schwa-error "the macro ~s: the parts before a ... took different \
+                    numbers"
+                   (expn-macro e)))
+    (let loop ([lists lists])
+      (if (null? (car lists))
+          '()
+          (cons (instantiate t (append (map cons vars (map car lists)) binds)
+                             e)
+                (loop (map cdr lists)))))))
+
+;; Returns the form that a use of macro m stands for.
+(define (macro-expand m form)
+  (let ([e (make-expn* m (car form))])
+    (let loop ([rules (macro-rules m)])
+      (cond
+        [(null? rules)
+         (schwa-error "the macro ~s has no pattern that this fits"
+                      (macro-name m))]
+        [(match (cdaar rules) (cdr form) '())
+         => (lambda (binds)
+              (let ([forms (instantiate (cdar rules) binds e)])
+                (if (and (pair? forms) (null? (cdr forms)))
+                    (car forms)
+                    (cons 'begin forms))))]
+        [else (loop (cdr rules))]))))
 
 ;;; ---------------------------------------------------------------- memory
 ;;; The meta layer lays out the low end of memory as the libraries load:
@@ -340,22 +494,6 @@
                 (make-gvar 'heap-base 'i32
                            (lambda () (align-up *static-top* 65536))
                            #f #f 0 #f))
-
-(define (f32-bytes . xs)
-  (let ([bv (make-bytevector (* 4 (length xs)))])
-    (let loop ([xs xs] [i 0])
-      (unless (null? xs)
-        (bytevector-ieee-single-set! bv i (inexact (car xs)) 'little)
-        (loop (cdr xs) (+ i 4))))
-    bv))
-
-(define (i32-bytes . xs)
-  (let ([bv (make-bytevector (* 4 (length xs)))])
-    (let loop ([xs xs] [i 0])
-      (unless (null? xs)
-        (bytevector-s32-set! bv i (car xs) 'little)
-        (loop (cdr xs) (+ i 4))))
-    bv))
 
 ;;; ---------------------------------------------------------------- nodes
 ;;; A node is a form expanded: its WAT and its type. The type is a value
@@ -453,9 +591,13 @@
 ;; Makes a local of the function for a variable, and returns its WAT name:
 ;; the variable's own where that is free, so that the WAT reads as the
 ;; source does.
-(define (new-local! name type)
+(define (new-local! id type)
+  (unless *local-names*
+    (schwa-error "~s: a variable needs a function to be in" (id-name id)))
   (let loop ([n 0])
-    (let ([wat-name (if (zero? n) ($ name) (sym "$" name "." n))])
+    (let ([wat-name (if (zero? n)
+                        ($ (id-name id))
+                        (sym "$" (id-name id) "." n))])
       (if (hashtable-ref *local-names* wat-name #f)
           (loop (+ n 1))
           (begin
@@ -463,9 +605,16 @@
             (set! *locals* (cons (cons wat-name type) *locals*))
             wat-name)))))
 
-;; Calls a macro's or an operator's procedure, which is Chez code of a
-;; library's: what goes wrong in it is reported with the form it was
-;; expanding.
+;; Returns a label's name in the WAT. A label that a macro's template
+;; wrote is its use's own, so that a loop in a loop doesn't leave the
+;; wrong one.
+(define (label-id id)
+  (if (ident? id)
+      (sym "$" (ident-name id) "~" (expn-serial (ident-expn id)))
+      ($ id)))
+
+;; Calls an operator's procedure, which is the compiler's own: what goes
+;; wrong in it is reported with the form it was expanding.
 (define (apply-meta proc args)
   (guard (c [(not (schwa-error? c)) (schwa-error "~a" (condition-text c))])
     (apply proc args)))
@@ -478,8 +627,8 @@
      (hashtable-set! *special* 'name (lambda (form vars hint) body ...))]))
 
 ;; Expands a form to a node. vars is the variables in scope, as
-;; ((name wat-name . type) ...); hint is the type its place wants, or #f,
-;; which only literals with no other clue use.
+;; ((identifier wat-name . type) ...); hint is the type its place wants,
+;; or #f, which only literals with no other clue use.
 (define (ex form vars hint)
   (cond
     [(number? form) (make-node form 'lit)]
@@ -487,58 +636,46 @@
     [(char? form) (make-node (char->integer form) 'lit)]
     [(string? form)
      (make-node `(i32.const ,(intern-string! form)) 'i32)]
-    [(symbol? form) (ex-symbol form vars)]
+    [(id? form) (ex-id form vars)]
     [(and (pair? form) (list? form))
-     (fluid-let ([*cur-forms* (cons form *cur-forms*)]
-                 [*ctx* (home-ctx form)])
+     (fluid-let ([*cur-forms* (cons form *cur-forms*)])
        (ex-pair form vars hint))]
     [else (schwa-error "~s is not a form" form)]))
 
-(define (ex-symbol s vars)
-  (cond
-    [(assq s vars)
-     => (lambda (b) (make-node `(local.get ,(cadr b)) (cddr b)))]
-    [(lookup s)
-     => (lambda (d)
-          (cond
-            [(konst? d) (make-node (konst-value d) 'lit)]
-            [(gvar? d)
-             (ref! d)
-             (make-node `(global.get ,d) (gvar-type d))]
-            [else (schwa-error "~s is not a value" s)]))]
-    [(hashtable-ref *instrs* s #f) (ex-pair (list s) vars #f)]
-    [else (schwa-error "~s is not defined" s)]))
+(define (ex-id id vars)
+  (let-values ([(what lib) (resolve id vars)])
+    (cond
+      [(pair? what) (make-node `(local.get ,(cadr what)) (cddr what))]
+      [(konst? what) (make-node (konst-value what) 'lit)]
+      [(gvar? what)
+       (ref! what)
+       (make-node `(global.get ,what) (gvar-type what))]
+      [what (schwa-error "~s is not a value" (id-name id))]
+      [(hashtable-ref *instrs* (id-name id) #f)
+       (ex-pair (list id) vars #f)]
+      [else (schwa-error "~s is not defined" (id-name id))])))
 
 (define (ex-pair form vars hint)
   (let ([head (car form)])
-    (cond
-      [(not (symbol? head)) (schwa-error "~s is not a form" form)]
-      [(assq head vars) (schwa-error "~s is a variable, not a function" head)]
-      [(hashtable-ref *special* head #f)
-       => (lambda (p) (p form vars hint))]
-      [(lookup head)
-       => (lambda (d)
-            (cond
-              [(macro? d) (ex-macro d (cdr form) vars hint)]
-              [(op? d)
-               (apply-meta (op-proc d)
-                           (map (lambda (f) (ex f vars #f)) (cdr form)))]
-              [(fn? d) (ex-call d (cdr form) vars)]
-              [else (schwa-error "~s is not a function" head)]))]
-      [(hashtable-ref *instrs* head #f)
-       => (lambda (row) (ex-instr head row (cdr form) vars))]
-      [(hashtable-ref *memory-instrs* head #f)
-       => (lambda (row) (ex-memory head row (cdr form) vars))]
-      [else (schwa-error "~s is not defined" head)])))
-
-;; Expands a macro's use: what the macro makes of its operands is the
-;; macro's library's code, and the operands in it stay the user's.
-(define (ex-macro d operands vars hint)
-  (let ([result (apply-meta (macro-proc d) operands)])
-    (let-values ([(pairs symbols) (operand-marks operands)])
-      (fluid-let ([*ctx* (make-ctx (macro-lib d) *ctx* (macro-name d) pairs
-                                   symbols)])
-        (ex result vars hint)))))
+    (unless (id? head) (schwa-error "~s is not a form" form))
+    (let-values ([(what lib) (resolve head vars)])
+      (let ([name (id-name head)])
+        (cond
+          [(pair? what)
+           (schwa-error "~s is a variable, not a function" name)]
+          [(hashtable-ref *special* name #f)
+           => (lambda (p) (p form vars hint))]
+          [(macro? what) (ex (macro-expand what form) vars hint)]
+          [(op? what)
+           (apply-meta (op-proc what)
+                       (map (lambda (f) (ex f vars #f)) (cdr form)))]
+          [(fn? what) (ex-call what (cdr form) vars)]
+          [what (schwa-error "~s is not a function" name)]
+          [(hashtable-ref *instrs* name #f)
+           => (lambda (row) (ex-instr name row (cdr form) vars))]
+          [(hashtable-ref *memory-instrs* name #f)
+           => (lambda (row) (ex-memory name row (cdr form) vars))]
+          [else (schwa-error "~s is not defined" name)])))))
 
 ;; Expands forms in a row: all but the last are statements.
 (define (ex-body forms vars hint)
@@ -555,7 +692,7 @@
 (define (ex-args who args types vars)
   (unless (= (length args) (length types))
     (schwa-error "~a takes ~a, and is given ~a" who (length types)
-               (length args)))
+                 (length args)))
   (map (lambda (a t) (co (ex a vars t) t who)) args types))
 
 (define (ex-call f args vars)
@@ -570,8 +707,8 @@
              (vector-ref row 2)))
 
 (define (memarg? x)
-  (and (symbol? x)
-       (let ([s (symbol->string x)])
+  (and (id? x)
+       (let ([s (symbol->string (id-name x))])
          (define (starts? p)
            (and (>= (string-length s) (string-length p))
                 (string=? (substring s 0 (string-length p)) p)))
@@ -580,7 +717,7 @@
 (define (ex-memory name row args vars)
   (let loop ([args args] [memargs '()])
     (if (and (pair? args) (memarg? (car args)))
-        (loop (cdr args) (cons (car args) memargs))
+        (loop (cdr args) (cons (id-name (car args)) memargs))
         (let ([type (vector-ref row 1)] [store? (vector-ref row 3)])
           (make-node
            `(,name ,@(reverse memargs)
@@ -594,6 +731,13 @@
 (define-special (begin form vars hint)
   (ex-body (cdr form) vars hint))
 
+;; Whether x names a type where a variable's value could be.
+(define (type-name? x vars)
+  (and (id? x)
+       (not (assq x vars))
+       (or (value-type? (id-name x))
+           (let ([d (lookup x)]) (and d (talias? d))))))
+
 ;; (let ([name init] [name type init] [name type] ...) body ...): each
 ;; variable is a local of the function, in scope for what follows it.
 (define-special (let form vars hint)
@@ -604,20 +748,22 @@
                [name (car b)]
                [typed? (and (pair? (cdr b)) (pair? (cddr b)))]
                [bare? (and (pair? (cdr b)) (null? (cddr b))
-                           (type-name? (cadr b))
-                           (not (assq (cadr b) vars)))]
+                           (type-name? (cadr b) vars))]
                [type (and (or typed? bare?) (resolve-type (cadr b)))]
                [init (cond [bare? #f]
                            [typed? (ex (caddr b) vars type)]
                            [else (materialize (ex (cadr b) vars #f) #f)])]
                [type (or type (node-type init))])
+          (unless (id? name)
+            (schwa-error "~s is not a variable's name" (form->datum name)))
           (unless (value-type? type)
-            (schwa-error "~s is given no value" name))
+            (schwa-error "~s is given no value" (id-name name)))
           (let ([wat-name (new-local! name type)])
             (loop (cdr bindings)
                   (cons (cons* name wat-name type) vars)
                   (if init
-                      (cons `(local.set ,wat-name ,(co init type name))
+                      (cons `(local.set ,wat-name
+                                        ,(co init type (id-name name)))
                             sets)
                       sets)))))))
 
@@ -643,34 +789,54 @@
 
 ;; (if test (then form ...) (else form ...)) as WAT has it, or
 ;; (if test form form) as Scheme does; either way the else is optional,
-;; and the result's type is the branches'.
+;; and the result's type is the branches'. Where the test is known as the
+;; module is built, the if is the branch it takes and the other is never
+;; looked at: this is how a macro chooses, and how one that uses itself
+;; comes to an end.
 (define-special (if form vars hint)
-  (let* ([test (co (ex (cadr form) vars 'i32) 'i32 "if's test")]
+  (let* ([test (ex (cadr form) vars 'i32)]
          [rest (cddr form)]
          [wat? (and (pair? rest) (pair? (car rest))
-                    (eq? (caar rest) 'then))]
-         [a (if wat?
-                (ex-body (cdar rest) vars hint)
-                (ex (car rest) vars hint))]
-         [b (cond [(null? (cdr rest)) #f]
-                  [wat? (ex-body (cdadr rest) vars hint)]
-                  [else (ex (cadr rest) vars hint)])])
-    (if (not b)
-        (make-node `(if ,test (then ,@(stmt-forms a "if"))) 'void)
-        (let ([t (branch-type a b hint)])
-          (if (value-type? t)
-              (make-node `(if (result ,t) ,test
-                              (then ,@(tail-forms a t "if"))
-                              (else ,@(tail-forms b t "if")))
-                         t)
-              (make-node `(if ,test
-                              (then ,@(stmt-forms a "if"))
-                              (else ,@(stmt-forms b "if")))
-                         t))))))
+                    (named? (caar rest) 'then))]
+         [then-node (lambda ()
+                      (if wat?
+                          (ex-body (cdar rest) vars hint)
+                          (ex (car rest) vars hint)))]
+         [else-node (and (pair? (cdr rest))
+                         (lambda ()
+                           (if wat?
+                               (ex-body (cdadr rest) vars hint)
+                               (ex (cadr rest) vars hint))))])
+    (cond
+      [(lit? test)
+       (unless (and (exact? (lit-value test)) (integer? (lit-value test)))
+         (schwa-error "if: ~s is not a truth" (lit-value test)))
+       (cond [(not (zero? (lit-value test))) (then-node)]
+             [else-node (else-node)]
+             [else (make-node '(%seq) 'void)])]
+      [(not else-node)
+       (make-node `(if ,(co test 'i32 "if's test")
+                       (then ,@(stmt-forms (then-node) "if")))
+                  'void)]
+      [else
+       (let* ([test (co test 'i32 "if's test")]
+              [a (then-node)]
+              [b (else-node)]
+              [t (branch-type a b hint)])
+         (if (value-type? t)
+             (make-node `(if (result ,t) ,test
+                             (then ,@(tail-forms a t "if"))
+                             (else ,@(tail-forms b t "if")))
+                        t)
+             (make-node `(if ,test
+                             (then ,@(stmt-forms a "if"))
+                             (else ,@(stmt-forms b "if")))
+                        t)))])))
 
 (define (ex-block form vars hint)
-  (let* ([label (and (pair? (cdr form)) (symbol? (cadr form)) (cadr form))]
-         [head (if label (list (car form) ($ label)) (list (car form)))]
+  (let* ([kind (id-name (car form))]
+         [label (and (pair? (cdr form)) (id? (cadr form)) (cadr form))]
+         [head (if label (list kind (label-id label)) (list kind))]
          [body (materialize
                 (ex-body (if label (cddr form) (cdr form)) vars hint)
                 hint)]
@@ -684,14 +850,15 @@
 (define-special (loop form vars hint) (ex-block form vars hint))
 
 (define-special (br form vars hint)
-  (make-node `(br ,($ (cadr form))) 'never))
+  (make-node `(br ,(label-id (cadr form))) 'never))
 
 (define-special (br_if form vars hint)
-  (make-node `(br_if ,($ (cadr form))
+  (make-node `(br_if ,(label-id (cadr form))
                      ,(co (ex (caddr form) vars 'i32) 'i32 'br_if))
              'void))
 
 (define-special (return form vars hint)
+  (unless *cur-fn* (schwa-error "return: there is no function to leave"))
   (let ([r (fn-result *cur-fn*)])
     (cond
       [(null? (cdr form))
@@ -710,77 +877,69 @@
   (let* ([a (ex (cadr form) vars hint)]
          [b (ex (caddr form) vars hint)]
          [t (branch-type a b hint)])
-    (unless (value-type? t) (schwa-error "select: its operands have no value"))
+    (unless (value-type? t)
+      (schwa-error "select: its operands have no value"))
     (make-node `(select ,(co a t 'select) ,(co b t 'select)
                         ,(co (ex (cadddr form) vars 'i32) 'i32 'select))
                t)))
 
-;; Whether the code being expanded may set global d: its own library's
-;; code may, at any level of the macros in use, and code that was given
-;; the library's internals.
-(define (may-set? d)
-  (let loop ([c *ctx*])
-    (and c
-         (or (let ([l (ctx-lib c)])
-               (and l
-                    (or (eq? l (gvar-lib d))
-                        (and (memq (gvar-lib d) (lib-internals l)) #t))))
-             (loop (ctx-outer c))))))
+;; Whether code of library `lib` may set global d: its own library's
+;; code may, and code that was given the library's internals.
+(define (may-set? d lib)
+  (and lib
+       (or (eq? lib (gvar-lib d))
+           (and (memq (gvar-lib d) (lib-internals lib)) #t))))
 
 ;; Stores value through a place, (operator arg ...): an operator with a
 ;; setter, such as a layout's field, or a macro that stands for one.
 (define (ex-set-place place value vars hint)
-  (let* ([home (home-ctx place)]
-         [head (car place)]
-         [d (and (symbol? head) (not (assq head vars)) (resolve home head))])
+  (let-values ([(what lib) (if (id? (car place))
+                               (resolve (car place) vars)
+                               (values #f #f))])
     (cond
-      [(and d (macro? d))
-       (let ([result (apply-meta (macro-proc d) (cdr place))])
-         (let-values ([(pairs symbols)
-                       (operand-marks (cons value (cdr place)))])
-           (fluid-let ([*ctx* (make-ctx (macro-lib d) *ctx* (macro-name d)
-                                        pairs symbols)])
-             (ex `(set! ,result ,value) vars hint))))]
-      [(and d (op? d) (op-setter d))
-       (let* ([operands (fluid-let ([*ctx* home])
-                          (map (lambda (f) (ex f vars #f)) (cdr place)))]
+      [(and what (macro? what))
+       (ex `(set! ,(macro-expand what place) ,value) vars hint)]
+      [(and what (op? what) (op-setter what))
+       (let* ([operands (map (lambda (f) (ex f vars #f)) (cdr place))]
               [v (ex value vars #f)])
-         (apply-meta (op-setter d) (append operands (list v))))]
-      [else (schwa-error "~s is not a place" head)])))
+         (apply-meta (op-setter what) (append operands (list v))))]
+      [else (schwa-error "~s is not a place" (form->datum (car place)))])))
 
 ;; (set! name value) sets a local or a global; (set! (place arg ...)
 ;; value) stores through an operator that names a place in memory, such
 ;; as a layout's field. A global is set only by its own library's code:
-;; to the libraries that import it, it is read-only.
+;; to the libraries that import it, it is read-only. Whose code a set!
+;; is goes by who wrote the global's name.
 (define-special (set! form vars hint)
   (let ([place (cadr form)] [value (caddr form)])
-    (cond
-      [(pair? place) (ex-set-place place value vars hint)]
-      [(assq place vars)
-       => (lambda (b)
-            (make-node `(local.set ,(cadr b)
-                                   ,(co (ex value vars (cddr b)) (cddr b)
-                                        place))
-                       'void))]
-      [(lookup place)
-       => (lambda (d)
-            (unless (and (gvar? d) (gvar-mutable? d))
-              (schwa-error "~s can't be set" place))
-            (unless (may-set? d)
-              (schwa-error "~s is ~a's, and only its own code sets it"
-                           place (lib-label (gvar-lib d))))
-            (ref! d)
-            (make-node `(global.set ,d
-                                    ,(co (ex value vars (gvar-type d))
-                                         (gvar-type d) place))
-                       'void))]
-      [else (schwa-error "~s is not defined" place)])))
+    (if (pair? place)
+        (ex-set-place place value vars hint)
+        (let-values ([(what lib) (resolve place vars)])
+          (cond
+            [(pair? what)
+             (make-node `(local.set ,(cadr what)
+                                    ,(co (ex value vars (cddr what))
+                                         (cddr what) (id-name place)))
+                        'void)]
+            [(not what)
+             (schwa-error "~s is not defined" (form->datum place))]
+            [(not (and (gvar? what) (gvar-mutable? what)))
+             (schwa-error "~s can't be set" (id-name place))]
+            [(not (may-set? what lib))
+             (schwa-error "~s is ~a's, and only its own code sets it"
+                          (id-name place) (lib-label (gvar-lib what)))]
+            [else
+             (ref! what)
+             (make-node `(global.set ,what
+                                     ,(co (ex value vars (gvar-type what))
+                                          (gvar-type what) (id-name place)))
+                        'void)])))))
 
 ;; (call name arg ...), as WAT has it.
 (define-special (call form vars hint)
-  (let ([d (lookup (cadr form))])
+  (let ([d (and (id? (cadr form)) (lookup (cadr form)))])
     (unless (and d (fn? d))
-      (schwa-error "~s is not a function" (cadr form)))
+      (schwa-error "~s is not a function" (form->datum (cadr form))))
     (ex-call d (cddr form) vars)))
 
 (for-each
@@ -790,9 +949,58 @@
                      (make-node (lit->wat (cadr form) t) t))))
  value-types)
 
+;; Returns the number that a form is, as the module is built: a
+;; definition's own form, or one among a function's variables.
+(define const-value
+  (case-lambda
+    [(form who) (const-value form who '())]
+    [(form who vars)
+     (let ([n (ex form vars #f)])
+       (unless (lit? n)
+         (schwa-error "~a must be known as the module is built, and ~a isn't"
+                      who (short-form form)))
+       (lit-value n))]))
+
+;; (static-assert test "message") refuses to build the module, with the
+;; message, unless the test holds; the test must be known by then.
+(define-special (static-assert form vars hint)
+  (when (zero? (const-value (cadr form) "what static-assert tests" vars))
+    (schwa-error "~a" (caddr form)))
+  (make-node '(%seq) 'void))
+
+;; (check test), in a test: leaves the test with the number of this
+;; check, counted from 1, unless the test holds.
+(define-special (check form vars hint)
+  (set! *checks* (+ *checks* 1))
+  (ex `(if (not ,(cadr form)) (then (return ,*checks*))) vars hint))
+
 ;;; ---------------------------------------------------------------- defining
-;;; The forms a library is written in. Each defines a name in the library
-;;; being loaded, which only that library sees unless it exports it.
+;;; The forms a library is made of. Each defines a name in the library
+;;; being loaded, which only that library sees unless it exports it. What
+;;; a definition takes as a number (a constant's value, a buffer's size,
+;;; a global's first value) is any form that is known as the module is
+;;; built.
+
+(define *definers* (make-eq-hashtable))
+
+(define-syntax define-definer
+  (syntax-rules ()
+    [(_ (name form) body ...)
+     (hashtable-set! *definers* 'name (lambda (form) body ...))]))
+
+;; Makes the definition that a library's top-level form is.
+(define (define-form! form)
+  (let ([definer (and (pair? form) (list? form) (symbol? (car form))
+                      (hashtable-ref *definers* (car form) #f))])
+    (unless definer
+      (schwa-error "~a is not a definition" (short-form form)))
+    (definer form)))
+
+;; Checks a definition's shape: that it has at least n parts after its
+;; word.
+(define (want-parts form n what)
+  (unless (>= (length (cdr form)) n)
+    (schwa-error "~a is not ~a" (short-form form) what)))
 
 (define (parse-params params)
   (map (lambda (p)
@@ -816,7 +1024,7 @@
 (define (def-func! name params rest)
   (let ([params (parse-params params)])
     (let-values ([(result body) (parse-result rest)])
-      (let ([old (lookup name)])
+      (let ([old (and (symbol? name) (lookup name))])
         (if (and old (fn? old) (fn-hook? old)
                  (not (eq? (fn-lib old) *lib*)))
             (begin
@@ -832,92 +1040,133 @@
               (fn-hook?-set! old #f))
             (def! name (make-fn* name params result body #f #f)))))))
 
-(define-syntax func
-  (syntax-rules ()
-    [(_ (name param ...) . rest)
-     (def-func! 'name '(param ...) `rest)]))
+(define (want-head form)
+  (want-parts form 1 "(word (name [parameter type] ...) ...)")
+  (unless (and (pair? (cadr form)) (list? (cadr form)))
+    (schwa-error "~a has no (name [parameter type] ...)" (short-form form))))
 
-;; (hook (name [arg type] ...) -> type default ...) declares a function
-;; that a library above defines, with func: the library below calls up
-;; without naming who answers. With a default body, filling it is
-;; optional.
-(define-syntax hook
-  (syntax-rules ()
-    [(_ (name param ...) . rest)
-     (let ([params (parse-params '(param ...))])
-       (let-values ([(result body) (parse-result `rest)])
-         (def! 'name
-               (make-fn* 'name params result (and (pair? body) body) #f
-                         #t))))]))
+;; (func (name [parameter type] ...) -> type form ...)
+(define-definer (func form)
+  (want-head form)
+  (def-func! (caadr form) (cdadr form) (cddr form)))
 
-;; (host-func (name [arg type] ...) -> type "module" "field") names a
-;; function that the host provides.
-(define-syntax host-func
-  (syntax-rules ()
-    [(_ (name param ...) . rest)
-     (let ([params (parse-params '(param ...))])
-       (let-values ([(result names) (parse-result 'rest)])
-         (def! 'name
-               (make-fn* 'name params result #f
-                         (cons (car names) (cadr names)) #f))))]))
+;; (hook (name [parameter type] ...) -> type default ...) declares a
+;; function that a library above defines, with func: the library below
+;; calls up without naming who answers. With a default body, filling it
+;; is optional.
+(define-definer (hook form)
+  (want-head form)
+  (let ([params (parse-params (cdadr form))])
+    (let-values ([(result body) (parse-result (cddr form))])
+      (def! (caadr form)
+            (make-fn* (caadr form) params result (and (pair? body) body) #f
+                      #t)))))
+
+;; (host-func (name [parameter type] ...) -> type "module" "field") names
+;; a function that the host provides.
+(define-definer (host-func form)
+  (want-head form)
+  (let ([params (parse-params (cdadr form))])
+    (let-values ([(result names) (parse-result (cddr form))])
+      (unless (and (= (length names) 2) (string? (car names))
+                   (string? (cadr names)))
+        (schwa-error "~a wants \"module\" \"field\"" (short-form form)))
+      (def! (caadr form)
+            (make-fn* (caadr form) params result #f
+                      (cons (car names) (cadr names)) #f)))))
 
 ;; (var name type init) defines a global that can be set.
-(define-syntax var
-  (syntax-rules ()
-    [(_ name type init)
-     (def! 'name (make-gvar 'name (resolve-type 'type) init #t *lib*
-                            (next-seq!) #f))]))
+(define-definer (var form)
+  (want-parts form 3 "(var name type init)")
+  (let ([type (resolve-type (caddr form))])
+    (def! (cadr form)
+          (make-gvar (cadr form) type
+                     (const-value (cadddr form) "a global's first value")
+                     #t *lib* (next-seq!) #f))))
 
-;; (const name value) names a number, in the library's schwa and in its
-;; Chez code alike.
 (define (def-const! name value)
   (def! name (make-konst name value *lib*)))
 
-;; A constant is a Chez variable too, so that the library's own Chez code
-;; can compute with it; it may not take a name that Chez has given.
-(define (const-name-free! name)
-  (when (and (if *lib*
-                 (top-level-bound? name (lib-env *lib*))
-                 (top-level-bound? name))
-             (not (lookup name)))
-    (schwa-error "the constant ~s would replace Chez's ~s" name name)))
+;; (const name value) names a number.
+(define-definer (const form)
+  (want-parts form 2 "(const name value)")
+  (def-const! (cadr form) (const-value (caddr form) "a constant")))
 
-(define-syntax const
-  (syntax-rules ()
-    [(_ name value)
-     (begin (const-name-free! 'name)
-            (define name value)
-            (def-const! 'name name))]))
-
-(define-syntax alias
-  (syntax-rules ()
-    [(_ name type)
-     (def! 'name (make-talias 'name (resolve-type 'type) *lib*))]))
+;; (alias name type) gives a type another name.
+(define-definer (alias form)
+  (want-parts form 2 "(alias name type)")
+  (def! (cadr form)
+        (make-talias (cadr form) (resolve-type (caddr form)) *lib*)))
 
 ;; (buffer name bytes) reserves zeroed memory at a fixed address, which
-;; name then is; (data name bytevector) places bytes there.
-(define-syntax buffer
-  (syntax-rules ()
-    [(_ name size) (const name (static-alloc! size 16))]))
+;; name then is.
+(define-definer (buffer form)
+  (want-parts form 2 "(buffer name bytes)")
+  (def-const! (cadr form)
+              (static-alloc! (const-value (caddr form) "a buffer's size")
+                             16)))
 
-(define-syntax data
-  (syntax-rules ()
-    [(_ name bytes) (const name (static-data! bytes 16))]))
+;; A value's type in data -> its size, and how it is written.
+(define data-kinds
+  (list
+   (cons* 'u8 1 (lambda (bv i v) (bytevector-u8-set! bv i (mod v 256))))
+   (cons* 'i32 4
+          (lambda (bv i v)
+            (bytevector-u32-set! bv i (mod v (expt 2 32)) 'little)))
+   (cons* 'i64 8
+          (lambda (bv i v)
+            (bytevector-u64-set! bv i (mod v (expt 2 64)) 'little)))
+   (cons* 'f32 4
+          (lambda (bv i v)
+            (bytevector-ieee-single-set! bv i (inexact v) 'little)))
+   (cons* 'f64 8
+          (lambda (bv i v)
+            (bytevector-ieee-double-set! bv i (inexact v) 'little)))))
 
-;; (macro (name arg ...) body ...) defines a form: body is Chez code
-;; that returns the form it stands for, from its operands' forms.
-(define-syntax macro
-  (syntax-rules ()
-    [(_ (name . args) body ...)
-     (def! 'name (make-macro 'name (lambda args body ...) *lib*))]))
+;; (data name type value ...) places the values in memory, one after
+;; another, each as its type (u8, i32, i64, f32 or f64) has it; name is
+;; their address.
+(define-definer (data form)
+  (want-parts form 2 "(data name type value ...)")
+  (let* ([kind (or (assq (caddr form) data-kinds)
+                   (schwa-error "~s is not a type that data has"
+                                (caddr form)))]
+         [size (cadr kind)]
+         [values (map (lambda (v) (const-value v "data")) (cdddr form))]
+         [bv (make-bytevector (* size (length values)))])
+    (let loop ([values values] [i 0])
+      (unless (null? values)
+        ((cddr kind) bv i (car values))
+        (loop (cdr values) (+ i size))))
+    (def-const! (cadr form) (static-data! bv 16))))
 
-;; (define-op (name arg ...) body ...) defines an operator: body is Chez
-;; code that returns a node, from its operands' nodes, so that it can
-;; choose an instruction by their types.
-(define-syntax define-op
-  (syntax-rules ()
-    [(_ (name . args) body ...)
-     (def! 'name (make-op 'name (lambda args body ...) #f *lib*))]))
+;; (string-file name "file") places a file's text in memory as a string,
+;; whose address name then is. The file is beside the library's own.
+(define-definer (string-file form)
+  (want-parts form 2 "(string-file name \"file\")")
+  (let ([path (string-append (path-parent (lib-path *lib*)) "/"
+                             (caddr form))])
+    (unless (file-exists? path)
+      (schwa-error "there is no file ~a" path))
+    (def-const! (cadr form) (intern-string! (read-file path)))))
+
+;; (macro (name pattern ...) template ...) defines a macro of one rule;
+;; (macro name [(name pattern ...) template ...] ...) one of several.
+(define-definer (macro form)
+  (want-parts form 2 "(macro (name pattern ...) template ...)")
+  (let ([head (cadr form)])
+    (if (pair? head)
+        (def! (car head)
+              (make-macro (car head) (list (cons head (cddr form))) *lib*))
+        (begin
+          (for-each
+           (lambda (rule)
+             (unless (and (pair? rule) (pair? (car rule)))
+               (schwa-error "~a is not a rule, [(name pattern ...) \
+                             template ...]"
+                            (short-form rule))))
+           (cddr form))
+          (def! head (make-macro head (cddr form) *lib*))))))
 
 ;; (expose "name" function) exports a function to the host.
 (define *exports* '())                  ; (("name" . function) ...)
@@ -928,9 +1177,18 @@
       (schwa-error "the export ~s names no function" string))
     (set! *exports* (cons (cons string d) *exports*))))
 
-(define-syntax expose
-  (syntax-rules ()
-    [(_ string name) (expose! string 'name)]))
+(define-definer (expose form)
+  (want-parts form 2 "(expose \"name\" function)")
+  (expose! (cadr form) (caddr form)))
+
+;; (test name form ...) defines a function that the module exports as
+;; "test:name". It returns 0 if every check in it holds, or else the
+;; number of the first check that doesn't, counting from 1.
+(define-definer (test form)
+  (want-parts form 1 "(test name form ...)")
+  (let ([f (sym "test:" (cadr form))])
+    (def-func! f '() (append '(-> i32) (cddr form) '(0)))
+    (expose! (symbol->string f) f)))
 
 ;;; -- layouts
 
@@ -948,21 +1206,21 @@
 ;; (layout name [field type] ...) describes a record in memory: name.size
 ;; is its size, and (name.field address) reads a field and is a place for
 ;; set!. A field of type (bytes n) is room for n bytes, and its operator
-;; returns its address. Returns the size.
+;; returns its address.
 (define (def-layout! name fields)
   (let loop ([fields fields] [at 0] [most 1] [names '()])
     (if (null? fields)
-        (let ([size (align-up at most)] [size-name (sym name ".size")])
-          (def-const! size-name size)
+        (let ([size-name (sym name ".size")])
+          (def-const! size-name (align-up at most))
           (def! name
                 (make-layout-def name (reverse (cons size-name names))
-                                 *lib*))
-          size)
+                                 *lib*)))
         (let* ([field (caar fields)]
                [type (cadar fields)]
                [who (sym name "." field)])
           (if (pair? type)
-              (let ([at (align-up at 4)])
+              (let ([at (align-up at 4)]
+                    [bytes (const-value (cadr type) "a field's size")])
                 (def! who
                       (make-op who
                                (lambda (p)
@@ -973,7 +1231,7 @@
                                                 (i32.const ,at)))
                                   'i32))
                                #f *lib*))
-                (loop (cdr fields) (+ at (cadr type)) (max most 4)
+                (loop (cdr fields) (+ at bytes) (max most 4)
                       (cons who names)))
               (let* ([kind (or (assq type field-kinds)
                                (schwa-error "~s is not a field's type"
@@ -998,21 +1256,20 @@
                 (loop (cdr fields) (+ at size) (max most size)
                       (cons who names))))))))
 
-(define-syntax layout
-  (lambda (x)
-    (syntax-case x ()
-      [(_ name field ...)
-       (with-syntax ([size (datum->syntax
-                            #'name
-                            (sym (syntax->datum #'name) ".size"))])
-         #'(define size (def-layout! 'name `(field ...))))])))
+(define-definer (layout form)
+  (want-parts form 1 "(layout name [field type] ...)")
+  (for-each
+   (lambda (f)
+     (unless (and (list? f) (= (length f) 2) (symbol? (car f)))
+       (schwa-error "a field is [name type], not ~s" f)))
+   (cddr form))
+  (def-layout! (cadr form) (cddr form)))
 
 ;;; ---------------------------------------------------------------- linking
 
 (define (expand-fn! f)
   (fluid-let ([*cur-fn* f]
               [*cur-forms* '()]
-              [*ctx* (make-ctx (fn-body-lib f) #f #f #f #f)]
               [*locals* '()]
               [*local-names* (make-eq-hashtable)]
               [*refs* '()]

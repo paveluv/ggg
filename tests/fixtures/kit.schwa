@@ -14,7 +14,7 @@
 (func (helper [x f32]) -> f32
   (* x 2.0))
 
-(macro (kit-twice x) `(helper ,x))
+(macro (kit-twice x) (helper x))
 
 (var kit-count i32 0)
 

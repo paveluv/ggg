@@ -180,10 +180,10 @@
 
 ;;; ---------------------------------------------------------------- the module
 
-(define (id? x)
+(define (wat-id? x)
   (and (symbol? x) (char=? (string-ref (symbol->string x) 0) #\$)))
 
-(define (id-name x)
+(define (wat-id-name x)
   (let ([s (symbol->string x)])
     (substring s 1 (string-length s))))
 
@@ -195,13 +195,13 @@
 ;; Returns the declarations in (param ...) or (local ...) as
 ;; ((name . type) ...), a name being #f where none is given.
 (define (parse-decls xs)
-  (if (and (pair? xs) (id? (car xs)))
+  (if (and (pair? xs) (wat-id? (car xs)))
       (list (cons (car xs) (cadr xs)))
       (map (lambda (t) (cons #f t)) xs)))
 
 (define (parse-func form import)
   (let* ([rest (cdr form)]
-         [name (and (pair? rest) (id? (car rest)) (car rest))])
+         [name (and (pair? rest) (wat-id? (car rest)) (car rest))])
     (let loop ([rest (if name (cdr rest) rest)]
                [exports '()] [params '()] [results '()] [locals '()])
       (let ([kind (and (pair? rest) (pair? (car rest)) (caar rest))])
@@ -248,7 +248,7 @@
          [funcs (append imported defined)]
          [func-names (map afunc-name funcs)]
          [globals (of 'global)]
-         [global-names (map (lambda (g) (and (id? (cadr g)) (cadr g)))
+         [global-names (map (lambda (g) (and (wat-id? (cadr g)) (cadr g)))
                             globals)]
          [memories (of 'memory)]
          [types '()])
@@ -261,7 +261,7 @@
             [(equal? (car ts) sig) i]
             [else (loop (cdr ts) (+ i 1))]))))
     (define (index who x names)
-      (cond [(id? x) (or (index-of x names)
+      (cond [(wat-id? x) (or (index-of x names)
                          (asm-error "~a ~s is not defined" who x))]
             [else (parse-int x)]))
     (define (func-index x) (index "the function" x func-names))
@@ -274,7 +274,7 @@
       ;; splits what follows a block's head: its label, its result's type
       ;; and its body
       (define (block-parts rest)
-        (let* ([label (and (pair? rest) (id? (car rest)) (car rest))]
+        (let* ([label (and (pair? rest) (wat-id? (car rest)) (car rest))]
                [rest (if label (cdr rest) rest)]
                [result (and (pair? rest) (pair? (car rest))
                             (eq? (caar rest) 'result)
@@ -325,7 +325,7 @@
           (asm-error "~s takes one immediate, not ~s" name immediates))
         (car immediates))
       (define (label-index x)
-        (if (id? x)
+        (if (wat-id? x)
             (or (index-of x labels) (asm-error "no label ~s here" x))
             (parse-int x)))
       (define (put-opcode code)
@@ -486,7 +486,7 @@
              (lambda (m)
                (let ([limits (map parse-int
                                   (filter (lambda (x)
-                                            (and (symbol? x) (not (id? x))))
+                                            (and (symbol? x) (not (wat-id? x))))
                                           (cdr m)))])
                  (put-u8 out (if (null? (cdr limits)) 0 1))
                  (for-each (lambda (n) (put-uleb out n)) limits)))
@@ -497,7 +497,7 @@
           (lambda (out)
             (for-each
              (lambda (g)
-               (let* ([rest (if (id? (cadr g)) (cddr g) (cdr g))]
+               (let* ([rest (if (wat-id? (cadr g)) (cddr g) (cdr g))]
                       [type (car rest)]
                       [mut? (and (pair? type) (eq? (car type) 'mut))])
                  (put-u8 out (type-code (if mut? (cadr type) type)))
@@ -552,7 +552,7 @@
                  (put-uleb out (length named))
                  (for-each (lambda (n)
                              (put-uleb out (car n))
-                             (put-name out (id-name (cdr n))))
+                             (put-name out (wat-id-name (cdr n))))
                            named)))
              (put-name out "name")
              (put-u8 out 1)

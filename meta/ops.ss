@@ -1,8 +1,19 @@
-;;; meta/prelude.ss — schwa's own words, which every library can name:
-;;; the operators that choose an instruction by their operands' types,
-;;; the conversions, and the forms for control. Each stands for the one
-;;; WAT instruction, or the few, that it names; nothing here runs in the
-;;; module.
+;;; meta/ops.ss — schwa's operators, which every library can name: the
+;;; ones that choose an instruction by their operands' types, and the
+;;; conversions. Each stands for the one WAT instruction, or the few,
+;;; that it names; nothing here runs in the module.
+;;;
+;;; An operator whose operands are all literals is worked out here, as
+;;; the module is built. A literal is a whole number or a float: whole
+;;; numbers stay exact, and one divided by another is whole if it goes
+;;; evenly and a float if not.
+
+;; (define-op (name operand ...) body ...) defines an operator: body
+;; returns a node, from its operands' nodes.
+(define-syntax define-op
+  (syntax-rules ()
+    [(_ (name . args) body ...)
+     (def! 'name (make-op 'name (lambda args body ...) #f *lib*))]))
 
 ;; Returns the one type that the nodes with a type have, or lit if all
 ;; are literals.
@@ -69,7 +80,17 @@
 (define-op (* a . more) (fold-left mul2 a more))
 (define-op (- a . more)
   (if (null? more) (negate a) (fold-left sub2 a more)))
-(define-op (/ a b) (binary '/ / 'div_s 'div #f a b))
+;; Returns a over b as a literal: whole if it goes evenly.
+(define (lit/ a b)
+  (let ([q (/ a b)])
+    (if (and (exact? q) (not (integer? q))) (inexact q) q)))
+
+;; Returns the square root of a literal, which may not be negative.
+(define (lit-sqrt x)
+  (when (< x 0) (schwa-error "sqrt: ~s is negative" x))
+  (sqrt x))
+
+(define-op (/ a b) (binary '/ lit/ 'div_s 'div #f a b))
 (define-op (/u a b) (binary '/u quotient 'div_u #f #f a b))
 (define-op (rem a b) (binary 'rem remainder 'rem_s #f #f a b))
 (define-op (rem-u a b) (binary 'rem-u remainder 'rem_u #f #f a b))
@@ -83,7 +104,7 @@
           #f 'copysign #f a b))
 
 (define-op (abs x) (unary 'abs abs #f 'abs x))
-(define-op (sqrt x) (unary 'sqrt sqrt #f 'sqrt x))
+(define-op (sqrt x) (unary 'sqrt lit-sqrt #f 'sqrt x))
 (define-op (floor x) (unary 'floor floor #f 'floor x))
 (define-op (ceil x) (unary 'ceil ceiling #f 'ceil x))
 (define-op (trunc x) (unary 'trunc truncate #f 'trunc x))
@@ -119,24 +140,35 @@
       [(int-type? t) (make-node `(,(sym t ".eqz") ,(co x t 'not)) 'i32)]
       [else (schwa-error "not: not for ~a" t)])))
 
-;; and and or work out only the operands they need, left to right.
+;; and and or work out only the operands they need, left to right. A
+;; literal ahead of the others settles it here, or drops out.
 (define-op (and a . more)
   (let loop ([a a] [more more])
-    (if (null? more)
-        (make-node (co a 'i32 'and) 'i32)
-        (make-node `(if (result i32) ,(co a 'i32 'and)
-                        (then ,(co (loop (car more) (cdr more)) 'i32 'and))
-                        (else (i32.const 0)))
-                   'i32))))
+    (cond
+      [(null? more) (if (lit? a) a (make-node (co a 'i32 'and) 'i32))]
+      [(lit? a)
+       (if (eqv? (lit-value a) 0)
+           (make-node 0 'lit)
+           (loop (car more) (cdr more)))]
+      [else
+       (make-node `(if (result i32) ,(co a 'i32 'and)
+                       (then ,(co (loop (car more) (cdr more)) 'i32 'and))
+                       (else (i32.const 0)))
+                  'i32)])))
 
 (define-op (or a . more)
   (let loop ([a a] [more more])
-    (if (null? more)
-        (make-node (co a 'i32 'or) 'i32)
-        (make-node `(if (result i32) ,(co a 'i32 'or)
-                        (then (i32.const 1))
-                        (else ,(co (loop (car more) (cdr more)) 'i32 'or)))
-                   'i32))))
+    (cond
+      [(null? more) (if (lit? a) a (make-node (co a 'i32 'or) 'i32))]
+      [(lit? a)
+       (if (eqv? (lit-value a) 0)
+           (loop (car more) (cdr more))
+           (make-node 1 'lit))]
+      [else
+       (make-node `(if (result i32) ,(co a 'i32 'or)
+                       (then (i32.const 1))
+                       (else ,(co (loop (car more) (cdr more)) 'i32 'or)))
+                  'i32)])))
 
 ;;; ---------------------------------------------------------------- bits
 
@@ -185,66 +217,3 @@
 ;; The same from a whole number without a sign.
 (define-op (f32-u x) (convert 'f32 x '((i32 . f32.convert_i32_u))))
 (define-op (i64-u x) (convert 'i64 x '((i32 . i64.extend_i32_u))))
-
-;;; ---------------------------------------------------------------- control
-
-(macro (when test . body) `(if ,test (then ,@body)))
-(macro (unless test . body) `(if (not ,test) (then ,@body)))
-
-;; (cond [test form ...] ... [else form ...])
-(macro (cond . clauses)
-  (let loop ([clauses clauses])
-    (cond
-      [(null? clauses) '(begin)]
-      [(eq? (caar clauses) 'else) `(begin ,@(cdar clauses))]
-      [(null? (cdr clauses))
-       `(if ,(caar clauses) (then ,@(cdar clauses)))]
-      [else `(if ,(caar clauses)
-                 (then ,@(cdar clauses))
-                 (else ,(loop (cdr clauses))))])))
-
-(macro (while test . body)
-  (let ([out (fresh 'out)] [top (fresh 'top)])
-    `(block ,out
-       (loop ,top
-         (br_if ,out (not ,test))
-         ,@body
-         (br ,top)))))
-
-;; (for (i from to) form ...) runs the forms with i, an i32, from `from`
-;; up to but not including `to`, which is worked out once.
-(macro (for spec . body)
-  (let ([i (car spec)]
-        [end (fresh 'end)] [out (fresh 'out)] [top (fresh 'top)])
-    `(let ([,i i32 ,(cadr spec)]
-           [,end i32 ,(caddr spec)])
-       (block ,out
-         (loop ,top
-           (br_if ,out (i32.ge_s ,i ,end))
-           ,@body
-           (set! ,i (i32.add ,i 1))
-           (br ,top))))))
-
-(macro (inc! place . by)
-  `(set! ,place (+ ,place ,(if (null? by) 1 (car by)))))
-(macro (dec! place . by)
-  `(set! ,place (- ,place ,(if (null? by) 1 (car by)))))
-
-;;; ---------------------------------------------------------------- tests
-;;; (test name form ...) defines a function that the module exports as
-;;; "test:name". It returns 0 if every check in it holds, or else the
-;;; number of the first check that doesn't, counting from 1.
-
-(define-syntax test
-  (syntax-rules ()
-    [(_ name . body)
-     (let ([f (sym "test:" 'name)])
-       (def-func! f '() (append '(-> i32) `body '(0)))
-       (expose! (symbol->string f) f))]))
-
-(macro (check test)
-  (set! *checks* (+ *checks* 1))
-  `(if (not ,test) (then (return ,*checks*))))
-
-(macro (check-near a b eps)
-  `(check (< (abs (- ,a ,b)) ,eps)))
