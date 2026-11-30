@@ -3,7 +3,8 @@
 ;;; follows the mouse (or the arrow keys) catches the fireflies that are
 ;;; lit; a dark one slips through, and a moth cracks the jar: after three
 ;;; cracks it breaks. Every ten fireflies make a level, which brings one
-;;; more moth and makes all the moths faster.
+;;; more moth and makes all the moths faster. The first game waits for a
+;;; click or a key, so that no jar breaks before its player has looked.
 ;;;
 ;;; The game is one of a kind in its module, so its state is globals and
 ;;; static buffers: nothing is allocated as it plays.
@@ -14,6 +15,9 @@
 ;; The jar's radius, and how near a bug's middle must come to touch it.
 (const ff-jar-r 24.0)
 (const ff-reach 30.0)
+
+;; How fast the jar moves at most, in pixels a second.
+(const ff-jar-speed 800.0)
 
 ;; The cracks a lost life leaves in the jar: three of four points each,
 ;; as x and y from its middle.
@@ -37,6 +41,7 @@
 (var ff-hurt f32 0.0)                   ; seconds left of a crack's shake
 (var ff-banner f32 0.0)                 ; seconds left of the level's name
 (var ff-last f64 -1.0)                  ; the last frame's time, or -1
+(var ff-started i32 0)                  ; whether the first game has begun
 
 ;; A firefly or a moth: where it is and where it heads, how fast it
 ;; flies, and its phase: where a firefly is in its blinking (lit for lit
@@ -199,7 +204,7 @@
                (ff-turn a x y (/ ff-w 2.0) (/ top 2.0) (* 3.0 dt))
                a)]
         [pull (+ 0.2 (* 0.12 (f32 (rem ff-score 10))))]
-        [a (if (and moth (not (ff-over?)))
+        [a (if (and moth ff-started (not (ff-over?)))
                (ff-turn a x y ff-x ff-y (* dt pull))
                a)]
         [v (if moth
@@ -210,12 +215,12 @@
     (set! (ff-bug.y b) (+ y (* v dt (sin a))))))
 
 ;; Moves the jar toward where it heads, about a tenth of a second behind,
-;; and no faster than 600 pixels a second: glass has some weight.
+;; and no faster than its speed: glass has some weight.
 (func (ff-jar-step! [dt f32])
   (let ([dx (- ff-tx ff-x)]
         [dy (- ff-ty ff-y)]
         [d (sqrt (+ (* dx dx) (* dy dy)))]
-        [step (min (* d (min 1.0 (* 10.0 dt))) (* 600.0 dt))])
+        [step (min (* d (min 1.0 (* 10.0 dt))) (* ff-jar-speed dt))])
     (when (> d 0.0)
       (inc! ff-x (* step (/ dx d)))
       (inc! ff-y (* step (/ dy d))))))
@@ -263,7 +268,8 @@
     (set! ff-spark-count kept)))
 
 ;; Moves the game dt seconds on. A broken jar lies still while the bugs
-;; fly on.
+;; fly on; before the first game begins the jar moves, and touches
+;; nothing.
 (func (ff-step! [dt f32])
   (inc! ff-clock dt)
   (set! ff-hurt (max 0.0 (- ff-hurt dt)))
@@ -273,7 +279,13 @@
     (ff-fly! (ff-bug-at i) dt))
   (unless (ff-over?)
     (ff-jar-step! dt)
-    (ff-touch!)))
+    (when ff-started (ff-touch!))))
+
+;; Begins the first game, or a new one once the jar is broken.
+(func (ff-begin!)
+  (when (or (not ff-started) (ff-over?))
+    (set! ff-started 1)
+    (ff-restart!)))
 
 ;;; ---------------------------------------------------------------- input
 
@@ -454,9 +466,19 @@
 (func (ff-text-centered [cx f32] [y f32] [s i32] [p paint] [f i32])
   (drop (draw-text (- cx (/ (text-width s f) 2.0)) y s p f)))
 
-;; Draws the catches, the level and the lives left along the top; the
-;; level's name as the level starts; and the score once the jar is
-;; broken.
+;; Draws the panel that words about the game are written on, in the
+;; field's middle, and returns its top.
+(func (ff-draw-panel [w f32] [h f32]) -> f32
+  (let ([pw (min 420.0 (- w 32.0))]
+        [left (/ (- w pw) 2.0)]
+        [top (- (/ h 2.0) 80.0)])
+    (fill-round-box left top pw 160.0 (alpha (rgb #x04071a) 0.75) 16.0)
+    (stroke-box left top pw 160.0 (alpha (rgb #xd8ecff) 0.3) 1.0 16.0)
+    top))
+
+;; Draws the catches, the level and the lives left along the top; how to
+;; play before the first game begins; the level's name as a level
+;; starts; and the score once the jar is broken.
 (func (ff-draw-words [w f32] [h f32])
   (let ([level (string-of "Level " (int ff-level))]
         [mid (/ w 2.0)])
@@ -469,13 +491,17 @@
           (fill-circle x 22.0 7.0 (alpha (rgb #xd8ecff) 0.3)))
         (stroke-circle x 22.0 7.0 (alpha (rgb #xd8ecff) 0.8) 1.5)))
     (cond
+      [(not ff-started)
+       (let ([top (ff-draw-panel w h)])
+         (ff-text-centered mid (+ top 20.0) "Fireflies" (rgb #xf4f0ff)
+                           ff-big)
+         (ff-text-centered mid (+ top 76.0)
+                           "The jar follows the mouse, or the arrow keys"
+                           (rgb #xeaff9a) ff-small)
+         (ff-text-centered mid (+ top 110.0) "A click or any key to play"
+                           (rgb #xa8aecc) ff-small))]
       [(ff-over?)
-       (let ([pw (min 420.0 (- w 32.0))]
-             [left (/ (- w pw) 2.0)]
-             [top (- (/ h 2.0) 80.0)])
-         (fill-round-box left top pw 160.0 (alpha (rgb #x04071a) 0.75)
-                         16.0)
-         (stroke-box left top pw 160.0 (alpha (rgb #xd8ecff) 0.3) 1.0 16.0)
+       (let ([top (ff-draw-panel w h)])
          (ff-text-centered mid (+ top 20.0) "The jar broke" (rgb #xf4f0ff)
                            ff-big)
          (ff-text-centered
@@ -524,20 +550,20 @@
   (ff-draw-jar)
   (ff-draw-words w h))
 
-;; The jar heads where the pointer is; a click starts a new game once the
-;; jar is broken.
+;; The jar heads where the pointer is; a click begins the first game, or
+;; a new one once the jar is broken.
 (func (app-pointer [what i32] [x f32] [y f32] [button i32])
-  (cond
-    [(and (= what pointer-down) (ff-over?)) (ff-restart!)]
-    [(!= what pointer-up) (ff-head! x y)]))
+  (when (= what pointer-down) (ff-begin!))
+  (unless (= what pointer-up) (ff-head! x y)))
 
-;; An arrow key heads the jar one step its way, one step per key repeat;
-;; Space or Return starts a new game once the jar is broken.
+;; Any key begins the first game. After that an arrow key heads the jar
+;; one step its way, one step per key repeat, and Space or Return starts
+;; a new game once the jar is broken.
 (func (app-key [key i32])
   (cond
+    [(not ff-started) (ff-begin!)]
     [(= key key-left) (ff-nudge! -1.0 0.0)]
     [(= key key-right) (ff-nudge! 1.0 0.0)]
     [(= key key-up) (ff-nudge! 0.0 -1.0)]
     [(= key key-down) (ff-nudge! 0.0 1.0)]
-    [(or (= key key-space) (= key key-return))
-     (when (ff-over?) (ff-restart!))]))
+    [(or (= key key-space) (= key key-return)) (ff-begin!)]))

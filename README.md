@@ -26,7 +26,8 @@ python3 -m http.server 8417  # any static server, at the tree's root
 ```
 
 Then open `http://localhost:8417/host/` (`?app=name` picks a module;
-Fireflies is the default). The mouse or the arrow keys move the jar.
+Fireflies is the default). A click or a key begins the game, and the
+mouse or the arrow keys move the jar.
 
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
@@ -111,7 +112,7 @@ declares `app-draw`, an app defines it, and the call between them is a
 direct one.
 
 A module holds only what its exports to the host reach. Fireflies is
-17.7 KB, about 6 KB of which is the shader's source, and a frame costs
+18.1 KB, about 6 KB of which is the shader's source, and a frame costs
 it about 60 microseconds on the CPU, the host's calls to the GPU
 included.
 
