@@ -33,6 +33,11 @@ mouse or the arrow keys move the jar.
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
 
+`demo/` holds the page and the built modules side by side, kept in the
+repository so that it can be served as it is, with no build: GitHub
+Pages serves it at `demo/` under the repository's address. `./build
+demo` makes it again from the sources.
+
 `tools/shot.mjs` runs a module in headless Chromium and saves a frame as
 the GPU drew it. Its header lists what it can do first (wait, move the
 mouse, press keys, run JavaScript):
@@ -52,6 +57,7 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name.
 - `host/`: the browser's side, the only code that isn't WebAssembly.
+- `demo/`: a built copy of the host's page and the modules, to serve.
 - `tests/`, `tools/`.
 
 ## Libraries

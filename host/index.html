@@ -16,16 +16,20 @@
 <canvas id="screen"></canvas>
 <div id="note"></div>
 <script type="module">
-  // Runs an app of the stack full-window: ?app=name loads out/name.wasm,
-  // and &headless draws its frames where only a test reads them.
+  // Runs a module of the stack full-window: ?app=name picks which, and
+  // &headless draws its frames where only a test reads them.
   import { boot } from './ggg.js';
+
+  // Where the built modules are from this page. The copy of the page in
+  // demo/ has them beside it (./build demo).
+  const modules = '../out';
 
   const query = new URLSearchParams(location.search);
   const app = query.get('app') ?? 'fireflies';
   document.title = app;
   try {
     window.ggg = await boot(document.getElementById('screen'),
-                            `../out/${app}.wasm`,
+                            `${modules}/${app}.wasm`,
                             { headless: query.has('headless') });
   } catch (e) {
     const note = document.getElementById('note');

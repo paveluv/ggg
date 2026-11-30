@@ -10,7 +10,8 @@
 //     --eval JS     JavaScript to run in the page before the steps, where
 //                   ggg.exports is the module's exports
 //     --page PATH   another page of the tree to load, in place of the
-//                   host's: its text is printed, and no picture taken
+//                   host's: its text is printed, and a picture taken if
+//                   it runs a module
 //
 // It serves the tree itself, prints what the page logs, and then the
 // frames and records the host counted. It talks to Chromium over the
@@ -171,12 +172,13 @@ try {
     if (ran.exceptionDetails) throw new Error('--eval threw');
   }
   for (const s of steps) await step(s);
+  const runs = await send('Runtime.evaluate', { expression: '!!window.ggg' });
   const state = await send('Runtime.evaluate', {
     expression: 'window.ggg ? JSON.stringify({ frames: ggg.frames, ' +
       'records: ggg.records }) : document.body.innerText',
   });
   console.log(state.result.value);
-  if (!page) {
+  if (runs.result.value) {
     const shot = await send('Runtime.evaluate',
                             { expression: picture, awaitPromise: true });
     if (!shot.result.value) throw new Error('the page gave no picture');

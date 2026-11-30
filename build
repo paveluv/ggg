@@ -4,18 +4,43 @@
 #   ./build              the apps and the games (apps/, games/)
 #   ./build fireflies    one of them
 #   ./build test         the tests, and runs them
+#   ./build demo         the apps and the games, and then demo/: the
+#                        host's page and their modules side by side,
+#                        which is kept in the repository to be served
+#                        as it is (GitHub Pages)
 set -e
 cd "$(dirname "$0")"
+
+# The files of the apps and the games.
+tops() {
+  for top in apps/*.schwa games/*.schwa; do
+    [ -e "$top" ] && echo "$top"
+  done
+  true
+}
+
 case "${1:-all}" in
   all)
-    for top in apps/*.schwa games/*.schwa; do
-      [ -e "$top" ] && scheme --script meta/build.ss "$top"
+    for top in $(tops); do
+      scheme --script meta/build.ss "$top"
     done ;;
   test)
     scheme --script tests/sources.ss
     scheme --script tests/meta.ss
     scheme --script meta/build.ss tests/units.schwa
     node tools/test.mjs out/units.wasm ;;
+  demo)
+    "$0" all
+    mkdir -p demo
+    cp host/ggg.js demo/ggg.js
+    # the demo's page finds the modules beside it
+    sed "s|const modules = '../out';|const modules = '.';|" \
+      host/index.html > demo/index.html
+    for top in $(tops); do
+      name="$(basename "$top" .schwa)"
+      cp "out/$name.wasm" "demo/$name.wasm"
+      echo "demo/$name.wasm"
+    done ;;
   *)
     for top in "apps/$1.schwa" "games/$1.schwa"; do
       if [ -e "$top" ]; then
