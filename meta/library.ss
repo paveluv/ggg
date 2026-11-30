@@ -1,0 +1,218 @@
+;;; meta/library.ss — schwa's libraries: finding a library's file, and
+;;; giving its code the names it imports.
+;;;
+;;; A file begins with its header, and the rest of the file is its
+;;; definitions:
+;;;
+;;;   (library (ggg gfx)
+;;;     (layer gfx)
+;;;     (import (ggg base) (ggg math))
+;;;     (export fill-box draw-text paint ...))
+;;;
+;;; The library (ggg gfx) is the file ggg/gfx.schwa, from the tree's root,
+;;; and a library's parts are libraries in the folder of its name:
+;;; (ggg gfx text) would be ggg/gfx/text.schwa. Building a module starts
+;;; from one library, an app's, and loads what it imports, each library
+;;; once.
+;;;
+;;;   layer    the library's layer (schwa.ss); the top one if left out, as
+;;;            an app's or a game's is.
+;;;   import   each library named gives its exports. (only library name
+;;;            ...) gives those names, and (except library name ...) the
+;;;            others. Two imports may not give one name two meanings.
+;;;   export   the names that other libraries see: the library's own, or
+;;;            names it imports and hands on, as a kit does its parts'.
+;;;            A layout's name stands for all the names it defines.
+;;;
+;;; A test may import (internals library): everything the library
+;;; defines, exported or not, with leave to set its globals. So a library
+;;; exports nothing for a test's sake.
+
+(define *libs* (make-hashtable equal-hash equal?))  ; name -> library
+
+;; Returns the file of the library named, as (ggg gfx) -> ggg/gfx.schwa.
+(define (library-path name)
+  (let loop ([parts (map symbol->string name)] [path ""])
+    (cond
+      [(null? parts) (string-append path ".schwa")]
+      [(string=? path "") (loop (cdr parts) (car parts))]
+      [else (loop (cdr parts) (string-append path "/" (car parts)))])))
+
+;; Returns the name of the library in the file at path.
+(define (path->library-name path)
+  (let ([stem (path-root path)])
+    (let loop ([i 0] [from 0] [parts '()])
+      (cond
+        [(= i (string-length stem))
+         (reverse (cons (string->symbol (substring stem from i)) parts))]
+        [(char=? (string-ref stem i) #\/)
+         (loop (+ i 1) (+ i 1)
+               (cons (string->symbol (substring stem from i)) parts))]
+        [else (loop (+ i 1) from parts)]))))
+
+;;; ---------------------------------------------------------------- reading
+;;; A file's forms are read with where they are, so that an error can say
+;;; which line it is about.
+
+(define (read-forms path)
+  (let* ([bytes (open-file-input-port path)]
+         [file (make-source-file-descriptor path bytes #t)]
+         [text (transcoded-port bytes (make-transcoder (utf-8-codec)))])
+    (let loop ([at 0] [forms '()])
+      (let-values ([(x at) (get-datum/annotations text file at)])
+        (if (eof-object? x)
+            (begin (close-port text) (reverse forms))
+            (loop at (cons x forms)))))))
+
+(define (form-datum x)
+  (if (annotation? x) (annotation-stripped x) x))
+
+;; Returns the line a form read by read-forms starts on, or #f.
+(define (form-line x)
+  (and (annotation? x)
+       (call-with-values
+           (lambda ()
+             (locate-source-object-source (annotation-source x) #t #t))
+         (case-lambda
+           [() #f]
+           [(path line char) line]))))
+
+;;; ---------------------------------------------------------------- importing
+
+;; Splits an import: the library's name, how much of it is wanted (all,
+;; only, except or internals), and the names listed.
+(define (import-spec spec)
+  (if (and (pair? spec) (memq (car spec) '(only except internals))
+           (pair? (cdr spec)) (pair? (cadr spec)))
+      (values (cadr spec) (car spec) (cddr spec))
+      (values spec 'all '())))
+
+;; Returns the names that a listed name stands for among the definitions
+;; in table: itself, and with a layout's name the names it defines.
+(define (listed-names table name from)
+  (let ([d (hashtable-ref table name #f)])
+    (cond
+      [(not d) (schwa-error "~a doesn't export ~s" (lib-label from) name)]
+      [(layout-def? d) (cons name (layout-def-names d))]
+      [else (list name)])))
+
+;; Gives a library's code a name that an import brings. A constant is
+;; given to its Chez code too.
+(define (import-name! lib name d)
+  (let ([old (lib-ref lib name)])
+    (cond
+      [(eq? old d) (void)]
+      [old (schwa-error "~s comes from both ~a and ~a" name
+                        (lib-label (def-lib old)) (lib-label (def-lib d)))]
+      [else
+       (hashtable-set! (lib-scope lib) name d)
+       (when (konst? d)
+         (define-top-level-value name (konst-value d) (lib-env lib)))])))
+
+(define (import! lib spec)
+  (let-values ([(name kind names) (import-spec spec)])
+    (let* ([from (load-library! name)]
+           [table (if (eq? kind 'internals)
+                      (lib-defs from)
+                      (lib-exports from))]
+           [listed (apply append
+                          (map (lambda (n) (listed-names table n from))
+                               names))])
+      (unless (layer-may-import? (lib-layer lib) (lib-layer from))
+        (schwa-error "~a, of layer ~s, may not import ~a, of layer ~s"
+                     (lib-label lib) (lib-layer lib) (lib-label from)
+                     (lib-layer from)))
+      (when (eq? kind 'internals)
+        (unless (eq? (car (lib-name lib)) 'tests)
+          (schwa-error "only a test is given a library's internals"))
+        (lib-internals-set! lib (cons from (lib-internals lib))))
+      (let-values ([(keys defs) (hashtable-entries table)])
+        (vector-for-each
+         (lambda (n d)
+           (when (case kind
+                   [(only) (memq n listed)]
+                   [(except) (not (memq n listed))]
+                   [else #t])
+             (import-name! lib n d)))
+         keys defs)))))
+
+(define (export! lib name)
+  (define (give! name)
+    (let ([d (hashtable-ref (lib-scope lib) name #f)])
+      (when d (hashtable-set! (lib-exports lib) name d))
+      d))
+  (let ([d (give! name)])
+    (unless d
+      (schwa-error "~a exports ~s, which it neither defines nor imports"
+                   (lib-label lib) name))
+    (when (layout-def? d)
+      (for-each give! (layout-def-names d)))))
+
+;;; ---------------------------------------------------------------- loading
+
+;; Evaluates one of a library's forms, which is Chez code, in the
+;; library's own Chez environment.
+(define (eval-form lib x)
+  (fluid-let ([*cur-where* (let ([line (form-line x)])
+                             (if line
+                                 (format "~a:~a" (lib-path lib) line)
+                                 (lib-path lib)))])
+    (guard (c [(not (schwa-error? c)) (schwa-error "~a" (condition-text c))])
+      (eval x (lib-env lib)))))
+
+;; Makes the library named from its forms, the header first, and returns
+;; it. Its Chez code gets a copy of this environment, where the meta
+;; layer is: what it defines there is its own.
+(define (load-library-forms! name path forms)
+  (let* ([header (and (pair? forms) (form-datum (car forms)))]
+         [clauses (if (and (pair? header) (eq? (car header) 'library)
+                           (pair? (cdr header)) (equal? (cadr header) name))
+                      (cddr header)
+                      (fluid-let ([*cur-where* path])
+                        (schwa-error "the file doesn't begin (library ~s ...)"
+                                     name)))]
+         [lib (make-lib name path (top-layer)
+                        (copy-environment (interaction-environment) #t)
+                        (make-eq-hashtable) (make-eq-hashtable)
+                        (make-eq-hashtable) '() #f)])
+    ;; what the clauses of a kind hold, all together
+    (define (clause kind)
+      (apply append
+             (map cdr (filter (lambda (c) (eq? (car c) kind)) clauses))))
+    (hashtable-set! *libs* name lib)
+    (guard (c [#t (hashtable-delete! *libs* name) (raise c)])
+      (fluid-let ([*lib* lib]
+                  [*ctx* #f]
+                  [*cur-fn* #f]
+                  [*cur-forms* '()]
+                  [*cur-where* path])
+        (for-each
+         (lambda (c)
+           (unless (and (pair? c) (memq (car c) '(layer import export)))
+             (schwa-error "~s is no part of a library's header" c)))
+         clauses)
+        (let ([layers (clause 'layer)])
+          (when (pair? layers)
+            (layer-index (car layers))
+            (lib-layer-set! lib (car layers))))
+        (for-each (lambda (spec) (import! lib spec)) (clause 'import))
+        (for-each (lambda (x) (eval-form lib x)) (cdr forms))
+        (for-each (lambda (n) (export! lib n)) (clause 'export))))
+    (lib-ready?-set! lib #t)
+    lib))
+
+;; Returns the library named, loading its file if it isn't loaded yet.
+(define (load-library! name)
+  (cond
+    [(hashtable-ref *libs* name #f)
+     => (lambda (lib)
+          (unless (lib-ready? lib)
+            (schwa-error
+             "~s is imported while it loads: the imports go in a circle"
+             name))
+          lib)]
+    [else
+     (let ([path (library-path name)])
+       (unless (file-exists? path)
+         (schwa-error "there is no library ~s: no file ~a" name path))
+       (load-library-forms! name path (read-forms path)))]))

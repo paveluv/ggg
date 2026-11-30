@@ -1,0 +1,5 @@
+;;; tests/fixtures/circle.schwa — a library whose imports come back to
+;;; it, which the meta layer must refuse (tests/meta.ss).
+
+(library (tests fixtures circle)
+  (import (tests fixtures circle back)))

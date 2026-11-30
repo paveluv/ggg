@@ -1,0 +1,85 @@
+;;; ggg/shell.schwa — the shell: what a module of the stack is to its
+;;; host.
+;;; It exports the functions that the host calls (the screen's size, a
+;;; frame, the mouse, a key), keeps the screen, and runs a frame; the app
+;;; is what fills its hooks. An app names no host and no export: it draws
+;;; when the shell asks.
+;;;
+;;; The host calls "resize" first and whenever the screen changes, "init"
+;;; once, and then "frame" for each frame it wants.
+
+(library (ggg shell)
+  (layer shell)
+  (import (ggg base) (ggg host) (ggg gfx))
+  (export
+   screen-w screen-h now log
+   pointer-move pointer-down pointer-up
+   key-left key-right key-up key-down key-return key-escape key-space
+   ;; the hooks an app fills
+   app-init app-frame app-draw app-pointer app-key))
+
+(var screen-w f32 0.0)                  ; the screen, in logical pixels
+(var screen-h f32 0.0)
+(var screen-clear paint #xff000000)     ; what a frame is drawn over
+
+;; What a pointer did, for app-pointer.
+(const pointer-move 0)
+(const pointer-down 1)
+(const pointer-up 2)
+
+;; A key, for app-key: one of these, or the character it types.
+(const key-left 1)
+(const key-right 2)
+(const key-up 3)
+(const key-down 4)
+(const key-return 13)
+(const key-escape 27)
+(const key-space 32)
+
+;;; ---------------------------------------------------------------- hooks
+;;; What an app defines. A hook with a body here is the app's to leave
+;;; out.
+
+;; Makes the app, once the screen has its size.
+(hook (app-init))
+
+;; Moves the app on to time t, in milliseconds.
+(hook (app-frame [t f64]) (nop))
+
+;; Draws the app on a screen of w by h.
+(hook (app-draw [w f32] [h f32]))
+
+;; The pointer moved to (x, y), or a button went down or up there.
+(hook (app-pointer [what i32] [x f32] [y f32] [button i32]) (nop))
+
+;; A key went down, or repeats.
+(hook (app-key [key i32]) (nop))
+
+;;; ---------------------------------------------------------------- the host's
+
+;; Returns the time of day, in milliseconds.
+(func (now) -> f64 (host-now))
+
+(func (log [s i32]) (host-log s))
+
+(func (shell-resize [w f32] [h f32] [scale f32])
+  (set! screen-w w)
+  (set! screen-h h)
+  (gfx-scale! scale))
+
+(func (shell-init)
+  (gfx-init)
+  (app-init))
+
+(func (shell-frame [t f64])
+  (frame-reset!)
+  (app-frame t)
+  (gfx-begin)
+  (app-draw screen-w screen-h)
+  (gfx-present screen-clear))
+
+(expose "resize" shell-resize)
+(expose "init" shell-init)
+(expose "frame" shell-frame)
+(expose "pointer" app-pointer)
+(expose "key" app-key)

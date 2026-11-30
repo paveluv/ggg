@@ -1,0 +1,104 @@
+;;; ggg/base.schwa — the bottom layer: memory that lasts a frame, and
+;;; strings. Nothing here knows of a host or a screen.
+;;;
+;;; The stack has no collector. Memory is of three kinds, and a library
+;;; says which it means:
+;;;   static   a buffer at a fixed address, laid out as a module is built
+;;;            (buffer, data, a string written in the code);
+;;;   frame    bytes handed out here and taken back all at once, when the
+;;;            next frame begins;
+;;;   heap     above heap-base, for a library that needs to grow; nothing
+;;;            uses it yet.
+
+(library (ggg base)
+  (layer base)
+  (export imax
+          frame-reset! frame-alloc
+          str-len str-byte str=? string-of))
+
+(func (imax [a i32] [b i32]) -> i32 (select a b (> a b)))
+
+;;; ---------------------------------------------------------------- the frame
+
+(const frame-bytes 65536)
+(buffer frame-arena frame-bytes)
+(const frame-end (+ frame-arena frame-bytes))
+(var frame-top i32 frame-arena)
+
+;; Takes back everything the frame handed out.
+(func (frame-reset!)
+  (set! frame-top frame-arena))
+
+;; Returns the address of n bytes that last until the next frame, at a
+;; multiple of 8. Asking for more than a frame has is a mistake in the
+;; program, and traps.
+(func (frame-alloc [n i32]) -> i32
+  (let ([at (bit-and (+ frame-top 7) -8)])
+    (when (>u (+ at n) frame-end) (unreachable))
+    (set! frame-top (+ at n))
+    at))
+
+;;; ---------------------------------------------------------------- strings
+;;; A string is an address: its length in bytes there, as a u32, and its
+;;; UTF-8 after it. A string written in the code is one, placed by the
+;;; meta layer.
+
+(macro (str-len s) `(i32.load ,s))
+(macro (str-byte s i) `(i32.load8_u offset=4 (+ ,s ,i)))
+
+(func (str=? [a i32] [b i32]) -> i32
+  (let ([n (str-len a)])
+    (unless (= n (str-len b)) (return 0))
+    (for (i 0 n)
+      (unless (= (str-byte a i) (str-byte b i)) (return 0)))
+    1))
+
+;;; A string is built at the frame's top, and so lasts the frame. Between
+;;; sb-begin and sb-end nothing else may ask the frame for memory.
+
+(var sb-at i32 0)                       ; the string being built
+
+(func (sb-begin)
+  (set! sb-at (frame-alloc 4)))
+
+(func (sb-byte [b i32])
+  (when (>=u frame-top frame-end) (unreachable))
+  (i32.store8 frame-top b)
+  (inc! frame-top))
+
+(func (sb-str [s i32])
+  (let ([n (str-len s)])
+    (when (>u (+ frame-top n) frame-end) (unreachable))
+    (memory.copy frame-top (+ s 4) n)
+    (inc! frame-top n)))
+
+;; Appends n in decimal, n taken as a number without a sign.
+(func (sb-digits [n i32])
+  (when (>=u n 10) (sb-digits (/u n 10)))
+  (sb-byte (+ 48 (rem-u n 10))))
+
+(func (sb-int [n i32])
+  (if (< n 0)
+      (then (sb-byte 45)
+            (sb-digits (- 0 n)))
+      (else (sb-digits n))))
+
+;; Returns the string built since sb-begin.
+(func (sb-end) -> i32
+  (i32.store sb-at (- frame-top sb-at 4))
+  sb-at)
+
+;; (string-of part ...) returns a string that lasts the frame, made of
+;; its parts: "text" as it is, (int n) a whole number in decimal, and
+;; (str s) a string.
+(macro (string-of . parts)
+  `(begin
+     (sb-begin)
+     ,@(map (lambda (p)
+              (cond
+                [(string? p) `(sb-str ,p)]
+                [(and (pair? p) (eq? (car p) 'int)) `(sb-int ,(cadr p))]
+                [(and (pair? p) (eq? (car p) 'str)) `(sb-str ,(cadr p))]
+                [else (schwa-error "string-of: ~s is not a part" p)]))
+            parts)
+     (sb-end)))

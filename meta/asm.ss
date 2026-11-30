@@ -1,0 +1,588 @@
+;;; meta/asm.ss — assembles WAT text into a wasm binary.
+;;;
+;;; It reads the text itself, by WAT's own rules, so that the .wat file
+;;; the meta layer prints is the module's source of truth: what is
+;;; assembled is what a person reads there, and what any other assembler
+;;; would be given. It knows the WAT that schwa.ss prints, which is a
+;;; subset: one module; functions, imports of functions, one memory,
+;;; globals, exports and data; and instructions in folded form.
+
+(define (asm-error fmt . args)
+  (errorf 'asm "~a" (apply format fmt args)))
+
+;;; ---------------------------------------------------------------- reading
+;;; Returns the text as data: a list for each parenthesized form, a symbol
+;;; for each atom, and a bytevector for each string.
+
+(define (wat-parse str)
+  (let ([n (string-length str)] [i 0])
+    (define (peek) (and (< i n) (string-ref str i)))
+    (define (next!) (set! i (+ i 1)))
+    (define (skip-line!)
+      (when (and (peek) (not (char=? (peek) #\newline)))
+        (next!)
+        (skip-line!)))
+    ;; a block comment, which may hold others
+    (define (skip-block!)
+      (cond
+        [(>= (+ i 1) n) (asm-error "a comment doesn't end")]
+        [(and (char=? (peek) #\;) (char=? (string-ref str (+ i 1)) #\)))
+         (next!) (next!)]
+        [(and (char=? (peek) #\() (char=? (string-ref str (+ i 1)) #\;))
+         (next!) (next!) (skip-block!) (skip-block!)]
+        [else (next!) (skip-block!)]))
+    (define (skip-space!)
+      (let ([c (peek)])
+        (cond
+          [(not c) (void)]
+          [(char-whitespace? c) (next!) (skip-space!)]
+          [(and (char=? c #\;) (< (+ i 1) n)
+                (char=? (string-ref str (+ i 1)) #\;))
+           (skip-line!) (skip-space!)]
+          [(and (char=? c #\() (< (+ i 1) n)
+                (char=? (string-ref str (+ i 1)) #\;))
+           (next!) (next!) (skip-block!) (skip-space!)]
+          [else (void)])))
+    (define (hex-digit c)
+      (or (string->number (string c) 16)
+          (asm-error "~s is not a hex digit" c)))
+    (define (read-string)
+      (let-values ([(out get) (open-bytevector-output-port)])
+        (next!)
+        (let loop ()
+          (let ([c (peek)])
+            (cond
+              [(not c) (asm-error "a string doesn't end")]
+              [(char=? c #\") (next!) (get)]
+              [(char=? c #\\)
+               (next!)
+               (let ([e (peek)])
+                 (next!)
+                 (case e
+                   [(#\n) (put-u8 out 10)]
+                   [(#\t) (put-u8 out 9)]
+                   [(#\r) (put-u8 out 13)]
+                   [(#\" #\' #\\) (put-u8 out (char->integer e))]
+                   [else
+                    (let ([lo (peek)])
+                      (next!)
+                      (put-u8 out (+ (* 16 (hex-digit e))
+                                     (hex-digit lo))))]))
+               (loop)]
+              [else
+               (put-bytevector out (string->utf8 (string c)))
+               (next!)
+               (loop)])))))
+    (define (read-atom)
+      (let ([from i])
+        (let loop ()
+          (let ([c (peek)])
+            (when (and c (not (char-whitespace? c))
+                       (not (memv c '(#\( #\) #\" #\;))))
+              (next!)
+              (loop))))
+        (string->symbol (substring str from i))))
+    (define (read-list)
+      (let loop ([items '()])
+        (skip-space!)
+        (let ([c (peek)])
+          (cond
+            [(not c) (asm-error "a form doesn't end")]
+            [(char=? c #\)) (next!) (reverse items)]
+            [else (loop (cons (read-form) items))]))))
+    (define (read-form)
+      (skip-space!)
+      (let ([c (peek)])
+        (cond
+          [(not c) (asm-error "the text ends early")]
+          [(char=? c #\() (next!) (read-list)]
+          [(char=? c #\)) (asm-error "a ) without its (")]
+          [(char=? c #\") (read-string)]
+          [else (read-atom)])))
+    (read-form)))
+
+;;; ---------------------------------------------------------------- numbers
+
+(define (atom-string x)
+  (list->string (remv #\_ (string->list (symbol->string x)))))
+
+(define (string-prefix? p s)
+  (and (>= (string-length s) (string-length p))
+       (string=? (substring s 0 (string-length p)) p)))
+
+(define (parse-int x)
+  (let* ([s (atom-string x)]
+         [negative? (string-prefix? "-" s)]
+         [s (if (or negative? (string-prefix? "+" s))
+                (substring s 1 (string-length s))
+                s)]
+         [v (if (string-prefix? "0x" s)
+                (string->number (substring s 2 (string-length s)) 16)
+                (string->number s 10))])
+    (unless (and v (exact? v) (integer? v))
+      (asm-error "~s is not a whole number" x))
+    (if negative? (- v) v)))
+
+(define (parse-float x)
+  (let ([s (atom-string x)])
+    (cond
+      [(member s '("inf" "+inf")) +inf.0]
+      [(string=? s "-inf") -inf.0]
+      [(member s '("nan" "+nan" "-nan")) +nan.0]
+      [(or (string-prefix? "0x" s) (string-prefix? "-0x" s))
+       (inexact (parse-int x))]
+      [(string->number s 10) => inexact]
+      [else (asm-error "~s is not a number" x)])))
+
+;; Returns v as the signed number that its low `bits` bits are.
+(define (wrap-signed v bits)
+  (unless (and (>= v (- (expt 2 (- bits 1)))) (< v (expt 2 bits)))
+    (asm-error "~s doesn't fit ~a bits" v bits))
+  (if (>= v (expt 2 (- bits 1))) (- v (expt 2 bits)) v))
+
+;;; ---------------------------------------------------------------- bytes
+
+(define (put-uleb out n)
+  (let ([b (bitwise-and n #x7f)] [rest (bitwise-arithmetic-shift-right n 7)])
+    (if (zero? rest)
+        (put-u8 out b)
+        (begin (put-u8 out (bitwise-ior b #x80))
+               (put-uleb out rest)))))
+
+(define (put-sleb out n)
+  (let ([b (bitwise-and n #x7f)] [rest (bitwise-arithmetic-shift-right n 7)])
+    (if (or (and (= rest 0) (zero? (bitwise-and b #x40)))
+            (and (= rest -1) (not (zero? (bitwise-and b #x40)))))
+        (put-u8 out b)
+        (begin (put-u8 out (bitwise-ior b #x80))
+               (put-sleb out rest)))))
+
+(define (put-bytes out bv)
+  (put-uleb out (bytevector-length bv))
+  (put-bytevector out bv))
+
+(define (put-name out s) (put-bytes out (string->utf8 s)))
+
+;; Returns the bytes that proc writes.
+(define (bytes-of proc)
+  (let-values ([(out get) (open-bytevector-output-port)])
+    (proc out)
+    (get)))
+
+(define (put-section out id count proc)
+  (unless (zero? count)
+    (put-u8 out id)
+    (put-bytes out (bytes-of (lambda (out) (put-uleb out count) (proc out))))))
+
+(define (type-code t)
+  (cond [(assq t type-codes) => cdr]
+        [else (asm-error "~s is not a type" t)]))
+
+;;; ---------------------------------------------------------------- the module
+
+(define (id? x)
+  (and (symbol? x) (char=? (string-ref (symbol->string x) 0) #\$)))
+
+(define (id-name x)
+  (let ([s (symbol->string x)])
+    (substring s 1 (string-length s))))
+
+;; A function as read: an import has the names it is imported by, and no
+;; body.
+(define-record-type afunc
+  (fields name import exports params results locals body))
+
+;; Returns the declarations in (param ...) or (local ...) as
+;; ((name . type) ...), a name being #f where none is given.
+(define (parse-decls xs)
+  (if (and (pair? xs) (id? (car xs)))
+      (list (cons (car xs) (cadr xs)))
+      (map (lambda (t) (cons #f t)) xs)))
+
+(define (parse-func form import)
+  (let* ([rest (cdr form)]
+         [name (and (pair? rest) (id? (car rest)) (car rest))])
+    (let loop ([rest (if name (cdr rest) rest)]
+               [exports '()] [params '()] [results '()] [locals '()])
+      (let ([kind (and (pair? rest) (pair? (car rest)) (caar rest))])
+        (case kind
+          [(export)
+           (loop (cdr rest) (cons (utf8->string (cadar rest)) exports)
+                 params results locals)]
+          [(param)
+           (loop (cdr rest) exports
+                 (append params (parse-decls (cdar rest))) results locals)]
+          [(result)
+           (loop (cdr rest) exports params (append results (cdar rest))
+                 locals)]
+          [(local)
+           (loop (cdr rest) exports params results
+                 (append locals (parse-decls (cdar rest))))]
+          [else
+           (make-afunc name import exports params results locals rest)])))))
+
+;; Returns where x is in the list, by eq?, or #f.
+(define (index-of x xs)
+  (let loop ([xs xs] [i 0])
+    (cond [(null? xs) #f]
+          [(eq? (car xs) x) i]
+          [else (loop (cdr xs) (+ i 1))])))
+
+;; Returns the wasm binary of a module read by wat-parse.
+(define (wat-assemble module)
+  (unless (and (pair? module) (eq? (car module) 'module))
+    (asm-error "the text is not a module"))
+  (let* ([fields (cdr module)]
+         [of (lambda (kind)
+               (filter (lambda (f) (and (pair? f) (eq? (car f) kind)))
+                       fields))]
+         [imported
+          (map (lambda (f)
+                 (unless (eq? (car (cadddr f)) 'func)
+                   (asm-error "only functions are imported: ~s" f))
+                 (parse-func (cadddr f)
+                             (cons (utf8->string (cadr f))
+                                   (utf8->string (caddr f)))))
+               (of 'import))]
+         [defined (map (lambda (f) (parse-func f #f)) (of 'func))]
+         [funcs (append imported defined)]
+         [func-names (map afunc-name funcs)]
+         [globals (of 'global)]
+         [global-names (map (lambda (g) (and (id? (cadr g)) (cadr g)))
+                            globals)]
+         [memories (of 'memory)]
+         [types '()])
+    ;; the index of a function's type, added to the types if it is new
+    (define (type-index! f)
+      (let ([sig (cons (map cdr (afunc-params f)) (afunc-results f))])
+        (let loop ([ts types] [i 0])
+          (cond
+            [(null? ts) (set! types (append types (list sig))) i]
+            [(equal? (car ts) sig) i]
+            [else (loop (cdr ts) (+ i 1))]))))
+    (define (index who x names)
+      (cond [(id? x) (or (index-of x names)
+                         (asm-error "~a ~s is not defined" who x))]
+            [else (parse-int x)]))
+    (define (func-index x) (index "the function" x func-names))
+    (define (global-index x) (index "the global" x global-names))
+
+    ;; -- instructions
+    (define (put-instr out x locals labels)
+      (define (put-all forms labels)
+        (for-each (lambda (f) (put-instr out f locals labels)) forms))
+      ;; splits what follows a block's head: its label, its result's type
+      ;; and its body
+      (define (block-parts rest)
+        (let* ([label (and (pair? rest) (id? (car rest)) (car rest))]
+               [rest (if label (cdr rest) rest)]
+               [result (and (pair? rest) (pair? (car rest))
+                            (eq? (caar rest) 'result)
+                            (cadar rest))])
+          (values label result (if result (cdr rest) rest))))
+      (define (put-block-type result)
+        (put-u8 out (if result (type-code result) #x40)))
+      (cond
+        [(symbol? x) (put-op out x '() locals labels)]
+        [(not (pair? x)) (asm-error "~s is not an instruction" x)]
+        [(memq (car x) '(block loop))
+         (let-values ([(label result body) (block-parts (cdr x))])
+           (put-u8 out (cdr (assq (car x) plain-opcodes)))
+           (put-block-type result)
+           (put-all body (cons label labels))
+           (put-u8 out #x0b))]
+        [(eq? (car x) 'if)
+         (let-values ([(label result rest) (block-parts (cdr x))])
+           (let loop ([rest rest])
+             (cond
+               [(null? rest) (asm-error "an if has no then: ~s" x)]
+               [(and (pair? (car rest)) (eq? (caar rest) 'then))
+                (put-u8 out #x04)
+                (put-block-type result)
+                (put-all (cdar rest) (cons label labels))
+                (when (pair? (cdr rest))
+                  (unless (eq? (caadr rest) 'else)
+                    (asm-error "after a then comes an else: ~s" x))
+                  (put-u8 out #x05)
+                  (put-all (cdadr rest) (cons label labels)))
+                (put-u8 out #x0b)]
+               [else (put-instr out (car rest) locals labels)
+                     (loop (cdr rest))])))]
+        [else
+         ;; folded: the atoms after the head are its immediates, and the
+         ;; forms after those its operands, which come first
+         (let loop ([rest (cdr x)] [immediates '()])
+           (if (and (pair? rest) (not (pair? (car rest))))
+               (loop (cdr rest) (cons (car rest) immediates))
+               (begin
+                 (put-all rest labels)
+                 (put-op out (car x) (reverse immediates) locals
+                         labels))))]))
+
+    (define (put-op out name immediates locals labels)
+      (define (one)
+        (unless (and (pair? immediates) (null? (cdr immediates)))
+          (asm-error "~s takes one immediate, not ~s" name immediates))
+        (car immediates))
+      (define (label-index x)
+        (if (id? x)
+            (or (index-of x labels) (asm-error "no label ~s here" x))
+            (parse-int x)))
+      (define (put-opcode code)
+        (if (pair? code)
+            (for-each (lambda (b) (put-u8 out b)) code)
+            (put-u8 out code)))
+      (define (plain) (put-u8 out (cdr (assq name plain-opcodes))))
+      (cond
+        [(hashtable-ref *instrs* name #f)
+         => (lambda (row)
+              (unless (null? immediates)
+                (asm-error "~s takes no immediates, not ~s" name
+                           immediates))
+              (put-opcode (vector-ref row 0)))]
+        [(hashtable-ref *memory-instrs* name #f)
+         => (lambda (row)
+              (let loop ([xs immediates] [align (vector-ref row 2)]
+                         [offset 0])
+                (if (null? xs)
+                    (begin (put-u8 out (vector-ref row 0))
+                           (put-uleb out align)
+                           (put-uleb out offset))
+                    (let ([s (symbol->string (car xs))])
+                      (define (value p)
+                        (parse-int
+                         (string->symbol
+                          (substring s (string-length p)
+                                     (string-length s)))))
+                      (cond
+                        [(string-prefix? "offset=" s)
+                         (loop (cdr xs) align (value "offset="))]
+                        [(string-prefix? "align=" s)
+                         (loop (cdr xs)
+                               (- (integer-length (value "align=")) 1)
+                               offset)]
+                        [else (asm-error "~s is not a memarg" s)])))))]
+        [else
+         (case name
+           [(i32.const) (plain) (put-sleb out (wrap-signed (parse-int (one))
+                                                           32))]
+           [(i64.const) (plain) (put-sleb out (wrap-signed (parse-int (one))
+                                                           64))]
+           [(f32.const)
+            (plain)
+            (let ([bv (make-bytevector 4)])
+              (bytevector-ieee-single-set! bv 0 (parse-float (one)) 'little)
+              (put-bytevector out bv))]
+           [(f64.const)
+            (plain)
+            (let ([bv (make-bytevector 8)])
+              (bytevector-ieee-double-set! bv 0 (parse-float (one)) 'little)
+              (put-bytevector out bv))]
+           [(local.get local.set local.tee)
+            (plain)
+            (put-uleb out (index "the local" (one) locals))]
+           [(global.get global.set) (plain)
+                                    (put-uleb out (global-index (one)))]
+           [(call) (plain) (put-uleb out (func-index (one)))]
+           [(br br_if) (plain) (put-uleb out (label-index (one)))]
+           [(br_table)
+            (plain)
+            (put-uleb out (- (length immediates) 1))
+            (for-each (lambda (l) (put-uleb out (label-index l)))
+                      immediates)]
+           [(return drop select)
+            (unless (null? immediates)
+              (asm-error "~s takes no immediates" name))
+            (plain)]
+           [else (asm-error "~s is not an instruction this assembler knows"
+                            name)])]))
+
+    ;; -- a function's code: its locals in runs of one type, then its body
+    (define (put-code out f)
+      (let ([locals (map car (append (afunc-params f) (afunc-locals f)))])
+        (let loop ([ls (map cdr (afunc-locals f))] [runs '()])
+          (cond
+            [(null? ls)
+             (put-uleb out (length runs))
+             (for-each (lambda (r)
+                         (put-uleb out (cdr r))
+                         (put-u8 out (type-code (car r))))
+                       (reverse runs))]
+            [(and (pair? runs) (eq? (caar runs) (car ls)))
+             (loop (cdr ls) (cons (cons (car ls) (+ 1 (cdar runs)))
+                                  (cdr runs)))]
+            [else (loop (cdr ls) (cons (cons (car ls) 1) runs))]))
+        (for-each (lambda (x) (put-instr out x locals '())) (afunc-body f))
+        (put-u8 out #x0b)))
+
+    (define (put-const-expr out x)
+      (put-instr out x '() '())
+      (put-u8 out #x0b))
+
+    ;; the exports: (kind name index), from the functions' and the
+    ;; memory's own (export ...) and the module's
+    (define exports
+      (append
+       (let loop ([fs funcs] [i 0])
+         (if (null? fs)
+             '()
+             (append (map (lambda (e) (list 0 e i))
+                          (reverse (afunc-exports (car fs))))
+                     (loop (cdr fs) (+ i 1)))))
+       (apply append
+              (map (lambda (m)
+                     (map (lambda (e) (list 2 (utf8->string (cadr e)) 0))
+                          (filter (lambda (x)
+                                    (and (pair? x) (eq? (car x) 'export)))
+                                  (cdr m))))
+                   memories))
+       (map (lambda (e)
+              (let ([what (caddr e)] [name (utf8->string (cadr e))])
+                (case (car what)
+                  [(func) (list 0 name (func-index (cadr what)))]
+                  [(memory) (list 2 name 0)]
+                  [(global) (list 3 name (global-index (cadr what)))]
+                  [else (asm-error "~s can't be exported" what)])))
+            (of 'export))))
+
+    (let ([type-indexes (map type-index! funcs)])
+      (bytes-of
+       (lambda (out)
+         (put-bytevector out #vu8(0 #x61 #x73 #x6d 1 0 0 0))
+         ;; types
+         (put-section
+          out 1 (length types)
+          (lambda (out)
+            (for-each
+             (lambda (sig)
+               (put-u8 out #x60)
+               (put-uleb out (length (car sig)))
+               (for-each (lambda (t) (put-u8 out (type-code t))) (car sig))
+               (put-uleb out (length (cdr sig)))
+               (for-each (lambda (t) (put-u8 out (type-code t))) (cdr sig)))
+             types)))
+         ;; imports
+         (put-section
+          out 2 (length imported)
+          (lambda (out)
+            (for-each
+             (lambda (f ti)
+               (put-name out (car (afunc-import f)))
+               (put-name out (cdr (afunc-import f)))
+               (put-u8 out 0)
+               (put-uleb out ti))
+             imported (list-head type-indexes (length imported)))))
+         ;; functions
+         (put-section
+          out 3 (length defined)
+          (lambda (out)
+            (for-each (lambda (ti) (put-uleb out ti))
+                      (list-tail type-indexes (length imported)))))
+         ;; memory
+         (put-section
+          out 5 (length memories)
+          (lambda (out)
+            (for-each
+             (lambda (m)
+               (let ([limits (map parse-int
+                                  (filter (lambda (x)
+                                            (and (symbol? x) (not (id? x))))
+                                          (cdr m)))])
+                 (put-u8 out (if (null? (cdr limits)) 0 1))
+                 (for-each (lambda (n) (put-uleb out n)) limits)))
+             memories)))
+         ;; globals
+         (put-section
+          out 6 (length globals)
+          (lambda (out)
+            (for-each
+             (lambda (g)
+               (let* ([rest (if (id? (cadr g)) (cddr g) (cdr g))]
+                      [type (car rest)]
+                      [mut? (and (pair? type) (eq? (car type) 'mut))])
+                 (put-u8 out (type-code (if mut? (cadr type) type)))
+                 (put-u8 out (if mut? 1 0))
+                 (put-const-expr out (cadr rest))))
+             globals)))
+         ;; exports
+         (put-section
+          out 7 (length exports)
+          (lambda (out)
+            (for-each
+             (lambda (e)
+               (put-name out (cadr e))
+               (put-u8 out (car e))
+               (put-uleb out (caddr e)))
+             exports)))
+         ;; code
+         (put-section
+          out 10 (length defined)
+          (lambda (out)
+            (for-each
+             (lambda (f)
+               (put-bytes out (bytes-of (lambda (out) (put-code out f)))))
+             defined)))
+         ;; data: each segment's strings, one after another
+         (put-section
+          out 11 (length (of 'data))
+          (lambda (out)
+            (for-each
+             (lambda (d)
+               (put-u8 out 0)
+               (put-const-expr out (cadr d))
+               (put-bytes out
+                          (bytes-of
+                           (lambda (out)
+                             (for-each (lambda (s) (put-bytevector out s))
+                                       (cddr d))))))
+             (of 'data))))
+         ;; the functions' and their locals' names, for a debugger
+         (put-u8 out 0)
+         (put-bytes
+          out
+          (bytes-of
+           (lambda (out)
+             (define (put-names out names)
+               (let ([named (filter cdr
+                                    (let loop ([ns names] [i 0])
+                                      (if (null? ns)
+                                          '()
+                                          (cons (cons i (car ns))
+                                                (loop (cdr ns) (+ i 1))))))])
+                 (put-uleb out (length named))
+                 (for-each (lambda (n)
+                             (put-uleb out (car n))
+                             (put-name out (id-name (cdr n))))
+                           named)))
+             (put-name out "name")
+             (put-u8 out 1)
+             (put-bytes out
+                        (bytes-of (lambda (out)
+                                    (put-names out func-names))))
+             (put-u8 out 2)
+             (put-bytes
+              out
+              (bytes-of
+               (lambda (out)
+                 (put-uleb out (length defined))
+                 (let loop ([fs defined] [i (length imported)])
+                   (unless (null? fs)
+                     (put-uleb out i)
+                     (put-names out
+                                (map car
+                                     (append (afunc-params (car fs))
+                                             (afunc-locals (car fs)))))
+                     (loop (cdr fs) (+ i 1)))))))))))))))
+
+(define (read-file path)
+  (call-with-input-file path
+    (lambda (port) (get-string-all port))))
+
+;; Assembles the WAT file at wat into the wasm file at wasm.
+(define (assemble-file wat wasm)
+  (let ([bytes (wat-assemble (wat-parse (read-file wat)))])
+    (when (file-exists? wasm) (delete-file wasm))
+    (let ([out (open-file-output-port wasm)])
+      (put-bytevector out bytes)
+      (close-port out))
+    (bytevector-length bytes)))

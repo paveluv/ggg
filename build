@@ -1,0 +1,28 @@
+#!/bin/sh
+# Builds modules of the stack into out/, from the tree's root:
+#
+#   ./build              the apps and the games (apps/, games/)
+#   ./build fireflies    one of them
+#   ./build test         the tests, and runs them
+set -e
+cd "$(dirname "$0")"
+case "${1:-all}" in
+  all)
+    for top in apps/*.schwa games/*.schwa; do
+      [ -e "$top" ] && scheme --script meta/build.ss "$top"
+    done ;;
+  test)
+    scheme --script tests/sources.ss
+    scheme --script tests/meta.ss
+    scheme --script meta/build.ss tests/units.schwa
+    node tools/test.mjs out/units.wasm ;;
+  *)
+    for top in "apps/$1.schwa" "games/$1.schwa"; do
+      if [ -e "$top" ]; then
+        scheme --script meta/build.ss "$top"
+        exit
+      fi
+    done
+    echo "build: no apps/$1.schwa or games/$1.schwa" >&2
+    exit 1 ;;
+esac

@@ -1,0 +1,37 @@
+;;; ggg/host.schwa — the host: what the module asks of the world outside
+;;; it, which is all the code of the stack that isn't WebAssembly. A host
+;;; (host/ggg.js, in a browser) provides these functions, and calls the
+;;; functions that the shell exports; that is the whole of what passes
+;;; between them, with the module's memory, which the host reads.
+;;;
+;;; A string is passed as its address (base.schwa). The layer is sealed:
+;;; only gfx and the shell import this library.
+
+(library (ggg host)
+  (layer host)
+  (export host-log host-now gpu-shader gpu-submit font-load font-reset))
+
+;; Writes a string to the host's log.
+(host-func (host-log [s i32]) "host" "log")
+
+;; Returns the time of day, in milliseconds.
+(host-func (host-now) -> f64 "host" "now")
+
+;; Gives the host the shader that draws records: WGSL, as a string.
+(host-func (gpu-shader [wgsl i32]) "gpu" "shader")
+
+;; Draws a frame: `count` records of 32 bytes each at `records`, in
+;; order, over a screen cleared to `clear`, a color; `words` 32-bit words
+;; at `extras` are what the records point into.
+(host-func (gpu-submit [records i32] [count i32] [extras i32] [words i32]
+                       [clear i32])
+  "gpu" "submit")
+
+;; Draws a font's glyphs into the atlas, px device pixels high, and
+;; writes its metrics at `out` (gfx.schwa, font-metrics): family is a
+;; string, and weight is CSS's, 400 for regular and 700 for bold.
+(host-func (font-load [family i32] [px f32] [weight i32] [out i32])
+  "font" "load")
+
+;; Empties the atlas, ahead of loading every font again at a new scale.
+(host-func (font-reset) "font" "reset")

@@ -1,0 +1,185 @@
+;;; tests/units.schwa — the stack's own tests, as a module of the stack.
+;;; Each test is a function of the module, which tools/test.mjs runs
+;;; under Node with a host that does nothing: what is checked is what
+;;; the libraries compute and write to memory, with no GPU. Build and run
+;;; them with ./build test.
+;;;
+;;; What a check compares with is worked out by Chez as the module is
+;;; built: ,(sin 0.5) is Chez's sine, which the module's must match. The
+;;; tests see inside the libraries they import as internals, so that no
+;;; library exports a name for a test.
+
+(library (tests units)
+  (import (internals (ggg base))
+          (ggg math)
+          (internals (ggg gfx))
+          (internals (ggg shell))
+          (tests fixtures kit)))
+
+;; The module is an app as far as the shell can tell.
+(func (app-init))
+(func (app-draw [w f32] [h f32])
+  (fill-box 0.0 0.0 w h (rgb #x102030)))
+
+;;; ---------------------------------------------------------------- base
+
+(test frame-memory
+  (frame-reset!)
+  (let ([a (frame-alloc 5)]
+        [b (frame-alloc 8)])
+    (check (= a frame-arena))
+    (check (= b (+ frame-arena 8)))
+    (frame-reset!)
+    (check (= (frame-alloc 1) a))))
+
+(test strings
+  (frame-reset!)
+  (check (= (str-len "jar") 3))
+  (check (= (str-byte "jar" 1) #\a))
+  (check (str=? "jar" "jar"))
+  (check (not (str=? "jar" "jam")))
+  (check (not (str=? "jar" "jars")))
+  (check (str=? (string-of "Level " (int 12)) "Level 12"))
+  (check (str=? (string-of (int 0) (str "!")) "0!"))
+  (check (str=? (string-of (int -305)) "-305"))
+  (check (str=? (string-of (int #x7fffffff)) "2147483647"))
+  (check (str=? (string-of (int -2147483648)) "-2147483648")))
+
+;;; ---------------------------------------------------------------- math
+
+(define test-angles
+  '(0.0 0.1 0.5 0.785 1.0 1.5708 2.0 3.0 3.14159 4.0 5.5 6.2832 10.0 100.0
+    -0.3 -1.2 -2.9 -7.0 -50.0))
+
+(test sines
+  ,@(map (lambda (x) `(check-near (sin ,x) ,(sin x) 2e-6)) test-angles)
+  ,@(map (lambda (x) `(check-near (cos ,x) ,(cos x) 2e-6)) test-angles))
+
+(test arctangents
+  ,@(apply append
+           (map (lambda (y)
+                  (map (lambda (x)
+                         `(check-near (atan2 ,y ,x) ,(atan y x) 2e-6))
+                       '(1.0 0.3 0.0 -0.4 -2.0 50.0)))
+                '(0.5 1.0 0.01 -0.2 -3.0 7.0)))
+  (check (= (atan2 0.0 0.0) 0.0))
+  (check-near (atan2 0.0 -1.0) ,(atan 0.0 -1.0) 2e-6))
+
+(test floats
+  (check-near (fmod 7.5 2.0) 1.5 1e-6)
+  (check-near (fmod -0.5 2.0) 1.5 1e-6)
+  (check (= (clamp01 1.5) 1.0))
+  (check (= (clamp 5.0 0.0 2.0) 2.0))
+  (check-near (distance 0.0 0.0 3.0 4.0) 5.0 1e-6))
+
+;; A seed plays the same numbers again, and they stay in their range.
+;; Seed 0 starts the generator at 1, whose next state is its multiplier.
+(test random-numbers
+  (rng-seed! 0)
+  (let ([first (random)])
+    (check-near first ,(/ 48271 2147483647.0) 1e-6)
+    (for (i 0 1000)
+      (let ([r (random-in 2.0 3.0)])
+        (check (and (>= r 2.0) (< r 3.0)))))
+    (rng-seed! 0)
+    (check (= (random) first))))
+
+;;; ---------------------------------------------------------------- gfx
+
+(test colors
+  (check (= (rgb #x123456) #xff123456))
+  (check (= (alpha (rgb #x123456) 0.5) #x80123456))
+  (check (= (alpha (alpha (rgb #x123456) 0.5) 0.5) #x40123456))
+  (check (= (mix (rgb #x000000) (rgb #xff8040) 0.0) #xff000000))
+  (check (= (mix (rgb #x000000) (rgb #xff8040) 1.0) #xffff8040))
+  (check (= (mix (rgb #x000000) (rgb #xfe8040) 0.5) #xff7f4020)))
+
+;; A drawing procedure writes one record, in device pixels.
+(test records
+  (gfx-begin)
+  (set! gfx-scale 2.0)
+  (check (= (gfx-record-count) 0))
+  (fill-circle 10.0 20.0 5.0 (rgb #xabcdef))
+  (check (= (gfx-record-count) 1))
+  (check (= (rec.head recs) kind-box))
+  (check (= (rec.paint recs) #xffabcdef))
+  (check (= (rec.x0 recs) 10.0))
+  (check (= (rec.y0 recs) 30.0))
+  (check (= (rec.x1 recs) 30.0))
+  (check (= (rec.y1 recs) 50.0))
+  (check (= (rec.a recs) 10.0))
+  (check (= (rec.b recs) 0.0))
+  (with-translation (100.0 200.0)
+    (draw-line 0.0 0.0 1.0 1.0 (rgb #xffffff) 3.0))
+  (let ([r (+ recs rec.size)])
+    (check (= (rec.head r) kind-segment))
+    (check (= (rec.x0 r) 200.0))
+    (check (= (rec.y1 r) 402.0))
+    (check (= (rec.a r) 6.0)))
+  (check (= gfx-ox 0.0))
+  (set! gfx-scale 1.0))
+
+;; A gradient is a row in the extras, and a paint that points at it; a
+;; polygon's points go there too.
+(test extras
+  (gfx-begin)
+  (let ([g (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000) (rgb #xffffff)
+                            (rgb #xff0000))])
+    (check (= g ,(expt 2 32)))
+    (check (= extra-top 9))
+    (check (= (i32.load extras) gradient-linear))
+    (check (= (f32.load offset=16 extras) 8.0))
+    (check (= (i32.load offset=20 extras) 3))
+    (check (= (i32.load offset=32 extras) #xffff0000))
+    (fill-box 0.0 0.0 4.0 4.0 g)
+    (check (= (rec.head recs) (bit-or kind-box (shl paint-gradient 4))))
+    (check (= (rec.paint recs) 0)))
+  (poly-begin)
+  (poly-point 1.0 2.0)
+  (poly-point 5.0 2.0)
+  (poly-point 3.0 9.0)
+  (poly-fill (rgb #x00ff00))
+  (let ([r (+ recs rec.size)])
+    (check (= (rec.head r) kind-polygon))
+    (check (= (rec.x0 r) 1.0))
+    (check (= (rec.y1 r) 9.0))
+    (check (= (rec.a r) 9.0))
+    (check (= (rec.b r) 3.0))))
+
+;;; ---------------------------------------------------------------- libraries
+;;; The kit in tests/fixtures is two libraries, each with a helper of its
+;;; own, as this one has: three functions of one name in one module.
+
+(func (helper) -> i32 7)
+
+(test libraries
+  (check (= (helper) 7))
+  ;; a part's function, handed on by the kit, calls the part's helper
+  (check (= (part-answer) 42))
+  ;; a macro writes the name of its own library's helper, which this
+  ;; library can't see, and doesn't mean this library's
+  (check (= (kit-twice 1.5) 3.0))
+  ;; a library's global is read here, and set by its own code
+  (check (= kit-count 0))
+  (kit-bump!)
+  (kit-bump!)
+  (check (= kit-count 2))
+  ;; a layout that the part defines and the kit hands on
+  (frame-reset!)
+  (let ([p (frame-alloc kit-point.size)])
+    (set! (kit-point.x p) 3.0)
+    (set! (kit-point.y p) 4.0)
+    (check (= kit-point.size 8))
+    (check (= (kit-area p) 12.0))))
+
+;;; ---------------------------------------------------------------- shell
+
+;; A frame runs the app's hooks and leaves what it drew.
+(test frames
+  (shell-resize 320.0 200.0 1.0)
+  (shell-init)
+  (shell-frame 16.0)
+  (check (= screen-w 320.0))
+  (check (= (gfx-record-count) 1))
+  (check (= (rec.x1 recs) 320.0))
+  (check (= (rec.y1 recs) 200.0)))

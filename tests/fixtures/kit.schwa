@@ -1,0 +1,25 @@
+;;; tests/fixtures/kit.schwa — a kit in two files, for the tests of
+;;; libraries (tests/units.schwa, tests/meta.ss): it has a part in the
+;;; folder of its name, hands on what the part exports, and keeps a
+;;; helper to itself that its macro writes.
+
+(library (tests fixtures kit)
+  (layer kit)
+  (import (ggg math) (tests fixtures kit part))
+  (export kit-twice kit-count kit-bump! kit-area
+          ;; the part's
+          part-answer kit-point))
+
+;; The part has a helper too, and so may any library that uses the kit.
+(func (helper [x f32]) -> f32
+  (* x 2.0))
+
+(macro (kit-twice x) `(helper ,x))
+
+(var kit-count i32 0)
+
+(func (kit-bump!)
+  (inc! kit-count))
+
+(func (kit-area [p i32]) -> f32
+  (clamp (* (kit-point.x p) (kit-point.y p)) 0.0 1000.0))

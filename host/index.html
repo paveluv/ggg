@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ggg</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #note {
+    position: fixed; inset: 0; display: none; place-content: center;
+    padding: 2em; color: #ccd; font: 16px/1.5 sans-serif;
+    text-align: center;
+  }
+</style>
+<canvas id="screen"></canvas>
+<div id="note"></div>
+<script type="module">
+  // Runs an app of the stack full-window: ?app=name loads out/name.wasm,
+  // and &headless draws its frames where only a test reads them.
+  import { boot } from './ggg.js';
+
+  const query = new URLSearchParams(location.search);
+  const app = query.get('app') ?? 'fireflies';
+  document.title = app;
+  try {
+    window.ggg = await boot(document.getElementById('screen'),
+                            `../out/${app}.wasm`,
+                            { headless: query.has('headless') });
+  } catch (e) {
+    const note = document.getElementById('note');
+    note.style.display = 'grid';
+    note.textContent = `${app} can't run here: ${e.message}`;
+    console.error(e);
+  }
+</script>
+</html>

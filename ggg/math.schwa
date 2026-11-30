@@ -1,0 +1,122 @@
+;;; ggg/math.schwa — the math that WebAssembly leaves out: sines and
+;;; arctangents, and random numbers. Angles and results are f32, the
+;;; stack's float; the work in between is done in f64, which makes a few
+;;; terms of a series exact enough for an f32.
+
+(library (ggg math)
+  (layer math)
+  (export pi tau clamp clamp01 fmod distance
+          sin cos atan2
+          rng-seed! random random-in))
+
+(const pi 3.141592653589793)
+(const tau (* 2 pi))
+
+(func (clamp [x f32] [lo f32] [hi f32]) -> f32
+  (max lo (min hi x)))
+
+(func (clamp01 [x f32]) -> f32
+  (max 0.0 (min 1.0 x)))
+
+;; Returns a mod b, with b's sign, as Scheme's mod does.
+(func (fmod [a f32] [b f32]) -> f32
+  (- a (* b (floor (/ a b)))))
+
+(func (distance [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> f32
+  (let ([dx (- x1 x0)] [dy (- y1 y0)])
+    (sqrt (+ (* dx dx) (* dy dy)))))
+
+;;; ---------------------------------------------------------------- series
+;;; The coefficients are worked out here, exactly, as a module is built,
+;;; and the module holds them as constants in a chain of multiplies and
+;;; adds.
+
+;; (poly x c0 c1 c2 ...) is c0 + x (c1 + x (c2 + ...)), worked out from
+;; the inside in a variable of x's type, so that a long series is a row
+;; of short steps. x is written out at every step, so it should be a
+;; variable.
+(macro (poly x c0 . cs)
+  (let ([acc (fresh 'acc)]
+        [cs (reverse cs)])
+    `(let ([,acc (* ,x ,(car cs))])
+       ,@(map (lambda (c) `(set! ,acc (* ,x (+ ,c ,acc)))) (cdr cs))
+       (+ ,c0 ,acc))))
+
+(define (math-factorial n)
+  (if (zero? n) 1 (* n (math-factorial (- n 1)))))
+
+(define (math-sign k) (if (even? k) 1 -1))
+
+;; sin r = r (1 - r²/3! + r⁴/5! - ...), to r¹¹: within 2e-9 for |r| up to
+;; π/4. cos r = 1 - r²/2! + r⁴/4! - ..., to r¹²: within 2e-10.
+(define math-sin-series
+  (map (lambda (k) (/ (math-sign k) (math-factorial (+ (* 2 k) 1))))
+       (iota 6)))
+(define math-cos-series
+  (map (lambda (k) (/ (math-sign k) (math-factorial (* 2 k))))
+       (iota 7)))
+;; atan z = z (1 - z²/3 + z⁴/5 - ...), to z¹⁹: within 5e-10 for |z| up to
+;; tan π/8.
+(define math-atan-series
+  (map (lambda (k) (/ (math-sign k) (+ (* 2 k) 1)))
+       (iota 10)))
+
+(func (sin-near-0 [r f64]) -> f64
+  (let ([r2 (* r r)])
+    (* r (poly r2 ,@math-sin-series))))
+
+(func (cos-near-0 [r f64]) -> f64
+  (let ([r2 (* r r)])
+    (poly r2 ,@math-cos-series)))
+
+(func (atan-near-0 [z f64]) -> f64
+  (let ([z2 (* z z)])
+    (* z (poly z2 ,@math-atan-series))))
+
+;; Returns sin (x + turns π/2): x less the nearest multiple of π/2 is
+;; within π/4 of 0, where the series are good, and which series, with
+;; which sign, goes by the multiple.
+(func (sin-turned [x f32] [turns i32]) -> f32
+  (let ([k (nearest (* (f64 x) ,(/ 2 pi)))]
+        [r (- (f64 x) (* k ,(/ pi 2)))]
+        [quarter (+ (i32 k) turns)]
+        [s (if (bit-and quarter 1) (cos-near-0 r) (sin-near-0 r))])
+    (f32 (if (bit-and quarter 2) (- s) s))))
+
+(func (sin [x f32]) -> f32 (sin-turned x 0))
+(func (cos [x f32]) -> f32 (sin-turned x 1))
+
+;; Returns the angle of (x, y), from -π to π; of (0, 0), 0.
+(func (atan2 [y f32] [x f32]) -> f32
+  (let ([ax (f64 (abs x))]
+        [ay (f64 (abs y))]
+        [lo (min ax ay)]
+        [hi (max ax ay)])
+    (when (= hi 0.0) (return 0.0))
+    ;; the angle within the first eighth of a turn, then unfolded: past
+    ;; tan π/8, atan z = π/4 + atan ((z - 1) / (z + 1))
+    (let ([z (/ lo hi)]
+          [a (if (> z ,(- (sqrt 2) 1))
+                 (+ ,(/ pi 4) (atan-near-0 (/ (- z 1.0) (+ z 1.0))))
+                 (atan-near-0 z))]
+          [a (if (> ay ax) (- ,(/ pi 2) a) a)]
+          [a (if (< x 0.0) (- pi a) a)])
+      (f32 (if (< y 0.0) (- a) a)))))
+
+;;; ---------------------------------------------------------------- random
+;;; Park and Miller's generator: a seed plays the same numbers again.
+
+(var rng-state i64 1)                   ; from 1 to 2^31 - 2
+
+;; Starts the generator from a seed, which may be any number.
+(func (rng-seed! [seed i64])
+  (set! rng-state (+ 1 (rem-u seed 2147483646))))
+
+;; Returns the next random number, from 0 up to but not including 1.
+(func (random) -> f32
+  (set! rng-state (rem (* rng-state 48271) 2147483647))
+  ;; the state's top 24 bits, which an f32 holds exactly
+  (* (f32 (shr-u rng-state 7)) ,(/ 1.0 16777216)))
+
+(func (random-in [lo f32] [hi f32]) -> f32
+  (+ lo (* (- hi lo) (random))))
