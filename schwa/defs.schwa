@@ -1,0 +1,147 @@
+;;; schwa/defs.schwa — what the compiler knows of a program as it reads
+;;; it: types, definitions, and the library they are in.
+;;;
+;;; A type is a number. A value's is the byte that a module says it by,
+;;; t-i32 and the rest; and there are a few that only the compiler has:
+;;; no value, a form that never comes back, a number that hasn't been
+;;; given a type yet.
+;;;
+;;; A definition is a record that begins as every other does: its number
+;;; in the module being written, which is given when the module is
+;;; linked and is what an instruction that names the definition is
+;;; written with; what kind it is; its name; and where it was defined.
+
+(library (schwa defs)
+  (layer 100)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms)
+          (schwa fail) (schwa forms))
+  (export
+   ;; types
+   t-i32 t-i64 t-f32 t-f64 t-void t-never t-lit
+   value-type? int-type? type-name
+   ;; the compiler
+   compiler-new! c-who c-atoms c-forms c-path next-seq!
+   c-exports export-entry
+   ;; definitions
+   def def-fn fn fn-new
+   ;; the library
+   lib-define! lib-ref))
+
+;;; ---------------------------------------------------------------- types
+
+(const t-i32 #x7f)
+(const t-i64 #x7e)
+(const t-f32 #x7d)
+(const t-f64 #x7c)
+(consts 1 t-void t-never t-lit)
+
+(inline (value-type? [t i32]) -> i32
+  (one-of t t-i32 t-i64 t-f32 t-f64))
+
+(inline (int-type? [t i32]) -> i32
+  (one-of t t-i32 t-i64))
+
+;; Returns a type as a message says it.
+(func (type-name [t i32]) -> i32
+  (case t
+    [(t-i32) "i32"]
+    [(t-i64) "i64"]
+    [(t-f32) "f32"]
+    [(t-f64) "f64"]
+    [(t-void) "no value"]
+    [(t-never) "what never comes back"]
+    [else "a number"]))
+
+;;; ---------------------------------------------------------------- compiling
+;;; One program is compiled at a time, in memory that one arena gives:
+;;; the arena is freed, and all of it goes.
+
+(var c-who i32 0)                       ; the arena
+(var c-atoms i32 0)                     ; the names
+(var c-forms i32 0)                     ; where forms are made
+(var c-path i32 0)                      ; the file being read, a string
+(var c-seq i32 0)                       ; counts the definitions
+(var c-scope i32 0)                     ; a name's atom -> its definition
+(var c-exports i32 0)                   ; what the host is given: a
+                                        ; vector of export-entry
+
+;; What the host is given: by what name, a string, and which definition.
+(layout export-entry [name i32] [def i32])
+
+(func (next-seq!) -> i32
+  (inc! c-seq)
+  c-seq)
+
+;; Begins a compilation, in memory that an arena gives.
+(func (compiler-new! [who i32] [atoms i32] [forms i32] [path i32])
+  (set! c-who who)
+  (set! c-atoms atoms)
+  (set! c-forms forms)
+  (set! c-path path)
+  (set! c-seq 0)
+  (set! c-scope (map-new who))
+  (set! c-exports (vec-new who (size-of export-entry))))
+
+;;; ---------------------------------------------------------------- defs
+
+;; (def-layout name [field type] ...) is a layout of a kind of
+;; definition: the fields that every definition begins with, and then
+;; its own.
+(macro (def-layout name [field type] ...)
+  (layout name
+    [index i32]                         ; its number in the module
+    [kind i32]
+    [atom i32]                          ; its name
+    [seq i32]                           ; its place among the definitions
+    [line i32]                          ; where it was defined
+    [field type] ...))
+
+(def-layout def)
+
+(consts 1 def-fn)
+
+;; A function: its parameters' names, as the forms that name them, and
+;; their types; what it returns, or 0 for nothing; its body, a list of
+;; forms. Once it is expanded it has its code, a row of instructions,
+;; and its variables after the parameters, each a name as the module's
+;; names say it, a string, and a type.
+(def-layout fn
+  [params i32] [param-names i32] [param-types i32]
+  [result i32]
+  [body i32]
+  [expanded i32]
+  [code i32]
+  [locals (bytes vec-bytes)]            ; two words each: name, type
+  [refs (bytes vec-bytes)]              ; the definitions it names
+  [type i32])                           ; its type's number in the module
+
+(func (fn-new [atom i32] [line i32] [params i32] [names i32] [types i32]
+              [result i32] [body i32])
+  -> i32
+  (let ([f (mem-alloc c-who (size-of fn))])
+    (memory.fill f 0 (size-of fn))
+    (set! (fn.kind f) def-fn)
+    (set! (fn.atom f) atom)
+    (set! (fn.seq f) (next-seq!))
+    (set! (fn.line f) line)
+    (set! (fn.params f) params)
+    (set! (fn.param-names f) names)
+    (set! (fn.param-types f) types)
+    (set! (fn.result f) result)
+    (set! (fn.body f) body)
+    (vec-init! (fn.locals f) c-who 8)
+    (vec-init! (fn.refs f) c-who 4)
+    f))
+
+;;; ---------------------------------------------------------------- names
+
+;; Defines a name, which must be new.
+(func (lib-define! [atom i32] [d i32] [line i32])
+  (when (map-has? c-scope atom)
+    (fail-at c-path line
+             (string-of (str (atom-str c-atoms atom)) " is defined twice")))
+  (map-put! c-scope atom d))
+
+;; Returns the definition that a name has, or 0.
+(func (lib-ref [atom i32]) -> i32
+  (map-get c-scope atom 0))

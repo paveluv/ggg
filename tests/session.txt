@@ -48,7 +48,7 @@ defined cost
 15
 > (const rate 4)
 defined rate
-built again: scale, ten, quad, twice, cost
+built again: scale, quad, twice, ten, cost
 > (cost 5)
 20
 > (macro (thrice x) (* 3 x))
@@ -74,7 +74,7 @@ bump: the function wants i32, has f32
   (var count f32 2.5)
   (func (bump) -> f32 (inc! count 0.5) count))
 defined count, bump
-built again: cost, quad, twice, scale, ten
+built again: scale, quad, twice, ten, cost
 > (bump)
 3
 > (begin

@@ -1,0 +1,54 @@
+;;; schwa/words.schwa — the words that the compiler knows by itself: the
+;;; forms of the language, its operators, the types' names. Each is a
+;;; number, w-if and w-+, which is the word's atom: the words are the
+;;; first names that a compiler's atoms are given, in the order they are
+;;; written here, so a form's first word is told by a compare of two
+;;; numbers and a case of them is a table.
+;;;
+;;; The instructions' names come after the words. (word-instr atom) is
+;;; the instruction that an atom names (instrs.schwa), or -1.
+;;;
+;;;   (words-intern! atoms)   gives a compiler's atoms their first names
+
+(library (schwa words)
+  (layer 100)
+  (import (ggg base) (ggg atoms) (schwa instrs))
+  (export words-intern! word-instr))
+
+;; (words name ...) defines w-<name> for each, numbered from 0, and
+;; their texts in the same order.
+(macro (words name ...)
+  (consts 0 w-<name> ... words-end)
+  (export w-<name> ... words-end)
+  (data word-names i32 "<name>" ...))
+
+(words
+  ;; a file's header
+  module library layer import export
+  ;; definitions
+  func expose
+  ;; forms
+  -> let if then else set! begin
+  ;; operators
+  + - * = != < <= > >=
+  ;; types
+  i32 i64 f32 f64)
+
+;; An atom's instruction, plus one, for the atoms that the words and the
+;; instructions' names can be: 0 says none.
+(buffer atom-ops (* 2 (+ words-end op-count)))
+
+(func (words-intern! [atoms i32])
+  (for (w 0 words-end)
+    (unless (= (atom! atoms (str-span (i32.load (+ word-names (shl w 2)))))
+               w)
+      (unreachable)))
+  ;; an instruction's name may be a word too, as if is
+  (for (op 0 op-count)
+    (let ([atom (atom! atoms (str-span (instr-name op)))])
+      (i32.store16 (+ atom-ops (shl atom 1)) (+ op 1)))))
+
+(func (word-instr [atom i32]) -> i32
+  (if (<u atom (+ words-end op-count))
+      (- (i32.load16_u (+ atom-ops (shl atom 1))) 1)
+      -1))

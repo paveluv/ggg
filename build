@@ -38,6 +38,7 @@ case "${1:-all}" in
     scheme --script meta/build.ss tests/given.schwa
     node tools/test.mjs out/given.wasm
     tests/programs.sh
+    tests/compile.sh
     tests/portable.sh
     node tools/ledger.mjs ;;
   demo)

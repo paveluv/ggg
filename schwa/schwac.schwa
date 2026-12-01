@@ -1,0 +1,26 @@
+;;; schwa/schwac.schwa — the compiler in schwa, as a program: it builds
+;;; a file of schwa into a module.
+;;;
+;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm
+;;;
+;;; A mistake in the file is said, with its file and line, and the
+;;; status is 1.
+
+(module (schwa schwac)
+  (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
+          (ggg program)
+          (schwa fail) (schwa encode) (schwa build)))
+
+(func (main) -> i32
+  (try
+    (when (!= (arg-count) 2)
+      (fail "schwac takes a file to build and a file to write"))
+    (let ([a (arena-new)]
+          [out (text-new 0)])
+      (wasm-encode-linked (build-file a (arg 0 0)) out)
+      (unless (file-save (arg 0 1) (text->str 0 out))
+        (fail "the module can't be written")))
+    0
+    (catch (mistake message path line)
+      (host-log (mistake-text message path line))
+      1)))

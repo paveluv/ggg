@@ -712,6 +712,24 @@ a game has none of it. Chez builds it until it can build itself.
   `schwa/decode.schwa` reads a module's bytes into a tree, both by the
   one table (`schwa/bytes.schwa` has the bytes' own reading and
   writing).
+- `schwa/words.schwa`, `schwa/defs.schwa`, `schwa/expand.schwa` and
+  `schwa/build.schwa` are the compiler itself, begun: the words it
+  knows, as numbers; types and definitions; the expander, which makes a
+  function's forms into instructions and finds every form's type; and
+  what reads a file's definitions and links what the host is given
+  into a module. `schwa/schwac.schwa` is the compiler as a program:
+
+  ```bash
+  node tools/run.mjs out/schwac.wasm tests/compile/one.schwa out/one.wasm
+  ```
+
+  It is the compiler that Chez runs, written again a part at a time. So
+  far it builds a file that imports nothing: functions and calls of
+  them, numbers, `+ - *` and the compares, `let`, `if`, `set!` and
+  `begin`. What it is to learn next, in this order: memory, strings and
+  layouts; macros and the prelude; libraries and their imports; blocks,
+  loops and jumps; globals, hooks and function values; and then the
+  rest of what `tests/units.schwa` uses.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
@@ -726,6 +744,11 @@ with every instruction among them, and the encoder writes each back as
 the bytes it was: so the encoder writes what Chez's assembler writes.
 A module made as a tree in a test, by hand, is written, and the engine
 runs it. The table of instructions is held to Chez's (`tests/meta.ss`).
+And the two compilers build every file of `tests/compile/`, which must
+come out the same module, to the byte (`tests/compile.sh`): a file is
+added there for each part of the language that the compiler in schwa
+learns. For that the compiler that Chez runs works in the order
+written, where Chez's own `map` goes through a list from its end.
 
 ## Drawing
 

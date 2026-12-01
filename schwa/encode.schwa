@@ -12,10 +12,20 @@
   (layer 100)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text)
           (schwa bytes) (schwa instrs) (schwa wasm))
-  (export wasm-encode))
+  (export wasm-encode wasm-encode-linked))
 
 (inline (put-count! [out i32] [n i32])
   (put-uleb! out (i64-u n)))
+
+;; Whether what an instruction names is a definition of the compiler's,
+;; whose number is the first thing in its record, and not the number
+;; itself: so it is in a tree that the compiler made, and not in one
+;; that was read from bytes.
+(var linked i32 0)
+
+;; Writes the number of what an instruction names.
+(func (put-named! [out i32] [a i64])
+  (put-uleb! out (if linked (i64-u (i32.load (i32 a))) a)))
 
 ;; Word i of a row of words.
 (inline (word-at [words i32] [i i32]) -> i32
@@ -117,9 +127,10 @@
         (text-byte! out code))
     (case (instr-shape op)
       [(shape-none) (nop)]
-      [(shape-label shape-func shape-type shape-local shape-global
-        shape-table shape-elem shape-data shape-memory shape-tag)
-       (put-uleb! out (instr.a i))]
+      [(shape-label shape-local) (put-uleb! out (instr.a i))]
+      [(shape-func shape-type shape-global shape-table shape-elem
+        shape-data shape-memory shape-tag)
+       (put-named! out (instr.a i))]
       [(shape-type-table shape-type-field shape-type-count shape-type-data
         shape-type-elem shape-type-type shape-table-table shape-elem-table
         shape-data-memory shape-memory2)
@@ -245,6 +256,14 @@
     (for (index 0 (vec-count records))
       (let ([x (vec-at records index)])
         body ...))))
+
+;; Writes a module that the compiler made: an instruction that names a
+;; function, a global or the like has the definition, which has its
+;; number.
+(func (wasm-encode-linked [m i32] [out i32])
+  (set! linked 1)
+  (wasm-encode m out)
+  (set! linked 0))
 
 (func (wasm-encode [m i32] [out i32])
   (let ([who (wasm-who m)])

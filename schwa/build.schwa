@@ -1,0 +1,272 @@
+;;; schwa/build.schwa — a file of schwa, built into a module: its
+;;; definitions are read, the functions that the host is given and the
+;;; ones those name are expanded, and they are linked into a module's
+;;; tree (wasm.schwa), which the encoder writes.
+;;;
+;;;   (build-file who path)   the module that the file at `path` is, in
+;;;                           memory that `who` gives, an arena
+;;;
+;;; A mistake in the file is thrown (fail.schwa). So far a file is a
+;;; module's top file that imports nothing, and defines functions.
+
+(library (schwa build)
+  (layer 100)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text) (ggg file)
+          (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
+          (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
+          (schwa expand))
+  (export build-file))
+
+;;; ---------------------------------------------------------------- definitions
+
+;; Returns the type that a form names.
+(func (type-named [form i32] [line i32]) -> i32
+  (if (= (form-kind form) kind-symbol)
+      (case (form-atom form)
+        [(w-i32) t-i32]
+        [(w-i64) t-i64]
+        [(w-f32) t-f32]
+        [(w-f64) t-f64]
+        [else (fail-at c-path line "a type is wanted, and this names none")])
+      (fail-at c-path line "a type is wanted")))
+
+;; (func (name [parameter type] ...) -> type form ...)
+(func (define-func! [form i32] [line i32])
+  (let ([head (form-car (form-cdr form))]
+        [rest (form-cdr (form-cdr form))])
+    (unless (and (= (form-kind head) kind-pair)
+                 (= (form-kind (form-car head)) kind-symbol))
+      (fail-at c-path line "a function is (func (name [x type] ...) ...)"))
+    (let ([params (- (form-length head) 1)]
+          [names (mem-alloc c-who (max 4 (shl params 2)))]
+          [types (mem-alloc c-who (max 4 (shl params 2)))]
+          [p (form-cdr head)]
+          [result 0])
+      (for (i 0 params)
+        (let ([one (form-car p)])
+          (unless (and (= (form-kind one) kind-pair) (= (form-length one) 2)
+                       (= (form-kind (form-car one)) kind-symbol))
+            (fail-at c-path line "a parameter is [name type]"))
+          (i32.store (+ names (shl i 2)) (form-car one))
+          (i32.store (+ types (shl i 2))
+                     (type-named (form-car (form-cdr one)) line)))
+        (set! p (form-cdr p)))
+      ;; -> type, and then the body
+      (when (and rest (= (form-kind (form-car rest)) kind-symbol)
+                 (= (form-atom (form-car rest)) w-->) (form-cdr rest))
+        (set! result (type-named (form-car (form-cdr rest)) line))
+        (set! rest (form-cdr (form-cdr rest))))
+      (let ([atom (form-atom (form-car head))])
+        (lib-define! atom
+                     (fn-new atom line params names types result rest)
+                     line)))))
+
+;; (expose "name" function) gives the host a function.
+(func (define-expose! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-string)
+               (= (form-kind (form-car (form-cdr (form-cdr form))))
+                  kind-symbol))
+    (fail-at c-path line "it is (expose \"name\" function)"))
+  (let ([d (lib-ref (form-atom (form-car (form-cdr (form-cdr form)))))]
+        [e (vec-push! c-exports)])
+    (unless (and d (= (def.kind d) def-fn))
+      (fail-at c-path line "what is exposed is a function, defined before"))
+    (set! (export-entry.name e) (form-str (form-car (form-cdr form))))
+    (set! (export-entry.def e) d)))
+
+;; Makes the definition that a top-level form is.
+(func (define-form! [form i32] [line i32])
+  (unless (and (= (form-kind form) kind-pair)
+               (= (form-kind (form-car form)) kind-symbol))
+    (fail-at c-path line "what is here is no definition"))
+  (case (form-atom (form-car form))
+    [(w-func) (define-func! form line)]
+    [(w-expose) (define-expose! form line)]
+    [else (fail-at c-path line "what is here is no definition")]))
+
+;; A file begins (module name clause ...): so far a module's top file,
+;; which imports nothing.
+(func (read-header! [form i32] [line i32])
+  (unless (and (= (form-kind form) kind-pair)
+               (= (form-kind (form-car form)) kind-symbol)
+               (= (form-atom (form-car form)) w-module)
+               (form-cdr form))
+    (fail-at c-path line "the file doesn't begin (module name ...)"))
+  (when (form-cdr (form-cdr form))
+    (fail-at c-path line "a module that imports isn't built yet")))
+
+;;; ---------------------------------------------------------------- linking
+
+;; The functions that the module holds: the ones that the host is given
+;; and the ones those name, each expanded as it is reached.
+(var reached i32 0)                     ; a vector of them
+
+(func (reach! [f i32])
+  (for (i 0 (vec-count reached))
+    (when (= (vec-i32 reached i) f) (return)))
+  (vec-push-i32! reached f)
+  (expand-fn! f)
+  ;; what it names, the last named first
+  (for (i (- (vec-count (fn.refs f)) 1) -1 -1)
+    (reach! (vec-i32 (fn.refs f) i))))
+
+;; Puts the reached functions in the order they were defined in.
+(func (sort-reached!)
+  (let ([n (vec-count reached)])
+    (for (i 1 n)
+      (let ([f (vec-i32 reached i)]
+            [j i])
+        (while (and (> j 0)
+                    (> (def.seq (vec-i32 reached (- j 1))) (def.seq f)))
+          (set! (vec-i32 reached j) (vec-i32 reached (- j 1)))
+          (dec! j))
+        (set! (vec-i32 reached j) f)))))
+
+;; Returns the number of the type of a function in a module, the type
+;; being added to the module's if none of them is it.
+(func (type-index! [m i32] [f i32]) -> i32
+  (let ([types (wasm-module.types m)]
+        [params (fn.params f)]
+        [results (if (fn.result f) 1 0)])
+    (for (i 0 (vec-count types))
+      (let ([t (vec-at types i)])
+        (when (and (= (wasm-type.params t) params)
+                   (= (wasm-type.count t) results)
+                   (same-words? (wasm-type.param-types t)
+                                (fn.param-types f) params)
+                   (or (= results 0)
+                       (= (i32.load (wasm-type.words t)) (fn.result f))))
+          (return i))))
+    (let ([t (vec-push! types)]
+          [result (mem-alloc c-who 4)])
+      (memory.fill t 0 (size-of wasm-type))
+      (i32.store result (fn.result f))
+      (set! (wasm-type.super t) -1)
+      (set! (wasm-type.kind t) #x60)
+      (set! (wasm-type.params t) params)
+      (set! (wasm-type.param-types t) (fn.param-types f))
+      (set! (wasm-type.count t) results)
+      (set! (wasm-type.words t) result)
+      (- (vec-count types) 1))))
+
+(func (same-words? [a i32] [b i32] [n i32]) -> i32
+  (for (i 0 n)
+    (unless (= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
+      (return 0)))
+  1)
+
+;; Returns a function's variables as runs of one type: a count and a
+;; type each, and how many runs.
+(func (local-runs [f i32]) -> (i32 i32)
+  (let ([locals (fn.locals f)]
+        [n (vec-count locals)]
+        [runs (mem-alloc c-who (max 8 (shl n 3)))]
+        [count 0])
+    (for (i 0 n)
+      (let ([type (i32.load offset=4 (vec-at locals i))]
+            [last (+ runs (shl (- count 1) 3))])
+        (if (and count (= (i32.load offset=4 last) type))
+            (i32.store last (+ (i32.load last) 1))
+            (begin
+              (i32.store (+ runs (shl count 3)) 1)
+              (i32.store offset=4 (+ runs (shl count 3)) type)
+              (inc! count)))))
+    (values runs count)))
+
+;; Writes the names of a module's functions and of their variables, for
+;; a debugger: a section of the module's own, called "name".
+(func (put-names! [m i32])
+  (let ([out (text-new c-who)]
+        [part (text-new c-who)]
+        [n (vec-count reached)])
+    ;; the functions, by their numbers
+    (put-uleb! part (i64-u n))
+    (for (i 0 n)
+      (let ([f (vec-i32 reached i)])
+        (put-uleb! part (i64-u (def.index f)))
+        (put-name! part (atom-str c-atoms (def.atom f)))))
+    (text-byte! out 1)
+    (put-sized! out part)
+    ;; each function's variables, its parameters first
+    (text-clear! part)
+    (put-uleb! part (i64-u n))
+    (for (i 0 n)
+      (let ([f (vec-i32 reached i)]
+            [params (fn.params f)]
+            [locals (vec-count (fn.locals f))])
+        (put-uleb! part (i64-u (def.index f)))
+        (put-uleb! part (i64-u (+ params locals)))
+        (for (k 0 params)
+          (put-uleb! part (i64-u k))
+          (put-name! part
+                     (form-name c-forms
+                                (i32.load (+ (fn.param-names f) (shl k 2))))))
+        (for (k 0 locals)
+          (put-uleb! part (i64-u (+ params k)))
+          (put-name! part (i32.load (vec-at (fn.locals f) k))))))
+    (text-byte! out 2)
+    (put-sized! out part)
+    (let ([c (vec-push! (wasm-module.customs m))])
+      (set! (wasm-custom.name c) "name")
+      (set! (wasm-custom.size c) (text-size out))
+      (set! (wasm-custom.bytes c) (text-start out)))))
+
+;; Returns the module of what the host is given and what that names.
+(func (link) -> i32
+  (let ([m (wasm-new c-who)])
+    (set! reached (vec-new c-who 4))
+    (when (= (vec-count c-exports) 0)
+      (fail-at c-path 0
+               "nothing is exposed to the host: the module is empty"))
+    ;; from what the host is given, the last said first
+    (for (i (- (vec-count c-exports) 1) -1 -1)
+      (reach! (export-entry.def (vec-at c-exports i))))
+    (sort-reached!)
+    (for (i 0 (vec-count reached))
+      (let ([f (vec-i32 reached i)]
+            [w (vec-push! (wasm-module.funcs m))]
+            [(runs count) (local-runs f)])
+        (set! (def.index f) i)
+        (set! (wasm-func.type w) (type-index! m f))
+        (set! (wasm-func.runs w) count)
+        (set! (wasm-func.locals w) runs)
+        (set! (wasm-func.body w) (fn.code f))))
+    ;; the module's memory, of one page until something is laid out
+    (let ([memory (vec-push! (wasm-module.memories m))]
+          [e (vec-push! (wasm-module.exports m))])
+      (set! (wasm-memory.flags memory) 0)
+      (set! (wasm-memory.least memory) 1)
+      (set! (wasm-memory.most memory) 0)
+      (set! (wasm-export.name e) "memory")
+      (set! (wasm-export.kind e) kind-memory)
+      (set! (wasm-export.index e) 0))
+    (for (i 0 (vec-count c-exports))
+      (let ([from (vec-at c-exports i)]
+            [e (vec-push! (wasm-module.exports m))])
+        (set! (wasm-export.name e) (export-entry.name from))
+        (set! (wasm-export.kind e) kind-func)
+        (set! (wasm-export.index e) (def.index (export-entry.def from)))))
+    (put-names! m)
+    m))
+
+;;; ---------------------------------------------------------------- building
+
+(func (build-file [who i32] [path i32]) -> i32
+  (let ([source (file-string who path)])
+    (when (= source 0)
+      (fail (string-of (str path) " can't be read")))
+    (let ([atoms (atoms-new who)]
+          [fs (forms-new who atoms)])
+      (words-intern! atoms)
+      (compiler-new! who atoms fs path)
+      (let ([r (reader-new fs source path)]
+            [(form line) (read-form r)])
+        (when (= form read-end)
+          (fail-at path 1 "the file is empty"))
+        (read-header! form line)
+        (set! (values form line) (read-form r))
+        (while (!= form read-end)
+          (define-form! form line)
+          (set! (values form line) (read-form r))))
+      (link))))

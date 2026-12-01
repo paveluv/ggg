@@ -1,0 +1,85 @@
+;;; tests/compile/numbers.schwa — functions, their variables and calls,
+;;; and what is made of numbers: all that the compiler in schwa knew at
+;;; first, for it to build as the compiler that Chez runs does.
+
+(module (tests compile numbers))
+
+;; a parameter, a number beside it, and a number that is worked out as
+;; the module is built
+(func (plus-ten [x i32]) -> i32
+  (+ x (* 2 5)))
+
+;; each type's instruction, and a number that takes its neighbor's type
+(func (scaled [x f32] [by f32]) -> f32
+  (* x by 0.5))
+
+(func (wide [a i64] [b i64]) -> i64
+  (- (* a b) 1))
+
+(func (exact [x f64]) -> f64
+  (+ (* x 1.5) (- x)))
+
+(func (negated [n i32]) -> i32
+  (- n))
+
+;; compares, of whole numbers and of floats
+(func (within? [x i32] [lo i32] [hi i32]) -> i32
+  (if (< x lo)
+      0
+      (<= x hi)))
+
+(func (near? [a f64] [b f64]) -> i32
+  (if (>= a b) (= a b) (!= a b)))
+
+;; variables: one of a type that is said, one of its value's, one with
+;; no first value, and one of a name that was taken before
+(func (locals [n i32]) -> i32
+  (let ([a i32 1]
+        [b (* n 2)]
+        [c i32])
+    (set! c (+ a b))
+    (let ([a (+ c 1)])
+      (set! a (* a a))
+      (+ a c))))
+
+;; an if that is statements, and one whose value is of its place
+(func (clamped [x f32]) -> f32
+  (let ([y x])
+    (if (< y 0.0)
+        (then (set! y 0.0)))
+    (if (> y 1.0) 1 y)))
+
+;; a let where a value is wanted is a block of its statements
+(func (blocks [n i32]) -> i32
+  (+ (let ([m (* n n)]) (+ m 1))
+     (begin (set! n 7) n)))
+
+;; a test that is known is the branch it takes
+(func (known [n i32]) -> i32
+  (if (< 1 2)
+      (+ n 1)
+      (nowhere n)))
+
+;; calls: the operands are of the parameters' types, and a function
+;; that nothing reaches is not in the module
+(func (calls [n i32]) -> i64
+  (wide 3 (wide 2 5)))
+
+(func (returns-nothing [x i32])
+  (let ([unused (plus-ten x)])
+    (set! unused 0)))
+
+(func (never-reached) -> i32
+  (plus-ten 1))
+
+(func (all [n i32]) -> i32
+  (returns-nothing n)
+  (+ (plus-ten n) (negated n) (within? n 0 9) (locals n) (blocks n)
+     (known n)))
+
+(expose "all" all)
+(expose "scaled" scaled)
+(expose "exact" exact)
+(expose "near?" near?)
+(expose "clamped" clamped)
+(expose "calls" calls)

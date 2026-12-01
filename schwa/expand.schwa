@@ -1,0 +1,652 @@
+;;; schwa/expand.schwa — the expander: a function's body, forms, made
+;;; into its code, a row of instructions (wasm.schwa), with every form's
+;;; type found on the way.
+;;;
+;;;   (expand-fn! f)   expands function f, once
+;;;
+;;; A form expands to a node: its code and its type. The code is a row
+;;; of instructions, which leaves the form's value; several where the
+;;; form is statements and then a value. A number that is written out is
+;;; a node with no code yet: it takes the type of what it is beside, or
+;;; of its place, and what is made of numbers alone is worked out here.
+;;;
+;;; It is the compiler that Chez runs (meta/schwa.ss, meta/ops.ss),
+;;; written again, a part at a time, and makes the instructions that
+;;; that one writes: tests/compile.sh holds the two to each other by the
+;;; modules they build. So far it knows functions and calls of them,
+;;; numbers, + - * and the compares, let, if, set! and begin.
+
+(library (schwa expand)
+  (layer 100)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms)
+          (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
+          (schwa words) (schwa defs))
+  (export expand-fn!))
+
+;; The function being expanded.
+(var cur-fn i32 0)
+
+;; Says a mistake in the function being expanded.
+(func (oops [message i32]) -> never
+  (fail-at c-path (fn.line cur-fn)
+           (string-of (str (atom-str c-atoms (fn.atom cur-fn))) ": "
+                      (str message))))
+
+;; A form's name, for a message.
+(func (name-of [form i32]) -> i32
+  (if (= (form-kind form) kind-symbol)
+      (form-name c-forms form)
+      "a form"))
+
+;;; ---------------------------------------------------------------- nodes
+
+;; A node: a type, and a row of instructions. A number that hasn't a
+;; type yet has no row: it is whole, and `value` is the number, or it is
+;; a float, and `value` is its bits.
+(layout node
+  [type i32]
+  [first i32] [last i32]
+  [whole i32] [value i64])
+
+(func (node-new [type i32] [first i32] [last i32]) -> i32
+  (let ([n (mem-alloc c-who (size-of node))])
+    (set! (node.type n) type)
+    (set! (node.first n) first)
+    (set! (node.last n) last)
+    n))
+
+;; A node of one instruction.
+(inline (node-of [type i32] [i i32]) -> i32
+  (node-new type i i))
+
+(func (node-whole [v i64]) -> i32
+  (let ([n (node-new t-lit 0 0)])
+    (set! (node.whole n) 1)
+    (set! (node.value n) v)
+    n))
+
+(func (node-float [x f64]) -> i32
+  (let ([n (node-new t-lit 0 0)])
+    (set! (node.whole n) 0)
+    (set! (node.value n) (i64.reinterpret_f64 x))
+    n))
+
+(inline (lit? [n i32]) -> i32
+  (= (node.type n) t-lit))
+
+;; A number as a float, whichever it is.
+(func (lit-float [n i32]) -> f64
+  (if (node.whole n)
+      (f64 (node.value n))
+      (f64.reinterpret_i64 (node.value n))))
+
+;; Whether a node is the whole number v, written out.
+(func (lit-is? [n i32] [v i64]) -> i32
+  (and (lit? n) (node.whole n) (= (node.value n) v)))
+
+;;; ---------------------------------------------------------------- code
+
+;; An instruction with one number after it.
+(func (instr-with [op i32] [a i64]) -> i32
+  (let ([i (instr-new c-who op)])
+    (set! (instr.a i) a)
+    i))
+
+;; Gives an instruction its operands: one instruction each, in a row.
+(macro op-on
+  [(op-on op) (instr-new c-who op)]
+  [(op-on op x)
+   (let ([i (instr-new c-who op)])
+     (set! (instr.args i) x)
+     i)]
+  [(op-on op x y)
+   (let ([i (instr-new c-who op)]
+         [first x])
+     (set! (instr.next first) y)
+     (set! (instr.args i) first)
+     i)])
+
+;; (typed-op t int float) is the instruction of a type's that is named
+;; `int` for the whole numbers and `float` for the floats.
+(macro (typed-op t int float)
+  (case t
+    [(t-i32) op-i32.<int>]
+    [(t-i64) op-i64.<int>]
+    [(t-f32) op-f32.<float>]
+    [else op-f64.<float>]))
+
+;; The same of an instruction that only the whole numbers have, or only
+;; the floats.
+(macro (int-op t name)
+  (if (= t t-i32) op-i32.<name> op-i64.<name>))
+
+(macro (float-op t name)
+  (if (= t t-f32) op-f32.<name> op-f64.<name>))
+
+;; Returns the instruction that leaves a number of a type.
+(func (lit-instr [n i32] [t i32]) -> i32
+  (case t
+    [(t-i32)
+     (unless (node.whole n) (oops "a float is no whole number, for an i32"))
+     (unless (and (>= (node.value n) -2147483648)
+                  (<= (node.value n) 4294967295))
+       (oops "a number doesn't fit an i32"))
+     ;; the 32 bits, as the number with a sign that they are
+     (instr-with op-i32.const (i64 (i32 (node.value n))))]
+    [(t-i64)
+     (unless (node.whole n) (oops "a float is no whole number, for an i64"))
+     (instr-with op-i64.const (node.value n))]
+    [(t-f32)
+     (instr-with op-f32.const
+                 (i64-u (i32.reinterpret_f32 (f32 (lit-float n)))))]
+    [(t-f64) (instr-with op-f64.const (i64.reinterpret_f64 (lit-float n)))]
+    [else (oops "a number is wanted where no value is")]))
+
+;; The type that a number takes where nothing says: a whole one is an
+;; i32, and a float an f32.
+(inline (default-type [n i32]) -> i32
+  (if (node.whole n) t-i32 t-f32))
+
+;; Returns a node that has its code: a number written out is given the
+;; type that its place wants, or its own.
+(func (materialize [n i32] [hint i32]) -> i32
+  (if (lit? n)
+      (let ([t (if (value-type? hint) hint (default-type n))])
+        (node-of t (lit-instr n t)))
+      n))
+
+;; Whether an instruction leaves by going elsewhere, so that what
+;; follows it is never reached.
+(func (jump? [i i32]) -> i32
+  (one-of (instr.op i) op-return op-br op-br_table op-unreachable
+          op-return_call op-return_call_indirect op-throw op-throw_ref))
+
+;; Returns a node's code as a row that leaves a `t`.
+(func (tail-row [n i32] [t i32] [who i32]) -> (i32 i32)
+  (let ([nt (node.type n)])
+    (cond
+      [(= nt t-lit)
+       (let ([i (lit-instr n t)])
+         (values i i))]
+      [(= nt t) (values (node.first n) (node.last n))]
+      [(= nt t-never)
+       (if (and (node.last n) (jump? (node.last n)))
+           (values (node.first n) (node.last n))
+           (row-add! (node.first n) (node.last n) (op-on op-unreachable)))]
+      [(= nt t-void)
+       (oops (string-of (str who) " wants " (str (type-name t))
+                        ", and has no value"))]
+      [else
+       (oops (string-of (str who) " wants " (str (type-name t)) ", has "
+                        (str (type-name nt))))])))
+
+;; Returns a node's code as one instruction that leaves a `t`: a row of
+;; several is a block of them.
+(func (co [n i32] [t i32] [who i32]) -> i32
+  (let ([(first last) (tail-row n t who)])
+    (if (= first last)
+        first
+        (let ([block (instr-with op-block (i64 t))])
+          (set! (instr.body block) first)
+          block))))
+
+;; Returns a node's code as statements.
+(func (stmt-row [n i32] [who i32]) -> (i32 i32)
+  (unless (one-of (node.type n) t-void t-never)
+    (oops (string-of (str who) ": a value is left unused (drop it)")))
+  (values (node.first n) (node.last n)))
+
+;; Returns two rows as one.
+(func (row-join [first i32] [last i32] [more i32] [more-last i32])
+  -> (i32 i32)
+  (cond
+    [(= first 0) (values more more-last)]
+    [(= more 0) (values first last)]
+    [else
+     (set! (instr.next last) more)
+     (values first more-last)]))
+
+;; Returns statements, then a node, as one node.
+(func (make-seq [first i32] [last i32] [tail i32] [hint i32]) -> i32
+  (if (= first 0)
+      tail
+      (let ([tail (materialize tail hint)]
+            [(a b) (row-join first last (node.first tail) (node.last tail))])
+        (node-new (node.type tail) a b))))
+
+;;; ---------------------------------------------------------------- variables
+
+;; A variable in scope: the form that names it, its number among the
+;; function's, and its type. The ones in scope are a list, the nearest
+;; first.
+(layout binding [next i32] [name i32] [local i32] [type i32])
+
+(func (bind [vars i32] [name i32] [local i32] [type i32]) -> i32
+  (let ([b (mem-alloc c-who (size-of binding))])
+    (set! (binding.next b) vars)
+    (set! (binding.name b) name)
+    (set! (binding.local b) local)
+    (set! (binding.type b) type)
+    b))
+
+;; Returns the variable that a form names, or 0.
+(func (find-var [vars i32] [name i32]) -> i32
+  (while vars
+    (when (= (binding.name vars) name) (return vars))
+    (set! vars (binding.next vars)))
+  0)
+
+;; Whether one of the function's variables has a name already, as the
+;; module's names will say it.
+(func (name-taken? [f i32] [name i32]) -> i32
+  (for (i 0 (fn.params f))
+    (when (str=? name
+                 (form-name c-forms
+                            (i32.load (+ (fn.param-names f) (shl i 2)))))
+      (return 1)))
+  (for (i 0 (vec-count (fn.locals f)))
+    (when (str=? name (i32.load (vec-at (fn.locals f) i)))
+      (return 1)))
+  0)
+
+;; Makes a variable of the function's for a name, and returns its
+;; number. It is called by its own name where that is free, and else by
+;; the name with a number after it.
+(func (new-local! [name i32] [type i32]) -> i32
+  (let ([f cur-fn]
+        [base (form-name c-forms name)]
+        [called base]
+        [n 0])
+    (while (name-taken? f called)
+      (inc! n)
+      (set! called (string-of (str base) "." (int n))))
+    (let ([at (vec-push! (fn.locals f))])
+      (i32.store at (str-make c-who (str-span called)))
+      (i32.store offset=4 at type))
+    (+ (fn.params f) (- (vec-count (fn.locals f)) 1))))
+
+;; Notes that the function names a definition.
+(func (ref! [d i32])
+  (let ([refs (fn.refs cur-fn)])
+    (for (i 0 (vec-count refs))
+      (when (= (vec-i32 refs i) d) (return)))
+    (vec-push-i32! refs d)))
+
+;;; ---------------------------------------------------------------- numbers
+;;; What is made of numbers written out is worked out here. Whole
+;;; numbers stay whole; a whole number beside a float is a float.
+
+(consts 0 fold-add fold-sub fold-mul
+        fold-eq fold-ne fold-lt fold-le fold-gt fold-ge)
+
+(func (too-big) -> never
+  (oops "a number is past what the compiler counts to"))
+
+(func (fold-whole [how i32] [x i64] [y i64]) -> i32
+  (case how
+    [(fold-add)
+     (let ([sum (+ x y)])
+       (when (!= (< y 0) (< sum x)) (too-big))
+       (node-whole sum))]
+    [(fold-sub)
+     (let ([rest (- x y)])
+       (when (!= (> y 0) (< rest x)) (too-big))
+       (node-whole rest))]
+    [(fold-mul)
+     (let ([product (* x y)])
+       (when (and (!= x 0)
+                  (or (!= (/ product x) y)
+                      (and (= x -1) (= y #x8000000000000000))))
+         (too-big))
+       (node-whole product))]
+    [(fold-eq) (node-whole (i64 (= x y)))]
+    [(fold-ne) (node-whole (i64 (!= x y)))]
+    [(fold-lt) (node-whole (i64 (< x y)))]
+    [(fold-le) (node-whole (i64 (<= x y)))]
+    [(fold-gt) (node-whole (i64 (> x y)))]
+    [else (node-whole (i64 (>= x y)))]))
+
+(func (fold-floats [how i32] [x f64] [y f64]) -> i32
+  (case how
+    [(fold-add) (node-float (+ x y))]
+    [(fold-sub) (node-float (- x y))]
+    [(fold-mul) (node-float (* x y))]
+    [(fold-eq) (node-whole (i64 (= x y)))]
+    [(fold-ne) (node-whole (i64 (!= x y)))]
+    [(fold-lt) (node-whole (i64 (< x y)))]
+    [(fold-le) (node-whole (i64 (<= x y)))]
+    [(fold-gt) (node-whole (i64 (> x y)))]
+    [else (node-whole (i64 (>= x y)))]))
+
+(func (fold [how i32] [a i32] [b i32]) -> i32
+  (if (and (node.whole a) (node.whole b))
+      (fold-whole how (node.value a) (node.value b))
+      (fold-floats how (lit-float a) (lit-float b))))
+
+;;; ---------------------------------------------------------------- operators
+
+;; Returns the one type that two operands have, or t-lit if both are
+;; numbers written out.
+(func (common-type [who i32] [a i32] [b i32]) -> i32
+  (let ([t t-lit])
+    (unroll (k 0 2)
+      (let ([n (if (= k 0) a b)])
+        (unless (lit? n)
+          (unless (value-type? (node.type n))
+            (oops (string-of (str who) ": an operand has no value")))
+          (cond
+            [(= t t-lit) (set! t (node.type n))]
+            [(!= t (node.type n))
+             (oops (string-of (str who) ": " (str (type-name t)) " and "
+                              (str (type-name (node.type n)))
+                              " don't mix"))]))))
+    t))
+
+;; (binary-op who how int float result a b): `how` is how two numbers
+;; are worked out, int and float the instruction's names for whole
+;; numbers and for floats, and result its type if that is not the
+;; operands'.
+(macro (binary-op who how int float result a b)
+  (let ([x a]
+        [y b]
+        [t (common-type who x y)])
+    (if (= t t-lit)
+        (fold how x y)
+        (node-of (if result result t)
+                 (op-on (typed-op t int float) (co x t who)
+                           (co y t who))))))
+
+(func (add2 [a i32] [b i32]) -> i32
+  (cond
+    [(lit-is? a 0) b]
+    [(lit-is? b 0) a]
+    [else (binary-op "+" fold-add add add 0 a b)]))
+
+(func (mul2 [a i32] [b i32]) -> i32
+  (cond
+    [(lit-is? a 1) b]
+    [(lit-is? b 1) a]
+    [else (binary-op "*" fold-mul mul mul 0 a b)]))
+
+(func (sub2 [a i32] [b i32]) -> i32
+  (if (lit-is? b 0)
+      a
+      (binary-op "-" fold-sub sub sub 0 a b)))
+
+(func (negate [x i32]) -> i32
+  (let ([t (node.type x)])
+    (cond
+      [(lit? x)
+       (if (node.whole x)
+           (fold-whole fold-sub 0 (node.value x))
+           (node-float (- (lit-float x))))]
+      [(not (value-type? t)) (oops "-: an operand has no value")]
+      [(int-type? t)
+       (node-of t (op-on (int-op t sub) (instr-with (int-op t const) 0)
+                         (co x t "-")))]
+      [else (node-of t (op-on (float-op t neg) (co x t "-")))])))
+
+(func (compare [word i32] [a i32] [b i32]) -> i32
+  (case word
+    [(w-=) (binary-op "=" fold-eq eq eq t-i32 a b)]
+    [(w-!=) (binary-op "!=" fold-ne ne ne t-i32 a b)]
+    [(w-<) (binary-op "<" fold-lt lt_s lt t-i32 a b)]
+    [(w-<=) (binary-op "<=" fold-le le_s le t-i32 a b)]
+    [(w->) (binary-op ">" fold-gt gt_s gt t-i32 a b)]
+    [else (binary-op ">=" fold-ge ge_s ge t-i32 a b)]))
+
+;; An operator: its operands are expanded, in the order written, and
+;; then it is.
+(func (ex-op [word i32] [operands i32] [vars i32]) -> i32
+  (let ([count (form-length operands)]
+        [nodes (mem-alloc c-who (max 4 (shl count 2)))])
+    (for (i 0 count)
+      (i32.store (+ nodes (shl i 2)) (ex (form-car operands) vars 0))
+      (set! operands (form-cdr operands)))
+    (when (= count 0) (oops "an operator has no operands"))
+    (let ([a (i32.load nodes)])
+      (case word
+        [(w-+)
+         (for (i 1 count)
+           (set! a (add2 a (i32.load (+ nodes (shl i 2))))))
+         a]
+        [(w-*)
+         (for (i 1 count)
+           (set! a (mul2 a (i32.load (+ nodes (shl i 2))))))
+         a]
+        [(w--)
+         (when (= count 1) (return (negate a)))
+         (for (i 1 count)
+           (set! a (sub2 a (i32.load (+ nodes (shl i 2))))))
+         a]
+        [else
+         (unless (= count 2) (oops "a compare takes two"))
+         (compare word a (i32.load offset=4 nodes))]))))
+
+;;; ---------------------------------------------------------------- forms
+
+;; Expands forms in a row: all but the last are statements.
+(func (ex-body [forms i32] [vars i32] [hint i32]) -> i32
+  (let ([first 0]
+        [last 0])
+    (when (= forms 0) (return (node-new t-void 0 0)))
+    (while (form-cdr forms)
+      (let ([(a b) (stmt-row (ex (form-car forms) vars 0) "a body")])
+        (set! (values first last) (row-join first last a b)))
+      (set! forms (form-cdr forms)))
+    (make-seq first last (ex (form-car forms) vars hint) hint)))
+
+;; Returns the type that a form names, or 0 if it names none.
+(func (type-of-name [form i32]) -> i32
+  (if (= (form-kind form) kind-symbol)
+      (case (form-atom form)
+        [(w-i32) t-i32]
+        [(w-i64) t-i64]
+        [(w-f32) t-f32]
+        [(w-f64) t-f64]
+        [else 0])
+      0))
+
+;; (let ([name init] [name type init] [name type] ...) form ...): each
+;; variable is one of the function's, in scope for what follows it.
+(func (ex-let [form i32] [vars i32] [hint i32]) -> i32
+  (let ([bindings (form-car (form-cdr form))]
+        [first 0]
+        [last 0])
+    (while bindings
+      (let ([b (form-car bindings)]
+            [name (form-car b)]
+            [rest (form-cdr b)]
+            [count (form-length rest)]
+            ;; a type alone, where no variable has its name
+            [bare (and (= count 1)
+                       (not (find-var vars (form-car rest)))
+                       (type-of-name (form-car rest)))]
+            [type (if (= count 2) (type-of-name (form-car rest)) bare)]
+            [init 0])
+        (unless (= (form-kind name) kind-symbol)
+          (oops "a variable's name is a name"))
+        (cond
+          [bare (nop)]
+          [(= count 2)
+           (unless type (oops "a variable's type is a type"))
+           (set! init (ex (form-car (form-cdr rest)) vars type))]
+          [(= count 1)
+           (set! init (materialize (ex (form-car rest) vars 0) 0))
+           (set! type (node.type init))]
+          [else (oops "a variable is [name value] or [name type value]")])
+        (unless (value-type? type)
+          (oops (string-of (str (name-of name)) " is given no value")))
+        (let ([local (new-local! name type)])
+          (set! vars (bind vars name local type))
+          (when init
+            (let ([set (op-on op-local.set (co init type (name-of name)))])
+              (set! (instr.a set) (i64 local))
+              (set! (values first last) (row-add! first last set))))))
+      (set! bindings (form-cdr bindings)))
+    (make-seq first last (ex-body (form-cdr (form-cdr form)) vars hint)
+              hint)))
+
+;; Returns the type that an if's two branches have between them.
+(func (branch-type [a i32] [b i32] [hint i32]) -> i32
+  (let ([ta (node.type a)]
+        [tb (node.type b)])
+    (cond
+      [(and (= ta t-never) (= tb t-never)) t-never]
+      [(and (one-of ta t-void t-never) (one-of tb t-void t-never)) t-void]
+      [(or (= ta t-void) (= tb t-void))
+       (oops "if: one of its branches has no value")]
+      [(and (value-type? ta) (value-type? tb))
+       (unless (= ta tb)
+         (oops (string-of "if: its branches are " (str (type-name ta))
+                          " and " (str (type-name tb)))))
+       ta]
+      [(value-type? ta) ta]
+      [(value-type? tb) tb]
+      ;; numbers, beside what jumps away, are all the value there is
+      [(value-type? hint) hint]
+      [(and (or (not (lit? a)) (node.whole a))
+            (or (not (lit? b)) (node.whole b)))
+       t-i32]
+      [else t-f32])))
+
+;; Whether a form is (word ...).
+(func (headed? [form i32] [word i32]) -> i32
+  (and (= (form-kind form) kind-pair)
+       (= (form-kind (form-car form)) kind-symbol)
+       (= (form-atom (form-car form)) word)))
+
+;; (if test a b), or (if test (then form ...) (else form ...)). A test
+;; that is a number written out is no test: the if is the branch it
+;; takes, and the other is never looked at.
+(func (ex-if [form i32] [vars i32] [hint i32]) -> i32
+  (let ([test (ex (form-car (form-cdr form)) vars t-i32)]
+        [rest (form-cdr (form-cdr form))]
+        [blocks (and rest (headed? (form-car rest) w-then))]
+        [other (if rest (form-cdr rest) 0)])
+    (when (= rest 0) (oops "an if has no branch"))
+    (when (lit? test)
+      (unless (node.whole test) (oops "if: a float is not a truth"))
+      (return
+       (cond
+         [(!= (node.value test) 0) (ex-branch (form-car rest) vars hint)]
+         [other (ex-branch (form-car other) vars hint)]
+         [else (node-new t-void 0 0)])))
+    (let ([if (op-on op-if (co test t-i32 "if's test"))])
+      (set! (instr.a if) type-none)
+      (cond
+        [(= other 0)
+         (let ([(a b) (stmt-row (ex-branch (form-car rest) vars hint) "if")])
+           (set! (instr.body if) a))
+         (node-of t-void if)]
+        [else
+         (let ([a (ex-branch (form-car rest) vars hint)]
+               [b (ex-branch (form-car other) vars hint)]
+               [t (branch-type a b hint)])
+           (set! (instr.count if) 1)
+           (cond
+             [(value-type? t)
+              (set! (instr.a if) (i64 t))
+              (let ([(first last) (tail-row a t "if")])
+                (set! (instr.body if) first))
+              (let ([(first last) (tail-row b t "if")])
+                (set! (instr.other if) first))]
+             [else
+              (let ([(first last) (stmt-row a "if")])
+                (set! (instr.body if) first))
+              (let ([(first last) (stmt-row b "if")])
+                (set! (instr.other if) first))])
+           (node-of t if))]))))
+
+;; A branch of an if: a form, or (then form ...) or (else form ...).
+(func (ex-branch [form i32] [vars i32] [hint i32]) -> i32
+  (if (or (headed? form w-then) (headed? form w-else))
+      (ex-body (form-cdr form) vars hint)
+      (ex form vars hint)))
+
+;; (set! name value)
+(func (ex-set [form i32] [vars i32]) -> i32
+  (let ([name (form-car (form-cdr form))]
+        [value (form-car (form-cdr (form-cdr form)))]
+        [b (find-var vars name)])
+    (when (= b 0)
+      (oops (string-of (str (name-of name)) " is not defined")))
+    (let ([set (op-on op-local.set
+                         (co (ex value vars (binding.type b))
+                             (binding.type b) (name-of name)))])
+      (set! (instr.a set) (i64 (binding.local b)))
+      (node-of t-void set))))
+
+;; A call: its operands are expanded against the types it takes.
+(func (ex-call [f i32] [args i32] [vars i32]) -> i32
+  (let ([who (atom-str c-atoms (fn.atom f))]
+        [given (form-length args)]
+        [call (instr-with op-call (i64 f))]
+        [first 0]
+        [last 0])
+    (unless (= given (fn.params f))
+      (oops (string-of (str who) " takes " (int (fn.params f))
+                       ", and is given "
+                       (str (if (> given (fn.params f)) "more" "fewer")))))
+    (ref! f)
+    (for (i 0 given)
+      (let ([type (i32.load (+ (fn.param-types f) (shl i 2)))])
+        (set! (values first last)
+              (row-add! first last
+                        (co (ex (form-car args) vars type) type who))))
+      (set! args (form-cdr args)))
+    (set! (instr.args call) first)
+    (node-of (if (fn.result f) (fn.result f) t-void) call)))
+
+(func (ex-pair [form i32] [vars i32] [hint i32]) -> i32
+  (let ([head (form-car form)])
+    (unless (= (form-kind head) kind-symbol) (oops "a form begins with a name"))
+    (let ([word (form-atom head)])
+      (case word
+        [(w-let) (ex-let form vars hint)]
+        [(w-if) (ex-if form vars hint)]
+        [(w-set!) (ex-set form vars)]
+        [(w-begin) (ex-body (form-cdr form) vars hint)]
+        [(w-+ w-- w-* w-= w-!= w-< w-<= w-> w->=)
+         (ex-op word (form-cdr form) vars)]
+        [else
+         (let ([d (lib-ref word)])
+           (unless (and d (= (def.kind d) def-fn))
+             (oops (string-of (str (name-of head)) " is not defined")))
+           (ex-call d (form-cdr form) vars))]))))
+
+;; Expands a form to a node. `vars` is the variables in scope; `hint` is
+;; the type its place wants, or 0, which only numbers with no other clue
+;; use.
+(func (ex [form i32] [vars i32] [hint i32]) -> i32
+  (case (form-kind form)
+    [(kind-int) (node-whole (form-int-value form))]
+    [(kind-float) (node-float (form-float-value form))]
+    [(kind-symbol)
+     (let ([b (find-var vars form)])
+       (when (= b 0)
+         (oops (string-of (str (name-of form)) " is not defined")))
+       (node-of (binding.type b)
+                (instr-with op-local.get (i64 (binding.local b)))))]
+    [(kind-pair) (ex-pair form vars hint)]
+    [else (oops "what is here is no form")]))
+
+;;; ---------------------------------------------------------------- functions
+
+(func (expand-fn! [f i32])
+  (unless (fn.expanded f)
+    (set! (fn.expanded f) 1)
+    (let ([was cur-fn]
+          [vars 0])
+      (set! cur-fn f)
+      (for (i 0 (fn.params f))
+        (set! vars (bind vars (i32.load (+ (fn.param-names f) (shl i 2))) i
+                         (i32.load (+ (fn.param-types f) (shl i 2))))))
+      (let ([result (fn.result f)]
+            [body (ex-body (fn.body f) vars result)])
+        (if result
+            (let ([(first last) (tail-row body result "the function")])
+              (set! (fn.code f) first))
+            (let ([(first last) (stmt-row body "the function")])
+              (set! (fn.code f) first))))
+      (set! cur-fn was))))
