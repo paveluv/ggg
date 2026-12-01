@@ -18,7 +18,7 @@
 ;;; begin, constants and memory that is laid out, instructions by their
 ;;; names, macros, blocks, loops and the jumps that leave them, case
 ;;; and return among them, globals, functions as values, inline
-;;; functions, and several values at once.
+;;; functions, several values at once, and exceptions.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -144,7 +144,11 @@
      (instr-with op-f32.const
                  (i64-u (i32.reinterpret_f32 (f32 (lit-float n)))))]
     [(t-f64) (instr-with op-f64.const (i64.reinterpret_f64 (lit-float n)))]
-    [else (oops "a number is wanted where no value is")]))
+    [else
+     (oops (if (ref-type? t)
+               (string-of "a number is not a reference, and "
+                          (str (type-name t)) " is wanted")
+               "a number is wanted where no value is"))]))
 
 ;; The type that a number takes where nothing says: a whole one is an
 ;; i32, and a float an f32.
@@ -292,16 +296,32 @@
   (let ([(b d whose) (resolve id 0)])
     d))
 
+;; Whether a name is `base`, or, with an n that is not 0, base.n. No
+;; string is made to tell: a function with many variables of one name
+;; asks this of every one of them, for every number it tries.
+(func (named-so? [s i32] [base i32] [n i32]) -> i32
+  (let ([len (str-len base)]
+        [value 0])
+    (when (= n 0) (return (str=? s base)))
+    (unless (and (> (str-len s) (+ len 1))
+                 (str-is? base (str-bytes s) len)
+                 (= (str-byte s len) #\.)
+                 (!= (str-byte s (+ len 1)) #\0))
+      (return 0))
+    (for (i (+ len 1) (str-len s))
+      (let ([digit (- (str-byte s i) #\0)])
+        (unless (and (<u digit 10) (< value 100000000)) (return 0))
+        (set! value (+ (* value 10) digit))))
+    (= value n)))
+
 ;; Whether one of the function's variables has a name already, as the
-;; module's names will say it.
-(func (name-taken? [f i32] [name i32]) -> i32
+;; module's names will say it: base, or base.n.
+(func (name-taken? [f i32] [base i32] [n i32]) -> i32
   (for (i 0 (fn.params f))
-    (when (str=? name
-                 (form-name c-forms
-                            (i32.load (+ (fn.param-names f) (shl i 2)))))
+    (when (named-so? (form-name c-forms (word (fn.param-names f) i)) base n)
       (return 1)))
   (for (i 0 (vec-count (fn.locals f)))
-    (when (str=? name (i32.load (vec-at (fn.locals f) i)))
+    (when (named-so? (i32.load (vec-at (fn.locals f) i)) base n)
       (return 1)))
   0)
 
@@ -312,13 +332,11 @@
   (unless cur-fn
     (oops (string-of (str base) ": a variable needs a function to be in")))
   (let ([f cur-fn]
-        [called base]
         [n 0])
-    (while (name-taken? f called)
-      (inc! n)
-      (set! called (string-of (str base) "." (int n))))
+    (while (name-taken? f base n)
+      (inc! n))
     (let ([at (vec-push! (fn.locals f))])
-      (i32.store at (str-make c-who (str-span called)))
+      (i32.store at (if n (dotted base 0 n) (str-make c-who (str-span base))))
       (i32.store offset=4 at type))
     (+ (fn.params f) (- (vec-count (fn.locals f)) 1))))
 
@@ -452,6 +470,8 @@
             (oops (string-of (str who) ": an operand has several values")))
           (unless (value-type? nt)
             (oops (string-of (str who) ": an operand has no value")))
+          (when (ref-type? nt)
+            (oops (string-of (str who) ": a reference is not a number")))
           (cond
             [(= t t-lit) (set! t nt)]
             [(!= t nt)
@@ -546,6 +566,7 @@
            (fold-whole "-" fold-sub 0 (node.value x))
            (node-float (- (lit-float x))))]
       [(not (value-type? t)) (oops "-: an operand has no value")]
+      [(ref-type? t) (oops "-: a reference is not a number")]
       [(int-type? t)
        (node-of t (op-on (int-op t sub) (instr-with (int-op t const) 0)
                          (co x t "-")))]
@@ -1106,6 +1127,9 @@
         [(w-i64) t-i64]
         [(w-f32) t-f32]
         [(w-f64) t-f64]
+        [(w-funcref) t-funcref]
+        [(w-externref) t-externref]
+        [(w-exnref) t-exnref]
         [else
          ;; a signature's name is the type of a function's value
          (let ([d (lookup form)])
@@ -1969,6 +1993,254 @@
         (set! (instr.body whole) first)
         (node-of t whole)))))
 
+;;; ---------------------------------------------------------------- exceptions
+;;; A throw stops what is being done and goes to the nearest try around
+;;; it that catches its tag: in the same function, or in the one that
+;;; called it, or in that one's caller, and so on out. The values that
+;;; the tag carries go with it. Nothing is undone on the way, so what
+;;; was taken from the heap below a try is still taken: what may be
+;;; thrown past is best kept in an arena that the catcher frees.
+;;;
+;;; A trap is not an exception, and nothing catches one: dividing by
+;;; zero, reading past memory or (unreachable) stops the module.
+
+(func (tag-named [id i32] [who i32]) -> i32
+  (let ([d (if (form-id? id) (lookup id) 0)])
+    (unless (and d (= (def.kind d) def-tag))
+      (oops (string-of (str who) ": " (str (name-of id)) " is not a tag")))
+    d))
+
+;; (throw tag value ...)
+(func (ex-throw [form i32] [vars i32]) -> i32
+  (unless (form-cdr form) (oops "throw: it is (throw tag value ...)"))
+  (let ([t (tag-named (form-car (form-cdr form)) "throw")]
+        [i (instr-with op-throw (i64-u t))])
+    (ref! t)
+    (let ([(first last) (ex-args (atom-str c-atoms (def.atom t))
+                                 (form-cdr (form-cdr form))
+                                 (tagdef.param-types t) (tagdef.params t)
+                                 vars)])
+      (set! (instr.args i) first))
+    (node-of t-never i)))
+
+;; In a try's clause: where the variable that keeps the exception it
+;; caught is noted, -1 until a (rethrow) wants one; 0 outside a clause.
+(var rethrow-keep i32 0)
+
+;; (rethrow), in a clause of a try, throws on the exception that the
+;; clause caught.
+(func (ex-rethrow) -> i32
+  (unless rethrow-keep
+    (oops "rethrow: there is no clause of a try around this"))
+  (when (= (i32.load rethrow-keep) -1)
+    (i32.store rethrow-keep (local-named! "caught" t-exnref)))
+  (node-of t-never
+           (op-on op-throw_ref
+                  (instr-with op-local.get (i64 (i32.load rethrow-keep))))))
+
+;; Whether a form of a try is one of its clauses.
+(func (catch-clause? [x i32]) -> i32
+  (or (headed? x w-catch) (headed? x w-catch_all)))
+
+;; A clause of a try, expanded: its tag, or 0 of catch_all; the row that
+;; puts the values that came with the exception into its variables, the
+;; last value first, as they come off; its forms' node; and the variable
+;; that keeps the exception for a rethrow, or -1.
+(layout handler
+  [tag i32]
+  [sets i32] [sets-end i32]
+  [node i32]
+  [caught i32])
+
+(func (ex-handler [clause i32] [vars i32] [hint i32]) -> i32
+  (let ([h (mem-alloc c-who (size-of handler))]
+        [was rethrow-keep]
+        [forms (form-cdr clause)]
+        [first 0]
+        [last 0])
+    (set! (handler.tag h) 0)
+    (set! (handler.caught h) -1)
+    (unless (headed? clause w-catch_all)
+      (let ([head (if forms (form-car forms) 0)])
+        (unless (and (= (form-kind head) kind-pair) (form-list? head))
+          (oops "try: it is (catch (tag name ...) form ...)"))
+        (let ([t (tag-named (form-car head) "catch")]
+              [names (form-cdr head)])
+          (unless (= (form-length names) (tagdef.params t))
+            (oops (string-of "catch: "
+                             (str (atom-str c-atoms (def.atom t)))
+                             " carries " (int (tagdef.params t)) ", and "
+                             (int (form-length names)) " are named")))
+          (ref! t)
+          (set! (handler.tag h) t)
+          ;; a variable for each value, _ for one that isn't wanted
+          (for (i 0 (tagdef.params t))
+            (let ([name (form-car names)]
+                  [type (word (tagdef.param-types t) i)]
+                  [set 0])
+              (unless (form-id? name)
+                (oops "try: it is (catch (tag name ...) form ...)"))
+              (cond
+                [(= (form-atom name) w-_) (set! set (op-on op-drop))]
+                [else
+                 (let ([local (new-local! name type)])
+                   (set! vars (bind vars name local type))
+                   (set! set (instr-with op-local.set (i64 local))))])
+              ;; the last value comes off first
+              (set! (instr.next set) first)
+              (set! first set)
+              (when (= last 0) (set! last set)))
+            (set! names (form-cdr names)))
+          (set! forms (form-cdr forms)))))
+    (set! (handler.sets h) first)
+    (set! (handler.sets-end h) last)
+    (set! rethrow-keep (address-of (handler.caught h)))
+    (set! (handler.node h) (ex-body forms vars hint))
+    (set! rethrow-keep was)
+    h))
+
+;; (try form ...
+;;   (catch (tag name ...) form ...)
+;;   ...
+;;   (catch_all form ...))
+;;
+;; runs the forms. If they throw an exception of a tag that it catches,
+;; that clause's forms are run instead, with the tag's values as the
+;; variables named, _ for one that isn't wanted; catch_all, which comes
+;; last, catches any other. The try has its forms' value, which every
+;; clause leaves too, unless it jumps away.
+;;
+;; It is a block for each clause, one inside the other, and innermost a
+;; try_table whose catches jump out of them; each clause's forms come
+;; after the end of its block.
+;;
+;;   (block done
+;;     (block clause-1
+;;       (block clause-0
+;;         (br done
+;;           (try_table (catch tag-0 clause-0) (catch_all clause-1)
+;;             the forms tried)))
+;;       the first clause's variables are set, and its forms run
+;;       (br done))
+;;     the second clause's forms)
+(func (ex-try [form i32] [vars i32] [hint i32]) -> i32
+  (let ([tried 0]
+        [tried-end 0]
+        [clauses (form-cdr form)])
+    ;; the forms tried come first, and then the clauses
+    (while (and clauses (not (catch-clause? (form-car clauses))))
+      (let ([p (form-cons c-forms (form-car clauses) 0 0)])
+        (if tried-end (form-set-cdr! tried-end p) (set! tried p))
+        (set! tried-end p))
+      (set! clauses (form-cdr clauses)))
+    (when (= clauses 0) (oops "try: it catches nothing"))
+    (let ([n (form-length clauses)]
+          [tags (mem-alloc c-who (shl (form-length clauses) 2))]
+          [c clauses])
+      (for (i 0 n)
+        (let ([clause (form-car c)]
+              [t 0])
+          (unless (catch-clause? clause)
+            (oops "try: what comes after a catch is a catch"))
+          (cond
+            [(headed? clause w-catch_all)
+             (when (form-cdr c) (oops "try: catch_all comes last"))]
+            [(and (form-cdr clause)
+                  (= (form-kind (form-car (form-cdr clause))) kind-pair))
+             (set! t (tag-named (form-car (form-car (form-cdr clause)))
+                                "catch"))
+             (for (k 0 i)
+               (when (= (word tags k) t)
+                 (oops (string-of "try: "
+                                  (str (atom-str c-atoms (def.atom t)))
+                                  " is caught twice"))))])
+          (i32.store (+ tags (shl i 2)) t))
+        (set! c (form-cdr c)))
+      (let ([body (ex-body tried vars hint)]
+            [nodes (mem-alloc c-who (shl (+ n 1) 2))]
+            [handlers (mem-alloc c-who (shl n 2))]
+            [c clauses])
+        (i32.store nodes body)
+        (for (i 0 n)
+          (let ([h (ex-handler (form-car c) vars hint)])
+            (i32.store (+ handlers (shl i 2)) h)
+            (i32.store (+ nodes (shl (+ i 1) 2)) (handler.node h)))
+          (set! c (form-cdr c)))
+        (let ([t (nodes-type nodes (+ n 1) hint "try" "forms and clauses")]
+              [done (label-new 0 0 0)]
+              [names (mem-alloc c-who (shl n 2))]
+              [catches (mem-alloc c-who (* 12 n))]
+              [table (instr-with op-try_table (block-word t))]
+              [first 0]
+              [last 0])
+          (for (i 0 n)
+            (let ([h (word handlers i)]
+                  [l (label-new 0 0 0)]
+                  [at (+ catches (* 12 i))])
+              (i32.store (+ names (shl i 2)) l)
+              ;; catch, catch_ref, catch_all, catch_all_ref
+              (i32.store at (+ (if (handler.tag h) 0 2)
+                               (if (>= (handler.caught h) 0) 1 0)))
+              (i32.store offset=4 at (handler.tag h))
+              (i32.store offset=8 at l)))
+          (set! (instr.count table) n)
+          (set! (instr.other table) catches)
+          (let ([(a b) (part-row body t "try")])
+            (set! (instr.body table) a))
+          ;; with a value the try_table is what the jump out carries
+          (let ([out (instr-with op-br (i64-u done))])
+            (cond
+              [(valued? t)
+               (set! (instr.args out) table)
+               (set! first out)
+               (set! last out)]
+              [else
+               (set! (instr.next table) out)
+               (set! first table)
+               (set! last out)]))
+          (for (i 0 n)
+            (let ([h (word handlers i)]
+                  [node (handler.node h)]
+                  [carried (vec-new c-who 4)]
+                  [block (instr-new c-who op-block)])
+              ;; what comes to the clause: the tag's values, and the
+              ;; exception itself if it may be thrown on
+              (when (handler.tag h)
+                (for (k 0 (tagdef.params (handler.tag h)))
+                  (vec-push-i32! carried
+                                 (word (tagdef.param-types (handler.tag h))
+                                       k))))
+              (when (>= (handler.caught h) 0)
+                (vec-push-i32! carried t-exnref))
+              (set! (instr.a block)
+                    (block-word (several-of (if (vec-count carried)
+                                                (vec-at carried 0)
+                                                0)
+                                            (vec-count carried))))
+              (set! (instr.b block) (i64-u (word names i)))
+              (set! (instr.body block) first)
+              (set! first block)
+              (set! last block)
+              (when (>= (handler.caught h) 0)
+                (set! (values first last)
+                      (row-add! first last
+                                (instr-with op-local.set
+                                            (i64 (handler.caught h))))))
+              (set! (values first last)
+                    (row-join first last (handler.sets h)
+                              (handler.sets-end h)))
+              (let ([(a b) (part-row node t "try")])
+                (set! (values first last) (row-join first last a b)))
+              ;; the last clause is at the try's end
+              (unless (or (= (node.type node) t-never) (= i (- n 1)))
+                (set! (values first last)
+                      (row-add! first last
+                                (instr-with op-br (i64-u done)))))))
+          (let ([whole (instr-with op-block (block-word t))])
+            (set! (instr.b whole) (i64-u done))
+            (set! (instr.body whole) first)
+            (node-of t whole)))))))
+
 ;;; ---------------------------------------------------------------- choosing
 
 ;; (select a b test) is a if the test holds and b if not; both are
@@ -2250,7 +2522,9 @@
           [was-labels labels]
           [was-label exit-label]
           [was-fn exit-fn]
-          [was-code code-lib])
+          [was-code code-lib]
+          [was-keep rethrow-keep])
+      (set! rethrow-keep 0)
       (set! (written.next mark) inlining)
       (set! (written.fn mark) f)
       (set! inlining mark)
@@ -2266,6 +2540,7 @@
         (set! exit-label was-label)
         (set! exit-fn was-fn)
         (in-code! was-code)
+        (set! rethrow-keep was-keep)
         (when (and (= result t-never) (!= (node.type body) t-never))
           (oops (string-of (str who) " is said never to return, and its "
                            "body can come to an end")))
@@ -2316,6 +2591,16 @@
         [(w-return) (ex-return form vars)]
         [(w-drop) (ex-drop form vars)]
         [(w-values) (ex-values (form-cdr form) vars hint)]
+        [(w-throw) (ex-throw form vars)]
+        [(w-try) (ex-try form vars hint)]
+        [(w-rethrow) (ex-rethrow)]
+        ;; whether the module's memory is shared between threads, which
+        ;; no module that this compiler builds is yet: an if on it is
+        ;; the branch it takes
+        [(w-shared-memory?)
+         (unless cur-fn
+           (oops "shared-memory?: only a function's code asks it"))
+         (node-whole 0)]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]
@@ -2404,6 +2689,7 @@
       (set! inlining 0)
       (set! exit-label 0)
       (set! exit-fn 0)
+      (set! rethrow-keep 0)
       (in-code! 0)
       ;; memory may be placed, now that the function is in the module
       (lazy-ok! 1)

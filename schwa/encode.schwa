@@ -183,8 +183,11 @@
          (let ([kind (word-at (instr.other i) (* 3 k))])
            (text-byte! out kind)
            (when (< kind 2)
-             (put-count! out (word-at (instr.other i) (+ (* 3 k) 1))))
-           (put-count! out (word-at (instr.other i) (+ (* 3 k) 2)))))
+             (put-named! out (i64-u (word-at (instr.other i)
+                                             (+ (* 3 k) 1)))))
+           ;; its label is of a block around the try_table
+           (put-label! out (i64-u (word-at (instr.other i)
+                                           (+ (* 3 k) 2))))))
        (block-in! i)
        (put-body! out (instr.body i))
        (dec! depth)]

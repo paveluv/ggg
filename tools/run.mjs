@@ -6,7 +6,8 @@
 // what it returns is the status this exits with, whatever threads the
 // program has started and left asleep. A trap is a failure,
 // and so is an exception that nothing in the module caught: either
-// exits with 70.
+// exits with 70. A trap says which functions it was in, the innermost
+// first, by the names that the module has for them.
 import { readFileSync } from 'node:fs';
 import { nodeInstance } from '../host/node.mjs';
 
@@ -23,6 +24,14 @@ try {
     console.error(`${path}: it threw, and nothing caught it`);
   } else if (e instanceof WebAssembly.RuntimeError) {
     console.error(`${path}: ${e.message}`);
+    // the stack's frames that are the module's: "at name (wasm://...)"
+    const frames = (e.stack || '').split('\n')
+      .map(line => /^\s*at (\S+) \(wasm:/.exec(line))
+      .filter(Boolean)
+      .map(found => found[1].replace(/^.*\.wasm\./, ''));
+    if (frames.length) {
+      console.error(`  in ${frames.slice(0, 12).join(' < ')}`);
+    }
   } else {
     throw e;
   }

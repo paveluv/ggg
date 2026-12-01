@@ -1,0 +1,117 @@
+;;; tests/compile/tags.schwa — exceptions: tags, the module's own and
+;;; the host's, throw, and try with its clauses. For the compiler in
+;;; schwa to build as the compiler that Chez runs does.
+
+(module (tests compile tags))
+
+(tag (oops [code i32]))
+(tag (empty))
+(tag (wide [n i64] [x f64]))
+(tag (never-thrown [a f32]))
+
+;; what the host throws, and can be told: it carries a reference, which
+;; only the host can look inside
+(host-tag (host-error [what externref]) "host" "error")
+(host-tag (host-unused [n i32]) "host" "unused")
+(host-func (host-show [what externref]) "host" "show")
+(host-func (host-risky [n i32]) -> i32 "host" "risky")
+
+(var seen i32 0)
+
+(func (fail [code i32]) -> never
+  (throw oops code))
+
+(func (maybe [n i32]) -> i32
+  (when (< n 0) (throw oops (- 0 n)))
+  (when (= n 0) (throw empty))
+  (when (> n 1000) (throw wide (i64 n) 0.5))
+  n)
+
+;; a try has its forms' value, which every clause leaves too
+(func (guarded [n i32]) -> i32
+  (try
+    (maybe n)
+    (catch (oops code) (+ code 100))
+    (catch (empty) 0)
+    (catch (wide n2 x) (i32 (+ (f64 n2) x)))))
+
+;; a value that isn't wanted, a clause that leaves, and any other
+(func (sorted [n i32]) -> i32
+  (try
+    (inc! seen)
+    (maybe n)
+    (catch (oops _) -1)
+    (catch (wide _ x) (return (i32 x)))
+    (catch_all -2)))
+
+;; a try of statements
+(func (quiet [n i32])
+  (try
+    (drop (maybe n))
+    (set! seen (+ seen 10))
+    (catch (oops code) (set! seen code))
+    (catch_all (nop))))
+
+;; a clause throws on what it caught
+(func (passed-on [n i32]) -> i32
+  (try
+    (maybe n)
+    (catch (oops code)
+      (when (> code 5) (rethrow))
+      code)
+    (catch (wide n2 x)
+      (set! seen (i32 n2))
+      (rethrow))
+    (catch_all
+      (set! seen -1)
+      (rethrow))))
+
+;; a try in a try, and in a loop that a jump leaves
+(func (counted [limit i32]) -> i32
+  (let ([n 0])
+    (block out
+      (loop again
+        (try
+          (try
+            (when (= n limit) (br out))
+            (drop (maybe (- n 3)))
+            (catch (empty) (inc! n 10)))
+          (catch (oops code) (inc! n code)))
+        (inc! n)
+        (br again)))
+    n))
+
+;; several values of a try and of its clauses
+(func (both [n i32]) -> (i32 i32)
+  (try
+    (values (maybe n) 1)
+    (catch (oops code) (values code 2))
+    (catch_all (values 0 3))))
+
+;; the host's tag, caught and thrown
+(func (from-host [n i32]) -> i32
+  (try
+    (host-risky n)
+    (catch (host-error what)
+      (host-show what)
+      -1)))
+
+(func (to-host [what externref])
+  (throw host-error what))
+
+;; an inline function that throws, and a try around its call
+(inline (checked [n i32]) -> i32
+  (when (= n 7) (throw oops 7))
+  (* n 2))
+
+(func (inlined [n i32]) -> i32
+  (try
+    (checked n)
+    (catch (oops code) code)))
+
+(macro (expose-all name ...)
+  (expose "<name>" name) ...)
+
+(expose-all fail maybe guarded sorted quiet passed-on counted both
+            from-host to-host inlined)
+(expose "seen" seen)

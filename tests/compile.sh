@@ -3,7 +3,9 @@
 # (meta/), from the tree's root (./build test runs this): each builds
 # every file of tests/compile/, and the modules they make must be the
 # same, to the byte. The compiler in schwa is a program, which Chez's
-# builds first.
+# builds first. Then the compiler in schwa builds itself: that must be
+# the module that Chez's made of it, and built by itself it must build
+# itself the same again.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -21,3 +23,17 @@ for file in tests/compile/*.schwa; do
   fi
 done
 echo "the compiler in schwa builds $files files as Chez's does, to the byte"
+
+node tools/run.mjs out/schwac.wasm schwa/schwac.schwa out/schwac-self.wasm
+if ! cmp -s out/schwac.wasm out/schwac-self.wasm; then
+  echo "FAIL the compiler in schwa doesn't build itself as Chez builds it:"
+  cmp out/schwac.wasm out/schwac-self.wasm | head -2
+  exit 1
+fi
+node tools/run.mjs out/schwac-self.wasm schwa/schwac.schwa out/schwac-self2.wasm
+if ! cmp -s out/schwac-self.wasm out/schwac-self2.wasm; then
+  echo "FAIL built by itself, the compiler in schwa builds itself otherwise:"
+  cmp out/schwac-self.wasm out/schwac-self2.wasm | head -2
+  exit 1
+fi
+echo "and it builds itself as Chez builds it; built by itself, the same again"

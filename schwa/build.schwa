@@ -158,6 +158,31 @@
       (set! (fn.field f) (form-str (form-car (form-cdr rest))))
       (lib-define! (form-atom name) f line))))
 
+;; (tag (name [value type] ...)) names a kind of exception, and says
+;; what values one carries: (throw name value ...) throws one, and a try
+;; catches it by the name.
+(func (define-tag! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)])
+    (when (or rest result)
+      (fail-at c-path line "a tag has no body, and returns nothing"))
+    (lib-define! (form-atom name)
+                 (tag-new (form-atom name) line params types)
+                 line)))
+
+;; (host-tag (name [value type] ...) "module" "field") names a kind of
+;; exception that the host has: what the host throws of it, a try here
+;; catches, and what is thrown of it here, the host can tell.
+(func (define-host-tag! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)])
+    (unless (and (= (form-length rest) 2)
+                 (= (form-kind (form-car rest)) kind-string)
+                 (= (form-kind (form-car (form-cdr rest))) kind-string))
+      (fail-at c-path line "a host-tag ends with \"module\" \"field\""))
+    (let ([t (tag-new (form-atom name) line params types)])
+      (set! (tagdef.module t) (form-str (form-car rest)))
+      (set! (tagdef.field t) (form-str (form-car (form-cdr rest))))
+      (lib-define! (form-atom name) t line))))
+
 ;; (signature (name [parameter type] ...) -> type) names a kind of
 ;; function, for functions that are passed as values: name is a type,
 ;; function values being i32s, and (name f operand ...) calls one.
@@ -314,9 +339,8 @@
                      (= (form-kind (form-car f)) kind-symbol))
           (fail-at c-path line "a field is [name type]"))
         (let ([type (form-car (form-cdr f))]
-              [who (name-atom (string-of (str (form-name c-forms name)) "."
-                                         (str (form-name c-forms
-                                                         (form-car f)))))])
+              [who (name-atom (dotted (form-name c-forms name)
+                                      (form-name c-forms (form-car f)) 0))])
           (cond
             [(= (form-kind type) kind-pair)
              (unless (and (= (form-length type) 2)
@@ -446,6 +470,8 @@
     [(w-consts) (define-consts! form line)]
     [(w-host-func) (define-host-func! form line)]
     [(w-inline) (define-inline! form line)]
+    [(w-tag) (define-tag! form line)]
+    [(w-host-tag) (define-host-tag! form line)]
     [(w-static-assert) (define-static-assert! form line)]
     [(w-export) (define-export! form line)]
     [(w-begin)
@@ -744,7 +770,8 @@
 ;; given and the ones those name, each function expanded as it is
 ;; reached.
 (var reached i32 0)                     ; the functions, a vector
-(var reached-globals i32 0)             ; and the globals
+(var reached-globals i32 0)             ; the globals
+(var reached-tags i32 0)                ; and the tags
 
 (func (seen? [defs i32] [d i32]) -> i32
   (for (i 0 (vec-count defs))
@@ -768,6 +795,9 @@
     [(def-global)
      (unless (seen? reached-globals d)
        (vec-push-i32! reached-globals d))]
+    [(def-tag)
+     (unless (seen? reached-tags d)
+       (vec-push-i32! reached-tags d))]
     [else (nop)]))
 
 ;; Puts definitions in the order they were defined in.
@@ -891,7 +921,8 @@
 (func (name-in-module [f i32]) -> i32
   (let ([name (atom-str c-atoms (def.atom f))]
         [path (lib.path (def.lib f))])
-    (if (or (name-shared? reached f) (name-shared? reached-globals f))
+    (if (or (name-shared? reached f) (name-shared? reached-globals f)
+            (name-shared? reached-tags f))
         (let ([out (text-new c-who)])
           ;; the file without its .schwa
           (text-bytes! out (str-bytes path) (- (str-len path) 6))
@@ -944,9 +975,11 @@
 (func (link) -> i32
   (let ([m (wasm-new c-who)]
         [taken 0]
-        [given 0])
+        [given 0]
+        [tag-count 0])
     (set! reached (vec-new c-who 4))
     (set! reached-globals (vec-new c-who 4))
+    (set! reached-tags (vec-new c-who 4))
     (when (= (vec-count c-exports) 0)
       (fail "nothing is exposed to the host: the module is empty"))
     ;; from what the host is given, the last said first
@@ -958,6 +991,7 @@
       (inc! taken))
     (sort-by-seq! reached)
     (sort-by-seq! reached-globals)
+    (sort-by-seq! reached-tags)
     ;; a global's first value may wait for memory, which is placed now
     (lazy-ok! 1)
     (for (i 0 (vec-count reached-globals))
@@ -996,6 +1030,27 @@
              (set! (wasm-func.runs w) count)
              (set! (wasm-func.locals w) runs)
              (set! (wasm-func.body w) (fn.code f)))])))
+    ;; the tags, the host's first: a tag's type is a function's that
+    ;; takes what it carries
+    (for (pass 0 2)
+      (for (i 0 (vec-count reached-tags))
+        (let ([t (vec-i32 reached-tags i)])
+          (when (= (= pass 0) (!= (tagdef.module t) 0))
+            (let ([type (type-index! m (tagdef.params t)
+                                     (tagdef.param-types t) 0)])
+              (set! (def.index t) tag-count)
+              (inc! tag-count)
+              (cond
+                [(tagdef.module t)
+                 (let ([w (vec-push! (wasm-module.imports m))])
+                   (memory.fill w 0 (size-of wasm-import))
+                   (set! (wasm-import.module w) (tagdef.module t))
+                   (set! (wasm-import.name w) (tagdef.field t))
+                   (set! (wasm-import.kind w) kind-tag)
+                   (set! (wasm-import.type w) type))]
+                [else
+                 (let ([w (vec-push! (wasm-module.tags m))])
+                   (set! (wasm-tag.type w) type))]))))))
     ;; the types that only a call through the table has come after the
     ;; functions' own, in the order the code names them
     (for (i given (vec-count reached))

@@ -17,8 +17,9 @@
           (schwa fail) (schwa forms) (schwa words))
   (export
    ;; types
-   t-i32 t-i64 t-f32 t-f64 t-void t-never t-lit t-str
-   value-type? int-type? type-name
+   t-i32 t-i64 t-f32 t-f64 t-funcref t-externref t-exnref
+   t-void t-never t-lit t-str
+   value-type? int-type? ref-type? type-name
    several? valued? several-of type-words same-types?
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
@@ -34,13 +35,14 @@
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
    def def-fn def-const def-field def-layout def-macro def-global def-sig
+   def-tag
    fn fn-new
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
-   gvar gvar-new sig sig-new
+   gvar gvar-new sig sig-new tagdef tag-new
    ;; names
-   lib-define! lib-ref name-atom))
+   lib-define! lib-ref name-atom dotted))
 
 ;;; ---------------------------------------------------------------- types
 
@@ -48,10 +50,20 @@
 (const t-i64 #x7e)
 (const t-f32 #x7d)
 (const t-f64 #x7c)
+;; A reference is to something that isn't in memory: a function, a thing
+;; of the host's that the module can't look inside, or an exception that
+;; was caught. It is kept in a variable and never in memory, and is no
+;; number.
+(const t-funcref #x70)
+(const t-externref #x6f)
+(const t-exnref #x69)
 (consts 1 t-void t-never t-lit t-str)
 
+(inline (ref-type? [t i32]) -> i32
+  (one-of t t-funcref t-externref t-exnref))
+
 (inline (value-type? [t i32]) -> i32
-  (one-of t t-i32 t-i64 t-f32 t-f64))
+  (one-of t t-i32 t-i64 t-f32 t-f64 t-funcref t-externref t-exnref))
 
 (inline (int-type? [t i32]) -> i32
   (one-of t t-i32 t-i64))
@@ -95,8 +107,10 @@
     (vec-push-i32! c-severals s)
     s))
 
-;; A row of each value type by itself.
-(data one-type i32 #x7f #x7e #x7d #x7c)
+;; A row of each value type by itself, from #x7f down.
+(data one-type i32
+  #x7f #x7e #x7d #x7c #x7b #x7a #x79 #x78 #x77 #x76 #x75 #x74 #x73 #x72
+  #x71 #x70 #x6f #x6e #x6d #x6c #x6b #x6a #x69)
 
 ;; Returns the value types of a type, a word each, and how many: none of
 ;; what has no value, one of a value, and each of several.
@@ -113,6 +127,9 @@
     [(t-i64) "i64"]
     [(t-f32) "f32"]
     [(t-f64) "f64"]
+    [(t-funcref) "funcref"]
+    [(t-externref) "externref"]
+    [(t-exnref) "exnref"]
     [(t-void) "no value"]
     [(t-never) "what never comes back"]
     [(t-str) "a string"]
@@ -302,7 +319,7 @@
 (def-record def)
 
 (consts 1 def-fn def-const def-field def-layout def-macro def-global
-        def-sig)
+        def-sig def-tag)
 
 ;; Returns a new definition of a kind, in the library being loaded: a
 ;; record of `size` bytes, all zeros but for what every one has.
@@ -439,6 +456,19 @@
     (set! (sig.result s) result)
     s))
 
+;; A tag is a kind of exception: the name that a throw and a catch
+;; share, and the types of the values that one carries. A tag that the
+;; host gives has the two names it is imported by.
+(def-record tagdef
+  [params i32] [param-types i32]
+  [module i32] [field i32])
+
+(func (tag-new [atom i32] [line i32] [params i32] [types i32]) -> i32
+  (let ([t (def-new (size-of tagdef) def-tag atom line)])
+    (set! (tagdef.params t) params)
+    (set! (tagdef.param-types t) types)
+    t))
+
 ;;; ---------------------------------------------------------------- values
 ;;; that are functions
 ;;; A function's value is its place in the module's table of functions,
@@ -510,6 +540,23 @@
 ;; Returns the atom of a name that is written as a string.
 (func (name-atom [name i32]) -> i32
   (atom! c-atoms (str-span name)))
+
+;; Where a name is joined from parts. The compiler makes many names, and
+;; none of them in the frame's memory: that is the program's, and a long
+;; build would use it up.
+(var joining i32 0)
+
+;; Returns the name a.b, of two strings, or a.n if b is 0, as a string
+;; of the compiler's own.
+(func (dotted [a i32] [b i32] [n i32]) -> i32
+  (when (= joining 0) (set! joining (text-new 0)))
+  (text-clear! joining)
+  (text-str! joining a)
+  (text-byte! joining #\.)
+  (if b
+      (text-str! joining b)
+      (text-int! joining (i64 n)))
+  (text->str c-who joining))
 
 ;; Returns what a name means in a library's code, or 0.
 (func (lib-ref [l i32] [atom i32]) -> i32

@@ -730,36 +730,30 @@ a game has none of it. Chez builds it until it can build itself.
   node tools/run.mjs out/schwac.wasm tests/compile/one.schwa out/one.wasm
   ```
 
-  It is the compiler that Chez runs, written again a part at a time. So
-  far it builds functions and calls of them, numbers, `+ - *` and the
-  compares, `not`, `and`, `or`, `let`, `if`, `set!` and `begin`;
-  constants, buffers, data and strings, placed in memory as something
-  first names them; layouts and `size-of`; instructions by their own
-  names, those that read and write memory among them, with a load as a
-  place to set; macros, with all that the section on them above says;
-  libraries: a file's header, what an import brings and an export
-  gives, layers, and the prelude, which it reads as the library it is;
-  and blocks, loops and the jumps that leave them: `br`, `br_if`,
-  `br_table`, `return`, `case` by tests or through a table, a function
-  that never returns, `drop`, `type-is?` and `unroll`. So all of the
-  prelude's control works: `when`, `unless`, `cond`, `while`, `for`,
-  `forever`, `inc!`, `dec!`, `one-of`. A jump names its block by a
+  It is the compiler that Chez runs, written again a part at a time,
+  and it builds itself: the module it makes of its own sources is the
+  one that Chez's makes of them, to the byte, and built by itself it
+  builds itself the same again. It takes a fiftieth of a second to
+  build its 8,800 lines under Node, start to finish, where Chez's takes
+  three tenths.
+
+  What it has: functions, calls and inline functions; numbers and every
+  operator of them, the conversions, and what is worked out of numbers
+  that are written out; `let`, `if`, `set!`, `begin`; constants,
+  buffers, data, strings and layouts, placed in memory as something
+  first names them; instructions by their own names; macros, with all
+  that the section on them above says; libraries, their headers,
+  imports, exports and layers, and the prelude; blocks, loops and the
+  jumps that leave them, `case`, `return`; globals, hooks, functions as
+  values; several values at once; tags, `throw` and `try`; and what the
+  host gives, its functions and its tags. A jump names its block by a
   record in the tree, and the encoder writes it as how many blocks out
   the block is, which is not known until the code around the jump is.
-  And it builds globals, which only their own library's code sets, with
-  a first value that may wait for memory; hooks, declared below and
-  filled above; and functions as values: signatures, `function`, a call
-  through one, and the table and the types that those bring to the
-  module. It has all the operators of numbers, those that divide,
-  compare without a sign, work on bits and shift among them, `min`,
-  `max` and `abs`, the conversions, and `str+`; `consts`,
-  `static-assert`, `select` and `address-of`; the functions that the
-  host gives; inline functions, written out where they are called; and
-  several values at once: functions, blocks and ifs that have them,
-  `values`, a `let` and a `set!` of several, and an operand that gives
-  them all. It is headed for building itself: it reads the definitions
-  of most of the libraries it is made of already, and what stops it at
-  the others is tags, with `throw` and `try`.
+
+  What it doesn't have yet, and the apps and the tests want: vectors;
+  a test's `test` and `check`; shared memory and the definitions that
+  threads need; tables, structs and arrays. Until it has them Chez's
+  builds those, and `./build` still runs Chez's.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
@@ -777,8 +771,12 @@ runs it. The table of instructions is held to Chez's (`tests/meta.ss`).
 And the two compilers build every file of `tests/compile/`, which must
 come out the same module, to the byte (`tests/compile.sh`): a file is
 added there for each part of the language that the compiler in schwa
-learns. For that the compiler that Chez runs works in the order
-written, where Chez's own `map` goes through a list from its end.
+learns. The same test has it build itself, twice over. For that the
+compiler that Chez runs works in the order written, where Chez's own
+`map` goes through a list from its end.
+
+A program that traps under `tools/run.mjs` says which functions it was
+in, by the names that the module has for them.
 
 ## Drawing
 
