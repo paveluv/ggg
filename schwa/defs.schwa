@@ -33,6 +33,8 @@
    base-lib
    ;; the table of functions
    c-table-fns fn-slot! table-used table-used!
+   ;; the module's memory and its start
+   shared-pages shared-pages! start-fn start-fn!
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
    c-segments segment lazy-ok lazy-ok! later
@@ -287,6 +289,8 @@
   (set! c-table-fns (vec-new who 4))
   (set! table-used 0)
   (set! c-severals (vec-new who 4))
+  (set! shared-pages 0)
+  (set! start-fn 0)
   (set! c-exports (vec-new who (size-of export-entry)))
   (set! c-segments (vec-new who (size-of segment)))
   (set! c-strings (atoms-new who))
@@ -575,6 +579,18 @@
     (set! (tagdef.params t) params)
     (set! (tagdef.param-types t) types)
     t))
+
+;; The most pages that a shared memory may grow to, or 0 if the module
+;; has its memory to itself; and the function that runs as an instance
+;; is made, or 0.
+(var shared-pages i32 0)
+(var start-fn i32 0)
+
+(func (shared-pages! [pages i32])
+  (set! shared-pages pages))
+
+(func (start-fn! [f i32])
+  (set! start-fn f))
 
 ;;; ---------------------------------------------------------------- values
 ;;; that are functions

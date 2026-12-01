@@ -30,9 +30,9 @@
 (words
   ;; a file's header
   module library layer import export only except internals
-  ;; definitions, from func to string-file
+  ;; definitions, from func to start
   func expose const buffer data layout macro var hook signature consts
-  host-func inline tag host-tag alias string-file
+  host-func inline tag host-tag alias string-file shared-memory start
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
@@ -75,5 +75,5 @@
       (>= (word-instr atom) 0)))
 
 (func (defining-word? [atom i32]) -> i32
-  (or (and (>= atom w-func) (<= atom w-string-file))
+  (or (and (>= atom w-func) (<= atom w-start))
       (= atom w-export)))

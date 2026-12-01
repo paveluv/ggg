@@ -158,6 +158,35 @@
       (set! (fn.field f) (form-str (form-car (form-cdr rest))))
       (lib-define! (form-atom name) f line))))
 
+;; (shared-memory pages) says that the module's memory is shared between
+;; threads, and may grow to that many pages of 64 KB: a shared memory
+;; says its most as it is made. A library that is for threads says it,
+;; and a module that holds the library is of that kind.
+(func (define-shared-memory! [form i32] [line i32])
+  (unless (= (form-length form) 2)
+    (fail-at c-path line "it is (shared-memory pages)"))
+  (let ([pages (whole-now (form-car (form-cdr form))
+                          "a memory's most pages" line)])
+    (unless (and (> pages 0) (<= pages 65536))
+      (fail-at c-path line "a memory is 1 to 65536 pages"))
+    (shared-pages! (max (i32 pages) shared-pages))))
+
+;; (start function) names the function that runs as an instance of the
+;; module is made: one that takes nothing and returns nothing.
+(func (define-start! [form i32] [line i32])
+  (let ([name (if (= (form-length form) 2) (form-car (form-cdr form)) 0)]
+        [d (if (= (form-kind name) kind-symbol)
+               (lib-ref c-lib (form-atom name))
+               0)])
+    (unless (and d (= (def.kind d) def-fn) (= (fn.params d) 0)
+                 (= (fn.result d) 0))
+      (fail-at c-path line
+               (string-of "a start is a function that takes nothing and "
+                          "returns nothing")))
+    (when start-fn
+      (fail-at c-path line "the module has a start already"))
+    (start-fn! d)))
+
 ;; (alias name type) gives a type another name.
 (func (define-alias! [form i32] [line i32])
   (unless (and (= (form-length form) 3)
@@ -516,6 +545,8 @@
     [(w-host-tag) (define-host-tag! form line)]
     [(w-alias) (define-alias! form line)]
     [(w-string-file) (define-string-file! form line)]
+    [(w-shared-memory) (define-shared-memory! form line)]
+    [(w-start) (define-start! form line)]
     [(w-static-assert) (define-static-assert! form line)]
     [(w-export) (define-export! form line)]
     [(w-begin)
@@ -993,17 +1024,20 @@
         [part (text-new c-who)]
         [n (vec-count reached)])
     ;; the functions, by their numbers
-    (put-uleb! part (i64-u n))
+    (put-uleb! part (i64-u (+ n (if shared-pages 1 0))))
     (for (i 0 n)
       (let ([f (vec-i32 reached i)])
         (put-uleb! part (i64-u (def.index f)))
         (put-name! part (name-in-module f))))
+    (when shared-pages
+      (put-uleb! part (i64-u n))
+      (put-name! part "memory:fill"))
     (text-byte! out 1)
     (put-sized! out part)
     ;; each function's variables, its parameters first; the ones that
     ;; the host gives, which come first, have none to name
     (text-clear! part)
-    (put-uleb! part (i64-u (- n given)))
+    (put-uleb! part (i64-u (+ (- n given) (if shared-pages 1 0))))
     (for (i given n)
       (let ([f (vec-i32 reached i)]
             [params (fn.params f)]
@@ -1018,12 +1052,125 @@
         (for (k 0 locals)
           (put-uleb! part (i64-u (+ params k)))
           (put-name! part (i32.load (vec-at (fn.locals f) k))))))
+    (when shared-pages
+      (put-uleb! part (i64-u n))
+      (put-uleb! part 0))
     (text-byte! out 2)
     (put-sized! out part)
     (let ([c (vec-push! (wasm-module.customs m))])
       (set! (wasm-custom.name c) "name")
       (set! (wasm-custom.size c) (text-size out))
       (set! (wasm-custom.bytes c) (text-start out)))))
+
+;;; ---------------------------------------------------------------- shared
+;;; A module whose memory is shared doesn't put its data in memory as an
+;;; instance is made, which would write over what the threads at work
+;;; have changed. The data is kept aside, and the module's start fills
+;;; the memory once: the instance that comes to it first does, and the
+;;; others wait for it. A word of memory says how far that is: 0, not
+;;; begun; 1, being filled; 2, done.
+
+(const memory-filled 8)
+
+;; An instruction with a number after it, and one with operands.
+(func (num [op i32] [a i64]) -> i32
+  (let ([i (instr-new c-who op)])
+    (set! (instr.a i) a)
+    i))
+
+(func (flag) -> i32
+  (num op-i32.const memory-filled))
+
+;; An instruction on the word, which is read and written by all at once:
+;; `x` and `y` are its operands after the word's address, or 0.
+(func (on-flag [op i32] [x i32] [y i32]) -> i32
+  (let ([i (instr-new c-who op)]
+        [at (flag)])
+    (set! (instr.b i) 2)
+    (set! (instr.args i) at)
+    (set! (instr.next at) x)
+    (when x (set! (instr.next x) y))
+    i))
+
+(func (dropped [value i32]) -> i32
+  (let ([i (instr-new c-who op-drop)])
+    (set! (instr.args i) value)
+    i))
+
+;; Returns the code of the function that fills a shared memory, and then
+;; calls the module's own start, if it has one.
+;;
+;;   (if (i32.atomic.rmw.cmpxchg flag 0 1)
+;;       (then (loop filling
+;;               (if (i32.ne (i32.atomic.load flag) 2)
+;;                   (then (drop (memory.atomic.wait32 flag 1 -1))
+;;                         (br filling)))))
+;;       (else (memory.init ...) ...
+;;             (i32.atomic.store flag 2)
+;;             (drop (memory.atomic.notify flag -1))))
+;;   (data.drop ...) ...
+;;   (call start)
+(func (memory-fill) -> i32
+  (let ([filling (mem-alloc c-who (size-of label))]
+        [again (num op-br 0)]
+        [waiting (instr-new c-who op-if)]
+        [loop (num op-loop type-none)]
+        [whole (instr-new c-who op-if)]
+        [first 0]
+        [last 0])
+    (memory.fill filling 0 (size-of label))
+    (set! (instr.a again) (i64-u filling))
+    ;; the others wait until it is done
+    (let ([test (instr-new c-who op-i32.ne)]
+          [word (on-flag op-i32.atomic.load 0 0)]
+          [wait (dropped (on-flag op-memory.atomic.wait32
+                                  (num op-i32.const 1)
+                                  (num op-i64.const -1)))])
+      (set! (instr.next word) (num op-i32.const 2))
+      (set! (instr.args test) word)
+      (set! (instr.a waiting) type-none)
+      (set! (instr.args waiting) test)
+      (set! (instr.next wait) again)
+      (set! (instr.body waiting) wait))
+    (set! (instr.b loop) (i64-u filling))
+    (set! (instr.body loop) waiting)
+    ;; the first fills it: each piece of data to its place
+    (for (i 0 (vec-count c-segments))
+      (let ([s (vec-at c-segments i)]
+            [init (num op-memory.init (i64 i))]
+            [at (num op-i32.const (i64 (segment.at s)))]
+            [from (num op-i32.const 0)])
+        (set! (instr.next at) from)
+        (set! (instr.next from) (num op-i32.const (i64 (segment.size s))))
+        (set! (instr.args init) at)
+        (set! (values first last) (row-add! first last init))))
+    (set! (values first last)
+          (row-add! first last
+                    (on-flag op-i32.atomic.store (num op-i32.const 2) 0)))
+    (set! (values first last)
+          (row-add! first last
+                    (dropped (on-flag op-memory.atomic.notify
+                                      (num op-i32.const -1) 0))))
+    (set! (instr.a whole) type-none)
+    (set! (instr.args whole)
+          (on-flag op-i32.atomic.rmw.cmpxchg (num op-i32.const 0)
+                   (num op-i32.const 1)))
+    (set! (instr.body whole) loop)
+    (set! (instr.count whole) 1)
+    (set! (instr.other whole) first)
+    ;; the data is let go, by every instance; a piece is named by a
+    ;; record of its number, as a definition is
+    (set! first whole)
+    (set! last whole)
+    (for (i 0 (vec-count c-segments))
+      (let ([index (mem-alloc c-who 4)])
+        (i32.store index i)
+        (set! (values first last)
+              (row-add! first last (num op-data.drop (i64-u index))))))
+    (when start-fn
+      (set! (values first last)
+            (row-add! first last (num op-call (i64-u start-fn)))))
+    first))
 
 ;; Returns the module of what the host is given and what that names.
 (func (link) -> i32
@@ -1039,6 +1186,7 @@
     ;; from what the host is given, the last said first
     (for (i (- (vec-count c-exports) 1) -1 -1)
       (reach! (export-entry.def (vec-at c-exports i))))
+    (when start-fn (reach! start-fn))
     ;; a function in the table is in the module, whoever took its value
     (while (< taken (vec-count c-table-fns))
       (reach! (vec-i32 c-table-fns taken))
@@ -1084,6 +1232,40 @@
              (set! (wasm-func.runs w) count)
              (set! (wasm-func.locals w) runs)
              (set! (wasm-func.body w) (fn.code f)))])))
+    ;; the function that fills a shared memory is the last of them
+    (when shared-pages
+      (let ([pages (/u (+ static-top 65535) 65536)]
+            [w (vec-push! (wasm-module.funcs m))]
+            [imp (vec-push! (wasm-module.imports m))])
+        (when (> pages shared-pages)
+          (fail (string-of "the module lays out " (int pages)
+                           " pages of memory, and its shared memory is "
+                           (int shared-pages) " at most")))
+        (set! (wasm-func.type w) (type-index! m 0 0 0))
+        (set! (wasm-func.runs w) 0)
+        (set! (wasm-func.locals w) 0)
+        (set! (wasm-func.body w) (memory-fill))
+        ;; the host makes the memory, of the size that the module says
+        ;; in a section of its own, and gives it to every thread's
+        ;; instance
+        (memory.fill imp 0 (size-of wasm-import))
+        (set! (wasm-import.module imp) "host")
+        (set! (wasm-import.name imp) "memory")
+        (set! (wasm-import.kind imp) kind-memory)
+        (set! (wasm-import.flags imp) 3)
+        (set! (wasm-import.least imp) (i64 pages))
+        (set! (wasm-import.most imp) (i64 shared-pages))
+        (let ([c (vec-push! (wasm-module.customs m))]
+              [says (string-of (int pages) " " (int shared-pages))])
+          (set! (wasm-custom.name c) "memory")
+          (set! (wasm-custom.size c) (str-len says))
+          (set! (wasm-custom.bytes c)
+                (str-bytes (str-make c-who (str-span says)))))
+        (set! (wasm-module.start m) (vec-count reached))
+        (set! (wasm-module.data-count m)
+              (if (vec-count c-segments) (vec-count c-segments) -1))))
+    (when (and start-fn (= shared-pages 0))
+      (set! (wasm-module.start m) (def.index start-fn)))
     ;; the tags, the host's first: a tag's type is a function's that
     ;; takes what it carries
     (for (pass 0 2)
@@ -1116,12 +1298,15 @@
         (set! (wasm-table.flags t) 0)
         (set! (wasm-table.least t) (i64 (+ 1 (vec-count c-table-fns))))
         (set! (wasm-table.most t) 0)))
-    ;; the module's memory, as many pages as were laid out
-    (let ([memory (vec-push! (wasm-module.memories m))]
-          [e (vec-push! (wasm-module.exports m))])
-      (set! (wasm-memory.flags memory) 0)
-      (set! (wasm-memory.least memory) (i64 (/u (+ static-top 65535) 65536)))
-      (set! (wasm-memory.most memory) 0)
+    ;; the module's memory, as many pages as were laid out, unless it is
+    ;; the host's
+    (unless shared-pages
+      (let ([memory (vec-push! (wasm-module.memories m))])
+        (set! (wasm-memory.flags memory) 0)
+        (set! (wasm-memory.least memory)
+              (i64 (/u (+ static-top 65535) 65536)))
+        (set! (wasm-memory.most memory) 0)))
+    (let ([e (vec-push! (wasm-module.exports m))])
       (set! (wasm-export.name e) "memory")
       (set! (wasm-export.kind e) kind-memory)
       (set! (wasm-export.index e) 0))
@@ -1153,7 +1338,8 @@
             [d (vec-push! (wasm-module.datas m))]
             [at (instr-new c-who op-i32.const)])
         (set! (instr.a at) (i64 (segment.at s)))
-        (set! (wasm-data.flags d) 0)
+        ;; kept aside, where the memory is shared
+        (set! (wasm-data.flags d) (if shared-pages 1 0))
         (set! (wasm-data.memory d) 0)
         (set! (wasm-data.offset d) at)
         (set! (wasm-data.size d) (segment.size s))

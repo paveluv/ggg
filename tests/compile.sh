@@ -25,11 +25,11 @@ for file in tests/compile/*.schwa; do
 done
 echo "the compiler in schwa builds $files files as Chez's does, to the byte"
 
-# and the programs of the tree that it has all the language for: a
-# game, an app and the tests of the compiler's own libraries
+# and the programs of the tree that it has all the language for: the
+# game, the apps and the tests of the compiler's own libraries
 programs=0
-for file in games/fireflies.schwa apps/demos.schwa tests/recode.schwa \
-    tests/args.schwa tests/read-forms.schwa; do
+for file in games/fireflies.schwa apps/demos.schwa apps/galaxy.schwa \
+    tests/recode.schwa tests/args.schwa tests/read-forms.schwa; do
   name="$(basename "$file" .schwa)"
   programs=$((programs + 1))
   scheme --script meta/build.ss "$file" "compile-$name" > /dev/null
@@ -40,7 +40,7 @@ for file in games/fireflies.schwa apps/demos.schwa tests/recode.schwa \
     exit 1
   fi
 done
-echo "and $programs programs of the tree, a game and an app among them"
+echo "and $programs programs of the tree, the game and the apps among them"
 
 node tools/run.mjs out/schwac.wasm schwa/schwac.schwa out/schwac-self.wasm
 if ! cmp -s out/schwac.wasm out/schwac-self.wasm; then

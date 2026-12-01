@@ -1441,6 +1441,13 @@
     [(op-i64.load16_s op-i64.load16_u) op-i64.store16]
     [(op-i64.load32_s op-i64.load32_u) op-i64.store32]
     [(op-v128.load) op-v128.store]
+    [(op-i32.atomic.load) op-i32.atomic.store]
+    [(op-i64.atomic.load) op-i64.atomic.store]
+    [(op-i32.atomic.load8_u) op-i32.atomic.store8]
+    [(op-i32.atomic.load16_u) op-i32.atomic.store16]
+    [(op-i64.atomic.load8_u) op-i64.atomic.store8]
+    [(op-i64.atomic.load16_u) op-i64.atomic.store16]
+    [(op-i64.atomic.load32_u) op-i64.atomic.store32]
     [else -1]))
 
 ;; A layout's field: (name.field p) reads it, and with a value it is
@@ -2983,12 +2990,12 @@
          (let ([n (ex-memory op-v128.load (form-cdr form) 0 vars)])
            (node-new (lanes-load word) (node.first n) (node.last n)))]
         ;; whether the module's memory is shared between threads, which
-        ;; no module that this compiler builds is yet: an if on it is
-        ;; the branch it takes
+        ;; is known when every library is read: an if on it is the
+        ;; branch it takes
         [(w-shared-memory?)
          (unless cur-fn
            (oops "shared-memory?: only a function's code asks it"))
-         (node-whole 0)]
+         (node-whole (if shared-pages 1 0))]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]

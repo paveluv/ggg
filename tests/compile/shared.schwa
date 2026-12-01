@@ -1,0 +1,44 @@
+;;; tests/compile/shared.schwa — a module whose memory is shared between
+;;; threads: the host's memory, data kept aside, and a start that fills
+;;; the memory once and then runs the module's own. For the compiler in
+;;; schwa to build as the compiler that Chez runs does.
+
+(module (tests compile shared))
+
+(shared-memory 16)
+;; the most that is said is what holds
+(shared-memory 64)
+
+(buffer counters 16)
+(data primes i32 2 3 5 7)
+(var begun i32 0)
+
+;; what runs as an instance is made, after the memory is filled
+(func (begin!)
+  (set! begun 1)
+  (drop (i32.atomic.rmw.add counters 1)))
+
+(start begin!)
+
+;; an if on whether the memory is shared is the branch it takes
+(func (count!) -> i32
+  (if (shared-memory?)
+      (i32.atomic.rmw.add offset=4 counters 1)
+      (i32.load offset=4 counters)))
+
+;; a word that every thread reads and writes at once is a place
+(func (settle! [x i32]) -> i32
+  (set! (i32.atomic.load offset=8 counters) x)
+  (set! (i64.atomic.load align=8 (+ counters 8)) (i64 x))
+  (drop (memory.atomic.notify counters 1))
+  (+ (i32.atomic.load offset=8 counters)
+     (i32.atomic.rmw.cmpxchg counters 0 1)
+     (i32.atomic.rmw8.xchg_u offset=12 counters 255)
+     (address-of (i32.atomic.load offset=8 counters))))
+
+(func (third) -> i32
+  (+ (i32.load offset=8 primes) (i32.load "a string") begun))
+
+(expose "count!" count!)
+(expose "settle!" settle!)
+(expose "third" third)

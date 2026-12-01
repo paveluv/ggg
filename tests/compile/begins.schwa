@@ -1,0 +1,21 @@
+;;; tests/compile/begins.schwa — a start in a module that has its
+;;; memory to itself, and an if on whether it is shared. For the
+;;; compiler in schwa to build as the compiler that Chez runs does.
+
+(module (tests compile begins))
+
+(buffer room 8)
+(var ready i32 0)
+
+(func (prepare!)
+  (i32.store room 42)
+  (set! ready 1))
+
+(start prepare!)
+
+(func (answer) -> i32
+  (if (shared-memory?)
+      (i32.atomic.load room)
+      (+ (i32.load room) ready)))
+
+(expose "answer" answer)
