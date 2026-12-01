@@ -30,12 +30,13 @@
 (words
   ;; a file's header
   module library layer import export only except internals
-  ;; definitions, from func to macro
-  func expose const buffer data layout macro
+  ;; definitions, from func to signature
+  func expose const buffer data layout macro var hook signature
   ;; forms and operators, from let to f64: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
+  function
   + - * = != < <= > >= not and or
   i32 i64 f32 f64
   ;; words that mean something only inside a form: a function's result,
@@ -66,4 +67,5 @@
       (>= (word-instr atom) 0)))
 
 (func (defining-word? [atom i32]) -> i32
-  (and (>= atom w-func) (<= atom w-macro)))
+  (or (and (>= atom w-func) (<= atom w-signature))
+      (= atom w-export)))

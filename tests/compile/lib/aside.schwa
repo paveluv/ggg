@@ -1,0 +1,13 @@
+;;; tests/compile/lib/aside.schwa — a library with a function of a name
+;;; that a hook elsewhere has, for the two compilers to build alike
+;;; (tests/compile/globals.schwa).
+
+(library (tests compile lib aside)
+  (layer 0)
+  (export aside-seven))
+
+(func (describe) -> i32
+  7)
+
+(func (aside-seven) -> i32
+  (describe))

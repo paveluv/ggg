@@ -34,24 +34,24 @@
 
 ;;; ---------------------------------------------------------------- definitions
 
-;; Returns the type that a form names.
+;; Returns the type that a form names: a value's, or a signature's
+;; name, which is the type of a function's value.
 (func (type-named [form i32] [line i32]) -> i32
-  (if (= (form-kind form) kind-symbol)
-      (case (form-atom form)
-        [(w-i32) t-i32]
-        [(w-i64) t-i64]
-        [(w-f32) t-f32]
-        [(w-f64) t-f64]
-        [else (fail-at c-path line "a type is wanted, and this names none")])
-      (fail-at c-path line "a type is wanted")))
+  (let ([t (type-of-name form)])
+    (unless t
+      (fail-at c-path line "a type is wanted, and this names none"))
+    t))
 
-;; (func (name [parameter type] ...) -> type form ...)
-(func (define-func! [form i32] [line i32])
-  (let ([head (form-car (form-cdr form))]
-        [rest (form-cdr (form-cdr form))])
-    (unless (and (= (form-kind head) kind-pair)
+;; Reads the head that a function, a hook and a signature have, (word
+;; (name [parameter type] ...) -> type form ...), and returns the name,
+;; a form; how many parameters, their names and their types; the
+;; result; and what follows.
+(func (read-head [form i32] [line i32]) -> (i32 i32 i32 i32 i32 i32)
+  (let ([head (if (form-cdr form) (form-car (form-cdr form)) 0)]
+        [rest (if (form-cdr form) (form-cdr (form-cdr form)) 0)])
+    (unless (and (= (form-kind head) kind-pair) (form-list? head)
                  (= (form-kind (form-car head)) kind-symbol))
-      (fail-at c-path line "a function is (func (name [x type] ...) ...)"))
+      (fail-at c-path line "it wants (name [parameter type] ...) first"))
     (let ([params (- (form-length head) 1)]
           [names (mem-alloc c-who (max 4 (shl params 2)))]
           [types (mem-alloc c-who (max 4 (shl params 2)))]
@@ -78,21 +78,62 @@
                     t-never
                     (type-named type line))))
         (set! rest (form-cdr (form-cdr rest))))
-      (let ([atom (form-atom (form-car head))])
-        (lib-define! atom
-                     (fn-new atom line params names types result rest)
-                     line)))))
+      (values (form-car head) params names types result rest))))
 
-;; (const name value) names a number or a string that is known as the
+;; (func (name [parameter type] ...) -> type form ...) defines a
+;; function, or fills a hook that an imported library declared: the hook
+;; becomes this library's code, and stays the other's name.
+(func (define-func! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)]
+        [atom (form-atom name)]
+        [old (lib-ref c-lib atom)])
+    (cond
+      [(and old (= (def.kind old) def-fn) (fn.hook old)
+            (!= (fn.lib old) c-lib))
+       (unless (and (= params (fn.params old))
+                    (same-types? types (fn.param-types old) params)
+                    (= result (fn.result old)))
+         (fail-at c-path line
+                  (string-of (str (form-name c-forms name))
+                             " doesn't have its hook's signature")))
+       (set! (fn.param-names old) names)
+       (set! (fn.body old) rest)
+       (set! (fn.body-lib old) c-lib)
+       (set! (fn.line old) line)
+       (set! (fn.seq old) (next-seq!))
+       (set! (fn.hook old) 0)
+       (set! (fn.empty old) 0)]
+      [else
+       (lib-define! atom (fn-new atom line params names types result rest)
+                    line)])))
+
+;; (hook (name [parameter type] ...) -> type default ...) declares a
+;; function that a library above defines, with func: the library below
+;; calls up without naming who answers. With a default body, filling it
+;; is optional.
+(func (define-hook! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)]
+        [f (fn-new (form-atom name) line params names types result rest)])
+    (set! (fn.hook f) 1)
+    (set! (fn.empty f) (= rest 0))
+    (lib-define! (form-atom name) f line)))
+
+;; (signature (name [parameter type] ...) -> type) names a kind of
+;; function, for functions that are passed as values: name is a type,
+;; function values being i32s, and (name f operand ...) calls one.
+(func (define-signature! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)])
+    (when rest
+      (fail-at c-path line "a signature has no body"))
+    (lib-define! (form-atom name)
+                 (sig-new (form-atom name) line params types result)
+                 line)))
+
+;; Returns a constant with no name yet, of a form that is known as the
 ;; module is built. One that waits for memory to be placed, as a
 ;; buffer's address does, is worked out when it is first wanted.
-(func (define-const! [form i32] [line i32])
-  (unless (and (= (form-length form) 3)
-               (= (form-kind (form-car (form-cdr form))) kind-symbol))
-    (fail-at c-path line "it is (const name value)"))
-  (let ([atom (form-atom (form-car (form-cdr form)))]
-        [value (form-car (form-cdr (form-cdr form)))]
-        [k (konst-new atom line konst-ready)])
+(func (konst-of [atom i32] [value i32] [line i32]) -> i32
+  (let ([k (konst-new atom line konst-ready)])
     (try
       (let ([n (const-node value)])
         (set! (konst.value k) (node.value n))
@@ -103,7 +144,34 @@
       (catch (later)
         (set! (konst.state k) konst-form)
         (set! (konst.form k) value)))
-    (lib-define! atom k line)))
+    k))
+
+;; (const name value) names a number or a string that is known as the
+;; module is built.
+(func (define-const! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (const name value)"))
+  (let ([atom (form-atom (form-car (form-cdr form)))])
+    (lib-define! atom
+                 (konst-of atom (form-car (form-cdr (form-cdr form))) line)
+                 line)))
+
+;; (var name type init) defines a global that can be set, by its own
+;; library's code. Its first value is known as the module is built; a
+;; string, or what waits for memory, is placed if the module holds the
+;; global.
+(func (define-var! [form i32] [line i32])
+  (unless (and (= (form-length form) 4)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (var name type init)"))
+  (let ([atom (form-atom (form-car (form-cdr form)))]
+        [rest (form-cdr (form-cdr form))]
+        [type (type-named (form-car rest) line)])
+    (lib-define! atom
+                 (gvar-new atom line type
+                           (konst-of atom (form-car (form-cdr rest)) line))
+                 line)))
 
 ;; (buffer name bytes) reserves zeroed memory at a fixed address, which
 ;; the name then is.
@@ -209,8 +277,10 @@
     (fail-at c-path line "it is (expose \"name\" function)"))
   (let ([d (lib-ref c-lib (form-atom (form-car (form-cdr (form-cdr form)))))]
         [e (vec-push! c-exports)])
-    (unless (and d (= (def.kind d) def-fn))
-      (fail-at c-path line "what is exposed is a function, defined before"))
+    (unless (and d (one-of (def.kind d) def-fn def-global))
+      (fail-at c-path line
+               (string-of "what is exposed is a function or a global, "
+                          "defined before")))
     (set! (export-entry.name e) (form-str (form-car (form-cdr form))))
     (set! (export-entry.def e) d)))
 
@@ -282,6 +352,9 @@
     [(w-data) (define-data! form line)]
     [(w-layout) (define-layout! form line)]
     [(w-macro) (define-macro! form line)]
+    [(w-var) (define-var! form line)]
+    [(w-hook) (define-hook! form line)]
+    [(w-signature) (define-signature! form line)]
     [(w-export) (define-export! form line)]
     [(w-begin)
      (let ([forms (form-cdr form)])
@@ -449,6 +522,8 @@
                  (not (str=? (form-name c-forms (form-car (lib.name l)))
                              "tests")))
         (fail-at c-path line "only a test is given a library's internals"))
+      (when (= kind w-internals)
+        (vec-push-i32! (lib.internals l) from))
       (let ([i (map-next table 0)])
         (while (>= i 0)
           (let ([atom (map-key-at table i)])
@@ -573,63 +648,93 @@
 
 ;;; ---------------------------------------------------------------- linking
 
-;; The functions that the module holds: the ones that the host is given
-;; and the ones those name, each expanded as it is reached.
-(var reached i32 0)                     ; a vector of them
+;; What the module holds: the functions and globals that the host is
+;; given and the ones those name, each function expanded as it is
+;; reached.
+(var reached i32 0)                     ; the functions, a vector
+(var reached-globals i32 0)             ; and the globals
 
-(func (reach! [f i32])
-  (for (i 0 (vec-count reached))
-    (when (= (vec-i32 reached i) f) (return)))
-  (vec-push-i32! reached f)
-  (expand-fn! f)
-  ;; what it names, the last named first
-  (for (i (- (vec-count (fn.refs f)) 1) -1 -1)
-    (reach! (vec-i32 (fn.refs f) i))))
+(func (seen? [defs i32] [d i32]) -> i32
+  (for (i 0 (vec-count defs))
+    (when (= (vec-i32 defs i) d) (return 1)))
+  0)
 
-;; Puts the reached functions in the order they were defined in.
-(func (sort-reached!)
-  (let ([n (vec-count reached)])
+(func (reach! [d i32])
+  (case (def.kind d)
+    [(def-fn)
+     (unless (seen? reached d)
+       (vec-push-i32! reached d)
+       (when (fn.empty d)
+         (fail (string-of "the hook " (str (atom-str c-atoms (def.atom d)))
+                          " is not filled")))
+       (expand-fn! d)
+       ;; what it names, the last named first
+       (for (i (- (vec-count (fn.refs d)) 1) -1 -1)
+         (reach! (vec-i32 (fn.refs d) i))))]
+    [(def-global)
+     (unless (seen? reached-globals d)
+       (vec-push-i32! reached-globals d))]
+    [else (nop)]))
+
+;; Puts definitions in the order they were defined in.
+(func (sort-by-seq! [defs i32])
+  (let ([n (vec-count defs)])
     (for (i 1 n)
-      (let ([f (vec-i32 reached i)]
+      (let ([d (vec-i32 defs i)]
             [j i])
         (while (and (> j 0)
-                    (> (def.seq (vec-i32 reached (- j 1))) (def.seq f)))
-          (set! (vec-i32 reached j) (vec-i32 reached (- j 1)))
+                    (> (def.seq (vec-i32 defs (- j 1))) (def.seq d)))
+          (set! (vec-i32 defs j) (vec-i32 defs (- j 1)))
           (dec! j))
-        (set! (vec-i32 reached j) f)))))
+        (set! (vec-i32 defs j) d)))))
 
-;; Returns the number of the type of a function in a module, the type
-;; being added to the module's if none of them is it.
-(func (type-index! [m i32] [f i32]) -> i32
-  (let ([types (wasm-module.types m)]
-        [params (fn.params f)]
-        [results (if (value-type? (fn.result f)) 1 0)])
-    (for (i 0 (vec-count types))
-      (let ([t (vec-at types i)])
+;; Returns the number in a module of the type of a function that takes
+;; `params` types, at `types`, and returns `result`, the type being
+;; added to the module's if none of them is it.
+(func (type-index! [m i32] [params i32] [types i32] [result i32]) -> i32
+  (let ([all (wasm-module.types m)]
+        [results (if (value-type? result) 1 0)])
+    (for (i 0 (vec-count all))
+      (let ([t (vec-at all i)])
         (when (and (= (wasm-type.params t) params)
                    (= (wasm-type.count t) results)
-                   (same-words? (wasm-type.param-types t)
-                                (fn.param-types f) params)
+                   (same-types? (wasm-type.param-types t) types params)
                    (or (= results 0)
-                       (= (i32.load (wasm-type.words t)) (fn.result f))))
+                       (= (i32.load (wasm-type.words t)) result)))
           (return i))))
-    (let ([t (vec-push! types)]
-          [result (mem-alloc c-who 4)])
+    (let ([t (vec-push! all)]
+          [word (mem-alloc c-who 4)])
       (memory.fill t 0 (size-of wasm-type))
-      (i32.store result (fn.result f))
+      (i32.store word result)
       (set! (wasm-type.super t) -1)
       (set! (wasm-type.kind t) #x60)
       (set! (wasm-type.params t) params)
-      (set! (wasm-type.param-types t) (fn.param-types f))
+      (set! (wasm-type.param-types t) types)
       (set! (wasm-type.count t) results)
-      (set! (wasm-type.words t) result)
-      (- (vec-count types) 1))))
+      (set! (wasm-type.words t) word)
+      (- (vec-count all) 1))))
 
-(func (same-words? [a i32] [b i32] [n i32]) -> i32
-  (for (i 0 n)
-    (unless (= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
-      (return 0)))
-  1)
+;; Gives the calls through the table, in a row of instructions, the
+;; numbers they are written with: the type of the signature each names,
+;; which the module may not have yet, and the table, the first. It goes
+;; through the row as the encoder writes it, operands first, so that
+;; the types come in the order the code names them.
+(func (link-row! [m i32] [i i32])
+  (while i
+    (link-row! m (instr.args i))
+    (case (instr-shape (instr.op i))
+      [(shape-block shape-try) (link-row! m (instr.body i))]
+      [(shape-if)
+       (link-row! m (instr.body i))
+       (link-row! m (instr.other i))]
+      [else (nop)])
+    (when (= (instr.op i) op-call_indirect)
+      (let ([s (i32 (instr.a i))])
+        (set! (instr.a i)
+              (i64 (type-index! m (sig.params s) (sig.param-types s)
+                                (sig.result s))))
+        (set! (instr.b i) 0)))
+    (set! i (instr.next i))))
 
 ;; Returns a function's variables as runs of one type: a count and a
 ;; type each, and how many runs.
@@ -649,22 +754,28 @@
               (inc! count)))))
     (values runs count)))
 
+;; Whether another of some definitions has a definition's name.
+(func (name-shared? [defs i32] [d i32]) -> i32
+  (for (i 0 (vec-count defs))
+    (let ([other (vec-i32 defs i)])
+      (when (and (!= other d) (= (def.atom other) (def.atom d)))
+        (return 1))))
+  0)
+
 ;; Returns a function's name as the module's names say it: its own, or
 ;; with its library's file ahead of it where two libraries have a
-;; function each of the name, for their own use.
+;; function or a global each of the name, for their own use.
 (func (name-in-module [f i32]) -> i32
   (let ([name (atom-str c-atoms (def.atom f))]
         [path (lib.path (def.lib f))])
-    (for (i 0 (vec-count reached))
-      (let ([other (vec-i32 reached i)])
-        (when (and (!= other f) (= (def.atom other) (def.atom f)))
-          (let ([out (text-new c-who)])
-            ;; the file without its .schwa
-            (text-bytes! out (str-bytes path) (- (str-len path) 6))
-            (text-byte! out #\:)
-            (text-str! out name)
-            (return (text->str c-who out))))))
-    name))
+    (if (or (name-shared? reached f) (name-shared? reached-globals f))
+        (let ([out (text-new c-who)])
+          ;; the file without its .schwa
+          (text-bytes! out (str-bytes path) (- (str-len path) 6))
+          (text-byte! out #\:)
+          (text-str! out name)
+          (text->str c-who out))
+        name)))
 
 ;; Writes the names of a module's functions and of their variables, for
 ;; a debugger: a section of the module's own, called "name".
@@ -706,23 +817,58 @@
 
 ;; Returns the module of what the host is given and what that names.
 (func (link) -> i32
-  (let ([m (wasm-new c-who)])
+  (let ([m (wasm-new c-who)]
+        [taken 0])
     (set! reached (vec-new c-who 4))
+    (set! reached-globals (vec-new c-who 4))
     (when (= (vec-count c-exports) 0)
       (fail "nothing is exposed to the host: the module is empty"))
     ;; from what the host is given, the last said first
     (for (i (- (vec-count c-exports) 1) -1 -1)
       (reach! (export-entry.def (vec-at c-exports i))))
-    (sort-reached!)
+    ;; a function in the table is in the module, whoever took its value
+    (while (< taken (vec-count c-table-fns))
+      (reach! (vec-i32 c-table-fns taken))
+      (inc! taken))
+    (sort-by-seq! reached)
+    (sort-by-seq! reached-globals)
+    ;; a global's first value may wait for memory, which is placed now
+    (lazy-ok! 1)
+    (for (i 0 (vec-count reached-globals))
+      (let ([g (vec-i32 reached-globals i)]
+            [w (vec-push! (wasm-module.globals m))])
+        (set! (def.index g) i)
+        (at-line! (gvar.line g))
+        (in-code! (gvar.lib g))
+        (set! (wasm-global.type w) (gvar.type g))
+        (set! (wasm-global.mut w) (gvar.mutable g))
+        (set! (wasm-global.init w)
+              (konst-instr (gvar.init g) (gvar.type g)
+                           (atom-str c-atoms (def.atom g))))
+        (in-code! 0)))
+    (lazy-ok! 0)
     (for (i 0 (vec-count reached))
       (let ([f (vec-i32 reached i)]
             [w (vec-push! (wasm-module.funcs m))]
             [(runs count) (local-runs f)])
         (set! (def.index f) i)
-        (set! (wasm-func.type w) (type-index! m f))
+        (set! (wasm-func.type w)
+              (type-index! m (fn.params f) (fn.param-types f)
+                           (fn.result f)))
         (set! (wasm-func.runs w) count)
         (set! (wasm-func.locals w) runs)
         (set! (wasm-func.body w) (fn.code f))))
+    ;; the types that only a call through the table has come after the
+    ;; functions' own, in the order the code names them
+    (for (i 0 (vec-count reached))
+      (link-row! m (fn.code (vec-i32 reached i))))
+    ;; the table of the functions that are values: place 0 is none
+    (when (or table-used (vec-count c-table-fns))
+      (let ([t (vec-push! (wasm-module.tables m))])
+        (set! (wasm-table.type t) #x70)
+        (set! (wasm-table.flags t) 0)
+        (set! (wasm-table.least t) (i64 (+ 1 (vec-count c-table-fns))))
+        (set! (wasm-table.most t) 0)))
     ;; the module's memory, as many pages as were laid out
     (let ([memory (vec-push! (wasm-module.memories m))]
           [e (vec-push! (wasm-module.exports m))])
@@ -736,8 +882,24 @@
       (let ([from (vec-at c-exports i)]
             [e (vec-push! (wasm-module.exports m))])
         (set! (wasm-export.name e) (export-entry.name from))
-        (set! (wasm-export.kind e) kind-func)
+        (set! (wasm-export.kind e)
+              (if (= (def.kind (export-entry.def from)) def-fn)
+                  kind-func
+                  kind-global))
         (set! (wasm-export.index e) (def.index (export-entry.def from)))))
+    ;; the table's functions, from place 1 on
+    (when (vec-count c-table-fns)
+      (let ([e (vec-push! (wasm-module.elems m))]
+            [n (vec-count c-table-fns)]
+            [items (mem-alloc c-who (shl n 2))]
+            [at (instr-new c-who op-i32.const)])
+        (memory.fill e 0 (size-of wasm-elem))
+        (set! (instr.a at) 1)
+        (for (i 0 n)
+          (i32.store (+ items (shl i 2)) (def.index (vec-i32 c-table-fns i))))
+        (set! (wasm-elem.offset e) at)
+        (set! (wasm-elem.count e) n)
+        (set! (wasm-elem.items e) items)))
     ;; the data that was placed, in the order it was
     (for (i 0 (vec-count c-segments))
       (let ([s (vec-at c-segments i)]

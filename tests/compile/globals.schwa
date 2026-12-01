@@ -1,0 +1,109 @@
+;;; tests/compile/globals.schwa — globals, hooks, and functions as
+;;; values. For the compiler in schwa to build as the compiler that Chez
+;;; runs does.
+
+(module (tests compile globals)
+  (import (tests compile lib low) (tests compile lib mid)
+          (tests compile lib aside)
+          (internals (tests compile lib mid))))
+
+(buffer scratch 32)
+
+;; a global of each type; ones that wait for memory to be placed; a
+;; string, placed when the module is linked; and one that nothing names
+(var count i32 0)
+(var scale f32 1.5)
+(var wide i64 -1)
+(var ratio f64 0.25)
+(var cursor i32 scratch)
+(var limit i32 (+ scratch 32))
+(var title i32 "globals")
+(var unused i32 "never placed")
+
+;; a function's value is an i32, and a signature's name is its type
+(var handler binary 0)
+
+;; fills a hook of the library below, with its own name for the
+;; parameter
+(func (on-event [code i32]) -> i32
+  (inc! count)
+  (+ code events))
+
+;; a global of another library's has this name
+(func (total [x i32]) -> i32
+  (+ x count))
+
+(func (bump [by i32]) -> i32
+  (set! count (+ count by))
+  (set! scale (* scale 2.0))
+  (set! wide (+ wide 1))
+  (set! ratio (* ratio 0.5))
+  (set! cursor (+ cursor 4))
+  ;; a macro of the library below sets its global from here
+  (count-event!)
+  (+ (event! by) (i32.load title) (- limit cursor) (total 1)))
+
+(func (floats) -> f64
+  (+ (f64.promote_f32 scale) ratio))
+
+(func (wides) -> i64
+  (+ wide (mid-total)))
+
+;; a library's internals give leave to set its global
+(func (twice [x f32]) -> f32
+  (set! calls 100)
+  (doubled x))
+
+;; a hook with a default that nothing fills, and a function elsewhere of
+;; its name
+(func (described) -> i32
+  (+ (i32.load (describe)) (aside-seven) (last-event)))
+
+;; functions as values
+(func (add [a i32] [b i32]) -> i32
+  (+ a b))
+
+(func (sub [a i32] [b i32]) -> i32
+  (- a b))
+
+(func (mul [a i32] [b i32]) -> i32
+  (* a b))
+
+(func (noop))
+
+(signature (thunk))
+(signature (odd [a f64] [b i64]) -> f32)
+(signature (mix [x f32]) -> i64)
+
+(func (pick [i i32]) -> binary
+  (case i
+    [(0) (function binary add)]
+    [(1) (function binary sub)]
+    [else (function binary mul)]))
+
+;; the function's value is a variable, a call, a global, a parameter
+(func (through [i i32] [f binary]) -> i32
+  (set! handler (function binary sub))
+  (thunk (function thunk noop))
+  (let ([g binary (pick i)])
+    (+ (binary g 7 3)
+       (binary (pick (+ i 1)) 7 3)
+       (binary (pick (+ i 2)) 2 2)
+       (binary handler 10 4)
+       (binary f 1 1)
+       (apply-binary (function binary mul) 6 7))))
+
+;; kinds that no function is of: their types are the module's all the
+;; same
+(func (strange [f i32] [g i32]) -> f32
+  (+ (odd f 1.0 2) (f32.convert_i64_s (mix g 0.5))))
+
+(expose "bump" bump)
+(expose "floats" floats)
+(expose "wides" wides)
+(expose "twice" twice)
+(expose "described" described)
+(expose "pick" pick)
+(expose "through" through)
+(expose "strange" strange)
+(expose "count" count)

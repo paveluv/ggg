@@ -746,8 +746,14 @@ a game has none of it. Chez builds it until it can build itself.
   `forever`, `inc!`, `dec!`, `one-of`. A jump names its block by a
   record in the tree, and the encoder writes it as how many blocks out
   the block is, which is not known until the code around the jump is.
-  What it is to learn next, in this order: globals, hooks and function
-  values; and then the rest of what `tests/units.schwa` uses.
+  And it builds globals, which only their own library's code sets, with
+  a first value that may wait for memory; hooks, declared below and
+  filled above; and functions as values: signatures, `function`, a call
+  through one, and the table and the types that those bring to the
+  module. What it is to learn next is the rest of what
+  `tests/units.schwa` uses: inline functions, the conversions and the
+  other operators, several values at once, tags and `try`, tables, and
+  a test's `check`.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can

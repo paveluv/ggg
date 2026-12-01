@@ -16,8 +16,8 @@
 ;;; modules they build. So far it knows functions and calls of them,
 ;;; numbers, + - * and the compares, not, and, or, let, if, set! and
 ;;; begin, constants and memory that is laid out, instructions by their
-;;; names, macros, and blocks, loops and the jumps that leave them, case
-;;; and return among them.
+;;; names, macros, blocks, loops and the jumps that leave them, case
+;;; and return among them, globals, and functions as values.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -31,7 +31,8 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms)
           (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
-  (export expand-fn! const-node const-whole data-bytes node lit? label))
+  (export expand-fn! const-node const-whole data-bytes node lit? label
+          type-of-name same-types? konst-instr))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -264,28 +265,36 @@
 ;; of the macro made, or a name of the macro's library; and failing
 ;; those it is one of schwa's own words, or nothing. If its user has
 ;; something of the name it is a mistake: a macro takes nothing of its
-;; user's without saying so.
-(func (resolve [id i32] [vars i32]) -> (i32 i32)
+;; user's without saying so. The third value is the library whose code
+;; the name turned out to be.
+(func (resolve [id i32] [vars i32]) -> (i32 i32 i32)
   (let ([b (find-var vars id)])
     (cond
-      [b (values b 0)]
+      [b (values b 0 0)]
       [(= (form-kind id) kind-symbol)
-       (values 0 (lib-ref (base-lib) (form-atom id)))]
+       (values 0 (lib-ref (base-lib) (form-atom id)) (base-lib))]
       [else
        (let ([d (lib-ref (ident-lib id) (form-atom id))])
          (cond
-           [d (values 0 d)]
-           [(own-word? (form-atom id)) (values 0 0)]
+           [d (values 0 d (ident-lib id))]
+           [(own-word? (form-atom id)) (values 0 0 0)]
            [else
-            (let ([(theirs def) (resolve (use-site-id id) vars)])
+            (let ([(theirs def whose) (resolve (use-site-id id) vars)])
               (when (or theirs def) (not-taken! id))
-              (values theirs def))]))])))
+              (values theirs def whose))]))])))
 
 ;; Returns the definition that a name has. A variable never hides it:
 ;; this is what a form's first word means, and a variable is never that.
 (func (lookup [id i32]) -> i32
-  (let ([(b d) (resolve id 0)])
+  (let ([(b d whose) (resolve id 0)])
     d))
+
+;; Whether two rows of n types are the same.
+(func (same-types? [a i32] [b i32] [n i32]) -> i32
+  (for (i 0 n)
+    (unless (= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
+      (return 0)))
+  1)
 
 ;; Whether one of the function's variables has a name already, as the
 ;; module's names will say it.
@@ -321,12 +330,14 @@
 (func (new-local! [name i32] [type i32]) -> i32
   (local-named! (form-name c-forms name) type))
 
-;; Notes that the function names a definition.
+;; Notes that the function names a definition: a function or a global,
+;; which the module then holds.
 (func (ref! [d i32])
-  (let ([refs (fn.refs cur-fn)])
-    (for (i 0 (vec-count refs))
-      (when (= (vec-i32 refs i) d) (return)))
-    (vec-push-i32! refs d)))
+  (when cur-fn
+    (let ([refs (fn.refs cur-fn)])
+      (for (i 0 (vec-count refs))
+        (when (= (vec-i32 refs i) d) (return)))
+      (vec-push-i32! refs d))))
 
 ;;; ---------------------------------------------------------------- numbers
 ;;; What is made of numbers written out is worked out here. Whole
@@ -794,7 +805,10 @@
         [(w-i64) t-i64]
         [(w-f32) t-f32]
         [(w-f64) t-f64]
-        [else 0])
+        [else
+         ;; a signature's name is the type of a function's value
+         (let ([d (lookup form)])
+           (if (and d (= (def.kind d) def-sig)) t-i32 0))])
       0))
 
 ;; (let ([name init] [name type init] [name type] ...) form ...): each
@@ -954,10 +968,22 @@
          (ex-memory (store-of op) (form-cdr place) value vars)]
         [else (oops (string-of (str (name-of head)) " is not a place"))]))))
 
-;; (set! name value) sets a variable.
+;; Whether code of a library may set a global: its own library's code
+;; may, and code that was given the library's internals.
+(func (may-set? [g i32] [whose i32]) -> i32
+  (when (= whose 0) (return 0))
+  (when (= whose (gvar.lib g)) (return 1))
+  (let ([seen (lib.internals whose)])
+    (for (i 0 (vec-count seen))
+      (when (= (vec-i32 seen i) (gvar.lib g)) (return 1))))
+  0)
+
+;; (set! name value) sets a variable, or a global. A global is set only
+;; by its own library's code: to the libraries that import it, it is
+;; read-only. Whose code a set! is goes by who wrote the global's name.
 (func (ex-set-name [name i32] [value i32] [vars i32]) -> i32
   (unless (form-id? name) (oops "what is set is a variable, or a place"))
-  (let ([(b d) (resolve name vars)])
+  (let ([(b d whose) (resolve name vars)])
     (cond
       [b
        (let ([set (op-on op-local.set
@@ -965,8 +991,20 @@
                              (binding.type b) (name-of name)))])
          (set! (instr.a set) (i64 (binding.local b)))
          (node-of t-void set))]
-      [d (oops (string-of (str (name-of name)) " can't be set"))]
-      [else (oops (string-of (str (name-of name)) " is not defined"))])))
+      [(= d 0) (oops (string-of (str (name-of name)) " is not defined"))]
+      [(not (and (= (def.kind d) def-global) (gvar.mutable d)))
+       (oops (string-of (str (name-of name)) " can't be set"))]
+      [(not (may-set? d whose))
+       (oops (string-of (str (name-of name)) " is "
+                        (str (lib-label (gvar.lib d)))
+                        "'s, and only its own code sets it"))]
+      [else
+       (ref! d)
+       (let ([set (op-on op-global.set
+                         (co (ex value vars (gvar.type d)) (gvar.type d)
+                             (name-of name)))])
+         (set! (instr.a set) (i64-u d))
+         (node-of t-void set))])))
 
 (func (ex-set-to [place i32] [value i32] [vars i32]) -> i32
   (if (= (form-kind place) kind-pair)
@@ -1532,6 +1570,81 @@
           (set! (values first last) (row-join first last a b))))
       (node-new t-void first last))))
 
+;;; ---------------------------------------------------------------- functions
+;;; as values
+
+;; (function kind f) is the value of function f, as one of the signature
+;; `kind`, which f's parameters and result must be.
+(func (ex-function [form i32] [vars i32]) -> i32
+  (unless (and (= (form-length form) 3)
+               (form-id? (form-car (form-cdr form)))
+               (form-id? (form-car (form-cdr (form-cdr form)))))
+    (oops "it is (function kind name)"))
+  (let ([kind (form-car (form-cdr form))]
+        [name (form-car (form-cdr (form-cdr form)))]
+        [s (lookup kind)]
+        [f (lookup name)])
+    (unless (and s (= (def.kind s) def-sig))
+      (oops (string-of (str (name-of kind)) " is not a signature")))
+    (unless (and f (= (def.kind f) def-fn))
+      (oops (string-of (str (name-of name)) " is not a function")))
+    (unless (and (= (fn.params f) (sig.params s))
+                 (same-types? (fn.param-types f) (sig.param-types s)
+                              (fn.params f))
+                 (= (fn.result f) (sig.result s)))
+      (oops (string-of (str (name-of name)) " is not a "
+                       (str (name-of kind))
+                       ": it takes and returns other types")))
+    (ref! f)
+    (node-of t-i32 (instr-with op-i32.const (i64 (fn-slot! f))))))
+
+;; (kind f operand ...) calls the function whose value f is, as one of
+;; the signature `kind`. f is worked out first, as it is written first,
+;; and is the last thing that the call takes: so one that is not simple
+;; is kept in a variable meanwhile.
+(func (ex-call-through [s i32] [operands i32] [vars i32]) -> i32
+  (let ([who (atom-str c-atoms (sig.atom s))])
+    (when (= operands 0)
+      (oops (string-of (str who) " takes a function's value first")))
+    (table-used!)
+    (let ([f (co (ex (form-car operands) vars t-i32) t-i32 who)]
+          [keep (if (simple? f) -1 (local-named! who t-i32))]
+          [args (form-cdr operands)]
+          [given (form-length args)]
+          [call (instr-with op-call_indirect (i64-u s))]
+          [first 0]
+          [last 0])
+      (unless (= given (sig.params s))
+        (oops (string-of (str who) " takes " (int (sig.params s))
+                         ", and is given "
+                         (str (if (> given (sig.params s))
+                                  "more"
+                                  "fewer")))))
+      (for (i 0 given)
+        (let ([type (i32.load (+ (sig.param-types s) (shl i 2)))])
+          (set! (values first last)
+                (row-add! first last
+                          (co (ex (form-car args) vars type) type who))))
+        (set! args (form-cdr args)))
+      (set! (values first last)
+            (row-add! first last
+                      (if (>= keep 0)
+                          (instr-with op-local.get (i64 keep))
+                          f)))
+      (set! (instr.args call) first)
+      (let ([type (if (sig.result s) (sig.result s) t-void)])
+        (if (>= keep 0)
+            (let ([set (op-on op-local.set f)])
+              (set! (instr.a set) (i64 keep))
+              (set! (instr.next set) call)
+              (node-new type set call))
+            (node-of type call))))))
+
+;; Returns the instruction that leaves a constant's value as a type: a
+;; global's first value, when the module is linked.
+(func (konst-instr [k i32] [type i32] [who i32]) -> i32
+  (co (konst-node k) type who))
+
 ;; A call: its operands are expanded against the types it takes.
 (func (ex-call [f i32] [args i32] [vars i32]) -> i32
   (let ([who (atom-str c-atoms (fn.atom f))]
@@ -1571,6 +1684,7 @@
         [(w-drop) (ex-drop form vars)]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
+        [(w-function) (ex-function form vars)]
         [(w-+ w-- w-* w-= w-!= w-< w-<= w-> w->= w-not w-and w-or)
          (ex-op word (form-cdr form) vars)]
         [(w-size-of)
@@ -1593,6 +1707,8 @@
               (ex (macro-expand d form) vars hint)]
              [(and d (= (def.kind d) def-fn))
               (ex-call d (form-cdr form) vars)]
+             [(and d (= (def.kind d) def-sig))
+              (ex-call-through d (form-cdr form) vars)]
              [(and d (= (def.kind d) def-field))
               (ex-field d (form-cdr form) 0 vars)]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
@@ -1611,13 +1727,16 @@
     [(kind-float) (node-float (form-float-value form))]
     [(kind-string) (node-string (form-str form))]
     [(kind-symbol kind-ident)
-     (let ([(b d) (resolve form vars)]
+     (let ([(b d whose) (resolve form vars)]
            [op (word-instr (form-atom form))])
        (cond
          [b
           (node-of (binding.type b)
                    (instr-with op-local.get (i64 (binding.local b))))]
          [(and d (= (def.kind d) def-const)) (konst-node d)]
+         [(and d (= (def.kind d) def-global))
+          (ref! d)
+          (node-of (gvar.type d) (instr-with op-global.get (i64-u d)))]
          [d (oops (string-of (str (name-of form)) " is not a value"))]
          ;; an instruction that takes nothing may be written bare
          [(and (>= op 0) (!= (instr-shape op) shape-memarg))

@@ -1,0 +1,22 @@
+;;; tests/compile/lib/mid.schwa — a library that fills a hook of the one
+;;; below it, for the two compilers to build alike
+;;; (tests/compile/globals.schwa).
+
+(library (tests compile lib mid)
+  (layer 1)
+  (import (tests compile lib low))
+  (export mid-total doubled))
+
+;; its own, which a test sets from outside
+(var calls i32 0)
+
+;; the hook's parameter has another name here
+(func (scale-of [value f32]) -> f32
+  (* value 2.0))
+
+(func (doubled [x f32]) -> f32
+  (inc! calls)
+  (+ (scaled x) (f32.convert_i32_s calls)))
+
+(func (mid-total) -> i64
+  (total-of))

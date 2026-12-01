@@ -1,0 +1,51 @@
+;;; tests/compile/lib/low.schwa — a library with globals of its own and
+;;; hooks for the libraries above it, for the two compilers to build
+;;; alike (tests/compile/globals.schwa).
+
+(library (tests compile lib low)
+  (layer 0)
+  (export events event! last-event describe reset-events! on-event
+          scale-of scaled count-event! total-of binary apply-binary))
+
+(var events i32 0)
+(var last i32 -1)
+;; the module has a function of this name
+(var total i64 0)
+
+;; hooks: one that must be filled, two with a default, and one that
+;; nothing asks
+(hook (on-event [x i32]) -> i32)
+(hook (describe) -> i32
+  "nothing yet")
+(hook (scale-of [x f32]) -> f32
+  x)
+(hook (never-asked [x i32]))
+
+(func (event! [x i32]) -> i32
+  (inc! events)
+  (set! last x)
+  (set! total (+ total (i64.extend_i32_s x)))
+  (on-event x))
+
+(func (last-event) -> i32
+  last)
+
+(func (total-of) -> i64
+  total)
+
+(func (reset-events!)
+  (set! events 0)
+  (set! last -1))
+
+(func (scaled [x f32]) -> f32
+  (scale-of (scale-of x)))
+
+;; a macro whose set! is this library's code, wherever it is used
+(macro (count-event!)
+  (set! events (+ events 1)))
+
+;; a kind of function, and a call of one by its value
+(signature (binary [a i32] [b i32]) -> i32)
+
+(func (apply-binary [f binary] [a i32] [b i32]) -> i32
+  (binary f a b))

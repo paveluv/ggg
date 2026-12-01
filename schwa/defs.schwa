@@ -26,15 +26,18 @@
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    base-lib
+   ;; the table of functions
+   c-table-fns fn-slot! table-used table-used!
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
-   def def-fn def-const def-field def-layout def-macro
+   def def-fn def-const def-field def-layout def-macro def-global def-sig
    fn fn-new
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
+   gvar gvar-new sig sig-new
    ;; names
    lib-define! lib-ref name-atom))
 
@@ -108,6 +111,8 @@
   (set! code-lib 0)
   (set! c-libs (vec-new who 4))
   (set! c-prelude (map-new who))
+  (set! c-table-fns (vec-new who 4))
+  (set! table-used 0)
   (set! c-exports (vec-new who (size-of export-entry)))
   (set! c-segments (vec-new who (size-of segment)))
   (set! c-strings (atoms-new who))
@@ -181,6 +186,8 @@
   [exports i32]                         ; what it gives
   [more (bytes vec-bytes)]              ; the names that its definitions
                                         ; said to export, forms
+  [internals (bytes vec-bytes)]         ; the libraries it sees the
+                                        ; inside of
   [ready i32]                           ; loaded, exports and all
   [module i32])                         ; a module's top file
 
@@ -198,6 +205,7 @@
     (set! (lib.scope l) (map-new c-who))
     (set! (lib.exports l) (map-new c-who))
     (vec-init! (lib.more l) c-who 4)
+    (vec-init! (lib.internals l) c-who 4)
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (vec-push-i32! c-libs l)
@@ -233,7 +241,8 @@
 
 (def-record def)
 
-(consts 1 def-fn def-const def-field def-layout def-macro)
+(consts 1 def-fn def-const def-field def-layout def-macro def-global
+        def-sig)
 
 ;; Returns a new definition of a kind, in the library being loaded: a
 ;; record of `size` bytes, all zeros but for what every one has.
@@ -252,14 +261,25 @@
 ;; forms. Once it is expanded it has its code, a row of instructions,
 ;; and its variables after the parameters, each a name as the module's
 ;; names say it, a string, and a type.
+;;
+;; A hook is a function that a library declares for a library above to
+;; define: `lib` stays the library that declared it, whose name it is,
+;; and `body-lib` is the library whose code its body is.
 (def-record fn
   [params i32] [param-names i32] [param-types i32]
   [result i32]
   [body i32]
+  [body-lib i32]
+  [hook i32]                            ; declared, and not filled yet
+  [empty i32]                           ; it has no body: a hook with no
+                                        ; default, until it is filled
   [expanded i32]
   [code i32]
   [locals (bytes vec-bytes)]            ; two words each: name, type
   [refs (bytes vec-bytes)]              ; the definitions it names
+  [slot i32]                            ; its place in the table of
+                                        ; functions, if its value is
+                                        ; taken; else 0
   [type i32])                           ; its type's number in the module
 
 (func (fn-new [atom i32] [line i32] [params i32] [names i32] [types i32]
@@ -271,6 +291,7 @@
     (set! (fn.param-types f) types)
     (set! (fn.result f) result)
     (set! (fn.body f) body)
+    (set! (fn.body-lib f) c-lib)
     (vec-init! (fn.locals f) c-who 8)
     (vec-init! (fn.refs f) c-who 4)
     f))
@@ -326,6 +347,53 @@
     (vec-init! (layout-def.names l) c-who 4)
     l))
 
+;; A global: a value of the module's that functions read, and that its
+;; own library's code sets. Its first value is a constant with no name,
+;; which may wait for memory as any constant may: it is worked out when
+;; the module is linked, if the module holds the global.
+(def-record gvar [type i32] [mutable i32] [init i32])
+
+(func (gvar-new [atom i32] [line i32] [type i32] [init i32]) -> i32
+  (let ([g (def-new (size-of gvar) def-global atom line)])
+    (set! (gvar.type g) type)
+    (set! (gvar.mutable g) 1)
+    (set! (gvar.init g) init)
+    g))
+
+;; A signature: a kind of function, for functions that are passed as
+;; values. Its name is a type, an i32, and (name f operand ...) calls a
+;; function of the kind by its value. `index` is its type's number in
+;; the module, once a call through it is linked.
+(def-record sig [params i32] [param-types i32] [result i32])
+
+(func (sig-new [atom i32] [line i32] [params i32] [types i32] [result i32])
+  -> i32
+  (let ([s (def-new (size-of sig) def-sig atom line)])
+    (set! (sig.params s) params)
+    (set! (sig.param-types s) types)
+    (set! (sig.result s) result)
+    s))
+
+;;; ---------------------------------------------------------------- values
+;;; that are functions
+;;; A function's value is its place in the module's table of functions,
+;;; an i32; 0 is no function. Only the functions whose value something
+;;; takes are in the table.
+
+(var c-table-fns i32 0)                 ; the functions in it, a vector
+(var table-used i32 0)                  ; whether anything calls through it
+
+(func (table-used!)
+  (set! table-used 1))
+
+;; Returns a function's place in the table, giving it one if it has
+;; none.
+(func (fn-slot! [f i32]) -> i32
+  (when (= (fn.slot f) 0)
+    (vec-push-i32! c-table-fns f)
+    (set! (fn.slot f) (vec-count c-table-fns)))
+  (fn.slot f))
+
 ;; A macro: its rules, a list, each a pattern, (name part ...), and
 ;; then the template that a use which fits the pattern stands for.
 (def-record macro-def [rules i32])
@@ -360,14 +428,14 @@
 ;; Returns the library whose own code is being read.
 (func (base-lib) -> i32
   (cond [code-lib code-lib]
-        [cur-fn (fn.lib cur-fn)]
+        [cur-fn (fn.body-lib cur-fn)]
         [else c-lib]))
 
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.
 (func (oops [message i32]) -> never
   (if cur-fn
-      (fail-at (lib.path (fn.lib cur-fn)) (fn.line cur-fn)
+      (fail-at (lib.path (fn.body-lib cur-fn)) (fn.line cur-fn)
                (string-of (str (atom-str c-atoms (fn.atom cur-fn))) ": "
                           (str message)))
       (fail-at (if code-lib (lib.path code-lib) c-path) cur-line message)))
