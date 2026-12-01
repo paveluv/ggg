@@ -1,0 +1,189 @@
+;;; tests/pieces.schwa — statements that a session's two compilers, the
+;;; one in schwa and the one that Chez runs, must answer the same: a
+;;; piece to the byte, a mistake to the word (tools/sessions.mjs).
+;;; Nothing here is run, so what a statement would write is not said:
+;;; tests/session.schwa is the session that is run.
+
+;; what the collector keeps, in pieces that each have their own copy of
+;; a type
+(struct spot [x f32] [y f32])
+(struct spot3 (sub spot) [z f32])
+(struct link [value i32] [next link])
+(array octets u8)
+(array spots spot)
+(func (spot-of [x f32]) -> (ref spot) (struct.new spot x x))
+(func (sum [p spot]) -> f32 (+ (spot.x p) (spot.y p)))
+(sum (spot-of 1.5))
+(var home spot)
+(set! home (struct.new spot3 1.0 2.0 3.0))
+(sum home)
+(func (deep [p spot]) -> f32
+  (spot3.z (block is (drop (br_on_cast is spot3 p)) (return 0.0))))
+(deep home)
+(var made (ref spot) (struct.new spot 3.0 4.0))
+(sum made)
+(func (chain [n i32]) -> link
+  (let ([l link])
+    (for (i 0 n) (set! l (struct.new link i l)))
+    l))
+(func (length [l link]) -> i32
+  (let ([n 0])
+    (while (not (ref.is_null l))
+      (inc! n)
+      (set! l (link.next l)))
+    n))
+(length (chain 5))
+(array.len (array.new octets 7 9))
+(array.get (array.new_fixed spots home made) 1)
+(chain 2)
+(ref.null spot)
+(ref.i31 5)
+
+;; a signature, and references to functions of it
+(signature (unary [x i32]) -> i32)
+(func (double [x i32]) -> i32 (* 2 x))
+(func (apply [f (ref null unary)] [x i32]) -> i32 (call_ref unary f x))
+(apply (ref.func unary double) 4)
+(func (double [x i32]) -> i32 (* 20 x))
+(apply (ref.func unary double) 4)
+(var doer (ref null unary) (ref.func unary double))
+(call_ref unary doer 1)
+(func (through [f unary] [x i32]) -> i32 (unary f x))
+(through (function unary double) 3)
+
+;; tags, thrown in one piece and caught in another
+(tag (too-big [n i32]))
+(func (small [n i32]) -> i32
+  (when (> n 9) (throw too-big n))
+  n)
+(func (safe [n i32]) -> i32
+  (try (small n) (catch (too-big by) (- 0 by))))
+(safe 5)
+(safe 50)
+(func (carried [n i32]) -> i32
+  (block out
+    (try_table (catch too-big out)
+      (return (small n)))))
+(carried 50)
+
+;; memories and data
+(memory scratch 1)
+(memory far i64 1 2)
+(data-aside tens i32 10 20 30)
+(func (put) -> i32
+  (memory.init scratch tens 0 0 12)
+  (memory.copy far scratch 0 0 12)
+  (+ (i32.load scratch 4) (i32.load far 8)))
+(put)
+(memory.size scratch)
+(memory.grow far 1)
+(buffer room 16)
+(data words i32 1 2 3)
+(i32.load offset=4 words)
+(const greeting "hello")
+(str-len greeting)
+(size-of tens)
+
+;; tables, and what is in them
+(table doers funcref 4)
+(elem-aside pair-of-them double small)
+(elem doers 2 double)
+(func (fill) (table.init doers pair-of-them 0 0 2))
+(fill)
+(table.size doers)
+(func (via [i i32] [x i32]) -> i32 (call_indirect doers unary i x))
+(via 0 2)
+(table.get doers 3)
+
+;; globals: one that is defined again as it was is set, and no more
+(var count i32 0)
+(func (bump) -> i32 (inc! count) count)
+(bump)
+(var count i32 5)
+(bump)
+(var four f32x4 (f32x4 1.0 2.0 3.0 4.0))
+(f32x4.extract_lane 1 four)
+four
+(var wide i64 (* 3 1000000000000))
+wide
+
+;; macros and inline functions: what is built with them is built again
+;; when they change
+(macro (twice-of x) (+ x x))
+(inline (sq [x i32]) -> i32 (* x x))
+(func (use [x i32]) -> i32 (twice-of (sq x)))
+(use 3)
+(inline (sq [x i32]) -> i32 (* x x x))
+(use 3)
+(macro (twice-of x) (* 2 x))
+(use 3)
+(macro (defs name n) (func (name) -> i32 n))
+(defs seven 7)
+(seven)
+(begin
+  (const eight 8)
+  (func (nine) -> i32 (+ eight 1)))
+(nine)
+
+;; several values, a function that never returns, and mistakes, which
+;; leave the session as it was
+(func (two [a i32]) -> (i32 f32) (values a (f32 a)))
+(two 3)
+(func (stop) -> never (unreachable))
+(nowhere 1)
+(func (bad) -> i32 1.5)
+(func (bad [x i32]) -> i32 (+ x "a string" 2.5 #\a))
+(func (two [a i32] [b i32]) -> (i32 f32) (values a (f32 b)))
+(func (sum [p spot] [extra f32]) -> f32 (+ (spot.x p) extra))
+(struct spot [x f32])
+(sum home)
+(layout rec [a i32] [b u8])
+(const k (+ (size-of rec) 1))
+k
+(static-assert (= k 9) "k is nine")
+(static-assert (= k 8) "k is eight")
+(import (tests nowhere))
+(spot.x)
+(set! k 1)
+(set! count 1 2)
+(func (deep-in [x f32]) -> f32
+  (let ([y (* x 2.0)])
+    (if (> y 1.0)
+        (+ y (nowhere (f32 1) 1e21 0.001))
+        y)))
+
+;; a hook of the session's own, and one of a library's, filled and
+;; filled again, and one that is filled wrongly
+(begin
+  (hook (odd? [n i32]) -> i32)
+  (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
+(func (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
+(even? 10)
+(import (tests fixtures caller))
+(call-twice 3)
+(func (on-call [n i32]) -> i32 (* n 10))
+(call-twice 3)
+(func (on-call [n i32] [m i32]) -> i32 n)
+(func (on-call [n i32]) -> i32 (nowhere n))
+(call-twice 3)
+(func (on-call [n i32]) -> i32 (+ n 1))
+(call-twice 3)
+
+;; libraries imported as the session goes, with memories, structs and
+;; inline functions of their own
+(import (tests compile lib rooms))
+(fill-attic! 3)
+(attic-word 0)
+(import (tests compile lib small))
+(clamp-to 50 0 10)
+(bumps-so-far)
+(import (ggg heap) (ggg text) (ggg vec) (ggg map))
+(var t i32 0)
+(set! t (text-new 0))
+(text-int! t 12345)
+(text-size t)
+(import (tests compile lib keeper))
+(import (tests compile lib kept))
+(pair-first (pair-of 1 2))
+(import (ggg thread))
+(thread-start 0 0)

@@ -4469,22 +4469,38 @@
         [(sigref? d) (sigref-name d)]
         [else (aside-name d)]))
 
+;; Returns a library's file without its .schwa, which says whose a name
+;; is where two have it; of a library that has no file, a session's own,
+;; its name's first word: what is said there is no file, and has a
+;; space in it.
+(define (lib-file lib)
+  (let* ([path (lib-path lib)] [n (string-length path)])
+    (if (and (> n 6) (string=? (substring path (- n 6) n) ".schwa"))
+        (substring path 0 (- n 6))
+        (symbol->string (car (lib-name lib))))))
+
 ;; Gives each function, global and tag its name in the WAT: its own, or
 ;; with its library's ahead of it where two libraries have a name each
-;; for their own use.
+;; for their own use. No two have one name: the text says which is
+;; meant by it.
 (define (assign-ids! defs)
-  (let ([count (make-eq-hashtable)])
+  (let ([count (make-eq-hashtable)] [taken (make-eq-hashtable)])
     (for-each (lambda (d)
                 (hashtable-update! count (def-name d)
                                    (lambda (n) (+ n 1)) 0))
               defs)
     (for-each
      (lambda (d)
-       (let ([id (if (and (def-lib d)
-                          (> (hashtable-ref count (def-name d) 0) 1))
-                     (sym "$" (path-root (lib-path (def-lib d))) ":"
-                          (def-name d))
-                     ($ (def-name d)))])
+       (let* ([id (if (and (def-lib d)
+                           (> (hashtable-ref count (def-name d) 0) 1))
+                      (sym "$" (lib-file (def-lib d)) ":" (def-name d))
+                      ($ (def-name d)))]
+              ;; two of one library that have one name, which a session
+              ;; has of what was defined again: the first is the name,
+              ;; and each after it says which it is
+              [n (+ 1 (hashtable-ref taken id 0))]
+              [_ (hashtable-set! taken id n)]
+              [id (if (> n 1) (sym id "." n) id)])
          (cond [(fn? d) (fn-id-set! d id)]
                [(gvar? d) (gvar-id-set! d id)]
                [(tagdef? d) (tagdef-id-set! d id)]

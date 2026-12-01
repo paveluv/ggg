@@ -165,11 +165,21 @@
                     (not (memq d others)))
            (set! others (cons d others))))
        (hashtable-values (lib-defs lib)))
+      ;; in the order they were defined in, and not the table's own
       (answer-piece! (lib-label lib)
-                     (append others
+                     (append (sort (lambda (a b) (< (def-seq a) (def-seq b)))
+                                   others)
                              (filter (lambda (f)
                                        (not (hashtable-ref *unusable* f #f)))
                                      fns))))))
+
+;; Returns where a definition that runs is among the definitions.
+(define (def-seq d)
+  (cond [(fn? d) (fn-seq d)]
+        [(gvar? d) (gvar-seq d)]
+        [(tagdef? d) (tagdef-seq d)]
+        [(tabledef? d) (tabledef-seq d)]
+        [else (memdef-seq d)]))
 
 ;; The libraries that have their pieces.
 (define *pieced* '())

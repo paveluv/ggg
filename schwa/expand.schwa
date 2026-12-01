@@ -31,11 +31,13 @@
 (library (schwa expand)
   (layer 100)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
-          (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
+          (schwa fail) (schwa float) (schwa forms) (schwa instrs)
+          (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
   (export expand-fn! expand-new! const-node const-whole data-bytes
           data-size node lit? str? struct-slots array-elem ref-fns
-          headed? made-init vector-init ex-keep! ex-back!
+          headed? made-init vector-init ex-keep! ex-back! ex-rest!
+          form-type
           label type-of-name konst-instr))
 
 ;; A form's name, for a message.
@@ -131,17 +133,29 @@
   (if (= t t-f32) op-f32.<name> op-f64.<name>))
 
 ;; Returns the instruction that leaves a number of a type.
+;; Refuses a float where a whole number of a type is wanted, and says
+;; the float.
+(func (not-whole [n i32] [type i32]) -> never
+  (let ([out (text-new c-who)])
+    (float-text! c-who out (f64.reinterpret_i64 (node.value n)))
+    (text-str! out " is not a whole number, for an ")
+    (text-str! out type)
+    (oops (text->str c-who out))))
+
 (func (lit-instr [n i32] [t i32]) -> i32
   (case t
     [(t-i32)
-     (unless (node.whole n) (oops "a float is no whole number, for an i32"))
+     (unless (node.whole n) (not-whole n "i32"))
      (unless (and (>= (node.value n) -2147483648)
                   (<= (node.value n) 4294967295))
-       (oops "a number doesn't fit an i32"))
+       (let ([out (text-new c-who)])
+         (text-int! out (node.value n))
+         (text-str! out " doesn't fit an i32")
+         (oops (text->str c-who out))))
      ;; the 32 bits, as the number with a sign that they are
      (instr-with op-i32.const (i64 (i32 (node.value n))))]
     [(t-i64)
-     (unless (node.whole n) (oops "a float is no whole number, for an i64"))
+     (unless (node.whole n) (not-whole n "i64"))
      (instr-with op-i64.const (node.value n))]
     [(t-f32)
      (instr-with op-f32.const
@@ -2060,7 +2074,9 @@
     [else (ex-set-name place value vars)]))
 
 (func (ex-set [form i32] [vars i32]) -> i32
-  (unless (= (form-length form) 3) (oops "it is (set! place value)"))
+  (unless (= (form-length form) 3)
+    (oops (string-of (str (short-form form))
+                     " is not (set! place value)")))
   (ex-set-to (form-car (form-cdr form))
              (form-car (form-cdr (form-cdr form))) vars))
 
@@ -3998,8 +4014,12 @@
 (var kept-code i32 0)
 (var kept-fn i32 0)
 (var kept-line i32 0)
+(var kept-lazy i32 0)
+(var kept-checks i32 0)
 
 (func (ex-keep!)
+  (set! kept-lazy lazy-ok)
+  (set! kept-checks checks)
   (set! kept-labels labels)
   (set! kept-inlining inlining)
   (set! kept-exit-label exit-label)
@@ -4009,6 +4029,8 @@
   (set! kept-line cur-line))
 
 (func (ex-back!)
+  (lazy-ok! kept-lazy)
+  (set! checks kept-checks)
   (set! labels kept-labels)
   (set! inlining kept-inlining)
   (set! exit-label kept-exit-label)
@@ -4016,6 +4038,35 @@
   (in-code! kept-code)
   (in-fn! kept-fn)
   (at-line! kept-line))
+
+;; Puts the expander at rest: in no function, as it is between the
+;; definitions of a file. A session says so before each statement,
+;; whatever a mistake in the last one left.
+(func (ex-rest!)
+  (forms-none!)
+  (lazy-ok! 0)
+  (set! checks 0)
+  (set! labels 0)
+  (set! inlining 0)
+  (set! exit-label 0)
+  (set! exit-fn 0)
+  (set! rethrow-keep 0)
+  (in-code! 0)
+  (in-fn! 0))
+
+;; Returns the type of a form's value where it is all that a function
+;; of no parameters does: `f` is such a function, the form's alone,
+;; which is not kept. A number that says no type is an i32, or an f32.
+(func (form-type [f i32] [form i32]) -> i32
+  (ex-rest!)
+  (in-fn! f)
+  (lazy-ok! 1)
+  (let ([n (ex form 0 0)]
+        [t (node.type n)])
+    (ex-rest!)
+    (cond [(lit? n) (if (node.whole n) t-i32 t-f32)]
+          [(str? n) t-i32]
+          [else t])))
 
 ;; Returns the instruction that makes a global's first value of a type,
 ;; or 0 if the form is anything else than such a value.
@@ -4340,7 +4391,12 @@
          [(and (>= op 0) (!= (instr-shape op) shape-memarg))
           (ex-instr op 0 vars)]
          [else (oops (string-of (str (name-of form)) " is not defined"))]))]
-    [(kind-pair) (ex-pair form vars hint)]
+    ;; a mistake in it says the form
+    [(kind-pair)
+     (let ([depth (form-in! form)]
+           [n (ex-pair form vars hint)])
+       (forms-out! depth)
+       n)]
     [else (oops "what is here is no form")]))
 
 ;;; ---------------------------------------------------------------- functions
@@ -4348,6 +4404,7 @@
 (func (expand-fn! [f i32])
   (unless (fn.expanded f)
     (set! (fn.expanded f) 1)
+    (forms-none!)
     (let ([was cur-fn]
           [lazy lazy-ok]
           [around labels]

@@ -100,6 +100,12 @@
       [(structdef? d) (cons name (structdef-names d))]
       [else (list name)])))
 
+;; Whether a library's code has a name already that an import would
+;; bring as something else.
+(define (import-clash? lib name d)
+  (let ([old (lib-ref lib name)])
+    (and old (not (eq? old d)))))
+
 ;; Gives a library's code a name that an import brings.
 (define (import-name! lib name d)
   (let ([old (lib-ref lib name)])
@@ -131,13 +137,27 @@
           (schwa-error "only a test is given a library's internals"))
         (lib-internals-set! lib (cons from (lib-internals lib))))
       (let-values ([(keys defs) (hashtable-entries table)])
+        (define (wanted? n)
+          (case kind
+            [(only) (memq n listed)]
+            [(except) (not (memq n listed))]
+            [else #t]))
+        ;; all of the names or none: a name that the library's code has
+        ;; already, as something else, is said before any is given, and
+        ;; of several the first by its letters, whatever order the
+        ;; table has them in
+        (let ([clash #f])
+          (vector-for-each
+           (lambda (n d)
+             (when (and (wanted? n) (import-clash? lib n d)
+                        (or (not clash)
+                            (string<? (symbol->string n)
+                                      (symbol->string (car clash)))))
+               (set! clash (cons n d))))
+           keys defs)
+          (when clash (import-name! lib (car clash) (cdr clash))))
         (vector-for-each
-         (lambda (n d)
-           (when (case kind
-                   [(only) (memq n listed)]
-                   [(except) (not (memq n listed))]
-                   [else #t])
-             (import-name! lib n d)))
+         (lambda (n d) (when (wanted? n) (import-name! lib n d)))
          keys defs)))))
 
 (define (export! lib name)

@@ -1,0 +1,36 @@
+;;; schwa/repl.schwa — a session's compiler, as a module that a host
+;;; calls: the compiler in schwa, building a module a statement at a
+;;; time (session.schwa).
+;;;
+;;; The host writes text in this module's memory, where (room n) says
+;;; there is room for n bytes of it, and then calls one of:
+;;;
+;;;   (begin)       the text is the libraries that the session imports,
+;;;                 as "(ggg base) (ggg math)"
+;;;   (statement)   the text is statements, each a form
+;;;
+;;; Each returns the address of what the session answers, a string: its
+;;; length, and then lines, as session.schwa says them.
+
+(module (schwa repl)
+  (import (ggg heap) (ggg base) (schwa session)))
+
+(var arena i32 0)                       ; what the session is made in
+(var sent i32 0)                        ; the text that the host wrote
+
+;; Returns where the host may write n bytes of text.
+(func (room [n i32]) -> i32
+  (when (= arena 0) (set! arena (arena-new)))
+  (set! sent (mem-alloc arena (str-room n)))
+  (set! (str-len sent) n)
+  (str-bytes sent))
+
+(func (begin-session) -> i32
+  (session-begin arena sent))
+
+(func (statement) -> i32
+  (session-statement sent))
+
+(expose "room" room)
+(expose "begin" begin-session)
+(expose "statement" statement)

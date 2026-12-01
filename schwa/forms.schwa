@@ -20,17 +20,19 @@
 
 (library (schwa forms)
   (layer 100)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text))
+  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
+          (schwa float))
   (export forms-new forms-who forms-atoms
           kind-nil kind-symbol kind-int kind-float kind-string kind-pair
           kind-ident
           form-kind form-id?
           form-symbol form-symbol-named form-int form-float form-string
+          form-char form-truth
           form-cons form-ident
           form-atom form-name form-int-value form-float-value form-str
           form-car form-cdr form-line form-set-cdr! form-length
           form-list? form-expn form-plain
-          form-dump!))
+          form-dump! form-write!))
 
 (consts 0
   kind-nil kind-symbol kind-int kind-float kind-string kind-pair
@@ -77,9 +79,25 @@
     (<layout>.<field> f))
   ...)
 
-(layout form-whole [kind i32] [pad i32] [value i64])
+(layout form-whole
+  [kind i32]
+  [written i32]                         ; how it was written, for a
+                                        ; message: 0 a number, 1 a
+                                        ; character, 2 a truth
+  [value i64])
 (form-of kind-int form-whole
-  (form-int [value i64 form-int-value]))
+  (form-whole-new [written i32 form-written] [value i64 form-int-value]))
+
+(func (form-int [fs i32] [value i64]) -> i32
+  (form-whole-new fs 0 value))
+
+;; Returns a whole number that was written as a character, #\a, or as a
+;; truth, #t: the number it is, which a message writes as it was.
+(func (form-char [fs i32] [value i64]) -> i32
+  (form-whole-new fs 1 value))
+
+(func (form-truth [fs i32] [value i64]) -> i32
+  (form-whole-new fs 2 value))
 
 (layout form-flo [kind i32] [pad i32] [value f64])
 (form-of kind-float form-flo
@@ -205,9 +223,12 @@
     [(kind-nil) (text-str! out "()")]
     [(kind-symbol kind-ident) (text-str! out (form-name fs f))]
     [(kind-int) (text-int! out (form-whole.value f))]
+    ;; a float's bits, and the float as it is written
     [(kind-float)
      (text-str! out "#f")
-     (text-hex! out (i64.reinterpret_f64 (form-flo.value f)) 16)]
+     (text-hex! out (i64.reinterpret_f64 (form-flo.value f)) 16)
+     (text-byte! out #\=)
+     (float-text! (forms.who fs) out (form-flo.value f))]
     [(kind-string) (dump-string out (form-text.str f))]
     [(kind-pair)
      (text-byte! out #\()
@@ -220,4 +241,54 @@
        (when rest
          (text-str! out " . ")
          (form-dump! fs out rest)))
+     (text-byte! out #\))]))
+
+;; Writes a string as Scheme writes one: between quotes, with a \ before
+;; a quote and a \, and the ends of lines and the tabs named.
+(func (write-string [out i32] [s i32])
+  (text-byte! out #\")
+  (for (i 0 (str-len s))
+    (let ([c (str-byte s i)])
+      (case c
+        [(#\" #\\)
+         (text-byte! out #\\)
+         (text-byte! out c)]
+        [(10) (text-str! out "\\n")]
+        [(9) (text-str! out "\\t")]
+        [(13) (text-str! out "\\r")]
+        [else (text-byte! out c)])))
+  (text-byte! out #\"))
+
+;; Writes form f to a text as Scheme writes it, for a message: a name
+;; that a macro's template wrote as the name it is, and a character and
+;; a truth as they were written.
+(func (form-write! [fs i32] [out i32] [f i32])
+  (case (form-kind f)
+    [(kind-nil) (text-str! out "()")]
+    [(kind-symbol kind-ident) (text-str! out (form-name fs f))]
+    [(kind-int)
+     (case (form-whole.written f)
+       [(1)
+        (text-str! out "#\\")
+        (case (i32 (form-whole.value f))
+          [(32) (text-str! out "space")]
+          [(10) (text-str! out "newline")]
+          [(9) (text-str! out "tab")]
+          [(0) (text-str! out "nul")]
+          [else (text-byte! out (i32 (form-whole.value f)))])]
+       [(2) (text-str! out (if (= (form-whole.value f) 0) "#f" "#t"))]
+       [else (text-int! out (form-whole.value f))])]
+    [(kind-float) (float-text! (forms.who fs) out (form-flo.value f))]
+    [(kind-string) (write-string out (form-text.str f))]
+    [(kind-pair)
+     (text-byte! out #\()
+     (form-write! fs out (form-pair.car f))
+     (let ([rest (form-pair.cdr f)])
+       (while (= (form-kind rest) kind-pair)
+         (text-byte! out 32)
+         (form-write! fs out (form-pair.car rest))
+         (set! rest (form-pair.cdr rest)))
+       (when rest
+         (text-str! out " . ")
+         (form-write! fs out rest)))
      (text-byte! out #\))]))

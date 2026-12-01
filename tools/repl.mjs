@@ -4,21 +4,22 @@
 //   node tools/repl.mjs                      with (ggg base) (ggg math)
 //   node tools/repl.mjs "(ggg base)" "(ggg text)"
 //   node tools/repl.mjs < statements.schwa   what a file says, in turn
+//   node tools/repl.mjs --chez               by the compiler Chez runs
 //
 // A statement is a definition, (func (twice [x i32]) -> i32 (* 2 x)), an
 // (import (ggg text)), or a form to run, (twice 21), whose value is
 // written. A function that is defined again is the one that everything
 // calls from then on.
 //
-// The compiler is the one that Chez runs (meta/repl.ss), in a process of
-// its own: it is sent each statement, and answers with pieces, small
-// modules that this host makes, each on the session's one memory and
-// its one table of functions, and with what to run. What a piece
-// exports is kept by its library's name, for the pieces after it to
-// import.
-import { spawn } from 'node:child_process';
+// The compiler is the one in schwa (schwa/repl.schwa, which ./build
+// repl makes), a module beside the session's own: it is sent each
+// statement, and answers with pieces, small modules that this host
+// makes, each on the session's one memory and its one table of
+// functions, and with what to run. What a piece exports is kept by its
+// library's name, for the pieces after it to import.
 import { createInterface } from 'node:readline';
 import { nodeImports } from '../host/node.mjs';
+import { chezSession, read, schwaSession } from './session.mjs';
 
 const named = process.argv.slice(2).filter((a) => a.startsWith('('));
 const libraries = named.length ? named : ['(ggg base)', '(ggg math)'];
@@ -84,23 +85,9 @@ const plain = (text) => text.replace(/\\(.)/g, (_, c) =>
 
 // -- the compiler
 
-const compiler = spawn('scheme', ['--script', 'meta/repl.ss', ...libraries],
-                       { stdio: ['pipe', 'pipe', 'inherit'] });
-const lines = createInterface({ input: compiler.stdout });
-let answered = [];                      // a statement's lines so far
-let waiting = [];                       // who waits for each `done`
-lines.on('line', (line) => {
-  if (line !== 'done') {
-    answered.push(line);
-    return;
-  }
-  const whole = answered;
-  answered = [];
-  waiting.shift()?.(whole);
-});
-compiler.on('exit', () => process.exit(process.exitCode ?? 0));
-
-const answer = () => new Promise((resolve) => waiting.push(resolve));
+const compiler = process.argv.includes('--chez')
+  ? chezSession(libraries)
+  : schwaSession(libraries);
 
 // Does what the compiler answered. Returns whether it refused.
 function act(answers) {
@@ -124,41 +111,12 @@ function act(answers) {
 }
 
 async function statement(text) {
-  const reply = answer();
-  compiler.stdin.write(`${Buffer.byteLength(text)}\n${text}`);
-  return act(await reply);
+  return act(await compiler.statement(text));
 }
 
 // -- the terminal
 
-// How many brackets of a text are still open, strings, characters and
-// comments aside, and whether it has anything but space and comments.
-function read(text) {
-  let depth = 0;
-  let any = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === ';') {
-      while (i < text.length && text[i] !== '\n') i++;
-      continue;
-    }
-    if (c.trim()) any = true;
-    if (c === '"') {
-      for (i++; i < text.length && text[i] !== '"'; i++) {
-        if (text[i] === '\\') i++;
-      }
-    } else if (c === '#' && text[i + 1] === '\\') {
-      i += 2;
-    } else if (c === '(' || c === '[') {
-      depth++;
-    } else if (c === ')' || c === ']') {
-      depth--;
-    }
-  }
-  return { depth, any };
-}
-
-act(await answer());                    // the libraries' pieces
+act(await compiler.begun);              // the libraries' pieces
 const terminal = process.stdin.isTTY;
 const typed = createInterface({ input: process.stdin,
                                 output: terminal ? process.stdout : null,
@@ -185,4 +143,4 @@ for await (const line of typed) {
   text = '';
   if (terminal) typed.prompt();
 }
-compiler.stdin.end();
+compiler.end();

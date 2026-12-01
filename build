@@ -10,6 +10,8 @@
 #                        as it is (GitHub Pages)
 #   ./build wat fireflies   one of them as text too, out/fireflies.wat,
 #                        by the compiler that Chez runs
+#   ./build repl         the compiler of a session, out/repl.wasm, which
+#                        node tools/repl.mjs then runs at the terminal
 #   ./build schwac-native   the compiler as a binary of this machine's,
 #                        out/schwac-native, which needs no engine to
 #                        run; nothing here uses it
@@ -102,6 +104,9 @@ case "${1:-all}" in
       cp "out/$name.wasm" "demo/$name.wasm"
       echo "demo/$name.wasm"
     done ;;
+  repl)
+    compiler
+    compile schwa/repl.schwa ;;
   schwac-native)
     # WABT, if set, is where a release of wabt is unpacked; if not, the
     # tool is the system's

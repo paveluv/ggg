@@ -88,6 +88,7 @@ A session builds a module a statement at a time, and runs what is
 built:
 
 ```bash
+./build repl                 # the session's compiler, out/repl.wasm
 node tools/repl.mjs
 ```
 
@@ -674,12 +675,21 @@ instructions' numbers are held to the threads proposal's the same way
 
 A module can't be added to once it runs, so a session is built of
 pieces: small modules, one for each library and one for each statement,
-which share a memory and a table of functions. `meta/piece.ss` writes a
-piece, `meta/repl.ss` is the session, in the compiler that Chez runs,
-and `tools/repl.mjs` the host that makes each piece and runs what is
-asked. Memory is laid out by the one compiler, so an address means the
-same in every piece, and a piece imports from the ones before it what
-its code names.
+which share a memory and a table of functions. The compiler in schwa
+makes a piece as it makes a module (`schwa/link.schwa`), and
+`schwa/session.schwa` is the session. It is a module beside the
+session's own (`schwa/repl.schwa`): the host writes it a statement and
+calls it, and it answers with the pieces to make and what to run.
+`tools/repl.mjs` is that host, under Node. Memory is laid out by the
+one compiler, so an address means the same in every piece, and a piece
+imports from the ones before it what its code names.
+
+The compiler that Chez runs has a session too (`meta/piece.ss`,
+`meta/repl.ss`; `node tools/repl.mjs --chez`), and the two are held to
+each other: sent the same statements, they answer the same, a piece to
+the byte and a mistake to the word (`tools/sessions.mjs`,
+`tests/pieces.schwa`). The session's test takes the one in schwa a
+seventh of the time.
 
 - A function of the session's own is called through its place in the
   table: defined again, it is the one that everything calls from then
@@ -703,7 +713,9 @@ Not there yet: threads, since every thread would have to be given
 every piece; a statement that runs while another does; and saving a
 session as a file. A library's function that doesn't build without what
 the session lacks, shared memory for one, is left out, and naming it
-says why.
+says why. The compiler in schwa keeps all that it makes of a session,
+what a refused statement made too: its memory grows with every
+statement, and is given back when the session ends.
 
 The collector's types are written in groups, each the types that refer
 to one another: to the engine a type is its group, so a struct is the
@@ -741,13 +753,15 @@ the first time, and it can build itself.
   one table (`schwa/bytes.schwa` has the bytes' own reading and
   writing).
 - `schwa/words.schwa`, `schwa/defs.schwa`, `schwa/macro.schwa`,
-  `schwa/expand.schwa` and `schwa/build.schwa` are the compiler itself,
-  begun: the words it knows, as numbers; types, definitions and
-  libraries; macros, a use of one written out as the form it stands
-  for; the expander, which makes a function's forms into instructions
-  and finds every form's type; and what reads a file's definitions and
-  those of the libraries it imports, and links what the host is given
-  into a module. `schwa/schwac.schwa` is the compiler as a program:
+  `schwa/expand.schwa`, `schwa/build.schwa` and `schwa/link.schwa` are
+  the compiler itself: the words it knows, as numbers; types,
+  definitions and libraries; macros, a use of one written out as the
+  form it stands for; the expander, which makes a function's forms into
+  instructions and finds every form's type; what reads a file's
+  definitions and those of the libraries it imports; and the linker,
+  which makes a module of what the host is given, or a piece of a few
+  definitions for a session. `schwa/schwac.schwa` is the compiler as a
+  program:
 
   ```bash
   node tools/run.mjs out/schwac.wasm tests/compile/one.schwa out/one.wasm
@@ -835,7 +849,13 @@ added there for each part of the language that the compiler in schwa
 learns. The same test has it build every program of the tree, the
 apps, the game and the tests, and itself, twice over. For that the
 compiler that Chez runs works in the order written, where Chez's own
-`map` goes through a list from its end.
+`map` goes through a list from its end, and what a table of its own
+holds is taken in the order it was defined in, or by its letters.
+
+A mistake says the form it is in and the form around that, as Chez's
+does, a float written as the shortest decimal that is read back as it
+(`schwa/float.schwa`): schwa's writer of floats is held to Chez's on
+every float that the reader's test reads.
 
 A program that traps under `tools/run.mjs` says which functions it was
 in, by the names that the module has for them.

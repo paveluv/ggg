@@ -1088,6 +1088,26 @@
 (check-user "a struct's name gives its fields to who imports it" #f
   '((tests meta shapes))
   '(func (f [d dot]) -> f32 (dot.x d)))
+(check "an import that brings a name twice brings none of its names"
+  "not defined"
+  (lambda ()
+    (load-library-forms!
+     '(tests meta gives) "a test"
+     '((library (tests meta gives) (layer 0) (export aa mm zz))
+       (func (aa) -> i32 1)
+       (func (mm) -> i32 2)
+       (func (zz) -> i32 3)))
+    (let ([lib (load-library-forms!
+                '(tests meta takes) "a test"
+                '((library (tests meta takes) (layer 1))
+                  (func (mm) -> i32 5)))])
+      ;; the import is refused, and then none of its names is there
+      (guard (c [#t (void)])
+        (fluid-let ([*lib* lib])
+          (import! lib '(tests meta gives))))
+      (fluid-let ([*lib* lib])
+        (define-form! '(func (uses) -> i32 (+ (aa) (zz))))
+        (expand-fn! (lookup 'uses))))))
 (check-user "a field's type is one that there is, or its struct says so"
   "odd: nowhere is not a type"
   '((ggg math))

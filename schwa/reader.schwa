@@ -180,7 +180,7 @@
 ;; Returns the character named in the n bytes at `start`: one that is
 ;; written as itself, or one of a few with names.
 (func (char-form [r i32] [start i32] [n i32]) -> i32
-  (form-int
+  (form-char
    (reader.fs r)
    (i64 (cond
           [(and (= n 1) (< (i32.load8_u start) 128)) (i32.load8_u start)]
@@ -201,8 +201,8 @@
     (cond
       [(= c #\#)
        (cond
-         [(and (= n 2) (= c1 #\t)) (form-int fs 1)]
-         [(and (= n 2) (= c1 #\f)) (form-int fs 0)]
+         [(and (= n 2) (= c1 #\t)) (form-truth fs 1)]
+         [(and (= n 2) (= c1 #\f)) (form-truth fs 0)]
          [(= c1 #\x) (hex-form r (+ start 2) (- n 2))]
          [(= c1 #\\) (char-form r (+ start 2) (- n 2))]
          [else (reader-fail r "a # begins nothing that is read")])]

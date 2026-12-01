@@ -29,7 +29,9 @@
    several? valued? several-of type-words same-types?
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
-   c-exports export-entry
+   c-exports export-entry c-loaded lib-loaded!
+   session-def c-session-defs session-defs!
+   form-in! forms-out! forms-none! short-form
    cur-fn cur-line in-fn! at-line! oops
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
@@ -348,6 +350,10 @@
 (var c-path i32 0)                      ; the file being read, a string
 (var c-seq i32 0)                       ; counts the definitions
 (var c-serial i32 0)                    ; counts the uses of macros
+(var c-loaded i32 0)                    ; the libraries in the order they
+                                        ; finished loading, schwa's own
+                                        ; macros aside: each after the
+                                        ; ones it imports
 (var c-exports i32 0)                   ; what the host is given: a
                                         ; vector of export-entry
 (var c-segments i32 0)                  ; the data that is placed: a
@@ -381,6 +387,8 @@
   (set! c-lib 0)
   (set! code-lib 0)
   (set! c-libs (vec-new who 4))
+  (set! cur-forms (vec-new who 4))
+  (set! c-loaded (vec-new who 4))
   (set! c-prelude (map-new who))
   (set! c-table-fns (vec-new who 4))
   (set! table-used 0)
@@ -465,7 +473,8 @@
   [internals (bytes vec-bytes)]         ; the libraries it sees the
                                         ; inside of
   [ready i32]                           ; loaded, exports and all
-  [module i32])                         ; a module's top file
+  [module i32]                          ; a module's top file
+  [pieced i32])                         ; in a session, it has its piece
 
 (var c-lib i32 0)                       ; the library being loaded
 (var c-libs i32 0)                      ; all of them, a vector
@@ -484,8 +493,14 @@
     (vec-init! (lib.internals l) c-who 4)
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
+    (set! (lib.pieced l) 0)
     (vec-push-i32! c-libs l)
     l))
+
+;; Notes that a library has finished loading.
+(func (lib-loaded! [l i32])
+  (set! (lib.ready l) 1)
+  (vec-push-i32! c-loaded l))
 
 ;; Says which library is being loaded.
 (func (in-lib! [l i32])
@@ -513,6 +528,10 @@
     [seq i32]                           ; its place among the definitions
     [line i32]                          ; where it was defined
     [lib i32]                           ; and in which library
+    [home i32]                          ; in a session, the library whose
+                                        ; piece it is in, as its label,
+                                        ; a string; else 0
+    [mark i32]                          ; the last piece that named it
     [field type] ...))
 
 (def-record def)
@@ -562,7 +581,17 @@
   [slot i32]                            ; its place in the table of
                                         ; functions, if its value is
                                         ; taken; else 0
-  [type i32])                           ; its type's number in the module
+  [type i32]                            ; its type's number in the module
+  ;; in a session
+  [hooked i32]                          ; it was declared a hook, filled
+                                        ; or not
+  [late i32]                            ; it is the session's own: called
+                                        ; through its place in the table
+  [placed i32]                          ; its place in the table has it
+  [unusable i32])                       ; why the session doesn't have
+                                        ; it, a string: it didn't build
+                                        ; there, or it calls one that
+                                        ; didn't; else 0
 
 (func (fn-new [atom i32] [line i32] [params i32] [names i32] [types i32]
               [result i32] [body i32])
@@ -987,6 +1016,11 @@
 (func (at-line! [line i32])
   (set! cur-line line))
 
+;; Forgets the forms that were being expanded: a definition, a function
+;; and a statement each begin with none.
+(func (forms-none!)
+  (vec-shorten! cur-forms 0))
+
 ;; Returns the library whose own code is being read.
 (func (base-lib) -> i32
   (cond [code-lib code-lib]
@@ -995,12 +1029,54 @@
 
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.
+;; The forms that are being expanded, each inside the one before it, a
+;; vector: a mistake says the two innermost.
+(var cur-forms i32 0)
+
+;; Notes that a form is being expanded, and returns how many were.
+(func (form-in! [form i32]) -> i32
+  (let ([depth (vec-count cur-forms)])
+    (vec-push-i32! cur-forms form)
+    depth))
+
+;; Notes that the forms from one on are done with: `depth` is what
+;; form-in! returned of it. A mistake that was caught on the way may
+;; have left more than the one.
+(func (forms-out! [depth i32])
+  (vec-shorten! cur-forms depth))
+
+;; A form as a message has it: as it is written, and no more than 160
+;; characters of it.
+(func (short-form! [out i32] [form i32])
+  (let ([from (text-size out)])
+    (form-write! c-forms out form)
+    (when (> (- (text-size out) from) 160)
+      (vec-shorten! out (+ from 157))
+      (text-str! out "..."))))
+
+;; Returns a form as a message has it, a string.
+(func (short-form [form i32]) -> i32
+  (let ([out (text-new c-who)])
+    (short-form! out form)
+    (text->str c-who out)))
+
 (func (oops [message i32]) -> never
-  (if cur-fn
-      (fail-at (lib.path (fn.body-lib cur-fn)) (fn.line cur-fn)
-               (string-of (str (atom-str c-atoms (fn.atom cur-fn))) ": "
-                          (str message)))
-      (fail-at (if code-lib (lib.path code-lib) c-path) cur-line message)))
+  (let ([out (text-new c-who)]
+        [depth (vec-count cur-forms)])
+    (when cur-fn
+      (text-str! out (atom-str c-atoms (fn.atom cur-fn)))
+      (text-str! out ": "))
+    (text-str! out message)
+    ;; in which form, and in which around that
+    (for (i (- depth 1) (max -1 (- depth 3)) -1)
+      (text-byte! out 10)
+      (text-str! out "  in ")
+      (short-form! out (vec-i32 cur-forms i)))
+    (if cur-fn
+        (fail-at (lib.path (fn.body-lib cur-fn)) (fn.line cur-fn)
+                 (text->str c-who out))
+        (fail-at (if code-lib (lib.path code-lib) c-path) cur-line
+                 (text->str c-who out)))))
 
 ;;; ---------------------------------------------------------------- names
 
@@ -1041,6 +1117,18 @@
   (let ([d (if l (map-get (lib.scope l) atom 0) 0)])
     (if d d (map-get c-prelude atom 0))))
 
+;; What a session has defined in the statement it is at, a vector of
+;; these, the oldest first: a name, what it was before, or 0 if it is
+;; new, and what it is now. The vector is 0 where no session is being
+;; built. A session's own library may define a name again, which no
+;; file may.
+(layout session-def [atom i32] [old i32] [new i32])
+
+(var c-session-defs i32 0)
+
+(func (session-defs! [defs i32])
+  (set! c-session-defs defs))
+
 ;; Defines a name in the library being loaded. It must be new there,
 ;; and none of schwa's own, nor one that an import brought.
 (func (lib-define! [atom i32] [d i32] [line i32])
@@ -1049,12 +1137,17 @@
     (when (or (own-word? atom) (map-has? c-prelude atom))
       (fail-at c-path line
                (string-of (str name) " is schwa's own, and can't be defined")))
-    (when old
+    (when (and old (!= (def.lib old) c-lib))
       (fail-at c-path line
-               (if (= (def.lib old) c-lib)
-                   (string-of (str name) " is defined twice")
-                   (string-of (str name) " is imported from "
-                              (str (lib-label (def.lib old)))
-                              ", and can't be defined"))))
+               (string-of (str name) " is imported from "
+                          (str (lib-label (def.lib old)))
+                          ", and can't be defined")))
+    (when (and old (= c-session-defs 0))
+      (fail-at c-path line (string-of (str name) " is defined twice")))
+    (when c-session-defs
+      (let ([e (vec-push! c-session-defs)])
+        (set! (session-def.atom e) atom)
+        (set! (session-def.old e) old)
+        (set! (session-def.new e) d)))
     (map-put! (lib.defs c-lib) atom d)
     (map-put! (lib.scope c-lib) atom d)))

@@ -15,7 +15,10 @@
 # - a session (tools/repl.mjs) is sent tests/session.schwa, a statement
 #   at a time, and must answer what tests/session.txt says: functions
 #   that are defined again, mistakes that change nothing, libraries
-#   imported as it goes, a library's hook filled.
+#   imported as it goes, a library's hook filled. Its compiler is the
+#   one in schwa, which the one that Chez runs is held to: both are sent
+#   that file and tests/pieces.schwa, and must answer every statement
+#   the same, a piece to the byte (tools/sessions.mjs).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -89,6 +92,9 @@ no module" ]; then
 fi
 echo "and bytes that are no module are said to be none"
 
+[ -e out/schwac.wasm ] ||
+  scheme --script meta/build.ss schwa/schwac.schwa > /dev/null
+node tools/run.mjs out/schwac.wasm schwa/repl.schwa out/repl.wasm
 node tools/repl.mjs "(ggg base)" "(ggg math)" < tests/session.schwa \
   > out/session.txt 2>&1
 if ! cmp -s out/session.txt tests/session.txt; then
@@ -98,4 +104,6 @@ if ! cmp -s out/session.txt tests/session.txt; then
 fi
 echo "a session answers $(grep -c '^> ' tests/session.txt) statements \
 as it should"
+node tools/sessions.mjs tests/session.schwa "(ggg base)" "(ggg math)"
+node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
 

@@ -8,6 +8,11 @@
 ;;;                                    say; `who` gives memory for the
 ;;;                                    work, which is given back
 ;;;
+;;;   (float-text! who out x)          writes an f64 in a text as the
+;;;                                    shortest decimal that is read as
+;;;                                    it and no other, as Scheme
+;;;                                    writes a number: 1.5, 1e21
+;;;
 ;;; A number of few digits and a small power is one multiply or divide
 ;;; of two floats that hold their numbers exactly, which rounds as it
 ;;; should. Any other is worked out in whole numbers of as many bits as
@@ -16,8 +21,8 @@
 
 (library (schwa float)
   (layer 100)
-  (import (ggg heap) (ggg base))
-  (export decimal-float float-digits-most))
+  (import (ggg heap) (ggg base) (ggg text))
+  (export decimal-float float-digits-most float-text!))
 
 ;; The most digits a number may have, the zeros it begins with aside.
 (const float-digits-most 1100)
@@ -221,3 +226,163 @@
           (mem-free who over bytes)
           (mem-free who under bytes)
           x)))))
+
+;;; ---------------------------------------------------------------- written
+;;; A float as text: the fewest digits that are read back as the float
+;;; and as no other, and of those the nearest to it (Steele and White's
+;;; way, as Burger and Dybvig tell it). The float is f x 2^e, and it is
+;;; kept as a fraction r/s of whole numbers of any size, with how far
+;;; the next floats are on each side, m+ and m-, in the same units:
+;;; a digit is taken at a time, until what is left is nearer than those.
+
+;; a = a + b
+(func (big-add! [a i32] [b i32])
+  (let ([carry i64 0]
+        [n (max (big.count a) (big.count b))])
+    (for (i 0 n)
+      (let ([x (+ (if (< i (big.count a)) (i64-u (big-limb a i)) 0)
+                  (if (< i (big.count b)) (i64-u (big-limb b i)) 0)
+                  carry)])
+        (set! (big-limb a i) (i32 x))
+        (set! carry (shr-u x 32))))
+    (set! (big.count a) n)
+    (when (!= carry 0)
+      (set! (big-limb a n) (i32 carry))
+      (set! (big.count a) (+ n 1)))))
+
+;; a = b
+(func (big-copy! [a i32] [b i32])
+  (memory.copy a b (+ 4 (shl (big.count b) 2))))
+
+;; How many limbs the numbers of a float's writing take at most: the
+;; least float's fraction, scaled by ten 324 times, and room to spare.
+(const written-limbs 96)
+
+;; Whether r + m, kept in `sum`, is s or more; or more than s, if the
+;; float's last bit is odd, when the end of its range is not its own.
+(func (reaches? [sum i32] [r i32] [m i32] [s i32] [even i32]) -> i32
+  (big-copy! sum r)
+  (big-add! sum m)
+  (if even (big>=? sum s) (not (big>=? s sum))))
+
+(func (float-text! [who i32] [out i32] [x f64])
+  (let ([bits (i64.reinterpret_f64 x)]
+        [mantissa (bit-and (i64.reinterpret_f64 x) #xfffffffffffff)]
+        [biased (i32 (bit-and (shr-u (i64.reinterpret_f64 x) 52) #x7ff))])
+    (when (< bits 0) (text-byte! out #\-))
+    (cond
+      [(= biased #x7ff)
+       (unless (< bits 0) (text-byte! out #\+))
+       (text-str! out (if (= mantissa 0) "inf.0" "nan.0"))]
+      [(and (= biased 0) (= mantissa 0)) (text-str! out "0.0")]
+      [else
+       (let ([f (if biased (bit-or mantissa #x10000000000000) mantissa)]
+             [e (if biased (- biased 1075) -1074)]
+             [room (+ 4 (shl written-limbs 2))]
+             [r (mem-alloc who (+ 4 (shl written-limbs 2)))]
+             [s (mem-alloc who (+ 4 (shl written-limbs 2)))]
+             [above (mem-alloc who (+ 4 (shl written-limbs 2)))]
+             [below (mem-alloc who (+ 4 (shl written-limbs 2)))]
+             [sum (mem-alloc who (+ 4 (shl written-limbs 2)))]
+             [digits (mem-alloc who 24)]
+             [count 0]
+             [k 0])
+         (let ([even (= (bit-and f 1) 0)]
+               ;; the float below is nearer than the one above where
+               ;; this one is the least of its power of two
+               [edge (and (= mantissa 0) (> biased 1))])
+           ;; r/s is the float, twice over, so that halves are whole
+           (big-set! r (i32 f))
+           (set! (big-limb r 1) (i32 (shr-u f 32)))
+           (set! (big.count r) 2)
+           (big-trim! r)
+           (big-set! s 1)
+           (big-set! above 1)
+           (big-set! below 1)
+           (cond
+             [(>= e 0)
+              (big-shl! r (+ e 1 edge))
+              (big-shl! s (+ 1 edge))
+              (big-shl! above (+ e edge))
+              (big-shl! below e)]
+             [else
+              (big-shl! r (+ 1 edge))
+              (big-shl! s (+ (- 0 e) 1 edge))
+              (big-shl! above edge)])
+           ;; the power of ten that puts the first digit after the
+           ;; point: s is made greater, or r, a ten at a time
+           (while (reaches? sum r above s even)
+             (big-mul-add! s 10 0)
+             (inc! k))
+           (block scaled
+             (forever
+               (big-copy! sum r)
+               (big-add! sum above)
+               (big-mul-add! sum 10 0)
+               (when (if even (big>=? sum s) (not (big>=? s sum)))
+                 (br scaled))
+               (big-mul-add! r 10 0)
+               (big-mul-add! above 10 0)
+               (big-mul-add! below 10 0)
+               (dec! k)))
+           ;; a digit at a time, until what is left is within reach of
+           ;; no other float
+           (block written
+             (forever
+               (let ([d 0])
+                 (big-mul-add! r 10 0)
+                 (big-mul-add! above 10 0)
+                 (big-mul-add! below 10 0)
+                 (while (big>=? r s)
+                   (big-sub! r s)
+                   (inc! d))
+                 (let ([low (if even
+                                (big>=? below r)
+                                (not (big>=? r below)))]
+                       [high (reaches? sum r above s even)])
+                   ;; the last digit: up, if that is nearer
+                   (when (and high
+                              (or (not low)
+                                  (begin (big-copy! sum r)
+                                         (big-shl! sum 1)
+                                         (big>=? sum s))))
+                     (inc! d))
+                   (i32.store8 (+ digits count) (+ 48 d))
+                   (inc! count)
+                   (when (or low high) (br written)))))))
+         ;; 0.d1d2... x 10^k: written out where the power is small, and
+         ;; with the power said where it isn't
+         (let ([power (- k 1)])
+           (cond
+             [(and (>= power 0) (<= power 9))
+              (for (i 0 (+ power 1))
+                (text-byte! out (if (< i count)
+                                    (i32.load8_u (+ digits i))
+                                    48)))
+              (text-byte! out #\.)
+              (if (> count (+ power 1))
+                  (text-bytes! out (+ digits power 1) (- count power 1))
+                  (text-byte! out 48))]
+             [(and (< power 0) (>= power -3))
+              (text-str! out "0.")
+              (for (i 0 (- (- 0 power) 1))
+                (text-byte! out 48))
+              (text-bytes! out digits count)]
+             [else
+              (text-byte! out (i32.load8_u digits))
+              (when (> count 1)
+                (text-byte! out #\.)
+                (text-bytes! out (+ digits 1) (- count 1)))
+              (text-byte! out #\e)
+              (text-int! out (i64 power))]))
+         ;; a float below the least of full width says how many bits it
+         ;; has
+         (when (= biased 0)
+           (text-byte! out #\|)
+           (text-int! out (i64 (- 64 (i32 (i64.clz mantissa))))))
+         (mem-free who digits 24)
+         (mem-free who sum room)
+         (mem-free who below room)
+         (mem-free who above room)
+         (mem-free who s room)
+         (mem-free who r room))])))
