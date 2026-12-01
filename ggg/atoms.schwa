@@ -46,7 +46,7 @@
 (func (atoms-free! [t i32])
   (for (atom 0 (atoms-count t))
     (let ([s (atom-str t atom)])
-      (mem-free (atoms.who t) s (+ (str-len s) 4))))
+      (mem-free (atoms.who t) s (str-room (str-len s)))))
   (vec-drop! (atoms.names t))
   (mem-free (atoms.who t) (atoms.index t) (shl (atoms.room t) 2))
   (mem-free (atoms.who t) t (size-of atoms)))
@@ -59,14 +59,13 @@
 (func (atoms-slot [t i32] [bytes i32] [n i32]) -> i32
   (let ([mask (- (atoms.room t) 1)]
         [i (bit-and (bytes-hash bytes n) mask)])
-    (loop next
-      (let ([slot (+ (atoms.index t) (shl i 2))])
-        (when (= (i32.load slot) 0) (return slot))
-        (when (str-is? (atom-str t (- (i32.load slot) 1)) bytes n)
+    (forever
+      (let ([slot (+ (atoms.index t) (shl i 2))]
+            [held (i32.load slot)])
+        (when (= held 0) (return slot))
+        (when (str-is? (atom-str t (- held 1)) bytes n)
           (return slot)))
-      (set! i (bit-and (+ i 1) mask))
-      (br next))
-    (unreachable)))
+      (set! i (bit-and (+ i 1) mask)))))
 
 ;; Moves the index to twice the slots.
 (func (atoms-grow [t i32])

@@ -46,104 +46,84 @@
     (vec-init! (forms.symbols fs) who 4)
     fs))
 
-(macro (forms-who fs) (forms.who fs))
-(macro (forms-atoms fs) (forms.atoms fs))
+(inline (forms-who [fs i32]) -> i32 (forms.who fs))
+(inline (forms-atoms [fs i32]) -> i32 (forms.atoms fs))
 
 ;;; ---------------------------------------------------------------- records
 
-(layout form-sym [kind i32] [atom i32])
-(layout form-whole [kind i32] [pad i32] [value i64])
-(layout form-flo [kind i32] [pad i32] [value f64])
-(layout form-text [kind i32] [str i32])
-(layout form-pair [kind i32] [car i32] [cdr i32] [line i32])
-
-(func (form-kind [f i32]) -> i32
+(inline (form-kind [f i32]) -> i32
   (if f (i32.load f) kind-nil))
 
 ;; Traps unless f is of a kind: asking a form for what its kind doesn't
 ;; have is a mistake in the compiler.
-(macro (form-is f kind)
+(inline (form-is [f i32] [kind i32])
   (when (!= (form-kind f) kind) (unreachable)))
+
+;; A kind of form, but for a symbol, is a layout that begins with the
+;; kind, a function that makes one from its fields, and a function for
+;; each field that returns it:
+;;
+;;   (form-of kind layout (maker [field type getter] ...))
+(macro (form-of kind layout (maker [field type getter] ...))
+  (func (maker [fs i32] [field type] ...) -> i32
+    (let ([f (mem-alloc (forms.who fs) (size-of layout))])
+      (set! (<layout>.kind f) kind)
+      (set! (<layout>.<field> f) field) ...
+      f))
+  (inline (getter [f i32]) -> type
+    (form-is f kind)
+    (<layout>.<field> f))
+  ...)
+
+(layout form-whole [kind i32] [pad i32] [value i64])
+(form-of kind-int form-whole
+  (form-int [value i64 form-int-value]))
+
+(layout form-flo [kind i32] [pad i32] [value f64])
+(form-of kind-float form-flo
+  (form-float [value f64 form-float-value]))
+
+;; A string's form keeps the string, and doesn't copy it.
+(layout form-text [kind i32] [str i32])
+(form-of kind-string form-text
+  (form-string [str i32 form-str]))
+
+;; A pair knows the line it was read on.
+(layout form-pair [kind i32] [car i32] [cdr i32] [line i32])
+(form-of kind-pair form-pair
+  (form-cons [car i32 form-car] [cdr i32 form-cdr] [line i32 form-line]))
+
+(inline (form-set-cdr! [f i32] [cdr i32])
+  (form-is f kind-pair)
+  (set! (form-pair.cdr f) cdr))
+
+;; A symbol is one form for each name, found by the name's atom.
+(layout form-sym [kind i32] [atom i32])
 
 ;; Returns the symbol whose name is an atom.
 (func (form-symbol [fs i32] [atom i32]) -> i32
   (let ([symbols (forms.symbols fs)])
     (while (<=u (vec-count symbols) atom)
       (vec-push-i32! symbols 0))
-    (when (= (vec-i32 symbols atom) 0)
-      (let ([f (mem-alloc (forms.who fs) (size-of form-sym))])
-        (set! (form-sym.kind f) kind-symbol)
-        (set! (form-sym.atom f) atom)
-        (set! (vec-i32 symbols atom) f)))
-    (vec-i32 symbols atom)))
+    (let ([at (vec-at symbols atom)])
+      (when (= (i32.load at) 0)
+        (let ([f (mem-alloc (forms.who fs) (size-of form-sym))])
+          (set! (form-sym.kind f) kind-symbol)
+          (set! (form-sym.atom f) atom)
+          (i32.store at f)))
+      (i32.load at))))
 
 ;; Returns the symbol whose name is a string.
 (func (form-symbol-named [fs i32] [name i32]) -> i32
   (form-symbol fs (atom! (forms.atoms fs) (str-span name))))
 
-(func (form-int [fs i32] [value i64]) -> i32
-  (let ([f (mem-alloc (forms.who fs) (size-of form-whole))])
-    (set! (form-whole.kind f) kind-int)
-    (set! (form-whole.value f) value)
-    f))
-
-(func (form-float [fs i32] [value f64]) -> i32
-  (let ([f (mem-alloc (forms.who fs) (size-of form-flo))])
-    (set! (form-flo.kind f) kind-float)
-    (set! (form-flo.value f) value)
-    f))
-
-;; Returns a string's form; the string is kept, not copied.
-(func (form-string [fs i32] [s i32]) -> i32
-  (let ([f (mem-alloc (forms.who fs) (size-of form-text))])
-    (set! (form-text.kind f) kind-string)
-    (set! (form-text.str f) s)
-    f))
-
-(func (form-cons [fs i32] [car i32] [cdr i32] [line i32]) -> i32
-  (let ([f (mem-alloc (forms.who fs) (size-of form-pair))])
-    (set! (form-pair.kind f) kind-pair)
-    (set! (form-pair.car f) car)
-    (set! (form-pair.cdr f) cdr)
-    (set! (form-pair.line f) line)
-    f))
-
-(func (form-atom [f i32]) -> i32
+(inline (form-atom [f i32]) -> i32
   (form-is f kind-symbol)
   (form-sym.atom f))
 
 ;; Returns a symbol's name, as a string.
 (func (form-name [fs i32] [f i32]) -> i32
   (atom-str (forms.atoms fs) (form-atom f)))
-
-(func (form-int-value [f i32]) -> i64
-  (form-is f kind-int)
-  (form-whole.value f))
-
-(func (form-float-value [f i32]) -> f64
-  (form-is f kind-float)
-  (form-flo.value f))
-
-(func (form-str [f i32]) -> i32
-  (form-is f kind-string)
-  (form-text.str f))
-
-(func (form-car [f i32]) -> i32
-  (form-is f kind-pair)
-  (form-pair.car f))
-
-(func (form-cdr [f i32]) -> i32
-  (form-is f kind-pair)
-  (form-pair.cdr f))
-
-;; Returns the line a pair was read on.
-(func (form-line [f i32]) -> i32
-  (form-is f kind-pair)
-  (form-pair.line f))
-
-(func (form-set-cdr! [f i32] [cdr i32])
-  (form-is f kind-pair)
-  (set! (form-pair.cdr f) cdr))
 
 ;; Returns how many forms a list holds.
 (func (form-length [f i32]) -> i32

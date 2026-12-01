@@ -5,7 +5,8 @@
 
 (library (meta prelude)
   (layer 0)
-  (export when unless cond while for inc! dec! one-of check-near))
+  (export when unless cond while for forever inc! dec! one-of
+          check-near))
 
 (macro (when test body ...)
   (if test (then body ...)))
@@ -28,17 +29,34 @@
       body ...
       (br top))))
 
-;; (for (i from to) form ...) runs the forms with i, an i32, from `from`
-;; up to but not including `to`, which is worked out once.
-(macro (for (i from to) body ...)
-  (let ([i i32 from]
-        [end i32 to])
+;; (for (i from to) form ...) runs the forms with i from `from` up to
+;; but not including `to`, which is worked out once. (for (i from to
+;; step) form ...) goes by step, and down if the step is less than 0.
+;; i is an i32, or an i64 if either end is one.
+(macro for
+  [(for (i from to) body ...)
+   (for (i from to 1) body ...)]
+  [(for (i from to step) body ...)
+   (if (or (type-is? from i64) (type-is? to i64))
+       (then (for-as i64 (i from to step) body ...))
+       (else (for-as i32 (i from to step) body ...)))])
+
+(macro (for-as type (i from to step) body ...)
+  (let ([i type from]
+        [end type to])
     (block out
       (loop top
-        (br_if out (i32.ge_s i end))
+        (br_if out (if (< step 0) (<= i end) (>= i end)))
         body ...
-        (set! i (i32.add i 1))
+        (set! i (+ i step))
         (br top)))))
+
+;; (forever form ...) runs the forms again and again: a return, or a
+;; jump to a block around it, is the way out.
+(macro (forever body ...)
+  (loop again
+    body ...
+    (br again)))
 
 ;; (inc! place) and (inc! place by); the place is written out twice, so
 ;; it should be cheap to find.

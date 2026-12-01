@@ -10,25 +10,30 @@
 (library (ggg math)
   (layer 0)
   (export pi tau clamp clamp01 fmod distance
-          sin cos atan2 sin4 cos4
+          sin cos sin-cos atan2 sin4 cos4 lanes-sum
           rng-seed! random random-in))
 
 (const pi 3.141592653589793)
 (const tau (* 2 pi))
 
-(func (clamp [x f32] [lo f32] [hi f32]) -> f32
+(inline (clamp [x f32] [lo f32] [hi f32]) -> f32
   (max lo (min hi x)))
 
-(func (clamp01 [x f32]) -> f32
+(inline (clamp01 [x f32]) -> f32
   (max 0.0 (min 1.0 x)))
 
 ;; Returns a mod b, with b's sign, as Scheme's mod does.
-(func (fmod [a f32] [b f32]) -> f32
+(inline (fmod [a f32] [b f32]) -> f32
   (- a (* b (floor (/ a b)))))
 
-(func (distance [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> f32
+(inline (distance [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> f32
   (let ([dx (- x1 x0)] [dy (- y1 y0)])
     (sqrt (+ (* dx dx) (* dy dy)))))
+
+;; Returns the sum of a vector's four floats.
+(inline (lanes-sum [v f32x4]) -> f32
+  (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
+     (f32x4.extract_lane 2 v) (f32x4.extract_lane 3 v)))
 
 ;;; ---------------------------------------------------------------- series
 ;;; A series' coefficients are written as the fractions they are, which
@@ -37,11 +42,12 @@
 
 ;; (poly x c0 c1 ... cn) is c0 + x (c1 + x (c2 + ...)), worked out from
 ;; the inside in a variable of x's type, so that a long series is a row
-;; of short steps. x is written out at every step, so it should be a
-;; variable.
+;; of short steps. x is worked out once, and may be a float or a vector
+;; of them.
 (macro (poly x c0 c ... cn)
-  (let ([sum (* x cn)])
-    (poly-steps sum x c ...)
+  (let ([at x]
+        [sum (* at cn)])
+    (poly-steps sum at c ...)
     (+ c0 sum)))
 
 ;; The steps for the coefficients between the first and the last, from
@@ -93,8 +99,21 @@
         [s (if (bit-and quarter 1) (cos-near-0 r) (sin-near-0 r))])
     (f32 (if (bit-and quarter 2) (- s) s))))
 
-(func (sin [x f32]) -> f32 (sin-turned x 0))
-(func (cos [x f32]) -> f32 (sin-turned x 1))
+(inline (sin [x f32]) -> f32 (sin-turned x 0))
+(inline (cos [x f32]) -> f32 (sin-turned x 1))
+
+;; Returns the sine and the cosine of one angle, for what wants both:
+;; the angle is brought near 0 once, and each takes its series.
+(func (sin-cos [x f32]) -> (f32 f32)
+  (let ([k (nearest (* (f64 x) (/ 2 pi)))]
+        [r (- (f64 x) (* k (/ pi 2)))]
+        [quarter (i32 k)]
+        [s (sin-near-0 r)]
+        [c (cos-near-0 r)]
+        [sine (if (bit-and quarter 1) c s)]
+        [cosine (if (bit-and quarter 1) s c)])
+    (values (f32 (if (bit-and quarter 2) (- sine) sine))
+            (f32 (if (bit-and (+ quarter 1) 2) (- cosine) cosine)))))
 
 ;;; ---------------------------------------------------------------- by fours
 
@@ -137,8 +156,8 @@
         [minus (shl (bit-and quarter 2) 30)])
     (v128.xor (v128.bitselect cosine sine odd) minus)))
 
-(func (sin4 [x f32x4]) -> f32x4 (sin4-turned x 0))
-(func (cos4 [x f32x4]) -> f32x4 (sin4-turned x 1))
+(inline (sin4 [x f32x4]) -> f32x4 (sin4-turned x 0))
+(inline (cos4 [x f32x4]) -> f32x4 (sin4-turned x 1))
 
 ;; Returns the angle of (x, y), from -π to π; of (0, 0), 0.
 (func (atan2 [y f32] [x f32]) -> f32
@@ -172,5 +191,5 @@
   ;; the state's top 24 bits, which an f32 holds exactly
   (* (f32 (shr-u rng-state 7)) (/ 1.0 16777216)))
 
-(func (random-in [lo f32] [hi f32]) -> f32
+(inline (random-in [lo f32] [hi f32]) -> f32
   (+ lo (* (- hi lo) (random))))

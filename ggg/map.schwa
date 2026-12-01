@@ -17,8 +17,9 @@
 ;;;       ... (map-key-at m i) (map-value-at m i) ...
 ;;;       (set! i (map-next m (+ i 1)))))
 ;;;
-;;; The slots are a table of twice as many as fill three quarters of it,
-;;; each a key and its value. A key's slot is where its hash points, or
+;;; The slots are a table, each a key and its value, which is made twice
+;;; as big when three quarters of it are full. A key's slot is where its
+;;; hash points, or
 ;;; the next free one after it; taking a key out moves back the keys that
 ;;; had gone past it, so no slot is left to stand for one that is gone.
 
@@ -44,7 +45,8 @@
 ;; slots.
 (const map-none #x80000000)
 
-(macro (map-slot-at m i) (+ (map.slots m) (shl i 3)))
+(inline (map-slot-at [m i32] [i i32]) -> i32
+  (+ (map.slots m) (shl i 3)))
 
 ;; Returns `room` free slots.
 (func (map-slots-new [who i32] [room i32]) -> i32
@@ -69,22 +71,20 @@
 
 ;; Returns where in the table a key belongs, before the table's size is
 ;; taken into account: keys that differ little are spread far apart.
-(func (map-hash [key i32]) -> i32
+(inline (map-hash [key i32]) -> i32
   (let ([h (* key #x9e3779b1)])
     (bit-xor h (shr-u h 15))))
 
 ;; Returns the slot that holds key, or the free one where it would go.
 (func (map-find [m i32] [key i32]) -> i32
-  (let ([mask (- (map.room m) 1)]
+  (let ([slots (map.slots m)]
+        [mask (- (map.room m) 1)]
         [i (bit-and (map-hash key) mask)])
-    (loop next
-      (let ([slot (map-slot-at m i)])
-        (when (or (= (map-slot.key slot) key)
-                  (= (map-slot.key slot) map-none))
+    (forever
+      (let ([slot (+ slots (shl i 3))])
+        (when (one-of (map-slot.key slot) key map-none)
           (return slot)))
-      (set! i (bit-and (+ i 1) mask))
-      (br next))
-    (unreachable)))
+      (set! i (bit-and (+ i 1) mask)))))
 
 ;; Moves the map to a table of twice the slots.
 (func (map-grow [m i32])
@@ -93,11 +93,11 @@
     (set! (map.room m) (shl old-room 1))
     (set! (map.slots m) (map-slots-new (map.who m) (map.room m)))
     (for (i 0 old-room)
-      (let ([from (+ old (shl i 3))])
-        (when (!= (map-slot.key from) map-none)
-          (let ([to (map-find m (map-slot.key from))])
-            (set! (map-slot.key to) (map-slot.key from))
-            (set! (map-slot.value to) (map-slot.value from))))))
+      (let ([from (+ old (shl i 3))]
+            [key (map-slot.key from)])
+        (when (!= key map-none)
+          ;; a slot is its key and its value, moved as one
+          (i64.store (map-find m key) (i64.load from)))))
     (mem-free (map.who m) old (shl old-room 3))))
 
 (func (map-put! [m i32] [key i32] [value i32])
@@ -138,19 +138,17 @@
     ;; gap if that is no further from where its hash points
     (let ([i (shr-u (- gap (map.slots m)) 3)]
           [j i])
-      (loop next
+      (forever
         (set! j (bit-and (+ j 1) mask))
-        (let ([slot (map-slot-at m j)])
-          (when (= (map-slot.key slot) map-none)
+        (let ([slot (map-slot-at m j)]
+              [after (map-slot.key slot)])
+          (when (= after map-none)
             (set! (map-slot.key (map-slot-at m i)) map-none)
             (return))
-          (let ([home (bit-and (map-hash (map-slot.key slot)) mask)])
+          (let ([home (bit-and (map-hash after) mask)])
             (when (>=u (bit-and (- j home) mask) (bit-and (- j i) mask))
-              (set! (map-slot.key (map-slot-at m i)) (map-slot.key slot))
-              (set! (map-slot.value (map-slot-at m i))
-                    (map-slot.value slot))
-              (set! i j))))
-        (br next)))))
+              (i64.store (map-slot-at m i) (i64.load slot))
+              (set! i j))))))))
 
 (func (map-count [m i32]) -> i32
   (+ (map.count m) (map.has-none m)))

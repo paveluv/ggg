@@ -502,9 +502,16 @@
 ;;;     the macro made (two uses, or the macro and its user, never share
 ;;;     one by accident), or else a name of the macro's library, even one
 ;;;     that the user can't see;
-;;;   - and failing both, it is what the same name means where the macro
-;;;     was used. That is how a macro can speak of its user's variables
-;;;     when it means to.
+;;;   - and a word that the template says is its user's, with (user word
+;;;     ...) as its first form, is what the word means where the macro
+;;;     was used: a variable there, or a block's name, that the macro
+;;;     reads, sets or makes for its user. A word that is neither the
+;;;     macro's own nor said to be its user's is a mistake, even where
+;;;     the user happens to have something of that name: a macro never
+;;;     takes a name by accident.
+;;;
+;;; A name that a template joins from parts, body-<field>, is the
+;;; macro's library's if it has one of that name, and else its user's.
 ;;;
 ;;; What a macro's operands hold is put into the template as it is, so it
 ;;; keeps the meaning it had where the user wrote it.
@@ -521,8 +528,11 @@
           outer                 ; the use whose template wrote this one, or
                                 ; #f if the library's own code did
           serial
-          idents))              ; the names its template wrote: symbol ->
+          idents                ; the names its template wrote: symbol ->
                                 ; identifier
+          (mutable user)        ; the words its template says are its
+                                ; user's
+          (mutable joined)))    ; the names its template joined from parts
 
 (define-record-type ident (fields name expn))
 
@@ -532,7 +542,7 @@
   (set! *serial* (+ *serial* 1))
   (make-expn (macro-name m) (macro-lib m)
              (and (ident? head) (ident-expn head))
-             *serial* (make-eq-hashtable)))
+             *serial* (make-eq-hashtable) '() '()))
 
 ;; Returns the identifier that a template's symbol is in a use of its
 ;; macro: one for each name, so that eq? tells whether two are the same.
@@ -552,10 +562,17 @@
         [(pair? x) (cons (form->datum (car x)) (form->datum (cdr x)))]
         [else x]))
 
+;; The library whose code is being read where that is not the function
+;; being expanded: an inline function's, written out where it is called,
+;; or data's, placed when it is first used.
+(define *code-lib* #f)
+
 ;; The library whose own code is being read: the function's being
 ;; expanded, or the one being loaded.
 (define (base-lib)
-  (if *cur-fn* (fn-body-lib *cur-fn*) *lib*))
+  (cond [*code-lib*]
+        [*cur-fn* (fn-body-lib *cur-fn*)]
+        [else *lib*]))
 
 ;; Returns the identifier with id's name where id's macro was used.
 (define (use-site-id id)
@@ -563,6 +580,16 @@
     (if outer
         (expn-ident outer (ident-name id))
         (ident-name id))))
+
+;; Refuses a word that a template wrote and that is nothing of its
+;; macro's, where its user has something of the name: the macro would
+;; take it without having said so.
+(define (not-taken! id)
+  (unless (memq (ident-name id) (expn-joined (ident-expn id)))
+    (schwa-error "the macro ~s wrote ~s, which is no word of its own: if \
+                  it means its user's, its template begins (user ~s)"
+                 (expn-macro (ident-expn id)) (ident-name id)
+                 (ident-name id))))
 
 ;; Whether a name is a word of schwa's own: a form that the expander
 ;; knows itself, or an instruction.
@@ -589,7 +616,10 @@
        (cond
          [d (values d lib)]
          [(own-word? (ident-name id)) (values #f #f)]
-         [else (resolve (use-site-id id) vars)]))]))
+         [else
+          (let-values ([(what at) (resolve (use-site-id id) vars)])
+            (when what (not-taken! id))
+            (values what at))]))]))
 
 ;; Returns the definition that an identifier names, or #f.
 (define (lookup id)
@@ -615,6 +645,13 @@
 ;;; used. In its template a variable is what it took, `part ...` is
 ;;; written once for each part taken, and every other symbol is the
 ;;; macro's own word.
+;;;
+;;; A template may begin (user word ...): those words are then its
+;;; user's, as if the user had written them where the macro is used.
+;;;
+;;; A symbol of a template may hold variables in angle brackets,
+;;; body-<field>: it is then the name made by writing what each took,
+;;; a name, a number or a string, in its place.
 
 (define-record-type multi (fields items))   ; what a variable took by ...
 
@@ -670,9 +707,52 @@
                            (template-symbols (cdr t)))]
         [else '()]))
 
+;; Returns the name that a template's symbol is once what its variables
+;; took is written into it, <variable> by <variable>, or #f if it holds
+;; none.
+(define (joined-name t binds e)
+  (let* ([text (symbol->string t)] [n (string-length text)])
+    (define (part from)
+      ;; the variable between a < at `from` and the next >, if it is one
+      (let find ([i (+ from 1)])
+        (cond
+          [(= i n) #f]
+          [(char=? (string-ref text i) #\>)
+           (let ([b (assq (string->symbol (substring text (+ from 1) i))
+                          binds)])
+             (and b (cons b (+ i 1))))]
+          [else (find (+ i 1))])))
+    (define (text-of b)
+      (let ([x (cdr b)])
+        (cond
+          [(multi? x)
+           (schwa-error "the macro ~s: ~s took many, and wants ... after \
+                         it"
+                        (expn-macro e) (car b))]
+          [(id? x) (symbol->string (id-name x))]
+          [(string? x) x]
+          [(and (number? x) (exact? x)) (number->string x)]
+          [else
+           (schwa-error "the macro ~s: ~a is no part of a name" (expn-macro e)
+                        (short-form x))])))
+    (let loop ([i 0] [from 0] [parts '()] [any? #f])
+      (cond
+        [(= i n)
+         (and any?
+              (string->symbol
+               (apply string-append
+                      (reverse (cons (substring text from n) parts)))))]
+        [(and (char=? (string-ref text i) #\<) (part i))
+         => (lambda (found)
+              (loop (cdr found) (cdr found)
+                    (cons* (text-of (car found)) (substring text from i)
+                           parts)
+                    #t))]
+        [else (loop (+ i 1) from parts any?)]))))
+
 ;; Returns a template written out for one use of its macro: its
-;; variables as what they took, and its own words as identifiers of the
-;; use.
+;; variables as what they took, its user's words as the user would have
+;; written them, and its own words as identifiers of the use.
 (define (instantiate t binds e)
   (cond
     [(symbol? t)
@@ -684,6 +764,13 @@
                              after it"
                             (expn-macro e) t))
              (cdr b))]
+       [(memq t (expn-user e))
+        (if (expn-outer e) (expn-ident (expn-outer e) t) t)]
+       [(joined-name t binds e)
+        => (lambda (name)
+             (unless (memq name (expn-joined e))
+               (expn-joined-set! e (cons name (expn-joined e))))
+             (expn-ident e name))]
        [else (expn-ident e t)])]
     [(pair? t)
      (cond
@@ -694,12 +781,33 @@
                    (instantiate (cdr t) binds e))])]
     [else t]))
 
+;; Returns the variables that a template's symbol holds in angle
+;; brackets, body-<field>, as symbols.
+(define (symbol-parts t)
+  (let* ([text (symbol->string t)] [n (string-length text)])
+    (let loop ([i 0] [open #f] [parts '()])
+      (cond
+        [(= i n) parts]
+        [(char=? (string-ref text i) #\<) (loop (+ i 1) (+ i 1) parts)]
+        [(and open (char=? (string-ref text i) #\>))
+         (loop (+ i 1) #f
+               (cons (string->symbol (substring text open i)) parts))]
+        [else (loop (+ i 1) open parts)]))))
+
 ;; Returns the template written once for each thing its variables took.
 (define (instantiate-each t binds e)
-  (let* ([vars (filter (lambda (v)
-                         (let ([b (assq v binds)])
-                           (and b (multi? (cdr b)))))
-                       (template-symbols t))]
+  (let* ([many? (lambda (v)
+                  (let ([b (assq v binds)])
+                    (and b (multi? (cdr b)))))]
+         [vars (let unique ([vs (filter
+                                 many?
+                                 (apply append
+                                        (map (lambda (x)
+                                               (cons x (symbol-parts x)))
+                                             (template-symbols t))))])
+                 (cond [(null? vs) '()]
+                       [(memq (car vs) (cdr vs)) (unique (cdr vs))]
+                       [else (cons (car vs) (unique (cdr vs)))]))]
          [lists (map (lambda (v) (multi-items (cdr (assq v binds)))) vars)])
     (when (null? vars)
       (schwa-error "the macro ~s: nothing before a ... took many"
@@ -725,10 +833,23 @@
                       (macro-name m))]
         [(match (cdaar rules) (cdr form) '())
          => (lambda (binds)
-              (let ([forms (instantiate (cdar rules) binds e)])
-                (if (and (pair? forms) (null? (cdr forms)))
-                    (car forms)
-                    (cons 'begin forms))))]
+              (let* ([template (cdar rules)]
+                     [says? (and (pair? template) (pair? (car template))
+                                 (eq? (caar template) 'user))])
+                (when says?
+                  (for-each
+                   (lambda (word)
+                     (unless (symbol? word)
+                       (schwa-error "the macro ~s: (user word ...) names \
+                                     words, not ~a"
+                                    (macro-name m) (short-form word))))
+                   (cdar template))
+                  (expn-user-set! e (cdar template)))
+                (let ([forms (instantiate (if says? (cdr template) template)
+                                          binds e)])
+                  (if (and (pair? forms) (null? (cdr forms)))
+                      (car forms)
+                      (cons 'begin forms)))))]
         [else (loop (cdr rules))]))))
 
 ;;; ---------------------------------------------------------------- memory
@@ -1110,11 +1231,123 @@
                   (append (reverse (seq-forms n)) forms))]))])))
 
 (define (ex-call f args vars)
-  (ref! f)
-  (make-node `(call ,f
-                    ,@(ex-args (fn-name f) args (map cdr (fn-params f))
-                               vars))
-             (or (fn-result f) 'void)))
+  ;; outside a function there is nowhere to write one out: it is a call
+  ;; there, which a constant then refuses as it does any call
+  (if (and (inline? f) *local-names*)
+      (ex-inline f args vars)
+      (begin
+        (ref! f)
+        (make-node `(call ,f
+                          ,@(ex-args (fn-name f) args (map cdr (fn-params f))
+                                     vars))
+                   (or (fn-result f) 'void)))))
+
+;;; An inline function is a function whose calls are written out where
+;;; they are: its operands are worked out once each, in order, into
+;;; variables of the function that calls it, and its body follows, as
+;;; code of its own library that sees those variables and nothing of the
+;;; caller's. It is what a small helper is, in place of a macro: its
+;;; parameters have types, and an operand is never worked out twice. It
+;;; is a function still, where its value is taken or the host is given
+;;; it.
+
+(define *inline-fns* (make-eq-hashtable))
+(define *inlining* '())                 ; the ones being written out
+(define *inline-exit* #f)               ; (label . function): where a
+                                        ; return in one goes
+
+(define (inline? f) (hashtable-ref *inline-fns* f #f))
+
+(define (ex-inline f args vars)
+  (let ([name (fn-name f)]
+        [result (fn-result f)])
+    (when (memq f *inlining*)
+      (schwa-error "~s is inline, and can't call itself" name))
+    (let* ([given (ex-args name args (map cdr (fn-params f)) vars)]
+           ;; in the order written, which map doesn't promise
+           [names (let each ([ps (fn-params f)])
+                    (if (null? ps)
+                        '()
+                        (let ([w (new-local! (caar ps) (cdar ps))])
+                          (cons w (each (cdr ps))))))]
+           [sets (if (= (length given) (length names))
+                     (map (lambda (w x) `(local.set ,w ,x)) names given)
+                     ;; an operand gave several: they are taken off, the
+                     ;; last first
+                     (append given
+                             (map (lambda (w) `(local.set ,w))
+                                  (reverse names))))]
+           [key (begin
+                  (set! *serial* (+ *serial* 1))
+                  (make-ident name
+                              (make-expn name (fn-body-lib f) #f *serial*
+                                         (make-eq-hashtable) '() '())))]
+           [want (and (valued? result) result)]
+           [l (make-label key (label-id key) #f want #f)]
+           [body (fluid-let ([*inlining* (cons f *inlining*)]
+                             [*inline-exit* (cons l f)]
+                             [*code-lib* (fn-body-lib f)]
+                             [*labels* (list l)]
+                             [*rethrow* #f])
+                   (materialize
+                    (ex-body (fn-body f)
+                             (map (lambda (p w) (cons* (car p) w (cdr p)))
+                                  (fn-params f) names)
+                             want)
+                    want))]
+           [forms (cond
+                    [(not result) (stmt-forms body name)]
+                    [(not (eq? result 'never)) (tail-forms body result name)]
+                    [(eq? (node-type body) 'never) (seq-forms body)]
+                    [else
+                     (schwa-error "~s is said never to return, and its \
+                                   body can come to an end"
+                                  name)])]
+           [type (or result 'void)])
+      (make-node
+       ;; a block only if a return leaves by it
+       (cond
+         [(not (label-type l)) `(%seq ,@sets ,@forms)]
+         [want
+          `(%seq ,@sets
+                 (block ,(label-wat l) (result ,@(result-types result))
+                        ,@forms))]
+         [else `(%seq ,@sets (block ,(label-wat l) ,@forms))])
+       type))))
+
+;; A return in an inline function leaves the function, and not the one
+;; that it is written out in.
+(define (inline-return form vars)
+  (let* ([l (car *inline-exit*)]
+         [f (cdr *inline-exit*)]
+         [r (fn-result f)])
+    (cond
+      [(eq? r 'never)
+       (schwa-error "return: ~s is said never to return" (fn-name f))]
+      [(not r)
+       (unless (null? (cdr form))
+         (schwa-error "return: ~s returns nothing" (fn-name f)))
+       (label-carry! l 'void 'return)
+       (make-node `(br ,(label-wat l)) 'never)]
+      [else
+       (let ([values (ex-args 'return (cdr form) (result-types r) vars)])
+         (label-carry! l r 'return)
+         (make-node `(br ,(label-wat l) ,@values) 'never))])))
+
+;; A tail call in an inline function, or of one, is a call and a return:
+;; there is no function of its own to give up.
+(define (untail form vars hint)
+  (let ([call (case (id-name (car form))
+                [(return_call) (cdr form)]
+                [(return_call_indirect) (cons 'call_indirect (cdr form))]
+                [else (cons 'call_ref (cdr form))])]
+        [result (if *inline-exit*
+                    (fn-result (cdr *inline-exit*))
+                    (fn-result *cur-fn*))])
+    (ex (if result
+            `(return ,call)
+            `(begin ,call (return)))
+        vars hint)))
 
 ;;; A function's value is its place in the module's table of functions,
 ;;; an i32; 0 is no function. Only the functions whose value something
@@ -1469,7 +1702,10 @@
 (define (label-named id)
   (cond
     [(find (lambda (l) (eq? (label-key l) id)) *labels*)]
-    [(ident? id) (label-named (use-site-id id))]
+    [(ident? id)
+     (let ([l (label-named (use-site-id id))])
+       (when l (not-taken! id))
+       l)]
     [else #f]))
 
 (define (find-label id who)
@@ -2069,7 +2305,9 @@
 (define-special (call_indirect form vars hint)
   (ex-call-table form vars #f))
 (define-special (return_call_indirect form vars hint)
-  (ex-call-table form vars #t))
+  (if *inline-exit*
+      (untail form vars hint)
+      (ex-call-table form vars #t)))
 
 ;; (local.tee x value) sets a variable, and is the value too.
 (define-special (local.tee form vars hint)
@@ -2761,9 +2999,10 @@
 (define-special (return form vars hint)
   (unless *cur-fn* (schwa-error "return: there is no function to leave"))
   (let ([r (fn-result *cur-fn*)])
-    (when (eq? r 'never)
+    (when (and (eq? r 'never) (not *inline-exit*))
       (schwa-error "return: the function is said never to return"))
     (cond
+      [*inline-exit* (inline-return form vars)]
       [(not r)
        (unless (null? (cdr form))
          (schwa-error "return: the function returns nothing"))
@@ -2845,6 +3084,18 @@
 ;; Stores value through a place, (operator arg ...): an operator with a
 ;; setter, such as a layout's field; a load, whose place is the memory
 ;; it reads; or a macro that stands for either.
+;; (f32x4.load p), and so for the other lanes, is a v128.load whose
+;; lanes are said, as memory doesn't say them: four floats read at once
+;; are four floats. It is a place, as any load is.
+(for-each
+ (lambda (t)
+   (hashtable-set! *special* (sym t ".load")
+                   (lambda (form vars hint)
+                     (make-node (node-wat (ex (cons 'v128.load (cdr form))
+                                              vars hint))
+                                t))))
+ lanes-types)
+
 (define (ex-set-place place value vars hint)
   (let-values ([(what lib) (if (id? (car place))
                                (resolve (car place) '())
@@ -2864,6 +3115,10 @@
             (assq (id-name (car place)) load-stores))
        => (lambda (pair)
             (ex `(,(cdr pair) ,@(cdr place) ,value) vars hint))]
+      [(and (not what) (id? (car place))
+            (memq (id-name (car place))
+                  (map (lambda (t) (sym t ".load")) lanes-types)))
+       (ex `(v128.store ,@(cdr place) ,value) vars hint)]
       [else (schwa-error "~s is not a place" (form->datum (car place)))])))
 
 ;; (set! name value) sets a local or a global; (set! (place arg ...)
@@ -2921,6 +3176,9 @@
 
 ;; Sets a variable or a global by its name.
 (define (ex-set-name place value vars)
+  (unless (id? place)
+    (schwa-error "~a is not a variable, and can't be set"
+                 (short-form place)))
   (let-values ([(what lib) (resolve place vars)])
     (cond
       [(pair? what)
@@ -2972,6 +3230,8 @@
         (schwa-error "return_call: ~s ~a, and this function ~a" name
                      (says r) (says mine))))
     (cond
+      [(or *inline-exit* (and d (fn? d) (inline? d)))
+       (untail form vars hint)]
       [(and d (fn? d))
        (check-result (fn-result d))
        (ref! d)
@@ -3085,6 +3345,58 @@
                           who (short-form form))])
     (const-number form who)))
 
+;; (type-is? form type) is whether the form's value is of the type,
+;; known as the module is built: an if on it is the branch it takes, so
+;; a macro can do one thing for an i32 and another for an i64. A number
+;; that is written out is of the type it would take by itself. The form
+;; is not worked out.
+(define-special (type-is? form vars hint)
+  (unless (= (length form) 3)
+    (schwa-error "it is (type-is? form type)"))
+  (let* ([t (resolve-type (caddr form))]
+         [n (fluid-let ([*locals* *locals*]
+                        [*refs* *refs*]
+                        [*checks* *checks*]
+                        [*local-names* (and *local-names*
+                                            (hashtable-copy *local-names*
+                                                            #t))])
+              (ex (cadr form) vars #f))]
+         [nt (node-type n)])
+    (make-node
+     (if (cond [(eq? nt 'lit) (eq? t (default-type (lit-value n)))]
+               [(eq? nt 'str) (eq? t 'i32)]
+               [else (and (value-type? nt) (type-fits? nt t))])
+         1
+         0)
+     'lit)))
+
+;; (unroll (i from to) form ...) writes the forms out once for each i
+;; from `from` up to but not including `to`, both known as the module is
+;; built. i is that number in each, and no variable: it can be a lane, a
+;; part of a name, or anything that must be known.
+(define-special (unroll form vars hint)
+  (unless (and (pair? (cdr form)) (list? (cadr form))
+               (= (length (cadr form)) 3) (id? (caadr form)))
+    (schwa-error "it is (unroll (i from to) form ...)"))
+  (let* ([i (caadr form)]
+         [from (const-number (cadr (cadr form)) "where unroll begins" vars)]
+         [to (const-number (caddr (cadr form)) "where unroll ends" vars)])
+    (unless (and (exact? from) (integer? from) (exact? to) (integer? to))
+      (schwa-error "unroll: it counts whole numbers, not ~s to ~s" from to))
+    (when (> (- to from) 4096)
+      (schwa-error "unroll: ~s times is a loop's work" (- to from)))
+    (let loop ([k from] [stmts '()])
+      (if (>= k to)
+          (make-node `(%seq ,@(reverse stmts)) 'void)
+          (let ([forms (let put ([x (cddr form)])
+                         (cond [(eq? x i) k]
+                               [(pair? x) (cons (put (car x)) (put (cdr x)))]
+                               [else x]))])
+            (loop (+ k 1)
+                  (append (reverse (stmt-forms (ex-body forms vars #f)
+                                               "unroll"))
+                          stmts)))))))
+
 ;; (static-assert test "message") refuses to build the module, with the
 ;; message, unless the test holds; the test must be known by then.
 (define-special (static-assert form vars hint)
@@ -3117,9 +3429,11 @@
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
     (cond
       [(and d (layout-def? d)) (make-node (layout-def-size d) 'lit)]
-      ;; and of data kept aside, its bytes
+      ;; and of data, in memory or kept aside, its bytes
       [(and d (aside? d))
        (make-node (bytevector-length (aside-bytes d)) 'lit)]
+      [(and d (hashtable-ref *data-sizes* d #f))
+       => (lambda (bytes) (make-node bytes 'lit))]
       [else (schwa-error "~a is not a layout" (short-form (cadr form)))])))
 
 ;; (shared-memory?) is whether the module's memory is shared between
@@ -3193,13 +3507,22 @@
     [(_ (name form) body ...)
      (hashtable-set! *definers* 'name (lambda (form) body ...))]))
 
-;; Makes the definition that a library's top-level form is.
+;; Makes the definition that a library's top-level form is. A use of a
+;; macro among the definitions stands for the definitions that its
+;; template writes, as if they were written there: their words mean what
+;; they do in the library that uses the macro.
 (define (define-form! form)
-  (let ([definer (and (pair? form) (list? form) (symbol? (car form))
-                      (hashtable-ref *definers* (car form) #f))])
-    (unless definer
-      (schwa-error "~a is not a definition" (short-form form)))
-    (definer form)))
+  (let* ([head (and (pair? form) (list? form) (symbol? (car form))
+                    (car form))]
+         [definer (and head (hashtable-ref *definers* head #f))]
+         [m (and head (not definer) (lookup head))])
+    (cond
+      [definer (definer form)]
+      [(eq? head 'begin) (for-each define-form! (cdr form))]
+      [(and m (macro? m))
+       (fluid-let ([*cur-forms* (cons form *cur-forms*)])
+         (define-form! (form->datum (macro-expand m form))))]
+      [else (schwa-error "~a is not a definition" (short-form form))])))
 
 ;; Checks a definition's shape: that it has at least n parts after its
 ;; word.
@@ -3271,6 +3594,18 @@
 (define-definer (func form)
   (want-head form)
   (def-func! (caadr form) (cdadr form) (cddr form)))
+
+;; (inline (name [parameter type] ...) -> type form ...) is a function
+;; whose calls are written out where they are.
+(define-definer (inline form)
+  (want-head form)
+  (let ([old (and (symbol? (caadr form)) (lookup (caadr form)))])
+    (when (and old (fn? old) (fn-hook? old))
+      (schwa-error "~s is a hook, which a func fills: what calls it is \
+                    below, and written already"
+                   (caadr form))))
+  (def-func! (caadr form) (cdadr form) (cddr form))
+  (hashtable-set! *inline-fns* (lookup (caadr form)) #t))
 
 ;; (hook (name [parameter type] ...) -> type default ...) declares a
 ;; function that a library above defines, with func: the library below
@@ -3767,12 +4102,25 @@
 
 ;; Returns the bytes of (word name type value ...): the values one
 ;; after another, each as its type has it.
-(define (data-bytes form)
+;; A value that is a string is its address, in data that is in memory:
+;; `placed?` says that memory may be placed now, and else such data is
+;; refused by raising `later`.
+(define (data-bytes form placed?)
   (let* ([kind (or (assq (caddr form) data-kinds)
                    (schwa-error "~s is not a type that data has"
                                 (caddr form)))]
          [size (cadr kind)]
-         [values (map (lambda (v) (const-value-now v "data"))
+         [values (map (lambda (v)
+                        (let ([x (const-value v "data")])
+                          (cond
+                            [(not (string? x)) x]
+                            [(not (eq? (car kind) 'i32))
+                             (schwa-error "a string in data is its \
+                                           address, an i32, and this \
+                                           data is ~s"
+                                          (car kind))]
+                            [placed? (intern-string! x)]
+                            [else (raise later)])))
                       (cdddr form))]
          [bv (make-bytevector (* size (length values)))])
     (let loop ([values values] [i 0])
@@ -3784,10 +4132,24 @@
 ;; (data name type value ...) places the values in memory, one after
 ;; another, each as its type (u8, i32, i64, f32 or f64) has it; name is
 ;; their address.
+(define *data-sizes* (make-eq-hashtable))  ; a constant -> its data's bytes
+
 (define-definer (data form)
   (want-parts form 2 "(data name type value ...)")
-  (let ([bv (data-bytes form)])
-    (def-const! (cadr form) (lambda () (static-data! bv 16)))))
+  ;; data that holds a string's address, or anything else that waits
+  ;; for memory, is worked out when it is placed itself
+  (let ([bv (guard (c [(eq? c later) #f]) (data-bytes form #f))]
+        [lib *lib*])
+    (def-const! (cadr form)
+                (if bv
+                    (lambda () (static-data! bv 16))
+                    (lambda ()
+                      (static-data! (fluid-let ([*code-lib* lib])
+                                      (data-bytes form #t))
+                                    16))))
+    (hashtable-set! *data-sizes* (lookup (cadr form))
+                    (* (cadr (assq (caddr form) data-kinds))
+                       (length (cdddr form))))))
 
 ;; (data-aside name type value ...) is the same values kept aside: in no
 ;; memory until (memory.init name to from n) puts them there, as often
@@ -3795,7 +4157,13 @@
 (define-definer (data-aside form)
   (want-parts form 2 "(data-aside name type value ...)")
   (def! (cadr form)
-        (make-aside (cadr form) (data-bytes form) *lib* (next-seq!) #f)))
+        (make-aside (cadr form)
+                    (guard (c [(eq? c later)
+                               (schwa-error "data kept aside is in no \
+                                             memory, and can't hold an \
+                                             address in it")])
+                      (data-bytes form #f))
+                    *lib* (next-seq!) #f)))
 
 ;; (string-file name "file") names a file's text, as a string that is
 ;; known as the module is built. The file is beside the library's own.
@@ -3942,6 +4310,9 @@
 
 (define (expand-fn! f)
   (fluid-let ([*cur-fn* f]
+              [*code-lib* #f]
+              [*inlining* '()]
+              [*inline-exit* #f]
               [*cur-forms* '()]
               [*lazy-ok* #t]
               [*locals* '()]

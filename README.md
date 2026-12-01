@@ -81,6 +81,14 @@ mouse, press keys, run JavaScript):
 node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 ```
 
+`tools/bench.mjs` times an app's frames under Node, the same game each
+run, so that a change to the sources can be held to what it costs. Its
+header says how to time each of the engine's two compilers alone:
+
+```bash
+node tools/bench.mjs out/fireflies.wasm
+```
+
 ## The tree
 
 - `meta/`: the meta layer, in Chez. `schwa.ss` is the language,
@@ -93,8 +101,8 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name: Fireflies, a game; Galaxy, which is
   there to work the processors; and Demos, the directory of them, which
-  is what the page shows first. A demo is added to it as a line of each
-  of its four lists.
+  is what the page shows first. A demo is added to it as a row of its
+  table.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
   browser's (`ggg.js`, and `ggg-thread.js` for a thread of it), and
   Node's for what needs no screen (`node.mjs`, `node-thread.mjs`).
@@ -137,7 +145,9 @@ with a header, and the rest of the file is its definitions:
   files is one library to its users: its main file imports its parts
   and hands their names on.
 - A macro writes names as its own library means them, even ones the
-  user can't see, and its operands keep their user's meaning.
+  user can't see, and its operands keep their user's meaning. An inline
+  function is the same: its body is its own library's code, wherever
+  it is written out.
 - A global is set only by its own library's code: an importer reads it.
 
 A test may import `(internals library)`, which gives everything the
@@ -455,10 +465,14 @@ layouts of memory, and macros. A function's body is WAT in folded form:
     too, the relaxed ones among them, and takes any vector: its name
     says what lanes it reads. A lane is written first, and is known as
     the module is built: `(f32x4.extract_lane 2 v)`.
+  - `(f32x4.load p)`, and so for the other lanes, is a `v128.load`
+    whose lanes are said, which memory doesn't say; it is a place, as
+    any load is. `(rows body 6000 x y)`, of `ggg/base.schwa`, defines
+    rows of floats with `(body-x i)` for one and `(body-x4 j)` for four.
   - What is written for numbers serves vectors as it is. `poly`, the
     series' macro of `ggg/math.schwa`, makes the sine of one angle and
     of four at once from the same lines, and Fireflies works its stars
-    out four at a time.
+    and its grass out four at a time.
 
 ### Constants
 
@@ -468,7 +482,12 @@ What is made of numbers alone is worked out as the module is built
 `(buffer recs (* rec-most (size-of rec)))`. Whole numbers stay whole,
 and one over another is whole if it goes evenly and a float if not.
 
+`(str+ "const N: u32 = " count "u;")` joins strings and whole numbers
+into one string as the module is built: the shader's source is made so.
+
 `(data name i32 1 2 3)` places numbers in memory as the module starts.
+A string among an i32's values is its address, so `(data names i32
+"one" "two")` is a table of strings; `(size-of names)` is its bytes.
 `(data-aside name i32 1 2 3)` keeps them aside instead, in no memory
 until `(memory.init name to from n)` puts them there, as often as that
 is wanted: the first values of what a program sets back to how it
@@ -480,20 +499,51 @@ is never looked at; so it is with a `case` whose index is known, and a
 library's definitions, refuses to build the module unless the test
 holds.
 
+- `(type-is? form i64)` is whether a form's value is of a type, known
+  then too: a macro does one thing for an i32 and another for an i64
+  with an `if` on it. `for` counts in i64s that way, if either of its
+  ends is one.
+- `(unroll (lane 0 4) form ...)` writes the forms out once for each
+  number, and `lane` is that number in each, not a variable: it can be
+  a vector's lane, or a part of a name.
+
+### Inline functions
+
+```scheme
+(inline (clamp [x f32] [lo f32] [hi f32]) -> f32
+  (max lo (min hi x)))
+```
+
+An inline function is a function whose calls are written out where
+they are. Its operands are worked out once each, in order, into
+variables of the caller, and its body follows, seeing those and nothing
+of the caller's; a `return` in it leaves it, and not the caller. It is
+what a small helper is: where a macro would do, an inline function has
+types, and never works an operand out twice. A macro is still the way
+to name a place, to take forms that aren't values, and to write
+definitions. Where its value is taken, or the host is given it, an
+inline function is a function like any other.
+
+It is for what is smaller than a call. A browser's optimizing compiler
+writes small functions out itself, by its own count of their size, and
+a function that grows past that count is called instead. With `extra!`
+inline in `poly-point`, which every polygon calls, a frame of Fireflies
+was 15% slower in V8; with it a function again, the same sources are as
+fast there as before they had inline functions, and 15% faster in the
+compilers that write nothing out themselves. So: inline the helper that
+a caller uses, and leave a function that many call small.
+
 ### Macros
 
 A macro is patterns and the templates they stand for, written in schwa:
 
 ```scheme
-(macro (for (i from to) body ...)
-  (let ([i i32 from]
-        [end i32 to])
-    (block out
-      (loop top
-        (br_if out (i32.ge_s i end))
-        body ...
-        (set! i (i32.add i 1))
-        (br top)))))
+(macro (while test body ...)
+  (block out
+    (loop top
+      (br_if out (not test))
+      body ...
+      (br top))))
 
 (macro cond
   [(cond) (begin)]
@@ -506,13 +556,47 @@ A macro is patterns and the templates they stand for, written in schwa:
 - In a pattern a symbol is a variable; `'else` is the word itself; a
   number or a string is itself; `part ...` takes any number of parts.
   The first rule that fits is used.
-- A variable that a template makes is its own: `end`, `out` and `top`
-  above can't be mistaken for the user's, nor for another `for`'s. Its
-  other words mean what they do in the macro's library.
+- A variable or a block that a template makes is its own: `out` and
+  `top` above can't be mistaken for the user's, nor for another
+  `while`'s. Its other words mean what they do in the macro's library.
 - A macro may use itself, and a known `if` is how it ends:
   `(macro (power x n) (if (> n 0) (* x (power x (- n 1))) 1))`.
-- A word that means nothing in the macro's library is the user's
-  variable of that name, for the macro that wants one.
+- A template that begins `(user word ...)` says that those words are
+  its user's: a variable of the user's that it reads or sets, or one
+  that it makes for the user's forms to name, or a block for them to
+  leave.
+
+  ```scheme
+  (macro (with-jar body ...)
+    (user x y)
+    (let ([x ff-x] [y ff-y]) body ...))
+  ```
+
+  A word that is neither the macro's own nor said to be its user's is
+  refused, even where the user has something of that name: a macro
+  takes no name by accident.
+- A symbol of a template may hold variables in angle brackets, and is
+  then the name made by writing what each took in its place:
+  `body-<field>s`, of a `field` that took `vx`, is `body-vxs`.
+- A macro used among a library's definitions writes definitions, as if
+  they were written there:
+
+  ```scheme
+  (macro (rows name count field ...)
+    (begin
+      (buffer <name>-<field>s (* 4 count))
+      (macro (<name>-<field> i)
+        (f32.load (+ <name>-<field>s (shl i 2)))))
+    ...)
+
+  (rows body 6000 x y vx vy)       ; body-xs, (body-x i), body-ys, ...
+  ```
+
+The prelude's own (`meta/prelude.schwa`): `when`, `unless`, `cond`,
+`while`; `(for (i from to) ...)` and `(for (i from to step) ...)`,
+which goes down if the step is below 0; `(forever ...)`, which a
+`return` or a jump to a block around it leaves; `inc!`, `dec!`; and
+`(one-of x a b ...)`, which works `x` out once.
 
 A macro can't yet run code of its own as the module is built. That is
 for when schwa builds itself, and its compiler and a module's code are

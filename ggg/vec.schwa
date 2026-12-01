@@ -12,6 +12,10 @@
 ;;;   (vec-pop! v)            takes the last one off, and returns where it
 ;;;                           still is until the next push
 ;;;   (vec-append! v from n)  adds copies of the n elements at `from`
+;;;   (vec-end v)             where the next element would go: after
+;;;                           (vec-reserve! v n), n elements may be
+;;;                           written there, and (vec-added! v n) counts
+;;;                           them in
 ;;;
 ;;; An element's address holds only until the vector grows, so it is not
 ;;; kept across a push. Reaching past the end is a trap.
@@ -21,7 +25,7 @@
   (import (ggg heap))
   (export vec-bytes vec-init! vec-new vec-drop! vec-free!
           vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
-          vec-clear!
+          vec-end vec-added! vec-clear!
           vec-i32 vec-push-i32! vec-push-byte!))
 
 (layout vec
@@ -60,7 +64,11 @@
   (vec-drop! v)
   (mem-free (vec.who v) v (size-of vec)))
 
-(macro (vec-count v) (vec.count v))
+(inline (vec-count [v i32]) -> i32
+  (vec.count v))
+
+(inline (vec-end [v i32]) -> i32
+  (+ (vec.data v) (* (vec.count v) (vec.size v))))
 
 (func (vec-at [v i32] [i i32]) -> i32
   (when (>=u i (vec.count v)) (unreachable))
@@ -90,12 +98,17 @@
 (func (vec-pop! [v i32]) -> i32
   (when (= (vec.count v) 0) (unreachable))
   (dec! (vec.count v))
-  (+ (vec.data v) (* (vec.count v) (vec.size v))))
+  (vec-end v))
 
 (func (vec-append! [v i32] [from i32] [n i32])
   (vec-reserve! v n)
-  (memory.copy (+ (vec.data v) (* (vec.count v) (vec.size v))) from
-               (* n (vec.size v)))
+  (memory.copy (vec-end v) from (* n (vec.size v)))
+  (inc! (vec.count v) n))
+
+;; Counts in n elements that were written at the vector's end, in room
+;; that vec-reserve! made.
+(func (vec-added! [v i32] [n i32])
+  (when (>u (+ (vec.count v) n) (vec.room v)) (unreachable))
   (inc! (vec.count v) n))
 
 ;; Takes every element out; the room stays.

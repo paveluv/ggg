@@ -22,7 +22,7 @@
 ;; (heap.schwa).
 (func (arg [who i32] [i i32]) -> i32
   (let ([n (args-size i)]
-        [s (mem-alloc who (+ n 4))])
+        [s (mem-alloc who (str-room n))])
     (set! (str-len s) n)
     (args-read i (str-bytes s))
     s))

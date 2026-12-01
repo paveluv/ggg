@@ -50,13 +50,13 @@
 (buffer the-pool (size-of pool))
 
 ;; A field of the pool that threads read and write at once: its address,
-;; for the atomic instructions.
-(macro (pool-job) (address-of (pool.job the-pool)))
-(macro (pool-open) (address-of (pool.open the-pool)))
-(macro (pool-active) (address-of (pool.active the-pool)))
-(macro (pool-next) (address-of (pool.next the-pool)))
-(macro (pool-round) (address-of (pool.round the-pool)))
-(macro (pool-lock) (address-of (pool.lock the-pool)))
+;; (pool-job) and the like, for the atomic instructions.
+(macro (pool-places field ...)
+  (inline (pool-<field>) -> i32
+    (address-of (pool.<field> the-pool)))
+  ...)
+
+(pool-places job open active next round lock)
 
 ;; Whether this thread is at a job already: one of the pool's, or one
 ;; that is sharing work out.
@@ -126,10 +126,10 @@
 
 (func (parallel-for [body range-body] [from i32] [to i32] [arg i32])
   (when (< from to)
-    (if (shared-memory?)
-        (if (or at-work (= (pool.threads the-pool) 0))
-            (range-body body from to arg)
-            (share-out body from to arg))
+    ;; where memory is not shared, the test is known and there is no
+    ;; sharing out in the module
+    (if (and (shared-memory?) (not at-work) (pool.threads the-pool))
+        (share-out body from to arg)
         (range-body body from to arg))))
 
 ;; Returns how many threads the pool has.

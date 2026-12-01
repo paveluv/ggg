@@ -20,12 +20,20 @@
 ;; How fast the jar moves at most, in pixels a second.
 (const ff-jar-speed 800.0)
 
-;; The cracks a lost life leaves in the jar: three of four points each,
-;; as x and y from its middle.
+;; A jar is whole for three moths, and each leaves a crack: a line of
+;; four points, as x and y from the jar's middle.
+(const ff-lives-first 3)
+(const ff-crack-points 4)
+(layout ff-point [x f32] [y f32])
+
 (data ff-cracks f32
   -5 -21 1 -9 -4 1 4 12
   20 -9 9 -3 13 6 3 15
   -21 5 -10 3 -13 12 -5 20)
+
+(static-assert (= (size-of ff-cracks)
+                  (* ff-lives-first ff-crack-points (size-of ff-point)))
+  "a crack for each life")
 
 ;; The field's size, the jar and where it heads, and how the game
 ;; stands.
@@ -36,7 +44,7 @@
 (var ff-tx f32 0.0)                     ; where it heads
 (var ff-ty f32 0.0)
 (var ff-score i32 0)
-(var ff-lives i32 3)
+(var ff-lives i32 ff-lives-first)
 (var ff-level i32 1)
 (var ff-clock f32 0.0)                  ; seconds played
 (var ff-hurt f32 0.0)                   ; seconds left of a crack's shake
@@ -53,8 +61,11 @@
   [moth i32] [x f32] [y f32] [heading f32] [speed f32] [phase f32]
   [lit f32] [dark f32])
 
-;; Seven fireflies, and ten moths at most.
-(const ff-bug-most 17)
+;; The fireflies, and the moths at most: ff-bug-new has room for those,
+;; and is asked for no more.
+(const ff-fireflies 7)
+(const ff-moth-most 10)
+(const ff-bug-most (+ ff-fireflies ff-moth-most))
 (buffer ff-bugs (* ff-bug-most (size-of ff-bug)))
 (var ff-bug-count i32 0)
 
@@ -67,12 +78,16 @@
 ;; The stars: where each is in the sky, as fractions of it, and its own
 ;; phase. They are kept as three rows of floats, a row for each of the
 ;; three, so that four stars' worth of one is a vector: the stars are
-;; drawn four at a time.
+;; drawn four at a time. (ff-star-u i) is one star's, and (ff-star-u4 j)
+;; four's.
 (const ff-star-count 60)
-(static-assert (= (rem ff-star-count 4) 0) "the stars come in fours")
-(buffer ff-star-us (* 4 ff-star-count))
-(buffer ff-star-vs (* 4 ff-star-count))
-(buffer ff-star-phases (* 4 ff-star-count))
+(rows ff-star ff-star-count u v phase)
+
+;; How far below the grass's top the far hills reach, at each of the
+;; points along them: worked out once, as a game is made.
+(const ff-hill-points 17)
+(buffer ff-hills (* 4 ff-hill-points))
+(macro (ff-hill i) (f32.load (+ ff-hills (shl i 2))))
 
 (buffer ff-small font-bytes)
 (buffer ff-big font-bytes)
@@ -80,22 +95,22 @@
 ;; The fonts' family.
 (const ff-face "sans-serif")
 
-(macro (ff-bug-at i) (+ ff-bugs (* i (size-of ff-bug))))
-(macro (ff-spark-at i) (+ ff-sparks (* i (size-of ff-spark))))
-(macro (ff-star-u i) (f32.load (+ ff-star-us (shl i 2))))
-(macro (ff-star-v i) (f32.load (+ ff-star-vs (shl i 2))))
-(macro (ff-star-phase i) (f32.load (+ ff-star-phases (shl i 2))))
+(inline (ff-bug-at [i i32]) -> i32
+  (+ ff-bugs (* i (size-of ff-bug))))
+
+(inline (ff-spark-at [i i32]) -> i32
+  (+ ff-sparks (* i (size-of ff-spark))))
 
 ;;; ---------------------------------------------------------------- rules
 
 ;; Where the grass begins, on a field h high: the bugs keep above it.
-(func (ff-ground [h f32]) -> f32
+(inline (ff-ground [h f32]) -> f32
   (- h (max 36.0 (* 0.11 h))))
 
-(func (ff-over?) -> i32
+(inline (ff-over?) -> i32
   (<= ff-lives 0))
 
-(func (ff-from-jar [b i32]) -> f32
+(inline (ff-from-jar [b i32]) -> f32
   (distance (ff-bug.x b) (ff-bug.y b) ff-x ff-y))
 
 ;; Returns heading a at (x, y), turned toward (x1, y1) by at most `most`
@@ -167,14 +182,14 @@
 ;; lit already), and no moths until the jar is moved.
 (func (ff-restart!)
   (set! ff-score 0)
-  (set! ff-lives 3)
+  (set! ff-lives ff-lives-first)
   (set! ff-level 1)
   (set! ff-hurt 0.0)
   (set! ff-banner 2.5)
   (set! ff-moved 0)
   (set! ff-spark-count 0)
   (set! ff-bug-count 0)
-  (for (i 0 7)
+  (for (i 0 ff-fireflies)
     (set! (ff-bug.phase (ff-bug-new 0)) (random-in 0.0 4.0))))
 
 ;; The jar is moved: if that is the first time in this game, the moths
@@ -183,7 +198,7 @@
 (func (ff-moved!)
   (unless (or ff-moved (ff-over?))
     (set! ff-moved 1)
-    (for (i 0 (min 10 (+ ff-level 1)))
+    (for (i 0 (min ff-moth-most (+ ff-level 1)))
       (drop (ff-bug-new 1)))))
 
 ;; Makes a game on a field w × h, its random numbers drawn from seed.
@@ -201,6 +216,10 @@
     (set! (ff-star-u i) (random))
     (set! (ff-star-v i) (random-in 0.0 0.75))
     (set! (ff-star-phase i) (random)))
+  (for (i 0 ff-hill-points)
+    (let ([u (/ (f32 i) (f32 (- ff-hill-points 1)))])
+      (set! (ff-hill i) (+ 22.0 (* 14.0 (sin (+ (* 7 u) 1.0)))
+                           (* 9.0 (sin (* 17 u)))))))
   (ff-restart!))
 
 ;; Moves b dt seconds on, wandering in lazy curves. It turns back in near
@@ -223,16 +242,19 @@
                    (> y (- top 30.0)))
                (ff-turn a x y (/ ff-w 2.0) (/ top 2.0) (* 3.0 dt))
                a)]
-        [pull (+ 0.2 (* 0.12 (f32 (rem ff-score 10))))]
+        ;; toward the jar by 0.2 a second, and more for each firefly
+        ;; in it
         [a (if (and moth (not (ff-over?)))
-               (ff-turn a x y ff-x ff-y (* dt pull))
+               (ff-turn a x y ff-x ff-y
+                        (* dt (+ 0.2 (* 0.12 (f32 (rem ff-score 10))))))
                a)]
         [v (if moth
                (* (ff-bug.speed b) (+ 1.0 (* 0.12 (f32 (- ff-level 1)))))
-               (ff-bug.speed b))])
+               (ff-bug.speed b))]
+        [(s c) (sin-cos a)])
     (set! (ff-bug.heading b) a)
-    (set! (ff-bug.x b) (+ x (* v dt (cos a))))
-    (set! (ff-bug.y b) (+ y (* v dt (sin a))))))
+    (set! (ff-bug.x b) (+ x (* v dt c)))
+    (set! (ff-bug.y b) (+ y (* v dt s)))))
 
 ;; Moves the jar toward where it heads, about a tenth of a second behind,
 ;; and no faster than its speed: glass has some weight.
@@ -260,7 +282,7 @@
   (when (= (rem ff-score 10) 0)
     (inc! ff-level)
     (set! ff-banner 2.0)
-    (when (and ff-moved (< (ff-moth-count) 10))
+    (when (and ff-moved (< (ff-moth-count) ff-moth-most))
       (drop (ff-bug-new 1)))))
 
 ;; Handles what the jar touches: a lit firefly is caught, and a dark one
@@ -327,31 +349,25 @@
 
 ;;; ---------------------------------------------------------------- drawing
 
-;; Draws one of the four stars that ff-draw-stars has worked out: x, y,
-;; r and a are its variables, a vector each of where the four are, how
-;; big and how bright.
-(macro (ff-draw-star lane)
-  (fill-circle (f32x4.extract_lane lane x) (f32x4.extract_lane lane y)
-               (f32x4.extract_lane lane r)
-               (alpha (rgb #xfff4d8) (f32x4.extract_lane lane a))))
-
 ;; Draws the stars of a sky w wide and `top` high, twinkling. Four are
 ;; worked out at a time, as an f32x4, each instruction doing its sum for
 ;; all four: a star of a late phase is bigger, and each is brighter and
 ;; dimmer by the sine of the time and its phase.
 (func (ff-draw-stars [w f32] [top f32])
   (let ([t (f32x4 (* 1.7 ff-clock))])
-    (for (i 0 (/ ff-star-count 4))
-      (let ([at (shl i 4)]
-            [phase f32x4 (v128.load (+ ff-star-phases at))]
-            [x (* (f32x4 w) (v128.load (+ ff-star-us at)))]
-            [y (* (f32x4 top) (v128.load (+ ff-star-vs at)))]
+    (for (j 0 (/ ff-star-count 4))
+      (let ([phase (ff-star-phase4 j)]
+            [x (* (f32x4 w) (ff-star-u4 j))]
+            [y (* (f32x4 top) (ff-star-v4 j))]
             [r (v128.bitselect (f32x4 1.5) (f32x4 1.0) (> phase 0.8))]
             [a (+ 0.45 (* 0.35 (sin4 (+ t (* 20.0 phase)))))])
-        (ff-draw-star 0)
-        (ff-draw-star 1)
-        (ff-draw-star 2)
-        (ff-draw-star 3)))))
+        ;; a star from each lane
+        (unroll (lane 0 4)
+          (fill-circle (f32x4.extract_lane lane x)
+                       (f32x4.extract_lane lane y)
+                       (f32x4.extract_lane lane r)
+                       (alpha (rgb #xfff4d8)
+                              (f32x4.extract_lane lane a))))))))
 
 ;; Draws the dusk: the sky's gradient down to the grass, twinkling stars,
 ;; a crescent moon (a disc cut by a disc of the sky itself), and far
@@ -373,30 +389,39 @@
                                   (alpha (rgb #xf6eccc) 0.0)))
     ;; the hills: along their tops, left to right, then under them
     (poly-begin)
-    (for (i 0 17)
-      (let ([u (/ (f32 i) 16.0)])
-        (poly-point (* u w)
-                    (- top 22.0 (* 14.0 (sin (+ (* 7 u) 1.0)))
-                       (* 9.0 (sin (* 17 u)))))))
+    (for (i 0 ff-hill-points)
+      (poly-point (* w (/ (f32 i) (f32 (- ff-hill-points 1))))
+                  (- top (ff-hill i))))
     (poly-point w h)
     (poly-point 0.0 h)
     (poly-fill (rgb #x1a1636))))
 
-;; Draws the meadow: dark ground, and blades of grass that sway.
+;; Draws blade i of the grass, from the field's foot at h up past the
+;; grass's top, its tip leaning by `sway`.
+(inline (ff-draw-blade [i i32] [sway f32] [top f32] [h f32])
+  (let ([x (* 9.0 (f32 i))]
+        [tall (f32 (+ 14 (rem (* i 37) 29)))])
+    (poly-begin)
+    (poly-point (- x 4.0) h)
+    (poly-point (+ x 4.0) h)
+    (poly-point (+ x sway) (- top tall))
+    (poly-fill (if (bit-and i 1) (rgb #x143522) (rgb #x0f2a1d)))))
+
+;; Draws the meadow: dark ground, and blades of grass that sway. The
+;; blades are worked out four at a time, their sways the sines of one
+;; vector; the last four may reach past the field's right edge.
 (func (ff-draw-grass [w f32] [h f32])
   (let ([top (ff-ground h)]
-        [t ff-clock])
+        [t (f32x4 (* 1.2 ff-clock))])
     (fill-box 0.0 top w (- h top)
               (linear-gradient 0.0 top 0.0 h (rgb #x0d2018) (rgb #x050d0a)))
-    (for (i 0 (+ (i32 (/ w 9.0)) 2))
-      (let ([x (* 9.0 (f32 i))]
-            [tall (f32 (+ 14 (rem (* i 37) 29)))]
-            [sway (* 5.0 (sin (+ (* 1.2 t) (* 0.45 (f32 i)))))])
-        (poly-begin)
-        (poly-point (- x 4.0) h)
-        (poly-point (+ x 4.0) h)
-        (poly-point (+ x sway) (- top tall))
-        (poly-fill (if (bit-and i 1) (rgb #x143522) (rgb #x0f2a1d)))))))
+    (for (j 0 (shr (+ (i32 (/ w 9.0)) 5) 2))
+      (let ([first (shl j 2)]
+            [blade (+ (f32x4 (f32 first)) (f32x4 0.0 1.0 2.0 3.0))]
+            [sway (* 5.0 (sin4 (+ t (* 0.45 blade))))])
+        (unroll (lane 0 4)
+          (ff-draw-blade (+ first lane) (f32x4.extract_lane lane sway)
+                         top h))))))
 
 ;; Draws a firefly: a dim speck when dark, a soft green-gold glow when
 ;; lit.
@@ -413,11 +438,11 @@
     (fill-circle x y 2.5 (mix (rgb #x3c3a26) (rgb #xf8ffc8) k))))
 
 ;; (ff-along draw u v arg ...) is (draw x' y' arg ...), where (x', y')
-;; is u ahead of and v beside the moth being drawn. Its x, y, c and s are
-;; no names of this library, so they are the variables of those names
-;; where it is used: the moth's middle, and its heading's cosine and
-;; sine.
+;; is u ahead of and v beside the moth being drawn. Its x, y, c and s
+;; are the variables of those names where it is used: the moth's middle,
+;; and its heading's cosine and sine.
 (macro (ff-along draw u v arg ...)
+  (user x y c s)
   (draw (+ x (- (* u c) (* v s))) (+ y (+ (* u s) (* v c))) arg ...))
 
 ;; Draws a moth's wings on one side: the hind wing, then the fore wing,
@@ -442,8 +467,9 @@
 (func (ff-draw-moth [b i32])
   (let ([x (ff-bug.x b)]
         [y (ff-bug.y b)]
-        [c (* 1.25 (cos (ff-bug.heading b)))]
-        [s (* 1.25 (sin (ff-bug.heading b)))]
+        [(s c) (sin-cos (ff-bug.heading b))]
+        [c (* 1.25 c)]
+        [s (* 1.25 s)]
         [span (+ 4.0 (* 8.0 (abs (sin (+ (* 22 ff-clock)
                                          (* 9 (ff-bug.phase b)))))))])
     (ff-draw-wings x y c s span)
@@ -485,26 +511,22 @@
                                   (alpha (rgb #xa8c8f0) 0.10)
                                   (alpha (rgb #xa8c8f0) 0.28)))
     (for (i 0 n)
-      (let ([a (+ (* 2.4 (f32 i)) (* 0.7 t))]
+      (let ([(s c) (sin-cos (+ (* 2.4 (f32 i)) (* 0.7 t)))]
             [d (f32 (+ 5 (* 4 (rem i 3))))])
-        (fill-circle (+ x (* d (cos a))) (+ y 3.0 (* d (sin a))) 2.0
-                     (rgb #xeaff9a))))
-    (for (i 0 (- 3 (max 0 ff-lives)))
-      (let ([crack (+ ff-cracks (* i 32))])
-        (pen-to (+ x (f32.load crack)) (+ y (f32.load offset=4 crack)))
-        (for (j 1 4)
-          (let ([point (+ crack (* j 8))])
-            (line-to (+ x (f32.load point)) (+ y (f32.load offset=4 point))
+        (fill-circle (+ x (* d c)) (+ y 3.0 (* d s)) 2.0 (rgb #xeaff9a))))
+    (for (i 0 (- ff-lives-first (max 0 ff-lives)))
+      (let ([crack (+ ff-cracks
+                      (* i ff-crack-points (size-of ff-point)))])
+        (pen-to (+ x (ff-point.x crack)) (+ y (ff-point.y crack)))
+        (for (j 1 ff-crack-points)
+          (let ([point (+ crack (* j (size-of ff-point)))])
+            (line-to (+ x (ff-point.x point)) (+ y (ff-point.y point))
                      (alpha (rgb #xffffff) 0.85) 1.5)))))
     (stroke-circle x y r
                    (alpha (mix (rgb #xd8ecff) (rgb #xff5a48) hurt) 0.8)
                    2.0)
     (fill-circle (- x 9.0) (- y 10.0) 4.0 (alpha (rgb #xffffff) 0.45))
     (fill-round-box (- x 12.0) (- y r 7.0) 24.0 9.0 (rgb #x8b6239) 3.0)))
-
-;; Draws string s centered on cx, its top at y.
-(func (ff-text-centered [cx f32] [y f32] [s i32] [p paint] [f i32])
-  (drop (draw-text (- cx (/ (text-width s f) 2.0)) y s p f)))
 
 ;; Draws the panel that words about the game are written on, in the
 ;; field's middle, and returns its top.
@@ -524,8 +546,8 @@
         [mid (/ w 2.0)])
     (drop (draw-text 16.0 12.0 (string-of (int ff-score) " caught")
                      (rgb #xeaff9a) ff-small))
-    (ff-text-centered mid 12.0 level (rgb #xb8bcd8) ff-small)
-    (for (i 0 3)
+    (draw-text-centered mid 12.0 level (rgb #xb8bcd8) ff-small)
+    (for (i 0 ff-lives-first)
       (let ([x (- w 24.0 (* 22.0 (f32 i)))])
         (when (< i ff-lives)
           (fill-circle x 22.0 7.0 (alpha (rgb #xd8ecff) 0.3)))
@@ -533,29 +555,29 @@
     (cond
       [(ff-over?)
        (let ([top (ff-draw-panel w h)])
-         (ff-text-centered mid (+ top 20.0) "The jar broke" (rgb #xf4f0ff)
-                           ff-big)
-         (ff-text-centered
+         (draw-text-centered mid (+ top 20.0) "The jar broke"
+                             (rgb #xf4f0ff) ff-big)
+         (draw-text-centered
           mid (+ top 76.0)
           (string-of (int ff-score)
                      (str (if (= ff-score 1) " firefly" " fireflies"))
                      " caught, level " (int ff-level))
           (rgb #xeaff9a) ff-small)
-         (ff-text-centered mid (+ top 110.0)
-                           "Space, Return or click to play again"
-                           (rgb #xa8aecc) ff-small))]
+         (draw-text-centered mid (+ top 110.0)
+                             "Space, Return or click to play again"
+                             (rgb #xa8aecc) ff-small))]
       [(> ff-banner 0.0)
        (let ([a (min 1.0 ff-banner)]
              [y (* 0.3 h)])
-         (ff-text-centered mid y level (alpha (rgb #xf4f0ff) a) ff-big)
+         (draw-text-centered mid y level (alpha (rgb #xf4f0ff) a) ff-big)
          (when (= ff-level 1)
-           (ff-text-centered mid (+ y 50.0)
-                             "Catch the lit ones; mind the moths"
-                             (alpha (rgb #xc8cce4) a) ff-small))
+           (draw-text-centered mid (+ y 50.0)
+                               "Catch the lit ones; mind the moths"
+                               (alpha (rgb #xc8cce4) a) ff-small))
          (unless ff-moved
-           (ff-text-centered mid (+ y 76.0)
-                             "The jar follows the mouse, or the arrow keys"
-                             (alpha (rgb #xa8aecc) a) ff-small)))])))
+           (draw-text-centered
+            mid (+ y 76.0) "The jar follows the mouse, or the arrow keys"
+            (alpha (rgb #xa8aecc) a) ff-small)))])))
 
 ;;; ---------------------------------------------------------------- the app
 

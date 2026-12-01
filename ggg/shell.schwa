@@ -20,7 +20,7 @@
 
 (var screen-w f32 0.0)                  ; the screen, in logical pixels
 (var screen-h f32 0.0)
-(var screen-clear paint #xff000000)     ; what a frame is drawn over
+(const screen-clear #xff000000)         ; what a frame is drawn over
 
 ;; What a pointer did, for app-pointer.
 (const pointer-move 0)
@@ -58,12 +58,12 @@
 ;;; ---------------------------------------------------------------- the host's
 
 ;; Returns the time of day, in milliseconds.
-(func (now) -> f64 (host-now))
+(inline (now) -> f64 (host-now))
 
-(func (log [s i32]) (host-log s))
+(inline (log [s i32]) (host-log s))
 
 ;; Leaves this app for another, by its module's name, as "galaxy".
-(func (open-app [name i32]) (host-open name))
+(inline (open-app [name i32]) (host-open name))
 
 (func (shell-resize [w f32] [h f32] [scale f32])
   (set! screen-w w)

@@ -182,6 +182,71 @@
 (check-user "a bare one too" #f (list kit)
   '(var n i32 1)
   '(func (f) -> i32 (twice n)))
+(check-user "a macro doesn't take its user's names" "no word of its own"
+  '((ggg math))
+  '(macro (grab) (+ x 1))
+  '(func (f [x i32]) -> i32 (grab)))
+(check-user "unless it says that they are its user's" #f '((ggg math))
+  '(macro (grab) (user x) (+ x 1))
+  '(func (f [x i32]) -> i32 (grab)))
+(check-user "and then they are not its own library's" "wants i32" (list kit)
+  '(var n i32 1)
+  '(macro (grab) (user count) count)
+  '(func (f [count f32]) -> i32 (grab)))
+(check-user "it may make its user a variable" #f '((ggg math))
+  '(macro (with-it value body ...)
+     (user it)
+     (let ([it value]) body ...))
+  '(func (f [x i32]) -> i32 (with-it (+ x 1) (* it it))))
+(check-user "or a block to leave" #f '((ggg math))
+  '(macro (until-done body ...)
+     (user done)
+     (block done (loop again body ... (br again))))
+  '(func (f [x i32]) -> i32
+     (until-done (when (> x 10) (br done)) (inc! x))
+     x))
+(check-user "a block that it doesn't say is its own" "no block"
+  '((ggg math))
+  '(macro (until-done body ...)
+     (block done (loop again body ... (br again))))
+  '(func (f [x i32]) -> i32
+     (until-done (when (> x 10) (br done)) (inc! x))
+     x))
+(check-user "what it says are its user's are words" "names words"
+  '((ggg math))
+  '(macro (grab) (user 5) 1)
+  '(func (f) -> i32 (grab)))
+(check-user "a name is joined from parts" #f '((ggg math))
+  '(var count-a i32 1)
+  '(var count-2 i32 2)
+  '(macro (count-of which) count-<which>)
+  '(func (f) -> i32 (+ (count-of a) (count-of 2) (count-of "a"))))
+(check-user "which are names, numbers and strings" "no part of a name"
+  '((ggg math))
+  '(var count-a i32 1)
+  '(macro (count-of which) count-<which>)
+  '(func (f) -> i32 (count-of (a b))))
+(check-user "a joined name is defined" "not defined" '((ggg math))
+  '(macro (count-of which) count-<which>)
+  '(func (f) -> i32 (count-of a)))
+(check-user "a macro among definitions writes definitions" #f
+  '((ggg math))
+  '(macro (rows count name ...)
+     (begin
+       (buffer <name>s (* 4 count))
+       (macro (<name>-at i) (f32.load (+ <name>s (shl i 2)))))
+     ...)
+  '(rows 8 x y)
+  '(func (f [i i32]) -> f32
+     (set! (x-at i) 1.0)
+     (+ (x-at i) (y-at i))))
+(check-user "which are the library's own" "defined twice" '((ggg math))
+  '(macro (counter name) (var name i32 0))
+  '(counter hits)
+  '(counter hits))
+(check-user "and nothing else" "not a definition" '((ggg math))
+  '(macro (wrong) (+ 1 2))
+  '(wrong))
 (check-user "a rule is chosen by its pattern" #f (list kit)
   '(func (f [x i32] [y f32]) -> f32 (drop (pick first x y)) (pick second x y)))
 (check-user "a use must fit a pattern" "no pattern that this fits"
@@ -271,6 +336,10 @@
   '(func (f) -> i32 both))
 (check-user "str+ joins what is known" "isn't known" '()
   '(func (f [s i32]) -> i32 (str+ "a" s)))
+(check-user "and writes a number that is known" #f '()
+  '(const count 3)
+  '(const said (str+ "there are " count " of " (* count 2)))
+  '(func (f) -> i32 said))
 (check-user "a size is a number" "is a string" '()
   '(buffer room "big"))
 (check "a string that nothing uses takes no memory" #f
@@ -381,6 +450,103 @@
   '(sin x x))
 (check-body "names are defined" "not defined" 'f32
   '(+ x nowhere))
+
+;;; ---------------------------------------------------------------- inline
+
+(define (check-inline what words . forms)
+  (apply check-user what words '((ggg math))
+         '(inline (twice-of [x i32]) -> i32 (+ x x))
+         '(inline (first-over [a i32] [b i32] [most i32]) -> i32
+            (when (> a most) (return a))
+            (when (> b most) (return b))
+            0)
+         '(inline (note! [n i32])
+            (when (= n 0) (return))
+            (set! noted n))
+         '(var noted i32 0)
+         forms))
+
+(check-inline "an inline function is called as any other" #f
+  '(func (f [n i32]) -> i32 (twice-of (twice-of n))))
+(check-inline "its operands have its parameters' types" "wants i32"
+  '(func (f [x f32]) -> i32 (twice-of x)))
+(check-inline "and are as many" "takes 1"
+  '(func (f [n i32]) -> i32 (twice-of n n)))
+(check-inline "a return leaves it, and not its caller" #f
+  '(func (f [n i32]) -> f32
+     (note! n)
+     (f32 (first-over n 3 2))))
+(check-inline "its value can be taken" #f
+  '(signature (one [x i32]) -> i32)
+  '(func (f) -> i32 (function one twice-of)))
+(check-inline "it sees nothing of its caller's" "not defined"
+  '(inline (peek) -> i32 n)
+  '(func (f [n i32]) -> i32 (peek)))
+(check-inline "it can't call itself" "can't call itself"
+  '(inline (down [n i32]) -> i32 (if n (down (- n 1)) 0))
+  '(func (f [n i32]) -> i32 (down n)))
+(check-inline "a tail call in one is a call" #f
+  '(func (plain [n i32]) -> i32 n)
+  '(inline (through [n i32]) -> i32 (return_call plain n))
+  '(func (f [n i32]) -> f32 (f32 (through n))))
+(check-inline "and so is a tail call of one" #f
+  '(func (f [n i32]) -> i32 (return_call twice-of n)))
+(library! '(tests meta hooked) '((layer 100) (export on-thing))
+  '(hook (on-thing [what i32])))
+(check-user "a hook is not filled inline" "which a func fills"
+  '((tests meta hooked))
+  '(inline (on-thing [what i32])))
+
+;;; ---------------------------------------------------------------- known
+
+(check-body "a type is asked as the module is built" #f 'i32
+  '(static-assert (type-is? x f32) "x is an f32")
+  '(static-assert (not (type-is? x i32)) "and no i32")
+  '(static-assert (type-is? (+ n 1) i32) "a sum of i32s is one")
+  '(static-assert (type-is? 5 i32) "a whole number is an i32")
+  '(static-assert (type-is? 0.5 f32) "and another an f32")
+  'n)
+(check-body "and the branch not taken is not read" #f 'f32
+  '(if (type-is? x f32) (sqrt x) (popcnt x)))
+(check-body "a for counts in the type of its ends" #f 'i64
+  '(let ([sum i64 0] [most (i64 n)])
+     (for (i 0 most) (inc! sum i))
+     (for (j 0 n) (inc! sum (i64 j)))
+     sum))
+(check-body "by a step, and down" #f 'i32
+  '(let ([sum 0])
+     (for (i 0 n 4) (inc! sum i))
+     (for (i 9 -1 -1) (inc! sum i))
+     sum))
+(check-body "forever is left by a return" #f 'i32
+  '(forever
+     (when (> n 100) (return n))
+     (inc! n)))
+(check-body "unroll writes its forms out" #f 'f32
+  '(let ([v (f32x4 x)] [sum 0.0])
+     (unroll (lane 0 4)
+       (inc! sum (f32x4.extract_lane lane v)))
+     sum))
+(check-body "by numbers that are known" "must be known" 'f32
+  '(unroll (lane 0 n) (drop lane))
+  'x)
+(check-body "and its name is a number there" "not a variable" #f
+  '(unroll (i 0 2) (set! i 5)))
+(check-body "a load may say its vector's lanes" #f 'f32
+  '(let ([v (+ (f32x4.load n) 1.0)])
+     (set! (f32x4.load offset=16 n) (* v v))
+     (f32x4.extract_lane 0 (f32x4.load n))))
+(check-body "which a v128.load doesn't" "says them" 'f32
+  '(f32x4.extract_lane 0 (+ (v128.load n) 1.0)))
+(check-user "data may hold a string's address" #f '((ggg math))
+  '(data names i32 "one" "two" "three")
+  '(func (f [i i32]) -> i32
+     (+ (i32.load (+ names (shl i 2))) (size-of names))))
+(check-user "where an address fits" "is its address" '((ggg math))
+  '(data names u8 "one")
+  '(func (f) -> i32 names))
+(check-user "and not kept aside" "in no memory" '((ggg math))
+  '(data-aside names i32 "one"))
 
 ;;; ---------------------------------------------------------------- jumps
 

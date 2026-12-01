@@ -15,7 +15,6 @@
 (shared-memory 1024)
 
 (const body-count 6000)
-(static-assert (= (rem body-count 4) 0) "the bodies come in fours")
 
 ;; How hard the middle pulls, and a body; and what is added to a
 ;; distance, squared, so that two bodies that pass close don't fling
@@ -29,20 +28,8 @@
 
 ;; Where the bodies are, from the middle; how fast they go; and how the
 ;; others pull each: a row of floats for each, so that four bodies' worth
-;; of one is a vector.
-(buffer xs (* 4 body-count))
-(buffer ys (* 4 body-count))
-(buffer vxs (* 4 body-count))
-(buffer vys (* 4 body-count))
-(buffer axs (* 4 body-count))
-(buffer ays (* 4 body-count))
-
-(macro (body-x i) (f32.load (+ xs (shl i 2))))
-(macro (body-y i) (f32.load (+ ys (shl i 2))))
-(macro (body-vx i) (f32.load (+ vxs (shl i 2))))
-(macro (body-vy i) (f32.load (+ vys (shl i 2))))
-(macro (body-ax i) (f32.load (+ axs (shl i 2))))
-(macro (body-ay i) (f32.load (+ ays (shl i 2))))
+;; of one is a vector. (body-x i) is one body's, and (body-x4 j) four's.
+(rows body body-count x y vx vy ax ay)
 
 (var threads i32 1)                     ; the threads at it, this one too
 (var all-threads i32 1)                 ; or this one alone
@@ -63,17 +50,13 @@
   (for (i 0 body-count)
     (let ([u (random)]
           [r (+ 30.0 (* (- disc-r 30.0) (sqrt u)))]
-          [a (random-in 0.0 tau)]
+          [(s c) (sin-cos (random-in 0.0 tau))]
           [within (* (f32 body-count) pull-body u)]
           [v (sqrt (/ (+ pull-middle within) r))])
-      (set! (body-x i) (* r (cos a)))
-      (set! (body-y i) (* r (sin a)))
-      (set! (body-vx i) (* (- v) (sin a)))
-      (set! (body-vy i) (* v (cos a))))))
-
-(func (lanes-sum [v f32x4]) -> f32
-  (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
-     (f32x4.extract_lane 2 v) (f32x4.extract_lane 3 v)))
+      (set! (body-x i) (* r c))
+      (set! (body-y i) (* r s))
+      (set! (body-vx i) (* (- v) s))
+      (set! (body-vy i) (* v c)))))
 
 ;; Works out how the bodies pull each of those from `from` up to `to`:
 ;; a piece of the work, which a thread does. It reads where every body
@@ -86,8 +69,8 @@
           [ay (f32x4 0.0)])
       ;; four of the others at a time
       (for (j 0 (/ body-count 4))
-        (let ([dx (- (v128.load (+ xs (shl j 4))) x)]
-              [dy (- (v128.load (+ ys (shl j 4))) y)]
+        (let ([dx (- (body-x4 j) x)]
+              [dy (- (body-y4 j) y)]
               [d2 (+ (* dx dx) (* dy dy) soft)]
               [k (/ pull-body (* d2 (sqrt d2)))])
           (set! ax (+ ax (* dx k)))
@@ -95,19 +78,21 @@
       (set! (body-ax i) (lanes-sum ax))
       (set! (body-ay i) (lanes-sum ay)))))
 
-;; Moves every body dt seconds on, by the others' pull and the middle's.
+;; Moves every body dt seconds on, by the others' pull and the middle's,
+;; four bodies at a time.
 (func (move! [dt f32])
-  (for (i 0 body-count)
-    (let ([x (body-x i)]
-          [y (body-y i)]
-          [r2 (+ (* x x) (* y y) 400.0)]
-          [k (/ pull-middle (* r2 (sqrt r2)))]
-          [vx (+ (body-vx i) (* dt (- (body-ax i) (* k x))))]
-          [vy (+ (body-vy i) (* dt (- (body-ay i) (* k y))))])
-      (set! (body-vx i) vx)
-      (set! (body-vy i) vy)
-      (set! (body-x i) (+ x (* dt vx)))
-      (set! (body-y i) (+ y (* dt vy))))))
+  (let ([dt (f32x4 dt)])
+    (for (j 0 (/ body-count 4))
+      (let ([x (body-x4 j)]
+            [y (body-y4 j)]
+            [r2 (+ (* x x) (* y y) 400.0)]
+            [k (/ pull-middle (* r2 (sqrt r2)))]
+            [vx (+ (body-vx4 j) (* dt (- (body-ax4 j) (* k x))))]
+            [vy (+ (body-vy4 j) (* dt (- (body-ay4 j) (* k y))))])
+        (set! (body-vx4 j) vx)
+        (set! (body-vy4 j) vy)
+        (set! (body-x4 j) (+ x (* dt vx)))
+        (set! (body-y4 j) (+ y (* dt vy)))))))
 
 ;; Returns how many threads are at the work now.
 (func (threads-now) -> i32

@@ -9,30 +9,25 @@
   (import (ggg base) (ggg gfx) (ggg shell)))
 
 ;;; ---------------------------------------------------------------- the demos
-;;; A demo is a number here, from 0: its module's name, as the page is
-;;; asked for it; its own name; a line about it; and what it shows.
+;;; A demo is a row here: its module's name, as the page is asked for
+;;; it; its own name; a line about it; and what it shows. Its number is
+;;; its row's, from 0, and there are as many demos as rows.
 
-(const demo-count 2)
+(layout demo [module i32] [name i32] [about i32] [shows i32])
 
-(func (demo-module [i i32]) -> i32
-  (case i
-    [(0) "fireflies"]
-    [else "galaxy"]))
+(data demos i32
+  "fireflies" "Fireflies"
+  "Catch the lit fireflies in a jar, and mind the moths"
+  "a game"
 
-(func (demo-name [i i32]) -> i32
-  (case i
-    [(0) "Fireflies"]
-    [else "Galaxy"]))
+  "galaxy" "Galaxy"
+  "Six thousand bodies that pull on one another"
+  "threads, vectors")
 
-(func (demo-about [i i32]) -> i32
-  (case i
-    [(0) "Catch the lit fireflies in a jar, and mind the moths"]
-    [else "Six thousand bodies that pull on one another"]))
+(const demo-count (/ (size-of demos) (size-of demo)))
 
-(func (demo-shows [i i32]) -> i32
-  (case i
-    [(0) "a game"]
-    [else "threads, vectors"]))
+(inline (demo-at [i i32]) -> i32
+  (+ demos (* i (size-of demo))))
 
 ;;; ---------------------------------------------------------------- the page
 
@@ -45,6 +40,7 @@
 ;; others' to 0, a little each frame.
 (buffer lit (* 4 demo-count))
 
+;; A place: it is read, and set.
 (macro (card-lit i) (f32.load (+ lit (shl i 2))))
 
 (buffer big font-bytes)
@@ -60,10 +56,10 @@
 (const card-gap 14.0)
 (const head-h 124.0)
 
-(func (cards-w [w f32]) -> f32
+(inline (cards-w [w f32]) -> f32
   (min 560.0 (- w 32.0)))
 
-(func (cards-left [w f32]) -> f32
+(inline (cards-left [w f32]) -> f32
   (/ (- w (cards-w w)) 2.0))
 
 ;; Where the page's name is, on a screen h high.
@@ -89,13 +85,9 @@
 (func (open! [i i32])
   (set! opening i)
   (set! opened-at (now))
-  (open-app (demo-module i)))
+  (open-app (demo.module (demo-at i))))
 
 ;;; ---------------------------------------------------------------- drawing
-
-;; Draws string s centered on cx, its top at y.
-(func (text-centered [cx f32] [y f32] [s i32] [p paint] [f i32])
-  (drop (draw-text (- cx (/ (text-width s f) 2.0)) y s p f)))
 
 ;; Draws demo i's card: brighter, and with a brighter edge, the more lit
 ;; it is. On a narrow screen the line about it is smaller, and what it
@@ -106,7 +98,8 @@
         [cw (cards-w w)]
         [k (card-lit i)]
         [narrow (< cw 520.0)]
-        [shows (demo-shows i)])
+        [d (demo-at i)]
+        [shows (demo.shows d)])
     (fill-round-box x y cw card-h
                     (mix (alpha (rgb #x151936) 0.85)
                          (alpha (rgb #x272d60) 0.95) k)
@@ -115,9 +108,9 @@
                 (mix (alpha (rgb #x8f95b8) 0.25) (alpha (rgb #xeaff9a) 0.9)
                      k)
                 1.5 14.0)
-    (drop (draw-text (+ x 22.0) (+ y 14.0) (demo-name i) (rgb #xf4f0ff)
+    (drop (draw-text (+ x 22.0) (+ y 14.0) (demo.name d) (rgb #xf4f0ff)
                      names))
-    (drop (draw-text (+ x 22.0) (+ y 50.0) (demo-about i) (rgb #xb8bcd8)
+    (drop (draw-text (+ x 22.0) (+ y 50.0) (demo.about d) (rgb #xb8bcd8)
                      (if narrow tiny small)))
     (unless narrow
       (drop (draw-text (- (+ x cw) 22.0 (text-width shows small))
@@ -134,19 +127,20 @@
                  (radial-gradient mid (+ top 34.0) 240.0
                                   (alpha (rgb #x7a6cff) 0.18)
                                   (alpha (rgb #x7a6cff) 0.0)))
-    (text-centered mid top "ggg" (rgb #xf4f0ff) big)
-    (text-centered mid (+ top 66.0)
-                   "Demos of a stack written in schwa, for WebAssembly"
-                   (rgb #xa8aecc) (if (< w 520.0) tiny small))
+    (draw-text-centered mid top "ggg" (rgb #xf4f0ff) big)
+    (draw-text-centered mid (+ top 66.0)
+                        "Demos of a stack written in schwa, for WebAssembly"
+                        (rgb #xa8aecc) (if (< w 520.0) tiny small))
     (for (i 0 demo-count)
       (draw-card w h i))
     (if (>= opening 0)
-        (text-centered mid under
-                       (string-of "Opening " (str (demo-name opening)))
-                       (rgb #xeaff9a) small)
-        (text-centered mid under
-                       "A click or Return opens one; Back returns here"
-                       (rgb #x6f7699) (if (< w 520.0) tiny small)))))
+        (draw-text-centered mid under
+                            (string-of "Opening "
+                                       (str (demo.name (demo-at opening))))
+                            (rgb #xeaff9a) small)
+        (draw-text-centered mid under
+                            "A click or Return opens one; Back returns here"
+                            (rgb #x6f7699) (if (< w 520.0) tiny small)))))
 
 ;;; ---------------------------------------------------------------- the app
 

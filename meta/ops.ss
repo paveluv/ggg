@@ -217,15 +217,24 @@
 
 ;;; ---------------------------------------------------------------- strings
 
-;; (str+ string ...) is the strings joined into one, as the module is
-;; built: they are ones written in the code, or constants.
+;; (str+ part ...) is the parts joined into one string, as the module
+;; is built: strings written in the code, constants, and whole numbers
+;; that are known by then, which are written in decimal.
 (define-op (str+ . parts)
-  (for-each
-   (lambda (p)
-     (unless (str? p)
-       (schwa-error "str+: a string isn't known as the module is built")))
-   parts)
-  (make-node (apply string-append (map node-wat parts)) 'str))
+  (make-node
+   (apply string-append
+          (map (lambda (p)
+                 (cond
+                   [(str? p) (node-wat p)]
+                   [(and (lit? p) (exact? (lit-value p))
+                         (integer? (lit-value p)))
+                    (number->string (lit-value p))]
+                   [else
+                    (schwa-error "str+: a part isn't known as the module \
+                                  is built: it is a string or a whole \
+                                  number that is")]))
+               parts))
+   'str))
 
 ;;; ---------------------------------------------------------------- comparing
 

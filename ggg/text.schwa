@@ -17,46 +17,46 @@
   (export text-new text-free! text-byte! text-str! text-bytes! text-int!
           text-hex! text->str text-clear! text-size text-start))
 
-(func (text-new [who i32]) -> i32
+(inline (text-new [who i32]) -> i32
   (vec-new who 1))
 
-(func (text-free! [t i32])
+(inline (text-free! [t i32])
   (vec-free! t))
 
-(macro (text-byte! t b) (vec-push-byte! t b))
-(macro (text-clear! t) (vec-clear! t))
+(inline (text-byte! [t i32] [b i32])
+  (vec-push-byte! t b))
+
+(inline (text-clear! [t i32])
+  (vec-clear! t))
 
 ;; How many bytes are written.
-(macro (text-size t) (vec-count t))
+(inline (text-size [t i32]) -> i32
+  (vec-count t))
 
 ;; Returns where the written bytes are, until more are written.
 (func (text-start [t i32]) -> i32
   (if (vec-count t) (vec-at t 0) 0))
 
-(func (text-bytes! [t i32] [from i32] [n i32])
+(inline (text-bytes! [t i32] [from i32] [n i32])
   (vec-append! t from n))
 
-(func (text-str! [t i32] [s i32])
+(inline (text-str! [t i32] [s i32])
   (vec-append! t (str-span s)))
 
-;; Writes n's digits, n taken as a number without a sign.
-(func (text-digits [t i32] [n i64])
-  (when (>=u n 10) (text-digits t (/u n 10)))
-  (text-byte! t (i32 (+ 48 (rem-u n 10)))))
-
+;; The digits are written where the text ends, in room made for the most
+;; that an i64 has.
 (func (text-int! [t i32] [n i64])
-  (if (< n 0)
-      (then (text-byte! t 45)
-            (text-digits t (- 0 n)))
-      (else (text-digits t n))))
+  (when (< n 0)
+    (text-byte! t 45)
+    (set! n (- 0 n)))
+  (vec-reserve! t digits-most)
+  (vec-added! t (digits-at n (vec-end t))))
 
 ;; Writes the low `digits` hex digits of x, the highest first.
 (func (text-hex! [t i32] [x i64] [digits i32])
-  (let ([shift (* 4 (- digits 1))])
-    (while (>= shift 0)
-      (let ([d (i32 (bit-and (shr-u x (i64 shift)) 15))])
-        (text-byte! t (+ d (if (< d 10) 48 87))))
-      (dec! shift 4))))
+  (for (shift (* 4 (- digits 1)) -1 -4)
+    (let ([d (i32 (bit-and (shr-u x (i64 shift)) 15))])
+      (text-byte! t (+ d (if (< d 10) 48 87))))))
 
 ;; Returns what was written as a string, in memory that `who` gives.
 (func (text->str [who i32] [t i32]) -> i32

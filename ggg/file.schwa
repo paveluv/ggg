@@ -12,9 +12,9 @@
 (func (file-string [who i32] [path i32]) -> i32
   (let ([n (file-size path)])
     (when (< n 0) (return 0))
-    (let ([s (mem-alloc who (+ n 4))])
+    (let ([s (mem-alloc who (str-room n))])
       (when (!= (file-read path (str-bytes s) n) n)
-        (mem-free who s (+ n 4))
+        (mem-free who s (str-room n))
         (return 0))
       (set! (str-len s) n)
       s)))
