@@ -238,6 +238,10 @@
 (check-user "a joined name is defined" "not defined" '((ggg math))
   '(macro (count-of which) count-<which>)
   '(func (f) -> i32 (count-of a)))
+(check-user "no macro has the name of a word that defines"
+  "a word that defines" '()
+  '(macro (table name value ...) (data name i32 value ...))
+  '(table primes 2 3 5))
 (check-user "a macro among definitions writes definitions" #f
   '((ggg math))
   '(macro (rows count name ...)
@@ -494,6 +498,22 @@
          '(var noted i32 0)
          forms))
 
+(check "a constant that waits is read in its own library" #f
+  (lambda ()
+    (load-library-forms!
+     '(tests meta waits) "a test"
+     '((library (tests meta waits) (layer 0) (export waited))
+       (buffer room 8)
+       (const own 4)
+       (const waited (+ room own))))
+    ;; an inline function of another library is the first to name it
+    (load-library-forms!
+     '(tests meta asks) "a test"
+     '((library (tests meta asks) (layer 1) (import (tests meta waits))
+         (export ask))
+       (inline (ask) -> i32 waited)))
+    (library! '(tests meta first) '((import (tests meta asks)))
+      '(func (f) -> i32 (ask)))))
 (check-inline "an inline function is called as any other" #f
   '(func (f [n i32]) -> i32 (twice-of (twice-of n))))
 (check-inline "its operands have its parameters' types" "wants i32"

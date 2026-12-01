@@ -1,0 +1,202 @@
+;;; tests/compile/macros.schwa — macros: patterns and templates, the
+;;; words that are a macro's own and the ones that are its user's, names
+;;; joined from parts, macros among the definitions and macros as
+;;; places; and not, and, or. For the compiler in schwa to build as the
+;;; compiler that Chez runs does. The macros here have other names than
+;;; schwa's own, which the compiler in schwa doesn't have yet.
+
+(module (tests compile macros))
+
+;; one rule
+(macro (only-if test body ...)
+  (if test (then body ...)))
+
+(macro (if-not test body ...)
+  (if (not test) (then body ...)))
+
+;; several rules, a word that is itself, and a macro that uses itself
+(macro choose
+  [(choose) (begin)]
+  [(choose ['otherwise body ...]) (begin body ...)]
+  [(choose [test body ...]) (if test (then body ...))]
+  [(choose [test body ...] more ...)
+   (if test (then body ...) (else (choose more ...)))])
+
+(func (sign [x i32]) -> i32
+  (choose [(< x 0) -1]
+          [(= x 0) 0]
+          [otherwise 1]))
+
+(func (clip! [p i32])
+  (only-if (< (i32.load p) 0)
+    (i32.store p 0))
+  (if-not (<= (i32.load p) 100)
+    (i32.store p 100))
+  (choose))
+
+;; a word that a template writes is the same word to another macro
+(macro (always x)
+  (choose [otherwise x]))
+
+;; a template's variable is its own: tmp is not its user's tmp
+(macro (swap! a b)
+  (let ([tmp a])
+    (set! a b)
+    (set! b tmp)))
+
+(func (swapped [tmp i32] [other i32]) -> i32
+  (swap! tmp other)
+  (- tmp other))
+
+;; and each use has its own
+(func (rotated [a i32] [b i32] [c i32]) -> i32
+  (swap! a b)
+  (swap! b c)
+  (+ (* a 100) (* b 10) (always c)))
+
+;; a number and a string that are themselves, and _ for anything
+(macro times
+  [(times 0 x) 0]
+  [(times 1 x) x]
+  [(times 2 x) (+ x x)]
+  [(times _ x) (* x 3)])
+
+(macro kind
+  [(kind "whole") 1]
+  [(kind "float") 2]
+  [(kind _) 0])
+
+(func (timed [x i32]) -> i32
+  (+ (times 0 x) (times 1 x) (times 2 x) (times 7 x)
+     (kind "whole") (kind "float") (kind "neither") (kind 5)))
+
+;; (user word ...): a variable that the macro makes for its user
+(macro (with-sum (a b) body ...)
+  (user sum)
+  (let ([sum (+ a b)])
+    body ...))
+
+(func (summed [x i32] [y i32]) -> i32
+  (with-sum (x y) (* sum sum)))
+
+;; and one of its user's that it reads and sets
+(macro (count-more! n)
+  (user count)
+  (set! count (+ count n)))
+
+(func (counted [count i32]) -> i32
+  (count-more! 2)
+  (count-more! 3)
+  count)
+
+;; a macro that uses a macro: with-sum's user is squared-sum, whose sum
+;; is its own, and not the sum of whoever uses squared-sum
+(macro (squared-sum a b)
+  (with-sum (a b) (* sum sum)))
+
+(func (squares [sum i32]) -> i32
+  (+ sum (squared-sum sum 1)))
+
+;; ... in ..., and a part that is a list
+(macro (sum-of-products (a b ...) ...)
+  (+ (* a b ...) ...))
+
+(func (products [x i32]) -> i32
+  (sum-of-products (x 2) (x x 3) (5)))
+
+;; a macro in what is known as the module is built
+(macro (kilo n) (* n 1024))
+
+(const big (kilo 64))
+(buffer room (kilo 2))
+
+(func (room-end) -> i32
+  (+ room (kilo 2) big))
+
+;; macros among the definitions: a use is the definitions that its
+;; template writes, with names joined from parts
+(layout spot [x i32] [y i32] [seen u8])
+
+(macro (readers of field ...)
+  (func (<of>-<field> [p i32]) -> i32
+    (<of>.<field> p))
+  ...)
+
+(readers spot x y seen)
+
+(macro (named name value)
+  (const name value)
+  (const <name>-name "the <name>"))
+
+(named answer 42)
+
+(macro (slot n)
+  (const slot-<n> (* n 4)))
+
+(slot 3)
+
+(func (answers) -> i32
+  (+ answer (i32.load answer-name) slot-3))
+
+;; a string joined for each part taken, and data of them
+(macro (keyed name [key value] ...)
+  (data <name>-keys i32 "<key>" ...)
+  (data <name>-values i32 value ...)
+  (const <name>-bytes (size-of <name>-values)))
+
+(keyed colour [red 1] [green 2] [blue 3])
+
+(func (colour-key [i i32]) -> i32
+  (i32.load (+ colour-keys (* i 4))))
+
+(func (colour-value [i i32]) -> i32
+  (+ (i32.load (+ colour-values (* i 4))) colour-bytes))
+
+;; a macro that defines a macro
+(macro (define-times name n)
+  (macro (name x) (* x n)))
+
+(define-times fivefold 5)
+
+(func (fives [x i32]) -> i32
+  (fivefold (fivefold x)))
+
+;; a macro as a place: what it stands for is set
+(macro (spot-x-of p) (spot.x p))
+(macro (first-word p) (i32.load p))
+(macro (the x) x)
+
+(func (move! [p i32] [by i32]) -> i32
+  (set! (spot-x-of p) (+ (spot-x-of p) by))
+  (set! (first-word (+ p 8)) 1)
+  (set! (the by) (* by 2))
+  by)
+
+;; an instruction that takes nothing, written bare, by a file and by a
+;; macro
+(macro (stop) unreachable)
+
+(func (idle [x i32]) -> i32
+  nop
+  (only-if (< x 0) (stop))
+  x)
+
+;; not, and, or: a truth is an i32, and what is known settles it
+(func (truths [a i32] [b i32] [c i64]) -> i32
+  (+ (not a) (not c) (and a b) (or a b) (and a) (or b)
+     (and a b (not c)) (or a (and b a) 0)
+     (and 1 a) (and 0 a) (or 0 a) (or 1 a) (and a 1) (or a 0)
+     (not 0) (not 5) (and 2 3) (or 0 0)))
+
+(func (both [a f32] [b f32]) -> i32
+  (if (and (< a b) (not (= a 0.0)))
+      (or (> b 1.0) (< a -1.0))
+      (and 1)))
+
+;; a macro that says what the host is given
+(macro (expose-all name ...)
+  (expose "<name>" name) ...)
+
+(expose-all sign clip! swapped rotated timed summed counted squares
+            products room-end spot-x spot-y spot-seen answers colour-key
+            colour-value fives move! idle truths both)

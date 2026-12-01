@@ -3,6 +3,9 @@
 ;;;
 ;;;   a symbol     its name's atom; there is one form for each name, so
 ;;;                two symbols are the same name if they are one address
+;;;   an identifier  a name that a macro's template wrote: its name's
+;;;                atom, and the use of the macro that it came from. The
+;;;                reader makes none; the expander does (macro.schwa)
 ;;;   a number     whole (an i64) or a float (an f64)
 ;;;   a string
 ;;;   a pair       a first form and the rest, which is a pair again or
@@ -20,15 +23,18 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text))
   (export forms-new forms-who forms-atoms
           kind-nil kind-symbol kind-int kind-float kind-string kind-pair
-          form-kind
+          kind-ident
+          form-kind form-id?
           form-symbol form-symbol-named form-int form-float form-string
-          form-cons
+          form-cons form-ident
           form-atom form-name form-int-value form-float-value form-str
           form-car form-cdr form-line form-set-cdr! form-length
+          form-list? form-expn form-plain
           form-dump!))
 
 (consts 0
-  kind-nil kind-symbol kind-int kind-float kind-string kind-pair)
+  kind-nil kind-symbol kind-int kind-float kind-string kind-pair
+  kind-ident)
 
 (layout forms
   [who i32]                             ; who gives the forms' memory
@@ -113,11 +119,33 @@
 (func (form-symbol-named [fs i32] [name i32]) -> i32
   (form-symbol fs (atom! (forms.atoms fs) (str-span name))))
 
+;; An identifier begins as a symbol does, with its name's atom, and
+;; then says which use of a macro wrote it: what macro.schwa calls an
+;; expn. Each is made new: whoever makes them keeps one for each name of
+;; a use, so that two are the same name if they are one address.
+(layout form-id [kind i32] [atom i32] [expn i32])
+
+(func (form-ident [fs i32] [atom i32] [expn i32]) -> i32
+  (let ([f (mem-alloc (forms.who fs) (size-of form-id))])
+    (set! (form-id.kind f) kind-ident)
+    (set! (form-id.atom f) atom)
+    (set! (form-id.expn f) expn)
+    f))
+
+;; Whether a form is a name: a symbol, or an identifier.
+(inline (form-id? [f i32]) -> i32
+  (one-of (form-kind f) kind-symbol kind-ident))
+
+;; Returns the atom of a name's name.
 (inline (form-atom [f i32]) -> i32
-  (form-is f kind-symbol)
+  (unless (form-id? f) (unreachable))
   (form-sym.atom f))
 
-;; Returns a symbol's name, as a string.
+(inline (form-expn [f i32]) -> i32
+  (form-is f kind-ident)
+  (form-id.expn f))
+
+;; Returns a name's name, as a string.
 (func (form-name [fs i32] [f i32]) -> i32
   (atom-str (forms.atoms fs) (form-atom f)))
 
@@ -128,6 +156,30 @@
       (inc! n)
       (set! f (form-pair.cdr f)))
     n))
+
+;; Whether a form is a list: pairs that end in the empty list.
+(func (form-list? [f i32]) -> i32
+  (while (= (form-kind f) kind-pair)
+    (set! f (form-pair.cdr f)))
+  (= f 0))
+
+;; Returns a form as its user would have written it: every identifier
+;; in it is the symbol of its name.
+(func (form-plain [fs i32] [f i32]) -> i32
+  (case (form-kind f)
+    [(kind-ident) (form-symbol fs (form-id.atom f))]
+    [(kind-pair)
+     (let ([first 0]
+           [last 0])
+       (while (= (form-kind f) kind-pair)
+         (let ([p (form-cons fs (form-plain fs (form-pair.car f)) 0
+                             (form-pair.line f))])
+           (if last (set! (form-pair.cdr last) p) (set! first p))
+           (set! last p))
+         (set! f (form-pair.cdr f)))
+       (when f (set! (form-pair.cdr last) (form-plain fs f)))
+       first)]
+    [else f]))
 
 ;;; ---------------------------------------------------------------- writing
 ;;; A form written out so that two readers can be held to each other:
@@ -151,7 +203,7 @@
 (func (form-dump! [fs i32] [out i32] [f i32])
   (case (form-kind f)
     [(kind-nil) (text-str! out "()")]
-    [(kind-symbol) (text-str! out (form-name fs f))]
+    [(kind-symbol kind-ident) (text-str! out (form-name fs f))]
     [(kind-int) (text-int! out (form-whole.value f))]
     [(kind-float)
      (text-str! out "#f")

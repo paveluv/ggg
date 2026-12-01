@@ -621,7 +621,9 @@ A macro is patterns and the templates they stand for, written in schwa:
 
   `(export name ...)` among the definitions exports names as the
   header does, for the macro that makes them: the table of
-  instructions exports its 564 `op-` names so.
+  instructions exports its 564 `op-` names so. No macro has the name
+  of a word that defines, as `table` and `data` are: a use of it among
+  the definitions would be the word, and never the macro.
 
 The prelude's own (`meta/prelude.schwa`): `when`, `unless`, `cond`,
 `while`; `(for (i from to) ...)` and `(for (i from to step) ...)`,
@@ -694,7 +696,9 @@ a game has none of it. Chez builds it until it can build itself.
 
 - `schwa/forms.schwa`: what source is once read. A form is the address
   of a record: a symbol (one for each name), a whole number, a float, a
-  string, or a pair with the line it was read on.
+  string, or a pair with the line it was read on; and an identifier,
+  which is a name that a macro's template wrote and knows which use of
+  the macro it came from.
 - `schwa/reader.schwa`: text into forms.
 - `schwa/float.schwa`: a number written in decimal, as the float
   nearest to it, whatever its digits: few digits and a small power of
@@ -713,11 +717,13 @@ a game has none of it. Chez builds it until it can build itself.
   `schwa/decode.schwa` reads a module's bytes into a tree, both by the
   one table (`schwa/bytes.schwa` has the bytes' own reading and
   writing).
-- `schwa/words.schwa`, `schwa/defs.schwa`, `schwa/expand.schwa` and
-  `schwa/build.schwa` are the compiler itself, begun: the words it
-  knows, as numbers; types and definitions; the expander, which makes a
-  function's forms into instructions and finds every form's type; and
-  what reads a file's definitions and links what the host is given
+- `schwa/words.schwa`, `schwa/defs.schwa`, `schwa/macro.schwa`,
+  `schwa/expand.schwa` and `schwa/build.schwa` are the compiler itself,
+  begun: the words it knows, as numbers; types, definitions and
+  libraries; macros, a use of one written out as the form it stands
+  for; the expander, which makes a function's forms into instructions
+  and finds every form's type; and what reads a file's definitions and
+  those of the libraries it imports, and links what the host is given
   into a module. `schwa/schwac.schwa` is the compiler as a program:
 
   ```bash
@@ -725,15 +731,19 @@ a game has none of it. Chez builds it until it can build itself.
   ```
 
   It is the compiler that Chez runs, written again a part at a time. So
-  far it builds a file that imports nothing: functions and calls of
-  them, numbers, `+ - *` and the compares, `let`, `if`, `set!` and
-  `begin`; constants, buffers, data and strings, placed in memory as
-  something first names them; layouts and `size-of`; and instructions
-  by their own names, those that read and write memory among them, with
-  a load as a place to set. What it is to learn next, in this order:
-  macros and the prelude; libraries and their imports; blocks, loops
-  and jumps; globals, hooks and function values; and then the rest of
-  what `tests/units.schwa` uses.
+  far it builds functions and calls of them, numbers, `+ - *` and the
+  compares, `not`, `and`, `or`, `let`, `if`, `set!` and `begin`;
+  constants, buffers, data and strings, placed in memory as something
+  first names them; layouts and `size-of`; instructions by their own
+  names, those that read and write memory among them, with a load as a
+  place to set; macros, with all that the section on them above says;
+  and libraries: a file's header, what an import brings and an export
+  gives, layers, and the prelude, which it reads as the library it is.
+  Of the prelude's macros it can use the ones that need no block yet:
+  `when`, `unless`, `cond`, `inc!`, `dec!`, `one-of`. What it is to
+  learn next, in this order: blocks, loops and jumps; globals, hooks
+  and function values; and then the rest of what `tests/units.schwa`
+  uses.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can

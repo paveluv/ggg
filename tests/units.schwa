@@ -58,7 +58,18 @@
   (check (str=? (string-of (int 0) (str "!")) "0!"))
   (check (str=? (string-of (int -305)) "-305"))
   (check (str=? (string-of (int #x7fffffff)) "2147483647"))
-  (check (str=? (string-of (int -2147483648)) "-2147483648")))
+  (check (str=? (string-of (int -2147483648)) "-2147483648"))
+  ;; a part that builds a string itself, or takes the frame's memory
+  (check (str=? (string-of "a " (str (string-of "b" (int 1))) " c "
+                           (str (labelled 2)) (int (frame-count)))
+                "a b1 c <2>3")))
+
+(func (labelled [n i32]) -> i32
+  (string-of "<" (int n) ">"))
+
+(func (frame-count) -> i32
+  (i32.store (frame-alloc 4) 3)
+  3)
 
 ;;; ---------------------------------------------------------------- heap
 ;;; These come before any other test that takes memory, so that they find

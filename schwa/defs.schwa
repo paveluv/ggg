@@ -1,5 +1,5 @@
 ;;; schwa/defs.schwa — what the compiler knows of a program as it reads
-;;; it: types, definitions, and the library they are in.
+;;; it: types, definitions, and the libraries they are in.
 ;;;
 ;;; A type is a number. A value's is the byte that a module says it by,
 ;;; t-i32 and the rest; and there are a few that only the compiler has:
@@ -13,25 +13,29 @@
 
 (library (schwa defs)
   (layer 100)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms)
-          (schwa fail) (schwa forms))
+  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+          (schwa fail) (schwa forms) (schwa words))
   (export
    ;; types
    t-i32 t-i64 t-f32 t-f64 t-void t-never t-lit t-str
    value-type? int-type? type-name
    ;; the compiler
-   compiler-new! c-who c-atoms c-forms c-path next-seq!
+   compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry
+   cur-fn cur-line in-fn! at-line! oops
+   ;; libraries
+   lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
+   base-lib
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
-   def def-fn def-const def-field def-layout
+   def def-fn def-const def-field def-layout def-macro
    fn fn-new
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
-   field field-new layout-def layout-new
-   ;; the library
+   field field-new layout-def layout-new macro-def macro-new
+   ;; names
    lib-define! lib-ref name-atom))
 
 ;;; ---------------------------------------------------------------- types
@@ -69,7 +73,7 @@
 (var c-forms i32 0)                     ; where forms are made
 (var c-path i32 0)                      ; the file being read, a string
 (var c-seq i32 0)                       ; counts the definitions
-(var c-scope i32 0)                     ; a name's atom -> its definition
+(var c-serial i32 0)                    ; counts the uses of macros
 (var c-exports i32 0)                   ; what the host is given: a
                                         ; vector of export-entry
 (var c-segments i32 0)                  ; the data that is placed: a
@@ -86,14 +90,24 @@
   (inc! c-seq)
   c-seq)
 
+(func (next-serial!) -> i32
+  (inc! c-serial)
+  c-serial)
+
 ;; Begins a compilation, in memory that an arena gives.
-(func (compiler-new! [who i32] [atoms i32] [forms i32] [path i32])
+(func (compiler-new! [who i32] [atoms i32] [forms i32])
   (set! c-who who)
   (set! c-atoms atoms)
   (set! c-forms forms)
-  (set! c-path path)
+  (set! c-path 0)
   (set! c-seq 0)
-  (set! c-scope (map-new who))
+  (set! c-serial 0)
+  (set! cur-fn 0)
+  (set! cur-line 0)
+  (set! c-lib 0)
+  (set! code-lib 0)
+  (set! c-libs (vec-new who 4))
+  (set! c-prelude (map-new who))
   (set! c-exports (vec-new who (size-of export-entry)))
   (set! c-segments (vec-new who (size-of segment)))
   (set! c-strings (atoms-new who))
@@ -151,6 +165,57 @@
             (static-data! s (str-room (str-len s)) 4)))
     (vec-i32 c-string-places atom)))
 
+;;; ---------------------------------------------------------------- libraries
+;;; A library is a file's definitions and what it lets others see of
+;;; them. Its code can name what it defines and what its imports
+;;; export, and schwa's own names, and nothing else.
+
+(layout lib
+  [name i32]                            ; as (ggg gfx), a form
+  [path i32]                            ; its file, a string
+  [layer i32]                           ; a number, or -1 for none
+  [defs i32]                            ; what it defines: a map, a
+                                        ; name's atom -> its definition
+  [scope i32]                           ; what its code can name: its own
+                                        ; and its imports'
+  [exports i32]                         ; what it gives
+  [more (bytes vec-bytes)]              ; the names that its definitions
+                                        ; said to export, forms
+  [ready i32]                           ; loaded, exports and all
+  [module i32])                         ; a module's top file
+
+(var c-lib i32 0)                       ; the library being loaded
+(var c-libs i32 0)                      ; all of them, a vector
+(var c-prelude i32 0)                   ; what every library can name
+                                        ; unasked: atom -> definition
+
+(func (lib-new [name i32] [path i32] [module i32]) -> i32
+  (let ([l (mem-alloc c-who (size-of lib))])
+    (set! (lib.name l) name)
+    (set! (lib.path l) path)
+    (set! (lib.layer l) -1)
+    (set! (lib.defs l) (map-new c-who))
+    (set! (lib.scope l) (map-new c-who))
+    (set! (lib.exports l) (map-new c-who))
+    (vec-init! (lib.more l) c-who 4)
+    (set! (lib.ready l) 0)
+    (set! (lib.module l) module)
+    (vec-push-i32! c-libs l)
+    l))
+
+;; Says which library is being loaded.
+(func (in-lib! [l i32])
+  (set! c-lib l)
+  (set! c-path (if l (lib.path l) 0)))
+
+;; Returns a library as a message says it: its name, or schwa for none.
+(func (lib-label [l i32]) -> i32
+  (if l
+      (let ([out (text-new c-who)])
+        (form-dump! c-forms out (lib.name l))
+        (text->str c-who out))
+      "schwa"))
+
 ;;; ---------------------------------------------------------------- defs
 
 ;; (def-record name [field type] ...) is a layout of a kind of
@@ -163,11 +228,24 @@
     [atom i32]                          ; its name
     [seq i32]                           ; its place among the definitions
     [line i32]                          ; where it was defined
+    [lib i32]                           ; and in which library
     [field type] ...))
 
 (def-record def)
 
-(consts 1 def-fn def-const def-field def-layout)
+(consts 1 def-fn def-const def-field def-layout def-macro)
+
+;; Returns a new definition of a kind, in the library being loaded: a
+;; record of `size` bytes, all zeros but for what every one has.
+(func (def-new [size i32] [kind i32] [atom i32] [line i32]) -> i32
+  (let ([d (mem-alloc c-who size)])
+    (memory.fill d 0 size)
+    (set! (def.kind d) kind)
+    (set! (def.atom d) atom)
+    (set! (def.seq d) (next-seq!))
+    (set! (def.line d) line)
+    (set! (def.lib d) c-lib)
+    d))
 
 ;; A function: its parameters' names, as the forms that name them, and
 ;; their types; what it returns, or 0 for nothing; its body, a list of
@@ -187,12 +265,7 @@
 (func (fn-new [atom i32] [line i32] [params i32] [names i32] [types i32]
               [result i32] [body i32])
   -> i32
-  (let ([f (mem-alloc c-who (size-of fn))])
-    (memory.fill f 0 (size-of fn))
-    (set! (fn.kind f) def-fn)
-    (set! (fn.atom f) atom)
-    (set! (fn.seq f) (next-seq!))
-    (set! (fn.line f) line)
+  (let ([f (def-new (size-of fn) def-fn atom line)])
     (set! (fn.params f) params)
     (set! (fn.param-names f) names)
     (set! (fn.param-types f) types)
@@ -220,12 +293,7 @@
   [size i32])
 
 (func (konst-new [atom i32] [line i32] [state i32]) -> i32
-  (let ([k (mem-alloc c-who (size-of konst))])
-    (memory.fill k 0 (size-of konst))
-    (set! (konst.kind k) def-const)
-    (set! (konst.atom k) atom)
-    (set! (konst.seq k) (next-seq!))
-    (set! (konst.line k) line)
+  (let ([k (def-new (size-of konst) def-const atom line)])
     (set! (konst.state k) state)
     (set! (konst.what k) what-whole)
     k))
@@ -242,30 +310,67 @@
 (func (field-new [atom i32] [line i32] [offset i32] [load i32] [store i32]
                  [type i32])
   -> i32
-  (let ([f (mem-alloc c-who (size-of field))])
-    (memory.fill f 0 (size-of field))
-    (set! (field.kind f) def-field)
-    (set! (field.atom f) atom)
-    (set! (field.seq f) (next-seq!))
-    (set! (field.line f) line)
+  (let ([f (def-new (size-of field) def-field atom line)])
     (set! (field.offset f) offset)
     (set! (field.load f) load)
     (set! (field.store f) store)
     (set! (field.type f) type)
     f))
 
-;; A layout: a record in memory, of so many bytes.
-(def-record layout-def [size i32])
+;; A layout: a record in memory, of so many bytes; and the names of its
+;; fields' operators, atoms, which go where its own name does.
+(def-record layout-def [size i32] [names (bytes vec-bytes)])
 
-(func (layout-new [atom i32] [line i32] [size i32]) -> i32
-  (let ([l (mem-alloc c-who (size-of layout-def))])
-    (memory.fill l 0 (size-of layout-def))
-    (set! (layout-def.kind l) def-layout)
-    (set! (layout-def.atom l) atom)
-    (set! (layout-def.seq l) (next-seq!))
-    (set! (layout-def.line l) line)
-    (set! (layout-def.size l) size)
+(func (layout-new [atom i32] [line i32]) -> i32
+  (let ([l (def-new (size-of layout-def) def-layout atom line)])
+    (vec-init! (layout-def.names l) c-who 4)
     l))
+
+;; A macro: its rules, a list, each a pattern, (name part ...), and
+;; then the template that a use which fits the pattern stands for.
+(def-record macro-def [rules i32])
+
+(func (macro-new [atom i32] [line i32] [rules i32]) -> i32
+  (let ([m (def-new (size-of macro-def) def-macro atom line)])
+    (set! (macro-def.rules m) rules)
+    m))
+
+;;; ---------------------------------------------------------------- mistakes
+
+;; The function being expanded, or 0 while a definition is read: then
+;; cur-line is the line that the definition is on.
+(var cur-fn i32 0)
+(var cur-line i32 0)
+
+;; The library whose code is being read where that is neither the
+;; function being expanded nor the library being loaded: a constant's,
+;; worked out when it is first wanted.
+(var code-lib i32 0)
+
+(func (in-fn! [f i32])
+  (set! cur-fn f))
+
+(func (in-code! [l i32])
+  (set! code-lib l))
+
+;; Says which line the definition being read is on.
+(func (at-line! [line i32])
+  (set! cur-line line))
+
+;; Returns the library whose own code is being read.
+(func (base-lib) -> i32
+  (cond [code-lib code-lib]
+        [cur-fn (fn.lib cur-fn)]
+        [else c-lib]))
+
+;; Says a mistake in the function being expanded, or in the definition
+;; being read.
+(func (oops [message i32]) -> never
+  (if cur-fn
+      (fail-at (lib.path (fn.lib cur-fn)) (fn.line cur-fn)
+               (string-of (str (atom-str c-atoms (fn.atom cur-fn))) ": "
+                          (str message)))
+      (fail-at (if code-lib (lib.path code-lib) c-path) cur-line message)))
 
 ;;; ---------------------------------------------------------------- names
 
@@ -273,13 +378,25 @@
 (func (name-atom [name i32]) -> i32
   (atom! c-atoms (str-span name)))
 
-;; Defines a name, which must be new.
-(func (lib-define! [atom i32] [d i32] [line i32])
-  (when (map-has? c-scope atom)
-    (fail-at c-path line
-             (string-of (str (atom-str c-atoms atom)) " is defined twice")))
-  (map-put! c-scope atom d))
+;; Returns what a name means in a library's code, or 0.
+(func (lib-ref [l i32] [atom i32]) -> i32
+  (let ([d (if l (map-get (lib.scope l) atom 0) 0)])
+    (if d d (map-get c-prelude atom 0))))
 
-;; Returns the definition that a name has, or 0.
-(func (lib-ref [atom i32]) -> i32
-  (map-get c-scope atom 0))
+;; Defines a name in the library being loaded. It must be new there,
+;; and none of schwa's own, nor one that an import brought.
+(func (lib-define! [atom i32] [d i32] [line i32])
+  (let ([old (map-get (lib.scope c-lib) atom 0)]
+        [name (atom-str c-atoms atom)])
+    (when (or (own-word? atom) (map-has? c-prelude atom))
+      (fail-at c-path line
+               (string-of (str name) " is schwa's own, and can't be defined")))
+    (when old
+      (fail-at c-path line
+               (if (= (def.lib old) c-lib)
+                   (string-of (str name) " is defined twice")
+                   (string-of (str name) " is imported from "
+                              (str (lib-label (def.lib old)))
+                              ", and can't be defined"))))
+    (map-put! (lib.defs c-lib) atom d)
+    (map-put! (lib.scope c-lib) atom d)))

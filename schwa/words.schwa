@@ -9,11 +9,16 @@
 ;;; the instruction that an atom names (instrs.schwa), or -1.
 ;;;
 ;;;   (words-intern! atoms)   gives a compiler's atoms their first names
+;;;   (own-word? atom)        whether a name is schwa's own wherever it
+;;;                           is written: a form, an operator or an
+;;;                           instruction
+;;;   (defining-word? atom)   whether it is a word that defines, as func
+;;;                           is
 
 (library (schwa words)
   (layer 100)
   (import (ggg base) (ggg atoms) (schwa instrs))
-  (export words-intern! word-instr))
+  (export words-intern! word-instr own-word? defining-word?))
 
 ;; (words name ...) defines w-<name> for each, numbered from 0, and
 ;; their texts in the same order.
@@ -24,15 +29,17 @@
 
 (words
   ;; a file's header
-  module library layer import export
-  ;; definitions
-  func expose const buffer data layout
-  ;; forms
-  -> let if then else set! begin size-of
-  ;; operators
-  + - * = != < <= > >=
-  ;; types, and what a field or data may be besides
-  i32 i64 f32 f64 u8 i8 u16 i16 bytes)
+  module library layer import export only except internals
+  ;; definitions, from func to macro
+  func expose const buffer data layout macro
+  ;; forms and operators, from let to f64: these are schwa's own words
+  ;; wherever they are written
+  let if set! begin size-of
+  + - * = != < <= > >= not and or
+  i32 i64 f32 f64
+  ;; words that mean something only inside a form: a function's result,
+  ;; an if's branches, what a field or data may be, and a macro's
+  -> then else u8 i8 u16 i16 bytes quote ... _ user)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.
@@ -52,3 +59,10 @@
   (if (<u atom (+ words-end op-count))
       (- (i32.load16_u (+ atom-ops (shl atom 1))) 1)
       -1))
+
+(func (own-word? [atom i32]) -> i32
+  (or (and (>= atom w-let) (<= atom w-f64))
+      (>= (word-instr atom) 0)))
+
+(func (defining-word? [atom i32]) -> i32
+  (and (>= atom w-func) (<= atom w-macro)))

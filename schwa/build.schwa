@@ -1,20 +1,35 @@
 ;;; schwa/build.schwa — a file of schwa, built into a module: its
-;;; definitions are read, the functions that the host is given and the
-;;; ones those name are expanded, and they are linked into a module's
-;;; tree (wasm.schwa), which the encoder writes.
+;;; definitions are read, and those of the libraries it imports; the
+;;; functions that the host is given and the ones those name are
+;;; expanded; and they are linked into a module's tree (wasm.schwa),
+;;; which the encoder writes.
 ;;;
 ;;;   (build-file who path)   the module that the file at `path` is, in
 ;;;                           memory that `who` gives, an arena
 ;;;
-;;; A mistake in the file is thrown (fail.schwa). So far a file is a
-;;; module's top file that imports nothing, and defines functions.
+;;; A mistake in a file is thrown (fail.schwa).
+;;;
+;;; A file begins with its header, and the rest of it is definitions:
+;;;
+;;;   (library (ggg gfx)
+;;;     (layer 20)
+;;;     (import (ggg base) (ggg math))
+;;;     (export fill-box draw-text ...))
+;;;
+;;; The library (ggg gfx) is the file ggg/gfx.schwa, from where the
+;;; compiler is run. A build begins from a module's top file, which
+;;; begins (module name ...), has no layer and exports nothing, and
+;;; loads what it imports, each library once. Before any of them schwa's
+;;; own macros are loaded, (meta prelude), whose names every library has
+;;; unasked.
 
 (library (schwa build)
   (layer 100)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text) (ggg file)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+          (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
-          (schwa expand))
+          (schwa macro) (schwa expand))
   (export build-file))
 
 ;;; ---------------------------------------------------------------- definitions
@@ -127,6 +142,7 @@
     (fail-at c-path line "it is (layout name [field type] ...)"))
   (let ([name (form-car (form-cdr form))]
         [fields (form-cdr (form-cdr form))]
+        [l (layout-new (form-atom name) line)]
         [at 0]
         [most 1])
     (while fields
@@ -145,6 +161,7 @@
                           (= (form-atom (form-car type)) w-bytes))
                (fail-at c-path line "a field's type is a type, or (bytes n)"))
              (set! at (* 4 (/u (+ at 3) 4)))
+             (vec-push-i32! (layout-def.names l) who)
              (lib-define! who (field-new who line at -1 -1 t-i32) line)
              (inc! at (i32 (const-whole (form-car (form-cdr type))
                                         "a field's size")))
@@ -152,14 +169,13 @@
             [else
              (let ([(size vt load store) (field-kind type line)])
                (set! at (* size (/u (+ at (- size 1)) size)))
+               (vec-push-i32! (layout-def.names l) who)
                (lib-define! who (field-new who line at load store vt) line)
                (inc! at size)
                (set! most (max most size)))])))
       (set! fields (form-cdr fields)))
-    (lib-define! (form-atom name)
-                 (layout-new (form-atom name) line
-                             (* most (/u (+ at (- most 1)) most)))
-                 line)))
+    (set! (layout-def.size l) (* most (/u (+ at (- most 1)) most)))
+    (lib-define! (form-atom name) l line)))
 
 ;; Returns what a field of a type is: its size, the type of its value,
 ;; and the instructions that read and write it.
@@ -184,14 +200,68 @@
                (= (form-kind (form-car (form-cdr (form-cdr form))))
                   kind-symbol))
     (fail-at c-path line "it is (expose \"name\" function)"))
-  (let ([d (lib-ref (form-atom (form-car (form-cdr (form-cdr form)))))]
+  (let ([d (lib-ref c-lib (form-atom (form-car (form-cdr (form-cdr form)))))]
         [e (vec-push! c-exports)])
     (unless (and d (= (def.kind d) def-fn))
       (fail-at c-path line "what is exposed is a function, defined before"))
     (set! (export-entry.name e) (form-str (form-car (form-cdr form))))
     (set! (export-entry.def e) d)))
 
-;; Makes the definition that a top-level form is.
+;; (macro (name part ...) template ...) defines a macro of one rule,
+;; and (macro name [(name part ...) template ...] ...) one of several,
+;; of which the first whose pattern fits a use is the one used.
+(func (define-macro! [form i32] [line i32])
+  (unless (>= (form-length form) 3)
+    (fail-at c-path line "it is (macro (name part ...) template ...)"))
+  (let ([head (form-car (form-cdr form))]
+        [rest (form-cdr (form-cdr form))])
+    (cond
+      [(and (= (form-kind head) kind-pair)
+            (= (form-kind (form-car head)) kind-symbol))
+       (let ([rule (form-cons c-forms head rest line)])
+         (define-rules! (form-atom (form-car head))
+                        (form-cons c-forms rule 0 line) line))]
+      [(= (form-kind head) kind-symbol)
+       (let ([rules rest])
+         (while rules
+           (unless (and (= (form-kind (form-car rules)) kind-pair)
+                        (= (form-kind (form-car (form-car rules)))
+                           kind-pair))
+             (fail-at c-path line
+                      "a rule is [(name part ...) template ...]"))
+           (set! rules (form-cdr rules))))
+       (define-rules! (form-atom head) rest line)]
+      [else
+       (fail-at c-path line "it is (macro (name part ...) template ...)")])))
+
+;; Defines a macro by its rules. One that had the name of a word that
+;; defines, as func is, could never be used among the definitions: a
+;; use of it there would be the word.
+(func (define-rules! [atom i32] [rules i32] [line i32])
+  (when (defining-word? atom)
+    (fail-at c-path line
+             (string-of (str (atom-str c-atoms atom))
+                        " is a word that defines, and no macro can have "
+                        "its name")))
+  (lib-define! atom (macro-new atom line rules) line))
+
+;; (export name ...), among the definitions, exports names as the
+;; header does: a macro that writes definitions says so which of them
+;; others see.
+(func (define-export! [form i32] [line i32])
+  (when (lib.module c-lib)
+    (fail-at c-path line "a module's top file exports nothing"))
+  (let ([names (form-cdr form)])
+    (while names
+      (unless (= (form-kind (form-car names)) kind-symbol)
+        (fail-at c-path line "what is exported is a name"))
+      (vec-push-i32! (lib.more c-lib) (form-car names))
+      (set! names (form-cdr names)))))
+
+;; Makes the definition that a top-level form is. A use of a macro
+;; among the definitions stands for the definitions that its template
+;; writes, as if they were written there: their words mean what they do
+;; in the file that uses the macro.
 (func (define-form! [form i32] [line i32])
   (unless (and (= (form-kind form) kind-pair)
                (= (form-kind (form-car form)) kind-symbol))
@@ -204,18 +274,295 @@
     [(w-buffer) (define-buffer! form line)]
     [(w-data) (define-data! form line)]
     [(w-layout) (define-layout! form line)]
-    [else (fail-at c-path line "what is here is no definition")]))
+    [(w-macro) (define-macro! form line)]
+    [(w-export) (define-export! form line)]
+    [(w-begin)
+     (let ([forms (form-cdr form)])
+       (while forms
+         (define-form! (form-car forms) line)
+         (set! forms (form-cdr forms))))]
+    [else
+     (let ([m (lib-ref c-lib (form-atom (form-car form)))])
+       (unless (and m (= (def.kind m) def-macro))
+         (fail-at c-path line "what is here is no definition"))
+       (define-form! (form-plain c-forms (macro-expand m form)) line))]))
 
-;; A file begins (module name clause ...): so far a module's top file,
-;; which imports nothing.
-(func (read-header! [form i32] [line i32])
-  (unless (and (= (form-kind form) kind-pair)
-               (= (form-kind (form-car form)) kind-symbol)
-               (= (form-atom (form-car form)) w-module)
-               (form-cdr form))
-    (fail-at c-path line "the file doesn't begin (module name ...)"))
-  (when (form-cdr (form-cdr form))
-    (fail-at c-path line "a module that imports isn't built yet")))
+;;; ---------------------------------------------------------------- libraries
+
+;; Returns the file of the library that a name names, as (ggg gfx) is
+;; ggg/gfx.schwa; or 0 if it is no name of a library.
+(func (library-path [name i32]) -> i32
+  (let ([out (text-new c-who)])
+    (unless (and name (form-list? name)) (return 0))
+    (while name
+      (unless (= (form-kind (form-car name)) kind-symbol) (return 0))
+      (when (text-size out) (text-byte! out #\/))
+      (text-str! out (form-name c-forms (form-car name)))
+      (set! name (form-cdr name)))
+    (text-str! out ".schwa")
+    (text->str c-who out)))
+
+;; A form written out, for a message.
+(func (form-text [form i32]) -> i32
+  (let ([out (text-new c-who)])
+    (form-dump! c-forms out form)
+    (text->str c-who out)))
+
+;; A library is of a layer, a whole number from 0 up, and names nothing
+;; of a layer above its own: it imports only libraries of its own layer
+;; and of the layers below it. A module's top file has no layer: it is
+;; above them all, and nothing imports it.
+(func (layer-may-import? [from i32] [to i32]) -> i32
+  (or (= from -1)
+      (and (!= to -1) (<= to from))))
+
+(func (layer-label [layer i32]) -> i32
+  (if (= layer -1)
+      "no layer"
+      (string-of "layer " (int layer))))
+
+;; Whether a header's clause is (word ...).
+(func (clause? [c i32] [word i32]) -> i32
+  (and (= (form-kind c) kind-pair)
+       (= (form-kind (form-car c)) kind-symbol)
+       (= (form-atom (form-car c)) word)))
+
+;; Reads what a header says of its library's layer, and checks what it
+;; holds: a library says its layer once, and a module's top file has
+;; none and exports nothing.
+(func (header-layer! [l i32] [clauses i32] [line i32])
+  (let ([said 0]
+        [exports 0])
+    (while clauses
+      (let ([c (form-car clauses)])
+        (cond
+          [(clause? c w-layer)
+           (let ([n (form-cdr c)])
+             (while n
+               (inc! said)
+               (unless (and (= said 1) (= (form-kind (form-car n)) kind-int)
+                            (>= (form-int-value (form-car n)) 0))
+                 (fail-at c-path line
+                          "a layer is a whole number from 0 up, said once"))
+               (set! (lib.layer l) (i32 (form-int-value (form-car n))))
+               (set! n (form-cdr n))))]
+          [(clause? c w-export) (when (form-cdr c) (set! exports 1))]
+          [(clause? c w-import) (nop)]
+          [else
+           (fail-at c-path line
+                    (string-of (str (form-text c))
+                               " is no part of a header"))]))
+      (set! clauses (form-cdr clauses)))
+    (cond
+      [(lib.module l)
+       (when said
+         (fail-at c-path line
+                  "a module's top file has no layer: it is above them all"))
+       (when exports
+         (fail-at c-path line
+                  (string-of "a module's top file exports nothing: no "
+                             "library imports it, and what the host is "
+                             "given, expose gives")))]
+      [(= said 0)
+       (fail-at c-path line
+                (string-of "a library says its layer, (layer n): what has "
+                           "none is a module's top file, (module name "
+                           "...)"))])))
+
+;; Adds to a vector the names that a listed name stands for among the
+;; definitions in a table: itself, and with a layout's name the names
+;; that it defines.
+(func (listed-names! [table i32] [name i32] [from i32] [listed i32]
+                     [line i32])
+  (let ([d (if (= (form-kind name) kind-symbol)
+               (map-get table (form-atom name) 0)
+               0)])
+    (unless d
+      (fail-at c-path line
+               (string-of (str (lib-label from)) " doesn't export "
+                          (str (form-text name)))))
+    (vec-push-i32! listed (form-atom name))
+    (when (= (def.kind d) def-layout)
+      (let ([names (layout-def.names d)])
+        (for (i 0 (vec-count names))
+          (vec-push-i32! listed (vec-i32 names i)))))))
+
+(func (listed? [listed i32] [atom i32]) -> i32
+  (for (i 0 (vec-count listed))
+    (when (= (vec-i32 listed i) atom) (return 1)))
+  0)
+
+;; Gives a library's code a name that an import brings. Two imports may
+;; not give one name two meanings.
+(func (import-name! [l i32] [atom i32] [d i32] [line i32])
+  (let ([old (lib-ref l atom)])
+    (cond
+      [(= old d) (nop)]
+      [old
+       (fail-at c-path line
+                (string-of (str (atom-str c-atoms atom)) " comes from both "
+                           (str (lib-label (def.lib old))) " and "
+                           (str (lib-label (def.lib d)))))]
+      [else (map-put! (lib.scope l) atom d)])))
+
+;; An import: a library's name gives its exports; (only library name
+;; ...) gives those names, and (except library name ...) the others;
+;; and (internals library), which only a test may say, gives all that
+;; the library defines, exported or not.
+(func (import! [l i32] [spec i32] [line i32])
+  (let ([kind 0]
+        [name spec]
+        [names 0])
+    (when (and (= (form-kind spec) kind-pair)
+               (= (form-kind (form-car spec)) kind-symbol)
+               (one-of (form-atom (form-car spec)) w-only w-except
+                       w-internals)
+               (= (form-kind (form-cdr spec)) kind-pair)
+               (= (form-kind (form-car (form-cdr spec))) kind-pair))
+      (set! kind (form-atom (form-car spec)))
+      (set! name (form-car (form-cdr spec)))
+      (set! names (form-cdr (form-cdr spec))))
+    (let ([from (load-library! name line)]
+          [table (if (= kind w-internals) (lib.defs from) (lib.exports from))]
+          [listed (vec-new c-who 4)])
+      (when (lib.module from)
+        (fail-at c-path line
+                 (string-of (str (lib-label from)) " is a module's top "
+                            "file, which nothing imports")))
+      (while names
+        (listed-names! table (form-car names) from listed line)
+        (set! names (form-cdr names)))
+      (unless (layer-may-import? (lib.layer l) (lib.layer from))
+        (fail-at c-path line
+                 (string-of (str (lib-label l)) ", of "
+                            (str (layer-label (lib.layer l)))
+                            ", may not import " (str (lib-label from))
+                            ", of " (str (layer-label (lib.layer from))))))
+      (when (and (= kind w-internals)
+                 (not (str=? (form-name c-forms (form-car (lib.name l)))
+                             "tests")))
+        (fail-at c-path line "only a test is given a library's internals"))
+      (let ([i (map-next table 0)])
+        (while (>= i 0)
+          (let ([atom (map-key-at table i)])
+            (when (case kind
+                    [(w-only) (listed? listed atom)]
+                    [(w-except) (not (listed? listed atom))]
+                    [else 1])
+              (import-name! l atom (map-value-at table i) line)))
+          (set! i (map-next table (+ i 1))))))))
+
+;; Exports a name: the library's own, or one that it imports and hands
+;; on. A layout's name stands for all the names that it defines.
+(func (export! [l i32] [name i32] [line i32])
+  (let ([d (if (= (form-kind name) kind-symbol)
+               (map-get (lib.scope l) (form-atom name) 0)
+               0)])
+    (unless d
+      (fail-at c-path line
+               (string-of (str (lib-label l)) " exports "
+                          (str (form-text name))
+                          ", which it neither defines nor imports")))
+    (map-put! (lib.exports l) (form-atom name) d)
+    (when (= (def.kind d) def-layout)
+      (let ([names (layout-def.names d)])
+        (for (i 0 (vec-count names))
+          (let ([field (map-get (lib.scope l) (vec-i32 names i) 0)])
+            (when field
+              (map-put! (lib.exports l) (vec-i32 names i) field))))))))
+
+;; Does `what` with every form of a header's clauses of a kind.
+(macro (each-of clauses word (x) what ...)
+  (let ([left clauses])
+    (while left
+      (when (clause? (form-car left) word)
+        (let ([in (form-cdr (form-car left))])
+          (while in
+            (let ([x (form-car in)])
+              what ...)
+            (set! in (form-cdr in)))))
+      (set! left (form-cdr left)))))
+
+;; Makes the library that a file's text is, its header first, and
+;; returns it. The header names the library, and the name is where the
+;; file is.
+(func (load-source! [path i32] [source i32]) -> i32
+  (let ([r (reader-new c-forms source path)]
+        [(header line) (read-form r)]
+        [was c-lib])
+    (when (= header read-end)
+      (fail-at path 1 "the file is empty"))
+    (unless (and (= (form-kind header) kind-pair)
+                 (= (form-kind (form-car header)) kind-symbol)
+                 (one-of (form-atom (form-car header)) w-library w-module)
+                 (= (form-kind (form-cdr header)) kind-pair))
+      (fail-at path line
+               (string-of "the file doesn't begin (library name ...), nor "
+                          "(module name ...)")))
+    (let ([name (form-car (form-cdr header))]
+          [clauses (form-cdr (form-cdr header))]
+          [named (library-path name)])
+      (unless (and named (str=? named path))
+        (fail-at path line
+                 (string-of "the file's header names " (str (form-text name))
+                            ", which is not where the file is")))
+      (let ([l (lib-new name path (= (form-atom (form-car header)) w-module))])
+        (in-lib! l)
+        (in-fn! 0)
+        (at-line! line)
+        (header-layer! l clauses line)
+        (each-of clauses w-import (spec)
+          (import! l spec line)
+          ;; a library that was loaded for it left its own file here
+          (in-lib! l))
+        (let ([(form at) (read-form r)])
+          (while (!= form read-end)
+            (define-form! form at)
+            (set! (values form at) (read-form r))))
+        (each-of clauses w-export (name)
+          (export! l name line))
+        ;; and what its definitions said to export
+        (for (i 0 (vec-count (lib.more l)))
+          (export! l (vec-i32 (lib.more l) i) line))
+        (set! (lib.ready l) 1)
+        (in-lib! was)
+        l))))
+
+;; Returns the library that a name names, loading its file if it isn't
+;; loaded yet.
+(func (load-library! [name i32] [line i32]) -> i32
+  (let ([path (library-path name)])
+    (unless path
+      (fail-at c-path line
+               (string-of (str (form-text name)) " names no library")))
+    (for (i 0 (vec-count c-libs))
+      (let ([l (vec-i32 c-libs i)])
+        (when (str=? (lib.path l) path)
+          (unless (lib.ready l)
+            (fail-at c-path line
+                     (string-of (str (form-text name)) " is imported while "
+                                "it loads: the imports go in a circle")))
+          (return l))))
+    (let ([source (file-string c-who path)])
+      (when (= source 0)
+        (fail-at c-path line
+                 (string-of "there is no library " (str (form-text name))
+                            ": no file " (str path))))
+      (load-source! path source))))
+
+;; Loads schwa's own macros, the ones that are written in schwa, and
+;; gives their names to every library.
+(func (load-prelude!)
+  (let ([name (form-cons c-forms (form-symbol-named c-forms "meta")
+                         (form-cons c-forms
+                                    (form-symbol-named c-forms "prelude")
+                                    0 0)
+                         0)]
+        [exports (lib.exports (load-library! name 0))]
+        [i (map-next exports 0)])
+    (while (>= i 0)
+      (map-put! c-prelude (map-key-at exports i) (map-value-at exports i))
+      (set! i (map-next exports (+ i 1))))))
 
 ;;; ---------------------------------------------------------------- linking
 
@@ -295,6 +642,23 @@
               (inc! count)))))
     (values runs count)))
 
+;; Returns a function's name as the module's names say it: its own, or
+;; with its library's file ahead of it where two libraries have a
+;; function each of the name, for their own use.
+(func (name-in-module [f i32]) -> i32
+  (let ([name (atom-str c-atoms (def.atom f))]
+        [path (lib.path (def.lib f))])
+    (for (i 0 (vec-count reached))
+      (let ([other (vec-i32 reached i)])
+        (when (and (!= other f) (= (def.atom other) (def.atom f)))
+          (let ([out (text-new c-who)])
+            ;; the file without its .schwa
+            (text-bytes! out (str-bytes path) (- (str-len path) 6))
+            (text-byte! out #\:)
+            (text-str! out name)
+            (return (text->str c-who out))))))
+    name))
+
 ;; Writes the names of a module's functions and of their variables, for
 ;; a debugger: a section of the module's own, called "name".
 (func (put-names! [m i32])
@@ -306,7 +670,7 @@
     (for (i 0 n)
       (let ([f (vec-i32 reached i)])
         (put-uleb! part (i64-u (def.index f)))
-        (put-name! part (atom-str c-atoms (def.atom f)))))
+        (put-name! part (name-in-module f))))
     (text-byte! out 1)
     (put-sized! out part)
     ;; each function's variables, its parameters first
@@ -338,8 +702,7 @@
   (let ([m (wasm-new c-who)])
     (set! reached (vec-new c-who 4))
     (when (= (vec-count c-exports) 0)
-      (fail-at c-path 0
-               "nothing is exposed to the host: the module is empty"))
+      (fail "nothing is exposed to the host: the module is empty"))
     ;; from what the host is given, the last said first
     (for (i (- (vec-count c-exports) 1) -1 -1)
       (reach! (export-entry.def (vec-at c-exports i))))
@@ -391,14 +754,9 @@
     (let ([atoms (atoms-new who)]
           [fs (forms-new who atoms)])
       (words-intern! atoms)
-      (compiler-new! who atoms fs path)
-      (let ([r (reader-new fs source path)]
-            [(form line) (read-form r)])
-        (when (= form read-end)
-          (fail-at path 1 "the file is empty"))
-        (read-header! form line)
-        (set! (values form line) (read-form r))
-        (while (!= form read-end)
-          (define-form! form line)
-          (set! (values form line) (read-form r))))
+      (compiler-new! who atoms fs)
+      (load-prelude!)
+      (unless (lib.module (load-source! path source))
+        (fail (string-of (str path) " is a library: a build begins from a "
+                         "module's top file, (module name ...)")))
       (link))))

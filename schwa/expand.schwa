@@ -14,37 +14,27 @@
 ;;; written again, a part at a time, and makes the instructions that
 ;;; that one writes: tests/compile.sh holds the two to each other by the
 ;;; modules they build. So far it knows functions and calls of them,
-;;; numbers, + - * and the compares, let, if, set! and begin.
+;;; numbers, + - * and the compares, not, and, or, let, if, set! and
+;;; begin, constants and memory that is laid out, instructions by their
+;;; names, and macros.
+;;;
+;;; A name in code is a symbol, as the file has it, or an identifier,
+;;; which a macro's template wrote (macro.schwa). It means what it does
+;;; where it was written: a variable is found by the very form that
+;;; named it, so a template's variable and its user's of the same name
+;;; are two; and a definition is looked for in the library whose code
+;;; the name is, which for a template's word is the macro's library.
 
 (library (schwa expand)
   (layer 100)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms)
           (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
-          (schwa words) (schwa defs))
-  (export expand-fn! at-line! oops const-node const-whole data-bytes
-          node lit?))
-
-;; The function being expanded, or 0 while a definition is read: then
-;; cur-line is the line that the definition is on.
-(var cur-fn i32 0)
-(var cur-line i32 0)
-
-;; Says which line the definition being read is on.
-(func (at-line! [line i32])
-  (set! cur-line line))
-
-;; Says a mistake in the function being expanded, or in the definition
-;; being read.
-(func (oops [message i32]) -> never
-  (if cur-fn
-      (fail-at c-path (fn.line cur-fn)
-               (string-of (str (atom-str c-atoms (fn.atom cur-fn))) ": "
-                          (str message)))
-      (fail-at c-path cur-line message)))
+          (schwa words) (schwa defs) (schwa macro))
+  (export expand-fn! const-node const-whole data-bytes node lit?))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
-  (if (= (form-kind form) kind-symbol)
+  (if (form-id? form)
       (form-name c-forms form)
       "a form"))
 
@@ -265,6 +255,35 @@
     (set! vars (binding.next vars)))
   0)
 
+;; Returns what a name means: a variable in scope, or else a definition,
+;; or neither. A symbol is a name of the library whose code is being
+;; read. A name that a template wrote is a variable that the same use
+;; of the macro made, or a name of the macro's library; and failing
+;; those it is one of schwa's own words, or nothing. If its user has
+;; something of the name it is a mistake: a macro takes nothing of its
+;; user's without saying so.
+(func (resolve [id i32] [vars i32]) -> (i32 i32)
+  (let ([b (find-var vars id)])
+    (cond
+      [b (values b 0)]
+      [(= (form-kind id) kind-symbol)
+       (values 0 (lib-ref (base-lib) (form-atom id)))]
+      [else
+       (let ([d (lib-ref (ident-lib id) (form-atom id))])
+         (cond
+           [d (values 0 d)]
+           [(own-word? (form-atom id)) (values 0 0)]
+           [else
+            (let ([(theirs def) (resolve (use-site-id id) vars)])
+              (when (or theirs def) (not-taken! id))
+              (values theirs def))]))])))
+
+;; Returns the definition that a name has. A variable never hides it:
+;; this is what a form's first word means, and a variable is never that.
+(func (lookup [id i32]) -> i32
+  (let ([(b d) (resolve id 0)])
+    d))
+
 ;; Whether one of the function's variables has a name already, as the
 ;; module's names will say it.
 (func (name-taken? [f i32] [name i32]) -> i32
@@ -428,6 +447,44 @@
     [(w->) (binary-op ">" fold-gt gt_s gt t-i32 a b)]
     [else (binary-op ">=" fold-ge ge_s ge t-i32 a b)]))
 
+;; A truth is an i32: zero is false, and anything else true.
+(func (not1 [x i32]) -> i32
+  (let ([t (if (str? x) t-i32 (node.type x))])
+    (cond
+      [(lit? x) (node-whole (i64 (lit-is? x 0)))]
+      [(int-type? t) (node-of t-i32 (op-on (int-op t eqz) (co x t "not")))]
+      [(value-type? t)
+       (oops (string-of "not: not for " (str (type-name t))))]
+      [else (oops "not: an operand has no value")])))
+
+;; and and or work out only the operands they need, left to right: this
+;; is the one of operands `i` and after, of `count`. A number written
+;; out ahead of the others settles it here, or drops out.
+(func (and-or [word i32] [nodes i32] [i i32] [count i32]) -> i32
+  (let ([a (i32.load (+ nodes (shl i 2)))]
+        [who (if (= word w-and) "and" "or")])
+    (cond
+      [(= i (- count 1))
+       (if (lit? a) a (node-of t-i32 (co a t-i32 who)))]
+      [(lit? a)
+       ;; a 0 settles an and, and what is not 0 an or
+       (if (= (lit-is? a 0) (= word w-or))
+           (and-or word nodes (+ i 1) count)
+           (node-whole (if (= word w-and) 0 1)))]
+      [else
+       (let ([if (op-on op-if (co a t-i32 who))]
+             [rest (co (and-or word nodes (+ i 1) count) t-i32 who)])
+         (set! (instr.a if) (i64 t-i32))
+         (set! (instr.count if) 1)
+         (cond
+           [(= word w-and)
+            (set! (instr.body if) rest)
+            (set! (instr.other if) (instr-with op-i32.const 0))]
+           [else
+            (set! (instr.body if) (instr-with op-i32.const 1))
+            (set! (instr.other if) rest)])
+         (node-of t-i32 if))])))
+
 ;; An operator: its operands are expanded, in the order written, and
 ;; then it is.
 (func (ex-op [word i32] [operands i32] [vars i32]) -> i32
@@ -452,6 +509,10 @@
          (for (i 1 count)
            (set! a (sub2 a (i32.load (+ nodes (shl i 2))))))
          a]
+        [(w-not)
+         (unless (= count 1) (oops "not takes one"))
+         (not1 a)]
+        [(w-and w-or) (and-or word nodes 0 count)]
         [else
          (unless (= count 2) (oops "a compare takes two"))
          (compare word a (i32.load offset=4 nodes))]))))
@@ -463,28 +524,32 @@
 (func (konst-ready! [k i32])
   (when (!= (konst.state k) konst-ready)
     (unless lazy-ok (throw later))
-    (case (konst.state k)
-      [(konst-buffer)
-       (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))]
-      [(konst-data)
-       ;; data whose bytes waited for memory is worked out now
-       (when (= (konst.size k) -1)
-         (let ([(bytes size) (data-bytes (konst.form k) (konst.line k))])
-           (set! (konst.form k) bytes)
-           (set! (konst.size k) size)))
-       (set! (konst.value k)
-             (i64 (static-data! (konst.form k) (konst.size k) 16)))]
-      [else
-       ;; a form, read where the constant is defined and in no function
-       (let ([fn cur-fn]
-             [line cur-line])
-         (set! cur-fn 0)
-         (set! cur-line (konst.line k))
+    ;; what it is made of is read where the constant is defined: in its
+    ;; library, and in no function
+    (let ([fn cur-fn]
+          [line cur-line]
+          [code code-lib])
+      (in-fn! 0)
+      (at-line! (konst.line k))
+      (in-code! (konst.lib k))
+      (case (konst.state k)
+        [(konst-buffer)
+         (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))]
+        [(konst-data)
+         ;; data whose bytes waited for memory is worked out now
+         (when (= (konst.size k) -1)
+           (let ([(bytes size) (data-bytes (konst.form k) (konst.line k))])
+             (set! (konst.form k) bytes)
+             (set! (konst.size k) size)))
+         (set! (konst.value k)
+               (i64 (static-data! (konst.form k) (konst.size k) 16)))]
+        [else
          (let ([n (const-node (konst.form k))])
            (set! (konst.what k) (node-what n))
-           (set! (konst.value k) (node.value n)))
-         (set! cur-fn fn)
-         (set! cur-line line))])
+           (set! (konst.value k) (node.value n)))])
+      (in-fn! fn)
+      (at-line! line)
+      (in-code! code))
     (set! (konst.state k) konst-ready)))
 
 ;; What a node that is known is: a whole number, a float or a string.
@@ -526,7 +591,7 @@
 (func (data-bytes [form i32] [line i32]) -> (i32 i32)
   (let ([kind (form-car (form-cdr (form-cdr form)))]
         [values (form-cdr (form-cdr (form-cdr form)))]
-        [size (if (= (form-kind kind) kind-symbol)
+        [size (if (form-id? kind)
                   (case (form-atom kind)
                     [(w-u8) 1]
                     [(w-i32 w-f32) 4]
@@ -632,7 +697,7 @@
         [(types count) (instr-types op)])
     (set! (instr.b i) (i64 (instr-align op)))
     (forever
-      (let ([word (if (and args (= (form-kind (form-car args)) kind-symbol))
+      (let ([word (if (and args (form-id? (form-car args)))
                       (form-name c-forms (form-car args))
                       "")]
             [offset (word-number word "offset=")]
@@ -707,7 +772,7 @@
 
 ;; Returns the type that a form names, or 0 if it names none.
 (func (type-of-name [form i32]) -> i32
-  (if (= (form-kind form) kind-symbol)
+  (if (form-id? form)
       (case (form-atom form)
         [(w-i32) t-i32]
         [(w-i64) t-i64]
@@ -733,7 +798,7 @@
                        (type-of-name (form-car rest)))]
             [type (if (= count 2) (type-of-name (form-car rest)) bare)]
             [init 0])
-        (unless (= (form-kind name) kind-symbol)
+        (unless (form-id? name)
           (oops "a variable's name is a name"))
         (cond
           [bare (nop)]
@@ -782,7 +847,7 @@
 ;; Whether a form is (word ...).
 (func (headed? [form i32] [word i32]) -> i32
   (and (= (form-kind form) kind-pair)
-       (= (form-kind (form-car form)) kind-symbol)
+       (form-id? (form-car form))
        (= (form-atom (form-car form)) word)))
 
 ;; (if test a b), or (if test (then form ...) (else form ...)). A test
@@ -834,35 +899,44 @@
       (ex form vars hint)))
 
 ;; (set! (place operand ...) value) writes where a layout's field or a
-;; load reads.
+;; load reads, or where a macro that stands for either does.
 (func (ex-set-place [place i32] [value i32] [vars i32]) -> i32
   (let ([head (form-car place)])
-    (unless (= (form-kind head) kind-symbol) (oops "it is no place"))
-    (let ([d (lib-ref (form-atom head))]
+    (unless (form-id? head) (oops "it is no place"))
+    (let ([d (lookup head)]
           [op (word-instr (form-atom head))])
       (cond
+        [(and d (= (def.kind d) def-macro))
+         (ex-set-to (macro-expand d place) value vars)]
         [(and d (= (def.kind d) def-field))
          (ex-field d (form-cdr place) value vars)]
         [(and (= d 0) (>= op 0) (>= (store-of op) 0))
          (ex-memory (store-of op) (form-cdr place) value vars)]
         [else (oops (string-of (str (name-of head)) " is not a place"))]))))
 
-;; (set! name value)
-(func (ex-set [form i32] [vars i32]) -> i32
-  (unless (= (form-length form) 3) (oops "it is (set! place value)"))
-  (when (= (form-kind (form-car (form-cdr form))) kind-pair)
-    (return (ex-set-place (form-car (form-cdr form))
-                          (form-car (form-cdr (form-cdr form))) vars)))
-  (let ([name (form-car (form-cdr form))]
-        [value (form-car (form-cdr (form-cdr form)))]
-        [b (find-var vars name)])
-    (when (= b 0)
-      (oops (string-of (str (name-of name)) " is not defined")))
-    (let ([set (op-on op-local.set
+;; (set! name value) sets a variable.
+(func (ex-set-name [name i32] [value i32] [vars i32]) -> i32
+  (unless (form-id? name) (oops "what is set is a variable, or a place"))
+  (let ([(b d) (resolve name vars)])
+    (cond
+      [b
+       (let ([set (op-on op-local.set
                          (co (ex value vars (binding.type b))
                              (binding.type b) (name-of name)))])
-      (set! (instr.a set) (i64 (binding.local b)))
-      (node-of t-void set))))
+         (set! (instr.a set) (i64 (binding.local b)))
+         (node-of t-void set))]
+      [d (oops (string-of (str (name-of name)) " can't be set"))]
+      [else (oops (string-of (str (name-of name)) " is not defined"))])))
+
+(func (ex-set-to [place i32] [value i32] [vars i32]) -> i32
+  (if (= (form-kind place) kind-pair)
+      (ex-set-place place value vars)
+      (ex-set-name place value vars)))
+
+(func (ex-set [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 3) (oops "it is (set! place value)"))
+  (ex-set-to (form-car (form-cdr form))
+             (form-car (form-cdr (form-cdr form))) vars))
 
 ;; A call: its operands are expanded against the types it takes.
 (func (ex-call [f i32] [args i32] [vars i32]) -> i32
@@ -887,21 +961,18 @@
 
 (func (ex-pair [form i32] [vars i32] [hint i32]) -> i32
   (let ([head (form-car form)])
-    (unless (= (form-kind head) kind-symbol) (oops "a form begins with a name"))
+    (unless (form-id? head) (oops "a form begins with a name"))
     (let ([word (form-atom head)])
       (case word
         [(w-let) (ex-let form vars hint)]
         [(w-if) (ex-if form vars hint)]
         [(w-set!) (ex-set form vars)]
         [(w-begin) (ex-body (form-cdr form) vars hint)]
-        [(w-+ w-- w-* w-= w-!= w-< w-<= w-> w->=)
+        [(w-+ w-- w-* w-= w-!= w-< w-<= w-> w->= w-not w-and w-or)
          (ex-op word (form-cdr form) vars)]
         [(w-size-of)
-         (let ([d (if (and (form-cdr form)
-                           (= (form-kind (form-car (form-cdr form)))
-                              kind-symbol))
-                      (lib-ref (form-atom (form-car (form-cdr form))))
-                      0)])
+         (let ([of (if (form-cdr form) (form-car (form-cdr form)) 0)]
+               [d (if (form-id? of) (lookup of) 0)])
            (cond
              [(and d (= (def.kind d) def-layout))
               (node-whole (i64 (layout-def.size d)))]
@@ -912,9 +983,11 @@
              [else (oops "size-of is of a layout, or of data")]))]
         [else
          ;; what is defined, and failing that an instruction by its name
-         (let ([d (lib-ref word)]
+         (let ([d (lookup head)]
                [op (word-instr word)])
            (cond
+             [(and d (= (def.kind d) def-macro))
+              (ex (macro-expand d form) vars hint)]
              [(and d (= (def.kind d) def-fn))
               (ex-call d (form-cdr form) vars)]
              [(and d (= (def.kind d) def-field))
@@ -934,18 +1007,19 @@
     [(kind-int) (node-whole (form-int-value form))]
     [(kind-float) (node-float (form-float-value form))]
     [(kind-string) (node-string (form-str form))]
-    [(kind-symbol)
-     (let ([b (find-var vars form)])
-       (when b
-         (return (node-of (binding.type b)
-                          (instr-with op-local.get
-                                      (i64 (binding.local b))))))
-       (let ([d (lib-ref (form-atom form))])
-         (cond
-           [(and d (= (def.kind d) def-const)) (konst-node d)]
-           [d (oops (string-of (str (name-of form)) " is not a value"))]
-           [else
-            (oops (string-of (str (name-of form)) " is not defined"))])))]
+    [(kind-symbol kind-ident)
+     (let ([(b d) (resolve form vars)]
+           [op (word-instr (form-atom form))])
+       (cond
+         [b
+          (node-of (binding.type b)
+                   (instr-with op-local.get (i64 (binding.local b))))]
+         [(and d (= (def.kind d) def-const)) (konst-node d)]
+         [d (oops (string-of (str (name-of form)) " is not a value"))]
+         ;; an instruction that takes nothing may be written bare
+         [(and (>= op 0) (!= (instr-shape op) shape-memarg))
+          (ex-instr op 0 vars)]
+         [else (oops (string-of (str (name-of form)) " is not defined"))]))]
     [(kind-pair) (ex-pair form vars hint)]
     [else (oops "what is here is no form")]))
 
@@ -957,7 +1031,7 @@
     (let ([was cur-fn]
           [lazy lazy-ok]
           [vars 0])
-      (set! cur-fn f)
+      (in-fn! f)
       ;; memory may be placed, now that the function is in the module
       (lazy-ok! 1)
       (for (i 0 (fn.params f))
@@ -971,4 +1045,4 @@
             (let ([(first last) (stmt-row body "the function")])
               (set! (fn.code f) first))))
       (lazy-ok! lazy)
-      (set! cur-fn was))))
+      (in-fn! was))))

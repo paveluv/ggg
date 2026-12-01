@@ -3342,12 +3342,15 @@
        v)]))
 
 ;; Returns a procedure that returns a form's value once memory may be
-;; placed, read in the library and at the place where the form is.
+;; placed, read in the library and at the place where the form is:
+;; whoever names it first, an inline function of another library even,
+;; it is that library's code.
 (define (later-value form who)
   (let ([lib *lib*] [where *cur-where*])
     (lambda ()
       (fluid-let ([*lib* lib]
                   [*cur-fn* #f]
+                  [*code-lib* #f]
                   [*cur-where* where]
                   [*cur-forms* '()]
                   [*local-names* #f]
@@ -4231,6 +4234,13 @@
 ;; (macro name [(name pattern ...) template ...] ...) one of several.
 (define-definer (macro form)
   (want-parts form 2 "(macro (name pattern ...) template ...)")
+  ;; a use of it among the definitions would be the word, and not the
+  ;; macro
+  (let ([name (if (pair? (cadr form)) (caadr form) (cadr form))])
+    (when (hashtable-ref *definers* name #f)
+      (schwa-error "~s is a word that defines, and no macro can have its \
+                    name"
+                   name)))
   (let ([head (cadr form)])
     (if (pair? head)
         (def! (car head)

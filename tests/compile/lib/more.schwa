@@ -1,0 +1,22 @@
+;;; tests/compile/lib/more.schwa — a library that takes some names of
+;;; an import and leaves others, for the two compilers to build alike
+;;; (tests/compile/imports.schwa).
+
+(library (tests compile lib more)
+  (layer 1)
+  (import (only (tests compile lib kit) define-counter
+                define-shared-counter)
+          (except (tests compile lib shapes) corners spot))
+  (export hidden more-area))
+
+(define-shared-counter visits)
+(define-counter private)
+
+(func (hidden) -> i32
+  (private-count!))
+
+;; spot is left out, and its fields with it: these are its own
+(const sides 3)
+
+(func (more-area [spot.w i32] [spot.h i32]) -> i32
+  (* spot.w spot.h sides))

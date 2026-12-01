@@ -1,0 +1,55 @@
+;;; tests/compile/lib/shapes.schwa — a library for the two compilers to
+;;; build alike (tests/compile/imports.schwa): a layout that is
+;;; exported, names that are not, macros that write those, and schwa's
+;;; own macros in use.
+
+(library (tests compile lib shapes)
+  (layer 0)
+  (export spot spot-set! spot-area spot-grow! corners shape-name
+          twice-area clamp-low! shapes-used))
+
+(layout spot [x i32] [y i32] [w i32] [h i32])
+
+;; the library's own, which no importer sees
+(const least 1)
+(buffer used 4)
+(const used-end (+ used 4))
+(data names i32 "box" "ring" "blade")
+
+;; another library has a helper too, and the module a third
+(func (helper [n i32]) -> i32
+  (if (< n least) least n))
+
+(func (spot-set! [p i32] [w i32] [h i32])
+  (set! (spot.w p) (helper w))
+  (set! (spot.h p) (helper h))
+  (inc! (i32.load used)))
+
+(func (spot-area [p i32]) -> i32
+  (* (spot.w p) (spot.h p)))
+
+(func (spot-grow! [p i32] [by i32])
+  (unless (= by 0)
+    (inc! (spot.w p) by)
+    (dec! (spot.h p) (- 0 by)))
+  (when (one-of by 1 2 3)
+    (inc! (i32.load used))))
+
+(const corners 4)
+
+(func (shape-name [i i32]) -> i32
+  (cond [(< i 0) "none"]
+        [(< i 3) (i32.load (+ names (* i 4)))]
+        [else "many"]))
+
+;; macros whose words are this library's: helper and least are not
+;; their users' to see, and mean what they do here
+(macro (twice-area p)
+  (* 2 (helper (spot-area p)) least))
+
+(macro (clamp-low! place)
+  (when (< place least)
+    (set! place least)))
+
+(func (shapes-used) -> i32
+  (+ (i32.load used) (- used-end used)))

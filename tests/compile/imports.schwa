@@ -1,0 +1,51 @@
+;;; tests/compile/imports.schwa — libraries: what an import brings, all
+;;; of it or some, what a library hands on, the names that are a
+;;; library's own, and schwa's own macros, which every file has. For
+;;; the compiler in schwa to build as the compiler that Chez runs does.
+
+(module (tests compile imports)
+  (import (tests compile lib kit)
+          (only (tests compile lib shapes) spot-grow! shape-name
+                clamp-low! shapes-used)
+          (except (tests compile lib more) more-area)
+          (internals (tests compile lib more))))
+
+(buffer here (size-of spot))
+
+;; a third helper: each library's is its own
+(func (helper [n i32]) -> i32
+  (* n 3))
+
+(func (area [w i32] [h i32]) -> i32
+  (spot-set! here w h)
+  (spot-grow! here 2)
+  (+ (spot-area here) (kit-area here) (helper corners)))
+
+;; a macro of another library's sets this one's variable, by a
+;; constant that only the other library sees
+(func (low [n i32]) -> i32
+  (clamp-low! n)
+  n)
+
+(func (named [i i32]) -> i32
+  (shape-name i))
+
+(func (visits) -> i32
+  (+ (visits-count!) (hidden) (private-count!) (more-area 2 3)))
+
+(func (used) -> i32
+  (shapes-used))
+
+;; a macro of a library's writes definitions here
+(define-counter calls)
+
+(func (called) -> i32
+  (cond [(> (calls-count!) 2) (calls-count!)]
+        [else 0]))
+
+(expose "area" area)
+(expose "low" low)
+(expose "named" named)
+(expose "visits" visits)
+(expose "used" used)
+(expose "called" called)

@@ -1,0 +1,29 @@
+;;; tests/compile/lib/kit.schwa — a library above another, for the two
+;;; compilers to build alike (tests/compile/imports.schwa): it hands on
+;;; names that it imports, has a helper of its own, and has macros that
+;;; write definitions.
+
+(library (tests compile lib kit)
+  (layer 1)
+  (import (tests compile lib shapes))
+  (export spot spot-set! spot-area twice-area corners
+          kit-area define-counter define-shared-counter))
+
+;; its own helper, which twice-area's is not
+(func (helper [n i32]) -> i32
+  (+ n 1))
+
+(func (kit-area [p i32]) -> i32
+  (helper (twice-area p)))
+
+;; (define-counter name) defines a count and a function that counts
+(macro (define-counter name)
+  (buffer <name>-count 4)
+  (func (<name>-count!) -> i32
+    (inc! (i32.load <name>-count))
+    (i32.load <name>-count)))
+
+;; and the same, exported from the library that uses it
+(macro (define-shared-counter name)
+  (define-counter name)
+  (export <name>-count!))
