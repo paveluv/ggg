@@ -35,7 +35,7 @@
           (schwa words) (schwa defs) (schwa macro))
   (export expand-fn! expand-new! const-node const-whole data-bytes
           data-size node lit? str? struct-slots array-elem ref-fns
-          headed?
+          headed? made-init vector-init ex-keep! ex-back!
           label type-of-name konst-instr))
 
 ;; A form's name, for a message.
@@ -1328,17 +1328,160 @@
         [else (return args)])
       (set! args (form-cdr args)))))
 
-;; An instruction that reads or writes memory: after its name may come
-;; offset=n and align=n, and then come its operands. `last`, if not 0,
-;; is one more operand: the value of a store that set! made of a load.
+;;; The module has a memory of its own, which is what an address means
+;;; where nothing else is said. A library may define others: each is its
+;;; own run of bytes from 0, which no address of another reaches. The
+;;; instructions that read and write memory take such a memory's name
+;;; first:
+;;;
+;;;   (i32.load scratch p)            (i32.store scratch offset=4 p x)
+;;;   (memory.size scratch)           (memory.grow scratch pages)
+;;;   (memory.fill scratch at byte n)
+;;;   (memory.copy to from at-to at-from n)
+;;;
+;;; memory.copy names both memories, or neither; 0 there is the module's
+;;; own, as it is in WAT. An address of a memory whose addresses are
+;;; i64 is an i64, and so are its sizes.
+
+;; Returns the memory that x names, or 0: a memory's name, unless a
+;; variable has the name.
+(func (memory-named [x i32] [vars i32]) -> i32
+  (unless (form-id? x) (return 0))
+  (let ([(b d whose) (resolve x vars)])
+    (when (or b (= d 0) (!= (def.kind d) def-memory)) (return 0))
+    (ref! d)
+    d))
+
+;; The type of an address of a memory, the module's own if m is 0: an
+;; i32, or an i64 in a memory that says so.
+(inline (address-type [m i32]) -> i32
+  (if (and m (memdef.wide m)) t-i64 t-i32))
+
+;; Says in an instruction that goes to memory which memory it is of:
+;; beside its alignment, where the module's own is not said at all. The
+;; memory is a definition until the module is linked.
+(func (in-memory! [i i32] [m i32])
+  (when m
+    (set! (instr.b i) (bit-or (instr.b i) 64 (shl (i64-u m) 8)))))
+
+;; An instruction that reads or writes memory takes, in this order: a
+;; memory's name, if it means another than the module's own; offset=n
+;; and align=n, if any; and its operands, the address first. `last`, if
+;; not 0, is one more operand: the value of a store that set! made of a
+;; load.
 (func (ex-memory [op i32] [args i32] [last i32] [vars i32]) -> i32
   (let ([i (instr-new c-who op)]
-        [(types count) (instr-types op)])
+        [(types count) (instr-types op)]
+        [m (if args (memory-named (form-car args) vars) 0)])
     (set! (instr.b i) (i64 (instr-align op)))
+    (set! args (take-memargs i (if m (form-cdr args) args)))
+    (in-memory! i m)
+    (when count (i32.store types (address-type m)))
     (set! (instr.args i)
-          (ex-operands (instr-name op) (take-memargs i args) last types count
-                       vars))
+          (ex-operands (instr-name op) args last types count vars))
     (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
+
+;; An instruction on a memory, which names it first and takes addresses
+;; of its type; of the module's own memory it is as the table has it.
+(func (ex-memory-instr [op i32] [form i32] [vars i32]) -> i32
+  (let ([m (if (form-cdr form)
+               (memory-named (form-car (form-cdr form)) vars)
+               0)])
+    (when (= m 0) (return (ex-instr op (form-cdr form) vars)))
+    (let ([at (address-type m)]
+          [i (instr-with op (i64-u m))]
+          [types (mem-alloc c-who 12)]
+          [count 0])
+      (case op
+        [(op-memory.grow)
+         (i32.store types at)
+         (set! count 1)]
+        [(op-memory.fill)
+         (i32.store types at)
+         (i32.store offset=4 types t-i32)
+         (i32.store offset=8 types at)
+         (set! count 3)]
+        [else (nop)])
+      (set! (instr.args i)
+            (ex-operands (instr-name op) (form-cdr (form-cdr form)) 0 types
+                         count vars))
+      (node-of (if (= op op-memory.fill) t-void at) i))))
+
+;; Returns the memory that memory.copy names: a memory's, or 0 for the
+;; module's own.
+(func (copied-memory [x i32] [vars i32]) -> i32
+  (let ([m (memory-named x vars)])
+    (unless (or m (and (= (form-kind x) kind-int)
+                       (= (form-int-value x) 0)))
+      (oops (string-of "memory.copy: "
+                       (str (if (form-id? x) (name-of x) "what it names"))
+                       " is not a memory")))
+    m))
+
+(func (ex-memory-copy [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 6)
+    (return (ex-instr op-memory.copy (form-cdr form) vars)))
+  (let ([to (copied-memory (form-car (form-cdr form)) vars)]
+        [from (copied-memory (form-car (form-cdr (form-cdr form))) vars)]
+        [types (mem-alloc c-who 12)]
+        [i (instr-new c-who op-memory.copy)])
+    (i32.store types (address-type to))
+    (i32.store offset=4 types (address-type from))
+    ;; so many bytes as the narrower of the two can say
+    (i32.store offset=8 types
+               (if (and (= (address-type to) t-i64)
+                        (= (address-type from) t-i64))
+                   t-i64
+                   t-i32))
+    (set! (instr.a i) (i64-u to))
+    (set! (instr.b i) (i64-u from))
+    (set! (instr.args i)
+          (ex-operands "memory.copy" (form-cdr (form-cdr (form-cdr form))) 0
+                       types 3 vars))
+    (node-of t-void i)))
+
+;;; -- data kept aside
+
+(func (aside-named [id i32] [who i32]) -> i32
+  (let ([d (if (form-id? id) (lookup id) 0)])
+    (unless (and d (= (def.kind d) def-aside))
+      (oops (string-of (str who) ": "
+                       (str (if (form-id? id) (name-of id) "that"))
+                       " is not data kept aside")))
+    (ref! d)
+    d))
+
+;; (memory.init data to from n) puts n bytes of data that is kept aside,
+;; from its byte `from` on, in memory at `to`; (data.drop data) lets the
+;; data go, after which there is none of it to put anywhere. Into
+;; another memory than the module's own it is (memory.init memory data
+;; to from n).
+(func (ex-memory-init [form i32] [vars i32]) -> i32
+  (let ([m (if (form-cdr form)
+               (memory-named (form-car (form-cdr form)) vars)
+               0)]
+        [rest (if m (form-cdr (form-cdr form)) (form-cdr form))])
+    (unless (= (form-length rest) 4)
+      (oops "memory.init: it is (memory.init data to from n)"))
+    (let ([d (aside-named (form-car rest) "memory.init")]
+          [types (mem-alloc c-who 12)]
+          [i (instr-new c-who op-memory.init)])
+      (i32.store types (address-type m))
+      (i32.store offset=4 types t-i32)
+      (i32.store offset=8 types t-i32)
+      (set! (instr.a i) (i64-u d))
+      (set! (instr.b i) (i64-u m))
+      (set! (instr.args i)
+            (ex-operands "memory.init" (form-cdr rest) 0 types 3 vars))
+      (node-of t-void i))))
+
+(func (ex-data-drop [form i32]) -> i32
+  (unless (= (form-length form) 2)
+    (oops "data.drop: it is (data.drop data)"))
+  (node-of t-void
+           (instr-with op-data.drop
+                       (i64-u (aside-named (form-car (form-cdr form))
+                                           "data.drop")))))
 
 ;; An instruction that names a lane of a vector: the lane comes first,
 ;; a number known as the module is built, after the offset and align of
@@ -1353,9 +1496,13 @@
         [lanes (if (lanes-of-name (instr-name op))
                    (lanes-count (lanes-of-name (instr-name op)))
                    (shr 16 (instr-align op)))])
+    ;; one that goes to memory may name a memory first, as a load does
     (when to-memory
-      (set! (instr.b i) (i64 (instr-align op)))
-      (set! args (take-memargs i args)))
+      (let ([m (if args (memory-named (form-car args) vars) 0)])
+        (set! (instr.b i) (i64 (instr-align op)))
+        (set! args (take-memargs i (if m (form-cdr args) args)))
+        (in-memory! i m)
+        (i32.store types (address-type m))))
     (when (= args 0)
       (oops (string-of (str name) " takes a lane first")))
     (let ([lane (const-whole-in (form-car args) vars "a lane")])
@@ -1998,20 +2145,42 @@
 ;; jumping and that nothing leaves never ends: it can stand where a
 ;; value is wanted, as a return can.
 (func (ex-block [form i32] [vars i32] [hint i32]) -> i32
-  (let ([loop (= (form-atom (form-car form)) w-loop)]
+  (let ([kind (form-atom (form-car form))]
+        [loop (= kind w-loop)]
         [rest (form-cdr form)]
         [was labels]
+        [key 0]
+        [catches 0]
+        [count 0]
         [l 0])
     (when (and rest (form-id? (form-car rest)))
-      (set! l (label-new (form-car rest) loop hint))
-      (set! labels l)
+      (set! key (form-car rest))
       (set! rest (form-cdr rest)))
+    ;; what a try_table catches goes to blocks around it, not to itself
+    (when (= kind w-try_table)
+      (let ([c rest])
+        (while (and c (table-catch? (form-car c)))
+          (inc! count)
+          (set! c (form-cdr c))))
+      (set! catches (mem-alloc c-who (max 12 (* 12 count))))
+      (for (i 0 count)
+        (ex-catch! (form-car rest) (+ catches (* 12 i)))
+        (set! rest (form-cdr rest))))
+    (when key
+      (set! l (label-new key loop hint))
+      (set! labels l))
     (let ([body (materialize (ex-body rest vars hint) hint)]
           [t (node.type body)]
           [carried (if (and l (not loop)) (label.type l) 0)]
-          [block (instr-with (if loop op-loop op-block) type-none)])
+          [block (instr-with (case kind
+                               [(w-loop) op-loop]
+                               [(w-try_table) op-try_table]
+                               [else op-block])
+                             type-none)])
       (set! labels was)
       (set! (instr.b block) (i64-u l))
+      (set! (instr.count block) count)
+      (set! (instr.other block) catches)
       (cond
         [(valued? carried)
          (let ([(first last) (tail-row body carried "the end of a block")])
@@ -2030,6 +2199,55 @@
          (set! (instr.body block) (node.first body))
          (node-of (if (and (= t t-never) (= carried 0)) t-never t-void)
                   block)]))))
+
+;; Whether a form is a clause of a try_table.
+(func (table-catch? [x i32]) -> i32
+  (or (headed? x w-catch) (headed? x w-catch_all)
+      (headed? x w-catch_ref) (headed? x w-catch_all_ref)))
+
+;; (try_table (catch tag label) ... (catch_all label) form ...), as WAT
+;; has it: a block whose forms are tried. An exception of the tag that
+;; they throw jumps to the label, carrying the tag's values there as a
+;; br would; catch_all takes any other, and carries nothing. catch_ref
+;; and catch_all_ref carry the exception itself as well, an exnref,
+;; last: for (throw_ref e) to throw on. The labels are of blocks around
+;; the try_table.
+;;
+;; Reads a clause into three words: which of catch, catch_ref,
+;; catch_all and catch_all_ref it is, 0 to 3; its tag, or 0; and its
+;; label.
+(func (ex-catch! [clause i32] [at i32])
+  (let ([word (form-atom (form-car clause))]
+        [who (atom-str c-atoms (form-atom (form-car clause)))]
+        [ref (one-of word w-catch_ref w-catch_all_ref)]
+        [all (one-of word w-catch_all w-catch_all_ref)])
+    (unless (= (form-length clause) (if all 2 3))
+      (oops (string-of "try_table: it is (catch tag label) or (catch_all "
+                       "label)")))
+    (let ([t (if all 0 (tag-named (form-car (form-cdr clause)) who))]
+          [l (find-label (list-last clause) who)])
+      (cond
+        [all (label-carry! l (if ref t-exnref t-void) who)]
+        [else
+         (ref! t)
+         (let ([n (tagdef.params t)]
+               [types (mem-alloc c-who (shl (+ (tagdef.params t) 1) 2))])
+           (memory.copy types (tagdef.param-types t) (shl n 2))
+           (i32.store (+ types (shl n 2)) t-exnref)
+           (label-carry! l (several-of types (if ref (+ n 1) n)) who))])
+      (i32.store at (+ (if all 2 0) (if ref 1 0)))
+      (i32.store offset=4 at t)
+      (i32.store offset=8 at l))))
+
+;; (throw_ref e) throws on an exception that was caught, which e is.
+(func (ex-throw-ref [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 2)
+    (oops "throw_ref: it is (throw_ref exception)"))
+  (let ([i (instr-new c-who op-throw_ref)])
+    (set! (instr.args i)
+          (co (ex (form-car (form-cdr form)) vars t-exnref) t-exnref
+              "throw_ref"))
+    (node-of t-never i)))
 
 ;; Notes that a jump to a block carries t, a type or t-void. The first
 ;; jump to a block that carries any says what the block's value is; the
@@ -3249,6 +3467,110 @@
             (co (ex (list-last form) vars 0) (family-top t) who))
       (node-of (if cast t t-i32) i))))
 
+;; (br_on_cast label type r) leaves the block if r is of the type,
+;; carrying it there as the type; if it isn't, r is left here. Of a
+;; type's name alone, r is of the type if it is one, and not none.
+;; (br_on_cast_fail label type r) leaves if r is not of the type,
+;; carrying r as it was, and leaves r here as the type if it is.
+(func (ex-br-on-cast [form i32] [vars i32] [fail i32]) -> i32
+  (let ([who (if fail "br_on_cast_fail" "br_on_cast")])
+    (unless (= (form-length form) 4)
+      (oops (string-of (str who) ": it is (" (str who)
+                       " label type reference)")))
+    (let ([(named written)
+           (cast-type (form-car (form-cdr (form-cdr form))) who)]
+          [l (find-label (form-car (form-cdr form)) who)]
+          [t (if written named (nonnull-of named))]
+          [n (ref-operand (list-last form) vars who)]
+          [from (node.type n)]
+          ;; what r is if it is not of the type: itself, and not none if
+          ;; none is of the type
+          [rest (if (nonnull? t) from (nonnull-of from))]
+          [i (instr-new c-who (if fail op-br_on_cast_fail op-br_on_cast))])
+      (unless (type-fits? t from)
+        (oops (string-of (str who) ": " (str (type-name t))
+                         " is no kind of " (str (type-name from)))))
+      (label-carry! l (if fail rest t) who)
+      ;; whether each may be none, and the label; the two types are
+      ;; written when the module is linked
+      (set! (instr.a i)
+            (bit-or (i64 (bit-or (if (nonnull? from) 0 1)
+                                 (if (nonnull? t) 0 2)))
+                    (shl (i64-u l) 8)))
+      (set! (instr.b i) (bit-or (i64-u from) (shl (i64-u t) 32)))
+      (set! (instr.args i) (node.first n))
+      (node-of (if fail t rest) i))))
+
+;; Checks that an array's elements can be made of data, which is bytes,
+;; or of elements, which are functions.
+(func (array-holds! [d i32] [elems i32] [who i32])
+  (let ([type (slot.type (array-elem d))])
+    (if elems
+        (unless (type-fits? t-funcref type)
+          (oops (string-of (str who) ": the array holds "
+                           (str (type-name type))
+                           ", and the elements are functions")))
+        (when (ref-type? type)
+          (oops (string-of (str who) ": the array holds references, and "
+                           "data is bytes"))))))
+
+;; (array.new_data type data from n) is an array of n elements whose
+;; bytes are those of data that is kept aside, from its byte `from`;
+;; (array.init_data array i data from n) puts n such elements in an
+;; array from its place i. (array.new_elem type elements from n) and
+;; (array.init_elem array i elements from n) are the same of functions
+;; that are kept aside, for an array of funcref.
+(func (ex-array-of-data [form i32] [vars i32] [elems i32]) -> i32
+  (let ([who (if elems "array.new_elem" "array.new_data")]
+        [types (mem-alloc c-who 8)])
+    (unless (= (form-length form) 5)
+      (oops (string-of (str who) ": it is (" (str who) " type "
+                       (str (if elems "elements" "data")) " from n)")))
+    (let ([d (array-named (form-car (form-cdr form)) who)]
+          [from (if elems
+                    (elems-named (form-car (form-cdr (form-cdr form))) who)
+                    (aside-named (form-car (form-cdr (form-cdr form))) who))]
+          [i (instr-new c-who (if elems op-array.new_elem op-array.new_data))])
+      (array-holds! d elems who)
+      (i32.store types t-i32)
+      (i32.store offset=4 types t-i32)
+      (set! (instr.a i) (i64-u d))
+      (set! (instr.b i) (i64-u from))
+      (set! (instr.args i)
+            (ex-operands who (form-cdr (form-cdr (form-cdr form))) 0 types 2
+                         vars))
+      (node-of (nonnull-of (ref-to d)) i))))
+
+(func (ex-array-from-data [form i32] [vars i32] [elems i32]) -> i32
+  (let ([who (if elems "array.init_elem" "array.init_data")]
+        [types (mem-alloc c-who 12)])
+    (unless (= (form-length form) 6)
+      (oops (string-of (str who) ": it is (" (str who) " array i "
+                       (str (if elems "elements" "data")) " from n)")))
+    (let ([(a d) (array-operand (form-car (form-cdr form)) vars who)]
+          [named (form-car (form-cdr (form-cdr (form-cdr form))))]
+          [from (if elems (elems-named named who) (aside-named named who))]
+          [i (instr-new c-who
+                        (if elems op-array.init_elem op-array.init_data))])
+      (array-set! d who)
+      (array-holds! d elems who)
+      (i32.store types t-i32)
+      (i32.store offset=4 types t-i32)
+      (i32.store offset=8 types t-i32)
+      (set! (instr.a i) (i64-u d))
+      (set! (instr.b i) (i64-u from))
+      ;; the array, its place, and then where in the data and how many
+      (let ([array (co a (ref-to d) who)]
+            [at (co (ex (form-car (form-cdr (form-cdr form))) vars t-i32)
+                    t-i32 who)])
+        (set! (instr.args i) array)
+        (set! (instr.next array) at)
+        (set! (instr.next at)
+              (ex-operands who
+                           (form-cdr (form-cdr (form-cdr (form-cdr form))))
+                           0 types 2 vars)))
+      (node-of t-void i))))
+
 ;; (call_ref kind r operand ...) calls the function that r refers to, as
 ;; one of the signature `kind`: no table is looked in, and nothing is
 ;; checked but that r is not none. (return_call_ref ...) is the same as
@@ -3638,6 +3960,96 @@
 (func (konst-instr [k i32] [type i32] [who i32]) -> i32
   (co (konst-node k) type who))
 
+;;; ---------------------------------------------------------------- made
+;;; A global's first value is known as the module is built, or else it
+;;; is made as the module is, of constants: the host's globals that
+;;; aren't set, and numbers, added, taken away and multiplied; and a
+;;; reference to a function, or to a struct, an array or a small number
+;;; made of those. The instructions that make it are the module's, with
+;;; the global.
+
+;; Whether an instruction, with its operands, is one that such a value
+;; is made of.
+(func (constant-instr? [i i32]) -> i32
+  (case (instr.op i)
+    [(op-i32.const op-i64.const op-f32.const op-f64.const op-v128.const
+      op-ref.null op-ref.func)
+     1]
+    [(op-global.get)
+     (let ([g (i32 (instr.a i))])
+       (and (!= (gvar.module g) 0) (= (gvar.mutable g) 0)))]
+    [(op-i32.add op-i32.sub op-i32.mul op-i64.add op-i64.sub op-i64.mul
+      op-ref.i31 op-any.convert_extern op-extern.convert_any
+      op-struct.new op-struct.new_default op-array.new
+      op-array.new_default op-array.new_fixed)
+     (let ([operand (instr.args i)])
+       (while operand
+         (unless (constant-instr? operand) (return 0))
+         (set! operand (instr.next operand))))
+     1]
+    [else 0]))
+
+;; What the expander was in the middle of, kept for a mistake that is
+;; caught: it leaves the work where it was thrown.
+(var kept-labels i32 0)
+(var kept-inlining i32 0)
+(var kept-exit-label i32 0)
+(var kept-exit-fn i32 0)
+(var kept-code i32 0)
+(var kept-fn i32 0)
+(var kept-line i32 0)
+
+(func (ex-keep!)
+  (set! kept-labels labels)
+  (set! kept-inlining inlining)
+  (set! kept-exit-label exit-label)
+  (set! kept-exit-fn exit-fn)
+  (set! kept-code code-lib)
+  (set! kept-fn cur-fn)
+  (set! kept-line cur-line))
+
+(func (ex-back!)
+  (set! labels kept-labels)
+  (set! inlining kept-inlining)
+  (set! exit-label kept-exit-label)
+  (set! exit-fn kept-exit-fn)
+  (in-code! kept-code)
+  (in-fn! kept-fn)
+  (at-line! kept-line))
+
+;; Returns the instruction that makes a global's first value of a type,
+;; or 0 if the form is anything else than such a value.
+(func (made-init [form i32] [type i32]) -> i32
+  (ex-keep!)
+  (try
+    (let ([n (ex form 0 type)]
+          [i (node.first n)])
+      (return (if (and (not (lit? n)) (not (str? n))
+                       (if (ref-type? type)
+                           (type-fits? (node.type n) type)
+                           (= (node.type n) type))
+                       i
+                       (= (instr.next i) 0)
+                       (constant-instr? i))
+                  i
+                  0)))
+    (catch (mistake message path line)
+      (ex-back!)
+      (return 0))))
+
+;; Returns the instruction that is a global vector's first value: a
+;; vector written out, which has the global's lanes as it would
+;; anywhere, or a number for every lane; or 0. `who` is the global's
+;; name, for a mistake.
+(func (vector-init [form i32] [type i32] [who i32]) -> i32
+  (let ([n (ex form 0 type)])
+    (cond
+      [(lit? n) (lit-instr n type)]
+      [(and (node.first n) (= (instr.op (node.first n)) op-v128.const)
+            (= (instr.next (node.first n)) 0))
+       (co n type who)]
+      [else 0])))
+
 ;;; ---------------------------------------------------------------- inline
 ;;; An inline function is a function whose calls are written out where
 ;;; they are: its operands are worked out once each, in order, into
@@ -3769,7 +4181,20 @@
         [(w-if) (ex-if form vars hint)]
         [(w-set!) (ex-set form vars)]
         [(w-begin) (ex-body (form-cdr form) vars hint)]
-        [(w-block w-loop) (ex-block form vars hint)]
+        [(w-block w-loop w-try_table) (ex-block form vars hint)]
+        [(w-memory.size) (ex-memory-instr op-memory.size form vars)]
+        [(w-memory.grow) (ex-memory-instr op-memory.grow form vars)]
+        [(w-memory.fill) (ex-memory-instr op-memory.fill form vars)]
+        [(w-memory.copy) (ex-memory-copy form vars)]
+        [(w-memory.init) (ex-memory-init form vars)]
+        [(w-data.drop) (ex-data-drop form)]
+        [(w-br_on_cast) (ex-br-on-cast form vars 0)]
+        [(w-br_on_cast_fail) (ex-br-on-cast form vars 1)]
+        [(w-array.new_data) (ex-array-of-data form vars 0)]
+        [(w-array.new_elem) (ex-array-of-data form vars 1)]
+        [(w-array.init_data) (ex-array-from-data form vars 0)]
+        [(w-array.init_elem) (ex-array-from-data form vars 1)]
+        [(w-throw_ref) (ex-throw-ref form vars)]
         [(w-br) (ex-br form vars)]
         [(w-br_if) (ex-br-if form vars)]
         [(w-br_table) (ex-br-table form vars)]
@@ -3864,6 +4289,8 @@
              [(and d (= (def.kind d) def-const)
                    (= (konst.what d) what-whole) (konst.size d))
               (node-whole (i64 (konst.size d)))]
+             [(and d (= (def.kind d) def-aside))
+              (node-whole (i64 (asidedef.size d)))]
              [else (oops "size-of is of a layout, or of data")]))]
         [else
          ;; what is defined, and failing that an instruction by its name

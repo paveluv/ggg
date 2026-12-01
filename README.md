@@ -736,8 +736,8 @@ a game has none of it. Chez builds it until it can build itself.
   and it builds itself: the module it makes of its own sources is the
   one that Chez's makes of them, to the byte, and built by itself it
   builds itself the same again. It takes a twentieth of a second to
-  build its 10,000 lines under Node, start to finish, where Chez's
-  takes seven times that.
+  build its 11,000 lines under Node, start to finish, where Chez's
+  takes more than six times that.
 
   What it has: functions, calls and inline functions; numbers and every
   operator of them, the conversions, and what is worked out of numbers
@@ -776,12 +776,21 @@ a game has none of it. Chez builds it until it can build itself.
   type is a record until the module is linked, when its type has a
   number.
 
-  What it doesn't have yet is what only the unit tests use: a jump on
-  what a reference turns out to be, and an array made of data or of
-  elements kept aside; a global reference's first value; a memory
-  besides the module's own, and data kept aside for one; a memory or a
-  global that the host gives. Until it has them Chez's builds the unit
-  tests, and `./build` still runs Chez's.
+  And the last of the language, which only the unit tests use: a jump
+  on what a reference turns out to be, and an array made of data or of
+  elements kept aside; `try_table` as WAT has it, with the exception
+  itself as a value; memories besides the module's own, one with
+  addresses that are i64, and data kept aside; a global and a memory
+  that the host gives; and a global's first value that is made as the
+  module is, of constants, or is a vector.
+
+  So it has all of the language, and every program of the tree comes
+  out of it as the module that Chez's makes, to the byte: the apps, the
+  game and the tests, the unit tests among them, which it builds in
+  four hundredths of a second where Chez's takes a quarter of one.
+  `./build` still runs Chez's: Chez builds the compiler in schwa the
+  first time, and the checks of what the compiler refuses
+  (`tests/meta.ss`) are of Chez's.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
@@ -799,8 +808,8 @@ runs it. The table of instructions is held to Chez's (`tests/meta.ss`).
 And the two compilers build every file of `tests/compile/`, which must
 come out the same module, to the byte (`tests/compile.sh`): a file is
 added there for each part of the language that the compiler in schwa
-learns. The same test has it build the game, the apps and four of
-the tests' programs, and itself, twice over. For that the
+learns. The same test has it build every program of the tree, the
+apps, the game and the tests, and itself, twice over. For that the
 compiler that Chez runs works in the order written, where Chez's own
 `map` goes through a list from its end.
 

@@ -1191,6 +1191,15 @@
   '((ggg math))
   '(var plain i32 1)
   '(var made i32 (+ plain 1)))
+(check-user "a global vector's first value has its lanes" "wants f32x4"
+  '((ggg math))
+  '(var made f32x4 (i32x4 1 2 3 4)))
+(check-user "or is a number for each" #f '((ggg math))
+  '(var made f32x4 1.5)
+  '(var whole v128 (v128.const i32x4 1 2 3 4)))
+(check-user "and a number says no lanes of its own" "lanes aren't said"
+  '((ggg math))
+  '(var made v128 1))
 (check-user "a start takes nothing" "takes nothing" '((ggg math))
   '(func (f [x i32]) (nop))
   '(start f))

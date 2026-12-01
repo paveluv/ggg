@@ -1,0 +1,20 @@
+;;; tests/compile/lib/rooms.schwa — a library with a memory of its own
+;;; and data kept aside, for the two compilers to build alike
+;;; (tests/compile/memories.schwa).
+
+(library (tests compile lib rooms)
+  (layer 0)
+  (export attic attic-word fill-attic! greeting-bytes))
+
+(memory attic 1)
+(data-aside greeting-bytes u8 104 101 108 108 111)
+
+;; the library's own, which nobody else names
+(memory cellar 2 4)
+
+(func (attic-word [at i32]) -> i32
+  (+ (i32.load attic at) (i32.load8_u cellar at)))
+
+(func (fill-attic! [byte i32])
+  (memory.fill attic 0 byte 64)
+  (memory.init cellar greeting-bytes 0 0 5))

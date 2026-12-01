@@ -3896,12 +3896,14 @@
                 [else 'null])]
              [(or (eq? type 'v128) (lanes-type? type))
               (want-init)
+              ;; a number is in every lane; and a vector written out
+              ;; has the global's lanes, as it would anywhere
               (let ([n (ex (car init) '() type)])
                 (cond
-                  [(lit? n) (lit-value n)]
+                  [(lit? n) (lit->wat (lit-value n) type)]
                   [(and (pair? (node-wat n))
                         (eq? (car (node-wat n)) 'v128.const))
-                   (node-wat n)]
+                   (co n type (cadr form))]
                   [else
                    (schwa-error "~s is a vector, whose first value is \
                                  written out"
@@ -4964,9 +4966,11 @@
                                [else 'memory])
                         ,(cdr e)))))
      (reverse *exports*))
-    ;; the functions that a reference is taken of
-    (when (pair? *ref-fns*)
-      (field `(elem declare func ,@(reverse *ref-fns*))))
+    ;; the functions that a reference is taken of, of those that the
+    ;; module holds: a global that nothing reaches may have named one
+    (let ([held (filter (lambda (f) (memq f fns)) (reverse *ref-fns*))])
+      (when (pair? held)
+        (field `(elem declare func ,@held))))
     ;; elements kept aside
     (for-each
      (lambda (e)

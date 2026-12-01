@@ -157,6 +157,42 @@
     [(ref.test (ref null named-spot) p) 0.0]
     [else (spot.x (ref.cast (ref null spot) p))]))
 
+;; --- a jump on what a reference turns out to be
+
+;; the jump carries the spot as the kind that it turned out to be
+(func (z-of [p spot]) -> f32
+  (spot3.z
+   (block deeper
+     (drop (br_on_cast deeper spot3 p))
+     (return 0.0))))
+
+;; and is taken by what is not of the kind
+(func (z-or-x [p (ref spot)]) -> f32
+  (spot.x
+   (block shallow
+     (return (spot3.z (br_on_cast_fail shallow spot3 p))))))
+
+;; to a type that is written out, with none or without it, and of the
+;; wide kinds
+(func (cast-kinds [r anyref]) -> i32
+  (drop
+   (block other
+     (drop
+      (block is-spot
+        (drop
+         (block is-small
+           (drop
+            (block is-row
+              (drop (br_on_cast is-spot (ref null spot) r))
+              (drop (br_on_cast is-small i31ref r))
+              (drop (br_on_cast is-row (ref array) r))
+              (drop (br_on_cast_fail other (ref null struct) r))
+              (return 4)))
+           (return 3)))
+        (return 2)))
+     (return 1)))
+  0)
+
 ;; --- arrays
 
 (func (octets-of [n i32]) -> (ref octets)
@@ -293,6 +329,23 @@
         [leaf (struct.new node f (ref.null node) (ref.null node))])
     (count-nodes (struct.new node f leaf leaf) 0)))
 
+;; --- arrays made of data that is kept aside, and of functions
+
+(data-aside letters u8 104 105 33 0)
+(elem-aside doings double triple)
+
+(func (texts) -> i32
+  (let ([text (array.new_data octets letters 0 3)]
+        [fixed (array.new_data fixed-octets letters 1 2)]
+        [wide (array.new_data shorts letters 0 2)]
+        [calls (array.new_elem callbacks doings 0 2)])
+    (array.init_data text 1 letters 2 1)
+    (array.set calls 0 (ref.null func))
+    (array.init_elem calls 0 doings 1 1)
+    (+ (array.len text) (array.get text 0) (array.get fixed 1)
+       (array.get wide 1) (array.len calls)
+       (ref.is_null (array.get calls 0)))))
+
 ;; --- none, and what can't be none
 
 (func (first-some [a spot] [b spot]) -> (ref spot)
@@ -389,6 +442,10 @@
 (expose "deep" deep)
 (expose "kinds" kinds)
 (expose "deepest" deepest)
+(expose "z-of" z-of)
+(expose "z-or-x" z-or-x)
+(expose "cast-kinds" cast-kinds)
+(expose "texts" texts)
 (expose "octets-of" octets-of)
 (expose "array-sums" array-sums)
 (expose "wide-sums" wide-sums)

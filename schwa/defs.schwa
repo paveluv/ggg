@@ -38,19 +38,21 @@
    c-table-fns fn-slot! table-used table-used!
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
+   own-memory-given own-memory-given!
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
    def def-fn def-const def-field def-layout def-macro def-global def-sig
    def-tag def-alias def-table def-elems def-struct def-array def-sigref
-   def-accessor
+   def-accessor def-aside def-memory
    fn fn-new
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    tabledef table-new placed elemdef elems-new
+   asidedef aside-new memdef memory-new
    slot structdef struct-new arraydef array-new sigref sigref-of
    accessor accessor-new
    ;; names
@@ -385,6 +387,7 @@
   (set! c-severals (vec-new who 4))
   (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
+  (set! own-memory-given 0)
   (set! start-fn 0)
   (set! c-exports (vec-new who (size-of export-entry)))
   (set! c-segments (vec-new who (size-of segment)))
@@ -516,7 +519,7 @@
 
 (consts 1 def-fn def-const def-field def-layout def-macro def-global
         def-sig def-tag def-alias def-table def-elems def-struct def-array
-        def-sigref def-accessor)
+        def-sigref def-accessor def-aside def-memory)
 
 ;; Returns a new definition of a kind, in the library being loaded: a
 ;; record of `size` bytes, all zeros but for what every one has.
@@ -632,7 +635,10 @@
 ;; own library's code sets. Its first value is a constant with no name,
 ;; which may wait for memory as any constant may: it is worked out when
 ;; the module is linked, if the module holds the global.
-(def-record gvar [type i32] [mutable i32] [init i32])
+(def-record gvar [type i32] [mutable i32] [init i32]
+  [module i32] [field i32]              ; of one that the host gives
+  [made i32])                           ; a first value that is made as
+                                        ; the module is: instructions
 
 (func (gvar-new [atom i32] [line i32] [type i32] [init i32]) -> i32
   (let ([g (def-new (size-of gvar) def-global atom line)])
@@ -688,6 +694,31 @@
     (set! (elemdef.count e) count)
     (set! (elemdef.fns e) fns)
     e))
+
+;; Data that is kept aside: bytes that are in no memory until code puts
+;; them there.
+(def-record asidedef [bytes i32] [size i32])
+
+(func (aside-new [atom i32] [line i32] [bytes i32] [size i32]) -> i32
+  (let ([d (def-new (size-of asidedef) def-aside atom line)])
+    (set! (asidedef.bytes d) bytes)
+    (set! (asidedef.size d) size)
+    d))
+
+;; A memory besides the module's own: its pages as the module starts,
+;; the most it may grow to, or -1, and whether its addresses are i64.
+;; One that the host gives has the names it is given by.
+(def-record memdef
+  [wide i32] [pages i64] [most i64]
+  [module i32] [field i32])
+
+(func (memory-new [atom i32] [line i32] [wide i32] [pages i64] [most i64])
+  -> i32
+  (let ([m (def-new (size-of memdef) def-memory atom line)])
+    (set! (memdef.wide m) wide)
+    (set! (memdef.pages m) pages)
+    (set! (memdef.most m) most)
+    m))
 
 ;;; ---------------------------------------------------------------- collected
 ;;; What the collector keeps: a struct or an array is made where the
@@ -894,6 +925,13 @@
 
 (func (shared-pages! [pages i32])
   (set! shared-pages pages))
+
+;; Whether the module's own memory is one that the host gives it, and
+;; doesn't make.
+(var own-memory-given i32 0)
+
+(func (own-memory-given!)
+  (set! own-memory-given 1))
 
 (func (start-fn! [f i32])
   (set! start-fn f))

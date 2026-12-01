@@ -1,0 +1,112 @@
+;;; tests/compile/lent.schwa — what the host gives besides functions:
+;;; its globals, read and set, and a memory of its own, with which the
+;;; module's own memory is the host's too. And a global's first value
+;;; made as the module is, of constants: of the host's globals, a
+;;; vector written out, and references. For the compiler in schwa to
+;;; build as the compiler that Chez runs does.
+
+(module (tests compile lent))
+
+(signature (unary [x i32]) -> i32)
+(struct spot [x f32] [y f32])
+(struct link [value i32] [next link])
+(array octets u8)
+(array spots spot)
+
+;; the host's come first by number, whatever order they are written in
+(var counted i32 0)
+(host-var chosen i32 "host" "chosen")
+(host-var both-set (mut i32) "host" "shared")
+(host-var wide-one i64 "host" "wide")
+(host-var a-float (mut f64) "host" "float")
+(host-var a-thing externref "host" "thing")
+(host-var never-read i32 "host" "never")
+
+;; a first value made of what the host gives
+(var from-chosen i32 (+ (* chosen 2) 1))
+(var from-wide i64 (- (* wide-one wide-one) 5))
+(var plain i32 (+ 40 2))
+
+;; a memory of the host's, and one of the module's after it
+(host-memory lent 1 2 "host" "lent")
+(host-memory far-lent i64 1 "host" "far")
+(memory own 1)
+(data primes i32 2 3 5 7)
+(const hello "given")
+
+(func (doubled [x i32]) -> i32
+  (* 2 x))
+
+(func (tripled [x i32]) -> i32
+  (* 3 x))
+
+(func (never-called [x i32]) -> i32
+  x)
+
+;; a global reference begins as none, or as what is made of constants
+;; as the module is: then its type may be one that can't be none
+(var home (ref spot) (struct.new spot 3.0 4.0))
+(var first-doer (ref null unary) (ref.func unary tripled))
+(var any-doer funcref (ref.func doubled))
+(var few (ref octets) (array.new_fixed octets 1 2 3))
+(var many (ref octets) (array.new octets 9 100))
+(var blank (ref octets) (array.new_default octets 4))
+(var tiny i31ref (ref.i31 -7))
+(var chain link (struct.new link 5 (struct.new link 6 (ref.null link))))
+(var pair spots (array.new_fixed spots (struct.new spot 1.0 2.0)
+                                 (struct.new_default spot)))
+(var boxed externref (extern.convert_any (ref.i31 5)))
+(var none-yet spot)
+(var no-thing externref (ref.null extern))
+
+;; a global that nothing reaches, and the function that it would hold
+(var unreached funcref (ref.func never-called))
+
+;; a global may be a vector, its first value written out
+(var four-floats f32x4 (f32x4 1.0 2.0 3.0 4.0))
+(var four-ones i32x4 1)
+(var sixteen v128 (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))
+
+(func (globals) -> i32
+  (set! both-set (+ both-set chosen))
+  (set! a-float (* a-float 2.0))
+  (inc! counted)
+  (+ chosen both-set from-chosen plain counted
+     (i32 wide-one) (i32 from-wide) (i32 a-float)
+     (ref.is_null a-thing)))
+
+(func (made) -> f32
+  (set! home (struct.new spot 1.0 1.0))
+  (set! none-yet home)
+  (+ (spot.x home) (spot.y home)
+     (f32 (+ (call_ref unary first-doer 5)
+             (ref.is_null any-doer)
+             (array.get few 0) (array.len many) (array.len blank)
+             (i31.get_s tiny)
+             (link.value (link.next chain))
+             (array.len pair)
+             (ref.is_null boxed) (ref.is_null no-thing)))))
+
+(func (vectors) -> f32
+  (set! four-floats (* four-floats 2.0))
+  (+ (f32x4.extract_lane 3 four-floats)
+     (f32 (i32x4.extract_lane 2 four-ones))
+     (f32 (i8x16.extract_lane_u 9 sixteen))))
+
+;; the module's data is in the memory that it was given
+(func (in-memories [at i32]) -> i32
+  (i32.store8 lent at 42)
+  (i64.store far-lent (i64 at) 1)
+  (i32.store own at 2)
+  (+ (i32.load offset=8 primes) (i32.load hello)
+     (i32.load8_u lent at)
+     (memory.size) (memory.size lent) (i32 (memory.size far-lent))
+     (memory.grow own 1)))
+
+(expose "globals" globals)
+(expose "made" made)
+(expose "vectors" vectors)
+(expose "in-memories" in-memories)
+(expose "counted" counted)
+(expose "chosen" chosen)
+(expose "lent" lent)

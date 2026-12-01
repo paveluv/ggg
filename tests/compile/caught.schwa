@@ -1,0 +1,104 @@
+;;; tests/compile/caught.schwa — try_table as WAT has it: what is caught
+;;; jumps to a block around it, carrying the tag's values; the
+;;; exception itself as a value, and throw_ref. And a layout's fields
+;;; that are vectors. For the compiler in schwa to build as the compiler
+;;; that Chez runs does.
+
+(module (tests compile caught))
+
+(tag (too-big [value i32] [most i32]))
+(tag (empty))
+(tag (odd [x f32]))
+
+(var noted i32 0)
+
+(func (small [x i32]) -> i32
+  (when (> x 100) (throw too-big x 100))
+  (when (= x 0) (throw empty))
+  (when (= x 7) (throw odd 7.5))
+  x)
+
+;; what is caught jumps to a block, carrying the tag's values
+(func (table-caught [x i32]) -> i32
+  (block other
+    (let ([(value most)
+           (block big
+             (try_table (catch too-big big) (catch_all other)
+               (return (small x))))])
+      (return (- value most))))
+  -3)
+
+;; one value, and none
+(func (one-caught [x i32]) -> f32
+  (block nothing
+    (return
+     (block found
+       (try_table (catch odd found) (catch empty nothing)
+         (return (f32 (small x)))))))
+  -1.0)
+
+;; a try_table that has a name, a value and no clause
+(func (tried [x i32]) -> i32
+  (+ (try_table whole
+       (when (< x 0) (br whole 0))
+       (small x))
+     (try_table (small 1))))
+
+;; the exception itself is a value, an exnref: what a catch_ref carries
+;; to its block, and what throw_ref throws on
+(func (noted-and-thrown-on [x i32]) -> i32
+  (let ([e exnref (block caught
+                    (try_table (catch_all_ref caught)
+                      (return (small x))))])
+    (inc! noted 7)
+    (throw_ref e)))
+
+;; with the tag's values ahead of it
+(func (most-and-thrown-on [x i32]) -> i32
+  (let ([(value most e) (block caught
+                          (try_table (catch_ref too-big caught)
+                            (return (small x))))])
+    (set! noted most)
+    (throw_ref e)))
+
+;; and of a tag that carries nothing, alone
+(func (empty-and-thrown-on [x i32]) -> i32
+  (throw_ref
+   (block caught
+     (try_table (catch_ref empty caught) (catch_all_ref caught)
+       (return (small x))))))
+
+;; a try_table in a try, and a try in a try_table
+(func (both-ways [x i32]) -> i32
+  (try
+    (block out
+      (try_table (catch empty out)
+        (return (try
+                  (small x)
+                  (catch (odd by) (i32 by))))))
+    -1
+    (catch (too-big value most) most)))
+
+;; four things side by side: a layout's fields that are vectors
+(layout four-dots [x v128] [y f32x4] [lit i32] [ids i32x4])
+
+(func (dots-sum [p i32]) -> f32x4
+  (set! (four-dots.y p) (+ (four-dots.y p) (f32x4 1.0)))
+  (set! (four-dots.x p) (v128.not (four-dots.x p)))
+  (set! (four-dots.ids p) (+ (four-dots.ids p) (i32x4 (four-dots.lit p))))
+  (+ (four-dots.y p) (f32x4 (four-dots.ids p))))
+
+(const dots-size (size-of four-dots))
+
+(func (dots-bytes) -> i32
+  dots-size)
+
+(expose "table-caught" table-caught)
+(expose "one-caught" one-caught)
+(expose "tried" tried)
+(expose "noted-and-thrown-on" noted-and-thrown-on)
+(expose "most-and-thrown-on" most-and-thrown-on)
+(expose "empty-and-thrown-on" empty-and-thrown-on)
+(expose "both-ways" both-ways)
+(expose "dots-sum" dots-sum)
+(expose "dots-bytes" dots-bytes)

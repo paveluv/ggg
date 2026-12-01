@@ -1,0 +1,125 @@
+;;; tests/compile/memories.schwa — memories besides the module's own,
+;;; one of them with addresses that are i64, the instructions that name
+;;; a memory first, and data kept aside. For the compiler in schwa to
+;;; build as the compiler that Chez runs does.
+
+(module (tests compile memories)
+  (import (tests compile lib rooms)))
+
+(memory scratch 1 3)
+(memory far i64 1 2)
+(memory unused 7)
+
+(data-aside first-values i32 10 20 30 40)
+(data-aside tens i32 10 20 30 40)
+(data-aside floats f64 1.5 -2.5)
+(data-aside never-used u8 1 2 3)
+
+(buffer put-here 16)
+(buffer near 16)
+(data placed i32 7 8 9)
+
+(const aside-sizes (+ (size-of first-values) (size-of floats)))
+
+;; data kept aside is in no memory until it is put there, as often as
+;; that is wanted
+(func (put-values) -> i32
+  (memory.init first-values put-here 0 16)
+  (i32.store offset=8 put-here 99)
+  (memory.init first-values (+ put-here 8) 8 8)
+  (+ (i32.load offset=8 put-here) (size-of first-values) aside-sizes
+     (i32.load placed)))
+
+(func (let-go)
+  (data.drop first-values)
+  (data.drop floats))
+
+;; the instructions that read and write memory take a memory's name
+;; first, and then offset= and align=
+(func (in-scratch [at i32]) -> i32
+  (i32.store scratch at 77)
+  (i32.store scratch offset=4 align=2 at 9)
+  (set! (i32.load scratch offset=8 at) 10)
+  (i64.store32 scratch offset=12 at 11)
+  (f64.store scratch offset=16 at 0.5)
+  (+ (i32.load scratch at)
+     (i32.load8_u scratch offset=1 at)
+     (i32.load16_s scratch align=1 at)
+     (i32 (i64.load32_u scratch offset=12 at))
+     (i32 (f64.load scratch offset=16 at))
+     (i32.load at)))
+
+;; the atomics and the vectors go there too
+(func (in-scratch-more [at i32]) -> f32
+  (v128.store scratch 512 (f32x4 1.0 2.0 3.0 4.0))
+  (v128.store scratch offset=16 512 (f32x4 5.0))
+  (+ (f32 (i32.atomic.rmw.add scratch offset=4 at 1))
+     (f32 (i32.atomic.load scratch at))
+     (f32x4.extract_lane 0 (v128.load scratch 512))
+     (f32x4.extract_lane 1 (f32x4.load scratch offset=16 512))
+     (f32x4.extract_lane 1 (v128.load32_lane scratch offset=8 1
+                                             512 (f32x4 0.0)))
+     (f32x4.extract_lane 2 (v128.load32_splat scratch 512))))
+
+(func (keep-lane! [v v128])
+  (v128.store32_lane scratch offset=4 2 600 v)
+  (i32.atomic.store scratch 604 1))
+
+;; its size, in pages, which grows as far as it said
+(func (sizes) -> i32
+  (memory.fill scratch 100 7 8)
+  (+ (memory.size scratch)
+     (memory.grow scratch 2)
+     (memory.size)
+     (memory.grow 0)))
+
+;; from one memory to another: 0 is the module's own
+(func (copies)
+  (memory.copy scratch 0 2000 near 16)
+  (memory.copy 0 scratch near 2000 16)
+  (memory.copy scratch scratch 0 64 8)
+  (memory.copy near put-here 16)
+  (memory.fill near 0 16)
+  (memory.init scratch tens 3000 4 8))
+
+;; a memory whose addresses are i64 takes them as such, and says its
+;; size as one
+(func (in-far [at i64]) -> i64
+  (i64.store far at #x1122334455667788)
+  (i32.store8 far offset=9 at 1)
+  (memory.fill far 70000 9 4)
+  ;; between it and the others, so many bytes as an i32 says; between
+  ;; two of its kind, as an i64 does
+  (memory.copy scratch far 4000 at 8)
+  (memory.copy far 0 80000 near 16)
+  (memory.copy far far 0 at 8)
+  (memory.init far tens 90000 0 16)
+  (+ (i64.load far at)
+     (i64 (i32.load8_u far offset=7 at))
+     (memory.size far)
+     (memory.grow far 1)
+     (i64 (f32x4.extract_lane 0 (v128.load far at)))
+     (i64 (i32.atomic.rmw.sub far at 1))))
+
+;; a variable that has a memory's name is the variable
+(func (shadowed [scratch i32]) -> i32
+  (+ (i32.load scratch) (i32.load8_u offset=4 scratch)))
+
+;; another library's memory and data
+(func (from-rooms) -> i32
+  (fill-attic! 3)
+  (i32.store attic 8 1)
+  (memory.init attic greeting-bytes 16 0 (size-of greeting-bytes))
+  (+ (attic-word 0) (i32.load8_u attic 16)))
+
+(expose "put-values" put-values)
+(expose "let-go" let-go)
+(expose "in-scratch" in-scratch)
+(expose "in-scratch-more" in-scratch-more)
+(expose "keep-lane!" keep-lane!)
+(expose "sizes" sizes)
+(expose "copies" copies)
+(expose "in-far" in-far)
+(expose "shadowed" shadowed)
+(expose "from-rooms" from-rooms)
+(expose "scratch" scratch)

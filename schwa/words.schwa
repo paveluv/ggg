@@ -33,12 +33,14 @@
   ;; definitions, from func to array
   func expose const buffer data layout macro var hook signature consts
   host-func inline tag host-tag alias string-file shared-memory start
-  test test-trap table host-table elem elem-aside struct array
+  test test-trap table host-table elem elem-aside data-aside memory
+  host-memory host-var struct array
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
   function select address-of static-assert values throw try rethrow
+  try_table throw_ref
   shared-memory? v128.const i8x16.shuffle check
   table.get table.set table.size table.grow table.fill table.copy
   table.init elem.drop call_indirect return_call_indirect return_call
@@ -46,7 +48,9 @@
   struct.new struct.new_default array.new array.new_default
   array.new_fixed array.get array.set array.fill array.copy
   ref.func ref.as_non_null br_on_null br_on_non_null ref.test ref.cast
-  call_ref return_call_ref
+  call_ref return_call_ref br_on_cast br_on_cast_fail
+  array.new_data array.new_elem array.init_data array.init_elem
+  memory.size memory.grow memory.fill memory.copy memory.init data.drop
   i8x16.load i16x8.load i32x4.load i64x2.load f32x4.load f64x2.load
   + - * / /u rem rem-u min max min-u max-u copysign abs
   sqrt floor ceil trunc nearest
@@ -57,7 +61,8 @@
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
   -> never then else u8 i8 u16 i16 bytes quote ... _ user
-  catch catch_all funcref externref exnref extern exn
+  catch catch_all catch_ref catch_all_ref mut
+  funcref externref exnref extern exn
   ref null sub any eq i31 none nofunc noextern
   anyref eqref i31ref structref arrayref nullref nullfuncref
   nullexternref)
