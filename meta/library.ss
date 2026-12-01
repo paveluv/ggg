@@ -97,6 +97,7 @@
     (cond
       [(not d) (schwa-error "~a doesn't export ~s" (lib-label from) name)]
       [(layout-def? d) (cons name (layout-def-names d))]
+      [(structdef? d) (cons name (structdef-names d))]
       [else (list name)])))
 
 ;; Gives a library's code a name that an import brings.
@@ -149,7 +150,9 @@
       (schwa-error "~a exports ~s, which it neither defines nor imports"
                    (lib-label lib) name))
     (when (layout-def? d)
-      (for-each give! (layout-def-names d)))))
+      (for-each give! (layout-def-names d)))
+    (when (structdef? d)
+      (for-each give! (structdef-names d)))))
 
 ;;; ---------------------------------------------------------------- loading
 

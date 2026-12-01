@@ -345,6 +345,19 @@
      => (lambda (row) (number (vector-ref row 0)))]
     [else #f]))
 
+;;; ---------------------------------------------------------------- collected
+;;; The instructions on what the collector keeps that take no type: the
+;;; ones that name a struct's or an array's type are the expander's and
+;;; the assembler's own.
+
+(instr! 'ref.eq #xd3 '(eqref eqref) 'i32)
+(instr! 'ref.i31 '(#xfb #x1c) '(i32) 'i31ref)
+(instr! 'i31.get_s '(#xfb #x1d) '(i31ref) 'i32)
+(instr! 'i31.get_u '(#xfb #x1e) '(i31ref) 'i32)
+(instr! 'any.convert_extern '(#xfb #x1a) '(externref) 'anyref)
+(instr! 'extern.convert_any '(#xfb #x1b) '(anyref) 'externref)
+(instr! 'array.len '(#xfb #x0f) '(arrayref) 'i32)
+
 ;;; ---------------------------------------------------------------- atomics
 ;;; The instructions for memory that threads share: each reads, writes
 ;;; or changes a place in it whole, so that no other thread sees it half
@@ -445,4 +458,7 @@
 
 (define type-codes
   '((i32 . #x7f) (i64 . #x7e) (f32 . #x7d) (f64 . #x7c) (v128 . #x7b)
-    (funcref . #x70) (externref . #x6f) (exnref . #x69)))
+    (funcref . #x70) (externref . #x6f) (exnref . #x69)
+    ;; the references to what the collector keeps
+    (anyref . #x6e) (eqref . #x6d) (i31ref . #x6c) (structref . #x6b)
+    (arrayref . #x6a)))

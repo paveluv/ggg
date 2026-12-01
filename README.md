@@ -351,6 +351,33 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   with `table.size`, `table.grow`, `table.fill` and `table.copy`, as
   WAT has them. A function's value, the i32 that a signature calls
   through, is as it was: its place in a table of the module's own.
+- **What the collector keeps.** `(struct point [x f32] [y f32])` and
+  `(array bytes u8)` define types that are made where the engine keeps
+  them, and not in memory: one lasts for as long as a reference to it
+  does, and nobody gives it back. A variable of the type is a reference
+  to one, or none.
+
+  ```scheme
+  (struct link [value i32] [next link])
+
+  (func (links-sum [l link]) -> i32
+    (let ([sum 0])
+      (while (not (ref.is_null l))
+        (inc! sum (link.value l))
+        (set! l (link.next l)))
+      sum))
+
+  (links-sum (struct.new link 1 (struct.new link 2 (ref.null link))))
+  ```
+
+  A struct's fields are read and set as a layout's are, and an array's
+  elements by `(array.get a i)` and `(array.set a i x)`, with
+  `array.new`, `array.len`, `array.fill` and `array.copy`; the array's
+  type isn't said again, being the array's own. Every such reference is
+  an `anyref` too, and `(ref.test point r)` and `(ref.cast point r)`
+  find what one is. `(ref.i31 n)` is a small number as a reference.
+  The stack's own libraries use none of this: their memory is the
+  module's, taken and given back.
 - **Memories.** `(memory scratch 1 16)` defines a memory besides the
   module's own, of pages that begin as zero: its own run of bytes from
   0. The instructions that read and write memory take its name first,
@@ -506,8 +533,8 @@ per font. The constants the two sides share are defined once, in
 
 ## Memory
 
-There is no garbage collector: what a program takes, it gives back.
-Memory is of three kinds.
+The stack has no garbage collector of its own: what a program takes
+of the module's memory, it gives back. That memory is of three kinds.
 
 - **Static**: a buffer, data or a string at a fixed address, laid out
   as the module is built, and only for what the module uses.
@@ -522,6 +549,10 @@ Memory is of three kinds.
 Fireflies uses the first two and allocates nothing as it plays; the
 heap's code is not in its module.
 
+An app may also have the engine keep structs and arrays for it, which
+the engine's collector takes back (see Schwa, above). They are not in
+the module's memory, and nothing of the stack's is made of them.
+
 ## Where a module runs
 
 A module runs where the engine has everything that it uses, and not
@@ -529,7 +560,8 @@ all of WebAssembly is everywhere. As webassembly.org lists them at the
 time of writing, Safari, which is every browser on an iPhone, has no
 second memory, no memory of 64-bit addresses, and no relaxed vector
 instructions; it has had threads since 14.1, vectors since 16.4, tail
-calls since 18.2 and exceptions as schwa throws them since 18.4.
+calls and the collector's types since 18.2, and exceptions as schwa
+throws them since 18.4.
 Chrome, Firefox, Node and Wasmtime have all of what schwa writes.
 
 So the stack's own libraries keep to what all of them have, and a
@@ -567,10 +599,14 @@ lacks.
   libraries: a memory of i64 addresses is another memory, for bytes.
   A memory besides the module's own is each thread's own, and none is
   given by the host.
-- Of WebAssembly, schwa doesn't yet reach: a table's elements kept
-  aside (`table.init`), and a call through a table of an app's own; and
-  the types that the host's collector keeps (structs and arrays), with
-  the references that say what a function or a struct is. All of it is
-  meant to be reached.
+- Of what the collector keeps, schwa has structs and arrays whose
+  every field can be set and whose every reference may be none. It
+  doesn't yet reach: a struct that is another's kind (`sub`); fields
+  that can't be set; references that can't be none; a jump on a cast
+  (`br_on_cast`); and arrays made from data.
+- Of the rest of WebAssembly, schwa doesn't yet reach: a table's
+  elements kept aside (`table.init`); a call through a table of an
+  app's own; and a reference to a function that says its kind
+  (`call_ref`). All of it is meant to be reached.
 - Schwa's reader is still Chez's, so its numbers, strings and comments
   are written as Scheme's.

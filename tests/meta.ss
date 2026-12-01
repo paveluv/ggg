@@ -78,6 +78,9 @@
 (library! '(tests meta other) '((layer 100) (export shown))
   '(func (shown) -> i32 10))
 
+(library! '(tests meta shapes) '((layer 100) (export dot))
+  '(struct dot [x f32] [y f32]))
+
 (define kit '(tests meta kit))
 
 ;;; ---------------------------------------------------------------- layers
@@ -696,6 +699,48 @@
   '(memory.copy scratch plain 0 0 4))
 (check-user "a memory's pages are numbers" "is not (memory" '((ggg math))
   '(memory odd i64))
+
+;;; ---------------------------------------------------------------- collected
+
+(define (check-kept what words result . body)
+  (check-user what words '((ggg math))
+    '(struct spot [x f32] [y f32])
+    '(struct link [value i32] [next link])
+    '(array octets u8)
+    `(func (f [p spot] [l link] [o octets] [any anyref] [n i32])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-kept "a struct's fields are read and set" #f 'f32
+  '(set! (spot.x p) 1.0)
+  '(spot.y p))
+(check-kept "a struct is made of its fields" "takes 2" #f
+  '(drop (struct.new spot 1.0)))
+(check-kept "of their types" "wants f32" #f
+  '(drop (struct.new spot n 1.0)))
+(check-kept "a field is its own struct's" "wants spot" 'f32
+  '(spot.x l))
+(check-kept "a reference is any reference too" #f 'anyref
+  'p)
+(check-kept "and not the other way without a cast" "wants spot" 'spot
+  'any)
+(check-kept "which a cast gives" #f 'spot
+  '(ref.cast spot any))
+(check-kept "an array's elements have its type" "wants i32" #f
+  '(array.set o 0 p))
+(check-kept "an element is read of an array" "not an array" 'i32
+  '(array.get p 0))
+(check-kept "an if of two kinds is what both are" #f 'anyref
+  '(if n p l))
+(check-kept "a reference is tested for a type" "not a type" 'i32
+  '(ref.test n any))
+(check-user "a struct's name gives its fields to who imports it" #f
+  '((tests meta shapes))
+  '(func (f [d dot]) -> f32 (dot.x d)))
+(check-user "a field's type is one that there is" "not a type"
+  '((ggg math))
+  '(struct odd [x nowhere])
+  '(func (f [o odd]) -> i32 (odd.x o)))
 
 (printf "~a of ~a meta checks pass\n" (- checked failed) checked)
 (exit (if (zero? failed) 0 1))

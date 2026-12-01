@@ -9,7 +9,9 @@
 ;;; tables of references and
 ;;; a table's elements, globals, tags, exports, a start, data in memory
 ;;; or kept aside, and sections of the module's own; and instructions in
-;;; folded form.
+;;; folded form. The types that the collector keeps, structs and arrays,
+;;; are read from one (rec ...) of (type ...)s, and come before the
+;;; functions' types.
 
 (define (asm-error fmt . args)
   (errorf 'asm "~a" (apply format fmt args)))
@@ -282,15 +284,62 @@
          ;; the tags that are imported come first
          [tags (append tag-imports (of 'tag))]
          [tag-names (map (lambda (t) (and (wat-id? (cadr t)) (cadr t))) tags)]
+         ;; the collector's types, as (name . what it is): the ones in
+         ;; (rec ...), and any written by themselves
+         [gc-types (map (lambda (t) (cons (cadr t) (caddr t)))
+                        (append (apply append (map cdr (of 'rec)))
+                                (of 'type)))]
          [types '()])
     ;; the index of a type, (parameter-types . result-types), added to
     ;; the types if it is new
     (define (sig-index! sig)
-      (let loop ([ts types] [i 0])
+      (let loop ([ts types] [i (length gc-types)])
         (cond
           [(null? ts) (set! types (append types (list sig))) i]
           [(equal? (car ts) sig) i]
           [else (loop (cdr ts) (+ i 1))])))
+    ;; the number of one of the collector's types
+    (define (gc-index x)
+      (if (wat-id? x)
+          (let loop ([ts gc-types] [i 0])
+            (cond [(null? ts) (asm-error "the type ~s is not defined" x)]
+                  [(eq? (caar ts) x) i]
+                  [else (loop (cdr ts) (+ i 1))]))
+          (parse-int x)))
+    ;; what a reference is to, written: a type by its number, or a kind
+    (define (put-heap out x)
+      (if (wat-id? x)
+          (put-sleb out (gc-index x))
+          (put-u8 out (case x
+                        [(func) #x70]
+                        [(extern) #x6f]
+                        [(exn) #x69]
+                        [(any) #x6e]
+                        [(eq) #x6d]
+                        [(i31) #x6c]
+                        [(struct) #x6b]
+                        [(array) #x6a]
+                        [else
+                         (asm-error "~s is not a kind of reference" x)]))))
+    ;; a value's type, written: a type's name, or (ref null x), or (ref x)
+    (define (put-valtype out t)
+      (cond
+        [(symbol? t) (put-u8 out (type-code t))]
+        [(and (pair? t) (eq? (car t) 'ref))
+         (cond
+           [(eq? (cadr t) 'null) (put-u8 out #x63) (put-heap out (caddr t))]
+           [else (put-u8 out #x64) (put-heap out (cadr t))])]
+        [else (asm-error "~s is not a type" t)]))
+    ;; a field's or an element's type, written, and that it can be set:
+    ;; (mut type), where the type may be an i8 or an i16
+    (define (put-field out f)
+      (let* ([mut? (and (pair? f) (eq? (car f) 'mut))]
+             [t (if mut? (cadr f) f)])
+        (case t
+          [(i8) (put-u8 out #x78)]
+          [(i16) (put-u8 out #x77)]
+          [else (put-valtype out t)])
+        (put-u8 out (if mut? 1 0))))
     (define (type-index! f)
       (sig-index! (cons (map cdr (afunc-params f)) (afunc-results f))))
     (define (index who x names)
@@ -304,12 +353,6 @@
     (define (table-index x) (index "the table" x table-names))
     (define (memory-index x) (index "the memory" x memory-names))
     ;; what a reference is to, as ref.null says it
-    (define (heap-code x)
-      (case x
-        [(func) #x70]
-        [(extern) #x6f]
-        [(exn) #x69]
-        [else (asm-error "~s is not a kind of reference" x)]))
     ;; writes a memory's limits: its pages, its most if it says, whether
     ;; it is shared, and whether its addresses are i64
     (define (put-limits out parts)
@@ -343,7 +386,7 @@
       (define (put-block-type results)
         (cond
           [(null? results) (put-u8 out #x40)]
-          [(null? (cdr results)) (put-u8 out (type-code (car results)))]
+          [(null? (cdr results)) (put-valtype out (car results))]
           [else (put-sleb out (sig-index! (cons '() results)))]))
       (cond
         [(symbol? x) (put-op out x '() locals labels)]
@@ -360,7 +403,17 @@
          (put-all (cddr x) labels)
          (put-u8 out #x1c)
          (put-uleb out (length (cdadr x)))
-         (for-each (lambda (t) (put-u8 out (type-code t))) (cdadr x))]
+         (for-each (lambda (t) (put-valtype out t)) (cdadr x))]
+        ;; a test or a cast says the type of reference it is for:
+        ;; (ref.test (ref x) r), (ref.cast (ref null x) r)
+        [(memq (car x) '(ref.test ref.cast))
+         (let* ([type (cadr x)]
+                [null? (eq? (cadr type) 'null)])
+           (put-all (cddr x) labels)
+           (put-u8 out #xfb)
+           (put-u8 out (+ (if (eq? (car x) 'ref.test) #x14 #x16)
+                          (if null? 1 0)))
+           (put-heap out (if null? (caddr type) (cadr type))))]
         [(eq? (car x) 'try_table)
          ;; after its head, what it catches: each a kind, a tag unless
          ;; it catches all, and a label of a block around the try_table
@@ -547,7 +600,40 @@
                                     (put-uleb out (global-index (one)))]
            [(call return_call) (plain) (put-uleb out (func-index (one)))]
            [(throw) (plain) (put-uleb out (tag-index (one)))]
-           [(ref.null) (put-u8 out #xd0) (put-u8 out (heap-code (one)))]
+           [(ref.null) (put-u8 out #xd0) (put-heap out (one))]
+           ;; the instructions that name one of the collector's types
+           [(struct.new struct.new_default array.new array.new_default
+             array.get array.get_s array.get_u array.set array.fill)
+            (put-u8 out #xfb)
+            (put-u8 out (cdr (assq name
+                                   '((struct.new . #x00)
+                                     (struct.new_default . #x01)
+                                     (array.new . #x06)
+                                     (array.new_default . #x07)
+                                     (array.get . #x0b)
+                                     (array.get_s . #x0c)
+                                     (array.get_u . #x0d)
+                                     (array.set . #x0e)
+                                     (array.fill . #x10)))))
+            (put-uleb out (gc-index (one)))]
+           ;; and a field of one by its number, the elements that are
+           ;; given, or a second type
+           [(struct.get struct.get_s struct.get_u struct.set array.new_fixed
+             array.copy)
+            (unless (= (length immediates) 2)
+              (asm-error "~s takes two immediates, not ~s" name immediates))
+            (put-u8 out #xfb)
+            (put-u8 out (cdr (assq name
+                                   '((struct.get . #x02)
+                                     (struct.get_s . #x03)
+                                     (struct.get_u . #x04)
+                                     (struct.set . #x05)
+                                     (array.new_fixed . #x08)
+                                     (array.copy . #x11)))))
+            (put-uleb out (gc-index (car immediates)))
+            (put-uleb out (if (eq? name 'array.copy)
+                              (gc-index (cadr immediates))
+                              (parse-int (cadr immediates))))]
            [(ref.is_null)
             (unless (null? immediates)
               (asm-error "ref.is_null takes no immediates"))
@@ -635,9 +721,9 @@
              (put-uleb out (length runs))
              (for-each (lambda (r)
                          (put-uleb out (cdr r))
-                         (put-u8 out (type-code (car r))))
+                         (put-valtype out (car r)))
                        (reverse runs))]
-            [(and (pair? runs) (eq? (caar runs) (car ls)))
+            [(and (pair? runs) (equal? (caar runs) (car ls)))
              (loop (cdr ls) (cons (cons (car ls) (+ 1 (cdar runs)))
                                   (cdr runs)))]
             [else (loop (cdr ls) (cons (cons (car ls) 1) runs))]))
@@ -698,17 +784,36 @@
       (bytes-of
        (lambda (out)
          (put-bytevector out #vu8(0 #x61 #x73 #x6d 1 0 0 0))
-         ;; types
+         ;; types: the collector's, as one group that may refer to one
+         ;; another, and then the functions'
          (put-section
-          out 1 (length types)
+          out 1 (+ (if (null? gc-types) 0 1) (length types))
           (lambda (out)
+            (unless (null? gc-types)
+              (put-u8 out #x4e)
+              (put-uleb out (length gc-types))
+              (for-each
+               (lambda (t)
+                 (let ([what (cdr t)])
+                   (case (car what)
+                     [(struct)
+                      (put-u8 out #x5f)
+                      (put-uleb out (length (cdr what)))
+                      (for-each
+                       (lambda (f) (put-field out (car (last-pair f))))
+                       (cdr what))]
+                     [(array)
+                      (put-u8 out #x5e)
+                      (put-field out (cadr what))]
+                     [else (asm-error "~s is not a type" what)])))
+               gc-types))
             (for-each
              (lambda (sig)
                (put-u8 out #x60)
                (put-uleb out (length (car sig)))
-               (for-each (lambda (t) (put-u8 out (type-code t))) (car sig))
+               (for-each (lambda (t) (put-valtype out t)) (car sig))
                (put-uleb out (length (cdr sig)))
-               (for-each (lambda (t) (put-u8 out (type-code t))) (cdr sig)))
+               (for-each (lambda (t) (put-valtype out t)) (cdr sig)))
              types)))
          ;; imports
          (put-section
@@ -754,7 +859,7 @@
                (let* ([parts (filter (lambda (x) (not (wat-id? x))) (cdr t))]
                       [sizes (map parse-int
                                   (list-head parts (- (length parts) 1)))])
-                 (put-u8 out (type-code (car (last-pair parts))))
+                 (put-valtype out (car (last-pair parts)))
                  (put-u8 out (if (null? (cdr sizes)) 0 1))
                  (for-each (lambda (n) (put-uleb out n)) sizes)))
              tables)))
@@ -778,7 +883,7 @@
                (let* ([rest (if (wat-id? (cadr g)) (cddr g) (cdr g))]
                       [type (car rest)]
                       [mut? (and (pair? type) (eq? (car type) 'mut))])
-                 (put-u8 out (type-code (if mut? (cadr type) type)))
+                 (put-valtype out (if mut? (cadr type) type))
                  (put-u8 out (if mut? 1 0))
                  (put-const-expr out (cadr rest))))
              globals)))

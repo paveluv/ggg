@@ -1165,6 +1165,105 @@
 (test-trap past-another-memorys-end
   (drop (i32.load scratch 400000)))
 
+;; What the collector keeps: structs and arrays that are made where the
+;; engine keeps them, last for as long as a reference to them does, and
+;; are given back by nobody.
+(struct spot [x f32] [y f32])
+(struct link [value i32] [next link])
+(struct branch [kids branches] [mark u8])
+(array branches branch)
+(array octets u8)
+(array signed-octets i8)
+(array spots spot)
+(var held spot)
+
+;; Returns the sum of a list's values: a struct that refers to itself.
+(func (links-sum [l link]) -> i32
+  (let ([sum 0])
+    (while (not (ref.is_null l))
+      (inc! sum (link.value l))
+      (set! l (link.next l)))
+    sum))
+
+;; A reference of a wide type is tested for what it is.
+(func (kept-kind [r anyref]) -> i32
+  (cond
+    [(ref.test spot r) 1]
+    [(ref.test link r) 2]
+    [(ref.test i31ref r) 3]
+    [(ref.test arrayref r) 4]
+    [else 0]))
+
+(test collected
+  (let ([p (struct.new spot 1.5 2.5)]
+        [none spot])
+    (check (= (spot.x p) 1.5))
+    (set! (spot.y p) 4.0)
+    (check (= (+ (spot.x p) (spot.y p)) 5.5))
+    (check (ref.is_null none))
+    (check (ref.is_null (ref.null spot)))
+    (check (= (spot.x (struct.new_default spot)) 0.0))
+    ;; in a global, which begins as none
+    (check (ref.is_null held))
+    (set! held p)
+    (check (= (spot.y held) 4.0))
+    ;; a list of ten, each made in front of the last
+    (let ([l link])
+      (for (i 1 11)
+        (set! l (struct.new link i l)))
+      (check (= (links-sum l) 55)))
+    ;; a struct and an array that hold one another
+    (let ([b (struct.new branch (array.new_default branches 3) 200)])
+      (array.set (branch.kids b) 1 b)
+      (check (= (branch.mark (array.get (branch.kids b) 1)) 200))
+      (check (ref.is_null (array.get (branch.kids b) 0))))
+    ;; arrays: an element narrower than an i32 is read with a sign or
+    ;; without one, as its type says
+    (let ([o (array.new octets 255 16)]
+          [s (array.new signed-octets 255 4)]
+          [ps (array.new_fixed spots p (struct.new spot 3.0 4.0))])
+      (check (= (array.len o) 16))
+      (check (= (array.get o 3) 255))
+      (check (= (array.get s 3) -1))
+      (array.set o 3 7)
+      (set! (array.get o 4) 9)
+      (check (= (+ (array.get o 3) (array.get o 4)) 16))
+      (array.fill o 8 1 4)
+      (check (= (+ (array.get o 7) (array.get o 8) (array.get o 11)) 257))
+      (check (= (array.len ps) 2))
+      (check (= (spot.x (array.get ps 1)) 3.0))
+      (let ([copy (array.new_default octets 16)])
+        (array.copy copy 0 o 0 16)
+        (check (= (array.get copy 4) 9))))
+    ;; a reference as any reference, and as what it is again
+    (let ([any anyref p])
+      (check (= (kept-kind any) 1))
+      (check (= (kept-kind (struct.new link 0 (ref.null link))) 2))
+      (check (= (kept-kind (ref.i31 7)) 3))
+      (check (= (kept-kind (array.new_default octets 1)) 4))
+      (check (= (kept-kind (ref.null any)) 0))
+      (check (= (spot.x (ref.cast spot any)) 1.5))
+      (check (ref.eq p (ref.cast spot any)))
+      (check (not (ref.eq p (struct.new spot 1.5 4.0)))))
+    ;; a small whole number as a reference
+    (check (= (i31.get_s (ref.i31 -5)) -5))
+    (check (= (i31.get_u (ref.i31 -5)) #x7ffffffb))
+    ;; given to the host, and taken back as it was
+    (check (ref.eq p (ref.cast spot (any.convert_extern
+                                      (extern.convert_any p)))))
+    ;; many made and let go: nobody gives them back
+    (for (i 0 300000)
+      (drop (struct.new link i (ref.null link))))))
+
+(test-trap a-cast-to-what-it-is-not
+  (drop (ref.cast link (struct.new spot 0.0 0.0))))
+
+(test-trap a-field-of-none
+  (drop (spot.x (ref.null spot))))
+
+(test-trap past-an-arrays-end
+  (drop (array.get (array.new_default octets 4) 4)))
+
 ;; A global may be a vector, its first value written out.
 (var four-floats f32x4 (f32x4 1.0 2.0 3.0 4.0))
 (var four-ones i32x4 1)
