@@ -35,8 +35,11 @@ case "${1:-all}" in
     node tools/test.mjs out/units.wasm
     scheme --script meta/build.ss tests/threads.schwa
     node tools/test.mjs out/threads.wasm
+    scheme --script meta/build.ss tests/given.schwa
+    node tools/test.mjs out/given.wasm
     tests/programs.sh
-    tests/portable.sh ;;
+    tests/portable.sh
+    node tools/ledger.mjs ;;
   demo)
     "$0" all
     mkdir -p demo

@@ -665,6 +665,9 @@
   '(throw_ref r))
 (check-user "a table holds references" "holds references" '((ggg math))
   '(table numbers i32 4))
+(check-user "and ones that may be none" "begins with none" '((ggg math))
+  '(struct spot [x f32])
+  '(table spots (ref spot) 4))
 (check-user "a global reference begins as none" "begins as none"
   '((ggg math))
   '(var held externref 5))
@@ -741,6 +744,160 @@
   '((ggg math))
   '(struct odd [x nowhere])
   '(func (f [o odd]) -> i32 (odd.x o)))
+
+;;; ---------------------------------------------------------------- the host's
+
+(define (check-host what words result . body)
+  (check-user what words '((ggg math))
+    '(host-var given i32 "test" "given")
+    '(host-var both (mut i32) "test" "both")
+    '(signature (one [x i32]) -> i32)
+    '(table callers funcref 4)
+    '(table things externref 4)
+    '(table far i64 externref 4)
+    `(func (f [n i32] [w i64])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-host "a global of the host's is read" #f 'i32
+  '(+ given both))
+(check-host "and set only if both set it" "can't be set" #f
+  '(set! given 1))
+(check-host "one that both set is set" #f #f
+  '(set! both 1))
+(check-host "a call through a table is of a signature" #f 'i32
+  '(call_indirect callers one n 5))
+(check-host "and of a table of functions" "a call is of a function" 'i32
+  '(call_indirect things one n 5))
+(check-host "local.tee is of a variable" "variable" 'i32
+  '(local.tee given 5))
+(check-host "a wide table's places are i64" "wants i64" #f
+  '(drop (table.get far n)))
+(check-host "and so numbered" #f #f
+  '(drop (table.get far w)))
+(check-user "a table of the host's says where it is from" "is not"
+  '((ggg math))
+  '(host-table lent funcref 4))
+(check-user "and holds references" "holds references" '((ggg math))
+  '(host-table lent i32 4 "test" "table"))
+(check-user "and is then a table" #f '((ggg math))
+  '(host-table lent funcref 4 8 "test" "table")
+  '(func (f) -> i32 (table.size lent)))
+(check-user "what a table starts with is functions" "is not a function"
+  '((ggg math))
+  '(table doers funcref 4)
+  '(elem doers 1 nothing))
+(check-user "in a table" "is not a table" '((ggg math))
+  '(func (f))
+  '(elem f 1 f))
+(check-user "that holds functions" "these are functions" '((ggg math))
+  '(table things externref 4)
+  '(func (f))
+  '(elem things 1 f))
+(check-user "at a place" "whole number" '((ggg math))
+  '(table doers funcref 4)
+  '(func (f))
+  '(elem doers -1 f))
+(check-user "a memory of the host's says where it is from" "is not"
+  '((ggg math))
+  '(host-memory lent 1))
+(check-user "and is then a memory" #f '((ggg math))
+  '(host-memory lent 1 2 "test" "memory")
+  '(func (f) -> i32 (i32.load lent 0)))
+(check-user "a global made of the host's is a first value" #f '((ggg math))
+  '(host-var given i32 "test" "given")
+  '(var made i32 (* (+ given 1) 2)))
+(check-user "and of nothing else that isn't known" "must be known"
+  '((ggg math))
+  '(var plain i32 1)
+  '(var made i32 (+ plain 1)))
+(check-user "a start takes nothing" "takes nothing" '((ggg math))
+  '(func (f [x i32]) (nop))
+  '(start f))
+
+;;; ---------------------------------------------------------------- said more
+
+(define (check-said what words result . body)
+  (check-user what words '((ggg math))
+    '(struct spot [x f32] [y f32])
+    '(struct held [in (ref spot)])
+    '(signature (one [x i32]) -> i32)
+    '(func (twice [x i32]) -> i32 (* 2 x))
+    '(func (halved [x f32]) -> f32 (* x 0.5))
+    `(func (f [p spot] [sure (ref spot)] [n i32])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-said "one that can't be none is one that may be" #f 'spot
+  'sure)
+(check-said "and not the other way" "wants (ref spot)" '(ref spot)
+  'p)
+(check-said "without being asked" #f '(ref spot)
+  '(ref.as_non_null p))
+(check-said "what is made is never none" #f '(ref spot)
+  '(struct.new spot 1.0 2.0))
+(check-said "a variable that can't be none begins as something"
+  "can't be none" #f
+  '(let ([q (ref spot)]) (nop)))
+(check-said "a struct of such fields has no default" "can't be none" #f
+  '(drop (struct.new_default held)))
+(check-said "a function's reference says its signature" #f 'i32
+  '(call_ref one (ref.func one twice) n))
+(check-said "which the function must have" "is not a one" 'i32
+  '(call_ref one (ref.func one halved) n))
+(check-said "a call through a reference is of a signature" "signature" 'i32
+  '(call_ref spot sure n))
+(define (check-kinds what words result . body)
+  (check-user what words '((ggg math))
+    '(struct spot [x f32] [mark (const i32)])
+    '(struct spot3 (sub spot) [z f32])
+    '(struct link [value i32])
+    '(array fixed (const u8))
+    '(array spots spot)
+    '(data-aside bytes u8 1 2 3)
+    `(func (f [p spot] [deep spot3] [l link] [a fixed] [n i32])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-kinds "a kind of a struct stands where it is wanted" #f 'spot
+  'deep)
+(check-kinds "and has its fields" #f 'f32
+  '(+ (spot3.x deep) (spot.x deep) (spot3.z deep)))
+(check-kinds "a struct is not its kinds" "wants spot3" 'spot3
+  'p)
+(check-kinds "two kinds are what both are" #f 'spot
+  '(if n p deep))
+(check-kinds "a field given once is not set" "not set" #f
+  '(set! (spot.mark p) 1))
+(check-kinds "nor an array's elements" "not set" #f
+  '(array.set a 0 1))
+(check-kinds "a jump on a cast is to a kind of what it has" "no kind of"
+  #f
+  '(block out (drop (br_on_cast out link p))))
+(check-kinds "data makes an array of numbers" "data is bytes" #f
+  '(drop (array.new_data spots bytes 0 1)))
+(check-user "a struct is a kind of a struct" "is not (sub struct)"
+  '((ggg math))
+  '(array bytes u8)
+  '(struct odd (sub bytes) [x i32]))
+
+(check-user "a global can be none" "begins as none" '((ggg math))
+  '(struct spot [x f32])
+  '(var kept (ref spot)))
+(check-user "unless it says what it begins as" #f '((ggg math))
+  '(struct spot [x f32])
+  '(func (f [x i32]) -> i32 x)
+  '(var kept (ref spot) (struct.new spot 1.0))
+  '(var doer funcref (ref.func f))
+  '(var small i31ref (ref.i31 5)))
+(check-user "which is made of constants" "of constants" '((ggg math))
+  '(struct spot [x f32])
+  '(func (f) -> f32 1.0)
+  '(var kept (ref spot) (struct.new spot (f))))
+(check-user "and of its type" "of constants" '((ggg math))
+  '(struct spot [x f32])
+  '(struct other [x f32])
+  '(var kept (ref spot) (struct.new other 1.0)))
 
 (printf "~a of ~a meta checks pass\n" (- checked failed) checked)
 (exit (if (zero? failed) 0 1))

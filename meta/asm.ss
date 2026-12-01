@@ -258,10 +258,12 @@
          [memory-imports (importing 'memory)]
          [tag-imports (map cadddr (importing 'tag))]
          [tables (of 'table)]
+         ;; a table that is imported comes first
+         [table-imports (importing 'table)]
          [table-names (map (lambda (t)
                              (and (pair? (cdr t)) (wat-id? (cadr t))
                                   (cadr t)))
-                           tables)]
+                           (append (map cadddr table-imports) tables))]
          ;; data that is kept aside has a name, or nothing, where data
          ;; in memory has its address
          [datas (of 'data)]
@@ -272,8 +274,16 @@
          [funcs (append imported defined)]
          [func-names (map afunc-name funcs)]
          [globals (of 'global)]
+         ;; the globals that are imported come first
+         [global-imports (importing 'global)]
          [global-names (map (lambda (g) (and (wat-id? (cadr g)) (cadr g)))
-                            globals)]
+                            (append (map cadddr global-imports) globals))]
+         ;; elements, by where they are written: a name is of ones kept
+         ;; aside
+         [elems (of 'elem)]
+         [elem-names (map (lambda (e)
+                            (and (pair? (cdr e)) (wat-id? (cadr e)) (cadr e)))
+                          elems)]
          [memories (of 'memory)]
          ;; a memory that is imported comes first; the module's own has
          ;; no name
@@ -286,18 +296,35 @@
          [tag-names (map (lambda (t) (and (wat-id? (cadr t)) (cadr t))) tags)]
          ;; the collector's types, as (name . what it is): the ones in
          ;; (rec ...), and any written by themselves
-         [gc-types (map (lambda (t) (cons (cadr t) (caddr t)))
+         [gc-types (map (lambda (t) (list (cadr t) (caddr t)))
                         (append (apply append (map cdr (of 'rec)))
                                 (of 'type)))]
          [types '()])
     ;; the index of a type, (parameter-types . result-types), added to
     ;; the types if it is new
     (define (sig-index! sig)
-      (let loop ([ts types] [i (length gc-types)])
-        (cond
-          [(null? ts) (set! types (append types (list sig))) i]
-          [(equal? (car ts) sig) i]
-          [else (loop (cdr ts) (+ i 1))])))
+      (or
+       ;; a type that is named and is this very signature: a reference
+       ;; to a function of it is then to the functions that have it
+       (let loop ([ts gc-types] [i 0])
+         (cond
+           [(null? ts) #f]
+           [(and (eq? (car (cadar ts)) 'func)
+                 (equal? (func-type-sig (cadar ts)) sig))
+            i]
+           [else (loop (cdr ts) (+ i 1))]))
+       (let loop ([ts types] [i (length gc-types)])
+         (cond
+           [(null? ts) (set! types (append types (list sig))) i]
+           [(equal? (car ts) sig) i]
+           [else (loop (cdr ts) (+ i 1))]))))
+    ;; (func (param ...) (result ...)) as (parameter-types . result-types)
+    (define (func-type-sig what)
+      (define (of kind)
+        (apply append
+               (map cdr (filter (lambda (x) (and (pair? x) (eq? (car x) kind)))
+                                (cdr what)))))
+      (cons (of 'param) (of 'result)))
     ;; the number of one of the collector's types
     (define (gc-index x)
       (if (wat-id? x)
@@ -319,6 +346,9 @@
                         [(i31) #x6c]
                         [(struct) #x6b]
                         [(array) #x6a]
+                        [(none) #x71]
+                        [(noextern) #x72]
+                        [(nofunc) #x73]
                         [else
                          (asm-error "~s is not a kind of reference" x)]))))
     ;; a value's type, written: a type's name, or (ref null x), or (ref x)
@@ -352,6 +382,7 @@
     (define (data-index x) (index "the data" x data-names))
     (define (table-index x) (index "the table" x table-names))
     (define (memory-index x) (index "the memory" x memory-names))
+    (define (elem-index x) (index "the elements" x elem-names))
     ;; what a reference is to, as ref.null says it
     ;; writes a memory's limits: its pages, its most if it says, whether
     ;; it is shared, and whether its addresses are i64
@@ -367,6 +398,19 @@
                        (if shared? 2 0)
                        (if wide? 4 0)))
         (for-each (lambda (n) (put-uleb out n)) pages)))
+
+    ;; writes a table's type, from (table $name size most type): the
+    ;; name and the most being left out or not
+    (define (put-table out t)
+      (let* ([parts (filter (lambda (x) (not (wat-id? x))) (cdr t))]
+             [wide? (eq? (car parts) 'i64)]
+             [parts (if wide? (cdr parts) parts)]
+             [sizes (map parse-int
+                         (list-head parts (- (length parts) 1)))])
+        (put-valtype out (car (last-pair parts)))
+        (put-u8 out (+ (if (null? (cdr sizes)) 0 1)
+                       (if wide? 4 0)))
+        (for-each (lambda (n) (put-uleb out n)) sizes)))
 
     ;; -- instructions
     (define (put-instr out x locals labels)
@@ -406,6 +450,21 @@
          (for-each (lambda (t) (put-valtype out t)) (cdadr x))]
         ;; a test or a cast says the type of reference it is for:
         ;; (ref.test (ref x) r), (ref.cast (ref null x) r)
+        ;; a jump on a cast says both types, the reference's and the
+        ;; one it is cast to: (br_on_cast $l (ref null x) (ref y) r)
+        [(memq (car x) '(br_on_cast br_on_cast_fail))
+         (let* ([from (caddr x)]
+                [to (cadddr x)]
+                [null? (lambda (t) (eq? (cadr t) 'null))]
+                [heap (lambda (t) (car (last-pair t)))])
+           (put-all (cddddr x) labels)
+           (put-u8 out #xfb)
+           (put-u8 out (if (eq? (car x) 'br_on_cast) #x18 #x19))
+           (put-u8 out (+ (if (null? from) 1 0) (if (null? to) 2 0)))
+           (put-uleb out (or (index-of (cadr x) labels)
+                             (asm-error "no label ~s here" (cadr x))))
+           (put-heap out (heap from))
+           (put-heap out (heap to)))]
         [(memq (car x) '(ref.test ref.cast))
          (let* ([type (cadr x)]
                 [null? (eq? (cadr type) 'null)])
@@ -459,7 +518,11 @@
         [(memq (car x) '(call_indirect return_call_indirect))
          ;; its type is written out, (param ...) (result ...); then come
          ;; its operands, the function's place in the table last
-         (let loop ([rest (cdr x)] [params '()] [results '()])
+         ;; a table's name may come first: the first table if none does
+         (let loop ([rest (if (and (pair? (cdr x)) (wat-id? (cadr x)))
+                              (cddr x)
+                              (cdr x))]
+                    [params '()] [results '()])
            (cond
              [(and (pair? rest) (pair? (car rest))
                    (eq? (caar rest) 'param))
@@ -471,7 +534,9 @@
               (put-all rest labels)
               (put-u8 out (cdr (assq (car x) plain-opcodes)))
               (put-uleb out (sig-index! (cons params results)))
-              (put-u8 out 0)]))]
+              (put-uleb out (if (and (pair? (cdr x)) (wat-id? (cadr x)))
+                                (table-index (cadr x))
+                                0))]))]
         [else
          ;; folded: the atoms after the head are its immediates, and the
          ;; forms after those its operands, which come first
@@ -601,6 +666,19 @@
            [(call return_call) (plain) (put-uleb out (func-index (one)))]
            [(throw) (plain) (put-uleb out (tag-index (one)))]
            [(ref.null) (put-u8 out #xd0) (put-heap out (one))]
+           [(ref.as_non_null)
+            (unless (null? immediates)
+              (asm-error "ref.as_non_null takes no immediates"))
+            (put-u8 out #xd4)]
+           [(br_on_null) (put-u8 out #xd5) (put-uleb out (label-index (one)))]
+           [(br_on_non_null)
+            (put-u8 out #xd6)
+            (put-uleb out (label-index (one)))]
+           ;; a call through a reference that says its signature
+           [(call_ref) (put-u8 out #x14) (put-uleb out (gc-index (one)))]
+           [(return_call_ref)
+            (put-u8 out #x15)
+            (put-uleb out (gc-index (one)))]
            ;; the instructions that name one of the collector's types
            [(struct.new struct.new_default array.new array.new_default
              array.get array.get_s array.get_u array.set array.fill)
@@ -619,7 +697,8 @@
            ;; and a field of one by its number, the elements that are
            ;; given, or a second type
            [(struct.get struct.get_s struct.get_u struct.set array.new_fixed
-             array.copy)
+             array.copy array.new_data array.new_elem array.init_data
+             array.init_elem)
             (unless (= (length immediates) 2)
               (asm-error "~s takes two immediates, not ~s" name immediates))
             (put-u8 out #xfb)
@@ -629,11 +708,20 @@
                                      (struct.get_u . #x04)
                                      (struct.set . #x05)
                                      (array.new_fixed . #x08)
-                                     (array.copy . #x11)))))
+                                     (array.new_data . #x09)
+                                     (array.new_elem . #x0a)
+                                     (array.copy . #x11)
+                                     (array.init_data . #x12)
+                                     (array.init_elem . #x13)))))
             (put-uleb out (gc-index (car immediates)))
-            (put-uleb out (if (eq? name 'array.copy)
-                              (gc-index (cadr immediates))
-                              (parse-int (cadr immediates))))]
+            (put-uleb out
+                      (case name
+                        [(array.copy) (gc-index (cadr immediates))]
+                        [(array.new_data array.init_data)
+                         (data-index (cadr immediates))]
+                        [(array.new_elem array.init_elem)
+                         (elem-index (cadr immediates))]
+                        [else (parse-int (cadr immediates))]))]
            [(ref.is_null)
             (unless (null? immediates)
               (asm-error "ref.is_null takes no immediates"))
@@ -656,6 +744,17 @@
             (put-opcode '(#xfc 14))
             (for-each (lambda (t) (put-uleb out (table-index t)))
                       immediates)]
+           ;; elements kept aside, put in a table, and let go
+           [(table.init)
+            (unless (= (length immediates) 2)
+              (asm-error "table.init names a table and elements, not ~s"
+                         immediates))
+            (put-opcode '(#xfc 12))
+            (put-uleb out (elem-index (cadr immediates)))
+            (put-uleb out (table-index (car immediates)))]
+           [(elem.drop)
+            (put-opcode '(#xfc 13))
+            (put-uleb out (elem-index (one)))]
            ;; data that is kept aside, put in memory, and let go
            ;; (memory.init $data ...), or (memory.init $memory $data ...)
            [(memory.init)
@@ -758,6 +857,7 @@
                   [(memory) (list 2 name (memory-index (cadr what)))]
                   [(global) (list 3 name (global-index (cadr what)))]
                   [(tag) (list 4 name (tag-index (cadr what)))]
+                  [(table) (list 1 name (table-index (cadr what)))]
                   [else (asm-error "~s can't be exported" what)])))
             (of 'export))))
 
@@ -780,7 +880,7 @@
            [codes (map (lambda (f)
                          (bytes-of (lambda (out) (put-code out f))))
                        defined)]
-           [elems (of 'elem)])
+           [unused #f])
       (bytes-of
        (lambda (out)
          (put-bytevector out #vu8(0 #x61 #x73 #x6d 1 0 0 0))
@@ -794,8 +894,19 @@
               (put-uleb out (length gc-types))
               (for-each
                (lambda (t)
-                 (let ([what (cdr t)])
+                 (let comp ([what (cadr t)])
                    (case (car what)
+                     ;; (sub $other what) is a kind of another, and
+                     ;; (sub what) one that others may be kinds of
+                     [(sub)
+                      (put-u8 out #x50)
+                      (cond
+                        [(wat-id? (cadr what))
+                         (put-uleb out 1)
+                         (put-uleb out (gc-index (cadr what)))
+                         (comp (caddr what))]
+                        [else (put-uleb out 0)
+                              (comp (cadr what))])]
                      [(struct)
                       (put-u8 out #x5f)
                       (put-uleb out (length (cdr what)))
@@ -805,6 +916,14 @@
                      [(array)
                       (put-u8 out #x5e)
                       (put-field out (cadr what))]
+                     [(func)
+                      (let ([sig (func-type-sig what)])
+                        (put-u8 out #x60)
+                        (put-uleb out (length (car sig)))
+                        (for-each (lambda (t) (put-valtype out t)) (car sig))
+                        (put-uleb out (length (cdr sig)))
+                        (for-each (lambda (t) (put-valtype out t))
+                                  (cdr sig)))]
                      [else (asm-error "~s is not a type" what)])))
                gc-types))
             (for-each
@@ -817,8 +936,9 @@
              types)))
          ;; imports
          (put-section
-          out 2 (+ (length imported) (length memory-imports)
-                   (length tag-imports))
+          out 2 (+ (length imported) (length table-imports)
+                   (length memory-imports) (length tag-imports)
+                   (length global-imports))
           (lambda (out)
             (for-each
              (lambda (f ti)
@@ -827,6 +947,13 @@
                (put-u8 out 0)
                (put-uleb out ti))
              imported (list-head type-indexes (length imported)))
+            (for-each
+             (lambda (t)
+               (put-name out (utf8->string (cadr t)))
+               (put-name out (utf8->string (caddr t)))
+               (put-u8 out 1)
+               (put-table out (cadddr t)))
+             table-imports)
             (for-each
              (lambda (m)
                (put-name out (utf8->string (cadr m)))
@@ -842,27 +969,28 @@
                (put-u8 out 0)
                (put-uleb out ti))
              (importing 'tag)
-             (list-head tag-types (length tag-imports)))))
+             (list-head tag-types (length tag-imports)))
+            (for-each
+             (lambda (g)
+               (let* ([type (caddr (cadddr g))]
+                      [mut? (and (pair? type) (eq? (car type) 'mut))])
+                 (put-name out (utf8->string (cadr g)))
+                 (put-name out (utf8->string (caddr g)))
+                 (put-u8 out 3)
+                 (put-valtype out (if mut? (cadr type) type))
+                 (put-u8 out (if mut? 1 0))))
+             global-imports)))
          ;; functions
          (put-section
           out 3 (length defined)
           (lambda (out)
             (for-each (lambda (ti) (put-uleb out ti))
                       (list-tail type-indexes (length imported)))))
-         ;; the tables: (table $name size most type), the name and the
-         ;; most being left out or not
+         ;; the tables that the module makes
          (put-section
           out 4 (length tables)
           (lambda (out)
-            (for-each
-             (lambda (t)
-               (let* ([parts (filter (lambda (x) (not (wat-id? x))) (cdr t))]
-                      [sizes (map parse-int
-                                  (list-head parts (- (length parts) 1)))])
-                 (put-valtype out (car (last-pair parts)))
-                 (put-u8 out (if (null? (cdr sizes)) 0 1))
-                 (for-each (lambda (n) (put-uleb out n)) sizes)))
-             tables)))
+            (for-each (lambda (t) (put-table out t)) tables)))
          ;; memory
          (put-section
           out 5 (length memories)
@@ -906,22 +1034,37 @@
                         (lambda (out)
                           (put-uleb out (func-index (cadr start)))))))
           (of 'start))
-         ;; the table's elements: (elem (i32.const at) func $f ...)
+         ;; a table's elements: (elem (i32.const at) func $f ...), in
+         ;; the first table, or (elem (table $t) (i32.const at) func $f
+         ;; ...), in the one named
          (put-section
           out 9 (length elems)
           (lambda (out)
             (for-each
-             (lambda (e)
-               (let ([fs (filter (lambda (x) (not (eq? x 'func))) (cddr e))])
+             (lambda (e name)
+               (let* ([table (and (pair? (cadr e)) (eq? (caadr e) 'table)
+                                  (table-index (cadadr e)))]
+                      [rest (if table (cddr e) (cdr e))]
+                      [fs (filter (lambda (x) (not (eq? x 'func)))
+                                  (cdr rest))])
                  (cond
                    ;; (elem declare func $f ...) only says that the
                    ;; functions are ones a reference is taken of
                    [(eq? (cadr e) 'declare) (put-u8 out 3) (put-u8 out 0)]
+                   ;; (elem $name func $f ...) keeps them aside
+                   [name (put-u8 out 1) (put-u8 out 0)]
+                   ;; a table that is not the first is said, and then
+                   ;; that the elements are functions
+                   [(and table (> table 0))
+                    (put-u8 out 2)
+                    (put-uleb out table)
+                    (put-const-expr out (car rest))
+                    (put-u8 out 0)]
                    [else (put-u8 out 0)
-                         (put-const-expr out (cadr e))])
+                         (put-const-expr out (car rest))])
                  (put-uleb out (length fs))
                  (for-each (lambda (f) (put-uleb out (func-index f))) fs)))
-             elems)))
+             elems elem-names)))
          ;; how many pieces of data there are, said ahead of the code
          ;; that names them
          (when (exists values data-names)

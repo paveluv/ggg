@@ -461,4 +461,6 @@
     (funcref . #x70) (externref . #x6f) (exnref . #x69)
     ;; the references to what the collector keeps
     (anyref . #x6e) (eqref . #x6d) (i31ref . #x6c) (structref . #x6b)
-    (arrayref . #x6a)))
+    (arrayref . #x6a)
+    ;; and the types of no reference at all
+    (nullref . #x71) (nullexternref . #x72) (nullfuncref . #x73)))

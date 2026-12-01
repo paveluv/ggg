@@ -1,0 +1,211 @@
+{
+  "taken": "2026-11-30",
+  "source": "https://webassembly.org/features.json",
+  "engines": ["Chrome", "Firefox", "Safari", "Node.js", "Wasmtime"],
+  "features": {
+    "acquireReleaseAtomics": {
+      "phase": 2, "schwa": "out",
+      "in": ["flag", "no", "no", "no", "no"]
+    },
+    "bigInt": {
+      "phase": 5, "schwa": "apart",
+      "in": ["85", "78", "15", "15.0", "no"]
+    },
+    "branchHinting": {
+      "phase": 5, "schwa": "out",
+      "in": ["137", "flag", "16", "flag", "flag"]
+    },
+    "bulkMemory": {
+      "phase": 5, "schwa": "in",
+      "in": ["75", "79", "15", "12.5", "0.20"]
+    },
+    "compactImportSection": {
+      "phase": 4, "schwa": "out",
+      "in": ["flag", "no", "no", "no", "no"]
+    },
+    "compilationHints": {
+      "phase": 2, "schwa": "out",
+      "in": ["flag", "no", "no", "flag", "no"]
+    },
+    "componentModel": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "customAnnotationSyntaxInTheTextFormat": {
+      "phase": 5, "schwa": "apart",
+      "in": ["no", "no", "no", "no", "yes"]
+    },
+    "customDescriptors": {
+      "phase": 3, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "customPageSizes": {
+      "phase": 3, "schwa": "out",
+      "in": ["no", "no", "no", "no", "flag"]
+    },
+    "esmIntegration": {
+      "phase": 3, "schwa": "apart",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "exceptions": {
+      "phase": "inactive", "schwa": "out",
+      "in": ["95", "100", "15.2", "17.0", "no"]
+    },
+    "exceptionsFinal": {
+      "phase": 5, "schwa": "in",
+      "in": ["137", "131", "18.4", "24.15", "47"]
+    },
+    "extendedConst": {
+      "phase": 5, "schwa": "in",
+      "in": ["114", "112", "17.4", "21.0", "25"]
+    },
+    "extendedNameSection": {
+      "phase": 2, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "flexibleVectors": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "frozenValues": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "gc": {
+      "phase": 5, "schwa": "in",
+      "in": ["119", "120", "18.2", "22.0", "47"]
+    },
+    "halfPrecision": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "instrumentAndTracingTechnology": {
+      "phase": "inactive", "schwa": "out",
+      "in": ["flag", "no", "no", "flag", "no"]
+    },
+    "jitInterface": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "jsPrimitiveBuiltins": {
+      "phase": 2, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "jsStringBuiltins": {
+      "phase": 5, "schwa": "apart",
+      "in": ["130", "134", "26.2", "flag", "no"]
+    },
+    "jspi": {
+      "phase": 5, "schwa": "apart",
+      "in": ["137", "153", "27", "26.0", "no"]
+    },
+    "memory64": {
+      "phase": 5, "schwa": "in",
+      "in": ["133", "134", "flag", "24.0", "30"]
+    },
+    "memoryControl": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "moreArrayConstructors": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "multibyteArrayAccess": {
+      "phase": 2, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "multiMemory": {
+      "phase": 5, "schwa": "in",
+      "in": ["120", "125", "no", "22.0", "15"]
+    },
+    "multiValue": {
+      "phase": 5, "schwa": "in",
+      "in": ["85", "78", "13.1", "15.0", "0.17"]
+    },
+    "mutableGlobals": {
+      "phase": 5, "schwa": "in",
+      "in": ["74", "61", "13.1", "12.0", "yes"]
+    },
+    "numericValuesInWat": {
+      "phase": 2, "schwa": "apart",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "profiles": {
+      "phase": 1, "schwa": "apart",
+      "in": ["no", "no", "no", "no", "yes"]
+    },
+    "referenceTypes": {
+      "phase": 5, "schwa": "in",
+      "in": ["96", "79", "15", "17.2", "0.20"]
+    },
+    "relaxedDeadCodeValidation": {
+      "phase": 2, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "relaxedSimd": {
+      "phase": 5, "schwa": "in",
+      "in": ["114", "145", "flag", "21.0", "15"]
+    },
+    "roundingVariants": {
+      "phase": 2, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "saturatedFloatToInt": {
+      "phase": 5, "schwa": "in",
+      "in": ["75", "64", "15", "12.5", "yes"]
+    },
+    "sharedEverythingThreads": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "signExtensions": {
+      "phase": 5, "schwa": "in",
+      "in": ["74", "62", "14.1", "12.0", "yes"]
+    },
+    "simd": {
+      "phase": 5, "schwa": "in",
+      "in": ["91", "89", "16.4", "16.4", "0.33"]
+    },
+    "stackSwitching": {
+      "phase": 3, "schwa": "out",
+      "in": ["flag", "no", "no", "no", "no"]
+    },
+    "stringref": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "tailCall": {
+      "phase": 5, "schwa": "in",
+      "in": ["112", "121", "18.2", "20.0", "22"]
+    },
+    "threads": {
+      "phase": 4, "schwa": "in",
+      "in": ["74", "79", "14.1", "16.4", "15"]
+    },
+    "typeImports": {
+      "phase": 1, "schwa": "out",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "typeReflection": {
+      "phase": 1, "schwa": "apart",
+      "in": ["flag", "flag", "flag", "flag", "no"]
+    },
+    "typedFunctionReferences": {
+      "phase": 5, "schwa": "in",
+      "in": ["119", "120", "18", "22.0", "47"]
+    },
+    "wasmCApi": {
+      "phase": 1, "schwa": "apart",
+      "in": ["no", "no", "no", "no", "no"]
+    },
+    "webContentSecurityPolicy": {
+      "phase": 5, "schwa": "apart",
+      "in": ["97", "102", "16", "no", "no"]
+    },
+    "wideArithmetic": {
+      "phase": 4, "schwa": "out",
+      "in": ["flag", "flag", "flag", "flag", "flag"]
+    }
+  }
+}

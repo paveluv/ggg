@@ -38,6 +38,9 @@
 (const gradient-linear 0)
 (const gradient-radial 1)
 
+(static-assert (< kind-glyph 8) "a record's kind is 3 bits of its head")
+(static-assert (< paint-gradient 16) "a paint's kind is 4 bits")
+
 ;; head is the kind (its low 3 bits) and the paint's kind (4 bits from
 ;; bit 4); paint is a color, or where the paint's row is in the extras.
 ;; a and b go by kind:
@@ -50,6 +53,9 @@
   [head i32] [paint i32]
   [x0 f32] [y0 f32] [x1 f32] [y1 f32]
   [a f32] [b f32])
+
+(static-assert (= (size-of rec) 32)
+  "the host and the shader read a record as 32 bytes")
 
 ;; A frame's records and extras are static buffers, filled from their
 ;; start each frame. A frame that draws more than fits loses what it
@@ -226,24 +232,39 @@
 ;;; center, its radius and 0), in device pixels; how many colors; the
 ;;; colors, spread evenly.
 
-(var grad-row i32 0)
+(layout grad-head
+  [kind i32] [x0 f32] [y0 f32] [x1 f32] [y1 f32] [colors i32])
+
+(const grad-head-words (shr (size-of grad-head) 2))
+
+;; The row being written, in words from the extras' start, or -1 if the
+;; extras had no room for it: its paint is then no color at all.
+(var grad-row i32 -1)
 
 (func (grad-begin [kind i32] [x0 f32] [y0 f32] [x1 f32] [y1 f32])
-  (set! grad-row extra-top)
-  (extra! kind)
-  (extra-f32! x0)
-  (extra-f32! y0)
-  (extra-f32! x1)
-  (extra-f32! y1)
-  (extra! 0))
+  (set! grad-row -1)
+  (when (<= (+ extra-top grad-head-words) extra-most)
+    (let ([row (+ extras (shl extra-top 2))])
+      (set! grad-row extra-top)
+      (set! (grad-head.kind row) kind)
+      (set! (grad-head.x0 row) x0)
+      (set! (grad-head.y0 row) y0)
+      (set! (grad-head.x1 row) x1)
+      (set! (grad-head.y1 row) y1)
+      (set! (grad-head.colors row) 0)
+      (inc! extra-top grad-head-words))))
 
+;; A color that the extras have no room for is left out, and not
+;; counted.
 (func (grad-color [c paint])
-  (let ([count (+ extras (shl (+ grad-row 5) 2))])
+  (when (and (>= grad-row 0) (< extra-top extra-most))
     (extra! (i32 c))
-    (i32.store count (+ (i32.load count) 1))))
+    (inc! (grad-head.colors (+ extras (shl grad-row 2))))))
 
 (func (grad-end) -> paint
-  (bit-or (shl paint-gradient 32) (i64-u grad-row)))
+  (if (>= grad-row 0)
+      (bit-or (shl paint-gradient 32) (i64-u grad-row))
+      0))
 
 ;; (linear-gradient x0 y0 x1 y1 color ...) is a paint that spreads the
 ;; colors from (x0, y0) to (x1, y1); (radial-gradient cx cy r color ...)

@@ -81,9 +81,11 @@
         (set! (vec.room v) room)))))
 
 (func (vec-push! [v i32]) -> i32
-  (vec-reserve! v 1)
-  (inc! (vec.count v))
-  (+ (vec.data v) (* (- (vec.count v) 1) (vec.size v))))
+  (let ([n (vec.count v)])
+    (when (= n (vec.room v))
+      (vec-reserve! v 1))
+    (set! (vec.count v) (+ n 1))
+    (+ (vec.data v) (* n (vec.size v)))))
 
 (func (vec-pop! [v i32]) -> i32
   (when (= (vec.count v) 0) (unreachable))

@@ -50,10 +50,11 @@
   [(dec! place) (set! place (- place 1))]
   [(dec! place by) (set! place (- place by))])
 
-;; (one-of x a b ...) is whether x is any of them; x is written out for
-;; each, so it should be a variable.
+;; (one-of x a b ...) is whether x is any of them; x is worked out
+;; once, whatever it is.
 (macro (one-of x value ...)
-  (or (= x value) ...))
+  (let ([it x])
+    (or (= it value) ...)))
 
 ;; (check-near a b eps), in a test: checks that a is within eps of b.
 (macro (check-near a b eps)

@@ -295,19 +295,22 @@ export async function boot(canvas, url, options = {}) {
   // ---- the module
 
   const module = await WebAssembly.compileStreaming(fetch(url));
-  // a module whose threads share its memory says the memory's pages, at
-  // first and at most, in a section named "memory", and is given it
+  // a module that asks to be given its memory says the memory's pages
+  // in a section named "memory": at first and at most, if its threads
+  // share the memory, or only at first
   const [wanted] = WebAssembly.Module.customSections(module, 'memory');
   if (wanted) {
-    if (!globalThis.crossOriginIsolated) {
+    const [initial, maximum] =
+      new TextDecoder().decode(wanted).split(' ').map(Number);
+    if (maximum !== undefined && !globalThis.crossOriginIsolated) {
       throw Object.assign(
         new Error('it runs threads, and this page is not isolated from '
                   + 'other sites, as a page that shares memory must be.'),
         { needsIsolation: true });
     }
-    const [initial, maximum] =
-      new TextDecoder().decode(wanted).split(' ').map(Number);
-    memory = new WebAssembly.Memory({ initial, maximum, shared: true });
+    memory = new WebAssembly.Memory(
+      maximum === undefined ? { initial }
+        : { initial, maximum, shared: true });
   }
   const groups = {
     ...threadGroups(module, () => memory),

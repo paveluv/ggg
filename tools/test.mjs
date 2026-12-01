@@ -11,13 +11,27 @@ const module = await WebAssembly.compile(readFileSync(path));
 // What the tests ask of a host that the stack's own doesn't have: a
 // thing of the host's to hold and hand back, an error of the host's to
 // catch, and the module's own tag thrown at it from outside.
+// a table and a memory that the host made, for a module that asks
+const table = new WebAssembly.Table({ element: 'anyfunc', initial: 4,
+                                      maximum: 8 });
+const lent = new WebAssembly.Memory({ initial: 1, maximum: 2 });
 const exports = nodeInstance(module, [], undefined, {
   test: {
+    table,
+    call: (place, x) => table.get(place)(x),
+    memory: lent,
+    lent: (at) => new Uint8Array(lent.buffer)[at],
+    lend(at, byte) { new Uint8Array(lent.buffer)[at] = byte; },
     box: (n) => ({ n }),
     unbox: (box) => box.n,
     throw(n) { throw new Error('x'.repeat(n)); },
     length: (error) => error.message.length,
     raise(n) { throw new WebAssembly.Exception(exports['too-big'], [n, 100]); },
+    // a number that the host chose, and a global that both set
+    chosen: 40,
+    shared: new WebAssembly.Global({ value: 'i32', mutable: true }, 7),
+    // what the module's own global is, read from outside
+    counted: () => exports.counted.value,
   },
 });
 let failed = 0, ran = 0;

@@ -50,8 +50,12 @@ export function threadGroups(module, memory) {
 export function importsOf(module, groups, shared) {
   const imports = {};
   for (const { module: m, name, kind } of WebAssembly.Module.imports(module)) {
-    if (kind === 'memory') (imports[m] ??= {})[name] = shared;
-    if (kind === 'tag') (imports[m] ??= {})[name] = groups[m]?.[name];
+    // the module's own memory, and whatever else a group has for it
+    if (kind === 'memory' && m === 'host' && name === 'memory') {
+      (imports[m] ??= {})[name] = shared;
+    } else if (kind !== 'function') {
+      (imports[m] ??= {})[name] = groups[m]?.[name];
+    }
     if (kind !== 'function') continue;
     (imports[m] ??= {})[name] = groups[m]?.[name] ?? (() => 0);
   }

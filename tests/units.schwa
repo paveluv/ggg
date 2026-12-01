@@ -1264,6 +1264,264 @@
 (test-trap past-an-arrays-end
   (drop (array.get (array.new_default octets 4) 4)))
 
+;; Globals go between the module and its host: one that the host gives,
+;; which is read; one that both set; and the module's own, given out. A
+;; global's first value may be made of what the host gives.
+(host-var chosen i32 "test" "chosen")
+(host-var both-set (mut i32) "test" "shared")
+(var from-chosen i32 (+ (* chosen 2) 1))
+(var counted i32 0)
+(expose "counted" counted)
+(host-func (test-counted) -> i32 "test" "counted")
+
+(test globals-and-the-host
+  (check (= chosen 40))
+  (check (= from-chosen 81))
+  (check (= both-set 7))
+  (set! both-set 8)
+  (check (= both-set 8))
+  (set! counted 5)
+  (check (= (test-counted) 5)))
+
+;; A start runs as the module's instance is made, before any test.
+(var started i32 0)
+
+(func (begin!)
+  (set! started 41))
+
+(start begin!)
+
+(test a-start-ran
+  (check (= started 41)))
+
+;; local.tee sets a variable and is its value too.
+(test set-and-used
+  (let ([x 0]
+        [y 0])
+    (set! y (+ (local.tee x 5) 1))
+    (check (and (= x 5) (= y 6)))))
+
+;; A table of an app's own holds functions, which are put there from
+;; elements kept aside and called by their place, as a signature.
+(signature (one-number [x i32]) -> i32)
+
+(func (tripled [x i32]) -> i32
+  (* 3 x))
+
+(table callers funcref 4)
+(elem-aside doings doubled tripled)
+(table far-places i64 externref 2 8)
+(expose "callers" callers)
+
+(func (called-last [place i32] [x i32]) -> i32
+  (return_call_indirect callers one-number place x))
+
+(test calls-through-a-table
+  (table.init callers doings 1 0 2)
+  (check (= (call_indirect callers one-number 1 10) 20))
+  (check (= (call_indirect callers one-number 2 10) 30))
+  (check (= (called-last 2 5) 15))
+  (check (ref.is_null (table.get callers 0)))
+  ;; a table whose places are numbered by an i64
+  (check (= (table.size far-places) 2))
+  (table.set far-places 1 (test-box 3))
+  (check (= (test-unbox (table.get far-places 1)) 3))
+  (check (= (table.grow far-places (ref.null extern) 2) 2))
+  (check (= (table.size far-places) 4)))
+
+(test-trap a-call-of-no-function
+  (drop (call_indirect callers one-number 0 1)))
+
+(test-trap elements-let-go
+  (elem.drop doings)
+  (table.init callers doings 0 0 2))
+
+;; (one-of x a b ...) works x out once, and its own variable is no
+;; variable of the code around it.
+(var asked i32 0)
+
+(func (ask) -> i32
+  (inc! asked)
+  3)
+
+(test one-of-asks-once
+  (set! asked 0)
+  (check (one-of (ask) 1 2 3))
+  (check (not (one-of (ask) 4 5 6 7)))
+  (check (= asked 2))
+  (let ([it 5])
+    (check (one-of it 4 5))
+    (check (not (one-of 4 it 6)))
+    (check (one-of 5 4 it))))
+
+;; A global reference begins as none, or as what is made of constants
+;; as the module is: then its type may be one that can't be none.
+(var home (ref spot) (struct.new spot 3.0 4.0))
+(var first-doer (ref null one-number) (ref.func one-number tripled))
+(var any-doer funcref (ref.func doubled))
+(var few (ref octets) (array.new_fixed octets 1 2 3))
+(var many (ref octets) (array.new octets 9 100))
+(var tiny i31ref (ref.i31 -7))
+(var chain link (struct.new link 5 (struct.new link 6 (ref.null link))))
+
+(test globals-that-begin-as-made
+  (check (= (+ (spot.x home) (spot.y home)) 7.0))
+  (check (= (call_ref one-number first-doer 5) 15))
+  (check (not (ref.is_null any-doer)))
+  (check (= (+ (array.get few 0) (array.get few 2)) 4))
+  (check (= (array.len many) 100))
+  (check (= (array.get many 99) 9))
+  (check (= (i31.get_s tiny) -7))
+  (check (= (link.value (link.next chain)) 6))
+  ;; and is set like any other
+  (set! home (struct.new spot 1.0 1.0))
+  (check (= (spot.x home) 1.0)))
+
+;; What a table holds as the module starts is said beside it. A table
+;; may be one that the host gives: the host's come first by number, and
+;; a function's value still finds the table of the module's own.
+(table ready funcref 4)
+(elem ready 1 tripled doubled)
+(host-table lent funcref 4 8 "test" "table")
+(elem lent 2 doubled)
+(host-func (test-call [place i32] [x i32]) -> i32 "test" "call")
+
+(test tables-filled-at-the-start
+  (check (= (call_indirect ready one-number 1 10) 30))
+  (check (= (call_indirect ready one-number 2 10) 20))
+  (check (ref.is_null (table.get ready 0)))
+  ;; the host's table, which the module and the host both call through
+  (check (= (table.size lent) 4))
+  (check (= (call_indirect lent one-number 2 7) 14))
+  (check (= (test-call 2 8) 16))
+  (table.set lent 3 (ref.func tripled))
+  (check (= (test-call 3 8) 24))
+  (check (= (table.grow lent (ref.null func) 4) 4))
+  (check (= (table.grow lent (ref.null func) 1) -1))
+  ;; a function's value is a place in the module's own table still
+  (check (= (fold-to 4 (function binary-op op-mul) 1) 24)))
+
+;; A reference may say more than its bare type does: that it is to a
+;; function of a signature, which is then called with no table and no
+;; check; and that it can't be none.
+(func (quadrupled [x i32]) -> i32
+  (* 4 x))
+
+(func (applied [f (ref null one-number)] [x i32]) -> i32
+  (call_ref one-number f x))
+
+(func (applied-last [f (ref one-number)] [x i32]) -> i32
+  (return_call_ref one-number f x))
+
+(struct doer [act (ref null one-number)] [times i32])
+
+(func (spot-sum [p (ref spot)]) -> f32
+  (+ (spot.x p) (spot.y p)))
+
+;; Returns the first of two that is something.
+(func (first-some [a spot] [b spot]) -> (ref spot)
+  (block found
+    (br_on_non_null found a)
+    (br_on_non_null found b)
+    (unreachable)))
+
+;; Returns a spot's x, or another number if there is no spot.
+(func (x-or [p spot] [otherwise f32]) -> f32
+  (block nothing-there
+    (return (spot.x (br_on_null nothing-there p))))
+  otherwise)
+
+(test references-that-say-more
+  (let ([f (ref.func one-number quadrupled)]
+        [p (struct.new spot 1.0 2.0)]
+        [nothing spot])
+    (check (= (applied f 5) 20))
+    (check (= (applied-last f 6) 24))
+    (check (= (applied (ref.func one-number doubled) 5) 10))
+    (let ([d (struct.new doer f 3)])
+      (check (= (call_ref one-number (doer.act d) (doer.times d)) 12)))
+    (check (ref.is_null (ref.null one-number)))
+    ;; one that can't be none
+    (check (= (spot-sum p) 3.0))
+    (check (= (spot-sum (ref.as_non_null p)) 3.0))
+    (check (= (spot.x (first-some nothing p)) 1.0))
+    (check (= (x-or p 9.0) 1.0))
+    (check (= (x-or nothing 9.0) 9.0))
+    ;; none, of no type in particular, is every type's
+    (check (ref.is_null (ref.null none)))
+    (set! nothing (ref.null none))
+    (check (ref.is_null nothing))
+    ;; a test says whether none will do, where it is written out
+    (check (ref.test (ref null spot) nothing))
+    (check (not (ref.test spot nothing)))
+    (check (= (spot.x (ref.cast (ref spot) p)) 1.0))))
+
+(test-trap none-as-something
+  (drop (ref.as_non_null (ref.null spot))))
+
+(test-trap a-call-of-none
+  (drop (call_ref one-number (ref.null one-number) 1)))
+
+;; A struct may be a kind of another: it has the other's fields and then
+;; its own, and stands where the other is wanted. A field, or an array's
+;; elements, may be given once and never set.
+(struct spot3 (sub spot) [z f32])
+(struct named-spot (sub spot) [name (const i32)])
+(array fixed-octets (const u8))
+(array callbacks funcref)
+(data-aside letters u8 104 105 33 0)
+(elem-aside more-doings doubled tripled)
+
+;; Returns a spot's z, or 0 if it is no spot3: the jump carries the spot
+;; as the kind that it turned out to be.
+(func (z-of [p spot]) -> f32
+  (spot3.z
+   (block deep
+     (drop (br_on_cast deep spot3 p))
+     (return 0.0))))
+
+;; Returns its z, or its x if it has no z: the jump is taken by what is
+;; not of the kind.
+(func (z-or-x [p (ref spot)]) -> f32
+  (spot.x
+   (block shallow
+     (return (spot3.z (br_on_cast_fail shallow spot3 p))))))
+
+(test kinds-of-struct
+  (let ([flat (struct.new spot 1.0 2.0)]
+        [deep (struct.new spot3 1.0 2.0 3.0)]
+        [named (struct.new named-spot 5.0 6.0 77)])
+    (check (= (spot3.x deep) 1.0))
+    (check (= (spot.y deep) 2.0))
+    (check (= (spot3.z deep) 3.0))
+    (check (= (spot-sum deep) 3.0))
+    (check (ref.test spot deep))
+    (check (ref.test spot3 deep))
+    (check (not (ref.test spot3 flat)))
+    (check (not (ref.test named-spot deep)))
+    (check (= (z-of deep) 3.0))
+    (check (= (z-of flat) 0.0))
+    (check (= (z-of (ref.null spot)) 0.0))
+    (check (= (z-or-x deep) 3.0))
+    (check (= (z-or-x flat) 1.0))
+    (check (= (named-spot.name named) 77))
+    ;; of two kinds, what both are
+    (check (= (spot.x (if (ref.test spot3 flat) named deep)) 1.0))
+    ;; arrays made of data that is kept aside, and of functions
+    (let ([text (array.new_data octets letters 0 3)]
+          [fixed (array.new_data fixed-octets letters 1 2)]
+          [calls (array.new_elem callbacks more-doings 0 2)])
+      (check (= (array.len text) 3))
+      (check (= (array.get text 0) 104))
+      (check (= (array.get fixed 1) 33))
+      (array.init_data text 1 letters 2 1)
+      (check (= (array.get text 1) 33))
+      (check (= (array.len calls) 2))
+      (check (not (ref.is_null (array.get calls 1))))
+      (array.set calls 0 (ref.null func))
+      (array.init_elem calls 0 more-doings 1 1)
+      (check (not (ref.is_null (array.get calls 0)))))))
+
 ;; A global may be a vector, its first value written out.
 (var four-floats f32x4 (f32x4 1.0 2.0 3.0 4.0))
 (var four-ones i32x4 1)
@@ -1519,6 +1777,28 @@
     (check (= (rec.a r) 6.0)))
   (check (= gfx-ox 0.0))
   (set! gfx-scale 1.0))
+
+;; A gradient that the extras have no room for is no color, and writes
+;; nothing past them; one that fits in part has the colors that fit.
+(test extras-that-are-full
+  (gfx-begin)
+  ;; where the count of a row that began 3 words from the end would be
+  (let ([past (+ extras (* 4 extra-most) 8)])
+    (let ([after (i32.load past)])
+      (set! extra-top (- extra-most 3))
+      (check (= (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000)
+                                 (rgb #xffffff))
+                0))
+      (check (= extra-top (- extra-most 3)))
+      (check (= (i32.load past) after))
+      (set! extra-top (- extra-most 7))
+      (check (!= (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000)
+                                  (rgb #xffffff) (rgb #xff0000))
+                 0))
+      (check (= extra-top extra-most))
+      (check (= (i32.load (- past 16)) 1))
+      (check (= (i32.load past) after))))
+  (gfx-begin))
 
 ;; A gradient is a row in the extras, and a paint that points at it; a
 ;; polygon's points go there too.

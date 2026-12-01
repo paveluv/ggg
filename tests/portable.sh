@@ -3,9 +3,9 @@
 # browser the stack is for can run, from the tree's root (./build test
 # runs this). A module runs only where the engine has all that it uses,
 # and some of what schwa can write is not everywhere yet: Safari, which
-# is every browser on an iPhone, has no second memory, no memory of
-# 64-bit addresses and no relaxed vector instructions. A library or a
-# test may use those; what is put in demo/ may not.
+# is every browser on an iPhone, has no second memory, no memory or
+# table of 64-bit addresses and no relaxed vector instructions. A
+# library or a test may use those; what is put in demo/ may not.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -22,6 +22,10 @@ for top in apps/*.schwa games/*.schwa; do
   fi
   if grep -q '^  (memory .* i64 \|(memory [0-9]* [0-9]* i64' "$wat"; then
     echo "FAIL $name has a memory of 64-bit addresses, and Safari none"
+    exit 1
+  fi
+  if grep -q '(table [^ ]* i64 ' "$wat"; then
+    echo "FAIL $name has a table numbered by an i64, and Safari none"
     exit 1
   fi
   if grep -q 'relaxed_' "$wat"; then

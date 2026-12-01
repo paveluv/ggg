@@ -102,7 +102,8 @@
 ;; radians.
 (func (ff-turn [a f32] [x f32] [y f32] [x1 f32] [y1 f32] [most f32]) -> f32
   (let ([d (- (atan2 (- y1 y) (- x1 x)) a)]
-        [d (atan2 (sin d) (cos d))])
+        ;; the same turn, the short way round
+        [d (- d (* tau (nearest (/ d tau))))])
     (+ a (max (- most) (min most d)))))
 
 ;; How lit firefly b is now, from 0 to 1: lit for its lit seconds, then

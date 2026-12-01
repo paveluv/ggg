@@ -350,7 +350,12 @@ layouts of memory, and macros. A function's body is WAT in folded form:
 
   with `table.size`, `table.grow`, `table.fill` and `table.copy`, as
   WAT has them. A function's value, the i32 that a signature calls
-  through, is as it was: its place in a table of the module's own.
+  through, is as it was: its place in a table of the module's own. A
+  table of an app's own holds functions too: `(elem-aside doings f g)`
+  keeps some aside, `(table.init callers doings 0 0 2)` puts them in,
+  and `(call_indirect callers kind place x)` calls the one at a place.
+  `(elem callers 1 f g)` says what the table holds as the module
+  starts. `(table name i64 externref 8)` numbers its places by an i64.
 - **What the collector keeps.** `(struct point [x f32] [y f32])` and
   `(array bytes u8)` define types that are made where the engine keeps
   them, and not in memory: one lasts for as long as a reference to it
@@ -376,6 +381,22 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   type isn't said again, being the array's own. Every such reference is
   an `anyref` too, and `(ref.test point r)` and `(ref.cast point r)`
   find what one is. `(ref.i31 n)` is a small number as a reference.
+
+  - `(struct point3 (sub point) [z f32])` is a kind of `point`: it has
+    its fields and then its own, and stands where a `point` is wanted.
+    `[name (const i32)]` is a field that is given once and not set.
+  - `(ref point)` is the type of a reference that can't be none, where
+    `point` alone may be; what `struct.new` makes is one, and
+    `(ref.as_non_null r)` asks for one.
+  - `(ref null kind)`, of a signature, is a reference to a function of
+    that kind: `(call_ref kind (ref.func kind f) x)` calls it with no
+    table and nothing checked.
+  - `br_on_cast`, `br_on_cast_fail`, `br_on_null` and `br_on_non_null`
+    jump on what a reference turns out to be, carrying it as that.
+  - A global reference begins as none, or as what is made of constants
+    as the module is: `(var home (ref point) (struct.new point 0.0
+    0.0))`, `(var doer funcref (ref.func f))`.
+
   The stack's own libraries use none of this: their memory is the
   module's, taken and given back.
 - **Memories.** `(memory scratch 1 16)` defines a memory besides the
@@ -386,6 +407,20 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   between two, 0 being the module's own. `(memory far i64 1)` is one
   whose addresses are i64. The module's own memory, where the stack's
   libraries and a layout's fields are, keeps its i32 addresses.
+- **The host's globals, and a start.** `(host-var scale f32 "host"
+  "scale")` names a number that the host gives as the module is made,
+  and `(host-var name (mut i32) ...)` one that both set; `(expose
+  "name" var)` gives the host a global of the module's, as it gives a
+  function, a table, a memory or a tag. A `var` may begin as what the
+  host gives, added to and multiplied: `(var twice f32 (* scale 2))`.
+  `(start f)` has a function run as the module's instance is made.
+- **The host's tables and memories.** `(host-table lent funcref 4 8
+  "group" "name")` is a table that the host gives, used as one of the
+  module's own, and `(host-memory)` says that the module's own memory
+  is one the host gives it, as it gives a memory that threads share:
+  so a host can put several modules in one memory. `(host-memory name
+  1 2 "group" "name")` is another memory of the host's, beside the
+  module's own, where the engine has more than one.
 - **Vectors.** A vector is 128 bits that an instruction reads as lanes,
   and its type says which: `f32x4` is four floats, and so are `i8x16`,
   `i16x8`, `i32x4`, `i64x2` and `f64x2` what they say. A `v128` is a
@@ -558,8 +593,8 @@ the module's memory, and nothing of the stack's is made of them.
 A module runs where the engine has everything that it uses, and not
 all of WebAssembly is everywhere. As webassembly.org lists them at the
 time of writing, Safari, which is every browser on an iPhone, has no
-second memory, no memory of 64-bit addresses, and no relaxed vector
-instructions; it has had threads since 14.1, vectors since 16.4, tail
+second memory, no memory or table of 64-bit addresses, and no relaxed
+vector instructions; it has had threads since 14.1, vectors since 16.4, tail
 calls and the collector's types since 18.2, and exceptions as schwa
 throws them since 18.4.
 Chrome, Firefox, Node and Wasmtime have all of what schwa writes.
@@ -569,6 +604,12 @@ feature that isn't everywhere is in a module only if its app asks for
 it by name: a second memory by defining one. `tests/portable.sh`
 builds the apps and the games and refuses one that holds what Safari
 lacks.
+
+[WEBASSEMBLY.md](WEBASSEMBLY.md) is the ledger of it all: every feature
+of WebAssembly, how schwa writes it, where it runs, and what is left
+out and why. Its rule is that what every engine ships, schwa has; and
+`tools/ledger.mjs` compares it with webassembly.org's table as that
+changes, so that schwa can keep up.
 
 ## Conventions
 
@@ -599,14 +640,8 @@ lacks.
   libraries: a memory of i64 addresses is another memory, for bytes.
   A memory besides the module's own is each thread's own, and none is
   given by the host.
-- Of what the collector keeps, schwa has structs and arrays whose
-  every field can be set and whose every reference may be none. It
-  doesn't yet reach: a struct that is another's kind (`sub`); fields
-  that can't be set; references that can't be none; a jump on a cast
-  (`br_on_cast`); and arrays made from data.
-- Of the rest of WebAssembly, schwa doesn't yet reach: a table's
-  elements kept aside (`table.init`); a call through a table of an
-  app's own; and a reference to a function that says its kind
-  (`call_ref`). All of it is meant to be reached.
+- Of WebAssembly, schwa writes what every engine ships. What it leaves
+  out on purpose, and what waits for the engines, is in the ledger,
+  `WEBASSEMBLY.md`.
 - Schwa's reader is still Chez's, so its numbers, strings and comments
   are written as Scheme's.

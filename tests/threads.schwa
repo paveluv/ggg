@@ -12,7 +12,18 @@
 ;; The memory is shared, and may grow to 64 MB.
 (shared-memory 1024)
 
+;; A start runs in every thread's instance, after the memory is filled.
+(var began i32 0)
+
+(func (on-start)
+  (inc! began))
+
+(start on-start)
+
 ;;; ---------------------------------------------------------------- alone
+
+(test a-start-ran-here
+  (check (= began 1)))
 
 (buffer cells 32)
 

@@ -1,0 +1,48 @@
+;;; tests/given.schwa — tests of a module whose memory is one that the
+;;; host gives it, and of another memory of the host's beside it. Run
+;;; under Node (./build test). Two memories are not in every engine: a
+;;; module of the stack's own has one.
+
+(module (tests given)
+  (import (ggg base) (ggg heap)))
+
+;; Another memory, which the host made. Since it is given, the module's
+;; own is too: what a host gives comes first, as the module's own must.
+(host-memory lent 1 2 "test" "memory")
+
+(host-func (test-lent [at i32]) -> i32 "test" "lent")
+(host-func (test-lend! [at i32] [byte i32]) "test" "lend")
+
+(data primes i32 2 3 5 7)
+(buffer near 16)
+
+;; The module's data is in the memory that it was given, and the heap
+;; grows that memory as it would its own.
+(test its-own-memory-is-given
+  (check (= (i32.load offset=8 primes) 5))
+  ;; a string is its length, then its bytes
+  (check (= (i32.load "given") 5))
+  (check (= (i32.load8_u offset=4 "given") #\g))
+  (let ([pages (memory.size)])
+    (let ([big (heap-alloc (* 4 65536))])
+      (check (> (memory.size) pages))
+      (i32.store offset=262140 big 99)
+      (check (= (i32.load offset=262140 big) 99))
+      (heap-free big (* 4 65536)))))
+
+;; The other memory is the host's and the module's at once.
+(test another-is-the-hosts
+  (check (= (memory.size lent) 1))
+  (i32.store8 lent 100 42)
+  (check (= (test-lent 100) 42))
+  (test-lend! 200 7)
+  (check (= (i32.load8_u lent 200) 7))
+  ;; a place in one is no place of the other's
+  (check (!= (i32.load8_u 200) 7))
+  ;; from one to the other: 0 is the module's own
+  (i32.store near 1234)
+  (memory.copy lent 0 300 near 4)
+  (check (= (i32.load lent 300) 1234))
+  ;; and it grows as far as it said
+  (check (= (memory.grow lent 1) 1))
+  (check (= (memory.grow lent 1) -1)))

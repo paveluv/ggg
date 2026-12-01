@@ -6,7 +6,7 @@
 ;;; back here.
 
 (module (apps demos)
-  (import (ggg base) (ggg math) (ggg gfx) (ggg shell)))
+  (import (ggg base) (ggg gfx) (ggg shell)))
 
 ;;; ---------------------------------------------------------------- the demos
 ;;; A demo is a number here, from 0: its module's name, as the page is

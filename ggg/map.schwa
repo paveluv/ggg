@@ -37,6 +37,7 @@
   [none-value i32])                     ; and what it maps to
 
 (layout map-slot [key i32] [value i32])
+(static-assert (= (size-of map-slot) 8) "a slot is found by shifting 3")
 
 ;; What a free slot has for a key. As a key it can't be in a slot, so the
 ;; map keeps it apart; going through the map, its place is one past the

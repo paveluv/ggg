@@ -9,16 +9,17 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 
-// Returns the memory that a module asks to be given, one that its
-// threads share, or undefined if the module makes its own. Such a module
-// says the memory's pages, at first and at most, in a section named
-// "memory".
+// Returns the memory that a module asks to be given, or undefined if the
+// module makes its own. Such a module says the memory's pages in a
+// section named "memory": at first and at most, if its threads share
+// the memory, or only at first.
 export function nodeMemory(module) {
   const [section] = WebAssembly.Module.customSections(module, 'memory');
   if (!section) return undefined;
   const [initial, maximum] =
     new TextDecoder().decode(section).split(' ').map(Number);
-  return new WebAssembly.Memory({ initial, maximum, shared: true });
+  return new WebAssembly.Memory(
+    maximum === undefined ? { initial } : { initial, maximum, shared: true });
 }
 
 // Makes an instance of a compiled module on this host, and returns what
@@ -109,8 +110,12 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
 
   const imports = {};
   for (const { module: m, name, kind } of WebAssembly.Module.imports(module)) {
-    if (kind === 'memory') (imports[m] ??= {})[name] = shared;
-    if (kind === 'tag') (imports[m] ??= {})[name] = groups[m]?.[name];
+    // the module's own memory, and whatever else a group has for it
+    if (kind === 'memory' && m === 'host' && name === 'memory') {
+      (imports[m] ??= {})[name] = shared;
+    } else if (kind !== 'function') {
+      (imports[m] ??= {})[name] = groups[m]?.[name];
+    }
     if (kind !== 'function') continue;
     (imports[m] ??= {})[name] = groups[m]?.[name] ?? (() => 0);
   }
