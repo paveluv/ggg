@@ -16,6 +16,7 @@
 ;;;                           (vec-reserve! v n), n elements may be
 ;;;                           written there, and (vec-added! v n) counts
 ;;;                           them in
+;;;   (vec-shorten! v n)      leaves it its first n elements
 ;;;
 ;;; An element's address holds only until the vector grows, so it is not
 ;;; kept across a push. Reaching past the end is a trap.
@@ -25,7 +26,7 @@
   (import (ggg heap))
   (export vec-bytes vec-init! vec-new vec-drop! vec-free!
           vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
-          vec-end vec-added! vec-clear!
+          vec-end vec-added! vec-clear! vec-shorten!
           vec-i32 vec-push-i32! vec-push-byte!))
 
 (layout vec
@@ -114,6 +115,11 @@
 ;; Takes every element out; the room stays.
 (func (vec-clear! [v i32])
   (set! (vec.count v) 0))
+
+;; Leaves a vector its first n elements, and takes the rest out.
+(func (vec-shorten! [v i32] [n i32])
+  (when (>u n (vec.count v)) (unreachable))
+  (set! (vec.count v) n))
 
 ;;; A vector of whole numbers has elements of 4 bytes, and one of bytes
 ;;; elements of 1.

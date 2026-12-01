@@ -16,7 +16,8 @@
 ;;; modules they build. So far it knows functions and calls of them,
 ;;; numbers, + - * and the compares, not, and, or, let, if, set! and
 ;;; begin, constants and memory that is laid out, instructions by their
-;;; names, and macros.
+;;; names, macros, and blocks, loops and the jumps that leave them, case
+;;; and return among them.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -30,7 +31,7 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms)
           (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
-  (export expand-fn! const-node const-whole data-bytes node lit?))
+  (export expand-fn! const-node const-whole data-bytes node lit? label))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -187,11 +188,13 @@
       [(and (= nt t-str) (= t t-i32))
        (let ([placed (materialize n 0)])
          (values (node.first placed) (node.last placed)))]
-      [(= nt t) (values (node.first n) (node.last n))]
+      ;; what never comes back fits any place, and ends by going
+      ;; elsewhere
       [(= nt t-never)
        (if (and (node.last n) (jump? (node.last n)))
            (values (node.first n) (node.last n))
            (row-add! (node.first n) (node.last n) (op-on op-unreachable)))]
+      [(= nt t) (values (node.first n) (node.last n))]
       [(= nt t-void)
        (oops (string-of (str who) " wants " (str (type-name t))
                         ", and has no value"))]
@@ -297,15 +300,13 @@
       (return 1)))
   0)
 
-;; Makes a variable of the function's for a name, and returns its
-;; number. It is called by its own name where that is free, and else by
-;; the name with a number after it.
-(func (new-local! [name i32] [type i32]) -> i32
+;; Makes a variable of the function's, and returns its number. It is
+;; called by the name given where that is free, and else by the name
+;; with a number after it.
+(func (local-named! [base i32] [type i32]) -> i32
   (unless cur-fn
-    (oops (string-of (str (name-of name))
-                     ": a variable needs a function to be in")))
+    (oops (string-of (str base) ": a variable needs a function to be in")))
   (let ([f cur-fn]
-        [base (form-name c-forms name)]
         [called base]
         [n 0])
     (while (name-taken? f called)
@@ -315,6 +316,10 @@
       (i32.store at (str-make c-who (str-span called)))
       (i32.store offset=4 at type))
     (+ (fn.params f) (- (vec-count (fn.locals f)) 1))))
+
+;; The same for the form that names a variable.
+(func (new-local! [name i32] [type i32]) -> i32
+  (local-named! (form-name c-forms name) type))
 
 ;; Notes that the function names a definition.
 (func (ref! [d i32])
@@ -570,19 +575,30 @@
     [else (node-string (i32 (konst.value k)))]))
 
 ;; Returns what a form is as the module is built, a node that is a
-;; number or a string; what is not known by then is a mistake.
-(func (const-node [form i32]) -> i32
-  (let ([n (ex form 0 0)])
+;; number or a string; what is not known by then is a mistake. `vars`
+;; is the variables in scope where the form is, none of which it can be
+;; made of.
+(func (const-node-in [form i32] [vars i32]) -> i32
+  (let ([n (ex form vars 0)])
     (unless (or (lit? n) (str? n))
       (oops "what is here must be known as the module is built"))
     n))
 
+(func (const-node [form i32]) -> i32
+  (const-node-in form 0))
+
 ;; Returns the whole number that a form is as the module is built.
-(func (const-whole [form i32] [who i32]) -> i64
-  (let ([n (const-node form)])
+(func (const-whole-in [form i32] [vars i32] [who i32]) -> i64
+  (let ([n (ex form vars 0)])
     (unless (and (lit? n) (node.whole n))
-      (oops (string-of (str who) " is a whole number")))
+      (oops (string-of (str who)
+                       (str (if (or (lit? n) (str? n))
+                                " is a whole number"
+                                " must be known as the module is built")))))
     (node.value n)))
+
+(func (const-whole [form i32] [who i32]) -> i64
+  (const-whole-in form 0 who))
 
 ;; Returns the bytes of (data name type value ...), and how many: the
 ;; values one after another, each as its type has it. A string, among
@@ -821,28 +837,52 @@
     (make-seq first last (ex-body (form-cdr (form-cdr form)) vars hint)
               hint)))
 
-;; Returns the type that an if's two branches have between them.
-(func (branch-type [a i32] [b i32] [hint i32]) -> i32
-  (let ([ta (node.type a)]
-        [tb (node.type b)])
+;; The type of several nodes of which one is taken, as an if's branches
+;; are: `who` is the form, and `parts` what it calls them. They leave
+;; the same type, apart from those that jump away, and a number among
+;; them takes the others' type.
+(func (nodes-type [nodes i32] [count i32] [hint i32] [who i32] [parts i32])
+  -> i32
+  (let ([all-never 1]
+        [all-quiet 1]
+        [any-void 0]
+        [t 0]
+        [other 0]
+        [floats 0])
+    (for (i 0 count)
+      (let ([n (i32.load (+ nodes (shl i 2)))]
+            ;; a string is the i32 that its address will be
+            [nt (if (str? n) t-i32 (node.type n))])
+        (unless (= nt t-never) (set! all-never 0))
+        (unless (one-of nt t-void t-never) (set! all-quiet 0))
+        (when (= nt t-void) (set! any-void 1))
+        (cond
+          [(value-type? nt)
+           (cond [(= t 0) (set! t nt)]
+                 [(and (!= t nt) (= other 0)) (set! other nt)])]
+          [(and (lit? n) (not (node.whole n))) (set! floats 1)])))
     (cond
-      [(and (= ta t-never) (= tb t-never)) t-never]
-      [(and (one-of ta t-void t-never) (one-of tb t-void t-never)) t-void]
-      [(or (= ta t-void) (= tb t-void))
-       (oops "if: one of its branches has no value")]
-      [(and (value-type? ta) (value-type? tb))
-       (unless (= ta tb)
-         (oops (string-of "if: its branches are " (str (type-name ta))
-                          " and " (str (type-name tb)))))
-       ta]
-      [(value-type? ta) ta]
-      [(value-type? tb) tb]
+      [all-never t-never]
+      [all-quiet t-void]
+      [any-void
+       (oops (string-of (str who) ": one of its " (str parts)
+                        " has no value"))]
+      [other
+       (oops (string-of (str who) ": its " (str parts) " are "
+                        (str (type-name t)) " and "
+                        (str (type-name other))))]
+      [t t]
       ;; numbers, beside what jumps away, are all the value there is
       [(value-type? hint) hint]
-      [(and (or (not (lit? a)) (node.whole a))
-            (or (not (lit? b)) (node.whole b)))
-       t-i32]
-      [else t-f32])))
+      [floats t-f32]
+      [else t-i32])))
+
+;; Returns the type that an if's two branches have between them.
+(func (branch-type [a i32] [b i32] [hint i32]) -> i32
+  (let ([both (mem-alloc c-who 8)])
+    (i32.store both a)
+    (i32.store offset=4 both b)
+    (nodes-type both 2 hint "if" "branches")))
 
 ;; Whether a form is (word ...).
 (func (headed? [form i32] [word i32]) -> i32
@@ -938,6 +978,560 @@
   (ex-set-to (form-car (form-cdr form))
              (form-car (form-cdr (form-cdr form))) vars))
 
+;;; ---------------------------------------------------------------- blocks
+;;; and the jumps that leave them
+
+;; A block around the form being expanded, which a jump can name. Its
+;; first word is the encoder's (encode.schwa): where the block is among
+;; the blocks around it, once the code is written.
+(layout label
+  [level i32]
+  [next i32]                            ; the block around it
+  [key i32]                             ; the form that names it, or 0
+  [loop i32]                            ; whether a jump to it goes back
+                                        ; to its start
+  [hint i32]                            ; the type that its place wants
+  [type i32])                           ; what a jump to it carries:
+                                        ; t-void, or a type; 0 while
+                                        ; nothing jumps to it
+
+(var labels i32 0)                      ; the innermost first
+
+(func (label-new [key i32] [loop i32] [hint i32]) -> i32
+  (let ([l (mem-alloc c-who (size-of label))])
+    (set! (label.level l) 0)
+    (set! (label.next l) labels)
+    (set! (label.key l) key)
+    (set! (label.loop l) loop)
+    (set! (label.hint l) hint)
+    (set! (label.type l) (if loop t-void 0))
+    l))
+
+;; Returns the block that a name names, the innermost of that name, or
+;; 0. A name that a template wrote is a block of the same use's, or
+;; failing that, what the name is where the macro was used.
+(func (label-named [id i32]) -> i32
+  (let ([l labels])
+    (while l
+      (when (= (label.key l) id) (return l))
+      (set! l (label.next l)))
+    (if (= (form-kind id) kind-ident)
+        (let ([theirs (label-named (use-site-id id))])
+          (when theirs (not-taken! id))
+          theirs)
+        0)))
+
+(func (find-label [id i32] [who i32]) -> i32
+  (unless (form-id? id)
+    (oops (string-of (str who) ": a block's name is wanted")))
+  (let ([l (label-named id)])
+    (unless l
+      (oops (string-of (str who) ": there is no block " (str (name-of id))
+                       " around this")))
+    l))
+
+;; Word i of a row of words.
+(inline (word [words i32] [i i32]) -> i32
+  (i32.load (+ words (shl i 2))))
+
+;; Returns a list's last form.
+(func (list-last [list i32]) -> i32
+  (while (form-cdr list)
+    (set! list (form-cdr list)))
+  (form-car list))
+
+;; Returns a list of a list's first n forms.
+(func (list-head [list i32] [n i32]) -> i32
+  (let ([first 0]
+        [last 0])
+    (for (i 0 n)
+      (let ([p (form-cons c-forms (form-car list) 0 (form-line list))])
+        (if last (form-set-cdr! last p) (set! first p))
+        (set! last p))
+      (set! list (form-cdr list)))
+    first))
+
+;; (block label form ...) and (loop label form ...), as WebAssembly has
+;; them; the label may be left out. A jump to a block's label leaves the
+;; block, and a jump to a loop's goes back to its start. A block's value
+;; is what the jumps to it carry, which its end must leave too; a block
+;; that nothing jumps to, and a loop, has its body's. One that ends by
+;; jumping and that nothing leaves never ends: it can stand where a
+;; value is wanted, as a return can.
+(func (ex-block [form i32] [vars i32] [hint i32]) -> i32
+  (let ([loop (= (form-atom (form-car form)) w-loop)]
+        [rest (form-cdr form)]
+        [was labels]
+        [l 0])
+    (when (and rest (form-id? (form-car rest)))
+      (set! l (label-new (form-car rest) loop hint))
+      (set! labels l)
+      (set! rest (form-cdr rest)))
+    (let ([body (materialize (ex-body rest vars hint) hint)]
+          [t (node.type body)]
+          [carried (if (and l (not loop)) (label.type l) 0)]
+          [block (instr-with (if loop op-loop op-block) type-none)])
+      (set! labels was)
+      (set! (instr.b block) (i64-u l))
+      (cond
+        [(value-type? carried)
+         (let ([(first last) (tail-row body carried "the end of a block")])
+           (set! (instr.a block) (i64 carried))
+           (set! (instr.body block) first))
+         (node-of carried block)]
+        [(and carried (value-type? t))
+         (oops (string-of "the block " (str (name-of (label.key l)))
+                          " ends with " (str (type-name t))
+                          ", and a jump to it carries nothing"))]
+        [(value-type? t)
+         (set! (instr.a block) (i64 t))
+         (set! (instr.body block) (node.first body))
+         (node-of t block)]
+        [else
+         (set! (instr.body block) (node.first body))
+         (node-of (if (and (= t t-never) (= carried 0)) t-never t-void)
+                  block)]))))
+
+;; Notes that a jump to a block carries t, a type or t-void. The first
+;; jump to a block that carries any says what the block's value is; the
+;; other jumps to it, and its end, must leave the same.
+(func (label-carry! [l i32] [t i32] [who i32])
+  (let ([had (label.type l)]
+        [name (name-of (label.key l))])
+    (cond
+      [(and (label.loop l) (!= t t-void))
+       (oops (string-of (str who) ": a jump back to the loop " (str name)
+                        " carries nothing"))]
+      [(= had 0) (set! (label.type l) t)]
+      [(= had t) (nop)]
+      [else
+       (oops (string-of (str who) ": a jump to " (str name) " carries "
+                        (str (carried-name had)) ", and this one "
+                        (str (carried-name t))))])))
+
+;; What a jump carries, as a message says it.
+(func (carried-name [t i32]) -> i32
+  (if (= t t-void) "nothing" (type-name t)))
+
+;; Expands the value that a jump carries to the blocks it may leave,
+;; `count` of them at `ls`, which all take the same, and returns its
+;; row: 0 and 0 for a jump that carries nothing.
+(func (jump-values [ls i32] [count i32] [forms i32] [vars i32] [who i32])
+  -> (i32 i32)
+  (when (= forms 0)
+    (for (i 0 count)
+      (label-carry! (word ls i) t-void who))
+    (return 0 0))
+  (when (form-cdr forms)
+    (oops (string-of (str who) ": a jump carries one value, so far")))
+  (let ([known 0]
+        [hint (label.hint (word ls 0))])
+    (for (i 0 count)
+      (let ([had (label.type (word ls i))])
+        (when (and (= known 0) (value-type? had))
+          (set! known had))))
+    ;; the first jump that carries a value says what the block's is
+    (let ([node (if known
+                    0
+                    (materialize (ex (form-car forms) vars hint) hint))]
+          [t (if known known (node.type node))])
+      (unless (value-type? t)
+        (oops (string-of (str who) ": what it carries has no value")))
+      (for (i 0 count)
+        (label-carry! (word ls i) t who))
+      (if known
+          (let ([one (co (ex (form-car forms) vars t) t who)])
+            (values one one))
+          (values (node.first node) (node.last node))))))
+
+;; The same of a jump to one block.
+(func (jump-one [l i32] [forms i32] [vars i32] [who i32]) -> (i32 i32)
+  (let ([ls (mem-alloc c-who 4)])
+    (i32.store ls l)
+    (jump-values ls 1 forms vars who)))
+
+;; (br label value ...) leaves the block, carrying the value to it.
+(func (ex-br [form i32] [vars i32]) -> i32
+  (unless (form-cdr form) (oops "br: it is (br label value ...)"))
+  (let ([l (find-label (form-car (form-cdr form)) "br")]
+        [(first last) (jump-one l (form-cdr (form-cdr form)) vars "br")]
+        [i (instr-with op-br (i64-u l))])
+    (set! (instr.args i) first)
+    (node-of t-never i)))
+
+;; (br_if label value ... test) leaves the block if the test holds; if
+;; it doesn't, the value that it would have carried is left here. A
+;; test that is known as the module is built is no test: the jump is a
+;; br, or nothing.
+(func (ex-br-if [form i32] [vars i32]) -> i32
+  (unless (>= (form-length form) 3)
+    (oops "br_if: it is (br_if label value ... test)"))
+  (let ([l (find-label (form-car (form-cdr form)) "br_if")]
+        [rest (form-cdr (form-cdr form))]
+        [carried (list-head rest (- (form-length rest) 1))]
+        [test (ex (list-last rest) vars t-i32)])
+    (cond
+      [(not (lit? test))
+       (let ([(first last) (jump-one l carried vars "br_if")]
+             [truth (co test t-i32 "br_if")]
+             [i (instr-with op-br_if (i64-u l))])
+         (set! (values first last) (row-join first last truth truth))
+         (set! (instr.args i) first)
+         (node-of (if carried (label.type l) t-void) i))]
+      [(not (node.whole test)) (oops "br_if: a float is not a truth")]
+      [(!= (node.value test) 0)
+       (let ([(first last) (jump-one l carried vars "br_if")]
+             [i (instr-with op-br (i64-u l))])
+         (set! (instr.args i) first)
+         (node-of t-never i))]
+      [(= carried 0) (node-new t-void 0 0)]
+      [(form-cdr carried) (oops "br_if: a jump carries one value, so far")]
+      [else
+       (materialize (ex (form-car carried) vars (label.hint l))
+                    (label.hint l))])))
+
+;; (br_table label ... value ... index) leaves the block that the index
+;; picks, counting the labels from 0; the last label is for every other
+;; index. The blocks' names come first, as many as there are, then what
+;; the jump carries, which every one of the blocks must want, and the
+;; index last.
+(func (ex-br-table [form i32] [vars i32]) -> i32
+  (let ([rest (form-cdr form)]
+        [left (- (form-length rest) 1)]
+        [ls (mem-alloc c-who (max 4 (shl left 2)))]
+        [count 0]
+        [before rest])
+    (when (< left 1)
+      (oops "br_table: it is (br_table label ... value ... index)"))
+    (block named
+      (forever
+        (let ([l (if (and left (form-id? (form-car before)))
+                     (label-named (form-car before))
+                     0)])
+          (when (= l 0) (br named))
+          (i32.store (+ ls (shl count 2)) l)
+          (inc! count)
+          (dec! left)
+          (set! before (form-cdr before)))))
+    (when (= count 0) (drop (find-label (form-car before) "br_table")))
+    (let ([(first last) (jump-values ls count (list-head before left) vars
+                                     "br_table")]
+          [index (co (ex (list-last rest) vars t-i32) t-i32 "br_table")]
+          [i (instr-new c-who op-br_table)])
+      (set! (values first last) (row-join first last index index))
+      (set! (instr.count i) count)
+      (set! (instr.other i) ls)
+      (set! (instr.args i) first)
+      (node-of t-never i))))
+
+;; (return value) leaves the function with its value, or (return) with
+;; none.
+(func (ex-return [form i32] [vars i32]) -> i32
+  (unless cur-fn (oops "return: there is no function to leave"))
+  (let ([f cur-fn]
+        [i (instr-new c-who op-return)])
+    (cond
+      [(= (fn.result f) t-never)
+       (oops "return: the function is said never to return")]
+      [(= (fn.result f) 0)
+       (when (form-cdr form) (oops "return: the function returns nothing"))]
+      [else
+       (set! (instr.args i)
+             (ex-operands "return" (form-cdr form) 0
+                          (address-of (fn.result f)) 1 vars))])
+    (node-of t-never i)))
+
+;; (drop form) works the form out, and leaves nothing of it.
+(func (ex-drop [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 2) (oops "it is (drop form)"))
+  (let ([n (materialize (ex (form-car (form-cdr form)) vars 0) 0)])
+    (unless (value-type? (node.type n))
+      (oops "drop: the form has no value"))
+    (let ([(first last) (row-add! (node.first n) (node.last n)
+                                  (op-on op-drop))])
+      (node-new t-void first last))))
+
+;;; ---------------------------------------------------------------- case
+
+;; Returns a number as the i32 that a case's key is.
+(func (case-key [v i64] [what i32]) -> i32
+  (unless (and (>= v -2147483648) (<= v 4294967295))
+    (oops (string-of "case: " (str what) " is not an i32")))
+  (i32 v))
+
+;; Returns one of a form's parts, as a case's clause is, as the row
+;; that leaves the type of the whole.
+(func (part-row [body i32] [t i32] [who i32]) -> (i32 i32)
+  (if (value-type? t)
+      (tail-row body t who)
+      (stmt-row body who)))
+
+;; Whether an instruction can be worked out twice, or later, for the
+;; cost and effect of once and now: a variable or a number.
+(func (simple? [i i32]) -> i32
+  (one-of (instr.op i) op-local.get op-global.get op-i32.const
+          op-i64.const))
+
+;; (case index [(key ...) form ...] ... [else form ...]) runs the forms
+;; of the clause that has the index among its keys, or else's, or none.
+;; The index is an i32, and a key is a number known as the module is
+;; built: a constant's name, or a character. Like an if, a case with an
+;; else has its clauses' value. Keys that are close together are found
+;; by one jump through a table, however many they are, and keys that are
+;; far apart by a test each. Where the index is known as the module is
+;; built, the case is the clause that it picks, and the others are never
+;; looked at.
+(func (ex-case [form i32] [vars i32] [hint i32]) -> i32
+  (unless (form-cdr form)
+    (oops "case: it is (case index [(key ...) form ...] ...)"))
+  (let ([index (ex (form-car (form-cdr form)) vars t-i32)]
+        [clauses (form-cdr (form-cdr form))]
+        [n (form-length clauses)]
+        [other 0]
+        [keys (vec-new c-who 4)]        ; every clause's keys, in a row
+        [ends 0])                       ; and where each clause's end
+    (when (and n (headed? (list-last clauses) w-else))
+      (set! other (list-last clauses))
+      (dec! n))
+    (set! ends (mem-alloc c-who (max 4 (shl n 2))))
+    (let ([c clauses])
+      (for (i 0 n)
+        (let ([ks (if (= (form-kind (form-car c)) kind-pair)
+                      (form-car (form-car c))
+                      0)])
+          (unless (and (= (form-kind ks) kind-pair) (form-list? ks))
+            (oops "case: a clause is [(key ...) form ...]"))
+          (while ks
+            (let ([key (case-key (const-whole-in (form-car ks) vars
+                                                 "a case's key")
+                                 "a key")])
+              (for (j 0 (vec-count keys))
+                (when (= (vec-i32 keys j) key)
+                  (oops (string-of "case: the key " (int key)
+                                   " is there twice"))))
+              (vec-push-i32! keys key))
+            (set! ks (form-cdr ks)))
+          (i32.store (+ ends (shl i 2)) (vec-count keys)))
+        (set! c (form-cdr c))))
+    (when (lit? index)
+      (unless (node.whole index) (oops "case: the index is not an i32"))
+      ;; the clause that it picks, and no other is looked at
+      (let ([v (case-key (node.value index) "the index")]
+            [c clauses]
+            [from 0])
+        (for (i 0 n)
+          (for (j from (word ends i))
+            (when (= (vec-i32 keys j) v)
+              (return (ex-body (form-cdr (form-car c)) vars hint))))
+          (set! from (word ends i))
+          (set! c (form-cdr c)))
+        (return (if other
+                    (ex-body (form-cdr other) vars hint)
+                    (node-new t-void 0 0)))))
+    (let ([at (co index t-i32 "a case's index")]
+          [bodies (mem-alloc c-who (shl (+ n 1) 2))]
+          [c clauses])
+      (for (i 0 n)
+        (i32.store (+ bodies (shl i 2))
+                   (ex-body (form-cdr (form-car c)) vars hint))
+        (set! c (form-cdr c)))
+      (i32.store (+ bodies (shl n 2))
+                 (if other (ex-body (form-cdr other) vars hint) 0))
+      (let ([t (if other
+                   (nodes-type bodies (+ n 1) hint "case" "clauses")
+                   t-void)]
+            [count (vec-count keys)]
+            [low (if count (vec-i32 keys 0) 0)]
+            [high low])
+        (for (j 1 count)
+          (set! low (min low (vec-i32 keys j)))
+          (set! high (max high (vec-i32 keys j))))
+        (if (and (>= count 4)
+                 (<= (+ (- (i64 high) (i64 low)) 1) (i64 (* 4 count))))
+            (case-table at keys ends bodies n t low high)
+            (case-tests at keys ends bodies n t))))))
+
+;; A case as a test for each clause, one inside the other's else.
+;; `bodies` is the clauses' nodes, and then else's, or 0.
+(func (case-tests [index i32] [keys i32] [ends i32] [bodies i32] [n i32]
+                  [t i32])
+  -> i32
+  (let ([keep (if (simple? index) -1 (local-named! "case" t-i32))]
+        [other (word bodies n)]
+        [rest 0]
+        [rest-end 0]
+        [first 0]
+        [last 0])
+    (when other
+      (set! (values rest rest-end) (part-row other t "case")))
+    ;; the last clause first: each is in the else of the one before
+    (for (i (- n 1) -1 -1)
+      (let ([from (if i (word ends (- i 1)) 0)]
+            [test 0])
+        ;; one key or another, the last of them innermost
+        (for (j (- (word ends i) 1) (- from 1) -1)
+          (let ([one (op-on op-i32.eq
+                            (if (>= keep 0)
+                                (instr-with op-local.get (i64 keep))
+                                (instr-with (instr.op index)
+                                            (instr.a index)))
+                            (instr-with op-i32.const
+                                        (i64 (vec-i32 keys j))))])
+            (set! test (if test (op-on op-i32.or one test) one))))
+        (let ([if (op-on op-if test)]
+              [(a b) (part-row (word bodies i) t "case")])
+          (set! (instr.a if) (if (value-type? t) (i64 t) type-none))
+          (set! (instr.body if) a)
+          (when rest
+            (set! (instr.count if) 1)
+            (set! (instr.other if) rest))
+          (set! rest if)
+          (set! rest-end if))))
+    (cond
+      [(>= keep 0)
+       (let ([set (op-on op-local.set index)])
+         (set! (instr.a set) (i64 keep))
+         (set! first set)
+         (set! last set))]
+      ;; with no clause to test it, it is still worked out
+      [(= n 0)
+       (set! (values first last) (row-add! index index (op-on op-drop)))])
+    (set! (values first last) (row-join first last rest rest-end))
+    (node-new t first last)))
+
+;; A case as a jump through a table: a block for each clause, one inside
+;; the other, each clause's forms after the end of its block, and
+;; innermost a br_table that leaves the block of the index's clause.
+;;
+;;   (block end
+;;     (block else
+;;       (block clause-1
+;;         (block clause-0
+;;           (br_table clause-0 clause-1 ... else (- index low)))
+;;         the first clause's forms
+;;         (br end))
+;;       the second clause's forms
+;;       (br end))
+;;     else's forms)
+(func (case-table [index i32] [keys i32] [ends i32] [bodies i32] [n i32]
+                  [t i32] [low i32] [high i32])
+  -> i32
+  (let ([other (word bodies n)]
+        [end (label-new 0 0 0)]
+        [else-block (if other (label-new 0 0 0) 0)]
+        [default (if other else-block end)]
+        [names (mem-alloc c-who (shl n 2))]
+        [span (+ (- high low) 1)]
+        [table (mem-alloc c-who (shl (+ span 1) 2))]
+        [jump (instr-new c-who op-br_table)]
+        [from 0])
+    ;; for each index from low to high, its clause's block
+    (for (k 0 (+ span 1))
+      (i32.store (+ table (shl k 2)) default))
+    (for (i 0 n)
+      (i32.store (+ names (shl i 2)) (label-new 0 0 0))
+      (for (j from (word ends i))
+        (i32.store (+ table (shl (- (vec-i32 keys j) low) 2))
+                   (word names i)))
+      (set! from (word ends i)))
+    (set! (instr.count jump) (+ span 1))
+    (set! (instr.other jump) table)
+    (set! (instr.args jump)
+          (if (= low 0)
+              index
+              (op-on op-i32.sub index
+                     (instr-with op-i32.const (i64 low)))))
+    (let ([first jump]
+          [last jump])
+      (for (i 0 n)
+        (let ([body (word bodies i)]
+              [block (instr-with op-block type-none)]
+              [(a b) (part-row body t "case")])
+          (set! (instr.b block) (i64-u (word names i)))
+          (set! (instr.body block) first)
+          (set! (values first last) (row-join block block a b))
+          ;; the last clause of a case with no else is at its end
+          (unless (or (= (node.type body) t-never)
+                      (and (= other 0) (= i (- n 1))))
+            (set! (values first last)
+                  (row-add! first last (instr-with op-br (i64-u end)))))))
+      (let ([whole (instr-with op-block
+                               (if (value-type? t) (i64 t) type-none))])
+        (set! (instr.b whole) (i64-u end))
+        (when other
+          (let ([inner (instr-with op-block type-none)]
+                [(a b) (part-row other t "case")])
+            (set! (instr.b inner) (i64-u else-block))
+            (set! (instr.body inner) first)
+            (set! (values first last) (row-join inner inner a b))))
+        (set! (instr.body whole) first)
+        (node-of t whole)))))
+
+;;; ---------------------------------------------------------------- knowing
+
+;; (type-is? form type) is whether the form's value is of the type,
+;; known as the module is built: an if on it is the branch it takes, so
+;; a macro can do one thing for an i32 and another for an i64. A number
+;; that is written out is of the type it would take by itself. The form
+;; is not worked out: what expanding it added to the function is taken
+;; back.
+(func (ex-type-is [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 3) (oops "it is (type-is? form type)"))
+  (let ([t (type-of-name (form-car (form-cdr (form-cdr form))))]
+        [f cur-fn]
+        [locals (if f (vec-count (fn.locals f)) 0)]
+        [refs (if f (vec-count (fn.refs f)) 0)])
+    (unless t (oops "type-is?: a type is wanted"))
+    (let ([n (ex (form-car (form-cdr form)) vars 0)])
+      (when f
+        (vec-shorten! (fn.locals f) locals)
+        (vec-shorten! (fn.refs f) refs))
+      (node-whole (i64 (cond [(lit? n) (= t (default-type n))]
+                             [(str? n) (= t t-i32)]
+                             [else (= t (node.type n))]))))))
+
+;; Returns a form with every `from` in it written as `to`.
+(func (form-subst [x i32] [from i32] [to i32]) -> i32
+  (cond
+    [(= x from) to]
+    [(= (form-kind x) kind-pair)
+     (let ([first 0]
+           [last 0])
+       (while (= (form-kind x) kind-pair)
+         (let ([p (form-cons c-forms (form-subst (form-car x) from to) 0
+                             (form-line x))])
+           (if last (form-set-cdr! last p) (set! first p))
+           (set! last p))
+         (set! x (form-cdr x)))
+       (when x (form-set-cdr! last (form-subst x from to)))
+       first)]
+    [else x]))
+
+;; (unroll (i from to) form ...) is the forms written out once for each
+;; whole number from `from` up to but not including `to`, with i written
+;; as the number: a loop whose turns are known as the module is built,
+;; with no test and no jump.
+(func (ex-unroll [form i32] [vars i32]) -> i32
+  (let ([head (if (form-cdr form) (form-car (form-cdr form)) 0)])
+    (unless (and (= (form-kind head) kind-pair) (= (form-length head) 3)
+                 (form-id? (form-car head)))
+      (oops "it is (unroll (i from to) form ...)"))
+    (let ([i (form-car head)]
+          [from (const-whole-in (form-car (form-cdr head)) vars
+                                "where unroll begins")]
+          [to (const-whole-in (form-car (form-cdr (form-cdr head))) vars
+                              "where unroll ends")]
+          [first 0]
+          [last 0])
+      (when (> (- to from) 4096)
+        (oops "unroll: that many times is a loop's work"))
+      (for (k from to)
+        (let ([forms (form-subst (form-cdr (form-cdr form)) i
+                                 (form-int c-forms k))]
+              [(a b) (stmt-row (ex-body forms vars 0) "unroll")])
+          (set! (values first last) (row-join first last a b))))
+      (node-new t-void first last))))
+
 ;; A call: its operands are expanded against the types it takes.
 (func (ex-call [f i32] [args i32] [vars i32]) -> i32
   (let ([who (atom-str c-atoms (fn.atom f))]
@@ -968,6 +1562,15 @@
         [(w-if) (ex-if form vars hint)]
         [(w-set!) (ex-set form vars)]
         [(w-begin) (ex-body (form-cdr form) vars hint)]
+        [(w-block w-loop) (ex-block form vars hint)]
+        [(w-br) (ex-br form vars)]
+        [(w-br_if) (ex-br-if form vars)]
+        [(w-br_table) (ex-br-table form vars)]
+        [(w-case) (ex-case form vars hint)]
+        [(w-return) (ex-return form vars)]
+        [(w-drop) (ex-drop form vars)]
+        [(w-type-is?) (ex-type-is form vars)]
+        [(w-unroll) (ex-unroll form vars)]
         [(w-+ w-- w-* w-= w-!= w-< w-<= w-> w->= w-not w-and w-or)
          (ex-op word (form-cdr form) vars)]
         [(w-size-of)
@@ -1030,19 +1633,29 @@
     (set! (fn.expanded f) 1)
     (let ([was cur-fn]
           [lazy lazy-ok]
+          [around labels]
           [vars 0])
       (in-fn! f)
+      (set! labels 0)
       ;; memory may be placed, now that the function is in the module
       (lazy-ok! 1)
       (for (i 0 (fn.params f))
         (set! vars (bind vars (i32.load (+ (fn.param-names f) (shl i 2))) i
                          (i32.load (+ (fn.param-types f) (shl i 2))))))
       (let ([result (fn.result f)]
-            [body (ex-body (fn.body f) vars result)])
-        (if result
-            (let ([(first last) (tail-row body result "the function")])
-              (set! (fn.code f) first))
-            (let ([(first last) (stmt-row body "the function")])
-              (set! (fn.code f) first))))
+            [body (ex-body (fn.body f) vars
+                           (if (= result t-never) 0 result))])
+        (cond
+          [(= result 0)
+           (let ([(first last) (stmt-row body "the function")])
+             (set! (fn.code f) first))]
+          ;; a function that never returns must end by going elsewhere
+          [(and (= result t-never) (!= (node.type body) t-never))
+           (oops (string-of "the function is said never to return, and "
+                            "its body can come to an end"))]
+          [else
+           (let ([(first last) (tail-row body result "the function")])
+             (set! (fn.code f) first))]))
       (lazy-ok! lazy)
+      (set! labels around)
       (in-fn! was))))

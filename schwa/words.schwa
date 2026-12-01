@@ -35,11 +35,12 @@
   ;; forms and operators, from let to f64: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
+  block loop br br_if br_table case return drop type-is? unroll
   + - * = != < <= > >= not and or
   i32 i64 f32 f64
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
-  -> then else u8 i8 u16 i16 bytes quote ... _ user)
+  -> never then else u8 i8 u16 i16 bytes quote ... _ user)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.

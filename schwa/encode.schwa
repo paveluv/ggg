@@ -7,6 +7,16 @@
 ;;; that would hold nothing is left out. An instruction's operands, if
 ;;; it has them in it, are written before it, which is the order that a
 ;;; module's bytes want.
+;;;
+;;;   (wasm-encode-linked m out)   the same of a tree that the compiler
+;;;                                made
+;;;
+;;; In a tree that the compiler made, what an instruction names is not
+;;; a number yet. A definition is named by its record, whose first word
+;;; is its number in the module. A block is named by a record too, a
+;;; label (expand.schwa), whose first word the encoder sets as it comes
+;;; to the block, to how many blocks are around it there: a jump is
+;;; written as how many blocks out from itself its block is.
 
 (library (schwa encode)
   (layer 100)
@@ -27,6 +37,20 @@
 ;; module's own memory, or its first table: number 0.
 (func (put-named! [out i32] [a i64])
   (put-uleb! out (if (and linked (!= a 0)) (i64-u (i32.load (i32 a))) a)))
+
+;; How many blocks are around the instruction being written.
+(var depth i32 0)
+
+;; Goes into a block, an if or a try_table, and notes where its label
+;; is, if the compiler gave it one.
+(func (block-in! [i i32])
+  (inc! depth)
+  (when (and linked (!= (instr.b i) 0))
+    (i32.store (i32 (instr.b i)) depth)))
+
+;; Writes the block that a jump names: how many blocks out it is.
+(func (put-label! [out i32] [a i64])
+  (put-uleb! out (if linked (i64-u (- depth (i32.load (i32 a)))) a)))
 
 ;; Word i of a row of words.
 (inline (word-at [words i32] [i i32]) -> i32
@@ -128,7 +152,8 @@
         (text-byte! out code))
     (case (instr-shape op)
       [(shape-none) (nop)]
-      [(shape-label shape-local) (put-uleb! out (instr.a i))]
+      [(shape-local) (put-uleb! out (instr.a i))]
+      [(shape-label) (put-label! out (instr.a i))]
       [(shape-func shape-type shape-global shape-table shape-elem
         shape-data shape-memory shape-tag)
        (put-named! out (instr.a i))]
@@ -139,14 +164,18 @@
        (put-uleb! out (instr.b i))]
       [(shape-block)
        (put-blocktype! out (i32 (instr.a i)))
-       (put-body! out (instr.body i))]
+       (block-in! i)
+       (put-body! out (instr.body i))
+       (dec! depth)]
       [(shape-if)
        (put-blocktype! out (i32 (instr.a i)))
+       (block-in! i)
        (put-row! out (instr.body i))
        (when (instr.count i)
          (text-byte! out #x05)
          (put-row! out (instr.other i)))
-       (text-byte! out #x0b)]
+       (text-byte! out #x0b)
+       (dec! depth)]
       [(shape-try)
        (put-blocktype! out (i32 (instr.a i)))
        (put-count! out (instr.count i))
@@ -156,11 +185,13 @@
            (when (< kind 2)
              (put-count! out (word-at (instr.other i) (+ (* 3 k) 1))))
            (put-count! out (word-at (instr.other i) (+ (* 3 k) 2)))))
-       (put-body! out (instr.body i))]
+       (block-in! i)
+       (put-body! out (instr.body i))
+       (dec! depth)]
       [(shape-labels)
        (put-count! out (- (instr.count i) 1))
        (for (k 0 (instr.count i))
-         (put-count! out (word-at (instr.other i) k)))]
+         (put-label! out (i64-u (word-at (instr.other i) k))))]
       [(shape-memarg) (put-memarg! out i)]
       [(shape-memarg-lane)
        (put-memarg! out i)
@@ -263,6 +294,7 @@
 ;; number.
 (func (wasm-encode-linked [m i32] [out i32])
   (set! linked 1)
+  (set! depth 0)
   (wasm-encode m out)
   (set! linked 0))
 

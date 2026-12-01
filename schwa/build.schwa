@@ -66,10 +66,17 @@
           (i32.store (+ types (shl i 2))
                      (type-named (form-car (form-cdr one)) line)))
         (set! p (form-cdr p)))
-      ;; -> type, and then the body
+      ;; -> type, and then the body; -> never, of a function that
+      ;; doesn't return: a call of it can stand where any value is
+      ;; wanted, as a jump can
       (when (and rest (= (form-kind (form-car rest)) kind-symbol)
                  (= (form-atom (form-car rest)) w-->) (form-cdr rest))
-        (set! result (type-named (form-car (form-cdr rest)) line))
+        (let ([type (form-car (form-cdr rest))])
+          (set! result
+                (if (and (= (form-kind type) kind-symbol)
+                         (= (form-atom type) w-never))
+                    t-never
+                    (type-named type line))))
         (set! rest (form-cdr (form-cdr rest))))
       (let ([atom (form-atom (form-car head))])
         (lib-define! atom
@@ -596,7 +603,7 @@
 (func (type-index! [m i32] [f i32]) -> i32
   (let ([types (wasm-module.types m)]
         [params (fn.params f)]
-        [results (if (fn.result f) 1 0)])
+        [results (if (value-type? (fn.result f)) 1 0)])
     (for (i 0 (vec-count types))
       (let ([t (vec-at types i)])
         (when (and (= (wasm-type.params t) params)

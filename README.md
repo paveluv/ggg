@@ -737,13 +737,17 @@ a game has none of it. Chez builds it until it can build itself.
   first names them; layouts and `size-of`; instructions by their own
   names, those that read and write memory among them, with a load as a
   place to set; macros, with all that the section on them above says;
-  and libraries: a file's header, what an import brings and an export
-  gives, layers, and the prelude, which it reads as the library it is.
-  Of the prelude's macros it can use the ones that need no block yet:
-  `when`, `unless`, `cond`, `inc!`, `dec!`, `one-of`. What it is to
-  learn next, in this order: blocks, loops and jumps; globals, hooks
-  and function values; and then the rest of what `tests/units.schwa`
-  uses.
+  libraries: a file's header, what an import brings and an export
+  gives, layers, and the prelude, which it reads as the library it is;
+  and blocks, loops and the jumps that leave them: `br`, `br_if`,
+  `br_table`, `return`, `case` by tests or through a table, a function
+  that never returns, `drop`, `type-is?` and `unroll`. So all of the
+  prelude's control works: `when`, `unless`, `cond`, `while`, `for`,
+  `forever`, `inc!`, `dec!`, `one-of`. A jump names its block by a
+  record in the tree, and the encoder writes it as how many blocks out
+  the block is, which is not known until the code around the jump is.
+  What it is to learn next, in this order: globals, hooks and function
+  values; and then the rest of what `tests/units.schwa` uses.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
