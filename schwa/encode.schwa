@@ -23,9 +23,10 @@
 ;; that was read from bytes.
 (var linked i32 0)
 
-;; Writes the number of what an instruction names.
+;; Writes the number of what an instruction names. No definition is the
+;; module's own memory, or its first table: number 0.
 (func (put-named! [out i32] [a i64])
-  (put-uleb! out (if linked (i64-u (i32.load (i32 a))) a)))
+  (put-uleb! out (if (and linked (!= a 0)) (i64-u (i32.load (i32 a))) a)))
 
 ;; Word i of a row of words.
 (inline (word-at [words i32] [i i32]) -> i32

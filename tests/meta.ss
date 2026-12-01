@@ -766,10 +766,42 @@
 ;; (schwa/instrs.schwa) is held to these: every instruction here is
 ;; there by the same name, with the same bytes, and one that is there
 ;; alone is one that the assembler here knows by itself.
+(define schwa-table
+  (cdr (find (lambda (x) (and (pair? x) (eq? (car x) 'instructions)))
+             (map form-datum (read-forms "schwa/instrs.schwa")))))
+
 (define schwa-rows
-  (let ([form (find (lambda (x) (and (pair? x) (eq? (car x) 'instructions)))
-                    (map form-datum (read-forms "schwa/instrs.schwa")))])
-    (map (lambda (row) (cons (car row) (cadr row))) (cdr form))))
+  (map (lambda (row) (cons (car row) (cadr row))) schwa-table))
+
+;; What each instruction takes, what it leaves, and its alignment, as
+;; the tables here have them: (name takes leaves align).
+(define here-signatures
+  (let ([rows '()])
+    (define (row! name takes leaves align)
+      (set! rows (cons (list name takes leaves align) rows)))
+    (let-values ([(names found) (hashtable-entries *instrs*)])
+      (vector-for-each
+       (lambda (name v) (row! name (vector-ref v 1) (vector-ref v 2) 0))
+       names found))
+    (let-values ([(names found) (hashtable-entries *memory-instrs*)])
+      (vector-for-each
+       (lambda (name v)
+         (if (vector-ref v 3)
+             (row! name (list 'i32 (vector-ref v 1)) 'void (vector-ref v 2))
+             (row! name '(i32) (vector-ref v 1) (vector-ref v 2))))
+       names found))
+    (let-values ([(names found) (hashtable-entries *lane-instrs*)])
+      (vector-for-each
+       (lambda (name v)
+         (row! name (vector-ref v 2) (vector-ref v 3)
+               (or (vector-ref v 4) 0)))
+       names found))
+    (let-values ([(names found) (hashtable-entries *atomic-instrs*)])
+      (vector-for-each
+       (lambda (name v)
+         (row! name (vector-ref v 1) (vector-ref v 2) (vector-ref v 3)))
+       names found))
+    rows))
 
 ;; Returns an instruction's bytes as schwa's table has them: one byte as
 ;; it is, or a first byte times 65536 and the number after it.
@@ -813,6 +845,16 @@
                    (car row) (cdr row)
                    (if there (number->string (cdr there) 16) "missing")))))
      here-rows)))
+
+(check "and what each takes and leaves, and its alignment" #f
+  (lambda ()
+    (for-each
+     (lambda (row)
+       (let ([there (assq (car row) schwa-table)])
+         (unless (equal? (cdddr there) (cdr row))
+           (errorf 'instrs "~s is ~s here, and ~s in schwa/instrs.schwa"
+                   (car row) (cdr row) (cdddr there)))))
+     here-signatures)))
 
 (check "and no two of its instructions have the same bytes, or name" #f
   (lambda ()

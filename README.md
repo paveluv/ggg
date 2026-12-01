@@ -701,8 +701,9 @@ a game has none of it. Chez builds it until it can build itself.
   ten are one multiply of floats, and the rest is worked out in whole
   numbers of as many bits as it takes.
 - `schwa/instrs.schwa`: WebAssembly's instructions as a table: each
-  one's name, the bytes that say it, and the shape of what follows
-  them. `op-i32.add` is an instruction, a number.
+  one's name, the bytes that say it, the shape of what follows them,
+  and what it takes and leaves. `op-i32.add` is an instruction, a
+  number.
 - `schwa/wasm.schwa`: a module as a tree: rows of its types, imports,
   functions and the rest, and a function's code as a row of
   instructions, each of which may hold the instructions that work out
@@ -726,10 +727,13 @@ a game has none of it. Chez builds it until it can build itself.
   It is the compiler that Chez runs, written again a part at a time. So
   far it builds a file that imports nothing: functions and calls of
   them, numbers, `+ - *` and the compares, `let`, `if`, `set!` and
-  `begin`. What it is to learn next, in this order: memory, strings and
-  layouts; macros and the prelude; libraries and their imports; blocks,
-  loops and jumps; globals, hooks and function values; and then the
-  rest of what `tests/units.schwa` uses.
+  `begin`; constants, buffers, data and strings, placed in memory as
+  something first names them; layouts and `size-of`; and instructions
+  by their own names, those that read and write memory among them, with
+  a load as a place to set. What it is to learn next, in this order:
+  macros and the prelude; libraries and their imports; blocks, loops
+  and jumps; globals, hooks and function values; and then the rest of
+  what `tests/units.schwa` uses.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can

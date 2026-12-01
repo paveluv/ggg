@@ -1,0 +1,128 @@
+;;; tests/compile/memory.schwa — what is laid out in memory, and how it
+;;; is read and written: constants, buffers, data, strings, layouts, and
+;;; instructions by their own names. For the compiler in schwa to build
+;;; as the compiler that Chez runs does.
+
+(module (tests compile memory))
+
+;; constants: numbers, one made of another, a float, a string
+(const limit 10)
+(const twice-limit (* 2 limit))
+(const half 0.5)
+(const greeting "hello")
+
+;; buffers, and a constant that waits for one to be placed
+(buffer scratch 64)
+(buffer more (* 4 limit))
+(const scratch-end (+ scratch 64))
+(buffer never-used 4096)
+
+;; data of each type, and data that holds strings' addresses
+(data primes i32 2 3 5 7 11)
+(data few u8 1 2 255)
+(data floats f32 1.5 -2.0)
+(data wide i64 1 -1)
+(data doubles f64 0.1 1e100)
+(data names i32 "one" "two" "one")
+(data never-placed i32 1 2 3)
+
+;; layouts: a field is at a multiple of its size
+(layout point [x f32] [y f32])
+(layout mixed
+  [tag u8] [count i32] [small i16] [big i64] [name (bytes 6)] [b i8]
+  [w u16] [f f64])
+
+(func (use-consts [n i32]) -> i32
+  (+ n limit twice-limit))
+
+(func (half-of [x f32]) -> f32
+  (* x half))
+
+;; a string is its address, and is placed once however often it is named
+(func (greet) -> i32
+  greeting)
+
+(func (greeting-length) -> i32
+  (i32.load "hello"))
+
+(func (third-prime) -> i32
+  (i32.load offset=8 primes))
+
+;; stores, and a load that set! makes a store of
+(func (poke [at i32] [v i32])
+  (i32.store at v)
+  (i32.store8 offset=3 at 255)
+  (set! (i32.load offset=4 at) (+ v 1))
+  (set! (i32.load16_u at) 7))
+
+(func (span) -> i32
+  (- scratch-end scratch))
+
+(func (move! [p i32] [dx f32])
+  (set! (point.x p) (+ (point.x p) dx))
+  (set! (point.y p) 0.0))
+
+(func (sizes) -> i32
+  (+ (size-of point) (size-of mixed) (size-of primes)))
+
+(func (fields [m i32]) -> i64
+  (set! (mixed.tag m) 1)
+  (set! (mixed.small m) -2)
+  (set! (mixed.w m) 9)
+  (set! (mixed.f m) 1.5)
+  (+ (mixed.big m)
+     (i64.extend_i32_s (+ (mixed.count m) (mixed.b m)
+                          (i32.load8_u (mixed.name m))))))
+
+;; instructions by their own names
+(func (bits [x i32] [y i32]) -> i32
+  (i32.popcnt (i32.and (i32.shl x 3) (i32.rotl y 1))))
+
+(func (root [x f64]) -> f64
+  (f64.sqrt (f64.abs x)))
+
+(func (grow) -> i32
+  (memory.grow 1))
+
+(func (pages) -> i32
+  (memory.size))
+
+(func (fill! [at i32])
+  (memory.fill at 0 16)
+  (memory.copy at (+ at 16) 8))
+
+(func (aligned [at i32]) -> i64
+  (i64.load align=1 offset=16 at))
+
+(func (name-at [i i32]) -> i32
+  (i32.load (+ names (* i 4))))
+
+(func (data-at) -> i32
+  (+ (i32.load8_u offset=2 few) (i32.load more)))
+
+(func (float-data) -> f32
+  (f32.load offset=4 floats))
+
+(func (wide-data) -> f64
+  (+ (f64.load doubles) (f64.convert_i64_s (i64.load offset=8 wide))))
+
+(expose "use-consts" use-consts)
+(expose "half-of" half-of)
+(expose "greet" greet)
+(expose "greeting-length" greeting-length)
+(expose "third-prime" third-prime)
+(expose "poke" poke)
+(expose "span" span)
+(expose "move!" move!)
+(expose "sizes" sizes)
+(expose "fields" fields)
+(expose "bits" bits)
+(expose "root" root)
+(expose "grow" grow)
+(expose "pages" pages)
+(expose "fill!" fill!)
+(expose "aligned" aligned)
+(expose "name-at" name-at)
+(expose "data-at" data-at)
+(expose "float-data" float-data)
+(expose "wide-data" wide-data)

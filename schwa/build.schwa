@@ -61,6 +61,122 @@
                      (fn-new atom line params names types result rest)
                      line)))))
 
+;; (const name value) names a number or a string that is known as the
+;; module is built. One that waits for memory to be placed, as a
+;; buffer's address does, is worked out when it is first wanted.
+(func (define-const! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (const name value)"))
+  (let ([atom (form-atom (form-car (form-cdr form)))]
+        [value (form-car (form-cdr (form-cdr form)))]
+        [k (konst-new atom line konst-ready)])
+    (try
+      (let ([n (const-node value)])
+        (set! (konst.value k) (node.value n))
+        (set! (konst.what k)
+              (cond [(not (lit? n)) what-string]
+                    [(node.whole n) what-whole]
+                    [else what-float])))
+      (catch (later)
+        (set! (konst.state k) konst-form)
+        (set! (konst.form k) value)))
+    (lib-define! atom k line)))
+
+;; (buffer name bytes) reserves zeroed memory at a fixed address, which
+;; the name then is.
+(func (define-buffer! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (buffer name bytes)"))
+  (let ([atom (form-atom (form-car (form-cdr form)))]
+        [k (konst-new atom line konst-buffer)])
+    (set! (konst.size k)
+          (i32 (const-whole (form-car (form-cdr (form-cdr form)))
+                            "a buffer's size")))
+    (lib-define! atom k line)))
+
+;; (data name type value ...) places the values in memory, one after
+;; another, each as its type has it; the name is their address.
+(func (define-data! [form i32] [line i32])
+  (unless (and (>= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (data name type value ...)"))
+  (let ([atom (form-atom (form-car (form-cdr form)))]
+        [k (konst-new atom line konst-data)])
+    ;; data that holds a string's address waits for memory, and is
+    ;; worked out when it is placed itself
+    (try
+      (let ([(bytes size) (data-bytes form line)])
+        (set! (konst.form k) bytes)
+        (set! (konst.size k) size))
+      (catch (later)
+        (set! (konst.form k) form)
+        (set! (konst.size k) -1)))
+    (lib-define! atom k line)))
+
+;; (layout name [field type] ...) describes a record in memory:
+;; (name.field address) reads a field and is a place for set!, and
+;; (size-of name) is the record's size in bytes. A field is at a
+;; multiple of its own size, and the record's size is a multiple of its
+;; biggest field's. A field of type (bytes n) is room for n bytes, at a
+;; multiple of 4, and its operator returns its address.
+(func (define-layout! [form i32] [line i32])
+  (unless (and (>= (form-length form) 2)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (layout name [field type] ...)"))
+  (let ([name (form-car (form-cdr form))]
+        [fields (form-cdr (form-cdr form))]
+        [at 0]
+        [most 1])
+    (while fields
+      (let ([f (form-car fields)])
+        (unless (and (= (form-kind f) kind-pair) (= (form-length f) 2)
+                     (= (form-kind (form-car f)) kind-symbol))
+          (fail-at c-path line "a field is [name type]"))
+        (let ([type (form-car (form-cdr f))]
+              [who (name-atom (string-of (str (form-name c-forms name)) "."
+                                         (str (form-name c-forms
+                                                         (form-car f)))))])
+          (cond
+            [(= (form-kind type) kind-pair)
+             (unless (and (= (form-length type) 2)
+                          (= (form-kind (form-car type)) kind-symbol)
+                          (= (form-atom (form-car type)) w-bytes))
+               (fail-at c-path line "a field's type is a type, or (bytes n)"))
+             (set! at (* 4 (/u (+ at 3) 4)))
+             (lib-define! who (field-new who line at -1 -1 t-i32) line)
+             (inc! at (i32 (const-whole (form-car (form-cdr type))
+                                        "a field's size")))
+             (set! most (max most 4))]
+            [else
+             (let ([(size vt load store) (field-kind type line)])
+               (set! at (* size (/u (+ at (- size 1)) size)))
+               (lib-define! who (field-new who line at load store vt) line)
+               (inc! at size)
+               (set! most (max most size)))])))
+      (set! fields (form-cdr fields)))
+    (lib-define! (form-atom name)
+                 (layout-new (form-atom name) line
+                             (* most (/u (+ at (- most 1)) most)))
+                 line)))
+
+;; Returns what a field of a type is: its size, the type of its value,
+;; and the instructions that read and write it.
+(func (field-kind [type i32] [line i32]) -> (i32 i32 i32 i32)
+  (unless (= (form-kind type) kind-symbol)
+    (fail-at c-path line "a field's type is a type, or (bytes n)"))
+  (case (form-atom type)
+    [(w-i32) (values 4 t-i32 op-i32.load op-i32.store)]
+    [(w-i64) (values 8 t-i64 op-i64.load op-i64.store)]
+    [(w-f32) (values 4 t-f32 op-f32.load op-f32.store)]
+    [(w-f64) (values 8 t-f64 op-f64.load op-f64.store)]
+    [(w-u8) (values 1 t-i32 op-i32.load8_u op-i32.store8)]
+    [(w-i8) (values 1 t-i32 op-i32.load8_s op-i32.store8)]
+    [(w-u16) (values 2 t-i32 op-i32.load16_u op-i32.store16)]
+    [(w-i16) (values 2 t-i32 op-i32.load16_s op-i32.store16)]
+    [else (fail-at c-path line "it is not a field's type")]))
+
 ;; (expose "name" function) gives the host a function.
 (func (define-expose! [form i32] [line i32])
   (unless (and (= (form-length form) 3)
@@ -80,9 +196,14 @@
   (unless (and (= (form-kind form) kind-pair)
                (= (form-kind (form-car form)) kind-symbol))
     (fail-at c-path line "what is here is no definition"))
+  (at-line! line)
   (case (form-atom (form-car form))
     [(w-func) (define-func! form line)]
     [(w-expose) (define-expose! form line)]
+    [(w-const) (define-const! form line)]
+    [(w-buffer) (define-buffer! form line)]
+    [(w-data) (define-data! form line)]
+    [(w-layout) (define-layout! form line)]
     [else (fail-at c-path line "what is here is no definition")]))
 
 ;; A file begins (module name clause ...): so far a module's top file,
@@ -232,11 +353,11 @@
         (set! (wasm-func.runs w) count)
         (set! (wasm-func.locals w) runs)
         (set! (wasm-func.body w) (fn.code f))))
-    ;; the module's memory, of one page until something is laid out
+    ;; the module's memory, as many pages as were laid out
     (let ([memory (vec-push! (wasm-module.memories m))]
           [e (vec-push! (wasm-module.exports m))])
       (set! (wasm-memory.flags memory) 0)
-      (set! (wasm-memory.least memory) 1)
+      (set! (wasm-memory.least memory) (i64 (/u (+ static-top 65535) 65536)))
       (set! (wasm-memory.most memory) 0)
       (set! (wasm-export.name e) "memory")
       (set! (wasm-export.kind e) kind-memory)
@@ -247,6 +368,17 @@
         (set! (wasm-export.name e) (export-entry.name from))
         (set! (wasm-export.kind e) kind-func)
         (set! (wasm-export.index e) (def.index (export-entry.def from)))))
+    ;; the data that was placed, in the order it was
+    (for (i 0 (vec-count c-segments))
+      (let ([s (vec-at c-segments i)]
+            [d (vec-push! (wasm-module.datas m))]
+            [at (instr-new c-who op-i32.const)])
+        (set! (instr.a at) (i64 (segment.at s)))
+        (set! (wasm-data.flags d) 0)
+        (set! (wasm-data.memory d) 0)
+        (set! (wasm-data.offset d) at)
+        (set! (wasm-data.size d) (segment.size s))
+        (set! (wasm-data.bytes d) (segment.bytes s))))
     (put-names! m)
     m))
 

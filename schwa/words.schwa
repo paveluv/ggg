@@ -26,13 +26,13 @@
   ;; a file's header
   module library layer import export
   ;; definitions
-  func expose
+  func expose const buffer data layout
   ;; forms
-  -> let if then else set! begin
+  -> let if then else set! begin size-of
   ;; operators
   + - * = != < <= > >=
-  ;; types
-  i32 i64 f32 f64)
+  ;; types, and what a field or data may be besides
+  i32 i64 f32 f64 u8 i8 u16 i16 bytes)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.

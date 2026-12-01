@@ -17,15 +17,22 @@
           (schwa fail) (schwa forms))
   (export
    ;; types
-   t-i32 t-i64 t-f32 t-f64 t-void t-never t-lit
+   t-i32 t-i64 t-f32 t-f64 t-void t-never t-lit t-str
    value-type? int-type? type-name
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq!
    c-exports export-entry
+   ;; memory that is laid out
+   static-top static-alloc! static-data! intern-string!
+   c-segments segment lazy-ok lazy-ok! later
    ;; definitions
-   def def-fn fn fn-new
+   def def-fn def-const def-field def-layout
+   fn fn-new
+   konst konst-new konst-ready konst-buffer konst-data konst-form
+   what-whole what-float what-string
+   field field-new layout-def layout-new
    ;; the library
-   lib-define! lib-ref))
+   lib-define! lib-ref name-atom))
 
 ;;; ---------------------------------------------------------------- types
 
@@ -33,7 +40,7 @@
 (const t-i64 #x7e)
 (const t-f32 #x7d)
 (const t-f64 #x7c)
-(consts 1 t-void t-never t-lit)
+(consts 1 t-void t-never t-lit t-str)
 
 (inline (value-type? [t i32]) -> i32
   (one-of t t-i32 t-i64 t-f32 t-f64))
@@ -50,6 +57,7 @@
     [(t-f64) "f64"]
     [(t-void) "no value"]
     [(t-never) "what never comes back"]
+    [(t-str) "a string"]
     [else "a number"]))
 
 ;;; ---------------------------------------------------------------- compiling
@@ -64,6 +72,12 @@
 (var c-scope i32 0)                     ; a name's atom -> its definition
 (var c-exports i32 0)                   ; what the host is given: a
                                         ; vector of export-entry
+(var c-segments i32 0)                  ; the data that is placed: a
+                                        ; vector of segment
+(var c-strings i32 0)                   ; the strings that code names, as
+                                        ; atoms of their own
+(var c-string-places i32 0)             ; and where each is, a vector of
+                                        ; addresses by the string's atom
 
 ;; What the host is given: by what name, a string, and which definition.
 (layout export-entry [name i32] [def i32])
@@ -80,14 +94,69 @@
   (set! c-path path)
   (set! c-seq 0)
   (set! c-scope (map-new who))
-  (set! c-exports (vec-new who (size-of export-entry))))
+  (set! c-exports (vec-new who (size-of export-entry)))
+  (set! c-segments (vec-new who (size-of segment)))
+  (set! c-strings (atoms-new who))
+  (set! c-string-places (vec-new who 4))
+  (set! static-top 16)
+  (set! lazy-ok 0))
+
+;;; ---------------------------------------------------------------- memory
+;;; The compiler lays out the low end of memory for what a module uses:
+;;; buffers, which are zeros and take no bytes of the module; data; and
+;;; the strings that code names. Each is placed when something that the
+;;; module holds first names it, so what is loaded and not used takes no
+;;; memory. Address 0 stays unused, to mean none.
+
+(var static-top i32 16)
+
+;; Data that is placed: where, how many bytes, and the bytes.
+(layout segment [at i32] [size i32] [bytes i32])
+
+;; Whether memory may be placed now: while a function is expanded, and
+;; not while definitions are read.
+(var lazy-ok i32 0)
+
+(func (lazy-ok! [may i32])
+  (set! lazy-ok may))
+
+;; Thrown where a number is wanted of what still waits to be placed:
+;; whoever can wait catches it.
+(tag (later))
+
+;; Reserves `size` bytes of zeros at a multiple of `align`, and returns
+;; their address.
+(func (static-alloc! [size i32] [align i32]) -> i32
+  (let ([at (* align (/u (+ static-top (- align 1)) align))])
+    (set! static-top (+ at size))
+    at))
+
+;; Places `size` bytes in memory, and returns their address.
+(func (static-data! [bytes i32] [size i32] [align i32]) -> i32
+  (let ([at (static-alloc! size align)]
+        [s (vec-push! c-segments)])
+    (set! (segment.at s) at)
+    (set! (segment.size s) size)
+    (set! (segment.bytes s) bytes)
+    at))
+
+;; Returns where a string is in memory, placing it if no string of the
+;; same bytes was placed before: its length, as a u32, and its UTF-8.
+(func (intern-string! [s i32]) -> i32
+  (let ([atom (atom! c-strings (str-span s))])
+    (while (<= (vec-count c-string-places) atom)
+      (vec-push-i32! c-string-places 0))
+    (when (= (vec-i32 c-string-places atom) 0)
+      (set! (vec-i32 c-string-places atom)
+            (static-data! s (str-room (str-len s)) 4)))
+    (vec-i32 c-string-places atom)))
 
 ;;; ---------------------------------------------------------------- defs
 
-;; (def-layout name [field type] ...) is a layout of a kind of
+;; (def-record name [field type] ...) is a layout of a kind of
 ;; definition: the fields that every definition begins with, and then
 ;; its own.
-(macro (def-layout name [field type] ...)
+(macro (def-record name [field type] ...)
   (layout name
     [index i32]                         ; its number in the module
     [kind i32]
@@ -96,16 +165,16 @@
     [line i32]                          ; where it was defined
     [field type] ...))
 
-(def-layout def)
+(def-record def)
 
-(consts 1 def-fn)
+(consts 1 def-fn def-const def-field def-layout)
 
 ;; A function: its parameters' names, as the forms that name them, and
 ;; their types; what it returns, or 0 for nothing; its body, a list of
 ;; forms. Once it is expanded it has its code, a row of instructions,
 ;; and its variables after the parameters, each a name as the module's
 ;; names say it, a string, and a type.
-(def-layout fn
+(def-record fn
   [params i32] [param-names i32] [param-types i32]
   [result i32]
   [body i32]
@@ -133,7 +202,76 @@
     (vec-init! (fn.refs f) c-who 4)
     f))
 
+;; What a number that is known as the module is built is: a whole
+;; number, a float, whose bits are kept, or a string.
+(consts 0 what-float what-whole what-string)
+
+;; A constant: a number or a string that is known as the module is
+;; built. One that is an address in the memory that is laid out, or is
+;; made of one, waits until that memory is placed: a buffer of `size`
+;; bytes, data of `size` bytes at `form`, or a form to work out then.
+(consts 0 konst-ready konst-buffer konst-data konst-form)
+
+(def-record konst
+  [state i32]
+  [what i32]
+  [value i64]
+  [form i32]
+  [size i32])
+
+(func (konst-new [atom i32] [line i32] [state i32]) -> i32
+  (let ([k (mem-alloc c-who (size-of konst))])
+    (memory.fill k 0 (size-of konst))
+    (set! (konst.kind k) def-const)
+    (set! (konst.atom k) atom)
+    (set! (konst.seq k) (next-seq!))
+    (set! (konst.line k) line)
+    (set! (konst.state k) state)
+    (set! (konst.what k) what-whole)
+    k))
+
+;; A field of a layout, as the operator that reads it and is a place:
+;; how far into the record it is; the instructions that read and write
+;; it, or -1 for a field that is bytes, whose operator is their address;
+;; and the type of its value.
+(def-record field
+  [offset i32]
+  [load i32] [store i32]
+  [type i32])
+
+(func (field-new [atom i32] [line i32] [offset i32] [load i32] [store i32]
+                 [type i32])
+  -> i32
+  (let ([f (mem-alloc c-who (size-of field))])
+    (memory.fill f 0 (size-of field))
+    (set! (field.kind f) def-field)
+    (set! (field.atom f) atom)
+    (set! (field.seq f) (next-seq!))
+    (set! (field.line f) line)
+    (set! (field.offset f) offset)
+    (set! (field.load f) load)
+    (set! (field.store f) store)
+    (set! (field.type f) type)
+    f))
+
+;; A layout: a record in memory, of so many bytes.
+(def-record layout-def [size i32])
+
+(func (layout-new [atom i32] [line i32] [size i32]) -> i32
+  (let ([l (mem-alloc c-who (size-of layout-def))])
+    (memory.fill l 0 (size-of layout-def))
+    (set! (layout-def.kind l) def-layout)
+    (set! (layout-def.atom l) atom)
+    (set! (layout-def.seq l) (next-seq!))
+    (set! (layout-def.line l) line)
+    (set! (layout-def.size l) size)
+    l))
+
 ;;; ---------------------------------------------------------------- names
+
+;; Returns the atom of a name that is written as a string.
+(func (name-atom [name i32]) -> i32
+  (atom! c-atoms (str-span name)))
 
 ;; Defines a name, which must be new.
 (func (lib-define! [atom i32] [d i32] [line i32])
