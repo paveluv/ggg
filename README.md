@@ -37,6 +37,16 @@ that the compiler and the tests use: Node 26 does, and Node 20 doesn't
 python3 -m http.server 8417  # any static server, at the tree's root
 ```
 
+The compiler's module is not kept in the tree: Chez makes it wherever
+the tree is built. `./build schwac-native` makes the compiler a binary
+of the machine's own too, `out/schwac-native`, which runs with no
+engine: wabt's `wasm2c` writes the module as C, and a C compiler makes
+that and the program's host (`host/program.c`) one file, of a third of
+a megabyte. It needs wabt 1.0.37 or later and says how to have it where
+it isn't found. It builds a module three times as fast as the compiler
+under Node does, and nothing in the tree uses it: `./build` runs the
+module.
+
 Then open `http://localhost:8417/host/`. The page opens on the
 directory of the demos, which is an app itself (`apps/demos.schwa`): a
 click on a card, or Return, opens that demo, and the browser's Back
@@ -134,8 +144,9 @@ node tools/bench.mjs out/fireflies.wasm
   is what the page shows first. A demo is added to it as a row of its
   table.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
-  browser's (`ggg.js`, and `ggg-thread.js` for a thread of it), and
-  Node's for what needs no screen (`node.mjs`, `node-thread.mjs`).
+  browser's (`ggg.js`, and `ggg-thread.js` for a thread of it), Node's
+  for what needs no screen (`node.mjs`, `node-thread.mjs`), and a
+  command-line program's where it is made a binary (`program.c`).
 - `demo/`: a built copy of the host's page and the modules, to serve.
 - `tests/`, `tools/`.
 

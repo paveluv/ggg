@@ -10,6 +10,9 @@
 #                        as it is (GitHub Pages)
 #   ./build wat fireflies   one of them as text too, out/fireflies.wat,
 #                        by the compiler that Chez runs
+#   ./build schwac-native   the compiler as a binary of this machine's,
+#                        out/schwac-native, which needs no engine to
+#                        run; nothing here uses it
 #
 # The compiler is schwa's own (schwa/), a program that Node runs. Chez
 # builds it the first time, and again when its sources change; the
@@ -25,6 +28,29 @@ compiler() {
       | head -1)" ]; then
     scheme --script meta/build.ss schwa/schwac.schwa > /dev/null
   fi
+}
+
+# Says what ./build schwac-native lacks, and how to have what it needs.
+native_needs() {
+  cat >&2 <<EOF
+build: schwac-native needs $1.
+
+It is made of the compiler's module, out/schwac.wasm, by two tools:
+  - wasm2c, of wabt 1.0.37 or later (the first that has try_table),
+    which writes the module as C, with the files it brings to run that;
+  - a C compiler, as cc.
+
+Where the system's wabt is new enough (Debian 13's is 1.0.36, which is
+not; the Debian after it has 1.0.42):
+
+  sudo apt install wabt gcc
+
+Or else unpack a release of wabt for this machine from
+https://github.com/WebAssembly/wabt/releases, and say where it is:
+
+  WABT=/path/to/wabt-1.0.42 ./build schwac-native
+EOF
+  exit 1
 }
 
 # Builds a module from its top file, into out/.
@@ -76,6 +102,39 @@ case "${1:-all}" in
       cp "out/$name.wasm" "demo/$name.wasm"
       echo "demo/$name.wasm"
     done ;;
+  schwac-native)
+    # WABT, if set, is where a release of wabt is unpacked; if not, the
+    # tool is the system's
+    wasm2c="${WABT:+$WABT/bin/}wasm2c"
+    runtime="${WABT:-/usr}/share/wabt/wasm2c"
+    command -v "$wasm2c" > /dev/null ||
+      native_needs "wasm2c, and there is no $wasm2c"
+    version="$("$wasm2c" --version)"
+    case "$version" in
+      0.*|1.0.[0-9]|1.0.[12][0-9]|1.0.3[0-6])
+        native_needs "wabt 1.0.37 or later, and $wasm2c is $version" ;;
+    esac
+    [ -e "$runtime/wasm-rt-impl.c" ] ||
+      native_needs "the files that wasm2c's C runs with, and \
+$runtime has none"
+    command -v cc > /dev/null ||
+      native_needs "a C compiler, and there is no cc"
+    compiler
+    mkdir -p out/native
+    "$wasm2c" out/schwac.wasm -n program -o out/native/program.c
+    cc -O2 -s ${WABT:+"-I$WABT/include"} "-I$runtime" -Iout/native \
+      out/native/program.c host/program.c "$runtime/wasm-rt-impl.c" \
+      "$runtime/wasm-rt-exceptions-impl.c" "$runtime/wasm-rt-mem-impl.c" \
+      -lm -o out/schwac-native
+    # it is the compiler if it builds the compiler as the compiler does
+    out/schwac-native schwa/schwac.schwa out/native/schwac.wasm > /dev/null
+    if ! cmp -s out/schwac.wasm out/native/schwac.wasm; then
+      echo "build: out/schwac-native doesn't build the compiler as \
+out/schwac.wasm does" >&2
+      exit 1
+    fi
+    echo "out/schwac-native: $(wc -c < out/schwac-native) bytes; \
+it builds the compiler as the compiler builds itself" ;;
   wat)
     for top in "apps/$2.schwa" "games/$2.schwa"; do
       if [ -e "$top" ]; then
