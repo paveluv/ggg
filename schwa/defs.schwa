@@ -264,7 +264,8 @@
 ;;
 ;; A hook is a function that a library declares for a library above to
 ;; define: `lib` stays the library that declared it, whose name it is,
-;; and `body-lib` is the library whose code its body is.
+;; and `body-lib` is the library whose code its body is. A function that
+;; the host gives has no body, and the two names it is imported by.
 (def-record fn
   [params i32] [param-names i32] [param-types i32]
   [result i32]
@@ -273,6 +274,8 @@
   [hook i32]                            ; declared, and not filled yet
   [empty i32]                           ; it has no body: a hook with no
                                         ; default, until it is filled
+  [module i32] [field i32]              ; the host's names for it,
+                                        ; strings, or 0
   [expanded i32]
   [code i32]
   [locals (bytes vec-bytes)]            ; two words each: name, type

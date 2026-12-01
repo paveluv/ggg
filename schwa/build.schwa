@@ -118,6 +118,19 @@
     (set! (fn.empty f) (= rest 0))
     (lib-define! (form-atom name) f line)))
 
+;; (host-func (name [parameter type] ...) -> type "module" "field") names
+;; a function that the host provides.
+(func (define-host-func! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)])
+    (unless (and (= (form-length rest) 2)
+                 (= (form-kind (form-car rest)) kind-string)
+                 (= (form-kind (form-car (form-cdr rest))) kind-string))
+      (fail-at c-path line "a host-func ends with \"module\" \"field\""))
+    (let ([f (fn-new (form-atom name) line params names types result 0)])
+      (set! (fn.module f) (form-str (form-car rest)))
+      (set! (fn.field f) (form-str (form-car (form-cdr rest))))
+      (lib-define! (form-atom name) f line))))
+
 ;; (signature (name [parameter type] ...) -> type) names a kind of
 ;; function, for functions that are passed as values: name is a type,
 ;; function values being i32s, and (name f operand ...) calls one.
@@ -173,6 +186,54 @@
                            (konst-of atom (form-car (form-cdr rest)) line))
                  line)))
 
+;; Returns a whole number that a definition needs at once: it can't be
+;; made of what waits for memory to be placed.
+(func (whole-now [form i32] [who i32] [line i32]) -> i64
+  (try
+    (return (const-whole form who))
+    (catch (later)
+      (fail-at c-path line
+               (string-of (str who)
+                          " can't wait for memory to be placed")))))
+
+;; (consts from name ...) names whole numbers in a row, from `from` up.
+(func (define-consts! [form i32] [line i32])
+  (unless (>= (form-length form) 2)
+    (fail-at c-path line "it is (consts from name ...)"))
+  (let ([n (whole-now (form-car (form-cdr form)) "where constants begin"
+                      line)]
+        [names (form-cdr (form-cdr form))])
+    (while names
+      (unless (= (form-kind (form-car names)) kind-symbol)
+        (fail-at c-path line "a constant's name is a name"))
+      (let ([atom (form-atom (form-car names))]
+            [k (konst-new atom line konst-ready)])
+        (set! (konst.value k) n)
+        (lib-define! atom k line))
+      (set! n (+ n 1))
+      (set! names (form-cdr names)))))
+
+;; (static-assert test "message"), among the definitions: the module
+;; isn't built, and the message says why, unless the test holds.
+(func (define-static-assert! [form i32] [line i32])
+  (unless (= (form-length form) 3)
+    (fail-at c-path line "it is (static-assert test \"message\")"))
+  (let ([message (form-car (form-cdr (form-cdr form)))]
+        [n 0])
+    (try
+      (set! n (const-node (form-car (form-cdr form))))
+      (catch (later)
+        (fail-at c-path line
+                 (string-of "what static-assert tests can't wait for "
+                            "memory to be placed"))))
+    (when (and (lit? n) (if (node.whole n)
+                            (= (node.value n) 0)
+                            (= (f64.reinterpret_i64 (node.value n)) 0.0)))
+      (fail-at c-path line
+               (if (= (form-kind message) kind-string)
+                   (form-str message)
+                   "a static-assert doesn't hold")))))
+
 ;; (buffer name bytes) reserves zeroed memory at a fixed address, which
 ;; the name then is.
 (func (define-buffer! [form i32] [line i32])
@@ -182,8 +243,8 @@
   (let ([atom (form-atom (form-car (form-cdr form)))]
         [k (konst-new atom line konst-buffer)])
     (set! (konst.size k)
-          (i32 (const-whole (form-car (form-cdr (form-cdr form)))
-                            "a buffer's size")))
+          (i32 (whole-now (form-car (form-cdr (form-cdr form)))
+                          "a buffer's size" line)))
     (lib-define! atom k line)))
 
 ;; (data name type value ...) places the values in memory, one after
@@ -238,8 +299,8 @@
              (set! at (* 4 (/u (+ at 3) 4)))
              (vec-push-i32! (layout-def.names l) who)
              (lib-define! who (field-new who line at -1 -1 t-i32) line)
-             (inc! at (i32 (const-whole (form-car (form-cdr type))
-                                        "a field's size")))
+             (inc! at (i32 (whole-now (form-car (form-cdr type))
+                                      "a field's size" line)))
              (set! most (max most 4))]
             [else
              (let ([(size vt load store) (field-kind type line)])
@@ -355,6 +416,9 @@
     [(w-var) (define-var! form line)]
     [(w-hook) (define-hook! form line)]
     [(w-signature) (define-signature! form line)]
+    [(w-consts) (define-consts! form line)]
+    [(w-host-func) (define-host-func! form line)]
+    [(w-static-assert) (define-static-assert! form line)]
     [(w-export) (define-export! form line)]
     [(w-begin)
      (let ([forms (form-cdr form)])
@@ -667,10 +731,12 @@
        (when (fn.empty d)
          (fail (string-of "the hook " (str (atom-str c-atoms (def.atom d)))
                           " is not filled")))
-       (expand-fn! d)
-       ;; what it names, the last named first
-       (for (i (- (vec-count (fn.refs d)) 1) -1 -1)
-         (reach! (vec-i32 (fn.refs d) i))))]
+       ;; what the host gives has no code to expand
+       (unless (fn.module d)
+         (expand-fn! d)
+         ;; what it names, the last named first
+         (for (i (- (vec-count (fn.refs d)) 1) -1 -1)
+           (reach! (vec-i32 (fn.refs d) i)))))]
     [(def-global)
      (unless (seen? reached-globals d)
        (vec-push-i32! reached-globals d))]
@@ -687,6 +753,26 @@
           (set! (vec-i32 defs j) (vec-i32 defs (- j 1)))
           (dec! j))
         (set! (vec-i32 defs j) d)))))
+
+;; Puts the functions that the host gives ahead of the others, each kind
+;; staying in its order, and returns how many they are.
+(func (host-first! [fns i32]) -> i32
+  (let ([n (vec-count fns)]
+        [sorted (mem-alloc c-who (max 4 (shl n 2)))]
+        [given 0]
+        [at 0])
+    (for (i 0 n)
+      (when (fn.module (vec-i32 fns i))
+        (i32.store (+ sorted (shl at 2)) (vec-i32 fns i))
+        (inc! at)))
+    (set! given at)
+    (for (i 0 n)
+      (unless (fn.module (vec-i32 fns i))
+        (i32.store (+ sorted (shl at 2)) (vec-i32 fns i))
+        (inc! at)))
+    (for (i 0 n)
+      (set! (vec-i32 fns i) (i32.load (+ sorted (shl i 2)))))
+    given))
 
 ;; Returns the number in a module of the type of a function that takes
 ;; `params` types, at `types`, and returns `result`, the type being
@@ -778,8 +864,9 @@
         name)))
 
 ;; Writes the names of a module's functions and of their variables, for
-;; a debugger: a section of the module's own, called "name".
-(func (put-names! [m i32])
+;; a debugger: a section of the module's own, called "name". `given` is
+;; how many of the functions the host gives.
+(func (put-names! [m i32] [given i32])
   (let ([out (text-new c-who)]
         [part (text-new c-who)]
         [n (vec-count reached)])
@@ -791,10 +878,11 @@
         (put-name! part (name-in-module f))))
     (text-byte! out 1)
     (put-sized! out part)
-    ;; each function's variables, its parameters first
+    ;; each function's variables, its parameters first; the ones that
+    ;; the host gives, which come first, have none to name
     (text-clear! part)
-    (put-uleb! part (i64-u n))
-    (for (i 0 n)
+    (put-uleb! part (i64-u (- n given)))
+    (for (i given n)
       (let ([f (vec-i32 reached i)]
             [params (fn.params f)]
             [locals (vec-count (fn.locals f))])
@@ -818,7 +906,8 @@
 ;; Returns the module of what the host is given and what that names.
 (func (link) -> i32
   (let ([m (wasm-new c-who)]
-        [taken 0])
+        [taken 0]
+        [given 0])
     (set! reached (vec-new c-who 4))
     (set! reached-globals (vec-new c-who 4))
     (when (= (vec-count c-exports) 0)
@@ -847,20 +936,32 @@
                            (atom-str c-atoms (def.atom g))))
         (in-code! 0)))
     (lazy-ok! 0)
+    ;; the functions that the host gives come first, as their numbers
+    ;; do, and then the module's own
+    (set! given (host-first! reached))
     (for (i 0 (vec-count reached))
       (let ([f (vec-i32 reached i)]
-            [w (vec-push! (wasm-module.funcs m))]
-            [(runs count) (local-runs f)])
+            [type (type-index! m (fn.params f) (fn.param-types f)
+                               (fn.result f))])
         (set! (def.index f) i)
-        (set! (wasm-func.type w)
-              (type-index! m (fn.params f) (fn.param-types f)
-                           (fn.result f)))
-        (set! (wasm-func.runs w) count)
-        (set! (wasm-func.locals w) runs)
-        (set! (wasm-func.body w) (fn.code f))))
+        (cond
+          [(< i given)
+           (let ([w (vec-push! (wasm-module.imports m))])
+             (memory.fill w 0 (size-of wasm-import))
+             (set! (wasm-import.module w) (fn.module f))
+             (set! (wasm-import.name w) (fn.field f))
+             (set! (wasm-import.kind w) kind-func)
+             (set! (wasm-import.type w) type))]
+          [else
+           (let ([w (vec-push! (wasm-module.funcs m))]
+                 [(runs count) (local-runs f)])
+             (set! (wasm-func.type w) type)
+             (set! (wasm-func.runs w) count)
+             (set! (wasm-func.locals w) runs)
+             (set! (wasm-func.body w) (fn.code f)))])))
     ;; the types that only a call through the table has come after the
     ;; functions' own, in the order the code names them
-    (for (i 0 (vec-count reached))
+    (for (i given (vec-count reached))
       (link-row! m (fn.code (vec-i32 reached i))))
     ;; the table of the functions that are values: place 0 is none
     (when (or table-used (vec-count c-table-fns))
@@ -911,7 +1012,7 @@
         (set! (wasm-data.offset d) at)
         (set! (wasm-data.size d) (segment.size s))
         (set! (wasm-data.bytes d) (segment.bytes s))))
-    (put-names! m)
+    (put-names! m given)
     m))
 
 ;;; ---------------------------------------------------------------- building

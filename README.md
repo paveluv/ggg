@@ -750,10 +750,13 @@ a game has none of it. Chez builds it until it can build itself.
   a first value that may wait for memory; hooks, declared below and
   filled above; and functions as values: signatures, `function`, a call
   through one, and the table and the types that those bring to the
-  module. What it is to learn next is the rest of what
-  `tests/units.schwa` uses: inline functions, the conversions and the
-  other operators, several values at once, tags and `try`, tables, and
-  a test's `check`.
+  module. It has all the operators of numbers, those that divide,
+  compare without a sign, work on bits and shift among them, `min`,
+  `max` and `abs`, the conversions, and `str+`; `consts`,
+  `static-assert`, `select` and `address-of`; and the functions that
+  the host gives. It is headed for building itself, and what its own
+  sources still need is, in this order: inline functions; several
+  values at once; and tags, `throw` and `try`.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can

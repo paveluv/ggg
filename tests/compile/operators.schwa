@@ -1,0 +1,106 @@
+;;; tests/compile/operators.schwa — the operators that choose an
+;;; instruction by their operands' types, the conversions, and what is
+;;; worked out of numbers that are written out; and consts,
+;;; static-assert, select and address-of. For the compiler in schwa to
+;;; build as the compiler that Chez runs does.
+
+(module (tests compile operators))
+
+(consts 0 red green blue colours)
+(consts (* 2 colours) first-wide second-wide)
+(const mask (bit-or (shl 1 green) (shl 1 blue)))
+
+(static-assert (= colours 3) "there are three colours")
+(static-assert (> second-wide first-wide) "constants in a row go up")
+
+(layout cell [tag u8] [count i32] [weight f64] [name (bytes 8)])
+(buffer cells (* 4 (size-of cell)))
+
+;; division and what is left of it, with a sign and without
+(func (divide [a i32] [b i32] [c i64] [x f32] [y f64]) -> f64
+  (+ (f64 (/ a b)) (f64 (/u a b)) (f64 (rem a b)) (f64 (rem-u a b))
+     (f64 (/ c 3)) (f64 (/u c 3)) (f64 (rem c 7)) (f64 (rem-u c 7))
+     (f64 (/ x 2.0)) (/ y 4.0)))
+
+;; the lesser and the greater: a choice of whole numbers, each worked
+;; out once, and an instruction of floats
+(func (bounds [a i32] [b i32] [c i64] [x f32] [y f64]) -> f64
+  (+ (f64 (min a b)) (f64 (max a b 100)) (f64 (min-u a b))
+     (f64 (max-u a 7)) (f64 (min (+ a 1) (* b 2)))
+     (f64 (max c 5)) (f64 (min-u c (i64 a)))
+     (f64 (min x 1.5)) (max y 2.5 (f64 x))))
+
+(func (signs [a i32] [c i64] [x f32] [y f64]) -> f64
+  (+ (f64 (abs a)) (f64 (abs (- a 5))) (f64 (abs c))
+     (f64 (abs x)) (abs y) (f64 (copysign x -1.0)) (copysign y 2.0)
+     (f64 (- a)) (f64 (- c)) (f64 (- x)) (- y)))
+
+(func (rounds [x f32] [y f64]) -> f64
+  (+ (f64 (sqrt x)) (sqrt y) (f64 (floor x)) (ceil y) (f64 (trunc x))
+     (nearest y)))
+
+;; compares without a sign
+(func (orders [a i32] [b i32] [c i64]) -> i32
+  (+ (<u a b) (<=u a b) (>u a b) (>=u a b) (<u c 10) (>=u c 10)))
+
+;; bits and shifts
+(func (bits [a i32] [b i32] [c i64]) -> i64
+  (+ (i64 (bit-and a b mask)) (i64 (bit-or a b 1)) (i64 (bit-xor a b))
+     (i64 (shl a 3)) (i64 (shr a 1)) (i64 (shr-u a 1))
+     (bit-and c #xff) (shl c 4) (shr c 2) (shr-u c (i64 b))))
+
+;; each type from each other, and a number written out as any
+(func (converts [a i32] [c i64] [x f32] [y f64]) -> f64
+  (+ (f64 (i32 c)) (f64 (i32 x)) (f64 (i32 y)) (f64 (i32 a))
+     (f64 (i64 a)) (f64 (i64 x)) (f64 (i64 y)) (f64 (i64-u a))
+     (f64 (f32 a)) (f64 (f32 c)) (f64 (f32 y)) (f64 (f32-u a))
+     (f64 a) (f64 c) (f64 x) (f64 y)
+     (f64 (i32 7)) (f64 (i64 8)) (f64 (f32 9)) (f64 10) (f64 (f32-u 11))
+     (f64 (i64-u 12))))
+
+;; numbers that are written out are worked out as the module is built
+(func (folded) -> f64
+  (+ (/ 7 2) (/ 8 2) (f64 (/u 9 2)) (f64 (rem 9 4)) (f64 (rem -9 4))
+     (f64 (rem-u 9 4)) (f64 (min 3 4 1)) (f64 (max 3 4 1)) (max 2 2.5)
+     (f64 (min-u 3 4)) (f64 (max-u 3 4)) (f64 (abs -5)) (abs -2.5)
+     (copysign 3.0 -1.0) (f64 (copysign 3 -1))
+     (f64 (sqrt 16)) (sqrt 2) (sqrt 6.25) (floor 2.5) (ceil 2.5)
+     (trunc -2.5) (nearest 2.5) (nearest 3.5) (f64 (floor 7))
+     (f64 (<u 1 2)) (f64 (>=u 1 2)) (f64 (bit-and 12 10))
+     (f64 (bit-or 12 10)) (f64 (bit-xor 12 10)) (f64 (shl 1 20))
+     (f64 (shr -16 2)) (f64 (shr-u 16 2)) (f64 (- 5)) (- 2.5)))
+
+(func (wide) -> i64
+  (+ (shl 1 40) (bit-and #xffffffffff00 (shl #xff 36)) (* 1000000 1000000)
+     (/ 1000000000000 1000) first-wide second-wide))
+
+;; strings joined as the module is built
+(const prefix "cell")
+(func (label) -> i32
+  (str+ prefix "-" colours " of " (* 2 colours)))
+
+;; select: both are worked out, and one is taken
+(func (chosen [a i32] [b i32] [x f32]) -> f32
+  (+ (f32 (select a b (< a b))) (select x 2.0 (> x 2.0))
+     (f32 (select 1 2 a))))
+
+;; where a place is in memory
+(macro (cell-count-at i)
+  (cell.count (+ cells (* i (size-of cell)))))
+
+(func (places [p i32]) -> i32
+  (+ (address-of (cell.tag p)) (address-of (cell.count p))
+     (address-of (cell.weight p)) (address-of (cell.name p))
+     (address-of (i32.load p)) (address-of (i32.load offset=12 p))
+     (address-of (i64.load align=4 offset=24 (+ p 1)))
+     (address-of (cell-count-at 2))))
+
+(func (asserted [a i32]) -> i32
+  (static-assert (= (size-of cell) 24) "a cell is 24 bytes")
+  (+ a red green blue))
+
+(macro (expose-all name ...)
+  (expose "<name>" name) ...)
+
+(expose-all divide bounds signs rounds orders bits converts folded wide
+            label chosen places asserted)

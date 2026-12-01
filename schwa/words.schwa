@@ -30,15 +30,19 @@
 (words
   ;; a file's header
   module library layer import export only except internals
-  ;; definitions, from func to signature
-  func expose const buffer data layout macro var hook signature
-  ;; forms and operators, from let to f64: these are schwa's own words
+  ;; definitions, from func to host-func
+  func expose const buffer data layout macro var hook signature consts
+  host-func
+  ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
-  function
-  + - * = != < <= > >= not and or
-  i32 i64 f32 f64
+  function select address-of static-assert
+  + - * / /u rem rem-u min max min-u max-u copysign abs
+  sqrt floor ceil trunc nearest
+  = != < <= > >= <u <=u >u >=u not and or
+  bit-and bit-or bit-xor shl shr shr-u str+
+  i32 i64 f32 f64 f32-u i64-u
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
   -> never then else u8 i8 u16 i16 bytes quote ... _ user)
@@ -63,9 +67,9 @@
       -1))
 
 (func (own-word? [atom i32]) -> i32
-  (or (and (>= atom w-let) (<= atom w-f64))
+  (or (and (>= atom w-let) (<= atom w-i64-u))
       (>= (word-instr atom) 0)))
 
 (func (defining-word? [atom i32]) -> i32
-  (or (and (>= atom w-func) (<= atom w-signature))
+  (or (and (>= atom w-func) (<= atom w-host-func))
       (= atom w-export)))

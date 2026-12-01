@@ -1,0 +1,39 @@
+;;; tests/compile/host.schwa — functions that the host gives: they come
+;;; first by number wherever they are defined, are called as any other,
+;;; and can be values. For the compiler in schwa to build as the
+;;; compiler that Chez runs does.
+
+(module (tests compile host))
+
+(host-func (host-log [s i32]) "host" "log")
+(host-func (host-now) -> f64 "host" "now")
+(host-func (host-add [a i32] [b i32]) -> i32 "math" "add")
+(host-func (host-unused [x f32]) -> f32 "math" "unused")
+
+(signature (binary [a i32] [b i32]) -> i32)
+(var calls i32 0)
+
+(func (own-add [a i32] [b i32]) -> i32
+  (+ a b))
+
+;; defined after a function of the module's, and before it by number
+(host-func (host-fail [code i32]) -> never "host" "fail")
+(host-func (host-late [x f64] [y f64]) -> f64 "math" "late")
+
+(func (say [n i32]) -> i32
+  (host-log "hello")
+  (inc! calls)
+  (host-add n (i32 (host-late (host-now) 2.0))))
+
+;; a function of the host's is a value as any other is
+(func (either [which i32] [a i32] [b i32]) -> i32
+  (binary (if which (function binary host-add) (function binary own-add))
+          a b))
+
+;; one that never comes back stands where a value is wanted
+(func (checked [x i32]) -> i32
+  (if (< x 0) (host-fail x) x))
+
+(expose "say" say)
+(expose "either" either)
+(expose "checked" checked)

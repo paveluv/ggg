@@ -28,11 +28,11 @@
 
 (library (schwa expand)
   (layer 100)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
-  (export expand-fn! const-node const-whole data-bytes node lit? label
-          type-of-name same-types? konst-instr))
+  (export expand-fn! const-node const-whole data-bytes node lit? str?
+          label type-of-name same-types? konst-instr))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -118,17 +118,8 @@
      (set! (instr.args i) first)
      i)])
 
-;; (typed-op t int float) is the instruction of a type's that is named
-;; `int` for the whole numbers and `float` for the floats.
-(macro (typed-op t int float)
-  (case t
-    [(t-i32) op-i32.<int>]
-    [(t-i64) op-i64.<int>]
-    [(t-f32) op-f32.<float>]
-    [else op-f64.<float>]))
-
-;; The same of an instruction that only the whole numbers have, or only
-;; the floats.
+;; (int-op t name) is the instruction of a type's that only the whole
+;; numbers have, and (float-op t name) one that only the floats have.
 (macro (int-op t name)
   (if (= t t-i32) op-i32.<name> op-i64.<name>))
 
@@ -341,15 +332,33 @@
 
 ;;; ---------------------------------------------------------------- numbers
 ;;; What is made of numbers written out is worked out here. Whole
-;;; numbers stay whole; a whole number beside a float is a float.
+;;; numbers stay whole; a whole number beside a float is a float; and
+;;; one whole number divided by another is whole if it goes evenly, and
+;;; a float if not.
 
-(consts 0 fold-add fold-sub fold-mul
-        fold-eq fold-ne fold-lt fold-le fold-gt fold-ge)
+(consts 0 fold-add fold-sub fold-mul fold-div fold-divu fold-rem fold-remu
+        fold-min fold-max fold-minu fold-maxu fold-copysign
+        fold-eq fold-ne fold-lt fold-le fold-gt fold-ge
+        fold-ltu fold-leu fold-gtu fold-geu
+        fold-and fold-or fold-xor fold-shl fold-shr)
 
 (func (too-big) -> never
   (oops "a number is past what the compiler counts to"))
 
-(func (fold-whole [how i32] [x i64] [y i64]) -> i32
+;; Whether an operator takes its numbers without a sign. A negative
+;; number has no value then until its place gives it a width, so it is
+;; refused, where it would be taken as the small number it isn't.
+(func (unsigned? [how i32]) -> i32
+  (one-of how fold-divu fold-remu fold-minu fold-maxu fold-ltu fold-leu
+          fold-gtu fold-geu))
+
+(func (no-sign [who i32]) -> never
+  (oops (string-of (str who)
+                   ": a negative number has no value without a sign")))
+
+(func (fold-whole [who i32] [how i32] [x i64] [y i64]) -> i32
+  (when (and (unsigned? how) (or (< x 0) (< y 0)))
+    (no-sign who))
   (case how
     [(fold-add)
      (let ([sum (+ x y)])
@@ -366,31 +375,64 @@
                       (and (= x -1) (= y #x8000000000000000))))
          (too-big))
        (node-whole product))]
+    [(fold-div fold-divu fold-rem fold-remu)
+     (when (= y 0) (oops (string-of (str who) ": by zero")))
+     (when (and (= y -1) (= x #x8000000000000000)) (too-big))
+     (cond
+       [(one-of how fold-rem fold-remu) (node-whole (rem x y))]
+       [(or (= how fold-divu) (= (rem x y) 0)) (node-whole (/ x y))]
+       [else (node-float (/ (f64 x) (f64 y)))])]
+    [(fold-min fold-minu) (node-whole (min x y))]
+    [(fold-max fold-maxu) (node-whole (max x y))]
+    [(fold-copysign)
+     (when (= x #x8000000000000000) (too-big))
+     (node-whole (if (< y 0) (- 0 (abs x)) (abs x)))]
     [(fold-eq) (node-whole (i64 (= x y)))]
     [(fold-ne) (node-whole (i64 (!= x y)))]
-    [(fold-lt) (node-whole (i64 (< x y)))]
-    [(fold-le) (node-whole (i64 (<= x y)))]
-    [(fold-gt) (node-whole (i64 (> x y)))]
-    [else (node-whole (i64 (>= x y)))]))
+    [(fold-lt fold-ltu) (node-whole (i64 (< x y)))]
+    [(fold-le fold-leu) (node-whole (i64 (<= x y)))]
+    [(fold-gt fold-gtu) (node-whole (i64 (> x y)))]
+    [(fold-ge fold-geu) (node-whole (i64 (>= x y)))]
+    [(fold-and) (node-whole (bit-and x y))]
+    [(fold-or) (node-whole (bit-or x y))]
+    [(fold-xor) (node-whole (bit-xor x y))]
+    [else
+     (when (< y 0)
+       (oops (string-of (str who) ": a shift is by 0 or more")))
+     (cond
+       [(= how fold-shr) (node-whole (shr x (min y 63)))]
+       [(= x 0) (node-whole 0)]
+       [(or (>= y 64) (!= (shr (shl x y) y) x)) (too-big)]
+       [else (node-whole (shl x y))])]))
 
-(func (fold-floats [how i32] [x f64] [y f64]) -> i32
+(func (fold-floats [who i32] [how i32] [x f64] [y f64]) -> i32
+  (when (and (unsigned? how) (or (< x 0.0) (< y 0.0)))
+    (no-sign who))
   (case how
     [(fold-add) (node-float (+ x y))]
     [(fold-sub) (node-float (- x y))]
     [(fold-mul) (node-float (* x y))]
+    [(fold-div) (node-float (/ x y))]
+    [(fold-min fold-minu) (node-float (min x y))]
+    [(fold-max fold-maxu) (node-float (max x y))]
+    [(fold-copysign) (node-float (if (< y 0.0) (- (abs x)) (abs x)))]
     [(fold-eq) (node-whole (i64 (= x y)))]
     [(fold-ne) (node-whole (i64 (!= x y)))]
-    [(fold-lt) (node-whole (i64 (< x y)))]
-    [(fold-le) (node-whole (i64 (<= x y)))]
-    [(fold-gt) (node-whole (i64 (> x y)))]
-    [else (node-whole (i64 (>= x y)))]))
+    [(fold-lt fold-ltu) (node-whole (i64 (< x y)))]
+    [(fold-le fold-leu) (node-whole (i64 (<= x y)))]
+    [(fold-gt fold-gtu) (node-whole (i64 (> x y)))]
+    [(fold-ge fold-geu) (node-whole (i64 (>= x y)))]
+    [else (oops (string-of (str who) ": of whole numbers alone"))]))
 
-(func (fold [how i32] [a i32] [b i32]) -> i32
+(func (fold [who i32] [how i32] [a i32] [b i32]) -> i32
   (if (and (node.whole a) (node.whole b))
-      (fold-whole how (node.value a) (node.value b))
-      (fold-floats how (lit-float a) (lit-float b))))
+      (fold-whole who how (node.value a) (node.value b))
+      (fold-floats who how (lit-float a) (lit-float b))))
 
 ;;; ---------------------------------------------------------------- operators
+;;; schwa's operators, which every library can name: the ones that
+;;; choose an instruction by their operands' types, and the conversions.
+;;; Each stands for the one instruction, or the few, that it names.
 
 ;; Returns the one type that two operands have, or t-lit if both are
 ;; numbers written out.
@@ -410,43 +452,91 @@
                               (str (type-name nt)) " don't mix"))]))))
     t))
 
-;; (binary-op who how int float result a b): `how` is how two numbers
-;; are worked out, int and float the instruction's names for whole
-;; numbers and for floats, and result its type if that is not the
-;; operands'.
-(macro (binary-op who how int float result a b)
-  (let ([x a]
-        [y b]
-        [t (common-type who x y)])
+;; Where a type has no instruction for an operator.
+(const op-i32.no -1)
+(const op-i64.no -1)
+(const op-f32.no -1)
+(const op-f64.no -1)
+
+;; (binaries [word how int float result] ...) is the operators of two
+;; operands, a column to each thing known of them: how two numbers
+;; written out are worked out; the name of the instruction on whole
+;; numbers, and on floats, `no` where there is none; and the type that
+;; is left, or 0 for the operands'.
+(macro (binaries [word how int float result] ...)
+  (data binary-words i32 w-<word> ...)
+  (data binary-hows i32 how ...)
+  (data binary-i32s i32 op-i32.<int> ...)
+  (data binary-i64s i32 op-i64.<int> ...)
+  (data binary-f32s i32 op-f32.<float> ...)
+  (data binary-f64s i32 op-f64.<float> ...)
+  (data binary-results i32 result ...)
+  (const binary-count (/ (size-of binary-words) 4)))
+
+(binaries
+  [+ fold-add add add 0] [- fold-sub sub sub 0] [* fold-mul mul mul 0]
+  [/ fold-div div_s div 0] [/u fold-divu div_u no 0]
+  [rem fold-rem rem_s no 0] [rem-u fold-remu rem_u no 0]
+  [copysign fold-copysign no copysign 0]
+  [= fold-eq eq eq t-i32] [!= fold-ne ne ne t-i32]
+  [< fold-lt lt_s lt t-i32] [<= fold-le le_s le t-i32]
+  [> fold-gt gt_s gt t-i32] [>= fold-ge ge_s ge t-i32]
+  [<u fold-ltu lt_u no t-i32] [<=u fold-leu le_u no t-i32]
+  [>u fold-gtu gt_u no t-i32] [>=u fold-geu ge_u no t-i32]
+  [bit-and fold-and and no 0] [bit-or fold-or or no 0]
+  [bit-xor fold-xor xor no 0]
+  [shl fold-shl shl no 0] [shr fold-shr shr_s no 0]
+  [shr-u fold-shr shr_u no 0]
+  ;; of whole numbers these two are a choice, below
+  [min fold-min no min 0] [max fold-max no max 0]
+  [min-u fold-minu no no 0] [max-u fold-maxu no no 0])
+
+;; Returns the instruction over a and b that their type calls for, of
+;; the operator that a word is. Two numbers written out are worked out
+;; here.
+(func (binary [op-word i32] [a i32] [b i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [row 0]
+        [t (common-type who a b)])
+    (while (!= (word binary-words row) op-word)
+      (inc! row))
     (if (= t t-lit)
-        (fold how x y)
-        (node-of (if result result t)
-                 (op-on (typed-op t int float) (co x t who)
-                           (co y t who))))))
+        (fold who (word binary-hows row) a b)
+        (let ([op (word (case t
+                          [(t-i32) binary-i32s]
+                          [(t-i64) binary-i64s]
+                          [(t-f32) binary-f32s]
+                          [else binary-f64s])
+                        row)]
+              [result (word binary-results row)])
+          (when (< op 0)
+            (oops (string-of (str who) ": not for " (str (type-name t)))))
+          (node-of (if result result t)
+                   (op-on op (co a t who) (co b t who)))))))
 
 (func (add2 [a i32] [b i32]) -> i32
   (cond
     [(lit-is? a 0) b]
     [(lit-is? b 0) a]
-    [else (binary-op "+" fold-add add add 0 a b)]))
+    [else (binary w-+ a b)]))
 
 (func (mul2 [a i32] [b i32]) -> i32
   (cond
     [(lit-is? a 1) b]
     [(lit-is? b 1) a]
-    [else (binary-op "*" fold-mul mul mul 0 a b)]))
+    [else (binary w-* a b)]))
 
 (func (sub2 [a i32] [b i32]) -> i32
   (if (lit-is? b 0)
       a
-      (binary-op "-" fold-sub sub sub 0 a b)))
+      (binary w-- a b)))
 
 (func (negate [x i32]) -> i32
   (let ([t (node.type x)])
     (cond
       [(lit? x)
        (if (node.whole x)
-           (fold-whole fold-sub 0 (node.value x))
+           (fold-whole "-" fold-sub 0 (node.value x))
            (node-float (- (lit-float x))))]
       [(not (value-type? t)) (oops "-: an operand has no value")]
       [(int-type? t)
@@ -454,14 +544,171 @@
                          (co x t "-")))]
       [else (node-of t (op-on (float-op t neg) (co x t "-")))])))
 
-(func (compare [word i32] [a i32] [b i32]) -> i32
-  (case word
-    [(w-=) (binary-op "=" fold-eq eq eq t-i32 a b)]
-    [(w-!=) (binary-op "!=" fold-ne ne ne t-i32 a b)]
-    [(w-<) (binary-op "<" fold-lt lt_s lt t-i32 a b)]
-    [(w-<=) (binary-op "<=" fold-le le_s le t-i32 a b)]
-    [(w->) (binary-op ">" fold-gt gt_s gt t-i32 a b)]
-    [else (binary-op ">=" fold-ge ge_s ge t-i32 a b)]))
+;; Returns a simple instruction again: it is in the code twice.
+(func (again [i i32]) -> i32
+  (instr-with (instr.op i) (instr.a i)))
+
+;; Returns the instructions that work a node out once, where its value
+;; is wanted more than once: one that keeps it in a variable of the
+;; function's, or 0 if it is a variable or a number as it is, and one
+;; that reads it.
+(func (once [n i32] [t i32] [who i32]) -> (i32 i32)
+  (let ([w (co n t who)])
+    (if (simple? w)
+        (values 0 w)
+        (let ([local (local-named! who t)]
+              [set (op-on op-local.set w)])
+          (set! (instr.a set) (i64 local))
+          (values set (instr-with op-local.get (i64 local)))))))
+
+;; min and max of floats are instructions; of whole numbers, a choice,
+;; each operand being worked out once.
+(func (pick [op-word i32] [a i32] [b i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [t (common-type who a b)])
+    (unless (int-type? t)
+      (return (binary op-word a b)))
+    (let ([(set-a get-a) (once a t who)]
+          [(set-b get-b) (once b t who)]
+          [compare (case op-word
+                     [(w-min) (int-op t lt_s)]
+                     [(w-max) (int-op t gt_s)]
+                     [(w-min-u) (int-op t lt_u)]
+                     [else (int-op t gt_u)])]
+          [select (instr-new c-who op-select)]
+          [first set-a]
+          [last set-a])
+      (set! (instr.next get-a) get-b)
+      (set! (instr.next get-b) (op-on compare (again get-a) (again get-b)))
+      (set! (instr.args select) get-a)
+      (when set-b
+        (set! (values first last) (row-add! first last set-b)))
+      (set! (values first last) (row-add! first last select))
+      (node-new t first last))))
+
+;; abs of a float is an instruction; of a whole number, a choice between
+;; it and what it is taken from 0, the number being worked out once.
+(func (abs1 [x i32]) -> i32
+  (let ([t (common-type "abs" x x)])
+    (unless (int-type? t)
+      (return (unary w-abs x)))
+    (let ([(set v) (once x t "abs")]
+          [zero (instr-with (int-op t const) 0)]
+          [select (instr-new c-who op-select)])
+      (set! (instr.next v) (op-on (int-op t sub) zero (again v)))
+      (set! (instr.next (instr.next v))
+            (op-on (int-op t ge_s) (again v) (again zero)))
+      (set! (instr.args select) v)
+      (if set
+          (begin
+            (set! (instr.next set) select)
+            (node-new t set select))
+          (node-of t select)))))
+
+;; An operator of one float: of a number written out it is worked out
+;; here, a whole number staying whole where it can.
+(func (unary [op-word i32] [x i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [t (common-type who x x)])
+    (cond
+      [(and (= t t-lit) (node.whole x))
+       (let ([v (node.value x)])
+         (case op-word
+           [(w-abs)
+            (when (= v #x8000000000000000) (too-big))
+            (node-whole (abs v))]
+           [(w-sqrt)
+            (when (< v 0) (oops "sqrt: of a negative number"))
+            (let ([root (i64 (sqrt (f64 v)))])
+              (if (= (* root root) v)
+                  (node-whole root)
+                  (node-float (sqrt (f64 v)))))]
+           [else x]))]
+      [(= t t-lit)
+       (let ([v (lit-float x)])
+         (case op-word
+           [(w-abs) (node-float (abs v))]
+           [(w-sqrt)
+            (when (< v 0.0) (oops "sqrt: of a negative number"))
+            (node-float (sqrt v))]
+           [(w-floor) (node-float (floor v))]
+           [(w-ceil) (node-float (ceil v))]
+           [(w-trunc) (node-float (trunc v))]
+           [else (node-float (nearest v))]))]
+      [(int-type? t)
+       (oops (string-of (str who) ": not for " (str (type-name t))))]
+      [else
+       (node-of t (op-on (case op-word
+                           [(w-abs) (float-op t abs)]
+                           [(w-sqrt) (float-op t sqrt)]
+                           [(w-floor) (float-op t floor)]
+                           [(w-ceil) (float-op t ceil)]
+                           [(w-trunc) (float-op t trunc)]
+                           [else (float-op t nearest)])
+                         (co x t who)))])))
+
+;; (f32 x), (f64 x), (i32 x) and (i64 x) give x that type, whatever type
+;; it has. A float becomes a whole number by dropping its fraction, and
+;; one too big becomes the biggest there is: nothing here traps. (f32-u
+;; x) and (i64-u x) are of a whole number taken without a sign.
+(func (convert [op-word i32] [x i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [t (node.type x)]
+        [to (case op-word
+              [(w-i32) t-i32]
+              [(w-i64 w-i64-u) t-i64]
+              [(w-f32 w-f32-u) t-f32]
+              [else t-f64])])
+    (cond
+      [(lit? x) (node-of to (lit-instr x to))]
+      [(= t to) x]
+      [else
+       (let ([op (case op-word
+                   [(w-i32)
+                    (case t
+                      [(t-i64) op-i32.wrap_i64]
+                      [(t-f32) op-i32.trunc_sat_f32_s]
+                      [(t-f64) op-i32.trunc_sat_f64_s]
+                      [else -1])]
+                   [(w-i64)
+                    (case t
+                      [(t-i32) op-i64.extend_i32_s]
+                      [(t-f32) op-i64.trunc_sat_f32_s]
+                      [(t-f64) op-i64.trunc_sat_f64_s]
+                      [else -1])]
+                   [(w-f32)
+                    (case t
+                      [(t-i32) op-f32.convert_i32_s]
+                      [(t-i64) op-f32.convert_i64_s]
+                      [(t-f64) op-f32.demote_f64]
+                      [else -1])]
+                   [(w-f64)
+                    (case t
+                      [(t-i32) op-f64.convert_i32_s]
+                      [(t-i64) op-f64.convert_i64_s]
+                      [(t-f32) op-f64.promote_f32]
+                      [else -1])]
+                   [(w-f32-u) (if (= t t-i32) op-f32.convert_i32_u -1)]
+                   [else (if (= t t-i32) op-i64.extend_i32_u -1)])])
+         (when (< op 0)
+           (oops (string-of (str who) ": not from " (str (type-name t)))))
+         (node-of to (op-on op (co x t who))))])))
+
+;; (str+ part ...) is the parts joined into one string, as the module
+;; is built: strings written in the code, constants, and whole numbers
+;; that are known by then, which are written in decimal.
+(func (str-join [nodes i32] [count i32]) -> i32
+  (let ([out (text-new c-who)])
+    (for (i 0 count)
+      (let ([n (word nodes i)])
+        (cond
+          [(str? n) (text-str! out (i32 (node.value n)))]
+          [(and (lit? n) (node.whole n)) (text-int! out (node.value n))]
+          [else
+           (oops (string-of "str+: a part isn't known as the module is "
+                            "built: it is a string or a whole number "
+                            "that is"))])))
+    (node-string (text->str c-who out))))
 
 ;; A truth is an i32: zero is false, and anything else true.
 (func (not1 [x i32]) -> i32
@@ -503,35 +750,45 @@
 
 ;; An operator: its operands are expanded, in the order written, and
 ;; then it is.
-(func (ex-op [word i32] [operands i32] [vars i32]) -> i32
+(func (ex-op [op-word i32] [operands i32] [vars i32]) -> i32
   (let ([count (form-length operands)]
-        [nodes (mem-alloc c-who (max 4 (shl count 2)))])
+        [nodes (mem-alloc c-who (max 4 (shl count 2)))]
+        [who (atom-str c-atoms op-word)])
     (for (i 0 count)
       (i32.store (+ nodes (shl i 2)) (ex (form-car operands) vars 0))
       (set! operands (form-cdr operands)))
-    (when (= count 0) (oops "an operator has no operands"))
-    (let ([a (i32.load nodes)])
-      (case word
-        [(w-+)
+    (when (= op-word w-str+) (return (str-join nodes count)))
+    (when (= count 0)
+      (oops (string-of (str who) " has no operands")))
+    (let ([a (word nodes 0)])
+      (case op-word
+        ;; these take any number of operands, two at a time
+        [(w-+ w-* w-- w-min w-max w-min-u w-max-u w-bit-and w-bit-or
+          w-bit-xor)
+         (when (and (= op-word w--) (= count 1)) (return (negate a)))
          (for (i 1 count)
-           (set! a (add2 a (i32.load (+ nodes (shl i 2))))))
+           (let ([b (word nodes i)])
+             (set! a (case op-word
+                       [(w-+) (add2 a b)]
+                       [(w-*) (mul2 a b)]
+                       [(w--) (sub2 a b)]
+                       [(w-min w-max w-min-u w-max-u) (pick op-word a b)]
+                       [else (binary op-word a b)]))))
          a]
-        [(w-*)
-         (for (i 1 count)
-           (set! a (mul2 a (i32.load (+ nodes (shl i 2))))))
-         a]
-        [(w--)
-         (when (= count 1) (return (negate a)))
-         (for (i 1 count)
-           (set! a (sub2 a (i32.load (+ nodes (shl i 2))))))
-         a]
-        [(w-not)
-         (unless (= count 1) (oops "not takes one"))
-         (not1 a)]
-        [(w-and w-or) (and-or word nodes 0 count)]
+        [(w-and w-or) (and-or op-word nodes 0 count)]
+        [(w-not w-abs w-sqrt w-floor w-ceil w-trunc w-nearest
+          w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u)
+         (unless (= count 1)
+           (oops (string-of (str who) " takes one")))
+         (case op-word
+           [(w-not) (not1 a)]
+           [(w-abs) (abs1 a)]
+           [(w-sqrt w-floor w-ceil w-trunc w-nearest) (unary op-word a)]
+           [else (convert op-word a)])]
         [else
-         (unless (= count 2) (oops "a compare takes two"))
-         (compare word a (i32.load offset=4 nodes))]))))
+         (unless (= count 2)
+           (oops (string-of (str who) " takes two")))
+         (binary op-word a (word nodes 1))]))))
 
 ;;; ---------------------------------------------------------------- constants
 
@@ -1505,6 +1762,91 @@
         (set! (instr.body whole) first)
         (node-of t whole)))))
 
+;;; ---------------------------------------------------------------- choosing
+
+;; (select a b test) is a if the test holds and b if not; both are
+;; worked out.
+(func (ex-select [form i32] [vars i32] [hint i32]) -> i32
+  (unless (= (form-length form) 4) (oops "it is (select a b test)"))
+  (let ([a (ex (form-car (form-cdr form)) vars hint)]
+        [b (ex (form-car (form-cdr (form-cdr form))) vars hint)]
+        [t (branch-type a b hint)]
+        [select (instr-new c-who op-select)])
+    (unless (value-type? t)
+      (oops "select: its operands have no value"))
+    (let ([x (co a t "select")]
+          [y (co b t "select")]
+          [test (co (ex (list-last form) vars t-i32) t-i32 "select")])
+      (set! (instr.next x) y)
+      (set! (instr.next y) test)
+      (set! (instr.args select) x)
+      (node-of t select))))
+
+;; Returns the form (+ address offset).
+(func (plus-form [address i32] [offset i64] [line i32]) -> i32
+  (form-cons c-forms (form-symbol c-forms w-+)
+             (form-cons c-forms address
+                        (form-cons c-forms (form-int c-forms offset) 0 line)
+                        line)
+             line))
+
+;; (address-of place) is where a place is in memory: of a layout's
+;; field, (address-of (rec.x r)), or of what a load reads, or of a
+;; macro that stands for either.
+(func (ex-address-of [form i32] [vars i32]) -> i32
+  (let ([place (if (= (form-length form) 2) (form-car (form-cdr form)) 0)])
+    (forever
+      (unless (and (= (form-kind place) kind-pair)
+                   (form-id? (form-car place)))
+        (oops "address-of: it is of a place in memory"))
+      (let ([head (form-car place)]
+            [d (lookup head)]
+            [op (word-instr (form-atom head))]
+            [args (form-cdr place)]
+            [offset i64 0])
+        (cond
+          [(and d (= (def.kind d) def-macro))
+           (set! place (macro-expand d place))]
+          [(and d (= (def.kind d) def-field))
+           (unless (= (form-length place) 2)
+             (oops "address-of: a field is of one record"))
+           (return (ex (plus-form (form-car args) (i64 (field.offset d))
+                                  (form-line place))
+                       vars t-i32))]
+          ;; a load: its address, and its offset if it has one
+          [(and (= d 0) (>= op 0) (= (instr-shape op) shape-memarg))
+           (while (and args (form-id? (form-car args))
+                       (or (>= (word-number (form-name c-forms
+                                                       (form-car args))
+                                            "offset=")
+                               0)
+                           (>= (word-number (form-name c-forms
+                                                       (form-car args))
+                                            "align=")
+                               0)))
+             (let ([n (word-number (form-name c-forms (form-car args))
+                                   "offset=")])
+               (when (>= n 0) (set! offset n)))
+             (set! args (form-cdr args)))
+           (unless (= (form-length args) 1)
+             (oops "address-of: it is of a place in memory"))
+           (return (ex (plus-form (form-car args) offset (form-line place))
+                       vars t-i32))]
+          [else (oops "address-of: it is of a place in memory")])))))
+
+;; (static-assert test "message") refuses to build the module, with the
+;; message, unless the test holds; the test must be known by then.
+(func (ex-static-assert [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 3)
+    (oops "it is (static-assert test \"message\")"))
+  (let ([n (const-node-in (form-car (form-cdr form)) vars)]
+        [message (form-car (form-cdr (form-cdr form)))])
+    (when (and (lit? n) (= (lit-float n) 0.0))
+      (oops (if (= (form-kind message) kind-string)
+                (form-str message)
+                "a static-assert doesn't hold")))
+    (node-new t-void 0 0)))
+
 ;;; ---------------------------------------------------------------- knowing
 
 ;; (type-is? form type) is whether the form's value is of the type,
@@ -1685,7 +2027,14 @@
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]
-        [(w-+ w-- w-* w-= w-!= w-< w-<= w-> w->= w-not w-and w-or)
+        [(w-select) (ex-select form vars hint)]
+        [(w-address-of) (ex-address-of form vars)]
+        [(w-static-assert) (ex-static-assert form vars)]
+        [(w-+ w-- w-* w-/ w-/u w-rem w-rem-u w-min w-max w-min-u w-max-u
+          w-copysign w-abs w-sqrt w-floor w-ceil w-trunc w-nearest
+          w-= w-!= w-< w-<= w-> w->= w-<u w-<=u w->u w->=u
+          w-not w-and w-or w-bit-and w-bit-or w-bit-xor w-shl w-shr
+          w-shr-u w-str+ w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u)
          (ex-op word (form-cdr form) vars)]
         [(w-size-of)
          (let ([of (if (form-cdr form) (form-car (form-cdr form)) 0)]
