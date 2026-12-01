@@ -1,0 +1,54 @@
+;;; tests/compile/lib/small.schwa — a library of inline functions, for
+;;; the two compilers to build alike (tests/compile/inline.schwa): ones
+;;; that return early, name what only this library sees, use one
+;;; another, and set a global of the library's.
+
+(library (tests compile lib small)
+  (layer 0)
+  (export clamp-to squared twice-of first-byte limit-of room-left bump!
+          half? give-up-if never-back bumps-so-far))
+
+;; the library's own
+(const limit 10)
+(buffer room 16)
+(const room-end (+ room 16))
+(var bumps i32 0)
+
+(inline (clamp-to [x i32] [low i32] [high i32]) -> i32
+  (when (< x low) (return low))
+  (when (> x high) (return high))
+  x)
+
+(inline (squared [x i32]) -> i32
+  (* x x))
+
+;; an inline function in an inline function
+(inline (twice-of [x i32]) -> i32
+  (+ (squared x) (squared (+ x 0))))
+
+(inline (first-byte [p i32]) -> i32
+  (i32.load8_u p))
+
+(inline (limit-of) -> i32
+  limit)
+
+;; a constant that waits for memory, which an importer's call is the
+;; first to name
+(inline (room-left [at i32]) -> i32
+  (- room-end at))
+
+(inline (bump! [by i32])
+  (when (= by 0) (return))
+  (set! bumps (+ bumps by)))
+
+(inline (half? [x f32]) -> i32
+  (= x 0.5))
+
+(inline (give-up-if [bad i32])
+  (when bad (unreachable)))
+
+(inline (never-back) -> never
+  (unreachable))
+
+(func (bumps-so-far) -> i32
+  bumps)

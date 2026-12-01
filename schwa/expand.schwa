@@ -17,7 +17,8 @@
 ;;; numbers, + - * and the compares, not, and, or, let, if, set! and
 ;;; begin, constants and memory that is laid out, instructions by their
 ;;; names, macros, blocks, loops and the jumps that leave them, case
-;;; and return among them, globals, and functions as values.
+;;; and return among them, globals, functions as values, and inline
+;;; functions.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -1520,9 +1521,28 @@
       (node-of t-never i))))
 
 ;; (return value) leaves the function with its value, or (return) with
-;; none.
+;; none. In an inline function it leaves that function, and not the one
+;; that it is written out in: it is a jump to the end of what was
+;; written out.
 (func (ex-return [form i32] [vars i32]) -> i32
   (unless cur-fn (oops "return: there is no function to leave"))
+  (when exit-label
+    (let ([f exit-fn]
+          [l exit-label]
+          [i (instr-with op-br (i64-u l))])
+      (cond
+        [(= (fn.result f) t-never)
+         (oops "return: the function is said never to return")]
+        [(= (fn.result f) 0)
+         (when (form-cdr form)
+           (oops "return: the function returns nothing"))
+         (label-carry! l t-void "return")]
+        [else
+         (set! (instr.args i)
+               (ex-operands "return" (form-cdr form) 0
+                            (address-of (fn.result f)) 1 vars))
+         (label-carry! l (fn.result f) "return")])
+      (return (node-of t-never i))))
   (let ([f cur-fn]
         [i (instr-new c-who op-return)])
     (cond
@@ -1987,8 +2007,103 @@
 (func (konst-instr [k i32] [type i32] [who i32]) -> i32
   (co (konst-node k) type who))
 
-;; A call: its operands are expanded against the types it takes.
+;;; ---------------------------------------------------------------- inline
+;;; An inline function is a function whose calls are written out where
+;;; they are: its operands are worked out once each, in order, into
+;;; variables of the function that calls it, and its body follows, as
+;;; code of its own library that sees those variables and nothing of the
+;;; caller's. It is what a small helper is, in place of a macro: its
+;;; parameters have types, and an operand is never worked out twice. It
+;;; is a function still, where its value is taken or the host is given
+;;; it.
+
+;; An inline function that is being written out; they are a list.
+(layout written [next i32] [fn i32])
+
+(var inlining i32 0)                    ; the ones being written out
+(var exit-label i32 0)                  ; where a return in one goes
+(var exit-fn i32 0)                     ; and which function it leaves
+
+(func (ex-inline [f i32] [args i32] [vars i32]) -> i32
+  (let ([who (atom-str c-atoms (fn.atom f))]
+        [result (fn.result f)]
+        [params (fn.params f)]
+        [given (form-length args)]
+        [operands (mem-alloc c-who (max 4 (shl (fn.params f) 2)))]
+        [inner 0]
+        [first 0]
+        [last 0])
+    (let ([w inlining])
+      (while w
+        (when (= (written.fn w) f)
+          (oops (string-of (str who) " is inline, and can't call itself")))
+        (set! w (written.next w))))
+    (unless (= given params)
+      (oops (string-of (str who) " takes " (int params) ", and is given "
+                       (str (if (> given params) "more" "fewer")))))
+    ;; the operands, in the caller's code, all of them first
+    (for (i 0 params)
+      (let ([type (word (fn.param-types f) i)])
+        (i32.store (+ operands (shl i 2))
+                   (co (ex (form-car args) vars type) type who)))
+      (set! args (form-cdr args)))
+    ;; and then a variable for each, which is all that the body sees
+    (for (i 0 params)
+      (let ([name (word (fn.param-names f) i)]
+            [type (word (fn.param-types f) i)]
+            [local (new-local! name type)]
+            [set (op-on op-local.set (word operands i))])
+        (set! (instr.a set) (i64 local))
+        (set! (values first last) (row-add! first last set))
+        (set! inner (bind inner name local type))))
+    (let ([want (if (value-type? result) result 0)]
+          [l (label-new 0 0 want)]
+          [mark (mem-alloc c-who (size-of written))]
+          [was-labels labels]
+          [was-label exit-label]
+          [was-fn exit-fn]
+          [was-code code-lib])
+      (set! (written.next mark) inlining)
+      (set! (written.fn mark) f)
+      (set! inlining mark)
+      ;; a jump in the body sees no block of the caller's
+      (set! (label.next l) 0)
+      (set! labels l)
+      (set! exit-label l)
+      (set! exit-fn f)
+      (in-code! (fn.body-lib f))
+      (let ([body (materialize (ex-body (fn.body f) inner want) want)])
+        (set! inlining (written.next mark))
+        (set! labels was-labels)
+        (set! exit-label was-label)
+        (set! exit-fn was-fn)
+        (in-code! was-code)
+        (when (and (= result t-never) (!= (node.type body) t-never))
+          (oops (string-of (str who) " is said never to return, and its "
+                           "body can come to an end")))
+        (let ([(a b) (cond
+                       [(= result 0) (stmt-row body who)]
+                       [(= result t-never)
+                        (values (node.first body) (node.last body))]
+                       [else (tail-row body result who)])])
+          ;; a block only if a return leaves by it
+          (when (label.type l)
+            (let ([block (instr-with op-block
+                                     (if want (i64 want) type-none))])
+              (set! (instr.b block) (i64-u l))
+              (set! (instr.body block) a)
+              (set! a block)
+              (set! b block)))
+          (set! (values first last) (row-join first last a b))
+          (node-new (if result result t-void) first last))))))
+
+;; A call: its operands are expanded against the types it takes. A call
+;; of an inline function is written out; outside a function there is
+;; nowhere to write one out, and it is a call there, which a constant
+;; then refuses as it does any call.
 (func (ex-call [f i32] [args i32] [vars i32]) -> i32
+  (when (and (fn.inline f) cur-fn)
+    (return (ex-inline f args vars)))
   (let ([who (atom-str c-atoms (fn.atom f))]
         [given (form-length args)]
         [call (instr-with op-call (i64 f))]
@@ -2102,9 +2217,17 @@
     (let ([was cur-fn]
           [lazy lazy-ok]
           [around labels]
+          [was-inlining inlining]
+          [was-label exit-label]
+          [was-exit exit-fn]
+          [was-code code-lib]
           [vars 0])
       (in-fn! f)
       (set! labels 0)
+      (set! inlining 0)
+      (set! exit-label 0)
+      (set! exit-fn 0)
+      (in-code! 0)
       ;; memory may be placed, now that the function is in the module
       (lazy-ok! 1)
       (for (i 0 (fn.params f))
@@ -2126,4 +2249,8 @@
              (set! (fn.code f) first))]))
       (lazy-ok! lazy)
       (set! labels around)
+      (set! inlining was-inlining)
+      (set! exit-label was-label)
+      (set! exit-fn was-exit)
+      (in-code! was-code)
       (in-fn! was))))

@@ -276,6 +276,8 @@
                                         ; default, until it is filled
   [module i32] [field i32]              ; the host's names for it,
                                         ; strings, or 0
+  [inline i32]                          ; its calls are written out
+                                        ; where they are
   [expanded i32]
   [code i32]
   [locals (bytes vec-bytes)]            ; two words each: name, type

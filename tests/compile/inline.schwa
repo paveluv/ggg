@@ -1,0 +1,64 @@
+;;; tests/compile/inline.schwa — inline functions: a call is written out
+;;; where it is, its operands worked out once each into variables of
+;;; the caller, its body the code of its own library. For the compiler
+;;; in schwa to build as the compiler that Chez runs does.
+
+(module (tests compile inline)
+  (import (tests compile lib small)))
+
+(signature (unary [x i32]) -> i32)
+
+;; the variables that a call makes are named as its parameters are,
+;; where the caller has none of the name
+(func (clamped [x i32] [low i32]) -> i32
+  (+ (clamp-to (* x 2) low 100)
+     (clamp-to x 0 (limit-of))))
+
+(func (squares [n i32]) -> i32
+  (let ([sum 0])
+    (for (i 0 n)
+      (inc! sum (twice-of i)))
+    sum))
+
+;; a name of the caller's is nothing to the body: limit is a variable
+;; here, and to limit-of its library's constant
+(func (hidden [limit i32]) -> i32
+  (+ limit (limit-of) (room-left 4)))
+
+;; a return in one leaves it, and not this function
+(func (bumped [by i32]) -> i32
+  (bump! by)
+  (bump! (* by 2))
+  (give-up-if (< by 0))
+  (bumps-so-far))
+
+(func (bytes [p i32]) -> i32
+  (+ (first-byte p) (first-byte (+ p 1)) (half? 0.5)))
+
+;; an inline function is a function still, where its value is taken or
+;; the host is given it
+(func (through [x i32]) -> i32
+  (unary (function unary squared) x))
+
+(func (or-never [x i32]) -> i32
+  (if (> x 0) x (never-back)))
+
+;; one of the module's own, which a macro's template calls
+(inline (local-add [a i32] [b i32]) -> i32
+  (+ a b))
+
+(macro (add3 a b c)
+  (local-add (local-add a b) c))
+
+(func (summed [x i32]) -> i32
+  (add3 x 1 2))
+
+(expose "clamped" clamped)
+(expose "squares" squares)
+(expose "hidden" hidden)
+(expose "bumped" bumped)
+(expose "bytes" bytes)
+(expose "through" through)
+(expose "or-never" or-never)
+(expose "summed" summed)
+(expose "twice-of" twice-of)

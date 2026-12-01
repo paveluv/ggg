@@ -753,10 +753,11 @@ a game has none of it. Chez builds it until it can build itself.
   module. It has all the operators of numbers, those that divide,
   compare without a sign, work on bits and shift among them, `min`,
   `max` and `abs`, the conversions, and `str+`; `consts`,
-  `static-assert`, `select` and `address-of`; and the functions that
-  the host gives. It is headed for building itself, and what its own
-  sources still need is, in this order: inline functions; several
-  values at once; and tags, `throw` and `try`.
+  `static-assert`, `select` and `address-of`; the functions that the
+  host gives; and inline functions, written out where they are called.
+  It is headed for building itself, and what its own sources still
+  need is, in this order: several values at once; and tags, `throw`
+  and `try`.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
