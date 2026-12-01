@@ -1,0 +1,63 @@
+;;; ggg/text.schwa — writing text: a text is a vector of bytes (vec.schwa)
+;;; that grows as it is written to, in memory of the vector's own. What
+;;; is written is UTF-8, as strings are.
+;;;
+;;;   (text-new who)           an empty text
+;;;   (text-byte! t b)         writes a byte
+;;;   (text-str! t s)          a string
+;;;   (text-bytes! t from n)   n bytes
+;;;   (text-int! t n)          a whole number (an i64) in decimal
+;;;   (text-hex! t x digits)   a number's low hex digits, that many
+;;;   (text->str who t)        what was written, as a string
+;;;   (text-clear! t)          takes it all back out
+
+(library (ggg text)
+  (layer 0)
+  (import (ggg heap) (ggg base) (ggg vec))
+  (export text-new text-free! text-byte! text-str! text-bytes! text-int!
+          text-hex! text->str text-clear! text-size text-start))
+
+(func (text-new [who i32]) -> i32
+  (vec-new who 1))
+
+(func (text-free! [t i32])
+  (vec-free! t))
+
+(macro (text-byte! t b) (vec-push-byte! t b))
+(macro (text-clear! t) (vec-clear! t))
+
+;; How many bytes are written.
+(macro (text-size t) (vec-count t))
+
+;; Returns where the written bytes are, until more are written.
+(func (text-start [t i32]) -> i32
+  (if (vec-count t) (vec-at t 0) 0))
+
+(func (text-bytes! [t i32] [from i32] [n i32])
+  (vec-append! t from n))
+
+(func (text-str! [t i32] [s i32])
+  (vec-append! t (str-span s)))
+
+;; Writes n's digits, n taken as a number without a sign.
+(func (text-digits [t i32] [n i64])
+  (when (>=u n 10) (text-digits t (/u n 10)))
+  (text-byte! t (i32 (+ 48 (rem-u n 10)))))
+
+(func (text-int! [t i32] [n i64])
+  (if (< n 0)
+      (then (text-byte! t 45)
+            (text-digits t (- 0 n)))
+      (else (text-digits t n))))
+
+;; Writes the low `digits` hex digits of x, the highest first.
+(func (text-hex! [t i32] [x i64] [digits i32])
+  (let ([shift (* 4 (- digits 1))])
+    (while (>= shift 0)
+      (let ([d (i32 (bit-and (shr-u x (i64 shift)) 15))])
+        (text-byte! t (+ d (if (< d 10) 48 87))))
+      (dec! shift 4))))
+
+;; Returns what was written as a string, in memory that `who` gives.
+(func (text->str [who i32] [t i32]) -> i32
+  (str-make who (text-start t) (text-size t)))

@@ -73,7 +73,10 @@
 
 ;;; ---------------------------------------------------------------- types
 
-(define value-types '(i32 i64 f32 f64))
+;; The types of a number, and with them the types of a value: a v128 is
+;; a vector, 128 bits that an instruction reads as lanes.
+(define number-types '(i32 i64 f32 f64))
+(define value-types '(i32 i64 f32 f64 v128))
 (define (value-type? t) (and (memq t value-types) #t))
 (define (int-type? t) (and (memq t '(i32 i64)) #t))
 (define (float-type? t) (and (memq t '(f32 f64)) #t))
@@ -186,6 +189,9 @@
 ;; listed: in an export, an only, an except; and (size-of name) is its
 ;; size.
 (define-record-type layout-def (fields name names size lib))
+;; A tag is a kind of exception: the name that a throw and a catch
+;; share, and the values that one carries, as ((name . type) ...).
+(define-record-type tagdef (fields name params lib seq (mutable id)))
 
 (define (def-lib d)
   (cond [(fn? d) (fn-lib d)]
@@ -195,7 +201,8 @@
         [(op? d) (op-lib d)]
         [(talias? d) (talias-lib d)]
         [(sigdef? d) (sigdef-lib d)]
-        [(layout-def? d) (layout-def-lib d)]))
+        [(layout-def? d) (layout-def-lib d)]
+        [(tagdef? d) (tagdef-lib d)]))
 
 (define *seq* 0)
 
@@ -211,6 +218,7 @@
     [(or (hashtable-ref *special* name #f)
          (hashtable-ref *instrs* name #f)
          (hashtable-ref *memory-instrs* name #f)
+         (hashtable-ref *lane-instrs* name #f)
          (and *lib* (hashtable-ref *prelude* name #f)))
      (schwa-error "~s is schwa's own, and can't be defined" name)]
     [(not *lib*)
@@ -306,7 +314,8 @@
 (define (own-word? name)
   (and (or (hashtable-ref *special* name #f)
            (hashtable-ref *instrs* name #f)
-           (hashtable-ref *memory-instrs* name #f))
+           (hashtable-ref *memory-instrs* name #f)
+           (hashtable-ref *lane-instrs* name #f))
        #t))
 
 ;; Returns what an identifier means among the variables in scope, vars,
@@ -518,7 +527,8 @@
 ;; Raised where a number is wanted of a constant that still waits.
 (define later (list 'later))
 
-;; Returns a constant's number, placing what it waits for.
+;; Returns a constant's value, a number or a string, placing what it
+;; waits for.
 (define (konst-number d)
   (let ([v (konst-value d)])
     (cond
@@ -531,8 +541,10 @@
 
 ;;; ---------------------------------------------------------------- nodes
 ;;; A node is a form expanded: its WAT and its type. The type is a value
-;;; type; void (a statement); never (it jumps away); or lit, a number
-;;; that hasn't been given a type yet, whose WAT is the number itself.
+;;; type; several of them, as a list; void (a statement); never (it jumps
+;;; away); lit, a number that hasn't been given a type yet, whose WAT is
+;;; the number itself; or str, a string that hasn't been placed in memory
+;;; yet, whose WAT is the string.
 ;;; A node's WAT may be (%seq form ...), several forms in a row, which
 ;;; becomes a block only where one form is needed.
 
@@ -567,15 +579,44 @@
 
 ;; Returns n with a type, if it is a literal: hint's, or its default.
 (define (materialize n hint)
-  (if (lit? n)
-      (let ([t (if (value-type? hint) hint (default-type (lit-value n)))])
-        (make-node (lit->wat (lit-value n) t) t))
-      n))
+  (cond
+    [(lit? n)
+     (let ([t (if (value-type? hint) hint (default-type (lit-value n)))])
+       (make-node (lit->wat (lit-value n) t) t))]
+    ;; a string is placed in memory once something wants its address
+    [(str? n) (make-node `(i32.const ,(intern-string! (node-wat n))) 'i32)]
+    [else n]))
+
+;; Whether a node is a string that is known as the module is built: its
+;; WAT is the string itself, until its address is wanted.
+(define (str? n) (eq? (node-type n) 'str))
+
+;; Whether a type is several values, as a function may return: a list of
+;; value types. A node of such a type leaves them all, in order.
+(define (values-type? t) (pair? t))
+
+;; Whether a form of type t leaves a value, or several.
+(define (valued? t) (or (value-type? t) (values-type? t)))
+
+;; Returns a type's value types, as a block's result lists them.
+(define (result-types t) (if (values-type? t) t (list t)))
+
+;; Returns a type as a message says it.
+(define (type-label t)
+  (case t
+    [(str) "a string"]
+    [(lit) "a number"]
+    [(void) "no value"]
+    [else (format "~a" t)]))
 
 ;; Whether WAT form w leaves any type on the stack by jumping away, so
 ;; that it can stand where a value is wanted.
 (define (jump? w)
-  (and (pair? w) (memq (car w) '(return br unreachable)) #t))
+  (and (pair? w)
+       (memq (car w)
+             '(return br br_table unreachable return_call
+                      return_call_indirect throw throw_ref))
+       #t))
 
 ;; Whether WAT form w can be worked out twice, or later, for the cost and
 ;; effect of once and now: a name or a number.
@@ -587,22 +628,25 @@
 (define (tail-forms n t who)
   (let ([nt (node-type n)])
     (cond
-      [(eq? nt 'lit) (list (lit->wat (lit-value n) t))]
-      [(eq? nt t) (seq-forms n)]
+      [(and (eq? nt 'lit) (not (values-type? t)))
+       (list (lit->wat (lit-value n) t))]
+      [(and (eq? nt 'str) (eq? t 'i32)) (seq-forms (materialize n #f))]
+      [(equal? nt t) (seq-forms n)]
       [(eq? nt 'never)
        (let ([forms (seq-forms n)])
          (if (and (pair? forms) (jump? (car (last-pair forms))))
              forms
              (append forms '((unreachable)))))]
       [(eq? nt 'void) (schwa-error "~a wants ~a, and has no value" who t)]
-      [else (schwa-error "~a wants ~a, has ~a" who t nt)])))
+      [else (schwa-error "~a wants ~a, has ~a" who (type-label t)
+                         (type-label nt))])))
 
 ;; Returns the node's WAT as one form that leaves a t: coerces it.
 (define (co n t who)
   (let ([forms (tail-forms n t who)])
     (if (null? (cdr forms))
         (car forms)
-        `(block (result ,t) ,@forms))))
+        `(block (result ,@(result-types t)) ,@forms))))
 
 ;; Returns the node's WAT as statements.
 (define (stmt-forms n who)
@@ -674,8 +718,7 @@
     [(number? form) (make-node form 'lit)]
     [(boolean? form) (make-node (if form 1 0) 'lit)]
     [(char? form) (make-node (char->integer form) 'lit)]
-    [(string? form)
-     (make-node `(i32.const ,(intern-string! form)) 'i32)]
+    [(string? form) (make-node form 'str)]
     [(id? form) (ex-id form vars)]
     [(and (pair? form) (list? form))
      (fluid-let ([*cur-forms* (cons form *cur-forms*)])
@@ -686,7 +729,9 @@
   (let-values ([(what lib) (resolve id vars)])
     (cond
       [(pair? what) (make-node `(local.get ,(cadr what)) (cddr what))]
-      [(konst? what) (make-node (konst-number what) 'lit)]
+      [(konst? what)
+       (let ([v (konst-number what)])
+         (make-node v (if (string? v) 'str 'lit)))]
       [(gvar? what)
        (ref! what)
        (make-node `(global.get ,what) (gvar-type what))]
@@ -709,12 +754,14 @@
            (apply-meta (op-proc what)
                        (map (lambda (f) (ex f vars #f)) (cdr form)))]
           [(fn? what) (ex-call what (cdr form) vars)]
-          [(sigdef? what) (ex-call-through what (cdr form) vars)]
+          [(sigdef? what) (ex-call-through what (cdr form) vars #f)]
           [what (schwa-error "~s is not a function" name)]
           [(hashtable-ref *instrs* name #f)
            => (lambda (row) (ex-instr name row (cdr form) vars))]
           [(hashtable-ref *memory-instrs* name #f)
            => (lambda (row) (ex-memory name row (cdr form) vars))]
+          [(hashtable-ref *lane-instrs* name #f)
+           => (lambda (row) (ex-lane name row (cdr form) vars))]
           [(assq head vars)
            (schwa-error "~s is a variable, not a function" name)]
           [else (schwa-error "~s is not defined" name)])))))
@@ -731,11 +778,33 @@
                                                "a body"))
                           stmts))))))
 
+;; Expands a call's operands against the types it takes. An operand
+;; gives one value, or if it has several, as a call of a function that
+;; returns several, it gives them all, to as many of the types in turn.
 (define (ex-args who args types vars)
-  (unless (= (length args) (length types))
+  (define (miscount more?)
     (schwa-error "~a takes ~a, and is given ~a" who (length types)
-                 (length args)))
-  (map (lambda (a t) (co (ex a vars t) t who)) args types))
+                 (if more? "more" "fewer")))
+  (let loop ([args args] [left types] [forms '()])
+    (cond
+      [(null? args)
+       (unless (null? left) (miscount #f))
+       (reverse forms)]
+      [(null? left) (miscount #t)]
+      [else
+       (let* ([n (ex (car args) vars (car left))]
+              [nt (node-type n)])
+         (cond
+           [(not (values-type? nt))
+            (loop (cdr args) (cdr left)
+                  (cons (co n (car left) who) forms))]
+           [(> (length nt) (length left)) (miscount #t)]
+           [(not (equal? nt (list-head left (length nt))))
+            (schwa-error "~a takes ~a there, and is given ~a" who
+                         (list-head left (length nt)) nt)]
+           [else
+            (loop (cdr args) (list-tail left (length nt))
+                  (append (reverse (seq-forms n)) forms))]))])))
 
 (define (ex-call f args vars)
   (ref! f)
@@ -760,8 +829,9 @@
         (fn-slot f))))
 
 ;; (kind f arg ...) calls the function whose value f is, as one of the
-;; signature `kind`. f is worked out first, as it is written first.
-(define (ex-call-through sig operands vars)
+;; signature `kind`. f is worked out first, as it is written first. As a
+;; tail call, the call takes the place of the function it is in.
+(define (ex-call-through sig operands vars tail?)
   (let ([who (sigdef-name sig)]
         [types (map cdr (sigdef-params sig))]
         [result (sigdef-result sig)])
@@ -773,11 +843,14 @@
            [args (ex-args who (cdr operands) types vars)])
       (make-node
        `(%seq ,@(if keep `((local.set ,keep ,f)) '())
-              (call_indirect ,@(if (null? types) '() `((param ,@types)))
-                             ,@(if result `((result ,result)) '())
-                             ,@args
-                             ,(if keep `(local.get ,keep) f)))
-       (or result 'void)))))
+              (,(if tail? 'return_call_indirect 'call_indirect)
+               ,@(if (null? types) '() `((param ,@types)))
+               ,@(if (valued? result)
+                     `((result ,@(result-types result)))
+                     '())
+               ,@args
+               ,(if keep `(local.get ,keep) f)))
+       (if tail? 'never (or result 'void))))))
 
 (define (ex-instr name row args vars)
   (make-node `(,name ,@(ex-args name args (vector-ref row 1) vars))
@@ -803,6 +876,27 @@
                               vars))
            (if store? 'void type))))))
 
+;; An instruction that names a lane of a vector: the lane comes first,
+;; a number known as the module is built, after the memarg of one that
+;; goes to memory. (f32x4.extract_lane 2 v) is v's third float.
+(define (ex-lane name row args vars)
+  (let loop ([args args] [memargs '()])
+    (cond
+      [(and (vector-ref row 4) (pair? args) (memarg? (car args)))
+       (loop (cdr args) (cons (id-name (car args)) memargs))]
+      [(null? args) (schwa-error "~a takes a lane first" name)]
+      [else
+       (let ([lane (const-number (car args) (format "~a's lane" name)
+                                 vars)])
+         (unless (and (exact? lane) (integer? lane)
+                      (>= lane 0) (< lane (vector-ref row 1)))
+           (schwa-error "~a: ~s is not one of its ~a lanes" name lane
+                        (vector-ref row 1)))
+         (make-node `(,name ,@(reverse memargs) ,lane
+                            ,@(ex-args name (cdr args) (vector-ref row 2)
+                                       vars))
+                    (vector-ref row 3)))])))
+
 ;;; -- the forms that the expander knows itself
 
 (define-special (begin form vars hint)
@@ -818,52 +912,110 @@
 
 ;; (let ([name init] [name type init] [name type] ...) body ...): each
 ;; variable is a local of the function, in scope for what follows it.
+;; [(name ...) init] names the several values that init has.
 (define-special (let form vars hint)
   (let loop ([bindings (cadr form)] [vars vars] [sets '()])
     (if (null? bindings)
         (make-seq (reverse sets) (ex-body (cddr form) vars hint) hint)
         (let* ([b (car bindings)]
                [name (car b)]
+               [several? (and (pair? name) (pair? (cdr b)))]
+               [b (if several? (let-several b vars) b)]
                [typed? (and (pair? (cdr b)) (pair? (cddr b)))]
-               [bare? (and (pair? (cdr b)) (null? (cddr b))
+               [bare? (and (not several?)
+                           (pair? (cdr b)) (null? (cddr b))
                            (type-name? (cadr b) vars))]
-               [type (and (or typed? bare?) (resolve-type (cadr b)))]
-               [init (cond [bare? #f]
+               [type (and (not several?) (or typed? bare?)
+                          (resolve-type (cadr b)))]
+               [init (cond [several? (caddr b)]
+                           [bare? #f]
                            [typed? (ex (caddr b) vars type)]
                            [else (materialize (ex (cadr b) vars #f) #f)])]
                [type (or type (node-type init))])
-          (unless (id? name)
-            (schwa-error "~s is not a variable's name" (form->datum name)))
-          (unless (value-type? type)
-            (schwa-error "~s is given no value" (id-name name)))
-          (let ([wat-name (new-local! name type)])
-            (loop (cdr bindings)
-                  (cons (cons* name wat-name type) vars)
-                  (if init
-                      (cons `(local.set ,wat-name
-                                        ,(co init type (id-name name)))
-                            sets)
-                      sets)))))))
+          (cond
+            [several?
+             ;; [(name ...) init]: init's values go to the names, the last
+             ;; value first, as they come off
+             (let* ([names (car b)]
+                    [types (node-type init)]
+                    ;; in the order written, which map doesn't promise
+                    [wat-names (let each ([names names] [types types])
+                                 (if (null? names)
+                                     '()
+                                     (let ([w (new-local! (car names)
+                                                          (car types))])
+                                       (cons w (each (cdr names)
+                                                     (cdr types))))))])
+               (loop (cdr bindings)
+                     (append (reverse (map (lambda (n w t) (cons* n w t))
+                                           names wat-names types))
+                             vars)
+                     (append (map (lambda (w) `(local.set ,w)) wat-names)
+                             (reverse (seq-forms init))
+                             sets)))]
+            [else
+             (unless (id? name)
+               (schwa-error "~s is not a variable's name"
+                            (form->datum name)))
+             (unless (value-type? type)
+               (schwa-error "~s is given no value" (id-name name)))
+             (let ([wat-name (new-local! name type)])
+               (loop (cdr bindings)
+                     (cons (cons* name wat-name type) vars)
+                     (if init
+                         (cons `(local.set ,wat-name
+                                           ,(co init type (id-name name)))
+                               sets)
+                         sets)))])))))
 
-;; The type of an if's two branches together.
-(define (branch-type a b hint)
-  (let ([ta (node-type a)] [tb (node-type b)])
-    (define (stmt? t) (memq t '(void never)))
+;; Checks a binding of several names, [(name ...) init], and returns it
+;; with its init expanded already, as (names #f init-node): init must
+;; have a value for each name.
+(define (let-several b vars)
+  (let ([names (car b)]
+        [init (ex (cadr b) vars #f)])
+    (unless (and (list? names) (for-all id? names) (null? (cddr b)))
+      (schwa-error "~a is not [(name ...) form]" (short-form b)))
+    (unless (and (values-type? (node-type init))
+                 (= (length (node-type init)) (length names)))
+      (schwa-error "~a names ~a values, and is given ~a"
+                   (short-form names) (length names)
+                   (type-label (node-type init))))
+    (list names #f init)))
+
+;; The type of several nodes of which one is taken, as an if's branches
+;; are: `who` is the form, and `parts` what it calls them. They leave
+;; the same type, apart from those that jump away, and a number among
+;; them takes the others' type.
+(define (nodes-type nodes hint who parts)
+  ;; a string is the i32 that its address will be
+  (let* ([types (map (lambda (n) (if (str? n) 'i32 (node-type n))) nodes)]
+         [valued (filter valued? types)]
+         [lits (filter lit? nodes)])
     (cond
-      [(and (eq? ta 'never) (eq? tb 'never)) 'never]
-      [(and (stmt? ta) (stmt? tb)) 'void]
-      [(and (eq? ta 'lit) (eq? tb 'lit))
-       (cond [(value-type? hint) hint]
-             [(and (eq? (default-type (lit-value a)) 'i32)
-                   (eq? (default-type (lit-value b)) 'i32))
-              'i32]
-             [else 'f32])]
-      [(memq ta '(lit never))
-       (if (value-type? tb) tb (schwa-error "if: one branch has no value"))]
-      [(memq tb '(lit never))
-       (if (value-type? ta) ta (schwa-error "if: one branch has no value"))]
-      [(eq? ta tb) ta]
-      [else (schwa-error "if: its branches are ~a and ~a" ta tb)])))
+      [(for-all (lambda (t) (eq? t 'never)) types) 'never]
+      [(for-all (lambda (t) (memq t '(void never))) types) 'void]
+      [(memq 'void types)
+       (schwa-error "~a: one of its ~a has no value" who parts)]
+      [(pair? valued)
+       (for-each
+        (lambda (t)
+          (unless (equal? t (car valued))
+            (schwa-error "~a: its ~a are ~a and ~a" who parts (car valued)
+                         t)))
+        (cdr valued))
+       (when (and (pair? lits) (values-type? (car valued)))
+         (schwa-error "~a: its ~a are ~a and a number" who parts
+                      (car valued)))
+       (car valued)]
+      ;; numbers, beside what jumps away, are all the value there is
+      [(value-type? hint) hint]
+      [(for-all (lambda (n) (eq? (default-type (lit-value n)) 'i32)) lits)
+       'i32]
+      [else 'f32])))
+
+(define (branch-type a b hint)
+  (nodes-type (list a b) hint 'if "branches"))
 
 ;; (if test (then form ...) (else form ...)) as WAT has it, or
 ;; (if test form form) as Scheme does; either way the else is optional,
@@ -901,8 +1053,8 @@
               [a (then-node)]
               [b (else-node)]
               [t (branch-type a b hint)])
-         (if (value-type? t)
-             (make-node `(if (result ,t) ,test
+         (if (valued? t)
+             (make-node `(if (result ,@(result-types t)) ,test
                              (then ,@(tail-forms a t "if"))
                              (else ,@(tail-forms b t "if")))
                         t)
@@ -911,45 +1063,623 @@
                              (else ,@(stmt-forms b "if")))
                         t)))])))
 
+;;; -- blocks, and the jumps that leave them
+
+;; A block around the form being expanded, which a jump can name.
+(define-record-type label
+  (fields key                   ; the identifier that names it
+          wat                   ; its name in the WAT
+          loop?                 ; whether a jump to it goes back to its start
+          hint                  ; the type that the block's place wants
+          (mutable type)))      ; what a jump to it carries: void, or a
+                                ; type, or #f while nothing jumps to it
+
+(define *labels* '())                   ; innermost first
+
+;; Returns the block that an identifier names, the innermost of that
+;; name, or #f. A name that a macro's template wrote is a block of the
+;; same use's, or failing that, what the name is where the macro was
+;; used.
+(define (label-named id)
+  (cond
+    [(find (lambda (l) (eq? (label-key l) id)) *labels*)]
+    [(ident? id) (label-named (use-site-id id))]
+    [else #f]))
+
+(define (find-label id who)
+  (unless (id? id)
+    (schwa-error "~a: ~a is not a block's name" who (short-form id)))
+  (or (label-named id)
+      (schwa-error "~a: there is no block ~s around this" who
+                   (id-name id))))
+
+;; Expands forms whose values are wanted together: one form's own, or
+;; several's in a row.
+(define (ex-several forms vars hint)
+  (if (and (pair? forms) (null? (cdr forms)))
+      (materialize (ex (car forms) vars hint) hint)
+      ((hashtable-ref *special* 'values #f) (cons 'values forms) vars
+                                            hint)))
+
+;; Notes that a jump to a block carries t, a type or void. The first
+;; jump to a block that carries any says what the block's value is; the
+;; other jumps to it, and its end, must leave the same.
+(define (label-carry! l t who)
+  (let ([had (label-type l)]
+        [name (id-name (label-key l))])
+    (cond
+      [(and (label-loop? l) (not (eq? t 'void)))
+       (schwa-error "~a: a jump back to the loop ~s carries nothing" who
+                    name)]
+      [(not had) (label-type-set! l t)]
+      [(equal? had t) (void)]
+      [(eq? t 'void)
+       (schwa-error "~a: a jump to ~s carries ~a, and this one nothing" who
+                    name (type-label had))]
+      [(eq? had 'void)
+       (schwa-error "~a: a jump to ~s carries nothing, and this one ~a" who
+                    name (type-label t))]
+      [else
+       (schwa-error "~a: a jump to ~s carries ~a, and this one ~a" who name
+                    (type-label had) (type-label t))])))
+
+;; Expands the values that a jump carries to the blocks it may leave,
+;; which all take the same, and returns their WAT.
+(define (jump-values labels forms vars who)
+  (if (null? forms)
+      (begin
+        (for-each (lambda (l) (label-carry! l 'void who)) labels)
+        '())
+      (let* ([known (find (lambda (l) (valued? (label-type l))) labels)]
+             [node (and (not known)
+                        (ex-several forms vars (label-hint (car labels))))]
+             [t (if known (label-type known) (node-type node))])
+        (unless (valued? t)
+          (schwa-error "~a: what it carries has no value" who))
+        (for-each (lambda (l) (label-carry! l t who)) labels)
+        (if known
+            (ex-args who forms (result-types t) vars)
+            (seq-forms node)))))
+
+;; (block label form ...) and (loop label form ...), as WAT has them; the
+;; label may be left out. A jump to a block's label leaves the block, and
+;; a jump to a loop's goes back to its start. A block's value is what
+;; the jumps to it carry, which its end must leave too; a block that
+;; nothing jumps to, and a loop, has its body's. One that ends by jumping
+;; and that nothing leaves never ends: it can stand where a value is
+;; wanted, as a return can.
 (define (ex-block form vars hint)
   (let* ([kind (id-name (car form))]
-         [label (and (pair? (cdr form)) (id? (cadr form)) (cadr form))]
-         [head (if label (list kind (label-id label)) (list kind))]
-         [body (materialize
-                (ex-body (if label (cddr form) (cdr form)) vars hint)
-                hint)]
-         [t (node-type body)])
-    ;; a block that ends by jumping is left by its label, with no value
-    (if (value-type? t)
-        (make-node `(,@head (result ,t) ,@(seq-forms body)) t)
-        (make-node `(,@head ,@(seq-forms body)) 'void))))
+         [key (and (pair? (cdr form)) (id? (cadr form)) (cadr form))]
+         [rest (if key (cddr form) (cdr form))])
+    (if (eq? kind 'try_table)
+        ;; what it catches goes to blocks around it, not to itself
+        (let split ([rest rest] [catches '()])
+          (if (and (pair? rest) (catch-clause? (car rest)))
+              (split (cdr rest) (cons (ex-catch (car rest)) catches))
+              (ex-block* kind key (reverse catches) rest vars hint)))
+        (ex-block* kind key '() rest vars hint))))
+
+;; A block of a kind, with its label's name or #f, what follows its head
+;; in the WAT, and its body.
+(define (ex-block* kind key extra forms vars hint)
+  (let* ([loop? (eq? kind 'loop)]
+         [l (and key
+                 (make-label key (label-id key) loop? hint
+                             (and loop? 'void)))]
+         [head (if l (list kind (label-wat l)) (list kind))]
+         [body (fluid-let ([*labels* (if l (cons l *labels*) *labels*)])
+                 (materialize (ex-body forms vars hint) hint))]
+         [t (node-type body)]
+         [carried (and l (not loop?) (label-type l))])
+    (cond
+      [(valued? carried)
+       (make-node
+        `(,@head (result ,@(result-types carried)) ,@extra
+                 ,@(tail-forms body carried
+                               (format "the end of the block ~s"
+                                       (id-name key))))
+        carried)]
+      [(and carried (valued? t))
+       (schwa-error "the block ~s ends with ~a, and a jump to it carries \
+                     nothing"
+                    (id-name key) (type-label t))]
+      [(valued? t)
+       (make-node `(,@head (result ,@(result-types t)) ,@extra
+                           ,@(seq-forms body))
+                  t)]
+      [(and (eq? t 'never) (not carried))
+       (make-node `(,@head ,@extra ,@(seq-forms body)) 'never)]
+      [else (make-node `(,@head ,@extra ,@(seq-forms body)) 'void)])))
 
 (define-special (block form vars hint) (ex-block form vars hint))
 (define-special (loop form vars hint) (ex-block form vars hint))
 
+;; (br label value ...) leaves the block, carrying the values to it.
 (define-special (br form vars hint)
-  (make-node `(br ,(label-id (cadr form))) 'never))
+  (unless (pair? (cdr form))
+    (schwa-error "br: it is (br label value ...)"))
+  (let ([l (find-label (cadr form) 'br)])
+    (make-node `(br ,(label-wat l)
+                    ,@(jump-values (list l) (cddr form) vars 'br))
+               'never)))
 
+;; (br_if label value ... test) leaves the block if the test holds; if
+;; it doesn't, the values that it would have carried are left here. A
+;; test that is known as the module is built is no test: the jump is a
+;; br, or nothing.
 (define-special (br_if form vars hint)
-  (make-node `(br_if ,(label-id (cadr form))
-                     ,(co (ex (caddr form) vars 'i32) 'i32 'br_if))
-             'void))
+  (unless (and (pair? (cdr form)) (pair? (cddr form)))
+    (schwa-error "br_if: it is (br_if label value ... test)"))
+  (let* ([l (find-label (cadr form) 'br_if)]
+         [rest (cddr form)]
+         [carried (list-head rest (- (length rest) 1))]
+         [test (ex (car (last-pair rest)) vars 'i32)])
+    (cond
+      [(not (lit? test))
+       (let ([carry (jump-values (list l) carried vars 'br_if)])
+         (make-node `(br_if ,(label-wat l) ,@carry ,(co test 'i32 'br_if))
+                    (if (null? carried) 'void (label-type l))))]
+      [(not (and (exact? (lit-value test)) (integer? (lit-value test))))
+       (schwa-error "br_if: ~s is not a truth" (lit-value test))]
+      [(not (zero? (lit-value test)))
+       (make-node `(br ,(label-wat l)
+                       ,@(jump-values (list l) carried vars 'br_if))
+                  'never)]
+      [(null? carried) (make-node '(%seq) 'void)]
+      [else (ex-several carried vars (label-hint l))])))
+
+;; (br_table label ... value ... index) leaves the block that the index
+;; picks, counting the labels from 0; the last label is for every other
+;; index. The blocks' names come first, as many as there are, then what
+;; the jump carries, which every one of the blocks must want, and the
+;; index last.
+(define-special (br_table form vars hint)
+  (let ([rest (cdr form)])
+    (when (or (null? rest) (null? (cdr rest)))
+      (schwa-error "br_table: it is (br_table label ... value ... index)"))
+    (let loop ([before (list-head rest (- (length rest) 1))] [labels '()])
+      (cond
+        [(and (pair? before) (id? (car before)) (label-named (car before)))
+         => (lambda (l) (loop (cdr before) (cons l labels)))]
+        [(null? labels) (find-label (car before) 'br_table)]
+        [else
+         (let* ([labels (reverse labels)]
+                [carry (jump-values labels before vars 'br_table)]
+                [index (co (ex (car (last-pair rest)) vars 'i32) 'i32
+                           'br_table)])
+           (make-node `(br_table ,@(map label-wat labels) ,@carry ,index)
+                      'never))]))))
+
+;;; -- case
+
+;; Returns a number as the i32 that a case's key is.
+(define (case-key v what)
+  (unless (and (exact? v) (integer? v)
+               (>= v (- (expt 2 31))) (< v (expt 2 32)))
+    (schwa-error "case: ~a is ~s, which is not an i32" what v))
+  (if (>= v (expt 2 31)) (- v (expt 2 32)) v))
+
+;; Returns f of each of xs, worked out in their order.
+(define (map-in-order f xs)
+  (if (null? xs)
+      '()
+      (let ([y (f (car xs))])
+        (cons y (map-in-order f (cdr xs))))))
+
+;; (case index [(key ...) form ...] ... [else form ...]) runs the forms
+;; of the clause that has the index among its keys, or else's, or none.
+;; The index is an i32, and a key is a number known as the module is
+;; built: a constant's name, or a character. Like an if, a case with an
+;; else has its clauses' value. Keys that are close together are found
+;; by one jump through a table, however many they are, and keys that are
+;; far apart by a test each. Where the index is known as the module is
+;; built, the case is the clause that it picks, and the others are never
+;; looked at.
+(define-special (case form vars hint)
+  (unless (pair? (cdr form))
+    (schwa-error "case: it is (case index [(key ...) form ...] ...)"))
+  (let* ([index (ex (cadr form) vars 'i32)]
+         [clauses (cddr form)]
+         [other (and (pair? clauses)
+                     (let ([last (car (last-pair clauses))])
+                       (and (pair? last) (named? (car last) 'else)
+                            last)))]
+         [clauses (if other
+                      (list-head clauses (- (length clauses) 1))
+                      clauses)]
+         [keys (map-in-order
+                (lambda (c)
+                  (unless (and (pair? c) (pair? (car c)) (list? (car c)))
+                    (schwa-error "case: ~a is not [(key ...) form ...]"
+                                 (short-form c)))
+                  (map-in-order
+                   (lambda (k)
+                     (case-key (const-number k "a case's key" vars) "a key"))
+                   (car c)))
+                clauses)])
+    (let loop ([all (apply append keys)])
+      (unless (null? all)
+        (when (memv (car all) (cdr all))
+          (schwa-error "case: the key ~s is there twice" (car all)))
+        (loop (cdr all))))
+    (if (lit? index)
+        (let ([v (case-key (lit-value index) "the index")])
+          (let pick ([clauses clauses] [keys keys])
+            (cond
+              [(pair? clauses)
+               (if (memv v (car keys))
+                   (ex-body (cdar clauses) vars hint)
+                   (pick (cdr clauses) (cdr keys)))]
+              [other (ex-body (cdr other) vars hint)]
+              [else (make-node '(%seq) 'void)])))
+        (let* ([index (co index 'i32 "a case's index")]
+               [bodies (map-in-order
+                        (lambda (c) (ex-body (cdr c) vars hint))
+                        clauses)]
+               [other (and other (ex-body (cdr other) vars hint))]
+               [t (if other
+                      (nodes-type (append bodies (list other)) hint 'case
+                                  "clauses")
+                      'void)]
+               [count (length (apply append keys))]
+               [low (if (zero? count) 0 (apply min (apply append keys)))]
+               [high (if (zero? count) 0 (apply max (apply append keys)))])
+          (make-node
+           (if (and (>= count 4) (<= (- high low -1) (* 4 count)))
+               (case-table index keys bodies other t low high)
+               (case-tests index keys bodies other t))
+           t)))))
+
+;; Returns one of a form's parts, as a case's clause is, as the forms
+;; that leave the type of the whole.
+(define (part-forms body t who)
+  (if (valued? t)
+      (tail-forms body t who)
+      (stmt-forms body who)))
+
+(define (case-forms body t) (part-forms body t 'case))
+
+;; Returns what says a block's result in the WAT.
+(define (block-result t)
+  (if (valued? t) `((result ,@(result-types t))) '()))
+
+;; A case as a test for each clause, one inside the other's else.
+(define (case-tests index keys bodies other t)
+  (let* ([keep (and (not (simple? index)) (new-local! 'case 'i32))]
+         [get (if keep `(local.get ,keep) index)])
+    (define (test keys)
+      (let ([one `(i32.eq ,get (i32.const ,(car keys)))])
+        (if (null? (cdr keys))
+            one
+            `(i32.or ,one ,(test (cdr keys))))))
+    (define (chain keys bodies)
+      (if (null? keys)
+          (if other (case-forms other t) '())
+          (let ([rest (chain (cdr keys) (cdr bodies))])
+            `((if ,@(block-result t) ,(test (car keys))
+                  (then ,@(case-forms (car bodies) t))
+                  ,@(if (null? rest) '() `((else ,@rest))))))))
+    `(%seq ,@(cond [keep `((local.set ,keep ,index))]
+                   ;; with no clause to test it, it is still worked out
+                   [(null? keys) `((drop ,index))]
+                   [else '()])
+           ,@(chain keys bodies))))
+
+;; A case as a jump through a table: a block for each clause, one inside
+;; the other, each clause's forms after the end of its block, and
+;; innermost a br_table that leaves the block of the index's clause.
+;;
+;;   (block end
+;;     (block else
+;;       (block clause-1
+;;         (block clause-0
+;;           (br_table clause-0 clause-1 ... else (- index low)))
+;;         the first clause's forms
+;;         (br end))
+;;       the second clause's forms
+;;       (br end))
+;;     else's forms)
+(define (case-table index keys bodies other t low high)
+  (set! *serial* (+ *serial* 1))
+  (let* ([end (sym "$case~" *serial*)]
+         [names (map (lambda (i) (sym end "." i)) (iota (length keys)))]
+         [else-name (sym end ".else")]
+         [default (if other else-name end)]
+         ;; for each index from low to high, its clause's block
+         [table (map (lambda (i)
+                       (let which ([keys keys] [names names])
+                         (cond [(null? keys) default]
+                               [(memv (+ low i) (car keys)) (car names)]
+                               [else (which (cdr keys) (cdr names))])))
+                     (iota (- high low -1)))])
+    (let wrap ([inner `((br_table
+                         ,@table ,default
+                         ,(if (zero? low)
+                              index
+                              `(i32.sub ,index (i32.const ,low)))))]
+               [names names]
+               [bodies bodies])
+      (cond
+        [(pair? names)
+         (wrap `((block ,(car names) ,@inner)
+                 ,@(case-forms (car bodies) t)
+                 ;; the last clause of a case with no else is at its end
+                 ,@(if (or (eq? (node-type (car bodies)) 'never)
+                           (and (not other) (null? (cdr names))))
+                       '()
+                       `((br ,end))))
+               (cdr names) (cdr bodies))]
+        [other
+         `(block ,end ,@(block-result t)
+                 (block ,else-name ,@inner)
+                 ,@(case-forms other t))]
+        [else `(block ,end ,@inner)]))))
+
+;;; -- exceptions
+;;; A throw stops what is being done and goes to the nearest try around
+;;; it that catches its tag: in the same function, or in the one that
+;;; called it, or in that one's caller, and so on out. The values that
+;;; the tag carries go with it. Nothing is undone on the way, so what
+;;; was taken from the heap below a try is still taken: what may be
+;;; thrown past is best kept in an arena that the catcher frees.
+;;;
+;;; A trap is not an exception, and nothing catches one: dividing by
+;;; zero, reading past memory or (unreachable) stops the module.
+
+(define (tag-named id who)
+  (let ([d (and (id? id) (lookup id))])
+    (unless (and d (tagdef? d))
+      (schwa-error "~a: ~a is not a tag" who (short-form id)))
+    d))
+
+;; (throw tag value ...)
+(define-special (throw form vars hint)
+  (unless (pair? (cdr form))
+    (schwa-error "throw: it is (throw tag value ...)"))
+  (let ([t (tag-named (cadr form) 'throw)])
+    (ref! t)
+    (make-node `(throw ,t
+                       ,@(ex-args (tagdef-name t) (cddr form)
+                                  (map cdr (tagdef-params t)) vars))
+               'never)))
+
+(define (catch-clause? x)
+  (and (pair? x) (id? (car x))
+       (memq (id-name (car x)) '(catch catch_all))
+       #t))
+
+;; Returns the type that is a tag's values together.
+(define (tag-carries t)
+  (let ([types (map cdr (tagdef-params t))])
+    (cond [(null? types) 'void]
+          [(null? (cdr types)) (car types)]
+          [else types])))
+
+;; (try_table (catch tag label) ... (catch_all label) form ...), as WAT
+;; has it: a block whose forms are tried. An exception of the tag that
+;; they throw jumps to the label, carrying the tag's values there as a
+;; br would; catch_all takes any other, and carries nothing. The labels
+;; are of blocks around the try_table.
+(define-special (try_table form vars hint) (ex-block form vars hint))
+
+;; Returns a try_table's clause as WAT.
+(define (ex-catch clause)
+  (define (bad)
+    (schwa-error "try_table: it is (catch tag label) or (catch_all label), \
+                  not ~a"
+                 (short-form clause)))
+  (cond
+    [(named? (car clause) 'catch_all)
+     (unless (= (length clause) 2) (bad))
+     (let ([l (find-label (cadr clause) 'catch_all)])
+       (label-carry! l 'void 'catch_all)
+       `(catch_all ,(label-wat l)))]
+    [else
+     (unless (= (length clause) 3) (bad))
+     (let ([t (tag-named (cadr clause) 'catch)]
+           [l (find-label (caddr clause) 'catch)])
+       (ref! t)
+       (label-carry! l (tag-carries t) 'catch)
+       `(catch ,t ,(label-wat l)))]))
+
+;; In a try's handler: a box of the local that keeps the exception it
+;; caught, which is made if a (rethrow) wants it.
+(define *rethrow* #f)
+
+;; (try form ...
+;;   (catch (tag name ...) form ...)
+;;   ...
+;;   (catch_all form ...))
+;;
+;; runs the forms. If they throw an exception of a tag that it catches,
+;; that clause's forms are run instead, with the tag's values as the
+;; variables named, _ for one that isn't wanted; catch_all, which comes
+;; last, catches any other. The try has its forms' value, which every
+;; clause leaves too, unless it jumps away. In a clause, (rethrow) throws
+;; on the exception that it caught.
+(define-special (try form vars hint)
+  (let split ([body '()] [rest (cdr form)])
+    (if (and (pair? rest) (not (catch-clause? (car rest))))
+        (split (cons (car rest) body) (cdr rest))
+        (ex-try (reverse body) rest vars hint))))
+
+(define-special (rethrow form vars hint)
+  (unless *rethrow*
+    (schwa-error "rethrow: there is no clause of a try around this"))
+  (unless (car *rethrow*)
+    (set-car! *rethrow* (new-local! 'caught 'exnref)))
+  (make-node `(throw_ref (local.get ,(car *rethrow*))) 'never))
+
+;; Expands a try's clause, and returns #(tag sets node caught): its tag,
+;; or #f for catch_all; the WAT that puts the values that came with the
+;; exception into its variables, the last value first, as they come off;
+;; its forms' node; and the local that keeps the exception for a
+;; rethrow, or #f.
+(define (ex-handler clause vars hint)
+  (let ([keep (list #f)])
+    (define (forms-node forms vars)
+      (fluid-let ([*rethrow* keep])
+        (ex-body forms vars hint)))
+    (cond
+      [(named? (car clause) 'catch_all)
+       (let ([node (forms-node (cdr clause) vars)])
+         (vector #f '() node (car keep)))]
+      [else
+       (unless (and (pair? (cdr clause)) (pair? (cadr clause))
+                    (list? (cadr clause)) (for-all id? (cadr clause)))
+         (schwa-error "try: it is (catch (tag name ...) form ...), not ~a"
+                      (short-form clause)))
+       (let* ([t (tag-named (caadr clause) 'catch)]
+              [names (cdadr clause)]
+              [types (map cdr (tagdef-params t))])
+         (unless (= (length names) (length types))
+           (schwa-error "catch: ~s carries ~a, and ~a are named"
+                        (tagdef-name t) (length types) (length names)))
+         (ref! t)
+         (let loop ([names names] [types types] [vars vars] [sets '()])
+           (cond
+             [(null? names)
+              (let ([node (forms-node (cddr clause) vars)])
+                (vector t sets node (car keep)))]
+             [(named? (car names) '_)
+              (loop (cdr names) (cdr types) vars (cons '(drop) sets))]
+             [else
+              (let ([w (new-local! (car names) (car types))])
+                (loop (cdr names) (cdr types)
+                      (cons (cons* (car names) w (car types)) vars)
+                      (cons `(local.set ,w) sets)))])))])))
+
+;; A try as WAT: a block for each clause, one inside the other, and
+;; innermost a try_table whose catches jump out of them; each clause's
+;; forms come after the end of its block.
+;;
+;;   (block done
+;;     (block clause-1
+;;       (block clause-0
+;;         (br done
+;;           (try_table (catch tag-0 clause-0) (catch_all clause-1)
+;;             the forms tried)))
+;;       the first clause's variables are set, and its forms run
+;;       (br done))
+;;     the second clause's forms)
+(define (ex-try body clauses vars hint)
+  (when (null? clauses) (schwa-error "try: it catches nothing"))
+  (let loop ([cs clauses] [tags '()])
+    (unless (null? cs)
+      (let ([c (car cs)])
+        (unless (catch-clause? c)
+          (schwa-error "try: ~a comes after a catch, and is not one"
+                       (short-form c)))
+        (cond
+          [(named? (car c) 'catch_all)
+           (unless (null? (cdr cs))
+             (schwa-error "try: catch_all comes last"))]
+          [(and (pair? (cdr c)) (pair? (cadr c)) (id? (caadr c)))
+           (let ([t (tag-named (caadr c) 'catch)])
+             (when (memq t tags)
+               (schwa-error "try: ~s is caught twice" (tagdef-name t)))
+             (loop (cdr cs) (cons t tags)))]
+          [else (loop (cdr cs) tags)]))))
+  (let* ([body (ex-body body vars hint)]
+         [handlers (map-in-order (lambda (c) (ex-handler c vars hint))
+                                 clauses)]
+         [t (nodes-type (cons body
+                              (map (lambda (h) (vector-ref h 2)) handlers))
+                        hint 'try "forms and clauses")])
+    (set! *serial* (+ *serial* 1))
+    (let* ([done (sym "$try~" *serial*)]
+           [names (map (lambda (i) (sym done "." i))
+                       (iota (length handlers)))]
+           [catches (map (lambda (h name)
+                           (let ([tag (vector-ref h 0)]
+                                 [caught (vector-ref h 3)])
+                             (cond
+                               [(and tag caught) `(catch_ref ,tag ,name)]
+                               [tag `(catch ,tag ,name)]
+                               [caught `(catch_all_ref ,name)]
+                               [else `(catch_all ,name)])))
+                         handlers names)])
+      (let wrap ([inner (if (valued? t)
+                            `((br ,done
+                                  (try_table (result ,@(result-types t))
+                                             ,@catches
+                                             ,@(tail-forms body t 'try))))
+                            `((try_table ,@catches ,@(stmt-forms body 'try))
+                              (br ,done)))]
+                 [handlers handlers]
+                 [names names])
+        (if (null? handlers)
+            (make-node `(block ,done ,@(block-result t) ,@inner) t)
+            (let* ([h (car handlers)]
+                   [tag (vector-ref h 0)]
+                   [node (vector-ref h 2)]
+                   [caught (vector-ref h 3)]
+                   ;; what comes to the clause: the tag's values, and
+                   ;; the exception itself if it may be thrown on
+                   [carried `(,@(if tag (map cdr (tagdef-params tag)) '())
+                              ,@(if caught '(exnref) '()))])
+              (wrap `((block ,(car names)
+                             ,@(if (null? carried)
+                                   '()
+                                   `((result ,@carried)))
+                             ,@inner)
+                      ,@(if caught `((local.set ,caught)) '())
+                      ,@(vector-ref h 1)
+                      ,@(part-forms node t 'try)
+                      ;; the last clause is at the try's end
+                      ,@(if (or (eq? (node-type node) 'never)
+                                (null? (cdr handlers)))
+                            '()
+                            `((br ,done))))
+                    (cdr handlers) (cdr names))))))))
 
 (define-special (return form vars hint)
   (unless *cur-fn* (schwa-error "return: there is no function to leave"))
   (let ([r (fn-result *cur-fn*)])
+    (when (eq? r 'never)
+      (schwa-error "return: the function is said never to return"))
     (cond
-      [(null? (cdr form))
-       (when r (schwa-error "return: the function returns ~a" r))
+      [(not r)
+       (unless (null? (cdr form))
+         (schwa-error "return: the function returns nothing"))
        (make-node '(return) 'never)]
       [else
-       (unless r (schwa-error "return: the function returns nothing"))
-       (make-node `(return ,(co (ex (cadr form) vars r) r 'return))
+       ;; (return a b) and (return (values a b)) are the same
+       (make-node `(return ,@(ex-args 'return (cdr form) (result-types r)
+                                      vars))
                   'never)])))
 
+;; (values form ...) is all the forms' values, in a row: what a function
+;; that returns several ends with. A form that has several itself gives
+;; them all.
+(define-special (values form vars hint)
+  (let* ([forms (cdr form)]
+         [hints (if (and (values-type? hint) (= (length hint) (length forms)))
+                    hint
+                    (map (lambda (f) #f) forms))]
+         [nodes (map (lambda (f h) (materialize (ex f vars h) h))
+                     forms hints)]
+         [types (apply append
+                       (map (lambda (n)
+                              (unless (valued? (node-type n))
+                                (schwa-error "values: a form has no value"))
+                              (result-types (node-type n)))
+                            nodes))])
+    (cond
+      [(null? types) (make-node '(%seq) 'void)]
+      [(null? (cdr types)) (car nodes)]
+      [else (make-node `(%seq ,@(apply append (map seq-forms nodes)))
+                       types)])))
+
+;; (drop form) works a form out and lets its value go, or its values.
 (define-special (drop form vars hint)
-  (let ([n (materialize (ex (cadr form) vars #f) #f)])
-    (make-node `(drop ,(co n (node-type n) 'drop)) 'void)))
+  (let* ([n (materialize (ex (cadr form) vars #f) #f)]
+         [t (node-type n)])
+    (unless (valued? t) (schwa-error "drop: the form has no value"))
+    (make-node `(%seq ,@(seq-forms n)
+                      ,@(map (lambda (t) '(drop)) (result-types t)))
+               'void)))
 
 (define-special (select form vars hint)
   (let* ([a (ex (cadr form) vars hint)]
@@ -976,7 +1706,8 @@
     (i32.load16_s . i32.store16) (i32.load16_u . i32.store16)
     (i64.load8_s . i64.store8) (i64.load8_u . i64.store8)
     (i64.load16_s . i64.store16) (i64.load16_u . i64.store16)
-    (i64.load32_s . i64.store32) (i64.load32_u . i64.store32)))
+    (i64.load32_s . i64.store32) (i64.load32_u . i64.store32)
+    (v128.load . v128.store)))
 
 ;; Stores value through a place, (operator arg ...): an operator with a
 ;; setter, such as a layout's field; a load, whose place is the memory
@@ -1001,33 +1732,78 @@
 
 ;; (set! name value) sets a local or a global; (set! (place arg ...)
 ;; value) stores through what names a place in memory: a layout's field,
-;; or a load, as in (set! (i32.load p) 1). A global is set only by its
-;; own library's code: to the libraries that import it, it is read-only.
-;; Whose code a set! is goes by who wrote the global's name.
+;; or a load, as in (set! (i32.load p) 1); and (set! (values place ...)
+;; form) sets several places from a form that has several values. A
+;; global is set only by its own library's code: to the libraries that
+;; import it, it is read-only. Whose code a set! is goes by who wrote
+;; the global's name.
 (define-special (set! form vars hint)
   (let ([place (cadr form)] [value (caddr form)])
-    (if (pair? place)
-        (ex-set-place place value vars hint)
-        (let-values ([(what lib) (resolve place vars)])
-          (cond
-            [(pair? what)
-             (make-node `(local.set ,(cadr what)
-                                    ,(co (ex value vars (cddr what))
-                                         (cddr what) (id-name place)))
-                        'void)]
-            [(not what)
-             (schwa-error "~s is not defined" (form->datum place))]
-            [(not (and (gvar? what) (gvar-mutable? what)))
-             (schwa-error "~s can't be set" (id-name place))]
-            [(not (may-set? what lib))
-             (schwa-error "~s is ~a's, and only its own code sets it"
-                          (id-name place) (lib-label (gvar-lib what)))]
-            [else
-             (ref! what)
-             (make-node `(global.set ,what
-                                     ,(co (ex value vars (gvar-type what))
-                                          (gvar-type what) (id-name place)))
-                        'void)])))))
+    (cond
+      [(and (pair? place) (named? (car place) 'values))
+       (ex-set-values (cdr place) value vars)]
+      [(pair? place) (ex-set-place place value vars hint)]
+      [else (ex-set-name place value vars)])))
+
+;; Sets several places from a form that has a value for each:
+;; (set! (values a b) form). The values come off last first, into the
+;; variables themselves where every place is one, or else into variables
+;; of the function's from which each place is then set.
+(define (ex-set-values places value vars)
+  (let* ([init (ex value vars #f)]
+         [types (node-type init)])
+    (unless (and (values-type? types) (= (length types) (length places)))
+      (schwa-error "~a places are given ~a" (length places)
+                   (type-label types)))
+    (let ([locals (map (lambda (p) (and (id? p) (assq p vars))) places)])
+      (if (for-all values locals)
+          (begin
+            (for-each
+             (lambda (l t p)
+               (unless (eq? (cddr l) t)
+                 (schwa-error "~s is ~a, and is given ~a" (id-name p)
+                              (cddr l) t)))
+             locals types places)
+            (make-node `(%seq ,@(seq-forms init)
+                              ,@(map (lambda (l) `(local.set ,(cadr l)))
+                                     (reverse locals)))
+                       'void))
+          (let* ([keys (map (lambda (t) (gensym "value")) types)]
+                 [temps (map (lambda (t) (new-local! 'value t)) types)]
+                 [vars (append (map (lambda (k w t) (cons* k w t))
+                                    keys temps types)
+                               vars)])
+            (make-node
+             `(%seq ,@(seq-forms init)
+                    ,@(map (lambda (w) `(local.set ,w)) (reverse temps))
+                    ,@(apply append
+                             (map (lambda (p k)
+                                    (stmt-forms (ex `(set! ,p ,k) vars #f)
+                                                'set!))
+                                  places keys)))
+             'void))))))
+
+;; Sets a variable or a global by its name.
+(define (ex-set-name place value vars)
+  (let-values ([(what lib) (resolve place vars)])
+    (cond
+      [(pair? what)
+       (make-node `(local.set ,(cadr what)
+                              ,(co (ex value vars (cddr what)) (cddr what)
+                                   (id-name place)))
+                  'void)]
+      [(not what) (schwa-error "~s is not defined" (form->datum place))]
+      [(not (and (gvar? what) (gvar-mutable? what)))
+       (schwa-error "~s can't be set" (id-name place))]
+      [(not (may-set? what lib))
+       (schwa-error "~s is ~a's, and only its own code sets it"
+                    (id-name place) (lib-label (gvar-lib what)))]
+      [else
+       (ref! what)
+       (make-node `(global.set ,what
+                               ,(co (ex value vars (gvar-type what))
+                                    (gvar-type what) (id-name place)))
+                  'void)])))
 
 ;; (call name arg ...), as WAT has it.
 (define-special (call form vars hint)
@@ -1036,26 +1812,134 @@
       (schwa-error "~s is not a function" (form->datum (cadr form))))
     (ex-call d (cddr form) vars)))
 
+;; (return_call name arg ...) calls a function as the last thing that
+;; this one does, and returns what it returns. The call takes this
+;; function's place instead of standing on it, so that functions that
+;; end by calling one another can go on for as long as they like. To a
+;; function's value it is (return_call kind f arg ...), with the
+;; signature that the value is called through.
+(define-special (return_call form vars hint)
+  (define (says r)
+    (cond [(not r) "returns nothing"]
+          [(eq? r 'never) "never returns"]
+          [else (format "returns ~a" r)]))
+  (unless *cur-fn*
+    (schwa-error "return_call: there is no function to leave"))
+  (unless (and (pair? (cdr form)) (id? (cadr form)))
+    (schwa-error "return_call: it is (return_call name arg ...)"))
+  (let* ([name (id-name (cadr form))]
+         [d (lookup (cadr form))]
+         [mine (fn-result *cur-fn*)])
+    ;; the function called returns in this one's place
+    (define (check-result r)
+      (unless (or (equal? r mine) (and (eq? r 'never) (not mine)))
+        (schwa-error "return_call: ~s ~a, and this function ~a" name
+                     (says r) (says mine))))
+    (cond
+      [(and d (fn? d))
+       (check-result (fn-result d))
+       (ref! d)
+       (make-node `(return_call ,d
+                                ,@(ex-args name (cddr form)
+                                           (map cdr (fn-params d)) vars))
+                  'never)]
+      [(and d (sigdef? d))
+       (check-result (sigdef-result d))
+       (ex-call-through d (cddr form) vars #t)]
+      [else (schwa-error "return_call: ~s is not a function" name)])))
+
 (for-each
  (lambda (t)
    (hashtable-set! *special* (sym t ".const")
                    (lambda (form vars hint)
                      (make-node (lit->wat (cadr form) t) t))))
- value-types)
+ number-types)
 
-;; Returns the number that a form is, as the module is built: a
-;; definition's own form, or one among a function's variables.
+;; (v128.const shape number ...) is a vector written out, as WAT has it:
+;; the shape says what its lanes are, and there is a number for each,
+;; known as the module is built. (v128.const f32x4 1.0 2.0 3.0 4.0)
+(define-special (v128.const form vars hint)
+  (let ([shape (and (pair? (cdr form)) (id? (cadr form))
+                    (assq (id-name (cadr form)) simd-shapes))])
+    (unless shape
+      (schwa-error "v128.const: it is (v128.const shape number ...), and \
+                    a shape is one of ~s"
+                   (map car simd-shapes)))
+    (let ([name (car shape)]
+          [bits (* 8 (caddr shape))]
+          [numbers (map-in-order
+                    (lambda (f)
+                      (const-number f "a lane of v128.const" vars))
+                    (cddr form))])
+      (unless (= (length numbers) (cadr shape))
+        (schwa-error "v128.const: ~a is ~a lanes, and is given ~a" name
+                     (cadr shape) (length numbers)))
+      (make-node
+       `(v128.const
+         ,name
+         ,@(map (lambda (v)
+                  (cond
+                    [(cadddr shape) (inexact v)]
+                    [(and (exact? v) (integer? v)
+                          (>= v (- (expt 2 (- bits 1)))) (< v (expt 2 bits)))
+                     v]
+                    [else
+                     (schwa-error "v128.const: ~s doesn't fit a lane of ~a"
+                                  v name)]))
+                numbers))
+       'v128))))
+
+;; (i8x16.shuffle lane ... a b) is sixteen bytes chosen from two
+;; vectors: each of the sixteen lanes written is 0 to 15 for a byte of a,
+;; or 16 to 31 for one of b.
+(define-special (i8x16.shuffle form vars hint)
+  (let ([args (cdr form)])
+    (unless (= (length args) 18)
+      (schwa-error "i8x16.shuffle takes sixteen lanes and two vectors"))
+    (let ([lanes (map-in-order
+                  (lambda (f)
+                    (let ([v (const-number f "a lane of i8x16.shuffle"
+                                           vars)])
+                      (unless (and (exact? v) (integer? v) (>= v 0) (< v 32))
+                        (schwa-error "i8x16.shuffle: ~s is not one of \
+                                      the 32 lanes of two vectors"
+                                     v))
+                      v))
+                  (list-head args 16))])
+      (make-node `(i8x16.shuffle
+                   ,@lanes
+                   ,@(ex-args 'i8x16.shuffle (list-tail args 16)
+                              '(v128 v128) vars))
+                 'v128))))
+
+;; Returns what a form is, as the module is built: a number, or a
+;; string. The form is a definition's own, or one among a function's
+;; variables.
 (define const-value
   (case-lambda
     [(form who) (const-value form who '())]
     [(form who vars)
      (let ([n (ex form vars #f)])
-       (unless (lit? n)
-         (schwa-error "~a must be known as the module is built, and ~a isn't"
-                      who (short-form form)))
-       (lit-value n))]))
+       (cond
+         [(lit? n) (lit-value n)]
+         [(str? n) (node-wat n)]
+         [else
+          (schwa-error
+           "~a must be known as the module is built, and ~a isn't"
+           who (short-form form))]))]))
 
-;; Returns a procedure that returns a form's number once memory may be
+;; Returns the number that a form is, as the module is built.
+(define const-number
+  (case-lambda
+    [(form who) (const-number form who '())]
+    [(form who vars)
+     (let ([v (const-value form who vars)])
+       (when (string? v)
+         (schwa-error "~a is a number, and ~a is a string" who
+                      (short-form form)))
+       v)]))
+
+;; Returns a procedure that returns a form's value once memory may be
 ;; placed, read in the library and at the place where the form is.
 (define (later-value form who)
   (let ([lib *lib*] [where *cur-where*])
@@ -1068,7 +1952,7 @@
                   [*lazy-ok* #t])
         (const-value form who)))))
 
-;; Returns a definition's number, or if it waits for memory to be placed,
+;; Returns a definition's value, or if it waits for memory to be placed,
 ;; a procedure that returns it then.
 (define (const-value-or-later form who)
   (guard (c [(eq? c later) (later-value form who)])
@@ -1079,12 +1963,13 @@
   (guard (c [(eq? c later)
              (schwa-error "~a can't wait for memory to be placed, as ~a does"
                           who (short-form form))])
-    (const-value form who)))
+    (const-number form who)))
 
 ;; (static-assert test "message") refuses to build the module, with the
 ;; message, unless the test holds; the test must be known by then.
 (define-special (static-assert form vars hint)
-  (when (zero? (const-value (cadr form) "what static-assert tests" vars))
+  (when (zero? (const-number (cadr form) "what static-assert tests"
+                             vars))
     (schwa-error "~a" (caddr form)))
   (make-node '(%seq) 'void))
 
@@ -1100,7 +1985,7 @@
     (unless (and f (fn? f))
       (schwa-error "~s is not a function" (id-name (caddr form))))
     (unless (and (equal? (map cdr (fn-params f)) (map cdr (sigdef-params sig)))
-                 (eq? (fn-result f) (sigdef-result sig)))
+                 (equal? (fn-result f) (sigdef-result sig)))
       (schwa-error "~s is not a ~s: it takes ~s and returns ~s"
                    (fn-name f) (sigdef-name sig) (map cdr (fn-params f))
                    (or (fn-result f) 'nothing)))
@@ -1155,11 +2040,26 @@
          (cons (car p) (resolve-type (cadr p))))
        params))
 
-;; Splits what follows a function's head: -> type, then the body.
+;; Splits what follows a function's head: -> type, then the body. The
+;; type may be several, of a function that returns several values, or
+;; never, of one that doesn't return: a call of that one can stand where
+;; any value is wanted, as a jump can.
 (define (parse-result rest)
-  (if (and (pair? rest) (eq? (car rest) '->))
-      (values (resolve-type (cadr rest)) (cddr rest))
+  (if (and (pair? rest) (eq? (car rest) '->) (pair? (cdr rest)))
+      (values (result-type (cadr rest)) (cddr rest))
       (values #f rest)))
+
+;; Returns what a function returns, from what is written after its ->:
+;; a type; several, as (i32 i32); or never.
+(define (result-type x)
+  (cond
+    [(eq? x 'never) 'never]
+    [(null? x) #f]
+    [(and (pair? x) (list? x))
+     (if (null? (cdr x))
+         (resolve-type (car x))
+         (map resolve-type x))]
+    [else (resolve-type x)]))
 
 (define (make-fn* name params result body import hook?)
   (make-fn name params result body *lib* *lib* import hook? (next-seq!)
@@ -1176,7 +2076,7 @@
             (begin
               (unless (and (equal? (map cdr params)
                                    (map cdr (fn-params old)))
-                           (eq? result (fn-result old)))
+                           (equal? result (fn-result old)))
                 (schwa-error "~s doesn't have its hook's signature" name))
               (fn-params-set! old params)
               (fn-body-set! old body)
@@ -1233,20 +2133,34 @@
       (def! (caadr form)
             (make-sigdef (caadr form) params result *lib*)))))
 
+;; (tag (name [value type] ...)) names a kind of exception, and says
+;; what values one carries: (throw name value ...) throws one, and a try
+;; catches it by the name.
+(define-definer (tag form)
+  (want-head form)
+  (unless (null? (cddr form))
+    (schwa-error "a tag has no body: ~a" (short-form form)))
+  (def! (caadr form)
+        (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
+                     (next-seq!) #f)))
+
 ;; (var name type init) defines a global that can be set.
 (define-definer (var form)
   (want-parts form 3 "(var name type init)")
   (let ([type (resolve-type (caddr form))])
     (def! (cadr form)
           (make-gvar (cadr form) type
-                     (const-value-or-later (cadddr form)
-                                           "a global's first value")
+                     ;; a string is placed if the global is ever used
+                     (let ([v (const-value-or-later (cadddr form)
+                                                    "a global's first value")])
+                       (if (string? v) (lambda () (intern-string! v)) v))
                      #t *lib* (next-seq!) #f))))
 
 (define (def-const! name value)
   (def! name (make-konst name value *lib*)))
 
-;; (const name value) names a number.
+;; (const name value) names a number or a string that is known as the
+;; module is built.
 (define-definer (const form)
   (want-parts form 2 "(const name value)")
   (def-const! (cadr form)
@@ -1300,16 +2214,15 @@
         (loop (cdr values) (+ i size))))
     (def-const! (cadr form) (lambda () (static-data! bv 16)))))
 
-;; (string-file name "file") places a file's text in memory as a string,
-;; whose address name then is. The file is beside the library's own.
+;; (string-file name "file") names a file's text, as a string that is
+;; known as the module is built. The file is beside the library's own.
 (define-definer (string-file form)
   (want-parts form 2 "(string-file name \"file\")")
   (let ([path (string-append (path-parent (lib-path *lib*)) "/"
                              (caddr form))])
     (unless (file-exists? path)
       (schwa-error "there is no file ~a" path))
-    (let ([text (read-file path)])
-      (def-const! (cadr form) (lambda () (intern-string! text))))))
+    (def-const! (cadr form) (read-file path))))
 
 ;; (macro (name pattern ...) template ...) defines a macro of one rule;
 ;; (macro name [(name pattern ...) template ...] ...) one of several.
@@ -1367,7 +2280,8 @@
     (f32 4 f32 f32.load f32.store) (f64 8 f64 f64.load f64.store)
     (u8 1 i32 i32.load8_u i32.store8) (i8 1 i32 i32.load8_s i32.store8)
     (u16 2 i32 i32.load16_u i32.store16)
-    (i16 2 i32 i32.load16_s i32.store16)))
+    (i16 2 i32 i32.load16_s i32.store16)
+    (v128 16 v128 v128.load v128.store)))
 
 (define (memarg-offset n)
   (if (zero? n) '() (list (sym "offset=" n))))
@@ -1441,6 +2355,8 @@
               [*lazy-ok* #t]
               [*locals* '()]
               [*local-names* (make-eq-hashtable)]
+              [*labels* '()]
+              [*rethrow* #f]
               [*refs* '()]
               [*checks* 0])
     (let* ([vars (map (lambda (p)
@@ -1449,18 +2365,33 @@
                           (cons* (car p) wat-name (cdr p))))
                       (fn-params f))]
            [result (fn-result f)]
-           [body (ex-body (fn-body f) vars result)])
-      (fn-wat-set! f (if result
-                         (tail-forms body result "the function")
-                         (stmt-forms body "the function")))
+           [body (ex-body (fn-body f) vars (and (valued? result) result))])
+      (fn-wat-set!
+       f
+       (cond
+         [(not result) (stmt-forms body "the function")]
+         [(not (eq? result 'never))
+          (tail-forms body result "the function")]
+         ;; a function that never returns must end by going elsewhere
+         [(eq? (node-type body) 'never)
+          (let ([forms (seq-forms body)])
+            (if (and (pair? forms) (jump? (car (last-pair forms))))
+                forms
+                (append forms '((unreachable)))))]
+         [else
+          (schwa-error "the function is said never to return, and its \
+                        body can come to an end")]))
       (fn-locals-set! f (reverse *locals*))
       (fn-refs-set! f *refs*))))
 
-(define (def-name d) (if (fn? d) (fn-name d) (gvar-name d)))
+(define (def-name d)
+  (cond [(fn? d) (fn-name d)]
+        [(gvar? d) (gvar-name d)]
+        [else (tagdef-name d)]))
 
-;; Gives each function and global its name in the WAT: its own, or with
-;; its library's ahead of it where two libraries have a name each for
-;; their own use.
+;; Gives each function, global and tag its name in the WAT: its own, or
+;; with its library's ahead of it where two libraries have a name each
+;; for their own use.
 (define (assign-ids! defs)
   (let ([count (make-eq-hashtable)])
     (for-each (lambda (d)
@@ -1474,12 +2405,14 @@
                      (sym "$" (path-root (lib-path (def-lib d))) ":"
                           (def-name d))
                      ($ (def-name d)))])
-         (if (fn? d) (fn-id-set! d id) (gvar-id-set! d id))))
+         (cond [(fn? d) (fn-id-set! d id)]
+               [(gvar? d) (gvar-id-set! d id)]
+               [else (tagdef-id-set! d id)])))
      defs)))
 
 ;; Expands every function that the exports reach, and returns what the
-;; module is made of: its functions and its globals, each in the order
-;; they were defined.
+;; module is made of: its functions, its globals and its tags, each in
+;; the order they were defined.
 (define (link!)
   (let ([reached (make-eq-hashtable)] [defs '()])
     (define (reach! d)
@@ -1505,7 +2438,9 @@
          (when (procedure? (gvar-init g))
            (gvar-init-set! g ((gvar-init g)))))
        gvars)
-      (values (sort (by-seq fn-seq) (filter fn? defs)) gvars))))
+      (values (sort (by-seq fn-seq) (filter fn? defs))
+              gvars
+              (sort (by-seq tagdef-seq) (filter tagdef? defs))))))
 
 ;;; ---------------------------------------------------------------- printing
 
@@ -1535,6 +2470,7 @@
   (cond [(symbol? x) (symbol->string x)]
         [(fn? x) (symbol->string (fn-id x))]
         [(gvar? x) (symbol->string (gvar-id x))]
+        [(tagdef? x) (symbol->string (tagdef-id x))]
         [(string? x) (wat-string (string->utf8 x))]
         [(bytevector? x) (wat-string x)]
         [(number? x) (wat-number x)]
@@ -1566,15 +2502,27 @@
         (display flat port)
         (begin
           (write-char #\( port)
-          (let loop ([xs x] [first? #t])
+          (let loop ([xs x] [first? #t] [column (+ indent 1)])
             (cond
               [(null? xs) (void)]
               ;; the head's own: atoms, a block's result, and the
-              ;; types of a call through a value
+              ;; types of a call through a value, on the head's line
+              ;; for as long as they fit it
               [(or (not (pair? (car xs))) (memq (caar xs) '(result param)))
-               (unless first? (write-char #\space port))
-               (display (wat-flat (car xs)) port)
-               (loop (cdr xs) #f)]
+               (let* ([flat (wat-flat (car xs))]
+                      [end (+ column 1 (string-length flat))])
+                 (cond
+                   [first? (display flat port) (loop (cdr xs) #f (- end 1))]
+                   [(<= end wat-width)
+                    (write-char #\space port)
+                    (display flat port)
+                    (loop (cdr xs) #f end)]
+                   [else
+                    (newline port)
+                    (display (make-string (+ indent 2) #\space) port)
+                    (display flat port)
+                    (loop (cdr xs) #f
+                          (+ indent 2 (string-length flat)))]))]
               [else
                (let part ([xs xs])
                  (newline port)
@@ -1592,7 +2540,9 @@
               `(param ,($ (car p)) ,(cdr p))
               `(param ,(cdr p))))
         (fn-params f))
-   (if (fn-result f) `((result ,(fn-result f))) '())))
+   (if (valued? (fn-result f))
+       `((result ,@(result-types (fn-result f))))
+       '())))
 
 ;; The memory's size in pages as the module starts: what was laid out.
 ;; A heap grows it as the module runs.
@@ -1601,7 +2551,7 @@
 
 ;; Writes the module that the exports reach, as WAT.
 (define (print-module port)
-  (let-values ([(fns gvars) (link!)])
+  (let-values ([(fns gvars tags) (link!)])
     (define (line . parts)
       (for-each (lambda (p) (display p port)) parts)
       (newline port))
@@ -1628,6 +2578,13 @@
                               (gvar-type g))
                          ,init))))
      gvars)
+    (for-each
+     (lambda (t)
+       (field `(tag ,t
+                    ,@(if (null? (tagdef-params t))
+                          '()
+                          `((param ,@(map cdr (tagdef-params t))))))))
+     tags)
     (let ([lib #f])
       (for-each
        (lambda (f)

@@ -15,7 +15,8 @@
   (layer 0)
   (import (ggg heap))
   (export frame-reset! frame-alloc
-          str-len str-byte str-bytes str=? str-is? str-make bytes-hash
+          str-len str-byte str-bytes str-span str=? str-is? str-make
+          bytes-hash
           sb-begin sb-byte sb-str sb-int sb-end string-of))
 
 ;;; ---------------------------------------------------------------- the frame
@@ -48,6 +49,12 @@
 ;; Where a string's bytes are.
 (macro (str-bytes s) (+ s 4))
 
+;; Returns where a string's bytes are, and how many: what a function that
+;; takes bytes and their number is given of a string, as in
+;; (bytes-hash (str-span s)).
+(func (str-span [s i32]) -> (i32 i32)
+  (values (str-bytes s) (str-len s)))
+
 ;; Whether string s is the n bytes at `bytes`.
 (func (str-is? [s i32] [bytes i32] [n i32]) -> i32
   (unless (= n (str-len s)) (return 0))
@@ -56,7 +63,7 @@
   1)
 
 (func (str=? [a i32] [b i32]) -> i32
-  (str-is? a (str-bytes b) (str-len b)))
+  (str-is? a (str-span b)))
 
 ;; Returns a string of the n bytes at `bytes`, in memory that `who` gives
 ;; (heap.schwa): 0 for the heap, or an arena.

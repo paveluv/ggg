@@ -5,8 +5,8 @@
 ;;; between them, with the module's memory, which the host reads.
 ;;;
 ;;; A string is passed as its address (base.schwa). The functions come in
-;;; groups, by the module they are imported from ("host", "file", "gpu",
-;;; "font"), and a host provides the groups it can: a module that names
+;;; groups, by the module they are imported from ("host", "args", "file",
+;;; "gpu", "font"), and a host provides the groups it can: a module that names
 ;;; none of a group's functions runs on a host without that group.
 ;;;
 ;;; The libraries above this one are what call these; an app draws and
@@ -16,6 +16,7 @@
 (library (ggg host)
   (layer 10)
   (export host-log host-now
+          args-count args-size args-read
           file-size file-read file-write
           gpu-shader gpu-submit font-load font-reset))
 
@@ -24,6 +25,15 @@
 
 ;; Returns the time of day, in milliseconds.
 (host-func (host-now) -> f64 "host" "now")
+
+;; Returns how many arguments the program was run with.
+(host-func (args-count) -> i32 "args" "count")
+
+;; Returns the size in bytes of argument i, from 0.
+(host-func (args-size [i i32]) -> i32 "args" "size")
+
+;; Writes argument i's bytes at `at`.
+(host-func (args-read [i i32] [at i32]) "args" "read")
 
 ;; Returns the size in bytes of the file at a path, or -1 if there is
 ;; none to read.

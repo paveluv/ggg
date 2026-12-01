@@ -5,8 +5,8 @@
 ;;; assembled is what a person reads there, and what any other assembler
 ;;; would be given. It knows the WAT that schwa.ss prints, which is a
 ;;; subset: one module; functions, imports of functions, one memory, one
-;;; table of functions and its elements, globals, exports and data; and
-;;; instructions in folded form.
+;;; table of functions and its elements, globals, tags, exports and data;
+;;; and instructions in folded form.
 
 (define (asm-error fmt . args)
   (errorf 'asm "~a" (apply format fmt args)))
@@ -222,6 +222,10 @@
           [else
            (make-afunc name import exports params results locals rest)])))))
 
+;; What a try_table catches, and the byte that says each kind.
+(define catch-codes
+  '((catch . 0) (catch_ref . 1) (catch_all . 2) (catch_all_ref . 3)))
+
 ;; Returns where x is in the list, by eq?, or #f.
 (define (index-of x xs)
   (let loop ([xs xs] [i 0])
@@ -252,6 +256,8 @@
          [global-names (map (lambda (g) (and (wat-id? (cadr g)) (cadr g)))
                             globals)]
          [memories (of 'memory)]
+         [tags (of 'tag)]
+         [tag-names (map (lambda (t) (and (wat-id? (cadr t)) (cadr t))) tags)]
          [types '()])
     ;; the index of a type, (parameter-types . result-types), added to
     ;; the types if it is new
@@ -269,22 +275,28 @@
             [else (parse-int x)]))
     (define (func-index x) (index "the function" x func-names))
     (define (global-index x) (index "the global" x global-names))
+    (define (tag-index x) (index "the tag" x tag-names))
 
     ;; -- instructions
     (define (put-instr out x locals labels)
       (define (put-all forms labels)
         (for-each (lambda (f) (put-instr out f locals labels)) forms))
-      ;; splits what follows a block's head: its label, its result's type
-      ;; and its body
+      ;; splits what follows a block's head: its label, its results'
+      ;; types and its body
       (define (block-parts rest)
         (let* ([label (and (pair? rest) (wat-id? (car rest)) (car rest))]
                [rest (if label (cdr rest) rest)]
-               [result (and (pair? rest) (pair? (car rest))
-                            (eq? (caar rest) 'result)
-                            (cadar rest))])
-          (values label result (if result (cdr rest) rest))))
-      (define (put-block-type result)
-        (put-u8 out (if result (type-code result) #x40)))
+               [results (and (pair? rest) (pair? (car rest))
+                             (eq? (caar rest) 'result)
+                             (cdar rest))])
+          (values label (or results '()) (if results (cdr rest) rest))))
+      ;; a block of no result or one says so itself; one of several names
+      ;; the type of a function that returns them
+      (define (put-block-type results)
+        (cond
+          [(null? results) (put-u8 out #x40)]
+          [(null? (cdr results)) (put-u8 out (type-code (car results)))]
+          [else (put-sleb out (sig-index! (cons '() results)))]))
       (cond
         [(symbol? x) (put-op out x '() locals labels)]
         [(not (pair? x)) (asm-error "~s is not an instruction" x)]
@@ -294,6 +306,31 @@
            (put-block-type result)
            (put-all body (cons label labels))
            (put-u8 out #x0b))]
+        [(eq? (car x) 'try_table)
+         ;; after its head, what it catches: each a kind, a tag unless
+         ;; it catches all, and a label of a block around the try_table
+         (let-values ([(label result rest) (block-parts (cdr x))])
+           (let loop ([rest rest] [catches '()])
+             (cond
+               [(and (pair? rest) (pair? (car rest))
+                     (assq (caar rest) catch-codes))
+                (loop (cdr rest) (cons (car rest) catches))]
+               [else
+                (put-u8 out (cdr (assq 'try_table plain-opcodes)))
+                (put-block-type result)
+                (put-uleb out (length catches))
+                (for-each
+                 (lambda (c)
+                   (put-u8 out (cdr (assq (car c) catch-codes)))
+                   (when (memq (car c) '(catch catch_ref))
+                     (put-uleb out (tag-index (cadr c))))
+                   (let ([l (car (last-pair c))])
+                     (put-uleb out
+                               (or (index-of l labels)
+                                   (asm-error "no label ~s here" l)))))
+                 (reverse catches))
+                (put-all rest (cons label labels))
+                (put-u8 out #x0b)])))]
         [(eq? (car x) 'if)
          (let-values ([(label result rest) (block-parts (cdr x))])
            (let loop ([rest rest])
@@ -311,7 +348,7 @@
                 (put-u8 out #x0b)]
                [else (put-instr out (car rest) locals labels)
                      (loop (cdr rest))])))]
-        [(eq? (car x) 'call_indirect)
+        [(memq (car x) '(call_indirect return_call_indirect))
          ;; its type is written out, (param ...) (result ...); then come
          ;; its operands, the function's place in the table last
          (let loop ([rest (cdr x)] [params '()] [results '()])
@@ -324,7 +361,7 @@
               (loop (cdr rest) params (append results (cdar rest)))]
              [else
               (put-all rest labels)
-              (put-u8 out (cdr (assq 'call_indirect plain-opcodes)))
+              (put-u8 out (cdr (assq (car x) plain-opcodes)))
               (put-uleb out (sig-index! (cons params results)))
               (put-u8 out 0)]))]
         [else
@@ -352,6 +389,22 @@
             (for-each (lambda (b) (put-u8 out b)) code)
             (put-u8 out code)))
       (define (plain) (put-u8 out (cdr (assq name plain-opcodes))))
+      ;; splits immediates into a memarg's alignment (its log2, the
+      ;; instruction's own unless align= says) and offset, and the rest
+      (define (memarg xs natural)
+        (let loop ([xs xs] [align natural] [offset 0])
+          (let ([s (and (pair? xs) (symbol->string (car xs)))])
+            (define (value p)
+              (parse-int
+               (string->symbol
+                (substring s (string-length p) (string-length s)))))
+            (cond
+              [(and s (string-prefix? "offset=" s))
+               (loop (cdr xs) align (value "offset="))]
+              [(and s (string-prefix? "align=" s))
+               (loop (cdr xs) (- (integer-length (value "align=")) 1)
+                     offset)]
+              [else (values align offset xs)]))))
       (cond
         [(hashtable-ref *instrs* name #f)
          => (lambda (row)
@@ -361,26 +414,25 @@
               (put-opcode (vector-ref row 0)))]
         [(hashtable-ref *memory-instrs* name #f)
          => (lambda (row)
-              (let loop ([xs immediates] [align (vector-ref row 2)]
-                         [offset 0])
-                (if (null? xs)
-                    (begin (put-u8 out (vector-ref row 0))
-                           (put-uleb out align)
-                           (put-uleb out offset))
-                    (let ([s (symbol->string (car xs))])
-                      (define (value p)
-                        (parse-int
-                         (string->symbol
-                          (substring s (string-length p)
-                                     (string-length s)))))
-                      (cond
-                        [(string-prefix? "offset=" s)
-                         (loop (cdr xs) align (value "offset="))]
-                        [(string-prefix? "align=" s)
-                         (loop (cdr xs)
-                               (- (integer-length (value "align=")) 1)
-                               offset)]
-                        [else (asm-error "~s is not a memarg" s)])))))]
+              (let-values ([(align offset rest)
+                            (memarg immediates (vector-ref row 2))])
+                (unless (null? rest)
+                  (asm-error "~s is not a memarg" (car rest)))
+                (put-opcode (vector-ref row 0))
+                (put-uleb out align)
+                (put-uleb out offset)))]
+        ;; one lane of a vector: after a memarg, if it goes to memory
+        [(hashtable-ref *lane-instrs* name #f)
+         => (lambda (row)
+              (let-values ([(align offset rest)
+                            (memarg immediates (or (vector-ref row 4) 0))])
+                (unless (and (pair? rest) (null? (cdr rest)))
+                  (asm-error "~s takes a lane, not ~s" name rest))
+                (put-opcode (vector-ref row 0))
+                (when (vector-ref row 4)
+                  (put-uleb out align)
+                  (put-uleb out offset))
+                (put-u8 out (parse-int (car rest)))))]
         [else
          (case name
            [(i32.const) (plain) (put-sleb out (wrap-signed (parse-int (one))
@@ -402,14 +454,47 @@
             (put-uleb out (index "the local" (one) locals))]
            [(global.get global.set) (plain)
                                     (put-uleb out (global-index (one)))]
-           [(call) (plain) (put-uleb out (func-index (one)))]
+           [(call return_call) (plain) (put-uleb out (func-index (one)))]
+           [(throw) (plain) (put-uleb out (tag-index (one)))]
+           [(v128.const)
+            ;; a shape, and a number for each of its lanes
+            (let ([shape (and (pair? immediates)
+                              (assq (car immediates) simd-shapes))]
+                  [bv (make-bytevector 16 0)])
+              (unless (and shape
+                           (= (length (cdr immediates)) (cadr shape)))
+                (asm-error "v128.const takes a shape and its lanes, not ~s"
+                           immediates))
+              (let ([size (caddr shape)] [float? (cadddr shape)])
+                (let loop ([xs (cdr immediates)] [at 0])
+                  (unless (null? xs)
+                    (cond
+                      [(and float? (= size 4))
+                       (bytevector-ieee-single-set!
+                        bv at (parse-float (car xs)) 'little)]
+                      [float?
+                       (bytevector-ieee-double-set!
+                        bv at (parse-float (car xs)) 'little)]
+                      [else
+                       (bytevector-sint-set!
+                        bv at (wrap-signed (parse-int (car xs)) (* 8 size))
+                        'little size)])
+                    (loop (cdr xs) (+ at size)))))
+              (put-opcode (simd-code (cdr (assq name simd-specials))))
+              (put-bytevector out bv))]
+           [(i8x16.shuffle)
+            (unless (= (length immediates) 16)
+              (asm-error "i8x16.shuffle takes sixteen lanes, not ~s"
+                         immediates))
+            (put-opcode (simd-code (cdr (assq name simd-specials))))
+            (for-each (lambda (l) (put-u8 out (parse-int l))) immediates)]
            [(br br_if) (plain) (put-uleb out (label-index (one)))]
            [(br_table)
             (plain)
             (put-uleb out (- (length immediates) 1))
             (for-each (lambda (l) (put-uleb out (label-index l)))
                       immediates)]
-           [(return drop select)
+           [(return drop select throw_ref)
             (unless (null? immediates)
               (asm-error "~s takes no immediates" name))
             (plain)]
@@ -467,6 +552,19 @@
     ;; the code is made before the types are written, since a call
     ;; through the table may bring a type that no function has
     (let* ([type-indexes (map type-index! funcs)]
+           ;; a tag's type is a function's that takes what it carries
+           [tag-types
+            (map (lambda (t)
+                   (sig-index!
+                    (cons (apply append
+                                 (map (lambda (x)
+                                        (if (and (pair? x)
+                                                 (eq? (car x) 'param))
+                                            (cdr x)
+                                            '()))
+                                      (cdr t)))
+                          '())))
+                 tags)]
            [codes (map (lambda (f)
                          (bytes-of (lambda (out) (put-code out f))))
                        defined)]
@@ -531,6 +629,12 @@
                  (put-u8 out (if (null? (cdr limits)) 0 1))
                  (for-each (lambda (n) (put-uleb out n)) limits)))
              memories)))
+         ;; tags
+         (put-section
+          out 13 (length tags)
+          (lambda (out)
+            (for-each (lambda (ti) (put-u8 out 0) (put-uleb out ti))
+                      tag-types)))
          ;; globals
          (put-section
           out 6 (length globals)

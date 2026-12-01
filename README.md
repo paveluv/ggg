@@ -18,7 +18,9 @@ Schevana's Fireflies, ported.
 ## Running
 
 It needs Chez Scheme 10 to build, and a browser with WebGPU to run.
-Node is used by the tests only.
+Node is used by the tests and by programs for the command line. Its
+engine must have the WebAssembly that the tests try: Node 26 does, and
+Node 20 doesn't (it has no `try_table`).
 
 ```bash
 ./build                      # the apps and the games, into out/
@@ -35,7 +37,15 @@ mouse or the arrow keys move the jar.
 
 A test is a function of a module of tests, written in schwa and run
 under Node: `(test name ...)` with its `(check ...)`s, or `(test-trap
-name ...)` for what must trap.
+name ...)` for what must trap. An exception that a test lets out fails
+it.
+
+A module can also be a program for the command line, which is run with
+arguments and returns a status (`ggg/program.schwa`):
+
+```bash
+node tools/run.mjs out/read-forms.wasm games/fireflies.schwa out/forms.txt
+```
 
 `demo/` holds the page and the built modules side by side, kept in the
 repository so that it can be served as it is, with no build: GitHub
@@ -56,6 +66,8 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
   `library.ss` its libraries, `ops.ss` its operators, and `asm.ss` the
   assembler. `prelude.schwa` is schwa's own macros, written in schwa.
 - `ggg/`: the stack's own libraries, from `base` up to `shell`.
+- `schwa/`: the compiler, being written again in schwa. So far it has
+  the forms that source is read into, and the reader.
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name.
@@ -118,8 +130,11 @@ between them.
 - **20**: `gfx` (`ggg/gfx.schwa`, `ggg/gfx.wgsl`): drawing, as records,
   and the shader that draws them.
 - **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
-  the frame, and the hooks an app fills.
-- **100 and up**: kits, the libraries for apps to build on.
+  the frame, and the hooks an app fills. `program`
+  (`ggg/program.schwa`): the same for a program with no screen, a
+  `main` and its arguments.
+- **100 and up**: kits, the libraries for apps to build on, and the
+  compiler's own (`schwa/`).
 - **none**: apps and games.
 
 Below them all is the host, `host/ggg.js`. It gives the module a log,
@@ -159,27 +174,100 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   an error at build time, with its file and line and the form.
 - **Memory.** `layout` gives a record's fields as operators, and
   `(size-of name)` its size; `buffer` and `data` reserve static memory
-  at fixed addresses; a string in the code is placed in memory, and
-  stands for its address.
+  at fixed addresses.
+- **Strings.** A string in the code stands for its address in memory,
+  where it is placed if something uses it. One can be named, `(const
+  face "sans-serif")`; joined to others as the module is built, `(str+
+  face " bold")`; and written over several lines, a `\` at a line's end
+  carrying it on.
 - **Places.** `set!` sets a variable, or stores where a field or a load
   reads: `(set! (ff-bug.x b) 1.0)`, `(set! (i32.load p) 1)`.
+- **Several values.** A function may return several, as WebAssembly's
+  can: `(func (div-rem [a i32] [b i32]) -> (i32 i32) (values (/ a b)
+  (rem a b)))`. They are named with `(let ([(q r) (div-rem 17 5)])
+  ...)`, set with `(set! (values q r) ...)`, or given to a call that
+  takes as many: `(atom! table (str-span name))`.
+- **Functions that don't return.** `(func (fail [message i32]) ->
+  never ...)` says so, and a call of one can stand where any value is
+  wanted, as a jump can.
 - **Function values.** A signature names a kind of function, and is a
   type: `(signature (visitor [node i32]) -> i32)`. `(function visitor
   f)` is the value of `f` as one, an i32 that can be kept anywhere, and
   `(visitor v node)` calls through a value. That `f` is of the kind is
   checked as the module is built; calling 0, or a value of another
   kind, traps.
+- **Blocks and jumps.** `block`, `loop`, `br`, `br_if` and `br_table`
+  are WAT's, and their labels are checked: a jump names a block that is
+  around it, or the module isn't built. A jump may carry the value of
+  the block it leaves, `(br found i)`; what the jumps to a block carry
+  and what its end leaves are one type. A loop that only a `return`
+  leaves needs no value after it.
+- **Case.** `(case kind [(kind-int kind-float) ...] [(kind-pair) ...]
+  [else ...])` runs the clause that has the index among its keys, which
+  are numbers known as the module is built, a character among them.
+  Keys that are close together are found by one jump through a table,
+  and keys that are far apart by a test each. With an `else`, a case
+  has its clauses' value, as an `if` has.
+- **Tail calls.** `(return_call f x)` calls `f` in this function's
+  place and returns what it returns, so functions that end by calling
+  one another go on for as long as they like. Through a function's
+  value it is `(return_call visitor v node)`.
+- **Exceptions.** A tag is a kind of exception and the values that one
+  carries: `(tag (mistake [message i32] [line i32]))`. `(throw mistake
+  "no such file" 0)` goes to the nearest `try` around it that catches
+  the tag, out of as many functions as are between them:
+
+  ```scheme
+  (try
+    (build path)
+    0
+    (catch (mistake message line)
+      (report message line)
+      1)
+    (catch_all
+      (clean-up)
+      (rethrow)))
+  ```
+
+  A `try` has its forms' value, which each clause leaves too. `_` names
+  a value that isn't wanted, `catch_all` catches what the others don't,
+  and `(rethrow)` in a clause throws on what it caught. Nothing is
+  undone on the way out, so what may be thrown past is kept in an arena
+  that the catcher frees. A trap is not an exception, and nothing
+  catches one. Under `try` is WAT's own `try_table`, whose catches jump
+  to blocks: `(try_table (catch mistake found) (catch_all other) ...)`.
+- **Vectors.** A `v128` is 128 bits that an instruction reads as lanes:
+  four floats, sixteen bytes, or what its name says. It is a value like
+  the others, in variables, parameters, memory and a layout's fields,
+  and every vector instruction of WebAssembly is written by its own
+  name:
+
+  ```scheme
+  (func (sum-floats [p i32] [n i32]) -> f32   ; n is a multiple of 4
+    (let ([sums (f32x4.splat 0.0)])
+      (for (i 0 (/ n 4))
+        (set! sums (f32x4.add sums (v128.load (+ p (shl i 4))))))
+      (+ (f32x4.extract_lane 0 sums) (f32x4.extract_lane 1 sums)
+         (f32x4.extract_lane 2 sums) (f32x4.extract_lane 3 sums))))
+  ```
+
+  A lane is written first, and is known as the module is built. A
+  vector is written out as `(v128.const i32x4 1 2 3 4)`, in any of the
+  six shapes. `+` and the other operators don't take vectors, since a
+  vector doesn't say what its lanes are: `f32x4.add` does.
 
 ### Constants
 
-What is made of numbers alone is worked out as the module is built:
+What is made of numbers alone is worked out as the module is built
+(a constant may be a string too):
 `(/ pi 2)` in a body is one constant, and so is a buffer's size, as in
 `(buffer recs (* rec-most (size-of rec)))`. Whole numbers stay whole,
 and one over another is whole if it goes evenly and a float if not.
 
 An `if` whose test is known then is the branch it takes, and the other
-is never looked at. `(static-assert test "message")` refuses to build
-the module unless the test holds.
+is never looked at; so it is with a `case` whose index is known, and a
+`br_if`. `(static-assert test "message")` refuses to build the module
+unless the test holds.
 
 ### Macros
 
@@ -222,6 +310,35 @@ in one place.
 `meta/asm.ss` then assembles the `.wat` text, read by WAT's own rules,
 so the text is the module's source of truth. It knows the subset that
 schwa prints, and nothing else is needed to build.
+
+`meta/instrs.ss` is WebAssembly's instructions as tables, which the
+expander checks operands against and the assembler writes bytes from.
+The tests hold the tables to the outside: the vector instructions'
+numbers to the list the proposals give (`tests/simd-opcodes.txt`), and
+every instruction's operands and result to the engine, which is given a
+module that uses each one once (`tests/instrs.ss`).
+
+### Schwa in schwa
+
+The compiler is being written again in schwa (`schwa/`), to run as a
+program on the command line and, later, inside an app that wants one;
+a game has none of it. Chez builds it until it can build itself.
+
+- `schwa/forms.schwa`: what source is once read. A form is the address
+  of a record: a symbol (one for each name), a whole number, a float, a
+  string, or a pair with the line it was read on.
+- `schwa/reader.schwa`: text into forms. A float is read exactly or
+  refused: its digits make a number under 2^53, times or over a power
+  of ten up to 10^22.
+- `schwa/fail.schwa`: a mistake in what is being built is thrown, with
+  what is wrong and its file and line. Whoever asked for the work
+  catches it: a program says it and returns a status, and an app can
+  show it and carry on.
+
+Each piece is held to the Chez one it replaces. The reader reads every
+file of schwa in the tree, its own among them, into what Chez's reader
+makes of the same file, to the bit of every float
+(`tests/programs.sh`).
 
 ## Drawing
 
@@ -270,5 +387,17 @@ heap's code is not in its module.
 - An import can't rename what it brings, or give it a prefix.
 - The browser's host has no files.
 - A macro stands for code in a function, not for a definition.
+- The compiler in schwa stops at its first mistake, and says only that
+  one.
+- A tag is the module's own: the host can't be given one, to tell what
+  was thrown at it, nor give one for the module to catch.
+- A global can't be a vector, and a vector has no operators: its
+  instructions are written by name.
+- Of WebAssembly, schwa doesn't yet reach: threads, with memory that is
+  shared and its atomic instructions; references and tables beyond a
+  function's place in the one table; memory that is filled from data
+  kept aside (`memory.init`); more than one memory, and memory with
+  64-bit addresses; and the types that the host's collector keeps
+  (structs and arrays). All of it is meant to be reached.
 - Schwa's reader is still Chez's, so its numbers, strings and comments
   are written as Scheme's.

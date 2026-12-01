@@ -1,0 +1,42 @@
+;;; tests/read-forms.schwa — a program that reads a file of schwa with the
+;;; compiler's own reader (schwa/reader.schwa) and writes what it read to
+;;; another, one form to a line after the line it began on. Chez's reader
+;;; writes the same of the same file (tests/forms.ss), and the two must
+;;; agree, for every file of schwa in the tree (./build test).
+;;;
+;;;   node tools/run.mjs out/read-forms.wasm file.schwa out/file.forms
+
+(library (tests read-forms)
+  (import (ggg heap) (ggg base) (ggg atoms) (ggg text) (ggg host)
+          (ggg file) (ggg program)
+          (schwa fail) (schwa forms) (schwa reader)))
+
+;; Reads the file at path, and writes its forms to the file at `to`.
+(func (read-forms [path i32] [to i32])
+  (let ([source (file-string 0 path)])
+    (when (= source 0)
+      (fail (string-of (str path) " can't be read")))
+    (let ([fs (forms-new 0 (atoms-new 0))]
+          [r (reader-new fs source path)]
+          [out (text-new 0)]
+          [(form line) (read-form r)])
+      (while (!= form read-end)
+        (text-int! out (i64 line))
+        (text-str! out ": ")
+        (form-dump! fs out form)
+        (text-byte! out 10)
+        (set! (values form line) (read-form r)))
+      (unless (file-save to (text->str 0 out))
+        (fail "the forms can't be written")))))
+
+;; A mistake, in the arguments or in what is read, is said, and the
+;; status is 1.
+(func (main) -> i32
+  (try
+    (when (!= (arg-count) 2)
+      (fail "read-forms takes a file to read and a file to write"))
+    (read-forms (arg 0 0) (arg 0 1))
+    0
+    (catch (mistake message path line)
+      (host-log (mistake-text message path line))
+      1)))

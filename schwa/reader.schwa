@@ -1,0 +1,338 @@
+;;; schwa/reader.schwa — the reader: schwa's text, read into forms.
+;;;
+;;;   (reader-new fs text path)   a reader of a string of source, making
+;;;                               its forms in space fs; path is the
+;;;                               text's name, for what goes wrong
+;;;   (read-form r)               the next form, or read-end after the
+;;;                               last; and the line it began on
+;;;
+;;; What is read:
+;;;
+;;;   ( ... )  [ ... ]    a list; a bracket closes one of its own kind
+;;;   name                a symbol: whatever isn't one of the others
+;;;   12  -3  #x1f        a whole number
+;;;   1.5  -2e-6  +inf.0  a float
+;;;   "text"              a string, with \n \t \r \0 \\ and \" in it;
+;;;                       a \ at a line's end carries the string on past
+;;;                       the next line's indent
+;;;   #\a  #\space        a character, which is its number
+;;;   #t  #f              1 and 0
+;;;   'form               (quote form)
+;;;   ; ...               a comment, to the line's end
+;;;
+;;; A float is read exactly or not at all: one whose digits make a number
+;;; under 2^53, times or over a power of ten up to 10^22, is one multiply
+;;; or divide away, and that is the nearest float there is. A longer one
+;;; is refused, rather than read as a float beside the one written.
+
+(library (schwa reader)
+  (layer 100)
+  (import (ggg heap) (ggg base) (ggg atoms) (ggg text)
+          (schwa fail) (schwa forms))
+  (export reader-new read-form read-end))
+
+;; What read-form returns after the last form: no form's address.
+(const read-end -1)
+
+(layout reader
+  [fs i32]                              ; where its forms are made
+  [path i32]                            ; the text's name
+  [at i32]                              ; the next byte
+  [end i32]                             ; past the last one
+  [line i32]                            ; the line `at` is on
+  [scratch i32])                        ; a text, for a string being read
+
+(func (reader-new [fs i32] [text i32] [path i32]) -> i32
+  (let ([r (mem-alloc (forms-who fs) (size-of reader))])
+    (set! (reader.fs r) fs)
+    (set! (reader.path r) path)
+    (set! (reader.at r) (str-bytes text))
+    (set! (reader.end r) (+ (str-bytes text) (str-len text)))
+    (set! (reader.line r) 1)
+    (set! (reader.scratch r) (text-new (forms-who fs)))
+    r))
+
+(func (reader-fail-at [r i32] [line i32] [message i32]) -> never
+  (fail-at (reader.path r) line message))
+
+(func (reader-fail [r i32] [message i32]) -> never
+  (reader-fail-at r (reader.line r) message))
+
+;; Returns the next byte, or -1 at the text's end.
+(func (reader-byte [r i32]) -> i32
+  (if (<u (reader.at r) (reader.end r))
+      (i32.load8_u (reader.at r))
+      -1))
+
+(macro (reader-step r) (inc! (reader.at r)))
+
+;; Whether byte c ends a symbol or a number: space, a bracket, a quote,
+;; a comment's start, or the text's end.
+(func (delimiter? [c i32]) -> i32
+  (or (<= c 32) (one-of c #\( #\) #\[ #\] #\" #\; #\')))
+
+(func (digit? [c i32]) -> i32
+  (and (>= c #\0) (<= c #\9)))
+
+;; Goes past spaces, line ends and comments.
+(func (reader-skip [r i32])
+  (loop again
+    (case (reader-byte r)
+      [(10)
+       (inc! (reader.line r))
+       (reader-step r)
+       (br again)]
+      [(32 9 13 12)
+       (reader-step r)
+       (br again)]
+      [(#\;)
+       (while (not (one-of (reader-byte r) 10 -1))
+         (reader-step r))
+       (br again)])))
+
+;;; ---------------------------------------------------------------- numbers
+
+;; Returns 10 to the n, n from 0 to 22: each is a float exactly.
+(func (power-of-ten [n i32]) -> f64
+  (let ([p f64 1.0])
+    (for (i 0 n)
+      (set! p (* p 10.0)))
+    p))
+
+;; Returns the float that is digits x 10^power, negated if asked.
+(func (float-form [r i32] [digits i64] [power i32] [negative i32]) -> i32
+  (when (or (>=u digits 9007199254740992) (> power 22) (< power -22))
+    (reader-fail r "a float this long or this big isn't read exactly yet"))
+  (let ([x (f64 digits)])
+    (set! x (if (>= power 0)
+                (* x (power-of-ten power))
+                (/ x (power-of-ten (- 0 power)))))
+    (form-float (reader.fs r) (if negative (- x) x))))
+
+;; Returns the number that the n bytes at `start` are, or 0 if they are
+;; not a number: a sign, digits with a point among them, and an exponent.
+(func (number-form [r i32] [start i32] [n i32]) -> i32
+  (let ([at start]
+        [end (+ start n)]
+        [negative 0]
+        [digits i64 0]
+        [count 0]
+        [point 0]                       ; whether a point has been seen
+        [power 0]                       ; what the digits are times 10 to
+        [float 0])
+    (when (one-of (i32.load8_u at) #\+ #\-)
+      (set! negative (= (i32.load8_u at) #\-))
+      (inc! at))
+    (loop next
+      (when (<u at end)
+        (let ([c (i32.load8_u at)])
+          (cond
+            [(digit? c)
+             (let ([d (i64 (- c #\0))])
+               (when (>u digits (/u (- -1 d) 10))
+                 (reader-fail r "a number has too many digits"))
+               (set! digits (+ (* digits 10) d)))
+             (inc! count)
+             (when point (dec! power))
+             (inc! at)
+             (br next)]
+            [(and (= c #\.) (not point))
+             (set! point 1)
+             (set! float 1)
+             (inc! at)
+             (br next)]))))
+    (when (= count 0) (return 0))
+    (when (and (<u at end) (one-of (i32.load8_u at) #\e #\E))
+      (let ([exponent 0]
+            [down 0]
+            [any 0])
+        (inc! at)
+        (when (and (<u at end) (one-of (i32.load8_u at) #\+ #\-))
+          (set! down (= (i32.load8_u at) #\-))
+          (inc! at))
+        (while (and (<u at end) (digit? (i32.load8_u at)))
+          (set! exponent (min 100000 (+ (* exponent 10)
+                                        (- (i32.load8_u at) #\0))))
+          (set! any 1)
+          (inc! at))
+        (unless any (return 0))
+        (set! float 1)
+        (inc! power (if down (- 0 exponent) exponent))))
+    (when (<u at end) (return 0))
+    (cond
+      [float (float-form r digits power negative)]
+      [(not negative) (form-int (reader.fs r) digits)]
+      [(>u digits #x8000000000000000)
+       (reader-fail r "a number is below the least there is")]
+      [else (form-int (reader.fs r) (- 0 digits))])))
+
+;; Returns the number written in hex in the n bytes at `start`.
+(func (hex-form [r i32] [start i32] [n i32]) -> i32
+  (let ([value i64 0])
+    (when (or (= n 0) (> n 16))
+      (reader-fail r "#x takes one to sixteen hex digits"))
+    (for (i 0 n)
+      (let ([c (i32.load8_u (+ start i))])
+        (set! value
+              (+ (shl value 4)
+                 (i64 (cond
+                        [(digit? c) (- c #\0)]
+                        [(and (>= c #\a) (<= c #\f)) (- c 87)]
+                        [(and (>= c #\A) (<= c #\F)) (- c 55)]
+                        [else (reader-fail r "#x takes hex digits")]))))))
+    (form-int (reader.fs r) value)))
+
+;; Returns the character named in the n bytes at `start`: one that is
+;; written as itself, or one of a few with names.
+(func (char-form [r i32] [start i32] [n i32]) -> i32
+  (form-int
+   (reader.fs r)
+   (i64 (cond
+          [(and (= n 1) (< (i32.load8_u start) 128)) (i32.load8_u start)]
+          [(str-is? "space" start n) 32]
+          [(str-is? "newline" start n) 10]
+          [(str-is? "tab" start n) 9]
+          [(str-is? "nul" start n) 0]
+          [else (reader-fail r "#\\ is followed by no character it knows")]))))
+
+;;; ---------------------------------------------------------------- forms
+
+;; Returns the form that the n bytes at `start` are, which have no
+;; bracket, quote or space in them.
+(func (token-form [r i32] [start i32] [n i32]) -> i32
+  (let ([fs (reader.fs r)]
+        [c (i32.load8_u start)]
+        [c1 (if (>u n 1) (i32.load8_u offset=1 start) 0)])
+    (cond
+      [(= c #\#)
+       (cond
+         [(and (= n 2) (= c1 #\t)) (form-int fs 1)]
+         [(and (= n 2) (= c1 #\f)) (form-int fs 0)]
+         [(= c1 #\x) (hex-form r (+ start 2) (- n 2))]
+         [(= c1 #\\) (char-form r (+ start 2) (- n 2))]
+         [else (reader-fail r "a # begins nothing that is read")])]
+      [(str-is? "+inf.0" start n) (form-float fs +inf.0)]
+      [(str-is? "-inf.0" start n) (form-float fs -inf.0)]
+      [else
+       (let ([number (number-form r start n)])
+         (if number
+             number
+             (form-symbol fs (atom! (forms-atoms fs) start n))))])))
+
+;; Reads a symbol, a number or whatever else has no brackets.
+(func (read-token [r i32]) -> i32
+  (let ([start (reader.at r)])
+    ;; a character is written after #\, whatever it is, a bracket too
+    (when (and (= (reader-byte r) #\#)
+               (<u (+ start 2) (reader.end r))
+               (= (i32.load8_u offset=1 start) #\\))
+      (inc! (reader.at r) 3))
+    (while (not (delimiter? (reader-byte r)))
+      (reader-step r))
+    (token-form r start (- (reader.at r) start))))
+
+;; Returns the byte that \ and the letter e stand for in a string.
+(func (escaped-byte [r i32] [e i32]) -> i32
+  (case e
+    [(#\n) 10]
+    [(#\t) 9]
+    [(#\r) 13]
+    [(#\0) 0]
+    [(#\\ #\") e]
+    [else (reader-fail r "a \\ in a string escapes nothing it knows")]))
+
+;; Goes past the end of a line that a \ ends inside a string, and the
+;; next line's indent: the string carries on from there.
+(func (string-carries-on [r i32])
+  (while (one-of (reader-byte r) 32 9 13)
+    (reader-step r))
+  (unless (= (reader-byte r) 10)
+    (reader-fail r "a \\ in a string is followed by a space"))
+  (inc! (reader.line r))
+  (reader-step r)
+  (while (one-of (reader-byte r) 32 9)
+    (reader-step r)))
+
+;; Reads a string, past its opening quote.
+(func (read-string [r i32]) -> i32
+  (let ([out (reader.scratch r)]
+        [line (reader.line r)])
+    (text-clear! out)
+    (loop next
+      (let ([c (reader-byte r)])
+        (when (= c -1)
+          (reader-fail-at r line "a string that begins here never ends"))
+        (reader-step r)
+        (cond
+          [(= c #\")]
+          [(= c #\\)
+           (let ([e (reader-byte r)])
+             (if (one-of e 10 13 32 9)
+                 (string-carries-on r)
+                 (begin
+                   (reader-step r)
+                   (text-byte! out (escaped-byte r e)))))
+           (br next)]
+          [else
+           (when (= c 10) (inc! (reader.line r)))
+           (text-byte! out c)
+           (br next)])))
+    (form-string (reader.fs r) (text->str (forms-who (reader.fs r)) out))))
+
+;; Reads a list's forms, past its opening bracket, up to `close`.
+(func (read-list [r i32] [close i32]) -> i32
+  (let ([fs (reader.fs r)]
+        [line (reader.line r)]
+        [first 0]
+        [last 0])
+    (loop next
+      (reader-skip r)
+      (let ([c (reader-byte r)])
+        (cond
+          [(= c -1)
+           (reader-fail-at r line "a list that begins here never ends")]
+          [(= c close) (reader-step r)]
+          [(one-of c #\) #\])
+           (reader-fail r "a bracket is closed by one of the other kind")]
+          [else
+           (let ([at-line (reader.line r)]
+                 [pair (form-cons fs (read-any r) 0 at-line)])
+             (if last
+                 (form-set-cdr! last pair)
+                 (set! first pair))
+             (set! last pair))
+           (br next)])))
+    first))
+
+;; Reads a form, which there must be.
+(func (read-any [r i32]) -> i32
+  (reader-skip r)
+  (let ([fs (reader.fs r)])
+    (case (reader-byte r)
+      [(-1) (reader-fail r "the text ends where a form should be")]
+      [(#\()
+       (reader-step r)
+       (read-list r #\))]
+      [(#\[)
+       (reader-step r)
+       (read-list r #\])]
+      [(#\) #\])
+       (reader-fail r "a bracket closes what was never opened")]
+      [(#\")
+       (reader-step r)
+       (read-string r)]
+      [(#\')
+       (reader-step r)
+       (let ([line (reader.line r)])
+         (form-cons fs (form-symbol-named fs "quote")
+                    (form-cons fs (read-any r) 0 line)
+                    line))]
+      [else (read-token r)])))
+
+;; Returns the next form, or read-end if there are no more, and the line
+;; it begins on.
+(func (read-form [r i32]) -> (i32 i32)
+  (reader-skip r)
+  (let ([line (reader.line r)])
+    (values (if (= (reader-byte r) -1) read-end (read-any r))
+            line)))

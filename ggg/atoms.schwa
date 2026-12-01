@@ -5,8 +5,8 @@
 ;;;
 ;;;   (atoms-new who)          an empty table, in memory that `who` gives
 ;;;   (atom! t bytes n)        the atom of the name in the n bytes at
-;;;                            `bytes`: a new one if the name is new
-;;;   (atom-of-str! t s)       the same, of a string
+;;;                            `bytes`: a new one if the name is new. Of
+;;;                            a string, (atom! t (str-span s))
 ;;;   (atom-find t bytes n)    the name's atom if it has one, or -1
 ;;;   (atom-str t atom)        an atom's name, as a string
 ;;;   (atoms-count t)          how many there are: they are 0, 1, 2, ...
@@ -17,8 +17,7 @@
 (library (ggg atoms)
   (layer 0)
   (import (ggg heap) (ggg base) (ggg vec))
-  (export atoms-new atoms-free! atom! atom-of-str! atom-find atom-str
-          atoms-count))
+  (export atoms-new atoms-free! atom! atom-find atom-str atoms-count))
 
 (layout atoms
   [names (bytes vec-bytes)]             ; each atom's name, a string
@@ -75,8 +74,7 @@
   (set! (atoms.room t) (shl (atoms.room t) 1))
   (set! (atoms.index t) (atoms-index-new (atoms.who t) (atoms.room t)))
   (for (atom 0 (atoms-count t))
-    (let ([s (atom-str t atom)])
-      (i32.store (atoms-slot t (str-bytes s) (str-len s)) (+ atom 1)))))
+    (i32.store (atoms-slot t (str-span (atom-str t atom))) (+ atom 1))))
 
 (func (atom-find [t i32] [bytes i32] [n i32]) -> i32
   (- (i32.load (atoms-slot t bytes n)) 1))
@@ -92,6 +90,3 @@
     (when (>u (shl (+ atom 1) 1) (atoms.room t))
       (atoms-grow t))
     atom))
-
-(func (atom-of-str! [t i32] [s i32]) -> i32
-  (atom! t (str-bytes s) (str-len s)))

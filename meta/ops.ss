@@ -16,18 +16,27 @@
      (def! 'name (make-op 'name (lambda args body ...) #f *lib*))]))
 
 ;; Returns the one type that the nodes with a type have, or lit if all
-;; are literals.
+;; are literals. A string is the i32 that its address is.
 (define (common-type who nodes)
   (let loop ([nodes nodes] [t 'lit])
     (cond
       [(null? nodes) t]
       [(lit? (car nodes)) (loop (cdr nodes) t)]
-      [(not (value-type? (node-type (car nodes))))
-       (schwa-error "~a: an operand has no value" who)]
-      [(or (eq? t 'lit) (eq? t (node-type (car nodes))))
-       (loop (cdr nodes) (node-type (car nodes)))]
-      [else (schwa-error "~a: ~a and ~a don't mix" who t
-                       (node-type (car nodes)))])))
+      [else
+       (let ([nt (if (str? (car nodes)) 'i32 (node-type (car nodes)))])
+         (cond
+           [(values-type? nt)
+            (schwa-error "~a: an operand has several values" who)]
+           [(not (value-type? nt))
+            (schwa-error "~a: an operand has no value" who)]
+           ;; an operator can't tell a vector's lanes, which its
+           ;; instructions say by their names
+           [(eq? nt 'v128)
+            (schwa-error "~a: a vector's instruction says its lanes, as \
+                          f32x4.add does"
+                         who)]
+           [(or (eq? t 'lit) (eq? t nt)) (loop (cdr nodes) nt)]
+           [else (schwa-error "~a: ~a and ~a don't mix" who t nt)]))])))
 
 ;; Returns the instruction over a and b that their type calls for:
 ;; int-op or float-op, either of which may be #f. Two literals are worked
@@ -156,6 +165,18 @@
 (define-op (ceil x) (unary 'ceil ceiling #f 'ceil x))
 (define-op (trunc x) (unary 'trunc truncate #f 'trunc x))
 (define-op (nearest x) (unary 'nearest round #f 'nearest x))
+
+;;; ---------------------------------------------------------------- strings
+
+;; (str+ string ...) is the strings joined into one, as the module is
+;; built: they are ones written in the code, or constants.
+(define-op (str+ . parts)
+  (for-each
+   (lambda (p)
+     (unless (str? p)
+       (schwa-error "str+: a string isn't known as the module is built")))
+   parts)
+  (make-node (apply string-append (map node-wat parts)) 'str))
 
 ;;; ---------------------------------------------------------------- comparing
 

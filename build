@@ -27,8 +27,13 @@ case "${1:-all}" in
   test)
     scheme --script tests/sources.ss
     scheme --script tests/meta.ss
+    scheme --script tests/instrs.ss
+    node -e 'new WebAssembly.Module(
+      require("fs").readFileSync("out/instrs.wasm"))'
+    echo "the engine takes every instruction as the tables have it"
     scheme --script meta/build.ss tests/units.schwa
-    node tools/test.mjs out/units.wasm ;;
+    node tools/test.mjs out/units.wasm
+    tests/programs.sh ;;
   demo)
     "$0" all
     mkdir -p demo

@@ -17,12 +17,20 @@ for (const [name, f] of Object.entries(exports)) {
   if (!trap && !name.startsWith('test:')) continue;
   ran++;
   let result;
+  // what a test that must trap says as it stops is no news
+  const log = console.log;
+  if (trap) console.log = () => {};
   try {
     result = f();
     if (trap) result = 'it returned, and should have trapped';
   } catch (e) {
-    result = trap && e instanceof WebAssembly.RuntimeError ? 0 : String(e);
+    // a trap is a RuntimeError; what the module threw and nothing in it
+    // caught is an Exception, which is never what a test is for
+    result = trap && e instanceof WebAssembly.RuntimeError ? 0
+      : e instanceof WebAssembly.Exception ? 'it threw, and nothing caught it'
+      : String(e);
   }
+  console.log = log;
   if (result !== 0) {
     failed++;
     console.log(`FAIL ${name.slice(5)}: ` +

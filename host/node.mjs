@@ -1,14 +1,17 @@
 // host/node.mjs - Node's host for a module of the stack: what a module
 // can be given where there is no screen. It provides the groups "host"
-// (a log, the time) and "file" of ggg/host.schwa, and stands in for any
-// other function a module imports with one that does nothing, so that a
-// module that draws can still be run for what it computes.
+// (a log, the time), "args" and "file" of ggg/host.schwa, and stands in
+// for any other function a module imports with one that does nothing,
+// so that a module that draws can still be run for what it computes.
 
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 
 // Returns the imports for a compiled module. `memory` is a function that
-// returns the module's memory, which exists only once it is instantiated.
-export function nodeImports(module, memory) {
+// returns the module's memory, which exists only once it is instantiated;
+// `args` is the arguments a program is run with, as strings.
+export function nodeImports(module, memory, args = []) {
+  const encoded = args.map((a) => new TextEncoder().encode(a));
+
   // A string in the module's memory: its length, then its UTF-8.
   const decoder = new TextDecoder();
   function string(at) {
@@ -20,6 +23,13 @@ export function nodeImports(module, memory) {
     host: {
       log: (s) => console.log(string(s)),
       now: () => Date.now(),
+    },
+    args: {
+      count: () => encoded.length,
+      size: (i) => encoded[i]?.length ?? 0,
+      read(i, at) {
+        if (encoded[i]) new Uint8Array(memory().buffer, at).set(encoded[i]);
+      },
     },
     file: {
       size(path) {

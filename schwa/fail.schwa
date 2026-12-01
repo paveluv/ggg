@@ -1,0 +1,31 @@
+;;; schwa/fail.schwa — what the compiler does with a mistake in what it
+;;; is given: it throws one, which says what is wrong and where. Nothing
+;;; is built after a mistake, so the work stops there; whoever asked for
+;;; it catches the mistake and says it as it likes. A program on the
+;;; command line writes it and returns a status; an app shows it, and
+;;; carries on.
+;;;
+;;; What the compiler was making when it threw is left as it was. It
+;;; makes it in an arena, which whoever catches the mistake frees.
+
+(library (schwa fail)
+  (layer 100)
+  (import (ggg base))
+  (export mistake fail fail-at mistake-text))
+
+;; What is wrong, as a string; and the file and the line it is in, or 0
+;; and 0 where it is in no file.
+(tag (mistake [message i32] [path i32] [line i32]))
+
+(func (fail [message i32]) -> never
+  (throw mistake message 0 0))
+
+;; The same, of a line of a file.
+(func (fail-at [path i32] [line i32] [message i32]) -> never
+  (throw mistake message path line))
+
+;; Returns a mistake as the line that says it, in the frame's memory.
+(func (mistake-text [message i32] [path i32] [line i32]) -> i32
+  (if path
+      (string-of (str path) ":" (int line) ": " (str message))
+      message))

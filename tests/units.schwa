@@ -16,6 +16,9 @@
           (ggg atoms)
           (ggg host)
           (ggg file)
+          (schwa fail)
+          (schwa forms)
+          (schwa reader)
           (ggg math)
           (internals (ggg gfx))
           (internals (ggg shell))
@@ -217,21 +220,21 @@
 
 (test atom-tables
   (let ([t (atoms-new 0)]
-        [a (atom-of-str! t "alpha")]
-        [b (atom-of-str! t "beta")])
+        [a (atom! t (str-span "alpha"))]
+        [b (atom! t (str-span "beta"))])
     (check (= a 0))
     (check (= b 1))
-    (check (= (atom-of-str! t "alpha") 0))
+    (check (= (atom! t (str-span "alpha")) 0))
     (check (= (atoms-count t) 2))
     (check (str=? (atom-str t 1) "beta"))
     (check (= (atom-find t (str-bytes "gamma") 5) -1))
     ;; enough names for the index to grow several times
     (for (i 0 500)
       (frame-reset!)
-      (check (= (atom-of-str! t (string-of "n" (int i))) (+ i 2))))
+      (check (= (atom! t (str-span (string-of "n" (int i)))) (+ i 2))))
     (check (= (atoms-count t) 502))
     (frame-reset!)
-    (check (= (atom-of-str! t (string-of "n" (int 123))) 125))
+    (check (= (atom! t (str-span (string-of "n" (int 123)))) 125))
     (check (str=? (atom-str t 125) "n123"))
     (atoms-free! t)))
 
@@ -364,6 +367,555 @@
   (let ([v (vec-new 0 4)])
     (vec-push-i32! v 1)
     (drop (vec-at v 1))))
+
+;; A function may return several values. They are named with let, set
+;; to places with set!, or given to a call that takes as many.
+(func (div-rem [a i32] [b i32]) -> (i32 i32)
+  (values (/ a b) (rem a b)))
+
+(func (three) -> (i32 f32 i64)
+  (values 1 2.5 3))
+
+(func (sum-of [a i32] [b i32] [c i32]) -> i32
+  (+ a b c))
+
+;; One of two pairs, by a test: an if may have several values too.
+(func (ordered [a i32] [b i32]) -> (i32 i32)
+  (if (< a b)
+      (values a b)
+      (values b a)))
+
+(func (swapped [a i32] [b i32]) -> (i32 i32)
+  (return b a))
+
+(var pair-first i32 0)
+(signature (two-of-one [x i32]) -> (i32 i32))
+
+(func (twice-and-thrice [x i32]) -> (i32 i32)
+  (values (* 2 x) (* 3 x)))
+
+(test several-values
+  (let ([(q r) (div-rem 17 5)]
+        [(a b c) (three)])
+    (check (= q 3))
+    (check (= r 2))
+    (check (= a 1))
+    (check (= b 2.5))
+    (check (= c 3))
+    ;; a call's values are given to another's parameters, in order
+    (check (= (sum-of (div-rem 17 5) 10) 15))
+    (check (= (sum-of 10 (div-rem 17 5)) 15))
+    ;; set to variables
+    (set! (values q r) (div-rem 100 7))
+    (check (= q 14))
+    (check (= r 2))
+    (set! (values q r) (ordered 9 4))
+    (check (and (= q 4) (= r 9)))
+    (set! (values q r) (swapped 1 2))
+    (check (and (= q 2) (= r 1)))
+    ;; set to a global and a place in memory
+    (frame-reset!)
+    (let ([p (frame-alloc 8)])
+      (set! (values pair-first (i32.load p)) (div-rem 29 6))
+      (check (= pair-first 4))
+      (check (= (i32.load p) 5)))
+    ;; let go
+    (drop (div-rem 1 1))
+    ;; through a function's value
+    (set! (values q r)
+          (two-of-one (function two-of-one twice-and-thrice) 5))
+    (check (and (= q 10) (= r 15)))))
+
+;; A jump may carry the value of the block that it leaves; the first
+;; that does says what the block's value is.
+
+;; Returns the first whole number whose square is over n.
+(func (root-over [n i32]) -> i32
+  (block found
+    (let ([i 1])
+      (loop next
+        (when (> (* i i) n) (br found i))
+        (inc! i)
+        (br next)))))
+
+;; br_if leaves with the value if the test holds, and leaves it here if
+;; it doesn't.
+(func (capped [x i32] [most i32]) -> i32
+  (block out
+    (drop (br_if out most (> x most)))
+    x))
+
+(func (in-order [a i32] [b i32]) -> (i32 i32)
+  (block out
+    (when (< a b) (br out a b))
+    (values b a)))
+
+;; A number that a jump carries takes the type that the block's place
+;; wants.
+(func (half-or-zero [x f32]) -> f32
+  (block out
+    (when (< x 0.0) (br out 0))
+    (* x 0.5)))
+
+;; A loop that only a return leaves needs no value after it.
+(func (count-to [n i32]) -> i32
+  (let ([i 0])
+    (loop next
+      (when (= i n) (return i))
+      (inc! i)
+      (br next))))
+
+(func (count-while [n i32]) -> i32
+  (let ([i 0])
+    (while 1
+      (when (= i n) (return i))
+      (inc! i))))
+
+;; br_table leaves the block that an index picks: 10, 20 or 30 for 0, 1
+;; or anything else.
+(func (table-of [i i32]) -> i32
+  (block other
+    (block one
+      (block zero
+        (br_table zero one other i))
+      (return 10))
+    (return 20))
+  30)
+
+;; And carries a value there, as any jump may.
+(func (table-carries [i i32]) -> i32
+  (+ 1 (block outer
+         (+ 100 (block inner
+                  (br_table inner outer 7 i))))))
+
+(test jumps
+  (check (= (root-over 0) 1))
+  (check (= (root-over 99) 10))
+  (check (= (root-over 100) 11))
+  (check (= (capped 3 10) 3))
+  (check (= (capped 30 10) 10))
+  (let ([(a b) (in-order 9 4)])
+    (check (and (= a 4) (= b 9))))
+  (let ([(a b) (in-order 4 9)])
+    (check (and (= a 4) (= b 9))))
+  (check (= (half-or-zero 3.0) 1.5))
+  (check (= (half-or-zero -3.0) 0.0))
+  (check (= (count-to 12) 12))
+  (check (= (count-while 12) 12))
+  (check (= (table-of 0) 10))
+  (check (= (table-of 1) 20))
+  (check (= (table-of 2) 30))
+  (check (= (table-of -1) 30))
+  (check (= (table-carries 0) 108))
+  (check (= (table-carries 1) 8))
+  (check (= (table-carries 99) 8)))
+
+;; A case runs the clause that has its index among its keys. Keys that
+;; are close together are found through a table.
+(func (case-close [i i32]) -> i32
+  (case i
+    [(0) 10]
+    [(1 2) 20]
+    [(3) 30]
+    [(5) 50]
+    [else -1]))
+
+;; Keys that are far apart are found by a test each; a character is its
+;; number.
+(func (bracket-kind [c i32]) -> i32
+  (case c
+    [(#\( #\[) 1]
+    [(#\) #\]) 2]
+    [(#\") 3]
+    [else 0]))
+
+;; A table need not begin at 0.
+(func (case-below-zero [i i32]) -> i32
+  (case i
+    [(-2) 1]
+    [(-1) 2]
+    [(0) 3]
+    [(1) 4]
+    [else 0]))
+
+(const kind-a 7)
+(const kind-b 8)
+(var case-noted i32 0)
+
+;; A case with no else does nothing where no key fits, and a key may be
+;; a constant's name.
+(func (case-note [k i32])
+  (case k
+    [(kind-a) (inc! case-noted 1)]
+    [(kind-b) (inc! case-noted 10)]))
+
+(func (case-note-close [k i32])
+  (case k
+    [(1) (inc! case-noted 100)]
+    [(2) (inc! case-noted 1000)]
+    [(3) (inc! case-noted 10000)]
+    [(4) (inc! case-noted 100000)]))
+
+;; A clause may leave the function, beside clauses that have a value.
+(func (case-leaves [i i32]) -> i32
+  (+ 1 (case i
+         [(0) (return 100)]
+         [(1) 5]
+         [(2) 6]
+         [(3) 7]
+         [else 0])))
+
+(func (case-pair [i i32]) -> (i32 i32)
+  (case i
+    [(0) (values 1 2)]
+    [(1) (values 3 4)]
+    [else (values 0 0)]))
+
+;; Where the index is known as the module is built, a case is the clause
+;; that it picks.
+(macro (word-for n)
+  (case n
+    [(1) 111]
+    [(2) 222]
+    [else 0]))
+
+(test cases
+  (check (= (case-close -1) -1))
+  (check (= (case-close 0) 10))
+  (check (= (case-close 1) 20))
+  (check (= (case-close 2) 20))
+  (check (= (case-close 3) 30))
+  (check (= (case-close 4) -1))
+  (check (= (case-close 5) 50))
+  (check (= (case-close 6) -1))
+  (check (= (case-close #x40000000) -1))
+  (check (= (bracket-kind #\() 1))
+  (check (= (bracket-kind #\[) 1))
+  (check (= (bracket-kind #\]) 2))
+  (check (= (bracket-kind #\") 3))
+  (check (= (bracket-kind #\a) 0))
+  (check (= (case-below-zero -3) 0))
+  (check (= (case-below-zero -2) 1))
+  (check (= (case-below-zero 0) 3))
+  (check (= (case-below-zero 1) 4))
+  (check (= (case-below-zero 2) 0))
+  (case-note 7)
+  (case-note 8)
+  (case-note 9)
+  (check (= case-noted 11))
+  (case-note-close 0)
+  (case-note-close 2)
+  (case-note-close 4)
+  (case-note-close 5)
+  (check (= case-noted 101011))
+  (check (= (case-leaves 0) 100))
+  (check (= (case-leaves 2) 7))
+  (check (= (case-leaves 9) 1))
+  (let ([(a b) (case-pair 1)])
+    (check (and (= a 3) (= b 4))))
+  (check (= (word-for 2) 222))
+  (check (= (word-for 5) 0)))
+
+;; A tail call takes the place of the function that makes it, so that
+;; two functions can call one another a million deep.
+(func (even-down? [n i32]) -> i32
+  (if (= n 0)
+      1
+      (return_call odd-down? (- n 1))))
+
+(func (odd-down? [n i32]) -> i32
+  (if (= n 0)
+      0
+      (return_call even-down? (- n 1))))
+
+;; The same through a function's value: the sum of 1 to n, as an i32
+;; holds it.
+(signature (summer [n i32] [sum i32] [self i32]) -> i32)
+
+(func (sum-down [n i32] [sum i32] [self i32]) -> i32
+  (if (= n 0)
+      sum
+      (return_call summer self (- n 1) (+ sum n) self)))
+
+(var tails-noted i32 0)
+
+(func (note-tail)
+  (inc! tails-noted))
+
+(func (note-two-tails)
+  (note-tail)
+  (return_call note-tail))
+
+(test tail-calls
+  (check (even-down? 1000000))
+  (check (not (even-down? 999999)))
+  (check (= (sum-down 100 0 (function summer sum-down)) 5050))
+  (check (= (sum-down 1000000 0 (function summer sum-down)) 1784293664))
+  (note-two-tails)
+  (check (= tails-noted 2)))
+
+;; A throw goes to the nearest try around it that catches its tag, out
+;; of as many functions as are between them, and the tag's values go
+;; with it.
+(tag (too-big [value i32] [most i32]))
+(tag (nothing-there))
+(tag (off-by [x f32] [wide i64]))
+
+(func (small [x i32]) -> i32
+  (when (> x 100) (throw too-big x 100))
+  (when (= x 0) (throw nothing-there))
+  x)
+
+(func (sum-small [a i32] [b i32]) -> i32
+  (+ (small a) (small b)))
+
+;; The sum, or how far over the first that is too big was, as a number
+;; below zero; -1000 for any other exception.
+(func (sum-or-over [a i32] [b i32]) -> i32
+  (try
+    (sum-small a b)
+    (catch (too-big value most) (- most value))
+    (catch_all -1000)))
+
+;; A value that isn't wanted is _.
+(func (most-allowed [x i32]) -> i32
+  (try
+    (small x)
+    (catch (too-big _ most) most)))
+
+(var tries-noted i32 0)
+
+;; A try with no value: its clauses are statements.
+(func (note-try [x i32])
+  (try
+    (drop (small x))
+    (inc! tries-noted 1)
+    (catch (nothing-there) (inc! tries-noted 10))
+    (catch_all (inc! tries-noted 100))))
+
+;; A clause throws on what it caught, to a try further out.
+(func (noted-and-on [x i32]) -> i32
+  (try
+    (small x)
+    (catch (too-big _ _)
+      (inc! tries-noted 1000)
+      (rethrow))
+    (catch_all
+      (inc! tries-noted 10000)
+      (rethrow))))
+
+(func (caught-further-out [x i32]) -> i32
+  (try
+    (noted-and-on x)
+    (catch (too-big value _) (- 0 value))
+    (catch (nothing-there) -1)))
+
+;; The forms tried, and a clause, may leave the function.
+(func (leaves-early [x i32]) -> i32
+  (try
+    (when (= (small x) 7) (return 70))
+    (catch (too-big _ _) (return -1)))
+  x)
+
+;; A try may have several values, and a tag may carry any types.
+(func (thrown-pair [x f32]) -> (f32 i64)
+  (try
+    (when (> x 1.0) (throw off-by (- x 1.0) 5))
+    (values x 0)
+    (catch (off-by by wide) (values by wide))))
+
+;; A try in a loop, left by a jump from the forms tried.
+(func (first-too-big [from i32]) -> i32
+  (let ([i from])
+    (block found
+      (loop next
+        (try
+          (drop (small i))
+          (catch (too-big value _) (br found value)))
+        (inc! i 50)
+        (br next)))))
+
+;; try_table, as WAT has it: what is caught jumps to a block, carrying
+;; the tag's values.
+(func (table-caught [x i32]) -> i32
+  (block other
+    (let ([(value most)
+           (block big
+             (try_table (catch too-big big) (catch_all other)
+               (return (small x))))])
+      (return (- value most))))
+  -3)
+
+(test exceptions
+  (check (= (sum-or-over 3 4) 7))
+  (check (= (sum-or-over 3 130) -30))
+  (check (= (sum-or-over 150 130) -50))
+  (check (= (sum-or-over 3 0) -1000))
+  (check (= (most-allowed 5) 5))
+  (check (= (most-allowed 500) 100))
+  (note-try 5)
+  (check (= tries-noted 1))
+  (note-try 0)
+  (check (= tries-noted 11))
+  (note-try 500)
+  (check (= tries-noted 111))
+  (set! tries-noted 0)
+  (check (= (caught-further-out 9) 9))
+  (check (= (caught-further-out 900) -900))
+  (check (= tries-noted 1000))
+  (check (= (caught-further-out 0) -1))
+  (check (= tries-noted 11000))
+  (check (= (leaves-early 7) 70))
+  (check (= (leaves-early 8) 8))
+  (check (= (leaves-early 800) -1))
+  (let ([(a b) (thrown-pair 0.5)])
+    (check (and (= a 0.5) (= b 0))))
+  (let ([(a b) (thrown-pair 3.5)])
+    (check (and (= a 2.5) (= b 5))))
+  (check (= (first-too-big 1) 101))
+  (check (= (table-caught 6) 6))
+  (check (= (table-caught 600) 500))
+  (check (= (table-caught 0) -3)))
+
+;; A trap is not an exception: nothing catches one.
+(test-trap traps-are-not-caught
+  (try
+    (unreachable)
+    (catch_all (nop))))
+
+;; A v128 is a vector: 128 bits that an instruction reads as lanes, four
+;; floats or sixteen bytes or what its name says. It is a value like the
+;; others, kept in variables and memory and passed to functions.
+(func (lanes-sum [v v128]) -> f32
+  (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
+     (f32x4.extract_lane 2 v) (f32x4.extract_lane 3 v)))
+
+;; Returns the sum of the n floats at p, four at a time, and then what
+;; is left of them one at a time.
+(func (sum-floats [p i32] [n i32]) -> f32
+  (let ([sums (f32x4.splat 0.0)]
+        [i 0])
+    (while (<= (+ i 4) n)
+      (set! sums (f32x4.add sums (v128.load (+ p (shl i 2)))))
+      (inc! i 4))
+    (let ([sum (lanes-sum sums)])
+      (while (< i n)
+        (inc! sum (f32.load (+ p (shl i 2))))
+        (inc! i))
+      sum)))
+
+(func (one-of-two [first i32] [a v128] [b v128]) -> v128
+  (if first a b))
+
+(func (negated-and-sum [a v128]) -> (v128 f32)
+  (values (f32x4.neg a) (lanes-sum a)))
+
+;; Four things side by side, a vector to a field.
+(layout four-dots [x v128] [y v128] [lit i32])
+
+(test vector-lanes
+  (frame-reset!)
+  (let ([p (frame-alloc 64)]
+        [a (v128.const f32x4 1.0 2.0 3.0 4.0)]
+        [b (f32x4.splat 10.0)]
+        [c (f32x4.mul a b)]
+        [none v128])
+    (check (= (f32x4.extract_lane 0 c) 10.0))
+    (check (= (f32x4.extract_lane 3 c) 40.0))
+    (check (= (lanes-sum c) 100.0))
+    (check (not (v128.any_true none)))
+    (set! c (f32x4.replace_lane 1 c -5.0))
+    (check (= (f32x4.extract_lane 1 c) -5.0))
+    ;; a vector written out, in each shape, and read in another
+    (let ([k (v128.const i32x4 1 -2 3 -4)]
+          [wide (v128.const i64x2 #x100000000 -1)]
+          [halves (v128.const f64x2 0.5 -2.25)]
+          [bytes (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 -15)]
+          [shorts (v128.const i16x8 0 1 2 3 4 5 6 65535)])
+      (check (= (i32x4.extract_lane 1 k) -2))
+      (check (= (i32x4.extract_lane 1 (i32x4.abs k)) 2))
+      (check (= (i32x4.bitmask k) 10))
+      (check (= (i16x8.extract_lane_u 2 k) #xfffe))
+      (check (= (i16x8.extract_lane_s 2 k) -2))
+      (check (= (i8x16.extract_lane_u 0 k) 1))
+      (check (= (i64x2.extract_lane 0 wide) #x100000000))
+      (check (= (i64x2.extract_lane 1 wide) -1))
+      (check (= (f64x2.extract_lane 1 halves) -2.25))
+      (check (= (i8x16.extract_lane_s 15 bytes) -15))
+      (check (= (i8x16.extract_lane_u 15 bytes) 241))
+      (check (= (i16x8.extract_lane_u 7 shorts) 65535))
+      (check (= (i32x4.extract_lane 0 (i32x4.shl k 4)) 16))
+      (check (= (i32x4.extract_lane 2 (i32x4.trunc_sat_f32x4_s a)) 3))
+      (check (= (f32x4.extract_lane 3 (f32x4.convert_i32x4_s k)) -4.0)))
+    ;; a compare leaves a mask, which chooses lanes of two vectors
+    (let ([over (f32x4.gt a (f32x4.splat 2.5))])
+      (check (= (i32x4.bitmask over) 12))
+      (check (v128.any_true over))
+      (check (not (i32x4.all_true over)))
+      (check (= (lanes-sum (v128.bitselect a b over)) 27.0)))
+    ;; sixteen bytes chosen from two vectors: a's floats, the last first
+    (let ([back (i8x16.shuffle 12 13 14 15 8 9 10 11 4 5 6 7 0 1 2 3 a b)])
+      (check (= (f32x4.extract_lane 0 back) 4.0))
+      (check (= (f32x4.extract_lane 3 back) 1.0)))
+    ;; in memory
+    (v128.store p a)
+    (check (= (f32.load offset=8 p) 3.0))
+    (set! (v128.load offset=16 p) b)
+    (check (= (f32.load offset=28 p) 10.0))
+    (check (= (lanes-sum (v128.load p)) 10.0))
+    (check (= (lanes-sum (v128.load32_splat offset=4 p)) 8.0))
+    (check (= (lanes-sum (v128.load32_zero offset=12 p)) 4.0))
+    ;; one lane read from memory, and one written to it
+    (set! c (v128.load32_lane offset=8 0 p c))
+    (check (= (f32x4.extract_lane 0 c) 3.0))
+    (v128.store32_lane offset=32 3 p a)
+    (check (= (f32.load offset=32 p) 4.0))
+    ;; through an if, a select, a function and a layout's fields
+    (check (= (lanes-sum (one-of-two 1 a b)) 10.0))
+    (check (= (lanes-sum (one-of-two 0 a b)) 40.0))
+    (check (= (lanes-sum (select a b 0)) 40.0))
+    (let ([(minus sum) (negated-and-sum a)])
+      (check (= sum 10.0))
+      (check (= (lanes-sum minus) -10.0)))
+    (let ([dots (frame-alloc (size-of four-dots))])
+      (check (= (size-of four-dots) 48))
+      (set! (four-dots.x dots) a)
+      (set! (four-dots.y dots) (f32x4.neg a))
+      (check (= (lanes-sum (f32x4.add (four-dots.x dots)
+                                      (four-dots.y dots)))
+                0.0)))
+    ;; a relaxed one: a times b, and c
+    (check (= (lanes-sum (f32x4.relaxed_madd a b a)) 110.0))
+    ;; many floats summed, four at a time
+    (let ([q (frame-alloc 40)])
+      (for (i 0 10)
+        (f32.store (+ q (shl i 2)) (f32 (+ i 1))))
+      (check (= (sum-floats q 10) 55.0))
+      (check (= (sum-floats q 3) 6.0)))))
+
+;; A string that is known as the module is built can be named, joined
+;; with others, and written over several lines; it is placed in memory
+;; if something uses it.
+(const greeting "hello")
+(const greeting-twice (str+ greeting ", " greeting))
+(const long-text "one line, \
+                  carried on")
+(var greeting-kept i32 greeting)
+
+(test strings-known
+  (check (str=? greeting "hello"))
+  (check (= greeting "hello"))
+  (check (str=? greeting-twice "hello, hello"))
+  (check (str=? long-text "one line, carried on"))
+  (check (= greeting-kept greeting))
+  (check (str=? (str+ "a" "b" "c") "abc"))
+  (check (= (str-len greeting-twice) 12))
+  ;; a string's bytes and their number, for what takes those
+  (check (= (bytes-hash (str-span greeting))
+            (bytes-hash (str-bytes "hello") 5)))
+  (let ([(bytes n) (str-span "abc")])
+    (check (= n 3))
+    (check (= (i32.load8_u bytes) #\a))))
 
 ;; A load is a place: set! stores where it reads.
 (test load-places
@@ -600,6 +1152,124 @@
     (check (= (str-byte s 22) #\0))
     (check (= (str-byte s 25) 10))
     (check (= (str-byte s 52) #\1))))
+
+;;; ---------------------------------------------------------------- the reader
+;;; The compiler's own, in schwa. That it reads every file of the tree as
+;;; Chez's reader does is checked apart (tests/programs.sh).
+
+;; Returns the next form, without the line it began on.
+(func (read-one [r i32]) -> i32
+  (let ([(form line) (read-form r)])
+    form))
+
+;; Returns the form at place i of a list.
+(func (form-nth [f i32] [i i32]) -> i32
+  (for (k 0 i)
+    (set! f (form-cdr f)))
+  (form-car f))
+
+(test reader-forms
+  (let ([a (arena-new)]
+        [fs (forms-new a (atoms-new a))]
+        [r (reader-new
+            fs
+            "(alpha 12 -3 #x1f 1.5 \"s\\n\" 'q [b ()])\n  \
+             beta ; rest\n #\\a"
+            "a test")]
+        [(f line) (read-form r)])
+    (check (= line 1))
+    (check (= (form-kind f) kind-pair))
+    (check (= (form-length f) 8))
+    ;; a name has one symbol, whoever makes it
+    (check (= (form-car f) (form-symbol-named fs "alpha")))
+    (check (str=? (form-name fs (form-car f)) "alpha"))
+    (check (= (form-int-value (form-nth f 1)) 12))
+    (check (= (form-int-value (form-nth f 2)) -3))
+    (check (= (form-int-value (form-nth f 3)) 31))
+    (check (= (form-float-value (form-nth f 4)) 1.5))
+    (check (str=? (form-str (form-nth f 5)) "s\n"))
+    (check (= (form-car (form-nth f 6)) (form-symbol-named fs "quote")))
+    (check (= (form-nth (form-nth f 6) 1) (form-symbol-named fs "q")))
+    (check (= (form-length (form-nth f 7)) 2))
+    (check (= (form-kind (form-nth (form-nth f 7) 1)) kind-nil))
+    ;; the next forms, and the lines they begin on
+    (set! (values f line) (read-form r))
+    (check (= line 2))
+    (check (= f (form-symbol-named fs "beta")))
+    (set! (values f line) (read-form r))
+    (check (= line 3))
+    (check (= (form-int-value f) 97))
+    (check (= (read-one r) read-end))
+    (arena-free! a)))
+
+;; A float is read as the float that Chez reads of the same digits: these
+;; numbers are compared with ones that Chez built into this module.
+(test reader-floats
+  (let ([a (arena-new)]
+        [fs (forms-new a (atoms-new a))]
+        [r (reader-new
+            fs
+            "3.141592653589793 2e-6 0.1 1e22 -7.5e-3 100 -0.0 +inf.0 .5 6."
+            "a test")])
+    (check (= (form-float-value (read-one r)) 3.141592653589793))
+    (check (= (form-float-value (read-one r)) 2e-6))
+    (check (= (form-float-value (read-one r)) 0.1))
+    (check (= (form-float-value (read-one r)) 1e22))
+    (check (= (form-float-value (read-one r)) -7.5e-3))
+    (check (= (form-kind (read-one r)) kind-int))
+    (check (= (i64.reinterpret_f64 (form-float-value (read-one r)))
+              #x8000000000000000))
+    (check (= (form-float-value (read-one r)) +inf.0))
+    (check (= (form-float-value (read-one r)) 0.5))
+    (check (= (form-float-value (read-one r)) 6.0))
+    (arena-free! a)))
+
+;; What isn't one of the others is a symbol, whatever it looks like.
+(test reader-symbols
+  (let ([a (arena-new)]
+        [fs (forms-new a (atoms-new a))]
+        [r (reader-new fs "- -> ... +x 1+ set! <=u i32.load8_u offset=4"
+                       "a test")])
+    (for (i 0 9)
+      (check (= (form-kind (read-one r)) kind-symbol)))
+    (check (= (read-one r) read-end))
+    (arena-free! a)))
+
+;; Returns the mistake that reading a text's first form makes, and the
+;; line it is said to be on, or 0 and 0 if it makes none. What was read
+;; before the mistake is in an arena, and goes with it.
+(func (read-mistake [text i32]) -> (i32 i32)
+  (let ([a (arena-new)]
+        [message 0]
+        [line 0])
+    (try
+      (drop (read-form (reader-new (forms-new a (atoms-new a)) text
+                                   "a test")))
+      (catch (mistake what _ where)
+        (set! message what)
+        (set! line where)))
+    (arena-free! a)
+    (values message line)))
+
+(macro (check-mistake text line message)
+  (let ([(said where) (read-mistake text)])
+    (check (and said (str=? said message)))
+    (check (= where line))))
+
+(test reader-mistakes
+  (check-mistake "(a (b)" 1 "a list that begins here never ends")
+  (check-mistake "\n(a]" 2 "a bracket is closed by one of the other kind")
+  (check-mistake ")" 1 "a bracket closes what was never opened")
+  (check-mistake "\n\n \"abc" 3 "a string that begins here never ends")
+  (check-mistake "\"\\q\"" 1 "a \\ in a string escapes nothing it knows")
+  ;; more digits than a float is read exactly from are refused, not
+  ;; rounded
+  (check-mistake "3.14159265358979323" 1
+                 "a float this long or this big isn't read exactly yet")
+  (check-mistake "3.14159265358979323846" 1 "a number has too many digits")
+  ;; and what reads well makes none
+  (let ([(said where) (read-mistake "(a b)")])
+    (check (= said 0))))
 
 ;;; ---------------------------------------------------------------- libraries
 ;;; The kit in tests/fixtures is two libraries, each with a helper of its

@@ -1,0 +1,15 @@
+;;; tests/args.schwa — a command-line program, for the test of programs:
+;;; it writes its arguments, one to a line, to the file that its first
+;;; argument names, and returns how many it was given (./build test).
+
+(library (tests args)
+  (import (ggg heap) (ggg base) (ggg text) (ggg file) (ggg program)))
+
+(func (main) -> i32
+  (let ([out (text-new 0)])
+    (for (i 1 (arg-count))
+      (text-str! out (arg 0 i))
+      (text-byte! out 10))
+    (unless (file-save (arg 0 0) (text->str 0 out))
+      (return -1))
+    (arg-count)))

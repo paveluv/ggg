@@ -195,6 +195,65 @@
 (check-user "a signature has no body" "has no body" '()
   '(signature (op [a i32]) -> i32 a))
 
+(check-user "a call of a function that never returns is any value" #f
+  '()
+  '(func (stop) -> never (unreachable))
+  '(func (f [n i32]) -> f32 (if n 1.5 (stop))))
+(check-user "one that says so must not come to an end" "never to return"
+  '()
+  '(func (stop [n i32]) -> never (drop n)))
+(check-user "nor return" "never to return" '()
+  '(func (stop) -> never (return)))
+(check-user "a literal beside a jump has the type its place wants" #f '()
+  '(func (stop) -> never (unreachable))
+  '(func (f [n i32]) -> i64 (if n 5 (stop))))
+
+;;; ---------------------------------------------------------------- values
+
+(define two '(func (two) -> (i32 i32) (values 1 2)))
+
+(check-user "a function returns several values" #f '()
+  two
+  '(func (f) -> i32 (let ([(a b) (two)]) (+ a b))))
+(check-user "as many as it says" "wants (i32 i32)" '()
+  '(func (two) -> (i32 i32) 1))
+(check-user "names take as many values as there are" "names 3 values" '()
+  two
+  '(func (f) -> i32 (let ([(a b c) (two)]) a)))
+(check-user "several values are not left unused" "unused" '()
+  two
+  '(func (f) (two)))
+(check-user "an operator takes one value" "several values" '()
+  two
+  '(func (f) -> i32 (+ (two) 1)))
+(check-user "a call is given as many values as it takes" "takes 1" '()
+  two
+  '(func (one [a i32]) -> i32 a)
+  '(func (f) -> i32 (one (two))))
+(check-user "and of its types" "is given (i32 i32)" '()
+  two
+  '(func (mixed [a f32] [b f32]) -> f32 a)
+  '(func (f) -> f32 (mixed (two))))
+
+;;; ---------------------------------------------------------------- strings
+
+(check-user "a constant may be a string" #f '()
+  '(const name "schwa")
+  '(const both (str+ name " and " name))
+  '(func (f) -> i32 both))
+(check-user "str+ joins what is known" "isn't known" '()
+  '(func (f [s i32]) -> i32 (str+ "a" s)))
+(check-user "a size is a number" "is a string" '()
+  '(buffer room "big"))
+(check "a string that nothing uses takes no memory" #f
+  (lambda ()
+    (let ([before *static-top*])
+      (library! '(tests meta wordy) '()
+        '(const unused "a string that is never used anywhere at all")
+        '(func (f) -> i32 5))
+      (unless (= *static-top* before)
+        (error 'check "an unused string took memory")))))
+
 ;;; ---------------------------------------------------------------- layouts
 
 (check-user "a field may have any name, size too" #f '()
@@ -294,6 +353,150 @@
   '(sin x x))
 (check-body "names are defined" "not defined" 'f32
   '(+ x nowhere))
+
+;;; ---------------------------------------------------------------- jumps
+
+(check-body "a jump names a block around it" "no block" #f
+  '(br nowhere))
+(check-body "a macro's block is not its user's" "no block" #f
+  '(while n (br out)))
+(check-body "a block's jumps carry the same" "carries nothing" #f
+  '(drop (block out (br_if out n) (br out 1))))
+(check-body "a block's end leaves what its jumps carry" "the end of" 'f32
+  '(block out (when n (br out n)) x))
+(check-body "a block with a value is not left with none" "carries nothing"
+  'f32
+  '(block out (br_if out n) x))
+(check-body "a jump back to a loop carries nothing" "back to the loop" #f
+  '(loop top (br top 1)))
+(check-body "the blocks of a br_table want the same" "carries nothing" #f
+  '(drop (block a (block b (br_if b n) (br_table a b 1 n)) 5)))
+(check-body "a loop that nothing leaves needs no value after it" #f 'f32
+  '(loop top (when n (return x)) (br top)))
+
+(check-body "a case's key is there once" "twice" #f
+  '(case n [(1) (nop)] [(2 1) (nop)]))
+(check-body "a case's key is known as the module is built" "must be known"
+  #f
+  '(case n [(n) (nop)]))
+(check-body "a case's clauses agree" "clauses" 'f32
+  '(case n [(1) x] [else n]))
+(check-body "a case with no else has no value" "unused" 'i32
+  '(case n [(1) 5]))
+(check-body "a case of a known index looks at one clause" #f 'f32
+  '(case 1 [(1) x] [(2) (nowhere)]))
+
+(check-body "a tail call returns what its function does" "return_call" 'i32
+  '(return_call sin x))
+(check-body "a tail call of the function's own type" #f 'f32
+  '(return_call sin x))
+
+;;; ---------------------------------------------------------------- exceptions
+
+(define (check-throws what words result . body)
+  (check-user what words '((ggg math))
+    '(tag (oops [code i32] [at f32]))
+    '(tag (quiet))
+    `(func (f [x f32] [n i32]) ,@(if result `(-> ,result) '()) ,@body)))
+
+(check-throws "a throw is given what its tag carries" "takes 2" #f
+  '(throw oops n))
+(check-throws "a throw's values have the tag's types" "wants i32" #f
+  '(throw oops x x))
+(check-throws "a throw stands where a value is wanted" #f 'f32
+  '(if n x (throw oops n x)))
+(check-throws "only a tag is thrown" "not a tag" #f
+  '(throw sin n))
+(check-throws "a catch names what its tag carries" "are named" 'i32
+  '(try n (catch (oops code) code)))
+(check-throws "a catch's variables have the tag's types" "don't mix" 'i32
+  '(try n (catch (oops code at) (+ code at))))
+(check-throws "a try's forms and clauses agree" "clauses" 'i32
+  '(try n (catch (oops code at) at)))
+(check-throws "a tag is caught once" "twice" 'i32
+  '(try n (catch (oops _ _) 1) (catch (oops _ _) 2)))
+(check-throws "catch_all comes last" "comes last" 'i32
+  '(try n (catch_all 1) (catch (quiet) 2)))
+(check-throws "a try catches something" "catches nothing" 'i32
+  '(try n))
+(check-throws "rethrow is in a clause" "no clause" #f
+  '(rethrow))
+(check-throws "a clause may throw on what it caught" #f 'i32
+  '(try n (catch (quiet) (rethrow)) (catch_all (rethrow))))
+(check-throws "what a try_table catches goes to a block around it"
+  "no block" #f
+  '(try_table here (catch quiet here) (nop)))
+(check-throws "a catch's block takes the tag's values" "carries" #f
+  '(block out (br_if out n) (try_table (catch oops out) (nop))))
+
+;;; ---------------------------------------------------------------- vectors
+
+;; The vector instructions are those that the proposals list, each with
+;; the number it has there (tests/simd-opcodes.txt), and no others.
+(define simd-listed
+  (call-with-input-file "tests/simd-opcodes.txt"
+    (lambda (port)
+      (let loop ([rows '()])
+        (let ([line (get-line port)])
+          (cond
+            [(eof-object? line) (reverse rows)]
+            [(char=? (string-ref line 0) #\;) (loop rows)]
+            [else
+             (let ([in (open-input-string line)])
+               (let* ([name (read in)]
+                      [number (symbol->string (read in))])
+                 (loop (cons (cons name
+                                   (string->number
+                                    (substring number 2
+                                               (string-length number))
+                                    16))
+                             rows))))]))))))
+
+(check "every vector instruction has its number" #f
+  (lambda ()
+    (for-each
+     (lambda (row)
+       (unless (eqv? (simd-number (car row)) (cdr row))
+         (errorf 'simd "~s is ~s here, and ~s as listed" (car row)
+                 (simd-number (car row)) (cdr row))))
+     simd-listed)))
+
+(check "and there are no others" #f
+  (lambda ()
+    (define (count table)
+      (length (filter (lambda (name) (simd-number name))
+                      (vector->list (hashtable-keys table)))))
+    (let ([here (+ (count *instrs*) (count *memory-instrs*)
+                   (count *lane-instrs*) (length simd-specials))])
+      (unless (= here (length simd-listed))
+        (errorf 'simd "~a vector instructions here, and ~a listed" here
+                (length simd-listed))))))
+
+(define (check-vector what words result . body)
+  (check-user what words '((ggg math))
+    `(func (f [v v128] [x f32] [n i32])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-vector "a vector's instruction takes vectors" #f 'v128
+  '(f32x4.add v (f32x4.splat x)))
+(check-vector "and not a number in a vector's place" "wants v128" 'v128
+  '(f32x4.add v x))
+(check-vector "a number can't be a vector" "can't be v128" 'v128
+  '(f32x4.add v 1.0))
+(check-vector "an operator doesn't know a vector's lanes" "its lanes" 'v128
+  '(+ v v))
+(check-vector "a lane is one that the shape has" "4 lanes" 'f32
+  '(f32x4.extract_lane 4 v))
+(check-vector "a lane is known as the module is built" "must be known" 'f32
+  '(f32x4.extract_lane n v))
+(check-vector "a vector written out has a number for each lane" "4 lanes"
+  'v128
+  '(v128.const i32x4 1 2 3))
+(check-vector "whose numbers fit its lanes" "doesn't fit" 'v128
+  '(v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 256))
+(check-vector "a shuffle's lanes are of two vectors" "32 lanes" 'v128
+  '(i8x16.shuffle 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 32 v v))
 
 (printf "~a of ~a meta checks pass\n" (- checked failed) checked)
 (exit (if (zero? failed) 0 1))
