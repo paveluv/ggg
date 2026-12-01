@@ -12,6 +12,8 @@
     padding: 2em; color: #ccd; font: 16px/1.5 sans-serif;
     text-align: center;
   }
+  /* over an app that stopped, whose last frame is still there */
+  #note.over { background: rgba(0, 0, 0, 0.75); }
 </style>
 <canvas id="screen"></canvas>
 <div id="note"></div>
@@ -43,10 +45,17 @@
   const query = new URLSearchParams(location.search);
   const app = query.get('app') ?? 'demos';
   document.title = app;
+  // An app that stops as it runs is said to have, over its last frame.
+  const stopped = (reason) => {
+    const note = document.getElementById('note');
+    note.className = 'over';
+    note.style.display = 'grid';
+    note.textContent = `${app} stopped: ${reason}`;
+  };
   try {
     window.ggg = await boot(document.getElementById('screen'),
                             `${modules}/${app}.wasm`,
-                            { headless: query.has('headless') });
+                            { headless: query.has('headless'), stopped });
     sessionStorage.removeItem('isolating');
   } catch (e) {
     if (!(e.needsIsolation && await isolate())) {

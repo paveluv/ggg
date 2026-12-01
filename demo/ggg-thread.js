@@ -7,14 +7,26 @@
 // A thread has the log, the time and threads of its own to start; what
 // draws is the first thread's, and does nothing here.
 
+// Why a module stopped, from what was thrown out of it: a trap says
+// what it is, as "memory access out of bounds" does, and what the module
+// threw itself and nothing in it caught has no more to say.
+export function why(e) {
+  return e instanceof WebAssembly.Exception
+    ? 'it threw something that nothing caught'
+    : e.message;
+}
+
 // Starts a thread of `module` on `memory`, to call the function whose
 // value is `body` with `arg`. It begins once the code that asked has
-// returned to the browser.
-export function startThread(module, memory, body, arg) {
+// returned to the browser. If the thread stops, by a trap or by what it
+// throws, `stopped` is told why: what it was at is half done, and what
+// waits for it may wait for good.
+export function startThread(module, memory, body, arg, stopped) {
   const worker = new Worker(import.meta.url, { type: 'module' });
-  worker.onerror = (e) => {
-    console.error(`ggg: a thread stopped: ${e.message}`);
+  worker.onmessage = ({ data }) => {
+    if (data.stopped) stopped?.(`a thread of it: ${data.stopped}`);
   };
+  worker.onerror = (e) => stopped?.(`a thread of it: ${e.message}`);
   worker.postMessage({ module, memory, body, arg });
 }
 
@@ -28,8 +40,9 @@ export function stringAt(memory, at) {
 }
 
 // What every thread of a module is given: a group of the host's
-// functions for each of "host" and "thread" (ggg/host.schwa).
-export function threadGroups(module, memory) {
+// functions for each of "host" and "thread" (ggg/host.schwa). `stopped`
+// is told if a thread that this one starts stops.
+export function threadGroups(module, memory, stopped) {
   return {
     host: {
       log: (s) => console.log(stringAt(memory(), s)),
@@ -38,7 +51,8 @@ export function threadGroups(module, memory) {
       error: WebAssembly.JSTag,
     },
     thread: {
-      start: (body, arg) => startThread(module, memory(), body, arg),
+      start: (body, arg) =>
+        startThread(module, memory(), body, arg, stopped),
       cores: () => navigator.hardwareConcurrency || 1,
     },
   };
@@ -65,10 +79,17 @@ export function importsOf(module, groups, shared) {
 if (typeof WorkerGlobalScope !== 'undefined'
     && self instanceof WorkerGlobalScope) {
   self.onmessage = async ({ data: { module, memory, body, arg } }) => {
-    const groups = threadGroups(module, () => memory);
-    const instance = await WebAssembly.instantiate(
-      module, importsOf(module, groups, memory));
-    instance.exports.thread(body, arg);
+    // whoever started this thread is told if it stops, or if one that
+    // it starts does
+    const stopped = (reason) => self.postMessage({ stopped: reason });
+    const groups = threadGroups(module, () => memory, stopped);
+    try {
+      const instance = await WebAssembly.instantiate(
+        module, importsOf(module, groups, memory));
+      instance.exports.thread(body, arg);
+    } catch (e) {
+      stopped(why(e));
+    }
     self.close();
   };
 }

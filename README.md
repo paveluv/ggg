@@ -785,6 +785,27 @@ An app may also have the engine keep structs and arrays for it, which
 the engine's collector takes back (see Schwa, above). They are not in
 the module's memory, and nothing of the stack's is made of them.
 
+## When a module stops
+
+A module stops as it runs when it traps, at a read or a write outside
+its memory, a divide by zero, an `unreachable`, a call of no function,
+or when it throws what nothing in it catches. WebAssembly unwinds it
+there, and what it was at is half done.
+
+- In a browser, the host (`host/ggg.js`) doesn't call an app again
+  once it has stopped, in a frame, at a key or the pointer, or in one
+  of its threads, and the page says so over its last frame, with why:
+  `fireflies stopped: memory access out of bounds`. An app that stops
+  before its first frame is said to be one that can't run.
+- In a session (`tools/repl.mjs`) the statement that stopped says why,
+  and the session goes on. What the statement had changed before it
+  stopped stays changed.
+
+A trap is all that is caught. A write through a stray address that
+lands inside the memory is no trap, and neither is a read at 0: the
+memory is one run of bytes, and only its end is watched. And a loop
+that never ends is never stopped.
+
 ## Where a module runs
 
 A module runs where the engine has everything that it uses, and not

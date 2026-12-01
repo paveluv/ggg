@@ -5,7 +5,7 @@
 // only as far as the vertex layout below; what records mean is the
 // shader's business, and the shader comes from the module.
 
-import { importsOf, stringAt, threadGroups } from './ggg-thread.js';
+import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
 
 const RECORD_BYTES = 32;
 const ATLAS_SIZE = 2048;
@@ -30,6 +30,11 @@ const KEYS = {
 // A module whose threads share its memory needs a page that is isolated
 // from other sites. Where the page isn't, the error thrown has
 // needsIsolation set, for the page to see to it (index.html).
+//
+// A module that stops as it runs, by a trap such as a read outside its
+// memory or by what it throws and doesn't catch, is not called again:
+// what it was at is half done. options.stopped is told why, for the
+// page to say, and state.stopped is the reason.
 export async function boot(canvas, url, options = {}) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error('This browser has no WebGPU adapter.');
@@ -68,6 +73,7 @@ export async function boot(canvas, url, options = {}) {
   let reader = null;            // who waits for the next frame's pixels
   const state = {
     exports: null, frames: 0, records: 0,
+    stopped: null,              // why the app stopped, if it has
     // Returns the next frame as { width, height, data }, data being its
     // pixels as RGBA bytes, row after row: what the GPU drew, for a test
     // or a picture.
@@ -312,8 +318,25 @@ export async function boot(canvas, url, options = {}) {
       maximum === undefined ? { initial }
         : { initial, maximum, shared: true });
   }
+  // The app has stopped: nothing of it is called from here on.
+  function stop(reason) {
+    if (state.stopped) return;
+    state.stopped = reason;
+    console.error(`ggg: the app stopped: ${reason}`);
+    options.stopped?.(reason);
+  }
+  // Calls a function of the app's, unless the app has stopped; and if
+  // it stops here, says so.
+  function call(f, ...args) {
+    if (state.stopped) return;
+    try {
+      f(...args);
+    } catch (e) {
+      stop(why(e));
+    }
+  }
   const groups = {
-    ...threadGroups(module, () => memory),
+    ...threadGroups(module, () => memory, stop),
     gpu: { shader, submit },
     font: { load: fontLoad, reset: fontReset },
   };
@@ -332,22 +355,27 @@ export async function boot(canvas, url, options = {}) {
   app['no-sleeping']?.();
 
   // The canvas has a device pixel for each pixel of the screen it
-  // covers, and the module is told its size in CSS's pixels.
-  function resize() {
+  // covers, and the module is told its size in CSS's pixels. Returns
+  // what it is told: its width, its height, and the pixels to one of
+  // CSS's.
+  function sized() {
     const scale = window.devicePixelRatio || 1;
     const w = Math.max(1, canvas.clientWidth);
     const h = Math.max(1, canvas.clientHeight);
     canvas.width = Math.max(1, Math.round(w * scale));
     canvas.height = Math.max(1, Math.round(h * scale));
-    app.resize(w, h, canvas.width / w);
+    return [w, h, canvas.width / w];
   }
-  resize();
+  // an app that stops before it has begun is the page's to say, as one
+  // that can't be loaded is: boot throws
+  app.resize(...sized());
   app.init();
-  new ResizeObserver(resize).observe(canvas);
+  new ResizeObserver(() => call(app.resize, ...sized())).observe(canvas);
 
   const pointer = (what) => (e) => {
     const box = canvas.getBoundingClientRect();
-    app.pointer(what, e.clientX - box.left, e.clientY - box.top, e.button);
+    call(app.pointer, what, e.clientX - box.left, e.clientY - box.top,
+         e.button);
   };
   canvas.addEventListener('pointermove', pointer(0));
   canvas.addEventListener('pointerdown', pointer(1));
@@ -355,13 +383,13 @@ export async function boot(canvas, url, options = {}) {
   window.addEventListener('keydown', (e) => {
     const key = KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
     if (!key || e.ctrlKey || e.metaKey || e.altKey) return;
-    app.key(key);
+    call(app.key, key);
     e.preventDefault();
   });
 
   function frame(t) {
-    app.frame(t);
-    requestAnimationFrame(frame);
+    call(app.frame, t);
+    if (!state.stopped) requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
   return state;

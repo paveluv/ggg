@@ -186,10 +186,14 @@ try {
     if (ran.exceptionDetails) throw new Error('--eval threw');
   }
   for (const s of steps) await step(s);
-  const runs = await send('Runtime.evaluate', { expression: '!!window.ggg' });
+  // an app that stopped draws no more, so there is no frame to wait for:
+  // what the page says of it is written in the picture's place
+  const runs = await send('Runtime.evaluate',
+                          { expression: '!!window.ggg && !ggg.stopped' });
   const state = await send('Runtime.evaluate', {
     expression: 'window.ggg ? JSON.stringify({ frames: ggg.frames, ' +
-      'records: ggg.records }) : document.body.innerText',
+      'records: ggg.records }) + (ggg.stopped ? "\\n" + ' +
+      'document.body.innerText.trim() : "") : document.body.innerText',
   });
   console.log(state.result.value);
   if (runs.result.value) {
