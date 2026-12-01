@@ -158,6 +158,46 @@
       (set! (fn.field f) (form-str (form-car (form-cdr rest))))
       (lib-define! (form-atom name) f line))))
 
+;; (alias name type) gives a type another name.
+(func (define-alias! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (alias name type)"))
+  (let ([atom (form-atom (form-car (form-cdr form)))])
+    (lib-define! atom
+                 (alias-new atom line
+                            (type-named (form-car (form-cdr (form-cdr form)))
+                                        line))
+                 line)))
+
+;; (string-file name "file") names a file's text as a string, the file
+;; being beside the library's own.
+(func (define-string-file! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol)
+               (= (form-kind (form-car (form-cdr (form-cdr form))))
+                  kind-string))
+    (fail-at c-path line "it is (string-file name \"file\")"))
+  (let ([atom (form-atom (form-car (form-cdr form)))]
+        [file (form-str (form-car (form-cdr (form-cdr form))))]
+        [path (text-new c-who)]
+        [slash (- (str-len c-path) 1)])
+    ;; the library's folder, a slash, and the file
+    (while (and (>= slash 0) (!= (str-byte c-path slash) #\/))
+      (dec! slash))
+    (text-bytes! path (str-bytes c-path) (max slash 0))
+    (text-byte! path #\/)
+    (text-str! path file)
+    (let ([text (file-string c-who (text->str c-who path))]
+          [k (konst-new atom line konst-ready)])
+      (when (= text 0)
+        (fail-at c-path line
+                 (string-of "there is no file "
+                            (str (text->str c-who path)))))
+      (set! (konst.what k) what-string)
+      (set! (konst.value k) (i64 text))
+      (lib-define! atom k line))))
+
 ;; (tag (name [value type] ...)) names a kind of exception, and says
 ;; what values one carries: (throw name value ...) throws one, and a try
 ;; catches it by the name.
@@ -313,9 +353,11 @@
       (let ([(bytes size) (data-bytes form line)])
         (set! (konst.form k) bytes)
         (set! (konst.size k) size))
+      ;; how many bytes it is, is known all the same
       (catch (later)
         (set! (konst.form k) form)
-        (set! (konst.size k) -1)))
+        (set! (konst.pending k) 1)
+        (set! (konst.size k) (data-size form))))
     (lib-define! atom k line)))
 
 ;; (layout name [field type] ...) describes a record in memory:
@@ -472,6 +514,8 @@
     [(w-inline) (define-inline! form line)]
     [(w-tag) (define-tag! form line)]
     [(w-host-tag) (define-host-tag! form line)]
+    [(w-alias) (define-alias! form line)]
+    [(w-string-file) (define-string-file! form line)]
     [(w-static-assert) (define-static-assert! form line)]
     [(w-export) (define-export! form line)]
     [(w-begin)
@@ -832,12 +876,22 @@
       (set! (vec-i32 fns i) (i32.load (+ sorted (shl i 2)))))
     given))
 
+;; Returns a row of n types as the module has them: a vector's lanes are
+;; schwa's to know, and a v128 there.
+(func (written-types [types i32] [n i32]) -> i32
+  (let ([out (mem-alloc c-who (max 4 (shl n 2)))])
+    (for (i 0 n)
+      (i32.store (+ out (shl i 2)) (wasm-of (i32.load (+ types (shl i 2))))))
+    out))
+
 ;; Returns the number in a module of the type of a function that takes
-;; `params` types, at `types`, and returns `result`, a type or several,
+;; `params` types, at `given`, and returns `result`, a type or several,
 ;; the type being added to the module's if none of them is it.
-(func (type-index! [m i32] [params i32] [types i32] [result i32]) -> i32
+(func (type-index! [m i32] [params i32] [given i32] [result i32]) -> i32
   (let ([all (wasm-module.types m)]
-        [(words results) (type-words result)])
+        [types (written-types given params)]
+        [(theirs results) (type-words result)]
+        [words (written-types theirs results)])
     (for (i 0 (vec-count all))
       (let ([t (vec-at all i)])
         (when (and (= (wasm-type.params t) params)
@@ -897,7 +951,7 @@
         [runs (mem-alloc c-who (max 8 (shl n 3)))]
         [count 0])
     (for (i 0 n)
-      (let ([type (i32.load offset=4 (vec-at locals i))]
+      (let ([type (wasm-of (i32.load offset=4 (vec-at locals i)))]
             [last (+ runs (shl (- count 1) 3))])
         (if (and count (= (i32.load offset=4 last) type))
             (i32.store last (+ (i32.load last) 1))
@@ -1000,7 +1054,7 @@
         (set! (def.index g) i)
         (at-line! (gvar.line g))
         (in-code! (gvar.lib g))
-        (set! (wasm-global.type w) (gvar.type g))
+        (set! (wasm-global.type w) (wasm-of (gvar.type g)))
         (set! (wasm-global.mut w) (gvar.mutable g))
         (set! (wasm-global.init w)
               (konst-instr (gvar.init g) (gvar.type g)

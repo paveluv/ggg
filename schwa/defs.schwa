@@ -19,7 +19,10 @@
    ;; types
    t-i32 t-i64 t-f32 t-f64 t-funcref t-externref t-exnref
    t-void t-never t-lit t-str
+   t-v128 t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2
    value-type? int-type? ref-type? type-name
+   lanes-type? float-lanes? lane-type lanes-count lane-bytes mask-lanes
+   wasm-of unify-types type-fits? types-fit?
    several? valued? several-of type-words same-types?
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
@@ -35,14 +38,14 @@
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
    def def-fn def-const def-field def-layout def-macro def-global def-sig
-   def-tag
+   def-tag def-alias
    fn fn-new
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
-   gvar gvar-new sig sig-new tagdef tag-new
+   gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    ;; names
-   lib-define! lib-ref name-atom dotted))
+   lib-define! lib-ref name-atom dotted dotted-op))
 
 ;;; ---------------------------------------------------------------- types
 
@@ -57,13 +60,59 @@
 (const t-funcref #x70)
 (const t-externref #x6f)
 (const t-exnref #x69)
-(consts 1 t-void t-never t-lit t-str)
+;; A vector is 128 bits, a v128 to WebAssembly whatever is in it. What
+;; its lanes are is a type of schwa's: sixteen bytes, eight i16s, four
+;; i32s or f32s, two i64s or f64s. A vector of lanes is written to the
+;; module as a v128, and a v128 stands where any lanes are wanted.
+(const t-v128 #x7b)
+(consts 1 t-void t-never t-lit t-str
+        t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2)
 
 (inline (ref-type? [t i32]) -> i32
   (one-of t t-funcref t-externref t-exnref))
 
+(inline (lanes-type? [t i32]) -> i32
+  (and (>= t t-i8x16) (<= t t-f64x2)))
+
+(inline (float-lanes? [t i32]) -> i32
+  (one-of t t-f32x4 t-f64x2))
+
 (inline (value-type? [t i32]) -> i32
-  (one-of t t-i32 t-i64 t-f32 t-f64 t-funcref t-externref t-exnref))
+  (or (and (>= t #x7b) (<= t #x7f))
+      (lanes-type? t)
+      (ref-type? t)))
+
+;; Returns the type that WebAssembly has for a type of schwa's.
+(inline (wasm-of [t i32]) -> i32
+  (if (lanes-type? t) t-v128 t))
+
+;; Returns the type of one lane's number, as a function takes or returns
+;; it: a lane narrower than an i32 is an i32 there.
+(func (lane-type [t i32]) -> i32
+  (case t
+    [(t-i8x16 t-i16x8 t-i32x4) t-i32]
+    [(t-i64x2) t-i64]
+    [(t-f32x4) t-f32]
+    [else t-f64]))
+
+;; How many lanes a lanes type has, and how many bytes each is.
+(func (lanes-count [t i32]) -> i32
+  (case t
+    [(t-i8x16) 16]
+    [(t-i16x8) 8]
+    [(t-i32x4 t-f32x4) 4]
+    [else 2]))
+
+(func (lane-bytes [t i32]) -> i32
+  (/u 16 (lanes-count t)))
+
+;; Returns the lanes that a compare of t's lanes leaves: whole numbers
+;; of the lanes' width, all ones where it held and zero where it didn't.
+(func (mask-lanes [t i32]) -> i32
+  (case t
+    [(t-f32x4) t-i32x4]
+    [(t-f64x2) t-i64x2]
+    [else t]))
 
 (inline (int-type? [t i32]) -> i32
   (one-of t t-i32 t-i64))
@@ -91,6 +140,47 @@
       (return 0)))
   1)
 
+;; Whether a value of type a can stand where one of type b is wanted. A
+;; v128 is any lanes, and any lanes a v128; several values fit if each
+;; does.
+(func (type-fits? [a i32] [b i32]) -> i32
+  (cond
+    [(= a b) 1]
+    [(and (several? a) (several? b))
+     (and (= (several.count a) (several.count b))
+          (types-fit? (+ a 4) (+ b 4) (several.count a)))]
+    [else
+     (or (and (= a t-v128) (lanes-type? b))
+         (and (= b t-v128) (lanes-type? a)))]))
+
+;; The same of two rows of n types.
+(func (types-fit? [a i32] [b i32] [n i32]) -> i32
+  (for (i 0 n)
+    (unless (type-fits? (i32.load (+ a (shl i 2)))
+                        (i32.load (+ b (shl i 2))))
+      (return 0)))
+  1)
+
+;; Returns the one type that a and b both are, or 0 if they are two. A
+;; v128 is any lanes, so beside a lanes type it is those lanes; two
+;; lanes types are two types. Several values are one type if each is.
+(func (unify-types [a i32] [b i32]) -> i32
+  (cond
+    [(= a b) a]
+    [(and (several? a) (several? b)
+          (= (several.count a) (several.count b)))
+     (let ([n (several.count a)]
+           [types (mem-alloc c-who (shl (several.count a) 2))])
+       (for (i 0 n)
+         (let ([t (unify-types (i32.load (+ a 4 (shl i 2)))
+                               (i32.load (+ b 4 (shl i 2))))])
+           (unless t (return 0))
+           (i32.store (+ types (shl i 2)) t)))
+       (several-of types n))]
+    [(and (= a t-v128) (lanes-type? b)) b]
+    [(and (= b t-v128) (lanes-type? a)) a]
+    [else 0]))
+
 ;; Returns the type that a row of types is together: no value of none,
 ;; a type of one, and of more the type of those several.
 (func (several-of [types i32] [count i32]) -> i32
@@ -107,17 +197,17 @@
     (vec-push-i32! c-severals s)
     s))
 
-;; A row of each value type by itself, from #x7f down.
-(data one-type i32
-  #x7f #x7e #x7d #x7c #x7b #x7a #x79 #x78 #x77 #x76 #x75 #x74 #x73 #x72
-  #x71 #x70 #x6f #x6e #x6d #x6c #x6b #x6a #x69)
+;; Each type by itself, a word for every number that a type is.
+(buffer one-type (* 4 128))
 
 ;; Returns the value types of a type, a word each, and how many: none of
 ;; what has no value, one of a value, and each of several.
 (func (type-words [t i32]) -> (i32 i32)
   (cond
     [(several? t) (values (+ t 4) (several.count t))]
-    [(value-type? t) (values (+ one-type (shl (- #x7f t) 2)) 1)]
+    [(value-type? t)
+     (i32.store (+ one-type (shl t 2)) t)
+     (values (+ one-type (shl t 2)) 1)]
     [else (values 0 0)]))
 
 ;; Returns a type as a message says it.
@@ -130,6 +220,13 @@
     [(t-funcref) "funcref"]
     [(t-externref) "externref"]
     [(t-exnref) "exnref"]
+    [(t-v128) "v128"]
+    [(t-i8x16) "i8x16"]
+    [(t-i16x8) "i16x8"]
+    [(t-i32x4) "i32x4"]
+    [(t-i64x2) "i64x2"]
+    [(t-f32x4) "f32x4"]
+    [(t-f64x2) "f64x2"]
     [(t-void) "no value"]
     [(t-never) "what never comes back"]
     [(t-str) "a string"]
@@ -319,7 +416,7 @@
 (def-record def)
 
 (consts 1 def-fn def-const def-field def-layout def-macro def-global
-        def-sig def-tag)
+        def-sig def-tag def-alias)
 
 ;; Returns a new definition of a kind, in the library being loaded: a
 ;; record of `size` bytes, all zeros but for what every one has.
@@ -393,7 +490,9 @@
   [what i32]
   [value i64]
   [form i32]
-  [size i32])
+  [size i32]
+  [pending i32])                        ; data whose bytes are not worked
+                                        ; out yet: `form` is its form
 
 (func (konst-new [atom i32] [line i32] [state i32]) -> i32
   (let ([k (def-new (size-of konst) def-const atom line)])
@@ -455,6 +554,14 @@
     (set! (sig.param-types s) types)
     (set! (sig.result s) result)
     s))
+
+;; Another name for a type.
+(def-record alias-def [type i32])
+
+(func (alias-new [atom i32] [line i32] [type i32]) -> i32
+  (let ([a (def-new (size-of alias-def) def-alias atom line)])
+    (set! (alias-def.type a) type)
+    a))
 
 ;; A tag is a kind of exception: the name that a throw and a catch
 ;; share, and the types of the values that one carries. A tag that the
@@ -545,6 +652,17 @@
 ;; none of them in the frame's memory: that is the program's, and a long
 ;; build would use it up.
 (var joining i32 0)
+
+;; Returns the instruction that is named a.b, b being n bytes, or -1 if
+;; none is.
+(func (dotted-op [a i32] [bytes i32] [n i32]) -> i32
+  (when (= joining 0) (set! joining (text-new 0)))
+  (text-clear! joining)
+  (text-str! joining a)
+  (text-byte! joining #\.)
+  (text-bytes! joining bytes n)
+  (let ([atom (atom-find c-atoms (text-start joining) (text-size joining))])
+    (if (>= atom 0) (word-instr atom) -1)))
 
 ;; Returns the name a.b, of two strings, or a.n if b is 0, as a string
 ;; of the compiler's own.

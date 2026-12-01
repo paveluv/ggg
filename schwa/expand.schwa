@@ -18,7 +18,7 @@
 ;;; begin, constants and memory that is laid out, instructions by their
 ;;; names, macros, blocks, loops and the jumps that leave them, case
 ;;; and return among them, globals, functions as values, inline
-;;; functions, several values at once, and exceptions.
+;;; functions, several values at once, exceptions, and vectors.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -32,7 +32,8 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
-  (export expand-fn! const-node const-whole data-bytes node lit? str?
+  (export expand-fn! const-node const-whole data-bytes data-size node lit?
+          str?
           label type-of-name konst-instr))
 
 ;; A form's name, for a message.
@@ -145,10 +146,100 @@
                  (i64-u (i32.reinterpret_f32 (f32 (lit-float n)))))]
     [(t-f64) (instr-with op-f64.const (i64.reinterpret_f64 (lit-float n)))]
     [else
-     (oops (if (ref-type? t)
-               (string-of "a number is not a reference, and "
-                          (str (type-name t)) " is wanted")
-               "a number is wanted where no value is"))]))
+     (cond
+       ;; a number where lanes are wanted is in every lane
+       [(lanes-type? t)
+        (let ([nodes (mem-alloc c-who 64)])
+          (for (k 0 (lanes-count t))
+            (i32.store (+ nodes (shl k 2)) n))
+          (lanes-const t nodes (lanes-count t)))]
+       [(= t t-v128)
+        (oops (string-of "a number can't be a v128, whose lanes aren't "
+                         "said: (f32x4 1.5) says them"))]
+       [(ref-type? t)
+        (oops (string-of "a number is not a reference, and "
+                         (str (type-name t)) " is wanted"))]
+       [else (oops "a number is wanted where no value is")])]))
+
+;; Returns the instruction that leaves a vector of lanes t written out,
+;; with a number for each lane: `count` nodes at `nodes`, each a number
+;; written out, or 0 for the number 0.
+(func (lanes-const [t i32] [nodes i32] [count i32]) -> i32
+  (let ([bytes (mem-alloc c-who 16)]
+        [size (lane-bytes t)]
+        [i (instr-new c-who op-v128.const)])
+    (unless (= count (lanes-count t))
+      (oops (string-of (str (type-name t)) " is " (int (lanes-count t))
+                       " lanes, and is given " (int count))))
+    (memory.fill bytes 0 16)
+    (for (k 0 count)
+      (let ([n (i32.load (+ nodes (shl k 2)))]
+            [at (+ bytes (* k size))])
+        (when n
+          (cond
+            [(= t t-f32x4) (f32.store at (f32 (lit-float n)))]
+            [(= t t-f64x2) (f64.store at (lit-float n))]
+            [else
+             (let ([v (node.value n)]
+                   [bits (i64 (* 8 size))])
+               (unless (and (node.whole n)
+                            (or (= size 8)
+                                (and (>= v (- 0 (shl 1 (- bits 1))))
+                                     (< v (shl 1 bits)))))
+                 (oops (string-of "a number doesn't fit a lane of "
+                                  (str (type-name t)))))
+               (case size
+                 [(1) (i32.store8 at (i32 v))]
+                 [(2) (i32.store16 at (i32 v))]
+                 [(4) (i32.store at (i32 v))]
+                 [else (i64.store at v)]))]))))
+    (set! (instr.a i) (i64.load bytes))
+    (set! (instr.b i) (i64.load offset=8 bytes))
+    i))
+
+;; Returns the instruction of lanes t that a name is: v128's, for the
+;; ones on bits, which are the same for any lanes; or -1.
+(func (lanes-op [t i32] [bytes i32] [n i32]) -> i32
+  (if (or (str-is? "and" bytes n) (str-is? "or" bytes n)
+          (str-is? "xor" bytes n) (str-is? "not" bytes n))
+      (dotted-op "v128" bytes n)
+      (dotted-op (type-name t) bytes n)))
+
+;; The same, where there must be one.
+(func (lanes-op! [who i32] [t i32] [bytes i32] [n i32]) -> i32
+  (let ([op (lanes-op t bytes n)])
+    (when (< op 0)
+      (oops (string-of (str who)
+                       ": WebAssembly has no instruction for it on "
+                       (str (type-name t)))))
+    op))
+
+;; Returns the lanes that an instruction's name begins with, i32x4 of
+;; i32x4.add, or 0 if it begins with none.
+(func (lanes-of-name [name i32]) -> i32
+  (unless (and (> (str-len name) 6) (= (str-byte name 5) #\.))
+    (return 0))
+  (unroll (k 0 6)
+    (when (str-is? (type-name (+ t-i8x16 k)) (str-bytes name) 5)
+      (return (+ t-i8x16 k))))
+  0)
+
+;; Returns the type of what a vector instruction leaves: the lanes that
+;; its name begins with, where it leaves a vector; of a compare of
+;; floats, the mask's. One whose name says v128 leaves a v128.
+(func (instr-lanes [op i32] [result i32]) -> i32
+  (let ([name (instr-name op)]
+        [lanes (lanes-of-name (instr-name op))]
+        [rest (+ (str-bytes (instr-name op)) 6)]
+        [n (- (str-len (instr-name op)) 6)])
+    (cond
+      [(or (!= result t-v128) (= lanes 0)) result]
+      [(and (float-lanes? lanes)
+            (or (str-is? "eq" rest n) (str-is? "ne" rest n)
+                (str-is? "lt" rest n) (str-is? "gt" rest n)
+                (str-is? "le" rest n) (str-is? "ge" rest n)))
+       (mask-lanes lanes)]
+      [else lanes])))
 
 ;; The type that a number takes where nothing says: a whole one is an
 ;; i32, and a float an f32.
@@ -191,7 +282,7 @@
        (if (and (node.last n) (jump? (node.last n)))
            (values (node.first n) (node.last n))
            (row-add! (node.first n) (node.last n) (op-on op-unreachable)))]
-      [(= nt t) (values (node.first n) (node.last n))]
+      [(type-fits? nt t) (values (node.first n) (node.last n))]
       [(= nt t-void)
        (oops (string-of (str who) " wants " (str (type-name t))
                         ", and has no value"))]
@@ -206,7 +297,7 @@
 ;; 32 bits.
 (func (block-word [t i32]) -> i64
   (cond
-    [(value-type? t) (i64 t)]
+    [(value-type? t) (i64 (wasm-of t))]
     [(several? t) (shl (i64-u t) 32)]
     [else type-none]))
 
@@ -472,11 +563,14 @@
             (oops (string-of (str who) ": an operand has no value")))
           (when (ref-type? nt)
             (oops (string-of (str who) ": a reference is not a number")))
-          (cond
-            [(= t t-lit) (set! t nt)]
-            [(!= t nt)
-             (oops (string-of (str who) ": " (str (type-name t)) " and "
-                              (str (type-name nt)) " don't mix"))]))))
+          (let ([both (if (= t t-lit) nt (unify-types t nt))])
+            (unless both
+              (oops (string-of (str who) ": " (str (type-name t)) " and "
+                               (str (type-name nt)) " don't mix")))
+            (set! t both)))))
+    (when (= t t-v128)
+      (oops (string-of (str who) ": nothing says the lanes of its vector: "
+                       "(f32x4 v) says them")))
     t))
 
 ;; Where a type has no instruction for an operator.
@@ -527,6 +621,25 @@
         [t (common-type who a b)])
     (while (!= (word binary-words row) op-word)
       (inc! row))
+    (when (lanes-type? t)
+      ;; the instruction of those lanes that is named as the one on
+      ;; whole numbers is, or as the one on floats: its own kind first.
+      ;; A compare leaves a mask.
+      (let ([op -1])
+        (unroll (k 0 2)
+          (let ([scalar (word (if (= (float-lanes? t) (= k 0))
+                                  binary-f32s
+                                  binary-i32s)
+                              row)])
+            (when (and (< op 0) (>= scalar 0))
+              (set! op (lanes-op t (+ (str-bytes (instr-name scalar)) 4)
+                                 (- (str-len (instr-name scalar)) 4))))))
+        (when (< op 0)
+          (oops (string-of (str who)
+                           ": WebAssembly has no instruction for it on "
+                           (str (type-name t)))))
+        (return (node-of (if (word binary-results row) (mask-lanes t) t)
+                         (op-on op (co a t who) (co b t who))))))
     (if (= t t-lit)
         (fold who (word binary-hows row) a b)
         (let ([op (word (case t
@@ -567,6 +680,9 @@
            (node-float (- (lit-float x))))]
       [(not (value-type? t)) (oops "-: an operand has no value")]
       [(ref-type? t) (oops "-: a reference is not a number")]
+      [(lanes-type? t)
+       (node-of t (op-on (lanes-op! "-" t (str-span "neg")) (co x t "-")))]
+      [(= t t-v128) (node-of t (co x (common-type "-" x x) "-"))]
       [(int-type? t)
        (node-of t (op-on (int-op t sub) (instr-with (int-op t const) 0)
                          (co x t "-")))]
@@ -594,6 +710,24 @@
 (func (pick [op-word i32] [a i32] [b i32]) -> i32
   (let ([who (atom-str c-atoms op-word)]
         [t (common-type who a b)])
+    ;; of vectors they are instructions, which for whole numbers say
+    ;; whether the numbers have a sign
+    (when (lanes-type? t)
+      (let ([op (if (float-lanes? t)
+                    (case op-word
+                      [(w-min) (lanes-op t (str-span "min"))]
+                      [(w-max) (lanes-op t (str-span "max"))]
+                      [else -1])
+                    (case op-word
+                      [(w-min) (lanes-op t (str-span "min_s"))]
+                      [(w-max) (lanes-op t (str-span "max_s"))]
+                      [(w-min-u) (lanes-op t (str-span "min_u"))]
+                      [else (lanes-op t (str-span "max_u"))]))])
+        (when (< op 0)
+          (oops (string-of (str who)
+                           ": WebAssembly has no instruction for it on "
+                           (str (type-name t)))))
+        (return (node-of t (op-on op (co a t who) (co b t who))))))
     (unless (int-type? t)
       (return (binary op-word a b)))
     (let ([(set-a get-a) (once a t who)]
@@ -663,6 +797,8 @@
            [(w-ceil) (node-float (ceil v))]
            [(w-trunc) (node-float (trunc v))]
            [else (node-float (nearest v))]))]
+      [(lanes-type? t)
+       (node-of t (op-on (lanes-op! who t (str-span who)) (co x t who)))]
       [(int-type? t)
        (oops (string-of (str who) ": not for " (str (type-name t))))]
       [else
@@ -721,6 +857,88 @@
          (when (< op 0)
            (oops (string-of (str who) ": not from " (str (type-name t)))))
          (node-of to (op-on op (co x t who))))])))
+
+;;; A lanes type's name gives a value those lanes. (f32x4 x) is:
+;;;
+;;;   - of a number, the number in every lane;
+;;;   - of a v128, the same vector, its lanes now said: no instruction;
+;;;   - of an i32x4, its whole numbers as floats, and (i32x4 x) of an
+;;;     f32x4 its floats as whole numbers, as (f32 n) and (i32 x) are of
+;;;     one.
+;;;
+;;; (f32x4 a b c d) is a vector of the four. (v128 x) is a vector with
+;;; its lanes forgotten, which any lanes can then be said of: that is how
+;;; the same bits are read as other lanes, (i32x4 (v128 x)).
+
+;; A vector of lanes `to` from a node for each lane: those that are
+;; known as the module is built are written out, and the others put in.
+(func (lanes-of [to i32] [nodes i32] [count i32]) -> i32
+  (let ([lane (lane-type to)]
+        [who (type-name to)]
+        [known (mem-alloc c-who 64)]
+        [any 0]
+        [filled 0])
+    (for (i 0 count)
+      (let ([n (word nodes i)])
+        (i32.store (+ known (shl i 2)) (if (lit? n) n 0))
+        (when (lit? n) (set! any 1))))
+    (set! filled
+          (if any
+              (lanes-const to known count)
+              (op-on (lanes-op! who to (str-span "splat"))
+                     (co (word nodes 0) lane who))))
+    (for (i (if any 0 1) count)
+      (let ([n (word nodes i)])
+        (unless (lit? n)
+          (let ([put (op-on (lanes-op! who to (str-span "replace_lane"))
+                            filled (co n lane who))])
+            (set! (instr.a put) (i64 i))
+            (set! filled put)))))
+    (node-of to filled)))
+
+(func (to-lanes [op-word i32] [nodes i32] [count i32]) -> i32
+  (let ([to (case op-word
+              [(w-i8x16) t-i8x16]
+              [(w-i16x8) t-i16x8]
+              [(w-i32x4 w-i32x4-u) t-i32x4]
+              [(w-i64x2) t-i64x2]
+              [(w-f32x4 w-f32x4-u) t-f32x4]
+              [else t-f64x2])]
+        [who (atom-str c-atoms op-word)]
+        [x (word nodes 0)]
+        [t (node.type x)])
+    (cond
+      [(> count 1)
+       (unless (and (= count (lanes-count to))
+                    (not (one-of op-word w-f32x4-u w-i32x4-u)))
+         (oops (string-of (str who) " takes one value, or one for each of "
+                          "its lanes")))
+       (lanes-of to nodes count)]
+      [(lit? x) (node-of to (lit-instr x to))]
+      [(= t to) x]
+      ;; a v128 is given its lanes, by no instruction
+      [(= t t-v128) (node-new to (node.first x) (node.last x))]
+      [(= t (lane-type to))
+       (node-of to (op-on (lanes-op! who to (str-span "splat"))
+                          (co x t who)))]
+      [(and (= to t-f32x4) (= t t-i32x4))
+       (node-of to (op-on (if (= op-word w-f32x4)
+                              op-f32x4.convert_i32x4_s
+                              op-f32x4.convert_i32x4_u)
+                          (co x t who)))]
+      [(and (= to t-i32x4) (= t t-f32x4))
+       (node-of to (op-on (if (= op-word w-i32x4)
+                              op-i32x4.trunc_sat_f32x4_s
+                              op-i32x4.trunc_sat_f32x4_u)
+                          (co x t who)))]
+      [(lanes-type? t)
+       (oops (string-of (str who) ": from " (str (type-name t))
+                        ", say which instruction; or (v128 x), to read "
+                        "the same bits as other lanes"))]
+      [else
+       (oops (string-of (str who) ": a lane is an "
+                        (str (type-name (lane-type to))) ", and is given "
+                        (str (type-name t))))])))
 
 ;; (str+ part ...) is the parts joined into one string, as the module
 ;; is built: strings written in the code, constants, and whole numbers
@@ -805,14 +1023,41 @@
          a]
         [(w-and w-or) (and-or op-word nodes 0 count)]
         [(w-not w-abs w-sqrt w-floor w-ceil w-trunc w-nearest
-          w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u)
+          w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u w-v128)
          (unless (= count 1)
            (oops (string-of (str who) " takes one")))
          (case op-word
            [(w-not) (not1 a)]
            [(w-abs) (abs1 a)]
            [(w-sqrt w-floor w-ceil w-trunc w-nearest) (unary op-word a)]
+           ;; a vector with its lanes forgotten
+           [(w-v128)
+            (unless (or (= (node.type a) t-v128)
+                        (lanes-type? (node.type a)))
+              (oops (string-of "v128: " (str (type-name (node.type a)))
+                               " is not a vector")))
+            (node-new t-v128 (node.first a) (node.last a))]
            [else (convert op-word a)])]
+        [(w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2 w-f32x4-u
+          w-i32x4-u)
+         (to-lanes op-word nodes count)]
+        ;; a shift of a vector's lanes is by one count, an i32, for all
+        ;; of them
+        [(w-shl w-shr w-shr-u)
+         (unless (= count 2)
+           (oops (string-of (str who) " takes two")))
+         (if (lanes-type? (node.type a))
+             (let ([t (node.type a)])
+               (node-of t (op-on (case op-word
+                                   [(w-shl)
+                                    (lanes-op! who t (str-span "shl"))]
+                                   [(w-shr)
+                                    (lanes-op! who t (str-span "shr_s"))]
+                                   [else
+                                    (lanes-op! who t (str-span "shr_u"))])
+                                 (co a t who)
+                                 (co (word nodes 1) t-i32 who))))
+             (binary op-word a (word nodes 1)))]
         [else
          (unless (= count 2)
            (oops (string-of (str who) " takes two")))
@@ -838,7 +1083,8 @@
          (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))]
         [(konst-data)
          ;; data whose bytes waited for memory is worked out now
-         (when (= (konst.size k) -1)
+         (when (konst.pending k)
+           (set! (konst.pending k) 0)
            (let ([(bytes size) (data-bytes (konst.form k) (konst.line k))])
              (set! (konst.form k) bytes)
              (set! (konst.size k) size)))
@@ -896,6 +1142,21 @@
 (func (const-whole [form i32] [who i32]) -> i64
   (const-whole-in form 0 who))
 
+;; How many bytes one value of data of a kind is, or 0 for no kind.
+(func (data-unit [kind i32]) -> i32
+  (if (form-id? kind)
+      (case (form-atom kind)
+        [(w-u8) 1]
+        [(w-i32 w-f32) 4]
+        [(w-i64 w-f64) 8]
+        [else 0])
+      0))
+
+;; How many bytes (data name type value ...) is.
+(func (data-size [form i32]) -> i32
+  (* (data-unit (form-car (form-cdr (form-cdr form))))
+     (form-length (form-cdr (form-cdr (form-cdr form))))))
+
 ;; Returns the bytes of (data name type value ...), and how many: the
 ;; values one after another, each as its type has it. A string, among
 ;; i32s, is its address, which places it: where memory may not be
@@ -903,13 +1164,7 @@
 (func (data-bytes [form i32] [line i32]) -> (i32 i32)
   (let ([kind (form-car (form-cdr (form-cdr form)))]
         [values (form-cdr (form-cdr (form-cdr form)))]
-        [size (if (form-id? kind)
-                  (case (form-atom kind)
-                    [(w-u8) 1]
-                    [(w-i32 w-f32) 4]
-                    [(w-i64 w-f64) 8]
-                    [else 0])
-                  0)]
+        [size (data-unit kind)]
         [count (form-length values)]
         [bytes (mem-alloc c-who (max 8 (* size count)))])
     (when (= size 0) (oops "data is of u8, i32, i64, f32 or f64"))
@@ -973,7 +1228,7 @@
           [else
            (let ([(theirs many) (type-words nt)])
              (when (> many (- count at)) (miscount who count 1))
-             (unless (same-types? theirs (+ types (shl at 2)) many)
+             (unless (types-fit? theirs (+ types (shl at 2)) many)
                (oops (string-of (str who) " is given " (str (type-name nt))
                                 " where it takes other types")))
              (set! (values first last)
@@ -1020,10 +1275,20 @@
     (oops (string-of (str (instr-name op))
                      " is not an instruction that the compiler knows yet")))
   (let ([(types count) (instr-types op)]
-        [i (instr-new c-who op)])
-    (set! (instr.args i)
-          (ex-operands (instr-name op) args 0 types count vars))
-    (node-of (sig-type (instr-leaves op)) i)))
+        [i (instr-new c-who op)]
+        [name (instr-name op)]
+        [lanes (lanes-of-name (instr-name op))])
+    ;; a number known as the module is built, in every lane, is a vector
+    ;; written out
+    (when (and lanes (= (form-length args) 1)
+               (str-is? "splat" (+ (str-bytes name) 6) (- (str-len name) 6)))
+      (let ([n (ex (form-car args) vars (lane-type lanes))])
+        (return (node-of lanes
+                         (if (lit? n)
+                             (lit-instr n lanes)
+                             (op-on op (co n (lane-type lanes) name)))))))
+    (set! (instr.args i) (ex-operands name args 0 types count vars))
+    (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
 
 ;; Returns the number that follows `prefix` in a word, as offset= is
 ;; followed in offset=8; or -1 if the word doesn't begin so.
@@ -1038,6 +1303,27 @@
         (set! value (+ (* value 10) (i64 digit)))))
     value))
 
+;; Takes the offset=n and align=n that may come after the name of an
+;; instruction that goes to memory, notes them in the instruction, and
+;; returns the forms after them.
+(func (take-memargs [i i32] [args i32]) -> i32
+  (forever
+    (let ([name (if (and args (form-id? (form-car args)))
+                    (form-name c-forms (form-car args))
+                    "")]
+          [offset (word-number name "offset=")]
+          [align (word-number name "align=")])
+      (cond
+        [(>= offset 0) (set! (instr.a i) offset)]
+        [(>= align 0)
+         ;; the bytes, as the power of two that they are, beside what
+         ;; else the word holds
+         (set! (instr.b i)
+               (bit-or (bit-and (instr.b i) -256)
+                       (i64 (- 63 (i32 (i64.clz align))))))]
+        [else (return args)])
+      (set! args (form-cdr args)))))
+
 ;; An instruction that reads or writes memory: after its name may come
 ;; offset=n and align=n, and then come its operands. `last`, if not 0,
 ;; is one more operand: the value of a store that set! made of a load.
@@ -1045,22 +1331,102 @@
   (let ([i (instr-new c-who op)]
         [(types count) (instr-types op)])
     (set! (instr.b i) (i64 (instr-align op)))
-    (forever
-      (let ([word (if (and args (form-id? (form-car args)))
-                      (form-name c-forms (form-car args))
-                      "")]
-            [offset (word-number word "offset=")]
-            [align (word-number word "align=")])
-        (cond
-          [(>= offset 0) (set! (instr.a i) offset)]
-          [(>= align 0)
-           ;; the bytes, as the power of two that they are
-           (set! (instr.b i) (i64 (- 63 (i32 (i64.clz align)))))]
-          [else
-           (set! (instr.args i)
-                 (ex-operands (instr-name op) args last types count vars))
-           (return (node-of (sig-type (instr-leaves op)) i))])
-        (set! args (form-cdr args))))))
+    (set! (instr.args i)
+          (ex-operands (instr-name op) (take-memargs i args) last types count
+                       vars))
+    (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
+
+;; An instruction that names a lane of a vector: the lane comes first,
+;; a number known as the module is built, after the offset and align of
+;; one that goes to memory. (f32x4.extract_lane 2 v) is v's third float.
+(func (ex-lane [op i32] [args i32] [vars i32]) -> i32
+  (let ([name (instr-name op)]
+        [i (instr-new c-who op)]
+        [to-memory (= (instr-shape op) shape-memarg-lane)]
+        [(types count) (instr-types op)]
+        ;; an instruction of some lanes has that many; one that goes to
+        ;; memory, as many as its piece of memory goes into a vector
+        [lanes (if (lanes-of-name (instr-name op))
+                   (lanes-count (lanes-of-name (instr-name op)))
+                   (shr 16 (instr-align op)))])
+    (when to-memory
+      (set! (instr.b i) (i64 (instr-align op)))
+      (set! args (take-memargs i args)))
+    (when (= args 0)
+      (oops (string-of (str name) " takes a lane first")))
+    (let ([lane (const-whole-in (form-car args) vars "a lane")])
+      (unless (and (>= lane 0) (< lane (i64 lanes)))
+        (oops (string-of (str name) ": it has " (int lanes)
+                         " lanes, and that is none of them")))
+      (if to-memory
+          (set! (instr.b i) (bit-or (instr.b i) (shl lane 40)))
+          (set! (instr.a i) lane)))
+    (set! (instr.args i)
+          (ex-operands name (form-cdr args) 0 types count vars))
+    (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
+
+;; (v128.const shape number ...) is a vector written out, as WebAssembly
+;; has it: the shape says what its lanes are, and there is a number for
+;; each, known as the module is built. (v128.const f32x4 1.0 2.0 3.0
+;; 4.0)
+(func (ex-vector [form i32] [vars i32]) -> i32
+  (let ([shape (if (form-cdr form)
+                   (type-of-name (form-car (form-cdr form)))
+                   0)]
+        [numbers (if (form-cdr form) (form-cdr (form-cdr form)) 0)]
+        [count (form-length (if (form-cdr form)
+                                (form-cdr (form-cdr form))
+                                0))]
+        [nodes (mem-alloc c-who (max 4 (shl (form-length form) 2)))])
+    (unless (lanes-type? shape)
+      (oops (string-of "v128.const: it is (v128.const shape number ...), "
+                       "and a shape is one of i8x16 i16x8 i32x4 i64x2 "
+                       "f32x4 f64x2")))
+    (for (i 0 count)
+      (let ([n (const-node-in (form-car numbers) vars)])
+        (unless (lit? n) (oops "v128.const: a lane is a number"))
+        (i32.store (+ nodes (shl i 2)) n))
+      (set! numbers (form-cdr numbers)))
+    (node-of shape (lanes-const shape nodes count))))
+
+;; (i8x16.shuffle lane ... a b) is sixteen bytes chosen from two
+;; vectors: each of the sixteen lanes written is 0 to 15 for a byte of
+;; a, or 16 to 31 for one of b.
+(func (ex-shuffle [form i32] [vars i32]) -> i32
+  (let ([args (form-cdr form)]
+        [bytes (mem-alloc c-who 16)]
+        [i (instr-new c-who op-i8x16.shuffle)]
+        [types (mem-alloc c-who 8)])
+    (unless (= (form-length args) 18)
+      (oops "i8x16.shuffle takes sixteen lanes and two vectors"))
+    (for (k 0 16)
+      (let ([lane (const-whole-in (form-car args) vars
+                                  "a lane of i8x16.shuffle")])
+        (unless (and (>= lane 0) (< lane 32))
+          (oops (string-of "i8x16.shuffle: a lane is one of the 32 of "
+                           "two vectors")))
+        (i32.store8 (+ bytes k) (i32 lane)))
+      (set! args (form-cdr args)))
+    (i32.store types t-v128)
+    (i32.store offset=4 types t-v128)
+    (set! (instr.a i) (i64.load bytes))
+    (set! (instr.b i) (i64.load offset=8 bytes))
+    (set! (instr.args i) (ex-operands "i8x16.shuffle" args 0 types 2 vars))
+    (node-of t-i8x16 i)))
+
+;; Returns the lanes that a word says a load is of, f32x4 of f32x4.load,
+;; or 0. (f32x4.load p), and so for the other lanes, is a v128.load
+;; whose lanes are said, as memory doesn't say them: four floats read at
+;; once are four floats. It is a place, as any load is.
+(func (lanes-load [word-atom i32]) -> i32
+  (case word-atom
+    [(w-i8x16.load) t-i8x16]
+    [(w-i16x8.load) t-i16x8]
+    [(w-i32x4.load) t-i32x4]
+    [(w-i64x2.load) t-i64x2]
+    [(w-f32x4.load) t-f32x4]
+    [(w-f64x2.load) t-f64x2]
+    [else 0]))
 
 ;; Returns the instruction that writes what a load reads, or -1.
 (func (store-of [op i32]) -> i32
@@ -1074,6 +1440,7 @@
     [(op-i64.load8_s op-i64.load8_u) op-i64.store8]
     [(op-i64.load16_s op-i64.load16_u) op-i64.store16]
     [(op-i64.load32_s op-i64.load32_u) op-i64.store32]
+    [(op-v128.load) op-v128.store]
     [else -1]))
 
 ;; A layout's field: (name.field p) reads it, and with a value it is
@@ -1130,10 +1497,22 @@
         [(w-funcref) t-funcref]
         [(w-externref) t-externref]
         [(w-exnref) t-exnref]
+        [(w-v128) t-v128]
+        [(w-i8x16) t-i8x16]
+        [(w-i16x8) t-i16x8]
+        [(w-i32x4) t-i32x4]
+        [(w-i64x2) t-i64x2]
+        [(w-f32x4) t-f32x4]
+        [(w-f64x2) t-f64x2]
         [else
-         ;; a signature's name is the type of a function's value
+         ;; a name that a library gave a type; and a signature's name,
+         ;; which is the type of a function's value
          (let ([d (lookup form)])
-           (if (and d (= (def.kind d) def-sig)) t-i32 0))])
+           (cond
+             [(= d 0) 0]
+             [(= (def.kind d) def-alias) (alias-def.type d)]
+             [(= (def.kind d) def-sig) t-i32]
+             [else 0]))])
       0))
 
 ;; [(name ...) init] names the several values that init has: each is a
@@ -1241,8 +1620,9 @@
         (when (= nt t-void) (set! any-void 1))
         (cond
           [(valued? nt)
-           (cond [(= t 0) (set! t nt)]
-                 [(and (!= t nt) (= other 0)) (set! other nt)])]
+           (let ([both (if t (unify-types t nt) nt)])
+             (cond [both (set! t both)]
+                   [(= other 0) (set! other nt)]))]
           [(lit? n)
            (set! numbers 1)
            (unless (node.whole n) (set! floats 1))])))
@@ -1340,6 +1720,8 @@
          (ex-field d (form-cdr place) value vars)]
         [(and (= d 0) (>= op 0) (>= (store-of op) 0))
          (ex-memory (store-of op) (form-cdr place) value vars)]
+        [(and (= d 0) (lanes-load (form-atom head)))
+         (ex-memory op-v128.store (form-cdr place) value vars)]
         [else (oops (string-of (str (name-of head)) " is not a place"))]))))
 
 ;; Whether code of a library may set a global: its own library's code
@@ -1406,7 +1788,7 @@
        (let ([p places])
          (for (i 0 count)
            (let ([b (word locals i)])
-             (unless (= (binding.type b) (word types i))
+             (unless (type-fits? (word types i) (binding.type b))
                (oops (string-of (str (name-of (form-car p))) " is "
                                 (str (type-name (binding.type b)))
                                 ", and is given "
@@ -1579,7 +1961,7 @@
        (oops (string-of (str who) ": a jump back to the loop " (str name)
                         " carries nothing"))]
       [(= had 0) (set! (label.type l) t)]
-      [(= had t) (nop)]
+      [(type-fits? t had) (nop)]
       [else
        (oops (string-of (str who) ": a jump to " (str name) " carries "
                         (str (carried-name had)) ", and this one "
@@ -2347,7 +2729,7 @@
         (vec-shorten! (fn.refs f) refs))
       (node-whole (i64 (cond [(lit? n) (= t (default-type n))]
                              [(str? n) (= t t-i32)]
-                             [else (= t (node.type n))]))))))
+                             [else (type-fits? (node.type n) t)]))))))
 
 ;; Returns a form with every `from` in it written as `to`.
 (func (form-subst [x i32] [from i32] [to i32]) -> i32
@@ -2594,6 +2976,12 @@
         [(w-throw) (ex-throw form vars)]
         [(w-try) (ex-try form vars hint)]
         [(w-rethrow) (ex-rethrow)]
+        [(w-v128.const) (ex-vector form vars)]
+        [(w-i8x16.shuffle) (ex-shuffle form vars)]
+        [(w-i8x16.load w-i16x8.load w-i32x4.load w-i64x2.load w-f32x4.load
+          w-f64x2.load)
+         (let ([n (ex-memory op-v128.load (form-cdr form) 0 vars)])
+           (node-new (lanes-load word) (node.first n) (node.last n)))]
         ;; whether the module's memory is shared between threads, which
         ;; no module that this compiler builds is yet: an if on it is
         ;; the branch it takes
@@ -2611,7 +2999,9 @@
           w-copysign w-abs w-sqrt w-floor w-ceil w-trunc w-nearest
           w-= w-!= w-< w-<= w-> w->= w-<u w-<=u w->u w->=u
           w-not w-and w-or w-bit-and w-bit-or w-bit-xor w-shl w-shr
-          w-shr-u w-str+ w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u)
+          w-shr-u w-str+ w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u
+          w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2
+          w-f32x4-u w-i32x4-u)
          (ex-op word (form-cdr form) vars)]
         [(w-size-of)
          (let ([of (if (form-cdr form) (form-car (form-cdr form)) 0)]
@@ -2642,6 +3032,8 @@
               (oops (string-of (str (name-of head)) " is not defined"))]
              [(= (instr-shape op) shape-memarg)
               (ex-memory op (form-cdr form) 0 vars)]
+             [(one-of (instr-shape op) shape-lane shape-memarg-lane)
+              (ex-lane op (form-cdr form) vars)]
              [else (ex-instr op (form-cdr form) vars)]))]))))
 
 ;; Expands a form to a node. `vars` is the variables in scope; `hint` is

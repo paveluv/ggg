@@ -745,15 +745,21 @@ a game has none of it. Chez builds it until it can build itself.
   that the section on them above says; libraries, their headers,
   imports, exports and layers, and the prelude; blocks, loops and the
   jumps that leave them, `case`, `return`; globals, hooks, functions as
-  values; several values at once; tags, `throw` and `try`; and what the
-  host gives, its functions and its tags. A jump names its block by a
-  record in the tree, and the encoder writes it as how many blocks out
-  the block is, which is not known until the code around the jump is.
+  values; several values at once; tags, `throw` and `try`; what the
+  host gives, its functions and its tags; and vectors, their lanes, the
+  operators and conversions on them, and the instructions that name a
+  lane. A jump names its block by a record in the tree, and the encoder
+  writes it as how many blocks out the block is, which is not known
+  until the code around the jump is.
 
-  What it doesn't have yet, and the apps and the tests want: vectors;
-  a test's `test` and `check`; shared memory and the definitions that
-  threads need; tables, structs and arrays. Until it has them Chez's
-  builds those, and `./build` still runs Chez's.
+  So it builds Fireflies and the page of demos too, each the module
+  that Chez's makes, to the byte: the game in three hundredths of a
+  second, start to finish, where Chez's takes two tenths.
+
+  What it doesn't have yet: shared memory and the definitions that
+  threads need, which Galaxy wants; a test's `test` and `check`;
+  tables, structs and arrays. Until it has them Chez's builds those,
+  and `./build` still runs Chez's.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
@@ -771,7 +777,8 @@ runs it. The table of instructions is held to Chez's (`tests/meta.ss`).
 And the two compilers build every file of `tests/compile/`, which must
 come out the same module, to the byte (`tests/compile.sh`): a file is
 added there for each part of the language that the compiler in schwa
-learns. The same test has it build itself, twice over. For that the
+learns. The same test has it build the game, an app and three of the
+tests' programs, and itself, twice over. For that the
 compiler that Chez runs works in the order written, where Chez's own
 `map` goes through a list from its end.
 

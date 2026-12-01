@@ -1,0 +1,122 @@
+;;; tests/compile/vectors.schwa — vectors: the lanes that schwa says of
+;;; a v128, the operators and conversions on them, instructions that
+;;; name a lane, vectors written out, and vectors in memory. For the
+;;; compiler in schwa to build as the compiler that Chez runs does.
+
+(module (tests compile vectors))
+
+(buffer room 96)
+
+(inline (sum4 [v f32x4]) -> f32
+  (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
+     (f32x4.extract_lane 2 v) (f32x4.extract_lane 3 v)))
+
+;; an operator takes vectors as it takes numbers, and a number beside a
+;; vector is in every lane
+(func (arith [a f32x4] [b f32x4]) -> f32x4
+  (+ (* a 2.0) (- b a) (/ a b) (- a) (min a b) (max a 1.0) (abs b)
+     (sqrt a) (floor a) (ceil b) (trunc a) (nearest b)))
+
+(func (ints [a i32x4] [b i32x4]) -> i32x4
+  (+ (* a b) (- a 1) (bit-and a b) (bit-or a 3) (bit-xor a b) (shl a 2)
+     (shr b 1) (shr-u b 1) (min a b) (max a b) (min-u a b) (max-u a 9)
+     (abs a) (- b)))
+
+(func (others [a i64x2] [b f64x2] [c i16x8] [d i8x16]) -> f64x2
+  (+ (f64x2 (v128 (+ a 3))) (* b 0.5) (sqrt b) (max b 1.0)
+     (f64x2 (v128 (+ c 1))) (f64x2 (v128 (- d 2)))
+     (f64x2 (v128 (shl c 3))) (f64x2 (v128 (min-u d d)))))
+
+;; a compare of vectors leaves a mask
+(func (masks [a f32x4] [b f32x4] [c i32x4]) -> i32x4
+  (bit-and (< a b) (>= a 0.5) (!= a b) (= c 7) (<u c 9) (> c -1)))
+
+;; a lanes type's name gives a value those lanes
+(func (made [x f32] [v v128] [c i32x4]) -> f32x4
+  (+ (f32x4 1.5) (f32x4 x) (f32x4 v) (f32x4 c) (f32x4-u c)
+     (f32x4 0.0 1.0 2.0 3.0) (f32x4 x 1.0 x 2.0) (f32x4 x x (* x 2.0) x)
+     (f32x4 (f32x4 x))))
+
+(func (made-ints [x f32x4] [n i32] [w i64]) -> i32x4
+  (+ (i32x4 n) (i32x4 x) (i32x4-u x) (i32x4 1 2 3 4) (i32x4 n 2 n 4)
+     (i32x4 (v128 (i64x2 w))) (i32x4 (v128 (i8x16 n)))
+     (i32x4 (v128 (i16x8 n 1 2 3 4 5 6 7))) (i32x4 (v128 (f64x2 1.5)))
+     (i32x4 (v128 (i64x2 w 5)))))
+
+;; instructions by their names: what one leaves has the lanes that its
+;; name begins with, and a number in every lane is a vector written out
+(func (named [a f32x4] [c i32x4]) -> f32x4
+  (let ([mask (f32x4.lt a (f32x4.splat 1.0))]
+        [five (i32x4.splat 5)]
+        [sum (i32x4.add c five)]
+        [u (f32x4.convert_i32x4_u
+            (i32x4.extend_low_i16x8_u
+             (i16x8.extend_low_i8x16_u (i32x4.splat (i32x4.bitmask sum)))))])
+    (f32x4 (v128.bitselect a u mask))))
+
+(func (lanes [v i32x4] [x i32]) -> i32
+  (+ (i32x4.extract_lane 3 (i32x4.replace_lane 1 v x))
+     (i8x16.extract_lane_u 15 (i8x16 (v128 v)))
+     (i16x8.extract_lane_s 7 (i16x8 (v128 v)))
+     (v128.any_true v) (i32x4.all_true v) (i32x4.bitmask v)))
+
+;; vectors in memory: loads whose lanes are said, which are places, and
+;; the instructions that load and store a lane
+(func (stored [p i32] [v f32x4]) -> f32x4
+  (set! (f32x4.load p) (* (f32x4.load p) v))
+  (set! (f32x4.load offset=16 p) v)
+  (v128.store offset=32 p (v128.load p))
+  (set! (v128.load align=1 offset=48 p) (i32x4.load p))
+  (v128.store16_lane offset=64 3 p (v128.load8_lane 2 p (v128.load p)))
+  (+ (f32x4.load p) (f32x4 (v128.load32_zero p))
+     (f32x4 (v128.load32_splat offset=4 p))))
+
+;; vectors written out, and shuffled
+(func (written) -> f32x4
+  (f32x4 (v128 (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+                              (v128.const f32x4 1.0 2.0 3.0 4.0)
+                              (v128.const i32x4 1 -1 #x7fffffff 0)))))
+
+(func (written-more) -> i64x2
+  (+ (v128.const i64x2 1 -1)
+     (i64x2 (v128 (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14
+                              255)))
+     (i64x2 (v128 (v128.const i16x8 1 2 3 4 5 6 7 -8)))
+     (i64x2 (v128 (v128.const f64x2 0.5 -0.5)))))
+
+;; a vector in an if, a let, a select and among several values; a v128
+;; beside lanes is those lanes
+(func (chosen [c i32] [a f32x4] [v v128]) -> f32x4
+  (let ([x f32x4 1.0]
+        [y (if c a (f32x4 v))]
+        [z (if c a v)]
+        [(p q) (values a (i32x4 1))])
+    (+ x y z (select a p c) (f32x4 q)
+       (if (type-is? a f32x4) a x)
+       (if (type-is? v f32x4) a x)
+       (if (type-is? a i32x4) x a))))
+
+;; what the host can call: a vector is no value of the host's
+(func (run [x f32] [n i32]) -> f32
+  (let ([a (f32x4 x 1.0 2.0 3.0)]
+        [c (i32x4 n 2 3 4)])
+    (set! (f32x4.load room) a)
+    (+ (sum4 (arith a (f32x4 2.0)))
+       (sum4 (f32x4 (ints c (i32x4 2))))
+       (sum4 (f32x4 (masks a (f32x4 2.5) c)))
+       (sum4 (made x (v128 a) c))
+       (sum4 (f32x4 (made-ints a n 7)))
+       (sum4 (named a c))
+       (f32 (lanes c n))
+       (sum4 (stored room a))
+       (sum4 (written))
+       (sum4 (chosen n a (v128 a))))))
+
+(func (run-wide [w i64]) -> f64
+  (let ([d (others (i64x2 w) (f64x2 2.25) (i16x8 3) (i8x16 4))]
+        [e (written-more)])
+    (+ (f64x2.extract_lane 0 d) (f64x2.extract_lane 1 d)
+       (f64 (i64x2.extract_lane 0 e)) (f64 (i64x2.extract_lane 1 e)))))
+
+(expose "run" run)
+(expose "run-wide" run-wide)

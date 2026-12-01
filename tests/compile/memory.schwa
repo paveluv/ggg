@@ -26,6 +26,10 @@
 (data names i32 "one" "two" "one")
 (data never-placed i32 1 2 3)
 
+;; how many bytes data is, is known though its strings aren't placed yet
+(const names-size (size-of names))
+(buffer per-name (* 2 (size-of names)))
+
 ;; layouts: a field is at a multiple of its size
 (layout point [x f32] [y f32])
 (layout mixed
@@ -106,6 +110,11 @@
 (func (wide-data) -> f64
   (+ (f64.load doubles) (f64.convert_i64_s (i64.load offset=8 wide))))
 
+;; sizes that were known before the data they are of was placed
+(func (name-sizes) -> i32
+  (+ names-size (i32.load per-name) (size-of names)))
+
+(expose "name-sizes" name-sizes)
 (expose "use-consts" use-consts)
 (expose "half-of" half-of)
 (expose "greet" greet)
