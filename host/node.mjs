@@ -53,7 +53,7 @@ export function nodeImports(module, memory, args = [], shared) {
   const groups = {
     host: {
       log: (s) => console.log(string(s)),
-      now: () => Date.now(),
+      now: () => performance.timeOrigin + performance.now(),
     },
     args: {
       count: () => encoded.length,

@@ -20,6 +20,21 @@
   // &headless draws its frames where only a test reads them.
   import { boot } from './ggg.js';
 
+  // Has this site's pages served as isolated from other sites, by a
+  // worker that adds the headers a server didn't send, and loads the
+  // page again: once, in case that is not enough. Returns whether it
+  // has.
+  async function isolate() {
+    if (!navigator.serviceWorker || sessionStorage.getItem('isolating')) {
+      return false;
+    }
+    sessionStorage.setItem('isolating', '1');
+    await navigator.serviceWorker.register('isolate.js');
+    await navigator.serviceWorker.ready;
+    location.reload();
+    return true;
+  }
+
   // Where the built modules are from this page. The copy of the page in
   // demo/ has them beside it (./build demo).
   const modules = '../out';
@@ -31,11 +46,14 @@
     window.ggg = await boot(document.getElementById('screen'),
                             `${modules}/${app}.wasm`,
                             { headless: query.has('headless') });
+    sessionStorage.removeItem('isolating');
   } catch (e) {
-    const note = document.getElementById('note');
-    note.style.display = 'grid';
-    note.textContent = `${app} can't run here: ${e.message}`;
-    console.error(e);
+    if (!(e.needsIsolation && await isolate())) {
+      const note = document.getElementById('note');
+      note.style.display = 'grid';
+      note.textContent = `${app} can't run here: ${e.message}`;
+      console.error(e);
+    }
   }
 </script>
 </html>

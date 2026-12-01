@@ -31,6 +31,17 @@ Then open `http://localhost:8417/host/` (`?app=name` picks a module;
 Fireflies is the default). A click, Space or Return begins the game,
 and the mouse or the arrow keys move the jar.
 
+`?app=galaxy` is six thousand bodies that pull on one another, their
+pulls worked out as vectors and shared out among threads: as many as
+the machine runs at once, which the up and down arrows make twice or
+half as many, and T one or all. On a machine of 24 cores, a step takes
+14.6 ms on one thread in Chromium, 2.4 on eight and 1.0 on thirty-two;
+its 48 threads, two to a core, are no faster than 32. An app that runs
+threads needs a page
+that is isolated from other sites, which a server says with two
+headers; where it doesn't, as this one and GitHub Pages don't, the page
+has a service worker add them, and loads itself again (`host/isolate.js`).
+
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
@@ -72,10 +83,11 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
   the forms that source is read into, and the reader.
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
-  any, in the folder of its name.
+  any, in the folder of its name: Fireflies, a game, and Galaxy, which
+  is there to work the processors.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
-  browser's (`ggg.js`), and Node's for what needs no screen (`node.mjs`,
-  and `node-thread.mjs` for a thread of it).
+  browser's (`ggg.js`, and `ggg-thread.js` for a thread of it), and
+  Node's for what needs no screen (`node.mjs`, `node-thread.mjs`).
 - `demo/`: a built copy of the host's page and the modules, to serve.
 - `tests/`, `tools/`.
 
@@ -282,6 +294,12 @@ layouts of memory, and macros. A function's body is WAT in folded form:
     only for threads costs a module without them nothing: its locks
     are no code at all.
 
+  A thread is a worker, in a browser and under Node. In a browser it
+  begins once the code that started it has returned to the browser, so
+  a job is done by whoever asks until the pool's threads have come; and
+  the first thread may not sleep, so it asks again where another would
+  wait.
+
   The host makes a shared memory and gives it to each thread's
   instance; the module says the size in a section of its own. Its data
   is kept aside and put in memory once, by the first instance, so that
@@ -465,9 +483,7 @@ heap's code is not in its module.
 - A tag is the module's own: the host can't be given one, to tell what
   was thrown at it, nor give one for the module to catch.
 - A global can't be a vector.
-- Threads run under Node only: the browser's host starts none yet, and
-  a page that shares memory between threads must be served with two
-  headers that GitHub Pages doesn't send.
+- Only the first thread draws: the GPU and the fonts are its own.
 - The heap has one lock, which threads that take many small blocks at
   once will wait on; an arena is the way around it for now. The
   collections (`vec`, `map`, `atoms`, `text`) are one thread's at a

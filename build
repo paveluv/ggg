@@ -39,7 +39,7 @@ case "${1:-all}" in
   demo)
     "$0" all
     mkdir -p demo
-    cp host/ggg.js demo/ggg.js
+    cp host/ggg.js host/ggg-thread.js host/isolate.js demo/
     # the demo's page finds the modules beside it
     sed "s|const modules = '../out';|const modules = '.';|" \
       host/index.html > demo/index.html

@@ -273,3 +273,17 @@
   (i64.store squares 0)
   (parallel-for (function range-body add-squares) 0 1000 squares)
   (check (= (i64.load squares) 332833500)))
+
+;; A pool that is stopped may be started again at once, with another
+;; number of threads: those of the pool before take no part.
+(test the-pool-starts-again
+  (pool-start! 5)
+  (check (= (pool-threads) 5))
+  (for (round 0 3)
+    (i64.store squares 0)
+    (parallel-for (function range-body add-squares) 0 1000000 squares)
+    (check (= (i64.atomic.load squares) 333332833333500000)))
+  (i32.store (address-of (meeting.came met)) 0)
+  (parallel-for (function range-body meet) 0 8 met)
+  (check (>= (i32.popcnt (meeting.came met)) 2))
+  (pool-stop!))

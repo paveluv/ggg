@@ -1,9 +1,11 @@
 // host/ggg.js - the browser's host for a module of the stack: all of ggg
 // that isn't WebAssembly. It gives the module what ggg/host.schwa names (a
-// log, the time, the GPU, fonts) and calls what ggg/shell.schwa exports
-// (resize, init, frame, pointer, key). It knows what a record is only as
-// far as the vertex layout below; what records mean is the shader's
-// business, and the shader comes from the module.
+// log, the time, threads, the GPU, fonts) and calls what ggg/shell.schwa
+// exports (resize, init, frame, pointer, key). It knows what a record is
+// only as far as the vertex layout below; what records mean is the
+// shader's business, and the shader comes from the module.
+
+import { importsOf, stringAt, threadGroups } from './ggg-thread.js';
 
 const RECORD_BYTES = 32;
 const ATLAS_SIZE = 2048;
@@ -24,6 +26,10 @@ const KEYS = {
 // With options.headless, frames are drawn on a texture of the canvas's
 // size and never shown: a browser with no screen may have a GPU and yet
 // no way to put a frame on a canvas, and a test only reads frames back.
+//
+// A module whose threads share its memory needs a page that is isolated
+// from other sites. Where the page isn't, the error thrown has
+// needsIsolation set, for the page to see to it (index.html).
 export async function boot(canvas, url, options = {}) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error('This browser has no WebGPU adapter.');
@@ -69,11 +75,7 @@ export async function boot(canvas, url, options = {}) {
   };
 
   // A string in the module's memory: its length, then its UTF-8.
-  const decoder = new TextDecoder();
-  function string(at) {
-    const length = new Uint32Array(memory.buffer, at, 1)[0];
-    return decoder.decode(new Uint8Array(memory.buffer, at + 4, length));
-  }
+  const string = (at) => stringAt(memory, at);
 
   // ---- the GPU
 
@@ -292,17 +294,31 @@ export async function boot(canvas, url, options = {}) {
 
   // ---- the module
 
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(url), {
-    host: {
-      log: (s) => console.log(string(s)),
-      now: () => Date.now(),
-    },
+  const module = await WebAssembly.compileStreaming(fetch(url));
+  // a module whose threads share its memory says the memory's pages, at
+  // first and at most, in a section named "memory", and is given it
+  const [wanted] = WebAssembly.Module.customSections(module, 'memory');
+  if (wanted) {
+    if (!globalThis.crossOriginIsolated) {
+      throw Object.assign(
+        new Error('it runs threads, and this page is not isolated from '
+                  + 'other sites, as a page that shares memory must be.'),
+        { needsIsolation: true });
+    }
+    const [initial, maximum] =
+      new TextDecoder().decode(wanted).split(' ').map(Number);
+    memory = new WebAssembly.Memory({ initial, maximum, shared: true });
+  }
+  const instance = await WebAssembly.instantiate(module, importsOf(module, {
+    ...threadGroups(module, () => memory),
     gpu: { shader, submit },
     font: { load: fontLoad, reset: fontReset },
-  });
+  }, memory));
   const app = instance.exports;
   memory = app.memory;
   state.exports = app;
+  // a browser's first thread may not sleep
+  app['no-sleeping']?.();
 
   // The canvas has a device pixel for each pixel of the screen it
   // covers, and the module is told its size in CSS's pixels.

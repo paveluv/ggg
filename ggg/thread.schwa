@@ -21,13 +21,16 @@
 ;;;
 ;;; Threads are for a module whose memory is shared, which the app says,
 ;;; with the most that the memory may grow to: (shared-memory 16384) is
-;;; a gigabyte. Its host has to be one that can share memory. Work that
+;;; a gigabyte. Its host has to be one that can share memory: in a
+;;; browser, a page that is served as isolated from other sites. There a
+;;; thread begins once the code that started it has returned to the
+;;; browser, and the first thread may not sleep. Work that
 ;;; is only to be done sooner by several threads is better shared out
 ;;; (pool.schwa), which a module with one thread can do as well.
 
 (library (ggg thread)
   (layer 10)
-  (import (ggg heap) (ggg base) (ggg host))
+  (import (ggg lock) (ggg heap) (ggg base) (ggg host))
   (export thread-body thread-start thread-cores))
 
 ;; What a thread runs: a function of one number, which is most often the
@@ -55,3 +58,12 @@
       (heap-free frame frame-bytes))))
 
 (expose "thread" thread-run)
+
+;; What the host calls in the instance of a thread that may not sleep,
+;; as a browser's first thread may not: where it would sleep until
+;; another thread is done, it asks again and again (lock.schwa).
+(func (thread-no-sleeping)
+  (when (shared-memory?)
+    (no-sleeping!)))
+
+(expose "no-sleeping" thread-no-sleeping)

@@ -12,6 +12,10 @@
 //     --page PATH   another page of the tree to load, in place of the
 //                   host's: its text is printed, and a picture taken if
 //                   it runs a module
+//     --plain       serve the tree as any static server does. Otherwise
+//                   its pages are served as isolated from other sites,
+//                   which an app that runs threads needs; served plain,
+//                   such an app's page has to see to that itself
 //
 // It serves the tree itself, prints what the page logs, and then the
 // frames and records the host counted. It talks to Chromium over the
@@ -28,6 +32,12 @@ const option = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i < 0 ? fallback : args.splice(i, 2)[1];
 };
+const flag = (name) => {
+  const i = args.indexOf(`--${name}`);
+  if (i >= 0) args.splice(i, 1);
+  return i >= 0;
+};
+const plain = flag('plain');
 const ms = Number(option('ms', 3000));
 const [width, height] = option('size', '960x640').split('x').map(Number);
 const scale = Number(option('scale', 1));
@@ -52,6 +62,10 @@ const server = createServer((request, response) => {
     const body = readFileSync(join('.', path));
     response.writeHead(200, {
       'content-type': types[extname(path)] ?? 'application/octet-stream',
+      ...(plain ? {} : {
+        'cross-origin-opener-policy': 'same-origin',
+        'cross-origin-embedder-policy': 'require-corp',
+      }),
     });
     response.end(body);
   } catch {
