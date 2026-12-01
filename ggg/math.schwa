@@ -2,11 +2,15 @@
 ;;; arctangents, and random numbers. Angles and results are f32, the
 ;;; stack's float; the work in between is done in f64, which makes a few
 ;;; terms of a series exact enough for an f32.
+;;;
+;;; sin4 and cos4 are of four angles at once, an f32x4 in and one out,
+;;; for what has many to work out: their work is in f32, all four lanes
+;;; by each instruction.
 
 (library (ggg math)
   (layer 0)
   (export pi tau clamp clamp01 fmod distance
-          sin cos atan2
+          sin cos atan2 sin4 cos4
           rng-seed! random random-in))
 
 (const pi 3.141592653589793)
@@ -91,6 +95,50 @@
 
 (func (sin [x f32]) -> f32 (sin-turned x 0))
 (func (cos [x f32]) -> f32 (sin-turned x 1))
+
+;;; ---------------------------------------------------------------- by fours
+
+;; π/2 in three parts, the first two of so few bits that a multiple of
+;; either, up to 8192 of them, is exact in an f32: taking the multiple of
+;; each from an angle in turn leaves what a single subtraction of
+;; k π/2 would have rounded away.
+(const half-pi-1 (/ 201 128))
+(const half-pi-2 (/ 2029 4194304))
+(const half-pi-3 (- (/ pi 2) half-pi-1 half-pi-2))
+
+;; Returns sin (x + turns π/2) of each of four angles, as sin-turned
+;; does of one, by the same series, to r⁹ and r¹⁰: poly takes four as it
+;; takes one. Both series are worked out for every lane, and each lane
+;; takes the one that its multiple of π/2 calls for; the sign is turned
+;; by the bit that it is in a float. Good to an f32's last bit or two
+;; for angles up to some 12,000 radians either way, and less exact
+;; beyond.
+(func (sin4-turned [x f32x4] [turns i32]) -> f32x4
+  (let ([k (nearest (* x (/ 2 pi)))]
+        [r (- x (* k half-pi-1) (* k half-pi-2) (* k half-pi-3))]
+        [r2 (* r r)]
+        [quarter (+ (i32x4 k) (i32x4 turns))]
+        [sine (* r (poly r2
+                         1
+                         (/ -1 (* 2 3))
+                         (/ 1 (* 2 3 4 5))
+                         (/ -1 (* 2 3 4 5 6 7))
+                         (/ 1 (* 2 3 4 5 6 7 8 9))))]
+        [cosine (poly r2
+                      1
+                      (/ -1 2)
+                      (/ 1 (* 2 3 4))
+                      (/ -1 (* 2 3 4 5 6))
+                      (/ 1 (* 2 3 4 5 6 7 8))
+                      (/ -1 (* 2 3 4 5 6 7 8 9 10)))]
+        ;; an odd quarter takes the cosine: its lane is all ones
+        [odd (= (bit-and quarter 1) 1)]
+        ;; quarters 2 and 3 are below zero: bit 1, moved to the sign's
+        [minus (shl (bit-and quarter 2) 30)])
+    (v128.xor (v128.bitselect cosine sine odd) minus)))
+
+(func (sin4 [x f32x4]) -> f32x4 (sin4-turned x 0))
+(func (cos4 [x f32x4]) -> f32x4 (sin4-turned x 1))
 
 ;; Returns the angle of (x, y), from -π to π; of (0, 0), 0.
 (func (atan2 [y f32] [x f32]) -> f32

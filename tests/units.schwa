@@ -884,6 +884,10 @@
       (check (= (lanes-sum (f32x4.add (four-dots.x dots)
                                       (four-dots.y dots)))
                 0.0)))
+    ;; a number known as the module is built, in every lane
+    (check (= (lanes-sum (f32x4.splat 2.5)) 10.0))
+    (check (= (i8x16.extract_lane_u 9 (i8x16.splat 255)) 255))
+    (check (= (i64x2.extract_lane 1 (i64x2.splat -7)) -7))
     ;; a relaxed one: a times b, and c
     (check (= (lanes-sum (f32x4.relaxed_madd a b a)) 110.0))
     ;; many floats summed, four at a time
@@ -892,6 +896,69 @@
         (f32.store (+ q (shl i 2)) (f32 (+ i 1))))
       (check (= (sum-floats q 10) 55.0))
       (check (= (sum-floats q 3) 6.0)))))
+
+;; A vector whose lanes are said, as an f32x4 is four floats, is taken by
+;; the operators, which stand for the instruction of its lanes; a number
+;; written beside one is in every lane.
+(func (scaled [v f32x4] [by f32]) -> f32x4
+  (* v (f32x4 by)))
+
+;; Written for numbers, and good for four at once as it is.
+(macro (part-way a b t) (+ a (* t (- b a))))
+
+(test vector-operators
+  (let ([a (f32x4 1.0 2.0 3.0 4.0)]
+        [b (f32x4 10.0)]
+        [n (i32x4 1 -2 3 -4)]
+        [x 2.5])
+    (check (= (lanes-sum (+ a b)) 50.0))
+    (check (= (lanes-sum (* a 2.0)) 20.0))
+    (check (= (lanes-sum (- a)) -10.0))
+    (check (= (f32x4.extract_lane 3 (/ b a)) 2.5))
+    (check (= (lanes-sum (min a 2.5)) 8.0))
+    (check (= (lanes-sum (max a b)) 40.0))
+    (check (= (lanes-sum (sqrt (* a a))) 10.0))
+    (check (= (lanes-sum (abs (- a 2.5))) 4.0))
+    (check (= (lanes-sum (floor (* a 0.5))) 4.0))
+    (check (= (lanes-sum (part-way a b 0.5)) 25.0))
+    (check (= (part-way 1.0 3.0 0.5) 2.0))
+    ;; whole numbers
+    (check (= (i32x4.extract_lane 1 (+ n 10)) 8))
+    (check (= (i32x4.extract_lane 3 (* n n)) 16))
+    (check (= (i32x4.extract_lane 1 (abs n)) 2))
+    (check (= (i32x4.extract_lane 3 (- n)) 4))
+    (check (= (i32x4.extract_lane 1 (min n 0)) -2))
+    (check (= (i32x4.extract_lane 1 (max-u n 0)) -2))
+    (check (= (i32x4.extract_lane 2 (shl n 4)) 48))
+    (check (= (i32x4.extract_lane 1 (shr n 1)) -1))
+    (check (= (i32x4.extract_lane 0 (bit-and n 1)) 1))
+    (check (= (i32x4.extract_lane 1 (bit-xor n -1)) 1))
+    (check (= (i64x2.extract_lane 1 (+ (i64x2 5) (i64x2 1 2))) 7))
+    (check (= (f64x2.extract_lane 0 (* (f64x2 1.5) 2.0)) 3.0))
+    (check (= (i8x16.extract_lane_u 5 (+ (i8x16 250) 10)) 4))
+    (check (= (i16x8.extract_lane_s 0 (- (i16x8 5) 9)) -4))
+    ;; a compare leaves a mask: all ones in the lanes where it holds
+    (let ([over (> a 2.5)])
+      (check (= (i32x4.bitmask over) 12))
+      (check (= (i32x4.extract_lane 3 over) -1))
+      (check (= (i32x4.bitmask (< n 0)) 10))
+      (check (= (i32x4.bitmask (= a 2.0)) 2)))
+    ;; lanes from a number, from numbers, and from other lanes
+    (check (= (lanes-sum (scaled a x)) 25.0))
+    (check (= (lanes-sum (f32x4 x 1.0 x 1.0)) 7.0))
+    (check (= (lanes-sum (f32x4 x x x x)) 10.0))
+    (check (= (i32x4.extract_lane 2 (i32x4 a)) 3))
+    (check (= (lanes-sum (f32x4 n)) -2.0))
+    ;; the same bits, read as other lanes
+    (check (= (i32x4.extract_lane 0 (i32x4 (v128 (f32x4 1.0))))
+              #x3f800000))
+    ;; a v128 has the lanes of the vector beside it, or of its place
+    (frame-reset!)
+    (let ([p (frame-alloc 16)])
+      (v128.store p a)
+      (check (= (lanes-sum (+ a (v128.load p))) 20.0))
+      (let ([kept f32x4 (v128.load p)])
+        (check (= (lanes-sum (* kept kept)) 30.0))))))
 
 ;; A string that is known as the module is built can be named, joined
 ;; with others, and written over several lines; it is placed in memory
@@ -1033,6 +1100,31 @@
   (check-near (sin (/ pi 4)) (/ (sqrt 2) 2) 2e-6)
   (check (= (sin 0.0) 0.0))
   (check (= (cos 0.0) 1.0)))
+
+;; The sines and cosines of four angles at once are those of each: a
+;; sweep of angles to 370 radians either way, each with one near it, its
+;; opposite, and one 31 times as far.
+(test sines-by-fours
+  (frame-reset!)
+  (let ([p (frame-alloc 16)])
+    (for (i 0 2000)
+      (let ([x (* 0.37 (f32 (- i 1000)))])
+        (f32.store p x)
+        (f32.store offset=4 p (+ x 0.1))
+        (f32.store offset=8 p (- x))
+        (f32.store offset=12 p (* 31.0 x))
+        (let ([s (sin4 (v128.load p))]
+              [c (cos4 (v128.load p))])
+          (check-near (f32x4.extract_lane 0 s) (sin x) 1e-6)
+          (check-near (f32x4.extract_lane 1 s) (sin (+ x 0.1)) 1e-6)
+          (check-near (f32x4.extract_lane 2 s) (sin (- x)) 1e-6)
+          (check-near (f32x4.extract_lane 3 s) (sin (* 31.0 x)) 1e-6)
+          (check-near (f32x4.extract_lane 0 c) (cos x) 1e-6)
+          (check-near (f32x4.extract_lane 1 c) (cos (+ x 0.1)) 1e-6)
+          (check-near (f32x4.extract_lane 2 c) (cos (- x)) 1e-6)
+          (check-near (f32x4.extract_lane 3 c) (cos (* 31.0 x)) 1e-6)))))
+  (check (= (f32x4.extract_lane 0 (sin4 (f32x4.splat 0.0))) 0.0))
+  (check (= (f32x4.extract_lane 3 (cos4 (f32x4.splat 0.0))) 1.0)))
 
 ;; The arctangent of each y over each x, row by row.
 (data test-ys f32 0.5 1.0 0.01 -0.2 -3.0 7.0)

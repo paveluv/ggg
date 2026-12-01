@@ -429,6 +429,15 @@
 (check-throws "a catch's block takes the tag's values" "carries" #f
   '(block out (br_if out n) (try_table (catch oops out) (nop))))
 
+;;; ---------------------------------------------------------------- asserts
+
+(check-user "a library's own static-assert that holds" #f '((ggg math))
+  '(const dozen 12)
+  '(static-assert (= (rem dozen 4) 0) "a dozen comes in fours"))
+(check-user "and one that doesn't" "comes in fours" '((ggg math))
+  '(const dozen 13)
+  '(static-assert (= (rem dozen 4) 0) "a dozen comes in fours"))
+
 ;;; ---------------------------------------------------------------- vectors
 
 ;; The vector instructions are those that the proposals list, each with
@@ -482,9 +491,11 @@
   '(f32x4.add v (f32x4.splat x)))
 (check-vector "and not a number in a vector's place" "wants v128" 'v128
   '(f32x4.add v x))
-(check-vector "a number can't be a vector" "can't be v128" 'v128
+(check-vector "a number can't be a vector with no lanes" "can't be a v128"
+  'v128
   '(f32x4.add v 1.0))
-(check-vector "an operator doesn't know a vector's lanes" "its lanes" 'v128
+(check-vector "an operator wants a vector's lanes said" "says the lanes"
+  'v128
   '(+ v v))
 (check-vector "a lane is one that the shape has" "4 lanes" 'f32
   '(f32x4.extract_lane 4 v))
@@ -495,8 +506,53 @@
   '(v128.const i32x4 1 2 3))
 (check-vector "whose numbers fit its lanes" "doesn't fit" 'v128
   '(v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 256))
+(check-vector "a number in every lane fits the lanes" "doesn't fit" 'v128
+  '(i8x16.splat 256))
 (check-vector "a shuffle's lanes are of two vectors" "32 lanes" 'v128
   '(i8x16.shuffle 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 32 v v))
+
+;;; ---------------------------------------------------------------- lanes
+
+(define (check-lanes what words result . body)
+  (check-user what words '((ggg math))
+    '(func (whole [k i32x4]) -> i32x4 k)
+    `(func (f [a f32x4] [k i32x4] [x f32] [n i32])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-lanes "an operator takes vectors by their lanes" #f 'f32x4
+  '(+ a (* a a)))
+(check-lanes "a literal beside a vector is in every lane" #f 'f32x4
+  '(* a 0.5))
+(check-lanes "and a literal where lanes are wanted" #f 'f32x4
+  '1.5)
+(check-lanes "lanes of two kinds don't mix" "don't mix" 'f32x4
+  '(+ a k))
+(check-lanes "a number that varies is not spread unasked" "don't mix" 'f32x4
+  '(* a x))
+(check-lanes "and is, asked" #f 'f32x4
+  '(* a (f32x4 x)))
+(check-lanes "a lane is given its own kind of number" "a lane is an f32"
+  'f32x4
+  '(f32x4 n))
+(check-lanes "lanes are made of one number, or one each" "each of its 4"
+  'f32x4
+  '(f32x4 x x))
+(check-lanes "a compare of vectors is not a truth" "wants i32" 'f32x4
+  '(if (> a 1.0) a a))
+(check-lanes "a result has the function's lanes" "wants f32x4" 'f32x4
+  'k)
+(check-lanes "a call is given the lanes it takes" "wants i32x4" 'i32x4
+  '(whole a))
+(check-lanes "a vector with its lanes forgotten stands for any" #f 'f32x4
+  '(v128 k))
+(check-lanes "an if's branches have one kind of lanes" "branches" 'f32x4
+  '(if n a k))
+(check-lanes "whole lanes aren't divided" "no instruction" 'i32x4
+  '(/ k k))
+(check-lanes "other lanes are made by an instruction, said" "say which"
+  'f64x2
+  '(f64x2 a))
 
 (printf "~a of ~a meta checks pass\n" (- checked failed) checked)
 (exit (if (zero? failed) 0 1))

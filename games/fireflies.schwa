@@ -4,7 +4,8 @@
 ;;; lit; a dark one slips through, and a moth cracks the jar: after three
 ;;; cracks it breaks. Every ten fireflies make a level, which brings one
 ;;; more moth and makes all the moths faster. The first game waits for a
-;;; click or a key, so that no jar breaks before its player has looked.
+;;; click, Space or Return, so that no jar breaks before its player has
+;;; looked.
 ;;;
 ;;; The game is one of a kind in its module, so its state is globals and
 ;;; static buffers: nothing is allocated as it plays.
@@ -62,10 +63,15 @@
 (buffer ff-sparks (* ff-spark-most (size-of ff-spark)))
 (var ff-spark-count i32 0)
 
-;; A star: where in the sky, as fractions of it, and its own phase.
-(layout ff-star [u f32] [v f32] [phase f32])
+;; The stars: where each is in the sky, as fractions of it, and its own
+;; phase. They are kept as three rows of floats, a row for each of the
+;; three, so that four stars' worth of one is a vector: the stars are
+;; drawn four at a time.
 (const ff-star-count 60)
-(buffer ff-stars (* ff-star-count (size-of ff-star)))
+(static-assert (= (rem ff-star-count 4) 0) "the stars come in fours")
+(buffer ff-star-us (* 4 ff-star-count))
+(buffer ff-star-vs (* 4 ff-star-count))
+(buffer ff-star-phases (* 4 ff-star-count))
 
 (buffer ff-small font-bytes)
 (buffer ff-big font-bytes)
@@ -75,7 +81,9 @@
 
 (macro (ff-bug-at i) (+ ff-bugs (* i (size-of ff-bug))))
 (macro (ff-spark-at i) (+ ff-sparks (* i (size-of ff-spark))))
-(macro (ff-star-at i) (+ ff-stars (* i (size-of ff-star))))
+(macro (ff-star-u i) (f32.load (+ ff-star-us (shl i 2))))
+(macro (ff-star-v i) (f32.load (+ ff-star-vs (shl i 2))))
+(macro (ff-star-phase i) (f32.load (+ ff-star-phases (shl i 2))))
 
 ;;; ---------------------------------------------------------------- rules
 
@@ -106,6 +114,16 @@
         (min 1.0 (/ s 0.2) (/ (- lit s) 0.2))
         0.0)))
 
+;; Returns a place in the sky above `top`: the first of nine picked that
+;; is 150 pixels from the jar or more, or else the ninth.
+(func (ff-away [top f32]) -> (f32 f32)
+  (for (tries 0 8)
+    (let ([x (random-in 30.0 (- ff-w 30.0))]
+          [y (random-in 30.0 (- top 30.0))])
+      (when (>= (distance x y ff-x ff-y) 150.0)
+        (return x y))))
+  (values (random-in 30.0 (- ff-w 30.0)) (random-in 30.0 (- top 30.0))))
+
 ;; Puts b somewhere new: a moth just past the left or right edge, heading
 ;; in; a firefly in the sky, away from the jar, just gone dark, so that
 ;; it shows itself by lighting up.
@@ -120,19 +138,9 @@
            (set! (ff-bug.y b) y)
            (set! (ff-bug.heading b) (+ a (if left? 0.0 pi)))))
         (else
-         (let ([x 0.0] [y 0.0] [tries 0])
-           (block placed
-             (loop again
-               (set! x (random-in 30.0 (- ff-w 30.0)))
-               (set! y (random-in 30.0 (- top 30.0)))
-               (br_if placed (>= tries 8))
-               (br_if placed (>= (distance x y ff-x ff-y) 150.0))
-               (inc! tries)
-               (br again)))
-           (set! (ff-bug.x b) x)
-           (set! (ff-bug.y b) y)
-           (set! (ff-bug.heading b) (random-in 0.0 tau))
-           (set! (ff-bug.phase b) (- (ff-bug.lit b) ff-clock)))))))
+         (set! (values (ff-bug.x b) (ff-bug.y b)) (ff-away top))
+         (set! (ff-bug.heading b) (random-in 0.0 tau))
+         (set! (ff-bug.phase b) (- (ff-bug.lit b) ff-clock))))))
 
 ;; Adds a firefly or a moth, placed, and returns it.
 (func (ff-bug-new [moth i32]) -> i32
@@ -180,10 +188,9 @@
   (set! ff-clock 0.0)
   (set! ff-last -1.0)
   (for (i 0 ff-star-count)
-    (let ([s (ff-star-at i)])
-      (set! (ff-star.u s) (random))
-      (set! (ff-star.v s) (random-in 0.0 0.75))
-      (set! (ff-star.phase s) (random))))
+    (set! (ff-star-u i) (random))
+    (set! (ff-star-v i) (random-in 0.0 0.75))
+    (set! (ff-star-phase i) (random)))
   (ff-restart!))
 
 ;; Moves b dt seconds on, wandering in lazy curves. It turns back in near
@@ -310,24 +317,44 @@
 
 ;;; ---------------------------------------------------------------- drawing
 
+;; Draws one of the four stars that ff-draw-stars has worked out: x, y,
+;; r and a are its variables, a vector each of where the four are, how
+;; big and how bright.
+(macro (ff-draw-star lane)
+  (fill-circle (f32x4.extract_lane lane x) (f32x4.extract_lane lane y)
+               (f32x4.extract_lane lane r)
+               (alpha (rgb #xfff4d8) (f32x4.extract_lane lane a))))
+
+;; Draws the stars of a sky w wide and `top` high, twinkling. Four are
+;; worked out at a time, as an f32x4, each instruction doing its sum for
+;; all four: a star of a late phase is bigger, and each is brighter and
+;; dimmer by the sine of the time and its phase.
+(func (ff-draw-stars [w f32] [top f32])
+  (let ([t (f32x4 (* 1.7 ff-clock))])
+    (for (i 0 (/ ff-star-count 4))
+      (let ([at (shl i 4)]
+            [phase f32x4 (v128.load (+ ff-star-phases at))]
+            [x (* (f32x4 w) (v128.load (+ ff-star-us at)))]
+            [y (* (f32x4 top) (v128.load (+ ff-star-vs at)))]
+            [r (v128.bitselect (f32x4 1.5) (f32x4 1.0) (> phase 0.8))]
+            [a (+ 0.45 (* 0.35 (sin4 (+ t (* 20.0 phase)))))])
+        (ff-draw-star 0)
+        (ff-draw-star 1)
+        (ff-draw-star 2)
+        (ff-draw-star 3)))))
+
 ;; Draws the dusk: the sky's gradient down to the grass, twinkling stars,
 ;; a crescent moon (a disc cut by a disc of the sky itself), and far
 ;; hills.
 (func (ff-draw-sky [w f32] [h f32])
   (let ([top (ff-ground h)]
-        [t ff-clock]
         [sky (linear-gradient 0.0 0.0 0.0 top
                               (rgb #x050920) (rgb #x121845)
                               (rgb #x352a5e) (rgb #x7a4566))]
         [mx (* 0.8 w)]
         [my (* 0.14 h)])
     (fill-box 0.0 0.0 w h sky)
-    (for (i 0 ff-star-count)
-      (let ([s (ff-star-at i)]
-            [twinkle (sin (+ (* 1.7 t) (* 20 (ff-star.phase s))))])
-        (fill-circle (* w (ff-star.u s)) (* top (ff-star.v s))
-                     (if (> (ff-star.phase s) 0.8) 1.5 1.0)
-                     (alpha (rgb #xfff4d8) (+ 0.45 (* 0.35 twinkle))))))
+    (ff-draw-stars w top)
     (fill-circle mx my 20.0 (rgb #xf6eccc))
     (fill-circle (+ mx 8.0) (- my 5.0) 18.0 sky)
     (fill-circle mx my 80.0
@@ -501,7 +528,8 @@
          (ff-text-centered mid (+ top 76.0)
                            "The jar follows the mouse, or the arrow keys"
                            (rgb #xeaff9a) ff-small)
-         (ff-text-centered mid (+ top 110.0) "A click or any key to play"
+         (ff-text-centered mid (+ top 110.0)
+                           "Space, Return or click to play"
                            (rgb #xa8aecc) ff-small))]
       [(ff-over?)
        (let ([top (ff-draw-panel w h)])
@@ -514,7 +542,7 @@
                      " caught, level " (int ff-level))
           (rgb #xeaff9a) ff-small)
          (ff-text-centered mid (+ top 110.0)
-                           "Space, Return or a click to play again"
+                           "Space, Return or click to play again"
                            (rgb #xa8aecc) ff-small))]
       [(> ff-banner 0.0)
        (let ([a (min 1.0 ff-banner)]
@@ -559,14 +587,13 @@
   (when (= what pointer-down) (ff-begin!))
   (unless (= what pointer-up) (ff-head! x y)))
 
-;; Any key begins the first game. After that an arrow key heads the jar
-;; one step its way, one step per key repeat, and Space or Return starts
-;; a new game once the jar is broken.
+;; An arrow key heads the jar one step its way, one step per key repeat;
+;; Space or Return begins the first game, or a new one once the jar is
+;; broken.
 (func (app-key [key i32])
-  (cond
-    [(not ff-started) (ff-begin!)]
-    [(= key key-left) (ff-nudge! -1.0 0.0)]
-    [(= key key-right) (ff-nudge! 1.0 0.0)]
-    [(= key key-up) (ff-nudge! 0.0 -1.0)]
-    [(= key key-down) (ff-nudge! 0.0 1.0)]
-    [(or (= key key-space) (= key key-return)) (ff-begin!)]))
+  (case key
+    [(key-left) (ff-nudge! -1.0 0.0)]
+    [(key-right) (ff-nudge! 1.0 0.0)]
+    [(key-up) (ff-nudge! 0.0 -1.0)]
+    [(key-down) (ff-nudge! 0.0 1.0)]
+    [(key-space key-return) (ff-begin!)]))

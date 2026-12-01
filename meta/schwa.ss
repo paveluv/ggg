@@ -73,11 +73,58 @@
 
 ;;; ---------------------------------------------------------------- types
 
-;; The types of a number, and with them the types of a value: a v128 is
-;; a vector, 128 bits that an instruction reads as lanes.
+;; The types of a number, and with them the types of a value. A vector
+;; is 128 bits, which an instruction reads as lanes: a v128 is one whose
+;; lanes aren't said, and a lanes type is one whose are, f32x4 being
+;; four floats. To WebAssembly every one of them is a v128; the lanes
+;; are schwa's, for the operators to choose an instruction by, and so
+;; that floats aren't taken for whole numbers by mistake.
 (define number-types '(i32 i64 f32 f64))
-(define value-types '(i32 i64 f32 f64 v128))
+(define lanes-types (map car simd-shapes))
+(define value-types `(,@number-types v128 ,@lanes-types))
 (define (value-type? t) (and (memq t value-types) #t))
+(define (lanes-type? t) (and (memq t lanes-types) #t))
+(define (float-lanes? t) (and (memq t '(f32x4 f64x2)) #t))
+
+;; Returns how many lanes a lanes type has.
+(define (lanes-count t) (cadr (assq t simd-shapes)))
+
+;; Returns the type of one lane's number, as a function takes or returns
+;; it: a lane narrower than an i32 is an i32 there.
+(define (lane-type t)
+  (case t
+    [(i8x16 i16x8 i32x4) 'i32]
+    [(i64x2) 'i64]
+    [(f32x4) 'f32]
+    [else 'f64]))
+
+;; Returns the lanes that a compare of t's lanes leaves: whole numbers
+;; of the lanes' width, all ones where it held and zero where it didn't.
+(define (mask-lanes t)
+  (case t
+    [(f32x4) 'i32x4]
+    [(f64x2) 'i64x2]
+    [else t]))
+
+;; Returns the type that WebAssembly has for a type of schwa's.
+(define (wasm-type t) (if (lanes-type? t) 'v128 t))
+
+;; Returns the one type that a and b both are, or #f if they are two.
+;; A v128 is any lanes, so beside a lanes type it is those lanes; two
+;; lanes types are two types. Several values are one type if each is.
+(define (unify-types a b)
+  (cond
+    [(equal? a b) a]
+    [(and (pair? a) (pair? b))
+     (and (= (length a) (length b))
+          (let ([ts (map unify-types a b)])
+            (and (for-all values ts) ts)))]
+    [(and (eq? a 'v128) (lanes-type? b)) b]
+    [(and (eq? b 'v128) (lanes-type? a)) a]
+    [else #f]))
+
+;; Whether a value of type a can stand where one of type b is wanted.
+(define (type-fits? a b) (and (unify-types a b) #t))
 (define (int-type? t) (and (memq t '(i32 i64)) #t))
 (define (float-type? t) (and (memq t '(f32 f64)) #t))
 
@@ -575,7 +622,32 @@
          (schwa-error "~s doesn't fit an ~a" v t))
        `(,(sym t ".const") ,v))]
     [(f32 f64) `(,(sym t ".const") ,(inexact v))]
-    [else (schwa-error "a number can't be ~a" t)]))
+    ;; a number where lanes are wanted is in every lane
+    [else
+     (unless (lanes-type? t)
+       (schwa-error "a number can't be a ~a~a" t
+                    (if (eq? t 'v128)
+                        ", whose lanes aren't said: (f32x4 1.5) says them"
+                        "")))
+     (lanes-const t (map (lambda (lane) v) (iota (lanes-count t))))]))
+
+;; Returns a vector of lanes t written out, with a number for each lane.
+(define (lanes-const t numbers)
+  (let ([bits (* 8 (caddr (assq t simd-shapes)))])
+    (unless (= (length numbers) (lanes-count t))
+      (schwa-error "~a is ~a lanes, and is given ~a" t (lanes-count t)
+                   (length numbers)))
+    `(v128.const
+      ,t
+      ,@(map (lambda (v)
+               (cond
+                 [(float-lanes? t) (inexact v)]
+                 [(and (exact? v) (integer? v)
+                       (>= v (- (expt 2 (- bits 1)))) (< v (expt 2 bits)))
+                  v]
+                 [else
+                  (schwa-error "~s doesn't fit a lane of ~a" v t)]))
+             numbers))))
 
 ;; Returns n with a type, if it is a literal: hint's, or its default.
 (define (materialize n hint)
@@ -631,7 +703,7 @@
       [(and (eq? nt 'lit) (not (values-type? t)))
        (list (lit->wat (lit-value n) t))]
       [(and (eq? nt 'str) (eq? t 'i32)) (seq-forms (materialize n #f))]
-      [(equal? nt t) (seq-forms n)]
+      [(type-fits? nt t) (seq-forms n)]
       [(eq? nt 'never)
        (let ([forms (seq-forms n)])
          (if (and (pair? forms) (jump? (car (last-pair forms))))
@@ -799,7 +871,7 @@
             (loop (cdr args) (cdr left)
                   (cons (co n (car left) who) forms))]
            [(> (length nt) (length left)) (miscount #t)]
-           [(not (equal? nt (list-head left (length nt))))
+           [(not (type-fits? nt (list-head left (length nt))))
             (schwa-error "~a takes ~a there, and is given ~a" who
                          (list-head left (length nt)) nt)]
            [else
@@ -852,9 +924,46 @@
                ,(if keep `(local.get ,keep) f)))
        (if tail? 'never (or result 'void))))))
 
+;; Returns the type of what a vector instruction leaves: the lanes that
+;; its name begins with, where it leaves a vector; of a compare of
+;; floats, the mask's. One whose name says v128 leaves a v128.
+(define (instr-lanes name result)
+  (if (eq? result 'v128)
+      (let* ([s (symbol->string name)]
+             [dot (let loop ([i 0])
+                    (if (char=? (string-ref s i) #\.) i (loop (+ i 1))))]
+             [lanes (string->symbol (substring s 0 dot))])
+        (cond
+          [(not (lanes-type? lanes)) 'v128]
+          [(and (float-lanes? lanes)
+                (member (substring s (+ dot 1) (string-length s))
+                        '("eq" "ne" "lt" "gt" "le" "ge")))
+           (mask-lanes lanes)]
+          [else lanes]))
+      result))
+
+;; The instructions that put a number in every lane of a vector.
+(define splats
+  (map (lambda (shape) (cons (sym (car shape) ".splat") (car shape)))
+       simd-shapes))
+
 (define (ex-instr name row args vars)
-  (make-node `(,name ,@(ex-args name args (vector-ref row 1) vars))
-             (vector-ref row 2)))
+  (cond
+    ;; a number known as the module is built, in every lane, is a vector
+    ;; written out
+    [(and (assq name splats) (pair? args) (null? (cdr args)))
+     (let ([n (ex (car args) vars (car (vector-ref row 1)))]
+           [shape (assq (cdr (assq name splats)) simd-shapes)])
+       (if (lit? n)
+           (ex `(v128.const ,(car shape)
+                            ,@(map (lambda (lane) (lit-value n))
+                                   (iota (cadr shape))))
+               vars 'v128)
+           (make-node `(,name ,(co n (car (vector-ref row 1)) name))
+                      (cdr (assq name splats)))))]
+    [else
+     (make-node `(,name ,@(ex-args name args (vector-ref row 1) vars))
+                (instr-lanes name (vector-ref row 2)))]))
 
 (define (memarg? x)
   (and (id? x)
@@ -895,7 +1004,7 @@
          (make-node `(,name ,@(reverse memargs) ,lane
                             ,@(ex-args name (cdr args) (vector-ref row 2)
                                        vars))
-                    (vector-ref row 3)))])))
+                    (instr-lanes name (vector-ref row 3))))])))
 
 ;;; -- the forms that the expander knows itself
 
@@ -998,16 +1107,15 @@
       [(memq 'void types)
        (schwa-error "~a: one of its ~a has no value" who parts)]
       [(pair? valued)
-       (for-each
-        (lambda (t)
-          (unless (equal? t (car valued))
-            (schwa-error "~a: its ~a are ~a and ~a" who parts (car valued)
-                         t)))
-        (cdr valued))
-       (when (and (pair? lits) (values-type? (car valued)))
-         (schwa-error "~a: its ~a are ~a and a number" who parts
-                      (car valued)))
-       (car valued)]
+       (let ([t (fold-left
+                 (lambda (t u)
+                   (or (unify-types t u)
+                       (schwa-error "~a: its ~a are ~a and ~a" who parts t
+                                    u)))
+                 (car valued) (cdr valued))])
+         (when (and (pair? lits) (values-type? t))
+           (schwa-error "~a: its ~a are ~a and a number" who parts t))
+         t)]
       ;; numbers, beside what jumps away, are all the value there is
       [(value-type? hint) hint]
       [(for-all (lambda (n) (eq? (default-type (lit-value n)) 'i32)) lits)
@@ -1112,7 +1220,7 @@
        (schwa-error "~a: a jump back to the loop ~s carries nothing" who
                     name)]
       [(not had) (label-type-set! l t)]
-      [(equal? had t) (void)]
+      [(type-fits? had t) (void)]
       [(eq? t 'void)
        (schwa-error "~a: a jump to ~s carries ~a, and this one nothing" who
                     name (type-label had))]
@@ -1760,7 +1868,7 @@
           (begin
             (for-each
              (lambda (l t p)
-               (unless (eq? (cddr l) t)
+               (unless (type-fits? t (cddr l))
                  (schwa-error "~s is ~a, and is given ~a" (id-name p)
                               (cddr l) t)))
              locals types places)
@@ -1865,29 +1973,13 @@
       (schwa-error "v128.const: it is (v128.const shape number ...), and \
                     a shape is one of ~s"
                    (map car simd-shapes)))
-    (let ([name (car shape)]
-          [bits (* 8 (caddr shape))]
-          [numbers (map-in-order
-                    (lambda (f)
-                      (const-number f "a lane of v128.const" vars))
-                    (cddr form))])
-      (unless (= (length numbers) (cadr shape))
-        (schwa-error "v128.const: ~a is ~a lanes, and is given ~a" name
-                     (cadr shape) (length numbers)))
-      (make-node
-       `(v128.const
-         ,name
-         ,@(map (lambda (v)
-                  (cond
-                    [(cadddr shape) (inexact v)]
-                    [(and (exact? v) (integer? v)
-                          (>= v (- (expt 2 (- bits 1)))) (< v (expt 2 bits)))
-                     v]
-                    [else
-                     (schwa-error "v128.const: ~s doesn't fit a lane of ~a"
-                                  v name)]))
-                numbers))
-       'v128))))
+    (make-node
+     (lanes-const (car shape)
+                  (map-in-order
+                   (lambda (f)
+                     (const-number f "a lane of v128.const" vars))
+                   (cddr form)))
+     (car shape))))
 
 ;; (i8x16.shuffle lane ... a b) is sixteen bytes chosen from two
 ;; vectors: each of the sixteen lanes written is 0 to 15 for a byte of a,
@@ -1910,7 +2002,7 @@
                    ,@lanes
                    ,@(ex-args 'i8x16.shuffle (list-tail args 16)
                               '(v128 v128) vars))
-                 'v128))))
+                 'i8x16))))
 
 ;; Returns what a form is, as the module is built: a number, or a
 ;; string. The form is a definition's own, or one among a function's
@@ -2144,6 +2236,14 @@
         (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
                      (next-seq!) #f)))
 
+;; (static-assert test "message"), among a library's definitions as in a
+;; function: the module isn't built, and the message says why, unless
+;; the test holds.
+(define-definer (static-assert form)
+  (want-parts form 2 "(static-assert test \"message\")")
+  (when (zero? (const-value-now (cadr form) "what static-assert tests"))
+    (schwa-error "~a" (caddr form))))
+
 ;; (var name type init) defines a global that can be set.
 (define-definer (var form)
   (want-parts form 3 "(var name type init)")
@@ -2276,12 +2376,13 @@
 
 ;; A field's type -> #(size value-type load store).
 (define field-kinds
-  '((i32 4 i32 i32.load i32.store) (i64 8 i64 i64.load i64.store)
+  `((i32 4 i32 i32.load i32.store) (i64 8 i64 i64.load i64.store)
     (f32 4 f32 f32.load f32.store) (f64 8 f64 f64.load f64.store)
     (u8 1 i32 i32.load8_u i32.store8) (i8 1 i32 i32.load8_s i32.store8)
     (u16 2 i32 i32.load16_u i32.store16)
     (i16 2 i32 i32.load16_s i32.store16)
-    (v128 16 v128 v128.load v128.store)))
+    (v128 16 v128 v128.load v128.store)
+    ,@(map (lambda (t) (list t 16 t 'v128.load 'v128.store)) lanes-types)))
 
 (define (memarg-offset n)
   (if (zero? n) '() (list (sym "offset=" n))))
@@ -2476,14 +2577,20 @@
         [(number? x) (wat-number x)]
         [else (schwa-error "~s can't be written as WAT" x)]))
 
+;; Where a type is written, a lanes type is written as the v128 that it
+;; is to WebAssembly.
 (define (wat-flat x)
   (if (pair? x)
-      (let ([out (open-output-string)])
+      (let ([out (open-output-string)]
+            [types? (memq (car x) '(result param local))])
         (write-char #\( out)
         (let loop ([xs x] [first? #t])
           (unless (null? xs)
             (unless first? (write-char #\space out))
-            (display (wat-flat (car xs)) out)
+            (display (wat-flat (if (and types? (symbol? (car xs)))
+                                   (wasm-type (car xs))
+                                   (car xs)))
+                     out)
             (loop (cdr xs) #f)))
         (write-char #\) out)
         (get-output-string out))

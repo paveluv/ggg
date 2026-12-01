@@ -28,8 +28,8 @@ python3 -m http.server 8417  # any static server, at the tree's root
 ```
 
 Then open `http://localhost:8417/host/` (`?app=name` picks a module;
-Fireflies is the default). A click or a key begins the game, and the
-mouse or the arrow keys move the jar.
+Fireflies is the default). A click, Space or Return begins the game,
+and the mouse or the arrow keys move the jar.
 
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
@@ -123,7 +123,8 @@ between them.
   arenas. `vec`, `map` and `atoms`: vectors, maps from numbers to
   numbers, and names as numbers, in memory from either. `math`
   (`ggg/math.schwa`): sine, cosine, arctangent, random numbers, which
-  WebAssembly lacks.
+  WebAssembly lacks; and the sines of four angles at once, as a vector
+  (`sin4`, `cos4`), some 2.4 times as fast a sine as one at a time.
 - **10**: `host` (`ggg/host.schwa`): the functions the module imports.
   `file` (`ggg/file.schwa`): a file read as a string, a string written
   as a file.
@@ -236,25 +237,44 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   that the catcher frees. A trap is not an exception, and nothing
   catches one. Under `try` is WAT's own `try_table`, whose catches jump
   to blocks: `(try_table (catch mistake found) (catch_all other) ...)`.
-- **Vectors.** A `v128` is 128 bits that an instruction reads as lanes:
-  four floats, sixteen bytes, or what its name says. It is a value like
-  the others, in variables, parameters, memory and a layout's fields,
-  and every vector instruction of WebAssembly is written by its own
-  name:
+- **Vectors.** A vector is 128 bits that an instruction reads as lanes,
+  and its type says which: `f32x4` is four floats, and so are `i8x16`,
+  `i16x8`, `i32x4`, `i64x2` and `f64x2` what they say. A `v128` is a
+  vector whose lanes aren't said. To WebAssembly all of them are
+  `v128`; the lanes are schwa's. The operators take vectors as they
+  take numbers, and stand for the instruction of the lanes:
 
   ```scheme
   (func (sum-floats [p i32] [n i32]) -> f32   ; n is a multiple of 4
-    (let ([sums (f32x4.splat 0.0)])
+    (let ([sums (f32x4 0.0)])
       (for (i 0 (/ n 4))
-        (set! sums (f32x4.add sums (v128.load (+ p (shl i 4))))))
+        (set! sums (+ sums (v128.load (+ p (shl i 4))))))
       (+ (f32x4.extract_lane 0 sums) (f32x4.extract_lane 1 sums)
          (f32x4.extract_lane 2 sums) (f32x4.extract_lane 3 sums))))
   ```
 
-  A lane is written first, and is known as the module is built. A
-  vector is written out as `(v128.const i32x4 1 2 3 4)`, in any of the
-  six shapes. `+` and the other operators don't take vectors, since a
-  vector doesn't say what its lanes are: `f32x4.add` does.
+  - A number written beside a vector, or where one is wanted, is in
+    every lane: `(* v 0.5)`. A number that varies is put there by
+    asking, `(* v (f32x4 dt))`, since that is an instruction.
+  - `(f32x4 x)` gives a value lanes: a number, in every lane; a `v128`,
+    its lanes now said, at no cost; an `i32x4`, its numbers as floats.
+    `(f32x4 a b c d)` is a vector of the four. `(v128 x)` forgets the
+    lanes, so `(i32x4 (v128 x))` is the same bits read as other lanes.
+  - A `v128` takes the lanes of the vector beside it, or of its place.
+    Two kinds of lanes don't mix: an `i32x4` where an `f32x4` is wanted
+    is refused as the module is built.
+  - A compare leaves a mask, a vector of whole numbers that are all
+    ones where it held, and not a truth: it is for `v128.bitselect`,
+    `v128.any_true`, `i32x4.all_true` and the like, and not for an
+    `if`.
+  - Every vector instruction of WebAssembly is there by its own name
+    too, the relaxed ones among them, and takes any vector: its name
+    says what lanes it reads. A lane is written first, and is known as
+    the module is built: `(f32x4.extract_lane 2 v)`.
+  - What is written for numbers serves vectors as it is. `poly`, the
+    series' macro of `ggg/math.schwa`, makes the sine of one angle and
+    of four at once from the same lines, and Fireflies works its stars
+    out four at a time.
 
 ### Constants
 
@@ -266,8 +286,9 @@ and one over another is whole if it goes evenly and a float if not.
 
 An `if` whose test is known then is the branch it takes, and the other
 is never looked at; so it is with a `case` whose index is known, and a
-`br_if`. `(static-assert test "message")` refuses to build the module
-unless the test holds.
+`br_if`. `(static-assert test "message")`, in a function or among a
+library's definitions, refuses to build the module unless the test
+holds.
 
 ### Macros
 
@@ -391,8 +412,7 @@ heap's code is not in its module.
   one.
 - A tag is the module's own: the host can't be given one, to tell what
   was thrown at it, nor give one for the module to catch.
-- A global can't be a vector, and a vector has no operators: its
-  instructions are written by name.
+- A global can't be a vector.
 - Of WebAssembly, schwa doesn't yet reach: threads, with memory that is
   shared and its atomic instructions; references and tables beyond a
   function's place in the one table; memory that is filled from data

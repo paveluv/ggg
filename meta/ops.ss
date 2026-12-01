@@ -7,6 +7,13 @@
 ;;; the module is built. A literal is a whole number or a float: whole
 ;;; numbers stay exact, and one divided by another is whole if it goes
 ;;; evenly and a float if not.
+;;;
+;;; An operator takes vectors as it takes numbers, and stands for the
+;;; instruction of their lanes: + of two f32x4 is f32x4.add. A literal
+;;; beside a vector is in every lane, and a vector whose lanes aren't
+;;; said, a v128, takes the lanes of the one beside it. A compare of
+;;; vectors leaves a mask, a vector of whole numbers that are all ones
+;;; where it held, and not a truth.
 
 ;; (define-op (name operand ...) body ...) defines an operator: body
 ;; returns a node, from its operands' nodes.
@@ -16,11 +23,17 @@
      (def! 'name (make-op 'name (lambda args body ...) #f *lib*))]))
 
 ;; Returns the one type that the nodes with a type have, or lit if all
-;; are literals. A string is the i32 that its address is.
+;; are literals. A string is the i32 that its address is, and a v128 has
+;; the lanes of the vector beside it.
 (define (common-type who nodes)
   (let loop ([nodes nodes] [t 'lit])
     (cond
-      [(null? nodes) t]
+      [(null? nodes)
+       (when (eq? t 'v128)
+         (schwa-error "~a: nothing says the lanes of its vector: \
+                       (f32x4 v) says them"
+                      who))
+       t]
       [(lit? (car nodes)) (loop (cdr nodes) t)]
       [else
        (let ([nt (if (str? (car nodes)) 'i32 (node-type (car nodes)))])
@@ -29,34 +42,57 @@
             (schwa-error "~a: an operand has several values" who)]
            [(not (value-type? nt))
             (schwa-error "~a: an operand has no value" who)]
-           ;; an operator can't tell a vector's lanes, which its
-           ;; instructions say by their names
-           [(eq? nt 'v128)
-            (schwa-error "~a: a vector's instruction says its lanes, as \
-                          f32x4.add does"
-                         who)]
-           [(or (eq? t 'lit) (eq? t nt)) (loop (cdr nodes) nt)]
+           [(eq? t 'lit) (loop (cdr nodes) nt)]
+           [(unify-types t nt) => (lambda (t) (loop (cdr nodes) t))]
            [else (schwa-error "~a: ~a and ~a don't mix" who t nt)]))])))
+
+;; Returns the instruction of lanes t that an operator stands for, over
+;; its operands: the one named by the first of `names` that WebAssembly
+;; has for those lanes. The instructions on bits are the same for any
+;; lanes. A compare leaves a mask.
+(define (lanes-instr who t names compare? nodes)
+  (let loop ([names (filter values names)])
+    (when (null? names)
+      (schwa-error "~a: WebAssembly has no instruction for it on ~a" who t))
+    (let ([name (if (memq (car names) '(and or xor not))
+                    (sym "v128." (car names))
+                    (sym t "." (car names)))])
+      (if (hashtable-ref *instrs* name #f)
+          (make-node `(,name ,@(map (lambda (n) (co n t who)) nodes))
+                     (if compare? (mask-lanes t) t))
+          (loop (cdr names))))))
+
+;; The names to try for lanes t, of an operator that is int-op on whole
+;; numbers and float-op on floats: the one for its kind of lanes first.
+(define (lanes-names t int-op float-op)
+  (if (float-lanes? t) (list float-op int-op) (list int-op float-op)))
 
 ;; Returns the instruction over a and b that their type calls for:
 ;; int-op or float-op, either of which may be #f. Two literals are worked
 ;; out here, by fold.
 (define (binary who fold int-op float-op result a b)
   (let ([t (common-type who (list a b))])
-    (if (eq? t 'lit)
-        (make-node (fold (lit-value a) (lit-value b)) 'lit)
-        (let ([name (if (int-type? t) int-op float-op)])
-          (unless name (schwa-error "~a: not for ~a" who t))
-          (make-node `(,(sym t "." name) ,(co a t who) ,(co b t who))
-                     (or result t))))))
+    (cond
+      [(eq? t 'lit) (make-node (fold (lit-value a) (lit-value b)) 'lit)]
+      [(lanes-type? t)
+       (lanes-instr who t (lanes-names t int-op float-op) result
+                    (list a b))]
+      [else
+       (let ([name (if (int-type? t) int-op float-op)])
+         (unless name (schwa-error "~a: not for ~a" who t))
+         (make-node `(,(sym t "." name) ,(co a t who) ,(co b t who))
+                    (or result t)))])))
 
 (define (unary who fold int-op float-op x)
   (let ([t (common-type who (list x))])
-    (if (eq? t 'lit)
-        (make-node (fold (lit-value x)) 'lit)
-        (let ([name (if (int-type? t) int-op float-op)])
-          (unless name (schwa-error "~a: not for ~a" who t))
-          (make-node `(,(sym t "." name) ,(co x t who)) t)))))
+    (cond
+      [(eq? t 'lit) (make-node (fold (lit-value x)) 'lit)]
+      [(lanes-type? t)
+       (lanes-instr who t (lanes-names t int-op float-op) #f (list x))]
+      [else
+       (let ([name (if (int-type? t) int-op float-op)])
+         (unless name (schwa-error "~a: not for ~a" who t))
+         (make-node `(,(sym t "." name) ,(co x t who)) t))])))
 
 (define (lit-is? n v) (and (lit? n) (eqv? (lit-value n) v)))
 
@@ -81,6 +117,7 @@
   (let ([t (common-type '- (list x))])
     (cond
       [(eq? t 'lit) (make-node (- (lit-value x)) 'lit)]
+      [(lanes-type? t) (lanes-instr '- t '(neg) #f (list x))]
       [(int-type? t)
        (make-node `(,(sym t ".sub") (,(sym t ".const") 0) ,(co x t '-)) t)]
       [else (make-node `(,(sym t ".neg") ,(co x t '-)) t)])))
@@ -125,11 +162,21 @@
                t)))
 
 ;; min and max of floats are instructions; of whole numbers, a choice.
+;; Of vectors they are instructions, which for whole numbers say whether
+;; the numbers have a sign, as the compare does.
 (define (pick who fold float-op compare a b)
   (let ([t (common-type who (list a b))])
-    (if (int-type? t)
-        (int-pick who t compare a b)
-        (binary who fold #f float-op #f a b))))
+    (cond
+      [(lanes-type? t)
+       (lanes-instr who t
+                    (if (float-lanes? t)
+                        (list float-op)
+                        (list (cdr (assq compare
+                                         '((lt_s . min_s) (gt_s . max_s)
+                                           (lt_u . min_u) (gt_u . max_u))))))
+                    #f (list a b))]
+      [(int-type? t) (int-pick who t compare a b)]
+      [else (binary who fold #f float-op #f a b)])))
 
 (define-op (min a . more)
   (fold-left (lambda (a b) (pick 'min min 'min 'lt_s a b)) a more))
@@ -249,12 +296,22 @@
 (define-op (bit-xor a . more)
   (fold-left (lambda (a b) (binary 'bit-xor bitwise-xor 'xor #f #f a b))
              a more))
-(define-op (shl a n)
-  (binary 'shl bitwise-arithmetic-shift-left 'shl #f #f a n))
-(define-op (shr a n)
-  (binary 'shr bitwise-arithmetic-shift-right 'shr_s #f #f a n))
+;; A shift of a vector's lanes is by one count, an i32, for all of them.
+(define (shift who fold name a n)
+  (let ([t (node-type a)])
+    (cond
+      [(lanes-type? t)
+       (unless (hashtable-ref *instrs* (sym t "." name) #f)
+         (schwa-error "~a: WebAssembly has no instruction for it on ~a" who
+                      t))
+       (make-node `(,(sym t "." name) ,(co a t who) ,(co n 'i32 who)) t)]
+      [(eq? t 'v128) (common-type who (list a))]
+      [else (binary who fold name #f #f a n)])))
+
+(define-op (shl a n) (shift 'shl bitwise-arithmetic-shift-left 'shl a n))
+(define-op (shr a n) (shift 'shr bitwise-arithmetic-shift-right 'shr_s a n))
 (define-op (shr-u a n)
-  (binary 'shr-u bitwise-arithmetic-shift-right 'shr_u #f #f a n))
+  (shift 'shr-u bitwise-arithmetic-shift-right 'shr_u a n))
 
 ;;; ---------------------------------------------------------------- converting
 ;;; (f32 x), (f64 x), (i32 x) and (i64 x) give x that type, whatever type
@@ -285,3 +342,87 @@
 ;; The same from a whole number without a sign.
 (define-op (f32-u x) (convert 'f32 x '((i32 . f32.convert_i32_u))))
 (define-op (i64-u x) (convert 'i64 x '((i32 . i64.extend_i32_u))))
+
+;;; ---------------------------------------------------------------- lanes
+;;; A lanes type's name gives a value those lanes. (f32x4 x) is:
+;;;
+;;;   - of a number, the number in every lane;
+;;;   - of a v128, the same vector, its lanes now said: no instruction;
+;;;   - of an i32x4, its whole numbers as floats, and (i32x4 x) of an
+;;;     f32x4 its floats as whole numbers, as (f32 n) and (i32 x) are of
+;;;     one.
+;;;
+;;; (f32x4 a b c d) is a vector of the four. (v128 x) is a vector with
+;;; its lanes forgotten, which any lanes can then be said of: that is how
+;;; the same bits are read as other lanes, (i32x4 (v128 x)).
+
+;; A vector of lanes `to` from one for each lane: those that are known
+;; as the module is built are written out, and the others put in.
+(define (lanes-of to nodes)
+  (let* ([lane (lane-type to)]
+         [filled (if (exists lit? nodes)
+                     (lanes-const to (map (lambda (n)
+                                            (if (lit? n) (lit-value n) 0))
+                                          nodes))
+                     `(,(sym to ".splat") ,(co (car nodes) lane to)))])
+    (let loop ([nodes nodes] [i 0] [wat filled])
+      (cond
+        [(null? nodes) (make-node wat to)]
+        [(or (lit? (car nodes)) (and (zero? i) (not (exists lit? nodes))))
+         (loop (cdr nodes) (+ i 1) wat)]
+        [else
+         (loop (cdr nodes) (+ i 1)
+               `(,(sym to ".replace_lane") ,i ,wat
+                                          ,(co (car nodes) lane to)))]))))
+
+(define (to-lanes to how . nodes)
+  (cond
+    [(null? nodes) (schwa-error "~a: of what?" to)]
+    [(pair? (cdr nodes))
+     (unless (= (length nodes) (lanes-count to))
+       (schwa-error "~a takes one value, or one for each of its ~a lanes"
+                    to (lanes-count to)))
+     (lanes-of to nodes)]
+    [else
+     (let* ([x (car nodes)]
+            [t (node-type x)])
+       (cond
+         [(eq? t 'lit) (make-node (lit->wat (lit-value x) to) to)]
+         [(eq? t to) x]
+         [(eq? t 'v128) (make-node (node-wat x) to)]
+         [(eq? t (lane-type to))
+          (make-node `(,(sym to ".splat") ,(co x t to)) to)]
+         [(assq t how)
+          => (lambda (row) (make-node `(,(cdr row) ,(co x t to)) to))]
+         [(lanes-type? t)
+          (schwa-error "~a: from ~a, say which instruction; or (v128 x), \
+                        to read the same bits as other lanes"
+                       to t)]
+         [else
+          (schwa-error "~a: a lane is an ~a, and is given ~a" to
+                       (lane-type to) (type-label t))]))]))
+
+(for-each
+ (lambda (to)
+   (def! to
+         (make-op to
+                  (lambda nodes
+                    (apply to-lanes to
+                           (case to
+                             [(f32x4) '((i32x4 . f32x4.convert_i32x4_s))]
+                             [(i32x4) '((f32x4 . i32x4.trunc_sat_f32x4_s))]
+                             [else '()])
+                           nodes))
+                  #f *lib*)))
+ lanes-types)
+
+;; The same from whole numbers without a sign, and to them.
+(define-op (f32x4-u x) (to-lanes 'f32x4 '((i32x4 . f32x4.convert_i32x4_u)) x))
+(define-op (i32x4-u x)
+  (to-lanes 'i32x4 '((f32x4 . i32x4.trunc_sat_f32x4_u)) x))
+
+(define-op (v128 x)
+  (let ([t (node-type x)])
+    (unless (or (eq? t 'v128) (lanes-type? t))
+      (schwa-error "v128: ~a is not a vector" (type-label t)))
+    (make-node (node-wat x) 'v128)))
