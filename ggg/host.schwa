@@ -16,7 +16,7 @@
 
 (library (ggg host)
   (layer 10)
-  (export host-log host-now
+  (export host-log host-now host-open
           args-count args-size args-read
           file-size file-read file-write
           host-thread-start host-thread-cores
@@ -27,6 +27,11 @@
 
 ;; Returns the time of day, in milliseconds.
 (host-func (host-now) -> f64 "host" "now")
+
+;; Leaves this app for another that the host can run, by its module's
+;; name: in a browser, the page goes to it. A host that has one app to
+;; run does nothing.
+(host-func (host-open [app i32]) "host" "open")
 
 ;; Returns how many arguments the program was run with.
 (host-func (args-count) -> i32 "args" "count")

@@ -12,7 +12,7 @@
   (layer 30)
   (import (ggg base) (ggg host) (ggg gfx))
   (export
-   screen-w screen-h now log
+   screen-w screen-h now log open-app
    pointer-move pointer-down pointer-up
    key-left key-right key-up key-down key-return key-escape key-space
    ;; the hooks an app fills
@@ -61,6 +61,9 @@
 (func (now) -> f64 (host-now))
 
 (func (log [s i32]) (host-log s))
+
+;; Leaves this app for another, by its module's name, as "galaxy".
+(func (open-app [name i32]) (host-open name))
 
 (func (shell-resize [w f32] [h f32] [scale f32])
   (set! screen-w w)

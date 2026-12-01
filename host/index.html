@@ -16,8 +16,9 @@
 <canvas id="screen"></canvas>
 <div id="note"></div>
 <script type="module">
-  // Runs a module of the stack full-window: ?app=name picks which, and
-  // &headless draws its frames where only a test reads them.
+  // Runs a module of the stack full-window: ?app=name picks which, the
+  // directory of them if none is asked for, and &headless draws its
+  // frames where only a test reads them.
   import { boot } from './ggg.js';
 
   // Has this site's pages served as isolated from other sites, by a
@@ -40,7 +41,7 @@
   const modules = '../out';
 
   const query = new URLSearchParams(location.search);
-  const app = query.get('app') ?? 'fireflies';
+  const app = query.get('app') ?? 'demos';
   document.title = app;
   try {
     window.ggg = await boot(document.getElementById('screen'),

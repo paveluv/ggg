@@ -309,11 +309,19 @@ export async function boot(canvas, url, options = {}) {
       new TextDecoder().decode(wanted).split(' ').map(Number);
     memory = new WebAssembly.Memory({ initial, maximum, shared: true });
   }
-  const instance = await WebAssembly.instantiate(module, importsOf(module, {
+  const groups = {
     ...threadGroups(module, () => memory),
     gpu: { shader, submit },
     font: { load: fontLoad, reset: fontReset },
-  }, memory));
+  };
+  // the page goes to another app, as it is otherwise
+  groups.host.open = (name) => {
+    const query = new URLSearchParams(location.search);
+    query.set('app', string(name));
+    location.search = query.toString();
+  };
+  const instance =
+    await WebAssembly.instantiate(module, importsOf(module, groups, memory));
   const app = instance.exports;
   memory = app.memory;
   state.exports = app;

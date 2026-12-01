@@ -1,0 +1,185 @@
+;;; apps/demos.schwa — the directory of the demos: what the page shows
+;;; when it is asked for no app. Each demo is a card with its name, a
+;;; line about it, and what it shows of the stack. A click on a card
+;;; opens its demo, as Return does of the card that is chosen; the
+;;; pointer and the up and down arrows choose. The browser's Back comes
+;;; back here.
+
+(library (apps demos)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg shell)))
+
+;;; ---------------------------------------------------------------- the demos
+;;; A demo is a number here, from 0: its module's name, as the page is
+;;; asked for it; its own name; a line about it; and what it shows.
+
+(const demo-count 2)
+
+(func (demo-module [i i32]) -> i32
+  (case i
+    [(0) "fireflies"]
+    [else "galaxy"]))
+
+(func (demo-name [i i32]) -> i32
+  (case i
+    [(0) "Fireflies"]
+    [else "Galaxy"]))
+
+(func (demo-about [i i32]) -> i32
+  (case i
+    [(0) "Catch the lit fireflies in a jar, and mind the moths"]
+    [else "Six thousand bodies that pull on one another"]))
+
+(func (demo-shows [i i32]) -> i32
+  (case i
+    [(0) "a game"]
+    [else "threads, vectors"]))
+
+;;; ---------------------------------------------------------------- the page
+
+(var chosen i32 0)                      ; the card that Return opens
+(var opening i32 -1)                    ; the demo being opened, or -1
+(var opened-at f64 0.0)                 ; and when it was
+(var last f64 -1.0)                     ; the last frame's time, or -1
+
+;; How lit each card is, from 0 to 1: the chosen one's goes to 1 and the
+;; others' to 0, a little each frame.
+(buffer lit (* 4 demo-count))
+
+(macro (card-lit i) (f32.load (+ lit (shl i 2))))
+
+(buffer big font-bytes)
+(buffer names font-bytes)
+(buffer small font-bytes)
+(buffer tiny font-bytes)
+
+(const face "sans-serif")
+
+;; The cards are one under another in the screen's middle, with the
+;; page's name over them.
+(const card-h 84.0)
+(const card-gap 14.0)
+(const head-h 124.0)
+
+(func (cards-w [w f32]) -> f32
+  (min 560.0 (- w 32.0)))
+
+(func (cards-left [w f32]) -> f32
+  (/ (- w (cards-w w)) 2.0))
+
+;; Where the page's name is, on a screen h high.
+(func (page-top [h f32]) -> f32
+  (let ([all (+ head-h (* (f32 demo-count) (+ card-h card-gap)) 30.0)])
+    (max 20.0 (/ (- h all) 2.0))))
+
+(func (card-top [h f32] [i i32]) -> f32
+  (+ (page-top h) head-h (* (f32 i) (+ card-h card-gap))))
+
+;; Returns the card that (x, y) is on, or -1.
+(func (card-at [x f32] [y f32]) -> i32
+  (let ([left (cards-left screen-w)])
+    (when (or (< x left) (> x (+ left (cards-w screen-w))))
+      (return -1))
+    (for (i 0 demo-count)
+      (let ([top (card-top screen-h i)])
+        (when (and (>= y top) (< y (+ top card-h)))
+          (return i))))
+    -1))
+
+;; Opens demo i: the page goes to it.
+(func (open! [i i32])
+  (set! opening i)
+  (set! opened-at (now))
+  (open-app (demo-module i)))
+
+;;; ---------------------------------------------------------------- drawing
+
+;; Draws string s centered on cx, its top at y.
+(func (text-centered [cx f32] [y f32] [s i32] [p paint] [f i32])
+  (drop (draw-text (- cx (/ (text-width s f) 2.0)) y s p f)))
+
+;; Draws demo i's card: brighter, and with a brighter edge, the more lit
+;; it is. On a narrow screen the line about it is smaller, and what it
+;; shows is left out.
+(func (draw-card [w f32] [h f32] [i i32])
+  (let ([x (cards-left w)]
+        [y (card-top h i)]
+        [cw (cards-w w)]
+        [k (card-lit i)]
+        [narrow (< cw 520.0)]
+        [shows (demo-shows i)])
+    (fill-round-box x y cw card-h
+                    (mix (alpha (rgb #x151936) 0.85)
+                         (alpha (rgb #x272d60) 0.95) k)
+                    14.0)
+    (stroke-box x y cw card-h
+                (mix (alpha (rgb #x8f95b8) 0.25) (alpha (rgb #xeaff9a) 0.9)
+                     k)
+                1.5 14.0)
+    (drop (draw-text (+ x 22.0) (+ y 14.0) (demo-name i) (rgb #xf4f0ff)
+                     names))
+    (drop (draw-text (+ x 22.0) (+ y 50.0) (demo-about i) (rgb #xb8bcd8)
+                     (if narrow tiny small)))
+    (unless narrow
+      (drop (draw-text (- (+ x cw) 22.0 (text-width shows small))
+                       (+ y 19.0) shows
+                       (mix (rgb #x8f95b8) (rgb #xeaff9a) k) small)))))
+
+(func (app-draw [w f32] [h f32])
+  (let ([mid (/ w 2.0)]
+        [top (page-top h)]
+        [under (+ (card-top h demo-count) 6.0)])
+    (fill-box 0.0 0.0 w h
+              (linear-gradient 0.0 0.0 0.0 h (rgb #x070a1c) (rgb #x140f26)))
+    (fill-circle mid (+ top 34.0) 240.0
+                 (radial-gradient mid (+ top 34.0) 240.0
+                                  (alpha (rgb #x7a6cff) 0.18)
+                                  (alpha (rgb #x7a6cff) 0.0)))
+    (text-centered mid top "ggg" (rgb #xf4f0ff) big)
+    (text-centered mid (+ top 66.0)
+                   "Demos of a stack written in schwa, for WebAssembly"
+                   (rgb #xa8aecc) (if (< w 520.0) tiny small))
+    (for (i 0 demo-count)
+      (draw-card w h i))
+    (if (>= opening 0)
+        (text-centered mid under
+                       (string-of "Opening " (str (demo-name opening)))
+                       (rgb #xeaff9a) small)
+        (text-centered mid under
+                       "A click or Return opens one; Back returns here"
+                       (rgb #x6f7699) (if (< w 520.0) tiny small)))))
+
+;;; ---------------------------------------------------------------- the app
+
+(func (app-init)
+  (font-init! big face 46.0 700)
+  (font-init! names face 22.0 700)
+  (font-init! small face 15.0 500)
+  (font-init! tiny face 12.0 500)
+  (set! (card-lit 0) 1.0))
+
+;; Moves each card's light toward where it is going, and forgets a demo
+;; that was being opened three seconds ago: the page has come back from
+;; it.
+(func (app-frame [t f64])
+  (let ([dt (if (>= last 0.0)
+                (f32 (min 0.05 (max 0.0 (/ (- t last) 1000.0))))
+                0.0)])
+    (set! last t)
+    (for (i 0 demo-count)
+      (let ([to (if (= i chosen) 1.0 0.0)])
+        (inc! (card-lit i) (* (- to (card-lit i)) (min 1.0 (* 12.0 dt))))))
+    (when (and (>= opening 0) (> (- (now) opened-at) 3000.0))
+      (set! opening -1))))
+
+(func (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (let ([card (card-at x y)])
+    (when (>= card 0)
+      (set! chosen card)
+      (when (= what pointer-down)
+        (open! card)))))
+
+(func (app-key [key i32])
+  (case key
+    [(key-down) (set! chosen (rem (+ chosen 1) demo-count))]
+    [(key-up) (set! chosen (rem (+ chosen (- demo-count 1)) demo-count))]
+    [(key-return key-space) (open! chosen)]))

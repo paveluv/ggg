@@ -1,5 +1,8 @@
 # ggg
 
+**[The demos](https://paveluv.github.io/ggg/demo/)**, in a browser with
+WebGPU.
+
 A stack for UI apps and games on WebAssembly, written in WebAssembly's
 own text format. There is no C and no Rust underneath: every function of
 a module is WAT, written in **schwa**, which is WAT with names, types,
@@ -27,9 +30,13 @@ Node 20 doesn't (it has no `try_table`).
 python3 -m http.server 8417  # any static server, at the tree's root
 ```
 
-Then open `http://localhost:8417/host/` (`?app=name` picks a module;
-Fireflies is the default). A click, Space or Return begins the game,
-and the mouse or the arrow keys move the jar.
+Then open `http://localhost:8417/host/`. The page opens on the
+directory of the demos, which is an app itself (`apps/demos.schwa`): a
+click on a card, or Return, opens that demo, and the browser's Back
+comes back. `?app=name` opens a module straight away.
+
+`?app=fireflies` is a game: a click, Space or Return begins it, and the
+mouse or the arrow keys move the jar.
 
 `?app=galaxy` is six thousand bodies that pull on one another, their
 pulls worked out as vectors and shared out among threads: as many as
@@ -62,8 +69,9 @@ node tools/run.mjs out/read-forms.wasm games/fireflies.schwa out/forms.txt
 
 `demo/` holds the page and the built modules side by side, kept in the
 repository so that it can be served as it is, with no build: GitHub
-Pages serves it at `demo/` under the repository's address. `./build
-demo` makes it again from the sources.
+Pages serves it at `demo/` under the repository's address, where it
+opens on the directory. `./build demo` makes it again from the
+sources.
 
 `tools/shot.mjs` runs a module in headless Chromium and saves a frame as
 the GPU drew it. Its header lists what it can do first (wait, move the
@@ -83,8 +91,10 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
   the forms that source is read into, and the reader.
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
-  any, in the folder of its name: Fireflies, a game, and Galaxy, which
-  is there to work the processors.
+  any, in the folder of its name: Fireflies, a game; Galaxy, which is
+  there to work the processors; and Demos, the directory of them, which
+  is what the page shows first. A demo is added to it as a line of each
+  of its four lists.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
   browser's (`ggg.js`, and `ggg-thread.js` for a thread of it), and
   Node's for what needs no screen (`node.mjs`, `node-thread.mjs`).
@@ -157,8 +167,9 @@ between them.
 - **none**: apps and games.
 
 Below them all is the host, `host/ggg.js`. It gives the module a log,
-the time, the GPU and fonts, and calls its `resize`, `init`, `frame`,
-`pointer` and `key`. The rule is about names, and a layer still calls
+the time, threads, the GPU and fonts, and a way to leave for another
+app; and it calls the module's `resize`, `init`, `frame`, `pointer`
+and `key`. The rule is about names, and a layer still calls
 up, through a hook: the shell declares `app-draw`, an app defines it,
 and the call between them is a direct one.
 
