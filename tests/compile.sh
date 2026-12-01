@@ -29,7 +29,8 @@ echo "the compiler in schwa builds $files files as Chez's does, to the byte"
 # game, the apps and the tests of the compiler's own libraries
 programs=0
 for file in games/fireflies.schwa apps/demos.schwa apps/galaxy.schwa \
-    tests/recode.schwa tests/args.schwa tests/read-forms.schwa; do
+    tests/threads.schwa tests/recode.schwa tests/args.schwa \
+    tests/read-forms.schwa; do
   name="$(basename "$file" .schwa)"
   programs=$((programs + 1))
   scheme --script meta/build.ss "$file" "compile-$name" > /dev/null

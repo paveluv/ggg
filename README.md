@@ -761,10 +761,16 @@ a game has none of it. Chez builds it until it can build itself.
   three hundredths of a second, start to finish, where Chez's takes two
   tenths.
 
-  What it doesn't have yet is what only the tests use: a test's `test`
-  and `check`; tables, structs and arrays; a memory or a table that the
-  host gives. Until it has them Chez's builds the tests, and `./build`
-  still runs Chez's.
+  And it has a test's `test` and `check`, so it builds the tests of
+  threads as Chez's does; tables, the module's own and the host's, what
+  is in them as the module starts, elements kept aside, and calls
+  through a table; and calls that take their function's place.
+
+  What it doesn't have yet is what only the unit tests use: structs
+  and arrays, and the references to them; a memory besides the
+  module's own, and data kept aside for one; a memory or a global that
+  the host gives. Until it has them Chez's builds the unit tests, and
+  `./build` still runs Chez's.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
@@ -782,7 +788,7 @@ runs it. The table of instructions is held to Chez's (`tests/meta.ss`).
 And the two compilers build every file of `tests/compile/`, which must
 come out the same module, to the byte (`tests/compile.sh`): a file is
 added there for each part of the language that the compiler in schwa
-learns. The same test has it build the game, the apps and three of
+learns. The same test has it build the game, the apps and four of
 the tests' programs, and itself, twice over. For that the
 compiler that Chez runs works in the order written, where Chez's own
 `map` goes through a list from its end.

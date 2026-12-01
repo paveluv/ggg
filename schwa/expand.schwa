@@ -18,7 +18,7 @@
 ;;; begin, constants and memory that is laid out, instructions by their
 ;;; names, macros, blocks, loops and the jumps that leave them, case
 ;;; and return among them, globals, functions as values, inline
-;;; functions, several values at once, exceptions, and vectors.
+;;; functions, several values at once, exceptions, vectors, and tables.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -2630,6 +2630,187 @@
             (set! (instr.body whole) first)
             (node-of t whole)))))))
 
+;;; ---------------------------------------------------------------- tables
+;;; The instructions on a table, which is named first:
+;;;
+;;;   (table.get t i)           the reference at place i
+;;;   (table.set t i x)
+;;;   (table.size t)
+;;;   (table.grow t x n)        n more places, each holding x: the size it
+;;;                             had, or -1 if it may not grow so far
+;;;   (table.fill t i x n)      x in n places from i
+;;;   (table.copy to from i j n)  n places of `from`, from j, to i of `to`
+;;;
+;;; A place that a table doesn't have traps.
+
+(func (table-named [id i32] [who i32]) -> i32
+  (let ([d (if (form-id? id) (lookup id) 0)])
+    (unless (and d (= (def.kind d) def-table))
+      (oops (string-of (str who) ": " (str (name-of id)) " is not a table")))
+    (ref! d)
+    d))
+
+(func (elems-named [id i32] [who i32]) -> i32
+  (let ([d (if (form-id? id) (lookup id) 0)])
+    (unless (and d (= (def.kind d) def-elems))
+      (oops (string-of (str who) ": " (str (name-of id))
+                       " is not elements kept aside")))
+    (ref! d)
+    d))
+
+;; The type of a place's number in a table: an i32, or an i64 in a table
+;; that says so.
+(inline (place-type [t i32]) -> i32
+  (if (tabledef.wide t) t-i64 t-i32))
+
+(func (ex-table [op-word i32] [form i32] [vars i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [count (case op-word
+                 [(w-table.size) 1]
+                 [(w-table.get) 2]
+                 [(w-table.set w-table.grow) 3]
+                 [else 4])]
+        [types (mem-alloc c-who 12)])
+    (unless (= (form-length form) (+ count 1))
+      (oops (string-of (str who) " takes " (int count) " operands")))
+    (let ([t (table-named (form-car (form-cdr form)) who)]
+          [at (place-type t)]
+          [holds (tabledef.type t)]
+          [i (instr-with (word-instr op-word) (i64-u t))])
+      (case op-word
+        [(w-table.get) (i32.store types at)]
+        [(w-table.set)
+         (i32.store types at)
+         (i32.store offset=4 types holds)]
+        [(w-table.grow)
+         (i32.store types holds)
+         (i32.store offset=4 types at)]
+        [(w-table.fill)
+         (i32.store types at)
+         (i32.store offset=4 types holds)
+         (i32.store offset=8 types at)]
+        [else (nop)])
+      (set! (instr.args i)
+            (ex-operands who (form-cdr (form-cdr form)) 0 types (- count 1)
+                         vars))
+      (node-of (case op-word
+                 [(w-table.get) holds]
+                 [(w-table.size w-table.grow) at]
+                 [else t-void])
+               i))))
+
+(func (ex-table-copy [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 6)
+    (oops "table.copy: it is (table.copy to from i j n)"))
+  (let ([to (table-named (form-car (form-cdr form)) "table.copy")]
+        [from (table-named (form-car (form-cdr (form-cdr form)))
+                           "table.copy")]
+        [types (mem-alloc c-who 12)]
+        [i (instr-with op-table.copy (i64-u to))])
+    (unless (type-fits? (tabledef.type from) (tabledef.type to))
+      (oops (string-of "table.copy: the two tables hold "
+                       (str (type-name (tabledef.type to))) " and "
+                       (str (type-name (tabledef.type from))))))
+    (i32.store types (place-type to))
+    (i32.store offset=4 types (place-type from))
+    ;; as many as the narrower of the two can say
+    (i32.store offset=8 types
+               (if (and (tabledef.wide to) (tabledef.wide from)) t-i64 t-i32))
+    (set! (instr.b i) (i64-u from))
+    (set! (instr.args i)
+          (ex-operands "table.copy" (form-cdr (form-cdr (form-cdr form))) 0
+                       types 3 vars))
+    (node-of t-void i)))
+
+;; (table.init table elements to from n) puts n of the functions that
+;; are kept aside, from the one at `from`, in the table's places from
+;; `to`; (elem.drop elements) lets them go.
+(func (ex-table-init [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 6)
+    (oops "table.init: it is (table.init table elements to from n)"))
+  (let ([t (table-named (form-car (form-cdr form)) "table.init")]
+        [e (elems-named (form-car (form-cdr (form-cdr form))) "table.init")]
+        [types (mem-alloc c-who 12)]
+        [i (instr-new c-who op-table.init)])
+    (unless (= (tabledef.type t) t-funcref)
+      (oops "table.init: the elements are functions, and the table's not"))
+    (i32.store types (place-type t))
+    (i32.store offset=4 types t-i32)
+    (i32.store offset=8 types t-i32)
+    (set! (instr.a i) (i64-u e))
+    (set! (instr.b i) (i64-u t))
+    (set! (instr.args i)
+          (ex-operands "table.init" (form-cdr (form-cdr (form-cdr form))) 0
+                       types 3 vars))
+    (node-of t-void i)))
+
+;; (ref.null kind) is no reference, of the type that kind says: func,
+;; extern or exn. (ref.is_null x) is whether a reference is none.
+(func (ex-ref-null [form i32]) -> i32
+  (let ([kind (if (= (form-length form) 2) (form-car (form-cdr form)) 0)]
+        [t (if (form-id? kind)
+               (case (form-atom kind)
+                 [(w-func) t-funcref]
+                 [(w-extern) t-externref]
+                 [(w-exn) t-exnref]
+                 [else 0])
+               0)])
+    (unless t
+      (oops "ref.null: it is (ref.null kind): func, extern or exn"))
+    ;; the kind is written as the type's byte, a number below 0
+    (node-of t (instr-with op-ref.null (i64 (- t #x80))))))
+
+(func (ex-ref-is-null [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 2)
+    (oops "ref.is_null: it is (ref.is_null reference)"))
+  (let ([n (ex (form-car (form-cdr form)) vars 0)]
+        [i (instr-new c-who op-ref.is_null)])
+    (unless (ref-type? (node.type n))
+      (oops (string-of "ref.is_null: " (str (type-name (node.type n)))
+                       " is not a reference")))
+    (set! (instr.args i) (node.first n))
+    (node-of t-i32 i)))
+
+;; (local.tee x value) sets a variable, and is the value too.
+(func (ex-local-tee [form i32] [vars i32]) -> i32
+  (let ([b (if (= (form-length form) 3)
+               (find-var vars (form-car (form-cdr form)))
+               0)])
+    (unless b (oops "local.tee: it is (local.tee variable value)"))
+    (let ([i (op-on op-local.tee
+                    (co (ex (list-last form) vars (binding.type b))
+                        (binding.type b) "local.tee"))])
+      (set! (instr.a i) (i64 (binding.local b)))
+      (node-of (binding.type b) i))))
+
+;;; ---------------------------------------------------------------- checks
+
+;; How many checks the function being expanded has so far.
+(var checks i32 0)
+
+;; Returns a list of two forms.
+(func (list2 [a i32] [b i32] [line i32]) -> i32
+  (form-cons c-forms a (form-cons c-forms b 0 line) line))
+
+;; (check form), in a test: unless the form holds, the test returns
+;; which of its checks this is, counting from 1. A test that passes
+;; returns 0.
+(func (ex-check [form i32] [vars i32] [hint i32]) -> i32
+  (unless (form-cdr form) (oops "it is (check form)"))
+  (inc! checks)
+  (let ([line (form-line form)])
+    (ex (form-cons
+         c-forms (form-symbol c-forms w-if)
+         (list2 (list2 (form-symbol c-forms w-not) (form-car (form-cdr form))
+                       line)
+                (list2 (form-symbol c-forms w-then)
+                       (list2 (form-symbol c-forms w-return)
+                              (form-int c-forms (i64 checks)) line)
+                       line)
+                line)
+         line)
+        vars hint)))
+
 ;;; ---------------------------------------------------------------- choosing
 
 ;; (select a b test) is a if the test holds and b if not; both are
@@ -2728,9 +2909,11 @@
   (let ([t (type-of-name (form-car (form-cdr (form-cdr form))))]
         [f cur-fn]
         [locals (if f (vec-count (fn.locals f)) 0)]
-        [refs (if f (vec-count (fn.refs f)) 0)])
+        [refs (if f (vec-count (fn.refs f)) 0)]
+        [counted checks])
     (unless t (oops "type-is?: a type is wanted"))
     (let ([n (ex (form-car (form-cdr form)) vars 0)])
+      (set! checks counted)
       (when f
         (vec-shorten! (fn.locals f) locals)
         (vec-shorten! (fn.refs f) refs))
@@ -2808,33 +2991,126 @@
     (ref! f)
     (node-of t-i32 (instr-with op-i32.const (i64 (fn-slot! f))))))
 
+;; A call of the function at a place of a table, as one of a signature.
+;; `table` is the table's definition, or 0 for the module's own table of
+;; functions; `tail` says that the call is the last thing its function
+;; does. The place is worked out first, as it is written first, and is
+;; the last thing that the call takes: so one that is not simple is kept
+;; in a variable meanwhile.
+(func (call-at [who i32] [s i32] [table i32] [place i32] [args i32]
+               [vars i32] [tail i32])
+  -> i32
+  (let ([at (if table (place-type table) t-i32)]
+        [f (co (ex place vars at) at who)]
+        [keep (if (simple? f) -1 (local-named! who at))]
+        [call (instr-with (if tail op-return_call_indirect op-call_indirect)
+                          (i64-u s))]
+        [(first last) (ex-args who args (sig.param-types s) (sig.params s)
+                               vars)])
+    (set! (instr.b call) (i64-u table))
+    (set! (values first last)
+          (row-add! first last
+                    (if (>= keep 0)
+                        (instr-with op-local.get (i64 keep))
+                        f)))
+    (set! (instr.args call) first)
+    (let ([type (cond [tail t-never]
+                      [(sig.result s) (sig.result s)]
+                      [else t-void])])
+      (if (>= keep 0)
+          (let ([set (op-on op-local.set f)])
+            (set! (instr.a set) (i64 keep))
+            (set! (instr.next set) call)
+            (node-new type set call))
+          (node-of type call)))))
+
 ;; (kind f operand ...) calls the function whose value f is, as one of
-;; the signature `kind`. f is worked out first, as it is written first,
-;; and is the last thing that the call takes: so one that is not simple
-;; is kept in a variable meanwhile.
-(func (ex-call-through [s i32] [operands i32] [vars i32]) -> i32
+;; the signature `kind`.
+(func (ex-call-through [s i32] [operands i32] [vars i32] [tail i32]) -> i32
   (let ([who (atom-str c-atoms (sig.atom s))])
     (when (= operands 0)
       (oops (string-of (str who) " takes a function's value first")))
     (table-used!)
-    (let ([f (co (ex (form-car operands) vars t-i32) t-i32 who)]
-          [keep (if (simple? f) -1 (local-named! who t-i32))]
-          [call (instr-with op-call_indirect (i64-u s))]
-          [(first last) (ex-args who (form-cdr operands) (sig.param-types s)
-                                 (sig.params s) vars)])
-      (set! (values first last)
-            (row-add! first last
-                      (if (>= keep 0)
-                          (instr-with op-local.get (i64 keep))
-                          f)))
-      (set! (instr.args call) first)
-      (let ([type (if (sig.result s) (sig.result s) t-void)])
-        (if (>= keep 0)
-            (let ([set (op-on op-local.set f)])
-              (set! (instr.a set) (i64 keep))
-              (set! (instr.next set) call)
-              (node-new type set call))
-            (node-of type call))))))
+    (call-at who s 0 (form-car operands) (form-cdr operands) vars tail)))
+
+;; (call_indirect table kind place operand ...) calls the function at a
+;; place of a table, as one of the signature `kind`; it traps if there
+;; is none there, or one of another kind. (return_call_indirect ...) is
+;; the same as the last thing a function does. A function's value, the
+;; i32 that (kind f operand ...) calls through, is a place in a table
+;; of the module's own, and needs none of this.
+(func (ex-call-table [form i32] [vars i32] [tail i32]) -> i32
+  (let ([who (form-name c-forms (form-car form))])
+    (unless (>= (form-length form) 4)
+      (oops (string-of (str who) ": it is (" (str who)
+                       " table kind place operand ...)")))
+    (let ([t (table-named (form-car (form-cdr form)) who)]
+          [kind (form-car (form-cdr (form-cdr form)))]
+          [s (if (form-id? (form-car (form-cdr (form-cdr form))))
+                 (lookup (form-car (form-cdr (form-cdr form))))
+                 0)]
+          [rest (form-cdr (form-cdr (form-cdr form)))])
+      (unless (and s (= (def.kind s) def-sig))
+        (oops (string-of (str who) ": " (str (name-of kind))
+                         " is not a signature")))
+      (let ([n (call-at who s t (form-car rest) (form-cdr rest) vars tail)])
+        (unless (= (tabledef.type t) t-funcref)
+          (oops (string-of (str who)
+                           ": a call is of a function, and the table "
+                           "holds " (str (type-name (tabledef.type t))))))
+        (when (and tail (!= (sig.result s) (fn.result cur-fn)))
+          (oops (string-of (str who) ": the function called returns what "
+                           "this one doesn't")))
+        n))))
+
+;; A tail call in an inline function, or of one, is a call and a return:
+;; there is no function of its own to give up.
+(func (untail [form i32] [vars i32] [hint i32]) -> i32
+  (let ([line (form-line form)]
+        [call (if (= (form-atom (form-car form)) w-return_call)
+                  (form-cdr form)
+                  (form-cons c-forms (form-symbol c-forms w-call_indirect)
+                             (form-cdr form) (form-line form)))]
+        [return (form-cons c-forms (form-symbol c-forms w-return) 0
+                           (form-line form))])
+    (ex (if (fn.result (if exit-label exit-fn cur-fn))
+            (list2 (form-symbol c-forms w-return) call line)
+            (form-cons c-forms (form-symbol c-forms w-begin)
+                       (list2 call return line) line))
+        vars hint)))
+
+;; (return_call name operand ...) calls a function as the last thing
+;; that this one does, and returns what it returns. The call takes this
+;; function's place instead of standing on it, so that functions that
+;; end by calling one another can go on for as long as they like.
+(func (ex-return-call [form i32] [vars i32] [hint i32]) -> i32
+  (unless cur-fn (oops "return_call: there is no function to leave"))
+  (unless (and (form-cdr form) (form-id? (form-car (form-cdr form))))
+    (oops "return_call: it is (return_call name operand ...)"))
+  (let ([name (form-car (form-cdr form))]
+        [d (lookup (form-car (form-cdr form)))]
+        [mine (fn.result cur-fn)]
+        [theirs 0])
+    (when (or exit-label
+              (and d (= (def.kind d) def-fn) (fn.inline d)))
+      (return (untail form vars hint)))
+    (unless (and d (one-of (def.kind d) def-fn def-sig))
+      (oops (string-of "return_call: " (str (name-of name))
+                       " is not a function")))
+    ;; the function called returns in this one's place
+    (set! theirs (if (= (def.kind d) def-fn) (fn.result d) (sig.result d)))
+    (unless (or (= theirs mine) (and (= theirs t-never) (= mine 0)))
+      (oops (string-of "return_call: " (str (name-of name))
+                       " returns what this function doesn't")))
+    (cond
+      [(= (def.kind d) def-fn)
+       (ref! d)
+       (let ([i (instr-with op-return_call (i64-u d))]
+             [(first last) (ex-args (name-of name) (form-cdr (form-cdr form))
+                                    (fn.param-types d) (fn.params d) vars)])
+         (set! (instr.args i) first)
+         (node-of t-never i))]
+      [else (ex-call-through d (form-cdr (form-cdr form)) vars 1)])))
 
 ;; Returns the instruction that leaves a constant's value as a type: a
 ;; global's first value, when the module is linked.
@@ -2983,6 +3259,35 @@
         [(w-throw) (ex-throw form vars)]
         [(w-try) (ex-try form vars hint)]
         [(w-rethrow) (ex-rethrow)]
+        [(w-check) (ex-check form vars hint)]
+        [(w-table.get w-table.set w-table.size w-table.grow w-table.fill)
+         (ex-table word form vars)]
+        [(w-table.copy) (ex-table-copy form vars)]
+        [(w-table.init) (ex-table-init form vars)]
+        [(w-elem.drop)
+         (unless (= (form-length form) 2)
+           (oops "elem.drop: it is (elem.drop elements)"))
+         (node-of t-void
+                  (instr-with op-elem.drop
+                              (i64-u (elems-named (form-car (form-cdr form))
+                                                  "elem.drop"))))]
+        [(w-call_indirect) (ex-call-table form vars 0)]
+        [(w-return_call_indirect)
+         (if exit-label
+             (untail form vars hint)
+             (ex-call-table form vars 1))]
+        [(w-return_call) (ex-return-call form vars hint)]
+        [(w-call)
+         (let ([d (if (and (form-cdr form)
+                           (form-id? (form-car (form-cdr form))))
+                      (lookup (form-car (form-cdr form)))
+                      0)])
+           (unless (and d (= (def.kind d) def-fn))
+             (oops "call: it is (call function operand ...)"))
+           (ex-call d (form-cdr (form-cdr form)) vars))]
+        [(w-local.tee) (ex-local-tee form vars)]
+        [(w-ref.null) (ex-ref-null form)]
+        [(w-ref.is_null) (ex-ref-is-null form vars)]
         [(w-v128.const) (ex-vector form vars)]
         [(w-i8x16.shuffle) (ex-shuffle form vars)]
         [(w-i8x16.load w-i16x8.load w-i32x4.load w-i64x2.load w-f32x4.load
@@ -3031,7 +3336,7 @@
              [(and d (= (def.kind d) def-fn))
               (ex-call d (form-cdr form) vars)]
              [(and d (= (def.kind d) def-sig))
-              (ex-call-through d (form-cdr form) vars)]
+              (ex-call-through d (form-cdr form) vars 0)]
              [(and d (= (def.kind d) def-field))
               (ex-field d (form-cdr form) 0 vars)]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
@@ -3082,8 +3387,10 @@
           [was-label exit-label]
           [was-exit exit-fn]
           [was-code code-lib]
+          [was-checks checks]
           [vars 0])
       (in-fn! f)
+      (set! checks 0)
       (set! labels 0)
       (set! inlining 0)
       (set! exit-label 0)
@@ -3115,4 +3422,5 @@
       (set! exit-label was-label)
       (set! exit-fn was-exit)
       (in-code! was-code)
+      (set! checks was-checks)
       (in-fn! was))))

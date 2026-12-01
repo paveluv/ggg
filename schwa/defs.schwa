@@ -40,12 +40,13 @@
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
    def def-fn def-const def-field def-layout def-macro def-global def-sig
-   def-tag def-alias
+   def-tag def-alias def-table def-elems
    fn fn-new
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
+   tabledef table-new placed elemdef elems-new
    ;; names
    lib-define! lib-ref name-atom dotted dotted-op))
 
@@ -420,7 +421,7 @@
 (def-record def)
 
 (consts 1 def-fn def-const def-field def-layout def-macro def-global
-        def-sig def-tag def-alias)
+        def-sig def-tag def-alias def-table def-elems)
 
 ;; Returns a new definition of a kind, in the library being loaded: a
 ;; record of `size` bytes, all zeros but for what every one has.
@@ -558,6 +559,40 @@
     (set! (sig.param-types s) types)
     (set! (sig.result s) result)
     s))
+
+;; A table holds references of one type, by number: its size as the
+;; module starts, and the most it may grow to, or -1; whether its
+;; places are numbered by i64s. One that the host gives has the two
+;; names it is imported by. `filled` is what is in it as the module
+;; starts, a vector of `placed`: functions, from a place on.
+(def-record tabledef
+  [type i32] [wide i32]
+  [size i64] [most i64]
+  [module i32] [field i32]
+  [filled (bytes vec-bytes)])
+
+(layout placed [at i64] [count i32] [fns i32])
+
+(func (table-new [atom i32] [line i32] [type i32] [wide i32] [size i64]
+                 [most i64])
+  -> i32
+  (let ([t (def-new (size-of tabledef) def-table atom line)])
+    (set! (tabledef.type t) type)
+    (set! (tabledef.wide t) wide)
+    (set! (tabledef.size t) size)
+    (set! (tabledef.most t) most)
+    (vec-init! (tabledef.filled t) c-who (size-of placed))
+    t))
+
+;; Elements kept aside: functions that are in no table until code puts
+;; them in one.
+(def-record elemdef [count i32] [fns i32])
+
+(func (elems-new [atom i32] [line i32] [count i32] [fns i32]) -> i32
+  (let ([e (def-new (size-of elemdef) def-elems atom line)])
+    (set! (elemdef.count e) count)
+    (set! (elemdef.fns e) fns)
+    e))
 
 ;; Another name for a type.
 (def-record alias-def [type i32])

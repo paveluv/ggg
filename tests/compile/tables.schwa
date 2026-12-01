@@ -1,0 +1,129 @@
+;;; tests/compile/tables.schwa — tables: the module's own and one that
+;;; the host gives, what is in them as the module starts, elements kept
+;;; aside, the instructions on a table, calls through one, and calls
+;;; that take their function's place. For the compiler in schwa to build
+;;; as the compiler that Chez runs does.
+
+(module (tests compile tables))
+
+(signature (binary [a i32] [b i32]) -> i32)
+(signature (thunk))
+
+(func (add [a i32] [b i32]) -> i32
+  (+ a b))
+
+(func (sub [a i32] [b i32]) -> i32
+  (- a b))
+
+(func (mul [a i32] [b i32]) -> i32
+  (* a b))
+
+(func (noop))
+
+;; a table that the host gives comes first by number, ahead of the
+;; module's own table of functions
+(host-table lent funcref 4 16 "host" "table")
+(table ops funcref 8)
+(table grown funcref 2 32)
+(table things externref 3)
+(table far i64 funcref 4 64)
+(table unused funcref 100)
+
+;; what is in a table as the module starts
+(elem ops 0 add sub)
+(elem ops 4 mul)
+(elem far 1 sub add)
+(elem lent 2 add)
+
+;; functions kept aside, until code puts them in a table
+(elem-aside spare mul add sub)
+(elem-aside never-used noop)
+
+(tag (odd [n i32]))
+
+;; a call through a table that is named, and as the last thing done
+(func (apply [place i32] [a i32] [b i32]) -> i32
+  (call_indirect ops binary place a b))
+
+(func (apply-far [place i64] [a i32] [b i32]) -> i32
+  (call_indirect far binary (+ place 1) a b))
+
+(func (apply-lent [a i32]) -> i32
+  (return_call_indirect lent binary 2 a a))
+
+(func (run-thunk [place i32])
+  (call_indirect ops thunk (+ place 0)))
+
+;; the instructions on a table
+(func (sizes) -> i64
+  (+ (i64 (table.size ops)) (i64 (table.size grown)) (table.size far)
+     (i64 (table.size lent)) (i64 (table.size things))))
+
+(func (grow [by i32]) -> i32
+  (+ (table.grow grown (ref.null func) by)
+     (table.grow things (ref.null extern) 1)
+     (i32 (table.grow far (table.get far 1) 2))))
+
+(func (shuffle [x externref] [f funcref])
+  (table.set things 0 x)
+  (table.set things 1 (table.get things 0))
+  (table.set ops 5 f)
+  (table.set far 3 (table.get ops 0))
+  (table.fill grown 0 (table.get ops 1) 2)
+  (table.fill far 0 f 1)
+  (table.copy grown ops 0 4 1)
+  (table.copy far ops 2 0 2)
+  (table.copy ops far 6 1 1)
+  (table.copy far far 0 1 2))
+
+(func (holes [i i32]) -> i32
+  (+ (ref.is_null (table.get ops i)) (ref.is_null (table.get things 2))
+     (ref.is_null (ref.null exn))))
+
+(func (fill-from-aside! [to i32])
+  (table.init ops spare to 0 3)
+  (table.init far spare 0 1 2)
+  (elem.drop spare))
+
+;; a function's value still goes through the module's own table, which
+;; is not the first here
+(func (through [which i32]) -> i32
+  (binary (if which (function binary mul) (function binary add)) 6 7))
+
+;; a call that takes this function's place, of a function, through a
+;; signature, and in an inline function, where it is a call and a return
+(func (count-down [n i32] [sum i32]) -> i32
+  (if (= n 0)
+      sum
+      (return_call count-down (- n 1) (+ sum n))))
+
+(func (last-of [f binary] [a i32]) -> i32
+  (return_call binary f a 1))
+
+(inline (twice-tail [a i32]) -> i32
+  (return_call add a a))
+
+(func (inlined [a i32]) -> i32
+  (+ (twice-tail a) 1))
+
+;; call, as WebAssembly has it; and a variable set as its value is used
+(func (teed [a i32]) -> i32
+  (let ([kept 0])
+    (+ (call add (local.tee kept (* a 2)) 1) kept)))
+
+(expose "apply" apply)
+(expose "apply-far" apply-far)
+(expose "apply-lent" apply-lent)
+(expose "run-thunk" run-thunk)
+(expose "sizes" sizes)
+(expose "grow" grow)
+(expose "shuffle" shuffle)
+(expose "holes" holes)
+(expose "fill-from-aside!" fill-from-aside!)
+(expose "through" through)
+(expose "count-down" count-down)
+(expose "last-of" last-of)
+(expose "inlined" inlined)
+(expose "teed" teed)
+(expose "ops" ops)
+(expose "odd" odd)

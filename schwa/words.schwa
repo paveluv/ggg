@@ -30,15 +30,19 @@
 (words
   ;; a file's header
   module library layer import export only except internals
-  ;; definitions, from func to start
+  ;; definitions, from func to elem-aside
   func expose const buffer data layout macro var hook signature consts
   host-func inline tag host-tag alias string-file shared-memory start
+  test test-trap table host-table elem elem-aside
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
   function select address-of static-assert values throw try rethrow
-  shared-memory? v128.const i8x16.shuffle
+  shared-memory? v128.const i8x16.shuffle check
+  table.get table.set table.size table.grow table.fill table.copy
+  table.init elem.drop call_indirect return_call_indirect return_call
+  call local.tee ref.null ref.is_null
   i8x16.load i16x8.load i32x4.load i64x2.load f32x4.load f64x2.load
   + - * / /u rem rem-u min max min-u max-u copysign abs
   sqrt floor ceil trunc nearest
@@ -49,7 +53,7 @@
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
   -> never then else u8 i8 u16 i16 bytes quote ... _ user
-  catch catch_all funcref externref exnref)
+  catch catch_all funcref externref exnref extern exn)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.
@@ -75,5 +79,5 @@
       (>= (word-instr atom) 0)))
 
 (func (defining-word? [atom i32]) -> i32
-  (or (and (>= atom w-func) (<= atom w-start))
+  (or (and (>= atom w-func) (<= atom w-elem-aside))
       (= atom w-export)))
