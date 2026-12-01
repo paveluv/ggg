@@ -85,9 +85,10 @@
     [(and (id? t) (value-type? (id-name t))) (id-name t)]
     [(and (id? t) (lookup t))
      => (lambda (d)
-          (if (talias? d)
-              (talias-type d)
-              (schwa-error "~s is not a type" (id-name t))))]
+          (cond
+            [(talias? d) (talias-type d)]
+            [(sigdef? d) 'i32]
+            [else (schwa-error "~s is not a type" (id-name t))]))]
     [else (schwa-error "~s is not a type" (form->datum t))]))
 
 ;;; ---------------------------------------------------------------- layers
@@ -158,6 +159,8 @@
           (mutable seq)         ; its place among the definitions
           (mutable where)       ; where it is defined, as "path:line"
           (mutable id)          ; its name in the WAT
+          (mutable slot)        ; its place in the table of functions, if
+                                ; its value is taken; else #f
           (mutable wat)         ; its body expanded, as WAT forms
           (mutable locals)      ; ((wat-name . type) ...)
           (mutable refs)))      ; the functions and globals its body names
@@ -176,6 +179,9 @@
 ;; own (ops.ss) and a layout's fields.
 (define-record-type op (fields name proc setter lib))
 (define-record-type talias (fields name type lib))
+;; A signature is a kind of function: the name of a type, which is an
+;; i32, and of the form that calls a function of the kind by its value.
+(define-record-type sigdef (fields name params result lib))
 ;; A layout's own name stands for the names it defines, where names are
 ;; listed: in an export, an only, an except; and (size-of name) is its
 ;; size.
@@ -188,6 +194,7 @@
         [(macro? d) (macro-lib d)]
         [(op? d) (op-lib d)]
         [(talias? d) (talias-lib d)]
+        [(sigdef? d) (sigdef-lib d)]
         [(layout-def? d) (layout-def-lib d)]))
 
 (define *seq* 0)
@@ -570,6 +577,12 @@
 (define (jump? w)
   (and (pair? w) (memq (car w) '(return br unreachable)) #t))
 
+;; Whether WAT form w can be worked out twice, or later, for the cost and
+;; effect of once and now: a name or a number.
+(define (simple? w)
+  (and (pair? w) (memq (car w) '(local.get global.get i32.const i64.const))
+       #t))
+
 ;; Returns the node's WAT as forms that leave a t.
 (define (tail-forms n t who)
   (let ([nt (node-type n)])
@@ -696,6 +709,7 @@
            (apply-meta (op-proc what)
                        (map (lambda (f) (ex f vars #f)) (cdr form)))]
           [(fn? what) (ex-call what (cdr form) vars)]
+          [(sigdef? what) (ex-call-through what (cdr form) vars)]
           [what (schwa-error "~s is not a function" name)]
           [(hashtable-ref *instrs* name #f)
            => (lambda (row) (ex-instr name row (cdr form) vars))]
@@ -729,6 +743,41 @@
                     ,@(ex-args (fn-name f) args (map cdr (fn-params f))
                                vars))
              (or (fn-result f) 'void)))
+
+;;; A function's value is its place in the module's table of functions,
+;;; an i32; 0 is no function. Only the functions whose value something
+;;; takes are in the table.
+
+(define *table-fns* '())                ; the functions in it, last first
+(define *table-used?* #f)               ; whether anything calls through it
+
+;; Returns a function's place in the table, giving it one if it has none.
+(define (fn-slot! f)
+  (or (fn-slot f)
+      (begin
+        (set! *table-fns* (cons f *table-fns*))
+        (fn-slot-set! f (length *table-fns*))
+        (fn-slot f))))
+
+;; (kind f arg ...) calls the function whose value f is, as one of the
+;; signature `kind`. f is worked out first, as it is written first.
+(define (ex-call-through sig operands vars)
+  (let ([who (sigdef-name sig)]
+        [types (map cdr (sigdef-params sig))]
+        [result (sigdef-result sig)])
+    (when (null? operands)
+      (schwa-error "~s takes a function's value first" who))
+    (set! *table-used?* #t)
+    (let* ([f (co (ex (car operands) vars 'i32) 'i32 who)]
+           [keep (and (not (simple? f)) (new-local! who 'i32))]
+           [args (ex-args who (cdr operands) types vars)])
+      (make-node
+       `(%seq ,@(if keep `((local.set ,keep ,f)) '())
+              (call_indirect ,@(if (null? types) '() `((param ,@types)))
+                             ,@(if result `((result ,result)) '())
+                             ,@args
+                             ,(if keep `(local.get ,keep) f)))
+       (or result 'void)))))
 
 (define (ex-instr name row args vars)
   (make-node `(,name ,@(ex-args name args (vector-ref row 1) vars))
@@ -764,7 +813,8 @@
   (and (id? x)
        (not (assq x vars))
        (or (value-type? (id-name x))
-           (let ([d (lookup x)]) (and d (talias? d))))))
+           (let ([d (lookup x)])
+             (and d (or (talias? d) (sigdef? d)) #t)))))
 
 ;; (let ([name init] [name type init] [name type] ...) body ...): each
 ;; variable is a local of the function, in scope for what follows it.
@@ -1038,6 +1088,25 @@
     (schwa-error "~a" (caddr form)))
   (make-node '(%seq) 'void))
 
+;; (function kind f) is the value of function f, as one of the signature
+;; `kind`, which f's parameters and result must be.
+(define-special (function form vars hint)
+  (unless (and (= (length form) 3) (id? (cadr form)) (id? (caddr form)))
+    (schwa-error "it is (function kind name)"))
+  (let ([sig (lookup (cadr form))]
+        [f (lookup (caddr form))])
+    (unless (and sig (sigdef? sig))
+      (schwa-error "~s is not a signature" (id-name (cadr form))))
+    (unless (and f (fn? f))
+      (schwa-error "~s is not a function" (id-name (caddr form))))
+    (unless (and (equal? (map cdr (fn-params f)) (map cdr (sigdef-params sig)))
+                 (eq? (fn-result f) (sigdef-result sig)))
+      (schwa-error "~s is not a ~s: it takes ~s and returns ~s"
+                   (fn-name f) (sigdef-name sig) (map cdr (fn-params f))
+                   (or (fn-result f) 'nothing)))
+    (ref! f)
+    (make-node `(i32.const ,(fn-slot! f)) 'i32)))
+
 ;; (size-of layout) is the size in bytes of a layout's record.
 (define-special (size-of form vars hint)
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
@@ -1094,7 +1163,7 @@
 
 (define (make-fn* name params result body import hook?)
   (make-fn name params result body *lib* *lib* import hook? (next-seq!)
-           *cur-where* #f #f '() '()))
+           *cur-where* #f #f #f '() '()))
 
 ;; Defines a function, or fills a hook that an imported library declared:
 ;; the hook becomes this library's code, and stays the other's name.
@@ -1151,6 +1220,18 @@
       (def! (caadr form)
             (make-fn* (caadr form) params result #f
                       (cons (car names) (cadr names)) #f)))))
+
+;; (signature (name [parameter type] ...) -> type) names a kind of
+;; function, for functions that are passed as values: name is a type
+;; (function values are i32), and (name f arg ...) calls one.
+(define-definer (signature form)
+  (want-head form)
+  (let ([params (parse-params (cdadr form))])
+    (let-values ([(result rest) (parse-result (cddr form))])
+      (unless (null? rest)
+        (schwa-error "a signature has no body: ~a" (short-form form)))
+      (def! (caadr form)
+            (make-sigdef (caadr form) params result *lib*)))))
 
 ;; (var name type init) defines a global that can be set.
 (define-definer (var form)
@@ -1268,6 +1349,14 @@
   (want-parts form 1 "(test name form ...)")
   (let ([f (sym "test:" (cadr form))])
     (def-func! f '() (append '(-> i32) (cddr form) '(0)))
+    (expose! (symbol->string f) f)))
+
+;; (test-trap name form ...) defines a test that passes by trapping: the
+;; module exports it as "trap:name", and it must not return.
+(define-definer (test-trap form)
+  (want-parts form 1 "(test-trap name form ...)")
+  (let ([f (sym "trap:" (cadr form))])
+    (def-func! f '() (cddr form))
     (expose! (symbol->string f) f)))
 
 ;;; -- layouts
@@ -1480,8 +1569,9 @@
           (let loop ([xs x] [first? #t])
             (cond
               [(null? xs) (void)]
-              ;; the head's own: atoms, and a block's result
-              [(or (not (pair? (car xs))) (eq? (caar xs) 'result))
+              ;; the head's own: atoms, a block's result, and the
+              ;; types of a call through a value
+              [(or (not (pair? (car xs))) (memq (caar xs) '(result param)))
                (unless first? (write-char #\space port))
                (display (wat-flat (car xs)) port)
                (loop (cdr xs) #f)]
@@ -1526,6 +1616,8 @@
          (field `(import ,(car (fn-import f)) ,(cdr (fn-import f))
                          (func ,f ,@(fn-signature f #f))))))
      fns)
+    (when (or *table-used?* (pair? *table-fns*))
+      (field `(table ,(+ 1 (length *table-fns*)) funcref)))
     (field `(memory (export "memory") ,(memory-pages)))
     (for-each
      (lambda (g)
@@ -1576,6 +1668,21 @@
     (for-each
      (lambda (e) (field `(export ,(car e) (func ,(cdr e)))))
      (reverse *exports*))
+    ;; the table's functions, from place 1 on, a few to a line
+    (when (pair? *table-fns*)
+      (display "  (elem (i32.const 1) func" port)
+      (let loop ([fns (reverse *table-fns*)] [at wat-width])
+        (unless (null? fns)
+          (let ([id (wat-atom (car fns))])
+            (if (> (+ at 1 (string-length id)) wat-width)
+                (begin (newline port)
+                       (display "    " port)
+                       (display id port)
+                       (loop (cdr fns) (+ 4 (string-length id))))
+                (begin (write-char #\space port)
+                       (display id port)
+                       (loop (cdr fns) (+ at 1 (string-length id))))))))
+      (line ")"))
     (for-each
      (lambda (s)
        (line "  (data (i32.const " (car s) ")")

@@ -2,7 +2,8 @@
 ;;; Each test is a function of the module, which tools/test.mjs runs
 ;;; under Node, where files are real and what would draw does nothing:
 ;;; what is checked is what the libraries compute and write to memory,
-;;; with no GPU. Build and run them with ./build test.
+;;; with no GPU. A test-trap is one that must trap. Build and run them
+;;; with ./build test.
 ;;;
 ;;; The tests see inside the libraries they import as internals, so that
 ;;; no library exports a name for a test.
@@ -294,6 +295,75 @@
     (while (> min 7)
       (dec! min))
     (check (= (+ block loop min) 12))))
+
+;; A function is passed as a value through a signature, which says what
+;; kind of function it is.
+(signature (binary-op [a i32] [b i32]) -> i32)
+(signature (thunk))
+(signature (scale [x f32]) -> f32)
+
+(func (op-add [a i32] [b i32]) -> i32 (+ a b))
+(func (op-mul [a i32] [b i32]) -> i32 (* a b))
+(func (halve [x f32]) -> f32 (* x 0.5))
+
+(var thunks-run i32 0)
+
+(func (bump)
+  (inc! thunks-run))
+
+;; Returns what `op` makes of start and each of 1 to n, in turn.
+(func (fold-to [n i32] [op binary-op] [start i32]) -> i32
+  (let ([so-far start])
+    (for (i 1 (+ n 1))
+      (set! so-far (binary-op op so-far i)))
+    so-far))
+
+;; Writes down, as digits, the order that the parts of a call are worked
+;; out in.
+(var call-order i32 0)
+
+(func (note [digit i32] [value i32]) -> i32
+  (set! call-order (+ (* call-order 10) digit))
+  value)
+
+(test function-values
+  (check (= (fold-to 5 (function binary-op op-add) 0) 15))
+  (check (= (fold-to 5 (function binary-op op-mul) 1) 120))
+  ;; a function's value is the same each time, and is never 0
+  (check (= (function binary-op op-add) (function binary-op op-add)))
+  (check (!= (function binary-op op-add) (function binary-op op-mul)))
+  (check (!= (function binary-op op-add) 0))
+  ;; a kind with no operands and no result, and one of floats
+  (thunk (function thunk bump))
+  (thunk (function thunk bump))
+  (check (= thunks-run 2))
+  (check (= (scale (function scale halve) 3.0) 1.5))
+  ;; values kept in memory, as any number is
+  (let ([ops (vec-new 0 4)])
+    (vec-push-i32! ops (function binary-op op-add))
+    (vec-push-i32! ops (function binary-op op-mul))
+    (check (= (binary-op (vec-i32 ops 0) 6 7) 13))
+    (check (= (binary-op (vec-i32 ops 1) 6 7) 42))
+    (vec-free! ops))
+  ;; the function's value is worked out first, as it is written first
+  (check (= (binary-op (note 1 (function binary-op op-add))
+                       (note 2 10)
+                       (note 3 20))
+            30))
+  (check (= call-order 123)))
+
+;; What a program may not do traps, and a test of that passes by
+;; trapping.
+(test-trap no-function
+  (drop (binary-op 0 1 2)))
+
+(test-trap function-of-another-kind
+  (drop (binary-op (function scale halve) 1 2)))
+
+(test-trap past-a-vectors-end
+  (let ([v (vec-new 0 4)])
+    (vec-push-i32! v 1)
+    (drop (vec-at v 1))))
 
 ;; A load is a place: set! stores where it reads.
 (test load-places

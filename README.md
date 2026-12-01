@@ -33,6 +33,10 @@ mouse or the arrow keys move the jar.
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
 
+A test is a function of a module of tests, written in schwa and run
+under Node: `(test name ...)` with its `(check ...)`s, or `(test-trap
+name ...)` for what must trap.
+
 `demo/` holds the page and the built modules side by side, kept in the
 repository so that it can be served as it is, with no build: GitHub
 Pages serves it at `demo/` under the repository's address. `./build
@@ -159,6 +163,12 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   stands for its address.
 - **Places.** `set!` sets a variable, or stores where a field or a load
   reads: `(set! (ff-bug.x b) 1.0)`, `(set! (i32.load p) 1)`.
+- **Function values.** A signature names a kind of function, and is a
+  type: `(signature (visitor [node i32]) -> i32)`. `(function visitor
+  f)` is the value of `f` as one, an i32 that can be kept anywhere, and
+  `(visitor v node)` calls through a value. That `f` is of the kind is
+  checked as the module is built; calling 0, or a value of another
+  kind, traps.
 
 ### Constants
 
@@ -258,7 +268,6 @@ heap's code is not in its module.
 - There is one app per module and no windows.
 - WebGPU only: a browser without it shows a note and nothing else.
 - An import can't rename what it brings, or give it a prefix.
-- A function can't be passed as a value yet.
 - The browser's host has no files.
 - A macro stands for code in a function, not for a definition.
 - Schwa's reader is still Chez's, so its numbers, strings and comments

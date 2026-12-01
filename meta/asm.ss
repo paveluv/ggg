@@ -4,8 +4,9 @@
 ;;; the meta layer prints is the module's source of truth: what is
 ;;; assembled is what a person reads there, and what any other assembler
 ;;; would be given. It knows the WAT that schwa.ss prints, which is a
-;;; subset: one module; functions, imports of functions, one memory,
-;;; globals, exports and data; and instructions in folded form.
+;;; subset: one module; functions, imports of functions, one memory, one
+;;; table of functions and its elements, globals, exports and data; and
+;;; instructions in folded form.
 
 (define (asm-error fmt . args)
   (errorf 'asm "~a" (apply format fmt args)))
@@ -252,14 +253,16 @@
                             globals)]
          [memories (of 'memory)]
          [types '()])
-    ;; the index of a function's type, added to the types if it is new
+    ;; the index of a type, (parameter-types . result-types), added to
+    ;; the types if it is new
+    (define (sig-index! sig)
+      (let loop ([ts types] [i 0])
+        (cond
+          [(null? ts) (set! types (append types (list sig))) i]
+          [(equal? (car ts) sig) i]
+          [else (loop (cdr ts) (+ i 1))])))
     (define (type-index! f)
-      (let ([sig (cons (map cdr (afunc-params f)) (afunc-results f))])
-        (let loop ([ts types] [i 0])
-          (cond
-            [(null? ts) (set! types (append types (list sig))) i]
-            [(equal? (car ts) sig) i]
-            [else (loop (cdr ts) (+ i 1))]))))
+      (sig-index! (cons (map cdr (afunc-params f)) (afunc-results f))))
     (define (index who x names)
       (cond [(wat-id? x) (or (index-of x names)
                          (asm-error "~a ~s is not defined" who x))]
@@ -308,6 +311,22 @@
                 (put-u8 out #x0b)]
                [else (put-instr out (car rest) locals labels)
                      (loop (cdr rest))])))]
+        [(eq? (car x) 'call_indirect)
+         ;; its type is written out, (param ...) (result ...); then come
+         ;; its operands, the function's place in the table last
+         (let loop ([rest (cdr x)] [params '()] [results '()])
+           (cond
+             [(and (pair? rest) (pair? (car rest))
+                   (eq? (caar rest) 'param))
+              (loop (cdr rest) (append params (cdar rest)) results)]
+             [(and (pair? rest) (pair? (car rest))
+                   (eq? (caar rest) 'result))
+              (loop (cdr rest) params (append results (cdar rest)))]
+             [else
+              (put-all rest labels)
+              (put-u8 out (cdr (assq 'call_indirect plain-opcodes)))
+              (put-uleb out (sig-index! (cons params results)))
+              (put-u8 out 0)]))]
         [else
          ;; folded: the atoms after the head are its immediates, and the
          ;; forms after those its operands, which come first
@@ -445,7 +464,14 @@
                   [else (asm-error "~s can't be exported" what)])))
             (of 'export))))
 
-    (let ([type-indexes (map type-index! funcs)])
+    ;; the code is made before the types are written, since a call
+    ;; through the table may bring a type that no function has
+    (let* ([type-indexes (map type-index! funcs)]
+           [codes (map (lambda (f)
+                         (bytes-of (lambda (out) (put-code out f))))
+                       defined)]
+           [tables (of 'table)]
+           [elems (of 'elem)])
       (bytes-of
        (lambda (out)
          (put-bytevector out #vu8(0 #x61 #x73 #x6d 1 0 0 0))
@@ -478,6 +504,20 @@
           (lambda (out)
             (for-each (lambda (ti) (put-uleb out ti))
                       (list-tail type-indexes (length imported)))))
+         ;; the table of functions: (table n funcref)
+         (put-section
+          out 4 (length tables)
+          (lambda (out)
+            (for-each
+             (lambda (t)
+               (let ([parts (filter (lambda (x) (not (wat-id? x))) (cdr t))])
+                 (unless (and (= (length parts) 2)
+                              (eq? (cadr parts) 'funcref))
+                   (asm-error "a table is (table n funcref), not ~s" t))
+                 (put-u8 out (type-code 'funcref))
+                 (put-u8 out 0)
+                 (put-uleb out (parse-int (car parts)))))
+             tables)))
          ;; memory
          (put-section
           out 5 (length memories)
@@ -514,14 +554,23 @@
                (put-u8 out (car e))
                (put-uleb out (caddr e)))
              exports)))
+         ;; the table's elements: (elem (i32.const at) func $f ...)
+         (put-section
+          out 9 (length elems)
+          (lambda (out)
+            (for-each
+             (lambda (e)
+               (let ([fs (filter (lambda (x) (not (eq? x 'func))) (cddr e))])
+                 (put-u8 out 0)
+                 (put-const-expr out (cadr e))
+                 (put-uleb out (length fs))
+                 (for-each (lambda (f) (put-uleb out (func-index f))) fs)))
+             elems)))
          ;; code
          (put-section
           out 10 (length defined)
           (lambda (out)
-            (for-each
-             (lambda (f)
-               (put-bytes out (bytes-of (lambda (out) (put-code out f)))))
-             defined)))
+            (for-each (lambda (code) (put-bytes out code)) codes)))
          ;; data: each segment's strings, one after another
          (put-section
           out 11 (length (of 'data))

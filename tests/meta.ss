@@ -171,6 +171,30 @@
 (check-user "and what isn't known" "must be known" '((ggg gfx))
   '(func (f [n i64]) -> i64 (rgb n)))
 
+;;; ---------------------------------------------------------------- functions
+
+(check-user "a function's value is taken as its signature" #f '()
+  '(signature (op [a i32]) -> i32)
+  '(func (twice [a i32]) -> i32 (* a 2))
+  '(func (through [g op]) -> i32 (op g 3))
+  '(func (f) -> i32 (through (function op twice))))
+(check-user "a function of another shape is refused" "is not a" '()
+  '(signature (op [a i32]) -> i32)
+  '(func (half [a f32]) -> f32 (* a 0.5))
+  '(func (f) -> i32 (function op half)))
+(check-user "function takes a signature" "is not a signature" '()
+  '(func (twice [a i32]) -> i32 (* a 2))
+  '(func (f) -> i32 (function twice twice)))
+(check-user "a call through a value takes what the signature says"
+  "takes 1" '()
+  '(signature (op [a i32]) -> i32)
+  '(func (f [g op]) -> i32 (op g 3 4)))
+(check-user "a function's name alone is not its value" "is not a value" '()
+  '(func (twice [a i32]) -> i32 (* a 2))
+  '(func (f) -> i32 twice))
+(check-user "a signature has no body" "has no body" '()
+  '(signature (op [a i32]) -> i32 a))
+
 ;;; ---------------------------------------------------------------- layouts
 
 (check-user "a field may have any name, size too" #f '()

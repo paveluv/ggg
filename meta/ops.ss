@@ -99,12 +99,6 @@
   (binary 'rem-u (lambda (a b) ((unsigned 'rem-u remainder) a b)) 'rem_u
           #f #f a b))
 
-;; Whether WAT form w can be worked out twice for the cost and effect of
-;; once.
-(define (simple? w)
-  (and (pair? w) (memq (car w) '(local.get global.get i32.const i64.const))
-       #t))
-
 ;; Returns the lesser or the greater of two whole numbers, by compare (an
 ;; instruction's name, as lt_s): each operand is worked out once, into a
 ;; variable of the function's if it is more than a name or a number.

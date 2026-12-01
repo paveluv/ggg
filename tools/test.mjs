@@ -1,7 +1,8 @@
 // Runs a module's tests under Node: every export named "test:..." is a
-// function that returns 0, or the number of its first check that failed.
-// The host is Node's (host/node.mjs): files and a log are real, and what
-// would draw does nothing.
+// function that returns 0, or the number of its first check that failed,
+// and every one named "trap:..." is a function that must trap. The host
+// is Node's (host/node.mjs): files and a log are real, and what would
+// draw does nothing.
 import { readFileSync } from 'node:fs';
 import { nodeImports } from '../host/node.mjs';
 
@@ -12,10 +13,16 @@ let exports;
   module, nodeImports(module, () => exports.memory)));
 let failed = 0, ran = 0;
 for (const [name, f] of Object.entries(exports)) {
-  if (!name.startsWith('test:')) continue;
+  const trap = name.startsWith('trap:');
+  if (!trap && !name.startsWith('test:')) continue;
   ran++;
   let result;
-  try { result = f(); } catch (e) { result = String(e); }
+  try {
+    result = f();
+    if (trap) result = 'it returned, and should have trapped';
+  } catch (e) {
+    result = trap && e instanceof WebAssembly.RuntimeError ? 0 : String(e);
+  }
   if (result !== 0) {
     failed++;
     console.log(`FAIL ${name.slice(5)}: ` +
