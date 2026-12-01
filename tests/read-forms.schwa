@@ -6,7 +6,7 @@
 ;;;
 ;;;   node tools/run.mjs out/read-forms.wasm file.schwa out/file.forms
 
-(library (tests read-forms)
+(module (tests read-forms)
   (import (ggg heap) (ggg base) (ggg atoms) (ggg text) (ggg host)
           (ggg file) (ggg program)
           (schwa fail) (schwa forms) (schwa reader)))

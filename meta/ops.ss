@@ -42,6 +42,8 @@
             (schwa-error "~a: an operand has several values" who)]
            [(not (value-type? nt))
             (schwa-error "~a: an operand has no value" who)]
+           [(ref-type? nt)
+            (schwa-error "~a: a reference is not a number" who)]
            [(eq? t 'lit) (loop (cdr nodes) nt)]
            [(unify-types t nt) => (lambda (t) (loop (cdr nodes) t))]
            [else (schwa-error "~a: ~a and ~a don't mix" who t nt)]))])))

@@ -445,4 +445,4 @@
 
 (define type-codes
   '((i32 . #x7f) (i64 . #x7e) (f32 . #x7d) (f64 . #x7c) (v128 . #x7b)
-    (funcref . #x70) (exnref . #x69)))
+    (funcref . #x70) (externref . #x6f) (exnref . #x69)))

@@ -7,7 +7,7 @@
 ;;; threads twice or half as many, T goes between them all and one, and
 ;;; Space begins the disc again.
 
-(library (apps galaxy)
+(module (apps galaxy)
   (import (ggg base) (ggg math) (ggg thread) (ggg pool) (ggg gfx)
           (ggg shell)))
 

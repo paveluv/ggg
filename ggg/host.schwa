@@ -16,7 +16,7 @@
 
 (library (ggg host)
   (layer 10)
-  (export host-log host-now host-open
+  (export host-log host-now host-open host-error
           args-count args-size args-read
           file-size file-read file-write
           host-thread-start host-thread-cores
@@ -27,6 +27,12 @@
 
 ;; Returns the time of day, in milliseconds.
 (host-func (host-now) -> f64 "host" "now")
+
+;; What the host throws: an error of the host's own, which a function
+;; of the host's throws where it can't do what it was asked. A try
+;; catches it by this tag, (catch (host-error what) ...), with the error
+;; as the host has it, which only the host can look inside.
+(host-tag (host-error [what externref]) "host" "error")
 
 ;; Leaves this app for another that the host can run, by its module's
 ;; name: in a browser, the page goes to it. A host that has one app to

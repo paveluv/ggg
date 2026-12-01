@@ -4,11 +4,12 @@
 ;;; the meta layer prints is the module's source of truth: what is
 ;;; assembled is what a person reads there, and what any other assembler
 ;;; would be given. It knows the WAT that schwa.ss prints, which is a
-;;; subset: one module; functions, imports of functions and of a memory,
-;;; one memory, which may be shared, one table of functions and its
-;;; elements, globals, tags, exports, a start, data in memory or kept
-;;; aside, and sections of the module's own; and instructions in folded
-;;; form.
+;;; subset: one module; functions, imports of functions, of tags and of
+;;; a memory, memories, which may be shared or of 64-bit addresses,
+;;; tables of references and
+;;; a table's elements, globals, tags, exports, a start, data in memory
+;;; or kept aside, and sections of the module's own; and instructions in
+;;; folded form.
 
 (define (asm-error fmt . args)
   (errorf 'asm "~a" (apply format fmt args)))
@@ -253,6 +254,12 @@
                                    (utf8->string (caddr f)))))
                (importing 'func))]
          [memory-imports (importing 'memory)]
+         [tag-imports (map cadddr (importing 'tag))]
+         [tables (of 'table)]
+         [table-names (map (lambda (t)
+                             (and (pair? (cdr t)) (wat-id? (cadr t))
+                                  (cadr t)))
+                           tables)]
          ;; data that is kept aside has a name, or nothing, where data
          ;; in memory has its address
          [datas (of 'data)]
@@ -266,7 +273,14 @@
          [global-names (map (lambda (g) (and (wat-id? (cadr g)) (cadr g)))
                             globals)]
          [memories (of 'memory)]
-         [tags (of 'tag)]
+         ;; a memory that is imported comes first; the module's own has
+         ;; no name
+         [memory-names (map (lambda (m)
+                              (and (pair? (cdr m)) (wat-id? (cadr m))
+                                   (cadr m)))
+                            (append (map cadddr memory-imports) memories))]
+         ;; the tags that are imported come first
+         [tags (append tag-imports (of 'tag))]
          [tag-names (map (lambda (t) (and (wat-id? (cadr t)) (cadr t))) tags)]
          [types '()])
     ;; the index of a type, (parameter-types . result-types), added to
@@ -287,16 +301,28 @@
     (define (global-index x) (index "the global" x global-names))
     (define (tag-index x) (index "the tag" x tag-names))
     (define (data-index x) (index "the data" x data-names))
-    ;; writes a memory's limits: its pages, its most if it says, and
-    ;; whether it is shared
+    (define (table-index x) (index "the table" x table-names))
+    (define (memory-index x) (index "the memory" x memory-names))
+    ;; what a reference is to, as ref.null says it
+    (define (heap-code x)
+      (case x
+        [(func) #x70]
+        [(extern) #x6f]
+        [(exn) #x69]
+        [else (asm-error "~s is not a kind of reference" x)]))
+    ;; writes a memory's limits: its pages, its most if it says, whether
+    ;; it is shared, and whether its addresses are i64
     (define (put-limits out parts)
       (let* ([atoms (filter (lambda (x) (and (symbol? x) (not (wat-id? x))))
                             parts)]
              [shared? (and (memq 'shared atoms) #t)]
-             [pages (map parse-int (remq 'shared atoms))])
+             [wide? (and (memq 'i64 atoms) #t)]
+             [pages (map parse-int (remq 'i64 (remq 'shared atoms)))])
         (when (and shared? (null? (cdr pages)))
           (asm-error "a shared memory says its most pages"))
-        (put-u8 out (cond [shared? 3] [(null? (cdr pages)) 0] [else 1]))
+        (put-u8 out (+ (if (null? (cdr pages)) 0 1)
+                       (if shared? 2 0)
+                       (if wide? 4 0)))
         (for-each (lambda (n) (put-uleb out n)) pages)))
 
     ;; -- instructions
@@ -328,6 +354,13 @@
            (put-block-type result)
            (put-all body (cons label labels))
            (put-u8 out #x0b))]
+        ;; a select that says its type: (select (result t) a b test)
+        [(and (eq? (car x) 'select) (pair? (cdr x)) (pair? (cadr x))
+              (eq? (caadr x) 'result))
+         (put-all (cddr x) labels)
+         (put-u8 out #x1c)
+         (put-uleb out (length (cdadr x)))
+         (for-each (lambda (t) (put-u8 out (type-code t))) (cdadr x))]
         [(eq? (car x) 'try_table)
          ;; after its head, what it catches: each a kind, a tag unless
          ;; it catches all, and a label of a block around the try_table
@@ -413,6 +446,19 @@
       (define (plain) (put-u8 out (cdr (assq name plain-opcodes))))
       ;; splits immediates into a memarg's alignment (its log2, the
       ;; instruction's own unless align= says) and offset, and the rest
+      ;; a memarg's alignment and offset written, with the memory that
+      ;; is meant if it is another than the first: a bit in the
+      ;; alignment says that the memory's number follows
+      (define (put-memarg align offset memory)
+        (put-uleb out (if memory (+ align 64) align))
+        (when memory (put-uleb out memory))
+        (put-uleb out offset))
+      ;; the memory that immediates begin with, if they name one, as its
+      ;; number, and the rest of them
+      (define (memory-first xs)
+        (if (and (pair? xs) (wat-id? (car xs)))
+            (values (memory-index (car xs)) (cdr xs))
+            (values #f xs)))
       (define (memarg xs natural)
         (let loop ([xs xs] [align natural] [offset 0])
           (let ([s (and (pair? xs) (symbol->string (car xs)))])
@@ -428,6 +474,17 @@
                      offset)]
               [else (values align offset xs)]))))
       (cond
+        ;; of another memory than the first, which is named
+        [(and (pair? immediates)
+              (memq name '(memory.size memory.grow memory.fill memory.copy)))
+         (case name
+           [(memory.size) (put-u8 out #x3f)]
+           [(memory.grow) (put-u8 out #x40)]
+           [(memory.fill) (put-opcode '(#xfc 11))]
+           [else (put-opcode '(#xfc 10))])
+         (unless (= (length immediates) (if (eq? name 'memory.copy) 2 1))
+           (asm-error "~s names ~s" name immediates))
+         (for-each (lambda (m) (put-uleb out (memory-index m))) immediates)]
         [(hashtable-ref *instrs* name #f)
          => (lambda (row)
               (unless (null? immediates)
@@ -436,33 +493,36 @@
               (put-opcode (vector-ref row 0)))]
         [(hashtable-ref *memory-instrs* name #f)
          => (lambda (row)
-              (let-values ([(align offset rest)
-                            (memarg immediates (vector-ref row 2))])
+              (let*-values ([(memory immediates) (memory-first immediates)]
+                            [(align offset rest)
+                             (memarg immediates (vector-ref row 2))])
                 (unless (null? rest)
                   (asm-error "~s is not a memarg" (car rest)))
                 (put-opcode (vector-ref row 0))
-                (put-uleb out align)
-                (put-uleb out offset)))]
+                (put-memarg align offset memory)))]
         [(hashtable-ref *atomic-instrs* name #f)
          => (lambda (row)
-              (let-values ([(align offset rest)
-                            (memarg immediates (vector-ref row 3))])
+              (let*-values ([(memory immediates) (memory-first immediates)]
+                            [(align offset rest)
+                             (memarg immediates (vector-ref row 3))])
                 (unless (null? rest)
                   (asm-error "~s is not a memarg" (car rest)))
                 (put-opcode (vector-ref row 0))
-                (put-uleb out align)
-                (put-uleb out offset)))]
+                (put-memarg align offset memory)))]
         ;; one lane of a vector: after a memarg, if it goes to memory
         [(hashtable-ref *lane-instrs* name #f)
          => (lambda (row)
-              (let-values ([(align offset rest)
-                            (memarg immediates (or (vector-ref row 4) 0))])
+              (let*-values ([(memory immediates)
+                             (if (vector-ref row 4)
+                                 (memory-first immediates)
+                                 (values #f immediates))]
+                            [(align offset rest)
+                             (memarg immediates (or (vector-ref row 4) 0))])
                 (unless (and (pair? rest) (null? (cdr rest)))
                   (asm-error "~s takes a lane, not ~s" name rest))
                 (put-opcode (vector-ref row 0))
                 (when (vector-ref row 4)
-                  (put-uleb out align)
-                  (put-uleb out offset))
+                  (put-memarg align offset memory))
                 (put-u8 out (parse-int (car rest)))))]
         [else
          (case name
@@ -487,11 +547,37 @@
                                     (put-uleb out (global-index (one)))]
            [(call return_call) (plain) (put-uleb out (func-index (one)))]
            [(throw) (plain) (put-uleb out (tag-index (one)))]
+           [(ref.null) (put-u8 out #xd0) (put-u8 out (heap-code (one)))]
+           [(ref.is_null)
+            (unless (null? immediates)
+              (asm-error "ref.is_null takes no immediates"))
+            (put-u8 out #xd1)]
+           [(ref.func) (put-u8 out #xd2) (put-uleb out (func-index (one)))]
+           [(table.get) (put-u8 out #x25) (put-uleb out (table-index (one)))]
+           [(table.set) (put-u8 out #x26) (put-uleb out (table-index (one)))]
+           [(table.grow)
+            (put-opcode '(#xfc 15))
+            (put-uleb out (table-index (one)))]
+           [(table.size)
+            (put-opcode '(#xfc 16))
+            (put-uleb out (table-index (one)))]
+           [(table.fill)
+            (put-opcode '(#xfc 17))
+            (put-uleb out (table-index (one)))]
+           [(table.copy)
+            (unless (= (length immediates) 2)
+              (asm-error "table.copy names two tables, not ~s" immediates))
+            (put-opcode '(#xfc 14))
+            (for-each (lambda (t) (put-uleb out (table-index t)))
+                      immediates)]
            ;; data that is kept aside, put in memory, and let go
+           ;; (memory.init $data ...), or (memory.init $memory $data ...)
            [(memory.init)
             (put-opcode '(#xfc 8))
-            (put-uleb out (data-index (one)))
-            (put-u8 out 0)]
+            (put-uleb out (data-index (car (last-pair immediates))))
+            (put-uleb out (if (null? (cdr immediates))
+                              0
+                              (memory-index (car immediates))))]
            [(data.drop)
             (put-opcode '(#xfc 9))
             (put-uleb out (data-index (one)))]
@@ -583,8 +669,9 @@
               (let ([what (caddr e)] [name (utf8->string (cadr e))])
                 (case (car what)
                   [(func) (list 0 name (func-index (cadr what)))]
-                  [(memory) (list 2 name 0)]
+                  [(memory) (list 2 name (memory-index (cadr what)))]
                   [(global) (list 3 name (global-index (cadr what)))]
+                  [(tag) (list 4 name (tag-index (cadr what)))]
                   [else (asm-error "~s can't be exported" what)])))
             (of 'export))))
 
@@ -607,7 +694,6 @@
            [codes (map (lambda (f)
                          (bytes-of (lambda (out) (put-code out f))))
                        defined)]
-           [tables (of 'table)]
            [elems (of 'elem)])
       (bytes-of
        (lambda (out)
@@ -626,7 +712,8 @@
              types)))
          ;; imports
          (put-section
-          out 2 (+ (length imported) (length memory-imports))
+          out 2 (+ (length imported) (length memory-imports)
+                   (length tag-imports))
           (lambda (out)
             (for-each
              (lambda (f ti)
@@ -641,26 +728,35 @@
                (put-name out (utf8->string (caddr m)))
                (put-u8 out 2)
                (put-limits out (cdr (cadddr m))))
-             memory-imports)))
+             memory-imports)
+            (for-each
+             (lambda (t ti)
+               (put-name out (utf8->string (cadr t)))
+               (put-name out (utf8->string (caddr t)))
+               (put-u8 out 4)
+               (put-u8 out 0)
+               (put-uleb out ti))
+             (importing 'tag)
+             (list-head tag-types (length tag-imports)))))
          ;; functions
          (put-section
           out 3 (length defined)
           (lambda (out)
             (for-each (lambda (ti) (put-uleb out ti))
                       (list-tail type-indexes (length imported)))))
-         ;; the table of functions: (table n funcref)
+         ;; the tables: (table $name size most type), the name and the
+         ;; most being left out or not
          (put-section
           out 4 (length tables)
           (lambda (out)
             (for-each
              (lambda (t)
-               (let ([parts (filter (lambda (x) (not (wat-id? x))) (cdr t))])
-                 (unless (and (= (length parts) 2)
-                              (eq? (cadr parts) 'funcref))
-                   (asm-error "a table is (table n funcref), not ~s" t))
-                 (put-u8 out (type-code 'funcref))
-                 (put-u8 out 0)
-                 (put-uleb out (parse-int (car parts)))))
+               (let* ([parts (filter (lambda (x) (not (wat-id? x))) (cdr t))]
+                      [sizes (map parse-int
+                                  (list-head parts (- (length parts) 1)))])
+                 (put-u8 out (type-code (car (last-pair parts))))
+                 (put-u8 out (if (null? (cdr sizes)) 0 1))
+                 (for-each (lambda (n) (put-uleb out n)) sizes)))
              tables)))
          ;; memory
          (put-section
@@ -669,10 +765,10 @@
             (for-each (lambda (m) (put-limits out (cdr m))) memories)))
          ;; tags
          (put-section
-          out 13 (length tags)
+          out 13 (- (length tags) (length tag-imports))
           (lambda (out)
             (for-each (lambda (ti) (put-u8 out 0) (put-uleb out ti))
-                      tag-types)))
+                      (list-tail tag-types (length tag-imports)))))
          ;; globals
          (put-section
           out 6 (length globals)
@@ -712,8 +808,12 @@
             (for-each
              (lambda (e)
                (let ([fs (filter (lambda (x) (not (eq? x 'func))) (cddr e))])
-                 (put-u8 out 0)
-                 (put-const-expr out (cadr e))
+                 (cond
+                   ;; (elem declare func $f ...) only says that the
+                   ;; functions are ones a reference is taken of
+                   [(eq? (cadr e) 'declare) (put-u8 out 3) (put-u8 out 0)]
+                   [else (put-u8 out 0)
+                         (put-const-expr out (cadr e))])
                  (put-uleb out (length fs))
                  (for-each (lambda (f) (put-uleb out (func-index f))) fs)))
              elems)))

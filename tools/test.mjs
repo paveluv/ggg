@@ -8,7 +8,18 @@ import { nodeInstance } from '../host/node.mjs';
 
 const path = process.argv[2] ?? 'out/tests.wasm';
 const module = await WebAssembly.compile(readFileSync(path));
-const exports = nodeInstance(module);
+// What the tests ask of a host that the stack's own doesn't have: a
+// thing of the host's to hold and hand back, an error of the host's to
+// catch, and the module's own tag thrown at it from outside.
+const exports = nodeInstance(module, [], undefined, {
+  test: {
+    box: (n) => ({ n }),
+    unbox: (box) => box.n,
+    throw(n) { throw new Error('x'.repeat(n)); },
+    length: (error) => error.message.length,
+    raise(n) { throw new WebAssembly.Exception(exports['too-big'], [n, 100]); },
+  },
+});
 let failed = 0, ran = 0;
 for (const [name, f] of Object.entries(exports)) {
   const trap = name.startsWith('trap:');

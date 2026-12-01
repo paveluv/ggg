@@ -5,7 +5,7 @@
 ;;; pointer and the up and down arrows choose. The browser's Back comes
 ;;; back here.
 
-(library (apps demos)
+(module (apps demos)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell)))
 
 ;;; ---------------------------------------------------------------- the demos

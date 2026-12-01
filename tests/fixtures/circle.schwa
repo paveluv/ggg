@@ -2,4 +2,5 @@
 ;;; it, which the meta layer must refuse (tests/meta.ss).
 
 (library (tests fixtures circle)
+  (layer 100)
   (import (tests fixtures circle back)))

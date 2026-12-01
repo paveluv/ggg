@@ -20,10 +20,14 @@
             [else (loop (+ i 1))]))))
 
 ;; Makes the library named from its header's clauses and its forms, and
-;; expands the functions it defines.
+;; expands the functions it defines. With no layer among the clauses it
+;; is a module's top file, as an app's is.
 (define (library! name clauses . forms)
-  (let ([lib (load-library-forms! name "a test"
-                                  `((library ,name ,@clauses) ,@forms))])
+  (let ([lib (load-library-forms!
+              name "a test"
+              `((,(if (assq 'layer clauses) 'library 'module) ,name
+                 ,@clauses)
+                ,@forms))])
     (vector-for-each
      (lambda (d) (when (and (fn? d) (fn-body d)) (expand-fn! d)))
      (hashtable-values (lib-defs lib)))))
@@ -89,14 +93,34 @@
 (check "it may not import a layer above it" "may not import"
   (lambda ()
     (library! '(tests meta up) '((layer 0) (import (ggg host))))))
-(check "a library of no layer imports any" #f
+(check "a module's top file imports any layer" #f
   (lambda ()
     (library! '(tests meta app) '((import (ggg host) (ggg shell)))
       '(func (f) (host-log "hello")))))
-(check "one of a layer may not import one of none" "of no layer"
+(check "and nothing imports it" "which nothing imports"
   (lambda ()
     (library! '(tests meta under)
               '((layer 1000) (import (tests meta app))))))
+(check "nor another module's top file" "which nothing imports"
+  (lambda ()
+    (library! '(tests meta beside-app) '((import (tests meta app))))))
+(check "a library says its layer" "says its layer"
+  (lambda ()
+    (load-library-forms! '(tests meta bare) "a test"
+                         '((library (tests meta bare))))))
+(check "a module's top file has none" "has no layer"
+  (lambda ()
+    (load-library-forms! '(tests meta high) "a test"
+                         '((module (tests meta high) (layer 5))))))
+(check "and exports nothing" "exports nothing"
+  (lambda ()
+    (load-library-forms! '(tests meta giving) "a test"
+                         '((module (tests meta giving) (export f))
+                           (func (f) -> i32 1)))))
+(check "a file begins as a library or a module" "doesn't begin"
+  (lambda ()
+    (load-library-forms! '(tests meta odd) "a test"
+                         '((program (tests meta odd))))))
 (check "a layer is a number" "a layer is a whole number"
   (lambda ()
     (library! '(tests meta named) '((layer gfx)))))
@@ -131,7 +155,8 @@
   '()
   '(func (when) -> i32 0))
 (check "an export must be there" "neither defines nor imports"
-  (lambda () (library! '(tests meta gives) '((export nothing)))))
+  (lambda ()
+    (library! '(tests meta gives) '((layer 100) (export nothing)))))
 (check-user "a kit hands on what its part exports" #f (list kit)
   '(func (f) -> i32 (handed)))
 (check-user "a layout's name exports its fields" #f (list kit)
@@ -603,6 +628,74 @@
 (check-lanes "other lanes are made by an instruction, said" "say which"
   'f64x2
   '(f64x2 a))
+
+;;; ---------------------------------------------------------------- references
+
+(define (check-refs what words result . body)
+  (check-user what words '((ggg math))
+    '(table things externref 4)
+    '(table doers funcref 4)
+    '(data-aside kept i32 1 2 3)
+    '(func (plain [x f32]) -> f32 x)
+    `(func (f [r externref] [x f32] [n i32])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-refs "a reference is passed, kept and tested" #f 'i32
+  '(table.set things 0 r)
+  '(ref.is_null (table.get things n)))
+(check-refs "a reference is no number" "not a number" 'i32
+  '(+ r r))
+(check-refs "and a number no reference" "is not a reference" 'externref
+  '5)
+(check-refs "only a reference is none" "not a reference" 'i32
+  '(ref.is_null n))
+(check-refs "a table holds its own type" "wants externref" #f
+  '(table.set things 0 (ref.func plain)))
+(check-refs "a table is named" "not a table" 'i32
+  '(table.size plain))
+(check-refs "tables that are copied hold the same" "holds" #f
+  '(table.copy things doers 0 0 1))
+(check-refs "data kept aside is named" "not data kept aside" #f
+  '(memory.init plain 0 0 4))
+(check-refs "an exception that is thrown on is one" "wants exnref" #f
+  '(throw_ref r))
+(check-user "a table holds references" "holds references" '((ggg math))
+  '(table numbers i32 4))
+(check-user "a global reference begins as none" "begins as none"
+  '((ggg math))
+  '(var held externref 5))
+(check-user "a global vector is written out" "written out" '((ggg math))
+  '(func (g) -> f32 1.0)
+  '(var v f32x4 (f32x4.splat (g))))
+
+;;; ---------------------------------------------------------------- memories
+
+(define (check-memory what words result . body)
+  (check-user what words '((ggg math))
+    '(memory scratch 1)
+    '(memory far i64 1)
+    '(func (plain [x f32]) -> f32 x)
+    `(func (f [at i32] [wide i64])
+       ,@(if result `(-> ,result) '())
+       ,@body)))
+
+(check-memory "an instruction names the memory it reads" #f 'i32
+  '(i32.load scratch offset=4 at))
+(check-memory "a wide memory's addresses are i64" #f 'i32
+  '(i32.load far wide))
+(check-memory "and not i32" "wants i64" 'i32
+  '(i32.load far at))
+(check-memory "nor are the others' i64" "wants i32" 'i32
+  '(i32.load scratch wide))
+(check-memory "a wide memory's size is an i64" "wants i32" 'i32
+  '(memory.size far))
+(check-memory "a variable of a memory's name is the variable" "takes 1" 'i32
+  '(let ([scratch 8]) (i32.load scratch at)))
+(check-memory "a copy names two memories or none" "not a memory" #f
+  '(memory.copy scratch plain 0 0 4))
+(check-user "a memory's pages are numbers" "is not (memory" '((ggg math))
+  '(memory odd i64))
 
 (printf "~a of ~a meta checks pass\n" (- checked failed) checked)
 (exit (if (zero? failed) 0 1))

@@ -2,7 +2,7 @@
 ;;; it writes its arguments, one to a line, to the file that its first
 ;;; argument names, and returns how many it was given (./build test).
 
-(library (tests args)
+(module (tests args)
   (import (ggg heap) (ggg base) (ggg text) (ggg file) (ggg program)))
 
 (func (main) -> i32

@@ -1,9 +1,10 @@
-;;; meta/build.ss — builds a module from a library and what it imports.
+;;; meta/build.ss — builds a module from its top file and what that
+;;; imports.
 ;;;
 ;;;   scheme --script meta/build.ss games/fireflies.schwa [name]
 ;;;
-;;; loads the library in that file, an app's or a game's or a test's,
-;;; which loads the libraries it imports. It writes out/name.wat, the
+;;; loads the file, an app's or a game's or a test's, which begins
+;;; (module ...), and the libraries it imports. It writes out/name.wat, the
 ;;; module that their exports to the host reach, and assembles that text
 ;;; into out/name.wasm. It is run from the tree's root.
 
@@ -18,7 +19,11 @@
          [wat (format "out/~a.wat" name)]
          [wasm (format "out/~a.wasm" name)])
     (load "meta/load.ss")
-    (load-library! (path->library-name top))
+    (let ([lib (load-library! (path->library-name top))])
+      (unless (lib-module? lib)
+        (schwa-error "~a is a library: a build begins from a module's \
+                      top file, (module ...)"
+                     top)))
     (unless (file-directory? "out") (mkdir "out"))
     (when (file-exists? wat) (delete-file wat))
     (call-with-output-file wat print-module)

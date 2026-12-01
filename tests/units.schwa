@@ -8,7 +8,7 @@
 ;;; The tests see inside the libraries they import as internals, so that
 ;;; no library exports a name for a test.
 
-(library (tests units)
+(module (tests units)
   (import (internals (ggg base))
           (internals (ggg heap))
           (ggg vec)
@@ -779,6 +779,52 @@
   (check (= (table-caught 600) 500))
   (check (= (table-caught 0) -3)))
 
+;; The host and the module throw to one another. What the host throws of
+;; its own is caught by the host's tag, as a reference that only the
+;; host can look inside; and the host can be given a tag of the
+;; module's, to throw what the module catches by it.
+(host-func (test-throw [n i32]) "test" "throw")
+(host-func (test-length [error externref]) -> i32 "test" "length")
+(host-func (test-raise [n i32]) "test" "raise")
+
+(expose "too-big" too-big)
+
+;; The exception itself is a value, an exnref: what a catch_ref carries
+;; to its block, and what throw_ref throws on.
+(func (noted-and-thrown-on [x i32]) -> i32
+  (let ([e exnref (block caught
+                    (try_table (catch_all_ref caught)
+                      (return (small x))))])
+    (inc! tries-noted 7)
+    (throw_ref e)))
+
+;; With the tag's values ahead of it.
+(func (most-and-thrown-on [x i32]) -> i32
+  (let ([(value most e) (block caught
+                          (try_table (catch_ref too-big caught)
+                            (return (small x))))])
+    (set! tries-noted most)
+    (throw_ref e)))
+
+(test exceptions-and-the-host
+  ;; an error of the host's, whose message is as long as was asked
+  (check (= (try (test-throw 5) 0
+                 (catch (host-error what) (test-length what)))
+            5))
+  (check (= (try (test-throw 5) 0 (catch_all 1)) 1))
+  ;; the module's own tag, thrown from outside
+  (check (= (try (test-raise 500) 0
+                 (catch (too-big value most) (- value most)))
+            400))
+  (set! tries-noted 0)
+  (check (= (noted-and-thrown-on 9) 9))
+  (check (= (try (noted-and-thrown-on 500) (catch (too-big value _) value))
+            500))
+  (check (= tries-noted 7))
+  (check (= (try (most-and-thrown-on 500) (catch (too-big value _) value))
+            500))
+  (check (= tries-noted 100)))
+
 ;; A trap is not an exception: nothing catches one.
 (test-trap traps-are-not-caught
   (try
@@ -980,6 +1026,154 @@
     (check (= (i32.load sum) 5050))
     (unlock! sum)
     (check (if (shared-memory?) 0 1))))
+
+;; A reference is to what isn't in memory: here a thing of the host's,
+;; which the module holds and hands back, and can't look inside. It is
+;; kept in a variable, a global or a table, where a number finds it.
+(host-func (test-box [n i32]) -> externref "test" "box")
+(host-func (test-unbox [box externref]) -> i32 "test" "unbox")
+
+(var kept externref)
+(table boxes externref 4 64)
+(table doers funcref 2)
+
+(func (one-ref [first i32] [a externref] [b externref]) -> externref
+  (select a b first))
+
+(func (doubled [x i32]) -> i32
+  (* 2 x))
+
+(test references
+  (let ([a (test-box 7)]
+        [none externref])
+    (check (ref.is_null none))
+    (check (ref.is_null (ref.null extern)))
+    (check (not (ref.is_null a)))
+    (check (= (test-unbox a) 7))
+    ;; in a global, which begins as none
+    (check (ref.is_null kept))
+    (set! kept a)
+    (check (= (test-unbox kept) 7))
+    ;; in a table, which may grow as far as it said
+    (check (= (table.size boxes) 4))
+    (check (ref.is_null (table.get boxes 0)))
+    (table.set boxes 2 (test-box 9))
+    (check (= (test-unbox (table.get boxes 2)) 9))
+    (check (= (table.grow boxes a 3) 4))
+    (check (= (table.size boxes) 7))
+    (check (= (test-unbox (table.get boxes 6)) 7))
+    (table.fill boxes 0 (test-box 1) 2)
+    (check (= (test-unbox (table.get boxes 1)) 1))
+    (table.copy boxes boxes 3 2 1)
+    (check (= (test-unbox (table.get boxes 3)) 9))
+    (check (= (table.grow boxes (ref.null extern) 1000) -1))
+    ;; one of two, by a test
+    (check (= (test-unbox (one-ref 1 a (table.get boxes 2))) 7))
+    (check (= (test-unbox (one-ref 0 a (table.get boxes 2))) 9))
+    ;; a reference to a function
+    (table.set doers 0 (ref.func doubled))
+    (check (not (ref.is_null (table.get doers 0))))
+    (check (ref.is_null (table.get doers 1)))))
+
+(test-trap past-a-tables-end
+  (drop (table.get boxes 5000)))
+
+;; Data that is kept aside is in no memory until it is put there, as
+;; often as that is wanted.
+(data-aside first-values i32 10 20 30 40)
+(buffer put-here 16)
+
+(test data-kept-aside
+  (check (= (size-of first-values) 16))
+  (memory.init first-values put-here 0 16)
+  (check (= (i32.load offset=8 put-here) 30))
+  (i32.store offset=8 put-here 99)
+  ;; the last two of them again, over what was changed
+  (memory.init first-values (+ put-here 8) 8 8)
+  (check (= (i32.load offset=8 put-here) 30))
+  (check (= (i32.load offset=12 put-here) 40)))
+
+;; Let go, there is none of it to put anywhere.
+(test-trap data-let-go
+  (data.drop first-values)
+  (memory.init first-values put-here 0 16))
+
+;; A memory besides the module's own is its own run of bytes from 0: the
+;; instructions that read and write memory take its name first. Not
+;; every engine has one: a module that does runs only where they are.
+(memory scratch 1 3)
+(memory far i64 1 2)
+(data-aside tens i32 10 20 30 40)
+(buffer near 16)
+
+(test other-memories
+  ;; a place in one is no place of the other's
+  (i32.store scratch 64 77)
+  (check (= (i32.load scratch 64) 77))
+  (check (= (i32.load8_u scratch offset=1 64) 0))
+  (check (!= (i32.load 64) 77))
+  ;; a load of one is a place, and the atomics and the vectors go there
+  (set! (i32.load scratch offset=4 64) 9)
+  (check (= (i32.atomic.rmw.add scratch offset=4 64 1) 9))
+  (check (= (i32.load scratch offset=4 64) 10))
+  (v128.store scratch 512 (f32x4 1.0 2.0 3.0 4.0))
+  (check (= (lanes-sum (v128.load scratch 512)) 10.0))
+  (check (= (f32x4.extract_lane 1 (v128.load32_lane scratch offset=8 1
+                                                   512 (f32x4 0.0)))
+            3.0))
+  ;; its size, in pages, which grows as far as it said
+  (check (= (memory.size scratch) 1))
+  (check (= (memory.grow scratch 2) 1))
+  (check (= (memory.size scratch) 3))
+  (check (= (memory.grow scratch 1) -1))
+  (memory.fill scratch 100000 7 8)
+  (check (= (i32.load8_u scratch 100007) 7))
+  (check (= (i32.load8_u scratch 100008) 0))
+  ;; from one memory to another: 0 is the module's own
+  (i32.store offset=8 near 1234)
+  (memory.copy scratch 0 2000 near 16)
+  (check (= (i32.load scratch 2008) 1234))
+  (i32.store scratch 2008 4321)
+  (memory.copy 0 scratch near 2000 16)
+  (check (= (i32.load offset=8 near) 4321))
+  ;; and data kept aside, put in one
+  (memory.init scratch tens 3000 4 8)
+  (check (= (i32.load scratch 3000) 20))
+  (check (= (i32.load scratch 3004) 30)))
+
+;; A memory whose addresses are i64 takes them as such, and says its
+;; size as one.
+(test wide-memory
+  (let ([at i64 60000])
+    (i64.store far at #x1122334455667788)
+    (check (= (i64.load far at) #x1122334455667788))
+    (check (= (i32.load8_u far offset=7 at) #x11))
+    (check (= (memory.size far) 1))
+    (check (= (memory.grow far 1) 1))
+    (check (= (memory.grow far 1) -1))
+    (memory.fill far 70000 9 4)
+    (check (= (i32.load far 70000) #x09090909))
+    ;; between it and the others, so many bytes as an i32 says
+    (memory.copy scratch far 4000 at 8)
+    (check (= (i32.load scratch 4004) #x11223344))
+    (i32.store offset=8 near 4321)
+    (memory.copy far 0 80000 near 16)
+    (check (= (i32.load far 80008) 4321))
+    (memory.init far tens 90000 0 16)
+    (check (= (i32.load far 90012) 40))))
+
+(test-trap past-another-memorys-end
+  (drop (i32.load scratch 400000)))
+
+;; A global may be a vector, its first value written out.
+(var four-floats f32x4 (f32x4 1.0 2.0 3.0 4.0))
+(var four-ones i32x4 1)
+
+(test vector-globals
+  (check (= (lanes-sum four-floats) 10.0))
+  (check (= (i32x4.bitmask (= four-ones 1)) 15))
+  (set! four-floats (* four-floats 2.0))
+  (check (= (lanes-sum four-floats) 20.0)))
 
 ;; A string that is known as the module is built can be named, joined
 ;; with others, and written over several lines; it is placed in memory

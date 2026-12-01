@@ -81,8 +81,19 @@
 ;; that floats aren't taken for whole numbers by mistake.
 (define number-types '(i32 i64 f32 f64))
 (define lanes-types (map car simd-shapes))
-(define value-types `(,@number-types v128 ,@lanes-types))
+
+;; A reference is to something that isn't in memory: a function, a thing
+;; of the host's that the module can't look inside, or an exception that
+;; was caught. It is kept in a variable, a global or a table, and never
+;; in memory; it is no number, and may be none (ref.null).
+(define ref-types '(funcref externref exnref))
+(define value-types `(,@number-types v128 ,@lanes-types ,@ref-types))
 (define (value-type? t) (and (memq t value-types) #t))
+(define (ref-type? t) (and (memq t ref-types) #t))
+
+;; Returns what a reference type is a reference to, as ref.null names it.
+(define (ref-kind t)
+  (cdr (assq t '((funcref . func) (externref . extern) (exnref . exn)))))
 (define (lanes-type? t) (and (memq t lanes-types) #t))
 (define (float-lanes? t) (and (memq t '(f32x4 f64x2)) #t))
 
@@ -144,9 +155,10 @@
 ;;; ---------------------------------------------------------------- layers
 ;;; A library is of a layer, a whole number from 0 up, and names nothing
 ;;; of a layer above its own: it imports only libraries of its own layer
-;;; and of the layers below it. A library that says no layer is above
-;;; them all, as an app is. That is the whole rule, and it is schwa's,
-;;; not a stack's: a layer's number means the same in every library.
+;;; and of the layers below it. A module's top file, which is an app's
+;;; or a game's or a test's, has no layer: it is above them all, and
+;;; nothing imports it. That is the whole rule, and it is schwa's, not
+;;; a stack's: a layer's number means the same in every library.
 ;;;
 ;;; The rule is about names. A lower layer still calls up, through a hook
 ;;; that a library above it fills, without naming who answers.
@@ -155,8 +167,8 @@
 (define (layer? x)
   (and (integer? x) (exact? x) (>= x 0)))
 
-;; Returns a layer as a message says it; #f is the layer of a library
-;; that says none.
+;; Returns a layer as a message says it; #f is a module's top file's,
+;; which has none.
 (define (layer-label l)
   (if l (format "layer ~a" l) "no layer"))
 
@@ -179,7 +191,8 @@
                                 ; imports'
           exports               ; what it gives: name -> definition
           (mutable internals)   ; the libraries it sees the inside of
-          (mutable ready?)))    ; loaded, exports and all
+          (mutable ready?)      ; loaded, exports and all
+          module?))             ; a module's top file, and no library
 
 (define *lib* #f)                       ; the library being loaded
 
@@ -238,7 +251,20 @@
 (define-record-type layout-def (fields name names size lib))
 ;; A tag is a kind of exception: the name that a throw and a catch
 ;; share, and the values that one carries, as ((name . type) ...).
-(define-record-type tagdef (fields name params lib seq (mutable id)))
+;; A tag that the host gives has the names it is imported by.
+(define-record-type tagdef
+  (fields name params lib seq import (mutable id)))
+;; A table holds references of one type, by number: its size as the
+;; module starts, and the most it may grow to, or #f.
+(define-record-type tabledef
+  (fields name type size most lib seq (mutable id)))
+;; Data that is kept aside: bytes that are in no memory until code puts
+;; them there.
+(define-record-type aside (fields name bytes lib seq (mutable id)))
+;; A memory besides the module's own: its pages as the module starts,
+;; the most it may grow to, or #f, and whether its addresses are i64.
+(define-record-type memdef
+  (fields name wide? pages most lib seq (mutable id)))
 
 (define (def-lib d)
   (cond [(fn? d) (fn-lib d)]
@@ -249,7 +275,10 @@
         [(talias? d) (talias-lib d)]
         [(sigdef? d) (sigdef-lib d)]
         [(layout-def? d) (layout-def-lib d)]
-        [(tagdef? d) (tagdef-lib d)]))
+        [(tagdef? d) (tagdef-lib d)]
+        [(tabledef? d) (tabledef-lib d)]
+        [(aside? d) (aside-lib d)]
+        [(memdef? d) (memdef-lib d)]))
 
 (define *seq* 0)
 
@@ -626,6 +655,8 @@
     [(f32 f64) `(,(sym t ".const") ,(inexact v))]
     ;; a number where lanes are wanted is in every lane
     [else
+     (when (ref-type? t)
+       (schwa-error "a number is not a reference, and ~a is wanted" t))
      (unless (lanes-type? t)
        (schwa-error "a number can't be a ~a~a" t
                     (if (eq? t 'v128)
@@ -977,48 +1008,76 @@
                 (string=? (substring s 0 (string-length p)) p)))
          (or (starts? "offset=") (starts? "align=")))))
 
-(define (ex-memory name row args vars)
-  (let loop ([args args] [memargs '()])
-    (if (and (pair? args) (memarg? (car args)))
-        (loop (cdr args) (cons (id-name (car args)) memargs))
-        (let ([type (vector-ref row 1)] [store? (vector-ref row 3)])
-          (make-node
-           `(,name ,@(reverse memargs)
-                   ,@(ex-args name args
-                              (if store? (list 'i32 type) '(i32))
-                              vars))
-           (if store? 'void type))))))
+;; Returns the memory that x names, or #f: a memory's name, unless a
+;; variable has the name.
+(define (memory-named x vars)
+  (and (id? x) (not (assq x vars))
+       (let ([d (lookup x)])
+         (and d (memdef? d)
+              (begin (ref! d) d)))))
 
-;; An atomic instruction: a memarg, if any, and then its operands, the
-;; address first.
+;; Returns the type of an address of a memory, the module's own if m is
+;; #f: an i32, or an i64 in a memory that says so.
+(define (address-type m)
+  (if (and m (memdef-wide? m)) 'i64 'i32))
+
+;; An instruction that reads or writes memory takes, in this order: a
+;; memory's name, if it means another than the module's own; a memarg,
+;; if any; and its operands, the address first.
+;; (i32.load scratch offset=4 p) reads the memory named scratch.
+(define (ex-memory name row args vars)
+  (let* ([m (and (pair? args) (memory-named (car args) vars))]
+         [at (address-type m)])
+    (let loop ([args (if m (cdr args) args)] [memargs '()])
+      (if (and (pair? args) (memarg? (car args)))
+          (loop (cdr args) (cons (id-name (car args)) memargs))
+          (let ([type (vector-ref row 1)] [store? (vector-ref row 3)])
+            (make-node
+             `(,name ,@(if m (list m) '()) ,@(reverse memargs)
+                     ,@(ex-args name args
+                                (if store? (list at type) (list at))
+                                vars))
+             (if store? 'void type)))))))
+
+;; An atomic instruction: the same, with the operands that it has.
 (define (ex-atomic name row args vars)
-  (let loop ([args args] [memargs '()])
-    (if (and (pair? args) (memarg? (car args)))
-        (loop (cdr args) (cons (id-name (car args)) memargs))
-        (make-node `(,name ,@(reverse memargs)
-                           ,@(ex-args name args (vector-ref row 1) vars))
-                   (vector-ref row 2)))))
+  (let* ([m (and (pair? args) (memory-named (car args) vars))]
+         [at (address-type m)])
+    (let loop ([args (if m (cdr args) args)] [memargs '()])
+      (if (and (pair? args) (memarg? (car args)))
+          (loop (cdr args) (cons (id-name (car args)) memargs))
+          (make-node `(,name ,@(if m (list m) '()) ,@(reverse memargs)
+                             ,@(ex-args name args
+                                        (cons at (cdr (vector-ref row 1)))
+                                        vars))
+                     (vector-ref row 2))))))
 
 ;; An instruction that names a lane of a vector: the lane comes first,
 ;; a number known as the module is built, after the memarg of one that
 ;; goes to memory. (f32x4.extract_lane 2 v) is v's third float.
 (define (ex-lane name row args vars)
-  (let loop ([args args] [memargs '()])
-    (cond
-      [(and (vector-ref row 4) (pair? args) (memarg? (car args)))
-       (loop (cdr args) (cons (id-name (car args)) memargs))]
-      [(null? args) (schwa-error "~a takes a lane first" name)]
-      [else
-       (let ([lane (const-number (car args) (format "~a's lane" name)
-                                 vars)])
-         (unless (and (exact? lane) (integer? lane)
-                      (>= lane 0) (< lane (vector-ref row 1)))
-           (schwa-error "~a: ~s is not one of its ~a lanes" name lane
-                        (vector-ref row 1)))
-         (make-node `(,name ,@(reverse memargs) ,lane
-                            ,@(ex-args name (cdr args) (vector-ref row 2)
-                                       vars))
-                    (instr-lanes name (vector-ref row 3))))])))
+  ;; one that goes to memory may name a memory first, as a load does
+  (let* ([m (and (vector-ref row 4) (pair? args)
+                 (memory-named (car args) vars))]
+         [types (if (vector-ref row 4)
+                    (cons (address-type m) (cdr (vector-ref row 2)))
+                    (vector-ref row 2))])
+    (let loop ([args (if m (cdr args) args)] [memargs '()])
+      (cond
+        [(and (vector-ref row 4) (pair? args) (memarg? (car args)))
+         (loop (cdr args) (cons (id-name (car args)) memargs))]
+        [(null? args) (schwa-error "~a takes a lane first" name)]
+        [else
+         (let ([lane (const-number (car args) (format "~a's lane" name)
+                                   vars)])
+           (unless (and (exact? lane) (integer? lane)
+                        (>= lane 0) (< lane (vector-ref row 1)))
+             (schwa-error "~a: ~s is not one of its ~a lanes" name lane
+                          (vector-ref row 1)))
+           (make-node `(,name ,@(if m (list m) '()) ,@(reverse memargs)
+                              ,lane
+                              ,@(ex-args name (cdr args) types vars))
+                      (instr-lanes name (vector-ref row 3))))]))))
 
 ;;; -- the forms that the expander knows itself
 
@@ -1277,7 +1336,7 @@
     (if (eq? kind 'try_table)
         ;; what it catches goes to blocks around it, not to itself
         (let split ([rest rest] [catches '()])
-          (if (and (pair? rest) (catch-clause? (car rest)))
+          (if (and (pair? rest) (table-catch? (car rest)))
               (split (cdr rest) (cons (ex-catch (car rest)) catches))
               (ex-block* kind key (reverse catches) rest vars hint)))
         (ex-block* kind key '() rest vars hint))))
@@ -1538,6 +1597,189 @@
                  ,@(case-forms other t))]
         [else `(block ,end ,@inner)]))))
 
+;;; -- references and tables
+
+;; (ref.null kind) is no reference, of the type that kind says: func,
+;; extern or exn.
+(define-special (ref.null form vars hint)
+  (let ([t (and (= (length form) 2) (id? (cadr form))
+                (find (lambda (t) (eq? (ref-kind t) (id-name (cadr form))))
+                      ref-types))])
+    (unless t
+      (schwa-error "ref.null: it is (ref.null func), extern or exn"))
+    (make-node `(ref.null ,(ref-kind t)) t)))
+
+;; (ref.is_null x) is whether a reference is none.
+(define-special (ref.is_null form vars hint)
+  (unless (= (length form) 2)
+    (schwa-error "ref.is_null: it is (ref.is_null reference)"))
+  (let ([n (ex (cadr form) vars #f)])
+    (unless (ref-type? (node-type n))
+      (schwa-error "ref.is_null: ~a is not a reference"
+                   (type-label (node-type n))))
+    (make-node `(ref.is_null ,@(seq-forms n)) 'i32)))
+
+;; The functions that a reference is taken of: the module says them
+;; ahead of its code, as WebAssembly asks.
+(define *ref-fns* '())
+
+;; (ref.func name) is a reference to a function, a funcref.
+(define-special (ref.func form vars hint)
+  (let ([f (and (= (length form) 2) (id? (cadr form)) (lookup (cadr form)))])
+    (unless (and f (fn? f))
+      (schwa-error "ref.func: ~a is not a function" (short-form (cdr form))))
+    (ref! f)
+    (unless (memq f *ref-fns*) (set! *ref-fns* (cons f *ref-fns*)))
+    (make-node `(ref.func ,f) 'funcref)))
+
+(define (table-named id who)
+  (let ([d (and (id? id) (lookup id))])
+    (unless (and d (tabledef? d))
+      (schwa-error "~a: ~a is not a table" who (short-form id)))
+    (ref! d)
+    d))
+
+;; The instructions on a table, which is named first, as WAT has them:
+;;
+;;   (table.get t i)           the reference at place i
+;;   (table.set t i x)
+;;   (table.size t)
+;;   (table.grow t x n)        n more places, each holding x: the size it
+;;                             had, or -1 if it may not grow so far
+;;   (table.fill t i x n)      x in n places from i
+;;   (table.copy to from i j n)  n places of `from`, from j, to i of `to`
+;;
+;; A place that a table doesn't have traps.
+(define (table-instr form vars count types result)
+  (let ([name (id-name (car form))])
+    (unless (= (length form) (+ count 1))
+      (schwa-error "~a takes ~a operands" name count))
+    (let ([t (table-named (cadr form) name)])
+      (make-node `(,name ,t
+                         ,@(ex-args name (cddr form) (types (tabledef-type t))
+                                    vars))
+                 (result (tabledef-type t))))))
+
+(define-special (table.get form vars hint)
+  (table-instr form vars 2 (lambda (t) '(i32)) (lambda (t) t)))
+(define-special (table.set form vars hint)
+  (table-instr form vars 3 (lambda (t) (list 'i32 t)) (lambda (t) 'void)))
+(define-special (table.size form vars hint)
+  (table-instr form vars 1 (lambda (t) '()) (lambda (t) 'i32)))
+(define-special (table.grow form vars hint)
+  (table-instr form vars 3 (lambda (t) (list t 'i32)) (lambda (t) 'i32)))
+(define-special (table.fill form vars hint)
+  (table-instr form vars 4 (lambda (t) (list 'i32 t 'i32))
+               (lambda (t) 'void)))
+
+(define-special (table.copy form vars hint)
+  (unless (= (length form) 6)
+    (schwa-error "table.copy: it is (table.copy to from i j n)"))
+  (let ([to (table-named (cadr form) 'table.copy)]
+        [from (table-named (caddr form) 'table.copy)])
+    (unless (eq? (tabledef-type to) (tabledef-type from))
+      (schwa-error "table.copy: ~s holds ~a, and ~s ~a" (tabledef-name to)
+                   (tabledef-type to) (tabledef-name from)
+                   (tabledef-type from)))
+    (make-node `(table.copy ,to ,from
+                            ,@(ex-args 'table.copy (cdddr form)
+                                       '(i32 i32 i32) vars))
+               'void)))
+
+;;; -- memories
+;;; The module has a memory of its own, which is what an address means
+;;; where nothing else is said. A library may define others (memory,
+;;; below): each is its own run of bytes from 0, which no address of
+;;; another reaches. The instructions that read and write memory take
+;;; such a memory's name first:
+;;;
+;;;   (i32.load scratch p)            (i32.store scratch offset=4 p x)
+;;;   (memory.size scratch)           (memory.grow scratch pages)
+;;;   (memory.fill scratch at byte n)
+;;;   (memory.copy to from at-to at-from n)
+;;;
+;;; memory.copy names both memories, or neither; 0 there is the module's
+;;; own, as it is in WAT. An address of a memory whose addresses are
+;;; i64 is an i64, and so are its sizes.
+
+;; An instruction of the module's own memory, as the table has it.
+(define (plain-instr form vars)
+  (let ([name (id-name (car form))])
+    (ex-instr name (hashtable-ref *instrs* name #f) (cdr form) vars)))
+
+;; An instruction that names a memory first, and takes operands of the
+;; types that (types address-type) gives; of the module's own memory it
+;; is as the table has it.
+(define (memory-instr form vars types result)
+  (let ([name (id-name (car form))]
+        [m (and (pair? (cdr form)) (memory-named (cadr form) vars))])
+    (if m
+        (let ([at (address-type m)])
+          (make-node `(,name ,m ,@(ex-args name (cddr form) (types at) vars))
+                     (result at)))
+        (plain-instr form vars))))
+
+(define-special (memory.size form vars hint)
+  (memory-instr form vars (lambda (at) '()) (lambda (at) at)))
+(define-special (memory.grow form vars hint)
+  (memory-instr form vars (lambda (at) (list at)) (lambda (at) at)))
+(define-special (memory.fill form vars hint)
+  (memory-instr form vars (lambda (at) (list at 'i32 at))
+                (lambda (at) 'void)))
+
+(define-special (memory.copy form vars hint)
+  (define (memory x)
+    (cond [(memory-named x vars)]
+          [(eqv? x 0) #f]
+          [else (schwa-error "memory.copy: ~a is not a memory"
+                             (short-form x))]))
+  (if (= (length form) 6)
+      (let* ([to (memory (cadr form))]
+             [from (memory (caddr form))]
+             ;; so many bytes as the narrower of the two can say
+             [n (if (and (eq? (address-type to) 'i64)
+                         (eq? (address-type from) 'i64))
+                    'i64
+                    'i32)])
+        (make-node `(memory.copy ,(or to 0) ,(or from 0)
+                                 ,@(ex-args 'memory.copy (cdddr form)
+                                            (list (address-type to)
+                                                  (address-type from) n)
+                                            vars))
+                   'void))
+      (plain-instr form vars)))
+
+;;; -- data kept aside
+
+(define (aside-named id who)
+  (let ([d (and (id? id) (lookup id))])
+    (unless (and d (aside? d))
+      (schwa-error "~a: ~a is not data kept aside" who (short-form id)))
+    (ref! d)
+    d))
+
+;; (memory.init data to from n) puts n bytes of data that is kept aside,
+;; from its byte `from` on, in memory at `to`; (data.drop data) lets the
+;; data go, after which there is none of it to put anywhere. Into
+;; another memory than the module's own it is (memory.init memory data
+;; to from n).
+(define-special (memory.init form vars hint)
+  (let* ([m (and (pair? (cdr form)) (memory-named (cadr form) vars))]
+         [rest (if m (cddr form) (cdr form))])
+    (unless (= (length rest) 4)
+      (schwa-error "memory.init: it is (memory.init data to from n)"))
+    (let ([d (aside-named (car rest) 'memory.init)])
+      (make-node `(memory.init ,@(if m (list m) '()) ,d
+                               ,@(ex-args 'memory.init (cdr rest)
+                                          (list (address-type m) 'i32 'i32)
+                                          vars))
+                 'void))))
+
+(define-special (data.drop form vars hint)
+  (unless (= (length form) 2)
+    (schwa-error "data.drop: it is (data.drop data)"))
+  (make-node `(data.drop ,(aside-named (cadr form) 'data.drop)) 'void))
+
 ;;; -- exceptions
 ;;; A throw stops what is being done and goes to the nearest try around
 ;;; it that catches its tag: in the same function, or in the one that
@@ -1571,6 +1813,12 @@
        (memq (id-name (car x)) '(catch catch_all))
        #t))
 
+;; A try_table's catches, which may also carry the exception itself.
+(define (table-catch? x)
+  (and (pair? x) (id? (car x))
+       (memq (id-name (car x)) '(catch catch_all catch_ref catch_all_ref))
+       #t))
+
 ;; Returns the type that is a tag's values together.
 (define (tag-carries t)
   (let ([types (map cdr (tagdef-params t))])
@@ -1585,25 +1833,43 @@
 ;; are of blocks around the try_table.
 (define-special (try_table form vars hint) (ex-block form vars hint))
 
-;; Returns a try_table's clause as WAT.
+;; Returns a try_table's clause as WAT. catch_ref and catch_all_ref carry
+;; the exception itself as well, an exnref, last: for (throw_ref e) to
+;; throw on.
 (define (ex-catch clause)
   (define (bad)
     (schwa-error "try_table: it is (catch tag label) or (catch_all label), \
                   not ~a"
                  (short-form clause)))
-  (cond
-    [(named? (car clause) 'catch_all)
-     (unless (= (length clause) 2) (bad))
-     (let ([l (find-label (cadr clause) 'catch_all)])
-       (label-carry! l 'void 'catch_all)
-       `(catch_all ,(label-wat l)))]
-    [else
-     (unless (= (length clause) 3) (bad))
-     (let ([t (tag-named (cadr clause) 'catch)]
-           [l (find-label (caddr clause) 'catch)])
-       (ref! t)
-       (label-carry! l (tag-carries t) 'catch)
-       `(catch ,t ,(label-wat l)))]))
+  (let* ([kind (id-name (car clause))]
+         [ref? (memq kind '(catch_ref catch_all_ref))])
+    (cond
+      [(memq kind '(catch_all catch_all_ref))
+       (unless (= (length clause) 2) (bad))
+       (let ([l (find-label (cadr clause) kind)])
+         (label-carry! l (if ref? 'exnref 'void) kind)
+         `(,kind ,(label-wat l)))]
+      [else
+       (unless (= (length clause) 3) (bad))
+       (let* ([t (tag-named (cadr clause) kind)]
+              [l (find-label (caddr clause) kind)]
+              [types (map cdr (tagdef-params t))])
+         (ref! t)
+         (label-carry! l
+                       (cond
+                         [(not ref?) (tag-carries t)]
+                         [(null? types) 'exnref]
+                         [else (append types '(exnref))])
+                       kind)
+         `(,kind ,t ,(label-wat l)))])))
+
+;; (throw_ref e) throws on an exception that was caught, which e is.
+(define-special (throw_ref form vars hint)
+  (unless (= (length form) 2)
+    (schwa-error "throw_ref: it is (throw_ref exception)"))
+  (make-node `(throw_ref ,(co (ex (cadr form) vars 'exnref) 'exnref
+                              'throw_ref))
+             'never))
 
 ;; In a try's handler: a box of the local that keeps the exception it
 ;; caught, which is made if a (rethrow) wants it.
@@ -1809,7 +2075,9 @@
          [t (branch-type a b hint)])
     (unless (value-type? t)
       (schwa-error "select: its operands have no value"))
-    (make-node `(select ,(co a t 'select) ,(co b t 'select)
+    ;; a select of references says their type, as WebAssembly asks
+    (make-node `(select ,@(if (ref-type? t) `((result ,t)) '())
+                        ,(co a t 'select) ,(co b t 'select)
                         ,(co (ex (cadddr form) vars 'i32) 'i32 'select))
                t)))
 
@@ -2108,9 +2376,12 @@
 ;; (size-of layout) is the size in bytes of a layout's record.
 (define-special (size-of form vars hint)
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
-    (unless (and d (layout-def? d))
-      (schwa-error "~a is not a layout" (short-form (cadr form))))
-    (make-node (layout-def-size d) 'lit)))
+    (cond
+      [(and d (layout-def? d)) (make-node (layout-def-size d) 'lit)]
+      ;; and of data kept aside, its bytes
+      [(and d (aside? d))
+       (make-node (bytevector-length (aside-bytes d)) 'lit)]
+      [else (schwa-error "~a is not a layout" (short-form (cadr form)))])))
 
 ;; (shared-memory?) is whether the module's memory is shared between
 ;; threads, known as the module is built: an if on it is the branch it
@@ -2306,7 +2577,42 @@
     (schwa-error "a tag has no body: ~a" (short-form form)))
   (def! (caadr form)
         (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
-                     (next-seq!) #f)))
+                     (next-seq!) #f #f)))
+
+;; (host-tag (name [value type] ...) "module" "field") names a kind of
+;; exception that the host has: what the host throws of it, a try here
+;; catches, and what is thrown of it here, the host can tell.
+(define-definer (host-tag form)
+  (want-head form)
+  (let ([names (cddr form)])
+    (unless (and (= (length names) 2) (string? (car names))
+                 (string? (cadr names)))
+      (schwa-error "~a wants \"module\" \"field\"" (short-form form)))
+    (def! (caadr form)
+          (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
+                       (next-seq!) (cons (car names) (cadr names)) #f))))
+
+;; (table name type size most) defines a table of references of a type,
+;; funcref, externref or exnref: so many places, each holding none, and
+;; the most it may grow to, if it says. A table is how a reference is
+;; kept by a number, which memory can hold where it can't hold the
+;; reference.
+(define-definer (table form)
+  (want-parts form 3 "(table name type size most)")
+  (let ([type (resolve-type (caddr form))]
+        [sizes (map (lambda (x) (const-value-now x "a table's size"))
+                    (cdddr form))])
+    (unless (ref-type? type)
+      (schwa-error "a table holds references, and ~a is none" type))
+    (unless (and (<= (length sizes) 2)
+                 (for-all (lambda (n) (and (exact? n) (integer? n) (>= n 0)))
+                          sizes))
+      (schwa-error "~a is not (table name type size most)"
+                   (short-form form)))
+    (def! (cadr form)
+          (make-tabledef (cadr form) type (car sizes)
+                         (and (pair? (cdr sizes)) (cadr sizes))
+                         *lib* (next-seq!) #f))))
 
 ;;; A module whose memory is shared is one that several threads can run
 ;;; at once, each in an instance of its own: the instances have one
@@ -2338,17 +2644,45 @@
   (when (zero? (const-value-now (cadr form) "what static-assert tests"))
     (schwa-error "~a" (caddr form))))
 
-;; (var name type init) defines a global that can be set.
+;; (var name type init) defines a global that can be set. A global
+;; vector's first value is written out, as (f32x4 1.0 2.0 3.0 4.0) or a
+;; number for every lane; a reference begins as none, and has no init.
 (define-definer (var form)
-  (want-parts form 3 "(var name type init)")
-  (let ([type (resolve-type (caddr form))])
+  (want-parts form 2 "(var name type init)")
+  (let* ([type (resolve-type (caddr form))]
+         [init (cdddr form)])
+    (define (want-init)
+      (when (null? init)
+        (schwa-error "~a is not (var name type init)" (short-form form))))
     (def! (cadr form)
-          (make-gvar (cadr form) type
-                     ;; a string is placed if the global is ever used
-                     (let ([v (const-value-or-later (cadddr form)
-                                                    "a global's first value")])
-                       (if (string? v) (lambda () (intern-string! v)) v))
-                     #t *lib* (next-seq!) #f))))
+          (make-gvar
+           (cadr form) type
+           (cond
+             [(ref-type? type)
+              (unless (null? init)
+                (schwa-error "~s is a reference, and begins as none: it \
+                              is (var name ~a)"
+                             (cadr form) type))
+              'null]
+             [(or (eq? type 'v128) (lanes-type? type))
+              (want-init)
+              (let ([n (ex (car init) '() type)])
+                (cond
+                  [(lit? n) (lit-value n)]
+                  [(and (pair? (node-wat n))
+                        (eq? (car (node-wat n)) 'v128.const))
+                   (node-wat n)]
+                  [else
+                   (schwa-error "~s is a vector, whose first value is \
+                                 written out"
+                                (cadr form))]))]
+             [else
+              (want-init)
+              ;; a string is placed if the global is ever used
+              (let ([v (const-value-or-later (car init)
+                                             "a global's first value")])
+                (if (string? v) (lambda () (intern-string! v)) v))])
+           #t *lib* (next-seq!) #f))))
 
 (define (def-const! name value)
   (def! name (make-konst name value *lib*)))
@@ -2390,11 +2724,35 @@
           (lambda (bv i v)
             (bytevector-ieee-double-set! bv i (inexact v) 'little)))))
 
-;; (data name type value ...) places the values in memory, one after
-;; another, each as its type (u8, i32, i64, f32 or f64) has it; name is
-;; their address.
-(define-definer (data form)
-  (want-parts form 2 "(data name type value ...)")
+;; (memory name pages most) defines a memory besides the module's own:
+;; so many pages of 64 KB as the module starts, all zero, and the most
+;; it may grow to, if it says. (memory name i64 pages most) is one whose
+;; addresses are i64, which can be bigger than an i32 can address. Each
+;; instance of the module has the memory to itself: in a module of
+;; several threads, a thread has its own.
+;;
+;; Not every engine has more than one memory, nor addresses that are
+;; i64: a module that holds either runs only where they are. The stack's
+;; own libraries keep to the module's own memory.
+(define-definer (memory form)
+  (want-parts form 2 "(memory name pages most)")
+  (let* ([rest (cddr form)]
+         [wide? (eq? (car rest) 'i64)]
+         [rest (if (memq (car rest) '(i32 i64)) (cdr rest) rest)]
+         [sizes (map (lambda (x) (const-value-now x "a memory's pages"))
+                     rest)])
+    (unless (and (<= 1 (length sizes) 2)
+                 (for-all (lambda (n) (and (exact? n) (integer? n) (>= n 0)))
+                          sizes))
+      (schwa-error "~a is not (memory name pages most)" (short-form form)))
+    (def! (cadr form)
+          (make-memdef (cadr form) wide? (car sizes)
+                       (and (pair? (cdr sizes)) (cadr sizes))
+                       *lib* (next-seq!) #f))))
+
+;; Returns the bytes of (word name type value ...): the values one
+;; after another, each as its type has it.
+(define (data-bytes form)
   (let* ([kind (or (assq (caddr form) data-kinds)
                    (schwa-error "~s is not a type that data has"
                                 (caddr form)))]
@@ -2406,7 +2764,23 @@
       (unless (null? values)
         ((cddr kind) bv i (car values))
         (loop (cdr values) (+ i size))))
+    bv))
+
+;; (data name type value ...) places the values in memory, one after
+;; another, each as its type (u8, i32, i64, f32 or f64) has it; name is
+;; their address.
+(define-definer (data form)
+  (want-parts form 2 "(data name type value ...)")
+  (let ([bv (data-bytes form)])
     (def-const! (cadr form) (lambda () (static-data! bv 16)))))
+
+;; (data-aside name type value ...) is the same values kept aside: in no
+;; memory until (memory.init name to from n) puts them there, as often
+;; as it likes. (size-of name) is how many bytes they are.
+(define-definer (data-aside form)
+  (want-parts form 2 "(data-aside name type value ...)")
+  (def! (cadr form)
+        (make-aside (cadr form) (data-bytes form) *lib* (next-seq!) #f)))
 
 ;; (string-file name "file") names a file's text, as a string that is
 ;; known as the module is built. The file is beside the library's own.
@@ -2441,8 +2815,8 @@
 
 (define (expose! string name)
   (let ([d (lookup name)])
-    (unless (and d (fn? d))
-      (schwa-error "the export ~s names no function" string))
+    (unless (and d (or (fn? d) (tagdef? d) (memdef? d)))
+      (schwa-error "the export ~s names no function, tag or memory" string))
     (set! *exports* (cons (cons string d) *exports*))))
 
 (define-definer (expose form)
@@ -2585,7 +2959,10 @@
 (define (def-name d)
   (cond [(fn? d) (fn-name d)]
         [(gvar? d) (gvar-name d)]
-        [else (tagdef-name d)]))
+        [(tagdef? d) (tagdef-name d)]
+        [(tabledef? d) (tabledef-name d)]
+        [(memdef? d) (memdef-name d)]
+        [else (aside-name d)]))
 
 ;; Gives each function, global and tag its name in the WAT: its own, or
 ;; with its library's ahead of it where two libraries have a name each
@@ -2605,12 +2982,15 @@
                      ($ (def-name d)))])
          (cond [(fn? d) (fn-id-set! d id)]
                [(gvar? d) (gvar-id-set! d id)]
-               [else (tagdef-id-set! d id)])))
+               [(tagdef? d) (tagdef-id-set! d id)]
+               [(tabledef? d) (tabledef-id-set! d id)]
+               [(memdef? d) (memdef-id-set! d id)]
+               [else (aside-id-set! d id)])))
      defs)))
 
 ;; Expands every function that the exports reach, and returns what the
-;; module is made of: its functions, its globals and its tags, each in
-;; the order they were defined.
+;; module is made of: its functions, its globals, its tags, and the rest
+;; (tables, data kept aside), each in the order they were defined.
 (define (link!)
   (let ([reached (make-eq-hashtable)] [defs '()])
     (define (reach! d)
@@ -2638,7 +3018,11 @@
        gvars)
       (values (sort (by-seq fn-seq) (filter fn? defs))
               gvars
-              (sort (by-seq tagdef-seq) (filter tagdef? defs))))))
+              (sort (by-seq tagdef-seq) (filter tagdef? defs))
+              (append
+               (sort (by-seq tabledef-seq) (filter tabledef? defs))
+               (sort (by-seq aside-seq) (filter aside? defs))
+               (sort (by-seq memdef-seq) (filter memdef? defs)))))))
 
 ;;; ---------------------------------------------------------------- printing
 
@@ -2669,6 +3053,9 @@
         [(fn? x) (symbol->string (fn-id x))]
         [(gvar? x) (symbol->string (gvar-id x))]
         [(tagdef? x) (symbol->string (tagdef-id x))]
+        [(tabledef? x) (symbol->string (tabledef-id x))]
+        [(aside? x) (symbol->string (aside-id x))]
+        [(memdef? x) (symbol->string (memdef-id x))]
         [(string? x) (wat-string (string->utf8 x))]
         [(bytevector? x) (wat-string x)]
         [(number? x) (wat-number x)]
@@ -2679,7 +3066,7 @@
 (define (wat-flat x)
   (if (pair? x)
       (let ([out (open-output-string)]
-            [types? (memq (car x) '(result param local))])
+            [types? (memq (car x) '(result param local mut))])
         (write-char #\( out)
         (let loop ([xs x] [first? #t])
           (unless (null? xs)
@@ -2755,7 +3142,7 @@
 
 ;; Writes the module that the exports reach, as WAT.
 (define (print-module port)
-  (let-values ([(fns gvars tags) (link!)])
+  (let-values ([(fns gvars tags others) (link!)])
     (define (line . parts)
       (for-each (lambda (p) (display p port)) parts)
       (newline port))
@@ -2763,6 +3150,10 @@
       (display "  " port)
       (wat-write x 2 0 port)
       (newline port))
+    (define (tag-params t)
+      (if (null? (tagdef-params t))
+          '()
+          `((param ,@(map cdr (tagdef-params t))))))
     (line "(module")
     (for-each
      (lambda (f)
@@ -2770,8 +3161,23 @@
          (field `(import ,(car (fn-import f)) ,(cdr (fn-import f))
                          (func ,f ,@(fn-signature f #f))))))
      fns)
+    (for-each
+     (lambda (t)
+       (when (tagdef-import t)
+         (field `(import ,(car (tagdef-import t)) ,(cdr (tagdef-import t))
+                         (tag ,t ,@(tag-params t))))))
+     tags)
+    ;; the table of the functions that are values comes first, so that
+    ;; a call through a value finds it
     (when (or *table-used?* (pair? *table-fns*))
       (field `(table ,(+ 1 (length *table-fns*)) funcref)))
+    (for-each
+     (lambda (t)
+       (when (tabledef? t)
+         (field `(table ,t ,(tabledef-size t)
+                        ,@(if (tabledef-most t) (list (tabledef-most t)) '())
+                        ,(tabledef-type t)))))
+     others)
     (cond
       [*shared-memory*
        (when (> (memory-pages) *shared-memory*)
@@ -2786,9 +3192,21 @@
        (field `(@custom "memory"
                         ,(format "~a ~a" (memory-pages) *shared-memory*)))]
       [else (field `(memory (export "memory") ,(memory-pages)))])
+    ;; the other memories, after the module's own
+    (for-each
+     (lambda (m)
+       (when (memdef? m)
+         (field `(memory ,m ,@(if (memdef-wide? m) '(i64) '())
+                         ,(memdef-pages m)
+                         ,@(if (memdef-most m) (list (memdef-most m)) '())))))
+     others)
     (for-each
      (lambda (g)
-       (let ([init (lit->wat (gvar-init g) (gvar-type g))])
+       (let ([init (cond
+                     [(eq? (gvar-init g) 'null)
+                      `(ref.null ,(ref-kind (gvar-type g)))]
+                     [(pair? (gvar-init g)) (gvar-init g)]
+                     [else (lit->wat (gvar-init g) (gvar-type g))])])
          (field `(global ,g
                          ,(if (gvar-mutable? g)
                               `(mut ,(gvar-type g))
@@ -2797,10 +3215,8 @@
      gvars)
     (for-each
      (lambda (t)
-       (field `(tag ,t
-                    ,@(if (null? (tagdef-params t))
-                          '()
-                          `((param ,@(map cdr (tagdef-params t))))))))
+       (unless (tagdef-import t)
+         (field `(tag ,t ,@(tag-params t)))))
      tags)
     (let ([lib #f])
       (for-each
@@ -2840,8 +3256,25 @@
        fns))
     (line)
     (for-each
-     (lambda (e) (field `(export ,(car e) (func ,(cdr e)))))
+     (lambda (e)
+       (field `(export ,(car e)
+                       (,(cond [(fn? (cdr e)) 'func]
+                               [(tagdef? (cdr e)) 'tag]
+                               [else 'memory])
+                        ,(cdr e)))))
      (reverse *exports*))
+    ;; the functions that a reference is taken of
+    (when (pair? *ref-fns*)
+      (field `(elem declare func ,@(reverse *ref-fns*))))
+    ;; data kept aside
+    (for-each
+     (lambda (d)
+       (when (aside? d)
+         (line "  (data " (wat-atom d))
+         (for-each (lambda (piece) (line "    " (wat-string piece)))
+                   (data-pieces (aside-bytes d)))
+         (line "  )")))
+     others)
     ;; the table's functions, from place 1 on, a few to a line
     (when (pair? *table-fns*)
       (display "  (elem (i32.const 1) func" port)

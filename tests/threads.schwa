@@ -6,7 +6,7 @@
 ;;; out to a pool. Run under Node, where a thread is a worker (./build
 ;;; test).
 
-(library (tests threads)
+(module (tests threads)
   (import (ggg lock) (ggg heap) (ggg base) (ggg thread) (ggg pool)))
 
 ;; The memory is shared, and may grow to 64 MB.

@@ -35,8 +35,8 @@ directory of the demos, which is an app itself (`apps/demos.schwa`): a
 click on a card, or Return, opens that demo, and the browser's Back
 comes back. `?app=name` opens a module straight away.
 
-`?app=fireflies` is a game: a click, Space or Return begins it, and the
-mouse or the arrow keys move the jar.
+`?app=fireflies` is a game, which begins as it opens: the mouse or the
+arrow keys move the jar, and the moths set out when it is first moved.
 
 `?app=galaxy` is six thousand bodies that pull on one another, their
 pulls worked out as vectors and shared out among threads: as many as
@@ -103,21 +103,30 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 
 ## Libraries
 
-A `.schwa` file is a library. It begins with a header, and the rest of
-the file is its definitions:
+A `.schwa` file is a library, or the top file of a module. It begins
+with a header, and the rest of the file is its definitions:
 
 ```scheme
 (library (ggg shell)
   (layer 30)
   (import (ggg base) (ggg host) (ggg gfx))
   (export screen-w screen-h now log app-init app-draw ...))
+
+(module (games fireflies)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg shell)))
 ```
+
+- A library is what others import: it says its layer, and what it
+  exports. A module's top file is what a build begins from, an app's or
+  a game's or a test's: it has no layer, being above them all, it
+  exports nothing, and nothing imports it. The module that is built,
+  the `.wasm`, is that file and every library it reaches.
 
 - The library `(ggg shell)` is the file `ggg/shell.schwa`. A library's
   parts are libraries in the folder of its name: `(games chess board)`
   is `games/chess/board.schwa`.
-- A build starts from one library, an app's, and loads what it imports,
-  each library once. `./build chess` would need no list of files.
+- A build starts from one top file and loads what it imports, each
+  library once. `./build chess` would need no list of files.
 - A name is the library's own unless the header exports it. Two
   libraries may each have a `helper`; where both end up in one module,
   the WAT calls them `$games/chess:helper` and `$kits/ui:helper`.
@@ -138,10 +147,10 @@ library defines, so that no library exports a name for a test's sake.
 
 A library is of a layer, a whole number from 0 up, and names nothing of
 a layer above its own: it imports only libraries of its own layer and of
-the layers below it. A library that says no layer is above them all.
-That is the whole rule, and it is schwa's own, so a layer's number means
-the same in every library anyone writes; the numbers here leave room
-between them.
+the layers below it. A module's top file has no layer, and is above
+them all. That is the whole rule, and it is schwa's own, so a layer's
+number means the same in every library anyone writes; the numbers here
+leave room between them.
 
 - **0**: `base` (`ggg/base.schwa`): memory that lasts a frame, strings.
   `lock` (`ggg/lock.schwa`): a lock, for threads that share memory.
@@ -164,7 +173,7 @@ between them.
   `main` and its arguments.
 - **100 and up**: kits, the libraries for apps to build on, and the
   compiler's own (`schwa/`).
-- **none**: apps and games.
+- **none**: the top files of modules: apps, games and tests.
 
 Below them all is the host, `host/ggg.js`. It gives the module a log,
 the time, threads, the GPU and fonts, and a way to leave for another
@@ -265,7 +274,16 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   undone on the way out, so what may be thrown past is kept in an arena
   that the catcher frees. A trap is not an exception, and nothing
   catches one. Under `try` is WAT's own `try_table`, whose catches jump
-  to blocks: `(try_table (catch mistake found) (catch_all other) ...)`.
+  to blocks: `(try_table (catch mistake found) (catch_all other) ...)`;
+  its `catch_ref` carries the exception itself too, an `exnref`, which
+  `(throw_ref e)` throws on.
+
+  The host and the module throw to one another. What a function of the
+  host's throws is caught by the host's tag, `(catch (host-error what)
+  ...)`, as a reference to the error; and `(expose "mistake" mistake)`
+  gives the host a tag of the module's, to tell what was thrown at it
+  and to throw what the module catches. `(host-tag (name [value type])
+  "module" "field")` names a tag that a host has.
 - **Threads.** An app says `(shared-memory 16384)`, the most pages its
   memory may grow to, and its module is one that several threads run
   at once. Each thread is an instance of the module of its own, with
@@ -316,6 +334,31 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   is kept aside and put in memory once, by the first instance, so that
   a thread that starts later doesn't write the module's first values
   over what has changed since.
+- **References.** A reference is to what isn't in memory: a function
+  (`funcref`), a thing of the host's that the module can't look inside
+  (`externref`), or an exception that was caught (`exnref`). It is a
+  value, in variables, parameters and globals, and never in memory;
+  `(ref.null extern)` is none, and `(ref.is_null r)` asks. A table
+  keeps references by number, which memory can hold:
+
+  ```scheme
+  (table things externref 16 256)         ; 16 places, 256 at most
+
+  (table.set things 3 thing)              ; kept by a number
+  (table.get things 3)
+  ```
+
+  with `table.size`, `table.grow`, `table.fill` and `table.copy`, as
+  WAT has them. A function's value, the i32 that a signature calls
+  through, is as it was: its place in a table of the module's own.
+- **Memories.** `(memory scratch 1 16)` defines a memory besides the
+  module's own, of pages that begin as zero: its own run of bytes from
+  0. The instructions that read and write memory take its name first,
+  `(i32.load scratch offset=4 p)`, as do `memory.size`, `memory.grow`
+  and `memory.fill`; `(memory.copy to from at-to at-from n)` copies
+  between two, 0 being the module's own. `(memory far i64 1)` is one
+  whose addresses are i64. The module's own memory, where the stack's
+  libraries and a layout's fields are, keeps its i32 addresses.
 - **Vectors.** A vector is 128 bits that an instruction reads as lanes,
   and its type says which: `f32x4` is four floats, and so are `i8x16`,
   `i16x8`, `i32x4`, `i64x2` and `f64x2` what they say. A `v128` is a
@@ -362,6 +405,12 @@ What is made of numbers alone is worked out as the module is built
 `(/ pi 2)` in a body is one constant, and so is a buffer's size, as in
 `(buffer recs (* rec-most (size-of rec)))`. Whole numbers stay whole,
 and one over another is whole if it goes evenly and a float if not.
+
+`(data name i32 1 2 3)` places numbers in memory as the module starts.
+`(data-aside name i32 1 2 3)` keeps them aside instead, in no memory
+until `(memory.init name to from n)` puts them there, as often as that
+is wanted: the first values of what a program sets back to how it
+began. `(data.drop name)` lets them go.
 
 An `if` whose test is known then is the branch it takes, and the other
 is never looked at; so it is with a `case` whose index is known, and a
@@ -473,6 +522,22 @@ Memory is of three kinds.
 Fireflies uses the first two and allocates nothing as it plays; the
 heap's code is not in its module.
 
+## Where a module runs
+
+A module runs where the engine has everything that it uses, and not
+all of WebAssembly is everywhere. As webassembly.org lists them at the
+time of writing, Safari, which is every browser on an iPhone, has no
+second memory, no memory of 64-bit addresses, and no relaxed vector
+instructions; it has had threads since 14.1, vectors since 16.4, tail
+calls since 18.2 and exceptions as schwa throws them since 18.4.
+Chrome, Firefox, Node and Wasmtime have all of what schwa writes.
+
+So the stack's own libraries keep to what all of them have, and a
+feature that isn't everywhere is in a module only if its app asks for
+it by name: a second memory by defining one. `tests/portable.sh`
+builds the apps and the games and refuses one that holds what Safari
+lacks.
+
 ## Conventions
 
 - Every line of every source file is at most 80 characters;
@@ -491,9 +556,6 @@ heap's code is not in its module.
 - A macro stands for code in a function, not for a definition.
 - The compiler in schwa stops at its first mistake, and says only that
   one.
-- A tag is the module's own: the host can't be given one, to tell what
-  was thrown at it, nor give one for the module to catch.
-- A global can't be a vector.
 - Only the first thread draws: the GPU and the fonts are its own.
 - The heap has one lock, which threads that take many small blocks at
   once will wait on; an arena is the way around it for now. The
@@ -501,11 +563,14 @@ heap's code is not in its module.
   time.
 - A piece of work that throws, or a thread that traps, leaves the pool
   waiting for it.
-- Of WebAssembly, schwa doesn't yet reach: references and tables beyond
-  a function's place in the one table; data kept aside for a program's
-  own use (`memory.init`; the module's own data is, for threads); more
-  than one memory, and memory with 64-bit addresses; and the types
-  that the host's collector keeps (structs and arrays). All of it is
+- The module's own memory has i32 addresses, and so have the stack's
+  libraries: a memory of i64 addresses is another memory, for bytes.
+  A memory besides the module's own is each thread's own, and none is
+  given by the host.
+- Of WebAssembly, schwa doesn't yet reach: a table's elements kept
+  aside (`table.init`), and a call through a table of an app's own; and
+  the types that the host's collector keeps (structs and arrays), with
+  the references that say what a function or a struct is. All of it is
   meant to be reached.
 - Schwa's reader is still Chez's, so its numbers, strings and comments
   are written as Scheme's.

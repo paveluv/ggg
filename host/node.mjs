@@ -23,12 +23,13 @@ export function nodeMemory(module) {
 
 // Makes an instance of a compiled module on this host, and returns what
 // it exports. `args` is the arguments a program is run with, as strings;
-// `given` is the memory of the thread that started this one.
-export function nodeInstance(module, args = [], given) {
+// `given` is the memory of the thread that started this one; `more` is
+// groups of functions besides the host's own, which a test may bring.
+export function nodeInstance(module, args = [], given, more = {}) {
   const shared = given ?? nodeMemory(module);
   let exports;
   const imports =
-    nodeImports(module, () => shared ?? exports.memory, args, shared);
+    nodeImports(module, () => shared ?? exports.memory, args, shared, more);
   ({ exports } = new WebAssembly.Instance(module, imports));
   return exports;
 }
@@ -37,7 +38,7 @@ export function nodeInstance(module, args = [], given) {
 // returns the module's memory, which exists only once it is instantiated
 // if the module makes its own; `shared` is the memory to give a module
 // that asks for one.
-export function nodeImports(module, memory, args = [], shared) {
+export function nodeImports(module, memory, args = [], shared, more = {}) {
   const encoded = args.map((a) => new TextEncoder().encode(a));
 
   // A string in the module's memory: its length, then its UTF-8. Its
@@ -54,6 +55,8 @@ export function nodeImports(module, memory, args = [], shared) {
     host: {
       log: (s) => console.log(string(s)),
       now: () => performance.timeOrigin + performance.now(),
+      // the tag of what JavaScript throws
+      error: WebAssembly.JSTag,
     },
     args: {
       count: () => encoded.length,
@@ -101,11 +104,13 @@ export function nodeImports(module, memory, args = [], shared) {
         });
       },
     },
+    ...more,
   };
 
   const imports = {};
   for (const { module: m, name, kind } of WebAssembly.Module.imports(module)) {
     if (kind === 'memory') (imports[m] ??= {})[name] = shared;
+    if (kind === 'tag') (imports[m] ??= {})[name] = groups[m]?.[name];
     if (kind !== 'function') continue;
     (imports[m] ??= {})[name] = groups[m]?.[name] ?? (() => 0);
   }

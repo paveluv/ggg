@@ -1,4 +1,5 @@
 ;;; tests/fixtures/circle/back.schwa — the other half of the circle.
 
 (library (tests fixtures circle back)
+  (layer 100)
   (import (tests fixtures circle)))

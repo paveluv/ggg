@@ -34,6 +34,8 @@ export function threadGroups(module, memory) {
     host: {
       log: (s) => console.log(stringAt(memory(), s)),
       now: () => performance.timeOrigin + performance.now(),
+      // the tag of what JavaScript throws
+      error: WebAssembly.JSTag,
     },
     thread: {
       start: (body, arg) => startThread(module, memory(), body, arg),
@@ -49,6 +51,7 @@ export function importsOf(module, groups, shared) {
   const imports = {};
   for (const { module: m, name, kind } of WebAssembly.Module.imports(module)) {
     if (kind === 'memory') (imports[m] ??= {})[name] = shared;
+    if (kind === 'tag') (imports[m] ??= {})[name] = groups[m]?.[name];
     if (kind !== 'function') continue;
     (imports[m] ??= {})[name] = groups[m]?.[name] ?? (() => 0);
   }

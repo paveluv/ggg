@@ -111,6 +111,10 @@
 (define (import! lib spec)
   (let-values ([(name kind names) (import-spec spec)])
     (let* ([from (load-library! name)]
+           [_ (when (lib-module? from)
+                (schwa-error "~a is a module's top file, which nothing \
+                              imports"
+                             (lib-label from)))]
            [table (if (eq? kind 'internals)
                       (lib-defs from)
                       (lib-exports from))]
@@ -159,17 +163,25 @@
     (define-form! (form-datum x))))
 
 ;; Makes the library named from its forms, the header first, and returns
-;; it.
+;; it. A file begins (library name ...) if it is one that others
+;; import, with its layer and what it exports; or (module name ...) if
+;; it is the top file of a module, an app's or a game's or a test's,
+;; which has no layer, exports nothing and is imported by nothing: it
+;; is what a build begins from.
 (define (load-library-forms! name path forms)
   (let* ([header (and (pair? forms) (form-datum (car forms)))]
-         [clauses (if (and (pair? header) (eq? (car header) 'library)
+         [clauses (if (and (pair? header)
+                           (memq (car header) '(library module))
                            (pair? (cdr header)) (equal? (cadr header) name))
                       (cddr header)
                       (fluid-let ([*cur-where* path])
-                        (schwa-error "the file doesn't begin (library ~s ...)"
-                                     name)))]
+                        (schwa-error "the file doesn't begin (library ~s \
+                                      ...), nor (module ~s ...)"
+                                     name name)))]
+         [module? (eq? (car header) 'module)]
          [lib (make-lib name path #f (make-eq-hashtable)
-                        (make-eq-hashtable) (make-eq-hashtable) '() #f)])
+                        (make-eq-hashtable) (make-eq-hashtable) '() #f
+                        module?)])
     ;; what the clauses of a kind hold, all together
     (define (clause kind)
       (apply append
@@ -183,14 +195,27 @@
         (for-each
          (lambda (c)
            (unless (and (pair? c) (memq (car c) '(layer import export)))
-             (schwa-error "~s is no part of a library's header" c)))
+             (schwa-error "~s is no part of a ~a's header" c
+                          (if module? 'module 'library))))
          clauses)
         (let ([layers (clause 'layer)])
-          (when (pair? layers)
-            (unless (and (null? (cdr layers)) (layer? (car layers)))
-              (schwa-error "a layer is a whole number from 0 up, not ~s"
-                           (if (null? (cdr layers)) (car layers) layers)))
-            (lib-layer-set! lib (car layers))))
+          (cond
+            [module?
+             (when (pair? layers)
+               (schwa-error "a module's top file has no layer: it is \
+                             above them all"))
+             (when (pair? (clause 'export))
+               (schwa-error "a module's top file exports nothing: no \
+                             library imports it, and what the host is \
+                             given, expose gives"))]
+            [(null? layers)
+             (schwa-error "a library says its layer, (layer n): what has \
+                           none is a module's top file, (module ~s ...)"
+                          name)]
+            [(not (and (null? (cdr layers)) (layer? (car layers))))
+             (schwa-error "a layer is a whole number from 0 up, not ~s"
+                          (if (null? (cdr layers)) (car layers) layers))]
+            [else (lib-layer-set! lib (car layers))]))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
         (for-each (lambda (n) (export! lib n)) (clause 'export))))
