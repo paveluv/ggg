@@ -208,7 +208,7 @@
        (put-u64! out (instr.b i))]
       [(shape-cast)
        (text-byte! out (i32 (bit-and (instr.a i) 255)))
-       (put-uleb! out (shr-u (instr.a i) 8))
+       (put-label! out (shr-u (instr.a i) 8))
        ;; the two types, each a number with its sign in 32 bits
        (put-sleb! out (i64 (i32 (instr.b i))))
        (put-sleb! out (shr (instr.b i) 32))]

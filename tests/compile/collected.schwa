@@ -1,0 +1,409 @@
+;;; tests/compile/collected.schwa — what the collector keeps: structs
+;;; and arrays, the types that refer to one another, a struct that is a
+;;; kind of another, references that say what they are to and whether
+;;; they may be none, and the instructions on all of them. For the
+;;; compiler in schwa to build as the compiler that Chez runs does.
+
+(module (tests compile collected)
+  (import (tests compile lib kept)
+          (tests compile lib keeper)))
+
+(signature (unary [x i32]) -> i32)
+(signature (thunk))
+
+;; a type that is defined before what it refers to comes after it in the
+;; module, and types that refer to one another come together
+(struct outer [in inner] [n i32])
+(struct inner [x i32])
+(struct spot [x f32] [y f32])
+(struct link [value i32] [next link])
+(struct branch [kids branches] [mark u8])
+(array branches branch)
+(struct hen [egg egg] [laid i32])
+(struct egg [of hen] [inside (ref null hen)])
+
+;; a signature and a struct that refer to one another: the struct is
+;; first, since a signature's types are read as it is defined
+(struct node [on (ref null visit)] [left node] [right node])
+(signature (visit [n node] [depth i32]) -> i32)
+
+;; arrays, whose elements may be narrower than an i32
+(array octets u8)
+(array signed-octets i8)
+(array shorts u16)
+(array signed-shorts i16)
+(array longs i64)
+(array reals f64)
+(array spots spot)
+(array some-spots (ref spot))
+(array callbacks funcref)
+(array things anyref)
+(array fixed-octets (const u8))
+
+;; a struct that is a kind of another, and a kind of that
+(struct spot3 (sub spot) [z f32])
+(struct named-spot (sub spot) [name (const i32)])
+(struct spot4 (sub spot3) [w f32])
+
+;; fields of every width, and of references
+(struct mixed
+  [a u8] [b i8] [c u16] [d i16] [e i32] [f i64] [g f32] [h f64]
+  [of externref] [call funcref] [any anyref] [same eqref] [small i31ref]
+  [at (ref spot)] [pairs pairs] [act (ref null unary)]
+  [ready (const i32)])
+
+;; types that nothing reaches are not in the module
+(struct unused [x i32] [more unused-ones])
+(array unused-ones unused)
+
+;; a struct of another library's struct
+(struct holder [held pair] [all pairs])
+
+(var held spot)
+
+;; --- structs
+
+(func (spot-of [x f32] [y f32]) -> (ref spot)
+  (struct.new spot x y))
+
+(func (spot-sum [p (ref spot)]) -> f32
+  (+ (spot.x p) (spot.y p)))
+
+(func (move! [p spot] [dx f32] [dy f32])
+  (set! (spot.x p) (+ (spot.x p) dx))
+  (inc! (spot.y p) dy))
+
+(func (blank) -> spot
+  (struct.new_default spot))
+
+(func (nested [n i32]) -> i32
+  (let ([o (struct.new outer (struct.new inner n) 2)])
+    (+ (inner.x (outer.in o)) (outer.n o))))
+
+;; a struct that refers to itself
+(func (links-sum [l link]) -> i32
+  (let ([sum 0])
+    (while (not (ref.is_null l))
+      (inc! sum (link.value l))
+      (set! l (link.next l)))
+    sum))
+
+(func (links-to [n i32]) -> link
+  (let ([l link])
+    (for (i 1 (+ n 1))
+      (set! l (struct.new link i l)))
+    l))
+
+;; two that refer to one another
+(func (first-egg) -> (ref egg)
+  (let ([h (struct.new hen (ref.null egg) 0)]
+        [e (struct.new egg h h)])
+    (set! (hen.egg h) e)
+    (inc! (hen.laid h))
+    e))
+
+(func (laid [e egg]) -> i32
+  (hen.laid (egg.of e)))
+
+;; a struct and an array that hold one another
+(func (marked) -> i32
+  (let ([b (struct.new branch (array.new_default branches 3) 200)])
+    (array.set (branch.kids b) 1 b)
+    (+ (branch.mark (array.get (branch.kids b) 1))
+       (ref.is_null (array.get (branch.kids b) 0)))))
+
+;; a field narrower than an i32 is read with its sign or without one
+(func (mixed-of [p (ref spot)]) -> (ref mixed)
+  (struct.new mixed 255 255 65535 65535 5 6 7.0 8.0
+              (ref.null extern) (ref.func double) p p (ref.i31 9)
+              p (array.new_default pairs 2) (ref.func unary double)
+              1))
+
+(func (mixed-sum [m mixed]) -> f64
+  (set! (mixed.a m) (+ (mixed.a m) 1))
+  (set! (mixed.b m) -2)
+  (set! (mixed.c m) 3)
+  (set! (mixed.d m) -4)
+  (set! (mixed.f m) (* (mixed.f m) 2))
+  (set! (mixed.any m) (mixed.same m))
+  (+ (f64 (+ (mixed.a m) (mixed.b m) (mixed.c m) (mixed.d m) (mixed.e m)
+             (mixed.ready m)))
+     (f64 (mixed.f m))
+     (f64 (mixed.g m))
+     (mixed.h m)
+     (f64 (spot.x (mixed.at m)))
+     (f64 (array.len (mixed.pairs m)))
+     (f64 (i31.get_s (mixed.small m)))
+     (f64 (call_ref unary (mixed.act m) 4))))
+
+;; --- a struct that is a kind of another
+
+(func (deep) -> (ref spot4)
+  (struct.new spot4 1.0 2.0 3.0 4.0))
+
+(func (kinds [flat spot] [deep spot3] [named named-spot]) -> f32
+  (+ (spot3.x deep) (spot.y deep) (spot3.z deep)
+     (spot-sum (ref.as_non_null deep))
+     (f32 (named-spot.name named))
+     (spot.x named)
+     ;; of two kinds, what both are
+     (spot.x (if (ref.test spot3 flat) named deep))
+     (spot.y (if (ref.is_null flat) (deep) deep))))
+
+(func (deepest [p spot]) -> f32
+  (cond
+    [(ref.test spot4 p) (spot4.w (ref.cast spot4 p))]
+    [(ref.test (ref spot3) p) (spot3.z (ref.cast (ref spot3) p))]
+    [(ref.test (ref null named-spot) p) 0.0]
+    [else (spot.x (ref.cast (ref null spot) p))]))
+
+;; --- arrays
+
+(func (octets-of [n i32]) -> (ref octets)
+  (array.new octets 255 n))
+
+(func (array-sums [p spot]) -> i32
+  (let ([o (array.new octets 255 16)]
+        [s (array.new signed-octets 255 4)]
+        [h (array.new shorts -1 4)]
+        [g (array.new_default signed-shorts 4)]
+        [ps (array.new_fixed spots p (struct.new spot 3.0 4.0))]
+        [none (array.new_fixed octets)]
+        [copy (array.new_default octets 16)])
+    (array.set o 3 7)
+    (set! (array.get o 4) 9)
+    (inc! (array.get o 5))
+    (array.set g 0 -3)
+    (array.fill o 8 1 4)
+    (array.copy copy 0 o 0 16)
+    (+ (array.len o) (array.get o 3) (array.get s 3) (array.get h 1)
+       (array.get g 0) (array.len ps) (array.len none)
+       (array.get copy 4)
+       (i32 (spot.x (array.get ps 1))))))
+
+(func (wide-sums [n i32]) -> f64
+  (let ([l (array.new longs 5 n)]
+        [r (array.new_fixed reals 1.5 2.5 (f64 n))]
+        [some (array.new some-spots (spot-of 1.0 2.0) n)]
+        [calls (array.new_fixed callbacks (ref.func double)
+                                (ref.null func))]
+        [all (array.new_default things n)]
+        [fixed (array.new fixed-octets 7 n)])
+    (array.set l 0 (i64 n))
+    (array.set all 0 some)
+    (array.set all 1 (ref.i31 n))
+    (array.fill all 2 l 1)
+    (+ (f64 (array.get l 0))
+       (array.get r 2)
+       (f64 (spot-sum (array.get some 0)))
+       (f64 (ref.is_null (array.get calls 1)))
+       (f64 (array.get fixed 0)))))
+
+;; --- references of the wide kinds
+
+(func (kept-kind [r anyref]) -> i32
+  (cond
+    [(ref.test spot r) 1]
+    [(ref.test link r) 2]
+    [(ref.test i31ref r) 3]
+    [(ref.test arrayref r) 4]
+    [(ref.test structref r) 5]
+    [(ref.test eqref r) 6]
+    [(ref.test nullref r) 7]
+    [else 0]))
+
+(func (kinds-of [p (ref spot)]) -> i32
+  (let ([any anyref p]
+        [eq eqref p]
+        [some structref (ref.null struct)]
+        [row arrayref (array.new_default octets 1)]
+        [small i31ref (ref.i31 -5)]
+        [nothing nullref (ref.null none)]
+        [no-call nullfuncref (ref.null nofunc)]
+        [no-thing nullexternref (ref.null noextern)]
+        [call funcref no-call]
+        [thing externref no-thing])
+    (set! some p)
+    (set! any row)
+    (set! any small)
+    (set! eq nothing)
+    (+ (kept-kind p)
+       (kept-kind (struct.new link 0 (ref.null link)))
+       (kept-kind (ref.i31 7))
+       (kept-kind (ref.null any))
+       (kept-kind (ref.null eq))
+       (kept-kind (ref.null i31))
+       (kept-kind (ref.null array))
+       (ref.eq p (ref.cast spot any))
+       (ref.eq eq some)
+       (ref.is_null call)
+       (ref.is_null thing)
+       (ref.is_null (ref.null spot))
+       (ref.is_null (ref.null unary))
+       (ref.is_null (ref.null none))
+       (i31.get_s small)
+       (i31.get_u (ref.cast i31ref any))
+       (ref.test (ref null spot) nothing)
+       (ref.test (ref any) any)
+       (ref.test (ref null eq) any)
+       (ref.eq p (ref.cast (ref spot)
+                           (any.convert_extern (extern.convert_any p)))))))
+
+;; --- references to functions that say their signature
+
+(func (double [x i32]) -> i32
+  (* 2 x))
+
+(func (triple [x i32]) -> i32
+  (* 3 x))
+
+(func (applied [f (ref null unary)] [x i32]) -> i32
+  (call_ref unary f x))
+
+(func (applied-last [f (ref unary)] [x i32]) -> i32
+  (return_call_ref unary f x))
+
+(func (once [t (ref thunk)])
+  (call_ref thunk t))
+
+(func (nothing-to-do))
+
+(func (calls [x i32]) -> i32
+  (let ([f (ref.func unary triple)]
+        [g (ref null unary) (ref.func unary double)]
+        [any funcref (ref.func triple)])
+    (once (ref.func thunk nothing-to-do))
+    (set! any f)
+    (+ (applied f x)
+       (applied g x)
+       (applied-last f x)
+       (applied (ref.func unary double) x)
+       (ref.is_null any))))
+
+;; a signature in the group of a struct that holds a reference to it
+(func (count-nodes [n node] [depth i32]) -> i32
+  (if (ref.is_null n)
+      0
+      (+ 1
+         (call_ref visit (node.on n) (node.left n) (+ depth 1))
+         (call_ref visit (node.on n) (node.right n) (+ depth 1)))))
+
+(func (three-nodes) -> i32
+  (let ([f (ref.func visit count-nodes)]
+        [leaf (struct.new node f (ref.null node) (ref.null node))])
+    (count-nodes (struct.new node f leaf leaf) 0)))
+
+;; --- none, and what can't be none
+
+(func (first-some [a spot] [b spot]) -> (ref spot)
+  (block found
+    (br_on_non_null found a)
+    (br_on_non_null found b)
+    (unreachable)))
+
+(func (x-or [p spot] [otherwise f32]) -> f32
+  (block nothing-there
+    (return (spot.x (br_on_null nothing-there p))))
+  otherwise)
+
+(func (some-or [p spot] [q (ref spot)]) -> (ref spot)
+  (if (ref.is_null p) q (ref.as_non_null p)))
+
+;; a block carries a reference as what its place wants: the jumps to it
+;; and its end may each leave another kind of that
+(func (some-of [p spot]) -> spot
+  (block out
+    (when (ref.is_null p)
+      (br out (struct.new_default spot)))
+    p))
+
+(func (deep-or-flat [n i32]) -> (ref spot)
+  (block out
+    (when n (br out (struct.new spot3 1.0 1.0 1.0)))
+    (struct.new_default spot)))
+
+(func (wanted-x [p spot] [n i32]) -> f32
+  (let ([q spot (block out
+                  (when n (br out (deep)))
+                  (drop (br_if out (struct.new spot 2.0 2.0) (= n 2)))
+                  p)])
+    (spot.x q)))
+
+;; a block whose value is a reference, a select of references, and
+;; several values with references among them
+(func (picked [p spot] [q spot] [first i32]) -> spot
+  (let ([one (block out
+               (when first (br out p))
+               q)])
+    (select one (ref.null spot) (not (ref.is_null one)))))
+
+(func (both [p (ref spot)]) -> ((ref spot) f32 spot)
+  (values p (spot-sum p) (ref.null spot)))
+
+(func (both-sum [p (ref spot)]) -> f32
+  (let ([(q sum none) (both p)])
+    (+ (spot.x q) sum (f32 (ref.is_null none)))))
+
+;; --- in a global, which begins as none
+
+(func (hold! [p spot]) -> i32
+  (let ([was (ref.is_null held)])
+    (set! held p)
+    was))
+
+(func (held-x) -> f32
+  (spot.x held))
+
+;; --- another library's struct, read first in its inline functions
+
+(func (pairs-sum [n i32]) -> i32
+  (let ([p (pair-of n 2)]
+        [ps (array.new pairs p 3)]
+        [h (struct.new holder p ps)])
+    (swap-pair! p)
+    (+ (pair-first p)
+       (pair-sum (first-pair ps))
+       (pair.b (holder.held h))
+       (array.len (holder.all h))
+       (tail-count p))))
+
+;; --- the host's: a reference given and taken
+
+(host-func (show [what externref] [p spot]) -> spot "host" "show")
+
+(func (shown [p spot]) -> externref
+  (extern.convert_any (show (extern.convert_any p) p)))
+
+(expose "spot-of" spot-of)
+(expose "spot-sum" spot-sum)
+(expose "move!" move!)
+(expose "blank" blank)
+(expose "nested" nested)
+(expose "links-sum" links-sum)
+(expose "links-to" links-to)
+(expose "first-egg" first-egg)
+(expose "laid" laid)
+(expose "marked" marked)
+(expose "mixed-of" mixed-of)
+(expose "mixed-sum" mixed-sum)
+(expose "deep" deep)
+(expose "kinds" kinds)
+(expose "deepest" deepest)
+(expose "octets-of" octets-of)
+(expose "array-sums" array-sums)
+(expose "wide-sums" wide-sums)
+(expose "kinds-of" kinds-of)
+(expose "calls" calls)
+(expose "three-nodes" three-nodes)
+(expose "first-some" first-some)
+(expose "x-or" x-or)
+(expose "some-or" some-or)
+(expose "some-of" some-of)
+(expose "deep-or-flat" deep-or-flat)
+(expose "wanted-x" wanted-x)
+(expose "picked" picked)
+(expose "both-sum" both-sum)
+(expose "hold!" hold!)
+(expose "held-x" held-x)
+(expose "pairs-sum" pairs-sum)
+(expose "shown" shown)

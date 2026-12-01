@@ -1,0 +1,29 @@
+;;; tests/compile/lib/kept.schwa — a library of what the collector
+;;; keeps, for the two compilers to build alike
+;;; (tests/compile/collected.schwa): a struct with a field of a type
+;;; that only this library sees, an array of such structs, and functions
+;;; on them.
+
+(library (tests compile lib kept)
+  (layer 0)
+  (export pair pairs pair-of pair-sum tail-count))
+
+;; the library's own: nobody else names it
+(struct tail [count i32] [more tail])
+
+(struct pair [a i32] [b i32] [rest tail])
+(array pairs pair)
+
+(func (pair-of [a i32] [b i32]) -> (ref pair)
+  (struct.new pair a b (struct.new tail 1 (ref.null tail))))
+
+(func (pair-sum [p pair]) -> i32
+  (+ (pair.a p) (pair.b p)))
+
+(func (tail-count [p pair]) -> i32
+  (let ([n 0]
+        [t (pair.rest p)])
+    (while (not (ref.is_null t))
+      (inc! n (tail.count t))
+      (set! t (tail.more t)))
+    n))

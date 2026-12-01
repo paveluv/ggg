@@ -18,7 +18,8 @@
 ;;; begin, constants and memory that is laid out, instructions by their
 ;;; names, macros, blocks, loops and the jumps that leave them, case
 ;;; and return among them, globals, functions as values, inline
-;;; functions, several values at once, exceptions, vectors, and tables.
+;;; functions, several values at once, exceptions, vectors, tables, and
+;;; the structs and arrays that the collector keeps.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -32,8 +33,9 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
-  (export expand-fn! const-node const-whole data-bytes data-size node lit?
-          str?
+  (export expand-fn! expand-new! const-node const-whole data-bytes
+          data-size node lit? str? struct-slots array-elem ref-fns
+          headed?
           label type-of-name konst-instr))
 
 ;; A form's name, for a message.
@@ -297,8 +299,9 @@
 ;; 32 bits.
 (func (block-word [t i32]) -> i64
   (cond
-    [(value-type? t) (i64 (wasm-of t))]
-    [(several? t) (shl (i64-u t) 32)]
+    [(and (value-type? t) (<u t #x100)) (i64 (wasm-of t))]
+    ;; several, or a reference whose type says what it is to
+    [(valued? t) (shl (i64-u t) 32)]
     [else type-none]))
 
 ;; Returns a node's code as one instruction that leaves a `t`: a row of
@@ -429,6 +432,7 @@
     (let ([at (vec-push! (fn.locals f))])
       (i32.store at (if n (dotted base 0 n) (str-make c-who (str-span base))))
       (i32.store offset=4 at type))
+    (ref-type! type)
     (+ (fn.params f) (- (vec-count (fn.locals f)) 1))))
 
 ;; The same for the form that names a variable.
@@ -1511,16 +1515,75 @@
         [(w-i64x2) t-i64x2]
         [(w-f32x4) t-f32x4]
         [(w-f64x2) t-f64x2]
+        [(w-anyref) t-anyref]
+        [(w-eqref) t-eqref]
+        [(w-i31ref) t-i31ref]
+        [(w-structref) t-structref]
+        [(w-arrayref) t-arrayref]
+        [(w-nullref) t-nullref]
+        [(w-nullfuncref) t-nullfuncref]
+        [(w-nullexternref) t-nullexternref]
         [else
-         ;; a name that a library gave a type; and a signature's name,
-         ;; which is the type of a function's value
+         ;; a name that a library gave a type; a signature's name, which
+         ;; is the type of a function's value; and a struct's or an
+         ;; array's, which is a reference to one, or none
          (let ([d (lookup form)])
            (cond
              [(= d 0) 0]
              [(= (def.kind d) def-alias) (alias-def.type d)]
              [(= (def.kind d) def-sig) t-i32]
+             [(one-of (def.kind d) def-struct def-array) (ref-to d)]
              [else 0]))])
-      0))
+      (if (headed? form w-ref) (ref-type-of form) 0)))
+
+;; Returns the kind of reference that a word names, with none allowed,
+;; or 0.
+(func (kind-named [atom i32]) -> i32
+  (case atom
+    [(w-func) t-funcref]
+    [(w-extern) t-externref]
+    [(w-exn) t-exnref]
+    [(w-any) t-anyref]
+    [(w-eq) t-eqref]
+    [(w-i31) t-i31ref]
+    [(w-struct) t-structref]
+    [(w-array) t-arrayref]
+    [(w-none) t-nullref]
+    [(w-nofunc) t-nullfuncref]
+    [(w-noextern) t-nullexternref]
+    [else 0]))
+
+;; Returns the reference type that a word names where a kind is wanted:
+;; a struct's or an array's name, a signature's, for a reference to a
+;; function of the kind, or a kind's word; or 0.
+(func (ref-named [x i32]) -> i32
+  (let ([d (if (form-id? x) (lookup x) 0)])
+    (cond
+      [(and d (one-of (def.kind d) def-struct def-array)) (ref-to d)]
+      [(and d (= (def.kind d) def-sig)) (ref-to (sigref-of d))]
+      [(form-id? x) (kind-named (form-atom x))]
+      [else 0])))
+
+;; (ref null x) is a reference to an x, or none; (ref x) is one that
+;; can't be none.
+(func (ref-type-of [form i32]) -> i32
+  (let ([n (form-length form)]
+        [x (list-last form)])
+    (unless (and (form-list? form)
+                 (or (= n 2)
+                     (and (= n 3) (form-id? (form-car (form-cdr form)))
+                          (= (form-atom (form-car (form-cdr form)))
+                             w-null))))
+      (oops "a reference's type is (ref x) or (ref null x)"))
+    (let ([base (ref-named x)])
+      (unless base
+        (oops (string-of (str (name-of x)) " is not a kind of reference")))
+      (if (= n 2) (nonnull-of base) base))))
+
+;; Notes that the function names a type: a struct's, an array's or a
+;; signature's that a reference is to, which the module then holds.
+(func (ref-type! [t i32])
+  (when (ref-def t) (ref! (ref-def t))))
 
 ;; [(name ...) init] names the several values that init has: each is a
 ;; variable, and they are set as the values come off, the last first.
@@ -1579,6 +1642,9 @@
       [else (oops "a variable is [name value] or [name type value]")])
     (unless (value-type? type)
       (oops (string-of (str (name-of name)) " is given no value")))
+    (when (and (nonnull? type) (= init 0))
+      (oops (string-of (str (name-of name))
+                       " can't be none, and is given no first value")))
     (let ([local (new-local! name type)])
       (when init
         (let ([set (op-on op-local.set (co init type (name-of name)))])
@@ -1725,6 +1791,14 @@
          (ex-set-to (macro-expand d place) value vars)]
         [(and d (= (def.kind d) def-field))
          (ex-field d (form-cdr place) value vars)]
+        [(and d (= (def.kind d) def-accessor))
+         (ex-accessor d (form-cdr place) value vars)]
+        ;; so is an array's element
+        [(and (= d 0) (= (form-atom head) w-array.get))
+         (ex-array-set (form-cons c-forms (form-car place)
+                                  (list-with (form-cdr place) value)
+                                  (form-line place))
+                       vars 0)]
         [(and (= d 0) (>= op 0) (>= (store-of op) 0))
          (ex-memory (store-of op) (form-cdr place) value vars)]
         [(and (= d 0) (lanes-load (form-atom head)))
@@ -1959,15 +2033,23 @@
 
 ;; Notes that a jump to a block carries t, a type or t-void. The first
 ;; jump to a block that carries any says what the block's value is; the
-;; other jumps to it, and its end, must leave the same.
+;; other jumps to it, and its end, must leave the same. A reference is
+;; carried as what the block's place wants, where it is of that: the
+;; jumps after it, and the block's end, may then leave another kind of
+;; it, or none.
 (func (label-carry! [l i32] [t i32] [who i32])
   (let ([had (label.type l)]
+        [hint (label.hint l)]
         [name (name-of (label.key l))])
     (cond
       [(and (label.loop l) (!= t t-void))
        (oops (string-of (str who) ": a jump back to the loop " (str name)
                         " carries nothing"))]
-      [(= had 0) (set! (label.type l) t)]
+      [(= had 0)
+       (set! (label.type l) (if (and (ref-type? t) (ref-type? hint)
+                                     (type-fits? t hint))
+                                hint
+                                t))]
       [(type-fits? t had) (nop)]
       [else
        (oops (string-of (str who) ": a jump to " (str name) " carries "
@@ -2744,21 +2826,20 @@
                        types 3 vars))
     (node-of t-void i)))
 
-;; (ref.null kind) is no reference, of the type that kind says: func,
-;; extern or exn. (ref.is_null x) is whether a reference is none.
+;; (ref.null kind) is no reference, of the type that kind says: a
+;; kind's word, or a struct's, an array's or a signature's name.
+;; (ref.is_null x) is whether a reference is none.
 (func (ex-ref-null [form i32]) -> i32
-  (let ([kind (if (= (form-length form) 2) (form-car (form-cdr form)) 0)]
-        [t (if (form-id? kind)
-               (case (form-atom kind)
-                 [(w-func) t-funcref]
-                 [(w-extern) t-externref]
-                 [(w-exn) t-exnref]
-                 [else 0])
+  (let ([t (if (= (form-length form) 2)
+               (ref-named (form-car (form-cdr form)))
                0)])
     (unless t
-      (oops "ref.null: it is (ref.null kind): func, extern or exn"))
-    ;; the kind is written as the type's byte, a number below 0
-    (node-of t (instr-with op-ref.null (i64 (- t #x80))))))
+      (oops (string-of "ref.null: it is (ref.null kind), where kind is a "
+                       "kind of reference, or a struct's, an array's or "
+                       "a signature's name")))
+    (ref-type! t)
+    ;; what it is to is written when the module is linked
+    (node-of t (instr-with op-ref.null (i64-u t)))))
 
 (func (ex-ref-is-null [form i32] [vars i32]) -> i32
   (unless (= (form-length form) 2)
@@ -2782,6 +2863,437 @@
                         (binding.type b) "local.tee"))])
       (set! (instr.a i) (i64 (binding.local b)))
       (node-of (binding.type b) i))))
+
+;;; ---------------------------------------------------------------- collected
+;;; A struct or an array is made where the engine keeps it, and not in
+;;; the module's memory: it lasts for as long as a reference to it does,
+;;; and is taken back when none is left, with nothing for the program to
+;;; give back. A reference to one is a value of its type, which may be
+;;; none; reading through none traps.
+;;;
+;;;   (struct.new point 1.0 2.0)      a point, its fields given
+;;;   (struct.new_default point)      one of zeros and nones
+;;;   (point.x p)                     a field, which set! sets
+;;;   (array.new bytes 0 n)           n elements, each 0
+;;;   (array.new_default bytes n)
+;;;   (array.new_fixed points p q)    the elements given
+;;;   (array.get a i)   (array.set a i x)   (array.len a)
+;;;   (array.fill a i x n)            x in n places from i
+;;;   (array.copy to i from j n)
+;;;   (ref.test point r)              whether r is a point, and not none
+;;;   (ref.cast point r)              r as a point; traps if it is other
+;;;   (ref.eq a b)                    whether two are one and the same
+
+;; Reads into a slot what a field or an element of a type is, as written
+;; where its struct or array d is. One narrower than an i32 is an i32 as
+;; it is read, with its sign or without it, as a layout's is. (const
+;; type) is one that is given as its struct or array is made, and never
+;; set after.
+(func (storage! [s i32] [form i32] [d i32])
+  (set! (slot.set s) 1)
+  (when (and (headed? form w-const) (= (form-length form) 2))
+    (set! (slot.set s) 0)
+    (set! form (form-car (form-cdr form))))
+  (let ([packed (if (= (form-kind form) kind-symbol)
+                    (case (form-atom form)
+                      [(w-i8) 1]
+                      [(w-u8) 2]
+                      [(w-i16) 3]
+                      [(w-u16) 4]
+                      [else 0])
+                    0)])
+    (cond
+      [packed
+       (set! (slot.storage s) (if (<= packed 2) #x78 #x77))
+       (set! (slot.type s) t-i32)
+       (set! (slot.get s) (if (bit-and packed 1) 1 2))]
+      [else
+       ;; the type is read where it was written, and in no function
+       (let ([code code-lib]
+             [fn cur-fn]
+             [line cur-line]
+             [t 0])
+         (in-code! (def.lib d))
+         (in-fn! 0)
+         (at-line! (def.line d))
+         (set! t (type-of-name form))
+         ;; a mistake is said where the type was written, which is not
+         ;; where it is first wanted
+         (unless (value-type? t)
+           (oops (string-of (str (atom-str c-atoms (def.atom d))) ": "
+                            (str (if (form-id? form)
+                                     (name-of form)
+                                     "what a field or an element is of"))
+                            " is not a type")))
+         (in-code! code)
+         (in-fn! fn)
+         (at-line! line)
+         (set! (slot.storage s) t)
+         (set! (slot.type s) t)
+         (set! (slot.get s) 0))])))
+
+;; Returns the fields of a struct, a row of slots, and how many: those
+;; of the struct that it is a kind of, and then its own. They are read
+;; where the struct is defined, and not before they are wanted: a struct
+;; may hold references to itself, and to a type that is defined after
+;; it.
+(func (struct-slots [d i32]) -> (i32 i32)
+  (unless (structdef.ready d)
+    (let ([(before n) (if (structdef.parent d)
+                          (struct-slots (structdef.parent d))
+                          (values 0 0))]
+          [own (form-length (structdef.forms d))]
+          [slots (mem-alloc c-who (max 8 (* (+ n own) (size-of slot))))]
+          [f (structdef.forms d)])
+      (memory.copy slots before (* n (size-of slot)))
+      (for (i 0 own)
+        (let ([s (+ slots (* (+ n i) (size-of slot)))])
+          (set! (slot.name s) (form-atom (form-car (form-car f))))
+          (storage! s (form-car (form-cdr (form-car f))) d))
+        (set! f (form-cdr f)))
+      (set! (structdef.count d) (+ n own))
+      (set! (structdef.slots d) slots)
+      (set! (structdef.ready d) 1)))
+  (values (structdef.slots d) (structdef.count d)))
+
+;; Returns an array's elements, as a slot.
+(func (array-elem [d i32]) -> i32
+  (unless (arraydef.ready d)
+    (storage! (arraydef.elem d) (arraydef.form d) d)
+    (set! (arraydef.ready d) 1))
+  (arraydef.elem d))
+
+(func (struct-named [id i32] [who i32]) -> i32
+  (let ([d (if (form-id? id) (lookup id) 0)])
+    (unless (and d (= (def.kind d) def-struct))
+      (oops (string-of (str who) ": " (str (name-of id))
+                       " is not a struct")))
+    (ref! d)
+    d))
+
+(func (array-named [id i32] [who i32]) -> i32
+  (let ([d (if (form-id? id) (lookup id) 0)])
+    (unless (and d (= (def.kind d) def-array))
+      (oops (string-of (str who) ": " (str (name-of id))
+                       " is not an array's type")))
+    (ref! d)
+    d))
+
+;; A struct's field: (name.field s) reads it, and with a value it is
+;; set.
+(func (ex-accessor [a i32] [args i32] [value i32] [vars i32]) -> i32
+  (let ([who (atom-str c-atoms (accessor.atom a))]
+        [d (accessor.struct a)])
+    (unless (= (form-length args) 1)
+      (oops (string-of (str who) " takes a struct")))
+    (let ([s (ex (form-car args) vars 0)]
+          [v (if value (ex value vars 0) 0)]
+          [(slots count) (struct-slots d)]
+          [f (+ slots (* (accessor.at a) (size-of slot)))]
+          [i (instr-new c-who (if value
+                                  op-struct.set
+                                  (case (slot.get f)
+                                    [(1) op-struct.get_s]
+                                    [(2) op-struct.get_u]
+                                    [else op-struct.get])))])
+      (when (and value (= (slot.set f) 0))
+        (oops (string-of (str who)
+                         " is given as its struct is made, and not set")))
+      (ref! d)
+      (set! (instr.a i) (i64-u d))
+      (set! (instr.b i) (i64 (accessor.at a)))
+      (set! (instr.args i) (co s (ref-to d) who))
+      (when value
+        (set! (instr.next (instr.args i)) (co v (slot.type f) who)))
+      (node-of (if value t-void (slot.type f)) i))))
+
+(func (ex-struct-new [form i32] [vars i32] [default i32]) -> i32
+  (let ([who (if default "struct.new_default" "struct.new")]
+        [d (struct-named (if (form-cdr form) (form-car (form-cdr form)) 0)
+                         (if default "struct.new_default" "struct.new"))]
+        [(slots count) (struct-slots d)]
+        [types (mem-alloc c-who (max 4 (shl count 2)))]
+        [i (instr-with (if default op-struct.new_default op-struct.new)
+                       (i64-u d))])
+    (for (k 0 count)
+      (let ([t (slot.type (+ slots (* k (size-of slot))))])
+        (when (and default (nonnull? t))
+          (oops (string-of "struct.new_default: a field of "
+                           (str (atom-str c-atoms (def.atom d)))
+                           " can't be none, and has no value to begin as")))
+        (i32.store (+ types (shl k 2)) t)))
+    (cond
+      [default
+       (unless (= (form-length form) 2)
+         (oops "struct.new_default takes a struct's name, and no more"))]
+      [else
+       (set! (instr.args i)
+             (ex-operands (atom-str c-atoms (def.atom d))
+                          (form-cdr (form-cdr form)) 0 types count vars))])
+    (node-of (nonnull-of (ref-to d)) i)))
+
+;; (array.new type value n), (array.new_default type n) and
+;; (array.new_fixed type value ...)
+(func (ex-array-new [op-word i32] [form i32] [vars i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [d (array-named (if (form-cdr form) (form-car (form-cdr form)) 0)
+                        (atom-str c-atoms op-word))]
+        [type (slot.type (array-elem d))]
+        [args (form-cdr (form-cdr form))]
+        [count (form-length (form-cdr (form-cdr form)))]
+        [types (mem-alloc c-who (max 8 (shl (form-length form) 2)))]
+        [i (instr-with (word-instr op-word) (i64-u d))])
+    (case op-word
+      [(w-array.new)
+       (i32.store types type)
+       (i32.store offset=4 types t-i32)
+       (set! (instr.args i) (ex-operands who args 0 types 2 vars))]
+      [(w-array.new_default)
+       (i32.store types t-i32)
+       (set! (instr.args i) (ex-operands who args 0 types 1 vars))]
+      [else
+       (for (k 0 count)
+         (i32.store (+ types (shl k 2)) type))
+       (set! (instr.b i) (i64 count))
+       (set! (instr.args i) (ex-operands who args 0 types count vars))])
+    (node-of (nonnull-of (ref-to d)) i)))
+
+;; Expands the array that an instruction is given first, and returns its
+;; node and its type's definition: the type is known from the array, so
+;; an instruction on one doesn't say it.
+(func (array-operand [form i32] [vars i32] [who i32]) -> (i32 i32)
+  (let ([n (ex form vars 0)]
+        [d (ref-def (node.type n))])
+    (unless (and d (= (def.kind d) def-array))
+      (oops (string-of (str who) ": " (str (type-name (node.type n)))
+                       " is not an array of a type that says its "
+                       "elements")))
+    (ref! d)
+    (values n d)))
+
+;; Refuses to set the elements of an array whose elements are given as
+;; it is made.
+(func (array-set! [d i32] [who i32])
+  (unless (slot.set (array-elem d))
+    (oops (string-of (str who) ": the array's elements are given as it is "
+                     "made, and not set"))))
+
+(func (ex-array-get [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 3)
+    (oops "array.get: it is (array.get array i)"))
+  (let ([(a d) (array-operand (form-car (form-cdr form)) vars "array.get")]
+        [elem (array-elem d)]
+        [at (co (ex (list-last form) vars t-i32) t-i32 "array.get")]
+        [i (instr-with (case (slot.get elem)
+                         [(1) op-array.get_s]
+                         [(2) op-array.get_u]
+                         [else op-array.get])
+                       (i64-u d))])
+    (set! (instr.args i) (co a (ref-to d) "array.get"))
+    (set! (instr.next (instr.args i)) at)
+    (node-of (slot.type elem) i)))
+
+;; (array.set array i value) and (array.fill array i value n)
+(func (ex-array-set [form i32] [vars i32] [fill i32]) -> i32
+  (let ([who (if fill "array.fill" "array.set")]
+        [types (mem-alloc c-who 12)])
+    (unless (= (form-length form) (if fill 5 4))
+      (oops (if fill
+                "array.fill: it is (array.fill array i value n)"
+                "array.set: it is (array.set array i value)")))
+    (let ([(a d) (array-operand (form-car (form-cdr form)) vars who)]
+          [i (instr-with (if fill op-array.fill op-array.set) (i64-u d))])
+      (array-set! d who)
+      (i32.store types t-i32)
+      (i32.store offset=4 types (slot.type (array-elem d)))
+      (i32.store offset=8 types t-i32)
+      (set! (instr.args i) (co a (ref-to d) who))
+      (set! (instr.next (instr.args i))
+            (ex-operands who (form-cdr (form-cdr form)) 0 types
+                         (if fill 3 2) vars))
+      (node-of t-void i))))
+
+(func (ex-array-copy [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 6)
+    (oops "array.copy: it is (array.copy to i from j n)"))
+  (let ([rest (form-cdr form)]
+        [(to to-d) (array-operand (form-car (form-cdr form)) vars
+                                  "array.copy")]
+        [(from from-d) (array-operand
+                        (form-car (form-cdr (form-cdr (form-cdr form))))
+                        vars "array.copy")]
+        [types (mem-alloc c-who 8)]
+        [i (instr-with op-array.copy (i64-u to-d))])
+    (array-set! to-d "array.copy")
+    (unless (type-fits? (slot.type (array-elem from-d))
+                        (slot.type (array-elem to-d)))
+      (oops "array.copy: the one's elements don't fit the other's"))
+    (i32.store types t-i32)
+    (i32.store offset=4 types t-i32)
+    (set! (instr.b i) (i64-u from-d))
+    (let ([x (co to (ref-to to-d) "array.copy")]
+          [at (co (ex (form-car (form-cdr rest)) vars t-i32) t-i32
+                  "array.copy")]
+          [y (co from (ref-to from-d) "array.copy")])
+      (set! (instr.args i) x)
+      (set! (instr.next x) at)
+      (set! (instr.next at) y)
+      (set! (instr.next y)
+            (ex-operands "array.copy"
+                         (form-cdr (form-cdr (form-cdr (form-cdr form)))) 0
+                         types 2 vars)))
+    (node-of t-void i)))
+
+;;; -- references
+
+;; The functions that a reference is taken of: the module says them
+;; ahead of its code, as WebAssembly asks.
+(var ref-fns i32 0)
+
+;; Begins a compilation: what the expander keeps of one is forgotten.
+(func (expand-new!)
+  (set! ref-fns 0))
+
+;; (ref.func name) is a reference to a function, which is never none;
+;; (ref.func kind name) is one that says its signature, for call_ref.
+(func (ex-ref-func [form i32] [vars i32]) -> i32
+  (let ([n (form-length form)]
+        [name (list-last form)]
+        [kind (if (= (form-length form) 3)
+                  (lookup (form-car (form-cdr form)))
+                  0)]
+        [f (if (form-id? (list-last form)) (lookup (list-last form)) 0)])
+    (unless (and f (= (def.kind f) def-fn) (<= 2 n) (<= n 3))
+      (oops (string-of "ref.func: " (str (name-of name))
+                       " is not a function")))
+    (when (= n 3)
+      (unless (and kind (= (def.kind kind) def-sig))
+        (oops "ref.func: it is (ref.func kind name), of a signature"))
+      (unless (and (= (fn.params f) (sig.params kind))
+                   (same-types? (fn.param-types f) (sig.param-types kind)
+                                (fn.params f))
+                   (= (fn.result f) (sig.result kind)))
+        (oops (string-of "ref.func: " (str (name-of name))
+                         " is not of the signature"))))
+    (ref! f)
+    (when (= ref-fns 0) (set! ref-fns (vec-new c-who 4)))
+    (let ([seen 0])
+      (for (i 0 (vec-count ref-fns))
+        (when (= (vec-i32 ref-fns i) f) (set! seen 1)))
+      (unless seen (vec-push-i32! ref-fns f)))
+    (let ([t (nonnull-of (if kind (ref-to (sigref-of kind)) t-funcref))])
+      (ref-type! t)
+      (node-of t (instr-with op-ref.func (i64-u f))))))
+
+;; Expands a form that must be a reference, and returns its node.
+(func (ref-operand [form i32] [vars i32] [who i32]) -> i32
+  (let ([n (ex form vars 0)])
+    (unless (ref-type? (node.type n))
+      (oops (string-of (str who) ": " (str (type-name (node.type n)))
+                       " is not a reference")))
+    n))
+
+;; (ref.as_non_null r) is r as a reference that can't be none: it traps
+;; if r is none. (br_on_null label r) leaves the block if r is none,
+;; carrying nothing; if it isn't, r is here, as a reference that can't
+;; be none. (br_on_non_null label r) leaves the block if r is something,
+;; carrying it there as a reference that can't be none; if r is none,
+;; nothing is left here.
+(func (ex-non-null [op-word i32] [form i32] [vars i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [jump (!= op-word w-ref.as_non_null)])
+    (unless (= (form-length form) (if jump 3 2))
+      (oops (string-of (str who) ": it is (" (str who)
+                       (str (if jump " label reference)" " reference)")))))
+    (let ([l (if jump (find-label (form-car (form-cdr form)) who) 0)]
+          [n (ref-operand (list-last form) vars who)]
+          [solid (nonnull-of (node.type n))]
+          [i (instr-with (word-instr op-word) (i64-u l))])
+      (case op-word
+        [(w-br_on_null) (label-carry! l t-void who)]
+        [(w-br_on_non_null) (label-carry! l solid who)]
+        [else (nop)])
+      (set! (instr.args i) (node.first n))
+      (node-of (if (= op-word w-br_on_non_null) t-void solid) i))))
+
+;; Returns the reference type that a form names, for a test or a cast,
+;; and whether it was written with (ref ...): a struct's or an array's
+;; name, a wide type's, or (ref x) or (ref null x).
+(func (cast-type [form i32] [who i32]) -> (i32 i32)
+  (let ([t (type-of-name form)])
+    (unless (and t (ref-type? t)
+                 (or (= (form-kind form) kind-pair)
+                     (not (and (ref-def t)
+                               (= (def.kind (ref-def t)) def-sigref)))))
+      (oops (string-of (str who) ": it is not a type that a reference is "
+                       "tested for")))
+    (ref-type! t)
+    (values t (= (form-kind form) kind-pair))))
+
+;; (ref.test type r) is whether r is of the type. Of a type's name alone
+;; that is whether r is one, and not none; (ref null x) is none too.
+;; (ref.cast type r) is r as the type, and traps if r is something else.
+;; To a type's name alone, none stays none; to (ref x), none traps too.
+(func (ex-ref-test [form i32] [vars i32] [cast i32]) -> i32
+  (let ([who (if cast "ref.cast" "ref.test")])
+    (unless (= (form-length form) 3)
+      (oops (string-of (str who) ": it is (" (str who)
+                       " type reference)")))
+    (let ([(named written) (cast-type (form-car (form-cdr form)) who)]
+          [t (if (or cast written) named (nonnull-of named))]
+          [i (instr-with (if cast
+                             (if (nonnull? t) op-ref.cast op-ref.cast.null)
+                             (if (nonnull? t) op-ref.test op-ref.test.null))
+                         (i64-u t))])
+      (set! (instr.args i)
+            (co (ex (list-last form) vars 0) (family-top t) who))
+      (node-of (if cast t t-i32) i))))
+
+;; (call_ref kind r operand ...) calls the function that r refers to, as
+;; one of the signature `kind`: no table is looked in, and nothing is
+;; checked but that r is not none. (return_call_ref ...) is the same as
+;; the last thing a function does.
+(func (ex-call-ref [form i32] [vars i32] [tail i32]) -> i32
+  (let ([who (form-name c-forms (form-car form))])
+    (unless (>= (form-length form) 3)
+      (oops (string-of (str who) ": it is (" (str who)
+                       " kind reference operand ...)")))
+    (let ([s (if (form-id? (form-car (form-cdr form)))
+                 (lookup (form-car (form-cdr form)))
+                 0)])
+      (unless (and s (= (def.kind s) def-sig))
+        (oops (string-of (str who) ": it wants a signature first")))
+      (let ([r (sigref-of s)]
+            [t (ref-to (sigref-of s))]
+            [f (co (ex (form-car (form-cdr (form-cdr form))) vars
+                       (ref-to (sigref-of s)))
+                   (ref-to (sigref-of s)) who)]
+            [keep (if (simple? f) -1 (local-named! who t))]
+            [call (instr-with (if tail op-return_call_ref op-call_ref)
+                              (i64-u r))]
+            [(first last) (ex-args who
+                                   (form-cdr (form-cdr (form-cdr form)))
+                                   (sig.param-types s) (sig.params s)
+                                   vars)])
+        (ref! r)
+        (when (and tail (!= (sig.result s) (fn.result cur-fn)))
+          (oops (string-of (str who) ": the function called returns what "
+                           "this one doesn't")))
+        (set! (values first last)
+              (row-add! first last
+                        (if (>= keep 0)
+                            (instr-with op-local.get (i64 keep))
+                            f)))
+        (set! (instr.args call) first)
+        (let ([type (cond [tail t-never]
+                          [(sig.result s) (sig.result s)]
+                          [else t-void])])
+          (if (>= keep 0)
+              (let ([set (op-on op-local.set f)])
+                (set! (instr.a set) (i64 keep))
+                (set! (instr.next set) call)
+                (node-new type set call))
+              (node-of type call)))))))
 
 ;;; ---------------------------------------------------------------- checks
 
@@ -2820,9 +3332,18 @@
   (let ([a (ex (form-car (form-cdr form)) vars hint)]
         [b (ex (form-car (form-cdr (form-cdr form))) vars hint)]
         [t (branch-type a b hint)]
-        [select (instr-new c-who op-select)])
+        [select (instr-new c-who (if (ref-type? t)
+                                     op-select.typed
+                                     op-select))])
     (unless (value-type? t)
       (oops "select: its operands have no value"))
+    ;; a select of references says their type, as WebAssembly asks: it
+    ;; is written when the module is linked
+    (when (ref-type? t)
+      (let ([types (mem-alloc c-who 8)])
+        (i32.store types t)
+        (set! (instr.count select) 1)
+        (set! (instr.other select) types)))
     (let ([x (co a t "select")]
           [y (co b t "select")]
           [test (co (ex (list-last form) vars t-i32) t-i32 "select")])
@@ -3287,6 +3808,24 @@
            (ex-call d (form-cdr (form-cdr form)) vars))]
         [(w-local.tee) (ex-local-tee form vars)]
         [(w-ref.null) (ex-ref-null form)]
+        [(w-struct.new) (ex-struct-new form vars 0)]
+        [(w-struct.new_default) (ex-struct-new form vars 1)]
+        [(w-array.new w-array.new_default w-array.new_fixed)
+         (ex-array-new word form vars)]
+        [(w-array.get) (ex-array-get form vars)]
+        [(w-array.set) (ex-array-set form vars 0)]
+        [(w-array.fill) (ex-array-set form vars 1)]
+        [(w-array.copy) (ex-array-copy form vars)]
+        [(w-ref.func) (ex-ref-func form vars)]
+        [(w-ref.as_non_null w-br_on_null w-br_on_non_null)
+         (ex-non-null word form vars)]
+        [(w-ref.test) (ex-ref-test form vars 0)]
+        [(w-ref.cast) (ex-ref-test form vars 1)]
+        [(w-call_ref) (ex-call-ref form vars 0)]
+        [(w-return_call_ref)
+         (if exit-label
+             (untail form vars hint)
+             (ex-call-ref form vars 1))]
         [(w-ref.is_null) (ex-ref-is-null form vars)]
         [(w-v128.const) (ex-vector form vars)]
         [(w-i8x16.shuffle) (ex-shuffle form vars)]
@@ -3339,6 +3878,8 @@
               (ex-call-through d (form-cdr form) vars 0)]
              [(and d (= (def.kind d) def-field))
               (ex-field d (form-cdr form) 0 vars)]
+             [(and d (= (def.kind d) def-accessor))
+              (ex-accessor d (form-cdr form) 0 vars)]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
              [(< op 0)
               (oops (string-of (str (name-of head)) " is not defined"))]

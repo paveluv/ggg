@@ -482,6 +482,12 @@
   '(sin x x))
 (check-body "names are defined" "not defined" 'f32
   '(+ x nowhere))
+(check-body "set! takes a place and a value" "is not (set! place value)" #f
+  '(set! n 1 2))
+(check-user "a field's word takes its record's address, and no more"
+  "takes a record's address" '((ggg math))
+  '(layout rec [x i32])
+  '(func (f) -> i32 (rec.x 8 16)))
 
 ;;; ---------------------------------------------------------------- inline
 
@@ -1082,10 +1088,42 @@
 (check-user "a struct's name gives its fields to who imports it" #f
   '((tests meta shapes))
   '(func (f [d dot]) -> f32 (dot.x d)))
-(check-user "a field's type is one that there is" "not a type"
+(check-user "a field's type is one that there is, or its struct says so"
+  "odd: nowhere is not a type"
   '((ggg math))
   '(struct odd [x nowhere])
   '(func (f [o odd]) -> i32 (odd.x o)))
+(check "a field's type is read in its struct's own library" #f
+  (lambda ()
+    (load-library-forms!
+     '(tests meta keeps) "a test"
+     '((library (tests meta keeps) (layer 0) (export kept))
+       (struct part [n i32])
+       (struct kept [own part])))
+    ;; an inline function of another library is the first to read it
+    (load-library-forms!
+     '(tests meta reads) "a test"
+     '((library (tests meta reads) (layer 1) (import (tests meta keeps))
+         (export read-kept))
+       (inline (read-kept [k kept]) -> i32 (ref.is_null (kept.own k)))))
+    (library! '(tests meta reader)
+              '((import (tests meta keeps) (tests meta reads)))
+      '(func (f [k kept]) -> i32 (read-kept k)))))
+(check-kept "a field's word takes its struct, and no more" "takes a struct"
+  'f32
+  '(spot.x p p))
+(check-kept "a number is no reference, and the type is said by name"
+  "and link is wanted" #f
+  '(drop (struct.new link 1 2)))
+(check-kept "a block carries a reference as what its place wants" #f 'spot
+  '(block out
+     (when n (br out (struct.new spot 1.0 2.0)))
+     p))
+(check-kept "and as what it is where no type is wanted" "the end of the block"
+  'f32
+  '(spot.x (block out
+             (when n (br out (struct.new spot 1.0 2.0)))
+             p)))
 
 ;;; ---------------------------------------------------------------- the host's
 
@@ -1187,6 +1225,8 @@
   '(call_ref one (ref.func one twice) n))
 (check-said "which the function must have" "is not a one" 'i32
   '(call_ref one (ref.func one halved) n))
+(check-said "and which a mistake says by name" "has (ref one)" 'f32
+  '(spot.x (ref.func one twice)))
 (check-said "a call through a reference is of a signature" "signature" 'i32
   '(call_ref spot sure n))
 (define (check-kinds what words result . body)

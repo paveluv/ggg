@@ -30,10 +30,10 @@
 (words
   ;; a file's header
   module library layer import export only except internals
-  ;; definitions, from func to elem-aside
+  ;; definitions, from func to array
   func expose const buffer data layout macro var hook signature consts
   host-func inline tag host-tag alias string-file shared-memory start
-  test test-trap table host-table elem elem-aside
+  test test-trap table host-table elem elem-aside struct array
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
@@ -43,6 +43,10 @@
   table.get table.set table.size table.grow table.fill table.copy
   table.init elem.drop call_indirect return_call_indirect return_call
   call local.tee ref.null ref.is_null
+  struct.new struct.new_default array.new array.new_default
+  array.new_fixed array.get array.set array.fill array.copy
+  ref.func ref.as_non_null br_on_null br_on_non_null ref.test ref.cast
+  call_ref return_call_ref
   i8x16.load i16x8.load i32x4.load i64x2.load f32x4.load f64x2.load
   + - * / /u rem rem-u min max min-u max-u copysign abs
   sqrt floor ceil trunc nearest
@@ -53,7 +57,10 @@
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
   -> never then else u8 i8 u16 i16 bytes quote ... _ user
-  catch catch_all funcref externref exnref extern exn)
+  catch catch_all funcref externref exnref extern exn
+  ref null sub any eq i31 none nofunc noextern
+  anyref eqref i31ref structref arrayref nullref nullfuncref
+  nullexternref)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.
@@ -79,5 +86,5 @@
       (>= (word-instr atom) 0)))
 
 (func (defining-word? [atom i32]) -> i32
-  (or (and (>= atom w-func) (<= atom w-elem-aside))
+  (or (and (>= atom w-func) (<= atom w-array))
       (= atom w-export)))

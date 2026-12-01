@@ -1,0 +1,21 @@
+;;; tests/compile/lib/keeper.schwa — a library of inline functions on
+;;; another library's struct, for the two compilers to build alike
+;;; (tests/compile/collected.schwa): the struct's fields are first read
+;;; here, in a call that a third file makes, and one of them is of a
+;;; type that neither this library nor that file sees.
+
+(library (tests compile lib keeper)
+  (layer 1)
+  (import (tests compile lib kept))
+  (export pair-first swap-pair! first-pair))
+
+(inline (pair-first [p pair]) -> i32
+  (pair.a p))
+
+(inline (swap-pair! [p pair])
+  (let ([a (pair.a p)])
+    (set! (pair.a p) (pair.b p))
+    (set! (pair.b p) a)))
+
+(inline (first-pair [ps pairs]) -> pair
+  (array.get ps 0))

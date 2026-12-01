@@ -272,8 +272,10 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   are WAT's, and their labels are checked: a jump names a block that is
   around it, or the module isn't built. A jump may carry the value of
   the block it leaves, `(br found i)`; what the jumps to a block carry
-  and what its end leaves are one type. A loop that only a `return`
-  leaves needs no value after it.
+  and what its end leaves are one type: the first jump's, or for a
+  reference the type that the block's place wants, of which each may
+  then leave a kind. A loop that only a `return` leaves needs no value
+  after it.
 - **Case.** `(case kind [(kind-int kind-float) ...] [(kind-pair) ...]
   [else ...])` runs the clause that has the index among its keys, which
   are numbers known as the module is built, a character among them.
@@ -733,9 +735,9 @@ a game has none of it. Chez builds it until it can build itself.
   It is the compiler that Chez runs, written again a part at a time,
   and it builds itself: the module it makes of its own sources is the
   one that Chez's makes of them, to the byte, and built by itself it
-  builds itself the same again. It takes a fiftieth of a second to
-  build its 8,800 lines under Node, start to finish, where Chez's takes
-  three tenths.
+  builds itself the same again. It takes a twentieth of a second to
+  build its 10,000 lines under Node, start to finish, where Chez's
+  takes seven times that.
 
   What it has: functions, calls and inline functions; numbers and every
   operator of them, the conversions, and what is worked out of numbers
@@ -766,11 +768,20 @@ a game has none of it. Chez builds it until it can build itself.
   is in them as the module starts, elements kept aside, and calls
   through a table; and calls that take their function's place.
 
-  What it doesn't have yet is what only the unit tests use: structs
-  and arrays, and the references to them; a memory besides the
-  module's own, and data kept aside for one; a memory or a global that
-  the host gives. Until it has them Chez's builds the unit tests, and
-  `./build` still runs Chez's.
+  And what the collector keeps: structs and arrays, a struct that is a
+  kind of another, references to them and to functions of a signature,
+  with none allowed or not, and the instructions that make, read, set,
+  test and cast them. The module's types are written as Chez's writes
+  them, those that refer to one another in a group, and a reference's
+  type is a record until the module is linked, when its type has a
+  number.
+
+  What it doesn't have yet is what only the unit tests use: a jump on
+  what a reference turns out to be, and an array made of data or of
+  elements kept aside; a global reference's first value; a memory
+  besides the module's own, and data kept aside for one; a memory or a
+  global that the host gives. Until it has them Chez's builds the unit
+  tests, and `./build` still runs Chez's.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can

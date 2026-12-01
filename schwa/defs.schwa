@@ -18,11 +18,14 @@
   (export
    ;; types
    t-i32 t-i64 t-f32 t-f64 t-funcref t-externref t-exnref
+   t-anyref t-eqref t-i31ref t-structref t-arrayref
+   t-nullref t-nullfuncref t-nullexternref
    t-void t-never t-lit t-str
    t-v128 t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2
    value-type? int-type? ref-type? type-name
    lanes-type? float-lanes? lane-type lanes-count lane-bytes mask-lanes
-   wasm-of unify-types type-fits? types-fit?
+   wasm-of written-type unify-types type-fits? types-fit?
+   nonnull? nullable-of nonnull-of ref-def ref-to def-ref? family-top
    several? valued? several-of type-words same-types?
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
@@ -40,13 +43,16 @@
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
    def def-fn def-const def-field def-layout def-macro def-global def-sig
-   def-tag def-alias def-table def-elems
+   def-tag def-alias def-table def-elems def-struct def-array def-sigref
+   def-accessor
    fn fn-new
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    tabledef table-new placed elemdef elems-new
+   slot structdef struct-new arraydef array-new sigref sigref-of
+   accessor accessor-new
    ;; names
    lib-define! lib-ref name-atom dotted dotted-op))
 
@@ -57,12 +63,28 @@
 (const t-f32 #x7d)
 (const t-f64 #x7c)
 ;; A reference is to something that isn't in memory: a function, a thing
-;; of the host's that the module can't look inside, or an exception that
-;; was caught. It is kept in a variable and never in memory, and is no
-;; number.
+;; of the host's that the module can't look inside, an exception that
+;; was caught, or a struct or an array that the collector keeps. It is
+;; kept in a variable and never in memory, and is no number.
+;;
+;; A kind of reference by itself is a type that may be none, the byte
+;; that WebAssembly says it by: these eleven, the last three being the
+;; types of no reference at all, a none that is of every type below its
+;; kind. With #x100 added it is the type that can't be none. A reference
+;; to a struct, an array or a signature is the address of that
+;; definition with 1 added where it may be none, and 2 where it can't:
+;; definitions are at multiples of 8.
 (const t-funcref #x70)
 (const t-externref #x6f)
 (const t-exnref #x69)
+(const t-anyref #x6e)
+(const t-eqref #x6d)
+(const t-i31ref #x6c)
+(const t-structref #x6b)
+(const t-arrayref #x6a)
+(const t-nullref #x71)
+(const t-nullfuncref #x73)
+(const t-nullexternref #x72)
 ;; A vector is 128 bits, a v128 to WebAssembly whatever is in it. What
 ;; its lanes are is a type of schwa's: sixteen bytes, eight i16s, four
 ;; i32s or f32s, two i64s or f64s. A vector of lanes is written to the
@@ -71,8 +93,43 @@
 (consts 1 t-void t-never t-lit t-str
         t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2)
 
+;; Whether a type is a reference to a definition: a struct, an array, or
+;; a signature's functions.
+(inline (def-ref? [t i32]) -> i32
+  (and (>u t #x1ff) (!= (bit-and t 7) 0)))
+
 (inline (ref-type? [t i32]) -> i32
-  (one-of t t-funcref t-externref t-exnref))
+  (or (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
+           (<u t #x200))
+      (def-ref? t)))
+
+;; Whether a reference type is one that can't be none.
+(inline (nonnull? [t i32]) -> i32
+  (if (>u t #x1ff)
+      (= (bit-and t 7) 2)
+      (>=u t #x100)))
+
+;; Returns the type that a reference type is with none allowed, and the
+;; one that it is with none not allowed.
+(func (nullable-of [t i32]) -> i32
+  (cond
+    [(def-ref? t) (bit-or (bit-and t -8) 1)]
+    [(>=u t #x100) (bit-and t #xff)]
+    [else t]))
+
+(func (nonnull-of [t i32]) -> i32
+  (if (def-ref? t)
+      (bit-or (bit-and t -8) 2)
+      (bit-or t #x100)))
+
+;; Returns the definition that a type is a reference to, or 0; and the
+;; type that is a reference to a definition, or none.
+(inline (ref-def [t i32]) -> i32
+  (if (def-ref? t) (bit-and t -8) 0))
+
+(func (ref-to [d i32]) -> i32
+  (when (bit-and d 7) (unreachable))
+  (bit-or d 1))
 
 (inline (lanes-type? [t i32]) -> i32
   (and (>= t t-i8x16) (<= t t-f64x2)))
@@ -85,7 +142,8 @@
       (lanes-type? t)
       (ref-type? t)))
 
-;; Returns the type that WebAssembly has for a type of schwa's.
+;; Returns the type that WebAssembly has for a type of schwa's that is
+;; one byte there.
 (inline (wasm-of [t i32]) -> i32
   (if (lanes-type? t) t-v128 t))
 
@@ -130,7 +188,7 @@
 (var c-severals i32 0)                  ; every such type, a vector
 
 (inline (several? [t i32]) -> i32
-  (>u t 255))
+  (and (>u t #x1ff) (= (bit-and t 7) 0)))
 
 ;; Whether a form of a type leaves a value, or several.
 (inline (valued? [t i32]) -> i32
@@ -152,9 +210,12 @@
     [(and (several? a) (several? b))
      (and (= (several.count a) (several.count b))
           (types-fit? (+ a 4) (+ b 4) (several.count a)))]
-    [else
-     (or (and (= a t-v128) (lanes-type? b))
-         (and (= b t-v128) (lanes-type? a)))]))
+    [(or (and (= a t-v128) (lanes-type? b))
+         (and (= b t-v128) (lanes-type? a)))
+     1]
+    ;; a reference stands where one of a wider type is wanted, and not
+    ;; the other way: that takes a cast
+    [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
 
 ;; The same of two rows of n types.
 (func (types-fit? [a i32] [b i32] [n i32]) -> i32
@@ -182,6 +243,9 @@
        (several-of types n))]
     [(and (= a t-v128) (lanes-type? b)) b]
     [(and (= b t-v128) (lanes-type? a)) a]
+    ;; of two references, the one that the other is too, or failing
+    ;; that the narrowest type that both are
+    [(and (ref-type? a) (ref-type? b)) (ref-join a b)]
     [else 0]))
 
 ;; Returns the type that a row of types is together: no value of none,
@@ -208,9 +272,13 @@
 (func (type-words [t i32]) -> (i32 i32)
   (cond
     [(several? t) (values (+ t 4) (several.count t))]
-    [(value-type? t)
+    [(and (value-type? t) (<u t 128))
      (i32.store (+ one-type (shl t 2)) t)
      (values (+ one-type (shl t 2)) 1)]
+    [(value-type? t)
+     (let ([one (mem-alloc c-who 4)])
+       (i32.store one t)
+       (values one 1))]
     [else (values 0 0)]))
 
 ;; Returns a type as a message says it.
@@ -223,6 +291,14 @@
     [(t-funcref) "funcref"]
     [(t-externref) "externref"]
     [(t-exnref) "exnref"]
+    [(t-anyref) "anyref"]
+    [(t-eqref) "eqref"]
+    [(t-i31ref) "i31ref"]
+    [(t-structref) "structref"]
+    [(t-arrayref) "arrayref"]
+    [(t-nullref) "nullref"]
+    [(t-nullfuncref) "nullfuncref"]
+    [(t-nullexternref) "nullexternref"]
     [(t-v128) "v128"]
     [(t-i8x16) "i8x16"]
     [(t-i16x8) "i16x8"]
@@ -234,14 +310,31 @@
     [(t-never) "what never comes back"]
     [(t-str) "a string"]
     [else
-     (if (several? t)
-         (let ([out (text-new c-who)])
-           (for (i 0 (several.count t))
-             (text-byte! out (if i 32 #\())
-             (text-str! out (type-name (i32.load (+ t 4 (shl i 2))))))
-           (text-byte! out #\))
-           (text->str c-who out))
-         "a number")]))
+     (cond
+       [(several? t)
+        (let ([out (text-new c-who)])
+          (for (i 0 (several.count t))
+            (text-byte! out (if i 32 #\())
+            (text-str! out (type-name (i32.load (+ t 4 (shl i 2))))))
+          (text-byte! out #\))
+          (text->str c-who out))]
+       ;; a struct or an array by its name; one that can't be none, and
+       ;; a signature's functions, as they are written
+       [(ref-type? t)
+        (let ([out (text-new c-who)]
+              [d (ref-def t)])
+          (cond
+            [(and d (not (nonnull? t)) (!= (def.kind d) def-sigref))
+             (text-str! out (atom-str c-atoms (def.atom d)))]
+            [else
+             (text-str! out (if (nonnull? t) "(ref " "(ref null "))
+             (text-str! out
+                        (if d
+                            (atom-str c-atoms (def.atom d))
+                            (type-name (nullable-of t))))
+             (text-byte! out #\))])
+          (text->str c-who out))]
+       [else "a number"])]))
 
 ;;; ---------------------------------------------------------------- compiling
 ;;; One program is compiled at a time, in memory that one arena gives:
@@ -290,6 +383,7 @@
   (set! c-table-fns (vec-new who 4))
   (set! table-used 0)
   (set! c-severals (vec-new who 4))
+  (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
   (set! start-fn 0)
   (set! c-exports (vec-new who (size-of export-entry)))
@@ -421,7 +515,8 @@
 (def-record def)
 
 (consts 1 def-fn def-const def-field def-layout def-macro def-global
-        def-sig def-tag def-alias def-table def-elems)
+        def-sig def-tag def-alias def-table def-elems def-struct def-array
+        def-sigref def-accessor)
 
 ;; Returns a new definition of a kind, in the library being loaded: a
 ;; record of `size` bytes, all zeros but for what every one has.
@@ -593,6 +688,182 @@
     (set! (elemdef.count e) count)
     (set! (elemdef.fns e) fns)
     e))
+
+;;; ---------------------------------------------------------------- collected
+;;; What the collector keeps: a struct or an array is made where the
+;;; engine keeps it, and not in the module's memory. It lasts for as
+;;; long as a reference to it does, and is taken back when none is left.
+
+;; What a field of a struct or an element of an array is: its name, an
+;; atom, or 0 of an array's; how it is kept, a type as the module writes
+;; it, which for one narrower than an i32 is #x78 for a byte and #x77
+;; for two; the type of its value as it is read; how one that is
+;; narrower is read, 1 with its sign and 2 without, and 0 for the
+;; others; and whether it can be set, or is given as its struct or
+;; array is made and never after.
+(layout slot [name i32] [storage i32] [type i32] [get i32] [set i32])
+
+;; A struct: the struct that it is a kind of, or 0; its own fields as
+;; written, a list of [name type], which are read when they are first
+;; wanted, since a struct may hold references to itself and to a type
+;; that is defined after it; then all its fields, those of the struct
+;; it is a kind of first, a row of slots. `names` is the operators that
+;; read and set the fields, atoms, which the struct's own name stands
+;; for where names are listed, as a layout's does.
+(def-record structdef
+  [parent i32]
+  [forms i32]
+  [ready i32]
+  [count i32] [slots i32]
+  [fields (bytes vec-bytes)]            ; its fields' names, atoms
+  [names (bytes vec-bytes)])
+
+(func (struct-new [atom i32] [line i32] [parent i32] [forms i32]) -> i32
+  (let ([d (def-new (size-of structdef) def-struct atom line)])
+    (set! (structdef.parent d) parent)
+    (set! (structdef.forms d) forms)
+    (vec-init! (structdef.fields d) c-who 4)
+    (vec-init! (structdef.names d) c-who 4)
+    d))
+
+;; An array: its elements' type as written, and then as a slot.
+(def-record arraydef [form i32] [ready i32] [elem (bytes (size-of slot))])
+
+(func (array-new [atom i32] [line i32] [form i32]) -> i32
+  (let ([d (def-new (size-of arraydef) def-array atom line)])
+    (set! (arraydef.form d) form)
+    d))
+
+;; The operator that reads a field of a struct, and is a place.
+(def-record accessor [struct i32] [at i32])
+
+(func (accessor-new [atom i32] [line i32] [struct i32] [at i32]) -> i32
+  (let ([a (def-new (size-of accessor) def-accessor atom line)])
+    (set! (accessor.struct a) struct)
+    (set! (accessor.at a) at)
+    a))
+
+;; A reference to a function of a signature, (ref null kind): one for
+;; all the signatures that take and return the same, since WebAssembly
+;; tells them apart by nothing else.
+(def-record sigref [params i32] [param-types i32] [result i32])
+
+(var c-sigrefs i32 0)
+
+(func (sigref-of [s i32]) -> i32
+  (for (i 0 (vec-count c-sigrefs))
+    (let ([r (vec-i32 c-sigrefs i)])
+      (when (and (= (sigref.params r) (sig.params s))
+                 (same-types? (sigref.param-types r) (sig.param-types s)
+                              (sig.params s))
+                 (= (sigref.result r) (sig.result s)))
+        (return r))))
+  (let ([r (def-new (size-of sigref) def-sigref (sig.atom s) (sig.line s))])
+    (set! (sigref.lib r) (sig.lib s))
+    (set! (sigref.params r) (sig.params s))
+    (set! (sigref.param-types r) (sig.param-types s))
+    (set! (sigref.result r) (sig.result s))
+    (vec-push-i32! c-sigrefs r)
+    r))
+
+;; Whether a reference of type a is one of type b too, both with none
+;; allowed. Every struct is a structref, and the structs it is a kind
+;; of; every array an arrayref; those and an i31ref are eqrefs, which
+;; can be told apart from one another; and every one of them is an
+;; anyref. A reference to a function of a kind is a funcref. The type of
+;; no reference is every type of its family.
+(func (heap-subtype? [a i32] [b i32]) -> i32
+  (let ([da (ref-def a)]
+        [db (ref-def b)]
+        [ka (if (ref-def a) (def.kind (ref-def a)) 0)])
+    (when (= a b) (return 1))
+    (case b
+      [(t-anyref)
+       (or (one-of ka def-struct def-array)
+           (one-of a t-eqref t-i31ref t-structref t-arrayref t-nullref))]
+      [(t-eqref)
+       (or (one-of ka def-struct def-array)
+           (one-of a t-i31ref t-structref t-arrayref t-nullref))]
+      [(t-structref) (or (= ka def-struct) (= a t-nullref))]
+      [(t-arrayref) (or (= ka def-array) (= a t-nullref))]
+      [(t-i31ref) (= a t-nullref)]
+      [(t-funcref) (or (= ka def-sigref) (= a t-nullfuncref))]
+      [(t-externref) (= a t-nullexternref)]
+      [else
+       (when (= db 0) (return 0))
+       (case (def.kind db)
+         [(def-struct)
+          (when (= a t-nullref) (return 1))
+          (when (= ka def-struct)
+            ;; b is one of the structs that a is a kind of
+            (let ([up (structdef.parent da)])
+              (while up
+                (when (= up db) (return 1))
+                (set! up (structdef.parent up)))))
+          0]
+         [(def-array) (= a t-nullref)]
+         [else (= a t-nullfuncref)])])))
+
+;; Whether a reference of type a is one of type b too. One that may be
+;; none is never one that can't be.
+(func (ref-subtype? [a i32] [b i32]) -> i32
+  (and (or (nonnull? a) (not (nonnull? b)))
+       (heap-subtype? (nullable-of a) (nullable-of b))))
+
+;; Returns the narrowest type that references of types a and b both are,
+;; or 0 if they are of two families.
+(func (ref-join [a i32] [b i32]) -> i32
+  (when (ref-subtype? a b) (return b))
+  (when (ref-subtype? b a) (return a))
+  (let ([na (nullable-of a)]
+        [nb (nullable-of b)]
+        [both (and (nonnull? a) (nonnull? b))]
+        [up (if (and (ref-def a) (= (def.kind (ref-def a)) def-struct))
+                (structdef.parent (ref-def a))
+                0)])
+    ;; the structs that a is a kind of, the nearest first, and then the
+    ;; kinds, the narrowest first
+    (while up
+      (when (heap-subtype? nb (ref-to up))
+        (return (if both (nonnull-of (ref-to up)) (ref-to up))))
+      (set! up (structdef.parent up)))
+    (unroll (k 0 5)
+      (let ([wide (case k
+                    [(0) t-structref]
+                    [(1) t-arrayref]
+                    [(2) t-eqref]
+                    [(3) t-anyref]
+                    [else t-funcref])])
+        (when (and (heap-subtype? na wide) (heap-subtype? nb wide))
+          (return (if both (nonnull-of wide) wide)))))
+    0))
+
+;; Returns the widest type of the family that a reference type is of:
+;; what a test or a cast to the type is given.
+(func (family-top [t i32]) -> i32
+  (let ([n (nullable-of t)]
+        [d (ref-def t)])
+    (cond
+      [(or (and d (= (def.kind d) def-sigref))
+           (one-of n t-funcref t-nullfuncref))
+       t-funcref]
+      [(one-of n t-externref t-nullexternref) t-externref]
+      [(= n t-exnref) t-exnref]
+      [else t-anyref])))
+
+;; Returns the type that the module writes for a type of schwa's, once
+;; the module's types have their numbers: a byte; or, of a reference
+;; that says what it is to, #x63 if it may be none and #x64 if not, with
+;; a type's number above the low eight bits, or a kind's, which is
+;; below 0.
+(func (written-type [t i32]) -> i32
+  (cond
+    [(lanes-type? t) t-v128]
+    [(<u t #x100) t]
+    [(<u t #x200) (bit-or #x64 (shl (- (bit-and t #xff) #x80) 8))]
+    [else
+     (bit-or (if (nonnull? t) #x64 #x63)
+             (shl (def.index (bit-and t -8)) 8))]))
 
 ;; Another name for a type.
 (def-record alias-def [type i32])

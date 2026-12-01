@@ -430,10 +430,11 @@
 ;; listed, as a layout's does.
 (define-record-type structdef
   (fields name (mutable fields) (mutable ready?) names lib seq
-          (mutable id) parent))
+          (mutable id) parent where))
 ;; An array that the collector keeps: its elements' type, the same way.
 (define-record-type arraydef
-  (fields name (mutable elem) (mutable ready?) lib seq (mutable id)))
+  (fields name (mutable elem) (mutable ready?) lib seq (mutable id)
+          where))
 ;; A memory besides the module's own: its pages as the module starts,
 ;; the most it may grow to, or #f, and whether its addresses are i64.
 ;; One that the host gives has the names it is imported by.
@@ -977,7 +978,8 @@
     ;; a number where lanes are wanted is in every lane
     [else
      (when (ref-type? t)
-       (schwa-error "a number is not a reference, and ~a is wanted" t))
+       (schwa-error "a number is not a reference, and ~a is wanted"
+                    (type-label t)))
      (unless (lanes-type? t)
        (schwa-error "a number can't be a ~a~a" t
                     (if (eq? t 'v128)
@@ -1035,9 +1037,9 @@
     [(sigref? t) (format "(ref null ~a)" (sigref-name t))]
     [(nonnull? t)
      (let ([kind (ref-kind t)])
-       (format "(ref ~a)" (if (type-def? kind)
-                              (type-label kind)
-                              kind)))]
+       (format "(ref ~a)" (cond [(sigref? kind) (sigref-name kind)]
+                                [(type-def? kind) (type-label kind)]
+                                [else kind])))]
     [(pair? t) (format "~a" (map type-label t))]
     [else
      (case t
@@ -1147,6 +1149,19 @@
   (guard (c [(not (schwa-error? c)) (schwa-error "~a" (condition-text c))])
     (apply proc args)))
 
+;; The words that are a struct's fields.
+(define *struct-fields* (make-eq-hashtable))
+
+;; A field's word takes what it is a field of, and no more: a record's
+;; address, or a struct.
+(define (field-of-one op operands)
+  (unless (= (length operands) 1)
+    (cond
+      [(hashtable-ref *field-offsets* op #f)
+       (schwa-error "~s takes a record's address" (op-name op))]
+      [(hashtable-ref *struct-fields* op #f)
+       (schwa-error "~s takes a struct" (op-name op))])))
+
 (define *special* (make-eq-hashtable))
 
 (define-syntax define-special
@@ -1195,6 +1210,7 @@
            => (lambda (p) (p form vars hint))]
           [(macro? what) (ex (macro-expand what form) vars hint)]
           [(op? what)
+           (field-of-one what (cdr form))
            (apply-meta (op-proc what)
                        (map (lambda (f) (ex f vars #f)) (cdr form)))]
           [(fn? what) (ex-call what (cdr form) vars)]
@@ -1747,15 +1763,23 @@
 
 ;; Notes that a jump to a block carries t, a type or void. The first
 ;; jump to a block that carries any says what the block's value is; the
-;; other jumps to it, and its end, must leave the same.
+;; other jumps to it, and its end, must leave the same. A reference is
+;; carried as what the block's place wants, where it is of that: the
+;; jumps after it, and the block's end, may then leave another kind of
+;; it, or none.
 (define (label-carry! l t who)
   (let ([had (label-type l)]
+        [hint (label-hint l)]
         [name (id-name (label-key l))])
     (cond
       [(and (label-loop? l) (not (eq? t 'void)))
        (schwa-error "~a: a jump back to the loop ~s carries nothing" who
                     name)]
-      [(not had) (label-type-set! l t)]
+      [(not had)
+       (label-type-set! l (if (and hint (ref-type? t) (ref-type? hint)
+                                   (type-fits? t hint))
+                              hint
+                              t))]
       [(type-fits? t had) (void)]
       [(eq? t 'void)
        (schwa-error "~a: a jump to ~s carries ~a, and this one nothing" who
@@ -2373,7 +2397,10 @@
      d (append
         (if (structdef-parent d) (struct-fields (structdef-parent d)) '())
         (map (lambda (f)
-               (cons (car f) (storage-of (cadr f) (structdef-lib d))))
+               (cons (car f)
+                     (storage-of (cadr f) (structdef-lib d)
+                                 (type-where (structdef-where d)
+                                             (structdef-name d)))))
              (structdef-fields d))))
     (structdef-ready?-set! d #t))
   (structdef-fields d))
@@ -2381,21 +2408,29 @@
 ;; Returns an array's elements, as (storage type get set?).
 (define (array-elem d)
   (unless (arraydef-ready? d)
-    (arraydef-elem-set! d (storage-of (arraydef-elem d) (arraydef-lib d)))
+    (arraydef-elem-set! d (storage-of (arraydef-elem d) (arraydef-lib d)
+                                      (type-where (arraydef-where d)
+                                                  (arraydef-name d))))
     (arraydef-ready?-set! d #t))
   (arraydef-elem d))
+
+;; Returns where a struct or an array is, for a mistake in its types:
+;; they are read when they are first wanted, which is not where they
+;; were written.
+(define (type-where where name)
+  (if where (format "~a: ~a" where name) (format "~a" name)))
 
 ;; Returns what a field or an element of a type is, as written in
 ;; library lib: (storage type get set?). A field narrower than an i32 is
 ;; an i32 as it is read, with its sign or without it, as a layout's is.
 ;; (const type) is one that is given as its struct or array is made, and
-;; never set after.
-(define (storage-of form lib)
+;; never set after. `where` is the type that it is of, for a mistake.
+(define (storage-of form lib where)
   (define (packed storage get)
     (list storage 'i32 get))
   (if (and (pair? form) (eq? (car form) 'const) (pair? (cdr form))
            (null? (cddr form)))
-      (append (list-head (storage-of (cadr form) lib) 3) '(#f))
+      (append (list-head (storage-of (cadr form) lib where) 3) '(#f))
       (append
        (case (and (symbol? form) form)
          [(i8) (packed 'i8 '_s)]
@@ -2403,7 +2438,10 @@
          [(i16) (packed 'i16 '_s)]
          [(u16) (packed 'i16 '_u)]
          [else
-          (let ([t (fluid-let ([*lib* lib] [*cur-fn* #f])
+          ;; read where it was written, whoever is the first to want
+          ;; it: an inline function of another library may be
+          (let ([t (fluid-let ([*lib* lib] [*cur-fn* #f] [*code-lib* #f]
+                               [*cur-where* where] [*cur-forms* '()])
                      (resolve-type form))])
             (list (wasm-type t) t '||))])
        '(#t))))
@@ -3126,6 +3164,7 @@
       [(and what (macro? what))
        (ex `(set! ,(macro-expand what place) ,value) vars hint)]
       [(and what (op? what) (op-setter what))
+       (field-of-one what (cdr place))
        (let* ([operands (map (lambda (f) (ex f vars #f)) (cdr place))]
               [v (ex value vars #f)])
          (apply-meta (op-setter what) (append operands (list v))))]
@@ -3151,6 +3190,8 @@
 ;; import it, it is read-only. Whose code a set! is goes by who wrote
 ;; the global's name.
 (define-special (set! form vars hint)
+  (unless (= (length form) 3)
+    (schwa-error "~a is not (set! place value)" (short-form form)))
   (let ([place (cadr form)] [value (caddr form)])
     (cond
       [(and (pair? place) (named? (car place) 'values))
@@ -4058,13 +4099,13 @@
     (let* ([all (append before (map car fields))]
            [names (map (lambda (f) (sym name "." f)) all)]
            [d (make-structdef name fields #f names *lib* (next-seq!) #f
-                              parent)])
+                              parent *cur-where*)])
       (def! name d)
       (let loop ([names names] [i 0])
         (unless (null? names)
           (let ([who (car names)])
             (def! who
-                  (make-op
+                  (struct-field!
                    who
                    (lambda (s)
                      (let ([f (list-ref (struct-fields d) i)])
@@ -4081,9 +4122,14 @@
                        (ref! d)
                        (make-node `(struct.set ,d ,i ,(co s d who)
                                                ,(co v (caddr f) who))
-                                  'void)))
-                   *lib*)))
+                                  'void))))))
           (loop (cdr names) (+ i 1)))))))
+
+;; Returns the word that reads and sets a struct's field.
+(define (struct-field! who get set)
+  (let ([op (make-op who get set *lib*)])
+    (hashtable-set! *struct-fields* op #t)
+    op))
 
 ;; (array name type) defines an array that the collector keeps, of
 ;; elements of a type: a type as a struct is, of which one is made of
@@ -4093,7 +4139,8 @@
   (unless (= (length form) 3)
     (schwa-error "~a is not (array name type)" (short-form form)))
   (def! (cadr form)
-        (make-arraydef (cadr form) (caddr form) #f *lib* (next-seq!) #f)))
+        (make-arraydef (cadr form) (caddr form) #f *lib* (next-seq!) #f
+                       *cur-where*)))
 
 ;; (memory name pages most) defines a memory besides the module's own:
 ;; so many pages of 64 KB as the module starts, all zero, and the most

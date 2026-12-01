@@ -51,6 +51,10 @@
     [(= type 0) 0]
     [(and (= (form-kind type) kind-symbol) (= (form-atom type) w-never))
      t-never]
+    ;; (ref x) is one type, and not two
+    [(headed? type w-ref) (type-named type line)]
+    [(and (= (form-kind type) kind-pair) (= (form-cdr type) 0))
+     (type-named (form-car type) line)]
     [(= (form-kind type) kind-pair)
      (let ([n (form-length type)]
            [types (mem-alloc c-who (shl n 2))])
@@ -335,6 +339,68 @@
                             (functions-named names line))
                  line)))
 
+;; (struct name [field type] ...) defines a struct that the collector
+;; keeps; (struct name (sub other) [field type] ...) one that is a kind
+;; of another, with that one's fields first and then its own. Its name
+;; is a type, a reference to one or none, and (name.field s) reads a
+;; field and is a place.
+(func (define-struct! [form i32] [line i32])
+  (unless (and (>= (form-length form) 2)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (struct name [field type] ...)"))
+  (let ([name (form-car (form-cdr form))]
+        [fields (form-cdr (form-cdr form))]
+        [parent 0])
+    (when (and fields (= (form-kind (form-car fields)) kind-pair)
+               (= (form-kind (form-car (form-car fields))) kind-symbol)
+               (= (form-atom (form-car (form-car fields))) w-sub))
+      (let ([kind-of (form-car fields)]
+            [p (if (and (= (form-length (form-car fields)) 2)
+                        (= (form-kind (form-car (form-cdr (form-car fields))))
+                           kind-symbol))
+                   (lib-ref c-lib
+                            (form-atom (form-car (form-cdr (form-car
+                                                            fields)))))
+                   0)])
+        (unless (and p (= (def.kind p) def-struct))
+          (fail-at c-path line "a struct is a kind of a struct: (sub name)"))
+        (set! parent p)
+        (set! fields (form-cdr fields))))
+    (let ([d (struct-new (form-atom name) line parent fields)]
+          [f fields])
+      ;; the names of the fields before its own, and then its own
+      (when parent
+        (for (i 0 (vec-count (structdef.fields parent)))
+          (vec-push-i32! (structdef.fields d)
+                         (vec-i32 (structdef.fields parent) i))))
+      (while f
+        (unless (and (= (form-kind (form-car f)) kind-pair)
+                     (= (form-length (form-car f)) 2)
+                     (= (form-kind (form-car (form-car f))) kind-symbol))
+          (fail-at c-path line "a field is [name type]"))
+        (vec-push-i32! (structdef.fields d) (form-atom (form-car (form-car f))))
+        (set! f (form-cdr f)))
+      (lib-define! (form-atom name) d line)
+      (for (i 0 (vec-count (structdef.fields d)))
+        (let ([who (name-atom
+                    (dotted (form-name c-forms name)
+                            (atom-str c-atoms (vec-i32 (structdef.fields d) i))
+                            0))])
+          (vec-push-i32! (structdef.names d) who)
+          (lib-define! who (accessor-new who line d i) line))))))
+
+;; (array name type) defines an array that the collector keeps, of
+;; elements of a type: a type as a struct is, of which one is made of
+;; whatever length is asked for.
+(func (define-array! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (fail-at c-path line "it is (array name type)"))
+  (let ([atom (form-atom (form-car (form-cdr form)))])
+    (lib-define! atom
+                 (array-new atom line (form-car (form-cdr (form-cdr form))))
+                 line)))
+
 ;; (alias name type) gives a type another name.
 (func (define-alias! [form i32] [line i32])
   (unless (and (= (form-length form) 3)
@@ -442,18 +508,35 @@
 ;; (var name type init) defines a global that can be set, by its own
 ;; library's code. Its first value is known as the module is built; a
 ;; string, or what waits for memory, is placed if the module holds the
-;; global.
+;; global. A reference begins as none, and has no init.
 (func (define-var! [form i32] [line i32])
-  (unless (and (= (form-length form) 4)
+  (unless (and (one-of (form-length form) 3 4)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
     (fail-at c-path line "it is (var name type init)"))
   (let ([atom (form-atom (form-car (form-cdr form)))]
         [rest (form-cdr (form-cdr form))]
-        [type (type-named (form-car rest) line)])
-    (lib-define! atom
-                 (gvar-new atom line type
-                           (konst-of atom (form-car (form-cdr rest)) line))
-                 line)))
+        [type (type-named (form-car rest) line)]
+        [init (form-cdr rest)])
+    (cond
+      ;; a reference begins as none
+      [(and (ref-type? type) (= init 0))
+       (when (nonnull? type)
+         (fail-at c-path line
+                  (string-of (str (atom-str c-atoms atom))
+                             " is a global, which begins as none unless "
+                             "it says its first value, and its type can't "
+                             "be none")))
+       (lib-define! atom (gvar-new atom line type 0) line)]
+      [(ref-type? type)
+       (fail-at c-path line
+                (string-of "a global reference's first value is not what "
+                           "the compiler knows yet"))]
+      [(= init 0) (fail-at c-path line "it is (var name type init)")]
+      [else
+       (lib-define! atom
+                    (gvar-new atom line type
+                              (konst-of atom (form-car init) line))
+                    line)])))
 
 ;; Returns a whole number that a definition needs at once: it can't be
 ;; made of what waits for memory to be placed.
@@ -701,6 +784,8 @@
     [(w-host-table) (define-host-table! form line)]
     [(w-elem) (define-elem! form line)]
     [(w-elem-aside) (define-elem-aside! form line)]
+    [(w-struct) (define-struct! form line)]
+    [(w-array) (define-array! form line)]
     [(w-static-assert) (define-static-assert! form line)]
     [(w-export) (define-export! form line)]
     [(w-begin)
@@ -809,8 +894,10 @@
                (string-of (str (lib-label from)) " doesn't export "
                           (str (form-text name)))))
     (vec-push-i32! listed (form-atom name))
-    (when (= (def.kind d) def-layout)
-      (let ([names (layout-def.names d)])
+    (when (one-of (def.kind d) def-layout def-struct)
+      (let ([names (if (= (def.kind d) def-layout)
+                       (layout-def.names d)
+                       (structdef.names d))])
         (for (i 0 (vec-count names))
           (vec-push-i32! listed (vec-i32 names i)))))))
 
@@ -893,8 +980,10 @@
                           (str (form-text name))
                           ", which it neither defines nor imports")))
     (map-put! (lib.exports l) (form-atom name) d)
-    (when (= (def.kind d) def-layout)
-      (let ([names (layout-def.names d)])
+    (when (one-of (def.kind d) def-layout def-struct)
+      (let ([names (if (= (def.kind d) def-layout)
+                       (layout-def.names d)
+                       (structdef.names d))])
         (for (i 0 (vec-count names))
           (let ([field (map-get (lib.scope l) (vec-i32 names i) 0)])
             (when field
@@ -1002,7 +1091,11 @@
 (var reached-globals i32 0)             ; the globals
 (var reached-tags i32 0)                ; the tags
 (var reached-tables i32 0)              ; the tables
-(var reached-elems i32 0)               ; and the elements kept aside
+(var reached-elems i32 0)               ; the elements kept aside
+(var reached-types i32 0)               ; the collector's types
+(var sigrefs-reached i32 0)             ; and of those the signatures
+                                        ; that a reference is to, in the
+                                        ; order they were reached
 
 ;; The number of the module's own table of functions: the tables that
 ;; the host gives come before it.
@@ -1013,11 +1106,27 @@
     (when (= (vec-i32 defs i) d) (return 1)))
   0)
 
+;; Reaches the definitions that a type is a reference to: a struct's,
+;; an array's or a signature's, which the module then holds.
+(func (reach-type! [t i32])
+  (cond
+    [(several? t)
+     (let ([(types n) (type-words t)])
+       (for (i 0 n)
+         (reach-type! (i32.load (+ types (shl i 2))))))]
+    [(ref-def t) (reach! (ref-def t))]))
+
+(func (reach-types! [types i32] [n i32])
+  (for (i 0 n)
+    (reach-type! (i32.load (+ types (shl i 2))))))
+
 (func (reach! [d i32])
   (case (def.kind d)
     [(def-fn)
      (unless (seen? reached d)
        (vec-push-i32! reached d)
+       (reach-types! (fn.param-types d) (fn.params d))
+       (reach-type! (fn.result d))
        (when (fn.empty d)
          (fail (string-of "the hook " (str (atom-str c-atoms (def.atom d)))
                           " is not filled")))
@@ -1029,14 +1138,17 @@
            (reach! (vec-i32 (fn.refs d) i)))))]
     [(def-global)
      (unless (seen? reached-globals d)
-       (vec-push-i32! reached-globals d))]
+       (vec-push-i32! reached-globals d)
+       (reach-type! (gvar.type d)))]
     [(def-tag)
      (unless (seen? reached-tags d)
-       (vec-push-i32! reached-tags d))]
+       (vec-push-i32! reached-tags d)
+       (reach-types! (tagdef.param-types d) (tagdef.params d)))]
     ;; a table, and the functions that are in it as the module starts
     [(def-table)
      (unless (seen? reached-tables d)
        (vec-push-i32! reached-tables d)
+       (reach-type! (tabledef.type d))
        (for (i 0 (vec-count (tabledef.filled d)))
          (let ([p (vec-at (tabledef.filled d) i)])
            (for (k 0 (placed.count p))
@@ -1046,7 +1158,112 @@
        (vec-push-i32! reached-elems d)
        (for (k 0 (elemdef.count d))
          (reach! (i32.load (+ (elemdef.fns d) (shl k 2))))))]
+    ;; a type, and the types that it is made of
+    [(def-struct def-array def-sigref)
+     (unless (seen? reached-types d)
+       (vec-push-i32! reached-types d)
+       (when (= (def.kind d) def-sigref)
+         (vec-push-i32! sigrefs-reached d))
+       (for-each-type d (reach-type!)))]
     [else (nop)]))
+
+;; (for-each-type d (f operand ...)) does (f operand ... type) with each
+;; type that a struct, an array or a signature is made of, in the order
+;; they are said: the struct that a struct is a kind of and then its
+;; fields', an array's elements', a signature's operands' and then its
+;; results'.
+(macro (for-each-type d (f operand ...))
+  (case (def.kind d)
+    [(def-struct)
+     (when (structdef.parent d)
+       (f operand ... (ref-to (structdef.parent d))))
+     (let ([(slots n) (struct-slots d)])
+       (for (k 0 n)
+         (f operand ... (slot.type (+ slots (* k (size-of slot)))))))]
+    [(def-array) (f operand ... (slot.type (array-elem d)))]
+    [else
+     (for (k 0 (sigref.params d))
+       (f operand ... (i32.load (+ (sigref.param-types d) (shl k 2)))))
+     (let ([(words n) (type-words (sigref.result d))])
+       (for (k 0 n)
+         (f operand ... (i32.load (+ words (shl k 2))))))]))
+
+;;; ---------------------------------------------------------------- types
+;;; The collector's types of a module are written in groups: a group is
+;;; the types that refer to one another, around and back, and it comes
+;;; after the groups that it refers to. To the engine a type is its
+;;; group, so two modules that have a type agree on it only if each has
+;;; just what the type needs with it: a group of everything a module has
+;;; would be another type in every module. The groups are found as
+;;; Tarjan finds strongly connected components.
+
+(var the-types i32 0)                   ; the types, in the order given
+(var type-count i32 0)
+(var group-number i32 0)                ; when each was come to, or -1
+(var group-low i32 0)                   ; the earliest it leads back to
+(var group-on i32 0)                    ; whether it is on the stack
+(var group-stack i32 0)
+(var group-top i32 0)
+(var group-next i32 0)
+(var grouped i32 0)                     ; the types in their groups'
+(var grouped-count i32 0)               ; order, and where each group
+(var group-sizes i32 0)                 ; begins: its size there, else -1
+
+;; Where a type is among the types given, or -1.
+(func (type-place [d i32]) -> i32
+  (for (i 0 type-count)
+    (when (= (i32.load (+ the-types (shl i 2))) d) (return i)))
+  -1)
+
+(func (group-visit-type! [from i32] [t i32])
+  (let ([to (if (ref-def t) (type-place (ref-def t)) -1)])
+    (when (>= to 0)
+      (cond
+        [(= (i32.load (+ group-number (shl to 2))) -1)
+         (group-visit! to)
+         (i32.store (+ group-low (shl from 2))
+                    (min (i32.load (+ group-low (shl from 2)))
+                         (i32.load (+ group-low (shl to 2)))))]
+        [(i32.load8_u (+ group-on to))
+         (i32.store (+ group-low (shl from 2))
+                    (min (i32.load (+ group-low (shl from 2)))
+                         (i32.load (+ group-number (shl to 2)))))]))))
+
+(func (group-visit! [i i32])
+  (let ([d (i32.load (+ the-types (shl i 2)))])
+    (i32.store (+ group-number (shl i 2)) group-next)
+    (i32.store (+ group-low (shl i 2)) group-next)
+    (inc! group-next)
+    (i32.store (+ group-stack (shl group-top 2)) i)
+    (inc! group-top)
+    (i32.store8 (+ group-on i) 1)
+    (for-each-type d (group-visit-type! i))
+    ;; a type that leads back to none before it ends a group: the types
+    ;; above it on the stack, in the order they were given
+    (when (= (i32.load (+ group-low (shl i 2)))
+             (i32.load (+ group-number (shl i 2))))
+      (let ([start grouped-count]
+            [top 0])
+        (block done
+          (forever
+            (dec! group-top)
+            (set! top (i32.load (+ group-stack (shl group-top 2))))
+            (i32.store8 (+ group-on top) 0)
+            (i32.store (+ grouped (shl grouped-count 2)) top)
+            (i32.store (+ group-sizes (shl grouped-count 2)) -1)
+            (inc! grouped-count)
+            (when (= top i) (br done))))
+        ;; by where each was among the types given
+        (for (a (+ start 1) grouped-count)
+          (let ([x (i32.load (+ grouped (shl a 2)))]
+                [b a])
+            (while (and (> b start)
+                        (> (i32.load (+ grouped (shl (- b 1) 2))) x))
+              (i32.store (+ grouped (shl b 2))
+                         (i32.load (+ grouped (shl (- b 1) 2))))
+              (dec! b))
+            (i32.store (+ grouped (shl b 2)) x)))
+        (i32.store (+ group-sizes (shl start 2)) (- grouped-count start))))))
 
 ;; Puts definitions in the order they were defined in.
 (func (sort-by-seq! [defs i32])
@@ -1085,7 +1302,8 @@
 (func (written-types [types i32] [n i32]) -> i32
   (let ([out (mem-alloc c-who (max 4 (shl n 2)))])
     (for (i 0 n)
-      (i32.store (+ out (shl i 2)) (wasm-of (i32.load (+ types (shl i 2))))))
+      (i32.store (+ out (shl i 2))
+                 (written-type (i32.load (+ types (shl i 2))))))
     out))
 
 ;; Returns the number in a module of the type of a function that takes
@@ -1098,7 +1316,8 @@
         [words (written-types theirs results)])
     (for (i 0 (vec-count all))
       (let ([t (vec-at all i)])
-        (when (and (= (wasm-type.params t) params)
+        (when (and (= (wasm-type.kind t) #x60)
+                   (= (wasm-type.params t) params)
                    (= (wasm-type.count t) results)
                    (same-types? (wasm-type.param-types t) types params)
                    (same-types? (wasm-type.words t) words results))
@@ -1117,8 +1336,19 @@
 ;; that takes nothing and returns them.
 (func (link-block! [m i32] [i i32])
   (let ([t (i32 (shr-u (instr.a i) 32))])
-    (when t
-      (set! (instr.a i) (i64 (shl (type-index! m 0 0 t) 8))))))
+    (cond
+      [(several? t)
+       (set! (instr.a i) (i64 (shl (type-index! m 0 0 t) 8)))]
+      ;; and one of a reference whose type says what it is to
+      [t (set! (instr.a i) (i64-u (written-type t)))])))
+
+;; Returns what a reference type is to, as an instruction that names it
+;; writes it: the number of a type of the module's, or a kind's number,
+;; which is below 0.
+(func (heap-number [t i32]) -> i64
+  (if (ref-def t)
+      (i64 (def.index (ref-def t)))
+      (i64 (- (bit-and t #xff) #x80))))
 
 ;; Gives the calls through the table and the blocks of several values,
 ;; in a row of instructions, the numbers they are written with: the
@@ -1149,10 +1379,20 @@
                (i64 (type-index! m (sig.params s) (sig.param-types s)
                                  (sig.result s))))
          (set! (instr.b i) (i64 (if t (def.index t) fn-table))))]
-      ;; two tables, or elements and a table
-      [(shape-table-table shape-elem-table)
+      ;; two tables, elements and a table, or two types
+      [(shape-table-table shape-elem-table shape-type-type)
        (set! (instr.a i) (i64 (def.index (i32 (instr.a i)))))
        (set! (instr.b i) (i64 (def.index (i32 (instr.b i)))))]
+      ;; a type, and a field's number or a count
+      [(shape-type-field shape-type-count)
+       (set! (instr.a i) (i64 (def.index (i32 (instr.a i)))))]
+      ;; what a reference is to
+      [(shape-heap)
+       (set! (instr.a i) (heap-number (i32 (instr.a i))))]
+      ;; the types that a select says
+      [(shape-types)
+       (set! (instr.other i)
+             (written-types (instr.other i) (instr.count i)))]
       [else (nop)])
     (set! i (instr.next i))))
 
@@ -1187,7 +1427,7 @@
         [runs (mem-alloc c-who (max 8 (shl n 3)))]
         [count 0])
     (for (i 0 n)
-      (let ([type (wasm-of (i32.load offset=4 (vec-at locals i)))]
+      (let ([type (written-type (i32.load offset=4 (vec-at locals i)))]
             [last (+ runs (shl (- count 1) 3))])
         (if (and count (= (i32.load offset=4 last) type))
             (i32.store last (+ (i32.load last) 1))
@@ -1378,6 +1618,96 @@
             (row-add! first last (num op-call (i64-u start-fn)))))
     first))
 
+;; Writes the collector's types of a module, which come before the
+;; functions' own: the structs and arrays in the order they were
+;; defined in and then the signatures that a reference is to, the last
+;; reached first, each group of those that refer to one another
+;; together. A type has its number before any type is written, since
+;; one may say another's.
+(func (link-types! [m i32])
+  (let ([n (vec-count reached-types)]
+        [at 0])
+    (when (= n 0) (return))
+    (set! the-types (mem-alloc c-who (shl n 2)))
+    (set! type-count n)
+    (sort-by-seq! reached-types)
+    ;; the reaching order is lost to the sort for the structs and the
+    ;; arrays, which is as it should be; the signatures keep theirs
+    (for (i 0 n)
+      (let ([d (vec-i32 reached-types i)])
+        (unless (= (def.kind d) def-sigref)
+          (i32.store (+ the-types (shl at 2)) d)
+          (inc! at))))
+    (for (i (- (vec-count sigrefs-reached) 1) -1 -1)
+      (i32.store (+ the-types (shl at 2)) (vec-i32 sigrefs-reached i))
+      (inc! at))
+    (set! group-number (mem-alloc c-who (shl n 2)))
+    (set! group-low (mem-alloc c-who (shl n 2)))
+    (set! group-on (mem-alloc c-who (max n 8)))
+    (set! group-stack (mem-alloc c-who (shl n 2)))
+    (set! grouped (mem-alloc c-who (shl n 2)))
+    (set! group-sizes (mem-alloc c-who (shl n 2)))
+    (memory.fill group-number -1 (shl n 2))
+    (memory.fill group-on 0 n)
+    (set! group-top 0)
+    (set! group-next 0)
+    (set! grouped-count 0)
+    (for (i 0 n)
+      (when (= (i32.load (+ group-number (shl i 2))) -1)
+        (group-visit! i)))
+    ;; their numbers
+    (for (i 0 n)
+      (set! (def.index (i32.load (+ the-types
+                                    (shl (i32.load (+ grouped (shl i 2)))
+                                         2))))
+            i))
+    (for (i 0 n)
+      (let ([d (i32.load (+ the-types
+                            (shl (i32.load (+ grouped (shl i 2))) 2)))]
+            [t (vec-push! (wasm-module.types m))])
+        (memory.fill t 0 (size-of wasm-type))
+        (set! (wasm-type.group t) (i32.load (+ group-sizes (shl i 2))))
+        (set! (wasm-type.super t) -1)
+        (case (def.kind d)
+          [(def-struct)
+           (let ([(slots count) (struct-slots d)]
+                 [words (mem-alloc c-who (max 8 (shl count 3)))])
+             (for (k 0 count)
+               (let ([f (+ slots (* k (size-of slot)))])
+                 (i32.store (+ words (shl k 3)) (written-type (slot.storage f)))
+                 (i32.store offset=4 (+ words (shl k 3)) (slot.set f))))
+             (set! (wasm-type.kind t) #x5f)
+             (set! (wasm-type.count t) count)
+             (set! (wasm-type.words t) words)
+             ;; a struct that is a kind of another says so, and one
+             ;; that others here are kinds of says that they may be
+             (cond
+               [(structdef.parent d)
+                (set! (wasm-type.sub t) #x50)
+                (set! (wasm-type.super t) (def.index (structdef.parent d)))]
+               [else
+                (for (k 0 n)
+                  (let ([other (i32.load (+ the-types (shl k 2)))])
+                    (when (and (= (def.kind other) def-struct)
+                               (= (structdef.parent other) d))
+                      (set! (wasm-type.sub t) #x50))))]))]
+          [(def-array)
+           (let ([words (mem-alloc c-who 8)]
+                 [f (array-elem d)])
+             (i32.store words (written-type (slot.storage f)))
+             (i32.store offset=4 words (slot.set f))
+             (set! (wasm-type.kind t) #x5e)
+             (set! (wasm-type.count t) 1)
+             (set! (wasm-type.words t) words))]
+          [else
+           (let ([(theirs results) (type-words (sigref.result d))])
+             (set! (wasm-type.kind t) #x60)
+             (set! (wasm-type.params t) (sigref.params d))
+             (set! (wasm-type.param-types t)
+                   (written-types (sigref.param-types d) (sigref.params d)))
+             (set! (wasm-type.count t) results)
+             (set! (wasm-type.words t) (written-types theirs results)))])))))
+
 ;; Returns the module of what the host is given and what that names.
 (func (link) -> i32
   (let ([m (wasm-new c-who)]
@@ -1389,6 +1719,8 @@
     (set! reached-tags (vec-new c-who 4))
     (set! reached-tables (vec-new c-who 4))
     (set! reached-elems (vec-new c-who 4))
+    (set! reached-types (vec-new c-who 4))
+    (set! sigrefs-reached (vec-new c-who 4))
     (when (= (vec-count c-exports) 0)
       (fail "nothing is exposed to the host: the module is empty"))
     ;; from what the host is given, the last said first
@@ -1404,6 +1736,7 @@
     (sort-by-seq! reached-tags)
     (sort-by-seq! reached-tables)
     (sort-by-seq! reached-elems)
+    (link-types! m)
     ;; a global's first value may wait for memory, which is placed now
     (lazy-ok! 1)
     (for (i 0 (vec-count reached-globals))
@@ -1412,11 +1745,16 @@
         (set! (def.index g) i)
         (at-line! (gvar.line g))
         (in-code! (gvar.lib g))
-        (set! (wasm-global.type w) (wasm-of (gvar.type g)))
+        (set! (wasm-global.type w) (written-type (gvar.type g)))
         (set! (wasm-global.mut w) (gvar.mutable g))
         (set! (wasm-global.init w)
-              (konst-instr (gvar.init g) (gvar.type g)
-                           (atom-str c-atoms (def.atom g))))
+              (if (gvar.init g)
+                  (konst-instr (gvar.init g) (gvar.type g)
+                               (atom-str c-atoms (def.atom g)))
+                  ;; a reference, which begins as none
+                  (let ([null (instr-new c-who op-ref.null)])
+                    (set! (instr.a null) (heap-number (gvar.type g)))
+                    null)))
         (in-code! 0)))
     (lazy-ok! 0)
     ;; the functions that the host gives come first, as their numbers
@@ -1454,7 +1792,7 @@
               (set! (wasm-import.module w) (tabledef.module t))
               (set! (wasm-import.name w) (tabledef.field t))
               (set! (wasm-import.kind w) kind-table)
-              (set! (wasm-import.type w) (tabledef.type t))
+              (set! (wasm-import.type w) (written-type (tabledef.type t)))
               (set! (wasm-import.flags w)
                     (bit-or (if (>= (tabledef.most t) 0) 1 0)
                             (if (tabledef.wide t) 4 0)))
@@ -1474,7 +1812,7 @@
         (let ([t (vec-i32 reached-tables i)])
           (unless (tabledef.module t)
             (let ([w (vec-push! (wasm-module.tables m))])
-              (set! (wasm-table.type w) (tabledef.type t))
+              (set! (wasm-table.type w) (written-type (tabledef.type t)))
               (set! (wasm-table.flags w)
                     (bit-or (if (>= (tabledef.most t) 0) 1 0)
                             (if (tabledef.wide t) 4 0)))
@@ -1482,9 +1820,11 @@
               (set! (wasm-table.most w) (max (tabledef.most t) 0)))
             (set! (def.index t) n)
             (inc! n)))))
-    ;; the elements kept aside are the first of the module's elements
+    ;; the elements kept aside are the first of the module's elements,
+    ;; after the one that says which functions a reference is taken of
     (for (i 0 (vec-count reached-elems))
-      (set! (def.index (vec-i32 reached-elems i)) i))
+      (set! (def.index (vec-i32 reached-elems i))
+            (+ i (if (and ref-fns (vec-count ref-fns)) 1 0))))
     ;; the function that fills a shared memory is the last of them
     (when shared-pages
       (let ([pages (/u (+ static-top 65535) 65536)]
@@ -1567,8 +1907,17 @@
                 [(def-table) kind-table]
                 [else kind-global]))
         (set! (wasm-export.index e) (def.index (export-entry.def from)))))
-    ;; the elements: those kept aside; what is in each table as the
-    ;; module starts; and the functions that are values, from place 1 on
+    ;; the elements: the functions that a reference is taken of, which
+    ;; the module says ahead of its code; those kept aside; what is in
+    ;; each table as the module starts; and the functions that are
+    ;; values, from place 1 on
+    (when (and ref-fns (vec-count ref-fns))
+      (let ([e (vec-push! (wasm-module.elems m))])
+        (memory.fill e 0 (size-of wasm-elem))
+        (set! (wasm-elem.flags e) 3)
+        (set! (wasm-elem.count e) (vec-count ref-fns))
+        (set! (wasm-elem.items e)
+              (function-numbers (vec-at ref-fns 0) (vec-count ref-fns)))))
     (for (i 0 (vec-count reached-elems))
       (let ([d (vec-i32 reached-elems i)]
             [e (vec-push! (wasm-module.elems m))])
@@ -1611,6 +1960,7 @@
           [fs (forms-new who atoms)])
       (words-intern! atoms)
       (compiler-new! who atoms fs)
+      (expand-new!)
       (load-prelude!)
       (unless (lib.module (load-source! path source))
         (fail (string-of (str path) " is a library: a build begins from a "
