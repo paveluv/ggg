@@ -38,7 +38,9 @@ and the mouse or the arrow keys move the jar.
 A test is a function of a module of tests, written in schwa and run
 under Node: `(test name ...)` with its `(check ...)`s, or `(test-trap
 name ...)` for what must trap. An exception that a test lets out fails
-it.
+it. `tests/threads.schwa` is a module of its own, since its memory is
+shared: its tests start real threads, which count together and wake
+one another.
 
 A module can also be a program for the command line, which is run with
 arguments and returns a status (`ggg/program.schwa`):
@@ -72,7 +74,8 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
-  browser's (`ggg.js`), and Node's for what needs no screen (`node.mjs`).
+  browser's (`ggg.js`), and Node's for what needs no screen (`node.mjs`,
+  and `node-thread.mjs` for a thread of it).
 - `demo/`: a built copy of the host's page and the modules, to serve.
 - `tests/`, `tools/`.
 
@@ -119,6 +122,7 @@ the same in every library anyone writes; the numbers here leave room
 between them.
 
 - **0**: `base` (`ggg/base.schwa`): memory that lasts a frame, strings.
+  `lock` (`ggg/lock.schwa`): a lock, for threads that share memory.
   `heap` (`ggg/heap.schwa`): blocks of memory taken and given back, and
   arenas. `vec`, `map` and `atoms`: vectors, maps from numbers to
   numbers, and names as numbers, in memory from either. `math`
@@ -127,7 +131,9 @@ between them.
   (`sin4`, `cos4`), some 2.4 times as fast a sine as one at a time.
 - **10**: `host` (`ggg/host.schwa`): the functions the module imports.
   `file` (`ggg/file.schwa`): a file read as a string, a string written
-  as a file.
+  as a file. `thread` and `pool` (`ggg/thread.schwa`,
+  `ggg/pool.schwa`): threads on a memory that they share, and work
+  shared out among them.
 - **20**: `gfx` (`ggg/gfx.schwa`, `ggg/gfx.wgsl`): drawing, as records,
   and the shader that draws them.
 - **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
@@ -145,7 +151,7 @@ up, through a hook: the shell declares `app-draw`, an app defines it,
 and the call between them is a direct one.
 
 A module holds only what its exports to the host reach. Fireflies is
-18.1 KB, about 6 KB of which is the shader's source, and a frame costs
+19.1 KB, about 6 KB of which is the shader's source, and a frame costs
 it about 60 microseconds on the CPU, the host's calls to the GPU
 included.
 
@@ -237,6 +243,50 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   that the catcher frees. A trap is not an exception, and nothing
   catches one. Under `try` is WAT's own `try_table`, whose catches jump
   to blocks: `(try_table (catch mistake found) (catch_all other) ...)`.
+- **Threads.** An app says `(shared-memory 16384)`, the most pages its
+  memory may grow to, and its module is one that several threads run
+  at once. Each thread is an instance of the module of its own, with
+  the one memory that all of them have: so a `var` is a thread's own,
+  and what threads share is in memory. The stack is made for it: the
+  heap is every thread's, under a lock, and each thread has frame
+  memory of its own.
+
+  ```scheme
+  (func (add-squares [from i32] [to i32] [at i32])
+    (let ([sum i64 0])
+      (for (i from to)
+        (inc! sum (* (i64 i) (i64 i))))
+      (drop (i64.atomic.rmw.add at sum))))       ; nobody's sum is lost
+
+  (pool-start! (- (thread-cores) 1))
+  (parallel-for (function range-body add-squares) 0 1000000 total)
+  ```
+
+  - `parallel-for` (`ggg/pool.schwa`) shares a run of numbers out
+    among a pool of threads and whoever asks, in pieces, and returns
+    when all are done. Sines of forty million numbers take 117 ms on
+    one thread and 16 ms on eight. With no pool, or in a module whose
+    memory is its own, whoever asks does all of it: what is written
+    with `parallel-for` runs anywhere.
+  - `(thread-start (function thread-body f) arg)` (`ggg/thread.schwa`)
+    starts a thread that calls `f` with `arg`, for work that is a
+    thread's own to the end.
+  - `(lock! at)` and `(unlock! at)` (`ggg/lock.schwa`) keep what is
+    between them to one thread at a time; a lock is an i32 in memory.
+    A place that threads only add to or swap needs none: WebAssembly's
+    atomic instructions, `(i32.atomic.rmw.add at 1)` and the rest, are
+    each done whole, and `(address-of (rec.field r))` gives one the
+    address of a field. A thread sleeps on a number in memory until
+    another changes it and wakes it.
+  - `(shared-memory?)` is known as the module is built, so what is
+    only for threads costs a module without them nothing: its locks
+    are no code at all.
+
+  The host makes a shared memory and gives it to each thread's
+  instance; the module says the size in a section of its own. Its data
+  is kept aside and put in memory once, by the first instance, so that
+  a thread that starts later doesn't write the module's first values
+  over what has changed since.
 - **Vectors.** A vector is 128 bits that an instruction reads as lanes,
   and its type says which: `f32x4` is four floats, and so are `i8x16`,
   `i16x8`, `i32x4`, `i64x2` and `f64x2` what they say. A `v128` is a
@@ -337,7 +387,9 @@ expander checks operands against and the assembler writes bytes from.
 The tests hold the tables to the outside: the vector instructions'
 numbers to the list the proposals give (`tests/simd-opcodes.txt`), and
 every instruction's operands and result to the engine, which is given a
-module that uses each one once (`tests/instrs.ss`).
+module that uses each one once (`tests/instrs.ss`). The atomic
+instructions' numbers are held to the threads proposal's the same way
+(`tests/atomic-opcodes.txt`).
 
 ### Schwa in schwa
 
@@ -413,11 +465,20 @@ heap's code is not in its module.
 - A tag is the module's own: the host can't be given one, to tell what
   was thrown at it, nor give one for the module to catch.
 - A global can't be a vector.
-- Of WebAssembly, schwa doesn't yet reach: threads, with memory that is
-  shared and its atomic instructions; references and tables beyond a
-  function's place in the one table; memory that is filled from data
-  kept aside (`memory.init`); more than one memory, and memory with
-  64-bit addresses; and the types that the host's collector keeps
-  (structs and arrays). All of it is meant to be reached.
+- Threads run under Node only: the browser's host starts none yet, and
+  a page that shares memory between threads must be served with two
+  headers that GitHub Pages doesn't send.
+- The heap has one lock, which threads that take many small blocks at
+  once will wait on; an arena is the way around it for now. The
+  collections (`vec`, `map`, `atoms`, `text`) are one thread's at a
+  time.
+- A piece of work that throws, or a thread that traps, leaves the pool
+  waiting for it.
+- Of WebAssembly, schwa doesn't yet reach: references and tables beyond
+  a function's place in the one table; data kept aside for a program's
+  own use (`memory.init`; the module's own data is, for threads); more
+  than one memory, and memory with 64-bit addresses; and the types
+  that the host's collector keeps (structs and arrays). All of it is
+  meant to be reached.
 - Schwa's reader is still Chez's, so its numbers, strings and comments
   are written as Scheme's.

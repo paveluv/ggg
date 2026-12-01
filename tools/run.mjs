@@ -3,11 +3,12 @@
 //   node tools/run.mjs out/NAME.wasm [argument ...]
 //
 // The module exports "main" (ggg/program.schwa), which is called once;
-// what it returns is the status this exits with. A trap is a failure,
+// what it returns is the status this exits with, whatever threads the
+// program has started and left asleep. A trap is a failure,
 // and so is an exception that nothing in the module caught: either
 // exits with 70.
 import { readFileSync } from 'node:fs';
-import { nodeImports } from '../host/node.mjs';
+import { nodeInstance } from '../host/node.mjs';
 
 const [path, ...args] = process.argv.slice(2);
 if (!path) {
@@ -15,11 +16,8 @@ if (!path) {
   process.exit(64);
 }
 const module = await WebAssembly.compile(readFileSync(path));
-let exports;
-({ exports } = await WebAssembly.instantiate(
-  module, nodeImports(module, () => exports.memory, args)));
 try {
-  process.exitCode = exports.main();
+  process.exit(nodeInstance(module, args).main());
 } catch (e) {
   if (e instanceof WebAssembly.Exception) {
     console.error(`${path}: it threw, and nothing caught it`);
@@ -28,5 +26,5 @@ try {
   } else {
     throw e;
   }
-  process.exitCode = 70;
+  process.exit(70);
 }

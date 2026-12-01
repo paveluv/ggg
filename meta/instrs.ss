@@ -345,6 +345,90 @@
      => (lambda (row) (number (vector-ref row 0)))]
     [else #f]))
 
+;;; ---------------------------------------------------------------- atomics
+;;; The instructions for memory that threads share: each reads, writes
+;;; or changes a place in it whole, so that no other thread sees it half
+;;; done or changes it in between. Every one is the byte #xfe and then
+;;; its own number, which tests/atomic-opcodes.txt lists as the proposal
+;;; does.
+
+;; name -> #(opcode params result log2-of-alignment). They take a
+;; memarg, whose alignment is the access's own and no other.
+(define *atomic-instrs* (make-eq-hashtable))
+
+(define (atomic! name number params result align)
+  (hashtable-set! *atomic-instrs* name
+                  (vector (list #xfe number) params result align)))
+
+;; a thread sleeps until the number at an address is no longer the one
+;; given, or a time in nanoseconds has passed (-1 is forever): 0 if it
+;; was woken, 1 if the number was another already, 2 if the time
+;; passed. And one wakes up to so many that sleep on an address.
+(atomic! 'memory.atomic.notify #x00 '(i32 i32) 'i32 2)
+(atomic! 'memory.atomic.wait32 #x01 '(i32 i32 i64) 'i32 2)
+(atomic! 'memory.atomic.wait64 #x02 '(i32 i64 i64) 'i32 3)
+(instr! 'atomic.fence '(#xfe #x03 #x00) '() 'void)
+
+;; The seven accesses, in the order their numbers go: the type of the
+;; value, the bits of memory if they are fewer than the type's, and the
+;; alignment.
+(define atomic-widths
+  '((i32 #f 2) (i64 #f 3) (i32 8 0) (i32 16 1) (i64 8 0) (i64 16 1)
+    (i64 32 2)))
+
+;; Defines the seven of one kind, numbered from first: (name type bits)
+;; returns each one's name, and (params type) what it takes.
+(define (atomics! first name params result)
+  (let loop ([ws atomic-widths] [n first])
+    (unless (null? ws)
+      (let ([type (caar ws)] [bits (cadar ws)])
+        (atomic! (name type bits) n (params type) (result type)
+                 (caddar ws))
+        (loop (cdr ws) (+ n 1))))))
+
+(atomics! #x10
+          (lambda (type bits)
+            (if bits
+                (instr-symbol type ".atomic.load" (number->string bits) "_u")
+                (instr-symbol type ".atomic.load")))
+          (lambda (type) '(i32))
+          (lambda (type) type))
+(atomics! #x17
+          (lambda (type bits)
+            (instr-symbol type ".atomic.store"
+                          (if bits (number->string bits) "")))
+          (lambda (type) (list 'i32 type))
+          (lambda (type) 'void))
+
+;; read, changed and written back in one step; what was there is left
+(let loop ([ops '("add" "sub" "and" "or" "xor" "xchg" "cmpxchg")]
+           [first #x1e])
+  (unless (null? ops)
+    (atomics! first
+              (lambda (type bits)
+                (if bits
+                    (instr-symbol type ".atomic.rmw" (number->string bits)
+                                  "." (car ops) "_u")
+                    (instr-symbol type ".atomic.rmw." (car ops))))
+              ;; cmpxchg takes the value it expects, and the new one
+              (lambda (type)
+                (if (string=? (car ops) "cmpxchg")
+                    (list 'i32 type type)
+                    (list 'i32 type)))
+              (lambda (type) type))
+    (loop (cdr ops) (+ first 7))))
+
+;; Returns the number of an atomic instruction, or #f if name is none.
+(define (atomic-number name)
+  (cond
+    [(hashtable-ref *atomic-instrs* name #f)
+     => (lambda (row) (cadr (vector-ref row 0)))]
+    [(hashtable-ref *instrs* name #f)
+     => (lambda (row)
+          (let ([code (vector-ref row 0)])
+            (and (pair? code) (= (car code) #xfe) (cadr code))))]
+    [else #f]))
+
 ;; The opcodes of the instructions that the expander and the assembler
 ;; each handle by themselves, since they have immediates or structure.
 (define plain-opcodes

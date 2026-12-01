@@ -23,9 +23,15 @@
 ;;;
 ;;; Running out of memory is a trap, as is asking a vector for what it
 ;;; doesn't hold: a program that goes on after either is wrong already.
+;;;
+;;; The heap is every thread's: where the module's memory is shared, a
+;;; block is taken and given back under a lock, by whichever thread. An
+;;; arena is one thread's at a time, and takes the lock only for a chunk,
+;;; so a thread that makes much does well to make it in an arena.
 
 (library (ggg heap)
   (layer 0)
+  (import (ggg lock))
   (export heap-alloc heap-free heap-resize
           arena-new arena-alloc arena-reset! arena-free!
           mem-alloc mem-free mem-resize))
@@ -41,13 +47,19 @@
 ;; and how many pages it is.
 (layout page-run [next i32] [pages i32])
 
-(var page-runs i32 0)                   ; the first free run, or 0
+;; What the threads have of the heap between them, besides the classes'
+;; lists: the first free run, or 0, and the heap's lock.
+(layout heap-own [runs i32] [lock i32])
+(buffer heap-cells (size-of heap-own))
+
+(macro (page-runs) (heap-own.runs heap-cells))
+(macro (heap-lock) (address-of (heap-own.lock heap-cells)))
 
 ;; Returns n pages: the end of the first free run that has them, or new
 ;; memory.
 (func (pages-alloc [n i32]) -> i32
   (let ([before 0]
-        [run page-runs])
+        [run (page-runs)])
     (while run
       (when (>=u (page-run.pages run) n)
         (let ([left (- (page-run.pages run) n)])
@@ -55,7 +67,7 @@
               (set! (page-run.pages run) left)
               (if before
                   (set! (page-run.next before) (page-run.next run))
-                  (set! page-runs (page-run.next run))))
+                  (set! (page-runs) (page-run.next run))))
           (return (+ run (shl left 16)))))
       (set! before run)
       (set! run (page-run.next run))))
@@ -66,7 +78,7 @@
 ;; Gives back the n pages at `at`.
 (func (pages-free [at i32] [n i32])
   (let ([before 0]
-        [after page-runs])
+        [after (page-runs)])
     (while (and after (<u after at))
       (set! before after)
       (set! after (page-run.next after)))
@@ -74,7 +86,7 @@
     (set! (page-run.pages at) n)
     (if before
         (set! (page-run.next before) at)
-        (set! page-runs at))
+        (set! (page-runs) at))
     ;; it and the run after it, if they touch, are one run
     (when (and after (= (+ at (shl n 16)) after))
       (inc! (page-run.pages at) (page-run.pages after))
@@ -126,8 +138,8 @@
     (i32.store block 0)
     (i32.store (class-list k) page)))
 
-;; Returns a block of n bytes.
-(func (heap-alloc [n i32]) -> i32
+;; Returns a block of n bytes, the heap being this thread's for now.
+(func (heap-take [n i32]) -> i32
   (when (>u n small-most)
     (return (pages-alloc (pages-of n))))
   (let ([list (class-list (class-of n))])
@@ -137,9 +149,8 @@
       (i32.store list (i32.load block))
       block)))
 
-;; Gives back the block at `at`, of n bytes; 0 is no block, and is left
-;; alone.
-(func (heap-free [at i32] [n i32])
+;; Gives back the block at `at`, of n bytes, the same.
+(func (heap-give [at i32] [n i32])
   (cond
     [(= at 0)]
     [(>u n small-most) (pages-free at (pages-of n))]
@@ -147,6 +158,20 @@
      (let ([list (class-list (class-of n))])
        (i32.store at (i32.load list))
        (i32.store list at))]))
+
+;; Returns a block of n bytes.
+(func (heap-alloc [n i32]) -> i32
+  (lock! (heap-lock))
+  (let ([block (heap-take n)])
+    (unlock! (heap-lock))
+    block))
+
+;; Gives back the block at `at`, of n bytes; 0 is no block, and is left
+;; alone.
+(func (heap-free [at i32] [n i32])
+  (lock! (heap-lock))
+  (heap-give at n)
+  (unlock! (heap-lock)))
 
 ;; Whether blocks of a and of b bytes are the same block.
 (func (same-block? [a i32] [b i32]) -> i32

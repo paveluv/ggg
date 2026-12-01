@@ -440,10 +440,9 @@
 
 ;;; ---------------------------------------------------------------- vectors
 
-;; The vector instructions are those that the proposals list, each with
-;; the number it has there (tests/simd-opcodes.txt), and no others.
-(define simd-listed
-  (call-with-input-file "tests/simd-opcodes.txt"
+;; Returns the instructions that a file lists, as ((name . number) ...).
+(define (listed path)
+  (call-with-input-file path
     (lambda (port)
       (let loop ([rows '()])
         (let ([line (get-line port)])
@@ -460,6 +459,10 @@
                                                (string-length number))
                                     16))
                              rows))))]))))))
+
+;; The vector instructions are those that the proposals list, each with
+;; the number it has there (tests/simd-opcodes.txt), and no others.
+(define simd-listed (listed "tests/simd-opcodes.txt"))
 
 (check "every vector instruction has its number" #f
   (lambda ()
@@ -510,6 +513,53 @@
   '(i8x16.splat 256))
 (check-vector "a shuffle's lanes are of two vectors" "32 lanes" 'v128
   '(i8x16.shuffle 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 32 v v))
+
+;;; ---------------------------------------------------------------- atomics
+
+;; So are the atomic instructions (tests/atomic-opcodes.txt).
+(define atomics-listed (listed "tests/atomic-opcodes.txt"))
+
+(check "every atomic instruction has its number" #f
+  (lambda ()
+    (for-each
+     (lambda (row)
+       (unless (eqv? (atomic-number (car row)) (cdr row))
+         (errorf 'atomics "~s is ~s here, and ~s as listed" (car row)
+                 (atomic-number (car row)) (cdr row))))
+     atomics-listed)))
+
+(check "and there are no others" #f
+  (lambda ()
+    (let ([here (+ (hashtable-size *atomic-instrs*)
+                   (length (filter atomic-number
+                                   (vector->list
+                                    (hashtable-keys *instrs*)))))])
+      (unless (= here (length atomics-listed))
+        (errorf 'atomics "~a atomic instructions here, and ~a listed" here
+                (length atomics-listed))))))
+
+(check-body "an atomic instruction is given what it takes" "wants i64" #f
+  '(drop (i64.atomic.rmw.add n n)))
+(check-body "an atomic load is a place" #f #f
+  '(set! (i32.atomic.load offset=4 n) 1))
+(check "a shared memory's pages are a number of pages" "65536 pages"
+  (lambda ()
+    (library! '(tests meta too-shared) '() '(shared-memory 70000))))
+
+(check-user "whether memory is shared is a function's to ask" "function's"
+  '((ggg math))
+  '(const threaded (shared-memory?)))
+(check-body "and it is known as the module is built" #f 'i32
+  '(if (shared-memory?) (nowhere) 5))
+
+(check-user "a field has an address" #f '((ggg math))
+  '(layout pair [a i32] [b i32])
+  '(func (f [p i32]) -> i32
+     (i32.atomic.rmw.add (address-of (pair.b p)) 1)))
+(check-body "and so has what a load reads" #f 'i32
+  '(address-of (i32.load offset=8 n)))
+(check-body "and nothing else has" "not a place" 'i32
+  '(address-of (+ n 1)))
 
 ;;; ---------------------------------------------------------------- lanes
 

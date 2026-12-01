@@ -4,9 +4,11 @@
 ;;; the meta layer prints is the module's source of truth: what is
 ;;; assembled is what a person reads there, and what any other assembler
 ;;; would be given. It knows the WAT that schwa.ss prints, which is a
-;;; subset: one module; functions, imports of functions, one memory, one
-;;; table of functions and its elements, globals, tags, exports and data;
-;;; and instructions in folded form.
+;;; subset: one module; functions, imports of functions and of a memory,
+;;; one memory, which may be shared, one table of functions and its
+;;; elements, globals, tags, exports, a start, data in memory or kept
+;;; aside, and sections of the module's own; and instructions in folded
+;;; form.
 
 (define (asm-error fmt . args)
   (errorf 'asm "~a" (apply format fmt args)))
@@ -241,14 +243,22 @@
          [of (lambda (kind)
                (filter (lambda (f) (and (pair? f) (eq? (car f) kind)))
                        fields))]
+         [importing (lambda (kind)
+                      (filter (lambda (f) (eq? (car (cadddr f)) kind))
+                              (of 'import)))]
          [imported
           (map (lambda (f)
-                 (unless (eq? (car (cadddr f)) 'func)
-                   (asm-error "only functions are imported: ~s" f))
                  (parse-func (cadddr f)
                              (cons (utf8->string (cadr f))
                                    (utf8->string (caddr f)))))
-               (of 'import))]
+               (importing 'func))]
+         [memory-imports (importing 'memory)]
+         ;; data that is kept aside has a name, or nothing, where data
+         ;; in memory has its address
+         [datas (of 'data)]
+         [data-names (map (lambda (d)
+                            (and (pair? (cdr d)) (wat-id? (cadr d)) (cadr d)))
+                          datas)]
          [defined (map (lambda (f) (parse-func f #f)) (of 'func))]
          [funcs (append imported defined)]
          [func-names (map afunc-name funcs)]
@@ -276,6 +286,18 @@
     (define (func-index x) (index "the function" x func-names))
     (define (global-index x) (index "the global" x global-names))
     (define (tag-index x) (index "the tag" x tag-names))
+    (define (data-index x) (index "the data" x data-names))
+    ;; writes a memory's limits: its pages, its most if it says, and
+    ;; whether it is shared
+    (define (put-limits out parts)
+      (let* ([atoms (filter (lambda (x) (and (symbol? x) (not (wat-id? x))))
+                            parts)]
+             [shared? (and (memq 'shared atoms) #t)]
+             [pages (map parse-int (remq 'shared atoms))])
+        (when (and shared? (null? (cdr pages)))
+          (asm-error "a shared memory says its most pages"))
+        (put-u8 out (cond [shared? 3] [(null? (cdr pages)) 0] [else 1]))
+        (for-each (lambda (n) (put-uleb out n)) pages)))
 
     ;; -- instructions
     (define (put-instr out x locals labels)
@@ -421,6 +443,15 @@
                 (put-opcode (vector-ref row 0))
                 (put-uleb out align)
                 (put-uleb out offset)))]
+        [(hashtable-ref *atomic-instrs* name #f)
+         => (lambda (row)
+              (let-values ([(align offset rest)
+                            (memarg immediates (vector-ref row 3))])
+                (unless (null? rest)
+                  (asm-error "~s is not a memarg" (car rest)))
+                (put-opcode (vector-ref row 0))
+                (put-uleb out align)
+                (put-uleb out offset)))]
         ;; one lane of a vector: after a memarg, if it goes to memory
         [(hashtable-ref *lane-instrs* name #f)
          => (lambda (row)
@@ -456,6 +487,14 @@
                                     (put-uleb out (global-index (one)))]
            [(call return_call) (plain) (put-uleb out (func-index (one)))]
            [(throw) (plain) (put-uleb out (tag-index (one)))]
+           ;; data that is kept aside, put in memory, and let go
+           [(memory.init)
+            (put-opcode '(#xfc 8))
+            (put-uleb out (data-index (one)))
+            (put-u8 out 0)]
+           [(data.drop)
+            (put-opcode '(#xfc 9))
+            (put-uleb out (data-index (one)))]
            [(v128.const)
             ;; a shape, and a number for each of its lanes
             (let ([shape (and (pair? immediates)
@@ -587,7 +626,7 @@
              types)))
          ;; imports
          (put-section
-          out 2 (length imported)
+          out 2 (+ (length imported) (length memory-imports))
           (lambda (out)
             (for-each
              (lambda (f ti)
@@ -595,7 +634,14 @@
                (put-name out (cdr (afunc-import f)))
                (put-u8 out 0)
                (put-uleb out ti))
-             imported (list-head type-indexes (length imported)))))
+             imported (list-head type-indexes (length imported)))
+            (for-each
+             (lambda (m)
+               (put-name out (utf8->string (cadr m)))
+               (put-name out (utf8->string (caddr m)))
+               (put-u8 out 2)
+               (put-limits out (cdr (cadddr m))))
+             memory-imports)))
          ;; functions
          (put-section
           out 3 (length defined)
@@ -620,15 +666,7 @@
          (put-section
           out 5 (length memories)
           (lambda (out)
-            (for-each
-             (lambda (m)
-               (let ([limits (map parse-int
-                                  (filter (lambda (x)
-                                            (and (symbol? x) (not (wat-id? x))))
-                                          (cdr m)))])
-                 (put-u8 out (if (null? (cdr limits)) 0 1))
-                 (for-each (lambda (n) (put-uleb out n)) limits)))
-             memories)))
+            (for-each (lambda (m) (put-limits out (cdr m))) memories)))
          ;; tags
          (put-section
           out 13 (length tags)
@@ -658,6 +696,15 @@
                (put-u8 out (car e))
                (put-uleb out (caddr e)))
              exports)))
+         ;; the function that runs as an instance is made
+         (for-each
+          (lambda (start)
+            (put-u8 out 8)
+            (put-bytes out
+                       (bytes-of
+                        (lambda (out)
+                          (put-uleb out (func-index (cadr start)))))))
+          (of 'start))
          ;; the table's elements: (elem (i32.const at) func $f ...)
          (put-section
           out 9 (length elems)
@@ -670,25 +717,48 @@
                  (put-uleb out (length fs))
                  (for-each (lambda (f) (put-uleb out (func-index f))) fs)))
              elems)))
+         ;; how many pieces of data there are, said ahead of the code
+         ;; that names them
+         (when (exists values data-names)
+           (put-u8 out 12)
+           (put-bytes out
+                      (bytes-of
+                       (lambda (out) (put-uleb out (length datas))))))
          ;; code
          (put-section
           out 10 (length defined)
           (lambda (out)
             (for-each (lambda (code) (put-bytes out code)) codes)))
-         ;; data: each segment's strings, one after another
+         ;; data: each piece's strings, one after another, in memory at
+         ;; its address or kept aside
          (put-section
-          out 11 (length (of 'data))
+          out 11 (length datas)
           (lambda (out)
             (for-each
-             (lambda (d)
-               (put-u8 out 0)
-               (put-const-expr out (cadr d))
-               (put-bytes out
-                          (bytes-of
-                           (lambda (out)
-                             (for-each (lambda (s) (put-bytevector out s))
-                                       (cddr d))))))
-             (of 'data))))
+             (lambda (d name)
+               (let* ([rest (if name (cddr d) (cdr d))]
+                      [aside? (not (and (pair? rest) (pair? (car rest))))])
+                 (cond
+                   [aside? (put-u8 out 1)]
+                   [else (put-u8 out 0)
+                         (put-const-expr out (car rest))])
+                 (put-bytes out
+                            (bytes-of
+                             (lambda (out)
+                               (for-each (lambda (s) (put-bytevector out s))
+                                         (if aside? rest (cdr rest))))))))
+             datas data-names)))
+         ;; the module's own sections: (@custom "name" "bytes")
+         (for-each
+          (lambda (c)
+            (put-u8 out 0)
+            (put-bytes out
+                       (bytes-of
+                        (lambda (out)
+                          (put-name out (utf8->string (cadr c)))
+                          (for-each (lambda (s) (put-bytevector out s))
+                                    (cddr c))))))
+          (of '@custom))
          ;; the functions' and their locals' names, for a debugger
          (put-u8 out 0)
          (put-bytes

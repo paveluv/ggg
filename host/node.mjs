@@ -1,22 +1,53 @@
 // host/node.mjs - Node's host for a module of the stack: what a module
 // can be given where there is no screen. It provides the groups "host"
-// (a log, the time), "args" and "file" of ggg/host.schwa, and stands in
-// for any other function a module imports with one that does nothing,
-// so that a module that draws can still be run for what it computes.
+// (a log, the time), "args", "file" and "thread" of ggg/host.schwa, and
+// stands in for any other function a module imports with one that does
+// nothing, so that a module that draws can still be run for what it
+// computes.
 
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { Worker } from 'node:worker_threads';
+
+// Returns the memory that a module asks to be given, one that its
+// threads share, or undefined if the module makes its own. Such a module
+// says the memory's pages, at first and at most, in a section named
+// "memory".
+export function nodeMemory(module) {
+  const [section] = WebAssembly.Module.customSections(module, 'memory');
+  if (!section) return undefined;
+  const [initial, maximum] =
+    new TextDecoder().decode(section).split(' ').map(Number);
+  return new WebAssembly.Memory({ initial, maximum, shared: true });
+}
+
+// Makes an instance of a compiled module on this host, and returns what
+// it exports. `args` is the arguments a program is run with, as strings;
+// `given` is the memory of the thread that started this one.
+export function nodeInstance(module, args = [], given) {
+  const shared = given ?? nodeMemory(module);
+  let exports;
+  const imports =
+    nodeImports(module, () => shared ?? exports.memory, args, shared);
+  ({ exports } = new WebAssembly.Instance(module, imports));
+  return exports;
+}
 
 // Returns the imports for a compiled module. `memory` is a function that
-// returns the module's memory, which exists only once it is instantiated;
-// `args` is the arguments a program is run with, as strings.
-export function nodeImports(module, memory, args = []) {
+// returns the module's memory, which exists only once it is instantiated
+// if the module makes its own; `shared` is the memory to give a module
+// that asks for one.
+export function nodeImports(module, memory, args = [], shared) {
   const encoded = args.map((a) => new TextEncoder().encode(a));
 
-  // A string in the module's memory: its length, then its UTF-8.
+  // A string in the module's memory: its length, then its UTF-8. Its
+  // bytes are copied out, since a shared memory's can't be decoded where
+  // they are.
   const decoder = new TextDecoder();
   function string(at) {
     const length = new Uint32Array(memory().buffer, at, 1)[0];
-    return decoder.decode(new Uint8Array(memory().buffer, at + 4, length));
+    return decoder.decode(
+      new Uint8Array(memory().buffer, at + 4, length).slice());
   }
 
   const groups = {
@@ -60,10 +91,21 @@ export function nodeImports(module, memory, args = []) {
         }
       },
     },
+    thread: {
+      cores: () => availableParallelism(),
+      // a thread is a worker with an instance of its own, made of the
+      // same module and the same memory (host/node-thread.mjs)
+      start(body, arg) {
+        new Worker(new URL('./node-thread.mjs', import.meta.url), {
+          workerData: { module, memory: shared, args, body, arg },
+        });
+      },
+    },
   };
 
   const imports = {};
   for (const { module: m, name, kind } of WebAssembly.Module.imports(module)) {
+    if (kind === 'memory') (imports[m] ??= {})[name] = shared;
     if (kind !== 'function') continue;
     (imports[m] ??= {})[name] = groups[m]?.[name] ?? (() => 0);
   }

@@ -33,6 +33,8 @@ case "${1:-all}" in
     echo "the engine takes every instruction as the tables have it"
     scheme --script meta/build.ss tests/units.schwa
     node tools/test.mjs out/units.wasm
+    scheme --script meta/build.ss tests/threads.schwa
+    node tools/test.mjs out/threads.wasm
     tests/programs.sh ;;
   demo)
     "$0" all

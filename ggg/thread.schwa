@@ -1,0 +1,57 @@
+;;; ggg/thread.schwa — threads: several runs of the module's code at once,
+;;; on as many of the machine's processors.
+;;;
+;;;   (thread-start (function thread-body f) arg)
+;;;
+;;; starts a thread that calls f with arg, and is over when f returns. A
+;;; thread is an instance of the module of its own, which the host makes:
+;;; it has the module's memory with every other thread, and everything
+;;; else to itself. So:
+;;;
+;;;   - a var is a thread's own, and starts in each as the module says:
+;;;     what one thread sets, another doesn't see;
+;;;   - what threads share is in memory, a buffer or what the heap gave,
+;;;     and its address is what arg is for;
+;;;   - the heap is every thread's, and each has frame memory of its own
+;;;     (heap.schwa, base.schwa);
+;;;   - a place that more than one thread writes is kept by a lock
+;;;     (lock.schwa), or read and written by the atomic instructions,
+;;;     (i32.atomic.rmw.add at 1) and the like, each of which is done
+;;;     whole.
+;;;
+;;; Threads are for a module whose memory is shared, which the app says,
+;;; with the most that the memory may grow to: (shared-memory 16384) is
+;;; a gigabyte. Its host has to be one that can share memory. Work that
+;;; is only to be done sooner by several threads is better shared out
+;;; (pool.schwa), which a module with one thread can do as well.
+
+(library (ggg thread)
+  (layer 10)
+  (import (ggg heap) (ggg base) (ggg host))
+  (export thread-body thread-start thread-cores))
+
+;; What a thread runs: a function of one number, which is most often the
+;; address of what it is to work on.
+(signature (thread-body [arg i32]))
+
+(func (thread-start [body thread-body] [arg i32])
+  (static-assert (shared-memory?)
+                 "a thread needs a module whose memory is shared: \
+                  (shared-memory pages) says that it is")
+  (host-thread-start body arg))
+
+;; Returns how many threads the machine can run at once.
+(func (thread-cores) -> i32
+  (host-thread-cores))
+
+;; What the host calls in a new thread's instance: a function's value is
+;; the same number in every instance of the module. The thread has its
+;; frame memory from the heap, and gives it back as it ends.
+(func (thread-run [body thread-body] [arg i32])
+  (when (shared-memory?)
+    (let ([frame (heap-alloc frame-bytes)])
+      (frame-memory! frame frame-bytes)
+      (thread-body body arg)
+      (heap-free frame frame-bytes))))
+
+(expose "thread" thread-run)

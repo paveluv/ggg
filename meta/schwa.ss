@@ -266,6 +266,7 @@
          (hashtable-ref *instrs* name #f)
          (hashtable-ref *memory-instrs* name #f)
          (hashtable-ref *lane-instrs* name #f)
+         (hashtable-ref *atomic-instrs* name #f)
          (and *lib* (hashtable-ref *prelude* name #f)))
      (schwa-error "~s is schwa's own, and can't be defined" name)]
     [(not *lib*)
@@ -362,7 +363,8 @@
   (and (or (hashtable-ref *special* name #f)
            (hashtable-ref *instrs* name #f)
            (hashtable-ref *memory-instrs* name #f)
-           (hashtable-ref *lane-instrs* name #f))
+           (hashtable-ref *lane-instrs* name #f)
+           (hashtable-ref *atomic-instrs* name #f))
        #t))
 
 ;; Returns what an identifier means among the variables in scope, vars,
@@ -834,6 +836,8 @@
            => (lambda (row) (ex-memory name row (cdr form) vars))]
           [(hashtable-ref *lane-instrs* name #f)
            => (lambda (row) (ex-lane name row (cdr form) vars))]
+          [(hashtable-ref *atomic-instrs* name #f)
+           => (lambda (row) (ex-atomic name row (cdr form) vars))]
           [(assq head vars)
            (schwa-error "~s is a variable, not a function" name)]
           [else (schwa-error "~s is not defined" name)])))))
@@ -984,6 +988,16 @@
                               (if store? (list 'i32 type) '(i32))
                               vars))
            (if store? 'void type))))))
+
+;; An atomic instruction: a memarg, if any, and then its operands, the
+;; address first.
+(define (ex-atomic name row args vars)
+  (let loop ([args args] [memargs '()])
+    (if (and (pair? args) (memarg? (car args)))
+        (loop (cdr args) (cons (id-name (car args)) memargs))
+        (make-node `(,name ,@(reverse memargs)
+                           ,@(ex-args name args (vector-ref row 1) vars))
+                   (vector-ref row 2)))))
 
 ;; An instruction that names a lane of a vector: the lane comes first,
 ;; a number known as the module is built, after the memarg of one that
@@ -1815,7 +1829,14 @@
     (i64.load8_s . i64.store8) (i64.load8_u . i64.store8)
     (i64.load16_s . i64.store16) (i64.load16_u . i64.store16)
     (i64.load32_s . i64.store32) (i64.load32_u . i64.store32)
-    (v128.load . v128.store)))
+    (v128.load . v128.store)
+    (i32.atomic.load . i32.atomic.store)
+    (i64.atomic.load . i64.atomic.store)
+    (i32.atomic.load8_u . i32.atomic.store8)
+    (i32.atomic.load16_u . i32.atomic.store16)
+    (i64.atomic.load8_u . i64.atomic.store8)
+    (i64.atomic.load16_u . i64.atomic.store16)
+    (i64.atomic.load32_u . i64.atomic.store32)))
 
 ;; Stores value through a place, (operator arg ...): an operator with a
 ;; setter, such as a layout's field; a load, whose place is the memory
@@ -2091,6 +2112,57 @@
       (schwa-error "~a is not a layout" (short-form (cadr form))))
     (make-node (layout-def-size d) 'lit)))
 
+;; (shared-memory?) is whether the module's memory is shared between
+;; threads, known as the module is built: an if on it is the branch it
+;; takes, so what is only for threads costs a module without them
+;; nothing. It is a function's to ask: a library read later may yet say
+;; that the memory is shared.
+(define-special (shared-memory? form vars hint)
+  (unless *cur-fn*
+    (schwa-error "shared-memory?: only a function's code asks it"))
+  (make-node (if *shared-memory* 1 0) 'lit))
+
+;; A layout's field's operator -> where the field is in its record.
+(define *field-offsets* (make-eq-hashtable))
+
+;; (address-of place) is where a place is in memory: of a layout's
+;; field, (address-of (rec.x r)), or of what a load reads. It is what an
+;; atomic instruction is given, which takes an address and not a place.
+(define-special (address-of form vars hint)
+  (define (bad)
+    (schwa-error "address-of: ~a is not a place in memory"
+                 (short-form (cdr form))))
+  (unless (and (= (length form) 2) (pair? (cadr form)) (id? (caadr form)))
+    (bad))
+  (let ([place (cadr form)])
+    (let-values ([(what lib) (resolve (car place) '())])
+      (cond
+        [(and what (macro? what))
+         (ex `(address-of ,(macro-expand what place)) vars hint)]
+        [(and what (op? what) (hashtable-ref *field-offsets* what #f))
+         => (lambda (offset)
+              (unless (= (length place) 2) (bad))
+              (ex `(+ ,(cadr place) ,offset) vars 'i32))]
+        ;; a load, plain or atomic: its address, and its offset if it
+        ;; has one
+        [(and (not what)
+              (or (assq (id-name (car place)) load-stores)
+                  (hashtable-ref *memory-instrs* (id-name (car place)) #f)))
+         (let loop ([args (cdr place)] [offset 0])
+           (cond
+             [(and (pair? args) (memarg? (car args)))
+              (let ([s (symbol->string (id-name (car args)))])
+                (loop (cdr args)
+                      (if (and (> (string-length s) 7)
+                               (string=? (substring s 0 7) "offset="))
+                          (string->number
+                           (substring s 7 (string-length s)))
+                          offset)))]
+             [(and (pair? args) (null? (cdr args)))
+              (ex `(+ ,(car args) ,offset) vars 'i32)]
+             [else (bad)]))]
+        [else (bad)]))))
+
 ;; (check test), in a test: leaves the test with the number of this
 ;; check, counted from 1, unless the test holds.
 (define-special (check form vars hint)
@@ -2235,6 +2307,28 @@
   (def! (caadr form)
         (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
                      (next-seq!) #f)))
+
+;;; A module whose memory is shared is one that several threads can run
+;;; at once, each in an instance of its own: the instances have one
+;;; memory between them, which the host makes and gives to each, and
+;;; everything else of the module to themselves. So a var is a thread's
+;;; own, and what threads share is in memory.
+
+;; The most pages that a shared memory may grow to, or #f if the module
+;; has its memory to itself.
+(define *shared-memory* #f)
+
+;; (shared-memory pages) says that the module's memory is shared between
+;; threads, and may grow to that many pages of 64 KB: a shared memory
+;; says its most as it is made. A library that is for threads says it,
+;; and a module that holds the library is of that kind.
+(define-definer (shared-memory form)
+  (want-parts form 1 "(shared-memory pages)")
+  (let ([pages (const-value-now (cadr form) "a memory's most pages")])
+    (unless (and (exact? pages) (integer? pages) (> pages 0)
+                 (<= pages 65536))
+      (schwa-error "a memory is 1 to 65536 pages, not ~s" pages))
+    (set! *shared-memory* (max pages (or *shared-memory* 0)))))
 
 ;; (static-assert test "message"), among a library's definitions as in a
 ;; function: the module isn't built, and the message says why, unless
@@ -2404,16 +2498,17 @@
               (let ([at (align-up at 4)]
                     [bytes (const-value-now (cadr type)
                                             "a field's size")])
-                (def! who
-                      (make-op who
-                               (lambda (p)
-                                 (make-node
-                                  (if (zero? at)
-                                      (co p 'i32 who)
-                                      `(i32.add ,(co p 'i32 who)
-                                                (i32.const ,at)))
-                                  'i32))
-                               #f *lib*))
+                (let ([op (make-op who
+                                   (lambda (p)
+                                     (make-node
+                                      (if (zero? at)
+                                          (co p 'i32 who)
+                                          `(i32.add ,(co p 'i32 who)
+                                                    (i32.const ,at)))
+                                      'i32))
+                                   #f *lib*)])
+                  (hashtable-set! *field-offsets* op at)
+                  (def! who op))
                 (loop (cdr fields) (+ at bytes) (max most 4)
                       (cons who names)))
               (let* ([kind (or (assq type field-kinds)
@@ -2424,18 +2519,20 @@
                      [load (cadddr kind)]
                      [store (car (cddddr kind))]
                      [at (align-up at size)])
-                (def! who
-                      (make-op who
-                               (lambda (p)
-                                 (make-node `(,load ,@(memarg-offset at)
-                                                    ,(co p 'i32 who))
-                                            vt))
-                               (lambda (p v)
-                                 (make-node `(,store ,@(memarg-offset at)
-                                                     ,(co p 'i32 who)
-                                                     ,(co v vt who))
-                                            'void))
-                               *lib*))
+                (let ([op (make-op
+                           who
+                           (lambda (p)
+                             (make-node `(,load ,@(memarg-offset at)
+                                                ,(co p 'i32 who))
+                                        vt))
+                           (lambda (p v)
+                             (make-node `(,store ,@(memarg-offset at)
+                                                 ,(co p 'i32 who)
+                                                 ,(co v vt who))
+                                        'void))
+                           *lib*)])
+                  (hashtable-set! *field-offsets* op at)
+                  (def! who op))
                 (loop (cdr fields) (+ at size) (max most size)
                       (cons who names))))))))
 
@@ -2675,7 +2772,20 @@
      fns)
     (when (or *table-used?* (pair? *table-fns*))
       (field `(table ,(+ 1 (length *table-fns*)) funcref)))
-    (field `(memory (export "memory") ,(memory-pages)))
+    (cond
+      [*shared-memory*
+       (when (> (memory-pages) *shared-memory*)
+         (schwa-error "the module lays out ~a pages of memory, and its \
+                       shared memory is ~a at most"
+                      (memory-pages) *shared-memory*))
+       ;; the host makes the memory, of the size that the module says in
+       ;; a section of its own, and gives it to every thread's instance
+       (field `(import "host" "memory"
+                       (memory ,(memory-pages) ,*shared-memory* shared)))
+       (field `(export "memory" (memory 0)))
+       (field `(@custom "memory"
+                        ,(format "~a ~a" (memory-pages) *shared-memory*)))]
+      [else (field `(memory (export "memory") ,(memory-pages)))])
     (for-each
      (lambda (g)
        (let ([init (lit->wat (gvar-init g) (gvar-type g))])
@@ -2747,14 +2857,65 @@
                        (display id port)
                        (loop (cdr fns) (+ at 1 (string-length id))))))))
       (line ")"))
-    (for-each
-     (lambda (s)
-       (line "  (data (i32.const " (car s) ")")
-       (for-each (lambda (piece) (line "    " (wat-string piece)))
-                 (data-pieces (cdr s)))
-       (line "  )"))
-     (reverse *segments*))
+    (if *shared-memory*
+        (print-shared-data port (reverse *segments*))
+        (for-each
+         (lambda (s)
+           (line "  (data (i32.const " (car s) ")")
+           (for-each (lambda (piece) (line "    " (wat-string piece)))
+                     (data-pieces (cdr s)))
+           (line "  )"))
+         (reverse *segments*)))
     (line ")")))
+
+;; Where a shared memory says how far it is filled: 0 not yet, 1 being
+;; filled, 2 filled. The memory below 16 is no definition's.
+(define memory-filled 8)
+
+;; Writes the data of a module whose memory is shared. The data is kept
+;; aside, and not put in memory as an instance is made, which would
+;; write over what the threads at work have changed: the module's start
+;; puts it there, in the first instance only. An instance that finds
+;; another filling the memory waits for it.
+(define (print-shared-data port segments)
+  (define (field x)
+    (display "  " port)
+    (wat-write x 2 0 port)
+    (newline port))
+  (let ([names (map (lambda (i) (sym "$data." i))
+                    (iota (length segments)))]
+        [flag `(i32.const ,memory-filled)])
+    (newline port)
+    (display "  ;; the memory, filled once\n" port)
+    (field
+     `(func $memory:fill
+        (if (i32.atomic.rmw.cmpxchg ,flag (i32.const 0) (i32.const 1))
+            (then
+             (loop $filling
+               (if (i32.ne (i32.atomic.load ,flag) (i32.const 2))
+                   (then
+                    (drop (memory.atomic.wait32 ,flag (i32.const 1)
+                                                (i64.const -1)))
+                    (br $filling)))))
+            (else
+             ,@(map (lambda (name s)
+                      `(memory.init ,name (i32.const ,(car s)) (i32.const 0)
+                                    (i32.const ,(bytevector-length (cdr s)))))
+                    names segments)
+             (i32.atomic.store ,flag (i32.const 2))
+             (drop (memory.atomic.notify ,flag (i32.const -1)))))
+        ,@(map (lambda (name) `(data.drop ,name)) names)))
+    (field '(start $memory:fill))
+    (for-each
+     (lambda (name s)
+       (display (format "  (data ~a\n" name) port)
+       (for-each (lambda (piece)
+                   (display "    " port)
+                   (display (wat-string piece) port)
+                   (newline port))
+                 (data-pieces (cdr s)))
+       (display "  )\n" port))
+     names segments)))
 
 ;; How many characters wat-string writes for byte b.
 (define (wat-byte-width b)

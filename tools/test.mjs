@@ -4,13 +4,11 @@
 // is Node's (host/node.mjs): files and a log are real, and what would
 // draw does nothing.
 import { readFileSync } from 'node:fs';
-import { nodeImports } from '../host/node.mjs';
+import { nodeInstance } from '../host/node.mjs';
 
 const path = process.argv[2] ?? 'out/tests.wasm';
 const module = await WebAssembly.compile(readFileSync(path));
-let exports;
-({ exports } = await WebAssembly.instantiate(
-  module, nodeImports(module, () => exports.memory)));
+const exports = nodeInstance(module);
 let failed = 0, ran = 0;
 for (const [name, f] of Object.entries(exports)) {
   const trap = name.startsWith('trap:');

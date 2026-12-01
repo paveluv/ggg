@@ -6,7 +6,7 @@
 ;;;   static   a buffer at a fixed address, laid out as a module is built
 ;;;            (buffer, data, a string written in the code);
 ;;;   frame    bytes handed out here and taken back all at once, when the
-;;;            next frame begins;
+;;;            next frame begins. Each thread has its own;
 ;;;   heap     blocks that are asked for and given back as a program
 ;;;            runs, and arenas of them (heap.schwa). A program that
 ;;;            needs none has none of it.
@@ -14,7 +14,7 @@
 (library (ggg base)
   (layer 0)
   (import (ggg heap))
-  (export frame-reset! frame-alloc
+  (export frame-reset! frame-alloc frame-memory! frame-bytes
           str-len str-byte str-bytes str-span str=? str-is? str-make
           bytes-hash
           sb-begin sb-byte sb-str sb-int sb-end string-of))
@@ -23,12 +23,25 @@
 
 (const frame-bytes 65536)
 (buffer frame-arena frame-bytes)
-(const frame-end (+ frame-arena frame-bytes))
+
+;; A thread's frame memory is its own: where it begins and ends, and
+;; where the next bytes come from. The first thread's is the buffer. A
+;; thread that is started is given another (frame-memory!), since its
+;; variables begin as the module says, and would have it use the first
+;; thread's.
+(var frame-from i32 frame-arena)
+(var frame-end i32 (+ frame-arena frame-bytes))
 (var frame-top i32 frame-arena)
+
+;; Makes the `bytes` bytes at `at` this thread's frame memory.
+(func (frame-memory! [at i32] [bytes i32])
+  (set! frame-from at)
+  (set! frame-end (+ at bytes))
+  (set! frame-top at))
 
 ;; Takes back everything the frame handed out.
 (func (frame-reset!)
-  (set! frame-top frame-arena))
+  (set! frame-top frame-from))
 
 ;; Returns the address of n bytes that last until the next frame, at a
 ;; multiple of 8. Asking for more than a frame has is a mistake in the

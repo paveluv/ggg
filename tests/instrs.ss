@@ -37,6 +37,12 @@
                           `(,name offset=8 ,@(operands 2)))
                 (function '(i32) type `(,name offset=8 ,@(operands 1))))))
         (sorted *memory-instrs*))
+   (map (lambda (name)
+          (let ([row (hashtable-ref *atomic-instrs* name #f)])
+            (function (vector-ref row 1) (vector-ref row 2)
+                      `(,name offset=8
+                              ,@(operands (length (vector-ref row 1)))))))
+        (sorted *atomic-instrs*))
    ;; the last lane that each has
    (map (lambda (name)
           (let ([row (hashtable-ref *lane-instrs* name #f)])
