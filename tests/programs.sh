@@ -7,7 +7,15 @@
 # - tests/read-forms.schwa reads every file of schwa in the tree with the
 #   compiler's own reader, and what it reads must be what Chez's reader
 #   reads of the same file (tests/forms.ss), to the bit; and of a file
-#   with a mistake in it, it must say the mistake and return 1.
+#   with a mistake in it, it must say the mistake and return 1;
+# - tests/recode.schwa reads every module that is in out/ by then into
+#   a tree with the compiler's own decoder, and writes the tree with its
+#   encoder: what it writes must be the bytes it read, which the
+#   compiler that Chez runs assembled;
+# - a session (tools/repl.mjs) is sent tests/session.schwa, a statement
+#   at a time, and must answer what tests/session.txt says: functions
+#   that are defined again, mistakes that change nothing, libraries
+#   imported as it goes, a library's hook filled.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -35,6 +43,17 @@ for file in $(find . -name '*.schwa' -not -path './out/*' | sort); do
 done
 echo "schwa's reader and Chez's agree on $files files"
 
+# floats: the hard ones, and a few thousand drawn
+scheme --script tests/floats.ss out/floats.schwa
+node tools/run.mjs out/read-forms.wasm out/floats.schwa out/forms-schwa.txt
+scheme --script tests/forms.ss out/floats.schwa out/forms-chez.txt
+if ! cmp -s out/forms-schwa.txt out/forms-chez.txt; then
+  echo "FAIL the readers differ on a float:"
+  diff out/forms-schwa.txt out/forms-chez.txt | head -4 | cut -c1-200
+  exit 1
+fi
+echo "and on $(wc -l < out/floats.schwa) floats, each read to the nearest"
+
 printf '(a\n  (b c\n' > out/mistake.txt
 status=0
 said="$(node tools/run.mjs out/read-forms.wasm out/mistake.txt \
@@ -45,3 +64,38 @@ if [ "$status" != 1 ] || [ "$said" != "$wanted" ]; then
   exit 1
 fi
 echo "a mistake in what is read is said, with its file and line"
+
+scheme --script meta/build.ss tests/recode.schwa
+files=0
+for file in out/*.wasm; do
+  files=$((files + 1))
+  node tools/run.mjs out/recode.wasm "$file" out/again.bin
+  if ! cmp -s "$file" out/again.bin; then
+    echo "FAIL $file is not what it is read and written again as:"
+    cmp "$file" out/again.bin | head -2
+    exit 1
+  fi
+done
+echo "schwa's decoder and encoder give $files modules back, to the byte"
+
+printf 'not a module' > out/mistake.bin
+status=0
+said="$(node tools/run.mjs out/recode.wasm out/mistake.bin out/again.bin)" \
+  || status=$?
+if [ "$status" != 1 ] || [ "$said" != "out/mistake.bin:4: the bytes are \
+no module" ]; then
+  echo "FAIL bytes that are no module: status $status, and it said: $said"
+  exit 1
+fi
+echo "and bytes that are no module are said to be none"
+
+node tools/repl.mjs "(ggg base)" "(ggg math)" < tests/session.schwa \
+  > out/session.txt 2>&1
+if ! cmp -s out/session.txt tests/session.txt; then
+  echo "FAIL the session answers otherwise than tests/session.txt:"
+  diff out/session.txt tests/session.txt | head -6 | cut -c1-200
+  exit 1
+fi
+echo "a session answers $(grep -c '^> ' tests/session.txt) statements \
+as it should"
+

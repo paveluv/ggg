@@ -208,7 +208,21 @@
   (binary 'copysign (lambda (a b) (if (< b 0) (- (abs a)) (abs a)))
           #f 'copysign #f a b))
 
-(define-op (abs x) (unary 'abs abs #f 'abs x))
+;; abs of a float or of a vector is an instruction; of a whole number,
+;; a choice between it and what it is taken from 0, the number being
+;; worked out once.
+(define-op (abs x)
+  (let ([t (common-type 'abs (list x))])
+    (if (int-type? t)
+        (let* ([w (co x t 'abs)]
+               [name (and (not (simple? w)) (new-local! 'abs t))]
+               [v (if name `(local.get ,name) w)]
+               [zero `(,(sym t ".const") 0)])
+          (make-node `(%seq ,@(if name `((local.set ,name ,w)) '())
+                            (select ,v (,(sym t ".sub") ,zero ,v)
+                                    (,(sym t ".ge_s") ,v ,zero)))
+                     t))
+        (unary 'abs abs #f 'abs x))))
 (define-op (sqrt x) (unary 'sqrt lit-sqrt #f 'sqrt x))
 (define-op (floor x) (unary 'floor floor #f 'floor x))
 (define-op (ceil x) (unary 'ceil ceiling #f 'ceil x))

@@ -299,6 +299,11 @@
          [gc-types (map (lambda (t) (list (cadr t) (caddr t)))
                         (append (apply append (map cdr (of 'rec)))
                                 (of 'type)))]
+         ;; how many types each group of them has, a type that is
+         ;; written by itself being a group of one: a type is its
+         ;; group, to the engine
+         [gc-groups (append (map (lambda (r) (length (cdr r))) (of 'rec))
+                            (map (lambda (t) 1) (of 'type)))]
          [types '()])
     ;; the index of a type, (parameter-types . result-types), added to
     ;; the types if it is new
@@ -880,20 +885,32 @@
            [codes (map (lambda (f)
                          (bytes-of (lambda (out) (put-code out f))))
                        defined)]
-           [unused #f])
+           ;; where each group of the collector's types begins among
+           ;; them, with how many it has
+           [group-starts (let loop ([groups gc-groups] [i 0])
+                           (if (null? groups)
+                               '()
+                               (cons (cons i (car groups))
+                                     (loop (cdr groups) (+ i (car groups))))))]
+           [type-at 0])
       (bytes-of
        (lambda (out)
          (put-bytevector out #vu8(0 #x61 #x73 #x6d 1 0 0 0))
-         ;; types: the collector's, as one group that may refer to one
-         ;; another, and then the functions'
+         ;; types: the collector's, in the groups they are written in,
+         ;; each of types that refer to one another, and then the
+         ;; functions'
          (put-section
-          out 1 (+ (if (null? gc-types) 0 1) (length types))
+          out 1 (+ (length gc-groups) (length types))
           (lambda (out)
             (unless (null? gc-types)
-              (put-u8 out #x4e)
-              (put-uleb out (length gc-types))
               (for-each
                (lambda (t)
+                 ;; the type that begins a group says how many it has
+                 (let ([group (assv type-at group-starts)])
+                   (when group
+                     (put-u8 out #x4e)
+                     (put-uleb out (cdr group))))
+                 (set! type-at (+ type-at 1))
                  (let comp ([what (cadr t)])
                    (case (car what)
                      ;; (sub $other what) is a kind of another, and

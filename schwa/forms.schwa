@@ -27,12 +27,8 @@
           form-car form-cdr form-line form-set-cdr! form-length
           form-dump!))
 
-(const kind-nil 0)
-(const kind-symbol 1)
-(const kind-int 2)
-(const kind-float 3)
-(const kind-string 4)
-(const kind-pair 5)
+(consts 0
+  kind-nil kind-symbol kind-int kind-float kind-string kind-pair)
 
 (layout forms
   [who i32]                             ; who gives the forms' memory

@@ -1,0 +1,37 @@
+;;; tests/recode.schwa — a program that reads a module, a .wasm file,
+;;; into a tree with the compiler's decoder (schwa/decode.schwa) and
+;;; writes the tree out again with its encoder (schwa/encode.schwa).
+;;; What it writes must be the bytes it read, for every module that the
+;;; compiler Chez runs has built (./build test): the encoder then writes
+;;; what that compiler's assembler writes, and the decoder reads it.
+;;;
+;;;   node tools/run.mjs out/recode.wasm out/units.wasm out/again.wasm
+
+(module (tests recode)
+  (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
+          (ggg program)
+          (schwa fail) (schwa wasm) (schwa decode) (schwa encode)))
+
+;; Reads the module at path, and writes it again to the file at `to`.
+(func (recode [path i32] [to i32])
+  (let ([bytes (file-string 0 path)])
+    (when (= bytes 0)
+      (fail (string-of (str path) " can't be read")))
+    (let ([a (arena-new)]
+          [m (wasm-decode a (str-span bytes) path)]
+          [out (text-new 0)])
+      (wasm-encode m out)
+      (unless (file-save to (text->str 0 out))
+        (fail "the module can't be written")))))
+
+;; A mistake, in the arguments or in what is read, is said, and the
+;; status is 1.
+(func (main) -> i32
+  (try
+    (when (!= (arg-count) 2)
+      (fail "recode takes a module to read and a file to write"))
+    (recode (arg 0 0) (arg 0 1))
+    0
+    (catch (mistake message path at)
+      (host-log (mistake-text message path at))
+      1)))

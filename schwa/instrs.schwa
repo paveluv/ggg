@@ -1,0 +1,418 @@
+;;; schwa/instrs.schwa — WebAssembly's instructions as a table: each
+;;; one's name, the bytes that say it, and the shape of what follows
+;;; those in a module. The encoder writes a module from the table and
+;;; the decoder reads one by it, so the two can't differ about what an
+;;; instruction is; tests/meta.ss holds the names and the bytes to the
+;;; tables of the compiler that Chez runs (meta/instrs.ss), which are
+;;; held to the engine and to the proposals' own lists.
+;;;
+;;; An instruction is a number here, its row: (instr-name op) is its
+;;; name, a string; (instr-code op) its bytes, one byte as it is, or a
+;;; first byte times 65536 and then the number that follows it; and
+;;; (instr-shape op) the shape of its immediates. op-<name> is the row
+;;; of the instruction of that name: op-i32.add, op-local.get.
+;;; (instr-of code) is the row of the instruction that the bytes say,
+;;; or -1.
+
+(library (schwa instrs)
+  (layer 100)
+  (import (ggg base))
+  (export instr-name instr-code instr-shape instr-of op-count
+          ;; the shapes
+          shape-none shape-label shape-func shape-type shape-local
+          shape-global shape-table shape-elem shape-data shape-memory
+          shape-tag shape-type-table shape-type-field shape-type-count
+          shape-type-data shape-type-elem shape-type-type
+          shape-table-table shape-elem-table shape-data-memory
+          shape-memory2 shape-block shape-if shape-try shape-labels
+          shape-memarg shape-memarg-lane shape-lane shape-i32 shape-i64
+          shape-f32 shape-f64 shape-bytes16 shape-heap shape-cast
+          shape-types shape-zero))
+
+;;; ---------------------------------------------------------------- shapes
+;;; What follows an instruction's own bytes. An index is a number of a
+;;; thing of the module's, written in as few bytes as it takes.
+
+(consts 0
+  shape-none
+  ;; one index: of a block around it, counted outward; a function; a
+  ;; type; a variable; a global; a table; elements kept aside; data
+  ;; kept aside; a memory; a tag
+  shape-label shape-func shape-type shape-local shape-global shape-table
+  shape-elem shape-data shape-memory shape-tag
+  ;; two indexes, in the order they are written
+  shape-type-table shape-type-field shape-type-count shape-type-data
+  shape-type-elem shape-type-type shape-table-table shape-elem-table
+  shape-data-memory shape-memory2
+  ;; a block: its result's type, its instructions, and its end; an if
+  ;; has an else too, and a try_table what it catches
+  shape-block shape-if shape-try
+  shape-labels                          ; br_table's, the last for the rest
+  shape-memarg                          ; an alignment and an offset
+  shape-memarg-lane                     ; those and a lane
+  shape-lane                            ; a lane, one byte
+  shape-i32 shape-i64                   ; a whole number, with its sign
+  shape-f32 shape-f64                   ; a float's bits
+  shape-bytes16                         ; a vector's bytes, or sixteen lanes
+  shape-heap                            ; what a reference is to
+  shape-cast                            ; flags, a label, and two of those
+  shape-types                           ; a select's types
+  shape-zero                            ; a byte that is 0
+  shapes-end)
+
+;;; ---------------------------------------------------------------- the table
+
+;; (instructions [name code shape] ...) defines the table: each name's
+;; op-<name>, in the order written and exported, and the three rows that
+;; an op finds its name, its code and its shape in.
+(macro (instructions [name code shape] ...)
+  (consts 0 op-<name> ... op-count)
+  (export op-<name> ...)
+  (data instr-names i32 "<name>" ...)
+  (data instr-codes i32 code ...)
+  (data instr-shapes u8 shape-<shape> ...))
+
+(instructions
+  [unreachable #x00 none] [nop #x01 none] [block #x02 block] [loop #x03 block]
+  [if #x04 if] [throw #x08 tag] [throw_ref #x0a none] [br #x0c label]
+  [br_if #x0d label] [br_table #x0e labels] [return #x0f none]
+  [call #x10 func] [call_indirect #x11 type-table] [return_call #x12 func]
+  [return_call_indirect #x13 type-table] [call_ref #x14 type]
+  [return_call_ref #x15 type] [drop #x1a none] [select #x1b none]
+  [select.typed #x1c types] [try_table #x1f try] [local.get #x20 local]
+  [local.set #x21 local] [local.tee #x22 local] [global.get #x23 global]
+  [global.set #x24 global] [table.get #x25 table] [table.set #x26 table]
+  [i32.load #x28 memarg] [i64.load #x29 memarg] [f32.load #x2a memarg]
+  [f64.load #x2b memarg] [i32.load8_s #x2c memarg] [i32.load8_u #x2d memarg]
+  [i32.load16_s #x2e memarg] [i32.load16_u #x2f memarg]
+  [i64.load8_s #x30 memarg] [i64.load8_u #x31 memarg]
+  [i64.load16_s #x32 memarg] [i64.load16_u #x33 memarg]
+  [i64.load32_s #x34 memarg] [i64.load32_u #x35 memarg]
+  [i32.store #x36 memarg] [i64.store #x37 memarg] [f32.store #x38 memarg]
+  [f64.store #x39 memarg] [i32.store8 #x3a memarg] [i32.store16 #x3b memarg]
+  [i64.store8 #x3c memarg] [i64.store16 #x3d memarg] [i64.store32 #x3e memarg]
+  [memory.size #x3f memory] [memory.grow #x40 memory] [i32.const #x41 i32]
+  [i64.const #x42 i64] [f32.const #x43 f32] [f64.const #x44 f64]
+  [i32.eqz #x45 none] [i32.eq #x46 none] [i32.ne #x47 none]
+  [i32.lt_s #x48 none] [i32.lt_u #x49 none] [i32.gt_s #x4a none]
+  [i32.gt_u #x4b none] [i32.le_s #x4c none] [i32.le_u #x4d none]
+  [i32.ge_s #x4e none] [i32.ge_u #x4f none] [i64.eqz #x50 none]
+  [i64.eq #x51 none] [i64.ne #x52 none] [i64.lt_s #x53 none]
+  [i64.lt_u #x54 none] [i64.gt_s #x55 none] [i64.gt_u #x56 none]
+  [i64.le_s #x57 none] [i64.le_u #x58 none] [i64.ge_s #x59 none]
+  [i64.ge_u #x5a none] [f32.eq #x5b none] [f32.ne #x5c none]
+  [f32.lt #x5d none] [f32.gt #x5e none] [f32.le #x5f none] [f32.ge #x60 none]
+  [f64.eq #x61 none] [f64.ne #x62 none] [f64.lt #x63 none] [f64.gt #x64 none]
+  [f64.le #x65 none] [f64.ge #x66 none] [i32.clz #x67 none]
+  [i32.ctz #x68 none] [i32.popcnt #x69 none] [i32.add #x6a none]
+  [i32.sub #x6b none] [i32.mul #x6c none] [i32.div_s #x6d none]
+  [i32.div_u #x6e none] [i32.rem_s #x6f none] [i32.rem_u #x70 none]
+  [i32.and #x71 none] [i32.or #x72 none] [i32.xor #x73 none]
+  [i32.shl #x74 none] [i32.shr_s #x75 none] [i32.shr_u #x76 none]
+  [i32.rotl #x77 none] [i32.rotr #x78 none] [i64.clz #x79 none]
+  [i64.ctz #x7a none] [i64.popcnt #x7b none] [i64.add #x7c none]
+  [i64.sub #x7d none] [i64.mul #x7e none] [i64.div_s #x7f none]
+  [i64.div_u #x80 none] [i64.rem_s #x81 none] [i64.rem_u #x82 none]
+  [i64.and #x83 none] [i64.or #x84 none] [i64.xor #x85 none]
+  [i64.shl #x86 none] [i64.shr_s #x87 none] [i64.shr_u #x88 none]
+  [i64.rotl #x89 none] [i64.rotr #x8a none] [f32.abs #x8b none]
+  [f32.neg #x8c none] [f32.ceil #x8d none] [f32.floor #x8e none]
+  [f32.trunc #x8f none] [f32.nearest #x90 none] [f32.sqrt #x91 none]
+  [f32.add #x92 none] [f32.sub #x93 none] [f32.mul #x94 none]
+  [f32.div #x95 none] [f32.min #x96 none] [f32.max #x97 none]
+  [f32.copysign #x98 none] [f64.abs #x99 none] [f64.neg #x9a none]
+  [f64.ceil #x9b none] [f64.floor #x9c none] [f64.trunc #x9d none]
+  [f64.nearest #x9e none] [f64.sqrt #x9f none] [f64.add #xa0 none]
+  [f64.sub #xa1 none] [f64.mul #xa2 none] [f64.div #xa3 none]
+  [f64.min #xa4 none] [f64.max #xa5 none] [f64.copysign #xa6 none]
+  [i32.wrap_i64 #xa7 none] [i32.trunc_f32_s #xa8 none]
+  [i32.trunc_f32_u #xa9 none] [i32.trunc_f64_s #xaa none]
+  [i32.trunc_f64_u #xab none] [i64.extend_i32_s #xac none]
+  [i64.extend_i32_u #xad none] [i64.trunc_f32_s #xae none]
+  [i64.trunc_f32_u #xaf none] [i64.trunc_f64_s #xb0 none]
+  [i64.trunc_f64_u #xb1 none] [f32.convert_i32_s #xb2 none]
+  [f32.convert_i32_u #xb3 none] [f32.convert_i64_s #xb4 none]
+  [f32.convert_i64_u #xb5 none] [f32.demote_f64 #xb6 none]
+  [f64.convert_i32_s #xb7 none] [f64.convert_i32_u #xb8 none]
+  [f64.convert_i64_s #xb9 none] [f64.convert_i64_u #xba none]
+  [f64.promote_f32 #xbb none] [i32.reinterpret_f32 #xbc none]
+  [i64.reinterpret_f64 #xbd none] [f32.reinterpret_i32 #xbe none]
+  [f64.reinterpret_i64 #xbf none] [i32.extend8_s #xc0 none]
+  [i32.extend16_s #xc1 none] [i64.extend8_s #xc2 none]
+  [i64.extend16_s #xc3 none] [i64.extend32_s #xc4 none] [ref.null #xd0 heap]
+  [ref.is_null #xd1 none] [ref.func #xd2 func] [ref.eq #xd3 none]
+  [ref.as_non_null #xd4 none] [br_on_null #xd5 label]
+  [br_on_non_null #xd6 label] [struct.new #xfb0000 type]
+  [struct.new_default #xfb0001 type] [struct.get #xfb0002 type-field]
+  [struct.get_s #xfb0003 type-field] [struct.get_u #xfb0004 type-field]
+  [struct.set #xfb0005 type-field] [array.new #xfb0006 type]
+  [array.new_default #xfb0007 type] [array.new_fixed #xfb0008 type-count]
+  [array.new_data #xfb0009 type-data] [array.new_elem #xfb000a type-elem]
+  [array.get #xfb000b type] [array.get_s #xfb000c type]
+  [array.get_u #xfb000d type] [array.set #xfb000e type]
+  [array.len #xfb000f none] [array.fill #xfb0010 type]
+  [array.copy #xfb0011 type-type] [array.init_data #xfb0012 type-data]
+  [array.init_elem #xfb0013 type-elem] [ref.test #xfb0014 heap]
+  [ref.test.null #xfb0015 heap] [ref.cast #xfb0016 heap]
+  [ref.cast.null #xfb0017 heap] [br_on_cast #xfb0018 cast]
+  [br_on_cast_fail #xfb0019 cast] [any.convert_extern #xfb001a none]
+  [extern.convert_any #xfb001b none] [ref.i31 #xfb001c none]
+  [i31.get_s #xfb001d none] [i31.get_u #xfb001e none]
+  [i32.trunc_sat_f32_s #xfc0000 none] [i32.trunc_sat_f32_u #xfc0001 none]
+  [i32.trunc_sat_f64_s #xfc0002 none] [i32.trunc_sat_f64_u #xfc0003 none]
+  [i64.trunc_sat_f32_s #xfc0004 none] [i64.trunc_sat_f32_u #xfc0005 none]
+  [i64.trunc_sat_f64_s #xfc0006 none] [i64.trunc_sat_f64_u #xfc0007 none]
+  [memory.init #xfc0008 data-memory] [data.drop #xfc0009 data]
+  [memory.copy #xfc000a memory2] [memory.fill #xfc000b memory]
+  [table.init #xfc000c elem-table] [elem.drop #xfc000d elem]
+  [table.copy #xfc000e table-table] [table.grow #xfc000f table]
+  [table.size #xfc0010 table] [table.fill #xfc0011 table]
+  [v128.load #xfd0000 memarg] [v128.load8x8_s #xfd0001 memarg]
+  [v128.load8x8_u #xfd0002 memarg] [v128.load16x4_s #xfd0003 memarg]
+  [v128.load16x4_u #xfd0004 memarg] [v128.load32x2_s #xfd0005 memarg]
+  [v128.load32x2_u #xfd0006 memarg] [v128.load8_splat #xfd0007 memarg]
+  [v128.load16_splat #xfd0008 memarg] [v128.load32_splat #xfd0009 memarg]
+  [v128.load64_splat #xfd000a memarg] [v128.store #xfd000b memarg]
+  [v128.const #xfd000c bytes16] [i8x16.shuffle #xfd000d bytes16]
+  [i8x16.swizzle #xfd000e none] [i8x16.splat #xfd000f none]
+  [i16x8.splat #xfd0010 none] [i32x4.splat #xfd0011 none]
+  [i64x2.splat #xfd0012 none] [f32x4.splat #xfd0013 none]
+  [f64x2.splat #xfd0014 none] [i8x16.extract_lane_s #xfd0015 lane]
+  [i8x16.extract_lane_u #xfd0016 lane] [i8x16.replace_lane #xfd0017 lane]
+  [i16x8.extract_lane_s #xfd0018 lane] [i16x8.extract_lane_u #xfd0019 lane]
+  [i16x8.replace_lane #xfd001a lane] [i32x4.extract_lane #xfd001b lane]
+  [i32x4.replace_lane #xfd001c lane] [i64x2.extract_lane #xfd001d lane]
+  [i64x2.replace_lane #xfd001e lane] [f32x4.extract_lane #xfd001f lane]
+  [f32x4.replace_lane #xfd0020 lane] [f64x2.extract_lane #xfd0021 lane]
+  [f64x2.replace_lane #xfd0022 lane] [i8x16.eq #xfd0023 none]
+  [i8x16.ne #xfd0024 none] [i8x16.lt_s #xfd0025 none]
+  [i8x16.lt_u #xfd0026 none] [i8x16.gt_s #xfd0027 none]
+  [i8x16.gt_u #xfd0028 none] [i8x16.le_s #xfd0029 none]
+  [i8x16.le_u #xfd002a none] [i8x16.ge_s #xfd002b none]
+  [i8x16.ge_u #xfd002c none] [i16x8.eq #xfd002d none] [i16x8.ne #xfd002e none]
+  [i16x8.lt_s #xfd002f none] [i16x8.lt_u #xfd0030 none]
+  [i16x8.gt_s #xfd0031 none] [i16x8.gt_u #xfd0032 none]
+  [i16x8.le_s #xfd0033 none] [i16x8.le_u #xfd0034 none]
+  [i16x8.ge_s #xfd0035 none] [i16x8.ge_u #xfd0036 none]
+  [i32x4.eq #xfd0037 none] [i32x4.ne #xfd0038 none] [i32x4.lt_s #xfd0039 none]
+  [i32x4.lt_u #xfd003a none] [i32x4.gt_s #xfd003b none]
+  [i32x4.gt_u #xfd003c none] [i32x4.le_s #xfd003d none]
+  [i32x4.le_u #xfd003e none] [i32x4.ge_s #xfd003f none]
+  [i32x4.ge_u #xfd0040 none] [f32x4.eq #xfd0041 none] [f32x4.ne #xfd0042 none]
+  [f32x4.lt #xfd0043 none] [f32x4.gt #xfd0044 none] [f32x4.le #xfd0045 none]
+  [f32x4.ge #xfd0046 none] [f64x2.eq #xfd0047 none] [f64x2.ne #xfd0048 none]
+  [f64x2.lt #xfd0049 none] [f64x2.gt #xfd004a none] [f64x2.le #xfd004b none]
+  [f64x2.ge #xfd004c none] [v128.not #xfd004d none] [v128.and #xfd004e none]
+  [v128.andnot #xfd004f none] [v128.or #xfd0050 none] [v128.xor #xfd0051 none]
+  [v128.bitselect #xfd0052 none] [v128.any_true #xfd0053 none]
+  [v128.load8_lane #xfd0054 memarg-lane]
+  [v128.load16_lane #xfd0055 memarg-lane]
+  [v128.load32_lane #xfd0056 memarg-lane]
+  [v128.load64_lane #xfd0057 memarg-lane]
+  [v128.store8_lane #xfd0058 memarg-lane]
+  [v128.store16_lane #xfd0059 memarg-lane]
+  [v128.store32_lane #xfd005a memarg-lane]
+  [v128.store64_lane #xfd005b memarg-lane] [v128.load32_zero #xfd005c memarg]
+  [v128.load64_zero #xfd005d memarg] [f32x4.demote_f64x2_zero #xfd005e none]
+  [f64x2.promote_low_f32x4 #xfd005f none] [i8x16.abs #xfd0060 none]
+  [i8x16.neg #xfd0061 none] [i8x16.popcnt #xfd0062 none]
+  [i8x16.all_true #xfd0063 none] [i8x16.bitmask #xfd0064 none]
+  [i8x16.narrow_i16x8_s #xfd0065 none] [i8x16.narrow_i16x8_u #xfd0066 none]
+  [f32x4.ceil #xfd0067 none] [f32x4.floor #xfd0068 none]
+  [f32x4.trunc #xfd0069 none] [f32x4.nearest #xfd006a none]
+  [i8x16.shl #xfd006b none] [i8x16.shr_s #xfd006c none]
+  [i8x16.shr_u #xfd006d none] [i8x16.add #xfd006e none]
+  [i8x16.add_sat_s #xfd006f none] [i8x16.add_sat_u #xfd0070 none]
+  [i8x16.sub #xfd0071 none] [i8x16.sub_sat_s #xfd0072 none]
+  [i8x16.sub_sat_u #xfd0073 none] [f64x2.ceil #xfd0074 none]
+  [f64x2.floor #xfd0075 none] [i8x16.min_s #xfd0076 none]
+  [i8x16.min_u #xfd0077 none] [i8x16.max_s #xfd0078 none]
+  [i8x16.max_u #xfd0079 none] [f64x2.trunc #xfd007a none]
+  [i8x16.avgr_u #xfd007b none] [i16x8.extadd_pairwise_i8x16_s #xfd007c none]
+  [i16x8.extadd_pairwise_i8x16_u #xfd007d none]
+  [i32x4.extadd_pairwise_i16x8_s #xfd007e none]
+  [i32x4.extadd_pairwise_i16x8_u #xfd007f none] [i16x8.abs #xfd0080 none]
+  [i16x8.neg #xfd0081 none] [i16x8.q15mulr_sat_s #xfd0082 none]
+  [i16x8.all_true #xfd0083 none] [i16x8.bitmask #xfd0084 none]
+  [i16x8.narrow_i32x4_s #xfd0085 none] [i16x8.narrow_i32x4_u #xfd0086 none]
+  [i16x8.extend_low_i8x16_s #xfd0087 none]
+  [i16x8.extend_high_i8x16_s #xfd0088 none]
+  [i16x8.extend_low_i8x16_u #xfd0089 none]
+  [i16x8.extend_high_i8x16_u #xfd008a none] [i16x8.shl #xfd008b none]
+  [i16x8.shr_s #xfd008c none] [i16x8.shr_u #xfd008d none]
+  [i16x8.add #xfd008e none] [i16x8.add_sat_s #xfd008f none]
+  [i16x8.add_sat_u #xfd0090 none] [i16x8.sub #xfd0091 none]
+  [i16x8.sub_sat_s #xfd0092 none] [i16x8.sub_sat_u #xfd0093 none]
+  [f64x2.nearest #xfd0094 none] [i16x8.mul #xfd0095 none]
+  [i16x8.min_s #xfd0096 none] [i16x8.min_u #xfd0097 none]
+  [i16x8.max_s #xfd0098 none] [i16x8.max_u #xfd0099 none]
+  [i16x8.avgr_u #xfd009b none] [i16x8.extmul_low_i8x16_s #xfd009c none]
+  [i16x8.extmul_high_i8x16_s #xfd009d none]
+  [i16x8.extmul_low_i8x16_u #xfd009e none]
+  [i16x8.extmul_high_i8x16_u #xfd009f none] [i32x4.abs #xfd00a0 none]
+  [i32x4.neg #xfd00a1 none] [i32x4.all_true #xfd00a3 none]
+  [i32x4.bitmask #xfd00a4 none] [i32x4.extend_low_i16x8_s #xfd00a7 none]
+  [i32x4.extend_high_i16x8_s #xfd00a8 none]
+  [i32x4.extend_low_i16x8_u #xfd00a9 none]
+  [i32x4.extend_high_i16x8_u #xfd00aa none] [i32x4.shl #xfd00ab none]
+  [i32x4.shr_s #xfd00ac none] [i32x4.shr_u #xfd00ad none]
+  [i32x4.add #xfd00ae none] [i32x4.sub #xfd00b1 none]
+  [i32x4.mul #xfd00b5 none] [i32x4.min_s #xfd00b6 none]
+  [i32x4.min_u #xfd00b7 none] [i32x4.max_s #xfd00b8 none]
+  [i32x4.max_u #xfd00b9 none] [i32x4.dot_i16x8_s #xfd00ba none]
+  [i32x4.extmul_low_i16x8_s #xfd00bc none]
+  [i32x4.extmul_high_i16x8_s #xfd00bd none]
+  [i32x4.extmul_low_i16x8_u #xfd00be none]
+  [i32x4.extmul_high_i16x8_u #xfd00bf none] [i64x2.abs #xfd00c0 none]
+  [i64x2.neg #xfd00c1 none] [i64x2.all_true #xfd00c3 none]
+  [i64x2.bitmask #xfd00c4 none] [i64x2.extend_low_i32x4_s #xfd00c7 none]
+  [i64x2.extend_high_i32x4_s #xfd00c8 none]
+  [i64x2.extend_low_i32x4_u #xfd00c9 none]
+  [i64x2.extend_high_i32x4_u #xfd00ca none] [i64x2.shl #xfd00cb none]
+  [i64x2.shr_s #xfd00cc none] [i64x2.shr_u #xfd00cd none]
+  [i64x2.add #xfd00ce none] [i64x2.sub #xfd00d1 none]
+  [i64x2.mul #xfd00d5 none] [i64x2.eq #xfd00d6 none] [i64x2.ne #xfd00d7 none]
+  [i64x2.lt_s #xfd00d8 none] [i64x2.gt_s #xfd00d9 none]
+  [i64x2.le_s #xfd00da none] [i64x2.ge_s #xfd00db none]
+  [i64x2.extmul_low_i32x4_s #xfd00dc none]
+  [i64x2.extmul_high_i32x4_s #xfd00dd none]
+  [i64x2.extmul_low_i32x4_u #xfd00de none]
+  [i64x2.extmul_high_i32x4_u #xfd00df none] [f32x4.abs #xfd00e0 none]
+  [f32x4.neg #xfd00e1 none] [f32x4.sqrt #xfd00e3 none]
+  [f32x4.add #xfd00e4 none] [f32x4.sub #xfd00e5 none]
+  [f32x4.mul #xfd00e6 none] [f32x4.div #xfd00e7 none]
+  [f32x4.min #xfd00e8 none] [f32x4.max #xfd00e9 none]
+  [f32x4.pmin #xfd00ea none] [f32x4.pmax #xfd00eb none]
+  [f64x2.abs #xfd00ec none] [f64x2.neg #xfd00ed none]
+  [f64x2.sqrt #xfd00ef none] [f64x2.add #xfd00f0 none]
+  [f64x2.sub #xfd00f1 none] [f64x2.mul #xfd00f2 none]
+  [f64x2.div #xfd00f3 none] [f64x2.min #xfd00f4 none]
+  [f64x2.max #xfd00f5 none] [f64x2.pmin #xfd00f6 none]
+  [f64x2.pmax #xfd00f7 none] [i32x4.trunc_sat_f32x4_s #xfd00f8 none]
+  [i32x4.trunc_sat_f32x4_u #xfd00f9 none]
+  [f32x4.convert_i32x4_s #xfd00fa none] [f32x4.convert_i32x4_u #xfd00fb none]
+  [i32x4.trunc_sat_f64x2_s_zero #xfd00fc none]
+  [i32x4.trunc_sat_f64x2_u_zero #xfd00fd none]
+  [f64x2.convert_low_i32x4_s #xfd00fe none]
+  [f64x2.convert_low_i32x4_u #xfd00ff none]
+  [i8x16.relaxed_swizzle #xfd0100 none]
+  [i32x4.relaxed_trunc_f32x4_s #xfd0101 none]
+  [i32x4.relaxed_trunc_f32x4_u #xfd0102 none]
+  [i32x4.relaxed_trunc_f64x2_s_zero #xfd0103 none]
+  [i32x4.relaxed_trunc_f64x2_u_zero #xfd0104 none]
+  [f32x4.relaxed_madd #xfd0105 none] [f32x4.relaxed_nmadd #xfd0106 none]
+  [f64x2.relaxed_madd #xfd0107 none] [f64x2.relaxed_nmadd #xfd0108 none]
+  [i8x16.relaxed_laneselect #xfd0109 none]
+  [i16x8.relaxed_laneselect #xfd010a none]
+  [i32x4.relaxed_laneselect #xfd010b none]
+  [i64x2.relaxed_laneselect #xfd010c none] [f32x4.relaxed_min #xfd010d none]
+  [f32x4.relaxed_max #xfd010e none] [f64x2.relaxed_min #xfd010f none]
+  [f64x2.relaxed_max #xfd0110 none] [i16x8.relaxed_q15mulr_s #xfd0111 none]
+  [i16x8.relaxed_dot_i8x16_i7x16_s #xfd0112 none]
+  [i32x4.relaxed_dot_i8x16_i7x16_add_s #xfd0113 none]
+  [memory.atomic.notify #xfe0000 memarg]
+  [memory.atomic.wait32 #xfe0001 memarg]
+  [memory.atomic.wait64 #xfe0002 memarg] [atomic.fence #xfe0003 zero]
+  [i32.atomic.load #xfe0010 memarg] [i64.atomic.load #xfe0011 memarg]
+  [i32.atomic.load8_u #xfe0012 memarg] [i32.atomic.load16_u #xfe0013 memarg]
+  [i64.atomic.load8_u #xfe0014 memarg] [i64.atomic.load16_u #xfe0015 memarg]
+  [i64.atomic.load32_u #xfe0016 memarg] [i32.atomic.store #xfe0017 memarg]
+  [i64.atomic.store #xfe0018 memarg] [i32.atomic.store8 #xfe0019 memarg]
+  [i32.atomic.store16 #xfe001a memarg] [i64.atomic.store8 #xfe001b memarg]
+  [i64.atomic.store16 #xfe001c memarg] [i64.atomic.store32 #xfe001d memarg]
+  [i32.atomic.rmw.add #xfe001e memarg] [i64.atomic.rmw.add #xfe001f memarg]
+  [i32.atomic.rmw8.add_u #xfe0020 memarg]
+  [i32.atomic.rmw16.add_u #xfe0021 memarg]
+  [i64.atomic.rmw8.add_u #xfe0022 memarg]
+  [i64.atomic.rmw16.add_u #xfe0023 memarg]
+  [i64.atomic.rmw32.add_u #xfe0024 memarg]
+  [i32.atomic.rmw.sub #xfe0025 memarg] [i64.atomic.rmw.sub #xfe0026 memarg]
+  [i32.atomic.rmw8.sub_u #xfe0027 memarg]
+  [i32.atomic.rmw16.sub_u #xfe0028 memarg]
+  [i64.atomic.rmw8.sub_u #xfe0029 memarg]
+  [i64.atomic.rmw16.sub_u #xfe002a memarg]
+  [i64.atomic.rmw32.sub_u #xfe002b memarg]
+  [i32.atomic.rmw.and #xfe002c memarg] [i64.atomic.rmw.and #xfe002d memarg]
+  [i32.atomic.rmw8.and_u #xfe002e memarg]
+  [i32.atomic.rmw16.and_u #xfe002f memarg]
+  [i64.atomic.rmw8.and_u #xfe0030 memarg]
+  [i64.atomic.rmw16.and_u #xfe0031 memarg]
+  [i64.atomic.rmw32.and_u #xfe0032 memarg] [i32.atomic.rmw.or #xfe0033 memarg]
+  [i64.atomic.rmw.or #xfe0034 memarg] [i32.atomic.rmw8.or_u #xfe0035 memarg]
+  [i32.atomic.rmw16.or_u #xfe0036 memarg]
+  [i64.atomic.rmw8.or_u #xfe0037 memarg]
+  [i64.atomic.rmw16.or_u #xfe0038 memarg]
+  [i64.atomic.rmw32.or_u #xfe0039 memarg] [i32.atomic.rmw.xor #xfe003a memarg]
+  [i64.atomic.rmw.xor #xfe003b memarg] [i32.atomic.rmw8.xor_u #xfe003c memarg]
+  [i32.atomic.rmw16.xor_u #xfe003d memarg]
+  [i64.atomic.rmw8.xor_u #xfe003e memarg]
+  [i64.atomic.rmw16.xor_u #xfe003f memarg]
+  [i64.atomic.rmw32.xor_u #xfe0040 memarg]
+  [i32.atomic.rmw.xchg #xfe0041 memarg] [i64.atomic.rmw.xchg #xfe0042 memarg]
+  [i32.atomic.rmw8.xchg_u #xfe0043 memarg]
+  [i32.atomic.rmw16.xchg_u #xfe0044 memarg]
+  [i64.atomic.rmw8.xchg_u #xfe0045 memarg]
+  [i64.atomic.rmw16.xchg_u #xfe0046 memarg]
+  [i64.atomic.rmw32.xchg_u #xfe0047 memarg]
+  [i32.atomic.rmw.cmpxchg #xfe0048 memarg]
+  [i64.atomic.rmw.cmpxchg #xfe0049 memarg]
+  [i32.atomic.rmw8.cmpxchg_u #xfe004a memarg]
+  [i32.atomic.rmw16.cmpxchg_u #xfe004b memarg]
+  [i64.atomic.rmw8.cmpxchg_u #xfe004c memarg]
+  [i64.atomic.rmw16.cmpxchg_u #xfe004d memarg]
+  [i64.atomic.rmw32.cmpxchg_u #xfe004e memarg])
+
+(inline (instr-name [op i32]) -> i32
+  (i32.load (+ instr-names (shl op 2))))
+
+(inline (instr-code [op i32]) -> i32
+  (i32.load (+ instr-codes (shl op 2))))
+
+(inline (instr-shape [op i32]) -> i32
+  (i32.load8_u (+ instr-shapes op)))
+
+;;; ---------------------------------------------------------------- by code
+;;; The other way: a code's row, found in a table for each first byte
+;;; that begins more than one instruction, and one for the rest. The
+;;; tables are filled the first time one is asked for.
+
+(const prefix-codes 512)                ; more than any first byte has
+
+(buffer plain-ops (* 2 256))
+(buffer fb-ops (* 2 prefix-codes))
+(buffer fc-ops (* 2 prefix-codes))
+(buffer fd-ops (* 2 prefix-codes))
+(buffer fe-ops (* 2 prefix-codes))
+(var by-code-ready i32 0)
+
+;; Returns the table for the codes that begin with a byte, or 0.
+(func (ops-of [first i32]) -> i32
+  (case first
+    [(0) plain-ops]
+    [(#xfb) fb-ops]
+    [(#xfc) fc-ops]
+    [(#xfd) fd-ops]
+    [(#xfe) fe-ops]
+    [else 0]))
+
+(func (by-code-fill!)
+  (memory.fill plain-ops #xff (* 2 256))
+  (memory.fill fb-ops #xff (* 2 prefix-codes))
+  (memory.fill fc-ops #xff (* 2 prefix-codes))
+  (memory.fill fd-ops #xff (* 2 prefix-codes))
+  (memory.fill fe-ops #xff (* 2 prefix-codes))
+  (for (op 0 op-count)
+    (let ([code (instr-code op)])
+      (i32.store16 (+ (ops-of (shr-u code 16)) (shl (bit-and code #xffff) 1))
+                   op)))
+  (set! by-code-ready 1))
+
+;; Returns the instruction that a code says, or -1 if it says none.
+(func (instr-of [code i32]) -> i32
+  (unless by-code-ready (by-code-fill!))
+  (let ([ops (ops-of (shr-u code 16))]
+        [rest (bit-and code #xffff)])
+    (when (or (= ops 0) (>= rest (if (= ops plain-ops) 256 prefix-codes)))
+      (return -1))
+    (let ([op (i32.load16_u (+ ops (shl rest 1)))])
+      (if (= op #xffff) -1 op))))

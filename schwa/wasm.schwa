@@ -1,0 +1,206 @@
+;;; schwa/wasm.schwa — a module as a tree: what the compiler makes of a
+;;; program before it is bytes, and what bytes are read back into. The
+;;; encoder (encode.schwa) writes one as a module's bytes, and the
+;;; decoder (decode.schwa) reads a module's bytes into one.
+;;;
+;;; A module is rows of records, one row for each kind of thing it has,
+;;; in the order that numbers them: its types, what it imports, its
+;;; functions, tables, memories, tags and globals, what it exports, its
+;;; elements and its data. A function's code is a row of instructions.
+;;;
+;;; A type of a value is a word: the byte that says it, as i32 is #x7f;
+;;; or, of a reference to a type of the module's or to a kind, #x63 if
+;;; it may be none and #x64 if not, with what it is to in the bits above
+;;; the low eight: a type's index, or a kind's number, which is below 0.
+;;; A block's type is a word too: #x40 for none, a value's type, or a
+;;; type's index in the bits above the low eight, which are then 0.
+
+(library (schwa wasm)
+  (layer 100)
+  (import (ggg heap) (ggg base) (ggg vec))
+  (export wasm-module wasm-new wasm-who
+          wasm-type wasm-import wasm-func wasm-table wasm-memory wasm-tag
+          wasm-global wasm-export wasm-elem wasm-data wasm-custom
+          instr instr-new row-add!
+          kind-func kind-table kind-memory kind-global kind-tag
+          type-ref-null type-ref type-none type-is-ref? type-to
+          ref-word))
+
+;; What is imported or exported, as a module's bytes number the kinds.
+(consts 0 kind-func kind-table kind-memory kind-global kind-tag)
+
+;;; ---------------------------------------------------------------- types
+
+(const type-none #x40)                  ; a block that has no value
+(const type-ref-null #x63)
+(const type-ref #x64)
+
+;; Whether a type's word is a reference that says what it is to.
+(inline (type-is-ref? [t i32]) -> i32
+  (one-of (bit-and t 255) type-ref-null type-ref))
+
+;; What such a reference is to: a type's index, or a kind's number.
+(inline (type-to [t i32]) -> i32
+  (shr t 8))
+
+(inline (ref-word [lead i32] [to i32]) -> i32
+  (bit-or lead (shl to 8)))
+
+;;; ---------------------------------------------------------------- modules
+
+(layout wasm-module
+  [who i32]                             ; who gives its memory
+  [start i32]                           ; the function that runs as an
+                                        ; instance is made, or -1
+  [data-count i32]                      ; how many pieces of data it
+                                        ; says it has ahead of its
+                                        ; code, or -1 if it doesn't say
+  [types (bytes vec-bytes)]
+  [imports (bytes vec-bytes)]
+  [funcs (bytes vec-bytes)]
+  [tables (bytes vec-bytes)]
+  [memories (bytes vec-bytes)]
+  [tags (bytes vec-bytes)]
+  [globals (bytes vec-bytes)]
+  [exports (bytes vec-bytes)]
+  [elems (bytes vec-bytes)]
+  [datas (bytes vec-bytes)]
+  [customs (bytes vec-bytes)])
+
+(inline (wasm-who [m i32]) -> i32
+  (wasm-module.who m))
+
+;; A type that the module defines. `group` is how many types the group
+;; that begins with it has, the types of a group being able to refer to
+;; one another; 0 if it is by itself, and -1 if it is in a group that
+;; began before it. `sub` is the byte that says it may be a kind of
+;; another, or have kinds, #x50, or may not, #x4f; or 0 if nothing is
+;; said. `kind` is the byte of what it is: a function's, #x60; a
+;; struct's, #x5f, whose words are a type and whether it can be set for
+;; each field; or an array's, #x5e, of one such field.
+(layout wasm-type
+  [group i32] [sub i32]
+  [super i32]                           ; the type it is a kind of, or -1
+  [kind i32]
+  [params i32] [param-types i32]        ; a function's parameters' types
+  [count i32] [words i32])              ; its results' types; or a
+                                        ; struct's fields, of which
+                                        ; `count` is how many; or an
+                                        ; array's one
+
+;; A memory's or a table's size: flags, which say whether it has a most
+;; (1), is shared (2), and is numbered by i64s (4); its size at first,
+;; and at most.
+(layout wasm-import
+  [module i32] [name i32]               ; strings
+  [kind i32]
+  [type i32]                            ; a function's or a tag's type's
+                                        ; index; a table's or a global's
+                                        ; type
+  [mut i32]                             ; whether a global can be set
+  [flags i32] [least i64] [most i64])   ; a table's or a memory's size
+
+(layout wasm-func
+  [type i32]                            ; its type's index
+  [runs i32]                            ; its variables, in runs of one
+  [locals i32]                          ; type: a count and a type each
+  [body i32])                           ; its first instruction
+
+(layout wasm-table [type i32] [flags i32] [least i64] [most i64])
+(layout wasm-memory [flags i32] [pad i32] [least i64] [most i64])
+(layout wasm-tag [type i32])
+(layout wasm-global [type i32] [mut i32] [init i32])
+(layout wasm-export [name i32] [kind i32] [index i32])
+
+;; Elements: functions for a table. `flags` say where they go: 0, in the
+;; first table as the module starts, at `offset`; 2, in the table said;
+;; 1, nowhere until code puts them; 3, nowhere, said only so that
+;; references to them can be taken.
+(layout wasm-elem
+  [flags i32] [table i32]
+  [offset i32]                          ; instructions
+  [kind i32]                            ; the byte that says functions
+  [count i32] [items i32])              ; their indexes
+
+;; Data: bytes for a memory. `flags`: 0, in the first memory as the
+;; module starts, at `offset`; 2, in the memory said; 1, kept aside.
+(layout wasm-data
+  [flags i32] [memory i32]
+  [offset i32]
+  [size i32] [bytes i32])
+
+;; A section of the module's own: a name and bytes that mean something
+;; to someone else.
+(layout wasm-custom [name i32] [size i32] [bytes i32])
+
+(func (wasm-new [who i32]) -> i32
+  (let ([m (mem-alloc who (size-of wasm-module))])
+    (set! (wasm-module.who m) who)
+    (set! (wasm-module.start m) -1)
+    (set! (wasm-module.data-count m) -1)
+    (vec-init! (wasm-module.types m) who (size-of wasm-type))
+    (vec-init! (wasm-module.imports m) who (size-of wasm-import))
+    (vec-init! (wasm-module.funcs m) who (size-of wasm-func))
+    (vec-init! (wasm-module.tables m) who (size-of wasm-table))
+    (vec-init! (wasm-module.memories m) who (size-of wasm-memory))
+    (vec-init! (wasm-module.tags m) who (size-of wasm-tag))
+    (vec-init! (wasm-module.globals m) who (size-of wasm-global))
+    (vec-init! (wasm-module.exports m) who (size-of wasm-export))
+    (vec-init! (wasm-module.elems m) who (size-of wasm-elem))
+    (vec-init! (wasm-module.datas m) who (size-of wasm-data))
+    (vec-init! (wasm-module.customs m) who (size-of wasm-custom))
+    m))
+
+;;; ---------------------------------------------------------------- code
+;;; An instruction is its row in the table (instrs.schwa) and what
+;;; follows it, as the table's shape for it says:
+;;;
+;;;   an index                 a
+;;;   two indexes              a and b, as they are written
+;;;   a whole number           a
+;;;   a float's bits           a
+;;;   a vector's bytes         a, the low eight, and b
+;;;   a lane                   a
+;;;   what a reference is to   a
+;;;   an alignment and an      b, the low eight bits being the byte as
+;;;   offset                   written, with 64 added if a memory is
+;;;                            named, and the memory's index above them;
+;;;                            the offset is a; a lane, if there is one,
+;;;                            is the bits of b from 40 up
+;;;   a cast                   a is the flags, and the label above their
+;;;                            eight bits; b the two types it tells
+;;;                            apart, 32 bits each, the first low
+;;;   a block                  a is its type, and `body` its row; an if
+;;;                            has `other`, its else's row, and `count`
+;;;                            says whether it has one; a try_table has
+;;;                            `count` catches at `other`, three words
+;;;                            each: the kind, the tag, the label
+;;;   labels                   `count` of them at `other`, a word each
+;;;   a select's types         `count` of them at `other`
+;;;
+;;; `args` is a row of the instructions that work out its operands,
+;;; which are written before it: the compiler makes an instruction with
+;;; its operands in it, and what is read from bytes has them before it
+;;; in its row, and none in it. `next` is the instruction after it in
+;;; its row.
+
+(layout instr
+  [op i32] [next i32]
+  [args i32] [body i32]
+  [other i32] [count i32]
+  [a i64] [b i64])
+
+(func (instr-new [who i32] [op i32]) -> i32
+  (let ([i (mem-alloc who (size-of instr))])
+    (memory.fill i 0 (size-of instr))
+    (set! (instr.op i) op)
+    i))
+
+;; Adds an instruction at a row's end: `first` and `last` are the row's,
+;; 0 while it is empty, and what it returns is the row's now.
+(func (row-add! [first i32] [last i32] [i i32]) -> (i32 i32)
+  (if last
+      (begin
+        (set! (instr.next last) i)
+        (values first i))
+      (values i i)))

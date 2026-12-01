@@ -209,9 +209,11 @@ that had it.
   47.
 - **Left out:** a kind that narrows a field of the struct it is a kind
   of (it has the other's fields as they are); a type marked as having no
-  kinds where it has none is written so by schwa itself. The module's
-  types are one group, so two modules' types are never the same type:
-  nothing here passes a struct between modules.
+  kinds where it has none is written so by schwa itself.
+- **To know:** the types are written in groups, each the types that
+  refer to one another: to the engine a type is its group, so a struct
+  is the same type in two modules that both define it, and a session's
+  pieces hand structs to one another.
 
 ## In schwa, for an app that asks
 

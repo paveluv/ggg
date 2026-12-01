@@ -67,6 +67,29 @@ arguments and returns a status (`ggg/program.schwa`):
 node tools/run.mjs out/read-forms.wasm games/fireflies.schwa out/forms.txt
 ```
 
+A session builds a module a statement at a time, and runs what is
+built:
+
+```bash
+node tools/repl.mjs
+```
+
+```scheme
+> (func (twice [x i32]) -> i32 (* 2 x))
+defined twice
+> (func (quad [x i32]) -> i32 (twice (twice x)))
+defined quad
+> (quad 5)
+20
+> (func (twice [x i32]) -> i32 (* 3 x))
+defined twice
+> (quad 5)
+45
+```
+
+A statement is a definition, an `(import (ggg text))`, or a form to run,
+whose value is written. See "A session" below for what it is made of.
+
 `demo/` holds the page and the built modules side by side, kept in the
 repository so that it can be served as it is, with no build: GitHub
 Pages serves it at `demo/` under the repository's address, where it
@@ -482,6 +505,9 @@ What is made of numbers alone is worked out as the module is built
 `(buffer recs (* rec-most (size-of rec)))`. Whole numbers stay whole,
 and one over another is whole if it goes evenly and a float if not.
 
+`(consts 0 kind-box kind-segment kind-polygon)` names whole numbers in
+a row, for kinds that only have to differ.
+
 `(str+ "const N: u32 = " count "u;")` joins strings and whole numbers
 into one string as the module is built: the shader's source is made so.
 
@@ -577,7 +603,8 @@ A macro is patterns and the templates they stand for, written in schwa:
   takes no name by accident.
 - A symbol of a template may hold variables in angle brackets, and is
   then the name made by writing what each took in its place:
-  `body-<field>s`, of a `field` that took `vx`, is `body-vxs`.
+  `body-<field>s`, of a `field` that took `vx`, is `body-vxs`. A string
+  may hold them the same way: `"the <field>s"`.
 - A macro used among a library's definitions writes definitions, as if
   they were written there:
 
@@ -591,6 +618,10 @@ A macro is patterns and the templates they stand for, written in schwa:
 
   (rows body 6000 x y vx vy)       ; body-xs, (body-x i), body-ys, ...
   ```
+
+  `(export name ...)` among the definitions exports names as the
+  header does, for the macro that makes them: the table of
+  instructions exports its 564 `op-` names so.
 
 The prelude's own (`meta/prelude.schwa`): `when`, `unless`, `cond`,
 `while`; `(for (i from to) ...)` and `(for (i from to step) ...)`,
@@ -615,6 +646,46 @@ module that uses each one once (`tests/instrs.ss`). The atomic
 instructions' numbers are held to the threads proposal's the same way
 (`tests/atomic-opcodes.txt`).
 
+### A session
+
+A module can't be added to once it runs, so a session is built of
+pieces: small modules, one for each library and one for each statement,
+which share a memory and a table of functions. `meta/piece.ss` writes a
+piece, `meta/repl.ss` is the session, in the compiler that Chez runs,
+and `tools/repl.mjs` the host that makes each piece and runs what is
+asked. Memory is laid out by the one compiler, so an address means the
+same in every piece, and a piece imports from the ones before it what
+its code names.
+
+- A function of the session's own is called through its place in the
+  table: defined again, it is the one that everything calls from then
+  on, though its callers were built before it. A hook is called the
+  same way, so a library's hook is filled, and filled again, as the
+  session goes. A library's own functions are called directly: a
+  library is as its file is.
+- A statement is built whole or not at all. After a mistake the
+  session is as it was, and a name that isn't defined is a mistake:
+  two functions that call each other are defined in one `(begin ...)`,
+  or the second is said first, as a `hook`.
+- What is defined again with more than its body changed, a function's
+  parameters, a global's type, a constant, a macro, has the session's
+  functions built again with it, in the same statement; if one of them
+  no longer builds, the statement is refused. A global and what uses
+  it change together in one `(begin ...)`.
+- A session is a module's top file being written: its statements, in a
+  file, build as any module does, with every call direct.
+
+Not there yet: threads, since every thread would have to be given
+every piece; a statement that runs while another does; and saving a
+session as a file. A library's function that doesn't build without what
+the session lacks, shared memory for one, is left out, and naming it
+says why.
+
+The collector's types are written in groups, each the types that refer
+to one another: to the engine a type is its group, so a struct is the
+same type in every piece that has it only if each piece has just what
+the struct needs with it.
+
 ### Schwa in schwa
 
 The compiler is being written again in schwa (`schwa/`), to run as a
@@ -624,18 +695,37 @@ a game has none of it. Chez builds it until it can build itself.
 - `schwa/forms.schwa`: what source is once read. A form is the address
   of a record: a symbol (one for each name), a whole number, a float, a
   string, or a pair with the line it was read on.
-- `schwa/reader.schwa`: text into forms. A float is read exactly or
-  refused: its digits make a number under 2^53, times or over a power
-  of ten up to 10^22.
+- `schwa/reader.schwa`: text into forms.
+- `schwa/float.schwa`: a number written in decimal, as the float
+  nearest to it, whatever its digits: few digits and a small power of
+  ten are one multiply of floats, and the rest is worked out in whole
+  numbers of as many bits as it takes.
+- `schwa/instrs.schwa`: WebAssembly's instructions as a table: each
+  one's name, the bytes that say it, and the shape of what follows
+  them. `op-i32.add` is an instruction, a number.
+- `schwa/wasm.schwa`: a module as a tree: rows of its types, imports,
+  functions and the rest, and a function's code as a row of
+  instructions, each of which may hold the instructions that work out
+  its operands. It is what the compiler will make of a program, with no
+  text in between.
+- `schwa/encode.schwa` writes a tree as a module's bytes, and
+  `schwa/decode.schwa` reads a module's bytes into a tree, both by the
+  one table (`schwa/bytes.schwa` has the bytes' own reading and
+  writing).
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
   show it and carry on.
 
-Each piece is held to the Chez one it replaces. The reader reads every
-file of schwa in the tree, its own among them, into what Chez's reader
-makes of the same file, to the bit of every float
-(`tests/programs.sh`).
+Each piece is held to the Chez one it replaces (`tests/programs.sh`).
+The reader reads every file of schwa in the tree, its own among them,
+into what Chez's reader makes of the same file; it reads four thousand
+floats, the ones that rounding goes wrong on among them, to the bit of
+each. The decoder reads every module that the tests build, the one
+with every instruction among them, and the encoder writes each back as
+the bytes it was: so the encoder writes what Chez's assembler writes.
+A module made as a tree in a test, by hand, is written, and the engine
+runs it. The table of instructions is held to Chez's (`tests/meta.ss`).
 
 ## Drawing
 

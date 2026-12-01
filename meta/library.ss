@@ -192,6 +192,7 @@
     (hashtable-set! *libs* name lib)
     (guard (c [#t (hashtable-delete! *libs* name) (raise c)])
       (fluid-let ([*lib* lib]
+                  [*more-exports* '()]
                   [*cur-fn* #f]
                   [*cur-forms* '()]
                   [*cur-where* path])
@@ -221,7 +222,10 @@
             [else (lib-layer-set! lib (car layers))]))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
-        (for-each (lambda (n) (export! lib n)) (clause 'export))))
+        (for-each (lambda (n) (export! lib n)) (clause 'export))
+        ;; and what its definitions said to export, which a macro that
+        ;; writes definitions does of the names it makes
+        (for-each (lambda (n) (export! lib n)) (reverse *more-exports*))))
     (lib-ready?-set! lib #t)
     lib))
 

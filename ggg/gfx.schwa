@@ -27,10 +27,12 @@
 ;;; What the shader shares with this file is given here once, and written
 ;;; into the shader's source as constants (gfx-shader-source).
 
-(const kind-box 0)        ; a box, rounded or not, filled or a line
-(const kind-segment 1)    ; a line with round ends
-(const kind-polygon 2)    ; its points are in the extras
-(const kind-glyph 3)      ; a glyph's box in the atlas
+(consts 0
+  kind-box                ; a box, rounded or not, filled or a line
+  kind-segment            ; a line with round ends
+  kind-polygon            ; its points are in the extras
+  kind-glyph              ; a glyph's box in the atlas
+  kinds-end)
 
 (const paint-solid 0)     ; a color
 (const paint-gradient 1)  ; a row in the extras
@@ -38,7 +40,7 @@
 (const gradient-linear 0)
 (const gradient-radial 1)
 
-(static-assert (< kind-glyph 8) "a record's kind is 3 bits of its head")
+(static-assert (<= kinds-end 8) "a record's kind is 3 bits of its head")
 (static-assert (< paint-gradient 16) "a paint's kind is 4 bits")
 
 ;; head is the kind (its low 3 bits) and the paint's kind (4 bits from

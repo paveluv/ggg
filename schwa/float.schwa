@@ -1,0 +1,223 @@
+;;; schwa/float.schwa — a number written in decimal, read as the float
+;;; nearest to it, whatever its digits: the one that IEEE's rounding
+;;; gives, to the nearest and to an even last bit of two as near.
+;;;
+;;;   (decimal-float who at n power)   the f64 nearest d x 10^power, d
+;;;                                    being the whole number that the
+;;;                                    digits among the n bytes at `at`
+;;;                                    say; `who` gives memory for the
+;;;                                    work, which is given back
+;;;
+;;; A number of few digits and a small power is one multiply or divide
+;;; of two floats that hold their numbers exactly, which rounds as it
+;;; should. Any other is worked out in whole numbers of as many bits as
+;;; it takes: the digits over a power of ten, or times one, divided to
+;;; 55 bits or more and what is left, which is all that rounding asks.
+
+(library (schwa float)
+  (layer 100)
+  (import (ggg heap) (ggg base))
+  (export decimal-float float-digits-most))
+
+;; The most digits a number may have, the zeros it begins with aside.
+(const float-digits-most 1100)
+
+;;; ---------------------------------------------------------------- wholes
+;;; A whole number of any size: how many 32-bit limbs it has, and then
+;;; the limbs, the least first. Zero has none. Whoever makes one gives
+;;; it room for all it will grow to.
+
+(layout big [count i32])
+
+;; Limb i of a number: a place.
+(macro (big-limb b i) (i32.load offset=4 (+ b (shl i 2))))
+
+;; Forgets the zeros at a number's top.
+(func (big-trim! [b i32])
+  (let ([n (big.count b)])
+    (while (and n (= (big-limb b (- n 1)) 0))
+      (dec! n))
+    (set! (big.count b) n)))
+
+;; Makes b the number x, of one limb.
+(func (big-set! [b i32] [x i32])
+  (set! (big-limb b 0) x)
+  (set! (big.count b) (if x 1 0)))
+
+;; b = b x m + add
+(func (big-mul-add! [b i32] [m i32] [add i32])
+  (let ([by (i64-u m)]
+        [carry (i64-u add)])
+    (for (i 0 (big.count b))
+      (let ([x (+ (* (i64-u (big-limb b i)) by) carry)])
+        (set! (big-limb b i) (i32 x))
+        (set! carry (shr-u x 32))))
+    (when (!= carry 0)
+      (set! (big-limb b (big.count b)) (i32 carry))
+      (inc! (big.count b)))))
+
+;; Returns how many bits b takes: where its top one is, and 0 for zero.
+(func (big-bits [b i32]) -> i32
+  (let ([n (big.count b)])
+    (if n
+        (- (shl n 5) (i32.clz (big-limb b (- n 1))))
+        0)))
+
+;; b = b x 2^bits, from the top limb down, so that none is read after
+;; it is written over.
+(func (big-shl! [b i32] [bits i32])
+  (let ([words (shr-u bits 5)]
+        [by (i64 (bit-and bits 31))]
+        [n (big.count b)])
+    (when n
+      (set! (big-limb b (+ n words)) 0)
+      (for (i (- n 1) -1 -1)
+        (let ([x (shl (i64-u (big-limb b i)) by)]
+              [to (+ i words)])
+          (set! (big-limb b (+ to 1))
+                (bit-or (big-limb b (+ to 1)) (i32 (shr-u x 32))))
+          (set! (big-limb b to) (i32 x))))
+      (for (i 0 words)
+        (set! (big-limb b i) 0))
+      (set! (big.count b) (+ n words 1))
+      (big-trim! b))))
+
+;; b = b / 2, a half being dropped.
+(func (big-halve! [b i32])
+  (let ([carry 0])
+    (for (i (- (big.count b) 1) -1 -1)
+      (let ([x (big-limb b i)])
+        (set! (big-limb b i) (bit-or (shr-u x 1) (shl carry 31)))
+        (set! carry (bit-and x 1))))
+    (big-trim! b)))
+
+;; Whether a is b or more.
+(func (big>=? [a i32] [b i32]) -> i32
+  (let ([n (big.count a)])
+    (when (!= n (big.count b))
+      (return (>u n (big.count b))))
+    (for (i (- n 1) -1 -1)
+      (let ([x (big-limb a i)]
+            [y (big-limb b i)])
+        (when (!= x y) (return (>u x y)))))
+    1))
+
+;; a = a - b, a being b or more.
+(func (big-sub! [a i32] [b i32])
+  (let ([borrow i64 0]
+        [most (big.count b)])
+    (for (i 0 (big.count a))
+      (let ([x (- (i64-u (big-limb a i))
+                  (if (< i most) (i64-u (big-limb b i)) 0)
+                  borrow)])
+        (set! (big-limb a i) (i32 x))
+        (set! borrow (shr-u x 63))))
+    (big-trim! a)))
+
+;;; ---------------------------------------------------------------- floats
+
+(inline (digit-at [at i32]) -> i32
+  (- (i32.load8_u at) #\0))
+
+;; Returns the float whose top bit is 2^e, from q, a number of 55 bits
+;; or more that begins there, and whether anything below q was left
+;; out. The float keeps 53 bits, or fewer where it is too small to have
+;; them all, and rounds by the rest: up past a half, and at a half to
+;; an even last bit, unless something was left out, which makes it
+;; more than a half.
+(func (rounded-float [q i64] [e i32] [left-out i32]) -> f64
+  (let ([bits (- 64 (i32 (i64.clz q)))]
+        [keep (if (>= e -1022) 53 (+ e 1075))])
+    (when (> e 1023) (return +inf.0))
+    (when (< keep 0) (return 0.0))
+    (let ([drop (i64 (- bits keep))]
+          [m (if (= keep 0) 0 (shr-u q drop))]
+          [rest (bit-and q (- (shl 1 drop) 1))]
+          [half (shl 1 (- drop 1))])
+      (when (or (>u rest half)
+                (and (= rest half) (or left-out (i32 (bit-and m 1)))))
+        (inc! m))
+      (cond
+        ;; too small for 53 bits: the bits are how many of the least
+        ;; float it is, and 2^52 of those is the least that has them
+        ;; all
+        [(< e -1022) (f64.reinterpret_i64 m)]
+        [else
+         ;; rounded up to the next power of two
+         (when (= m (shl 1 53))
+           (set! m (shl 1 52))
+           (inc! e))
+         (if (> e 1023)
+             +inf.0
+             (f64.reinterpret_i64
+              (bit-or (shl (i64 (+ e 1023)) 52)
+                      (bit-and m (- (shl 1 52) 1)))))]))))
+
+;; Returns 10 to the n, n from 0 to 22: each is a float exactly.
+(func (power-of-ten [n i32]) -> f64
+  (let ([p f64 1.0])
+    (for (i 0 n)
+      (set! p (* p 10.0)))
+    p))
+
+(func (decimal-float [who i32] [at i32] [n i32] [power i32]) -> f64
+  (let ([end (+ at n)]
+        [first 0]                       ; the first digit that isn't 0
+        [count 0])                      ; the digits from there on
+    (for (p at end)
+      (when (<u (digit-at p) 10)
+        (when (and (= count 0) (!= (digit-at p) 0))
+          (set! first p))
+        (when first (inc! count))))
+    (when (= count 0) (return 0.0))
+    (when (> count float-digits-most) (unreachable))
+    ;; the number is 10^(count + power - 1) or more, and under
+    ;; 10^(count + power): past the greatest float, or under half the
+    ;; least
+    (when (> (+ count power) 309) (return +inf.0))
+    (when (< (+ count power) -324) (return 0.0))
+    ;; few digits and a small power: floats hold both exactly
+    (when (and (<= count 15) (>= power -22) (<= power 22))
+      (let ([d i64 0])
+        (for (p first end)
+          (when (<u (digit-at p) 10)
+            (set! d (+ (* d 10) (i64 (digit-at p))))))
+        (return (if (>= power 0)
+                    (* (f64 d) (power-of-ten power))
+                    (/ (f64 d) (power-of-ten (- 0 power)))))))
+    ;; the digits over a power of ten, or times one
+    (let ([bytes (+ 64 (* 2 (+ count (abs power))))]
+          [over (mem-alloc who bytes)]
+          [under (mem-alloc who bytes)]
+          [tens (abs power)]
+          [scaled (if (>= power 0) over under)])
+      (big-set! over 0)
+      (for (p first end)
+        (when (<u (digit-at p) 10)
+          (big-mul-add! over 10 (digit-at p))))
+      (big-set! under 1)
+      (while (>= tens 9)
+        (big-mul-add! scaled 1000000000 0)
+        (dec! tens 9))
+      (while tens
+        (big-mul-add! scaled 10 0)
+        (dec! tens))
+      ;; times a power of two that puts over/under between 2^54 and
+      ;; 2^56, and then divided, a bit at a time from 2^56 down
+      (let ([shift (- 55 (- (big-bits over) (big-bits under)))]
+            [q i64 0])
+        (if (>= shift 0)
+            (big-shl! over shift)
+            (big-shl! under (- 0 shift)))
+        (big-shl! under 56)
+        (for (i 56 -1 -1)
+          (when (big>=? over under)
+            (big-sub! over under)
+            (set! q (bit-or q (shl 1 (i64 i)))))
+          (big-halve! under))
+        (let ([x (rounded-float q
+                                (- 63 (i32 (i64.clz q)) shift)
+                                (!= (big.count over) 0))])
+          (mem-free who over bytes)
+          (mem-free who under bytes)
+          x)))))

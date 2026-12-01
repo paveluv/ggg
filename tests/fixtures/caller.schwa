@@ -1,0 +1,15 @@
+;;; tests/fixtures/caller.schwa — a library that calls up: what it calls
+;;; is a hook, which whoever is above it fills. A session fills it, and
+;;; fills it again (tests/session.schwa).
+
+(library (tests fixtures caller)
+  (layer 100)
+  (export call-twice on-call))
+
+;; What is called, which gives its number back until someone says
+;; otherwise.
+(hook (on-call [n i32]) -> i32
+  n)
+
+(func (call-twice [n i32]) -> i32
+  (on-call (on-call n)))

@@ -1,0 +1,427 @@
+;;; schwa/decode.schwa — a module's bytes, read into a tree (wasm.schwa).
+;;;
+;;;   (wasm-decode who at n path)   the module that the n bytes at `at`
+;;;                                 are, in memory that `who` gives; path
+;;;                                 names the bytes, for what goes wrong
+;;;
+;;; It reads what the encoder writes, which is what schwa makes: a
+;;; module's sections in their order, the types that the collector
+;;; keeps, memories and tables of either width, and every instruction
+;;; of the table (instrs.schwa). Bytes that are no module, or a module
+;;; that has what it doesn't know, are a mistake, which is thrown
+;;; (fail.schwa) with the byte it is at. What isn't read yet: a table
+;;; that says what fills it, and elements that are written as
+;;; instructions.
+
+(library (schwa decode)
+  (layer 100)
+  (import (ggg heap) (ggg base) (ggg vec)
+          (schwa fail) (schwa bytes) (schwa instrs) (schwa wasm))
+  (export wasm-decode))
+
+;; A count or an index: a number without a sign that fits an i32.
+(inline (get-count [in i32]) -> i32
+  (i32 (get-uleb in)))
+
+;; Returns room for n words, or 0 for none.
+(func (words-new [who i32] [n i32]) -> i32
+  (if n (mem-alloc who (shl n 2)) 0))
+
+;; Word i of a row of words: a place.
+(macro (word-at words i) (i32.load (+ words (shl i 2))))
+
+;;; ---------------------------------------------------------------- types
+
+(func (get-valtype [in i32]) -> i32
+  (let ([b (get-byte in)])
+    (if (one-of b type-ref-null type-ref)
+        (ref-word b (i32 (get-sleb in)))
+        b)))
+
+;; A block's type is no type, a value's type, or a type's index: the
+;; first two begin with a byte from #x40 to #x7f, which no index does.
+(func (get-blocktype [in i32]) -> i32
+  (let ([b (peek-byte in)])
+    (cond
+      [(= b type-none) (get-byte in)]
+      [(and (> b #x40) (< b #x80)) (get-valtype in)]
+      [else (shl (i32 (get-sleb in)) 8)])))
+
+;; Reads n types of values, and returns where their words are.
+(func (get-valtypes [in i32] [who i32] [n i32]) -> i32
+  (let ([words (words-new who n)])
+    (for (i 0 n)
+      (set! (word-at words i) (get-valtype in)))
+    words))
+
+;; Reads n fields, a type and whether it can be set each: two words.
+(func (get-fields [in i32] [who i32] [n i32]) -> i32
+  (let ([words (words-new who (* 2 n))])
+    (for (i 0 n)
+      (set! (word-at words (* 2 i)) (get-valtype in))
+      (set! (word-at words (+ (* 2 i) 1)) (get-byte in)))
+    words))
+
+(func (get-type! [in i32] [m i32] [group i32])
+  (let ([who (wasm-who m)]
+        [t (vec-push! (wasm-module.types m))])
+    (memory.fill t 0 (size-of wasm-type))
+    (set! (wasm-type.group t) group)
+    (set! (wasm-type.super t) -1)
+    (when (one-of (peek-byte in) #x50 #x4f)
+      (set! (wasm-type.sub t) (get-byte in))
+      (case (get-count in)
+        [(0) (nop)]
+        [(1) (set! (wasm-type.super t) (get-count in))]
+        [else (bytes-fail in "a type is a kind of more than one")]))
+    (set! (wasm-type.kind t) (get-byte in))
+    (case (wasm-type.kind t)
+      [(#x60)
+       (set! (wasm-type.params t) (get-count in))
+       (set! (wasm-type.param-types t)
+             (get-valtypes in who (wasm-type.params t)))
+       (set! (wasm-type.count t) (get-count in))
+       (set! (wasm-type.words t) (get-valtypes in who (wasm-type.count t)))]
+      [(#x5f)
+       (set! (wasm-type.count t) (get-count in))
+       (set! (wasm-type.words t) (get-fields in who (wasm-type.count t)))]
+      [(#x5e)
+       (set! (wasm-type.count t) 1)
+       (set! (wasm-type.words t) (get-fields in who 1))]
+      [else (bytes-fail in "a type of no kind there is")])))
+
+(func (get-types! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (if (= (peek-byte in) #x4e)
+        (begin
+          (drop (get-byte in))
+          (let ([n (get-count in)])
+            (when (= n 0) (bytes-fail in "a group of no types"))
+            (for (k 0 n)
+              (get-type! in m (if k -1 n)))))
+        (get-type! in m 0))))
+
+;; Returns a table's or a memory's size: its flags, its size at first,
+;; and at most, or 0 if it has no most.
+(func (get-limits [in i32]) -> (i32 i64 i64)
+  (let ([flags (get-byte in)]
+        [least (get-uleb in)])
+    (values flags least (if (bit-and flags 1) (get-uleb in) 0))))
+
+;;; ---------------------------------------------------------------- code
+
+;; Reads instructions up to the end of their block, or to an else, and
+;; returns the row's first and the byte that ended it.
+(func (get-row [in i32] [who i32]) -> (i32 i32)
+  (let ([first 0]
+        [last 0])
+    (forever
+      (let ([b (get-byte in)])
+        (when (one-of b #x0b #x05) (return first b))
+        (set! (values first last)
+              (row-add! first last (get-instr in who b)))))))
+
+;; Reads a row that an end ends: a block's, or instructions that say a
+;; first value.
+(func (get-body [in i32] [who i32]) -> i32
+  (let ([(row end) (get-row in who)])
+    (unless (= end #x0b) (bytes-fail in "an else that is in no if"))
+    row))
+
+(func (get-memarg! [in i32] [i i32])
+  (let ([flags (get-uleb in)])
+    (when (>u flags 127) (bytes-fail in "an alignment past any there is"))
+    (set! (instr.b i)
+          (if (!= (bit-and flags 64) 0)
+              (bit-or flags (shl (get-uleb in) 8))
+              flags))
+    (set! (instr.a i) (get-uleb in))))
+
+;; Reads the instruction that begins with byte b, which is read.
+(func (get-instr [in i32] [who i32] [b i32]) -> i32
+  (let ([code (if (one-of b #xfb #xfc #xfd #xfe)
+                  (let ([rest (get-uleb in)])
+                    (when (>u rest #xffff)
+                      (bytes-fail in "an instruction that isn't known"))
+                    (bit-or (shl b 16) (i32 rest)))
+                  b)]
+        [op (instr-of code)])
+    (when (< op 0) (bytes-fail in "an instruction that isn't known"))
+    (let ([i (instr-new who op)])
+      (case (instr-shape op)
+        [(shape-none) (nop)]
+        [(shape-label shape-func shape-type shape-local shape-global
+          shape-table shape-elem shape-data shape-memory shape-tag)
+         (set! (instr.a i) (get-uleb in))]
+        [(shape-type-table shape-type-field shape-type-count
+          shape-type-data shape-type-elem shape-type-type
+          shape-table-table shape-elem-table shape-data-memory
+          shape-memory2)
+         (set! (instr.a i) (get-uleb in))
+         (set! (instr.b i) (get-uleb in))]
+        [(shape-block)
+         (set! (instr.a i) (i64 (get-blocktype in)))
+         (set! (instr.body i) (get-body in who))]
+        [(shape-if)
+         (set! (instr.a i) (i64 (get-blocktype in)))
+         (let ([(row end) (get-row in who)])
+           (set! (instr.body i) row)
+           (when (= end #x05)
+             (set! (instr.count i) 1)
+             (set! (instr.other i) (get-body in who))))]
+        [(shape-try)
+         (set! (instr.a i) (i64 (get-blocktype in)))
+         (let ([n (get-count in)]
+               [catches (words-new who (* 3 n))])
+           (for (k 0 n)
+             (let ([kind (get-byte in)])
+               (when (>u kind 3)
+                 (bytes-fail in "a catch of no kind there is"))
+               (set! (word-at catches (* 3 k)) kind)
+               (set! (word-at catches (+ (* 3 k) 1))
+                     (if (< kind 2) (get-count in) 0))
+               (set! (word-at catches (+ (* 3 k) 2)) (get-count in))))
+           (set! (instr.count i) n)
+           (set! (instr.other i) catches))
+         (set! (instr.body i) (get-body in who))]
+        [(shape-labels)
+         (let ([n (+ (get-count in) 1)]
+               [labels (words-new who n)])
+           (for (k 0 n)
+             (set! (word-at labels k) (get-count in)))
+           (set! (instr.count i) n)
+           (set! (instr.other i) labels))]
+        [(shape-memarg) (get-memarg! in i)]
+        [(shape-memarg-lane)
+         (get-memarg! in i)
+         (set! (instr.b i)
+               (bit-or (instr.b i) (shl (i64 (get-byte in)) 40)))]
+        [(shape-lane) (set! (instr.a i) (i64 (get-byte in)))]
+        [(shape-i32 shape-i64 shape-heap) (set! (instr.a i) (get-sleb in))]
+        [(shape-f32) (set! (instr.a i) (i64-u (get-u32 in)))]
+        [(shape-f64) (set! (instr.a i) (get-u64 in))]
+        [(shape-bytes16)
+         (set! (instr.a i) (get-u64 in))
+         (set! (instr.b i) (get-u64 in))]
+        [(shape-cast)
+         (let ([flags (i64 (get-byte in))]
+               [label (get-uleb in)]
+               [from (get-sleb in)]
+               [to (get-sleb in)])
+           (set! (instr.a i) (bit-or flags (shl label 8)))
+           (set! (instr.b i)
+                 (bit-or (bit-and from #xffffffff) (shl to 32))))]
+        [(shape-types)
+         (let ([n (get-count in)])
+           (set! (instr.count i) n)
+           (set! (instr.other i) (get-valtypes in who n)))]
+        [(shape-zero)
+         (when (!= (get-byte in) 0)
+           (bytes-fail in "a byte that is 0 in every module there is"))]
+        [else (bytes-fail in "an instruction of no shape there is")])
+      i)))
+
+;;; ---------------------------------------------------------------- sections
+
+(func (get-imports! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([who (wasm-who m)]
+          [module (get-name in who)]
+          [name (get-name in who)]
+          [kind (get-byte in)]
+          [imp (vec-push! (wasm-module.imports m))])
+      (memory.fill imp 0 (size-of wasm-import))
+      (set! (wasm-import.module imp) module)
+      (set! (wasm-import.name imp) name)
+      (set! (wasm-import.kind imp) kind)
+      (case kind
+        [(kind-func) (set! (wasm-import.type imp) (get-count in))]
+        [(kind-table)
+         (set! (wasm-import.type imp) (get-valtype in))
+         (set! (values (wasm-import.flags imp) (wasm-import.least imp)
+                       (wasm-import.most imp))
+               (get-limits in))]
+        [(kind-memory)
+         (set! (values (wasm-import.flags imp) (wasm-import.least imp)
+                       (wasm-import.most imp))
+               (get-limits in))]
+        [(kind-global)
+         (set! (wasm-import.type imp) (get-valtype in))
+         (set! (wasm-import.mut imp) (get-byte in))]
+        [(kind-tag)
+         (when (!= (get-byte in) 0)
+           (bytes-fail in "a tag of no kind there is"))
+         (set! (wasm-import.type imp) (get-count in))]
+        [else (bytes-fail in "an import of no kind there is")]))))
+
+(func (get-funcs! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([f (vec-push! (wasm-module.funcs m))])
+      (memory.fill f 0 (size-of wasm-func))
+      (set! (wasm-func.type f) (get-count in)))))
+
+(func (get-tables! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([t (vec-push! (wasm-module.tables m))])
+      (when (= (peek-byte in) #x40)
+        (bytes-fail in "a table that says what fills it isn't read yet"))
+      (set! (wasm-table.type t) (get-valtype in))
+      (set! (values (wasm-table.flags t) (wasm-table.least t)
+                    (wasm-table.most t))
+            (get-limits in)))))
+
+(func (get-memories! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([memory (vec-push! (wasm-module.memories m))])
+      (set! (values (wasm-memory.flags memory) (wasm-memory.least memory)
+                    (wasm-memory.most memory))
+            (get-limits in)))))
+
+(func (get-tags! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (when (!= (get-byte in) 0)
+      (bytes-fail in "a tag of no kind there is"))
+    (set! (wasm-tag.type (vec-push! (wasm-module.tags m))) (get-count in))))
+
+(func (get-globals! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([type (get-valtype in)]
+          [mut (get-byte in)]
+          [init (get-body in (wasm-who m))]
+          [g (vec-push! (wasm-module.globals m))])
+      (set! (wasm-global.type g) type)
+      (set! (wasm-global.mut g) mut)
+      (set! (wasm-global.init g) init))))
+
+(func (get-exports! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([name (get-name in (wasm-who m))]
+          [kind (get-byte in)]
+          [e (vec-push! (wasm-module.exports m))])
+      (set! (wasm-export.name e) name)
+      (set! (wasm-export.kind e) kind)
+      (set! (wasm-export.index e) (get-count in)))))
+
+(func (get-elems! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([who (wasm-who m)]
+          [flags (get-count in)]
+          [table 0]
+          [offset 0]
+          [kind 0])
+      (case flags
+        [(0) (set! offset (get-body in who))]
+        [(1 3) (set! kind (get-byte in))]
+        [(2)
+         (set! table (get-count in))
+         (set! offset (get-body in who))
+         (set! kind (get-byte in))]
+        [else
+         (bytes-fail in "elements written as instructions aren't read \
+                         yet")])
+      (let ([n (get-count in)]
+            [items (words-new who n)]
+            [e (vec-push! (wasm-module.elems m))])
+        (for (k 0 n)
+          (set! (word-at items k) (get-count in)))
+        (set! (wasm-elem.flags e) flags)
+        (set! (wasm-elem.table e) table)
+        (set! (wasm-elem.offset e) offset)
+        (set! (wasm-elem.kind e) kind)
+        (set! (wasm-elem.count e) n)
+        (set! (wasm-elem.items e) items)))))
+
+;; A function's code: its size, its variables in runs of one type, and
+;; its instructions.
+(func (get-code! [in i32] [m i32])
+  (let ([who (wasm-who m)]
+        [funcs (wasm-module.funcs m)])
+    (unless (= (get-count in) (vec-count funcs))
+      (bytes-fail in "as many pieces of code as functions, it is not"))
+    (for (i 0 (vec-count funcs))
+      (let ([f (vec-at funcs i)]
+            [size (get-count in)]
+            [end (+ (bytes-in.at in) size)]
+            [runs (get-count in)]
+            [locals (words-new who (* 2 runs))])
+        (for (k 0 runs)
+          (set! (word-at locals (* 2 k)) (get-count in))
+          (set! (word-at locals (+ (* 2 k) 1)) (get-valtype in)))
+        (set! (wasm-func.runs f) runs)
+        (set! (wasm-func.locals f) locals)
+        (set! (wasm-func.body f) (get-body in who))
+        (unless (= (bytes-in.at in) end)
+          (bytes-fail in "a function's code is not the size it says"))))))
+
+;; Returns a copy of the next n bytes, or 0 for none.
+(func (get-copy [in i32] [who i32] [n i32]) -> i32
+  (let ([from (get-bytes in n)])
+    (if n
+        (let ([to (mem-alloc who n)])
+          (memory.copy to from n)
+          to)
+        0)))
+
+(func (get-datas! [in i32] [m i32])
+  (for (i 0 (get-count in))
+    (let ([who (wasm-who m)]
+          [flags (get-count in)]
+          [memory 0]
+          [offset 0])
+      (case flags
+        [(0) (set! offset (get-body in who))]
+        [(1) (nop)]
+        [(2)
+         (set! memory (get-count in))
+         (set! offset (get-body in who))]
+        [else (bytes-fail in "data of no kind there is")])
+      (let ([size (get-count in)]
+            [bytes (get-copy in who size)]
+            [d (vec-push! (wasm-module.datas m))])
+        (set! (wasm-data.flags d) flags)
+        (set! (wasm-data.memory d) memory)
+        (set! (wasm-data.offset d) offset)
+        (set! (wasm-data.size d) size)
+        (set! (wasm-data.bytes d) bytes)))))
+
+(func (get-custom! [in i32] [m i32] [end i32])
+  (let ([who (wasm-who m)]
+        [name (get-name in who)]
+        [size (- end (bytes-in.at in))]
+        [bytes (get-copy in who size)]
+        [c (vec-push! (wasm-module.customs m))])
+    (set! (wasm-custom.name c) name)
+    (set! (wasm-custom.size c) size)
+    (set! (wasm-custom.bytes c) bytes)))
+
+(func (wasm-decode [who i32] [at i32] [n i32] [path i32]) -> i32
+  (let ([in (bytes-in-new who at n path)]
+        [m (wasm-new who)])
+    ;; "\0asm", and the one version there is
+    (unless (and (>= n 8) (= (get-u32 in) #x6d736100) (= (get-u32 in) 1))
+      (bytes-fail in "the bytes are no module"))
+    (while (bytes-left in)
+      (let ([id (get-byte in)]
+            [size (get-count in)]
+            [end (+ (bytes-in.at in) size)])
+        (when (>u size (bytes-left in))
+          (bytes-fail in "a section is bigger than what is left"))
+        (case id
+          [(0) (get-custom! in m end)]
+          [(1) (get-types! in m)]
+          [(2) (get-imports! in m)]
+          [(3) (get-funcs! in m)]
+          [(4) (get-tables! in m)]
+          [(5) (get-memories! in m)]
+          [(6) (get-globals! in m)]
+          [(7) (get-exports! in m)]
+          [(8) (set! (wasm-module.start m) (get-count in))]
+          [(9) (get-elems! in m)]
+          [(10) (get-code! in m)]
+          [(11) (get-datas! in m)]
+          [(12) (set! (wasm-module.data-count m) (get-count in))]
+          [(13) (get-tags! in m)]
+          [else (bytes-fail in "a section of no kind there is")])
+        (unless (= (bytes-in.at in) end)
+          (bytes-fail in "a section is not the size it says"))))
+    m))

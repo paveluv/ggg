@@ -1,0 +1,148 @@
+> (+ 1 2)
+3
+> (sin 1.0)
+0.84147096
+> (func (twice [x i32]) -> i32 (* 2 x))
+defined twice
+> (func (quad [x i32]) -> i32 (twice (twice x)))
+defined quad
+> (quad 5)
+20
+> (func (twice [x i32]) -> i32 (* 3 x))
+defined twice
+> (quad 5)
+45
+> (func (quad [x i32]) -> i32 (nowhere x))
+quad: nowhere is not defined
+  in (nowhere x)
+> (quad 5)
+45
+> (func (twice [x i32] [y i32]) -> i32 (* x y))
+then quad no longer builds:
+quad: twice takes 2, and is given fewer
+  in (twice x)
+  in (twice (twice x))
+> (quad 5)
+45
+> (func (scale [x i32]) -> i32 (* 2 x))
+defined scale
+> (func (ten) -> f64 (f64 (scale 5)))
+defined ten
+> (ten)
+10
+> (func (scale [x i64]) -> i64 (* 3 x))
+defined scale
+built again: quad, twice, ten
+> (ten)
+15
+> (var count i32 10)
+defined count
+> (set! count (+ count 1))
+> count
+11
+> (const rate 3)
+defined rate
+> (func (cost [n i32]) -> i32 (* n rate))
+defined cost
+> (cost 5)
+15
+> (const rate 4)
+defined rate
+built again: scale, ten, quad, twice, cost
+> (cost 5)
+20
+> (macro (thrice x) (* 3 x))
+defined thrice
+> (thrice (thrice 2))
+18
+> (layout point [x f32] [y f32])
+defined point.x, point.y, point
+> (buffer here (size-of point))
+defined here
+> (set! (point.x here) 1.5)
+> (set! (point.y here) 2.5)
+> (+ (point.x here) (point.y here))
+4
+> (str-len "a string of the session's")
+25
+> (func (bump) -> i32 (inc! count) count)
+defined bump
+> (var count f32 2.5)
+then bump no longer builds:
+bump: the function wants i32, has f32
+> (begin
+  (var count f32 2.5)
+  (func (bump) -> f32 (inc! count 0.5) count))
+defined count, bump
+built again: cost, quad, twice, scale, ten
+> (bump)
+3
+> (begin
+  (hook (odd? [n i32]) -> i32)
+  (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
+defined odd?, even?
+> (func (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
+defined odd?
+> (even? 10)
+1
+> (even? 7)
+0
+> (func (halves [n i32]) -> (i32 i32) (values (/ n 2) (- n (/ n 2))))
+defined halves
+> (halves 7)
+3 4
+> (func (fact [n i64]) -> i64 (if (<= n 1) 1 (* n (fact (- n 1)))))
+defined fact
+> (fact 20)
+2432902008176640000
+> (signature (op [a i32] [b i32]) -> i32)
+defined op
+> (func (add [a i32] [b i32]) -> i32 (+ a b))
+defined add
+> (func (apply2 [f op] [a i32] [b i32]) -> i32 (op f a b))
+defined apply2
+> (apply2 (function op add) 2 3)
+5
+> (struct pt [x f32] [y f32])
+defined pt, pt.x, pt.y
+> (func (far [p pt]) -> f32 (+ (pt.x p) (pt.y p)))
+defined far
+> (far (struct.new pt 1.0 2.0))
+3
+> (struct tag [n i32])
+defined tag, tag.n
+> (func (origin) -> pt (struct.new pt 0.5 0.25))
+defined origin
+> (func (both [p pt] [t tag]) -> f32 (+ (far p) (f32 (tag.n t))))
+defined both
+> (both (origin) (struct.new tag 2))
+2.75
+> (f32x4.extract_lane 2 (* (f32x4 1.0 2.0 3.0 4.0) 2.0))
+6
+> (import (ggg heap) (ggg text))
+imported (ggg heap) (ggg text)
+> (var t i32 0)
+defined t
+> (set! t (text-new 0))
+> (text-str! t "a text of ")
+> (text-int! t 12345678901234)
+> (text-size t)
+24
+> (import (tests fixtures caller))
+imported (tests fixtures caller)
+> (call-twice 3)
+3
+> (func (on-call [n i32]) -> i32 (* n 10))
+filled on-call
+> (call-twice 3)
+300
+> (func (on-call [n i32]) -> i32 (+ n 1))
+filled on-call
+> (call-twice 3)
+5
+> (func (div [a i32] [b i32]) -> i32 (/ a b))
+defined div
+> (div 1 0)
+it stopped: divide by zero
+> (div 9 3)
+3

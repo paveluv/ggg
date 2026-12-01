@@ -21,6 +21,12 @@ const exports = nodeInstance(module, [], undefined, {
     call: (place, x) => table.get(place)(x),
     memory: lent,
     lent: (at) => new Uint8Array(lent.buffer)[at],
+    // makes a module of bytes in the tests' memory, and calls its "f"
+    run(at, n, x) {
+      const bytes = new Uint8Array(exports.memory.buffer, at, n).slice();
+      const made = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+      return made.exports.f(x);
+    },
     lend(at, byte) { new Uint8Array(lent.buffer)[at] = byte; },
     box: (n) => ({ n }),
     unbox: (box) => box.n,

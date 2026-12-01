@@ -22,6 +22,10 @@
           (schwa fail)
           (schwa forms)
           (schwa reader)
+          (schwa instrs)
+          (schwa wasm)
+          (schwa encode)
+          (schwa decode)
           (ggg math)
           (internals (ggg gfx))
           (internals (ggg shell))
@@ -1487,6 +1491,12 @@
     (check-near c -0.6536436 1e-6))
   (check (= (lanes-sum (f32x4 1.0 2.0 3.0 4.0)) 10.0))
   (check (= (str-room 5) 9))
+  ;; abs is of whole numbers too, worked out once
+  (set! asked 0)
+  (check (= (abs (- 0 (ask))) 3))
+  (check (= asked 1))
+  (check (= (+ (abs -7) (abs 7) (i32 (abs (i64 -5)))) 19))
+  (check (= (abs -2.5) 2.5))
   ;; digits
   (check (str=? (string-of (int 0)) "0"))
   (check (str=? (string-of (int -2147483648)) "-2147483648"))
@@ -2093,6 +2103,37 @@
     (check (= (form-float-value (read-one r)) 6.0))
     (arena-free! a)))
 
+;; A float of any digits is read as the nearest there is: one that is
+;; half way between two goes to the one whose last bit is even, and a
+;; hair more than half goes up. The bits are what IEEE says they are.
+(macro (check-float-bits text bits)
+  (let ([a (arena-new)]
+        [fs (forms-new a (atoms-new a))])
+    (check (= (i64.reinterpret_f64
+               (form-float-value (read-one (reader-new fs text "a test"))))
+              bits))
+    (arena-free! a)))
+
+(test reader-long-floats
+  (check-float-bits "3.14159265358979323846264338327950288"
+                    #x400921fb54442d18)
+  ;; 2^53 + 1 is half way, and goes to 2^53
+  (check-float-bits "9007199254740993.0" #x4340000000000000)
+  (check-float-bits "9007199254740993.0000000000000001" #x4340000000000001)
+  ;; the greatest float, and past it
+  (check-float-bits "1.7976931348623157e308" #x7fefffffffffffff)
+  (check-float-bits "1.7976931348623159e308" #x7ff0000000000000)
+  (check-float-bits "1e400" #x7ff0000000000000)
+  ;; the least, half of it, and a hair over half
+  (check-float-bits "4.9e-324" 1)
+  (check-float-bits "2.4703282292062327e-324" 0)
+  (check-float-bits "2.4703282292062328e-324" 1)
+  (check-float-bits "1e-400" 0)
+  ;; the least that has all its bits, and the one under it
+  (check-float-bits "2.2250738585072014e-308" #x0010000000000000)
+  (check-float-bits "2.2250738585072011e-308" #x000fffffffffffff)
+  (check-float-bits "-0.30000000000000004" #xbfd3333333333334))
+
 ;; What isn't one of the others is a symbol, whatever it looks like.
 (test reader-symbols
   (let ([a (arena-new)]
@@ -2131,14 +2172,86 @@
   (check-mistake ")" 1 "a bracket closes what was never opened")
   (check-mistake "\n\n \"abc" 3 "a string that begins here never ends")
   (check-mistake "\"\\q\"" 1 "a \\ in a string escapes nothing it knows")
-  ;; more digits than a float is read exactly from are refused, not
-  ;; rounded
-  (check-mistake "3.14159265358979323" 1
-                 "a float this long or this big isn't read exactly yet")
-  (check-mistake "3.14159265358979323846" 1 "a number has too many digits")
+  ;; a whole number is an i64, or refused
+  (check-mistake "99999999999999999999" 1 "a number has too many digits")
   ;; and what reads well makes none
   (let ([(said where) (read-mistake "(a b)")])
     (check (= said 0))))
+
+;;; ---------------------------------------------------------------- modules
+;;; A module made as a tree, by hand: one function, exported as "f",
+;;; that adds 1 to what it is given. It is written as bytes, which are
+;;; the ones that the format says; the engine makes a module of them and
+;;; runs it; and the bytes are read back into a tree.
+
+(host-func (test-run [at i32] [n i32] [x i32]) -> i32 "test" "run")
+
+(data add-one-bytes u8
+  #x00 #x61 #x73 #x6d #x01 #x00 #x00 #x00
+  #x01 #x06 #x01 #x60 #x01 #x7f #x01 #x7f       ; (i32) -> i32
+  #x03 #x02 #x01 #x00                           ; a function of it
+  #x07 #x05 #x01 #x01 #x66 #x00 #x00            ; exported as "f"
+  #x0a #x09 #x01 #x07 #x00                      ; its code, no variables:
+  #x20 #x00 #x41 #x01 #x6a #x0b)                ; local.get, i32.const, add
+
+(test a-module-by-hand
+  (let ([a (arena-new)]
+        [m (wasm-new a)]
+        [t (vec-push! (wasm-module.types m))]
+        [f (vec-push! (wasm-module.funcs m))]
+        [e (vec-push! (wasm-module.exports m))]
+        [i32s (arena-alloc a 8)]
+        [given (instr-new a op-local.get)]
+        [one (instr-new a op-i32.const)]
+        [sum (instr-new a op-i32.add)]
+        [out (text-new a)])
+    (memory.fill t 0 (size-of wasm-type))
+    (set! (wasm-type.super t) -1)
+    (set! (wasm-type.kind t) #x60)
+    (i32.store i32s #x7f)
+    (i32.store offset=4 i32s #x7f)
+    (set! (wasm-type.params t) 1)
+    (set! (wasm-type.param-types t) i32s)
+    (set! (wasm-type.count t) 1)
+    (set! (wasm-type.words t) (+ i32s 4))
+    ;; (i32.add (local.get 0) (i32.const 1)): the sum has its operands
+    ;; in it, and they are written before it
+    (set! (instr.a one) 1)
+    (set! (instr.next given) one)
+    (set! (instr.args sum) given)
+    (memory.fill f 0 (size-of wasm-func))
+    (set! (wasm-func.body f) sum)
+    (set! (wasm-export.name e) "f")
+    (set! (wasm-export.kind e) kind-func)
+    (set! (wasm-export.index e) 0)
+    (wasm-encode m out)
+    (check (= (text-size out) (size-of add-one-bytes)))
+    (for (k 0 (size-of add-one-bytes))
+      (check (= (i32.load8_u (+ (text-start out) k))
+                (i32.load8_u (+ add-one-bytes k)))))
+    (check (= (test-run (text-start out) (text-size out) 41) 42))
+    ;; read back, the operands are a row ahead of the sum
+    (let ([back (wasm-decode a (text-start out) (text-size out) "a test")]
+          [code (wasm-func.body (vec-at (wasm-module.funcs back) 0))])
+      (check (= (vec-count (wasm-module.types back)) 1))
+      (check (= (wasm-type.params (vec-at (wasm-module.types back) 0)) 1))
+      (check (str=? (wasm-export.name (vec-at (wasm-module.exports back) 0))
+                    "f"))
+      (check (= (instr.op code) op-local.get))
+      (check (= (instr.a (instr.next code)) 1))
+      (check (= (instr.op (instr.next (instr.next code))) op-i32.add))
+      (check (str=? (instr-name (instr.op code)) "local.get")))
+    (arena-free! a)))
+
+;; Every instruction's code finds it again, and no other does.
+(test instructions-by-code
+  (for (op 0 op-count)
+    (check (= (instr-of (instr-code op)) op)))
+  (check (= (instr-of #x07) -1))
+  (check (= (instr-of #xfd0fff) -1))
+  (check (= (instr-of #xab0000) -1))
+  (check (= (instr-shape op-br_table) shape-labels))
+  (check (str=? (instr-name op-f32x4.relaxed_madd) "f32x4.relaxed_madd")))
 
 ;;; ---------------------------------------------------------------- libraries
 ;;; The kit in tests/fixtures is two libraries, each with a helper of its

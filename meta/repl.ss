@@ -1,0 +1,470 @@
+;;; meta/repl.ss — a session: a module built a statement at a time, by
+;;; the compiler that Chez runs, for a host that runs what is built
+;;; (tools/repl.mjs).
+;;;
+;;;   scheme --script meta/repl.ss "(ggg base)" "(ggg math)" ...
+;;;
+;;; The session is a module's top file that is written as it is used: it
+;;; imports the libraries named, and each statement it is sent is a
+;;; definition of its own, or a form to run. A statement is built whole
+;;; or not at all: after a mistake, the session is as it was.
+;;;
+;;; What is built is pieces (piece.ss). A function of the session's own
+;;; is called through its place in the session's table, so one that is
+;;; defined again is the one that everything calls from then on. If what
+;;; is defined again has changed in more than its body, a function's
+;;; parameters or what a macro stands for, the session's functions are
+;;; all built again with it, in the same statement; and if one of them
+;;; no longer builds, the statement is refused.
+;;;
+;;; It reads statements from its input, each as a line with how many
+;;; bytes of text follow, and then the text. It answers in lines, a tab
+;;; between a line's parts:
+;;;
+;;;   piece  library  bytes    a module to make, in hex, which the host
+;;;                            keeps by its library's name
+;;;   run    type              call the last piece's "%run", whose
+;;;                            result is of that type
+;;;   say    text              something to tell whoever typed
+;;;   error  text              the statement was refused, and why
+;;;   done                     the statement is answered
+
+(load "meta/load.ss")
+(load "meta/piece.ss")
+
+;;; ---------------------------------------------------------------- answers
+
+(define *answers* '())                  ; the lines to send, last first
+
+(define (answer! . parts)
+  (set! *answers*
+        (cons (apply string-append
+                     (map (lambda (p) (if (string? p) p (format "~a" p)))
+                          parts))
+              *answers*)))
+
+;; Returns text with no line ends or tabs in it: \n and \t in their
+;; place, and \\ for a \.
+(define (one-line text)
+  (apply string-append
+         (map (lambda (c)
+                (case c
+                  [(#\newline) "\\n"]
+                  [(#\tab) "\\t"]
+                  [(#\\) "\\\\"]
+                  [else (string c)]))
+              (string->list text))))
+
+(define (hex bytes)
+  (let* ([n (bytevector-length bytes)] [s (make-string (* 2 n))])
+    (do ([i 0 (+ i 1)]) ((= i n) s)
+      (let ([b (bytevector-u8-ref bytes i)])
+        (string-set! s (* 2 i)
+                     (string-ref "0123456789abcdef" (quotient b 16)))
+        (string-set! s (+ (* 2 i) 1)
+                     (string-ref "0123456789abcdef" (remainder b 16)))))))
+
+(define (send-answers!)
+  (for-each (lambda (line) (display line) (newline)) (reverse *answers*))
+  (display "done\n")
+  (flush-output-port)
+  (set! *answers* '()))
+
+(define (answer-piece! label own)
+  (when (pair? own)
+    (answer! "piece\t" label "\t" (hex (piece-bytes label own)))))
+
+;;; ---------------------------------------------------------------- libraries
+
+;; The libraries, in the order that they finished loading: each after
+;; the ones it imports.
+(define *loaded* '())                   ; last first
+
+(let ([load-forms load-library-forms!])
+  (set! load-library-forms!
+        (lambda (name path forms)
+          (let ([lib (load-forms name path forms)])
+            (set! *loaded* (cons lib *loaded*))
+            lib))))
+
+;; Why a function can't be used in the session: it didn't build there,
+;; or it calls one that didn't.
+(define *unusable* (make-eq-hashtable))
+
+;; Returns why a function didn't build: the first line of what was
+;; said, after the function's name, which whoever asks knows.
+(define (why c name)
+  (let* ([text (condition-text c)]
+         [n (string-length text)]
+         [mark (format "~a: " name)]
+         [m (string-length mark)]
+         [from (let find ([i 0])
+                 (cond [(> (+ i m) n) 0]
+                       [(string=? (substring text i (+ i m)) mark) (+ i m)]
+                       [else (find (+ i 1))]))])
+    (let loop ([i from])
+      (if (or (= i n) (char=? (string-ref text i) #\newline))
+          (substring text from i)
+          (loop (+ i 1))))))
+
+;; Refuses a function that names one the session doesn't have.
+(define (check-usable! f)
+  (for-each
+   (lambda (d)
+     (when (and (fn? d) (hashtable-ref *unusable* d #f))
+       (schwa-error "~s is not in this session: ~a" (fn-name d)
+                    (hashtable-ref *unusable* d #f))))
+   (fn-refs f)))
+
+;; Returns every function whose code is a library's: its own, and the
+;; hooks of others that it fills.
+(define (library-fns lib)
+  (let ([fns '()])
+    (for-each
+     (lambda (l)
+       (vector-for-each
+        (lambda (d)
+          (when (and (fn? d) (fn-body d) (not (fn-import d))
+                     (eq? (fn-body-lib d) lib) (not (memq d fns)))
+            (set! fns (cons d fns))))
+        (hashtable-values (lib-defs l))))
+     *loaded*)
+    (sort (lambda (a b) (< (fn-seq a) (fn-seq b))) fns)))
+
+;; Builds a library's piece: all of its functions that build in a
+;; session, and what else of it runs. A function that doesn't build is
+;; left out, with why, and so is one that calls it.
+(define (library-piece! lib)
+  (let ([fns (library-fns lib)])
+    (for-each
+     (lambda (f)
+       (guard (c [#t (hashtable-set! *unusable* f (why c (fn-name f)))])
+         (expand-fn! f)))
+     fns)
+    (let again ()
+      (let ([more #f])
+        (for-each
+         (lambda (f)
+           (unless (hashtable-ref *unusable* f #f)
+             (let ([bad (find (lambda (d)
+                                (and (fn? d) (hashtable-ref *unusable* d #f)))
+                              (fn-refs f))])
+               (when bad
+                 (hashtable-set! *unusable* f
+                                 (format "it calls ~s" (fn-name bad)))
+                 (set! more #t)))))
+         fns)
+        (when more (again))))
+    (let ([others '()])
+      (vector-for-each
+       (lambda (d)
+         (when (and (or (and (gvar? d) (not (gvar-import d)))
+                        (and (tagdef? d) (not (tagdef-import d)))
+                        (and (tabledef? d) (not (tabledef-import d)))
+                        (and (memdef? d) (not (memdef-import d))))
+                    (not (memq d others)))
+           (set! others (cons d others))))
+       (hashtable-values (lib-defs lib)))
+      (answer-piece! (lib-label lib)
+                     (append others
+                             (filter (lambda (f)
+                                       (not (hashtable-ref *unusable* f #f)))
+                                     fns))))))
+
+;; The libraries that have their pieces.
+(define *pieced* '())
+
+(define (piece-libraries!)
+  (for-each
+   (lambda (lib)
+     (unless (or (memq lib *pieced*) (eq? lib session))
+       (set! *pieced* (cons lib *pieced*))
+       (library-piece! lib)))
+   (reverse *loaded*)))
+
+;;; ---------------------------------------------------------------- the session
+
+(define session #f)
+(define session-label "(repl)")
+
+;; The forms that defined the session's functions, oldest first, each
+;; with the names it defined that are still its own: what is built again
+;; when what the functions were built with changes.
+(define *sources* '())                  ; ((form name ...) ...)
+
+;; The hooks that a statement filled, each with what it was: (function
+;; parameters body its-code's-library where place hook?).
+(define *hooks-filled* '())
+
+;; A function's signature: what a call of it must agree with.
+(define (signature-of f)
+  (cons (map cdr (fn-params f)) (fn-result f)))
+
+;; Gives a function that is defined again the place of the one it
+;; replaces.
+(define (take-place! new old)
+  (fn-slot-set! new (fn-slot old))
+  (set! *table-fns* (map (lambda (f) (if (eq? f old) new f)) *table-fns*)))
+
+;; If a form fills a hook that was filled before, makes the hook one
+;; again, and notes how it was.
+(define (ready-hook! form)
+  (when (and (pair? form) (eq? (car form) 'func) (pair? (cdr form))
+             (pair? (cadr form)) (symbol? (caadr form)))
+    (let ([f (lookup (caadr form))])
+      (when (and f (fn? f) (hashtable-ref *hooks* f #f)
+                 (not (eq? (fn-lib f) session)))
+        (set! *hooks-filled*
+              (cons (list f (fn-params f) (fn-body f) (fn-body-lib f)
+                          (fn-where f) (fn-seq f) (fn-hook? f))
+                    *hooks-filled*))
+        (fn-hook?-set! f #t)))))
+
+;; Defines what a form defines, and builds its functions. Returns the
+;; functions and the rest of what it made that runs.
+(define (define-and-build! form)
+  (let ([before (length *session-defs*)]
+        [hooks (length *hooks-filled*)])
+    (ready-hook! form)
+    (define-form! form)
+    (let* ([made (list-head *session-defs*
+                            (- (length *session-defs*) before))]
+           [filled (map car (list-head *hooks-filled*
+                                       (- (length *hooks-filled*) hooks)))]
+           [fns (append
+                 filled
+                 (filter (lambda (d)
+                           (and (fn? d) (fn-body d) (not (fn-import d))))
+                         (map caddr made)))])
+      ;; a function of the session's is called through its place, and
+      ;; one that is defined again takes the place of the last
+      (for-each
+       (lambda (e)
+         (let ([old (cadr e)] [new (caddr e)])
+           (when (and (fn? new) (fn-body new) (not (fn-import new)))
+             (hashtable-set! *late* new #t)
+             ;; the old one has a place by now, if only for this: what
+             ;; was built to call it calls there
+             (cond
+               [(and old (fn? old))
+                (fn-slot! old)
+                (take-place! new old)]
+               [else (fn-slot! new)]))))
+       made)
+      (for-each (lambda (f) (hashtable-delete! *placed* f)) filled)
+      (for-each (lambda (f) (expand-fn! f) (check-usable! f)) fns)
+      ;; the form is the source of the functions it made
+      (let ([names (map fn-name
+                        (filter (lambda (f) (eq? (fn-lib f) session)) fns))])
+        (set! *sources*
+              (filter (lambda (s) (pair? (cdr s)))
+                      (map (lambda (s)
+                             (cons (car s)
+                                   (filter (lambda (n) (not (memq n names)))
+                                           (cdr s))))
+                           *sources*)))
+        (when (pair? names)
+          (set! *sources* (append *sources* (list (cons form names))))))
+      (append fns
+              (filter (lambda (d) (and (runs? d) (not (fn? d))))
+                      (map caddr made))))))
+
+;; Whether what a statement defined again differs in more than a
+;; function's body: then what was built with the old is built again.
+(define (interface-changed?)
+  (exists
+   (lambda (e)
+     (let ([old (cadr e)] [new (caddr e)])
+       (and old
+            (not (and (fn? old) (fn? new) (not (inline? old))
+                      (not (inline? new))
+                      (equal? (signature-of old) (signature-of new)))))))
+   *session-defs*))
+
+;; Puts the session back as it was before a statement that failed.
+(define (undo! table-fns sources)
+  (for-each
+   (lambda (e)
+     (let ([name (car e)] [old (cadr e)])
+       (cond
+         [old (hashtable-set! (lib-defs session) name old)
+              (hashtable-set! (lib-scope session) name old)]
+         [else (hashtable-delete! (lib-defs session) name)
+               (hashtable-delete! (lib-scope session) name)])))
+   *session-defs*)
+  (for-each
+   (lambda (h)
+     (let ([f (car h)])
+       (fn-params-set! f (list-ref h 1))
+       (fn-body-set! f (list-ref h 2))
+       (fn-body-lib-set! f (list-ref h 3))
+       (fn-where-set! f (list-ref h 4))
+       (fn-seq-set! f (list-ref h 5))
+       (fn-hook?-set! f (list-ref h 6))
+       (hashtable-set! *placed* f #t)))
+   *hooks-filled*)
+  (set! *table-fns* table-fns)
+  (set! *sources* sources))
+
+;; A statement that defines.
+(define (define-statement! form)
+  (let ([table-fns *table-fns*] [sources *sources*])
+    (fluid-let ([*session-defs* '()] [*hooks-filled* '()])
+      (guard (c [#t (undo! table-fns sources) (raise c)])
+        (let* ([own (define-and-build! form)]
+               [names (map car *session-defs*)]
+               [again
+                (if (interface-changed?)
+                    ;; the other functions, from their sources
+                    (apply
+                     append
+                     (map (lambda (s)
+                            (if (exists (lambda (n) (memq n names)) (cdr s))
+                                '()
+                                (guard (c [#t
+                                           (schwa-error
+                                            "then ~s no longer builds:~%~a"
+                                            (cadr s) (condition-text c))])
+                                  (define-and-build! (car s)))))
+                          sources))
+                    '())])
+          (answer-piece! session-label (append own again))
+          (when (pair? names)
+            (answer! "say\tdefined "
+                     (one-line (format "~{~a~^, ~}" (reverse names)))))
+          (when (pair? *hooks-filled*)
+            (answer! "say\tfilled "
+                     (one-line
+                      (format "~{~a~^, ~}"
+                              (reverse
+                               (map (lambda (h) (fn-name (car h)))
+                                    *hooks-filled*))))))
+          (when (pair? again)
+            (answer! "say\tbuilt again: "
+                     (one-line (format "~{~a~^, ~}"
+                                       (map def-name
+                                            (filter fn? again)))))))))))
+
+;; Returns the type of a form's value, in a function of the session's.
+(define (form-type form)
+  (let ([f (make-fn* '%run '() #f '() #f #f)])
+    (fluid-let ([*cur-fn* f] [*cur-forms* '()] [*lazy-ok* #t] [*locals* '()]
+                [*local-names* (make-eq-hashtable)] [*labels* '()]
+                [*rethrow* #f] [*refs* '()] [*checks* 0] [*code-lib* #f]
+                [*inlining* '()] [*inline-exit* #f])
+      (let* ([n (ex form '() #f)] [t (node-type n)])
+        (cond [(eq? t 'lit) (default-type (lit-value n))]
+              [(eq? t 'str) 'i32]
+              [else t])))))
+
+;; How a result's type is said to the host: a word for each value.
+(define (type-word t)
+  (cond
+    [(memq t '(i32 i64 f32 f64)) (symbol->string t)]
+    [(or (eq? t 'v128) (lanes-type? t)) "vector"]
+    [else "reference"]))
+
+;; A statement that is run: a function of no name is made of it, built,
+;; and called once.
+(define (run-statement! form)
+  (let* ([t (form-type form)]
+         [result (cond [(memq t '(void never)) #f] [else t])]
+         [f (make-fn* '%run '() result (list form) #f #f)])
+    (when (and result
+               (exists (lambda (t) (string=? (type-word t) "vector"))
+                       (if (pair? result) result (list result))))
+      (schwa-error "a vector can't be handed to the host: take a lane of \
+                    it, or keep it in memory"))
+    (expand-fn! f)
+    (check-usable! f)
+    (answer-piece! session-label (list f))
+    (answer! "run\t"
+             (cond [(not result) ""]
+                   [(pair? result)
+                    (format "~{~a~^ ~}" (map type-word result))]
+                   [else (type-word result)]))))
+
+;; Whether a form defines: its word is a definer's, or a macro's whose
+;; forms define.
+(define (defines? form)
+  (and (pair? form) (list? form) (symbol? (car form))
+       (let ([head (car form)])
+         (cond
+           [(hashtable-ref *definers* head #f) #t]
+           [(eq? head 'begin) (and (pair? (cdr form)) (defines? (cadr form)))]
+           [else
+            (let ([m (lookup head)])
+              (and m (macro? m)
+                   (defines? (form->datum (macro-expand m form)))))]))))
+
+;; A global that is defined again with the type it has keeps its place,
+;; and is given its first value again.
+(define (same-var? form)
+  (and (eq? (car form) 'var) (= (length form) 4) (symbol? (cadr form))
+       (let ([old (hashtable-ref (lib-defs session) (cadr form) #f)])
+         (and old (gvar? old)
+              (equal? (gvar-type old) (resolve-type (caddr form)))))))
+
+(define (statement! form)
+  (fluid-let ([*lib* session] [*cur-fn* #f] [*cur-forms* '()]
+              [*cur-where* #f])
+    (cond
+      [(and (pair? form) (eq? (car form) 'import))
+       (for-each (lambda (spec) (import! session spec)) (cdr form))
+       (piece-libraries!)
+       (answer! "say\timported "
+                (one-line (format "~{~s~^ ~}" (cdr form))))]
+      [(and (defines? form) (same-var? form))
+       (run-statement! `(set! ,(cadr form) ,(cadddr form)))]
+      [(defines? form) (define-statement! form)]
+      [else (run-statement! form)])))
+
+;;; ---------------------------------------------------------------- the loop
+
+;; Reads a line of bytes from the input, or #f at its end.
+(define (read-line in)
+  (let loop ([bytes '()])
+    (let ([b (get-u8 in)])
+      (cond
+        [(eof-object? b) #f]
+        [(= b 10) (utf8->string (u8-list->bytevector (reverse bytes)))]
+        [else (loop (cons b bytes))]))))
+
+(define (serve!)
+  (let ([in (standard-input-port)])
+    (let loop ()
+      (let ([line (read-line in)])
+        (when line
+          (let* ([n (or (string->number line) 0)]
+                 [text (if (> n 0)
+                           (utf8->string (get-bytevector-n in n))
+                           "")]
+                 [port (open-string-input-port text)])
+            ;; each form of the text is a statement of its own; after a
+            ;; mistake, the rest of the text is left
+            (guard (c [#t (set! *answers* '())
+                          (answer! "error\t" (one-line (condition-text c)))])
+              (let each ()
+                (let ([form (read port)])
+                  (unless (eof-object? form)
+                    (statement! form)
+                    (each)))))
+            (send-answers!)
+            (loop)))))))
+
+(guard (c [#t (display "error\t")
+              (display (one-line (condition-text c)))
+              (newline)
+              (display "done\n")
+              (flush-output-port)
+              (exit 1)])
+  (let ([imports (map (lambda (s) (read (open-string-input-port s)))
+                      (command-line-arguments))])
+    (set! session
+          (load-library-forms! '(repl) "the session"
+                               `((module (repl) (import ,@imports)))))
+    (set! *loaded* (remq session *loaded*))
+    (piece-libraries!)
+    (send-answers!)))
+
+(serve!)

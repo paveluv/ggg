@@ -1,0 +1,315 @@
+;;; schwa/encode.schwa — a module's tree (wasm.schwa), written as its
+;;; bytes.
+;;;
+;;;   (wasm-encode m out)   writes module m to a text (ggg/text.schwa)
+;;;
+;;; The sections are written in the order a module has them, and one
+;;; that would hold nothing is left out. An instruction's operands, if
+;;; it has them in it, are written before it, which is the order that a
+;;; module's bytes want.
+
+(library (schwa encode)
+  (layer 100)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text)
+          (schwa bytes) (schwa instrs) (schwa wasm))
+  (export wasm-encode))
+
+(inline (put-count! [out i32] [n i32])
+  (put-uleb! out (i64-u n)))
+
+;; Word i of a row of words.
+(inline (word-at [words i32] [i i32]) -> i32
+  (i32.load (+ words (shl i 2))))
+
+;; (section (part out who id count) form ...) writes a section of a
+;; kind: the forms write its `count` things to `part`, a text of its
+;; own, which then follows the kind's byte with its size ahead of it.
+;; A section of nothing isn't written.
+(macro (section (part out who id count) body ...)
+  (let ([n count])
+    (when n
+      (let ([part (text-new who)])
+        (put-count! part n)
+        body ...
+        (text-byte! out id)
+        (put-sized! out part)
+        (text-free! part)))))
+
+;;; ---------------------------------------------------------------- types
+
+(func (put-valtype! [out i32] [t i32])
+  (text-byte! out (bit-and t 255))
+  (when (type-is-ref? t)
+    (put-sleb! out (i64 (type-to t)))))
+
+;; A block's type: a type's index if its low byte is 0, and else no type
+;; or a value's.
+(func (put-blocktype! [out i32] [t i32])
+  (if (bit-and t 255)
+      (put-valtype! out t)
+      (put-sleb! out (i64 (shr t 8)))))
+
+(func (put-valtypes! [out i32] [n i32] [words i32])
+  (put-count! out n)
+  (for (i 0 n)
+    (put-valtype! out (word-at words i))))
+
+(func (put-fields! [out i32] [n i32] [words i32])
+  (for (i 0 n)
+    (put-valtype! out (word-at words (* 2 i)))
+    (text-byte! out (word-at words (+ (* 2 i) 1)))))
+
+(func (put-type! [out i32] [t i32])
+  (when (> (wasm-type.group t) 0)
+    (text-byte! out #x4e)
+    (put-count! out (wasm-type.group t)))
+  (when (wasm-type.sub t)
+    (text-byte! out (wasm-type.sub t))
+    (if (>= (wasm-type.super t) 0)
+        (begin
+          (put-count! out 1)
+          (put-count! out (wasm-type.super t)))
+        (put-count! out 0)))
+  (text-byte! out (wasm-type.kind t))
+  (case (wasm-type.kind t)
+    [(#x60)
+     (put-valtypes! out (wasm-type.params t) (wasm-type.param-types t))
+     (put-valtypes! out (wasm-type.count t) (wasm-type.words t))]
+    [(#x5f)
+     (put-count! out (wasm-type.count t))
+     (put-fields! out (wasm-type.count t) (wasm-type.words t))]
+    [else (put-fields! out 1 (wasm-type.words t))]))
+
+(func (put-limits! [out i32] [flags i32] [least i64] [most i64])
+  (text-byte! out flags)
+  (put-uleb! out least)
+  (when (bit-and flags 1)
+    (put-uleb! out most)))
+
+;;; ---------------------------------------------------------------- code
+
+;; Writes a row of instructions, each after its operands.
+(func (put-row! [out i32] [i i32])
+  (while i
+    (put-row! out (instr.args i))
+    (put-instr! out i)
+    (set! i (instr.next i))))
+
+;; Writes a row and the end that closes it.
+(func (put-body! [out i32] [row i32])
+  (put-row! out row)
+  (text-byte! out #x0b))
+
+(func (put-memarg! [out i32] [i i32])
+  (let ([flags (bit-and (instr.b i) 255)])
+    (put-uleb! out flags)
+    (when (!= (bit-and flags 64) 0)
+      (put-uleb! out (bit-and (shr-u (instr.b i) 8) #xffffffff)))
+    (put-uleb! out (instr.a i))))
+
+(func (put-instr! [out i32] [i i32])
+  (let ([op (instr.op i)]
+        [code (instr-code op)])
+    (if (>u code 255)
+        (begin
+          (text-byte! out (shr-u code 16))
+          (put-count! out (bit-and code #xffff)))
+        (text-byte! out code))
+    (case (instr-shape op)
+      [(shape-none) (nop)]
+      [(shape-label shape-func shape-type shape-local shape-global
+        shape-table shape-elem shape-data shape-memory shape-tag)
+       (put-uleb! out (instr.a i))]
+      [(shape-type-table shape-type-field shape-type-count shape-type-data
+        shape-type-elem shape-type-type shape-table-table shape-elem-table
+        shape-data-memory shape-memory2)
+       (put-uleb! out (instr.a i))
+       (put-uleb! out (instr.b i))]
+      [(shape-block)
+       (put-blocktype! out (i32 (instr.a i)))
+       (put-body! out (instr.body i))]
+      [(shape-if)
+       (put-blocktype! out (i32 (instr.a i)))
+       (put-row! out (instr.body i))
+       (when (instr.count i)
+         (text-byte! out #x05)
+         (put-row! out (instr.other i)))
+       (text-byte! out #x0b)]
+      [(shape-try)
+       (put-blocktype! out (i32 (instr.a i)))
+       (put-count! out (instr.count i))
+       (for (k 0 (instr.count i))
+         (let ([kind (word-at (instr.other i) (* 3 k))])
+           (text-byte! out kind)
+           (when (< kind 2)
+             (put-count! out (word-at (instr.other i) (+ (* 3 k) 1))))
+           (put-count! out (word-at (instr.other i) (+ (* 3 k) 2)))))
+       (put-body! out (instr.body i))]
+      [(shape-labels)
+       (put-count! out (- (instr.count i) 1))
+       (for (k 0 (instr.count i))
+         (put-count! out (word-at (instr.other i) k)))]
+      [(shape-memarg) (put-memarg! out i)]
+      [(shape-memarg-lane)
+       (put-memarg! out i)
+       (text-byte! out (i32 (bit-and (shr-u (instr.b i) 40) 255)))]
+      [(shape-lane) (text-byte! out (i32 (instr.a i)))]
+      [(shape-i32 shape-i64 shape-heap) (put-sleb! out (instr.a i))]
+      [(shape-f32) (put-u32! out (i32 (instr.a i)))]
+      [(shape-f64) (put-u64! out (instr.a i))]
+      [(shape-bytes16)
+       (put-u64! out (instr.a i))
+       (put-u64! out (instr.b i))]
+      [(shape-cast)
+       (text-byte! out (i32 (bit-and (instr.a i) 255)))
+       (put-uleb! out (shr-u (instr.a i) 8))
+       ;; the two types, each a number with its sign in 32 bits
+       (put-sleb! out (i64 (i32 (instr.b i))))
+       (put-sleb! out (shr (instr.b i) 32))]
+      [(shape-types)
+       (put-valtypes! out (instr.count i) (instr.other i))]
+      [(shape-zero) (text-byte! out 0)]
+      [else (unreachable)])))
+
+;;; ---------------------------------------------------------------- sections
+
+;; How many entries the types' section has: a group is one.
+(func (type-entries [types i32]) -> i32
+  (let ([n 0])
+    (for (i 0 (vec-count types))
+      (when (>= (wasm-type.group (vec-at types i)) 0)
+        (inc! n)))
+    n))
+
+(func (put-import! [out i32] [imp i32])
+  (put-name! out (wasm-import.module imp))
+  (put-name! out (wasm-import.name imp))
+  (text-byte! out (wasm-import.kind imp))
+  (case (wasm-import.kind imp)
+    [(kind-func) (put-count! out (wasm-import.type imp))]
+    [(kind-table)
+     (put-valtype! out (wasm-import.type imp))
+     (put-limits! out (wasm-import.flags imp) (wasm-import.least imp)
+                  (wasm-import.most imp))]
+    [(kind-memory)
+     (put-limits! out (wasm-import.flags imp) (wasm-import.least imp)
+                  (wasm-import.most imp))]
+    [(kind-global)
+     (put-valtype! out (wasm-import.type imp))
+     (text-byte! out (wasm-import.mut imp))]
+    [else
+     (text-byte! out 0)
+     (put-count! out (wasm-import.type imp))]))
+
+(func (put-elem! [out i32] [e i32])
+  (let ([flags (wasm-elem.flags e)])
+    (put-count! out flags)
+    (case flags
+      [(0) (put-body! out (wasm-elem.offset e))]
+      [(1 3) (text-byte! out (wasm-elem.kind e))]
+      [else
+       (put-count! out (wasm-elem.table e))
+       (put-body! out (wasm-elem.offset e))
+       (text-byte! out (wasm-elem.kind e))])
+    (put-count! out (wasm-elem.count e))
+    (for (k 0 (wasm-elem.count e))
+      (put-count! out (word-at (wasm-elem.items e) k)))))
+
+;; A function's code is written to a text of its own, since its size
+;; comes first.
+(func (put-code! [out i32] [who i32] [f i32])
+  (let ([code (text-new who)])
+    (put-count! code (wasm-func.runs f))
+    (for (k 0 (wasm-func.runs f))
+      (put-count! code (word-at (wasm-func.locals f) (* 2 k)))
+      (put-valtype! code (word-at (wasm-func.locals f) (+ (* 2 k) 1))))
+    (put-body! code (wasm-func.body f))
+    (put-sized! out code)
+    (text-free! code)))
+
+(func (put-data! [out i32] [d i32])
+  (put-count! out (wasm-data.flags d))
+  (case (wasm-data.flags d)
+    [(0) (put-body! out (wasm-data.offset d))]
+    [(1) (nop)]
+    [else
+     (put-count! out (wasm-data.memory d))
+     (put-body! out (wasm-data.offset d))])
+  (put-count! out (wasm-data.size d))
+  (text-bytes! out (wasm-data.bytes d) (wasm-data.size d)))
+
+;; (each (x row) form ...) runs the forms with x each record of a row in
+;; turn.
+(macro (each (x row) body ...)
+  (let ([records row])
+    (for (index 0 (vec-count records))
+      (let ([x (vec-at records index)])
+        body ...))))
+
+(func (wasm-encode [m i32] [out i32])
+  (let ([who (wasm-who m)])
+    ;; "\0asm", and the one version there is
+    (put-u32! out #x6d736100)
+    (put-u32! out 1)
+    (section (part out who 1 (type-entries (wasm-module.types m)))
+      (each (t (wasm-module.types m))
+        (put-type! part t)))
+    (section (part out who 2 (vec-count (wasm-module.imports m)))
+      (each (imp (wasm-module.imports m))
+        (put-import! part imp)))
+    (section (part out who 3 (vec-count (wasm-module.funcs m)))
+      (each (f (wasm-module.funcs m))
+        (put-count! part (wasm-func.type f))))
+    (section (part out who 4 (vec-count (wasm-module.tables m)))
+      (each (t (wasm-module.tables m))
+        (put-valtype! part (wasm-table.type t))
+        (put-limits! part (wasm-table.flags t) (wasm-table.least t)
+                     (wasm-table.most t))))
+    (section (part out who 5 (vec-count (wasm-module.memories m)))
+      (each (memory (wasm-module.memories m))
+        (put-limits! part (wasm-memory.flags memory)
+                     (wasm-memory.least memory) (wasm-memory.most memory))))
+    (section (part out who 13 (vec-count (wasm-module.tags m)))
+      (each (t (wasm-module.tags m))
+        (text-byte! part 0)
+        (put-count! part (wasm-tag.type t))))
+    (section (part out who 6 (vec-count (wasm-module.globals m)))
+      (each (g (wasm-module.globals m))
+        (put-valtype! part (wasm-global.type g))
+        (text-byte! part (wasm-global.mut g))
+        (put-body! part (wasm-global.init g))))
+    (section (part out who 7 (vec-count (wasm-module.exports m)))
+      (each (e (wasm-module.exports m))
+        (put-name! part (wasm-export.name e))
+        (text-byte! part (wasm-export.kind e))
+        (put-count! part (wasm-export.index e))))
+    ;; the start and the count of data are one number each, with no
+    ;; count ahead of it
+    (when (>= (wasm-module.start m) 0)
+      (let ([part (text-new who)])
+        (put-count! part (wasm-module.start m))
+        (text-byte! out 8)
+        (put-sized! out part)
+        (text-free! part)))
+    (section (part out who 9 (vec-count (wasm-module.elems m)))
+      (each (e (wasm-module.elems m))
+        (put-elem! part e)))
+    (when (>= (wasm-module.data-count m) 0)
+      (let ([part (text-new who)])
+        (put-count! part (wasm-module.data-count m))
+        (text-byte! out 12)
+        (put-sized! out part)
+        (text-free! part)))
+    (section (part out who 10 (vec-count (wasm-module.funcs m)))
+      (each (f (wasm-module.funcs m))
+        (put-code! part who f)))
+    (section (part out who 11 (vec-count (wasm-module.datas m)))
+      (each (d (wasm-module.datas m))
+        (put-data! part d)))
+    (each (c (wasm-module.customs m))
+      (let ([part (text-new who)])
+        (put-name! part (wasm-custom.name c))
+        (text-bytes! part (wasm-custom.bytes c) (wasm-custom.size c))
+        (text-byte! out 0)
+        (put-sized! out part)
+        (text-free! part)))))

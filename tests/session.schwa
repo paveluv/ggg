@@ -1,0 +1,104 @@
+;;; tests/session.schwa — what a session is sent, a statement at a time
+;;; (tools/repl.mjs), and tests/session.txt what it must answer: each
+;;; statement after a >, and under it what was written.
+
+;; a form is run, and its value written
+(+ 1 2)
+(sin 1.0)
+
+;; a function is defined and called; one that is defined again is the
+;; one that its callers call, though they were built before it
+(func (twice [x i32]) -> i32 (* 2 x))
+(func (quad [x i32]) -> i32 (twice (twice x)))
+(quad 5)
+(func (twice [x i32]) -> i32 (* 3 x))
+(quad 5)
+
+;; a mistake leaves the session as it was
+(func (quad [x i32]) -> i32 (nowhere x))
+(quad 5)
+
+;; a function whose parameters change is refused if a caller no longer
+;; builds, and taken with its callers built again if they do
+(func (twice [x i32] [y i32]) -> i32 (* x y))
+(quad 5)
+(func (scale [x i32]) -> i32 (* 2 x))
+(func (ten) -> f64 (f64 (scale 5)))
+(ten)
+(func (scale [x i64]) -> i64 (* 3 x))
+(ten)
+
+;; a global, a constant that changes, a macro, memory that is laid out
+(var count i32 10)
+(set! count (+ count 1))
+count
+(const rate 3)
+(func (cost [n i32]) -> i32 (* n rate))
+(cost 5)
+(const rate 4)
+(cost 5)
+(macro (thrice x) (* 3 x))
+(thrice (thrice 2))
+(layout point [x f32] [y f32])
+(buffer here (size-of point))
+(set! (point.x here) 1.5)
+(set! (point.y here) 2.5)
+(+ (point.x here) (point.y here))
+(str-len "a string of the session's")
+
+;; a global whose type changes is defined with what uses it
+(func (bump) -> i32 (inc! count) count)
+(var count f32 2.5)
+(begin
+  (var count f32 2.5)
+  (func (bump) -> f32 (inc! count 0.5) count))
+(bump)
+
+;; two functions that call each other: one is said before it is defined
+(begin
+  (hook (odd? [n i32]) -> i32)
+  (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
+(func (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
+(even? 10)
+(even? 7)
+
+;; several values, an i64, a function's value, a struct
+(func (halves [n i32]) -> (i32 i32) (values (/ n 2) (- n (/ n 2))))
+(halves 7)
+(func (fact [n i64]) -> i64 (if (<= n 1) 1 (* n (fact (- n 1)))))
+(fact 20)
+(signature (op [a i32] [b i32]) -> i32)
+(func (add [a i32] [b i32]) -> i32 (+ a b))
+(func (apply2 [f op] [a i32] [b i32]) -> i32 (op f a b))
+(apply2 (function op add) 2 3)
+(struct pt [x f32] [y f32])
+(func (far [p pt]) -> f32 (+ (pt.x p) (pt.y p)))
+(far (struct.new pt 1.0 2.0))
+;; a struct is the same type in every piece, whatever else is in each
+(struct tag [n i32])
+(func (origin) -> pt (struct.new pt 0.5 0.25))
+(func (both [p pt] [t tag]) -> f32 (+ (far p) (f32 (tag.n t))))
+(both (origin) (struct.new tag 2))
+(f32x4.extract_lane 2 (* (f32x4 1.0 2.0 3.0 4.0) 2.0))
+
+;; a library that is imported as the session goes: its piece is made
+;; then, on the pieces that it imports
+(import (ggg heap) (ggg text))
+(var t i32 0)
+(set! t (text-new 0))
+(text-str! t "a text of ")
+(text-int! t 12345678901234)
+(text-size t)
+
+;; a library's hook is filled, and filled again
+(import (tests fixtures caller))
+(call-twice 3)
+(func (on-call [n i32]) -> i32 (* n 10))
+(call-twice 3)
+(func (on-call [n i32]) -> i32 (+ n 1))
+(call-twice 3)
+
+;; what stops as it runs is said, and the session goes on
+(func (div [a i32] [b i32]) -> i32 (/ a b))
+(div 1 0)
+(div 9 3)

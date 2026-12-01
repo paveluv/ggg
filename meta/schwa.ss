@@ -464,6 +464,12 @@
   (set! *seq* (+ *seq* 1))
   *seq*)
 
+;; What a session has defined in the statement it is at, as (name old
+;; new) each, newest first, old being #f for a name that is new; or #f
+;; where no session is being built (piece.ss). A session's own library
+;; may define a name again, which no file may.
+(define *session-defs* #f)
+
 ;; Defines name in the library being loaded, or in schwa itself while
 ;; none is.
 (define (def! name d)
@@ -482,11 +488,18 @@
      (hashtable-set! *prelude* name d)]
     [(hashtable-ref (lib-scope *lib*) name #f)
      => (lambda (old)
-          (if (eq? (def-lib old) *lib*)
-              (schwa-error "~s is defined twice" name)
-              (schwa-error "~s is imported from ~a, and can't be defined"
-                           name (lib-label (def-lib old)))))]
+          (cond
+            [(not (eq? (def-lib old) *lib*))
+             (schwa-error "~s is imported from ~a, and can't be defined"
+                          name (lib-label (def-lib old)))]
+            [*session-defs*
+             (set! *session-defs* (cons (list name old d) *session-defs*))
+             (hashtable-set! (lib-defs *lib*) name d)
+             (hashtable-set! (lib-scope *lib*) name d)]
+            [else (schwa-error "~s is defined twice" name)]))]
     [else
+     (when *session-defs*
+       (set! *session-defs* (cons (list name #f d) *session-defs*)))
      (hashtable-set! (lib-defs *lib*) name d)
      (hashtable-set! (lib-scope *lib*) name d)]))
 
@@ -651,7 +664,8 @@
 ;;;
 ;;; A symbol of a template may hold variables in angle brackets,
 ;;; body-<field>: it is then the name made by writing what each took,
-;;; a name, a number or a string, in its place.
+;;; a name, a number or a string, in its place. A string may hold them
+;;; the same way, "the <field>s".
 
 (define-record-type multi (fields items))   ; what a variable took by ...
 
@@ -700,18 +714,19 @@
        (and binds (match (cdr p) (cdr form) binds)))]
     [else #f]))
 
-;; Returns the symbols of a template.
+;; Returns the symbols of a template, and its strings, which may hold
+;; variables in angle brackets.
 (define (template-symbols t)
-  (cond [(symbol? t) (list t)]
+  (cond [(or (symbol? t) (string? t)) (list t)]
         [(pair? t) (append (template-symbols (car t))
                            (template-symbols (cdr t)))]
         [else '()]))
 
-;; Returns the name that a template's symbol is once what its variables
-;; took is written into it, <variable> by <variable>, or #f if it holds
-;; none.
-(define (joined-name t binds e)
-  (let* ([text (symbol->string t)] [n (string-length text)])
+;; Returns the text of a template's symbol or string once what its
+;; variables took is written into it, <variable> by <variable>, or #f
+;; if it holds none.
+(define (joined-text text binds e)
+  (let ([n (string-length text)])
     (define (part from)
       ;; the variable between a < at `from` and the next >, if it is one
       (let find ([i (+ from 1)])
@@ -739,9 +754,8 @@
       (cond
         [(= i n)
          (and any?
-              (string->symbol
-               (apply string-append
-                      (reverse (cons (substring text from n) parts)))))]
+              (apply string-append
+                     (reverse (cons (substring text from n) parts))))]
         [(and (char=? (string-ref text i) #\<) (part i))
          => (lambda (found)
               (loop (cdr found) (cdr found)
@@ -766,12 +780,15 @@
              (cdr b))]
        [(memq t (expn-user e))
         (if (expn-outer e) (expn-ident (expn-outer e) t) t)]
-       [(joined-name t binds e)
-        => (lambda (name)
-             (unless (memq name (expn-joined e))
-               (expn-joined-set! e (cons name (expn-joined e))))
-             (expn-ident e name))]
+       [(joined-text (symbol->string t) binds e)
+        => (lambda (text)
+             (let ([name (string->symbol text)])
+               (unless (memq name (expn-joined e))
+                 (expn-joined-set! e (cons name (expn-joined e))))
+               (expn-ident e name)))]
        [else (expn-ident e t)])]
+    ;; a string may hold variables the same way
+    [(string? t) (or (joined-text t binds e) t)]
     [(pair? t)
      (cond
        [(and (pair? (cdr t)) (ellipsis? (cadr t)))
@@ -781,10 +798,10 @@
                    (instantiate (cdr t) binds e))])]
     [else t]))
 
-;; Returns the variables that a template's symbol holds in angle
-;; brackets, body-<field>, as symbols.
-(define (symbol-parts t)
-  (let* ([text (symbol->string t)] [n (string-length text)])
+;; Returns the variables that a template's symbol or string holds in
+;; angle brackets, body-<field>, as symbols.
+(define (text-parts text)
+  (let ([n (string-length text)])
     (let loop ([i 0] [open #f] [parts '()])
       (cond
         [(= i n) parts]
@@ -803,7 +820,12 @@
                                  many?
                                  (apply append
                                         (map (lambda (x)
-                                               (cons x (symbol-parts x)))
+                                               (if (string? x)
+                                                   (text-parts x)
+                                                   (cons x
+                                                         (text-parts
+                                                          (symbol->string
+                                                           x)))))
                                              (template-symbols t))))])
                  (cond [(null? vs) '()]
                        [(memq (car vs) (cdr vs)) (unique (cdr vs))]
@@ -3929,6 +3951,36 @@
               (const-value-or-later (caddr form) "a constant")))
 
 ;; (alias name type) gives a type another name.
+;; (consts from name ...) names whole numbers in a row: the first name
+;; is `from`, and each after it one more. It is for kinds, which only
+;; have to differ: none is written twice, and none is left out.
+(define-definer (consts form)
+  (want-parts form 2 "(consts from name ...)")
+  (let ([from (const-value-now (cadr form) "where constants begin")])
+    (unless (and (exact? from) (integer? from))
+      (schwa-error "constants in a row are whole numbers, and they begin \
+                    at ~s"
+                   from))
+    (let loop ([names (cddr form)] [n from])
+      (unless (null? names)
+        (def-const! (car names) n)
+        (loop (cdr names) (+ n 1))))))
+
+;; (export name ...), among a library's definitions, exports the names
+;; as its header does: for a macro that writes definitions, which only
+;; it can name. What a library gives is otherwise read in its header.
+(define *more-exports* '())
+
+(define-definer (export form)
+  (when (and *lib* (lib-module? *lib*))
+    (schwa-error "a module's top file exports nothing"))
+  (for-each
+   (lambda (name)
+     (unless (symbol? name)
+       (schwa-error "~a is not a name to export" (short-form name)))
+     (set! *more-exports* (cons name *more-exports*)))
+   (cdr form)))
+
 (define-definer (alias form)
   (want-parts form 2 "(alias name type)")
   (def! (cadr form)
@@ -4389,23 +4441,24 @@
 ;; Expands every function that the exports reach, and returns what the
 ;; module is made of: its functions, its globals, its tags, and the rest
 ;; (tables, data kept aside), each in the order they were defined.
+;; Returns the types that a definition says, of which the collector's
+;; are definitions too.
+(define (def-types d)
+  (define (flat t) (if (pair? t) t (list t)))
+  (cond
+    [(fn? d) (append (map cdr (fn-params d)) (flat (fn-result d)))]
+    [(gvar? d) (list (gvar-type d))]
+    [(tagdef? d) (map cdr (tagdef-params d))]
+    [(tabledef? d) (list (tabledef-type d))]
+    [(structdef? d)
+     (append (if (structdef-parent d) (list (structdef-parent d)) '())
+             (map caddr (struct-fields d)))]
+    [(arraydef? d) (list (cadr (array-elem d)))]
+    [(sigref? d) (append (sigref-params d) (flat (sigref-result d)))]
+    [else '()]))
+
 (define (link!)
   (let ([reached (make-eq-hashtable)] [defs '()])
-    ;; the types that a definition says, of which the collector's are
-    ;; definitions too
-    (define (types-of d)
-      (define (flat t) (if (pair? t) t (list t)))
-      (cond
-        [(fn? d) (append (map cdr (fn-params d)) (flat (fn-result d)))]
-        [(gvar? d) (list (gvar-type d))]
-        [(tagdef? d) (map cdr (tagdef-params d))]
-        [(tabledef? d) (list (tabledef-type d))]
-        [(structdef? d)
-         (append (if (structdef-parent d) (list (structdef-parent d)) '())
-                 (map caddr (struct-fields d)))]
-        [(arraydef? d) (list (cadr (array-elem d)))]
-        [(sigref? d) (append (sigref-params d) (flat (sigref-result d)))]
-        [else '()]))
     (define (reach! d)
       (unless (hashtable-ref reached d #f)
         (hashtable-set! reached d #t)
@@ -4413,7 +4466,7 @@
         (for-each (lambda (t)
                     (let ([t (if (nonnull? t) (nonnull-base t) t)])
                       (when (type-def? t) (reach! t))))
-                  (types-of d))
+                  (def-types d))
         ;; the functions that elements hold, and the globals that a
         ;; global's first value is made of
         (when (elemdef? d) (for-each reach! (elemdef-fns d)))
@@ -4584,6 +4637,147 @@
 (define (memory-pages)
   (quotient (+ *static-top* 65535) 65536))
 
+;; Returns the WAT that defines one of the collector's types. `types` is
+;; all that the module has: a struct that is a kind of another says so,
+;; and one that others there are kinds of says that they may be.
+(define (type-def-wat d types)
+  (cond
+    [(structdef? d)
+     (let ([body `(struct
+                   ,@(map (lambda (f)
+                            `(field ,($ (car f))
+                                    ,(storage-wat (cadr f) (list-ref f 4))))
+                          (struct-fields d)))])
+       `(type ,d
+              ,(cond
+                 [(structdef-parent d) `(sub ,(structdef-parent d) ,body)]
+                 [(exists (lambda (other)
+                            (and (structdef? other)
+                                 (eq? (structdef-parent other) d)))
+                          types)
+                  `(sub ,body)]
+                 [else body])))]
+    [(arraydef? d)
+     (let ([elem (array-elem d)])
+       `(type ,d (array ,(storage-wat (car elem) (cadddr elem)))))]
+    ;; a signature that a reference is to
+    [else
+     `(type ,d
+            (func ,@(if (null? (sigref-params d))
+                        '()
+                        `((param ,@(sigref-params d))))
+                  ,@(if (valued? (sigref-result d))
+                        `((result ,@(result-types (sigref-result d))))
+                        '())))]))
+
+;; Returns the collector's types in groups: a group is the types that
+;; refer to one another, around and back, and it comes after the groups
+;; that it refers to. To the engine a type is its group, so two modules
+;; that have a type agree on it only if each has just what the type
+;; needs with it: a group of everything a module has would be another
+;; type in every module (Tarjan's strongly connected components).
+(define (type-groups types)
+  (let ([number (make-eq-hashtable)] [low (make-eq-hashtable)]
+        [on (make-eq-hashtable)] [stack '()] [next 0] [groups '()])
+    (define (place d)
+      (let loop ([ts types] [i 0])
+        (if (eq? (car ts) d) i (loop (cdr ts) (+ i 1)))))
+    (define (refers-to d)
+      (filter (lambda (t) (memq t types))
+              (map (lambda (t) (if (nonnull? t) (nonnull-base t) t))
+                   (def-types d))))
+    (define (visit! d)
+      (hashtable-set! number d next)
+      (hashtable-set! low d next)
+      (set! next (+ next 1))
+      (set! stack (cons d stack))
+      (hashtable-set! on d #t)
+      (for-each
+       (lambda (e)
+         (cond
+           [(not (hashtable-ref number e #f))
+            (visit! e)
+            (hashtable-set! low d (min (hashtable-ref low d #f)
+                                       (hashtable-ref low e #f)))]
+           [(hashtable-ref on e #f)
+            (hashtable-set! low d (min (hashtable-ref low d #f)
+                                       (hashtable-ref number e #f)))]))
+       (refers-to d))
+      (when (= (hashtable-ref low d #f) (hashtable-ref number d #f))
+        (let pop ([group '()])
+          (let ([top (car stack)])
+            (set! stack (cdr stack))
+            (hashtable-set! on top #f)
+            (if (eq? top d)
+                (set! groups
+                      (cons (sort (lambda (a b) (< (place a) (place b)))
+                                  (cons top group))
+                            groups))
+                (pop (cons top group)))))))
+    (for-each (lambda (d) (unless (hashtable-ref number d #f) (visit! d)))
+              types)
+    (reverse groups)))
+
+;; Writes the collector's types of a module, a group at a time.
+(define (print-type-defs port types)
+  (for-each
+   (lambda (group)
+     (display "  (rec\n" port)
+     (for-each
+      (lambda (d)
+        (display "    " port)
+        (wat-write (type-def-wat d types) 4 0 port)
+        (newline port))
+      group)
+     (display "  )\n" port))
+   (type-groups types)))
+
+;; What follows a tag's name in the WAT: what it carries.
+(define (tag-params-wat t)
+  (if (null? (tagdef-params t))
+      '()
+      `((param ,@(map cdr (tagdef-params t))))))
+
+;; Returns the WAT of a global that the module makes.
+(define (global-wat g)
+  `(global ,g
+           ,(if (gvar-mutable? g) `(mut ,(gvar-type g)) (gvar-type g))
+           ,(cond
+              [(eq? (gvar-init g) 'null) `(ref.null ,(ref-kind (gvar-type g)))]
+              [(pair? (gvar-init g)) (gvar-init g)]
+              [else (lit->wat (gvar-init g) (gvar-type g))])))
+
+;; Writes a function that the module makes: its head, as much to a line
+;; as fits; its variables; and its body, whose last form its own )
+;; follows.
+(define (print-fn port f)
+  (let ([head (format "  (func ~a" (wat-flat f))])
+    (display head port)
+    (let loop ([parts (map wat-flat (fn-signature f #t))]
+               [at (string-length head)])
+      (unless (null? parts)
+        (let ([n (string-length (car parts))])
+          (if (> (+ at 1 n) wat-width)
+              (begin (newline port)
+                     (display "    " port)
+                     (display (car parts) port)
+                     (loop (cdr parts) (+ 4 n)))
+              (begin (write-char #\space port)
+                     (display (car parts) port)
+                     (loop (cdr parts) (+ at 1 n))))))))
+  (for-each (lambda (l)
+              (newline port)
+              (display "    " port)
+              (display (wat-flat `(local ,(car l) ,(cdr l))) port))
+            (fn-locals f))
+  (let body ([forms (fn-wat f)])
+    (unless (null? forms)
+      (newline port)
+      (display "    " port)
+      (wat-write (car forms) 4 (if (null? (cdr forms)) 1 0) port)
+      (body (cdr forms))))
+  (display ")\n" port))
+
 ;; Writes the module that the exports reach, as WAT.
 (define (print-module port)
   (let-values ([(fns gvars tags others) (link!)])
@@ -4594,57 +4788,9 @@
       (display "  " port)
       (wat-write x 2 0 port)
       (newline port))
-    (define (tag-params t)
-      (if (null? (tagdef-params t))
-          '()
-          `((param ,@(map cdr (tagdef-params t))))))
+    (define tag-params tag-params-wat)
     (line "(module")
-    ;; the types that the collector keeps, together: they may refer to
-    ;; one another, and to themselves
-    (let ([types (filter type-def? others)])
-      (when (pair? types)
-        (line "  (rec")
-        (for-each
-         (lambda (d)
-           (display "    " port)
-           (wat-write
-            (cond
-              [(structdef? d)
-               (let ([body `(struct
-                             ,@(map (lambda (f)
-                                      `(field ,($ (car f))
-                                              ,(storage-wat (cadr f)
-                                                            (list-ref f 4))))
-                                    (struct-fields d)))])
-                 ;; a struct that is a kind of another says so, and one
-                 ;; that others are kinds of says that they may be
-                 `(type ,d
-                        ,(cond
-                           [(structdef-parent d)
-                            `(sub ,(structdef-parent d) ,body)]
-                           [(exists (lambda (other)
-                                      (and (structdef? other)
-                                           (eq? (structdef-parent other) d)))
-                                    types)
-                            `(sub ,body)]
-                           [else body])))]
-              [(arraydef? d)
-               (let ([elem (array-elem d)])
-                 `(type ,d (array ,(storage-wat (car elem) (cadddr elem)))))]
-              ;; a signature that a reference is to
-              [else
-               `(type ,d
-                      (func ,@(if (null? (sigref-params d))
-                                  '()
-                                  `((param ,@(sigref-params d))))
-                            ,@(if (valued? (sigref-result d))
-                                  `((result ,@(result-types
-                                               (sigref-result d))))
-                                  '())))])
-            4 0 port)
-           (newline port))
-         types)
-        (line "  )")))
+    (print-type-defs port (filter type-def? others))
     (for-each
      (lambda (f)
        (when (fn-import f)
@@ -4733,16 +4879,7 @@
     (for-each
      (lambda (g)
        (unless (gvar-import g)
-       (let ([init (cond
-                     [(eq? (gvar-init g) 'null)
-                      `(ref.null ,(ref-kind (gvar-type g)))]
-                     [(pair? (gvar-init g)) (gvar-init g)]
-                     [else (lit->wat (gvar-init g) (gvar-type g))])])
-         (field `(global ,g
-                         ,(if (gvar-mutable? g)
-                              `(mut ,(gvar-type g))
-                              (gvar-type g))
-                         ,init)))))
+         (field (global-wat g))))
      gvars)
     (for-each
      (lambda (t)
@@ -4757,33 +4894,7 @@
              (set! lib (fn-body-lib f))
              (line)
              (line "  ;; " (lib-label lib)))
-           (let ([head (format "  (func ~a" (wat-flat f))])
-             (display head port)
-             (let loop ([parts (map wat-flat (fn-signature f #t))]
-                        [at (string-length head)])
-               (unless (null? parts)
-                 (let ([n (string-length (car parts))])
-                   (if (> (+ at 1 n) wat-width)
-                       (begin (newline port)
-                              (display "    " port)
-                              (display (car parts) port)
-                              (loop (cdr parts) (+ 4 n)))
-                       (begin (write-char #\space port)
-                              (display (car parts) port)
-                              (loop (cdr parts) (+ at 1 n))))))))
-           (for-each (lambda (l)
-                       (newline port)
-                       (display "    " port)
-                       (display (wat-flat `(local ,(car l) ,(cdr l))) port))
-                     (fn-locals f))
-           ;; the function's own ) follows its last form
-           (let body ([forms (fn-wat f)])
-             (unless (null? forms)
-               (newline port)
-               (display "    " port)
-               (wat-write (car forms) 4 (if (null? (cdr forms)) 1 0) port)
-               (body (cdr forms))))
-           (line ")")))
+           (print-fn port f)))
        fns))
     (line)
     (for-each

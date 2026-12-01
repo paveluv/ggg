@@ -226,6 +226,15 @@
   '(var count-a i32 1)
   '(macro (count-of which) count-<which>)
   '(func (f) -> i32 (count-of (a b))))
+(check-user "a string is joined from parts too" #f '((ggg math))
+  '(macro (named thing ...)
+     (begin
+       (const name-of-<thing> "the <thing>")
+       (static-assert (= (size-of names) 8) "two of them"))
+     ...)
+  '(data names i32 "a" "b")
+  '(named cat dog)
+  '(func (f) -> i32 (+ name-of-cat name-of-dog)))
 (check-user "a joined name is defined" "not defined" '((ggg math))
   '(macro (count-of which) count-<which>)
   '(func (f) -> i32 (count-of a)))
@@ -240,6 +249,17 @@
   '(func (f [i i32]) -> f32
      (set! (x-at i) 1.0)
      (+ (x-at i) (y-at i))))
+(library! '(tests meta makes) '((layer 100) (export))
+  '(macro (counters name ...)
+     (begin (var count-<name> i32 0) (export count-<name>))
+     ...)
+  '(counters hits misses))
+(check-user "and may export them" #f '((tests meta makes))
+  '(func (f) -> i32 (+ count-hits count-misses)))
+(check-user "which a module's top file doesn't" "exports nothing"
+  '((ggg math))
+  '(var mine i32 0)
+  '(export mine))
 (check-user "which are the library's own" "defined twice" '((ggg math))
   '(macro (counter name) (var name i32 0))
   '(counter hits)
@@ -340,6 +360,14 @@
   '(const count 3)
   '(const said (str+ "there are " count " of " (* count 2)))
   '(func (f) -> i32 said))
+(check-user "constants are numbered in a row" #f '()
+  '(consts 4 red green blue colors-end)
+  '(static-assert (and (= red 4) (= blue 6) (= colors-end 7)) "in a row")
+  '(func (f) -> i32 green))
+(check-user "from a whole number" "whole numbers" '()
+  '(consts 0.5 red green))
+(check-user "each once" "defined twice" '()
+  '(consts 0 red green red))
 (check-user "a size is a number" "is a string" '()
   '(buffer room "big"))
 (check "a string that nothing uses takes no memory" #f
@@ -731,6 +759,92 @@
       (unless (= here (length atomics-listed))
         (errorf 'atomics "~a atomic instructions here, and ~a listed" here
                 (length atomics-listed))))))
+
+;;; ---------------------------------------------------------------- schwa's own
+
+;; The table that the compiler in schwa has of the instructions
+;; (schwa/instrs.schwa) is held to these: every instruction here is
+;; there by the same name, with the same bytes, and one that is there
+;; alone is one that the assembler here knows by itself.
+(define schwa-rows
+  (let ([form (find (lambda (x) (and (pair? x) (eq? (car x) 'instructions)))
+                    (map form-datum (read-forms "schwa/instrs.schwa")))])
+    (map (lambda (row) (cons (car row) (cadr row))) (cdr form))))
+
+;; Returns an instruction's bytes as schwa's table has them: one byte as
+;; it is, or a first byte times 65536 and the number after it.
+(define (code-number opcode)
+  (cond
+    [(number? opcode) opcode]
+    [(= (car opcode) #xfd)
+     (+ (* #xfd 65536)
+        (if (and (pair? (cddr opcode)) (>= (cadr opcode) 128))
+            (+ (bitwise-and (cadr opcode) 127) (* 128 (caddr opcode)))
+            (cadr opcode)))]
+    [(memv (car opcode) '(#xfb #xfc #xfe))
+     (+ (* (car opcode) 65536) (cadr opcode))]
+    [else (car opcode)]))
+
+(define here-rows
+  (let ([rows '()])
+    (for-each
+     (lambda (table)
+       (let-values ([(names rows-here) (hashtable-entries table)])
+         (vector-for-each
+          (lambda (name row)
+            (set! rows (cons (cons name (code-number (vector-ref row 0)))
+                             rows)))
+          names rows-here)))
+     (list *instrs* *memory-instrs* *lane-instrs* *atomic-instrs*))
+    (append (map (lambda (p) (cons (car p) (cdr p)))
+                 (filter (lambda (p) (not (memq (car p) '(else end))))
+                         plain-opcodes))
+            (map (lambda (p) (cons (car p) (+ (* #xfd 65536) (cdr p))))
+                 simd-specials)
+            rows)))
+
+(check "schwa's table has every instruction, by its bytes" #f
+  (lambda ()
+    (for-each
+     (lambda (row)
+       (let ([there (assq (car row) schwa-rows)])
+         (unless (and there (= (cdr there) (cdr row)))
+           (errorf 'instrs "~s is ~x here, and ~a in schwa/instrs.schwa"
+                   (car row) (cdr row)
+                   (if there (number->string (cdr there) 16) "missing")))))
+     here-rows)))
+
+(check "and no two of its instructions have the same bytes, or name" #f
+  (lambda ()
+    (let loop ([rows schwa-rows])
+      (unless (null? rows)
+        (when (or (assq (caar rows) (cdr rows))
+                  (exists (lambda (r) (= (cdr r) (cdar rows))) (cdr rows)))
+          (errorf 'instrs "~s is twice in schwa/instrs.schwa" (caar rows)))
+        (loop (cdr rows))))))
+
+(check "and the others are the assembler's own, which the engine takes" #f
+  (lambda ()
+    ;; the ones that asm.ss writes by a case of its own, by name; the
+    ;; names with a second dot are one instruction here with a null in
+    ;; its type, or a type written out
+    (let ([own '(call_ref return_call_ref table.get table.set ref.null
+                 ref.is_null ref.func ref.as_non_null br_on_null
+                 br_on_non_null struct.new struct.new_default struct.get
+                 struct.get_s struct.get_u struct.set array.new
+                 array.new_default array.new_fixed array.new_data
+                 array.new_elem array.get array.get_s array.get_u array.set
+                 array.fill array.copy array.init_data array.init_elem
+                 ref.test ref.test.null ref.cast ref.cast.null br_on_cast
+                 br_on_cast_fail memory.init data.drop table.init elem.drop
+                 table.copy table.grow table.size table.fill
+                 select.typed)])
+      (for-each
+       (lambda (row)
+         (unless (or (assq (car row) here-rows) (memq (car row) own))
+           (errorf 'instrs "~s is in schwa/instrs.schwa, and nowhere here"
+                   (car row))))
+       schwa-rows))))
 
 (check-body "an atomic instruction is given what it takes" "wants i64" #f
   '(drop (i64.atomic.rmw.add n n)))
