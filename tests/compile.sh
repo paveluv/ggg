@@ -11,12 +11,22 @@ set -e
 cd "$(dirname "$0")/.."
 
 scheme --script meta/build.ss schwa/schwac.schwa
+
+# Builds a file with the compiler in schwa, which says what it wrote, or
+# the mistake that it found: that is said here only if it fails.
+by_schwa() {
+  said="$(node tools/run.mjs "${3:-out/schwac.wasm}" "$1" "$2")" || {
+    echo "$said"
+    exit 1
+  }
+}
+
 files=0
 for file in tests/compile/*.schwa; do
   name="$(basename "$file" .schwa)"
   files=$((files + 1))
   scheme --script meta/build.ss "$file" "compile-$name" > /dev/null
-  node tools/run.mjs out/schwac.wasm "$file" out/schwac-out.wasm
+  by_schwa "$file" out/schwac-out.wasm
   if ! cmp -s "out/compile-$name.wasm" out/schwac-out.wasm; then
     echo "FAIL the compilers build $file differently:"
     cmp "out/compile-$name.wasm" out/schwac-out.wasm | head -2
@@ -33,7 +43,7 @@ do
   name="$(basename "$file" .schwa)"
   programs=$((programs + 1))
   scheme --script meta/build.ss "$file" "compile-$name" > /dev/null
-  node tools/run.mjs out/schwac.wasm "$file" out/schwac-out.wasm
+  by_schwa "$file" out/schwac-out.wasm
   if ! cmp -s "out/compile-$name.wasm" out/schwac-out.wasm; then
     echo "FAIL the compilers build $file differently:"
     cmp "out/compile-$name.wasm" out/schwac-out.wasm | head -2
@@ -42,13 +52,13 @@ do
 done
 echo "and the $programs programs of the tree: its apps, games and tests"
 
-node tools/run.mjs out/schwac.wasm schwa/schwac.schwa out/schwac-self.wasm
+by_schwa schwa/schwac.schwa out/schwac-self.wasm
 if ! cmp -s out/schwac.wasm out/schwac-self.wasm; then
   echo "FAIL the compiler in schwa doesn't build itself as Chez builds it:"
   cmp out/schwac.wasm out/schwac-self.wasm | head -2
   exit 1
 fi
-node tools/run.mjs out/schwac-self.wasm schwa/schwac.schwa out/schwac-self2.wasm
+by_schwa schwa/schwac.schwa out/schwac-self2.wasm out/schwac-self.wasm
 if ! cmp -s out/schwac-self.wasm out/schwac-self2.wasm; then
   echo "FAIL built by itself, the compiler in schwa builds itself otherwise:"
   cmp out/schwac-self.wasm out/schwac-self2.wasm | head -2

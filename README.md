@@ -7,12 +7,16 @@ A stack for UI apps and games on WebAssembly, written in WebAssembly's
 own text format. There is no C and no Rust underneath: every function of
 a module is WAT, written in **schwa**, which is WAT with names, types,
 constants, macros and libraries, all resolved as a module is built. What
-comes out is a plain `.wat` file and the `.wasm` assembled from it.
+comes out is a `.wasm`, and the same module as plain `.wat` for whoever
+wants to read it.
 
-Schwa is built by Chez Scheme for now, and nothing in a `.schwa` file is
-Chez's: its macros are patterns and templates written in schwa, and its
-constants are worked out by the compiler itself. That is so that schwa
-can come to build itself.
+Schwa builds itself: its compiler is written in schwa (`schwa/`), and
+builds the apps, the games and its own module. There is an older
+compiler of the same language that Chez Scheme runs (`meta/`), which
+builds the new one the first time, and which the tests hold it to: the
+two make the same module of every file, to the byte. Nothing in a
+`.schwa` file is Chez's: its macros are patterns and templates written
+in schwa, and its constants are worked out by the compiler itself.
 
 Everything is drawn on the GPU, by one shader, from a list of records:
 the idea of Schevana's drawing, carried over. The first game is
@@ -20,13 +24,16 @@ Schevana's Fireflies, ported.
 
 ## Running
 
-It needs Chez Scheme 10 to build, and a browser with WebGPU to run.
-Node is used by the tests and by programs for the command line. Its
-engine must have the WebAssembly that the tests try: Node 26 does, and
-Node 20 doesn't (it has no `try_table`).
+It needs Node and Chez Scheme 10 to build, and a browser with WebGPU to
+run. The compiler is a program that Node runs, as the tests and the
+programs for the command line are; Chez builds it the first time, and
+again when its sources change. Node's engine must have the WebAssembly
+that the compiler and the tests use: Node 26 does, and Node 20 doesn't
+(it has no `try_table`).
 
 ```bash
 ./build                      # the apps and the games, into out/
+./build wat fireflies        # one of them as text too: out/fireflies.wat
 python3 -m http.server 8417  # any static server, at the tree's root
 ```
 
@@ -114,12 +121,12 @@ node tools/bench.mjs out/fireflies.wasm
 
 ## The tree
 
-- `meta/`: the meta layer, in Chez. `schwa.ss` is the language,
+- `meta/`: the compiler that Chez runs. `schwa.ss` is the language,
   `library.ss` its libraries, `ops.ss` its operators, and `asm.ss` the
-  assembler. `prelude.schwa` is schwa's own macros, written in schwa.
+  assembler. `prelude.schwa` is schwa's own macros, written in schwa,
+  which both compilers read.
 - `ggg/`: the stack's own libraries, from `base` up to `shell`.
-- `schwa/`: the compiler, being written again in schwa. So far it has
-  the forms that source is read into, and the reader.
+- `schwa/`: the compiler in schwa, which `./build` runs.
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name: Fireflies, a game; Galaxy, which is
@@ -634,12 +641,14 @@ which goes down if the step is below 0; `(forever ...)`, which a
 `(one-of x a b ...)`, which works `x` out once.
 
 A macro can't yet run code of its own as the module is built. That is
-for when schwa builds itself, and its compiler and a module's code are
-in one place.
+for when the compiler in schwa and a module's code are in one place,
+as they are in an app that has a compiler.
 
-`meta/asm.ss` then assembles the `.wat` text, read by WAT's own rules,
-so the text is the module's source of truth. It knows the subset that
-schwa prints, and nothing else is needed to build.
+The compiler that Chez runs prints a module as `.wat`, and `meta/asm.ss`
+then assembles that text, read by WAT's own rules: it knows the subset
+that schwa prints. The compiler in schwa writes no text. It makes a
+module as a tree and writes the bytes from that, which are the bytes
+that the other's text assembles to.
 
 `meta/instrs.ss` is WebAssembly's instructions as tables, which the
 expander checks operands against and the assembler writes bytes from.
@@ -692,9 +701,10 @@ the struct needs with it.
 
 ### Schwa in schwa
 
-The compiler is being written again in schwa (`schwa/`), to run as a
-program on the command line and, later, inside an app that wants one;
-a game has none of it. Chez builds it until it can build itself.
+The compiler is written again in schwa (`schwa/`), to run as a program
+on the command line and, later, inside an app that wants one; a game
+has none of it. It is the compiler that `./build` runs. Chez builds it
+the first time, and it can build itself.
 
 - `schwa/forms.schwa`: what source is once read. A form is the address
   of a record: a symbol (one for each name), a whole number, a float, a
@@ -788,9 +798,12 @@ a game has none of it. Chez builds it until it can build itself.
   out of it as the module that Chez's makes, to the byte: the apps, the
   game and the tests, the unit tests among them, which it builds in
   four hundredths of a second where Chez's takes a quarter of one.
-  `./build` still runs Chez's: Chez builds the compiler in schwa the
-  first time, and the checks of what the compiler refuses
-  (`tests/meta.ss`) are of Chez's.
+  `./build` runs it, and builds the three modules that the tree ships
+  in eight hundredths of a second where Chez's takes six tenths. Chez's
+  is still there: it builds this one when its sources change, the tests
+  hold the two to each other, the checks of what a compiler refuses
+  (`tests/meta.ss`) are of Chez's, and it is the one that writes a
+  module as text (`./build wat`).
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can
@@ -927,5 +940,6 @@ changes, so that schwa can keep up.
 - Of WebAssembly, schwa writes what every engine ships. What it leaves
   out on purpose, and what waits for the engines, is in the ledger,
   `WEBASSEMBLY.md`.
-- Schwa's reader is still Chez's, so its numbers, strings and comments
-  are written as Scheme's.
+- Schwa's numbers, strings and comments are written as Scheme's: its
+  first reader was Chez's, and the reader in schwa reads what that one
+  does.

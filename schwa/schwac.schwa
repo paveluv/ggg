@@ -3,13 +3,27 @@
 ;;;
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm
 ;;;
-;;; A mistake in the file is said, with its file and line, and the
-;;; status is 1.
+;;; It says what it wrote: the module's bytes, and how much memory the
+;;; module lays out for its data, its buffers and its strings. A mistake
+;;; in the file is said, with its file and line, and the status is 1.
 
 (module (schwa schwac)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
           (ggg program)
-          (schwa fail) (schwa encode) (schwa build)))
+          (schwa fail) (schwa defs) (schwa encode) (schwa build)))
+
+;; Returns a file's name without the directories it is in and without
+;; what follows its last dot: games/fireflies.schwa is fireflies.
+(func (name-of-file [path i32]) -> i32
+  (let ([from 0]
+        [to (str-len path)])
+    (for (i 0 (str-len path))
+      (when (= (str-byte path i) #\/)
+        (set! from (+ i 1))))
+    (for (i from (str-len path))
+      (when (= (str-byte path i) #\.)
+        (set! to i)))
+    (str-make 0 (+ (str-bytes path) from) (- to from))))
 
 (func (main) -> i32
   (try
@@ -19,7 +33,10 @@
           [out (text-new 0)])
       (wasm-encode-linked (build-file a (arg 0 0)) out)
       (unless (file-save (arg 0 1) (text->str 0 out))
-        (fail "the module can't be written")))
+        (fail "the module can't be written"))
+      (host-log (string-of (str (arg 0 1)) ": " (int (text-size out))
+                           " bytes; " (str (name-of-file (arg 0 0))) ": "
+                           (int static-top) " bytes of memory laid out")))
     0
     (catch (mistake message path line)
       (host-log (mistake-text message path line))

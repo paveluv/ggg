@@ -8,8 +8,29 @@
 #                        host's page and their modules side by side,
 #                        which is kept in the repository to be served
 #                        as it is (GitHub Pages)
+#   ./build wat fireflies   one of them as text too, out/fireflies.wat,
+#                        by the compiler that Chez runs
+#
+# The compiler is schwa's own (schwa/), a program that Node runs. Chez
+# builds it the first time, and again when its sources change; the
+# tests hold the two compilers to each other.
 set -e
 cd "$(dirname "$0")"
+
+# Sees that the compiler is built, and of the sources as they are: its
+# own, the libraries', and those of the compiler that builds it.
+compiler() {
+  if [ ! -e out/schwac.wasm ] || [ -n "$(find schwa ggg meta \
+      \( -name '*.schwa' -o -name '*.ss' \) -newer out/schwac.wasm \
+      | head -1)" ]; then
+    scheme --script meta/build.ss schwa/schwac.schwa > /dev/null
+  fi
+}
+
+# Builds a module from its top file, into out/.
+compile() {
+  node tools/run.mjs out/schwac.wasm "$1" "out/$(basename "$1" .schwa).wasm"
+}
 
 # The files of the apps and the games.
 tops() {
@@ -21,8 +42,9 @@ tops() {
 
 case "${1:-all}" in
   all)
+    compiler
     for top in $(tops); do
-      scheme --script meta/build.ss "$top"
+      compile "$top"
     done ;;
   test)
     scheme --script tests/sources.ss
@@ -31,11 +53,12 @@ case "${1:-all}" in
     node -e 'new WebAssembly.Module(
       require("fs").readFileSync("out/instrs.wasm"))'
     echo "the engine takes every instruction as the tables have it"
-    scheme --script meta/build.ss tests/units.schwa
+    compiler
+    compile tests/units.schwa
     node tools/test.mjs out/units.wasm
-    scheme --script meta/build.ss tests/threads.schwa
+    compile tests/threads.schwa
     node tools/test.mjs out/threads.wasm
-    scheme --script meta/build.ss tests/given.schwa
+    compile tests/given.schwa
     node tools/test.mjs out/given.wasm
     tests/programs.sh
     tests/compile.sh
@@ -53,10 +76,21 @@ case "${1:-all}" in
       cp "out/$name.wasm" "demo/$name.wasm"
       echo "demo/$name.wasm"
     done ;;
+  wat)
+    for top in "apps/$2.schwa" "games/$2.schwa"; do
+      if [ -e "$top" ]; then
+        scheme --script meta/build.ss "$top"
+        echo "out/$2.wat"
+        exit
+      fi
+    done
+    echo "build: no apps/$2.schwa or games/$2.schwa" >&2
+    exit 1 ;;
   *)
     for top in "apps/$1.schwa" "games/$1.schwa"; do
       if [ -e "$top" ]; then
-        scheme --script meta/build.ss "$top"
+        compiler
+        compile "$top"
         exit
       fi
     done
