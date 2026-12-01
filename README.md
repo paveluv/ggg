@@ -754,10 +754,12 @@ a game has none of it. Chez builds it until it can build itself.
   compare without a sign, work on bits and shift among them, `min`,
   `max` and `abs`, the conversions, and `str+`; `consts`,
   `static-assert`, `select` and `address-of`; the functions that the
-  host gives; and inline functions, written out where they are called.
-  It is headed for building itself, and what its own sources still
-  need is, in this order: several values at once; and tags, `throw`
-  and `try`.
+  host gives; inline functions, written out where they are called; and
+  several values at once: functions, blocks and ifs that have them,
+  `values`, a `let` and a `set!` of several, and an operand that gives
+  them all. It is headed for building itself: it reads the definitions
+  of most of the libraries it is made of already, and what stops it at
+  the others is tags, with `throw` and `try`.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can

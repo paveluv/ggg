@@ -42,6 +42,24 @@
       (fail-at c-path line "a type is wanted, and this names none"))
     t))
 
+;; Returns what a function returns, from what is written after its ->:
+;; a type; several, as (i32 i32); or never, of a function that doesn't
+;; return: a call of that one can stand where any value is wanted, as a
+;; jump can.
+(func (result-named [type i32] [line i32]) -> i32
+  (cond
+    [(= type 0) 0]
+    [(and (= (form-kind type) kind-symbol) (= (form-atom type) w-never))
+     t-never]
+    [(= (form-kind type) kind-pair)
+     (let ([n (form-length type)]
+           [types (mem-alloc c-who (shl n 2))])
+       (for (i 0 n)
+         (i32.store (+ types (shl i 2)) (type-named (form-car type) line))
+         (set! type (form-cdr type)))
+       (several-of types n))]
+    [else (type-named type line)]))
+
 ;; Reads the head that a function, a hook and a signature have, (word
 ;; (name [parameter type] ...) -> type form ...), and returns the name,
 ;; a form; how many parameters, their names and their types; the
@@ -66,17 +84,10 @@
           (i32.store (+ types (shl i 2))
                      (type-named (form-car (form-cdr one)) line)))
         (set! p (form-cdr p)))
-      ;; -> type, and then the body; -> never, of a function that
-      ;; doesn't return: a call of it can stand where any value is
-      ;; wanted, as a jump can
+      ;; -> type, and then the body
       (when (and rest (= (form-kind (form-car rest)) kind-symbol)
                  (= (form-atom (form-car rest)) w-->) (form-cdr rest))
-        (let ([type (form-car (form-cdr rest))])
-          (set! result
-                (if (and (= (form-kind type) kind-symbol)
-                         (= (form-atom type) w-never))
-                    t-never
-                    (type-named type line))))
+        (set! result (result-named (form-car (form-cdr rest)) line))
         (set! rest (form-cdr (form-cdr rest))))
       (values (form-car head) params names types result rest))))
 
@@ -792,42 +803,51 @@
     given))
 
 ;; Returns the number in a module of the type of a function that takes
-;; `params` types, at `types`, and returns `result`, the type being
-;; added to the module's if none of them is it.
+;; `params` types, at `types`, and returns `result`, a type or several,
+;; the type being added to the module's if none of them is it.
 (func (type-index! [m i32] [params i32] [types i32] [result i32]) -> i32
   (let ([all (wasm-module.types m)]
-        [results (if (value-type? result) 1 0)])
+        [(words results) (type-words result)])
     (for (i 0 (vec-count all))
       (let ([t (vec-at all i)])
         (when (and (= (wasm-type.params t) params)
                    (= (wasm-type.count t) results)
                    (same-types? (wasm-type.param-types t) types params)
-                   (or (= results 0)
-                       (= (i32.load (wasm-type.words t)) result)))
+                   (same-types? (wasm-type.words t) words results))
           (return i))))
-    (let ([t (vec-push! all)]
-          [word (mem-alloc c-who 4)])
+    (let ([t (vec-push! all)])
       (memory.fill t 0 (size-of wasm-type))
-      (i32.store word result)
       (set! (wasm-type.super t) -1)
       (set! (wasm-type.kind t) #x60)
       (set! (wasm-type.params t) params)
       (set! (wasm-type.param-types t) types)
       (set! (wasm-type.count t) results)
-      (set! (wasm-type.words t) word)
+      (set! (wasm-type.words t) words)
       (- (vec-count all) 1))))
 
-;; Gives the calls through the table, in a row of instructions, the
-;; numbers they are written with: the type of the signature each names,
-;; which the module may not have yet, and the table, the first. It goes
-;; through the row as the encoder writes it, operands first, so that
-;; the types come in the order the code names them.
+;; Gives a block of several values the number of its type: of a function
+;; that takes nothing and returns them.
+(func (link-block! [m i32] [i i32])
+  (let ([t (i32 (shr-u (instr.a i) 32))])
+    (when t
+      (set! (instr.a i) (i64 (shl (type-index! m 0 0 t) 8))))))
+
+;; Gives the calls through the table and the blocks of several values,
+;; in a row of instructions, the numbers they are written with: the
+;; type of the signature that a call names, or of the values that a
+;; block has, which the module may not have yet; and for a call the
+;; table, the first. It goes through the row as the encoder writes it,
+;; operands first, so that the types come in the order the code names
+;; them.
 (func (link-row! [m i32] [i i32])
   (while i
     (link-row! m (instr.args i))
     (case (instr-shape (instr.op i))
-      [(shape-block shape-try) (link-row! m (instr.body i))]
+      [(shape-block shape-try)
+       (link-block! m i)
+       (link-row! m (instr.body i))]
       [(shape-if)
+       (link-block! m i)
        (link-row! m (instr.body i))
        (link-row! m (instr.other i))]
       [else (nop)])

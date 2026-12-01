@@ -19,6 +19,7 @@
    ;; types
    t-i32 t-i64 t-f32 t-f64 t-void t-never t-lit t-str
    value-type? int-type? type-name
+   several? valued? several-of type-words same-types?
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry
@@ -55,6 +56,56 @@
 (inline (int-type? [t i32]) -> i32
   (one-of t t-i32 t-i64))
 
+;; Several values at once, as a function may return, are a type of
+;; their own: a record of how many they are and then their types, a
+;; word each. There is one record for each row of types, so two such
+;; types are the same if they are one address; and an address is past
+;; every other type's number.
+(layout several [count i32])
+
+(var c-severals i32 0)                  ; every such type, a vector
+
+(inline (several? [t i32]) -> i32
+  (>u t 255))
+
+;; Whether a form of a type leaves a value, or several.
+(inline (valued? [t i32]) -> i32
+  (or (value-type? t) (several? t)))
+
+;; Whether two rows of n types are the same.
+(func (same-types? [a i32] [b i32] [n i32]) -> i32
+  (for (i 0 n)
+    (unless (= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
+      (return 0)))
+  1)
+
+;; Returns the type that a row of types is together: no value of none,
+;; a type of one, and of more the type of those several.
+(func (several-of [types i32] [count i32]) -> i32
+  (when (= count 0) (return t-void))
+  (when (= count 1) (return (i32.load types)))
+  (for (i 0 (vec-count c-severals))
+    (let ([s (vec-i32 c-severals i)])
+      (when (and (= (several.count s) count)
+                 (same-types? (+ s 4) types count))
+        (return s))))
+  (let ([s (mem-alloc c-who (+ 4 (shl count 2)))])
+    (set! (several.count s) count)
+    (memory.copy (+ s 4) types (shl count 2))
+    (vec-push-i32! c-severals s)
+    s))
+
+;; A row of each value type by itself.
+(data one-type i32 #x7f #x7e #x7d #x7c)
+
+;; Returns the value types of a type, a word each, and how many: none of
+;; what has no value, one of a value, and each of several.
+(func (type-words [t i32]) -> (i32 i32)
+  (cond
+    [(several? t) (values (+ t 4) (several.count t))]
+    [(value-type? t) (values (+ one-type (shl (- #x7f t) 2)) 1)]
+    [else (values 0 0)]))
+
 ;; Returns a type as a message says it.
 (func (type-name [t i32]) -> i32
   (case t
@@ -65,7 +116,15 @@
     [(t-void) "no value"]
     [(t-never) "what never comes back"]
     [(t-str) "a string"]
-    [else "a number"]))
+    [else
+     (if (several? t)
+         (let ([out (text-new c-who)])
+           (for (i 0 (several.count t))
+             (text-byte! out (if i 32 #\())
+             (text-str! out (type-name (i32.load (+ t 4 (shl i 2))))))
+           (text-byte! out #\))
+           (text->str c-who out))
+         "a number")]))
 
 ;;; ---------------------------------------------------------------- compiling
 ;;; One program is compiled at a time, in memory that one arena gives:
@@ -113,6 +172,7 @@
   (set! c-prelude (map-new who))
   (set! c-table-fns (vec-new who 4))
   (set! table-used 0)
+  (set! c-severals (vec-new who 4))
   (set! c-exports (vec-new who (size-of export-entry)))
   (set! c-segments (vec-new who (size-of segment)))
   (set! c-strings (atoms-new who))

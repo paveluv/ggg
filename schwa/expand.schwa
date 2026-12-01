@@ -17,8 +17,8 @@
 ;;; numbers, + - * and the compares, not, and, or, let, if, set! and
 ;;; begin, constants and memory that is laid out, instructions by their
 ;;; names, macros, blocks, loops and the jumps that leave them, case
-;;; and return among them, globals, functions as values, and inline
-;;; functions.
+;;; and return among them, globals, functions as values, inline
+;;; functions, and several values at once.
 ;;;
 ;;; A name in code is a symbol, as the file has it, or an identifier,
 ;;; which a macro's template wrote (macro.schwa). It means what it does
@@ -33,7 +33,7 @@
           (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
   (export expand-fn! const-node const-whole data-bytes node lit? str?
-          label type-of-name same-types? konst-instr))
+          label type-of-name konst-instr))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -175,7 +175,7 @@
 (func (tail-row [n i32] [t i32] [who i32]) -> (i32 i32)
   (let ([nt (node.type n)])
     (cond
-      [(= nt t-lit)
+      [(and (= nt t-lit) (not (several? t)))
        (let ([i (lit-instr n t)])
          (values i i))]
       [(and (= nt t-str) (= t t-i32))
@@ -195,13 +195,24 @@
        (oops (string-of (str who) " wants " (str (type-name t)) ", has "
                         (str (type-name nt))))])))
 
+;; Returns what a block of a type is written with: that it has no
+;; value, or a value's type. A block of several values is written with
+;; the number of a type of the module's, which isn't known until the
+;; module is linked: until then it holds the type itself, above the low
+;; 32 bits.
+(func (block-word [t i32]) -> i64
+  (cond
+    [(value-type? t) (i64 t)]
+    [(several? t) (shl (i64-u t) 32)]
+    [else type-none]))
+
 ;; Returns a node's code as one instruction that leaves a `t`: a row of
 ;; several is a block of them.
 (func (co [n i32] [t i32] [who i32]) -> i32
   (let ([(first last) (tail-row n t who)])
     (if (= first last)
         first
-        (let ([block (instr-with op-block (i64 t))])
+        (let ([block (instr-with op-block (block-word t))])
           (set! (instr.body block) first)
           block))))
 
@@ -280,13 +291,6 @@
 (func (lookup [id i32]) -> i32
   (let ([(b d whose) (resolve id 0)])
     d))
-
-;; Whether two rows of n types are the same.
-(func (same-types? [a i32] [b i32] [n i32]) -> i32
-  (for (i 0 n)
-    (unless (= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
-      (return 0)))
-  1)
 
 ;; Whether one of the function's variables has a name already, as the
 ;; module's names will say it.
@@ -444,6 +448,8 @@
             ;; a string is the i32 that its address is
             [nt (if (str? n) t-i32 (node.type n))])
         (unless (lit? n)
+          (when (several? nt)
+            (oops (string-of (str who) ": an operand has several values")))
           (unless (value-type? nt)
             (oops (string-of (str who) ": an operand has no value")))
           (cond
@@ -919,24 +925,61 @@
         [(= byte sig-never) t-never]
         [else byte]))
 
-;; Expands operands against the types they are to be, `count` of them
-;; at `types`, a word each, and returns them as a row of one instruction
-;; each. `last`, if not 0, is one more operand, after the others.
+;; Says that a call is given more operands than it takes, or fewer.
+(func (miscount [who i32] [count i32] [more i32]) -> never
+  (oops (string-of (str who) " takes " (int count) ", and is given "
+                   (str (if more "more" "fewer")))))
+
+;; Expands a call's operands against the types it takes, `count` of them
+;; at `types`, a word each, and returns their row. An operand gives one
+;; value, or if it has several, as a call of a function that returns
+;; several, it gives them all, to as many of the types in turn.
+(func (ex-args [who i32] [args i32] [types i32] [count i32] [vars i32])
+  -> (i32 i32)
+  (let ([first 0]
+        [last 0]
+        [at 0])
+    (while args
+      (when (= at count) (miscount who count 1))
+      (let ([type (word types at)]
+            [n (ex (form-car args) vars type)]
+            [nt (node.type n)])
+        (cond
+          [(not (several? nt))
+           (set! (values first last)
+                 (row-add! first last (co n type who)))
+           (inc! at)]
+          [else
+           (let ([(theirs many) (type-words nt)])
+             (when (> many (- count at)) (miscount who count 1))
+             (unless (same-types? theirs (+ types (shl at 2)) many)
+               (oops (string-of (str who) " is given " (str (type-name nt))
+                                " where it takes other types")))
+             (set! (values first last)
+                   (row-join first last (node.first n) (node.last n)))
+             (inc! at many))]))
+      (set! args (form-cdr args)))
+    (when (< at count) (miscount who count 0))
+    (values first last)))
+
+;; Returns a list with one more form at its end.
+(func (list-with [list i32] [x i32]) -> i32
+  (let ([first 0]
+        [last 0])
+    (forever
+      (let ([p (form-cons c-forms (if list (form-car list) x) 0 0)])
+        (if last (form-set-cdr! last p) (set! first p))
+        (set! last p))
+      (when (= list 0) (return first))
+      (set! list (form-cdr list)))))
+
+;; The same of an instruction's operands, returning the row's first.
+;; `last`, if not 0, is one more operand, after the others.
 (func (ex-operands [who i32] [args i32] [last i32] [types i32] [count i32]
                    [vars i32])
   -> i32
-  (let ([given (+ (form-length args) (if last 1 0))]
-        [first 0]
-        [end 0])
-    (unless (= given count)
-      (oops (string-of (str who) " takes " (int count) ", and is given "
-                       (str (if (> given count) "more" "fewer")))))
-    (for (i 0 count)
-      (let ([type (i32.load (+ types (shl i 2)))]
-            [form (if args (form-car args) last)])
-        (set! (values first end)
-              (row-add! first end (co (ex form vars type) type who))))
-      (when args (set! args (form-cdr args))))
+  (let ([(first end) (ex-args who (if last (list-with args last) args)
+                              types count vars)])
     first))
 
 ;; Returns the types that an instruction takes, a word each, and how
@@ -1069,42 +1112,85 @@
            (if (and d (= (def.kind d) def-sig)) t-i32 0))])
       0))
 
-;; (let ([name init] [name type init] [name type] ...) form ...): each
-;; variable is one of the function's, in scope for what follows it.
+;; [(name ...) init] names the several values that init has: each is a
+;; variable, and they are set as the values come off, the last first.
+;; Returns the row with that added, and the variables in scope.
+(func (let-several [b i32] [vars i32] [first i32] [last i32])
+  -> (i32 i32 i32)
+  (let ([names (form-car b)]
+        [count (form-length (form-car b))]
+        [locals (mem-alloc c-who (shl (form-length (form-car b)) 2))]
+        [init 0])
+    (unless (and (form-list? names) (= (form-length b) 2))
+      (oops "a binding of several is [(name ...) form]"))
+    (set! init (ex (form-car (form-cdr b)) vars 0))
+    (let ([(types many) (type-words (node.type init))])
+      (unless (and (several? (node.type init)) (= many count))
+        (oops (string-of "a binding names " (int count)
+                         " values, and is given "
+                         (str (type-name (node.type init))))))
+      (for (i 0 count)
+        (let ([name (form-car names)])
+          (unless (form-id? name) (oops "a variable's name is a name"))
+          (i32.store (+ locals (shl i 2)) (new-local! name (word types i)))
+          (set! vars (bind vars name (word locals i) (word types i))))
+        (set! names (form-cdr names))))
+    (set! (values first last)
+          (row-join first last (node.first init) (node.last init)))
+    (for (i (- count 1) -1 -1)
+      (set! (values first last)
+            (row-add! first last
+                      (instr-with op-local.set (i64 (word locals i))))))
+    (values first last vars)))
+
+;; [name init], [name type init] or [name type]: a variable of the
+;; function's. Returns the row with what sets it added, and the
+;; variables in scope.
+(func (let-one [b i32] [vars i32] [first i32] [last i32]) -> (i32 i32 i32)
+  (let ([name (form-car b)]
+        [rest (form-cdr b)]
+        [count (form-length rest)]
+        ;; a type alone, where no variable has its name
+        [bare (and (= count 1)
+                   (not (find-var vars (form-car rest)))
+                   (type-of-name (form-car rest)))]
+        [type (if (= count 2) (type-of-name (form-car rest)) bare)]
+        [init 0])
+    (unless (form-id? name)
+      (oops "a variable's name is a name"))
+    (cond
+      [bare (nop)]
+      [(= count 2)
+       (unless type (oops "a variable's type is a type"))
+       (set! init (ex (form-car (form-cdr rest)) vars type))]
+      [(= count 1)
+       (set! init (materialize (ex (form-car rest) vars 0) 0))
+       (set! type (node.type init))]
+      [else (oops "a variable is [name value] or [name type value]")])
+    (unless (value-type? type)
+      (oops (string-of (str (name-of name)) " is given no value")))
+    (let ([local (new-local! name type)])
+      (when init
+        (let ([set (op-on op-local.set (co init type (name-of name)))])
+          (set! (instr.a set) (i64 local))
+          (set! (values first last) (row-add! first last set))))
+      (values first last (bind vars name local type)))))
+
+;; (let ([name init] [name type init] [name type] [(name ...) init] ...)
+;; form ...): each variable is one of the function's, in scope for what
+;; follows it.
 (func (ex-let [form i32] [vars i32] [hint i32]) -> i32
   (let ([bindings (form-car (form-cdr form))]
         [first 0]
         [last 0])
     (while bindings
-      (let ([b (form-car bindings)]
-            [name (form-car b)]
-            [rest (form-cdr b)]
-            [count (form-length rest)]
-            ;; a type alone, where no variable has its name
-            [bare (and (= count 1)
-                       (not (find-var vars (form-car rest)))
-                       (type-of-name (form-car rest)))]
-            [type (if (= count 2) (type-of-name (form-car rest)) bare)]
-            [init 0])
-        (unless (form-id? name)
-          (oops "a variable's name is a name"))
-        (cond
-          [bare (nop)]
-          [(= count 2)
-           (unless type (oops "a variable's type is a type"))
-           (set! init (ex (form-car (form-cdr rest)) vars type))]
-          [(= count 1)
-           (set! init (materialize (ex (form-car rest) vars 0) 0))
-           (set! type (node.type init))]
-          [else (oops "a variable is [name value] or [name type value]")])
-        (unless (value-type? type)
-          (oops (string-of (str (name-of name)) " is given no value")))
-        (let ([local (new-local! name type)])
-          (set! vars (bind vars name local type))
-          (when init
-            (let ([set (op-on op-local.set (co init type (name-of name)))])
-              (set! (instr.a set) (i64 local))
-              (set! (values first last) (row-add! first last set))))))
+      (let ([b (form-car bindings)])
+        (unless (= (form-kind b) kind-pair)
+          (oops "a variable is [name value] or [name type value]"))
+        (set! (values first last vars)
+              (if (and (= (form-kind (form-car b)) kind-pair) (form-cdr b))
+                  (let-several b vars first last)
+                  (let-one b vars first last))))
       (set! bindings (form-cdr bindings)))
     (make-seq first last (ex-body (form-cdr (form-cdr form)) vars hint)
               hint)))
@@ -1120,6 +1206,7 @@
         [any-void 0]
         [t 0]
         [other 0]
+        [numbers 0]
         [floats 0])
     (for (i 0 count)
       (let ([n (i32.load (+ nodes (shl i 2)))]
@@ -1129,10 +1216,12 @@
         (unless (one-of nt t-void t-never) (set! all-quiet 0))
         (when (= nt t-void) (set! any-void 1))
         (cond
-          [(value-type? nt)
+          [(valued? nt)
            (cond [(= t 0) (set! t nt)]
                  [(and (!= t nt) (= other 0)) (set! other nt)])]
-          [(and (lit? n) (not (node.whole n))) (set! floats 1)])))
+          [(lit? n)
+           (set! numbers 1)
+           (unless (node.whole n) (set! floats 1))])))
     (cond
       [all-never t-never]
       [all-quiet t-void]
@@ -1143,6 +1232,9 @@
        (oops (string-of (str who) ": its " (str parts) " are "
                         (str (type-name t)) " and "
                         (str (type-name other))))]
+      [(and numbers (several? t))
+       (oops (string-of (str who) ": its " (str parts) " are "
+                        (str (type-name t)) " and a number"))]
       [t t]
       ;; numbers, beside what jumps away, are all the value there is
       [(value-type? hint) hint]
@@ -1191,8 +1283,8 @@
                [t (branch-type a b hint)])
            (set! (instr.count if) 1)
            (cond
-             [(value-type? t)
-              (set! (instr.a if) (i64 t))
+             [(valued? t)
+              (set! (instr.a if) (block-word t))
               (let ([(first last) (tail-row a t "if")])
                 (set! (instr.body if) first))
               (let ([(first last) (tail-row b t "if")])
@@ -1264,10 +1356,74 @@
          (set! (instr.a set) (i64-u d))
          (node-of t-void set))])))
 
+;; (set! (values place ...) form) sets several places from a form that
+;; has a value for each. The values come off last first: into the
+;; variables themselves where every place is one, or else into
+;; variables of the function's from which each place is then set.
+(func (ex-set-values [places i32] [value i32] [vars i32]) -> i32
+  (let ([init (ex value vars 0)]
+        [count (form-length places)]
+        [(types many) (type-words (node.type init))]
+        [locals (mem-alloc c-who (max 4 (shl (form-length places) 2)))]
+        [all 1]
+        [first (node.first init)]
+        [last (node.last init)])
+    (unless (and (several? (node.type init)) (= many count))
+      (oops (string-of (int count) " places are given "
+                       (str (type-name (node.type init))))))
+    (let ([p places])
+      (for (i 0 count)
+        (let ([b (find-var vars (form-car p))])
+          (i32.store (+ locals (shl i 2)) b)
+          (unless b (set! all 0)))
+        (set! p (form-cdr p))))
+    (cond
+      [all
+       (let ([p places])
+         (for (i 0 count)
+           (let ([b (word locals i)])
+             (unless (= (binding.type b) (word types i))
+               (oops (string-of (str (name-of (form-car p))) " is "
+                                (str (type-name (binding.type b)))
+                                ", and is given "
+                                (str (type-name (word types i)))))))
+           (set! p (form-cdr p))))
+       (for (i (- count 1) -1 -1)
+         (set! (values first last)
+               (row-add! first last
+                         (instr-with op-local.set
+                                     (i64 (binding.local
+                                           (word locals i)))))))]
+      [else
+       ;; a variable for each value, which nothing else can name
+       (let ([inner vars]
+             [keys (mem-alloc c-who (shl count 2))])
+         (for (i 0 count)
+           (let ([key (form-ident c-forms (name-atom "value") 0)]
+                 [local (local-named! "value" (word types i))])
+             (i32.store (+ keys (shl i 2)) key)
+             (i32.store (+ locals (shl i 2)) local)
+             (set! inner (bind inner key local (word types i)))))
+         (for (i (- count 1) -1 -1)
+           (set! (values first last)
+                 (row-add! first last
+                           (instr-with op-local.set
+                                       (i64 (word locals i))))))
+         (let ([p places])
+           (for (i 0 count)
+             (let ([(a b) (stmt-row (ex-set-to (form-car p) (word keys i)
+                                               inner)
+                                    "set!")])
+               (set! (values first last) (row-join first last a b)))
+             (set! p (form-cdr p)))))])
+    (node-new t-void first last)))
+
 (func (ex-set-to [place i32] [value i32] [vars i32]) -> i32
-  (if (= (form-kind place) kind-pair)
-      (ex-set-place place value vars)
-      (ex-set-name place value vars)))
+  (cond
+    [(headed? place w-values)
+     (ex-set-values (form-cdr place) value vars)]
+    [(= (form-kind place) kind-pair) (ex-set-place place value vars)]
+    [else (ex-set-name place value vars)]))
 
 (func (ex-set [form i32] [vars i32]) -> i32
   (unless (= (form-length form) 3) (oops "it is (set! place value)"))
@@ -1370,17 +1526,17 @@
       (set! labels was)
       (set! (instr.b block) (i64-u l))
       (cond
-        [(value-type? carried)
+        [(valued? carried)
          (let ([(first last) (tail-row body carried "the end of a block")])
-           (set! (instr.a block) (i64 carried))
+           (set! (instr.a block) (block-word carried))
            (set! (instr.body block) first))
          (node-of carried block)]
-        [(and carried (value-type? t))
+        [(and carried (valued? t))
          (oops (string-of "the block " (str (name-of (label.key l)))
                           " ends with " (str (type-name t))
                           ", and a jump to it carries nothing"))]
-        [(value-type? t)
-         (set! (instr.a block) (i64 t))
+        [(valued? t)
+         (set! (instr.a block) (block-word t))
          (set! (instr.body block) (node.first body))
          (node-of t block)]
         [else
@@ -1409,8 +1565,8 @@
 (func (carried-name [t i32]) -> i32
   (if (= t t-void) "nothing" (type-name t)))
 
-;; Expands the value that a jump carries to the blocks it may leave,
-;; `count` of them at `ls`, which all take the same, and returns its
+;; Expands the values that a jump carries to the blocks it may leave,
+;; `count` of them at `ls`, which all take the same, and returns their
 ;; row: 0 and 0 for a jump that carries nothing.
 (func (jump-values [ls i32] [count i32] [forms i32] [vars i32] [who i32])
   -> (i32 i32)
@@ -1418,26 +1574,22 @@
     (for (i 0 count)
       (label-carry! (word ls i) t-void who))
     (return 0 0))
-  (when (form-cdr forms)
-    (oops (string-of (str who) ": a jump carries one value, so far")))
   (let ([known 0]
         [hint (label.hint (word ls 0))])
     (for (i 0 count)
       (let ([had (label.type (word ls i))])
-        (when (and (= known 0) (value-type? had))
+        (when (and (= known 0) (valued? had))
           (set! known had))))
     ;; the first jump that carries a value says what the block's is
-    (let ([node (if known
-                    0
-                    (materialize (ex (form-car forms) vars hint) hint))]
+    (let ([node (if known 0 (ex-several forms vars hint))]
           [t (if known known (node.type node))])
-      (unless (value-type? t)
+      (unless (valued? t)
         (oops (string-of (str who) ": what it carries has no value")))
       (for (i 0 count)
         (label-carry! (word ls i) t who))
       (if known
-          (let ([one (co (ex (form-car forms) vars t) t who)])
-            (values one one))
+          (let ([(types many) (type-words t)])
+            (ex-args who forms types many vars))
           (values (node.first node) (node.last node))))))
 
 ;; The same of a jump to one block.
@@ -1481,10 +1633,7 @@
          (set! (instr.args i) first)
          (node-of t-never i))]
       [(= carried 0) (node-new t-void 0 0)]
-      [(form-cdr carried) (oops "br_if: a jump carries one value, so far")]
-      [else
-       (materialize (ex (form-car carried) vars (label.hint l))
-                    (label.hint l))])))
+      [else (ex-several carried vars (label.hint l))])))
 
 ;; (br_table label ... value ... index) leaves the block that the index
 ;; picks, counting the labels from 0; the last label is for every other
@@ -1538,9 +1687,9 @@
            (oops "return: the function returns nothing"))
          (label-carry! l t-void "return")]
         [else
-         (set! (instr.args i)
-               (ex-operands "return" (form-cdr form) 0
-                            (address-of (fn.result f)) 1 vars))
+         (let ([(types count) (type-words (fn.result f))])
+           (set! (instr.args i)
+                 (ex-operands "return" (form-cdr form) 0 types count vars)))
          (label-carry! l (fn.result f) "return")])
       (return (node-of t-never i))))
   (let ([f cur-fn]
@@ -1550,21 +1699,60 @@
        (oops "return: the function is said never to return")]
       [(= (fn.result f) 0)
        (when (form-cdr form) (oops "return: the function returns nothing"))]
+      ;; (return a b) and (return (values a b)) are the same
       [else
-       (set! (instr.args i)
-             (ex-operands "return" (form-cdr form) 0
-                          (address-of (fn.result f)) 1 vars))])
+       (let ([(types count) (type-words (fn.result f))])
+         (set! (instr.args i)
+               (ex-operands "return" (form-cdr form) 0 types count vars)))])
     (node-of t-never i)))
 
-;; (drop form) works the form out, and leaves nothing of it.
+;; (drop form) works the form out, and leaves nothing of its value, or
+;; of its several.
 (func (ex-drop [form i32] [vars i32]) -> i32
   (unless (= (form-length form) 2) (oops "it is (drop form)"))
-  (let ([n (materialize (ex (form-car (form-cdr form)) vars 0) 0)])
-    (unless (value-type? (node.type n))
-      (oops "drop: the form has no value"))
-    (let ([(first last) (row-add! (node.first n) (node.last n)
-                                  (op-on op-drop))])
-      (node-new t-void first last))))
+  (let ([n (materialize (ex (form-car (form-cdr form)) vars 0) 0)]
+        [(types count) (type-words (node.type n))]
+        [first (node.first n)]
+        [last (node.last n)])
+    (unless count (oops "drop: the form has no value"))
+    (for (i 0 count)
+      (set! (values first last) (row-add! first last (op-on op-drop))))
+    (node-new t-void first last)))
+
+;; (values form ...) is all the forms' values, in a row: what a function
+;; that returns several ends with. A form that has several itself gives
+;; them all.
+(func (ex-values [forms i32] [vars i32] [hint i32]) -> i32
+  (let ([n (form-length forms)]
+        [(hints hinted) (type-words hint)]
+        [types (vec-new c-who 4)]
+        [only 0]
+        [first 0]
+        [last 0])
+    (for (i 0 n)
+      (let ([h (if (and (several? hint) (= hinted n)) (word hints i) 0)]
+            [node (materialize (ex (form-car forms) vars h) h)]
+            [(theirs many) (type-words (node.type node))])
+        (unless many (oops "values: a form has no value"))
+        (for (k 0 many)
+          (vec-push-i32! types (word theirs k)))
+        (set! (values first last)
+              (row-join first last (node.first node) (node.last node)))
+        (set! only node))
+      (set! forms (form-cdr forms)))
+    (case (vec-count types)
+      [(0) (node-new t-void 0 0)]
+      [(1) only]
+      [else
+       (node-new (several-of (vec-at types 0) (vec-count types)) first
+                 last)])))
+
+;; Expands forms whose values are wanted together: one form's own, or
+;; several's in a row.
+(func (ex-several [forms i32] [vars i32] [hint i32]) -> i32
+  (if (and forms (= (form-cdr forms) 0))
+      (materialize (ex (form-car forms) vars hint) hint)
+      (ex-values forms vars hint)))
 
 ;;; ---------------------------------------------------------------- case
 
@@ -1577,7 +1765,7 @@
 ;; Returns one of a form's parts, as a case's clause is, as the row
 ;; that leaves the type of the whole.
 (func (part-row [body i32] [t i32] [who i32]) -> (i32 i32)
-  (if (value-type? t)
+  (if (valued? t)
       (tail-row body t who)
       (stmt-row body who)))
 
@@ -1695,7 +1883,7 @@
             (set! test (if test (op-on op-i32.or one test) one))))
         (let ([if (op-on op-if test)]
               [(a b) (part-row (word bodies i) t "case")])
-          (set! (instr.a if) (if (value-type? t) (i64 t) type-none))
+          (set! (instr.a if) (block-word t))
           (set! (instr.body if) a)
           (when rest
             (set! (instr.count if) 1)
@@ -1770,8 +1958,7 @@
                       (and (= other 0) (= i (- n 1))))
             (set! (values first last)
                   (row-add! first last (instr-with op-br (i64-u end)))))))
-      (let ([whole (instr-with op-block
-                               (if (value-type? t) (i64 t) type-none))])
+      (let ([whole (instr-with op-block (block-word t))])
         (set! (instr.b whole) (i64-u end))
         (when other
           (let ([inner (instr-with op-block type-none)]
@@ -1971,23 +2158,9 @@
     (table-used!)
     (let ([f (co (ex (form-car operands) vars t-i32) t-i32 who)]
           [keep (if (simple? f) -1 (local-named! who t-i32))]
-          [args (form-cdr operands)]
-          [given (form-length args)]
           [call (instr-with op-call_indirect (i64-u s))]
-          [first 0]
-          [last 0])
-      (unless (= given (sig.params s))
-        (oops (string-of (str who) " takes " (int (sig.params s))
-                         ", and is given "
-                         (str (if (> given (sig.params s))
-                                  "more"
-                                  "fewer")))))
-      (for (i 0 given)
-        (let ([type (i32.load (+ (sig.param-types s) (shl i 2)))])
-          (set! (values first last)
-                (row-add! first last
-                          (co (ex (form-car args) vars type) type who))))
-        (set! args (form-cdr args)))
+          [(first last) (ex-args who (form-cdr operands) (sig.param-types s)
+                                 (sig.params s) vars)])
       (set! (values first last)
             (row-add! first last
                       (if (>= keep 0)
@@ -2028,8 +2201,7 @@
   (let ([who (atom-str c-atoms (fn.atom f))]
         [result (fn.result f)]
         [params (fn.params f)]
-        [given (form-length args)]
-        [operands (mem-alloc c-who (max 4 (shl (fn.params f) 2)))]
+        [locals (mem-alloc c-who (max 4 (shl (fn.params f) 2)))]
         [inner 0]
         [first 0]
         [last 0])
@@ -2038,25 +2210,41 @@
         (when (= (written.fn w) f)
           (oops (string-of (str who) " is inline, and can't call itself")))
         (set! w (written.next w))))
-    (unless (= given params)
-      (oops (string-of (str who) " takes " (int params) ", and is given "
-                       (str (if (> given params) "more" "fewer")))))
-    ;; the operands, in the caller's code, all of them first
-    (for (i 0 params)
-      (let ([type (word (fn.param-types f) i)])
-        (i32.store (+ operands (shl i 2))
-                   (co (ex (form-car args) vars type) type who)))
-      (set! args (form-cdr args)))
-    ;; and then a variable for each, which is all that the body sees
-    (for (i 0 params)
-      (let ([name (word (fn.param-names f) i)]
-            [type (word (fn.param-types f) i)]
-            [local (new-local! name type)]
-            [set (op-on op-local.set (word operands i))])
-        (set! (instr.a set) (i64 local))
-        (set! (values first last) (row-add! first last set))
-        (set! inner (bind inner name local type))))
-    (let ([want (if (value-type? result) result 0)]
+    ;; the operands, in the caller's code, all of them first; and then
+    ;; a variable for each, which is all that the body sees
+    (let ([(row row-end) (ex-args who args (fn.param-types f) params vars)]
+          [forms 0])
+      (let ([i row])
+        (while i
+          (inc! forms)
+          (set! i (instr.next i))))
+      (for (i 0 params)
+        (let ([name (word (fn.param-names f) i)]
+              [type (word (fn.param-types f) i)]
+              [local (new-local! name type)])
+          (i32.store (+ locals (shl i 2)) local)
+          (set! inner (bind inner name local type))))
+      (cond
+        ;; each operand is set as it is worked out
+        [(= forms params)
+         (let ([i row])
+           (for (k 0 params)
+             (let ([next (instr.next i)])
+               (set! (instr.next i) 0)
+               (let ([set (op-on op-local.set i)])
+                 (set! (instr.a set) (i64 (word locals k)))
+                 (set! (values first last) (row-add! first last set)))
+               (set! i next))))]
+        ;; an operand gave several: they are taken off, the last first
+        [else
+         (set! first row)
+         (set! last row-end)
+         (for (k (- params 1) -1 -1)
+           (set! (values first last)
+                 (row-add! first last
+                           (instr-with op-local.set
+                                       (i64 (word locals k))))))]))
+    (let ([want (if (valued? result) result 0)]
           [l (label-new 0 0 want)]
           [mark (mem-alloc c-who (size-of written))]
           [was-labels labels]
@@ -2088,8 +2276,7 @@
                        [else (tail-row body result who)])])
           ;; a block only if a return leaves by it
           (when (label.type l)
-            (let ([block (instr-with op-block
-                                     (if want (i64 want) type-none))])
+            (let ([block (instr-with op-block (block-word want))])
               (set! (instr.b block) (i64-u l))
               (set! (instr.body block) a)
               (set! a block)
@@ -2105,22 +2292,11 @@
   (when (and (fn.inline f) cur-fn)
     (return (ex-inline f args vars)))
   (let ([who (atom-str c-atoms (fn.atom f))]
-        [given (form-length args)]
-        [call (instr-with op-call (i64 f))]
-        [first 0]
-        [last 0])
-    (unless (= given (fn.params f))
-      (oops (string-of (str who) " takes " (int (fn.params f))
-                       ", and is given "
-                       (str (if (> given (fn.params f)) "more" "fewer")))))
+        [call (instr-with op-call (i64 f))])
     (ref! f)
-    (for (i 0 given)
-      (let ([type (i32.load (+ (fn.param-types f) (shl i 2)))])
-        (set! (values first last)
-              (row-add! first last
-                        (co (ex (form-car args) vars type) type who))))
-      (set! args (form-cdr args)))
-    (set! (instr.args call) first)
+    (let ([(first last) (ex-args who args (fn.param-types f) (fn.params f)
+                                 vars)])
+      (set! (instr.args call) first))
     (node-of (if (fn.result f) (fn.result f) t-void) call)))
 
 (func (ex-pair [form i32] [vars i32] [hint i32]) -> i32
@@ -2139,6 +2315,7 @@
         [(w-case) (ex-case form vars hint)]
         [(w-return) (ex-return form vars)]
         [(w-drop) (ex-drop form vars)]
+        [(w-values) (ex-values (form-cdr form) vars hint)]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]

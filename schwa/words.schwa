@@ -37,7 +37,7 @@
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
-  function select address-of static-assert
+  function select address-of static-assert values
   + - * / /u rem rem-u min max min-u max-u copysign abs
   sqrt floor ceil trunc nearest
   = != < <= > >= <u <=u >u >=u not and or
