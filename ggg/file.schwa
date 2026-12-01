@@ -1,0 +1,24 @@
+;;; ggg/file.schwa — files, whole: a file is read as one string, and a
+;;; string written as one file. A path is a string, as the host has it;
+;;; from the browser's host there are no files yet.
+
+(library (ggg file)
+  (layer 10)
+  (import (ggg heap) (ggg base) (ggg host))
+  (export file-string file-save))
+
+;; Returns what the file at a path holds, as a string in memory that
+;; `who` gives (heap.schwa), or 0 if it can't be read.
+(func (file-string [who i32] [path i32]) -> i32
+  (let ([n (file-size path)])
+    (when (< n 0) (return 0))
+    (let ([s (mem-alloc who (+ n 4))])
+      (when (!= (file-read path (str-bytes s) n) n)
+        (mem-free who s (+ n 4))
+        (return 0))
+      (set! (str-len s) n)
+      s)))
+
+;; Writes a string as the file at a path, and returns whether it could.
+(func (file-save [path i32] [s i32]) -> i32
+  (= (file-write path (str-bytes s) (str-len s)) 0))

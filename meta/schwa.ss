@@ -91,40 +91,28 @@
     [else (schwa-error "~s is not a type" (form->datum t))]))
 
 ;;; ---------------------------------------------------------------- layers
-;;; A library belongs to a layer, and imports only libraries of its own
-;;; layer and of the layers below it.
+;;; A library is of a layer, a whole number from 0 up, and names nothing
+;;; of a layer above its own: it imports only libraries of its own layer
+;;; and of the layers below it. A library that says no layer is above
+;;; them all, as an app is. That is the whole rule, and it is schwa's,
+;;; not a stack's: a layer's number means the same in every library.
+;;;
+;;; The rule is about names. A lower layer still calls up, through a hook
+;;; that a library above it fills, without naming who answers.
 
-(define *layers* '())                       ; the names, bottom first
-(define *layer-for* (make-eq-hashtable))    ; a sealed layer -> who imports it
+;; Whether x is a layer's number.
+(define (layer? x)
+  (and (integer? x) (exact? x) (>= x 0)))
 
-;; Declares the stack, bottom first. A layer given as (name for a b ...)
-;; is sealed: only the layers a, b, ... may import its libraries.
-(define (layers! . specs)
-  (set! *layers*
-        (map (lambda (s)
-               (if (pair? s)
-                   (begin (hashtable-set! *layer-for* (car s) (cddr s))
-                          (car s))
-                   s))
-             specs)))
-
-(define (layer-index l)
-  (let loop ([ls *layers*] [i 0])
-    (cond [(null? ls) (schwa-error "~s is not a layer" l)]
-          [(eq? (car ls) l) i]
-          [else (loop (cdr ls) (+ i 1))])))
-
-;; The layer of a library that names none: the top one, an app's. Before
-;; any layer is declared there is none, as for schwa's own prelude.
-(define (top-layer)
-  (and (pair? *layers*) (car (last-pair *layers*))))
+;; Returns a layer as a message says it; #f is the layer of a library
+;; that says none.
+(define (layer-label l)
+  (if l (format "layer ~a" l) "no layer"))
 
 ;; Whether a library of layer `from` may import one of layer `to`.
 (define (layer-may-import? from to)
-  (or (eq? from to)
-      (and (> (layer-index from) (layer-index to))
-           (let ([for (hashtable-ref *layer-for* to #f)])
-             (or (not for) (and (memq from for) #t))))))
+  (or (not from)
+      (and to (<= to from))))
 
 ;;; ---------------------------------------------------------------- libraries
 ;;; A library is a file's definitions and what it lets others see of them
@@ -134,7 +122,7 @@
 (define-record-type lib
   (fields name                  ; as (ggg gfx)
           path                  ; its file
-          (mutable layer)
+          (mutable layer)       ; a number, or #f for none
           defs                  ; what it defines: name -> definition
           scope                 ; what its code can name: its own and its
                                 ; imports'
@@ -174,9 +162,12 @@
           (mutable locals)      ; ((wat-name . type) ...)
           (mutable refs)))      ; the functions and globals its body names
 
+;; A global's first value and a constant's value are numbers, or while
+;; they wait for memory to be laid out, procedures that return them
+;; (constants, below).
 (define-record-type gvar
-  (fields name type init mutable? lib seq (mutable id)))
-(define-record-type konst (fields name value lib))
+  (fields name type (mutable init) mutable? lib seq (mutable id)))
+(define-record-type konst (fields name (mutable value) lib))
 ;; A macro's rules are ((pattern template ...) ...), tried in order.
 (define-record-type macro (fields name rules lib))
 ;; An operator's proc takes its operands as nodes and returns a node, so
@@ -186,8 +177,9 @@
 (define-record-type op (fields name proc setter lib))
 (define-record-type talias (fields name type lib))
 ;; A layout's own name stands for the names it defines, where names are
-;; listed: in an export, an only, an except.
-(define-record-type layout-def (fields name names lib))
+;; listed: in an export, an only, an except; and (size-of name) is its
+;; size.
+(define-record-type layout-def (fields name names size lib))
 
 (define (def-lib d)
   (cond [(fn? d) (fn-lib d)]
@@ -246,6 +238,11 @@
 ;;;
 ;;; What a macro's operands hold is put into the template as it is, so it
 ;;; keeps the meaning it had where the user wrote it.
+;;;
+;;; A variable is a value, and is never what a form's head names: the
+;;; head of a form is a form of schwa's, a macro, an operator or a
+;;; function. So a variable may be called block or min, and (block ...)
+;;; and (min a b) beside it mean what they always do.
 
 ;; One use of a macro, expanded.
 (define-record-type expn
@@ -297,9 +294,19 @@
         (expn-ident outer (ident-name id))
         (ident-name id))))
 
+;; Whether a name is a word of schwa's own: a form that the expander
+;; knows itself, or an instruction.
+(define (own-word? name)
+  (and (or (hashtable-ref *special* name #f)
+           (hashtable-ref *instrs* name #f)
+           (hashtable-ref *memory-instrs* name #f))
+       #t))
+
 ;; Returns what an identifier means among the variables in scope, vars,
 ;; and the libraries: a variable's entry in vars, or a definition, or #f;
-;; and the library whose code the name turned out to be.
+;; and the library whose code the name turned out to be. A word of
+;; schwa's own that a template wrote is that word, and nothing of its
+;; user's.
 (define (resolve id vars)
   (cond
     [(assq id vars) => (lambda (b) (values b #f))]
@@ -307,9 +314,10 @@
     [else
      (let* ([lib (expn-lib (ident-expn id))]
             [d (lib-ref lib (ident-name id))])
-       (if d
-           (values d lib)
-           (resolve (use-site-id id) vars)))]))
+       (cond
+         [d (values d lib)]
+         [(own-word? (ident-name id)) (values #f #f)]
+         [else (resolve (use-site-id id) vars)]))]))
 
 ;; Returns the definition that an identifier names, or #f.
 (define (lookup id)
@@ -452,9 +460,11 @@
         [else (loop (cdr rules))]))))
 
 ;;; ---------------------------------------------------------------- memory
-;;; The meta layer lays out the low end of memory as the libraries load:
-;;; buffers (zeros, no bytes in the module), data and strings. Address 0
-;;; stays unused, so that it can mean "none".
+;;; The meta layer lays out the low end of memory for what a module uses:
+;;; buffers (zeros, no bytes in the module), data and strings, each
+;;; placed when something the module holds first names it. A library that
+;;; a module loads and doesn't use takes no memory. Address 0 stays
+;;; unused, so that it can mean "none".
 
 (define *static-top* 16)
 (define *segments* '())                 ; ((address . bytevector) ...)
@@ -488,12 +498,29 @@
           (hashtable-set! *strings* s at)
           at))))
 
-;; Where the memory that the libraries laid out ends: a global, since it is
-;; known only once everything has loaded.
-(hashtable-set! *prelude* 'heap-base
-                (make-gvar 'heap-base 'i32
-                           (lambda () (align-up *static-top* 65536))
-                           #f #f 0 #f))
+;;; ---------------------------------------------------------------- constants
+;;; A constant is a number that is known as the module is built. One that
+;;; is an address in static memory, or is made from one, is known only
+;;; once that memory is placed, which waits until something uses it: till
+;;; then its value is a procedure that places the memory and returns it.
+
+;; Whether memory may be placed now: while a function is expanded, and
+;; not while definitions load.
+(define *lazy-ok* #f)
+
+;; Raised where a number is wanted of a constant that still waits.
+(define later (list 'later))
+
+;; Returns a constant's number, placing what it waits for.
+(define (konst-number d)
+  (let ([v (konst-value d)])
+    (cond
+      [(not (procedure? v)) v]
+      [*lazy-ok*
+       (let ([v (v)])
+         (konst-value-set! d v)
+         v)]
+      [else (raise later)])))
 
 ;;; ---------------------------------------------------------------- nodes
 ;;; A node is a form expanded: its WAT and its type. The type is a value
@@ -646,7 +673,7 @@
   (let-values ([(what lib) (resolve id vars)])
     (cond
       [(pair? what) (make-node `(local.get ,(cadr what)) (cddr what))]
-      [(konst? what) (make-node (konst-value what) 'lit)]
+      [(konst? what) (make-node (konst-number what) 'lit)]
       [(gvar? what)
        (ref! what)
        (make-node `(global.get ,what) (gvar-type what))]
@@ -658,11 +685,10 @@
 (define (ex-pair form vars hint)
   (let ([head (car form)])
     (unless (id? head) (schwa-error "~s is not a form" form))
-    (let-values ([(what lib) (resolve head vars)])
+    ;; a head is never a variable, so the variables are left out
+    (let-values ([(what lib) (resolve head '())])
       (let ([name (id-name head)])
         (cond
-          [(pair? what)
-           (schwa-error "~s is a variable, not a function" name)]
           [(hashtable-ref *special* name #f)
            => (lambda (p) (p form vars hint))]
           [(macro? what) (ex (macro-expand what form) vars hint)]
@@ -675,6 +701,8 @@
            => (lambda (row) (ex-instr name row (cdr form) vars))]
           [(hashtable-ref *memory-instrs* name #f)
            => (lambda (row) (ex-memory name row (cdr form) vars))]
+          [(assq head vars)
+           (schwa-error "~s is a variable, not a function" name)]
           [else (schwa-error "~s is not defined" name)])))))
 
 ;; Expands forms in a row: all but the last are statements.
@@ -890,11 +918,22 @@
        (or (eq? lib (gvar-lib d))
            (and (memq (gvar-lib d) (lib-internals lib)) #t))))
 
+;; The instruction that stores what each load reads.
+(define load-stores
+  '((i32.load . i32.store) (i64.load . i64.store)
+    (f32.load . f32.store) (f64.load . f64.store)
+    (i32.load8_s . i32.store8) (i32.load8_u . i32.store8)
+    (i32.load16_s . i32.store16) (i32.load16_u . i32.store16)
+    (i64.load8_s . i64.store8) (i64.load8_u . i64.store8)
+    (i64.load16_s . i64.store16) (i64.load16_u . i64.store16)
+    (i64.load32_s . i64.store32) (i64.load32_u . i64.store32)))
+
 ;; Stores value through a place, (operator arg ...): an operator with a
-;; setter, such as a layout's field, or a macro that stands for one.
+;; setter, such as a layout's field; a load, whose place is the memory
+;; it reads; or a macro that stands for either.
 (define (ex-set-place place value vars hint)
   (let-values ([(what lib) (if (id? (car place))
-                               (resolve (car place) vars)
+                               (resolve (car place) '())
                                (values #f #f))])
     (cond
       [(and what (macro? what))
@@ -903,13 +942,18 @@
        (let* ([operands (map (lambda (f) (ex f vars #f)) (cdr place))]
               [v (ex value vars #f)])
          (apply-meta (op-setter what) (append operands (list v))))]
+      ;; a load names the place it reads, which its store writes
+      [(and (not what) (id? (car place))
+            (assq (id-name (car place)) load-stores))
+       => (lambda (pair)
+            (ex `(,(cdr pair) ,@(cdr place) ,value) vars hint))]
       [else (schwa-error "~s is not a place" (form->datum (car place)))])))
 
 ;; (set! name value) sets a local or a global; (set! (place arg ...)
-;; value) stores through an operator that names a place in memory, such
-;; as a layout's field. A global is set only by its own library's code:
-;; to the libraries that import it, it is read-only. Whose code a set!
-;; is goes by who wrote the global's name.
+;; value) stores through what names a place in memory: a layout's field,
+;; or a load, as in (set! (i32.load p) 1). A global is set only by its
+;; own library's code: to the libraries that import it, it is read-only.
+;; Whose code a set! is goes by who wrote the global's name.
 (define-special (set! form vars hint)
   (let ([place (cadr form)] [value (caddr form)])
     (if (pair? place)
@@ -961,12 +1005,45 @@
                       who (short-form form)))
        (lit-value n))]))
 
+;; Returns a procedure that returns a form's number once memory may be
+;; placed, read in the library and at the place where the form is.
+(define (later-value form who)
+  (let ([lib *lib*] [where *cur-where*])
+    (lambda ()
+      (fluid-let ([*lib* lib]
+                  [*cur-fn* #f]
+                  [*cur-where* where]
+                  [*cur-forms* '()]
+                  [*local-names* #f]
+                  [*lazy-ok* #t])
+        (const-value form who)))))
+
+;; Returns a definition's number, or if it waits for memory to be placed,
+;; a procedure that returns it then.
+(define (const-value-or-later form who)
+  (guard (c [(eq? c later) (later-value form who)])
+    (const-value form who)))
+
+;; Returns a number that a definition needs at once.
+(define (const-value-now form who)
+  (guard (c [(eq? c later)
+             (schwa-error "~a can't wait for memory to be placed, as ~a does"
+                          who (short-form form))])
+    (const-value form who)))
+
 ;; (static-assert test "message") refuses to build the module, with the
 ;; message, unless the test holds; the test must be known by then.
 (define-special (static-assert form vars hint)
   (when (zero? (const-value (cadr form) "what static-assert tests" vars))
     (schwa-error "~a" (caddr form)))
   (make-node '(%seq) 'void))
+
+;; (size-of layout) is the size in bytes of a layout's record.
+(define-special (size-of form vars hint)
+  (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
+    (unless (and d (layout-def? d))
+      (schwa-error "~a is not a layout" (short-form (cadr form))))
+    (make-node (layout-def-size d) 'lit)))
 
 ;; (check test), in a test: leaves the test with the number of this
 ;; check, counted from 1, unless the test holds.
@@ -1081,7 +1158,8 @@
   (let ([type (resolve-type (caddr form))])
     (def! (cadr form)
           (make-gvar (cadr form) type
-                     (const-value (cadddr form) "a global's first value")
+                     (const-value-or-later (cadddr form)
+                                           "a global's first value")
                      #t *lib* (next-seq!) #f))))
 
 (define (def-const! name value)
@@ -1090,7 +1168,8 @@
 ;; (const name value) names a number.
 (define-definer (const form)
   (want-parts form 2 "(const name value)")
-  (def-const! (cadr form) (const-value (caddr form) "a constant")))
+  (def-const! (cadr form)
+              (const-value-or-later (caddr form) "a constant")))
 
 ;; (alias name type) gives a type another name.
 (define-definer (alias form)
@@ -1102,9 +1181,8 @@
 ;; name then is.
 (define-definer (buffer form)
   (want-parts form 2 "(buffer name bytes)")
-  (def-const! (cadr form)
-              (static-alloc! (const-value (caddr form) "a buffer's size")
-                             16)))
+  (let ([size (const-value-now (caddr form) "a buffer's size")])
+    (def-const! (cadr form) (lambda () (static-alloc! size 16)))))
 
 ;; A value's type in data -> its size, and how it is written.
 (define data-kinds
@@ -1132,13 +1210,14 @@
                    (schwa-error "~s is not a type that data has"
                                 (caddr form)))]
          [size (cadr kind)]
-         [values (map (lambda (v) (const-value v "data")) (cdddr form))]
+         [values (map (lambda (v) (const-value-now v "data"))
+                      (cdddr form))]
          [bv (make-bytevector (* size (length values)))])
     (let loop ([values values] [i 0])
       (unless (null? values)
         ((cddr kind) bv i (car values))
         (loop (cdr values) (+ i size))))
-    (def-const! (cadr form) (static-data! bv 16))))
+    (def-const! (cadr form) (lambda () (static-data! bv 16)))))
 
 ;; (string-file name "file") places a file's text in memory as a string,
 ;; whose address name then is. The file is beside the library's own.
@@ -1148,7 +1227,8 @@
                              (caddr form))])
     (unless (file-exists? path)
       (schwa-error "there is no file ~a" path))
-    (def-const! (cadr form) (intern-string! (read-file path)))))
+    (let ([text (read-file path)])
+      (def-const! (cadr form) (lambda () (intern-string! text))))))
 
 ;; (macro (name pattern ...) template ...) defines a macro of one rule;
 ;; (macro name [(name pattern ...) template ...] ...) one of several.
@@ -1203,24 +1283,23 @@
 (define (memarg-offset n)
   (if (zero? n) '() (list (sym "offset=" n))))
 
-;; (layout name [field type] ...) describes a record in memory: name.size
-;; is its size, and (name.field address) reads a field and is a place for
-;; set!. A field of type (bytes n) is room for n bytes, and its operator
-;; returns its address.
+;; (layout name [field type] ...) describes a record in memory:
+;; (name.field address) reads a field and is a place for set!, and
+;; (size-of name) is the record's size in bytes. A field of type (bytes n)
+;; is room for n bytes, and its operator returns its address.
 (define (def-layout! name fields)
   (let loop ([fields fields] [at 0] [most 1] [names '()])
     (if (null? fields)
-        (let ([size-name (sym name ".size")])
-          (def-const! size-name (align-up at most))
-          (def! name
-                (make-layout-def name (reverse (cons size-name names))
-                                 *lib*)))
+        (def! name
+              (make-layout-def name (reverse names) (align-up at most)
+                               *lib*))
         (let* ([field (caar fields)]
                [type (cadar fields)]
                [who (sym name "." field)])
           (if (pair? type)
               (let ([at (align-up at 4)]
-                    [bytes (const-value (cadr type) "a field's size")])
+                    [bytes (const-value-now (cadr type)
+                                            "a field's size")])
                 (def! who
                       (make-op who
                                (lambda (p)
@@ -1270,6 +1349,7 @@
 (define (expand-fn! f)
   (fluid-let ([*cur-fn* f]
               [*cur-forms* '()]
+              [*lazy-ok* #t]
               [*locals* '()]
               [*local-names* (make-eq-hashtable)]
               [*refs* '()]
@@ -1328,9 +1408,15 @@
       (schwa-error "nothing is exported to the host: the module is empty"))
     (for-each (lambda (e) (reach! (cdr e))) *exports*)
     (assign-ids! defs)
-    (let ([by-seq (lambda (seq) (lambda (a b) (< (seq a) (seq b))))])
-      (values (sort (by-seq fn-seq) (filter fn? defs))
-              (sort (by-seq gvar-seq) (filter gvar? defs))))))
+    (let* ([by-seq (lambda (seq) (lambda (a b) (< (seq a) (seq b))))]
+           [gvars (sort (by-seq gvar-seq) (filter gvar? defs))])
+      ;; a global's first value may wait for memory, which is placed now
+      (for-each
+       (lambda (g)
+         (when (procedure? (gvar-init g))
+           (gvar-init-set! g ((gvar-init g)))))
+       gvars)
+      (values (sort (by-seq fn-seq) (filter fn? defs)) gvars))))
 
 ;;; ---------------------------------------------------------------- printing
 
@@ -1418,11 +1504,10 @@
         (fn-params f))
    (if (fn-result f) `((result ,(fn-result f))) '())))
 
-;; The memory's size in pages: what the libraries laid out, and the heap
-;; they asked for above it.
-(define *heap-pages* 0)
+;; The memory's size in pages as the module starts: what was laid out.
+;; A heap grows it as the module runs.
 (define (memory-pages)
-  (+ (quotient (+ *static-top* 65535) 65536) *heap-pages*))
+  (quotient (+ *static-top* 65535) 65536))
 
 ;; Writes the module that the exports reach, as WAT.
 (define (print-module port)
@@ -1444,10 +1529,7 @@
     (field `(memory (export "memory") ,(memory-pages)))
     (for-each
      (lambda (g)
-       (let ([init (lit->wat (if (procedure? (gvar-init g))
-                                 ((gvar-init g))
-                                 (gvar-init g))
-                             (gvar-type g))])
+       (let ([init (lit->wat (gvar-init g) (gvar-type g))])
          (field `(global ,g
                          ,(if (gvar-mutable? g)
                               `(mut ,(gvar-type g))

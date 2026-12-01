@@ -91,14 +91,67 @@
   (sqrt x))
 
 (define-op (/ a b) (binary '/ lit/ 'div_s 'div #f a b))
-(define-op (/u a b) (binary '/u quotient 'div_u #f #f a b))
+(define-op (/u a b)
+  (binary '/u (lambda (a b) ((unsigned '/u quotient) a b)) 'div_u #f #f
+          a b))
 (define-op (rem a b) (binary 'rem remainder 'rem_s #f #f a b))
-(define-op (rem-u a b) (binary 'rem-u remainder 'rem_u #f #f a b))
+(define-op (rem-u a b)
+  (binary 'rem-u (lambda (a b) ((unsigned 'rem-u remainder) a b)) 'rem_u
+          #f #f a b))
+
+;; Whether WAT form w can be worked out twice for the cost and effect of
+;; once.
+(define (simple? w)
+  (and (pair? w) (memq (car w) '(local.get global.get i32.const i64.const))
+       #t))
+
+;; Returns the lesser or the greater of two whole numbers, by compare (an
+;; instruction's name, as lt_s): each operand is worked out once, into a
+;; variable of the function's if it is more than a name or a number.
+(define (int-pick who t compare a b)
+  (define (once n)
+    (let ([w (co n t who)])
+      (if (simple? w)
+          (values '() w)
+          (let ([name (new-local! who t)])
+            (values `((local.set ,name ,w)) `(local.get ,name))))))
+  (let*-values ([(set-a a) (once a)]
+                [(set-b b) (once b)])
+    (make-node `(%seq ,@set-a ,@set-b
+                      (select ,a ,b (,(sym t "." compare) ,a ,b)))
+               t)))
+
+;; min and max of floats are instructions; of whole numbers, a choice.
+(define (pick who fold float-op compare a b)
+  (let ([t (common-type who (list a b))])
+    (if (int-type? t)
+        (int-pick who t compare a b)
+        (binary who fold #f float-op #f a b))))
 
 (define-op (min a . more)
-  (fold-left (lambda (a b) (binary 'min min #f 'min #f a b)) a more))
+  (fold-left (lambda (a b) (pick 'min min 'min 'lt_s a b)) a more))
 (define-op (max a . more)
-  (fold-left (lambda (a b) (binary 'max max #f 'max #f a b)) a more))
+  (fold-left (lambda (a b) (pick 'max max 'max 'gt_s a b)) a more))
+;; Returns an operation on two literals that are taken without a sign.
+;; A negative one has no value then until its place gives it a width, so
+;; it is refused, where it would be compared as the small number it
+;; isn't.
+(define (unsigned who fold)
+  (lambda (a b)
+    (when (or (< a 0) (< b 0))
+      (schwa-error "~a: a negative literal has no value without a sign"
+                   who))
+    (fold a b)))
+
+;; The same of whole numbers taken without a sign.
+(define-op (min-u a . more)
+  (fold-left (lambda (a b)
+               (pick 'min-u (unsigned 'min-u min) #f 'lt_u a b))
+             a more))
+(define-op (max-u a . more)
+  (fold-left (lambda (a b)
+               (pick 'max-u (unsigned 'max-u max) #f 'gt_u a b))
+             a more))
 (define-op (copysign a b)
   (binary 'copysign (lambda (a b) (if (< b 0) (- (abs a)) (abs a)))
           #f 'copysign #f a b))
@@ -125,10 +178,10 @@
 (define-compare <= <= 'le_s 'le)
 (define-compare > > 'gt_s 'gt)
 (define-compare >= >= 'ge_s 'ge)
-(define-compare <u < 'lt_u #f)
-(define-compare <=u <= 'le_u #f)
-(define-compare >u > 'gt_u #f)
-(define-compare >=u >= 'ge_u #f)
+(define-compare <u (unsigned '<u <) 'lt_u #f)
+(define-compare <=u (unsigned '<=u <=) 'le_u #f)
+(define-compare >u (unsigned '>u >) 'gt_u #f)
+(define-compare >=u (unsigned '>=u >=) 'ge_u #f)
 
 ;;; ---------------------------------------------------------------- truth
 ;;; A truth is an i32: zero is false, and anything else true.

@@ -1,0 +1,97 @@
+;;; ggg/atoms.schwa — atoms: a table that gives each name a small whole
+;;; number, the same number for the same name every time. Names are then
+;;; compared, kept and looked up as numbers; an atom's number is also its
+;;; place in a vector, for whatever is kept by name.
+;;;
+;;;   (atoms-new who)          an empty table, in memory that `who` gives
+;;;   (atom! t bytes n)        the atom of the name in the n bytes at
+;;;                            `bytes`: a new one if the name is new
+;;;   (atom-of-str! t s)       the same, of a string
+;;;   (atom-find t bytes n)    the name's atom if it has one, or -1
+;;;   (atom-str t atom)        an atom's name, as a string
+;;;   (atoms-count t)          how many there are: they are 0, 1, 2, ...
+;;;   (atoms-free! t)          gives the table back, names and all
+;;;
+;;; The table keeps its own copy of each name.
+
+(library (ggg atoms)
+  (layer 0)
+  (import (ggg heap) (ggg base) (ggg vec))
+  (export atoms-new atoms-free! atom! atom-of-str! atom-find atom-str
+          atoms-count))
+
+(layout atoms
+  [names (bytes vec-bytes)]             ; each atom's name, a string
+  [index i32]                           ; where names are found by hash:
+                                        ; a slot is an atom + 1, or 0
+  [room i32]                            ; how many slots, a power of two
+  [who i32])                            ; who gives its memory
+
+;; Returns `room` free slots.
+(func (atoms-index-new [who i32] [room i32]) -> i32
+  (let ([index (mem-alloc who (shl room 2))])
+    (memory.fill index 0 (shl room 2))
+    index))
+
+(func (atoms-new [who i32]) -> i32
+  (let ([t (mem-alloc who (size-of atoms))])
+    (vec-init! (atoms.names t) who 4)
+    (set! (atoms.index t) (atoms-index-new who 64))
+    (set! (atoms.room t) 64)
+    (set! (atoms.who t) who)
+    t))
+
+(func (atoms-count [t i32]) -> i32
+  (vec-count (atoms.names t)))
+
+(func (atoms-free! [t i32])
+  (for (atom 0 (atoms-count t))
+    (let ([s (atom-str t atom)])
+      (mem-free (atoms.who t) s (+ (str-len s) 4))))
+  (vec-drop! (atoms.names t))
+  (mem-free (atoms.who t) (atoms.index t) (shl (atoms.room t) 2))
+  (mem-free (atoms.who t) t (size-of atoms)))
+
+(func (atom-str [t i32] [atom i32]) -> i32
+  (vec-i32 (atoms.names t) atom))
+
+;; Returns the slot of the name in the n bytes at `bytes`, or the free
+;; one where it would go.
+(func (atoms-slot [t i32] [bytes i32] [n i32]) -> i32
+  (let ([mask (- (atoms.room t) 1)]
+        [i (bit-and (bytes-hash bytes n) mask)])
+    (loop next
+      (let ([slot (+ (atoms.index t) (shl i 2))])
+        (when (= (i32.load slot) 0) (return slot))
+        (when (str-is? (atom-str t (- (i32.load slot) 1)) bytes n)
+          (return slot)))
+      (set! i (bit-and (+ i 1) mask))
+      (br next))
+    (unreachable)))
+
+;; Moves the index to twice the slots.
+(func (atoms-grow [t i32])
+  (mem-free (atoms.who t) (atoms.index t) (shl (atoms.room t) 2))
+  (set! (atoms.room t) (shl (atoms.room t) 1))
+  (set! (atoms.index t) (atoms-index-new (atoms.who t) (atoms.room t)))
+  (for (atom 0 (atoms-count t))
+    (let ([s (atom-str t atom)])
+      (i32.store (atoms-slot t (str-bytes s) (str-len s)) (+ atom 1)))))
+
+(func (atom-find [t i32] [bytes i32] [n i32]) -> i32
+  (- (i32.load (atoms-slot t bytes n)) 1))
+
+(func (atom! [t i32] [bytes i32] [n i32]) -> i32
+  (let ([slot (atoms-slot t bytes n)]
+        [atom (- (i32.load slot) 1)])
+    (when (>= atom 0) (return atom))
+    (set! atom (atoms-count t))
+    (vec-push-i32! (atoms.names t) (str-make (atoms.who t) bytes n))
+    (i32.store slot (+ atom 1))
+    ;; the index stays under half full
+    (when (>u (shl (+ atom 1) 1) (atoms.room t))
+      (atoms-grow t))
+    atom))
+
+(func (atom-of-str! [t i32] [s i32]) -> i32
+  (atom! t (str-bytes s) (str-len s)))

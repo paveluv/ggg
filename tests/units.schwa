@@ -1,14 +1,20 @@
 ;;; tests/units.schwa — the stack's own tests, as a module of the stack.
 ;;; Each test is a function of the module, which tools/test.mjs runs
-;;; under Node with a host that does nothing: what is checked is what
-;;; the libraries compute and write to memory, with no GPU. Build and run
-;;; them with ./build test.
+;;; under Node, where files are real and what would draw does nothing:
+;;; what is checked is what the libraries compute and write to memory,
+;;; with no GPU. Build and run them with ./build test.
 ;;;
 ;;; The tests see inside the libraries they import as internals, so that
 ;;; no library exports a name for a test.
 
 (library (tests units)
   (import (internals (ggg base))
+          (internals (ggg heap))
+          (ggg vec)
+          (ggg map)
+          (ggg atoms)
+          (ggg host)
+          (ggg file)
           (ggg math)
           (internals (ggg gfx))
           (internals (ggg shell))
@@ -43,8 +49,264 @@
   (check (str=? (string-of (int #x7fffffff)) "2147483647"))
   (check (str=? (string-of (int -2147483648)) "-2147483648")))
 
+;;; ---------------------------------------------------------------- heap
+;;; These come before any other test that takes memory, so that they find
+;;; the heap as the module starts.
+
+(test block-classes
+  (check (= (class-of 1) 0))
+  (check (= (class-of 16) 0))
+  (check (= (class-of 17) 1))
+  (check (= (class-of 24) 1))
+  (check (= (class-of 25) 2))
+  (check (= (class-of 33) 3))
+  (check (= (class-of small-most) (- class-count 1)))
+  (check (= (class-size 0) 16))
+  (check (= (class-size 1) 24))
+  (check (= (class-size 2) 32))
+  (check (= (class-size 3) 48))
+  (check (= (class-size (- class-count 1)) small-most))
+  ;; every size has the first class whose blocks hold it
+  (for (n 1 (+ small-most 1))
+    (let ([k (class-of n)])
+      (check (>=u (class-size k) n))
+      (check (or (= k 0) (<u (class-size (- k 1)) n))))))
+
+(test heap-blocks
+  (let ([a (heap-alloc 40)]
+        [b (heap-alloc 40)])
+    (check (!= a 0))
+    (check (= (bit-and a 7) 0))
+    ;; blocks of 48 bytes, side by side on their page
+    (check (= b (+ a 48)))
+    (heap-free a 40)
+    (check (= (heap-alloc 33) a))
+    (heap-free a 33)
+    (heap-free b 40))
+  (let ([p (heap-alloc 20)])
+    (set! (i32.load p) 1234567)
+    (check (= (heap-resize p 20 24) p))
+    (let ([q (heap-resize p 24 100)])
+      (check (!= q p))
+      (check (= (i32.load q) 1234567))
+      (heap-free q 100)))
+  (heap-free 0 16)
+  (check (!= (heap-resize 0 0 16) 0)))
+
+;; Blocks past the classes are whole pages, and free pages side by side
+;; are one run again.
+(test heap-pages
+  (let ([a (heap-alloc 100000)]
+        [b (heap-alloc 70000)]
+        [c (heap-alloc 65537)])
+    (check (= (bit-and a 65535) 0))
+    (check (= b (+ a 131072)))
+    (check (= c (+ b 131072)))
+    (heap-free b 70000)
+    (check (= page-runs b))
+    (check (= (page-run.pages b) 2))
+    (heap-free a 100000)
+    (check (= page-runs a))
+    (check (= (page-run.pages a) 4))
+    (heap-free c 65537)
+    (check (= (page-run.pages a) 6))
+    (check (= (page-run.next a) 0))
+    ;; four pages come from the run's end
+    (let ([d (heap-alloc 200000)])
+      (check (= d (+ a 131072)))
+      (check (= (page-run.pages a) 2))
+      (check (= (heap-resize d 200000 262144) d))
+      (heap-free d 262144)
+      (check (= (page-run.pages a) 6)))))
+
+(test arenas
+  (let ([a (arena-new)]
+        [p (arena-alloc a 10)]
+        [q (arena-alloc a 10)])
+    (check (= (bit-and p 7) 0))
+    (check (= q (+ p 16)))
+    ;; more than a chunk holds gets a chunk of its own
+    (let ([big (arena-alloc a 100000)])
+      (set! (i32.load (+ big 99996)) 7)
+      (check (= (i32.load (+ big 99996)) 7)))
+    ;; the first chunk is the first to come back
+    (arena-reset! a)
+    (check (= (arena-alloc a 10) p))
+    (arena-free! a)))
+
+;;; ---------------------------------------------------------------- collections
+
+(layout test-pair [a i32] [b f32])
+
+(test vectors
+  (let ([v (vec-new 0 (size-of test-pair))])
+    (check (= (vec-count v) 0))
+    (for (i 0 100)
+      (let ([e (vec-push! v)])
+        (set! (test-pair.a e) i)
+        (set! (test-pair.b e) (* 0.5 (f32 i)))))
+    (check (= (vec-count v) 100))
+    (check (= (test-pair.a (vec-at v 0)) 0))
+    (check (= (test-pair.a (vec-at v 99)) 99))
+    (check (= (test-pair.b (vec-at v 7)) 3.5))
+    (check (= (test-pair.a (vec-pop! v)) 99))
+    (check (= (vec-count v) 99))
+    (vec-free! v))
+  ;; whole numbers, set through vec-i32 too
+  (let ([v (vec-new 0 4)])
+    (for (i 0 20)
+      (vec-push-i32! v (* i i)))
+    (check (= (vec-i32 v 19) 361))
+    (set! (vec-i32 v 3) -5)
+    (check (= (vec-i32 v 3) -5))
+    (vec-clear! v)
+    (check (= (vec-count v) 0))
+    (vec-free! v))
+  ;; bytes, in an arena
+  (let ([a (arena-new)]
+        [v (vec-new a 1)])
+    (vec-append! v (str-bytes "hello, ") 7)
+    (vec-append! v (str-bytes "world") 5)
+    (vec-push-byte! v #\!)
+    (check (= (vec-count v) 13))
+    (check (str-is? "hello, world!" (vec-at v 0) 13))
+    (arena-free! a)))
+
+(test maps
+  (let ([m (map-new 0)])
+    (check (= (map-count m) 0))
+    (check (= (map-get m 5 -1) -1))
+    (for (i 0 1000)
+      (map-put! m (* i 7) (+ i 1)))
+    (check (= (map-count m) 1000))
+    (for (i 0 1000)
+      (check (= (map-get m (* i 7) 0) (+ i 1))))
+    (check (not (map-has? m 1)))
+    ;; a key put again keeps its place
+    (map-put! m 14 99)
+    (check (= (map-get m 14 0) 99))
+    (check (= (map-count m) 1000))
+    ;; every other key taken out: the rest are still found
+    (for (i 0 500)
+      (map-remove! m (* i 14)))
+    (check (= (map-count m) 500))
+    (for (i 0 1000)
+      (check (= (map-has? m (* i 7)) (bit-and i 1))))
+    ;; the one key that no slot holds, and a negative one
+    (map-put! m #x80000000 42)
+    (map-put! m -1 43)
+    (check (= (map-get m #x80000000 0) 42))
+    (check (= (map-get m -1 0) 43))
+    (check (= (map-count m) 502))
+    ;; going through the map meets each key once
+    (let ([i (map-next m 0)]
+          [met 0]
+          [odd 0])
+      (while (>= i 0)
+        (inc! met)
+        (when (= (map-key-at m i) #x80000000)
+          (set! odd (map-value-at m i)))
+        (set! i (map-next m (+ i 1))))
+      (check (= met 502))
+      (check (= odd 42)))
+    (map-remove! m #x80000000)
+    (check (not (map-has? m #x80000000)))
+    (check (= (map-count m) 501))
+    (map-free! m)))
+
+(test atom-tables
+  (let ([t (atoms-new 0)]
+        [a (atom-of-str! t "alpha")]
+        [b (atom-of-str! t "beta")])
+    (check (= a 0))
+    (check (= b 1))
+    (check (= (atom-of-str! t "alpha") 0))
+    (check (= (atoms-count t) 2))
+    (check (str=? (atom-str t 1) "beta"))
+    (check (= (atom-find t (str-bytes "gamma") 5) -1))
+    ;; enough names for the index to grow several times
+    (for (i 0 500)
+      (frame-reset!)
+      (check (= (atom-of-str! t (string-of "n" (int i))) (+ i 2))))
+    (check (= (atoms-count t) 502))
+    (frame-reset!)
+    (check (= (atom-of-str! t (string-of "n" (int 123))) 125))
+    (check (str=? (atom-str t 125) "n123"))
+    (atoms-free! t)))
+
+(test strings-made
+  (let ([s (str-make 0 (str-bytes "copied") 6)])
+    (check (str=? s "copied"))
+    (check (= (bytes-hash (str-bytes s) 6) (bytes-hash (str-bytes "copied") 6)))
+    (check (!= (bytes-hash (str-bytes s) 6) (bytes-hash (str-bytes s) 5)))
+    (heap-free s 10)))
+
+;;; ---------------------------------------------------------------- files
+
+(test files
+  (check (= (file-size "tests/no-such-file") -1))
+  (check (= (file-string 0 "tests/no-such-file") 0))
+  (check (file-save "out/units-file.txt" "one line\n"))
+  (check (= (file-size "out/units-file.txt") 9))
+  (let ([s (file-string 0 "out/units-file.txt")])
+    (check (!= s 0))
+    (check (str=? s "one line\n"))
+    (heap-free s (+ (str-len s) 4)))
+  ;; this file begins with its own name
+  (let ([a (arena-new)]
+        [s (file-string a "tests/units.schwa")])
+    (check (>u (str-len s) 1000))
+    (check (str-is? ";;; tests/units.schwa" (str-bytes s) 21))
+    (arena-free! a)))
+
 ;;; ---------------------------------------------------------------- schwa
 ;;; The language itself, where a mistake would show only as a module runs.
+
+;; min and max of whole numbers work each operand out once.
+(var picks-worked i32 0)
+
+(func (pick-me [x i32]) -> i32
+  (inc! picks-worked)
+  x)
+
+(test whole-number-picks
+  (let ([a 3]
+        [b -5])
+    (check (= (min a b) -5))
+    (check (= (max a b) 3))
+    (check (= (min-u a b) 3))
+    (check (= (max a b 10) 10))
+    (check (= (max 0 b) 0))
+    (check (= (min (pick-me 4) (pick-me 9)) 4))
+    (check (= picks-worked 2))))
+
+;; A variable is never what a form's head names, so it may have the
+;; name of a form or an operator, and macros that write those still work.
+(test variables-named-as-forms
+  (let ([block 2]
+        [loop 3]
+        [min 10]
+        [end 0])
+    (for (i 0 4)
+      (inc! end (min block loop)))
+    (check (= end 8))
+    (check (= (max min block) 10))
+    (while (> min 7)
+      (dec! min))
+    (check (= (+ block loop min) 12))))
+
+;; A load is a place: set! stores where it reads.
+(test load-places
+  (frame-reset!)
+  (let ([p (frame-alloc 16)])
+    (set! (i32.load p) 77)
+    (set! (i32.load8_u offset=4 p) 300)
+    (set! (f32.load offset=8 p) 1.5)
+    (check (= (i32.load p) 77))
+    (check (= (i32.load8_u offset=4 p) 44))
+    (check (= (f32.load offset=8 p) 1.5))
+    (inc! (i32.load p) 3)
+    (check (= (i32.load p) 80))))
 
 ;; What is made of numbers alone is worked out as the module is built:
 ;; whole numbers stay whole, and one over another is whole only if it
@@ -222,7 +484,7 @@
   (check (= (rec.b recs) 0.0))
   (with-translation (100.0 200.0)
     (draw-line 0.0 0.0 1.0 1.0 (rgb #xffffff) 3.0))
-  (let ([r (+ recs rec.size)])
+  (let ([r (+ recs (size-of rec))])
     (check (= (rec.head r) kind-segment))
     (check (= (rec.x0 r) 200.0))
     (check (= (rec.y1 r) 402.0))
@@ -250,7 +512,7 @@
   (poly-point 5.0 2.0)
   (poly-point 3.0 9.0)
   (poly-fill (rgb #x00ff00))
-  (let ([r (+ recs rec.size)])
+  (let ([r (+ recs (size-of rec))])
     (check (= (rec.head r) kind-polygon))
     (check (= (rec.x0 r) 1.0))
     (check (= (rec.y1 r) 9.0))
@@ -289,10 +551,10 @@
   (check (= kit-count 2))
   ;; a layout that the part defines and the kit hands on
   (frame-reset!)
-  (let ([p (frame-alloc kit-point.size)])
+  (let ([p (frame-alloc (size-of kit-point))])
     (set! (kit-point.x p) 3.0)
     (set! (kit-point.y p) 4.0)
-    (check (= kit-point.size 8))
+    (check (= (size-of kit-point) 8))
     (check (= (kit-area p) 12.0))))
 
 ;;; ---------------------------------------------------------------- shell

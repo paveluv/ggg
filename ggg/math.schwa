@@ -4,7 +4,7 @@
 ;;; terms of a series exact enough for an f32.
 
 (library (ggg math)
-  (layer math)
+  (layer 0)
   (export pi tau clamp clamp01 fmod distance
           sin cos atan2
           rng-seed! random random-in))

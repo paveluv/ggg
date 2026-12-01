@@ -9,7 +9,7 @@
 ;;; a record holds device pixels, the scale already applied.
 
 (library (ggg gfx)
-  (layer gfx)
+  (layer 20)
   (import (ggg base) (ggg math) (ggg host))
   (export
    ;; paints
@@ -19,7 +19,7 @@
    draw-line pen-to line-to poly-begin poly-point poly-fill
    with-translation
    ;; text
-   font.size font-init! text-width draw-text
+   font-bytes font-init! text-width draw-text
    ;; frames, for the shell
    gfx-init gfx-scale! gfx-begin gfx-present))
 
@@ -55,8 +55,8 @@
 ;; start each frame. A frame that draws more than fits loses what it
 ;; draws last.
 (const rec-most 32768)
-(buffer recs (* rec-most rec.size))
-(const recs-end (+ recs (* rec-most rec.size)))
+(buffer recs (* rec-most (size-of rec)))
+(const recs-end (+ recs (* rec-most (size-of rec))))
 (var rec-top i32 recs)                  ; where the next record goes
 
 ;; The extras: 32-bit words that records point into, for what doesn't
@@ -143,7 +143,7 @@
       (set! (rec.y1 r) y1)
       (set! (rec.a r) a)
       (set! (rec.b r) b)
-      (set! rec-top (+ r rec.size)))))
+      (set! rec-top (+ r (size-of rec))))))
 
 ;; Fills a box. Its edges are put on whole device pixels, so that they
 ;; are crisp at any scale.
@@ -278,13 +278,15 @@
 ;; What the host writes for a font (host.schwa, font-load).
 (layout font-metrics
   [ascent f32] [descent f32]
-  [glyphs (bytes (* glyph-count glyph.size))])
+  [glyphs (bytes (* glyph-count (size-of glyph)))])
 
 ;; A font: what was asked for, and what the host made of it. An app
-;; keeps one in a static buffer of font.size bytes.
+;; keeps one in a static buffer of font-bytes bytes.
 (layout font
   [family i32] [px f32] [weight i32]
-  [metrics (bytes font-metrics.size)])
+  [metrics (bytes (size-of font-metrics))])
+
+(const font-bytes (size-of font))
 
 ;; The fonts made so far, to load again when the scale changes.
 (const font-most 16)
@@ -311,7 +313,7 @@
   (let ([k (- c glyph-first)])
     (when (>=u k glyph-count)
       (set! k (- #\? glyph-first)))
-    (+ (font-metrics.glyphs m) (* k glyph.size))))
+    (+ (font-metrics.glyphs m) (* k (size-of glyph)))))
 
 ;; Returns the width of string s in font f.
 (func (text-width [s i32] [f i32]) -> f32
@@ -388,7 +390,7 @@
 
 ;; Returns how many records the frame has so far.
 (func (gfx-record-count) -> i32
-  (/u (- rec-top recs) rec.size))
+  (/u (- rec-top recs) (size-of rec)))
 
 ;; Sends the frame to the screen, over a screen cleared to a color.
 (func (gfx-present [clear paint])

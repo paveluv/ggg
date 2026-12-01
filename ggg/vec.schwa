@@ -1,0 +1,113 @@
+;;; ggg/vec.schwa — a vector: elements of one size in a row, which grows
+;;; as elements are added at its end. An element is whatever fits its
+;;; size, and is reached by its address: a record through its layout, a
+;;; whole number through vec-i32, a byte as it is.
+;;;
+;;;   (vec-new who size)      an empty vector of elements of `size` bytes,
+;;;                           in memory that `who` gives (heap.schwa)
+;;;   (vec-count v)           how many elements it holds
+;;;   (vec-at v i)            where element i is
+;;;   (vec-push! v)           adds an element, and returns where it is,
+;;;                           for its fields to be set
+;;;   (vec-pop! v)            takes the last one off, and returns where it
+;;;                           still is until the next push
+;;;   (vec-append! v from n)  adds copies of the n elements at `from`
+;;;
+;;; An element's address holds only until the vector grows, so it is not
+;;; kept across a push. Reaching past the end is a trap.
+
+(library (ggg vec)
+  (layer 0)
+  (import (ggg heap))
+  (export vec-bytes vec-init! vec-new vec-drop! vec-free!
+          vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
+          vec-clear!
+          vec-i32 vec-push-i32! vec-push-byte!))
+
+(layout vec
+  [data i32]                            ; its elements, or 0 while it has
+                                        ; room for none
+  [count i32]                           ; how many it holds
+  [room i32]                            ; how many it has room for
+  [size i32]                            ; an element's size
+  [who i32])                            ; who gives its memory
+
+;; How much memory a vector's own record takes, for one that is a part
+;; of something else: vec-init! makes that many bytes an empty vector.
+(const vec-bytes (size-of vec))
+
+(func (vec-init! [v i32] [who i32] [size i32])
+  (set! (vec.data v) 0)
+  (set! (vec.count v) 0)
+  (set! (vec.room v) 0)
+  (set! (vec.size v) size)
+  (set! (vec.who v) who))
+
+(func (vec-new [who i32] [size i32]) -> i32
+  (let ([v (mem-alloc who (size-of vec))])
+    (vec-init! v who size)
+    v))
+
+;; Gives back the vector's elements: it is empty, and can be used again.
+(func (vec-drop! [v i32])
+  (mem-free (vec.who v) (vec.data v) (* (vec.room v) (vec.size v)))
+  (set! (vec.data v) 0)
+  (set! (vec.count v) 0)
+  (set! (vec.room v) 0))
+
+;; Gives back a vector that vec-new made.
+(func (vec-free! [v i32])
+  (vec-drop! v)
+  (mem-free (vec.who v) v (size-of vec)))
+
+(macro (vec-count v) (vec.count v))
+
+(func (vec-at [v i32] [i i32]) -> i32
+  (when (>=u i (vec.count v)) (unreachable))
+  (+ (vec.data v) (* i (vec.size v))))
+
+;; Makes room for n more elements: twice the room each time it runs out,
+;; so that adding one at a time copies each element a few times at most.
+(func (vec-reserve! [v i32] [n i32])
+  (let ([want (+ (vec.count v) n)])
+    (when (>u want (vec.room v))
+      (let ([room (max-u 8 (shl (vec.room v) 1))])
+        (while (<u room want)
+          (set! room (shl room 1)))
+        (set! (vec.data v)
+              (mem-resize (vec.who v) (vec.data v)
+                          (* (vec.room v) (vec.size v))
+                          (* room (vec.size v))))
+        (set! (vec.room v) room)))))
+
+(func (vec-push! [v i32]) -> i32
+  (vec-reserve! v 1)
+  (inc! (vec.count v))
+  (+ (vec.data v) (* (- (vec.count v) 1) (vec.size v))))
+
+(func (vec-pop! [v i32]) -> i32
+  (when (= (vec.count v) 0) (unreachable))
+  (dec! (vec.count v))
+  (+ (vec.data v) (* (vec.count v) (vec.size v))))
+
+(func (vec-append! [v i32] [from i32] [n i32])
+  (vec-reserve! v n)
+  (memory.copy (+ (vec.data v) (* (vec.count v) (vec.size v))) from
+               (* n (vec.size v)))
+  (inc! (vec.count v) n))
+
+;; Takes every element out; the room stays.
+(func (vec-clear! [v i32])
+  (set! (vec.count v) 0))
+
+;;; A vector of whole numbers has elements of 4 bytes, and one of bytes
+;;; elements of 1.
+
+;; Element i of a vector of whole numbers: a place for set! too.
+(macro (vec-i32 v i) (i32.load (vec-at v i)))
+
+(func (vec-push-i32! [v i32] [x i32])
+  (i32.store (vec-push! v) x))
+
+(func (vec-push-byte! [v i32] [b i32])
+  (i32.store8 (vec-push! v) b))

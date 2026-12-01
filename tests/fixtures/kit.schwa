@@ -4,7 +4,7 @@
 ;;; helper to itself that its macro writes.
 
 (library (tests fixtures kit)
-  (layer kit)
+  (layer 100)
   (import (ggg math) (tests fixtures kit part))
   (export kit-twice kit-count kit-bump! kit-area
           ;; the part's

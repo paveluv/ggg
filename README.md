@@ -51,12 +51,12 @@ node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 - `meta/`: the meta layer, in Chez. `schwa.ss` is the language,
   `library.ss` its libraries, `ops.ss` its operators, and `asm.ss` the
   assembler. `prelude.schwa` is schwa's own macros, written in schwa.
-- `ggg/`: the stack's own libraries, from `base` up to `shell`, and its
-  layers (`stack.ss`).
+- `ggg/`: the stack's own libraries, from `base` up to `shell`.
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name.
-- `host/`: the browser's side, the only code that isn't WebAssembly.
+- `host/`: the hosts, the only code that isn't WebAssembly: the
+  browser's (`ggg.js`), and Node's for what needs no screen (`node.mjs`).
 - `demo/`: a built copy of the host's page and the modules, to serve.
 - `tests/`, `tools/`.
 
@@ -67,7 +67,7 @@ the file is its definitions:
 
 ```scheme
 (library (ggg shell)
-  (layer shell)
+  (layer 30)
   (import (ggg base) (ggg host) (ggg gfx))
   (export screen-w screen-h now log app-init app-draw ...))
 ```
@@ -95,27 +95,34 @@ library defines, so that no library exports a name for a test's sake.
 
 ## The layers
 
-A library is of a layer (`ggg/stack.ss`), and imports only libraries of
-its own layer and of the layers below it. From the bottom:
+A library is of a layer, a whole number from 0 up, and names nothing of
+a layer above its own: it imports only libraries of its own layer and of
+the layers below it. A library that says no layer is above them all.
+That is the whole rule, and it is schwa's own, so a layer's number means
+the same in every library anyone writes; the numbers here leave room
+between them.
 
-- **base** (`ggg/base.schwa`): memory that lasts a frame, strings.
-- **math** (`ggg/math.schwa`): sine, cosine, arctangent, random numbers.
-  WebAssembly has none of them; the series' coefficients are worked out
-  by Chez.
-- **host** (`ggg/host.schwa`): the functions the module imports. The
-  layer is sealed: only gfx and the shell may import it.
-- **gfx** (`ggg/gfx.schwa`, `ggg/gfx.wgsl`): drawing, as records, and the
-  shader that draws them.
-- **shell** (`ggg/shell.schwa`): the functions the module exports, the
-  frame, and the hooks an app fills.
-- **kit**: libraries for apps, above the stack's own.
-- **app**: apps and games. A library that names no layer is of this one.
+- **0**: `base` (`ggg/base.schwa`): memory that lasts a frame, strings.
+  `heap` (`ggg/heap.schwa`): blocks of memory taken and given back, and
+  arenas. `vec`, `map` and `atoms`: vectors, maps from numbers to
+  numbers, and names as numbers, in memory from either. `math`
+  (`ggg/math.schwa`): sine, cosine, arctangent, random numbers, which
+  WebAssembly lacks.
+- **10**: `host` (`ggg/host.schwa`): the functions the module imports.
+  `file` (`ggg/file.schwa`): a file read as a string, a string written
+  as a file.
+- **20**: `gfx` (`ggg/gfx.schwa`, `ggg/gfx.wgsl`): drawing, as records,
+  and the shader that draws them.
+- **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
+  the frame, and the hooks an app fills.
+- **100 and up**: kits, the libraries for apps to build on.
+- **none**: apps and games.
 
 Below them all is the host, `host/ggg.js`. It gives the module a log,
 the time, the GPU and fonts, and calls its `resize`, `init`, `frame`,
-`pointer` and `key`. A layer calls up only through hooks: the shell
-declares `app-draw`, an app defines it, and the call between them is a
-direct one.
+`pointer` and `key`. The rule is about names, and a layer still calls
+up, through a hook: the shell declares `app-draw`, an app defines it,
+and the call between them is a direct one.
 
 A module holds only what its exports to the host reach. Fireflies is
 18.1 KB, about 6 KB of which is the shader's source, and a frame costs
@@ -140,21 +147,25 @@ layouts of memory, and macros. A function's body is WAT in folded form:
 
 - **Names.** A bare name is a local, a global or a constant, and a form
   whose head is a function is a call. Any WAT instruction can be written
-  as it is: `(i32.load8_u offset=4 p)`.
+  as it is: `(i32.load8_u offset=4 p)`. A variable is never what a
+  form's head names, so it may be called `block` or `min` and those
+  forms still mean themselves.
 - **Types.** Every form has a type, found bottom-up. `+` on two f32 is
   `f32.add`, a literal takes the type its place wants, and a mistake is
   an error at build time, with its file and line and the form.
-- **Memory.** `layout` gives a record's fields as operators that are
-  places for `set!`; `buffer` and `data` reserve static memory at fixed
-  addresses; a string in the code is placed in memory, and stands for
-  its address.
+- **Memory.** `layout` gives a record's fields as operators, and
+  `(size-of name)` its size; `buffer` and `data` reserve static memory
+  at fixed addresses; a string in the code is placed in memory, and
+  stands for its address.
+- **Places.** `set!` sets a variable, or stores where a field or a load
+  reads: `(set! (ff-bug.x b) 1.0)`, `(set! (i32.load p) 1)`.
 
 ### Constants
 
 What is made of numbers alone is worked out as the module is built:
 `(/ pi 2)` in a body is one constant, and so is a buffer's size, as in
-`(buffer recs (* rec-most rec.size))`. Whole numbers stay whole, and one
-over another is whole if it goes evenly and a float if not.
+`(buffer recs (* rec-most (size-of rec)))`. Whole numbers stay whole,
+and one over another is whole if it goes evenly and a float if not.
 
 An `if` whose test is known then is the branch it takes, and the other
 is never looked at. `(static-assert test "message")` refuses to build
@@ -217,11 +228,21 @@ per font. The constants the two sides share are defined once, in
 
 ## Memory
 
-There is no garbage collector, and so far no need of one. Memory is
-static (laid out as the module is built), or lasts a frame (handed out
-from a buffer that the next frame takes back whole). Fireflies
-allocates nothing as it plays. A heap, for libraries that must grow,
-has its place above `heap-base` and nothing in it yet.
+There is no garbage collector: what a program takes, it gives back.
+Memory is of three kinds.
+
+- **Static**: a buffer, data or a string at a fixed address, laid out
+  as the module is built, and only for what the module uses.
+- **A frame's**: handed out from a buffer that the next frame takes back
+  whole.
+- **The heap** (`ggg/heap.schwa`): blocks that are asked for and given
+  back as a program runs. A block has no header: whoever frees it says
+  its size again, as a vector knows its room. An arena is for many
+  blocks that are given back all at once. A vector, a map or a table of
+  atoms lives in either: it is told who gives its memory.
+
+Fireflies uses the first two and allocates nothing as it plays; the
+heap's code is not in its module.
 
 ## Conventions
 
@@ -237,6 +258,8 @@ has its place above `heap-base` and nothing in it yet.
 - There is one app per module and no windows.
 - WebGPU only: a browser without it shows a note and nothing else.
 - An import can't rename what it brings, or give it a prefix.
+- A function can't be passed as a value yet.
+- The browser's host has no files.
 - A macro stands for code in a function, not for a definition.
 - Schwa's reader is still Chez's, so its numbers, strings and comments
   are written as Scheme's.

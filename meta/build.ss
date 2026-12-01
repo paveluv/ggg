@@ -18,7 +18,6 @@
          [wat (format "out/~a.wat" name)]
          [wasm (format "out/~a.wasm" name)])
     (load "meta/load.ss")
-    (load "ggg/stack.ss")
     (load-library! (path->library-name top))
     (unless (file-directory? "out") (mkdir "out"))
     (when (file-exists? wat) (delete-file wat))

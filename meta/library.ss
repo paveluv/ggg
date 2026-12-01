@@ -5,7 +5,7 @@
 ;;; definitions:
 ;;;
 ;;;   (library (ggg gfx)
-;;;     (layer gfx)
+;;;     (layer 20)
 ;;;     (import (ggg base) (ggg math))
 ;;;     (export fill-box draw-text paint ...))
 ;;;
@@ -15,8 +15,9 @@
 ;;; from one library, an app's, and loads what it imports, each library
 ;;; once.
 ;;;
-;;;   layer    the library's layer (schwa.ss); the top one if left out, as
-;;;            an app's or a game's is.
+;;;   layer    the library's layer, a number (schwa.ss); a library that
+;;;            leaves it out, as an app or a game does, is above them
+;;;            all.
 ;;;   import   each library named gives its exports. (only library name
 ;;;            ...) gives those names, and (except library name ...) the
 ;;;            others. Two imports may not give one name two meanings.
@@ -117,9 +118,9 @@
                           (map (lambda (n) (listed-names table n from))
                                names))])
       (unless (layer-may-import? (lib-layer lib) (lib-layer from))
-        (schwa-error "~a, of layer ~s, may not import ~a, of layer ~s"
-                     (lib-label lib) (lib-layer lib) (lib-label from)
-                     (lib-layer from)))
+        (schwa-error "~a, of ~a, may not import ~a, of ~a"
+                     (lib-label lib) (layer-label (lib-layer lib))
+                     (lib-label from) (layer-label (lib-layer from))))
       (when (eq? kind 'internals)
         (unless (eq? (car (lib-name lib)) 'tests)
           (schwa-error "only a test is given a library's internals"))
@@ -167,7 +168,7 @@
                       (fluid-let ([*cur-where* path])
                         (schwa-error "the file doesn't begin (library ~s ...)"
                                      name)))]
-         [lib (make-lib name path (top-layer) (make-eq-hashtable)
+         [lib (make-lib name path #f (make-eq-hashtable)
                         (make-eq-hashtable) (make-eq-hashtable) '() #f)])
     ;; what the clauses of a kind hold, all together
     (define (clause kind)
@@ -186,7 +187,9 @@
          clauses)
         (let ([layers (clause 'layer)])
           (when (pair? layers)
-            (layer-index (car layers))
+            (unless (and (null? (cdr layers)) (layer? (car layers)))
+              (schwa-error "a layer is a whole number from 0 up, not ~s"
+                           (if (null? (cdr layers)) (car layers) layers)))
             (lib-layer-set! lib (car layers))))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))

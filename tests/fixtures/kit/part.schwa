@@ -1,7 +1,7 @@
 ;;; tests/fixtures/kit/part.schwa — a part of the kit beside this folder.
 
 (library (tests fixtures kit part)
-  (layer kit)
+  (layer 100)
   (export part-answer kit-point))
 
 (layout kit-point [x f32] [y f32])

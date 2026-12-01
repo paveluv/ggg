@@ -53,26 +53,26 @@
 
 ;; Seven fireflies, and ten moths at most.
 (const ff-bug-most 17)
-(buffer ff-bugs (* ff-bug-most ff-bug.size))
+(buffer ff-bugs (* ff-bug-most (size-of ff-bug)))
 (var ff-bug-count i32 0)
 
 ;; A catch's spark: where, and when.
 (layout ff-spark [x f32] [y f32] [at f32])
 (const ff-spark-most 16)
-(buffer ff-sparks (* ff-spark-most ff-spark.size))
+(buffer ff-sparks (* ff-spark-most (size-of ff-spark)))
 (var ff-spark-count i32 0)
 
 ;; A star: where in the sky, as fractions of it, and its own phase.
 (layout ff-star [u f32] [v f32] [phase f32])
 (const ff-star-count 60)
-(buffer ff-stars (* ff-star-count ff-star.size))
+(buffer ff-stars (* ff-star-count (size-of ff-star)))
 
-(buffer ff-small font.size)
-(buffer ff-big font.size)
+(buffer ff-small font-bytes)
+(buffer ff-big font-bytes)
 
-(macro (ff-bug-at i) (+ ff-bugs (* i ff-bug.size)))
-(macro (ff-spark-at i) (+ ff-sparks (* i ff-spark.size)))
-(macro (ff-star-at i) (+ ff-stars (* i ff-star.size)))
+(macro (ff-bug-at i) (+ ff-bugs (* i (size-of ff-bug))))
+(macro (ff-spark-at i) (+ ff-sparks (* i (size-of ff-spark))))
+(macro (ff-star-at i) (+ ff-stars (* i (size-of ff-star))))
 
 ;;; ---------------------------------------------------------------- rules
 
@@ -263,7 +263,7 @@
   (let ([kept 0])
     (for (i 0 ff-spark-count)
       (when (< (- ff-clock (ff-spark.at (ff-spark-at i))) 0.6)
-        (memory.copy (ff-spark-at kept) (ff-spark-at i) ff-spark.size)
+        (memory.copy (ff-spark-at kept) (ff-spark-at i) (size-of ff-spark))
         (inc! kept)))
     (set! ff-spark-count kept)))
 
@@ -449,7 +449,7 @@
             [d (f32 (+ 5 (* 4 (rem i 3))))])
         (fill-circle (+ x (* d (cos a))) (+ y 3.0 (* d (sin a))) 2.0
                      (rgb #xeaff9a))))
-    (for (i 0 (- 3 (imax 0 ff-lives)))
+    (for (i 0 (- 3 (max 0 ff-lives)))
       (let ([crack (+ ff-cracks (* i 32))])
         (pen-to (+ x (f32.load crack)) (+ y (f32.load offset=4 crack)))
         (for (j 1 4)

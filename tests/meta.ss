@@ -8,7 +8,6 @@
 ;;; the words given, or accept it where none are.
 
 (load "meta/load.ss")
-(load "ggg/stack.ss")
 
 (define failed 0)
 (define checked 0)
@@ -50,11 +49,11 @@
                   forms))))
 
 ;; The libraries that the checks import.
-(library! '(tests meta part) '((layer kit) (export handed))
+(library! '(tests meta part) '((layer 100) (export handed))
   '(func (handed) -> i32 3))
 
 (library! '(tests meta kit)
-  '((layer kit)
+  '((layer 100)
     (import (tests meta part))
     (export shown also pt count reveal twice reset! pick on-event
             handed))
@@ -72,7 +71,7 @@
      [(pick 'second a b) b])
   '(hook (on-event [what i32])))
 
-(library! '(tests meta other) '((layer kit) (export shown))
+(library! '(tests meta other) '((layer 100) (export shown))
   '(func (shown) -> i32 10))
 
 (define kit '(tests meta kit))
@@ -81,18 +80,26 @@
 
 (check "a library imports the layers below it" #f
   (lambda ()
-    (library! '(tests meta low) '((layer gfx) (import (ggg math)))
+    (library! '(tests meta low) '((layer 20) (import (ggg math) (ggg host)))
+      '(func (f [x f32]) -> f32 (host-log "hello") (sin x)))))
+(check "and its own layer" #f
+  (lambda ()
+    (library! '(tests meta beside) '((layer 0) (import (ggg math)))
       '(func (f [x f32]) -> f32 (sin x)))))
 (check "it may not import a layer above it" "may not import"
   (lambda ()
-    (library! '(tests meta up) '((layer base) (import (ggg math))))))
-(check "the host is sealed from an app" "may not import"
+    (library! '(tests meta up) '((layer 0) (import (ggg host))))))
+(check "a library of no layer imports any" #f
   (lambda ()
-    (library! '(tests meta app) '((import (ggg host))))))
-(check "the shell may import the host" #f
-  (lambda ()
-    (library! '(tests meta shell) '((layer shell) (import (ggg host)))
+    (library! '(tests meta app) '((import (ggg host) (ggg shell)))
       '(func (f) (host-log "hello")))))
+(check "one of a layer may not import one of none" "of no layer"
+  (lambda ()
+    (library! '(tests meta under)
+              '((layer 1000) (import (tests meta app))))))
+(check "a layer is a number" "a layer is a whole number"
+  (lambda ()
+    (library! '(tests meta named) '((layer gfx)))))
 (check "imports may not go in a circle" "circle"
   (lambda () (load-library! '(tests fixtures circle))))
 (check "a library is a file" "no file"
@@ -128,7 +135,7 @@
 (check-user "a kit hands on what its part exports" #f (list kit)
   '(func (f) -> i32 (handed)))
 (check-user "a layout's name exports its fields" #f (list kit)
-  '(func (f [p i32]) -> f32 (+ (pt.x p) (f32 pt.size))))
+  '(func (f [p i32]) -> f32 (+ (pt.x p) (f32 (size-of pt)))))
 (check-user "a layout isn't a value" "not a value" (list kit)
   '(func (f) -> i32 pt))
 
@@ -164,6 +171,15 @@
 (check-user "and what isn't known" "must be known" '((ggg gfx))
   '(func (f [n i64]) -> i64 (rgb n)))
 
+;;; ---------------------------------------------------------------- layouts
+
+(check-user "a field may have any name, size too" #f '()
+  '(layout box [size i32] [bytes i32])
+  '(func (f [b i32]) -> i32 (+ (box.size b) (size-of box))))
+(check-user "size-of takes a layout" "is not a layout" '()
+  '(var n i32 0)
+  '(func (f) -> i32 (size-of n)))
+
 ;;; ---------------------------------------------------------------- constants
 
 (check-user "a constant is worked out as the module is built" #f
@@ -175,6 +191,28 @@
 (check-user "it can't wait for the module to run" "must be known"
   '((ggg math))
   '(const late (sin 1.0)))
+(check-user "an unsigned operator refuses a negative literal"
+  "negative literal" '()
+  '(func (f) -> i32 (<u -1 5)))
+(check "memory is placed only for what is used" #f
+  (lambda ()
+    (let ([before *static-top*])
+      (library! '(tests meta roomy) '()
+        '(buffer big 100000)
+        '(const end (+ big 100000))
+        '(var at i32 big)
+        '(func (f) -> i32 5))
+      (unless (= *static-top* before)
+        (error 'check "a buffer that nothing uses took memory"))
+      (library! '(tests meta filled) '()
+        '(buffer big 100000)
+        '(const end (+ big 100000))
+        '(func (f) -> i32 end))
+      (unless (>= *static-top* (+ before 100000))
+        (error 'check "a buffer in use took no memory")))))
+(check-user "a size can't wait for memory to be placed" "can't wait" '()
+  '(buffer first 16)
+  '(buffer second first))
 (check-user "a library is made of definitions" "is not a definition" '()
   '(define x 1))
 (check-user "a variable needs a function" "needs a function" '()
