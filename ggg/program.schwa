@@ -4,7 +4,7 @@
 ;;; success. tools/run.mjs runs one under Node.
 
 (library (ggg program)
-  (layer 30)
+  (layer 50)
   (import (ggg heap) (ggg base) (ggg host))
   (export main arg-count arg))
 

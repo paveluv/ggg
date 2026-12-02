@@ -12,7 +12,7 @@
 ;;; A file begins with its header, and the rest of it is definitions:
 ;;;
 ;;;   (library (ggg gfx)
-;;;     (layer 20)
+;;;     (layer 40)
 ;;;     (import (ggg base) (ggg math))
 ;;;     (export fill-box draw-text ...))
 ;;;
@@ -24,7 +24,7 @@
 ;;; unasked.
 
 (library (schwa build)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
@@ -217,37 +217,55 @@
     (fail-at c-path line "it is (interruptible)"))
   (interruptible! 1))
 
-;; (shader vertex fragment) names the module's shader: the function that
-;; places the corners of what is drawn, and the one that colors its
-;; pixels. With every function that they call they are written for the
-;; GPU, in the language of the host that the module is built for
+;; (shader name function) names a shader that computes, its function
+;; run for each cell of a grid, and (shader name vertex fragment) one
+;; that draws: a function that places the corners of what is drawn, and
+;; one that colors its pixels. A module has as many as are named. With
+;; every function that they call, a shader's functions are written for
+;; the GPU, in the language of the host that the module is built for
 ;; (shade.schwa); a module that is built for none has no shader in it,
-;; and those functions are functions like any others.
+;; and those functions are functions like any others. The name is a
+;; constant, the shader's number: what the module's own code asks the
+;; host for it by.
 (func (define-shader! [form i32] [line i32])
-  (unless (and (= (form-length form) 3)
-               (form-id? (form-car (form-cdr form)))
-               (form-id? (form-car (form-cdr (form-cdr form)))))
-    (fail-at c-path line "it is (shader vertex fragment), two functions"))
-  (let ([(lib vertex fragment) (shader-of)])
-    (when (and lib (!= lib c-lib))
-      (fail-at c-path line
-               (string-of "the module has its shader already, from "
-                          (str (lib-label lib))))))
-  (shader! c-lib (form-atom (form-car (form-cdr form)))
-           (form-atom (form-car (form-cdr (form-cdr form))))))
+  (let ([n (form-length form)]
+        [names (form-cdr form)])
+    (unless (one-of n 3 4)
+      (fail-at c-path line (string-of "it is (shader name function), or "
+                                      "(shader name vertex fragment)")))
+    (let ([each names])
+      (while each
+        (unless (= (form-kind (form-car each)) kind-symbol)
+          (fail-at c-path line (string-of "it is (shader name function), or "
+                                          "(shader name vertex fragment)")))
+        (set! each (form-cdr each))))
+    (let ([atom (form-atom (form-car names))]
+          [first (form-atom (form-car (form-cdr names)))]
+          [second (if (= n 4)
+                      (form-atom (form-car (form-cdr (form-cdr names))))
+                      0)]
+          [k (konst-new (form-atom (form-car names)) line konst-ready)])
+      (set! (konst.value k) (i64 (shader! c-lib atom first second)))
+      (lib-define! atom k line))))
 
-;; Returns the module's shader in the language of its host, a string;
-;; or 0, if it has none or is built for no host.
+;; Returns the module's shaders in the language of its host, a string
+;; of them all, each after what a host is to know of it; or 0, if it has
+;; none or is built for no host.
 (func (module-shader) -> i32
-  (let ([(lib vertex fragment) (shader-of)])
-    (when (or (= lib 0) (= shading 0)) (return 0))
-    (let ([v (lib-ref lib vertex)]
-          [f (lib-ref lib fragment)])
-      (unless (and v (= (def.kind v) def-fn) f (= (def.kind f) def-fn))
-        (fail (string-of "shader: " (str (atom-str c-atoms vertex)) " and "
-                         (str (atom-str c-atoms fragment))
-                         " are to be functions of " (str (lib-label lib)))))
-      (shade-wgsl v f))))
+  (when (or (= (shader-count) 0) (= shading 0)) (return 0))
+  (let ([all (text-new c-who)])
+    (shades-begin!)
+    (for (k 0 (shader-count))
+      (let ([(lib name first second) (shader-at k)]
+            [f (lib-ref lib first)]
+            [g (if second (lib-ref lib second) 0)])
+        (unless (and f (= (def.kind f) def-fn)
+                     (or (= second 0) (and g (= (def.kind g) def-fn))))
+          (fail (string-of "shader " (str (atom-str c-atoms name))
+                           ": what it names are to be functions of "
+                           (str (lib-label lib)))))
+        (shade-into! all k (atom-str c-atoms name) f g)))
+    (text->str c-who all)))
 
 ;; (start function) names the function that runs as an instance of the
 ;; module is made: one that takes nothing and returns nothing.

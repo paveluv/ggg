@@ -27,7 +27,7 @@
 ;;; A thread of the pool takes back its frame memory before each job.
 
 (library (ggg pool)
-  (layer 10)
+  (layer 30)
   (import (ggg lock) (ggg base) (ggg thread))
   (export range-body parallel-for pool-start! pool-stop! pool-threads))
 

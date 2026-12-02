@@ -1,0 +1,39 @@
+;;; ggg/gpu.schwa — the host's GPU and its fonts: what a module that
+;;; draws asks of its host, besides what any module does (host.schwa).
+;;; The functions are of the groups "gpu" and "font", and a host that
+;;; has a screen provides them.
+;;;
+;;; What the GPU runs is the module's own: shaders, which the module
+;;; names and its compiler writes for the host (schwa/shade.schwa). A
+;;; shader is asked for here by its number.
+
+(library (ggg gpu)
+  (layer 30)
+  (export gpu-shading gpu-submit font-load font-reset))
+
+;; The language that the host's GPU takes a shader in: 1 for WGSL, and 0
+;; if it takes none. A module that has a compiler in it asks, and has
+;; the shader of what it compiles written in that (schwa/shade.schwa).
+;; A module that is built has its own shader beside its code already,
+;; in the language of the host that it was built for.
+(host-func (gpu-shading) -> i32 "gpu" "shading")
+
+;; Draws a frame with a shader of the module's, by its number: `count`
+;; records of 32 bytes each at `records`, in order, over a screen
+;; cleared to `clear`, a color; `words` 32-bit words at `extras` are
+;; what the records point into. The shader has them as memories of its
+;; host's, "records" and "extras", with the screen's and the atlas
+;; (ggg/gfx.schwa), and is run for the six corners of a rectangle, once
+;; for each record.
+(host-func (gpu-submit [shader i32] [records i32] [count i32] [extras i32]
+                       [words i32] [clear i32])
+  "gpu" "submit")
+
+;; Draws a font's glyphs into the atlas, px device pixels high, and
+;; writes its metrics at `out` (gfx.schwa, font-metrics): family is a
+;; string, and weight is CSS's, 400 for regular and 700 for bold.
+(host-func (font-load [family i32] [px f32] [weight i32] [out i32])
+  "font" "load")
+
+;; Empties the atlas, ahead of loading every font again at a new scale.
+(host-func (font-reset) "font" "reset")

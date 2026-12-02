@@ -87,11 +87,11 @@
 
 (check "a library imports the layers below it" #f
   (lambda ()
-    (library! '(tests meta low) '((layer 20) (import (ggg math) (ggg host)))
+    (library! '(tests meta low) '((layer 40) (import (ggg math) (ggg host)))
       '(func (f [x f32]) -> f32 (host-log "hello") (sin x)))))
 (check "and its own layer" #f
   (lambda ()
-    (library! '(tests meta beside) '((layer 0) (import (ggg math)))
+    (library! '(tests meta beside) '((layer 30) (import (ggg math)))
       '(func (f [x f32]) -> f32 (sin x)))))
 (check "it may not import a layer above it" "may not import"
   (lambda ()

@@ -224,7 +224,7 @@ with a header, and the rest of the file is its definitions:
 
 ```scheme
 (library (ggg shell)
-  (layer 30)
+  (layer 50)
   (import (ggg base) (ggg host) (ggg gfx))
   (export screen-w screen-h now log app-init app-draw ...))
 
@@ -283,19 +283,26 @@ leave room between them.
 - **0**: `base` (`ggg/base.schwa`): memory that lasts a frame, strings.
   `lock` (`ggg/lock.schwa`): a lock, for threads that share memory.
   `heap` (`ggg/heap.schwa`): blocks of memory taken and given back, and
-  arenas. `vec`, `map` and `atoms`: vectors, maps from numbers to
-  numbers, and names as numbers, in memory from either. `math`
-  (`ggg/math.schwa`): sine, cosine, arctangent, random numbers, which
-  WebAssembly lacks; and the sines of four angles at once, as a vector
-  (`sin4`, `cos4`), some 2.4 times as fast a sine as one at a time.
-- **10**: `host` (`ggg/host.schwa`): the functions the module imports.
-  `file` (`ggg/file.schwa`): a file read as a string, a string written
-  as a file. `thread` and `pool` (`ggg/thread.schwa`,
+  arenas. `vec`, `map`, `atoms` and `text`: vectors, maps from numbers
+  to numbers, names as numbers, and text that grows, in memory from
+  either.
+- **10**: `host` (`ggg/host.schwa`): what any module asks of its host,
+  a log, the time, its arguments, files and threads. `file`
+  (`ggg/file.schwa`): a file read as a string, a string written as a
+  file.
+- **20**: the compiler (`schwa/`). It is just above the libraries that
+  it imports, which are those of the two layers below and no others;
+  everything else is above it, and it knows none of it.
+- **30**: `math` (`ggg/math.schwa`): sine, cosine, arctangent, random
+  numbers, which WebAssembly lacks; and the sines of four angles at
+  once, as a vector (`sin4`, `cos4`), some 2.4 times as fast a sine as
+  one at a time. `thread` and `pool` (`ggg/thread.schwa`,
   `ggg/pool.schwa`): threads on a memory that they share, and work
-  shared out among them.
-- **20**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
+  shared out among them. `gpu` (`ggg/gpu.schwa`): what a module that
+  draws asks of its host's GPU and fonts.
+- **40**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
   that draws them, which is functions of the same file.
-- **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
+- **50**: `shell` (`ggg/shell.schwa`): the functions the module exports,
   the frame, and the hooks that an app gives their bodies: to draw,
   and for the pointer, the wheel, a key with what was held as it went
   down, and a text that was pasted. Each hook does nothing until it
@@ -304,8 +311,7 @@ leave room between them.
   take, and the host hands that over when one is asked for. `program`
   (`ggg/program.schwa`): the same for a program with no screen, a
   `main` and its arguments.
-- **100 and up**: kits, the libraries for apps to build on, and the
-  compiler's own (`schwa/`).
+- **100 and up**: kits, the libraries for apps to build on.
 - **none**: the top files of modules: apps, games and tests.
 
 Below them all is the host, `host/ggg.js`. It gives the module a log,
@@ -331,9 +337,9 @@ happens to have the name doesn't become the hook; and a second `impl`
 says where the first is.
 
 A module holds only what its exports to the host reach. Fireflies is
-19.1 KB, about 6 KB of which is the shader's source, and a frame costs
-it about 60 microseconds on the CPU, the host's calls to the GPU
-included.
+36.4 KB, 19.3 KB of which is its shader as the compiler writes it in
+WGSL, and a frame costs it about 60 microseconds on the CPU, the
+host's calls to the GPU included.
 
 ## Schwa
 
@@ -597,7 +603,9 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   and `memory.fill`; `(memory.copy to from at-to at-from n)` copies
   between two, 0 being the module's own. `(memory far i64 1)` is one
   whose addresses are i64. The module's own memory, where the stack's
-  libraries and a layout's fields are, keeps its i32 addresses.
+  libraries are, keeps its i32 addresses. A layout's field is of the
+  module's own memory, or of the one that is named first, as a load's
+  is: `(point.x scratch p)`.
 - **The host's globals, and a start.** `(host-var scale f32 "host"
   "scale")` names a number that the host gives as the module is made,
   and `(host-var name (mut i32) ...)` one that both set; `(expose
@@ -1115,60 +1123,73 @@ its paint, a color or a gradient. What doesn't fit a record (a
 gradient's stops, a polygon's points) goes to a second buffer, the
 extras. Glyphs come from an atlas that the host draws once per font.
 
-### The shader
+### Shaders
 
-The shader is functions of schwa, at the end of `gfx.schwa`: the same
-language, the same constants and helpers as the code that writes the
-records, and no second file in a second language to keep in step with
-it.
+A shader is functions of schwa: the same language, the same constants,
+layouts and helpers as the code beside it, and no second file in a
+second language to keep in step. The one that draws a frame's records
+is at the end of `gfx.schwa`:
 
 ```scheme
-(func (color-of [word i32]) -> f32x4      ; #xAARRGGBB, premultiplied
-  (let ([a (/ (f32 (shr-u word 24)) 255.0)]
-        [rgb (/ (f32x3 (f32 (bit-and (shr-u word 16) 255))
-                       (f32 (bit-and (shr-u word 8) 255))
-                       (f32 (bit-and word 255)))
-                255.0)])
-    (f32x4 (* rgb a) a)))
+(host-memory gpu-recs 1 "shader" "records")     ; a buffer of the GPU's
 
-(shader rec-corner rec-pixel)
+(func (rec-corner [corner i32] [which i32])     ; a record's corner
+  -> (f32x4 i32 i32 f32x4 f32x2)
+  (let ([r (* which (size-of rec))]
+        [head (rec.head gpu-recs r)]            ; by the CPU's own layout
+        ...
+
+(shader rec-shader rec-corner rec-pixel)
 ```
 
-A function is no shader by how it is defined. `(shader vertex
-fragment)` names the two that are: the one that places a corner of a
-record's rectangle, and the one that colors a pixel of it. Those, and
-every function that they call, the compiler writes for the GPU
+A function is no shader by how it is defined. A module names its
+shaders, as many as it has: `(shader name function)` is one that
+computes, its function run for each cell of a grid, and `(shader name
+vertex fragment)` one that draws, the first placing a corner of what is
+drawn and the second coloring a pixel of it. Those functions, and every
+function that they call, the compiler writes for the GPU
 (`schwa/shade.schwa`), from the code that it makes of any function: so
 a macro, a constant and a function that is written out are in a shader
 as they are anywhere, and a function of numbers runs on the GPU and on
-the CPU alike. `tests/shade.schwa` calls the same `sum-to` from a
-shader and from the module's own code.
+the CPU alike. The name is a constant, the shader's number, which the
+module's own code asks its host for the shader by.
 
-What a GPU can't do is refused where it is met, by name: a shader
-reads no memory and no global, calls nothing through a value and
-nothing that calls it back, and has `i32`, `f32` and vectors of two,
-three and four floats for numbers. A function that calls itself last,
-with `return_call`, is a loop where it is written out, and so is one
-there too.
+What a GPU can't do is refused where it is met, by name: a shader sets
+no global, calls nothing that calls it back, and has `i32`, `f32` and
+vectors of two, three and four floats for numbers. A function that
+calls itself last, with `return_call`, is a loop where it is written
+out, and so is one there too.
 
-- **The two stages.** The vertex function takes the corner's number, 0
-  to 5, and then the record's values in the order the host has them;
-  it returns where the corner is, an `f32x4`, and then what each pixel
-  is given. The fragment function takes where the pixel is and those
+- **What a shader is handed is in memories.** A buffer of the GPU's is
+  a memory of the shader's host, `(host-memory name 1 "shader"
+  "name")`, read and written by the instructions that read and write
+  any memory, and through a layout's fields: a field takes a memory's
+  name first, as a load does, `(rec.head gpu-recs r)`. So the CPU
+  writes a record and the shader reads it by one layout. The compiler
+  knows of no buffer by name: a shader says which memories it goes to,
+  ahead of its text, and the host has them by their names. The memories
+  of the shader that draws records, and their names, are between
+  `gfx.schwa` and a host. A shader's memory is not the CPU's, and code
+  that is no shader's is refused it.
+- **The stages.** A function that computes takes its cell, across and
+  down. A vertex function takes the corner's number, 0 to 5 of a
+  rectangle's two triangles, and the number of what is drawn; it
+  returns where the corner is, an `f32x4`, and then what each pixel is
+  given. A fragment function takes where the pixel is and those
   values, and returns the pixel's color.
-- **What its host gives** is asked for as a host's functions are, by
-  the name `"shader"`: `(host-func (screen-size) -> f32x2 "shader"
-  "size")`, the screen's corner, a word of the frame's extras, and how
-  much of a pixel of the atlas is covered.
+- **A function is handed to a shader by its value**, as to anything:
+  its place in the module's table, a number in a buffer. A call
+  through a value is a choice in a shader, among the functions whose
+  value something took, since a GPU has no table.
 - **The language is the host's.** A browser's GPU takes WGSL, and
-  another's takes another: the compiler writes the shader in the one
+  another's takes another: the compiler writes the shaders in the one
   that it is told, `schwac file.schwa out.wasm wgsl`, as `./build`
-  tells it, and puts it beside the module's code, in a section named
+  tells it, and puts them beside the module's code, in a section named
   for the language. A host looks for the section it takes before it
   makes an instance, and turns away a module that draws and has none.
   Built for no host, a module has no shader in it, and is otherwise the
   same. A module with a compiler in it asks its host, `(gpu-shading)`,
-  and its session's shader is written in that and sent with the
+  and its session's shaders are written in that and sent with the
   session's first pieces.
 - WGSL is the one language so far. The text is plain and long: every
   value a `let` of its own, in the order it is worked out, and a block
@@ -1178,45 +1199,49 @@ there too.
   `(interruptible?)` is. `sin`, `cos` and `atan2` of `ggg/math.schwa`
   ask it: in a shader they are the GPU's own, and on the CPU a series.
 
-An app colors pixels with a function of its own through a hook of the
-shader's, as it draws through a hook of the shell's:
+### Paints of an app's own
+
+An app colors pixels with functions of its own, as many as it likes:
+any function of the signature `paint-of` is a paint.
 
 ```scheme
-(impl (app-shade [p f32x2] [with f32x4]) -> f32x4     ; on the GPU
+(func (rings [p f32x2] [with f32x4]) -> f32x4          ; on the GPU
   (let ([c (- p (* 0.5 (lanes with 1 2)))]
         [d (sqrt (+ (* (lane c 0) (lane c 0)) (* (lane c 1) (lane c 1))))]
         [v (* 0.5 (+ 1.0 (sin (- (* 0.08 d) (* 3.0 (lane with 0))))))])
     (f32x4 (* v 0.31) (* v 0.82) (* v 0.77) 1.0)))
 
-(impl (app-draw [w f32] [h f32])                       ; on the CPU
-  (fill-box 0.0 0.0 w h (shaded t w h 0.0)))
+(impl (app-draw [w f32] [h f32])                        ; on the CPU
+  (fill-box 0.0 0.0 w h (shaded rings t w h 0.0)))
 ```
 
-`(shaded a b c d)` is a paint, which can go wherever a color can; what
-is painted with it has `app-shade` run for each of its pixels, with
-the place as the app draws, in logical pixels, and the four numbers.
-It reads no memory and no global, as no function of a shader's does:
-what it is to know of the app is in the four numbers.
+`(shaded f a b c d)` is a paint, which can go wherever a color can;
+what is painted with it has `f` run for each of its pixels, with the
+place as the app draws, in logical pixels, and the four numbers. The
+shader that draws records calls it by its value. It reads nothing of
+the app's memory, as no function of a shader's does: what it is to know
+of the app is in the four numbers.
 
-In a session the hook is given its body as any hook is, and again; and
-a function that it calls is defined again as any is. The session then
-writes its shader again and the host draws by the new one from the
-next frame: so what colors the pixels is changed as it runs, a
-statement at a time. A statement that would leave the shader with what
-a GPU can't do is refused, and changes nothing.
+In a session a paint is defined again as any function is. The session
+then writes its shaders again and the host draws by the new ones from
+the next frame: so what colors the pixels is changed as it runs, a
+statement at a time. A statement that would leave a shader with what a
+GPU can't do is refused, and changes nothing.
 
 Nothing in how a function is defined says that it runs on the GPU: it
-does when one of the shader's two functions comes to call it, however
-far down. So the session says when that is so, and how:
+does when a shader's function comes to call it, however far down. So
+the session says when that is so, and how:
 
 ```
-> (impl (app-shade [p f32x2] [with f32x4]) -> f32x4 ...)
-implemented app-shade
-the shader is written again, with rings, app-shade
-> (func (rings [p f32x2] [t f32]) -> f32 (f32 (i32.load 64)))
-then the shader no longer builds:
-rings: i32.load is not for a shader
-  it is in the shader by way of rec-pixel, shaded-at, app-shade, rings
+> (impl (app-draw [w f32] [h f32])
+    (fill-box 0.0 0.0 w h (shaded rings t w h 0.0)))
+implemented app-draw
+the shaders are written again, with rings
+> (func (rings [p f32x2] [with f32x4]) -> f32x4
+    (f32x4 (f32 (i32.load 64))))
+then a shader no longer builds:
+rings: a shader has no memory but what its host gives it: ...
+  it is in the shader by way of rec-pixel, shaded-at, rings
 ```
 
 and the console marks them among what the session has, `in the
@@ -1301,11 +1326,11 @@ changes, so that schwa can keep up.
 - Text is ASCII only, and from the browser's fonts.
 - No clips, turns or images yet; one shader variant draws everything.
 - A shader is written in WGSL only, for a browser: there is no SPIR-V
-  or MSL yet, and no host that would take them. A module has one
-  shader, with what its host gives fixed, and an app one function
-  that colors pixels, with four numbers to tell it by. A shader has no
-  `case` by a table, no vector of whole numbers and no compare of
-  vectors.
+  or MSL yet, and no host that would take them. One that computes is
+  written, and no host runs it yet; nor has an app buffers of its own
+  on the GPU: the host has the four that the shader of records reads.
+  A paint has four numbers to tell it by. A shader has no `case` by a
+  table, no vector of whole numbers and no compare of vectors.
 - Two floats and three, `lane` and `lanes` are the compiler in schwa's:
   the compiler that Chez runs knows the types' names and builds
   nothing of them.

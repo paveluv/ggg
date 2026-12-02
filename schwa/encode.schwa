@@ -19,7 +19,7 @@
 ;;; written as how many blocks out from itself its block is.
 
 (library (schwa encode)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text)
           (schwa bytes) (schwa instrs) (schwa wasm))
   (export wasm-encode wasm-encode-linked))

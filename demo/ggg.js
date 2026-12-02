@@ -2,12 +2,18 @@
 // that isn't WebAssembly. It gives the module what ggg/host.schwa names (a
 // log, the time, threads, the GPU, fonts) and calls what ggg/shell.schwa
 // exports (resize, init, frame, pointer, key, wheel, paste). It knows
-// what a record is only as far as the vertex layout below; what records
-// mean is the shader's business, and the shader comes with the module:
-// functions of the module's own, which its compiler wrote for a GPU
-// that takes WGSL, as this one does, in a section named "wgsl". A
-// module that draws and has no such section was built for another
-// host, and is turned away.
+// a record only as 32 bytes; what records mean is a shader's business,
+// and the shaders come with the module: functions of the module's own,
+// which its compiler wrote for a GPU that takes WGSL, as this one does,
+// in a section named "wgsl". A module that draws and has no such
+// section was built for another host, and is turned away.
+//
+// A shader is handed what it reads as memories of its host's, each by a
+// name, and says ahead of its text which it goes to. This host has four
+// for a shader that draws a frame's records (ggg/gfx.schwa): "records"
+// and "extras", as the module wrote them; "screen", the size of the
+// part of the screen that is drawn in and then its corner, four floats;
+// and "atlas", the glyphs, a byte of cover for each pixel.
 //
 // A module runs in this thread, the page's, unless it is interruptible
 // (it has a section that says so): that one runs in a thread of its
@@ -128,18 +134,21 @@ export async function boot(canvas, url, options = {}) {
   function layer(name) {
     if (!layers.has(name)) {
       layers.set(name, {
-        uniforms: device.createBuffer({
-          size: 16,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        }),
-        atlas: device.createTexture({
-          size: [ATLAS_SIZE, ATLAS_SIZE],
-          format: 'r8unorm',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        }),
-        pipeline: null, bindGroup: null,
-        records: null, extras: null,    // GPU buffers, grown as needed
-        count: 0,                       // the records in them
+        // what a shader is handed, by the names it asks by
+        memories: {
+          screen: device.createBuffer({
+            size: 16,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+          }),
+          atlas: device.createBuffer({
+            size: ATLAS_SIZE * ATLAS_SIZE,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+          }),
+          records: null, extras: null,  // grown as needed
+        },
+        shaders: [],                    // by their numbers
+        shader: 0,                      // the one its records are drawn by
+        count: 0,                       // the records it has
       });
     }
     return layers.get(name);
@@ -147,61 +156,65 @@ export async function boot(canvas, url, options = {}) {
 
   // Returns a buffer of a layer's of at least `bytes`: `buffer` if it is
   // big enough.
-  function grown(of, buffer, bytes, usage) {
+  function grown(of, buffer, bytes) {
     if (buffer && buffer.size >= bytes) return buffer;
     buffer?.destroy();
-    of.bindGroup = null;
+    for (const s of of.shaders) if (s) s.bindGroup = null;
     let size = 4096;
     while (size < bytes) size *= 2;
     return device.createBuffer({
-      size, usage: usage | GPUBufferUsage.COPY_DST,
+      size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
   }
 
   const blend = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
 
-  // Gives a layer its shader.
-  function shader(name, code) {
+  // Gives a layer its shaders, as a compiler wrote them: one after
+  // another, each begun by a line that says its number, its name and
+  // what it does, and then a line for each memory that it goes to, with
+  // the memory's place among its bindings.
+  function shader(name, text) {
     const of = layer(name);
-    const module = device.createShaderModule({ code });
-    module.getCompilationInfo().then((info) => {
-      for (const m of info.messages) {
-        console[m.type === 'error' ? 'error' : 'warn'](
-          `the shader of ${name}:${m.lineNum}:${m.linePos}: ${m.message}`);
-      }
-    });
-    of.pipeline = device.createRenderPipeline({
-      layout: 'auto',
-      vertex: {
-        module,
-        entryPoint: 'vs',
-        buffers: [{
-          arrayStride: RECORD_BYTES,
-          stepMode: 'instance',
-          // a record's values, as its shader's first function takes
-          // them after the corner's number: head, paint, box, a and b
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'uint32' },
-            { shaderLocation: 1, offset: 4, format: 'uint32' },
-            { shaderLocation: 2, offset: 8, format: 'float32x4' },
-            { shaderLocation: 3, offset: 24, format: 'float32x2' },
-          ],
-        }],
-      },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        // colors are premultiplied
-        targets: [{ format, blend: { color: blend, alpha: blend } }],
-      },
-      primitive: { topology: 'triangle-list' },
-    });
-    of.bindGroup = null;
+    of.shaders = [];
+    for (const part of text.split(/^(?=\/\/! shader )/m)) {
+      const head = part.match(/^\/\/! shader (\d+) (\S+) (\S+)$/m);
+      if (!head) continue;
+      const [, number, called, does] = head;
+      const memories = [...part.matchAll(/^\/\/! memory (\d+) (\S+) /gm)]
+        .map(([, binding, memory]) => ({ binding: Number(binding), memory }));
+      const module = device.createShaderModule({ code: part });
+      module.getCompilationInfo().then((info) => {
+        for (const m of info.messages) {
+          console[m.type === 'error' ? 'error' : 'warn'](
+            `the shader ${called} of ${name}:${m.lineNum}:${m.linePos}: `
+            + m.message);
+        }
+      });
+      // one that computes waits for a host that runs it
+      of.shaders[Number(number)] = does !== 'draws' ? null : {
+        memories, bindGroup: null,
+        // it is run for the six corners of a rectangle, once for each
+        // record, and reads the record itself
+        pipeline: device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            // colors are premultiplied
+            targets: [{ format, blend: { color: blend, alpha: blend } }],
+          },
+          primitive: { topology: 'triangle-list' },
+        }),
+      };
+    }
   }
 
   // Draws a frame: its layers, the first under the rest, over a screen
   // cleared to a color. A layer is
-  //   { name, bytes, recordsAt, count, extrasAt, words, drawn, view }
+  //   { name, shader, bytes, recordsAt, count, extrasAt, words, drawn,
+  //     view }
+  // `shader` is the number of the shader that its records are drawn by;
   // `bytes` holds `count` records at `recordsAt` and `words` words of
   // extras at `extrasAt`, and a layer that is as it was last drawn has
   // none of the four; `drawn` is the rows of its glyph atlas that are
@@ -229,28 +242,27 @@ export async function boot(canvas, url, options = {}) {
     let count = 0;
     for (const f of frame) {
       const of = layer(f.name);
-      if (!of.pipeline) continue;
+      const has = of.memories;
       if (f.drawn) {
-        device.queue.writeTexture(
-          { texture: of.atlas, origin: [0, f.drawn.from] }, f.drawn.coverage,
-          { bytesPerRow: ATLAS_SIZE }, [ATLAS_SIZE, f.drawn.rows]);
+        device.queue.writeBuffer(has.atlas, f.drawn.from * ATLAS_SIZE,
+                                 f.drawn.coverage);
       }
       if (f.bytes) {
-        of.records = grown(of, of.records, f.count * RECORD_BYTES,
-                           GPUBufferUsage.VERTEX);
-        of.extras = grown(of, of.extras, f.words * 4,
-                          GPUBufferUsage.STORAGE);
+        has.records = grown(of, has.records, f.count * RECORD_BYTES);
+        has.extras = grown(of, has.extras, f.words * 4);
         if (f.count) {
-          device.queue.writeBuffer(of.records, 0, f.bytes, f.recordsAt,
+          device.queue.writeBuffer(has.records, 0, f.bytes, f.recordsAt,
                                    f.count * RECORD_BYTES);
         }
         if (f.words) {
-          device.queue.writeBuffer(of.extras, 0, f.bytes, f.extrasAt,
+          device.queue.writeBuffer(has.extras, 0, f.bytes, f.extrasAt,
                                    f.words * 4);
         }
         of.count = f.count;
+        of.shader = f.shader ?? 0;
       }
-      if (!of.records) continue;
+      const by = of.shaders[of.shader];
+      if (!by || !has.records) continue;
       // its part of the screen, kept within the screen
       const within = (at, most) => Math.max(0, Math.min(most, Math.round(at)));
       const x = f.view ? within(f.view[0], target.width) : 0;
@@ -261,22 +273,24 @@ export async function boot(canvas, url, options = {}) {
       // the shader is told the part's size as its screen's, and where
       // the part's corner is: a pixel's place comes to it from the
       // corner of all that is drawn on
-      device.queue.writeBuffer(of.uniforms, 0, new Float32Array([w, h, x, y]));
-      of.bindGroup ??= device.createBindGroup({
-        layout: of.pipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: of.uniforms } },
-          { binding: 1, resource: { buffer: of.extras } },
-          { binding: 2, resource: of.atlas.createView() },
-        ],
+      device.queue.writeBuffer(has.screen, 0, new Float32Array([w, h, x, y]));
+      // each memory that the shader goes to, where it has it bound
+      by.bindGroup ??= device.createBindGroup({
+        layout: by.pipeline.getBindGroupLayout(0),
+        entries: by.memories.map(({ binding, memory }) => {
+          if (!has[memory]) {
+            throw new Error(`a shader asks for the memory ${memory}, `
+                            + 'which this host has none of');
+          }
+          return { binding, resource: { buffer: has[memory] } };
+        }),
       });
       count += of.count;
       if (!seen) continue;
       pass.setViewport(x, y, w, h, 0, 1);
       pass.setScissorRect(x, y, w, h);
-      pass.setPipeline(of.pipeline);
-      pass.setBindGroup(0, of.bindGroup);
-      pass.setVertexBuffer(0, of.records);
+      pass.setPipeline(by.pipeline);
+      pass.setBindGroup(0, by.bindGroup);
       pass.draw(6, of.count);
     }
     state.frames++;
@@ -384,9 +398,9 @@ export async function boot(canvas, url, options = {}) {
       ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
         shading: () => SHADING_WGSL,
-        submit: (recordsAt, count, extrasAt, words, clear) => draw([{
-          name: 'app', bytes: memory.buffer, recordsAt, count, extrasAt,
-          words, drawn: glyphs.drawn(),
+        submit: (by, recordsAt, count, extrasAt, words, clear) => draw([{
+          name: 'app', shader: by, bytes: memory.buffer, recordsAt, count,
+          extrasAt, words, drawn: glyphs.drawn(),
         }], clear),
       },
       font: { load: glyphs.load, reset: glyphs.reset },

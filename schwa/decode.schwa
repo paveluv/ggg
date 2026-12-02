@@ -14,7 +14,7 @@
 ;;; instructions.
 
 (library (schwa decode)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg vec)
           (schwa fail) (schwa bytes) (schwa instrs) (schwa wasm))
   (export wasm-decode))

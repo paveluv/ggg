@@ -9,7 +9,7 @@
 ;;; once, and then "frame" for each frame it wants.
 
 (library (ggg shell)
-  (layer 30)
+  (layer 50)
   (import (ggg heap) (ggg base) (ggg host) (ggg gfx))
   (export
    screen-w screen-h now log open-app offer-copy given-text

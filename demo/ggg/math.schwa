@@ -8,7 +8,7 @@
 ;;; by each instruction.
 
 (library (ggg math)
-  (layer 0)
+  (layer 30)
   (export pi tau clamp clamp01 fmod distance
           sin cos sin-cos atan2 sin4 cos4 lanes-sum
           rng-seed! random random-in))

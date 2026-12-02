@@ -12,7 +12,7 @@
 ;;; written with; what kind it is; its name; and where it was defined.
 
 (library (schwa defs)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words))
   (export
@@ -39,12 +39,13 @@
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    base-lib
    ;; the table of functions
-   c-table-fns fn-slot! table-used table-used!
+   c-table-fns fn-slot! table-used table-used! value-taken!
+   values-taken
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
-   shading shading! shading-wgsl shader-of shader! shading-now
-   shading-now!
+   shading shading! shading-wgsl shader-count shader-at shader!
+   shading-now shading-now!
    own-memory-given own-memory-given!
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
@@ -417,7 +418,7 @@
   (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
   (set! interruptible 0)
-  (set! shader-lib 0)
+  (set! shaders (vec-new who (size-of named-shader)))
   (set! own-memory-given 0)
   (set! start-fn 0)
   (set! c-exports (vec-new who (size-of export-entry)))
@@ -617,6 +618,8 @@
   [slot i32]                            ; its place in the table of
                                         ; functions, if its value is
                                         ; taken; else 0
+  [valued i32]                          ; its value is taken: a session's
+                                        ; function has a place without
   [type i32]                            ; its type's number in the module
   [attended i32]                        ; it looks for the host's
                                         ; attention as it is come into
@@ -1016,19 +1019,39 @@
 (func (shading-now! [yes i32])
   (set! shading-now yes))
 
-;; The module's shader: the library that named it, with (shader vertex
-;; fragment), and the names of its two functions there; or 0.
-(var shader-lib i32 0)
-(var shader-vertex i32 0)
-(var shader-fragment i32 0)
+;; The module's shaders, each by its number, which is its place here:
+;; the library that named it, with (shader name function ...), its name
+;; there, and the names of its functions, the second 0 of one that
+;; computes.
+(layout named-shader [lib i32] [name i32] [first i32] [second i32])
 
-(func (shader! [lib i32] [vertex i32] [fragment i32])
-  (set! shader-lib lib)
-  (set! shader-vertex vertex)
-  (set! shader-fragment fragment))
+(var shaders i32 0)
 
-(func (shader-of) -> (i32 i32 i32)
-  (values shader-lib shader-vertex shader-fragment))
+;; Notes a shader, and returns its number: the one it had, if its
+;; library named it before, as a session's may.
+(func (shader! [lib i32] [name i32] [first i32] [second i32]) -> i32
+  (let ([at -1])
+    (for (k 0 (vec-count shaders))
+      (when (and (= (named-shader.lib (vec-at shaders k)) lib)
+                 (= (named-shader.name (vec-at shaders k)) name))
+        (set! at k)))
+    (when (< at 0)
+      (set! at (vec-count shaders))
+      (drop (vec-push! shaders)))
+    (let ([s (vec-at shaders at)])
+      (set! (named-shader.lib s) lib)
+      (set! (named-shader.name s) name)
+      (set! (named-shader.first s) first)
+      (set! (named-shader.second s) second))
+    at))
+
+(func (shader-count) -> i32
+  (if shaders (vec-count shaders) 0))
+
+(func (shader-at [k i32]) -> (i32 i32 i32 i32)
+  (let ([s (vec-at shaders k)])
+    (values (named-shader.lib s) (named-shader.name s)
+            (named-shader.first s) (named-shader.second s))))
 
 (var interruptible i32 0)
 
@@ -1056,6 +1079,17 @@
 
 (func (table-used!)
   (set! table-used 1))
+
+;; Notes that a function's value is taken, where a session's has a
+;; place in the table without: a shader that calls through a value
+;; chooses among those whose value something took. `values-taken`
+;; counts them as they come to be so.
+(var values-taken i32 0)
+
+(func (value-taken! [f i32])
+  (unless (fn.valued f)
+    (set! (fn.valued f) 1)
+    (inc! values-taken)))
 
 ;; Returns a function's place in the table, giving it one if it has
 ;; none.

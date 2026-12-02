@@ -118,9 +118,9 @@ async function begin({ module, memory: given, files: base, stepped }) {
       shading: () => 1,
       // the app's frame, and over it the pane: the session's last
       // frame, or only where it is if the page has that frame already
-      submit(recordsAt, count, extrasAt, words, clear) {
+      submit(by, recordsAt, count, extrasAt, words, clear) {
         const layers = [{
-          name: 'app', drawn: glyphs.drawn(),
+          name: 'app', shader: by, drawn: glyphs.drawn(),
           ...copied(memory, recordsAt, count, extrasAt, words),
         }];
         if (pane.view) {
@@ -152,8 +152,11 @@ async function begin({ module, memory: given, files: base, stepped }) {
           ...own, ...kept, host: { ...own.host, ...kept.host },
           gpu: {
             shading: () => 1,
-            submit(recordsAt, count, extrasAt, words) {
-              pane.fresh = copied(shared, recordsAt, count, extrasAt, words);
+            submit(by, recordsAt, count, extrasAt, words) {
+              pane.fresh = {
+                shader: by,
+                ...copied(shared, recordsAt, count, extrasAt, words),
+              };
             },
           },
           font: { load: pane.glyphs.load, reset: pane.glyphs.reset },

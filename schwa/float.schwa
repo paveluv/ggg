@@ -20,7 +20,7 @@
 ;;; 55 bits or more and what is left, which is all that rounding asks.
 
 (library (schwa float)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg text))
   (export decimal-float float-digits-most float-text!))
 

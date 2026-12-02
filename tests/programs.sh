@@ -27,11 +27,11 @@
 #   finish (tests/stops.mjs); a session's statement is stopped as
 #   ctrl-C stops it (tests/interrupt.mjs); and the compiler built
 #   interruptible builds the compiler as it is;
-# - a module's shader is written of its functions, for a host that takes
-#   WGSL, and what a GPU can't do is refused (tests/shade.mjs); where
-#   there is a browser, its own compiler is given the shaders, the
-#   test's and a game's, with the pipeline that a host draws records by
-#   (tests/shade.html).
+# - a module's shaders are written of its functions, for a host that
+#   takes WGSL, and what a GPU can't do is refused (tests/shade.mjs);
+#   where there is a browser, its own compiler is given the shaders,
+#   the test's and a game's, each with a pipeline that draws or one
+#   that computes (tests/shade.html).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -187,16 +187,15 @@ node tests/shade.mjs
 if command -v chromium > /dev/null; then
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
-  page="tests/shade.html?out/shade.wasm,out/shade-game.wasm"
   said="$(node --experimental-websocket tools/shot.mjs x --ms 2500 \
-    --page "$page#attributes=uint32,float32x4" 2>&1)"
+    --page "tests/shade.html?out/shade.wasm,out/shade-game.wasm" 2>&1)"
   if ! echo "$said" | grep -q "^out/shade.wasm: ok" ||
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok"; then
     echo "FAIL a browser doesn't take the shaders:"
     echo "$said" | grep -v "^\[" | head -12
     exit 1
   fi
-  echo "a browser's compiler takes the shaders, with a host's pipeline"
+  echo "a browser's compiler takes the shaders, those that draw and compute"
 else
   echo "no browser here: the shaders were not given to one's compiler"
 fi

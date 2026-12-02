@@ -1,17 +1,20 @@
-;;; schwa/shade.schwa — a shader, made of functions of schwa. A function
-;;; is no shader by how it is defined: the two that a module names with
-;;; (shader vertex fragment) are, and with them every function that they
-;;; call. This writes them as text of a shading language, WGSL so far,
-;;; for a host whose GPU takes that.
+;;; schwa/shade.schwa — shaders, made of functions of schwa. A function
+;;; is no shader by how it is defined. A module names its shaders, as
+;;; many as it has: (shader name function) is one that computes, its
+;;; function run for each cell of a grid, and (shader name vertex
+;;; fragment) one that draws, the first placing a corner of what is
+;;; drawn and the second coloring a pixel of it. Those functions, and
+;;; every function that they call, are written here as text of a
+;;; shading language, WGSL so far, for a host whose GPU takes that.
 ;;;
 ;;; It is written from the code that the expander makes of a function,
 ;;; the same that a module's code is written from: so a macro, a
 ;;; constant, a function that is written out, and whatever else the
 ;;; language has is here by that, and a function runs on the GPU as it
 ;;; does on the CPU. What a GPU can't do is refused where it is met, by
-;;; the instruction that would do it: a shader reads no memory, sets no
-;;; global, calls nothing through a value, and has i32, f32 and vectors
-;;; of two, three and four f32 for numbers.
+;;; the instruction that would do it: a shader sets no global, calls no
+;;; function that calls it back, and has i32, f32 and vectors of two,
+;;; three and four f32 for numbers.
 ;;;
 ;;; The code is a row of instructions that leave values for the ones
 ;;; after them. Each value is given a name here as it is left, a `let`
@@ -20,32 +23,43 @@
 ;;; and a jump out of it a break; a jump past more than one sets `go`,
 ;;; which the blocks between look at as they are left in turn.
 ;;;
-;;; What the two stages are given, and give:
-;;;   - the vertex function takes the corner's number, 0 to 5 of a
-;;;     record's rectangle, and then the record's values, in the order
-;;;     the host has them; it returns where the corner is, an f32x4, and
-;;;     then what every pixel of the rectangle is given;
-;;;   - the fragment function takes where the pixel is, an f32x4, and
-;;;     then those values; it returns the pixel's color.
-;;; A whole number comes from the host as one without a sign, and goes
-;;; from vertex to pixel as it is, as do the floats: a record's values
-;;; are the same all over its rectangle.
+;;; What a shader is handed is in memories, and nowhere else: a memory
+;;; of its host's, (host-memory name 1 "shader" "name"), is a buffer of
+;;; the GPU's, which the shader reads and writes with the instructions
+;;; that read and write any memory, and through a layout's fields. This
+;;; file knows of no buffer by name: a shader has the memories that its
+;;; functions go to, each bound by its place among them, and says so
+;;; ahead of its text for the host, which has them by their names. The
+;;; module's own memory is the CPU's, and no shader has it.
 ;;;
-;;; What the host of a shader gives is asked for as a host's functions
-;;; are, by the name "shader": the screen's size and its corner, a word
-;;; of the frame's extras, and how much of a pixel of the atlas is
-;;; covered; and the functions of floats that every GPU has of its own,
-;;; sin and cos and their like. A function that is to be one thing on
-;;; the GPU and another on the CPU asks which it is being made for,
-;;; (shading?), as the module is built: ggg/math.schwa's sin is the
-;;; GPU's own there, and a series here.
+;;; What the stages are given besides, and give:
+;;;   - a function that computes takes its cell, across and down;
+;;;   - a vertex function takes the corner's number, 0 to 5 of a
+;;;     rectangle's two triangles, and the number of what is drawn, as
+;;;     one is drawn many times; it returns where the corner is, an
+;;;     f32x4, and then what every pixel of the rectangle is given;
+;;;   - a fragment function takes where the pixel is, an f32x4, and
+;;;     then those values, each as the corners gave it; it returns the
+;;;     pixel's color.
+;;;
+;;; A call through a function's value is a choice here, among the
+;;; functions of the module's table that the signature fits: a GPU has
+;;; no table. So a function is handed to a shader as it is to anything,
+;;; by its place in the table, a number in a buffer.
+;;;
+;;; The functions of floats that every GPU has of its own are asked for
+;;; as a host's functions are, by the name "shader": sin and cos and
+;;; their like. A function that is to be one thing on the GPU and
+;;; another on the CPU asks which it is being made for, (shading?), as
+;;; the module is built: ggg/math.schwa's sin is the GPU's own there,
+;;; and a series here.
 
 (library (schwa shade)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa instrs) (schwa wasm) (schwa defs)
           (schwa expand))
-  (export shade-wgsl shader-has?))
+  (export shades-begin! shade-into! shader-has?))
 
 ;;; ---------------------------------------------------------------- text
 
@@ -367,12 +381,19 @@
                                         ; called it first, or -1
 (var calling i32 -1)                    ; the one being written, or -1
 
-;; Whether the shader that was last written has a function of a name:
-;; one that it is made of, which defined again makes it another.
+;; The names of the functions that the shaders written since
+;; (shades-begin!) are made of.
+(var had i32 0)
+
+(func (shades-begin!)
+  (set! had (vec-new c-who 4)))
+
+;; Whether a shader that was last written has a function of a name: one
+;; that it is made of, which defined again makes it another.
 (func (shader-has? [atom i32]) -> i32
-  (when fns
-    (for (k 0 (vec-count fns))
-      (when (= (fn.atom (vec-i32 fns k)) atom) (return 1))))
+  (when had
+    (for (k 0 (vec-count had))
+      (when (= (vec-i32 had k) atom) (return 1))))
   0)
 
 (func (fn-number! [f i32]) -> i32
@@ -400,21 +421,11 @@
      (let ([(types count) (type-words (fn.result f))])
        (values count types))]))
 
-;; What a shader's host gives, each by the name a host's function has.
+;; What a shader's host gives as functions: those of floats that every
+;; GPU has of its own, by the same names.
 (func (given! [f i32] [args i32])
-  (let ([field (fn.field f)]
-        [a (i32.load args)]
-        [b (i32.load offset=4 args)])
+  (let ([field (fn.field f)])
     (cond
-      [(str=? field "size") (push! "frame.size" t-f32x2 as-is 0)]
-      [(str=? field "origin") (push! "frame.origin" t-f32x2 as-is 0)]
-      [(str=? field "extra")
-       (keep! (written "i32(extras[u32(" (str a) ")])") t-i32 as-is)]
-      [(str=? field "texel")
-       (keep! (written "textureLoad(atlas, vec2i(" (str a) ", " (str b)
-                       "), 0).r")
-              t-f32 as-is)]
-      ;; what every GPU has of its own for floats, by the same names
       [(or (str=? field "sin") (str=? field "cos") (str=? field "tan")
            (str=? field "asin") (str=? field "acos") (str=? field "atan")
            (str=? field "atan2") (str=? field "exp") (str=? field "log")
@@ -461,6 +472,125 @@
               (push! (written (str name) ".v" (int k))
                      (i32.load (+ types (shl k 2))) as-is 0))])
          (when (= (fn.result f) t-never) (set! dead 1)))])))
+
+;; A call through a function's value: a choice among the functions of
+;; the module's table that the signature fits, by their places there.
+;; One that fits none is no call, and leaves nothing of worth.
+(func (call-through! [i i32])
+  (let ([s (i32 (instr.a i))]
+        [(place pt pk) (pop!)]
+        [n (sig.params (i32 (instr.a i)))]
+        [args (mem-alloc c-who (max 4 (shl (sig.params (i32 (instr.a i))) 2)))]
+        [result (sig.result (i32 (instr.a i)))]
+        [name 0])
+    (when (i32 (instr.b i))
+      (oops "a shader calls through the module's own table of functions"))
+    (when (and result (or (several? result) (= result t-never)))
+      (oops "a shader calls a function of one value through its value"))
+    (set! place (value-of place pk))
+    (for (k (- n 1) -1 -1)
+      (let ([(v t) (pop-value!)])
+        (i32.store (+ args (shl k 2)) v)))
+    (when result
+      (set! name (new-name))
+      (say "var " (str name) ": " (str (wgsl-type result)) ";\n"))
+    (say "switch " (str place) " {\n")
+    (for (k 0 (vec-count c-table-fns))
+      (let ([f (vec-i32 c-table-fns k)])
+        (when (and (fn.valued f) (= (fn.params f) n)
+                   (= (fn.result f) result) (= (fn.module f) 0)
+                   (same-types? (fn.param-types f) (sig.param-types s) n))
+          (let ([number (fn-number! f)])
+            (vec-push-i32! calls (fn-number! cur))
+            (vec-push-i32! calls number)
+            (say "case " (int (fn.slot f)) ": { ")
+            (when name (say (str name) " = "))
+            (say "f" (int number) "(")
+            (for (a 0 n)
+              (when a (say ", "))
+              (say (str (i32.load (+ args (shl a 2))))))
+            (say "); }\n")))))
+    (say "default: { }\n}\n")
+    (when name (push! name result as-is 0))))
+
+;;; ---------------------------------------------------------------- memories
+;;; A buffer of the GPU's is a memory of the shader's host: words of 32
+;;; bits here, read and written at an address in bytes as any memory is.
+
+;; The memories that the shader being written goes to, each with
+;; whether the shader writes it: a memory is bound by its place here.
+(layout gone-to [memory i32] [written i32])
+
+(var memories i32 0)
+
+(func (memory-number! [m i32] [writes i32]) -> i32
+  (unless (and m (memdef.module m) (str=? (memdef.module m) "shader"))
+    (oops (string-of "a shader has no memory but what its host gives it: "
+                     "(host-memory name 1 \"shader\" \"name\")")))
+  (for (k 0 (vec-count memories))
+    (when (= (gone-to.memory (vec-at memories k)) m)
+      (when writes (set! (gone-to.written (vec-at memories k)) 1))
+      (return k)))
+  (let ([e (vec-push! memories)])
+    (set! (gone-to.memory e) m)
+    (set! (gone-to.written e) writes))
+  (- (vec-count memories) 1))
+
+;; An instruction that reads or writes memory: of a memory that the
+;; shader's host gives, at an address that the code has left.
+(func (memory-op! [i i32])
+  (let ([op (instr.op i)]
+        [m (if (bit-and (i32 (instr.b i)) 64) (i32 (shr-u (instr.b i) 8)) 0)]
+        [stores (one-of (instr.op i) op-i32.store op-f32.store op-v128.store)]
+        [value 0]
+        [value-type 0]
+        [at (new-name)]
+        [k 0])
+    (when stores
+      (set! (values value value-type) (pop-value!)))
+    (set! k (memory-number! m stores))
+    (let ([(a t) (pop-value!)])
+      (say "let " (str at) " = u32(" (str a) ") + " (long (instr.a i))
+           "u;\n"))
+    (case op
+      [(op-i32.load)
+       (keep! (written "bitcast<i32>(m" (int k) "[" (str at) " >> 2u])")
+              t-i32 as-is)]
+      [(op-f32.load)
+       (keep! (written "bitcast<f32>(m" (int k) "[" (str at) " >> 2u])")
+              t-f32 as-is)]
+      [(op-i32.load8_u)
+       (keep! (written "i32((m" (int k) "[" (str at) " >> 2u] >> ((" (str at)
+                       " & 3u) * 8u)) & 255u)")
+              t-i32 as-is)]
+      [(op-i32.load16_u)
+       (keep! (written "i32((m" (int k) "[" (str at) " >> 2u] >> ((" (str at)
+                       " & 3u) * 8u)) & 65535u)")
+              t-i32 as-is)]
+      [(op-v128.load)
+       (let ([t (lanes-left i 0)])
+         (unless (= (lanes-as t) t-f32x4)
+           (not-for! (instr-name op)))
+         (text-clear! note)
+         (write-parts note (str (wgsl-type t)) "(")
+         (for (lane 0 (lanes-count t))
+           (when lane (text-str! note ", "))
+           (write-parts note "bitcast<f32>(m" (int k) "[(" (str at)
+                        " >> 2u) + " (int lane) "u])"))
+         (text-str! note ")")
+         (keep! (text->str c-who note) t as-is))]
+      [(op-i32.store op-f32.store)
+       (say "m" (int k) "[" (str at) " >> 2u] = bitcast<u32>(" (str value)
+            ");\n")]
+      [(op-v128.store)
+       (unless (and (lanes-type? value-type)
+                    (= (lanes-as value-type) t-f32x4))
+         (not-for! (instr-name op)))
+       (for (lane 0 (lanes-count value-type))
+         (say "m" (int k) "[(" (str at) " >> 2u) + " (int lane)
+              "u] = bitcast<u32>(" (str value) "." (str (lane-name lane))
+              ");\n"))]
+      [else (not-for! (instr-name op))])))
 
 ;; What the function being written returns, of what its code has left.
 (func (return!)
@@ -677,6 +807,9 @@
         [name (instr-name (instr.op i))]
         [dot 0]
         [takes 0])
+    (when (= (instr-shape op) shape-memarg)
+      (memory-op! i)
+      (return))
     (while (and (< dot (str-len name)) (!= (str-byte name dot) #\.))
       (inc! dot))
     (unless (and (< dot (str-len name))
@@ -760,6 +893,9 @@
     [(op-call)
      (shade-row! (instr.args i))
      (call! (i32 (instr.a i)))]
+    [(op-call_indirect)
+     (shade-row! (instr.args i))
+     (call-through! i)]
     [else
      (shade-row! (instr.args i))
      (named! i)]))
@@ -875,21 +1011,26 @@
 
 ;;; ---------------------------------------------------------------- stages
 
-;; What a stage's function is given by the host or by the stage before
-;; it: a type, as the stage is declared to take it.
-(func (given-type [t i32] [from-host i32]) -> i32
-  (if (and from-host (= t t-i32)) "u32" (wgsl-type t)))
-
 (func (stage-oops [f i32] [why i32])
   (oops (string-of "shader: " (str (atom-str c-atoms (fn.atom f))) " "
                    (str why))))
 
-;; Returns a module's shader in WGSL, a string: of the function that
-;; places a record's corners and the one that colors its pixels.
-(func (shade-wgsl [vertex i32] [fragment i32]) -> i32
-  (let ([all (text-new c-who)]
-        [(carried types) (results-of vertex)]
-        [(colors color-types) (results-of fragment)]
+;; Whether a function takes two whole numbers and no more.
+(func (takes-two-wholes? [f i32]) -> i32
+  (and (= (fn.params f) 2)
+       (= (i32.load (fn.param-types f)) t-i32)
+       (= (i32.load offset=4 (fn.param-types f)) t-i32)))
+
+;; Writes a shader to `all`: the one of a number and a name, of the
+;; function that computes, where `second` is 0, or of the two that draw.
+;; Ahead of its text is what a host is to know of it, a line each, which
+;; the language takes for notes:
+;;   //! shader number name computes, or draws
+;;   //! memory binding name reads, or writes
+(func (shade-into! [all i32] [number i32] [name i32] [first i32]
+                   [second i32])
+  (let ([code (text-new c-who)]
+        [(carried types) (results-of first)]
         [done 0])
     (set! out (text-new c-who))
     (set! note (text-new c-who))
@@ -898,60 +1039,77 @@
     (set! fns (vec-new c-who 4))
     (set! calls (vec-new c-who 4))
     (set! callers (vec-new c-who 4))
+    (set! memories (vec-new c-who (size-of gone-to)))
     (set! calling -1)
     ;; what the stages take and give
-    (unless (and (> (fn.params vertex) 0)
-                 (= (i32.load (fn.param-types vertex)) t-i32))
-      (stage-oops vertex "takes the corner's number first, an i32"))
-    (unless (and (> carried 0) (= (i32.load types) t-f32x4))
-      (stage-oops vertex "returns where the corner is first, an f32x4"))
-    (unless (and (= colors 1) (= (i32.load color-types) t-f32x4))
-      (stage-oops fragment "returns the pixel's color, an f32x4"))
-    (unless (and (= (fn.params fragment) carried)
-                 (same-types? (fn.param-types fragment) types carried))
-      (stage-oops fragment
-                  "takes what the vertex function returns, each as it is"))
-    (text-str! all "struct Frame {\n  size: vec2f,\n  origin: vec2f,\n}\n")
-    (text-str! all "@group(0) @binding(0) var<uniform> frame: Frame;\n")
-    (text-str! all (str+ "@group(0) @binding(1) var<storage, read> extras: "
-                         "array<u32>;\n"))
-    (text-str! all "@group(0) @binding(2) var atlas: texture_2d<f32>;\n")
-    (drop (fn-number! vertex))
-    (drop (fn-number! fragment))
+    (cond
+      [(= second 0)
+       (unless (and (takes-two-wholes? first) (= carried 0))
+         (stage-oops first (string-of "computes: it takes its cell, across "
+                                      "and down, and returns nothing")))]
+      [else
+       (let ([(colors color-types) (results-of second)])
+         (unless (takes-two-wholes? first)
+           (stage-oops first (string-of "takes the corner's number and the "
+                                        "number of what is drawn, two i32")))
+         (unless (and (> carried 0) (= (i32.load types) t-f32x4))
+           (stage-oops first "returns where the corner is first, an f32x4"))
+         (unless (and (= colors 1) (= (i32.load color-types) t-f32x4))
+           (stage-oops second "returns the pixel's color, an f32x4"))
+         (unless (and (= (fn.params second) carried)
+                      (same-types? (fn.param-types second) types carried))
+           (stage-oops second (string-of "takes what the vertex function "
+                                         "returns, each as it is"))))])
+    (drop (fn-number! first))
+    (when second (drop (fn-number! second)))
     (while (< done (vec-count fns))
-      (shade-fn! (vec-i32 fns done) all)
+      (shade-fn! (vec-i32 fns done) code)
       (inc! done))
     (no-rings!)
-    ;; a pixel is given the corner's place, and the rest as it is
-    (text-str! all "\nstruct Pixel {\n  @builtin(position) v0: vec4f,\n")
-    (for (k 1 carried)
-      (write-parts all "  @location(" (int (- k 1)) ") @interpolate(flat) v"
-                   (int k) ": "
-                   (str (wgsl-type (i32.load (+ types (shl k 2))))) ",\n"))
-    (text-str! all "}\n@vertex\nfn vs(@builtin(vertex_index) a0: u32")
-    (for (k 1 (fn.params vertex))
-      (write-parts all ", @location(" (int (- k 1)) ") a" (int k) ": "
-                   (str (given-type
-                         (i32.load (+ (fn.param-types vertex) (shl k 2)))
-                         1))))
-    (text-str! all ") -> Pixel {\n  let r = f0(i32(a0)")
-    (for (k 1 (fn.params vertex))
-      (if (= (i32.load (+ (fn.param-types vertex) (shl k 2))) t-i32)
-          (write-parts all ", i32(a" (int k) ")")
-          (write-parts all ", a" (int k))))
-    (text-str! all ");\n")
+    (for (k 0 (vec-count fns))
+      (vec-push-i32! had (fn.atom (vec-i32 fns k))))
+    ;; what a host is to know, and the memories, each by its place
+    (write-parts all "//! shader " (int number) " " (str name)
+                 (str (if second " draws\n" " computes\n")))
+    (for (k 0 (vec-count memories))
+      (let ([e (vec-at memories k)])
+        (write-parts all "//! memory " (int k) " "
+                     (str (memdef.field (gone-to.memory e)))
+                     (str (if (gone-to.written e) " writes\n" " reads\n")))))
+    (for (k 0 (vec-count memories))
+      (write-parts all "@group(0) @binding(" (int k) ") var<storage, "
+                   (str (if (gone-to.written (vec-at memories k))
+                            "read_write"
+                            "read"))
+                   "> m" (int k) ": array<u32>;\n"))
+    (text-bytes! all (text-start code) (text-size code))
     (cond
-      [(= carried 1) (text-str! all "  return Pixel(r);\n}\n")]
+      [(= second 0)
+       (text-str! all "\n@compute @workgroup_size(1)\n")
+       (text-str! all "fn cs(@builtin(global_invocation_id) at: vec3u) {\n")
+       (text-str! all "  f0(i32(at.x), i32(at.y));\n}\n")]
       [else
-       (text-str! all "  return Pixel(")
+       ;; a pixel is given the corner's place, and the rest as it is
+       (text-str! all "\nstruct Pixel {\n  @builtin(position) v0: vec4f,\n")
+       (for (k 1 carried)
+         (write-parts all "  @location(" (int (- k 1))
+                      ") @interpolate(flat) v" (int k) ": "
+                      (str (wgsl-type (i32.load (+ types (shl k 2)))))
+                      ",\n"))
+       (text-str! all "}\n@vertex\nfn vs(@builtin(vertex_index) corner: u32, ")
+       (text-str! all "@builtin(instance_index) which: u32) -> Pixel {\n")
+       (text-str! all "  let r = f0(i32(corner), i32(which));\n")
+       (cond
+         [(= carried 1) (text-str! all "  return Pixel(r);\n}\n")]
+         [else
+          (text-str! all "  return Pixel(")
+          (for (k 0 carried)
+            (when k (text-str! all ", "))
+            (write-parts all "r.v" (int k)))
+          (text-str! all ");\n}\n")])
+       (text-str! all "@fragment\nfn fs(px: Pixel) -> @location(0) vec4f {\n")
+       (text-str! all "  return f1(")
        (for (k 0 carried)
          (when k (text-str! all ", "))
-         (write-parts all "r.v" (int k)))
-       (text-str! all ");\n}\n")])
-    (text-str! all "@fragment\nfn fs(px: Pixel) -> @location(0) vec4f {\n")
-    (text-str! all "  return f1(")
-    (for (k 0 carried)
-      (when k (text-str! all ", "))
-      (write-parts all "px.v" (int k)))
-    (text-str! all ");\n}\n")
-    (text->str c-who all)))
+         (write-parts all "px.v" (int k)))
+       (text-str! all ");\n}\n")])))

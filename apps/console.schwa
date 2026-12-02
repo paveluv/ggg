@@ -29,7 +29,7 @@
 ;;; or a frame to see to.
 
 (module (apps console)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg gfx)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gpu) (ggg gfx)
           (ggg shell) (schwa session)))
 
 (interruptible)

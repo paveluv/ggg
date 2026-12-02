@@ -29,7 +29,7 @@
 ;;; the name is, which for a template's word is the macro's library.
 
 (library (schwa expand)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa float) (schwa forms) (schwa instrs)
           (schwa wasm)
@@ -1412,6 +1412,12 @@
   (unless (form-id? x) (return 0))
   (let ([(b d whose) (resolve x vars)])
     (when (or b (= d 0) (!= (def.kind d) def-memory)) (return 0))
+    ;; a memory of a shader's host is a buffer of the GPU's: the code
+    ;; that goes to it is a shader's, and no other
+    (when (and (= shading-now 0) (memdef.module d)
+               (str=? (memdef.module d) "shader"))
+      (oops (string-of (str (name-of x)) " is a memory of a shader's host, "
+                       "which only a shader's code goes to")))
     (ref! d)
     d))
 
@@ -1719,9 +1725,18 @@
 ;; A layout's field: (name.field p) reads it, and with a value it is
 ;; written. A field that is bytes is their address.
 (func (ex-field [f i32] [args i32] [value i32] [vars i32]) -> i32
-  (let ([who (atom-str c-atoms (field.atom f))])
+  (let ([who (atom-str c-atoms (field.atom f))]
+        ;; a memory's name first, as an instruction that goes to memory
+        ;; takes one: the record is in that memory
+        [m (if (and args (form-cdr args))
+               (memory-named (form-car args) vars)
+               0)])
+    (when m (set! args (form-cdr args)))
     (unless (= (form-length args) 1)
       (oops (string-of (str who) " takes a record's address")))
+    (when (and m (memdef.wide m))
+      (oops (string-of (str who) ": a layout is of a memory whose addresses "
+                       "are i32")))
     (let ([p (co (ex (form-car args) vars t-i32) t-i32 who)])
       (cond
         [(= (field.load f) -1)
@@ -1739,11 +1754,13 @@
                              who))])
            (set! (instr.a i) (i64 (field.offset f)))
            (set! (instr.b i) (i64 (instr-align (field.store f))))
+           (in-memory! i m)
            (node-of t-void i))]
         [else
          (let ([i (op-on (field.load f) p)])
            (set! (instr.a i) (i64 (field.offset f)))
            (set! (instr.b i) (i64 (instr-align (field.load f))))
+           (in-memory! i m)
            (node-of (field.type f) i))]))))
 
 ;;; ---------------------------------------------------------------- forms
@@ -3974,6 +3991,7 @@
                        (str (name-of kind))
                        ": it takes and returns other types")))
     (ref! f)
+    (value-taken! f)
     (node-of t-i32 (instr-with op-i32.const (i64 (fn-slot! f))))))
 
 ;; A call of the function at a place of a table, as one of a signature.
@@ -4427,6 +4445,10 @@
 
 ;; A call that is a call, whatever the function says of itself.
 (func (ex-call-of [f i32] [args i32] [vars i32]) -> i32
+  ;; what a shader's host gives is a shader's code's to call
+  (when (and (= shading-now 0) (fn.module f) (str=? (fn.module f) "shader"))
+    (oops (string-of (str (atom-str c-atoms (fn.atom f)))
+                     " is a GPU's own, which only a shader's code calls")))
   (let ([who (atom-str c-atoms (fn.atom f))]
         [call (instr-with op-call (i64 f))])
     (ref! f)

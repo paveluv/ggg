@@ -29,7 +29,7 @@
 ;;; (pool.schwa), which a module with one thread can do as well.
 
 (library (ggg thread)
-  (layer 10)
+  (layer 30)
   (import (ggg lock) (ggg heap) (ggg base) (ggg host))
   (export thread-body thread-start thread-cores))
 

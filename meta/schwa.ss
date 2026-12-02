@@ -4015,16 +4015,27 @@
 ;; has its memory to itself.
 (define *shared-memory* #f)
 
-;; (shader vertex fragment) names a module's shader, which the compiler
-;; in schwa writes for a host's GPU (schwa/shade.schwa). This one writes
-;; none: the functions are functions like any others here, and a module
-;; that it builds is the one that the compiler in schwa builds for no
-;; host.
+;; (shader name function) and (shader name vertex fragment) name a
+;; shader of the module's, which the compiler in schwa writes for a
+;; host's GPU (schwa/shade.schwa). This one writes none: the functions
+;; are functions like any others here, and a module that it builds is
+;; the one that the compiler in schwa builds for no host. The name is a
+;; constant, the shader's number among the module's, as it is there.
+(define *shader-names* '())             ; (library . name), the first first
+
 (define-definer (shader form)
-  (unless (and (= (length form) 3) (symbol? (cadr form))
-               (symbol? (caddr form)))
-    (schwa-error "~a: it is (shader vertex fragment), two functions"
-                 (short-form form))))
+  (unless (and (memv (length form) '(3 4)) (for-all symbol? (cdr form)))
+    (schwa-error "~a: it is (shader name function), or (shader name \
+                  vertex fragment)"
+                 (short-form form)))
+  (let* ([key (cons *lib* (cadr form))]
+         [had (let find ([names *shader-names*] [k 0])
+                (cond [(null? names) #f]
+                      [(equal? (car names) key) k]
+                      [else (find (cdr names) (+ k 1))]))])
+    (unless had
+      (set! *shader-names* (append *shader-names* (list key))))
+    (def-const! (cadr form) (or had (- (length *shader-names*) 1)))))
 
 ;; (interruptible) is the compiler in schwa's to build: the bootstrap has
 ;; no use for it.

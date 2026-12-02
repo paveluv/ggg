@@ -24,7 +24,7 @@
 ;;; digits (float.schwa).
 
 (library (schwa reader)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa float))
   (export reader-new read-form read-end))

@@ -35,7 +35,7 @@
 ;;;   error  text              the statement was refused, and why
 
 (library (schwa session)
-  (layer 100)
+  (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa defs) (schwa macro)
@@ -227,6 +227,8 @@
 ;; replaces.
 (func (take-place! [new i32] [old i32])
   (set! (fn.slot new) (fn.slot old))
+  ;; and what took the old one's value has this one's now
+  (set! (fn.valued new) (fn.valued old))
   (for (i 0 (vec-count c-table-fns))
     (when (= (vec-i32 c-table-fns i) old)
       (set! (vec-i32 c-table-fns i) new))))
@@ -853,16 +855,19 @@
 ;; of a mistake among other things, is taken back: a session is many
 ;; statements, and none of them is a frame's.
 ;; Says which language the host of what the session makes takes a
-;; shader in (ggg/host.schwa: gpu-shading), before the session begins:
+;; shader in, as it asks the host itself, before the session begins:
 ;; its libraries' shader is then written in that, and answered with
 ;; their pieces, a line of the language's name and the text in hex.
 (func (session-shading! [language i32])
   (shading! language))
 
-;; The shader as the host has it, and the names of the functions that
-;; it is made of.
+;; The shaders as the host has them, the names of the session's
+;; functions that they are made of, and how many functions had had
+;; their value taken as they were written: a shader that calls through
+;; a function's value is another when one more has.
 (var shader-said i32 0)
 (var shader-names i32 0)
+(var shader-table i32 0)
 
 ;; Writes the shader again, and keeps what it is made of.
 (func (shader-now) -> i32
@@ -870,6 +875,7 @@
         [defs (lib.defs session)]
         [i 0])
     (when code
+      (set! shader-table values-taken)
       ;; of the session's own, and of the hooks that it filled: no
       ;; other function of a shader's can be another
       (set! shader-names (vec-new c-who 4))
@@ -899,7 +905,7 @@
 ;; Says what of the session's own is in its shader now: those run on
 ;; the GPU, by being called from the shader and by nothing they say.
 (func (say-shaded!)
-  (text-str! answers "say\tthe shader is written again")
+  (text-str! answers "say\tthe shaders are written again")
   (for (k 0 (vec-count shader-names))
     (text-str! answers (if k ", " ", with "))
     (text-str! answers (atom-str c-atoms (vec-i32 shader-names k))))
@@ -915,6 +921,7 @@
 ;; function of the shader's: then the shader is another.
 (func (shader-touched?) -> i32
   (when (= shader-said 0) (return 0))
+  (when (!= values-taken shader-table) (return 1))
   (for (i 0 (vec-count c-session-defs))
     (when (or (seen? shader-names (session-def.atom (vec-at c-session-defs i)))
               (shader-has? (session-def.atom (vec-at c-session-defs i))))
@@ -934,7 +941,7 @@
     (return (answer-shader!))
     (catch (mistake message path line)
       (let ([said (text-new c-who)])
-        (text-str! said "then the shader no longer builds:")
+        (text-str! said "then a shader no longer builds:")
         (text-byte! said 10)
         (text-str! said message)
         (fail (text->str c-who said))))))

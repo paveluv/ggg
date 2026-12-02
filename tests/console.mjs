@@ -69,7 +69,7 @@ const groups = {
         ...kept,
         gpu: {
           shading: () => 1,
-          submit(recordsAt, count) {
+          submit(by, recordsAt, count) {
             drew.frames++;
             drew.records = count;
             drew.left = count
@@ -367,50 +367,56 @@ if (!shaded.includes('@vertex') || !shaded.includes('@fragment')
     shaded.slice(0, 200)}`);
 }
 
-// a function of the session's that colors pixels: the shader's hook is
-// given its body, and the shader is written again, with the session's
-// function in it and the GPU's own sine
+// a function of the session's that colors pixels, a paint: it is in
+// the shader that draws records once something paints with it, which
+// takes its value, and the shaders are written again, with the
+// session's function and the GPU's own sine
 let shadedWas = shaded;
-type('(func (glow [p f32x2]) -> f32 (* 0.5 (+ 1.0 (sin (lane p 0)))))');
+type('(func (glow [p f32x2] [with f32x4]) -> f32x4');
+key(RETURN);
+type('(f32x4 (* 0.5 (+ 1.0 (sin (lane p 0)))) 0.25 0.5 1.0))');
 key(RETURN);
 await until('0 defined glow');
 want('a function that no shader has changes none',
      shaded === shadedWas, true);
-type('(impl (app-shade [p f32x2] [with f32x4]) -> f32x4');
+type('(impl (app-draw [w f32] [h f32])');
 key(RETURN);
-type('(f32x4 (glow p) 0.25 0.5 1.0))');
+type('(fill-box 0.0 0.0 w h (shaded glow 0.0 0.0 0.0 0.0)))');
 key(RETURN);
-await until('0 implemented app-shade');
-// which is said, with what of the session's own the shader has now:
+// which is said, with what of the session's own the shaders have now:
 // nothing in how those are defined says that they run on the GPU
-await until('0 the shader is written again, with glow, app-shade');
-if (!seen().has.includes('func glow [p f32x2] -> f32, in the shader')) {
-  fail(`glow is not marked as the shader's:\n${seen().has.join('\n')}`);
-}
+await until('0 the shaders are written again, with glow');
 if (shaded === shadedWas || !shaded.includes('// glow')
-    || !shaded.includes('sin(')) {
+    || !shaded.includes('sin(') || !shaded.includes('switch ')) {
   fail('the shader was not written again with the session\'s function');
+}
+if (!seen().has.includes(
+  'func glow [p f32x2] [with f32x4] -> f32x4, in the shader')) {
+  fail(`glow is not marked as a shader's:\n${seen().has.join('\n')}`);
 }
 // defined again, the function is another in the shader too
 shadedWas = shaded;
-type('(func (glow [p f32x2]) -> f32 0.75)');
+type('(func (glow [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.75))');
 key(RETURN);
 await until('0 redefined glow');
 if (shaded === shadedWas || shaded.includes('sin(')) {
   fail('the shader was not written again as its function was defined');
 }
-// and what a GPU can't do is refused there, the shader left as it was
+// and what a GPU can't do is refused there, the shaders left as they
+// were
 shadedWas = shaded;
-type('(func (glow [p f32x2]) -> f32 (f32 (i32.load 64)))');
+type('(func (glow [p f32x2] [with f32x4]) -> f32x4');
 key(RETURN);
-await until('1 then the shader no longer builds:');
+type('(f32x4 (f32 (i32.load 64))))');
+key(RETURN);
+await until('1 then a shader no longer builds:');
 // with how the shader comes to have the function that it can't
 if (!seen().lines.some((line) => line.includes(
-  'by way of rec-pixel, shaded-at, app-shade, glow'))) {
+  'by way of rec-pixel, shaded-at, glow'))) {
   fail(`the refusal doesn't say the way:\n${seen().lines.join('\n')}`);
 }
 want('a shader that was refused is not sent', shaded === shadedWas, true);
-type('(glow (f32x2 1.0 2.0))');
+type('(lane (glow (f32x2 1.0 2.0) (f32x4 0.0)) 0)');
 key(RETURN);
 await until('2 0.75');
 

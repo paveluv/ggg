@@ -16,7 +16,7 @@
 ;;;                           is
 
 (library (schwa words)
-  (layer 100)
+  (layer 20)
   (import (ggg base) (ggg atoms) (schwa instrs))
   (export words-intern! word-instr own-word? defining-word?))
 
