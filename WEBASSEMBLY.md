@@ -268,10 +268,12 @@ is delivered. Schwa writes nothing for them; a host may use them.
   strings are bytes in memory, and the tests run under Node.
 - **JS Promise Integration** (`jspi`): lets a function of the host's
   that waits (a file, the network) look to the module like one that
-  returns. Chrome 137, Firefox 153, Safari 27, Node 26.0. No host of
-  the stack's uses it yet. It is how a module that is interruptible is
-  made to wait and then goes on, which `tests/stops.mjs` does under
-  Node, and how the browser's host could read files.
+  returns. Chrome 137, Firefox 153, Safari 27, Node 26.0. It is how a
+  module that is interruptible is made to wait and then goes on: a
+  session's host (`host/ggg-session.js`) has what a statement runs
+  wait while its app sees to the keys, where the engine has this, and
+  does without where it hasn't. The browser's host could read files
+  by it too.
 - **Type reflection for the JS API** (`typeReflection`): flags
   everywhere. The hosts use only what every engine has:
   `WebAssembly.Module.imports` and `customSections`.

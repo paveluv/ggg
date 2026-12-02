@@ -16,7 +16,7 @@
 
 (library (ggg host)
   (layer 10)
-  (export host-log host-now host-open host-error
+  (export host-log host-now host-open host-error clip-offer
           args-count args-size args-read
           file-size file-read file-write
           host-thread-start host-thread-cores
@@ -51,6 +51,10 @@
 ;; name: in a browser, the page goes to it. A host that has one app to
 ;; run does nothing.
 (host-func (host-open [app i32]) "host" "open")
+
+;; Says what a copy would take now, a string, which the host keeps: it
+;; hands that to the system when whoever is at the keys copies or cuts.
+(host-func (clip-offer [s i32]) "clip" "offer")
 
 ;; Returns how many arguments the program was run with.
 (host-func (args-count) -> i32 "args" "count")

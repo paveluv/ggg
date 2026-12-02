@@ -1,0 +1,106 @@
+;;; ggg/host.schwa — the host: what the module asks of the world outside
+;;; it, which is all the code of the stack that isn't WebAssembly. A host
+;;; (host/ggg.js, in a browser) provides these functions, and calls the
+;;; functions that the shell exports; that is the whole of what passes
+;;; between them, with the module's memory, which the host reads.
+;;;
+;;; A string is passed as its address (base.schwa). The functions come in
+;;; groups, by the module they are imported from ("host", "args", "file",
+;;; "thread", "gpu", "font"), and a host provides the groups it can: a
+;;; module that names none of a group's functions runs on a host without
+;;; that group.
+;;;
+;;; The libraries above this one are what call these; an app draws and
+;;; reads files and input through them, and has no need of the host
+;;; itself.
+
+(library (ggg host)
+  (layer 10)
+  (export host-log host-now host-open host-error clip-offer
+          args-count args-size args-read
+          file-size file-read file-write
+          host-thread-start host-thread-cores
+          gpu-shader gpu-submit font-load font-reset))
+
+;; Writes a string to the host's log.
+(host-func (host-log [s i32]) "host" "log")
+
+;; Returns the time of day, in milliseconds.
+(host-func (host-now) -> f64 "host" "now")
+
+;; A module that is interruptible, which its top file or a library of
+;; it says with (interruptible), asks one more function of the host:
+;; "host" "attention". No library calls it; the compiler has the
+;; module's code call it (schwa/expand.schwa). The module looks at a
+;; word of its memory wherever it goes round, and its section
+;; "interruptible" says where the word is. Whoever wants the module's
+;; attention sets bits of the word, from any thread. The module then
+;; takes the word, and gives the function the bits it took; the
+;; function returns 0 for the code to go on, at once or after a wait,
+;; and anything else to stop it where it is. What the bits mean is
+;; between whoever raises them and the host: to the stack's hosts bit 1
+;; is to stop, and the others are free.
+
+;; What the host throws: an error of the host's own, which a function
+;; of the host's throws where it can't do what it was asked. A try
+;; catches it by this tag, (catch (host-error what) ...), with the error
+;; as the host has it, which only the host can look inside.
+(host-tag (host-error [what externref]) "host" "error")
+
+;; Leaves this app for another that the host can run, by its module's
+;; name: in a browser, the page goes to it. A host that has one app to
+;; run does nothing.
+(host-func (host-open [app i32]) "host" "open")
+
+;; Says what a copy would take now, a string, which the host keeps: it
+;; hands that to the system when whoever is at the keys copies or cuts.
+(host-func (clip-offer [s i32]) "clip" "offer")
+
+;; Returns how many arguments the program was run with.
+(host-func (args-count) -> i32 "args" "count")
+
+;; Returns the size in bytes of argument i, from 0.
+(host-func (args-size [i i32]) -> i32 "args" "size")
+
+;; Writes argument i's bytes at `at`.
+(host-func (args-read [i i32] [at i32]) "args" "read")
+
+;; Starts a thread: the host makes another instance of the module, with
+;; the same memory, and calls what that instance exports as "thread"
+;; with these two numbers (thread.schwa).
+(host-func (host-thread-start [body i32] [arg i32]) "thread" "start")
+
+;; Returns how many threads the machine can run at once.
+(host-func (host-thread-cores) -> i32 "thread" "cores")
+
+;; Returns the size in bytes of the file at a path, or -1 if there is
+;; none to read.
+(host-func (file-size [path i32]) -> i32 "file" "size")
+
+;; Reads the file at a path into the `bytes` bytes at `at`, from the
+;; file's start, and returns how many bytes it read, or -1.
+(host-func (file-read [path i32] [at i32] [bytes i32]) -> i32 "file" "read")
+
+;; Writes the `bytes` bytes at `at` as the file at a path, in place of
+;; what it held, and returns 0, or -1 if it couldn't.
+(host-func (file-write [path i32] [at i32] [bytes i32]) -> i32
+  "file" "write")
+
+;; Gives the host the shader that draws records: WGSL, as a string.
+(host-func (gpu-shader [wgsl i32]) "gpu" "shader")
+
+;; Draws a frame: `count` records of 32 bytes each at `records`, in
+;; order, over a screen cleared to `clear`, a color; `words` 32-bit words
+;; at `extras` are what the records point into.
+(host-func (gpu-submit [records i32] [count i32] [extras i32] [words i32]
+                       [clear i32])
+  "gpu" "submit")
+
+;; Draws a font's glyphs into the atlas, px device pixels high, and
+;; writes its metrics at `out` (gfx.schwa, font-metrics): family is a
+;; string, and weight is CSS's, 400 for regular and 700 for bold.
+(host-func (font-load [family i32] [px f32] [weight i32] [out i32])
+  "font" "load")
+
+;; Empties the atlas, ahead of loading every font again at a new scale.
+(host-func (font-reset) "font" "reset")

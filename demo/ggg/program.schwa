@@ -1,0 +1,28 @@
+;;; ggg/program.schwa — a program that is run from a command line: what
+;;; such a module is to its host, as the shell is for one with a screen.
+;;; It is run with arguments, does its work, and returns a status, 0 for
+;;; success. tools/run.mjs runs one under Node.
+
+(library (ggg program)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg host))
+  (export main arg-count arg))
+
+;; What the program does: a library above defines it, and returns the
+;; program's status.
+(hook (main) -> i32)
+
+(expose "main" main)
+
+;; Returns how many arguments the program was run with.
+(func (arg-count) -> i32
+  (args-count))
+
+;; Returns argument i, from 0, as a string in memory that `who` gives
+;; (heap.schwa).
+(func (arg [who i32] [i i32]) -> i32
+  (let ([n (args-size i)]
+        [s (mem-alloc who (str-room n))])
+    (set! (str-len s) n)
+    (args-read i (str-bytes s))
+    s))

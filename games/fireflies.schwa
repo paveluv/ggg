@@ -617,7 +617,7 @@
 
 ;; An arrow key heads the jar one step its way, one step per key repeat;
 ;; Space or Return begins a new game once the jar is broken.
-(func (app-key [key i32])
+(func (app-key [key i32] [mods i32])
   (case key
     [(key-left key-right key-up key-down)
      (ff-nudge! (case key [(key-left) -1.0] [(key-right) 1.0] [else 0.0])

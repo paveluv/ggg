@@ -95,10 +95,16 @@ case "${1:-all}" in
   demo)
     "$0" all
     mkdir -p demo
-    cp host/ggg.js host/ggg-thread.js host/isolate.js demo/
-    # the demo's page finds the modules beside it
-    sed "s|const modules = '../out';|const modules = '.';|" \
+    cp host/ggg.js host/ggg-thread.js host/ggg-font.js host/ggg-app.js \
+      host/ggg-session.js host/isolate.js demo/
+    # the demo's page finds the modules beside it, and the files that
+    # the console's compiler reads: the libraries and schwa's own macros
+    sed -e "s|const modules = '../out';|const modules = '.';|" \
+      -e "s|const files = '..';|const files = '.';|" \
       host/index.html > demo/index.html
+    mkdir -p demo/ggg demo/meta
+    cp ggg/*.schwa ggg/*.wgsl demo/ggg/
+    cp meta/prelude.schwa demo/meta/
     for top in $(tops); do
       name="$(basename "$top" .schwa)"
       cp "out/$name.wasm" "demo/$name.wasm"

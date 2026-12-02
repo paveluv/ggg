@@ -178,7 +178,7 @@
                      "Up, down: twice or half the threads. T: all, or one"
                      (rgb #x8f95b8) words))))
 
-(func (app-key [key i32])
+(func (app-key [key i32] [mods i32])
   (case key
     [(key-up) (threads! (* threads 2))]
     [(key-down) (threads! (/ threads 2))]

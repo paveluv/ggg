@@ -1,0 +1,195 @@
+;;; ggg/math.schwa — the math that WebAssembly leaves out: sines and
+;;; arctangents, and random numbers. Angles and results are f32, the
+;;; stack's float; the work in between is done in f64, which makes a few
+;;; terms of a series exact enough for an f32.
+;;;
+;;; sin4 and cos4 are of four angles at once, an f32x4 in and one out,
+;;; for what has many to work out: their work is in f32, all four lanes
+;;; by each instruction.
+
+(library (ggg math)
+  (layer 0)
+  (export pi tau clamp clamp01 fmod distance
+          sin cos sin-cos atan2 sin4 cos4 lanes-sum
+          rng-seed! random random-in))
+
+(const pi 3.141592653589793)
+(const tau (* 2 pi))
+
+(inline (clamp [x f32] [lo f32] [hi f32]) -> f32
+  (max lo (min hi x)))
+
+(inline (clamp01 [x f32]) -> f32
+  (max 0.0 (min 1.0 x)))
+
+;; Returns a mod b, with b's sign, as Scheme's mod does.
+(inline (fmod [a f32] [b f32]) -> f32
+  (- a (* b (floor (/ a b)))))
+
+(inline (distance [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> f32
+  (let ([dx (- x1 x0)] [dy (- y1 y0)])
+    (sqrt (+ (* dx dx) (* dy dy)))))
+
+;; Returns the sum of a vector's four floats.
+(inline (lanes-sum [v f32x4]) -> f32
+  (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
+     (f32x4.extract_lane 2 v) (f32x4.extract_lane 3 v)))
+
+;;; ---------------------------------------------------------------- series
+;;; A series' coefficients are written as the fractions they are, which
+;;; are worked out as the module is built: the module holds them as
+;;; constants in a row of multiplies and adds.
+
+;; (poly x c0 c1 ... cn) is c0 + x (c1 + x (c2 + ...)), worked out from
+;; the inside in a variable of x's type, so that a long series is a row
+;; of short steps. x is worked out once, and may be a float or a vector
+;; of them.
+(macro (poly x c0 c ... cn)
+  (let ([at x]
+        [sum (* at cn)])
+    (poly-steps sum at c ...)
+    (+ c0 sum)))
+
+;; The steps for the coefficients between the first and the last, from
+;; the last of them back.
+(macro poly-steps
+  [(poly-steps sum x) (begin)]
+  [(poly-steps sum x c ... cn)
+   (set! sum (* x (+ cn sum)))
+   (poly-steps sum x c ...)])
+
+;; sin r = r (1 - r²/3! + r⁴/5! - ...), to r¹¹: within 2e-9 for |r| up to
+;; π/4.
+(func (sin-near-0 [r f64]) -> f64
+  (let ([r2 (* r r)])
+    (* r (poly r2
+               1
+               (/ -1 (* 2 3))
+               (/ 1 (* 2 3 4 5))
+               (/ -1 (* 2 3 4 5 6 7))
+               (/ 1 (* 2 3 4 5 6 7 8 9))
+               (/ -1 (* 2 3 4 5 6 7 8 9 10 11))))))
+
+;; cos r = 1 - r²/2! + r⁴/4! - ..., to r¹²: within 2e-10.
+(func (cos-near-0 [r f64]) -> f64
+  (let ([r2 (* r r)])
+    (poly r2
+          1
+          (/ -1 2)
+          (/ 1 (* 2 3 4))
+          (/ -1 (* 2 3 4 5 6))
+          (/ 1 (* 2 3 4 5 6 7 8))
+          (/ -1 (* 2 3 4 5 6 7 8 9 10))
+          (/ 1 (* 2 3 4 5 6 7 8 9 10 11 12)))))
+
+;; atan z = z (1 - z²/3 + z⁴/5 - ...), to z¹⁹: within 5e-10 for |z| up to
+;; tan π/8.
+(func (atan-near-0 [z f64]) -> f64
+  (let ([z2 (* z z)])
+    (* z (poly z2 1 (/ -1 3) (/ 1 5) (/ -1 7) (/ 1 9) (/ -1 11) (/ 1 13)
+               (/ -1 15) (/ 1 17) (/ -1 19)))))
+
+;; Returns sin (x + turns π/2): x less the nearest multiple of π/2 is
+;; within π/4 of 0, where the series are good, and which series, with
+;; which sign, goes by the multiple.
+(func (sin-turned [x f32] [turns i32]) -> f32
+  (let ([k (nearest (* (f64 x) (/ 2 pi)))]
+        [r (- (f64 x) (* k (/ pi 2)))]
+        [quarter (+ (i32 k) turns)]
+        [s (if (bit-and quarter 1) (cos-near-0 r) (sin-near-0 r))])
+    (f32 (if (bit-and quarter 2) (- s) s))))
+
+(inline (sin [x f32]) -> f32 (sin-turned x 0))
+(inline (cos [x f32]) -> f32 (sin-turned x 1))
+
+;; Returns the sine and the cosine of one angle, for what wants both:
+;; the angle is brought near 0 once, and each takes its series.
+(func (sin-cos [x f32]) -> (f32 f32)
+  (let ([k (nearest (* (f64 x) (/ 2 pi)))]
+        [r (- (f64 x) (* k (/ pi 2)))]
+        [quarter (i32 k)]
+        [s (sin-near-0 r)]
+        [c (cos-near-0 r)]
+        [sine (if (bit-and quarter 1) c s)]
+        [cosine (if (bit-and quarter 1) s c)])
+    (values (f32 (if (bit-and quarter 2) (- sine) sine))
+            (f32 (if (bit-and (+ quarter 1) 2) (- cosine) cosine)))))
+
+;;; ---------------------------------------------------------------- by fours
+
+;; π/2 in three parts, the first two of so few bits that a multiple of
+;; either, up to 8192 of them, is exact in an f32: taking the multiple of
+;; each from an angle in turn leaves what a single subtraction of
+;; k π/2 would have rounded away.
+(const half-pi-1 (/ 201 128))
+(const half-pi-2 (/ 2029 4194304))
+(const half-pi-3 (- (/ pi 2) half-pi-1 half-pi-2))
+
+;; Returns sin (x + turns π/2) of each of four angles, as sin-turned
+;; does of one, by the same series, to r⁹ and r¹⁰: poly takes four as it
+;; takes one. Both series are worked out for every lane, and each lane
+;; takes the one that its multiple of π/2 calls for; the sign is turned
+;; by the bit that it is in a float. Good to an f32's last bit or two
+;; for angles up to some 12,000 radians either way, and less exact
+;; beyond.
+(func (sin4-turned [x f32x4] [turns i32]) -> f32x4
+  (let ([k (nearest (* x (/ 2 pi)))]
+        [r (- x (* k half-pi-1) (* k half-pi-2) (* k half-pi-3))]
+        [r2 (* r r)]
+        [quarter (+ (i32x4 k) (i32x4 turns))]
+        [sine (* r (poly r2
+                         1
+                         (/ -1 (* 2 3))
+                         (/ 1 (* 2 3 4 5))
+                         (/ -1 (* 2 3 4 5 6 7))
+                         (/ 1 (* 2 3 4 5 6 7 8 9))))]
+        [cosine (poly r2
+                      1
+                      (/ -1 2)
+                      (/ 1 (* 2 3 4))
+                      (/ -1 (* 2 3 4 5 6))
+                      (/ 1 (* 2 3 4 5 6 7 8))
+                      (/ -1 (* 2 3 4 5 6 7 8 9 10)))]
+        ;; an odd quarter takes the cosine: its lane is all ones
+        [odd (= (bit-and quarter 1) 1)]
+        ;; quarters 2 and 3 are below zero: bit 1, moved to the sign's
+        [minus (shl (bit-and quarter 2) 30)])
+    (v128.xor (v128.bitselect cosine sine odd) minus)))
+
+(inline (sin4 [x f32x4]) -> f32x4 (sin4-turned x 0))
+(inline (cos4 [x f32x4]) -> f32x4 (sin4-turned x 1))
+
+;; Returns the angle of (x, y), from -π to π; of (0, 0), 0.
+(func (atan2 [y f32] [x f32]) -> f32
+  (let ([ax (f64 (abs x))]
+        [ay (f64 (abs y))]
+        [lo (min ax ay)]
+        [hi (max ax ay)])
+    (when (= hi 0.0) (return 0.0))
+    ;; the angle within the first eighth of a turn, then unfolded: past
+    ;; tan π/8, atan z = π/4 + atan ((z - 1) / (z + 1))
+    (let ([z (/ lo hi)]
+          [a (if (> z (- (sqrt 2) 1))
+                 (+ (/ pi 4) (atan-near-0 (/ (- z 1.0) (+ z 1.0))))
+                 (atan-near-0 z))]
+          [a (if (> ay ax) (- (/ pi 2) a) a)]
+          [a (if (< x 0.0) (- pi a) a)])
+      (f32 (if (< y 0.0) (- a) a)))))
+
+;;; ---------------------------------------------------------------- random
+;;; Park and Miller's generator: a seed plays the same numbers again.
+
+(var rng-state i64 1)                   ; from 1 to 2^31 - 2
+
+;; Starts the generator from a seed, which may be any number.
+(func (rng-seed! [seed i64])
+  (set! rng-state (+ 1 (rem-u seed 2147483646))))
+
+;; Returns the next random number, from 0 up to but not including 1.
+(func (random) -> f32
+  (set! rng-state (rem (* rng-state 48271) 2147483647))
+  ;; the state's top 24 bits, which an f32 holds exactly
+  (* (f32 (shr-u rng-state 7)) (/ 1.0 16777216)))
+
+(inline (random-in [lo f32] [hi f32]) -> f32
+  (+ lo (* (- hi lo) (random))))

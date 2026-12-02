@@ -20,6 +20,7 @@
    with-translation
    ;; text
    font-bytes font-init! text-width draw-text draw-text-centered
+   draw-chars font-height
    ;; frames, for the shell
    gfx-init gfx-scale! gfx-begin gfx-present))
 
@@ -361,15 +362,21 @@
       (inc! w (glyph.advance (glyph-of m (str-byte s i)))))
     (/ w gfx-scale)))
 
-;; Draws string s from x, its line's top at y, and returns where it
-;; ends. Each glyph sits on whole device pixels, as it was drawn into
-;; the atlas.
-(func (draw-text [x f32] [y f32] [s i32] [p paint] [f i32]) -> f32
+;; Returns how high a line of font f is: its letters' rise and fall.
+(func (font-height [f i32]) -> f32
+  (let ([m (font.metrics f)])
+    (/ (+ (font-metrics.ascent m) (font-metrics.descent m)) gfx-scale)))
+
+;; Draws the n bytes at `bytes` from x, their line's top at y, and
+;; returns where they end. Each glyph sits on whole device pixels, as
+;; it was drawn into the atlas.
+(func (draw-chars [x f32] [y f32] [bytes i32] [n i32] [p paint] [f i32])
+  -> f32
   (let ([m (font.metrics f)]
         [pen (dev-x x)]
         [baseline (nearest (+ (dev-y y) (font-metrics.ascent m)))])
-    (for (i 0 (str-len s))
-      (let ([g (glyph-of m (str-byte s i))]
+    (for (i 0 n)
+      (let ([g (glyph-of m (i32.load8_u (+ bytes i)))]
             [gx (+ (nearest pen) (glyph.left g))]
             [gy (- baseline (glyph.top g))])
         (when (> (glyph.w g) 0.0)
@@ -377,6 +384,11 @@
                 (glyph.u g) (glyph.v g)))
         (inc! pen (glyph.advance g))))
     (/ (- pen gfx-ox) gfx-scale)))
+
+;; Draws string s from x, its line's top at y, and returns where it
+;; ends.
+(func (draw-text [x f32] [y f32] [s i32] [p paint] [f i32]) -> f32
+  (draw-chars x y (str-span s) p f))
 
 ;; Draws string s centered on cx, its line's top at y.
 (func (draw-text-centered [cx f32] [y f32] [s i32] [p paint] [f i32])

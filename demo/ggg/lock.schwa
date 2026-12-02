@@ -1,0 +1,62 @@
+;;; ggg/lock.schwa — what threads that share memory need of one another:
+;;; a lock, which one thread holds at a time, and sleeping on a number
+;;; in memory until another thread changes it.
+;;;
+;;;   (lock! at) ... (unlock! at)
+;;;
+;;; A lock is an i32 in memory, 0 while nobody holds it. What is between
+;;; the two is done by one thread at a time; it must come to the unlock!,
+;;; and not leave by a return or a throw.
+;;;
+;;; In a module whose memory isn't shared there is one thread, and
+;;; lock! and unlock! are nothing at all.
+
+(library (ggg lock)
+  (layer 0)
+  (export lock! unlock! sleep-while wake no-sleeping!))
+
+;; Whether this thread may sleep. A browser's first thread may not: its
+;; host says so, and it asks again and again instead.
+(var may-sleep i32 1)
+
+(func (no-sleeping!)
+  (set! may-sleep 0))
+
+;; Sleeps until a thread wakes those that sleep on the number at `at`.
+;; It returns at once if the number is no longer `value`, or if this
+;; thread may not sleep; either way, whoever calls looks at the number
+;; again. In a module that is interruptible it sleeps a fiftieth of a
+;; second at most: whoever calls goes round, and so looks whether its
+;; attention is wanted, which a thread that sleeps on can't.
+(func (sleep-while [at i32] [value i32])
+  (when may-sleep
+    (drop (memory.atomic.wait32 at value
+                                (if (interruptible?) 20000000 -1)))))
+
+;; Wakes up to `count` of the threads that sleep on the number at `at`:
+;; -1 is all of them.
+(func (wake [at i32] [count i32])
+  (drop (memory.atomic.notify at count)))
+
+;; A lock's number is 0 free, 1 held, and 2 held while others may be
+;; asleep for it, so that a lock that nobody else wants is taken and
+;; given up by one instruction each.
+(func (lock-take [at i32])
+  (let ([was (i32.atomic.rmw.cmpxchg at 0 1)])
+    (while was
+      ;; held: it is marked as waited for, and slept on until given up
+      (when (or (= was 2) (i32.atomic.rmw.cmpxchg at 1 2))
+        (sleep-while at 2))
+      (set! was (i32.atomic.rmw.cmpxchg at 0 2)))))
+
+(func (lock-give [at i32])
+  ;; if it was waited for, one of those asleep is woken to take it
+  (when (!= (i32.atomic.rmw.sub at 1) 1)
+    (i32.atomic.store at 0)
+    (wake at 1)))
+
+(macro (lock! at)
+  (if (shared-memory?) (lock-take at)))
+
+(macro (unlock! at)
+  (if (shared-memory?) (lock-give at)))

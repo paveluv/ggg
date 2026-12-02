@@ -41,6 +41,10 @@
   // Where the built modules are from this page. The copy of the page in
   // demo/ has them beside it (./build demo).
   const modules = '.';
+  // And where the tree's own files are, for an app that reads them, as
+  // the console reads the libraries: the copy in demo/ has those beside
+  // it too.
+  const files = '.';
 
   const query = new URLSearchParams(location.search);
   const app = query.get('app') ?? 'demos';
@@ -55,7 +59,8 @@
   try {
     window.ggg = await boot(document.getElementById('screen'),
                             `${modules}/${app}.wasm`,
-                            { headless: query.has('headless'), stopped });
+                            { headless: query.has('headless'), stopped,
+                              files });
     sessionStorage.removeItem('isolating');
   } catch (e) {
     if (!(e.needsIsolation && await isolate())) {

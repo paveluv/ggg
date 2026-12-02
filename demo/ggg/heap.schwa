@@ -1,0 +1,278 @@
+;;; ggg/heap.schwa — the heap: memory that a program asks for as it runs
+;;; and gives back when it is done with it, for whatever needs it. There
+;;; is no collector: what is taken is given back by who took it.
+;;;
+;;;   (heap-alloc bytes)        a block, at a multiple of 8, not zeroed
+;;;   (heap-free block bytes)   gives it back; the bytes are the block's
+;;;   (heap-resize block old new)
+;;;
+;;; A block has no header: its size is what it was asked with, and whoever
+;;; frees it says the size again, as a vector knows its room and a string
+;;; its length. A block of up to 32 KB is one of a class of blocks of a
+;;; size (16, 24, 32, 48, 64, 96, ... bytes), cut from a page and kept in
+;;; its class's list when free; a bigger one is whole pages.
+;;;
+;;; An arena is for many blocks that are given back all at once: a block
+;;; from one costs an add, and none is freed alone.
+;;;
+;;;   (arena-new)   (arena-alloc arena bytes)   (arena-reset! arena)
+;;;   (arena-free! arena)
+;;;
+;;; What can live in either says who gives its memory, 0 for the heap or
+;;; an arena, and takes it through mem-alloc, mem-free and mem-resize.
+;;;
+;;; Running out of memory is a trap, as is asking a vector for what it
+;;; doesn't hold: a program that goes on after either is wrong already.
+;;;
+;;; The heap is every thread's: where the module's memory is shared, a
+;;; block is taken and given back under a lock, by whichever thread. An
+;;; arena is one thread's at a time, and takes the lock only for a chunk,
+;;; so a thread that makes much does well to make it in an arena.
+
+(library (ggg heap)
+  (layer 0)
+  (import (ggg lock))
+  (export heap-alloc heap-free heap-resize
+          arena-new arena-alloc arena-reset! arena-free!
+          mem-alloc mem-free mem-resize))
+
+;;; ---------------------------------------------------------------- pages
+;;; The heap is the pages that the module's memory grows by, 64 KB each.
+;;; Free pages are kept as runs, in a list by address, so that runs side
+;;; by side become one.
+
+(const page-shift 16)
+(const page-bytes (shl 1 page-shift))
+
+;; A run of free pages says, in its first page, which run comes after it
+;; and how many pages it is.
+(layout page-run [next i32] [pages i32])
+
+;; What the threads have of the heap between them, besides the classes'
+;; lists: the first free run, or 0, and the heap's lock.
+(layout heap-own [runs i32] [lock i32])
+(buffer heap-cells (size-of heap-own))
+
+(macro (page-runs) (heap-own.runs heap-cells))
+(inline (heap-lock) -> i32
+  (address-of (heap-own.lock heap-cells)))
+
+;; Returns n pages: the end of the first free run that has them, or new
+;; memory.
+(func (pages-alloc [n i32]) -> i32
+  (let ([before 0]
+        [run (page-runs)])
+    (while run
+      (when (>=u (page-run.pages run) n)
+        (let ([left (- (page-run.pages run) n)])
+          (if left
+              (set! (page-run.pages run) left)
+              (if before
+                  (set! (page-run.next before) (page-run.next run))
+                  (set! (page-runs) (page-run.next run))))
+          (return (+ run (shl left page-shift)))))
+      (set! before run)
+      (set! run (page-run.next run))))
+  (let ([old (memory.grow n)])
+    (when (= old -1) (unreachable))
+    (shl old page-shift)))
+
+;; Gives back the n pages at `at`.
+(func (pages-free [at i32] [n i32])
+  (let ([before 0]
+        [after (page-runs)])
+    (while (and after (<u after at))
+      (set! before after)
+      (set! after (page-run.next after)))
+    (set! (page-run.next at) after)
+    (set! (page-run.pages at) n)
+    (if before
+        (set! (page-run.next before) at)
+        (set! (page-runs) at))
+    ;; it and the run after it, if they touch, are one run
+    (when (and after (= (+ at (shl n page-shift)) after))
+      (inc! (page-run.pages at) (page-run.pages after))
+      (set! (page-run.next at) (page-run.next after)))
+    ;; and so are the run before it and it
+    (when (and before
+               (= (+ before (shl (page-run.pages before) page-shift))
+                  at))
+      (inc! (page-run.pages before) (page-run.pages at))
+      (set! (page-run.next before) (page-run.next at)))))
+
+;; How many pages hold n bytes.
+(inline (pages-of [n i32]) -> i32
+  (shr-u (+ n (- page-bytes 1)) page-shift))
+
+;;; ---------------------------------------------------------------- blocks
+;;; Class 2k is blocks of 16 * 2^k bytes, and class 2k + 1 of 24 * 2^k: a
+;;; block is never more than half again what was asked.
+
+(const class-count 23)
+;; The biggest block that has a class: the last class's.
+(const small-most (shl 16 (/ (- class-count 1) 2)))
+(static-assert (<= small-most page-bytes) "a class's block fits a page")
+
+;; Each class's free blocks, a list through their first words.
+(buffer class-lists (* 4 class-count))
+
+(inline (class-list [k i32]) -> i32
+  (+ class-lists (shl k 2)))
+
+;; Returns the class of the blocks that hold n bytes, n up to small-most.
+(func (class-of [n i32]) -> i32
+  (when (<=u n 16) (return 0))
+  ;; n is past 2^top and no more than twice that
+  (let ([top (- 31 (i32.clz (- n 1)))])
+    (if (<=u n (* 3 (shl 1 (- top 1))))
+        (+ (* 2 (- top 4)) 1)
+        (* 2 (- top 3)))))
+
+;; Returns the size of class k's blocks.
+(func (class-size [k i32]) -> i32
+  (if (bit-and k 1)
+      (* 3 (shl 1 (+ 3 (shr-u k 1))))
+      (shl 1 (+ 4 (shr-u k 1)))))
+
+;; Cuts a page into blocks of class k, which had none free.
+(func (class-refill [k i32])
+  (let ([size (class-size k)]
+        [page (pages-alloc 1)]
+        [block page])
+    (for (i 1 (/u page-bytes size))
+      (i32.store block (+ block size))
+      (inc! block size))
+    (i32.store block 0)
+    (i32.store (class-list k) page)))
+
+;; Returns a block of n bytes, the heap being this thread's for now.
+(func (heap-take [n i32]) -> i32
+  (when (>u n small-most)
+    (return (pages-alloc (pages-of n))))
+  (let ([list (class-list (class-of n))])
+    (when (= (i32.load list) 0)
+      (class-refill (class-of n)))
+    (let ([block (i32.load list)])
+      (i32.store list (i32.load block))
+      block)))
+
+;; Gives back the block at `at`, of n bytes, the same.
+(func (heap-give [at i32] [n i32])
+  (cond
+    [(= at 0)]
+    [(>u n small-most) (pages-free at (pages-of n))]
+    [else
+     (let ([list (class-list (class-of n))])
+       (i32.store at (i32.load list))
+       (i32.store list at))]))
+
+;; Returns a block of n bytes.
+(func (heap-alloc [n i32]) -> i32
+  (lock! (heap-lock))
+  (let ([block (heap-take n)])
+    (unlock! (heap-lock))
+    block))
+
+;; Gives back the block at `at`, of n bytes; 0 is no block, and is left
+;; alone.
+(func (heap-free [at i32] [n i32])
+  (lock! (heap-lock))
+  (heap-give at n)
+  (unlock! (heap-lock)))
+
+;; Whether blocks of a and of b bytes are the same block.
+(func (same-block? [a i32] [b i32]) -> i32
+  (if (>u a small-most)
+      (and (>u b small-most) (= (pages-of a) (pages-of b)))
+      (and (<=u b small-most) (= (class-of a) (class-of b)))))
+
+;; Returns a block of `new` bytes that begins with what the block at
+;; `at`, of `old` bytes, holds, as far as it fits: the same block where
+;; that is big enough, or else another, the old one given back.
+(func (heap-resize [at i32] [old i32] [new i32]) -> i32
+  (when (= at 0) (return (heap-alloc new)))
+  (when (same-block? old new) (return at))
+  (let ([to (heap-alloc new)])
+    (memory.copy to at (min-u old new))
+    (heap-free at old)
+    to))
+
+;;; ---------------------------------------------------------------- arenas
+;;; An arena takes chunks from the heap and hands out blocks from the
+;;; newest, one after another.
+
+(layout arena
+  [chunk i32]                           ; its newest chunk, or 0
+  [top i32]                             ; where the next block goes
+  [end i32])                            ; where the chunk ends
+
+;; A chunk begins with the chunk taken before it and its own size.
+(layout arena-chunk [before i32] [bytes i32])
+(static-assert (= (rem (size-of arena-chunk) 8) 0)
+  "a chunk's first block is at a multiple of 8")
+
+(const arena-chunk-bytes 32768)
+
+(func (arena-new) -> i32
+  (let ([a (heap-alloc (size-of arena))])
+    (set! (arena.chunk a) 0)
+    (set! (arena.top a) 0)
+    (set! (arena.end a) 0)
+    a))
+
+;; Takes a chunk that has room for a block of n bytes.
+(func (arena-grow [a i32] [n i32])
+  (let ([bytes (max-u (+ n (size-of arena-chunk)) arena-chunk-bytes)]
+        [chunk (heap-alloc bytes)])
+    (set! (arena-chunk.before chunk) (arena.chunk a))
+    (set! (arena-chunk.bytes chunk) bytes)
+    (set! (arena.chunk a) chunk)
+    (set! (arena.top a) (+ chunk (size-of arena-chunk)))
+    (set! (arena.end a) (+ chunk bytes))))
+
+;; Returns a block of n bytes that lasts until the arena is reset or
+;; freed, at a multiple of 8.
+(func (arena-alloc [a i32] [n i32]) -> i32
+  (let ([at (bit-and (+ (arena.top a) 7) -8)])
+    (when (or (= (arena.chunk a) 0) (>u (+ at n) (arena.end a)))
+      (arena-grow a n)
+      (set! at (arena.top a)))
+    (set! (arena.top a) (+ at n))
+    at))
+
+;; Gives back every block the arena handed out.
+(func (arena-reset! [a i32])
+  (let ([chunk (arena.chunk a)])
+    (while chunk
+      (let ([before (arena-chunk.before chunk)])
+        (heap-free chunk (arena-chunk.bytes chunk))
+        (set! chunk before))))
+  (set! (arena.chunk a) 0)
+  (set! (arena.top a) 0)
+  (set! (arena.end a) 0))
+
+;; Gives back the arena and all it handed out.
+(func (arena-free! [a i32])
+  (arena-reset! a)
+  (heap-free a (size-of arena)))
+
+;;; ---------------------------------------------------------------- either
+;;; `who` is who gives the memory: 0 is the heap, and anything else an
+;;; arena.
+
+(func (mem-alloc [who i32] [n i32]) -> i32
+  (if who
+      (arena-alloc who n)
+      (heap-alloc n)))
+
+;; Gives a block back to the heap; an arena gives its blocks back all at
+;; once, so there this does nothing.
+(func (mem-free [who i32] [at i32] [n i32])
+  (unless who (heap-free at n)))
+
+(func (mem-resize [who i32] [at i32] [old i32] [new i32]) -> i32
+  (if who
+      (let ([to (arena-alloc who new)])
+        (memory.copy to at (min-u old new))
+        to)
+      (heap-resize at old new)))

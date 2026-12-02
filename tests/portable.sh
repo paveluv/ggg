@@ -12,6 +12,9 @@ cd "$(dirname "$0")/.."
 checked=0
 for top in apps/*.schwa games/*.schwa; do
   [ -e "$top" ] || continue
+  # one that is interruptible is the compiler in schwa's alone to build,
+  # which writes no text of a module to look through
+  if grep -q "^(interruptible)" "$top"; then continue; fi
   name="$(basename "$top" .schwa)"
   scheme --script meta/build.ss "$top" > /dev/null
   wat="out/$name.wat"

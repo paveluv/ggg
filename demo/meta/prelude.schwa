@@ -1,0 +1,79 @@
+;;; meta/prelude.schwa — schwa's own macros, which every library can name
+;;; without importing them: the forms for control. They are written in
+;;; schwa, as any library's are; the operators are in ops.ss, and the
+;;; forms that the expander knows itself in schwa.ss.
+
+(library (meta prelude)
+  (layer 0)
+  (export when unless cond while for forever inc! dec! one-of
+          check-near))
+
+(macro (when test body ...)
+  (if test (then body ...)))
+
+(macro (unless test body ...)
+  (if (not test) (then body ...)))
+
+;; (cond [test form ...] ... [else form ...])
+(macro cond
+  [(cond) (begin)]
+  [(cond ['else body ...]) (begin body ...)]
+  [(cond [test body ...]) (if test (then body ...))]
+  [(cond [test body ...] more ...)
+   (if test (then body ...) (else (cond more ...)))])
+
+(macro (while test body ...)
+  (block out
+    (loop top
+      (br_if out (not test))
+      body ...
+      (br top))))
+
+;; (for (i from to) form ...) runs the forms with i from `from` up to
+;; but not including `to`, which is worked out once. (for (i from to
+;; step) form ...) goes by step, and down if the step is less than 0.
+;; i is an i32, or an i64 if either end is one.
+(macro for
+  [(for (i from to) body ...)
+   (for (i from to 1) body ...)]
+  [(for (i from to step) body ...)
+   (if (or (type-is? from i64) (type-is? to i64))
+       (then (for-as i64 (i from to step) body ...))
+       (else (for-as i32 (i from to step) body ...)))])
+
+(macro (for-as type (i from to step) body ...)
+  (let ([i type from]
+        [end type to])
+    (block out
+      (loop top
+        (br_if out (if (< step 0) (<= i end) (>= i end)))
+        body ...
+        (set! i (+ i step))
+        (br top)))))
+
+;; (forever form ...) runs the forms again and again: a return, or a
+;; jump to a block around it, is the way out.
+(macro (forever body ...)
+  (loop again
+    body ...
+    (br again)))
+
+;; (inc! place) and (inc! place by); the place is written out twice, so
+;; it should be cheap to find.
+(macro inc!
+  [(inc! place) (set! place (+ place 1))]
+  [(inc! place by) (set! place (+ place by))])
+
+(macro dec!
+  [(dec! place) (set! place (- place 1))]
+  [(dec! place by) (set! place (- place by))])
+
+;; (one-of x a b ...) is whether x is any of them; x is worked out
+;; once, whatever it is.
+(macro (one-of x value ...)
+  (let ([it x])
+    (or (= it value) ...)))
+
+;; (check-near a b eps), in a test: checks that a is within eps of b.
+(macro (check-near a b eps)
+  (check (< (abs (- a b)) eps)))

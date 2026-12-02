@@ -1,0 +1,63 @@
+;;; ggg/text.schwa — writing text: a text is a vector of bytes (vec.schwa)
+;;; that grows as it is written to, in memory of the vector's own. What
+;;; is written is UTF-8, as strings are.
+;;;
+;;;   (text-new who)           an empty text
+;;;   (text-byte! t b)         writes a byte
+;;;   (text-str! t s)          a string
+;;;   (text-bytes! t from n)   n bytes
+;;;   (text-int! t n)          a whole number (an i64) in decimal
+;;;   (text-hex! t x digits)   a number's low hex digits, that many
+;;;   (text->str who t)        what was written, as a string
+;;;   (text-clear! t)          takes it all back out
+
+(library (ggg text)
+  (layer 0)
+  (import (ggg base) (ggg vec))
+  (export text-new text-free! text-byte! text-str! text-bytes! text-int!
+          text-hex! text->str text-clear! text-size text-start))
+
+(inline (text-new [who i32]) -> i32
+  (vec-new who 1))
+
+(inline (text-free! [t i32])
+  (vec-free! t))
+
+(inline (text-byte! [t i32] [b i32])
+  (vec-push-byte! t b))
+
+(inline (text-clear! [t i32])
+  (vec-clear! t))
+
+;; How many bytes are written.
+(inline (text-size [t i32]) -> i32
+  (vec-count t))
+
+;; Returns where the written bytes are, until more are written.
+(func (text-start [t i32]) -> i32
+  (if (vec-count t) (vec-at t 0) 0))
+
+(inline (text-bytes! [t i32] [from i32] [n i32])
+  (vec-append! t from n))
+
+(inline (text-str! [t i32] [s i32])
+  (vec-append! t (str-span s)))
+
+;; The digits are written where the text ends, in room made for the most
+;; that an i64 has.
+(func (text-int! [t i32] [n i64])
+  (when (< n 0)
+    (text-byte! t 45)
+    (set! n (- 0 n)))
+  (vec-reserve! t digits-most)
+  (vec-added! t (digits-at n (vec-end t))))
+
+;; Writes the low `digits` hex digits of x, the highest first.
+(func (text-hex! [t i32] [x i64] [digits i32])
+  (for (shift (* 4 (- digits 1)) -1 -4)
+    (let ([d (i32 (bit-and (shr-u x (i64 shift)) 15))])
+      (text-byte! t (+ d (if (< d 10) 48 87))))))
+
+;; Returns what was written as a string, in memory that `who` gives.
+(func (text->str [who i32] [t i32]) -> i32
+  (str-make who (text-start t) (text-size t)))

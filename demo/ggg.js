@@ -1,23 +1,40 @@
 // host/ggg.js - the browser's host for a module of the stack: all of ggg
 // that isn't WebAssembly. It gives the module what ggg/host.schwa names (a
 // log, the time, threads, the GPU, fonts) and calls what ggg/shell.schwa
-// exports (resize, init, frame, pointer, key). It knows what a record is
-// only as far as the vertex layout below; what records mean is the
-// shader's business, and the shader comes from the module.
+// exports (resize, init, frame, pointer, key, wheel, paste). It knows
+// what a record is only as far as the vertex layout below; what records
+// mean is the shader's business, and the shader comes from the module.
+//
+// A module runs in this thread, the page's, unless it is interruptible
+// (it has a section that says so): that one runs in a thread of its
+// own (ggg-app.js), where it can be stopped, and can be long at a thing
+// while the page goes on. This thread then has the GPU and the keys:
+// it draws the frames that the other sends, and sends it what happens.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
+import { ATLAS_SIZE, fonts } from './ggg-font.js';
 
 const RECORD_BYTES = 32;
-const ATLAS_SIZE = 2048;
-const GLYPH_FIRST = 32;
-const GLYPH_COUNT = 95;
 
 // The keys that have a code of their own (ggg/shell.schwa); any other key
 // that types one character is that character.
 const KEYS = {
   ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4,
-  Enter: 13, Escape: 27, ' ': 32,
+  Home: 5, End: 6, Backspace: 8, Tab: 9, PageUp: 11, PageDown: 12,
+  Enter: 13, Escape: 27, ' ': 32, Delete: 127,
 };
+
+// What a key went down with, a bit each (ggg/shell.schwa).
+const mods = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0)
+  | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+
+// The keys that an app has though Control or Command is held: the rest
+// of those are the browser's, as a new tab is, or come by another way,
+// as a paste does.
+const COMMANDS = new Set([
+  'a', 'g', 'z', 'y', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  'Home', 'End', 'Backspace', 'Delete', 'Enter',
+]);
 
 // Runs the module at url on the canvas. Returns what a page or a test
 // may want of it: the module's exports, a count of the frames drawn, and
@@ -69,10 +86,11 @@ export async function boot(canvas, url, options = {}) {
     return offscreen;
   }
 
-  let memory;                   // the module's
+  let memory;                   // the module's, if it runs here
   let reader = null;            // who waits for the next frame's pixels
   const state = {
-    exports: null, frames: 0, records: 0,
+    exports: null,              // the module's, if it runs here
+    frames: 0, records: 0,
     stopped: null,              // why the app stopped, if it has
     // Returns the next frame as { width, height, data }, data being its
     // pixels as RGBA bytes, row after row: what the GPU drew, for a test
@@ -111,8 +129,8 @@ export async function boot(canvas, url, options = {}) {
 
   const blend = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
 
-  function shader(source) {
-    const module = device.createShaderModule({ code: string(source) });
+  function shader(code) {
+    const module = device.createShaderModule({ code });
     module.getCompilationInfo().then((info) => {
       for (const m of info.messages) {
         console[m.type === 'error' ? 'error' : 'warn'](
@@ -145,18 +163,24 @@ export async function boot(canvas, url, options = {}) {
     bindGroup = null;
   }
 
-  function submit(recordsAt, count, extrasAt, words, clear) {
+  // Draws a frame: `count` records, the bytes at `recordsAt` of
+  // `bytes`, and `words` words of extras at `extrasAt` there; `drawn`
+  // is the rows of the glyph atlas that are new, or null.
+  function draw(bytes, recordsAt, count, extrasAt, words, clear, drawn) {
     if (!pipeline) return;
-    flushAtlas();
+    if (drawn) {
+      device.queue.writeTexture(
+        { texture: atlas, origin: [0, drawn.from] }, drawn.coverage,
+        { bytesPerRow: ATLAS_SIZE }, [ATLAS_SIZE, drawn.rows]);
+    }
     records = grown(records, count * RECORD_BYTES, GPUBufferUsage.VERTEX);
     extras = grown(extras, words * 4, GPUBufferUsage.STORAGE);
     if (count) {
-      device.queue.writeBuffer(records, 0, memory.buffer, recordsAt,
+      device.queue.writeBuffer(records, 0, bytes, recordsAt,
                                count * RECORD_BYTES);
     }
     if (words) {
-      device.queue.writeBuffer(extras, 0, memory.buffer, extrasAt,
-                               words * 4);
+      device.queue.writeBuffer(extras, 0, bytes, extrasAt, words * 4);
     }
     device.queue.writeBuffer(
       uniforms, 0, new Float32Array([canvas.width, canvas.height, 0, 0]));
@@ -226,78 +250,6 @@ export async function boot(canvas, url, options = {}) {
     };
   }
 
-  // ---- fonts
-  // The atlas is drawn on a 2D canvas, white on clear, in rows, and its
-  // coverage goes up to the GPU before the next frame is drawn.
-
-  const sheet = new OffscreenCanvas(ATLAS_SIZE, ATLAS_SIZE);
-  const pen = sheet.getContext('2d', { willReadFrequently: true });
-  let rowX = 0, rowY = 0, rowHeight = 0;
-  let dirtyFrom = ATLAS_SIZE, dirtyTo = 0;
-
-  function fontReset() {
-    pen.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
-    rowX = rowY = rowHeight = 0;
-    dirtyFrom = 0;
-    dirtyTo = ATLAS_SIZE;
-  }
-
-  // Writes at `out` the font's ascent and descent, then for each glyph
-  // its box in the atlas (u v w h), where the box's left edge is from
-  // the pen, how far its top is above the baseline, and its advance.
-  function fontLoad(family, px, weight, out) {
-    pen.font = `${weight} ${px}px ${string(family)}`;
-    pen.textBaseline = 'alphabetic';
-    pen.fillStyle = '#fff';
-    const line = pen.measureText('Mg');
-    const table = new Float32Array(2 + 7 * GLYPH_COUNT);
-    table[0] = line.fontBoundingBoxAscent;
-    table[1] = line.fontBoundingBoxDescent;
-    for (let i = 0; i < GLYPH_COUNT; i++) {
-      const char = String.fromCharCode(GLYPH_FIRST + i);
-      const m = pen.measureText(char);
-      // a pixel to spare on each side, for what antialiasing spills
-      const left = Math.ceil(m.actualBoundingBoxLeft) + 1;
-      const top = Math.ceil(m.actualBoundingBoxAscent) + 1;
-      const w = left + Math.ceil(m.actualBoundingBoxRight) + 1;
-      const h = top + Math.ceil(m.actualBoundingBoxDescent) + 1;
-      const inked = m.actualBoundingBoxRight + m.actualBoundingBoxLeft > 0
-        && m.actualBoundingBoxAscent + m.actualBoundingBoxDescent > 0;
-      const row = 2 + 7 * i;
-      table[row + 6] = m.width;
-      if (!inked) continue;
-      if (rowX + w > ATLAS_SIZE) {
-        rowX = 0;
-        rowY += rowHeight;
-        rowHeight = 0;
-      }
-      if (rowY + h > ATLAS_SIZE) {
-        console.warn('ggg: the glyph atlas is full');
-        break;
-      }
-      pen.fillText(char, rowX + left, rowY + top);
-      table.set([rowX, rowY, w, h, -left, top], row);
-      dirtyFrom = Math.min(dirtyFrom, rowY);
-      dirtyTo = Math.max(dirtyTo, rowY + h);
-      rowX += w;
-      rowHeight = Math.max(rowHeight, h);
-    }
-    new Float32Array(memory.buffer, out, table.length).set(table);
-  }
-
-  function flushAtlas() {
-    if (dirtyTo <= dirtyFrom) return;
-    const rows = dirtyTo - dirtyFrom;
-    const rgba = pen.getImageData(0, dirtyFrom, ATLAS_SIZE, rows).data;
-    const coverage = new Uint8Array(ATLAS_SIZE * rows);
-    for (let i = 0; i < coverage.length; i++) coverage[i] = rgba[4 * i + 3];
-    device.queue.writeTexture(
-      { texture: atlas, origin: [0, dirtyFrom] }, coverage,
-      { bytesPerRow: ATLAS_SIZE }, [ATLAS_SIZE, rows]);
-    dirtyFrom = ATLAS_SIZE;
-    dirtyTo = 0;
-  }
-
   // ---- the module
 
   const module = await WebAssembly.compileStreaming(fetch(url));
@@ -325,34 +277,141 @@ export async function boot(canvas, url, options = {}) {
     console.error(`ggg: the app stopped: ${reason}`);
     options.stopped?.(reason);
   }
-  // Calls a function of the app's, unless the app has stopped; and if
-  // it stops here, says so.
-  function call(f, ...args) {
-    if (state.stopped) return;
-    try {
-      f(...args);
-    } catch (e) {
-      stop(why(e));
+  // what a copy takes, as the app last said
+  let offered = '';
+
+  // The app is what this thread calls of the module, wherever it runs:
+  // resize, init, frame, pointer, key, wheel, and paste with a text.
+  const [interruptible] =
+    WebAssembly.Module.customSections(module, 'interruptible');
+  const app = interruptible ? await apart() : await here();
+
+  // The module in this thread.
+  async function here() {
+    // Calls a function of the app's, unless the app has stopped; and if
+    // it stops here, says so.
+    function call(f, ...args) {
+      if (state.stopped) return;
+      try {
+        f(...args);
+      } catch (e) {
+        stop(why(e));
+      }
     }
+    const glyphs = fonts(string, () => memory);
+    const groups = {
+      ...threadGroups(module, () => memory, stop),
+      gpu: {
+        shader: (source) => shader(string(source)),
+        submit: (recordsAt, count, extrasAt, words, clear) => draw(
+          memory.buffer, recordsAt, count, extrasAt, words, clear,
+          glyphs.drawn()),
+      },
+      font: { load: glyphs.load, reset: glyphs.reset },
+      clip: { offer: (s) => { offered = string(s); } },
+    };
+    // the page goes to another app, as it is otherwise
+    groups.host.open = (name) => {
+      const query = new URLSearchParams(location.search);
+      query.set('app', string(name));
+      location.search = query.toString();
+    };
+    const instance = await WebAssembly.instantiate(
+      module, importsOf(module, groups, memory));
+    const made = instance.exports;
+    memory = made.memory;
+    state.exports = made;
+    // a browser's first thread may not sleep
+    made['no-sleeping']?.();
+    return {
+      // an app that stops before it has begun is the page's to say, as
+      // one that can't be loaded is: boot throws
+      resize: (...size) => (state.frames ? call(made.resize, ...size)
+                            : made.resize(...size)),
+      init: () => made.init(),
+      frame: (t) => call(made.frame, t),
+      pointer: (...what) => call(made.pointer, ...what),
+      key: (key, held) => call(made.key, key, held),
+      wheel: (dx, dy) => call(made.wheel, dx, dy),
+      paste(text) {
+        const bytes = new TextEncoder().encode(text);
+        call(() => {
+          new Uint8Array(memory.buffer, made.room(bytes.length),
+                         bytes.length).set(bytes);
+          made.paste();
+        });
+      },
+    };
   }
-  const groups = {
-    ...threadGroups(module, () => memory, stop),
-    gpu: { shader, submit },
-    font: { load: fontLoad, reset: fontReset },
-  };
-  // the page goes to another app, as it is otherwise
-  groups.host.open = (name) => {
-    const query = new URLSearchParams(location.search);
-    query.set('app', string(name));
-    location.search = query.toString();
-  };
-  const instance =
-    await WebAssembly.instantiate(module, importsOf(module, groups, memory));
-  const app = instance.exports;
-  memory = app.memory;
-  state.exports = app;
-  // a browser's first thread may not sleep
-  app['no-sleeping']?.();
+
+  // The module in a thread of its own (ggg-app.js), which is sent what
+  // happens and sends back the frames to draw. It is at one frame at a
+  // time: while it is long at something, the frames it wasn't asked for
+  // are not owed. A word that it names is raised with all that it is
+  // sent: the word that what it runs looks at, to see that there is
+  // something to turn to (ggg/host.schwa).
+  async function apart() {
+    const worker = new Worker(new URL('./ggg-app.js', import.meta.url),
+                              { type: 'module' });
+    const words = [];
+    let stops = false;                  // a key stops what runs, from here
+    let asked = false;                  // a frame is asked for
+    const send = (what) => {
+      for (const word of words) Atomics.or(word, 0, 2);
+      worker.postMessage(what);
+    };
+    const begun = new Promise((yes, no) => {
+      worker.onerror = (e) => no(new Error(e.message));
+      worker.onmessage = ({ data }) => {
+        if (data.shader) shader(data.shader);
+        else if (data.frame) {
+          const f = data.frame;
+          asked = false;
+          draw(f.bytes, 0, f.count, f.count * RECORD_BYTES, f.words,
+               f.clear, f.drawn);
+        } else if (data.idle) asked = false;
+        else if (data.offer !== undefined) offered = data.offer;
+        else if (data.word) {
+          words.push(new Int32Array(data.word.buffer, data.word.at, 1));
+          stops ||= data.word.stops;
+        } else if (data.begun) yes();
+        else if (data.failed) no(new Error(data.failed));
+        else if (data.stopped) stop(data.stopped);
+      };
+    });
+    worker.postMessage({
+      module, memory,
+      // where the tree's files are, for a module that reads them
+      files: new URL(options.files ?? '..', import.meta.url).href,
+    });
+    const size = (w, h, scale) => send({ call: 'resize', args: [w, h, scale] });
+    return {
+      resize: size,
+      init: () => { send({ call: 'init', args: [] }); return begun; },
+      frame(t) {
+        if (state.stopped) return;
+        // a frame that is still owed: whatever runs there is to turn
+        // to it
+        if (asked) {
+          for (const word of words) Atomics.or(word, 0, 2);
+          return;
+        }
+        asked = true;
+        send({ call: 'frame', args: [t] });
+      },
+      pointer: (...what) => send({ call: 'pointer', args: what }),
+      key(key, held) {
+        // where what runs can't be made to wait while its app sees to
+        // the keys, Escape and Control-G stop it from here: bit 1
+        if (stops && (key === 27 || (key === 103 && (held & 10)))) {
+          for (const word of words) Atomics.or(word, 0, 1);
+        }
+        send({ call: 'key', args: [key, held] });
+      },
+      wheel: (dx, dy) => send({ call: 'wheel', args: [dx, dy] }),
+      paste: (text) => send({ paste: text }),
+    };
+  }
 
   // The canvas has a device pixel for each pixel of the screen it
   // covers, and the module is told its size in CSS's pixels. Returns
@@ -366,31 +425,57 @@ export async function boot(canvas, url, options = {}) {
     canvas.height = Math.max(1, Math.round(h * scale));
     return [w, h, canvas.width / w];
   }
-  // an app that stops before it has begun is the page's to say, as one
-  // that can't be loaded is: boot throws
   app.resize(...sized());
-  app.init();
-  new ResizeObserver(() => call(app.resize, ...sized())).observe(canvas);
+  await app.init();
+  new ResizeObserver(() => app.resize(...sized())).observe(canvas);
 
   const pointer = (what) => (e) => {
     const box = canvas.getBoundingClientRect();
-    call(app.pointer, what, e.clientX - box.left, e.clientY - box.top,
-         e.button);
+    app.pointer(what, e.clientX - box.left, e.clientY - box.top, e.button);
   };
   canvas.addEventListener('pointermove', pointer(0));
   canvas.addEventListener('pointerdown', pointer(1));
   canvas.addEventListener('pointerup', pointer(2));
+  canvas.addEventListener('wheel', (e) => {
+    // a line of the wheel is some sixteen pixels
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    app.wheel(e.deltaX * unit, e.deltaY * unit);
+    e.preventDefault();
+  }, { passive: false });
   window.addEventListener('keydown', (e) => {
     const key = KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
-    if (!key || e.ctrlKey || e.metaKey || e.altKey) return;
-    call(app.key, key);
+    if (!key) return;
+    if ((e.ctrlKey || e.metaKey) && !COMMANDS.has(e.key)) {
+      // the browser's, but for what the app is told as it goes by: a
+      // copy, a cut and a paste come to it another way as well
+      if ('cxv'.includes(e.key)) app.key(key, mods(e));
+      return;
+    }
+    if (e.altKey) return;
+    app.key(key, mods(e));
+    e.preventDefault();
+  });
+  // a copy or a cut takes what the app last offered; a paste is the
+  // app's to put where it will
+  const copy = (e) => {
+    if (!offered) return;
+    e.clipboardData.setData('text/plain', offered);
+    e.preventDefault();
+  };
+  document.addEventListener('copy', copy);
+  document.addEventListener('cut', copy);
+  document.addEventListener('paste', (e) => {
+    const text = e.clipboardData.getData('text/plain');
+    if (text) app.paste(text);
     e.preventDefault();
   });
 
   function frame(t) {
-    call(app.frame, t);
+    app.frame(t);
     if (!state.stopped) requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+  // for a test: what the app would be sent
+  state.app = app;
   return state;
 }

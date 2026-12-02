@@ -15,6 +15,7 @@
   (layer 0)
   (import (ggg heap))
   (export frame-reset! frame-alloc frame-memory! frame-bytes rows
+          frame-mark frame-back!
           str-len str-byte str-bytes str-room str-span str=? str-is?
           str-make bytes-hash digits-at digits-most
           sb-begin sb-byte sb-str sb-int sb-end string-of))
@@ -42,6 +43,15 @@
 ;; Takes back everything the frame handed out.
 (func (frame-reset!)
   (set! frame-top frame-from))
+
+;; Returns where the frame's memory is taken up to, and takes back what
+;; was handed out since such a mark: for what runs with no frames, or
+;; many times in one, and would use the frame up.
+(func (frame-mark) -> i32
+  frame-top)
+
+(func (frame-back! [mark i32])
+  (set! frame-top mark))
 
 ;; Returns the address of n bytes that last until the next frame, at a
 ;; multiple of 8. Asking for more than a frame has is a mistake in the

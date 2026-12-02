@@ -129,6 +129,11 @@ node tools/run.mjs out/schwac.wasm tests/stops.schwa out/stops.wasm \
   > /dev/null
 node tests/stops.mjs out/stops.wasm
 node tests/interrupt.mjs
+node tests/long.mjs
+# the console, an app with the compiler in it, with no screen
+node tools/run.mjs out/schwac.wasm apps/console.schwa out/console.wasm \
+  > /dev/null
+node tests/console.mjs out/console.wasm
 {
   sed 's/^(module (schwa schwac)/(module (out schwac-stops)/' \
     schwa/schwac.schwa

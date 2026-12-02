@@ -1,0 +1,446 @@
+;;; ggg/gfx.schwa — drawing. A drawing procedure writes a record: 32 bytes
+;;; that say what to draw (a box, a line, a polygon, a glyph), where, and
+;;; with what paint. A frame is its records, in order, and one shader on
+;;; the GPU (gfx.wgsl) draws them all in one instanced call: a rectangle
+;;; for each record, whose pixels the shader covers by the record's shape
+;;; and colors by its paint. Nothing is drawn on the CPU.
+;;;
+;;; Coordinates are in logical pixels, from the screen's top-left corner;
+;;; a record holds device pixels, the scale already applied.
+
+(library (ggg gfx)
+  (layer 20)
+  (import (ggg base) (ggg math) (ggg host))
+  (export
+   ;; paints
+   paint rgb alpha mix linear-gradient radial-gradient
+   ;; shapes
+   fill-box fill-round-box stroke-box fill-circle stroke-circle
+   draw-line pen-to line-to poly-begin poly-point poly-fill
+   with-translation
+   ;; text
+   font-bytes font-init! text-width draw-text draw-text-centered
+   draw-chars font-height
+   ;; frames, for the shell
+   gfx-init gfx-scale! gfx-begin gfx-present))
+
+;;; ---------------------------------------------------------------- records
+;;; What the shader shares with this file is given here once, and written
+;;; into the shader's source as constants (gfx-shader-source).
+
+(consts 0
+  kind-box                ; a box, rounded or not, filled or a line
+  kind-segment            ; a line with round ends
+  kind-polygon            ; its points are in the extras
+  kind-glyph              ; a glyph's box in the atlas
+  kinds-end)
+
+(const paint-solid 0)     ; a color
+(const paint-gradient 1)  ; a row in the extras
+
+(const gradient-linear 0)
+(const gradient-radial 1)
+
+(static-assert (<= kinds-end 8) "a record's kind is 3 bits of its head")
+(static-assert (< paint-gradient 16) "a paint's kind is 4 bits")
+
+;; head is the kind (its low 3 bits) and the paint's kind (4 bits from
+;; bit 4); paint is a color, or where the paint's row is in the extras.
+;; a and b go by kind:
+;;   box      its corners' radius; its line's width, 0 if filled
+;;   segment  its width; x0 y0 x1 y1 are its ends
+;;   polygon  where its points are in the extras, and how many; x0 y0 x1
+;;            y1 are a box around them
+;;   glyph    its corner in the atlas
+(layout rec
+  [head i32] [paint i32]
+  [x0 f32] [y0 f32] [x1 f32] [y1 f32]
+  [a f32] [b f32])
+
+(static-assert (= (size-of rec) 32)
+  "the host and the shader read a record as 32 bytes")
+
+;; A frame's records and extras are static buffers, filled from their
+;; start each frame. A frame that draws more than fits loses what it
+;; draws last.
+(const rec-most 32768)
+(buffer recs (* rec-most (size-of rec)))
+(const recs-end (+ recs (* rec-most (size-of rec))))
+(var rec-top i32 recs)                  ; where the next record goes
+
+;; The extras: 32-bit words that records point into, for what doesn't
+;; fit a record (a gradient's stops, a polygon's points).
+(const extra-most 65536)
+(static-assert (<= extra-most 16777216)
+  "a place in the extras is given to the shader as an f32")
+(buffer extras (* 4 extra-most))
+(var extra-top i32 0)                   ; in words
+
+(func (extra! [word i32])
+  (when (< extra-top extra-most)
+    (i32.store (+ extras (shl extra-top 2)) word)
+    (inc! extra-top)))
+
+(func (extra-f32! [x f32])
+  (extra! (i32.reinterpret_f32 x)))
+
+;;; ---------------------------------------------------------------- paints
+;;; A paint is what a shape is colored with: a color, or a gradient. It
+;;; is an i64, so that either can go wherever a paint is wanted: the low
+;;; half is a color as #xAARRGGBB, or a gradient's row in the extras, and
+;;; the high half says which.
+
+(alias paint i64)
+
+;; (rgb #xRRGGBB) is that color, opaque.
+(macro (rgb n)
+  (static-assert (and (>= n 0) (<= n #xffffff)) "rgb takes #xRRGGBB")
+  (i64 (bit-or #xff000000 n)))
+
+;; Returns color c with its alpha times a. A gradient is given back as
+;; it is: its colors are in its row, and each has an alpha of its own.
+(func (alpha [c paint] [a f32]) -> paint
+  (when (!= (shr-u c 32) paint-solid) (return c))
+  (let ([old (f32 (bit-and (shr-u c 24) 255))]
+        [new (i64 (nearest (* old (clamp01 a))))])
+    (bit-or (bit-and c #xffffff) (shl new 24))))
+
+;; A color's four channels as floats, the blue first.
+(inline (channels [c paint]) -> f32x4
+  (f32x4.convert_i32x4_u
+   (i32x4.extend_low_i16x8_u
+    (i16x8.extend_low_i8x16_u (i32x4.splat (i32 c))))))
+
+;; Returns the color t of the way from a to b: the four channels are
+;; mixed at once, as floats, and narrowed back to a byte each.
+(func (mix [a paint] [b paint] [t f32]) -> paint
+  (let ([x (channels a)]
+        [y (channels b)]
+        [mixed (i32x4.trunc_sat_f32x4_u
+                (nearest (+ x (* (- y x) (f32x4 (clamp01 t))))))]
+        [words (i16x8.narrow_i32x4_s mixed mixed)])
+    (i64-u (i32x4.extract_lane 0 (i8x16.narrow_i16x8_u words words)))))
+
+;;; ---------------------------------------------------------------- the screen
+
+(var gfx-scale f32 1.0)                 ; device pixels per logical pixel
+(var gfx-ox f32 0.0)                    ; the origin, in device pixels
+(var gfx-oy f32 0.0)
+
+;; A logical x, y or length in device pixels.
+(inline (dev-x [x f32]) -> f32 (+ (* x gfx-scale) gfx-ox))
+(inline (dev-y [y f32]) -> f32 (+ (* y gfx-scale) gfx-oy))
+(inline (dev [d f32]) -> f32 (* d gfx-scale))
+
+;; (with-translation (x y) form ...) draws the forms with the origin
+;; moved to (x, y). It is a form, not a function taking one, so it costs
+;; two locals and no call.
+(macro (with-translation (x y) body ...)
+  (let ([ox gfx-ox]
+        [oy gfx-oy])
+    (set! gfx-ox (dev-x x))
+    (set! gfx-oy (dev-y y))
+    body ...
+    (set! gfx-ox ox)
+    (set! gfx-oy oy)))
+
+;;; ---------------------------------------------------------------- shapes
+
+;; Writes a record, its coordinates in device pixels.
+(func (rec! [kind i32] [p paint] [x0 f32] [y0 f32] [x1 f32] [y1 f32]
+            [a f32] [b f32])
+  (let ([r rec-top])
+    (when (<u r recs-end)
+      (set! (rec.head r) (bit-or kind (shl (i32 (shr-u p 32)) 4)))
+      (set! (rec.paint r) (i32 p))
+      (set! (rec.x0 r) x0)
+      (set! (rec.y0 r) y0)
+      (set! (rec.x1 r) x1)
+      (set! (rec.y1 r) y1)
+      (set! (rec.a r) a)
+      (set! (rec.b r) b)
+      (set! rec-top (+ r (size-of rec))))))
+
+;; Fills a box. Its edges are put on whole device pixels, so that they
+;; are crisp at any scale.
+(func (fill-box [x f32] [y f32] [w f32] [h f32] [p paint])
+  (rec! kind-box p
+        (nearest (dev-x x)) (nearest (dev-y y))
+        (nearest (dev-x (+ x w))) (nearest (dev-y (+ y h)))
+        0.0 0.0))
+
+(func (fill-round-box [x f32] [y f32] [w f32] [h f32] [p paint]
+                      [radius f32])
+  (rec! kind-box p (dev-x x) (dev-y y) (dev-x (+ x w)) (dev-y (+ y h))
+        (dev radius) 0.0))
+
+;; Draws a box's outline, `line` wide, inside its edge.
+(func (stroke-box [x f32] [y f32] [w f32] [h f32] [p paint] [line f32]
+                  [radius f32])
+  (rec! kind-box p (dev-x x) (dev-y y) (dev-x (+ x w)) (dev-y (+ y h))
+        (dev radius) (dev line)))
+
+(func (fill-circle [cx f32] [cy f32] [r f32] [p paint])
+  (rec! kind-box p (dev-x (- cx r)) (dev-y (- cy r))
+        (dev-x (+ cx r)) (dev-y (+ cy r)) (dev r) 0.0))
+
+(func (stroke-circle [cx f32] [cy f32] [r f32] [p paint] [line f32])
+  (rec! kind-box p (dev-x (- cx r)) (dev-y (- cy r))
+        (dev-x (+ cx r)) (dev-y (+ cy r)) (dev r) (dev line)))
+
+(func (draw-line [x0 f32] [y0 f32] [x1 f32] [y1 f32] [p paint]
+                 [width f32])
+  (rec! kind-segment p (dev-x x0) (dev-y y0) (dev-x x1) (dev-y y1)
+        (dev width) 0.0))
+
+;;; A line of several segments is drawn with a pen: (pen-to x y) puts it
+;;; down, and each (line-to x y paint width) draws from where it is.
+
+(var pen-x f32 0.0)
+(var pen-y f32 0.0)
+
+(inline (pen-to [x f32] [y f32])
+  (set! pen-x x)
+  (set! pen-y y))
+
+(func (line-to [x f32] [y f32] [p paint] [width f32])
+  (draw-line pen-x pen-y x y p width)
+  (pen-to x y))
+
+;;; A polygon is given point by point: (poly-begin), a (poly-point x y)
+;;; for each corner, then (poly-fill paint). The points go straight into
+;;; the extras, and the record gets the box around them.
+
+(var poly-first i32 0)                  ; its first point, in the extras
+(var poly-x0 f32 0.0)
+(var poly-y0 f32 0.0)
+(var poly-x1 f32 0.0)
+(var poly-y1 f32 0.0)
+
+(func (poly-begin)
+  (set! poly-first extra-top)
+  (set! poly-x0 +inf.0)
+  (set! poly-y0 +inf.0)
+  (set! poly-x1 -inf.0)
+  (set! poly-y1 -inf.0))
+
+(func (poly-point [x f32] [y f32])
+  (let ([px (dev-x x)] [py (dev-y y)])
+    (extra-f32! px)
+    (extra-f32! py)
+    (set! poly-x0 (min poly-x0 px))
+    (set! poly-y0 (min poly-y0 py))
+    (set! poly-x1 (max poly-x1 px))
+    (set! poly-y1 (max poly-y1 py))))
+
+(func (poly-fill [p paint])
+  (rec! kind-polygon p poly-x0 poly-y0 poly-x1 poly-y1
+        (f32 poly-first) (f32 (shr (- extra-top poly-first) 1))))
+
+;;; ---------------------------------------------------------------- gradients
+;;; A gradient's row in the extras: its kind; x0 y0 x1 y1 (a radial one's
+;;; center, its radius and 0), in device pixels; how many colors; the
+;;; colors, spread evenly.
+
+(layout grad-head
+  [kind i32] [x0 f32] [y0 f32] [x1 f32] [y1 f32] [colors i32])
+
+(const grad-head-words (shr (size-of grad-head) 2))
+
+;; Begins a row, and returns where it is, or 0 if the extras have no
+;; room for it: its paint is then no color at all.
+(func (grad-begin [kind i32] [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> i32
+  (when (> (+ extra-top grad-head-words) extra-most) (return 0))
+  (let ([row (+ extras (shl extra-top 2))])
+    (set! (grad-head.kind row) kind)
+    (set! (grad-head.x0 row) x0)
+    (set! (grad-head.y0 row) y0)
+    (set! (grad-head.x1 row) x1)
+    (set! (grad-head.y1 row) y1)
+    (set! (grad-head.colors row) 0)
+    (inc! extra-top grad-head-words)
+    row))
+
+;; A color that the extras have no room for is left out, and not
+;; counted.
+(func (grad-color [row i32] [c paint])
+  (when (and row (< extra-top extra-most))
+    (extra! (i32 c))
+    (inc! (grad-head.colors row))))
+
+;; Returns the paint that a row is.
+(func (grad-paint [row i32]) -> paint
+  (if row
+      (bit-or (shl paint-gradient 32) (i64-u (shr-u (- row extras) 2)))
+      0))
+
+;; (linear-gradient x0 y0 x1 y1 color ...) is a paint that spreads the
+;; colors from (x0, y0) to (x1, y1); (radial-gradient cx cy r color ...)
+;; spreads them out from a center. Either can go wherever a color can,
+;; and the points are the screen's, not the shape's: two shapes painted
+;; with one gradient match.
+(macro (linear-gradient x0 y0 x1 y1 color ...)
+  (let ([row (grad-begin gradient-linear (dev-x x0) (dev-y y0) (dev-x x1)
+                         (dev-y y1))])
+    (grad-color row color) ...
+    (grad-paint row)))
+
+(macro (radial-gradient cx cy r color ...)
+  (let ([row (grad-begin gradient-radial (dev-x cx) (dev-y cy) (dev r)
+                         0.0)])
+    (grad-color row color) ...
+    (grad-paint row)))
+
+;;; ---------------------------------------------------------------- text
+;;; The host draws a font's glyphs into an atlas on the GPU, once, at the
+;;; screen's scale, and writes their metrics here; text is then a record
+;;; for each glyph, which the shader covers from the atlas. So far a font
+;;; has ASCII's printing characters, and any other draws as "?".
+
+(const glyph-first 32)
+(const glyph-count 95)
+
+;; A glyph, in device pixels: its box in the atlas; where the box's
+;; left edge is from the pen, and how far its top is above the baseline;
+;; and how far the pen moves.
+(layout glyph
+  [u f32] [v f32] [w f32] [h f32] [left f32] [top f32] [advance f32])
+
+;; What the host writes for a font (host.schwa, font-load).
+(layout font-metrics
+  [ascent f32] [descent f32]
+  [glyphs (bytes (* glyph-count (size-of glyph)))])
+
+;; A font: what was asked for, and what the host made of it. An app
+;; keeps one in a static buffer of font-bytes bytes.
+(layout font
+  [family i32] [px f32] [weight i32]
+  [metrics (bytes (size-of font-metrics))])
+
+(const font-bytes (size-of font))
+
+;; The fonts made so far, to load again when the scale changes. More
+;; than font-most of them is a mistake in the program, and traps.
+(const font-most 16)
+(buffer font-table (* 4 font-most))
+(var font-count i32 0)
+
+(func (font-known? [f i32]) -> i32
+  (for (i 0 font-count)
+    (when (= (i32.load (+ font-table (shl i 2))) f) (return 1)))
+  0)
+
+(func (font-rasterize! [f i32])
+  (font-load (font.family f) (dev (font.px f)) (font.weight f)
+             (font.metrics f)))
+
+;; Makes the font at f: a family by its CSS name, px logical pixels
+;; high, of a CSS weight.
+(func (font-init! [f i32] [family i32] [px f32] [weight i32])
+  (set! (font.family f) family)
+  (set! (font.px f) px)
+  (set! (font.weight f) weight)
+  ;; noted once, however often it is made again
+  (unless (font-known? f)
+    (when (= font-count font-most) (unreachable))
+    (i32.store (+ font-table (shl font-count 2)) f)
+    (inc! font-count))
+  (font-rasterize! f))
+
+;; Returns the glyph of byte c in the metrics at m.
+(func (glyph-of [m i32] [c i32]) -> i32
+  (let ([k (- c glyph-first)])
+    (when (>=u k glyph-count)
+      (set! k (- #\? glyph-first)))
+    (+ (font-metrics.glyphs m) (* k (size-of glyph)))))
+
+;; Returns the width of string s in font f.
+(func (text-width [s i32] [f i32]) -> f32
+  (let ([m (font.metrics f)]
+        [w 0.0])
+    (for (i 0 (str-len s))
+      (inc! w (glyph.advance (glyph-of m (str-byte s i)))))
+    (/ w gfx-scale)))
+
+;; Returns how high a line of font f is: its letters' rise and fall.
+(func (font-height [f i32]) -> f32
+  (let ([m (font.metrics f)])
+    (/ (+ (font-metrics.ascent m) (font-metrics.descent m)) gfx-scale)))
+
+;; Draws the n bytes at `bytes` from x, their line's top at y, and
+;; returns where they end. Each glyph sits on whole device pixels, as
+;; it was drawn into the atlas.
+(func (draw-chars [x f32] [y f32] [bytes i32] [n i32] [p paint] [f i32])
+  -> f32
+  (let ([m (font.metrics f)]
+        [pen (dev-x x)]
+        [baseline (nearest (+ (dev-y y) (font-metrics.ascent m)))])
+    (for (i 0 n)
+      (let ([g (glyph-of m (i32.load8_u (+ bytes i)))]
+            [gx (+ (nearest pen) (glyph.left g))]
+            [gy (- baseline (glyph.top g))])
+        (when (> (glyph.w g) 0.0)
+          (rec! kind-glyph p gx gy (+ gx (glyph.w g)) (+ gy (glyph.h g))
+                (glyph.u g) (glyph.v g)))
+        (inc! pen (glyph.advance g))))
+    (/ (- pen gfx-ox) gfx-scale)))
+
+;; Draws string s from x, its line's top at y, and returns where it
+;; ends.
+(func (draw-text [x f32] [y f32] [s i32] [p paint] [f i32]) -> f32
+  (draw-chars x y (str-span s) p f))
+
+;; Draws string s centered on cx, its line's top at y.
+(func (draw-text-centered [cx f32] [y f32] [s i32] [p paint] [f i32])
+  (drop (draw-text (- cx (/ (text-width s f) 2.0)) y s p f)))
+
+;;; ---------------------------------------------------------------- frames
+
+;; The shader's source, less the constants that it shares with this
+;; file.
+(string-file gfx-wgsl "gfx.wgsl")
+
+;; (wgsl-consts [constant "NAME"] ...) is the lines that give the
+;; shader this file's constants, each by the name the shader has for it.
+(macro (wgsl-consts [value name] ...)
+  (str+ (str+ "const " name ": u32 = " value "u;\n") ...))
+
+;; The shader's source, a string of the module's: this file's constants,
+;; then gfx.wgsl.
+(const gfx-shader-source
+  (str+ (wgsl-consts [kind-box "KIND_BOX"]
+                     [kind-segment "KIND_SEGMENT"]
+                     [kind-polygon "KIND_POLYGON"]
+                     [kind-glyph "KIND_GLYPH"]
+                     [paint-solid "PAINT_SOLID"]
+                     [paint-gradient "PAINT_GRADIENT"]
+                     [gradient-linear "GRADIENT_LINEAR"]
+                     [gradient-radial "GRADIENT_RADIAL"])
+        gfx-wgsl))
+
+;; Readies the GPU to draw records.
+(func (gfx-init)
+  (gpu-shader gfx-shader-source))
+
+;; Sets the screen's scale, and draws the fonts again if it changed.
+(func (gfx-scale! [scale f32])
+  (unless (= scale gfx-scale)
+    (set! gfx-scale scale)
+    (font-reset)
+    (for (i 0 font-count)
+      (font-rasterize! (i32.load (+ font-table (shl i 2)))))))
+
+;; Begins a frame: what is drawn from here on is the frame.
+(func (gfx-begin)
+  (set! rec-top recs)
+  (set! extra-top 0)
+  (set! gfx-ox 0.0)
+  (set! gfx-oy 0.0))
+
+;; Returns how many records the frame has so far.
+(func (gfx-record-count) -> i32
+  (/u (- rec-top recs) (size-of rec)))
+
+;; Sends the frame to the screen, over a screen cleared to a color.
+(func (gfx-present [clear paint])
+  (gpu-submit recs (gfx-record-count) extras extra-top (i32 clear)))

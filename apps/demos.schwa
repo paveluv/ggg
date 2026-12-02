@@ -22,7 +22,11 @@
 
   "galaxy" "Galaxy"
   "Six thousand bodies that pull on one another"
-  "threads, vectors")
+  "threads, vectors"
+
+  "console" "Console"
+  "Schwa typed a statement at a time, built and run as you go"
+  "the compiler, a session")
 
 (const demo-count (/ (size-of demos) (size-of demo)))
 
@@ -172,7 +176,7 @@
       (when (= what pointer-down)
         (open! card)))))
 
-(func (app-key [key i32])
+(func (app-key [key i32] [mods i32])
   (case key
     [(key-down) (set! chosen (rem (+ chosen 1) demo-count))]
     [(key-up) (set! chosen (rem (+ chosen (- demo-count 1)) demo-count))]

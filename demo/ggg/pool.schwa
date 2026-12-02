@@ -1,0 +1,163 @@
+;;; ggg/pool.schwa — work shared out among threads.
+;;;
+;;;   (parallel-for (function range-body f) from to arg)
+;;;
+;;; calls f over the numbers from `from` up to `to`, a piece of them at a
+;;; time, as (f from to arg) for each piece, and returns when all of it
+;;; is done. The pieces are done by the pool's threads and by whoever
+;;; asked, at once and in no order: so f keeps to its own numbers, and
+;;; what the pieces add up to goes through an atomic instruction or a
+;;; lock. f must return, and not throw.
+;;;
+;;;   (pool-start! threads)     starts the pool's threads, if it has none
+;;;   (pool-stop!)              ends them; a pool may be started again,
+;;;                             with another number of them
+;;;
+;;; With no pool started, and in a module whose memory isn't shared,
+;;; whoever asks does all of the work: what is written with parallel-for
+;;; runs anywhere, and sooner where there are threads. Work shared out
+;;; from inside a piece is done by the thread that the piece is on.
+;;;
+;;; A job waits for no thread that isn't at it: the pool's threads take
+;;; pieces as they come to, and one that comes late, or once the job is
+;;; over, is not missed. In a browser a thread doesn't begin until the
+;;; code that started it has returned to the browser, so the first jobs
+;;; there are done by whoever asks, alone.
+;;;
+;;; A thread of the pool takes back its frame memory before each job.
+
+(library (ggg pool)
+  (layer 10)
+  (import (ggg lock) (ggg base) (ggg thread))
+  (export range-body parallel-for pool-start! pool-stop! pool-threads))
+
+(signature (range-body [from i32] [to i32] [arg i32]))
+
+(layout pool
+  [threads i32]                         ; the pool's threads
+  [lock i32]                            ; held by who shares work out
+  [job i32]                             ; counts the jobs; slept on
+  [open i32]                            ; whether the job has pieces left
+  [active i32]                          ; the pool's threads at the job
+  [next i32]                            ; the first number not yet taken
+  [end i32]
+  [piece i32]                           ; the numbers taken at a time
+  [body i32]
+  [arg i32]
+  [round i32])                          ; counts the pools started and
+                                        ; stopped: a thread is of one
+
+(buffer the-pool (size-of pool))
+
+;; A field of the pool that threads read and write at once: its address,
+;; (pool-job) and the like, for the atomic instructions.
+(macro (pool-places field ...)
+  (inline (pool-<field>) -> i32
+    (address-of (pool.<field> the-pool)))
+  ...)
+
+(pool-places job open active next round lock)
+
+;; Whether this thread is at a job already: one of the pool's, or one
+;; that is sharing work out.
+(var at-work i32 0)
+
+;; Takes pieces of the job, and does them, until none is left.
+(func (work!)
+  (let ([end (pool.end the-pool)]
+        [piece (pool.piece the-pool)])
+    (loop more
+      (let ([from (i32.atomic.rmw.add (pool-next) piece)])
+        (when (< from end)
+          (range-body (pool.body the-pool) from (min (+ from piece) end)
+                      (pool.arg the-pool))
+          (br more))))))
+
+;; A thread of the pool: it sleeps until the count of jobs is other than
+;; it last saw, and joins the job if that is still open. It says that it
+;; is at the job before it looks whether the job is open, and whoever
+;; shares the work out closes the job before looking whether anyone is
+;; at it: so one of the two always sees the other, and a job's numbers
+;; are never changed under a thread that is reading them. A thread ends
+;; when the pool's round is no longer the one that it was started in.
+(func (pool-thread [round i32])
+  (set! at-work 1)
+  ;; one fewer than there are, so that a job already begun is joined
+  (let ([seen (- (i32.atomic.load (pool-job)) 1)])
+    (loop next
+      (while (= (i32.atomic.load (pool-job)) seen)
+        (sleep-while (pool-job) seen))
+      (set! seen (i32.atomic.load (pool-job)))
+      (when (= (i32.atomic.load (pool-round)) round)
+        (drop (i32.atomic.rmw.add (pool-active) 1))
+        (when (i32.atomic.load (pool-open))
+          (frame-reset!)
+          (work!))
+        (when (= (i32.atomic.rmw.sub (pool-active) 1) 1)
+          (wake (pool-active) -1))
+        (br next)))))
+
+;; Shares the work out among the pool's threads and this one, in pieces
+;; small enough that a thread that is done early finds more to do. When
+;; every piece is taken the job is closed, and the threads still at a
+;; piece are waited for.
+(func (share-out [body range-body] [from i32] [to i32] [arg i32])
+  (let ([threads (pool.threads the-pool)])
+    (lock! (pool-lock))
+    (set! at-work 1)
+    (set! (pool.body the-pool) body)
+    (set! (pool.arg the-pool) arg)
+    (set! (pool.end the-pool) to)
+    (set! (pool.piece the-pool)
+          (max 1 (/ (- to from) (* 4 (+ threads 1)))))
+    (i32.atomic.store (pool-next) from)
+    (i32.atomic.store (pool-open) 1)
+    (drop (i32.atomic.rmw.add (pool-job) 1))
+    (wake (pool-job) -1)
+    (work!)
+    (i32.atomic.store (pool-open) 0)
+    (loop waiting
+      (let ([active (i32.atomic.load (pool-active))])
+        (when active
+          (sleep-while (pool-active) active)
+          (br waiting))))
+    (set! at-work 0)
+    (unlock! (pool-lock))))
+
+(func (parallel-for [body range-body] [from i32] [to i32] [arg i32])
+  (when (< from to)
+    ;; where memory is not shared, the test is known and there is no
+    ;; sharing out in the module
+    (if (and (shared-memory?) (not at-work) (pool.threads the-pool))
+        (share-out body from to arg)
+        (range-body body from to arg))))
+
+;; Returns how many threads the pool has.
+(func (pool-threads) -> i32
+  (pool.threads the-pool))
+
+;; Starts the pool's threads, if it has none: so many, besides whoever
+;; shares work out. (- (thread-cores) 1) uses the machine. They take
+;; part in the jobs from when they have begun.
+(func (pool-start! [threads i32])
+  (when (shared-memory?)
+    (lock! (pool-lock))
+    (when (= (pool.threads the-pool) 0)
+      (let ([round (+ (i32.atomic.rmw.add (pool-round) 1) 1)])
+        (for (i 0 threads)
+          (thread-start (function thread-body pool-thread) round)))
+      (set! (pool.threads the-pool) threads))
+    (unlock! (pool-lock))))
+
+;; Ends the pool's threads: no job is being done while this has the
+;; pool's lock, and each thread ends as it next wakes, the round being
+;; another.
+(func (pool-stop!)
+  (when (shared-memory?)
+    (lock! (pool-lock))
+    (when (pool.threads the-pool)
+      (set! (pool.threads the-pool) 0)
+      (drop (i32.atomic.rmw.add (pool-round) 1))
+      (drop (i32.atomic.rmw.add (pool-job) 1))
+      (wake (pool-job) -1))
+    (unlock! (pool-lock))))

@@ -14,10 +14,11 @@
 // The session is in a thread of its own (tools/repl-worker.mjs): the
 // compiler, what it builds, and what runs. This thread is the terminal.
 // It sends a statement and writes what comes back, and while the
-// statement runs it still has the keys: ctrl-C stops what runs, and the
-// session goes on with all it had. That is the word that a module which
-// is interruptible looks at (schwa/expand.schwa), in the session's
-// memory, which the two threads share: this one raises bit 1 of it.
+// statement runs it still has the keys: ctrl-G, Escape or ctrl-C stops
+// what runs, and the session goes on with all it had. That is the word
+// that a module which is interruptible looks at (schwa/expand.schwa),
+// in the session's memory, which the two threads share: this one raises
+// bit 1 of it.
 import { createInterface } from 'node:readline';
 import { Worker } from 'node:worker_threads';
 import { read } from './session.mjs';
@@ -80,10 +81,17 @@ function interrupt() {
 }
 typed.on('SIGINT', interrupt);
 process.on('SIGINT', interrupt);
+// ctrl-G and Escape stop what runs too, as they do in the console
+process.stdin.on('keypress', (_, key) => {
+  if (answered && ((key?.ctrl && key.name === 'g')
+                   || key?.name === 'escape')) {
+    interrupt();
+  }
+});
 
 if (terminal) {
-  console.log(`a session with ${libraries.join(' ')}; ctrl-C stops what `
-              + 'runs, ctrl-D ends it');
+  console.log(`a session with ${libraries.join(' ')}; ctrl-G or Escape `
+              + 'stops what runs, ctrl-D ends it');
   typed.prompt();
 }
 for await (const line of typed) {

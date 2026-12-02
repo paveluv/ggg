@@ -1,0 +1,171 @@
+;;; ggg/map.schwa — a map from whole numbers to whole numbers: ids,
+;;; addresses, whatever a number stands for. It grows as it fills, and
+;;; finding a key looks at a slot or two.
+;;;
+;;;   (map-new who)                 an empty map, in memory `who` gives
+;;;   (map-put! m key value)        sets what key maps to
+;;;   (map-get m key default)       what it maps to, or default
+;;;   (map-has? m key)
+;;;   (map-remove! m key)
+;;;   (map-count m)
+;;;
+;;; To go through a map, places are asked for in turn, in no order that
+;;; means anything, and not while the map is changed:
+;;;
+;;;   (let ([i (map-next m 0)])
+;;;     (while (>= i 0)
+;;;       ... (map-key-at m i) (map-value-at m i) ...
+;;;       (set! i (map-next m (+ i 1)))))
+;;;
+;;; The slots are a table, each a key and its value, which is made twice
+;;; as big when three quarters of it are full. A key's slot is where its
+;;; hash points, or
+;;; the next free one after it; taking a key out moves back the keys that
+;;; had gone past it, so no slot is left to stand for one that is gone.
+
+(library (ggg map)
+  (layer 0)
+  (import (ggg heap))
+  (export map-new map-free! map-put! map-get map-has? map-remove!
+          map-count map-next map-key-at map-value-at))
+
+(layout map
+  [slots i32]
+  [room i32]                            ; how many slots, a power of two
+  [count i32]                           ; how many of them hold a key
+  [who i32]                             ; who gives its memory
+  [has-none i32]                        ; whether map-none is a key
+  [none-value i32])                     ; and what it maps to
+
+(layout map-slot [key i32] [value i32])
+(static-assert (= (size-of map-slot) 8) "a slot is found by shifting 3")
+
+;; What a free slot has for a key. As a key it can't be in a slot, so the
+;; map keeps it apart; going through the map, its place is one past the
+;; slots.
+(const map-none #x80000000)
+
+(inline (map-slot-at [m i32] [i i32]) -> i32
+  (+ (map.slots m) (shl i 3)))
+
+;; Returns `room` free slots.
+(func (map-slots-new [who i32] [room i32]) -> i32
+  (let ([slots (mem-alloc who (shl room 3))])
+    (for (i 0 room)
+      (set! (map-slot.key (+ slots (shl i 3))) map-none))
+    slots))
+
+(func (map-new [who i32]) -> i32
+  (let ([m (mem-alloc who (size-of map))])
+    (set! (map.slots m) (map-slots-new who 8))
+    (set! (map.room m) 8)
+    (set! (map.count m) 0)
+    (set! (map.who m) who)
+    (set! (map.has-none m) 0)
+    (set! (map.none-value m) 0)
+    m))
+
+(func (map-free! [m i32])
+  (mem-free (map.who m) (map.slots m) (shl (map.room m) 3))
+  (mem-free (map.who m) m (size-of map)))
+
+;; Returns where in the table a key belongs, before the table's size is
+;; taken into account: keys that differ little are spread far apart.
+(inline (map-hash [key i32]) -> i32
+  (let ([h (* key #x9e3779b1)])
+    (bit-xor h (shr-u h 15))))
+
+;; Returns the slot that holds key, or the free one where it would go.
+(func (map-find [m i32] [key i32]) -> i32
+  (let ([slots (map.slots m)]
+        [mask (- (map.room m) 1)]
+        [i (bit-and (map-hash key) mask)])
+    (forever
+      (let ([slot (+ slots (shl i 3))])
+        (when (one-of (map-slot.key slot) key map-none)
+          (return slot)))
+      (set! i (bit-and (+ i 1) mask)))))
+
+;; Moves the map to a table of twice the slots.
+(func (map-grow [m i32])
+  (let ([old (map.slots m)]
+        [old-room (map.room m)])
+    (set! (map.room m) (shl old-room 1))
+    (set! (map.slots m) (map-slots-new (map.who m) (map.room m)))
+    (for (i 0 old-room)
+      (let ([from (+ old (shl i 3))]
+            [key (map-slot.key from)])
+        (when (!= key map-none)
+          ;; a slot is its key and its value, moved as one
+          (i64.store (map-find m key) (i64.load from)))))
+    (mem-free (map.who m) old (shl old-room 3))))
+
+(func (map-put! [m i32] [key i32] [value i32])
+  (when (= key map-none)
+    (set! (map.has-none m) 1)
+    (set! (map.none-value m) value)
+    (return))
+  (let ([slot (map-find m key)])
+    (when (= (map-slot.key slot) map-none)
+      ;; a new key: the table stays under three quarters full
+      (when (>u (* 4 (+ (map.count m) 1)) (* 3 (map.room m)))
+        (map-grow m)
+        (set! slot (map-find m key)))
+      (set! (map-slot.key slot) key)
+      (inc! (map.count m)))
+    (set! (map-slot.value slot) value)))
+
+(func (map-get [m i32] [key i32] [default i32]) -> i32
+  (when (= key map-none)
+    (return (select (map.none-value m) default (map.has-none m))))
+  (let ([slot (map-find m key)])
+    (select (map-slot.value slot) default (= (map-slot.key slot) key))))
+
+(func (map-has? [m i32] [key i32]) -> i32
+  (when (= key map-none)
+    (return (map.has-none m)))
+  (= (map-slot.key (map-find m key)) key))
+
+(func (map-remove! [m i32] [key i32])
+  (when (= key map-none)
+    (set! (map.has-none m) 0)
+    (return))
+  (let ([mask (- (map.room m) 1)]
+        [gap (map-find m key)])
+    (when (= (map-slot.key gap) map-none) (return))
+    (dec! (map.count m))
+    ;; each key after the gap, up to the next free slot, moves into the
+    ;; gap if that is no further from where its hash points
+    (let ([i (shr-u (- gap (map.slots m)) 3)]
+          [j i])
+      (forever
+        (set! j (bit-and (+ j 1) mask))
+        (let ([slot (map-slot-at m j)]
+              [after (map-slot.key slot)])
+          (when (= after map-none)
+            (set! (map-slot.key (map-slot-at m i)) map-none)
+            (return))
+          (let ([home (bit-and (map-hash after) mask)])
+            (when (>=u (bit-and (- j home) mask) (bit-and (- j i) mask))
+              (i64.store (map-slot-at m i) (i64.load slot))
+              (set! i j))))))))
+
+(func (map-count [m i32]) -> i32
+  (+ (map.count m) (map.has-none m)))
+
+;; Returns the first place at or after i that holds a key, or -1.
+(func (map-next [m i32] [i i32]) -> i32
+  (while (<u i (map.room m))
+    (when (!= (map-slot.key (map-slot-at m i)) map-none) (return i))
+    (inc! i))
+  (if (and (= i (map.room m)) (map.has-none m)) i -1))
+
+(func (map-key-at [m i32] [i i32]) -> i32
+  (if (= i (map.room m))
+      map-none
+      (map-slot.key (map-slot-at m i))))
+
+(func (map-value-at [m i32] [i i32]) -> i32
+  (if (= i (map.room m))
+      (map.none-value m)
+      (map-slot.value (map-slot-at m i))))

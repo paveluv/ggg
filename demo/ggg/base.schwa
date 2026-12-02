@@ -1,0 +1,219 @@
+;;; ggg/base.schwa — the bottom layer: memory that lasts a frame, and
+;;; strings. Nothing here knows of a host or a screen.
+;;;
+;;; The stack has no collector. Memory is of three kinds, and a library
+;;; says which it means:
+;;;   static   a buffer at a fixed address, laid out as a module is built
+;;;            (buffer, data, a string written in the code);
+;;;   frame    bytes handed out here and taken back all at once, when the
+;;;            next frame begins. Each thread has its own;
+;;;   heap     blocks that are asked for and given back as a program
+;;;            runs, and arenas of them (heap.schwa). A program that
+;;;            needs none has none of it.
+
+(library (ggg base)
+  (layer 0)
+  (import (ggg heap))
+  (export frame-reset! frame-alloc frame-memory! frame-bytes rows
+          frame-mark frame-back!
+          str-len str-byte str-bytes str-room str-span str=? str-is?
+          str-make bytes-hash digits-at digits-most
+          sb-begin sb-byte sb-str sb-int sb-end string-of))
+
+;;; ---------------------------------------------------------------- the frame
+
+(const frame-bytes 65536)
+(buffer frame-arena frame-bytes)
+
+;; A thread's frame memory is its own: where it begins and ends, and
+;; where the next bytes come from. The first thread's is the buffer. A
+;; thread that is started is given another (frame-memory!), since its
+;; variables begin as the module says, and would have it use the first
+;; thread's.
+(var frame-from i32 frame-arena)
+(var frame-end i32 (+ frame-arena frame-bytes))
+(var frame-top i32 frame-arena)
+
+;; Makes the `bytes` bytes at `at` this thread's frame memory.
+(func (frame-memory! [at i32] [bytes i32])
+  (set! frame-from at)
+  (set! frame-end (+ at bytes))
+  (set! frame-top at))
+
+;; Takes back everything the frame handed out.
+(func (frame-reset!)
+  (set! frame-top frame-from))
+
+;; Returns where the frame's memory is taken up to, and takes back what
+;; was handed out since such a mark: for what runs with no frames, or
+;; many times in one, and would use the frame up.
+(func (frame-mark) -> i32
+  frame-top)
+
+(func (frame-back! [mark i32])
+  (set! frame-top mark))
+
+;; Returns the address of n bytes that last until the next frame, at a
+;; multiple of 8. Asking for more than a frame has is a mistake in the
+;; program, and traps.
+(func (frame-alloc [n i32]) -> i32
+  (let ([at (bit-and (+ frame-top 7) -8)])
+    (when (>u (+ at n) frame-end) (unreachable))
+    (set! frame-top (+ at n))
+    at))
+
+;;; ---------------------------------------------------------------- rows
+;;; What there is a great deal of, and is worked on a field at a time, is
+;;; kept by the field and not by the record: a row of floats for each, so
+;;; that four records' worth of one field is a vector.
+
+;; (rows name count field ...) defines rows of `count` floats, among a
+;; library's definitions. For each field there is a buffer,
+;; name-<field>s; the place (name-<field> i) of its i-th float; and the
+;; place (name-<field>4 j) of its j-th four of them, an f32x4.
+(macro (rows name count field ...)
+  (static-assert (= (rem count 4) 0) "a row's floats come in fours")
+  (begin
+    (buffer <name>-<field>s (* 4 count))
+    (macro (<name>-<field> i)
+      (f32.load (+ <name>-<field>s (shl i 2))))
+    (macro (<name>-<field>4 j)
+      (f32x4.load (+ <name>-<field>s (shl j 4)))))
+  ...)
+
+;;; ---------------------------------------------------------------- strings
+;;; A string is an address: its length in bytes there, as a u32, and its
+;;; UTF-8 after it. A string written in the code is one, placed by the
+;;; meta layer.
+
+;; A string's length: a place, which set! sets too.
+(macro (str-len s) (i32.load s))
+
+(inline (str-byte [s i32] [i i32]) -> i32
+  (i32.load8_u offset=4 (+ s i)))
+
+;; Where a string's bytes are.
+(inline (str-bytes [s i32]) -> i32
+  (+ s 4))
+
+;; How much memory a string of n bytes takes.
+(inline (str-room [n i32]) -> i32
+  (+ n 4))
+
+;; Returns where a string's bytes are, and how many: what a function that
+;; takes bytes and their number is given of a string, as in
+;; (bytes-hash (str-span s)).
+(inline (str-span [s i32]) -> (i32 i32)
+  (values (str-bytes s) (str-len s)))
+
+;; Whether string s is the n bytes at `bytes`.
+(func (str-is? [s i32] [bytes i32] [n i32]) -> i32
+  (unless (= n (str-len s)) (return 0))
+  (for (i 0 n)
+    (unless (= (str-byte s i) (i32.load8_u (+ bytes i))) (return 0)))
+  1)
+
+(func (str=? [a i32] [b i32]) -> i32
+  (str-is? a (str-span b)))
+
+;; Returns a string of the n bytes at `bytes`, in memory that `who` gives
+;; (heap.schwa): 0 for the heap, or an arena.
+(func (str-make [who i32] [bytes i32] [n i32]) -> i32
+  (let ([s (mem-alloc who (str-room n))])
+    (set! (str-len s) n)
+    (memory.copy (str-bytes s) bytes n)
+    s))
+
+;; Returns a number that the n bytes at `bytes` always give, and other
+;; bytes seldom do, for a table to find them by (FNV-1a).
+(func (bytes-hash [bytes i32] [n i32]) -> i32
+  (let ([h i32 #x811c9dc5])
+    (for (i 0 n)
+      (set! h (* (bit-xor h (i32.load8_u (+ bytes i))) 16777619)))
+    h))
+
+;;; A string is built at the frame's top, and so lasts the frame. Between
+;;; sb-begin and sb-end nothing else may ask the frame for memory, nor
+;;; begin a string: string-of, below, sees to that itself.
+
+(var sb-at i32 0)                       ; the string being built
+
+(func (sb-begin)
+  (set! sb-at (frame-alloc 4)))
+
+(func (sb-byte [b i32])
+  (when (>=u frame-top frame-end) (unreachable))
+  (i32.store8 frame-top b)
+  (inc! frame-top))
+
+(func (sb-str [s i32])
+  (let ([n (str-len s)])
+    (when (>u (+ frame-top n) frame-end) (unreachable))
+    (memory.copy frame-top (str-bytes s) n)
+    (inc! frame-top n)))
+
+;; The most digits that a number has in decimal: an i64's, without its
+;; sign.
+(const digits-most 20)
+
+;; Writes n in decimal at `at`, n taken as a number without a sign, and
+;; returns how many bytes that is. There must be room for digits-most:
+;; the digits are worked out from the last back, at the room's end, and
+;; then moved to its start. A number that fits an i32 is divided as one,
+;; which is the quicker.
+(func (digits-at [n i64] [at i32]) -> i32
+  (let ([end (+ at digits-most)]
+        [p end])
+    (while (>u n #xffffffff)
+      (let ([tens (/u n 10)])
+        (dec! p)
+        (i32.store8 p (i32 (+ 48 (- n (* tens 10)))))
+        (set! n tens)))
+    (let ([low (i32 n)])
+      (loop next
+        (let ([tens (/u low 10)])
+          (dec! p)
+          (i32.store8 p (+ 48 (- low (* tens 10))))
+          (set! low tens))
+        (br_if next low)))
+    (for (i 0 (- end p))
+      (i32.store8 (+ at i) (i32.load8_u (+ p i))))
+    (- end p)))
+
+(func (sb-int [n i32])
+  (when (< n 0)
+    (sb-byte 45)
+    (set! n (- 0 n)))
+  (when (>u (+ frame-top digits-most) frame-end) (unreachable))
+  (inc! frame-top (digits-at (i64-u n) frame-top)))
+
+;; Returns the string built since sb-begin.
+(func (sb-end) -> i32
+  (i32.store sb-at (- frame-top sb-at 4))
+  sb-at)
+
+;; (string-of part ...) returns a string that lasts the frame, made of
+;; its parts: "text" as it is, (int n) a whole number in decimal, and
+;; (str s) a string. Every part is worked out, in the order written,
+;; before the string is begun: so a part may be a call of what builds a
+;; string itself, or takes the frame's memory some other way.
+(macro (string-of part ...)
+  (string-parts (part ...) ()))
+
+;; (string-parts (part ...) (step ...)): the parts still to work out,
+;; and the steps that write the ones worked out so far.
+(macro string-parts
+  [(string-parts () (step ...))
+   (begin
+     (sb-begin)
+     step ...
+     (sb-end))]
+  [(string-parts (('int n) part ...) (step ...))
+   (let ([it n])
+     (string-parts (part ...) (step ... (sb-int it))))]
+  [(string-parts (('str s) part ...) (step ...))
+   (let ([it s])
+     (string-parts (part ...) (step ... (sb-str it))))]
+  [(string-parts (text part ...) (step ...))
+   (let ([it text])
+     (string-parts (part ...) (step ... (sb-str it))))])

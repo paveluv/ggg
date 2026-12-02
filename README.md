@@ -52,6 +52,19 @@ directory of the demos, which is an app itself (`apps/demos.schwa`): a
 click on a card, or Return, opens that demo, and the browser's Back
 comes back. `?app=name` opens a module straight away.
 
+`?app=console` is a session at a screen: schwa typed a statement at a
+time, built by the compiler, which is in the app, and run as it is
+entered. Return runs a statement whose brackets are closed, and begins
+a new line of one whose brackets aren't; Up brings back the one before.
+The statement is colored as it is read, and the bracket at the cursor
+is lit with its other. Beside the session's lines is what it has
+defined: a click on a definition shows what it was made of, what was
+made of it, and the statement that made it. Escape or Control-G stops
+what runs, and the keys and the screen go on while it runs. It needs a
+browser that can set a call aside (Chrome 137, Firefox 153, Safari 27)
+for that last; in another, the screen waits for what runs, and Escape
+still stops it. See "A session" below.
+
 `?app=fireflies` is a game, which begins as it opens: the mouse or the
 arrow keys move the jar, and the moths set out when it is first moved.
 
@@ -106,9 +119,9 @@ defined twice
 ```
 
 A statement is a definition, an `(import (ggg text))`, or a form to run,
-whose value is written. Ctrl-C stops a statement that is running, and
-the session goes on with all it had. See "A session" below for what it
-is made of.
+whose value is written. Control-G, Escape or Control-C stops a statement
+that is running, and the session goes on with all it had. See "A
+session" below for what it is made of.
 
 `demo/` holds the page and the built modules side by side, kept in the
 repository so that it can be served as it is, with no build: GitHub
@@ -143,14 +156,18 @@ node tools/bench.mjs out/fireflies.wasm
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name: Fireflies, a game; Galaxy, which is
-  there to work the processors; and Demos, the directory of them, which
-  is what the page shows first. A demo is added to it as a row of its
-  table.
+  there to work the processors; Console, a session at a screen, with
+  the compiler in it; and Demos, the directory of them, which is what
+  the page shows first. A demo is added to it as a row of its table.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
-  browser's (`ggg.js`, and `ggg-thread.js` for a thread of it), Node's
-  for what needs no screen (`node.mjs`, `node-thread.mjs`), and a
-  command-line program's where it is made a binary (`program.c`).
-- `demo/`: a built copy of the host's page and the modules, to serve.
+  browser's (`ggg.js`; `ggg-thread.js` for a thread of a module;
+  `ggg-app.js` for a module that runs in a thread of its own, with
+  `ggg-font.js`, its glyphs, and `ggg-session.js`, the host of a
+  session), Node's for what needs no screen (`node.mjs`,
+  `node-thread.mjs`), and a command-line program's where it is made a
+  binary (`program.c`).
+- `demo/`: a built copy of the host's page and the modules, to serve,
+  with the libraries' sources, which the console's compiler reads.
 - `tests/`, `tools/`.
 
 ## Libraries
@@ -222,7 +239,10 @@ leave room between them.
 - **20**: `gfx` (`ggg/gfx.schwa`, `ggg/gfx.wgsl`): drawing, as records,
   and the shader that draws them.
 - **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
-  the frame, and the hooks an app fills. `program`
+  the frame, and the hooks an app fills: to draw, and for the pointer,
+  the wheel, a key with what was held as it went down, and a text that
+  was pasted. An app says what a copy would take, and the host hands
+  that over when one is asked for. `program`
   (`ggg/program.schwa`): the same for a program with no screen, a
   `main` and its arguments.
 - **100 and up**: kits, the libraries for apps to build on, and the
@@ -730,9 +750,32 @@ The terminal's session is in a thread of its own
 two threads share: a session begins with `(interruptible)` and
 `(shared-memory pages)` among its libraries, as a module's top file
 says them, and every piece is then built so. The terminal's thread
-has the keys while a statement runs, and at ctrl-C raises the word
-that the session's code looks at: the statement stops, and says "it
-was stopped".
+has the keys while a statement runs, and at Control-G, Escape or
+Control-C raises the word that the session's code looks at: the
+statement stops, and says "it was stopped".
+
+The console (`apps/console.schwa`) is a session in a browser, and what
+a desktop's will be: an app with the compiler in it, which calls
+`session-begin` and `session-statement` as its own functions, and
+reads the compiler's records for what it shows of the session's
+definitions. The app is interruptible, so the browser's host runs it
+in a thread of its own (`host/ggg-app.js`): the page's thread has the
+GPU and the keys, sends what happens, and draws each frame that comes
+back, its records as the app wrote them. The app can't make a module
+or call into one, so that is its host's (`host/ggg-session.js`, the
+group "session"): handed what the compiler answered, it makes the
+pieces, runs what is to run, and tells the app each line that comes
+of it. The compiler reads the libraries from the tree that the page
+came from.
+
+The app and what it runs share that one thread. The page raises the
+word that the session's code looks at with everything it sends, a key
+or a frame to draw, and the session's host answers the look with a
+promise: the statement waits a turn, in which the app sees to what
+was sent, and then goes on. So the keys and the screen are live while
+a statement runs, and Escape reaches the app, which asks its host to
+stop it. Two long statements can't run at once: what is entered while
+one runs is built at once and run after it.
 
 The compiler that Chez runs has a session too (`meta/piece.ss`,
 `meta/repl.ss`; `node tools/repl.mjs --chez`), and the two are held to
@@ -776,12 +819,13 @@ test takes the one in schwa a seventh of the time.
   file, build as any module does, with every call direct.
 
 Not there yet: threads, since every thread would have to be given
-every piece; a statement that runs while another does; and saving a
-session as a file. A library's function that doesn't build without what
-the session lacks, shared memory for one, is left out, and naming it
-says why. The compiler in schwa keeps all that it makes of a session,
-what a refused statement made too: its memory grows with every
-statement, and is given back when the session ends.
+every piece; a statement that runs while another does; a session's
+code that draws; and saving a session as a file. A library's function
+that doesn't build without what the session lacks, shared memory for
+one, is left out, and naming it says why. The compiler in schwa keeps
+all that it makes of a session, what a refused statement made too: its
+memory grows with every statement, and is given back when the session
+ends.
 
 The collector's types are written in groups, each the types that refer
 to one another: to the engine a type is its group, so a struct is the
@@ -1021,7 +1065,13 @@ changes, so that schwa can keep up.
 - There is one app per module and no windows.
 - WebGPU only: a browser without it shows a note and nothing else.
 - An import can't rename what it brings, or give it a prefix.
-- The browser's host has no files.
+- The browser's host has no files, but for an app that runs in a
+  thread of its own, which reads the tree that its page came from.
+- The console's statement is typed with no undo, and what a copy takes
+  is of the statement or one whole line of the session. Its copy and
+  paste go by the browser's own events, which the tests don't reach.
+- A session's memory, and its compiler's, are never given back while
+  it lasts.
 - A macro stands for code in a function, not for a definition.
 - The compiler in schwa stops at its first mistake, and says only that
   one.

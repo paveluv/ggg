@@ -34,8 +34,12 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa defs) (schwa macro)
-          (schwa expand) (schwa build) (schwa link))
-  (export session-begin session-statement))
+          (schwa expand) (schwa build) (schwa link) (schwa float))
+  (export session-begin session-statement
+          session-defs def-name def-kind-name def-says! def-made-of
+          def-users def-library! def-source! def-unusable def-unit
+          session-own? word-kind
+          word-plain word-defines word-form word-own word-library))
 
 (var session i32 0)                     ; the session's own library
 (var answers i32 0)                     ; the lines to send, a text
@@ -798,7 +802,16 @@
 
 ;; Begins a session, in memory that `who` gives: `text` names the
 ;; libraries that it imports. Returns what it answers: their pieces.
+;; The frame memory that the compiler used on the way, for what it says
+;; of a mistake among other things, is taken back: a session is many
+;; statements, and none of them is a frame's.
 (func (session-begin [who i32] [text i32]) -> i32
+  (let ([mark (frame-mark)]
+        [answer (begin-answer who text)])
+    (frame-back! mark)
+    answer))
+
+(func (begin-answer [who i32] [text i32]) -> i32
   (try
     (compiler-begin! who)
     (set! answers (text-new who))
@@ -814,6 +827,12 @@
 ;; the session answers. After a mistake the rest of the text is left,
 ;; and the answer is the mistake alone.
 (func (session-statement [text i32]) -> i32
+  (let ([mark (frame-mark)]
+        [answer (statement-answer text)])
+    (frame-back! mark)
+    answer))
+
+(func (statement-answer [text i32]) -> i32
   (text-clear! answers)
   (try
     (let ([forms (forms-of text)])
@@ -824,3 +843,164 @@
     (catch (mistake message path line)
       (ex-rest!)
       (return (refusal message path line)))))
+
+
+;;; ---------------------------------------------------------------- shown
+;;; What a session has, for whoever shows it: its own definitions, and
+;;; of each what it is, what it was made of, and what is made of it.
+;;; These are the compiler's records as they are, read and not changed.
+;;; A vector that is returned is made in memory that `who` gives, since
+;;; the compiler's own is never given back.
+
+;; Returns the session's own definitions, in the order they were last
+;; defined in. A layout's fields and a struct's are not among them, nor
+;; what a statement that was only run left: they go with what made them.
+(func (session-defs [who i32]) -> i32
+  (let ([out (vec-new who 4)])
+    (when session
+      (let ([defs (lib.defs session)]
+            [i (map-next (lib.defs session) 0)])
+        (while (>= i 0)
+          (let ([d (map-value-at defs i)])
+            (unless (or (one-of (def.kind d) def-field def-accessor)
+                        (= (str-byte (def-name d) 0) #\%))
+              (vec-push-i32! out d)))
+          (set! i (map-next defs (+ i 1)))))
+      (sort-by-seq! out))
+    out))
+
+(func (def-name [d i32]) -> i32
+  (atom-str c-atoms (def.atom d)))
+
+;; Whether a definition is the session's own, and not a library's.
+(func (session-own? [d i32]) -> i32
+  (= (def.lib d) session))
+
+;; Returns the word that a definition of its kind is written with.
+(func (def-kind-name [d i32]) -> i32
+  (case (def.kind d)
+    [(def-fn)
+     (cond [(fn.inline d) "inline"]
+           [(fn.hooked d) "hook"]
+           [(fn.module d) "host-func"]
+           [else "func"])]
+    [(def-const)
+     (case (konst.born d)
+       [(konst-buffer) "buffer"]
+       [(konst-data) "data"]
+       [else "const"])]
+    [(def-layout) "layout"]
+    [(def-macro) "macro"]
+    [(def-global) "var"]
+    [(def-sig) "signature"]
+    [(def-tag) "tag"]
+    [(def-alias) "alias"]
+    [(def-table) "table"]
+    [(def-elems) "elem-aside"]
+    [(def-struct) "struct"]
+    [(def-array) "array"]
+    [(def-aside) "data-aside"]
+    [(def-memory) "memory"]
+    [else "a definition"]))
+
+;; Writes parameters as they are written: [name type] and so on.
+(func (params-say! [out i32] [n i32] [names i32] [types i32])
+  (for (i 0 n)
+    (when i (text-byte! out #\space))
+    (text-byte! out #\[)
+    (when names
+      (text-str! out (form-name c-forms (i32.load (+ names (shl i 2)))))
+      (text-byte! out #\space))
+    (text-str! out (type-name (i32.load (+ types (shl i 2)))))
+    (text-byte! out #\])))
+
+;; Writes what a definition is, after its name: a function's parameters
+;; and what it returns, a variable's type, a constant's value.
+(func (def-says! [out i32] [d i32])
+  (case (def.kind d)
+    [(def-fn)
+     (params-say! out (fn.params d) (fn.param-names d) (fn.param-types d))
+     (when (fn.result d)
+       (when (fn.params d) (text-byte! out #\space))
+       (text-str! out "-> ")
+       (text-str! out (type-name (fn.result d))))]
+    [(def-global) (text-str! out (type-name (gvar.type d)))]
+    [(def-const)
+     (cond
+       [(!= (konst.state d) konst-ready)
+        (text-int! out (i64 (konst.size d)))
+        (text-str! out " bytes")]
+       [(= (konst.what d) what-whole) (text-int! out (konst.value d))]
+       [(= (konst.what d) what-float)
+        (float-text! c-who out (f64.reinterpret_i64 (konst.value d)))]
+       [else (text-str! out "a string")])]
+    [(def-tag)
+     (params-say! out (tagdef.params d) 0 (tagdef.param-types d))]
+    [else (nop)]))
+
+;; Returns why the session has no use of a function, a string, or 0 if
+;; it has: one that didn't build with what the session has.
+(func (def-unusable [d i32]) -> i32
+  (if (= (def.kind d) def-fn) (fn.unusable d) 0))
+
+;; Returns what a definition was made of, a vector: the definitions that
+;; were looked up as it was built, each once, and each the one of its
+;; name that the session has now.
+(func (def-made-of [who i32] [d i32]) -> i32
+  (let ([out (vec-new who 4)]
+        [uses (def.uses d)])
+    (when uses
+      (for (i 0 (vec-count uses))
+        (let ([used (bit-and (vec-i32 uses i) -2)])
+          (when (= (def.lib used) session)
+            (set! used (map-get (lib.defs session) (def.atom used) 0)))
+          (unless (or (= used 0) (= used d) (seen? out used))
+            (vec-push-i32! out used)))))
+    out))
+
+;; Returns the session's definitions that were made of a definition.
+(func (def-users [who i32] [d i32]) -> i32
+  (let ([out (vec-new who 4)]
+        [all (session-defs who)])
+    (for (i 0 (vec-count all))
+      (let ([e (vec-i32 all i)])
+        (when (and (!= e d) (seen? (def-made-of who e) d))
+          (vec-push-i32! out e))))
+    out))
+
+;; Writes the name of the library that a definition is of, as (ggg base).
+(func (def-library! [out i32] [d i32])
+  (form-write! c-forms out (lib.name (def.lib d))))
+
+;; Returns what stands for the form that made a definition, which is
+;; the same of all that the form made, and still is when the form is
+;; built again; or 0.
+(func (def-unit [d i32]) -> i32
+  (def.unit d))
+
+;; Writes the form that made a definition, as it is written, if the
+;; session has it.
+(func (def-source! [out i32] [d i32])
+  (when (def.unit d)
+    (form-write! c-forms out (unit.form (def.unit d)))))
+
+;; What a word of a statement is to the session, for whoever colors it.
+(consts 0
+  word-plain              ; nothing that the session knows
+  word-defines            ; a word that defines, as func is
+  word-form               ; a form, an operator, a macro or an instruction
+  word-own                ; a name that the session has defined
+  word-library)           ; a name of a library that it imports
+
+(func (word-kind [bytes i32] [n i32]) -> i32
+  (when (= session 0) (return word-plain))
+  (let ([atom (atom-find c-atoms bytes n)]
+        [d 0])
+    (when (< atom 0) (return word-plain))
+    (set! d (lib-ref session atom))
+    (cond
+      [(and d (= (def.lib d) session)) word-own]
+      [(defining-word? atom) word-defines]
+      [(or (own-word? atom) (and d (= (def.kind d) def-macro))) word-form]
+      [d word-library]
+      [else word-plain])))
