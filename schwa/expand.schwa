@@ -1766,6 +1766,7 @@
         [init 0])
     (unless (and (form-list? names) (= (form-length b) 2))
       (oops "a binding of several is [(name ...) form]"))
+    (twice-named! names "a binding names " " twice")
     (set! init (ex (form-car (form-cdr b)) vars 0))
     (let ([(types many) (type-words (node.type init))])
       (unless (and (several? (node.type init)) (= many count))
@@ -1825,6 +1826,23 @@
 ;; (let ([name init] [name type init] [name type] [(name ...) init] ...)
 ;; form ...): each variable is one of the function's, in scope for what
 ;; follows it.
+;; Refuses a list of names that has one twice, with what is said before
+;; the name and after it. _ is no name, where it may be written.
+(func (twice-named! [names i32] [before i32] [after i32])
+  (let ([a names])
+    (while (= (form-kind a) kind-pair)
+      (let ([b (form-cdr a)])
+        (while (= (form-kind b) kind-pair)
+          (when (and (= (form-car a) (form-car b)) (form-id? (form-car a))
+                     (!= (form-atom (form-car a)) w-_))
+            (oops (string-of (str before) (str (name-of (form-car a)))
+                             (str after))))
+          (set! b (form-cdr b))))
+      (set! a (form-cdr a)))))
+
+;; A let's variables are bound one after another, so one of a name that
+;; an earlier one has is a new variable from there on, made of the old
+;; one if it likes: [c (* 1.25 c)]. That is not refused.
 (func (ex-let [form i32] [vars i32] [hint i32]) -> i32
   (let ([bindings (form-car (form-cdr form))]
         [first 0]
@@ -2785,6 +2803,7 @@
                              (str (atom-str c-atoms (def.atom t)))
                              " carries " (int (tagdef.params t)) ", and "
                              (int (form-length names)) " are named")))
+          (twice-named! names "catch: " " names two of the values")
           (ref! t)
           (set! (handler.tag h) t)
           ;; a variable for each value, _ for one that isn't wanted

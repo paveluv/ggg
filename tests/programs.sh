@@ -122,6 +122,34 @@ echo "and builds again what was made of what changed, and no more, in \
 $(grep -c '^> ' tests/depends.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
 
+# a name that is exposed twice, or as the module's memory, is no module
+# that an engine takes: both compilers refuse it, in the same words
+mkdir -p out/twice
+for case in 'f' 'memory'; do
+  {
+    echo '(module (out twice m))'
+    echo '(func (f) -> i32 1)'
+    echo '(func (g) -> i32 2)'
+    echo '(expose "f" f)'
+    echo "(expose \"$case\" g)"
+  } > out/twice/m.schwa
+  by_chez="$(scheme --script meta/build.ss out/twice/m.schwa twice 2>&1 |
+    grep 'Exception' | sed 's/^Exception in schwa: //')" || true
+  by_schwa="$(node tools/run.mjs out/schwac.wasm out/twice/m.schwa \
+    out/twice.wasm 2>&1)" || true
+  case "$by_schwa" in
+    *exposed*) ;;
+    *) echo "FAIL \"$case\" exposed twice is taken: $by_schwa"; exit 1 ;;
+  esac
+  if [ "$by_chez" != "$by_schwa" ]; then
+    echo "FAIL the compilers say of \"$case\" exposed twice:"
+    echo "  $by_chez"
+    echo "  $by_schwa"
+    exit 1
+  fi
+done
+echo "a name is exposed once, and the module's memory is its own"
+
 # what is interruptible: a module, whose every kind of code that goes
 # round is stopped; a session, as ctrl-C stops what it runs; and the
 # compiler itself built so, which must build the compiler as it is

@@ -232,7 +232,7 @@
 ;; If a form fills a hook that was filled before, makes the hook one
 ;; again, and notes how it was.
 (func (ready-hook! [form i32])
-  (when (and (headed? form w-func) (form-cdr form)
+  (when (and (headed? form w-impl) (form-cdr form)
              (= (form-kind (form-car (form-cdr form))) kind-pair)
              (= (form-kind (form-car (form-car (form-cdr form)))) kind-symbol))
     (let ([f (lib-ref session
@@ -425,7 +425,7 @@
       (ex-back!)
       (return 0))))
 
-(func (same-def? [old i32] [new i32]) -> i32
+(impl (same-def? [old i32] [new i32]) -> i32
   (when (!= (def.kind old) (def.kind new)) (return 0))
   (case (def.kind new)
     ;; a function takes the old one's place, and those that call it see
@@ -655,15 +655,16 @@
       (answer-piece! session-label (if (vec-count own) (vec-at own 0) 0)
                      (vec-count own))
       ;; what it defined, in the order it did: the names that are new,
-      ;; those that had a definition and have another now, a hook that
-      ;; was filled before among them, and those that were written as
-      ;; they were, which changes nothing; the hooks it filled that
-      ;; were not; and what was made again with it, of what is not as
-      ;; it was
+      ;; those that had a definition and have another now, and those
+      ;; that were written as they were, which changes nothing; the
+      ;; hooks that it gave a body, which had none of the session's,
+      ;; and those that had; and what was made again with it, of what
+      ;; is not as it was
       (say-defs! "defined " 0 names 0 0 0 -1)
-      (say-defs! "redefined " 0 names 3 0 own-fills 0)
+      (say-defs! "redefined " 0 names 3 0 0 -1)
       (say-defs! "unchanged: " 0 names 4 0 0 -1)
-      (say-defs! "filled " 0 0 0 0 own-fills 1)
+      (say-defs! "implemented " 0 names 5 0 own-fills 1)
+      (say-defs! "reimplemented " 0 names 6 0 own-fills 0)
       (say-defs! "recompiled: " names (vec-count c-session-defs) 1
                  own-fills (vec-count hooks-filled) -1)
       (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0
@@ -678,10 +679,11 @@
 ;; from one to another, and then the hooks that it filled, from one to
 ;; another. `which` says which of the notes: 0, a name that had no
 ;; definition; 3, one that had, and has another now; 4, one that was
-;; written as it was; 1, either of the first two, what is not as it
-;; was; 2, what was taken out and is not there. `fills` says which of
-;; the hooks: 1, those that had not been filled; 0, those that had; -1,
-;; all of them.
+;; written as it was; 5, a hook of the session's own that an impl gave
+;; its first body, and 6, one that had a body; 1, all of those but the
+;; unchanged, what is not as it was; 2, what was taken out and is not
+;; there. `fills` says which of the libraries' hooks: 1, those that had
+;; no body of the session's; 0, those that had; -1, all of them.
 (func (say-defs! [said i32] [from i32] [to i32] [which i32]
                  [fills-from i32] [fills-to i32] [fills i32])
   (let ([shown (vec-new c-who 4)])
@@ -691,8 +693,11 @@
             [new (session-def.new (vec-at c-session-defs i))])
         (when (case which
                 [(0) (and (!= new 0) (= old 0))]
-                [(3) (and (!= new 0) (!= old 0) (!= new old))]
+                [(3) (and (!= new 0) (!= old 0) (!= new old)
+                          (not (body-of-hook? old new)))]
                 [(4) (and (!= new 0) (= new old))]
+                [(5) (and (body-of-hook? old new) (fn.hook old))]
+                [(6) (and (body-of-hook? old new) (= (fn.hook old) 0))]
                 [(1) (and (!= new 0) (!= new old))]
                 [else (and (= new 0)
                            (= (map-get (lib.defs session)
@@ -704,6 +709,13 @@
         (when (or (< fills 0) (= (filled-hook.hook h) fills))
           (say-name! said shown (def.atom (filled-hook.fn h))))))
     (when (vec-count shown) (text-byte! answers 10))))
+
+;; Whether a definition is the body that an impl gave a hook of the
+;; session's own, in place of what the hook was.
+(func (body-of-hook? [old i32] [new i32]) -> i32
+  (and old new (!= new old)
+       (= (def.kind old) def-fn) (fn.hooked old)
+       (= (def.kind new) def-fn) (fn.hooked new) (= (fn.hook new) 0)))
 
 (func (say-name! [said i32] [shown i32] [atom i32])
   (unless (seen? shown atom)

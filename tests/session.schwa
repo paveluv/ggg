@@ -58,7 +58,7 @@ count
 (begin
   (hook (odd? [n i32]) -> i32)
   (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
-(func (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
+(impl (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
 (even? 10)
 (even? 7)
 
@@ -93,9 +93,9 @@ count
 ;; a library's hook is filled, and filled again
 (import (tests fixtures caller))
 (call-twice 3)
-(func (on-call [n i32]) -> i32 (* n 10))
+(impl (on-call [n i32]) -> i32 (* n 10))
 (call-twice 3)
-(func (on-call [n i32]) -> i32 (+ n 1))
+(impl (on-call [n i32]) -> i32 (+ n 1))
 (call-twice 3)
 
 ;; what stops as it runs is said, and the session goes on

@@ -21,9 +21,10 @@
 (define *home* (make-eq-hashtable))
 
 ;; The functions that are called through their place in the table: the
-;; session's own, and the hooks.
+;; session's own, and the hooks, which the compiler notes as each is
+;; declared.
 (define *late* (make-eq-hashtable))
-(define *hooks* (make-eq-hashtable))
+(define *hooks* *declared-hooks*)
 
 (define (late? f)
   (or (hashtable-ref *late* f #f) (hashtable-ref *hooks* f #f)))
@@ -37,14 +38,6 @@
 ;; How many pages the session's memory has for what the compiler lays
 ;; out; the heap's pages come after them.
 (define session-pages 256)
-
-;; Every hook is noted as it is declared: once one is filled, it no
-;; longer says that it was one.
-(let ([hook (hashtable-ref *definers* 'hook #f)])
-  (hashtable-set! *definers* 'hook
-                  (lambda (form)
-                    (hook form)
-                    (hashtable-set! *hooks* (lookup (caadr form)) #t))))
 
 ;; Whether a definition is something that a module holds as it runs,
 ;; and so is in a piece: the rest are the compiler's alone.

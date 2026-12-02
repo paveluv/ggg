@@ -80,8 +80,8 @@ redefined count, bump
   (hook (odd? [n i32]) -> i32)
   (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
 defined odd?, even?
-> (func (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
-redefined odd?
+> (impl (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
+implemented odd?
 > (even? 10)
 1
 > (even? 7)
@@ -131,12 +131,12 @@ defined t
 imported (tests fixtures caller)
 > (call-twice 3)
 3
-> (func (on-call [n i32]) -> i32 (* n 10))
-filled on-call
+> (impl (on-call [n i32]) -> i32 (* n 10))
+implemented on-call
 > (call-twice 3)
 300
-> (func (on-call [n i32]) -> i32 (+ n 1))
-redefined on-call
+> (impl (on-call [n i32]) -> i32 (+ n 1))
+reimplemented on-call
 > (call-twice 3)
 5
 > (func (div [a i32] [b i32]) -> i32 (/ a b))

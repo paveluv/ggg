@@ -41,7 +41,7 @@
    c-table-fns fn-slot! table-used table-used!
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
-   interruptible interruptible!
+   interruptible interruptible! implementing!
    own-memory-given own-memory-given!
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
@@ -1228,12 +1228,29 @@
 
 ;; Defines a name in the library being loaded. It must be new there,
 ;; and none of schwa's own, nor one that an import brought.
+;; Whether the definition being made is a hook's body, said with impl:
+;; any other function of a hook's name is a mistake.
+(var implementing i32 0)
+
+(func (implementing! [yes i32])
+  (set! implementing yes))
+
 (func (lib-define! [atom i32] [d i32] [line i32])
   (let ([old (map-get (lib.scope c-lib) atom 0)]
         [name (atom-str c-atoms atom)])
     (when (or (own-word? atom) (map-has? c-prelude atom))
       (fail-at c-path line
                (string-of (str name) " is schwa's own, and can't be defined")))
+    ;; a function of a hook's name, which is not the hook said again:
+    ;; it would take the hook's place unasked, or be thought to
+    (when (and old (= (def.kind old) def-fn) (fn.hooked old)
+               (= (def.kind d) def-fn) (not implementing)
+               (not (fn.hook d)))
+      (fail-at c-path line
+               (string-of (str name) " is a hook of "
+                          (str (lib-label (def.lib old)))
+                          ": (impl (" (str name) " ...) ...) gives it its "
+                          "body")))
     (when (and old (!= (def.lib old) c-lib))
       (fail-at c-path line
                (string-of (str name) " is imported from "

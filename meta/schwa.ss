@@ -473,6 +473,16 @@
 
 ;; Defines name in the library being loaded, or in schwa itself while
 ;; none is.
+;; The functions that were declared as hooks, each for good: one that
+;; has its body no longer says that it was one. And whether the
+;; definition being made is a hook's body, said with impl: any other
+;; function of a hook's name is a mistake.
+(define *declared-hooks* (make-eq-hashtable))
+(define *implementing* #f)
+
+(define (hook-declared? d)
+  (and (fn? d) (hashtable-ref *declared-hooks* d #f)))
+
 (define (def! name d)
   (cond
     [(not (symbol? name)) (schwa-error "~s is not a name" name)]
@@ -490,6 +500,14 @@
     [(hashtable-ref (lib-scope *lib*) name #f)
      => (lambda (old)
           (cond
+            ;; a function of a hook's name, which is not the hook said
+            ;; again: it would take the hook's place unasked, or be
+            ;; thought to
+            [(and (hook-declared? old) (fn? d) (not *implementing*)
+                  (not (fn-hook? d)))
+             (schwa-error "~s is a hook of ~a: (impl (~s ...) ...) gives \
+                           it its body"
+                          name (lib-label (def-lib old)) name)]
             [(not (eq? (def-lib old) *lib*))
              (schwa-error "~s is imported from ~a, and can't be defined"
                           name (lib-label (def-lib old)))]
@@ -1630,10 +1648,13 @@
 ;; with its init expanded already, as (names #f init-node): init must
 ;; have a value for each name.
 (define (let-several b vars)
+  (let ([names (car b)])
+    (unless (and (list? names) (for-all id? names) (pair? (cdr b))
+                 (null? (cddr b)))
+      (schwa-error "~a is not [(name ...) form]" (short-form b)))
+    (twice-named! names "a binding names " " twice"))
   (let ([names (car b)]
         [init (ex (cadr b) vars #f)])
-    (unless (and (list? names) (for-all id? names) (null? (cddr b)))
-      (schwa-error "~a is not [(name ...) form]" (short-form b)))
     (unless (and (values-type? (node-type init))
                  (= (length (node-type init)) (length names)))
       (schwa-error "~a names ~a values, and is given ~a"
@@ -2958,6 +2979,7 @@
          (unless (= (length names) (length types))
            (schwa-error "catch: ~s carries ~a, and ~a are named"
                         (tagdef-name t) (length types) (length names)))
+         (twice-named! names "catch: " " names two of the values")
          (ref! t)
          (let loop ([names names] [types types] [vars vars] [sets '()])
            (cond
@@ -3606,11 +3628,30 @@
     (schwa-error "~a is not ~a" (short-form form) what)))
 
 (define (parse-params params)
-  (map (lambda (p)
-         (unless (and (list? p) (= (length p) 2) (symbol? (car p)))
-           (schwa-error "a parameter is [name type], not ~s" p))
-         (cons (car p) (resolve-type (cadr p))))
-       params))
+  (let ([parsed (map (lambda (p)
+                       (unless (and (list? p) (= (length p) 2)
+                                    (symbol? (car p)))
+                         (schwa-error "a parameter is [name type], not ~s"
+                                      p))
+                       (cons (car p) (resolve-type (cadr p))))
+                     params)])
+    ;; a name is one parameter's: of two, which would it be
+    (let each ([names (map car parsed)])
+      (unless (null? names)
+        (when (memq (car names) (cdr names))
+          (schwa-error "two parameters are named ~a" (car names)))
+        (each (cdr names))))
+    parsed))
+
+;; Refuses a list of names that has one twice, with what is said before
+;; the name and after it. _ is no name, where it may be written.
+(define (twice-named! names before after)
+  (let each ([names names])
+    (when (pair? names)
+      (when (and (id? (car names)) (not (named? (car names) '_))
+                 (memq (car names) (cdr names)))
+        (schwa-error "~a~a~a" before (id-name (car names)) after))
+      (each (cdr names)))))
 
 ;; Splits what follows a function's head: -> type, then the body. The
 ;; type may be several, of a function that returns several values, or
@@ -3639,26 +3680,45 @@
   (make-fn name params result body *lib* *lib* import hook? (next-seq!)
            *cur-where* #f #f #f '() '()))
 
-;; Defines a function, or fills a hook that an imported library declared:
-;; the hook becomes this library's code, and stays the other's name.
+;; Defines a function.
 (define (def-func! name params rest)
   (let ([params (parse-params params)])
     (let-values ([(result body) (parse-result rest)])
+      (def! name (make-fn* name params result body #f #f)))))
+
+;; Gives a hook its body: the function that a library below declared,
+;; and calls, is this library's code from here on, and stays the other's
+;; name. A hook has one body in a module; a session may say one again,
+;; as it may define anything again.
+(define (def-impl! name params rest)
+  (let ([params (parse-params params)])
+    (let-values ([(result body) (parse-result rest)])
       (let ([old (and (symbol? name) (lookup name))])
-        (if (and old (fn? old) (fn-hook? old)
-                 (not (eq? (fn-lib old) *lib*)))
-            (begin
-              (unless (and (equal? (map cdr params)
-                                   (map cdr (fn-params old)))
-                           (equal? result (fn-result old)))
-                (schwa-error "~s doesn't have its hook's signature" name))
-              (fn-params-set! old params)
-              (fn-body-set! old body)
-              (fn-body-lib-set! old *lib*)
-              (fn-where-set! old *cur-where*)
-              (fn-seq-set! old (next-seq!))
-              (fn-hook?-set! old #f))
-            (def! name (make-fn* name params result body #f #f)))))))
+        (unless (hook-declared? old)
+          (if old
+              (schwa-error "~s is not a hook" name)
+              (schwa-error "~s is not a hook: nothing declares it" name)))
+        (unless (and (equal? (map cdr params) (map cdr (fn-params old)))
+                     (equal? result (fn-result old)))
+          (schwa-error "~s doesn't have its hook's signature" name))
+        (cond
+          ;; a hook of the session's own is defined again, as any name
+          ;; of the session's is, and is a hook still
+          [(and *session-defs* (eq? (fn-lib old) *lib*))
+           (let ([f (make-fn* name params result body #f #f)])
+             (hashtable-set! *declared-hooks* f #t)
+             (fluid-let ([*implementing* #t])
+               (def! name f)))]
+          [(not (fn-hook? old))
+           (schwa-error "the hook ~s has its body already, from ~a"
+                        name (lib-label (fn-body-lib old)))]
+          [else
+           (fn-params-set! old params)
+           (fn-body-set! old body)
+           (fn-body-lib-set! old *lib*)
+           (fn-where-set! old *cur-where*)
+           (fn-seq-set! old (next-seq!))
+           (fn-hook?-set! old #f)])))))
 
 (define (want-head form)
   (want-parts form 1 "(word (name [parameter type] ...) ...)")
@@ -3674,25 +3734,27 @@
 ;; whose calls are written out where they are.
 (define-definer (inline form)
   (want-head form)
-  (let ([old (and (symbol? (caadr form)) (lookup (caadr form)))])
-    (when (and old (fn? old) (fn-hook? old))
-      (schwa-error "~s is a hook, which a func fills: what calls it is \
-                    below, and written already"
-                   (caadr form))))
   (def-func! (caadr form) (cdadr form) (cddr form))
   (hashtable-set! *inline-fns* (lookup (caadr form)) #t))
 
+;; (impl (name [parameter type] ...) -> type form ...) gives a hook its
+;; body. Its parameters' types and what it returns are the hook's.
+(define-definer (impl form)
+  (want-head form)
+  (def-impl! (caadr form) (cdadr form) (cddr form)))
+
 ;; (hook (name [parameter type] ...) -> type default ...) declares a
-;; function that a library above defines, with func: the library below
-;; calls up without naming who answers. With a default body, filling it
-;; is optional.
+;; function that a library above gives its body, with impl: the library
+;; below calls up without naming who answers. With a default body, an
+;; impl of it is optional.
 (define-definer (hook form)
   (want-head form)
   (let ([params (parse-params (cdadr form))])
     (let-values ([(result body) (parse-result (cddr form))])
-      (def! (caadr form)
-            (make-fn* (caadr form) params result (and (pair? body) body) #f
-                      #t)))))
+      (let ([f (make-fn* (caadr form) params result
+                         (and (pair? body) body) #f #t)])
+        (hashtable-set! *declared-hooks* f #t)
+        (def! (caadr form) f)))))
 
 ;; (host-func (name [parameter type] ...) -> type "module" "field") names
 ;; a function that the host provides.
@@ -4305,6 +4367,17 @@
       (schwa-error "~s is a word that defines, and no macro can have its \
                     name"
                    name)))
+  ;; a name is one part of a pattern: of two, which would a template
+  ;; mean
+  (for-each
+   (lambda (rule)
+     (when (and (pair? rule) (pair? (car rule)))
+       (let each ([vars (pattern-vars (cdar rule))])
+         (when (pair? vars)
+           (when (memq (car vars) (cdr vars))
+             (schwa-error "a macro's pattern names ~a twice" (car vars)))
+           (each (cdr vars))))))
+   (if (pair? (cadr form)) (list (cdr form)) (cddr form)))
   (let ([head (cadr form)])
     (if (pair? head)
         (def! (car head)
@@ -4322,6 +4395,9 @@
 ;; (expose "name" function) exports a function to the host.
 (define *exports* '())                  ; (("name" . function) ...)
 
+;; A name is exposed once: the host asks for a thing by it, and an
+;; engine takes no module that gives two things one name. "memory" is
+;; the module's own memory, which every module gives.
 (define (expose! string name)
   (let ([d (lookup name)])
     (unless (and d (or (fn? d) (tagdef? d) (memdef? d) (gvar? d)
@@ -4330,6 +4406,11 @@
                     given: a function, a global, a table, a memory or a \
                     tag"
                    string))
+    (when (equal? string "memory")
+      (schwa-error "\"memory\" is the module's own memory, and nothing \
+                    else is exposed by that name"))
+    (when (assoc string *exports*)
+      (schwa-error "~s is exposed twice" string))
     (set! *exports* (cons (cons string d) *exports*))))
 
 (define-definer (expose form)

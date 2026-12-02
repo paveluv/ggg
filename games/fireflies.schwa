@@ -581,7 +581,7 @@
 
 ;;; ---------------------------------------------------------------- the app
 
-(func (app-init)
+(impl (app-init)
   (font-init! ff-small ff-face 16.0 700)
   (font-init! ff-big ff-face 34.0 700)
   (ff-new screen-w screen-h (i64 (now))))
@@ -589,13 +589,13 @@
 ;; Runs a frame at t: the game moves on by the time since the last frame,
 ;; at most a twentieth of a second, so that it doesn't leap after a
 ;; pause.
-(func (app-frame [t f64])
+(impl (app-frame [t f64])
   (ff-resize! screen-w screen-h)
   (when (>= ff-last 0.0)
     (ff-step! (f32 (min 0.05 (max 0.0 (/ (- t ff-last) 1000.0))))))
   (set! ff-last t))
 
-(func (app-draw [w f32] [h f32])
+(impl (app-draw [w f32] [h f32])
   (ff-draw-sky w h)
   (ff-draw-grass w h)
   (for (i 0 ff-bug-count)
@@ -609,7 +609,7 @@
 
 ;; The jar heads where the pointer is, and is moved; a click begins a
 ;; new game once the jar is broken.
-(func (app-pointer [what i32] [x f32] [y f32] [button i32])
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
   (when (= what pointer-down) (ff-begin!))
   (unless (= what pointer-up)
     (ff-head! x y)
@@ -617,7 +617,7 @@
 
 ;; An arrow key heads the jar one step its way, one step per key repeat;
 ;; Space or Return begins a new game once the jar is broken.
-(func (app-key [key i32] [mods i32])
+(impl (app-key [key i32] [mods i32])
   (case key
     [(key-left key-right key-up key-down)
      (ff-nudge! (case key [(key-left) -1.0] [(key-right) 1.0] [else 0.0])

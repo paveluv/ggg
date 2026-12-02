@@ -5,7 +5,7 @@
 (module (tests args)
   (import (ggg heap) (ggg base) (ggg text) (ggg file) (ggg program)))
 
-(func (main) -> i32
+(impl (main) -> i32
   (let ([out (text-new 0)])
     (for (i 1 (arg-count))
       (text-str! out (arg 0 i))

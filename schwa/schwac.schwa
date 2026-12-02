@@ -25,7 +25,7 @@
         (set! to i)))
     (str-make 0 (+ (str-bytes path) from) (- to from))))
 
-(func (main) -> i32
+(impl (main) -> i32
   (try
     (when (!= (arg-count) 2)
       (fail "schwac takes a file to build and a file to write"))

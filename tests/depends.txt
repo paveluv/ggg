@@ -231,8 +231,8 @@ unchanged: words
 imported (tests fixtures caller)
 > (const scale 10)
 defined scale
-> (func (on-call [n i32]) -> i32 (* n scale))
-filled on-call
+> (impl (on-call [n i32]) -> i32 (* n scale))
+implemented on-call
 > (call-twice 3)
 300
 > (const scale 2)

@@ -136,19 +136,19 @@
 
 ;;; ---------------------------------------------------------------- the app
 
-(func (app-init)
+(impl (app-init)
   (font-init! words "sans-serif" 15.0 600)
   (rng-seed! 20261201)
   (galaxy-new)
   ;; as many threads as the machine runs at once
   (threads! (thread-cores)))
 
-(func (app-frame [t f64])
+(impl (app-frame [t f64])
   (when (>= last 0.0)
     (step! (f32 (min (/ 1.0 30.0) (max 0.0 (/ (- t last) 1000.0))))))
   (set! last t))
 
-(func (app-draw [w f32] [h f32])
+(impl (app-draw [w f32] [h f32])
   (let ([cx (/ w 2.0)]
         [cy (/ h 2.0)]
         [scale (/ (min w h) 640.0)]
@@ -178,7 +178,7 @@
                      "Up, down: twice or half the threads. T: all, or one"
                      (rgb #x8f95b8) words))))
 
-(func (app-key [key i32] [mods i32])
+(impl (app-key [key i32] [mods i32])
   (case key
     [(key-up) (threads! (* threads 2))]
     [(key-down) (threads! (/ threads 2))]

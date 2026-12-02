@@ -71,23 +71,25 @@ The session is an app being written, and what it draws is shown as it
 is changed:
 
 ```scheme
-> (func (app-draw [w f32] [h f32])
+> (impl (app-draw [w f32] [h f32])
     (fill-circle (/ w 2.0) (/ h 2.0) 60.0 (rgb #xffc857)))
-filled app-draw
+implemented app-draw
 > (var x f32 0.5)
 defined x
-> (func (app-frame [t f64])
+> (impl (app-frame [t f64])
     (set! x (+ 0.5 (* 0.35 (sin (f32 (/ t 500.0)))))))
-filled app-frame
-> (func (app-draw [w f32] [h f32])
+implemented app-frame
+> (impl (app-draw [w f32] [h f32])
     (fill-circle (* w x) (/ h 2.0) 60.0 (rgb #xffc857)))
-redefined app-draw
+reimplemented app-draw
 ```
 
 The circle is there at the first of these, and goes from side to side
-from the last; `app-draw` defined again, with another color or another
-shape, is what is drawn from the next frame, and the circle goes on
-from where it was.
+from the last; `app-draw` given another body, with another color or
+another shape, is what is drawn from the next frame, and the circle
+goes on from where it was. `app-draw` and `app-frame` are hooks of the
+shell's, which calls them: `impl` gives a hook its body, where `func`
+defines a function of the session's own.
 
 `?app=fireflies` is a game, which begins as it opens: the mouse or the
 arrow keys move the jar, and the moths set out when it is first moved.
@@ -238,6 +240,16 @@ with a header, and the rest of the file is its definitions:
 - `(import (only library name ...))` and `(except library name ...)`
   choose among a library's exports. Two imports may not give one name
   two meanings.
+- A name means one thing where it is written. Defining one that is
+  imported, or that is defined already, is refused; so are two
+  parameters of one name, two parts of a macro's pattern, two of the
+  names that several values go to or that a catch gives a tag's
+  values, and two things exposed to the host by one name. A function's
+  variable may have any name, a function's or a form's too: it is that
+  variable where a value is read, and the function or the form still
+  where one is called. A `let`'s variables come one after another, so
+  a second of one name is a new variable from there on, as in
+  `[c (* 1.25 c)]`.
 - A library may export what it imports. That is how a kit of several
   files is one library to its users: its main file imports its parts
   and hands their names on.
@@ -275,10 +287,11 @@ leave room between them.
 - **20**: `gfx` (`ggg/gfx.schwa`, `ggg/gfx.wgsl`): drawing, as records,
   and the shader that draws them.
 - **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
-  the frame, and the hooks an app fills: to draw, and for the pointer,
-  the wheel, a key with what was held as it went down, and a text that
-  was pasted. Each hook does nothing until it is defined, so an app
-  defines the ones it has a use for. An app says what a copy would
+  the frame, and the hooks that an app gives their bodies: to draw,
+  and for the pointer, the wheel, a key with what was held as it went
+  down, and a text that was pasted. Each hook does nothing until it
+  has a body, so an app says the ones it has a use for. An app says
+  what a copy would
   take, and the host hands that over when one is asked for. `program`
   (`ggg/program.schwa`): the same for a program with no screen, a
   `main` and its arguments.
@@ -290,8 +303,23 @@ Below them all is the host, `host/ggg.js`. It gives the module a log,
 the time, threads, the GPU and fonts, and a way to leave for another
 app; and it calls the module's `resize`, `init`, `frame`, `pointer`
 and `key`. The rule is about names, and a layer still calls
-up, through a hook: the shell declares `app-draw`, an app defines it,
-and the call between them is a direct one.
+up, through a hook: the shell declares `app-draw`, with `hook`, an app
+gives it its body, with `impl`, and the call between them is a direct
+one.
+
+```scheme
+(hook (app-draw [w f32] [h f32]) (nop))   ; in the shell: what it calls
+
+(impl (app-draw [w f32] [h f32])          ; in an app: what that does
+  (fill-box 0.0 0.0 w h (rgb #x101020)))
+```
+
+A hook is the one function of a library's that code above may write.
+It has one body in a module, and the words say which is which: an
+`impl` of what is no hook is a mistake, so a hook's name spelled wrong
+is found; a `func` of a hook's name is one too, so a helper that
+happens to have the name doesn't become the hook; and a second `impl`
+says where the first is.
 
 A module holds only what its exports to the host reach. Fireflies is
 19.1 KB, about 6 KB of which is the shader's source, and a frame costs
@@ -840,8 +868,9 @@ test takes the one in schwa a seventh of the time.
 - A function of the session's own is called through its place in the
   table: defined again, it is the one that everything calls from then
   on, though its callers were built before it. A hook is called the
-  same way, so a library's hook is filled, and filled again, as the
-  session goes. A library's own functions are called directly: a
+  same way, so a library's hook is given its body with `impl`, and
+  given another, as the session goes. A library's own functions are
+  called directly: a
   library is as its file is.
 - A statement is built whole or not at all. After a mistake the
   session is as it was, and a name that isn't defined is a mistake:
@@ -867,7 +896,9 @@ test takes the one in schwa a seventh of the time.
   makes.
 - What a statement did is said in its answer. A name that had no
   definition is "defined", and one that had is "redefined"; one that
-  was written just as it was is "unchanged", and nothing came of it.
+  was written just as it was is "unchanged", and nothing came of it. A
+  hook that an `impl` gave its body is "implemented", and one that had
+  a body of the session's, "reimplemented".
   After those, "recompiled" names what else was built again because
   of the statement, and "no longer defined" what it took out. A
   function that only has a new body is "redefined" and nothing is

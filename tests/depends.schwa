@@ -144,7 +144,7 @@ b
 ;; a hook of a library's that is filled with what is the session's
 (import (tests fixtures caller))
 (const scale 10)
-(func (on-call [n i32]) -> i32 (* n scale))
+(impl (on-call [n i32]) -> i32 (* n scale))
 (call-twice 3)
 (const scale 2)
 (call-twice 3)

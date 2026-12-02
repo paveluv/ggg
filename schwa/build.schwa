@@ -84,6 +84,12 @@
           (unless (and (= (form-kind one) kind-pair) (= (form-length one) 2)
                        (= (form-kind (form-car one)) kind-symbol))
             (fail-at c-path line "a parameter is [name type]"))
+          ;; a name is one parameter's: of two, which would it be
+          (for (k 0 i)
+            (when (= (i32.load (+ names (shl k 2))) (form-car one))
+              (fail-at c-path line
+                       (string-of "two parameters are named "
+                                  (str (form-name c-forms (form-car one)))))))
           (i32.store (+ names (shl i 2)) (form-car one))
           (i32.store (+ types (shl i 2))
                      (type-named (form-car (form-cdr one)) line)))
@@ -100,45 +106,61 @@
 ;; becomes this library's code, and stays the other's name.
 (func (define-func! [form i32] [line i32])
   (let ([(name params names types result rest) (read-head form line)]
+        [f (fn-new (form-atom name) line params names types result rest)])
+    (set! (fn.inline f) making-inline)
+    (lib-define! (form-atom name) f line)))
+
+;; (inline (name [parameter type] ...) -> type form ...) is a function
+;; whose calls are written out where they are.
+(func (define-inline! [form i32] [line i32])
+  (set! making-inline 1)
+  (define-func! form line)
+  (set! making-inline 0))
+
+;; (impl (name [parameter type] ...) -> type form ...) gives a hook its
+;; body: the function that a library below declared, and calls, is this
+;; library's code from here on, and stays the other's name. Its
+;; parameters' types and what it returns are the hook's. A hook has one
+;; body in a module, so a second impl of it is a mistake; a session may
+;; say one again, as it may define anything again.
+(func (define-impl! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)]
         [atom (form-atom name)]
         [old (lib-ref c-lib atom)])
+    (unless (and old (= (def.kind old) def-fn) (fn.hooked old))
+      (fail-at c-path line
+               (string-of (str (form-name c-forms name))
+                          (if old
+                              " is not a hook"
+                              " is not a hook: nothing declares it"))))
+    (unless (and (= params (fn.params old))
+                 (same-types? types (fn.param-types old) params)
+                 (= result (fn.result old)))
+      (fail-at c-path line
+               (string-of (str (form-name c-forms name))
+                          " doesn't have its hook's signature")))
     (cond
-      [(and old (= (def.kind old) def-fn) (fn.hook old)
-            (!= (fn.lib old) c-lib))
-       (unless (and (= params (fn.params old))
-                    (same-types? types (fn.param-types old) params)
-                    (= result (fn.result old)))
-         (fail-at c-path line
-                  (string-of (str (form-name c-forms name))
-                             " doesn't have its hook's signature")))
+      ;; a hook of the session's own is defined again, as any name of
+      ;; the session's is, and is a hook still
+      [(and c-session-defs (= (fn.lib old) c-lib))
+       (let ([f (fn-new atom line params names types result rest)])
+         (set! (fn.hooked f) 1)
+         (implementing! 1)
+         (lib-define! atom f line)
+         (implementing! 0))]
+      [(= (fn.hook old) 0)
+       (fail-at c-path line
+                (string-of "the hook " (str (form-name c-forms name))
+                           " has its body already, from "
+                           (str (lib-label (fn.body-lib old)))))]
+      [else
        (set! (fn.param-names old) names)
        (set! (fn.body old) rest)
        (set! (fn.body-lib old) c-lib)
        (set! (fn.line old) line)
        (set! (fn.seq old) (next-seq!))
        (set! (fn.hook old) 0)
-       (set! (fn.empty old) 0)]
-      [else
-       (let ([f (fn-new atom line params names types result rest)])
-         (set! (fn.inline f) making-inline)
-         (lib-define! atom f line))])))
-
-;; (inline (name [parameter type] ...) -> type form ...) is a function
-;; whose calls are written out where they are.
-(func (define-inline! [form i32] [line i32])
-  (let ([head (if (form-cdr form) (form-car (form-cdr form)) 0)]
-        [name (if (= (form-kind head) kind-pair) (form-car head) 0)]
-        [old (if (= (form-kind name) kind-symbol)
-                 (lib-ref c-lib (form-atom name))
-                 0)])
-    (when (and old (= (def.kind old) def-fn) (fn.hook old))
-      (fail-at c-path line
-               (string-of (str (form-name c-forms name))
-                          " is a hook, which a func fills: what calls it "
-                          "is below, and written already")))
-    (set! making-inline 1)
-    (define-func! form line)
-    (set! making-inline 0)))
+       (set! (fn.empty old) 0)])))
 
 ;; Whether the function being defined is one that is written out where
 ;; it is called: it says so before it has its name, since a session
@@ -146,9 +168,9 @@
 (var making-inline i32 0)
 
 ;; (hook (name [parameter type] ...) -> type default ...) declares a
-;; function that a library above defines, with func: the library below
-;; calls up without naming who answers. With a default body, filling it
-;; is optional.
+;; function that a library above gives its body, with impl: the library
+;; below calls up without naming who answers. With a default body, an
+;; impl of it is optional.
 (func (define-hook! [form i32] [line i32])
   (let ([(name params names types result rest) (read-head form line)]
         [f (fn-new (form-atom name) line params names types result rest)])
@@ -875,14 +897,29 @@
                   kind-symbol))
     (fail-at c-path line "it is (expose \"name\" function)"))
   (let ([d (lib-ref c-lib (form-atom (form-car (form-cdr (form-cdr form)))))]
-        [e (vec-push! c-exports)])
+        [name (form-str (form-car (form-cdr form)))])
     (unless (and d (one-of (def.kind d) def-fn def-global def-tag def-table
                            def-memory))
       (fail-at c-path line
                (string-of "what is exposed is a function, a global, a "
                           "table, a memory or a tag, defined before")))
-    (set! (export-entry.name e) (form-str (form-car (form-cdr form))))
-    (set! (export-entry.def e) d)))
+    (exposed-once! name line)
+    (let ([e (vec-push! c-exports)])
+      (set! (export-entry.name e) name)
+      (set! (export-entry.def e) d))))
+
+;; A name is exposed once: the host asks for a thing by it, and an
+;; engine takes no module that gives two things one name. "memory" is
+;; the module's own memory, which every module gives.
+(func (exposed-once! [name i32] [line i32])
+  (when (str=? name "memory")
+    (fail-at c-path line
+             (string-of "\"memory\" is the module's own memory, and "
+                        "nothing else is exposed by that name")))
+  (for (i 0 (vec-count c-exports))
+    (when (str=? (export-entry.name (vec-at c-exports i)) name)
+      (fail-at c-path line
+               (string-of "\"" (str name) "\" is exposed twice")))))
 
 ;; (macro (name part ...) template ...) defines a macro of one rule,
 ;; and (macro name [(name part ...) template ...] ...) one of several,
@@ -920,6 +957,20 @@
              (string-of (str (atom-str c-atoms atom))
                         " is a word that defines, and no macro can have "
                         "its name")))
+  ;; a name is one part of a pattern: of two, which would a template
+  ;; mean
+  (let ([r rules])
+    (while r
+      (let ([vars (vec-new c-who 4)])
+        (pattern-vars! (form-cdr (form-car (form-car r))) vars)
+        (for (i 0 (vec-count vars))
+          (for (k 0 i)
+            (when (= (vec-i32 vars k) (vec-i32 vars i))
+              (fail-at c-path line
+                       (string-of "a macro's pattern names "
+                                  (str (form-name c-forms (vec-i32 vars i)))
+                                  " twice"))))))
+      (set! r (form-cdr r))))
   (lib-define! atom (macro-new atom line rules) line))
 
 ;; (export name ...), among the definitions, exports names as the
@@ -946,6 +997,7 @@
   (at-line! line)
   (forms-none!)
   (set! making-inline 0)
+  (implementing! 0)
   (case (form-atom (form-car form))
     [(w-func) (define-func! form line)]
     [(w-expose) (define-expose! form line)]
@@ -960,6 +1012,7 @@
     [(w-consts) (define-consts! form line)]
     [(w-host-func) (define-host-func! form line)]
     [(w-inline) (define-inline! form line)]
+    [(w-impl) (define-impl! form line)]
     [(w-tag) (define-tag! form line)]
     [(w-host-tag) (define-host-tag! form line)]
     [(w-alias) (define-alias! form line)]

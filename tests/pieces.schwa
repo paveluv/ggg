@@ -154,17 +154,34 @@ k
 (begin
   (hook (odd? [n i32]) -> i32)
   (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
-(func (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
+(impl (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
 (even? 10)
 (import (tests fixtures caller))
 (call-twice 3)
-(func (on-call [n i32]) -> i32 (* n 10))
+(impl (on-call [n i32]) -> i32 (* n 10))
 (call-twice 3)
-(func (on-call [n i32] [m i32]) -> i32 n)
-(func (on-call [n i32]) -> i32 (nowhere n))
+(impl (on-call [n i32] [m i32]) -> i32 n)
+(impl (on-call [n i32]) -> i32 (nowhere n))
 (call-twice 3)
-(func (on-call [n i32]) -> i32 (+ n 1))
+(impl (on-call [n i32]) -> i32 (+ n 1))
 (call-twice 3)
+
+;; what is not a hook's body, and what is not a hook; and a name that is
+;; given twice in one place
+(func (on-call [n i32]) -> i32 n)
+(inline (on-call [n i32]) -> i32 n)
+(impl (even? [n i32]) -> i32 n)
+(impl (on-nothing [n i32]) -> i32 n)
+(call-twice 3)
+(func (named-twice [x i32] [x i32]) -> i32 x)
+(macro (part-twice a a) (+ a a))
+(func (a-couple) -> (i32 i32) (values 1 2))
+(func (one-of-them) -> i32 (let ([(a a) (a-couple)]) a))
+(tag (carried-two [a i32] [b i32]))
+(func (caught-twice) -> i32
+  (try (throw carried-two 1 2) 0 (catch (carried-two x x) x)))
+(func (bound-again [x i32]) -> i32 (let ([a x] [a (* 2 a)]) a))
+(bound-again 21)
 
 ;; libraries imported as the session goes, with memories, structs and
 ;; inline functions of their own

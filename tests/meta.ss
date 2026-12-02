@@ -454,11 +454,18 @@
 ;;; ---------------------------------------------------------------- hooks
 
 (check-user "a hook's signature holds" "signature" (list kit)
-  '(func (on-event [what f32]) (nop)))
+  '(impl (on-event [what f32]) (nop)))
 (check-user "a library fills a hook it imports" #f (list kit)
+  '(impl (on-event [what i32]) (nop)))
+(check-user "a hook has one body" "has its body already" (list kit)
+  '(impl (on-event [what i32]) (nop)))
+(check-user "a func of a hook's name is not its body" "gives it its body"
+  (list kit)
   '(func (on-event [what i32]) (nop)))
-(check-user "a hook is filled once" "is imported from" (list kit)
-  '(func (on-event [what i32]) (nop)))
+(check-user "an impl is of a hook" "pick is not a hook" (list kit)
+  '(impl (pick [n i32]) -> i32 n))
+(check-user "and of one that is declared" "nothing declares it" (list kit)
+  '(impl (on-nothing [what i32]) (nop)))
 
 ;;; ---------------------------------------------------------------- types
 
@@ -547,7 +554,31 @@
   '(func (f [n i32]) -> i32 (return_call twice-of n)))
 (library! '(tests meta hooked) '((layer 100) (export on-thing))
   '(hook (on-thing [what i32])))
-(check-user "a hook is not filled inline" "which a func fills"
+;;; ---------------------------------------------------------------- twice
+;;; A name that is given twice in one place means one of two things, and
+;;; which is anyone's guess: it is refused.
+
+(check-user "two parameters have two names" "two parameters are named x"
+  '()
+  '(func (f [x i32] [x i32]) -> i32 x))
+(check-user "and a tag's values" "two parameters are named n" '()
+  '(tag (boom [n i32] [n i32])))
+(check-user "a pattern names a part once" "pattern names a twice" '()
+  '(macro (both a a) (+ a a)))
+(check-user "several values go to several names" "a binding names a twice"
+  '()
+  '(func (two) -> (i32 i32) (values 1 2))
+  '(func (f) -> i32 (let ([(a a) (two)]) a)))
+(check-user "a catch names each value once" "x names two of the values" '()
+  '(tag (pair [a i32] [b i32]))
+  '(func (f) -> i32 (try (throw pair 1 2) 0 (catch (pair x x) x))))
+(check-user "a value that isn't wanted is not a name" #f '()
+  '(tag (pair [a i32] [b i32]))
+  '(func (f) -> i32 (try (throw pair 1 2) 0 (catch (pair _ _) 5))))
+(check-user "a let's variables come one after another" #f '()
+  '(func (f [x i32]) -> i32 (let ([a x] [a (* 2 a)]) a)))
+
+(check-user "a hook's body is not an inline" "gives it its body"
   '((tests meta hooked))
   '(inline (on-thing [what i32])))
 

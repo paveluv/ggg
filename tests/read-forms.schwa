@@ -31,7 +31,7 @@
 
 ;; A mistake, in the arguments or in what is read, is said, and the
 ;; status is 1.
-(func (main) -> i32
+(impl (main) -> i32
   (try
     (when (!= (arg-count) 2)
       (fail "read-forms takes a file to read and a file to write"))

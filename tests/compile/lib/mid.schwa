@@ -11,7 +11,7 @@
 (var calls i32 0)
 
 ;; the hook's parameter has another name here
-(func (scale-of [value f32]) -> f32
+(impl (scale-of [value f32]) -> f32
   (* value 2.0))
 
 (func (doubled [x f32]) -> f32

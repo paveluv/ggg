@@ -787,7 +787,7 @@
 
 ;;; ---------------------------------------------------------------- the app
 
-(func (app-init)
+(impl (app-init)
   (font-init! mono face type-px 400)
   (set! lines (vec-new 0 (size-of line)))
   (set! line-rows (vec-new 0 (size-of row)))
@@ -800,7 +800,7 @@
   (note! "or a form to run, as (twice 21), whose value is written.")
   (note! ""))
 
-(func (app-frame [t f64])
+(impl (app-frame [t f64])
   (set! frame-t t)
   ;; the session begins once there is a frame on the screen
   (when (and (= compiler 0) (> t 0.0))
@@ -818,14 +818,14 @@
       (draw-plain x (+ y line-h) "app-draw, and then define it again:"
                   ink-dim)
       (draw-plain x (+ y (* 2.5 line-h))
-                  "(func (app-draw [w f32] [h f32])" ink-faint)
+                  "(impl (app-draw [w f32] [h f32])" ink-faint)
       (draw-plain x (+ y (* 3.5 line-h))
                   "  (fill-circle (/ w 2.0) (/ h 2.0) 60.0"
                   ink-faint)
       (draw-plain x (+ y (* 4.5 line-h))
                   "               (rgb #xffc857)))" ink-faint))))
 
-(func (app-draw [w f32] [h f32])
+(impl (app-draw [w f32] [h f32])
   (lay! w h)
   (fill-box 0.0 0.0 w h ground)
   (draw-lines)
@@ -844,7 +844,7 @@
 (func (whole?) -> i32
   (and (<= unclosed 0) (not in-string)))
 
-(func (app-key [key i32] [mods i32])
+(impl (app-key [key i32] [mods i32])
   (let ([command (command? mods)]
         [first (= (line-begins cursor) 0)]
         [last (= (line-ends cursor) typed-n)])
@@ -919,7 +919,7 @@
 
 ;; A pasted text goes in at the cursor, as the bytes that a statement
 ;; is made of: its lines, with no tabs, and "?" for what is not ASCII.
-(func (app-paste [text i32])
+(impl (app-paste [text i32])
   (for (i 0 (str-len text))
     (let ([c (str-byte text i)])
       (cond
@@ -932,7 +932,7 @@
         [else (nop)])))
   (typed-changed!))
 
-(func (app-wheel [dx f32] [dy f32])
+(impl (app-wheel [dx f32] [dy f32])
   (let ([rows (i32 (/ dy line-h))]
         [step (if (= (i32 (/ dy line-h)) 0)
                   (if (> dy 0.0) 1 -1)
@@ -954,7 +954,7 @@
         [col (i32 (nearest (/ (- x (text-x)) char-w)))])
     (+ (row.from r) (max 0 (min (row.n r) col)))))
 
-(func (app-pointer [what i32] [x f32] [y f32] [button i32])
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
   (set! pointer-x x)
   (set! pointer-y y)
   (cond

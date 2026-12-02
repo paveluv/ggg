@@ -2,7 +2,7 @@
 ;;; host.
 ;;; It exports the functions that the host calls (the screen's size, a
 ;;; frame, the mouse, a key, the wheel, a text that was pasted), keeps
-;;; the screen, and runs a frame; the app is what fills its hooks. An
+;;; the screen, and runs a frame; the app is its hooks' bodies. An
 ;;; app names no host and no export: it draws when the shell asks.
 ;;;
 ;;; The host calls "resize" first and whenever the screen changes, "init"
@@ -18,7 +18,7 @@
    key-home key-end key-page-up key-page-down key-backspace key-tab
    key-delete
    mod-shift mod-ctrl mod-alt mod-meta command?
-   ;; the hooks an app fills
+   ;; the hooks that an app gives their bodies, each with impl
    app-init app-frame app-draw app-pointer app-key app-wheel app-paste))
 
 (var screen-w f32 0.0)                  ; the screen, in logical pixels

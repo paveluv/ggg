@@ -216,10 +216,10 @@
   (fn-slot-set! new (fn-slot old))
   (set! *table-fns* (map (lambda (f) (if (eq? f old) new f)) *table-fns*)))
 
-;; If a form fills a hook that was filled before, makes the hook one
+;; If a form gives a body to a hook that had one, makes the hook one
 ;; again, and notes how it was.
 (define (ready-hook! form)
-  (when (and (pair? form) (eq? (car form) 'func) (pair? (cdr form))
+  (when (and (pair? form) (eq? (car form) 'impl) (pair? (cdr form))
              (pair? (cadr form)) (symbol? (caadr form)))
     (let ([f (lookup (caadr form))])
       (when (and f (fn? f) (hashtable-ref *hooks* f #f)
@@ -339,21 +339,26 @@
                           sources))
                     '())])
           (answer-piece! session-label (append own again))
-          ;; the names that are new; those that had a definition, a
-          ;; hook that was filled before among them; and the hooks that
-          ;; were not
-          (let* ([names-that
-                  (lambda (had?)
+          ;; the names that are new, and those that had a definition;
+          ;; then the hooks that were given a body, which had none of
+          ;; the session's, and those that had. A hook of the session's
+          ;; own is among its names, and a library's among the hooks
+          ;; that were readied.
+          (let* ([body-of-hook?
+                  (lambda (e)
+                    (and (cadr e) (hook-declared? (cadr e))
+                         (hook-declared? (caddr e))
+                         (not (fn-hook? (caddr e)))))]
+                 [names-that
+                  (lambda (these?)
                     (filter values
-                            (map (lambda (e)
-                                   (and (eq? (and (cadr e) #t) had?)
-                                        (car e)))
+                            (map (lambda (e) (and (these? e) (car e)))
                                  (reverse *session-defs*))))]
                  [hooks-that
-                  (lambda (filled?)
+                  (lambda (had?)
                     (filter values
                             (map (lambda (h)
-                                   (and (eq? (not (list-ref h 6)) filled?)
+                                   (and (eq? (not (list-ref h 6)) had?)
                                         (fn-name (car h))))
                                  (reverse *hooks-filled*))))]
                  [said (lambda (word these)
@@ -361,9 +366,22 @@
                            (answer! "say\t" word " "
                                     (one-line
                                      (format "~{~a~^, ~}" these)))))])
-            (said "defined" (names-that #f))
-            (said "redefined" (append (names-that #t) (hooks-that #t)))
-            (said "filled" (hooks-that #f)))
+            (said "defined" (names-that (lambda (e) (not (cadr e)))))
+            (said "redefined"
+                  (names-that
+                   (lambda (e) (and (cadr e) (not (body-of-hook? e))))))
+            (said "implemented"
+                  (append
+                   (names-that
+                    (lambda (e)
+                      (and (body-of-hook? e) (fn-hook? (cadr e)))))
+                   (hooks-that #f)))
+            (said "reimplemented"
+                  (append
+                   (names-that
+                    (lambda (e)
+                      (and (body-of-hook? e) (not (fn-hook? (cadr e))))))
+                   (hooks-that #t))))
           (when (pair? again)
             (answer! "say\trecompiled: "
                      (one-line (format "~{~a~^, ~}"

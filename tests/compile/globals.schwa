@@ -25,7 +25,7 @@
 
 ;; fills a hook of the library below, with its own name for the
 ;; parameter
-(func (on-event [code i32]) -> i32
+(impl (on-event [code i32]) -> i32
   (inc! count)
   (+ code events))
 

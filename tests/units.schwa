@@ -32,8 +32,8 @@
           (tests fixtures kit)))
 
 ;; The module is an app as far as the shell can tell.
-(func (app-init))
-(func (app-draw [w f32] [h f32])
+(impl (app-init))
+(impl (app-draw [w f32] [h f32])
   (fill-box 0.0 0.0 w h (rgb #x102030)))
 
 ;;; ---------------------------------------------------------------- base

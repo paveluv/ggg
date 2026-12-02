@@ -121,7 +121,7 @@
                        (+ y 19.0) shows
                        (mix (rgb #x8f95b8) (rgb #xeaff9a) k) small)))))
 
-(func (app-draw [w f32] [h f32])
+(impl (app-draw [w f32] [h f32])
   (let ([mid (/ w 2.0)]
         [top (page-top h)]
         [under (+ (card-top h demo-count) 6.0)])
@@ -148,7 +148,7 @@
 
 ;;; ---------------------------------------------------------------- the app
 
-(func (app-init)
+(impl (app-init)
   (font-init! big face 46.0 700)
   (font-init! names face 22.0 700)
   (font-init! small face 15.0 500)
@@ -158,7 +158,7 @@
 ;; Moves each card's light toward where it is going, and forgets a demo
 ;; that was being opened three seconds ago: the page has come back from
 ;; it.
-(func (app-frame [t f64])
+(impl (app-frame [t f64])
   (let ([dt (if (>= last 0.0)
                 (f32 (min 0.05 (max 0.0 (/ (- t last) 1000.0))))
                 0.0)])
@@ -169,14 +169,14 @@
     (when (and (>= opening 0) (> (- (now) opened-at) 3000.0))
       (set! opening -1))))
 
-(func (app-pointer [what i32] [x f32] [y f32] [button i32])
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
   (let ([card (card-at x y)])
     (when (>= card 0)
       (set! chosen card)
       (when (= what pointer-down)
         (open! card)))))
 
-(func (app-key [key i32] [mods i32])
+(impl (app-key [key i32] [mods i32])
   (case key
     [(key-down) (set! chosen (rem (+ chosen 1) demo-count))]
     [(key-up) (set! chosen (rem (+ chosen (- demo-count 1)) demo-count))]

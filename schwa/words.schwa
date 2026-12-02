@@ -31,7 +31,8 @@
   ;; a file's header
   module library layer import export only except internals
   ;; definitions, from func to array
-  func expose const buffer data layout macro var hook signature consts
+  func expose const buffer data layout macro var hook impl signature
+  consts
   host-func inline tag host-tag alias string-file shared-memory start
   test test-trap table host-table elem elem-aside data-aside memory
   host-memory host-var interruptible struct array
