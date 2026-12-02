@@ -363,6 +363,9 @@
                                         ; by its place here
 (var calls i32 0)                       ; which calls which: two numbers
                                         ; for each call that is written
+(var callers i32 0)                     ; of each function, the one that
+                                        ; called it first, or -1
+(var calling i32 -1)                    ; the one being written, or -1
 
 ;; Whether the shader that was last written has a function of a name:
 ;; one that it is made of, which defined again makes it another.
@@ -376,7 +379,18 @@
   (for (k 0 (vec-count fns))
     (when (= (vec-i32 fns k) f) (return k)))
   (vec-push-i32! fns f)
+  (vec-push-i32! callers calling)
   (- (vec-count fns) 1))
+
+;; Writes how the shader comes to have a function: the functions from
+;; one of its two down to that one, each called by the one before it.
+;; A function that is no stage, and is refused, is in the shader only
+;; by these: nothing in how it is defined says shader.
+(func (way-to! [out i32] [number i32])
+  (when (>= (vec-i32 callers number) 0)
+    (way-to! out (vec-i32 callers number))
+    (text-str! out ", "))
+  (text-str! out (atom-str c-atoms (fn.atom (vec-i32 fns number)))))
 
 ;; How many values a function returns, and where their types are.
 (func (results-of [f i32]) -> (i32 i32)
@@ -781,6 +795,7 @@
       (shading-now! 0)
       (in-fn! f)
       (set! cur f)
+      (set! calling number)
       (set! temps 0)
       (set! dead 0)
       (set! jumps 0)
@@ -822,7 +837,12 @@
         (shading-now! 0)
         (interruptible! was-interruptible)
         (in-fn! was-fn)
-        (throw mistake message path line)))
+        ;; and why it is a shader's at all
+        (let ([said (text-new c-who)])
+          (text-str! said message)
+          (text-str! said "\n  it is in the shader by way of ")
+          (way-to! said number)
+          (throw mistake (text->str c-who said) path line))))
     (memory.copy f kept (size-of fn))
     (interruptible! was-interruptible)
     (in-fn! was-fn)))
@@ -877,6 +897,8 @@
     (set! around (vec-new c-who (size-of around-block)))
     (set! fns (vec-new c-who 4))
     (set! calls (vec-new c-who 4))
+    (set! callers (vec-new c-who 4))
+    (set! calling -1)
     ;; what the stages take and give
     (unless (and (> (fn.params vertex) 0)
                  (= (i32.load (fn.param-types vertex)) t-i32))

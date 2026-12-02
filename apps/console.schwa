@@ -587,6 +587,8 @@
         (unless (session-own? d)
           (text-str! t " of ")
           (def-library! t d))
+        ;; and one that the session's shader has runs on the GPU
+        (when (def-shaded? d) (text-str! t ", in the shader"))
         (set! (shown.def x) d)
         (set! (shown.kind x) (def-kind-name d))
         (set! (shown.name x) (def-name d))

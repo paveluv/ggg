@@ -44,6 +44,7 @@
   (export session-begin session-statement session-shading!
           session-defs def-name def-kind-name def-says! def-made-of
           def-users def-library! def-source! def-unusable def-unit
+          def-shaded?
           session-own? session-fills? word-kind
           word-plain word-defines word-form word-own word-library))
 
@@ -640,6 +641,7 @@
         [own (vec-new c-who 4)]
         [names 0]
         [own-fills 0]
+        [reshaded 0]
         [rounds 0])
     (for (i 0 count)
       (i32.store (+ table (shl i 2)) (vec-i32 c-table-fns i)))
@@ -663,7 +665,7 @@
                   (let ([made (rebuilt (vec-i32 units i) d)])
                     (for (k 0 (vec-count made))
                       (vec-push-i32! own (vec-i32 made k))))))))))
-      (reshade!)
+      (set! reshaded (reshade!))
       (answer-piece! session-label (if (vec-count own) (vec-at own 0) 0)
                      (vec-count own))
       ;; what it defined, in the order it did: the names that are new,
@@ -681,6 +683,7 @@
                  own-fills (vec-count hooks-filled) -1)
       (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0
                  -1)
+      (when reshaded (say-shaded!))
       (catch (mistake message path line)
         (undo! table count filled)
         (session-defs! 0)
@@ -880,14 +883,33 @@
           (vec-push-i32! shader-names (def.atom (vec-i32 fills k))))))
     code))
 
-(func (answer-shader!)
+;; Answers the shader if it is not as the host has it, and returns
+;; whether it did.
+(func (answer-shader!) -> i32
   (let ([code (shader-now)])
     (when (and code (not (and shader-said (str=? code shader-said))))
       (set! shader-said code)
       (text-str! answers "shader\twgsl\t")
       (for (i 0 (str-len code))
         (text-hex! answers (i64 (str-byte code i)) 2))
-      (text-byte! answers 10))))
+      (text-byte! answers 10)
+      (return 1))
+    0))
+
+;; Says what of the session's own is in its shader now: those run on
+;; the GPU, by being called from the shader and by nothing they say.
+(func (say-shaded!)
+  (text-str! answers "say\tthe shader is written again")
+  (for (k 0 (vec-count shader-names))
+    (text-str! answers (if k ", " ", with "))
+    (text-str! answers (atom-str c-atoms (vec-i32 shader-names k))))
+  (text-byte! answers 10))
+
+;; Whether a definition of the session's, or a hook that it filled, is a
+;; function that the session's shader has: one that runs on the GPU.
+(func (def-shaded? [d i32]) -> i32
+  (and shader-names (= (def.kind d) def-fn)
+       (seen? shader-names (def.atom d))))
 
 ;; Whether what a statement defined, built again or gave a body is a
 ;; function of the shader's: then the shader is another.
@@ -906,16 +928,16 @@
 ;; what it is made of, and answers it. A statement that leaves it with
 ;; what a GPU can't do is refused, as one is that leaves a function
 ;; unbuilt.
-(func (reshade!)
-  (when (shader-touched?)
-    (try
-      (answer-shader!)
-      (catch (mistake message path line)
-        (let ([said (text-new c-who)])
-          (text-str! said "then the shader no longer builds:")
-          (text-byte! said 10)
-          (text-str! said message)
-          (fail (text->str c-who said)))))))
+(func (reshade!) -> i32
+  (unless (shader-touched?) (return 0))
+  (try
+    (return (answer-shader!))
+    (catch (mistake message path line)
+      (let ([said (text-new c-who)])
+        (text-str! said "then the shader no longer builds:")
+        (text-byte! said 10)
+        (text-str! said message)
+        (fail (text->str c-who said))))))
 
 (func (session-begin [who i32] [text i32]) -> i32
   (let ([mark (frame-mark)]
@@ -932,7 +954,7 @@
     (set! fills (vec-new who 4))
     (set! session (session-lib (forms-of text)))
     (piece-libraries!)
-    (answer-shader!)
+    (drop (answer-shader!))
     (return (text->str who answers))
     (catch (mistake message path line)
       (when (= answers 0) (set! answers (text-new who)))

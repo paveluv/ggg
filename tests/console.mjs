@@ -381,6 +381,12 @@ key(RETURN);
 type('(f32x4 (glow p) 0.25 0.5 1.0))');
 key(RETURN);
 await until('0 implemented app-shade');
+// which is said, with what of the session's own the shader has now:
+// nothing in how those are defined says that they run on the GPU
+await until('0 the shader is written again, with glow, app-shade');
+if (!seen().has.includes('func glow [p f32x2] -> f32, in the shader')) {
+  fail(`glow is not marked as the shader's:\n${seen().has.join('\n')}`);
+}
 if (shaded === shadedWas || !shaded.includes('// glow')
     || !shaded.includes('sin(')) {
   fail('the shader was not written again with the session\'s function');
@@ -398,6 +404,11 @@ shadedWas = shaded;
 type('(func (glow [p f32x2]) -> f32 (f32 (i32.load 64)))');
 key(RETURN);
 await until('1 then the shader no longer builds:');
+// with how the shader comes to have the function that it can't
+if (!seen().lines.some((line) => line.includes(
+  'by way of rec-pixel, shaded-at, app-shade, glow'))) {
+  fail(`the refusal doesn't say the way:\n${seen().lines.join('\n')}`);
+}
 want('a shader that was refused is not sent', shaded === shadedWas, true);
 type('(glow (f32x2 1.0 2.0))');
 key(RETURN);

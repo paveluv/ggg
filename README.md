@@ -1205,6 +1205,23 @@ next frame: so what colors the pixels is changed as it runs, a
 statement at a time. A statement that would leave the shader with what
 a GPU can't do is refused, and changes nothing.
 
+Nothing in how a function is defined says that it runs on the GPU: it
+does when one of the shader's two functions comes to call it, however
+far down. So the session says when that is so, and how:
+
+```
+> (impl (app-shade [p f32x2] [with f32x4]) -> f32x4 ...)
+implemented app-shade
+the shader is written again, with rings, app-shade
+> (func (rings [p f32x2] [t f32]) -> f32 (f32 (i32.load 64)))
+then the shader no longer builds:
+rings: i32.load is not for a shader
+  it is in the shader by way of rec-pixel, shaded-at, app-shade, rings
+```
+
+and the console marks them among what the session has, `in the
+shader`.
+
 ## Memory
 
 The stack has no garbage collector of its own: what a program takes
