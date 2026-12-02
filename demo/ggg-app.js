@@ -30,6 +30,7 @@ let memory;                     // the module's
 let stopped = null;             // why the module stopped, if it has
 let framed = false;             // the frame being made was sent
 let scale = 1;                  // device pixels to one of the screen's
+let clock = null;               // the time, where frames are stepped
 
 // The pane: where it is on the screen, in device pixels, or null while
 // it is not shown; the session's last frame, if the page has not had
@@ -104,11 +105,12 @@ function files(base, string) {
   };
 }
 
-async function begin({ module, memory: given, files: base }) {
+async function begin({ module, memory: given, files: base, stepped }) {
+  if (stepped) clock = 0;
   memory = given;
   const string = (at) => stringAt(memory, at);
   const glyphs = fonts(string, () => memory);
-  const own = threadGroups(module, () => memory, stop);
+  const own = threadGroups(module, () => memory, stop, () => clock);
   const groups = {
     ...own,
     gpu: {
@@ -201,6 +203,7 @@ self.onmessage = ({ data }) => {
         postMessage({ failed: why(e) });
       }
     } else if (data.call === 'frame') {
+      if (clock !== null) [clock] = data.args;
       framed = false;
       call(app.frame, ...data.args);
       if (!framed) postMessage({ idle: true });

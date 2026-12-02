@@ -8,7 +8,25 @@
 //     --do STEPS    what to do before the picture, separated by commas:
 //                   move:X:Y, click:X:Y, key:NAME, wait:MS
 //     --eval JS     JavaScript to run in the page before the steps, where
-//                   ggg.exports is the module's exports
+//                   ggg.exports is the module's exports, and ggg.app
+//                   what an app is sent: ggg.app.key(code, mods). What
+//                   it returns is waited for, if it is a promise
+//     --film FILE   films the app while --eval's JavaScript runs, in
+//                   place of the picture: an MP4, or whatever else
+//                   FILE's name says, which ffmpeg makes of the frames
+//     --fps N       how many frames a second the film has (60)
+//
+// A film is made a frame at a time, on a clock of its own: the app is
+// told that a frame's time has passed, makes the frame, and that is
+// read back as the GPU drew it, however long it took. So the film is
+// the app as it is at that many frames a second, at any size, whatever
+// this machine could show as it happens. What is done in the film
+// waits by the film's clock: film.wait(ms), where it would set a timer.
+// A frame that is read back has nobody's mouse in it, so the film has
+// a pointer of its own, drawn on each frame: film.place(x, y) puts it
+// somewhere, film.move(x, y, ms) takes it to a place over so long, and
+// film.click() clicks where it is. The app is told of each as it is of
+// a mouse.
 //     --page PATH   another page of the tree to load, in place of the
 //                   host's: its text is printed, and a picture taken if
 //                   it runs a module
@@ -44,9 +62,11 @@ const scale = Number(option('scale', 1));
 const steps = option('do', '').split(',').filter(Boolean);
 const page = option('page', null);
 const script = option('eval', null);
+const film = option('film', null);
+const fps = Number(option('fps', 60));
 const app = args[0] ?? 'fireflies';
 const png = args[1] ?? `out/${app}.png`;
-const home = `host/index.html?app=${app}&headless`;
+const home = `host/index.html?app=${app}&headless${film ? '&stepped' : ''}`;
 
 const sleep = (t) => new Promise((done) => setTimeout(done, t));
 
@@ -166,6 +186,144 @@ const picture = `ggg.read().then(({ width, height, data }) => {
   return copy.toDataURL('image/png');
 })`;
 
+// What a film has in the page. film.wait(ms) waits by the film's clock.
+// filmStep(ms) moves the clock on and has the app make the frame, after
+// what was waiting for that time has gone on; filmFrame(ms) does too,
+// and returns the frame as a JPEG in base64, after "1" if what is done
+// in the film is over, or "0". The pointer is in the page's pixels, and
+// is drawn on a frame once it has been put somewhere: an arrow, and
+// for a third of a second after a click a ring that widens.
+const filming = `(() => {
+  const copy = document.createElement('canvas');
+  let pen = null;
+  let now = 0;
+  let waits = [];
+  const pointer = { x: 0, y: 0, seen: false, clicked: -1000 };
+  const arrow = [[0, 0], [0, 16.5], [4.2, 12.6], [7.2, 19.2], [9.9, 18],
+                 [6.9, 11.6], [12.4, 11.6]];
+  window.film = {
+    over: false,
+    wait: (ms) => new Promise((done) => waits.push({ at: now + ms, done })),
+    place(x, y) {
+      Object.assign(pointer, { x, y, seen: true });
+      ggg.app.pointer(0, x, y, 0);
+    },
+    // slowly away, quickly across, and slowly in
+    async move(x, y, ms = 700) {
+      const from = { x: pointer.x, y: pointer.y };
+      const began = now;
+      pointer.seen = true;
+      while (now - began < ms) {
+        const part = (now - began) / ms;
+        const eased = part * part * (3 - 2 * part);
+        film.place(from.x + (x - from.x) * eased,
+                   from.y + (y - from.y) * eased);
+        await film.wait(1);
+      }
+      film.place(x, y);
+    },
+    async click() {
+      pointer.clicked = now;
+      ggg.app.pointer(1, pointer.x, pointer.y, 0);
+      await film.wait(90);
+      ggg.app.pointer(2, pointer.x, pointer.y, 0);
+    },
+  };
+  // Draws the pointer on the frame, k of the frame's pixels to one of
+  // the page's.
+  const point = (k) => {
+    const since = now - pointer.clicked;
+    if (since < 330) {
+      pen.beginPath();
+      pen.arc(pointer.x * k, pointer.y * k, (5 + 15 * since / 330) * k,
+              0, 2 * Math.PI);
+      pen.strokeStyle = 'rgba(255, 255, 255, ' + (1 - since / 330) + ')';
+      pen.lineWidth = 2 * k;
+      pen.stroke();
+    }
+    pen.save();
+    pen.translate(pointer.x * k, pointer.y * k);
+    pen.scale(1.15 * k, 1.15 * k);
+    pen.beginPath();
+    arrow.forEach(([x, y], i) => (i ? pen.lineTo(x, y) : pen.moveTo(x, y)));
+    pen.closePath();
+    pen.shadowColor = 'rgba(0, 0, 0, 0.6)';
+    pen.shadowBlur = 3 * k;
+    pen.shadowOffsetY = k;
+    pen.fillStyle = '#fff';
+    pen.fill();
+    pen.shadowColor = 'transparent';
+    pen.lineJoin = 'round';
+    pen.lineWidth = 1.2;
+    pen.strokeStyle = '#111';
+    pen.stroke();
+    pen.restore();
+  };
+  window.filmStep = async (ms) => {
+    now += ms;
+    const due = waits.filter((w) => w.at <= now);
+    waits = waits.filter((w) => w.at > now);
+    for (const w of due) w.done();
+    // what waited does what it does next, before the frame is made
+    await new Promise((turn) => setTimeout(turn, 0));
+    await ggg.step(now);
+  };
+  window.filmFrame = async (ms) => {
+    const read = ggg.read();
+    await filmStep(ms);
+    const f = await read;
+    if (!pen) {
+      copy.width = f.width;
+      copy.height = f.height;
+      pen = copy.getContext('2d');
+    }
+    pen.putImageData(new ImageData(f.data, f.width, f.height), 0, 0);
+    if (pointer.seen) point(f.width / innerWidth);
+    return (film.over ? '1' : '0')
+      + copy.toDataURL('image/jpeg', 0.97).split(',')[1];
+  };
+})()`;
+
+// Films the app while `script` runs in its page: a second of the app
+// first, which is not in the film, and then a frame at a time, each
+// handed to ffmpeg as it is made.
+async function makeFilm() {
+  const run = async (expression) => {
+    const made = await send('Runtime.evaluate',
+                            { expression, awaitPromise: true });
+    if (made.exceptionDetails) {
+      throw new Error(`the film: ${made.exceptionDetails.text}`);
+    }
+    return made.result.value;
+  };
+  await run(filming);
+  for (let i = 0; i < fps; i++) await run(`filmStep(${1000 / fps})`);
+  const ffmpeg = spawn('ffmpeg', [
+    '-y', '-v', 'error', '-f', 'image2pipe', '-framerate', String(fps),
+    '-c:v', 'mjpeg', '-i', '-', '-pix_fmt', 'yuv420p', '-crf', '16',
+    '-preset', 'slow', '-movflags', '+faststart', film,
+  ], { stdio: ['pipe', 'inherit', 'inherit'] });
+  const ended = new Promise((done, fail) => {
+    ffmpeg.on('error', () => fail(
+      new Error('a film needs ffmpeg, and there is none')));
+    ffmpeg.on('exit', done);
+  });
+  await run(`void Promise.resolve(${script ?? 'null'}).then(
+    () => { film.over = true; },
+    (e) => { film.over = true; console.error(String(e)); })`);
+  let frames = 0;
+  for (;;) {
+    const made = await run(`filmFrame(${1000 / fps})`);
+    const more = ffmpeg.stdin.write(Buffer.from(made.slice(1), 'base64'));
+    if (!more) await new Promise((go) => ffmpeg.stdin.once('drain', go));
+    frames++;
+    if (made[0] === '1') break;
+  }
+  ffmpeg.stdin.end();
+  if (await ended !== 0) throw new Error('ffmpeg made no film');
+  console.log(`${film}: ${frames} frames, ${(frames / fps).toFixed(1)} s`);
+}
+
 let failed = false;
 try {
   const { targetId } = await send('Target.createTarget',
@@ -180,7 +338,9 @@ try {
   await send('Page.navigate',
              { url: `${origin}/${page ?? home}` });
   await sleep(ms);
-  if (script) {
+  if (film) {
+    await makeFilm();
+  } else if (script) {
     const ran = await send('Runtime.evaluate',
                            { expression: script, awaitPromise: true });
     if (ran.exceptionDetails) throw new Error('--eval threw');
@@ -196,7 +356,8 @@ try {
       'document.body.innerText.trim() : "") : document.body.innerText',
   });
   console.log(state.result.value);
-  if (runs.result.value) {
+  // a film is in the picture's place: no frame is made unasked there
+  if (runs.result.value && !film) {
     const shot = await send('Runtime.evaluate',
                             { expression: picture, awaitPromise: true });
     if (!shot.result.value) throw new Error('the page gave no picture');

@@ -1019,9 +1019,10 @@
 
 ;; Returns what stands for the form that made a definition, which is
 ;; the same of all that the form made, and still is when the form is
-;; built again; or 0.
+;; built again, as it is when something that it was made of changes: the
+;; form itself, which is kept. Or 0.
 (func (def-unit [d i32]) -> i32
-  (def.unit d))
+  (if (def.unit d) (unit.form (def.unit d)) 0))
 
 ;; Writes the form that made a definition, as it is written, if the
 ;; session has it.

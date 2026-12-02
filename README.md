@@ -59,13 +59,13 @@ the statement being typed: Return runs a statement whose brackets are
 closed, and begins a new line of one whose brackets aren't; Up brings
 back the one before. The statement is colored as it is read, and the
 bracket at the cursor is lit with its other. On the right is what the
-session draws, and under that what it has defined: a click on a
-definition shows what it was made of, what was made of it, and the
-statement that made it. Escape or Control-G stops what runs, and the
-keys and the screen go on while it runs. It needs a browser that can
-set a call aside (Chrome 137, Firefox 153, Safari 27) for that last;
-in another, the screen waits for what runs, and Escape still stops it.
-See "A session" below.
+session draws, and under that what it has defined, a hook with the
+library that it is of: a click on a definition shows what it was made
+of, what was made of it, and the statement that made it. Escape or
+Control-G stops what runs, and the keys and the screen go on while it
+runs. It needs a browser that can set a call aside (Chrome 137,
+Firefox 153, Safari 27) for that last; in another, the screen waits
+for what runs, and Escape still stops it. See "A session" below.
 
 The session is an app being written, and what it draws is shown as it
 is changed:
@@ -174,6 +174,15 @@ mouse, press keys, run JavaScript):
 ```bash
 node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
 ```
+
+With `--film` it makes a film of the app, which ffmpeg puts together.
+The film is made a frame at a time, on a clock of its own: the host
+has the app make the frame of a time that it is told (`&stepped`), and
+the frame is read back however long it took. So a film has as many
+frames a second as is asked, 60 unless another number is, at any size,
+though the machine that makes it draws in software and couldn't show
+it so. `tools/console-film.js` is what is done at the console for a
+film of it, and its header the command.
 
 `tools/bench.mjs` times an app's frames under Node, the same game each
 run, so that a change to the sources can be held to what it costs. Its

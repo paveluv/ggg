@@ -19,8 +19,9 @@
 <div id="note"></div>
 <script type="module">
   // Runs a module of the stack full-window: ?app=name picks which, the
-  // directory of them if none is asked for, and &headless draws its
-  // frames where only a test reads them.
+  // directory of them if none is asked for, &headless draws its frames
+  // where only a test reads them, and &stepped makes a frame only when
+  // it is asked for one, at the time it is told (a film is made so).
   import { boot } from './ggg.js';
 
   // Has this site's pages served as isolated from other sites, by a
@@ -60,7 +61,7 @@
     window.ggg = await boot(document.getElementById('screen'),
                             `${modules}/${app}.wasm`,
                             { headless: query.has('headless'), stopped,
-                              files });
+                              stepped: query.has('stepped'), files });
     sessionStorage.removeItem('isolating');
   } catch (e) {
     if (!(e.needsIsolation && await isolate())) {

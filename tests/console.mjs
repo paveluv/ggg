@@ -167,8 +167,14 @@ await until('1 nope is not defined');
 type('(qu');
 key(UP);
 want('the statement before', seen().typed, '(nope 1)');
+// and on through one of two lines, wherever the cursor is in it
 key(UP);
+want('the one before that', seen().typed,
+     '(func (quad [x i32]) -> i32\n  (twice (twice x)))');
+key(UP);
+want('and the one before that', seen().typed, '(twice 21)');
 key(4);                                 // Down
+key(4);
 key(4);
 want('what was being typed', seen().typed, '(qu');
 
@@ -210,6 +216,27 @@ if (!now.about.includes('made of:twice')
     || !now.about.some((line) => line.includes('(twice (twice x))'))) {
   fail(`what is told of quad:\n${now.about.join('\n')}`);
 }
+
+// what is recompiled because of another statement is still shown with
+// the statement that made it
+type('(const base 2)');
+key(RETURN);
+type('(const twice-base (* 2 base))');
+key(RETURN);
+type('(const base 3)');
+key(RETURN);
+now = await until('0 recompiled: twice-base');
+const again = now.has.findIndex((line) => line.startsWith('const twice-base'));
+app.pointer(1, 1100, 463 + 19 * again + 4, 0);
+app.pointer(2, 1100, 463 + 19 * again + 4, 0);
+now = seen();
+if (!now.has.includes('const twice-base 6')
+    || !now.about.includes('made of:base')
+    || !now.about.includes(':(const twice-base (* 2 base))')) {
+  fail(`what is told of twice-base:\n${now.about.join('\n')}`);
+}
+app.pointer(1, 1100, 463 + 19 * again + 4, 0);
+app.pointer(2, 1100, 463 + 19 * again + 4, 0);
 
 // a statement that never ends is stopped, and the session goes on; this
 // thread has its keys and frames meanwhile
@@ -324,7 +351,7 @@ await frameAndTurn();
 want('where the pointer is, to the session', drew.left, 199);
 
 // the hooks that the session gave their bodies are among what it has
-if (!seen().has.includes('hook app-draw [w f32] [h f32]')) {
+if (!seen().has.includes('hook app-draw [w f32] [h f32] of (ggg shell)')) {
   fail(`app-draw is not among what the session has:\n${seen().has.join('\n')}`);
 }
 

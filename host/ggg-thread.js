@@ -41,12 +41,14 @@ export function stringAt(memory, at) {
 
 // What every thread of a module is given: a group of the host's
 // functions for each of "host" and "thread" (ggg/host.schwa). `stopped`
-// is told if a thread that this one starts stops.
-export function threadGroups(module, memory, stopped) {
+// is told if a thread that this one starts stops. `clock`, if it is
+// given and returns a time, is the time: of a module whose frames are
+// stepped, each at a time that it is told.
+export function threadGroups(module, memory, stopped, clock) {
   return {
     host: {
       log: (s) => console.log(stringAt(memory(), s)),
-      now: () => performance.timeOrigin + performance.now(),
+      now: () => clock?.() ?? performance.timeOrigin + performance.now(),
       // the tag of what JavaScript throws
       error: WebAssembly.JSTag,
       // what a module that is interruptible asks when the word it looks

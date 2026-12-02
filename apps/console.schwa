@@ -13,7 +13,8 @@
 ;;; statement if its brackets are all closed, and begins a new line of
 ;;; it if not; Shift-Return begins a new line whatever they are, and
 ;;; Control-Return runs it so. Up and Down in the statement's first and
-;;; last lines bring back the statements before. Escape or Control-G
+;;; last lines bring back the statements before, and go on doing so
+;;; whatever lines those have. Escape or Control-G
 ;;; stops what runs. A statement is colored as it is read: the words
 ;;; that define, the forms, the names that the session has, strings,
 ;;; numbers, comments; and the bracket at the cursor is lit with its
@@ -197,8 +198,12 @@
   [of i32]                              ; whose it is: a line's number
   [from i32] [n i32])                   ; its bytes in that text
 
-;; Adds the rows of the n bytes at `bytes` to a vector of rows.
-(func (rows-add! [rows i32] [of i32] [bytes i32] [n i32] [cols i32])
+;; Adds the rows of the n bytes at `bytes` to a vector of rows. With
+;; `words`, a line that is too long is broken after a comma's space, or
+;; failing that after any space, if there is one in the row's second
+;; half.
+(func (rows-add! [rows i32] [of i32] [bytes i32] [n i32] [cols i32]
+                 [words i32])
   (let ([from i32 0])
     (for (i 0 (+ n 1))
       (when (or (= i n) (= (i32.load8_u (+ bytes i)) 10))
@@ -206,6 +211,20 @@
           (loop piece
             (let ([r (vec-push! rows)]
                   [len (min cols (- i at))])
+              (when (and words (< (+ at len) i))
+                (let ([k len]
+                      [spaced 0])
+                  (while (and (> k (shr cols 1))
+                              (not (and (= (i32.load8_u (+ bytes at k -1)) 32)
+                                        (= (i32.load8_u (+ bytes at k -2))
+                                           44))))
+                    (when (and (= spaced 0)
+                               (= (i32.load8_u (+ bytes at k -1)) 32))
+                      (set! spaced k))
+                    (dec! k))
+                  (cond [(> k (shr cols 1)) (set! len k)]
+                        [spaced (set! len spaced)]
+                        [else (nop)])))
               (set! (row.of r) of)
               (set! (row.from r) at)
               (set! (row.n r) len)
@@ -250,7 +269,7 @@
   (let ([before (vec-count line-rows)])
     (while (< rows-lines (vec-count lines))
       (let ([l (vec-at lines rows-lines)])
-        (rows-add! line-rows rows-lines (str-span (line.text l)) cols))
+        (rows-add! line-rows rows-lines (str-span (line.text l)) cols 0))
       (inc! rows-lines))
     (when scroll
       (set! scroll (+ scroll (- (vec-count line-rows) before))))))
@@ -415,6 +434,8 @@
 (var entered i32 0)                     ; a vector of strings
 (var entered-at i32 0)                  ; which is shown; the count, none
 (var draft i32 0)                       ; what was being typed, a string
+(var recalling i32 0)                   ; the last key was Up or Down, and
+                                        ; brought one of them back
 
 (func (typed-is! [s i32])
   (set! typed-n (min (str-len s) typed-most))
@@ -487,6 +508,7 @@
 (var showns i32 0)                      ; a vector of shown
 (var tolds i32 0)                       ; a vector of told
 (var chosen-name i32 0)                 ; the clicked definition's name
+(var reveal i32 0)                      ; it is to be brought into view
 (var panel-scroll i32 0)
 (var panel-cols i32 40)
 
@@ -522,7 +544,10 @@
         [classes (if code (mem-alloc panel (max (str-len s) 1)) 0)])
     (when code
       (drop (classify! (str-bytes s) (str-len s) classes)))
-    (rows-add! rows 0 (str-span s) (max 8 (- panel-cols 2)))
+    ;; code has the panel's width, and what has a word before it the
+    ;; width after the word
+    (rows-add! rows 0 (str-span s)
+               (max 8 (- panel-cols (if code 2 12))) (not code))
     (for (i 0 (vec-count rows))
       (let ([r (vec-at rows i)]
             [x (vec-push! tolds)])
@@ -554,12 +579,21 @@
             [x (vec-push! showns)])
         (text-clear! t)
         (def-says! t d)
+        ;; a hook that the session gave its body is a library's, and
+        ;; which is said after what it is
+        (unless (session-own? d)
+          (text-str! t " of ")
+          (def-library! t d))
         (set! (shown.def x) d)
         (set! (shown.kind x) (def-kind-name d))
         (set! (shown.name x) (def-name d))
         (set! (shown.says x) (text->str panel t))
         ;; and of the one that was clicked, the rest
         (when (and chosen-name (str=? chosen-name (def-name d)))
+          (unless (session-own? d)
+            (text-clear! t)
+            (def-library! t d)
+            (tell! "a hook of" t 0))
           (text-clear! t)
           (names! t (def-made-of panel d))
           (tell! "made of" t 0)
@@ -618,7 +652,7 @@
                              char-w))))
   ;; the statement, and the rows of it that the cursor is among
   (vec-clear! typed-rows)
-  (rows-add! typed-rows 0 typed typed-n cols)
+  (rows-add! typed-rows 0 typed typed-n cols 0)
   (set! typed-shown (min rows-most (vec-count typed-rows)))
   (let ([at (typed-row-of cursor)])
     (set! typed-first
@@ -702,8 +736,16 @@
 
 (func (draw-panel [h f32])
   (let ([x (+ panel-x pad)]
-        [told-h (* (f32 (vec-count tolds)) line-h)]
-        [y (+ panel-top 10.0)])
+        [y (+ panel-top 10.0)]
+        ;; what is told of a definition has what room there is under
+        ;; two rows of the definitions, and no more
+        [told-rows
+         (min (vec-count tolds)
+              (max 0 (- (i32 (/ (- h status-h panel-top 10.0 line-h 6.0
+                                   (* 2.0 pad))
+                                line-h))
+                        2)))]
+        [told-h (* (f32 told-rows) line-h)])
     (fill-box panel-x panel-top panel-w (- h status-h panel-top)
               ground-panel)
     (fill-box panel-x panel-top panel-w 1.0 edge)
@@ -713,6 +755,14 @@
     (set! showns-rows
           (max 1 (i32 (/ (- h status-h showns-top told-h (* 2.0 pad))
                          line-h))))
+    ;; the definition that was clicked stays among those on screen
+    (when reveal
+      (set! reveal 0)
+      (for (k 0 (vec-count showns))
+        (when (and chosen-name
+                   (str=? chosen-name (shown.name (vec-at showns k))))
+          (set! panel-scroll
+                (max (- k (- showns-rows 1)) (min panel-scroll k))))))
     (set! panel-scroll
           (max 0 (min panel-scroll (- (vec-count showns) showns-rows))))
     (when (= (vec-count showns) 0)
@@ -734,10 +784,10 @@
                             (min room (str-len (shown.says s)))
                             ink-dim mono)))))
     ;; what is said of the one that was clicked, at the panel's foot
-    (when (vec-count tolds)
+    (when told-rows
       (let ([top (- h status-h told-h pad)])
         (fill-box panel-x (- top 8.0) panel-w 1.0 edge)
-        (for (k 0 (vec-count tolds))
+        (for (k 0 told-rows)
           (let ([t (vec-at tolds k)]
                 [row-y (+ top (* (f32 k) line-h))])
             (cond
@@ -846,9 +896,14 @@
 
 (impl (app-key [key i32] [mods i32])
   (let ([command (command? mods)]
-        [first (= (line-begins cursor) 0)]
-        [last (= (line-ends cursor) typed-n)])
+        ;; Up in the statement's first line goes to the one before, and
+        ;; Down in its last to the one after. Once one of them has, the
+        ;; next goes on from there wherever the cursor is, in a
+        ;; statement of several lines too, until another key is pressed
+        [first (or (= (line-begins cursor) 0) recalling)]
+        [last (or (= (line-ends cursor) typed-n) recalling)])
     (set! blink-from frame-t)
+    (set! recalling 0)
     (cond
       ;; Escape, or Control-G
       [(or (= key key-escape) (and command (= key 103)))
@@ -873,7 +928,9 @@
               mods)]
       [(= key key-up)
        (if (and first (= (bit-and mods mod-shift) 0))
-           (entered-go! (- entered-at 1))
+           (begin
+             (entered-go! (- entered-at 1))
+             (set! recalling 1))
            (let ([from (line-begins cursor)]
                  [before (line-begins (max 0 (- (line-begins cursor) 1)))])
              (move! (if first
@@ -882,7 +939,9 @@
                     mods)))]
       [(= key key-down)
        (if (and last (= (bit-and mods mod-shift) 0))
-           (entered-go! (+ entered-at 1))
+           (begin
+             (entered-go! (+ entered-at 1))
+             (set! recalling 1))
            (let ([from (line-begins cursor)]
                  [after (+ (line-ends cursor) 1)])
              (move! (if last
@@ -975,6 +1034,7 @@
          (let ([name (shown.name (vec-at showns k))])
            (set! chosen-name
                  (if (and chosen-name (str=? chosen-name name)) 0 name))
+           (set! reveal 1)
            (panel-read!))))]
     ;; the statement: the cursor goes there
     [(>= y (- typed-top 6.0))

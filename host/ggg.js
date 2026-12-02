@@ -48,6 +48,13 @@ const COMMANDS = new Set([
 // from other sites. Where the page isn't, the error thrown has
 // needsIsolation set, for the page to see to it (index.html).
 //
+// With options.stepped, no frame is asked for as the screen is ready
+// for one: state.step(t) has the app make the frame of time t, and
+// returns once it is drawn, and the time that the app is told of is t
+// from then on. So a film is made a frame at a time, each as long in
+// the making as it takes, and is the app as it would be at that many
+// frames a second.
+//
 // A module that stops as it runs, by a trap such as a read outside its
 // memory or by what it throws and doesn't catch, is not called again:
 // what it was at is half done. options.stopped is told why, for the
@@ -87,6 +94,7 @@ export async function boot(canvas, url, options = {}) {
   }
 
   let memory;                   // the module's, if it runs here
+  let clock = null;             // the time, where frames are stepped
   let reader = null;            // who waits for the next frame's pixels
   const state = {
     exports: null,              // the module's, if it runs here
@@ -192,8 +200,12 @@ export async function boot(canvas, url, options = {}) {
   function draw(frame, clear) {
     const channel = (shift) => ((clear >>> shift) & 255) / 255;
     const target = frameTarget();
-    const encoder = device.createCommandEncoder();
-    const pass = encoder.beginRenderPass({
+    // a frame that nobody will see, where frames are only read back and
+    // nobody is reading, is not drawn: its layers are kept as they come,
+    // for the next that is
+    const seen = !options.headless || reader;
+    const encoder = seen && device.createCommandEncoder();
+    const pass = seen && encoder.beginRenderPass({
       colorAttachments: [{
         view: target.createView(),
         clearValue: {
@@ -247,20 +259,22 @@ export async function boot(canvas, url, options = {}) {
           { binding: 2, resource: of.atlas.createView() },
         ],
       });
+      count += of.count;
+      if (!seen) continue;
       pass.setViewport(x, y, w, h, 0, 1);
       pass.setScissorRect(x, y, w, h);
       pass.setPipeline(of.pipeline);
       pass.setBindGroup(0, of.bindGroup);
       pass.setVertexBuffer(0, of.records);
       pass.draw(6, of.count);
-      count += of.count;
     }
+    state.frames++;
+    state.records = count;
+    if (!seen) return;
     pass.end();
     const reading = reader && readBack(encoder, target);
     device.queue.submit([encoder.finish()]);
     reading?.();
-    state.frames++;
-    state.records = count;
   }
 
   // Copies the frame on `target` to a buffer as part of the frame's
@@ -346,7 +360,7 @@ export async function boot(canvas, url, options = {}) {
     }
     const glyphs = fonts(string, () => memory);
     const groups = {
-      ...threadGroups(module, () => memory, stop),
+      ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
         shader: (source) => shader('app', string(source)),
         submit: (recordsAt, count, extrasAt, words, clear) => draw([{
@@ -403,18 +417,27 @@ export async function boot(canvas, url, options = {}) {
     const words = [];
     let stops = false;                  // a key stops what runs, from here
     let asked = false;                  // a frame is asked for
-    const send = (what) => {
+    let framed = null;                  // who waits for it to be drawn
+    const raise = () => {
       for (const word of words) Atomics.or(word, 0, 2);
+    };
+    const send = (what) => {
+      raise();
       worker.postMessage(what);
+    };
+    const answered = () => {
+      asked = false;
+      framed?.();
+      framed = null;
     };
     const begun = new Promise((yes, no) => {
       worker.onerror = (e) => no(new Error(e.message));
       worker.onmessage = ({ data }) => {
         if (data.shader) shader(data.layer, data.shader);
         else if (data.frame) {
-          asked = false;
           draw(data.frame.layers, data.frame.clear);
-        } else if (data.idle) asked = false;
+          answered();
+        } else if (data.idle) answered();
         else if (data.offer !== undefined) offered = data.offer;
         else if (data.word) {
           words.push(new Int32Array(data.word.buffer, data.word.at, 1));
@@ -425,7 +448,7 @@ export async function boot(canvas, url, options = {}) {
       };
     });
     worker.postMessage({
-      module, memory,
+      module, memory, stepped: !!options.stepped,
       // where the tree's files are, for a module that reads them
       files: new URL(options.files ?? '..', import.meta.url).href,
     });
@@ -433,16 +456,25 @@ export async function boot(canvas, url, options = {}) {
     return {
       resize: size,
       init: () => { send({ call: 'init', args: [] }); return begun; },
+      // Returns once the frame is drawn, to whoever waits for that.
       frame(t) {
-        if (state.stopped) return;
+        if (state.stopped) return undefined;
         // a frame that is still owed: whatever runs there is to turn
         // to it
         if (asked) {
-          for (const word of words) Atomics.or(word, 0, 2);
-          return;
+          raise();
+          return undefined;
         }
         asked = true;
         send({ call: 'frame', args: [t] });
+        return new Promise((done) => {
+          // and is told so again and again until it has
+          const again = setInterval(raise, 4);
+          framed = () => {
+            clearInterval(again);
+            done();
+          };
+        });
       },
       pointer: (...what) => send({ call: 'pointer', args: what }),
       key(key, held) {
@@ -515,11 +547,18 @@ export async function boot(canvas, url, options = {}) {
     e.preventDefault();
   });
 
-  function frame(t) {
-    app.frame(t);
-    if (!state.stopped) requestAnimationFrame(frame);
+  if (options.stepped) {
+    state.step = async (t) => {
+      clock = t;
+      await app.frame(t);
+    };
+  } else {
+    const frame = (t) => {
+      app.frame(t);
+      if (!state.stopped) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
   // for a test: what the app would be sent
   state.app = app;
   return state;
