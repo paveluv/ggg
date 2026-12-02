@@ -54,16 +54,40 @@ comes back. `?app=name` opens a module straight away.
 
 `?app=console` is a session at a screen: schwa typed a statement at a
 time, built by the compiler, which is in the app, and run as it is
-entered. Return runs a statement whose brackets are closed, and begins
-a new line of one whose brackets aren't; Up brings back the one before.
-The statement is colored as it is read, and the bracket at the cursor
-is lit with its other. Beside the session's lines is what it has
-defined: a click on a definition shows what it was made of, what was
-made of it, and the statement that made it. Escape or Control-G stops
-what runs, and the keys and the screen go on while it runs. It needs a
-browser that can set a call aside (Chrome 137, Firefox 153, Safari 27)
-for that last; in another, the screen waits for what runs, and Escape
-still stops it. See "A session" below.
+entered. The screen is in two. On the left are the session's lines and
+the statement being typed: Return runs a statement whose brackets are
+closed, and begins a new line of one whose brackets aren't; Up brings
+back the one before. The statement is colored as it is read, and the
+bracket at the cursor is lit with its other. On the right is what the
+session draws, and under that what it has defined: a click on a
+definition shows what it was made of, what was made of it, and the
+statement that made it. Escape or Control-G stops what runs, and the
+keys and the screen go on while it runs. It needs a browser that can
+set a call aside (Chrome 137, Firefox 153, Safari 27) for that last;
+in another, the screen waits for what runs, and Escape still stops it.
+See "A session" below.
+
+The session is an app being written, and what it draws is shown as it
+is changed:
+
+```scheme
+> (func (app-draw [w f32] [h f32])
+    (fill-circle (/ w 2.0) (/ h 2.0) 60.0 (rgb #xffc857)))
+filled app-draw
+> (var x f32 0.5)
+defined x
+> (func (app-frame [t f64])
+    (set! x (+ 0.5 (* 0.35 (sin (f32 (/ t 500.0)))))))
+filled app-frame
+> (func (app-draw [w f32] [h f32])
+    (fill-circle (* w x) (/ h 2.0) 60.0 (rgb #xffc857)))
+redefined app-draw
+```
+
+The circle is there at the first of these, and goes from side to side
+from the last; `app-draw` defined again, with another color or another
+shape, is what is drawn from the next frame, and the circle goes on
+from where it was.
 
 `?app=fireflies` is a game, which begins as it opens: the mouse or the
 arrow keys move the jar, and the moths set out when it is first moved.
@@ -253,8 +277,9 @@ leave room between them.
 - **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
   the frame, and the hooks an app fills: to draw, and for the pointer,
   the wheel, a key with what was held as it went down, and a text that
-  was pasted. An app says what a copy would take, and the host hands
-  that over when one is asked for. `program`
+  was pasted. Each hook does nothing until it is defined, so an app
+  defines the ones it has a use for. An app says what a copy would
+  take, and the host hands that over when one is asked for. `program`
   (`ggg/program.schwa`): the same for a program with no screen, a
   `main` and its arguments.
 - **100 and up**: kits, the libraries for apps to build on, and the
@@ -780,6 +805,19 @@ pieces, runs what is to run, and tells the app each line that comes
 of it. The compiler reads the libraries from the tree that the page
 came from.
 
+The session has the shell among its libraries, so its hooks are the
+session's to define: `app-draw`, `app-frame`, `app-pointer`. As it
+draws each frame, the console says where on the screen the session's
+drawing is shown, and the session's host calls the session's shell as
+an app's is called: its size, once its `init`, and then a frame. The
+session's code has the GPU and the fonts as an app has them, with a
+glyph atlas of its own; its frame goes to the page as a second layer,
+which is drawn over the console's in that part of the screen, the
+shader told where the part begins. What the session draws that stops,
+by a trap or at Escape, is said, and is asked for no more frames until
+a statement is entered. The pointer over that part is the session's
+app's.
+
 The app and what it runs share that one thread. The page raises the
 word that the session's code looks at with everything it sends, a key
 or a frame to draw, and the session's host answers the look with a
@@ -838,8 +876,8 @@ test takes the one in schwa a seventh of the time.
   file, build as any module does, with every call direct.
 
 Not there yet: threads, since every thread would have to be given
-every piece; a statement that runs while another does; a session's
-code that draws; and saving a session as a file. A library's function
+every piece; a statement that runs while another does; keys for what
+a session draws; and saving a session as a file. A library's function
 that doesn't build without what the session lacks, shared memory for
 one, is left out, and naming it says why. The compiler in schwa keeps
 all that it makes of a session, what a refused statement made too: its

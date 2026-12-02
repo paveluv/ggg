@@ -12,6 +12,12 @@
 // "session", and exports what the session tells it by: "said", with a
 // kind of line, after the line was written where "room" said, and
 // "ran".
+//
+// What a session draws is a layer of its own, the pane: the session's
+// code has the GPU and fonts as an app has them, its frames are kept
+// here, and the last of them goes to the page with each frame of the
+// app's, to be drawn over it in the part of the screen that the app
+// says.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
 import { fonts } from './ggg-font.js';
@@ -23,6 +29,22 @@ let app;                        // what the module exports
 let memory;                     // the module's
 let stopped = null;             // why the module stopped, if it has
 let framed = false;             // the frame being made was sent
+let scale = 1;                  // device pixels to one of the screen's
+
+// The pane: where it is on the screen, in device pixels, or null while
+// it is not shown; the session's last frame, if the page has not had
+// it; and the session's glyphs.
+const pane = { view: null, fresh: null, glyphs: null };
+
+// Returns the frame's records and then its extras, in bytes of their
+// own, as the page is sent a layer.
+function copied(from, recordsAt, count, extrasAt, words) {
+  const records = count * RECORD_BYTES;
+  const bytes = new Uint8Array(records + words * 4);
+  bytes.set(new Uint8Array(from.buffer, recordsAt, records));
+  bytes.set(new Uint8Array(from.buffer, extrasAt, words * 4), records);
+  return { bytes, recordsAt: 0, count, extrasAt: records, words };
+}
 
 // The module has stopped: nothing of it is called from here on.
 function stop(reason) {
@@ -90,17 +112,22 @@ async function begin({ module, memory: given, files: base }) {
   const groups = {
     ...own,
     gpu: {
-      shader: (source) => postMessage({ shader: string(source) }),
-      // the frame's records and then its extras, in bytes of their own
+      shader: (source) =>
+        postMessage({ shader: string(source), layer: 'app' }),
+      // the app's frame, and over it the pane: the session's last
+      // frame, or only where it is if the page has that frame already
       submit(recordsAt, count, extrasAt, words, clear) {
-        const records = count * RECORD_BYTES;
-        const bytes = new Uint8Array(records + words * 4);
-        bytes.set(new Uint8Array(memory.buffer, recordsAt, records));
-        bytes.set(new Uint8Array(memory.buffer, extrasAt, words * 4), records);
-        const drawn = glyphs.drawn();
-        postMessage({ frame: { bytes, count, words, clear, drawn } },
-                    drawn ? [bytes.buffer, drawn.coverage.buffer]
-                      : [bytes.buffer]);
+        const layers = [{
+          name: 'app', drawn: glyphs.drawn(),
+          ...copied(memory, recordsAt, count, extrasAt, words),
+        }];
+        if (pane.view) {
+          layers.push({ name: 'pane', view: pane.view,
+                        drawn: pane.glyphs?.drawn(), ...pane.fresh });
+          pane.fresh = null;
+        }
+        postMessage({ frame: { layers, clear } }, layers.flatMap(
+          (l) => [l.bytes?.buffer, l.drawn?.coverage.buffer].filter(Boolean)));
         framed = true;
       },
     },
@@ -115,15 +142,35 @@ async function begin({ module, memory: given, files: base }) {
       },
       ran: () => call(app.ran),
       // a piece has this thread's log and time, and the session's own
-      // in place of some
-      imports: (piece, shared, kept) => importsOf(
-        piece, { ...own, ...kept, host: { ...own.host, ...kept.host } },
-        shared),
+      // in place of some; and the GPU and fonts of the pane
+      imports(piece, shared, kept) {
+        const text = (at) => stringAt(shared, at);
+        pane.glyphs ??= fonts(text, () => shared);
+        return importsOf(piece, {
+          ...own, ...kept, host: { ...own.host, ...kept.host },
+          gpu: {
+            shader: (source) =>
+              postMessage({ shader: text(source), layer: 'pane' }),
+            submit(recordsAt, count, extrasAt, words) {
+              pane.fresh = copied(shared, recordsAt, count, extrasAt, words);
+            },
+          },
+          font: { load: pane.glyphs.load, reset: pane.glyphs.reset },
+        }, shared);
+      },
       // the page raises the word with all that it sends, and to stop
       // what runs where this thread can't turn to its keys meanwhile
       word: (buffer, at) =>
         postMessage({ word: { buffer, at, stops: !waits } }),
     }),
+  };
+  // the app says where the pane is as it draws a frame, in the screen's
+  // pixels, and the session is asked for a frame of that size
+  const { pane: frame } = groups.session;
+  groups.session.pane = (x, y, w, h, t) => {
+    pane.view = w >= 1 && h >= 1
+      ? [x * scale, y * scale, w * scale, h * scale] : null;
+    frame(w, h, scale, t);
   };
   const instance = await WebAssembly.instantiate(
     module, importsOf(module, groups, memory));
@@ -158,6 +205,7 @@ self.onmessage = ({ data }) => {
       call(app.frame, ...data.args);
       if (!framed) postMessage({ idle: true });
     } else {
+      if (data.call === 'resize') scale = data.args[2];
       call(app[data.call], ...data.args);
     }
   });

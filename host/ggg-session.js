@@ -18,6 +18,16 @@
 // run that is looked in on waits a turn of this thread, in which the
 // app sees to its keys and draws: so the app and what it runs share the
 // one thread. Asked to stop, the run ends at its next look.
+//
+// A session that has the shell among its libraries (ggg/shell.schwa) is
+// an app being written: its hooks are the session's to define, and to
+// define again. The app that has the session shows it, in a pane: it
+// asks for a frame of a size, and the session's shell is called as a
+// host calls an app's, once nothing else of the session's runs. What
+// that draws goes where the pieces' group "gpu" sends it, which is
+// whoever has this host's to say. If it stops, by a trap or by being
+// asked to, the app is told, and no more frames are asked of it until
+// the next statement is entered.
 
 // The kinds of line that the app is told (apps/console.schwa).
 export const SAID = 0;          // by the compiler: "defined twice"
@@ -132,24 +142,34 @@ export function session(host) {
     }
   }
 
-  // Calls what a statement asked to have run, and says its values. What
-  // was asked for before it began is not for it.
-  async function run(types) {
-    const f = kept['(repl)']['%run'];
-    let result;
+  // Why a call of the session's ended early, as the app is told.
+  const why = (e) => (e instanceof WebAssembly.Exception
+    ? 'it threw, and nothing caught it'
+    : e.message === 'unreachable' && stopped ? 'it was stopped'
+    : `it stopped: ${e.message}`);
+
+  // Calls a function of the session's so that it can be made to wait,
+  // and stopped, and returns what it gives. What was asked for before
+  // it began is not for it.
+  async function called(f, ...args) {
     if (word) Atomics.store(word, 0, 0);
     stopping = stopped = false;
     running = true;
     try {
-      result = waits ? await WebAssembly.promising(f)() : f();
-    } catch (e) {
-      host.said(STOPPED, e instanceof WebAssembly.Exception
-        ? 'it threw, and nothing caught it'
-        : e.message === 'unreachable' && stopped ? 'it was stopped'
-        : `it stopped: ${e.message}`);
-      return;
+      return waits ? await WebAssembly.promising(f)(...args) : f(...args);
     } finally {
       running = false;
+    }
+  }
+
+  // Calls what a statement asked to have run, and says its values.
+  async function run(types) {
+    let result;
+    try {
+      result = await called(kept['(repl)']['%run']);
+    } catch (e) {
+      host.said(STOPPED, why(e));
+      return;
     }
     if (types.length === 0) return;
     const values = types.length === 1 ? [result] : result;
@@ -159,8 +179,26 @@ export function session(host) {
   const plain = (text) => text.replace(/\\(.)/g, (_, c) =>
     c === 'n' ? '\n' : c === 't' ? '\t' : c);
 
-  // Does what the compiler answered, a line at a time.
+  // The pane: the size that the session's shell was last told, whether
+  // the shell has begun, whether a frame is asked for and not yet made,
+  // and whether what the session draws has stopped.
+  const shown = { size: '', begun: false, asked: false, halted: false };
+
+  // Does a thing of the pane's, and tells the app if it stops there.
+  async function showing(thing) {
+    if (shown.halted) return;
+    try {
+      await thing(kept['(ggg shell)']);
+    } catch (e) {
+      shown.halted = true;
+      host.said(STOPPED, `what the session draws: ${why(e)}`);
+    }
+  }
+
+  // Does what the compiler answered, a line at a time. With a new
+  // statement, what the session draws has another go.
   async function act(lines) {
+    shown.halted = false;
     for (const line of lines) {
       const [what, a, b] = line.split('\t');
       try {
@@ -190,6 +228,37 @@ export function session(host) {
       if (!running) return;
       stopping = true;
       if (word) Atomics.or(word, 0, 1);
+    },
+    // Asks the session for a frame of w by h, at so many device pixels
+    // to one, for time t: its shell is told the size if that is new,
+    // begun if it hasn't been, and has a frame made. One frame is asked
+    // for at a time.
+    pane(w, h, scale, t) {
+      if (shown.asked || shown.halted || w < 1 || h < 1) return;
+      if (!kept['(ggg shell)']?.['shell-frame']) return;
+      shown.asked = true;
+      turn = turn.then(() => showing(async (shell) => {
+        const size = `${w} ${h} ${scale}`;
+        // each by a call that can be set aside: a function that may be
+        // answered with a promise is not to be come to by any other,
+        // in an engine that holds to it (Chromium 156 does, where Node
+        // 26 lets an answer that is no promise by)
+        if (size !== shown.size) {
+          shown.size = size;
+          await called(shell['shell-resize'], w, h, scale);
+        }
+        if (!shown.begun) {
+          shown.begun = true;
+          await called(shell['shell-init']);
+        }
+        await called(shell['shell-frame'], t);
+      })).finally(() => { shown.asked = false; });
+    },
+    // Tells the session's app of the pointer, at a place in the pane.
+    point(what, x, y, button) {
+      if (!shown.begun || shown.halted) return;
+      turn = turn.then(() => showing(
+        (shell) => called(shell['shell-pointer'], what, x, y, button)));
     },
   };
 }

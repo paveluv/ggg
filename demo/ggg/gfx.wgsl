@@ -5,11 +5,13 @@
 //
 // A record comes in as one instance's attributes, so a pixel reads
 // nothing to learn what it draws: head and paint; x0 y0 x1 y1; a and b.
-// Positions are device pixels from the screen's top-left corner.
+// Positions are device pixels from the screen's top-left corner. The
+// screen may be a part of what is drawn on, as a pane of another app's
+// is: the host says where its corner is there.
 
 struct Frame {
   size: vec2f,                  // the screen's, in device pixels
-  pad: vec2f,
+  origin: vec2f,                // its corner, in what is drawn on
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -155,7 +157,7 @@ fn coverage(d: f32) -> f32 {
 
 @fragment
 fn fs(px: Pixel) -> @location(0) vec4f {
-  let p = px.at.xy;
+  let p = px.at.xy - frame.origin;
   let head = px.head_paint.x;
   let kind = head & 7u;
   var cover = 0.0;

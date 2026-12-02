@@ -58,17 +58,18 @@
   (!= (bit-and mods (bit-or mod-ctrl mod-meta)) 0))
 
 ;;; ---------------------------------------------------------------- hooks
-;;; What an app defines. A hook with a body here is the app's to leave
-;;; out.
+;;; What an app defines. Each has a body here, which does nothing, so
+;;; an app defines the ones it has a use for; and one that is written a
+;;; statement at a time, in a session, runs from its first of them.
 
 ;; Makes the app, once the screen has its size.
-(hook (app-init))
+(hook (app-init) (nop))
 
 ;; Moves the app on to time t, in milliseconds.
 (hook (app-frame [t f64]) (nop))
 
 ;; Draws the app on a screen of w by h.
-(hook (app-draw [w f32] [h f32]))
+(hook (app-draw [w f32] [h f32]) (nop))
 
 ;; The pointer moved to (x, y), or a button went down or up there.
 (hook (app-pointer [what i32] [x f32] [y f32] [button i32]) (nop))
@@ -131,11 +132,24 @@
   (app-draw screen-w screen-h)
   (gfx-present screen-clear))
 
+;;; The pointer, a key and the wheel come to the app by way of these,
+;;; which call its hooks: so that in a session, where an app's hooks are
+;;; defined again as it runs, the host calls what they are now.
+
+(func (shell-pointer [what i32] [x f32] [y f32] [button i32])
+  (app-pointer what x y button))
+
+(func (shell-key [key i32] [mods i32])
+  (app-key key mods))
+
+(func (shell-wheel [dx f32] [dy f32])
+  (app-wheel dx dy))
+
 (expose "resize" shell-resize)
 (expose "init" shell-init)
 (expose "frame" shell-frame)
-(expose "pointer" app-pointer)
-(expose "key" app-key)
-(expose "wheel" app-wheel)
+(expose "pointer" shell-pointer)
+(expose "key" shell-key)
+(expose "wheel" shell-wheel)
 (expose "room" shell-room)
 (expose "paste" shell-paste)

@@ -6,8 +6,9 @@
 //
 // The host here is Node's, with the session's own (host/ggg-session.js),
 // the same that a browser's worker has. The GPU and the fonts are
-// stand-ins: a frame is counted, and every glyph is 8 pixels wide. A
-// second thread stands in for the page, which raises the word that a
+// stand-ins: a frame is counted, and every glyph is 8 pixels wide. What
+// the session draws is counted too, and its first record's place read.
+// A second thread stands in for the page, which raises the word that a
 // running statement looks at whenever it sends something: so the
 // statement waits, and this thread goes on with its keys.
 import { readFileSync } from 'node:fs';
@@ -27,6 +28,9 @@ const string = (at) => {
 let app;
 let frames = 0;
 let offered = '';
+// what the session drew last: how many frames, records, and where the
+// first record's left edge is
+const drew = { frames: 0, records: 0, left: 0 };
 const told = new Int32Array(new SharedArrayBuffer(4));
 let page;                               // the thread that raises the word
 function give(text) {
@@ -34,20 +38,21 @@ function give(text) {
   new Uint8Array(memory.buffer, app.room(bytes.length), bytes.length)
     .set(bytes);
 }
+// Fonts of a memory: every glyph 8 wide, in a line 12 up and 4 down.
+const font = (of) => ({
+  reset() {},
+  load(family, px, weight, out) {
+    const table = new Float32Array(of.buffer, out, 2 + 7 * 95);
+    table[0] = 12;
+    table[1] = 4;
+    for (let i = 0; i < 95; i++) {
+      table.set([0, 0, 8, 16, 0, 12, 8], 2 + 7 * i);
+    }
+  },
+});
 const groups = {
   gpu: { shader() {}, submit() { frames++; } },
-  font: {
-    reset() {},
-    // every glyph 8 wide, in a line 12 up and 4 down
-    load(family, px, weight, out) {
-      const table = new Float32Array(memory.buffer, out, 2 + 7 * 95);
-      table[0] = 12;
-      table[1] = 4;
-      for (let i = 0; i < 95; i++) {
-        table.set([0, 0, 8, 16, 0, 12, 8], 2 + 7 * i);
-      }
-    },
-  },
+  font: font(memory),
   clip: { offer: (s) => { offered = string(s); } },
   session: session({
     string,
@@ -56,8 +61,21 @@ const groups = {
       app.said(kind);
     },
     ran: () => app.ran(),
-    imports: (piece, shared, kept) =>
-      nodeImports(piece, () => shared, [], shared, kept),
+    // a piece has the GPU and fonts of what the session draws
+    imports: (piece, shared, kept) => nodeImports(
+      piece, () => shared, [], shared, {
+        ...kept,
+        gpu: {
+          shader() {},
+          submit(recordsAt, count) {
+            drew.frames++;
+            drew.records = count;
+            drew.left = count
+              ? new Float32Array(shared.buffer, recordsAt + 8, 1)[0] : 0;
+          },
+        },
+        font: font(shared),
+      }),
     word(buffer, at) {
       page = new Worker(`
         const { workerData: { buffer, at, told } } =
@@ -71,6 +89,10 @@ const groups = {
     },
   }),
 };
+// the app says where the session's drawing is shown, and the session is
+// asked for a frame of that size
+const { pane } = groups.session;
+groups.session.pane = (x, y, w, h, at) => pane(w, h, 1, at);
 app = new WebAssembly.Instance(
   module, nodeImports(module, () => memory, [], memory, groups)).exports;
 
@@ -178,10 +200,11 @@ type('cost');
 key(RETURN);
 await until('2 20');
 
-// a click on a definition says what it was made of, and what of it
+// a click on a definition says what it was made of, and what of it:
+// the definitions are under what the session draws, a line of 19 each
 const defined = now.has.findIndex((line) => line.startsWith('func quad'));
-app.pointer(1, 1100, 14 + 21 + 6 + 21 * defined + 4, 0);
-app.pointer(2, 1100, 14 + 21 + 6 + 21 * defined + 4, 0);
+app.pointer(1, 1100, 463 + 19 * defined + 4, 0);
+app.pointer(2, 1100, 463 + 19 * defined + 4, 0);
 now = seen();
 if (!now.about.includes('made of:twice')
     || !now.about.some((line) => line.includes('(twice (twice x))'))) {
@@ -211,8 +234,103 @@ await until('4 it was stopped');
 key(RETURN);
 await until('2 1');
 
+// ---- what the session draws
+// The session has the shell: its frames are asked for as this app's are
+// drawn, and until it defines app-draw they are empty.
+const frameAndTurn = async (n = 3) => {
+  for (let i = 0; i < n; i++) {
+    frame();
+    await turn(5);
+  }
+};
+await frameAndTurn();
+if (drew.frames === 0 || drew.records !== 0) {
+  fail(`before app-draw: ${JSON.stringify(drew)}`);
+}
+type('(func (app-draw [w f32] [h f32])');
+key(RETURN);
+type('(fill-box 20.0 10.0 50.0 50.0 (rgb #xff0000)))');
+key(RETURN);
+await until('0 filled app-draw');
+await frameAndTurn();
+want('what the session draws', [drew.records, drew.left].join(), '1,20');
+
+// made to move: a frame moves it, and it is drawn where it is
+type('(var x f32 0.0)');
+key(RETURN);
+type('(func (app-frame [t f64]) (set! x (+ x 5.0)))');
+key(RETURN);
+type('(func (app-draw [w f32] [h f32])');
+key(RETURN);
+type('(fill-box x 10.0 50.0 50.0 (rgb #xff0000)))');
+key(RETURN);
+await until('0 redefined app-draw');
+await frameAndTurn();
+const was = drew.left;
+await frameAndTurn();
+if (!(drew.left > was && was > 0)) {
+  fail(`it doesn't move: from ${was} to ${drew.left}`);
+}
+
+// changed as it moves: another box, and it goes on from where it was
+type('(func (app-draw [w f32] [h f32])');
+key(RETURN);
+type('(fill-box x 10.0 50.0 50.0 (rgb #x00ff00))');
+key(RETURN);
+type('(fill-circle x 100.0 20.0 (rgb #x0000ff)))');
+key(RETURN);
+await until('0 redefined app-draw');
+await frameAndTurn();
+if (drew.records !== 2 || !(drew.left > was)) {
+  fail(`after it was changed: ${JSON.stringify(drew)}, and was ${was}`);
+}
+
+// what never ends is stopped, and is asked for no more frames until
+// something is entered
+type('(func (app-draw [w f32] [h f32]) (loop again (br again)))');
+key(RETURN);
+await until('0 redefined app-draw');
+await frameAndTurn(6);
+const stuck = drew.frames;
+await frameAndTurn();
+if (drew.frames !== stuck) fail('frames came of a loop that never ends');
+key(ESCAPE);
+await until('4 what the session draws: it was stopped');
+await frameAndTurn();
+if (drew.frames !== stuck) fail('it was asked for frames after it stopped');
+type('(func (app-draw [w f32] [h f32]) (drop (i32.load -4)))');
+key(RETURN);
+await until('4 what the session draws: it stopped: memory access out of '
+            + 'bounds');
+type('(func (app-draw [w f32] [h f32]) (fill-box x 0.0 9.0 9.0 (rgb 255)))');
+key(RETURN);
+await until('0 redefined app-draw');
+await frameAndTurn();
+if (drew.frames === stuck || drew.records !== 1) {
+  fail(`after it was mended: ${JSON.stringify(drew)}`);
+}
+
+// the pointer over what the session draws is the session's app's, at
+// its place there: the right half begins at 600, and a pixel of edge
+type('(func (app-frame [t f64]) (nop))');
+key(RETURN);
+type('(func (app-pointer [what i32] [px f32] [py f32] [button i32])');
+key(RETURN);
+type('(set! x px))');
+key(RETURN);
+await until('0 filled app-pointer');
+app.pointer(0, 800, 100, 0);
+await frameAndTurn();
+want('where the pointer is, to the session', drew.left, 199);
+
+// the hooks that the session filled are among what it has
+if (!seen().has.includes('hook app-draw [w f32] [h f32]')) {
+  fail(`app-draw is not among what the session has:\n${seen().has.join('\n')}`);
+}
+
 // SEEN=1 shows what the console had at the end
 if (process.env.SEEN) console.log(string(app.seen()));
 await page.terminate();
 console.log('the console defines, runs, edits, pastes, tells of a '
-            + 'definition, and stops what runs');
+            + 'definition, stops what runs, and shows what a session '
+            + 'draws as it is changed');

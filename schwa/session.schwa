@@ -43,7 +43,7 @@
   (export session-begin session-statement
           session-defs def-name def-kind-name def-says! def-made-of
           def-users def-library! def-source! def-unusable def-unit
-          session-own? word-kind
+          session-own? session-fills? word-kind
           word-plain word-defines word-form word-own word-library))
 
 (var session i32 0)                     ; the session's own library
@@ -655,16 +655,19 @@
       (answer-piece! session-label (if (vec-count own) (vec-at own 0) 0)
                      (vec-count own))
       ;; what it defined, in the order it did: the names that are new,
-      ;; those that had a definition and have another now, and those
-      ;; that were written as they were, which changes nothing; and
-      ;; what was made again with it, of what is not as it was
-      (say-defs! "defined " 0 names 0 0 0)
-      (say-defs! "redefined " 0 names 3 0 0)
-      (say-defs! "unchanged: " 0 names 4 0 0)
-      (say-defs! "filled " 0 0 0 0 own-fills)
+      ;; those that had a definition and have another now, a hook that
+      ;; was filled before among them, and those that were written as
+      ;; they were, which changes nothing; the hooks it filled that
+      ;; were not; and what was made again with it, of what is not as
+      ;; it was
+      (say-defs! "defined " 0 names 0 0 0 -1)
+      (say-defs! "redefined " 0 names 3 0 own-fills 0)
+      (say-defs! "unchanged: " 0 names 4 0 0 -1)
+      (say-defs! "filled " 0 0 0 0 own-fills 1)
       (say-defs! "recompiled: " names (vec-count c-session-defs) 1
-                 own-fills (vec-count hooks-filled))
-      (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0)
+                 own-fills (vec-count hooks-filled) -1)
+      (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0
+                 -1)
       (catch (mistake message path line)
         (undo! table count filled)
         (session-defs! 0)
@@ -676,9 +679,11 @@
 ;; another. `which` says which of the notes: 0, a name that had no
 ;; definition; 3, one that had, and has another now; 4, one that was
 ;; written as it was; 1, either of the first two, what is not as it
-;; was; 2, what was taken out and is not there.
+;; was; 2, what was taken out and is not there. `fills` says which of
+;; the hooks: 1, those that had not been filled; 0, those that had; -1,
+;; all of them.
 (func (say-defs! [said i32] [from i32] [to i32] [which i32]
-                 [fills-from i32] [fills-to i32])
+                 [fills-from i32] [fills-to i32] [fills i32])
   (let ([shown (vec-new c-who 4)])
     (for (i from to)
       (let ([e (vec-at c-session-defs i)]
@@ -695,8 +700,9 @@
                               0))])
           (say-name! said shown (session-def.atom e)))))
     (for (i fills-from fills-to)
-      (say-name! said shown
-                 (def.atom (filled-hook.fn (vec-at hooks-filled i)))))
+      (let ([h (vec-at hooks-filled i)])
+        (when (or (< fills 0) (= (filled-hook.hook h) fills))
+          (say-name! said shown (def.atom (filled-hook.fn h))))))
     (when (vec-count shown) (text-byte! answers 10))))
 
 (func (say-name! [said i32] [shown i32] [atom i32])
@@ -866,9 +872,10 @@
 ;;; A vector that is returned is made in memory that `who` gives, since
 ;;; the compiler's own is never given back.
 
-;; Returns the session's own definitions, in the order they were last
-;; defined in. A layout's fields and a struct's are not among them, nor
-;; what a statement that was only run left: they go with what made them.
+;; Returns the session's own definitions, and the hooks of its libraries
+;; that it has filled, in the order they were last defined in. A
+;; layout's fields and a struct's are not among them, nor what a
+;; statement that was only run left: they go with what made them.
 (func (session-defs [who i32]) -> i32
   (let ([out (vec-new who 4)])
     (when session
@@ -880,6 +887,9 @@
                         (= (str-byte (def-name d) 0) #\%))
               (vec-push-i32! out d)))
           (set! i (map-next defs (+ i 1)))))
+      (for (i 0 (vec-count fills))
+        (unless (seen? out (vec-i32 fills i))
+          (vec-push-i32! out (vec-i32 fills i))))
       (sort-by-seq! out))
     out))
 
@@ -889,6 +899,15 @@
 ;; Whether a definition is the session's own, and not a library's.
 (func (session-own? [d i32]) -> i32
   (= (def.lib d) session))
+
+;; Whether the session has filled the hook of a name, the n bytes at
+;; `bytes`: defined it, where a library only declared it.
+(func (session-fills? [bytes i32] [n i32]) -> i32
+  (when (= session 0) (return 0))
+  (let ([atom (atom-find c-atoms bytes n)])
+    (for (i 0 (vec-count fills))
+      (when (= (def.atom (vec-i32 fills i)) atom) (return 1))))
+  0)
 
 ;; Returns the word that a definition of its kind is written with.
 (func (def-kind-name [d i32]) -> i32

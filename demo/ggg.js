@@ -102,24 +102,39 @@ export async function boot(canvas, url, options = {}) {
   const string = (at) => stringAt(memory, at);
 
   // ---- the GPU
+  // A frame is drawn in layers, one over another. An app's own frame is
+  // one; what an app shows of something else is another, as the console
+  // shows what its session draws. Each layer has its shader, its glyphs
+  // and its buffers, and the part of the screen that it is drawn in.
 
-  const uniforms = device.createBuffer({
-    size: 16,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  const atlas = device.createTexture({
-    size: [ATLAS_SIZE, ATLAS_SIZE],
-    format: 'r8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  let pipeline, bindGroup;
-  let records = null, extras = null;    // GPU buffers, grown as needed
+  const layers = new Map();             // by name
 
-  // Returns a buffer of at least `bytes`: `buffer` if it is big enough.
-  function grown(buffer, bytes, usage) {
+  function layer(name) {
+    if (!layers.has(name)) {
+      layers.set(name, {
+        uniforms: device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        }),
+        atlas: device.createTexture({
+          size: [ATLAS_SIZE, ATLAS_SIZE],
+          format: 'r8unorm',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        }),
+        pipeline: null, bindGroup: null,
+        records: null, extras: null,    // GPU buffers, grown as needed
+        count: 0,                       // the records in them
+      });
+    }
+    return layers.get(name);
+  }
+
+  // Returns a buffer of a layer's of at least `bytes`: `buffer` if it is
+  // big enough.
+  function grown(of, buffer, bytes, usage) {
     if (buffer && buffer.size >= bytes) return buffer;
     buffer?.destroy();
-    bindGroup = null;
+    of.bindGroup = null;
     let size = 4096;
     while (size < bytes) size *= 2;
     return device.createBuffer({
@@ -129,7 +144,9 @@ export async function boot(canvas, url, options = {}) {
 
   const blend = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
 
-  function shader(code) {
+  // Gives a layer its shader.
+  function shader(name, code) {
+    const of = layer(name);
     const module = device.createShaderModule({ code });
     module.getCompilationInfo().then((info) => {
       for (const m of info.messages) {
@@ -137,7 +154,7 @@ export async function boot(canvas, url, options = {}) {
           `gfx.wgsl:${m.lineNum}:${m.linePos}: ${m.message}`);
       }
     });
-    pipeline = device.createRenderPipeline({
+    of.pipeline = device.createRenderPipeline({
       layout: 'auto',
       vertex: {
         module,
@@ -160,38 +177,19 @@ export async function boot(canvas, url, options = {}) {
       },
       primitive: { topology: 'triangle-list' },
     });
-    bindGroup = null;
+    of.bindGroup = null;
   }
 
-  // Draws a frame: `count` records, the bytes at `recordsAt` of
-  // `bytes`, and `words` words of extras at `extrasAt` there; `drawn`
-  // is the rows of the glyph atlas that are new, or null.
-  function draw(bytes, recordsAt, count, extrasAt, words, clear, drawn) {
-    if (!pipeline) return;
-    if (drawn) {
-      device.queue.writeTexture(
-        { texture: atlas, origin: [0, drawn.from] }, drawn.coverage,
-        { bytesPerRow: ATLAS_SIZE }, [ATLAS_SIZE, drawn.rows]);
-    }
-    records = grown(records, count * RECORD_BYTES, GPUBufferUsage.VERTEX);
-    extras = grown(extras, words * 4, GPUBufferUsage.STORAGE);
-    if (count) {
-      device.queue.writeBuffer(records, 0, bytes, recordsAt,
-                               count * RECORD_BYTES);
-    }
-    if (words) {
-      device.queue.writeBuffer(extras, 0, bytes, extrasAt, words * 4);
-    }
-    device.queue.writeBuffer(
-      uniforms, 0, new Float32Array([canvas.width, canvas.height, 0, 0]));
-    bindGroup ??= device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: uniforms } },
-        { binding: 1, resource: { buffer: extras } },
-        { binding: 2, resource: atlas.createView() },
-      ],
-    });
+  // Draws a frame: its layers, the first under the rest, over a screen
+  // cleared to a color. A layer is
+  //   { name, bytes, recordsAt, count, extrasAt, words, drawn, view }
+  // `bytes` holds `count` records at `recordsAt` and `words` words of
+  // extras at `extrasAt`, and a layer that is as it was last drawn has
+  // none of the four; `drawn` is the rows of its glyph atlas that are
+  // new, or nothing; `view` is the part of the screen that it is drawn
+  // in, as [x, y, w, h] in device pixels, or nothing for the whole of
+  // it.
+  function draw(frame, clear) {
     const channel = (shift) => ((clear >>> shift) & 255) / 255;
     const target = frameTarget();
     const encoder = device.createCommandEncoder();
@@ -205,10 +203,58 @@ export async function boot(canvas, url, options = {}) {
         storeOp: 'store',
       }],
     });
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bindGroup);
-    pass.setVertexBuffer(0, records);
-    pass.draw(6, count);
+    let count = 0;
+    for (const f of frame) {
+      const of = layer(f.name);
+      if (!of.pipeline) continue;
+      if (f.drawn) {
+        device.queue.writeTexture(
+          { texture: of.atlas, origin: [0, f.drawn.from] }, f.drawn.coverage,
+          { bytesPerRow: ATLAS_SIZE }, [ATLAS_SIZE, f.drawn.rows]);
+      }
+      if (f.bytes) {
+        of.records = grown(of, of.records, f.count * RECORD_BYTES,
+                           GPUBufferUsage.VERTEX);
+        of.extras = grown(of, of.extras, f.words * 4,
+                          GPUBufferUsage.STORAGE);
+        if (f.count) {
+          device.queue.writeBuffer(of.records, 0, f.bytes, f.recordsAt,
+                                   f.count * RECORD_BYTES);
+        }
+        if (f.words) {
+          device.queue.writeBuffer(of.extras, 0, f.bytes, f.extrasAt,
+                                   f.words * 4);
+        }
+        of.count = f.count;
+      }
+      if (!of.records) continue;
+      // its part of the screen, kept within the screen
+      const within = (at, most) => Math.max(0, Math.min(most, Math.round(at)));
+      const x = f.view ? within(f.view[0], target.width) : 0;
+      const y = f.view ? within(f.view[1], target.height) : 0;
+      const w = f.view ? within(f.view[2], target.width - x) : target.width;
+      const h = f.view ? within(f.view[3], target.height - y) : target.height;
+      if (w < 1 || h < 1) continue;
+      // the shader is told the part's size as its screen's, and where
+      // the part's corner is: a pixel's place comes to it from the
+      // corner of all that is drawn on
+      device.queue.writeBuffer(of.uniforms, 0, new Float32Array([w, h, x, y]));
+      of.bindGroup ??= device.createBindGroup({
+        layout: of.pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: of.uniforms } },
+          { binding: 1, resource: { buffer: of.extras } },
+          { binding: 2, resource: of.atlas.createView() },
+        ],
+      });
+      pass.setViewport(x, y, w, h, 0, 1);
+      pass.setScissorRect(x, y, w, h);
+      pass.setPipeline(of.pipeline);
+      pass.setBindGroup(0, of.bindGroup);
+      pass.setVertexBuffer(0, of.records);
+      pass.draw(6, of.count);
+      count += of.count;
+    }
     pass.end();
     const reading = reader && readBack(encoder, target);
     device.queue.submit([encoder.finish()]);
@@ -302,10 +348,11 @@ export async function boot(canvas, url, options = {}) {
     const groups = {
       ...threadGroups(module, () => memory, stop),
       gpu: {
-        shader: (source) => shader(string(source)),
-        submit: (recordsAt, count, extrasAt, words, clear) => draw(
-          memory.buffer, recordsAt, count, extrasAt, words, clear,
-          glyphs.drawn()),
+        shader: (source) => shader('app', string(source)),
+        submit: (recordsAt, count, extrasAt, words, clear) => draw([{
+          name: 'app', bytes: memory.buffer, recordsAt, count, extrasAt,
+          words, drawn: glyphs.drawn(),
+        }], clear),
       },
       font: { load: glyphs.load, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
@@ -363,12 +410,10 @@ export async function boot(canvas, url, options = {}) {
     const begun = new Promise((yes, no) => {
       worker.onerror = (e) => no(new Error(e.message));
       worker.onmessage = ({ data }) => {
-        if (data.shader) shader(data.shader);
+        if (data.shader) shader(data.layer, data.shader);
         else if (data.frame) {
-          const f = data.frame;
           asked = false;
-          draw(f.bytes, 0, f.count, f.count * RECORD_BYTES, f.words,
-               f.clear, f.drawn);
+          draw(data.frame.layers, data.frame.clear);
         } else if (data.idle) asked = false;
         else if (data.offer !== undefined) offered = data.offer;
         else if (data.word) {
