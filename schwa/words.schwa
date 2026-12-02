@@ -34,14 +34,14 @@
   func expose const buffer data layout macro var hook signature consts
   host-func inline tag host-tag alias string-file shared-memory start
   test test-trap table host-table elem elem-aside data-aside memory
-  host-memory host-var struct array
+  host-memory host-var interruptible struct array
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
   function select address-of static-assert values throw try rethrow
   try_table throw_ref
-  shared-memory? v128.const i8x16.shuffle check
+  shared-memory? interruptible? v128.const i8x16.shuffle check
   table.get table.set table.size table.grow table.fill table.copy
   table.init elem.drop call_indirect return_call_indirect return_call
   call local.tee ref.null ref.is_null

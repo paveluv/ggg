@@ -3512,6 +3512,15 @@
     (schwa-error "shared-memory?: only a function's code asks it"))
   (make-node (if *shared-memory* 1 0) 'lit))
 
+;; (interruptible?) is whether the module's code can be stopped from
+;; outside it: whether a file of it says (interruptible). This compiler
+;; makes no module so, and to it the answer is always no; the compiler
+;; in schwa does (schwa/expand.schwa).
+(define-special (interruptible? form vars hint)
+  (unless *cur-fn*
+    (schwa-error "interruptible?: only a function's code asks it"))
+  (make-node 0 'lit))
+
 ;; A layout's field's operator -> where the field is in its record.
 (define *field-offsets* (make-eq-hashtable))
 
@@ -3843,6 +3852,12 @@
 ;; The most pages that a shared memory may grow to, or #f if the module
 ;; has its memory to itself.
 (define *shared-memory* #f)
+
+;; (interruptible) is the compiler in schwa's to build: the bootstrap has
+;; no use for it.
+(define-definer (interruptible form)
+  (schwa-error "(interruptible): the compiler that Chez runs makes no ~a"
+               "module so; the compiler in schwa does (./build)"))
 
 ;; (shared-memory pages) says that the module's memory is shared between
 ;; threads, and may grow to that many pages of 64 KB: a shared memory

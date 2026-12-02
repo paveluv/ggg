@@ -183,6 +183,17 @@
       (fail-at c-path line "a memory is 1 to 65536 pages"))
     (shared-pages! (max (i32 pages) shared-pages))))
 
+;; (interruptible) says that the module's code can be stopped, and made
+;; to wait, from outside it: wherever the code may go round it looks at
+;; a word of its memory, which another thread raises, and then asks the
+;; host what is wanted (expand.schwa). A module that doesn't say so has
+;; none of that in it, and stops when it means to. A library may say
+;; it, and a module that holds the library is of that kind.
+(func (define-interruptible! [form i32] [line i32])
+  (unless (= (form-length form) 1)
+    (fail-at c-path line "it is (interruptible)"))
+  (interruptible!))
+
 ;; (start function) names the function that runs as an instance of the
 ;; module is made: one that takes nothing and returns nothing.
 (func (define-start! [form i32] [line i32])
@@ -954,6 +965,7 @@
     [(w-alias) (define-alias! form line)]
     [(w-string-file) (define-string-file! form line)]
     [(w-shared-memory) (define-shared-memory! form line)]
+    [(w-interruptible) (define-interruptible! form line)]
     [(w-start) (define-start! form line)]
     [(w-test) (define-test! form line 0)]
     [(w-test-trap) (define-test! form line 1)]
@@ -1322,7 +1334,9 @@
 
 ;; Returns a session's own library: a module's top file that has no
 ;; file, and is written as it is used. `imports` is the libraries it
-;; begins with, a list of names.
+;; begins with, a list of names; among them may be what a module's top
+;; file says of the whole module, (interruptible) and (shared-memory
+;; pages), which are then so of the session and of all its pieces.
 (func (session-lib [imports i32]) -> i32
   (let ([l (lib-new (form-cons c-forms (form-symbol-named c-forms "repl") 0 0)
                     "the session" 1)])
@@ -1330,7 +1344,11 @@
     (in-fn! 0)
     (at-line! 0)
     (while imports
-      (import! l (form-car imports) 0)
+      (let ([form (form-car imports)])
+        (cond
+          [(headed? form w-interruptible) (define-interruptible! form 0)]
+          [(headed? form w-shared-memory) (define-shared-memory! form 0)]
+          [else (import! l form 0)]))
       ;; a library that was loaded for it left its own file here
       (in-lib! l)
       (set! imports (form-cdr imports)))

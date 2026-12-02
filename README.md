@@ -106,7 +106,9 @@ defined twice
 ```
 
 A statement is a definition, an `(import (ggg text))`, or a form to run,
-whose value is written. See "A session" below for what it is made of.
+whose value is written. Ctrl-C stops a statement that is running, and
+the session goes on with all it had. See "A session" below for what it
+is made of.
 
 `demo/` holds the page and the built modules side by side, kept in the
 repository so that it can be served as it is, with no build: GitHub
@@ -388,6 +390,45 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   is kept aside and put in memory once, by the first instance, so that
   a thread that starts later doesn't write the module's first values
   over what has changed since.
+- **Stopping from outside.** Nothing outside a module can stop its
+  code, or make it wait, short of ending the thread it runs in: the
+  code has to look. A module whose top file says `(interruptible)`, or
+  a library of it, looks at a word of its memory wherever it may go
+  round: at the top of every loop, and as it comes into a function
+  that calls may come back round to, which is one in a ring of
+  functions that call each other, or one that calls a function as a
+  value. Whoever wants its attention sets bits of the word, from any
+  thread. The code then takes the word and gives the bits to the
+  host's `"host" "attention"`, which answers 0 to go on, at once or
+  after a wait, or anything else to stop the code there, as a trap:
+  the module is as it was left, and can be called again. To the
+  stack's hosts bit 1 is to stop.
+
+  - It is the compiler that puts the looks in (`schwa/expand.schwa`,
+    `schwa/link.schwa`), so the code is written as any other, and a
+    library is built either way by the module that holds it. A module
+    that doesn't say `(interruptible)` has none of it: a game pays
+    nothing.
+  - A look is a read and a jump. Of three loops measured under Node,
+    two take no longer with it, and the tightest there is, a byte read
+    and an add each turn, takes 8% longer; a function that does little
+    but call itself takes 5 to 15% longer. The compiler itself, built
+    interruptible, is 6% larger and builds itself in 10% more time.
+  - The module says that it is interruptible in a section of its own,
+    `interruptible`, which holds where the word is. A host reads it to
+    know where to write, and may turn away a module that has none:
+    the session's host takes no piece without it.
+  - The word is seen by another thread only in a memory that threads
+    share, so a module that is to be stopped from another thread says
+    `(shared-memory pages)` too. `(interruptible?)` is known as the
+    module is built, as `(shared-memory?)` is: a thread of such a
+    module sleeps a fiftieth of a second at most before it looks.
+  - Under an engine that can set a call aside (JavaScript Promise
+    Integration), the host's answer may be a promise: the code waits
+    for it while the host does its own work, and then goes on
+    (`tests/stops.mjs` does this under Node).
+  - What a look doesn't reach: a function of the host's that doesn't
+    return, and one instruction that fills or copies a great deal.
 - **References.** A reference is to what isn't in memory: a function
   (`funcref`), a thing of the host's that the module can't look inside
   (`externref`), or an exception that was caught (`exnref`). It is a
@@ -684,6 +725,15 @@ calls it, and it answers with the pieces to make and what to run.
 one compiler, so an address means the same in every piece, and a piece
 imports from the ones before it what its code names.
 
+The terminal's session is in a thread of its own
+(`tools/repl-worker.mjs`), and is interruptible, on a memory that the
+two threads share: a session begins with `(interruptible)` and
+`(shared-memory pages)` among its libraries, as a module's top file
+says them, and every piece is then built so. The terminal's thread
+has the keys while a statement runs, and at ctrl-C raises the word
+that the session's code looks at: the statement stops, and says "it
+was stopped".
+
 The compiler that Chez runs has a session too (`meta/piece.ss`,
 `meta/repl.ss`; `node tools/repl.mjs --chez`), and the two are held to
 each other where they do the same: sent the same statements, they
@@ -930,7 +980,9 @@ there, and what it was at is half done.
 A trap is all that is caught. A write through a stray address that
 lands inside the memory is no trap, and neither is a read at 0: the
 memory is one run of bytes, and only its end is watched. And a loop
-that never ends is never stopped.
+that never ends is never stopped, unless the module is interruptible
+("Stopping from outside", above) and something asks: a session at the
+terminal is, and ctrl-C asks.
 
 ## Where a module runs
 

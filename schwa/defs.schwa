@@ -41,6 +41,7 @@
    c-table-fns fn-slot! table-used table-used!
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
+   interruptible interruptible!
    own-memory-given own-memory-given!
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
@@ -399,6 +400,7 @@
   (set! c-severals (vec-new who 4))
   (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
+  (set! interruptible 0)
   (set! own-memory-given 0)
   (set! start-fn 0)
   (set! c-exports (vec-new who (size-of export-entry)))
@@ -596,6 +598,8 @@
                                         ; functions, if its value is
                                         ; taken; else 0
   [type i32]                            ; its type's number in the module
+  [attended i32]                        ; it looks for the host's
+                                        ; attention as it is come into
   ;; in a session
   [hooked i32]                          ; it was declared a hook, filled
                                         ; or not
@@ -973,6 +977,13 @@
 
 (func (shared-pages! [pages i32])
   (set! shared-pages pages))
+
+;; Whether the module's code looks, wherever it may go round, at the
+;; word that the host raises to have its attention (expand.schwa).
+(var interruptible i32 0)
+
+(func (interruptible!)
+  (set! interruptible 1))
 
 ;; Whether the module's own memory is one that the host gives it, and
 ;; doesn't make.

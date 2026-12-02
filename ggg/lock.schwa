@@ -25,10 +25,13 @@
 ;; Sleeps until a thread wakes those that sleep on the number at `at`.
 ;; It returns at once if the number is no longer `value`, or if this
 ;; thread may not sleep; either way, whoever calls looks at the number
-;; again.
+;; again. In a module that is interruptible it sleeps a fiftieth of a
+;; second at most: whoever calls goes round, and so looks whether its
+;; attention is wanted, which a thread that sleeps on can't.
 (func (sleep-while [at i32] [value i32])
   (when may-sleep
-    (drop (memory.atomic.wait32 at value -1))))
+    (drop (memory.atomic.wait32 at value
+                                (if (interruptible?) 20000000 -1)))))
 
 ;; Wakes up to `count` of the threads that sleep on the number at `at`:
 ;; -1 is all of them.

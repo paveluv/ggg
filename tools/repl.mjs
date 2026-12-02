@@ -11,121 +11,81 @@
 // written. A function that is defined again is the one that everything
 // calls from then on.
 //
-// The compiler is the one in schwa (schwa/repl.schwa, which ./build
-// repl makes), a module beside the session's own: it is sent each
-// statement, and answers with pieces, small modules that this host
-// makes, each on the session's one memory and its one table of
-// functions, and with what to run. What a piece exports is kept by its
-// library's name, for the pieces after it to import.
+// The session is in a thread of its own (tools/repl-worker.mjs): the
+// compiler, what it builds, and what runs. This thread is the terminal.
+// It sends a statement and writes what comes back, and while the
+// statement runs it still has the keys: ctrl-C stops what runs, and the
+// session goes on with all it had. That is the word that a module which
+// is interruptible looks at (schwa/expand.schwa), in the session's
+// memory, which the two threads share: this one raises bit 1 of it.
 import { createInterface } from 'node:readline';
-import { nodeImports } from '../host/node.mjs';
-import { chezSession, read, schwaSession } from './session.mjs';
+import { Worker } from 'node:worker_threads';
+import { read } from './session.mjs';
 
 const named = process.argv.slice(2).filter((a) => a.startsWith('('));
 const libraries = named.length ? named : ['(ggg base)', '(ggg math)'];
+const chez = process.argv.includes('--chez');
 
-// What the compiler lays out goes in the memory's first pages, as many
-// as it is told there are (meta/piece.ss); the heap's come after them.
-const memory = new WebAssembly.Memory({ initial: 256 });
-const table = new WebAssembly.Table({ element: 'anyfunc', initial: 65536 });
-// a library's name -> what its pieces export
-const kept = { session: { table } };
+// -- the session
 
-// Makes a piece: a module of the bytes, with what it imports found among
-// the host's own and what the pieces before it export.
-function make(library, hex) {
-  const module = new WebAssembly.Module(Buffer.from(hex, 'hex'));
-  for (const { module: from, name, kind } of
-       WebAssembly.Module.imports(module)) {
-    if (from.startsWith('(') && kept[from]?.[name] === undefined) {
-      throw new Error(`${name} of ${from} is in no piece (a ${kind})`);
-    }
+const session = new Worker(new URL('./repl-worker.mjs', import.meta.url),
+                           { workerData: { libraries, chez } });
+let word;                               // what is raised to stop it
+let answered;                           // set while it is at work
+session.on('message', (m) => {
+  if (m.say !== undefined) console.log(m.say);
+  else if (m.word) word = new Int32Array(m.word.buffer, m.word.at, 1);
+  else if (m.done) {
+    const done = answered;
+    answered = undefined;
+    done();
   }
-  const imports = nodeImports(module, () => memory, [], memory, kept);
-  const { exports } = new WebAssembly.Instance(module, imports);
-  Object.assign(kept[library] ??= {}, exports);
-}
+});
+session.on('error', (e) => {
+  console.error(`the session is lost: ${e.message}`);
+  process.exit(70);
+});
 
-// A float as the shortest number that is that float.
-function shortest(x, float32) {
-  if (!float32 || !Number.isFinite(x)) return String(x);
-  for (let digits = 1; digits < 10; digits++) {
-    const short = Number(x.toPrecision(digits));
-    if (Math.fround(short) === x) return String(short);
-  }
-  return String(x);
-}
-
-function written(value, type) {
-  switch (type) {
-    case 'f32': return shortest(value, true);
-    case 'reference': return value === null ? 'none' : 'a reference';
-    default: return String(value);
-  }
-}
-
-// Calls what a statement asked to have run, and writes its values.
-function run(types) {
-  let result;
-  try {
-    result = kept['(repl)']['%run']();
-  } catch (e) {
-    console.log(e instanceof WebAssembly.Exception
-      ? 'it threw, and nothing caught it'
-      : `it stopped: ${e.message}`);
-    return;
-  }
-  if (types.length === 0) return;
-  const values = types.length === 1 ? [result] : result;
-  console.log(values.map((v, i) => written(v, types[i])).join(' '));
-}
-
-const plain = (text) => text.replace(/\\(.)/g, (_, c) =>
-  c === 'n' ? '\n' : c === 't' ? '\t' : c);
-
-// -- the compiler
-
-const compiler = process.argv.includes('--chez')
-  ? chezSession(libraries)
-  : schwaSession(libraries);
-
-// Does what the compiler answered. Returns whether it refused.
-function act(answers) {
-  let refused = false;
-  for (const line of answers) {
-    const [what, a, b] = line.split('\t');
-    try {
-      if (what === 'piece') make(a, b);
-      else if (what === 'run') run(a ? a.split(' ') : []);
-      else if (what === 'say') console.log(plain(a));
-      else if (what === 'error') {
-        refused = true;
-        console.log(plain(a).replace(/Exception in schwa: /g, '')
-                    .replace(/^%run: /, ''));
-      }
-    } catch (e) {
-      console.log(`the host: ${e.message}`);
-    }
-  }
-  return refused;
-}
-
-async function statement(text) {
-  return act(await compiler.statement(text));
+// Has the session do a thing, and returns when it is done.
+function ask(what) {
+  return new Promise((done) => {
+    answered = done;
+    session.postMessage(what);
+  });
 }
 
 // -- the terminal
 
-act(await compiler.begun);              // the libraries' pieces
+await ask({ begin: true });             // the libraries' pieces
 const terminal = process.stdin.isTTY;
 const typed = createInterface({ input: process.stdin,
                                 output: terminal ? process.stdout : null,
                                 prompt: '> ' });
+let text = '';
+
+// ctrl-C: what runs is stopped; with nothing running, what was being
+// typed is let go, and a session that isn't typed ends.
+function interrupt() {
+  if (answered) {
+    if (word) Atomics.or(word, 0, 1);
+    else console.log('what runs can\'t be stopped: it was built by the '
+                     + 'compiler that Chez runs, and looks at no word');
+  } else if (terminal) {
+    text = '';
+    process.stdout.write('\n');
+    typed.prompt();
+  } else {
+    process.exit(130);
+  }
+}
+typed.on('SIGINT', interrupt);
+process.on('SIGINT', interrupt);
+
 if (terminal) {
-  console.log(`a session with ${libraries.join(' ')}; ctrl-D ends it`);
+  console.log(`a session with ${libraries.join(' ')}; ctrl-C stops what `
+              + 'runs, ctrl-D ends it');
   typed.prompt();
 }
-let text = '';
 for await (const line of typed) {
   text += line + '\n';
   const { depth, any } = read(text);
@@ -138,9 +98,9 @@ for await (const line of typed) {
     if (!terminal) {
       console.log(`> ${text.replace(/^\s*;.*\n/gm, '').trim()}`);
     }
-    await statement(text);
+    await ask({ statement: text });
   }
   text = '';
   if (terminal) typed.prompt();
 }
-compiler.end();
+session.postMessage({ end: true });

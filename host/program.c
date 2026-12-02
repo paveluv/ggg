@@ -48,6 +48,13 @@ void w2c_host_log(struct w2c_host* host, u32 s) {
   fputc('\n', stdout);
 }
 
+/* What a program that is interruptible asks when the word it looks at
+ * was raised: bit 1 is to stop, and nothing raises it here. */
+u32 w2c_host_attention(struct w2c_host* host, u32 raised) {
+  (void)host;
+  return raised & 1;
+}
+
 /* "args": the arguments that the program was run with */
 
 u32 w2c_args_count(struct w2c_args* args) {

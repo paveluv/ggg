@@ -146,7 +146,9 @@ that had it.
 
 - **Written as:** `(shared-memory pages)`; the 67 atomic instructions by
   name; `ggg/thread.schwa`, `ggg/lock.schwa`, `ggg/pool.schwa` over
-  them. The proposal is at phase 4, and every engine ships it.
+  them. The proposal is at phase 4, and every engine ships it. A
+  module that is `(interruptible)` takes the word it looks at with one
+  of them, in a memory of its own too.
 - **Runs in:** Chrome 74, Firefox 79, Safari 14.1 (iOS 14.5), Node 16.4,
   Wasmtime 15. In a browser the page must be isolated from other sites;
   `host/isolate.js` sees to it where a server doesn't.
@@ -266,8 +268,10 @@ is delivered. Schwa writes nothing for them; a host may use them.
   strings are bytes in memory, and the tests run under Node.
 - **JS Promise Integration** (`jspi`): lets a function of the host's
   that waits (a file, the network) look to the module like one that
-  returns. Chrome 137, Firefox 153, Safari 27, Node 26.0. Not used yet;
-  it is how the browser's host could read files.
+  returns. Chrome 137, Firefox 153, Safari 27, Node 26.0. No host of
+  the stack's uses it yet. It is how a module that is interruptible is
+  made to wait and then goes on, which `tests/stops.mjs` does under
+  Node, and how the browser's host could read files.
 - **Type reflection for the JS API** (`typeReflection`): flags
   everywhere. The hosts use only what every engine has:
   `WebAssembly.Module.imports` and `customSections`.

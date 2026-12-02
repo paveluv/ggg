@@ -25,7 +25,8 @@ export function nodeMemory(module) {
 // Makes an instance of a compiled module on this host, and returns what
 // it exports. `args` is the arguments a program is run with, as strings;
 // `given` is the memory of the thread that started this one; `more` is
-// groups of functions besides the host's own, which a test may bring.
+// groups of functions besides the host's own, which a test may bring,
+// and functions to have in place of the host's, group by group.
 export function nodeInstance(module, args = [], given, more = {}) {
   const shared = given ?? nodeMemory(module);
   let exports;
@@ -58,6 +59,10 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       now: () => performance.timeOrigin + performance.now(),
       // the tag of what JavaScript throws
       error: WebAssembly.JSTag,
+      // what a module that is interruptible asks when the word it looks
+      // at was raised, with the bits that were (ggg/host.schwa): bit 1
+      // is to stop, and the rest is nothing to this host
+      attention: (raised) => raised & 1,
     },
     args: {
       count: () => encoded.length,
@@ -105,8 +110,12 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
         });
       },
     },
-    ...more,
   };
+  // what the caller brings: a group of its own, or functions of a group
+  // above in place of this host's
+  for (const [group, functions] of Object.entries(more)) {
+    groups[group] = { ...groups[group], ...functions };
+  }
 
   const imports = {};
   for (const { module: m, name, kind } of WebAssembly.Module.imports(module)) {

@@ -1,0 +1,118 @@
+;;; tests/stops.schwa — code that goes round, of every kind there is, in
+;;; a module that is interruptible: tests/stops.mjs raises the word that
+;;; such a module looks at, and has each of these stopped, made to wait,
+;;; or left to finish with the answer it would have had.
+
+(module (tests stops))
+
+(interruptible)
+(shared-memory 4)
+
+(var turns i32 0)
+
+;;; what would never end
+
+(func (spin-loop)
+  (loop again
+    (inc! turns)
+    (br again)))
+
+;; loops in a loop
+(func (spin-nested) -> i32
+  (let ([s i32 0])
+    (while 1
+      (for (i 0 8)
+        (set! s (+ s i))))
+    s))
+
+;; a loop that has a value
+(func (spin-valued) -> i32
+  (+ 1 (loop again
+         (inc! turns)
+         (br_if again 1)
+         5)))
+
+;; a function that calls itself as the last thing it does, and two that
+;; call each other so
+(func (spin-tail [n i32]) -> i32
+  (return_call spin-tail (+ n 1)))
+
+(func (ping [n i32]) -> i32
+  (return_call pong (+ n 1)))
+
+(func (pong [n i32]) -> i32
+  (return_call ping (+ n 1)))
+
+;; calls that branch and come back: they end, long after anyone waits
+(func (tree [n i32]) -> i32
+  (if (< n 2)
+      n
+      (+ (tree (- n 1)) (tree (- n 2)))))
+
+(func (spin-tree) -> i32
+  (tree 90))
+
+;; the same, each call through the table
+(signature (step [n i32]) -> i32)
+
+(func (tree-by-place [n i32]) -> i32
+  (if (< n 2)
+      n
+      (+ (step (function step tree-by-place) (- n 1))
+         (step (function step tree-by-place) (- n 2)))))
+
+(func (spin-by-place) -> i32
+  (tree-by-place 90))
+
+;; a loop that is left by a jump out of a block around it, and one that
+;; catches what is thrown in it
+(tag (enough [n i32]))
+
+(func (spin-caught) -> i32
+  (let ([n i32 0])
+    (while 1
+      (try
+        (inc! n)
+        (when (= (bit-and n 1023) 0) (throw enough n))
+        (catch (enough at) (set! n (+ at 1)))))
+    n))
+
+;;; what ends, and answers the same whether or not it is looked in on
+
+(func (sum-to [n i32]) -> i64
+  (let ([s i64 0])
+    (for (i 0 n)
+      (set! s (+ s (i64 i))))
+    s))
+
+(func (valued [n i32]) -> i32
+  (let ([i i32 0])
+    (* 2 (loop again
+           (inc! i)
+           (br_if again (< i n))
+           i))))
+
+(func (leaves [n i32]) -> i32
+  (tree n))
+
+(func (first-over [n i32]) -> i32
+  (let ([i i32 0])
+    (block found
+      (loop again
+        (when (> (* i i) n) (br found))
+        (inc! i)
+        (br again)))
+    i))
+
+(expose "spin_loop" spin-loop)
+(expose "spin_nested" spin-nested)
+(expose "spin_valued" spin-valued)
+(expose "spin_tail" spin-tail)
+(expose "spin_ping" ping)
+(expose "spin_tree" spin-tree)
+(expose "spin_by_place" spin-by-place)
+(expose "spin_caught" spin-caught)
+(expose "sum_to" sum-to)
+(expose "valued" valued)
+(expose "leaves" leaves)
+(expose "first_over" first-over)

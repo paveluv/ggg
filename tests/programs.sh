@@ -21,7 +21,12 @@
 #   The session's compiler is the one in schwa, and the one that Chez
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
-#   piece to the byte (tools/sessions.mjs).
+#   piece to the byte (tools/sessions.mjs);
+# - a module that is interruptible (tests/stops.schwa) is stopped in
+#   every kind of code that goes round, made to wait, and left to
+#   finish (tests/stops.mjs); a session's statement is stopped as
+#   ctrl-C stops it (tests/interrupt.mjs); and the compiler built
+#   interruptible builds the compiler as it is.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -116,4 +121,26 @@ fi
 echo "and builds again what was made of what changed, and no more, in \
 $(grep -c '^> ' tests/depends.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
+
+# what is interruptible: a module, whose every kind of code that goes
+# round is stopped; a session, as ctrl-C stops what it runs; and the
+# compiler itself built so, which must build the compiler as it is
+node tools/run.mjs out/schwac.wasm tests/stops.schwa out/stops.wasm \
+  > /dev/null
+node tests/stops.mjs out/stops.wasm
+node tests/interrupt.mjs
+{
+  sed 's/^(module (schwa schwac)/(module (out schwac-stops)/' \
+    schwa/schwac.schwa
+  echo "(interruptible)"
+} > out/schwac-stops.schwa
+node tools/run.mjs out/schwac.wasm out/schwac-stops.schwa \
+  out/schwac-stops.wasm > /dev/null
+node tools/run.mjs out/schwac-stops.wasm schwa/schwac.schwa \
+  out/schwac-again.wasm > /dev/null
+if ! cmp -s out/schwac.wasm out/schwac-again.wasm; then
+  echo "FAIL the compiler built interruptible builds the compiler otherwise"
+  exit 1
+fi
+echo "the compiler, built interruptible, builds the compiler as it is"
 

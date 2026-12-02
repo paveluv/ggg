@@ -28,6 +28,19 @@
 ;; Returns the time of day, in milliseconds.
 (host-func (host-now) -> f64 "host" "now")
 
+;; A module that is interruptible, which its top file or a library of
+;; it says with (interruptible), asks one more function of the host:
+;; "host" "attention". No library calls it; the compiler has the
+;; module's code call it (schwa/expand.schwa). The module looks at a
+;; word of its memory wherever it goes round, and its section
+;; "interruptible" says where the word is. Whoever wants the module's
+;; attention sets bits of the word, from any thread. The module then
+;; takes the word, and gives the function the bits it took; the
+;; function returns 0 for the code to go on, at once or after a wait,
+;; and anything else to stop it where it is. What the bits mean is
+;; between whoever raises them and the host: to the stack's hosts bit 1
+;; is to stop, and the others are free.
+
 ;; What the host throws: an error of the host's own, which a function
 ;; of the host's throws where it can't do what it was asked. A try
 ;; catches it by this tag, (catch (host-error what) ...), with the error

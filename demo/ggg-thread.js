@@ -49,6 +49,10 @@ export function threadGroups(module, memory, stopped) {
       now: () => performance.timeOrigin + performance.now(),
       // the tag of what JavaScript throws
       error: WebAssembly.JSTag,
+      // what a module that is interruptible asks when the word it looks
+      // at was raised, with the bits that were (ggg/host.schwa): bit 1
+      // is to stop, and the rest is nothing to this host
+      attention: (raised) => raised & 1,
     },
     thread: {
       start: (body, arg) =>
