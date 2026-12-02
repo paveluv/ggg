@@ -9,7 +9,7 @@ defined quad
 > (quad 5)
 20
 > (func (twice [x i32]) -> i32 (* 3 x))
-defined twice
+redefined twice
 > (quad 5)
 45
 > (func (quad [x i32]) -> i32 (nowhere x))
@@ -31,8 +31,8 @@ defined ten
 > (ten)
 10
 > (func (scale [x i64]) -> i64 (* 3 x))
-defined scale
-built again: ten
+redefined scale
+recompiled: ten
 > (ten)
 15
 > (var count i32 10)
@@ -47,8 +47,8 @@ defined cost
 > (cost 5)
 15
 > (const rate 4)
-defined rate
-built again: cost
+redefined rate
+recompiled: cost
 > (cost 5)
 20
 > (macro (thrice x) (* 3 x))
@@ -73,7 +73,7 @@ bump: the function wants i32, has f32
 > (begin
   (var count f32 2.5)
   (func (bump) -> f32 (inc! count 0.5) count))
-defined count, bump
+redefined count, bump
 > (bump)
 3
 > (begin
@@ -81,7 +81,7 @@ defined count, bump
   (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
 defined odd?, even?
 > (func (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
-defined odd?
+redefined odd?
 > (even? 10)
 1
 > (even? 7)

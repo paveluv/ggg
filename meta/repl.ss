@@ -339,9 +339,21 @@
                           sources))
                     '())])
           (answer-piece! session-label (append own again))
-          (when (pair? names)
-            (answer! "say\tdefined "
-                     (one-line (format "~{~a~^, ~}" (reverse names)))))
+          ;; the names that are new, and those that had a definition
+          (let ([said (lambda (word had?)
+                        (let ([these
+                               (filter
+                                values
+                                (map (lambda (e)
+                                       (and (eq? (and (cadr e) #t) had?)
+                                            (car e)))
+                                     (reverse *session-defs*)))])
+                          (when (pair? these)
+                            (answer! "say\t" word " "
+                                     (one-line
+                                      (format "~{~a~^, ~}" these))))))])
+            (said "defined" #f)
+            (said "redefined" #t))
           (when (pair? *hooks-filled*)
             (answer! "say\tfilled "
                      (one-line
@@ -350,7 +362,7 @@
                                (map (lambda (h) (fn-name (car h)))
                                     *hooks-filled*))))))
           (when (pair? again)
-            (answer! "say\tbuilt again: "
+            (answer! "say\trecompiled: "
                      (one-line (format "~{~a~^, ~}"
                                        (map def-name
                                             (filter fn? again)))))))))))

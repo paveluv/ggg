@@ -26,7 +26,12 @@
 ;;;                            keeps by its library's name
 ;;;   run    type              call the last piece's "%run", whose
 ;;;                            result is of that type
-;;;   say    text              something to tell whoever typed
+;;;   say    text              something to tell whoever typed: the
+;;;                            names that a statement defined, which
+;;;                            had no definition; those it redefined,
+;;;                            which had one; those that are unchanged,
+;;;                            written as they were; and what was
+;;;                            recompiled because of it
 ;;;   error  text              the statement was refused, and why
 
 (library (schwa session)
@@ -649,11 +654,15 @@
                       (vec-push-i32! own (vec-i32 made k))))))))))
       (answer-piece! session-label (if (vec-count own) (vec-at own 0) 0)
                      (vec-count own))
-      ;; what it defined, in the order it did; and what was made again
-      ;; with it, of what is not as it was
+      ;; what it defined, in the order it did: the names that are new,
+      ;; those that had a definition and have another now, and those
+      ;; that were written as they were, which changes nothing; and
+      ;; what was made again with it, of what is not as it was
       (say-defs! "defined " 0 names 0 0 0)
+      (say-defs! "redefined " 0 names 3 0 0)
+      (say-defs! "unchanged: " 0 names 4 0 0)
       (say-defs! "filled " 0 0 0 0 own-fills)
-      (say-defs! "built again: " names (vec-count c-session-defs) 1
+      (say-defs! "recompiled: " names (vec-count c-session-defs) 1
                  own-fills (vec-count hooks-filled))
       (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0)
       (catch (mistake message path line)
@@ -664,17 +673,22 @@
 
 ;; Says names that a statement defined, each once: those of its notes
 ;; from one to another, and then the hooks that it filled, from one to
-;; another. `which` says which of the notes: 0, what was defined; 1,
-;; only what is not as it was; 2, what was taken out and is not there.
+;; another. `which` says which of the notes: 0, a name that had no
+;; definition; 3, one that had, and has another now; 4, one that was
+;; written as it was; 1, either of the first two, what is not as it
+;; was; 2, what was taken out and is not there.
 (func (say-defs! [said i32] [from i32] [to i32] [which i32]
                  [fills-from i32] [fills-to i32])
   (let ([shown (vec-new c-who 4)])
     (for (i from to)
       (let ([e (vec-at c-session-defs i)]
+            [old (session-def.old (vec-at c-session-defs i))]
             [new (session-def.new (vec-at c-session-defs i))])
         (when (case which
-                [(0) (!= new 0)]
-                [(1) (and (!= new 0) (!= new (session-def.old e)))]
+                [(0) (and (!= new 0) (= old 0))]
+                [(3) (and (!= new 0) (!= old 0) (!= new old))]
+                [(4) (and (!= new 0) (= new old))]
+                [(1) (and (!= new 0) (!= new old))]
                 [else (and (= new 0)
                            (= (map-get (lib.defs session)
                                        (session-def.atom e) 0)

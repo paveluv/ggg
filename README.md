@@ -113,9 +113,21 @@ defined quad
 > (quad 5)
 20
 > (func (twice [x i32]) -> i32 (* 3 x))
-defined twice
+redefined twice
 > (quad 5)
 45
+> (func (twice [x i64]) -> i64 (* 3 x))
+then quad no longer builds:
+quad: twice wants i64, has i32
+  in (twice x)
+  in (twice (twice x))
+> (const rate 4)
+defined rate
+> (func (cost [n i32]) -> i32 (* rate n))
+defined cost
+> (const rate 5)
+redefined rate
+recompiled: cost
 ```
 
 A statement is a definition, an `(import (ggg text))`, or a form to run,
@@ -815,6 +827,13 @@ test takes the one in schwa a seventh of the time.
   elements kept aside. A field that a layout or a struct no longer has
   is taken out with it, and so is a name that a macro's use no longer
   makes.
+- What a statement did is said in its answer. A name that had no
+  definition is "defined", and one that had is "redefined"; one that
+  was written just as it was is "unchanged", and nothing came of it.
+  After those, "recompiled" names what else was built again because
+  of the statement, and "no longer defined" what it took out. A
+  function that only has a new body is "redefined" and nothing is
+  recompiled: its callers find it where the old one was.
 - A session is a module's top file being written: its statements, in a
   file, build as any module does, with every call direct.
 
