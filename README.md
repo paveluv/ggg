@@ -686,10 +686,13 @@ imports from the ones before it what its code names.
 
 The compiler that Chez runs has a session too (`meta/piece.ss`,
 `meta/repl.ss`; `node tools/repl.mjs --chez`), and the two are held to
-each other: sent the same statements, they answer the same, a piece to
-the byte and a mistake to the word (`tools/sessions.mjs`,
-`tests/pieces.schwa`). The session's test takes the one in schwa a
-seventh of the time.
+each other where they do the same: sent the same statements, they
+answer the same, a piece to the byte and a mistake to the word
+(`tools/sessions.mjs`, `tests/pieces.schwa`). They part where a
+statement changes what another definition was made of: Chez's builds
+every function of the session again, and knows no more than that
+(`tests/depends.schwa` is what the one in schwa does). The session's
+test takes the one in schwa a seventh of the time.
 
 - A function of the session's own is called through its place in the
   table: defined again, it is the one that everything calls from then
@@ -701,11 +704,24 @@ seventh of the time.
   session is as it was, and a name that isn't defined is a mistake:
   two functions that call each other are defined in one `(begin ...)`,
   or the second is said first, as a `hook`.
-- What is defined again with more than its body changed, a function's
-  parameters, a global's type, a constant, a macro, has the session's
-  functions built again with it, in the same statement; if one of them
-  no longer builds, the statement is refused. A global and what uses
-  it change together in one `(begin ...)`.
+- The session knows what each of its definitions was made of: every
+  name that was looked up as it was built. What is defined again, and
+  is not as it was, has what was made of it built again in the same
+  statement, and what was made of that in turn, each after what it is
+  made of: a constant made of a constant, a buffer of a layout's size,
+  a struct with a field of a struct, a function that is called another
+  way, or has a macro or an inline function written out in it. Nothing
+  else is touched. If one of them no longer builds, the statement is
+  refused: a global and what uses it change together in one
+  `(begin ...)`, whose forms are each a definition of their own.
+- A definition that is written as it was changes nothing. One that is
+  made again because of another keeps what it holds, where it is the
+  same: a global its value, a buffer its bytes, a table what is in it.
+  A function with a new body takes its place and nobody is built
+  again, but for what holds the function itself, a reference to it or
+  elements kept aside. A field that a layout or a struct no longer has
+  is taken out with it, and so is a name that a macro's use no longer
+  makes.
 - A session is a module's top file being written: its statements, in a
   file, build as any module does, with every call direct.
 

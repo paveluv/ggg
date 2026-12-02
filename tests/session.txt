@@ -32,7 +32,7 @@ defined ten
 10
 > (func (scale [x i64]) -> i64 (* 3 x))
 defined scale
-built again: quad, twice, ten
+built again: ten
 > (ten)
 15
 > (var count i32 10)
@@ -48,7 +48,7 @@ defined cost
 15
 > (const rate 4)
 defined rate
-built again: scale, quad, twice, ten, cost
+built again: cost
 > (cost 5)
 20
 > (macro (thrice x) (* 3 x))
@@ -74,7 +74,6 @@ bump: the function wants i32, has f32
   (var count f32 2.5)
   (func (bump) -> f32 (inc! count 0.5) count))
 defined count, bump
-built again: scale, quad, twice, ten, cost
 > (bump)
 3
 > (begin

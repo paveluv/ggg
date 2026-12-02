@@ -174,21 +174,29 @@
 
 (const session-label "(repl)")
 
-;; The forms that defined the session's functions, oldest first, each
-;; with the names it defined that are still its own: what is built again
-;; when what the functions were built with changes. It is a vector of
-;; these, and none is changed once it is made: a statement that fails
-;; leaves the vector it found.
-(layout source [form i32] [names i32] [count i32])
+;; A unit: a form that defined, kept so that what it made can be made
+;; again when what that was made of changes. `order` is when it was
+;; built, a number that grows: units are built again in the order they
+;; were built in, so that one is built after what it is made of. A
+;; (begin ...) of a statement is no unit: each form in it is one.
+(layout unit [form i32] [order i32])
 
-(var sources i32 0)
+(func (unit-new [form i32]) -> i32
+  (let ([u (mem-alloc c-who (size-of unit))])
+    (set! (unit.form u) form)
+    (set! (unit.order u) (next-seq!))
+    u))
 
 ;; The hooks that a statement filled, each with what it was.
 (layout filled-hook
   [fn i32] [param-names i32] [body i32] [body-lib i32] [line i32] [seq i32]
-  [hook i32] [empty i32])
+  [hook i32] [empty i32] [built i32] [uses i32] [unit i32])
 
 (var hooks-filled i32 0)
+
+;; The hooks of libraries that the session has filled: they are no
+;; names of the session's, and are built again as its own are.
+(var fills i32 0)
 
 ;; Whether a definition is a function that is built: one with code of
 ;; its own, and not the host's.
@@ -230,25 +238,70 @@
           (set! (filled-hook.line h) (fn.line f))
           (set! (filled-hook.seq h) (fn.seq f))
           (set! (filled-hook.hook h) (fn.hook f))
-          (set! (filled-hook.empty h) (fn.empty f)))
+          (set! (filled-hook.empty h) (fn.empty f))
+          (set! (filled-hook.built h) (def.built f))
+          (set! (filled-hook.uses h) (def.uses f))
+          (set! (filled-hook.unit h) (def.unit f)))
         (set! (fn.hook f) 1)))))
 
-;; Defines what a form defines, and builds its functions. Returns the
-;; functions and the rest of what it made that runs, a vector.
-(func (define-and-build! [form i32]) -> i32
+;; Returns a copy of a vector of words.
+(func (copy-of [v i32]) -> i32
+  (let ([out (vec-new c-who 4)])
+    (for (i 0 (vec-count v))
+      (vec-push-i32! out (vec-i32 v i)))
+    out))
+
+;; Whether a number is one of a vector's.
+(func (seen? [v i32] [x i32]) -> i32
+  (for (i 0 (vec-count v))
+    (when (= (vec-i32 v i) x) (return 1)))
+  0)
+
+;; Defines what a form defines, and builds its functions: the form is a
+;; unit. `again`, if not 0, is the unit that the form was, which is
+;; being built again: only the names that are still that unit's are
+;; defined, and one that it made and makes no more is taken out.
+;; Returns the functions and the rest of what it made that runs, a
+;; vector.
+(func (define-and-build! [form i32] [again i32]) -> i32
   (let ([before (vec-count c-session-defs)]
         [hooks (vec-count hooks-filled)]
-        [fns (vec-new c-who 4)]
-        [names (vec-new c-who 4)]
-        [kept (vec-new c-who 4)])
+        [u (unit-new form)]
+        [looked (vec-new c-who 4)]
+        [fns (vec-new c-who 4)])
     (ready-hook! form)
     (ex-rest!)
     (in-lib! session)
+    (rerun! again)
+    ;; what the form looks up as it defines is what all that it defines
+    ;; is made of
+    (drop (uses-into! looked))
     (define-form! form 0)
+    (drop (uses-into! 0))
+    (rerun! 0)
+    (for (i before (vec-count c-session-defs))
+      (let ([d (session-def.new (vec-at c-session-defs i))])
+        (when d
+          (set! (def.unit d) u)
+          (set! (def.uses d) (copy-of looked)))))
+    (when again
+      ;; what the unit made before and makes no more
+      (let ([defs (lib.defs session)]
+            [gone (vec-new c-who 4)]
+            [i (map-next (lib.defs session) 0)])
+        (while (>= i 0)
+          (when (= (def.unit (map-value-at defs i)) again)
+            (vec-push-i32! gone (map-key-at defs i)))
+          (set! i (map-next defs (+ i 1))))
+        (for (k 0 (vec-count gone))
+          (lib-forget! (vec-i32 gone k)))))
     ;; the hooks it filled, and the functions it made, the last first
     (for (i (- (vec-count hooks-filled) 1) (- hooks 1) -1)
       (let ([f (filled-hook.fn (vec-at hooks-filled i))])
         (vec-push-i32! fns f)
+        (unless (seen? fills f) (vec-push-i32! fills f))
+        (set! (def.unit f) u)
+        (set! (def.uses f) (copy-of looked))
         ;; it is built again, and takes its place again
         (set! (fn.placed f) 0)
         (set! (fn.expanded f) 0)
@@ -256,10 +309,9 @@
         (vec-shorten! (fn.locals f) 0)
         (vec-shorten! (fn.refs f) 0)))
     (for (i (- (vec-count c-session-defs) 1) (- before 1) -1)
-      (let ([e (vec-at c-session-defs i)]
-            [new (session-def.new (vec-at c-session-defs i))]
+      (let ([new (session-def.new (vec-at c-session-defs i))]
             [old (session-def.old (vec-at c-session-defs i))])
-        (when (built? new)
+        (when (and new (!= new old) (built? new))
           (vec-push-i32! fns new)
           ;; a function of the session's is called through its place,
           ;; and one that is defined again takes the place of the last:
@@ -272,75 +324,241 @@
              (take-place! new old)]
             [else (drop (fn-slot! new))]))))
     (for (i 0 (vec-count fns))
+      ;; it is built now: after all that the form defined
+      (set! (def.built (vec-i32 fns i)) (next-seq!))
       (expand-fn! (vec-i32 fns i))
       (check-usable! (vec-i32 fns i)))
-    ;; the form is the source of the functions it made
-    (for (i 0 (vec-count fns))
-      (when (= (fn.lib (vec-i32 fns i)) session)
-        (vec-push-i32! names (def.atom (vec-i32 fns i)))))
-    (for (i 0 (vec-count sources))
-      (let ([s (vec-i32 sources i)]
-            [still (mem-alloc c-who (max 4 (shl (source.count s) 2)))]
-            [n 0])
-        (for (k 0 (source.count s))
-          (let ([name (i32.load (+ (source.names s) (shl k 2)))])
-            (unless (seen? names name)
-              (i32.store (+ still (shl n 2)) name)
-              (inc! n))))
-        (cond
-          [(= n (source.count s)) (vec-push-i32! kept s)]
-          [n (vec-push-i32! kept (source-new (source.form s) still n))])))
-    (when (vec-count names)
-      (vec-push-i32! kept
-                     (source-new form (vec-at names 0) (vec-count names))))
-    (set! sources kept)
     ;; and then the rest of what it made that runs
     (for (i (- (vec-count c-session-defs) 1) (- before 1) -1)
-      (let ([d (session-def.new (vec-at c-session-defs i))])
-        (when (and (runs? d) (!= (def.kind d) def-fn))
-          (vec-push-i32! fns d))))
+      (let ([new (session-def.new (vec-at c-session-defs i))]
+            [old (session-def.old (vec-at c-session-defs i))])
+        (when (and new (!= new old) (runs? new) (!= (def.kind new) def-fn))
+          (vec-push-i32! fns new))))
     fns))
 
-(func (source-new [form i32] [names i32] [count i32]) -> i32
-  (let ([s (mem-alloc c-who (size-of source))])
-    (set! (source.form s) form)
-    (set! (source.names s) names)
-    (set! (source.count s) count)
-    s))
+;;; -- what is as it was
+;;; A definition that a statement makes again, or that is made again
+;;; because what it was made of changed, may be as it was: then nothing
+;;; that uses it is built again, and where it is more than a number, a
+;;; global, a buffer, a table, it keeps what it holds. Each kind says
+;;; when it is the same.
 
-;; Whether a number is one of a vector's.
-(func (seen? [v i32] [x i32]) -> i32
-  (for (i 0 (vec-count v))
-    (when (= (vec-i32 v i) x) (return 1)))
+(func (same-strings? [a i32] [b i32]) -> i32
+  (or (= a b) (and (!= a 0) (!= b 0) (str=? a b))))
+
+(func (same-words? [a i32] [b i32] [n i32]) -> i32
+  (for (i 0 n)
+    (when (!= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
+      (return 0)))
+  1)
+
+(func (same-bytes? [a i32] [b i32] [n i32]) -> i32
+  (for (i 0 n)
+    (when (!= (i32.load8_u (+ a i)) (i32.load8_u (+ b i)))
+      (return 0)))
+  1)
+
+(func (same-vec? [a i32] [b i32]) -> i32
+  (and (= (vec-count a) (vec-count b))
+       (or (= (vec-count a) 0)
+           (same-words? (vec-at a 0) (vec-at b 0) (vec-count a)))))
+
+;; Whether two functions are called the same way: with the same types,
+;; for the same, and both the host's or neither.
+(func (same-call? [old i32] [new i32]) -> i32
+  (and (= (fn.params old) (fn.params new))
+       (same-types? (fn.param-types old) (fn.param-types new) (fn.params old))
+       (= (fn.result old) (fn.result new))
+       (same-strings? (fn.module old) (fn.module new))
+       (same-strings? (fn.field old) (fn.field new))))
+
+;; Whether two constants are the same: buffers of one size, data of the
+;; same bytes, or numbers and strings that are known and equal. One
+;; that still waits for memory is not known to be.
+(func (same-konst? [old i32] [new i32]) -> i32
+  (when (!= (konst.born old) (konst.born new)) (return 0))
+  (case (konst.born new)
+    [(konst-buffer) (= (konst.size old) (konst.size new))]
+    [(konst-data)
+     (and (= (konst.pending old) 0) (= (konst.pending new) 0)
+          (= (konst.size old) (konst.size new))
+          (same-bytes? (konst.form old) (konst.form new) (konst.size new)))]
+    [else
+     (and (= (konst.state old) konst-ready) (= (konst.state new) konst-ready)
+          (= (konst.what old) (konst.what new))
+          (if (= (konst.what new) what-string)
+              (str=? (i32 (konst.value old)) (i32 (konst.value new)))
+              (= (konst.value old) (konst.value new))))]))
+
+;; Whether two structs are the same: kinds of the same, with the same
+;; fields of the same types. The new one's types are read now, and
+;; where one is not defined yet, the structs are not known to be the
+;; same.
+(func (same-struct? [old i32] [new i32]) -> i32
+  (unless (and (= (structdef.parent old) (structdef.parent new))
+               (same-vec? (structdef.fields old) (structdef.fields new)))
+    (return 0))
+  (ex-keep!)
+  (try
+    (let ([(a n) (struct-slots old)]
+          [(b m) (struct-slots new)])
+      (return (and (= n m) (same-bytes? a b (* n (size-of slot))))))
+    (catch (mistake message path line)
+      (ex-back!)
+      (return 0))))
+
+(func (same-array? [old i32] [new i32]) -> i32
+  (ex-keep!)
+  (try
+    (return (same-bytes? (+ (array-elem old) 4) (+ (array-elem new) 4)
+                         (- (size-of slot) 4)))
+    (catch (mistake message path line)
+      (ex-back!)
+      (return 0))))
+
+(func (same-def? [old i32] [new i32]) -> i32
+  (when (!= (def.kind old) (def.kind new)) (return 0))
+  (case (def.kind new)
+    ;; a function takes the old one's place, and those that call it see
+    ;; no change if it is called the same way; one that is written out
+    ;; where it is called, only if it is written the same
+    [(def-fn)
+     (if (and (same-call? old new)
+              (= (fn.inline old) (fn.inline new))
+              (or (= (fn.inline new) 0)
+                  (and (same-words? (fn.param-names old) (fn.param-names new)
+                                    (fn.params new))
+                       (form-equal? (fn.body old) (fn.body new)))))
+         2
+         0)]
+    [(def-const) (same-konst? old new)]
+    [(def-field)
+     (and (= (field.offset old) (field.offset new))
+          (= (field.load old) (field.load new))
+          (= (field.store old) (field.store new))
+          (= (field.type old) (field.type new)))]
+    [(def-layout)
+     (and (= (layout-def.size old) (layout-def.size new))
+          (same-vec? (layout-def.names old) (layout-def.names new)))]
+    [(def-macro) (form-equal? (macro-def.rules old) (macro-def.rules new))]
+    [(def-global)
+     (and (= (gvar.type old) (gvar.type new))
+          (= (gvar.mutable old) (gvar.mutable new))
+          (same-strings? (gvar.module old) (gvar.module new))
+          (same-strings? (gvar.field old) (gvar.field new)))]
+    [(def-sig)
+     (and (= (sig.params old) (sig.params new))
+          (same-types? (sig.param-types old) (sig.param-types new)
+                       (sig.params old))
+          (= (sig.result old) (sig.result new)))]
+    [(def-tag)
+     (and (= (tagdef.params old) (tagdef.params new))
+          (same-types? (tagdef.param-types old) (tagdef.param-types new)
+                       (tagdef.params old))
+          (same-strings? (tagdef.module old) (tagdef.module new))
+          (same-strings? (tagdef.field old) (tagdef.field new)))]
+    [(def-alias) (= (alias-def.type old) (alias-def.type new))]
+    [(def-table)
+     (and (= (tabledef.type old) (tabledef.type new))
+          (= (tabledef.wide old) (tabledef.wide new))
+          (= (tabledef.size old) (tabledef.size new))
+          (= (tabledef.most old) (tabledef.most new))
+          (same-strings? (tabledef.module old) (tabledef.module new))
+          (same-strings? (tabledef.field old) (tabledef.field new)))]
+    [(def-memory)
+     (and (= (memdef.wide old) (memdef.wide new))
+          (= (memdef.pages old) (memdef.pages new))
+          (= (memdef.most old) (memdef.most new))
+          (same-strings? (memdef.module old) (memdef.module new))
+          (same-strings? (memdef.field old) (memdef.field new)))]
+    [(def-elems)
+     (and (= (elemdef.count old) (elemdef.count new))
+          (same-words? (elemdef.fns old) (elemdef.fns new)
+                       (elemdef.count new)))]
+    [(def-aside)
+     (and (= (asidedef.size old) (asidedef.size new))
+          (same-bytes? (asidedef.bytes old) (asidedef.bytes new)
+                       (asidedef.size new)))]
+    [(def-struct) (same-struct? old new)]
+    [(def-array) (same-array? old new)]
+    [(def-accessor)
+     (and (= (accessor.struct old) (accessor.struct new))
+          (= (accessor.at old) (accessor.at new)))]
+    [else 0]))
+
+;;; -- what must be built again
+;;; A definition is stale if something that it looked up as it was built
+;;; has changed since, to those that use it, or is no more. The session
+;;; knows what each of its own looked up, and when.
+
+(func (stale? [d i32]) -> i32
+  (let ([uses (def.uses d)])
+    (when (= uses 0) (return 0))
+    (for (i 0 (vec-count uses))
+      ;; a use with its low bit set holds the function itself
+      (let ([held (bit-and (vec-i32 uses i) 1)]
+            [used (bit-and (vec-i32 uses i) -2)])
+        (when (= (def.lib used) session)
+          (let ([now (map-get (lib.defs session) (def.atom used) 0)])
+            (when (or (= now 0)
+                      (> (def.changed now) (def.built d))
+                      (and held (!= now used)))
+              (return 1))))))
+    0))
+
+;; Returns a stale definition that a unit made, or 0: one of the
+;; session's own, or a hook that it filled.
+(func (stale-of [u i32]) -> i32
+  (let ([defs (lib.defs session)]
+        [i (map-next (lib.defs session) 0)])
+    (while (>= i 0)
+      (let ([d (map-value-at defs i)])
+        (when (and (= (def.unit d) u) (stale? d)) (return d)))
+      (set! i (map-next defs (+ i 1)))))
+  (for (i 0 (vec-count fills))
+    (let ([f (vec-i32 fills i)])
+      (when (and (= (def.unit f) u) (stale? f)) (return f))))
   0)
 
-;; Whether what a statement defined again differs in more than a
-;; function's body: then what was built with the old is built again.
-(func (interface-changed?) -> i32
-  (for (i 0 (vec-count c-session-defs))
-    (let ([old (session-def.old (vec-at c-session-defs i))]
-          [new (session-def.new (vec-at c-session-defs i))])
-      (when (and old
-                 (not (and (= (def.kind old) def-fn) (= (def.kind new) def-fn)
-                           (= (fn.inline old) 0) (= (fn.inline new) 0)
-                           (= (fn.params old) (fn.params new))
-                           (same-types? (fn.param-types old)
-                                        (fn.param-types new) (fn.params old))
-                           (= (fn.result old) (fn.result new)))))
-        (return 1))))
-  0)
+;; Returns the units that have something stale, the first built first.
+(func (stale-units) -> i32
+  (let ([units (vec-new c-who 4)]
+        [defs (lib.defs session)]
+        [i (map-next (lib.defs session) 0)])
+    (while (>= i 0)
+      (let ([d (map-value-at defs i)])
+        (when (and (def.unit d) (not (seen? units (def.unit d))) (stale? d))
+          (vec-push-i32! units (def.unit d))))
+      (set! i (map-next defs (+ i 1))))
+    (for (i 0 (vec-count fills))
+      (let ([f (vec-i32 fills i)])
+        (when (and (def.unit f) (not (seen? units (def.unit f))) (stale? f))
+          (vec-push-i32! units (def.unit f)))))
+    ;; in the order they were built in
+    (for (i 1 (vec-count units))
+      (let ([u (vec-i32 units i)]
+            [j i])
+        (while (and (> j 0)
+                    (> (unit.order (vec-i32 units (- j 1))) (unit.order u)))
+          (set! (vec-i32 units j) (vec-i32 units (- j 1)))
+          (dec! j))
+        (set! (vec-i32 units j) u)))
+    units))
 
 ;; Puts the session back as it was before a statement that failed:
-;; `table` is the functions that had places, `count` of them.
-(func (undo! [table i32] [count i32] [was i32])
+;; `table` is the functions that had places, `count` of them, and
+;; `filled` the hooks that the session had filled.
+(func (undo! [table i32] [count i32] [filled i32])
   (for (i (- (vec-count c-session-defs) 1) -1 -1)
-    (let ([e (vec-at c-session-defs i)])
+    (let ([e (vec-at c-session-defs i)]
+          [old (session-def.old (vec-at c-session-defs i))])
       (cond
-        [(session-def.old e)
-         (map-put! (lib.defs session) (session-def.atom e)
-                   (session-def.old e))
-         (map-put! (lib.scope session) (session-def.atom e)
-                   (session-def.old e))]
+        [old
+         (map-put! (lib.defs session) (session-def.atom e) old)
+         (map-put! (lib.scope session) (session-def.atom e) old)
+         (set! (def.built old) (session-def.was-built e))
+         (set! (def.uses old) (session-def.was-uses e))
+         (set! (def.unit old) (session-def.was-unit e))]
         [else
          (map-remove! (lib.defs session) (session-def.atom e))
          (map-remove! (lib.scope session) (session-def.atom e))])))
@@ -354,94 +572,121 @@
       (set! (fn.seq f) (filled-hook.seq h))
       (set! (fn.hook f) (filled-hook.hook h))
       (set! (fn.empty f) (filled-hook.empty h))
+      (set! (def.built f) (filled-hook.built h))
+      (set! (def.uses f) (filled-hook.uses h))
+      (set! (def.unit f) (filled-hook.unit h))
       (set! (fn.placed f) 1)))
   (vec-shorten! c-table-fns 0)
   (for (i 0 count)
     (vec-push-i32! c-table-fns (i32.load (+ table (shl i 2)))))
-  (set! sources was))
+  (set! fills filled))
 
-;; Writes names in the answers, a comma between two.
-(func (say-names! [said i32] [defs i32] [first i32] [count i32] [stride i32]
-                  [fns-only i32])
-  (let ([any 0])
-    (for (i first count)
-      (let ([d (i32.load (+ defs (* i stride)))])
-        (unless (and fns-only (!= (def.kind d) def-fn))
-          (when (= any 0)
-            (text-str! answers "say\t")
-            (text-str! answers said))
-          (when any (text-str! answers ", "))
-          (text-str! answers (atom-str c-atoms (def.atom d)))
-          (set! any 1))))
-    (when any (text-byte! answers 10))))
+;; Builds a unit again, and returns what it made. If it no longer
+;; builds, the statement is refused, and says which of its names it
+;; was: `d` is one.
+(func (rebuilt [u i32] [d i32]) -> i32
+  (try
+    (return (define-and-build! (unit.form u) u))
+    (catch (mistake message path line)
+      (let ([said (text-new c-who)])
+        (text-str! said "then ")
+        (text-str! said (atom-str c-atoms (def.atom d)))
+        (text-str! said " no longer builds:")
+        (text-byte! said 10)
+        (text-str! said message)
+        (fail (text->str c-who said))))))
 
-;; A statement that defines.
+;; Defines the forms of a statement that defines, each a unit: what a
+;; (begin ...) holds, one after another.
+(func (define-units! [form i32] [own i32])
+  (cond
+    [(headed? form w-begin)
+     (let ([forms (form-cdr form)])
+       (while forms
+         (define-units! (form-car forms) own)
+         (set! forms (form-cdr forms))))]
+    [else
+     (let ([made (define-and-build! form 0)])
+       (for (i 0 (vec-count made))
+         (vec-push-i32! own (vec-i32 made i))))]))
+
+;; A statement that defines. What it changes for those that use it has
+;; them built again, and what they change in turn, until nothing of the
+;; session's is stale.
 (func (define-statement! [form i32])
   (let ([count (vec-count c-table-fns)]
         [table (mem-alloc c-who (max 4 (shl (vec-count c-table-fns) 2)))]
-        [was sources]
-        [own 0]
-        [again (vec-new c-who 4)]
-        [names 0])
+        [filled (copy-of fills)]
+        [own (vec-new c-who 4)]
+        [names 0]
+        [own-fills 0]
+        [rounds 0])
     (for (i 0 count)
       (i32.store (+ table (shl i 2)) (vec-i32 c-table-fns i)))
     (session-defs! (vec-new c-who (size-of session-def)))
     (set! hooks-filled (vec-new c-who (size-of filled-hook)))
     (try
-      (set! own (define-and-build! form))
+      (define-units! form own)
       (set! names (vec-count c-session-defs))
-      (when (interface-changed?)
-        ;; the other functions, from their sources
-        (for (i 0 (vec-count was))
-          (let ([s (vec-i32 was i)]
-                [named 0])
-            (for (k 0 (source.count s))
-              (for (j 0 names)
-                (when (= (i32.load (+ (source.names s) (shl k 2)))
-                         (session-def.atom (vec-at c-session-defs j)))
-                  (set! named 1))))
-            (unless named
-              (let ([built (rebuilt s)])
-                (for (k 0 (vec-count built))
-                  (vec-push-i32! again (vec-i32 built k))))))))
-      (for (i 0 (vec-count again))
-        (vec-push-i32! own (vec-i32 again i)))
+      (set! own-fills (vec-count hooks-filled))
+      (block settled
+        (forever
+          (let ([units (stale-units)])
+            (when (= (vec-count units) 0) (br settled))
+            (inc! rounds)
+            (when (> rounds 100)
+              (fail "the session's definitions don't settle"))
+            (for (i 0 (vec-count units))
+              ;; one that was built before another may be stale no more
+              (let ([d (stale-of (vec-i32 units i))])
+                (when d
+                  (let ([made (rebuilt (vec-i32 units i) d)])
+                    (for (k 0 (vec-count made))
+                      (vec-push-i32! own (vec-i32 made k))))))))))
       (answer-piece! session-label (if (vec-count own) (vec-at own 0) 0)
                      (vec-count own))
-      ;; what it defined, in the order it did
-      (let ([any 0])
-        (for (i 0 names)
-          (when (= any 0) (text-str! answers "say\tdefined "))
-          (when any (text-str! answers ", "))
-          (text-str! answers
-                     (atom-str c-atoms
-                               (session-def.atom (vec-at c-session-defs i))))
-          (set! any 1))
-        (when any (text-byte! answers 10)))
-      (when (vec-count hooks-filled)
-        (say-names! "filled " (vec-at hooks-filled 0) 0
-                    (vec-count hooks-filled) (size-of filled-hook) 0))
-      (when (vec-count again)
-        (say-names! "built again: " (vec-at again 0) 0 (vec-count again) 4 1))
+      ;; what it defined, in the order it did; and what was made again
+      ;; with it, of what is not as it was
+      (say-defs! "defined " 0 names 0 0 0)
+      (say-defs! "filled " 0 0 0 0 own-fills)
+      (say-defs! "built again: " names (vec-count c-session-defs) 1
+                 own-fills (vec-count hooks-filled))
+      (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0)
       (catch (mistake message path line)
-        (undo! table count was)
+        (undo! table count filled)
         (session-defs! 0)
         (throw mistake message path line)))
     (session-defs! 0)))
 
-;; Builds a source's functions again, and returns them. If they no
-;; longer build, the statement is refused, and says which.
-(func (rebuilt [s i32]) -> i32
-  (try
-    (return (define-and-build! (source.form s)))
-    (catch (mistake message path line)
-      (let ([said (text-new c-who)])
-        (text-str! said "then ")
-        (text-str! said (atom-str c-atoms (i32.load (source.names s))))
-        (text-str! said " no longer builds:")
-        (text-byte! said 10)
-        (text-str! said message)
-        (fail (text->str c-who said))))))
+;; Says names that a statement defined, each once: those of its notes
+;; from one to another, and then the hooks that it filled, from one to
+;; another. `which` says which of the notes: 0, what was defined; 1,
+;; only what is not as it was; 2, what was taken out and is not there.
+(func (say-defs! [said i32] [from i32] [to i32] [which i32]
+                 [fills-from i32] [fills-to i32])
+  (let ([shown (vec-new c-who 4)])
+    (for (i from to)
+      (let ([e (vec-at c-session-defs i)]
+            [new (session-def.new (vec-at c-session-defs i))])
+        (when (case which
+                [(0) (!= new 0)]
+                [(1) (and (!= new 0) (!= new (session-def.old e)))]
+                [else (and (= new 0)
+                           (= (map-get (lib.defs session)
+                                       (session-def.atom e) 0)
+                              0))])
+          (say-name! said shown (session-def.atom e)))))
+    (for (i fills-from fills-to)
+      (say-name! said shown
+                 (def.atom (filled-hook.fn (vec-at hooks-filled i)))))
+    (when (vec-count shown) (text-byte! answers 10))))
+
+(func (say-name! [said i32] [shown i32] [atom i32])
+  (unless (seen? shown atom)
+    (text-str! answers (if (vec-count shown) ", " "say\t"))
+    (when (= (vec-count shown) 0) (text-str! answers said))
+    (text-str! answers (atom-str c-atoms atom))
+    (vec-push-i32! shown atom)))
 
 ;; How a result's type is said to the host: a word for each value.
 (func (type-word [t i32]) -> i32
@@ -557,7 +802,7 @@
   (try
     (compiler-begin! who)
     (set! answers (text-new who))
-    (set! sources (vec-new who 4))
+    (set! fills (vec-new who 4))
     (set! session (session-lib (forms-of text)))
     (piece-libraries!)
     (return (text->str who answers))

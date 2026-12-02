@@ -119,8 +119,9 @@
        (set! (fn.hook old) 0)
        (set! (fn.empty old) 0)]
       [else
-       (lib-define! atom (fn-new atom line params names types result rest)
-                    line)])))
+       (let ([f (fn-new atom line params names types result rest)])
+         (set! (fn.inline f) making-inline)
+         (lib-define! atom f line))])))
 
 ;; (inline (name [parameter type] ...) -> type form ...) is a function
 ;; whose calls are written out where they are.
@@ -135,8 +136,14 @@
                (string-of (str (form-name c-forms name))
                           " is a hook, which a func fills: what calls it "
                           "is below, and written already")))
+    (set! making-inline 1)
     (define-func! form line)
-    (set! (fn.inline (lib-ref c-lib (form-atom name))) 1)))
+    (set! making-inline 0)))
+
+;; Whether the function being defined is one that is written out where
+;; it is called: it says so before it has its name, since a session
+;; asks then whether it is as the one it replaces.
+(var making-inline i32 0)
 
 ;; (hook (name [parameter type] ...) -> type default ...) declares a
 ;; function that a library above defines, with func: the library below
@@ -295,6 +302,7 @@
       (let ([d (if (= (form-kind (form-car names)) kind-symbol)
                    (lib-ref c-lib (form-atom (form-car names)))
                    0)])
+        (when d (hold! d))
         (unless (and d (= (def.kind d) def-fn))
           (fail-at c-path line "what is in a table here is a function"))
         (i32.store (+ fns (shl i 2)) d))
@@ -474,6 +482,7 @@
                    0)])
         (unless (and p (= (def.kind p) def-struct))
           (fail-at c-path line "a struct is a kind of a struct: (sub name)"))
+        (use! p)
         (set! parent p)
         (set! fields (form-cdr fields))))
     (let ([d (struct-new (form-atom name) line parent fields)]
@@ -490,14 +499,36 @@
           (fail-at c-path line "a field is [name type]"))
         (vec-push-i32! (structdef.fields d) (form-atom (form-car (form-car f))))
         (set! f (form-cdr f)))
-      (lib-define! (form-atom name) d line)
-      (for (i 0 (vec-count (structdef.fields d)))
-        (let ([who (name-atom
-                    (dotted (form-name c-forms name)
-                            (atom-str c-atoms (vec-i32 (structdef.fields d) i))
-                            0))])
-          (vec-push-i32! (structdef.names d) who)
-          (lib-define! who (accessor-new who line d i) line))))))
+      (let ([was (map-get (lib.defs c-lib) (form-atom name) 0)]
+            [now 0])
+        (lib-define! (form-atom name) d line)
+        ;; in a session the struct may be the one that was there, where
+        ;; this one is as it was: the fields are that one's then
+        (set! now (lib-ref c-lib (form-atom name)))
+        (for (i 0 (vec-count (structdef.fields d)))
+          (let ([who (name-atom
+                      (dotted (form-name c-forms name)
+                              (atom-str c-atoms
+                                        (vec-i32 (structdef.fields d) i))
+                              0))])
+            (vec-push-i32! (structdef.names d) who)
+            (lib-define! who (accessor-new who line now i) line)))
+        (when (and was (= now d))
+          (forget-derived! was (structdef.names d)))))))
+
+;; In a session, takes out the names that a layout or a struct gave and
+;; that what has its place doesn't: its fields that are no more.
+(func (forget-derived! [was i32] [names i32])
+  (let ([theirs (case (def.kind was)
+                  [(def-layout) (layout-def.names was)]
+                  [(def-struct) (structdef.names was)]
+                  [else 0])])
+    (when theirs
+      (for (i 0 (vec-count theirs))
+        (let ([now (map-get (lib.defs c-lib) (vec-i32 theirs i) 0)])
+          (when (and now (one-of (def.kind now) def-field def-accessor)
+                     (not (listed? names (vec-i32 theirs i))))
+            (lib-forget! (vec-i32 theirs i))))))))
 
 ;; (array name type) defines an array that the collector keeps, of
 ;; elements of a type: a type as a struct is, of which one is made of
@@ -796,7 +827,10 @@
                (set! most (max most size)))])))
       (set! fields (form-cdr fields)))
     (set! (layout-def.size l) (* most (/u (+ at (- most 1)) most)))
-    (lib-define! (form-atom name) l line)))
+    (let ([was (map-get (lib.defs c-lib) (form-atom name) 0)])
+      (lib-define! (form-atom name) l line)
+      (when (and was (= (lib-ref c-lib (form-atom name)) l))
+        (forget-derived! was (layout-def.names l))))))
 
 ;; Returns what a field of a type is: its size, the type of its value,
 ;; and the instructions that read and write it.
@@ -900,6 +934,7 @@
     (fail-at c-path line "what is here is no definition"))
   (at-line! line)
   (forms-none!)
+  (set! making-inline 0)
   (case (form-atom (form-car form))
     [(w-func) (define-func! form line)]
     [(w-expose) (define-expose! form line)]
@@ -941,6 +976,7 @@
          (set! forms (form-cdr forms))))]
     [else
      (let ([m (lib-ref c-lib (form-atom (form-car form)))])
+       (when m (use! m))
        (unless (and m (= (def.kind m) def-macro))
          (fail-at c-path line "what is here is no definition"))
        (define-form! (form-plain c-forms (macro-expand m form)) line))]))

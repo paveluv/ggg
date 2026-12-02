@@ -1,0 +1,281 @@
+> (const a 3)
+defined a
+> (const b (+ a 1))
+defined b
+> (func (f) -> i32 b)
+defined f
+> (func (apart) -> i32 7)
+defined apart
+> (f)
+4
+> (const a 10)
+defined a
+built again: b, f
+> (f)
+11
+> b
+11
+> (const a 10)
+defined a
+> (const b (* a 0))
+defined b
+built again: f
+> (const a 11)
+defined a
+> (f)
+0
+> (func (twice [x i32]) -> i32 (* 2 x))
+defined twice
+> (func (quad [x i32]) -> i32 (twice (twice x)))
+defined quad
+> (func (twice [x i32]) -> i32 (+ x x))
+defined twice
+> (quad 5)
+20
+> (func (twice [x i64]) -> i64 (* 2 x))
+then quad no longer builds:
+quad: twice wants i64, has i32
+  in (twice x)
+  in (twice (twice x))
+> (quad 5)
+20
+> (begin
+  (func (twice [x i64]) -> i64 (* 2 x))
+  (func (quad [x i32]) -> i32 (i32 (twice (twice (i64 x))))))
+defined twice, quad
+> (func (twice [x i64]) -> i64 (* 3 x))
+defined twice
+> (quad 5)
+45
+> (func (width) -> i32 3)
+defined width
+> (func (area) -> f64 (f64 (* (width) 2)))
+defined area
+> (func (width) -> i64 4)
+defined width
+built again: area
+> (area)
+8
+> (inline (sq [x i32]) -> i32 (* x x))
+defined sq
+> (macro (add1 x) (+ x 1))
+defined add1
+> (func (use-sq [x i32]) -> i32 (add1 (sq x)))
+defined use-sq
+> (use-sq 3)
+10
+> (inline (sq [x i32]) -> i32 (* x x))
+defined sq
+> (inline (sq [x i32]) -> i32 (* x x x))
+defined sq
+built again: use-sq
+> (use-sq 3)
+28
+> (macro (add1 x) (+ x 100))
+defined add1
+built again: use-sq
+> (use-sq 3)
+127
+> (layout p [x i32] [y i32])
+defined p.x, p.y, p
+> (buffer here (size-of p))
+defined here
+> (func (get-x) -> i32 (p.x here))
+defined get-x
+> (func (get-y) -> i32 (p.y here))
+defined get-y
+> (layout p [x i32] [y i32])
+defined p.x, p.y, p
+> (layout p [x i32] [pad i32] [y i32])
+defined p.x, p.pad, p.y, p
+built again: here, get-y, get-x
+> (get-y)
+0
+> (layout p [x i32] [pad i32])
+then get-y no longer builds:
+get-y: p.y is not defined
+  in (p.y here)
+> (func (get-y) -> i32 0)
+defined get-y
+> (layout p [x i32] [pad i32])
+defined p.x, p.pad, p
+built again: here, get-x
+no longer defined: p.y
+> (p.y here)
+p.y is not defined
+  in (p.y here)
+> (const step 1)
+defined step
+> (var count i32 0)
+defined count
+> (func (bump) -> i32 (inc! count step) count)
+defined bump
+> (bump)
+1
+> (bump)
+2
+> (const step 10)
+defined step
+built again: bump
+> (bump)
+12
+> (var count i64 100)
+then bump no longer builds:
+bump: the function wants i32, has i64
+> (bump)
+22
+> (begin
+  (var count i64 100)
+  (func (bump) -> i64 (inc! count (i64 step)) count))
+defined count, bump
+> (bump)
+110
+> (buffer room 16)
+defined room
+> (const at 4)
+defined at
+> (func (put [x i32]) (i32.store (+ room at) x))
+defined put
+> (func (got) -> i32 (i32.load (+ room at)))
+defined got
+> (put 77)
+> (const at 8)
+defined at
+built again: put, got
+> (got)
+0
+> (i32.load (+ room 4))
+77
+> (struct spot [x f32] [y f32])
+defined spot, spot.x, spot.y
+> (struct pair [a spot] [b spot])
+defined pair, pair.a, pair.b
+> (func (sum [p spot]) -> f32 (+ (spot.x p) (spot.y p)))
+defined sum
+> (func (both [q pair]) -> f32 (+ (sum (pair.a q)) (sum (pair.b q))))
+defined both
+> (struct spot [x f32] [y f32])
+defined spot, spot.x, spot.y
+> (struct spot [x f32] [y f32] [z f32])
+defined spot, spot.x, spot.y, spot.z
+built again: pair, pair.a, pair.b, sum, both
+> (func (sum [p spot]) -> f32 (+ (spot.x p) (spot.y p) (spot.z p)))
+defined sum
+> (both (struct.new pair (struct.new spot 1.0 2.0 3.0)
+                  (struct.new spot 4.0 5.0 6.0)))
+21
+> (signature (unary [x i32]) -> i32)
+defined unary
+> (func (inc [x i32]) -> i32 (+ x 1))
+defined inc
+> (func (applied [x i32]) -> i32 (call_ref unary (ref.func unary inc) x))
+defined applied
+> (applied 1)
+2
+> (func (inc [x i32]) -> i32 (+ x 100))
+defined inc
+built again: applied
+> (applied 1)
+101
+> (alias num i32)
+defined num
+> (func (same [x num]) -> num x)
+defined same
+> (func (same-of-two) -> i32 (i32 (same 2)))
+defined same-of-two
+> (alias num i64)
+defined num
+built again: same, same-of-two
+> (same-of-two)
+2
+> (signature (unary [x i64]) -> i64)
+then applied no longer builds:
+applied: ref.func: inc is not of the signature
+  in (ref.func unary inc)
+  in (call_ref unary (ref.func unary inc) x)
+> (tag (too-big [n i32]))
+defined too-big
+> (func (small [n i32]) -> i32 (when (> n 9) (throw too-big n)) n)
+defined small
+> (tag (too-big [n i32]))
+defined too-big
+> (func (safe [n i32]) -> i32 (try (small n) (catch (too-big by) (- 0 by))))
+defined safe
+> (safe 50)
+-50
+> (tag (too-big [n i32] [m i32]))
+then small no longer builds:
+small: too-big takes 2, and is given fewer
+  in (throw too-big n)
+  in (if (> n 9) (then (throw too-big n)))
+> (data words i32 1 2 3)
+defined words
+> (const words-end (+ words (size-of words)))
+defined words-end
+> (func (last-word) -> i32 (i32.load (- words-end 4)))
+defined last-word
+> (last-word)
+3
+> (data words i32 1 2 3 4)
+defined words
+built again: words-end, last-word
+> (last-word)
+4
+> (data words i32 1 2 3 4)
+defined words
+> (import (tests fixtures caller))
+imported (tests fixtures caller)
+> (const scale 10)
+defined scale
+> (func (on-call [n i32]) -> i32 (* n scale))
+filled on-call
+> (call-twice 3)
+300
+> (const scale 2)
+defined scale
+built again: on-call
+> (call-twice 3)
+12
+> (macro (two-of name) (begin (const <name>-a 1) (const <name>-b 2)))
+defined two-of
+> (two-of n)
+defined n-a, n-b
+> (func (ab) -> i32 (+ n-a n-b))
+defined ab
+> (ab)
+3
+> (macro (two-of name) (const <name>-a 5))
+then ab no longer builds:
+ab: n-b is not defined
+  in (+ n-a n-b)
+> (macro (two-of name) (begin (const <name>-a 5) (const <name>-b 6)))
+defined two-of
+built again: n-a, n-b, ab
+> (ab)
+11
+> (const n-a 100)
+defined n-a
+built again: ab
+> (macro (two-of name) (begin (const <name>-a 7) (const <name>-b 8)))
+defined two-of
+built again: n-b, ab
+> (ab)
+108
+> (const k 1)
+defined k
+> (const k2 (+ k 1))
+defined k2
+> (func (uses-k2) -> i32 k2)
+defined uses-k2
+> (func (needs-one) -> i32 (static-assert (= k 1) "k must be 1") k)
+defined needs-one
+> (const k 5)
+then needs-one no longer builds:
+needs-one: k must be 1
+  in (static-assert (= k 1) "k must be 1")
+> k
+1
+> k2
+2
+> (uses-k2)
+2

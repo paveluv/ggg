@@ -1,0 +1,176 @@
+;;; tests/depends.schwa — a session whose definitions are made of one
+;;; another, and tests/depends.txt what it must answer: what is built
+;;; again when something changes, which is what was made of it and no
+;;; more, and what stays as it was (tools/repl.mjs).
+
+;; a constant made of a constant, and a function of that
+(const a 3)
+(const b (+ a 1))
+(func (f) -> i32 b)
+(func (apart) -> i32 7)
+(f)
+(const a 10)
+(f)
+b
+;; one that is defined again as it was changes nothing
+(const a 10)
+;; and one whose change another hides: b is 0 either way
+(const b (* a 0))
+(const a 11)
+(f)
+
+;; a function that is called another way has its callers built again,
+;; and they alone; with a new body only, nobody is
+(func (twice [x i32]) -> i32 (* 2 x))
+(func (quad [x i32]) -> i32 (twice (twice x)))
+(func (twice [x i32]) -> i32 (+ x x))
+(quad 5)
+(func (twice [x i64]) -> i64 (* 2 x))
+(quad 5)
+(begin
+  (func (twice [x i64]) -> i64 (* 2 x))
+  (func (quad [x i32]) -> i32 (i32 (twice (twice (i64 x))))))
+(func (twice [x i64]) -> i64 (* 3 x))
+(quad 5)
+;; a caller that is not written again is built again where it still
+;; builds
+(func (width) -> i32 3)
+(func (area) -> f64 (f64 (* (width) 2)))
+(func (width) -> i64 4)
+(area)
+
+;; a function that is written out where it is called, and a macro: what
+;; uses them is built again when they are written otherwise
+(inline (sq [x i32]) -> i32 (* x x))
+(macro (add1 x) (+ x 1))
+(func (use-sq [x i32]) -> i32 (add1 (sq x)))
+(use-sq 3)
+(inline (sq [x i32]) -> i32 (* x x))
+(inline (sq [x i32]) -> i32 (* x x x))
+(use-sq 3)
+(macro (add1 x) (+ x 100))
+(use-sq 3)
+
+;; a layout: a field that keeps its place leaves what reads it alone,
+;; and a buffer of the layout's size is laid out again when that grows
+(layout p [x i32] [y i32])
+(buffer here (size-of p))
+(func (get-x) -> i32 (p.x here))
+(func (get-y) -> i32 (p.y here))
+(layout p [x i32] [y i32])
+(layout p [x i32] [pad i32] [y i32])
+(get-y)
+;; a field that is no more is refused while something reads it
+(layout p [x i32] [pad i32])
+(func (get-y) -> i32 0)
+(layout p [x i32] [pad i32])
+(p.y here)
+
+;; what a global holds stays, while what uses it beside something else
+;; is built again; a global of another type is a new one
+(const step 1)
+(var count i32 0)
+(func (bump) -> i32 (inc! count step) count)
+(bump)
+(bump)
+(const step 10)
+(bump)
+(var count i64 100)
+(bump)
+(begin
+  (var count i64 100)
+  (func (bump) -> i64 (inc! count (i64 step)) count))
+(bump)
+
+;; a buffer keeps its bytes when something else that uses it is built
+;; again
+(buffer room 16)
+(const at 4)
+(func (put [x i32]) (i32.store (+ room at) x))
+(func (got) -> i32 (i32.load (+ room at)))
+(put 77)
+(const at 8)
+(got)
+(i32.load (+ room 4))
+
+;; what the collector keeps: a struct that is written the same is the
+;; same, and one that changes has what is made of it built again
+(struct spot [x f32] [y f32])
+(struct pair [a spot] [b spot])
+(func (sum [p spot]) -> f32 (+ (spot.x p) (spot.y p)))
+(func (both [q pair]) -> f32 (+ (sum (pair.a q)) (sum (pair.b q))))
+(struct spot [x f32] [y f32])
+(struct spot [x f32] [y f32] [z f32])
+(func (sum [p spot]) -> f32 (+ (spot.x p) (spot.y p) (spot.z p)))
+(both (struct.new pair (struct.new spot 1.0 2.0 3.0)
+                  (struct.new spot 4.0 5.0 6.0)))
+
+;; a reference to a function, and elements kept aside, hold the function
+;; itself: they are made again when it is defined again at all
+(signature (unary [x i32]) -> i32)
+(func (inc [x i32]) -> i32 (+ x 1))
+(func (applied [x i32]) -> i32 (call_ref unary (ref.func unary inc) x))
+(applied 1)
+(func (inc [x i32]) -> i32 (+ x 100))
+(applied 1)
+
+;; a type's other name, and a signature: what says them is built again,
+;; and what calls that, a round after
+(alias num i32)
+(func (same [x num]) -> num x)
+(func (same-of-two) -> i32 (i32 (same 2)))
+(alias num i64)
+(same-of-two)
+(signature (unary [x i64]) -> i64)
+
+;; a tag that is written the same is the same tag: what was built to
+;; throw it and what is built to catch it agree
+(tag (too-big [n i32]))
+(func (small [n i32]) -> i32 (when (> n 9) (throw too-big n)) n)
+(tag (too-big [n i32]))
+(func (safe [n i32]) -> i32 (try (small n) (catch (too-big by) (- 0 by))))
+(safe 50)
+(tag (too-big [n i32] [m i32]))
+
+;; data, and a constant that waits for memory
+(data words i32 1 2 3)
+(const words-end (+ words (size-of words)))
+(func (last-word) -> i32 (i32.load (- words-end 4)))
+(last-word)
+(data words i32 1 2 3 4)
+(last-word)
+(data words i32 1 2 3 4)
+
+;; a hook of a library's that is filled with what is the session's
+(import (tests fixtures caller))
+(const scale 10)
+(func (on-call [n i32]) -> i32 (* n scale))
+(call-twice 3)
+(const scale 2)
+(call-twice 3)
+
+;; definitions that a macro makes are made again from where it is used,
+;; and one that it makes no more is taken out
+(macro (two-of name) (begin (const <name>-a 1) (const <name>-b 2)))
+(two-of n)
+(func (ab) -> i32 (+ n-a n-b))
+(ab)
+(macro (two-of name) (const <name>-a 5))
+(macro (two-of name) (begin (const <name>-a 5) (const <name>-b 6)))
+(ab)
+
+;; a name that another form has defined since is that form's: the
+;; macro's use leaves it alone when it is made again
+(const n-a 100)
+(macro (two-of name) (begin (const <name>-a 7) (const <name>-b 8)))
+(ab)
+
+;; a statement that can't be finished leaves all of it as it was
+(const k 1)
+(const k2 (+ k 1))
+(func (uses-k2) -> i32 k2)
+(func (needs-one) -> i32 (static-assert (= k 1) "k must be 1") k)
+(const k 5)
+k
+k2
+(uses-k2)

@@ -32,7 +32,7 @@
           form-atom form-name form-int-value form-float-value form-str
           form-car form-cdr form-line form-set-cdr! form-length
           form-list? form-expn form-plain
-          form-dump! form-write!))
+          form-dump! form-write! form-equal?))
 
 (consts 0
   kind-nil kind-symbol kind-int kind-float kind-string kind-pair
@@ -292,3 +292,25 @@
          (text-str! out " . ")
          (form-write! fs out rest)))
      (text-byte! out #\))]))
+
+;; Whether two forms are written the same: the same names, numbers and
+;; strings in the same lists. A name that a macro's template wrote is
+;; the same only as itself.
+(func (form-equal? [a i32] [b i32]) -> i32
+  (when (= a b) (return 1))
+  (when (!= (form-kind a) (form-kind b)) (return 0))
+  (case (form-kind a)
+    [(kind-symbol) (= (form-sym.atom a) (form-sym.atom b))]
+    [(kind-int) (= (form-whole.value a) (form-whole.value b))]
+    [(kind-float)
+     (= (i64.reinterpret_f64 (form-flo.value a))
+        (i64.reinterpret_f64 (form-flo.value b)))]
+    [(kind-string) (str=? (form-text.str a) (form-text.str b))]
+    [(kind-pair)
+     (while (and (= (form-kind a) kind-pair) (= (form-kind b) kind-pair))
+       (unless (form-equal? (form-pair.car a) (form-pair.car b))
+         (return 0))
+       (set! a (form-pair.cdr a))
+       (set! b (form-pair.cdr b)))
+     (form-equal? a b)]
+    [else 0]))

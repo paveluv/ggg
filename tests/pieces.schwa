@@ -3,6 +3,11 @@
 ;;; piece to the byte, a mistake to the word (tools/sessions.mjs).
 ;;; Nothing here is run, so what a statement would write is not said:
 ;;; tests/session.schwa is the session that is run.
+;;;
+;;; No statement here changes what another definition was made of. The
+;;; two take that differently: the session in schwa builds again what
+;;; was made of what changed, and Chez's every function it has
+;;; (tests/depends.schwa is what the one in schwa must do).
 
 ;; what the collector keeps, in pieces that each have their own copy of
 ;; a type
@@ -107,15 +112,10 @@ four
 (var wide i64 (* 3 1000000000000))
 wide
 
-;; macros and inline functions: what is built with them is built again
-;; when they change
+;; macros and inline functions
 (macro (twice-of x) (+ x x))
 (inline (sq [x i32]) -> i32 (* x x))
 (func (use [x i32]) -> i32 (twice-of (sq x)))
-(use 3)
-(inline (sq [x i32]) -> i32 (* x x x))
-(use 3)
-(macro (twice-of x) (* 2 x))
 (use 3)
 (macro (defs name n) (func (name) -> i32 n))
 (defs seven 7)
@@ -133,10 +133,7 @@ wide
 (nowhere 1)
 (func (bad) -> i32 1.5)
 (func (bad [x i32]) -> i32 (+ x "a string" 2.5 #\a))
-(func (two [a i32] [b i32]) -> (i32 f32) (values a (f32 b)))
-(func (sum [p spot] [extra f32]) -> f32 (+ (spot.x p) extra))
-(struct spot [x f32])
-(sum home)
+(sum home 1.0)
 (layout rec [a i32] [b u8])
 (const k (+ (size-of rec) 1))
 k

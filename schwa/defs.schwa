@@ -30,7 +30,8 @@
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry c-loaded lib-loaded!
-   session-def c-session-defs session-defs!
+   session-def c-session-defs session-defs! same-def? rerun! lib-forget!
+   uses-into! use! hold! cur-uses
    form-in! forms-out! forms-none! short-form
    cur-fn cur-line in-fn! at-line! oops
    ;; libraries
@@ -388,6 +389,9 @@
   (set! code-lib 0)
   (set! c-libs (vec-new who 4))
   (set! cur-forms (vec-new who 4))
+  (set! cur-uses 0)
+  (set! c-session-defs 0)
+  (set! c-rerun 0)
   (set! c-loaded (vec-new who 4))
   (set! c-prelude (map-new who))
   (set! c-table-fns (vec-new who 4))
@@ -532,6 +536,14 @@
                                         ; piece it is in, as its label,
                                         ; a string; else 0
     [mark i32]                          ; the last piece that named it
+    ;; in a session: when it was built, or found to be as it was, and
+    ;; when what others see of it last changed, each a number that
+    ;; grows; the definitions that it looked up as it was built, a
+    ;; vector, or 0; and the form that made it, a unit (session.schwa)
+    [built i32]
+    [changed i32]
+    [uses i32]
+    [unit i32]
     [field type] ...))
 
 (def-record def)
@@ -548,6 +560,8 @@
     (set! (def.kind d) kind)
     (set! (def.atom d) atom)
     (set! (def.seq d) (next-seq!))
+    (set! (def.built d) (def.seq d))
+    (set! (def.changed d) (def.seq d))
     (set! (def.line d) line)
     (set! (def.lib d) c-lib)
     d))
@@ -623,12 +637,17 @@
   [value i64]
   [form i32]
   [size i32]
-  [pending i32])                        ; data whose bytes are not worked
+  [pending i32]                         ; data whose bytes are not worked
                                         ; out yet: `form` is its form
+  [born i32])                           ; the state it was made in, which
+                                        ; says what it is once it is
+                                        ; ready: a buffer, data, or a
+                                        ; number or a string
 
 (func (konst-new [atom i32] [line i32] [state i32]) -> i32
   (let ([k (def-new (size-of konst) def-const atom line)])
     (set! (konst.state k) state)
+    (set! (konst.born k) state)
     (set! (konst.what k) what-whole)
     k))
 
@@ -1118,16 +1137,83 @@
     (if d d (map-get c-prelude atom 0))))
 
 ;; What a session has defined in the statement it is at, a vector of
-;; these, the oldest first: a name, what it was before, or 0 if it is
-;; new, and what it is now. The vector is 0 where no session is being
-;; built. A session's own library may define a name again, which no
-;; file may.
-(layout session-def [atom i32] [old i32] [new i32])
+;; these, the oldest first: a name; what it was before, or 0 if it is
+;; new; and what it is now, which is what it was where the two are the
+;; same, and 0 where the name is no more. The vector is 0 where no
+;; session is being built. A session's own library may define a name
+;; again, which no file may. What the old one was built of is kept, for
+;; a statement that is undone.
+(layout session-def
+  [atom i32] [old i32] [new i32]
+  [was-built i32] [was-uses i32] [was-unit i32])
 
 (var c-session-defs i32 0)
 
 (func (session-defs! [defs i32])
   (set! c-session-defs defs))
+
+;; Whether a definition that a session makes is as the one it replaces:
+;; 0 if it isn't; 1 if it is, and then the old one stays, with what it
+;; holds as the session runs; 2 if it takes the old one's place and
+;; those that use it see no change, as with a function whose body alone
+;; is new. A session says which (session.schwa).
+(hook (same-def? [old i32] [new i32]) -> i32
+  0)
+
+;; In a session, the unit that is being built again, or 0: it defines
+;; only the names that are still its own, and not one that another form
+;; has defined since.
+(var c-rerun i32 0)
+
+(func (rerun! [unit i32])
+  (set! c-rerun unit))
+
+;; Notes in what a session's statement did that a definition is as it
+;; was, or is no more.
+(func (session-note! [atom i32] [old i32] [new i32])
+  (let ([e (vec-push! c-session-defs)])
+    (set! (session-def.atom e) atom)
+    (set! (session-def.old e) old)
+    (set! (session-def.new e) new)
+    (set! (session-def.was-built e) (if old (def.built old) 0))
+    (set! (session-def.was-uses e) (if old (def.uses old) 0))
+    (set! (session-def.was-unit e) (if old (def.unit old) 0))))
+
+;; Takes a name out of a session's library, if it has it: a field of a
+;; layout that no longer has the field, or what a form made that it no
+;; longer makes.
+(func (lib-forget! [atom i32])
+  (let ([old (map-get (lib.defs c-lib) atom 0)])
+    (when (and old c-session-defs)
+      (session-note! atom old 0)
+      (map-remove! (lib.defs c-lib) atom)
+      (map-remove! (lib.scope c-lib) atom))))
+
+;; The definitions that are looked up go here, a vector, or 0 for
+;; nowhere: they are what the definition being built is made of.
+(var cur-uses i32 0)
+
+;; Says where to note what is looked up, and returns where it was.
+(func (uses-into! [uses i32]) -> i32
+  (let ([was cur-uses])
+    (set! cur-uses uses)
+    was))
+
+;; Notes that what is being built looked a definition up.
+(func (use! [d i32])
+  (when cur-uses
+    (for (i 0 (vec-count cur-uses))
+      (when (= (vec-i32 cur-uses i) d) (return)))
+    (vec-push-i32! cur-uses d)))
+
+;; Notes that what is being built holds a function itself, and not the
+;; way to call it: a reference taken of it, or its place among elements
+;; kept aside. Such a use is noted with its low bit set, which no
+;; definition's address has: it is stale when the function is defined
+;; again at all, where a call is only when the function is called
+;; another way.
+(func (hold! [d i32])
+  (use! (bit-or d 1)))
 
 ;; Defines a name in the library being loaded. It must be new there,
 ;; and none of schwa's own, nor one that an import brought.
@@ -1145,9 +1231,17 @@
     (when (and old (= c-session-defs 0))
       (fail-at c-path line (string-of (str name) " is defined twice")))
     (when c-session-defs
-      (let ([e (vec-push! c-session-defs)])
-        (set! (session-def.atom e) atom)
-        (set! (session-def.old e) old)
-        (set! (session-def.new e) d)))
+      ;; a unit that is built again leaves a name that is another's now
+      (when (and c-rerun old (!= (def.unit old) c-rerun)) (return))
+      (case (if old (same-def? old d) 0)
+        ;; as it was: the old one stays, and is as new as this one
+        [(1)
+         (session-note! atom old old)
+         (set! (def.built old) (def.built d))
+         (return)]
+        [(2)
+         (session-note! atom old d)
+         (set! (def.changed d) (def.changed old))]
+        [else (session-note! atom old d)]))
     (map-put! (lib.defs c-lib) atom d)
     (map-put! (lib.scope c-lib) atom d)))

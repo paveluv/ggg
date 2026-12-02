@@ -15,10 +15,13 @@
 # - a session (tools/repl.mjs) is sent tests/session.schwa, a statement
 #   at a time, and must answer what tests/session.txt says: functions
 #   that are defined again, mistakes that change nothing, libraries
-#   imported as it goes, a library's hook filled. Its compiler is the
-#   one in schwa, which the one that Chez runs is held to: both are sent
-#   that file and tests/pieces.schwa, and must answer every statement
-#   the same, a piece to the byte (tools/sessions.mjs).
+#   imported as it goes, a library's hook filled. So is
+#   tests/depends.schwa, with tests/depends.txt: what is built again
+#   when something changes, which is what was made of it and no more.
+#   The session's compiler is the one in schwa, and the one that Chez
+#   runs is held to it where the two do the same: both are sent
+#   tests/pieces.schwa, and must answer every statement the same, a
+#   piece to the byte (tools/sessions.mjs).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -104,6 +107,13 @@ if ! cmp -s out/session.txt tests/session.txt; then
 fi
 echo "a session answers $(grep -c '^> ' tests/session.txt) statements \
 as it should"
-node tools/sessions.mjs tests/session.schwa "(ggg base)" "(ggg math)"
+node tools/repl.mjs < tests/depends.schwa > out/depends.txt 2>&1
+if ! cmp -s out/depends.txt tests/depends.txt; then
+  echo "FAIL the session answers otherwise than tests/depends.txt:"
+  diff out/depends.txt tests/depends.txt | head -6 | cut -c1-200
+  exit 1
+fi
+echo "and builds again what was made of what changed, and no more, in \
+$(grep -c '^> ' tests/depends.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
 

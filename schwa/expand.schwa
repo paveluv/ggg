@@ -386,12 +386,16 @@
   (let ([b (find-var vars id)])
     (cond
       [b (values b 0 0)]
+      ;; a definition that is looked up is what the one being built is
+      ;; made of
       [(= (form-kind id) kind-symbol)
-       (values 0 (lib-ref (base-lib) (form-atom id)) (base-lib))]
+       (let ([d (lib-ref (base-lib) (form-atom id))])
+         (when d (use! d))
+         (values 0 d (base-lib)))]
       [else
        (let ([d (lib-ref (ident-lib id) (form-atom id))])
          (cond
-           [d (values 0 d (ident-lib id))]
+           [d (use! d) (values 0 d (ident-lib id))]
            [(own-word? (form-atom id)) (values 0 0 0)]
            [else
             (let ([(theirs def whose) (resolve (use-site-id id) vars)])
@@ -1092,7 +1096,10 @@
     ;; library, and in no function
     (let ([fn cur-fn]
           [line cur-line]
-          [code code-lib])
+          [code code-lib]
+          ;; and what it looks up is its own, where it keeps that, and
+          ;; not whoever was the first to ask for it
+          [uses (uses-into! (if (def.uses k) (def.uses k) cur-uses))])
       (in-fn! 0)
       (at-line! (konst.line k))
       (in-code! (konst.lib k))
@@ -1112,6 +1119,7 @@
          (let ([n (const-node (konst.form k))])
            (set! (konst.what k) (node-what n))
            (set! (konst.value k) (node.value n)))])
+      (drop (uses-into! uses))
       (in-fn! fn)
       (at-line! line)
       (in-code! code))
@@ -3146,6 +3154,7 @@
        (let ([code code-lib]
              [fn cur-fn]
              [line cur-line]
+             [uses (uses-into! (if (def.uses d) (def.uses d) cur-uses))]
              [t 0])
          (in-code! (def.lib d))
          (in-fn! 0)
@@ -3159,6 +3168,7 @@
                                      (name-of form)
                                      "what a field or an element is of"))
                             " is not a type")))
+         (drop (uses-into! uses))
          (in-code! code)
          (in-fn! fn)
          (at-line! line)
@@ -3410,6 +3420,7 @@
         (oops (string-of "ref.func: " (str (name-of name))
                          " is not of the signature"))))
     (ref! f)
+    (hold! f)
     (when (= ref-fns 0) (set! ref-fns (vec-new c-who 4)))
     (let ([seen 0])
       (for (i 0 (vec-count ref-fns))
@@ -4016,8 +4027,11 @@
 (var kept-line i32 0)
 (var kept-lazy i32 0)
 (var kept-checks i32 0)
+(var kept-uses i32 0)
 
 (func (ex-keep!)
+  (set! kept-uses (uses-into! 0))
+  (drop (uses-into! kept-uses))
   (set! kept-lazy lazy-ok)
   (set! kept-checks checks)
   (set! kept-labels labels)
@@ -4029,6 +4043,7 @@
   (set! kept-line cur-line))
 
 (func (ex-back!)
+  (drop (uses-into! kept-uses))
   (lazy-ok! kept-lazy)
   (set! checks kept-checks)
   (set! labels kept-labels)
@@ -4044,6 +4059,7 @@
 ;; whatever a mistake in the last one left.
 (func (ex-rest!)
   (forms-none!)
+  (drop (uses-into! 0))
   (lazy-ok! 0)
   (set! checks 0)
   (set! labels 0)
@@ -4413,6 +4429,7 @@
           [was-exit exit-fn]
           [was-code code-lib]
           [was-checks checks]
+          [was-uses (uses-into! (def.uses f))]
           [vars 0])
       (in-fn! f)
       (set! checks 0)
@@ -4448,4 +4465,5 @@
       (set! exit-fn was-exit)
       (in-code! was-code)
       (set! checks was-checks)
+      (drop (uses-into! was-uses))
       (in-fn! was))))

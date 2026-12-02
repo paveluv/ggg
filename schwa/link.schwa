@@ -381,9 +381,13 @@
     [(gvar.made g)
      (link-row! m (gvar.made g))
      (gvar.made g)]
+    ;; what it is made of, where that waited, is the global's lookup
     [(gvar.init g)
-     (konst-instr (gvar.init g) (gvar.type g)
-                  (atom-str c-atoms (def.atom g)))]
+     (let ([uses (uses-into! (def.uses g))]
+           [first (konst-instr (gvar.init g) (gvar.type g)
+                               (atom-str c-atoms (def.atom g)))])
+       (drop (uses-into! uses))
+       first)]
     ;; a reference, which begins as none
     [else
      (let ([null (instr-new c-who op-ref.null)])
