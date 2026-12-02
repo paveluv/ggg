@@ -33,19 +33,19 @@
   ;; definitions, from func to array
   func expose const buffer data layout macro var hook impl signature
   consts
-  host-func inline tag host-tag alias string-file shared-memory start
+  host-func tag host-tag alias string-file shared-memory start
   test test-trap table host-table elem elem-aside data-aside memory
-  host-memory host-var interruptible struct array
+  host-memory host-var interruptible shader struct array
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
   function select address-of static-assert values throw try rethrow
   try_table throw_ref
-  shared-memory? interruptible? v128.const i8x16.shuffle check
+  shared-memory? interruptible? shading? v128.const i8x16.shuffle check
   table.get table.set table.size table.grow table.fill table.copy
   table.init elem.drop call_indirect return_call_indirect return_call
-  call local.tee ref.null ref.is_null
+  call inline local.tee ref.null ref.is_null
   struct.new struct.new_default array.new array.new_default
   array.new_fixed array.get array.set array.fill array.copy
   ref.func ref.as_non_null br_on_null br_on_non_null ref.test ref.cast
@@ -58,6 +58,7 @@
   = != < <= > >= <u <=u >u >=u not and or
   bit-and bit-or bit-xor shl shr shr-u str+
   v128 i8x16 i16x8 i32x4 i64x2 f32x4 f64x2 f32x4-u i32x4-u
+  f32x2 f32x3 lane lanes
   i32 i64 f32 f64 f32-u i64-u
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's

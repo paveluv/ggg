@@ -7,7 +7,7 @@
 
 (buffer room 96)
 
-(inline (sum4 [v f32x4]) -> f32
+(func inline (sum4 [v f32x4]) -> f32
   (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
      (f32x4.extract_lane 2 v) (f32x4.extract_lane 3 v)))
 
@@ -54,7 +54,7 @@
              (i16x8.extend_low_i8x16_u (i32x4.splat (i32x4.bitmask sum)))))])
     (f32x4 (v128.bitselect a u mask))))
 
-(func (lanes [v i32x4] [x i32]) -> i32
+(func (lanes-mixed [v i32x4] [x i32]) -> i32
   (+ (i32x4.extract_lane 3 (i32x4.replace_lane 1 v x))
      (i8x16.extract_lane_u 15 (i8x16 (v128 v)))
      (i16x8.extract_lane_s 7 (i16x8 (v128 v)))
@@ -107,7 +107,7 @@
        (sum4 (made x (v128 a) c))
        (sum4 (f32x4 (made-ints a n 7)))
        (sum4 (named a c))
-       (f32 (lanes c n))
+       (f32 (lanes-mixed c n))
        (sum4 (stored room a))
        (sum4 (written))
        (sum4 (chosen n a (v128 a))))))

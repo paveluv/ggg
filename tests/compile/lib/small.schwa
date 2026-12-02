@@ -14,40 +14,40 @@
 (const room-end (+ room 16))
 (var bumps i32 0)
 
-(inline (clamp-to [x i32] [low i32] [high i32]) -> i32
+(func inline (clamp-to [x i32] [low i32] [high i32]) -> i32
   (when (< x low) (return low))
   (when (> x high) (return high))
   x)
 
-(inline (squared [x i32]) -> i32
+(func inline (squared [x i32]) -> i32
   (* x x))
 
 ;; an inline function in an inline function
-(inline (twice-of [x i32]) -> i32
+(func inline (twice-of [x i32]) -> i32
   (+ (squared x) (squared (+ x 0))))
 
-(inline (first-byte [p i32]) -> i32
+(func inline (first-byte [p i32]) -> i32
   (i32.load8_u p))
 
-(inline (limit-of) -> i32
+(func inline (limit-of) -> i32
   limit)
 
 ;; a constant that waits for memory, which an importer's call is the
 ;; first to name
-(inline (room-left [at i32]) -> i32
+(func inline (room-left [at i32]) -> i32
   (- room-end at))
 
-(inline (bump! [by i32])
+(func inline (bump! [by i32])
   (when (= by 0) (return))
   (set! bumps (+ bumps by)))
 
-(inline (half? [x f32]) -> i32
+(func inline (half? [x f32]) -> i32
   (= x 0.5))
 
-(inline (give-up-if [bad i32])
+(func inline (give-up-if [bad i32])
   (when bad (unreachable)))
 
-(inline (never-back) -> never
+(func inline (never-back) -> never
   (unreachable))
 
 (func (bumps-so-far) -> i32

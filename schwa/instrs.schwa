@@ -583,26 +583,26 @@
   [i64.atomic.rmw16.cmpxchg_u #xfe004d memarg (i32 i64 i64) i64 1]
   [i64.atomic.rmw32.cmpxchg_u #xfe004e memarg (i32 i64 i64) i64 2])
 
-(inline (instr-name [op i32]) -> i32
+(func inline (instr-name [op i32]) -> i32
   (i32.load (+ instr-names (shl op 2))))
 
-(inline (instr-code [op i32]) -> i32
+(func inline (instr-code [op i32]) -> i32
   (i32.load (+ instr-codes (shl op 2))))
 
-(inline (instr-shape [op i32]) -> i32
+(func inline (instr-shape [op i32]) -> i32
   (i32.load8_u (+ instr-shapes op)))
 
 ;; What an instruction leaves: a type's byte, sig-void, sig-never, or
 ;; sig-x if the table doesn't say.
-(inline (instr-leaves [op i32]) -> i32
+(func inline (instr-leaves [op i32]) -> i32
   (i32.load8_u offset=3 (+ instr-sigs (shl op 2))))
 
 ;; What an instruction takes k-th, from 0: a type's byte, or sig-none if
 ;; it takes no more.
-(inline (instr-takes [op i32] [k i32]) -> i32
+(func inline (instr-takes [op i32] [k i32]) -> i32
   (i32.load8_u (+ instr-sigs (shl op 2) k)))
 
-(inline (instr-align [op i32]) -> i32
+(func inline (instr-align [op i32]) -> i32
   (i32.load8_u (+ instr-aligns op)))
 
 ;;; ---------------------------------------------------------------- by code

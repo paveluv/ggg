@@ -28,6 +28,7 @@ const string = (at) => {
 let app;
 let frames = 0;
 let offered = '';
+let shaded = '';                // the session's shader, as it was given
 // what the session drew last: how many frames, records, and where the
 // first record's left edge is
 const drew = { frames: 0, records: 0, left: 0 };
@@ -51,7 +52,8 @@ const font = (of) => ({
   },
 });
 const groups = {
-  gpu: { shader() {}, submit() { frames++; } },
+  // a host whose GPU takes WGSL, as the session's compiler is told
+  gpu: { shading: () => 1, submit() { frames++; } },
   font: font(memory),
   clip: { offer: (s) => { offered = string(s); } },
   session: session({
@@ -66,7 +68,7 @@ const groups = {
       piece, () => shared, [], shared, {
         ...kept,
         gpu: {
-          shader() {},
+          shading: () => 1,
           submit(recordsAt, count) {
             drew.frames++;
             drew.records = count;
@@ -76,6 +78,8 @@ const groups = {
         },
         font: font(shared),
       }),
+    // the shader of what the session draws, as its compiler wrote it
+    shader(code) { shaded = code; },
     word(buffer, at) {
       page = new Worker(`
         const { workerData: { buffer, at, told } } =
@@ -355,9 +359,53 @@ if (!seen().has.includes('hook app-draw [w f32] [h f32] of (ggg shell)')) {
   fail(`app-draw is not among what the session has:\n${seen().has.join('\n')}`);
 }
 
+// the session's compiler wrote the shader of what it draws, for a host
+// that takes WGSL: its two stages, of the library's functions
+if (!shaded.includes('@vertex') || !shaded.includes('@fragment')
+    || !shaded.includes('// rec-pixel')) {
+  fail(`the session's shader is not what it should be: ${
+    shaded.slice(0, 200)}`);
+}
+
+// a function of the session's that colors pixels: the shader's hook is
+// given its body, and the shader is written again, with the session's
+// function in it and the GPU's own sine
+let shadedWas = shaded;
+type('(func (glow [p f32x2]) -> f32 (* 0.5 (+ 1.0 (sin (lane p 0)))))');
+key(RETURN);
+await until('0 defined glow');
+want('a function that no shader has changes none',
+     shaded === shadedWas, true);
+type('(impl (app-shade [p f32x2] [with f32x4]) -> f32x4');
+key(RETURN);
+type('(f32x4 (glow p) 0.25 0.5 1.0))');
+key(RETURN);
+await until('0 implemented app-shade');
+if (shaded === shadedWas || !shaded.includes('// glow')
+    || !shaded.includes('sin(')) {
+  fail('the shader was not written again with the session\'s function');
+}
+// defined again, the function is another in the shader too
+shadedWas = shaded;
+type('(func (glow [p f32x2]) -> f32 0.75)');
+key(RETURN);
+await until('0 redefined glow');
+if (shaded === shadedWas || shaded.includes('sin(')) {
+  fail('the shader was not written again as its function was defined');
+}
+// and what a GPU can't do is refused there, the shader left as it was
+shadedWas = shaded;
+type('(func (glow [p f32x2]) -> f32 (f32 (i32.load 64)))');
+key(RETURN);
+await until('1 then the shader no longer builds:');
+want('a shader that was refused is not sent', shaded === shadedWas, true);
+type('(glow (f32x2 1.0 2.0))');
+key(RETURN);
+await until('2 0.75');
+
 // SEEN=1 shows what the console had at the end
 if (process.env.SEEN) console.log(string(app.seen()));
 await page.terminate();
 console.log('the console defines, runs, edits, pastes, tells of a '
-            + 'definition, stops what runs, and shows what a session '
-            + 'draws as it is changed');
+            + 'definition, stops what runs, shows what a session draws '
+            + 'as it is changed, and has its shader written again');

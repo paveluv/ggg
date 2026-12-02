@@ -114,8 +114,8 @@ async function begin({ module, memory: given, files: base, stepped }) {
   const groups = {
     ...own,
     gpu: {
-      shader: (source) =>
-        postMessage({ shader: string(source), layer: 'app' }),
+      // the language that the page's GPU takes a shader in: WGSL
+      shading: () => 1,
       // the app's frame, and over it the pane: the session's last
       // frame, or only where it is if the page has that frame already
       submit(recordsAt, count, extrasAt, words, clear) {
@@ -151,8 +151,7 @@ async function begin({ module, memory: given, files: base, stepped }) {
         return importsOf(piece, {
           ...own, ...kept, host: { ...own.host, ...kept.host },
           gpu: {
-            shader: (source) =>
-              postMessage({ shader: text(source), layer: 'pane' }),
+            shading: () => 1,
             submit(recordsAt, count, extrasAt, words) {
               pane.fresh = copied(shared, recordsAt, count, extrasAt, words);
             },
@@ -160,6 +159,9 @@ async function begin({ module, memory: given, files: base, stepped }) {
           font: { load: pane.glyphs.load, reset: pane.glyphs.reset },
         }, shared);
       },
+      // the session's shader, which its compiler wrote as it began:
+      // the pane's
+      shader: (code) => postMessage({ shader: code, layer: 'pane' }),
       // the page raises the word with all that it sends, and to stop
       // what runs where this thread can't turn to its keys meanwhile
       word: (buffer, at) =>

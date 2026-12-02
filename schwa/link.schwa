@@ -694,10 +694,10 @@
 (var ring-top i32 0)
 (var ring-next i32 0)
 
-(inline (ring-word [row i32] [i i32]) -> i32
+(func inline (ring-word [row i32] [i i32]) -> i32
   (i32.load (+ row (shl i 2))))
 
-(inline (ring-word! [row i32] [i i32] [x i32])
+(func inline (ring-word! [row i32] [i i32] [x i32])
   (i32.store (+ row (shl i 2)) x))
 
 ;; Where a definition is among the functions, or -1.

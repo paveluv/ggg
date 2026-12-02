@@ -100,7 +100,7 @@
   (throw host-error what))
 
 ;; an inline function that throws, and a try around its call
-(inline (checked [n i32]) -> i32
+(func inline (checked [n i32]) -> i32
   (when (= n 7) (throw oops 7))
   (* n 2))
 

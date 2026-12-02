@@ -89,7 +89,13 @@
 (define ref-types
   '(funcref externref exnref anyref eqref i31ref structref arrayref
             nullref nullfuncref nullexternref))
-(define value-types `(,@number-types v128 ,@lanes-types ,@ref-types))
+;; Two floats and three are vectors too, to the compiler in schwa, which
+;; builds a shader of the functions that use them (schwa/shade.schwa).
+;; Here they are types that a function can be said to take, and no more:
+;; this compiler builds nothing of them.
+(define short-lanes '(f32x2 f32x3))
+(define value-types
+  `(,@number-types v128 ,@lanes-types ,@short-lanes ,@ref-types))
 
 ;; A struct or an array that the collector keeps is a type by its
 ;; definition, which is what a variable of the type is said to be: a
@@ -238,6 +244,7 @@
 ;; Returns the type that WebAssembly has for a type of schwa's.
 (define (wasm-type t)
   (cond [(lanes-type? t) 'v128]
+        [(memq t short-lanes) 'v128]
         [(type-def? t) `(ref null ,t)]
         [(nonnull? t) `(ref ,(ref-kind t))]
         [else t]))
@@ -1288,37 +1295,55 @@
 
 (define (ex-call f args vars)
   ;; outside a function there is nowhere to write one out: it is a call
-  ;; there, which a constant then refuses as it does any call
-  (if (and (inline? f) *local-names*)
+  ;; there, which a constant then refuses as it does any call. And a
+  ;; function is not written out inside itself: there it is called.
+  (if (and (inline? f) *local-names* (not (eq? f *cur-fn*))
+           (not (memq f *inlining*)))
       (ex-inline f args vars)
-      (begin
-        (ref! f)
-        (make-node `(call ,f
-                          ,@(ex-args (fn-name f) args (map cdr (fn-params f))
-                                     vars))
-                   (or (fn-result f) 'void)))))
+      (ex-call-of f args vars)))
 
-;;; An inline function is a function whose calls are written out where
-;;; they are: its operands are worked out once each, in order, into
-;;; variables of the function that calls it, and its body follows, as
-;;; code of its own library that sees those variables and nothing of the
-;;; caller's. It is what a small helper is, in place of a macro: its
-;;; parameters have types, and an operand is never worked out twice. It
-;;; is a function still, where its value is taken or the host is given
-;;; it.
+;; A call that is a call, whatever the function says of itself.
+(define (ex-call-of f args vars)
+  (ref! f)
+  (make-node `(call ,f
+                    ,@(ex-args (fn-name f) args (map cdr (fn-params f))
+                               vars))
+             (or (fn-result f) 'void)))
+
+;;; A call that is written out where it is: the function's operands are
+;;; worked out once each, in order, into variables of the function that
+;;; calls it, and its body follows, as code of its own library that sees
+;;; those variables and nothing of the caller's. Any function's call can
+;;; be: (inline name operand ...) writes one out, and a function that is
+;;; defined with (func inline (name ...) ...) has every call of it
+;;; written out that doesn't say (call name operand ...). It is what a
+;;; small helper is, in place of a macro: its parameters have types, and
+;;; an operand is never worked out twice. The function is a function
+;;; still, where it is called, where its value is taken, and where the
+;;; host is given it.
+;;;
+;;; A function is not written out inside itself: a call of it there is a
+;;; call. But one that calls itself last, with return_call, goes round
+;;; where it is written out: the operands become its parameters, and its
+;;; body is come to again, a loop.
 
 (define *inline-fns* (make-eq-hashtable))
+(define *written-out* (make-eq-hashtable)) ; the ones that have been
 (define *inlining* '())                 ; the ones being written out
 (define *inline-exit* #f)               ; (label . function): where a
                                         ; return in one goes
+(define *inline-again* #f)              ; of the one being written out:
+                                        ; a vector of its parameters'
+                                        ; variables, and of the loop that
+                                        ; it is, or #f while it is none
 
 (define (inline? f) (hashtable-ref *inline-fns* f #f))
+(define (written-out? f) (hashtable-ref *written-out* f #f))
 
 (define (ex-inline f args vars)
   (let ([name (fn-name f)]
         [result (fn-result f)])
-    (when (memq f *inlining*)
-      (schwa-error "~s is inline, and can't call itself" name))
+    (hashtable-set! *written-out* f #t)
     (let* ([given (ex-args name args (map cdr (fn-params f)) vars)]
            ;; in the order written, which map doesn't promise
            [names (let each ([ps (fn-params f)])
@@ -1340,8 +1365,10 @@
                                          (make-eq-hashtable) '() '())))]
            [want (and (valued? result) result)]
            [l (make-label key (label-id key) #f want #f)]
+           [again (vector names #f)]
            [body (fluid-let ([*inlining* (cons f *inlining*)]
                              [*inline-exit* (cons l f)]
+                             [*inline-again* again]
                              [*code-lib* (fn-body-lib f)]
                              [*labels* (list l)]
                              [*rethrow* #f])
@@ -1359,6 +1386,15 @@
                      (schwa-error "~s is said never to return, and its \
                                    body can come to an end"
                                   name)])]
+           ;; a loop only if it calls itself last
+           [forms (cond
+                    [(not (vector-ref again 1)) forms]
+                    [want
+                     `((loop ,(label-wat (vector-ref again 1))
+                             (result ,@(result-types result))
+                             ,@forms))]
+                    [else `((loop ,(label-wat (vector-ref again 1))
+                                  ,@forms))])]
            [type (or result 'void)])
       (make-node
        ;; a block only if a return leaves by it
@@ -1371,8 +1407,8 @@
          [else `(%seq ,@sets (block ,(label-wat l) ,@forms))])
        type))))
 
-;; A return in an inline function leaves the function, and not the one
-;; that it is written out in.
+;; A return in a function that is written out leaves that function, and
+;; not the one that it is written out in.
 (define (inline-return form vars)
   (let* ([l (car *inline-exit*)]
          [f (cdr *inline-exit*)]
@@ -1390,8 +1426,32 @@
          (label-carry! l r 'return)
          (make-node `(br ,(label-wat l) ,@values) 'never))])))
 
-;; A tail call in an inline function, or of one, is a call and a return:
-;; there is no function of its own to give up.
+;; A function that is written out and calls itself last goes round: the
+;; operands are worked out, all of them, and then are its parameters,
+;; and its body is come to again. So where it is written out it is a
+;; loop, and takes no more room however long it goes on.
+(define (ex-again f args vars)
+  (let* ([again *inline-again*]
+         [name (fn-name f)]
+         [given (ex-args name args (map cdr (fn-params f)) vars)])
+    (unless (vector-ref again 1)
+      (set! *serial* (+ *serial* 1))
+      (let ([key (make-ident name
+                             (make-expn name (fn-body-lib f) #f *serial*
+                                        (make-eq-hashtable) '() '()))])
+        (vector-set! again 1
+                     (make-label key (label-id key) #t #f 'void))))
+    (make-node
+     ;; the last operand is the first to be taken off
+     `(%seq ,@given
+            ,@(map (lambda (w) `(local.set ,w))
+                   (reverse (vector-ref again 0)))
+            (br ,(label-wat (vector-ref again 1))))
+     'never)))
+
+;; A tail call in a function that is written out, or of one that is
+;; inline, is a call and a return: there is no function of its own to
+;; give up.
 (define (untail form vars hint)
   (let ([call (case (id-name (car form))
                 [(return_call) (cdr form)]
@@ -3285,11 +3345,36 @@
                   'void)])))
 
 ;; (call name arg ...), as WAT has it.
+;; (call name operand ...) is a call, of an inline function too.
 (define-special (call form vars hint)
-  (let ([d (and (id? (cadr form)) (lookup (cadr form)))])
+  (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
     (unless (and d (fn? d))
-      (schwa-error "~s is not a function" (form->datum (cadr form))))
-    (ex-call d (cddr form) vars)))
+      (schwa-error "call: it is (call function operand ...)"))
+    (ex-call-of d (cddr form) vars)))
+
+;; (inline name operand ...) is a call written out where it is, of any
+;; function that has a body. Inside what is written out of the function
+;; itself it is a call, as it is where there is nowhere to write one
+;; out.
+(define-special (inline form vars hint)
+  (when (and (pair? (cdr form)) (pair? (cadr form)))
+    (schwa-error "inline: a function is defined inline with (func inline \
+                  (name ...) ...)"))
+  (unless (and (pair? (cdr form)) (id? (cadr form)))
+    (schwa-error "inline: it is (inline function operand ...)"))
+  (let ([d (lookup (cadr form))])
+    (unless (and d (fn? d))
+      (schwa-error "inline: ~s is not a function" (id-name (cadr form))))
+    (cond
+      [(fn-import d)
+       (schwa-error "inline: ~s is the host's, and has no body to write out"
+                    (fn-name d))]
+      [(not (fn-body d))
+       (schwa-error "inline: the hook ~s has no body to write out"
+                    (fn-name d))]
+      [(and *local-names* (not (memq d *inlining*)))
+       (ex-inline d (cddr form) vars)]
+      [else (ex-call-of d (cddr form) vars)])))
 
 ;; (return_call name arg ...) calls a function as the last thing that
 ;; this one does, and returns what it returns. The call takes this
@@ -3315,7 +3400,11 @@
         (schwa-error "return_call: ~s ~a, and this function ~a" name
                      (says r) (says mine))))
     (cond
-      [(or *inline-exit* (and d (fn? d) (inline? d)))
+      ;; written out, a function that calls itself last goes round
+      [(and *inline-exit* d (eq? d (cdr *inline-exit*)))
+       (ex-again d (cddr form) vars)]
+      ;; an inline function's own code calls it as any function's does
+      [(or *inline-exit* (and d (fn? d) (inline? d) (not (eq? d *cur-fn*))))
        (untail form vars hint)]
       [(and d (fn? d))
        (check-result (fn-result d))
@@ -3543,6 +3632,14 @@
     (schwa-error "interruptible?: only a function's code asks it"))
   (make-node 0 'lit))
 
+;; (shading?) is whether the code is being made for a GPU, a part of a
+;; shader. This compiler writes no shader, and to it the answer is
+;; always no; the compiler in schwa does (schwa/shade.schwa).
+(define-special (shading? form vars hint)
+  (unless *cur-fn*
+    (schwa-error "shading?: only a function's code asks it"))
+  (make-node 0 'lit))
+
 ;; A layout's field's operator -> where the field is in its record.
 (define *field-offsets* (make-eq-hashtable))
 
@@ -3616,6 +3713,10 @@
     (cond
       [definer (definer form)]
       [(eq? head 'begin) (for-each define-form! (cdr form))]
+      [(eq? head 'inline)
+       (schwa-error "~a: a function is defined inline with (func inline \
+                     (name ...) ...)"
+                    (short-form form))]
       [(and m (macro? m))
        (fluid-let ([*cur-forms* (cons form *cur-forms*)])
          (define-form! (form->datum (macro-expand m form))))]
@@ -3725,17 +3826,16 @@
   (unless (and (pair? (cadr form)) (list? (cadr form)))
     (schwa-error "~a has no (name [parameter type] ...)" (short-form form))))
 
-;; (func (name [parameter type] ...) -> type form ...)
+;; (func (name [parameter type] ...) -> type form ...) defines a
+;; function, and (func inline (name [parameter type] ...) -> type
+;; form ...) one whose calls are written out where they are.
 (define-definer (func form)
-  (want-head form)
-  (def-func! (caadr form) (cdadr form) (cddr form)))
-
-;; (inline (name [parameter type] ...) -> type form ...) is a function
-;; whose calls are written out where they are.
-(define-definer (inline form)
-  (want-head form)
-  (def-func! (caadr form) (cdadr form) (cddr form))
-  (hashtable-set! *inline-fns* (lookup (caadr form)) #t))
+  (let* ([inline (and (pair? (cdr form)) (eq? (cadr form) 'inline))]
+         [form (if inline (cons (car form) (cddr form)) form)])
+    (want-head form)
+    (def-func! (caadr form) (cdadr form) (cddr form))
+    (when inline
+      (hashtable-set! *inline-fns* (lookup (caadr form)) #t))))
 
 ;; (impl (name [parameter type] ...) -> type form ...) gives a hook its
 ;; body. Its parameters' types and what it returns are the hook's.
@@ -3914,6 +4014,17 @@
 ;; The most pages that a shared memory may grow to, or #f if the module
 ;; has its memory to itself.
 (define *shared-memory* #f)
+
+;; (shader vertex fragment) names a module's shader, which the compiler
+;; in schwa writes for a host's GPU (schwa/shade.schwa). This one writes
+;; none: the functions are functions like any others here, and a module
+;; that it builds is the one that the compiler in schwa builds for no
+;; host.
+(define-definer (shader form)
+  (unless (and (= (length form) 3) (symbol? (cadr form))
+               (symbol? (caddr form)))
+    (schwa-error "~a: it is (shader vertex fragment), two functions"
+                 (short-form form))))
 
 ;; (interruptible) is the compiler in schwa's to build: the bootstrap has
 ;; no use for it.

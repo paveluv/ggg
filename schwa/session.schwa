@@ -39,8 +39,9 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa defs) (schwa macro)
-          (schwa expand) (schwa build) (schwa link) (schwa float))
-  (export session-begin session-statement
+          (schwa expand) (schwa build) (schwa link) (schwa float)
+          (schwa shade))
+  (export session-begin session-statement session-shading!
           session-defs def-name def-kind-name def-says! def-made-of
           def-users def-library! def-source! def-unusable def-unit
           session-own? session-fills? word-kind
@@ -199,7 +200,7 @@
 ;; The hooks that a statement filled, each with what it was.
 (layout filled-hook
   [fn i32] [param-names i32] [body i32] [body-lib i32] [line i32] [seq i32]
-  [hook i32] [empty i32] [built i32] [uses i32] [unit i32])
+  [hook i32] [empty i32] [built i32] [uses i32] [unit i32] [written i32])
 
 (var hooks-filled i32 0)
 
@@ -250,7 +251,8 @@
           (set! (filled-hook.empty h) (fn.empty f))
           (set! (filled-hook.built h) (def.built f))
           (set! (filled-hook.uses h) (def.uses f))
-          (set! (filled-hook.unit h) (def.unit f)))
+          (set! (filled-hook.unit h) (def.unit f))
+          (set! (filled-hook.written h) (fn.written f)))
         (set! (fn.hook f) 1)))))
 
 ;; Returns a copy of a vector of words.
@@ -429,17 +431,17 @@
   (when (!= (def.kind old) (def.kind new)) (return 0))
   (case (def.kind new)
     ;; a function takes the old one's place, and those that call it see
-    ;; no change if it is called the same way; one that is written out
-    ;; where it is called, only if it is written the same
+    ;; no change if it is called the same way; those that have it
+    ;; written out, only if it is written the same
     [(def-fn)
-     (if (and (same-call? old new)
-              (= (fn.inline old) (fn.inline new))
-              (or (= (fn.inline new) 0)
-                  (and (same-words? (fn.param-names old) (fn.param-names new)
-                                    (fn.params new))
-                       (form-equal? (fn.body old) (fn.body new)))))
-         2
-         0)]
+     (cond
+       [(not (and (same-call? old new) (= (fn.inline old) (fn.inline new))))
+        0]
+       [(and (same-words? (fn.param-names old) (fn.param-names new)
+                          (fn.params new))
+             (form-equal? (fn.body old) (fn.body new)))
+        3]
+       [else 2])]
     [(def-const) (same-konst? old new)]
     [(def-field)
      (and (= (field.offset old) (field.offset new))
@@ -504,15 +506,23 @@
   (let ([uses (def.uses d)])
     (when (= uses 0) (return 0))
     (for (i 0 (vec-count uses))
-      ;; a use with its low bit set holds the function itself
+      ;; a use with its low bit set holds the function itself, and one
+      ;; with the next has the function's body written out
       (let ([held (bit-and (vec-i32 uses i) 1)]
-            [used (bit-and (vec-i32 uses i) -2)])
-        (when (= (def.lib used) session)
-          (let ([now (map-get (lib.defs session) (def.atom used) 0)])
-            (when (or (= now 0)
-                      (> (def.changed now) (def.built d))
-                      (and held (!= now used)))
-              (return 1))))))
+            [wrote (bit-and (vec-i32 uses i) 2)]
+            [used (bit-and (vec-i32 uses i) -4)])
+        (cond
+          [(= (def.lib used) session)
+           (let ([now (map-get (lib.defs session) (def.atom used) 0)])
+             (when (or (= now 0)
+                       (> (def.changed now) (def.built d))
+                       (and held (!= now used))
+                       (and wrote (= (def.kind now) def-fn)
+                            (> (fn.written now) (def.built d))))
+               (return 1)))]
+          ;; a hook of a library's, whose body the session gives
+          [(and wrote (> (fn.written used) (def.built d)))
+           (return 1)])))
     0))
 
 ;; Returns a stale definition that a unit made, or 0: one of the
@@ -584,6 +594,7 @@
       (set! (def.built f) (filled-hook.built h))
       (set! (def.uses f) (filled-hook.uses h))
       (set! (def.unit f) (filled-hook.unit h))
+      (set! (fn.written f) (filled-hook.written h))
       (set! (fn.placed f) 1)))
   (vec-shorten! c-table-fns 0)
   (for (i 0 count)
@@ -652,6 +663,7 @@
                   (let ([made (rebuilt (vec-i32 units i) d)])
                     (for (k 0 (vec-count made))
                       (vec-push-i32! own (vec-i32 made k))))))))))
+      (reshade!)
       (answer-piece! session-label (if (vec-count own) (vec-at own 0) 0)
                      (vec-count own))
       ;; what it defined, in the order it did: the names that are new,
@@ -837,6 +849,74 @@
 ;; The frame memory that the compiler used on the way, for what it says
 ;; of a mistake among other things, is taken back: a session is many
 ;; statements, and none of them is a frame's.
+;; Says which language the host of what the session makes takes a
+;; shader in (ggg/host.schwa: gpu-shading), before the session begins:
+;; its libraries' shader is then written in that, and answered with
+;; their pieces, a line of the language's name and the text in hex.
+(func (session-shading! [language i32])
+  (shading! language))
+
+;; The shader as the host has it, and the names of the functions that
+;; it is made of.
+(var shader-said i32 0)
+(var shader-names i32 0)
+
+;; Writes the shader again, and keeps what it is made of.
+(func (shader-now) -> i32
+  (let ([code (module-shader)]
+        [defs (lib.defs session)]
+        [i 0])
+    (when code
+      ;; of the session's own, and of the hooks that it filled: no
+      ;; other function of a shader's can be another
+      (set! shader-names (vec-new c-who 4))
+      (set! i (map-next defs 0))
+      (while (>= i 0)
+        (when (shader-has? (map-key-at defs i))
+          (vec-push-i32! shader-names (map-key-at defs i)))
+        (set! i (map-next defs (+ i 1))))
+      (for (k 0 (vec-count fills))
+        (when (shader-has? (def.atom (vec-i32 fills k)))
+          (vec-push-i32! shader-names (def.atom (vec-i32 fills k))))))
+    code))
+
+(func (answer-shader!)
+  (let ([code (shader-now)])
+    (when (and code (not (and shader-said (str=? code shader-said))))
+      (set! shader-said code)
+      (text-str! answers "shader\twgsl\t")
+      (for (i 0 (str-len code))
+        (text-hex! answers (i64 (str-byte code i)) 2))
+      (text-byte! answers 10))))
+
+;; Whether what a statement defined, built again or gave a body is a
+;; function of the shader's: then the shader is another.
+(func (shader-touched?) -> i32
+  (when (= shader-said 0) (return 0))
+  (for (i 0 (vec-count c-session-defs))
+    (when (or (seen? shader-names (session-def.atom (vec-at c-session-defs i)))
+              (shader-has? (session-def.atom (vec-at c-session-defs i))))
+      (return 1)))
+  (for (i 0 (vec-count hooks-filled))
+    (when (shader-has? (def.atom (filled-hook.fn (vec-at hooks-filled i))))
+      (return 1)))
+  0)
+
+;; Writes the session's shader again after a statement that changed
+;; what it is made of, and answers it. A statement that leaves it with
+;; what a GPU can't do is refused, as one is that leaves a function
+;; unbuilt.
+(func (reshade!)
+  (when (shader-touched?)
+    (try
+      (answer-shader!)
+      (catch (mistake message path line)
+        (let ([said (text-new c-who)])
+          (text-str! said "then the shader no longer builds:")
+          (text-byte! said 10)
+          (text-str! said message)
+          (fail (text->str c-who said)))))))
+
 (func (session-begin [who i32] [text i32]) -> i32
   (let ([mark (frame-mark)]
         [answer (begin-answer who text)])
@@ -846,10 +926,13 @@
 (func (begin-answer [who i32] [text i32]) -> i32
   (try
     (compiler-begin! who)
+    (set! shader-said 0)
+    (set! shader-names 0)
     (set! answers (text-new who))
     (set! fills (vec-new who 4))
     (set! session (session-lib (forms-of text)))
     (piece-libraries!)
+    (answer-shader!)
     (return (text->str who answers))
     (catch (mistake message path line)
       (when (= answers 0) (set! answers (text-new who)))
@@ -921,7 +1004,7 @@
       (when (= (def.atom (vec-i32 fills i)) atom) (return 1))))
   0)
 
-;; Returns the word that a definition of its kind is written with.
+;; Returns the word that says what kind of definition one is.
 (func (def-kind-name [d i32]) -> i32
   (case (def.kind d)
     [(def-fn)
@@ -996,7 +1079,7 @@
         [uses (def.uses d)])
     (when uses
       (for (i 0 (vec-count uses))
-        (let ([used (bit-and (vec-i32 uses i) -2)])
+        (let ([used (bit-and (vec-i32 uses i) -4)])
           (when (= (def.lib used) session)
             (set! used (map-get (lib.defs session) (def.atom used) 0)))
           (unless (or (= used 0) (= used d) (seen? out used))

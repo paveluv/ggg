@@ -69,11 +69,24 @@
 (define (lanes-names t int-op float-op)
   (if (float-lanes? t) (list float-op int-op) (list int-op float-op)))
 
+;; A number beside a vector is in every lane of a vector like it: (* v
+;; x) is v with each of its lanes times x. Returns the vector, or the
+;; node as it is where it is none such.
+(define (spread n beside who)
+  (let ([t (and (not (lit? beside)) (not (str? beside))
+                (node-type beside))])
+    (if (and t (lanes-type? t) (not (lit? n)) (not (str? n))
+             (eq? (node-type n) (lane-type t)))
+        (make-node `(,(sym t ".splat") ,(co n (lane-type t) who)) t)
+        n)))
+
 ;; Returns the instruction over a and b that their type calls for:
 ;; int-op or float-op, either of which may be #f. Two literals are worked
 ;; out here, by fold.
 (define (binary who fold int-op float-op result a b)
-  (let ([t (common-type who (list a b))])
+  (let* ([a (spread a b who)]
+         [b (spread b a who)]
+         [t (common-type who (list a b))])
     (cond
       [(eq? t 'lit) (make-node (fold (lit-value a) (lit-value b)) 'lit)]
       [(lanes-type? t)
@@ -167,7 +180,9 @@
 ;; Of vectors they are instructions, which for whole numbers say whether
 ;; the numbers have a sign, as the compare does.
 (define (pick who fold float-op compare a b)
-  (let ([t (common-type who (list a b))])
+  (let* ([a (spread a b who)]
+         [b (spread b a who)]
+         [t (common-type who (list a b))])
     (cond
       [(lanes-type? t)
        (lanes-instr who t

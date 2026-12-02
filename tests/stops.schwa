@@ -77,6 +77,21 @@
         (catch (enough at) (set! n (+ at 1)))))
     n))
 
+;; a function that calls itself last, written out where it is called: a
+;; loop there, one with a value and one with none
+(func inline (go-round [n i32]) -> i32
+  (return_call go-round (+ n 1)))
+
+(func (spin-written [n i32]) -> i32
+  (go-round n))
+
+(func inline (turn-round [n i32])
+  (inc! turns)
+  (return_call turn-round n))
+
+(func (spin-written-plain [n i32])
+  (turn-round n))
+
 ;;; what ends, and answers the same whether or not it is looked in on
 
 (func (sum-to [n i32]) -> i64
@@ -108,6 +123,8 @@
 (expose "spin_nested" spin-nested)
 (expose "spin_valued" spin-valued)
 (expose "spin_tail" spin-tail)
+(expose "spin_written" spin-written)
+(expose "spin_written_plain" spin-written-plain)
 (expose "spin_ping" ping)
 (expose "spin_tree" spin-tree)
 (expose "spin_by_place" spin-by-place)

@@ -36,14 +36,14 @@
 (const type-ref #x64)
 
 ;; Whether a type's word is a reference that says what it is to.
-(inline (type-is-ref? [t i32]) -> i32
+(func inline (type-is-ref? [t i32]) -> i32
   (one-of (bit-and t 255) type-ref-null type-ref))
 
 ;; What such a reference is to: a type's index, or a kind's number.
-(inline (type-to [t i32]) -> i32
+(func inline (type-to [t i32]) -> i32
   (shr t 8))
 
-(inline (ref-word [lead i32] [to i32]) -> i32
+(func inline (ref-word [lead i32] [to i32]) -> i32
   (bit-or lead (shl to 8)))
 
 ;;; ---------------------------------------------------------------- modules
@@ -67,7 +67,7 @@
   [datas (bytes vec-bytes)]
   [customs (bytes vec-bytes)])
 
-(inline (wasm-who [m i32]) -> i32
+(func inline (wasm-who [m i32]) -> i32
   (wasm-module.who m))
 
 ;; A type that the module defines. `group` is how many types the group
@@ -188,7 +188,10 @@
   [op i32] [next i32]
   [args i32] [body i32]
   [other i32] [count i32]
-  [a i64] [b i64])
+  [a i64] [b i64]
+  [type i32])                           ; of a vector that it leaves, the
+                                        ; lanes that the compiler knows
+                                        ; it by: a type of schwa's, or 0
 
 (func (instr-new [who i32] [op i32]) -> i32
   (let ([i (mem-alloc who (size-of instr))])

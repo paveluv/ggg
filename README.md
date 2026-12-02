@@ -263,9 +263,9 @@ with a header, and the rest of the file is its definitions:
   files is one library to its users: its main file imports its parts
   and hands their names on.
 - A macro writes names as its own library means them, even ones the
-  user can't see, and its operands keep their user's meaning. An inline
-  function is the same: its body is its own library's code, wherever
-  it is written out.
+  user can't see, and its operands keep their user's meaning. A
+  function that is written out where it is called is the same: its
+  body is its own library's code, wherever it is written out.
 - A global is set only by its own library's code: an importer reads it.
 
 A test may import `(internals library)`, which gives everything the
@@ -293,8 +293,8 @@ leave room between them.
   as a file. `thread` and `pool` (`ggg/thread.schwa`,
   `ggg/pool.schwa`): threads on a memory that they share, and work
   shared out among them.
-- **20**: `gfx` (`ggg/gfx.schwa`, `ggg/gfx.wgsl`): drawing, as records,
-  and the shader that draws them.
+- **20**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
+  that draws them, which is functions of the same file.
 - **30**: `shell` (`ggg/shell.schwa`): the functions the module exports,
   the frame, and the hooks that an app gives their bodies: to draw,
   and for the pointer, the wheel, a key with what was held as it went
@@ -400,7 +400,9 @@ layouts of memory, and macros. A function's body is WAT in folded form:
 - **Tail calls.** `(return_call f x)` calls `f` in this function's
   place and returns what it returns, so functions that end by calling
   one another go on for as long as they like. Through a function's
-  value it is `(return_call visitor v node)`.
+  value it is `(return_call visitor v node)`. A function that calls
+  itself so is a loop where it is written out (Inline functions,
+  below).
 - **Exceptions.** A tag is a kind of exception and the values that one
   carries: `(tag (mistake [message i32] [line i32]))`. `(throw mistake
   "no such file" 0)` goes to the nearest `try` around it that catches
@@ -626,13 +628,19 @@ layouts of memory, and macros. A function's body is WAT in folded form:
          (f32x4.extract_lane 2 sums) (f32x4.extract_lane 3 sums))))
   ```
 
-  - A number written beside a vector, or where one is wanted, is in
-    every lane: `(* v 0.5)`. A number that varies is put there by
-    asking, `(* v (f32x4 dt))`, since that is an instruction.
+  - A number beside a vector is in every lane: `(* v 0.5)`, and
+    `(* v dt)` of a number that varies, which is an instruction more.
+    So is a number written where a vector is wanted.
   - `(f32x4 x)` gives a value lanes: a number, in every lane; a `v128`,
     its lanes now said, at no cost; an `i32x4`, its numbers as floats.
     `(f32x4 a b c d)` is a vector of the four. `(v128 x)` forgets the
     lanes, so `(i32x4 (v128 x))` is the same bits read as other lanes.
+  - `f32x2` and `f32x3` are two floats and three: the first lanes of
+    four, with the instructions of four, and what is in the lanes past
+    them is not said. `(f32x3 x y z)` is one, and `(f32x4 rgb a)` a
+    vector of fewer floats with a float for each lane after its own.
+    `(lane v 1)` is a lane of any vector, a number, and `(lanes v 2 3)`
+    a vector of the lanes of v that are numbered, in that order.
   - A `v128` takes the lanes of the vector beside it, or of its place.
     Two kinds of lanes don't mix: an `i32x4` where an `f32x4` is wanted
     is refused as the module is built.
@@ -692,19 +700,48 @@ holds.
 ### Inline functions
 
 ```scheme
-(inline (clamp [x f32] [lo f32] [hi f32]) -> f32
+(func inline (clamp [x f32] [lo f32] [hi f32]) -> f32
   (max lo (min hi x)))
 ```
 
-An inline function is a function whose calls are written out where
-they are. Its operands are worked out once each, in order, into
-variables of the caller, and its body follows, seeing those and nothing
-of the caller's; a `return` in it leaves it, and not the caller. It is
-what a small helper is: where a macro would do, an inline function has
-types, and never works an operand out twice. A macro is still the way
-to name a place, to take forms that aren't values, and to write
-definitions. Where its value is taken, or the host is given it, an
-inline function is a function like any other.
+A function's call can be written out where it is, in place of a call.
+Its operands are worked out once each, in order, into variables of the
+caller, and its body follows, seeing those and nothing of the caller's;
+a `return` in it leaves it, and not the caller. That is what a small
+helper wants: where a macro would do, a function has types, and never
+works an operand out twice. A macro is still the way to name a place,
+to take forms that aren't values, and to write definitions.
+
+Whether a call is written out is the call's to say, and the function
+says only what its calls are when they don't:
+
+```scheme
+(clamp x 0.0 1.0)           ; as clamp says: written out, it being inline
+(call clamp x 0.0 1.0)      ; a call, whatever clamp says
+(inline blend a b t)        ; written out, whatever blend says
+```
+
+So any function with a body can be written out in the one loop that
+wants it and called everywhere else, a hook among them; the host's
+have no body, and are refused. A function is a function still where it
+is called, where its value is taken, and where the host is given it.
+
+A function is not written out inside itself: there a call of it is a
+call, so one that calls itself is written out once, and calls itself
+from there. But one that calls itself last, with `return_call`, goes
+round where it is written out:
+
+```scheme
+(func inline (power [x f32] [n i32] [acc f32]) -> f32
+  (if (= n 0) acc (return_call power x (- n 1) (* acc x))))
+```
+
+The operands are worked out, all of them, and then are its parameters,
+and its body is come to again: a loop in the caller, with no call in
+it, that takes no more room however long it goes on. It is said with
+`return_call`, and not found out by the compiler: whether a function
+goes round or calls itself is read off the page, and doesn't change
+with what is written around the call.
 
 It is for what is smaller than a call. A browser's optimizing compiler
 writes small functions out itself, by its own count of their size, and
@@ -712,8 +749,8 @@ a function that grows past that count is called instead. With `extra!`
 inline in `poly-point`, which every polygon calls, a frame of Fireflies
 was 15% slower in V8; with it a function again, the same sources are as
 fast there as before they had inline functions, and 15% faster in the
-compilers that write nothing out themselves. So: inline the helper that
-a caller uses, and leave a function that many call small.
+compilers that write nothing out themselves. So: write out the helper
+that a caller uses, and leave a function that many call small.
 
 ### Macros
 
@@ -891,10 +928,10 @@ test takes the one in schwa a seventh of the time.
   statement, and what was made of that in turn, each after what it is
   made of: a constant made of a constant, a buffer of a layout's size,
   a struct with a field of a struct, a function that is called another
-  way, or has a macro or an inline function written out in it. Nothing
-  else is touched. If one of them no longer builds, the statement is
-  refused: a global and what uses it change together in one
-  `(begin ...)`, whose forms are each a definition of their own.
+  way, or has a macro or a function written out in it whose body is
+  another. Nothing else is touched. If one of them no longer builds,
+  the statement is refused: a global and what uses it change together
+  in one `(begin ...)`, whose forms are each a definition of their own.
 - A definition that is written as it was changes nothing. One that is
   made again because of another keeps what it holds, where it is the
   same: a global its value, a buffer its bytes, a table what is in it.
@@ -1072,13 +1109,101 @@ in, by the names that the module has for them.
 A drawing procedure writes a 32-byte record: a kind (box, segment,
 polygon, glyph), a paint, four coordinates and two more numbers. A
 frame is its records in order, and the host draws them in one
-instanced call. The shader (`ggg/gfx.wgsl`) makes a rectangle for each
-record, covers its pixels by the distance to the record's shape, and
-colors them by its paint, a color or a gradient. What doesn't fit a
-record (a gradient's stops, a polygon's points) goes to a second
-buffer, the extras. Glyphs come from an atlas that the host draws once
-per font. The constants the two sides share are defined once, in
-`gfx.schwa`, and written into the shader's source.
+instanced call. The shader makes a rectangle for each record, covers
+its pixels by the distance to the record's shape, and colors them by
+its paint, a color or a gradient. What doesn't fit a record (a
+gradient's stops, a polygon's points) goes to a second buffer, the
+extras. Glyphs come from an atlas that the host draws once per font.
+
+### The shader
+
+The shader is functions of schwa, at the end of `gfx.schwa`: the same
+language, the same constants and helpers as the code that writes the
+records, and no second file in a second language to keep in step with
+it.
+
+```scheme
+(func (color-of [word i32]) -> f32x4      ; #xAARRGGBB, premultiplied
+  (let ([a (/ (f32 (shr-u word 24)) 255.0)]
+        [rgb (/ (f32x3 (f32 (bit-and (shr-u word 16) 255))
+                       (f32 (bit-and (shr-u word 8) 255))
+                       (f32 (bit-and word 255)))
+                255.0)])
+    (f32x4 (* rgb a) a)))
+
+(shader rec-corner rec-pixel)
+```
+
+A function is no shader by how it is defined. `(shader vertex
+fragment)` names the two that are: the one that places a corner of a
+record's rectangle, and the one that colors a pixel of it. Those, and
+every function that they call, the compiler writes for the GPU
+(`schwa/shade.schwa`), from the code that it makes of any function: so
+a macro, a constant and a function that is written out are in a shader
+as they are anywhere, and a function of numbers runs on the GPU and on
+the CPU alike. `tests/shade.schwa` calls the same `sum-to` from a
+shader and from the module's own code.
+
+What a GPU can't do is refused where it is met, by name: a shader
+reads no memory and no global, calls nothing through a value and
+nothing that calls it back, and has `i32`, `f32` and vectors of two,
+three and four floats for numbers. A function that calls itself last,
+with `return_call`, is a loop where it is written out, and so is one
+there too.
+
+- **The two stages.** The vertex function takes the corner's number, 0
+  to 5, and then the record's values in the order the host has them;
+  it returns where the corner is, an `f32x4`, and then what each pixel
+  is given. The fragment function takes where the pixel is and those
+  values, and returns the pixel's color.
+- **What its host gives** is asked for as a host's functions are, by
+  the name `"shader"`: `(host-func (screen-size) -> f32x2 "shader"
+  "size")`, the screen's corner, a word of the frame's extras, and how
+  much of a pixel of the atlas is covered.
+- **The language is the host's.** A browser's GPU takes WGSL, and
+  another's takes another: the compiler writes the shader in the one
+  that it is told, `schwac file.schwa out.wasm wgsl`, as `./build`
+  tells it, and puts it beside the module's code, in a section named
+  for the language. A host looks for the section it takes before it
+  makes an instance, and turns away a module that draws and has none.
+  Built for no host, a module has no shader in it, and is otherwise the
+  same. A module with a compiler in it asks its host, `(gpu-shading)`,
+  and its session's shader is written in that and sent with the
+  session's first pieces.
+- WGSL is the one language so far. The text is plain and long: every
+  value a `let` of its own, in the order it is worked out, and a block
+  a loop that is left at its end.
+- **One thing here, another there.** `(shading?)` is whether the code
+  is being made for a GPU, known as the module is built, as
+  `(interruptible?)` is. `sin`, `cos` and `atan2` of `ggg/math.schwa`
+  ask it: in a shader they are the GPU's own, and on the CPU a series.
+
+An app colors pixels with a function of its own through a hook of the
+shader's, as it draws through a hook of the shell's:
+
+```scheme
+(impl (app-shade [p f32x2] [with f32x4]) -> f32x4     ; on the GPU
+  (let ([c (- p (* 0.5 (lanes with 1 2)))]
+        [d (sqrt (+ (* (lane c 0) (lane c 0)) (* (lane c 1) (lane c 1))))]
+        [v (* 0.5 (+ 1.0 (sin (- (* 0.08 d) (* 3.0 (lane with 0))))))])
+    (f32x4 (* v 0.31) (* v 0.82) (* v 0.77) 1.0)))
+
+(impl (app-draw [w f32] [h f32])                       ; on the CPU
+  (fill-box 0.0 0.0 w h (shaded t w h 0.0)))
+```
+
+`(shaded a b c d)` is a paint, which can go wherever a color can; what
+is painted with it has `app-shade` run for each of its pixels, with
+the place as the app draws, in logical pixels, and the four numbers.
+It reads no memory and no global, as no function of a shader's does:
+what it is to know of the app is in the four numbers.
+
+In a session the hook is given its body as any hook is, and again; and
+a function that it calls is defined again as any is. The session then
+writes its shader again and the host draws by the new one from the
+next frame: so what colors the pixels is changed as it runs, a
+statement at a time. A statement that would leave the shader with what
+a GPU can't do is refused, and changes nothing.
 
 ## Memory
 
@@ -1158,6 +1283,15 @@ changes, so that schwa can keep up.
 
 - Text is ASCII only, and from the browser's fonts.
 - No clips, turns or images yet; one shader variant draws everything.
+- A shader is written in WGSL only, for a browser: there is no SPIR-V
+  or MSL yet, and no host that would take them. A module has one
+  shader, with what its host gives fixed, and an app one function
+  that colors pixels, with four numbers to tell it by. A shader has no
+  `case` by a table, no vector of whole numbers and no compare of
+  vectors.
+- Two floats and three, `lane` and `lanes` are the compiler in schwa's:
+  the compiler that Chez runs knows the types' names and builds
+  nothing of them.
 - A frame is drawn every time, whether or not anything changed.
 - There is one app per module and no windows.
 - WebGPU only: a browser without it shows a note and nothing else.

@@ -30,7 +30,7 @@
 
 (const demo-count (/ (size-of demos) (size-of demo)))
 
-(inline (demo-at [i i32]) -> i32
+(func inline (demo-at [i i32]) -> i32
   (+ demos (* i (size-of demo))))
 
 ;;; ---------------------------------------------------------------- the page
@@ -60,10 +60,10 @@
 (const card-gap 14.0)
 (const head-h 124.0)
 
-(inline (cards-w [w f32]) -> f32
+(func inline (cards-w [w f32]) -> f32
   (min 560.0 (- w 32.0)))
 
-(inline (cards-left [w f32]) -> f32
+(func inline (cards-left [w f32]) -> f32
   (/ (- w (cards-w w)) 2.0))
 
 ;; Where the page's name is, on a screen h high.

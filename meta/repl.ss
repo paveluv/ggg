@@ -280,14 +280,15 @@
                       (map caddr made))))))
 
 ;; Whether what a statement defined again differs in more than a
-;; function's body: then what was built with the old is built again.
+;; function's body, or in the body of a function that something has
+;; written out: then what was built with the old is built again.
 (define (interface-changed?)
   (exists
    (lambda (e)
      (let ([old (cadr e)] [new (caddr e)])
        (and old
             (not (and (fn? old) (fn? new) (not (inline? old))
-                      (not (inline? new))
+                      (not (inline? new)) (not (written-out? old))
                       (equal? (signature-of old) (signature-of new)))))))
    *session-defs*))
 

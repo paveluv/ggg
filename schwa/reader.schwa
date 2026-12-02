@@ -57,22 +57,22 @@
   (reader-fail-at r (reader.line r) message))
 
 ;; Returns the next byte, or -1 at the text's end.
-(inline (reader-byte [r i32]) -> i32
+(func inline (reader-byte [r i32]) -> i32
   (if (<u (reader.at r) (reader.end r))
       (i32.load8_u (reader.at r))
       -1))
 
-(inline (reader-step [r i32])
+(func inline (reader-step [r i32])
   (inc! (reader.at r)))
 
 ;; Whether byte c ends a symbol or a number: space, a bracket, a quote,
 ;; a comment's start, or the text's end.
-(inline (delimiter? [c i32]) -> i32
+(func inline (delimiter? [c i32]) -> i32
   (case c
     [(#\( #\) #\[ #\] #\" #\; #\') 1]
     [else (<= c 32)]))
 
-(inline (digit? [c i32]) -> i32
+(func inline (digit? [c i32]) -> i32
   (and (>= c #\0) (<= c #\9)))
 
 ;; Goes past spaces, line ends and comments.

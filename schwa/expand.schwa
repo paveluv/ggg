@@ -62,10 +62,14 @@
     (set! (node.type n) type)
     (set! (node.first n) first)
     (set! (node.last n) last)
+    ;; a vector's lanes are kept with the instruction that leaves it:
+    ;; WebAssembly doesn't say them, and a shader must (shade.schwa)
+    (when (and last (lanes-type? type))
+      (set! (instr.type last) type))
     n))
 
 ;; A node of one instruction.
-(inline (node-of [type i32] [i i32]) -> i32
+(func inline (node-of [type i32] [i i32]) -> i32
   (node-new type i i))
 
 (func (node-whole [v i64]) -> i32
@@ -87,10 +91,10 @@
     (set! (node.value n) (i64 s))
     n))
 
-(inline (str? [n i32]) -> i32
+(func inline (str? [n i32]) -> i32
   (= (node.type n) t-str))
 
-(inline (lit? [n i32]) -> i32
+(func inline (lit? [n i32]) -> i32
   (= (node.type n) t-lit))
 
 ;; A number as a float, whichever it is.
@@ -194,7 +198,7 @@
             [at (+ bytes (* k size))])
         (when n
           (cond
-            [(= t t-f32x4) (f32.store at (f32 (lit-float n)))]
+            [(= (lanes-as t) t-f32x4) (f32.store at (f32 (lit-float n)))]
             [(= t t-f64x2) (f64.store at (lit-float n))]
             [else
              (let ([v (node.value n)]
@@ -212,6 +216,7 @@
                  [else (i64.store at v)]))]))))
     (set! (instr.a i) (i64.load bytes))
     (set! (instr.b i) (i64.load offset=8 bytes))
+    (set! (instr.type i) t)
     i))
 
 ;; Returns the instruction of lanes t that a name is: v128's, for the
@@ -220,7 +225,7 @@
   (if (or (str-is? "and" bytes n) (str-is? "or" bytes n)
           (str-is? "xor" bytes n) (str-is? "not" bytes n))
       (dotted-op "v128" bytes n)
-      (dotted-op (type-name t) bytes n)))
+      (dotted-op (type-name (lanes-as t)) bytes n)))
 
 ;; The same, where there must be one.
 (func (lanes-op! [who i32] [t i32] [bytes i32] [n i32]) -> i32
@@ -260,7 +265,7 @@
 
 ;; The type that a number takes where nothing says: a whole one is an
 ;; i32, and a float an f32.
-(inline (default-type [n i32]) -> i32
+(func inline (default-type [n i32]) -> i32
   (if (node.whole n) t-i32 t-f32))
 
 ;; Returns a node that has its code: a number written out is given the
@@ -327,6 +332,7 @@
         first
         (let ([block (instr-with op-block (block-word t))])
           (set! (instr.body block) first)
+          (when (lanes-type? t) (set! (instr.type block) t))
           block))))
 
 ;; Returns a node's code as statements.
@@ -635,13 +641,27 @@
   [min fold-min no min 0] [max fold-max no max 0]
   [min-u fold-minu no no 0] [max-u fold-maxu no no 0])
 
+;; A number beside a vector is in every lane of a vector like it: (* v
+;; x) is v with each of its lanes times x. Returns the vector, or the
+;; node as it is where it is none such.
+(func (spread [n i32] [beside i32] [who i32]) -> i32
+  (let ([t (node.type beside)])
+    (if (and (lanes-type? t) (not (lit? n))
+             (= (node.type n) (lane-type t)))
+        (node-of t (op-on (lanes-op! who t (str-span "splat"))
+                          (co n (lane-type t) who)))
+        n)))
+
 ;; Returns the instruction over a and b that their type calls for, of
 ;; the operator that a word is. Two numbers written out are worked out
 ;; here.
 (func (binary [op-word i32] [a i32] [b i32]) -> i32
   (let ([who (atom-str c-atoms op-word)]
         [row 0]
-        [t (common-type who a b)])
+        [t 0])
+    (set! a (spread a b who))
+    (set! b (spread b a who))
+    (set! t (common-type who a b))
     (while (!= (word binary-words row) op-word)
       (inc! row))
     (when (lanes-type? t)
@@ -732,7 +752,10 @@
 ;; each operand being worked out once.
 (func (pick [op-word i32] [a i32] [b i32]) -> i32
   (let ([who (atom-str c-atoms op-word)]
-        [t (common-type who a b)])
+        [t 0])
+    (set! a (spread a b who))
+    (set! b (spread b a who))
+    (set! t (common-type who a b))
     ;; of vectors they are instructions, which for whole numbers say
     ;; whether the numbers have a sign
     (when (lanes-type? t)
@@ -910,12 +933,14 @@
               (lanes-const to known count)
               (op-on (lanes-op! who to (str-span "splat"))
                      (co (word nodes 0) lane who))))
+    (set! (instr.type filled) to)
     (for (i (if any 0 1) count)
       (let ([n (word nodes i)])
         (unless (lit? n)
           (let ([put (op-on (lanes-op! who to (str-span "replace_lane"))
                             filled (co n lane who))])
             (set! (instr.a put) (i64 i))
+            (set! (instr.type put) to)
             (set! filled put)))))
     (node-of to filled)))
 
@@ -926,11 +951,26 @@
               [(w-i32x4 w-i32x4-u) t-i32x4]
               [(w-i64x2) t-i64x2]
               [(w-f32x4 w-f32x4-u) t-f32x4]
+              [(w-f32x2) t-f32x2]
+              [(w-f32x3) t-f32x3]
               [else t-f64x2])]
         [who (atom-str c-atoms op-word)]
         [x (word nodes 0)]
         [t (node.type x)])
     (cond
+      ;; a vector of fewer floats first, and a float for each lane after
+      ;; its own: (f32x4 xyz w)
+      [(and (> count 1) (= (lanes-as to) t-f32x4) (lanes-type? t)
+            (= (lanes-as t) t-f32x4)
+            (= (+ (lanes-count t) (- count 1)) (lanes-count to)))
+       (let ([filled (co x t who)])
+         (for (i 1 count)
+           (let ([put (op-on op-f32x4.replace_lane filled
+                             (co (word nodes i) t-f32 who))])
+             (set! (instr.a put) (i64 (+ (lanes-count t) (- i 1))))
+             (set! (instr.type put) to)
+             (set! filled put)))
+         (node-of to filled))]
       [(> count 1)
        (unless (and (= count (lanes-count to))
                     (not (one-of op-word w-f32x4-u w-i32x4-u)))
@@ -1062,7 +1102,7 @@
             (node-new t-v128 (node.first a) (node.last a))]
            [else (convert op-word a)])]
         [(w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2 w-f32x4-u
-          w-i32x4-u)
+          w-i32x4-u w-f32x2 w-f32x3)
          (to-lanes op-word nodes count)]
         ;; a shift of a vector's lanes is by one count, an i32, for all
         ;; of them
@@ -1377,7 +1417,7 @@
 
 ;; The type of an address of a memory, the module's own if m is 0: an
 ;; i32, or an i64 in a memory that says so.
-(inline (address-type [m i32]) -> i32
+(func inline (address-type [m i32]) -> i32
   (if (and m (memdef.wide m)) t-i64 t-i32))
 
 ;; Says in an instruction that goes to memory which memory it is of:
@@ -1588,6 +1628,58 @@
     (set! (instr.args i) (ex-operands "i8x16.shuffle" args 0 types 2 vars))
     (node-of t-i8x16 i)))
 
+;; (lane v k) is lane k of a vector, a number: the first is 0.
+(func (ex-lane-of [form i32] [vars i32]) -> i32
+  (unless (= (form-length form) 3)
+    (oops "lane: it is (lane vector number)"))
+  (let ([v (materialize (ex (form-car (form-cdr form)) vars 0) 0)]
+        [t (node.type v)]
+        [k (const-whole-in (form-car (form-cdr (form-cdr form))) vars
+                           "the number of a lane")])
+    (unless (lanes-type? t)
+      (oops (string-of "lane: " (str (type-name t)) " has no lanes")))
+    (unless (and (>= k 0) (< k (i64 (lanes-count t))))
+      (oops (string-of "lane: " (str (type-name t)) " has "
+                       (int (lanes-count t)) " lanes")))
+    (let ([op (lanes-op t (str-span "extract_lane"))]
+          [i 0])
+      (when (< op 0)
+        (set! op (lanes-op! "lane" t (str-span "extract_lane_s"))))
+      (set! i (op-on op (co v t "lane")))
+      (set! (instr.a i) k)
+      (node-of (lane-type t) i))))
+
+;; (lanes v k ...) is a vector of the lanes of v that are numbered, in
+;; that order: two, three or four of them, of a vector of floats.
+(func (ex-lanes-of [form i32] [vars i32]) -> i32
+  (let ([n (- (form-length form) 2)]
+        [bytes (mem-alloc c-who 16)])
+    (unless (and (>= n 2) (<= n 4))
+      (oops "lanes: it is (lanes vector number number ...), two to four"))
+    (let ([v (materialize (ex (form-car (form-cdr form)) vars 0) 0)]
+          [t (node.type v)]
+          [rest (form-cdr (form-cdr form))]
+          [to (case n [(2) t-f32x2] [(3) t-f32x3] [else t-f32x4])])
+      (unless (and (lanes-type? t) (= (lanes-as t) t-f32x4))
+        (oops (string-of "lanes: " (str (type-name t))
+                         " is no vector of floats")))
+      ;; a lane's four bytes for each that is asked, and nothing for the
+      ;; rest: a place past the vector reads as 0
+      (memory.fill bytes 255 16)
+      (for (i 0 n)
+        (let ([k (const-whole-in (form-car rest) vars
+                                 "the number of a lane")])
+          (unless (and (>= k 0) (< k (i64 (lanes-count t))))
+            (oops (string-of "lanes: " (str (type-name t)) " has "
+                             (int (lanes-count t)) " lanes")))
+          (i32.store (+ bytes (shl i 2))
+                     (+ (* (shl (i32 k) 2) #x01010101) #x03020100)))
+        (set! rest (form-cdr rest)))
+      (let ([which (instr-new c-who op-v128.const)])
+        (set! (instr.a which) (i64.load bytes))
+        (set! (instr.b which) (i64.load offset=8 bytes))
+        (node-of to (op-on op-i8x16.swizzle (co v t "lanes") which))))))
+
 ;; Returns the lanes that a word says a load is of, f32x4 of f32x4.load,
 ;; or 0. (f32x4.load p), and so for the other lanes, is a v128.load
 ;; whose lanes are said, as memory doesn't say them: four floats read at
@@ -1685,6 +1777,8 @@
         [(w-i64x2) t-i64x2]
         [(w-f32x4) t-f32x4]
         [(w-f64x2) t-f64x2]
+        [(w-f32x2) t-f32x2]
+        [(w-f32x3) t-f32x3]
         [(w-anyref) t-anyref]
         [(w-eqref) t-eqref]
         [(w-i31ref) t-i31ref]
@@ -2160,7 +2254,7 @@
     l))
 
 ;; Word i of a row of words.
-(inline (word [words i32] [i i32]) -> i32
+(func inline (word [words i32] [i i32]) -> i32
   (i32.load (+ words (shl i 2))))
 
 ;; Returns a list's last form.
@@ -2426,9 +2520,9 @@
       (node-of t-never i))))
 
 ;; (return value) leaves the function with its value, or (return) with
-;; none. In an inline function it leaves that function, and not the one
-;; that it is written out in: it is a jump to the end of what was
-;; written out.
+;; none. In a function that is written out it leaves that function, and
+;; not the one that it is written out in: it is a jump to the end of
+;; what was written out.
 (func (ex-return [form i32] [vars i32]) -> i32
   (unless cur-fn (oops "return: there is no function to leave"))
   (when exit-label
@@ -3004,7 +3098,7 @@
 
 ;; The type of a place's number in a table: an i32, or an i64 in a table
 ;; that says so.
-(inline (place-type [t i32]) -> i32
+(func inline (place-type [t i32]) -> i32
   (if (tabledef.wide t) t-i64 t-i32))
 
 (func (ex-table [op-word i32] [form i32] [vars i32]) -> i32
@@ -3954,8 +4048,31 @@
                            "this one doesn't")))
         n))))
 
-;; A tail call in an inline function, or of one, is a call and a return:
-;; there is no function of its own to give up.
+;; A function that is written out and calls itself last goes round: the
+;; operands are worked out, all of them, and then are its parameters,
+;; and its body is come to again. So where it is written out it is a
+;; loop, and takes no more room however long it goes on.
+(func (ex-again [f i32] [args i32] [vars i32]) -> i32
+  (let ([w inlining]
+        [who (atom-str c-atoms (fn.atom f))]
+        [params (fn.params f)]
+        [(first last) (ex-args who args (fn.param-types f) params vars)])
+    (unless (written.again w)
+      (set! (written.again w) (label-new 0 1 0)))
+    ;; the last operand is the first to be taken off
+    (for (k (- params 1) -1 -1)
+      (set! (values first last)
+            (row-add! first last
+                      (instr-with op-local.set
+                                  (i64 (word (written.locals w) k))))))
+    (set! (values first last)
+          (row-add! first last
+                    (instr-with op-br (i64-u (written.again w)))))
+    (node-new t-never first last)))
+
+;; A tail call in a function that is written out, or of one that is
+;; inline, is a call and a return: there is no function of its own to
+;; give up.
 (func (untail [form i32] [vars i32] [hint i32]) -> i32
   (let ([line (form-line form)]
         [call (if (= (form-atom (form-car form)) w-return_call)
@@ -3982,8 +4099,12 @@
         [d (lookup (form-car (form-cdr form)))]
         [mine (fn.result cur-fn)]
         [theirs 0])
+    ;; written out, a function that calls itself last goes round
+    (when (and exit-label d (= d exit-fn))
+      (return (ex-again d (form-cdr (form-cdr form)) vars)))
+    ;; an inline function's own code calls it as any function's does
     (when (or exit-label
-              (and d (= (def.kind d) def-fn) (fn.inline d)))
+              (and d (= (def.kind d) def-fn) (fn.inline d) (!= d cur-fn)))
       (return (untail form vars hint)))
     (unless (and d (one-of (def.kind d) def-fn def-sig))
       (oops (string-of "return_call: " (str (name-of name))
@@ -4139,17 +4260,27 @@
       [else 0])))
 
 ;;; ---------------------------------------------------------------- inline
-;;; An inline function is a function whose calls are written out where
-;;; they are: its operands are worked out once each, in order, into
-;;; variables of the function that calls it, and its body follows, as
-;;; code of its own library that sees those variables and nothing of the
-;;; caller's. It is what a small helper is, in place of a macro: its
-;;; parameters have types, and an operand is never worked out twice. It
-;;; is a function still, where its value is taken or the host is given
-;;; it.
+;;; A call that is written out where it is: the function's operands are
+;;; worked out once each, in order, into variables of the function that
+;;; calls it, and its body follows, as code of its own library that sees
+;;; those variables and nothing of the caller's. Any function's call can
+;;; be: (inline name operand ...) writes one out, and a function that is
+;;; defined with (func inline (name ...) ...) has every call of it
+;;; written out that doesn't say (call name operand ...). It is what a
+;;; small helper is, in place of a macro: its parameters have types, and
+;;; an operand is never worked out twice. The function is a function
+;;; still, where it is called, where its value is taken, and where the
+;;; host is given it.
+;;;
+;;; A function is not written out inside itself: a call of it there is a
+;;; call. But one that calls itself last, with return_call, goes round
+;;; where it is written out: the operands become its parameters, and its
+;;; body is come to again, a loop.
 
-;; An inline function that is being written out; they are a list.
-(layout written [next i32] [fn i32])
+;; A function that is being written out; they are a list, the innermost
+;; first. It has the variables that its parameters are, a word each, and
+;; the loop that it is, if it calls itself last: 0 until it does.
+(layout written [next i32] [fn i32] [locals i32] [again i32])
 
 (var inlining i32 0)                    ; the ones being written out
 (var exit-label i32 0)                  ; where a return in one goes
@@ -4163,11 +4294,7 @@
         [inner 0]
         [first 0]
         [last 0])
-    (let ([w inlining])
-      (while w
-        (when (= (written.fn w) f)
-          (oops (string-of (str who) " is inline, and can't call itself")))
-        (set! w (written.next w))))
+    (wrote! f)
     ;; the operands, in the caller's code, all of them first; and then
     ;; a variable for each, which is all that the body sees
     (let ([(row row-end) (ex-args who args (fn.param-types f) params vars)]
@@ -4213,6 +4340,8 @@
       (set! rethrow-keep 0)
       (set! (written.next mark) inlining)
       (set! (written.fn mark) f)
+      (set! (written.locals mark) locals)
+      (set! (written.again mark) 0)
       (set! inlining mark)
       ;; a jump in the body sees no block of the caller's
       (set! (label.next l) 0)
@@ -4235,6 +4364,13 @@
                        [(= result t-never)
                         (values (node.first body) (node.last body))]
                        [else (tail-row body result who)])])
+          ;; a loop only if it calls itself last
+          (when (written.again mark)
+            (let ([loop (instr-with op-loop (block-word want))])
+              (set! (instr.b loop) (i64-u (written.again mark)))
+              (set! (instr.body loop) a)
+              (set! a loop)
+              (set! b loop)))
           ;; a block only if a return leaves by it
           (when (label.type l)
             (let ([block (instr-with op-block (block-word want))])
@@ -4245,13 +4381,52 @@
           (set! (values first last) (row-join first last a b))
           (node-new (if result result t-void) first last))))))
 
+;; Whether a function is being written out.
+(func (written-now? [f i32]) -> i32
+  (let ([w inlining])
+    (while w
+      (when (= (written.fn w) f) (return 1))
+      (set! w (written.next w))))
+  0)
+
 ;; A call: its operands are expanded against the types it takes. A call
 ;; of an inline function is written out; outside a function there is
 ;; nowhere to write one out, and it is a call there, which a constant
-;; then refuses as it does any call.
+;; then refuses as it does any call. And a function is not written out
+;; inside itself: there it is called.
 (func (ex-call [f i32] [args i32] [vars i32]) -> i32
-  (when (and (fn.inline f) cur-fn)
-    (return (ex-inline f args vars)))
+  (if (and (fn.inline f) cur-fn (!= f cur-fn) (not (written-now? f)))
+      (ex-inline f args vars)
+      (ex-call-of f args vars)))
+
+;; (inline name operand ...) is a call written out where it is, of any
+;; function that has a body. Inside what is written out of the function
+;; itself it is a call, as it is where there is nowhere to write one
+;; out.
+(func (ex-written [form i32] [vars i32]) -> i32
+  (let ([rest (form-cdr form)])
+    (when (and rest (= (form-kind (form-car rest)) kind-pair))
+      (oops (string-of "inline: a function is defined inline with (func "
+                       "inline (name ...) ...)")))
+    (unless (and rest (form-id? (form-car rest)))
+      (oops "inline: it is (inline function operand ...)"))
+    (let ([f (lookup (form-car rest))])
+      (unless (and f (= (def.kind f) def-fn))
+        (oops (string-of "inline: " (str (name-of (form-car rest)))
+                         " is not a function")))
+      (let ([who (atom-str c-atoms (fn.atom f))])
+        (when (fn.module f)
+          (oops (string-of "inline: " (str who) " is the host's, and has no "
+                           "body to write out")))
+        (when (fn.empty f)
+          (oops (string-of "inline: the hook " (str who) " has no body to "
+                           "write out"))))
+      (if (and cur-fn (not (written-now? f)))
+          (ex-inline f (form-cdr rest) vars)
+          (ex-call-of f (form-cdr rest) vars)))))
+
+;; A call that is a call, whatever the function says of itself.
+(func (ex-call-of [f i32] [args i32] [vars i32]) -> i32
   (let ([who (atom-str c-atoms (fn.atom f))]
         [call (instr-with op-call (i64 f))])
     (ref! f)
@@ -4318,7 +4493,8 @@
                       0)])
            (unless (and d (= (def.kind d) def-fn))
              (oops "call: it is (call function operand ...)"))
-           (ex-call d (form-cdr (form-cdr form)) vars))]
+           (ex-call-of d (form-cdr (form-cdr form)) vars))]
+        [(w-inline) (ex-written form vars)]
         [(w-local.tee) (ex-local-tee form vars)]
         [(w-ref.null) (ex-ref-null form)]
         [(w-struct.new) (ex-struct-new form vars 0)]
@@ -4358,6 +4534,11 @@
          (unless cur-fn
            (oops "interruptible?: only a function's code asks it"))
          (node-whole (if interruptible 1 0))]
+        ;; and whether it is being made for a GPU, a part of a shader
+        [(w-shading?)
+         (unless cur-fn
+           (oops "shading?: only a function's code asks it"))
+         (node-whole (if shading-now 1 0))]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]
@@ -4370,8 +4551,10 @@
           w-not w-and w-or w-bit-and w-bit-or w-bit-xor w-shl w-shr
           w-shr-u w-str+ w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u
           w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2
-          w-f32x4-u w-i32x4-u)
+          w-f32x4-u w-i32x4-u w-f32x2 w-f32x3)
          (ex-op word (form-cdr form) vars)]
+        [(w-lane) (ex-lane-of form vars)]
+        [(w-lanes) (ex-lanes-of form vars)]
         [(w-size-of)
          (let ([of (if (form-cdr form) (form-car (form-cdr form)) 0)]
                [d (if (form-id? of) (lookup of) 0)])

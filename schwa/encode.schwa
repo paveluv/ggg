@@ -24,7 +24,7 @@
           (schwa bytes) (schwa instrs) (schwa wasm))
   (export wasm-encode wasm-encode-linked))
 
-(inline (put-count! [out i32] [n i32])
+(func inline (put-count! [out i32] [n i32])
   (put-uleb! out (i64-u n)))
 
 ;; Whether what an instruction names is a definition of the compiler's,
@@ -53,7 +53,7 @@
   (put-uleb! out (if linked (i64-u (- depth (i32.load (i32 a)))) a)))
 
 ;; Word i of a row of words.
-(inline (word-at [words i32] [i i32]) -> i32
+(func inline (word-at [words i32] [i i32]) -> i32
   (i32.load (+ words (shl i 2))))
 
 ;; (section (part out who id count) form ...) writes a section of a

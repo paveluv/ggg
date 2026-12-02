@@ -118,7 +118,7 @@
   // them, where each one's top is, and the drawing of them
   await say('(const boxes 5)');
   await say('(const step (/ 390.0 boxes))');
-  await say('(inline (top [i i32]) -> f32 (+ 20.0 (* step (f32 i))))');
+  await say('(func inline (top [i i32]) -> f32 (+ 20.0 (* step (f32 i))))');
   await say('(impl (app-draw [w f32] [h f32])',
             '(fill-box 0.0 0.0 w h (rgb #x10203a))',
             '(for (i 0 boxes)',

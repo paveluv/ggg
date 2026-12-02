@@ -17,30 +17,30 @@
   (export text-new text-free! text-byte! text-str! text-bytes! text-int!
           text-hex! text->str text-clear! text-size text-start))
 
-(inline (text-new [who i32]) -> i32
+(func inline (text-new [who i32]) -> i32
   (vec-new who 1))
 
-(inline (text-free! [t i32])
+(func inline (text-free! [t i32])
   (vec-free! t))
 
-(inline (text-byte! [t i32] [b i32])
+(func inline (text-byte! [t i32] [b i32])
   (vec-push-byte! t b))
 
-(inline (text-clear! [t i32])
+(func inline (text-clear! [t i32])
   (vec-clear! t))
 
 ;; How many bytes are written.
-(inline (text-size [t i32]) -> i32
+(func inline (text-size [t i32]) -> i32
   (vec-count t))
 
 ;; Returns where the written bytes are, until more are written.
 (func (text-start [t i32]) -> i32
   (if (vec-count t) (vec-at t 0) 0))
 
-(inline (text-bytes! [t i32] [from i32] [n i32])
+(func inline (text-bytes! [t i32] [from i32] [n i32])
   (vec-append! t from n))
 
-(inline (text-str! [t i32] [s i32])
+(func inline (text-str! [t i32] [s i32])
   (vec-append! t (str-span s)))
 
 ;; The digits are written where the text ends, in room made for the most

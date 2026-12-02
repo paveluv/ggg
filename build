@@ -55,9 +55,11 @@ EOF
   exit 1
 }
 
-# Builds a module from its top file, into out/.
+# Builds a module from its top file, into out/, with its shader written
+# for the host that the tree has: a browser, whose GPU takes WGSL.
 compile() {
-  node tools/run.mjs out/schwac.wasm "$1" "out/$(basename "$1" .schwa).wasm"
+  node tools/run.mjs out/schwac.wasm "$1" \
+    "out/$(basename "$1" .schwa).wasm" wgsl
 }
 
 # The files of the apps and the games.
@@ -103,7 +105,7 @@ case "${1:-all}" in
       -e "s|const files = '..';|const files = '.';|" \
       host/index.html > demo/index.html
     mkdir -p demo/ggg demo/meta
-    cp ggg/*.schwa ggg/*.wgsl demo/ggg/
+    cp ggg/*.schwa demo/ggg/
     cp meta/prelude.schwa demo/meta/
     for top in $(tops); do
       name="$(basename "$top" .schwa)"

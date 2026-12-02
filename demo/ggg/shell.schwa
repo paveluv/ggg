@@ -54,7 +54,7 @@
 
 ;; Whether a key came with the key that commands go by: Control, or a
 ;; Mac's Command.
-(inline (command? [mods i32]) -> i32
+(func inline (command? [mods i32]) -> i32
   (!= (bit-and mods (bit-or mod-ctrl mod-meta)) 0))
 
 ;;; ---------------------------------------------------------------- hooks
@@ -86,17 +86,17 @@
 ;;; ---------------------------------------------------------------- the host's
 
 ;; Returns the time of day, in milliseconds.
-(inline (now) -> f64 (host-now))
+(func inline (now) -> f64 (host-now))
 
-(inline (log [s i32]) (host-log s))
+(func inline (log [s i32]) (host-log s))
 
 ;; Leaves this app for another, by its module's name, as "galaxy".
-(inline (open-app [name i32]) (host-open name))
+(func inline (open-app [name i32]) (host-open name))
 
 ;; Says what a copy would take now, a string: the host hands it to the
 ;; system when whoever is at the keys copies or cuts. The app says it
 ;; again whenever what is chosen changes.
-(inline (offer-copy [s i32]) (clip-offer s))
+(func inline (offer-copy [s i32]) (clip-offer s))
 
 ;;; A text that the host has for the app, a pasted one or another that
 ;;; an app's own host function brings, is written into the module's
@@ -122,7 +122,6 @@
   (gfx-scale! scale))
 
 (func (shell-init)
-  (gfx-init)
   (app-init))
 
 (func (shell-frame [t f64])

@@ -89,21 +89,21 @@
 ;; A string's length: a place, which set! sets too.
 (macro (str-len s) (i32.load s))
 
-(inline (str-byte [s i32] [i i32]) -> i32
+(func inline (str-byte [s i32] [i i32]) -> i32
   (i32.load8_u offset=4 (+ s i)))
 
 ;; Where a string's bytes are.
-(inline (str-bytes [s i32]) -> i32
+(func inline (str-bytes [s i32]) -> i32
   (+ s 4))
 
 ;; How much memory a string of n bytes takes.
-(inline (str-room [n i32]) -> i32
+(func inline (str-room [n i32]) -> i32
   (+ n 4))
 
 ;; Returns where a string's bytes are, and how many: what a function that
 ;; takes bytes and their number is given of a string, as in
 ;; (bytes-hash (str-span s)).
-(inline (str-span [s i32]) -> (i32 i32)
+(func inline (str-span [s i32]) -> (i32 i32)
   (values (str-bytes s) (str-len s)))
 
 ;; Whether string s is the n bytes at `bytes`.

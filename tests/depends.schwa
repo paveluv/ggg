@@ -41,12 +41,12 @@ b
 
 ;; a function that is written out where it is called, and a macro: what
 ;; uses them is built again when they are written otherwise
-(inline (sq [x i32]) -> i32 (* x x))
+(func inline (sq [x i32]) -> i32 (* x x))
 (macro (add1 x) (+ x 1))
 (func (use-sq [x i32]) -> i32 (add1 (sq x)))
 (use-sq 3)
-(inline (sq [x i32]) -> i32 (* x x))
-(inline (sq [x i32]) -> i32 (* x x x))
+(func inline (sq [x i32]) -> i32 (* x x))
+(func inline (sq [x i32]) -> i32 (* x x x))
 (use-sq 3)
 (macro (add1 x) (+ x 100))
 (use-sq 3)
@@ -174,3 +174,38 @@ b
 k
 k2
 (uses-k2)
+
+;; what has a function written out is built again when the function's
+;; body is another, and what calls it is not; nor is either when the
+;; function is written as it was
+(func (half [x i32]) -> i32 (/ x 2))
+(func (halved [x i32]) -> i32 (inline half x))
+(func (calls-half [x i32]) -> i32 (half x))
+(halved 16)
+(func (half [x i32]) -> i32 (/ x 4))
+(halved 16)
+(calls-half 16)
+(func (half [x i32]) -> i32 (/ x 4))
+(func inline (third [x i32]) -> i32 (/ x 3))
+(func (thirded [x i32]) -> i32 (third x))
+(func (calls-third [x i32]) -> i32 (call third x))
+(func inline (third [x i32]) -> i32 (/ x 6))
+(thirded 18)
+(calls-third 18)
+
+;; a hook's body written out: what has it is built again when the hook
+;; is given another
+(func (through-hook [n i32]) -> i32 (inline on-call n))
+(through-hook 5)
+(impl (on-call [n i32]) -> i32 (+ n 100))
+(through-hook 5)
+(call-twice 3)
+
+;; one that calls itself last goes round, where it is written out
+(func inline (sum-to [n i32] [sum i32]) -> i32
+  (if n (return_call sum-to (- n 1) (+ sum n)) sum))
+(func (summed [n i32]) -> i32 (sum-to n 0))
+(summed 1000000)
+(sum-to 100 0)
+(inline sum-to 10 0)
+(call sum-to 10 0)

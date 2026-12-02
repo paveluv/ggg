@@ -65,10 +65,10 @@
   (vec-drop! v)
   (mem-free (vec.who v) v (size-of vec)))
 
-(inline (vec-count [v i32]) -> i32
+(func inline (vec-count [v i32]) -> i32
   (vec.count v))
 
-(inline (vec-end [v i32]) -> i32
+(func inline (vec-end [v i32]) -> i32
   (+ (vec.data v) (* (vec.count v) (vec.size v))))
 
 (func (vec-at [v i32] [i i32]) -> i32

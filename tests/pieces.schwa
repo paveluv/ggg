@@ -114,7 +114,7 @@ wide
 
 ;; macros and inline functions
 (macro (twice-of x) (+ x x))
-(inline (sq [x i32]) -> i32 (* x x))
+(func inline (sq [x i32]) -> i32 (* x x))
 (func (use [x i32]) -> i32 (twice-of (sq x)))
 (use 3)
 (macro (defs name n) (func (name) -> i32 n))
@@ -169,7 +169,7 @@ k
 ;; what is not a hook's body, and what is not a hook; and a name that is
 ;; given twice in one place
 (func (on-call [n i32]) -> i32 n)
-(inline (on-call [n i32]) -> i32 n)
+(func inline (on-call [n i32]) -> i32 n)
 (impl (even? [n i32]) -> i32 n)
 (impl (on-nothing [n i32]) -> i32 n)
 (call-twice 3)
@@ -182,6 +182,23 @@ k
   (try (throw carried-two 1 2) 0 (catch (carried-two x x) x)))
 (func (bound-again [x i32]) -> i32 (let ([a x] [a (* 2 a)]) a))
 (bound-again 21)
+
+;; a call written out, an inline function called, and one that calls
+;; itself last, which goes round where it is written out
+(func (halve-it [x i32]) -> i32 (/ x 2))
+(func (halved-out [x i32]) -> i32 (inline halve-it x))
+(halved-out 16)
+(func inline (run-down [n i32] [sum i32]) -> i32
+  (if n (return_call run-down (- n 1) (+ sum n)) sum))
+(func (ran-down [n i32]) -> i32 (run-down n 0))
+(ran-down 1000000)
+(call run-down 10 0)
+(inline run-down 10 0)
+(func inline (far-down [n i32]) -> i32 (if n (+ 1 (far-down (- n 1))) 0))
+(far-down 9)
+(inline (old-way [x i32]) -> i32 x)
+(inline nothing-here 1)
+(inline host-log 1)
 
 ;; libraries imported as the session goes, with memories, structs and
 ;; inline functions of their own

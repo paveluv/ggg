@@ -100,7 +100,7 @@
 (func (last-of [f binary] [a i32]) -> i32
   (return_call binary f a 1))
 
-(inline (twice-tail [a i32]) -> i32
+(func inline (twice-tail [a i32]) -> i32
   (return_call add a a))
 
 (func (inlined [a i32]) -> i32

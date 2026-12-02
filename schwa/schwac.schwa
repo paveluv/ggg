@@ -2,6 +2,11 @@
 ;;; a file of schwa into a module.
 ;;;
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm
+;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm wgsl
+;;;
+;;; The second is for a host whose GPU takes WGSL: the module's shader
+;;; is written in that, beside its code. With no language named, a
+;;; module has no shader in it.
 ;;;
 ;;; It says what it wrote: the module's bytes, and how much memory the
 ;;; module lays out for its data, its buffers and its strings. A mistake
@@ -27,8 +32,14 @@
 
 (impl (main) -> i32
   (try
-    (when (!= (arg-count) 2)
-      (fail "schwac takes a file to build and a file to write"))
+    (unless (one-of (arg-count) 2 3)
+      (fail (string-of "schwac takes a file to build and a file to write, "
+                       "and may be told the language of its shader")))
+    (when (= (arg-count) 3)
+      (unless (str=? (arg 0 2) "wgsl")
+        (fail (string-of "schwac writes a shader in wgsl, and not in "
+                         (str (arg 0 2)))))
+      (shading! shading-wgsl))
     (let ([a (arena-new)]
           [out (text-new 0)])
       (wasm-encode-linked (build-file a (arg 0 0)) out)

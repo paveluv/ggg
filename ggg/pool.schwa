@@ -52,7 +52,7 @@
 ;; A field of the pool that threads read and write at once: its address,
 ;; (pool-job) and the like, for the atomic instructions.
 (macro (pool-places field ...)
-  (inline (pool-<field>) -> i32
+  (func inline (pool-<field>) -> i32
     (address-of (pool.<field> the-pool)))
   ...)
 

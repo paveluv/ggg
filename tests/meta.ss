@@ -500,12 +500,12 @@
 
 (define (check-inline what words . forms)
   (apply check-user what words '((ggg math))
-         '(inline (twice-of [x i32]) -> i32 (+ x x))
-         '(inline (first-over [a i32] [b i32] [most i32]) -> i32
+         '(func inline (twice-of [x i32]) -> i32 (+ x x))
+         '(func inline (first-over [a i32] [b i32] [most i32]) -> i32
             (when (> a most) (return a))
             (when (> b most) (return b))
             0)
-         '(inline (note! [n i32])
+         '(func inline (note! [n i32])
             (when (= n 0) (return))
             (set! noted n))
          '(var noted i32 0)
@@ -524,7 +524,7 @@
      '(tests meta asks) "a test"
      '((library (tests meta asks) (layer 1) (import (tests meta waits))
          (export ask))
-       (inline (ask) -> i32 waited)))
+       (func inline (ask) -> i32 waited)))
     (library! '(tests meta first) '((import (tests meta asks)))
       '(func (f) -> i32 (ask)))))
 (check-inline "an inline function is called as any other" #f
@@ -541,17 +541,42 @@
   '(signature (one [x i32]) -> i32)
   '(func (f) -> i32 (function one twice-of)))
 (check-inline "it sees nothing of its caller's" "not defined"
-  '(inline (peek) -> i32 n)
+  '(func inline (peek) -> i32 n)
   '(func (f [n i32]) -> i32 (peek)))
-(check-inline "it can't call itself" "can't call itself"
-  '(inline (down [n i32]) -> i32 (if n (down (- n 1)) 0))
+(check-inline "inside itself it is called" #f
+  '(func inline (down [n i32]) -> i32 (if n (down (- n 1)) 0))
   '(func (f [n i32]) -> i32 (down n)))
 (check-inline "a tail call in one is a call" #f
   '(func (plain [n i32]) -> i32 n)
-  '(inline (through [n i32]) -> i32 (return_call plain n))
+  '(func inline (through [n i32]) -> i32 (return_call plain n))
   '(func (f [n i32]) -> f32 (f32 (through n))))
 (check-inline "and so is a tail call of one" #f
   '(func (f [n i32]) -> i32 (return_call twice-of n)))
+(check-inline "one that calls itself last goes round" #f
+  '(func inline (sum-down [n i32] [sum i32]) -> i32
+     (if n (return_call sum-down (- n 1) (+ sum n)) sum))
+  '(func (f [n i32]) -> i32 (sum-down n 0)))
+(check-inline "and is given what it takes as it does" "takes 2"
+  '(func inline (sum-down [n i32] [sum i32]) -> i32
+     (if n (return_call sum-down (- n 1)) sum))
+  '(func (f [n i32]) -> i32 (sum-down n 0)))
+(check-inline "any function's call can be written out" #f
+  '(func (plain [n i32]) -> i32 (+ n 1))
+  '(func (f [n i32]) -> i32 (inline plain n)))
+(check-inline "and an inline function's can be a call" #f
+  '(func (f [n i32]) -> i32 (call twice-of n)))
+(check-inline "what is written out is a function" "noted is not a function"
+  '(func (f [n i32]) -> i32 (inline noted n)))
+(check-inline "which is named" "(inline function operand"
+  '(func (f [n i32]) -> i32 (inline 5 n)))
+(check-inline "the host's has no body to write out" "the host's"
+  '(host-func (asked [n i32]) -> i32 "host" "asked")
+  '(func (f [n i32]) -> i32 (inline asked n)))
+(check-inline "nor has a hook that was given none" "has no body"
+  '(hook (later [n i32]) -> i32)
+  '(func (f [n i32]) -> i32 (inline later n)))
+(check-inline "a function is not defined with inline alone" "(func inline"
+  '(inline (old-way [n i32]) -> i32 n))
 (library! '(tests meta hooked) '((layer 100) (export on-thing))
   '(hook (on-thing [what i32])))
 ;;; ---------------------------------------------------------------- twice
@@ -580,7 +605,7 @@
 
 (check-user "a hook's body is not an inline" "gives it its body"
   '((tests meta hooked))
-  '(inline (on-thing [what i32])))
+  '(func inline (on-thing [what i32])))
 
 ;;; ---------------------------------------------------------------- known
 
@@ -985,10 +1010,14 @@
   '1.5)
 (check-lanes "lanes of two kinds don't mix" "don't mix" 'f32x4
   '(+ a k))
-(check-lanes "a number that varies is not spread unasked" "don't mix" 'f32x4
+(check-lanes "a number that varies is in every lane too" #f 'f32x4
   '(* a x))
-(check-lanes "and is, asked" #f 'f32x4
+(check-lanes "on either side" #f 'f32x4
+  '(- x a))
+(check-lanes "as it is where it is asked to be" #f 'f32x4
   '(* a (f32x4 x)))
+(check-lanes "but not a number of another kind" "don't mix" 'f32x4
+  '(* a n))
 (check-lanes "a lane is given its own kind of number" "a lane is an f32"
   'f32x4
   '(f32x4 n))
@@ -1156,7 +1185,7 @@
      '(tests meta reads) "a test"
      '((library (tests meta reads) (layer 1) (import (tests meta keeps))
          (export read-kept))
-       (inline (read-kept [k kept]) -> i32 (ref.is_null (kept.own k)))))
+       (func inline (read-kept [k kept]) -> i32 (ref.is_null (kept.own k)))))
     (library! '(tests meta reader)
               '((import (tests meta keeps) (tests meta reads)))
       '(func (f [k kept]) -> i32 (read-kept k)))))

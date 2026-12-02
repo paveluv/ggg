@@ -50,17 +50,17 @@
     (vec-init! (forms.symbols fs) who 4)
     fs))
 
-(inline (forms-who [fs i32]) -> i32 (forms.who fs))
-(inline (forms-atoms [fs i32]) -> i32 (forms.atoms fs))
+(func inline (forms-who [fs i32]) -> i32 (forms.who fs))
+(func inline (forms-atoms [fs i32]) -> i32 (forms.atoms fs))
 
 ;;; ---------------------------------------------------------------- records
 
-(inline (form-kind [f i32]) -> i32
+(func inline (form-kind [f i32]) -> i32
   (if f (i32.load f) kind-nil))
 
 ;; Traps unless f is of a kind: asking a form for what its kind doesn't
 ;; have is a mistake in the compiler.
-(inline (form-is [f i32] [kind i32])
+(func inline (form-is [f i32] [kind i32])
   (when (!= (form-kind f) kind) (unreachable)))
 
 ;; A kind of form, but for a symbol, is a layout that begins with the
@@ -74,7 +74,7 @@
       (set! (<layout>.kind f) kind)
       (set! (<layout>.<field> f) field) ...
       f))
-  (inline (getter [f i32]) -> type
+  (func inline (getter [f i32]) -> type
     (form-is f kind)
     (<layout>.<field> f))
   ...)
@@ -113,7 +113,7 @@
 (form-of kind-pair form-pair
   (form-cons [car i32 form-car] [cdr i32 form-cdr] [line i32 form-line]))
 
-(inline (form-set-cdr! [f i32] [cdr i32])
+(func inline (form-set-cdr! [f i32] [cdr i32])
   (form-is f kind-pair)
   (set! (form-pair.cdr f) cdr))
 
@@ -151,15 +151,15 @@
     f))
 
 ;; Whether a form is a name: a symbol, or an identifier.
-(inline (form-id? [f i32]) -> i32
+(func inline (form-id? [f i32]) -> i32
   (one-of (form-kind f) kind-symbol kind-ident))
 
 ;; Returns the atom of a name's name.
-(inline (form-atom [f i32]) -> i32
+(func inline (form-atom [f i32]) -> i32
   (unless (form-id? f) (unreachable))
   (form-sym.atom f))
 
-(inline (form-expn [f i32]) -> i32
+(func inline (form-expn [f i32]) -> i32
   (form-is f kind-ident)
   (form-id.expn f))
 

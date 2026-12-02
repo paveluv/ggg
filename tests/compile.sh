@@ -37,11 +37,15 @@ echo "the compiler in schwa builds $files files as Chez's does, to the byte"
 
 # and every program of the tree: the apps, the games and the tests,
 # which are the files there that begin a module. One that is
-# interruptible is the compiler in schwa's alone to build.
+# interruptible is the compiler in schwa's alone to build, and so is one
+# that names a shader of its own. A program whose library has a shader
+# is built by both, for no host: without the shader, which only the
+# compiler in schwa writes.
 programs=0
 for file in $(grep -l "^(module " apps/*.schwa games/*.schwa tests/*.schwa)
 do
   if grep -q "^(interruptible)" "$file"; then continue; fi
+  if grep -q "^(shader " "$file"; then continue; fi
   name="$(basename "$file" .schwa)"
   programs=$((programs + 1))
   scheme --script meta/build.ss "$file" "compile-$name" > /dev/null

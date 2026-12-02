@@ -20,7 +20,7 @@
   (export wasm-decode))
 
 ;; A count or an index: a number without a sign that fits an i32.
-(inline (get-count [in i32]) -> i32
+(func inline (get-count [in i32]) -> i32
   (i32 (get-uleb in)))
 
 ;; Returns room for n words, or 0 for none.

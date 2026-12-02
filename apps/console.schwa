@@ -29,8 +29,8 @@
 ;;; or a frame to see to.
 
 (module (apps console)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gfx) (ggg shell)
-          (schwa session)))
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg gfx)
+          (ggg shell) (schwa session)))
 
 (interruptible)
 (shared-memory 4096)
@@ -127,7 +127,7 @@
 (func (ends-word? [c i32]) -> i32
   (or (<= c 32) (one-of c 40 41 91 93 34 59)))
 
-(inline (digit? [c i32]) -> i32
+(func inline (digit? [c i32]) -> i32
   (<u (- c 48) 10))
 
 ;; Whether a word is a number, a truth or a character as they are
@@ -291,7 +291,7 @@
 (var pair-b i32 -1)                     ; and its other, or -1
 (var offered i32 0)                     ; whether a copy would take a thing
 
-(inline (typed-at [i i32]) -> i32
+(func inline (typed-at [i i32]) -> i32
   (i32.load8_u (+ typed i)))
 
 (func (chosen?) -> i32
@@ -301,7 +301,7 @@
   (and (>= i 0) (< i typed-n)
        (= (i32.load8_u (+ typed-classes i)) class-bracket)))
 
-(inline (opens? [c i32]) -> i32
+(func inline (opens? [c i32]) -> i32
   (one-of c 40 91))
 
 ;; Returns where the other of the bracket at i is, or -1.
@@ -468,6 +468,9 @@
 
 (func (begin!)
   (set! compiler (arena-new))
+  ;; what the session draws is drawn by this app's host: its shader is
+  ;; written in the language that the host's GPU takes
+  (session-shading! (gpu-shading))
   (do! (session-begin compiler
                       (string-of "(interruptible) (shared-memory 16384) "
                                  "(ggg base) (ggg math) (ggg gfx) "
@@ -630,7 +633,7 @@
 (var showns-top f32 0.0)                ; the first definition's row
 (var showns-rows i32 0)                 ; how many of them are on screen
 
-(inline (text-x) -> f32 (+ pad (* 2.0 char-w)))
+(func inline (text-x) -> f32 (+ pad (* 2.0 char-w)))
 
 ;; The row that byte i of the statement is in.
 (func (typed-row-of [i i32]) -> i32

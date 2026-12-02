@@ -54,7 +54,7 @@
 (buffer heap-cells (size-of heap-own))
 
 (macro (page-runs) (heap-own.runs heap-cells))
-(inline (heap-lock) -> i32
+(func inline (heap-lock) -> i32
   (address-of (heap-own.lock heap-cells)))
 
 ;; Returns n pages: the end of the first free run that has them, or new
@@ -101,7 +101,7 @@
       (set! (page-run.next before) (page-run.next at)))))
 
 ;; How many pages hold n bytes.
-(inline (pages-of [n i32]) -> i32
+(func inline (pages-of [n i32]) -> i32
   (shr-u (+ n (- page-bytes 1)) page-shift))
 
 ;;; ---------------------------------------------------------------- blocks
@@ -116,7 +116,7 @@
 ;; Each class's free blocks, a list through their first words.
 (buffer class-lists (* 4 class-count))
 
-(inline (class-list [k i32]) -> i32
+(func inline (class-list [k i32]) -> i32
   (+ class-lists (shl k 2)))
 
 ;; Returns the class of the blocks that hold n bytes, n up to small-most.

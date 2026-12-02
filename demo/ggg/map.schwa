@@ -45,7 +45,7 @@
 ;; slots.
 (const map-none #x80000000)
 
-(inline (map-slot-at [m i32] [i i32]) -> i32
+(func inline (map-slot-at [m i32] [i i32]) -> i32
   (+ (map.slots m) (shl i 3)))
 
 ;; Returns `room` free slots.
@@ -71,7 +71,7 @@
 
 ;; Returns where in the table a key belongs, before the table's size is
 ;; taken into account: keys that differ little are spread far apart.
-(inline (map-hash [key i32]) -> i32
+(func inline (map-hash [key i32]) -> i32
   (let ([h (* key #x9e3779b1)])
     (bit-xor h (shr-u h 15))))
 

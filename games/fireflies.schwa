@@ -95,22 +95,22 @@
 ;; The fonts' family.
 (const ff-face "sans-serif")
 
-(inline (ff-bug-at [i i32]) -> i32
+(func inline (ff-bug-at [i i32]) -> i32
   (+ ff-bugs (* i (size-of ff-bug))))
 
-(inline (ff-spark-at [i i32]) -> i32
+(func inline (ff-spark-at [i i32]) -> i32
   (+ ff-sparks (* i (size-of ff-spark))))
 
 ;;; ---------------------------------------------------------------- rules
 
 ;; Where the grass begins, on a field h high: the bugs keep above it.
-(inline (ff-ground [h f32]) -> f32
+(func inline (ff-ground [h f32]) -> f32
   (- h (max 36.0 (* 0.11 h))))
 
-(inline (ff-over?) -> i32
+(func inline (ff-over?) -> i32
   (<= ff-lives 0))
 
-(inline (ff-from-jar [b i32]) -> f32
+(func inline (ff-from-jar [b i32]) -> f32
   (distance (ff-bug.x b) (ff-bug.y b) ff-x ff-y))
 
 ;; Returns heading a at (x, y), turned toward (x1, y1) by at most `most`
@@ -398,7 +398,7 @@
 
 ;; Draws blade i of the grass, from the field's foot at h up past the
 ;; grass's top, its tip leaning by `sway`.
-(inline (ff-draw-blade [i i32] [sway f32] [top f32] [h f32])
+(func inline (ff-draw-blade [i i32] [sway f32] [top f32] [h f32])
   (let ([x (* 9.0 (f32 i))]
         [tall (f32 (+ 14 (rem (* i 37) 29)))])
     (poly-begin)

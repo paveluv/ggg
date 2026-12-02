@@ -48,6 +48,8 @@ export const waits = typeof WebAssembly.promising === 'function';
 //                              names
 //   word(buffer, at)           is told the word that is raised to have
 //                              the attention of what runs
+//   shader(code)               is given the session's shader, in the
+//                              language that the app said its host takes
 export function session(host) {
   let memory;                           // the session's
   const table = new WebAssembly.Table({ element: 'anyfunc', initial: 65536 });
@@ -205,6 +207,10 @@ export function session(host) {
         if (what === 'piece') make(a, b);
         else if (what === 'run') await run(a ? a.split(' ') : []);
         else if (what === 'say') host.said(SAID, plain(a));
+        else if (what === 'shader') {
+          host.shader?.(new TextDecoder().decode(Uint8Array.from(
+            b.match(/../g) ?? [], (pair) => parseInt(pair, 16))));
+        }
         else if (what === 'error') {
           host.said(MISTAKE, plain(a).replace(/Exception in schwa: /g, '')
                     .replace(/^%run: /, ''));

@@ -44,7 +44,7 @@
   (if (> x 0) x (never-back)))
 
 ;; one of the module's own, which a macro's template calls
-(inline (local-add [a i32] [b i32]) -> i32
+(func inline (local-add [a i32] [b i32]) -> i32
   (+ a b))
 
 (macro (add3 a b c)
@@ -52,6 +52,38 @@
 
 (func (summed [x i32]) -> i32
   (add3 x 1 2))
+
+;; any function's call written out, and an inline function's called
+(func (plain-half [x i32]) -> i32
+  (shr x 1))
+
+(func (either-way [x i32]) -> i32
+  (+ (inline plain-half x) (call local-add x 1)))
+
+;; inside itself a function is called
+(func inline (depth [n i32]) -> i32
+  (if n (+ 1 (depth (- n 1))) 0))
+
+(func (deep [n i32]) -> i32
+  (depth n))
+
+;; and one that calls itself last goes round: a loop where it is written
+;; out, with a block around it where a return leaves it too
+(func inline (sum-down [n i32] [sum i64]) -> i64
+  (if n
+      (return_call sum-down (- n 1) (+ sum (i64 n)))
+      sum))
+
+(func inline (common [a i32] [b i32]) -> i32
+  (when (= b 0) (return a))
+  (return_call common b (rem-u a b)))
+
+(func inline (spin [n i32])
+  (when n (return_call spin (- n 1))))
+
+(func (rounds [n i32]) -> i64
+  (spin n)
+  (+ (sum-down n 0) (i64 (common n 12))))
 
 (expose "clamped" clamped)
 (expose "squares" squares)
@@ -61,4 +93,8 @@
 (expose "through" through)
 (expose "or-never" or-never)
 (expose "summed" summed)
+(expose "either-way" either-way)
+(expose "deep" deep)
+(expose "rounds" rounds)
+(expose "sum-down" sum-down)
 (expose "twice-of" twice-of)

@@ -22,6 +22,7 @@
    t-nullref t-nullfuncref t-nullexternref
    t-void t-never t-lit t-str
    t-v128 t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2
+   t-f32x2 t-f32x3 lanes-as
    value-type? int-type? ref-type? type-name
    lanes-type? float-lanes? lane-type lanes-count lane-bytes mask-lanes
    wasm-of written-type unify-types type-fits? types-fit?
@@ -31,7 +32,7 @@
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry c-loaded lib-loaded!
    session-def c-session-defs session-defs! same-def? rerun! lib-forget!
-   uses-into! use! hold! cur-uses
+   uses-into! use! hold! wrote! cur-uses
    form-in! forms-out! forms-none! short-form
    cur-fn cur-line in-fn! at-line! oops
    ;; libraries
@@ -42,6 +43,8 @@
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
+   shading shading! shading-wgsl shader-of shader! shading-now
+   shading-now!
    own-memory-given own-memory-given!
    ;; memory that is laid out
    static-top static-alloc! static-data! intern-string!
@@ -95,22 +98,27 @@
 ;; its lanes are is a type of schwa's: sixteen bytes, eight i16s, four
 ;; i32s or f32s, two i64s or f64s. A vector of lanes is written to the
 ;; module as a v128, and a v128 stands where any lanes are wanted.
+;;
+;; Two floats and three are vectors too, f32x2 and f32x3: the first
+;; lanes of four, with the instructions of four. What is in the lanes
+;; past them is not said, and nothing reads it.
 (const t-v128 #x7b)
 (consts 1 t-void t-never t-lit t-str
-        t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2)
+        t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2
+        t-f32x2 t-f32x3)
 
 ;; Whether a type is a reference to a definition: a struct, an array, or
 ;; a signature's functions.
-(inline (def-ref? [t i32]) -> i32
+(func inline (def-ref? [t i32]) -> i32
   (and (>u t #x1ff) (!= (bit-and t 7) 0)))
 
-(inline (ref-type? [t i32]) -> i32
+(func inline (ref-type? [t i32]) -> i32
   (or (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
            (<u t #x200))
       (def-ref? t)))
 
 ;; Whether a reference type is one that can't be none.
-(inline (nonnull? [t i32]) -> i32
+(func inline (nonnull? [t i32]) -> i32
   (if (>u t #x1ff)
       (= (bit-and t 7) 2)
       (>=u t #x100)))
@@ -130,27 +138,32 @@
 
 ;; Returns the definition that a type is a reference to, or 0; and the
 ;; type that is a reference to a definition, or none.
-(inline (ref-def [t i32]) -> i32
+(func inline (ref-def [t i32]) -> i32
   (if (def-ref? t) (bit-and t -8) 0))
 
 (func (ref-to [d i32]) -> i32
   (when (bit-and d 7) (unreachable))
   (bit-or d 1))
 
-(inline (lanes-type? [t i32]) -> i32
-  (and (>= t t-i8x16) (<= t t-f64x2)))
+(func inline (lanes-type? [t i32]) -> i32
+  (and (>= t t-i8x16) (<= t t-f32x3)))
 
-(inline (float-lanes? [t i32]) -> i32
-  (one-of t t-f32x4 t-f64x2))
+(func inline (float-lanes? [t i32]) -> i32
+  (one-of t t-f32x4 t-f64x2 t-f32x2 t-f32x3))
 
-(inline (value-type? [t i32]) -> i32
+;; Returns the lanes whose instructions a type's are: its own, or four
+;; floats' for two and for three.
+(func inline (lanes-as [t i32]) -> i32
+  (if (one-of t t-f32x2 t-f32x3) t-f32x4 t))
+
+(func inline (value-type? [t i32]) -> i32
   (or (and (>= t #x7b) (<= t #x7f))
       (lanes-type? t)
       (ref-type? t)))
 
 ;; Returns the type that WebAssembly has for a type of schwa's that is
 ;; one byte there.
-(inline (wasm-of [t i32]) -> i32
+(func inline (wasm-of [t i32]) -> i32
   (if (lanes-type? t) t-v128 t))
 
 ;; Returns the type of one lane's number, as a function takes or returns
@@ -159,7 +172,7 @@
   (case t
     [(t-i8x16 t-i16x8 t-i32x4) t-i32]
     [(t-i64x2) t-i64]
-    [(t-f32x4) t-f32]
+    [(t-f32x4 t-f32x2 t-f32x3) t-f32]
     [else t-f64]))
 
 ;; How many lanes a lanes type has, and how many bytes each is.
@@ -168,20 +181,21 @@
     [(t-i8x16) 16]
     [(t-i16x8) 8]
     [(t-i32x4 t-f32x4) 4]
+    [(t-f32x3) 3]
     [else 2]))
 
 (func (lane-bytes [t i32]) -> i32
-  (/u 16 (lanes-count t)))
+  (/u 16 (lanes-count (lanes-as t))))
 
 ;; Returns the lanes that a compare of t's lanes leaves: whole numbers
 ;; of the lanes' width, all ones where it held and zero where it didn't.
 (func (mask-lanes [t i32]) -> i32
   (case t
-    [(t-f32x4) t-i32x4]
+    [(t-f32x4 t-f32x2 t-f32x3) t-i32x4]
     [(t-f64x2) t-i64x2]
     [else t]))
 
-(inline (int-type? [t i32]) -> i32
+(func inline (int-type? [t i32]) -> i32
   (one-of t t-i32 t-i64))
 
 ;; Several values at once, as a function may return, are a type of
@@ -193,11 +207,11 @@
 
 (var c-severals i32 0)                  ; every such type, a vector
 
-(inline (several? [t i32]) -> i32
+(func inline (several? [t i32]) -> i32
   (and (>u t #x1ff) (= (bit-and t 7) 0)))
 
 ;; Whether a form of a type leaves a value, or several.
-(inline (valued? [t i32]) -> i32
+(func inline (valued? [t i32]) -> i32
   (or (value-type? t) (several? t)))
 
 ;; Whether two rows of n types are the same.
@@ -312,6 +326,8 @@
     [(t-i64x2) "i64x2"]
     [(t-f32x4) "f32x4"]
     [(t-f64x2) "f64x2"]
+    [(t-f32x2) "f32x2"]
+    [(t-f32x3) "f32x3"]
     [(t-void) "no value"]
     [(t-never) "what never comes back"]
     [(t-str) "a string"]
@@ -401,6 +417,7 @@
   (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
   (set! interruptible 0)
+  (set! shader-lib 0)
   (set! own-memory-given 0)
   (set! start-fn 0)
   (set! c-exports (vec-new who (size-of export-entry)))
@@ -590,6 +607,9 @@
                                         ; strings, or 0
   [inline i32]                          ; its calls are written out
                                         ; where they are
+  [written i32]                         ; when its body was last another:
+                                        ; what has it written out is
+                                        ; stale from then
   [expanded i32]
   [code i32]
   [locals (bytes vec-bytes)]            ; two words each: name, type
@@ -621,6 +641,7 @@
     (set! (fn.result f) result)
     (set! (fn.body f) body)
     (set! (fn.body-lib f) c-lib)
+    (set! (fn.written f) (def.seq f))
     (vec-init! (fn.locals f) c-who 8)
     (vec-init! (fn.refs f) c-who 4)
     f))
@@ -980,10 +1001,39 @@
 
 ;; Whether the module's code looks, wherever it may go round, at the
 ;; word that the host raises to have its attention (expand.schwa).
+;; The language that a module's shader is written in, for the host that
+;; the module is built for: 0 for none, and then no shader is written.
+(const shading-wgsl 1)
+
+(var shading i32 0)
+
+(func (shading! [language i32])
+  (set! shading language))
+
+;; Whether the code that is being made is a shader's: (shading?) asks.
+(var shading-now i32 0)
+
+(func (shading-now! [yes i32])
+  (set! shading-now yes))
+
+;; The module's shader: the library that named it, with (shader vertex
+;; fragment), and the names of its two functions there; or 0.
+(var shader-lib i32 0)
+(var shader-vertex i32 0)
+(var shader-fragment i32 0)
+
+(func (shader! [lib i32] [vertex i32] [fragment i32])
+  (set! shader-lib lib)
+  (set! shader-vertex vertex)
+  (set! shader-fragment fragment))
+
+(func (shader-of) -> (i32 i32 i32)
+  (values shader-lib shader-vertex shader-fragment))
+
 (var interruptible i32 0)
 
-(func (interruptible!)
-  (set! interruptible 1))
+(func (interruptible! [yes i32])
+  (set! interruptible yes))
 
 ;; Whether the module's own memory is one that the host gives it, and
 ;; doesn't make.
@@ -1167,7 +1217,9 @@
 ;; 0 if it isn't; 1 if it is, and then the old one stays, with what it
 ;; holds as the session runs; 2 if it takes the old one's place and
 ;; those that use it see no change, as with a function whose body alone
-;; is new. A session says which (session.schwa).
+;; is new; 3 if besides it is a function written as the old one was, so
+;; that those that have it written out see no change either. A session
+;; says which (session.schwa).
 (hook (same-def? [old i32] [new i32]) -> i32
   0)
 
@@ -1226,6 +1278,12 @@
 (func (hold! [d i32])
   (use! (bit-or d 1)))
 
+;; Notes that what is being built has a function's body written out in
+;; it. Such a use is noted with its second bit set: it is stale when the
+;; function's body is another, though the function is called as it was.
+(func (wrote! [d i32])
+  (use! (bit-or d 2)))
+
 ;; Defines a name in the library being loaded. It must be new there,
 ;; and none of schwa's own, nor one that an import brought.
 ;; Whether the definition being made is a hook's body, said with impl:
@@ -1270,6 +1328,10 @@
         [(2)
          (session-note! atom old d)
          (set! (def.changed d) (def.changed old))]
+        [(3)
+         (session-note! atom old d)
+         (set! (def.changed d) (def.changed old))
+         (set! (fn.written d) (fn.written old))]
         [else (session-note! atom old d)]))
     (map-put! (lib.defs c-lib) atom d)
     (map-put! (lib.scope c-lib) atom d)))

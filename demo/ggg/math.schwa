@@ -16,22 +16,22 @@
 (const pi 3.141592653589793)
 (const tau (* 2 pi))
 
-(inline (clamp [x f32] [lo f32] [hi f32]) -> f32
+(func inline (clamp [x f32] [lo f32] [hi f32]) -> f32
   (max lo (min hi x)))
 
-(inline (clamp01 [x f32]) -> f32
+(func inline (clamp01 [x f32]) -> f32
   (max 0.0 (min 1.0 x)))
 
 ;; Returns a mod b, with b's sign, as Scheme's mod does.
-(inline (fmod [a f32] [b f32]) -> f32
+(func inline (fmod [a f32] [b f32]) -> f32
   (- a (* b (floor (/ a b)))))
 
-(inline (distance [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> f32
+(func inline (distance [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> f32
   (let ([dx (- x1 x0)] [dy (- y1 y0)])
     (sqrt (+ (* dx dx) (* dy dy)))))
 
 ;; Returns the sum of a vector's four floats.
-(inline (lanes-sum [v f32x4]) -> f32
+(func inline (lanes-sum [v f32x4]) -> f32
   (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
      (f32x4.extract_lane 2 v) (f32x4.extract_lane 3 v)))
 
@@ -99,8 +99,17 @@
         [s (if (bit-and quarter 1) (cos-near-0 r) (sin-near-0 r))])
     (f32 (if (bit-and quarter 2) (- s) s))))
 
-(inline (sin [x f32]) -> f32 (sin-turned x 0))
-(inline (cos [x f32]) -> f32 (sin-turned x 1))
+;; What a GPU has of its own, for the code of a shader: there these
+;; are the GPU's, and here a series (schwa/shade.schwa).
+(host-func (shader-sin [x f32]) -> f32 "shader" "sin")
+(host-func (shader-cos [x f32]) -> f32 "shader" "cos")
+(host-func (shader-atan2 [y f32] [x f32]) -> f32 "shader" "atan2")
+
+(func inline (sin [x f32]) -> f32
+  (if (shading?) (shader-sin x) (sin-turned x 0)))
+
+(func inline (cos [x f32]) -> f32
+  (if (shading?) (shader-cos x) (sin-turned x 1)))
 
 ;; Returns the sine and the cosine of one angle, for what wants both:
 ;; the angle is brought near 0 once, and each takes its series.
@@ -156,11 +165,14 @@
         [minus (shl (bit-and quarter 2) 30)])
     (v128.xor (v128.bitselect cosine sine odd) minus)))
 
-(inline (sin4 [x f32x4]) -> f32x4 (sin4-turned x 0))
-(inline (cos4 [x f32x4]) -> f32x4 (sin4-turned x 1))
+(func inline (sin4 [x f32x4]) -> f32x4 (sin4-turned x 0))
+(func inline (cos4 [x f32x4]) -> f32x4 (sin4-turned x 1))
 
 ;; Returns the angle of (x, y), from -π to π; of (0, 0), 0.
-(func (atan2 [y f32] [x f32]) -> f32
+(func inline (atan2 [y f32] [x f32]) -> f32
+  (if (shading?) (shader-atan2 y x) (atan2-series y x)))
+
+(func (atan2-series [y f32] [x f32]) -> f32
   (let ([ax (f64 (abs x))]
         [ay (f64 (abs y))]
         [lo (min ax ay)]
@@ -191,5 +203,5 @@
   ;; the state's top 24 bits, which an f32 holds exactly
   (* (f32 (shr-u rng-state 7)) (/ 1.0 16777216)))
 
-(inline (random-in [lo f32] [hi f32]) -> f32
+(func inline (random-in [lo f32] [hi f32]) -> f32
   (+ lo (* (- hi lo) (random))))

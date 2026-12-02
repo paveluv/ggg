@@ -56,7 +56,7 @@ redefined width
 recompiled: area
 > (area)
 8
-> (inline (sq [x i32]) -> i32 (* x x))
+> (func inline (sq [x i32]) -> i32 (* x x))
 defined sq
 > (macro (add1 x) (+ x 1))
 defined add1
@@ -64,9 +64,9 @@ defined add1
 defined use-sq
 > (use-sq 3)
 10
-> (inline (sq [x i32]) -> i32 (* x x))
+> (func inline (sq [x i32]) -> i32 (* x x))
 redefined sq
-> (inline (sq [x i32]) -> i32 (* x x x))
+> (func inline (sq [x i32]) -> i32 (* x x x))
 redefined sq
 recompiled: use-sq
 > (use-sq 3)
@@ -283,3 +283,57 @@ needs-one: k must be 1
 2
 > (uses-k2)
 2
+> (func (half [x i32]) -> i32 (/ x 2))
+defined half
+> (func (halved [x i32]) -> i32 (inline half x))
+defined halved
+> (func (calls-half [x i32]) -> i32 (half x))
+defined calls-half
+> (halved 16)
+8
+> (func (half [x i32]) -> i32 (/ x 4))
+redefined half
+recompiled: halved
+> (halved 16)
+4
+> (calls-half 16)
+4
+> (func (half [x i32]) -> i32 (/ x 4))
+redefined half
+> (func inline (third [x i32]) -> i32 (/ x 3))
+defined third
+> (func (thirded [x i32]) -> i32 (third x))
+defined thirded
+> (func (calls-third [x i32]) -> i32 (call third x))
+defined calls-third
+> (func inline (third [x i32]) -> i32 (/ x 6))
+redefined third
+recompiled: thirded
+> (thirded 18)
+3
+> (calls-third 18)
+3
+> (func (through-hook [n i32]) -> i32 (inline on-call n))
+defined through-hook
+> (through-hook 5)
+10
+> (impl (on-call [n i32]) -> i32 (+ n 100))
+reimplemented on-call
+recompiled: through-hook
+> (through-hook 5)
+105
+> (call-twice 3)
+203
+> (func inline (sum-to [n i32] [sum i32]) -> i32
+  (if n (return_call sum-to (- n 1) (+ sum n)) sum))
+defined sum-to
+> (func (summed [n i32]) -> i32 (sum-to n 0))
+defined summed
+> (summed 1000000)
+1784293664
+> (sum-to 100 0)
+5050
+> (inline sum-to 10 0)
+55
+> (call sum-to 10 0)
+55

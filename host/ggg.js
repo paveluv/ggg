@@ -3,7 +3,11 @@
 // log, the time, threads, the GPU, fonts) and calls what ggg/shell.schwa
 // exports (resize, init, frame, pointer, key, wheel, paste). It knows
 // what a record is only as far as the vertex layout below; what records
-// mean is the shader's business, and the shader comes from the module.
+// mean is the shader's business, and the shader comes with the module:
+// functions of the module's own, which its compiler wrote for a GPU
+// that takes WGSL, as this one does, in a section named "wgsl". A
+// module that draws and has no such section was built for another
+// host, and is turned away.
 //
 // A module runs in this thread, the page's, unless it is interruptible
 // (it has a section that says so): that one runs in a thread of its
@@ -15,6 +19,10 @@ import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
 
 const RECORD_BYTES = 32;
+
+// The language that this host's GPU takes a shader in, as a module that
+// has a compiler in it is told (ggg/host.schwa): WGSL.
+export const SHADING_WGSL = 1;
 
 // The keys that have a code of their own (ggg/shell.schwa); any other key
 // that types one character is that character.
@@ -159,7 +167,7 @@ export async function boot(canvas, url, options = {}) {
     module.getCompilationInfo().then((info) => {
       for (const m of info.messages) {
         console[m.type === 'error' ? 'error' : 'warn'](
-          `gfx.wgsl:${m.lineNum}:${m.linePos}: ${m.message}`);
+          `the shader of ${name}:${m.lineNum}:${m.linePos}: ${m.message}`);
       }
     });
     of.pipeline = device.createRenderPipeline({
@@ -170,10 +178,13 @@ export async function boot(canvas, url, options = {}) {
         buffers: [{
           arrayStride: RECORD_BYTES,
           stepMode: 'instance',
+          // a record's values, as its shader's first function takes
+          // them after the corner's number: head, paint, box, a and b
           attributes: [
-            { shaderLocation: 0, offset: 0, format: 'uint32x2' },
-            { shaderLocation: 1, offset: 8, format: 'float32x4' },
-            { shaderLocation: 2, offset: 24, format: 'float32x2' },
+            { shaderLocation: 0, offset: 0, format: 'uint32' },
+            { shaderLocation: 1, offset: 4, format: 'uint32' },
+            { shaderLocation: 2, offset: 8, format: 'float32x4' },
+            { shaderLocation: 3, offset: 24, format: 'float32x2' },
           ],
         }],
       },
@@ -340,6 +351,16 @@ export async function boot(canvas, url, options = {}) {
   // what a copy takes, as the app last said
   let offered = '';
 
+  // the module's shader, in the language that this host's GPU takes
+  const [shaded] = WebAssembly.Module.customSections(module, 'wgsl');
+  if (shaded) shader('app', new TextDecoder().decode(shaded));
+  else if (WebAssembly.Module.imports(module)
+    .some((i) => i.module === 'gpu' && i.name === 'submit')) {
+    throw new Error('it draws, and has no shader in WGSL, which this '
+                    + 'host takes: it was built for another host, or for '
+                    + 'none.');
+  }
+
   // The app is what this thread calls of the module, wherever it runs:
   // resize, init, frame, pointer, key, wheel, and paste with a text.
   const [interruptible] =
@@ -362,7 +383,7 @@ export async function boot(canvas, url, options = {}) {
     const groups = {
       ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
-        shader: (source) => shader('app', string(source)),
+        shading: () => SHADING_WGSL,
         submit: (recordsAt, count, extrasAt, words, clear) => draw([{
           name: 'app', bytes: memory.buffer, recordsAt, count, extrasAt,
           words, drawn: glyphs.drawn(),

@@ -9,13 +9,13 @@
   (import (tests compile lib kept))
   (export pair-first swap-pair! first-pair))
 
-(inline (pair-first [p pair]) -> i32
+(func inline (pair-first [p pair]) -> i32
   (pair.a p))
 
-(inline (swap-pair! [p pair])
+(func inline (swap-pair! [p pair])
   (let ([a (pair.a p)])
     (set! (pair.a p) (pair.b p))
     (set! (pair.b p) a)))
 
-(inline (first-pair [ps pairs]) -> pair
+(func inline (first-pair [ps pairs]) -> pair
   (array.get ps 0))

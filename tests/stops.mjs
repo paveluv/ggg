@@ -53,7 +53,8 @@ for (const [name, n, answer] of ends) {
 
 // what would never end is stopped, and the instance goes on
 const spins = ['spin_loop', 'spin_nested', 'spin_valued', 'spin_tail',
-               'spin_ping', 'spin_tree', 'spin_by_place', 'spin_caught'];
+               'spin_ping', 'spin_tree', 'spin_by_place', 'spin_caught',
+               'spin_written', 'spin_written_plain'];
 for (const name of spins) {
   asked = 0;
   Atomics.store(word, 0, 1);

@@ -93,7 +93,7 @@
   (fail-at (bytes-in.path in) (- (bytes-in.at in) (bytes-in.start in))
            message))
 
-(inline (bytes-left [in i32]) -> i32
+(func inline (bytes-left [in i32]) -> i32
   (- (bytes-in.end in) (bytes-in.at in)))
 
 (func (peek-byte [in i32]) -> i32

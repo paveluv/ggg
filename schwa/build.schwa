@@ -29,8 +29,9 @@
           (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
-          (schwa macro) (schwa expand) (schwa link))
-  (export build-file compiler-begin! session-lib import! define-form!))
+          (schwa macro) (schwa expand) (schwa link) (schwa shade))
+  (export build-file compiler-begin! session-lib import! define-form!
+          module-shader))
 
 ;;; ---------------------------------------------------------------- definitions
 
@@ -102,20 +103,19 @@
       (values (form-car head) params names types result rest))))
 
 ;; (func (name [parameter type] ...) -> type form ...) defines a
-;; function, or fills a hook that an imported library declared: the hook
-;; becomes this library's code, and stays the other's name.
+;; function. (func inline (name [parameter type] ...) -> type form ...)
+;; defines one whose calls are written out where they are, but for
+;; those that say (call name operand ...).
 (func (define-func! [form i32] [line i32])
+  (let ([rest (form-cdr form)])
+    (when (and rest (= (form-kind (form-car rest)) kind-symbol)
+               (= (form-atom (form-car rest)) w-inline))
+      (set! making-inline 1)
+      (set! form (form-cons c-forms (form-car form) (form-cdr rest) line))))
   (let ([(name params names types result rest) (read-head form line)]
         [f (fn-new (form-atom name) line params names types result rest)])
     (set! (fn.inline f) making-inline)
     (lib-define! (form-atom name) f line)))
-
-;; (inline (name [parameter type] ...) -> type form ...) is a function
-;; whose calls are written out where they are.
-(func (define-inline! [form i32] [line i32])
-  (set! making-inline 1)
-  (define-func! form line)
-  (set! making-inline 0))
 
 ;; (impl (name [parameter type] ...) -> type form ...) gives a hook its
 ;; body: the function that a library below declared, and calls, is this
@@ -159,6 +159,7 @@
        (set! (fn.body-lib old) c-lib)
        (set! (fn.line old) line)
        (set! (fn.seq old) (next-seq!))
+       (set! (fn.written old) (fn.seq old))
        (set! (fn.hook old) 0)
        (set! (fn.empty old) 0)])))
 
@@ -214,7 +215,39 @@
 (func (define-interruptible! [form i32] [line i32])
   (unless (= (form-length form) 1)
     (fail-at c-path line "it is (interruptible)"))
-  (interruptible!))
+  (interruptible! 1))
+
+;; (shader vertex fragment) names the module's shader: the function that
+;; places the corners of what is drawn, and the one that colors its
+;; pixels. With every function that they call they are written for the
+;; GPU, in the language of the host that the module is built for
+;; (shade.schwa); a module that is built for none has no shader in it,
+;; and those functions are functions like any others.
+(func (define-shader! [form i32] [line i32])
+  (unless (and (= (form-length form) 3)
+               (form-id? (form-car (form-cdr form)))
+               (form-id? (form-car (form-cdr (form-cdr form)))))
+    (fail-at c-path line "it is (shader vertex fragment), two functions"))
+  (let ([(lib vertex fragment) (shader-of)])
+    (when (and lib (!= lib c-lib))
+      (fail-at c-path line
+               (string-of "the module has its shader already, from "
+                          (str (lib-label lib))))))
+  (shader! c-lib (form-atom (form-car (form-cdr form)))
+           (form-atom (form-car (form-cdr (form-cdr form))))))
+
+;; Returns the module's shader in the language of its host, a string;
+;; or 0, if it has none or is built for no host.
+(func (module-shader) -> i32
+  (let ([(lib vertex fragment) (shader-of)])
+    (when (or (= lib 0) (= shading 0)) (return 0))
+    (let ([v (lib-ref lib vertex)]
+          [f (lib-ref lib fragment)])
+      (unless (and v (= (def.kind v) def-fn) f (= (def.kind f) def-fn))
+        (fail (string-of "shader: " (str (atom-str c-atoms vertex)) " and "
+                         (str (atom-str c-atoms fragment))
+                         " are to be functions of " (str (lib-label lib)))))
+      (shade-wgsl v f))))
 
 ;; (start function) names the function that runs as an instance of the
 ;; module is made: one that takes nothing and returns nothing.
@@ -1011,7 +1044,10 @@
     [(w-signature) (define-signature! form line)]
     [(w-consts) (define-consts! form line)]
     [(w-host-func) (define-host-func! form line)]
-    [(w-inline) (define-inline! form line)]
+    [(w-inline)
+     (fail-at c-path line
+              (string-of "a function is defined inline with (func inline "
+                         "(name ...) ...)"))]
     [(w-impl) (define-impl! form line)]
     [(w-tag) (define-tag! form line)]
     [(w-host-tag) (define-host-tag! form line)]
@@ -1019,6 +1055,7 @@
     [(w-string-file) (define-string-file! form line)]
     [(w-shared-memory) (define-shared-memory! form line)]
     [(w-interruptible) (define-interruptible! form line)]
+    [(w-shader) (define-shader! form line)]
     [(w-start) (define-start! form line)]
     [(w-test) (define-test! form line 0)]
     [(w-test-trap) (define-test! form line 1)]
@@ -1373,7 +1410,17 @@
     (unless (lib.module (load-source! path source))
       (fail (string-of (str path) " is a library: a build begins from a "
                        "module's top file, (module name ...)")))
-    (link)))
+    (let ([m (link)]
+          [text (module-shader)])
+      ;; the shader is beside the module's code, in a section of its
+      ;; own that is named for its language: a host looks for the one
+      ;; it takes before it makes an instance
+      (when text
+        (let ([c (vec-push! (wasm-module.customs m))])
+          (set! (wasm-custom.name c) "wgsl")
+          (set! (wasm-custom.size c) (str-len text))
+          (set! (wasm-custom.bytes c) (str-bytes text))))
+      m)))
 
 ;; Begins a compiler, which makes what it makes in memory that `who`
 ;; gives: its names, its forms, and schwa's own macros.

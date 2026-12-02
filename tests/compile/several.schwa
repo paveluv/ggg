@@ -103,7 +103,7 @@
   (values 1 2 3.0))
 
 ;; an inline function of several, and a call through a signature
-(inline (min-max [a i32] [b i32]) -> (i32 i32)
+(func inline (min-max [a i32] [b i32]) -> (i32 i32)
   (when (< a b) (return a b))
   (values b a))
 

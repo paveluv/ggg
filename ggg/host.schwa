@@ -20,7 +20,7 @@
           args-count args-size args-read
           file-size file-read file-write
           host-thread-start host-thread-cores
-          gpu-shader gpu-submit font-load font-reset))
+          gpu-shading gpu-submit font-load font-reset))
 
 ;; Writes a string to the host's log.
 (host-func (host-log [s i32]) "host" "log")
@@ -86,8 +86,12 @@
 (host-func (file-write [path i32] [at i32] [bytes i32]) -> i32
   "file" "write")
 
-;; Gives the host the shader that draws records: WGSL, as a string.
-(host-func (gpu-shader [wgsl i32]) "gpu" "shader")
+;; The language that the host's GPU takes a shader in: 1 for WGSL, and 0
+;; if it takes none. A module that has a compiler in it asks, and has
+;; the shader of what it compiles written in that (schwa/shade.schwa).
+;; A module that is built has its own shader beside its code already,
+;; in the language of the host that it was built for.
+(host-func (gpu-shading) -> i32 "gpu" "shading")
 
 ;; Draws a frame: `count` records of 32 bytes each at `records`, in
 ;; order, over a screen cleared to `clear`, a color; `words` 32-bit words

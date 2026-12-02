@@ -1374,22 +1374,22 @@
 ;; An inline function is written out where it is called: its operands
 ;; are worked out once each, in order, and a return leaves it and not
 ;; its caller.
-(inline (squared [x i32]) -> i32
+(func inline (squared [x i32]) -> i32
   (* x x))
 
-(inline (first-above [a i32] [b i32] [most i32]) -> i32
+(func inline (first-above [a i32] [b i32] [most i32]) -> i32
   (when (> a most) (return a))
   (when (> b most) (return b))
   0)
 
-(inline (halves [n i32]) -> (i32 i32)
+(func inline (halves [n i32]) -> (i32 i32)
   (values (shr n 1) (- n (shr n 1))))
 
-(inline (ask-unless [skip i32])
+(func inline (ask-unless [skip i32])
   (when skip (return))
   (drop (ask)))
 
-(inline (sum-to [n i32]) -> i32
+(func inline (sum-to [n i32]) -> i32
   (let ([sum 0])
     (for (i 1 (+ n 1))
       (inc! sum i))
@@ -1425,8 +1425,56 @@
   ;; and it is a function still
   (check (= (fold-to 3 (function binary-op inline-add) 0) 6)))
 
-(inline (inline-add [a i32] [b i32]) -> i32
+(func inline (inline-add [a i32] [b i32]) -> i32
   (+ a b))
+
+;; Any function's call can be written out where it is, with inline, and
+;; an inline function's can be a call. A function is not written out
+;; inside itself: there it is called. But one that calls itself last
+;; goes round where it is written out, a loop, however long it goes on;
+;; and its operands are all worked out before any is a parameter.
+(func (plain-add [a i32] [b i32]) -> i32
+  (+ a b))
+
+(func inline (down-from [n i32]) -> i32
+  (if n (+ 1 (down-from (- n 1))) 0))
+
+(func inline (total-down [n i32] [sum i64]) -> i64
+  (if n
+      (return_call total-down (- n 1) (+ sum (i64 n)))
+      sum))
+
+(func inline (common [a i32] [b i32]) -> i32
+  (when (= b 0) (return a))
+  (return_call common b (rem-u a b)))
+
+(func (count-up [n i32] [to i32]) -> i32
+  (if (< n to) (return_call count-up (+ n 1) to) n))
+
+;; one that returns nothing, and goes round from inside a loop of its
+;; own
+(func inline (ask-times [n i32])
+  (for (i 0 n)
+    (when (= i 1) (return_call ask-times (- n 2)))
+    (drop (ask))))
+
+(test written-out
+  (set! asked 0)
+  (check (= (inline plain-add (ask) 1) 4))
+  (check (= asked 1))
+  (check (= (call squared 5) 25))
+  (check (= (down-from 10) 10))
+  ;; a million times round, which a call for each would have no room for
+  (check (= (total-down 1000000 0) 500000500000))
+  (check (= (call total-down 1000000 0) 500000500000))
+  (check (= (inline count-up 0 2000000) 2000000))
+  (check (= (common 48 18) 6))
+  (check (= (common 17 5) 1))
+  ;; twice in one function, each a loop of its own
+  (check (= (+ (common 12 8) (common 9 6)) 7))
+  (set! asked 0)
+  (ask-times 7)
+  (check (= asked 4)))
 
 ;; A macro among the definitions writes definitions, a name joined from
 ;; its parts each: rows of floats here, and how each is read and set.
@@ -2034,17 +2082,21 @@
     (check (= (rec.a r) 9.0))
     (check (= (rec.b r) 3.0))))
 
-;; The shader's source is its file's text after the constants, a string
-;; that is made as the module is built: the first two lines hold 0 and
-;; 1.
-(test shader-source
-  (let ([s gfx-shader-source])
-    (check (> (str-len gfx-wgsl) 1000))
-    (check (> (str-len s) (str-len gfx-wgsl)))
-    (check (= (str-byte s 0) #\c))
-    (check (= (str-byte s 22) #\0))
-    (check (= (str-byte s 25) 10))
-    (check (= (str-byte s 52) #\1))))
+;; A file's text is a string of the module's, made as the module is
+;; built; and so is a string that is made of strings and numbers there.
+(string-file a-file "a-file.txt")
+
+(const a-file-headed (str+ "lines " 2 ":\n" a-file))
+
+(test string-file
+  (check (= (str-len a-file) 30))
+  (check (= (str-byte a-file 0) #\t))
+  (check (= (str-byte a-file 14) 10))
+  (let ([s a-file-headed])
+    (check (= (str-len s) 39))
+    (check (= (str-byte s 6) #\2))
+    (check (= (str-byte s 8) 10))
+    (check (= (str-byte s 9) #\t))))
 
 ;;; ---------------------------------------------------------------- the reader
 ;;; The compiler's own, in schwa. That it reads every file of the tree as

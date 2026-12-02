@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shaders</title>
+<!-- tests/shade.html - gives the shaders of built modules to the
+     browser's own compiler of them, and says what it finds: a line for
+     each module named after the ?, "ok" or its complaints. A shader is
+     checked as a host has it: with the pipeline it draws records by.
+       node --experimental-websocket tools/shot.mjs x --page \
+         "tests/shade.html?out/shade.wasm" -->
+<pre id="said"></pre>
+<script type="module">
+const said = (line) => {
+  document.getElementById('said').textContent += `${line}\n`;
+};
+const adapter = await navigator.gpu?.requestAdapter();
+const device = await adapter?.requestDevice();
+if (!device) said('no GPU');
+// a module's record is head, paint, box, a and b, unless #attributes
+// says another for the first module named
+const formats = (i) => (i === 0 && new URLSearchParams(
+  location.hash.slice(1)).get('attributes')
+  || 'uint32,uint32,float32x4,float32x2').split(',');
+const files = device ? location.search.slice(1).split(',') : [];
+for (const [at, file] of files.entries()) {
+  const bytes = await (await fetch(`../${file}`)).arrayBuffer();
+  const module = await WebAssembly.compile(bytes);
+  const [section] = WebAssembly.Module.customSections(module, 'wgsl');
+  if (!section) {
+    said(`${file}: no shader`);
+    continue;
+  }
+  const code = new TextDecoder().decode(section);
+  device.pushErrorScope('validation');
+  const shader = device.createShaderModule({ code });
+  const info = await shader.getCompilationInfo();
+  device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: shader,
+      buffers: [{
+        arrayStride: 32,
+        stepMode: 'instance',
+        attributes: formats(at).map((format, i, all) => ({
+            shaderLocation: i, format,
+            offset: all.slice(0, i).reduce(
+              (at, f) => at + (f.endsWith('x4') ? 16 : f.endsWith('x2')
+                ? 8 : 4), 0),
+          })),
+      }],
+    },
+    fragment: {
+      module: shader,
+      targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }],
+    },
+  });
+  const wrong = await device.popErrorScope();
+  const lines = info.messages
+    .filter((m) => m.type === 'error')
+    .map((m) => `  ${m.lineNum}: ${m.message}`);
+  if (wrong && lines.length === 0) lines.push(`  ${wrong.message}`);
+  said(lines.length ? `${file}:\n${lines.join('\n')}` : `${file}: ok`);
+}
+said('done');
+</script>
