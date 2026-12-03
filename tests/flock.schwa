@@ -1,0 +1,103 @@
+;;; tests/flock.schwa — the flock of apps/boids, on the CPU: the model's
+;;; own functions (apps/boids/model.schwa), which a shader runs for
+;;; every bird of the app's flock, run here for a small one, so that a
+;;; test can read the birds and measure them (tests/flock.mjs). Every
+;;; bird is met with every other here, where the app looks through a
+;;; grid of cells: a bird's reach is no more than a cell either way.
+
+(module (tests flock)
+  (import (ggg base) (ggg math) (apps boids model)))
+
+(const most 1024)
+
+(layout bird [at f32x4] [going f32x4] [spin f32x4] [more f32x4])
+
+(buffer one (* most (size-of bird)))
+(buffer other (* most (size-of bird)))
+
+(var birds i32 0)
+(var from i32 0)                        ; the birds as they are
+(var to i32 0)                          ; and as they will be
+(var steps i32 0)
+(var time f32 0.0)
+(var hawk f32x4 (f32x4 0.0))           ; the falcon, and how long it flies
+(var hawk-going f32x4 (f32x4 0.0))
+
+;; Sets out a flock of n birds.
+(func (flock-begin [n i32])
+  (set! birds (min n most))
+  (set! from one)
+  (set! to other)
+  (set! steps 0)
+  (set! time 0.0)
+  (set! hawk (f32x4 0.0))
+  (for (i 0 birds)
+    (let ([(at going spin more) (hatched i birds)]
+          [r (+ from (* i (size-of bird)))])
+      (set! (bird.at r) at)
+      (set! (bird.going r) going)
+      (set! (bird.spin r) spin)
+      (set! (bird.more r) more))))
+
+;; Where the birds are, for whoever reads them: sixteen floats each.
+(func (flock-birds) -> i32
+  from)
+
+;; Sends a falcon from a place, going a way, for so many seconds.
+(func (flock-hawk [x f32] [y f32] [z f32] [vx f32] [vy f32] [vz f32]
+                  [seconds f32])
+  (set! hawk (f32x4 x y z seconds))
+  (set! hawk-going (f32x4 vx vy vz 0.0)))
+
+;; Moves every bird dt seconds on.
+(func (flock-step [dt f32])
+  (for (i 0 birds)
+    (let ([r (+ from (* i (size-of bird)))]
+          [at (bird.at r)]
+          [going (bird.going r)]
+          [more (bird.more r)]
+          [p (lanes at 0 1 2)]
+          [e (unit3 (lanes going 0 1 2))]
+          [room (room-of (lane more 2))]
+          [crowd 0.0]
+          [counts (f32x4 0.0)]
+          [near (f32x4 0.0 0.0 0.0 1.0e9)]
+          [toward (f32x4 0.0)]
+          [around (f32x4 0.0)]
+          [turn (f32x4 0.0)])
+      (for (j 0 birds)
+        (let ([q (+ from (* j (size-of bird)))]
+              [d (abs (- (lanes (bird.at q) 0 1 2) p))])
+          ;; the birds about it: those of the cells that the app looks
+          ;; through, or near enough
+          (when (< (max (lane d 0) (max (lane d 1) (lane d 2))) 4.5)
+            (set! crowd (+ crowd 1.0)))
+          (set! (values counts near toward around turn)
+                (meet p e (lane going 3) room (bird.at q) (bird.going q)
+                      (lane (bird.spin q) 3) (lane (bird.more q) 0)
+                      counts near toward around turn))))
+      (let ([(at-now going-now spin-now more-now)
+             (advance at going (bird.spin r) more
+                      counts near toward around turn
+                      crowd hawk (lanes hawk-going 0 1 2)
+                      dt i time
+                      ;; the roost, as the app has it: some way beyond
+                      ;; the birds as they begin
+                      (+ 40.0 (* 1.2 (sqrt (* 0.5 (/ (f32 birds) pi))))))]
+            [w (+ to (* i (size-of bird)))])
+        (set! (bird.at w) at-now)
+        (set! (bird.going w) going-now)
+        (set! (bird.spin w) spin-now)
+        (set! (bird.more w) more-now))))
+  (set! hawk (f32x4 (+ (lanes hawk 0 1 2) (* (lanes hawk-going 0 1 2) dt))
+                    (max 0.0 (- (lane hawk 3) dt))))
+  (let ([was from])
+    (set! from to)
+    (set! to was))
+  (set! time (+ time dt))
+  (inc! steps))
+
+(expose "begin" flock-begin)
+(expose "birds" flock-birds)
+(expose "hawk" flock-hawk)
+(expose "step" flock-step)

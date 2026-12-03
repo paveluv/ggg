@@ -62,6 +62,12 @@ for (const part of [
   '// counted',
   // a memory is read a word at a time, and written
   'bitcast<f32>(m0[', '] = bitcast<u32>(',
+  // one that a shader goes to atomically has its words so, to all of
+  // that shader: the load that was plain in the code, and met before
+  // any atomic instruction, is atomic too
+  '//! shader 3 tallying computes', 'm0: array<atomic<u32>>',
+  'bitcast<i32>(atomicLoad(&m0[', 'atomicStore(&m0[', 'atomicAdd(&m0[',
+  'atomicCompareExchangeWeak(&m0[',
 ]) {
   if (!text.includes(part)) fail(`the shaders have no ${part}:\n${text}`);
 }
@@ -73,7 +79,7 @@ if (text.includes('// half')) fail('half was to be written out');
 const { exports: x } = new WebAssembly.Instance(module, {});
 if (x.sum_to(5) !== 10) fail(`sum_to(5) is ${x.sum_to(5)}`);
 if (x.dot2(1, 2, 3, 4) !== 11) fail(`dot2 is ${x.dot2(1, 2, 3, 4)}`);
-if (x.shaders() !== 12) fail(`the shaders are numbered ${x.shaders()}`);
+if (x.shaders() !== 123) fail(`the shaders are numbered ${x.shaders()}`);
 // one of them is shader-only: it has its value, and the module's
 // table nothing at its place
 if (x.tints() !== 123) fail(`the functions' values are ${x.tints()}`);
@@ -94,6 +100,10 @@ const stages = `
 (func (pixel [at f32x4]) -> f32x4 (* at (shade)))
 (shader drawn corner pixel)`;
 const cases = [
+  ['an atomic instruction is for a shader that computes',
+   'no atomic instruction',
+   `(shader-memory marks)
+    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 0 1)))${stages}`],
   ['the module\'s own memory is not a shader\'s',
    'no memory but a shader\'s',
    `(buffer room 16)

@@ -113,7 +113,7 @@
 
 ;; Returns the sine and the cosine of one angle, for what wants both:
 ;; the angle is brought near 0 once, and each takes its series.
-(func (sin-cos [x f32]) -> (f32 f32)
+(func (sin-cos-series [x f32]) -> (f32 f32)
   (let ([k (nearest (* (f64 x) (/ 2 pi)))]
         [r (- (f64 x) (* k (/ pi 2)))]
         [quarter (i32 k)]
@@ -123,6 +123,12 @@
         [cosine (if (bit-and quarter 1) s c)])
     (values (f32 (if (bit-and quarter 2) (- sine) sine))
             (f32 (if (bit-and (+ quarter 1) 2) (- cosine) cosine)))))
+
+;; In a shader the two are the GPU's own.
+(func inline (sin-cos [x f32]) -> (f32 f32)
+  (if (shading?)
+      (values (shader-sin x) (shader-cos x))
+      (sin-cos-series x)))
 
 ;;; ---------------------------------------------------------------- by fours
 

@@ -105,6 +105,57 @@ that is isolated from other sites, which a server says with two
 headers; where it doesn't, as this one and GitHub Pages don't, the page
 has a service worker add them, and loads itself again (`host/isolate.js`).
 
+`?app=boids` is starlings over a lake at dusk, four thousand of them
+and up to sixty-five thousand, every bird steered and drawn by the GPU:
+the CPU never has the birds. Whoever watches sits on the shore, and the
+flocks go about over the water: near and far, across, up and down,
+parting and meeting. Drag to look round and turn the wheel to look
+closer; the up and down arrows make the birds twice or half as many;
+and a click sends a falcon, in red, at what was clicked, which stays
+and hunts: it goes after a bird, climbs, and stoops again, at the
+flocks near it, and as many as eight of them do, until Space sends
+them off. A flock opens before a falcon, draws together, and may
+split. How a bird flies among
+the others is `apps/boids/model.schwa`, which says where each of its
+rules is from: Reynolds' three, with what was measured of starlings
+since, and the models that were held to that. Its functions are of
+numbers alone, so the same ones run in a shader for the birds on the
+screen and on the CPU for a test, `tests/flock.mjs`, which measures a
+flock of five hundred against the field:
+
+| | the model | the field |
+| --- | --- | --- |
+| a bird's nearest neighbour | 1.09 m | 0.68 to 1.51 m |
+| birds within its reach | 6.4 | 6.5 |
+| how alike the headings are | 0.97 | 0.89 to 0.998 |
+| the spread of speeds | 1.0 m/s | about 2 |
+| width, and length, to thickness | 2.6, 5.1 | 2.8, 5.6 |
+| how much of a bird's way is up or down | 0.16 | 0.13 (a flock's) |
+| how fast a bird turns | 14 degrees a second | 9 (pigeons' flocks) |
+| a wave of alarm crosses it at | 7.7 m/s | 13, from 3.7 to 25 |
+
+These are of the largest flock that the five hundred are in after a
+minute, which has about three quarters of them: the rest have parted
+from it. A turn that the birds at one side begin is taken up by the
+whole of such a flock; the test times it across at 5 m/s, coarsely, a
+flock of five hundred being crossed in a second or two (10 to 20 in
+the field).
+
+Nothing holds the birds to one flock. Many birds begin as several
+flocks, of seven hundred or so, each with its own place, height and
+way; they part where a turn is not taken up by all, and meet again.
+The more birds are about a bird, the more room it takes, as the large
+flocks of the field are the sparse ones: a great flock is a veil that
+the sky shows through, and not a black cloud.
+
+What makes a flock turn, wander and sway is partly the papers' and
+partly this app's: a few birds at an edge begin a turn now and then,
+as in the field, by a chance that is the app's; each bird's speed and
+place drift by a push that changes every half second; the air has an
+unrest of its own, which carries the parts of a flock apart and
+together; and the height that birds keep to is another from place to
+place and from one minute to the next.
+
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
@@ -205,9 +256,10 @@ node tools/bench.mjs out/fireflies.wasm
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name: Fireflies, a game; Galaxy, which is
-  there to work the processors; Console, a session at a screen, with
-  the compiler in it; and Demos, the directory of them, which is what
-  the page shows first. A demo is added to it as a row of its table.
+  there to work the processors; Boids, a flock on the GPU, with its
+  model beside it; Console, a session at a screen, with the compiler in
+  it; and Demos, the directory of them, which is what the page shows
+  first. A demo is added to it as a row of its table.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
   browser's (`ggg.js`; `ggg-thread.js` for a thread of a module;
   `ggg-app.js` for a module that runs in a thread of its own, with
@@ -1225,6 +1277,18 @@ out, and so is one there too.
 - WGSL is the one language so far. The text is plain and long: every
   value a `let` of its own, in the order it is worked out, and a block
   a loop that is left at its end.
+- **Atomic instructions.** The cells of a run go at once, and two that
+  write one word leave it as either pleases. A shader that computes has
+  WebAssembly's atomic instructions for that, on a shader's memory as
+  on the module's own: `(i32.atomic.rmw.add tally at 1)` adds to a
+  word and returns what it was, which no other cell is given, and so
+  for `sub`, `and`, `or`, `xor`, `xchg`, `cmpxchg`, `load` and `store`
+  of an `i32`. A memory that a shader goes to with one of them is
+  atomic to all of that shader, its plain loads and stores too; to
+  another shader, which only reads it, it is a memory like any other.
+  So the flock's birds are listed by the cells they are in, many at a
+  time: a cell's count is added to, and the count before is the bird's
+  place in the cell's list (`apps/boids.schwa`).
 - **One thing here, another there.** `(shader-func (name [x f32]) ->
   f32)` names a function that a GPU has of its own, as `sin` is, for a
   shader's code to call; and `(shading?)` is whether the code is being
@@ -1414,7 +1478,12 @@ changes, so that schwa can keep up.
   writes is not read back by the module; and a buffer is the module's
   to give back. A paint and a run have four numbers each to tell them
   by, and a buffer for more. A shader has no `case` by a table, no
-  vector of whole numbers and no compare of vectors.
+  vector of whole numbers and no compare of vectors; what a vertex
+  function gives the pixels is the same for every pixel of a rectangle,
+  and nothing is spread between its corners; the GPU's own functions
+  of vectors, as its cross product is, are not named, and are written
+  out lane by lane; and `(f32x4 a b)` of two vectors of two is refused.
+  No atomic instruction is in a shader that draws.
 - Two floats and three, `lane` and `lanes` are the compiler in schwa's:
   the compiler that Chez runs knows the types' names and builds
   nothing of them.

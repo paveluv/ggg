@@ -56,7 +56,15 @@ for (const file of files) {
     // the test's own: a grid of 16 by 4 cells, each a word of "counts"
     const run = { counting: (x, y) => x + 2 * y,
                   summing: (x) => x * (x - 1) / 2 + 7 }[name];
-    if (run && does === 'computes') {
+    // and one whose cells all add to the same words, atomically: the
+    // four words are the cells that added to each, and the fifth the
+    // most that a cell's place across was
+    const whole = { tallying: (words) => {
+      const want = [16, 16, 16, 16, 15];
+      const k = want.findIndex((w, at) => words[at] !== w);
+      return k < 0 ? null : `the word ${k} is ${words[k]}, not ${want[k]}`;
+    } }[name];
+    if ((run || whole) && does === 'computes') {
       const pipeline = device.createComputePipeline({
         layout: 'auto', compute: { module: shader },
       });
@@ -95,7 +103,9 @@ for (const file of files) {
       device.queue.submit([encoder.finish()]);
       await back.mapAsync(GPUMapMode.READ);
       const words = new Int32Array(back.getMappedRange());
-      for (let y = 0; y < 4; y++) {
+      const wrong = whole?.(words);
+      if (wrong) lines.push(`  ${name}: ${wrong}`);
+      for (let y = 0; run && y < 4; y++) {
         for (let x = 0; x < 16; x++) {
           if (words[x + 16 * y] !== run(x, y)) {
             lines.push(`  ${name}: the cell ${x}, ${y} is `

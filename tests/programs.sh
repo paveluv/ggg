@@ -189,19 +189,25 @@ echo "the compiler, built interruptible, builds the compiler as it is"
 
 # a module's shader, of its functions
 node tests/shade.mjs
+
+# the flock of apps/boids, on the CPU: its model's own functions, held
+# to what was measured of starlings in the field
+node tools/run.mjs out/schwac.wasm tests/flock.schwa out/flock.wasm \
+  > /dev/null
+node tests/flock.mjs out/flock.wasm
 if command -v chromium > /dev/null; then
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
   said="$(node --experimental-websocket tools/shot.mjs x --ms 2500 \
     --page "tests/shade.html?out/shade.wasm,out/shade-game.wasm" 2>&1)"
-  if ! echo "$said" | grep -q "^out/shade.wasm: ok, 3 shaders, 2 run" ||
+  if ! echo "$said" | grep -q "^out/shade.wasm: ok, 4 shaders, 3 run" ||
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok"; then
     echo "FAIL a browser doesn't take the shaders:"
     echo "$said" | grep -v "^\[" | head -12
     exit 1
   fi
   echo "a browser's compiler takes the shaders, and its GPU computes by \
-two of them what the CPU does"
+three of them what they should, one with atomic instructions"
   # the console with its shaders, in a browser: what the host does with
   # those that its session gives it as it draws
   node tools/run.mjs out/schwac.wasm apps/console.schwa \
@@ -215,6 +221,19 @@ two of them what the CPU does"
   fi
   echo "a host is given the shaders that are another and makes those, \
 and draws as it did when the GPU refuses one"
+  # a text pasted to an app that runs in the page's own thread, long
+  # enough that the app's memory grows to take it: the host writes the
+  # text where the memory is then, and the app goes on
+  said="$(node --experimental-websocket tools/shot.mjs demos out/paste.png \
+    --ms 1500 --eval "(async () => { ggg.app.paste('x'.repeat(3 << 20)); \
+      await new Promise((done) => setTimeout(done, 300)); \
+      if (ggg.stopped) throw new Error(ggg.stopped); })()" 2>&1)" || true
+  if echo "$said" | grep -q "stopped\|failed"; then
+    echo "FAIL an app stops at a pasted text that its memory grows for:"
+    echo "$said" | grep "stopped\|failed" | head -3
+    exit 1
+  fi
+  echo "an app is pasted a text that its memory grows for, and goes on"
 else
   echo "no browser here: the shaders were not given to one's compiler"
 fi

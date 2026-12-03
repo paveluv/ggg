@@ -85,6 +85,27 @@
 
 (shader summing sum-cell)
 
+;; and one whose cells all go to the same few words, which each adds
+;; to atomically: a word is then the number of cells that added to it,
+;; however many ran at once. The first cell of each row reads the word
+;; before it adds, which is a plain load in the code, and is written
+;; atomically like every other of this shader's to that memory.
+(shader-memory tallies)
+
+(func (tally-cell [x i32] [y i32])
+  (let ([word (shl (bit-and x 3) 2)])
+    (when (= x 0)
+      (i32.store tallies (shl (+ 8 y) 2) (i32.load tallies 16)))
+    (drop (i32.atomic.rmw.add tallies word 1))
+    ;; and the most that any cell's place across was, by a swap that is
+    ;; made only if the word is as it was read
+    (let ([most (i32.atomic.load tallies 16)])
+      (while (and (< most x)
+                  (!= (i32.atomic.rmw.cmpxchg tallies 16 most x) most))
+        (set! most (i32.atomic.load tallies 16))))))
+
+(shader tallying tally-cell)
+
 ;; a function of a shader's is the module's too, on the CPU
 (func (dot-of [a f32] [b f32] [c f32] [d f32]) -> f32
   (dot2 (f32x2 a b) (f32x2 c d)))
@@ -95,7 +116,7 @@
      (function tint-of counted)))
 
 (func (shaders) -> i32
-  (+ (* 100 drawing) (* 10 counting) summing))
+  (+ (* 1000 drawing) (* 100 counting) (* 10 summing) tallying))
 
 (expose "sum_to" sum-to)
 (expose "dot2" dot-of)

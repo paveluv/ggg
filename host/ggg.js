@@ -598,8 +598,10 @@ export async function boot(canvas, url, options = {}) {
       paste(text) {
         const bytes = new TextEncoder().encode(text);
         call(() => {
-          new Uint8Array(memory.buffer, made.room(bytes.length),
-                         bytes.length).set(bytes);
+          // the room first: the module's memory may grow to give it,
+          // and its bytes are then another buffer than they were
+          const at = made.room(bytes.length);
+          new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
           made.paste();
         });
       },

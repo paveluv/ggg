@@ -546,6 +546,30 @@
 
 (var memories i32 0)
 
+;; The memories that the shader in hand goes to with an atomic
+;; instruction. A shading language has such a memory's words of another
+;; type, which nothing reads or writes but atomically: so every
+;; instruction of the shader's that goes to it is written so. An atomic
+;; instruction may be met after others that went to its memory were
+;; written plainly: `late` is that this happened, and the shader is then
+;; written once more, with the memory known from its start.
+(var atomics i32 0)
+(var late i32 0)
+
+(func (atomic? [m i32]) -> i32
+  (for (k 0 (vec-count atomics))
+    (when (= (vec-i32 atomics k) m) (return 1)))
+  0)
+
+;; What a word of a memory is read by, before the memory's number and
+;; after the word's place: (written (str (word-open m)) (int k) "[" ...
+;; "]" (str (word-close m))).
+(func (word-open [m i32]) -> i32
+  (if (atomic? m) "atomicLoad(&m" "m"))
+
+(func (word-close [m i32]) -> i32
+  (if (atomic? m) ")" ""))
+
 (func (memory-number! [m i32] [writes i32]) -> i32
   (unless (and m (memdef.gpu m))
     (oops (string-of "a shader has no memory but a shader's: "
@@ -559,35 +583,81 @@
     (set! (gone-to.written e) writes))
   (- (vec-count memories) 1))
 
+;; Whether an instruction is atomic: one that reads, writes, or does
+;; both at once to a word that other cells of a run go to as well.
+(func (atomic-op? [op i32]) -> i32
+  (one-of op op-i32.atomic.load op-i32.atomic.store op-i32.atomic.rmw.add
+          op-i32.atomic.rmw.sub op-i32.atomic.rmw.and op-i32.atomic.rmw.or
+          op-i32.atomic.rmw.xor op-i32.atomic.rmw.xchg
+          op-i32.atomic.rmw.cmpxchg))
+
+;; The shading language's name for what an atomic instruction does to a
+;; word with a number, or 0.
+(func (atomic-with [op i32]) -> i32
+  (case op
+    [(op-i32.atomic.rmw.add) "atomicAdd"]
+    [(op-i32.atomic.rmw.sub) "atomicSub"]
+    [(op-i32.atomic.rmw.and) "atomicAnd"]
+    [(op-i32.atomic.rmw.or) "atomicOr"]
+    [(op-i32.atomic.rmw.xor) "atomicXor"]
+    [(op-i32.atomic.rmw.xchg) "atomicExchange"]
+    [else 0]))
+
+;; Writes a word of a memory: its number, the text of its place among
+;; the memory's words, and the text of the word, a u32.
+(func (word-store! [m i32] [k i32] [place i32] [value i32])
+  (if (atomic? m)
+      (say "atomicStore(&m" (int k) "[" (str place) "], " (str value) ");\n")
+      (say "m" (int k) "[" (str place) "] = " (str value) ";\n")))
+
 ;; An instruction that reads or writes memory: of a memory that the
 ;; shader's host gives, at an address that the code has left.
 (func (memory-op! [i i32])
   (let ([op (instr.op i)]
         [m (if (bit-and (i32 (instr.b i)) 64) (i32 (shr-u (instr.b i) 8)) 0)]
-        [stores (one-of (instr.op i) op-i32.store op-f32.store op-v128.store)]
+        [atomic (atomic-op? (instr.op i))]
+        [swaps (= (instr.op i) op-i32.atomic.rmw.cmpxchg)]
+        [stores (or (one-of (instr.op i) op-i32.store op-f32.store
+                            op-v128.store)
+                    (and (atomic-op? (instr.op i))
+                         (!= (instr.op i) op-i32.atomic.load)))]
         [value 0]
         [value-type 0]
+        [wanted 0]
         [at (new-name)]
         [k 0])
     (when stores
       (set! (values value value-type) (pop-value!)))
-    (set! k (memory-number! m stores))
+    (when swaps
+      (let ([(v t) (pop-value!)])
+        (set! wanted v)))
+    ;; a memory that is gone to atomically is written by its shader, as
+    ;; a shading language has it, and is atomic to all of the shader
+    (when (and atomic m (memdef.gpu m) (not (atomic? m)))
+      (for (j 0 (vec-count memories))
+        (when (= (gone-to.memory (vec-at memories j)) m) (set! late 1)))
+      (vec-push-i32! atomics m))
+    (set! k (memory-number! m (or stores atomic)))
     (let ([(a t) (pop-value!)])
       (say "let " (str at) " = u32(" (str a) ") + " (long (instr.a i))
            "u;\n"))
     (case op
-      [(op-i32.load)
-       (keep! (written "bitcast<i32>(m" (int k) "[" (str at) " >> 2u])")
+      [(op-i32.load op-i32.atomic.load)
+       (keep! (written "bitcast<i32>(" (str (word-open m)) (int k) "["
+                       (str at) " >> 2u]" (str (word-close m)) ")")
               t-i32 as-is)]
       [(op-f32.load)
-       (keep! (written "bitcast<f32>(m" (int k) "[" (str at) " >> 2u])")
+       (keep! (written "bitcast<f32>(" (str (word-open m)) (int k) "["
+                       (str at) " >> 2u]" (str (word-close m)) ")")
               t-f32 as-is)]
       [(op-i32.load8_u)
-       (keep! (written "i32((m" (int k) "[" (str at) " >> 2u] >> ((" (str at)
+       (keep! (written "i32((" (str (word-open m)) (int k) "[" (str at)
+                       " >> 2u]" (str (word-close m)) " >> ((" (str at)
                        " & 3u) * 8u)) & 255u)")
               t-i32 as-is)]
       [(op-i32.load16_u)
-       (keep! (written "i32((m" (int k) "[" (str at) " >> 2u] >> ((" (str at)
+       (keep! (written "i32((" (str (word-open m)) (int k) "[" (str at)
+                       " >> 2u]" (str (word-close m)) " >> ((" (str at)
                        " & 3u) * 8u)) & 65535u)")
               t-i32 as-is)]
       [(op-v128.load)
@@ -598,22 +668,43 @@
          (write-parts note (str (wgsl-type t)) "(")
          (for (lane 0 (lanes-count t))
            (when lane (text-str! note ", "))
-           (write-parts note "bitcast<f32>(m" (int k) "[(" (str at)
-                        " >> 2u) + " (int lane) "u])"))
+           (write-parts note "bitcast<f32>(" (str (word-open m)) (int k) "[("
+                        (str at) " >> 2u) + " (int lane) "u]"
+                        (str (word-close m)) ")"))
          (text-str! note ")")
          (keep! (text->str c-who note) t as-is))]
-      [(op-i32.store op-f32.store)
-       (say "m" (int k) "[" (str at) " >> 2u] = bitcast<u32>(" (str value)
-            ");\n")]
+      [(op-i32.store op-f32.store op-i32.atomic.store)
+       (word-store! m k (written (str at) " >> 2u")
+                    (written "bitcast<u32>(" (str value) ")"))]
       [(op-v128.store)
        (unless (and (lanes-type? value-type)
                     (= (lanes-as value-type) t-f32x4))
          (not-for! (instr-name op)))
        (for (lane 0 (lanes-count value-type))
-         (say "m" (int k) "[(" (str at) " >> 2u) + " (int lane)
-              "u] = bitcast<u32>(" (str value) "." (str (lane-name lane))
-              ");\n"))]
-      [else (not-for! (instr-name op))])))
+         (word-store! m k (written "(" (str at) " >> 2u) + " (int lane) "u")
+                      (written "bitcast<u32>(" (str value) "."
+                               (str (lane-name lane)) ")")))]
+      [(op-i32.atomic.rmw.cmpxchg)
+       ;; the word is `value` from here on if it was `wanted`, and what
+       ;; it was is left. The language's own may fail though the word
+       ;; was as wanted, and is tried again while that is so.
+       (let ([got (new-name)])
+         (say "var " (str got) " = atomicCompareExchangeWeak(&m" (int k) "["
+              (str at) " >> 2u], bitcast<u32>(" (str wanted)
+              "), bitcast<u32>(" (str value) "));\n")
+         (say "while (!" (str got) ".exchanged && " (str got)
+              ".old_value == bitcast<u32>(" (str wanted) ")) {\n")
+         (say (str got) " = atomicCompareExchangeWeak(&m" (int k) "["
+              (str at) " >> 2u], bitcast<u32>(" (str wanted)
+              "), bitcast<u32>(" (str value) "));\n}\n")
+         (keep! (written "bitcast<i32>(" (str got) ".old_value)") t-i32
+                as-is))]
+      [else
+       (let ([with (atomic-with op)])
+         (unless with (not-for! (instr-name op)))
+         (keep! (written "bitcast<i32>(" (str with) "(&m" (int k) "["
+                         (str at) " >> 2u], bitcast<u32>(" (str value) ")))")
+                t-i32 as-is))])))
 
 ;; What the function being written returns, of what its code has left.
 (func (return!)
@@ -869,9 +960,10 @@
                    (= (lanes-as (instr.type i)) t-f32x4))))
     (when (= op op-call_indirect) (return (= (i32 (instr.b i)) 0)))
     (when (= (instr-shape op) shape-memarg)
-      (return (one-of op op-i32.load op-f32.load op-i32.load8_u
-                      op-i32.load16_u op-v128.load op-i32.store op-f32.store
-                      op-v128.store)))
+      (return (or (one-of op op-i32.load op-f32.load op-i32.load8_u
+                          op-i32.load16_u op-v128.load op-i32.store
+                          op-f32.store op-v128.store)
+                  (atomic-op? op))))
     (while (and (< dot (str-len name)) (!= (str-byte name dot) #\.))
       (inc! dot))
     (unless (and (< dot (str-len name))
@@ -1117,16 +1209,8 @@
   (let ([code (text-new c-who)]
         [(carried types) (results-of first)]
         [done 0])
-    (set! out (text-new c-who))
-    (set! note (text-new c-who))
-    (set! stack (vec-new c-who (size-of entry)))
-    (set! around (vec-new c-who (size-of around-block)))
-    (set! fns (vec-new c-who 4))
-    (set! calls (vec-new c-who 4))
-    (set! callers (vec-new c-who 4))
-    (set! memories (vec-new c-who (size-of gone-to)))
-    (set! calling -1)
     (set! in-hand name)
+    (set! atomics (vec-new c-who 4))
     ;; what the stages take and give
     (cond
       [(= second 0)
@@ -1148,12 +1232,32 @@
                       (same-types? (fn.param-types second) types carried))
            (stage-oops second (string-of "takes what the vertex function "
                                          "returns, each as it is"))))])
-    (drop (fn-number! first))
-    (when second (drop (fn-number! second)))
-    (while (< done (vec-count fns))
-      (shade-fn! (vec-i32 fns done) code)
-      (inc! done))
+    ;; its functions, and what they call; and all of them once more if
+    ;; a memory was found to be atomic after it was gone to plainly
+    (set! late 1)
+    (while late
+      (set! late 0)
+      (set! done 0)
+      (set! code (text-new c-who))
+      (set! out (text-new c-who))
+      (set! note (text-new c-who))
+      (set! stack (vec-new c-who (size-of entry)))
+      (set! around (vec-new c-who (size-of around-block)))
+      (set! fns (vec-new c-who 4))
+      (set! calls (vec-new c-who 4))
+      (set! callers (vec-new c-who 4))
+      (set! memories (vec-new c-who (size-of gone-to)))
+      (set! calling -1)
+      (drop (fn-number! first))
+      (when second (drop (fn-number! second)))
+      (while (< done (vec-count fns))
+        (shade-fn! (vec-i32 fns done) code)
+        (inc! done)))
     (no-rings!)
+    (when (and second (vec-count atomics))
+      (stage-oops first (string-of "is of a shader that draws, which has "
+                                   "no atomic instruction: one that "
+                                   "computes has")))
     (for (k 0 (vec-count fns))
       (vec-push-i32! had number)
       (vec-push-i32! had (fn.atom (vec-i32 fns k))))
@@ -1184,7 +1288,10 @@
                    (str (if (gone-to.written (vec-at memories k))
                             "read_write"
                             "read"))
-                   "> m" (int k) ": array<u32>;\n"))
+                   "> m" (int k)
+                   (str (if (atomic? (gone-to.memory (vec-at memories k)))
+                            ": array<atomic<u32>>;\n"
+                            ": array<u32>;\n"))))
     (text-bytes! all (text-start code) (text-size code))
     (cond
       [(= second 0)

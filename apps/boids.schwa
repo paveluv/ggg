@@ -1,0 +1,751 @@
+;;; apps/boids.schwa — a flock of starlings at dusk, every bird of it
+;;; steered and drawn by the GPU, and a falcon to send through it.
+;;;
+;;; How a bird flies among the others is apps/boids/model.schwa, which
+;;; says where its rules are from. Here is what runs it for a whole
+;;; flock: the birds are in a buffer of the GPU's, and each frame four
+;;; shaders that compute go over them, and one that draws.
+;;;
+;;;   - watching, once: where the flock's middle is, which the camera
+;;;     looks at, and where the falcon is;
+;;;   - clearing and listing: the birds by where they are, in cells of
+;;;     three metres, so that a bird looks for the others in its cell
+;;;     and the 26 about it, and not through the whole flock. A cell's
+;;;     birds are counted by an atomic add, since many are listed at
+;;;     once;
+;;;   - steering: every bird a step on, from one buffer into another;
+;;;   - and the birds are drawn from the buffer, a rectangle each.
+;;;
+;;; The CPU never has the birds: it says how many there are, where the
+;;; camera is turned, and when a falcon is sent, in a few words that it
+;;; writes each frame.
+;;;
+;;; Whoever watches sits on a lake's shore, and the flock goes about
+;;; over the water: near and far, across, and up and down. Drag to look
+;;; round, and turn the wheel to look closer. A click sends a falcon at
+;;; where it was clicked, which stays and hunts: as many as eight of
+;;; them, until Space sends them off. Up and down make the birds twice
+;;; or half as many.
+
+(module (apps boids)
+  (import (ggg base) (ggg math) (ggg gpu) (ggg gfx) (ggg shell)
+          (apps boids model)))
+
+;; The most birds there can be, and how wide the grid is that a shader
+;; is run over for them: bird i is the cell (i mod across) across and
+;; (i / across) down.
+(const most 65536)
+(const across 256)
+
+;; The cells that the birds are listed by: so many lists, a cell's
+;; among them by its place in space, and room for so many birds in each.
+(const cells 32768)
+(const cells-across 256)
+(const cell-room 32)
+
+;; A bird, as the model has it.
+(layout bird [at f32x4] [going f32x4] [spin f32x4] [more f32x4])
+
+;; What the CPU tells the shaders with each frame: the birds there are,
+;; and were a frame ago; the frame's number; how many falcons were ever
+;; sent; the step's time and the time; how many pixels a unit to the
+;; side is at one unit ahead; the roost's radius; how many times the
+;; falcons were sent off; where the eye is and how it is turned; and the
+;; way the last falcon was sent.
+(layout rule
+  [count i32] [born i32] [step i32] [sent i32]
+  [dt f32] [time f32] [focal f32] [roost f32]
+  [left i32] [spare-1 i32] [spare-2 i32] [spare-3 i32]
+  [screen f32x4]                        ; its width and height, in pixels
+  [eye f32x4] [right f32x4] [up f32x4] [ahead f32x4]
+  [ray f32x4])
+
+;; What the shaders keep for one another: the flock's middle, with the
+;; falcons that had been sent when it was last looked at; how many
+;; times they had been sent off; and then the falcons.
+(layout view [middle f32x4] [seen f32x4])
+
+;; A falcon: where it is, and 1 if there is one; how it goes, and the
+;; seconds it has left of what it is at; and the bird it is after, with
+;; what it is at: after that bird, 0, climbing over it for another go,
+;; 1, or leaving, 2.
+(layout hawk [at f32x4] [going f32x4] [aim f32x4])
+
+(const hawks 8)
+
+(macro (hawk-place k)
+  (+ (size-of view) (* k (size-of hawk))))
+
+(shader-memory flock)                   ; the birds as they are
+(shader-memory next)                    ; and as they will be
+(shader-memory rules)
+(shader-memory scene)
+(shader-memory tally)                   ; how many birds a cell lists
+(shader-memory listed)                  ; and which
+
+;;; ---------------------------------------------------------------- the flock
+
+;; Sets the birds out.
+(func (hatch [x i32] [y i32])
+  (let ([i (+ x (* y across))]
+        [r (* i (size-of bird))]
+        [(at going spin more) (hatched i (rule.count rules 0))])
+    (set! (bird.at next r) at)
+    (set! (bird.going next r) going)
+    (set! (bird.spin next r) spin)
+    (set! (bird.more next r) more)))
+
+(shader hatching hatch)
+
+;; Where the birds' middle is; and the falcons, each a step on.
+;;
+;; A falcon is sent at what was clicked: from 70 m short of the bird
+;; that is nearest to the way of the click, after that bird. It goes
+;; after its bird, leading it, at 20 m/s on the level and at the speed
+;; of a stoop, 36 m/s, from above; when it has passed the bird, or
+;; been at it for twelve seconds, it climbs 40 m over it, and then goes
+;; after another: the nearest of some thirty birds, picked by chance.
+;; So it keeps to the flocks near it, and is at them again every few
+;; seconds, as a peregrine is (Zoratto et al. 2010; Storms et al. 2019).
+;; Sent off, it flies up and on, and is gone in eight seconds.
+(func (watch [x i32] [y i32])
+  (let ([n (max 1 (min (rule.count rules 0) (rule.born rules 0)))]
+        [dt (rule.dt rules 0)]
+        [time (rule.time rules 0)]
+        [was (view.middle scene 0)]
+        [sent (f32 (rule.sent rules 0))]
+        [left (f32 (rule.left rules 0))]
+        [leaving (!= (f32 (rule.left rules 0)) (lane (view.seen scene 0) 0))]
+        [eye (lanes (rule.eye rules 0) 0 1 2)]
+        [ray (lanes (rule.ray rules 0) 0 1 2)]
+        [sum (f32x3 0.0 0.0 0.0)]
+        [going (f32x3 0.0 0.0 0.0)]
+        [clicked 0]
+        [clicked-off 1.0e12])
+    (for (i 0 n)
+      (let ([p (lanes (bird.at flock (* i (size-of bird))) 0 1 2)]
+            [w (- p eye)]
+            [along (dot3 w ray)]
+            [off (- (dot3 w w) (* along along))])
+        (set! sum (+ sum p))
+        (set! going
+              (+ going (lanes (bird.going flock (* i (size-of bird))) 0 1 2)))
+        (when (and (> along 0.0) (< off clicked-off))
+          (set! clicked-off off)
+          (set! clicked i))))
+    ;; a falcon is sent: where there is none, or where the one is that
+    ;; was sent eight falcons ago
+    (when (!= sent (lane was 3))
+      (let ([slot (rem (i32 sent) hawks)]
+            [to (lanes (bird.at flock (* clicked (size-of bird))) 0 1 2)])
+        (for (k 0 hawks)
+          (when (= (lane (hawk.at scene (hawk-place (- (- hawks 1) k))) 3)
+                   0.0)
+            (set! slot (- (- hawks 1) k))))
+        (set! (hawk.at scene (hawk-place slot))
+              (f32x4 (+ eye (* ray (max 0.0 (- (dot3 (- to eye) ray) 70.0))))
+                     1.0))
+        (set! (hawk.going scene (hawk-place slot))
+              (f32x4 (+ (* ray 34.0) (/ going (f32 n))) 12.0))
+        (set! (hawk.aim scene (hawk-place slot))
+              (f32x4 (f32 clicked) 0.0 0.0 0.0))))
+    (for (k 0 hawks)
+      (let ([h (hawk-place k)]
+            [at (hawk.at scene h)]
+            [gone (hawk.going scene h)]
+            [aim (hawk.aim scene h)])
+        (when (> (lane at 3) 0.0)
+          (let ([p (lanes at 0 1 2)]
+                [v (lanes gone 0 1 2)]
+                [speed (max 1.0 (sqrt (dot3 v v)))]
+                [way (/ v speed)]
+                [bird-at (* (min (i32 (lane aim 0)) (- n 1)) (size-of bird))]
+                [q (lanes (bird.at flock bird-at) 0 1 2)]
+                [to (- q p)]
+                [far (sqrt (max 1.0e-6 (dot3 to to)))]
+                [timer (- (lane gone 3) dt)]
+                [doing (lane aim 1)]
+                ;; what it is at from here on
+                [next (cond
+                        [leaving 2.0]
+                        [(and (= doing 0.0) (or (< far 4.0) (< timer 0.0))) 1.0]
+                        [(and (= doing 1.0) (< timer 0.0)) 0.0]
+                        [else doing])]
+                [timer (cond
+                         [(= next doing) timer]
+                         [(= next 2.0) 8.0]
+                         [(= next 1.0)
+                          (+ 3.0 (* 2.5 (chance (+ k (i32 (* 60.0 time))))))]
+                         [else 12.0])]
+                [after (i32 (lane aim 0))])
+            ;; another bird to go after: the nearest of some thirty
+            (when (and (= next 0.0) (= doing 1.0))
+              (let ([best 1.0e12])
+                (for (t 0 32)
+                  (let ([j (min (- n 1)
+                                (i32 (* (f32 n)
+                                        (chance (+ (* 977 k) (* 131 t)
+                                                   (i32 (* 60.0 time)))))))]
+                        [d (- (lanes (bird.at flock (* j (size-of bird))) 0 1 2)
+                              p)])
+                    (when (< (dot3 d d) best)
+                      (set! best (dot3 d d))
+                      (set! after j))))))
+            (let ([wanted (cond
+                            [(= next 0.0)
+                             (unit3 (+ to
+                                       (* (lanes (bird.going flock bird-at)
+                                                 0 1 2)
+                                          (/ far speed))))]
+                            [(= next 1.0)
+                             (unit3 (+ to (f32x3 0.0 40.0 0.0)))]
+                            [else (unit3 (+ way (f32x3 0.0 0.6 0.0)))])]
+                  [goal (cond
+                          [(= next 0.0)
+                           (if (> (lane p 1) (+ (lane q 1) 6.0)) 36.0 20.0)]
+                          [(= next 1.0) 15.0]
+                          [else 24.0])]
+                  [way-now (unit3 (+ way
+                                     (* (- wanted way)
+                                        (min 1.0
+                                             (* dt (if (= next 0.0)
+                                                       2.5
+                                                       1.5))))))]
+                  [speed-now (+ speed (* (- goal speed) (min 1.0 (* 1.5 dt))))])
+              (set! (hawk.at scene h)
+                    (f32x4 (+ p (* way-now (* speed-now dt)))
+                           (if (and (= next 2.0) (< timer 0.0)) 0.0 1.0)))
+              (set! (hawk.going scene h) (f32x4 (* way-now speed-now) timer))
+              (set! (hawk.aim scene h) (f32x4 (f32 after) next 0.0 0.0)))))))
+    (set! (view.middle scene 0)
+          (f32x4 (/ sum (f32 n)) sent))
+    (set! (view.seen scene 0) (f32x4 left 0.0 0.0 0.0))))
+
+(shader watching watch)
+
+;; The cell that a place is in, along one axis; and where a cell's list
+;; is among the lists.
+(func (cell-of [x f32]) -> i32
+  (i32 (floor (/ x reach-most))))
+
+(func (list-of [cx i32] [cy i32] [cz i32]) -> i32
+  (bit-and (bit-xor (* cx 73856093)
+                    (bit-xor (* cy 19349663) (* cz 83492791)))
+           (- cells 1)))
+
+(func (clear-list [x i32] [y i32])
+  (i32.store tally (shl (+ x (* y cells-across)) 2) 0))
+
+(shader clearing clear-list)
+
+;; Lists a bird in its cell: the place in the list is the count before
+;; this bird was added to it, which no other bird is given.
+(func (list-bird [x i32] [y i32])
+  (let ([i (+ x (* y across))])
+    (when (< i (min (rule.count rules 0) (rule.born rules 0)))
+      (let ([p (bird.at flock (* i (size-of bird)))]
+            [list (list-of (cell-of (lane p 0)) (cell-of (lane p 1))
+                           (cell-of (lane p 2)))]
+            [place (i32.atomic.rmw.add tally (shl list 2) 1)])
+        (when (< place cell-room)
+          (i32.store listed (shl (+ (* list cell-room) place) 2) i))))))
+
+(shader listing list-bird)
+
+;; Moves a bird a step on, by the birds of its cell and of the cells
+;; about it. A bird that wasn't there a frame ago is one that was, a
+;; little way off.
+(func (steer [x i32] [y i32])
+  (let ([i (+ x (* y across))]
+        [born (rule.born rules 0)])
+    (when (< i (rule.count rules 0))
+      (let ([r (* (if (< i born) i (rem i born)) (size-of bird))]
+            [at (+ (bird.at flock r)
+                   (if (< i born)
+                       (f32x4 0.0)
+                       (f32x4 (- (chance (* 5 i)) 0.5)
+                              (- (chance (+ (* 5 i) 1)) 0.5)
+                              (- (chance (+ (* 5 i) 2)) 0.5) 0.0)))]
+            [going (bird.going flock r)]
+            [more (bird.more flock r)]
+            [room (room-of (lane more 2))]
+            [crowd 0.0]
+            [p (lanes at 0 1 2)]
+            [e (unit3 (lanes going 0 1 2))]
+            [cx (cell-of (lane p 0))]
+            [cy (cell-of (lane p 1))]
+            [cz (cell-of (lane p 2))]
+            [counts (f32x4 0.0)]
+            [near (f32x4 0.0 0.0 0.0 1.0e9)]
+            [toward (f32x4 0.0)]
+            [around (f32x4 0.0)]
+            [turn (f32x4 0.0)]
+            ;; the falcon that it minds: the nearest
+            [falcon (f32x4 0.0)]
+            [falcon-going (f32x3 0.0 0.0 0.0)]
+            [falcon-far 1.0e12])
+        (for (k 0 hawks)
+          (let ([one (hawk.at scene (hawk-place k))]
+                [d (- (lanes one 0 1 2) p)])
+            (when (and (> (lane one 3) 0.0) (< (dot3 d d) falcon-far))
+              (set! falcon-far (dot3 d d))
+              (set! falcon one)
+              (set! falcon-going
+                    (lanes (hawk.going scene (hawk-place k)) 0 1 2)))))
+        (for (dz -1 2)
+          (for (dy -1 2)
+            (for (dx -1 2)
+              (let ([list (list-of (+ cx dx) (+ cy dy) (+ cz dz))]
+                    [n (min (i32.load tally (shl list 2)) cell-room)])
+                (for (k 0 n)
+                  (let ([q (* (i32.load listed
+                                        (shl (+ (* list cell-room) k) 2))
+                              (size-of bird))]
+                        [other (bird.at flock q)])
+                    ;; of that cell, and not of another that has the
+                    ;; same list
+                    (when (and (= (cell-of (lane other 0)) (+ cx dx))
+                               (= (cell-of (lane other 1)) (+ cy dy))
+                               (= (cell-of (lane other 2)) (+ cz dz)))
+                      (set! crowd (+ crowd 1.0))
+                      (set! (values counts near toward around turn)
+                            (meet p e (lane going 3) room other
+                                  (bird.going flock q)
+                                  (lane (bird.spin flock q) 3)
+                                  (lane (bird.more flock q) 0)
+                                  counts near toward around turn)))))))))
+        (let ([(at-now going-now spin-now more-now)
+               (advance at going (bird.spin flock r) more
+                        counts near toward around turn
+                        crowd falcon falcon-going
+                        (rule.dt rules 0) i (rule.time rules 0)
+                        (rule.roost rules 0))]
+              [to (* i (size-of bird))])
+          (set! (bird.at next to) at-now)
+          (set! (bird.going next to) going-now)
+          (set! (bird.spin next to) spin-now)
+          (set! (bird.more next to) more-now))))))
+
+(shader steering steer)
+
+;;; ---------------------------------------------------------------- the birds
+;;; A bird is drawn as its shadow against the sky, a starling's: a body
+;;; that is full at the chest and comes to a point at the bill, a short
+;;; tail, and two wings that are broad where they join it and pointed
+;;; at the tip, each bent at the wrist with the hand swept back. The
+;;; wings beat, the hand farther than the arm and a little after it,
+;;; and now and then are held out for a glide. The seven ends are
+;;; worked out in the world, with the bird's own axes, and then seen by
+;;; the eye; a pixel is inked by how near it is to the five strokes.
+;;;
+;;; A starling's wings beat ten times a second, which a screen shows as
+;;; an insect's blur: these beat four times, to be seen.
+
+(const body-ahead 0.11)                 ; from a bird's middle to its bill
+(const body-behind 0.10)                ; and to its tail's end, metres
+(const arm-reach 0.09)                  ; shoulder to wrist
+(const hand-reach 0.12)                 ; wrist to tip
+(const beats 25.0)                      ; a wing's beat, radians a second
+
+;; Where a point of the world is on the screen, in its pixels from the
+;; top left; and how far ahead of the eye it is.
+(func (seen [p f32x3]) -> f32x3
+  (let ([from (- p (lanes (rule.eye rules 0) 0 1 2))]
+        [z (max 0.1 (dot3 from (lanes (rule.ahead rules 0) 0 1 2)))]
+        [k (/ (rule.focal rules 0) z)]
+        [screen (rule.screen rules 0)])
+    (f32x3 (+ (* 0.5 (lane screen 0))
+              (* k (dot3 from (lanes (rule.right rules 0) 0 1 2))))
+           (- (* 0.5 (lane screen 1))
+              (* k (dot3 from (lanes (rule.up rules 0) 0 1 2))))
+           z)))
+
+;; A corner of the rectangle that a bird is drawn in. What it gives a
+;; pixel is the same for every pixel of the rectangle: the bill and the
+;; tail's end; each wing's wrist and tip, left then right; the middle
+;; with how many pixels a metre is there and how much of the bird the
+;; haze leaves; and its color: a starling is a shadow, and the falcon
+;; red, to be seen among them.
+(func (bird-corner [corner i32] [which i32])
+  -> (f32x4 f32x4 f32x4 f32x4 f32x4 f32x4)
+  (let ([count (rule.count rules 0)]
+        ;; those after the last bird are the falcons, more than twice
+        ;; a starling's size, their wings held half in; and drawn no
+        ;; smaller than nine pixels to a wing, however far they are
+        [hawk (>= which count)]
+        [its (hawk-place (if hawk (- which count) 0))]
+        [r (* which (size-of bird))]
+        [here (if hawk (f32x4 (lanes (hawk.at scene its) 0 1 2) 0.0)
+                  (bird.at flock r))]
+        [p (lanes here 0 1 2)]
+        [middle (seen p)]
+        [size (if hawk
+                  (max 2.4 (/ (* 9.0 (lane middle 2))
+                              (* 0.2 (rule.focal rules 0))))
+                  1.0)]
+        [ahead (unit3 (lanes (if hawk (hawk.going scene its)
+                                 (bird.going flock r))
+                             0 1 2))]
+        [level (unit3 (cross3 ahead (f32x3 0.0 1.0 0.0)))]
+        [over (cross3 level ahead)]
+        ;; banked: its right and its up, turned about the way it goes
+        [(sb cb) (sin-cos (lane here 3))]
+        [right (- (* level cb) (* over sb))]
+        [up (+ (* over cb) (* level sb))]
+        ;; the beat: each bird at its own pace and its own moment, and
+        ;; a glide for a quarter of the time or so
+        [time (rule.time rules 0)]
+        [own (chance (* which 3))]
+        [beat (+ (* time beats (+ 0.85 (* 0.3 own)))
+                 (* tau (chance (+ (* which 3) 1))))]
+        [flaps (clamp01 (* 4.0 (- 0.72 (sin (+ (* time (+ 0.8 (* 0.6 own)))
+                                               (* tau own))))))]
+        [(sa ca) (sin-cos (if hawk 0.3 (+ 0.08 (* 0.55 flaps (sin beat)))))]
+        [(sh ch) (sin-cos (if hawk
+                              -0.15
+                              (+ 0.05 (* 0.95 flaps (sin (- beat 0.7))))))]
+        ;; a wing from the shoulder: out and a little ahead to the
+        ;; wrist, and from there out and back to the tip
+        [arm (+ (* right (* size arm-reach ca)) (* up (* size arm-reach sa))
+                (* ahead (* size 0.02)))]
+        [hand (+ (* right (* size hand-reach ch))
+                 (* up (* size hand-reach sh))
+                 (* ahead (* size (if hawk -0.10 -0.05))))]
+        ;; the same on the left: what is to the right is turned about
+        [arm-left (- arm (* right (* 2.0 (dot3 arm right))))]
+        [hand-left (- hand (* right (* 2.0 (dot3 hand right))))]
+        [head (seen (+ p (* ahead (* size body-ahead))))]
+        [tail (seen (- p (* ahead (* size body-behind))))]
+        [wrist (seen (+ p arm))]
+        [tip (seen (+ p arm hand))]
+        [wrist-left (seen (+ p arm-left))]
+        [tip-left (seen (+ p arm-left hand-left))]
+        [k (* size (/ (rule.focal rules 0) (lane middle 2)))]
+        [edge (+ 1.5 (* 0.06 k))]
+        [x0 (- (min (min (lane head 0) (lane tail 0))
+                    (min (min (lane wrist 0) (lane tip 0))
+                         (min (lane wrist-left 0) (lane tip-left 0))))
+               edge)]
+        [x1 (+ (max (max (lane head 0) (lane tail 0))
+                    (max (max (lane wrist 0) (lane tip 0))
+                         (max (lane wrist-left 0) (lane tip-left 0))))
+               edge)]
+        [y0 (- (min (min (lane head 1) (lane tail 1))
+                    (min (min (lane wrist 1) (lane tip 1))
+                         (min (lane wrist-left 1) (lane tip-left 1))))
+               edge)]
+        [y1 (+ (max (max (lane head 1) (lane tail 1))
+                    (max (max (lane wrist 1) (lane tip 1))
+                         (max (lane wrist-left 1) (lane tip-left 1))))
+               edge)]
+        [px (if (one-of corner 1 3 4) x1 x0)]
+        [py (if (one-of corner 2 4 5) y1 y0)]
+        [screen (rule.screen rules 0)]
+        [shown (and (> (lane middle 2) 0.5)
+                    (or (< which count) (> (lane (hawk.at scene its) 3) 0.0)))])
+    (values (if shown
+                (f32x4 (- (/ (* 2.0 px) (lane screen 0)) 1.0)
+                       (- 1.0 (/ (* 2.0 py) (lane screen 1))) 0.0 1.0)
+                (f32x4 2.0 2.0 0.0 1.0))
+            (f32x4 (lane head 0) (lane head 1) (lane tail 0) (lane tail 1))
+            (f32x4 (lane wrist-left 0) (lane wrist-left 1)
+                   (lane tip-left 0) (lane tip-left 1))
+            (f32x4 (lane wrist 0) (lane wrist 1) (lane tip 0) (lane tip 1))
+            (f32x4 (lane middle 0) (lane middle 1) k
+                   (clamp01 (- 1.15 (/ (lane middle 2) 900.0))))
+            (if hawk
+                (f32x4 0.86 0.10 0.08 1.0)
+                (f32x4 0.06 0.05 0.08 1.0)))))
+
+;; How far p is from the stroke from a to b, and how far along it the
+;; nearest point is, from 0 to 1.
+(func (to-stroke [p f32x2] [a f32x2] [b f32x2]) -> (f32 f32)
+  (let ([ab (- b a)]
+        [ap (- p a)]
+        [along (clamp01 (/ (+ (* (lane ap 0) (lane ab 0))
+                              (* (lane ap 1) (lane ab 1)))
+                           (max 1.0e-6 (+ (* (lane ab 0) (lane ab 0))
+                                          (* (lane ab 1) (lane ab 1))))))]
+        [d (- ap (* ab along))])
+    (values (sqrt (+ (* (lane d 0) (lane d 0)) (* (lane d 1) (lane d 1))))
+            along)))
+
+;; How much of a pixel a stroke covers that is `wide` pixels to each
+;; side and `d` pixels away. A stroke is drawn no thinner than most of
+;; a pixel, however far the bird: a flock a long way off is dark dots,
+;; as one is to the eye, and not a haze.
+(func (cover [d f32] [wide f32]) -> f32
+  (let ([wide (max wide 0.3)])
+    (* (clamp01 (- (+ (max wide 0.5) 0.5) d)) (min 1.0 (* 2.0 wide)))))
+
+;; How wide a starling's body is, in metres to each side, so far along
+;; it from the tail's end, 0, to the bill's point, 1: a short tail, a
+;; full chest, a head, and the bill.
+(func (girth [t f32]) -> f32
+  (+ 0.004
+     (* 0.012 (clamp01 (- 1.0 (* 5.0 t))))
+     (* 0.042 (smoother (clamp01 (* 2.6 (- t 0.12))))
+        (smoother (clamp01 (* 2.4 (- 1.0 t)))))))
+
+(func (bird-ink [at f32x4] [body f32x4] [left f32x4] [right f32x4]
+                [more f32x4] [color f32x4])
+  -> f32x4
+  (let ([p (lanes at 0 1)]
+        [k (lane more 2)]
+        [middle (lanes more 0 1)]
+        [(d-body t-body) (to-stroke p (lanes body 2 3) (lanes body 0 1))]
+        ;; a wing: the arm, broad all along, and the hand, to a point
+        [(d-la t-la) (to-stroke p middle (lanes left 0 1))]
+        [(d-lh t-lh) (to-stroke p (lanes left 0 1) (lanes left 2 3))]
+        [(d-ra t-ra) (to-stroke p middle (lanes right 0 1))]
+        [(d-rh t-rh) (to-stroke p (lanes right 0 1) (lanes right 2 3))]
+        [a (max (cover d-body (* k (girth t-body)))
+                (max (max (cover d-la (* k (- 0.056 (* 0.010 t-la))))
+                          (cover d-lh (* k (- 0.046 (* 0.041 t-lh)))))
+                     (max (cover d-ra (* k (- 0.056 (* 0.010 t-ra))))
+                          (cover d-rh (* k (- 0.046 (* 0.041 t-rh)))))))]
+        [ink (* a (lane more 3))])
+    (f32x4 (* (lanes color 0 1 2) ink) ink)))
+
+(shader birds bird-corner bird-ink)
+
+;;; ---------------------------------------------------------------- the sky
+;;; What the birds are seen against, a pixel at a time: the evening sky
+;;; from its glow at the horizon up to the dark, the sun just set, a
+;;; band of clouds that drifts; the far shore, a line of trees all the
+;;; way round; and the lake, which has the sky and the shore again,
+;;; upside down and rippled. It is of the world and not of the screen:
+;;; as the eye is turned it goes by.
+
+;; A number from 0 to 1 for each place of a grid that goes round after
+;; `around` places across.
+(func (grain [x i32] [y i32] [around i32]) -> f32
+  (chance (+ (* (rem (+ (rem x around) around) around) 374761393)
+             (* y 668265263))))
+
+;; A number from 0 to 1 that changes smoothly from place to place.
+(func (cloud [x f32] [y f32] [around i32]) -> f32
+  (let ([fx (floor x)]
+        [fy (floor y)]
+        [ix (i32 fx)]
+        [iy (i32 fy)]
+        [u (smoother (- x fx))]
+        [v (smoother (- y fy))]
+        [a (grain ix iy around)]
+        [b (grain (+ ix 1) iy around)]
+        [c (grain ix (+ iy 1) around)]
+        [d (grain (+ ix 1) (+ iy 1) around)])
+    (+ (* (+ a (* (- b a) u)) (- 1.0 v))
+       (* (+ c (* (- d c) u)) v))))
+
+;; The sky's color so far round, from 0 to 1 with the sun at a half,
+;; and so high, as the tangent of the angle up from level.
+(func (air [round f32] [rise f32] [time f32]) -> f32x3
+  (let ([sun (- round 0.5)]
+        [high (sqrt (clamp01 (* 1.3 rise)))]
+        [clear (+ (* (f32x3 0.96 0.70 0.50) (- 1.0 high))
+                  (* (f32x3 0.13 0.17 0.29) high))]
+        [glow (/ 0.5 (+ 1.0 (* 60.0 (+ (* 6.0 sun sun) (* rise rise)))))]
+        [lit (+ clear (* (f32x3 1.0 0.72 0.42) glow))]
+        ;; the clouds: a band of them, darker than the sky behind
+        [puff (+ (* 0.65 (cloud (+ (* round 28.0) (* 0.004 time))
+                                (* rise 9.0) 28))
+                 (* 0.35 (cloud (* round 84.0) (* rise 30.0) 84)))]
+        [band (* (clamp01 (* (- rise 0.06) 8.0))
+                 (clamp01 (* (- 0.75 rise) 3.0)))]
+        [thick (* 0.75 band (clamp01 (* (- puff 0.5) 3.5)))])
+    (+ (* lit (- 1.0 thick))
+       (* (+ (f32x3 0.30 0.25 0.33) (* (f32x3 0.5 0.3 0.15) glow)) thick))))
+
+;; How high the far shore's trees stand so far round.
+(func (trees [round f32]) -> f32
+  (+ 0.008 (* 0.018 (cloud (* round 90.0) 0.5 90))
+     (* 0.007 (cloud (* round 420.0) 3.5 420))))
+
+;; The color of a pixel of the scene: `with` has the screen's scale
+;; first.
+(func (sky [p f32x2] [with f32x4]) -> f32x4
+  (let ([screen (rule.screen rules 0)]
+        [time (rule.time rules 0)]
+        [x (- (* (lane p 0) (lane with 0)) (* 0.5 (lane screen 0)))]
+        [y (- (* 0.5 (lane screen 1)) (* (lane p 1) (lane with 0)))]
+        ;; the way that the pixel looks
+        [d (unit3 (+ (* (lanes (rule.ahead rules 0) 0 1 2)
+                        (rule.focal rules 0))
+                     (* (lanes (rule.right rules 0) 0 1 2) x)
+                     (* (lanes (rule.up rules 0) 0 1 2) y)))]
+        [level (sqrt (max 1.0e-6 (+ (* (lane d 0) (lane d 0))
+                                    (* (lane d 2) (lane d 2)))))]
+        [rise (/ (lane d 1) level)]
+        [round (+ 0.5 (/ (atan2 (lane d 2) (lane d 0)) tau))]
+        [wood (f32x3 0.05 0.045 0.07)])
+    (cond
+      [(>= rise (trees round)) (f32x4 (air round rise time) 1.0)]
+      [(>= rise 0.0) (f32x4 wood 1.0)]
+      [else
+       ;; the lake: what is above, again, a little dimmer, and shaken
+       ;; by the ripples, long streaks that lie closer together the
+       ;; farther off they are
+       (let ([deep (- rise)]
+             [ripple (- (+ (* 0.6 (cloud (* round 150.0)
+                                         (/ 7.0 (+ 0.02 deep)) 150))
+                           (* 0.4 (cloud (* round 520.0)
+                                         (/ 19.0 (+ 0.02 deep)) 520)))
+                        0.5)]
+             [shaken (+ round (* 0.0015 ripple))]
+             [calm (+ 0.80 (* 0.20 ripple))])
+         (if (< deep (* 0.9 (trees shaken)))
+             (f32x4 (* wood 1.25) 1.0)
+             (f32x4 (* (air shaken deep time) calm) 1.0)))])))
+
+;;; ---------------------------------------------------------------- the app
+
+(var count i32 4096)                    ; the birds there are
+(var born i32 4096)                     ; and were, a frame ago
+(var here i32 0)                        ; the buffer that has the birds
+(var there i32 0)                       ; and the one they are moved into
+(var told i32 0)                        ; the rules' buffer
+(var step i32 0)
+(var sent i32 0)                        ; falcons, so far
+(var left i32 0)                        ; and times they were sent off
+(var last f64 -1.0)
+(var began f64 -1.0)                    ; when the first frame was
+(var dt f32 0.0)
+(var turn f32 0.0)                      ; how the eye is turned, round
+(var tilt f32 0.27)                     ; and up
+(var zoom f32 1.25)                     ; how close it looks
+
+;; Where whoever watches sits: on the shore, the sun over the far one.
+;; The lake's water is so far under the height that the flock keeps
+;; about, and the eye a little over the water.
+(const shore-far 190.0)
+(const lake-under 60.0)
+(const eye-high 2.0)
+
+(buffer rule-here (size-of rule))
+(buffer words font-bytes)
+
+(func (rows-of [n i32]) -> i32
+  (/ (+ n (- across 1)) across))
+
+;; The eye's axes, by how it is turned: ahead, right and up.
+(func (axes) -> (f32x3 f32x3 f32x3)
+  (let ([(st ct) (sin-cos turn)]
+        [(se ce) (sin-cos tilt)]
+        [ahead (f32x3 (* ct ce) se (* st ce))]
+        [right (unit3 (cross3 ahead (f32x3 0.0 1.0 0.0)))])
+    (values ahead right (cross3 right ahead))))
+
+;; The roost's radius: some way beyond the flock as it begins, so that
+;; a flock of any size wheels over it and is not long in a line.
+(func (roost-of [n i32]) -> f32
+  (+ 40.0 (* 1.2 (sqrt (* 0.5 (/ (f32 n) pi))))))
+
+(impl (app-init)
+  (font-init! words "sans-serif" 15.0 600)
+  (set! here (gpu-buffer (/ (* most (size-of bird)) 4)))
+  (set! there (gpu-buffer (/ (* most (size-of bird)) 4)))
+  (set! told (gpu-buffer (/ (size-of rule) 4)))
+  (gpu-bind rules told)
+  (gpu-bind scene (gpu-buffer (/ (hawk-place hawks) 4)))
+  (gpu-bind tally (gpu-buffer cells))
+  (gpu-bind listed (gpu-buffer (* cells cell-room)))
+  (set! (rule.count rule-here) count)
+  (gpu-write told 0 rule-here (/ (size-of rule) 4))
+  (gpu-bind next here)
+  (gpu-compute hatching across (rows-of most) 0.0 0.0 0.0 0.0))
+
+(impl (app-frame [t f64])
+  (set! dt (if (>= last 0.0)
+               (f32 (min (/ 1.0 30.0) (max 0.0 (/ (- t last) 1000.0))))
+               0.0))
+  (set! last t)
+  (when (< began 0.0) (set! began t)))
+
+(impl (app-draw [w f32] [h f32])
+  (let ([(ahead right up) (axes)])
+    (set! (rule.count rule-here) count)
+    (set! (rule.born rule-here) born)
+    (set! (rule.step rule-here) step)
+    (set! (rule.sent rule-here) sent)
+    (set! (rule.left rule-here) left)
+    (set! (rule.dt rule-here) dt)
+    (set! (rule.time rule-here) (f32 (/ (- last began) 1000.0)))
+    (set! (rule.focal rule-here) (* zoom h gfx-scale))
+    (set! (rule.roost rule-here) (roost-of count))
+    (set! (rule.screen rule-here)
+          (f32x4 (* w gfx-scale) (* h gfx-scale) 0.0 0.0))
+    (set! (rule.eye rule-here)
+          (f32x4 (- shore-far) (- eye-high lake-under) 0.0 0.0))
+    (set! (rule.right rule-here) (f32x4 right 0.0))
+    (set! (rule.up rule-here) (f32x4 up 0.0))
+    (set! (rule.ahead rule-here) (f32x4 ahead 0.0))
+    (gpu-write told 0 rule-here (/ (size-of rule) 4))
+    ;; a step, from the one buffer into the other
+    (gpu-bind flock here)
+    (gpu-bind next there)
+    (gpu-compute watching 1 1 0.0 0.0 0.0 0.0)
+    (gpu-compute clearing cells-across (/ cells cells-across)
+                 0.0 0.0 0.0 0.0)
+    (gpu-compute listing across (rows-of (min count born)) 0.0 0.0 0.0 0.0)
+    (gpu-compute steering across (rows-of count) 0.0 0.0 0.0 0.0)
+    (let ([was here])
+      (set! here there)
+      (set! there was))
+    (gpu-bind flock here)
+    (set! born count)
+    (inc! step)
+    (fill-box 0.0 0.0 w h (shaded sky gfx-scale 0.0 0.0 0.0))
+    ;; the birds, and after them the falcons
+    (draw-with birds (+ count hawks))
+    (drop (draw-text 16.0 12.0 (string-of (int count) " starlings")
+                     (rgb #xf4ead8) words))
+    (drop (draw-text 16.0 34.0
+                     "Click: a falcon, which stays. Space: the falcons \
+leave. Drag: look round. Wheel: look closer. Up, down: twice or half the birds"
+                     (alpha (rgb #xf4ead8) 0.6) words))))
+
+;; The eye is turned as the pointer is dragged, what is under the
+;; pointer going with it, and the wheel looks closer or wider. A click
+;; that drags nowhere sends a falcon at what was clicked.
+(var held i32 0)
+(var held-x f32 0.0)
+(var held-y f32 0.0)
+(var dragged f32 0.0)
+
+(func (send-falcon! [x f32] [y f32])
+  (let ([(ahead right up) (axes)]
+        [k (/ 1.0 (* zoom screen-h))])
+    (set! (rule.ray rule-here)
+          (f32x4 (unit3 (+ ahead
+                           (* right (* k (- x (* 0.5 screen-w))))
+                           (* up (* k (- (* 0.5 screen-h) y)))))
+                 0.0))
+    (inc! sent)))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (case what
+    [(pointer-down)
+     (set! held 1)
+     (set! dragged 0.0)]
+    [(pointer-move)
+     (when held
+       (let ([k (/ 1.0 (* zoom screen-h))])
+         (set! turn (- turn (* k (- x held-x))))
+         (set! tilt (clamp (+ tilt (* k (- y held-y))) -0.3 1.3)))
+       (set! dragged (+ dragged (abs (- x held-x)) (abs (- y held-y)))))]
+    [(pointer-up)
+     (when (and held (< dragged 4.0)) (send-falcon! x y))
+     (set! held 0)])
+  (set! held-x x)
+  (set! held-y y))
+
+(impl (app-wheel [dx f32] [dy f32])
+  (set! zoom (clamp (* zoom (- 1.0 (* 0.0015 dy))) 0.6 12.0)))
+
+;; Up and down: twice the birds, or half. Space: the falcons leave.
+(impl (app-key [key i32] [mods i32])
+  (case key
+    [(key-up) (set! count (min most (* count 2)))]
+    [(key-down) (set! count (max 64 (/ count 2)))]
+    [(key-space) (inc! left)]))

@@ -24,6 +24,10 @@
   "Six thousand bodies that pull on one another"
   "threads, vectors"
 
+  "boids" "Boids"
+  "Starlings over a lake at dusk, and falcons to send at them"
+  "shaders that compute and draw"
+
   "console" "Console"
   "Schwa typed a statement at a time, built and run as you go"
   "the compiler, a session")
