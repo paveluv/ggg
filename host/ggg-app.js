@@ -187,8 +187,8 @@ async function begin({ module, memory: given, files: base, stepped }) {
           font: { load: pane.glyphs.load, reset: pane.glyphs.reset },
         }, shared);
       },
-      // the session's shader, which its compiler wrote as it began:
-      // the pane's
+      // the session's shaders, as its compiler writes them, those that
+      // are new or another each time: the pane's
       shader: (code) => postMessage({ shader: code, layer: 'pane' }),
       // the page raises the word with all that it sends, and to stop
       // what runs where this thread can't turn to its keys meanwhile

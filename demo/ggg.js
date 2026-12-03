@@ -113,6 +113,8 @@ export async function boot(canvas, url, options = {}) {
   const state = {
     exports: null,              // the module's, if it runs here
     frames: 0, records: 0,
+    made: 0, refused: 0,        // shaders that the GPU was given, and
+                                // those of them that it refused
     stopped: null,              // why the app stopped, if it has
     // Returns the next frame as { width, height, data }, data being its
     // pixels as RGBA bytes, row after row: what the GPU drew, for a test
@@ -151,6 +153,7 @@ export async function boot(canvas, url, options = {}) {
                                         // of its own, for its next frame
         drawing: [],                    // and for the frame it has
         shaders: [],                    // by their numbers
+        coming: [],                     // the last given for each
         shader: 0,                      // the one its records are drawn by
         count: 0,                       // the records it has
       });
@@ -173,49 +176,94 @@ export async function boot(canvas, url, options = {}) {
 
   const blend = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
 
-  // Gives a layer its shaders, as a compiler wrote them: one after
-  // another, each begun by a line that says its number, its name and
-  // what it does, and then a line for each memory that it goes to, with
-  // the memory's place among its bindings.
+  // Has the GPU make a shader of its text, and returns it. Its `taken`
+  // is whether the GPU took the text, once that is known, or nothing if
+  // it never will be: the device is lost.
+  function made(name, called, does, memories, text) {
+    device.pushErrorScope('validation');
+    const module = device.createShaderModule({ code: text });
+    const pipeline = does !== 'draws'
+      ? device.createComputePipeline({
+        layout: 'auto', compute: { module, entryPoint: 'cs' },
+      })
+      : device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          // colors are premultiplied
+          targets: [{ format, blend: { color: blend, alpha: blend } }],
+        },
+        primitive: { topology: 'triangle-list' },
+      });
+    const taken = Promise.all(
+      [module.getCompilationInfo(), device.popErrorScope()],
+    ).then(([info, refused]) => {
+      let wrong = !!refused;
+      for (const m of info.messages) {
+        wrong ||= m.type === 'error';
+        console[m.type === 'error' ? 'error' : 'warn'](
+          `the shader ${called} of ${name}:${m.lineNum}:${m.linePos}: `
+          + m.message);
+      }
+      if (refused) {
+        console.error(`the shader ${called} of ${name}: ${refused.message}`);
+      }
+      return !wrong;
+    }, () => null);
+    state.made++;
+    // one that computes is run for each cell of a grid, when the module
+    // asks, and is told the run's four numbers and the grid's size; one
+    // that draws is run for the six corners of a rectangle, once for
+    // each record, and reads the record itself
+    return {
+      memories, pipeline, taken, bindGroup: null,
+      computes: does !== 'draws', with: null, grid: null,
+      broken: false,                    // the GPU refused its text
+    };
+  }
+
+  // Gives a layer shaders, as a compiler wrote them: one after another,
+  // each begun by a line that says its number, its name and what it
+  // does, and then a line for each memory that it goes to, with the
+  // memory's place among its bindings. The layer's other shaders are
+  // left as they are: what is given is what is new, or another now.
+  //
+  // Whether the GPU takes a text is known a moment after it is given.
+  // A shader that is new is used at once, as a module that has just
+  // been loaded runs its shaders, and no more if the GPU refuses it.
+  // One that there was draws and computes as it did until the GPU has
+  // taken the new text, and stays as it was if the GPU refuses that. So
+  // no frame is lost to a text that is no shader.
   function shader(name, text) {
     const of = layer(name);
-    of.shaders = [];
     for (const part of text.split(/^(?=\/\/! shader )/m)) {
       const head = part.match(/^\/\/! shader (\d+) (\S+) (\S+)$/m);
       if (!head) continue;
       const [, number, called, does] = head;
+      const at = Number(number);
       const memories = [...part.matchAll(/^\/\/! memory (\d+) (\S+) /gm)]
         .map(([, binding, memory]) => ({ binding: Number(binding), memory }));
-      const module = device.createShaderModule({ code: part });
-      module.getCompilationInfo().then((info) => {
-        for (const m of info.messages) {
-          console[m.type === 'error' ? 'error' : 'warn'](
-            `the shader ${called} of ${name}:${m.lineNum}:${m.linePos}: `
-            + m.message);
+      const fresh = made(name, called, does, memories, part);
+      if (!of.shaders[at] || of.shaders[at].broken) of.shaders[at] = fresh;
+      of.coming[at] = fresh;
+      fresh.taken.then((taken) => {
+        const was = of.shaders[at];
+        if (taken === false) {
+          fresh.broken = true;
+          state.refused++;
+          console.error(`ggg: the shader ${called} of ${name} is `
+                        + (was === fresh ? 'not used' : 'kept as it was'));
+        } else if (taken && of.coming[at] === fresh && was !== fresh) {
+          // unless another text came for it since
+          if (was.computes && fresh.computes) {
+            fresh.with = was.with;
+            fresh.grid = was.grid;
+          }
+          of.shaders[at] = fresh;
         }
       });
-      of.shaders[Number(number)] = does !== 'draws' ? {
-        // it is run for each cell of a grid, when the module asks
-        memories, bindGroup: null, computes: true, with: null, grid: null,
-        pipeline: device.createComputePipeline({
-          layout: 'auto', compute: { module, entryPoint: 'cs' },
-        }),
-      } : {
-        memories, bindGroup: null,
-        // it is run for the six corners of a rectangle, once for each
-        // record, and reads the record itself
-        pipeline: device.createRenderPipeline({
-          layout: 'auto',
-          vertex: { module, entryPoint: 'vs' },
-          fragment: {
-            module,
-            entryPoint: 'fs',
-            // colors are premultiplied
-            targets: [{ format, blend: { color: blend, alpha: blend } }],
-          },
-          primitive: { topology: 'triangle-list' },
-        }),
-      };
     }
   }
 
@@ -284,6 +332,7 @@ export async function boot(canvas, url, options = {}) {
       compute(by, across, down, numbers) {
         const s = of.shaders[by];
         if (!s?.computes) throw new Error(`no shader ${by} computes`);
+        if (s.broken) return;
         s.with ??= device.createBuffer({
           size: 16,
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -361,7 +410,7 @@ export async function boot(canvas, url, options = {}) {
         of.asked = [];
       }
       const by = of.shaders[of.shader];
-      if (!by || by.computes || !has.records) continue;
+      if (!by || by.computes || by.broken || !has.records) continue;
       // its part of the screen, kept within the screen
       const within = (at, most) => Math.max(0, Math.min(most, Math.round(at)));
       const x = f.view ? within(f.view[0], target.width) : 0;
@@ -391,7 +440,7 @@ export async function boot(canvas, url, options = {}) {
         records(from, to);
         from = to;
         const own = of.shaders[d.by];
-        if (!own || own.computes || d.count < 1) continue;
+        if (!own || own.computes || own.broken || d.count < 1) continue;
         pass.setPipeline(own.pipeline);
         pass.setBindGroup(0, bound(of, own));
         pass.draw(6, d.count);
@@ -721,6 +770,8 @@ export async function boot(canvas, url, options = {}) {
     requestAnimationFrame(frame);
   }
   // for a test: what the app would be sent
+  // a layer given shaders as a module gives them, for a test
+  state.shader = shader;
   state.app = app;
   return state;
 }

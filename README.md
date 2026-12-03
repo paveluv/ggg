@@ -1303,10 +1303,13 @@ the app's memory, as no function of a shader's does: what it is to know
 of the app is in the four numbers.
 
 In a session a paint is defined again as any function is. The session
-then rewrites the shaders that have it, and the host draws by the new
-ones from the next frame: so what colors the pixels is changed as
-it runs, a statement at a time. A statement that would leave a shader
-with what a GPU can't do is refused, and changes nothing.
+then rewrites the shaders that have it, and gives its host those and
+no others: so what colors the pixels is changed as it runs, a statement
+at a time. The host draws by a new one once its GPU has taken the text,
+and as it did until then; if the GPU refuses a text, which is a mistake
+of the compiler's, the shader that was there goes on drawing. A
+statement that would leave a shader with what a GPU can't do is
+refused, and changes nothing.
 
 Nothing in how a function is defined says that it runs on the GPU: it
 does when a shader's function comes to call it, however far down. So
@@ -1429,6 +1432,9 @@ changes, so that schwa can keep up.
 - A session says where a function runs as it is defined, and not
   again when a function that it calls is defined again as another kind:
   the shader that would have it still refuses it, by name.
+- A host that is refused a shader's text by its GPU says so in the
+  browser's own log, and the session is not told: the console says
+  that the shader is rewritten.
 - A macro stands for code in a function, not for a definition.
 - The compiler in schwa stops at its first mistake, and says only that
   one.

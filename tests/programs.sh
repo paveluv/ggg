@@ -33,7 +33,10 @@
 #   the test's and a game's, each with a pipeline that draws or one
 #   that computes, and the test's that compute are run on its GPU, for
 #   the numbers that the same functions give on the CPU
-#   (tests/shade.html).
+#   (tests/shade.html); and the console is run there, for what the host
+#   does with the shaders that a session gives it: only those that are
+#   another are made again, and one that the GPU refuses leaves what
+#   was drawing as it drew (tests/rewrite.js).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -199,6 +202,19 @@ if command -v chromium > /dev/null; then
   fi
   echo "a browser's compiler takes the shaders, and its GPU computes by \
 two of them what the CPU does"
+  # the console with its shaders, in a browser: what the host does with
+  # those that its session gives it as it draws
+  node tools/run.mjs out/schwac.wasm apps/console.schwa \
+    out/console-shaded.wasm wgsl > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs console-shaded \
+    out/console-shaded.png --eval "$(cat tests/rewrite.js)" 2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] rewrite: ok"; then
+    echo "FAIL a host and the shaders that a session gives it:"
+    echo "$said" | grep "exception\|Error\|ggg:" | head -12
+    exit 1
+  fi
+  echo "a host is given the shaders that are another and makes those, \
+and draws as it did when the GPU refuses one"
 else
   echo "no browser here: the shaders were not given to one's compiler"
 fi

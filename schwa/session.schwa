@@ -965,8 +965,10 @@
 ;; statements, and none of them is a frame's.
 ;; Says which language the host of what the session makes takes a
 ;; shader in, as it asks the host itself, before the session begins:
-;; its libraries' shader is then written in that, and answered with
-;; their pieces, a line of the language's name and the text in hex.
+;; its libraries' shaders are then written in that, and answered with
+;; their pieces, a line of the language's name and the text in hex. A
+;; statement after that is answered with the shaders that it made new
+;; or another, and no others.
 (func (session-shading! [language i32])
   (shading! language))
 
@@ -1016,8 +1018,9 @@
             (vec-push-i32! shader-pairs (vec-i32 shader-names j))))))
     code))
 
-;; Answers the shaders if one of them is not as the host has it, and
-;; returns whether it did. Which were another is kept, to be said.
+;; Answers the shaders that are not as the host has them, and returns
+;; whether there were any: a host is given what is new or another, and
+;; has the rest as they are. Which they were is kept, to be said.
 (func (answer-shader!) -> i32
   (let ([code (shader-now)]
         [any 0])
@@ -1039,8 +1042,11 @@
     (when any
       (set! shader-said code)
       (text-str! answers "shader\twgsl\t")
-      (for (i 0 (str-len code))
-        (text-hex! answers (i64 (str-byte code i)) 2))
+      (for (c 0 (shr-u (vec-count shader-changed) 1))
+        (let ([part (vec-i32 shader-texts
+                             (vec-i32 shader-changed (shl c 1)))])
+          (for (i 0 (str-len part))
+            (text-hex! answers (i64 (str-byte part i)) 2))))
       (text-byte! answers 10))
     any))
 

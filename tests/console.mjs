@@ -439,7 +439,8 @@ if (seen().lines.some((line) => line.includes('-only: doubled'))) {
 // a shader that computes, of the session's own: a buffer of the GPU's
 // is a memory, a function that goes to it is shader-only, which
 // is said, and the session's own code has no use of it; the shader is
-// named, and written with the rest
+// named, and it alone is given to the host, which has the shader that
+// draws records as it is
 type('(shader-memory cells)');
 key(RETURN);
 await until('0 defined cells');
@@ -464,6 +465,9 @@ if (!/^\/\/! shader 1 filling computes$/m.test(shaded)
     || !shaded.includes('@compute')) {
   fail(`the session's shader that computes is not written:\n${
     shaded.slice(shaded.indexOf('//! shader 1'), 400)}`);
+}
+if (/^\/\/! shader 0 /m.test(shaded)) {
+  fail('a shader that is as it was is given to the host again');
 }
 type('filling');
 key(RETURN);

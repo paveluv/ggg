@@ -48,8 +48,9 @@ export const waits = typeof WebAssembly.promising === 'function';
 //                              names
 //   word(buffer, at)           is told the word that is raised to have
 //                              the attention of what runs
-//   shader(code)               is given the session's shader, in the
-//                              language that the app said its host takes
+//   shader(code)               is given the session's shaders that
+//                              are new or another now, in the language
+//                              that the app said its host takes
 export function session(host) {
   let memory;                           // the session's
   const table = new WebAssembly.Table({ element: 'anyfunc', initial: 65536 });
