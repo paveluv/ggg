@@ -95,6 +95,7 @@ const gpuOf = (layer, memoryOf, text) => ({
     return buffers;
   },
   time: (by) => postMessage({ gpu: { layer, op: 'time', args: [by] } }),
+  frame: (...args) => postMessage({ gpu: { layer, op: 'frame', args } }),
   draw: (by, count, after) =>
     postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
   // textures, and passes that draw on them

@@ -986,6 +986,12 @@ export async function boot(canvas, url, options = {}) {
         of.memories[memory] = of.buffers.get(id) ?? null;
         unbound();
       },
+      // How the frame on the screen is drawn from here on: with so
+      // many samples to a pixel, and with a depth for each or without.
+      frame(samples, depth) {
+        framing.samples = samples >= 4 ? 4 : 1;
+        framing.depth = !!depth;
+      },
       // with the frame that is being drawn, once the first `after` of
       // its records are: `count` rectangles, by a shader that draws
       draw(by, count, after) {
@@ -1037,6 +1043,35 @@ export async function boot(canvas, url, options = {}) {
     };
   };
 
+  // How the frame on the screen is drawn, as its app says (gpu-frame):
+  // with so many samples to a pixel, 1 or 4, and with a depth for each
+  // pixel or without. `kept` is the textures that it is drawn on
+  // besides the screen, as big as the screen is.
+  const FRAME_DEPTH = 'depth24plus';
+  const framing = { samples: 1, depth: false, kept: null };
+
+  function besideOf(target) {
+    const { width, height } = target;
+    const key = `${width} ${height} ${framing.samples} ${framing.depth}`;
+    if (framing.kept?.key !== key) {
+      framing.kept?.samples?.destroy();
+      framing.kept?.depth?.destroy();
+      framing.kept = {
+        key,
+        samples: framing.samples > 1 ? device.createTexture({
+          size: [width, height], format, sampleCount: framing.samples,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        }) : null,
+        depth: framing.depth ? device.createTexture({
+          size: [width, height], format: FRAME_DEPTH,
+          sampleCount: framing.samples,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        }) : null,
+      };
+    }
+    return framing.kept;
+  }
+
   // Draws a frame: its layers, the first under the rest, over a screen
   // cleared to a color. A layer is
   //   { name, shader, bytes, recordsAt, count, extrasAt, words, drawn,
@@ -1056,16 +1091,30 @@ export async function boot(canvas, url, options = {}) {
     // for the next that is
     const seen = !options.headless || reader;
     const encoder = seen && device.createCommandEncoder();
+    // what the frame is drawn on besides the screen, if its app said:
+    // a texture with several samples to a pixel, which are made one on
+    // the screen, and a depth for each pixel, the farthest as it begins
+    const beside = seen && besideOf(target);
     const pass = seen && encoder.beginRenderPass({
       colorAttachments: [{
-        view: target.createView(),
+        view: (beside.samples ?? target).createView(),
+        ...(beside.samples ? { resolveTarget: target.createView() } : {}),
         clearValue: {
           r: channel(16), g: channel(8), b: channel(0), a: channel(24),
         },
         loadOp: 'clear',
-        storeOp: 'store',
+        storeOp: beside.samples ? 'discard' : 'store',
       }],
+      ...(beside.depth ? {
+        depthStencilAttachment: {
+          view: beside.depth.createView(), depthClearValue: 1,
+          depthLoadOp: 'clear', depthStoreOp: 'discard',
+        },
+      } : {}),
     });
+    // a shader's pipeline for the frame as it is
+    const framed = (by) => pipelineOf(
+      by, [format], framing.depth ? FRAME_DEPTH : null, framing.samples);
     let count = 0;
     for (const f of frame) {
       const of = layer(f.name);
@@ -1111,8 +1160,9 @@ export async function boot(canvas, url, options = {}) {
       // by shaders of its own, each where it was asked
       const records = (from, to) => {
         if (to <= from) return;
-        pass.setPipeline(by.pipeline);
-        pass.setBindGroup(0, bound(of, by));
+        const pipeline = framed(by);
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bound(of, by, pipeline));
         pass.draw(6, to - from, 0, from);
       };
       let from = 0;
@@ -1122,13 +1172,14 @@ export async function boot(canvas, url, options = {}) {
         from = to;
         const own = of.shaders[d.by];
         if (!own || own.computes || own.broken || d.count < 1) continue;
-        if (!own.pipeline) {
+        if (own.said.targets !== 1) {
           console.error('ggg: a shader that gives several colors draws '
                         + 'on textures, in a pass, and not on the screen');
           continue;
         }
-        pass.setPipeline(own.pipeline);
-        pass.setBindGroup(0, bound(of, own));
+        const pipeline = framed(own);
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bound(of, own, pipeline));
         drawn(pass, of, own, d);
       }
       records(from, of.count);
@@ -1275,6 +1326,7 @@ export async function boot(canvas, url, options = {}) {
           return id;
         },
         time: (by) => gpuOf('app').time(by),
+        frame: (samples, depth) => gpuOf('app').frame(samples, depth),
         free: (id) => gpuOf('app').free(id),
         bind: (name, id) => gpuOf('app').bind(string(name), id),
         compute: (by, across, down, a, b, c, d) =>

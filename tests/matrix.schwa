@@ -1,0 +1,82 @@
+;;; tests/matrix.schwa — matrices (ggg/matrix.schwa), on the CPU: a
+;;; vector turned, moved and sized, a matrix undone by its inverse, and
+;;; an eye that looks at a scene, with what it sees nearest and
+;;; farthest.
+
+(module (tests matrix)
+  (import (ggg base) (ggg math) (ggg matrix)))
+
+(buffer m (size-of matrix))
+(buffer n (size-of matrix))
+(buffer p (size-of matrix))
+
+(func (near? [v f32x4] [x f32] [y f32] [z f32] [w f32]) -> i32
+  (let ([d (abs (- v (f32x4 x y z w)))])
+    (< (+ (lane d 0) (lane d 1) (lane d 2) (lane d 3)) 0.0001)))
+
+(test turned
+  (matrix-turn! m (f32x3 0.0 0.0 1.0) (/ pi 2.0))
+  (check (near? (matrix-apply m (f32x4 1.0 0.0 0.0 1.0)) 0.0 1.0 0.0 1.0))
+  (matrix-turn! m (f32x3 1.0 0.0 0.0) (/ pi 2.0))
+  (check (near? (matrix-apply m (f32x4 0.0 1.0 0.0 0.0)) 0.0 0.0 1.0 0.0)))
+
+(test moved-and-sized
+  (matrix-move! m (f32x3 1.0 2.0 3.0))
+  (matrix-scale! n (f32x3 2.0 2.0 2.0))
+  ;; sized and then moved, and moved and then sized
+  (matrix-times! p m n)
+  (check (near? (matrix-apply p (f32x4 1.0 1.0 1.0 1.0)) 3.0 4.0 5.0 1.0))
+  (matrix-times! p n m)
+  (check (near? (matrix-apply p (f32x4 1.0 1.0 1.0 1.0)) 4.0 6.0 8.0 1.0))
+  ;; a way is sized, and not moved
+  (check (near? (matrix-apply p (f32x4 1.0 1.0 1.0 0.0)) 2.0 2.0 2.0 0.0))
+  ;; into one of the two
+  (matrix-times! m m n)
+  (check (near? (matrix-apply m (f32x4 1.0 1.0 1.0 1.0)) 3.0 4.0 5.0 1.0)))
+
+(test undone
+  (frame-reset!)
+  (matrix-turn! m (f32x3 0.6 0.0 0.8) 0.7)
+  (matrix-move! n (f32x3 1.0 -2.0 3.0))
+  (matrix-times! p n m)
+  (check (matrix-inverse! n p))
+  (matrix-times! m n p)
+  (check (near? (matrix-apply m (f32x4 1.0 2.0 3.0 1.0)) 1.0 2.0 3.0 1.0))
+  (check (near? (matrix.y m) 0.0 1.0 0.0 0.0))
+  ;; in its own place
+  (check (matrix-inverse! p p))
+  (check (near? (matrix.w p) (lane (matrix.w n) 0) (lane (matrix.w n) 1)
+                (lane (matrix.w n) 2) 1.0))
+  ;; and one that flattens has none
+  (matrix-scale! m (f32x3 1.0 0.0 1.0))
+  (check (not (matrix-inverse! n m))))
+
+(test transposed
+  (matrix-move! m (f32x3 1.0 2.0 3.0))
+  (matrix-transpose! m m)
+  (check (near? (matrix.x m) 1.0 0.0 0.0 1.0))
+  (check (near? (matrix.z m) 0.0 0.0 1.0 3.0))
+  (check (near? (matrix.w m) 0.0 0.0 0.0 1.0)))
+
+(test an-eye
+  ;; five off along z, looking at the middle: which is straight ahead
+  (matrix-look-at! m (f32x3 0.0 0.0 5.0) (f32x3 0.0 0.0 0.0)
+                   (f32x3 0.0 1.0 0.0))
+  (check (near? (matrix-apply m (f32x4 0.0 0.0 0.0 1.0)) 0.0 0.0 -5.0 1.0))
+  (check (near? (matrix-apply m (f32x4 1.0 2.0 0.0 1.0)) 1.0 2.0 -5.0 1.0))
+  ;; from the side, what was to the right is ahead
+  (matrix-look-at! m (f32x3 -5.0 0.0 0.0) (f32x3 0.0 0.0 0.0)
+                   (f32x3 0.0 1.0 0.0))
+  (check (near? (matrix-apply m (f32x4 3.0 0.0 0.0 1.0)) 0.0 0.0 -8.0 1.0))
+  ;; it sees a right angle from bottom to top: what is as far up as it
+  ;; is off is at the top; the nearest is at depth 0, the farthest at 1
+  (matrix-perspective! n (/ pi 2.0) 1.0 1.0 9.0)
+  (let ([top (matrix-apply n (f32x4 0.0 5.0 -5.0 1.0))]
+        [nearest (matrix-apply n (f32x4 0.0 0.0 -1.0 1.0))]
+        [farthest (matrix-apply n (f32x4 0.0 0.0 -9.0 1.0))])
+    (check-near (/ (lane top 1) (lane top 3)) 1.0 0.0001)
+    (check-near (/ (lane nearest 2) (lane nearest 3)) 0.0 0.0001)
+    (check-near (/ (lane farthest 2) (lane farthest 3)) 1.0 0.0001))
+  ;; and one to which far is as big as near, four high and eight wide
+  (matrix-flat! n 4.0 2.0 1.0 9.0)
+  (check (near? (matrix-apply n (f32x4 4.0 2.0 -5.0 1.0)) 1.0 1.0 0.5 1.0)))

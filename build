@@ -90,6 +90,8 @@ case "${1:-all}" in
     node tools/test.mjs out/threads.wasm
     compile tests/given.schwa
     node tools/test.mjs out/given.wasm
+    compile tests/matrix.schwa
+    node tools/test.mjs out/matrix.wasm
     tests/programs.sh
     tests/compile.sh
     tests/portable.sh

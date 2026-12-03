@@ -290,6 +290,20 @@ by a shader, and drawn on with depths, two at once"
       fi
     done
   done
+  # a scene of three ways on the screen's own frame, with a depth for
+  # each pixel and four samples to one (tests/solid.schwa): the frame
+  # is read back, for the near thing in front and an edge that is smooth
+  node tools/run.mjs out/schwac.wasm tests/solid.schwa out/solid.wasm wgsl \
+    > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs solid out/solid.png \
+    --ms 2000 --eval "$(cat tests/solid.js)" 2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] solid: ok"; then
+    echo "FAIL the frame on the screen, with depths and samples:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "the screen's frame has a depth for each pixel and four samples to \
+one, where its app says, and a matrix brings a scene to it"
   echo "corners are numbered by a buffer and read from buffers, as many \
 are drawn and run as a buffer says, a stencil holds a draw to another's \
 pixels, and a texture and an image are read back"

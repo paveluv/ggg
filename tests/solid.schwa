@@ -1,0 +1,48 @@
+;;; tests/solid.schwa — a scene of three ways on the screen's own frame,
+;;; which its app has drawn with a depth for each pixel and four
+;;; samples to one (gpu-frame): two squares as an eye sees them, the
+;;; near one drawn first and the far one after it, which the depths
+;;; keep behind; by a matrix that the CPU makes and the vertex function
+;;; takes the corners through (ggg/matrix.schwa). tests/solid.js reads
+;;; the frame back and looks.
+
+(module (tests solid)
+  (import (ggg base) (ggg math) (ggg gpu) (ggg shader) (ggg matrix)
+          (ggg gfx) (ggg shell)))
+
+(shader-memory view)                    ; how the eye sees the scene
+
+;; A red square, turned a little, a unit off toward the eye; and a
+;; green one of twice the size, a unit off behind.
+(func (slab-corner [corner i32] [which i32]) -> (f32x4 f32x4)
+  (let ([x (if (one-of corner 1 4 5) 1.0 -1.0)]
+        [y (if (one-of corner 2 3 4) 1.0 -1.0)]
+        [(s c) (sin-cos 0.3)]
+        [at (if which
+                (f32x4 (* 2.0 x) (* 2.0 y) -1.0 1.0)
+                (f32x4 (- (* x c) (* y s)) (+ (* x s) (* y c)) 1.0 1.0))])
+    (values (matrix-apply view 0 at)
+            (if which (f32x4 0.0 1.0 0.0 1.0) (f32x4 1.0 0.0 0.0 1.0)))))
+
+(func (slab-pixel [at f32x4] [color f32x4]) -> f32x4
+  color)
+
+(shader slabs slab-corner slab-pixel (flat color) (blend none) (depth less))
+
+(buffer matrices (* 3 (size-of matrix)))
+(var seen i32 0)
+
+(impl (app-init)
+  (gpu-frame 4 1))
+
+(impl (app-draw [w f32] [h f32])
+  (unless seen
+    (set! seen (gpu-buffer 16))
+    (gpu-bind view seen))
+  ;; an eye five off, which sees a third of a turn from bottom to top
+  (matrix-perspective! matrices (/ pi 3.0) (/ w h) 0.1 100.0)
+  (matrix-look-at! (+ matrices 64) (f32x3 0.0 0.0 5.0) (f32x3 0.0 0.0 0.0)
+                   (f32x3 0.0 1.0 0.0))
+  (matrix-times! (+ matrices 128) matrices (+ matrices 64))
+  (gpu-write seen 0 (+ matrices 128) 16)
+  (draw-with slabs 2))

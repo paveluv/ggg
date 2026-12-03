@@ -39,6 +39,9 @@ there is one.
   buffer says, a stencil, a texture and an image read back, the same
   way.
 - `tests/back.schwa`: a buffer read back.
+- `tests/solid.schwa`: a scene of three ways on the screen's frame,
+  with depths and samples, read back by `tests/solid.js`; and
+  `tests/matrix.schwa`, the matrices on the CPU.
 - `tests/shade.mjs`: what the compiler writes and what it refuses, by
   name.
 
@@ -219,6 +222,8 @@ Two names bound to one texture sample it two ways.
 - depths that are not cut away, where the GPU has it: `(unclipped)`
 - how long a pass took, by the GPU's clock: `gpu-time` and the hook
   `app-timed`
+- a depth for each pixel of the frame on the screen, and several
+  samples to one: `(gpu-frame samples depth)`
 - a GPU's optional features: the host asks for all that its GPU has
 
 ## Owed
@@ -237,8 +242,6 @@ sooner.
 - **A few words in every pass** (`var<immediate>`), and the newest of
   the language: views of a buffer's bytes as types, 64-bit atomic
   minimum and maximum.
-- **The frame on the screen** has one sample to a pixel and no depth,
-  so what needs those is drawn on a texture first.
 - **Not run here**, though written: two colors for one target
   (`(dual)`), which this machine's GPU has none of; `primitive_index`;
   a cell's number in the whole grid; textures kept in blocks
@@ -252,9 +255,9 @@ sooner.
 ## Left out on purpose
 
 - **Matrices as a type.** A matrix is its columns, vectors, and a
-  product of one with a vector is `dot`s, or `fma`s: the same
-  instructions on the GPU as its own `mat4x4f` gives. They belong in a
-  library, which there is none of yet.
+  vector taken through one is four multiplies and three sums: the same
+  instructions on the GPU as its own `mat4x4f` gives. They are a
+  library, `ggg/matrix.schwa`, which the CPU and a shader both use.
 - **A sampler as a thing apart.** A texture's name says how it is
   sampled; a texture sampled two ways has two names. A GPU has few
   samplers to give, and this spends no more of them.

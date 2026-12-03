@@ -1,0 +1,202 @@
+;;; ggg/matrix.schwa — matrices of four by four: what turns, moves and
+;;; sizes the things of a scene, and brings a scene of three ways to a
+;;; screen of two, as an eye sees it.
+;;;
+;;; A matrix is four columns, each a vector of four floats: 64 bytes in
+;;; memory, by the layout `matrix`. It is made and put together on the
+;;; CPU, in the module's memory, and handed to shaders in a buffer,
+;;; where the same layout reads it; a vector is taken through one on
+;;; both, by the same function. A GPU has matrices of its own, which
+;;; are these instructions and no others.
+;;;
+;;; A place is (x y z 1), and a way (x y z 0). An eye looks down its
+;;; own -z, with y up and x to its right; and what it sees has depths
+;;; from 0, the nearest, to 1, as a GPU has them.
+
+(library (ggg matrix)
+  (layer 30)
+  (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3 unit3))
+  (export matrix columns-times matrix-apply
+          matrix-identity! matrix-copy! matrix-times! matrix-move!
+          matrix-scale! matrix-turn! matrix-transpose! matrix-inverse!
+          matrix-look-at! matrix-perspective! matrix-flat!))
+
+(layout matrix [x f32x4] [y f32x4] [z f32x4] [w f32x4])
+
+;; A vector taken through a matrix that is these four columns.
+(func inline (columns-times [x f32x4] [y f32x4] [z f32x4] [w f32x4]
+                            [v f32x4])
+  -> f32x4
+  (+ (+ (* x (lane v 0)) (* y (lane v 1)))
+     (+ (* z (lane v 2)) (* w (lane v 3)))))
+
+;; (matrix-apply at v) is a vector taken through the matrix at an
+;; address of the module's memory; (matrix-apply memory at v), through
+;; one in a memory that is named, as a shader's is.
+(macro matrix-apply
+  [(matrix-apply at v)
+   (let ([m at])
+     (columns-times (matrix.x m) (matrix.y m) (matrix.z m) (matrix.w m) v))]
+  [(matrix-apply memory at v)
+   (let ([m at])
+     (columns-times (matrix.x memory m) (matrix.y memory m)
+                    (matrix.z memory m) (matrix.w memory m) v))])
+
+;;; ---------------------------------------------------------------- made
+
+;; The matrix that leaves a vector as it is.
+(func (matrix-identity! [to i32])
+  (set! (matrix.x to) (f32x4 1.0 0.0 0.0 0.0))
+  (set! (matrix.y to) (f32x4 0.0 1.0 0.0 0.0))
+  (set! (matrix.z to) (f32x4 0.0 0.0 1.0 0.0))
+  (set! (matrix.w to) (f32x4 0.0 0.0 0.0 1.0)))
+
+(func (matrix-copy! [to i32] [from i32])
+  (memory.copy to from (size-of matrix)))
+
+;; a times b: what takes a vector through b and then through a. `to`
+;; may be either of them.
+(func (matrix-times! [to i32] [a i32] [b i32])
+  (let ([x (matrix-apply a (matrix.x b))]
+        [y (matrix-apply a (matrix.y b))]
+        [z (matrix-apply a (matrix.z b))]
+        [w (matrix-apply a (matrix.w b))])
+    (set! (matrix.x to) x)
+    (set! (matrix.y to) y)
+    (set! (matrix.z to) z)
+    (set! (matrix.w to) w)))
+
+;; The matrix that moves a place by a way.
+(func (matrix-move! [to i32] [by f32x3])
+  (matrix-identity! to)
+  (set! (matrix.w to) (f32x4 by 1.0)))
+
+;; The one that makes a thing so many times as big along each axis.
+(func (matrix-scale! [to i32] [by f32x3])
+  (set! (matrix.x to) (f32x4 (lane by 0) 0.0 0.0 0.0))
+  (set! (matrix.y to) (f32x4 0.0 (lane by 1) 0.0 0.0))
+  (set! (matrix.z to) (f32x4 0.0 0.0 (lane by 2) 0.0))
+  (set! (matrix.w to) (f32x4 0.0 0.0 0.0 1.0)))
+
+;; The one that turns a thing about an axis through the middle, a way
+;; of length 1, by an angle: as a screw turns that goes in along the
+;; axis.
+(func (matrix-turn! [to i32] [axis f32x3] [angle f32])
+  (let ([(s c) (sin-cos angle)]
+        [t (- 1.0 c)]
+        [x (lane axis 0)]
+        [y (lane axis 1)]
+        [z (lane axis 2)])
+    (set! (matrix.x to)
+          (f32x4 (+ (* t (* x x)) c) (+ (* t (* x y)) (* s z))
+                 (- (* t (* x z)) (* s y)) 0.0))
+    (set! (matrix.y to)
+          (f32x4 (- (* t (* x y)) (* s z)) (+ (* t (* y y)) c)
+                 (+ (* t (* y z)) (* s x)) 0.0))
+    (set! (matrix.z to)
+          (f32x4 (+ (* t (* x z)) (* s y)) (- (* t (* y z)) (* s x))
+                 (+ (* t (* z z)) c) 0.0))
+    (set! (matrix.w to) (f32x4 0.0 0.0 0.0 1.0))))
+
+;; A matrix with its rows for columns. `to` may be `a`.
+(func (matrix-transpose! [to i32] [a i32])
+  (let ([x (matrix.x a)]
+        [y (matrix.y a)]
+        [z (matrix.z a)]
+        [w (matrix.w a)])
+    (set! (matrix.x to) (f32x4 (lane x 0) (lane y 0) (lane z 0) (lane w 0)))
+    (set! (matrix.y to) (f32x4 (lane x 1) (lane y 1) (lane z 1) (lane w 1)))
+    (set! (matrix.z to) (f32x4 (lane x 2) (lane y 2) (lane z 2) (lane w 2)))
+    (set! (matrix.w to)
+          (f32x4 (lane x 3) (lane y 3) (lane z 3) (lane w 3)))))
+
+;; The matrix that undoes another: a vector taken through `a` and then
+;; through it is as it was. Returns whether `a` has one; where it has
+;; none, `to` is not to be read. `to` may be `a`.
+;;
+;; The columns of `a` are rows of its transpose, which is brought to the
+;; identity a row at a time, the same being done to rows that begin as
+;; the identity's: those end as the rows of the transpose's inverse,
+;; which are the columns of what is wanted.
+(func (matrix-inverse! [to i32] [a i32]) -> i32
+  (let ([work (frame-alloc (size-of matrix))])
+    (matrix-copy! work a)
+    (matrix-identity! to)
+    (for (i 0 4)
+      ;; the row with the most in this column, of those not yet done
+      (let ([best i])
+        (for (r (+ i 1) 4)
+          (when (> (abs (f32.load (+ work (shl r 4) (shl i 2))))
+                   (abs (f32.load (+ work (shl best 4) (shl i 2)))))
+            (set! best r)))
+        (when (< (abs (f32.load (+ work (shl best 4) (shl i 2)))) 1.0e-12)
+          (return 0))
+        (unless (= best i)
+          (let ([row (f32x4.load (+ work (shl i 4)))]
+                [beside (f32x4.load (+ to (shl i 4)))])
+            (set! (f32x4.load (+ work (shl i 4)))
+                  (f32x4.load (+ work (shl best 4))))
+            (set! (f32x4.load (+ to (shl i 4)))
+                  (f32x4.load (+ to (shl best 4))))
+            (set! (f32x4.load (+ work (shl best 4))) row)
+            (set! (f32x4.load (+ to (shl best 4))) beside))))
+      ;; it is made 1 there, and taken from every other row
+      (let ([by (/ 1.0 (f32.load (+ work (shl i 4) (shl i 2))))])
+        (set! (f32x4.load (+ work (shl i 4)))
+              (* (f32x4.load (+ work (shl i 4))) by))
+        (set! (f32x4.load (+ to (shl i 4)))
+              (* (f32x4.load (+ to (shl i 4))) by)))
+      (for (r 0 4)
+        (unless (= r i)
+          (let ([much (f32.load (+ work (shl r 4) (shl i 2)))])
+            (set! (f32x4.load (+ work (shl r 4)))
+                  (- (f32x4.load (+ work (shl r 4)))
+                     (* (f32x4.load (+ work (shl i 4))) much)))
+            (set! (f32x4.load (+ to (shl r 4)))
+                  (- (f32x4.load (+ to (shl r 4)))
+                     (* (f32x4.load (+ to (shl i 4))) much)))))))
+    1))
+
+;;; ---------------------------------------------------------------- an eye
+
+;; The matrix of an eye at a place, which looks at another, with a way
+;; that is up to it: what brings a place of the scene to where the eye
+;; has it, the eye at the middle and looking down -z.
+(func (matrix-look-at! [to i32] [eye f32x3] [at f32x3] [up f32x3])
+  (let ([ahead (unit3 (- at eye))]
+        [right (unit3 (cross3 ahead up))]
+        [over (cross3 right ahead)])
+    (set! (matrix.x to)
+          (f32x4 (lane right 0) (lane over 0) (- (lane ahead 0)) 0.0))
+    (set! (matrix.y to)
+          (f32x4 (lane right 1) (lane over 1) (- (lane ahead 1)) 0.0))
+    (set! (matrix.z to)
+          (f32x4 (lane right 2) (lane over 2) (- (lane ahead 2)) 0.0))
+    (set! (matrix.w to)
+          (f32x4 (- (dot3 right eye)) (- (dot3 over eye)) (dot3 ahead eye)
+                 1.0))))
+
+;; The matrix of how an eye sees: what is far is small. `angle` is how
+;; much it sees from the bottom to the top, `wide` how many times as
+;; wide the screen is as it is high, and `near` and `far` how far off
+;; the nearest and the farthest are that are drawn, both more than 0.
+;; A place is on the screen where its x and y, over its w, are from
+;; -1 to 1, y up; and its depth is its z over its w.
+(func (matrix-perspective! [to i32] [angle f32] [wide f32] [near f32]
+                           [far f32])
+  (let ([(s c) (sin-cos (* 0.5 angle))]
+        [f (/ c s)]
+        [span (- near far)])
+    (set! (matrix.x to) (f32x4 (/ f wide) 0.0 0.0 0.0))
+    (set! (matrix.y to) (f32x4 0.0 f 0.0 0.0))
+    (set! (matrix.z to) (f32x4 0.0 0.0 (/ far span) -1.0))
+    (set! (matrix.w to) (f32x4 0.0 0.0 (/ (* near far) span) 0.0))))
+
+;; And of an eye to which far is as big as near: it sees `high` of the
+;; scene from the bottom to the top, and `wide` times that across.
+(func (matrix-flat! [to i32] [high f32] [wide f32] [near f32] [far f32])
+  (let ([span (- near far)])
+    (set! (matrix.x to) (f32x4 (/ 2.0 (* high wide)) 0.0 0.0 0.0))
+    (set! (matrix.y to) (f32x4 0.0 (/ 2.0 high) 0.0 0.0))
+    (set! (matrix.z to) (f32x4 0.0 0.0 (/ 1.0 span) 0.0))
+    (set! (matrix.w to) (f32x4 0.0 0.0 (/ near span) 1.0))))

@@ -360,7 +360,10 @@ leave room between them.
   draws asks of its host's GPU and fonts. `shader`
   (`ggg/shader.schwa`): what a GPU has of its own for a shader's code,
   each by a name, and functions of vectors that are the GPU's there
-  and instructions on the CPU.
+  and instructions on the CPU. `matrix` (`ggg/matrix.schwa`): matrices
+  of four by four, which turn, move and size the things of a scene and
+  bring it to a screen as an eye sees it; made on the CPU, and read by
+  a shader through the same layout.
 - **40**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
   that draws them, which is functions of the same file.
 - **50**: `shell` (`ggg/shell.schwa`): the functions the module exports,
@@ -1460,6 +1463,22 @@ and the rest of what a GPU's pipeline has; a texture is read back
 (`gpu-read-texture`) and made of an image file (`gpu-image`); and a
 shader's run is timed by the GPU's own clock (`gpu-time`).
 `tests/meshes.schwa` does those.
+
+The frame on the screen has a depth for each pixel, and four samples
+to one, where its app says: `(gpu-frame 4 1)`. A shader that says
+`(depth less)` in its form is then held to the depths, and what is
+drawn has smooth edges; what draws the frame's records minds no depth.
+With a matrix of `ggg/matrix.schwa`, that is a scene of three ways:
+
+```scheme
+(matrix-perspective! m (/ pi 3.0) (/ w h) 0.1 100.0)
+(matrix-look-at! (+ m 64) eye at (f32x3 0.0 1.0 0.0))
+(matrix-times! (+ m 128) m (+ m 64))
+(gpu-write seen 0 (+ m 128) 16)         ; for the vertex function, which
+(draw-with slabs 2)                     ; says (matrix-apply view 0 at)
+```
+
+`tests/solid.schwa` draws two squares so, the far one last and behind.
 
 ### Paints of an app's own
 

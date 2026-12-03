@@ -422,6 +422,8 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 (gpu-pass-end)                                         ; counts by one
 (draw-with drawing count)               ; in the frame, on the screen
 (draw-with-by drawing indices from corners count)
+(gpu-frame 4 1)                         ; the screen's frame: 4 samples
+                                        ; to a pixel, and a depth each
 (fill-box 0.0 0.0 w h (shaded rings t w h 0.0))   ; a paint: any
                                         ; function of paint-of's kind
 ```
@@ -429,6 +431,29 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 A compute run, a pass and a write happen in the order they are said,
 ahead of the frame being drawn. Swap two buffers by binding them the
 other way round.
+
+**Three ways** (`ggg/matrix.schwa`). A matrix is four `f32x4` columns,
+64 bytes by the layout `matrix`. The CPU makes it in the module's
+memory and writes it to a buffer; a shader reads it by the same layout
+and takes its corners through it. A place is `(x y z 1)`, a way `(x y
+z 0)`; the eye looks down -z, y up; depths are 0 (near) to 1.
+
+```scheme
+(buffer m (* 3 (size-of matrix)))
+(matrix-perspective! m (/ pi 3.0) (/ w h) 0.1 100.0)   ; angle, w/h
+(matrix-look-at! (+ m 64) eye at (f32x3 0.0 1.0 0.0))  ; f32x3 each
+(matrix-times! (+ m 128) m (+ m 64))                   ; through the
+(gpu-write seen 0 (+ m 128) 16)                        ; second first
+;; in the vertex function, of (shader-memory view):
+(matrix-apply view 0 (f32x4 x y z 1.0))                ; its place
+(matrix-apply at v)                                    ; on the CPU
+```
+
+Also `matrix-identity!`, `matrix-move!`, `matrix-scale!`, `matrix-turn!
+to axis angle`, `matrix-transpose!`, `matrix-inverse!` (returns whether
+there is one), `matrix-flat!` (far as big as near), `matrix-copy!`. A
+shader that says `(depth less)` is held to the frame's depths once the
+app has said `(gpu-frame samples 1)`.
 
 ## 10. Fast code
 
