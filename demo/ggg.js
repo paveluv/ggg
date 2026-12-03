@@ -79,9 +79,18 @@ export async function boot(canvas, url, options = {}) {
   // with everything that the GPU has besides what every GPU has: a
   // shader says what it needs of that, and is refused by name where
   // the GPU has none of it
+  // and with buffers as big as it can have them
   const device = await adapter.requestDevice({
     requiredFeatures: [...adapter.features],
+    requiredLimits: {
+      maxBufferSize: adapter.limits.maxBufferSize,
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+    },
   });
+  // how many words the biggest buffer is that a shader may have
+  const mostWords = Math.min(0x7fffffff, Math.floor(Math.min(
+    device.limits.maxBufferSize, device.limits.maxStorageBufferBindingSize,
+  ) / 4));
   device.addEventListener('uncapturederror', (e) => {
     console.error(`ggg: the GPU refused something: ${e.error.message}`);
   });
@@ -155,6 +164,7 @@ export async function boot(canvas, url, options = {}) {
         },
         buffers: new Map(),             // the module's own, by number
         asked: [],                      // what it asked drawn by shaders
+        keeps: [],                      // and kept of the frame, once drawn
                                         // of its own, for its next frame
         drawing: [],                    // and for the frame it has
         shaders: [],                    // by their numbers
@@ -309,15 +319,19 @@ export async function boot(canvas, url, options = {}) {
           buffers: said.buffers.map(({ arrayStride, stepMode, attributes }) => (
             { arrayStride, stepMode, attributes })),
         },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: formats.map((f) => ({
-            format: f, writeMask: said.write,
-            // whole numbers are put where they are drawn as they are
-            ...(said.blend && !/int$/.test(f) ? { blend: said.blend } : {}),
-          })),
-        },
+        // with no color to draw on, no pixel is colored: the depths
+        // are the corners' own
+        ...(formats.length ? {
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: formats.map((f) => ({
+              format: f, writeMask: said.write,
+              // whole numbers are put where they are drawn as they are
+              ...(said.blend && !/int$/.test(f) ? { blend: said.blend } : {}),
+            })),
+          },
+        } : {}),
         primitive: {
           topology: said.topology, cullMode: said.cull, frontFace: said.front,
           // where the GPU has it: what is nearer or farther than it
@@ -815,7 +829,10 @@ export async function boot(canvas, url, options = {}) {
       // volume; so many levels, each half the one before; and so many
       // samples to a pixel. It is all that its format lets it be: one
       // that shaders sample, that is drawn on, that shaders write.
-      texture(id, kind, w, h, deep, levels, samples, volume) {
+      // "screen" is the format of the frame on the screen, whichever
+      // that is here.
+      texture(id, named, w, h, deep, levels, samples, volume) {
+        const kind = named === 'screen' ? format : named;
         const depth = /^depth|^stencil/.test(kind);
         const drawable = depth
           || !/snorm|rgb9e5|^bc|^etc|^eac|^astc/.test(kind);
@@ -862,8 +879,9 @@ export async function boot(canvas, url, options = {}) {
       // `clear` is -1, when it is drawn over as it is.
       pass(color, layer, level, depth, clear) {
         of.pass = {
-          colors: [{ id: color, layer, level }], depth, clear, resolve: 0,
-          draws: [],
+          // with 0 for the color it draws on a depth texture alone
+          colors: color ? [{ id: color, layer, level }] : [], depth, clear,
+          resolve: 0, draws: [],
         };
       },
       // One more texture that the pass draws on, at a level of a layer
@@ -966,12 +984,14 @@ export async function boot(canvas, url, options = {}) {
           if (d.by === undefined) continue;
           const own = of.shaders[d.by];
           if (!own || own.computes || own.broken || d.count < 1) continue;
-          if (own.said.targets !== colors.length) {
+          // where there is no color to give, a shader's are not asked
+          if (colors.length && own.said.targets !== colors.length) {
             throw new Error(`a shader gives ${own.said.targets} colors, and `
                             + `its pass draws on ${colors.length} textures`);
           }
           const pipeline = pipelineOf(
-            own, colors.map((c) => c.format), depth?.format, colors[0].samples);
+            own, colors.map((c) => c.format), depth?.format,
+            (colors[0] ?? depth).samples);
           drawing.setPipeline(pipeline);
           drawing.setBindGroup(0, bound(of, own, pipeline));
           drawn(drawing, of, own, d);
@@ -992,6 +1012,13 @@ export async function boot(canvas, url, options = {}) {
         framing.samples = samples >= 4 ? 4 : 1;
         framing.depth = !!depth;
       },
+      // Once the frame that is being made is drawn, a part of it is
+      // copied to a texture, one of the format "screen": the part that
+      // is as big as the texture, with its corner at (x, y), counted
+      // in the screen's own pixels and kept within the screen.
+      frameKeep(id, x, y) {
+        of.keeps.push({ id, x, y });
+      },
       // with the frame that is being drawn, once the first `after` of
       // its records are: `count` rectangles, by a shader that draws
       draw(by, count, after) {
@@ -1000,6 +1027,10 @@ export async function boot(canvas, url, options = {}) {
       // the same, of things whose corners a buffer numbers
       drawBy(by, indices, from, corners, count, after) {
         of.asked.push({ by, indices, from, corners, count, after });
+      },
+      // and of as many as a buffer says, at its word `at`
+      drawFrom(by, indices, counts, at, after) {
+        of.asked.push({ by, indices, counts, at, count: 1, after });
       },
       // runs at once, and so ahead of the frame that is being drawn
       // `deep` is 1 of a grid of two ways. With `counts`, a buffer,
@@ -1083,6 +1114,7 @@ export async function boot(canvas, url, options = {}) {
   // new, or nothing; `view` is the part of the screen that it is drawn
   // in, as [x, y, w, h] in device pixels, or nothing for the whole of
   // it.
+  const kept = [];              // the copies that a frame ends with
   function draw(frame, clear) {
     const channel = (shift) => ((clear >>> shift) & 255) / 255;
     const target = frameTarget();
@@ -1186,8 +1218,30 @@ export async function boot(canvas, url, options = {}) {
     }
     state.frames++;
     state.records = count;
+    // the parts of it that were asked for, as textures
+    for (const f of frame) {
+      for (const k of layer(f.name).keeps.splice(0)) {
+        const to = seen && layer(f.name).buffers.get(k.id);
+        if (!to) continue;
+        if (to.format !== format || to.samples > 1) {
+          console.error('ggg: a part of the frame is kept in a texture of '
+                        + 'the format "screen", of one sample to a pixel');
+          continue;
+        }
+        const w = Math.min(to.texture.width, target.width);
+        const h = Math.min(to.texture.height, target.height);
+        const within = (at, most) => Math.max(0, Math.min(most, at | 0));
+        kept.push([
+          { texture: target, origin: [
+            within(k.x, target.width - w), within(k.y, target.height - h),
+          ] },
+          { texture: to.texture }, [w, h],
+        ]);
+      }
+    }
     if (!seen) return;
     pass.end();
+    for (const copy of kept.splice(0)) encoder.copyTextureToTexture(...copy);
     const reading = reader && readBack(encoder, target);
     device.queue.submit([encoder.finish()]);
     reading?.();
@@ -1327,6 +1381,8 @@ export async function boot(canvas, url, options = {}) {
         },
         time: (by) => gpuOf('app').time(by),
         frame: (samples, depth) => gpuOf('app').frame(samples, depth),
+        'frame-keep': (id, x, y) => gpuOf('app').frameKeep(id, x, y),
+        'most-words': () => mostWords,
         free: (id) => gpuOf('app').free(id),
         bind: (name, id) => gpuOf('app').bind(string(name), id),
         compute: (by, across, down, a, b, c, d) =>
@@ -1337,6 +1393,7 @@ export async function boot(canvas, url, options = {}) {
           by, 0xffffffff, 0xffffffff, 0xffffffff, [a, b, c, d], counts, at),
         draw: (by, count, after) => gpuOf('app').draw(by, count, after),
         'draw-by': (...what) => gpuOf('app').drawBy(...what),
+        'draw-from': (...what) => gpuOf('app').drawFrom(...what),
         'pass-draw-by': (...what) => gpuOf('app').passDrawBy(...what),
         'pass-draw-from': (...what) => gpuOf('app').passDrawFrom(...what),
         'pass-view': (...what) => gpuOf('app').passView(...what),
@@ -1462,7 +1519,7 @@ export async function boot(canvas, url, options = {}) {
       };
     });
     worker.postMessage({
-      module, memory, stepped: !!options.stepped,
+      module, memory, stepped: !!options.stepped, mostWords,
       // where the tree's files are, for a module that reads them
       files: new URL(options.files ?? '..', import.meta.url).href,
     });
@@ -1572,7 +1629,15 @@ export async function boot(canvas, url, options = {}) {
   } else {
     const frame = (t) => {
       app.frame(t);
-      if (!state.stopped) requestAnimationFrame(frame);
+      if (state.stopped) return;
+      // with no screen to show a frame on, nothing holds the next one
+      // back until the GPU has done this one's work: so that is waited
+      // for, or what an app asks of the GPU each frame would pile up,
+      // and what it asks to read would never come
+      if (options.headless) {
+        device.queue.onSubmittedWorkDone()
+          .then(() => requestAnimationFrame(frame));
+      } else requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
   }

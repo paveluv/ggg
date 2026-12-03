@@ -10,9 +10,10 @@
 (library (ggg gpu)
   (layer 30)
   (export gpu-shading gpu-submit font-load font-reset
-          gpu-buffer gpu-write gpu-read gpu-free gpu-bind gpu-bind-to
+          gpu-buffer gpu-most-words gpu-write gpu-read gpu-free gpu-bind
+          gpu-bind-to
           gpu-compute gpu-compute-deep gpu-compute-by gpu-draw gpu-draw-by
-          gpu-time gpu-frame
+          gpu-draw-from gpu-time gpu-frame gpu-frame-keep
           gpu-texture gpu-texture-of gpu-paint gpu-mips gpu-read-texture
           gpu-image
           gpu-pass gpu-pass-on gpu-pass-also gpu-pass-also-on
@@ -55,6 +56,10 @@
 ;; Makes a buffer of so many words of 32 bits, all 0, and returns its
 ;; number, which is not 0.
 (host-func (gpu-buffer [words i32]) -> i32 "gpu" "buffer")
+
+;; How many words the biggest buffer is that this GPU lets a shader
+;; have: what is asked of gpu-buffer beyond it is no buffer at all.
+(host-func (gpu-most-words) -> i32 "gpu" "most-words")
 
 ;; Writes `words` words from `from`, in the module's memory, to a
 ;; buffer, at its word `at` and on.
@@ -115,6 +120,13 @@
                         [count i32] [after i32])
   "gpu" "draw-by")
 
+;; And of as many as a buffer says, at its word `at`, which a shader may
+;; have written there: four words, or five where `indices` is a buffer,
+;; as gpu-pass-draw-from has them.
+(host-func (gpu-draw-from [shader i32] [indices i32] [counts i32] [at i32]
+                          [after i32])
+  "gpu" "draw-from")
+
 ;; Says how the frame on the screen is drawn from here on: with so many
 ;; samples to a pixel, 1 or 4, the edges of what is drawn being smooth
 ;; with four; and, if `depth` is not 0, with a depth for each pixel,
@@ -122,6 +134,18 @@
 ;; less) in its form is held to and leaves its own in. What draws the
 ;; frame's records minds no depth and leaves none.
 (host-func (gpu-frame [samples i32] [depth i32]) "gpu" "frame")
+
+;; Keeps a part of the frame that is being made, once all of it is
+;; drawn, in a texture: the part that is as big as the texture, with
+;; its corner at (x, y), counted in the screen's own pixels, of which
+;; a logical one is gfx-scale; it is kept within the screen. The
+;; texture is one of the format "screen", the screen's own, whichever
+;; that is, and of one sample to a pixel: (gpu-texture "screen" 64 64).
+;; A shader samples it in a later frame, as it does any texture: so a
+;; frame is made of the one before it, or a part of the screen shown
+;; many times as big.
+(host-func (gpu-frame-keep [texture i32] [x i32] [y i32])
+  "gpu" "frame-keep")
 
 ;; Asks that a shader's next run be timed by the GPU's own clock: how
 ;; long it took comes later, to the shell's hook (app-timed shader ms),
@@ -231,6 +255,8 @@
 
 ;; Begins a pass that draws on a level of a layer of a texture, with a
 ;; depth for each pixel in the texture `depth`, or none if that is 0.
+;; With 0 for the color it draws on the depth texture alone, and no
+;; pixel is colored: what a light sees, for the shadows it casts.
 ;; What is there is cleared first, the colors to `clear`, a color, and
 ;; the depths to the farthest; if `clear` is -1 it is drawn over.
 (host-func (gpu-pass-on [color i32] [layer i32] [level i32] [depth i32]

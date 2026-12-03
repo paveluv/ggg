@@ -2866,6 +2866,8 @@
         (let ([if (op-on op-if test)]
               [(a b) (part-row (word bodies i) t "case")])
           (set! (instr.a if) (block-word t))
+          ;; a vector's lanes are kept with what leaves it
+          (when (lanes-type? t) (set! (instr.type if) t))
           (set! (instr.body if) a)
           (when rest
             (set! (instr.count if) 1)

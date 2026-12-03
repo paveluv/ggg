@@ -439,6 +439,13 @@ const cases = [
         (if (v128.any_true (< a (f32x3 b)))
             (lane (v128.bitselect a (f32x3 0.0) (>= a (f32x3 b))) 1)
             (f32 (lane (lanes b 2 0) 1)))))${stages}`, 'select('],
+  ['a case of few keys leaves a vector, by a test each', null,
+   `(func (shade) -> f32 (lane (pick 2) 1))
+    (func (pick [k i32]) -> f32x3
+      (case k
+        [(1) (f32x3 1.0 0.0 0.0)]
+        [(2) (f32x3 0.0 1.0 0.0)]
+        [else (f32x3 0.0)]))${stages}`, ': vec3f;'],
   ['a case of keys that are close is the GPU\'s own switch', null,
    `(func (shade) -> f32 (pick 3))
     (func (pick [k i32]) -> f32

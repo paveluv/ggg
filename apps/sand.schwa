@@ -1,0 +1,1137 @@
+;;; apps/sand.schwa — a box of sand on the GPU, to pour things into. The
+;;; box is 64 cells each way as it begins, and a cell holds nothing, or
+;;; a grain of sand, a drop of water, a stone, a leaf, a flame or a
+;;; puff of steam. Sand falls and piles up; water falls and finds its
+;;; level; a leaf grows where it is watered, and burns; a flame boils
+;;; water to steam, which rises and, at the top, rains.
+;;;
+;;; The pointer points into the box, and holding its button pours what
+;;; is chosen there: 1 sand, 2 water, 3 stone, 4 leaves, 5 fire, 0 takes
+;;; away. The arrows turn the box, as A, D, W and S do, the wheel looks
+;;; closer, and Space begins again. + and - make the box twice as many
+;;; cells each way, and half: from 16 to 512, as far as the GPU's
+;;; memory goes, to see how big a box it can keep up with.
+;;;
+;;; It is a test to be made by hand as well. Return goes through its
+;;; checks, one after another, and Backspace goes back: each says what
+;;; to do and what is then to be seen, so that whoever runs it on a GPU
+;;; of their own can tell whether it does what was meant. M, H, P and
+;;; L are for those: the samples of a pixel, the shadows, and the
+;;; cells' steps, each put off and on, and a glass that shows the
+;;; frame's pixels about the pointer, each many times as big.
+;;;
+;;; The CPU has none of the cells. Each frame it writes how the eye sees
+;;; the box and where the pointer is, and has shaders do the rest:
+;;;
+;;;   aiming    one cell: goes along the pointer's ray, from cell to
+;;;             cell, to the first thing it meets;
+;;;   pouring   a few cells: lets fall what is chosen, about there;
+;;;   falling   a cell for each block of two cells each way, of a grid
+;;;             of three ways: what is in a block changes places, by
+;;;             its weight, in words that the run has to itself. The
+;;;             blocks are laid one way and another in turn, so that
+;;;             no two runs ever go to one cell, and nothing is lost;
+;;;   listing   a cell for each cell of the box: one that is seen is
+;;;             added to a list, by a count that every run adds to at
+;;;             once. Sixty-four of them, a group, share a memory and
+;;;             wait for each other, and one of them then adds what
+;;;             the group holds of each thing to a tally;
+;;;   and what draws: a cube for each cell of the list, as many as the
+;;;   count says, which only the GPU knows, its corners numbered by a
+;;;   buffer and read from another; first as the sun sees them, for
+;;;   their shadows, and then as the eye does, on the screen's frame,
+;;;   which has a depth and four samples for each pixel;
+;;;   and the glass: a part of the frame, kept as a texture once the
+;;;   frame is drawn, and shown in the next.
+;;;
+;;; How big the box is the shaders read from the rules, as a power of
+;;; two: a cell's place is shifted to its address, and no shader is
+;;; made again when the box is.
+
+(module (apps sand)
+  (import (ggg base) (ggg math) (ggg gpu) (ggg shader) (ggg matrix)
+          (ggg gfx) (ggg shell)))
+
+(const shadow-side 2048)                ; texels of what the sun sees
+(const glass-side 48)                   ; and of what the glass shows
+(const list-most 4194304)               ; the most cells that are drawn
+
+;; What a cell holds, the low byte of its word; the byte over that is a
+;; grain's own shade. `wall` is what is outside the box.
+(consts 0 air sand water stone leaf fire steam wall)
+
+(shader-memory world)                   ; a word for each cell
+(shader-memory rules (uniform 56))      ; what the CPU says, a frame
+(shader-memory aim)                     ; where the pointer points
+(shader-memory list)                    ; the cells that are seen
+(shader-memory draws)                   ; and how many, as a draw is told
+(shader-memory tally)                   ; how many cells hold each thing
+(shader-memory eight (own 8))           ; a run's own words
+(shader-memory group-has (group 64))    ; what a group's cells hold
+(shader-texture shade depth (compare less) linear)
+(shader-texture grain mips repeat)
+(shader-texture glass nearest)          ; what the glass shows, a texel
+                                        ; for each pixel
+
+;; The rules: how the eye sees the box and how the sun does, each a
+;; matrix; where the eye is and the way the pointer points from it; the
+;; way to the sun; the time, the frame's number, what is chosen, and
+;; whether it is being poured; whether there are shadows; how many
+;; cells the box is along an edge, a power of two, and which; the most
+;; cells that are listed; and the screen's size, with where on it the
+;; glass is.
+(layout rule
+  [see (bytes 64)] [sun (bytes 64)]
+  [eye f32x4] [ray f32x4] [light f32x4]
+  [time f32] [frame i32] [thing i32] [pouring i32]
+  [shadowed i32] [side i32] [bits i32] [most i32]
+  [screen f32x4])
+
+(const see-at 0)
+(const sun-at 64)
+
+;; Where the pointer points: the empty cell before what it meets, three
+;; numbers; whether it meets anything; and the cell that it meets.
+(layout aimed [x i32] [y i32] [z i32] [hit i32]
+  [into-x i32] [into-y i32] [into-z i32] [spare i32])
+
+;;; ---------------------------------------------------------------- cells
+
+(func inline (kind-of [word i32]) -> i32
+  (bit-and word 255))
+
+;; How many cells the box is along an edge; and how many times as
+;; many as the 64 that it begins with, 1 at the least.
+(func inline (edge) -> i32
+  (rule.side rules 0))
+
+(func inline (coarse) -> i32
+  (max 1 (shr (rule.side rules 0) 6)))
+
+(func inline (inside? [x i32] [y i32] [z i32]) -> i32
+  (and (<u x (edge)) (<u y (edge)) (<u z (edge))))
+
+;; A cell's number, across, then away, then up; and its address in the
+;; world.
+(func inline (cell-of [x i32] [y i32] [z i32]) -> i32
+  (+ x (shl (+ z (shl y (rule.bits rules 0))) (rule.bits rules 0))))
+
+(func inline (cell-at [x i32] [y i32] [z i32]) -> i32
+  (shl (cell-of x y z) 2))
+
+;; A number scrambled, the same each time.
+(func (scramble [n i32]) -> i32
+  (let ([a (* (bit-xor n (shr-u n 15)) 2246822519)]
+        [b (* (bit-xor a (shr-u a 13)) 3266489917)])
+    (bit-xor b (shr-u b 16))))
+
+;; How heavy a thing is, of those that move: what is heavier goes under
+;; what is lighter. -1 of what stays where it is.
+(func (heavy [kind i32]) -> i32
+  (case kind
+    [(steam) 0]
+    [(fire) 1]
+    [(air) 2]
+    [(water) 3]
+    [(sand) 4]
+    [else -1]))
+
+;;; ---------------------------------------------------------------- beginning
+
+;; The box as it begins: a floor of stone that rises to one side, with
+;; a hollow in it; leaves at the hollow's rim; a cloud of sand and one
+;; of water, let go from above.
+;; It is the same in a box of any size, a cell of a bigger one being a
+;; part of a cell of this.
+(func (seed-cell [x i32] [y i32] [z i32])
+  (let ([fine (/ 64.0 (f32 (edge)))]
+        [fx (* (f32 x) (/ 64.0 (f32 (edge))))]
+        [fy (* (f32 y) (/ 64.0 (f32 (edge))))]
+        [fz (* (f32 z) (/ 64.0 (f32 (edge))))]
+        [r (scramble (+ x (* 131 z) (* 17161 y)))]
+        [ground (+ 3.0 (* 0.28 fx)
+                   (* 2.5 (sin (* 0.21 fz)) (cos (* 0.17 fx))))]
+        [dx (- fx 22.0)]
+        [dz (- fz 34.0)]
+        [bowl (- 13.0 (sqrt (+ (* dx dx) (* dz dz))))]
+        [floor (if (> bowl 0.0) (min ground (max 2.0 (- ground bowl))) ground)]
+        [kind (cond
+                [(< fy floor) stone]
+                [(and (< fy (+ floor fine)) (> bowl -3.0) (< bowl 0.0)
+                      (= (bit-and r 3) 0))
+                 leaf]
+                [(and (> fy 40.0) (< fy 58.0) (> fx 34.0) (< fx 54.0)
+                      (> fz 8.0) (< fz 28.0) (bit-and r 4))
+                 sand]
+                [(and (> fy 44.0) (< fy 56.0) (> fx 12.0) (< fx 30.0)
+                      (> fz 24.0) (< fz 44.0) (bit-and r 8))
+                 water]
+                [else air])])
+    (i32.store world (cell-at x y z)
+               (bit-or kind (shl (bit-and (shr-u r 8) 255) 8)))))
+
+(shader seeding seed-cell (group 4 4 4))
+
+;;; ---------------------------------------------------------------- aiming
+;;; Along the pointer's ray, from the eye: where it comes into the box,
+;;; and then from a cell to the next that the ray is in, to the first
+;;; that is not empty, or out of the box again.
+
+(func (aim-cell [x i32] [y i32])
+  (let ([o (lanes (rule.eye rules 0) 0 1 2)]
+        ;; no way is quite along a cell's side
+        [d (+ (lanes (rule.ray rules 0) 0 1 2) (f32x3 0.00001 0.00002 0.00003))]
+        [inv (/ (f32x3 1.0) d)]
+        [t0 (* (- (f32x3 0.0) o) inv)]
+        [t1 (* (- (f32x3 (f32 (edge))) o) inv)]
+        [low (min t0 t1)]
+        [high (max t0 t1)]
+        [enter (max (lane low 0) (lane low 1) (lane low 2) 0.0)]
+        [leave (min (lane high 0) (lane high 1) (lane high 2))]
+        [hit 0]
+        [px 0] [py 0] [pz 0])
+    (when (< enter leave)
+      (let ([p (+ o (* d (+ enter 0.001)))]
+            [cx (clamp-cell (lane p 0))]
+            [cy (clamp-cell (lane p 1))]
+            [cz (clamp-cell (lane p 2))]
+            [sx (if (> (lane d 0) 0.0) 1 -1)]
+            [sy (if (> (lane d 1) 0.0) 1 -1)]
+            [sz (if (> (lane d 2) 0.0) 1 -1)]
+            ;; how far along the ray the next cell is, each way
+            [tx (* (- (f32 (+ cx (max sx 0))) (lane o 0)) (lane inv 0))]
+            [ty (* (- (f32 (+ cy (max sy 0))) (lane o 1)) (lane inv 1))]
+            [tz (* (- (f32 (+ cz (max sz 0))) (lane o 2)) (lane inv 2))]
+            [going 1])
+        ;; one that is full where the ray comes in is poured over
+        (set! px cx)
+        (set! py (min (- (edge) 1) (+ cy 1)))
+        (set! pz cz)
+        (for (step 0 (* 3 (edge)))
+          (when going
+            (cond
+              [(not (inside? cx cy cz))
+               ;; out again: by the floor, or a side, it points there
+               (set! hit (< cy (edge)))
+               (set! going 0)]
+              [(!= (kind-of (i32.load world (cell-at cx cy cz))) air)
+               (set! hit 1)
+               (set! going 0)]
+              [else
+               (set! px cx)
+               (set! py cy)
+               (set! pz cz)
+               (cond
+                 [(and (<= tx ty) (<= tx tz))
+                  (set! cx (+ cx sx))
+                  (set! tx (+ tx (abs (lane inv 0))))]
+                 [(<= ty tz)
+                  (set! cy (+ cy sy))
+                  (set! ty (+ ty (abs (lane inv 1))))]
+                 [else
+                  (set! cz (+ cz sz))
+                  (set! tz (+ tz (abs (lane inv 2))))])])))
+        (set! (aimed.into-x aim 0) (min (- (edge) 1) (max 0 cx)))
+        (set! (aimed.into-y aim 0) (min (- (edge) 1) (max 0 cy)))
+        (set! (aimed.into-z aim 0) (min (- (edge) 1) (max 0 cz)))))
+    (set! (aimed.x aim 0) px)
+    (set! (aimed.y aim 0) py)
+    (set! (aimed.z aim 0) pz)
+    (set! (aimed.hit aim 0) hit)))
+
+(func inline (clamp-cell [x f32]) -> i32
+  (min (- (edge) 1) (max 0 (i32 (floor x)))))
+
+(shader aiming aim-cell)
+
+;;; ---------------------------------------------------------------- pouring
+;;; What is chosen, let go about where the pointer points: sand and
+;;; water from a little above it, the rest where it is. Taking away
+;;; empties the cells about what the pointer meets.
+
+;; In a bigger box it is let go over more cells, and more of it, so
+;; that a stream is as wide to the eye.
+(func (pour-cell [x i32] [y i32])
+  (let ([thing (rule.thing rules 0)]
+        [wide (coarse)]
+        [r (scramble (+ x (* 1024 y) (* 977 (rule.frame rules 0))))]
+        [dx (- (rem-u (bit-and r 255) (+ (* 4 (coarse)) 1)) (* 2 (coarse)))]
+        [dz (- (rem-u (bit-and (shr-u r 8) 255) (+ (* 4 (coarse)) 1))
+               (* 2 (coarse)))]
+        [dy (- (rem-u (bit-and (shr-u r 16) 255) (+ (* 4 (coarse)) 1))
+               (* 2 (coarse)))]
+        [shade (shl (bit-and (shr-u r 24) 255) 8)])
+    (when (and (rule.pouring rules 0) (aimed.hit aim 0))
+      (cond
+        [(= thing air)
+         (let ([cx (+ (aimed.into-x aim 0) dx)]
+               [cy (+ (aimed.into-y aim 0) dy)]
+               [cz (+ (aimed.into-z aim 0) dz)])
+           (when (inside? cx cy cz)
+             (i32.store world (cell-at cx cy cz) air)))]
+        [else
+         (let ([falls (one-of thing sand water)]
+               [cx (+ (aimed.x aim 0) dx)]
+               [cy (+ (aimed.y aim 0)
+                      (if (one-of thing sand water)
+                          (+ (* 6 wide) dy)
+                          (max 0 dy)))]
+               [cz (+ (aimed.z aim 0) dz)])
+           ;; fewer of what stays where it is put
+           (when (and (or falls (< (+ x (* 8 wide y)) (* 20 wide wide)))
+                      (inside? cx cy cz)
+                      (= (kind-of (i32.load world (cell-at cx cy cz))) air))
+             (i32.store world (cell-at cx cy cz) (bit-or thing shade))))]))))
+
+(shader pouring pour-cell)
+
+;;; ---------------------------------------------------------------- falling
+;;; A block is two cells each way, eight of them, and a run has one
+;;; block to itself: it reads the eight into words of its own, has
+;;; them meet and change places there, and writes them back. A block
+;;; begins at an even cell or an odd one, each way, by the step's
+;;; number, so that what is at a block's edge one step is in the
+;;; middle of one the next. Of its eight, the first four are the
+;;; lower.
+
+(func (fall-cell [x i32] [y i32] [z i32] [with f32x4])
+  (let ([step (i32 (lane with 0))]
+        [bx (- (shl x 1) (bit-and step 1))]
+        [bz (- (shl z 1) (bit-and (shr step 1) 1))]
+        [by (- (shl y 1) (bit-and (shr step 2) 1))]
+        [r (scramble (+ x (* 131 z) (* 17161 y) (* 7919 step)))]
+        [fires 0]
+        [waters 0]
+        [leaves 0])
+    (for (k 0 8)
+      (let ([cx (+ bx (bit-and k 1))]
+            [cz (+ bz (bit-and (shr k 1) 1))]
+            [cy (+ by (shr k 2))]
+            [word (if (inside? cx cy cz)
+                      (i32.load world (cell-at cx cy cz))
+                      wall)])
+        (i32.store eight (shl k 2) word)
+        (case (kind-of word)
+          [(fire) (set! fires 1)]
+          [(water) (set! waters 1)]
+          [(leaf) (set! leaves 1)]
+          [else (nop)])))
+    ;; what they make of each other: fire and water are steam; a leaf
+    ;; by a flame is one, and by water, now and then, two; a flame
+    ;; with nothing to burn goes out; and steam at the top is rain
+    (for (k 0 8)
+      (let ([word (i32.load eight (shl k 2))]
+            [kind (kind-of (i32.load eight (shl k 2)))]
+            [shade (bit-and (i32.load eight (shl k 2)) -256)]
+            [dice (bit-and (shr-u r k) 31)]
+            [rare (bit-and (shr-u r (+ k 7)) 511)])
+        (cond
+          [(and (= kind fire) waters)
+           (i32.store eight (shl k 2) (bit-or steam shade))]
+          [(and (= kind water) fires (< dice 8))
+           (i32.store eight (shl k 2) (bit-or steam shade))]
+          [(and (= kind leaf) fires (not waters) (< dice 10))
+           (i32.store eight (shl k 2) (bit-or fire shade))]
+          [(and (= kind fire) (not leaves) (= dice 0))
+           (i32.store eight (shl k 2) air)]
+          [(and (= kind water) leaves (not fires) (= rare 1))
+           (i32.store eight (shl k 2) (bit-or leaf shade))]
+          [(and (= kind steam)
+                (or (and (>= by (- (edge) 4)) (< dice 3)) (= rare 0)))
+           (i32.store eight (shl k 2) (bit-or water shade))]
+          [else (nop)])))
+    ;; the heavier of two, one over the other, goes under: at once
+    ;; through nothing, and half as fast through water, or as steam
+    ;; and flames rise
+    (for (c 0 4)
+      (let ([under (i32.load eight (shl c 2))]
+            [over (i32.load eight (shl (+ c 4) 2))]
+            [under-heavy (heavy (kind-of (i32.load eight (shl c 2))))]
+            [over-heavy (heavy (kind-of (i32.load eight (shl (+ c 4) 2))))])
+        (when (and (>= under-heavy 0) (> over-heavy under-heavy)
+                   (or (= under-heavy 2) (bit-and (shr-u r (+ 12 c)) 1)))
+          (i32.store eight (shl c 2) over)
+          (i32.store eight (shl (+ c 4) 2) under))))
+    ;; and beside each other, across the block one way or the other:
+    ;; water, steam and flames spread into what is empty; and sand that
+    ;; rests in the upper four slides off to where there is nothing
+    ;; beside it and nothing under that
+    (let ([along (if (bit-and (shr-u r 16) 1) 1 2)])
+      (for (k 0 8)
+        (when (< k (bit-xor k along))
+          (let ([j (bit-xor k along)]
+                [a (i32.load eight (shl k 2))]
+                [b (i32.load eight (shl (bit-xor k along) 2))]
+                [ka (kind-of (i32.load eight (shl k 2)))]
+                [kb (kind-of (i32.load eight (shl (bit-xor k along) 2)))]
+                [coin (bit-and (shr-u r (+ 17 (shr k 1))) 1)]
+                [slips (!= (bit-and (shr-u r (+ 21 (shr k 1))) 3) 0)]
+                [change 0])
+            (when (and coin
+                       (or (and (one-of ka water fire steam) (= kb air))
+                           (and (one-of kb water fire steam) (= ka air))))
+              (set! change 1))
+            (when (and (>= k 4) slips)
+              (when (and (= ka sand) (gives? kb)
+                         (gives? (kind-of (i32.load eight (shl (- j 4) 2)))))
+                (set! change 1))
+              (when (and (= kb sand) (gives? ka)
+                         (gives? (kind-of (i32.load eight (shl (- k 4) 2)))))
+                (set! change 1)))
+            (when change
+              (i32.store eight (shl k 2) b)
+              (i32.store eight (shl j 2) a))))))
+    (for (k 0 8)
+      (let ([cx (+ bx (bit-and k 1))]
+            [cz (+ bz (bit-and (shr k 1) 1))]
+            [cy (+ by (shr k 2))])
+        (when (inside? cx cy cz)
+          (i32.store world (cell-at cx cy cz) (i32.load eight (shl k 2))))))))
+
+;; Whether a thing gives way to sand: what moves, and is lighter.
+(func (gives? [kind i32]) -> i32
+  (let ([h (heavy kind)])
+    (and (>= h 0) (< h 4))))
+
+(shader falling fall-cell (group 4 4 4))
+
+;;; ---------------------------------------------------------------- listing
+;;; The cells that are seen: one that holds something, with a side to
+;;; what is empty, or to what one sees through. Each takes a place in
+;;; the list by adding to the count, which is where a draw looks for
+;;; how many to draw. And the cells of a group say what they hold where
+;;; the group shares it, wait for each other, and one of them adds the
+;;; group's to the tally: one sum for sixty-four cells.
+
+(func (open? [x i32] [y i32] [z i32]) -> i32
+  (if (inside? x y z)
+      (one-of (kind-of (i32.load world (cell-at x y z))) air fire steam)
+      1))
+
+(func (list-cell [x i32] [y i32] [z i32])
+  (let ([me (shader-local-index)]
+        [kind (kind-of (i32.load world (cell-at x y z)))])
+    (i32.store group-has (shl me 2) kind)
+    (when (and (!= kind air)
+               (or (open? (+ x 1) y z) (open? (- x 1) y z)
+                   (open? x (+ y 1) z) (open? x (- y 1) z)
+                   (open? x y (+ z 1)) (open? x y (- z 1))))
+      (let ([n (i32.atomic.rmw.add draws 4 1)])
+        (when (< n (rule.most rules 0))
+          (i32.store list (shl n 2) (cell-of x y z)))))
+    (shader-workgroup-barrier)
+    (when (= me 0)
+      (for (k 0 8)
+        (i32.store eight (shl k 2) 0))
+      (for (i 0 64)
+        (let ([at (shl (bit-and (i32.load group-has (shl i 2)) 7) 2)])
+          (i32.store eight at (+ 1 (i32.load eight at)))))
+      (for (k 1 7)
+        (when (i32.load eight (shl k 2))
+          (drop (i32.atomic.rmw.add tally (shl k 2)
+                                    (i32.load eight (shl k 2)))))))))
+
+(shader listing list-cell (group 4 4 4))
+
+;; No more are drawn than the list has room for; and how many would
+;; be is told with the tally, in the word of what is empty.
+(func (cap-cell [x i32] [y i32])
+  (i32.store tally 0 (i32.load draws 4))
+  (i32.store draws 4 (min (i32.load draws 4) (rule.most rules 0))))
+
+(shader capping cap-cell)
+
+;;; ---------------------------------------------------------------- cubes
+;;; A cube for each cell of the list. Its corners are read from a
+;;; buffer by the GPU, a place and the way its side faces, and the
+;;; cell's number from the list, one for each cube.
+
+;; A place as the sun sees it: across and down what it sees, and how
+;; far off.
+(func (sun-place [p f32x3]) -> f32x3
+  (let ([c (matrix-apply rules sun-at (f32x4 p 1.0))])
+    (f32x3 (+ 0.5 (* 0.5 (lane c 0))) (- 0.5 (* 0.5 (lane c 1))) (lane c 2))))
+
+;; Where a corner of a cell's cube is, and the cell's word. A flame and
+;; a puff of steam are smaller than their cells.
+(func (cube-place [place f32x3] [cell i32]) -> (f32x3 i32)
+  (let ([word (i32.load world (shl cell 2))]
+        [size (if (one-of (kind-of (i32.load world (shl cell 2))) fire steam)
+                  0.55
+                  1.0)])
+    (values (+ (f32x3 (f32 (bit-and cell (- (edge) 1)))
+                      (f32 (shr-u cell (shl (rule.bits rules 0) 1)))
+                      (f32 (bit-and (shr-u cell (rule.bits rules 0))
+                                    (- (edge) 1))))
+               0.5 (* place size))
+            word)))
+
+;; A thing's color, a grain a little lighter or darker than the next.
+(func (color-of [word i32] [time f32]) -> f32x3
+  (let ([shade (+ 0.82 (* 0.36 (/ (f32 (bit-and (shr-u word 8) 255)) 255.0)))]
+        [flicker (+ 0.8 (* 0.5 (sin (+ (* 9.0 time) (f32 (shr-u word 8))))))])
+    (case (kind-of word)
+      [(sand) (* (f32x3 0.86 0.72 0.46) shade)]
+      [(water) (* (f32x3 0.16 0.42 0.82) (+ 0.9 (* 0.2 (- shade 0.82))))]
+      [(stone) (* (f32x3 0.46 0.47 0.52) shade)]
+      [(leaf) (* (f32x3 0.22 0.56 0.22) shade)]
+      [(fire) (* (f32x3 1.0 0.5 0.1) flicker)]
+      [else (f32x3 0.88 0.9 0.95)])))
+
+(func (cube-corner [corner i32] [which i32] [place f32x3] [normal f32x3]
+                   [cell i32])
+  -> (f32x4 f32x3 f32x3 f32x3 f32x3 i32)
+  (let ([(p word) (cube-place place cell)])
+    (values (matrix-apply rules see-at (f32x4 p 1.0))
+            p
+            normal
+            (color-of word (rule.time rules 0))
+            (sun-place p)
+            (kind-of word))))
+
+;; How much of the sun a place has: none where something is nearer to
+;; the sun than it is, unless the shadows are put off.
+(func (sunlit [lit f32x3]) -> f32
+  (let ([seen (shader-sample-compare shade (lanes lit 0 1)
+                                     (- (lane lit 2) 0.0015))])
+    (if (rule.shadowed rules 0) seen 1.0)))
+
+(func (cube-pixel [at f32x4] [where f32x3] [normal f32x3] [tint f32x3]
+                  [lit f32x3] [kind i32])
+  -> f32x4
+  (let ([sun (lanes (rule.light rules 0) 0 1 2)]
+        [seen (sunlit lit)]
+        [facing (* seen (max 0.0 (dot3 normal sun)))]
+        [light (+ 0.36 (* 0.14 (lane normal 1)) (* 0.7 facing))]
+        [to-eye (unit3 (- (lanes (rule.eye rules 0) 0 1 2) where))]
+        [glint (* seen
+                  (shader-pow (max 0.0 (dot3 (reflect3 (- sun) normal) to-eye))
+                              40.0))])
+    (case kind
+      [(fire) (f32x4 tint 1.0)]
+      [(steam) (f32x4 (* tint (+ 0.75 (* 0.25 facing))) 1.0)]
+      [(water) (f32x4 (+ (* tint light) (* 0.6 glint)) 1.0)]
+      [else (f32x4 (* tint light) 1.0)])))
+
+(shader cubes cube-corner cube-pixel
+  (flat normal tint) (blend none) (depth less) (cull back)
+  (vertices corners 24 place float32x3 0 normal float32x3 12)
+  (instances list 4 cell sint32 0))
+
+;; The same cubes as the sun sees them: their depths, and no colors.
+(func (shadow-corner [corner i32] [which i32] [place f32x3] [normal f32x3]
+                     [cell i32])
+  -> f32x4
+  (let ([(p word) (cube-place place cell)])
+    (matrix-apply rules sun-at (f32x4 p 1.0))))
+
+(func (shadow-pixel [at f32x4]) -> f32x4
+  (f32x4 0.0))
+
+(shader shadows shadow-corner shadow-pixel
+  (blend none) (depth less) (bias 2 2.0 0.0)
+  (vertices corners 24 place float32x3 0 normal float32x3 12)
+  (instances list 4 cell sint32 0))
+
+;;; ---------------------------------------------------------------- the table
+;;; What the box stands on: boards, with a line between them that is
+;;; as thin as a pixel however far off, and the shadows of what is in
+;;; the box.
+
+(func (table-corner [corner i32] [which i32]) -> (f32x4 f32x3 f32x3)
+  (let ([x (if (one-of corner 1 4 5) 1.0 0.0)]
+        [z (if (one-of corner 2 3 4) 1.0 0.0)]
+        [p (f32x3 (* (- (* 5.0 x) 2.0) (f32 (edge)))
+                  (* -0.0003 (f32 (edge)))
+                  (* (- (* 5.0 z) 2.0) (f32 (edge))))])
+    (values (matrix-apply rules see-at (f32x4 p 1.0)) p (sun-place p))))
+
+(func (table-pixel [at f32x4] [where f32x3] [lit f32x3]) -> f32x4
+  (let ([long (f32 (edge))]
+        ;; eight boards to the box's width, whatever its cells
+        [across (* (lanes where 0 2) (/ 8.0 (f32 (edge))))]
+        [wide (f32x2 (shader-fwidth-each across))]
+        [off (abs (- (f32x2 (shader-fract-each (- across 0.5))) 0.5))]
+        [line (- 1.0 (min 1.0 (/ (lane off 0) (lane wide 0))
+                          (/ (lane off 1) (lane wide 1))))]
+        [wood (lanes (shader-sample grain (* (lanes where 0 2) (/ 2.7 long)))
+                     0 1 2)]
+        [middle (- (lanes where 0 2) (* 0.5 long))]
+        [far (shader-smoothstep (* 0.9 long) (* 2.4 long) (length2 middle))]
+        [inside (and (> (lane lit 0) 0.0) (< (lane lit 0) 1.0)
+                     (> (lane lit 1) 0.0) (< (lane lit 1) 1.0))]
+        [seen (sunlit lit)]
+        [light (+ 0.5 (* 0.5 (if inside seen 1.0)))]
+        [board (* wood (- 1.0 (* 0.35 line)) light)])
+    (f32x4 (mix3 board (f32x3 0.13 0.14 0.2) far) 1.0)))
+
+(shader tables table-corner table-pixel (blend none) (depth less))
+
+;;; ---------------------------------------------------------------- edges
+;;; The box's twelve edges, as lines; and those of the cell that the
+;;; pointer points at, in the color of what is chosen.
+
+;; One end of an edge of a cube of side 1: 24 of them.
+(func (edge-end [corner i32]) -> f32x3
+  (let ([t (f32 (bit-and corner 1))]
+        [i (f32 (bit-and (shr corner 1) 1))]
+        [j (f32 (bit-and (shr corner 2) 1))])
+    (case (shr corner 3)
+      [(0) (f32x3 t i j)]
+      [(1) (f32x3 i t j)]
+      [else (f32x3 i j t)])))
+
+(func (box-corner [corner i32] [which i32]) -> (f32x4 f32x4)
+  (values (matrix-apply rules see-at
+                        (f32x4 (* (edge-end corner) (f32 (edge))) 1.0))
+          (f32x4 0.55 0.6 0.7 0.55)))
+
+(func (mark-corner [corner i32] [which i32]) -> (f32x4 f32x4)
+  (let ([cell (f32x3 (f32 (aimed.x aim 0)) (f32 (aimed.y aim 0))
+                     (f32 (aimed.z aim 0)))]
+        [big (f32 (coarse))]
+        ;; a cube a little bigger than the cell, and after its edges a
+        ;; line from the cell up to where what falls is let go
+        [p (if (< corner 24)
+               (+ cell 0.5 (* (- (edge-end corner) 0.5) (* 1.6 big)))
+               (+ cell (f32x3 0.5 (* big (if (= corner 24) 1.3 8.0)) 0.5)))]
+        [thing (rule.thing rules 0)]
+        [tint (if (= thing air)
+                  (f32x3 1.0 1.0 1.0)
+                  (color-of (bit-or thing (shl 255 8)) (rule.time rules 0)))])
+    ;; nowhere, where the pointer points at nothing
+    (values (if (aimed.hit aim 0)
+                (matrix-apply rules see-at (f32x4 p 1.0))
+                (f32x4 2.0 2.0 2.0 1.0))
+            (f32x4 (mix3 tint (f32x3 1.0 1.0 1.0) 0.45) 1.0))))
+
+(func (edge-pixel [at f32x4] [color f32x4]) -> f32x4
+  (f32x4 (* (lanes color 0 1 2) (lane color 3)) (lane color 3)))
+
+(shader boxes box-corner edge-pixel
+  (flat color) (corners 24) (shape lines) (depth less keep))
+
+(shader marks mark-corner edge-pixel
+  (flat color) (corners 26) (shape lines) (depth always keep))
+
+;;; ---------------------------------------------------------------- the glass
+;;; A part of the frame that was drawn last, the part about the
+;;; pointer, with each of its pixels many times as big: what the
+;;; screen's pixels are, to one who can't tell them apart. It is where
+;;; the rules say, by its left, its top, and how wide and high it is,
+;;; of a screen that is 2 each way.
+
+(func (glass-corner [corner i32] [which i32]) -> (f32x4 f32x2)
+  (let ([x (if (one-of corner 1 4 5) 1.0 0.0)]
+        [y (if (one-of corner 2 3 4) 1.0 0.0)]
+        [where (rule.screen rules 0)])
+    (values (f32x4 (+ (lane where 0) (* x (lane where 2)))
+                   (- (lane where 1) (* y (lane where 3)))
+                   0.0 1.0)
+            (f32x2 x y))))
+
+(func (glass-pixel [at f32x4] [uv f32x2]) -> f32x4
+  (let ([off (max (abs (- (lane uv 0) 0.5)) (abs (- (lane uv 1) 0.5)))]
+        [seen (shader-sample-level glass uv 0.0)])
+    (if (> off 0.492)
+        (f32x4 1.0 0.85 0.54 1.0)
+        (f32x4 (lanes seen 0 1 2) 1.0))))
+
+(shader glasses glass-corner glass-pixel (blend none) (depth always keep))
+
+;;; ---------------------------------------------------------------- the room
+;;; What is behind it all: a wall that is lighter toward the floor.
+
+(func (room [p f32x2] [with f32x4]) -> f32x4
+  (let ([down (/ (lane p 1) (lane with 0))])
+    (f32x4 (mix3 (f32x3 0.07 0.08 0.14) (f32x3 0.2 0.2 0.27)
+                 (shader-smoothstep 0.1 0.9 down))
+           1.0)))
+
+;;; ---------------------------------------------------------------- the app
+
+(var side i32 64)                       ; cells along an edge of the box,
+(var bits i32 6)                        ; which is 2 to this
+
+(var world-in i32 0)                    ; the buffers, by their numbers
+(var list-in i32 0)
+(var rules-in i32 0)
+(var draws-in i32 0)
+(var tally-in i32 0)
+(var numbers-in i32 0)
+(var shadow-map i32 0)
+(var glass-in i32 0)
+(var begins i32 1)                      ; the box is to begin again
+
+(var step i32 0)                        ; steps that the cells have taken
+(var frame i32 0)
+(var began f64 -1.0)
+(var clock f32 0.0)
+
+(var turn f32 0.9)                      ; how the box is turned, round
+(var tilt f32 0.5)                      ; and how far over it the eye is
+(var far f32 2.35)                      ; how far off, in boxes
+
+(var thing i32 sand)                    ; what is chosen
+(var pours i32 0)
+(var at-x f32 0.0)                      ; where the pointer is
+(var at-y f32 0.0)
+
+(var has-sand i32 0)                    ; what the tally last said
+(var has-water i32 0)
+(var has-leaf i32 0)
+(var has-cubes i32 0)                   ; and how many cells are seen
+(var rate i32 0)                        ; frames a second, and what it
+(var rate-frames i32 0)                 ; is counted from
+(var rate-since f64 0.0)
+(var timed-at f32 -1.0)                 ; when a step was last timed,
+(var read-at f32 -1.0)                  ; and the tally last asked for
+(var took f32 -2.0)                     ; how long a step took, on the GPU:
+                                        ; -1 if it tells no time, and -2
+                                        ; until it has said
+
+(var smooth i32 1)                      ; four samples to a pixel
+(var shadowed i32 1)
+(var paused i32 0)
+(var glassy i32 1)                      ; the glass is shown
+(var shown i32 0)                       ; the check that is shown
+
+;;; The checks, to be made by hand: for each, what to do, and what is
+;;; then to be seen, in two lines.
+
+(const checks 16)
+
+(data check-do i32
+  "Look at the box as it begins (Space begins it again)."
+  "Move the pointer over the box, and off it."
+  "Press 1, and hold the button with the pointer on the stone."
+  "Press 2, and pour onto the slope, above the hollow."
+  "Press 3, and pour a wall across the water's way; and some in the air."
+  "Press 4, and pour leaves at the water's edge. Then wait."
+  "Press 5, and hold it on the leaves; and then on the water."
+  "Press 0, and hold the button on anything."
+  "Press the arrows, or A, D, W and S; and turn the wheel."
+  "Point at a line of the box, watch the glass, and press M twice."
+  "Press H, and H again."
+  "Press P; pour sand; and press P again."
+  "Read the last line of the screen."
+  "Press + (or =) twice, and then - twice."
+  "Press L, and L again."
+  "Press Space.")
+
+(data check-see i32
+  "A box of thin lines on a table of boards. In it a floor of stone, \
+higher at one side, with a hollow, and leaves round it."
+  "A small cube of lines goes with the pointer, on the first thing under \
+it: stone, sand, the box's floor or its far sides."
+  "Sand falls from where the small cube's line ends, above it, and heaps \
+up with sloping sides, each grain its own shade."
+  "Water falls, runs down the slope, and lies level in the hollow, \
+glinting. Sand that is poured into it sinks."
+  "Stone stays where it is put, in the air too, and nothing moves it. \
+Water gathers behind the wall."
+  "Leaves stay where they are put. Where water touches them they grow, \
+slowly, into it."
+  "Flames flicker and rise, and go out. Leaves catch from each other and \
+burn away. Flames in water turn to white steam."
+  "It is taken away, stone and all: a hole about where the pointer points.")
+
+(data check-see-more i32
+  "Above it a cloud of sand and one of water, which fall: the sand to \
+a heap on the slope, the water to the hollow."
+  "A line stands up from it. Off the box both are gone. They are tinted \
+as what is chosen is: 1 to 5, and white for 0."
+  "It casts a shadow on the stone and the table. The number of sand, at \
+the top, grows as you pour."
+  "It is blue, and its shadow falls with it. The number of water, at the \
+top, grows as you pour."
+  "It is gray, and casts a shadow like the rest. No number counts it."
+  "The number of leaves, at the top, grows, and that of water gets less: \
+a leaf is made of a drop."
+  "The steam rises to the top of the box, and falls from there as rain. \
+The number of leaves gets less as they burn."
+  "The numbers at the top get less as what they count is taken.")
+
+(data check-rest i32
+  "Left and right turn the box, up and down tip it, the wheel brings \
+it nearer. The small cube still goes with the pointer."
+  "The shadows turn with the box: they lie away from the sun, which is \
+to the right of the box as it begins."
+  "In the glass, at the top right, after the first M: the line is steps, \
+a pixel all of its color or none. After the second: pixels in between."
+  "The glass is the frame's own pixels about the pointer, many times as \
+big. A pixel is four samples of what is drawn, or one."
+  "The first H: no shadows, on the table or the heaps. The second: they \
+are back."
+  "The shadows are what the sun sees, drawn first, and asked of for \
+every pixel."
+  "After the first P nothing falls: what is poured hangs in the air. \
+After the second it all falls."
+  "Turning the box, and the small cube, go on while it is stopped."
+  "How long one step of the cells takes the GPU, in millionths of a \
+second, a new number twice a second; or that it tells no time."
+  "The GPU's own clock, where it has one: no number is made up. After \
+it, how many frames are drawn in a second."
+  "Each + begins the box again with cells half as big, eight times as \
+many, and each - with cells twice as big: the second line says how many."
+  "From 16 each way to 512, if the GPU has room. A step takes longer, and \
+at some size fewer frames are drawn in a second."
+  "The glass goes, and comes back."
+  "It shows the frame drawn before this one: a part of the screen, kept \
+as a texture."
+  "The box is as it began, and the two clouds fall again."
+  "That is all of the checks.")
+
+;; What a check says: what to do, and the two lines of what is seen.
+(func (check-lines [k i32]) -> (i32 i32 i32)
+  (values (i32.load (+ check-do (shl k 2)))
+          (if (< k 8)
+              (i32.load (+ check-see (shl k 2)))
+              (i32.load (+ check-rest (shl (shl (- k 8) 1) 2))))
+          (if (< k 8)
+              (i32.load (+ check-see-more (shl k 2)))
+              (i32.load (+ check-rest (shl (+ (shl (- k 8) 1) 1) 2))))))
+
+(buffer rule-here (size-of rule))
+(buffer room-for (* 24 24 4))           ; a cube's corners, and more
+(buffer look (* 2 (size-of matrix)))
+(buffer words font-bytes)
+
+;; The cube that every cell is drawn as: for each of its six sides,
+;; four corners, each a place and the way the side faces; and six
+;; numbers, of the two triangles that the four make, which go round
+;; the other way to one who is behind them.
+(func (cube!)
+  (for (face 0 6)
+    (let ([axis (shr face 1)]
+          [way (if (bit-and face 1) -1.0 1.0)]
+          [second (rem (+ (shr face 1) 1) 3)]
+          [third (rem (+ (shr face 1) 2) 3)])
+      (for (k 0 4)
+        (let ([corner (+ room-for (* 24 (+ (* 4 face) k)))])
+          (memory.fill corner 0 24)
+          (f32.store (+ corner (shl axis 2)) (* 0.5 way))
+          (f32.store (+ corner (shl second 2))
+                     (* way (if (bit-and k 1) 0.5 -0.5)))
+          (f32.store (+ corner (shl third 2)) (if (bit-and k 2) 0.5 -0.5))
+          (f32.store (+ corner 12 (shl axis 2)) way)))))
+  (let ([corners (gpu-buffer (* 24 6))])
+    (gpu-write corners 0 room-for (* 24 6))
+    (gpu-bind-to "corners" corners))
+  (for (face 0 6)
+    (let ([six (+ room-for (* 24 face))]
+          [first (* 4 face)])
+      (i32.store six first)
+      (i32.store (+ six 4) (+ first 1))
+      (i32.store (+ six 8) (+ first 2))
+      (i32.store (+ six 12) (+ first 2))
+      (i32.store (+ six 16) (+ first 1))
+      (i32.store (+ six 20) (+ first 3))))
+  (set! numbers-in (gpu-buffer 36))
+  (gpu-write numbers-in 0 room-for 36))
+
+;; The boards of the table: a texture of streaks, painted here.
+(func (grain!)
+  (rng-seed! 7)
+  (for (y 0 24)
+    (let ([row (random-in 0.0 1.0)])
+      (for (x 0 24)
+        (let ([v (i32 (* 255.0 (+ 0.52 (* 0.2 row)
+                                  (* 0.1 (random-in 0.0 1.0)))))])
+          (i32.store (+ room-for (shl (+ x (* 24 y)) 2))
+                     (bit-or (i32 (* 1.0 (f32 v)))
+                             (shl (i32 (* 0.78 (f32 v))) 8)
+                             (shl (i32 (* 0.55 (f32 v))) 16)
+                             (shl 255 24)))))))
+  (let ([wood (gpu-texture-of "rgba8unorm" 24 24 1 4 1 0)])
+    (gpu-paint wood 0 0 room-for (* 24 24 4) 24 24)
+    (gpu-mips wood)
+    (gpu-bind grain wood)))
+
+;; The box begins again with the next frame, once the rules say how
+;; big it is.
+(func (begin!)
+  (set! begins 1))
+
+(func inline (cells) -> i32
+  (* side side side))
+
+;; Whether the GPU has room for a box of so many cells each way.
+(func (fits? [n i32]) -> i32
+  (and (>= n 16) (<= n 512) (<= (* n n n) (gpu-most-words))))
+
+;; A box of 2 to `to` cells each way, in place of the one there is: a
+;; word for each cell, and a list of those that are drawn.
+(func (resize! [to i32])
+  (when world-in
+    (gpu-free world-in)
+    (gpu-free list-in))
+  (set! bits to)
+  (set! side (shl 1 to))
+  (set! world-in (gpu-buffer (cells)))
+  (set! list-in (gpu-buffer (min (cells) list-most)))
+  (gpu-bind world world-in)
+  (gpu-bind list list-in)
+  (set! has-sand 0)
+  (set! has-water 0)
+  (set! has-leaf 0)
+  (set! has-cubes 0)
+  (when (>= took 0.0) (set! took -2.0))
+  (set! timed-at -1.0)
+  (set! read-at -1.0)
+  (begin!))
+
+(impl (app-init)
+  (font-init! words "sans-serif" 15.0 600)
+  (gpu-frame 4 1)
+  (set! rules-in (gpu-buffer (/ (size-of rule) 4)))
+  (set! draws-in (gpu-buffer 8))
+  (set! tally-in (gpu-buffer 8))
+  (set! shadow-map (gpu-texture "depth32float" shadow-side shadow-side))
+  (set! glass-in (gpu-texture "screen" glass-side glass-side))
+  (gpu-bind rules rules-in)
+  (gpu-bind draws draws-in)
+  (gpu-bind tally tally-in)
+  (gpu-bind aim (gpu-buffer 8))
+  (gpu-bind shade shadow-map)
+  (gpu-bind glass glass-in)
+  (cube!)
+  (grain!)
+  (resize! 6))
+
+(impl (app-frame [t f64])
+  (when (< began 0.0)
+    (set! began t)
+    (set! rate-since t))
+  (set! clock (f32 (/ (- t began) 1000.0)))
+  ;; frames a second, counted over half a second
+  (inc! rate-frames)
+  (when (>= (- t rate-since) 500.0)
+    (set! rate (i32 (+ 0.5 (/ (* 1000.0 (f64 rate-frames)) (- t rate-since)))))
+    (set! rate-frames 0)
+    (set! rate-since t)))
+
+;; Where the eye is, by how the box is turned; and what it looks at.
+(func (eye-place) -> (f32x3 f32x3)
+  (let ([(st ct) (sin-cos turn)]
+        [(se ce) (sin-cos tilt)]
+        [long (f32 side)]
+        [middle (* (f32x3 0.5 0.3 0.5) long)])
+    (values (+ middle (* (f32x3 (* ct ce) se (* st ce)) (* far long)))
+            middle)))
+
+;; The name of a thing that is poured.
+(func (name-of [thing i32]) -> i32
+  (case thing
+    [(sand) "sand"]
+    [(water) "water"]
+    [(stone) "stone"]
+    [(leaf) "leaves"]
+    [(fire) "fire"]
+    [else "nothing: it takes away"]))
+
+;; How many times as big the glass shows a pixel of the frame: a whole
+;; number of the screen's pixels, so that each is a square.
+(func (glass-times [h f32]) -> i32
+  (max 2 (i32 (/ (* (min 288.0 (* 0.4 h)) gfx-scale) (f32 glass-side)))))
+
+;; Where the glass's corner is on the screen, at a pixel of it, and how
+;; big it is.
+(func (glass-box [w f32] [h f32]) -> (f32 f32 f32)
+  (let ([big (/ (f32 (* glass-side (glass-times h))) gfx-scale)])
+    (values (/ (floor (* (- w big 16.0) gfx-scale)) gfx-scale)
+            (/ (floor (* 128.0 gfx-scale)) gfx-scale)
+            big)))
+
+(impl (app-draw [w f32] [h f32])
+  (let ([(eye middle) (eye-place)]
+        [long (f32 side)]
+        [(glass-x glass-y glass-big) (glass-box w h)]
+        ;; the sun is to the right of the box as it begins, and not
+        ;; high: shadows are long, and fall toward whoever looks
+        [sun (unit3 (f32x3 0.75 0.62 -0.3))]
+        [ahead (unit3 (- middle eye))]
+        [right (unit3 (cross3 ahead (f32x3 0.0 1.0 0.0)))]
+        [over (cross3 right ahead)]
+        ;; the eye sees a quarter of a turn from bottom to top: the
+        ;; pointer is so far across and up what it sees
+        [reach 0.41421357]
+        [across (* (- (/ (* 2.0 at-x) w) 1.0) reach (/ w h))]
+        [up (* (- 1.0 (/ (* 2.0 at-y) h)) reach)])
+    (matrix-perspective! look (/ pi 4.0) (/ w h) (/ long 64.0) (* 16.0 long))
+    (matrix-look-at! (+ look 64) eye middle (f32x3 0.0 1.0 0.0))
+    (matrix-times! rule-here look (+ look 64))
+    ;; the sun sees all of the box, and far as big as near
+    (matrix-flat! look (* 1.9 long) 1.0 (/ long 64.0) (* 4.0 long))
+    (matrix-look-at! (+ look 64) (+ middle (* sun (* 2.0 long))) middle
+                     (f32x3 0.0 1.0 0.0))
+    (matrix-times! (+ rule-here sun-at) look (+ look 64))
+    (set! (rule.eye rule-here) (f32x4 eye 1.0))
+    (set! (rule.ray rule-here)
+          (f32x4 (unit3 (+ ahead (* right across) (* over up))) 0.0))
+    (set! (rule.light rule-here) (f32x4 sun 0.0))
+    (set! (rule.time rule-here) clock)
+    (set! (rule.frame rule-here) frame)
+    (set! (rule.thing rule-here) thing)
+    (set! (rule.pouring rule-here) pours)
+    (set! (rule.shadowed rule-here) shadowed)
+    (set! (rule.side rule-here) side)
+    (set! (rule.bits rule-here) bits)
+    (set! (rule.most rule-here) (min (cells) list-most))
+    (set! (rule.screen rule-here)
+          (f32x4 (- (/ (* 2.0 glass-x) w) 1.0) (- 1.0 (/ (* 2.0 glass-y) h))
+                 (/ (* 2.0 glass-big) w) (/ (* 2.0 glass-big) h)))
+    (gpu-write rules-in 0 rule-here (/ (size-of rule) 4)))
+  (when begins
+    (set! begins 0)
+    (gpu-compute-deep seeding side side side 0.0 0.0 0.0 0.0))
+  ;; where the pointer points; what is poured there, over more cells
+  ;; of a bigger box; and two steps, a block being two cells each way,
+  ;; with one more for when they begin at an odd cell
+  (gpu-compute aiming 1 1 0.0 0.0 0.0 0.0)
+  (let ([wide (* 8 (max 1 (shr side 6)))])
+    (gpu-compute pouring wide wide 0.0 0.0 0.0 0.0))
+  (unless paused
+    ;; twice a second, however many frames that is
+    (when (>= (- clock timed-at) 0.5)
+      (set! timed-at clock)
+      (gpu-time falling))
+    (for (k 0 2)
+      (let ([blocks (+ (shr side 1) 1)])
+        (gpu-compute-deep falling blocks blocks blocks (f32 step)
+                          0.0 0.0 0.0))
+      (inc! step)))
+  ;; the cells that are seen, counted from none: a draw is told 36
+  ;; corners' numbers for each of them
+  (memory.fill room-for 0 32)
+  (i32.store room-for 36)
+  (gpu-write draws-in 0 room-for 5)
+  (gpu-write tally-in 0 (+ room-for 4) 7)
+  (gpu-compute-deep listing side side side 0.0 0.0 0.0 0.0)
+  (gpu-compute capping 1 1 0.0 0.0 0.0 0.0)
+  (when (>= (- clock read-at) 0.3)
+    (set! read-at clock)
+    (gpu-read tally-in 0 8))
+  ;; as the sun sees them, and then as the eye does
+  (gpu-pass 0 shadow-map 0)
+  (gpu-pass-draw-from shadows numbers-in draws-in 0)
+  (gpu-pass-end)
+  (fill-box 0.0 0.0 w h (shaded room h 0.0 0.0 0.0))
+  (draw-with tables 1)
+  (draw-with-from cubes numbers-in draws-in 0)
+  (draw-with boxes 1)
+  (draw-with marks 1)
+  (inc! frame)
+  (drop (draw-text 16.0 12.0
+                   (string-of "Sand: " (int has-sand) " of sand, "
+                              (int has-water) " of water, " (int has-leaf)
+                              " leaves; " (int (min has-cubes list-most))
+                              " cells are drawn"
+                              (str (if (> has-cubes list-most)
+                                       ", the most that can be"
+                                       "")))
+                   (rgb #xf4ead8) words))
+  (drop (draw-text 16.0 34.0
+                   (string-of "A box of " (int side) " cells each way, "
+                              (int (cells)) " in all. + makes it twice as "
+                              "many each way, - half")
+                   (alpha (rgb #xf4ead8) 0.75) words))
+  (drop (draw-text 16.0 56.0
+                   (string-of "Pouring " (str (name-of thing))
+                              ". Hold the button to pour. 1 sand, 2 water, "
+                              "3 stone, 4 leaves, 5 fire, 0 takes away")
+                   (alpha (rgb #xf4ead8) 0.75) words))
+  (drop (draw-text 16.0 78.0
+                   "Arrows or A, D, W and S turn the box, the wheel looks \
+closer, Space begins again"
+                   (alpha (rgb #xf4ead8) 0.55) words))
+  (drop (draw-text 16.0 100.0
+                   (string-of "M: " (int (if smooth 4 1))
+                              (str (if smooth " samples" " sample"))
+                              " to a pixel.  H: shadows "
+                              (str (if shadowed "on" "off")) ".  L: the glass "
+                              (str (if glassy "on" "off")) ".  P: the cells "
+                              (str (if paused "are stopped" "go")) ".")
+                   (alpha (rgb #xf4ead8) 0.55) words))
+  ;; the check that is shown, over a band that it can be read on
+  (let ([(do-it see more) (check-lines shown)])
+    (fill-box 0.0 (- h 122.0) w 122.0 (alpha (rgb #x05060a) 0.62))
+    (drop (draw-text 16.0 (- h 112.0)
+                     (string-of "Check " (int (+ shown 1)) " of " (int checks)
+                                " (Return: the next, Backspace: the one "
+                                "before).  " (str do-it))
+                     (rgb #xffd98a) words))
+    (drop (draw-text 16.0 (- h 88.0) see (rgb #xf4ead8) words))
+    (drop (draw-text 16.0 (- h 66.0) more (rgb #xf4ead8) words)))
+  (drop (draw-text 16.0 (- h 34.0)
+                   (string-of
+                     (str (cond
+                            [(>= took 0.0)
+                             (string-of "A step of the cells takes the GPU "
+                                        (int (i32 (* 1000.0 took)))
+                                        " millionths of a second.")]
+                            [(= took -1.0) "This GPU tells no time."]
+                            [else "The GPU has not said yet how long a step \
+takes."]))
+                     "  " (int rate) " frames a second.")
+                   (alpha (rgb #xf4ead8) 0.6) words))
+  ;; the glass: what the last frame had about the pointer; and this
+  ;; one's part there is kept for the next, once it is drawn
+  (when glassy
+    (let ([(x y big) (glass-box w h)]
+          [half (/ glass-side 2)])
+      (draw-with glasses 1)
+      (drop (draw-text x (+ y big 6.0)
+                       (string-of "A pixel " (int (glass-times h))
+                                  " times as big")
+                       (alpha (rgb #xf4ead8) 0.7) words))
+      (gpu-frame-keep glass-in (- (i32 (* at-x gfx-scale)) half)
+                      (- (i32 (* at-y gfx-scale)) half)))))
+
+;; What the tally said: how many cells hold each thing.
+(impl (app-read [id i32] [at i32] [from i32] [n i32])
+  (when (= id tally-in)
+    (set! has-sand (i32.load (+ from (shl sand 2))))
+    (set! has-water (i32.load (+ from (shl water 2))))
+    (set! has-leaf (i32.load (+ from (shl leaf 2))))
+    (set! has-cubes (i32.load from))))
+
+(impl (app-timed [shader i32] [ms f32])
+  (when (= shader falling) (set! took ms)))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (set! at-x x)
+  (set! at-y y)
+  (case what
+    [(pointer-down) (set! pours 1)]
+    [(pointer-up) (set! pours 0)]
+    [else (nop)]))
+
+(impl (app-wheel [dx f32] [dy f32])
+  (set! far (clamp (* far (+ 1.0 (* 0.0015 dy))) 1.1 5.0)))
+
+(impl (app-key [key i32] [mods i32])
+  (case key
+    [(key-left #\a #\A) (set! turn (+ turn 0.08))]
+    [(key-right #\d #\D) (set! turn (- turn 0.08))]
+    [(key-up #\w #\W) (set! tilt (clamp (+ tilt 0.05) 0.08 1.4))]
+    [(key-down #\s #\S) (set! tilt (clamp (- tilt 0.05) 0.08 1.4))]
+    ;; a box of twice as many cells each way, or half
+    [(#\+ #\=) (when (fits? (shl side 1)) (resize! (+ bits 1)))]
+    [(#\- #\_) (when (fits? (shr side 1)) (resize! (- bits 1)))]
+    [(#\l #\L) (set! glassy (not glassy))]
+    [(key-space) (begin!)]
+    [(key-return) (set! shown (min (- checks 1) (+ shown 1)))]
+    [(key-backspace) (set! shown (max 0 (- shown 1)))]
+    [(#\m #\M)
+     (set! smooth (not smooth))
+     (gpu-frame (if smooth 4 1) 1)]
+    [(#\h #\H) (set! shadowed (not shadowed))]
+    [(#\p #\P) (set! paused (not paused))]
+    [(#\1) (set! thing sand)]
+    [(#\2) (set! thing water)]
+    [(#\3) (set! thing stone)]
+    [(#\4) (set! thing leaf)]
+    [(#\5) (set! thing fire)]
+    [(#\0) (set! thing air)]
+    [else (nop)]))

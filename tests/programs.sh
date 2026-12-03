@@ -304,6 +304,24 @@ by a shader, and drawn on with depths, two at once"
   fi
   echo "the screen's frame has a depth for each pixel and four samples to \
 one, where its app says, and a matrix brings a scene to it"
+  # the box of sand (apps/sand.schwa), as it begins: its frame is read
+  # back for the table, the stone, the sand and the water, and its GPU
+  # is to have refused none of its shaders; its glass is to show the
+  # frame before, pixel for pixel; and a box of half as many cells
+  # each way is to begin as well. What it does from there is checked
+  # by hand, by the checks that it shows
+  node tools/run.mjs out/schwac.wasm apps/sand.schwa out/sand.wasm wgsl \
+    > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs sand out/sand.png \
+    --ms 500 --eval "$(cat tests/sand.js)" 2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] sand: ok"; then
+    echo "FAIL the box of sand, as it begins:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "the box of sand begins as it should: a table, stone, sand and \
+water, by shaders that the GPU takes; a part of a frame is kept as a \
+texture; and the box is made again of another size"
   echo "corners are numbered by a buffer and read from buffers, as many \
 are drawn and run as a buffer says, a stencil holds a draw to another's \
 pixels, and a texture and an image are read back"

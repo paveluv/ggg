@@ -14,7 +14,9 @@ one that you measure moves up.
 
 Other files: `README.md` (the stack, its reasons), `WEBASSEMBLY.md`
 (every feature of WebAssembly and how schwa writes it), `SHADERS.md`
-(every feature of a GPU, and what is still owed).
+(every feature of a GPU, and what is still owed). `apps/sand.schwa` is
+a whole app to read: a grid of three ways computed on the GPU, cubes
+drawn as many as a buffer says, shadows, and input by keys and mouse.
 
 ## 1. What it is
 
@@ -420,10 +422,16 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 (gpu-pass-draw-by drawing indices from corners count)  ; corners by a
 (gpu-pass-draw-from drawing indices counts at)         ; buffer's words;
 (gpu-pass-end)                                         ; counts by one
+(gpu-pass 0 depth 0)                    ; depths alone: what a light sees
 (draw-with drawing count)               ; in the frame, on the screen
 (draw-with-by drawing indices from corners count)
+(draw-with-from drawing indices counts at)  ; as many as a buffer says
 (gpu-frame 4 1)                         ; the screen's frame: 4 samples
                                         ; to a pixel, and a depth each
+(gpu-frame-keep (gpu-texture "screen" 64 64) x y)  ; a part of the frame
+                                        ; in a texture, once it is drawn
+(gpu-most-words)                        ; the biggest buffer there may be
+(gpu-free b)                            ; a buffer or a texture, gone
 (fill-box 0.0 0.0 w h (shaded rings t w h 0.0))   ; a paint: any
                                         ; function of paint-of's kind
 ```
@@ -454,6 +462,16 @@ to axis angle`, `matrix-transpose!`, `matrix-inverse!` (returns whether
 there is one), `matrix-flat!` (far as big as near), `matrix-copy!`. A
 shader that says `(depth less)` is held to the frame's depths once the
 app has said `(gpu-frame samples 1)`.
+
+`gpu-frame-keep` copies the part of the frame that is as big as the
+texture, with its corner at (x, y) in the screen's own pixels
+(`gfx-scale` of them to a logical one), after all of the frame is
+drawn: a shader samples it from the next frame on. The texture's
+format is `"screen"`, the screen's own, whichever that is. A buffer's
+size is a number as the app runs, so a world may be made again bigger:
+`gpu-free` the old, `gpu-buffer` the new, `gpu-bind` it; shaders read
+the size from a buffer of rules, and take it as a power of two to
+shift by in place of multiplying and dividing.
 
 ## 10. Fast code
 

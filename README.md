@@ -257,9 +257,12 @@ node tools/bench.mjs out/fireflies.wasm
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
   any, in the folder of its name: Fireflies, a game; Galaxy, which is
   there to work the processors; Boids, a flock on the GPU, with its
-  model beside it; Console, a session at a screen, with the compiler in
-  it; and Demos, the directory of them, which is what the page shows
-  first. A demo is added to it as a row of its table.
+  model beside it; Sand, a box to pour sand, water, leaves and fire
+  into, all of it cells on the GPU, from 16 each way to 512, which is
+  a test to make by hand as well: it shows what to do and what is then
+  to be seen, a check at a time; Console, a session at a screen, with
+  the compiler in it; and Demos, the directory of them, which is what
+  the page shows first. A demo is added to it as a row of its table.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
   browser's (`ggg.js`; `ggg-thread.js` for a thread of a module;
   `ggg-app.js` for a module that runs in a thread of its own, with
@@ -1387,7 +1390,9 @@ being drawn, with four numbers for a function that takes them. What a
 shader writes stays on the GPU, for the shaders after it: a paint
 reads it as it colors. `(gpu-read buffer at words)` asks for words of
 a buffer back: a GPU answers when its work is done, and they come
-later, to the shell's hook `app-read`, in the module's memory.
+later, to the shell's hook `app-read`, in the module's memory. A
+buffer is as big as the GPU lets one be, `(gpu-most-words)` words at
+the most, and `(gpu-free buffer)` gives one back.
 
 All of it can be said at the console, a statement at a time. The
 escape count of the Mandelbrot set is a function like any other, which
@@ -1468,6 +1473,10 @@ The frame on the screen has a depth for each pixel, and four samples
 to one, where its app says: `(gpu-frame 4 1)`. A shader that says
 `(depth less)` in its form is then held to the depths, and what is
 drawn has smooth edges; what draws the frame's records minds no depth.
+`(gpu-frame-keep texture x y)` keeps a part of the frame in a texture,
+once all of it is drawn, for the frames after it to sample: a glass
+that shows the screen's pixels many times as big, or a frame made of
+the one before.
 With a matrix of `ggg/matrix.schwa`, that is a scene of three ways:
 
 ```scheme

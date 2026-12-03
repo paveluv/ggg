@@ -28,6 +28,10 @@
   "Starlings over a lake at dusk, and falcons to send at them"
   "shaders that compute and draw"
 
+  "sand" "Sand"
+  "A box to pour sand, water, leaves and fire into, and checks to make"
+  "a scene of three ways, all on the GPU"
+
   "console" "Console"
   "Schwa typed a statement at a time, built and run as you go"
   "the compiler, a session")

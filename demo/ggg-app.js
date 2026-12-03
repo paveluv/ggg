@@ -41,6 +41,7 @@ const pane = { view: null, fresh: null, glyphs: null };
 // shaders that compute (ggg/gpu.schwa), in a layer: the page's thread
 // has the GPU, and is sent each in turn, ahead of the frame it is for.
 let buffers = 0;                // made so far, by any layer
+let mostWords = 0;              // the biggest buffer the GPU has, in words
 let within = null;              // the session that the app has, if any
 const gpuOf = (layer, memoryOf, text) => ({
   shading: () => 1,             // the page's GPU takes WGSL
@@ -75,6 +76,8 @@ const gpuOf = (layer, memoryOf, text) => ({
     },
   }),
   'draw-by': (...args) => postMessage({ gpu: { layer, op: 'drawBy', args } }),
+  'draw-from': (...args) =>
+    postMessage({ gpu: { layer, op: 'drawFrom', args } }),
   'pass-draw-by': (...args) =>
     postMessage({ gpu: { layer, op: 'passDrawBy', args } }),
   'pass-draw-from': (...args) =>
@@ -96,6 +99,9 @@ const gpuOf = (layer, memoryOf, text) => ({
   },
   time: (by) => postMessage({ gpu: { layer, op: 'time', args: [by] } }),
   frame: (...args) => postMessage({ gpu: { layer, op: 'frame', args } }),
+  'frame-keep': (...args) =>
+    postMessage({ gpu: { layer, op: 'frameKeep', args } }),
+  'most-words': () => mostWords,
   draw: (by, count, after) =>
     postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
   // textures, and passes that draw on them
@@ -190,8 +196,11 @@ function files(base, string) {
   };
 }
 
-async function begin({ module, memory: given, files: base, stepped }) {
+async function begin({
+  module, memory: given, files: base, stepped, mostWords: most,
+}) {
   if (stepped) clock = 0;
+  mostWords = most;
   memory = given;
   const string = (at) => stringAt(memory, at);
   const glyphs = fonts(string, () => memory);

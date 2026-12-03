@@ -42,11 +42,18 @@ there is one.
 - `tests/solid.schwa`: a scene of three ways on the screen's frame,
   with depths and samples, read back by `tests/solid.js`; and
   `tests/matrix.schwa`, the matrices on the CPU.
+- `tests/sand.js`: `apps/sand.schwa` as it begins, read back; a part
+  of a frame that was kept, against that frame, pixel for pixel; and
+  its buffers freed and made again of another size.
 - `tests/shade.mjs`: what the compiler writes and what it refuses, by
   name.
 
 `tests/shade.html` runs the first two in a browser, and
 `tests/programs.sh` all of them.
+
+And by hand, on a GPU of one's own: `apps/sand.schwa` (`?app=sand`) is
+a box of sand that uses most of what is below, and shows checks to
+make, one at a time, each with what to do and what is then to be seen.
 
 ## In schwa
 
@@ -197,8 +204,9 @@ Two names bound to one texture sample it two ways.
 - which buffer or texture a shader has: `(gpu-bind name it)`
 - a compute pass, over a grid of two ways and of three: `gpu-compute`,
   `gpu-compute-deep`
-- a render pass onto textures: several colors, a depth, samples made
-  one, each at a level of a layer: `gpu-pass`, `gpu-pass-on`,
+- a render pass onto textures: several colors, a depth, or a depth
+  alone (`(gpu-pass 0 depth clear)`, for shadows), samples made one,
+  each at a level of a layer: `gpu-pass`, `gpu-pass-on`,
   `gpu-pass-also`, `gpu-pass-also-on`, `gpu-pass-resolve`,
   `gpu-pass-draw`, `gpu-pass-end`
 - an index buffer: `gpu-draw-by`, `gpu-pass-draw-by`, which draw
@@ -206,7 +214,8 @@ Two names bound to one texture sample it two ways.
 - vertex buffers: `(vertices name stride parameter format place ...)`
   and `(instances ...)` in the shader's form
 - draws and runs of as many as a buffer says (indirect):
-  `gpu-pass-draw-from`, `gpu-compute-by`
+  `gpu-pass-draw-from`, `gpu-draw-from` (`draw-with-from`, on the
+  screen's frame), `gpu-compute-by`
 - topology, how many corners: `(shape s)`, `(corners n)` in the shader's
   form
 - blending, and its constant: `(blend none)`, `(blend op src dst)`,
@@ -224,6 +233,11 @@ Two names bound to one texture sample it two ways.
   `app-timed`
 - a depth for each pixel of the frame on the screen, and several
   samples to one: `(gpu-frame samples depth)`
+- a part of the frame on the screen as a texture, once it is drawn,
+  for the frames after it: `gpu-frame-keep`, into a texture of the
+  format `"screen"`
+- buffers as big as the GPU lets one be: the host asks for the most,
+  and `gpu-most-words` says how many words that is
 - a GPU's optional features: the host asks for all that its GPU has
 
 ## Owed
