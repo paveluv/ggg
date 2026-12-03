@@ -22,7 +22,7 @@
    t-nullref t-nullfuncref t-nullexternref
    t-void t-never t-lit t-str
    t-v128 t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2
-   t-f32x2 t-f32x3 lanes-as
+   t-f32x2 t-f32x3 t-i32x2 t-i32x3 lanes-as
    value-type? int-type? ref-type? type-name
    lanes-type? float-lanes? lane-type lanes-count lane-bytes mask-lanes
    wasm-of written-type unify-types type-fits? types-fit?
@@ -45,6 +45,7 @@
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
    shading shading! shading-wgsl shader-count shader-at shader!
+   shader-more
    shading-now shading-now!
    own-memory-given own-memory-given!
    ;; memory that is laid out
@@ -61,6 +62,9 @@
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    tabledef table-new placed elemdef elems-new
    asidedef aside-new memdef memory-new
+   kept-bound kept-own kept-group kept-uniform kept-texture
+   texture-look texture-plane texture-row texture-volume texture-cube
+   texel-floats texel-wholes texel-bares texel-depth
    slot structdef struct-new arraydef array-new sigref sigref-of
    accessor accessor-new
    ;; names
@@ -102,11 +106,12 @@
 ;;
 ;; Two floats and three are vectors too, f32x2 and f32x3: the first
 ;; lanes of four, with the instructions of four. What is in the lanes
-;; past them is not said, and nothing reads it.
+;; past them is not said, and nothing reads it. So are two whole numbers
+;; and three, i32x2 and i32x3, with the instructions of i32x4.
 (const t-v128 #x7b)
 (consts 1 t-void t-never t-lit t-str
         t-i8x16 t-i16x8 t-i32x4 t-i64x2 t-f32x4 t-f64x2
-        t-f32x2 t-f32x3)
+        t-f32x2 t-f32x3 t-i32x2 t-i32x3)
 
 ;; Whether a type is a reference to a definition: a struct, an array, or
 ;; a signature's functions.
@@ -147,15 +152,18 @@
   (bit-or d 1))
 
 (func inline (lanes-type? [t i32]) -> i32
-  (and (>= t t-i8x16) (<= t t-f32x3)))
+  (and (>= t t-i8x16) (<= t t-i32x3)))
 
 (func inline (float-lanes? [t i32]) -> i32
   (one-of t t-f32x4 t-f64x2 t-f32x2 t-f32x3))
 
-;; Returns the lanes whose instructions a type's are: its own, or four
-;; floats' for two and for three.
+;; Returns the lanes whose instructions a type's are: its own, or those
+;; of four for two and for three.
 (func inline (lanes-as [t i32]) -> i32
-  (if (one-of t t-f32x2 t-f32x3) t-f32x4 t))
+  (cond
+    [(one-of t t-f32x2 t-f32x3) t-f32x4]
+    [(one-of t t-i32x2 t-i32x3) t-i32x4]
+    [else t]))
 
 (func inline (value-type? [t i32]) -> i32
   (or (and (>= t #x7b) (<= t #x7f))
@@ -171,7 +179,7 @@
 ;; it: a lane narrower than an i32 is an i32 there.
 (func (lane-type [t i32]) -> i32
   (case t
-    [(t-i8x16 t-i16x8 t-i32x4) t-i32]
+    [(t-i8x16 t-i16x8 t-i32x4 t-i32x2 t-i32x3) t-i32]
     [(t-i64x2) t-i64]
     [(t-f32x4 t-f32x2 t-f32x3) t-f32]
     [else t-f64]))
@@ -182,17 +190,20 @@
     [(t-i8x16) 16]
     [(t-i16x8) 8]
     [(t-i32x4 t-f32x4) 4]
-    [(t-f32x3) 3]
+    [(t-f32x3 t-i32x3) 3]
     [else 2]))
 
 (func (lane-bytes [t i32]) -> i32
   (/u 16 (lanes-count (lanes-as t))))
 
 ;; Returns the lanes that a compare of t's lanes leaves: whole numbers
-;; of the lanes' width, all ones where it held and zero where it didn't.
+;; of the lanes' width, as many as there are lanes, all ones where it
+;; held and zero where it didn't.
 (func (mask-lanes [t i32]) -> i32
   (case t
-    [(t-f32x4 t-f32x2 t-f32x3) t-i32x4]
+    [(t-f32x4) t-i32x4]
+    [(t-f32x2) t-i32x2]
+    [(t-f32x3) t-i32x3]
     [(t-f64x2) t-i64x2]
     [else t]))
 
@@ -329,6 +340,8 @@
     [(t-f64x2) "f64x2"]
     [(t-f32x2) "f32x2"]
     [(t-f32x3) "f32x3"]
+    [(t-i32x2) "i32x2"]
+    [(t-i32x3) "i32x3"]
     [(t-void) "no value"]
     [(t-never) "what never comes back"]
     [(t-str) "a string"]
@@ -796,8 +809,36 @@
 (def-record memdef
   [wide i32] [pages i64] [most i64]
   [module i32] [field i32]
-  [gpu i32])                            ; it is a shader's: a buffer of
+  [gpu i32]                             ; it is a shader's: a buffer of
                                         ; the GPU's, by the name `field`
+  [kept i32] [words i32]                ; or one that is kept otherwise,
+                                        ; of so many words
+  [look i32])                           ; or a texture, and this is what
+                                        ; it is (texture-look)
+
+;; How a shader's memory is kept: a buffer that the host binds, of any
+;; size; so many words that each run of a shader's function has of its
+;; own; so many that the cells of a group share; or a buffer of so many
+;; words that shaders only read, which a GPU may read faster. A
+;; texture is a name of the same kind, which no instruction that goes
+;; to memory reads: the GPU's own functions do.
+(consts 0 kept-bound kept-own kept-group kept-uniform kept-texture)
+
+;; What a texture is to a shader (shader-texture): its shape, a row of
+;; texels, a plane, a volume or a cube's six faces; whether it is
+;; layers of those; what a texel is, floats, whole numbers with a sign
+;; or without, or a depth; whether a pixel has several samples;
+;; whether what samples it compares a depth; and of one that shaders
+;; write texels of, the texels' format, a string, with whether any
+;; shader reads it and whether one writes it, which the shader that is
+;; being written says. `sampling` is what a host is told of how it is
+;; sampled, the words as they were written.
+(layout texture-look
+  [shape i32] [layers i32] [texel i32] [samples i32] [compare i32]
+  [format i32] [sampling i32])
+
+(consts 0 texture-plane texture-row texture-volume texture-cube)
+(consts 0 texel-floats texel-wholes texel-bares texel-depth)
 
 (func (memory-new [atom i32] [line i32] [wide i32] [pages i64] [most i64])
   -> i32
@@ -1033,14 +1074,20 @@
 ;; The module's shaders, each by its number, which is its place here:
 ;; the library that named it, with (shader name function ...), its name
 ;; there, and the names of its functions, the second 0 of one that
-;; computes.
-(layout named-shader [lib i32] [name i32] [first i32] [second i32])
+;; computes. And what its form says besides: the forms that say how
+;; pixels are given their values, and the size of a group of cells,
+;; across and down.
+(layout named-shader
+  [lib i32] [name i32] [first i32] [second i32]
+  [options i32] [across i32] [down i32])
 
 (var shaders i32 0)
 
 ;; Notes a shader, and returns its number: the one it had, if its
 ;; library named it before, as a session's may.
-(func (shader! [lib i32] [name i32] [first i32] [second i32]) -> i32
+(func (shader! [lib i32] [name i32] [first i32] [second i32]
+               [options i32] [across i32] [down i32])
+  -> i32
   (let ([at -1])
     (for (k 0 (vec-count shaders))
       (when (and (= (named-shader.lib (vec-at shaders k)) lib)
@@ -1053,7 +1100,10 @@
       (set! (named-shader.lib s) lib)
       (set! (named-shader.name s) name)
       (set! (named-shader.first s) first)
-      (set! (named-shader.second s) second))
+      (set! (named-shader.second s) second)
+      (set! (named-shader.options s) options)
+      (set! (named-shader.across s) across)
+      (set! (named-shader.down s) down))
     at))
 
 (func (shader-count) -> i32
@@ -1063,6 +1113,12 @@
   (let ([s (vec-at shaders k)])
     (values (named-shader.lib s) (named-shader.name s)
             (named-shader.first s) (named-shader.second s))))
+
+;; What a shader's form says besides its functions.
+(func (shader-more [k i32]) -> (i32 i32 i32)
+  (let ([s (vec-at shaders k)])
+    (values (named-shader.options s) (named-shader.across s)
+            (named-shader.down s))))
 
 (var interruptible i32 0)
 

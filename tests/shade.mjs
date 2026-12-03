@@ -100,10 +100,18 @@ const stages = `
 (func (pixel [at f32x4]) -> f32x4 (* at (shade)))
 (shader drawn corner pixel)`;
 const cases = [
-  ['an atomic instruction is for a shader that computes',
-   'no atomic instruction',
+  // a fragment function writes memories, atomically too; a vertex
+  // function reads them, and a GPU has it write none
+  ['a fragment function writes a memory, atomically', null,
    `(shader-memory marks)
-    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 0 1)))${stages}`],
+    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 0 1)))${stages}`,
+   'atomicAdd(&m0['],
+  ['a vertex function writes none', 'a memory that its shader writes',
+   `(shader-memory marks)
+    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 0 1)))
+    (func (corner [c i32] [which i32]) -> f32x4 (f32x4 (shade)))
+    (func (pixel [at f32x4]) -> f32x4 (* at (shade)))
+    (shader drawn corner pixel)`],
   ['the module\'s own memory is not a shader\'s',
    'no memory but a shader\'s',
    `(buffer room 16)
@@ -193,6 +201,153 @@ const cases = [
     (func (cell [x i32] [y i32])
       (set! (spot.y far (* x (size-of spot))) (spot.x far 0)))
     (shader counted cell)`, '//! memory 0 far writes'],
+  // ---- what a GPU has of its own, by name, and where
+  ['a GPU\'s function of vectors is called as it is', null,
+   `(shader-func (gpu-dot [a v128] [b v128]) -> f32 "dot")
+    (shader-func (gpu-unit [v v128]) -> v128 "normalize")
+    (func (shade) -> f32
+      (let ([v (f32x3 1.0 2.0 3.0)])
+        (gpu-dot v (f32x3 (gpu-unit v)))))${stages}`, 'normalize(l0)'],
+  ['a fragment function is given what one is', null,
+   `(shader-func (facing) -> i32 "front_facing")
+    (func (shade) -> f32 (if (facing) 1.0 0.5))${stages}`,
+   '@builtin(front_facing) v_front_facing: bool'],
+  ['and a vertex function is not', 'a fragment function\'s, and no other\'s',
+   `(shader-func (facing) -> i32 "front_facing")
+    (func (shade) -> f32 (if (facing) 1.0 0.5))
+    (func (corner [c i32] [which i32]) -> f32x4 (f32x4 (shade)))
+    (func (pixel [at f32x4]) -> f32x4 (* at (shade)))
+    (shader drawn corner pixel)`],
+  ['a value that a stage is given has its type', 'is a value that a stage',
+   `(shader-func (facing) -> f32 "front_facing")
+    (func (shade) -> f32 (facing))${stages}`],
+  ['a pixel is given up, by a fragment function', null,
+   `(shader-func (give-up) "discard")
+    (func (shade) -> f32 (give-up) 0.5)${stages}`, 'discard;'],
+  ['how a value changes is asked wherever the code does', null,
+   `(shader-func (across [x f32]) -> f32 "dpdx")
+    (func (shade) -> f32 (across 0.5))${stages}`,
+   'diagnostic(off, derivative_uniformity);'],
+  ['a wait is of a shader that computes', 'of a shader that computes',
+   `(shader-func (wait) "workgroupBarrier")
+    (func (shade) -> f32 (wait) 0.5)${stages}`],
+  ['a GPU\'s function of a memory takes its name first', null,
+   `(shader-memory marks)
+    (shader-func (most [at i32] [x i32]) -> i32 "atomicMax")
+    (shader-func (words) -> i32 "arrayLength")
+    (func (cell [x i32] [y i32])
+      (drop (most marks 0 (+ x (words marks)))))
+    (shader counted cell)`, 'atomicMax(&m0[u32('],
+  ['and is refused without one', 'goes to a memory, whose name',
+   `(shader-func (most [at i32] [x i32]) -> i32 "atomicMax")
+    (func (cell [x i32] [y i32]) (drop (most 0 x)))
+    (shader counted cell)`],
+  // ---- memories that are kept otherwise than as a buffer
+  ['a run has words of its own', null,
+   `(shader-memory far)
+    (shader-memory room (own 8))
+    (func (cell [x i32] [y i32])
+      (i32.store room 4 x)
+      (i32.store far 0 (i32.load room 4)))
+    (shader counted cell)`, 'var<private> m0: array<u32, 8>;'],
+  ['a group shares some, and its cells wait', null,
+   `(shader-memory far)
+    (shader-memory shared (group 64))
+    (shader-func (wait) "workgroupBarrier")
+    (func (cell [x i32] [y i32])
+      (i32.store shared 0 x)
+      (wait)
+      (i32.store far 0 (i32.load shared 0)))
+    (shader counted cell (group 16 4))`, '@workgroup_size(16, 4)'],
+  ['a group is of a shader that computes', 'a memory that a group shares',
+   `(shader-memory shared (group 64))
+    (func (shade) -> f32 (f32.load shared 0))${stages}`],
+  ['a memory that is uniform is only read', 'only reads a memory',
+   `(shader-memory rules (uniform 16))
+    (func (cell [x i32] [y i32]) (i32.store rules 0 x))
+    (shader counted cell)`],
+  ['and is words by fours', null,
+   `(shader-memory far)
+    (shader-memory rules (uniform 16))
+    (func (cell [x i32] [y i32]) (i32.store far 0 (i32.load rules 8)))
+    (shader counted cell)`, 'var<uniform> m0: array<vec4u, 4>;'],
+  ['a group is 256 cells at most', 'a group is 1 to 256 cells',
+   `(func (cell [x i32] [y i32]) (nop))
+    (shader counted cell (group 32 16))`],
+  // ---- how a pixel is given what the corners returned
+  ['a value is blended as the shader\'s form says', null,
+   `(func (corner [c i32] [w i32]) -> (f32x4 f32 f32 f32 f32)
+      (values (f32x4 0.0) 1.0 2.0 3.0 4.0))
+    (func (pixel [at f32x4] [a f32] [b f32] [c f32] [d f32]) -> f32x4
+      (f32x4 a b c d))
+    (shader drawn corner pixel (flat a) (linear b c) (centroid c)
+      (sample d))`, '@interpolate(linear, centroid) v3'],
+  ['by a name that the fragment function has', 'takes no missing',
+   `(func (corner [c i32] [w i32]) -> (f32x4 f32) (values (f32x4 0.0) 1.0))
+    (func (pixel [at f32x4] [a f32]) -> f32x4 (f32x4 a))
+    (shader drawn corner pixel (flat missing))`],
+  ['whole numbers are never blended', 'being whole numbers',
+   `(func (corner [c i32] [w i32]) -> (f32x4 i32) (values (f32x4 0.0) c))
+    (func (pixel [at f32x4] [a i32]) -> f32x4 (f32x4 (f32 a)))
+    (shader drawn corner pixel (linear a))`],
+  ['a fragment function gives several colors, and a depth', null,
+   `(func (corner [c i32] [w i32]) -> f32x4 (f32x4 0.0))
+    (func (pixel [at f32x4]) -> (f32x4 i32x4 f32 i32)
+      (values at (i32x4 1) 0.5 3))
+    (shader drawn corner pixel (corners 3) (blend none) (depth less))`,
+   '@builtin(frag_depth) v2: f32'],
+  ['and what else its form says is the host\'s to know', null,
+   `(func (corner [c i32] [w i32]) -> f32x4 (f32x4 0.0))
+    (func (pixel [at f32x4]) -> f32x4 at)
+    (shader drawn corner pixel (blend add one one) (cull back))`,
+   '//! draw blend add one one'],
+  // ---- textures
+  ['a texture is sampled by its name first', null,
+   `(shader-texture picture nearest repeat)
+    (shader-func (sample [at v128]) -> f32x4 "textureSample")
+    (func (shade) -> f32 (lane (sample picture (f32x2 0.5 0.5)) 0))${stages}`,
+   '//! sampler 500 picture nearest repeat'],
+  ['of the shape and the texels that its form says', null,
+   `(shader-memory far)
+    (shader-texture sky cube layers)
+    (shader-texture ids u32)
+    (shader-func (level [at v128] [layer i32] [l f32]) -> f32x4
+      "textureSampleLevel")
+    (shader-func (texel [at i32x2] [l i32]) -> i32x4 "textureLoad")
+    (func (cell [x i32] [y i32])
+      (i32.store far 0
+                 (+ (lane (texel ids (i32x2 x y) 0) 0)
+                    (i32 (lane (level sky (f32x3 1.0 0.0 0.0) 2 0.0) 1)))))
+    (shader counted cell)`, 'texture_cube_array<f32>'],
+  ['no instruction goes to a texture', 'is a texture, which the GPU',
+   `(shader-texture picture)
+    (func (shade) -> f32 (f32.load picture 0))${stages}`],
+  ['a texture that shaders write says its format', 'no texture that shaders',
+   `(shader-texture picture)
+    (shader-func (store [at i32x2] [c f32x4]) "textureStore")
+    (func (cell [x i32] [y i32]) (store picture (i32x2 x y) (f32x4 1.0)))
+    (shader counted cell)`],
+  ['a depth is compared where the texture says how', 'is not sampled so',
+   `(shader-texture far depth)
+    (shader-func (nearer [at v128] [d f32]) -> f32
+      "textureSampleCompareLevel")
+    (func (cell [x i32] [y i32])
+      (drop (nearer far (f32x2 0.5 0.5) 0.5)))
+    (shader counted cell)`],
+  // ---- vectors of whole numbers, and a case by a table
+  ['a compare of vectors is a truth for each lane', null,
+   `(func (shade) -> f32
+      (let ([a (f32x3 1.0 2.0 3.0)]
+            [b (i32x3 3 2 1)])
+        (if (v128.any_true (< a (f32x3 b)))
+            (lane (v128.bitselect a (f32x3 0.0) (>= a (f32x3 b))) 1)
+            (f32 (lane (lanes b 2 0) 1)))))${stages}`, 'select('],
+  ['a case of keys that are close is the GPU\'s own switch', null,
+   `(func (shade) -> f32 (pick 3))
+    (func (pick [k i32]) -> f32
+      (case k
+        [(0) 0.5] [(1) 0.25] [(2 3) 0.75] [(4) 1.0] [else 0.0]))${stages}`,
+   'case 2, 3: {'],
 ];
 for (const [what, words, source, has] of cases) {
   writeFileSync('out/shade-case.schwa',

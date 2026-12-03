@@ -270,6 +270,10 @@ node tools/bench.mjs out/fireflies.wasm
 - `demo/`: a built copy of the host's page and the modules, to serve,
   with the libraries' sources, which the console's compiler reads.
 - `tests/`, `tools/`.
+- `SCHWA.md`: a guide to writing schwa, short, for whoever writes it,
+  an agent among them, with what makes its code fast. `WEBASSEMBLY.md`
+  and `SHADERS.md`: the ledgers of what schwa has of WebAssembly, and
+  of a GPU.
 
 ## Libraries
 
@@ -353,7 +357,10 @@ leave room between them.
   one at a time. `thread` and `pool` (`ggg/thread.schwa`,
   `ggg/pool.schwa`): threads on a memory that they share, and work
   shared out among them. `gpu` (`ggg/gpu.schwa`): what a module that
-  draws asks of its host's GPU and fonts.
+  draws asks of its host's GPU and fonts. `shader`
+  (`ggg/shader.schwa`): what a GPU has of its own for a shader's code,
+  each by a name, and functions of vectors that are the GPU's there
+  and instructions on the CPU.
 - **40**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
   that draws them, which is functions of the same file.
 - **50**: `shell` (`ggg/shell.schwa`): the functions the module exports,
@@ -699,17 +706,23 @@ layouts of memory, and macros. A function's body is WAT in folded form:
     lanes, so `(i32x4 (v128 x))` is the same bits read as other lanes.
   - `f32x2` and `f32x3` are two floats and three: the first lanes of
     four, with the instructions of four, and what is in the lanes past
-    them is not said. `(f32x3 x y z)` is one, and `(f32x4 rgb a)` a
-    vector of fewer floats with a float for each lane after its own.
-    `(lane v 1)` is a lane of any vector, a number, and `(lanes v 2 3)`
-    a vector of the lanes of v that are numbered, in that order.
+    them is not said. `i32x2` and `i32x3` are the same of whole
+    numbers. `(f32x3 x y z)` is one, and a vector is made of parts
+    too, numbers and vectors that are its lanes together: `(f32x4 rgb
+    a)`, `(f32x4 xy zw)`, `(i32x3 x yz)`. `(lane v 1)` is a lane of
+    any vector, a number, and `(lanes v 2 3)` a vector of the lanes of
+    v that are numbered, in that order. `(i32x3 v)` of an `f32x3` is
+    its floats as whole numbers, and `(f32x3 n)` the other way.
   - A `v128` takes the lanes of the vector beside it, or of its place.
     Two kinds of lanes don't mix: an `i32x4` where an `f32x4` is wanted
     is refused as the module is built.
   - A compare leaves a mask, a vector of whole numbers that are all
-    ones where it held, and not a truth: it is for `v128.bitselect`,
-    `v128.any_true`, `i32x4.all_true` and the like, and not for an
-    `if`.
+    ones where it held, as many as the lanes compared, and not a
+    truth: it is for `v128.bitselect`, `v128.any_true`,
+    `i32x4.all_true` and the like, and not for an `if`. What those ask
+    of every lane at once is asked of a short vector's own lanes, and
+    what is made of vectors' bits, as `(v128.bitselect a b mask)` is,
+    has the lanes of the first of them.
   - Every vector instruction of WebAssembly is there by its own name
     too, the relaxed ones among them, and takes any vector: its name
     says what lanes it reads. A lane is written first, and is known as
@@ -1210,9 +1223,16 @@ module's own code asks its host for the shader by.
 
 What a GPU can't do is refused where it is met, by name: a shader sets
 no global, calls nothing that calls it back, and has `i32`, `f32` and
-vectors of two, three and four floats for numbers. A function that
+vectors of two, three and four of each for numbers. A function that
 calls itself last, with `return_call`, is a loop where it is written
 out, and so is one there too.
+
+What a GPU can do, a shader in schwa is to be able to say: every
+instruction on those numbers, the GPU's own functions and textures,
+memories of every kind it has, and how pixels are put on what they are
+drawn on. [SHADERS.md](SHADERS.md) is the ledger of that, with what is
+still owed; [SCHWA.md](SCHWA.md) is the guide to writing it, and the
+rest of the language, briefly.
 
 - **What a shader is handed is in memories.** A buffer of the GPU's is
   a shader's memory, `(shader-memory name)`, read and written by the
@@ -1259,7 +1279,25 @@ out, and so is one there too.
   rectangle's two triangles, and the number of what is drawn; it
   returns where the corner is, an `f32x4`, and then what each pixel is
   given. A fragment function takes where the pixel is and those
-  values, and returns the pixel's color.
+  values, and returns the pixel's color; or a color for each texture
+  that it is drawn on, and after those the pixel's depth, an `f32`,
+  and its samples, an `i32`, if it likes.
+- **What a shader's form says besides.** After its functions, a form
+  each. `(group across down)`: how many cells of a grid are run
+  together, 8 by 8 unless said. `(flat name ...)`: the values that a
+  pixel has as the first corner of its triangle returned them, by the
+  names that the fragment function has them by; a float that is not
+  named so is a blend of the three corners', as a GPU blends unless it
+  is told, and whole numbers are never blended. `(linear name ...)`,
+  `(centroid name ...)`, `(sample name ...)` and `(either name ...)`
+  are a GPU's other ways. Any other form is the host's to know, and is
+  handed on as it is: `(corners 3)`, `(shape strip)`, `(blend add one
+  one)`, `(depth less)`, `(cull back)` (`ggg/gpu.schwa` says them).
+
+  ```scheme
+  (shader rec-shader rec-corner rec-pixel (flat box ab))
+  (shader steering steer (group 64 1))
+  ```
 - **A function is handed to a shader by its value**, as to anything:
   its place in the module's table, a number in a buffer. A call
   through a value is a choice in a shader, among the functions whose
@@ -1289,12 +1327,39 @@ out, and so is one there too.
   So the flock's birds are listed by the cells they are in, many at a
   time: a cell's count is added to, and the count before is the bird's
   place in the cell's list (`apps/boids.schwa`).
-- **One thing here, another there.** `(shader-func (name [x f32]) ->
-  f32)` names a function that a GPU has of its own, as `sin` is, for a
-  shader's code to call; and `(shading?)` is whether the code is being
-  made for a GPU, known as the module is built, as `(interruptible?)`
-  is. `sin`, `cos` and `atan2` of `ggg/math.schwa` ask it: in a shader
-  they are the GPU's own, and on the CPU a series.
+- **Memories that are kept otherwise.** `(shader-memory name (own
+  64))` is 64 words that each run of a shader's function has to
+  itself, all 0 as it begins: room to work in, which no buffer is.
+  `(shader-memory name (group 256))` is shared by the cells of one
+  group, which wait for each other with `(shader-workgroup-barrier)`;
+  and `(shader-memory name (uniform 16))` a buffer of that size which
+  shaders only read, and a GPU may read faster. All are read and
+  written as any memory is. A fragment function writes memories, and
+  atomically; a vertex function reads them, and a GPU has it write
+  none.
+- **The GPU's own.** `(shader-func (name [x f32]) -> f32 "sin")` names
+  what a GPU has of its own for a shader's code, by the GPU's name:
+  any of its functions, of numbers and of vectors (a parameter that is
+  a `v128` takes any lanes); a value that a stage is given, as a
+  function of nothing, `(shader-func (facing) -> i32 "front_facing")`;
+  and what leaves no value, as `"discard"` is. One that goes to a
+  memory takes its name first, as an instruction does:
+  `(shader-atomic-max tally at x)`. `ggg/shader.schwa` names them all,
+  each as `shader-` and its name. Each is for the stages that have it,
+  and refused of a function that another comes to.
+- **One thing here, another there.** `(shading?)` is whether the code
+  is being made for a GPU, known as the module is built, as
+  `(interruptible?)` is. `sin`, `cos` and `atan2` of `ggg/math.schwa`
+  ask it: in a shader they are the GPU's own, and on the CPU a series;
+  and so do `dot3`, `cross3`, `length3`, `unit3` and their like of
+  `ggg/shader.schwa`, which are one function of the GPU's there and a
+  few instructions here.
+- **Vectors.** A compare of vectors leaves a truth for each lane,
+  which `v128.bitselect` chooses by with no jump, and `v128.any_true`
+  and `i32x4.all_true` ask of; a `case` whose keys are close together
+  is the GPU's own jump by a table. `tests/twin.schwa` runs 66
+  functions, of every instruction that a shader has, on the GPU and on
+  the CPU, which must agree.
 
 ### Buffers, and shaders that compute
 
@@ -1307,7 +1372,9 @@ that are read and written in turn; and `(gpu-compute shader across down a b c
 d)` runs a shader for each cell of a grid, ahead of the frame that is
 being drawn, with four numbers for a function that takes them. What a
 shader writes stays on the GPU, for the shaders after it: a paint
-reads it as it colors.
+reads it as it colors. `(gpu-read buffer at words)` asks for words of
+a buffer back: a GPU answers when its work is done, and they come
+later, to the shell's hook `app-read`, in the module's memory.
 
 All of it can be said at the console, a statement at a time. The
 escape count of the Mandelbrot set is a function like any other, which
@@ -1342,6 +1409,37 @@ the shader mandel-counts is written, with escape, mandel
 and then a paint that reads `counts`, a buffer bound to that name, and
 an `app-draw` that runs the one and paints with the other. Defined
 again, `escape` is another on both sides at once.
+
+### Textures, and passes that draw on them
+
+A texture is texels in rows, which a GPU samples between. A shader has
+one as a name, `(shader-texture name word ...)`, whose words say what
+it is, a plane of floats unless they say otherwise (`row`, `volume`,
+`cube`, `layers`, `i32`, `u32`, `depth`, `samples`, `(storage
+format)`), and how it is sampled (`nearest`, `linear`, `mips`,
+`repeat`, `mirror`, `clamp`, `(compare less)`). The GPU's own functions
+read and write it, by its name first:
+
+```scheme
+(shader-texture picture mips)
+(shader-texture board (storage rgba8unorm))
+
+(func (show-pixel [at f32x4] [uv f32x2]) -> f32x4
+  (shader-sample picture uv))                 ; between its texels
+
+(func (stamp-cell [x i32] [y i32])
+  (shader-store board (i32x2 x y) (f32x4 1.0 0.5 0.0 1.0)))
+```
+
+The module makes textures and says which a name is, as it does of
+buffers (`ggg/gpu.schwa`): `(gpu-texture "rgba8unorm" w h)`,
+`(gpu-paint texture level layer from bytes w h)` from its memory,
+`(gpu-mips texture)` for the smaller levels, `(gpu-bind picture
+texture)`. And shaders that draw may draw on textures, in a pass, ahead
+of the frame: `(gpu-pass color depth clear)`, `(gpu-pass-also color)`
+for one more, `(gpu-pass-draw shader count)`, `(gpu-pass-end)`. The
+frame's own shaders, or a paint, then sample what was drawn.
+`tests/pictures.schwa` does all of it.
 
 ### Paints of an app's own
 
@@ -1474,19 +1572,17 @@ changes, so that schwa can keep up.
 - Text is ASCII only, and from the browser's fonts.
 - No clips, turns or images yet; one shader variant draws everything.
 - A shader is written in WGSL only, for a browser: there is no SPIR-V
-  or MSL yet, and no host that would take them. What one that computes
-  writes is not read back by the module; and a buffer is the module's
-  to give back. A paint and a run have four numbers each to tell them
-  by, and a buffer for more. A shader has no `case` by a table, no
-  vector of whole numbers and no compare of vectors; what a vertex
-  function gives the pixels is the same for every pixel of a rectangle,
-  and nothing is spread between its corners; the GPU's own functions
-  of vectors, as its cross product is, are not named, and are written
-  out lane by lane; and `(f32x4 a b)` of two vectors of two is refused.
-  No atomic instruction is in a shader that draws.
-- Two floats and three, `lane` and `lanes` are the compiler in schwa's:
-  the compiler that Chez runs knows the types' names and builds
-  nothing of them.
+  or MSL yet, and no host that would take them. A buffer and a texture
+  are the module's to give back. A paint and a run have four numbers
+  each to tell them by, and a buffer for more. What a GPU does that a
+  shader in schwa can't say yet is in `SHADERS.md`, under Owed: a
+  corner that triangles share is worked out for each, a grid has two
+  ways and not three, nothing asks a GPU for its optional features,
+  and a wait that only some cells would come to is refused by the GPU
+  and not by the compiler.
+- Vectors of two and of three, `lane` and `lanes`, and a vector made
+  of parts are the compiler in schwa's: the compiler that Chez runs
+  knows the types' names and builds nothing of them.
 - A frame is drawn every time, whether or not anything changed.
 - There is one app per module and no windows.
 - WebGPU only: a browser without it shows a note and nothing else.

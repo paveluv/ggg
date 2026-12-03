@@ -332,7 +332,12 @@
         first
         (let ([block (instr-with op-block (block-word t))])
           (set! (instr.body block) first)
-          (when (lanes-type? t) (set! (instr.type block) t))
+          ;; a vector's lanes are the place's, or where the place takes
+          ;; any, its own
+          (cond
+            [(lanes-type? t) (set! (instr.type block) t)]
+            [(lanes-type? (node.type n))
+             (set! (instr.type block) (node.type n))])
           block))))
 
 ;; Returns a node's code as statements.
@@ -910,11 +915,14 @@
 ;;;   - of a v128, the same vector, its lanes now said: no instruction;
 ;;;   - of an i32x4, its whole numbers as floats, and (i32x4 x) of an
 ;;;     f32x4 its floats as whole numbers, as (f32 n) and (i32 x) are of
-;;;     one.
+;;;     one; and so for vectors of two and of three.
 ;;;
-;;; (f32x4 a b c d) is a vector of the four. (v128 x) is a vector with
-;;; its lanes forgotten, which any lanes can then be said of: that is how
-;;; the same bits are read as other lanes, (i32x4 (v128 x)).
+;;; (f32x4 a b c d) is a vector of the four, and so is one of parts that
+;;; are four lanes together, numbers and vectors of the same kind of
+;;; lanes in any order: (f32x4 xyz w), (f32x4 xy zw), (i32x3 x yz).
+;;; (v128 x) is a vector with its lanes forgotten, which any lanes can
+;;; then be said of: that is how the same bits are read as other lanes,
+;;; (i32x4 (v128 x)).
 
 ;; A vector of lanes `to` from a node for each lane: those that are
 ;; known as the module is built are written out, and the others put in.
@@ -944,6 +952,60 @@
             (set! filled put)))))
     (node-of to filled)))
 
+;; How many lanes of `to` a node is, as a part of one: a vector of the
+;; same kind of lanes is its own, and anything else one.
+(func (part-lanes [n i32] [to i32]) -> i32
+  (let ([t (node.type n)])
+    (if (and (lanes-type? t) (= (lanes-as t) (lanes-as to)))
+        (lanes-count t)
+        1)))
+
+;; A vector of lanes `to` from its parts, of which one at least is a
+;; vector: each is put after the lanes of those before it, a number by
+;; the instruction that puts a lane, and a vector by one that takes the
+;; lanes so far from what there is and the rest from the part.
+(func (lanes-of-parts [to i32] [nodes i32] [count i32]) -> i32
+  (let ([lane (lane-type to)]
+        [who (type-name to)]
+        [first (word nodes 0)]
+        [at (part-lanes (word nodes 0) to)]
+        [filled 0])
+    (set! filled
+          (cond
+            [(> at 1) (co first (node.type first) who)]
+            [(lit? first) (lit-instr first to)]
+            [else (op-on (lanes-op! who to (str-span "splat"))
+                         (co first lane who))]))
+    (when (= at 1) (set! (instr.type filled) to))
+    (for (i 1 count)
+      (let ([n (word nodes i)]
+            [has (part-lanes (word nodes i) to)])
+        (cond
+          [(= has 1)
+           (let ([put (op-on (lanes-op! who to (str-span "replace_lane"))
+                             filled (co n lane who))])
+             (set! (instr.a put) (i64 at))
+             (set! filled put))]
+          [else
+           (let ([bytes (mem-alloc c-who 16)]
+                 [mix (instr-new c-who op-i8x16.shuffle)]
+                 [part (co n (node.type n) who)])
+             (for (k 0 4)
+               (i32.store (+ bytes (shl k 2))
+                          (+ (* (if (and (>= k at) (< k (+ at has)))
+                                    (+ 16 (shl (- k at) 2))
+                                    (shl k 2))
+                                #x01010101)
+                             #x03020100)))
+             (set! (instr.a mix) (i64.load bytes))
+             (set! (instr.b mix) (i64.load offset=8 bytes))
+             (set! (instr.next filled) part)
+             (set! (instr.args mix) filled)
+             (set! filled mix))])
+        (set! (instr.type filled) to)
+        (inc! at has)))
+    (node-of to filled)))
+
 (func (to-lanes [op-word i32] [nodes i32] [count i32]) -> i32
   (let ([to (case op-word
               [(w-i8x16) t-i8x16]
@@ -953,29 +1015,29 @@
               [(w-f32x4 w-f32x4-u) t-f32x4]
               [(w-f32x2) t-f32x2]
               [(w-f32x3) t-f32x3]
+              [(w-i32x2) t-i32x2]
+              [(w-i32x3) t-i32x3]
               [else t-f64x2])]
         [who (atom-str c-atoms op-word)]
         [x (word nodes 0)]
-        [t (node.type x)])
+        [t (node.type x)]
+        [parts 0]
+        [vectors 0])
+    (for (i 0 count)
+      (let ([has (part-lanes (word nodes i) to)])
+        (inc! parts has)
+        (when (> has 1) (inc! vectors))))
     (cond
-      ;; a vector of fewer floats first, and a float for each lane after
-      ;; its own: (f32x4 xyz w)
-      [(and (> count 1) (= (lanes-as to) t-f32x4) (lanes-type? t)
-            (= (lanes-as t) t-f32x4)
-            (= (+ (lanes-count t) (- count 1)) (lanes-count to)))
-       (let ([filled (co x t who)])
-         (for (i 1 count)
-           (let ([put (op-on op-f32x4.replace_lane filled
-                             (co (word nodes i) t-f32 who))])
-             (set! (instr.a put) (i64 (+ (lanes-count t) (- i 1))))
-             (set! (instr.type put) to)
-             (set! filled put)))
-         (node-of to filled))]
+      ;; parts that are its lanes together, a vector among them
+      [(and (> count 1) vectors (one-of (lanes-as to) t-f32x4 t-i32x4)
+            (= parts (lanes-count to))
+            (not (one-of op-word w-f32x4-u w-i32x4-u)))
+       (lanes-of-parts to nodes count)]
       [(> count 1)
        (unless (and (= count (lanes-count to))
                     (not (one-of op-word w-f32x4-u w-i32x4-u)))
-         (oops (string-of (str who) " takes one value, or one for each of "
-                          "its lanes")))
+         (oops (string-of (str who) " takes one value, or parts that are "
+                          "its lanes together")))
        (lanes-of to nodes count)]
       [(lit? x) (node-of to (lit-instr x to))]
       [(= t to) x]
@@ -984,15 +1046,17 @@
       [(= t (lane-type to))
        (node-of to (op-on (lanes-op! who to (str-span "splat"))
                           (co x t who)))]
-      [(and (= to t-f32x4) (= t t-i32x4))
-       (node-of to (op-on (if (= op-word w-f32x4)
-                              op-f32x4.convert_i32x4_s
-                              op-f32x4.convert_i32x4_u)
+      [(and (lanes-type? t) (= (lanes-as to) t-f32x4)
+            (= (lanes-as t) t-i32x4) (= (lanes-count to) (lanes-count t)))
+       (node-of to (op-on (if (= op-word w-f32x4-u)
+                              op-f32x4.convert_i32x4_u
+                              op-f32x4.convert_i32x4_s)
                           (co x t who)))]
-      [(and (= to t-i32x4) (= t t-f32x4))
-       (node-of to (op-on (if (= op-word w-i32x4)
-                              op-i32x4.trunc_sat_f32x4_s
-                              op-i32x4.trunc_sat_f32x4_u)
+      [(and (lanes-type? t) (= (lanes-as to) t-i32x4)
+            (= (lanes-as t) t-f32x4) (= (lanes-count to) (lanes-count t)))
+       (node-of to (op-on (if (= op-word w-i32x4-u)
+                              op-i32x4.trunc_sat_f32x4_u
+                              op-i32x4.trunc_sat_f32x4_s)
                           (co x t who)))]
       [(lanes-type? t)
        (oops (string-of (str who) ": from " (str (type-name t))
@@ -1102,7 +1166,7 @@
             (node-new t-v128 (node.first a) (node.last a))]
            [else (convert op-word a)])]
         [(w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2 w-f32x4-u
-          w-i32x4-u w-f32x2 w-f32x3)
+          w-i32x4-u w-f32x2 w-f32x3 w-i32x2 w-i32x3)
          (to-lanes op-word nodes count)]
         ;; a shift of a vector's lanes is by one count, an i32, for all
         ;; of them
@@ -1335,6 +1399,34 @@
       (inc! count))
     (values types count)))
 
+;; any_true, all_true and bitmask ask of every lane of a vector at once.
+;; A vector of two or of three has lanes past its own, which nothing
+;; says: they are made not to count, zero for the first and the last
+;; and all ones for all_true. A shader's vector has no such lanes, and
+;; its code none of this.
+(func (own-lanes! [i i32])
+  (let ([last (instr.args i)])
+    (while (and last (instr.next last))
+      (set! last (instr.next last)))
+    (let ([t (if last (instr.type last) 0)])
+      (when (and (> t 0) (lanes-type? t) (< (lanes-count t) 4)
+                 (one-of (lanes-as t) t-f32x4 t-i32x4))
+        (let ([bytes (mem-alloc c-who 16)]
+              [mask (instr-new c-who op-v128.const)]
+              [all (= (instr.op i) op-i32x4.all_true)]
+              [with (instr-new c-who (if (= (instr.op i) op-i32x4.all_true)
+                                         op-v128.or
+                                         op-v128.and))])
+          (for (k 0 4)
+            (i32.store (+ bytes (shl k 2))
+                       (if (= (< k (lanes-count t)) all) 0 -1)))
+          (set! (instr.a mask) (i64.load bytes))
+          (set! (instr.b mask) (i64.load offset=8 bytes))
+          (set! (instr.type mask) t-i32x4)
+          (set! (instr.next last) mask)
+          (set! (instr.args with) (instr.args i))
+          (set! (instr.args i) with))))))
+
 ;; An instruction by its own name, which takes and leaves what the table
 ;; says.
 (func (ex-instr [op i32] [args i32] [vars i32]) -> i32
@@ -1355,7 +1447,20 @@
                              (lit-instr n lanes)
                              (op-on op (co n (lane-type lanes) name)))))))
     (set! (instr.args i) (ex-operands name args 0 types count vars))
-    (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
+    (when (and (= shading-now 0)
+               (one-of op op-v128.any_true op-i32x4.all_true
+                       op-i32x4.bitmask))
+      (own-lanes! i))
+    ;; what is made of vectors' bits has the lanes of the first of them,
+    ;; where those are said: (v128.bitselect a b mask) is as a is
+    (let ([t (instr-lanes op (sig-type (instr-leaves op)))]
+          [a (instr.args i)])
+      (when (and (= t t-v128) a (> (instr.type a) 0)
+                 (lanes-type? (instr.type a))
+                 (one-of op op-v128.bitselect op-v128.and op-v128.or
+                         op-v128.xor op-v128.andnot op-v128.not))
+        (set! t (instr.type a)))
+      (node-of t i))))
 
 ;; Returns the number that follows `prefix` in a word, as offset= is
 ;; followed in offset=8; or -1 if the word doesn't begin so.
@@ -1658,7 +1763,8 @@
       (node-of (lane-type t) i))))
 
 ;; (lanes v k ...) is a vector of the lanes of v that are numbered, in
-;; that order: two, three or four of them, of a vector of floats.
+;; that order: two, three or four of them, of a vector of floats or of
+;; whole numbers of 32 bits.
 (func (ex-lanes-of [form i32] [vars i32]) -> i32
   (let ([n (- (form-length form) 2)]
         [bytes (mem-alloc c-who 16)])
@@ -1667,10 +1773,15 @@
     (let ([v (materialize (ex (form-car (form-cdr form)) vars 0) 0)]
           [t (node.type v)]
           [rest (form-cdr (form-cdr form))]
-          [to (case n [(2) t-f32x2] [(3) t-f32x3] [else t-f32x4])])
-      (unless (and (lanes-type? t) (= (lanes-as t) t-f32x4))
+          [whole (and (lanes-type? (node.type v))
+                      (= (lanes-as (node.type v)) t-i32x4))]
+          [to (case n
+                [(2) (if whole t-i32x2 t-f32x2)]
+                [(3) (if whole t-i32x3 t-f32x3)]
+                [else (if whole t-i32x4 t-f32x4)])])
+      (unless (and (lanes-type? t) (one-of (lanes-as t) t-f32x4 t-i32x4))
         (oops (string-of "lanes: " (str (type-name t))
-                         " is no vector of floats")))
+                         " is no vector of floats, nor of i32s")))
       ;; a lane's four bytes for each that is asked, and nothing for the
       ;; rest: a place past the vector reads as 0
       (memory.fill bytes 255 16)
@@ -1798,6 +1909,8 @@
         [(w-f64x2) t-f64x2]
         [(w-f32x2) t-f32x2]
         [(w-f32x3) t-f32x3]
+        [(w-i32x2) t-i32x2]
+        [(w-i32x3) t-i32x3]
         [(w-anyref) t-anyref]
         [(w-eqref) t-eqref]
         [(w-i31ref) t-i31ref]
@@ -4454,8 +4567,14 @@
   (when (and (= shading-now 0) (fn.gpu f) cur-fn)
     (set! (fn.alone cur-fn) 1))
   (let ([who (atom-str c-atoms (fn.atom f))]
-        [call (instr-with op-call (i64 f))])
+        [call (instr-with op-call (i64 f))]
+        ;; one of the GPU's own that goes to a memory takes the memory's
+        ;; name first, as an instruction that goes to memory does
+        [m (if (and (fn.gpu f) args) (memory-named (form-car args) vars) 0)])
     (ref! f)
+    (when m
+      (in-memory! call m)
+      (set! args (form-cdr args)))
     (let ([(first last) (ex-args who args (fn.param-types f) (fn.params f)
                                  vars)])
       (set! (instr.args call) first))
@@ -4577,7 +4696,7 @@
           w-not w-and w-or w-bit-and w-bit-or w-bit-xor w-shl w-shr
           w-shr-u w-str+ w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u
           w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2
-          w-f32x4-u w-i32x4-u w-f32x2 w-f32x3)
+          w-f32x4-u w-i32x4-u w-f32x2 w-f32x3 w-i32x2 w-i32x3)
          (ex-op word (form-cdr form) vars)]
         [(w-lane) (ex-lane-of form vars)]
         [(w-lanes) (ex-lanes-of form vars)]

@@ -1,0 +1,208 @@
+;;; tests/gpu.schwa — what only a GPU does: shaders whose code has no
+;;; twin on the CPU, run by tests/shade.html, which knows what each is
+;;; to write. The memories that are kept otherwise than as a buffer; the
+;;; values that a stage is given; the cells of a group, which share a
+;;; memory and wait for each other; the GPU's own functions; and one
+;;; that draws, whose pixels are given values as its form says.
+
+(module (tests gpu)
+  (import (ggg base) (ggg shader)))
+
+(shader-memory out)                     ; what each shader writes
+(shader-memory table (uniform 8))       ; eight words, only read
+(shader-memory room (own 16))           ; words that a run has to itself
+(shader-memory shared (group 16))       ; and those that a group shares
+(shader-memory counted (group 4))
+
+;;; ---------------------------------------------------------------- bytes
+;;; A byte and two bytes of a word, written and read, with their signs
+;;; and without: four words for each cell across.
+
+(func (bytes-cell [x i32] [y i32])
+  (let ([at (shl x 4)])
+    (i32.store out at 0)
+    (i32.store8 out (+ at 1) (- x 8))
+    (i32.store16 out (+ at 2) (- (* x 1000) 7000))
+    (i32.store out (+ at 4) (i32.load8_s out (+ at 1)))
+    (i32.store out (+ at 8) (i32.load16_s out (+ at 2)))
+    (i32.store out (+ at 12)
+               (+ (i32.load8_u out (+ at 1))
+                  (shl (i32.load16_u out (+ at 2)) 8)))))
+
+(shader bytes bytes-cell)
+
+;;; ---------------------------------------------------------------- own
+;;; Eight numbers scrambled from the cell's place, sorted where no other
+;;; cell sees them; and the atomic instructions, which are plain there.
+
+(func (room-cell [x i32] [y i32])
+  (for (i 0 8)
+    (i32.store room (shl i 2) (bit-and (* (+ x 3) (+ (* i 7) 5)) 63)))
+  (for (i 1 8)
+    (let ([v (i32.load room (shl i 2))]
+          [j (- i 1)])
+      (while (and (>= j 0) (> (i32.load room (shl j 2)) v))
+        (i32.store room (shl (+ j 1) 2) (i32.load room (shl j 2)))
+        (dec! j))
+      (i32.store room (shl (+ j 1) 2) v)))
+  (drop (i32.atomic.rmw.add room 32 x))
+  (drop (i32.atomic.rmw.add room 32 100))
+  (when (= (i32.atomic.rmw.cmpxchg room 36 0 7) 0)
+    (drop (i32.atomic.rmw.xchg room 40 (i32.atomic.load room 36))))
+  (i32.store out (shl x 3)
+             (+ (i32.load room 12) (* 100 (i32.load room 28))))
+  (i32.store out (+ (shl x 3) 4)
+             (+ (i32.load room 32) (* 1000 (i32.load room 40))
+                (* 100000 (shader-words room)))))
+
+(shader roomy room-cell)
+
+;;; ---------------------------------------------------------------- uniform
+;;; A buffer of a size that shaders only read; and how many words a
+;;; memory is, one of a size that is known and one of any.
+
+(func (table-cell [x i32] [y i32])
+  (i32.store out (shl x 2)
+             (+ (* 3 (i32.load table (shl (bit-and x 7) 2)))
+                (* 1000 (shader-words table))
+                (* 100000 (shader-words out)))))
+
+(shader tabled table-cell)
+
+;;; ---------------------------------------------------------------- groups
+;;; Cells in groups of four by four. Each writes its number where its
+;;; group shares it, and adds one to a word of the group's, atomically;
+;;; then all wait, and each sums what the sixteen wrote.
+
+(func (group-cell [x i32] [y i32])
+  (let ([me (shader-local-index)]
+        [sum 0])
+    (i32.store shared (shl me 2) (+ x (* 10 y)))
+    (drop (i32.atomic.rmw.add counted 0 1))
+    (shader-workgroup-barrier)
+    (for (i 0 16)
+      (set! sum (+ sum (i32.load shared (shl i 2)))))
+    (i32.store out (shl (+ x (* 8 y)) 2)
+               (+ sum (* 10000 (i32.atomic.load counted 0))
+                  (* 1000000 (shader-group-load shared 0))))))
+
+(shader grouped group-cell (group 4 4))
+
+;;; ---------------------------------------------------------------- where
+;;; What a cell is told of its place: in the grid, in its group, its
+;;; group's among the groups, and how many groups there are.
+
+(func (where-cell [x i32] [y i32])
+  (let ([at (shl (+ x (* 16 y)) 4)]
+        [global (shader-global-id)]
+        [local (shader-local-id)]
+        [group (shader-workgroup-id)]
+        [groups (shader-workgroups)])
+    (i32.store out at (+ (lane global 0) (* 100 (lane global 1))))
+    (i32.store out (+ at 4)
+               (+ (lane local 0) (* 100 (lane local 1))
+                  (* 10000 (shader-local-index))))
+    (i32.store out (+ at 8) (+ (lane group 0) (* 100 (lane group 1))))
+    (i32.store out (+ at 12)
+               (+ (lane groups 0) (* 100 (lane groups 1))
+                  (* 10000 (lane groups 2))))))
+
+(shader placed where-cell)
+
+;;; ---------------------------------------------------------------- its own
+;;; A function of the GPU's for each cell across, of a float and a whole
+;;; number that the cell's place down gives.
+
+(const owns 32)
+
+(func (own-cell [x i32] [y i32])
+  (let ([v (+ 0.25 (* 0.37 (f32 y)))]
+        [n (+ (* y 977) 3)]
+        [three (f32x3 v 1.0 2.0)])
+    (f32.store
+     out (shl (+ x (* owns y)) 2)
+     (case x
+       [(0) (shader-exp v)]
+       [(1) (shader-log v)]
+       [(2) (shader-pow v 1.7)]
+       [(3) (shader-fract (* v 3.3))]
+       [(4) (shader-smoothstep 0.5 1.5 v)]
+       [(5) (shader-inverse-sqrt v)]
+       [(6) (shader-tan v)]
+       [(7) (shader-mix 2.0 5.0 (shader-fract v))]
+       [(8) (shader-step 1.0 v)]
+       [(9) (shader-sign (- v 1.0))]
+       [(10) (shader-asin (shader-fract v))]
+       [(11) (shader-atan v)]
+       [(12) (shader-sinh v)]
+       [(13) (shader-exp2 v)]
+       [(14) (shader-log2 v)]
+       [(15) (shader-clamp v 0.5 1.0)]
+       [(16) (shader-fma v 2.0 1.0)]
+       [(17) (shader-degrees v)]
+       [(18) (let ([e (f32x3 (shader-exp-each three))])
+               (+ (lane e 0) (lane e 2)))]
+       [(19) (let ([(part power) (shader-frexp v)])
+               (+ part (f32 power)))]
+       [(20) (let ([(part all) (shader-modf (* v 3.3))])
+               (+ part (* 10.0 all)))]
+       [(21) (shader-ldexp v 3)]
+       [(22) (shader-saturate (- v 0.5))]
+       [(23) (f32 (shader-first-leading-bit n))]
+       [(24) (f32 (shr-u (shader-reverse-bits n) 16))]
+       [(25) (f32 (shader-extract-bits n 4 8))]
+       [(26) (f32 (shader-insert-bits n 5 8 4))]
+       [(27) (f32 (bit-and (shader-pack4x8unorm (f32x4 0.2 0.4 0.6 0.8))
+                           #xffffff))]
+       [(28) (let ([u (shader-unpack4x8unorm n)])
+               (+ (lane u 0) (* 2.0 (lane u 1))))]
+       [(29) (f32 (lane (shader-unpack4xi8
+                         (shader-pack4xi8 (i32x4 n -2 3 -4)))
+                        1))]
+       [(30) (f32 (shader-dot-whole (i32x3 n 2 3) (i32x3 2 n 1)))]
+       [else (shader-length (shader-normalize-of three))]))))
+
+(func inline (shader-normalize-of [v f32x3]) -> f32x3
+  (f32x3 (shader-normalize v)))
+
+(shader owned own-cell)
+
+;;; ---------------------------------------------------------------- pixels
+;;; A rectangle over all that is drawn on, its right corners farther
+;;; off than its left, so that a value blended as depths have it differs
+;;; from one blended as the screen has it. Its second triangle is turned
+;;; from the eye. A pixel is given: `deep`, blended; `even`, blended as
+;;; the screen has it; `tint`, as the first corner of its triangle
+;;; returned it; and `which`, a whole number, which is always so.
+
+(func (paint-corner [corner i32] [which i32]) -> (f32x4 f32 f32 f32 i32)
+  (let ([far (if (one-of corner 1 4 5) 2.0 1.0)]
+        [x (if (one-of corner 1 4 5) 1.0 -1.0)]
+        [y (if (one-of corner 2 3 4) 1.0 -1.0)]
+        [u (if (one-of corner 1 4 5) 1.0 0.0)])
+    (values (f32x4 (* x far) (* y far) 0.0 far)
+            u
+            u
+            (+ 0.25 (* 0.1 (f32 corner)))
+            (+ 40 corner))))
+
+(func (paint-pixel [at f32x4] [deep f32] [even f32] [tint f32] [which i32])
+  -> f32x4
+  ;; the fourth column across is not drawn at all
+  (when (= (i32 (lane at 0)) 3) (shader-discard))
+  (f32x4 deep
+         even
+         (+ tint (f32 (- which (i32 (floor (* 10.0 (- tint 0.25)))) 40)))
+         ;; how a value changes across is asked where only some pixels
+         ;; come to, which is the code's to mind and not a GPU's to
+         ;; refuse
+         (+ (if (shader-front-facing) 1.0 0.5)
+            (if (< (lane at 1) 100.0) (shader-dpdx even) 0.0)
+            (- (lane (shader-position) 1) (lane at 1)))))
+
+(shader painting paint-corner paint-pixel (linear even) (flat tint))
+
+(func (one) -> i32
+  1)
+
+(expose "one" one)

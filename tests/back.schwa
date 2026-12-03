@@ -1,0 +1,32 @@
+;;; tests/back.schwa — a buffer of the GPU's read back by its module: a
+;;; shader that computes marks each cell of a grid in a buffer, the app
+;;; asks for two rows of it, and says what came, by the host's log,
+;;; where tests/programs.sh looks. The words come later, to a hook of
+;;; the shell's.
+
+(module (tests back)
+  (import (ggg base) (ggg host) (ggg gpu) (ggg gfx) (ggg shell)))
+
+(shader-memory marks)
+
+(func (mark-cell [x i32] [y i32])
+  (i32.store marks (shl (+ x (* 8 y)) 2) (+ (* x x) (* 100 y))))
+
+(shader marking mark-cell)
+
+(var buffer i32 0)
+
+;; The second row and the third, once: sixteen words from the ninth.
+(impl (app-draw [w f32] [h f32])
+  (unless buffer
+    (set! buffer (gpu-buffer 64))
+    (gpu-bind marks buffer)
+    (gpu-compute marking 8 8 0.0 0.0 0.0 0.0)
+    (gpu-read buffer 8 16)))
+
+(impl (app-read [id i32] [at i32] [from i32] [words i32])
+  (let ([sum 0])
+    (for (i 0 words)
+      (set! sum (+ sum (i32.load (+ from (shl i 2))))))
+    (host-log (string-of "read back " (int (= id buffer)) " " (int at) " "
+                         (int words) " " (int sum)))))

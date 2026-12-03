@@ -675,4 +675,6 @@
                  [else (color-of paint)])])
     (* color cover)))
 
-(shader rec-shader rec-corner rec-pixel)
+;; a record's box and its two numbers are the record's, the same at
+;; every corner: a pixel has them as they are, and nothing is blended
+(shader rec-shader rec-corner rec-pixel (flat box ab))

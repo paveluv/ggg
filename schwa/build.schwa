@@ -221,23 +221,136 @@
 ;; it runs, by the name; (shader-memory name "its name") is one that a
 ;; host knows by another. The module's own code has no such memory:
 ;; what goes to one is a shader's and no other's.
+;;
+;; A memory may be kept otherwise than as a buffer that the host binds,
+;; which its last form says, with how many words it is:
+;;   (own 64)      each run of a shader's function has its own, all 0
+;;                 as it begins: room to work in, which no other sees;
+;;   (group 256)   the cells of one group share it, and no others;
+;;   (uniform 16)  a buffer that shaders only read, of that size, which
+;;                 a GPU may read faster than one of any size.
 (func (define-shader-memory! [form i32] [line i32])
   (let ([n (form-length form)]
-        [shape "it is (shader-memory name), or (shader-memory name \"n\")"])
-    (unless (and (one-of n 2 3)
-                 (= (form-kind (form-car (form-cdr form))) kind-symbol)
-                 (or (= n 2)
-                     (= (form-kind (form-car (form-cdr (form-cdr form))))
-                        kind-string)))
+        [shape (str+ "it is (shader-memory name), with \"its name\" and "
+                     "(own n), (group n) or (uniform n) if it likes")]
+        [rest (if (form-cdr form) (form-cdr (form-cdr form)) 0)]
+        [named 0]
+        [kept kept-bound]
+        [words 0])
+    (unless (and (>= n 2)
+                 (= (form-kind (form-car (form-cdr form))) kind-symbol))
       (fail-at c-path line shape))
+    (when (and rest (= (form-kind (form-car rest)) kind-string))
+      (set! named (form-str (form-car rest)))
+      (set! rest (form-cdr rest)))
+    (when rest
+      (let ([how (form-car rest)])
+        (unless (and (= (form-cdr rest) 0) (= (form-kind how) kind-pair)
+                     (= (form-length how) 2)
+                     (= (form-kind (form-car how)) kind-symbol))
+          (fail-at c-path line shape))
+        (set! kept (case (form-atom (form-car how))
+                     [(w-own) kept-own]
+                     [(w-group) kept-group]
+                     [(w-uniform) kept-uniform]
+                     [else (fail-at c-path line shape)]))
+        (set! words (i32 (whole-now (form-car (form-cdr how))
+                                    "a memory's words" line)))
+        (unless (and (> words 0) (<= words 16384))
+          (fail-at c-path line
+                   "a memory that is kept so is 1 to 16384 words"))
+        (when (and named (!= kept kept-uniform))
+          (fail-at c-path line
+                   (string-of "a memory that no host binds has no name "
+                              "of a host's")))))
     (let ([atom (form-atom (form-car (form-cdr form)))]
           [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
       (set! (memdef.gpu m) 1)
+      (set! (memdef.kept m) kept)
+      (set! (memdef.words m) words)
       (set! (memdef.module m) "shader")
       (set! (memdef.field m)
-            (if (= n 3)
-                (form-str (form-car (form-cdr (form-cdr form))))
-                (atom-str c-atoms atom)))
+            (if named named (atom-str c-atoms atom)))
+      (lib-define! atom m line))))
+
+;; (shader-texture name word ...) names a texture that shaders have: a
+;; picture of the GPU's, or more than a picture, which the GPU's own
+;; functions sample, read and write, by the name first, as a memory's
+;; is first where an instruction goes to it. Which texture it is the
+;; module says as it runs, by the name. The words say what it is to a
+;; shader, a plane of texels of floats if none does:
+;;   row, volume, cube   a row of texels, a volume of them, or the six
+;;                       faces of a cube; and layers, if it is several
+;;                       of those, each by its number
+;;   i32, u32, depth     its texels are whole numbers, with a sign or
+;;                       without; or it is a depth for each pixel
+;;   samples             each of its pixels has several samples
+;;   (storage format)    shaders write its texels, and read them, by
+;;                       their places: the format is the GPU's name for
+;;                       what a texel is kept as, rgba8unorm or r32float
+;;   (compare how)       what samples it compares a depth with its
+;;                       texels', as less or greater says
+;; and what else is written is a host's to know, of how it is sampled:
+;; nearest or linear, mips, repeat, mirror or clamp, (anisotropy n).
+(func (define-shader-texture! [form i32] [line i32])
+  (let ([shape "it is (shader-texture name word ...)"]
+        [rest (if (form-cdr form) (form-cdr (form-cdr form)) 0)]
+        [look (mem-alloc c-who (size-of texture-look))]
+        [sampling (text-new c-who)])
+    (unless (and (form-cdr form)
+                 (= (form-kind (form-car (form-cdr form))) kind-symbol))
+      (fail-at c-path line shape))
+    (memory.fill look 0 (size-of texture-look))
+    (while rest
+      (let ([one (form-car rest)]
+            [head (if (= (form-kind (form-car rest)) kind-pair)
+                      (form-car (form-car rest))
+                      (form-car rest))])
+        (unless (= (form-kind head) kind-symbol)
+          (fail-at c-path line shape))
+        (case (form-atom head)
+          [(w-row) (set! (texture-look.shape look) texture-row)]
+          [(w-volume) (set! (texture-look.shape look) texture-volume)]
+          [(w-cube) (set! (texture-look.shape look) texture-cube)]
+          [(w-layers) (set! (texture-look.layers look) 1)]
+          [(w-i32) (set! (texture-look.texel look) texel-wholes)]
+          [(w-u32) (set! (texture-look.texel look) texel-bares)]
+          [(w-depth) (set! (texture-look.texel look) texel-depth)]
+          [(w-samples) (set! (texture-look.samples look) 1)]
+          [(w-storage)
+           (unless (and (= (form-kind one) kind-pair) (= (form-length one) 2)
+                        (= (form-kind (form-car (form-cdr one)))
+                           kind-symbol))
+             (fail-at c-path line "it is (storage format)"))
+           (set! (texture-look.format look)
+                 (form-name c-forms (form-car (form-cdr one))))]
+          [else
+           ;; a host's to know: the words as they are
+           (when (= (form-atom head) w-compare)
+             (set! (texture-look.compare look) 1))
+           (let ([each (if (= (form-kind one) kind-pair) one 0)])
+             (when (text-size sampling) (text-str! sampling " "))
+             (if each
+                 (while each
+                   (let ([w (form-car each)])
+                     (case (form-kind w)
+                       [(kind-symbol)
+                        (text-str! sampling (form-name c-forms w))]
+                       [(kind-int)
+                        (text-int! sampling (form-int-value w))]
+                       [else (fail-at c-path line shape)]))
+                   (set! each (form-cdr each))
+                   (when each (text-str! sampling "=")))
+                 (text-str! sampling (form-name c-forms one))))]))
+      (set! rest (form-cdr rest)))
+    (set! (texture-look.sampling look) (text->str c-who sampling))
+    (let ([atom (form-atom (form-car (form-cdr form)))]
+          [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
+      (set! (memdef.gpu m) 1)
+      (set! (memdef.kept m) kept-texture)
+      (set! (memdef.look m) look)
+      (set! (memdef.module m) "shader")
+      (set! (memdef.field m) (atom-str c-atoms atom))
       (lib-define! atom m line))))
 
 ;; (shared-memory pages) says that the module's memory is shared between
@@ -274,25 +387,93 @@
 ;; and those functions are functions like any others. The name is a
 ;; constant, the shader's number: what the module's own code asks the
 ;; host for it by.
+;;
+;; After the functions a shader's form may say more, a form each:
+;;   (group across down)   of one that computes, how many cells are a
+;;                         group, which are run together: 8 by 8 if it
+;;                         is not said;
+;;   (flat name ...)       of one that draws, the values that a pixel is
+;;                         given as the first corner of its triangle
+;;                         returned them, by the names that the fragment
+;;                         function has them by; a float that is not
+;;                         named so is a blend of the three corners';
+;;   (either name ...)     the same, of whichever corner suits the GPU;
+;;   (linear name ...)     those blended as the screen has them, and not
+;;                         as their depths would;
+;;   (centroid name ...) and (sample name ...)
+;;                         those blended for a place that the triangle
+;;                         covers, and for each sample of a pixel;
+;; and any other form is a host's to know, of how what is drawn is put
+;; on what it is drawn on: (corners 3), (blend add one one), (depth
+;; less), which the host's library says (ggg/gpu.schwa).
 (func (define-shader! [form i32] [line i32])
-  (let ([n (form-length form)]
-        [names (form-cdr form)])
-    (unless (one-of n 3 4)
-      (fail-at c-path line (string-of "it is (shader name function), or "
-                                      "(shader name vertex fragment)")))
+  (let ([names (form-cdr form)]
+        [shape (str+ "it is (shader name function), or (shader name vertex "
+                     "fragment), and then (group across down) or (flat "
+                     "name ...) and its like")]
+        [count 0]
+        [options 0]
+        [across 8]
+        [down 8])
     (let ([each names])
+      (while (and each (= (form-kind (form-car each)) kind-symbol))
+        (inc! count)
+        (set! each (form-cdr each)))
+      (set! options each)
       (while each
-        (unless (= (form-kind (form-car each)) kind-symbol)
-          (fail-at c-path line (string-of "it is (shader name function), or "
-                                          "(shader name vertex fragment)")))
+        (let ([one (form-car each)])
+          (unless (and (= (form-kind one) kind-pair) (form-list? one)
+                       (= (form-kind (form-car one)) kind-symbol))
+            (fail-at c-path line shape))
+          (case (form-atom (form-car one))
+            [(w-group)
+             (unless (and (= count 2) (= (form-length one) 3))
+               (fail-at c-path line
+                        (string-of "(group across down) is of a shader that "
+                                   "computes")))
+             (set! across (i32 (whole-now (form-car (form-cdr one))
+                                          "a group's cells across" line)))
+             (set! down (i32 (whole-now (form-car (form-cdr (form-cdr one)))
+                                        "a group's cells down" line)))
+             (unless (and (> across 0) (> down 0) (<= across 256)
+                          (<= down 256) (<= (* across down) 256))
+               (fail-at c-path line
+                        "a group is 1 to 256 cells, across times down"))]
+            [(w-flat w-either w-linear w-centroid w-sample)
+             (unless (= count 3)
+               (fail-at c-path line
+                        (string-of "(" (str (form-name c-forms (form-car one)))
+                                   " name ...) is of a shader that draws")))
+             (let ([n (form-cdr one)])
+               (while n
+                 (unless (= (form-kind (form-car n)) kind-symbol)
+                   (fail-at c-path line shape))
+                 (set! n (form-cdr n))))]
+            ;; anything else is a host's to know, of how what is drawn
+            ;; is put on what it is drawn on (ggg/gpu.schwa): its words
+            ;; and numbers as they are
+            [else
+             (unless (= count 3)
+               (fail-at c-path line
+                        (string-of "(" (str (form-name c-forms (form-car one)))
+                                   " ...) is of a shader that draws")))
+             (let ([n (form-cdr one)])
+               (while n
+                 (unless (one-of (form-kind (form-car n)) kind-symbol
+                                 kind-int)
+                   (fail-at c-path line shape))
+                 (set! n (form-cdr n))))]))
         (set! each (form-cdr each))))
+    (unless (one-of count 2 3)
+      (fail-at c-path line shape))
     (let ([atom (form-atom (form-car names))]
           [first (form-atom (form-car (form-cdr names)))]
-          [second (if (= n 4)
+          [second (if (= count 3)
                       (form-atom (form-car (form-cdr (form-cdr names))))
                       0)]
           [k (konst-new (form-atom (form-car names)) line konst-ready)])
-      (set! (konst.value k) (i64 (shader! c-lib atom first second)))
+      (set! (konst.value k)
+            (i64 (shader! c-lib atom first second options across down)))
       (lib-define! atom k line))))
 
 ;; Where each shader is in what (module-shader) last returned: two
@@ -320,7 +501,9 @@
                            ": what it names are to be functions of "
                            (str (lib-label lib)))))
         (vec-push-i32! spans (text-size all))
-        (shade-into! all k (atom-str c-atoms name) f g)
+        (let ([(options across down) (shader-more k)])
+          (shade-into! all k (atom-str c-atoms name) f g options across
+                       down))
         (vec-push-i32! spans (text-size all))))
     (text->str c-who all)))
 
@@ -1133,6 +1316,7 @@
     [(w-shader) (define-shader! form line)]
     [(w-shader-memory) (define-shader-memory! form line)]
     [(w-shader-func) (define-shader-func! form line)]
+    [(w-shader-texture) (define-shader-texture! form line)]
     [(w-start) (define-start! form line)]
     [(w-test) (define-test! form line 0)]
     [(w-test-trap) (define-test! form line 1)]

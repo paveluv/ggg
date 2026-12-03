@@ -6,9 +6,10 @@
      each module named after the ?, "ok" with how many shaders it has,
      or its complaints. A shader is checked as a host has it: one that
      draws with the pipeline that draws rectangles, and one that
-     computes with one that runs it. The test's own that compute are
-     run, and what they wrote is read back: the numbers that the same
-     functions give on the CPU.
+     computes with one that runs it. The tests' own are run, and what
+     they wrote is read back: the numbers that the same functions give
+     on the CPU, which the module itself is asked for where it has them
+     (tests/twin.schwa).
        node --experimental-websocket tools/shot.mjs x --page \
          "tests/shade.html?out/shade.wasm" -->
 <pre id="said"></pre>
@@ -20,6 +21,369 @@ const adapter = await navigator.gpu?.requestAdapter();
 const device = await adapter?.requestDevice();
 if (!device) said('no GPU');
 const files = device ? location.search.slice(1).split(',') : [];
+
+const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM
+  | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+// A buffer of the GPU's with words in it, or of so many bytes, all 0.
+const bufferOf = (words) => {
+  const buffer = device.createBuffer({
+    size: typeof words === 'number' ? words : words.byteLength,
+    usage: STORAGE,
+  });
+  if (typeof words !== 'number') device.queue.writeBuffer(buffer, 0, words);
+  return buffer;
+};
+// What a host is to know of a shader, from the lines ahead of its text
+// (schwa/shade.schwa).
+const knownOf = (code) => ({
+  // one that is uniform is bound as so many words, and no more
+  memories: [...code.matchAll(
+    /^\/\/! memory (\d+) (\S+) \S+(?: uniform (\d+))?$/gm)]
+    .map(([, binding, memory, words]) => ({
+      binding: Number(binding), memory,
+      size: words && Math.ceil(Number(words) / 4) * 16,
+    })),
+  group: (code.match(/^\/\/! group (\d+) (\d+)$/m) ?? [0, 8, 8])
+    .slice(1).map(Number),
+});
+// Runs a shader that computes for each cell of a grid, with the
+// memories it asks for by name, and four numbers.
+const compute = (code, shader, memories, across, down, numbers) => {
+  const pipeline = device.createComputePipeline({
+    layout: 'auto', compute: { module: shader },
+  });
+  const known = knownOf(code);
+  const given = bufferOf(new Float32Array(numbers ?? [0, 0, 0, 0]));
+  const grid = bufferOf(new Uint32Array([across, down, 0, 0]));
+  const entries = known.memories.map(({ binding, memory, size }) => ({
+    binding,
+    resource: {
+      buffer: { with: given, grid }[memory] ?? memories[memory],
+      ...(size ? { size } : {}),
+    },
+  }));
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0), entries,
+  }));
+  // in groups of cells: those past the grid are not run
+  pass.dispatchWorkgroups(Math.ceil(across / known.group[0]),
+                          Math.ceil(down / known.group[1]));
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+};
+// Returns a buffer's first bytes, read back.
+const read = async (buffer, bytes) => {
+  const back = device.createBuffer({
+    size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  const encoder = device.createCommandEncoder();
+  encoder.copyBufferToBuffer(buffer, 0, back, 0, bytes);
+  device.queue.submit([encoder.finish()]);
+  await back.mapAsync(GPUMapMode.READ);
+  return back.getMappedRange().slice(0);
+};
+
+// Draws a rectangle's six corners by a shader that draws, on a square
+// of floats that is 0 everywhere first, and returns its pixels: four
+// floats each, row after row from the top.
+const draw = async (code, shader, side) => {
+  const pipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: shader },
+    fragment: { module: shader, targets: [{ format: 'rgba32float' }] },
+  });
+  const target = device.createTexture({
+    size: [side, side], format: 'rgba32float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  const stride = Math.ceil(side * 16 / 256) * 256;
+  const back = device.createBuffer({
+    size: stride * side,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginRenderPass({
+    colorAttachments: [{
+      view: target.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 },
+      loadOp: 'clear', storeOp: 'store',
+    }],
+  });
+  pass.setPipeline(pipeline);
+  pass.draw(6, 1);
+  pass.end();
+  encoder.copyTextureToBuffer(
+    { texture: target }, { buffer: back, bytesPerRow: stride }, [side, side]);
+  device.queue.submit([encoder.finish()]);
+  await back.mapAsync(GPUMapMode.READ);
+  const rows = new Float32Array(back.getMappedRange());
+  const pixels = [];
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const at = y * stride / 4 + x * 4;
+      pixels.push([...rows.subarray(at, at + 4)]);
+    }
+  }
+  return pixels;
+};
+const near = (a, b) => Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(b));
+
+// ---- the tests' own shaders, by their names: each returns the lines
+// of what it found wrong
+
+const tests = {
+  // a grid of 16 by 4 cells, each a word of "counts"
+  async counting(code, shader) {
+    return cells(code, shader, (x, y) => x + 2 * y);
+  },
+  async summing(code, shader) {
+    return cells(code, shader, (x) => x * (x - 1) / 2 + 7);
+  },
+  // one whose cells all add to the same words, atomically: the four
+  // words are the cells that added to each, and the fifth the most
+  // that a cell's place across was
+  async tallying(code, shader) {
+    const tallies = bufferOf(256);
+    compute(code, shader, { tallies }, 16, 4);
+    const words = new Int32Array(await read(tallies, 256));
+    const want = [16, 16, 16, 16, 15];
+    const k = want.findIndex((w, at) => words[at] !== w);
+    return k < 0 ? [] : [`the word ${k} is ${words[k]}, not ${want[k]}`];
+  },
+  // every check of tests/twin.schwa for every sample: what the GPU
+  // wrote, and what the module's own code returns for the same
+  async twinning(code, shader, module) {
+    const { exports: x } = await WebAssembly.instantiate(module, {});
+    const sizes = x.sizes();
+    const wholes = Math.floor(sizes / 10000);
+    const floats = Math.floor(sizes / 100) % 100;
+    const samples = sizes % 100;
+    const across = wholes + floats;
+    const results = bufferOf(across * samples * 4);
+    compute(code, shader, { results }, across, samples);
+    const got = new DataView(await read(results, across * samples * 4));
+    const wrong = [];
+    for (let k = 0; k < across; k++) {
+      for (let y = 0; y < samples; y++) {
+        const at = (k + y * across) * 4;
+        if (k < wholes) {
+          const gpu = got.getInt32(at, true);
+          const cpu = x.whole(k, y);
+          if (gpu !== cpu) {
+            wrong.push(`whole ${k} of sample ${y} is ${gpu} on the GPU, `
+                       + `${cpu} on the CPU`);
+            break;
+          }
+        } else {
+          const gpu = got.getFloat32(at, true);
+          const cpu = x.float(k - wholes, y);
+          const near = Math.abs(gpu - cpu) <= 1e-4 * Math.max(1, Math.abs(cpu));
+          if (!near && !(Number.isNaN(gpu) && Number.isNaN(cpu))) {
+            wrong.push(`float ${k - wholes} of sample ${y} is ${gpu} on the `
+                       + `GPU, ${cpu} on the CPU`);
+            break;
+          }
+        }
+      }
+    }
+    return wrong.slice(0, 12);
+  },
+};
+
+// ---- and those of tests/gpu.schwa, which only a GPU runs
+
+Object.assign(tests, {
+  // a byte and two of a word, written and read, with a sign and without
+  async bytes(code, shader) {
+    const out = bufferOf(1024);
+    compute(code, shader, { out }, 16, 1);
+    const words = new Int32Array(await read(out, 256));
+    for (let x = 0; x < 16; x++) {
+      const byte = x - 8;
+      const two = x * 1000 - 7000;
+      const want = [
+        ((byte & 255) << 8) | ((two & 65535) << 16), byte, two,
+        (byte & 255) + ((two & 65535) << 8),
+      ].map((w) => w | 0);
+      const k = want.findIndex((w, at) => words[x * 4 + at] !== w);
+      if (k >= 0) {
+        return [`the word ${k} of the cell ${x} is ${words[x * 4 + k]}, `
+                + `not ${want[k]}`];
+      }
+    }
+    return [];
+  },
+  // eight numbers sorted in words that a run has to itself
+  async roomy(code, shader) {
+    const out = bufferOf(1024);
+    compute(code, shader, { out }, 16, 1);
+    const words = new Int32Array(await read(out, 128));
+    for (let x = 0; x < 16; x++) {
+      const sorted = Array.from(
+        { length: 8 }, (_, i) => ((x + 3) * (i * 7 + 5)) & 63,
+      ).sort((a, b) => a - b);
+      const want = [sorted[3] + 100 * sorted[7], x + 100 + 7000 + 1600000];
+      const k = want.findIndex((w, at) => words[x * 2 + at] !== w);
+      if (k >= 0) {
+        return [`the word ${k} of the cell ${x} is ${words[x * 2 + k]}, `
+                + `not ${want[k]}`];
+      }
+    }
+    return [];
+  },
+  // a buffer of a size that is only read, and how many words each is
+  async tabled(code, shader) {
+    const out = bufferOf(1024);
+    const table = bufferOf(new Int32Array([5, 7, 11, 13, 17, 19, 23, 29]));
+    compute(code, shader, { out, table }, 16, 1);
+    const words = new Int32Array(await read(out, 64));
+    const from = [5, 7, 11, 13, 17, 19, 23, 29];
+    for (let x = 0; x < 16; x++) {
+      const want = 3 * from[x & 7] + 8000 + 25600000;
+      if (words[x] !== want) {
+        return [`the cell ${x} is ${words[x]}, not ${want}`];
+      }
+    }
+    return [];
+  },
+  // cells in groups of four by four, which share a memory and wait
+  async grouped(code, shader) {
+    const out = bufferOf(1024);
+    compute(code, shader, { out }, 8, 8);
+    const words = new Int32Array(await read(out, 256));
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const gx = x & ~3;
+        const gy = y & ~3;
+        let sum = 0;
+        for (let j = 0; j < 4; j++) {
+          for (let i = 0; i < 4; i++) sum += gx + i + 10 * (gy + j);
+        }
+        const want = sum + 160000 + 1000000 * (gx + 10 * gy);
+        if (words[x + 8 * y] !== want) {
+          return [`the cell ${x}, ${y} is ${words[x + 8 * y]}, not ${want}`];
+        }
+      }
+    }
+    return [];
+  },
+  // what a cell is told of its place
+  async placed(code, shader) {
+    const out = bufferOf(16 * 8 * 16);
+    compute(code, shader, { out }, 16, 8);
+    const words = new Int32Array(await read(out, 16 * 8 * 16));
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 16; x++) {
+        const want = [
+          x + 100 * y,
+          (x & 7) + 100 * (y & 7) + 10000 * ((x & 7) + 8 * (y & 7)),
+          (x >> 3) + 100 * (y >> 3), 2 + 100 + 10000,
+        ];
+        const at = (x + 16 * y) * 4;
+        const k = want.findIndex((w, i) => words[at + i] !== w);
+        if (k >= 0) {
+          return [`the word ${k} of the cell ${x}, ${y} is ${words[at + k]}, `
+                  + `not ${want[k]}`];
+        }
+      }
+    }
+    return [];
+  },
+  // the GPU's own functions, against the same of JavaScript's
+  async owned(code, shader) {
+    const out = bufferOf(32 * 4 * 4);
+    compute(code, shader, { out }, 32, 4);
+    const got = new Float32Array(await read(out, 32 * 4 * 4));
+    const fract = (v) => v - Math.floor(v);
+    const smooth = (a, b, v) => {
+      const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    const reversed = (n) => {
+      let r = 0;
+      for (let k = 0; k < 32; k++) r |= ((n >>> k) & 1) << (31 - k);
+      return r >>> 0;
+    };
+    const bytes = (n, k) => ((n >>> (8 * k)) & 255) / 255;
+    const want = [
+      (v) => Math.exp(v), (v) => Math.log(v), (v) => v ** 1.7,
+      (v) => fract(v * 3.3), (v) => smooth(0.5, 1.5, v),
+      (v) => 1 / Math.sqrt(v), (v) => Math.tan(v),
+      (v) => 2 + 3 * fract(v), (v) => (v >= 1 ? 1 : 0),
+      (v) => Math.sign(v - 1), (v) => Math.asin(fract(v)),
+      (v) => Math.atan(v), (v) => Math.sinh(v), (v) => 2 ** v,
+      (v) => Math.log2(v), (v) => Math.max(0.5, Math.min(1, v)),
+      (v) => v * 2 + 1, (v) => v * 180 / Math.PI,
+      (v) => Math.exp(v) + Math.exp(2),
+      (v) => {
+        const power = Math.floor(Math.log2(v)) + 1;
+        return v / 2 ** power + power;
+      },
+      (v) => fract(v * 3.3) + 10 * Math.floor(v * 3.3),
+      (v) => v * 8, (v) => Math.max(0, Math.min(1, v - 0.5)),
+      (v, n) => 31 - Math.clz32(n), (v, n) => reversed(n) >>> 16,
+      (v, n) => (n >> 4) << 24 >> 24,
+      (v, n) => (n & ~(15 << 8)) | (5 << 8),
+      () => 51 + (102 << 8) + (153 << 16),
+      (v, n) => bytes(n, 0) + 2 * bytes(n, 1), () => -2,
+      (v, n) => 2 * n + 2 * n + 3, () => 1,
+    ];
+    for (let y = 0; y < 4; y++) {
+      const v = Math.fround(0.25 + 0.37 * y);
+      const n = y * 977 + 3;
+      for (let x = 0; x < 32; x++) {
+        if (!near(got[x + 32 * y], want[x](v, n))) {
+          return [`the function ${x} of the sample ${y} is `
+                  + `${got[x + 32 * y]}, not ${want[x](v, n)}`];
+        }
+      }
+    }
+    return [];
+  },
+  // a rectangle whose pixels are given values as the shader's form
+  // says: blended as depths have it and as the screen has it, as the
+  // first corner returned it, and none at all in the fourth column
+  async painting(code, shader) {
+    const side = 8;
+    const pixels = await draw(code, shader, side);
+    for (let y = 0; y < side; y++) {
+      for (let x = 0; x < side; x++) {
+        if (x === y) continue;          // the edge between the triangles
+        const t = (x + 0.5) / side;
+        const first = y > x;            // the triangle below and left
+        const want = x === 3 ? [0, 0, 0, 0] : [
+          t / (2 - t), t, first ? 0.25 : 0.55,
+          (first ? 1 : 0.5) + 1 / side,
+        ];
+        const got = pixels[x + side * y];
+        const k = want.findIndex((w, at) => !near(got[at], w));
+        if (k >= 0) {
+          return [`the pixel ${x}, ${y} has ${got.join(' ')}, not `
+                  + want.join(' ')];
+        }
+      }
+    }
+    return [];
+  },
+});
+
+async function cells(code, shader, run) {
+  const counts = bufferOf(256);
+  compute(code, shader, { counts }, 16, 4, [0, 0, 7, 0]);
+  const words = new Int32Array(await read(counts, 256));
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 16; x++) {
+      if (words[x + 16 * y] !== run(x, y)) {
+        return [`the cell ${x}, ${y} is ${words[x + 16 * y]}, `
+                + `not ${run(x, y)}`];
+      }
+    }
+  }
+  return [];
+}
+
 for (const file of files) {
   const bytes = await (await fetch(`../${file}`)).arrayBuffer();
   const module = await WebAssembly.compile(bytes);
@@ -39,87 +403,32 @@ for (const file of files) {
     device.pushErrorScope('validation');
     const shader = device.createShaderModule({ code });
     const info = await shader.getCompilationInfo();
-    if (does === 'draws') {
-      device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module: shader },
-        fragment: {
-          module: shader,
-          targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }],
-        },
-      });
-    } else {
-      device.createComputePipeline({
-        layout: 'auto', compute: { module: shader },
-      });
-    }
-    // the test's own: a grid of 16 by 4 cells, each a word of "counts"
-    const run = { counting: (x, y) => x + 2 * y,
-                  summing: (x) => x * (x - 1) / 2 + 7 }[name];
-    // and one whose cells all add to the same words, atomically: the
-    // four words are the cells that added to each, and the fifth the
-    // most that a cell's place across was
-    const whole = { tallying: (words) => {
-      const want = [16, 16, 16, 16, 15];
-      const k = want.findIndex((w, at) => words[at] !== w);
-      return k < 0 ? null : `the word ${k} is ${words[k]}, not ${want[k]}`;
-    } }[name];
-    if ((run || whole) && does === 'computes') {
-      const pipeline = device.createComputePipeline({
-        layout: 'auto', compute: { module: shader },
-      });
-      const counts = device.createBuffer({
-        size: 256,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-      });
-      const given = device.createBuffer({
-        size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      device.queue.writeBuffer(given, 0, new Float32Array([0, 0, 7, 0]));
-      const back = device.createBuffer({
-        size: 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-      });
-      const grid = device.createBuffer({
-        size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      device.queue.writeBuffer(grid, 0, new Uint32Array([16, 4]));
-      const entries = [...code.matchAll(/^\/\/! memory (\d+) (\S+) /gm)]
-        .map(([, binding, memory]) => ({
-          binding: Number(binding),
-          resource: {
-            buffer: { with: given, grid }[memory] ?? counts,
-          },
-        }));
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginComputePass();
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0), entries,
-      }));
-      // groups of eight by eight: the cells past the grid are not run
-      pass.dispatchWorkgroups(2, 1);
-      pass.end();
-      encoder.copyBufferToBuffer(counts, 0, back, 0, 256);
-      device.queue.submit([encoder.finish()]);
-      await back.mapAsync(GPUMapMode.READ);
-      const words = new Int32Array(back.getMappedRange());
-      const wrong = whole?.(words);
-      if (wrong) lines.push(`  ${name}: ${wrong}`);
-      for (let y = 0; run && y < 4; y++) {
-        for (let x = 0; x < 16; x++) {
-          if (words[x + 16 * y] !== run(x, y)) {
-            lines.push(`  ${name}: the cell ${x}, ${y} is `
-                       + `${words[x + 16 * y]}, not ${run(x, y)}`);
-            x = y = 16;
-          }
-        }
-      }
-      ran++;
-    }
-    const wrong = await device.popErrorScope();
     const found = info.messages
       .filter((m) => m.type === 'error')
-      .map((m) => `  ${name}:${m.lineNum}: ${m.message}`);
+      .map((m) => `  ${name}:${m.lineNum}: ${m.message}\n    `
+           + code.split('\n')[m.lineNum - 1]);
+    if (found.length === 0) {
+      if (does === 'draws') {
+        device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module: shader },
+          fragment: {
+            module: shader,
+            targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }],
+          },
+        });
+      } else {
+        device.createComputePipeline({
+          layout: 'auto', compute: { module: shader },
+        });
+      }
+      if (tests[name]) {
+        const wrong = await tests[name](code, shader, module);
+        lines.push(...wrong.map((line) => `  ${name}: ${line}`));
+        ran++;
+      }
+    }
+    const wrong = await device.popErrorScope();
     if (wrong && found.length === 0) found.push(`  ${name}: ${wrong.message}`);
     lines.push(...found);
   }

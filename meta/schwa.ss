@@ -89,11 +89,12 @@
 (define ref-types
   '(funcref externref exnref anyref eqref i31ref structref arrayref
             nullref nullfuncref nullexternref))
-;; Two floats and three are vectors too, to the compiler in schwa, which
-;; builds a shader of the functions that use them (schwa/shade.schwa).
-;; Here they are types that a function can be said to take, and no more:
-;; this compiler builds nothing of them.
-(define short-lanes '(f32x2 f32x3))
+;; Two floats and three, and two whole numbers and three, are vectors
+;; too, to the compiler in schwa, which builds a shader of the functions
+;; that use them (schwa/shade.schwa). Here they are types that a
+;; function can be said to take, and no more: this compiler builds
+;; nothing of them.
+(define short-lanes '(f32x2 f32x3 i32x2 i32x3))
 (define value-types
   `(,@number-types v128 ,@lanes-types ,@short-lanes ,@ref-types))
 
@@ -4024,10 +4025,17 @@
 (define *shader-names* '())             ; (library . name), the first first
 
 (define-definer (shader form)
-  (unless (and (memv (length form) '(3 4)) (for-all symbol? (cdr form)))
-    (schwa-error "~a: it is (shader name function), or (shader name \
-                  vertex fragment)"
-                 (short-form form)))
+  ;; after its functions a shader's form may say more, a form each
+  ;; (schwa/build.schwa), which is the compiler in schwa's to read
+  (let ([names (let take ([rest (cdr form)])
+                 (if (and (pair? rest) (symbol? (car rest)))
+                     (cons (car rest) (take (cdr rest)))
+                     '()))])
+    (unless (and (memv (length names) '(2 3))
+                 (for-all pair? (list-tail (cdr form) (length names))))
+      (schwa-error "~a: it is (shader name function), or (shader name \
+                    vertex fragment)"
+                   (short-form form))))
   (let* ([key (cons *lib* (cadr form))]
          [had (let find ([names *shader-names*] [k 0])
                 (cond [(null? names) #f]
@@ -4042,16 +4050,27 @@
 ;; the GPU has of its own (schwa/shade.schwa). No code that this
 ;; compiler builds has either: they are names here, and no more.
 (define-definer (shader-memory form)
-  (unless (and (memv (length form) '(2 3)) (symbol? (cadr form))
-               (or (= (length form) 2) (string? (caddr form))))
+  ;; a host's name for it may follow its own, and how it is kept, a
+  ;; form, after that (schwa/build.schwa)
+  (unless (and (memv (length form) '(2 3 4)) (symbol? (cadr form))
+               (for-all (lambda (x) (or (string? x) (pair? x))) (cddr form)))
     (schwa-error "~a: it is (shader-memory name), or (shader-memory name \
                   \"n\")"
                  (short-form form)))
   ((hashtable-ref *definers* 'host-memory #f)
    `(host-memory ,(cadr form) 1 "shader"
-                 ,(if (= (length form) 3)
+                 ,(if (and (pair? (cddr form)) (string? (caddr form)))
                       (caddr form)
                       (symbol->string (cadr form))))))
+
+;; (shader-texture name word ...) names a texture of the GPU's, which
+;; only a shader's code goes to: a name here, as a shader's memory is.
+(define-definer (shader-texture form)
+  (unless (and (>= (length form) 2) (symbol? (cadr form)))
+    (schwa-error "~a: it is (shader-texture name word ...)"
+                 (short-form form)))
+  ((hashtable-ref *definers* 'host-memory #f)
+   `(host-memory ,(cadr form) 1 "shader" ,(symbol->string (cadr form)))))
 
 (define-definer (shader-func form)
   (want-head form)

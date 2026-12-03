@@ -19,7 +19,8 @@
    key-delete
    mod-shift mod-ctrl mod-alt mod-meta command?
    ;; the hooks that an app gives their bodies, each with impl
-   app-init app-frame app-draw app-pointer app-key app-wheel app-paste))
+   app-init app-frame app-draw app-pointer app-key app-wheel app-paste
+   app-read))
 
 (var screen-w f32 0.0)                  ; the screen, in logical pixels
 (var screen-h f32 0.0)
@@ -83,6 +84,11 @@
 ;; A text was pasted, a string that lasts until the hook returns.
 (hook (app-paste [text i32]) (nop))
 
+;; Words that the app asked of a buffer of the GPU's have come
+;; (gpu-read): `words` of them at `from`, in the module's memory until
+;; the hook returns, which were the buffer's from its word `at` on.
+(hook (app-read [buffer i32] [at i32] [from i32] [words i32]) (nop))
+
 ;;; ---------------------------------------------------------------- the host's
 
 ;; Returns the time of day, in milliseconds.
@@ -115,6 +121,10 @@
 
 (func (shell-paste)
   (app-paste given-text))
+
+;; A buffer's words are given as a text is: in the room that was asked.
+(func (shell-read [buffer i32] [at i32] [words i32])
+  (app-read buffer at (str-bytes given-text) words))
 
 (func (shell-resize [w f32] [h f32] [scale f32])
   (set! screen-w w)
@@ -152,3 +162,4 @@
 (expose "wheel" shell-wheel)
 (expose "room" shell-room)
 (expose "paste" shell-paste)
+(expose "read" shell-read)

@@ -65,9 +65,9 @@
 
 (library (apps boids model)
   (layer 60)
-  (import (ggg base) (ggg math))
+  (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3))
   (export cruise reach-most
-          dot3 cross3 unit3 chance smoother
+          unit3 chance smoother
           hatched room-of meet advance))
 
 (const cruise 10.0)                     ; a starling's speed, m/s
@@ -132,14 +132,9 @@
 
 ;;; ---------------------------------------------------------------- numbers
 
-(func (dot3 [a f32x3] [b f32x3]) -> f32
-  (let ([m (* a b)])
-    (+ (lane m 0) (lane m 1) (lane m 2))))
-
-(func (cross3 [a f32x3] [b f32x3]) -> f32x3
-  (- (* (lanes a 1 2 0) (lanes b 2 0 1))
-     (* (lanes a 2 0 1) (lanes b 1 2 0))))
-
+;; dot3 and cross3 are the GPU's own in a shader, and instructions on
+;; the CPU (ggg/shader.schwa). A vector of length 1 the same way as a,
+;; and of one of no length, itself.
 (func (unit3 [a f32x3]) -> f32x3
   (/ a (sqrt (max 1.0e-12 (dot3 a a)))))
 

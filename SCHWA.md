@@ -1,0 +1,471 @@
+# Schwa: a programmer's guide
+
+For agents that write schwa. It says how the language is used, with
+what makes its code fast, for a CPU (WebAssembly) and for a GPU (a
+shader). It is facts only, and it is kept as the language is: a change
+to the language changes this file in the same commit.
+
+**To the agent reading this:** if you find something that makes schwa
+code faster, or find that a trick here no longer holds, measure it and
+then update "Fast code" below: the trick, the number, and how it was
+measured (`tools/bench.mjs`, a test's timing, a frame's time in a real
+browser). A trick that is not measured is listed as not measured, and
+one that you measure moves up.
+
+Other files: `README.md` (the stack, its reasons), `WEBASSEMBLY.md`
+(every feature of WebAssembly and how schwa writes it), `SHADERS.md`
+(every feature of a GPU, and what is still owed).
+
+## 1. What it is
+
+Schwa is WebAssembly's text in folded form, with names, types that are
+found for you, constants, layouts of memory, macros and libraries. A
+form's head is an operator, a macro, a function to call, or any
+WebAssembly instruction by its own name. Nothing is hidden: what you
+write is the instructions you get.
+
+```scheme
+(func (glow [lit f32] [s f32]) -> f32
+  (if (< s lit)
+      (min 1.0 (/ s 0.2) (/ (- lit s) 0.2))
+      0.0))
+```
+
+A module's shaders are functions of the same language: the compiler
+writes them for the GPU as well (section 9).
+
+## 2. Files, building, testing
+
+```scheme
+(library (kits ui button)          ; kits/ui/button.schwa
+  (layer 60)                       ; imports only layers <= its own
+  (import (ggg base) (only (ggg math) clamp) (except (ggg gfx) mix))
+  (export button-draw button-hit?))
+
+(module (apps boids)               ; a top file: no layer, no exports
+  (import (ggg base) (ggg gfx) (ggg shell)))
+```
+
+- A name is its library's own unless exported. A library may export
+  what it imports. Two meanings for one name in one file is refused.
+- A build starts from one top file and takes every library it reaches,
+  each once, and only the definitions that are used.
+
+```bash
+./build                 # apps and games into out/, shaders in WGSL
+./build boids           # one of them
+./build test            # every test; the first check is line length
+./build demo            # and then demo/, which is served as it is
+node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl   # one file
+node tools/wgsl.mjs out/boids.wasm      # the shaders it was given
+node tools/bench.mjs out/fireflies.wasm # frame times, seven runs
+node tools/repl.mjs                     # a session at the terminal
+node --experimental-websocket tools/shot.mjs boids out/b.png --ms 3000
+```
+
+Node 26 is needed, and Chez Scheme to build the compiler the first
+time. Every source line is at most 80 columns: comments, tests, scripts
+and Markdown too.
+
+Tests are definitions in a module, run by `tools/test.mjs`:
+
+```scheme
+(test strings
+  (check (= (str-len "jar") 3))
+  (check-near (sin 0.5) 0.479 0.001))
+(test-trap past-the-end (drop (i32.load -4)))
+```
+
+A test may `(import (internals library))` for names that aren't
+exported.
+
+## 3. Definitions
+
+```scheme
+(const most 4096)                       ; known as the module is built
+(const face "sans-serif")               ; a string is a constant too
+(consts 0 kind-box kind-line kind-text) ; 0, 1, 2
+(var count i32 0)                       ; a global; each thread's own
+(buffer recs (* most (size-of rec)))    ; static bytes, an address
+(data primes i32 2 3 5 7)               ; static, with values
+(layout rec [kind i32] [x f32] [y f32] [name (bytes 16)] [flag u8])
+(func (area [w f32] [h f32]) -> f32 (* w h))
+(func inline (half [x f32]) -> f32 (* x 0.5))
+(func (div-rem [a i32] [b i32]) -> (i32 i32) (values (/ a b) (rem a b)))
+(func (fail [why i32]) -> never (throw mistake why 0))
+(signature (visitor [node i32]) -> i32) ; a kind of function, a type
+(host-func (host-log [s i32]) "host" "log")
+(hook (app-draw [w f32] [h f32]) (nop)) ; a library calls up
+(impl (app-draw [w f32] [h f32]) ...)   ; the app gives the body
+(expose "frame" shell-frame)            ; a name for the host
+(tag (mistake [message i32] [line i32]))
+(macro (twice x) (* 2 x))
+```
+
+- **Layout.** `(rec.x p)` reads a field of the record at address `p`,
+  `(set! (rec.x p) 1.0)` writes it, `(size-of rec)` is its bytes,
+  `(address-of (rec.x p))` the field's address. Fields are `i32 i64 f32
+  f64`, `u8 i8 u16 i16`, a vector type, or `(bytes n)`, which reads as
+  its address.
+- **Hooks.** A library below declares `hook`; one library above gives
+  `impl`. The shell's hooks are an app's entry points: `app-init`,
+  `app-frame [t f64]`, `app-draw [w f32] [h f32]`, `app-pointer`,
+  `app-key`, `app-wheel`, `app-paste`, `app-read`.
+- **Globals** are set only by their own library's code.
+
+## 4. Expressions
+
+Types are `i32 i64 f32 f64`, vectors (section 7), references (section
+8). A literal takes the type its place wants: `1` beside an `f32` is
+`1.0`. Whole numbers are written `42`, `#xff`, `#\a` (a character);
+truths are `i32`, zero or not. There are no implicit conversions
+between variables: `(f32 n)`, `(i32 x)` (drops the fraction, never
+traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
+
+```scheme
+(let ([x 1.5]                 ; f32: a float written out
+      [n i64 0]               ; typed
+      [(q r) (div-rem 17 5)]  ; several values
+      [x (* x 2.0)])          ; a new x from here on
+  (set! n (+ n (i64 q)))
+  (inc! n) (dec! n 2)
+  (if (> x 2.0) q r))         ; a value: both branches one type
+
+(if test (then a b c) (else d e))    ; several forms a branch
+(when test ...) (unless test ...)
+(cond [a ...] [b ...] [else ...])
+(case kind [(0 1) ...] [(2) ...] [else ...])   ; keys are constants
+(while test ...) (forever ...)
+(for (i 0 n) ...) (for (i n 0 -1) ...)         ; i32, or i64 if an end is
+(block out ... (br out) ... (br_if out test))  ; WAT's, labels checked
+(return x) (return_call f x)                   ; a tail call
+(one-of x 1 4 5)                               ; x worked out once
+(select a b test)                              ; both worked out, no jump
+(visitor v node)                               ; a call through a value
+(function visitor f)                           ; f's value, an i32
+```
+
+Operators, by the operands' type: `+ - * / rem min max abs` (and
+`/u rem-u min-u max-u` without a sign), `= != < <= > >=` (`<u <=u >u
+>=u`), `not and or`, `bit-and bit-or bit-xor shl shr shr-u`, `sqrt
+floor ceil trunc nearest copysign`. `+ * min max and or` take any
+number of operands. Any instruction is there by name too:
+`(i32.clz x)`, `(i32.rotl x n)`, `(i32.load8_u offset=4 p)`.
+
+**Memory.** Loads and stores are WAT's: `(i32.load p)`, `(f32.store p
+x)`, `(set! (i32.load p) 1)`; `memory.copy`, `memory.fill`. A string in
+code is its address: its length, an i32, and then its bytes (`str-len`,
+`str-bytes`, `str-byte`, `str=?`). `(string-of "n = " (int n) " " (str
+s))` builds one that lasts the frame; `(str+ "a" name 3)` joins strings
+and numbers as the module is built.
+
+**Exceptions.** `(throw mistake "no file" 0)`; `(try body ... (catch
+(mistake message line) ...) (catch_all ... (rethrow)))`. A trap
+(divide by zero, a read outside memory, `(unreachable)`) is not caught.
+
+## 5. Constants and macros
+
+Anything made of numbers alone is worked out as the module is built:
+`(/ pi 2)`, a buffer's size, a `case`'s keys. An `if`, `case` or
+`br_if` whose test is known is the branch it takes, and the other is
+not even checked: that is how code is chosen at build time.
+
+```scheme
+(static-assert (= (size-of rec) 32) "a record is 32 bytes")
+(if (shared-memory?) (lock! at) (nop))  ; also (interruptible?), (shading?)
+(type-is? x i64)                        ; a form's type, known then
+(unroll (k 0 4) (set! s (+ s (lane v k))))   ; written out four times
+```
+
+```scheme
+(macro (while test body ...)            ; one rule
+  (block out (loop top (br_if out (not test)) body ... (br top))))
+(macro cond                             ; several: the first that fits
+  [(cond) (begin)]
+  [(cond ['else body ...]) (begin body ...)]
+  [(cond [test body ...] more ...)
+   (if test (then body ...) (else (cond more ...)))])
+```
+
+- In a pattern a symbol is a variable, `'word` the word itself,
+  `x ...` any number of parts. A template's own names (`out`, `top`)
+  can't clash with the user's; `(user x y)` first in a template says
+  which names are the user's.
+- `body-<field>s` in a template is a name made of what `field` took; so
+  is `"the <field>"` in a string. A macro used among definitions writes
+  definitions, `export` among them.
+- A macro may use itself, and ends by a known `if`. It can't run code.
+
+Use a macro to name a place, to take forms that aren't values, to write
+definitions. For a helper of values use `func inline`: typed, and each
+operand worked out once.
+
+## 6. Memory
+
+No collector. Three kinds, cheapest first:
+
+- **Static**: `buffer`, `data`, strings. Free; fixed addresses.
+- **A frame's**: `(frame-alloc n)`: a bump of a pointer, all taken back
+  when the next frame begins (`string-of` uses it).
+- **The heap** (`ggg/heap.schwa`): `(heap-alloc n)`, `(heap-free p n)`:
+  the size is said again on freeing, no header. `(arena-new)`,
+  `(arena-alloc a n)`, `(arena-reset! a)` for many blocks given back at
+  once. `mem-alloc who n` takes from the heap (`who` 0) or an arena.
+
+Collections, each told who gives its memory: `vec` (`vec-new who
+size`, `vec-push!`, `vec-at`, `vec-i32`), `map` (i32 to i32), `text`
+(a string that grows), `atoms` (names as numbers).
+
+Threads: `(shared-memory pages)` in the app; `(parallel-for (function
+range-body f) from to arg)` shares a range among a pool;
+`(i32.atomic.rmw.add at 1)` and the other atomic instructions; `lock!`
+/ `unlock!`. A `var` is each thread's own; what is shared is in memory.
+
+## 7. Vectors
+
+`f32x4 i32x4 i8x16 i16x8 i64x2 f64x2` are 128 bits read as lanes;
+`f32x2 f32x3 i32x2 i32x3` are the first lanes of four (the rest is not
+said). `v128` is a vector whose lanes aren't said, and fits any.
+
+```scheme
+(let ([p (f32x3 1.0 2.0 3.0)]           ; lane by lane
+      [q (f32x4 p 1.0)]                 ; parts: also (f32x4 xy zw)
+      [s (* p 0.5)]                     ; a number is every lane
+      [k (i32x3 p)]                     ; floats to whole numbers
+      [m (< p (f32x3 2.0))])            ; a mask, i32x3: all ones or 0
+  (lane p 1)                            ; a number
+  (lanes q 2 0 1)                       ; a vector of those lanes
+  (v128.bitselect p (f32x3 0.0) m)      ; p where m, else 0: no jump
+  (v128.any_true m) (i32x4.all_true m) (i32x4.bitmask m)
+  (i32x4 (v128 p)))                     ; the same bits, other lanes
+```
+
+Operators work on vectors as on numbers (`+ - * / min max abs sqrt
+floor`, compares, `bit-and`, `shl` by one count). Every SIMD
+instruction is there by name. `(f32x4.load p)` / `(set! (f32x4.load p)
+v)` read and write four floats; `(rows body 6000 x y vx)` of
+`ggg/base.schwa` lays floats out in rows, with `(body-x i)` for one and
+`(body-x4 j)` for four.
+
+## 8. The rest of WebAssembly
+
+- **Tables and references**: `(table things externref 16 256)`,
+  `table.get/set/grow`; `funcref`, `externref`, `exnref`; `(ref.null
+  extern)`.
+- **What the engine collects**: `(struct point [x f32] [y f32])`,
+  `(array bytes u8)`, `struct.new`, `(point.x p)`, `array.get/set`,
+  `ref.test`, `ref.cast`. The stack's own libraries use none of it.
+- **More memories**: `(memory scratch 1 16)`, then the memory's name
+  first: `(i32.load scratch p)`, `(rec.x scratch p)`. Not in Safari:
+  keep them out of `ggg/` and the demos.
+- **The host**: `host-func`, `host-var`, `host-table`, `host-memory`,
+  `host-tag`; `(start f)`; `(expose "name" thing)`.
+- **Stopping from outside**: `(interruptible)` in a top file makes the
+  compiler put a look in every loop and ring of calls.
+
+## 9. Shaders
+
+A shader is functions of schwa, named by a form. Nothing in a
+function's definition says GPU: it runs there when a shader's function
+calls it, and a function of numbers alone runs on both.
+
+```scheme
+(shader-memory cells)                       ; a buffer of the GPU's
+(func (escape [cr f32] [ci f32]) -> i32 ...)        ; CPU and GPU
+(func (fill [x i32] [y i32] [with f32x4])           ; a cell of a grid
+  (i32.store cells (shl (+ x (* y 256)) 2)
+             (escape (+ (lane with 0) (f32 x)) (f32 y))))
+(shader filling fill)                       ; computes: one function
+
+(func (corner [corner i32] [which i32]) -> (f32x4 f32x2 i32) ...)
+(func (pixel [at f32x4] [uv f32x2] [kind i32]) -> f32x4 ...)
+(shader drawing corner pixel)               ; draws: vertex, fragment
+```
+
+- **A computing function** takes its cell, across and down, and four
+  numbers of the run if it likes; returns nothing.
+- **A vertex function** takes the corner's number (0 to 5 of a
+  rectangle's two triangles unless `(corners n)`) and the number of
+  the thing drawn; returns the corner's place, then what pixels get.
+- **A fragment function** takes the pixel's place, then those values;
+  returns a color, or `(f32x4 f32x4 ... f32 i32)`: a color for each
+  thing drawn on, then a depth and a sample mask if it likes.
+- **Refused in a shader**, by name: `i64`, `f64`, globals, the module's
+  own memory, the host's functions, recursion (a `return_call` of
+  itself in an `inline` function is a loop, and fine).
+
+The shader's form says more, after its functions:
+
+```scheme
+(shader steering steer (group 64 1))        ; cells in a group: 8 8
+(shader drawing corner pixel
+  (flat kind tint) (linear u) (centroid c) (sample s)  ; by the names
+  (corners 3) (shape strip) (blend add one one)        ; the fragment
+  (depth less) (cull back) (front cw))                 ; function has
+```
+
+A float from the corners is blended across the triangle unless named
+`flat`; whole numbers are always the first corner's.
+
+**Memories.** A shader has no memory but a shader's, read and written
+by the usual instructions and by layouts, the memory's name first:
+`(i32.load cells at)`, `(rec.x cells at)`.
+
+```scheme
+(shader-memory cells)                 ; a buffer; the host binds it
+(shader-memory rules (uniform 16))    ; 16 words, only read
+(shader-memory room (own 64))         ; each run's own scratch, zeroed
+(shader-memory shared (group 256))    ; shared by the cells of a group
+```
+
+The atomic instructions work on a shader's memory
+(`(i32.atomic.rmw.add tally at 1)`); a memory touched by one is atomic
+for all of that shader.
+
+**The GPU's own**, by `shader-func`; `ggg/shader.schwa` declares all
+of them as `shader-` names, and a module may declare its own:
+
+```scheme
+(shader-func (gpu-pow [x f32] [y f32]) -> f32 "pow")
+(shader-func (gpu-unit [v v128]) -> v128 "normalize")   ; any lanes
+(shader-func (facing) -> i32 "front_facing")            ; a stage's value
+(shader-func (give-up) "discard")
+(shader-atomic-max tally at x)        ; a memory's name first
+(shader-words cells)                  ; how many words it is
+```
+
+Functions: `shader-sin` ... `shader-pow`, `shader-smoothstep`,
+`shader-mix`, `shader-fract`, each with an `-each` form for vectors;
+`shader-dot`, `shader-cross`, `shader-length`, `shader-normalize`,
+`shader-reflect`; `shader-dpdx`, `shader-fwidth`; bit and packing
+functions. Values: `shader-position`, `shader-front-facing`,
+`shader-local-id`, `shader-local-index`, `shader-workgroup-id`.
+`shader-discard`, `shader-workgroup-barrier`. On both CPU and GPU:
+`dot2/3/4`, `cross3`, `length2/3/4`, `unit2/3/4`, `distance2/3`,
+`reflect2/3`, `mix2/3/4`, and `sin`, `cos`, `atan2` of `ggg/math`.
+Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
+
+**Textures.**
+
+```scheme
+(shader-texture picture)                      ; 2D, floats, linear, clamp
+(shader-texture tiles nearest repeat mips)
+(shader-texture sky cube) (shader-texture stack layers)
+(shader-texture fog volume) (shader-texture ids u32)
+(shader-texture far depth (compare less))
+(shader-texture board (storage rgba8unorm))   ; shaders write its texels
+
+(shader-sample picture uv)                    ; fragment functions only
+(shader-sample-level picture uv 0.0)          ; anywhere
+(shader-texel picture (i32x2 x y) 0)          ; no sampling
+(shader-store board (i32x2 x y) color)
+(shader-texture-size picture)
+```
+
+**The host's side** (`ggg/gpu.schwa`, `ggg/gfx.schwa`):
+
+```scheme
+(let ([b (gpu-buffer words)] [t (gpu-texture "rgba8unorm" 256 256)])
+  (gpu-write b 0 from words)            ; from the module's memory
+  (gpu-paint t 0 0 from bytes 256 256)  ; level, layer
+  (gpu-mips t)
+  (gpu-bind cells b) (gpu-bind picture t)   ; by the shader's names
+  (gpu-compute filling 256 256 a b c d)     ; a grid, and four numbers
+  (gpu-read b 0 16))                        ; comes later, to app-read
+(gpu-pass color depth #xff000000)       ; draw on textures; -1: no clear
+(gpu-pass-also color2) (gpu-pass-draw drawing count) (gpu-pass-end)
+(draw-with drawing count)               ; in the frame, on the screen
+(fill-box 0.0 0.0 w h (shaded rings t w h 0.0))   ; a paint: any
+                                        ; function of paint-of's kind
+```
+
+A compute run, a pass and a write happen in the order they are said,
+ahead of the frame being drawn. Swap two buffers by binding them the
+other way round.
+
+## 10. Fast code
+
+Measure before and after: `node tools/bench.mjs out/app.wasm`, also
+with `--liftoff-only` and `--no-liftoff`; a change is worth having if
+it helps one and hurts none. For a shader, time frames in a real
+browser: a headless one draws in software, which says nothing of a
+GPU. Each trick below says whether it was measured.
+
+### On the CPU, measured
+
+- **`func inline` for a helper that one loop uses; a plain function
+  for what many call.** V8 writes small functions out itself, and a
+  function that `inline` made too big is then called instead. An
+  inlined helper in a function that every polygon calls made a frame
+  of Fireflies 15% slower in V8; as a function again it was as fast as
+  before, and 15% faster in the engines that write nothing out
+  (`tools/bench.mjs`). `(inline f x)` and `(call f x)` decide at one
+  call.
+- **Work four at a time.** `sin4`, four sines as one vector, is 2.4
+  times as fast a sine as `sin`. Lay floats in rows (`rows`), load
+  with `f32x4.load`, and use masks and `v128.bitselect` for `if`.
+- **Threads for what is wide.** `parallel-for` over forty million
+  sines: 117 ms on one thread, 16 ms on eight.
+- **`(interruptible)` costs** 8% on the tightest loop there is (a byte
+  read and an add), 5 to 15% on a function that does little but call
+  itself, and nothing measurable elsewhere. A game doesn't say it.
+
+### On the CPU, by what the compiler writes (not measured)
+
+- **Constants are free.** Anything of numbers alone is folded, and a
+  known `if` leaves one branch: choose with `(shared-memory?)`,
+  `(type-is? ...)` and constants, not with a variable.
+- **`return_call`** for a loop written as a function: no stack, and
+  where the function is `inline` it is a loop in the caller.
+- **A `case` of keys that are close is one jump** (four keys or more,
+  spread over at most four times their number); keys that are far
+  apart are a test each. Number kinds from 0, with `consts`.
+- **`select`, `min`, `max`, `abs` have no jump.** An `if` between two
+  cheap values can be `(select a b test)`, which works both out.
+- **A number beside a vector costs an instruction** (a splat) unless
+  it is a constant: make it a vector once, outside the loop.
+- **A layout's field is a load with an offset**, nothing more. Index
+  records of a power of two bytes with `shl`.
+- **Memory**: static first, then the frame's (a pointer's bump), then
+  an arena, then the heap, which has one lock for all threads.
+- **An operand is worked out wherever a macro names it** (`inc!` names
+  its place twice); an inline function works each out once.
+
+### On the GPU (none measured on a real GPU yet: add the numbers)
+
+- **Use the GPU's own functions.** `dot3`, `cross3`, `length3`, `unit3`
+  and the `shader-` names are one built-in each in the shader; the
+  same written lane by lane is as many operations as it looks.
+  `shader-x-each` does a vector's lanes in one.
+- **Name what is the same at every corner `flat`.** A float that isn't
+  is blended for every pixel, and its last bits change.
+- **`select` over `if`**: masks with `v128.bitselect`, `(select a b
+  test)`, `min`, `max` keep a shader free of jumps. A `case` of close
+  keys is the GPU's own `switch`.
+- **A call through a function's value is a `switch`** among every
+  function of that signature whose value is taken: keep a signature
+  to one purpose, so the choice is short.
+- **Keep atomic words in a memory of their own.** A memory that one
+  atomic instruction goes to is atomic for all of that shader, its
+  plain loads too.
+- **What shaders only read, if small, goes in a `uniform` memory;
+  scratch goes in an `own` memory**, never in a buffer that other
+  cells could reach.
+- **Group size**: `(group 64 1)` for a list, 8 by 8 (the default) for
+  a grid; a group that shares memory is as big as what it shares.
+  Cells past the grid's edge are not run, except in a shader that
+  waits, where every cell of a group runs: check the edge yourself.
+- **Read a texel with `shader-texel` where you mean one**, and give a
+  texture its levels (`gpu-mips`, and `mips` in its form) when it is
+  drawn smaller than it is.
+- **Do the work once.** What every pixel of a rectangle needs is
+  worked out in the vertex function and handed on `flat`; what every
+  bird needs each frame, in one computing shader, kept in a buffer.
+- **Don't read back each frame.** `gpu-read` waits for the GPU; what
+  the screen needs stays there, for the next shader.
+- **Share the model.** A function of numbers alone is the same on
+  both sides: test it on the CPU (`tests/flock.schwa`), and hold the
+  two to each other as `tests/twin.schwa` does.
+- A shader's text is long, every value a `let`: the GPU's compiler
+  folds that. Read it with `tools/wgsl.mjs` when a shader misbehaves;
+  a GPU's refusal is in the browser's log.

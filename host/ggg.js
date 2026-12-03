@@ -156,6 +156,9 @@ export async function boot(canvas, url, options = {}) {
         coming: [],                     // the last given for each
         shader: 0,                      // the one its records are drawn by
         count: 0,                       // the records it has
+        pass: null,                     // the pass onto textures that is
+                                        // being said: what it draws on,
+                                        // and what is drawn
       });
     }
     return layers.get(name);
@@ -166,7 +169,7 @@ export async function boot(canvas, url, options = {}) {
   function grown(of, buffer, bytes) {
     if (buffer && buffer.size >= bytes) return buffer;
     buffer?.destroy();
-    for (const s of of.shaders) if (s) s.bindGroup = null;
+    for (const s of of.shaders) s?.bindGroups.clear();
     let size = 4096;
     while (size < bytes) size *= 2;
     return device.createBuffer({
@@ -174,7 +177,94 @@ export async function boot(canvas, url, options = {}) {
     });
   }
 
-  const blend = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
+  // What a shader that draws says of how what it draws is put on what
+  // it is drawn on, from the lines of its text that say it, each
+  // "//! draw word ...", as its form in the module had them
+  // (ggg/gpu.schwa):
+  //   corners n      how many corners each thing drawn has: 6
+  //   shape s        triangles, strip, lines, line-strip or points
+  //   blend none     what is drawn takes the place of what was there;
+  //   blend op src dst [op src dst]
+  //                  or is put with it so, its colors and then its
+  //                  alpha, by the GPU's names for the ways: over what
+  //                  was there, its colors premultiplied, unless said
+  //   depth how [keep]
+  //                  a pixel is drawn where its depth is `how` to the
+  //                  depth that is there, less or greater-equal or
+  //                  always; and its depth is then the one there,
+  //                  unless it says keep
+  //   cull side      triangles that face away are not drawn: back,
+  //                  front or none
+  //   front way      which way a triangle that faces the eye goes
+  //                  round: ccw or cw
+  const SHAPES = {
+    triangles: 'triangle-list', strip: 'triangle-strip', lines: 'line-list',
+    'line-strip': 'line-strip', points: 'point-list',
+  };
+  function drawnOf(text) {
+    const over = {
+      operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha',
+    };
+    const said = {
+      corners: 6, topology: 'triangle-list',
+      blend: { color: over, alpha: over },
+      depth: null, cull: 'none', front: 'ccw',
+      targets: Number(text.match(/^\/\/! targets (\d+)$/m)?.[1] ?? 1),
+    };
+    for (const [, line] of text.matchAll(/^\/\/! draw (.*)$/gm)) {
+      const [word, ...rest] = line.split(' ');
+      if (word === 'corners') said.corners = Number(rest[0]);
+      else if (word === 'shape') said.topology = SHAPES[rest[0]] ?? rest[0];
+      else if (word === 'cull') [said.cull] = rest;
+      else if (word === 'front') [said.front] = rest;
+      else if (word === 'depth') {
+        said.depth = { compare: rest[0], write: rest[1] !== 'keep' };
+      } else if (word === 'blend') {
+        const part = ([operation, srcFactor, dstFactor]) => (
+          { operation, srcFactor, dstFactor });
+        said.blend = rest[0] === 'none' ? null : {
+          color: part(rest),
+          alpha: part(rest.length > 3 ? rest.slice(3) : rest),
+        };
+      } else console.error(`ggg: a shader says ${word}, which is unknown`);
+    }
+    return said;
+  }
+
+  // Returns a shader's pipeline for what it is drawn on: the formats of
+  // the colors, the depth's or nothing, and the samples of a pixel.
+  // One that computes has one pipeline.
+  function pipelineOf(by, formats, depth, samples) {
+    const key = `${formats.join(' ')}/${depth ?? ''}/${samples}`;
+    if (!by.pipelines.has(key)) {
+      const { module, said } = by;
+      by.pipelines.set(key, device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: formats.map((f) => ({
+            format: f,
+            // whole numbers are put where they are drawn as they are
+            ...(said.blend && !/int$/.test(f) ? { blend: said.blend } : {}),
+          })),
+        },
+        primitive: {
+          topology: said.topology, cullMode: said.cull, frontFace: said.front,
+        },
+        ...(depth ? {
+          depthStencil: {
+            format: depth,
+            depthCompare: said.depth?.compare ?? 'always',
+            depthWriteEnabled: said.depth?.write ?? false,
+          },
+        } : {}),
+        multisample: { count: samples },
+      }));
+    }
+    return by.pipelines.get(key);
+  }
 
   // Has the GPU make a shader of its text, and returns it. Its `taken`
   // is whether the GPU took the text, once that is known, or nothing if
@@ -182,21 +272,15 @@ export async function boot(canvas, url, options = {}) {
   function made(name, called, does, memories, text) {
     device.pushErrorScope('validation');
     const module = device.createShaderModule({ code: text });
+    const by = {
+      module, pipelines: new Map(), said: does === 'draws' && drawnOf(text),
+    };
+    // the one that it is first wanted by: for the screen, if it draws
     const pipeline = does !== 'draws'
       ? device.createComputePipeline({
         layout: 'auto', compute: { module, entryPoint: 'cs' },
       })
-      : device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          // colors are premultiplied
-          targets: [{ format, blend: { color: blend, alpha: blend } }],
-        },
-        primitive: { topology: 'triangle-list' },
-      });
+      : by.said.targets === 1 ? pipelineOf(by, [format], null, 1) : null;
     const taken = Promise.all(
       [module.getCompilationInfo(), device.popErrorScope()],
     ).then(([info, refused]) => {
@@ -217,11 +301,11 @@ export async function boot(canvas, url, options = {}) {
     // asks, and is told the run's four numbers and the grid's size; one
     // that draws is run for the six corners of a rectangle, once for
     // each record, and reads the record itself
-    return {
-      memories, pipeline, taken, bindGroup: null,
+    return Object.assign(by, {
+      memories, pipeline, taken, bindGroups: new Map(),
       computes: does !== 'draws', with: null, grid: null,
       broken: false,                    // the GPU refused its text
-    };
+    });
   }
 
   // Gives a layer shaders, as a compiler wrote them: one after another,
@@ -243,9 +327,30 @@ export async function boot(canvas, url, options = {}) {
       if (!head) continue;
       const [, number, called, does] = head;
       const at = Number(number);
-      const memories = [...part.matchAll(/^\/\/! memory (\d+) (\S+) /gm)]
-        .map(([, binding, memory]) => ({ binding: Number(binding), memory }));
+      // one that is uniform is bound as so many words, and no more
+      const memories = [...part.matchAll(
+        /^\/\/! memory (\d+) (\S+) \S+(?: uniform (\d+))?$/gm)]
+        .map(([, binding, memory, words]) => ({
+          binding: Number(binding), memory,
+          size: words && Math.ceil(Number(words) / 4) * 16,
+        }));
+      // a texture, as the shader sees it, and how one is sampled
+      for (const [, binding, memory, view, storage] of part.matchAll(
+        /^\/\/! texture (\d+) (\S+) (\S+)( storage)?$/gm)) {
+        memories.push({
+          binding: Number(binding), memory, view, storage: !!storage,
+        });
+      }
+      for (const [, binding, memory, words] of part.matchAll(
+        /^\/\/! sampler (\d+) (\S+) ?(.*)$/gm)) {
+        memories.push({
+          binding: Number(binding), memory, sampling: words.split(' '),
+        });
+      }
       const fresh = made(name, called, does, memories, part);
+      // the cells of a group, across and down, of one that computes
+      fresh.group = (part.match(/^\/\/! group (\d+) (\d+)$/m) ?? [0, 8, 8])
+        .slice(1).map(Number);
       if (!of.shaders[at] || of.shaders[at].broken) of.shaders[at] = fresh;
       of.coming[at] = fresh;
       fresh.taken.then((taken) => {
@@ -270,22 +375,130 @@ export async function boot(canvas, url, options = {}) {
   // Returns the memories that a shader of a layer goes to, each where
   // the shader has it bound: a buffer of the host's or of the module's,
   // by its name.
-  function bound(of, by) {
-    by.bindGroup ??= device.createBindGroup({
-      layout: by.pipeline.getBindGroupLayout(0),
-      entries: by.memories.map(({ binding, memory }) => {
-        // a run's four numbers and its grid's size are the shader's own
-        const buffer = by.computes && memory === 'with' ? by.with
-          : by.computes && memory === 'grid' ? by.grid
-            : of.memories[memory];
-        if (!buffer) {
-          throw new Error(`a shader asks for the memory ${memory}, `
-                          + 'which nothing has given it');
+  // A pipeline has its own bindings, though another of the same shader
+  // has the same: so they are kept by the pipeline.
+  function bound(of, by, pipeline = by.pipeline) {
+    if (!by.bindGroups.has(pipeline)) {
+      by.bindGroups.set(pipeline, device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: by.memories.map((m) => {
+          const { binding, memory, size } = m;
+          if (m.sampling) return { binding, resource: samplerOf(m.sampling) };
+          // a run's four numbers and its grid's size are the shader's
+          // own
+          const has = by.computes && memory === 'with' ? by.with
+            : by.computes && memory === 'grid' ? by.grid
+              : of.memories[memory];
+          if (!has) {
+            throw new Error(`a shader asks for the memory ${memory}, `
+                            + 'which nothing has given it');
+          }
+          if (m.view) {
+            if (!has.texture) {
+              throw new Error(`${memory} is a texture to a shader, and `
+                              + 'is given a buffer');
+            }
+            return {
+              binding,
+              resource: has.texture.createView({
+                dimension: m.view,
+                // one that shaders write is one level of it, the first
+                ...(m.storage ? { mipLevelCount: 1 } : {}),
+              }),
+            };
+          }
+          return {
+            binding, resource: size ? { buffer: has, size } : { buffer: has },
+          };
+        }),
+      }));
+    }
+    return by.bindGroups.get(pipeline);
+  }
+
+  // How a texture is sampled, from the words that its shader says of
+  // it: nearest or linear between texels, linear unless said; mips, if
+  // between its levels too; repeat, mirror or clamp past its edges,
+  // clamp unless said; compare=how, of a depth; anisotropy=n.
+  const samplers = new Map();
+  function samplerOf(words) {
+    const key = words.join(' ');
+    if (!samplers.has(key)) {
+      const filter = words.includes('nearest') ? 'nearest' : 'linear';
+      const address = words.includes('repeat') ? 'repeat'
+        : words.includes('mirror') ? 'mirror-repeat' : 'clamp-to-edge';
+      const valued = (name) => words.find((w) => w.startsWith(`${name}=`))
+        ?.slice(name.length + 1);
+      samplers.set(key, device.createSampler({
+        magFilter: filter, minFilter: filter,
+        mipmapFilter: words.includes('mips') ? 'linear' : 'nearest',
+        addressModeU: address, addressModeV: address, addressModeW: address,
+        ...(valued('compare') ? { compare: valued('compare') } : {}),
+        maxAnisotropy: Number(valued('anisotropy') ?? 1),
+      }));
+    }
+    return samplers.get(key);
+  }
+
+  // The formats of textures that shaders may write texels of.
+  const STORED = new Set([
+    'rgba8unorm', 'rgba8snorm', 'rgba8uint', 'rgba8sint', 'rgba16uint',
+    'rgba16sint', 'rgba16float', 'r32uint', 'r32sint', 'r32float',
+    'rg32uint', 'rg32sint', 'rg32float', 'rgba32uint', 'rgba32sint',
+    'rgba32float',
+  ]);
+
+  // Makes each smaller level of a texture of the one before it: drawn
+  // on, by a shader of the host's own that samples between four texels.
+  const halving = new Map();            // a pipeline for each format
+  function smaller(texture) {
+    const { format: kind } = texture;
+    if (!halving.has(kind)) {
+      const module = device.createShaderModule({ code: `
+        @group(0) @binding(0) var larger: texture_2d<f32>;
+        @group(0) @binding(1) var how: sampler;
+        struct Corner { @builtin(position) at: vec4f, @location(0) uv: vec2f }
+        @vertex fn vs(@builtin(vertex_index) k: u32) -> Corner {
+          let p = vec2f(f32((k << 1u) & 2u), f32(k & 2u));
+          return Corner(vec4f(p * 2.0 - 1.0, 0.0, 1.0),
+                        vec2f(p.x, 1.0 - p.y));
         }
-        return { binding, resource: { buffer } };
-      }),
-    });
-    return by.bindGroup;
+        @fragment fn fs(c: Corner) -> @location(0) vec4f {
+          return textureSample(larger, how, c.uv);
+        }` });
+      halving.set(kind, device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module },
+        fragment: { module, targets: [{ format: kind }] },
+      }));
+    }
+    const pipeline = halving.get(kind);
+    const how = samplerOf(['linear']);
+    const encoder = device.createCommandEncoder();
+    for (let layer = 0; layer < texture.depthOrArrayLayers; layer++) {
+      for (let level = 1; level < texture.mipLevelCount; level++) {
+        const of = (at) => texture.createView({
+          dimension: '2d', baseMipLevel: at, mipLevelCount: 1,
+          baseArrayLayer: layer, arrayLayerCount: 1,
+        });
+        const drawing = encoder.beginRenderPass({
+          colorAttachments: [{
+            view: of(level), loadOp: 'clear', storeOp: 'store',
+          }],
+        });
+        drawing.setPipeline(pipeline);
+        drawing.setBindGroup(0, device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: of(level - 1) },
+            { binding: 1, resource: how },
+          ],
+        }));
+        drawing.draw(3);
+        drawing.end();
+      }
+    }
+    device.queue.submit([encoder.finish()]);
   }
 
   // What a module does with buffers of its own on the GPU, and with its
@@ -294,14 +507,15 @@ export async function boot(canvas, url, options = {}) {
   const gpuOf = (name) => {
     const of = layer(name);
     const unbound = () => {
-      for (const s of of.shaders) if (s) s.bindGroup = null;
+      for (const s of of.shaders) s?.bindGroups.clear();
     };
+
     return {
       buffer(id, words) {
         of.buffers.set(id, device.createBuffer({
           size: Math.max(4, words * 4),
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-            | GPUBufferUsage.COPY_SRC,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM
+            | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
         }));
       },
       // `words` is the words to write, as bytes of their own
@@ -309,16 +523,151 @@ export async function boot(canvas, url, options = {}) {
         const to = of.buffers.get(id);
         if (to) device.queue.writeBuffer(to, at * 4, words);
       },
+      // Returns a buffer's words as bytes of their own, once the GPU
+      // has done what it was asked so far; or nothing, of no buffer.
+      read(id, at, words) {
+        const from = of.buffers.get(id);
+        if (!from || words < 1 || (at + words) * 4 > from.size) {
+          return Promise.resolve(null);
+        }
+        const back = device.createBuffer({
+          size: words * 4,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(from, at * 4, back, 0, words * 4);
+        device.queue.submit([encoder.finish()]);
+        return back.mapAsync(GPUMapMode.READ).then(() => {
+          const bytes = new Uint8Array(back.getMappedRange()).slice();
+          back.destroy();
+          return bytes;
+        }, () => null);
+      },
       free(id) {
         const gone = of.buffers.get(id);
         if (!gone) return;
         for (const [memory, buffer] of Object.entries(of.memories)) {
           if (buffer === gone) of.memories[memory] = null;
         }
-        gone.destroy();
+        (gone.texture ?? gone).destroy();
         of.buffers.delete(id);
         unbound();
       },
+      // A texture: of a format, by the GPU's name for it; so many
+      // texels across and down; `deep` layers, or slices if it is a
+      // volume; so many levels, each half the one before; and so many
+      // samples to a pixel. It is all that its format lets it be: one
+      // that shaders sample, that is drawn on, that shaders write.
+      texture(id, kind, w, h, deep, levels, samples, volume) {
+        const depth = /^depth|^stencil/.test(kind);
+        const drawn = depth || !/snorm|rgb9e5|^bc|^etc|^eac|^astc/.test(kind);
+        const usage = GPUTextureUsage.TEXTURE_BINDING
+          | (drawn ? GPUTextureUsage.RENDER_ATTACHMENT : 0)
+          | (samples > 1 ? 0 : GPUTextureUsage.COPY_SRC
+             | GPUTextureUsage.COPY_DST
+             | (STORED.has(kind) ? GPUTextureUsage.STORAGE_BINDING : 0));
+        of.buffers.set(id, {
+          format: kind, samples: Math.max(1, samples),
+          texture: device.createTexture({
+            format: kind, usage, dimension: volume ? '3d' : '2d',
+            size: [Math.max(1, w), Math.max(1, h), Math.max(1, deep)],
+            mipLevelCount: Math.max(1, levels),
+            sampleCount: Math.max(1, samples),
+          }),
+        });
+      },
+      // Writes a level of a layer of a texture, all of it: `bytes` is
+      // its texels, row after row, w by h of them.
+      paint(id, level, layer, bytes, w, h) {
+        const to = of.buffers.get(id)?.texture;
+        if (!to) return;
+        device.queue.writeTexture(
+          { texture: to, mipLevel: level, origin: [0, 0, layer] }, bytes,
+          { bytesPerRow: bytes.length / h, rowsPerImage: h }, [w, h, 1]);
+      },
+      // Makes a texture's smaller levels of its first, each of the one
+      // before it, a texel of four.
+      mips(id) {
+        const has = of.buffers.get(id);
+        if (has?.texture) smaller(has.texture);
+      },
+      // Begins a pass that draws on a texture, by shaders that draw: on
+      // a level of a layer of it, with a depth for each pixel if a
+      // texture is given for that. What is there is cleared first, the
+      // colors to `clear` and the depths to the farthest, unless
+      // `clear` is -1, when it is drawn over as it is.
+      pass(color, layer, level, depth, clear) {
+        of.pass = {
+          colors: [{ id: color, layer, level }], depth, clear, resolve: 0,
+          draws: [],
+        };
+      },
+      // One more texture that the pass draws on: a shader gives a
+      // color for each.
+      passAlso(color) {
+        of.pass?.colors.push({ id: color, layer: 0, level: 0 });
+      },
+      // Where the samples of the pass's pixels are made one, for a
+      // texture that has several to a pixel.
+      passResolve(color) {
+        if (of.pass) of.pass.resolve = color;
+      },
+      passDraw(by, count) {
+        of.pass?.draws.push({ by, count });
+      },
+      // Runs the pass, ahead of the frame that is being drawn.
+      passEnd() {
+        const said = of.pass;
+        of.pass = null;
+        if (!said) return;
+        const colors = said.colors.map((c) => of.buffers.get(c.id));
+        const depth = of.buffers.get(said.depth);
+        if (colors.some((c) => !c?.texture)) {
+          throw new Error('a pass draws on what is no texture');
+        }
+        const channel = (shift) => ((said.clear >>> shift) & 255) / 255;
+        const load = said.clear === -1 ? 'load' : 'clear';
+        const view = (has, c) => has.texture.createView({
+          dimension: '2d', baseMipLevel: c.level, mipLevelCount: 1,
+          baseArrayLayer: c.layer, arrayLayerCount: 1,
+        });
+        const encoder = device.createCommandEncoder();
+        const drawing = encoder.beginRenderPass({
+          colorAttachments: colors.map((has, k) => ({
+            view: view(has, said.colors[k]),
+            ...(k === 0 && said.resolve ? {
+              resolveTarget:
+                of.buffers.get(said.resolve)?.texture.createView(),
+            } : {}),
+            clearValue: {
+              r: channel(16), g: channel(8), b: channel(0), a: channel(24),
+            },
+            loadOp: load, storeOp: 'store',
+          })),
+          ...(depth?.texture ? {
+            depthStencilAttachment: {
+              view: depth.texture.createView(),
+              depthClearValue: 1, depthLoadOp: load, depthStoreOp: 'store',
+            },
+          } : {}),
+        });
+        for (const d of said.draws) {
+          const own = of.shaders[d.by];
+          if (!own || own.computes || own.broken || d.count < 1) continue;
+          if (own.said.targets !== colors.length) {
+            throw new Error(`a shader gives ${own.said.targets} colors, and `
+                            + `its pass draws on ${colors.length} textures`);
+          }
+          const pipeline = pipelineOf(
+            own, colors.map((c) => c.format), depth?.format, colors[0].samples);
+          drawing.setPipeline(pipeline);
+          drawing.setBindGroup(0, bound(of, own, pipeline));
+          drawing.draw(own.said.corners, d.count);
+        }
+        drawing.end();
+        device.queue.submit([encoder.finish()]);
+      },
+      // a buffer, or a texture: whichever the number is of
       bind(memory, id) {
         of.memories[memory] = of.buffers.get(id) ?? null;
         unbound();
@@ -347,9 +696,10 @@ export async function boot(canvas, url, options = {}) {
         const pass = encoder.beginComputePass();
         pass.setPipeline(s.pipeline);
         pass.setBindGroup(0, bound(of, s));
-        // in groups of eight cells by eight, as the shader is written
-        pass.dispatchWorkgroups(Math.max(1, Math.ceil(across / 8)),
-                                Math.max(1, Math.ceil(down / 8)));
+        // in groups of cells, as the shader says they are
+        pass.dispatchWorkgroups(
+          Math.max(1, Math.ceil(across / s.group[0])),
+          Math.max(1, Math.ceil(down / s.group[1])));
         pass.end();
         device.queue.submit([encoder.finish()]);
       },
@@ -441,9 +791,14 @@ export async function boot(canvas, url, options = {}) {
         from = to;
         const own = of.shaders[d.by];
         if (!own || own.computes || own.broken || d.count < 1) continue;
+        if (!own.pipeline) {
+          console.error('ggg: a shader that gives several colors draws '
+                        + 'on textures, in a pass, and not on the screen');
+          continue;
+        }
         pass.setPipeline(own.pipeline);
         pass.setBindGroup(0, bound(of, own));
-        pass.draw(6, d.count);
+        pass.draw(own.said.corners, d.count);
       }
       records(from, of.count);
     }
@@ -563,11 +918,36 @@ export async function boot(canvas, url, options = {}) {
         },
         write: (id, at, from, words) => gpuOf('app').write(
           id, at, new Uint8Array(memory.buffer, from, words * 4)),
+        // the words come later, to the app's hook, as a pasted text
+        // does: in room that the module gives
+        read(id, at, words) {
+          gpuOf('app').read(id, at, words).then((bytes) => {
+            if (!bytes) return;
+            call(() => {
+              const to = made.room(bytes.length);
+              new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+              made.read(id, at, words);
+            });
+          });
+        },
         free: (id) => gpuOf('app').free(id),
         bind: (name, id) => gpuOf('app').bind(string(name), id),
         compute: (by, across, down, a, b, c, d) =>
           gpuOf('app').compute(by, across, down, [a, b, c, d]),
         draw: (by, count, after) => gpuOf('app').draw(by, count, after),
+        texture(kind, w, h, deep, levels, samples, volume) {
+          gpuOf('app').texture(++buffers, string(kind), w, h, deep, levels,
+                               samples, volume);
+          return buffers;
+        },
+        paint: (id, level, layer, from, bytes, w, h) => gpuOf('app').paint(
+          id, level, layer, new Uint8Array(memory.buffer, from, bytes), w, h),
+        mips: (id) => gpuOf('app').mips(id),
+        pass: (...what) => gpuOf('app').pass(...what),
+        'pass-also': (color) => gpuOf('app').passAlso(color),
+        'pass-resolve': (color) => gpuOf('app').passResolve(color),
+        'pass-draw': (by, count) => gpuOf('app').passDraw(by, count),
+        'pass-end': () => gpuOf('app').passEnd(),
       },
       font: { load: glyphs.load, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
@@ -641,7 +1021,14 @@ export async function boot(canvas, url, options = {}) {
           // what the module does with its buffers and its shaders that
           // compute, in the order it did
           try {
-            gpuOf(data.gpu.layer)[data.gpu.op](...data.gpu.args);
+            const { layer: of, op, args } = data.gpu;
+            const done = gpuOf(of)[op](...args);
+            // a buffer's words go back to the module, when they come
+            if (op === 'read') {
+              done.then((bytes) => bytes && send({
+                read: { layer: of, id: args[0], at: args[1], bytes },
+              }));
+            }
           } catch (e) {
             console.error(`ggg: ${e.message}`);
           }

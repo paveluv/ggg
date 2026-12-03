@@ -261,6 +261,16 @@ export function session(host) {
         await called(shell['shell-frame'], t);
       })).finally(() => { shown.asked = false; });
     },
+    // Gives the session's app words that it asked of a buffer of the
+    // GPU's: written where its shell has room, as a text is.
+    read(id, at, bytes) {
+      if (!shown.begun || shown.halted) return;
+      turn = turn.then(() => showing(async (shell) => {
+        const to = await called(shell['shell-room'], bytes.length);
+        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+        await called(shell['shell-read'], id, at, bytes.length / 4);
+      }));
+    },
     // Tells the session's app of the pointer, at a place in the pane.
     point(what, x, y, button) {
       if (!shown.begun || shown.halted) return;

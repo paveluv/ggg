@@ -29,7 +29,7 @@
 
 (module (apps boids)
   (import (ggg base) (ggg math) (ggg gpu) (ggg gfx) (ggg shell)
-          (apps boids model)))
+          (only (ggg shader) dot3 cross3) (apps boids model)))
 
 ;; The most birds there can be, and how wide the grid is that a shader
 ;; is run over for them: bird i is the cell (i mod across) across and
@@ -507,7 +507,8 @@
         [ink (* a (lane more 3))])
     (f32x4 (* (lanes color 0 1 2) ink) ink)))
 
-(shader birds bird-corner bird-ink)
+;; all that a pixel is given is the bird's, the same at every corner
+(shader birds bird-corner bird-ink (flat body left right more color))
 
 ;;; ---------------------------------------------------------------- the sky
 ;;; What the birds are seen against, a pixel at a time: the evening sky

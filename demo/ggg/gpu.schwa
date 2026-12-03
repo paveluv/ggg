@@ -10,8 +10,11 @@
 (library (ggg gpu)
   (layer 30)
   (export gpu-shading gpu-submit font-load font-reset
-          gpu-buffer gpu-write gpu-free gpu-bind gpu-bind-to gpu-compute
-          gpu-draw))
+          gpu-buffer gpu-write gpu-read gpu-free gpu-bind gpu-bind-to
+          gpu-compute gpu-draw
+          gpu-texture gpu-texture-of gpu-paint gpu-mips
+          gpu-pass gpu-pass-on gpu-pass-also gpu-pass-resolve gpu-pass-draw
+          gpu-pass-end))
 
 ;; The language that the host's GPU takes a shader in: 1 for WGSL, and 0
 ;; if it takes none. A module that has a compiler in it asks, and has
@@ -54,6 +57,13 @@
 (host-func (gpu-write [buffer i32] [at i32] [from i32] [words i32])
   "gpu" "write")
 
+;; Asks for `words` words of a buffer, from its word `at` on, as they
+;; are once the GPU has done what it was asked so far. A GPU answers
+;; when its work is done, and no sooner: the words come later, to a
+;; hook of the shell's, (app-read buffer at from words), in the module's
+;; memory (ggg/shell.schwa).
+(host-func (gpu-read [buffer i32] [at i32] [words i32]) "gpu" "read")
+
 ;; Gives a buffer back.
 (host-func (gpu-free [buffer i32]) "gpu" "free")
 
@@ -78,3 +88,89 @@
 ;; over, with the frame that is being drawn, once the first `after` of
 ;; the frame's records are drawn (ggg/gfx.schwa has it as draw-with).
 (host-func (gpu-draw [shader i32] [count i32] [after i32]) "gpu" "draw")
+
+;;; ---------------------------------------------------------------- textures
+;;; A texture is texels in rows, which a shader samples between, reads
+;;; and writes by the GPU's own functions (ggg/shader.schwa), and which
+;;; shaders that draw may draw on. A shader has one as a name,
+;;; (shader-texture name ...); which texture that is the module says as
+;;; it does of a buffer, (gpu-bind name texture).
+
+;; Makes a texture and returns its number, which is none of a buffer's:
+;; of a format, a string that is the GPU's name for what a texel is
+;; kept as, "rgba8unorm" or "rgba16float" or "depth32float"; so many
+;; texels across and down; `deep` layers of them, six for a cube, or
+;; slices if `volume` is not 0; `levels` levels, each half the one
+;; before it across and down; and `samples` samples to a pixel, 1 or 4.
+(host-func (gpu-texture-of [format i32] [w i32] [h i32] [deep i32]
+                           [levels i32] [samples i32] [volume i32])
+  -> i32
+  "gpu" "texture")
+
+;; One plane of texels, with one level and one sample to a pixel.
+(func inline (gpu-texture [format i32] [w i32] [h i32]) -> i32
+  (gpu-texture-of format w h 1 1 1 0))
+
+;; Writes a level of a layer of a texture from the module's memory:
+;; `bytes` bytes at `from`, its texels row after row, w across by h
+;; down.
+(host-func (gpu-paint [texture i32] [level i32] [layer i32] [from i32]
+                      [bytes i32] [w i32] [h i32])
+  "gpu" "paint")
+
+;; Makes a texture's smaller levels of its first, a texel of four.
+(host-func (gpu-mips [texture i32]) "gpu" "mips")
+
+;;; A pass draws on textures in place of the screen, by shaders that
+;;; draw, ahead of the frame that is being made: so that the frame's
+;;; own shaders, or a paint, sample what was drawn. It is begun, told
+;;; what to draw, and ended, which runs it.
+;;;
+;;; How a shader's pixels are put on what they are drawn on is said in
+;;; the shader's form, after its functions, by forms that the compiler
+;;; hands on as they are (schwa/build.schwa):
+;;;   (corners n)       how many corners each thing drawn has, 6 unless
+;;;                     said: the vertex function is run for each
+;;;   (shape s)         what the corners make: triangles, unless it is
+;;;                     strip, lines, line-strip or points
+;;;   (blend none)      what is drawn takes the place of what was there
+;;;   (blend op src dst)
+;;;                     or is put with it so, by the GPU's names: add,
+;;;                     subtract, min, max; one, zero, src-alpha,
+;;;                     one-minus-src-alpha, dst and their like. A
+;;;                     second three are for the alpha. Unless said it
+;;;                     is (blend add one one-minus-src-alpha): over
+;;;                     what was there, colors being premultiplied
+;;;   (depth how)       a pixel is drawn where its depth is `how` to
+;;;                     the one there: less, less-equal, greater,
+;;;                     always; and is then the one there, unless the
+;;;                     form says (depth how keep)
+;;;   (cull side)       triangles facing away are not drawn: back,
+;;;                     front, or none, which it is unless said
+;;;   (front way)       which way a triangle that faces the eye goes
+;;;                     round, ccw unless it is cw
+
+;; Begins a pass that draws on a level of a layer of a texture, with a
+;; depth for each pixel in the texture `depth`, or none if that is 0.
+;; What is there is cleared first, the colors to `clear`, a color, and
+;; the depths to the farthest; if `clear` is -1 it is drawn over.
+(host-func (gpu-pass-on [color i32] [layer i32] [level i32] [depth i32]
+                        [clear i32])
+  "gpu" "pass")
+
+(func inline (gpu-pass [color i32] [depth i32] [clear i32])
+  (gpu-pass-on color 0 0 depth clear))
+
+;; One more texture that the pass draws on: a fragment function
+;; returns a color for each, in their order.
+(host-func (gpu-pass-also [color i32]) "gpu" "pass-also")
+
+;; Where the samples of the pass's pixels are made one, of a pass that
+;; draws on a texture with several samples to a pixel.
+(host-func (gpu-pass-resolve [color i32]) "gpu" "pass-resolve")
+
+;; Draws in the pass with a shader that draws, `count` times over.
+(host-func (gpu-pass-draw [shader i32] [count i32]) "gpu" "pass-draw")
+
+;; Runs the pass.
+(host-func (gpu-pass-end) "gpu" "pass-end")

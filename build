@@ -93,7 +93,10 @@ case "${1:-all}" in
     tests/programs.sh
     tests/compile.sh
     tests/portable.sh
-    node tools/ledger.mjs ;;
+    node tools/ledger.mjs
+    # the tests built some of the apps for no host, and in their place:
+    # they are left as ./build leaves them, with their shaders
+    "$0" all > /dev/null ;;
   demo)
     "$0" all
     mkdir -p demo

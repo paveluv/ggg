@@ -41,6 +41,7 @@ const pane = { view: null, fresh: null, glyphs: null };
 // shaders that compute (ggg/gpu.schwa), in a layer: the page's thread
 // has the GPU, and is sent each in turn, ahead of the frame it is for.
 let buffers = 0;                // made so far, by any layer
+let within = null;              // the session that the app has, if any
 const gpuOf = (layer, memoryOf, text) => ({
   shading: () => 1,             // the page's GPU takes WGSL
   buffer(words) {
@@ -53,6 +54,9 @@ const gpuOf = (layer, memoryOf, text) => ({
     postMessage({ gpu: { layer, op: 'write', args: [id, at, copy] } },
                 [copy.buffer]);
   },
+  // the words come later, as a message from the page
+  read: (id, at, words) =>
+    postMessage({ gpu: { layer, op: 'read', args: [id, at, words] } }),
   free: (id) => postMessage({ gpu: { layer, op: 'free', args: [id] } }),
   bind: (name, id) =>
     postMessage({ gpu: { layer, op: 'bind', args: [text(name), id] } }),
@@ -61,6 +65,28 @@ const gpuOf = (layer, memoryOf, text) => ({
   }),
   draw: (by, count, after) =>
     postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
+  // textures, and passes that draw on them
+  texture(kind, ...what) {
+    buffers++;
+    postMessage({
+      gpu: { layer, op: 'texture', args: [buffers, text(kind), ...what] },
+    });
+    return buffers;
+  },
+  paint(id, level, which, from, bytes, w, h) {
+    const copy = new Uint8Array(memoryOf().buffer, from, bytes).slice();
+    const args = [id, level, which, copy, w, h];
+    postMessage({ gpu: { layer, op: 'paint', args } }, [copy.buffer]);
+  },
+  mips: (id) => postMessage({ gpu: { layer, op: 'mips', args: [id] } }),
+  pass: (...args) => postMessage({ gpu: { layer, op: 'pass', args } }),
+  'pass-also': (...args) =>
+    postMessage({ gpu: { layer, op: 'passAlso', args } }),
+  'pass-resolve': (...args) =>
+    postMessage({ gpu: { layer, op: 'passResolve', args } }),
+  'pass-draw': (...args) =>
+    postMessage({ gpu: { layer, op: 'passDraw', args } }),
+  'pass-end': () => postMessage({ gpu: { layer, op: 'passEnd', args: [] } }),
 });
 
 // Returns the frame's records and then its extras, in bytes of their
@@ -198,6 +224,7 @@ async function begin({ module, memory: given, files: base, stepped }) {
   };
   // the app says where the pane is as it draws a frame, in the screen's
   // pixels, and the session is asked for a frame of that size
+  within = groups.session;
   const { pane: frame } = groups.session;
   groups.session.pane = (x, y, w, h, t) => {
     pane.view = w >= 1 && h >= 1
@@ -225,6 +252,16 @@ self.onmessage = ({ data }) => {
     } else if (data.paste !== undefined) {
       give(data.paste);
       call(app.paste);
+    } else if (data.read) {
+      // words that were asked of a buffer: the app's, or the session's
+      const { layer, id, at, bytes } = data.read;
+      if (layer === 'pane') within?.read(id, at, bytes);
+      else {
+        const to = call(app.room, bytes.length);
+        if (to === undefined) return;
+        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+        call(app.read, id, at, bytes.length / 4);
+      }
     } else if (data.call === 'init') {
       try {
         app.init();

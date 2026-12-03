@@ -1,0 +1,378 @@
+;;; ggg/shader.schwa — what a GPU has of its own, for the code of a
+;;; shader, each by a name here: its functions of floats and of
+;;; vectors, the values that a stage is given, and what a shader does
+;;; that leaves no value. A function that calls one is shader-only
+;;; (schwa/shade.schwa); (shading?) picks one where a function is to
+;;; run on the CPU too, as the vectors' functions at the end do.
+;;;
+;;; The names are the GPU's, said as schwa says names, after `shader-`:
+;;; shader-inverse-sqrt is inverseSqrt. A function of a float has a
+;;; second form that takes a vector of any lanes and returns one like
+;;; it, lane by lane: (shader-exp x), and (shader-exp-each v). A module
+;;; names any other of the GPU's own for itself, with shader-func.
+
+(library (ggg shader)
+  (layer 30)
+  (export
+   ;; of vectors
+   shader-dot shader-dot-whole shader-cross shader-length shader-distance
+   shader-normalize shader-face-forward shader-reflect shader-refract
+   shader-mix-by
+   ;; of whole numbers' bits
+   shader-first-leading-bit shader-first-trailing-bit shader-reverse-bits
+   shader-extract-bits shader-insert-bits
+   shader-pack4x8snorm shader-pack4x8unorm shader-pack2x16snorm
+   shader-pack2x16unorm shader-pack2x16float shader-pack4xi8
+   shader-pack4xu8 shader-unpack4x8snorm shader-unpack4x8unorm
+   shader-unpack2x16snorm shader-unpack2x16unorm shader-unpack2x16float
+   shader-unpack4xi8 shader-unpack4xu8
+   ;; a float's parts
+   shader-frexp shader-modf shader-ldexp
+   ;; what a stage is given
+   shader-position shader-front-facing shader-sample-index
+   shader-sample-mask shader-vertex-index shader-instance-index
+   shader-local-id shader-local-index shader-global-id
+   shader-workgroup-id shader-workgroups
+   ;; what is done
+   shader-discard shader-workgroup-barrier shader-storage-barrier
+   ;; a memory's words
+   shader-atomic-max shader-atomic-min shader-words shader-group-load
+   ;; a texture's texels
+   shader-sample shader-sample-bias shader-sample-level shader-sample-grad
+   shader-sample-layer shader-sample-layer-level shader-sample-row
+   shader-sample-depth shader-sample-depth-level shader-sample-compare
+   shader-sample-compare-level shader-gather shader-gather-depth
+   shader-gather-compare shader-texel shader-texel-whole
+   shader-texel-layer shader-texel-deep shader-texel-depth shader-stored
+   shader-stored-whole shader-store shader-store-whole shader-store-deep
+   shader-texture-size shader-texture-size-at shader-texture-size-deep
+   shader-texture-layers shader-texture-levels shader-texture-samples
+   ;; and on the CPU too
+   dot2 dot3 dot4 cross3 length2 length3 length4 unit2 unit3 unit4
+   distance2 distance3 reflect2 reflect3 mix2 mix3 mix4))
+
+;;; ---------------------------------------------------------------- floats
+
+;; A function of one float: of a number, and of each lane of a vector.
+(macro (of-one name gpu)
+  (shader-func (shader-<name> [x f32]) -> f32 gpu)
+  (shader-func (shader-<name>-each [v v128]) -> v128 gpu)
+  (export shader-<name> shader-<name>-each))
+
+;; And of two, and of three.
+(macro (of-two name gpu)
+  (shader-func (shader-<name> [x f32] [y f32]) -> f32 gpu)
+  (shader-func (shader-<name>-each [v v128] [w v128]) -> v128 gpu)
+  (export shader-<name> shader-<name>-each))
+
+(macro (of-three name gpu)
+  (shader-func (shader-<name> [x f32] [y f32] [z f32]) -> f32 gpu)
+  (shader-func (shader-<name>-each [v v128] [w v128] [u v128]) -> v128 gpu)
+  (export shader-<name> shader-<name>-each))
+
+(of-one sin "sin")
+(of-one cos "cos")
+(of-one tan "tan")
+(of-one asin "asin")
+(of-one acos "acos")
+(of-one atan "atan")
+(of-one sinh "sinh")
+(of-one cosh "cosh")
+(of-one tanh "tanh")
+(of-one asinh "asinh")
+(of-one acosh "acosh")
+(of-one atanh "atanh")
+(of-one exp "exp")
+(of-one exp2 "exp2")
+(of-one log "log")
+(of-one log2 "log2")
+(of-one inverse-sqrt "inverseSqrt")
+(of-one fract "fract")
+(of-one sign "sign")
+(of-one saturate "saturate")
+(of-one degrees "degrees")
+(of-one radians "radians")
+(of-one quantize-to-f16 "quantizeToF16")
+;; how a value changes from a pixel to the next one across, and down,
+;; and the sum of the two sizes: a fragment function's
+(of-one dpdx "dpdx")
+(of-one dpdy "dpdy")
+(of-one fwidth "fwidth")
+(of-one dpdx-coarse "dpdxCoarse")
+(of-one dpdy-coarse "dpdyCoarse")
+(of-one fwidth-coarse "fwidthCoarse")
+(of-one dpdx-fine "dpdxFine")
+(of-one dpdy-fine "dpdyFine")
+(of-one fwidth-fine "fwidthFine")
+
+(of-two atan2 "atan2")
+(of-two pow "pow")
+(of-two step "step")
+
+(of-three clamp "clamp")
+(of-three mix "mix")
+(of-three smoothstep "smoothstep")
+(of-three fma "fma")
+
+;;; ---------------------------------------------------------------- vectors
+
+(shader-func (shader-dot [a v128] [b v128]) -> f32 "dot")
+(shader-func (shader-dot-whole [a v128] [b v128]) -> i32 "dot")
+(shader-func (shader-cross [a f32x3] [b f32x3]) -> f32x3 "cross")
+(shader-func (shader-length [v v128]) -> f32 "length")
+(shader-func (shader-distance [a v128] [b v128]) -> f32 "distance")
+(shader-func (shader-normalize [v v128]) -> v128 "normalize")
+(shader-func (shader-face-forward [n v128] [i v128] [of v128]) -> v128
+  "faceForward")
+(shader-func (shader-reflect [i v128] [n v128]) -> v128 "reflect")
+(shader-func (shader-refract [i v128] [n v128] [ratio f32]) -> v128
+  "refract")
+;; a's lanes and b's, blended by one number for all of them
+(shader-func (shader-mix-by [a v128] [b v128] [t f32]) -> v128 "mix")
+
+;;; ---------------------------------------------------------------- bits
+
+(shader-func (shader-first-leading-bit [x i32]) -> i32 "firstLeadingBit")
+(shader-func (shader-first-trailing-bit [x i32]) -> i32 "firstTrailingBit")
+(shader-func (shader-reverse-bits [x i32]) -> i32 "reverseBits")
+;; `count` bits of x from the bit `from` up, with their sign; and x with
+;; those bits another's low ones
+(shader-func (shader-extract-bits [x i32] [from i32] [count i32]) -> i32
+  "extractBits")
+(shader-func (shader-insert-bits [x i32] [bits i32] [from i32] [count i32])
+  -> i32
+  "insertBits")
+
+;; Numbers packed into a word, and taken out of one: four of 8 bits or
+;; two of 16, as fractions with a sign (snorm) or without (unorm), as
+;; floats of 16 bits, or as whole numbers.
+(shader-func (shader-pack4x8snorm [v f32x4]) -> i32 "pack4x8snorm")
+(shader-func (shader-pack4x8unorm [v f32x4]) -> i32 "pack4x8unorm")
+(shader-func (shader-pack2x16snorm [v f32x2]) -> i32 "pack2x16snorm")
+(shader-func (shader-pack2x16unorm [v f32x2]) -> i32 "pack2x16unorm")
+(shader-func (shader-pack2x16float [v f32x2]) -> i32 "pack2x16float")
+(shader-func (shader-pack4xi8 [v i32x4]) -> i32 "pack4xI8")
+(shader-func (shader-pack4xu8 [v i32x4]) -> i32 "pack4xU8")
+(shader-func (shader-unpack4x8snorm [x i32]) -> f32x4 "unpack4x8snorm")
+(shader-func (shader-unpack4x8unorm [x i32]) -> f32x4 "unpack4x8unorm")
+(shader-func (shader-unpack2x16snorm [x i32]) -> f32x2 "unpack2x16snorm")
+(shader-func (shader-unpack2x16unorm [x i32]) -> f32x2 "unpack2x16unorm")
+(shader-func (shader-unpack2x16float [x i32]) -> f32x2 "unpack2x16float")
+(shader-func (shader-unpack4xi8 [x i32]) -> i32x4 "unpack4xI8")
+(shader-func (shader-unpack4xu8 [x i32]) -> i32x4 "unpack4xU8")
+
+;; A float as a fraction and a power of two, and as a fraction and a
+;; whole part; and a float times a power of two.
+(shader-func (shader-frexp [x f32]) -> (f32 i32) "frexp")
+(shader-func (shader-modf [x f32]) -> (f32 f32) "modf")
+(shader-func (shader-ldexp [x f32] [power i32]) -> f32 "ldexp")
+
+;;; ---------------------------------------------------------------- stages
+;;; What a stage is given is a function of nothing here, which any
+;;; function of that stage's may call.
+
+;; A fragment function's: where the pixel is; whether its triangle
+;; faces the eye; which sample of the pixel is being colored, where
+;; each is; and the samples that the triangle covers, a bit each.
+(shader-func (shader-position) -> f32x4 "position")
+(shader-func (shader-front-facing) -> i32 "front_facing")
+(shader-func (shader-sample-index) -> i32 "sample_index")
+(shader-func (shader-sample-mask) -> i32 "sample_mask")
+
+;; A vertex function's: the corner's number, and the number of what is
+;; drawn, which it is handed as well.
+(shader-func (shader-vertex-index) -> i32 "vertex_index")
+(shader-func (shader-instance-index) -> i32 "instance_index")
+
+;; Of a function that computes: the cell's place in its group, and its
+;; number there; its place in the grid; its group's place among the
+;; groups; and how many groups are run, each across, down and deep.
+(shader-func (shader-local-id) -> i32x3 "local_invocation_id")
+(shader-func (shader-local-index) -> i32 "local_invocation_index")
+(shader-func (shader-global-id) -> i32x3 "global_invocation_id")
+(shader-func (shader-workgroup-id) -> i32x3 "workgroup_id")
+(shader-func (shader-workgroups) -> i32x3 "num_workgroups")
+
+;; A fragment function gives its pixel up: nothing is drawn of it.
+(shader-func (shader-discard) "discard")
+
+;; A cell waits until every cell of its group has come this far: what
+;; they wrote before it to a memory that the group shares, or to a
+;; buffer, is then there for all of them. Every cell of the group must
+;; come to it, so nothing that differs between cells decides whether it
+;; is come to: a GPU refuses a shader where something does.
+(shader-func (shader-workgroup-barrier) "workgroupBarrier")
+(shader-func (shader-storage-barrier) "storageBarrier")
+
+;;; ---------------------------------------------------------------- memories
+;;; These take a memory's name first, as an instruction that goes to
+;;; memory does: (shader-atomic-max marks at x).
+
+;; The word at an address becomes the more of itself and x, or the
+;; less, as numbers without a sign, at once: what it was is returned.
+(shader-func (shader-atomic-max [at i32] [x i32]) -> i32 "atomicMax")
+(shader-func (shader-atomic-min [at i32] [x i32]) -> i32 "atomicMin")
+
+;; How many words a memory is: (shader-words marks).
+(shader-func (shader-words) -> i32 "arrayLength")
+
+;; The word at an address of a memory that a group shares, read so
+;; that what is decided by it is the same for every cell of the group:
+;; a wait may follow it.
+(shader-func (shader-group-load [at i32]) -> i32 "workgroupUniformLoad")
+
+;;; ---------------------------------------------------------------- textures
+;;; These take a texture's name first, (shader-sample picture uv), of
+;;; a texture that a module names with shader-texture. A place on a
+;;; texture is from 0 to 1 across and down it, a vector of two; of a
+;;; volume, of three; and of a cube, the way from its middle.
+
+;; A texture's color at a place, between its texels as it is sampled.
+;; A fragment function's: its pixels say how far apart they are on the
+;; texture, and so which of the texture's levels is read. With a bias,
+;; a level that many further on.
+(shader-func (shader-sample [at v128]) -> f32x4 "textureSample")
+(shader-func (shader-sample-bias [at v128] [bias f32]) -> f32x4
+  "textureSampleBias")
+;; The same at a level that the code says, 0 the first, and by how far
+;; the place moves from a pixel to the next across and down: for any
+;; function.
+(shader-func (shader-sample-level [at v128] [level f32]) -> f32x4
+  "textureSampleLevel")
+(shader-func (shader-sample-grad [at v128] [across v128] [down v128])
+  -> f32x4
+  "textureSampleGrad")
+;; Of a layer, of a texture that is layers; and of a row of texels.
+(shader-func (shader-sample-layer [at v128] [layer i32]) -> f32x4
+  "textureSample")
+(shader-func (shader-sample-layer-level [at v128] [layer i32] [level f32])
+  -> f32x4
+  "textureSampleLevel")
+(shader-func (shader-sample-row [at f32]) -> f32x4 "textureSample")
+
+;; A depth texture's depth at a place; and how much of what is about a
+;; place is on the side of a depth that the texture's sampling says,
+;; from 0 to 1: a shadow's edge.
+(shader-func (shader-sample-depth [at v128]) -> f32 "textureSample")
+(shader-func (shader-sample-depth-level [at v128] [level i32]) -> f32
+  "textureSampleLevel")
+(shader-func (shader-sample-compare [at v128] [depth f32]) -> f32
+  "textureSampleCompare")
+(shader-func (shader-sample-compare-level [at v128] [depth f32]) -> f32
+  "textureSampleCompareLevel")
+
+;; The four texels about a place: one of each one's four numbers, which
+;; is said first, 0 to 3; of a depth texture, their depths; and how
+;; each depth compares.
+(shader-func (shader-gather [which i32] [at v128]) -> f32x4 "textureGather")
+(shader-func (shader-gather-depth [at v128]) -> f32x4 "textureGather")
+(shader-func (shader-gather-compare [at v128] [depth f32]) -> f32x4
+  "textureGatherCompare")
+
+;; A texel by its place, whole numbers, at a level: nothing is sampled.
+;; Of a texture with several samples to a pixel, the second number is
+;; the sample's.
+(shader-func (shader-texel [at i32x2] [level i32]) -> f32x4 "textureLoad")
+(shader-func (shader-texel-whole [at i32x2] [level i32]) -> i32x4
+  "textureLoad")
+(shader-func (shader-texel-layer [at i32x2] [layer i32] [level i32]) -> f32x4
+  "textureLoad")
+(shader-func (shader-texel-deep [at i32x3] [level i32]) -> f32x4
+  "textureLoad")
+(shader-func (shader-texel-depth [at i32x2] [level i32]) -> f32
+  "textureLoad")
+
+;; A texel of a texture that shaders write, (storage format), read and
+;; written by its place.
+(shader-func (shader-stored [at i32x2]) -> f32x4 "textureLoad")
+(shader-func (shader-stored-whole [at i32x2]) -> i32x4 "textureLoad")
+(shader-func (shader-store [at i32x2] [color f32x4]) "textureStore")
+(shader-func (shader-store-whole [at i32x2] [texel i32x4]) "textureStore")
+(shader-func (shader-store-deep [at i32x3] [color f32x4]) "textureStore")
+
+;; How many texels a texture is across and down, at its first level and
+;; at another; of a volume, and deep; and its layers, its levels and
+;; the samples of a pixel.
+(shader-func (shader-texture-size) -> i32x2 "textureDimensions")
+(shader-func (shader-texture-size-at [level i32]) -> i32x2
+  "textureDimensions")
+(shader-func (shader-texture-size-deep) -> i32x3 "textureDimensions")
+(shader-func (shader-texture-layers) -> i32 "textureNumLayers")
+(shader-func (shader-texture-levels) -> i32 "textureNumLevels")
+(shader-func (shader-texture-samples) -> i32 "textureNumSamples")
+
+;;; ---------------------------------------------------------------- twins
+;;; Functions of vectors that are the GPU's own in a shader and
+;;; instructions on the CPU: the same numbers, but for the last bits of
+;;; a float.
+
+(func inline (dot2 [a f32x2] [b f32x2]) -> f32
+  (if (shading?)
+      (shader-dot a b)
+      (let ([m (* a b)])
+        (+ (lane m 0) (lane m 1)))))
+
+(func inline (dot3 [a f32x3] [b f32x3]) -> f32
+  (if (shading?)
+      (shader-dot a b)
+      (let ([m (* a b)])
+        (+ (lane m 0) (lane m 1) (lane m 2)))))
+
+(func inline (dot4 [a f32x4] [b f32x4]) -> f32
+  (if (shading?)
+      (shader-dot a b)
+      (let ([m (* a b)])
+        (+ (lane m 0) (lane m 1) (lane m 2) (lane m 3)))))
+
+(func inline (cross3 [a f32x3] [b f32x3]) -> f32x3
+  (if (shading?)
+      (shader-cross a b)
+      (- (* (lanes a 1 2 0) (lanes b 2 0 1))
+         (* (lanes a 2 0 1) (lanes b 1 2 0)))))
+
+(func inline (length2 [v f32x2]) -> f32
+  (if (shading?) (shader-length v) (sqrt (dot2 v v))))
+
+(func inline (length3 [v f32x3]) -> f32
+  (if (shading?) (shader-length v) (sqrt (dot3 v v))))
+
+(func inline (length4 [v f32x4]) -> f32
+  (if (shading?) (shader-length v) (sqrt (dot4 v v))))
+
+;; A vector of length 1 the same way as v. Of a vector of no length it
+;; is not said what.
+(func inline (unit2 [v f32x2]) -> f32x2
+  (if (shading?) (f32x2 (shader-normalize v)) (/ v (sqrt (dot2 v v)))))
+
+(func inline (unit3 [v f32x3]) -> f32x3
+  (if (shading?) (f32x3 (shader-normalize v)) (/ v (sqrt (dot3 v v)))))
+
+(func inline (unit4 [v f32x4]) -> f32x4
+  (if (shading?) (f32x4 (shader-normalize v)) (/ v (sqrt (dot4 v v)))))
+
+(func inline (distance2 [a f32x2] [b f32x2]) -> f32
+  (if (shading?) (shader-distance a b) (length2 (- a b))))
+
+(func inline (distance3 [a f32x3] [b f32x3]) -> f32
+  (if (shading?) (shader-distance a b) (length3 (- a b))))
+
+;; v as it leaves a surface that faces along n, a vector of length 1.
+(func inline (reflect2 [v f32x2] [n f32x2]) -> f32x2
+  (if (shading?)
+      (f32x2 (shader-reflect v n))
+      (- v (* n (* 2.0 (dot2 n v))))))
+
+(func inline (reflect3 [v f32x3] [n f32x3]) -> f32x3
+  (if (shading?)
+      (f32x3 (shader-reflect v n))
+      (- v (* n (* 2.0 (dot3 n v))))))
+
+;; a where t is 0, b where it is 1, and between them in between.
+(func inline (mix2 [a f32x2] [b f32x2] [t f32]) -> f32x2
+  (if (shading?) (f32x2 (shader-mix-by a b t)) (+ a (* (- b a) t))))
+
+(func inline (mix3 [a f32x3] [b f32x3] [t f32]) -> f32x3
+  (if (shading?) (f32x3 (shader-mix-by a b t)) (+ a (* (- b a) t))))
+
+(func inline (mix4 [a f32x4] [b f32x4] [t f32]) -> f32x4
+  (if (shading?) (f32x4 (shader-mix-by a b t)) (+ a (* (- b a) t))))

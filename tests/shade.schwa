@@ -69,7 +69,7 @@
     (when (= (first-over kind d) 2) (return (f32x4 0.0)))
     (f32x4 (* c (min d 1.0)) 1.0)))
 
-(shader drawing place color)
+(shader drawing place color (flat box))
 
 ;; one that computes: each cell's count, into a memory
 (func (count-cell [x i32] [y i32])

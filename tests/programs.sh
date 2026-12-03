@@ -198,16 +198,73 @@ node tests/flock.mjs out/flock.wasm
 if command -v chromium > /dev/null; then
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
-  said="$(node --experimental-websocket tools/shot.mjs x --ms 2500 \
-    --page "tests/shade.html?out/shade.wasm,out/shade-game.wasm" 2>&1)"
+  # the same functions on the CPU and on the GPU (tests/twin.schwa),
+  # and what only a GPU does (tests/gpu.schwa)
+  node tools/run.mjs out/schwac.wasm tests/twin.schwa out/twin.wasm wgsl \
+    > /dev/null
+  node tools/run.mjs out/schwac.wasm tests/gpu.schwa out/gpu.wasm wgsl \
+    > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs x --ms 5000 \
+    --page "tests/shade.html?out/shade.wasm,out/shade-game.wasm,\
+out/twin.wasm,out/gpu.wasm" 2>&1)"
   if ! echo "$said" | grep -q "^out/shade.wasm: ok, 4 shaders, 3 run" ||
-     ! echo "$said" | grep -q "^out/shade-game.wasm: ok"; then
-    echo "FAIL a browser doesn't take the shaders:"
-    echo "$said" | grep -v "^\[" | head -12
+     ! echo "$said" | grep -q "^out/shade-game.wasm: ok" ||
+     ! echo "$said" | grep -q "^out/twin.wasm: ok, 1 shaders, 1 run" ||
+     ! echo "$said" | grep -q "^out/gpu.wasm: ok, 7 shaders, 7 run"; then
+    echo "FAIL a browser doesn't take the shaders, or its GPU computes \
+otherwise by them:"
+    echo "$said" | grep -v "^\[" | head -16
     exit 1
   fi
   echo "a browser's compiler takes the shaders, and its GPU computes by \
 three of them what they should, one with atomic instructions"
+  echo "a GPU and the CPU agree on what 66 functions return, of every \
+instruction that a shader has; and a GPU does what only it does, by 7 \
+shaders: memories of four kinds, groups that wait, its own functions, \
+and pixels given values as a shader's form says"
+  # a buffer of the GPU's read back by its module, which runs in the
+  # page's own thread, and in one of its own
+  node tools/run.mjs out/schwac.wasm tests/back.schwa out/back.wasm wgsl \
+    > /dev/null
+  sed -e 's/^(shader-memory marks)/(interruptible)\n(shader-memory marks)/' \
+    -e 's/^(module (tests back)/(module (out back-apart)/' \
+    tests/back.schwa > out/back-apart.schwa
+  node tools/run.mjs out/schwac.wasm out/back-apart.schwa \
+    out/back-apart.wasm wgsl > /dev/null
+  for app in back back-apart; do
+    said="$(node --experimental-websocket tools/shot.mjs "$app" \
+      "out/$app.png" --ms 2500 2>&1)" || true
+    if ! echo "$said" | grep -q "read back 1 8 16 2680"; then
+      echo "FAIL $app is not given the words it asked of a buffer:"
+      echo "$said" | grep -v "^\[debug" | head -6
+      exit 1
+    fi
+  done
+  echo "a module is given the words it asks of a buffer of the GPU's, \
+in the page's thread and in its own"
+  # textures (tests/pictures.schwa): painted by the module, with smaller
+  # levels made of it, sampled three ways; written by a shader; and
+  # drawn on, two at once, with depths that decide what is drawn
+  node tools/run.mjs out/schwac.wasm tests/pictures.schwa \
+    out/pictures.wasm wgsl > /dev/null
+  sed -e 's/^(shader-memory out)/(interruptible)\n(shader-memory out)/' \
+    -e 's/^(module (tests pictures)/(module (out pictures-apart)/' \
+    tests/pictures.schwa > out/pictures-apart.schwa
+  node tools/run.mjs out/schwac.wasm out/pictures-apart.schwa \
+    out/pictures-apart.wasm wgsl > /dev/null
+  for app in pictures pictures-apart; do
+    said="$(node --experimental-websocket tools/shot.mjs "$app" \
+      "out/$app.png" --ms 3000 2>&1)" || true
+    if ! echo "$said" | grep -q \
+      "pictures 0 60 120 180 90 90 30 90 344 60 0 180 159 96 51 153 250"
+    then
+      echo "FAIL $app: its textures are not as they should be:"
+      echo "$said" | grep -v "^\[debug" | head -8
+      exit 1
+    fi
+  done
+  echo "textures are painted, sampled between texels and at them, written \
+by a shader, and drawn on with depths, two at once"
   # the console with its shaders, in a browser: what the host does with
   # those that its session gives it as it draws
   node tools/run.mjs out/schwac.wasm apps/console.schwa \
@@ -224,6 +281,8 @@ and draws as it did when the GPU refuses one"
   # a text pasted to an app that runs in the page's own thread, long
   # enough that the app's memory grows to take it: the host writes the
   # text where the memory is then, and the app goes on
+  node tools/run.mjs out/schwac.wasm apps/demos.schwa out/demos.wasm wgsl \
+    > /dev/null
   said="$(node --experimental-websocket tools/shot.mjs demos out/paste.png \
     --ms 1500 --eval "(async () => { ggg.app.paste('x'.repeat(3 << 20)); \
       await new Promise((done) => setTimeout(done, 300)); \

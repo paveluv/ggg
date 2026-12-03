@@ -36,6 +36,7 @@
   host-func tag host-tag alias string-file shared-memory start
   test test-trap table host-table elem elem-aside data-aside memory
   host-memory host-var interruptible shader shader-memory shader-func
+  shader-texture
   struct array
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
@@ -59,7 +60,7 @@
   = != < <= > >= <u <=u >u >=u not and or
   bit-and bit-or bit-xor shl shr shr-u str+
   v128 i8x16 i16x8 i32x4 i64x2 f32x4 f64x2 f32x4-u i32x4-u
-  f32x2 f32x3 lane lanes
+  f32x2 f32x3 i32x2 i32x3 lane lanes
   i32 i64 f32 f64 f32-u i64-u
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
@@ -68,7 +69,10 @@
   funcref externref exnref extern exn
   ref null sub any eq i31 none nofunc noextern
   anyref eqref i31ref structref arrayref nullref nullfuncref
-  nullexternref)
+  nullexternref
+  ;; and in a shader's form, a shader's memory's, and a texture's
+  flat either linear centroid sample group own uniform
+  row volume cube layers depth samples storage compare u32)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.
