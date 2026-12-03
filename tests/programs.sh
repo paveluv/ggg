@@ -31,7 +31,9 @@
 #   takes WGSL, and what a GPU can't do is refused (tests/shade.mjs);
 #   where there is a browser, its own compiler is given the shaders,
 #   the test's and a game's, each with a pipeline that draws or one
-#   that computes (tests/shade.html).
+#   that computes, and the test's that compute are run on its GPU, for
+#   the numbers that the same functions give on the CPU
+#   (tests/shade.html).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -189,13 +191,14 @@ if command -v chromium > /dev/null; then
     out/shade-game.wasm wgsl > /dev/null
   said="$(node --experimental-websocket tools/shot.mjs x --ms 2500 \
     --page "tests/shade.html?out/shade.wasm,out/shade-game.wasm" 2>&1)"
-  if ! echo "$said" | grep -q "^out/shade.wasm: ok" ||
+  if ! echo "$said" | grep -q "^out/shade.wasm: ok, 3 shaders, 2 run" ||
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok"; then
     echo "FAIL a browser doesn't take the shaders:"
     echo "$said" | grep -v "^\[" | head -12
     exit 1
   fi
-  echo "a browser's compiler takes the shaders, those that draw and compute"
+  echo "a browser's compiler takes the shaders, and its GPU computes by \
+two of them what the CPU does"
 else
   echo "no browser here: the shaders were not given to one's compiler"
 fi

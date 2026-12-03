@@ -31,7 +31,7 @@
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa link) (schwa shade))
   (export build-file compiler-begin! session-lib import! define-form!
-          module-shader))
+          module-shader shader-span))
 
 ;;; ---------------------------------------------------------------- definitions
 
@@ -193,6 +193,53 @@
       (set! (fn.field f) (form-str (form-car (form-cdr rest))))
       (lib-define! (form-atom name) f line))))
 
+;; (shader-func (name [parameter type] ...) -> type) names a function
+;; that a GPU has of its own, for the code of a shader to call: sin and
+;; cos and their like. (shader-func (name ...) -> type "its name") is
+;; one that the GPU has by another name. The module's own code has no
+;; such function, and what calls one is a shader's and no other's.
+(func (define-shader-func! [form i32] [line i32])
+  (let ([(name params names types result rest) (read-head form line)])
+    (unless (or (= rest 0)
+                (and (= (form-cdr rest) 0)
+                     (= (form-kind (form-car rest)) kind-string)))
+      (fail-at c-path line
+               (string-of "a shader-func has no body: after what it "
+                          "returns is the GPU's name for it, or nothing")))
+    (let ([f (fn-new (form-atom name) line params names types result 0)])
+      (set! (fn.gpu f) 1)
+      (set! (fn.module f) "shader")
+      (set! (fn.field f)
+            (if rest
+                (form-str (form-car rest))
+                (atom-str c-atoms (form-atom name))))
+      (lib-define! (form-atom name) f line))))
+
+;; (shader-memory name) names a memory that shaders have: a buffer of
+;; the GPU's, which a shader's code reads and writes as any code does
+;; a memory, by the name first. Which buffer it is the module says as
+;; it runs, by the name; (shader-memory name "its name") is one that a
+;; host knows by another. The module's own code has no such memory:
+;; what goes to one is a shader's and no other's.
+(func (define-shader-memory! [form i32] [line i32])
+  (let ([n (form-length form)]
+        [shape "it is (shader-memory name), or (shader-memory name \"n\")"])
+    (unless (and (one-of n 2 3)
+                 (= (form-kind (form-car (form-cdr form))) kind-symbol)
+                 (or (= n 2)
+                     (= (form-kind (form-car (form-cdr (form-cdr form))))
+                        kind-string)))
+      (fail-at c-path line shape))
+    (let ([atom (form-atom (form-car (form-cdr form)))]
+          [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
+      (set! (memdef.gpu m) 1)
+      (set! (memdef.module m) "shader")
+      (set! (memdef.field m)
+            (if (= n 3)
+                (form-str (form-car (form-cdr (form-cdr form))))
+                (atom-str c-atoms atom)))
+      (lib-define! atom m line))))
+
 ;; (shared-memory pages) says that the module's memory is shared between
 ;; threads, and may grow to that many pages of 64 KB: a shared memory
 ;; says its most as it is made. A library that is for threads says it,
@@ -248,6 +295,13 @@
       (set! (konst.value k) (i64 (shader! c-lib atom first second)))
       (lib-define! atom k line))))
 
+;; Where each shader is in what (module-shader) last returned: two
+;; words each, its first byte and the one after its last.
+(var spans i32 0)
+
+(func (shader-span [k i32]) -> (i32 i32)
+  (values (vec-i32 spans (shl k 1)) (vec-i32 spans (+ (shl k 1) 1))))
+
 ;; Returns the module's shaders in the language of its host, a string
 ;; of them all, each after what a host is to know of it; or 0, if it has
 ;; none or is built for no host.
@@ -255,6 +309,7 @@
   (when (or (= (shader-count) 0) (= shading 0)) (return 0))
   (let ([all (text-new c-who)])
     (shades-begin!)
+    (set! spans (vec-new c-who 4))
     (for (k 0 (shader-count))
       (let ([(lib name first second) (shader-at k)]
             [f (lib-ref lib first)]
@@ -264,7 +319,9 @@
           (fail (string-of "shader " (str (atom-str c-atoms name))
                            ": what it names are to be functions of "
                            (str (lib-label lib)))))
-        (shade-into! all k (atom-str c-atoms name) f g)))
+        (vec-push-i32! spans (text-size all))
+        (shade-into! all k (atom-str c-atoms name) f g)
+        (vec-push-i32! spans (text-size all))))
     (text->str c-who all)))
 
 ;; (start function) names the function that runs as an instance of the
@@ -1074,6 +1131,8 @@
     [(w-shared-memory) (define-shared-memory! form line)]
     [(w-interruptible) (define-interruptible! form line)]
     [(w-shader) (define-shader! form line)]
+    [(w-shader-memory) (define-shader-memory! form line)]
+    [(w-shader-func) (define-shader-func! form line)]
     [(w-start) (define-start! form line)]
     [(w-test) (define-test! form line 0)]
     [(w-test-trap) (define-test! form line 1)]

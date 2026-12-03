@@ -25,6 +25,12 @@ const plain = (line) =>
   line.startsWith('error\t') ? line.replace(/Exception in schwa: /g, '')
                              : line;
 
+// Where a function can run, and by what, is the compiler in schwa's
+// alone to say (schwa/fits.schwa): those lines are no part of what the
+// two are held to.
+const common = (lines) => lines.filter(
+  (line) => !/^say\t(cpu|shader)-only: /.test(line));
+
 // Says where two answers differ, and returns whether they do.
 function differ(a, b, what) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -49,7 +55,7 @@ for (const text of statements) {
   if (failed) break;
   const [a, b] = [await chez.statement(text), await schwa.statement(text)];
   pieces += b.filter((line) => line.startsWith('piece\t')).length;
-  failed = differ(a, b, text.replace(/^\s*;.*\n/gm, '').trim());
+  failed = differ(a, common(b), text.replace(/^\s*;.*\n/gm, '').trim());
 }
 chez.end();
 if (failed) process.exit(1);

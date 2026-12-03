@@ -1412,12 +1412,14 @@
   (unless (form-id? x) (return 0))
   (let ([(b d whose) (resolve x vars)])
     (when (or b (= d 0) (!= (def.kind d) def-memory)) (return 0))
-    ;; a memory of a shader's host is a buffer of the GPU's: the code
-    ;; that goes to it is a shader's, and no other
-    (when (and (= shading-now 0) (memdef.module d)
-               (str=? (memdef.module d) "shader"))
-      (oops (string-of (str (name-of x)) " is a memory of a shader's host, "
-                       "which only a shader's code goes to")))
+    ;; a shader's memory is a buffer of the GPU's: a function that
+    ;; goes to it is shader-only, which is noted as it is met; what is
+    ;; no function's code has none of it
+    (when (and (= shading-now 0) (memdef.gpu d))
+      (unless cur-fn
+        (oops (string-of (str (name-of x)) " is a shader's memory, which "
+                         "only a shader's code goes to")))
+      (set! (fn.alone cur-fn) 1))
     (ref! d)
     d))
 
@@ -3990,7 +3992,9 @@
       (oops (string-of (str (name-of name)) " is not a "
                        (str (name-of kind))
                        ": it takes and returns other types")))
-    (ref! f)
+    ;; shader-only is none of the module's code: its value is a
+    ;; number, for a shader that is handed it
+    (unless (fn.alone f) (ref! f))
     (value-taken! f)
     (node-of t-i32 (instr-with op-i32.const (i64 (fn-slot! f))))))
 
@@ -4445,10 +4449,10 @@
 
 ;; A call that is a call, whatever the function says of itself.
 (func (ex-call-of [f i32] [args i32] [vars i32]) -> i32
-  ;; what a shader's host gives is a shader's code's to call
-  (when (and (= shading-now 0) (fn.module f) (str=? (fn.module f) "shader"))
-    (oops (string-of (str (atom-str c-atoms (fn.atom f)))
-                     " is a GPU's own, which only a shader's code calls")))
+  ;; what a GPU has of its own is a shader's code's to call: a function
+  ;; that calls it is shader-only
+  (when (and (= shading-now 0) (fn.gpu f) cur-fn)
+    (set! (fn.alone cur-fn) 1))
   (let ([who (atom-str c-atoms (fn.atom f))]
         [call (instr-with op-call (i64 f))])
     (ref! f)
@@ -4713,6 +4717,9 @@
 (func (attention-raised) -> i32
   (let ([word (instr-new c-who op-i32.load)])
     (set! (instr.b word) 2)
+    ;; no part of what the function was written to do: whoever reads
+    ;; its code for that passes this by (fits.schwa)
+    (set! (instr.type word) -1)
     (set! (instr.args word) (instr-with op-i32.const attention-word))
     word))
 
@@ -4723,6 +4730,7 @@
         [taken (instr-new c-who op-i32.atomic.rmw.xchg)]
         [at (instr-with op-i32.const attention-word)])
     (set! (instr.b taken) 2)
+    (set! (instr.type stop) -1)
     (set! (instr.next at) (instr-with op-i32.const 0))
     (set! (instr.args taken) at)
     (set! (instr.args call) taken)
@@ -4807,6 +4815,10 @@
 (func (expand-fn! [f i32])
   (unless (fn.expanded f)
     (set! (fn.expanded f) 1)
+    ;; what its code is fit for is found again of the new code
+    (set! (fn.fit f) 0)
+    (set! (fn.why f) 0)
+    (set! (fn.alone f) 0)
     (forms-none!)
     (let ([was cur-fn]
           [lazy lazy-ok]

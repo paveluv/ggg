@@ -43,17 +43,24 @@ quad: twice wants i64, has i32
   (func (twice [x i64]) -> i64 (* 2 x))
   (func (quad [x i32]) -> i32 (i32 (twice (twice (i64 x))))))
 redefined twice, quad
+cpu-only: twice (has i64.const, i64.mul, that no shader has)
+cpu-only: quad
+  calls twice, cpu-only itself
+  has i64.extend_i32_s, i32.wrap_i64, that no shader has
 > (func (twice [x i64]) -> i64 (* 3 x))
 redefined twice
+cpu-only: twice (has i64.const, i64.mul, that no shader has)
 > (quad 5)
 45
 > (func (width) -> i32 3)
 defined width
 > (func (area) -> f64 (f64 (* (width) 2)))
 defined area
+cpu-only: area (has f64.convert_i32_s, that no shader has)
 > (func (width) -> i64 4)
 redefined width
 recompiled: area
+cpu-only: width (has i64.const, that no shader has)
 > (area)
 8
 > (func inline (sq [x i32]) -> i32 (* x x))
@@ -82,8 +89,10 @@ defined p.x, p.y, p
 defined here
 > (func (get-x) -> i32 (p.x here))
 defined get-x
+cpu-only: get-x (goes to the module's own memory)
 > (func (get-y) -> i32 (p.y here))
 defined get-y
+cpu-only: get-y (goes to the module's own memory)
 > (layout p [x i32] [y i32])
 unchanged: p.x, p.y, p
 > (layout p [x i32] [pad i32] [y i32])
@@ -113,6 +122,7 @@ defined step
 defined count
 > (func (bump) -> i32 (inc! count step) count)
 defined bump
+cpu-only: bump (reads count, a global; sets count, a global)
 > (bump)
 1
 > (bump)
@@ -131,6 +141,10 @@ bump: the function wants i32, has i64
   (var count i64 100)
   (func (bump) -> i64 (inc! count (i64 step)) count))
 redefined count, bump
+cpu-only: bump
+  reads count, a global
+  sets count, a global
+  has i64.const, i64.add, that no shader has
 > (bump)
 110
 > (buffer room 16)
@@ -139,8 +153,10 @@ defined room
 defined at
 > (func (put [x i32]) (i32.store (+ room at) x))
 defined put
+cpu-only: put (goes to the module's own memory)
 > (func (got) -> i32 (i32.load (+ room at)))
 defined got
+cpu-only: got (goes to the module's own memory)
 > (put 77)
 > (const at 8)
 redefined at
@@ -155,8 +171,12 @@ defined spot, spot.x, spot.y
 defined pair, pair.a, pair.b
 > (func (sum [p spot]) -> f32 (+ (spot.x p) (spot.y p)))
 defined sum
+cpu-only: sum (has struct.get, that no shader has)
 > (func (both [q pair]) -> f32 (+ (sum (pair.a q)) (sum (pair.b q))))
 defined both
+cpu-only: both
+  calls sum, cpu-only itself
+  has struct.get, that no shader has
 > (struct spot [x f32] [y f32])
 unchanged: spot, spot.x, spot.y
 > (struct spot [x f32] [y f32] [z f32])
@@ -165,6 +185,7 @@ redefined spot, spot.x, spot.y
 recompiled: pair, pair.a, pair.b, sum, both
 > (func (sum [p spot]) -> f32 (+ (spot.x p) (spot.y p) (spot.z p)))
 redefined sum
+cpu-only: sum (has struct.get, that no shader has)
 > (both (struct.new pair (struct.new spot 1.0 2.0 3.0)
                   (struct.new spot 4.0 5.0 6.0)))
 21
@@ -174,6 +195,7 @@ defined unary
 defined inc
 > (func (applied [x i32]) -> i32 (call_ref unary (ref.func unary inc) x))
 defined applied
+cpu-only: applied (has ref.func, call_ref, that no shader has)
 > (applied 1)
 2
 > (func (inc [x i32]) -> i32 (+ x 100))
@@ -201,10 +223,14 @@ applied: ref.func: inc is not of the signature
 defined too-big
 > (func (small [n i32]) -> i32 (when (> n 9) (throw too-big n)) n)
 defined small
+cpu-only: small (has throw, that no shader has)
 > (tag (too-big [n i32]))
 unchanged: too-big
 > (func (safe [n i32]) -> i32 (try (small n) (catch (too-big by) (- 0 by))))
 defined safe
+cpu-only: safe
+  calls small, cpu-only itself
+  has try_table, that no shader has
 > (safe 50)
 -50
 > (tag (too-big [n i32] [m i32]))
@@ -218,6 +244,7 @@ defined words
 defined words-end
 > (func (last-word) -> i32 (i32.load (- words-end 4)))
 defined last-word
+cpu-only: last-word (goes to the module's own memory)
 > (last-word)
 3
 > (data words i32 1 2 3 4)
@@ -327,6 +354,9 @@ recompiled: through-hook
 > (func inline (sum-to [n i32] [sum i32]) -> i32
   (if n (return_call sum-to (- n 1) (+ sum n)) sum))
 defined sum-to
+cpu-only: sum-to
+  calls itself, or what calls it
+  has return_call, that no shader has
 > (func (summed [n i32]) -> i32 (sum-to n 0))
 defined summed
 > (summed 1000000)

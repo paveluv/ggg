@@ -28,11 +28,13 @@ quad: twice takes 2, and is given fewer
 defined scale
 > (func (ten) -> f64 (f64 (scale 5)))
 defined ten
+cpu-only: ten (has f64.convert_i32_s, that no shader has)
 > (ten)
 10
 > (func (scale [x i64]) -> i64 (* 3 x))
 redefined scale
 recompiled: ten
+cpu-only: scale (has i64.const, i64.mul, that no shader has)
 > (ten)
 15
 > (var count i32 10)
@@ -67,6 +69,7 @@ defined here
 25
 > (func (bump) -> i32 (inc! count) count)
 defined bump
+cpu-only: bump (reads count, a global; sets count, a global)
 > (var count f32 2.5)
 then bump no longer builds:
 bump: the function wants i32, has f32
@@ -74,14 +77,17 @@ bump: the function wants i32, has f32
   (var count f32 2.5)
   (func (bump) -> f32 (inc! count 0.5) count))
 redefined count, bump
+cpu-only: bump (reads count, a global; sets count, a global)
 > (bump)
 3
 > (begin
   (hook (odd? [n i32]) -> i32)
   (func (even? [n i32]) -> i32 (if n (odd? (- n 1)) 1)))
 defined odd?, even?
+cpu-only: even? (calls odd?, cpu-only itself)
 > (impl (odd? [n i32]) -> i32 (if n (even? (- n 1)) 0))
 implemented odd?
+cpu-only: odd? (calls even?, cpu-only itself)
 > (even? 10)
 1
 > (even? 7)
@@ -92,6 +98,9 @@ defined halves
 3 4
 > (func (fact [n i64]) -> i64 (if (<= n 1) 1 (* n (fact (- n 1)))))
 defined fact
+cpu-only: fact
+  calls itself, or what calls it
+  has i64.const, i64.le_s, i64.sub and 1 more, that no shader has
 > (fact 20)
 2432902008176640000
 > (signature (op [a i32] [b i32]) -> i32)
@@ -106,14 +115,19 @@ defined apply2
 defined pt, pt.x, pt.y
 > (func (far [p pt]) -> f32 (+ (pt.x p) (pt.y p)))
 defined far
+cpu-only: far (has struct.get, that no shader has)
 > (far (struct.new pt 1.0 2.0))
 3
 > (struct tag [n i32])
 defined tag, tag.n
 > (func (origin) -> pt (struct.new pt 0.5 0.25))
 defined origin
+cpu-only: origin (has struct.new, that no shader has)
 > (func (both [p pt] [t tag]) -> f32 (+ (far p) (f32 (tag.n t))))
 defined both
+cpu-only: both
+  calls far, cpu-only itself
+  has struct.get, that no shader has
 > (both (origin) (struct.new tag 2))
 2.75
 > (f32x4.extract_lane 2 (* (f32x4 1.0 2.0 3.0 4.0) 2.0))

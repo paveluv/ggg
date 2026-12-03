@@ -17,7 +17,7 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
-          (schwa macro) (schwa expand))
+          (schwa macro) (schwa expand) (schwa shade) (schwa fits))
   (export link piece late? runs? sort-by-seq!))
 
 ;;; ---------------------------------------------------------------- linking
@@ -60,10 +60,46 @@
   (for (i 0 n)
     (reach-type! (i32.load (+ types (shl i 2))))))
 
+;; Whether a row of code calls a function, as against taking its value.
+(func (calls? [i i32] [f i32]) -> i32
+  (while i
+    (when (and (one-of (instr.op i) op-call op-return_call)
+               (= (i32 (instr.a i)) f))
+      (return 1))
+    (when (calls? (instr.args i) f) (return 1))
+    (case (instr-shape (instr.op i))
+      [(shape-block shape-try)
+       (when (calls? (instr.body i) f) (return 1))]
+      [(shape-if)
+       (when (or (calls? (instr.body i) f) (calls? (instr.other i) f))
+         (return 1))]
+      [else (nop)])
+    (set! i (instr.next i)))
+  0)
+
+;; Expands a function for the module, and returns whether it is
+;; shader-only instead: one that goes to a shader's memory or calls a
+;; function of the GPU's own, which the expander notes as it meets one.
+;; Such a function is none of the module's code.
+(func (expand-or-alone! [d i32]) -> i32
+  (expand-fn! d)
+  (fn.alone d))
+
+;; Takes a function out of those that are reached.
+(func (unreach! [d i32])
+  (let ([n (vec-count reached)]
+        [at -1])
+    (for (k 0 n)
+      (when (= (vec-i32 reached k) d) (set! at k)))
+    (when (>= at 0)
+      (for (k at (- n 1))
+        (set! (vec-i32 reached k) (vec-i32 reached (+ k 1))))
+      (vec-shorten! reached (- n 1)))))
+
 (func (reach! [d i32])
   (case (def.kind d)
     [(def-fn)
-     (unless (seen? reached d)
+     (unless (or (and (fn.expanded d) (fn.alone d)) (seen? reached d))
        (vec-push-i32! reached d)
        (reach-types! (fn.param-types d) (fn.params d))
        (reach-type! (fn.result d))
@@ -72,18 +108,31 @@
                           " is not filled")))
        ;; what the host gives has no code to expand
        (unless (fn.module d)
-         (expand-fn! d)
-         ;; what it names, the last named first
-         (for (i (- (vec-count (fn.refs d)) 1) -1 -1)
-           (reach! (vec-i32 (fn.refs d) i)))))]
+         (cond
+           ;; one that is shader-only is none of the module's, as is
+           ;; what only it names
+           [(expand-or-alone! d) (unreach! d)]
+           [else
+            ;; what it names, the last named first
+            (for (i (- (vec-count (fn.refs d)) 1) -1 -1)
+              (reach! (vec-i32 (fn.refs d) i)))
+            ;; one that calls a shader-only function is one itself:
+            ;; its value may be taken, as that one's may, and no more
+            (for (i 0 (vec-count (fn.refs d)))
+              (let ([r (vec-i32 (fn.refs d) i)])
+                (when (and (= (def.kind r) def-fn) (fn.alone r)
+                           (= (fn.alone d) 0) (calls? (fn.code d) r))
+                  (set! (fn.alone d) 1)
+                  (unreach! d))))])))]
     [(def-global)
      (unless (seen? reached-globals d)
        (vec-push-i32! reached-globals d)
        (reach-type! (gvar.type d))
        ;; and what its first value is made of
        (reach-made! (gvar.made d)))]
+    ;; a shader's memory is the GPU's, and none of the module's
     [(def-memory)
-     (unless (seen? reached-memories d)
+     (unless (or (memdef.gpu d) (seen? reached-memories d))
        (vec-push-i32! reached-memories d))]
     [(def-aside)
      (unless (seen? reached-asides d)
@@ -922,7 +971,16 @@
       (fail "nothing is exposed to the host: the module is empty"))
     ;; from what the host is given, the last said first
     (for (i (- (vec-count c-exports) 1) -1 -1)
-      (reach! (export-entry.def (vec-at c-exports i))))
+      (let ([d (export-entry.def (vec-at c-exports i))])
+        (reach! d)
+        (when (and (= (def.kind d) def-fn) (fn.alone d))
+          (let ([said (text-new c-who)])
+            (text-str! said (atom-str c-atoms (def.atom d)))
+            (text-str! said " is exposed to the host, and is shader-only: it ")
+            ;; why is worked out here, where it is wanted
+            (drop (fit-of d))
+            (fit-says! said d 1 "; ")
+            (fail (text->str c-who said))))))
     (when start-fn (reach! start-fn))
     ;; a function in the table is in the module, whoever took its value
     (while (< taken (vec-count c-table-fns))
@@ -1207,9 +1265,19 @@
           (let ([p (vec-at (tabledef.filled t) k)])
             (add-elem! m (def.index t) (tabledef.wide t) (placed.at p)
                        (placed.fns p) (placed.count p))))))
-    (when (vec-count c-table-fns)
-      (add-elem! m fn-table 0 1 (vec-at c-table-fns 0)
-                 (vec-count c-table-fns)))
+    ;; the table's functions, in runs: one that is shader-only has
+    ;; a place
+    ;; there, which is its value, and nothing in it
+    (let ([n (vec-count c-table-fns)]
+          [from 0])
+      (while (< from n)
+        (let ([to from])
+          (while (and (< to n) (= (fn.alone (vec-i32 c-table-fns to)) 0))
+            (inc! to))
+          (when (> to from)
+            (add-elem! m fn-table 0 (i64 (+ from 1)) (vec-at c-table-fns from)
+                       (- to from)))
+          (set! from (+ to 1)))))
     ;; the data kept aside, and then the data that was placed, in the
     ;; order it was
     (for (i 0 (vec-count reached-asides))

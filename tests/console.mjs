@@ -369,7 +369,7 @@ if (!shaded.includes('@vertex') || !shaded.includes('@fragment')
 
 // a function of the session's that colors pixels, a paint: it is in
 // the shader that draws records once something paints with it, which
-// takes its value, and the shaders are written again, with the
+// takes its value, and the shaders are rewritten, with the
 // session's function and the GPU's own sine
 let shadedWas = shaded;
 type('(func (glow [p f32x2] [with f32x4]) -> f32x4');
@@ -385,13 +385,13 @@ type('(fill-box 0.0 0.0 w h (shaded glow 0.0 0.0 0.0 0.0)))');
 key(RETURN);
 // which is said, with what of the session's own the shaders have now:
 // nothing in how those are defined says that they run on the GPU
-await until('0 the shaders are written again, with glow');
+await until('0 the shader rec-shader is rewritten, with glow');
 if (shaded === shadedWas || !shaded.includes('// glow')
     || !shaded.includes('sin(') || !shaded.includes('switch ')) {
-  fail('the shader was not written again with the session\'s function');
+  fail('the shader was not rewritten with the session\'s function');
 }
 if (!seen().has.includes(
-  'func glow [p f32x2] [with f32x4] -> f32x4, in the shader')) {
+  'func glow [p f32x2] [with f32x4] -> f32x4, in rec-shader')) {
   fail(`glow is not marked as a shader's:\n${seen().has.join('\n')}`);
 }
 // defined again, the function is another in the shader too
@@ -400,7 +400,7 @@ type('(func (glow [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.75))');
 key(RETURN);
 await until('0 redefined glow');
 if (shaded === shadedWas || shaded.includes('sin(')) {
-  fail('the shader was not written again as its function was defined');
+  fail('the shader was not rewritten as its function was defined');
 }
 // and what a GPU can't do is refused there, the shaders left as they
 // were
@@ -409,10 +409,10 @@ type('(func (glow [p f32x2] [with f32x4]) -> f32x4');
 key(RETURN);
 type('(f32x4 (f32 (i32.load 64))))');
 key(RETURN);
-await until('1 then a shader no longer builds:');
+await until('1 then the shader rec-shader no longer builds:');
 // with how the shader comes to have the function that it can't
 if (!seen().lines.some((line) => line.includes(
-  'by way of rec-pixel, shaded-at, glow'))) {
+  'it is in rec-shader by way of rec-pixel, shaded-at, glow'))) {
   fail(`the refusal doesn't say the way:\n${seen().lines.join('\n')}`);
 }
 want('a shader that was refused is not sent', shaded === shadedWas, true);
@@ -420,9 +420,64 @@ type('(lane (glow (f32x2 1.0 2.0) (f32x4 0.0)) 0)');
 key(RETURN);
 await until('2 0.75');
 
+// where a function can run is said as it is defined, with what makes
+// it so, by name: one that sets a global is the CPU's alone, and one
+// of numbers alone is said nothing of
+type('(var level f32 0.0)');
+key(RETURN);
+await until('0 defined level');
+type('(func (raise [by f32]) (set! level (+ level by)))');
+key(RETURN);
+await until('0 cpu-only: raise (reads level, a global; sets level, a global)');
+type('(func (doubled [x f32]) -> f32 (* x 2.0))');
+key(RETURN);
+await until('0 defined doubled');
+if (seen().lines.some((line) => line.includes('-only: doubled'))) {
+  fail('a function of numbers was said to run on one side only');
+}
+
+// a shader that computes, of the session's own: a buffer of the GPU's
+// is a memory, a function that goes to it is shader-only, which
+// is said, and the session's own code has no use of it; the shader is
+// named, and written with the rest
+type('(shader-memory cells)');
+key(RETURN);
+await until('0 defined cells');
+type('(func (fill [x i32] [y i32]) (i32.store cells (shl x 2) (+ x y)))');
+key(RETURN);
+await until('0 shader-only: fill (goes to cells, a shader\'s memory)');
+type('(fill 1 2)');
+key(RETURN);
+await until('1 what is run here is run on the CPU, and this calls fill, '
+            + 'shader-only itself');
+shadedWas = shaded;
+type('(shader filling fill)');
+key(RETURN);
+await until('0 the shader filling is written, with fill');
+if (!seen().has.includes('shader filling computes, by fill')
+    || !seen().has.includes('func fill [x i32] [y i32], in filling')) {
+  fail(`the shader and its function are not shown:\n${
+    seen().has.join('\n')}`);
+}
+if (!/^\/\/! shader 1 filling computes$/m.test(shaded)
+    || !/^\/\/! memory 0 cells writes$/m.test(shaded)
+    || !shaded.includes('@compute')) {
+  fail(`the session's shader that computes is not written:\n${
+    shaded.slice(shaded.indexOf('//! shader 1'), 400)}`);
+}
+type('filling');
+key(RETURN);
+await until('2 1');
+// and a function that could run nowhere is refused, with both reasons
+type('(func (mixed [x i32]) (i32.store cells 0 (i32 level)))');
+key(RETURN);
+await until('1 mixed could run nowhere: it goes to cells, a shader\'s '
+            + 'memory, which only a shader does; and it reads level, a '
+            + 'global, which no shader does');
+
 // SEEN=1 shows what the console had at the end
 if (process.env.SEEN) console.log(string(app.seen()));
 await page.terminate();
 console.log('the console defines, runs, edits, pastes, tells of a '
             + 'definition, stops what runs, shows what a session draws '
-            + 'as it is changed, and has its shader written again');
+            + 'as it is changed, and has its shaders rewritten');

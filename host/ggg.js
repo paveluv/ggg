@@ -146,6 +146,10 @@ export async function boot(canvas, url, options = {}) {
           }),
           records: null, extras: null,  // grown as needed
         },
+        buffers: new Map(),             // the module's own, by number
+        asked: [],                      // what it asked drawn by shaders
+                                        // of its own, for its next frame
+        drawing: [],                    // and for the frame it has
         shaders: [],                    // by their numbers
         shader: 0,                      // the one its records are drawn by
         count: 0,                       // the records it has
@@ -190,8 +194,13 @@ export async function boot(canvas, url, options = {}) {
             + m.message);
         }
       });
-      // one that computes waits for a host that runs it
-      of.shaders[Number(number)] = does !== 'draws' ? null : {
+      of.shaders[Number(number)] = does !== 'draws' ? {
+        // it is run for each cell of a grid, when the module asks
+        memories, bindGroup: null, computes: true, with: null, grid: null,
+        pipeline: device.createComputePipeline({
+          layout: 'auto', compute: { module, entryPoint: 'cs' },
+        }),
+      } : {
         memories, bindGroup: null,
         // it is run for the six corners of a rectangle, once for each
         // record, and reads the record itself
@@ -209,6 +218,94 @@ export async function boot(canvas, url, options = {}) {
       };
     }
   }
+
+  // Returns the memories that a shader of a layer goes to, each where
+  // the shader has it bound: a buffer of the host's or of the module's,
+  // by its name.
+  function bound(of, by) {
+    by.bindGroup ??= device.createBindGroup({
+      layout: by.pipeline.getBindGroupLayout(0),
+      entries: by.memories.map(({ binding, memory }) => {
+        // a run's four numbers and its grid's size are the shader's own
+        const buffer = by.computes && memory === 'with' ? by.with
+          : by.computes && memory === 'grid' ? by.grid
+            : of.memories[memory];
+        if (!buffer) {
+          throw new Error(`a shader asks for the memory ${memory}, `
+                          + 'which nothing has given it');
+        }
+        return { binding, resource: { buffer } };
+      }),
+    });
+    return by.bindGroup;
+  }
+
+  // What a module does with buffers of its own on the GPU, and with its
+  // shaders that compute, in a layer (ggg/gpu.schwa). A buffer's number
+  // is the module's to choose.
+  const gpuOf = (name) => {
+    const of = layer(name);
+    const unbound = () => {
+      for (const s of of.shaders) if (s) s.bindGroup = null;
+    };
+    return {
+      buffer(id, words) {
+        of.buffers.set(id, device.createBuffer({
+          size: Math.max(4, words * 4),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+            | GPUBufferUsage.COPY_SRC,
+        }));
+      },
+      // `words` is the words to write, as bytes of their own
+      write(id, at, words) {
+        const to = of.buffers.get(id);
+        if (to) device.queue.writeBuffer(to, at * 4, words);
+      },
+      free(id) {
+        const gone = of.buffers.get(id);
+        if (!gone) return;
+        for (const [memory, buffer] of Object.entries(of.memories)) {
+          if (buffer === gone) of.memories[memory] = null;
+        }
+        gone.destroy();
+        of.buffers.delete(id);
+        unbound();
+      },
+      bind(memory, id) {
+        of.memories[memory] = of.buffers.get(id) ?? null;
+        unbound();
+      },
+      // with the frame that is being drawn, once the first `after` of
+      // its records are: `count` rectangles, by a shader that draws
+      draw(by, count, after) {
+        of.asked.push({ by, count, after });
+      },
+      // runs at once, and so ahead of the frame that is being drawn
+      compute(by, across, down, numbers) {
+        const s = of.shaders[by];
+        if (!s?.computes) throw new Error(`no shader ${by} computes`);
+        s.with ??= device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        });
+        s.grid ??= device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        });
+        device.queue.writeBuffer(s.with, 0, new Float32Array(numbers));
+        device.queue.writeBuffer(s.grid, 0, new Uint32Array([across, down]));
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(s.pipeline);
+        pass.setBindGroup(0, bound(of, s));
+        // in groups of eight cells by eight, as the shader is written
+        pass.dispatchWorkgroups(Math.max(1, Math.ceil(across / 8)),
+                                Math.max(1, Math.ceil(down / 8)));
+        pass.end();
+        device.queue.submit([encoder.finish()]);
+      },
+    };
+  };
 
   // Draws a frame: its layers, the first under the rest, over a screen
   // cleared to a color. A layer is
@@ -260,9 +357,11 @@ export async function boot(canvas, url, options = {}) {
         }
         of.count = f.count;
         of.shader = f.shader ?? 0;
+        of.drawing = of.asked;
+        of.asked = [];
       }
       const by = of.shaders[of.shader];
-      if (!by || !has.records) continue;
+      if (!by || by.computes || !has.records) continue;
       // its part of the screen, kept within the screen
       const within = (at, most) => Math.max(0, Math.min(most, Math.round(at)));
       const x = f.view ? within(f.view[0], target.width) : 0;
@@ -274,24 +373,30 @@ export async function boot(canvas, url, options = {}) {
       // the part's corner is: a pixel's place comes to it from the
       // corner of all that is drawn on
       device.queue.writeBuffer(has.screen, 0, new Float32Array([w, h, x, y]));
-      // each memory that the shader goes to, where it has it bound
-      by.bindGroup ??= device.createBindGroup({
-        layout: by.pipeline.getBindGroupLayout(0),
-        entries: by.memories.map(({ binding, memory }) => {
-          if (!has[memory]) {
-            throw new Error(`a shader asks for the memory ${memory}, `
-                            + 'which this host has none of');
-          }
-          return { binding, resource: { buffer: has[memory] } };
-        }),
-      });
       count += of.count;
       if (!seen) continue;
       pass.setViewport(x, y, w, h, 0, 1);
       pass.setScissorRect(x, y, w, h);
-      pass.setPipeline(by.pipeline);
-      pass.setBindGroup(0, by.bindGroup);
-      pass.draw(6, of.count);
+      // the records in order, and between them what the module draws
+      // by shaders of its own, each where it was asked
+      const records = (from, to) => {
+        if (to <= from) return;
+        pass.setPipeline(by.pipeline);
+        pass.setBindGroup(0, bound(of, by));
+        pass.draw(6, to - from, 0, from);
+      };
+      let from = 0;
+      for (const d of of.drawing) {
+        const to = Math.max(from, Math.min(d.after, of.count));
+        records(from, to);
+        from = to;
+        const own = of.shaders[d.by];
+        if (!own || own.computes || d.count < 1) continue;
+        pass.setPipeline(own.pipeline);
+        pass.setBindGroup(0, bound(of, own));
+        pass.draw(6, d.count);
+      }
+      records(from, of.count);
     }
     state.frames++;
     state.records = count;
@@ -394,6 +499,7 @@ export async function boot(canvas, url, options = {}) {
       }
     }
     const glyphs = fonts(string, () => memory);
+    let buffers = 0;                    // on the GPU, made so far
     const groups = {
       ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
@@ -402,6 +508,17 @@ export async function boot(canvas, url, options = {}) {
           name: 'app', shader: by, bytes: memory.buffer, recordsAt, count,
           extrasAt, words, drawn: glyphs.drawn(),
         }], clear),
+        buffer(words) {
+          gpuOf('app').buffer(++buffers, words);
+          return buffers;
+        },
+        write: (id, at, from, words) => gpuOf('app').write(
+          id, at, new Uint8Array(memory.buffer, from, words * 4)),
+        free: (id) => gpuOf('app').free(id),
+        bind: (name, id) => gpuOf('app').bind(string(name), id),
+        compute: (by, across, down, a, b, c, d) =>
+          gpuOf('app').compute(by, across, down, [a, b, c, d]),
+        draw: (by, count, after) => gpuOf('app').draw(by, count, after),
       },
       font: { load: glyphs.load, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
@@ -469,6 +586,15 @@ export async function boot(canvas, url, options = {}) {
       worker.onerror = (e) => no(new Error(e.message));
       worker.onmessage = ({ data }) => {
         if (data.shader) shader(data.layer, data.shader);
+        else if (data.gpu) {
+          // what the module does with its buffers and its shaders that
+          // compute, in the order it did
+          try {
+            gpuOf(data.gpu.layer)[data.gpu.op](...data.gpu.args);
+          } catch (e) {
+            console.error(`ggg: ${e.message}`);
+          }
+        }
         else if (data.frame) {
           draw(data.frame.layers, data.frame.clear);
           answered();

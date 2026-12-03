@@ -6,7 +6,9 @@
      each module named after the ?, "ok" with how many shaders it has,
      or its complaints. A shader is checked as a host has it: one that
      draws with the pipeline that draws rectangles, and one that
-     computes with one that runs it.
+     computes with one that runs it. The test's own that compute are
+     run, and what they wrote is read back: the numbers that the same
+     functions give on the CPU.
        node --experimental-websocket tools/shot.mjs x --page \
          "tests/shade.html?out/shade.wasm" -->
 <pre id="said"></pre>
@@ -31,6 +33,7 @@ for (const file of files) {
   const parts = new TextDecoder().decode(section)
     .split(/^(?=\/\/! shader )/m).filter((part) => part.trim());
   const lines = [];
+  let ran = 0;
   for (const code of parts) {
     const [, name, does] = code.match(/^\/\/! shader \d+ (\S+) (\S+)$/m);
     device.pushErrorScope('validation');
@@ -50,6 +53,59 @@ for (const file of files) {
         layout: 'auto', compute: { module: shader },
       });
     }
+    // the test's own: a grid of 16 by 4 cells, each a word of "counts"
+    const run = { counting: (x, y) => x + 2 * y,
+                  summing: (x) => x * (x - 1) / 2 + 7 }[name];
+    if (run && does === 'computes') {
+      const pipeline = device.createComputePipeline({
+        layout: 'auto', compute: { module: shader },
+      });
+      const counts = device.createBuffer({
+        size: 256,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      });
+      const given = device.createBuffer({
+        size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(given, 0, new Float32Array([0, 0, 7, 0]));
+      const back = device.createBuffer({
+        size: 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      const grid = device.createBuffer({
+        size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(grid, 0, new Uint32Array([16, 4]));
+      const entries = [...code.matchAll(/^\/\/! memory (\d+) (\S+) /gm)]
+        .map(([, binding, memory]) => ({
+          binding: Number(binding),
+          resource: {
+            buffer: { with: given, grid }[memory] ?? counts,
+          },
+        }));
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0), entries,
+      }));
+      // groups of eight by eight: the cells past the grid are not run
+      pass.dispatchWorkgroups(2, 1);
+      pass.end();
+      encoder.copyBufferToBuffer(counts, 0, back, 0, 256);
+      device.queue.submit([encoder.finish()]);
+      await back.mapAsync(GPUMapMode.READ);
+      const words = new Int32Array(back.getMappedRange());
+      for (let y = 0; y < 4; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (words[x + 16 * y] !== run(x, y)) {
+            lines.push(`  ${name}: the cell ${x}, ${y} is `
+                       + `${words[x + 16 * y]}, not ${run(x, y)}`);
+            x = y = 16;
+          }
+        }
+      }
+      ran++;
+    }
     const wrong = await device.popErrorScope();
     const found = info.messages
       .filter((m) => m.type === 'error')
@@ -58,7 +114,7 @@ for (const file of files) {
     lines.push(...found);
   }
   said(lines.length ? `${file}:\n${lines.join('\n')}`
-    : `${file}: ok, ${parts.length} shaders`);
+    : `${file}: ok, ${parts.length} shaders${ran ? `, ${ran} run` : ''}`);
 }
 said('done');
 </script>

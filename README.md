@@ -182,7 +182,9 @@ the frame is read back however long it took. So a film has as many
 frames a second as is asked, 60 unless another number is, at any size,
 though the machine that makes it draws in software and couldn't show
 it so. `tools/console-film.js` is what is done at the console for a
-film of it, and its header the command.
+film of it, and its header the command; `tools/mandel-film.js` is
+another, of shaders that are changed as they draw, and
+`tools/mandel-film.md` the same statements to paste by hand.
 
 `tools/bench.mjs` times an app's frames under Node, the same game each
 run, so that a change to the sources can be held to what it costs. Its
@@ -1131,7 +1133,7 @@ second language to keep in step. The one that draws a frame's records
 is at the end of `gfx.schwa`:
 
 ```scheme
-(host-memory gpu-recs 1 "shader" "records")     ; a buffer of the GPU's
+(shader-memory gpu-recs "records")              ; a buffer of the GPU's
 
 (func (rec-corner [corner i32] [which i32])     ; a record's corner
   -> (f32x4 i32 i32 f32x4 f32x2)
@@ -1161,18 +1163,47 @@ calls itself last, with `return_call`, is a loop where it is written
 out, and so is one there too.
 
 - **What a shader is handed is in memories.** A buffer of the GPU's is
-  a memory of the shader's host, `(host-memory name 1 "shader"
-  "name")`, read and written by the instructions that read and write
-  any memory, and through a layout's fields: a field takes a memory's
-  name first, as a load does, `(rec.head gpu-recs r)`. So the CPU
-  writes a record and the shader reads it by one layout. The compiler
-  knows of no buffer by name: a shader says which memories it goes to,
-  ahead of its text, and the host has them by their names. The memories
-  of the shader that draws records, and their names, are between
-  `gfx.schwa` and a host. A shader's memory is not the CPU's, and code
-  that is no shader's is refused it.
+  a shader's memory, `(shader-memory name)`, read and written by the
+  instructions that read and write any memory, and through a layout's
+  fields: a field takes a memory's name first, as a load does,
+  `(rec.head gpu-recs r)`. So the CPU writes a record and the shader
+  reads it by one layout. `(shader-memory name "its name")` is one that
+  a host knows by another name. The compiler knows of no buffer by
+  name: a shader says which memories it goes to, ahead of its text, and
+  the host has them by their names. The memories of the shader that
+  draws records, and their names, are between `gfx.schwa` and a host.
+  A shader's memory is not the CPU's, and code that is no shader's is
+  refused it.
+- **Where a function runs** is by what it is made of, and nothing says
+  it where the function is defined. One of numbers alone runs on the
+  GPU and on the CPU. One that goes to a shader's memory, calls a
+  function of the GPU's own, or calls one that is so, is shader-only:
+  the module has none of its code, and no code of the module's calls
+  it, which is refused where it is tried. Its value is still a
+  function's value, a place in the module's table with nothing in it:
+  that is how the module hands a shader a function. One that reads or
+  sets a global, goes to the module's memory, calls the host, calls
+  itself, or has an instruction that no shader has, is cpu-only, and a
+  shader that comes to call it is refused. A build finds these out as
+  they come up. A session says them of each function as it is defined,
+  with what makes it so, by name:
+
+  ```
+  > (func (fill [x i32] [y i32]) (i32.store counts (shl x 2) y))
+  defined fill
+  shader-only: fill (goes to counts, a shader's memory)
+  > (impl (app-frame [now f64]) (set! t (f32 now)))
+  implemented app-frame
+  cpu-only: app-frame (sets t, a global; has f32.demote_f64, that no shader has)
+  ```
+
+  and of a function of numbers alone it says nothing. What makes a
+  function so is on the line where that fits, and a line each where it
+  doesn't. One that could run nowhere, which goes to a shader's memory
+  and reads a global, is refused there, with both.
 - **The stages.** A function that computes takes its cell, across and
-  down. A vertex function takes the corner's number, 0 to 5 of a
+  down, and if it likes four numbers that its run is given, an
+  `f32x4`. A vertex function takes the corner's number, 0 to 5 of a
   rectangle's two triangles, and the number of what is drawn; it
   returns where the corner is, an `f32x4`, and then what each pixel is
   given. A fragment function takes where the pixel is and those
@@ -1194,10 +1225,59 @@ out, and so is one there too.
 - WGSL is the one language so far. The text is plain and long: every
   value a `let` of its own, in the order it is worked out, and a block
   a loop that is left at its end.
-- **One thing here, another there.** `(shading?)` is whether the code
-  is being made for a GPU, known as the module is built, as
-  `(interruptible?)` is. `sin`, `cos` and `atan2` of `ggg/math.schwa`
-  ask it: in a shader they are the GPU's own, and on the CPU a series.
+- **One thing here, another there.** `(shader-func (name [x f32]) ->
+  f32)` names a function that a GPU has of its own, as `sin` is, for a
+  shader's code to call; and `(shading?)` is whether the code is being
+  made for a GPU, known as the module is built, as `(interruptible?)`
+  is. `sin`, `cos` and `atan2` of `ggg/math.schwa` ask it: in a shader
+  they are the GPU's own, and on the CPU a series.
+
+### Buffers, and shaders that compute
+
+A module has buffers of its own on the GPU, and runs its shaders that
+compute over them (`ggg/gpu.schwa`): `(gpu-buffer words)` makes one,
+`(gpu-write buffer at from words)` writes it from the module's memory,
+`(gpu-bind name buffer)` says which buffer the shaders have as the
+shader's memory of that name, and may say again, as two are swapped
+that are read and written in turn; and `(gpu-compute shader across down a b c
+d)` runs a shader for each cell of a grid, ahead of the frame that is
+being drawn, with four numbers for a function that takes them. What a
+shader writes stays on the GPU, for the shaders after it: a paint
+reads it as it colors.
+
+All of it can be said at the console, a statement at a time. The
+escape count of the Mandelbrot set is a function like any other, which
+the prompt answers on the CPU; a shader that computes has it for each
+cell, and a paint colors by what that wrote:
+
+```scheme
+> (func (escape [cr f32] [ci f32]) -> i32
+    (let ([zr 0.0] [zi 0.0] [n 0])
+      (while (and (< n 300) (<= (+ (* zr zr) (* zi zi)) 4.0))
+        (let ([r (+ (- (* zr zr) (* zi zi)) cr)])
+          (set! zi (+ (* 2.0 (* zr zi)) ci))
+          (set! zr r))
+        (inc! n))
+      n))
+defined escape
+> (escape 0.0 0.0)
+300
+> (shader-memory counts)
+defined counts
+> (func (mandel [x i32] [y i32] [with f32x4])       ; cx cy step across
+    (i32.store counts (shl (+ x (* y (i32 (lane with 3)))) 2)
+               (escape (+ (lane with 0) (* (lane with 2) (f32 x)))
+                       (+ (lane with 1) (* (lane with 2) (f32 y))))))
+defined mandel
+shader-only: mandel (goes to counts, a shader's memory)
+> (shader mandel-counts mandel)
+defined mandel-counts
+the shader mandel-counts is written, with escape, mandel
+```
+
+and then a paint that reads `counts`, a buffer bound to that name, and
+an `app-draw` that runs the one and paints with the other. Defined
+again, `escape` is another on both sides at once.
 
 ### Paints of an app's own
 
@@ -1223,29 +1303,30 @@ the app's memory, as no function of a shader's does: what it is to know
 of the app is in the four numbers.
 
 In a session a paint is defined again as any function is. The session
-then writes its shaders again and the host draws by the new ones from
-the next frame: so what colors the pixels is changed as it runs, a
-statement at a time. A statement that would leave a shader with what a
-GPU can't do is refused, and changes nothing.
+then rewrites the shaders that have it, and the host draws by the new
+ones from the next frame: so what colors the pixels is changed as
+it runs, a statement at a time. A statement that would leave a shader
+with what a GPU can't do is refused, and changes nothing.
 
 Nothing in how a function is defined says that it runs on the GPU: it
 does when a shader's function comes to call it, however far down. So
-the session says when that is so, and how:
+the session says when that is so, of which shader, and how:
 
 ```
 > (impl (app-draw [w f32] [h f32])
     (fill-box 0.0 0.0 w h (shaded rings t w h 0.0)))
 implemented app-draw
-the shaders are written again, with rings
+the shader rec-shader is rewritten, with rings
 > (func (rings [p f32x2] [with f32x4]) -> f32x4
     (f32x4 (f32 (i32.load 64))))
-then a shader no longer builds:
-rings: a shader has no memory but what its host gives it: ...
-  it is in the shader by way of rec-pixel, shaded-at, rings
+then the shader rec-shader no longer builds:
+rings: a shader has no memory but a shader's: (shader-memory name)
+  it is in rec-shader by way of rec-pixel, shaded-at, rings
 ```
 
-and the console marks them among what the session has, `in the
-shader`.
+and the console says of each function among what the session has
+which shaders it is in, `in rec-shader`, and shows a shader as one,
+with what it does and by which functions.
 
 ## Memory
 
@@ -1326,11 +1407,11 @@ changes, so that schwa can keep up.
 - Text is ASCII only, and from the browser's fonts.
 - No clips, turns or images yet; one shader variant draws everything.
 - A shader is written in WGSL only, for a browser: there is no SPIR-V
-  or MSL yet, and no host that would take them. One that computes is
-  written, and no host runs it yet; nor has an app buffers of its own
-  on the GPU: the host has the four that the shader of records reads.
-  A paint has four numbers to tell it by. A shader has no `case` by a
-  table, no vector of whole numbers and no compare of vectors.
+  or MSL yet, and no host that would take them. What one that computes
+  writes is not read back by the module; and a buffer is the module's
+  to give back. A paint and a run have four numbers each to tell them
+  by, and a buffer for more. A shader has no `case` by a table, no
+  vector of whole numbers and no compare of vectors.
 - Two floats and three, `lane` and `lanes` are the compiler in schwa's:
   the compiler that Chez runs knows the types' names and builds
   nothing of them.
@@ -1345,6 +1426,9 @@ changes, so that schwa can keep up.
   paste go by the browser's own events, which the tests don't reach.
 - A session's memory, and its compiler's, are never given back while
   it lasts.
+- A session says where a function runs as it is defined, and not
+  again when a function that it calls is defined again as another kind:
+  the shader that would have it still refuses it, by name.
 - A macro stands for code in a function, not for a definition.
 - The compiler in schwa stops at its first mistake, and says only that
   one.

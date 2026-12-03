@@ -40,11 +40,11 @@
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa defs) (schwa macro)
           (schwa expand) (schwa build) (schwa link) (schwa float)
-          (schwa shade))
+          (schwa shade) (schwa fits))
   (export session-begin session-statement session-shading!
           session-defs def-name def-kind-name def-says! def-made-of
           def-users def-library! def-source! def-unusable def-unit
-          def-shaded?
+          def-shaders!
           session-own? session-fills? word-kind
           word-plain word-defines word-form word-own word-library))
 
@@ -121,7 +121,11 @@
   (ex-keep!)
   (try
     (expand-fn! f)
-    (return 0)
+    ;; one that goes to what only a shader has is shader-only, and none
+    ;; of the session's own code
+    (return (if (fn.alone f)
+                "it is shader-only, and runs on the GPU"
+                0))
     (catch (mistake message path line)
       (ex-back!)
       (return (why f message)))))
@@ -136,6 +140,12 @@
     (for (i 0 (vec-count fns))
       (let ([f (vec-i32 fns i)])
         (set! (fn.unusable f) (built-or-why f))))
+    ;; what each is fit for is read now, of its code as the expander
+    ;; left it: once the piece is made, the code names its memories by
+    ;; their numbers, and says no more of them
+    (for (i 0 (vec-count fns))
+      (unless (fn.unusable (vec-i32 fns i))
+        (drop (fit-of (vec-i32 fns i)))))
     (while more
       (set! more 0)
       (for (i 0 (vec-count fns))
@@ -337,18 +347,98 @@
              (drop (fn-slot! old))
              (take-place! new old)]
             [else (drop (fn-slot! new))]))))
-    (for (i 0 (vec-count fns))
-      ;; it is built now: after all that the form defined
-      (set! (def.built (vec-i32 fns i)) (next-seq!))
-      (expand-fn! (vec-i32 fns i))
-      (check-usable! (vec-i32 fns i)))
-    ;; and then the rest of what it made that runs
+    (let ([kept (vec-new c-who 4)])
+      (for (i 0 (vec-count fns))
+        (let ([f (vec-i32 fns i)])
+          ;; it is built now: after all that the form defined
+          (set! (def.built f) (next-seq!))
+          (cond
+            ;; one that is shader-only is kept, and is in no piece
+            [(shader-only? f)
+             (when noting (vec-push-i32! shaders-alone f))]
+            [else
+             (check-usable! f)
+             (vec-push-i32! kept f)])))
+      (set! fns kept))
+    ;; and then the rest of what it made that runs: a shader's memory
+    ;; is the GPU's, and runs nowhere here
     (for (i (- (vec-count c-session-defs) 1) (- before 1) -1)
       (let ([new (session-def.new (vec-at c-session-defs i))]
             [old (session-def.old (vec-at c-session-defs i))])
-        (when (and new (!= new old) (runs? new) (!= (def.kind new) def-fn))
+        (when (and new (!= new old) (runs? new) (!= (def.kind new) def-fn)
+                   (not (and (= (def.kind new) def-memory)
+                             (memdef.gpu new))))
           (vec-push-i32! fns new))))
     fns))
+
+;; The functions that a statement defined which are shader-only, and
+;; those which are cpu-only; and whether the statement is at what it
+;; defines itself, of which that is said, or at what is built again
+;; because of it.
+(var shaders-alone i32 0)
+(var cpu-alone i32 0)
+(var noting i32 0)
+
+;; Says what a function is fit for, and why: on one line, where that
+;; is no more than a line holds, and else a cause to a line after it.
+(func (say-fit! [word i32] [f i32] [shaders i32])
+  (let ([line (text-new c-who)]
+        [name (atom-str c-atoms (def.atom f))])
+    (text-str! line word)
+    (text-str! line name)
+    (text-str! line " (")
+    (fit-says! line f shaders "; ")
+    (text-str! line ")")
+    (text-str! answers "say\t")
+    (cond
+      [(<= (text-size line) 78)
+       (text-bytes! answers (text-start line) (text-size line))]
+      [else
+       (text-str! answers word)
+       (text-str! answers name)
+       (text-str! answers "\\n  ")
+       (fit-says! answers f shaders "\\n  ")])
+    (text-byte! answers 10)))
+
+;; Begins what is said of a function that can't be had as it is: its
+;; name, and then the words.
+(func (unfit [f i32] [words i32]) -> i32
+  (let ([said (text-new c-who)])
+    (text-str! said (atom-str c-atoms (def.atom f)))
+    (text-str! said words)
+    said))
+
+;; Expands a function of the session's, and returns whether it is
+;; shader-only: one that goes to what only a shader has, or calls what
+;; does (fits.schwa). Such a function is kept, for the shaders that
+;; come to call it, and the session's own code has no use of it. One
+;; that is cpu-only is noted. One that could run nowhere is a mistake,
+;; and so is a hook's body that would be shader-only, since the code
+;; that declared the hook calls it.
+(func (shader-only? [f i32]) -> i32
+  (expand-fn! f)
+  (case (fit-of f)
+    [(fit-shader)
+     (when (and (fn.hooked f) (!= (fn.lib f) session))
+       (let ([said (unfit f (string-of " is a hook that the module's own "
+                                       "code calls, and would be "
+                                       "shader-only: it "))])
+         (fit-says! said f 1 "; ")
+         (fail (text->str c-who said))))
+     (set! (fn.alone f) 1)
+     (set! (fn.unusable f) "it is shader-only, and runs on the GPU")
+     1]
+    [(fit-neither)
+     (let ([said (unfit f " could run nowhere: it ")])
+       (fit-says! said f 1 "; ")
+       (text-str! said ", which only a shader does; and it ")
+       (fit-says! said f 0 "; ")
+       (text-str! said ", which no shader does")
+       (fail (text->str c-who said)))]
+    [(fit-cpu)
+     (when noting (vec-push-i32! cpu-alone f))
+     0]
+    [else 0]))
 
 ;;; -- what is as it was
 ;;; A definition that a statement makes again, or that is made again
@@ -649,8 +739,14 @@
       (i32.store (+ table (shl i 2)) (vec-i32 c-table-fns i)))
     (session-defs! (vec-new c-who (size-of session-def)))
     (set! hooks-filled (vec-new c-who (size-of filled-hook)))
+    (set! shaders-alone (vec-new c-who 4))
+    (set! cpu-alone (vec-new c-who 4))
     (try
+      ;; what the statement defines itself is said of, and not what is
+      ;; built again because of it
+      (set! noting 1)
       (define-units! form own)
+      (set! noting 0)
       (set! names (vec-count c-session-defs))
       (set! own-fills (vec-count hooks-filled))
       (block settled
@@ -685,6 +781,13 @@
                  own-fills (vec-count hooks-filled) -1)
       (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0
                  -1)
+      ;; where each function that it defined can run, if not on both
+      ;; the CPU and the GPU, and by what: nothing in how a function is
+      ;; defined says it
+      (for (k 0 (vec-count shaders-alone))
+        (say-fit! "shader-only: " (vec-i32 shaders-alone k) 1))
+      (for (k 0 (vec-count cpu-alone))
+        (say-fit! "cpu-only: " (vec-i32 cpu-alone k) 0))
       (when reshaded (say-shaded!))
       (catch (mistake message path line)
         (undo! table count filled)
@@ -764,6 +867,12 @@
         (fail (string-of "a vector can't be handed to the host: take a "
                          "lane of it, or keep it in memory"))))
     (expand-fn! f)
+    ;; what is run here is run on the CPU
+    (when (one-of (fit-of f) fit-shader fit-neither)
+      (let ([said (text-new c-who)])
+        (text-str! said "what is run here is run on the CPU, and this ")
+        (fit-says! said f 1 "; ")
+        (fail (text->str c-who said))))
     (check-usable! f)
     (i32.store own f)
     (answer-piece! session-label own 1)
@@ -861,6 +970,16 @@
 (func (session-shading! [language i32])
   (shading! language))
 
+;; How many shaders the session had named as they were last written;
+;; each one's text as the host has it, by its number; which of the
+;; session's own functions each has, two words each, a shader's number
+;; and a function's name; and which shaders the last writing made
+;; another, two words each, a number and whether the host had it before.
+(var shader-named i32 0)
+(var shader-texts i32 0)
+(var shader-pairs i32 0)
+(var shader-changed i32 0)
+
 ;; The shaders as the host has them, the names of the session's
 ;; functions that they are made of, and how many functions had had
 ;; their value taken as they were written: a shader that calls through
@@ -876,6 +995,7 @@
         [i 0])
     (when code
       (set! shader-table values-taken)
+      (set! shader-named (shader-count))
       ;; of the session's own, and of the hooks that it filled: no
       ;; other function of a shader's can be another
       (set! shader-names (vec-new c-who 4))
@@ -886,40 +1006,95 @@
         (set! i (map-next defs (+ i 1))))
       (for (k 0 (vec-count fills))
         (when (shader-has? (def.atom (vec-i32 fills k)))
-          (vec-push-i32! shader-names (def.atom (vec-i32 fills k))))))
+          (vec-push-i32! shader-names (def.atom (vec-i32 fills k)))))
+      ;; and which shader has which
+      (set! shader-pairs (vec-new c-who 4))
+      (for (k 0 (shader-count))
+        (for (j 0 (vec-count shader-names))
+          (when (shader-fn-in? k (vec-i32 shader-names j))
+            (vec-push-i32! shader-pairs k)
+            (vec-push-i32! shader-pairs (vec-i32 shader-names j))))))
     code))
 
-;; Answers the shader if it is not as the host has it, and returns
-;; whether it did.
+;; Answers the shaders if one of them is not as the host has it, and
+;; returns whether it did. Which were another is kept, to be said.
 (func (answer-shader!) -> i32
-  (let ([code (shader-now)])
-    (when (and code (not (and shader-said (str=? code shader-said))))
+  (let ([code (shader-now)]
+        [any 0])
+    (when (= code 0) (return 0))
+    (set! shader-changed (vec-new c-who 4))
+    (for (k 0 (shader-count))
+      (let ([(from to) (shader-span k)]
+            [part (str-make c-who (+ (str-bytes code) from) (- to from))]
+            [was (if (< k (vec-count shader-texts))
+                     (vec-i32 shader-texts k)
+                     0)])
+        (unless (and was (str=? was part))
+          (vec-push-i32! shader-changed k)
+          (vec-push-i32! shader-changed (if was 1 0))
+          (set! any 1))
+        (while (<= (vec-count shader-texts) k)
+          (vec-push-i32! shader-texts 0))
+        (set! (vec-i32 shader-texts k) part)))
+    (when any
       (set! shader-said code)
       (text-str! answers "shader\twgsl\t")
       (for (i 0 (str-len code))
         (text-hex! answers (i64 (str-byte code i)) 2))
-      (text-byte! answers 10)
-      (return 1))
-    0))
+      (text-byte! answers 10))
+    any))
 
-;; Says what of the session's own is in its shader now: those run on
-;; the GPU, by being called from the shader and by nothing they say.
+;; Returns the name of the shader of a number.
+(func (shader-name [k i32]) -> i32
+  (let ([(lib name first second) (shader-at k)])
+    (atom-str c-atoms name)))
+
+;; Says each shader that was written, by its name, or rewritten, if the
+;; host had it before; and what of the session's own is in it now: those
+;; run on the GPU, by being called from the shader and by nothing they
+;; say.
 (func (say-shaded!)
-  (text-str! answers "say\tthe shaders are written again")
-  (for (k 0 (vec-count shader-names))
-    (text-str! answers (if k ", " ", with "))
-    (text-str! answers (atom-str c-atoms (vec-i32 shader-names k))))
-  (text-byte! answers 10))
+  (for (c 0 (shr-u (vec-count shader-changed) 1))
+    (let ([k (vec-i32 shader-changed (shl c 1))]
+          [n 0])
+      (text-str! answers "say\tthe shader ")
+      (text-str! answers (shader-name k))
+      (text-str! answers (if (vec-i32 shader-changed (+ (shl c 1) 1))
+                             " is rewritten"
+                             " is written"))
+      (for (p 0 (shr-u (vec-count shader-pairs) 1))
+        (when (= (vec-i32 shader-pairs (shl p 1)) k)
+          (text-str! answers (if n ", " ", with "))
+          (text-str! answers
+                     (atom-str c-atoms (vec-i32 shader-pairs (+ (shl p 1) 1))))
+          (inc! n)))
+      (text-byte! answers 10))))
 
-;; Whether a definition of the session's, or a hook that it filled, is a
-;; function that the session's shader has: one that runs on the GPU.
-(func (def-shaded? [d i32]) -> i32
-  (and shader-names (= (def.kind d) def-fn)
-       (seen? shader-names (def.atom d))))
+;; Writes after a function of the session's the shaders that have it,
+;; by their names: ", in mandel-counts". Returns how many they are.
+(func (def-shaders! [out i32] [d i32]) -> i32
+  (let ([n 0])
+    (when (and shader-pairs (= (def.kind d) def-fn))
+      (for (p 0 (shr-u (vec-count shader-pairs) 1))
+        (when (= (vec-i32 shader-pairs (+ (shl p 1) 1)) (def.atom d))
+          (text-str! out (if n ", " ", in "))
+          (text-str! out (shader-name (vec-i32 shader-pairs (shl p 1))))
+          (inc! n))))
+    n))
+
+;; Returns the number of the shader that a constant of the session's
+;; names, or -1.
+(func (shader-of-name [d i32]) -> i32
+  (for (k 0 (shader-count))
+    (let ([(lib name first second) (shader-at k)])
+      (when (and (= lib (def.lib d)) (= name (def.atom d))) (return k))))
+  -1)
+
 
 ;; Whether what a statement defined, built again or gave a body is a
 ;; function of the shader's: then the shader is another.
 (func (shader-touched?) -> i32
+  (when (!= (shader-count) shader-named) (return 1))
   (when (= shader-said 0) (return 0))
   (when (!= values-taken shader-table) (return 1))
   (for (i 0 (vec-count c-session-defs))
@@ -941,7 +1116,9 @@
     (return (answer-shader!))
     (catch (mistake message path line)
       (let ([said (text-new c-who)])
-        (text-str! said "then a shader no longer builds:")
+        (text-str! said "then the shader ")
+        (text-str! said (shader-in-hand))
+        (text-str! said " no longer builds:")
         (text-byte! said 10)
         (text-str! said message)
         (fail (text->str c-who said))))))
@@ -957,6 +1134,9 @@
     (compiler-begin! who)
     (set! shader-said 0)
     (set! shader-names 0)
+    (set! shader-texts (vec-new who 4))
+    (set! shader-pairs 0)
+    (set! shader-changed (vec-new who 4))
     (set! answers (text-new who))
     (set! fills (vec-new who 4))
     (set! session (session-lib (forms-of text)))
@@ -1042,7 +1222,8 @@
            [(fn.module d) "host-func"]
            [else "func"])]
     [(def-const)
-     (case (konst.born d)
+     (case (if (>= (shader-of-name d) 0) -1 (konst.born d))
+       [(-1) "shader"]
        [(konst-buffer) "buffer"]
        [(konst-data) "data"]
        [else "const"])]
@@ -1087,12 +1268,22 @@
        [(!= (konst.state d) konst-ready)
         (text-int! out (i64 (konst.size d)))
         (text-str! out " bytes")]
+       [(>= (shader-of-name d) 0)
+        (let ([(lib name first second) (shader-at (shader-of-name d))])
+          (text-str! out (if second "draws, by " "computes, by "))
+          (text-str! out (atom-str c-atoms first))
+          (when second
+            (text-str! out " and ")
+            (text-str! out (atom-str c-atoms second))))]
        [(= (konst.what d) what-whole) (text-int! out (konst.value d))]
        [(= (konst.what d) what-float)
         (float-text! c-who out (f64.reinterpret_i64 (konst.value d)))]
        [else (text-str! out "a string")])]
     [(def-tag)
      (params-say! out (tagdef.params d) 0 (tagdef.param-types d))]
+    ;; a shader's memory is none of the module's own
+    [(def-memory)
+     (when (memdef.gpu d) (text-str! out "a shader's, on the GPU"))]
     [else (nop)]))
 
 ;; Returns why the session has no use of a function, a string, or 0 if

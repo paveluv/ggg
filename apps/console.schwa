@@ -261,6 +261,8 @@
 
 ;; Lays out the lines that have no rows yet, or all of them if the
 ;; screen is another width now. What was scrolled to stays where it is.
+;; A statement is broken where the screen ends, as it was when it was
+;; typed, and what is said of it between words.
 (func (lay-lines! [cols i32])
   (when (!= cols rows-cols)
     (vec-clear! line-rows)
@@ -269,7 +271,8 @@
   (let ([before (vec-count line-rows)])
     (while (< rows-lines (vec-count lines))
       (let ([l (vec-at lines rows-lines)])
-        (rows-add! line-rows rows-lines (str-span (line.text l)) cols 0))
+        (rows-add! line-rows rows-lines (str-span (line.text l)) cols
+                   (!= (line.kind l) line-statement)))
       (inc! rows-lines))
     (when scroll
       (set! scroll (+ scroll (- (vec-count line-rows) before))))))
@@ -473,8 +476,8 @@
   (session-shading! (gpu-shading))
   (do! (session-begin compiler
                       (string-of "(interruptible) (shared-memory 16384) "
-                                 "(ggg base) (ggg math) (ggg gfx) "
-                                 "(ggg shell)"))))
+                                 "(ggg base) (ggg math) (ggg gpu) "
+                                 "(ggg gfx) (ggg shell)"))))
 
 ;; Enters the statement that was typed: it is one of the session's
 ;; lines, and the compiler's to build.
@@ -587,8 +590,9 @@
         (unless (session-own? d)
           (text-str! t " of ")
           (def-library! t d))
-        ;; and one that the session's shader has runs on the GPU
-        (when (def-shaded? d) (text-str! t ", in the shader"))
+        ;; and one that shaders of the session's have runs on the GPU:
+        ;; in which is said
+        (drop (def-shaders! t d))
         (set! (shown.def x) d)
         (set! (shown.kind x) (def-kind-name d))
         (set! (shown.name x) (def-name d))

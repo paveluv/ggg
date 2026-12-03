@@ -23,17 +23,22 @@
 ;;; and a jump out of it a break; a jump past more than one sets `go`,
 ;;; which the blocks between look at as they are left in turn.
 ;;;
-;;; What a shader is handed is in memories, and nowhere else: a memory
-;;; of its host's, (host-memory name 1 "shader" "name"), is a buffer of
-;;; the GPU's, which the shader reads and writes with the instructions
-;;; that read and write any memory, and through a layout's fields. This
+;;; What a shader is handed is in memories, and nowhere else: a
+;;; shader's memory, (shader-memory name), is a buffer of the GPU's,
+;;; which the shader reads and writes with the instructions that read
+;;; and write any memory, and through a layout's fields. This
 ;;; file knows of no buffer by name: a shader has the memories that its
 ;;; functions go to, each bound by its place among them, and says so
 ;;; ahead of its text for the host, which has them by their names. The
 ;;; module's own memory is the CPU's, and no shader has it.
 ;;;
 ;;; What the stages are given besides, and give:
-;;;   - a function that computes takes its cell, across and down;
+;;;   - a function that computes takes its cell, across and down, and
+;;;     if it likes four numbers that the run is given, an f32x4, which
+;;;     a host hands it in a memory of the name "with". It is run in
+;;;     groups of eight cells by eight, and the host says the grid's
+;;;     size, in a memory of the name "grid", so that no cell past its
+;;;     edge is run;
 ;;;   - a vertex function takes the corner's number, 0 to 5 of a
 ;;;     rectangle's two triangles, and the number of what is drawn, as
 ;;;     one is drawn many times; it returns where the corner is, an
@@ -47,9 +52,10 @@
 ;;; no table. So a function is handed to a shader as it is to anything,
 ;;; by its place in the table, a number in a buffer.
 ;;;
-;;; The functions of floats that every GPU has of its own are asked for
-;;; as a host's functions are, by the name "shader": sin and cos and
-;;; their like. A function that is to be one thing on the GPU and
+;;; The functions of floats that every GPU has of its own are named as
+;;; a host's functions are, with a form of their own: (shader-func (sin
+;;; [x f32]) -> f32), and so for cos and their like. A function that is
+;;; to be one thing on the GPU and
 ;;; another on the CPU asks which it is being made for, (shading?), as
 ;;; the module is built: ggg/math.schwa's sin is the GPU's own there,
 ;;; and a series here.
@@ -59,7 +65,8 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa instrs) (schwa wasm) (schwa defs)
           (schwa expand))
-  (export shades-begin! shade-into! shader-has?))
+  (export shades-begin! shade-into! shader-has? shader-fn-in?
+          shader-in-hand shader-writes?))
 
 ;;; ---------------------------------------------------------------- text
 
@@ -381,19 +388,34 @@
                                         ; called it first, or -1
 (var calling i32 -1)                    ; the one being written, or -1
 
-;; The names of the functions that the shaders written since
-;; (shades-begin!) are made of.
+;; The functions that the shaders written since (shades-begin!) are
+;; made of: two words each, a shader's number and a function's name.
 (var had i32 0)
+
+;; The name of the shader that is being written, or was last.
+(var in-hand i32 0)
 
 (func (shades-begin!)
   (set! had (vec-new c-who 4)))
 
-;; Whether a shader that was last written has a function of a name: one
-;; that it is made of, which defined again makes it another.
+(func (shader-in-hand) -> i32
+  in-hand)
+
+;; Whether the shader of a number, as it was last written, has a
+;; function of a name; and whether any does: one that a shader is made
+;; of, which defined again makes the shader another.
+(func (shader-fn-in? [number i32] [atom i32]) -> i32
+  (when had
+    (for (k 0 (shr-u (vec-count had) 1))
+      (when (and (= (vec-i32 had (shl k 1)) number)
+                 (= (vec-i32 had (+ (shl k 1) 1)) atom))
+        (return 1))))
+  0)
+
 (func (shader-has? [atom i32]) -> i32
   (when had
-    (for (k 0 (vec-count had))
-      (when (= (vec-i32 had k) atom) (return 1))))
+    (for (k 0 (shr-u (vec-count had) 1))
+      (when (= (vec-i32 had (+ (shl k 1) 1)) atom) (return 1))))
   0)
 
 (func (fn-number! [f i32]) -> i32
@@ -421,8 +443,8 @@
      (let ([(types count) (type-words (fn.result f))])
        (values count types))]))
 
-;; What a shader's host gives as functions: those of floats that every
-;; GPU has of its own, by the same names.
+;; A function that the GPU has of its own (shader-func): those of
+;; floats that every GPU has, by the same names.
 (func (given! [f i32] [args i32])
   (let ([field (fn.field f)])
     (cond
@@ -438,7 +460,8 @@
        (text-str! note ")")
        (keep! (text->str c-who note) t-f32 as-is)]
       [else
-       (oops (string-of "a shader's host gives no " (str field)))])))
+       (oops (string-of "a GPU has no function " (str field)
+                        " that this knows of"))])))
 
 (func (call! [f i32])
   (let ([n (fn.params f)]
@@ -449,10 +472,10 @@
         (i32.store (+ args (shl k 2)) v)))
     (cond
       [(fn.module f)
-       (unless (str=? (fn.module f) "shader")
+       (unless (fn.gpu f)
          (oops (string-of (str (atom-str c-atoms (fn.atom f)))
-                          " is the host's, and a shader has no host but "
-                          "its own")))
+                          " is the host's, which the module's own code "
+                          "calls, and no shader's")))
        (given! f args)]
       [else
        (let ([number (fn-number! f)]
@@ -524,9 +547,9 @@
 (var memories i32 0)
 
 (func (memory-number! [m i32] [writes i32]) -> i32
-  (unless (and m (memdef.module m) (str=? (memdef.module m) "shader"))
-    (oops (string-of "a shader has no memory but what its host gives it: "
-                     "(host-memory name 1 \"shader\" \"name\")")))
+  (unless (and m (memdef.gpu m))
+    (oops (string-of "a shader has no memory but a shader's: "
+                     "(shader-memory name)")))
   (for (k 0 (vec-count memories))
     (when (= (gone-to.memory (vec-at memories k)) m)
       (when writes (set! (gone-to.written (vec-at memories k)) 1))
@@ -827,6 +850,59 @@
         [(= takes 1) (one! i dot s n)]
         [else (not-for! name)]))))
 
+;; Whether this writes an instruction for a shader: those that are met
+;; by themselves below, and those that (named!) finds by their names.
+;; What it says no to is what a shader's code is refused for. An
+;; instruction that goes to memory is asked of here whatever the memory.
+(func (shader-writes? [i i32]) -> i32
+  (let ([op (instr.op i)]
+        [name (instr-name (instr.op i))]
+        [dot 0]
+        [takes 0])
+    (when (one-of op op-nop op-unreachable op-block op-loop op-if op-br
+                  op-br_if op-return op-drop op-select op-local.get
+                  op-local.set op-local.tee op-i32.const op-f32.const
+                  op-i8x16.swizzle op-call)
+      (return 1))
+    (when (= op op-v128.const)
+      (return (and (lanes-type? (instr.type i))
+                   (= (lanes-as (instr.type i)) t-f32x4))))
+    (when (= op op-call_indirect) (return (= (i32 (instr.b i)) 0)))
+    (when (= (instr-shape op) shape-memarg)
+      (return (one-of op op-i32.load op-f32.load op-i32.load8_u
+                      op-i32.load16_u op-v128.load op-i32.store op-f32.store
+                      op-v128.store)))
+    (while (and (< dot (str-len name)) (!= (str-byte name dot) #\.))
+      (inc! dot))
+    (unless (and (< dot (str-len name))
+                 (or (str-is? "i32" (str-bytes name) dot)
+                     (str-is? "f32" (str-bytes name) dot)
+                     (str-is? "f32x4" (str-bytes name) dot)))
+      (return 0))
+    (while (and (< takes 3) (!= (instr-takes op takes) sig-none))
+      (inc! takes))
+    (let ([s (+ (str-bytes name) dot 1)]
+          [n (- (str-len name) dot 1)]
+          [(compare bare) (compare-of (+ (str-bytes name) dot 1)
+                                      (- (str-len name) dot 1))])
+      (cond
+        [(str-is? "replace_lane" s n) 1]
+        [(= takes 2)
+         (or (and compare (not (str-is? "f32x4" (str-bytes name) dot)))
+             (and (= compare 0)
+                  (or (!= (infix-of s n) 0) (!= (call-of s n) 0)
+                      (str-is? "div_u" s n) (str-is? "rem_u" s n)
+                      (str-is? "shl" s n) (str-is? "shr_s" s n)
+                      (str-is? "shr_u" s n))))]
+        [(= takes 1)
+         (or (str-is? "eqz" s n) (!= (call-of s n) 0) (str-is? "splat" s n)
+             (str-is? "extract_lane" s n) (str-is? "convert_i32_s" s n)
+             (str-is? "convert_i32_u" s n) (str-is? "trunc_f32_s" s n)
+             (str-is? "trunc_sat_f32_s" s n) (str-is? "trunc_f32_u" s n)
+             (str-is? "trunc_sat_f32_u" s n) (str-is? "reinterpret_i32" s n)
+             (str-is? "reinterpret_f32" s n))]
+        [else 0]))))
+
 ;;; ---------------------------------------------------------------- code
 
 (func (set-local! [k i32])
@@ -976,7 +1052,9 @@
         ;; and why it is a shader's at all
         (let ([said (text-new c-who)])
           (text-str! said message)
-          (text-str! said "\n  it is in the shader by way of ")
+          (text-str! said "\n  it is in ")
+          (text-str! said in-hand)
+          (text-str! said " by way of ")
           (way-to! said number)
           (throw mistake (text->str c-who said) path line))))
     (memory.copy f kept (size-of fn))
@@ -1021,6 +1099,13 @@
        (= (i32.load (fn.param-types f)) t-i32)
        (= (i32.load offset=4 (fn.param-types f)) t-i32)))
 
+;; Whether a function takes two whole numbers and then four floats.
+(func (takes-a-run? [f i32]) -> i32
+  (and (= (fn.params f) 3)
+       (= (i32.load (fn.param-types f)) t-i32)
+       (= (i32.load offset=4 (fn.param-types f)) t-i32)
+       (= (i32.load offset=8 (fn.param-types f)) t-f32x4)))
+
 ;; Writes a shader to `all`: the one of a number and a name, of the
 ;; function that computes, where `second` is 0, or of the two that draw.
 ;; Ahead of its text is what a host is to know of it, a line each, which
@@ -1041,12 +1126,15 @@
     (set! callers (vec-new c-who 4))
     (set! memories (vec-new c-who (size-of gone-to)))
     (set! calling -1)
+    (set! in-hand name)
     ;; what the stages take and give
     (cond
       [(= second 0)
-       (unless (and (takes-two-wholes? first) (= carried 0))
+       (unless (and (or (takes-two-wholes? first) (takes-a-run? first))
+                    (= carried 0))
          (stage-oops first (string-of "computes: it takes its cell, across "
-                                      "and down, and returns nothing")))]
+                                      "and down, and four numbers if it "
+                                      "likes, and returns nothing")))]
       [else
        (let ([(colors color-types) (results-of second)])
          (unless (takes-two-wholes? first)
@@ -1067,6 +1155,7 @@
       (inc! done))
     (no-rings!)
     (for (k 0 (vec-count fns))
+      (vec-push-i32! had number)
       (vec-push-i32! had (fn.atom (vec-i32 fns k))))
     ;; what a host is to know, and the memories, each by its place
     (write-parts all "//! shader " (int number) " " (str name)
@@ -1076,6 +1165,20 @@
         (write-parts all "//! memory " (int k) " "
                      (str (memdef.field (gone-to.memory e)))
                      (str (if (gone-to.written e) " writes\n" " reads\n")))))
+    ;; of one that computes, the four numbers of a run are in a memory
+    ;; after those, and after it the grid's size, across and down: it
+    ;; is run in groups of cells, eight by eight, and the cells of the
+    ;; last groups that are past the grid's edge are not run
+    (when (= second 0)
+      (let ([at (vec-count memories)])
+        (when (takes-a-run? first)
+          (write-parts all "//! memory " (int at) " with reads\n"
+                       "@group(0) @binding(" (int at)
+                       ") var<storage, read> given: array<f32>;\n")
+          (inc! at))
+        (write-parts all "//! memory " (int at) " grid reads\n"
+                     "@group(0) @binding(" (int at)
+                     ") var<storage, read> grid: array<u32>;\n")))
     (for (k 0 (vec-count memories))
       (write-parts all "@group(0) @binding(" (int k) ") var<storage, "
                    (str (if (gone-to.written (vec-at memories k))
@@ -1085,9 +1188,13 @@
     (text-bytes! all (text-start code) (text-size code))
     (cond
       [(= second 0)
-       (text-str! all "\n@compute @workgroup_size(1)\n")
+       (text-str! all "\n@compute @workgroup_size(8, 8)\n")
        (text-str! all "fn cs(@builtin(global_invocation_id) at: vec3u) {\n")
-       (text-str! all "  f0(i32(at.x), i32(at.y));\n}\n")]
+       (text-str! all "  if at.x >= grid[0] || at.y >= grid[1] { return; }\n")
+       (text-str! all (if (takes-a-run? first)
+                          (str+ "  f0(i32(at.x), i32(at.y), vec4f(given[0], "
+                                "given[1], given[2], given[3]));\n}\n")
+                          "  f0(i32(at.x), i32(at.y));\n}\n"))]
       [else
        ;; a pixel is given the corner's place, and the rest as it is
        (text-str! all "\nstruct Pixel {\n  @builtin(position) v0: vec4f,\n")

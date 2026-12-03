@@ -101,9 +101,9 @@
 
 ;; What a GPU has of its own, for the code of a shader: there these
 ;; are the GPU's, and here a series (schwa/shade.schwa).
-(host-func (shader-sin [x f32]) -> f32 "shader" "sin")
-(host-func (shader-cos [x f32]) -> f32 "shader" "cos")
-(host-func (shader-atan2 [y f32] [x f32]) -> f32 "shader" "atan2")
+(shader-func (shader-sin [x f32]) -> f32 "sin")
+(shader-func (shader-cos [x f32]) -> f32 "cos")
+(shader-func (shader-atan2 [y f32] [x f32]) -> f32 "atan2")
 
 (func inline (sin [x f32]) -> f32
   (if (shading?) (shader-sin x) (sin-turned x 0)))

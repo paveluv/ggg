@@ -24,8 +24,11 @@
    ;; text
    font-bytes font-init! text-width draw-text draw-text-centered
    draw-chars font-height
-   ;; frames, for the shell
-   gfx-scale! gfx-begin gfx-present))
+   ;; frames, for the shell; and the screen's scale, for an app that
+   ;; has a thing for each device pixel, as a grid that a shader fills
+   gfx-scale gfx-scale! gfx-begin gfx-present
+   ;; a shader of the app's own, among what is drawn
+   draw-with))
 
 ;;; ---------------------------------------------------------------- records
 ;;; What the shader shares with the rest of this file is given here
@@ -458,6 +461,13 @@
 (func (gfx-record-count) -> i32
   (/u (- rec-top recs) (size-of rec)))
 
+;; Draws with a shader of the app's own that draws, by its number:
+;; `count` rectangles, each placed and colored by the shader's two
+;; functions, over what the frame has so far and under what it has
+;; after.
+(func (draw-with [shader i32] [count i32])
+  (gpu-draw shader count (gfx-record-count)))
+
 ;; Sends the frame to the screen, over a screen cleared to a color.
 (func (gfx-present [clear paint])
   (gpu-submit rec-shader recs (gfx-record-count) extras extra-top
@@ -471,15 +481,15 @@
 ;;; top-left corner. The screen may be a part of what is drawn on, as a
 ;;; pane of another app's is: the host says where its corner is there.
 
-;; What the shader is handed by its host, each a memory there: the
+;; What the shader is handed by its host, each a shader's memory: the
 ;; frame's records and its extras, as this file wrote them; the screen's
 ;; size and then its corner in what is drawn on, four floats; and the
 ;; glyphs' atlas, a byte of cover for each pixel, row after row. The
 ;; names are between this file and a host, and so is the atlas's size.
-(host-memory gpu-recs 1 "shader" "records")
-(host-memory gpu-extras 1 "shader" "extras")
-(host-memory gpu-screen 1 "shader" "screen")
-(host-memory gpu-atlas 1 "shader" "atlas")
+(shader-memory gpu-recs "records")
+(shader-memory gpu-extras "extras")
+(shader-memory gpu-screen "screen")
+(shader-memory gpu-atlas "atlas")
 
 (const atlas-across 2048)
 

@@ -620,6 +620,15 @@
                                         ; taken; else 0
   [valued i32]                          ; its value is taken: a session's
                                         ; function has a place without
+  [gpu i32]                             ; it is the GPU's own, which a
+                                        ; shader's code calls: `field` is
+                                        ; the GPU's name for it
+  [fit i32]                             ; what its code is fit for, and
+  [why i32]                             ; why, once it is read
+                                        ; (fits.schwa); 0 until then
+  [alone i32]                           ; it is shader-only: it goes
+                                        ; to what only a shader has, and
+                                        ; no code of the module's has it
   [type i32]                            ; its type's number in the module
   [attended i32]                        ; it looks for the host's
                                         ; attention as it is come into
@@ -786,7 +795,9 @@
 ;; One that the host gives has the names it is given by.
 (def-record memdef
   [wide i32] [pages i64] [most i64]
-  [module i32] [field i32])
+  [module i32] [field i32]
+  [gpu i32])                            ; it is a shader's: a buffer of
+                                        ; the GPU's, by the name `field`
 
 (func (memory-new [atom i32] [line i32] [wide i32] [pages i64] [most i64])
   -> i32

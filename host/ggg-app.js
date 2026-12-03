@@ -37,6 +37,32 @@ let clock = null;               // the time, where frames are stepped
 // it; and the session's glyphs.
 const pane = { view: null, fresh: null, glyphs: null };
 
+// What a module does with buffers of its own on the GPU and with its
+// shaders that compute (ggg/gpu.schwa), in a layer: the page's thread
+// has the GPU, and is sent each in turn, ahead of the frame it is for.
+let buffers = 0;                // made so far, by any layer
+const gpuOf = (layer, memoryOf, text) => ({
+  shading: () => 1,             // the page's GPU takes WGSL
+  buffer(words) {
+    buffers++;
+    postMessage({ gpu: { layer, op: 'buffer', args: [buffers, words] } });
+    return buffers;
+  },
+  write(id, at, from, words) {
+    const copy = new Uint8Array(memoryOf().buffer, from, words * 4).slice();
+    postMessage({ gpu: { layer, op: 'write', args: [id, at, copy] } },
+                [copy.buffer]);
+  },
+  free: (id) => postMessage({ gpu: { layer, op: 'free', args: [id] } }),
+  bind: (name, id) =>
+    postMessage({ gpu: { layer, op: 'bind', args: [text(name), id] } }),
+  compute: (by, across, down, a, b, c, d) => postMessage({
+    gpu: { layer, op: 'compute', args: [by, across, down, [a, b, c, d]] },
+  }),
+  draw: (by, count, after) =>
+    postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
+});
+
 // Returns the frame's records and then its extras, in bytes of their
 // own, as the page is sent a layer.
 function copied(from, recordsAt, count, extrasAt, words) {
@@ -114,8 +140,7 @@ async function begin({ module, memory: given, files: base, stepped }) {
   const groups = {
     ...own,
     gpu: {
-      // the language that the page's GPU takes a shader in: WGSL
-      shading: () => 1,
+      ...gpuOf('app', () => memory, string),
       // the app's frame, and over it the pane: the session's last
       // frame, or only where it is if the page has that frame already
       submit(by, recordsAt, count, extrasAt, words, clear) {
@@ -151,7 +176,7 @@ async function begin({ module, memory: given, files: base, stepped }) {
         return importsOf(piece, {
           ...own, ...kept, host: { ...own.host, ...kept.host },
           gpu: {
-            shading: () => 1,
+            ...gpuOf('pane', () => shared, text),
             submit(by, recordsAt, count, extrasAt, words) {
               pane.fresh = {
                 shader: by,

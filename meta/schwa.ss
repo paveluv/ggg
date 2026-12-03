@@ -4037,6 +4037,32 @@
       (set! *shader-names* (append *shader-names* (list key))))
     (def-const! (cadr form) (or had (- (length *shader-names*) 1)))))
 
+;; (shader-memory name) names a buffer of the GPU's, which a shader's
+;; code goes to, and (shader-func (name ...) -> type) a function that
+;; the GPU has of its own (schwa/shade.schwa). No code that this
+;; compiler builds has either: they are names here, and no more.
+(define-definer (shader-memory form)
+  (unless (and (memv (length form) '(2 3)) (symbol? (cadr form))
+               (or (= (length form) 2) (string? (caddr form))))
+    (schwa-error "~a: it is (shader-memory name), or (shader-memory name \
+                  \"n\")"
+                 (short-form form)))
+  ((hashtable-ref *definers* 'host-memory #f)
+   `(host-memory ,(cadr form) 1 "shader"
+                 ,(if (= (length form) 3)
+                      (caddr form)
+                      (symbol->string (cadr form))))))
+
+(define-definer (shader-func form)
+  (want-head form)
+  (let* ([rest (cddr form)]
+         [named (and (pair? rest) (string? (car (last-pair rest)))
+                     (car (last-pair rest)))]
+         [before (if named (list-head rest (- (length rest) 1)) rest)])
+    ((hashtable-ref *definers* 'host-func #f)
+     `(host-func ,(cadr form) ,@before "shader"
+                 ,(or named (symbol->string (caadr form)))))))
+
 ;; (interruptible) is the compiler in schwa's to build: the bootstrap has
 ;; no use for it.
 (define-definer (interruptible form)

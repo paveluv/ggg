@@ -6,9 +6,9 @@
 (module (tests shade)
   (import (ggg base)))
 
-;; what the shaders are handed: memories of their host's
-(host-memory cells 1 "shader" "cells")
-(host-memory counts 1 "shader" "counts")
+;; what the shaders are handed: memories of their own, on the GPU
+(shader-memory cells)
+(shader-memory counts)
 
 ;; a cell, as the CPU would write it and the shaders read it
 (layout cell [kind i32] [tint i32] [x0 f32] [y0 f32] [x1 f32] [y1 f32])
@@ -43,6 +43,11 @@
 (func (cool [x f32]) -> f32
   (- 1.0 x))
 
+;; one that is shader-only: it goes to a shader's memory, so the
+;; module has its value, a place in its table, and none of its code
+(func (counted [x f32]) -> f32
+  (+ x (f32 (i32.load counts 0))))
+
 (func (place [corner i32] [which i32]) -> (f32x4 i32 i32 f32x4)
   (let ([r (* which (size-of cell))]
         [box (f32x4 (cell.x0 cells r) (cell.y0 cells r) (cell.x1 cells r)
@@ -72,16 +77,25 @@
 
 (shader counting count-cell)
 
+;; and one that is given four numbers with its run: the sum of floats
+;; that the CPU can work out too, by the same function
+(func (sum-cell [x i32] [y i32] [with f32x4])
+  (i32.store counts (shl (+ x (* y across)) 2)
+             (i32 (+ (sum-to x) (lane with 2)))))
+
+(shader summing sum-cell)
+
 ;; a function of a shader's is the module's too, on the CPU
 (func (dot-of [a f32] [b f32] [c f32] [d f32]) -> f32
   (dot2 (f32x2 a b) (f32x2 c d)))
 
 ;; the functions whose values a cell may hold, and the shaders' numbers
 (func (tints) -> i32
-  (+ (* 10 (function tint-of warm)) (function tint-of cool)))
+  (+ (* 100 (function tint-of warm)) (* 10 (function tint-of cool))
+     (function tint-of counted)))
 
 (func (shaders) -> i32
-  (+ (* 10 drawing) counting))
+  (+ (* 100 drawing) (* 10 counting) summing))
 
 (expose "sum_to" sum-to)
 (expose "dot2" dot-of)

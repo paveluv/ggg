@@ -1,0 +1,231 @@
+;;; schwa/fits.schwa — where a function's code can run, by what it is
+;;; made of. Nothing in how a function is defined says shader, or says
+;;; CPU: a function of numbers runs on both. What decides is what its
+;;; code goes to and calls:
+;;;
+;;;   - a function is shader-only if it goes to a shader's memory, calls
+;;;     a function of the GPU's own, or calls a function that is
+;;;     shader-only;
+;;;   - it is cpu-only if it reads or sets a global, goes to a memory of
+;;;     the module's, calls the host or a function that is cpu-only or
+;;;     itself, or has an instruction that no shader has.
+;;;
+;;; This reads a function's code, as the expander made it for the CPU,
+;;; and keeps each such thing that it finds, a cause: so that whoever
+;;; says what a function is can say why, by name. A function with
+;;; causes of both kinds can run nowhere.
+;;;
+;;; A build has no need of it: there the expander notes a function that
+;;; goes to what only a shader has as it meets one (fn.alone), and that
+;;; is all a module wants to know. This is for a session, which says of
+;;; each function it is given what it is fit for, and for a mistake's
+;;; words, when a use of a function is refused.
+
+(library (schwa fits)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
+          (schwa fail) (schwa instrs) (schwa wasm) (schwa defs)
+          (schwa shade))
+  (export fit-of fit-both fit-shader fit-cpu fit-neither fit-says!))
+
+;; What a function is fit for: both, a shader alone, the CPU alone, or
+;; neither. fit-working is of one that is being read, which a function
+;; that calls it back meets.
+(consts 1 fit-both fit-shader fit-cpu fit-neither fit-working)
+
+;; A cause: its kind, and the definition or the instruction that it is
+;; of. The first three make a function shader-only, the rest cpu-only.
+(layout cause [kind i32] [what i32])
+
+(consts 0
+  cause-shader-memory                   ; goes to a shader's memory
+  cause-gpu-fn                          ; calls a function of the GPU's
+  cause-shader-only                     ; calls one that is shader-only
+  cause-reads                           ; reads a global
+  cause-sets                            ; sets a global
+  cause-own-memory                      ; goes to the module's own memory
+  cause-memory                          ; or to another of the module's
+  cause-host-fn                         ; calls a function of the host's
+  cause-cpu-only                        ; calls one that is cpu-only
+  cause-instr                           ; has what no shader has
+  cause-itself)                         ; calls itself, or what calls it
+
+(func inline (of-a-shader? [kind i32]) -> i32
+  (<= kind cause-shader-only))
+
+(func (cause! [causes i32] [kind i32] [what i32])
+  (for (k 0 (vec-count causes))
+    (when (and (= (cause.kind (vec-at causes k)) kind)
+               (= (cause.what (vec-at causes k)) what))
+      (return)))
+  (let ([c (vec-push! causes)])
+    (set! (cause.kind c) kind)
+    (set! (cause.what c) what)))
+
+;; Returns the memory that an instruction goes to, or 0 for the
+;; module's own.
+(func inline (memory-of [i i32]) -> i32
+  (if (bit-and (i32 (instr.b i)) 64)
+      (i32 (shr-u (instr.b i) 8))
+      0))
+
+;; Reads an instruction of a function's code for its causes, with what
+;; it takes.
+(func (scan-one! [causes i32] [i i32])
+  (scan! causes (instr.args i))
+  (let ([op (instr.op i)])
+    (cond
+      [(= op op-global.get) (cause! causes cause-reads (i32 (instr.a i)))]
+      [(= op op-global.set) (cause! causes cause-sets (i32 (instr.a i)))]
+      [(= (instr-shape op) shape-memarg)
+       (let ([m (memory-of i)])
+         (cond
+           [(= m 0) (cause! causes cause-own-memory 0)]
+           [(memdef.gpu m)
+            (cause! causes cause-shader-memory m)
+            (unless (shader-writes? i) (cause! causes cause-instr op))]
+           [else (cause! causes cause-memory m)]))]
+      [(one-of op op-call op-return_call)
+       (let ([g (i32 (instr.a i))])
+         ;; a call that takes the caller's place is the CPU's
+         (when (= op op-return_call) (cause! causes cause-instr op))
+         (cond
+           [(fn.gpu g) (cause! causes cause-gpu-fn g)]
+           [(fn.module g) (cause! causes cause-host-fn g)]
+           [else
+            (case (fit-of g)
+              [(fit-shader) (cause! causes cause-shader-only g)]
+              [(fit-cpu fit-neither) (cause! causes cause-cpu-only g)]
+              [(fit-working) (cause! causes cause-itself g)]
+              [else (nop)])]))]
+      [(not (shader-writes? i)) (cause! causes cause-instr op)]
+      [else (nop)]))
+  (case (instr-shape (instr.op i))
+    [(shape-block shape-try) (scan! causes (instr.body i))]
+    [(shape-if)
+     (scan! causes (instr.body i))
+     (scan! causes (instr.other i))]
+    [else (nop)]))
+
+;; Reads a row of a function's code for its causes. The look that the
+;; compiler puts in a loop of a module that can be stopped is none of
+;; what the function does, and is passed by: a shader has no such look.
+(func (scan! [causes i32] [i i32])
+  (while i
+    (unless (= (instr.type i) -1)
+      (scan-one! causes i))
+    (set! i (instr.next i))))
+
+;; Returns what a function is fit for, and keeps why. It is read once,
+;; and again when its code is made again; and it is read of code that
+;; no module has been made of yet, where a memory is still its
+;; definition: a session asks as it builds a function, before the piece.
+(func (fit-of [f i32]) -> i32
+  (when (fn.fit f) (return (fn.fit f)))
+  ;; what the host gives is the CPU's, and so is what was not built,
+  ;; unless it was found to be a shader's
+  (when (or (fn.module f) (= (fn.expanded f) 0))
+    (return (if (fn.alone f) fit-shader fit-cpu)))
+  (set! (fn.fit f) fit-working)
+  (let ([causes (vec-new c-who (size-of cause))]
+        [shaders 0]
+        [others 0])
+    (scan! causes (fn.code f))
+    (for (k 0 (vec-count causes))
+      (if (of-a-shader? (cause.kind (vec-at causes k)))
+          (inc! shaders)
+          (inc! others)))
+    (set! (fn.why f) causes)
+    (set! (fn.fit f)
+          (cond
+            [(and shaders others) fit-neither]
+            [shaders fit-shader]
+            [others fit-cpu]
+            [else fit-both]))
+    (fn.fit f)))
+
+;; Writes a cause, as what the function does.
+(func (cause-says! [out i32] [c i32])
+  (let ([what (cause.what c)])
+    (case (cause.kind c)
+      [(cause-shader-memory)
+       (text-str! out "goes to ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", a shader's memory")]
+      [(cause-gpu-fn)
+       (text-str! out "calls ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", the GPU's own")]
+      [(cause-shader-only)
+       (text-str! out "calls ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", shader-only itself")]
+      [(cause-reads)
+       (text-str! out "reads ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", a global")]
+      [(cause-sets)
+       (text-str! out "sets ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", a global")]
+      [(cause-own-memory) (text-str! out "goes to the module's own memory")]
+      [(cause-memory)
+       (text-str! out "goes to ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", a memory of the module's")]
+      [(cause-host-fn)
+       (text-str! out "calls ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", the host's")]
+      [(cause-cpu-only)
+       (text-str! out "calls ")
+       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out ", cpu-only itself")]
+      [else (text-str! out "calls itself, or what calls it")])))
+
+;; Writes why a function is shader-only, if `shaders`, or cpu-only: the
+;; causes of that kind, by name, each thing that it goes to or calls
+;; first, and then the instructions that no shader has, together. The
+;; first few of each are said, and how many more there are. `between`
+;; is what is written between two causes.
+(func (fit-says! [out i32] [f i32] [shaders i32] [between i32])
+  (let ([causes (fn.why f)]
+        [said 0]
+        [more 0]
+        [instrs 0])
+    (when (= causes 0) (return))
+    (for (k 0 (vec-count causes))
+      (let ([c (vec-at causes k)])
+        (when (and (= (of-a-shader? (cause.kind c)) (!= shaders 0))
+                   (!= (cause.kind c) cause-instr))
+          (cond
+            [(< said 4)
+             (when said (text-str! out between))
+             (cause-says! out c)
+             (inc! said)]
+            [else (inc! more)]))))
+    (when more
+      (text-str! out between)
+      (text-str! out "and ")
+      (text-int! out (i64 more))
+      (text-str! out " more"))
+    (set! more 0)
+    (when (= shaders 0)
+      (for (k 0 (vec-count causes))
+        (let ([c (vec-at causes k)])
+          (when (= (cause.kind c) cause-instr)
+            (cond
+              [(< instrs 3)
+               (cond
+                 [instrs (text-str! out ", ")]
+                 [else
+                  (when said (text-str! out between))
+                  (text-str! out "has ")])
+               (text-str! out (instr-name (cause.what c)))
+               (inc! instrs)]
+              [else (inc! more)]))))
+      (when more
+        (text-str! out " and ")
+        (text-int! out (i64 more))
+        (text-str! out " more"))
+      (when instrs (text-str! out ", that no shader has")))))

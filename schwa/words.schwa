@@ -35,7 +35,8 @@
   consts
   host-func tag host-tag alias string-file shared-memory start
   test test-trap table host-table elem elem-aside data-aside memory
-  host-memory host-var interruptible shader struct array
+  host-memory host-var interruptible shader shader-memory shader-func
+  struct array
   ;; forms and operators, from let to i64-u: these are schwa's own words
   ;; wherever they are written
   let if set! begin size-of

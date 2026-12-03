@@ -42,6 +42,10 @@ for (const part of [
   // the memories that each goes to, by their names and where it has
   // them bound
   '//! shader 0 drawing draws', '//! shader 1 counting computes',
+  '//! shader 2 summing computes', '//! memory 1 with reads',
+  // what a run is told besides: its grid's size, for groups of cells
+  '//! memory 1 grid reads', '//! memory 2 grid reads',
+  '@workgroup_size(8, 8)',
   '//! memory 0 cells reads', '//! memory 1 counts reads',
   '//! memory 0 counts writes',
   '@vertex', '@fragment', '@interpolate(flat)', '@compute',
@@ -54,7 +58,8 @@ for (const part of [
   'struct R0 {', 'loop {', 'continue;', '* 0.5;',
   // a call through a value is a choice among the functions whose value
   // is taken, by their places in the module's table
-  'switch ', 'case 1: {', 'case 2: {', '// warm', '// cool',
+  'switch ', 'case 1: {', 'case 2: {', 'case 3: {', '// warm', '// cool',
+  '// counted',
   // a memory is read a word at a time, and written
   'bitcast<f32>(m0[', '] = bitcast<u32>(',
 ]) {
@@ -68,8 +73,10 @@ if (text.includes('// half')) fail('half was to be written out');
 const { exports: x } = new WebAssembly.Instance(module, {});
 if (x.sum_to(5) !== 10) fail(`sum_to(5) is ${x.sum_to(5)}`);
 if (x.dot2(1, 2, 3, 4) !== 11) fail(`dot2 is ${x.dot2(1, 2, 3, 4)}`);
-if (x.shaders() !== 1) fail(`the shaders are numbered ${x.shaders()}`);
-if (x.tints() !== 12) fail(`the functions' values are ${x.tints()}`);
+if (x.shaders() !== 12) fail(`the shaders are numbered ${x.shaders()}`);
+// one of them is shader-only: it has its value, and the module's
+// table nothing at its place
+if (x.tints() !== 123) fail(`the functions' values are ${x.tints()}`);
 
 // built for no host, the module has no shader, and is the same besides
 made = build('tests/shade.schwa', 'out/shade-none.wasm', null);
@@ -88,7 +95,7 @@ const stages = `
 (shader drawn corner pixel)`;
 const cases = [
   ['the module\'s own memory is not a shader\'s',
-   'no memory but what its host gives',
+   'no memory but a shader\'s',
    `(buffer room 16)
     (func (shade) -> f32 (f32 (i32.load room)))${stages}`],
   ['a global is not read', 'global.get is not for a shader',
@@ -97,7 +104,8 @@ const cases = [
   ['a number of 64 bits is none of a shader\'s', 'is not for a shader',
    `(func (wide [x f32]) -> i64 (i64 x))
     (func (shade) -> f32 (f32 (wide 1.5)))${stages}`],
-  ['the host of the module is not the shader\'s', 'has no host but its own',
+  ['the host of the module is not the shader\'s',
+   'which the module\'s own code calls',
    `(host-func (ask) -> f32 "host" "ask")
     (func (shade) -> f32 (ask))${stages}`],
   ['a function is not called by what it calls', 'is called by what it calls',
@@ -109,10 +117,46 @@ const cases = [
     (func (deep) -> f32 level)
     (func (shade) -> f32 (deep))${stages}`],
   ['a shader\'s memory is not the CPU\'s',
-   'which only a shader\'s code goes to',
-   `(host-memory far 1 "shader" "far")
+   'near is exposed to the host, and is shader-only',
+   `(shader-memory far)
     (func (near) -> i32 (i32.load far 0))
     (expose "near" near)`],
+  ['nor is what calls a function that goes to one',
+   'nearer is exposed to the host, and is shader-only',
+   `(shader-memory far)
+    (func (near) -> i32 (i32.load far 0))
+    (func (nearer) -> i32 (+ 1 (near)))
+    (expose "nearer" nearer)`],
+  // the value of a function that is shader-only is taken by the
+  // module's code, which hands it to a shader: it is in the choice
+  ['a function that is shader-only has a value', null,
+   `(shader-memory far)
+    (signature (tint-of [x f32]) -> f32)
+    (func (deep [x f32]) -> f32 (+ x (f32.load far 0)))
+    (func (plain [x f32]) -> f32 (* x 2.0))
+    (func (values-of) -> i32
+      (+ (* 10 (function tint-of deep)) (function tint-of plain)))
+    (expose "values" values-of)
+    (func (shade) -> f32 (tint-of 1 0.5))${stages}`, 'case 1: {'],
+  // a memory is a shader's by its own form, and by no name of a host's:
+  // one of a host that is called "shader" is a host's like any other
+  ['a memory of a host called shader is no shader\'s',
+   'no memory but a shader\'s',
+   `(host-memory far 1 "shader" "far")
+    (func (shade) -> f32 (f32.load far 0))${stages}`],
+  ['a GPU has the functions that it has', 'a GPU has no function',
+   `(shader-func (wobble [x f32]) -> f32)
+    (func (shade) -> f32 (wobble 0.5))${stages}`],
+  ['and a module\'s own code has none of them', 'is exposed to the host',
+   `(shader-func (gpu-sin [x f32]) -> f32 "sin")
+    (func (near) -> f32 (gpu-sin 0.5))
+    (expose "near" near)`],
+  // one that computes may take four numbers that its run is given
+  ['a run is given four numbers', null,
+   `(shader-memory far)
+    (func (cell [x i32] [y i32] [with f32x4])
+      (f32.store far (shl x 2) (lane with 3)))
+    (shader counted cell)`, '//! memory 1 with reads'],
   ['a corner is given two numbers', 'takes the corner\'s number and',
    `(func (corner [c f32]) -> f32x4 (f32x4 c))
     (func (pixel [at f32x4]) -> f32x4 at)
@@ -134,7 +178,7 @@ const cases = [
     (func (shade) -> f32 (down 3 0.0))${stages}`, 'continue;'],
   // a memory of the shader's host is written through a layout's field
   ['a layout\'s field is of a memory that is named', null,
-   `(host-memory far 1 "shader" "far")
+   `(shader-memory far)
     (layout spot [x f32] [y f32])
     (func (cell [x i32] [y i32])
       (set! (spot.y far (* x (size-of spot))) (spot.x far 0)))

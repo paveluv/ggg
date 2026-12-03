@@ -9,7 +9,9 @@
 
 (library (ggg gpu)
   (layer 30)
-  (export gpu-shading gpu-submit font-load font-reset))
+  (export gpu-shading gpu-submit font-load font-reset
+          gpu-buffer gpu-write gpu-free gpu-bind gpu-bind-to gpu-compute
+          gpu-draw))
 
 ;; The language that the host's GPU takes a shader in: 1 for WGSL, and 0
 ;; if it takes none. A module that has a compiler in it asks, and has
@@ -37,3 +39,42 @@
 
 ;; Empties the atlas, ahead of loading every font again at a new scale.
 (host-func (font-reset) "font" "reset")
+
+;;; A module's own buffers on the GPU, and the shaders that compute. A
+;;; shader has a buffer as a memory of its own, (shader-memory name);
+;;; which buffer that is the module says, by the name, and may say
+;;; again, as two are swapped that are read and written in turn.
+
+;; Makes a buffer of so many words of 32 bits, all 0, and returns its
+;; number, which is not 0.
+(host-func (gpu-buffer [words i32]) -> i32 "gpu" "buffer")
+
+;; Writes `words` words from `from`, in the module's memory, to a
+;; buffer, at its word `at` and on.
+(host-func (gpu-write [buffer i32] [at i32] [from i32] [words i32])
+  "gpu" "write")
+
+;; Gives a buffer back.
+(host-func (gpu-free [buffer i32]) "gpu" "free")
+
+;; Says which buffer the shaders have as the memory of a name, a
+;; string, from here on: those that compute as they are run, and those
+;; that draw with the frame. (gpu-bind counts buffer) says it of a
+;; shader's memory by the memory's own name.
+(host-func (gpu-bind-to [name i32] [buffer i32]) "gpu" "bind")
+
+(macro (gpu-bind name buffer)
+  (gpu-bind-to "<name>" buffer))
+
+;; Runs a shader that computes, by its number, for each cell of a grid
+;; across by down, ahead of the frame that is being drawn; the four
+;; numbers are the run's, for a function that takes them.
+(host-func (gpu-compute [shader i32] [across i32] [down i32]
+                        [a f32] [b f32] [c f32] [d f32])
+  "gpu" "compute")
+
+;; Draws with a shader of the module's that draws, by its number: its
+;; two functions for the six corners of a rectangle, `count` times
+;; over, with the frame that is being drawn, once the first `after` of
+;; the frame's records are drawn (ggg/gfx.schwa has it as draw-with).
+(host-func (gpu-draw [shader i32] [count i32] [after i32]) "gpu" "draw")

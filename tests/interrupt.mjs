@@ -37,7 +37,9 @@ send('(func (spin) (loop again (inc! turns) (br again)))');
 send('(func (tree [n i32]) -> i32'
      + ' (if (< n 2) n (+ (tree (- n 1)) (tree (- n 2)))))');
 send('(func (churn) (while 1 (drop (bytes-hash 16 100000))))');
-await until('defined churn');
+// what a function is fit for is said after it is defined: the last of
+// that, of the last of these
+await until('cpu-only: churn (calls bytes-hash, cpu-only itself)');
 
 // each is going round when it is interrupted: the session has written
 // the statement, and nothing after it
