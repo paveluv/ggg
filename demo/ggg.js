@@ -76,7 +76,12 @@ const COMMANDS = new Set([
 export async function boot(canvas, url, options = {}) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error('This browser has no WebGPU adapter.');
-  const device = await adapter.requestDevice();
+  // with everything that the GPU has besides what every GPU has: a
+  // shader says what it needs of that, and is refused by name where
+  // the GPU has none of it
+  const device = await adapter.requestDevice({
+    requiredFeatures: [...adapter.features],
+  });
   device.addEventListener('uncapturederror', (e) => {
     console.error(`ggg: the GPU refused something: ${e.error.message}`);
   });
@@ -197,6 +202,28 @@ export async function boot(canvas, url, options = {}) {
   //                  front or none
   //   front way      which way a triangle that faces the eye goes
   //                  round: ccw or cw
+  //   stencil how pass [fail [behind]]
+  //                  a pixel is drawn where the number that is kept for
+  //                  it is `how` to the pass's own; and that number is
+  //                  then as `pass` says, or as `fail` and `behind` say
+  //                  where the pixel is not drawn for that, or for its
+  //                  depth: keep, zero, replace, invert, increment-wrap
+  //   stencil-back ...   the same of triangles that face away, if they
+  //                  differ; stencil-masks read write, the bits of it
+  //   bias n slope most   a depth is moved so before it is compared
+  //   write letters  which of a color's numbers are written: rgba, or
+  //                  some of those letters, or none
+  //   coverage       a pixel's alpha is how many of its samples it has
+  //   unclipped      what is nearer or farther than is drawn is not
+  //                  cut away, where the GPU has that
+  //   vertices name stride parameter format place ...
+  //                  what the vertex function takes after its two
+  //                  numbers comes from a buffer, by the name it is
+  //                  bound as: so many bytes for each corner, and each
+  //                  parameter by the GPU's name for how it is kept
+  //                  there, at so many bytes in
+  //   instances ...  the same, of a buffer with as much for each thing
+  //                  that is drawn
   const SHAPES = {
     triangles: 'triangle-list', strip: 'triangle-strip', lines: 'line-list',
     'line-strip': 'line-strip', points: 'point-list',
@@ -209,8 +236,18 @@ export async function boot(canvas, url, options = {}) {
       corners: 6, topology: 'triangle-list',
       blend: { color: over, alpha: over },
       depth: null, cull: 'none', front: 'ccw',
+      stencil: null, stencilBack: null, masks: null, bias: null,
+      write: GPUColorWrite.ALL, coverage: false, buffers: [],
       targets: Number(text.match(/^\/\/! targets (\d+)$/m)?.[1] ?? 1),
+      // where the vertex function has each thing that a buffer gives
+      attributes: Object.fromEntries(
+        [...text.matchAll(/^\/\/! attribute (\d+) (\S+)$/gm)]
+          .map(([, at, param]) => [param, Number(at)])),
     };
+    const stencil = ([compare, passOp, failOp, depthFailOp]) => ({
+      compare, passOp: passOp ?? 'keep', failOp: failOp ?? 'keep',
+      depthFailOp: depthFailOp ?? 'keep',
+    });
     for (const [, line] of text.matchAll(/^\/\/! draw (.*)$/gm)) {
       const [word, ...rest] = line.split(' ');
       if (word === 'corners') said.corners = Number(rest[0]);
@@ -226,6 +263,33 @@ export async function boot(canvas, url, options = {}) {
           color: part(rest),
           alpha: part(rest.length > 3 ? rest.slice(3) : rest),
         };
+      } else if (word === 'stencil') said.stencil = stencil(rest);
+      else if (word === 'stencil-back') said.stencilBack = stencil(rest);
+      else if (word === 'stencil-masks') said.masks = rest.map(Number);
+      else if (word === 'bias') said.bias = rest.map(Number);
+      else if (word === 'coverage') said.coverage = true;
+      else if (word === 'unclipped') said.unclipped = true;
+      else if (word === 'write') {
+        said.write = [...(rest[0] === 'none' ? '' : rest[0])].reduce(
+          (bits, letter) => bits | { r: 1, g: 2, b: 4, a: 8 }[letter], 0);
+      } else if (word === 'vertices' || word === 'instances') {
+        const [from, stride, ...parts] = rest;
+        const attributes = [];
+        for (let k = 0; k + 2 < parts.length; k += 3) {
+          if (!(parts[k] in said.attributes)) {
+            console.error(`ggg: a shader reads ${parts[k]} from a buffer, `
+                          + 'and its vertex function takes none such');
+            continue;
+          }
+          attributes.push({
+            shaderLocation: said.attributes[parts[k]], format: parts[k + 1],
+            offset: Number(parts[k + 2]),
+          });
+        }
+        said.buffers.push({
+          name: from, arrayStride: Number(stride), attributes,
+          stepMode: word === 'vertices' ? 'vertex' : 'instance',
+        });
       } else console.error(`ggg: a shader says ${word}, which is unknown`);
     }
     return said;
@@ -240,27 +304,51 @@ export async function boot(canvas, url, options = {}) {
       const { module, said } = by;
       by.pipelines.set(key, device.createRenderPipeline({
         layout: 'auto',
-        vertex: { module, entryPoint: 'vs' },
+        vertex: {
+          module, entryPoint: 'vs',
+          buffers: said.buffers.map(({ arrayStride, stepMode, attributes }) => (
+            { arrayStride, stepMode, attributes })),
+        },
         fragment: {
           module,
           entryPoint: 'fs',
           targets: formats.map((f) => ({
-            format: f,
+            format: f, writeMask: said.write,
             // whole numbers are put where they are drawn as they are
             ...(said.blend && !/int$/.test(f) ? { blend: said.blend } : {}),
           })),
         },
         primitive: {
           topology: said.topology, cullMode: said.cull, frontFace: said.front,
+          // where the GPU has it: what is nearer or farther than it
+          // draws is drawn at its nearest and farthest, and not cut
+          ...(said.unclipped && device.features.has('depth-clip-control')
+            ? { unclippedDepth: true } : {}),
         },
         ...(depth ? {
           depthStencil: {
             format: depth,
-            depthCompare: said.depth?.compare ?? 'always',
-            depthWriteEnabled: said.depth?.write ?? false,
+            // of a format that has depths, and of one that has the
+            // numbers a stencil is
+            ...(/depth/.test(depth) ? {
+              depthCompare: said.depth?.compare ?? 'always',
+              depthWriteEnabled: said.depth?.write ?? false,
+            } : {}),
+            ...(said.bias ? {
+              depthBias: said.bias[0], depthBiasSlopeScale: said.bias[1] ?? 0,
+              depthBiasClamp: said.bias[2] ?? 0,
+            } : {}),
+            ...(said.stencil && /stencil/.test(depth) ? {
+              stencilFront: said.stencil,
+              stencilBack: said.stencilBack ?? said.stencil,
+              stencilReadMask: said.masks?.[0] ?? 0xffffffff,
+              stencilWriteMask: said.masks?.[1] ?? 0xffffffff,
+            } : {}),
           },
         } : {}),
-        multisample: { count: samples },
+        multisample: {
+          count: samples, alphaToCoverageEnabled: said.coverage,
+        },
       }));
     }
     return by.pipelines.get(key);
@@ -327,6 +415,20 @@ export async function boot(canvas, url, options = {}) {
       if (!head) continue;
       const [, number, called, does] = head;
       const at = Number(number);
+      // what it needs of the GPU that not every GPU has
+      const lacks = [...part.matchAll(/^\/\/! needs (\S+)$/gm)]
+        .map(([, need]) => need).filter((need) => !device.features.has(need)
+          && !navigator.gpu.wgslLanguageFeatures?.has(need.replace(/-/g, '_')));
+      if (lacks.length) {
+        console.error(`ggg: the shader ${called} of ${name} needs `
+                      + `${lacks.join(', ')}, which this GPU has none of`);
+        state.refused++;
+        // it is there, and nothing is drawn or run by it
+        of.shaders[at] ??= {
+          broken: true, computes: does !== 'draws', bindGroups: new Map(),
+        };
+        continue;
+      }
       // one that is uniform is bound as so many words, and no more
       const memories = [...part.matchAll(
         /^\/\/! memory (\d+) (\S+) \S+(?: uniform (\d+))?$/gm)]
@@ -349,8 +451,8 @@ export async function boot(canvas, url, options = {}) {
       }
       const fresh = made(name, called, does, memories, part);
       // the cells of a group, across and down, of one that computes
-      fresh.group = (part.match(/^\/\/! group (\d+) (\d+)$/m) ?? [0, 8, 8])
-        .slice(1).map(Number);
+      fresh.group = (part.match(/^\/\/! group (\d+) (\d+) (\d+)$/m)
+        ?? [0, 8, 8, 1]).slice(1).map(Number);
       if (!of.shaders[at] || of.shaders[at].broken) of.shaders[at] = fresh;
       of.coming[at] = fresh;
       fresh.taken.then((taken) => {
@@ -440,6 +542,74 @@ export async function boot(canvas, url, options = {}) {
     return samplers.get(key);
   }
 
+  // Draws what one draw says, in a pass that has its shader's pipeline
+  // and bindings set: so many things of so many corners, numbered by a
+  // buffer's words or from 0; or as many as a buffer says.
+  function drawn(pass, of, own, d) {
+    own.said.buffers.forEach((b, slot) => {
+      const from = of.memories[b.name];
+      if (!from || from.texture) {
+        throw new Error(`a shader reads its corners from ${b.name}, `
+                        + 'which nothing has given it a buffer for');
+      }
+      pass.setVertexBuffer(slot, from);
+    });
+    const indices = d.indices ? of.buffers.get(d.indices) : null;
+    if (indices) pass.setIndexBuffer(indices, 'uint32');
+    if (d.counts) {
+      const counts = of.buffers.get(d.counts);
+      if (indices) pass.drawIndexedIndirect(counts, d.at * 4);
+      else pass.drawIndirect(counts, d.at * 4);
+    } else if (indices) pass.drawIndexed(d.corners, d.count, d.from);
+    else pass.draw(d.corners ?? own.said.corners, d.count);
+  }
+
+  // What times a pass for a shader that asked to be timed, where the
+  // GPU tells time, or nothing: `writes` is for the pass as it begins,
+  // `after` for the commands once it has ended, and `then` gives the
+  // milliseconds when they are known.
+  function timing(s, by) {
+    if (!s.timed) return null;
+    s.timed = false;
+    const set = device.createQuerySet({ type: 'timestamp', count: 2 });
+    const kept = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+    });
+    const back = device.createBuffer({
+      size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    return {
+      by,
+      writes: {
+        querySet: set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1,
+      },
+      after(encoder) {
+        encoder.resolveQuerySet(set, 0, 2, kept, 0);
+        encoder.copyBufferToBuffer(kept, 0, back, 0, 16);
+      },
+      then(told) {
+        back.mapAsync(GPUMapMode.READ).then(() => {
+          const [from, to] = new BigUint64Array(back.getMappedRange());
+          told(Number(to - from) / 1e6);
+          back.destroy();
+          kept.destroy();
+          set.destroy();
+        }, () => {});
+      },
+    };
+  }
+
+  // How many bytes a texel of a format is, of those that are read
+  // back; 0 of the others.
+  const texelBytes = (kind) => (/^rgba32/.test(kind) ? 16
+    : /^(rgba16|rg32)/.test(kind) ? 8
+      : /^(rgba8|bgra8|rg16|r32|rgb10a2|rg11b10|depth32float$)/.test(kind) ? 4
+        : /^(rg8|r16|depth16)/.test(kind) ? 2 : /^r8/.test(kind) ? 1 : 0);
+
+  // Where the tree's files are, for an image that a module names.
+  const files = new URL(options.files ?? '..', import.meta.url).href;
+
   // The formats of textures that shaders may write texels of.
   const STORED = new Set([
     'rgba8unorm', 'rgba8snorm', 'rgba8uint', 'rgba8sint', 'rgba16uint',
@@ -511,11 +681,16 @@ export async function boot(canvas, url, options = {}) {
     };
 
     return {
+      // a buffer is whatever a shader or a draw has it as: words that
+      // shaders read and write, corners' numbers, what corners are
+      // read from, how many to draw or to run
       buffer(id, words) {
         of.buffers.set(id, device.createBuffer({
           size: Math.max(4, words * 4),
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM
-            | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+            | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+            | GPUBufferUsage.INDEX | GPUBufferUsage.VERTEX
+            | GPUBufferUsage.INDIRECT,
         }));
       },
       // `words` is the words to write, as bytes of their own
@@ -543,6 +718,88 @@ export async function boot(canvas, url, options = {}) {
           return bytes;
         }, () => null);
       },
+      // Returns a level of a layer of a texture as bytes of their own,
+      // its texels row after row, filled out to whole words; or
+      // nothing, of no texture or one whose texels are not read so.
+      readTexture(id, level, slice) {
+        const has = of.buffers.get(id);
+        const each = has?.texture ? texelBytes(has.format) : 0;
+        if (!each || has.samples > 1) return Promise.resolve(null);
+        const w = Math.max(1, has.texture.width >> level);
+        const h = Math.max(1, has.texture.height >> level);
+        const stride = Math.ceil(w * each / 256) * 256;
+        const back = device.createBuffer({
+          size: stride * h,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+        const encoder = device.createCommandEncoder();
+        encoder.copyTextureToBuffer(
+          { texture: has.texture, mipLevel: level, origin: [0, 0, slice] },
+          { buffer: back, bytesPerRow: stride }, [w, h, 1]);
+        device.queue.submit([encoder.finish()]);
+        return back.mapAsync(GPUMapMode.READ).then(() => {
+          const rows = new Uint8Array(back.getMappedRange());
+          const bytes = new Uint8Array(Math.ceil(w * each * h / 4) * 4);
+          for (let y = 0; y < h; y++) {
+            bytes.set(rows.subarray(y * stride, y * stride + w * each),
+                      y * w * each);
+          }
+          back.destroy();
+          return bytes;
+        }, () => null);
+      },
+      // A texture of an image file's pixels, with its smaller levels:
+      // one texel, of nothing, until the file is read. Returns its
+      // size once it is, two words, across and down, or two of 0 if
+      // there is no such image.
+      image(id, path) {
+        const usage = GPUTextureUsage.TEXTURE_BINDING
+          | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC
+          | GPUTextureUsage.RENDER_ATTACHMENT;
+        const has = {
+          format: 'rgba8unorm', samples: 1,
+          texture: device.createTexture({
+            format: 'rgba8unorm', size: [1, 1], usage,
+          }),
+        };
+        of.buffers.set(id, has);
+        return fetch(new URL(path, files))
+          .then((got) => (got.ok ? got.blob()
+            : Promise.reject(new Error(`${got.status}`))))
+          .then((blob) => createImageBitmap(
+            blob, { premultiplyAlpha: 'premultiply' }))
+          .then((picture) => {
+            const { width, height } = picture;
+            const texture = device.createTexture({
+              format: 'rgba8unorm', size: [width, height], usage,
+              mipLevelCount: 1 + Math.floor(Math.log2(Math.max(width, height))),
+            });
+            device.queue.copyExternalImageToTexture(
+              { source: picture }, { texture, premultipliedAlpha: true },
+              [width, height]);
+            smaller(texture);
+            if (of.buffers.get(id) !== has) {
+              texture.destroy();
+              return null;
+            }
+            has.texture.destroy();
+            has.texture = texture;
+            unbound();
+            return new Uint8Array(new Uint32Array([width, height]).buffer);
+          }).catch((e) => {
+            console.error(`ggg: no image ${path}: ${e.message}`);
+            return new Uint8Array(8);
+          });
+      },
+      // Asks that a shader's next run be timed, by the GPU's own
+      // clock: the layer's `told` is given the shader and how long it
+      // took, in milliseconds, or -1 where the GPU tells no time.
+      time(by) {
+        const s = of.shaders[by];
+        if (!s) return;
+        if (device.features.has('timestamp-query')) s.timed = true;
+        else queueMicrotask(() => of.told?.(by, -1));
+      },
       free(id) {
         const gone = of.buffers.get(id);
         if (!gone) return;
@@ -560,9 +817,10 @@ export async function boot(canvas, url, options = {}) {
       // that shaders sample, that is drawn on, that shaders write.
       texture(id, kind, w, h, deep, levels, samples, volume) {
         const depth = /^depth|^stencil/.test(kind);
-        const drawn = depth || !/snorm|rgb9e5|^bc|^etc|^eac|^astc/.test(kind);
+        const drawable = depth
+          || !/snorm|rgb9e5|^bc|^etc|^eac|^astc/.test(kind);
         const usage = GPUTextureUsage.TEXTURE_BINDING
-          | (drawn ? GPUTextureUsage.RENDER_ATTACHMENT : 0)
+          | (drawable ? GPUTextureUsage.RENDER_ATTACHMENT : 0)
           | (samples > 1 ? 0 : GPUTextureUsage.COPY_SRC
              | GPUTextureUsage.COPY_DST
              | (STORED.has(kind) ? GPUTextureUsage.STORAGE_BINDING : 0));
@@ -579,11 +837,17 @@ export async function boot(canvas, url, options = {}) {
       // Writes a level of a layer of a texture, all of it: `bytes` is
       // its texels, row after row, w by h of them.
       paint(id, level, layer, bytes, w, h) {
-        const to = of.buffers.get(id)?.texture;
-        if (!to) return;
+        const has = of.buffers.get(id);
+        if (!has?.texture) return;
+        // a format that is kept in blocks has a row of bytes for each
+        // row of blocks
+        const block = /^(bc|etc2|eac)/.test(has.format) ? 4
+          : Number(/^astc-\d+x(\d+)/.exec(has.format)?.[1] ?? 1);
+        const rows = Math.ceil(h / block);
         device.queue.writeTexture(
-          { texture: to, mipLevel: level, origin: [0, 0, layer] }, bytes,
-          { bytesPerRow: bytes.length / h, rowsPerImage: h }, [w, h, 1]);
+          { texture: has.texture, mipLevel: level, origin: [0, 0, layer] },
+          bytes, { bytesPerRow: bytes.length / rows, rowsPerImage: rows },
+          [w, h, 1]);
       },
       // Makes a texture's smaller levels of its first, each of the one
       // before it, a texel of four.
@@ -602,10 +866,10 @@ export async function boot(canvas, url, options = {}) {
           draws: [],
         };
       },
-      // One more texture that the pass draws on: a shader gives a
-      // color for each.
-      passAlso(color) {
-        of.pass?.colors.push({ id: color, layer: 0, level: 0 });
+      // One more texture that the pass draws on, at a level of a layer
+      // of it: a shader gives a color for each.
+      passAlso(color, slice = 0, level = 0) {
+        of.pass?.colors.push({ id: color, layer: slice, level });
       },
       // Where the samples of the pass's pixels are made one, for a
       // texture that has several to a pixel.
@@ -614,6 +878,33 @@ export async function boot(canvas, url, options = {}) {
       },
       passDraw(by, count) {
         of.pass?.draws.push({ by, count });
+      },
+      // The same, of things whose corners are numbered by the words of
+      // a buffer, from its word `from` on, or counted from 0 if
+      // `indices` is 0: `corners` of them for each thing.
+      passDrawBy(by, indices, from, corners, count) {
+        of.pass?.draws.push({ by, indices, from, corners, count });
+      },
+      // And of as many as a buffer says, at its word `at`: how many
+      // corners, how many things, and where each begins.
+      passDrawFrom(by, indices, counts, at) {
+        of.pass?.draws.push({ by, indices, counts, at, count: 1 });
+      },
+      // What the draws after it are drawn with: the part of what is
+      // drawn on that they fill, the part outside which nothing is
+      // drawn, the number that a stencil compares with, and the color
+      // that a blend's constant is.
+      passView(x, y, w, h) {
+        of.pass?.draws.push({ view: [x, y, w, h, 0, 1] });
+      },
+      passClip(x, y, w, h) {
+        of.pass?.draws.push({ clip: [x, y, w, h] });
+      },
+      passStencil(reference) {
+        of.pass?.draws.push({ reference });
+      },
+      passConstant(color) {
+        of.pass?.draws.push({ constant: color });
       },
       // Runs the pass, ahead of the frame that is being drawn.
       passEnd() {
@@ -627,6 +918,9 @@ export async function boot(canvas, url, options = {}) {
         }
         const channel = (shift) => ((said.clear >>> shift) & 255) / 255;
         const load = said.clear === -1 ? 'load' : 'clear';
+        // the pass is timed for the first of its shaders that asked
+        const asked = said.draws.find((d) => of.shaders[d.by]?.timed);
+        const clock = asked && timing(of.shaders[asked.by], asked.by);
         const view = (has, c) => has.texture.createView({
           dimension: '2d', baseMipLevel: c.level, mipLevelCount: 1,
           baseArrayLayer: c.layer, arrayLayerCount: 1,
@@ -647,11 +941,29 @@ export async function boot(canvas, url, options = {}) {
           ...(depth?.texture ? {
             depthStencilAttachment: {
               view: depth.texture.createView(),
-              depthClearValue: 1, depthLoadOp: load, depthStoreOp: 'store',
+              ...(/depth/.test(depth.format) ? {
+                depthClearValue: 1, depthLoadOp: load, depthStoreOp: 'store',
+              } : {}),
+              ...(/stencil/.test(depth.format) ? {
+                stencilClearValue: 0, stencilLoadOp: load,
+                stencilStoreOp: 'store',
+              } : {}),
             },
           } : {}),
+          ...(clock ? { timestampWrites: clock.writes } : {}),
         });
         for (const d of said.draws) {
+          if (d.view) drawing.setViewport(...d.view);
+          if (d.clip) drawing.setScissorRect(...d.clip);
+          if (d.reference !== undefined) {
+            drawing.setStencilReference(d.reference);
+          }
+          if (d.constant !== undefined) {
+            const part = (shift) => ((d.constant >>> shift) & 255) / 255;
+            drawing.setBlendConstant(
+              [part(16), part(8), part(0), part(24)]);
+          }
+          if (d.by === undefined) continue;
           const own = of.shaders[d.by];
           if (!own || own.computes || own.broken || d.count < 1) continue;
           if (own.said.targets !== colors.length) {
@@ -662,10 +974,12 @@ export async function boot(canvas, url, options = {}) {
             own, colors.map((c) => c.format), depth?.format, colors[0].samples);
           drawing.setPipeline(pipeline);
           drawing.setBindGroup(0, bound(of, own, pipeline));
-          drawing.draw(own.said.corners, d.count);
+          drawn(drawing, of, own, d);
         }
         drawing.end();
+        clock?.after(encoder);
         device.queue.submit([encoder.finish()]);
+        clock?.then((ms) => of.told?.(clock.by, ms));
       },
       // a buffer, or a texture: whichever the number is of
       bind(memory, id) {
@@ -677,8 +991,15 @@ export async function boot(canvas, url, options = {}) {
       draw(by, count, after) {
         of.asked.push({ by, count, after });
       },
+      // the same, of things whose corners a buffer numbers
+      drawBy(by, indices, from, corners, count, after) {
+        of.asked.push({ by, indices, from, corners, count, after });
+      },
       // runs at once, and so ahead of the frame that is being drawn
-      compute(by, across, down, numbers) {
+      // `deep` is 1 of a grid of two ways. With `counts`, a buffer,
+      // the groups to run are the three words at its word `at`, and
+      // every cell of them is run.
+      compute(by, across, down, deep, numbers, counts, at) {
         const s = of.shaders[by];
         if (!s?.computes) throw new Error(`no shader ${by} computes`);
         if (s.broken) return;
@@ -691,17 +1012,27 @@ export async function boot(canvas, url, options = {}) {
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         });
         device.queue.writeBuffer(s.with, 0, new Float32Array(numbers));
-        device.queue.writeBuffer(s.grid, 0, new Uint32Array([across, down]));
+        device.queue.writeBuffer(
+          s.grid, 0, new Uint32Array([across, down, deep, 0]));
+        const clock = timing(s, by);
         const encoder = device.createCommandEncoder();
-        const pass = encoder.beginComputePass();
+        const pass = encoder.beginComputePass(
+          clock ? { timestampWrites: clock.writes } : undefined);
         pass.setPipeline(s.pipeline);
         pass.setBindGroup(0, bound(of, s));
-        // in groups of cells, as the shader says they are
-        pass.dispatchWorkgroups(
-          Math.max(1, Math.ceil(across / s.group[0])),
-          Math.max(1, Math.ceil(down / s.group[1])));
+        if (counts) {
+          pass.dispatchWorkgroupsIndirect(of.buffers.get(counts), at * 4);
+        } else {
+          // in groups of cells, as the shader says they are
+          pass.dispatchWorkgroups(
+            Math.max(1, Math.ceil(across / s.group[0])),
+            Math.max(1, Math.ceil(down / s.group[1])),
+            Math.max(1, Math.ceil(deep / s.group[2])));
+        }
         pass.end();
+        clock?.after(encoder);
         device.queue.submit([encoder.finish()]);
+        clock?.then((ms) => of.told?.(by, ms));
       },
     };
   };
@@ -798,7 +1129,7 @@ export async function boot(canvas, url, options = {}) {
         }
         pass.setPipeline(own.pipeline);
         pass.setBindGroup(0, bound(of, own));
-        pass.draw(own.said.corners, d.count);
+        drawn(pass, of, own, d);
       }
       records(from, of.count);
     }
@@ -904,6 +1235,18 @@ export async function boot(canvas, url, options = {}) {
     }
     const glyphs = fonts(string, () => memory);
     let buffers = 0;                    // on the GPU, made so far
+    // Gives the app what it asked of the GPU, once that has come: bytes
+    // written where the module has room, and then its hook, with what
+    // was asked for.
+    const given = (id, at) => (bytes) => {
+      if (!bytes) return;
+      call(() => {
+        const to = its.room(bytes.length);
+        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+        its.read(id, at, bytes.length / 4);
+      });
+    };
+    let its = null;             // the module's exports, once it is made
     const groups = {
       ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
@@ -921,20 +1264,33 @@ export async function boot(canvas, url, options = {}) {
         // the words come later, to the app's hook, as a pasted text
         // does: in room that the module gives
         read(id, at, words) {
-          gpuOf('app').read(id, at, words).then((bytes) => {
-            if (!bytes) return;
-            call(() => {
-              const to = made.room(bytes.length);
-              new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
-              made.read(id, at, words);
-            });
-          });
+          gpuOf('app').read(id, at, words).then(given(id, at));
         },
+        'read-texture': (id, level, slice) => {
+          gpuOf('app').readTexture(id, level, slice).then(given(id, level));
+        },
+        image(path) {
+          const id = ++buffers;
+          gpuOf('app').image(id, string(path)).then(given(id, 0));
+          return id;
+        },
+        time: (by) => gpuOf('app').time(by),
         free: (id) => gpuOf('app').free(id),
         bind: (name, id) => gpuOf('app').bind(string(name), id),
         compute: (by, across, down, a, b, c, d) =>
-          gpuOf('app').compute(by, across, down, [a, b, c, d]),
+          gpuOf('app').compute(by, across, down, 1, [a, b, c, d]),
+        'compute-deep': (by, across, down, deep, a, b, c, d) =>
+          gpuOf('app').compute(by, across, down, deep, [a, b, c, d]),
+        'compute-by': (by, counts, at, a, b, c, d) => gpuOf('app').compute(
+          by, 0xffffffff, 0xffffffff, 0xffffffff, [a, b, c, d], counts, at),
         draw: (by, count, after) => gpuOf('app').draw(by, count, after),
+        'draw-by': (...what) => gpuOf('app').drawBy(...what),
+        'pass-draw-by': (...what) => gpuOf('app').passDrawBy(...what),
+        'pass-draw-from': (...what) => gpuOf('app').passDrawFrom(...what),
+        'pass-view': (...what) => gpuOf('app').passView(...what),
+        'pass-clip': (...what) => gpuOf('app').passClip(...what),
+        'pass-stencil': (n) => gpuOf('app').passStencil(n),
+        'pass-constant': (color) => gpuOf('app').passConstant(color),
         texture(kind, w, h, deep, levels, samples, volume) {
           gpuOf('app').texture(++buffers, string(kind), w, h, deep, levels,
                                samples, volume);
@@ -944,7 +1300,7 @@ export async function boot(canvas, url, options = {}) {
           id, level, layer, new Uint8Array(memory.buffer, from, bytes), w, h),
         mips: (id) => gpuOf('app').mips(id),
         pass: (...what) => gpuOf('app').pass(...what),
-        'pass-also': (color) => gpuOf('app').passAlso(color),
+        'pass-also': (...what) => gpuOf('app').passAlso(...what),
         'pass-resolve': (color) => gpuOf('app').passResolve(color),
         'pass-draw': (by, count) => gpuOf('app').passDraw(by, count),
         'pass-end': () => gpuOf('app').passEnd(),
@@ -961,8 +1317,11 @@ export async function boot(canvas, url, options = {}) {
     const instance = await WebAssembly.instantiate(
       module, importsOf(module, groups, memory));
     const made = instance.exports;
+    its = made;
     memory = made.memory;
     state.exports = made;
+    // a shader's run that was asked to be timed, to the app's hook
+    layer('app').told = (by, ms) => call(() => made.timed?.(by, ms));
     // a browser's first thread may not sleep
     made['no-sleeping']?.();
     return {
@@ -1023,10 +1382,14 @@ export async function boot(canvas, url, options = {}) {
           try {
             const { layer: of, op, args } = data.gpu;
             const done = gpuOf(of)[op](...args);
-            // a buffer's words go back to the module, when they come
-            if (op === 'read') {
+            // a buffer's words, a texture's or an image's size go back
+            // to the module, when they come
+            if (op === 'read' || op === 'readTexture' || op === 'image') {
               done.then((bytes) => bytes && send({
-                read: { layer: of, id: args[0], at: args[1], bytes },
+                read: {
+                  layer: of, id: args[0], bytes,
+                  at: op === 'image' ? 0 : args[1],
+                },
               }));
             }
           } catch (e) {
@@ -1051,6 +1414,9 @@ export async function boot(canvas, url, options = {}) {
       // where the tree's files are, for a module that reads them
       files: new URL(options.files ?? '..', import.meta.url).href,
     });
+    for (const of of ['app', 'pane']) {
+      layer(of).told = (by, ms) => send({ timed: { layer: of, by, ms } });
+    }
     const size = (w, h, scale) => send({ call: 'resize', args: [w, h, scale] });
     return {
       resize: size,

@@ -61,8 +61,40 @@ const gpuOf = (layer, memoryOf, text) => ({
   bind: (name, id) =>
     postMessage({ gpu: { layer, op: 'bind', args: [text(name), id] } }),
   compute: (by, across, down, a, b, c, d) => postMessage({
-    gpu: { layer, op: 'compute', args: [by, across, down, [a, b, c, d]] },
+    gpu: { layer, op: 'compute', args: [by, across, down, 1, [a, b, c, d]] },
   }),
+  'compute-deep': (by, across, down, deep, a, b, c, d) => postMessage({
+    gpu: {
+      layer, op: 'compute', args: [by, across, down, deep, [a, b, c, d]],
+    },
+  }),
+  'compute-by': (by, counts, at, a, b, c, d) => postMessage({
+    gpu: {
+      layer, op: 'compute',
+      args: [by, 0xffffffff, 0xffffffff, 0xffffffff, [a, b, c, d], counts, at],
+    },
+  }),
+  'draw-by': (...args) => postMessage({ gpu: { layer, op: 'drawBy', args } }),
+  'pass-draw-by': (...args) =>
+    postMessage({ gpu: { layer, op: 'passDrawBy', args } }),
+  'pass-draw-from': (...args) =>
+    postMessage({ gpu: { layer, op: 'passDrawFrom', args } }),
+  'pass-view': (...args) =>
+    postMessage({ gpu: { layer, op: 'passView', args } }),
+  'pass-clip': (...args) =>
+    postMessage({ gpu: { layer, op: 'passClip', args } }),
+  'pass-stencil': (...args) =>
+    postMessage({ gpu: { layer, op: 'passStencil', args } }),
+  'pass-constant': (...args) =>
+    postMessage({ gpu: { layer, op: 'passConstant', args } }),
+  'read-texture': (...args) =>
+    postMessage({ gpu: { layer, op: 'readTexture', args } }),
+  image(path) {
+    buffers++;
+    postMessage({ gpu: { layer, op: 'image', args: [buffers, text(path)] } });
+    return buffers;
+  },
+  time: (by) => postMessage({ gpu: { layer, op: 'time', args: [by] } }),
   draw: (by, count, after) =>
     postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
   // textures, and passes that draw on them
@@ -252,6 +284,10 @@ self.onmessage = ({ data }) => {
     } else if (data.paste !== undefined) {
       give(data.paste);
       call(app.paste);
+    } else if (data.timed) {
+      // how long a shader's run took on the GPU: the app's to know
+      if (data.timed.layer === 'pane') within?.timed(data.timed);
+      else call(app.timed, data.timed.by, data.timed.ms);
     } else if (data.read) {
       // words that were asked of a buffer: the app's, or the session's
       const { layer, id, at, bytes } = data.read;

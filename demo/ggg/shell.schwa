@@ -20,7 +20,7 @@
    mod-shift mod-ctrl mod-alt mod-meta command?
    ;; the hooks that an app gives their bodies, each with impl
    app-init app-frame app-draw app-pointer app-key app-wheel app-paste
-   app-read))
+   app-read app-timed))
 
 (var screen-w f32 0.0)                  ; the screen, in logical pixels
 (var screen-h f32 0.0)
@@ -89,6 +89,10 @@
 ;; the hook returns, which were the buffer's from its word `at` on.
 (hook (app-read [buffer i32] [at i32] [from i32] [words i32]) (nop))
 
+;; A shader's run that the app asked to have timed (gpu-time) took so
+;; many milliseconds on the GPU; -1 where the GPU tells no time.
+(hook (app-timed [shader i32] [ms f32]) (nop))
+
 ;;; ---------------------------------------------------------------- the host's
 
 ;; Returns the time of day, in milliseconds.
@@ -125,6 +129,9 @@
 ;; A buffer's words are given as a text is: in the room that was asked.
 (func (shell-read [buffer i32] [at i32] [words i32])
   (app-read buffer at (str-bytes given-text) words))
+
+(func (shell-timed [shader i32] [ms f32])
+  (app-timed shader ms))
 
 (func (shell-resize [w f32] [h f32] [scale f32])
   (set! screen-w w)
@@ -163,3 +170,4 @@
 (expose "room" shell-room)
 (expose "paste" shell-paste)
 (expose "read" shell-read)
+(expose "timed" shell-timed)

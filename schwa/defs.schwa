@@ -1076,17 +1076,17 @@
 ;; there, and the names of its functions, the second 0 of one that
 ;; computes. And what its form says besides: the forms that say how
 ;; pixels are given their values, and the size of a group of cells,
-;; across and down.
+;; across, down and deep.
 (layout named-shader
   [lib i32] [name i32] [first i32] [second i32]
-  [options i32] [across i32] [down i32])
+  [options i32] [across i32] [down i32] [deep i32])
 
 (var shaders i32 0)
 
 ;; Notes a shader, and returns its number: the one it had, if its
 ;; library named it before, as a session's may.
 (func (shader! [lib i32] [name i32] [first i32] [second i32]
-               [options i32] [across i32] [down i32])
+               [options i32] [across i32] [down i32] [deep i32])
   -> i32
   (let ([at -1])
     (for (k 0 (vec-count shaders))
@@ -1103,7 +1103,8 @@
       (set! (named-shader.second s) second)
       (set! (named-shader.options s) options)
       (set! (named-shader.across s) across)
-      (set! (named-shader.down s) down))
+      (set! (named-shader.down s) down)
+      (set! (named-shader.deep s) deep))
     at))
 
 (func (shader-count) -> i32
@@ -1115,10 +1116,10 @@
             (named-shader.first s) (named-shader.second s))))
 
 ;; What a shader's form says besides its functions.
-(func (shader-more [k i32]) -> (i32 i32 i32)
+(func (shader-more [k i32]) -> (i32 i32 i32 i32)
   (let ([s (vec-at shaders k)])
     (values (named-shader.options s) (named-shader.across s)
-            (named-shader.down s))))
+            (named-shader.down s) (named-shader.deep s))))
 
 (var interruptible i32 0)
 

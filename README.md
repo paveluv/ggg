@@ -1290,9 +1290,17 @@ rest of the language, briefly.
   named so is a blend of the three corners', as a GPU blends unless it
   is told, and whole numbers are never blended. `(linear name ...)`,
   `(centroid name ...)`, `(sample name ...)` and `(either name ...)`
-  are a GPU's other ways. Any other form is the host's to know, and is
+  are a GPU's other ways. `(clips n)` makes the last floats that a
+  vertex function returns distances inside planes, past which nothing
+  is drawn, and `(dual)` a fragment function's first two colors both
+  the first target's. Any other form is the host's to know, and is
   handed on as it is: `(corners 3)`, `(shape strip)`, `(blend add one
-  one)`, `(depth less)`, `(cull back)` (`ggg/gpu.schwa` says them).
+  one)`, `(depth less)`, `(stencil equal keep)`, `(cull back)`,
+  `(vertices name stride parameter format place ...)`
+  (`ggg/gpu.schwa` says them). A function that computes may take a
+  cell of three numbers, of a grid of three ways, `(group 4 4 4)`; and
+  a vertex function, after its two numbers, what buffers give each
+  corner, which the GPU reads for it.
 
   ```scheme
   (shader rec-shader rec-corner rec-pixel (flat box ab))
@@ -1331,7 +1339,9 @@ rest of the language, briefly.
   64))` is 64 words that each run of a shader's function has to
   itself, all 0 as it begins: room to work in, which no buffer is.
   `(shader-memory name (group 256))` is shared by the cells of one
-  group, which wait for each other with `(shader-workgroup-barrier)`;
+  group, which wait for each other with `(shader-workgroup-barrier)`,
+  a wait that every cell of the group is to come to, and that the
+  compiler refuses, by name, where only some would;
   and `(shader-memory name (uniform 16))` a buffer of that size which
   shaders only read, and a GPU may read faster. All are read and
   written as any memory is. A fragment function writes memories, and
@@ -1440,6 +1450,16 @@ of the frame: `(gpu-pass color depth clear)`, `(gpu-pass-also color)`
 for one more, `(gpu-pass-draw shader count)`, `(gpu-pass-end)`. The
 frame's own shaders, or a paint, then sample what was drawn.
 `tests/pictures.schwa` does all of it.
+
+A draw may number its corners by a buffer's words, so that a corner
+which triangles share is worked out once (`gpu-pass-draw-by`,
+`draw-with-by`), and draw as many as a buffer says
+(`gpu-pass-draw-from`), as `gpu-compute-by` runs as many groups of
+cells as one says. A pass has a stencil, a part of what it draws on,
+and the rest of what a GPU's pipeline has; a texture is read back
+(`gpu-read-texture`) and made of an image file (`gpu-image`); and a
+shader's run is timed by the GPU's own clock (`gpu-time`).
+`tests/meshes.schwa` does those.
 
 ### Paints of an app's own
 
@@ -1575,11 +1595,9 @@ changes, so that schwa can keep up.
   or MSL yet, and no host that would take them. A buffer and a texture
   are the module's to give back. A paint and a run have four numbers
   each to tell them by, and a buffer for more. What a GPU does that a
-  shader in schwa can't say yet is in `SHADERS.md`, under Owed: a
-  corner that triangles share is worked out for each, a grid has two
-  ways and not three, nothing asks a GPU for its optional features,
-  and a wait that only some cells would come to is refused by the GPU
-  and not by the compiler.
+  shader in schwa can't say yet is in `SHADERS.md`, under Owed: floats
+  of 16 bits are no type, a video's frame is no texture, and no number
+  is left to be said as a pipeline is made.
 - Vectors of two and of three, `lane` and `lanes`, and a vector made
   of parts are the compiler in schwa's: the compiler that Chez runs
   knows the types' names and builds nothing of them.

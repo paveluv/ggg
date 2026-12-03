@@ -31,9 +31,13 @@ there is one.
 
 - `tests/twin.schwa`: 66 functions of every instruction that a shader
   has, run on the GPU and on the CPU, which must agree.
-- `tests/gpu.schwa`: what only a GPU does, seven shaders, each held to
-  what it is to write.
+- `tests/gpu.schwa`: what only a GPU does, twelve shaders, each held to
+  what it is to write. One that needs what the GPU has none of is
+  passed over, and the test says how many were.
 - `tests/pictures.schwa`: textures, through the host as an app has it.
+- `tests/meshes.schwa`: corners from buffers, draws and runs that a
+  buffer says, a stencil, a texture and an image read back, the same
+  way.
 - `tests/back.schwa`: a buffer read back.
 - `tests/shade.mjs`: what the compiler writes and what it refuses, by
   name.
@@ -98,6 +102,9 @@ once, each as `shader-` and its name.
 - How a value changes from a pixel to the next: `dpdx`, `dpdy`,
   `fwidth`, coarse and fine.
 - `all`, `any`, `select`: instructions, above.
+- What a subgroup has together: `subgroupAdd` and the rest, the scans,
+  `subgroupAll`, `subgroupAny`, `subgroupElect`, `subgroupBallot`,
+  `subgroupBroadcast`, `subgroupShuffle`, and the `quad` ones.
 
 ### What a stage is given, and gives
 
@@ -119,7 +126,22 @@ once, each as `shader-` and its name.
 - a color for each thing drawn on: a result each, `f32x4` or `i32x4`
 - `frag_depth`, `sample_mask` out: an `f32` and an `i32` after the
   colors
-- `@workgroup_size`: `(group across down)` in the shader's form
+- `@workgroup_size`: `(group across down)` in the shader's form, and
+  `(group across down deep)` of a function that takes a cell of three
+  numbers
+- a corner's own data, from a vertex buffer (`@location` in): what the
+  vertex function takes after its two numbers
+- `clip_distances`: `(clips n)`: the last n floats that the vertex
+  function returns
+- two colors for one target (`@blend_src`): `(dual)`
+- `primitive_index`: `(shader-primitive-index)`
+- `subgroup_size`, `subgroup_invocation_id`: `(shader-subgroup-size)`,
+  `(shader-subgroup-place)`
+- `global_invocation_index`, `workgroup_index`:
+  `(shader-global-index)`, `(shader-workgroup-index)`
+
+A shader that uses what a GPU must be asked for says so to its host
+(`//! needs`), which refuses it by name where the GPU has none.
 
 ### Memories
 
@@ -137,6 +159,14 @@ once, each as `shader-` and its name.
   `(shader-group-load m at)`
 - a storage buffer that a fragment function writes: the same memory:
   only a vertex function writes none
+- a barrier that every cell of a group comes to (uniformity): the
+  compiler keeps what the language's own reckoning keeps, of what may
+  differ from cell to cell and where only some cells come, and refuses
+  a wait there by name. It errs on the side of taking a shader: a call
+  is taken to return what it is given, and a function's own parameters
+  to be the same for all; what that lets by, a GPU still refuses. For
+  derivatives, and for what a subgroup has together, the language's
+  refusal is turned off: those are the code's to mind.
 
 ### Textures
 
@@ -158,19 +188,38 @@ Two names bound to one texture sample it two ways.
 
 - a buffer: made, written, read back, freed: `gpu-buffer`, `gpu-write`,
   `gpu-read` and the hook `app-read`, `gpu-free`
-- a texture: made, written, its levels made: `gpu-texture`,
-  `gpu-texture-of`, `gpu-paint`, `gpu-mips`
+- a texture: made, written, its levels made, read back: `gpu-texture`,
+  `gpu-texture-of`, `gpu-paint`, `gpu-mips`, `gpu-read-texture`
+- a texture of an image file: `gpu-image`
 - which buffer or texture a shader has: `(gpu-bind name it)`
-- a compute pass: `gpu-compute`
+- a compute pass, over a grid of two ways and of three: `gpu-compute`,
+  `gpu-compute-deep`
 - a render pass onto textures: several colors, a depth, samples made
-  one: `gpu-pass`, `gpu-pass-also`, `gpu-pass-resolve`, `gpu-pass-draw`,
-  `gpu-pass-end`
+  one, each at a level of a layer: `gpu-pass`, `gpu-pass-on`,
+  `gpu-pass-also`, `gpu-pass-also-on`, `gpu-pass-resolve`,
+  `gpu-pass-draw`, `gpu-pass-end`
+- an index buffer: `gpu-draw-by`, `gpu-pass-draw-by`, which draw
+  corners by the numbers in a buffer's words
+- vertex buffers: `(vertices name stride parameter format place ...)`
+  and `(instances ...)` in the shader's form
+- draws and runs of as many as a buffer says (indirect):
+  `gpu-pass-draw-from`, `gpu-compute-by`
 - topology, how many corners: `(shape s)`, `(corners n)` in the shader's
   form
-- blending: `(blend none)`, `(blend op src dst)`
-- a depth test, and whether a depth is written: `(depth how)`, `(depth
-  how keep)`
+- blending, and its constant: `(blend none)`, `(blend op src dst)`,
+  `gpu-pass-constant`
+- a depth test, whether a depth is written, a bias on it: `(depth
+  how)`, `(depth how keep)`, `(bias n slope most)`
+- a stencil: `(stencil how pass fail behind)`, `(stencil-back ...)`,
+  `(stencil-masks read write)`, `gpu-pass-stencil`
+- which of a color's numbers are written; alpha as coverage: `(write
+  rgb)`, `(coverage)`
 - culling, and which way is front: `(cull side)`, `(front way)`
+- a part of what is drawn on: `gpu-pass-view`, `gpu-pass-clip`
+- depths that are not cut away, where the GPU has it: `(unclipped)`
+- how long a pass took, by the GPU's clock: `gpu-time` and the hook
+  `app-timed`
+- a GPU's optional features: the host asks for all that its GPU has
 
 ## Owed
 
@@ -178,42 +227,23 @@ What a GPU does that schwa doesn't say yet. None of it is designed
 around in the tree; each is to be written when it is come to, or
 sooner.
 
-- **Corners that triangles share.** A vertex function reads what it
-  likes from memories by the corner's number, so any mesh is drawn; but
-  a corner that six triangles share is worked out six times. A GPU does
-  it once with an index buffer, which no form names yet. Vertex buffers
-  are the same data by another door, and are owed with it.
-- **A grid of three.** A shader computes over a grid across and down. A
-  GPU has a third way, which matters to no speed (a cell's number is
-  taken apart as easily) and is owed for what is written so.
-- **Draws and runs that a buffer says** (indirect): how many, known
-  only on the GPU.
-- **The rest of a pipeline's state**: stencil; a bias on depths; which
-  of a color's four numbers are written; alpha as coverage; a part of
-  what is drawn on (viewport, scissor) in a pass; the blend's constant.
-- **A texture read back** by the module, as a buffer is.
-- **What a GPU must be asked for.** No host asks its GPU for an
-  optional feature yet, so there is none of: `f16`; clip distances; two
-  colors blended as one (`dual_source_blending`); `primitive_index`;
-  subgroups, with their thirty functions; compressed textures and the
-  formats of tiers 1 and 2; timestamps. Each wants a host to ask, a
-  module to say that it needs it, and for the language's own
-  (`f16`, subgroups) the types and names here.
-- **A picture that is no texture of the module's**: a video's frame, a
-  canvas, an image file (`texture_external`, and a host that reads
-  images).
-- **Whether every cell comes to a wait.** A GPU's compiler refuses a
-  barrier, or a derivative, that only some cells or pixels would come
-  to. The compiler in schwa turns the refusal off for derivatives,
-  which is the code's to mind, and leaves barriers to the GPU: so a
-  wait behind an `if` of a cell's own is refused by the host, in the
-  browser's log, and not here, by name. It should be here.
+- **Floats of 16 bits as a type** (`f16`): they are packed and unpacked
+  (`shader-pack2x16float`), and not worked with.
+- **A picture that is no texture of the module's**: a video's frame,
+  a canvas (`texture_external`).
 - **Numbers known when a pipeline is made** (`override`): a constant is
   known as the module is built, and a number that changes is in a
   buffer; what is between is owed for the speed it can give.
 - **A few words in every pass** (`var<immediate>`), and the newest of
   the language: views of a buffer's bytes as types, 64-bit atomic
-  minimum and maximum, a cell's number in the whole grid.
+  minimum and maximum.
+- **The frame on the screen** has one sample to a pixel and no depth,
+  so what needs those is drawn on a texture first.
+- **Not run here**, though written: two colors for one target
+  (`(dual)`), which this machine's GPU has none of; `primitive_index`;
+  a cell's number in the whole grid; textures kept in blocks
+  (compressed), which `gpu-paint` takes.
+- **Counting pixels drawn** (occlusion queries).
 - **The other languages.** SPIR-V and MSL, and with them what WGSL
   lacks and they have: whole numbers of 64 bits and of 8 and 16, the
   carry of a sum and the high half of a product, geometry beyond

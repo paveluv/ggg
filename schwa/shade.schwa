@@ -70,8 +70,8 @@
 (library (schwa shade)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
-          (schwa fail) (schwa forms) (schwa words) (schwa instrs)
-          (schwa wasm) (schwa defs) (schwa expand))
+          (schwa fail) (schwa forms) (schwa words) (schwa float)
+          (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
   (export shades-begin! shade-into! shader-has? shader-fn-in?
           shader-in-hand shader-writes?))
 
@@ -195,7 +195,7 @@
 ;;; block begins: then it is given a name of its own. A truth is a bool
 ;;; in the text, where the code has an i32.
 
-(layout entry [text i32] [type i32] [kind i32] [local i32])
+(layout entry [text i32] [type i32] [kind i32] [local i32] [differs i32])
 (consts 0 as-is as-local as-truth)
 
 (var stack i32 0)
@@ -203,12 +203,59 @@
 (var cur i32 0)                         ; the function being written
 (var dead i32 0)                        ; what follows can't be come to
 
+;;; What is the same for every cell. A cell that waits for its group
+;;; (a barrier) is to be come to by every cell of the group, or the
+;;; wait never ends: a GPU's compiler refuses a shader where it can't
+;;; tell that all come. So that the refusal is here, and by name, this
+;;; keeps what the language's own reckoning keeps, as it writes a
+;;; function: of each value, whether it may differ from cell to cell;
+;;; of each variable, the same; and of the code being written, whether
+;;; only some cells may come to it. A value differs if it is made of
+;;; one that does, or set where only some come; the cell's own place
+;;; differs, and what is read of a memory that a shader writes. Only
+;;; some come to what is in an `if` of a test that differs, and to
+;;; what follows a jump or a return that only some took, as far as the
+;;; block that the jump leaves. It errs on the side of taking a
+;;; shader: what this lets by and a GPU refuses is refused there.
+
+(var differs i32 0)                     ; of what was taken since an
+                                        ; instruction began
+(var some i32 0)                        ; only some cells come here
+(var some-on i32 0)                     ; nor to the function's rest
+(var varies i32 0)                      ; a byte for each variable
+(var varies-count i32 0)
+
 (func (push! [text i32] [type i32] [kind i32] [local i32])
   (let ([e (vec-push! stack)])
     (set! (entry.text e) text)
     (set! (entry.type e) type)
     (set! (entry.kind e) kind)
-    (set! (entry.local e) local)))
+    (set! (entry.local e) local)
+    (set! (entry.differs e) differs)))
+
+;; How many of the first numbers that the shader's first function is
+;; given are a cell's own place: the ways of its grid, of a shader that
+;; computes.
+(var cell-numbers i32 0)
+
+;; A copy of what the variables are, each whether it may differ; the
+;; variables made as a copy has them; and a copy made to have what
+;; another has too, with whether that was news to it.
+(func (varies-kept) -> i32
+  (let ([kept (mem-alloc c-who (max 4 varies-count))])
+    (memory.copy kept varies varies-count)
+    kept))
+
+(func (varies-as! [kept i32])
+  (memory.copy varies kept varies-count))
+
+(func (varies-too! [to i32] [from i32]) -> i32
+  (let ([news 0])
+    (for (k 0 varies-count)
+      (when (and (i32.load8_u (+ from k)) (= (i32.load8_u (+ to k)) 0))
+        (i32.store8 (+ to k) 1)
+        (set! news 1)))
+    news))
 
 ;; Takes the last value left: its text, its type, and what kind of text
 ;; it is.
@@ -219,6 +266,7 @@
         [text (entry.text e)]
         [type (entry.type e)]
         [kind (entry.kind e)])
+    (set! differs (bit-or differs (entry.differs e)))
     (vec-shorten! stack (- (vec-count stack) 1))
     (values text type kind)))
 
@@ -284,7 +332,62 @@
 ;; of them 0 if it has none; the name of its value, or 0; whether a jump
 ;; has left it; and whether one has gone past it, to a block around it.
 (layout around-block
-  [again i32] [leave i32] [result i32] [type i32] [left i32] [crossed i32])
+  [again i32] [leave i32] [result i32] [type i32] [left i32] [crossed i32]
+  ;; and for what is the same for every cell: whether only some came to
+  ;; the block; whether only some come to the rest of it, since a jump
+  ;; that only some took; the variables as the jumps out of it had
+  ;; them, and as those back to its start did, or 0; whether only some
+  ;; took a jump back; and whether its value may differ
+  [some i32] [some-rest i32] [left-with i32] [again-with i32]
+  [again-some i32] [differs i32])
+
+;; A block around what is written from here on.
+(func (around-push! [again i32] [leave i32] [result i32] [type i32]) -> i32
+  (let ([c (vec-push! around)])
+    (memory.fill c 0 (size-of around-block))
+    (set! (around-block.again c) again)
+    (set! (around-block.leave c) leave)
+    (set! (around-block.result c) result)
+    (set! (around-block.type c) type)
+    (set! (around-block.some c) some)
+    c))
+
+;; Whether only some cells come to what follows the block at a place
+;; among those around, once it is left: those that came to it, but for
+;; what the blocks around it, and the function, have been left by.
+(func (some-after [at i32]) -> i32
+  (bit-or (around-block.some (vec-at around at))
+          (bit-or some-on
+                  (if at (around-block.some-rest (vec-at around (- at 1)))
+                      0))))
+
+;; A jump that the cells here take, from the innermost block out to the
+;; one at a place: if only some come here, only some come to the rest
+;; of each block between, and the variables are, where the jump lands,
+;; as they are here.
+(func (jumped! [at i32] [back i32])
+  (let ([c (vec-at around at)])
+    (for (k at (vec-count around))
+      (set! (around-block.some-rest (vec-at around k))
+            (bit-or (around-block.some-rest (vec-at around k)) some)))
+    (cond
+      [back
+       (set! (around-block.again-some c)
+             (bit-or (around-block.again-some c) some))
+       (if (around-block.again-with c)
+           (drop (varies-too! (around-block.again-with c) varies))
+           (set! (around-block.again-with c) (varies-kept)))]
+      [(around-block.left-with c)
+       (drop (varies-too! (around-block.left-with c) varies))]
+      [else (set! (around-block.left-with c) (varies-kept))])))
+
+;; The function is left here, by a return: if only some cells come
+;; here, only some come to whatever is left of it.
+(func (left-here!)
+  (set! some-on (bit-or some-on some))
+  (for (k 0 (vec-count around))
+    (set! (around-block.some-rest (vec-at around k))
+          (bit-or (around-block.some-rest (vec-at around k)) some))))
 
 (var around i32 0)                      ; the innermost last
 (var jumps i32 0)                       ; whether the function has `go`
@@ -326,8 +429,11 @@
         ;; what it carries is the block's value
         (when (around-block.result c)
           (let ([(v t) (pop-value!)])
-            (say (str (around-block.result c)) " = " (str v) ";\n")))
+            (say (str (around-block.result c)) " = " (str v) ";\n"))
+          (set! (around-block.differs c)
+                (bit-or (around-block.differs c) (bit-or differs some))))
         (set! (around-block.left c) 1))
+      (jumped! at back)
       (cond
         [(= at (- n 1)) (say (if back "continue;\n" "break;\n"))]
         [else
@@ -349,6 +455,8 @@
         [(index it) (pop-value!)]
         [other (i32.load (+ (instr.other i) (shl (- (instr.count i) 1) 2)))]
         [low (vec-count around)])
+    ;; where the index differs, only some cells take each way
+    (set! some (bit-or some differs))
     (say "switch " (str index) " {\n")
     (for (k 0 count)
       (let ([label (i32.load (+ labels (shl k 2)))]
@@ -359,6 +467,7 @@
         ;; a label once, with every index that is its own
         (when first
           (let ([(at back) (label-at label)])
+            (jumped! at back)
             (cond
               [(= label other) (say "default")]
               [else
@@ -454,7 +563,11 @@
         [result 0]
         [base 0]
         [at 0]
-        [live 0])
+        [live 0]
+        [within 0]
+        [before (varies-kept)]
+        [ends 0]
+        [skips 0])
     (shade-row! (instr.args jump))
     (let ([(index it) (pop-value!)])
       (settle! -1)
@@ -463,13 +576,9 @@
         (say "var " (str result) ": " (str (wgsl-type type)) ";\n"))
       (set! base (vec-count stack))
       (set! at (vec-count around))
-      (let ([c (vec-push! around)])
-        (set! (around-block.again c) 0)
-        (set! (around-block.leave c) end)
-        (set! (around-block.result c) result)
-        (set! (around-block.type c) type)
-        (set! (around-block.left c) 0)
-        (set! (around-block.crossed c) 0))
+      (drop (around-push! 0 end result type))
+      ;; where the index differs, only some cells take each clause
+      (set! within (bit-or some differs))
       (say "switch " (str index) " {\n"))
     ;; the blocks, and then each one's clause, the innermost's first
     (let ([c (instr.body i)])
@@ -492,11 +601,21 @@
         (when any
           (say ": {\n")
           (set! dead 0)
+          (varies-as! before)
+          (set! some within)
           (shade-row! (instr.next block))
           (unless dead
             (when type
               (let ([(v t) (pop-value!)])
-                (say (str result) " = " (str v) ";\n")))
+                (say (str result) " = " (str v) ";\n"))
+              (set! (around-block.differs (vec-at around at))
+                    (bit-or (around-block.differs (vec-at around at))
+                            (bit-or differs within))))
+            ;; a clause that comes to its end leaves the variables as
+            ;; they are there
+            (if ends
+                (drop (varies-too! ends varies))
+                (set! ends (varies-kept)))
             (set! live 1))
           (vec-shorten! stack base)
           (say "}\n"))))
@@ -504,6 +623,7 @@
     (cond
       [(= other end)
        (say "default: { }\n")
+       (set! skips 1)
        (set! live 1)]
       [else
        (let ([any 0])
@@ -513,16 +633,30 @@
              (set! any 1)))
          (when any
            (say ": { }\n")
+           (set! skips 1)
            (set! live 1)))])
     (say "}\n")
     (let ([c (vec-at around at)]
-          [crossed (around-block.crossed (vec-at around at))])
+          [crossed (around-block.crossed (vec-at around at))]
+          [value-differs (around-block.differs (vec-at around at))])
+      ;; the variables are as any clause left them: at its end, by a
+      ;; jump out of the case, or as they were where no clause is run
+      (let ([after (if skips before 0)])
+        (when ends
+          (if after (drop (varies-too! after ends)) (set! after ends)))
+        (when (around-block.left-with c)
+          (if after
+              (drop (varies-too! after (around-block.left-with c)))
+              (set! after (around-block.left-with c))))
+        (when after (varies-as! after)))
+      (set! some (some-after at))
       (set! dead (not (or live (around-block.left c))))
       (vec-shorten! stack base)
       (vec-shorten! around at)
       (when crossed
         (set! dead 0)
         (go-on!))
+      (set! differs value-differs)
       (when type (push! result type as-is 0)))))
 
 (func (shade-block! [i i32])
@@ -552,23 +686,61 @@
       (say "var " (str result) ": " (str (wgsl-type type)) ";\n"))
     (set! base (vec-count stack))
     (set! at (vec-count around))
-    (let ([c (vec-push! around)])
-      (set! (around-block.again c) again)
-      (set! (around-block.leave c) leave)
-      (set! (around-block.result c) result)
-      (set! (around-block.type c) type)
-      (set! (around-block.left c) 0)
-      (set! (around-block.crossed c) 0))
-    (say "loop {\n")
-    (shade-row! body)
-    (unless dead
-      (when type
-        (let ([(v t) (pop-value!)])
-          (say (str result) " = " (str v) ";\n")))
-      (say "break;\n"))
-    (say "}\n")
+    (drop (around-push! again leave result type))
+    ;; a loop is come to again by the jumps back to its start: so what
+    ;; differs at those differs at its start too, and it is written
+    ;; again, over what was written of it, until nothing more does
+    (let ([head (varies-kept)]
+          [head-some some]
+          [mark (text-size out)]
+          [names temps]
+          [was-dead dead]
+          [settled 0])
+      (while (= settled 0)
+        (varies-as! head)
+        (set! some head-some)
+        (say "loop {\n")
+        (shade-row! body)
+        (unless dead
+          (when type
+            (let ([(v t) (pop-value!)])
+              (say (str result) " = " (str v) ";\n"))
+            (set! (around-block.differs (vec-at around at))
+                  (bit-or (around-block.differs (vec-at around at))
+                          (bit-or differs some))))
+          (say "break;\n"))
+        (say "}\n")
+        (let ([c (vec-at around at)]
+              [news 0])
+          (when (around-block.again-with c)
+            (set! news (varies-too! head (around-block.again-with c))))
+          (when (and (around-block.again-some c) (= head-some 0))
+            (set! head-some 1)
+            (set! news 1))
+          (cond
+            [news
+             (vec-shorten! out mark)
+             (set! temps names)
+             (set! dead was-dead)
+             (vec-shorten! stack base)
+             (vec-shorten! around (+ at 1))
+             (set! (around-block.some-rest c) 0)
+             (set! (around-block.left-with c) 0)
+             (set! (around-block.again-with c) 0)
+             (set! (around-block.again-some c) 0)
+             (set! (around-block.differs c) 0)]
+            [else (set! settled 1)]))))
     (let ([c (vec-at around at)]
-          [crossed (around-block.crossed (vec-at around at))])
+          [crossed (around-block.crossed (vec-at around at))]
+          [value-differs (around-block.differs (vec-at around at))])
+      ;; the variables are as the block's end left them, and as the
+      ;; jumps out of it did
+      (cond
+        [(and dead (around-block.left-with c))
+         (varies-as! (around-block.left-with c))]
+        [(around-block.left-with c)
+         (drop (varies-too! varies (around-block.left-with c)))])
+      (set! some (some-after at))
       ;; what follows is come to from the block's end, or by a jump out
       (when (around-block.left c) (set! dead 0))
       (vec-shorten! stack base)
@@ -576,6 +748,7 @@
       (when crossed
         (set! dead 0)
         (go-on!))
+      (set! differs value-differs)
       (when type (push! result type as-is 0)))))
 
 (func (shade-if! [i i32])
@@ -584,30 +757,53 @@
         [type (result-type i)]
         [result 0]
         [base 0]
-        [dead-then 0])
+        [dead-then 0]
+        ;; where the test differs, only some cells take each way; a
+        ;; variable is after it as either way left it
+        [came some]
+        [within (bit-or some differs)]
+        [before (varies-kept)]
+        [then-with 0]
+        [value-differs 0])
     (settle! -1)
     (set! test (truth-of test tt tk))
     (when type
       (set! result (new-name))
       (say "var " (str result) ": " (str (wgsl-type type)) ";\n"))
     (set! base (vec-count stack))
+    (set! some within)
     (say "if " (str test) " {\n")
     (shade-row! (instr.body i))
     (when (and type (not dead))
       (let ([(v t) (pop-value!)])
-        (say (str result) " = " (str v) ";\n")))
+        (say (str result) " = " (str v) ";\n"))
+      (set! value-differs (bit-or differs within)))
     (set! dead-then dead)
+    (set! then-with (varies-kept))
+    (varies-as! before)
     (vec-shorten! stack base)
     (set! dead 0)
     (when (instr.count i)
+      (set! some within)
       (say "} else {\n")
       (shade-row! (instr.other i))
       (when (and type (not dead))
         (let ([(v t) (pop-value!)])
-          (say (str result) " = " (str v) ";\n")))
+          (say (str result) " = " (str v) ";\n"))
+        (set! value-differs (bit-or value-differs (bit-or differs within))))
       (vec-shorten! stack base)
+      ;; a way that ended by going elsewhere leaves nothing here
+      (when dead (varies-as! then-with))
       (set! dead (and dead dead-then)))
+    (unless dead-then (drop (varies-too! varies then-with)))
     (say "}\n")
+    (set! some (bit-or came
+                       (bit-or some-on
+                               (if (vec-count around)
+                                   (around-block.some-rest
+                                    (vec-at around (- (vec-count around) 1)))
+                                   0))))
+    (set! differs value-differs)
     (when type (push! result type as-is 0))))
 
 ;;; ---------------------------------------------------------------- calls
@@ -699,6 +895,8 @@
 (const own-atomic 16384)                ; at once, as no other does
 (const own-texture 32768)               ; it goes to a texture
 (const own-sampled 65536)               ; by the texture's sampling
+(const own-no-vertex 131072)            ; no vertex function has it
+(const own-truth-0 262144)              ; its first operand is a truth
 (const own-bare-0 1024)                 ; its first operand has no sign
 (const own-bare-1 2048)                 ; and so for the next three
 (const own-bare-2 4096)
@@ -778,7 +976,30 @@
     [(among s "textureDimensions" "textureNumLayers" "textureNumLevels"
             "textureNumSamples")
      (values (bit-or own-texture own-bare) 0)]
+    ;; of the cells, or the pixels, that a GPU runs side by side as one
+    ;; (a subgroup): what all of them have together, what those before
+    ;; one have, and what another of them has
+    [(among s "subgroupAdd" "subgroupMul" "subgroupMin" "subgroupMax"
+            "subgroupAnd" "subgroupOr" "subgroupXor" "subgroupExclusiveAdd"
+            "subgroupInclusiveAdd" "subgroupExclusiveMul"
+            "subgroupInclusiveMul" "subgroupBroadcastFirst"
+            "quadSwapDiagonal" "quadSwapX" "quadSwapY")
+     (values own-no-vertex 0)]
+    [(among s "subgroupBroadcast" "subgroupShuffle" "subgroupShuffleDown"
+            "subgroupShuffleUp" "subgroupShuffleXor" "quadBroadcast")
+     (values (bit-or own-no-vertex own-bare-1) 0)]
+    [(among s "subgroupAll" "subgroupAny")
+     (values (bit-or own-no-vertex (bit-or own-truth own-truth-0)) 0)]
+    [(str=? s "subgroupElect") (values (bit-or own-no-vertex own-truth) 0)]
+    [(str=? s "subgroupBallot")
+     (values (bit-or own-no-vertex (bit-or own-bare own-truth-0)) 0)]
+    [(among s "subgroup_invocation_id" "subgroup_size")
+     (values (bit-or own-value (bit-or own-no-vertex own-bare)) t-i32)]
     ;; what a stage is given
+    [(str=? s "primitive_index")
+     (values (bit-or own-value (bit-or own-fragment own-bare)) t-i32)]
+    [(among s "global_invocation_index" "workgroup_index")
+     (values (bit-or own-value (bit-or own-compute own-bare)) t-i32)]
     [(str=? s "position") (values (bit-or own-value own-fragment) t-f32x4)]
     [(str=? s "front_facing")
      (values (bit-or own-value (bit-or own-fragment own-truth)) t-i32)]
@@ -792,6 +1013,25 @@
             "num_workgroups")
      (values (bit-or own-value (bit-or own-compute own-bare)) t-i32x3)]
     [else (values -1 0)]))
+
+;; What a GPU is to be asked for before it has one of its own: the
+;; language's name for it, or 0 of what every GPU has.
+(func (needs-of [s i32]) -> i32
+  (cond
+    [(or (str-is? "subgroup" (str-bytes s) 8) (str-is? "quad" (str-bytes s) 4))
+     "subgroups"]
+    [(str=? s "primitive_index") "primitive_index"]
+    [(among s "global_invocation_index" "workgroup_index") "linear_indexing"]
+    [else 0]))
+
+;; What the shader in hand needs of its GPU that not every GPU has, by
+;; the language's names: each is asked for ahead of the shader's text.
+(var needs i32 0)
+
+(func (need! [name i32])
+  (for (k 0 (vec-count needs))
+    (when (str=? (vec-i32 needs k) name) (return)))
+  (vec-push-i32! needs name))
 
 ;; What the shader in hand has of the GPU's own. `uses` is three words
 ;; for each that is written: the function it is in, the flags, and the
@@ -939,6 +1179,7 @@
     (vec-push-i32! uses (fn-number! cur))
     (vec-push-i32! uses flags)
     (vec-push-i32! uses field)
+    (when (needs-of field) (need! (needs-of field)))
     (when (and (!= (bit-and flags own-memory) 0)
                (or (= m 0) (= (memdef.kept m) kept-texture)))
       (oops (string-of (str who) " goes to a memory, whose name is its "
@@ -961,6 +1202,7 @@
                          "it is (shader-func (name) -> "
                          (str (type-name want)) " \"" (str field) "\")")))
       (given-value! field want)
+      (set! differs 1)
       (cond
         [(bit-and flags own-truth)
          (push! (written "b_" (str field)) t-i32 as-truth 0)]
@@ -993,13 +1235,15 @@
       (oops (string-of (str who) ": words that a run has of its own are "
                        "no other's to go to at once")))
     (when (str=? field "workgroupUniformLoad")
-      (set! waits 1)
       (unless (and m (= (memdef.kept m) kept-group))
         (oops (string-of (str who) " reads a memory that a group shares: "
-                         "(shader-memory name (group n))"))))
+                         "(shader-memory name (group n))")))
+      ;; and is the same for every cell of the group
+      (waits-here! who)
+      (set! differs 0))
     (when (and (!= (bit-and flags own-compute) 0)
                (!= (bit-and flags own-statement) 0))
-      (set! waits 1))
+      (waits-here! who))
     ;; the call
     (write-parts call (str field) "(")
     (when m
@@ -1011,12 +1255,18 @@
     (for (k (if (and m (= (bit-and flags own-length) 0)) 1 0) (fn.params f))
       (when (or k m) (text-str! call ", "))
       (text-str! call
-                 (if (bit-and flags (shl own-bare-0 k))
-                     (bare (i32.load (+ args (shl k 2)))
-                           (i32.load (+ arg-types (shl k 2))))
-                     (i32.load (+ args (shl k 2))))))
+                 (cond
+                   [(and (= k 0) (!= (bit-and flags own-truth-0) 0))
+                    (written "(" (str (i32.load args)) " != 0)")]
+                   [(bit-and flags (shl own-bare-0 k))
+                    (bare (i32.load (+ args (shl k 2)))
+                          (i32.load (+ arg-types (shl k 2))))]
+                   [else (i32.load (+ args (shl k 2)))])))
     (text-str! call ")")
     (cond
+      ;; one that leaves a truth
+      [(and (= count 1) (!= (bit-and flags own-truth) 0))
+       (keep! (text->str c-who call) t-i32 as-truth)]
       [(str=? field "discard")
        (unless (= count 0)
          (oops (string-of (str who) ": " (str field) " leaves no value")))
@@ -1069,6 +1319,13 @@
              [name (if count (new-name) 0)])
          (vec-push-i32! calls (fn-number! cur))
          (vec-push-i32! calls number)
+         (when (waiting? f)
+           (waiting! cur)
+           (when some
+             (oops (string-of (str (atom-str c-atoms (fn.atom f)))
+                              " waits for the cells of its group, and is "
+                              "called where only some of them come, by "
+                              "what differs from cell to cell"))))
          (when count (say "let " (str name) " = "))
          (say "f" (int number) "(")
          (for (k 0 n)
@@ -1168,6 +1425,48 @@
       (when (= (gone-to.memory (vec-at memories j)) m) (set! late 1)))
     (vec-push-i32! atomics m)))
 
+;; The memories that the shader in hand writes, and the functions of
+;; it that wait for their group, or call one that does: kept from one
+;; writing of the shader to the next, since a function is written
+;; before what it calls, and a read before a write that comes after
+;; it. `stale` is that one of them grew as the shader was written,
+;; which what was written before it didn't know.
+(var written-ever i32 0)
+(var waiting i32 0)
+(var stale i32 0)
+
+(func (written-ever? [m i32]) -> i32
+  (for (k 0 (vec-count written-ever))
+    (when (= (vec-i32 written-ever k) m) (return 1)))
+  0)
+
+(func (waiting? [f i32]) -> i32
+  (for (k 0 (vec-count waiting))
+    (when (= (vec-i32 waiting k) f) (return 1)))
+  0)
+
+(func (waiting! [f i32])
+  (unless (waiting? f)
+    (vec-push-i32! waiting f)
+    (set! stale 1)))
+
+;; Whether what is read of a memory may differ from cell to cell: words
+;; that a run has of its own do, and those that a group shares, and
+;; whatever a buffer has that the shader writes.
+(func (memory-differs? [m i32]) -> i32
+  (or (one-of (memdef.kept m) kept-own kept-group) (written-ever? m)))
+
+;; A cell waits here for the others of its group: every cell of the
+;; group is to come here.
+(func (waits-here! [who i32])
+  (set! waits 1)
+  (waiting! cur)
+  (when some
+    (oops (string-of (str who) " waits for the cells of its group, which "
+                     "every cell of the group is to come to; and only "
+                     "some come here, by what differs from cell to "
+                     "cell"))))
+
 (func (memory-number! [m i32] [writes i32]) -> i32
   (unless (and m (memdef.gpu m))
     (oops (string-of "a shader has no memory but a shader's: "
@@ -1187,6 +1486,9 @@
         (set! (gone-to.read e) 0)
         (set! (gone-to.sampled e) 0))
       (set! at (- (vec-count memories) 1)))
+    (when (and writes (not (written-ever? m)))
+      (vec-push-i32! written-ever m)
+      (set! stale 1))
     (vec-push-i32! touches (fn-number! cur))
     (vec-push-i32! touches at)
     at))
@@ -1263,6 +1565,7 @@
       (say "let " (str at) " = u32(" (str a) ") + " (long (instr.a i))
            "u;\n"))
     (set! place (written (str at) " >> 2u"))
+    (when (memory-differs? m) (set! differs 1))
     (case op
       [(op-i32.load op-i32.atomic.load)
        (keep! (written "bitcast<i32>(" (str (word-of m k place)) ")")
@@ -1385,6 +1688,7 @@
          (when k (say ", "))
          (say (str (i32.load (+ texts (shl k 2))))))
        (say ");\n")])
+    (left-here!)
     (set! dead 1)))
 
 ;;; ---------------------------------------------------------------- vectors
@@ -1938,6 +2242,9 @@
 (func (set-local! [k i32])
   (let ([(v t) (pop-value!)])
     (settle! k)
+    ;; it differs if what it is set to does, or if only some cells set
+    ;; it
+    (i32.store8 (+ varies k) (bit-or differs some))
     (say (str (local-name k)) " = " (str v) ";\n")))
 
 (func (shade-instr! [i i32])
@@ -1945,6 +2252,8 @@
   (re-lane! i))
 
 (func (shade-one! [i i32])
+  ;; what an instruction takes is taken from here on
+  (set! differs 0)
   (case (instr.op i)
     [(op-nop) (nop)]
     [(op-unreachable)
@@ -1955,6 +2264,7 @@
          [(= count 1)
           (say "return " (str (wgsl-type (i32.load types))) "();\n")]
          [else (say "return R" (int (fn-number! cur)) "();\n")]))
+     (left-here!)
      (set! dead 1)]
     [(op-block op-loop) (shade-block! i)]
     [(op-if) (shade-if! i)]
@@ -1968,6 +2278,9 @@
      (shade-row! (instr.args i))
      (let ([(test tt tk) (pop!)])
        (set! test (truth-of test tt tk))
+       ;; where the test differs, only some cells take the jump, and
+       ;; only the others come to what follows
+       (set! some (bit-or some differs))
        (say "if " (str test) " {\n")
        (jump! (i32 (instr.a i)))
        (say "}\n")
@@ -1988,6 +2301,7 @@
               (if (= at t-v128) bt at) as-is))]
     [(op-local.get)
      (let ([k (i32 (instr.a i))])
+       (set! differs (i32.load8_u (+ varies k)))
        (push! (local-name k) (local-type k) as-local k))]
     [(op-local.set)
      (shade-row! (instr.args i))
@@ -1996,6 +2310,7 @@
      (shade-row! (instr.args i))
      (set-local! (i32 (instr.a i)))
      (let ([k (i32 (instr.a i))])
+       (set! differs (i32.load8_u (+ varies k)))
        (push! (local-name k) (local-type k) as-local k))]
     [(op-i32.const)
      (push! (written "i32(" (long (instr.a i)) ")") t-i32 as-is 0)]
@@ -2054,6 +2369,17 @@
       (vec-shorten! stack 0)
       (vec-shorten! around 0)
       (text-clear! out)
+      ;; nothing differs yet, and every cell comes here: but that a
+      ;; cell's own place, which the function that computes is given,
+      ;; is no other cell's
+      (set! differs 0)
+      (set! some 0)
+      (set! some-on 0)
+      (set! varies-count (+ (fn.params f) (vec-count (fn.locals f))))
+      (set! varies (mem-alloc c-who (max 4 varies-count)))
+      (memory.fill varies 0 varies-count)
+      (when (= number 0)
+        (memory.fill varies 1 (min cell-numbers varies-count)))
       (shade-row! (fn.code f))
       (unless dead (return!))
       ;; its head, its variables, and then what was written of it
@@ -2133,18 +2459,54 @@
   (oops (string-of "shader: " (str (atom-str c-atoms (fn.atom f))) " "
                    (str why))))
 
-;; Whether a function takes two whole numbers and no more.
-(func (takes-two-wholes? [f i32]) -> i32
-  (and (= (fn.params f) 2)
-       (= (i32.load (fn.param-types f)) t-i32)
-       (= (i32.load offset=4 (fn.param-types f)) t-i32)))
+;; How many ways the grid of a function that computes has, two or
+;; three: it takes its cell, a whole number for each way, and four
+;; floats if it likes, which the run is given. 0 of a function that
+;; takes anything else.
+(func (cell-ways [f i32]) -> i32
+  (let ([n (fn.params f)]
+        [ways 0])
+    (while (and (< ways n) (< ways 3)
+                (= (i32.load (+ (fn.param-types f) (shl ways 2))) t-i32))
+      (inc! ways))
+    (cond
+      [(< ways 2) 0]
+      [(= n ways) ways]
+      [(and (= n (+ ways 1))
+            (= (i32.load (+ (fn.param-types f) (shl ways 2))) t-f32x4))
+       ways]
+      [else 0])))
 
-;; Whether a function takes two whole numbers and then four floats.
+;; Whether a function that computes takes the four numbers of its run.
 (func (takes-a-run? [f i32]) -> i32
-  (and (= (fn.params f) 3)
-       (= (i32.load (fn.param-types f)) t-i32)
-       (= (i32.load offset=4 (fn.param-types f)) t-i32)
-       (= (i32.load offset=8 (fn.param-types f)) t-f32x4)))
+  (= (fn.params f) (+ (cell-ways f) 1)))
+
+;; Whether a function is one that places corners: it takes the corner's
+;; number and the number of what is drawn, two i32, and then what each
+;; corner has of the buffers that a host reads corners from, a number
+;; or a vector each.
+(func (takes-a-corner? [f i32]) -> i32
+  (unless (and (>= (fn.params f) 2)
+               (= (i32.load (fn.param-types f)) t-i32)
+               (= (i32.load offset=4 (fn.param-types f)) t-i32))
+    (return 0))
+  (for (k 2 (fn.params f))
+    (let ([t (i32.load (+ (fn.param-types f) (shl k 2)))])
+      (unless (or (one-of t t-i32 t-f32) (shader-lanes? t))
+        (return 0))))
+  1)
+
+;; The number that a form of a shader's says, as (clips 2) says 2; 0 if
+;; the shader has no such form.
+(func (said-number [options i32] [word i32]) -> i32
+  (while options
+    (let ([one (form-car options)])
+      (when (= (form-atom (form-car one)) word)
+        (return (if (form-cdr one)
+                    (i32 (form-int-value (form-car (form-cdr one))))
+                    1))))
+    (set! options (form-cdr options)))
+  0)
 
 ;; The stages that come to each function of the shader in hand, a word
 ;; each: 1 for the first function's, which computes or places corners,
@@ -2191,6 +2553,9 @@
                "a vertex function's, and no other's"]
               [(and (!= (bit-and flags own-compute) 0) draws)
                "of a shader that computes, and of no other"]
+              [(and (!= (bit-and flags own-no-vertex) 0) draws
+                    (!= (bit-and r 1) 0))
+               "no vertex function's"]
               [else 0]))
       (when why
         (oops (string-of "shader: " (str (vec-i32 uses (+ (* u 3) 2)))
@@ -2293,7 +2658,9 @@
   (for (k 0 (shr-u (vec-count given) 1))
     (let ([name (vec-i32 given (shl k 1))]
           [(flags type) (own-of (vec-i32 given (shl k 1)))])
-      (when (bit-and flags of)
+      (when (or (!= (bit-and flags of) 0)
+                (and (!= (bit-and flags own-no-vertex) 0)
+                     (!= of own-vertex)))
         (cond
           [(and had (str=? name had))
            (write-parts keeps "  b_" (str name) " = " (str as) ";\n")]
@@ -2309,29 +2676,48 @@
 ;; of a group of cells. Ahead of its text is what a host is to know of
 ;; it, a line each, which the language takes for notes:
 ;;   //! shader number name computes, or draws
-;;   //! group across down, of one that computes
+;;   //! group across down deep, of one that computes
+;;   //! needs feature, for each thing that a GPU must be asked for
 ;;   //! memory binding name reads, or writes; and of one that is
 ;;       uniform, that and its words
+;;   //! texture binding name view, and //! sampler binding name words
+;;   //! attribute place name, for what a vertex function takes of the
+;;       buffers that corners are read from
+;;   //! targets n, and //! draw word ..., of one that draws
 (func (shade-into! [all i32] [number i32] [name i32] [first i32]
-                   [second i32] [options i32] [across i32] [down i32])
+                   [second i32] [options i32] [across i32] [down i32]
+                   [deep i32])
   (let ([code (text-new c-who)]
         [(carried types) (results-of first)]
+        [clips (said-number options w-clips)]
+        [dual (said-number options w-dual)]
+        [ways (cell-ways first)]
+        [handed 0]
         [done 0])
     (set! in-hand name)
     (set! atomics (vec-new c-who 4))
+    (set! needs (vec-new c-who 4))
+    (set! written-ever (vec-new c-who 4))
+    (set! waiting (vec-new c-who 4))
+    (set! cell-numbers (if second 0 ways))
+    (set! handed (- carried clips))
     ;; what the stages take and give
     (cond
       [(= second 0)
-       (unless (and (or (takes-two-wholes? first) (takes-a-run? first))
-                    (= carried 0))
+       (unless (and ways (= carried 0))
          (stage-oops first (string-of "computes: it takes its cell, across "
-                                      "and down, and four numbers if it "
-                                      "likes, and returns nothing")))]
+                                      "and down, and deep if its grid has "
+                                      "three ways, and four numbers if it "
+                                      "likes, and returns nothing")))
+       (when (and (= ways 2) (!= deep 1))
+         (stage-oops first (string-of "takes a cell of two ways, and its "
+                                      "group is deep")))]
       [else
        (let ([(colors color-types) (results-of second)])
-         (unless (takes-two-wholes? first)
+         (unless (takes-a-corner? first)
            (stage-oops first (string-of "takes the corner's number and the "
-                                        "number of what is drawn, two i32")))
+                                        "number of what is drawn, two i32, "
+                                        "and then numbers and vectors")))
          (unless (and (> carried 0) (= (i32.load types) t-f32x4))
            (stage-oops first "returns where the corner is first, an f32x4"))
          (unless (drawn-fits? colors color-types)
@@ -2341,8 +2727,31 @@
                                          "those the pixel's depth, an "
                                          "f32, and its samples, an i32, "
                                          "if it likes")))
-         (unless (and (= (fn.params second) carried)
-                      (same-types? (fn.param-types second) types carried))
+         ;; the last of what the corners return may be how far inside
+         ;; planes they are, which no pixel is given
+         (when clips
+           (need! "clip_distances")
+           (for (k handed carried)
+             (unless (and (>= handed 1)
+                          (= (i32.load (+ types (shl k 2))) t-f32))
+               (stage-oops first (string-of "returns a float last for each "
+                                            "plane that its shader's form "
+                                            "says, after the corner's "
+                                            "place")))))
+         ;; two colors for the first thing drawn on, and no other
+         (when dual
+           (need! "dual_source_blending")
+           (unless (and (>= colors 2)
+                        (= (i32.load color-types) t-f32x4)
+                        (= (i32.load offset=4 color-types) t-f32x4)
+                        (or (= colors 2)
+                            (not (lanes-type? (i32.load offset=8
+                                                        color-types)))))
+             (stage-oops second (string-of "returns two colors, f32x4, for "
+                                           "the one thing that its shader "
+                                           "draws on with both"))))
+         (unless (and (= (fn.params second) handed)
+                      (same-types? (fn.param-types second) types handed))
            (stage-oops second (string-of "takes what the vertex function "
                                          "returns, each as it is")))
          ;; and what the form says of them names them
@@ -2353,7 +2762,7 @@
                           0)])
                (while n
                  (let ([found 0])
-                   (for (k 1 carried)
+                   (for (k 1 handed)
                      (when (= (form-atom (i32.load (+ (fn.param-names second)
                                                       (shl k 2))))
                               (form-atom (form-car n)))
@@ -2387,12 +2796,17 @@
       (set! uses (vec-new c-who 4))
       (set! given (vec-new c-who 4))
       (set! waits 0)
+      (set! stale 0)
       (set! calling -1)
       (drop (fn-number! first))
       (when second (drop (fn-number! second)))
       (while (< done (vec-count fns))
         (shade-fn! (vec-i32 fns done) code)
-        (inc! done)))
+        (inc! done))
+      ;; where cells wait, what was learned as this was written is to
+      ;; be known from its start: which memories it writes, and which
+      ;; of its functions wait
+      (when (and stale (vec-count waiting)) (set! late 1)))
     (no-rings!)
     (reach! second)
     (stages! second)
@@ -2403,7 +2817,18 @@
     (write-parts all "//! shader " (int number) " " (str name)
                  (str (if second " draws\n" " computes\n")))
     (when (= second 0)
-      (write-parts all "//! group " (int across) " " (int down) "\n"))
+      (write-parts all "//! group " (int across) " " (int down) " "
+                   (int deep) "\n"))
+    ;; what the GPU is to be asked for, by a host's names for them,
+    ;; which are the language's with dashes
+    (for (k 0 (vec-count needs))
+      (let ([need (vec-i32 needs k)])
+        (text-str! all "//! needs ")
+        (for (c 0 (str-len need))
+          (text-byte! all (if (= (str-byte need c) #\_)
+                              #\-
+                              (str-byte need c))))
+        (text-str! all "\n")))
     (for (k 0 (vec-count memories))
       (let ([e (vec-at memories k)]
             [m (gone-to.memory (vec-at memories k))])
@@ -2430,28 +2855,47 @@
                           (str (texture-look.sampling (memdef.look m)))
                           "\n"))]
           [else (nop)])))
-    ;; what a shader that draws gives, and what its form says for the
-    ;; host: how what is drawn is put on what it is drawn on
+    ;; what a shader that draws takes and gives, and what its form says
+    ;; for the host: how what is drawn is put on what it is drawn on
     (when second
+      (for (k 2 (fn.params first))
+        (write-parts all "//! attribute " (int (- k 2)) " "
+                     (str (form-name c-forms
+                                     (i32.load (+ (fn.param-names first)
+                                                  (shl k 2)))))
+                     "\n"))
       (let ([(colors color-types) (results-of second)]
             [targets 0])
         (for (k 0 colors)
           (when (lanes-type? (i32.load (+ color-types (shl k 2))))
             (inc! targets)))
-        (write-parts all "//! targets " (int targets) "\n"))
+        (write-parts all "//! targets " (int (if dual 1 targets)) "\n"))
       (let ([o options])
         (while o
           (let ([one (form-car o)])
-            (unless (blend-word? (form-atom (form-car one)))
+            (unless (or (blend-word? (form-atom (form-car one)))
+                        (one-of (form-atom (form-car one)) w-clips w-dual))
               (text-str! all "//! draw")
               (while one
                 (text-str! all " ")
-                (if (= (form-kind (form-car one)) kind-symbol)
-                    (text-str! all (form-name c-forms (form-car one)))
-                    (text-int! all (form-int-value (form-car one))))
+                (case (form-kind (form-car one))
+                  [(kind-symbol)
+                   (text-str! all (form-name c-forms (form-car one)))]
+                  [(kind-int)
+                   (text-int! all (form-int-value (form-car one)))]
+                  [else
+                   (float-text! c-who all (form-float-value (form-car one)))])
                 (set! one (form-cdr one)))
               (text-str! all "\n")))
           (set! o (form-cdr o)))))
+    ;; what is asked of the language, ahead of everything of the
+    ;; shader's own
+    (for (k 0 (vec-count needs))
+      (write-parts all
+                   (str (if (str=? (vec-i32 needs k) "linear_indexing")
+                            "requires "
+                            "enable "))
+                   (str (vec-i32 needs k)) ";\n"))
     ;; how a pixel's values change from one to the next is asked
     ;; wherever the code does, which a GPU's compiler would refuse
     ;; where only some pixels come to it
@@ -2463,10 +2907,14 @@
                    (= done 0))
           (text-str! all "diagnostic(off, derivative_uniformity);\n")
           (set! done 1))))
+    ;; and so is what the cells of a subgroup have together
+    (for (k 0 (vec-count needs))
+      (when (str=? (vec-i32 needs k) "subgroups")
+        (text-str! all "diagnostic(off, subgroup_uniformity);\n")))
     ;; of one that computes, the four numbers of a run are in a memory
-    ;; after those, and after it the grid's size, across and down: it
-    ;; is run in groups of cells, and the cells of the last groups that
-    ;; are past the grid's edge are not run
+    ;; after those, and after it the grid's size, across, down and
+    ;; deep: it is run in groups of cells, and the cells of the last
+    ;; groups that are past the grid's edge are not run
     (when (= second 0)
       (let ([at (vec-count memories)])
         (when (takes-a-run? first)
@@ -2524,7 +2972,9 @@
              [keeps (text-new c-who)])
          (givens! takes keeps own-compute "global_invocation_id" "at")
          (write-parts all "\n@compute @workgroup_size(" (int across) ", "
-                      (int down) ")\n"
+                      (int down))
+         (when (= ways 3) (write-parts all ", " (int deep)))
+         (write-parts all ")\n"
                       "fn cs(@builtin(global_invocation_id) at: vec3u")
          (text-bytes! all (text-start takes) (text-size takes))
          (text-str! all ") {\n")
@@ -2532,17 +2982,20 @@
          ;; a cell that waits for its group is come to by all of the
          ;; group, those past the grid's edge too
          (unless waits
-           (text-str! all (str+ "  if at.x >= grid[0] || at.y >= grid[1] "
-                                "{ return; }\n")))
-         (text-str! all (if (takes-a-run? first)
-                            (str+ "  f0(i32(at.x), i32(at.y), vec4f(given[0], "
-                                  "given[1], given[2], given[3]));\n}\n")
-                            "  f0(i32(at.x), i32(at.y));\n}\n")))]
+           (text-str! all "  if at.x >= grid[0] || at.y >= grid[1]")
+           (when (= ways 3) (text-str! all " || at.z >= grid[2]"))
+           (text-str! all " { return; }\n"))
+         (text-str! all "  f0(i32(at.x), i32(at.y)")
+         (when (= ways 3) (text-str! all ", i32(at.z)"))
+         (when (takes-a-run? first)
+           (text-str! all (str+ ", vec4f(given[0], given[1], given[2], "
+                                "given[3])")))
+         (text-str! all ");\n}\n"))]
       [else
        ;; a pixel is given the corner's place, and the rest as the
        ;; shader's form says
        (text-str! all "\nstruct Pixel {\n  @builtin(position) v0: vec4f,\n")
-       (for (k 1 carried)
+       (for (k 1 handed)
          (write-parts all "  @location(" (int (- k 1)) ") ")
          (blend-of! all options
                     (form-atom (i32.load (+ (fn.param-names second)
@@ -2551,23 +3004,52 @@
          (write-parts all "v" (int k) ": "
                       (str (wgsl-type (i32.load (+ types (shl k 2)))))
                       ",\n"))
-       (text-str! all "}\n@vertex\n")
+       (text-str! all "}\n")
+       ;; and a corner gives that, and how far inside each plane it is
+       (when clips
+         (text-str! all "struct Placed {\n  @builtin(position) v0: vec4f,\n")
+         (for (k 1 handed)
+           (write-parts all "  @location(" (int (- k 1)) ") ")
+           (blend-of! all options
+                      (form-atom (i32.load (+ (fn.param-names second)
+                                              (shl k 2))))
+                      (i32.load (+ types (shl k 2))))
+           (write-parts all "v" (int k) ": "
+                        (str (wgsl-type (i32.load (+ types (shl k 2)))))
+                        ",\n"))
+         (write-parts all "  @builtin(clip_distances) inside: array<f32, "
+                      (int clips) ">,\n}\n"))
+       (text-str! all "@vertex\n")
        (text-str! all "fn vs(@builtin(vertex_index) corner: u32, ")
-       (text-str! all "@builtin(instance_index) which: u32) -> Pixel {\n")
+       (text-str! all "@builtin(instance_index) which: u32")
+       (for (k 2 (fn.params first))
+         (write-parts all ", @location(" (int (- k 2)) ") a" (int k) ": "
+                      (str (wgsl-type (i32.load (+ (fn.param-types first)
+                                                   (shl k 2)))))))
+       (text-str! all (if clips ") -> Placed {\n" ") -> Pixel {\n"))
        (for (k 0 (shr-u (vec-count given) 1))
          (let ([name (vec-i32 given (shl k 1))])
            (when (str=? name "vertex_index")
              (text-str! all "  b_vertex_index = corner;\n"))
            (when (str=? name "instance_index")
              (text-str! all "  b_instance_index = which;\n"))))
-       (text-str! all "  let r = f0(i32(corner), i32(which));\n")
+       (text-str! all "  let r = f0(i32(corner), i32(which)")
+       (for (k 2 (fn.params first))
+         (write-parts all ", a" (int k)))
+       (text-str! all ");\n")
        (cond
          [(= carried 1) (text-str! all "  return Pixel(r);\n}\n")]
          [else
-          (text-str! all "  return Pixel(")
-          (for (k 0 carried)
+          (text-str! all (if clips "  return Placed(" "  return Pixel("))
+          (for (k 0 handed)
             (when k (text-str! all ", "))
             (write-parts all "r.v" (int k)))
+          (when clips
+            (write-parts all ", array<f32, " (int clips) ">(")
+            (for (k handed carried)
+              (when (> k handed) (text-str! all ", "))
+              (write-parts all "r.v" (int k)))
+            (text-str! all ")"))
           (text-str! all ");\n}\n")])
        (let ([takes (text-new c-who)]
              [keeps (text-new c-who)])
@@ -2580,6 +3062,9 @@
              (for (k 0 colors)
                (let ([t (i32.load (+ color-types (shl k 2)))])
                  (cond
+                   [(and dual (< k 2))
+                    (write-parts all "  @location(0) @blend_src(" (int k)
+                                 ") v" (int k) ": vec4f,\n")]
                    [(lanes-type? t)
                     (write-parts all "  @location(" (int k) ") v" (int k)
                                  ": " (str (wgsl-type t)) ",\n")]
@@ -2597,7 +3082,7 @@
                               ") -> @location(0) vec4f {\n"))
            (text-bytes! all (text-start keeps) (text-size keeps))
            (text-str! all (if (> colors 1) "  let r = f1(" "  return f1("))
-           (for (k 0 carried)
+           (for (k 0 handed)
              (when k (text-str! all ", "))
              (write-parts all "px.v" (int k)))
            (text-str! all ");\n")

@@ -18,7 +18,9 @@ const said = (line) => {
   document.getElementById('said').textContent += `${line}\n`;
 };
 const adapter = await navigator.gpu?.requestAdapter();
-const device = await adapter?.requestDevice();
+const device = await adapter?.requestDevice({
+  requiredFeatures: [...adapter.features],
+});
 if (!device) said('no GPU');
 const files = device ? location.search.slice(1).split(',') : [];
 
@@ -43,18 +45,20 @@ const knownOf = (code) => ({
       binding: Number(binding), memory,
       size: words && Math.ceil(Number(words) / 4) * 16,
     })),
-  group: (code.match(/^\/\/! group (\d+) (\d+)$/m) ?? [0, 8, 8])
-    .slice(1).map(Number),
+  group: (code.match(/^\/\/! group (\d+) (\d+) (\d+)$/m)
+    ?? [0, 8, 8, 1]).slice(1).map(Number),
+  // what it needs of the GPU that not every GPU has
+  needs: [...code.matchAll(/^\/\/! needs (\S+)$/gm)].map(([, need]) => need),
 });
 // Runs a shader that computes for each cell of a grid, with the
 // memories it asks for by name, and four numbers.
-const compute = (code, shader, memories, across, down, numbers) => {
+const compute = (code, shader, memories, across, down, numbers, deep = 1) => {
   const pipeline = device.createComputePipeline({
     layout: 'auto', compute: { module: shader },
   });
   const known = knownOf(code);
   const given = bufferOf(new Float32Array(numbers ?? [0, 0, 0, 0]));
-  const grid = bufferOf(new Uint32Array([across, down, 0, 0]));
+  const grid = bufferOf(new Uint32Array([across, down, deep, 0]));
   const entries = known.memories.map(({ binding, memory, size }) => ({
     binding,
     resource: {
@@ -70,7 +74,8 @@ const compute = (code, shader, memories, across, down, numbers) => {
   }));
   // in groups of cells: those past the grid are not run
   pass.dispatchWorkgroups(Math.ceil(across / known.group[0]),
-                          Math.ceil(down / known.group[1]));
+                          Math.ceil(down / known.group[1]),
+                          Math.ceil(deep / known.group[2]));
   pass.end();
   device.queue.submit([encoder.finish()]);
 };
@@ -269,6 +274,47 @@ Object.assign(tests, {
     }
     return [];
   },
+  // waits that every cell of a group comes to: each cell then has
+  // what all sixteen of its group wrote
+  async patient(code, shader) {
+    const out = bufferOf(1024);
+    const limits = bufferOf(new Int32Array([5, 0, 0, 0]));
+    const table = bufferOf(new Int32Array([5, 7, 11, 13, 17, 19, 23, 29]));
+    compute(code, shader, { out, limits, table }, 8, 8);
+    const words = new Int32Array(await read(out, 256));
+    const k = words.findIndex((w) => w !== 16);
+    return k < 0 ? [] : [`the cell ${k} is ${words[k]}, not 16`];
+  },
+  // a grid of three ways, in groups of two each way
+  async deeply(code, shader) {
+    const out = bufferOf(1024);
+    compute(code, shader, { out }, 4, 4, undefined, 4);
+    const words = new Int32Array(await read(out, 256));
+    for (let k = 0; k < 64; k++) {
+      const want = (k & 3) + 10 * ((k >> 2) & 3) + 100 * (k >> 4);
+      if (words[k] !== want) {
+        return [`the cell ${k} is ${words[k]}, not ${want}`];
+      }
+    }
+    return [];
+  },
+  // what the cells that the GPU runs side by side have together: each
+  // says how many of them there are, which is no more than a subgroup
+  // is, and the sum of their places across before its own
+  async together(code, shader) {
+    const out = bufferOf(1024);
+    compute(code, shader, { out }, 8, 8);
+    const words = new Int32Array(await read(out, 256));
+    for (let k = 0; k < 64; k++) {
+      const count = words[k] % 1000;
+      const size = Math.floor(words[k] / 1000);
+      if (!(count >= 1 && count <= size && size >= 4 && size <= 128
+            && (size & (size - 1)) === 0)) {
+        return [`the cell ${k} says ${count} of a subgroup of ${size}`];
+      }
+    }
+    return [];
+  },
   // what a cell is told of its place
   async placed(code, shader) {
     const out = bufferOf(16 * 8 * 16);
@@ -342,6 +388,22 @@ Object.assign(tests, {
     }
     return [];
   },
+  // a rectangle of which the half left of a plane is not drawn
+  async clipped(code, shader) {
+    const side = 8;
+    const pixels = await draw(code, shader, side);
+    for (let y = 0; y < side; y++) {
+      for (let x = 0; x < side; x++) {
+        const want = x < 4 ? [0, 0, 0, 0] : [0.5, 1, 0, 1];
+        const got = pixels[x + side * y];
+        if (want.some((w, at) => !near(got[at], w))) {
+          return [`the pixel ${x}, ${y} has ${got.join(' ')}, not `
+                  + want.join(' ')];
+        }
+      }
+    }
+    return [];
+  },
   // a rectangle whose pixels are given values as the shader's form
   // says: blended as depths have it and as the screen has it, as the
   // first corner returned it, and none at all in the fourth column
@@ -398,8 +460,16 @@ for (const file of files) {
     .split(/^(?=\/\/! shader )/m).filter((part) => part.trim());
   const lines = [];
   let ran = 0;
+  let over = 0;
   for (const code of parts) {
     const [, name, does] = code.match(/^\/\/! shader \d+ (\S+) (\S+)$/m);
+    // one that needs what this GPU has none of is passed over
+    if (knownOf(code).needs.some((need) => !device.features.has(need)
+        && !navigator.gpu.wgslLanguageFeatures?.has(
+          need.replace(/-/g, '_')))) {
+      over++;
+      continue;
+    }
     device.pushErrorScope('validation');
     const shader = device.createShaderModule({ code });
     const info = await shader.getCompilationInfo();
@@ -433,7 +503,8 @@ for (const file of files) {
     lines.push(...found);
   }
   said(lines.length ? `${file}:\n${lines.join('\n')}`
-    : `${file}: ok, ${parts.length} shaders${ran ? `, ${ran} run` : ''}`);
+    : `${file}: ok, ${parts.length} shaders${ran ? `, ${ran} run` : ''}`
+      + (over ? `, ${over} not for this GPU` : ''));
 }
 said('done');
 </script>

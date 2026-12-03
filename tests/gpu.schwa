@@ -88,6 +88,54 @@
 
 (shader grouped group-cell (group 4 4))
 
+;;; ---------------------------------------------------------------- waits
+;;; Waits that every cell of a group comes to, which the compiler takes
+;;; and a GPU's own must too: in a loop that all go round as often; by
+;;; what a buffer that is only read has, and a memory that is uniform;
+;;; by a variable that differed and is the same again; and by a word
+;;; of the group's, read for all of it.
+
+(shader-memory limits)
+
+(func (patient-cell [x i32] [y i32])
+  (let ([me (shader-local-index)]
+        [n x]
+        [sum 0])
+    (i32.store shared (shl me 2) 1)
+    (for (i 0 2)
+      (shader-workgroup-barrier))
+    (when (> (i32.load limits 0) 3) (shader-workgroup-barrier))
+    (when (> (i32.load table 4) 3) (shader-workgroup-barrier))
+    (set! n 3)
+    (for (i 0 n)
+      (shader-workgroup-barrier))
+    (for (i 0 (shader-group-load shared 0))
+      (shader-workgroup-barrier))
+    (for (i 0 16)
+      (set! sum (+ sum (i32.load shared (shl i 2)))))
+    (i32.store out (shl (+ x (* 8 y)) 2) sum)))
+
+(shader patient patient-cell (group 4 4))
+
+;;; ---------------------------------------------------------------- three ways
+;;; A grid of three ways, its cells in groups of two each way.
+
+(func (deep-cell [x i32] [y i32] [z i32])
+  (i32.store out (shl (+ x (* 4 (+ y (* 4 z)))) 2)
+             (+ x (* 10 y) (* 100 z))))
+
+(shader deeply deep-cell (group 2 2 2))
+
+;;; ---------------------------------------------------------------- together
+;;; What the cells that a GPU runs side by side have together, where
+;;; the GPU says: how many of them there are, and how many there can be.
+
+(func (together-cell [x i32] [y i32])
+  (i32.store out (shl (+ x (* 8 y)) 2)
+             (+ (shader-subgroup-add 1) (* 1000 (shader-subgroup-size)))))
+
+(shader together together-cell)
+
 ;;; ---------------------------------------------------------------- where
 ;;; What a cell is told of its place: in the grid, in its group, its
 ;;; group's among the groups, and how many groups there are.
@@ -201,6 +249,28 @@
             (- (lane (shader-position) 1) (lane at 1)))))
 
 (shader painting paint-corner paint-pixel (linear even) (flat tint))
+
+;;; ---------------------------------------------------------------- planes
+;;; The same rectangle, with how far each corner is inside a plane that
+;;; stands at the middle: what is left of it is not drawn. And a pixel
+;;; that gives two colors for the one thing drawn on, which a blend
+;;; may use both of: where the GPU has each.
+
+(func (clip-corner [corner i32] [which i32]) -> (f32x4 f32 f32)
+  (let ([x (if (one-of corner 1 4 5) 1.0 -1.0)]
+        [y (if (one-of corner 2 3 4) 1.0 -1.0)])
+    (values (f32x4 x y 0.0 1.0) 0.5 x)))
+
+(func (clip-pixel [at f32x4] [shade f32]) -> f32x4
+  (f32x4 shade 1.0 0.0 1.0))
+
+(shader clipped clip-corner clip-pixel (clips 1))
+
+(func (two-pixel [at f32x4] [shade f32]) -> (f32x4 f32x4)
+  (values (f32x4 shade 0.0 0.0 1.0) (f32x4 0.25 0.5 0.75 1.0)))
+
+(shader doubled clip-corner two-pixel (clips 1) (dual)
+  (blend add one src1))
 
 (func (one) -> i32
   1)

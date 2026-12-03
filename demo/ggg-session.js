@@ -271,6 +271,12 @@ export function session(host) {
         await called(shell['shell-read'], id, at, bytes.length / 4);
       }));
     },
+    // And how long a shader's run took on the GPU.
+    timed({ by, ms }) {
+      if (!shown.begun || shown.halted) return;
+      turn = turn.then(() => showing(
+        (shell) => called(shell['shell-timed'], by, ms)));
+    },
     // Tells the session's app of the pointer, at a place in the pane.
     point(what, x, y, button) {
       if (!shown.begun || shown.halted) return;

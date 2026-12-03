@@ -11,10 +11,14 @@
   (layer 30)
   (export gpu-shading gpu-submit font-load font-reset
           gpu-buffer gpu-write gpu-read gpu-free gpu-bind gpu-bind-to
-          gpu-compute gpu-draw
-          gpu-texture gpu-texture-of gpu-paint gpu-mips
-          gpu-pass gpu-pass-on gpu-pass-also gpu-pass-resolve gpu-pass-draw
-          gpu-pass-end))
+          gpu-compute gpu-compute-deep gpu-compute-by gpu-draw gpu-draw-by
+          gpu-time
+          gpu-texture gpu-texture-of gpu-paint gpu-mips gpu-read-texture
+          gpu-image
+          gpu-pass gpu-pass-on gpu-pass-also gpu-pass-also-on
+          gpu-pass-resolve gpu-pass-draw
+          gpu-pass-draw-by gpu-pass-draw-from gpu-pass-view gpu-pass-clip
+          gpu-pass-stencil gpu-pass-constant gpu-pass-end))
 
 ;; The language that the host's GPU takes a shader in: 1 for WGSL, and 0
 ;; if it takes none. A module that has a compiler in it asks, and has
@@ -83,11 +87,38 @@
                         [a f32] [b f32] [c f32] [d f32])
   "gpu" "compute")
 
+;; The same of a grid of three ways, for a function that takes a cell
+;; of three numbers, in groups that are (group across down deep).
+(host-func (gpu-compute-deep [shader i32] [across i32] [down i32]
+                             [deep i32] [a f32] [b f32] [c f32] [d f32])
+  "gpu" "compute-deep")
+
+;; And for as many groups of cells as a buffer says, in the three words
+;; at its word `at`: how many across, down and deep, which a shader may
+;; have written there. Every cell of those groups is run: nothing here
+;; knows where a grid would end.
+(host-func (gpu-compute-by [shader i32] [counts i32] [at i32]
+                           [a f32] [b f32] [c f32] [d f32])
+  "gpu" "compute-by")
+
 ;; Draws with a shader of the module's that draws, by its number: its
 ;; two functions for the six corners of a rectangle, `count` times
 ;; over, with the frame that is being drawn, once the first `after` of
 ;; the frame's records are drawn (ggg/gfx.schwa has it as draw-with).
 (host-func (gpu-draw [shader i32] [count i32] [after i32]) "gpu" "draw")
+
+;; The same of things that have `corners` corners each, numbered by the
+;; words of a buffer, from its word `from` on: a corner that several
+;; triangles share is then worked out once, and no more. With 0 for the
+;; buffer the corners are counted from 0.
+(host-func (gpu-draw-by [shader i32] [indices i32] [from i32] [corners i32]
+                        [count i32] [after i32])
+  "gpu" "draw-by")
+
+;; Asks that a shader's next run be timed by the GPU's own clock: how
+;; long it took comes later, to the shell's hook (app-timed shader ms),
+;; in milliseconds, or -1 where the GPU tells no time.
+(host-func (gpu-time [shader i32]) "gpu" "time")
 
 ;;; ---------------------------------------------------------------- textures
 ;;; A texture is texels in rows, which a shader samples between, reads
@@ -121,6 +152,19 @@
 ;; Makes a texture's smaller levels of its first, a texel of four.
 (host-func (gpu-mips [texture i32]) "gpu" "mips")
 
+;; Asks for a level of a layer of a texture back, as its bytes are kept:
+;; they come later, as a buffer's words do, to (app-read texture level
+;; from words), row after row, filled out to whole words.
+(host-func (gpu-read-texture [texture i32] [level i32] [layer i32])
+  "gpu" "read-texture")
+
+;; A texture of an image file's pixels, with its smaller levels: the
+;; file is named as the host finds it, from the tree's root. It is one
+;; texel of nothing until the file is read; then (app-read texture 0
+;; from 2) is given two words, how many texels it is across and down,
+;; or two of 0 if there is no such image.
+(host-func (gpu-image [path i32]) -> i32 "gpu" "image")
+
 ;;; A pass draws on textures in place of the screen, by shaders that
 ;;; draw, ahead of the frame that is being made: so that the frame's
 ;;; own shaders, or a paint, sample what was drawn. It is begun, told
@@ -149,6 +193,33 @@
 ;;;                     front, or none, which it is unless said
 ;;;   (front way)       which way a triangle that faces the eye goes
 ;;;                     round, ccw unless it is cw
+;;;   (stencil how pass fail behind)
+;;;                     a pixel is drawn where the number kept for it,
+;;;                     in a depth texture whose format has one, is
+;;;                     `how` to the pass's own, (gpu-pass-stencil n);
+;;;                     and the number is then as `pass` says, or as
+;;;                     `fail` and `behind` say where the pixel is not
+;;;                     drawn for that or for its depth: keep, zero,
+;;;                     replace, invert, increment-wrap and their like.
+;;;                     (stencil-back ...) is of triangles facing away,
+;;;                     and (stencil-masks read write) the bits of it
+;;;   (bias n slope most)
+;;;                     a depth is moved so before it is compared
+;;;   (write rgb)       which of a color's numbers are written, by
+;;;                     their letters, or none
+;;;   (coverage)        a pixel's alpha is how many of its samples it
+;;;                     has
+;;;   (unclipped)       what is nearer or farther than is drawn is not
+;;;                     cut away, where the GPU has that
+;;;   (vertices name stride parameter format place ...)
+;;;                     what the vertex function takes after its two
+;;;                     numbers is read from a buffer, by the name that
+;;;                     the buffer is bound as: `stride` bytes for each
+;;;                     corner, and each parameter by the GPU's name
+;;;                     for how it is kept there, float32x3 or
+;;;                     unorm8x4, at `place` bytes in. (instances ...)
+;;;                     is the same of a buffer with as much for each
+;;;                     thing drawn
 
 ;; Begins a pass that draws on a level of a layer of a texture, with a
 ;; depth for each pixel in the texture `depth`, or none if that is 0.
@@ -161,9 +232,13 @@
 (func inline (gpu-pass [color i32] [depth i32] [clear i32])
   (gpu-pass-on color 0 0 depth clear))
 
-;; One more texture that the pass draws on: a fragment function
-;; returns a color for each, in their order.
-(host-func (gpu-pass-also [color i32]) "gpu" "pass-also")
+;; One more texture that the pass draws on, at a level of a layer of
+;; it: a fragment function returns a color for each, in their order.
+(host-func (gpu-pass-also-on [color i32] [layer i32] [level i32])
+  "gpu" "pass-also")
+
+(func inline (gpu-pass-also [color i32])
+  (gpu-pass-also-on color 0 0))
 
 ;; Where the samples of the pass's pixels are made one, of a pass that
 ;; draws on a texture with several samples to a pixel.
@@ -171,6 +246,33 @@
 
 ;; Draws in the pass with a shader that draws, `count` times over.
 (host-func (gpu-pass-draw [shader i32] [count i32]) "gpu" "pass-draw")
+
+;; The same of things that have `corners` corners each, numbered by the
+;; words of a buffer from its word `from` on, or from 0 if the buffer is
+;; 0, as gpu-draw-by has them.
+(host-func (gpu-pass-draw-by [shader i32] [indices i32] [from i32]
+                             [corners i32] [count i32])
+  "gpu" "pass-draw-by")
+
+;; And of as many as a buffer says, at its word `at`: four words, how
+;; many corners, how many things, the first corner and the first
+;; thing; or five where `indices` is a buffer, how many corners, how
+;; many things, the first word of `indices`, what is added to each
+;; corner's number, and the first thing.
+(host-func (gpu-pass-draw-from [shader i32] [indices i32] [counts i32]
+                               [at i32])
+  "gpu" "pass-draw-from")
+
+;; What the draws after it in the pass are drawn with: the part of what
+;; is drawn on that they fill, in its pixels; the part outside which
+;; nothing is drawn; the number that a stencil compares with and
+;; replaces by; and the color that a blend's `constant` is.
+(host-func (gpu-pass-view [x f32] [y f32] [w f32] [h f32])
+  "gpu" "pass-view")
+(host-func (gpu-pass-clip [x i32] [y i32] [w i32] [h i32])
+  "gpu" "pass-clip")
+(host-func (gpu-pass-stencil [n i32]) "gpu" "pass-stencil")
+(host-func (gpu-pass-constant [color i32]) "gpu" "pass-constant")
 
 ;; Runs the pass.
 (host-func (gpu-pass-end) "gpu" "pass-end")

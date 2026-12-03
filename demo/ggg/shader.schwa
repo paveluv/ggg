@@ -32,7 +32,18 @@
    shader-position shader-front-facing shader-sample-index
    shader-sample-mask shader-vertex-index shader-instance-index
    shader-local-id shader-local-index shader-global-id
-   shader-workgroup-id shader-workgroups
+   shader-workgroup-id shader-workgroups shader-primitive-index
+   shader-global-index shader-workgroup-index
+   ;; the cells that a GPU runs side by side as one
+   shader-subgroup-size shader-subgroup-place shader-subgroup-add
+   shader-subgroup-mul shader-subgroup-min shader-subgroup-max
+   shader-subgroup-and shader-subgroup-or shader-subgroup-xor
+   shader-subgroup-add-before shader-subgroup-add-to
+   shader-subgroup-mul-before shader-subgroup-mul-to
+   shader-subgroup-add-float shader-subgroup-min-float
+   shader-subgroup-max-float shader-subgroup-all shader-subgroup-any
+   shader-subgroup-elect shader-subgroup-ballot shader-subgroup-first
+   shader-subgroup-of shader-subgroup-shuffle
    ;; what is done
    shader-discard shader-workgroup-barrier shader-storage-barrier
    ;; a memory's words
@@ -192,6 +203,60 @@
 (shader-func (shader-global-id) -> i32x3 "global_invocation_id")
 (shader-func (shader-workgroup-id) -> i32x3 "workgroup_id")
 (shader-func (shader-workgroups) -> i32x3 "num_workgroups")
+
+;; Which triangle of what is drawn a pixel is of, for a fragment
+;; function, where the GPU says (it is asked: "primitive-index"); and a
+;; cell's number in the whole grid, and its group's among the groups,
+;; where the language has them.
+(shader-func (shader-primitive-index) -> i32 "primitive_index")
+(shader-func (shader-global-index) -> i32 "global_invocation_index")
+(shader-func (shader-workgroup-index) -> i32 "workgroup_index")
+
+;;; A GPU runs cells, and pixels, some at a time side by side, as one:
+;;; a subgroup, of 4 to 128 of them, how many being the GPU's to say.
+;;; Those of one subgroup can be asked for what they have together, at
+;;; no cost of a memory or a wait: where the GPU has it ("subgroups"),
+;;; for a function that computes and for a fragment function.
+
+;; How many a subgroup is, and a cell's place in its own.
+(shader-func (shader-subgroup-size) -> i32 "subgroup_size")
+(shader-func (shader-subgroup-place) -> i32 "subgroup_invocation_id")
+
+;; What the subgroup's cells have together of a whole number: its sum,
+;; product, least and most, and its bits.
+(shader-func (shader-subgroup-add [x i32]) -> i32 "subgroupAdd")
+(shader-func (shader-subgroup-mul [x i32]) -> i32 "subgroupMul")
+(shader-func (shader-subgroup-min [x i32]) -> i32 "subgroupMin")
+(shader-func (shader-subgroup-max [x i32]) -> i32 "subgroupMax")
+(shader-func (shader-subgroup-and [x i32]) -> i32 "subgroupAnd")
+(shader-func (shader-subgroup-or [x i32]) -> i32 "subgroupOr")
+(shader-func (shader-subgroup-xor [x i32]) -> i32 "subgroupXor")
+;; The sum, and the product, of those before a cell in its subgroup;
+;; and of those and the cell's own.
+(shader-func (shader-subgroup-add-before [x i32]) -> i32
+  "subgroupExclusiveAdd")
+(shader-func (shader-subgroup-add-to [x i32]) -> i32 "subgroupInclusiveAdd")
+(shader-func (shader-subgroup-mul-before [x i32]) -> i32
+  "subgroupExclusiveMul")
+(shader-func (shader-subgroup-mul-to [x i32]) -> i32 "subgroupInclusiveMul")
+;; Of a float.
+(shader-func (shader-subgroup-add-float [x f32]) -> f32 "subgroupAdd")
+(shader-func (shader-subgroup-min-float [x f32]) -> f32 "subgroupMin")
+(shader-func (shader-subgroup-max-float [x f32]) -> f32 "subgroupMax")
+;; Whether a truth holds of all of them, and of any; whether a cell is
+;; the first of its subgroup; and which of them a truth holds of, a bit
+;; each.
+(shader-func (shader-subgroup-all [truth i32]) -> i32 "subgroupAll")
+(shader-func (shader-subgroup-any [truth i32]) -> i32 "subgroupAny")
+(shader-func (shader-subgroup-elect) -> i32 "subgroupElect")
+(shader-func (shader-subgroup-ballot [truth i32]) -> i32x4 "subgroupBallot")
+;; What the first of the subgroup has; what the cell at a place in it
+;; has, a place that is written out; and what any cell of it has.
+(shader-func (shader-subgroup-first [x i32]) -> i32 "subgroupBroadcastFirst")
+(shader-func (shader-subgroup-of [x i32] [place i32]) -> i32
+  "subgroupBroadcast")
+(shader-func (shader-subgroup-shuffle [x i32] [place i32]) -> i32
+  "subgroupShuffle")
 
 ;; A fragment function gives its pixel up: nothing is drawn of it.
 (shader-func (shader-discard) "discard")

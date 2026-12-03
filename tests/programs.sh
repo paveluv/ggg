@@ -210,7 +210,7 @@ out/twin.wasm,out/gpu.wasm" 2>&1)"
   if ! echo "$said" | grep -q "^out/shade.wasm: ok, 4 shaders, 3 run" ||
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok" ||
      ! echo "$said" | grep -q "^out/twin.wasm: ok, 1 shaders, 1 run" ||
-     ! echo "$said" | grep -q "^out/gpu.wasm: ok, 7 shaders, 7 run"; then
+     ! echo "$said" | grep -q "^out/gpu.wasm: ok, 12 shaders, [0-9]* run"; then
     echo "FAIL a browser doesn't take the shaders, or its GPU computes \
 otherwise by them:"
     echo "$said" | grep -v "^\[" | head -16
@@ -219,9 +219,10 @@ otherwise by them:"
   echo "a browser's compiler takes the shaders, and its GPU computes by \
 three of them what they should, one with atomic instructions"
   echo "a GPU and the CPU agree on what 66 functions return, of every \
-instruction that a shader has; and a GPU does what only it does, by 7 \
-shaders: memories of four kinds, groups that wait, its own functions, \
-and pixels given values as a shader's form says"
+instruction that a shader has; and a GPU does what only it does, by 12 \
+shaders, but for what it has none of: memories of four kinds, groups \
+that wait, a grid of three, its own functions, and pixels given values \
+as a shader's form says"
   # a buffer of the GPU's read back by its module, which runs in the
   # page's own thread, and in one of its own
   node tools/run.mjs out/schwac.wasm tests/back.schwa out/back.wasm wgsl \
@@ -265,6 +266,33 @@ in the page's thread and in its own"
   done
   echo "textures are painted, sampled between texels and at them, written \
 by a shader, and drawn on with depths, two at once"
+  # corners and passes (tests/meshes.schwa): corners numbered by a
+  # buffer and read from buffers, a draw and a run of as many as a
+  # buffer says, a stencil, a part and one number of a color drawn
+  # alone, a grid of three, a texture and an image read back, a run
+  # timed
+  node tools/run.mjs out/schwac.wasm tests/meshes.schwa out/meshes.wasm \
+    wgsl > /dev/null
+  sed -e 's/^(shader-memory points) /(interruptible)\n&/' \
+    -e 's/^(module (tests meshes)/(module (out meshes-apart)/' \
+    tests/meshes.schwa > out/meshes-apart.schwa
+  node tools/run.mjs out/schwac.wasm out/meshes-apart.schwa \
+    out/meshes-apart.wasm wgsl > /dev/null
+  for app in meshes meshes-apart; do
+    said="$(node --experimental-websocket tools/shot.mjs "$app" \
+      "out/$app.png" --ms 3500 2>&1)" || true
+    for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+      "counted 128" "image 4 4" "texel -16744193" "timed 1 1"; do
+      if ! echo "$said" | grep -q "$line\$"; then
+        echo "FAIL $app: it was to say: $line"
+        echo "$said" | grep -v "^\[debug" | head -10
+        exit 1
+      fi
+    done
+  done
+  echo "corners are numbered by a buffer and read from buffers, as many \
+are drawn and run as a buffer says, a stencil holds a draw to another's \
+pixels, and a texture and an image are read back"
   # the console with its shaders, in a browser: what the host does with
   # those that its session gives it as it draws
   node tools/run.mjs out/schwac.wasm apps/console.schwa \

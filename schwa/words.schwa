@@ -72,7 +72,7 @@
   nullexternref
   ;; and in a shader's form, a shader's memory's, and a texture's
   flat either linear centroid sample group own uniform
-  row volume cube layers depth samples storage compare u32)
+  row volume cube layers depth samples storage compare u32 clips dual)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.

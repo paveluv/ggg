@@ -99,6 +99,13 @@ const stages = `
 (func (corner [c i32] [which i32]) -> f32x4 (f32x4 (f32 (+ c which))))
 (func (pixel [at f32x4]) -> f32x4 (* at (shade)))
 (shader drawn corner pixel)`;
+// what the cases of a wait have besides their own code
+const WAITS = `(shader-memory far)
+    (shader-memory shared (group 64))
+    (shader-memory rules (uniform 16))
+    (shader-memory limits)
+    (shader-func (wait) "workgroupBarrier")
+    (shader-func (word [at i32]) -> i32 "workgroupUniformLoad")`;
 const cases = [
   // a fragment function writes memories, atomically too; a vertex
   // function reads them, and a GPU has it write none
@@ -334,6 +341,96 @@ const cases = [
     (func (cell [x i32] [y i32])
       (drop (nearer far (f32x2 0.5 0.5) 0.5)))
     (shader counted cell)`],
+  // ---- a grid of three, corners from buffers, and what a GPU is asked
+  ['a grid has three ways', null,
+   `(shader-memory far)
+    (func (cell [x i32] [y i32] [z i32]) (i32.store far 0 (+ x y z)))
+    (shader counted cell (group 4 4 4))`, '|| at.z >= grid[2]'],
+  ['a group is deep only where the grid is', 'takes a cell of two ways',
+   `(shader-memory far)
+    (func (cell [x i32] [y i32]) (i32.store far 0 x))
+    (shader counted cell (group 4 4 4))`],
+  ['a vertex function takes what buffers give its corners', null,
+   `(func (corner [c i32] [w i32] [place f32x3] [tint i32x4]) -> f32x4
+      (f32x4 place (f32 (lane tint 0))))
+    (func (pixel [at f32x4]) -> f32x4 at)
+    (shader drawn corner pixel
+      (vertices points 16 place float32x3 0 tint uint8x4 12))`,
+   '@location(1) a3: vec4i'],
+  ['and its form says where each is, for the host', null,
+   `(func (corner [c i32] [w i32] [place f32x3]) -> f32x4 (f32x4 place 1.0))
+    (func (pixel [at f32x4]) -> f32x4 at)
+    (shader drawn corner pixel (vertices points 12 place float32x3 0)
+      (bias 2 1.5 0.25))`, '//! draw bias 2 1.5 0.25'],
+  ['a corner says how far inside planes it is', null,
+   `(func (corner [c i32] [w i32]) -> (f32x4 f32 f32 f32)
+      (values (f32x4 0.0) 0.5 1.0 -1.0))
+    (func (pixel [at f32x4] [shade f32]) -> f32x4 (f32x4 shade))
+    (shader drawn corner pixel (clips 2))`,
+   '@builtin(clip_distances) inside: array<f32, 2>'],
+  ['which the GPU is asked for', null,
+   `(func (corner [c i32] [w i32]) -> (f32x4 f32) (values (f32x4 0.0) 0.5))
+    (func (pixel [at f32x4]) -> f32x4 at)
+    (shader drawn corner pixel (clips 1))`, '//! needs clip-distances'],
+  ['a pixel gives two colors for one thing drawn on', null,
+   `(func (corner [c i32] [w i32]) -> f32x4 (f32x4 0.0))
+    (func (pixel [at f32x4]) -> (f32x4 f32x4) (values at (- 1.0 at)))
+    (shader drawn corner pixel (dual) (blend add one src1))`,
+   '@location(0) @blend_src(1) v1: vec4f'],
+  ['what a subgroup has together is asked of the GPU', null,
+   `(shader-memory far)
+    (shader-func (sum [x i32]) -> i32 "subgroupAdd")
+    (shader-func (first?) -> i32 "subgroupElect")
+    (func (cell [x i32] [y i32])
+      (when (first?) (i32.store far 0 (sum x))))
+    (shader counted cell)`, 'enable subgroups;'],
+  ['and is no vertex function\'s', 'no vertex function\'s',
+   `(shader-func (sum [x i32]) -> i32 "subgroupAdd")
+    (func (corner [c i32] [w i32]) -> f32x4 (f32x4 (f32 (sum c))))
+    (func (pixel [at f32x4]) -> f32x4 at)
+    (shader drawn corner pixel)`],
+  // ---- a wait is come to by every cell of a group
+  ['a wait that only some cells come to is refused, by name',
+   'only some come here',
+   `${WAITS}
+    (func (cell [x i32] [y i32]) (when (> x 3) (wait)))
+    (shader counted cell)`],
+  ['and one after a return that only some took', 'only some come here',
+   `${WAITS}
+    (func (cell [x i32] [y i32])
+      (when (= x 0) (return))
+      (wait))
+    (shader counted cell)`],
+  ['and one in a loop that cells go round differently',
+   'only some come here',
+   `${WAITS}
+    (func (cell [x i32] [y i32]) (for (i 0 x) (wait)))
+    (shader counted cell)`],
+  ['and one by what a memory has that the shader writes, even later',
+   'only some come here',
+   `${WAITS}
+    (func (cell [x i32] [y i32])
+      (when (> (i32.load far 0) 3) (wait))
+      (i32.store far 4 x))
+    (shader counted cell)`],
+  ['and a call of a function that waits', 'is called where only some',
+   `${WAITS}
+    (func (together) (wait))
+    (func (cell [x i32] [y i32]) (when (> y 3) (together)))
+    (shader counted cell)`],
+  ['a wait that every cell comes to is taken', null,
+   `${WAITS}
+    (func (cell [x i32] [y i32])
+      (let ([n x])
+        (i32.store shared 0 1)
+        (for (i 0 2) (wait))
+        (when (> (i32.load rules 0) 3) (wait))
+        (when (> (i32.load limits 0) 3) (wait))
+        (set! n 3)
+        (for (i 0 n) (wait))
+        (for (i 0 (word shared 0)) (wait))
+        (i32.store far 0 (+ n (i32.load shared 0)))))
+    (shader counted cell)`, 'workgroupBarrier();'],
   // ---- vectors of whole numbers, and a case by a table
   ['a compare of vectors is a truth for each lane', null,
    `(func (shade) -> f32

@@ -28,7 +28,7 @@
    ;; has a thing for each device pixel, as a grid that a shader fills
    gfx-scale gfx-scale! gfx-begin gfx-present
    ;; a shader of the app's own, among what is drawn
-   draw-with))
+   draw-with draw-with-by))
 
 ;;; ---------------------------------------------------------------- records
 ;;; What the shader shares with the rest of this file is given here
@@ -467,6 +467,13 @@
 ;; after.
 (func (draw-with [shader i32] [count i32])
   (gpu-draw shader count (gfx-record-count)))
+
+;; The same of things that have `corners` corners each, numbered by the
+;; words of a buffer of the GPU's, from its word `from` on; or counted
+;; from 0, if the buffer is 0.
+(func (draw-with-by [shader i32] [indices i32] [from i32] [corners i32]
+                    [count i32])
+  (gpu-draw-by shader indices from corners count (gfx-record-count)))
 
 ;; Sends the frame to the screen, over a screen cleared to a color.
 (func (gfx-present [clear paint])

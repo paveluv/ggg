@@ -391,7 +391,8 @@
 ;; After the functions a shader's form may say more, a form each:
 ;;   (group across down)   of one that computes, how many cells are a
 ;;                         group, which are run together: 8 by 8 if it
-;;                         is not said;
+;;                         is not said; (group across down deep) of one
+;;                         whose grid has three ways;
 ;;   (flat name ...)       of one that draws, the values that a pixel is
 ;;                         given as the first corner of its triangle
 ;;                         returned them, by the names that the fragment
@@ -403,6 +404,14 @@
 ;;   (centroid name ...) and (sample name ...)
 ;;                         those blended for a place that the triangle
 ;;                         covers, and for each sample of a pixel;
+;;   (clips n)             the last n of what the vertex function
+;;                         returns, floats, are how far the corner is
+;;                         inside each of n planes: what is outside one
+;;                         is not drawn, and the fragment function is
+;;                         given none of them;
+;;   (dual)                the fragment function's first two colors are
+;;                         both for the first thing drawn on, which is
+;;                         blended by the two;
 ;; and any other form is a host's to know, of how what is drawn is put
 ;; on what it is drawn on: (corners 3), (blend add one one), (depth
 ;; less), which the host's library says (ggg/gpu.schwa).
@@ -414,7 +423,8 @@
         [count 0]
         [options 0]
         [across 8]
-        [down 8])
+        [down 8]
+        [deep 1])
     (let ([each names])
       (while (and each (= (form-kind (form-car each)) kind-symbol))
         (inc! count)
@@ -427,7 +437,7 @@
             (fail-at c-path line shape))
           (case (form-atom (form-car one))
             [(w-group)
-             (unless (and (= count 2) (= (form-length one) 3))
+             (unless (and (= count 2) (one-of (form-length one) 3 4))
                (fail-at c-path line
                         (string-of "(group across down) is of a shader that "
                                    "computes")))
@@ -435,10 +445,28 @@
                                           "a group's cells across" line)))
              (set! down (i32 (whole-now (form-car (form-cdr (form-cdr one)))
                                         "a group's cells down" line)))
-             (unless (and (> across 0) (> down 0) (<= across 256)
-                          (<= down 256) (<= (* across down) 256))
+             (when (= (form-length one) 4)
+               (set! deep
+                     (i32 (whole-now
+                           (form-car (form-cdr (form-cdr (form-cdr one))))
+                           "a group's cells deep" line))))
+             (unless (and (> across 0) (> down 0) (> deep 0) (<= across 256)
+                          (<= down 256) (<= deep 64)
+                          (<= (* across (* down deep)) 256))
                (fail-at c-path line
                         "a group is 1 to 256 cells, across times down"))]
+            [(w-clips)
+             (unless (and (= count 3) (= (form-length one) 2)
+                          (= (form-kind (form-car (form-cdr one))) kind-int)
+                          (>= (form-int-value (form-car (form-cdr one))) 1)
+                          (<= (form-int-value (form-car (form-cdr one))) 8))
+               (fail-at c-path line
+                        (string-of "it is (clips n), of a shader that "
+                                   "draws, n from 1 to 8")))]
+            [(w-dual)
+             (unless (and (= count 3) (= (form-length one) 1))
+               (fail-at c-path line
+                        "it is (dual), of a shader that draws"))]
             [(w-flat w-either w-linear w-centroid w-sample)
              (unless (= count 3)
                (fail-at c-path line
@@ -460,7 +488,7 @@
              (let ([n (form-cdr one)])
                (while n
                  (unless (one-of (form-kind (form-car n)) kind-symbol
-                                 kind-int)
+                                 kind-int kind-float)
                    (fail-at c-path line shape))
                  (set! n (form-cdr n))))]))
         (set! each (form-cdr each))))
@@ -473,7 +501,8 @@
                       0)]
           [k (konst-new (form-atom (form-car names)) line konst-ready)])
       (set! (konst.value k)
-            (i64 (shader! c-lib atom first second options across down)))
+            (i64 (shader! c-lib atom first second options across down
+                          deep)))
       (lib-define! atom k line))))
 
 ;; Where each shader is in what (module-shader) last returned: two
@@ -501,9 +530,9 @@
                            ": what it names are to be functions of "
                            (str (lib-label lib)))))
         (vec-push-i32! spans (text-size all))
-        (let ([(options across down) (shader-more k)])
+        (let ([(options across down deep) (shader-more k)])
           (shade-into! all k (atom-str c-atoms name) f g options across
-                       down))
+                       down deep))
         (vec-push-i32! spans (text-size all))))
     (text->str c-who all)))
 

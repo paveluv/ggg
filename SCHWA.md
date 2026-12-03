@@ -282,11 +282,14 @@ calls it, and a function of numbers alone runs on both.
 (shader drawing corner pixel)               ; draws: vertex, fragment
 ```
 
-- **A computing function** takes its cell, across and down, and four
-  numbers of the run if it likes; returns nothing.
+- **A computing function** takes its cell, across and down (and deep,
+  of a grid of three ways), and four numbers of the run if it likes;
+  returns nothing.
 - **A vertex function** takes the corner's number (0 to 5 of a
   rectangle's two triangles unless `(corners n)`) and the number of
-  the thing drawn; returns the corner's place, then what pixels get.
+  the thing drawn, and after those what buffers give each corner, if
+  the form says `(vertices ...)`; returns the corner's place, then
+  what pixels get.
 - **A fragment function** takes the pixel's place, then those values;
   returns a color, or `(f32x4 f32x4 ... f32 i32)`: a color for each
   thing drawn on, then a depth and a sample mask if it likes.
@@ -298,6 +301,7 @@ The shader's form says more, after its functions:
 
 ```scheme
 (shader steering steer (group 64 1))        ; cells in a group: 8 8
+(shader filling3 fill3 (group 4 4 4))       ; of a cell [x] [y] [z]
 (shader drawing corner pixel
   (flat kind tint) (linear u) (centroid c) (sample s)  ; by the names
   (corners 3) (shape strip) (blend add one one)        ; the fragment
@@ -305,7 +309,26 @@ The shader's form says more, after its functions:
 ```
 
 A float from the corners is blended across the triangle unless named
-`flat`; whole numbers are always the first corner's.
+`flat`; whole numbers are always the first corner's. The rest of what
+a form may say, each handed to the host as it is:
+
+```scheme
+(clips 2)                       ; the vertex function's last 2 floats
+                                ; are distances inside planes
+(dual)                          ; the fragment's first two colors are
+                                ; both for the first target's blend
+(blend none) (blend add src-alpha one-minus-src-alpha)
+(depth less) (depth less keep) (bias 2 1.5 0.0)
+(stencil equal keep) (stencil always replace keep keep)
+(write rgb) (coverage)
+(vertices points 20 place float32x3 0 uv float32x2 12)   ; a buffer
+(instances things 4 tint unorm8x4 0)                     ; by its name
+```
+
+`(vertices name stride parameter format place ...)` feeds the vertex
+function's parameters after its first two from a buffer bound as
+`name` (`(gpu-bind-to "points" buffer)`), a part for each corner;
+`instances`, a part for each thing drawn.
 
 **Memories.** A shader has no memory but a shader's, read and written
 by the usual instructions and by layouts, the memory's name first:
@@ -322,6 +345,14 @@ The atomic instructions work on a shader's memory
 (`(i32.atomic.rmw.add tally at 1)`); a memory touched by one is atomic
 for all of that shader.
 
+A wait (`shader-workgroup-barrier`, `shader-group-load`) must be come
+to by every cell of a group: not inside an `if`, a loop or after a
+`return` that depends on the cell's place, on a value a stage is
+given, or on a memory the shader writes. The compiler refuses one
+that isn't, by name. What a `uniform` memory, a buffer that is only
+read, or `(shader-group-load m at)` gives is the same for every cell,
+and may decide.
+
 **The GPU's own**, by `shader-func`; `ggg/shader.schwa` declares all
 of them as `shader-` names, and a module may declare its own:
 
@@ -333,6 +364,12 @@ of them as `shader-` names, and a module may declare its own:
 (shader-atomic-max tally at x)        ; a memory's name first
 (shader-words cells)                  ; how many words it is
 ```
+
+What a GPU must be asked for is refused by the host, by name, where
+the GPU has none: subgroups (`shader-subgroup-add`, `-min`, `-max`,
+`-add-before`, `-all`, `-any`, `-elect`, `-size`: what the cells run
+side by side have together, with no memory and no wait), `(clips n)`,
+`(dual)`, `shader-primitive-index`.
 
 Functions: `shader-sin` ... `shader-pow`, `shader-smoothstep`,
 `shader-mix`, `shader-fract`, each with an `-each` form for vectors;
@@ -371,10 +408,20 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
   (gpu-mips t)
   (gpu-bind cells b) (gpu-bind picture t)   ; by the shader's names
   (gpu-compute filling 256 256 a b c d)     ; a grid, and four numbers
-  (gpu-read b 0 16))                        ; comes later, to app-read
+  (gpu-compute-deep filling3 16 16 16 a b c d)
+  (gpu-compute-by filling counts at a b c d)  ; groups: 3 words of a
+  (gpu-read b 0 16)                         ; buffer. Comes later, to
+  (gpu-read-texture t 0 0)                  ; (app-read id at from words)
+  (gpu-time filling))                       ; to (app-timed shader ms)
+(gpu-image "art/sky.png")               ; a texture; its size to app-read
 (gpu-pass color depth #xff000000)       ; draw on textures; -1: no clear
-(gpu-pass-also color2) (gpu-pass-draw drawing count) (gpu-pass-end)
+(gpu-pass-also color2) (gpu-pass-stencil 1) (gpu-pass-clip x y w h)
+(gpu-pass-draw drawing count)
+(gpu-pass-draw-by drawing indices from corners count)  ; corners by a
+(gpu-pass-draw-from drawing indices counts at)         ; buffer's words;
+(gpu-pass-end)                                         ; counts by one
 (draw-with drawing count)               ; in the frame, on the screen
+(draw-with-by drawing indices from corners count)
 (fill-box 0.0 0.0 w h (shaded rings t w h 0.0))   ; a paint: any
                                         ; function of paint-of's kind
 ```
@@ -433,6 +480,9 @@ GPU. Each trick below says whether it was measured.
 
 ### On the GPU (none measured on a real GPU yet: add the numbers)
 
+Time a shader with `(gpu-time shader)` before its run: the GPU's own
+clock answers `(app-timed shader ms)`, where the GPU tells time.
+
 - **Use the GPU's own functions.** `dot3`, `cross3`, `length3`, `unit3`
   and the `shader-` names are one built-in each in the shader; the
   same written lane by lane is as many operations as it looks.
@@ -458,6 +508,12 @@ GPU. Each trick below says whether it was measured.
 - **Read a texel with `shader-texel` where you mean one**, and give a
   texture its levels (`gpu-mips`, and `mips` in its form) when it is
   drawn smaller than it is.
+- **Number shared corners with a buffer** (`gpu-pass-draw-by`,
+  `draw-with-by`): a corner that six triangles share is then worked
+  out once, where without the numbers it is worked out six times.
+- **A subgroup's sum needs no memory and no wait**:
+  `shader-subgroup-add` and its like, in place of a memory that a
+  group shares and a barrier, for what a few cells have together.
 - **Do the work once.** What every pixel of a rectangle needs is
   worked out in the vertex function and handed on `flat`; what every
   bird needs each frame, in one computing shader, kept in a buffer.
