@@ -147,16 +147,21 @@
     (text-str! out type)
     (oops (text->str c-who out))))
 
+;; Refuses a whole number that is past what its place holds.
+(func (wont-fit [v i64] [place i32]) -> never
+  (let ([out (text-new c-who)])
+    (text-int! out v)
+    (text-str! out " doesn't fit ")
+    (text-str! out place)
+    (oops (text->str c-who out))))
+
 (func (lit-instr [n i32] [t i32]) -> i32
   (case t
     [(t-i32)
      (unless (node.whole n) (not-whole n "i32"))
      (unless (and (>= (node.value n) -2147483648)
                   (<= (node.value n) 4294967295))
-       (let ([out (text-new c-who)])
-         (text-int! out (node.value n))
-         (text-str! out " doesn't fit an i32")
-         (oops (text->str c-who out))))
+       (wont-fit (node.value n) "an i32"))
      ;; the 32 bits, as the number with a sign that they are
      (instr-with op-i32.const (i64 (i32 (node.value n))))]
     [(t-i64)
@@ -488,7 +493,7 @@
         fold-min fold-max fold-minu fold-maxu fold-copysign
         fold-eq fold-ne fold-lt fold-le fold-gt fold-ge
         fold-ltu fold-leu fold-gtu fold-geu
-        fold-and fold-or fold-xor fold-shl fold-shr)
+        fold-and fold-or fold-xor fold-shl fold-shr fold-shru)
 
 (func (too-big) -> never
   (oops "a number is past what the compiler counts to"))
@@ -498,7 +503,34 @@
 ;; refused, where it would be taken as the small number it isn't.
 (func (unsigned? [how i32]) -> i32
   (one-of how fold-divu fold-remu fold-minu fold-maxu fold-ltu fold-leu
-          fold-gtu fold-geu))
+          fold-gtu fold-geu fold-shru))
+
+;; Whether an operator of whole numbers takes them with a sign, and
+;; means another thing by a number than its like without one does.
+(func (signed? [how i32]) -> i32
+  (one-of how fold-div fold-rem fold-min fold-max fold-lt fold-le fold-gt
+          fold-ge fold-shr))
+
+;; A number from 2^31 up fits an i32 as its bits, and those are a
+;; negative number to an operator that takes a sign: beside an i32 that
+;; is worked out it is refused there, where it would be taken as the
+;; number it isn't. The operator's like without a sign is named.
+(func (sign-fits! [who i32] [how i32] [n i32] [t i32])
+  (when (and (= t t-i32) (signed? how) (lit? n) (node.whole n)
+             (> (node.value n) 2147483647))
+    (let ([out (text-new c-who)]
+          [last (str-byte who (- (str-len who) 1))])
+      (text-str! out who)
+      (text-str! out ": ")
+      (text-int! out (node.value n))
+      (text-str! out " is a negative number as an i32, and ")
+      (text-str! out who)
+      (text-str! out " takes its sign: ")
+      (text-str! out who)
+      ;; rem-u, shr-u, min-u; /u, <u, >=u
+      (when (and (>= last #\a) (<= last #\z)) (text-str! out "-"))
+      (text-str! out "u takes none")
+      (oops (text->str c-who out)))))
 
 (func (no-sign [who i32]) -> never
   (oops (string-of (str who)
@@ -548,7 +580,7 @@
      (when (< y 0)
        (oops (string-of (str who) ": a shift is by 0 or more")))
      (cond
-       [(= how fold-shr) (node-whole (shr x (min y 63)))]
+       [(one-of how fold-shr fold-shru) (node-whole (shr x (min y 63)))]
        [(= x 0) (node-whole 0)]
        [(or (>= y 64) (!= (shr (shl x y) y) x)) (too-big)]
        [else (node-whole (shl x y))])]))
@@ -641,7 +673,7 @@
   [bit-and fold-and and no 0] [bit-or fold-or or no 0]
   [bit-xor fold-xor xor no 0]
   [shl fold-shl shl no 0] [shr fold-shr shr_s no 0]
-  [shr-u fold-shr shr_u no 0]
+  [shr-u fold-shru shr_u no 0]
   ;; of whole numbers these two are a choice, below
   [min fold-min no min 0] [max fold-max no max 0]
   [min-u fold-minu no no 0] [max-u fold-maxu no no 0])
@@ -664,11 +696,28 @@
   (let ([who (atom-str c-atoms op-word)]
         [row 0]
         [t 0])
+    ;; a string is its address, and two that hold the same are not
+    ;; the same string, unless both are known as the module is built:
+    ;; those are placed once
+    (when (and (one-of op-word w-= w-!=) (!= (str? a) (str? b)))
+      (oops (string-of (str who) ": a string is its address, and "
+                       (str who) " would compare two addresses: (str=? a "
+                       "b) is whether they hold the same, (i32.eq a b) "
+                       "whether they are one string")))
     (set! a (spread a b who))
     (set! b (spread b a who))
     (set! t (common-type who a b))
     (while (!= (word binary-words row) op-word)
       (inc! row))
+    ;; a count that is written out and is past the bits there are would
+    ;; be taken as what is left of it over their number
+    (when (and (one-of (word binary-hows row) fold-shl fold-shr fold-shru)
+               (int-type? t) (lit? b) (node.whole b)
+               (>= (node.value b) (if (= t t-i32) 32 64)))
+      (oops (string-of (str who) ": " (str (type-name t))
+                       " has " (int (if (= t t-i32) 32 64))
+                       " bits, and this is by "
+                       (int (i32 (min (node.value b) 1000000))))))
     (when (lanes-type? t)
       ;; the instruction of those lanes that is named as the one on
       ;; whole numbers is, or as the one on floats: its own kind first.
@@ -699,6 +748,8 @@
               [result (word binary-results row)])
           (when (< op 0)
             (oops (string-of (str who) ": not for " (str (type-name t)))))
+          (sign-fits! who (word binary-hows row) a t)
+          (sign-fits! who (word binary-hows row) b t)
           (node-of (if result result t)
                    (op-on op (co a t who) (co b t who)))))))
 
@@ -781,6 +832,9 @@
         (return (node-of t (op-on op (co a t who) (co b t who))))))
     (unless (int-type? t)
       (return (binary op-word a b)))
+    (when (one-of op-word w-min w-max)
+      (sign-fits! who fold-min a t)
+      (sign-fits! who fold-min b t))
     (let ([(set-a get-a) (once a t who)]
           [(set-b get-b) (once b t who)]
           [compare (case op-word
@@ -874,6 +928,13 @@
               [(w-i64 w-i64-u) t-i64]
               [(w-f32 w-f32-u) t-f32]
               [else t-f64])])
+    ;; a float written out becomes a whole number as one that is worked
+    ;; out does: without its fraction, and the biggest there is if it
+    ;; is past that
+    (when (and (lit? x) (not (node.whole x)) (one-of op-word w-i32 w-i64))
+      (set! x (node-whole (if (= to t-i32)
+                              (i64 (i32 (lit-float x)))
+                              (i64 (lit-float x))))))
     (cond
       [(lit? x) (node-of to (lit-instr x to))]
       [(= t to) x]
@@ -1122,13 +1183,24 @@
          (node-of t-i32 if))])))
 
 ;; An operator: its operands are expanded, in the order written, and
-;; then it is.
+;; then it is. Where its operands are all of one type, the type of one
+;; is what those after it are wanted as: a choice between numbers
+;; written out, (if far 1 2), is an i64 beside an i64.
 (func (ex-op [op-word i32] [operands i32] [vars i32]) -> i32
   (let ([count (form-length operands)]
         [nodes (mem-alloc c-who (max 4 (shl count 2)))]
-        [who (atom-str c-atoms op-word)])
+        [who (atom-str c-atoms op-word)]
+        [alike (one-of op-word w-+ w-- w-* w-/ w-/u w-rem w-rem-u w-min
+                       w-max w-min-u w-max-u w-= w-!= w-< w-<= w-> w->=
+                       w-<u w-<=u w->u w->=u w-bit-and w-bit-or w-bit-xor
+                       w-shl w-shr w-shr-u w-copysign)]
+        [hint 0])
     (for (i 0 count)
-      (i32.store (+ nodes (shl i 2)) (ex (form-car operands) vars 0))
+      (let ([n (ex (form-car operands) vars hint)])
+        (i32.store (+ nodes (shl i 2)) n)
+        (when (and alike (= hint 0) (not (lit? n)) (not (str? n))
+                   (one-of (node.type n) t-i32 t-i64 t-f32 t-f64))
+          (set! hint (node.type n))))
       (set! operands (form-cdr operands)))
     (when (= op-word w-str+) (return (str-join nodes count)))
     (when (= count 0)
@@ -1247,14 +1319,25 @@
        n)]
     [else (node-string (i32 (konst.value k)))]))
 
+;; A whole number that (i32 x) or (i64 x) gave a type is known as the
+;; module is built too: returns it as the number, and any other node as
+;; it is.
+(func (untyped [n i32]) -> i32
+  (if (and (not (lit? n)) (not (str? n)) (node.first n)
+           (= (node.first n) (node.last n))
+           (one-of (instr.op (node.first n)) op-i32.const op-i64.const))
+      (node-whole (instr.a (node.first n)))
+      n))
+
 ;; Returns what a form is as the module is built, a node that is a
 ;; number or a string; what is not known by then is a mistake. `vars`
 ;; is the variables in scope where the form is, none of which it can be
 ;; made of.
 (func (const-node-in [form i32] [vars i32]) -> i32
-  (let ([n (ex form vars 0)])
+  (let ([n (untyped (ex form vars 0))])
     (unless (or (lit? n) (str? n))
-      (oops "what is here must be known as the module is built"))
+      (oops (string-of (str (short-form form))
+                       " must be known as the module is built")))
     n))
 
 (func (const-node [form i32]) -> i32
@@ -1262,7 +1345,7 @@
 
 ;; Returns the whole number that a form is as the module is built.
 (func (const-whole-in [form i32] [vars i32] [who i32]) -> i64
-  (let ([n (ex form vars 0)])
+  (let ([n (untyped (ex form vars 0))])
     (unless (and (lit? n) (node.whole n))
       (oops (string-of (str who)
                        (str (if (or (lit? n) (str? n))
@@ -1312,9 +1395,14 @@
            (case (form-atom kind)
              [(w-u8)
               (unless (node.whole n) (oops "a byte is a whole number"))
+              (unless (and (>= (node.value n) 0) (<= (node.value n) 255))
+                (wont-fit (node.value n) "a u8"))
               (i32.store8 at (i32 (node.value n)))]
              [(w-i32)
               (unless (node.whole n) (oops "an i32 is a whole number"))
+              (unless (and (>= (node.value n) -2147483648)
+                           (<= (node.value n) 4294967295))
+                (wont-fit (node.value n) "an i32"))
               (i32.store at (i32 (node.value n)))]
              [(w-i64)
               (unless (node.whole n) (oops "an i64 is a whole number"))
@@ -1862,9 +1950,21 @@
                              (instr-with op-i32.const
                                          (i64 (field.offset f))))))]
         [value
-         (let ([i (op-on (field.store f) p
-                         (co (ex value vars (field.type f)) (field.type f)
-                             who))])
+         (let ([v (ex value vars (field.type f))]
+               [bits (case (field.store f)
+                       [(op-i32.store8) 8]
+                       [(op-i32.store16) 16]
+                       [else 0])]
+               [i 0])
+           ;; a number written out that is past a narrow field's bits,
+           ;; with a sign or without one, would lose some of them
+           (when (and bits (lit? v) (node.whole v)
+                      (or (< (node.value v) (i64 (- 0 (shl 1 (- bits 1)))))
+                          (>= (node.value v) (i64 (shl 1 bits)))))
+             (wont-fit (node.value v)
+                       (string-of (str who) ", a field of " (int bits)
+                                  " bits")))
+           (set! i (op-on (field.store f) p (co v (field.type f) who)))
            (set! (instr.a i) (i64 (field.offset f)))
            (set! (instr.b i) (i64 (instr-align (field.store f))))
            (in-memory! i m)
@@ -1996,7 +2096,7 @@
     (set! init (ex (form-car (form-cdr b)) vars 0))
     (let ([(types many) (type-words (node.type init))])
       (unless (and (several? (node.type init)) (= many count))
-        (oops (string-of "a binding names " (int count)
+        (oops (string-of (str (short-form names)) " names " (int count)
                          " values, and is given "
                          (str (type-name (node.type init))))))
       (for (i 0 count)
@@ -2070,12 +2170,14 @@
 ;; an earlier one has is a new variable from there on, made of the old
 ;; one if it likes: [c (* 1.25 c)]. That is not refused.
 (func (ex-let [form i32] [vars i32] [hint i32]) -> i32
+  (unless (and (form-cdr form) (form-list? (form-car (form-cdr form))))
+    (oops "it is (let ([name value] ...) form ...)"))
   (let ([bindings (form-car (form-cdr form))]
         [first 0]
         [last 0])
     (while bindings
       (let ([b (form-car bindings)])
-        (unless (= (form-kind b) kind-pair)
+        (unless (and (= (form-kind b) kind-pair) (form-list? b))
           (oops "a variable is [name value] or [name type value]"))
         (set! (values first last vars)
               (if (and (= (form-kind (form-car b)) kind-pair) (form-cdr b))
@@ -3903,8 +4005,9 @@
   (form-cons c-forms a (form-cons c-forms b 0 line) line))
 
 ;; (check form), in a test: unless the form holds, the test returns
-;; which of its checks this is, counting from 1. A test that passes
-;; returns 0.
+;; which of its checks this is, counting from 1 and no further than
+;; 4095, and above those 12 bits the line that the check is on, or 0
+;; where it has none. A test that passes returns 0.
 (func (ex-check [form i32] [vars i32] [hint i32]) -> i32
   (unless (form-cdr form) (oops "it is (check form)"))
   (inc! checks)
@@ -3915,7 +4018,10 @@
                        line)
                 (list2 (form-symbol c-forms w-then)
                        (list2 (form-symbol c-forms w-return)
-                              (form-int c-forms (i64 checks)) line)
+                              (form-int c-forms
+                                        (i64 (bit-or (shl line 12)
+                                                     (min checks 4095))))
+                              line)
                        line)
                 line)
          line)
@@ -4002,6 +4108,13 @@
                        vars t-i32))]
           [else (oops "address-of: it is of a place in memory")])))))
 
+;; What a function returns, as a mistake says it.
+(func (returns-says [result i32]) -> i32
+  (cond
+    [(= result 0) "returns nothing"]
+    [(= result t-never) "never returns"]
+    [else (string-of "returns " (str (type-name result)))]))
+
 ;; (static-assert test "message") refuses to build the module, with the
 ;; message, unless the test holds; the test must be known by then.
 (func (ex-static-assert [form i32] [vars i32]) -> i32
@@ -4010,6 +4123,8 @@
   (let ([n (const-node-in (form-car (form-cdr form)) vars)]
         [message (form-car (form-cdr (form-cdr form)))])
     (when (and (lit? n) (= (lit-float n) 0.0))
+      ;; a function that nothing calls may be for another kind of module
+      (when (and checking-rest cur-fn) (throw for-another))
       (oops (if (= (form-kind message) kind-string)
                 (form-str message)
                 "a static-assert doesn't hold")))
@@ -4104,9 +4219,21 @@
                  (same-types? (fn.param-types f) (sig.param-types s)
                               (fn.params f))
                  (= (fn.result f) (sig.result s)))
-      (oops (string-of (str (name-of name)) " is not a "
-                       (str (name-of kind))
-                       ": it takes and returns other types")))
+      (let ([out (text-new c-who)])
+        (text-str! out (name-of name))
+        (text-str! out " is not a ")
+        (text-str! out (name-of kind))
+        (text-str! out ": it takes (")
+        (for (i 0 (fn.params f))
+          (when i (text-str! out " "))
+          (text-str! out (type-name (word (fn.param-types f) i))))
+        (text-str! out ") and returns ")
+        (text-str! out (if (fn.result f)
+                           (if (= (fn.result f) t-never)
+                               "never"
+                               (type-name (fn.result f)))
+                           "nothing"))
+        (oops (text->str c-who out))))
     ;; shader-only is none of the module's code: its value is a
     ;; number, for a shader that is handed it
     (unless (fn.alone f) (ref! f))
@@ -4249,8 +4376,9 @@
     ;; the function called returns in this one's place
     (set! theirs (if (= (def.kind d) def-fn) (fn.result d) (sig.result d)))
     (unless (or (= theirs mine) (and (= theirs t-never) (= mine 0)))
-      (oops (string-of "return_call: " (str (name-of name))
-                       " returns what this function doesn't")))
+      (oops (string-of "return_call: " (str (name-of name)) " "
+                       (str (returns-says theirs)) ", and this function "
+                       (str (returns-says mine)))))
     (cond
       [(= (def.kind d) def-fn)
        (ref! d)
@@ -4486,7 +4614,9 @@
       (set! exit-label l)
       (set! exit-fn f)
       (in-code! (fn.body-lib f))
-      (let ([body (materialize (ex-body (fn.body f) inner want) want)])
+      (let ([lent (forms-lent!)]
+            [body (materialize (ex-body (fn.body f) inner want) want)])
+        (forms-own! lent)
         (set! inlining (written.next mark))
         (set! labels was-labels)
         (set! exit-label was-label)
@@ -4714,14 +4844,21 @@
               (node-whole (i64 (konst.size d)))]
              [(and d (= (def.kind d) def-aside))
               (node-whole (i64 (asidedef.size d)))]
-             [else (oops "size-of is of a layout, or of data")]))]
+             [else
+              (oops (if of
+                        (string-of "size-of is of a layout or of data, and "
+                                   (str (short-form of)) " is neither")
+                        "it is (size-of name)"))]))]
         [else
          ;; what is defined, and failing that an instruction by its name
          (let ([d (lookup head)]
                [op (word-instr word)])
            (cond
              [(and d (= (def.kind d) def-macro))
-              (ex (macro-expand d form) vars hint)]
+              (macro-in! d 1000)
+              (let ([n (ex (macro-expand d form) vars hint)])
+                (macro-out!)
+                n)]
              [(and d (= (def.kind d) def-fn))
               (ex-call d (form-cdr form) vars)]
              [(and d (= (def.kind d) def-sig))
@@ -4941,6 +5078,7 @@
     (set! (fn.why f) 0)
     (set! (fn.alone f) 0)
     (forms-none!)
+    (macros-none!)
     (let ([was cur-fn]
           [lazy lazy-ok]
           [around labels]

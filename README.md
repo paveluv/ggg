@@ -276,7 +276,9 @@ node tools/bench.mjs out/fireflies.wasm
 - `SCHWA.md`: a guide to writing schwa, short, for whoever writes it,
   an agent among them, with what makes its code fast. `WEBASSEMBLY.md`
   and `SHADERS.md`: the ledgers of what schwa has of WebAssembly, and
-  of a GPU.
+  of a GPU. `WISHLIST.md`: what writing schwa has been found to want
+  and it does not have, with where it bit; none of it is built before
+  it is worth its cost.
 
 ## Libraries
 
@@ -1153,7 +1155,12 @@ the first time, and it can build itself.
   is still there: it builds this one when its sources change, the tests
   hold the two to each other, the checks of what a compiler refuses
   (`tests/meta.ss`) are of Chez's, and it is the one that writes a
-  module as text (`./build wat`).
+  module as text (`./build wat`). What the two say of a mistake is held
+  to one text, `tests/mistakes.txt`: the same words, and the line that
+  the mistake is on, of each program of `tests/mistakes.schwa`. The
+  compiler in schwa alone checks the functions that a module did not
+  take, once the module's bytes are made: a mistake in what nothing
+  calls is said, where it used to wait for its first caller.
 - `schwa/fail.schwa`: a mistake in what is being built is thrown, with
   what is wrong and its file and line. Whoever asked for the work
   catches it: a program says it and returns a status, and an app can

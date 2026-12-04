@@ -84,6 +84,14 @@
 ;; int-op or float-op, either of which may be #f. Two literals are worked
 ;; out here, by fold.
 (define (binary who fold int-op float-op result a b)
+  ;; a string is its address, and two that hold the same are not the
+  ;; same string, unless both are known as the module is built: those
+  ;; are placed once
+  (when (and (memq who '(= !=)) (not (eq? (str? a) (str? b))))
+    (schwa-error "~a: a string is its address, and ~a would compare two \
+                  addresses: (str=? a b) is whether they hold the same, \
+                  (i32.eq a b) whether they are one string"
+                 who who))
   (let* ([a (spread a b who)]
          [b (spread b a who)]
          [t (common-type who (list a b))])
@@ -95,8 +103,25 @@
       [else
        (let ([name (if (int-type? t) int-op float-op)])
          (unless name (schwa-error "~a: not for ~a" who t))
+         (when (memq name '(div_s rem_s lt_s le_s gt_s ge_s shr_s))
+           (sign-fits! who a t)
+           (sign-fits! who b t))
          (make-node `(,(sym t "." name) ,(co a t who) ,(co b t who))
                     (or result t)))])))
+
+;; A number from 2^31 up fits an i32 as its bits, and those are a
+;; negative number to an operator that takes a sign: beside an i32 that
+;; is worked out it is refused there, where it would be taken as the
+;; number it isn't. The operator's like without a sign is named.
+(define (sign-fits! who n t)
+  (when (and (eq? t 'i32) (lit? n) (exact? (lit-value n))
+             (integer? (lit-value n)) (> (lit-value n) 2147483647))
+    (let* ([name (symbol->string who)]
+           [last (string-ref name (- (string-length name) 1))])
+      (schwa-error "~a: ~a is a negative number as an i32, and ~a takes \
+                    its sign: ~a~au takes none"
+                   who (lit-value n) who who
+                   (if (char-alphabetic? last) "-" "")))))
 
 (define (unary who fold int-op float-op x)
   (let ([t (common-type who (list x))])
@@ -192,7 +217,11 @@
                                          '((lt_s . min_s) (gt_s . max_s)
                                            (lt_u . min_u) (gt_u . max_u))))))
                     #f (list a b))]
-      [(int-type? t) (int-pick who t compare a b)]
+      [(int-type? t)
+       (when (memq compare '(lt_s gt_s))
+         (sign-fits! who a t)
+         (sign-fits! who b t))
+       (int-pick who t compare a b)]
       [else (binary who fold #f float-op #f a b)])))
 
 (define-op (min a . more)
@@ -206,7 +235,7 @@
 (define (unsigned who fold)
   (lambda (a b)
     (when (or (< a 0) (< b 0))
-      (schwa-error "~a: a negative literal has no value without a sign"
+      (schwa-error "~a: a negative number has no value without a sign"
                    who))
     (fold a b)))
 
@@ -346,12 +375,21 @@
                       t))
        (make-node `(,(sym t "." name) ,(co a t who) ,(co n 'i32 who)) t)]
       [(eq? t 'v128) (common-type who (list a))]
-      [else (binary who fold name #f #f a n)])))
+      [else
+       ;; a count that is written out and is past the bits there are
+       ;; would be taken as what is left of it over their number
+       (let ([bits (case t [(i32) 32] [(i64) 64] [else #f])])
+         (when (and bits (lit? n) (exact? (lit-value n))
+                    (integer? (lit-value n)) (>= (lit-value n) bits))
+           (schwa-error "~a: ~a has ~a bits, and this is by ~a" who t bits
+                        (min (lit-value n) 1000000))))
+       (binary who fold name #f #f a n)])))
 
 (define-op (shl a n) (shift 'shl bitwise-arithmetic-shift-left 'shl a n))
 (define-op (shr a n) (shift 'shr bitwise-arithmetic-shift-right 'shr_s a n))
 (define-op (shr-u a n)
-  (shift 'shr-u bitwise-arithmetic-shift-right 'shr_u a n))
+  (shift 'shr-u (unsigned 'shr-u bitwise-arithmetic-shift-right) 'shr_u
+         a n))
 
 ;;; ---------------------------------------------------------------- converting
 ;;; (f32 x), (f64 x), (i32 x) and (i64 x) give x that type, whatever type
@@ -361,6 +399,19 @@
 (define (convert to x how)
   (let ([t (node-type x)])
     (cond
+      ;; a float written out becomes a whole number as one that is
+      ;; worked out does: without its fraction, and the biggest there is
+      ;; if it is past that
+      [(and (eq? t 'lit) (flonum? (lit-value x)) (assq 'f64 how)
+            (memq to '(i32 i64)))
+       (let* ([v (lit-value x)]
+              [most (expt 2 (if (eq? to 'i32) 31 63))]
+              [whole (cond
+                       [(nan? v) 0]
+                       [(>= v most) (- most 1)]
+                       [(< v (- most)) (- most)]
+                       [else (exact (truncate v))])])
+         (make-node (lit->wat whole to) to))]
       [(eq? t 'lit) (make-node (lit->wat (lit-value x) to) to)]
       [(eq? t to) x]
       [(assq t how)

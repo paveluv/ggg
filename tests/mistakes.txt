@@ -1,0 +1,143 @@
+> a value that nothing uses
+line 3: f: a body: a value is left unused (drop it)
+> a function that nothing calls is checked
+line 3: unused: the function wants i32, has f32
+> the line is the form's, not its function's
+line 8: f: 1.5 is not a whole number, for an i32
+  in (+ y 1.5)
+  in (set! y (+ y 1.5))
+> in a macro's use, the use's
+line 7: f: 2.5 is not a whole number, for an i32
+  in (+ x 2.5)
+  in (if (= x 2) (then (+ x 2.5)) (else (cond (else 30))))
+> a shift without a sign of a negative number
+line 3: shr-u: a negative number has no value without a sign
+  in (shr-u -1 28)
+> a compare with a sign of a number past 2^31
+line 3: f: <: 3000000000 is a negative number as an i32, and < takes its sign:
+<u takes none
+  in (< x 3000000000)
+> rem of one
+line 3: f: rem: 4294967280 is a negative number as an i32, and rem takes its
+sign: rem-u takes none
+  in (rem x 4294967280)
+> max of one
+line 3: f: max: 4294967295 is a negative number as an i32, and max takes its
+sign: max-u takes none
+  in (max x 4294967295)
+> and what takes no sign takes it
+taken
+> (i32 x) of a float written out drops its fraction
+taken
+> and with no (i32 ...), it is no whole number
+line 4: f: 3.5 is not a whole number, for an i32
+  in (+ x (/ cols 2))
+> a buffer of fewer than no bytes
+line 3: a buffer's size is 0 bytes or more, and this is -4
+> a field of fewer than no bytes
+line 3: a field's size is 0 bytes or more, and this is -4
+> data past its type
+line 3: 300 doesn't fit a u8
+> data past an i32
+line 3: 4294967296 doesn't fit an i32
+> a narrow field given what doesn't fit it
+line 4: f: 300 doesn't fit rec.n, a field of 8 bits
+  in (set! (rec.n p) 300)
+> a field of 16 bits
+line 4: f: -40000 doesn't fit rec.m, a field of 16 bits
+  in (set! (rec.m p) -40000)
+> and what fits, with a sign or without
+taken
+> a string compared by =
+line 3: f: =: a string is its address, and = would compare two addresses:
+(str=? a b) is whether they hold the same, (i32.eq a b) whether they are one
+string
+  in (= s "one")
+> two strings that are known, and one by its address
+taken
+> a shift by all the bits there are
+line 3: f: shl: i32 has 32 bits, and this is by 32
+  in (shl x 32)
+> of an i64
+line 3: f: shr-u: i64 has 64 bits, and this is by 64
+  in (shr-u (shl x 63) 64)
+> a choice of numbers beside a typed operand
+taken
+> a layout in a layout
+taken
+> a layout in itself
+line 3: node is not a field's type
+> an impl says what its hook does
+taken
+> an impl by names alone
+line 4: a parameter is [name type], not w
+> an impl that says another type
+line 4: on-a doesn't have its hook's signature
+> an impl that leaves out what it returns
+line 4: on-a doesn't have its hook's signature
+> an impl whose body is of another type
+line 4: on-a: the function wants f32, has i32
+> an impl of what is no hook
+line 3: on-b is not a hook: nothing declares it
+> a function with a parameter's name alone
+line 3: a parameter is [name type], not w
+> a type that is none
+line 3: int is not a type
+> a definition that is none
+line 3: (fun (f (x i32)) -> i32 x) is not a definition
+> a macro that never ends
+line 6: f: the macro m is used in what macros stand for, 1000 deep: one that
+uses itself needs a rule that ends it
+  in (m 1)
+  in (m 1)
+> among definitions
+line 5: the macro m is used in what macros stand for, 200 deep: one that uses
+itself needs a rule that ends it
+  in (m 1)
+  in (m 1)
+> an offset that is no number
+line 3: f: a number is wanted after the =
+  in (i32.load offset=-4 p)
+> a compare of three
+line 3: f: < takes two
+  in (< 0 x 10)
+> not of two
+line 3: f: not takes one
+  in (not x x)
+> a shift of one
+line 3: f: shl takes two
+  in (shl x)
+> a let whose bindings are no list
+line 3: f: it is (let ([name value] ...) form ...)
+  in (let y x)
+> a variable that is a name alone
+line 3: f: a variable is [name value] or [name type value]
+  in (let ((y x) z) y)
+> a variable of four parts
+line 3: f: a variable is [name value] or [name type value]
+  in (let ((y i32 x 4)) y)
+> two names given three values
+line 4: f: (a b) names 2 values, and is given (i32 i32 i32)
+  in (let (((a b) (g))) a)
+> a function's value of another kind
+line 5: f: v1 is not a visitor: it takes (f32) and returns i32
+  in (function visitor v1)
+  in (visitor (function visitor v1) 3)
+> one that returns nothing
+line 5: f: v1 is not a visitor: it takes (i32 i64) and returns nothing
+  in (function visitor v1)
+  in (visitor (function visitor v1) 3)
+> a tail call of a function that returns another type
+line 4: f: return_call: g returns f32, and this function returns i32
+  in (return_call g x)
+> a tail call of one that returns nothing
+line 4: f: return_call: g returns nothing, and this function returns i32
+  in (return_call g x)
+> size-of of what is no layout
+line 3: f: size-of is of a layout or of data, and nothing is neither
+  in (size-of nothing)
+> a function with no head
+line 3: (func visitor (v1 node) (+ node 1)) has no (name [parameter type] ...)
+> the host given what is not defined
+line 4: the export "g" names nothing that the host can be given: a function, a
+global, a table, a memory or a tag

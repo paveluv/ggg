@@ -37,15 +37,67 @@
         (string-append (substring s 0 157) "...")
         s)))
 
+;; Where each form that was read is in its file: a list, as the
+;; reader made it, to what the reader knows of its place. A mistake's
+;; line is found here, of the innermost form that is the definition's
+;; own; a form that a macro wrote has none.
+(define *form-sources* (make-weak-eq-hashtable))
+
+;; The forms being expanded that are the definition's own, where the
+;; innermost are the body of an inline function, which is written out
+;; where it is called and may be another file's; or #f, where all are.
+(define *own-forms* #f)
+
+;; Returns the line of the innermost of the forms, the first of them,
+;; that was read from a file; or #f, if none was.
+(define (inner-line forms)
+  (and (pair? forms)
+       (let ([src (hashtable-ref *form-sources* (car forms) #f)])
+         (if src
+             (call-with-values
+                 (lambda () (locate-source-object-source src #t #t))
+               (case-lambda
+                 [() #f]
+                 [(path line char) line]))
+             (inner-line (cdr forms))))))
+
+;; Returns where a mistake is, "path:line", given where its definition
+;; begins: the line is the innermost form's that is the definition's
+;; own, if that is known and further on.
+(define (where-within where)
+  (let* ([n (string-length where)]
+         [colon (let loop ([i (- n 1)])
+                  (cond [(< i 0) #f]
+                        [(char=? (string-ref where i) #\:) i]
+                        [else (loop (- i 1))]))]
+         [first (and colon (string->number (substring where (+ colon 1) n)))]
+         [line (and first (inner-line (or *own-forms* *cur-forms*)))])
+    (if (and line (> line first))
+        (format "~a:~a" (substring where 0 colon) line)
+        where)))
+
+;; How many uses of macros are being written out, each in what the one
+;; before it stands for: a macro that is used in its own template with
+;; no rule to end it is stopped, and said. `most` is how deep they may
+;; be: 1000 in a function's code, and 200 among definitions.
+(define *macro-deep* 0)
+
+(define (macro-in! m most)
+  (when (>= *macro-deep* most)
+    (schwa-error "the macro ~a is used in what macros stand for, ~a deep: \
+                  one that uses itself needs a rule that ends it"
+                 (macro-name m) most)))
+
 (define (schwa-error fmt . args)
   (let ([where (cond
                  [*cur-fn*
                   (format "~a~a: "
                           (if (fn-where *cur-fn*)
-                              (format "~a: " (fn-where *cur-fn*))
+                              (format "~a: "
+                                      (where-within (fn-where *cur-fn*)))
                               "")
                           (fn-name *cur-fn*))]
-                 [*cur-where* (format "~a: " *cur-where*)]
+                 [*cur-where* (format "~a: " (where-within *cur-where*))]
                  [else ""])]
         [in (if (pair? *cur-forms*)
                 (format "~%  in ~a" (short-form (car *cur-forms*)))
@@ -411,7 +463,9 @@
 ;; A layout's own name stands for the names it defines, where names are
 ;; listed: in an export, an only, an except; and (size-of name) is its
 ;; size.
-(define-record-type layout-def (fields name names size lib))
+;; Where it is a field of another layout, it is at a multiple of
+;; `align` bytes: what its biggest field is at.
+(define-record-type layout-def (fields name names size lib align))
 ;; A tag is a kind of exception: the name that a throw and a catch
 ;; share, and the values that one carries, as ((name . type) ...).
 ;; A tag that the host gives has the names it is imported by.
@@ -1169,6 +1223,38 @@
       (sym "$" (ident-name id) "~" (expn-serial (ident-expn id)))
       ($ id)))
 
+;; Refuses an operator that is given another number of operands than
+;; it takes, in the words that the compiler in schwa has for it.
+(define (op-takes! name proc given)
+  (let ([mask (procedure-arity-mask proc)])
+    (unless (logbit? given mask)
+      (cond
+        [(= mask 2) (schwa-error "~a takes one" name)]
+        [(= mask 4) (schwa-error "~a takes two" name)]
+        [(zero? given) (schwa-error "~a has no operands" name)]
+        [else (schwa-error "~a is not given what it takes" name)]))))
+
+;; The operators whose operands are all of one type.
+(define alike-ops
+  '(+ - * / /u rem rem-u min max min-u max-u = != < <= > >= <u <=u >u
+    >=u bit-and bit-or bit-xor shl shr shr-u copysign))
+
+;; Expands an operator's operands, in the order written. Where they are
+;; all of one type, the type of one is what those after it are wanted
+;; as: a choice between numbers written out, (if far 1 2), is an i64
+;; beside an i64.
+(define (ex-operands name forms vars)
+  (let ([alike? (memq name alike-ops)])
+    (let loop ([forms forms] [hint #f] [done '()])
+      (if (null? forms)
+          (reverse done)
+          (let ([n (ex (car forms) vars hint)])
+            (loop (cdr forms)
+                  (or hint
+                      (and alike? (memq (node-type n) '(i32 i64 f32 f64))
+                           (node-type n)))
+                  (cons n done)))))))
+
 ;; Calls an operator's procedure, which is the compiler's own: what goes
 ;; wrong in it is reported with the form it was expanding.
 (define (apply-meta proc args)
@@ -1234,11 +1320,14 @@
         (cond
           [(hashtable-ref *special* name #f)
            => (lambda (p) (p form vars hint))]
-          [(macro? what) (ex (macro-expand what form) vars hint)]
+          [(macro? what)
+           (macro-in! what 1000)
+           (fluid-let ([*macro-deep* (+ *macro-deep* 1)])
+             (ex (macro-expand what form) vars hint))]
           [(op? what)
            (field-of-one what (cdr form))
-           (apply-meta (op-proc what)
-                       (map (lambda (f) (ex f vars #f)) (cdr form)))]
+           (op-takes! name (op-proc what) (length (cdr form)))
+           (apply-meta (op-proc what) (ex-operands name (cdr form) vars))]
           [(fn? what) (ex-call what (cdr form) vars)]
           [(sigdef? what) (ex-call-through what (cdr form) vars #f)]
           [what (schwa-error "~s is not a function" name)]
@@ -1368,6 +1457,7 @@
            [l (make-label key (label-id key) #f want #f)]
            [again (vector names #f)]
            [body (fluid-let ([*inlining* (cons f *inlining*)]
+                             [*own-forms* (or *own-forms* *cur-forms*)]
                              [*inline-exit* (cons l f)]
                              [*inline-again* again]
                              [*code-lib* (fn-body-lib f)]
@@ -1550,12 +1640,21 @@
      (make-node `(,name ,@(ex-args name args (vector-ref row 1) vars))
                 (instr-lanes name (vector-ref row 2)))]))
 
+;; Whether x is offset=n or align=n. What follows the = is a number, of
+;; digits alone: anything else is refused here, where the assembler
+;; would never be done writing a negative one.
 (define (memarg? x)
   (and (id? x)
        (let ([s (symbol->string (id-name x))])
          (define (starts? p)
-           (and (>= (string-length s) (string-length p))
-                (string=? (substring s 0 (string-length p)) p)))
+           (and (> (string-length s) (string-length p))
+                (string=? (substring s 0 (string-length p)) p)
+                (let digits ([i (string-length p)])
+                  (cond
+                    [(= i (string-length s)) #t]
+                    [(char<=? #\0 (string-ref s i) #\9) (digits (+ i 1))]
+                    [else
+                     (schwa-error "a number is wanted after the =")]))))
          (or (starts? "offset=") (starts? "align=")))))
 
 ;; Returns the memory that x names, or #f: a memory's name, unless a
@@ -1647,10 +1746,17 @@
 ;; variable is a local of the function, in scope for what follows it.
 ;; [(name ...) init] names the several values that init has.
 (define-special (let form vars hint)
+  (unless (and (pair? (cdr form)) (list? (cadr form)))
+    (schwa-error "it is (let ([name value] ...) form ...)"))
   (let loop ([bindings (cadr form)] [vars vars] [sets '()])
     (if (null? bindings)
         (make-seq (reverse sets) (ex-body (cddr form) vars hint) hint)
-        (let* ([b (car bindings)]
+        (let* ([b (let ([b (car bindings)])
+                    (unless (and (pair? b) (list? b)
+                                 (or (pair? (car b)) (<= 2 (length b) 3)))
+                      (schwa-error "a variable is [name value] or [name \
+                                    type value]"))
+                    b)]
                [name (car b)]
                [several? (and (pair? name) (pair? (cdr b)))]
                [b (if several? (let-several b vars) b)]
@@ -3478,6 +3584,14 @@
        (cond
          [(lit? n) (lit-value n)]
          [(str? n) (node-wat n)]
+         ;; a whole number that (i32 x) or (i64 x) gave a type is known
+         ;; too, and is the number here
+         [(and (pair? (node-wat n))
+               (memq (car (node-wat n)) '(i32.const i64.const)))
+          (let ([v (cadr (node-wat n))]
+                [bits (if (eq? (car (node-wat n)) 'i32.const) 32 64)])
+            ;; the bits, as the number with a sign that they are
+            (if (>= v (expt 2 (- bits 1))) (- v (expt 2 bits)) v))]
          [else
           (schwa-error
            "~a must be known as the module is built, and ~a isn't"
@@ -3612,7 +3726,10 @@
        (make-node (bytevector-length (aside-bytes d)) 'lit)]
       [(and d (hashtable-ref *data-sizes* d #f))
        => (lambda (bytes) (make-node bytes 'lit))]
-      [else (schwa-error "~a is not a layout" (short-form (cadr form)))])))
+      [(null? (cdr form)) (schwa-error "it is (size-of name)")]
+      [else
+       (schwa-error "size-of is of a layout or of data, and ~a is neither"
+                    (short-form (cadr form)))])))
 
 ;; (shared-memory?) is whether the module's memory is shared between
 ;; threads, known as the module is built: an if on it is the branch it
@@ -3683,10 +3800,15 @@
         [else (bad)]))))
 
 ;; (check test), in a test: leaves the test with the number of this
-;; check, counted from 1, unless the test holds.
+;; check, counted from 1 and no further than 4095, and above those 12
+;; bits the line that the check is on, or 0 where it has none; unless
+;; the test holds.
 (define-special (check form vars hint)
   (set! *checks* (+ *checks* 1))
-  (ex `(if (not ,(cadr form)) (then (return ,*checks*))) vars hint))
+  (ex `(if (not ,(cadr form))
+           (then (return ,(+ (* 4096 (or (inner-line *cur-forms*) 0))
+                             (min *checks* 4095)))))
+      vars hint))
 
 ;;; ---------------------------------------------------------------- defining
 ;;; The forms a library is made of. Each defines a name in the library
@@ -3719,7 +3841,9 @@
                      (name ...) ...)"
                     (short-form form))]
       [(and m (macro? m))
-       (fluid-let ([*cur-forms* (cons form *cur-forms*)])
+       (macro-in! m 200)
+       (fluid-let ([*cur-forms* (cons form *cur-forms*)]
+                   [*macro-deep* (+ *macro-deep* 1)])
          (define-form! (form->datum (macro-expand m form))))]
       [else (schwa-error "~a is not a definition" (short-form form))])))
 
@@ -4281,17 +4405,37 @@
 (define-definer (buffer form)
   (want-parts form 2 "(buffer name bytes)")
   (let ([size (const-value-now (caddr form) "a buffer's size")])
+    (unless (and (exact? size) (integer? size))
+      (schwa-error "a buffer's size is a whole number"))
+    ;; one of fewer than no bytes would lie over what is before it
+    (unless (and (>= size 0) (<= size #x7fffffff))
+      (schwa-error "a buffer's size is 0 bytes or more, and this is ~a"
+                   size))
     (def-const! (cadr form) (lambda () (static-alloc! size 16)))))
+
+;; Refuses a number in data that is no whole number, or is past what its
+;; place holds, from `least` up to `most`.
+(define (data-fits! v what place least most)
+  (unless (and (exact? v) (integer? v))
+    (schwa-error "~a is a whole number" what))
+  (unless (and (>= v least) (<= v most))
+    (schwa-error "~a doesn't fit ~a" v place)))
 
 ;; A value's type in data -> its size, and how it is written.
 (define data-kinds
   (list
-   (cons* 'u8 1 (lambda (bv i v) (bytevector-u8-set! bv i (mod v 256))))
+   (cons* 'u8 1
+          (lambda (bv i v)
+            (data-fits! v "a byte" "a u8" 0 255)
+            (bytevector-u8-set! bv i v)))
    (cons* 'i32 4
           (lambda (bv i v)
+            (data-fits! v "an i32" "an i32" -2147483648 4294967295)
             (bytevector-u32-set! bv i (mod v (expt 2 32)) 'little)))
    (cons* 'i64 8
           (lambda (bv i v)
+            (data-fits! v "an i64" "an i64" (- (expt 2 63))
+                        (- (expt 2 64) 1))
             (bytevector-u64-set! bv i (mod v (expt 2 64)) 'little)))
    (cons* 'f32 4
           (lambda (bv i v)
@@ -4619,20 +4763,34 @@
 ;; (layout name [field type] ...) describes a record in memory:
 ;; (name.field address) reads a field and is a place for set!, and
 ;; (size-of name) is the record's size in bytes. A field of type (bytes n)
-;; is room for n bytes, and its operator returns its address.
+;; is room for n bytes, and its operator returns its address. A field
+;; whose type is a layout, one defined before, is room for a record of
+;; it, at a multiple of what its biggest field is at: its operator
+;; returns the record's address, which that layout's fields then take.
 (define (def-layout! name fields)
   (let loop ([fields fields] [at 0] [most 1] [names '()])
     (if (null? fields)
         (def! name
               (make-layout-def name (reverse names) (align-up at most)
-                               *lib*))
+                               *lib* most))
         (let* ([field (caar fields)]
                [type (cadar fields)]
-               [who (sym name "." field)])
-          (if (pair? type)
-              (let ([at (align-up at 4)]
-                    [bytes (const-value-now (cadr type)
-                                            "a field's size")])
+               [who (sym name "." field)]
+               [in (and (symbol? type)
+                        (let ([d (guard (c [#t #f]) (lookup type))])
+                          (and d (layout-def? d) d)))])
+          (if (or in (pair? type))
+              (let* ([to (if in (layout-def-align in) 4)]
+                     [at (align-up at to)]
+                     [bytes (if in
+                                (layout-def-size in)
+                                (const-value-now (cadr type)
+                                                 "a field's size"))])
+                (unless (and (exact? bytes) (integer? bytes) (>= bytes 0)
+                             (<= bytes #x7fffffff))
+                  (schwa-error "a field's size is 0 bytes or more, and \
+                                this is ~a"
+                               bytes))
                 (let ([op (make-op who
                                    (lambda (p)
                                      (make-node
@@ -4644,7 +4802,7 @@
                                    #f *lib*)])
                   (hashtable-set! *field-offsets* op at)
                   (def! who op))
-                (loop (cdr fields) (+ at bytes) (max most 4)
+                (loop (cdr fields) (+ at bytes) (max most to)
                       (cons who names)))
               (let* ([kind (or (assq type field-kinds)
                                (schwa-error "~s is not a field's type"
@@ -4661,6 +4819,19 @@
                                                 ,(co p 'i32 who))
                                         vt))
                            (lambda (p v)
+                             ;; a number written out that is past a
+                             ;; narrow field's bits, with a sign or
+                             ;; without one, would lose some of them
+                             (when (and (< size 4) (eq? vt 'i32) (lit? v)
+                                        (exact? (lit-value v))
+                                        (integer? (lit-value v))
+                                        (or (< (lit-value v)
+                                               (- (expt 2 (- (* 8 size) 1))))
+                                            (>= (lit-value v)
+                                                (expt 2 (* 8 size)))))
+                               (schwa-error "~a doesn't fit ~a, a field \
+                                             of ~a bits"
+                                            (lit-value v) who (* 8 size)))
                              (make-node `(,store ,@(memarg-offset at)
                                                  ,(co p 'i32 who)
                                                  ,(co v vt who))
@@ -4686,6 +4857,8 @@
   (fluid-let ([*cur-fn* f]
               [*code-lib* #f]
               [*inlining* '()]
+              [*own-forms* #f]
+              [*macro-deep* 0]
               [*inline-exit* #f]
               [*cur-forms* '()]
               [*lazy-ok* #t]

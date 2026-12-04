@@ -43,6 +43,8 @@
     (let ([a (arena-new)]
           [out (text-new 0)])
       (wasm-encode-linked (build-file a (arg 0 0)) out)
+      ;; a mistake in what nothing calls is a mistake still
+      (drop (check-rest!))
       (unless (file-save (arg 0 1) (text->str 0 out))
         (fail "the module can't be written"))
       (host-log (string-of (str (arg 0 1)) ": " (int (text-size out))

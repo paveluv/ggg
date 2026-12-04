@@ -178,7 +178,20 @@
 
 ;; Makes the definition that one of a library's forms is, with where
 ;; the form is for an error to say.
+;; Notes where each list of a form that was read is, for a mistake in
+;; it to say its own line.
+(define (note-sources! x)
+  (when (annotation? x)
+    (when (pair? (annotation-stripped x))
+      (hashtable-set! *form-sources* (annotation-stripped x)
+                      (annotation-source x)))
+    (let walk ([e (annotation-expression x)])
+      (cond
+        [(pair? e) (note-sources! (car e)) (walk (cdr e))]
+        [(annotation? e) (note-sources! e)]))))
+
 (define (load-form! lib x)
+  (note-sources! x)
   (fluid-let ([*cur-where* (let ([line (form-line x)])
                              (if line
                                  (format "~a:~a" (lib-path lib) line)

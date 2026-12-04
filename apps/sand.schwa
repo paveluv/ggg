@@ -81,7 +81,7 @@
 ;; cells that are listed; and the screen's size, with where on it the
 ;; glass is.
 (layout rule
-  [see (bytes 64)] [sun (bytes 64)]
+  [see matrix] [sun matrix]
   [eye f32x4] [ray f32x4] [light f32x4]
   [time f32] [frame i32] [thing i32] [pouring i32]
   [shadowed i32] [side i32] [bits i32] [most i32]

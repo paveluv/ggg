@@ -300,6 +300,7 @@
     ;; what the form looks up as it defines is what all that it defines
     ;; is made of
     (drop (uses-into! looked))
+    (definition-begins!)
     (define-form! form 0)
     (drop (uses-into! 0))
     (rerun! 0)

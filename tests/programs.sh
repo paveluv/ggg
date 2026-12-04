@@ -22,6 +22,9 @@
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
 #   piece to the byte (tools/sessions.mjs);
+# - tests/mistakes.schwa is programs with a mistake each, or none: both
+#   compilers build each one, and must say of it what tests/mistakes.txt
+#   has, in the same words, with the line that the mistake is on;
 # - a module that is interruptible (tests/stops.schwa) is stopped in
 #   every kind of code that goes round, made to wait, and left to
 #   finish (tests/stops.mjs); a session's statement is stopped as
@@ -131,6 +134,24 @@ fi
 echo "and builds again what was made of what changed, and no more, in \
 $(grep -c '^> ' tests/depends.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
+
+# mistakes, a program each (tests/mistakes.schwa): what both compilers
+# say of each, in the same words and with the line that it is on
+node tests/mistakes.mjs
+scheme --script tests/mistakes.ss
+if ! cmp -s out/mistakes.txt out/mistakes-chez.txt; then
+  echo "FAIL the compilers say otherwise of a mistake:"
+  diff out/mistakes.txt out/mistakes-chez.txt | head -6 | cut -c1-200
+  exit 1
+fi
+fold -s -w 80 out/mistakes.txt | sed 's/ *$//' > out/mistakes-folded.txt
+if ! cmp -s out/mistakes-folded.txt tests/mistakes.txt; then
+  echo "FAIL a mistake is said otherwise than tests/mistakes.txt has it:"
+  diff out/mistakes-folded.txt tests/mistakes.txt | head -6 | cut -c1-200
+  exit 1
+fi
+echo "of $(cat out/mistakes/count) programs, with a mistake each or none, \
+both compilers say the same: the mistake, and its line"
 
 # a name that is exposed twice, or as the module's memory, is no module
 # that an engine takes: both compilers refuse it, in the same words

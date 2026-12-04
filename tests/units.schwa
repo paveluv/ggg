@@ -1787,7 +1787,7 @@
   (check (= greeting "hello"))
   (check (str=? greeting-twice "hello, hello"))
   (check (str=? long-text "one line, carried on"))
-  (check (= greeting-kept greeting))
+  (check (i32.eq greeting-kept greeting))
   (check (str=? (str+ "a" "b" "c") "abc"))
   (check (= (str-len greeting-twice) 12))
   ;; a string's bytes and their number, for what takes those
@@ -1815,7 +1815,7 @@
 ;; goes evenly.
 (const six (* 2 3))
 (const half (/ 1 2))
-(data test-bytes u8 1 2 255 (+ 250 six))
+(data test-bytes u8 1 2 255 (+ 248 six))
 (data test-words i32 -1 (* six 1000) #xffffffff)
 (data test-floats f32 half (/ six 4) (sqrt 16))
 
@@ -1825,7 +1825,7 @@
   (check (= half 0.5))
   (check (= (i32.load8_u test-bytes) 1))
   (check (= (i32.load8_u offset=2 test-bytes) 255))
-  (check (= (i32.load8_u offset=3 test-bytes) 0))
+  (check (= (i32.load8_u offset=3 test-bytes) 254))
   (check (= (i32.load test-words) -1))
   (check (= (i32.load offset=4 test-words) 6000))
   (check (= (i32.load offset=8 test-words) -1))

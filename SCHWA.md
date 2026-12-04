@@ -51,7 +51,13 @@ writes them for the GPU as well (section 9).
 - A name is its library's own unless exported. A library may export
   what it imports. Two meanings for one name in one file is refused.
 - A build starts from one top file and takes every library it reaches,
-  each once, and only the definitions that are used.
+  each once, and only the definitions that are used. Every function of
+  those libraries is checked all the same: a mistake in one that
+  nothing calls is said. (A function that is for one kind of module
+  says so with a `static-assert` in its body, which is no mistake until
+  something calls it.)
+- A mistake is said with its file, the line of the form it is in, and
+  the two forms around it. Both compilers say it in the same words.
 
 ```bash
 ./build                 # apps and games into out/, shaders in WGSL
@@ -79,7 +85,8 @@ Tests are definitions in a module, run by `tools/test.mjs`:
 ```
 
 A test may `(import (internals library))` for names that aren't
-exported.
+exported. A check that fails says its line: `FAIL strings: line 76,
+check 1`.
 
 ## 3. Definitions
 
@@ -107,10 +114,13 @@ exported.
 - **Layout.** `(rec.x p)` reads a field of the record at address `p`,
   `(set! (rec.x p) 1.0)` writes it, `(size-of rec)` is its bytes,
   `(address-of (rec.x p))` the field's address. Fields are `i32 i64 f32
-  f64`, `u8 i8 u16 i16`, a vector type, or `(bytes n)`, which reads as
-  its address.
+  f64`, `u8 i8 u16 i16`, a vector type, `(bytes n)`, which reads as its
+  address, or a layout defined before, which reads as the address of
+  the record in it: `(layout seg [a pt] [b pt])`, `(pt.y (seg.b p))`.
+  A number written out that doesn't fit a narrow field is refused.
 - **Hooks.** A library below declares `hook`; one library above gives
-  `impl`. The shell's hooks are an app's entry points: `app-init`,
+  `impl`, with the hook's types said again: one that says others is
+  refused. The shell's hooks are an app's entry points: `app-init`,
   `app-frame [t f64]`, `app-draw [w f32] [h f32]`, `app-pointer`,
   `app-key`, `app-wheel`, `app-paste`, `app-read`.
 - **Globals** are set only by their own library's code.
@@ -123,6 +133,18 @@ Types are `i32 i64 f32 f64`, vectors (section 7), references (section
 truths are `i32`, zero or not. There are no implicit conversions
 between variables: `(f32 n)`, `(i32 x)` (drops the fraction, never
 traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
+
+- A choice between literals takes the type of the operand before it:
+  `(>= n64 (if far 32 64))`. Nothing else is guessed: `(i64 ...)` says.
+- Numbers alone are worked out exactly: `(/ 7 2)` is 3.5, and no whole
+  number, so an `i32` place refuses it. `(i32 (/ 7 2))` is 3, as `(i32
+  x)` of a float is.
+- A number from 2^31 up fits an `i32` as its bits, a mask or a color.
+  An operator that takes a sign (`< <= > >= / rem shr min max`) refuses
+  it beside an `i32`, where it would be a negative number: `<u`, `/u`,
+  `rem-u`, `shr-u`, `min-u`, `max-u` take it. A negative number is
+  refused by those in turn.
+- A shift by a literal count is by fewer than the bits there are.
 
 ```scheme
 (let ([x 1.5]                 ; f32: a float written out
@@ -157,9 +179,13 @@ number of operands. Any instruction is there by name too:
 **Memory.** Loads and stores are WAT's: `(i32.load p)`, `(f32.store p
 x)`, `(set! (i32.load p) 1)`; `memory.copy`, `memory.fill`. A string in
 code is its address: its length, an i32, and then its bytes (`str-len`,
-`str-bytes`, `str-byte`, `str=?`). `(string-of "n = " (int n) " " (str
-s))` builds one that lasts the frame; `(str+ "a" name 3)` joins strings
-and numbers as the module is built.
+`str-bytes`, `str-byte`, `str=?`). `(= s "text")` would compare
+addresses, and is refused: `(str=? s "text")` is whether they hold the
+same, `(i32.eq s tag)` whether they are one string (a string known as
+the module is built is placed once, so a constant makes a tag).
+`(string-of "n = " (int n) " " (str s))` builds one that lasts the
+frame; `(str+ "a" name 3)` joins strings and numbers as the module is
+built.
 
 **Exceptions.** `(throw mistake "no file" 0)`; `(try body ... (catch
 (mistake message line) ...) (catch_all ... (rethrow)))`. A trap
@@ -196,7 +222,9 @@ not even checked: that is how code is chosen at build time.
 - `body-<field>s` in a template is a name made of what `field` took; so
   is `"the <field>"` in a string. A macro used among definitions writes
   definitions, `export` among them.
-- A macro may use itself, and ends by a known `if`. It can't run code.
+- A macro may use itself, and ends by a rule that fits or a known
+  `if`. One that never ends is stopped and said, 1000 uses deep (200
+  among definitions). It can't run code.
 
 Use a macro to name a place, to take forms that aren't values, to write
 definitions. For a helper of values use `func inline`: typed, and each

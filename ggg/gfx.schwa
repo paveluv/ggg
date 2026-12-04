@@ -361,7 +361,7 @@
 ;; keeps one in a static buffer of font-bytes bytes.
 (layout font
   [family i32] [px f32] [weight i32]
-  [metrics (bytes (size-of font-metrics))])
+  [metrics font-metrics])
 
 (const font-bytes (size-of font))
 

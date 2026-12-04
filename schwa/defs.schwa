@@ -34,7 +34,8 @@
    session-def c-session-defs session-defs! same-def? rerun! lib-forget!
    uses-into! use! hold! wrote! cur-uses
    form-in! forms-out! forms-none! short-form
-   cur-fn cur-line in-fn! at-line! oops
+   cur-fn cur-line in-fn! at-line! oops forms-lent! forms-own! macro-in!
+   macro-out! macros-none! for-another checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    base-lib
@@ -464,6 +465,18 @@
 ;; whoever can wait catches it.
 (tag (later))
 
+;; A function may say what kind of module it is for, with a
+;; static-assert in its body: one for threads, that the module's memory
+;; is shared. Where nothing calls it, that is no mistake of the
+;; module's. While the functions that a module did not take are being
+;; checked, an assertion that doesn't hold throws this, and the function
+;; is left unchecked.
+(tag (for-another))
+(var checking-rest i32 0)
+
+(func (checking-rest! [yes i32])
+  (set! checking-rest yes))
+
 ;; Reserves `size` bytes of zeros at a multiple of `align`, and returns
 ;; their address.
 (func (static-alloc! [size i32] [align i32]) -> i32
@@ -720,9 +733,10 @@
     (set! (field.type f) type)
     f))
 
-;; A layout: a record in memory, of so many bytes; and the names of its
-;; fields' operators, atoms, which go where its own name does.
-(def-record layout-def [size i32] [names (bytes vec-bytes)])
+;; A layout: a record in memory, of so many bytes, at a multiple of so
+;; many where it is a field of another; and the names of its fields'
+;; operators, atoms, which go where its own name does.
+(def-record layout-def [size i32] [names (bytes vec-bytes)] [align i32])
 
 (func (layout-new [atom i32] [line i32]) -> i32
   (let ([l (def-new (size-of layout-def) def-layout atom line)])
@@ -1201,7 +1215,49 @@
 ;; Forgets the forms that were being expanded: a definition, a function
 ;; and a statement each begin with none.
 (func (forms-none!)
-  (vec-shorten! cur-forms 0))
+  (vec-shorten! cur-forms 0)
+  (set! own-forms -1))
+
+;; How many of the forms being expanded are the definition's own: the
+;; ones after them are the body of an inline function, which is written
+;; out where it is called and may be another file's. -1 is all of them.
+(var own-forms i32 -1)
+
+;; Notes that the forms from here on are an inline function's body, and
+;; returns what was noted before, for forms-own! to put back.
+(func (forms-lent!) -> i32
+  (let ([was own-forms])
+    (when (< own-forms 0)
+      (set! own-forms (vec-count cur-forms)))
+    was))
+
+(func (forms-own! [was i32])
+  (set! own-forms was))
+
+;; How many uses of macros are being written out, each in what the one
+;; before it stands for. A macro that is used in its own template with
+;; no rule to end it would go on until the compiler had no room left:
+;; it is stopped here, and said. `most` is how deep they may be: 1000 in
+;; a function's code, and 200 among definitions, each of which takes
+;; more of the compiler's room.
+(var macro-deep i32 0)
+
+(func (macro-in! [m i32] [most i32])
+  (inc! macro-deep)
+  (when (> macro-deep most)
+    (set! macro-deep 0)
+    (oops (string-of "the macro " (str (atom-str c-atoms (def.atom m)))
+                     " is used in what macros stand for, "
+                     (int most) " deep: one that uses itself needs "
+                     "a rule that ends it"))))
+
+(func (macro-out!)
+  (when (> macro-deep 0) (dec! macro-deep)))
+
+;; A form of a file's own, a statement and a function each begin with
+;; no macro in use: a mistake may have left some counted.
+(func (macros-none!)
+  (set! macro-deep 0))
 
 ;; Returns the library whose own code is being read.
 (func (base-lib) -> i32
@@ -1254,11 +1310,20 @@
       (text-byte! out 10)
       (text-str! out "  in ")
       (short-form! out (vec-i32 cur-forms i)))
-    (if cur-fn
-        (fail-at (lib.path (fn.body-lib cur-fn)) (fn.line cur-fn)
-                 (text->str c-who out))
-        (fail-at (if code-lib (lib.path code-lib) c-path) cur-line
-                 (text->str c-who out)))))
+    ;; the line is the innermost form's that is the definition's own,
+    ;; which a long function's mistake is found by
+    (let ([line (if cur-fn (fn.line cur-fn) cur-line)]
+          [first line])
+      (for (i (- (if (< own-forms 0) depth (min own-forms depth)) 1) -1 -1)
+        (let ([form (vec-i32 cur-forms i)])
+          (when (and (= line first) (= (form-kind form) kind-pair)
+                     (> (form-line form) first))
+            (set! line (form-line form)))))
+      (if cur-fn
+          (fail-at (lib.path (fn.body-lib cur-fn)) line
+                   (text->str c-who out))
+          (fail-at (if code-lib (lib.path code-lib) c-path) line
+                   (text->str c-who out))))))
 
 ;;; ---------------------------------------------------------------- names
 

@@ -1,0 +1,171 @@
+;;; tests/mistakes.schwa — mistakes, and what both compilers say of
+;;; them (tests/mistakes.mjs, tests/mistakes.ss): tests/mistakes.txt is
+;;; what must be said, in the same words by both, with the line that
+;;; the mistake is on. Each part begins ";;; " and its name, and is
+;;; built as a module's top file that imports (ggg base): its first
+;;; line is the module's third. What is no mistake is "taken".
+
+;;; a value that nothing uses
+(func (f [x i32]) -> i32
+  (= x 1)
+  x)
+;;; a function that nothing calls is checked
+(func (unused [x f32]) -> i32
+  (+ x 1))
+(func (f) -> i32 1)
+;;; the line is the form's, not its function's
+(func (f [x i32]) -> i32
+  (let ([y (+ x 1)]
+        [z (* y 2)])
+    (when (> z 3)
+      (set! y
+            (+ y 1.5)))
+    (+ y z)))
+;;; in a macro's use, the use's
+(func (f [x i32]) -> i32
+  (cond
+    [(= x 1) 10]
+    [(= x 2)
+     (+ x
+        2.5)]
+    [else 30]))
+;;; a shift without a sign of a negative number
+(const k (shr-u -1 28))
+;;; a compare with a sign of a number past 2^31
+(func (f [x i32]) -> i32 (< x 3000000000))
+;;; rem of one
+(func (f [x i32]) -> i32 (rem x #xfffffff0))
+;;; max of one
+(func (f [x i32]) -> i32 (max x #xffffffff))
+;;; and what takes no sign takes it
+(func (f [x i32]) -> i32
+  (+ (bit-and x #xffffffff) (= x #x80000000) (<u x 3000000000)
+     (shr-u #x80000000 x)))
+(func (g [x i64]) -> i32 (< x 3000000000))
+;;; (i32 x) of a float written out drops its fraction
+(const cols 7)
+(buffer half (i32 (/ cols 2)))
+(const down (i32 3.99))
+(const up (i32 -3.99))
+(const most (i64 1e30))
+(const least (i32 -1e30))
+(static-assert (= down 3) "down")
+(static-assert (= up -3) "towards zero")
+(static-assert (= most #x7fffffffffffffff) "the biggest")
+(static-assert (= least -2147483648) "the least")
+(func (f [x i32]) -> i32 (+ x (i32 (/ cols 2)) half))
+;;; and with no (i32 ...), it is no whole number
+(const cols 7)
+(func (f [x i32]) -> i32 (+ x (/ cols 2)))
+;;; a buffer of fewer than no bytes
+(buffer b (- 4 8))
+;;; a field of fewer than no bytes
+(layout rec [room (bytes -4)] [x f32])
+;;; data past its type
+(data d u8 1 2 300)
+;;; data past an i32
+(data d i32 1 4294967296)
+;;; a narrow field given what doesn't fit it
+(layout rec [x f32] [n u8] [m i16])
+(func (f [p i32]) (set! (rec.n p) 300))
+;;; a field of 16 bits
+(layout rec [x f32] [n u8] [m i16])
+(func (f [p i32]) (set! (rec.m p) -40000))
+;;; and what fits, with a sign or without
+(layout rec [x f32] [n u8] [m i16] [k i8] [j u16])
+(func (f [p i32] [v i32])
+  (set! (rec.n p) 255) (set! (rec.n p) -1) (set! (rec.m p) -32768)
+  (set! (rec.m p) 65535) (set! (rec.k p) -128) (set! (rec.j p) v))
+;;; a string compared by =
+(func (f [s i32]) -> i32 (= s "one"))
+;;; two strings that are known, and one by its address
+(const one "one")
+(func (f [s i32]) -> i32 (+ (= one "one") (i32.eq s one)))
+;;; a shift by all the bits there are
+(func (f [x i32]) -> i32 (shl x 32))
+;;; of an i64
+(func (f [x i64]) -> i64 (shr-u (shl x 63) 64))
+;;; a choice of numbers beside a typed operand
+(func (f [x i64] [c i32]) -> i32 (>= x (if c 32 64)))
+(func (g [x f64] [c i32]) -> f64 (* x (if c 0.5 2)))
+(func (h [x f32] [c i32]) -> f32 (+ x (if c 1 2)))
+;;; a layout in a layout
+(layout pt [x f32] [y f32])
+(layout wide [a f64] [b u8])
+(layout seg [tag u8] [a pt] [b pt] [w wide] [last u8])
+(static-assert (= (size-of seg) 48) "a seg is 48 bytes")
+(func (f [p i32]) -> f32 (pt.y (seg.b p)))
+(func (g [p i32]) (set! (pt.x (seg.a p)) 1.5) (set! (wide.b (seg.w p)) 7))
+;;; a layout in itself
+(layout node [next node] [x f32])
+;;; an impl says what its hook does
+(hook (on-a [w f32] [h i32]) -> f32 0.0)
+(impl (on-a [w f32] [h i32]) -> f32 (+ w (f32 h)))
+(func (f) -> f32 (on-a 1.0 2))
+;;; an impl by names alone
+(hook (on-a [w f32] [h i32]) -> f32 0.0)
+(impl (on-a w h) (+ w (f32 h)))
+;;; an impl that says another type
+(hook (on-a [w f32] [h i32]) -> f32 0.0)
+(impl (on-a [w i32] [h i32]) -> f32 (f32 h))
+;;; an impl that leaves out what it returns
+(hook (on-a [w f32] [h i32]) -> f32 0.0)
+(impl (on-a [w f32] [h i32]) (drop w))
+;;; an impl whose body is of another type
+(hook (on-a [w f32] [h i32]) -> f32 0.0)
+(impl (on-a [w f32] [h i32]) -> f32 h)
+;;; an impl of what is no hook
+(impl (on-b [w i32]) -> i32 1)
+;;; a function with a parameter's name alone
+(func (f w) -> f32 w)
+;;; a type that is none
+(func (f [x int]) -> i32 x)
+;;; a definition that is none
+(fun (f [x i32]) -> i32 x)
+;;; a macro that never ends
+(macro (m x) (m x))
+(func (f) -> i32
+  (+ 1
+     (m 1)))
+;;; among definitions
+(macro (m x) (begin (m x)))
+
+(m 1)
+;;; an offset that is no number
+(func (f [p i32]) -> i32 (i32.load offset=-4 p))
+;;; a compare of three
+(func (f [x i32]) -> i32 (< 0 x 10))
+;;; not of two
+(func (f [x i32]) -> i32 (not x x))
+;;; a shift of one
+(func (f [x i32]) -> i32 (shl x))
+;;; a let whose bindings are no list
+(func (f [x i32]) -> i32 (let y x))
+;;; a variable that is a name alone
+(func (f [x i32]) -> i32 (let ([y x] z) y))
+;;; a variable of four parts
+(func (f [x i32]) -> i32 (let ([y i32 x 4]) y))
+;;; two names given three values
+(func (g) -> (i32 i32 i32) (values 1 2 3))
+(func (f) -> i32 (let ([(a b) (g)]) a))
+;;; a function's value of another kind
+(signature (visitor [node i32]) -> i32)
+(func (v1 [node f32]) -> i32 1)
+(func (f) -> i32 (visitor (function visitor v1) 3))
+;;; one that returns nothing
+(signature (visitor [node i32]) -> i32)
+(func (v1 [node i32] [more i64]) (nop))
+(func (f) -> i32 (visitor (function visitor v1) 3))
+;;; a tail call of a function that returns another type
+(func (g [x i32]) -> f32 1.0)
+(func (f [x i32]) -> i32 (return_call g x))
+;;; a tail call of one that returns nothing
+(func (g [x i32]) (nop))
+(func (f [x i32]) -> i32 (return_call g x))
+;;; size-of of what is no layout
+(func (f) -> i32 (size-of nothing))
+;;; a function with no head
+(func visitor (v1 node) (+ node 1))
+;;; the host given what is not defined
+(func (f) -> i32 1)
+(expose "g" gg)

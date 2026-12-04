@@ -388,7 +388,7 @@
 (check-user "a field may have any name, size too" #f '()
   '(layout box [size i32] [bytes i32])
   '(func (f [b i32]) -> i32 (+ (box.size b) (size-of box))))
-(check-user "size-of takes a layout" "is not a layout" '()
+(check-user "size-of takes a layout" "and n is neither" '()
   '(var n i32 0)
   '(func (f) -> i32 (size-of n)))
 
@@ -404,8 +404,40 @@
   '((ggg math))
   '(const late (sin 1.0)))
 (check-user "an unsigned operator refuses a negative literal"
-  "negative literal" '()
+  "negative number" '()
   '(func (f) -> i32 (<u -1 5)))
+(check-user "and so does a shift without a sign" "shr-u: a negative" '()
+  '(func (f) -> i32 (shr-u -1 28)))
+(check-user "a number past 2^31 is refused where a sign is taken"
+  "<: 3000000000 is a negative number as an i32, and < takes its sign: \
+   <u takes none"
+  '()
+  '(func (f [x i32]) -> i32 (< x 3000000000)))
+(check-user "by rem, which names rem-u" "rem-u takes none" '()
+  '(func (f [x i32]) -> i32 (rem x #xfffffff0)))
+(check-user "by max, which names max-u" "max-u takes none" '()
+  '(func (f [x i32]) -> i32 (max x #xffffffff)))
+(check-user "and taken where none is: as bits, and by an i64" #f '()
+  '(func (f [x i32]) -> i32
+     (+ (bit-and x #xffffffff) (= x #x80000000) (<u x 3000000000)
+        (shr-u #x80000000 x)))
+  '(func (g [x i64]) -> i32 (< x 3000000000)))
+(check-user "(i32 x) of a float written out drops its fraction" #f '()
+  '(const cols 7)
+  '(buffer half (i32 (/ cols 2)))
+  '(const down (i32 3.99))
+  '(const up (i32 -3.99))
+  '(const most (i64 1e30))
+  '(const least (i32 -1e30))
+  '(static-assert (= down 3) "down")
+  '(static-assert (= up -3) "towards zero")
+  '(static-assert (= most #x7fffffffffffffff) "the biggest")
+  '(static-assert (= least -2147483648) "the least")
+  '(func (f [x i32]) -> i32 (+ x (i32 (/ cols 2)) half)))
+(check-user "and where no (i32 ...) says so, it is refused"
+  "3.5 is not a whole number" '()
+  '(const cols 7)
+  '(func (f [x i32]) -> i32 (+ x (/ cols 2))))
 (check "memory is placed only for what is used" #f
   (lambda ()
     (let ([before *static-top*])
@@ -1369,6 +1401,101 @@
   '(struct spot [x f32])
   '(struct other [x f32])
   '(var kept (ref spot) (struct.new other 1.0)))
+;;; What doesn't fit its place is refused, where its bits would be lost.
+(check-user "a buffer has no fewer than no bytes" "0 bytes or more, and \
+                                                    this is -4"
+  '()
+  '(buffer b (- 4 8)))
+(check-user "nor a field of bytes" "a field's size is 0 bytes or more" '()
+  '(layout rec [room (bytes -4)] [x f32]))
+(check-user "data's values fit its type" "300 doesn't fit a u8" '()
+  '(data d u8 1 2 300))
+(check-user "an i32 among them too" "4294967296 doesn't fit an i32" '()
+  '(data d i32 1 4294967296))
+(check-user "a narrow field takes what fits it" #f '()
+  '(layout rec [n u8] [m i16] [k i8] [j u16])
+  '(func (f [p i32] [v i32])
+     (set! (rec.n p) 255) (set! (rec.n p) -1) (set! (rec.m p) -32768)
+     (set! (rec.m p) 65535) (set! (rec.k p) -128) (set! (rec.j p) v)))
+(check-user "and no number written out that doesn't"
+  "300 doesn't fit rec.n, a field of 8 bits" '()
+  '(layout rec [n u8])
+  '(func (f [p i32]) (set! (rec.n p) 300)))
+(check-user "of 16 bits either" "-40000 doesn't fit rec.m, a field of 16"
+  '()
+  '(layout rec [m i16])
+  '(func (f [p i32]) (set! (rec.m p) -40000)))
+(check-user "a shift is by fewer than the bits there are"
+  "shl: i32 has 32 bits, and this is by 32" '()
+  '(func (f [x i32]) -> i32 (shl x 32)))
+(check-user "of an i64 by up to 63" "shr-u: i64 has 64 bits" '()
+  '(func (f [x i64]) -> i64 (shr-u (shl x 63) 64)))
+(check-user "a string is not compared by =" "(str=? a b) is whether" '()
+  '(func (f [s i32]) -> i32 (= s "one")))
+(check-user "but two that are known are one string if they hold the same"
+  #f '()
+  '(const one "one")
+  '(func (f [s i32]) -> i32 (+ (= one "one") (i32.eq s one))))
+(check-user "nor by !=" "!=: a string is its address" '()
+  '(func (f [s i32]) -> i32 (!= "one" s)))
+
+;;; An operand takes the type of the one before it, where it is a choice
+;;; between numbers written out.
+(check-user "a choice of numbers is of its neighbour's type" #f '()
+  '(func (f [x i64] [c i32]) -> i32 (>= x (if c 32 64)))
+  '(func (g [x f64] [c i32]) -> f64 (* x (if c 0.5 2)))
+  '(func (h [x f32] [c i32]) -> f32 (+ x (if c 1 2)))
+  '(func (k [x i64] [c i32]) -> i64
+     (+ 1 x (cond [(= c 1) 10] [(= c 2) 20] [else 30]))))
+
+;;; A layout in a layout.
+(check-user "a field may be a layout, which its fields then take" #f '()
+  '(layout pt [x f32] [y f32])
+  '(layout wide [a f64] [b u8])
+  '(layout seg [tag u8] [a pt] [b pt] [w wide] [last u8])
+  '(static-assert (= (size-of seg) 48) "a seg is 48 bytes")
+  '(func (f [p i32]) -> f32 (pt.y (seg.b p)))
+  '(func (g [p i32])
+     (set! (pt.x (seg.a p)) 1.5)
+     (set! (wide.b (seg.w p)) 7))
+  '(func (h [p i32]) -> i32 (- (address-of (wide.b (seg.w p))) p)))
+(check-user "one defined before it, and not itself"
+  "node is not a field's type" '()
+  '(layout node [next node] [x f32]))
+
+;;; An impl says its parameters' types and what it returns, as its hook
+;;; does, and as a function does.
+(check-user "an impl says its types, which are its hook's" #f '()
+  '(hook (on-a [w f32] [h i32]) -> f32 0.0)
+  '(impl (on-a [w f32] [h i32]) -> f32 (+ w (f32 h)))
+  '(func (f) -> f32 (on-a 1.0 2)))
+(check-user "a name alone is no parameter of one"
+  "a parameter is [name type], not w" '()
+  '(hook (on-a [w f32] [h i32]) -> f32 0.0)
+  '(impl (on-a w h) (+ w (f32 h))))
+(check-user "nor of a function" "a parameter is [name type], not w" '()
+  '(func (f w) -> f32 w))
+(check-user "and what an impl returns is said, as the hook says it"
+  "doesn't have its hook's signature" '()
+  '(hook (on-a [w f32] [h i32]) -> f32 0.0)
+  '(impl (on-a [w f32] [h i32]) (drop w)))
+
+;;; A macro that never ends is stopped.
+(check-user "a macro that uses itself with no end is said"
+  "the macro m is used in what macros stand for, 1000 deep" '()
+  '(macro (m x) (m x))
+  '(func (f) -> i32 (+ 1 (m 1))))
+(check-user "among definitions too" "200 deep: one that uses itself" '()
+  '(macro (m x) (begin (m x)))
+  '(m 1))
+(check-user "and one that ends is not, though it goes deep" #f '()
+  '(macro count
+     [(count) 0]
+     [(count x more ...) (+ 1 (count more ...))])
+  '(func (f) -> i32
+     (count 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24
+            25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45
+            46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64)))
 
 (printf "~a of ~a meta checks pass\n" (- checked failed) checked)
 (exit (if (zero? failed) 0 1))
