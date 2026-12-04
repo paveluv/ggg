@@ -1,4 +1,4 @@
-// host/c/own.c - what a module does with buffers and textures of its own
+// host/c/own-webgpu.c - what a module does with buffers and textures of its own
 // on the GPU, with passes that draw onto textures, and with its shaders
 // that compute (ggg/gpu.schwa): the rest of the GPU of the host in C
 // (gpu.h). A buffer's or a texture's number is the host's to give, and
@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "gpu.h"
+#include "gpu-webgpu.h"
 
 static uint32_t numbered;       // the buffers and textures made so far
 

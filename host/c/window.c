@@ -7,7 +7,7 @@
 //
 // wasmtime runs the module; SDL has the window, the keys, the mouse and
 // the sound device; a library that is WebGPU, Dawn, has the GPU, and
-// takes the module's shaders as they are, in WGSL (gpu.c); FreeType
+// takes the module's shaders as they are, in WGSL (gpu-webgpu.c); FreeType
 // draws the glyphs (font.c). This file gives the module what
 // ggg/host.schwa names and calls what ggg/shell.schwa exports, as the
 // host in JavaScript does (host/js/ggg.js); a function that it has none
@@ -304,9 +304,9 @@ static void host_pointer(const wasmtime_val_t *a, wasmtime_val_t *r) {
   cursor = I(0) ? 1 : 2;
 }
 
-static void gpu_shading(const wasmtime_val_t *a, wasmtime_val_t *r) {
+static void gpu_shading_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)a;
-  GIVES_I32(1);                 // this host's GPU takes WGSL
+  GIVES_I32(gpu_shading());
 }
 
 // A frame. The app's is drawn: its records, and over them the pane, if
@@ -345,7 +345,7 @@ static void gpu_frame_(const wasmtime_val_t *a, wasmtime_val_t *r) {
 }
 
 // What a module does with buffers and textures of its own, with passes
-// onto them and with shaders that compute (own.c), in the app's layer.
+// onto them and with shaders that compute (own-webgpu.c), in the app's layer.
 #define APP gpu_layer(side ? "pane" : "app")
 #define OWN(name, does) \
   static void name(const wasmtime_val_t *a, wasmtime_val_t *r) { \
@@ -619,7 +619,7 @@ static const Hosted HOSTS[] = {
   { "host", "attention", host_attention },
   { "host", "pointer", host_pointer },
   { "host", "open", host_open },
-  { "gpu", "shading", gpu_shading },
+  { "gpu", "shading", gpu_shading_ },
   { "gpu", "submit", gpu_submit_ },
   { "gpu", "most-words", gpu_most },
   { "gpu", "frame", gpu_frame_ },
@@ -945,7 +945,7 @@ static bool run(const char *name) {
   }
   // the module's shaders, in the language that this host's GPU takes
   size_t length = 0;
-  const uint8_t *shaders = host_section(bytes, size, "wgsl", &length);
+  const uint8_t *shaders = host_section(bytes, size, gpu_section(), &length);
   if (shaders) gpu_shaders("app", (const char *)shaders, length);
   // one that is interruptible, as it says, runs in a thread of its own
   size_t marked = 0;
@@ -954,8 +954,8 @@ static bool run(const char *name) {
 
   if (names(app.module, "gpu", "submit") && !shaders) {
     fprintf(stderr, "ggg: %s can't run here: it draws, and has no shader in "
-            "WGSL, which this host takes: it was built for another host, or "
-            "for none.\n", name);
+            "a section \"%s\", which this host takes: it was built for "
+            "another host, or for none.\n", name, gpu_section());
     return false;
   }
   if (!host_made(app.module, HOSTS, sizeof HOSTS / sizeof HOSTS[0], NULL,
@@ -1050,7 +1050,9 @@ static void turn(void) {
   gpu_pump();
   Given one;
   while (own_given(&one)) {
-    if (one.of && !strcmp(one.of->name, "pane")) session_given(&one);
+    if (one.of && !strcmp(gpu_layer_name(one.of), "pane")) {
+      session_given(&one);
+    }
     else if (one.timed) call("timed", 2, (double)one.id, (double)one.ms);
     else if (give((const char *)one.bytes, one.size)) {
       call("read", 3, (double)one.id, (double)one.at, (double)(one.size / 4));
@@ -1454,6 +1456,8 @@ int main(int argc, char **argv) {
   bool hidden = option(&argc, argv, "--hidden", false);
   muted = option(&argc, argv, "--mute", false);
   const char *name = argc > 1 ? argv[1] : "demos";
+  // the modules that a host of SPIR-V runs are made beside the others
+  if (gpu_shading() == 2) snprintf(modules, sizeof modules, "out/spirv");
   // a module by its path is found where it is, and so are the apps
   // that it leaves for
   static char named[200];
@@ -1482,7 +1486,7 @@ int main(int argc, char **argv) {
   zoom = scale ? strtof(scale, NULL) : content > 0 ? content : 1;
   window = SDL_CreateWindow(
     name, (int)(w * zoom), (int)(h * zoom),
-    SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
+    SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | gpu_window()
     | (hidden ? SDL_WINDOW_HIDDEN : 0)
     | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
   if (!window) {
@@ -1491,21 +1495,9 @@ int main(int argc, char **argv) {
   }
   float density = SDL_GetWindowPixelDensity(window);
   if (!scale && density > 0) zoom = zoom / density;
-  SDL_PropertiesID has = SDL_GetWindowProperties(window);
-  void *display = SDL_GetPointerProperty(
-    has, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
-  uint64_t number = SDL_GetNumberProperty(
-    has, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
-  void *surface = NULL;
-  if (!display) {
-    display = SDL_GetPointerProperty(
-      has, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
-    surface = SDL_GetPointerProperty(
-      has, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
-  }
   int pw, ph;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
-  if (!display || !gpu_begin(display, number, surface, pw, ph)) {
+  if (!gpu_begin(window, pw, ph)) {
     fprintf(stderr, "ggg: there is no GPU to draw with here\n");
     return 1;
   }

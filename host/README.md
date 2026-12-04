@@ -43,6 +43,8 @@ A folder for each host, and folders for what several share:
   the command line.
 - **A program of Linux's own, with no JavaScript** (`c/`): works on
   Linux. Everything a browser runs. Not written for a Mac.
+- **The same program with no compiler of WGSL in it**, on Vulkan
+  itself (`c/`): works on Linux, but for what a session draws.
 - **An iPhone's app, an Android's**: planned.
 
 ## A browser
@@ -331,6 +333,86 @@ What is known of it, and what is not:
   not written.
 - The keys and the mouse were tried by events that a test makes as
   SDL would, and not yet by a hand; nor has anyone listened to it.
+
+## The same program, with no compiler of WGSL in it
+
+*Works on Linux, where it was tried: the same machine. All the demos
+run; in the console, what a session draws does not. `host/c/`.*
+
+Almost all of `out/ggg` is Dawn, and most of Dawn is its compiler of
+WGSL with what checks that compiler's work: some 9 of the program's 18
+megabytes, where the host's own code is a tenth of one. `out/ggg-vulkan`
+is the same host on Vulkan itself, with none of Dawn in it: 159
+kilobytes. Two of its files are other, `gpu-vulkan.c` and
+`own-vulkan.c`, in place of the two that speak to a WebGPU library;
+the window, the keys, the fonts, the sound, threads and the session
+are the same files.
+
+A Vulkan driver takes a shader in SPIR-V, and the compiler in schwa
+writes WGSL and nothing else. So a module's shaders are turned into
+SPIR-V as it is built, by tint, the compiler of WGSL that Dawn has,
+used as a tool on the machine that builds: the compiler in schwa is no
+larger for it, and a module for a browser is as it was.
+
+It needs what the program above needs, but for Dawn itself, of which
+only tint is used; and Vulkan's headers:
+
+- Debian and Ubuntu: `sudo apt install libvulkan-dev`, besides what
+  is said above.
+
+```bash
+./build spirv
+```
+
+```bash
+./build host-vulkan
+```
+
+```bash
+out/ggg-vulkan
+```
+
+`./build spirv` makes each app again in `out/spirv/`, with a section
+"spirv" in place of "wgsl" (`tools/spirv.mjs` says what is in it; tint
+is the one that Dawn was unpacked with, and `TINT` says where another
+is). `./build host-vulkan` makes the program, and `out/ggg-vulkan`
+runs the modules of `out/spirv/`, with the options and the keys that
+`out/ggg` has.
+
+What was measured, on 2026-12-04:
+
+- Every shader of the tree, 101 of them in 157 stages, was turned so,
+  and `spirv-val` took each as fit for Vulkan 1.1.
+- SPIR-V is larger: 3.7 times the WGSL's bytes, over the tree. A
+  game's module of 95 kilobytes, 19 of them WGSL, is 151 so.
+- A scene with depths and four samples to a pixel is drawn to the
+  byte as the host by Dawn draws it, and so is the demos' page; the
+  suite holds the first to that.
+- A step of the box of sand's cells takes the GPU 9 millionths of a
+  second here, and the box is drawn 62 times a second.
+
+What is known of it, and what is not:
+
+- What a session draws is not drawn: its compiler, in the app, writes
+  WGSL as it goes, and nothing here takes that. The console's own
+  screen is there, and what is typed is built and run. A writer of
+  SPIR-V in the compiler itself would be about as large as the one of
+  WGSL, which is 28 of every 100 bytes of the compiler's code; it is
+  not written.
+- It is plain where it could be clever. All that the GPU is asked is
+  waited for before the next thing is; and a module's buffers are in
+  memory of the card's own that the CPU reaches too, where a card has
+  that. Where a card has none, they are in the machine's, and what
+  the GPU reads of them it reads slowly: the box of sand's step was
+  11 thousandths of a second so.
+- Vulkan checks nothing that it is asked, unless its own checks are
+  installed (`sudo apt install vulkan-validationlayers`) and
+  `GGG_VALIDATE` is set. They were not installed here: what was
+  tried, was tried by what came out.
+- It needs Vulkan 1.3. Textures kept in blocks other than BC are not
+  named in it yet.
+- The lines of a shader that say something to its host are read
+  twice over, once in each pair of files: that is to be one file.
 
 ## An iPhone's app, an Android's
 

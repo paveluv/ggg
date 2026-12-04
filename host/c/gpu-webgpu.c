@@ -1,4 +1,4 @@
-// host/c/gpu.c - the GPU of the host in C: the device, the window's
+// host/c/gpu-webgpu.c - the GPU of the host in C: the device, the window's
 // surface, a module's shaders, and the frame that is drawn of its
 // records (gpu.h says how it is laid out). The shaders come with the
 // module, in WGSL, and the library takes them as they are.
@@ -14,7 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "gpu.h"
+#include <SDL3/SDL.h>
+#include "gpu-webgpu.h"
 #include "names.h"
 
 WGPUInstance gpu_instance;
@@ -161,12 +162,40 @@ static void configure(void) {
   wgpuSurfaceConfigure(surface, &to);
 }
 
+// This GPU takes a module's shaders in WGSL.
+int gpu_shading(void) {
+  return 1;
+}
+
+const char *gpu_section(void) {
+  return "wgsl";
+}
+
+uint64_t gpu_window(void) {
+  return 0;
+}
+
+const char *gpu_layer_name(const Layer *of) {
+  return of->name;
+}
+
 // Begins: a device with everything that the GPU has of what WebGPU
-// names, and the window's surface, of so many pixels. `display` and
-// `window` are X11's, or Wayland's if `wayland`. Returns whether there
-// is a GPU to draw with.
-bool gpu_begin(void *display, uint64_t window, void *wayland, uint32_t w,
-               uint32_t h) {
+// names, and the window's surface, of so many pixels: X11's, or
+// Wayland's. Returns whether there is a GPU to draw with.
+bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
+  SDL_PropertiesID its = SDL_GetWindowProperties(shown);
+  void *display = SDL_GetPointerProperty(
+    its, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+  uint64_t window = SDL_GetNumberProperty(
+    its, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+  void *wayland = NULL;
+  if (!display) {
+    display = SDL_GetPointerProperty(
+      its, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+    wayland = SDL_GetPointerProperty(
+      its, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+  }
+  if (!display) return false;
   WGPUInstanceDescriptor at = { 0 };
   gpu_instance = wgpuCreateInstance(&at);
   WGPUSurfaceSourceXlibWindow x11 = { 0 };

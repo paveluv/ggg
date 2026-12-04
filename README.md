@@ -130,6 +130,18 @@ unpacked where [host/README.md](host/README.md) says:
 out/ggg tailwind
 ```
 
+The same program is made on Vulkan itself too, with no compiler of
+WGSL in it: 159 kilobytes where the other is 18 megabytes. A module's
+shaders are made SPIR-V for it as the module is built, by a tool, and
+the compiler in schwa is as it was. It runs all the demos, but in the
+console what a session draws:
+
+```bash
+./build spirv
+./build host-vulkan
+out/ggg-vulkan tailwind
+```
+
 ### The demos
 
 What follows says `?app=name`, as a page is asked for a module; a
@@ -441,8 +453,10 @@ node tools/bench.mjs out/fireflies.wasm
   Node's, for what needs no screen. `c/`: a program that runs a
   module in a window with no JavaScript in it, by wasmtime, SDL3 and
   Dawn (`./build host`, then `out/ggg tailwind`; `window.c`, with
-  `gpu.c` and `own.c` for the GPU, `font.c`, `sound.c`, and
-  `session.c` for a session's pieces); and a
+  `gpu-webgpu.c` and `own-webgpu.c` for the GPU, `font.c`,
+  `sound.c`, and `session.c` for a session's pieces), or on Vulkan
+  itself with no compiler of WGSL in it (`./build host-vulkan`;
+  `gpu-vulkan.c` and `own-vulkan.c` in place of those two); and a
   command-line program's host, where it is made a binary
   (`program.c`). [host/README.md](host/README.md) is the guide to
   every way of running a module, with what each needs installed, and

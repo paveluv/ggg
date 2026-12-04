@@ -1,10 +1,11 @@
-// host/c/gpu.h - what the host in C has of the GPU, between the files
-// that make it up: gpu.c, which has the device, the window's surface,
-// a module's shaders and the frame that is drawn of its records; and
-// own.c, which has what a module does with buffers and textures of its
-// own, with passes onto them, and with shaders that compute
-// (ggg/gpu.schwa). It is the host in JavaScript again (host/js/ggg.js),
-// said in C to a library that is WebGPU: Dawn.
+// host/c/gpu.h - what the host in C asks of its GPU, whichever library
+// that is by: a module's shaders, the frame that is drawn of its
+// records, and what a module does with buffers and textures of its
+// own, with passes onto them and with shaders that compute
+// (ggg/gpu.schwa). Two say it: gpu-webgpu.c and own-webgpu.c, to a
+// library that is WebGPU, which takes a module's shaders in WGSL; and
+// gpu-vulkan.c and own-vulkan.c, to Vulkan itself, which takes them in
+// SPIR-V. A program has one of the two.
 //
 // A frame is drawn in layers, one over another: an app's own frame is
 // one, and what an app shows of something else is another. Each layer
@@ -13,87 +14,15 @@
 #ifndef GGG_GPU_H
 #define GGG_GPU_H
 
-#include <webgpu/webgpu.h>
 #include "host.h"
 
-typedef struct { const char *name; uint32_t value; } Name;
+struct SDL_Window;
 
-// A buffer or a texture of a module's own, by the number it has there.
-typedef struct {
-  WGPUBuffer buffer;
-  uint64_t size;
-  WGPUTexture texture;
-  WGPUTextureFormat format;
-  uint32_t samples, w, h, deep, levels;
-} Own;
+// A layer of the frame, by its name: "app", or "pane".
+typedef struct Layer Layer;
 
-// A memory that a shader goes to, where the shader has it bound: a
-// buffer, by its name; a texture, as the shader sees it; or how a
-// texture is sampled.
-typedef struct {
-  uint32_t binding;
-  char name[48];
-  uint64_t size;                // of one that is uniform, or 0
-  char view[48];                // of a texture, or ""
-  bool storage;
-  bool sampler;
-  char words[80];
-} Memory;
-
-// A buffer that a shader's corners are read from.
-typedef struct {
-  char name[48];
-  uint64_t stride;
-  bool instances;
-  WGPUVertexAttribute attributes[16];
-  size_t count;
-} Corners;
-
-// What a shader that draws says of how what it draws is put on what it
-// is drawn on (ggg/gpu.schwa; the lines "//! draw ..." of its text).
-typedef struct {
-  uint32_t corners;
-  WGPUPrimitiveTopology topology;
-  bool blends;
-  WGPUBlendState blend;
-  bool depth, depthWrite;
-  WGPUCompareFunction depthCompare;
-  WGPUCullMode cull;
-  WGPUFrontFace front;
-  bool stencil, stencilBackSaid, masked, biased;
-  WGPUStencilFaceState stencilFront, stencilBack;
-  uint32_t masks[2];
-  float bias[3];
-  WGPUColorWriteMask write;
-  bool coverage, unclipped;
-  Corners buffers[4];
-  int nbuffers;
-  uint32_t targets;
-  struct { char param[48]; uint32_t at; } attributes[16];
-  int nattributes;
-} Said;
-
-// A shader's pipeline for what it is drawn on, with its bindings.
-typedef struct {
-  char key[200];
-  WGPURenderPipeline pipeline;
-  WGPUBindGroup group;
-} Pipe;
-
-typedef struct {
-  bool there, broken, computes;
-  WGPUShaderModule module;
-  Said said;
-  Memory memories[16];
-  int nmemories;
-  Pipe pipes[8];
-  int npipes;
-  WGPUComputePipeline compute;
-  WGPUBindGroup computeGroup;
-  WGPUBuffer with, grid;        // a run's four numbers, its grid's size
-  uint32_t group[3];
-  bool timed;
-} Shader;
+#define SHADERS 64
+#define DRAWS 256
 
 // What a draw says: so many things of so many corners, numbered by a
 // buffer's words or from 0, or as many as a buffer says; or what the
@@ -106,37 +35,6 @@ typedef struct {
   float box[4];
   uint32_t number;
 } Draw;
-
-typedef struct {
-  struct { uint32_t id, layer, level; } colors[8];
-  int ncolors;
-  uint32_t depth, resolve;
-  int32_t clear;
-  Draw draws[256];
-  int ndraws;
-} Pass;
-
-#define SHADERS 64
-#define DRAWS 256
-
-typedef struct {
-  char name[16];
-  WGPUBuffer screen, atlas, records, extras;
-  uint64_t recordsSize, extrasSize;
-  Own *owns;                    // by number
-  uint32_t nowns;
-  struct { char name[48]; uint32_t id; } bound[32];
-  int nbound;
-  Shader shaders[SHADERS];
-  uint32_t shader;              // the one its records are drawn by
-  uint32_t count;               // the records it has
-  Draw asked[DRAWS], drawing[DRAWS];
-  int nasked, ndrawing;
-  struct { uint32_t id; int32_t x, y; } keeps[16];
-  int nkeeps;
-  Pass pass;
-  bool passing;
-} Layer;
 
 // One layer of a frame: its records and extras as the module wrote
 // them, by the shader of that number; the rows of its glyph atlas that
@@ -157,32 +55,9 @@ typedef struct {
 // How the frame on the screen is drawn, as its app says.
 typedef struct { uint32_t samples; bool depth; } Framing;
 
-extern WGPUInstance gpu_instance;
-extern WGPUDevice gpu_device;
-extern WGPUQueue gpu_queue;
-extern WGPUTextureFormat gpu_format;    // of the frame on the screen
 extern Framing gpu_framing;
 extern uint32_t gpu_made, gpu_refused;  // shaders given, and refused
-
-// gpu.c
-uint32_t gpu_named(const Name *names, const char *word, uint32_t otherwise);
-WGPUTextureFormat gpu_format_named(const char *word);
-const char *gpu_format_name(WGPUTextureFormat format);
-WGPUStringView gpu_text(const char *text);
-void gpu_pump(void);
-Layer *gpu_layer(const char *name);
-Own *gpu_own(Layer *of, uint32_t id);
-void gpu_unbound(Layer *of);
-WGPURenderPipeline gpu_pipeline(Shader *by, const WGPUTextureFormat *formats,
-                                size_t nformats, WGPUTextureFormat depth,
-                                uint32_t samples, Pipe **pipe);
-WGPUBindGroup gpu_bound(Layer *of, Shader *by, Pipe *pipe);
-WGPUSampler gpu_sampler(const char *words);
-void gpu_drawn(WGPURenderPassEncoder pass, Layer *of, Shader *own,
-               const Draw *d);
-bool gpu_refused_since(void (*made)(void *), void *with, char *why,
-                       size_t room);
-void gpu_fail(const char *why, const char *what);
+extern uint32_t gpu_frames, gpu_records;        // drawn; of the last
 
 // What has come back for a module of what it asked of the GPU: the
 // bytes of a buffer or of a texture's level, by its number and where
@@ -197,7 +72,7 @@ typedef struct {
   float ms;
 } Given;
 
-// own.c
+// own-webgpu.c
 bool own_given(Given *one);
 void own_left(void);
 uint32_t own_buffer(Layer *of, uint32_t words);
@@ -243,20 +118,27 @@ void session_fresh(uint32_t shader, const uint8_t *records, uint32_t count,
                    const uint8_t *extras, uint32_t words);
 bool session_sheet(Sheet *sheet);
 
-// what the rest of the host asks of gpu.c
-extern uint32_t gpu_frames, gpu_records;
-bool gpu_begin(void *display, uint64_t window, void *wayland, uint32_t w,
-               uint32_t h);
+// The language that this GPU takes a shader in, as a module that has a
+// compiler in it is told (ggg/host.schwa): 1 is WGSL, 2 SPIR-V. And the
+// name of the section of a module that has its shaders so.
+int gpu_shading(void);
+const char *gpu_section(void);
+
+// What SDL is to know of the window as it makes it, for this GPU.
+uint64_t gpu_window(void);
+
+bool gpu_begin(struct SDL_Window *window, uint32_t w, uint32_t h);
 void gpu_resize(uint32_t w, uint32_t h);
 void gpu_left(void);
 void gpu_end(void);
+void gpu_pump(void);
 uint32_t gpu_most_words(void);
+void gpu_fail(const char *why, const char *what);
 const char *gpu_failed(void);
+Layer *gpu_layer(const char *name);
+const char *gpu_layer_name(const Layer *of);
 void gpu_shaders(const char *layer, const char *text, size_t length);
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear);
-bool gpu_submit(uint32_t shader, const uint8_t *records, uint32_t count,
-                const uint8_t *extras, uint32_t words, uint32_t clear,
-                const uint8_t *coverage, uint32_t from, uint32_t rows);
 void gpu_read(void (*to)(uint32_t w, uint32_t h, const uint8_t *pixels));
 
 #endif

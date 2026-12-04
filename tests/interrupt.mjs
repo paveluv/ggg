@@ -11,6 +11,13 @@ import { spawn } from 'node:child_process';
 const fail = (said) => { console.log(`FAIL ${said}`); process.exit(1); };
 const repl = spawn(process.execPath, ['tools/repl.mjs', '(ggg base)'],
                    { stdio: ['pipe', 'pipe', 'inherit'] });
+// However this test ends, its session ends with it: one that was sent
+// a loop and never interrupted would go round for good, with nobody to
+// end it. So where the test fails, and where it is told to stop.
+process.on('exit', () => repl.kill('SIGKILL'));
+for (const told of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(told, () => process.exit(1));
+}
 let written = '';
 let waiting;                            // for a line to be written
 repl.stdout.on('data', (bytes) => {

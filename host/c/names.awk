@@ -4,7 +4,7 @@
 #   awk -f host/c/names.awk .../webgpu.h > names.h
 # A texture's format is "rgba8unorm-srgb" to a module and
 # WGPUTextureFormat_RGBA8UnormSrgb in the header: the same letters, once
-# the case and the dashes are gone (gpu.c looks a name up so).
+# the case and the dashes are gone (gpu-webgpu.c looks a name up so).
 BEGIN {
   split("TextureFormat VertexFormat BlendFactor BlendOperation " \
         "CompareFunction StencilOperation FeatureName " \

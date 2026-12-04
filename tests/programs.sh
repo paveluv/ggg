@@ -60,7 +60,11 @@
 #   the directory, a game heard, an app left for another and gone back
 #   to, threads, a test's own shaders, for what they say of the GPU,
 #   and the console: statements typed to it, one that never ends
-#   stopped, and what its session draws.
+#   stopped, and what its session draws;
+# - and where Vulkan's headers are too, the same host on Vulkan itself,
+#   with no compiler of WGSL in it: the apps made again with their
+#   shaders in SPIR-V, and run so; and a frame of it held to the other
+#   host's, byte for byte.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -554,4 +558,79 @@ and draws"
 else
   echo "the host in C was not tried: its libraries are not unpacked, or \
 there is no screen"
+fi
+
+# the same host on Vulkan itself (host/c/gpu-vulkan.c), where there are
+# Vulkan's headers too, and tint to make a module's WGSL SPIR-V of: a
+# program with no compiler of a shading language in it
+if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
+  && [ -x host/c/unpacked/dawn/bin/tint ] \
+  && pkg-config --exists vulkan sdl3 \
+  && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  ./build host-vulkan > /dev/null
+  for app in apps/demos games/tailwind apps/galaxy apps/sand; do
+    node tools/run.mjs out/schwac.wasm "$app.schwa" \
+      "out/$(basename "$app").wasm" wgsl > /dev/null
+  done
+  node tools/run.mjs out/schwac.wasm tests/meshes.schwa out/meshes.wasm \
+    wgsl > /dev/null
+  node tools/run.mjs out/schwac.wasm tests/solid.schwa out/solid.wasm \
+    wgsl > /dev/null
+  for name in demos tailwind galaxy sand meshes solid; do
+    node tools/spirv.mjs "out/$name.wasm" "out/spirv/$name.wasm" > /dev/null
+  done
+  # Runs an app in it, and says what it said; fails if it stopped, or a
+  # shader of it was not taken.
+  vulkaned() {
+    said="$(out/ggg-vulkan "$@" --hidden --mute 2>&1)" || {
+      echo "FAIL the host on Vulkan, at $1:"
+      echo "$said" | head -8
+      exit 1
+    }
+  }
+  vulkaned demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
+  if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
+    echo "FAIL the host on Vulkan: a game that is left for is not heard: $said"
+    exit 1
+  fi
+  vulkaned demos --ms 500 --do click:480:218,wait:900,back,wait:700
+  if echo "$said" | grep -q '"sound"'; then
+    echo "FAIL the host on Vulkan: nothing was gone back to: $said"
+    exit 1
+  fi
+  vulkaned galaxy --ms 2000
+  if ! echo "$said" | grep -q "^galaxy: [0-9]* threads"; then
+    echo "FAIL the host on Vulkan: an app's threads: $said"
+    exit 1
+  fi
+  vulkaned sand --ms 1500
+  vulkaned meshes --ms 3000
+  for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+    "counted 128" "image 4 4" "texel -16744193" "timed 1 1"; do
+    if ! echo "$said" | grep -q "^$line\$"; then
+      echo "FAIL the host on Vulkan: meshes was to say: $line"
+      echo "$said" | head -10
+      exit 1
+    fi
+  done
+  # a scene with depths and four samples to a pixel, which stands still:
+  # the frame is the one that the host by Dawn draws, where that host
+  # is, to the byte
+  vulkaned solid --ms 1200 --shot out/solid-vulkan.png
+  if [ -x out/ggg ]; then
+    out/ggg solid --hidden --mute --ms 1200 --shot out/solid-dawn.png \
+      > /dev/null 2>&1
+    if ! cmp -s out/solid-vulkan.png out/solid-dawn.png; then
+      echo "FAIL the host on Vulkan draws another frame than the host by \
+Dawn: out/solid-vulkan.png, out/solid-dawn.png"
+      exit 1
+    fi
+  fi
+  echo "the same host on Vulkan itself, with no compiler of WGSL in it, \
+runs the apps of their SPIR-V, and draws a frame as the host by Dawn does, \
+to the byte"
+else
+  echo "the host on Vulkan was not tried: Vulkan's headers, tint or a \
+screen is missing"
 fi

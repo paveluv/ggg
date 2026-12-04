@@ -18,6 +18,13 @@
 #   ./build host         the host in C, out/ggg: a program that runs a
 #                        module in a window, with no JavaScript in it
 #                        (host/README.md says what it needs)
+#   ./build host-vulkan  the same host on Vulkan itself, out/ggg-vulkan,
+#                        with no compiler of WGSL in it: it runs the
+#                        modules that ./build spirv makes
+#   ./build spirv        the apps and the games, and then each again
+#                        with its shaders in SPIR-V, in out/spirv/, for
+#                        a host that has no compiler of WGSL in it
+#                        (tools/spirv.mjs)
 #
 # The compiler is schwa's own (schwa/), a program that Node runs. Chez
 # builds it the first time, and again when its sources change; the
@@ -202,8 +209,8 @@ finds not all of them"
     # the names that a module says of the GPU's things, from the
     # library's own header
     awk -f host/c/names.awk "$dawn/include/dawn/webgpu.h" > out/host/names.h
-    for file in host/c/gpu.c host/c/own.c host/c/font.c host/c/sound.c \
-      host/c/session.c host/c/window.c; do
+    for file in host/c/gpu-webgpu.c host/c/own-webgpu.c host/c/font.c \
+      host/c/sound.c host/c/session.c host/c/window.c; do
       gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation -Iout/host \
         "-I$dawn/include" "-I$wasmtime/include" \
         $(pkg-config --cflags $packages) \
@@ -211,12 +218,37 @@ finds not all of them"
     done
     # Dawn is C++, and so its library is linked as that is; wasmtime's
     # is found beside the program when it runs, where it was built
-    g++ out/host/gpu.o out/host/own.o out/host/font.o out/host/sound.o \
-      out/host/session.o out/host/window.o "$dawn_lib" \
+    g++ out/host/gpu-webgpu.o out/host/own-webgpu.o out/host/font.o \
+      out/host/sound.o out/host/session.o out/host/window.o "$dawn_lib" \
       "-L$wasmtime/lib" -lwasmtime \
       "-Wl,-rpath,$(cd "$wasmtime/lib" && pwd)" \
       $(pkg-config --libs $packages) -lpthread -ldl -lm -o out/ggg
     echo "out/ggg: $(wc -c < out/ggg) bytes" ;;
+  host-vulkan)
+    wasmtime="${WASMTIME:-host/c/unpacked/wasmtime}"
+    [ -e "$wasmtime/include/wasmtime.h" ] ||
+      host_needs "wasmtime's library for C, and there is none at $wasmtime"
+    packages="sdl3 freetype2 fontconfig libpng vulkan"
+    pkg-config --exists $packages ||
+      host_needs "SDL3, FreeType, fontconfig, libpng and Vulkan's headers \
+(libvulkan-dev), and pkg-config finds not all of them"
+    mkdir -p out/host-vulkan
+    for file in host/c/gpu-vulkan.c host/c/own-vulkan.c host/c/font.c \
+      host/c/sound.c host/c/session.c host/c/window.c; do
+      gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation \
+        "-I$wasmtime/include" $(pkg-config --cflags $packages) \
+        -c "$file" -o "out/host-vulkan/$(basename "$file" .c).o"
+    done
+    gcc out/host-vulkan/*.o "-L$wasmtime/lib" -lwasmtime \
+      "-Wl,-rpath,$(cd "$wasmtime/lib" && pwd)" \
+      $(pkg-config --libs $packages) -lpthread -ldl -lm -o out/ggg-vulkan
+    echo "out/ggg-vulkan: $(wc -c < out/ggg-vulkan) bytes" ;;
+  spirv)
+    "$0" all > /dev/null
+    for top in $(tops); do
+      name="$(basename "$top" .schwa)"
+      node tools/spirv.mjs "out/$name.wasm" "out/spirv/$name.wasm"
+    done ;;
   wat)
     for top in "apps/$2.schwa" "games/$2.schwa"; do
       if [ -e "$top" ]; then
