@@ -24,6 +24,11 @@
 ;;;
 ;;;   (sound-play (function instrument bell) numbers loud pan pitch)
 ;;;
+;;; A voice may be begun a while after it is said (sound-play-after):
+;;; the sound side counts that in frames, so notes that are said
+;;; together and are to follow one another do, to the frame, however
+;;; the game's own frames fall.
+;;;
 ;;; What the sound side must not do: wait. It has no heap (a heap has a
 ;;; lock) and no frame memory; what it keeps is in buffers. And it has
 ;;; no clock but the frames it has been asked for: it may be asked for
@@ -40,7 +45,7 @@
   (import (ggg base) (ggg math))
   (export
    ;; what the game side says
-   sound-play sound-set sound-stop sound-hush
+   sound-play sound-play-after sound-set sound-stop sound-hush
    sound-loud sound-pan sound-pitch
    ;; what an instrument is, and has
    instrument voice voice-released sound-numbers-bytes
@@ -63,7 +68,8 @@
 (layout voice
   [id i32]                              ; the game's number for it; 0: free
   [by i32]                              ; its instrument
-  [age i32]                             ; frames made of it so far
+  [age i32]                             ; frames made of it so far; below
+                                        ; 0: so many until it begins
   [flags i32]
   [loud f32]                            ; 1 is as the instrument makes it
   [pan f32]                             ; -1 left, 0 the middle, 1 right
@@ -99,7 +105,7 @@
   [loud f32]
   [pan f32]
   [pitch f32]
-  [spare i32]
+  [wait f32]                            ; seconds until it begins
   [numbers (bytes sound-numbers-bytes)])
 
 ;; A voice's number changed: `which` of its 24, or one of those below.
@@ -123,10 +129,12 @@
 (buffer saying (size-of said))
 (var said-last i32 0)
 
-;; Begins a voice: `by` is an instrument's value, `numbers` what it is
-;; to have, 96 bytes of floats, or 0 for all of them 0. Returns the
-;; voice's number, to change or stop it by, which is never 0.
-(func (sound-play [by i32] [numbers i32] [loud f32] [pan f32] [pitch f32])
+;; Begins a voice, `wait` seconds from when the sound side hears of
+;; it: `by` is an instrument's value, `numbers` what it is to have, 96
+;; bytes of floats, or 0 for all of them 0. Returns the voice's number,
+;; to change or stop it by, which is never 0.
+(func (sound-play-after [wait f32] [by i32] [numbers i32] [loud f32]
+                        [pan f32] [pitch f32])
   -> i32
   (inc! said-last)
   (when (= said-last 0) (inc! said-last))
@@ -137,11 +145,17 @@
   (set! (said.loud saying) loud)
   (set! (said.pan saying) pan)
   (set! (said.pitch saying) pitch)
+  (set! (said.wait saying) wait)
   (if numbers
       (memory.copy (said.numbers saying) numbers sound-numbers-bytes)
       (memory.fill (said.numbers saying) 0 sound-numbers-bytes))
   (host-sound-send saying (size-of said))
   said-last)
+
+;; And at once.
+(func (sound-play [by i32] [numbers i32] [loud f32] [pan f32] [pitch f32])
+  -> i32
+  (sound-play-after 0.0 by numbers loud pan pitch))
 
 ;; Changes a number of a voice as it is heard: one of its 24, counted
 ;; from 0, or sound-loud, sound-pan, sound-pitch. A voice that is over
@@ -196,8 +210,9 @@
         (when (> (voice.age v) (voice.age oldest)) (set! oldest v))))
     oldest))
 
-;; Does what a record says.
-(func (hear! [r i32])
+;; Does what a record says. A voice that is to begin in a while has
+;; that many frames for its age, below 0: a minute of them at the most.
+(func (hear! [r i32] [rate f32])
   (case (said.kind r)
     [(said-play)
      (let ([v (voice-room)])
@@ -207,6 +222,8 @@
        (set! (voice.loud v) (said.loud r))
        (set! (voice.pan v) (said.pan r))
        (set! (voice.pitch v) (said.pitch r))
+       (set! (voice.age v)
+             (- 0 (i32 (* (clamp (said.wait r) 0.0 60.0) rate))))
        (memory.copy (voice.numbers v) (said.numbers r) sound-numbers-bytes)
        (voice-sides! v))]
     [(said-set)
@@ -245,7 +262,7 @@
     (set! heard-bytes (+ heard-bytes bytes))
     at))
 
-(func (hear-all!)
+(func (hear-all! [rate f32])
   (let ([at 0])
     (while (<= (+ at (size-of said-number)) heard-bytes)
       (let ([r (+ heard at)]
@@ -257,7 +274,7 @@
             (else
              (when (or (!= (said.kind r) said-play)
                        (>= bytes (size-of said)))
-               (hear! r))
+               (hear! r rate))
              (set! at (+ at bytes)))))))
   (set! heard-bytes 0))
 
@@ -269,7 +286,7 @@
 ;; floats each, left and right, every voice added. This is the module
 ;; as one source; nothing here keeps the sum within 1.
 (func (sound-source! [out i32] [frames i32] [rate f32])
-  (hear-all!)
+  (hear-all! rate)
   (let ([done 0])
     (while (< done frames)
       (let ([n (min sound-chunk (- frames done))]
@@ -278,17 +295,24 @@
         (for (k 0 sound-voices)
           (let ([v (+ voices (shl k 8))])
             (when (voice.id v)
-              (let ([on (instrument (voice.by v) v mono n rate)]
-                    [left (voice.left v)]
-                    [right (voice.right v)])
-                (for (i 0 n)
-                  (let ([x (f32.load (+ mono (shl i 2)))]
-                        [at (+ to (shl i 3))])
-                    (set! (f32.load at) (+ (f32.load at) (* x left)))
-                    (set! (f32.load offset=4 at)
-                          (+ (f32.load offset=4 at) (* x right)))))
-                (set! (voice.age v) (+ (voice.age v) n))
-                (unless on (set! (voice.id v) 0))))))
+              ;; the frames of this chunk before the voice begins
+              (let ([age (voice.age v)]
+                    [wait (if (< age 0) (min n (- 0 age)) 0)])
+                (set! (voice.age v) (+ age wait))
+                (when (< wait n)
+                  (let ([on (instrument (voice.by v) v
+                                        (+ mono (shl wait 2)) (- n wait)
+                                        rate)]
+                        [left (voice.left v)]
+                        [right (voice.right v)])
+                    (for (i wait n)
+                      (let ([x (f32.load (+ mono (shl i 2)))]
+                            [at (+ to (shl i 3))])
+                        (set! (f32.load at) (+ (f32.load at) (* x left)))
+                        (set! (f32.load offset=4 at)
+                              (+ (f32.load offset=4 at) (* x right)))))
+                    (set! (voice.age v) (+ (voice.age v) (- n wait)))
+                    (unless on (set! (voice.id v) 0))))))))
         (set! done (+ done n))))))
 
 ;; The guard: what goes to a device is within 1 and -1. It follows how

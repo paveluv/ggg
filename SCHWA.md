@@ -513,6 +513,8 @@ with the instrument of `ggg/arcade.schwa`:
          [release 0.16] [slide -6.0])   ; once, in app-init
 (arcade-play zap)                       ; half as loud as can be, middle
 (arcade-play-at zap loud pan pitch)     ; pan -1 to 1; pitch: times its own
+(arcade-play-after 0.09 zap loud pan pitch)   ; in 0.09 seconds, to the
+                                        ; frame: for notes in a row
 (let ([id (arcade-play-at hum 0.6 0.0 1.0)])   ; hum has [hold -1.0]
   (sound-set id sound-pitch 1.5)        ; also sound-loud, sound-pan
   (arcade-set! id low-pass 900.0)       ; any field, as it is heard
@@ -535,6 +537,7 @@ An instrument of your own is a function of the kind `instrument`:
   ;; voice's end; returns whether the voice goes on
   ...)
 (sound-play (function instrument bell) numbers loud pan pitch)
+(sound-play-after wait (function instrument bell) numbers loud pan pitch)
 ```
 
 `(voice.numbers v)` is the 96 bytes it was played with, `(voice.state
@@ -545,7 +548,8 @@ stopped. Shapes take a place in the turn, 0 up to 1, and the turns to
 a frame: `(wave-sine p)`, `(wave-triangle p)`, `(wave-saw p dt)`,
 `(wave-square p dt duty)`; `(noise! at)`; a `filter` with
 `filter-tune!`, `filter-low`, `filter-high`. Read `arcade-voice`
-first.
+first, and `ff-cricket` of `games/fireflies.schwa`: a small one of a
+game's own, a voice that goes on and keeps its own time.
 
 The module is instantiated twice: the game calls `sound-play` in one
 instance, and instruments run in the other, on the device's thread,

@@ -93,6 +93,14 @@ defines a function of the session's own.
 
 `?app=fireflies` is a game, which begins as it opens: the mouse or the
 arrow keys move the jar, and the moths set out when it is first moved.
+It is heard, once a key or the button is pressed: a catch rings, a note
+higher for each firefly in the jar; a level begins with four notes
+going up; wings are heard as the moths set out; a moth knocks on the
+glass, which rings; and the jar breaks with a crash and its pieces.
+Under it all is the meadow: three crickets, each in its place with a
+song of its own, and the air over the grass, which swells and dies as
+a breeze does. The crash startles the crickets, and they begin again
+one by one.
 
 `?app=galaxy` is six thousand bodies that pull on one another, their
 pulls worked out as vectors and shared out among threads: as many as
@@ -437,9 +445,9 @@ happens to have the name doesn't become the hook; and a second `impl`
 says where the first is.
 
 A module holds only what its exports to the host reach. Fireflies is
-36.4 KB, 19.3 KB of which is its shader as the compiler writes it in
-WGSL, and a frame costs it about 60 microseconds on the CPU, the
-host's calls to the GPU included.
+46.2 KB, 19.3 KB of which is its shader as the compiler writes it in
+WGSL and 9.5 KB what it is heard by, and a frame costs it about 60
+microseconds on the CPU, the host's calls to the GPU included.
 
 ## Schwa
 
@@ -1600,6 +1608,10 @@ dulls it, one that thins it, and how wide a square is. What is left at
 0 does nothing. `arcade-play-at` says how loud, where between the two
 ears and at how many times its pitch; and a sound that is held goes on
 until `sound-stop`, with `sound-set` changing any of it as it is heard.
+`arcade-play-after` begins one a while from now, which the sound side
+counts in frames: notes that are said together, each with its wait,
+follow one another to the frame, however the game's frames fall. A
+level of Fireflies begins with four such notes.
 
 **Two sides.** A device takes samples when it wants them, some
 hundreds of times a second, and can't be kept waiting; a frame comes
@@ -1620,7 +1632,10 @@ what it likes in the voice's state, and is made of the library's
 shapes: `wave-sine`, `wave-triangle`, `wave-saw` and `wave-square`
 (the last two with their steps rounded, so that a high note is clean),
 `noise!`, and a filter that rings. `ggg/arcade.schwa` is the one to
-read before writing another.
+read before writing another; and `ff-cricket` of
+`games/fireflies.schwa` is a game's own, a small one: a voice that
+goes on, keeps its own time in frames, and has chances of its own, so
+that a cricket chirps on while the game's frames stall.
 
 **What the sound side may not do** is wait: it has no heap, which has
 a lock, and no frame memory; what it keeps is in buffers. It has no
@@ -1644,6 +1659,12 @@ the device is asked for then; and a page that is hidden is not heard.
 Node has no device, and a module is both of its own sides there: so
 sound is tested as numbers, exactly (`tests/sound.schwa`: a pitch is
 how often a wave rises through 0, and a sound that is over is zeros).
+And a game is played there for what it says: `tests/fireflies.mjs`
+steps Fireflies a frame at a time, with a jar that is still and then
+moved, and reads each sound as it is said, in its order. The module
+is two instances there, as in a browser, the game and its sound side;
+and a cricket is heard alone, by a third, for its pulses to a chirp,
+its note and its rests.
 
 Making the frames is cheap. A block of 128 lasts 2667 millionths of a
 second, and 32 voices take 24 to 35 of those in Node (45 to 56 in the
@@ -1747,6 +1768,8 @@ changes, so that schwa can keep up.
 - There is one app per module and no windows.
 - A key is told as it goes down and as it repeats, and not as it comes
   up: a note can't be held by a key.
+- Of more than 32 voices at once the oldest is cut short, and a voice
+  that is to last, as a cricket's is, is the oldest there is.
 - Sound is effects, with no music yet; in a browser only, and not
   tried in Safari, or of an app that runs in a thread of its own. What
   it is like to the ear only its checks tell, made by hand.

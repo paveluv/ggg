@@ -40,6 +40,10 @@
 #   does with the shaders that a session gives it: only those that are
 #   another are made again, and one that the GPU refuses leaves what
 #   was drawing as it drew (tests/rewrite.js);
+# - a game is played for what it says is to be heard: its meadow, a
+#   catch, a level, the moths, a crack, the jar's breaking, each in its
+#   turn and within 1; the module is two instances there, the game and
+#   its sound side, as in a browser (tests/fireflies.mjs);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -223,6 +227,12 @@ node tests/flock.mjs out/flock.wasm
 node tools/run.mjs out/schwac.wasm apps/boids.schwa out/boids.wasm wgsl \
   > /dev/null
 node tests/flock-clock.mjs out/boids.wasm
+
+# Fireflies as it is heard: the game played on a clock of its own, with
+# what it says is to be heard read as it goes by, and made into frames
+node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
+  out/fireflies-heard.wasm > /dev/null
+node tests/fireflies.mjs out/fireflies-heard.wasm
 if command -v chromium > /dev/null; then
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null

@@ -16,7 +16,7 @@
   (layer 40)
   (import (ggg base) (ggg math) (ggg sound))
   (export arcade arcade! arcade-set! arcade-voice arcade-play
-          arcade-play-at
+          arcade-play-at arcade-play-after
           wave-is-square wave-is-saw wave-is-triangle wave-is-sine
           wave-is-noise))
 
@@ -59,14 +59,17 @@
 (macro (arcade-set! id field value)
   (sound-set id (shr (address-of (arcade.<field> 0)) 2) value))
 
-;; What a voice of it keeps.
+;; What a voice of it keeps: where it is, and how far what moves has
+;; moved from the sound's numbers. The numbers themselves are read as
+;; the frames are made, so one that is changed as the sound is heard
+;; is heard to change.
 (layout arcade-state
   [phase f32]                           ; where in its turn the wave is
   [bend f32]                            ; times its pitch, by now
-  [slide f32]                           ; octaves a second, by now
+  [slide f32]                           ; octaves a second more, by now
   [waver f32]                           ; where in its turn the vibrato is
-  [duty f32]
-  [cutoff f32]                          ; the low-pass's pitch, by now
+  [duty f32]                            ; a square's width more, by now
+  [cutoff f32]                          ; times the low-pass's pitch
   [low filter]
   [high filter]
   [seed i32]                            ; the noise's row
@@ -104,6 +107,9 @@
                         0.0)]
         [waver-step (* (arcade.vibrato-rate n) per)]
         [duty-step (* (arcade.duty-sweep n) per)]
+        [slide-from (arcade.slide n)]
+        [duty-from (if (> (arcade.duty n) 0.0) (arcade.duty n) 0.5)]
+        [low (arcade.low-pass n)]
         [again (i32 (* (arcade.again n) rate))]
         [low? (> (arcade.low-pass n) 0.0)]
         [low-step (* (arcade.low-pass-sweep n) ln-2 per)]
@@ -124,9 +130,7 @@
         [made 0])
     (when (= age 0)
       (set! bend 1.0)
-      (set! slide (arcade.slide n))
-      (set! duty (if (> (arcade.duty n) 0.0) (arcade.duty n) 0.5))
-      (set! cutoff (arcade.low-pass n))
+      (set! cutoff 1.0)
       (set! held (noise! (address-of (arcade-state.seed s))))
       (when high?
         (filter-tune! (arcade-state.high s) (arcade.high-pass n) 0.0 rate)))
@@ -148,7 +152,7 @@
           (when (and again (>= since again))
             (set! since 0)
             (set! bend 1.0)
-            (set! slide (arcade.slide n)))
+            (set! slide 0.0))
           (when (and (= since jump-at) (> jump-at 0))
             (set! bend (* bend jump)))
           (let ([dt (min 0.45
@@ -159,13 +163,15 @@
                      [(wave-is-triangle) (wave-triangle phase)]
                      [(wave-is-sine) (wave-sine phase)]
                      [(wave-is-noise) held]
-                     [else (wave-square phase dt duty)])])
+                     [else (wave-square
+                            phase dt
+                            (clamp (+ duty-from duty) 0.02 0.98))])])
             ;; the filters; the low one is tuned again every 16 frames
             ;; as its pitch moves
             (when low?
               (when (= (bit-and age 15) 0)
-                (filter-tune! (arcade-state.low s) cutoff (arcade.ring n)
-                              rate))
+                (filter-tune! (arcade-state.low s) (* low cutoff)
+                              (arcade.ring n) rate))
               (set! x (filter-low (arcade-state.low s) x))
               (set! cutoff (+ cutoff (* cutoff low-step))))
             (when high?
@@ -179,9 +185,9 @@
             (set! waver (+ waver waver-step))
             (set! waver (- waver (floor waver)))
             ;; an octave a second is ln 2 times as much pitch a second
-            (set! bend (+ bend (* bend slide ln-2 per)))
+            (set! bend (+ bend (* bend (+ slide-from slide) ln-2 per)))
             (set! slide (+ slide slide-more))
-            (set! duty (clamp (+ duty duty-step) 0.02 0.98))
+            (set! duty (clamp (+ duty duty-step) -1.0 1.0))
             (inc! since)
             (inc! age)
             (inc! made)))))
@@ -208,3 +214,11 @@
 ;; many times its pitch.
 (func (arcade-play-at [sound i32] [loud f32] [pan f32] [pitch f32]) -> i32
   (sound-play (function instrument arcade-voice) sound loud pan pitch))
+
+;; And so many seconds from now: notes that are said together, each
+;; with its own wait, follow one another to the frame.
+(func (arcade-play-after [wait f32] [sound i32] [loud f32] [pan f32]
+                         [pitch f32])
+  -> i32
+  (sound-play-after wait (function instrument arcade-voice) sound loud
+                    pan pitch))

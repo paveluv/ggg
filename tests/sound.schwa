@@ -234,6 +234,32 @@
     (sound-set id sound-pitch 2.0)
     (listen! one second 128)
     (check (<= (abs (- (rises one second 8) 660)) 1))
+    ;; a square made narrow has less in it, and less of a square is
+    ;; below a pitch that is brought down: each is heard as it is
+    ;; changed
+    (arcade-set! id wave wave-is-square)
+    (arcade-set! id duty 0.5)
+    (sound-set id sound-pitch 1.0)
+    (listen! one 9600 128)
+    (check-near (loudness one 9600 8) (* 0.5 (sqrt 0.5)) 0.01)
+    (arcade-set! id duty 0.1)
+    (listen! one 9600 128)
+    (check (< (abs (- (rises one 9600 8) 66)) 2))
+    ;; a tenth of a turn at 1 and the rest at -1: 0.8 below the middle
+    (let ([sum 0.0])
+      (for (i 0 9600)
+        (set! sum (+ sum (f32.load (+ one (shl i 3))))))
+      (check-near (/ sum 9600.0) (* -0.8 0.5 (sqrt 0.5)) 0.01))
+    (arcade-set! id duty 0.5)
+    (arcade-set! id low-pass 3000.0)
+    (listen! one 9600 128)
+    (let ([open (loudness one 9600 8)])
+      (arcade-set! id low-pass 200.0)
+      (listen! one 9600 128)
+      (check (< (loudness one 9600 8) (* 0.6 open))))
+    (arcade-set! id wave wave-is-sine)
+    (arcade-set! id low-pass 0.0)
+    (sound-set id sound-pitch 2.0)
     (sound-set id sound-loud 0.25)
     (sound-set id sound-pan 1.0)
     (listen! one 4800 128)
@@ -291,6 +317,41 @@
   (listen! other 19200 1)
   (for (i 0 38400)
     (check (= (i32.load (+ one (shl i 2))) (i32.load (+ other (shl i 2)))))))
+
+(test after-a-while
+  (sound-reset!)
+  (tone! wave-is-saw 440.0 0.05)
+  (drop (arcade-play-at tone 0.5 0.3 1.0))
+  (listen! one 9600 128)
+  (sound-reset!)
+  (drop (arcade-play-after 0.1 tone 0.5 0.3 1.0))
+  (listen! other 14400 37)
+  ;; nothing for a tenth of a second, 4800 frames; and then the same
+  ;; as if it had been said then, to the bit
+  (check (= (loudest other 9600 4) 0.0))
+  (check (> (loudest (+ other (* 8 4800)) 9600 4) 0.1))
+  (for (i 0 19200)
+    (check (= (i32.load (+ one (shl i 2)))
+              (i32.load (+ other (shl (+ i 9600) 2))))))
+  ;; three short notes said at once, a tenth of a second apart: each
+  ;; begins on its frame, after a silence
+  (sound-reset!)
+  (tone! wave-is-square 880.0 0.02)
+  (arcade! tone [release 0.02])
+  (unroll (k 0 3)
+    (drop (arcade-play-after (* 0.1 k) tone 0.5 0.0 1.0)))
+  (listen! one 14400 128)
+  (unroll (k 0 3)
+    (check (> (loudest (+ one (* 8 4800 k)) 200 4) 0.3)))
+  (unroll (k 1 3)
+    (check (= (loudest (+ one (* 8 (- (* 4800 k) 100))) 100 4) 0.0)))
+  (check (= (voices-heard) 0))
+  ;; one that is stopped before it begins is never heard
+  (sound-reset!)
+  (sound-stop (arcade-play-after 0.05 tone 0.5 0.0 1.0))
+  (listen! one 9600 128)
+  (check (< (loudest one 19200 4) 0.001))
+  (check (= (voices-heard) 0)))
 
 (test more-than-there-are-voices
   (sound-reset!)
