@@ -24,8 +24,8 @@ Schevana's Fireflies, ported.
 
 ## Running
 
-Two things are needed to build, and one of two to run: a browser, or
-Node again.
+Two things are needed to build, and one of three to run: a browser,
+Node again, or a program in C with no JavaScript in it.
 
 ### To build
 
@@ -116,6 +116,19 @@ packages are the same and the driver is there; that was not tried.
 [host/README.md](host/README.md) has the rest: the options, what is
 known of this way and what is not, and the other ways of running a
 module.
+
+### To run with no JavaScript
+
+A program of the machine's own, in C: wasmtime runs the module, SDL3
+has the window and the sound device, and Dawn the GPU. It runs all the
+demos, the console with its compiler among them. With SDL3, FreeType,
+fontconfig and libpng by apt, and wasmtime's library and Dawn
+unpacked where [host/README.md](host/README.md) says:
+
+```bash
+./build host
+out/ggg tailwind
+```
 
 ### The demos
 
@@ -425,11 +438,15 @@ node tools/bench.mjs out/fireflies.wasm
   `ggg-sound.js` for a module's sound, in the thread that a browser's
   sound device calls. `node-sdl/`: a window under Node as that place,
   with no browser: `node host/node-sdl/run.mjs tailwind`. `node/`:
-  Node's, for what needs no screen. `c/`: a command-line program's,
-  where it is made a binary. [host/README.md](host/README.md) is the
-  guide to every way of running a module, with what each needs
-  installed, and to the ways that are planned: a program of Linux's
-  or a Mac's own, an iPhone's app and an Android's.
+  Node's, for what needs no screen. `c/`: a program that runs a
+  module in a window with no JavaScript in it, by wasmtime, SDL3 and
+  Dawn (`./build host`, then `out/ggg tailwind`; `window.c`, with
+  `gpu.c` and `own.c` for the GPU, `font.c`, `sound.c`, and
+  `session.c` for a session's pieces); and a
+  command-line program's host, where it is made a binary
+  (`program.c`). [host/README.md](host/README.md) is the guide to
+  every way of running a module, with what each needs installed, and
+  to the ways that are planned: an iPhone's app and an Android's.
 - `demo/`: a built copy of the host's page and the modules, to serve,
   with the libraries' sources, which the console's compiler reads.
 - `tests/`, `tools/`.

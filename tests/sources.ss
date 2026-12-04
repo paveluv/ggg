@@ -10,10 +10,11 @@
 (define most-columns 80)
 
 ;; The files and folders of the tree that are not its sources: what a
-;; build writes, a built module wherever it is kept, and a picture.
+;; build writes, what a host has had fetched for it (npm's packages, a
+;; library unpacked), a built module wherever it is kept, and a picture.
 (define (skipped? name)
   (or (char=? (string-ref name 0) #\.)
-      (member name '("out" "node_modules"))
+      (member name '("out" "node_modules" "unpacked"))
       (member (path-extension name) '("wasm" "png"))))
 
 ;; Returns the tree's source files under dir, as paths.

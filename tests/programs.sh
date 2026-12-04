@@ -54,7 +54,13 @@
 # - and where the host with a window and no browser has its packages
 #   (host/node-sdl/) and there is a screen, the apps are run there, in
 #   a window that is never shown and with nothing heard
-#   (tests/window.mjs).
+#   (tests/window.mjs);
+# - and where the host in C has its libraries unpacked (host/c/) and
+#   there is a screen, it is built, and runs the apps so too: a frame of
+#   the directory, a game heard, an app left for another and gone back
+#   to, threads, a test's own shaders, for what they say of the GPU,
+#   and the console: statements typed to it, one that never ends
+#   stopped, and what its session draws.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -467,4 +473,85 @@ if [ -d host/node-sdl/node_modules/@kmamal/sdl ] \
 else
   echo "no window was tried: host/node-sdl has no packages installed, \
 or there is no screen"
+fi
+
+# the host in C (host/c/), where its libraries are unpacked and there is
+# a screen: a program with no JavaScript in it, which runs a module in a
+# window; here one that is never shown, with nothing heard
+if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
+  && [ -e host/c/unpacked/dawn/include/webgpu/webgpu.h ] \
+  && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  ./build host > /dev/null
+  for app in apps/demos games/tailwind apps/galaxy apps/sand; do
+    node tools/run.mjs out/schwac.wasm "$app.schwa" \
+      "out/$(basename "$app").wasm" wgsl > /dev/null
+  done
+  node tools/run.mjs out/schwac.wasm tests/meshes.schwa out/meshes.wasm \
+    wgsl > /dev/null
+  node tools/run.mjs out/schwac.wasm apps/console.schwa \
+    out/console-shaded.wasm wgsl > /dev/null
+  # Runs an app in the host, and says what it said; fails if it stopped,
+  # or a shader of it was refused.
+  hosted() {
+    said="$(out/ggg "$@" --hidden --mute 2>&1)" || {
+      echo "FAIL the host in C, at $1:"
+      echo "$said" | grep -v "^Warning: max" | head -8
+      exit 1
+    }
+    said="$(echo "$said" | grep -v "^Warning: max")"
+  }
+  # the directory; a click on the second card, which is the game, and
+  # one that begins it: it is heard
+  hosted demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
+  if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
+    echo "FAIL the host in C: a game that is left for is not heard: $said"
+    exit 1
+  fi
+  # and back from it, to the directory, which has no sound
+  hosted demos --ms 500 --do click:480:218,wait:900,back,wait:700
+  if echo "$said" | grep -q '"sound"'; then
+    echo "FAIL the host in C: nothing was gone back to: $said"
+    exit 1
+  fi
+  # an app with threads, which says how many it runs
+  hosted galaxy --ms 2000
+  if ! echo "$said" | grep -q "^galaxy: [0-9]* threads"; then
+    echo "FAIL the host in C: an app's threads: $said"
+    exit 1
+  fi
+  # one that computes on the GPU, draws on textures and reads back
+  hosted sand --ms 1500
+  # and a test's own shaders, for what they say (tests/meshes.schwa)
+  hosted meshes --ms 3000
+  for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+    "counted 128" "image 4 4" "texel -16744193" "timed 1 1"; do
+    if ! echo "$said" | grep -q "^$line\$"; then
+      echo "FAIL the host in C: meshes was to say: $line"
+      echo "$said" | head -10
+      exit 1
+    fi
+  done
+  # the console, an app in a thread of its own with the compiler in it:
+  # statements typed to it are built and run; one that never ends is
+  # stopped by Escape, or the next would never be seen to; and what the
+  # session draws, all of its pane red, is on the screen
+  hosted console-shaded --scale 1 --ms 2500 --pixel 720:180 \
+    --shot out/host-console.png --do "type:(var turns i32 0),key:return,\
+wait:900,type:(func (spin) (loop again (inc! turns) (br again))),key:return,\
+wait:900,type:(spin),key:return,wait:1200,key:escape,wait:1000,\
+type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #xff0000))),\
+key:return,wait:2500"
+  if ! echo "$said" | grep -q "^pixel 255 0 0\$"; then
+    echo "FAIL the host in C: the console's session was to paint its pane:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  echo "the host in C runs the apps, with no JavaScript: a game heard, an \
+app left for another and gone back to, threads, what a GPU does with \
+buffers, textures and passes, and the console, whose session is stopped \
+and draws"
+else
+  echo "the host in C was not tried: its libraries are not unpacked, or \
+there is no screen"
 fi

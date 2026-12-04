@@ -29,7 +29,8 @@ A folder for each host, and folders for what several share:
 - `node-sdl/`: a window under Node as that place, by SDL and Dawn.
 - `node/`: Node's, with no screen: for tests, tools and programs of
   the command line.
-- `c/`: hosts in C. Now, the host of a command-line program that is
+- `c/`: hosts in C. A program that runs a module in a window, with
+  no JavaScript in it; and the host of a command-line program that is
   made a binary.
 
 ## The ways, at a glance
@@ -40,7 +41,8 @@ A folder for each host, and folders for what several share:
 - **Node, with no screen** (`node/`): works. Tests, tools, programs.
 - **A binary with no engine in it** (`c/`): works, for programs of
   the command line.
-- **A program of Linux's or a Mac's own**: planned.
+- **A program of Linux's own, with no JavaScript** (`c/`): works on
+  Linux. Everything a browser runs. Not written for a Mac.
 - **An iPhone's app, an Android's**: planned.
 
 ## A browser
@@ -236,27 +238,99 @@ What is known of it, and what is not:
   makes as SDL would, and not yet by a hand; nor has anyone listened
   to it.
 
-## A program of Linux's or a Mac's own
+## A program of Linux's own, with no JavaScript
 
-*Planned: nothing is built.*
+*Works on Linux, where it was tried: Debian 13, X11 by way of Wayland's
+XWayland, an NVIDIA card. All the demos run. Not written for a Mac yet.
+`host/c/`.*
 
-A host in C, with what Linux and a Mac share in `host/c/` and what
-each has of its own in a folder of its own:
+What it runs: a module in a window, by a program of the machine's own,
+`out/ggg`, with no JavaScript anywhere: apps and games, their shaders,
+threads, sound, the console with the compiler in it.
 
-- the module run by wasmtime, so that one program runs any module, the
-  console with its compiler among them; or made into C by `wasm2c`, so
-  that a game is one binary;
-- the GPU by wgpu-native or Dawn, which take WGSL and draw by Vulkan
-  on Linux and by Metal on a Mac;
-- a window, keys, the mouse and sound by SDL3;
-- fonts by FreeType and fontconfig on Linux, and a Mac's own on a Mac.
+What it is made of, each for what it alone does: wasmtime runs the
+module; SDL3 has the window, the keys, the mouse and the sound device;
+Dawn, the WebGPU of Chrome, has the GPU, and takes a module's shaders
+as they are, in WGSL; FreeType draws the glyphs of a font, and
+fontconfig finds the file of a family; libpng reads an image. The
+host itself is six files of C, which say again what the files of
+`host/js/` say in JavaScript.
 
-What it would need, as far as apt and brew have it:
+It needs a GPU with a driver for Vulkan, as the window under Node
+does, and:
 
-- Debian and Ubuntu: `apt install gcc libsdl3-dev libfreetype-dev
-  libfontconfig-dev`. wasmtime and wgpu-native are releases to unpack.
-- A Mac: `brew install sdl3 freetype wasmtime wabt`. wgpu-native is a
-  release to unpack.
+- Debian and Ubuntu: `sudo apt install gcc g++ pkg-config libsdl3-dev
+  libfreetype-dev libfontconfig-dev libpng-dev`. SDL3 is apt's on
+  Debian 13.
+- wasmtime's library for C and Dawn, which are not apt's: a file of
+  each project's releases, 16 and 26 megabytes, unpacked into
+  `host/c/unpacked/`, where they are 100 and 90. These are the two that
+  were tried:
+
+```bash
+mkdir -p host/c/unpacked/wasmtime host/c/unpacked/dawn
+```
+
+```bash
+at=https://github.com/bytecodealliance/wasmtime/releases/download
+curl -fsSL "$at/v51.0.1/wasmtime-v51.0.1-x86_64-linux-c-api.tar.xz" \
+  | tar -xJ --strip-components=1 -C host/c/unpacked/wasmtime
+```
+
+```bash
+at=https://github.com/google/dawn/releases/download/v20261203.214319
+file=Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-ubuntu-latest-Release
+curl -fsSL "$at/$file.tar.gz" \
+  | tar -xz --strip-components=1 -C host/c/unpacked/dawn
+```
+
+Then, from the tree's root:
+
+```bash
+./build host
+```
+
+```bash
+out/ggg
+```
+
+`./build host` makes `out/ggg`, of 18 megabytes, and says what it
+lacks if it can't; `WASMTIME` and `DAWN` say where the two libraries
+are, if not there. `out/ggg` opens the demos' window, and a module's
+name or its path opens that one, as `out/ggg tailwind`. The options
+and the keys are the window under Node's: `--size`, `--scale`,
+`--fullscreen`, `--mute`; Alt and the left arrow to go back, F11 to
+fill the screen, Control with C, X and V. An app is as large as in a
+page, by the desktop's scale, which SDL3 knows; and it is heard from
+the start.
+
+`./build test` builds it and tries it, where the libraries are
+unpacked and there is a screen: in a window that is never shown, with
+nothing heard (`--hidden`, and `--do`, `--ms` and `--shot`, which are
+as `host/node-sdl/shot.mjs` has them).
+
+What is known of it, and what is not:
+
+- An app that is interruptible, as the console is, runs in a thread of
+  its own, which has the GPU too; the window's thread has the keys.
+  What a session runs is not set aside for the screen, as it is in a
+  browser that can: the screen waits for it, and Escape or Control-G
+  stops it.
+- A window may be any size: Dawn itself, unlike the package that the
+  window under Node has it by, makes a window's surface again.
+- What is heard is made by the module's sound side in the thread
+  that SDL's device calls, as in a browser.
+- An app's threads are not ended when the app is left for another,
+  as a browser ends a page's: one that waits is left waiting until
+  the program ends.
+- Dawn has no releases but its builds of each night; the one named
+  above is the one that was tried. `out/ggg` finds wasmtime's library
+  where it was when the program was built.
+- The window is X11's, which under Wayland is XWayland's. A surface
+  of Wayland's own is written and was not tried; one of a Mac's is
+  not written.
+- The keys and the mouse were tried by events that a test makes as
+  SDL would, and not yet by a hand; nor has anyone listened to it.
 
 ## An iPhone's app, an Android's
 
@@ -287,6 +361,13 @@ Two ways for each, and the first is little work:
   (WebKitGTK) has no WebGPU.
 - **Dawn's own package for Node (`webgpu`).** It draws to no window:
   a frame would be read back and copied to one.
+- **wgpu-native in Dawn's place, in the host in C.** It was tried
+  beside Dawn: given every shader of the tree, 101 of them, Dawn took
+  all, and wgpu-native all but the one that needs `subgroups`, which
+  it has not; it has 14 of what WebGPU names beyond what every GPU
+  has, on the card they were tried on, where Dawn has 22. The host is
+  written to WebGPU's own header for C, which both keep to, so the
+  other is a small change away.
 
 ## What a host does
 

@@ -1,0 +1,1588 @@
+// host/c/window.c - the host in C for a module of the stack: a program of
+// the machine's own, with no JavaScript in it, that runs a module in a
+// window:
+//   out/ggg [app] [--size WxH] [--scale N] [--fullscreen] [--mute]
+// `app` is the name of a built module, out of out/, or the path of one;
+// the directory of them if none is named.
+//
+// wasmtime runs the module; SDL has the window, the keys, the mouse and
+// the sound device; a library that is WebGPU, Dawn, has the GPU, and
+// takes the module's shaders as they are, in WGSL (gpu.c); FreeType
+// draws the glyphs (font.c). This file gives the module what
+// ggg/host.schwa names and calls what ggg/shell.schwa exports, as the
+// host in JavaScript does (host/js/ggg.js); a function that it has none
+// of does nothing and returns 0.
+//
+// An app that is interruptible, as the console is, runs in a thread of
+// its own, which has the GPU too; the window's thread then only tells
+// it what the keys and the mouse do, and can stop what it runs. Such an
+// app may have a session in it, whose host is session.c.
+//
+// For a test: --hidden never shows the window; --do STEPS does things
+// with the keys and the mouse, as SDL would tell them (move:X:Y,
+// click:X:Y, right:X:Y, key:NAME, up:NAME, type:TEXT, wheel:DY,
+// wait:MS, resize:W:H, back); --ms N lets the app run so long first;
+// --shot FILE.png then writes the frame as a picture, --pixel X:Y says
+// the color of a place in it, and the program ends, saying what it
+// counted.
+
+#include <math.h>
+#include <png.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <SDL3/SDL.h>
+#include <wasmtime.h>
+#include "gpu.h"
+#include "host.h"
+
+// ---- the app: a module, and its instance
+
+static wasm_engine_t *engine;
+static SDL_Window *window;
+static float zoom = 1;          // SDL's units to one of the desktop's
+
+typedef struct {
+  Made made;                    // its instance, and the memory it has
+  wasmtime_store_t *store;
+  wasmtime_context_t *context;
+  wasmtime_module_t *module;
+  wasmtime_instance_t instance;
+  char name[200];
+  char stopped[300];            // why it stopped, if it has
+  bool drew;                    // the frame being made was drawn
+  char *offered;                // what a copy takes
+} App;
+
+static App app;
+
+// Whose code is calling the host: the app's, 0, or that of the session
+// which the app has, 1 (session.c). A session has a memory, a layer of
+// the frame and glyphs of its own.
+static _Thread_local int side;
+
+static uint8_t *memory(void) {
+  return side ? session_memory() : host_memory(&app.made);
+}
+
+// An app that is interruptible runs in a thread of its own, where it
+// can be long at a thing while the window goes on, and be stopped. That
+// thread has the app's instance and all of the GPU; the window's has
+// the keys and the mouse, and sends it what happens: each a call of
+// what the app exports, with its numbers, and a text if one is given
+// first.
+typedef struct {
+  char name[16];
+  int count;
+  double numbers[6];
+  char *text;
+  size_t length;
+} Sent;
+static bool apart;
+static SDL_Thread *apart_thread;
+static SDL_ThreadID apart_id;
+static SDL_Mutex *sending;
+static Sent sent[256];
+static int nsent;
+static bool apart_over;         // the thread is to end
+static int cursor;              // 1 to show the pointer, 2 to hide it
+static bool retitle;            // the window's title is to say more
+
+static const Hosted *const THREAD_HOSTS;
+static const size_t THREAD_HOSTS_COUNT;
+
+// A string in the module's memory: its length, then its UTF-8. The
+// bytes are copied out, and are the caller's to free.
+static char *string(uint32_t at) {
+  uint8_t *m = memory();
+  uint32_t length;
+  memcpy(&length, m + at, 4);
+  char *text = malloc((size_t)length + 1);
+  memcpy(text, m + at + 4, length);
+  text[length] = 0;
+  return text;
+}
+
+// The app has stopped: nothing of it is called from here on.
+static void stop(const char *reason) {
+  if (app.stopped[0]) return;
+  snprintf(app.stopped, sizeof app.stopped, "%s", reason);
+  fprintf(stderr, "ggg: the app stopped: %s\n", reason);
+  // whoever has the window says so, on its title
+  retitle = true;
+}
+
+static bool calling;            // the app's thread is in a call of the app's
+static bool turning;            // or sees to what the app asked its session
+
+// Calls what the app exports by a name, if it does, with numbers that
+// are made what the function takes, in the thread that has the app.
+// Returns whether it was called and came back; if it stops here, that
+// is said. Once the app has returned, what it asked of its session is
+// seen to.
+static bool called(const char *name, int count, const double *numbers) {
+  if (app.stopped[0] || !app.store) return false;
+  wasmtime_extern_t item;
+  if (!wasmtime_instance_export_get(app.context, &app.instance, name,
+                                    strlen(name), &item)
+      || item.kind != WASMTIME_EXTERN_FUNC) return false;
+  wasm_functype_t *type = wasmtime_func_type(app.context, &item.of.func);
+  const wasm_valtype_vec_t *takes = wasm_functype_params(type);
+  wasmtime_val_t args[8], results[4];
+  for (int k = 0; k < count && k < 8; k++) {
+    double number = numbers[k];
+    wasm_valkind_t kind = (size_t)k < takes->size
+      ? wasm_valtype_kind(takes->data[k]) : WASM_I32;
+    if (kind == WASM_F64) {
+      args[k].kind = WASMTIME_F64;
+      args[k].of.f64 = number;
+    } else if (kind == WASM_F32) {
+      args[k].kind = WASMTIME_F32;
+      args[k].of.f32 = (float)number;
+    } else if (kind == WASM_I64) {
+      args[k].kind = WASMTIME_I64;
+      args[k].of.i64 = (int64_t)number;
+    } else {
+      args[k].kind = WASMTIME_I32;
+      args[k].of.i32 = (int32_t)(int64_t)number;
+    }
+  }
+  size_t gives = wasm_functype_results(type)->size;
+  size_t wants = takes->size;
+  wasm_functype_delete(type);
+  wasm_trap_t *trap = NULL;
+  bool nested = calling;
+  int whose = side;
+  calling = true;
+  side = 0;
+  wasmtime_error_t *error = wasmtime_func_call(
+    app.context, &item.of.func, args, wants < 8 ? wants : 8, results,
+    gives < 4 ? gives : 4, &trap);
+  side = whose;
+  calling = nested;
+  if (error || trap) {
+    // a trap says what it is, as a read outside the memory does; what
+    // the module threw itself and nothing in it caught has no more to
+    // say
+    wasm_byte_vec_t said = { 0 };
+    if (trap) wasm_trap_message(trap, &said);
+    else wasmtime_error_message(error, &said);
+    char why[300];
+    snprintf(why, sizeof why, "%.*s", (int)said.size, said.data);
+    char *line = strchr(why, '\n');
+    if (line) *line = 0;
+    stop(why);
+    wasm_byte_vec_delete(&said);
+    if (trap) wasm_trap_delete(trap);
+    if (error) wasmtime_error_delete(error);
+    return false;
+  }
+  if (apart && !calling && !turning) {
+    turning = true;
+    session_turn();
+    turning = false;
+  }
+  return true;
+}
+
+// Sends the app's thread a call, from the window's; with a text to give
+// the app first, if there is one. One that the app has no time for is
+// dropped: where the pointer is, if the thread is long at something.
+static bool send(const char *name, int count, const double *numbers,
+                 char *text, size_t length) {
+  SDL_LockMutex(sending);
+  bool room = nsent < 256 && !(nsent > 200 && !strcmp(name, "pointer")
+                               && numbers[0] == 0);
+  if (room) {
+    Sent *one = &sent[nsent++];
+    memset(one, 0, sizeof *one);
+    snprintf(one->name, sizeof one->name, "%s", name);
+    one->count = count;
+    memcpy(one->numbers, numbers, sizeof(double) * (count < 6 ? count : 6));
+    one->text = text;
+    one->length = length;
+  } else free(text);
+  SDL_UnlockMutex(sending);
+  return room;
+}
+
+static char *giving;            // a text for the app's thread, to go
+static size_t giving_length;    // with the call that is sent next
+
+static bool call(const char *name, int count, ...) {
+  double numbers[8];
+  va_list given;
+  va_start(given, count);
+  for (int k = 0; k < count && k < 8; k++) numbers[k] = va_arg(given, double);
+  va_end(given);
+  if (apart && SDL_GetCurrentThreadID() != apart_id) {
+    char *text = giving;
+    giving = NULL;
+    return send(name, count, numbers, text, giving_length);
+  }
+  return called(name, count, numbers);
+}
+
+// Gives the app a text: writes it where the module has room for it.
+static bool give(const char *text, size_t length) {
+  if (app.stopped[0] || !app.store) return false;
+  if (apart && SDL_GetCurrentThreadID() != apart_id) {
+    // it goes with the call that is sent next
+    free(giving);
+    giving = malloc(length + 1);
+    memcpy(giving, text, length);
+    giving_length = length;
+    return true;
+  }
+  wasmtime_extern_t item;
+  if (!wasmtime_instance_export_get(app.context, &app.instance, "room", 4,
+                                    &item)
+      || item.kind != WASMTIME_EXTERN_FUNC) return false;
+  wasmtime_val_t arg, result;
+  arg.kind = WASMTIME_I32;
+  arg.of.i32 = (int32_t)length;
+  wasm_trap_t *trap = NULL;
+  wasmtime_error_t *error = wasmtime_func_call(
+    app.context, &item.of.func, &arg, 1, &result, 1, &trap);
+  if (error || trap) {
+    stop("it had no room for a text");
+    return false;
+  }
+  // the room first: the module's memory may grow to give it
+  memcpy(memory() + (uint32_t)result.of.i32, text, length);
+  return true;
+}
+
+// ---- what the module is given (ggg/host.schwa, ggg/gpu.schwa)
+
+#define I(k) (a[k].of.i32)
+#define U(k) ((uint32_t)a[k].of.i32)
+#define F(k) (a[k].of.f32)
+#define GIVES_I32(v) (r[0].kind = WASMTIME_I32, r[0].of.i32 = (int32_t)(v))
+#define GIVES_F64(v) (r[0].kind = WASMTIME_F64, r[0].of.f64 = (v))
+
+static void host_log(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  char *text = string(U(0));
+  printf("%s\n", text);
+  fflush(stdout);
+  free(text);
+}
+
+static void host_now(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  GIVES_F64(now.tv_sec * 1000.0 + now.tv_nsec / 1e6);
+}
+
+// What a module that is interruptible asks when the word it looks at
+// was raised, with the bits that were: bit 1 is to stop, and the rest
+// is nothing to this host.
+static void host_attention(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  GIVES_I32(I(0) & 1);
+}
+
+// The app to leave for, once the one that asked has returned from
+// where it asked; and the apps that were left, to go back to.
+static char next[200];
+static char before[32][200];
+static int nbefore;
+
+static void host_open(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  char *name = string(U(0));
+  snprintf(next, sizeof next, "%s", name);
+  if (nbefore < 32) snprintf(before[nbefore++], 200, "%s", app.name);
+  free(name);
+}
+
+// the pointer is the window's thread's to show or hide
+static void host_pointer(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  cursor = I(0) ? 1 : 2;
+}
+
+static void gpu_shading(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_I32(1);                 // this host's GPU takes WGSL
+}
+
+// A frame. The app's is drawn: its records, and over them the pane, if
+// the app has a session that draws, with the session's last frame. A
+// session's is kept until then.
+static void gpu_submit_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  uint8_t *m = memory();
+  if (side) {
+    session_fresh(U(0), m + U(1), U(2), m + U(3), U(4));
+    return;
+  }
+  Sheet sheets[2];
+  memset(sheets, 0, sizeof sheets);
+  sheets[0].of = gpu_layer("app");
+  sheets[0].shader = U(0);
+  sheets[0].records = m + U(1);
+  sheets[0].count = U(2);
+  sheets[0].extras = m + U(3);
+  sheets[0].words = U(4);
+  sheets[0].fresh = true;
+  sheets[0].coverage = font_drawn(0, &sheets[0].from, &sheets[0].rows);
+  int count = apart && session_sheet(&sheets[1]) ? 2 : 1;
+  if (gpu_sheets(sheets, count, U(5))) app.drew = true;
+}
+
+static void gpu_most(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_I32(gpu_most_words());
+}
+
+static void gpu_frame_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  gpu_framing.samples = I(0) >= 4 ? 4 : 1;
+  gpu_framing.depth = I(1) != 0;
+}
+
+// What a module does with buffers and textures of its own, with passes
+// onto them and with shaders that compute (own.c), in the app's layer.
+#define APP gpu_layer(side ? "pane" : "app")
+#define OWN(name, does) \
+  static void name(const wasmtime_val_t *a, wasmtime_val_t *r) { \
+    (void)a; (void)r; \
+    does; \
+  }
+#define SAYS(name, said, fields) \
+  static void name(const wasmtime_val_t *a, wasmtime_val_t *r) { \
+    (void)r; \
+    Draw d = { 0 }; \
+    fields; \
+    said(APP, d); \
+  }
+
+static char modules[400];
+// A file of the tree's, by its path there: where it is from here.
+static const char *filed(const char *path) {
+  static char found[900];
+  FILE *there = fopen(path, "rb");
+  if (there) {
+    fclose(there);
+    return path;
+  }
+  snprintf(found, sizeof found, "%s/../%s", modules, path);
+  return found;
+}
+
+OWN(gpu_buffer_, GIVES_I32(own_buffer(APP, U(0))))
+OWN(gpu_write_, own_write(APP, U(0), U(1), memory() + U(2), U(3)))
+OWN(gpu_read_, own_read(APP, U(0), U(1), U(2)))
+OWN(gpu_read_texture, own_read_texture(APP, U(0), U(1), U(2)))
+OWN(gpu_free_, own_free(APP, U(0)))
+OWN(gpu_time, own_time(APP, U(0)))
+OWN(gpu_mips, own_mips(APP, U(0)))
+OWN(gpu_keep, own_keep(APP, U(0), I(1), I(2)))
+OWN(gpu_paint, own_paint(APP, U(0), U(1), U(2), memory() + U(3), U(4), U(5),
+                         U(6)))
+OWN(gpu_pass, own_pass(APP, U(0), U(1), U(2), U(3), I(4)))
+OWN(gpu_pass_also, own_pass_also(APP, U(0), U(1), U(2)))
+OWN(gpu_pass_resolve, own_pass_resolve(APP, U(0)))
+OWN(gpu_pass_end, own_pass_end(APP))
+
+static void gpu_bind_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  char *name = string(U(0));
+  own_bind(APP, name, U(1));
+  free(name);
+}
+
+static void gpu_texture(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  char *kind = string(U(0));
+  GIVES_I32(own_texture(APP, kind, U(1), U(2), U(3), U(4), U(5), I(6) != 0));
+  free(kind);
+}
+
+static void gpu_image(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  char *path = string(U(0));
+  GIVES_I32(own_image(APP, filed(path)));
+  free(path);
+}
+
+static void gpu_compute(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  float numbers[4] = { F(3), F(4), F(5), F(6) };
+  own_compute(APP, U(0), U(1), U(2), 1, numbers, 0, 0);
+}
+
+static void gpu_compute_deep(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  float numbers[4] = { F(4), F(5), F(6), F(7) };
+  own_compute(APP, U(0), U(1), U(2), U(3), numbers, 0, 0);
+}
+
+static void gpu_compute_by(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  float numbers[4] = { F(3), F(4), F(5), F(6) };
+  own_compute(APP, U(0), 0xffffffff, 0xffffffff, 0xffffffff, numbers, U(1),
+              U(2));
+}
+
+SAYS(gpu_draw, own_draw, (d.by = U(0), d.count = U(1), d.after = U(2)))
+SAYS(gpu_draw_by, own_draw,
+      (d.by = U(0), d.indices = U(1), d.from = U(2), d.corners = U(3),
+       d.hasCorners = true, d.count = U(4), d.after = U(5)))
+SAYS(gpu_draw_from, own_draw,
+      (d.by = U(0), d.indices = U(1), d.counts = U(2), d.at = U(3),
+       d.count = 1, d.after = U(4)))
+SAYS(gpu_pass_draw, own_pass_said, (d.by = U(0), d.count = U(1)))
+SAYS(gpu_pass_draw_by, own_pass_said,
+      (d.by = U(0), d.indices = U(1), d.from = U(2), d.corners = U(3),
+       d.hasCorners = true, d.count = U(4)))
+SAYS(gpu_pass_draw_from, own_pass_said,
+      (d.by = U(0), d.indices = U(1), d.counts = U(2), d.at = U(3),
+       d.count = 1))
+SAYS(gpu_pass_view, own_pass_said,
+      (d.what = VIEW, d.box[0] = F(0), d.box[1] = F(1), d.box[2] = F(2),
+       d.box[3] = F(3)))
+SAYS(gpu_pass_clip, own_pass_said,
+      (d.what = CLIP, d.box[0] = I(0), d.box[1] = I(1), d.box[2] = I(2),
+       d.box[3] = I(3)))
+SAYS(gpu_pass_stencil, own_pass_said, (d.what = REFERENCE, d.number = U(0)))
+SAYS(gpu_pass_constant, own_pass_said, (d.what = CONSTANT, d.number = U(0)))
+
+static void font_load_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  char *family = string(U(0));
+  float table[2 + 7 * 95];
+  font_load(side, family, F(1), I(2), table);
+  memcpy(memory() + U(3), table, sizeof table);
+  free(family);
+}
+
+static void font_reset_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a; (void)r;
+  font_reset(side);
+}
+
+// A file of the tree's, as an app with a compiler in it reads the
+// libraries: its size, or -1 if there is none; and its bytes.
+static void file_size(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  char *path = string(U(0));
+  FILE *file = fopen(filed(path), "rb");
+  long size = -1;
+  if (file && !fseek(file, 0, SEEK_END)) size = ftell(file);
+  if (file) fclose(file);
+  free(path);
+  GIVES_I32(size);
+}
+
+static void file_read(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  char *path = string(U(0));
+  FILE *file = fopen(filed(path), "rb");
+  long got = -1;
+  if (file) {
+    got = (long)fread(memory() + U(1), 1, U(2), file);
+    fclose(file);
+  }
+  free(path);
+  GIVES_I32(got);
+}
+
+// What an app with a session in it asks of the session's host
+// (session.c).
+static double app_scale = 1;    // the screen's pixels to one of the app's
+
+static void session_do_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  char *answer = string(U(0));
+  session_do(answer);
+  free(answer);
+}
+
+static void session_stop_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a; (void)r;
+  session_stop();
+}
+
+// the app says where the pane is as it draws a frame, in its own
+// units, and the session is asked for a frame of that size
+static void session_pane_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  float k = (float)app_scale;
+  float view[4] = { F(0) * k, F(1) * k, F(2) * k, F(3) * k };
+  session_pane(view, F(2) >= 1 && F(3) >= 1, F(2), F(3), app_scale,
+               a[4].of.f64);
+}
+
+static void session_point_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  session_point(I(0), F(1), F(2), I(3));
+}
+
+static void clip_offer(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  free(app.offered);
+  app.offered = string(U(0));
+}
+
+// ---- threads (ggg/thread.schwa)
+
+// A thread of a module is a thread of the machine's with an instance of
+// its own, made of the same module on the memory of the thread that
+// started it, which calls what the instance exports as "thread". It is
+// over when that returns. A thread has the log, the time and threads of
+// its own to start; what draws is the first thread's, and does nothing
+// there.
+//
+// A thread of an app that is left is not ended with it, as a browser
+// ends a page's: one that waits is left waiting, on a memory that
+// nobody wakes it by, until the program ends.
+typedef struct {
+  wasmtime_module_t *module;
+  wasmtime_sharedmemory_t *shared;
+  int32_t body, arg;
+} Starting;
+
+static _Thread_local Starting *mine;    // what this thread was started as
+static SDL_Mutex *telling;
+static char thread_stopped[300];        // why a thread stopped, if one has
+
+static int threaded(void *with) {
+  Starting *as = with;
+  mine = as;
+  Made made;
+  char why[300] = "";
+  if (host_made(as->module, THREAD_HOSTS, THREAD_HOSTS_COUNT, as->shared,
+                &made, "a thread")) {
+    wasmtime_extern_t item;
+    if (wasmtime_instance_export_get(made.context, &made.instance, "thread",
+                                     6, &item)
+        && item.kind == WASMTIME_EXTERN_FUNC) {
+      wasmtime_val_t args[2];
+      args[0].kind = args[1].kind = WASMTIME_I32;
+      args[0].of.i32 = as->body;
+      args[1].of.i32 = as->arg;
+      wasm_trap_t *trap = NULL;
+      wasmtime_error_t *error = wasmtime_func_call(
+        made.context, &item.of.func, args, 2, NULL, 0, &trap);
+      if (error || trap) {
+        wasm_byte_vec_t said = { 0 };
+        if (trap) wasm_trap_message(trap, &said);
+        else wasmtime_error_message(error, &said);
+        snprintf(why, sizeof why, "a thread of it: %.*s", (int)said.size,
+                 said.data);
+        char *line = strchr(why, '\n');
+        if (line) *line = 0;
+        wasm_byte_vec_delete(&said);
+      }
+    }
+    wasmtime_store_delete(made.store);
+  }
+  if (why[0]) {
+    // whoever has the window says so, when it next turns
+    SDL_LockMutex(telling);
+    if (!thread_stopped[0]) memcpy(thread_stopped, why, sizeof why);
+    SDL_UnlockMutex(telling);
+  }
+  wasmtime_module_delete(as->module);
+  free(as);
+  return 0;
+}
+
+static void thread_start(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  wasmtime_module_t *module = mine ? mine->module : app.module;
+  wasmtime_sharedmemory_t *shared = mine ? mine->shared : app.made.shared;
+  if (!module || !shared) return;
+  Starting *as = calloc(1, sizeof *as);
+  as->module = wasmtime_module_clone(module);
+  as->shared = wasmtime_sharedmemory_clone(shared);
+  as->body = I(0);
+  as->arg = I(1);
+  SDL_Thread *thread = SDL_CreateThread(threaded, "a module's thread", as);
+  if (thread) SDL_DetachThread(thread);
+}
+
+static void thread_cores(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_I32(SDL_GetNumLogicalCPUCores());
+}
+
+// what is to be heard goes to the module's sound side (sound.c)
+static void sound_send(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  sound_say(memory() + U(0), U(1));
+}
+
+static const Hosted HOSTS[] = {
+  { "host", "log", host_log },
+  { "host", "now", host_now },
+  { "host", "attention", host_attention },
+  { "host", "pointer", host_pointer },
+  { "host", "open", host_open },
+  { "gpu", "shading", gpu_shading },
+  { "gpu", "submit", gpu_submit_ },
+  { "gpu", "most-words", gpu_most },
+  { "gpu", "frame", gpu_frame_ },
+  { "gpu", "frame-keep", gpu_keep },
+  { "gpu", "buffer", gpu_buffer_ },
+  { "gpu", "write", gpu_write_ },
+  { "gpu", "read", gpu_read_ },
+  { "gpu", "read-texture", gpu_read_texture },
+  { "gpu", "free", gpu_free_ },
+  { "gpu", "bind", gpu_bind_ },
+  { "gpu", "time", gpu_time },
+  { "gpu", "compute", gpu_compute },
+  { "gpu", "compute-deep", gpu_compute_deep },
+  { "gpu", "compute-by", gpu_compute_by },
+  { "gpu", "draw", gpu_draw },
+  { "gpu", "draw-by", gpu_draw_by },
+  { "gpu", "draw-from", gpu_draw_from },
+  { "gpu", "texture", gpu_texture },
+  { "gpu", "paint", gpu_paint },
+  { "gpu", "mips", gpu_mips },
+  { "gpu", "image", gpu_image },
+  { "gpu", "pass", gpu_pass },
+  { "gpu", "pass-also", gpu_pass_also },
+  { "gpu", "pass-resolve", gpu_pass_resolve },
+  { "gpu", "pass-draw", gpu_pass_draw },
+  { "gpu", "pass-draw-by", gpu_pass_draw_by },
+  { "gpu", "pass-draw-from", gpu_pass_draw_from },
+  { "gpu", "pass-view", gpu_pass_view },
+  { "gpu", "pass-clip", gpu_pass_clip },
+  { "gpu", "pass-stencil", gpu_pass_stencil },
+  { "gpu", "pass-constant", gpu_pass_constant },
+  { "gpu", "pass-end", gpu_pass_end },
+  { "font", "load", font_load_ },
+  { "font", "reset", font_reset_ },
+  { "clip", "offer", clip_offer },
+  { "sound", "send", sound_send },
+  { "thread", "start", thread_start },
+  { "thread", "cores", thread_cores },
+  { "file", "size", file_size },
+  { "file", "read", file_read },
+  { "session", "do", session_do_ },
+  { "session", "stop", session_stop_ },
+  { "session", "pane", session_pane_ },
+  { "session", "point", session_point_ },
+};
+static const size_t HOSTS_COUNT = sizeof HOSTS / sizeof HOSTS[0];
+
+// What a session tells the app that has it: a line, of a kind, written
+// where the app has room; and that an answer is done.
+void host_said(int kind, const char *text, size_t length) {
+  double of[1] = { kind };
+  if (give(text, length)) called("said", 1, of);
+}
+
+void host_ran(void) {
+  called("ran", 0, NULL);
+}
+
+static const Hosted THREAD_HOSTED[] = {
+  { "host", "log", host_log },
+  { "host", "now", host_now },
+  { "host", "attention", host_attention },
+  { "thread", "start", thread_start },
+  { "thread", "cores", thread_cores },
+};
+static const Hosted *const THREAD_HOSTS = THREAD_HOSTED;
+static const size_t THREAD_HOSTS_COUNT =
+  sizeof THREAD_HOSTED / sizeof THREAD_HOSTED[0];
+
+// What stands behind a function that a module imports: the host's own
+// of that name, or nothing; and the kinds of what it returns, which
+// are 0 unless the host's own says.
+typedef struct {
+  Host *does;
+  int side;                     // whose code imports it: 0, or 1
+  wasm_valkind_t kinds[4];
+} Import;
+
+static wasm_trap_t *imported(void *env, wasmtime_caller_t *caller,
+                             const wasmtime_val_t *args, size_t nargs,
+                             wasmtime_val_t *results, size_t nresults) {
+  (void)caller; (void)nargs;
+  Import *import = env;
+  for (size_t k = 0; k < nresults && k < 4; k++) {
+    memset(&results[k], 0, sizeof results[k]);
+    results[k].kind = import->kinds[k] == WASM_I64 ? WASMTIME_I64
+      : import->kinds[k] == WASM_F32 ? WASMTIME_F32
+      : import->kinds[k] == WASM_F64 ? WASMTIME_F64 : WASMTIME_I32;
+  }
+  // the host's function reads the memory of whoever calls it, and draws
+  // in its layer
+  int whose = side;
+  side = import->side;
+  if (import->does) import->does(args, results);
+  side = whose;
+  // what the module asked of the GPU that can't be done stops it
+  const char *failed = gpu_failed();
+  return failed ? wasmtime_trap_new(failed, strlen(failed)) : NULL;
+}
+
+// Why a module could not be made, from what wasmtime says.
+static void complain(const char *name, wasmtime_error_t *error,
+                     wasm_trap_t *trap) {
+  wasm_byte_vec_t said = { 0 };
+  if (trap) wasm_trap_message(trap, &said);
+  else wasmtime_error_message(error, &said);
+  fprintf(stderr, "ggg: %s can't run here: %.*s\n", name, (int)said.size,
+          said.data);
+  wasm_byte_vec_delete(&said);
+  if (trap) wasm_trap_delete(trap);
+  if (error) wasmtime_error_delete(error);
+}
+
+// Makes the function that stands behind what a module imports by a
+// group and a name: the first table's of that name, if it has one, or
+// the host's own, or one that does nothing and returns 0. `whose` is
+// the side that the module is of.
+void host_function(wasmtime_context_t *context, const wasm_functype_t *does,
+                   const wasm_name_t *group, const wasm_name_t *what,
+                   int whose, const Hosted *first, size_t nfirst,
+                   wasmtime_func_t *made) {
+  Import *import = calloc(1, sizeof *import);
+  import->side = whose;
+  const wasm_valtype_vec_t *gives = wasm_functype_results(does);
+  for (size_t g = 0; g < gives->size && g < 4; g++) {
+    import->kinds[g] = wasm_valtype_kind(gives->data[g]);
+  }
+  for (int table = 0; table < 2 && !import->does; table++) {
+    const Hosted *hosts = table ? HOSTS : first;
+    size_t count = table ? HOSTS_COUNT : nfirst;
+    for (size_t h = 0; h < count; h++) {
+      if (strlen(hosts[h].group) == group->size
+          && !memcmp(hosts[h].group, group->data, group->size)
+          && strlen(hosts[h].name) == what->size
+          && !memcmp(hosts[h].name, what->data, what->size)) {
+        import->does = hosts[h].does;
+      }
+    }
+  }
+  wasmtime_func_new(context, does, imported, import, free, made);
+}
+
+wasm_engine_t *host_engine(void) {
+  return engine;
+}
+
+uint8_t *host_memory(Made *made) {
+  return made->shared ? wasmtime_sharedmemory_data(made->shared)
+    : wasmtime_memory_data(made->context, &made->memory);
+}
+
+// Makes an instance of a module, in a store of its own, with the
+// host's functions of a table: a function that the table has none of
+// does nothing and returns 0. A module that asks to be given its memory
+// is given `shared`, if there is one, as a thread is its starter's; or
+// one that is made for it. Returns whether it was made; if not, why is
+// said, of `name`.
+bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
+               wasmtime_sharedmemory_t *shared, Made *made,
+               const char *name) {
+  memset(made, 0, sizeof *made);
+  made->store = wasmtime_store_new(engine, NULL, NULL);
+  made->context = wasmtime_store_context(made->store);
+  wasm_importtype_vec_t wanted;
+  wasmtime_module_imports(module, &wanted);
+  wasmtime_extern_t *given = calloc(wanted.size + 1, sizeof *given);
+  wasmtime_error_t *error = NULL;
+  for (size_t k = 0; k < wanted.size && !error; k++) {
+    const wasm_name_t *group = wasm_importtype_module(wanted.data[k]);
+    const wasm_name_t *what = wasm_importtype_name(wanted.data[k]);
+    const wasm_externtype_t *type = wasm_importtype_type(wanted.data[k]);
+    wasm_externkind_t kind = wasm_externtype_kind(type);
+    if (kind == WASM_EXTERN_MEMORY) {
+      // the module's own memory, which it asks to be given: one that
+      // its threads share, if it says so
+      const wasm_memorytype_t *of = wasm_externtype_as_memorytype_const(type);
+      if (wasmtime_memorytype_isshared(of)) {
+        if (shared) made->shared = wasmtime_sharedmemory_clone(shared);
+        else error = wasmtime_sharedmemory_new(engine, of, &made->shared);
+        given[k].kind = WASMTIME_EXTERN_SHAREDMEMORY;
+        given[k].of.sharedmemory = made->shared;
+      } else {
+        error = wasmtime_memory_new(made->context, of, &made->memory);
+        given[k].kind = WASMTIME_EXTERN_MEMORY;
+        given[k].of.memory = made->memory;
+      }
+      continue;
+    }
+    if (kind != WASM_EXTERN_FUNC) {
+      fprintf(stderr, "ggg: %s can't run here: it imports %.*s.%.*s, which "
+              "this host has none of\n", name, (int)group->size, group->data,
+              (int)what->size, what->data);
+      return false;
+    }
+    const wasm_functype_t *does = wasm_externtype_as_functype_const(type);
+    // of the table that was given, and of no other: a thread has less
+    // than its app has
+    Import *import = calloc(1, sizeof *import);
+    const wasm_valtype_vec_t *gives = wasm_functype_results(does);
+    for (size_t g = 0; g < gives->size && g < 4; g++) {
+      import->kinds[g] = wasm_valtype_kind(gives->data[g]);
+    }
+    for (size_t h = 0; h < nhosts; h++) {
+      if (strlen(hosts[h].group) == group->size
+          && !memcmp(hosts[h].group, group->data, group->size)
+          && strlen(hosts[h].name) == what->size
+          && !memcmp(hosts[h].name, what->data, what->size)) {
+        import->does = hosts[h].does;
+      }
+    }
+    given[k].kind = WASMTIME_EXTERN_FUNC;
+    wasmtime_func_new(made->context, does, imported, import, free,
+                      &given[k].of.func);
+  }
+  wasm_trap_t *trap = NULL;
+  if (!error) {
+    error = wasmtime_instance_new(made->context, module, given, wanted.size,
+                                  &made->instance, &trap);
+  }
+  wasm_importtype_vec_delete(&wanted);
+  free(given);
+  if (error || trap) {
+    complain(name, error, trap);
+    return false;
+  }
+  if (!made->shared) {
+    wasmtime_extern_t item;
+    if (wasmtime_instance_export_get(made->context, &made->instance,
+                                     "memory", 6, &item)
+        && item.kind == WASMTIME_EXTERN_MEMORY) made->memory = item.of.memory;
+  }
+  return true;
+}
+
+// Whether a module imports or exports something by a name.
+static bool names(wasmtime_module_t *module, const char *group,
+                  const char *what) {
+  bool found = false;
+  if (group) {
+    wasm_importtype_vec_t wanted;
+    wasmtime_module_imports(module, &wanted);
+    for (size_t k = 0; k < wanted.size; k++) {
+      const wasm_name_t *g = wasm_importtype_module(wanted.data[k]);
+      const wasm_name_t *n = wasm_importtype_name(wanted.data[k]);
+      found = found || (g->size == strlen(group) && n->size == strlen(what)
+                        && !memcmp(g->data, group, g->size)
+                        && !memcmp(n->data, what, n->size));
+    }
+    wasm_importtype_vec_delete(&wanted);
+  } else {
+    wasm_exporttype_vec_t gives;
+    wasmtime_module_exports(module, &gives);
+    for (size_t k = 0; k < gives.size; k++) {
+      const wasm_name_t *n = wasm_exporttype_name(gives.data[k]);
+      found = found || (n->size == strlen(what)
+                        && !memcmp(n->data, what, n->size));
+    }
+    wasm_exporttype_vec_delete(&gives);
+  }
+  return found;
+}
+
+// Returns a section of a module's bytes that has a name, as its shaders
+// have "wgsl": where its contents are, and how long; or nothing.
+const uint8_t *host_section(const uint8_t *bytes, size_t size,
+                            const char *name, size_t *length) {
+  size_t at = 8;
+  while (at < size) {
+    uint8_t id = bytes[at++];
+    uint64_t much = 0;
+    for (int shift = 0; at < size; shift += 7) {
+      uint8_t byte = bytes[at++];
+      much |= (uint64_t)(byte & 127) << shift;
+      if (!(byte & 128)) break;
+    }
+    if (at + much > size) break;
+    if (id == 0) {
+      size_t in = at;
+      uint64_t named = 0;
+      for (int shift = 0; in < at + much; shift += 7) {
+        uint8_t byte = bytes[in++];
+        named |= (uint64_t)(byte & 127) << shift;
+        if (!(byte & 128)) break;
+      }
+      if (named == strlen(name) && !memcmp(bytes + in, name, named)) {
+        *length = at + much - in - named;
+        return bytes + in + named;
+      }
+    }
+    at += much;
+  }
+  return NULL;
+}
+
+static char modules[400] = "out"; // where the built modules are
+static bool muted;                // nothing is to be heard
+
+// Runs the module of a name in the window. Returns whether it began.
+static bool run(const char *name) {
+  char path[700];
+  snprintf(path, sizeof path, "%s/%s.wasm", modules, name);
+  FILE *file = fopen(path, "rb");
+  if (!file) {
+    fprintf(stderr, "ggg: %s can't run here: there is no %s\n", name, path);
+    return false;
+  }
+  fseek(file, 0, SEEK_END);
+  size_t size = ftell(file);
+  fseek(file, 0, SEEK_SET);
+  uint8_t *bytes = malloc(size);
+  if (fread(bytes, 1, size, file) != size) size = 0;
+  fclose(file);
+
+  memset(&app, 0, sizeof app);
+  snprintf(app.name, sizeof app.name, "%s", name);
+  SDL_SetWindowTitle(window, name);
+  wasmtime_error_t *error =
+    wasmtime_module_new(engine, bytes, size, &app.module);
+  if (error) {
+    complain(name, error, NULL);
+    free(bytes);
+    return false;
+  }
+  // the module's shaders, in the language that this host's GPU takes
+  size_t length = 0;
+  const uint8_t *shaders = host_section(bytes, size, "wgsl", &length);
+  if (shaders) gpu_shaders("app", (const char *)shaders, length);
+  // one that is interruptible, as it says, runs in a thread of its own
+  size_t marked = 0;
+  apart = host_section(bytes, size, "interruptible", &marked) != NULL;
+  free(bytes);
+
+  if (names(app.module, "gpu", "submit") && !shaders) {
+    fprintf(stderr, "ggg: %s can't run here: it draws, and has no shader in "
+            "WGSL, which this host takes: it was built for another host, or "
+            "for none.\n", name);
+    return false;
+  }
+  if (!host_made(app.module, HOSTS, sizeof HOSTS / sizeof HOSTS[0], NULL,
+                 &app.made, name)) return false;
+  app.store = app.made.store;
+  app.context = app.made.context;
+  app.instance = app.made.instance;
+  session_begin(app.context);
+  // a module that is heard has a second instance of itself, its sound
+  // side, which makes what the device plays
+  if (names(app.module, NULL, "sound-fill")) sound_begin(app.module, muted);
+  // the thread that has the keys is not to sleep
+  if (!apart) call("no-sleeping", 0);
+  return true;
+}
+
+// ---- the window
+
+static void sized(void);
+static struct { SDL_Scancode place; int code; } down[64];
+static int ndown;
+
+// Leaves the app that the window has: no more of it is called, and what
+// it had of the GPU and of the sound device is gone.
+static void leave(void) {
+  if (apart_thread) {
+    // what runs there is stopped, if it can be, and the thread ends
+    apart_over = true;
+    int32_t *word = session_word();
+    if (word) __atomic_or_fetch(word, 1, __ATOMIC_SEQ_CST);
+    SDL_WaitThread(apart_thread, NULL);
+    apart_thread = NULL;
+  }
+  for (int k = 0; k < nsent; k++) free(sent[k].text);
+  nsent = 0;
+  apart = false;
+  session_left();
+  sound_end();
+  gpu_left();
+  own_left();
+  font_reset(0);
+  font_reset(1);
+  if (app.store) wasmtime_store_delete(app.store);
+  if (app.module) wasmtime_module_delete(app.module);
+  free(app.offered);
+  memset(&app, 0, sizeof app);
+  ndown = 0;
+  SDL_ShowCursor();
+}
+
+// Runs an app in the window in place of the one there, if any. Returns
+// whether it began.
+static int apart_runs(void *with);
+
+static bool begin(const char *name) {
+  leave();
+  if (!run(name)) return false;
+  if (apart) {
+    apart_over = false;
+    apart_id = 0;
+    apart_thread = SDL_CreateThread(apart_runs, "the app", NULL);
+  }
+  sized();
+  return call("init", 0) || !app.stopped[0];
+}
+
+// The app is told its size in the desktop's units, and how many of the
+// screen's pixels there are to one of those, as a page is.
+static void sized(void) {
+  int w, h, pw, ph;
+  SDL_GetWindowSize(window, &w, &h);
+  SDL_GetWindowSizeInPixels(window, &pw, &ph);
+  double across = fmax(1, round(w / zoom)), down = fmax(1, round(h / zoom));
+  if (apart && SDL_GetCurrentThreadID() != apart_id) {
+    // the thread that has the GPU brings the frame to that size
+    double to[5] = { across, down, pw / across, pw, ph };
+    send("resize", 5, to, NULL, 0);
+    return;
+  }
+  gpu_resize(pw, ph);
+  app_scale = pw / across;
+  call("resize", 3, across, down, pw / across);
+}
+
+// A turn of the thread that has the app: a frame is asked of it, and it
+// is given what it asked of the GPU and has come, bytes written where
+// the module has room and then its hook, with what was asked for. What
+// a session asked goes to the session.
+static void turn(void) {
+  app.drew = false;
+  call("frame", 1, SDL_GetTicksNS() / 1e6);
+  gpu_pump();
+  Given one;
+  while (own_given(&one)) {
+    if (one.of && !strcmp(one.of->name, "pane")) session_given(&one);
+    else if (one.timed) call("timed", 2, (double)one.id, (double)one.ms);
+    else if (give((const char *)one.bytes, one.size)) {
+      call("read", 3, (double)one.id, (double)one.at, (double)(one.size / 4));
+    }
+    free(one.bytes);
+  }
+  if (apart && !turning) {
+    turning = true;
+    session_turn();
+    turning = false;
+  }
+  sound_turn();
+}
+
+// A frame that was shown waited for the screen; one that drew nothing
+// waits here, a sixtieth of a second from when its turn began.
+static void paced(Uint64 at) {
+  Uint64 took = SDL_GetTicksNS() - at;
+  if ((!app.drew || took < 3000000) && took < 16000000) {
+    SDL_DelayNS(16000000 - took);
+  }
+}
+
+// What the app's own thread does: the calls that the window's thread
+// sends it, in turn, and a frame after them, over and over.
+static int apart_runs(void *with) {
+  (void)with;
+  apart_id = SDL_GetCurrentThreadID();
+  while (!apart_over) {
+    Uint64 at = SDL_GetTicksNS();
+    for (;;) {
+      SDL_LockMutex(sending);
+      bool some = nsent > 0;
+      Sent one;
+      if (some) {
+        one = sent[0];
+        memmove(sent, sent + 1, --nsent * sizeof sent[0]);
+      }
+      SDL_UnlockMutex(sending);
+      if (!some || apart_over) break;
+      if (one.text) {
+        give(one.text, one.length);
+        free(one.text);
+      }
+      if (!strcmp(one.name, "resize") && one.count == 5) {
+        gpu_resize((uint32_t)one.numbers[3], (uint32_t)one.numbers[4]);
+        app_scale = one.numbers[2];
+        called("resize", 3, one.numbers);
+      } else called(one.name, one.count, one.numbers);
+    }
+    turn();
+    paced(at);
+  }
+  return 0;
+}
+
+// The keys that have a code of their own (ggg/shell.schwa); any other
+// key that types a character is that character.
+static int coded(SDL_Keycode key) {
+  switch (key) {
+    case SDLK_LEFT: return 1;
+    case SDLK_RIGHT: return 2;
+    case SDLK_UP: return 3;
+    case SDLK_DOWN: return 4;
+    case SDLK_HOME: return 5;
+    case SDLK_END: return 6;
+    case SDLK_BACKSPACE: return 8;
+    case SDLK_TAB: return 9;
+    case SDLK_PAGEUP: return 11;
+    case SDLK_PAGEDOWN: return 12;
+    case SDLK_RETURN: case SDLK_KP_ENTER: return 13;
+    case SDLK_ESCAPE: return 27;
+    case SDLK_DELETE: return 127;
+    default: return 0;
+  }
+}
+
+// What a key went down with, a bit each (ggg/shell.schwa).
+static int mods(SDL_Keymod with) {
+  return (with & SDL_KMOD_SHIFT ? 1 : 0) | (with & SDL_KMOD_CTRL ? 2 : 0)
+    | (with & SDL_KMOD_ALT ? 4 : 0) | (with & SDL_KMOD_GUI ? 8 : 0);
+}
+
+// A key is told as a browser tells it: by its own code, if it has one,
+// or as the character that it types, which SDL says after the key, as
+// text. A key that the app was told of as down is told as up by the
+// same code: when it comes up, and when the window is left.
+static struct { bool is; SDL_Scancode place; SDL_Keycode key; SDL_Keymod with;
+                Uint64 since; } typing;
+
+static void press(SDL_Scancode place, int code, int held) {
+  // what runs in a session can't be made to wait while its app sees to
+  // the keys: so Escape and Control-G stop it from here, by the bit
+  // that its code looks at
+  if (apart && (code == 27 || (code == 103 && (held & 10)))) {
+    int32_t *word = session_word();
+    if (word) __atomic_or_fetch(word, 1, __ATOMIC_SEQ_CST);
+  }
+  int k = 0;
+  while (k < ndown && down[k].place != place) k++;
+  if (k == ndown && ndown < 64) ndown++;
+  if (k < 64) {
+    down[k].place = place;
+    down[k].code = code;
+  }
+  call("key", 2, (double)code, (double)held);
+}
+
+// The text never came: the key is told by the character it is named
+// for.
+static void untyped(void) {
+  if (!typing.is) return;
+  typing.is = false;
+  int code = (int)typing.key;
+  if ((typing.with & SDL_KMOD_SHIFT) && code >= 'a' && code <= 'z') code -= 32;
+  press(typing.place, code, mods(typing.with));
+}
+
+static void fills(void) {
+  SDL_SetWindowFullscreen(
+    window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+}
+
+static bool leaving;
+static int held;                // the mouse's buttons that are down
+
+static void happened(const SDL_Event *e) {
+  switch (e->type) {
+    case SDL_EVENT_QUIT:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+      leaving = true;
+      break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+    case SDL_EVENT_WINDOW_RESIZED:
+      sized();
+      break;
+    case SDL_EVENT_MOUSE_MOTION:
+      call("pointer", 4, 0.0, e->motion.x / zoom, e->motion.y / zoom, -1.0);
+      break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+      // SDL counts the buttons left, middle, right from 1
+      bool goes = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+      if (goes && held++ == 0) SDL_CaptureMouse(true);
+      call("pointer", 4, goes ? 1.0 : 2.0, e->button.x / zoom,
+           e->button.y / zoom, (double)(e->button.button - 1));
+      if (!goes && (held = held > 0 ? held - 1 : 0) == 0) {
+        SDL_CaptureMouse(false);
+      }
+      break;
+    }
+    case SDL_EVENT_MOUSE_WHEEL: {
+      // a notch is a hundred pixels, as a browser says; and SDL counts
+      // up and away as more, where a browser counts down and toward
+      float way = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1;
+      call("wheel", 2, e->wheel.x * 100.0 * way, -e->wheel.y * 100.0 * way);
+      break;
+    }
+    case SDL_EVENT_KEY_DOWN: {
+      untyped();
+      SDL_Keycode key = e->key.key;
+      SDL_Keymod with = e->key.mod;
+      if (with & SDL_KMOD_ALT) {
+        // not the app's, as in a browser: Alt and the left arrow is
+        // back, to the app that was left for this one
+        if (key == SDLK_RETURN && !e->key.repeat) fills();
+        if (key == SDLK_LEFT && !e->key.repeat && nbefore) {
+          snprintf(next, sizeof next, "%s", before[--nbefore]);
+        }
+        break;
+      }
+      if (key == SDLK_F11) {
+        if (!e->key.repeat) fills();
+        break;
+      }
+      bool commanded = (with & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
+      bool types = key >= 32 && key < 0x110000 && key != SDLK_DELETE;
+      if (types && !commanded) {
+        typing.is = true;
+        typing.place = e->key.scancode;
+        typing.key = key;
+        typing.with = with;
+        typing.since = SDL_GetTicks();
+        break;
+      }
+      int code = coded(key);
+      if (!code && types) code = (int)key;
+      if (!code) break;
+      press(e->key.scancode, code, mods(with));
+      // a copy or a cut takes what the app last offered; a paste is the
+      // app's to put where it will
+      if (commanded && (key == 'c' || key == 'x') && app.offered
+          && app.offered[0]) SDL_SetClipboardText(app.offered);
+      if (commanded && key == 'v' && SDL_HasClipboardText()) {
+        char *text = SDL_GetClipboardText();
+        if (text && text[0] && give(text, strlen(text))) call("paste", 0);
+        SDL_free(text);
+      }
+      break;
+    }
+    case SDL_EVENT_TEXT_INPUT: {
+      bool from = typing.is;
+      typing.is = false;
+      const uint8_t *text = (const uint8_t *)e->text.text;
+      while (text && *text) {
+        // a character of UTF-8
+        int more = *text >= 0xf0 ? 3 : *text >= 0xe0 ? 2
+          : *text >= 0xc0 ? 1 : 0;
+        int code = more == 3 ? *text & 7 : more == 2 ? *text & 15
+          : more == 1 ? *text & 31 : *text;
+        for (text++; more > 0 && *text; more--) {
+          code = code << 6 | (*text++ & 63);
+        }
+        if (from) press(typing.place, code, mods(typing.with));
+        else call("key", 2, (double)code, 0.0);
+      }
+      break;
+    }
+    case SDL_EVENT_KEY_UP:
+      if (typing.is && typing.place == e->key.scancode) untyped();
+      for (int k = 0; k < ndown; k++) {
+        if (down[k].place != e->key.scancode) continue;
+        int code = down[k].code;
+        down[k] = down[--ndown];
+        call("key-up", 2, (double)code, (double)mods(e->key.mod));
+        break;
+      }
+      break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+      typing.is = false;
+      for (int k = 0; k < ndown; k++) {
+        call("key-up", 2, (double)down[k].code, 0.0);
+      }
+      ndown = 0;
+      break;
+    default:
+      break;
+  }
+}
+
+// ---- for a test: things done with the keys and the mouse, and a
+// picture
+
+typedef struct { Uint64 after; SDL_Event event; char text[8]; } Step;
+static Step *steps;
+static int nsteps, atstep;
+static Uint64 stepped;          // when the step before was done
+
+static SDL_Keycode keyed(const char *name) {
+  return !strcmp(name, "left") ? SDLK_LEFT : !strcmp(name, "right")
+    ? SDLK_RIGHT : !strcmp(name, "up") ? SDLK_UP : !strcmp(name, "down")
+    ? SDLK_DOWN : !strcmp(name, "return") ? SDLK_RETURN
+    : !strcmp(name, "escape") ? SDLK_ESCAPE : !strcmp(name, "space") ? ' '
+    : !strcmp(name, "home") ? SDLK_HOME : !strcmp(name, "tab") ? SDLK_TAB
+    : !strcmp(name, "backspace") ? SDLK_BACKSPACE
+    : (SDL_Keycode)(unsigned char)name[0];
+}
+
+static Step *step(Uint64 after, Uint32 type) {
+  steps = realloc(steps, (nsteps + 1) * sizeof *steps);
+  Step *s = &steps[nsteps++];
+  memset(s, 0, sizeof *s);
+  s->after = after;
+  s->event.type = type;
+  return s;
+}
+
+static void key_step(Uint64 after, SDL_Keycode key, bool goes, bool types,
+                     SDL_Keymod with) {
+  Step *s = step(after, goes ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP);
+  s->event.key.key = key;
+  // a place on the keyboard, made up, one for each key
+  s->event.key.scancode = (SDL_Scancode)(300 + (key & 127));
+  s->event.key.mod = with;
+  if (goes && types) {
+    s = step(0, SDL_EVENT_TEXT_INPUT);
+    s->text[0] = (char)key;
+  }
+}
+
+static void planned(char *list) {
+  Uint64 wait = 0;
+  for (char *one = strtok(list, ","); one; one = strtok(NULL, ",")) {
+    char *rest = strchr(one, ':');
+    if (rest) *rest++ = 0;
+    else rest = "";
+    float x = 0, y = 0;
+    sscanf(rest, "%f:%f", &x, &y);
+    if (!strcmp(one, "wait")) wait += (Uint64)x;
+    else if (!strcmp(one, "move") || !strcmp(one, "click")
+             || !strcmp(one, "right")) {
+      Step *s = step(wait + 40, SDL_EVENT_MOUSE_MOTION);
+      s->event.motion.x = x * zoom;
+      s->event.motion.y = y * zoom;
+      if (strcmp(one, "move")) {
+        for (int goes = 1; goes >= 0; goes--) {
+          s = step(goes ? 0 : 60, goes ? SDL_EVENT_MOUSE_BUTTON_DOWN
+                   : SDL_EVENT_MOUSE_BUTTON_UP);
+          s->event.button.x = x * zoom;
+          s->event.button.y = y * zoom;
+          s->event.button.button = one[0] == 'c' ? 1 : 3;
+        }
+      }
+      wait = 0;
+    } else if (!strcmp(one, "wheel")) {
+      step(wait + 40, SDL_EVENT_MOUSE_WHEEL)->event.wheel.y = x;
+      wait = 0;
+    } else if (!strcmp(one, "key") || !strcmp(one, "up")) {
+      SDL_Keycode key = keyed(rest);
+      key_step(wait + 40, key, one[0] == 'k', key >= 32 && key < 127, 0);
+      wait = 0;
+    } else if (!strcmp(one, "type")) {
+      for (const char *c = rest; *c; c++) {
+        SDL_Keycode key = (SDL_Keycode)(unsigned char)*c;
+        key_step(wait + 10, key, true, true, 0);
+        key_step(0, key, false, false, 0);
+        wait = 0;
+      }
+    } else if (!strcmp(one, "back")) {
+      key_step(wait + 40, SDLK_LEFT, true, false, SDL_KMOD_LALT);
+      key_step(0, SDLK_LEFT, false, false, SDL_KMOD_LALT);
+      wait = 0;
+    } else if (!strcmp(one, "resize")) {
+      Step *s = step(wait + 40, SDL_EVENT_USER);
+      s->event.user.code = (Sint32)x << 16 | (Sint32)y;
+      wait = 0;
+    } else {
+      fprintf(stderr, "ggg: %s is not a step\n", one);
+      exit(2);
+    }
+  }
+  step(wait, SDL_EVENT_LAST);     // what is waited after the last
+}
+
+// Does the steps that are due, each as SDL would tell it. Returns
+// whether all are done.
+static bool steps_done(void) {
+  while (atstep < nsteps
+         && SDL_GetTicks() - stepped >= steps[atstep].after) {
+    Step *s = &steps[atstep++];
+    stepped = SDL_GetTicks();
+    if (s->event.type == SDL_EVENT_USER) {
+      SDL_SetWindowSize(window, (int)((s->event.user.code >> 16) * zoom),
+                        (int)((s->event.user.code & 0xffff) * zoom));
+    } else if (s->event.type != SDL_EVENT_LAST) {
+      if (s->event.type == SDL_EVENT_TEXT_INPUT) s->event.text.text = s->text;
+      happened(&s->event);
+    }
+  }
+  return atstep >= nsteps;
+}
+
+static const char *shot;        // the file a picture is written to
+static bool shot_done;
+static float pixel[2] = { -1, -1 };     // a place whose color is said
+
+static void pictured(uint32_t w, uint32_t h, const uint8_t *pixels) {
+  if (pixel[0] >= 0) {
+    uint32_t x = (uint32_t)(pixel[0] * app_scale);
+    uint32_t y = (uint32_t)(pixel[1] * app_scale);
+    const uint8_t *at = pixels + 4 * ((size_t)(y < h ? y : h - 1) * w
+                                      + (x < w ? x : w - 1));
+    printf("pixel %u %u %u\n", at[0], at[1], at[2]);
+  }
+  png_image image;
+  memset(&image, 0, sizeof image);
+  image.version = PNG_IMAGE_VERSION;
+  image.width = w;
+  image.height = h;
+  image.format = PNG_FORMAT_RGBA;
+  if (!png_image_write_to_file(&image, shot, 0, pixels, 0, NULL)) {
+    fprintf(stderr, "ggg: no picture at %s: %s\n", shot, image.message);
+  }
+  shot_done = true;
+}
+
+// ---- the program
+
+static const char *option(int *argc, char **argv, const char *name,
+                          bool valued) {
+  for (int k = 1; k < *argc; k++) {
+    if (strcmp(argv[k], name)) continue;
+    const char *value = valued && k + 1 < *argc ? argv[k + 1] : "";
+    int gone = valued && k + 1 < *argc ? 2 : 1;
+    memmove(argv + k, argv + k + gone, (*argc - k - gone) * sizeof *argv);
+    *argc -= gone;
+    return value;
+  }
+  return NULL;
+}
+
+int main(int argc, char **argv) {
+  const char *size = option(&argc, argv, "--size", true);
+  const char *scale = option(&argc, argv, "--scale", true);
+  const char *ms = option(&argc, argv, "--ms", true);
+  const char *doing = option(&argc, argv, "--do", true);
+  shot = option(&argc, argv, "--shot", true);
+  const char *place = option(&argc, argv, "--pixel", true);
+  if (place) sscanf(place, "%f:%f", &pixel[0], &pixel[1]);
+  bool fullscreen = option(&argc, argv, "--fullscreen", false);
+  bool hidden = option(&argc, argv, "--hidden", false);
+  muted = option(&argc, argv, "--mute", false);
+  const char *name = argc > 1 ? argv[1] : "demos";
+  // a module by its path is found where it is, and so are the apps
+  // that it leaves for
+  static char named[200];
+  const char *slash = strrchr(name, '/');
+  if (slash || strstr(name, ".wasm")) {
+    snprintf(modules, sizeof modules, "%.*s",
+             slash ? (int)(slash - name) : 1, slash ? name : ".");
+    snprintf(named, sizeof named, "%s", slash ? slash + 1 : name);
+    char *dot = strstr(named, ".wasm");
+    if (dot) *dot = 0;
+    name = named;
+  }
+  int w = 960, h = 600;
+  if (size) sscanf(size, "%dx%d", &w, &h);
+
+  // the window is X11's: Dawn is given its display and its number
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+    fprintf(stderr, "ggg: no window here: %s\n", SDL_GetError());
+    return 1;
+  }
+  // an app is as large in the window as in a page: the desktop says how
+  // many of the screen's pixels it has to one of its own units, and SDL
+  // how many it counts a window's size in
+  float content = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+  zoom = scale ? strtof(scale, NULL) : content > 0 ? content : 1;
+  window = SDL_CreateWindow(
+    name, (int)(w * zoom), (int)(h * zoom),
+    SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
+    | (hidden ? SDL_WINDOW_HIDDEN : 0)
+    | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
+  if (!window) {
+    fprintf(stderr, "ggg: no window here: %s\n", SDL_GetError());
+    return 1;
+  }
+  float density = SDL_GetWindowPixelDensity(window);
+  if (!scale && density > 0) zoom = zoom / density;
+  SDL_PropertiesID has = SDL_GetWindowProperties(window);
+  void *display = SDL_GetPointerProperty(
+    has, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+  uint64_t number = SDL_GetNumberProperty(
+    has, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+  void *surface = NULL;
+  if (!display) {
+    display = SDL_GetPointerProperty(
+      has, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+    surface = SDL_GetPointerProperty(
+      has, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+  }
+  int pw, ph;
+  SDL_GetWindowSizeInPixels(window, &pw, &ph);
+  if (!display || !gpu_begin(display, number, surface, pw, ph)) {
+    fprintf(stderr, "ggg: there is no GPU to draw with here\n");
+    return 1;
+  }
+  SDL_StartTextInput(window);
+
+  wasm_config_t *config = wasm_config_new();
+  wasmtime_config_wasm_exceptions_set(config, true);
+  wasmtime_config_wasm_tail_call_set(config, true);
+  wasmtime_config_wasm_threads_set(config, true);
+  wasmtime_config_shared_memory_set(config, true);
+  engine = wasm_engine_new_with_config(config);
+  telling = SDL_CreateMutex();
+  sending = SDL_CreateMutex();
+
+  if (!begin(name)) return 1;
+
+  if (doing) {
+    char *list = strdup(doing);
+    planned(list);
+  }
+  Uint64 began = SDL_GetTicks();
+  Uint64 lets = ms ? strtoull(ms, NULL, 10) : 1500;
+  stepped = began + lets;         // the steps begin once it has run so long
+  bool testing = shot || doing || ms;
+  while (!leaving) {
+    Uint64 at = SDL_GetTicksNS();
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) happened(&e);
+    if (typing.is && SDL_GetTicks() - typing.since > 30) untyped();
+    if (testing && SDL_GetTicks() >= began + lets && steps_done()) {
+      if (!shot || shot_done || app.stopped[0]) break;
+      gpu_read(pictured);
+    }
+    // an app that is apart has its turns in its own thread
+    if (!apart) turn();
+    if (cursor) {
+      if (cursor == 1) SDL_ShowCursor();
+      else SDL_HideCursor();
+      cursor = 0;
+    }
+    if (retitle) {
+      retitle = false;
+      char title[520];
+      snprintf(title, sizeof title, "%s stopped: %s", app.name, app.stopped);
+      SDL_SetWindowTitle(window, title);
+    }
+    if (thread_stopped[0]) {
+      // what a thread was at is half done, and what waits for it may
+      // wait for good
+      stop(thread_stopped);
+      thread_stopped[0] = 0;
+    }
+    if (next[0]) {
+      // the app has returned from where it asked to be left
+      char to[200];
+      memcpy(to, next, sizeof to);
+      next[0] = 0;
+      begin(to);
+    }
+    if (apart) SDL_Delay(4);
+    else paced(at);
+  }
+  if (testing) {
+    uint64_t frames;
+    float loudest;
+    printf("{\"frames\":%u,\"records\":%u", gpu_frames, gpu_records);
+    if (sound_told(&frames, &loudest)) {
+      printf(",\"sound\":{\"frames\":%llu,\"loudest\":%g}",
+             (unsigned long long)frames, loudest);
+    }
+    printf("}\n");
+    if (app.stopped[0]) printf("stopped: %s\n", app.stopped);
+  }
+  int status = app.stopped[0] || gpu_refused ? 1 : 0;
+  leave();
+  gpu_end();
+  SDL_DestroyWindow(window);
+  SDL_Quit();
+  return status;
+}
