@@ -101,9 +101,12 @@ const profile = mkdtempSync(join(tmpdir(), 'ggg-shot-'));
 // GGG_CHROMIUM_FLAGS replaces the flags that choose how Chromium draws.
 const drawing = process.env.GGG_CHROMIUM_FLAGS?.split(' ').filter(Boolean)
   ?? ['--enable-unsafe-webgpu', '--enable-features=Vulkan'];
+// It is muted: an app that is heard is run here with nobody to hear, and
+// a browser with no screen still has the machine's speakers. Its sound
+// is made all the same, and a test asks the host what was.
 const chromium = spawn('chromium', [
-  '--headless=new', '--no-sandbox', '--hide-scrollbars', ...drawing,
-  '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+  '--headless=new', '--no-sandbox', '--hide-scrollbars', '--mute-audio',
+  ...drawing, '--remote-debugging-port=0', `--user-data-dir=${profile}`,
   'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
