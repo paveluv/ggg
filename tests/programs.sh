@@ -39,7 +39,11 @@
 #   (tests/shade.html); and the console is run there, for what the host
 #   does with the shaders that a session gives it: only those that are
 #   another are made again, and one that the GPU refuses leaves what
-#   was drawing as it drew (tests/rewrite.js).
+#   was drawing as it drew (tests/rewrite.js);
+# - and where there is a browser, an app that is heard is run there,
+#   with nobody to hear: its sound side is made in the thread that the
+#   browser has for a sound device, once a key is pressed, and makes
+#   the frames of what the page sends it (tests/beeps.js).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -378,6 +382,23 @@ and draws as it did when the GPU refuses one"
     exit 1
   fi
   echo "an app is pasted a text that its memory grows for, and goes on"
+  # an app that is heard (apps/beeps.schwa), by nobody: no device until
+  # a key goes down; then the key's sound, made in the device's thread
+  # of the record that the page sent there; and eight loud voices that
+  # come out within 1. What the sounds are like is checked by ear, by
+  # the checks that the app shows
+  node tools/run.mjs out/schwac.wasm apps/beeps.schwa out/beeps.wasm wgsl \
+    > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs beeps out/beeps.png \
+    --ms 500 --eval "$(cat tests/beeps.js)" \
+    --do "wait:900,key:1,wait:1200,key:9,wait:4500" 2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] beeps: ok"; then
+    echo "FAIL an app that is heard, in a browser:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "an app is heard once a key is pressed: its sound side makes the \
+frames in the device's thread, of what the page sends it, within 1"
 else
   echo "no browser here: the shaders were not given to one's compiler"
 fi

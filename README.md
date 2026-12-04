@@ -171,6 +171,14 @@ unrest of its own, which carries the parts of a flock apart and
 together; and the height that birds keep to is another from place to
 place and from one minute to the next.
 
+`?app=beeps` is sounds made of numbers: 1 to 8 are a coin, a laser, an
+explosion and five more, 9 is eight loud ones at once, the mouse's
+button is a whistle that goes from one ear to the other as the pointer
+does, and E is an engine that the arrows raise and lower. Nothing in it
+is recorded. It draws each sound as well, and it is a test to make by
+ear: a check at a time says what to do, what is then to be heard, and
+what to be seen. See [Sound](#sound).
+
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
@@ -275,14 +283,17 @@ node tools/bench.mjs out/fireflies.wasm
   model beside it; Sand, a box to pour sand, water, leaves and fire
   into, all of it cells on the GPU, from 16 each way to 512, which is
   a test to make by hand as well: it shows what to do and what is then
-  to be seen, a check at a time; Console, a session at a screen, with
+  to be seen, a check at a time; Beeps, sounds made of numbers and
+  worked out as they are heard, with checks to make by ear; Console, a
+  session at a screen, with
   the compiler in it; and Demos, the directory of them, which is what
   the page shows first. A demo is added to it as a row of its table.
 - `host/`: the hosts, the only code that isn't WebAssembly: the
   browser's (`ggg.js`; `ggg-thread.js` for a thread of a module;
   `ggg-app.js` for a module that runs in a thread of its own, with
   `ggg-font.js`, its glyphs, and `ggg-session.js`, the host of a
-  session), Node's for what needs no screen (`node.mjs`,
+  session; `ggg-sound.js` for a module's sound, in the thread that a
+  browser has for a sound device), Node's for what needs no screen (`node.mjs`,
   `node-thread.mjs`), and a command-line program's where it is made a
   binary (`program.c`).
 - `demo/`: a built copy of the host's page and the modules, to serve,
@@ -372,7 +383,8 @@ leave room between them.
   it imports, which are those of the two layers below and no others;
   everything else is above it, and it knows none of it.
 - **30**: `math` (`ggg/math.schwa`): sine, cosine, arctangent, random
-  numbers, which WebAssembly lacks; and the sines of four angles at
+  numbers, a power of two, which WebAssembly lacks; and the sines of
+  four angles at
   once, as a vector (`sin4`, `cos4`), some 2.4 times as fast a sine as
   one at a time. `thread` and `pool` (`ggg/thread.schwa`,
   `ggg/pool.schwa`): threads on a memory that they share, and work
@@ -383,9 +395,13 @@ leave room between them.
   and instructions on the CPU. `matrix` (`ggg/matrix.schwa`): matrices
   of four by four, which turn, move and size the things of a scene and
   bring it to a screen as an eye sees it; made on the CPU, and read by
-  a shader through the same layout.
+  a shader through the same layout. `sound` (`ggg/sound.schwa`): what
+  a module is heard by, voices that its own functions work out, and
+  the shapes that those are made of.
 - **40**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
-  that draws them, which is functions of the same file.
+  that draws them, which is functions of the same file. `arcade`
+  (`ggg/arcade.schwa`): an instrument that is told what to sound like
+  by numbers.
 - **50**: `shell` (`ggg/shell.schwa`): the functions the module exports,
   the frame, and the hooks that an app gives their bodies: to draw,
   and for the pointer, the wheel, a key with what was held as it went
@@ -399,12 +415,12 @@ leave room between them.
 - **none**: the top files of modules: apps, games and tests.
 
 Below them all is the host, `host/ggg.js`. It gives the module a log,
-the time, threads, the GPU and fonts, and a way to leave for another
-app; and it calls the module's `resize`, `init`, `frame`, `pointer`
-and `key`. The rule is about names, and a layer still calls
-up, through a hook: the shell declares `app-draw`, with `hook`, an app
-gives it its body, with `impl`, and the call between them is a direct
-one.
+the time, threads, the GPU and fonts, a device to be heard by, and a
+way to leave for another app; and it calls the module's `resize`,
+`init`, `frame`, `pointer` and `key`. The rule is about names, and a
+layer still calls up, through a hook: the shell declares `app-draw`,
+with `hook`, an app gives it its body, with `impl`, and the call
+between them is a direct one.
 
 ```scheme
 (hook (app-draw [w f32] [h f32]) (nop))   ; in the shell: what it calls
@@ -1563,6 +1579,82 @@ and the console says of each function among what the session has
 which shaders it is in, `in rec-shader`, and shows a shader as one,
 with what it does and by which functions.
 
+## Sound
+
+Nothing that is heard is recorded: a sound is worked out as it is
+wanted, a sample at a time, by a function of the module's own, an
+instrument. `ggg/sound.schwa` is that, and `ggg/arcade.schwa` is one
+instrument, which is told what to sound like by numbers:
+
+```scheme
+(buffer coin (size-of arcade))
+(arcade! coin [pitch 988.0] [hold 0.04] [release 0.3]
+         [jump 5.0] [jump-at 0.07])     ; in app-init
+(arcade-play coin)                      ; where the coin is taken
+```
+
+A sound's numbers are its wave (a square, a saw, a triangle, a sine or
+noise), its pitch, how it comes and goes, and what its pitch does
+meanwhile: slides, jumps, wavers, begins over; with a filter that
+dulls it, one that thins it, and how wide a square is. What is left at
+0 does nothing. `arcade-play-at` says how loud, where between the two
+ears and at how many times its pitch; and a sound that is held goes on
+until `sound-stop`, with `sound-set` changing any of it as it is heard.
+
+**Two sides.** A device takes samples when it wants them, some
+hundreds of times a second, and can't be kept waiting; a frame comes
+when it can. So the host that has a device makes a second instance of
+the module for it, with a memory of its own, in the thread that the
+device calls: the module's sound side. The game side says what is to
+be heard, a record at a time, and the host carries each record across,
+as a frame's records go to the GPU. The sound side keeps the voices,
+32 of them at once, and when the host asks, "sound-fill", makes the
+next frames of them all. An instrument is named by its function's
+value, which is the same number in both instances, so nothing is
+listed: `(sound-play (function instrument bell) numbers loud pan
+pitch)`.
+
+**An instrument** is a function that writes a voice's next samples and
+says whether the voice goes on. It reads the voice's numbers, keeps
+what it likes in the voice's state, and is made of the library's
+shapes: `wave-sine`, `wave-triangle`, `wave-saw` and `wave-square`
+(the last two with their steps rounded, so that a high note is clean),
+`noise!`, and a filter that rings. `ggg/arcade.schwa` is the one to
+read before writing another.
+
+**What the sound side may not do** is wait: it has no heap, which has
+a lock, and no frame memory; what it keeps is in buffers. It has no
+clock but the frames it has been asked for, and makes the same samples
+however they are asked for, one at a time or a thousand: a test holds
+it to that, to the bit.
+
+**A source.** A module's sound is one source among any number: stereo,
+floats, full at 1 and -1, at the rate it is told, and nothing in it
+supposes that it is alone. Whoever has the device adds the sources up
+and keeps the sum within 1, by a guard that follows the loudest of the
+frames and turns them all down where that is over 1; a module that is
+alone does that itself. So a desktop will mix its windows, with a
+volume each, and add sounds of its own; none of that is built.
+
+**The host** has the device and knows nothing of what is heard
+(`host/ggg-sound.js`): it makes the sound side of the module's bytes,
+asks it for 128 frames at a time, and sends it the records. A browser
+lets a page be heard only once a key or a button has been pressed, so
+the device is asked for then; and a page that is hidden is not heard.
+Node has no device, and a module is both of its own sides there: so
+sound is tested as numbers, exactly (`tests/sound.schwa`: a pitch is
+how often a wave rises through 0, and a sound that is over is zeros).
+
+Making the frames is cheap. A block of 128 lasts 2667 millionths of a
+second, and 32 voices take 24 to 35 of those in Node (45 to 56 in the
+engine that writes no better code as it runs), one voice about 1
+(`tools/bench-sound.mjs`). So every voice is worked out as it is
+heard, and none is kept as samples.
+
+Not there yet: music, which wants a sequencer on the sound side that
+counts frames; and a sound side in a host with a device other than a
+browser's. In Safari it has not been tried.
+
 ## Memory
 
 The stack has no garbage collector of its own: what a program takes
@@ -1653,6 +1745,11 @@ changes, so that schwa can keep up.
   knows the types' names and builds nothing of them.
 - A frame is drawn every time, whether or not anything changed.
 - There is one app per module and no windows.
+- A key is told as it goes down and as it repeats, and not as it comes
+  up: a note can't be held by a key.
+- Sound is effects, with no music yet; in a browser only, and not
+  tried in Safari, or of an app that runs in a thread of its own. What
+  it is like to the ear only its checks tell, made by hand.
 - WebGPU only: a browser without it shows a note and nothing else.
 - An import can't rename what it brings, or give it a prefix.
 - The browser's host has no files, but for an app that runs in a

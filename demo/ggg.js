@@ -20,9 +20,15 @@
 // own (ggg-app.js), where it can be stopped, and can be long at a thing
 // while the page goes on. This thread then has the GPU and the keys:
 // it draws the frames that the other sends, and sends it what happens.
+//
+// A module that is heard has a second instance of itself, its sound
+// side, in the thread that the browser has for a sound device
+// (ggg-sound.js). This thread sends that one what the module says is
+// to be heard, and has it made once a key or a button is pressed.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
+import { soundOf } from './ggg-sound.js';
 
 const RECORD_BYTES = 32;
 
@@ -1282,7 +1288,12 @@ export async function boot(canvas, url, options = {}) {
 
   // ---- the module
 
-  const module = await WebAssembly.compileStreaming(fetch(url));
+  // the module's bytes are kept if it is to be heard: its sound side
+  // is made of them, in the device's thread
+  let bytes = await (await fetch(url)).arrayBuffer();
+  const module = await WebAssembly.compile(bytes);
+  if (!WebAssembly.Module.exports(module)
+    .some((e) => e.name === 'sound-fill')) bytes = null;
   // a module that asks to be given its memory says the memory's pages
   // in a section named "memory": at first and at most, if its threads
   // share the memory, or only at first
@@ -1309,6 +1320,19 @@ export async function boot(canvas, url, options = {}) {
   }
   // what a copy takes, as the app last said
   let offered = '';
+
+  // The module's sound, if it has any (ggg-sound.js): what its game
+  // side says goes there, and nothing is heard until a key or a button
+  // is pressed, or of a page that is hidden. If the sound stops, the
+  // app goes on without it.
+  const sound = bytes && soundOf(bytes, {
+    stopped: (reason) => console.error(`ggg: ${reason}`),
+    log: (text) => console.log(new TextDecoder().decode(text)),
+  });
+  if (sound) {
+    document.addEventListener('visibilitychange',
+                              () => sound.hide(document.hidden));
+  }
 
   // the module's shader, in the language that this host's GPU takes
   const [shaded] = WebAssembly.Module.customSections(module, 'wgsl');
@@ -1416,6 +1440,11 @@ export async function boot(canvas, url, options = {}) {
       },
       font: { load: glyphs.load, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
+      sound: {
+        // a copy: the bytes are the module's to write over
+        send: (at, n) => sound?.say(
+          new Uint8Array(memory.buffer, at, n).slice()),
+      },
     };
     // the page goes to another app, as it is otherwise
     groups.host.open = (name) => {
@@ -1510,6 +1539,7 @@ export async function boot(canvas, url, options = {}) {
           answered();
         } else if (data.idle) answered();
         else if (data.offer !== undefined) offered = data.offer;
+        else if (data.sound) sound?.say(data.sound);
         else if (data.word) {
           words.push(new Int32Array(data.word.buffer, data.word.at, 1));
           stops ||= data.word.stops;
@@ -1585,6 +1615,11 @@ export async function boot(canvas, url, options = {}) {
     app.pointer(what, e.clientX - box.left, e.clientY - box.top, e.button);
   };
   canvas.addEventListener('pointermove', pointer(0));
+  // a button or a key that goes down is when a page may first be
+  // heard; and of a finger, when it is lifted
+  canvas.addEventListener('pointerdown', () => sound?.wake());
+  canvas.addEventListener('pointerup', () => sound?.wake());
+  window.addEventListener('keydown', () => sound?.wake());
   canvas.addEventListener('pointerdown', pointer(1));
   canvas.addEventListener('pointerup', pointer(2));
   canvas.addEventListener('wheel', (e) => {
@@ -1645,5 +1680,6 @@ export async function boot(canvas, url, options = {}) {
   // a layer given shaders as a module gives them, for a test
   state.shader = shader;
   state.app = app;
+  state.sound = sound;
   return state;
 }

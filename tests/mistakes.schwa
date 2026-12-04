@@ -169,3 +169,18 @@
 ;;; the host given what is not defined
 (func (f) -> i32 1)
 (expose "g" gg)
+;;; an if whose second branch is said then
+(func (f [x i32]) -> i32
+  (if x 1 (then 2)))
+;;; an if whose first branch is said else
+(func (f [x i32]) -> i32
+  (if x (else 1) 2))
+;;; an if of three branches
+(func (f [x i32]) -> i32
+  (if x 1 2 3))
+;;; an if of one form and of several
+(func (f [x i32]) -> i32
+  (if x 1 (else (nop) 2)))
+;;; an if of several and of one form
+(func (f [x i32]) -> i32
+  (if x (then (nop) 1) (+ x 1)))

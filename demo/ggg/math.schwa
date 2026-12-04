@@ -9,12 +9,13 @@
 
 (library (ggg math)
   (layer 30)
-  (export pi tau clamp clamp01 fmod distance
-          sin cos sin-cos atan2 sin4 cos4 lanes-sum
+  (export pi tau ln-2 clamp clamp01 fmod distance
+          sin cos sin-cos atan2 sin4 cos4 lanes-sum exp2
           rng-seed! random random-in))
 
 (const pi 3.141592653589793)
 (const tau (* 2 pi))
+(const ln-2 0.6931471805599453)         ; the natural logarithm of 2
 
 (func inline (clamp [x f32] [lo f32] [hi f32]) -> f32
   (max lo (min hi x)))
@@ -193,6 +194,20 @@
           [a (if (> ay ax) (- (/ pi 2) a) a)]
           [a (if (< x 0.0) (- pi a) a)])
       (f32 (if (< y 0.0) (- a) a)))))
+
+;;; ---------------------------------------------------------------- powers
+
+;; Returns 2 to the power x: 2 to the nearest whole number, which is a
+;; float's bits, times 2 to what is left, r, which is e to the r ln 2;
+;; that one's series to its seventh power is within 6e-9 for r up to a
+;; half. Past what an f32 holds, it is 2 to the -126 or to the 127.
+(func (exp2 [x f32]) -> f32
+  (let ([x (max -126.0 (min 127.0 x))]
+        [n (nearest x)]
+        [u (* (f64 (- x n)) ln-2)])
+    (* (f32 (poly u 1 1 (/ 1 2) (/ 1 6) (/ 1 24) (/ 1 120) (/ 1 720)
+                  (/ 1 5040)))
+       (f32.reinterpret_i32 (shl (+ (i32 n) 127) 23)))))
 
 ;;; ---------------------------------------------------------------- random
 ;;; Park and Miller's generator: a seed plays the same numbers again.

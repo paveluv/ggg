@@ -1,0 +1,210 @@
+;;; ggg/arcade.schwa — an instrument that is told what to sound like by
+;;; numbers: the beeps, zaps and bangs of an arcade. A sound is 96 bytes
+;;; of them, by the layout `arcade`, with whatever is left at 0 doing
+;;; nothing:
+;;;
+;;;   (buffer coin (size-of arcade))
+;;;   (arcade! coin [pitch 988.0] [hold 0.04] [release 0.3]
+;;;            [jump 5.0] [jump-at 0.07])
+;;;   (arcade-play coin)
+;;;
+;;; It is one instrument of the kind that ggg/sound.schwa plays, made of
+;;; that library's shapes, and a module's own instruments are written as
+;;; this one is.
+
+(library (ggg arcade)
+  (layer 40)
+  (import (ggg base) (ggg math) (ggg sound))
+  (export arcade arcade! arcade-set! arcade-voice arcade-play
+          arcade-play-at
+          wave-is-square wave-is-saw wave-is-triangle wave-is-sine
+          wave-is-noise))
+
+;; A sound's wave.
+(consts 0 wave-is-square wave-is-saw wave-is-triangle wave-is-sine
+        wave-is-noise)
+
+;; A sound. Times are in seconds, pitches in turns a second.
+(layout arcade
+  [wave f32]                            ; one of those above
+  [pitch f32]                           ; 440 if it is left 0
+  [attack f32]                          ; how long it takes to be loud,
+  [hold f32]                            ; stays so (below 0: until it is
+  [release f32]                         ; stopped), and takes to die away
+  [slide f32]                           ; its pitch rises so many octaves
+  [slide-more f32]                      ; a second, and that grows by this
+  [jump f32]                            ; the pitch goes up by so many
+  [jump-at f32]                         ; half tones, once, at this time
+  [vibrato f32]                         ; it wavers so many half tones
+  [vibrato-rate f32]                    ; each way, so many times a second
+  [duty f32]                            ; a square's high part of a turn;
+  [duty-sweep f32]                      ; a half if 0; it grows so much a
+                                        ; second
+  [again f32]                           ; its pitch begins over so often
+  [low-pass f32]                        ; what is above this pitch is
+  [low-pass-sweep f32]                  ; dulled; it rises so many octaves
+  [ring f32]                            ; a second, and rings, 0 to 1
+  [high-pass f32]                       ; what is below this is thinned
+  [spare (bytes 24)])
+
+(static-assert (= (size-of arcade) sound-numbers-bytes)
+  "a sound is as many numbers as a voice is begun with")
+
+;; (arcade! sound [field value] ...) sets fields of a sound.
+(macro (arcade! at [field value] ...)
+  (begin (set! (arcade.<field> at) value) ...))
+
+;; (arcade-set! voice field value) changes a field of a sound as it
+;; is heard, by its voice's number.
+(macro (arcade-set! id field value)
+  (sound-set id (shr (address-of (arcade.<field> 0)) 2) value))
+
+;; What a voice of it keeps.
+(layout arcade-state
+  [phase f32]                           ; where in its turn the wave is
+  [bend f32]                            ; times its pitch, by now
+  [slide f32]                           ; octaves a second, by now
+  [waver f32]                           ; where in its turn the vibrato is
+  [duty f32]
+  [cutoff f32]                          ; the low-pass's pitch, by now
+  [low filter]
+  [high filter]
+  [seed i32]                            ; the noise's row
+  [held f32]                            ; and its number for this turn
+  [since i32]                           ; frames since the pitch began
+  [off i32]                             ; dying away since this age, + 1
+  [off-level f32])                      ; from this loud
+
+(static-assert (<= (size-of arcade-state) sound-state-bytes)
+  "a voice has room for what this instrument keeps")
+
+;; The instrument: a voice's next samples (ggg/sound.schwa).
+(func (arcade-voice [v i32] [out i32] [frames i32] [rate f32]) -> i32
+  (let ([n (voice.numbers v)]
+        [s (voice.state v)]
+        [per (/ 1.0 rate)]
+        [age (voice.age v)]
+        [wave (i32 (arcade.wave n))]
+        [pitch (* (if (> (arcade.pitch n) 0.0) (arcade.pitch n) 440.0)
+                  (voice.pitch v))]
+        ;; a sound comes and goes over a thousandth of a second at the
+        ;; least: a wave that is cut makes a click
+        [ramp (max 1 (i32 (* 0.001 rate)))]
+        [attack (max ramp (i32 (* (arcade.attack n) rate)))]
+        [held? (< (arcade.hold n) 0.0)]
+        [hold (i32 (* (max 0.0 (arcade.hold n)) rate))]
+        [release (max ramp (i32 (* (arcade.release n) rate)))]
+        [slide-more (* (arcade.slide-more n) per)]
+        [jump-at (i32 (* (arcade.jump-at n) rate))]
+        [jump (if (!= (arcade.jump n) 0.0)
+                  (exp2 (/ (arcade.jump n) 12.0))
+                  1.0)]
+        [waver-deep (if (!= (arcade.vibrato n) 0.0)
+                        (- (exp2 (/ (arcade.vibrato n) 12.0)) 1.0)
+                        0.0)]
+        [waver-step (* (arcade.vibrato-rate n) per)]
+        [duty-step (* (arcade.duty-sweep n) per)]
+        [again (i32 (* (arcade.again n) rate))]
+        [low? (> (arcade.low-pass n) 0.0)]
+        [low-step (* (arcade.low-pass-sweep n) ln-2 per)]
+        [high? (> (arcade.high-pass n) 0.0)]
+        [stopped (bit-and (voice.flags v) voice-released)]
+        ;; what it keeps, in variables while the frames are made
+        [phase (arcade-state.phase s)]
+        [bend (arcade-state.bend s)]
+        [slide (arcade-state.slide s)]
+        [waver (arcade-state.waver s)]
+        [duty (arcade-state.duty s)]
+        [cutoff (arcade-state.cutoff s)]
+        [held (arcade-state.held s)]
+        [since (arcade-state.since s)]
+        [off (arcade-state.off s)]
+        [off-level (arcade-state.off-level s)]
+        [on 1]
+        [made 0])
+    (when (= age 0)
+      (set! bend 1.0)
+      (set! slide (arcade.slide n))
+      (set! duty (if (> (arcade.duty n) 0.0) (arcade.duty n) 0.5))
+      (set! cutoff (arcade.low-pass n))
+      (set! held (noise! (address-of (arcade-state.seed s))))
+      (when high?
+        (filter-tune! (arcade-state.high s) (arcade.high-pass n) 0.0 rate)))
+    (while (and on (< made frames))
+      ;; how loud: up, level, and then down from wherever it was
+      (let ([level (if (< age attack) (/ (f32 age) (f32 attack)) 1.0)])
+        (when (and (= off 0)
+                   (or stopped
+                       (and (not held?) (>= age (+ attack hold)))))
+          (set! off (+ age 1))
+          (set! off-level level))
+        (when off
+          (let ([gone (/ (f32 (- age (- off 1))) (f32 release))]
+                [left (- 1.0 gone)])
+            (set! level (* off-level left left))
+            (when (>= gone 1.0) (set! on 0))))
+        (when on
+          ;; the pitch: slid, jumped, begun over, and wavering
+          (when (and again (>= since again))
+            (set! since 0)
+            (set! bend 1.0)
+            (set! slide (arcade.slide n)))
+          (when (and (= since jump-at) (> jump-at 0))
+            (set! bend (* bend jump)))
+          (let ([dt (min 0.45
+                         (* pitch bend per
+                            (+ 1.0 (* waver-deep (wave-sine waver)))))]
+                [x (case wave
+                     [(wave-is-saw) (wave-saw phase dt)]
+                     [(wave-is-triangle) (wave-triangle phase)]
+                     [(wave-is-sine) (wave-sine phase)]
+                     [(wave-is-noise) held]
+                     [else (wave-square phase dt duty)])])
+            ;; the filters; the low one is tuned again every 16 frames
+            ;; as its pitch moves
+            (when low?
+              (when (= (bit-and age 15) 0)
+                (filter-tune! (arcade-state.low s) cutoff (arcade.ring n)
+                              rate))
+              (set! x (filter-low (arcade-state.low s) x))
+              (set! cutoff (+ cutoff (* cutoff low-step))))
+            (when high?
+              (set! x (filter-high (arcade-state.high s) x)))
+            (f32.store (+ out (shl made 2)) (* x level))
+            ;; and on by a frame
+            (set! phase (+ phase dt))
+            (when (>= phase 1.0)
+              (set! phase (- phase 1.0))
+              (set! held (noise! (address-of (arcade-state.seed s)))))
+            (set! waver (+ waver waver-step))
+            (set! waver (- waver (floor waver)))
+            ;; an octave a second is ln 2 times as much pitch a second
+            (set! bend (+ bend (* bend slide ln-2 per)))
+            (set! slide (+ slide slide-more))
+            (set! duty (clamp (+ duty duty-step) 0.02 0.98))
+            (inc! since)
+            (inc! age)
+            (inc! made)))))
+    ;; silence after its end
+    (memory.fill (+ out (shl made 2)) 0 (shl (- frames made) 2))
+    (set! (arcade-state.phase s) phase)
+    (set! (arcade-state.bend s) bend)
+    (set! (arcade-state.slide s) slide)
+    (set! (arcade-state.waver s) waver)
+    (set! (arcade-state.duty s) duty)
+    (set! (arcade-state.cutoff s) cutoff)
+    (set! (arcade-state.held s) held)
+    (set! (arcade-state.since s) since)
+    (set! (arcade-state.off s) off)
+    (set! (arcade-state.off-level s) off-level)
+    on))
+
+;; Plays a sound, half as loud as a wave can be, in the middle. Returns
+;; the voice's number (sound-set, sound-stop).
+(func (arcade-play [sound i32]) -> i32
+  (sound-play (function instrument arcade-voice) sound 0.5 0.0 1.0))
+
+;; Plays a sound so loud, at a place from -1, the left, to 1, and at so
+;; many times its pitch.
+(func (arcade-play-at [sound i32] [loud f32] [pan f32] [pitch f32]) -> i32
+  (sound-play (function instrument arcade-voice) sound loud pan pitch))

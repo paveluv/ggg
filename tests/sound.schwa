@@ -1,0 +1,321 @@
+;;; tests/sound.schwa — sound (ggg/sound.schwa, ggg/arcade.schwa), with
+;;; no device and nobody to hear: samples are numbers, and a test counts
+;;; them. A pitch is how often a wave rises through 0 in a second; a
+;;; sound that is over is zeros; and what goes to a device is within 1.
+;;;
+;;; One instance is both sides here: what the game side says, the tests'
+;;; host hands straight back to the same module (tools/test.mjs).
+
+(module (tests sound)
+  (import (ggg base) (ggg math) (internals (ggg sound)) (ggg arcade)))
+
+(const rate 48000.0)
+(const second 48000)
+
+(buffer one (* 4 2 second))             ; samples: a voice's, or frames
+(buffer other (* 4 2 second))
+(buffer tone (size-of arcade))
+
+;; How many times the `frames` floats from `at`, `step` bytes apart, go
+;; from below 0 to 0 or above.
+(func (rises [at i32] [frames i32] [step i32]) -> i32
+  (let ([n 0]
+        [was (f32.load at)])
+    (for (i 1 frames)
+      (let ([x (f32.load (+ at (* i step)))])
+        (when (and (< was 0.0) (>= x 0.0)) (inc! n))
+        (set! was x)))
+    n))
+
+;; The loudest of them, and how loud they are all together.
+(func (loudest [at i32] [frames i32] [step i32]) -> f32
+  (let ([most 0.0])
+    (for (i 0 frames)
+      (set! most (max most (abs (f32.load (+ at (* i step)))))))
+    most))
+
+(func (loudness [at i32] [frames i32] [step i32]) -> f32
+  (let ([sum 0.0])
+    (for (i 0 frames)
+      (let ([x (f32.load (+ at (* i step)))])
+        (set! sum (+ sum (* x x)))))
+    (sqrt (/ sum (f32 frames)))))
+
+;; A sound of nothing but a wave that lasts.
+(func (tone! [wave f32] [pitch f32] [hold f32])
+  (memory.fill tone 0 (size-of arcade))
+  (arcade! tone [wave wave] [pitch pitch] [hold hold]))
+
+;; The first frames of the sound, as a voice makes them.
+(func (sample! [frames i32])
+  (sound-sample! (function instrument arcade-voice) tone 1.0 one frames
+                 rate))
+
+;; The module's next frames as a device would have them, asked for
+;; `step` at a time.
+(func (listen! [to i32] [frames i32] [step i32])
+  (let ([done 0])
+    (while (< done frames)
+      (let ([n (min step (- frames done))])
+        (memory.copy (+ to (shl done 3)) (sound-fill n rate) (shl n 3))
+        (set! done (+ done n))))))
+
+(func (voices-heard) -> i32
+  (let ([n 0])
+    (for (k 0 sound-voices)
+      (when (voice.id (+ voices (shl k 8))) (inc! n)))
+    n))
+
+(test shapes
+  (for (i 0 64)
+    (let ([p (/ (f32 i) 64.0)])
+      (check-near (wave-sine p) (sin (* tau p)) 0.0012)))
+  (check-near (wave-triangle 0.0) 0.0 1e-6)
+  (check-near (wave-triangle 0.25) 1.0 1e-6)
+  (check-near (wave-triangle 0.75) -1.0 1e-6)
+  (check-near (wave-saw 0.25 0.01) -0.5 1e-6)
+  (check-near (wave-saw 0.5 0.01) 0.0 1e-6)
+  (check-near (wave-square 0.25 0.01 0.5) 1.0 1e-6)
+  (check-near (wave-square 0.75 0.01 0.5) -1.0 1e-6)
+  (check-near (wave-square 0.3 0.01 0.25) -1.0 1e-6)
+  ;; a step is rounded over a frame each way, and not past the wave
+  (check (< (abs (wave-saw 0.999 0.01)) 1.0))
+  (check (< (abs (wave-saw 0.001 0.01)) 1.0)))
+
+(buffer row 4)
+
+(test a-row-with-no-pattern
+  (i32.store row 0)
+  (let ([first (noise! row)]
+        [sum 0.0]
+        [differ 0])
+    (for (i 0 1000)
+      (let ([x (noise! row)])
+        (check (and (>= x -1.0) (< x 1.0)))
+        (when (!= x first) (inc! differ))
+        (set! sum (+ sum x))))
+    (check (> differ 990))
+    (check (< (abs (/ sum 1000.0)) 0.1))
+    ;; and the same row again from the same place
+    (i32.store row 0)
+    (check (= (noise! row) first))))
+
+(test a-pitch
+  (unroll (w 0 4)
+    (tone! w 440.0 2.0)
+    (sample! second)
+    (check (<= (abs (- (rises one second 4) 440)) 1))
+    (check (<= (loudest one second 4) 1.001)))
+  ;; and at the pitch that the voice is played at
+  (tone! wave-is-sine 440.0 2.0)
+  (sound-sample! (function instrument arcade-voice) tone 0.5 one second
+                 rate)
+  (check (<= (abs (- (rises one second 4) 220)) 1)))
+
+(test loud-and-gone
+  (tone! wave-is-sine 1000.0 0.1)
+  (arcade! tone [attack 0.01] [release 0.2])
+  (sample! second)
+  ;; it comes up over the attack, is as loud as a wave is, and dies away
+  (check (< (loudest one 100 4) 0.25))
+  (check-near (loudest one 6000 4) 1.0 0.01)
+  (check (< (loudest (+ one (* 4 12000)) 2880 4) 0.3))
+  ;; a hundredth and a tenth and a fifth of a second: then nothing
+  (check (> (loudest (+ one (* 4 14000)) 800 4) 0.0))
+  (check (= (loudest (+ one (* 4 14881)) (- second 14881) 4) 0.0)))
+
+(test slid
+  ;; an octave a second, for a second: 440 / ln 2 turns
+  (tone! wave-is-sine 440.0 2.0)
+  (arcade! tone [slide 1.0])
+  (sample! second)
+  (check (<= (abs (- (rises one second 4) 635)) 2))
+  ;; and down
+  (arcade! tone [slide -1.0])
+  (sample! second)
+  (check (<= (abs (- (rises one second 4) 317)) 2)))
+
+(test jumped
+  (tone! wave-is-sine 220.0 2.0)
+  (arcade! tone [jump 12.0] [jump-at 0.5])
+  (sample! second)
+  (check (<= (abs (- (rises one 24000 4) 110)) 1))
+  (check (<= (abs (- (rises (+ one (* 4 24000)) 24000 4) 220)) 1)))
+
+(test begun-over
+  ;; the pitch rises for a quarter of a second, and begins over
+  (tone! wave-is-sine 400.0 2.0)
+  (arcade! tone [slide 2.0] [again 0.25])
+  (sample! second)
+  (let ([first (rises one 12000 4)])
+    (check (> first 105))
+    (unroll (q 1 4)
+      (check (<= (abs (- (rises (+ one (* 4 12000 q)) 12000 4) first))
+                 1)))))
+
+(test wavered
+  ;; two half tones each way, five times a second: as many turns in
+  ;; all
+  (tone! wave-is-sine 440.0 2.0)
+  (arcade! tone [vibrato 2.0] [vibrato-rate 5.0])
+  (sample! second)
+  (check (<= (abs (- (rises one second 4) 440)) 2))
+  ;; more of them in the first tenth of a second, as the pitch goes up,
+  ;; and fewer in the next
+  (check (> (rises one 4800 4) 45))
+  (check (< (rises (+ one (* 4 4800)) 4800 4) 43)))
+
+(test filtered
+  ;; noise at every pitch, and what is left of it below 400
+  (tone! wave-is-noise 20000.0 2.0)
+  (sample! second)
+  (let ([all (loudness one second 4)])
+    (check (> all 0.4))
+    (arcade! tone [low-pass 400.0])
+    (sample! second)
+    (check (< (loudness one second 4) (* 0.3 all))))
+  ;; a low hum, and what is left of it above 3000
+  (tone! wave-is-sine 100.0 2.0)
+  (arcade! tone [high-pass 3000.0])
+  (sample! second)
+  (check (< (loudness (+ one (* 4 4800)) 4800 4) 0.01))
+  ;; a filter that rings is louder at its pitch
+  (tone! wave-is-saw 110.0 2.0)
+  (arcade! tone [low-pass 1100.0])
+  (sample! second)
+  (let ([flat (loudness one second 4)])
+    (arcade! tone [ring 0.9])
+    (sample! second)
+    (check (> (loudness one second 4) (* 1.2 flat)))))
+
+(test heard-on-both-sides
+  (sound-reset!)
+  (tone! wave-is-sine 440.0 2.0)
+  (drop (arcade-play-at tone 0.5 0.0 1.0))
+  (listen! one 4800 128)
+  (check (= (voices-heard) 1))
+  ;; in the middle: as loud on each side, and less than on one alone
+  (for (i 0 4800)
+    (check (= (f32.load (+ one (shl i 3)))
+              (f32.load offset=4 (+ one (shl i 3))))))
+  (check-near (loudest one 4800 8) (* 0.5 (sqrt 0.5)) 0.001)
+  (check (<= (abs (- (rises one 4800 8) 44)) 1))
+  ;; on the left: nothing on the right
+  (sound-reset!)
+  (drop (arcade-play-at tone 0.5 -1.0 1.0))
+  (listen! one 4800 128)
+  (check-near (loudest one 4800 8) 0.5 0.001)
+  (check (< (loudest (+ one 4) 4800 8) 1e-6)))
+
+(test stopped
+  (sound-reset!)
+  (tone! wave-is-sine 440.0 -1.0)
+  (arcade! tone [release 0.1])
+  (let ([id (arcade-play tone)])
+    (listen! one second 128)
+    ;; it lasts until it is stopped
+    (check (> (loudest (+ one (* 8 47000)) 1000 8) 0.3))
+    (check (= (voices-heard) 1))
+    (sound-stop id)
+    (listen! one 9600 128)
+    (check (> (loudest one 2400 8) 0.1))
+    (check (= (loudest (+ one (* 8 4801)) 4799 8) 0.0))
+    (check (= (voices-heard) 0))))
+
+(test numbers-changed
+  (sound-reset!)
+  (tone! wave-is-sine 220.0 -1.0)
+  (let ([id (arcade-play tone)])
+    (listen! one second 128)
+    (check (<= (abs (- (rises one second 8) 220)) 1))
+    (arcade-set! id pitch 330.0)
+    (listen! one second 128)
+    (check (<= (abs (- (rises one second 8) 330)) 1))
+    (sound-set id sound-pitch 2.0)
+    (listen! one second 128)
+    (check (<= (abs (- (rises one second 8) 660)) 1))
+    (sound-set id sound-loud 0.25)
+    (sound-set id sound-pan 1.0)
+    (listen! one 4800 128)
+    (check-near (loudest (+ one 4) 4800 8) 0.25 0.001)
+    (check (< (loudest one 4800 8) 1e-6))
+    ;; a voice that there is none of takes it for nothing
+    (sound-set 12345 sound-loud 9.0)
+    (sound-stop 12345)
+    (listen! one 480 128)
+    (check (= (voices-heard) 1))))
+
+(test within-one
+  (sound-reset!)
+  (tone! wave-is-square 220.0 2.0)
+  ;; one voice that is within 1 goes by as it is
+  (drop (arcade-play tone))
+  (sound-source! one 4800 rate)
+  (sound-reset!)
+  (drop (arcade-play tone))
+  (listen! other 4800 128)
+  (for (i 0 9600)
+    (check (= (f32.load (+ one (shl i 2))) (f32.load (+ other (shl i 2))))))
+  ;; eight as loud as a wave can be, added up, are many times too loud
+  (sound-reset!)
+  (unroll (k 0 8)
+    (drop (arcade-play-at tone 1.0 0.0 (+ 1.0 (* 0.01 k)))))
+  (sound-source! one 9600 rate)
+  (check (> (loudest one 19200 4) 3.0))
+  (sound-reset!)
+  (unroll (k 0 8)
+    (drop (arcade-play-at tone 1.0 0.0 (+ 1.0 (* 0.01 k)))))
+  (listen! one 9600 128)
+  (check (<= (loudest one 19200 4) 1.0))
+  (check (> (loudest one 19200 4) 0.9)))
+
+(test however-it-is-asked-for
+  ;; a sound with everything in it that a voice keeps
+  (memory.fill tone 0 (size-of arcade))
+  (arcade! tone [wave wave-is-noise] [pitch 3000.0] [attack 0.02]
+           [hold 0.1] [release 0.2] [slide -3.0] [slide-more 4.0]
+           [jump 7.0] [jump-at 0.05] [vibrato 1.0] [vibrato-rate 9.0]
+           [again 0.11] [low-pass 2500.0] [low-pass-sweep -2.0] [ring 0.5]
+           [high-pass 120.0])
+  (sound-reset!)
+  (drop (arcade-play-at tone 0.8 -0.3 1.0))
+  (listen! one 19200 1024)
+  (check (> (loudest one 9600 4) 0.05))
+  (sound-reset!)
+  (drop (arcade-play-at tone 0.8 -0.3 1.0))
+  (listen! other 19200 37)
+  (for (i 0 38400)
+    (check (= (i32.load (+ one (shl i 2))) (i32.load (+ other (shl i 2))))))
+  (sound-reset!)
+  (drop (arcade-play-at tone 0.8 -0.3 1.0))
+  (listen! other 19200 1)
+  (for (i 0 38400)
+    (check (= (i32.load (+ one (shl i 2))) (i32.load (+ other (shl i 2)))))))
+
+(test more-than-there-are-voices
+  (sound-reset!)
+  (tone! wave-is-sine 440.0 0.5)
+  (for (k 0 40)
+    (drop (arcade-play-at tone 0.01 0.0 1.0))
+    (listen! one 64 64))
+  (check (= (voices-heard) sound-voices))
+  (sound-hush)
+  (listen! one second 512)
+  (check (= (voices-heard) 0)))
+
+(test records
+  (sound-reset!)
+  ;; room for what comes, until there is none; and then again
+  (check (= (sound-room 16384) heard))
+  (check (= (sound-room 1) 0))
+  (check (= (sound-room -1) 0))
+  (memory.fill heard 0 16384)
+  ;; a record that says no size ends them, and nothing is begun
+  (listen! one 64 64)
+  (check (= (voices-heard) 0))
+  (check (= (sound-room 20) heard))
+  ;; one that says it is a play, and is too short to be
+  (i32.store heard 20)
+  (i32.store offset=4 heard said-play)
+  (listen! one 64 64)
+  (check (= (voices-heard) 0)))

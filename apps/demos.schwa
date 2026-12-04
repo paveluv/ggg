@@ -32,6 +32,10 @@
   "A box to pour sand, water, leaves and fire into, and checks to make"
   "a scene of three ways, all on the GPU"
 
+  "beeps" "Beeps"
+  "Sounds made of numbers, with nothing recorded, and checks to make"
+  "sound, worked out as it is heard"
+
   "console" "Console"
   "Schwa typed a statement at a time, built and run as you go"
   "the compiler, a session")

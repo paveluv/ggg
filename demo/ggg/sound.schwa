@@ -1,0 +1,465 @@
+;;; ggg/sound.schwa — sound: what a module is heard by. Nothing here is
+;;; recorded: every sample is worked out as it is wanted, by functions
+;;; of the module's own, its instruments.
+;;;
+;;; A device takes samples when it wants them, some hundreds of times a
+;;; second, and can't be kept waiting; a game's frames come as they can.
+;;; So the two are apart. A host that has a device makes a second
+;;; instance of the module, with a memory of its own, where the device's
+;;; thread can call it: that one is the module's sound side, and what
+;;; draws and plays is its game side. The same code is in both, and each
+;;; calls its own half of this library:
+;;;
+;;;   - the game side says what is to be heard, a record at a time
+;;;     (sound-play, sound-set, sound-stop), and the host carries each
+;;;     record across;
+;;;   - the sound side keeps the voices, and when the host asks
+;;;     ("sound-fill") works out the next frames of them all, added up.
+;;;
+;;; A voice is a sound that is being heard: which instrument makes it,
+;;; the numbers it was begun with, and the instrument's own state. An
+;;; instrument is a function of the kind `instrument`, by its value,
+;;; which is the same number in both instances: so a game names the
+;;; function itself, and nothing is listed anywhere.
+;;;
+;;;   (sound-play (function instrument bell) numbers loud pan pitch)
+;;;
+;;; What the sound side must not do: wait. It has no heap (a heap has a
+;;; lock) and no frame memory; what it keeps is in buffers. And it has
+;;; no clock but the frames it has been asked for: it may be asked for
+;;; one frame or a thousand, sooner than they are heard or with nobody
+;;; to hear, and makes the same samples however they are asked for.
+;;;
+;;; A module's sound is one source among any number: stereo, floats,
+;;; full at 1 and -1, at the rate it is told. Whoever has the device
+;;; adds the sources up and keeps the sum within 1 (the guard below); a
+;;; module that is alone is that one itself.
+
+(library (ggg sound)
+  (layer 30)
+  (import (ggg base) (ggg math))
+  (export
+   ;; what the game side says
+   sound-play sound-set sound-stop sound-hush
+   sound-loud sound-pan sound-pitch
+   ;; what an instrument is, and has
+   instrument voice voice-released sound-numbers-bytes
+   sound-state-bytes
+   ;; shapes and filters, for an instrument to be made of
+   wave-sine wave-triangle wave-saw wave-square noise!
+   filter filter-tune! filter-low filter-high
+   ;; a voice's samples with no device: for a picture, or a test
+   sound-sample!))
+
+;;; ---------------------------------------------------------------- a voice
+
+(const sound-voices 32)                 ; heard at once, at most
+(const sound-numbers-bytes 96)          ; what a voice is begun with
+(const sound-state-bytes 96)            ; an instrument's own
+
+;; A voice. `numbers` is what the game said of it, 24 floats to the
+;; instrument's own liking; `state` is the instrument's, all 0 when the
+;; voice begins, which `age` being 0 tells.
+(layout voice
+  [id i32]                              ; the game's number for it; 0: free
+  [by i32]                              ; its instrument
+  [age i32]                             ; frames made of it so far
+  [flags i32]
+  [loud f32]                            ; 1 is as the instrument makes it
+  [pan f32]                             ; -1 left, 0 the middle, 1 right
+  [pitch f32]                           ; times the instrument's own
+  [left f32]                            ; how loud to each side, of the
+  [right f32]                           ; two above
+  [spare (bytes 28)]
+  [numbers (bytes sound-numbers-bytes)]
+  [state (bytes sound-state-bytes)])
+
+(static-assert (= (size-of voice) 256) "a voice is 256 bytes")
+
+;; In a voice's flags: the game said to stop it, and the instrument is
+;; to let it die away.
+(const voice-released 1)
+
+;; An instrument: writes the next `frames` samples of the voice at
+;; `out`, a float each, every one of them, with silence after the
+;; voice's end; and returns whether the voice goes on. `rate` is frames
+;; to a second. It reads the voice, and writes only its state.
+(signature (instrument [v i32] [out i32] [frames i32] [rate f32]) -> i32)
+
+;;; ---------------------------------------------------------------- records
+;;; What the game side says, each a record that begins with its size.
+
+(consts 1 said-play said-set said-stop said-hush)
+
+(layout said
+  [bytes i32]
+  [kind i32]
+  [id i32]
+  [by i32]                              ; of a play: the instrument
+  [loud f32]
+  [pan f32]
+  [pitch f32]
+  [spare i32]
+  [numbers (bytes sound-numbers-bytes)])
+
+;; A voice's number changed: `which` of its 24, or one of those below.
+(layout said-number
+  [bytes i32]
+  [kind i32]
+  [id i32]
+  [which i32]
+  [value f32])
+
+(const sound-loud -1)
+(const sound-pan -2)
+(const sound-pitch -3)
+
+;;; ---------------------------------------------------------------- the game's
+
+;; Hands the host `bytes` bytes of records for the module's sound side.
+;; A host with no device does nothing.
+(host-func (host-sound-send [at i32] [bytes i32]) "sound" "send")
+
+(buffer saying (size-of said))
+(var said-last i32 0)
+
+;; Begins a voice: `by` is an instrument's value, `numbers` what it is
+;; to have, 96 bytes of floats, or 0 for all of them 0. Returns the
+;; voice's number, to change or stop it by, which is never 0.
+(func (sound-play [by i32] [numbers i32] [loud f32] [pan f32] [pitch f32])
+  -> i32
+  (inc! said-last)
+  (when (= said-last 0) (inc! said-last))
+  (set! (said.bytes saying) (size-of said))
+  (set! (said.kind saying) said-play)
+  (set! (said.id saying) said-last)
+  (set! (said.by saying) by)
+  (set! (said.loud saying) loud)
+  (set! (said.pan saying) pan)
+  (set! (said.pitch saying) pitch)
+  (if numbers
+      (memory.copy (said.numbers saying) numbers sound-numbers-bytes)
+      (memory.fill (said.numbers saying) 0 sound-numbers-bytes))
+  (host-sound-send saying (size-of said))
+  said-last)
+
+;; Changes a number of a voice as it is heard: one of its 24, counted
+;; from 0, or sound-loud, sound-pan, sound-pitch. A voice that is over
+;; takes it for nothing.
+(func (sound-set [id i32] [which i32] [value f32])
+  (set! (said-number.bytes saying) (size-of said-number))
+  (set! (said-number.kind saying) said-set)
+  (set! (said-number.id saying) id)
+  (set! (said-number.which saying) which)
+  (set! (said-number.value saying) value)
+  (host-sound-send saying (size-of said-number)))
+
+(func (say-of [kind i32] [id i32])
+  (set! (said-number.bytes saying) (size-of said-number))
+  (set! (said-number.kind saying) kind)
+  (set! (said-number.id saying) id)
+  (host-sound-send saying (size-of said-number)))
+
+;; Lets a voice die away, as its instrument does that.
+(func (sound-stop [id i32])
+  (say-of said-stop id))
+
+;; And every voice.
+(func (sound-hush)
+  (say-of said-hush 0))
+
+;;; ---------------------------------------------------------------- the sound's
+
+(buffer voices (* sound-voices (size-of voice)))
+
+;; How loud a voice is to each side: as loud in all wherever it is.
+(func (voice-sides! [v i32])
+  (let ([(s c) (sin-cos (* (+ (clamp (voice.pan v) -1.0 1.0) 1.0)
+                           (/ pi 4)))])
+    (set! (voice.left v) (* (voice.loud v) c))
+    (set! (voice.right v) (* (voice.loud v) s))))
+
+;; Returns the voice of a number, or 0.
+(func (voice-of [id i32]) -> i32
+  (for (k 0 sound-voices)
+    (let ([v (+ voices (shl k 8))])
+      (when (= (voice.id v) id) (return v))))
+  0)
+
+;; Returns a voice to begin: a free one, or else the oldest, which is
+;; cut short.
+(func (voice-room) -> i32
+  (let ([oldest voices])
+    (for (k 0 sound-voices)
+      (let ([v (+ voices (shl k 8))])
+        (unless (voice.id v) (return v))
+        (when (> (voice.age v) (voice.age oldest)) (set! oldest v))))
+    oldest))
+
+;; Does what a record says.
+(func (hear! [r i32])
+  (case (said.kind r)
+    [(said-play)
+     (let ([v (voice-room)])
+       (memory.fill v 0 (size-of voice))
+       (set! (voice.id v) (said.id r))
+       (set! (voice.by v) (said.by r))
+       (set! (voice.loud v) (said.loud r))
+       (set! (voice.pan v) (said.pan r))
+       (set! (voice.pitch v) (said.pitch r))
+       (memory.copy (voice.numbers v) (said.numbers r) sound-numbers-bytes)
+       (voice-sides! v))]
+    [(said-set)
+     (let ([v (voice-of (said-number.id r))]
+           [which (said-number.which r)]
+           [value (said-number.value r)])
+       (when v
+         (cond
+           [(= which sound-loud) (set! (voice.loud v) value)]
+           [(= which sound-pan) (set! (voice.pan v) value)]
+           [(= which sound-pitch) (set! (voice.pitch v) value)]
+           [(and (>= which 0) (< which (shr sound-numbers-bytes 2)))
+            (f32.store (+ (voice.numbers v) (shl which 2)) value)])
+         (voice-sides! v)))]
+    [(said-stop)
+     (let ([v (voice-of (said-number.id r))])
+       (when v
+         (set! (voice.flags v) (bit-or (voice.flags v) voice-released))))]
+    [(said-hush)
+     (for (k 0 sound-voices)
+       (let ([v (+ voices (shl k 8))])
+         (set! (voice.flags v) (bit-or (voice.flags v) voice-released))))]))
+
+;; The records that have come and are not yet heard: the host asks for
+;; room, writes them there, and they are taken as the next frames are
+;; made.
+(const heard-most 16384)
+(buffer heard heard-most)
+(var heard-bytes i32 0)
+
+;; Returns where the host may write `bytes` bytes of records, or 0 if
+;; there is no room: those are lost.
+(func (sound-room [bytes i32]) -> i32
+  (when (or (< bytes 0) (> bytes (- heard-most heard-bytes))) (return 0))
+  (let ([at (+ heard heard-bytes)])
+    (set! heard-bytes (+ heard-bytes bytes))
+    at))
+
+(func (hear-all!)
+  (let ([at 0])
+    (while (<= (+ at (size-of said-number)) heard-bytes)
+      (let ([r (+ heard at)]
+            [bytes (said.bytes r)])
+        ;; a record that says no size, or more than came, ends them
+        (if (or (< bytes (size-of said-number))
+                (> bytes (- heard-bytes at)))
+            (set! at heard-bytes)
+            (else
+             (when (or (!= (said.kind r) said-play)
+                       (>= bytes (size-of said)))
+               (hear! r))
+             (set! at (+ at bytes)))))))
+  (set! heard-bytes 0))
+
+;; A voice's samples are made a chunk at a time, and added to the rest.
+(const sound-chunk 128)
+(buffer mono (* 4 sound-chunk))
+
+;; Writes the module's sound at `out`: its next `frames` frames, two
+;; floats each, left and right, every voice added. This is the module
+;; as one source; nothing here keeps the sum within 1.
+(func (sound-source! [out i32] [frames i32] [rate f32])
+  (hear-all!)
+  (let ([done 0])
+    (while (< done frames)
+      (let ([n (min sound-chunk (- frames done))]
+            [to (+ out (shl done 3))])
+        (memory.fill to 0 (shl n 3))
+        (for (k 0 sound-voices)
+          (let ([v (+ voices (shl k 8))])
+            (when (voice.id v)
+              (let ([on (instrument (voice.by v) v mono n rate)]
+                    [left (voice.left v)]
+                    [right (voice.right v)])
+                (for (i 0 n)
+                  (let ([x (f32.load (+ mono (shl i 2)))]
+                        [at (+ to (shl i 3))])
+                    (set! (f32.load at) (+ (f32.load at) (* x left)))
+                    (set! (f32.load offset=4 at)
+                          (+ (f32.load offset=4 at) (* x right)))))
+                (set! (voice.age v) (+ (voice.age v) n))
+                (unless on (set! (voice.id v) 0))))))
+        (set! done (+ done n))))))
+
+;; The guard: what goes to a device is within 1 and -1. It follows how
+;; loud the loudest side has lately been, down at once and back up over
+;; a fifth of a second, and where that is more than 1 the frame is so
+;; many times quieter. What is within 1 passes as it is; what is no
+;; number is silence.
+(var guard-peak f32 0.0)
+
+(func (guard! [at i32] [frames i32] [rate f32])
+  (let ([peak guard-peak]
+        [fall (- 1.0 (/ 5.0 rate))])
+    (for (i 0 frames)
+      (let ([p (+ at (shl i 3))]
+            [l (f32.load p)]
+            [r (f32.load offset=4 p)]
+            [l (if (= l l) l 0.0)]
+            [r (if (= r r) r 0.0)])
+        (set! peak (max (abs l) (abs r) (* peak fall)))
+        (if (> peak 1.0)
+            (then (set! (f32.load p) (/ l peak))
+                  (set! (f32.load offset=4 p) (/ r peak)))
+            (else (set! (f32.load p) l)
+                  (set! (f32.load offset=4 p) r)))))
+    (set! guard-peak peak)))
+
+;; What a host's device is given: the frames, most of them 1024 to a
+;; call, and guarded.
+(const sound-most-frames 1024)
+(buffer sound-frames (* 8 sound-most-frames))
+
+;; Makes the next `frames` frames of the module's sound for a device,
+;; and returns where they are: two floats a frame, left and right.
+(func (sound-fill [frames i32] [rate f32]) -> i32
+  (let ([n (max 0 (min frames sound-most-frames))])
+    (sound-source! sound-frames n rate)
+    (guard! sound-frames n rate)
+    sound-frames))
+
+;; The sound side as it began: every voice gone at once, and nothing
+;; waiting to be heard.
+(func (sound-reset!)
+  (memory.fill voices 0 (* sound-voices (size-of voice)))
+  (set! heard-bytes 0)
+  (set! guard-peak 0.0))
+
+(expose "sound-room" sound-room)
+(expose "sound-fill" sound-fill)
+
+;;; ---------------------------------------------------------------- no device
+
+(buffer sample-voice (size-of voice))
+
+;; Writes at `out` the first `frames` samples of the voice that
+;; (sound-play by numbers 1.0 0.0 pitch) begins, a float each: what it
+;; is before it is loud or placed, for a picture of it or a test. It is
+;; made here, on whichever side asks, and no voice that is heard is
+;; touched.
+(func (sound-sample! [by i32] [numbers i32] [pitch f32] [out i32]
+                     [frames i32] [rate f32])
+  (let ([v sample-voice]
+        [done 0])
+    (memory.fill v 0 (size-of voice))
+    (set! (voice.id v) 1)
+    (set! (voice.by v) by)
+    (set! (voice.loud v) 1.0)
+    (set! (voice.pitch v) pitch)
+    (when numbers
+      (memory.copy (voice.numbers v) numbers sound-numbers-bytes))
+    (while (< done frames)
+      (let ([n (min sound-chunk (- frames done))]
+            [to (+ out (shl done 2))])
+        (unless (instrument by v to n rate)
+          (set! done (+ done n))
+          (memory.fill (+ out (shl done 2)) 0 (shl (- frames done) 2))
+          (return))
+        (set! (voice.age v) (+ (voice.age v) n))
+        (set! done (+ done n))))))
+
+;;; ---------------------------------------------------------------- shapes
+;;; What an instrument is made of. A wave's shape is a function of the
+;;; place in its turn, `p`, from 0 up to 1, which the instrument moves
+;;; on by the turns to a frame, `dt`: its pitch over the rate. Each
+;;; shape is between -1 and 1.
+
+;; A sine: two arcs of a parabola, made rounder. Within 0.001 of the
+;; sine, at a few multiplies.
+(func inline (wave-sine [p f32]) -> f32
+  (let ([x (- (* 2.0 p) 1.0)]
+        [y (* 4.0 x (- (abs x) 1.0))])
+    (+ y (* 0.225 (- (* y (abs y)) y)))))
+
+;; A triangle, which begins at 0 and rises, as the sine does.
+(func inline (wave-triangle [p f32]) -> f32
+  (let ([x (- (* 2.0 p) 1.0)])
+    (copysign (- 1.0 (abs (- (* 2.0 (abs x)) 1.0))) (- x))))
+
+;; A step in a wave has every pitch in it, and those too high for the
+;; rate come back as wrong ones lower down. This is what is added to a
+;; step of 2 upward at the turn's beginning to round it over the frame
+;; before and the frame after: `t` is how far past the step, in turns.
+(func inline (step-rounded [t f32] [dt f32]) -> f32
+  (if (< t dt)
+      (let ([x (/ t dt)])
+        (- (+ x x) (* x x) 1.0))
+      (if (> t (- 1.0 dt))
+          (let ([x (/ (- t 1.0) dt)])
+            (+ (* x x) x x 1.0))
+          0.0)))
+
+;; A saw: it rises through a turn and drops at its end.
+(func inline (wave-saw [p f32] [dt f32]) -> f32
+  (- (- (* 2.0 p) 1.0) (step-rounded p dt)))
+
+;; A square: 1 for `duty` of a turn, and then -1.
+(func inline (wave-square [p f32] [dt f32] [duty f32]) -> f32
+  (let ([after (+ p (- 1.0 duty))])
+    (- (+ (if (< p duty) 1.0 -1.0) (step-rounded p dt))
+       (step-rounded (- after (floor after)) dt))))
+
+;; Returns the next of a row of numbers with no pattern, from -1 up to
+;; 1, and keeps the row's place in the word at `at`.
+(func inline (noise! [at i32]) -> f32
+  (let ([x (i32.load at)]
+        [x (if x x #x2545f491)]
+        [x (bit-xor x (shl x 13))]
+        [x (bit-xor x (shr-u x 17))]
+        [x (bit-xor x (shl x 5))])
+    (i32.store at x)
+    (* (f32 x) (/ 1.0 2147483648))))
+
+;; A filter: it passes what is below a pitch (filter-low) or above it
+;; (filter-high), and rings at that pitch as much as it is told to.
+;; The first four are what it was tuned to, the last two are what it
+;; has in it.
+(layout filter
+  [a1 f32] [a2 f32] [a3 f32] [k f32] [in1 f32] [in2 f32])
+
+;; Tunes a filter to a pitch, in turns a second, and to how much it
+;; rings: 0 not at all, 1 nearly for good. What it has in it stays.
+(func (filter-tune! [f i32] [hz f32] [ring f32] [rate f32])
+  (let ([hz (max 10.0 (min hz (* 0.45 rate)))]
+        [(s c) (sin-cos (/ (* pi hz) rate))]
+        [g (/ s c)]
+        [k (- 1.414 (* 1.36 (clamp01 ring)))]
+        [a1 (/ 1.0 (+ 1.0 (* g (+ g k))))]
+        [a2 (* g a1)])
+    (set! (filter.a1 f) a1)
+    (set! (filter.a2 f) a2)
+    (set! (filter.a3 f) (* g a2))
+    (set! (filter.k f) k)))
+
+;; Returns what a filter passes of the next sample, x: what is below
+;; its pitch.
+(func inline (filter-low [f i32] [x f32]) -> f32
+  (let ([in1 (filter.in1 f)]
+        [in2 (filter.in2 f)]
+        [v3 (- x in2)]
+        [v1 (+ (* (filter.a1 f) in1) (* (filter.a2 f) v3))]
+        [v2 (+ in2 (* (filter.a2 f) in1) (* (filter.a3 f) v3))])
+    (set! (filter.in1 f) (- (* 2.0 v1) in1))
+    (set! (filter.in2 f) (- (* 2.0 v2) in2))
+    v2))
+
+;; And what is above it.
+(func inline (filter-high [f i32] [x f32]) -> f32
+  (let ([in1 (filter.in1 f)]
+        [in2 (filter.in2 f)]
+        [v3 (- x in2)]
+        [v1 (+ (* (filter.a1 f) in1) (* (filter.a2 f) v3))]
+        [v2 (+ in2 (* (filter.a2 f) in1) (* (filter.a3 f) v3))])
+    (set! (filter.in1 f) (- (* 2.0 v1) in1))
+    (set! (filter.in2 f) (- (* 2.0 v2) in2))
+    (- x (* (filter.k f) v1) v2)))

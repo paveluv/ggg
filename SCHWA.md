@@ -155,7 +155,8 @@ traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
   (inc! n) (dec! n 2)
   (if (> x 2.0) q r))         ; a value: both branches one type
 
-(if test (then a b c) (else d e))    ; several forms a branch
+(if test (then a b c) (else d e))    ; several forms a branch; either
+                                     ; may be one form with no word
 (when test ...) (unless test ...)
 (cond [a ...] [b ...] [else ...])
 (case kind [(0 1) ...] [(2) ...] [else ...])   ; keys are constants
@@ -501,7 +502,69 @@ size is a number as the app runs, so a world may be made again bigger:
 the size from a buffer of rules, and take it as a power of two to
 shift by in place of multiplying and dividing.
 
-## 10. Fast code
+## 10. Sound
+
+A sound is worked out, never recorded (`ggg/sound.schwa`). By numbers,
+with the instrument of `ggg/arcade.schwa`:
+
+```scheme
+(buffer zap (size-of arcade))           ; 96 bytes; what is 0 does nothing
+(arcade! zap [wave wave-is-saw] [pitch 1400.0] [hold 0.04]
+         [release 0.16] [slide -6.0])   ; once, in app-init
+(arcade-play zap)                       ; half as loud as can be, middle
+(arcade-play-at zap loud pan pitch)     ; pan -1 to 1; pitch: times its own
+(let ([id (arcade-play-at hum 0.6 0.0 1.0)])   ; hum has [hold -1.0]
+  (sound-set id sound-pitch 1.5)        ; also sound-loud, sound-pan
+  (arcade-set! id low-pass 900.0)       ; any field, as it is heard
+  (sound-stop id))                      ; it dies away; (sound-hush): all
+```
+
+Fields, in seconds and turns a second: `wave` (`wave-is-square`,
+`-saw`, `-triangle`, `-sine`, `-noise`), `pitch`, `attack`, `hold`
+(below 0: until stopped), `release`, `slide` (octaves a second),
+`slide-more`, `jump` (half tones) at `jump-at`, `vibrato` (half tones)
+and `vibrato-rate`, `duty` and `duty-sweep`, `again` (the pitch begins
+over so often), `low-pass` with `low-pass-sweep` and `ring`,
+`high-pass`.
+
+An instrument of your own is a function of the kind `instrument`:
+
+```scheme
+(func (bell [v i32] [out i32] [frames i32] [rate f32]) -> i32
+  ;; writes `frames` floats at `out`, all of them, silence after the
+  ;; voice's end; returns whether the voice goes on
+  ...)
+(sound-play (function instrument bell) numbers loud pan pitch)
+```
+
+`(voice.numbers v)` is the 96 bytes it was played with, `(voice.state
+v)` 96 bytes of its own, all 0 when `(voice.age v)` is 0; `(voice.age
+v)` is the frames made so far, `(voice.pitch v)` what to multiply its
+pitch by, and `voice-released` in `(voice.flags v)` says it was
+stopped. Shapes take a place in the turn, 0 up to 1, and the turns to
+a frame: `(wave-sine p)`, `(wave-triangle p)`, `(wave-saw p dt)`,
+`(wave-square p dt duty)`; `(noise! at)`; a `filter` with
+`filter-tune!`, `filter-low`, `filter-high`. Read `arcade-voice`
+first.
+
+The module is instantiated twice: the game calls `sound-play` in one
+instance, and instruments run in the other, on the device's thread,
+with a memory of their own. So in an instrument, and in anything it
+calls:
+
+- **Nothing of the game is there.** Not its variables, not its
+  buffers: only the voice. What an instrument needs is in its numbers.
+- **No heap, no frame memory, no host's functions, no clock.** Time is
+  `(voice.age v)` over `rate`. Never suppose a rate, or how many
+  frames are asked for: the same samples must come of any.
+- **Keep state in locals while the frames are made**, and write it
+  back once, as `arcade-voice` does.
+
+`(sound-sample! by numbers pitch out frames rate)` makes a voice's
+samples where it is called, for a picture or a test; a test of sound
+counts them (`tests/sound.schwa`).
+
+## 11. Fast code
 
 Measure before and after: `node tools/bench.mjs out/app.wasm`, also
 with `--liftoff-only` and `--no-liftoff`; a change is worth having if
@@ -527,6 +590,11 @@ GPU. Each trick below says whether it was measured.
 - **`(interruptible)` costs** 8% on the tightest loop there is (a byte
   read and an add), 5 to 15% on a function that does little but call
   itself, and nothing measurable elsewhere. A game doesn't say it.
+
+- **A voice is cheap, so work sound out as it is heard.** Thirty-two
+  voices of `arcade-voice` take 24 to 35 millionths of a second for a
+  block of 128 frames, of the 2667 that the block lasts; 45 to 56 with
+  `--liftoff-only` (`node tools/bench-sound.mjs`).
 
 ### On the CPU, by what the compiler writes (not measured)
 

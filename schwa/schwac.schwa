@@ -43,13 +43,16 @@
     (let ([a (arena-new)]
           [out (text-new 0)])
       (wasm-encode-linked (build-file a (arg 0 0)) out)
-      ;; a mistake in what nothing calls is a mistake still
-      (drop (check-rest!))
-      (unless (file-save (arg 0 1) (text->str 0 out))
-        (fail "the module can't be written"))
-      (host-log (string-of (str (arg 0 1)) ": " (int (text-size out))
-                           " bytes; " (str (name-of-file (arg 0 0))) ": "
-                           (int static-top) " bytes of memory laid out")))
+      ;; the module's memory is what was laid out up to here: what is
+      ;; checked next is not in it
+      (let ([laid static-top])
+        ;; a mistake in what nothing calls is a mistake still
+        (drop (check-rest!))
+        (unless (file-save (arg 0 1) (text->str 0 out))
+          (fail "the module can't be written"))
+        (host-log (string-of (str (arg 0 1)) ": " (int (text-size out))
+                             " bytes; " (str (name-of-file (arg 0 0))) ": "
+                             (int laid) " bytes of memory laid out"))))
     0
     (catch (mistake message path line)
       (host-log (mistake-text message path line))

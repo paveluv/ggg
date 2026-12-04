@@ -92,6 +92,8 @@ case "${1:-all}" in
     node tools/test.mjs out/given.wasm
     compile tests/matrix.schwa
     node tools/test.mjs out/matrix.wasm
+    compile tests/sound.schwa
+    node tools/test.mjs out/sound.wasm
     tests/programs.sh
     tests/compile.sh
     tests/portable.sh
@@ -103,7 +105,7 @@ case "${1:-all}" in
     "$0" all
     mkdir -p demo
     cp host/ggg.js host/ggg-thread.js host/ggg-font.js host/ggg-app.js \
-      host/ggg-session.js host/isolate.js demo/
+      host/ggg-session.js host/ggg-sound.js host/isolate.js demo/
     # the demo's page finds the modules beside it, and the files that
     # the console's compiler reads: the libraries and schwa's own macros
     sed -e "s|const modules = '../out';|const modules = '.';|" \

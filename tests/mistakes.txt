@@ -141,3 +141,16 @@ line 3: (func visitor (v1 node) (+ node 1)) has no (name [parameter type] ...)
 > the host given what is not defined
 line 4: the export "g" names nothing that the host can be given: a function, a
 global, a table, a memory or a tag
+> an if whose second branch is said then
+line 4: f: an if's first branch is (then ...), and its second (else ...)
+  in (if x 1 (then 2))
+> an if whose first branch is said else
+line 4: f: an if's first branch is (then ...), and its second (else ...)
+  in (if x (else 1) 2)
+> an if of three branches
+line 4: f: it is (if test branch), or (if test branch branch)
+  in (if x 1 2 3)
+> an if of one form and of several
+taken
+> an if of several and of one form
+taken

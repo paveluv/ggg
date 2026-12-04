@@ -2356,3 +2356,15 @@
   (check (= (gfx-record-count) 1))
   (check (= (rec.x1 recs) 320.0))
   (check (= (rec.y1 recs) 200.0)))
+
+(test powers-of-two
+  (check (= (exp2 0.0) 1.0))
+  (check (= (exp2 3.0) 8.0))
+  (check (= (exp2 -3.0) 0.125))
+  (check-near (exp2 0.5) (sqrt 2) 1e-6)
+  (check-near (exp2 10.25) 1217.7484 0.001)
+  ;; a fifth above: seven half tones
+  (check-near (exp2 (/ 7.0 12.0)) 1.4983071 1e-6)
+  ;; past what a float holds
+  (check (= (exp2 500.0) (exp2 127.0)))
+  (check (> (exp2 -500.0) 0.0)))

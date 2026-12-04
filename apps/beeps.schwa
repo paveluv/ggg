@@ -1,0 +1,330 @@
+;;; apps/beeps.schwa — Beeps: sounds made of numbers, and checks to make
+;;; by ear. Nothing here is recorded: each sound is a few numbers that
+;;; an instrument works out as it is heard (ggg/arcade.schwa), and the
+;;; picture of a sound is the same instrument asked for the same
+;;; samples, with nobody to hear.
+;;;
+;;; It is a test to make by hand as well: a check at a time is on the
+;;; screen, what to do, what is then to be heard, and what to be seen.
+;;; Return goes to the next and Backspace to the one before.
+;;;
+;;;   1 to 8        a sound each
+;;;   9             eight loud ones at once
+;;;   the button    a whistle, for as long as it is held: across is from
+;;;                 the left ear to the right, up is higher
+;;;   E             an engine, on and off; the arrows left and right
+;;;                 lower and raise it
+;;;   Space         everything dies away
+
+(module (apps beeps)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg sound)
+          (ggg arcade)))
+
+;;; ---------------------------------------------------------------- the sounds
+
+(const sounds 8)
+(buffer made (* sounds (size-of arcade)))
+(buffer whistle (size-of arcade))
+(buffer hum (size-of arcade))
+(buffer saw (size-of arcade))
+
+(func inline (sound-at [k i32]) -> i32
+  (+ made (* k (size-of arcade))))
+
+(data sound-names i32
+  "a coin" "a laser" "an explosion" "a jump" "a power-up" "a hit" "a blip"
+  "an alarm")
+
+(func (sounds-make!)
+  ;; a coin: a high note, and a higher one right after
+  (arcade! (sound-at 0) [pitch 988.0] [hold 0.04] [release 0.3]
+           [jump 5.0] [jump-at 0.07])
+  ;; a laser: a thin note that falls fast
+  (arcade! (sound-at 1) [pitch 1400.0] [duty 0.3] [hold 0.04]
+           [release 0.16] [slide -6.0])
+  ;; an explosion: noise that gets lower and duller
+  (arcade! (sound-at 2) [wave wave-is-noise] [pitch 5000.0] [hold 0.1]
+           [release 0.9] [slide -2.5] [low-pass 4000.0]
+           [low-pass-sweep -3.0])
+  ;; a jump: a note that rises
+  (arcade! (sound-at 3) [pitch 240.0] [duty 0.4] [hold 0.06]
+           [release 0.18] [slide 4.5])
+  ;; a power-up: one that rises longer, and wavers
+  (arcade! (sound-at 4) [wave wave-is-triangle] [pitch 330.0] [hold 0.5]
+           [release 0.25] [slide 1.6] [vibrato 1.0] [vibrato-rate 14.0])
+  ;; a hit: a thud of noise
+  (arcade! (sound-at 5) [wave wave-is-noise] [pitch 1800.0] [hold 0.02]
+           [release 0.12] [slide -8.0] [high-pass 200.0])
+  ;; a blip
+  (arcade! (sound-at 6) [pitch 660.0] [hold 0.03] [release 0.04])
+  ;; an alarm: a note that sweeps up, three times a second
+  (arcade! (sound-at 7) [wave wave-is-triangle] [pitch 500.0] [hold 1.3]
+           [release 0.2] [slide 2.4] [again 0.33])
+  ;; and those that go on until they are stopped
+  (arcade! whistle [wave wave-is-sine] [pitch 220.0] [attack 0.03]
+           [hold -1.0] [release 0.2])
+  (arcade! hum [wave wave-is-saw] [pitch 55.0] [attack 0.08] [hold -1.0]
+           [release 0.4] [vibrato 0.4] [vibrato-rate 23.0]
+           [low-pass 420.0] [ring 0.4])
+  (arcade! saw [wave wave-is-saw] [pitch 110.0] [hold 0.9]
+           [release 0.4]))
+
+;;; ---------------------------------------------------------------- what plays
+
+(var last-played i32 -1)                ; the sound of the picture, or -1
+(var whistling i32 0)                   ; the whistle's voice, or 0
+(var engine i32 0)                      ; the engine's, or 0
+(var engine-tone i32 0)                 ; half tones above where it began
+(var at-x f32 0.0)                      ; the pointer
+(var at-y f32 0.0)
+(var shown i32 0)                       ; the check that is shown
+
+;; Where the whistle is heard, and how high: across the screen is from
+;; the left to the right, and up it is two octaves.
+(func (whistle-pan) -> f32
+  (- (* 2.0 (clamp01 (/ at-x (max 1.0 screen-w)))) 1.0))
+
+(func (whistle-pitch) -> f32
+  (exp2 (* 2.0 (- 1.0 (clamp01 (/ at-y (max 1.0 screen-h)))))))
+
+(func (engine-pitch) -> f32
+  (exp2 (/ (f32 engine-tone) 12.0)))
+
+;;; ---------------------------------------------------------------- the picture
+;;; A sound's samples, made here as its voice makes them: two seconds
+;;; at the most.
+
+(const rate 48000.0)
+(const most-frames 96000)
+(buffer samples (* 4 most-frames))
+(const columns 480)
+(buffer lows (* 4 columns))             ; of each column of all of it,
+(buffer highs (* 4 columns))            ; its lowest and highest sample
+(var long i32 0)                        ; frames until it is over
+
+(func (picture! [k i32])
+  (set! last-played k)
+  (sound-sample! (function instrument arcade-voice) (sound-at k) 1.0
+                 samples most-frames rate)
+  (let ([n most-frames])
+    (while (and (> n 1) (= (f32.load (+ samples (shl (- n 1) 2))) 0.0))
+      (dec! n))
+    (set! long n))
+  (for (c 0 columns)
+    (let ([from (/ (* c long) columns)]
+          [to (max (+ from 1) (/ (* (+ c 1) long) columns))]
+          [low 0.0]
+          [high 0.0])
+      (for (i from to)
+        (let ([x (f32.load (+ samples (shl i 2)))])
+          (set! low (min low x))
+          (set! high (max high x))))
+      (f32.store (+ lows (shl c 2)) low)
+      (f32.store (+ highs (shl c 2)) high))))
+
+;;; ---------------------------------------------------------------- the checks
+;;; To be made by hand: what to do, what is then to be heard, and what
+;;; to be seen.
+
+(const checks 15)
+
+(data check-do i32
+  "Press 1."
+  "Press 2."
+  "Press 3."
+  "Press 4, and then 5."
+  "Press 6; and then 7 many times, quickly."
+  "Press 8."
+  "Hold the mouse's button, and move from side to side."
+  "Still holding it, move up and down; and then let it go."
+  "Press E. Then the right arrow a few times, and the left."
+  "With the engine on, go to another tab, wait, and come back."
+  "Press E again."
+  "Press 9."
+  "Press 8, and Space while it sounds."
+  "Press 3 and 8 and 1 together, and anything else you like."
+  "That is all of the checks.")
+
+(data check-hear i32
+  "A coin: two short high notes, the second higher, that ring off."
+  "A laser: a thin note that falls fast, a fifth of a second long."
+  "An explosion: a burst of noise that gets lower and duller for a second."
+  "A jump: a note that rises quickly. A power-up: a longer one that wavers."
+  "A hit: a short dull thud. Blips: the same each time, with no crackle."
+  "An alarm: a note that sweeps up three times a second, four times over."
+  "A soft whistle, which goes from your left ear to your right."
+  "It is higher as the pointer goes up. Let go, it dies away with no click."
+  "A low engine that goes on. Each arrow moves it a tone, with no break."
+  "Nothing while the page is hidden; and the engine again when it is back."
+  "The engine dies away in half a second."
+  "Eight loud notes at once: harsh, but steady. No crackle, no rattle."
+  "The alarm is cut short: it dies away as Space is pressed."
+  "Each is heard as it is alone, over the others."
+  "")
+
+(data check-see i32
+  "Left: a block that tapers. Right: square steps, some twenty of them."
+  "Right: square steps that get wider from left to right."
+  "Left: a long ragged shape that tapers. Right: steps with no pattern."
+  "Right, of each: its first turns. The power-up's are a triangle's."
+  "Left, of the hit: a short ragged burst."
+  "Left: a level block, a second and a half long. Right: slopes."
+  "A ring goes with the pointer while the button is held."
+  "The ring is gone when the button is let go."
+  "The second line of the screen says the engine's pitch."
+  "The page is as it was."
+  "The second line says that the engine is off."
+  "It is no louder than one of them alone: the sum is kept within 1."
+  "Nothing changes on the screen."
+  "The picture is of the last that was pressed."
+  "")
+
+;;; ---------------------------------------------------------------- drawing
+
+(buffer big font-bytes)
+(buffer text font-bytes)
+(buffer small font-bytes)
+
+(const face "sans-serif")
+(const ink (rgb #xf4f0ff))
+(const dim (rgb #x9ea4c6))
+(const lit (rgb #xeaff9a))
+
+;; A panel for a picture, with what it is of written in it.
+(func (panel [x f32] [y f32] [w f32] [h f32] [what i32])
+  (fill-round-box x y w h (alpha (rgb #x151936) 0.9) 10.0)
+  (draw-line (+ x 8.0) (+ y (/ h 2.0)) (- (+ x w) 8.0) (+ y (/ h 2.0))
+             (alpha (rgb #x8f95b8) 0.3) 1.0)
+  (drop (draw-text (+ x 12.0) (+ y 8.0) what dim small)))
+
+;; All of the sound: the lowest and the highest of each part of it.
+(func (draw-whole [x f32] [y f32] [w f32] [h f32])
+  (panel x y w h "All of it")
+  (when (>= last-played 0)
+    (let ([mid (+ y (/ h 2.0))]
+          [half (- (/ h 2.0) 26.0)]
+          [step (/ (- w 16.0) (f32 columns))])
+      (for (c 0 columns)
+        (let ([low (f32.load (+ lows (shl c 2)))]
+              [high (f32.load (+ highs (shl c 2)))])
+          (fill-box (+ x 8.0 (* (f32 c) step)) (- mid (* high half))
+                    (max 1.0 step) (max 1.0 (* (- high low) half)) lit))))))
+
+;; Its first fiftieth of a second, a sample at a time.
+(func (draw-beginning [x f32] [y f32] [w f32] [h f32])
+  (panel x y w h "Its first fiftieth of a second")
+  (when (>= last-played 0)
+    (let ([mid (+ y (/ h 2.0))]
+          [half (- (/ h 2.0) 26.0)]
+          [step (/ (- w 16.0) 480.0)])
+      (for (i 0 480)
+        (let ([a (f32.load (+ samples (shl (* 2 i) 2)))]
+              [b (f32.load (+ samples (shl (+ (* 2 i) 2) 2)))])
+          (draw-line (+ x 8.0 (* (f32 i) step)) (- mid (* a half))
+                     (+ x 8.0 (* (f32 (+ i 1)) step)) (- mid (* b half))
+                     lit 1.5))))))
+
+(impl (app-draw [w f32] [h f32])
+  (let ([left 28.0]
+        [wide (- w 56.0)]
+        [top 150.0]
+        [tall (max 120.0 (- h 330.0))]
+        [gap 16.0]
+        [each (/ (- (- w 56.0) 16.0) 2.0)]
+        [under (- h 150.0)])
+    (fill-box 0.0 0.0 w h
+              (linear-gradient 0.0 0.0 0.0 h (rgb #x070a1c) (rgb #x140f26)))
+    (drop (draw-text left 22.0 "Beeps" ink big))
+    (drop (draw-text left 76.0
+                     (if engine
+                         (string-of "The engine: "
+                                    (int (i32 (* 55.0 (engine-pitch))))
+                                    " turns a second")
+                         "The engine is off")
+                     dim text))
+    (drop (draw-text left 100.0
+                     (if (>= last-played 0)
+                         (string-of "The picture is of "
+                                    (str (i32.load (+ sound-names
+                                                      (shl last-played 2))))
+                                    ", "
+                                    (int (/ (* long 1000) 48000))
+                                    " thousandths of a second long")
+                         "1 to 8: a sound each. 9: eight at once. The \
+button: a whistle. E: an engine. Space: quiet.")
+                     dim text))
+    (draw-whole left top each tall)
+    (draw-beginning (+ left each gap) top each tall)
+    (when whistling
+      (stroke-circle at-x at-y 18.0 lit 2.0))
+    ;; the check
+    (fill-round-box left under wide 122.0 (alpha (rgb #x272d60) 0.85) 12.0)
+    (drop (draw-text (+ left 16.0) (+ under 12.0)
+                     (string-of "Check " (int (+ shown 1)) " of "
+                                (int checks) ". "
+                                (str (i32.load (+ check-do (shl shown 2)))))
+                     ink text))
+    (drop (draw-text (+ left 16.0) (+ under 42.0)
+                     (i32.load (+ check-hear (shl shown 2))) lit text))
+    (drop (draw-text (+ left 16.0) (+ under 68.0)
+                     (i32.load (+ check-see (shl shown 2))) dim text))
+    (drop (draw-text (+ left 16.0) (+ under 96.0)
+                     "Return: the next check. Backspace: the one before."
+                     (alpha dim 0.7) small))))
+
+;;; ---------------------------------------------------------------- the app
+
+(impl (app-init)
+  (font-init! big face 40.0 700)
+  (font-init! text face 16.0 500)
+  (font-init! small face 13.0 500)
+  (sounds-make!))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (set! at-x x)
+  (set! at-y y)
+  (case what
+    [(pointer-down)
+     (unless whistling
+       (set! whistling
+             (arcade-play-at whistle 0.4 (whistle-pan) (whistle-pitch))))]
+    [(pointer-up)
+     (when whistling
+       (sound-stop whistling)
+       (set! whistling 0))]
+    [else
+     (when whistling
+       (sound-set whistling sound-pan (whistle-pan))
+       (sound-set whistling sound-pitch (whistle-pitch)))]))
+
+;; The engine is moved by so many half tones, as it runs.
+(func (engine-move! [by i32])
+  (when engine
+    (set! engine-tone (max -12 (min 36 (+ engine-tone by))))
+    (sound-set engine sound-pitch (engine-pitch))))
+
+(impl (app-key [key i32] [mods i32])
+  (cond
+    [(and (>= key #\1) (<= key #\8))
+     (drop (arcade-play (sound-at (- key #\1))))
+     (picture! (- key #\1))]
+    [(= key #\9)
+     ;; eight saws, a fourth apart, from the left to the right, each as
+     ;; loud as a wave can be
+     (for (k 0 8)
+       (drop (arcade-play-at saw 1.0 (- (* (f32 k) 0.25) 0.875)
+                             (exp2 (/ (f32 (* 5 k)) 12.0)))))]
+    [(or (= key #\e) (= key #\E))
+     (if engine
+         (then (sound-stop engine)
+               (set! engine 0))
+         (else (set! engine-tone 0)
+               (set! engine (arcade-play-at hum 0.6 0.0 1.0))))]
+    [(= key key-right) (engine-move! 2)]
+    [(= key key-left) (engine-move! -2)]
+    [(= key key-space)
+     (sound-hush)
+     (set! engine 0)
+     (set! whistling 0)]
+    [(= key key-return) (set! shown (min (- checks 1) (+ shown 1)))]
+    [(= key key-backspace) (set! shown (max 0 (- shown 1)))]))

@@ -2251,28 +2251,29 @@
 ;; that is a number written out is no test: the if is the branch it
 ;; takes, and the other is never looked at.
 (func (ex-if [form i32] [vars i32] [hint i32]) -> i32
+  (unless (one-of (form-length form) 3 4)
+    (oops "it is (if test branch), or (if test branch branch)"))
   (let ([test (ex (form-car (form-cdr form)) vars t-i32)]
         [rest (form-cdr (form-cdr form))]
-        [blocks (and rest (headed? (form-car rest) w-then))]
-        [other (if rest (form-cdr rest) 0)])
-    (when (= rest 0) (oops "an if has no branch"))
+        [other (form-cdr rest)])
     (when (lit? test)
       (unless (node.whole test) (oops "if: a float is not a truth"))
       (return
        (cond
-         [(!= (node.value test) 0) (ex-branch (form-car rest) vars hint)]
-         [other (ex-branch (form-car other) vars hint)]
+         [(!= (node.value test) 0) (ex-branch (form-car rest) 0 vars hint)]
+         [other (ex-branch (form-car other) 1 vars hint)]
          [else (node-new t-void 0 0)])))
     (let ([if (op-on op-if (co test t-i32 "if's test"))])
       (set! (instr.a if) type-none)
       (cond
         [(= other 0)
-         (let ([(a b) (stmt-row (ex-branch (form-car rest) vars hint) "if")])
+         (let ([(a b) (stmt-row (ex-branch (form-car rest) 0 vars hint)
+                                "if")])
            (set! (instr.body if) a))
          (node-of t-void if)]
         [else
-         (let ([a (ex-branch (form-car rest) vars hint)]
-               [b (ex-branch (form-car other) vars hint)]
+         (let ([a (ex-branch (form-car rest) 0 vars hint)]
+               [b (ex-branch (form-car other) 1 vars hint)]
                [t (branch-type a b hint)])
            (set! (instr.count if) 1)
            (cond
@@ -2289,9 +2290,12 @@
                 (set! (instr.other if) first))])
            (node-of t if))]))))
 
-;; A branch of an if: a form, or (then form ...) or (else form ...).
-(func (ex-branch [form i32] [vars i32] [hint i32]) -> i32
-  (if (or (headed? form w-then) (headed? form w-else))
+;; A branch of an if: a form, or several, the first branch's as (then
+;; form ...) and the second's as (else form ...).
+(func (ex-branch [form i32] [second i32] [vars i32] [hint i32]) -> i32
+  (when (headed? form (if second w-then w-else))
+    (oops "an if's first branch is (then ...), and its second (else ...)"))
+  (if (headed? form (if second w-else w-then))
       (ex-body (form-cdr form) vars hint)
       (ex form vars hint)))
 

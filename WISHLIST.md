@@ -123,6 +123,19 @@ Where: `mix` of `ggg/gfx.schwa` and `distance` of `ggg/math.schwa`
 are why the vectors' functions above could not be `mix` and
 `distance`.
 
+## Code that may not wait
+
+A module's sound is made in the thread that a device calls, where
+nothing may wait: no lock, so no heap, and nothing of the host's. A
+shader is held to what a GPU can do, by name; nothing holds an
+instrument, or what it calls, to this.
+
+Where, as of 2026-12-03: the rule is in words alone, at the head of
+`ggg/sound.schwa`. No mistake has come of it yet.
+
+Considered: nothing yet. The compiler already follows what a shader's
+functions reach.
+
 ## A contract said once
 
 A hook says its types, and each `impl` says them again. On 2026-12-03

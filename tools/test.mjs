@@ -17,6 +17,16 @@ const table = new WebAssembly.Table({ element: 'anyfunc', initial: 4,
                                       maximum: 8 });
 const lent = new WebAssembly.Memory({ initial: 1, maximum: 2 });
 const exports = nodeInstance(module, [], undefined, {
+  // what a module says is to be heard comes to its own sound side: here
+  // one instance is both (ggg/sound.schwa)
+  sound: {
+    send(at, bytes) {
+      const to = exports['sound-room']?.(bytes);
+      if (to) {
+        new Uint8Array(exports.memory.buffer).copyWithin(to, at, at + bytes);
+      }
+    },
+  },
   test: {
     table,
     call: (place, x) => table.get(place)(x),

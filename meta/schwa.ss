@@ -1869,19 +1869,23 @@
 ;; looked at: this is how a macro chooses, and how one that uses itself
 ;; comes to an end.
 (define-special (if form vars hint)
+  (unless (and (list? form) (<= 3 (length form) 4))
+    (schwa-error "it is (if test branch), or (if test branch branch)"))
   (let* ([test (ex (cadr form) vars 'i32)]
          [rest (cddr form)]
-         [wat? (and (pair? rest) (pair? (car rest))
-                    (named? (caar rest) 'then))]
-         [then-node (lambda ()
-                      (if wat?
-                          (ex-body (cdar rest) vars hint)
-                          (ex (car rest) vars hint)))]
+         ;; a branch is a form, or several: the first branch's as (then
+         ;; form ...) and the second's as (else form ...)
+         [branch
+          (lambda (b second?)
+            (when (and (pair? b) (named? (car b) (if second? 'then 'else)))
+              (schwa-error "an if's first branch is (then ...), and its \
+                            second (else ...)"))
+            (if (and (pair? b) (named? (car b) (if second? 'else 'then)))
+                (ex-body (cdr b) vars hint)
+                (ex b vars hint)))]
+         [then-node (lambda () (branch (car rest) #f))]
          [else-node (and (pair? (cdr rest))
-                         (lambda ()
-                           (if wat?
-                               (ex-body (cdadr rest) vars hint)
-                               (ex (cadr rest) vars hint))))])
+                         (lambda () (branch (cadr rest) #t)))])
     (cond
       [(lit? test)
        (unless (and (exact? (lit-value test)) (integer? (lit-value test)))
@@ -3680,9 +3684,17 @@
     (let loop ([k from] [stmts '()])
       (if (>= k to)
           (make-node `(%seq ,@(reverse stmts)) 'void)
+          ;; a form that is written out again is on the line it was
           (let ([forms (let put ([x (cddr form)])
                          (cond [(eq? x i) k]
-                               [(pair? x) (cons (put (car x)) (put (cdr x)))]
+                               [(pair? x)
+                                (let ([new (cons (put (car x))
+                                                 (put (cdr x)))]
+                                      [src (hashtable-ref *form-sources*
+                                                          x #f)])
+                                  (when src
+                                    (hashtable-set! *form-sources* new src))
+                                  new)]
                                [else x]))])
             (loop (+ k 1)
                   (append (reverse (stmt-forms (ex-body forms vars #f)

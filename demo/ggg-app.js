@@ -228,6 +228,13 @@ async function begin({
     },
     font: { load: glyphs.load, reset: glyphs.reset },
     clip: { offer: (s) => postMessage({ offer: string(s) }) },
+    // what is to be heard goes by way of the page (ggg-sound.js)
+    sound: {
+      send(at, n) {
+        const copy = new Uint8Array(memory.buffer, at, n).slice();
+        postMessage({ sound: copy }, [copy.buffer]);
+      },
+    },
     file: files(base, string),
     session: session({
       string,
