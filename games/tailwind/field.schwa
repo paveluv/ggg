@@ -1,0 +1,130 @@
+;;; games/tailwind/field.schwa — Tailwind's field: where the game is
+;;; played, how far the plane has come, the time, and the zones of the
+;;; ground. Every other part of the game draws by these, and only this
+;;; file changes them.
+;;;
+;;; The game is played in a field in the screen's middle, as wide as the
+;;; screen up to 600 pixels and as high: places are the field's, x from
+;;; its left and y from its top. The ground goes by under it.
+
+(library (games tailwind field)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx))
+  (export field-most cruise stretch fw fh fx flown clock
+          field-fit! field-step! clock-reset! ground-y chance
+          zone zone-was zone-edge zone-turn zone-at zone-go! zone-step!
+          zone-names
+          lies lies-sea lies-island lies-ship island-of ship-of
+          hue hue-sea-far hue-sea-near hue-wave hue-shallow hue-rim
+          hue-top hue-patch))
+
+(const field-most 600.0)
+(var fw f32 600.0)                      ; the field's width and height,
+(var fh f32 640.0)
+(var fx f32 0.0)                        ; and its left edge on the screen
+
+(const cruise 70.0)                     ; the ground goes by, pixels a second
+(var flown f32 0.0)                     ; how far the plane has come
+(var clock f32 0.0)                     ; seconds, of this game or title
+
+;; The field is fitted to a screen.
+(func (field-fit! [w f32] [h f32])
+  (set! fw (min field-most w))
+  (set! fh h)
+  (set! fx (* 0.5 (- w fw))))
+
+;; Time goes on by dt seconds, and the ground by so many times its
+;; speed.
+(func (field-step! [dt f32] [speed f32])
+  (inc! clock dt)
+  (inc! flown (* cruise speed dt)))
+
+(func (clock-reset!)
+  (set! clock 0.0))
+
+;; Where on the screen a thing of the ground is, that is so far along.
+(func inline (ground-y [far f32]) -> f32
+  (- fh (- far flown)))
+
+;;; ---------------------------------------------------------------- chance
+;;; The ground is the same every time: what is where is worked out of
+;;; how far along it is, by numbers that only look like chance.
+
+;; Returns a number from 0 up to 1 that n and k give.
+(func (chance [n i32] [k i32]) -> f32
+  (let ([x (+ (* n 374761393) (* k 668265263))]
+        [x (* (bit-xor x (shr-u x 13)) 1274126177)]
+        [x (bit-xor x (shr-u x 16))])
+    (* (f32 (shr-u x 8)) (/ 1.0 16777216))))
+
+;; The ground is laid in stretches of this length, each open sea, an
+;; island, or a ship.
+(const stretch 380.0)
+
+(consts 0 lies-sea lies-island lies-ship)
+(func (lies [c i32]) -> i32
+  (cond [(<= c 0) lies-sea]
+        [(< (chance c 0) 0.62) lies-island]
+        [(and (> c 6) (< (chance c 0) 0.72)) lies-ship]
+        [else lies-sea]))
+
+;; An island's middle, how far along it is, and its size.
+(func (island-of [c i32]) -> (f32 f32 f32)
+  (values (* fw (+ 0.2 (* 0.6 (chance c 1))))
+          (+ (* (f32 c) stretch) (* stretch (+ 0.35 (* 0.3 (chance c 2)))))
+          (+ 62.0 (* 50.0 (chance c 3)))))
+
+;; A ship's middle, and how far along it is.
+(func (ship-of [c i32]) -> (f32 f32)
+  (values (* fw (+ 0.3 (* 0.4 (chance c 9))))
+          (+ (* (f32 c) stretch) (* 0.5 stretch))))
+
+;;; ---------------------------------------------------------------- zones
+;;; The ground is of three kinds, a zone each: a coral sea, fields of
+;;; ice, and a reef of embers. A zone begins at a stretch, and what is
+;;; before that stretch is the zone before; the sea turns to the new
+;;; zone's color over a few seconds.
+
+(var zone i32 0)                        ; the zone of the ground to come,
+(var zone-was i32 0)                    ; and of what came before
+(var zone-edge i32 0)                   ; the first stretch of the zone
+(var zone-turn f32 1.0)                 ; how far the sea has turned, 0 to 1
+
+(data zone-names i32 "CORAL SEA" "ICE FIELDS" "EMBER REEF")
+
+(func inline (zone-at [c i32]) -> i32
+  (if (< c zone-edge) zone-was zone))
+
+;; The ground from stretch `edge` on is of zone z.
+(func (zone-go! [z i32] [edge i32])
+  (set! zone-was zone)
+  (set! zone z)
+  (set! zone-edge edge)
+  (set! zone-turn (if (= zone-was zone) 1.0 0.0)))
+
+(func (zone-step! [dt f32])
+  (set! zone-turn (min 1.0 (+ zone-turn (* 0.25 dt)))))
+
+;; The colors of a zone's ground.
+(consts 0 hue-sea-far hue-sea-near hue-wave hue-shallow hue-rim hue-top
+        hue-patch)
+(func (hue [z i32] [which i32]) -> paint
+  (case z
+    [(0)
+     (case which
+       [(hue-sea-far) (rgb #x1c5c9c)] [(hue-sea-near) (rgb #x2474b4)]
+       [(hue-wave) (rgb #xbfe4ff)] [(hue-shallow) (rgb #x7fd4e8)]
+       [(hue-rim) (rgb #xe8d8a0)] [(hue-top) (rgb #x58a850)]
+       [else (rgb #x3f8f46)])]
+    [(1)
+     (case which
+       [(hue-sea-far) (rgb #x163a52)] [(hue-sea-near) (rgb #x1f5270)]
+       [(hue-wave) (rgb #xd8f0fa)] [(hue-shallow) (rgb #x8fc8dc)]
+       [(hue-rim) (rgb #xc4dcec)] [(hue-top) (rgb #xf4faff)]
+       [else (rgb #xd6e6f2)])]
+    [else
+     (case which
+       [(hue-sea-far) (rgb #x2c1838)] [(hue-sea-near) (rgb #x40224a)]
+       [(hue-wave) (rgb #xf0a878)] [(hue-shallow) (rgb #x8c4458)]
+       [(hue-rim) (rgb #x4a3c40)] [(hue-top) (rgb #x2a2424)]
+       [else (rgb #x1c1818)])]))

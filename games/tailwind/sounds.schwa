@@ -1,0 +1,144 @@
+;;; games/tailwind/sounds.schwa — what Tailwind is heard by: each sound a
+;;; few numbers for the arcade's instrument (ggg/arcade.schwa), none
+;;; recorded, and each heard where on the field it happens.
+
+(library (games tailwind sounds)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg sound) (ggg arcade)
+          (games tailwind field))
+  (export sounds-make! sounds-step! pan-of tones hear hear-after
+          hear-tune hear-boom hear-hit engine-on! engine-off! engine-fly!
+          s-shot s-laser s-launch s-zap s-tick s-clank s-pop s-boom
+          s-thud s-note s-ping s-shine s-hurt s-alarm s-bomb s-charge
+          s-beam s-rocket))
+
+(buffer s-shot (size-of arcade))        ; the vulcan
+(buffer s-laser (size-of arcade))       ; the laser
+(buffer s-launch (size-of arcade))      ; a missile, leaving
+(buffer s-zap (size-of arcade))         ; one of theirs
+(buffer s-tick (size-of arcade))        ; a hit that doesn't finish it
+(buffer s-clank (size-of arcade))       ; a hit on what is armored
+(buffer s-pop (size-of arcade))         ; a fighter gone
+(buffer s-boom (size-of arcade))        ; something bigger
+(buffer s-thud (size-of arcade))        ; and the low part of that
+(buffer s-note (size-of arcade))        ; a note of a tune
+(buffer s-ping (size-of arcade))        ; a medal
+(buffer s-shine (size-of arcade))       ; a shield
+(buffer s-hurt (size-of arcade))        ; the plane, hit
+(buffer s-alarm (size-of arcade))       ; a great machine is coming
+(buffer s-bomb (size-of arcade))        ; a bomb
+(buffer s-charge (size-of arcade))      ; beams, about to burn
+(buffer s-beam (size-of arcade))        ; and burning
+(buffer s-rocket (size-of arcade))      ; a rocket from the ground
+(buffer s-engine (size-of arcade))      ; the plane's own engine
+
+(var engine i32 0)                      ; the engine's voice, as it flies
+(var engine-due f32 0.0)                ; seconds until it is next told
+(var tick-wait f32 0.0)                 ; and until a hit is next heard
+
+(func (sounds-make!)
+  (arcade! s-shot [pitch 880.0] [duty 0.25] [hold 0.01] [release 0.05]
+           [slide -9.0])
+  (arcade! s-laser [wave wave-is-saw] [pitch 1800.0] [hold 0.015]
+           [release 0.07] [slide -14.0] [low-pass 6000.0])
+  (arcade! s-launch [wave wave-is-noise] [pitch 2500.0] [attack 0.02]
+           [hold 0.05] [release 0.18] [slide 3.0] [high-pass 600.0])
+  (arcade! s-zap [wave wave-is-triangle] [pitch 330.0] [hold 0.02]
+           [release 0.09] [slide -4.0])
+  (arcade! s-tick [wave wave-is-noise] [pitch 7000.0] [hold 0.004]
+           [release 0.03] [high-pass 2500.0])
+  (arcade! s-clank [pitch 180.0] [hold 0.008] [release 0.05])
+  (arcade! s-pop [wave wave-is-noise] [pitch 3200.0] [hold 0.03]
+           [release 0.24] [slide -3.0] [low-pass 2600.0]
+           [low-pass-sweep -4.0])
+  (arcade! s-boom [wave wave-is-noise] [pitch 1600.0] [hold 0.08]
+           [release 0.7] [slide -2.0] [low-pass 1500.0]
+           [low-pass-sweep -3.0])
+  (arcade! s-thud [wave wave-is-sine] [pitch 95.0] [hold 0.03]
+           [release 0.4] [slide -2.5])
+  (arcade! s-note [wave wave-is-triangle] [pitch 523.25] [hold 0.04]
+           [release 0.16])
+  (arcade! s-ping [wave wave-is-sine] [pitch 1568.0] [hold 0.01]
+           [release 0.14] [jump 7.0] [jump-at 0.04])
+  (arcade! s-shine [wave wave-is-sine] [pitch 660.0] [attack 0.02]
+           [hold 0.25] [release 0.35] [slide 0.8] [vibrato 2.0]
+           [vibrato-rate 11.0])
+  (arcade! s-hurt [wave wave-is-saw] [pitch 300.0] [hold 0.06]
+           [release 0.5] [slide -3.5] [low-pass 1800.0])
+  (arcade! s-alarm [wave wave-is-triangle] [pitch 420.0] [hold 1.5]
+           [release 0.2] [slide 1.6] [again 0.5])
+  (arcade! s-bomb [wave wave-is-noise] [pitch 900.0] [hold 0.25]
+           [release 1.4] [slide -1.5] [low-pass 900.0]
+           [low-pass-sweep -1.2])
+  (arcade! s-charge [wave wave-is-sine] [pitch 310.0] [attack 0.05]
+           [hold 0.75] [release 0.1] [slide 2.2])
+  (arcade! s-beam [wave wave-is-saw] [pitch 110.0] [hold 0.7]
+           [release 0.12] [vibrato 1.0] [vibrato-rate 40.0]
+           [low-pass 1400.0])
+  (arcade! s-rocket [wave wave-is-noise] [pitch 4000.0] [attack 0.05]
+           [hold 0.2] [release 0.3] [high-pass 1500.0])
+  ;; a low saw that wavers fast, with its top taken off: a propeller
+  (arcade! s-engine [wave wave-is-saw] [pitch 82.0] [attack 0.4]
+           [hold -1.0] [release 0.6] [vibrato 0.5] [vibrato-rate 31.0]
+           [low-pass 380.0] [ring 0.2]))
+
+(func (sounds-step! [dt f32])
+  (set! tick-wait (max 0.0 (- tick-wait dt)))
+  (set! engine-due (max 0.0 (- engine-due dt))))
+
+;; Where a thing at x is heard, from the field's left to its right.
+(func (pan-of [x f32]) -> f32
+  (* 0.8 (- (* 2.0 (clamp01 (/ x (max 1.0 fw)))) 1.0)))
+
+;; How many times higher a note is that is so many half tones up.
+(func inline (tones [n f32]) -> f32
+  (exp2 (/ n 12.0)))
+
+(func (hear [sound i32] [loud f32] [x f32] [pitch f32])
+  (drop (arcade-play-at sound loud (pan-of x) pitch)))
+
+;; And in a while.
+(func (hear-after [wait f32] [sound i32] [loud f32] [x f32] [pitch f32])
+  (drop (arcade-play-after wait sound loud (pan-of x) pitch)))
+
+;; Notes one after another, said at once: so many of them, each `step`
+;; half tones over the last, a twelfth of a second apart.
+(func (hear-tune [first f32] [step f32] [n i32] [loud f32])
+  (for (k 0 n)
+    (drop (arcade-play-after (* 0.085 (f32 k)) s-note loud 0.0
+                             (tones (+ first (* step (f32 k))))))))
+
+;; An explosion, so big: 1 a fighter, 2 a gun or a bomber, 3 a great
+;; machine.
+(func (hear-boom [x f32] [big i32])
+  (if (<= big 1)
+      (hear s-pop 0.22 x (random-in 0.85 1.2))
+      (else
+       (hear s-boom (if (= big 2) 0.28 0.4) x (random-in 0.8 1.1))
+       (hear s-thud (if (= big 2) 0.3 0.42) x 1.0))))
+
+;; A hit that doesn't finish what it hits: heard, but not every one of
+;; a stream of them.
+(func (hear-hit [x f32] [armored i32])
+  (when (= tick-wait 0.0)
+    (set! tick-wait 0.05)
+    (if armored
+        (hear s-clank 0.14 x (random-in 0.9 1.1))
+        (hear s-tick 0.1 x (random-in 0.9 1.2)))))
+
+;; The plane's engine: begun with a game, stopped at its end, and told
+;; ten times a second how hard the plane climbs, -1 to 1, and where it
+;; is.
+(func (engine-on!)
+  (set! engine (arcade-play-at s-engine 0.09 0.0 1.0)))
+
+(func (engine-off!)
+  (when engine
+    (sound-stop engine)
+    (set! engine 0)))
+
+(func (engine-fly! [climb f32] [x f32])
+  (when (and engine (= engine-due 0.0))
+    (set! engine-due 0.1)
+    (sound-set engine sound-pitch (+ 1.0 (* 0.25 (clamp climb -1.0 1.0))))
+    (sound-set engine sound-pan (* 0.5 (pan-of x)))))

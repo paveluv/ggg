@@ -136,6 +136,24 @@ Where, as of 2026-12-03: the rule is in words alone, at the head of
 Considered: nothing yet. The compiler already follows what a shader's
 functions reach.
 
+## A table of rows, known as the module is built
+
+`data` is values of one type. A table whose rows have a function's
+value, floats and whole numbers, as the kinds of a game's things do,
+is a buffer that code fills as the module starts, a row at a call.
+
+Where, as of 2026-12-04: `games/tailwind/kinds.schwa` (14 rows: how a
+kind looks, its size, what it takes, its worth) and
+`games/tailwind/ground.schwa` (7 rows), each by a macro of its own
+that writes a row's stores, and a function that the game must call
+first.
+
+What it costs today: some two hundred bytes of stores in the module
+for each table, a call at the start, and a table that is 0 until
+then. No mistake has come of it.
+
+Considered: nothing yet. A layout says a row's types already.
+
 ## A contract said once
 
 A hook says its types, and each `impl` says them again. On 2026-12-03

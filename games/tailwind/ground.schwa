@@ -1,0 +1,502 @@
+;;; games/tailwind/ground.schwa — the ground under Tailwind, as it looks:
+;;; the sea, the islands of each zone and what grows and stands on
+;;; them, the ships, what swims; and the guns and the rest that the
+;;; plane can shoot at there. Where everything is comes of the field's
+;;; chances (field.schwa), so the ground is the same every time.
+;;;
+;;; What can be shot at is a row of a table, as what flies is: how it
+;;; looks, a function's value; what it takes; what it is worth; how big
+;;; it goes.
+
+(library (games tailwind ground)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (games tailwind field)
+          (games tailwind shapes))
+  (export draw-sea draw-ground draw-cloud
+          kind-turret kind-boat kind-tank kind-radar kind-silo
+          kind-hangar kind-bridge post post-of posts-make! draw-thing
+          ship-guns))
+
+(const white (rgb #xffffff))
+(const dark (rgb #x20242c))
+(const shade (rgb #x0c1a12))
+
+;;; ---------------------------------------------------------------- the sea
+
+;; A color of the sea: it turns from the zone before to this one.
+(func (sea [which i32]) -> paint
+  (mix (hue zone-was which) (hue zone which) zone-turn))
+
+;; The sea: its deeps and its shoals, the crests of its waves going by,
+;; and the sun on it.
+(func (draw-sea)
+  (fill-box 0.0 0.0 fw fh
+            (linear-gradient 0.0 0.0 0.0 fh (sea hue-sea-far)
+                             (sea hue-sea-near)))
+  ;; where the bottom is far down the water is darker, and paler over a
+  ;; shoal
+  ;; each fades to nothing at its edge
+  (let ([first (i32 (floor (/ flown 170.0)))]
+        [deep (mix (sea hue-sea-far) (rgb #x04101c) 0.45)]
+        [shoal (mix (sea hue-sea-near) white 0.35)])
+    (for (k first (+ first (+ 3 (i32 (/ fh 170.0)))))
+      (let ([y (ground-y (* 170.0 (f32 k)))]
+            [x (* fw (chance k 95))]
+            [r (+ 70.0 (* 80.0 (chance k 96)))]
+            [sx (- fw x)]
+            [sy (+ y 85.0)])
+        (fill-circle x y r
+                     (radial-gradient x y r (alpha deep 0.4)
+                                      (alpha deep 0.0)))
+        (fill-circle sx sy (* 0.8 r)
+                     (radial-gradient sx sy (* 0.8 r) (alpha shoal 0.28)
+                                      (alpha shoal 0.0))))))
+  ;; the crests: each two short lines that meet, and a paler one after
+  (let ([first (i32 (floor (/ flown 46.0)))]
+        [wave (sea hue-wave)])
+    (for (k first (+ first (+ 3 (i32 (/ fh 46.0)))))
+      (let ([y (ground-y (* 46.0 (f32 k)))]
+            [x (+ (* fw (chance k 90))
+                  (* 7.0 (sin (+ (* 0.8 clock) (f32 k)))))]
+            [w (+ 7.0 (* 9.0 (chance k 91)))]
+            [glint (sin (+ (* 3.0 clock) (* 40.0 (chance k 92))))])
+        (draw-line (- x w) (+ y 3.0) x y (alpha wave 0.3) 2.0)
+        (draw-line x y (+ x w) (+ y 3.0) (alpha wave 0.3) 2.0)
+        (draw-line (- x (* 0.6 w)) (+ y 9.0) (+ x (* 0.6 w)) (+ y 9.0)
+                   (alpha wave 0.13) 1.6)
+        ;; the sun on the water: a small star that comes and goes
+        (when (> glint 0.5)
+          (let ([gx (* fw (chance k 93))]
+                [a (alpha white (* 1.7 (- glint 0.5)))])
+            (draw-line (- gx 4.0) (+ y 20.0) (+ gx 4.0) (+ y 20.0) a 1.4)
+            (draw-line gx (+ y 16.0) gx (+ y 24.0) a 1.4)))))))
+
+;; The puffs of a cloud, each where it is and how big, as parts of the
+;; cloud's width.
+(data cloud-puffs f32
+  0.16 0.30 0.16  0.34 0.20 0.22  0.56 0.18 0.24  0.78 0.28 0.18
+  0.46 0.34 0.26  0.26 0.38 0.18  0.68 0.38 0.20)
+
+;; A cloud from above, or its shadow on what is under it: a heap of
+;; puffs, gray under and lit on top.
+(func (draw-cloud [x f32] [y f32] [w f32] [shadowed i32])
+  (if shadowed
+      (unroll (k 0 7)
+        (let ([puff (+ cloud-puffs (* 12 k))])
+          (fill-circle (+ x 50.0 (* w (f32.load puff)))
+                       (+ y 76.0 (* w (f32.load offset=4 puff)))
+                       (* w (f32.load offset=8 puff))
+                       (alpha (rgb #x04101c) 0.07))))
+      (unroll (layer 0 3)
+        (unroll (k 0 7)
+          (let ([puff (+ cloud-puffs (* 12 k))]
+                [px (+ x (* w (f32.load puff)))]
+                [py (+ y (* w (f32.load offset=4 puff)))]
+                [r (* w (f32.load offset=8 puff))])
+            (case layer
+              [(0)
+               (fill-circle (+ px (* 0.02 w)) (+ py (* 0.035 w)) r
+                            (alpha (rgb #x8ea6c4) 0.18))]
+              [(1) (fill-circle px py r (alpha white 0.16))]
+              [else
+               (when (< k 5)
+                 (fill-circle (- px (* 0.25 r)) (- py (* 0.28 r))
+                              (* 0.55 r) (alpha white 0.15)))]))))))
+
+;;; ---------------------------------------------------------------- islands
+
+;; A palm, from above: a star of leaves.
+(func (draw-palm [x f32] [y f32] [size f32])
+  (fill-circle (+ x 3.0) (+ y 4.0) (* 0.9 size) (alpha shade 0.3))
+  (unroll (k 0 3)
+    (let ([(s c) (sin-cos (+ (* k 1.047) (* 0.1 x)))])
+      (draw-line (- x (* size c)) (- y (* size s)) (+ x (* size c))
+                 (+ y (* size s)) (rgb #x2c8c44) (* 0.42 size))
+      (draw-line (- x (* 0.6 size c)) (- y (* 0.6 size s))
+                 (+ x (* 0.6 size c)) (+ y (* 0.6 size s))
+                 (rgb #x48b45c) (* 0.16 size))))
+  (fill-circle x y (* 0.26 size) (rgb #x6c4c2c)))
+
+;; A pine in the snow.
+(func (draw-pine [x f32] [y f32] [size f32])
+  (fill-circle (+ x 3.0) (+ y 4.0) (* 0.8 size) (alpha (rgb #x284058) 0.3))
+  (fill-circle x y (* 0.8 size) (rgb #x1c5c4c))
+  (fill-circle x y (* 0.52 size) (rgb #x2c7c64))
+  (fill-circle (- x (* 0.12 size)) (- y (* 0.12 size)) (* 0.26 size)
+               (rgb #xf4faff)))
+
+;; What a coral island has on it: darker woods, palms, a hut with its
+;; landing, and now and then a lighthouse, whose light goes round.
+(func (island-coral [c i32] [x f32] [y f32] [r f32])
+  (for (k 0 3)
+    (fill-circle (+ x (* r 0.7 (- (chance c (+ 120 k)) 0.5)))
+                 (+ y (* r 0.7 (- (chance c (+ 124 k)) 0.5)))
+                 (* r (+ 0.16 (* 0.14 (chance c (+ 128 k)))))
+                 (hue 0 hue-patch)))
+  ;; bushes, each a dark round thing with the light on it
+  (for (k 0 5)
+    (let ([bx (+ x (* r 0.9 (- (chance c (+ 160 k)) 0.5)))]
+          [by (+ y (* r 0.9 (- (chance c (+ 165 k)) 0.5)))]
+          [size (+ 4.0 (* 4.0 (chance c (+ 170 k))))])
+      (fill-circle (+ bx 1.5) (+ by 2.0) size (alpha shade 0.3))
+      (fill-circle bx by size (rgb #x2c7c3c))
+      (fill-circle (- bx (* 0.3 size)) (- by (* 0.3 size)) (* 0.5 size)
+                   (rgb #x58b458))))
+  (for (k 0 (+ 2 (i32 (* 4.0 (chance c 60)))))
+    (draw-palm (+ x (* r 1.1 (- (chance c (+ 61 k)) 0.5)))
+               (+ y (* r 1.1 (- (chance c (+ 71 k)) 0.5)))
+               (+ 9.0 (* 5.0 (chance c (+ 81 k))))))
+  (when (< (chance c 100) 0.6)
+    (let ([hx (+ x (* r 0.3))]
+          [hy (- y (* r 0.25))])
+      ;; a path to the shore, and a landing out over the water
+      (draw-line (+ hx 11.0) (+ hy 8.0) (+ x (* r 0.95)) (+ hy 12.0)
+                 (rgb #xd8c890) 3.0)
+      (draw-line (+ x (* r 0.95)) (+ hy 12.0) (+ x (* r 1.3)) (+ hy 12.0)
+                 (rgb #x8c5c34) 4.0)
+      (fill-box (+ hx 3.0) (+ hy 4.0) 22.0 16.0 (alpha shade 0.3))
+      (fill-box hx hy 22.0 16.0 (rgb #xb8643c))
+      (fill-box hx (+ hy 7.0) 22.0 2.0 (rgb #x7c3c24))
+      (fill-box (+ hx 8.0) (+ hy 11.0) 5.0 5.0 (rgb #x5c2c1c))))
+  (when (< (chance c 101) 0.3)
+    (let ([lx (- x (* r 0.5))]
+          [ly (+ y (* r 0.45))]
+          [(s c2) (sin-cos (* 1.6 clock))])
+      (poly-begin)
+      (poly-point lx ly)
+      (poly-point (+ lx (* 90.0 c2) (* -22.0 s))
+                  (+ ly (* 90.0 s) (* 22.0 c2)))
+      (poly-point (+ lx (* 90.0 c2) (* 22.0 s))
+                  (+ ly (* 90.0 s) (* -22.0 c2)))
+      (poly-fill (alpha (rgb #xfff4b0) 0.25))
+      (fill-circle (+ lx 2.0) (+ ly 3.0) 8.0 (alpha shade 0.3))
+      (fill-circle lx ly 8.0 (rgb #xf4f0e8))
+      (stroke-circle lx ly 6.0 (rgb #xd8402c) 2.0)
+      (fill-circle lx ly 3.0 (rgb #xfff4b0)))))
+
+;; What a field of ice has: hollows in shadow, pines, a round house of
+;; snow, and now and then a station.
+(func (island-ice [c i32] [x f32] [y f32] [r f32])
+  (for (k 0 3)
+    (fill-circle (+ x (* r 0.8 (- (chance c (+ 120 k)) 0.5)))
+                 (+ y (* r 0.8 (- (chance c (+ 124 k)) 0.5)))
+                 (* r (+ 0.14 (* 0.12 (chance c (+ 128 k)))))
+                 (hue 1 hue-patch)))
+  ;; cracks in the ice, and a pool of melt
+  (for (k 0 3)
+    (let ([cx (+ x (* r 0.8 (- (chance c (+ 160 k)) 0.5)))]
+          [cy (+ y (* r 0.8 (- (chance c (+ 165 k)) 0.5)))]
+          [dx (* r 0.5 (- (chance c (+ 170 k)) 0.5))]
+          [dy (* r 0.5 (- (chance c (+ 175 k)) 0.5))])
+      (draw-line cx cy (+ cx dx) (+ cy dy) (rgb #x8fc0dc) 1.6)
+      (draw-line (+ cx dx) (+ cy dy) (+ cx dx (* 0.5 dy))
+                 (+ cy dy (* 0.5 dx)) (rgb #x8fc0dc) 1.2)))
+  (when (< (chance c 102) 0.5)
+    (let ([mx (- x (* r 0.2))]
+          [my (- y (* r 0.3))])
+      (fill-circle mx my (* 0.2 r) (rgb #xa8d8ec))
+      (fill-circle (- mx 2.0) (- my 2.0) (* 0.12 r) (rgb #xd4f0fc))))
+  (for (k 0 (+ 1 (i32 (* 4.0 (chance c 60)))))
+    (draw-pine (+ x (* r 1.0 (- (chance c (+ 61 k)) 0.5)))
+               (+ y (* r 1.0 (- (chance c (+ 71 k)) 0.5)))
+               (+ 8.0 (* 5.0 (chance c (+ 81 k))))))
+  (when (< (chance c 100) 0.55)
+    (let ([hx (+ x (* r 0.3))]
+          [hy (- y (* r 0.2))])
+      (fill-circle (+ hx 3.0) (+ hy 4.0) 11.0 (alpha (rgb #x284058) 0.3))
+      (fill-circle hx hy 11.0 (rgb #xe4eef6))
+      (stroke-circle hx hy 7.0 (rgb #xc4d8e8) 1.5)
+      (fill-box (- hx 3.0) (+ hy 6.0) 6.0 7.0 (rgb #x4c5c6c))))
+  (when (< (chance c 101) 0.35)
+    (let ([sx (- x (* r 0.45))]
+          [sy (+ y (* r 0.3))])
+      (fill-box (+ sx 3.0) (+ sy 4.0) 30.0 16.0 (alpha (rgb #x284058) 0.3))
+      (fill-box sx sy 30.0 16.0 (rgb #xe8742c))
+      (fill-box sx (+ sy 6.0) 30.0 3.0 (rgb #xf4f0e8))
+      (draw-line (+ sx 26.0) sy (+ sx 26.0) (- sy 14.0) dark 1.6)
+      (when (< (fmod clock 1.2) 0.6)
+        (fill-circle (+ sx 26.0) (- sy 14.0) 2.4 (rgb #xff4030))))))
+
+;; What a reef of embers has: pools of fire that swell and sink, cracks
+;; that glow, and vents that smoke.
+(func (island-ember [c i32] [x f32] [y f32] [r f32])
+  ;; ridges of rock, lit along one side
+  (for (k 0 4)
+    (let ([rx (+ x (* r 0.9 (- (chance c (+ 160 k)) 0.5)))]
+          [ry (+ y (* r 0.9 (- (chance c (+ 165 k)) 0.5)))]
+          [len (* r (+ 0.2 (* 0.2 (chance c (+ 170 k)))))])
+      (draw-line rx ry (+ rx len) (+ ry (* 0.4 len)) (rgb #x100c0c) 5.0)
+      (draw-line (- rx 1.0) (- ry 2.0) (+ rx len -1.0)
+                 (+ ry (* 0.4 len) -2.0) (rgb #x5c4c50) 1.6)))
+  (for (k 0 4)
+    (let ([lx (+ x (* r 0.9 (- (chance c (+ 120 k)) 0.5)))]
+          [ly (+ y (* r 0.9 (- (chance c (+ 124 k)) 0.5)))]
+          [size (* r (+ 0.1 (* 0.12 (chance c (+ 128 k)))))]
+          [beat (+ 0.85 (* 0.15 (sin (+ (* 2.0 clock) (f32 k)))))])
+      (fill-circle lx ly (* 1.5 size) (alpha (rgb #xf2581c) 0.25))
+      (fill-circle lx ly (* size beat) (rgb #xf2741c))
+      (fill-circle lx ly (* 0.55 size beat) (rgb #xffd060))
+      (draw-line lx ly (+ lx (* 2.4 size (- (chance c (+ 132 k)) 0.5)))
+                 (+ ly (* 2.6 size)) (rgb #xc8481c) 2.0)))
+  (for (k 0 2)
+    (let ([vx (+ x (* r 0.8 (- (chance c (+ 140 k)) 0.5)))]
+          [vy (+ y (* r 0.8 (- (chance c (+ 144 k)) 0.5)))]
+          [u (fmod (+ (* 0.5 clock) (chance c (+ 148 k))) 1.0)])
+      (fill-circle vx vy 5.0 (rgb #x100c0c))
+      (fill-circle vx (- vy (* 34.0 u)) (+ 5.0 (* 12.0 u))
+                   (alpha (rgb #x6c6468) (* 0.45 (- 1.0 u)))))))
+
+;; A stone on a shore, with the light on it.
+(func (draw-stone [x f32] [y f32] [size f32])
+  (fill-circle (+ x 1.5) (+ y 2.0) size (alpha shade 0.3))
+  (fill-circle x y size (rgb #x7c8088))
+  (fill-circle (- x (* 0.3 size)) (- y (* 0.3 size)) (* 0.45 size)
+               (rgb #xb0b4bc)))
+
+;; An island of a stretch, in the colors of its zone. From the sea in:
+;; the foam of a wave that laps at it, its shallows, the wet edge of
+;; its shore and the shore, the shadow of its higher ground and that
+;; ground, and the light on the side that the sun is on. Then stones
+;; at its edge, and what its zone has on it.
+(func (draw-island [c i32])
+  (let ([(x far r) (island-of c)]
+        [y (ground-y far)]
+        [z (zone-at c)]
+        [rim (hue z hue-rim)]
+        [top (hue z hue-top)])
+    (unroll (layer 0 7)
+      (for (k 0 6)
+        (let ([(s c1) (sin-cos (+ (* 1.047 (f32 k))
+                                  (* 0.9 (chance c (+ 10 k)))))]
+              [out (* r 0.55 (chance c (+ 20 k)))]
+              [size (* r (+ 0.45 (* 0.35 (chance c (+ 30 k)))))]
+              [bx (+ x (* out c1))]
+              [by (+ y (* out s))]
+              [lap (fmod (+ (* 0.3 clock) (* 0.17 (f32 k))) 1.0)])
+          (case layer
+            [(0) (fill-circle bx by (+ size 18.0)
+                              (alpha (hue z hue-shallow) 0.35))]
+            [(1) (stroke-circle bx by (+ size 6.0 (* 12.0 lap))
+                                (alpha white (* 0.4 (- 1.0 lap))) 2.0)]
+            [(2) (fill-circle bx by (+ size 6.0)
+                              (mix rim (rgb #x20242c) 0.3))]
+            [(3) (fill-circle bx by (+ size 3.5) rim)]
+            [(4) (fill-circle (+ bx 2.0) (+ by 3.5) (max 4.0 (- size 7.0))
+                              (mix top (rgb #x101820) 0.4))]
+            [(5) (fill-circle bx by (max 4.0 (- size 9.0)) top)]
+            [else
+             (fill-circle (- bx (* 0.22 size)) (- by (* 0.24 size))
+                          (max 2.0 (* 0.5 (- size 9.0)))
+                          (mix top white 0.13))]))))
+    (for (k 0 4)
+      (let ([(s c1) (sin-cos (* tau (chance c (+ 150 k))))]
+            [far-out (* r (+ 0.72 (* 0.3 (chance c (+ 154 k)))))])
+        (draw-stone (+ x (* far-out c1)) (+ y (* far-out s))
+                    (+ 3.0 (* 3.5 (chance c (+ 158 k)))))))
+    (case z
+      [(0) (island-coral c x y r)]
+      [(1) (island-ice c x y r)]
+      [else (island-ember c x y r)])))
+
+;;; ---------------------------------------------------------------- open sea
+
+;; What is on the sea of a stretch with no island: in a coral sea a sail
+;; that tacks or a whale that blows; among the ice a berg; on the reef
+;; a rock that glows.
+(func (draw-sea-thing [c i32])
+  (let ([y (ground-y (+ (* (f32 c) stretch) (* 0.3 stretch)))]
+        [x (* fw (+ 0.15 (* 0.7 (chance c 110))))]
+        [what (chance c 111)]
+        [z (zone-at c)])
+    (cond
+      [(and (= z 0) (< what 0.4))
+       (let ([x (+ x (* 20.0 (sin (+ (* 0.5 clock) (f32 c)))))])
+         (draw-line (- x 16.0) (+ y 22.0) (- x 2.0) (+ y 8.0)
+                    (alpha white 0.3) 2.0)
+         (shape-at x y 0.3 1.0)
+         (quad -4.0 -12.0 4.0 -12.0 5.0 12.0 -5.0 12.0 (rgb #x8c5c34))
+         (tri 0.0 -9.0 12.0 6.0 0.0 6.0 (rgb #xfdfdf4))
+         (tri 0.0 -6.0 -7.0 6.0 0.0 6.0 (rgb #xe8e4d4)))]
+      [(and (!= z 2) (< what 0.62))
+       (let ([blow (fmod (+ clock (* 3.0 (chance c 112))) 6.0)])
+         (fill-circle x y 13.0 (alpha (rgb #x0c2c44) 0.7))
+         (fill-circle x (+ y 12.0) 9.0 (alpha (rgb #x0c2c44) 0.7))
+         (fill-circle x (+ y 24.0) 5.0 (alpha (rgb #x0c2c44) 0.7))
+         (draw-line (- x 8.0) (+ y 31.0) (+ x 8.0) (+ y 31.0)
+                    (alpha (rgb #x0c2c44) 0.7) 3.0)
+         (when (< blow 0.8)
+           (stroke-circle x (- y 6.0) (+ 4.0 (* 22.0 blow))
+                          (alpha white (- 0.8 blow)) 2.0)))]
+      [(= z 1)
+       ;; a berg: a white top on its paler foot under the water
+       (shape-at x y (* 6.0 what) (+ 0.8 what))
+       (quad -30.0 -6.0 -4.0 -26.0 28.0 -8.0 14.0 24.0
+             (alpha (rgb #x8fc8dc) 0.5))
+       (quad -20.0 -4.0 -2.0 -18.0 18.0 -6.0 8.0 14.0 (rgb #xf4faff))
+       (tri -2.0 -18.0 18.0 -6.0 2.0 -2.0 (rgb #xcfe2ee))]
+      [(and (= z 2) (< what 0.6))
+       (shape-at x y (* 6.0 what) (+ 0.8 what))
+       (quad -22.0 -4.0 -4.0 -22.0 20.0 -6.0 10.0 18.0 (rgb #x2a2424))
+       (tri -4.0 -22.0 20.0 -6.0 2.0 -4.0 (rgb #x4a3c40))
+       (dot 2.0 2.0 (+ 4.0 (sin (* 3.0 clock))) (rgb #xf2741c))])))
+
+;; Where a ship's guns are, as how far past its middle each is; its
+;; bridge is the third.
+(data ship-guns f32 82.0 -52.0 14.0 -92.0)
+
+;; A ship of a stretch: its hull and its decks. Its guns and its bridge
+;; are things of their own, which stand on it.
+(func (draw-ship [c i32])
+  (let ([(x far) (ship-of c)])
+    (shape-at x (ground-y far) 0.0 1.0)
+    (quad -26.0 -92.0 0.0 -134.0 26.0 -92.0 0.0 -92.0
+          (alpha white 0.2))
+    (quad -22.0 -90.0 0.0 -126.0 22.0 -90.0 0.0 -90.0 (rgb #x5c6674))
+    (quad -22.0 -90.0 22.0 -90.0 22.0 100.0 -22.0 100.0 (rgb #x5c6674))
+    (quad -22.0 100.0 22.0 100.0 12.0 122.0 -12.0 122.0 (rgb #x5c6674))
+    (quad -16.0 -84.0 16.0 -84.0 16.0 96.0 -16.0 96.0 (rgb #x7c8696))
+    (seg 0.0 -84.0 0.0 96.0 (rgb #x6c7684) 1.6)
+    (unroll (k 0 4)
+      (dot -19.0 (- (* 30.0 k) 20.0) 2.2 (rgb #xe8742c))
+      (dot 19.0 (- (* 30.0 k) 20.0) 2.2 (rgb #xe8742c)))))
+
+;; The ground that is in sight: every stretch of it.
+(func (draw-ground)
+  (let ([first (max 0 (- (i32 (floor (/ flown stretch))) 1))])
+    (for (c first (+ first (+ 3 (i32 (/ fh stretch)))))
+      (case (lies c)
+        [(lies-island) (draw-island c)]
+        [(lies-ship) (draw-ship c)]
+        [else (draw-sea-thing c)]))))
+
+;;; ---------------------------------------------------------------- posts
+;;; What stands on the ground or floats, and can be shot at.
+
+(consts 1 kind-turret kind-boat kind-tank kind-radar kind-silo
+        kind-hangar kind-bridge)
+(const post-count 8)
+
+;; How a post looks, at (x, y): `aim` is where its gun points, in
+;; radians from the screen's right, and `lit` whether it was just hit.
+(signature (stands [x f32] [y f32] [aim f32] [lit i32]))
+
+(layout post
+  [draw i32]                            ; how it looks: a `stands`
+  [hp f32]                              ; what it takes, in the first round
+  [worth i32]                           ; its score
+  [big i32])                            ; how big it goes: 2 or 3
+
+(buffer posts (* post-count (size-of post)))
+
+(func inline (post-of [kind i32]) -> i32
+  (+ posts (* kind (size-of post))))
+
+(func inline (lit-or [c paint] [lit i32]) -> paint
+  (if lit (rgb #xffffff) c))
+
+;; A gun in its ring of sandbags.
+(func (draw-turret [x f32] [y f32] [aim f32] [lit i32])
+  (let ([(s c) (sin-cos aim)])
+    (fill-circle (+ x 2.0) (+ y 3.0) 15.0 (alpha shade 0.35))
+    (fill-circle x y 15.0 (rgb #x9c8c64))
+    (fill-circle x y 12.0 (lit-or (rgb #x5c6470) lit))
+    (fill-circle x y 8.0 (lit-or (rgb #x8c96a4) lit))
+    (draw-line x y (+ x (* 20.0 c)) (+ y (* 20.0 s)) dark 5.0)
+    (fill-circle (+ x (* 20.0 c)) (+ y (* 20.0 s)) 2.6 (rgb #x3c4048))
+    (fill-circle x y 3.0 (rgb #xc8d0dc))))
+
+;; A boat with a gun on it.
+(func (draw-boat [x f32] [y f32] [aim f32] [lit i32])
+  (draw-line (- x 10.0) (+ y 30.0) (- x 16.0) (+ y 58.0)
+             (alpha white 0.3) 2.0)
+  (draw-line (+ x 10.0) (+ y 30.0) (+ x 16.0) (+ y 58.0)
+             (alpha white 0.3) 2.0)
+  (shape-at x y 0.0 1.0)
+  (quad -11.0 -18.0 0.0 -32.0 11.0 -18.0 0.0 -18.0 (rgb #x6c7684))
+  (quad -11.0 -18.0 11.0 -18.0 9.0 28.0 -9.0 28.0 (rgb #x7c8696))
+  (quad -6.0 12.0 6.0 12.0 6.0 24.0 -6.0 24.0 (rgb #x5c6674))
+  (let ([(s c) (sin-cos aim)])
+    (fill-circle x y 9.0 (lit-or (rgb #x4c5460) lit))
+    (draw-line x y (+ x (* 17.0 c)) (+ y (* 17.0 s)) dark 4.5)
+    (fill-circle x y 3.0 (rgb #xc8d0dc))))
+
+;; A tank of fuel.
+(func (draw-tank [x f32] [y f32] [aim f32] [lit i32])
+  (fill-circle (+ x 3.0) (+ y 4.0) 14.0 (alpha shade 0.35))
+  (fill-circle x y 14.0 (lit-or (rgb #xe8e8e0) lit))
+  (fill-circle (- x 3.0) (- y 3.0) 6.0 white)
+  (stroke-circle x y 14.0 (rgb #xc8402c) 2.0)
+  (draw-line (+ x 14.0) y (+ x 24.0) y (rgb #x8c96a4) 3.0))
+
+;; A radar, whose dish goes round.
+(func (draw-radar [x f32] [y f32] [aim f32] [lit i32])
+  (let ([(s c) (sin-cos (* 2.4 clock))])
+    (fill-box (- x 7.0) (- y 6.0) 20.0 20.0 (alpha shade 0.3))
+    (fill-box (- x 10.0) (- y 10.0) 20.0 20.0
+              (lit-or (rgb #x68707c) lit))
+    (draw-line (- x (* 15.0 c)) (- y (* 15.0 s)) (+ x (* 15.0 c))
+               (+ y (* 15.0 s)) (rgb #xe8ecf0) 4.0)
+    (fill-circle x y 3.0 dark)))
+
+;; A silo: a square of concrete with its corners marked, and a rocket's
+;; nose in it.
+(func (draw-silo [x f32] [y f32] [aim f32] [lit i32])
+  (fill-box (- x 12.0) (- y 11.0) 30.0 30.0 (alpha shade 0.3))
+  (fill-box (- x 15.0) (- y 15.0) 30.0 30.0 (lit-or (rgb #x8c8c84) lit))
+  (unroll (k 0 2)
+    (fill-box (+ (- x 15.0) (* 24.0 k)) (- y 15.0) 6.0 6.0
+              (rgb #xf2c030))
+    (fill-box (+ (- x 15.0) (* 24.0 k)) (+ y 9.0) 6.0 6.0
+              (rgb #xf2c030)))
+  (fill-circle x y 9.0 dark)
+  (fill-circle x y 5.0 (rgb #xd8402c))
+  (fill-circle (- x 1.5) (- y 1.5) 1.8 (rgb #xffb0a0)))
+
+;; A hangar: a round roof, with what it keeps inside.
+(func (draw-hangar [x f32] [y f32] [aim f32] [lit i32])
+  (fill-round-box (- x 17.0) (- y 11.0) 40.0 30.0 (alpha shade 0.3) 8.0)
+  (fill-round-box (- x 20.0) (- y 15.0) 40.0 30.0
+                  (lit-or (rgb #x6c8068) lit) 8.0)
+  (unroll (k 0 4)
+    (draw-line (+ (- x 14.0) (* 9.0 k)) (- y 14.0) (+ (- x 14.0) (* 9.0 k))
+               (+ y 14.0) (rgb #x54684c) 1.6))
+  (fill-box (- x 9.0) (+ y 6.0) 18.0 9.0 dark)
+  (fill-circle x y 5.0 (rgb #xf2c030))
+  (fill-circle x y 2.4 white))
+
+;; A ship's bridge: decks one on another, and a mast.
+(func (draw-bridge [x f32] [y f32] [aim f32] [lit i32])
+  (let ([(s c) (sin-cos (* 1.8 clock))])
+    (fill-box (- x 15.0) (- y 20.0) 30.0 40.0 (lit-or (rgb #x4c5460) lit))
+    (fill-box (- x 10.0) (- y 14.0) 20.0 26.0 (lit-or (rgb #x9aa2b0) lit))
+    (fill-box (- x 6.0) (- y 10.0) 12.0 5.0 (rgb #xa8d8ff))
+    (fill-circle x (+ y 6.0) 5.0 dark)
+    (draw-line (- x (* 10.0 c)) (- (+ y 6.0) (* 10.0 s)) (+ x (* 10.0 c))
+               (+ y 6.0 (* 10.0 s)) (rgb #xe8ecf0) 3.0)))
+
+(macro (post! kind look takes points size)
+  (let ([p (post-of kind)])
+    (set! (post.draw p) (function stands look))
+    (set! (post.hp p) takes)
+    (set! (post.worth p) points)
+    (set! (post.big p) size)))
+
+(func (posts-make!)
+  (post! kind-turret draw-turret 8.0 400 2)
+  (post! kind-boat draw-boat 14.0 600 2)
+  (post! kind-tank draw-tank 5.0 250 3)
+  (post! kind-radar draw-radar 5.0 250 2)
+  (post! kind-silo draw-silo 10.0 500 2)
+  (post! kind-hangar draw-hangar 12.0 400 2)
+  (post! kind-bridge draw-bridge 30.0 2000 3))
+
+;; Draws a post, or what is left of one: a pit that smokes.
+(func (draw-thing [kind i32] [x f32] [y f32] [aim f32] [lit i32]
+                  [dead i32])
+  (if dead
+      (let ([u (fmod (+ (* 0.6 clock) (* 0.013 x)) 1.0)])
+        (fill-circle x y 14.0 (alpha (rgb #x181410) 0.75))
+        (fill-circle (+ x 3.0) (- y 2.0) 6.0 (alpha (rgb #x403020) 0.8))
+        (fill-circle (+ x (* 6.0 u)) (- y (* 26.0 u)) (+ 4.0 (* 9.0 u))
+                     (alpha (rgb #x504c50) (* 0.4 (- 1.0 u)))))
+      (stands (post.draw (post-of kind)) x y aim lit)))

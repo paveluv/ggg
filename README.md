@@ -102,6 +102,53 @@ song of its own, and the air over the grass, which swells and dies as
 a breeze does. The crash startles the crickets, and they begin again
 one by one.
 
+`?app=tailwind` is a game of an old arcade's kind. A silver plane flies
+up the screen over a sea that goes by under it, through three zones:
+a coral sea of palms, huts and lighthouses; fields of ice, with pines
+and bergs; and a reef of embers, where pools of fire swell and vents
+smoke. Each zone has its own flights and a great machine at its end: a
+flying fortress, which is armored until the gun on each wing is shot
+off, as the screen says and a ring about each gun shows; an airship,
+which sends wasps and mines; and a flying wing that burns with beams,
+and dives. After the third the zones come again, harder.
+
+Fighters come in formations, a line, a wedge, a sweep from the side, a
+weave. Aces dive at the plane; wasps follow it; some come from behind;
+spinners fire all round; helicopters keep over it; bombers lumber
+down; mines drift, and go off in a ring. On the ground, guns and boats
+turn to the plane, silos send rockets after it, and a ship goes by
+with three guns and a bridge.
+
+The plane has one of three guns, each of four strengths: the vulcan, a
+fan of shots; the laser, bolts that go through what they hit; and
+missiles, which find their own way. What is shot down may leave
+something to take, each with its letter, and words rise from the plane
+to say what was taken: P is a stronger gun, from a bomber; a capsule
+that goes round V, L and M, from a supply plane, is the gun it shows
+as it is taken; S is a shield for one hit; B a bomb; W a wingman; and
+a flight shot down to the last leaves a medal, worth more for each one
+taken in a row. A hit takes a life, and with it the gun, which is
+the first one again, and the wingmen; a P comes down after it, to
+begin on a better gun. A wingman is shot away by what hits it, and
+the plane is hit by what touches its body or its wings, as they are
+drawn. Where the screen is wide, panels beside the field
+say all of it: what each thing to take does, what the plane has, and
+the keys.
+
+The mouse flies the plane, or A, S, D and W; a button fires for as
+long as it is held, the left or the right, or Space; E or the middle
+button is a bomb, which clears the sky; P stops it. A click begins a
+game, so that it is heard from its first frame: the gun, the engine,
+what is shot down, each where it is on the screen.
+
+The game is in parts (`games/tailwind/`): the field and its zones,
+how a shape is drawn, what flies, the great machines, the ground, what
+there is to take, and the sounds are a library each, and the game's
+own file is its rules. A kind of thing that flies is a row of a table:
+how it looks, which is a function's value, how big it is to a shot,
+what it takes, what it is worth. The rules ask the table and draw
+through it, so a new kind is a function and a row.
+
 `?app=galaxy` is six thousand bodies that pull on one another, their
 pulls worked out as vectors and shared out among threads: as many as
 the machine runs at once, which the up and down arrows make twice or
@@ -286,7 +333,9 @@ node tools/bench.mjs out/fireflies.wasm
 - `schwa/`: the compiler in schwa, which `./build` runs.
 - `kits/`: libraries for apps to build on. There are none yet.
 - `apps/`, `games/`: one file per app or game, with its parts, if it has
-  any, in the folder of its name: Fireflies, a game; Galaxy, which is
+  any, in the folder of its name: Fireflies, a game, and Tailwind, a
+  plane that shoots its way through three zones, whose looks, ground
+  and sounds are libraries of its folder; Galaxy, which is
   there to work the processors; Boids, a flock on the GPU, with its
   model beside it; Sand, a box to pour sand, water, leaves and fire
   into, all of it cells on the GPU, from 16 each way to 512, which is
@@ -413,7 +462,8 @@ leave room between them.
 - **50**: `shell` (`ggg/shell.schwa`): the functions the module exports,
   the frame, and the hooks that an app gives their bodies: to draw,
   and for the pointer, the wheel, a key with what was held as it went
-  down, and a text that was pasted. Each hook does nothing until it
+  down, a key that came up, and a text that was pasted. An app may
+  hide the host's pointer. Each hook does nothing until it
   has a body, so an app says the ones it has a use for. An app says
   what a copy would
   take, and the host hands that over when one is asked for. `program`
@@ -1664,7 +1714,12 @@ steps Fireflies a frame at a time, with a jar that is still and then
 moved, and reads each sound as it is said, in its order. The module
 is two instances there, as in a browser, the game and its sound side;
 and a cricket is heard alone, by a third, for its pulses to a chirp,
-its note and its rests.
+its note and its rests. `tests/tailwind.mjs` flies Tailwind so, by a
+hand that sees nothing: it holds the gun's key and goes from side to
+side, and drops a bomb now and then, through games that end and begin
+again; and, in copies of the game that begin in each of its zones
+with the zone's great machine first, under the machine until one is
+shot down.
 
 Making the frames is cheap. A block of 128 lasts 2667 millionths of a
 second, and 32 voices take 24 to 35 of those in Node (45 to 56 in the
@@ -1766,10 +1821,9 @@ changes, so that schwa can keep up.
   knows the types' names and builds nothing of them.
 - A frame is drawn every time, whether or not anything changed.
 - There is one app per module and no windows.
-- A key is told as it goes down and as it repeats, and not as it comes
-  up: a note can't be held by a key.
-- Of more than 32 voices at once the oldest is cut short, and a voice
-  that is to last, as a cricket's is, is the oldest there is.
+- Of more than 32 voices at once, the oldest of those begun in the
+  last four seconds is cut short. One that has lasted longer is left,
+  an engine or a cricket; if all have, the new one is not begun.
 - Sound is effects, with no music yet; in a browser only, and not
   tried in Safari, or of an app that runs in a thread of its own. What
   it is like to the ear only its checks tell, made by hand.

@@ -1,12 +1,12 @@
 // host/ggg.js - the browser's host for a module of the stack: all of ggg
 // that isn't WebAssembly. It gives the module what ggg/host.schwa names (a
 // log, the time, threads, the GPU, fonts) and calls what ggg/shell.schwa
-// exports (resize, init, frame, pointer, key, wheel, paste). It knows
-// a record only as 32 bytes; what records mean is a shader's business,
-// and the shaders come with the module: functions of the module's own,
-// which its compiler wrote for a GPU that takes WGSL, as this one does,
-// in a section named "wgsl". A module that draws and has no such
-// section was built for another host, and is turned away.
+// exports (resize, init, frame, pointer, key, key-up, wheel, paste). It
+// knows a record only as 32 bytes; what records mean is a shader's
+// business, and the shaders come with the module: functions of the
+// module's own, which its compiler wrote for a GPU that takes WGSL, as
+// this one does, in a section named "wgsl". A module that draws and has
+// no such section was built for another host, and is turned away.
 //
 // A shader is handed what it reads as memories of its host's, each by a
 // name, and says ahead of its text which it goes to. This host has four
@@ -1446,6 +1446,9 @@ export async function boot(canvas, url, options = {}) {
           new Uint8Array(memory.buffer, at, n).slice()),
       },
     };
+    groups.host.pointer = (shown) => {
+      canvas.style.cursor = shown ? '' : 'none';
+    };
     // the page goes to another app, as it is otherwise
     groups.host.open = (name) => {
       const query = new URLSearchParams(location.search);
@@ -1471,6 +1474,7 @@ export async function boot(canvas, url, options = {}) {
       frame: (t) => call(made.frame, t),
       pointer: (...what) => call(made.pointer, ...what),
       key: (key, held) => call(made.key, key, held),
+      keyUp: (key, held) => made['key-up'] && call(made['key-up'], key, held),
       wheel: (dx, dy) => call(made.wheel, dx, dy),
       paste(text) {
         const bytes = new TextEncoder().encode(text);
@@ -1540,6 +1544,9 @@ export async function boot(canvas, url, options = {}) {
         } else if (data.idle) answered();
         else if (data.offer !== undefined) offered = data.offer;
         else if (data.sound) sound?.say(data.sound);
+        else if (data.pointer !== undefined) {
+          canvas.style.cursor = data.pointer ? '' : 'none';
+        }
         else if (data.word) {
           words.push(new Int32Array(data.word.buffer, data.word.at, 1));
           stops ||= data.word.stops;
@@ -1589,6 +1596,7 @@ export async function boot(canvas, url, options = {}) {
         }
         send({ call: 'key', args: [key, held] });
       },
+      keyUp: (key, held) => send({ call: 'key-up', args: [key, held] }),
       wheel: (dx, dy) => send({ call: 'wheel', args: [dx, dy] }),
       paste: (text) => send({ paste: text }),
     };
@@ -1622,6 +1630,16 @@ export async function boot(canvas, url, options = {}) {
   window.addEventListener('keydown', () => sound?.wake());
   canvas.addEventListener('pointerdown', pointer(1));
   canvas.addEventListener('pointerup', pointer(2));
+  // a button that went down on the app comes up to it, wherever the
+  // pointer is by then; and the right button is the app's as the left
+  // is, with no menu of the browser's
+  canvas.addEventListener('pointerdown',
+                          (e) => canvas.setPointerCapture(e.pointerId));
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  // and so is the middle one, which a browser may scroll by
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button === 1) e.preventDefault();
+  });
   canvas.addEventListener('wheel', (e) => {
     // a line of the wheel is some sixteen pixels
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
@@ -1638,8 +1656,20 @@ export async function boot(canvas, url, options = {}) {
       return;
     }
     if (e.altKey) return;
+    down.add(key);
     app.key(key, mods(e));
     e.preventDefault();
+  });
+  // A key that the app was told of as down is told as up: when it comes
+  // up, and when the window is left, since it may come up unseen.
+  const down = new Set();
+  window.addEventListener('keyup', (e) => {
+    const key = KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
+    if (down.delete(key)) app.keyUp(key, mods(e));
+  });
+  window.addEventListener('blur', () => {
+    for (const key of down) app.keyUp(key, 0);
+    down.clear();
   });
   // a copy or a cut takes what the app last offered; a paste is the
   // app's to put where it will

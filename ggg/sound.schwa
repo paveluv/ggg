@@ -200,14 +200,20 @@
       (when (= (voice.id v) id) (return v))))
   0)
 
-;; Returns a voice to begin: a free one, or else the oldest, which is
-;; cut short.
-(func (voice-room) -> i32
-  (let ([oldest voices])
+;; Returns a voice to begin: a free one, or else the oldest of those
+;; begun in the last four seconds, which is cut short. One that has
+;; lasted longer is one that goes on, as an engine does or a cricket,
+;; and is not lost to a burst of short ones: if every voice is such, 0,
+;; and the new one is not begun.
+(func (voice-room [rate f32]) -> i32
+  (let ([lasting (i32 (* 4.0 rate))]
+        [oldest 0])
     (for (k 0 sound-voices)
       (let ([v (+ voices (shl k 8))])
         (unless (voice.id v) (return v))
-        (when (> (voice.age v) (voice.age oldest)) (set! oldest v))))
+        (when (and (< (voice.age v) lasting)
+                   (or (= oldest 0) (> (voice.age v) (voice.age oldest))))
+          (set! oldest v))))
     oldest))
 
 ;; Does what a record says. A voice that is to begin in a while has
@@ -215,17 +221,19 @@
 (func (hear! [r i32] [rate f32])
   (case (said.kind r)
     [(said-play)
-     (let ([v (voice-room)])
-       (memory.fill v 0 (size-of voice))
-       (set! (voice.id v) (said.id r))
-       (set! (voice.by v) (said.by r))
-       (set! (voice.loud v) (said.loud r))
-       (set! (voice.pan v) (said.pan r))
-       (set! (voice.pitch v) (said.pitch r))
-       (set! (voice.age v)
-             (- 0 (i32 (* (clamp (said.wait r) 0.0 60.0) rate))))
-       (memory.copy (voice.numbers v) (said.numbers r) sound-numbers-bytes)
-       (voice-sides! v))]
+     (let ([v (voice-room rate)])
+       (when v
+         (memory.fill v 0 (size-of voice))
+         (set! (voice.id v) (said.id r))
+         (set! (voice.by v) (said.by r))
+         (set! (voice.loud v) (said.loud r))
+         (set! (voice.pan v) (said.pan r))
+         (set! (voice.pitch v) (said.pitch r))
+         (set! (voice.age v)
+               (- 0 (i32 (* (clamp (said.wait r) 0.0 60.0) rate))))
+         (memory.copy (voice.numbers v) (said.numbers r)
+                      sound-numbers-bytes)
+         (voice-sides! v)))]
     [(said-set)
      (let ([v (voice-of (said-number.id r))]
            [which (said-number.which r)]

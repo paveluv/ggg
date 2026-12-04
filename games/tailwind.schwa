@@ -1,0 +1,1984 @@
+;;; games/tailwind.schwa — Tailwind, a game of an old arcade's kind. A
+;;; silver plane flies up the screen over a sea that goes by under it,
+;;; and shoots its way through three zones, each with its own ground,
+;;; its own flights and its own great machine at the end; and then
+;;; through them again, harder.
+;;;
+;;;   the mouse, or A S D W       fly
+;;;   a button, or Space          fire, for as long as it is held
+;;;   E, or the middle button     a bomb, which clears the sky
+;;;   P                           stop, and go on
+;;;
+;;; The plane has one of three guns, each of four strengths: the vulcan,
+;;; a fan of shots; the laser, bolts that go through what they hit; and
+;;; missiles, which find their own way. What is shot down may leave
+;;; something to take, each with its letter: P makes the gun stronger; a
+;;; capsule that goes round V, L and M is the gun it shows as it is
+;;; taken; S is a shield for one hit; B a bomb; W a wingman; and a
+;;; flight shot down to the last leaves a medal, worth more for each one
+;;; taken in a row. A hit takes a life, and with it the gun, which is
+;;; the first one again, and the wingmen; and a wingman is shot away by
+;;; what hits it.
+;;;
+;;; A game is begun by a click, so that it is heard from its first
+;;; frame: a browser lets a page be heard once a button has gone down.
+;;;
+;;; This file is the game's rules. What its things look like, the
+;;; ground, and what it is heard by are its parts, each a library
+;;; beside it (games/tailwind/): the kinds of what flies and of what
+;;; stands on the ground are rows of tables there, each with its looks,
+;;; and the rules here ask the tables. The game is one of a kind in its
+;;; module, so its state is globals and buffers: nothing is allocated
+;;; as it plays.
+
+(module (games tailwind)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg shell)
+          (games tailwind field) (games tailwind shapes)
+          (games tailwind sounds) (games tailwind fliers)
+          (games tailwind machines) (games tailwind kinds)
+          (games tailwind ground) (games tailwind pickups)))
+
+(consts 0 at-title at-play at-over)
+(var stage i32 at-title)
+(var paused i32 0)
+(var last f64 -1.0)                     ; the last frame's time, or -1
+(var score i32 0)
+(var best i32 0)
+(var extend-at i32 30000)               ; the score that the next life is at
+(var shake f32 0.0)                     ; seconds left of a shaking screen
+(var glare f32 0.0)                     ; and of a white one: a bomb's
+(var round i32 0)                       ; great machines shot down: a zone
+                                        ; ends with each
+(var zone-shown f32 0.0)                ; seconds left of the zone's name
+
+;; The plane: where it is and where it heads, how far it leans, and
+;; what it has.
+(var px f32 300.0)
+(var py f32 500.0)
+(var to-x f32 300.0)
+(var to-y f32 500.0)
+(var bank f32 0.0)
+(var lives i32 3)
+(var arm i32 arm-vulcan)                ; which gun it has,
+(var gun i32 1)                         ; and how strong, 1 to 4
+(const gun-most 4)
+(var gun-wait f32 0.0)                  ; seconds until it may fire again,
+(var missile-wait f32 0.0)              ; and until its missiles may
+(var safe f32 0.0)                      ; seconds left that nothing hurts
+(var shield i32 0)                      ; whether it has a shield
+(var bombs i32 2)
+(const bomb-most 4)
+(var bomb-time f32 0.0)                 ; seconds left of a bomb's ring
+(var wings i32 0)                       ; its wingmen: a bit for the one
+                                        ; at its left, a bit for its right
+(buffer wing-at 16)                     ; where each is: x and y
+(var wing-wait f32 0.0)
+(var chain i32 0)                       ; medals taken in a row
+(var held i32 0)                        ; the keys held, a bit each way
+(var triggers i32 0)                    ; bit 0: a button; bit 1: Space
+(var buttons i32 0)                     ; how many buttons are down
+
+;;; ---------------------------------------------------------------- things
+;;; What flies and what is shot, each kind in rows of its own, a row in
+;;; use when its first word is not 0.
+
+;; A shot of the plane's: a bullet; a bolt, which goes through what it
+;; hits; a missile, which turns to what is nearest. Or one of theirs.
+(consts 1 shot-bullet shot-bolt shot-missile)
+(layout shot
+  [on i32] [x f32] [y f32] [vx f32] [vy f32]
+  [power f32]                           ; what it takes off what it hits
+  [last i32]                            ; a bolt: what it hit last
+  [left i32])                           ; and how many more it goes through
+(const shot-most 128)
+(buffer shots (* shot-most (size-of shot)))
+(const bullet-most 256)
+(buffer bullets (* bullet-most (size-of shot)))
+
+;; What flies at the plane. Its kind says what it looks like and what it
+;; takes (kinds.schwa); its way, how it flies.
+(consts 0 way-column way-vee way-sweep way-weave way-heavy way-ace
+        way-wasp way-tail way-spinner way-chopper way-supply way-mine
+        way-boss way-rocket way-gun)
+(layout foe
+  [on i32] [kind i32] [way i32]
+  [hp f32] [most f32]                   ; what it can take, and could
+  [group i32]                           ; those that came with it
+  [x f32] [y f32]
+  [was-x f32] [was-y f32]               ; a frame ago: which way it points
+  [age f32]                             ; seconds; below 0, it is to come
+  [x0 f32]                              ; what its way is told: a place,
+  [ox f32] [oy f32]                     ; its own place in the flight,
+  [dir f32]                             ; and a side, -1 or 1
+  [fire f32]                            ; seconds until it fires
+  [vx f32] [vy f32]                     ; of one that chooses its way
+  [flash f32]                           ; seconds left of being lit by a hit
+  [state i32]                           ; where in its way it is
+  [turn f32]                            ; how far it has spun, or its aim
+  [burst i32]                           ; shots left of a burst,
+  [burst-wait f32])                     ; and seconds to the next of them
+(const foe-most 64)
+(buffer foes (* foe-most (size-of foe)))
+
+;; A group is those that came together: how many of it are left, and
+;; whether any got away. One that is shot down to the last leaves a
+;; medal.
+(const group-most 32)
+(buffer group-left (* 4 group-most))
+(buffer group-away (* 4 group-most))
+(var group-next i32 0)
+
+;; What stands on the ground or floats, and goes by with it: `far` is
+;; how far along the plane's way it is (ground.schwa has their kinds).
+(layout thing
+  [on i32] [kind i32] [hp f32] [x f32] [far f32] [fire f32] [aim f32]
+  [flash f32] [burst i32] [burst-wait f32])
+(const thing-most 48)
+(buffer things (* thing-most (size-of thing)))
+
+;; Something to take, which drifts down (pickups.schwa).
+(layout bonus [on i32] [kind i32] [x f32] [y f32] [age f32] [value i32])
+(const bonus-most 12)
+(buffer bonuses (* bonus-most (size-of bonus)))
+
+;; A bit of an explosion: a flash, a spark, smoke, a ring.
+(consts 1 bit-flash bit-spark bit-smoke bit-ring)
+(layout bit
+  [on i32] [x f32] [y f32] [vx f32] [vy f32] [age f32] [life f32]
+  [size f32])
+(const bit-most 400)
+(buffer bits (* bit-most (size-of bit)))
+
+;; Words that rise from where something was taken: a text, or a number.
+(layout popup [on i32] [x f32] [y f32] [age f32] [text i32] [value i32])
+(const popup-most 8)
+(buffer popups (* popup-most (size-of popup)))
+
+;; Clouds, which go by faster than the ground: nearer.
+(layout cloud [x f32] [y f32] [w f32] [speed f32])
+(const cloud-most 5)
+(buffer clouds (* cloud-most (size-of cloud)))
+
+(func inline (shot-at [i i32]) -> i32 (+ shots (* i (size-of shot))))
+(func inline (bullet-at [i i32]) -> i32 (+ bullets (* i (size-of shot))))
+(func inline (foe-at [i i32]) -> i32 (+ foes (* i (size-of foe))))
+(func inline (thing-at [i i32]) -> i32 (+ things (* i (size-of thing))))
+(func inline (bonus-at [i i32]) -> i32 (+ bonuses (* i (size-of bonus))))
+(func inline (bit-at [i i32]) -> i32 (+ bits (* i (size-of bit))))
+(func inline (popup-at [i i32]) -> i32 (+ popups (* i (size-of popup))))
+(func inline (cloud-at [i i32]) -> i32 (+ clouds (* i (size-of cloud))))
+(func inline (wing-x [k i32]) -> f32 (f32.load (+ wing-at (shl k 3))))
+(func inline (wing-y [k i32]) -> f32
+  (f32.load offset=4 (+ wing-at (shl k 3))))
+
+;; The great machine of a zone, while there is one; how many guns it has
+;; left on it; and the warden's beams: where their middle is, how many,
+;; and the seconds left of their warning and of their burning.
+(var boss i32 0)
+(var guns-left i32 0)
+(var guns-hp f32 0.0)                   ; what those can take, together
+(var beam-x f32 0.0)
+(var beam-y f32 0.0)
+(var beam-count i32 3)
+(var beam-warn f32 0.0)
+(var beam-on f32 0.0)
+
+;; Later rounds are faster, and what flies in them takes more.
+(func inline (hurry) -> f32
+  (+ 1.0 (* 0.1 (f32 (min round 8)))))
+
+(func inline (tough) -> f32
+  (+ 1.0 (* 0.3 (f32 (min round 12)))))
+
+;; How fast their shots are.
+(func inline (bullet-speed) -> f32
+  (+ 185.0 (* 14.0 (f32 (min round 8)))))
+
+;;; ---------------------------------------------------------------- making
+
+(func (bit! [kind i32] [x f32] [y f32] [vx f32] [vy f32] [life f32]
+            [size f32])
+  (for (i 0 bit-most)
+    (let ([b (bit-at i)])
+      (unless (bit.on b)
+        (set! (bit.on b) kind)
+        (set! (bit.x b) x)
+        (set! (bit.y b) y)
+        (set! (bit.vx b) vx)
+        (set! (bit.vy b) vy)
+        (set! (bit.age b) 0.0)
+        (set! (bit.life b) life)
+        (set! (bit.size b) size)
+        (return)))))
+
+;; An explosion at (x, y), so big; `drift` is how fast it goes by with
+;; the ground, for one that is on it.
+(func (burst! [x f32] [y f32] [big i32] [drift f32])
+  (let ([size (* 16.0 (f32 big))])
+    (bit! bit-flash x y 0.0 drift 0.28 (* 1.6 size))
+    (when (> big 1)
+      (bit! bit-ring x y 0.0 drift 0.5 (* 3.0 size))
+      (bit! bit-flash (+ x (random-in -12.0 12.0))
+            (+ y (random-in -12.0 12.0)) 0.0 drift 0.4 size))
+    (for (i 0 (* 6 big))
+      (let ([(s c) (sin-cos (random-in 0.0 tau))]
+            [v (random-in 60.0 (* 130.0 (f32 big)))])
+        (bit! bit-spark x y (* v c) (+ drift (* v s)) (random-in 0.3 0.7)
+              (random-in 2.0 4.0))))
+    (for (i 0 (* 2 big))
+      (bit! bit-smoke (+ x (random-in (- size) size))
+            (+ y (random-in (- size) size)) (random-in -12.0 12.0)
+            (+ drift (random-in -30.0 -8.0)) (random-in 0.6 1.2)
+            (* size (random-in 0.6 1.0))))))
+
+;; Words that rise from (x, y): a text, or if it is 0 a number.
+(func (popup! [x f32] [y f32] [text i32] [value i32])
+  (for (i 0 popup-most)
+    (let ([p (popup-at i)])
+      (unless (popup.on p)
+        (set! (popup.on p) 1)
+        (set! (popup.x p) (clamp x 50.0 (- fw 50.0)))
+        (set! (popup.y p) y)
+        (set! (popup.age p) 0.0)
+        (set! (popup.text p) text)
+        (set! (popup.value p) value)
+        (return)))))
+
+;; A shot of the plane's from (x, y), `angle` radians to the right of
+;; up.
+(func (shot! [kind i32] [x f32] [y f32] [angle f32] [power f32])
+  (for (i 0 shot-most)
+    (let ([s (shot-at i)])
+      (unless (shot.on s)
+        (let ([(sine cosine) (sin-cos angle)]
+              [v (case kind
+                   [(shot-bolt) 920.0] [(shot-missile) 260.0]
+                   [else 680.0])])
+          (set! (shot.on s) kind)
+          (set! (shot.x s) x)
+          (set! (shot.y s) y)
+          (set! (shot.vx s) (* v sine))
+          (set! (shot.vy s) (* (- v) cosine))
+          (set! (shot.power s) power)
+          (set! (shot.last s) 0)
+          (set! (shot.left s) 4))
+        (return)))))
+
+(func (bullet! [x f32] [y f32] [vx f32] [vy f32])
+  (for (i 0 bullet-most)
+    (let ([s (bullet-at i)])
+      (unless (shot.on s)
+        (set! (shot.on s) 1)
+        (set! (shot.x s) x)
+        (set! (shot.y s) y)
+        (set! (shot.vx s) vx)
+        (set! (shot.vy s) vy)
+        (return)))))
+
+;; A shot from (x, y) at the plane, `off` radians to a side of it.
+(func (aim! [x f32] [y f32] [off f32])
+  (let ([(s c) (sin-cos (+ (atan2 (- py y) (- px x)) off))]
+        [v (bullet-speed)])
+    (bullet! x y (* v c) (* v s))))
+
+;; A ring of so many shots from (x, y), the first `off` radians round,
+;; so many times as fast as their shots are.
+(func (ring! [x f32] [y f32] [n i32] [off f32] [speed f32])
+  (let ([v (* speed (bullet-speed))])
+    (for (k 0 n)
+      (let ([(s c) (sin-cos (+ off (* (f32 k) (/ tau (f32 n)))))])
+        (bullet! x y (* v c) (* v s))))))
+
+(func (bonus! [kind i32] [x f32] [y f32])
+  (for (i 0 bonus-most)
+    (let ([b (bonus-at i)])
+      (unless (bonus.on b)
+        (set! (bonus.on b) 1)
+        (set! (bonus.kind b) kind)
+        (set! (bonus.x b) (clamp x 24.0 (- fw 24.0)))
+        (set! (bonus.y b) y)
+        (set! (bonus.age b) 0.0)
+        (set! (bonus.value b) (medal-worth chain))
+        (return)))))
+
+;; Returns a row for something that flies, with nothing in it, or 0.
+(func (foe-new) -> i32
+  (for (i 0 foe-most)
+    (let ([f (foe-at i)])
+      (unless (foe.on f)
+        (memory.fill f 0 (size-of foe))
+        (return f))))
+  0)
+
+;; Makes one that flies of a kind, of a group: it takes what its kind
+;; does, and more in later rounds.
+(func (foe! [kind i32] [way i32] [group i32]) -> i32
+  (let ([f (foe-new)])
+    (when f
+      (set! (foe.on f) 1)
+      (set! (foe.kind f) kind)
+      (set! (foe.way f) way)
+      (set! (foe.group f) group)
+      (set! (foe.hp f) (* (breed.hp (breed-of kind)) (tough)))
+      (set! (foe.most f) (foe.hp f))
+      (set! (foe.x f) -100.0)
+      (set! (foe.y f) -100.0)
+      (set! (foe.was-y f) -101.0)
+      (set! (foe.fire f) (random-in 1.4 4.5))
+      (inc! (i32.load (+ group-left (shl group 2)))))
+    f))
+
+;; Returns the number of a new group.
+(func (group!) -> i32
+  (let ([g group-next])
+    (set! group-next (rem (+ g 1) group-most))
+    (i32.store (+ group-left (shl g 2)) 0)
+    (i32.store (+ group-away (shl g 2)) 0)
+    g))
+
+;; Sends so many of a way: `xf` is where across the field, as a part of
+;; its width, and `dir` the side they turn to or come from.
+(func (launch! [way i32] [n i32] [xf f32] [dir f32])
+  (let ([g (group!)])
+    (for (i 0 n)
+      (let ([k (f32 i)]
+            [f (foe! (case way
+                       [(way-heavy) kind-heavy] [(way-ace) kind-ace]
+                       [(way-wasp) kind-wasp] [(way-tail) kind-tail]
+                       [(way-spinner) kind-spinner]
+                       [(way-chopper) kind-chopper]
+                       [(way-supply) kind-supply] [(way-mine) kind-mine]
+                       [(way-boss) (+ kind-fortress (zone-of-round))]
+                       [else kind-dart])
+                     way g)])
+        (when f
+          (set! (foe.x0 f) (* fw xf))
+          (set! (foe.dir f) dir)
+          (case way
+            [(way-column) (set! (foe.age f) (* -0.32 k))]
+            [(way-vee)
+             (let ([col (- k (f32 (/ n 2)))])
+               (set! (foe.ox f) (* 36.0 col))
+               (set! (foe.oy f) (* -30.0 (abs col))))]
+            [(way-sweep) (set! (foe.age f) (* -0.3 k))]
+            [(way-weave) (set! (foe.age f) (* -0.34 k))]
+            [(way-heavy)
+             (set! (foe.x0 f) (* fw (if (> n 1) (+ 0.28 (* 0.44 k)) xf)))
+             (set! (foe.fire f) 1.2)]
+            [(way-ace)
+             (set! (foe.x0 f) (* fw (+ 0.2 (* 0.3 k))))
+             (set! (foe.age f) (* -0.5 k))]
+            [(way-wasp)
+             (set! (foe.x f) (+ (* fw xf)
+                                (* 38.0 (- k (* 0.5 (f32 (- n 1)))))))
+             (set! (foe.y f) -30.0)
+             (set! (foe.vy f) 210.0)
+             (set! (foe.age f) (* -0.2 k))]
+            [(way-tail)
+             ;; from behind, at one side and the other in turn
+             (set! (foe.dir f) (if (bit-and i 1) -1.0 1.0))
+             (set! (foe.x f) (if (bit-and i 1) (- fw 50.0) 50.0))
+             (set! (foe.y f) (+ fh 30.0))
+             (set! (foe.vy f) -270.0)
+             (set! (foe.age f) (* -0.6 k))
+             (set! (foe.fire f) 0.4)]
+            [(way-spinner)
+             (set! (foe.x0 f) (* fw (if (> n 1) (+ 0.25 (* 0.5 k)) xf)))
+             (set! (foe.oy f) (random-in 0.0 (* 0.12 fh)))
+             (set! (foe.fire f) 1.4)]
+            [(way-chopper)
+             (set! (foe.dir f) (if (bit-and i 1) (- dir) dir))
+             (set! (foe.x0 f) (* fw (if (> n 1) (+ 0.3 (* 0.4 k)) xf)))
+             (set! (foe.fire f) 1.6)]
+            [(way-supply) (nop)]
+            [(way-mine)
+             (set! (foe.x f) (random-in 40.0 (- fw 40.0)))
+             (set! (foe.y f) (random-in -220.0 -20.0))]
+            [(way-boss)
+             (set! (foe.fire f) 3.0)
+             (set! boss f)
+             ;; the fortress has a gun on each wing
+             (when (= (foe.kind f) kind-fortress)
+               (unroll (side -1 2)
+                 (when side
+                   (let ([gun (foe! kind-gun way-gun g)])
+                     (when gun
+                       (set! (foe.ox gun) (* side 74.0))
+                       (set! (foe.oy gun) -4.0)
+                       (set! (foe.fire gun) (+ 2.5 (* 0.4 side))))))))]))))))
+
+;; Sets a post of the ground (ground.schwa): it takes what its kind
+;; does, and more in later rounds.
+(func (thing! [kind i32] [x f32] [far f32])
+  (for (i 0 thing-most)
+    (let ([t (thing-at i)])
+      (unless (thing.on t)
+        (memory.fill t 0 (size-of thing))
+        (set! (thing.on t) 1)
+        (set! (thing.kind t) kind)
+        (set! (thing.hp t) (* (post.hp (post-of kind)) (tough)))
+        (set! (thing.x t) x)
+        (set! (thing.far t) far)
+        (set! (thing.fire t) (random-in 1.0 2.5))
+        (return)))))
+
+;; Sets the posts of a stretch that is coming into sight: on an island
+;; its guns, and now and then a tank, a radar, a silo of rockets, a
+;; hangar; on a ship, its guns and its bridge; on the open sea, a boat.
+;; The first stretches of a game have few.
+(func (stretch-make! [c i32] [nth i32])
+  (case (lies c)
+    [(lies-island)
+     (let ([(x far r) (island-of c)]
+           [guns (if (< nth 3) 0 (+ 1 (i32 (* 1.99 (chance c 4)))))])
+       (for (k 0 guns)
+         (thing! kind-turret
+                 (+ x (* r 0.9 (- (chance c (+ 40 k)) 0.5)))
+                 (+ far (* r 0.9 (- (chance c (+ 50 k)) 0.5)))))
+       (when (< (chance c 5) 0.45)
+         (thing! kind-tank (+ x (* r 0.5 (- (chance c 6) 0.5)))
+                 (+ far (* r 0.6))))
+       (when (< (chance c 7) 0.3)
+         (thing! kind-radar (- x (* r 0.45)) (- far (* r 0.3))))
+       (when (and (> (+ nth (* 4 round)) 7) (< (chance c 11) 0.4))
+         (thing! kind-silo (+ x (* r 0.4)) (- far (* r 0.45))))
+       (when (< (chance c 12) 0.22)
+         (thing! kind-hangar (- x (* r 0.2)) (+ far (* r 0.1)))))]
+    [(lies-ship)
+     (let ([(x far) (ship-of c)])
+       (thing! kind-turret x (+ far (f32.load ship-guns)))
+       (thing! kind-turret x (+ far (f32.load offset=4 ship-guns)))
+       (thing! kind-bridge x (+ far (f32.load offset=8 ship-guns)))
+       (thing! kind-turret x (+ far (f32.load offset=12 ship-guns))))]
+    [else
+     (when (and (> nth 2) (< (chance c 8) 0.5))
+       (thing! kind-boat (* fw (+ 0.15 (* 0.7 (chance c 9))))
+               (+ (* (f32 c) stretch) (* 0.5 stretch))))]))
+
+;;; ---------------------------------------------------------------- rounds
+;;; What comes when, a table for each zone: each row is how long after
+;;; the row before, in seconds, a way, how many, where across, and to
+;;; which side. The ways are numbered as the ways above are: 0 a column,
+;;; 1 a wedge, 2 a sweep, 3 a weave, 4 bombers, 5 aces, 6 wasps, 7 from
+;;; behind, 8 spinners, 9 helicopters, 10 a supply plane, 11 mines, and
+;;; 12 the zone's great machine, which ends it.
+
+(data waves-coral f32
+  2.5 0 5 0.3 -1    3.5 0 5 0.7 1     3.5 1 5 0.5 1     2.5 10 1 0.5 1
+  3.0 2 6 0.5 1     3.5 2 6 0.5 -1    3.0 6 4 0.5 1     3.5 3 6 0.5 1
+  3.5 4 1 0.5 1     3.0 7 2 0.5 1     3.5 1 7 0.35 1    2.5 1 7 0.65 1
+  3.0 9 1 0.5 1     3.5 5 3 0.5 1     3.0 10 1 0.5 -1   2.5 6 6 0.5 1
+  3.5 0 6 0.25 -1   0.1 0 6 0.75 1    3.5 4 2 0.5 1     3.0 7 3 0.5 1
+  3.5 8 1 0.5 1     3.0 2 7 0.5 1     6.0 12 1 0.5 1)
+
+(data waves-ice f32
+  2.5 6 5 0.3 1     2.5 6 5 0.7 1     3.0 2 7 0.5 1     2.5 10 1 0.5 1
+  3.0 11 5 0.5 1    2.5 1 7 0.5 1     3.0 9 2 0.5 1     3.5 3 8 0.5 -1
+  2.5 7 3 0.5 1     3.0 8 2 0.5 1     3.5 4 2 0.5 1     2.0 6 6 0.5 1
+  3.0 5 3 0.5 1     2.5 10 1 0.5 -1   3.0 0 7 0.3 -1    0.1 0 7 0.7 1
+  3.0 11 6 0.5 1    2.5 9 2 0.5 -1    3.0 7 4 0.5 1     3.0 2 8 0.5 -1
+  3.0 8 2 0.5 1     2.5 6 8 0.5 1     6.5 12 1 0.5 1)
+
+(data waves-ember f32
+  2.5 5 3 0.5 1     2.0 7 2 0.5 1     3.0 1 7 0.3 1     0.1 1 7 0.7 1
+  2.5 10 1 0.5 1    3.0 8 2 0.5 1     2.5 6 8 0.5 1     3.0 4 2 0.5 1
+  2.5 11 6 0.5 1    2.5 2 8 0.5 1     0.6 2 8 0.5 -1    3.0 9 2 0.5 1
+  2.5 7 4 0.5 1     3.0 5 3 0.5 1     0.5 6 6 0.5 1     2.5 10 1 0.5 -1
+  3.0 3 8 0.5 1     0.5 3 8 0.5 -1    3.0 8 3 0.5 1     2.5 4 2 0.5 1
+  0.5 7 4 0.5 1     3.0 11 8 0.5 1    2.5 5 3 0.5 1     6.5 12 1 0.5 1)
+
+;; Which zone a round is: the three, over and over.
+(func inline (zone-of-round) -> i32
+  (rem round 3))
+
+(var wave-at i32 0)                     ; the row that comes next
+(var wave-wait f32 0.0)                 ; seconds until it does
+
+(func (wave-table) -> (i32 i32)
+  (case (zone-of-round)
+    [(0) (values waves-coral (/ (size-of waves-coral) 20))]
+    [(1) (values waves-ice (/ (size-of waves-ice) 20))]
+    [else (values waves-ember (/ (size-of waves-ember) 20))]))
+
+(func (round-begin!)
+  (let ([(rows n) (wave-table)])
+    (set! wave-at 0)
+    (set! wave-wait (f32.load rows))))
+
+(func (round-step! [dt f32])
+  (let ([(rows n) (wave-table)])
+    (when (or boss (>= wave-at n)) (return))
+    (set! wave-wait (- wave-wait (* dt (hurry))))
+    (when (<= wave-wait 0.0)
+      (let ([row (+ rows (* wave-at 20))]
+            [way (i32 (f32.load offset=4 row))])
+        (launch! way (i32 (f32.load offset=8 row))
+                 (f32.load offset=12 row) (f32.load offset=16 row))
+        (when (= way way-boss)
+          (hear s-alarm 0.3 (* 0.5 fw) 1.0))
+        (inc! wave-at)
+        (when (< wave-at n)
+          (set! wave-wait (f32.load (+ rows (* wave-at 20)))))))))
+
+;;; ---------------------------------------------------------------- the plane
+
+(var stretches i32 0)                   ; stretches whose posts are set,
+(var stretch-first i32 0)               ; and the first of this game's
+
+(func (clouds-make!)
+  (for (i 0 cloud-most)
+    (let ([c (cloud-at i)])
+      (set! (cloud.x c) (random-in -60.0 (- fw 60.0)))
+      (set! (cloud.y c) (random-in -200.0 fh))
+      (set! (cloud.w c) (random-in 120.0 240.0))
+      (set! (cloud.speed c) (random-in 1.5 2.3)))))
+
+;; Clears the field of all that flies.
+(func (clear!)
+  (memory.fill shots 0 (* shot-most (size-of shot)))
+  (memory.fill bullets 0 (* bullet-most (size-of shot)))
+  (memory.fill foes 0 (* foe-most (size-of foe)))
+  (memory.fill bonuses 0 (* bonus-most (size-of bonus)))
+  (memory.fill bits 0 (* bit-most (size-of bit)))
+  (memory.fill popups 0 (* popup-most (size-of popup)))
+  (set! boss 0)
+  (set! guns-left 0)
+  (set! beam-warn 0.0)
+  (set! beam-on 0.0))
+
+;; A game begins: from the title, or after one that is over.
+(func (begin!)
+  (clear!)
+  (memory.fill things 0 (* thing-most (size-of thing)))
+  (set! stage at-play)
+  (set! paused 0)
+  (clock-reset!)
+  (set! score 0)
+  (set! extend-at 30000)
+  (set! round 0)
+  (set! lives 3)
+  (set! arm arm-vulcan)
+  (set! gun 1)
+  (set! gun-wait 0.0)
+  (set! missile-wait 0.0)
+  (set! safe 2.0)
+  (set! shield 0)
+  (set! bombs 2)
+  (set! bomb-time 0.0)
+  (set! wings 0)
+  (set! chain 0)
+  (set! shake 0.0)
+  (set! glare 0.0)
+  ;; the posts of what is in sight already are left out: a game begins
+  ;; over open ground, and its zone from there on
+  (set! stretches (+ 1 (i32 (/ (+ flown fh) stretch))))
+  (set! stretch-first stretches)
+  (zone-go! 0 stretches)
+  (set! zone-shown 3.5)
+  (set! px (* 0.5 fw))
+  (set! py (- fh 110.0))
+  (set! to-x px)
+  (set! to-y py)
+  (round-begin!)
+  (show-pointer 0)
+  (hear-tune 0.0 4.0 4 0.3)
+  (engine-on!))
+
+(func (over!)
+  (set! stage at-over)
+  (clock-reset!)
+  (set! best (max best score))
+  (set! triggers 0)
+  (set! buttons 0)
+  (show-pointer 1)
+  (engine-off!)
+  (hear-tune 7.0 -3.0 5 0.3))
+
+;; Whether the plane has the wingman of a side: 0 its left, 1 its right.
+(func inline (wing? [k i32]) -> i32
+  (bit-and (shr wings k) 1))
+
+;; Whether a thing at (x, y), so far across and down from its middle,
+;; touches the plane: its body, or its wings, as they are drawn.
+(func (on-plane? [x f32] [y f32] [rx f32] [ry f32]) -> i32
+  (or (near? x y px py (+ 6.0 rx) (+ 19.0 ry))
+      (near? x y px (+ py 4.0) (+ 24.0 rx) (+ 4.0 ry))))
+
+;; And whether it touches a wingman, which is half as big.
+(func (on-wing? [k i32] [x f32] [y f32] [rx f32] [ry f32]) -> i32
+  (and (wing? k)
+       (near? x y (wing-x k) (+ (wing-y k) 2.0) (+ 13.0 rx) (+ 9.0 ry))))
+
+;; A wingman is shot away.
+(func (wing-lost! [k i32])
+  (set! wings (bit-and wings (bit-xor (shl 1 k) 3)))
+  (burst! (wing-x k) (wing-y k) 1 0.0)
+  (hear-boom (wing-x k) 1)
+  (popup! (wing-x k) (- (wing-y k) 20.0) "WINGMAN LOST" 0))
+
+;; The plane fires what its gun is, as strong as it is; and its wingmen
+;; with it.
+(func (fire!)
+  (let ([y (- py 20.0)])
+    (case arm
+      [(arm-vulcan)
+       ;; a fan of shots, wider with each strength
+       (set! gun-wait 0.11)
+       (case gun
+         [(1)
+          (shot! shot-bullet (- px 6.0) y 0.0 1.0)
+          (shot! shot-bullet (+ px 6.0) y 0.0 1.0)]
+         [(2)
+          (unroll (k -1 2)
+            (shot! shot-bullet (+ px (* 8.0 k)) y (* 0.1 k) 1.0))]
+         [(3)
+          (unroll (k -2 3)
+            (shot! shot-bullet (+ px (* 7.0 k)) y (* 0.11 k) 1.0))]
+         [else
+          (unroll (k -3 4)
+            (shot! shot-bullet (+ px (* 6.0 k)) y (* 0.1 k) 1.0))])
+       (hear s-shot 0.08 px (random-in 0.94 1.06))]
+      [(arm-laser)
+       ;; bolts that go through: one, a stronger one, two, two stronger
+       (set! gun-wait 0.17)
+       (case gun
+         [(1) (shot! shot-bolt px y 0.0 3.0)]
+         [(2) (shot! shot-bolt px y 0.0 4.5)]
+         [(3)
+          (shot! shot-bolt (- px 9.0) y 0.0 3.5)
+          (shot! shot-bolt (+ px 9.0) y 0.0 3.5)]
+         [else
+          (shot! shot-bolt (- px 9.0) y 0.0 5.0)
+          (shot! shot-bolt (+ px 9.0) y 0.0 5.0)])
+       (hear s-laser 0.09 px (random-in 0.96 1.04))]
+      [else
+       ;; a small gun, and missiles that find their own way: two of
+       ;; them, sooner, four, four sooner and stronger
+       (set! gun-wait 0.18)
+       (shot! shot-bullet px y 0.0 1.0)
+       (hear s-shot 0.05 px 1.3)
+       (when (= missile-wait 0.0)
+         (set! missile-wait (if (bit-and gun 1) 0.5 0.38))
+         (let ([power (if (= gun 4) 5.0 4.0)])
+           (shot! shot-missile (- px 16.0) (+ y 16.0) -0.5 power)
+           (shot! shot-missile (+ px 16.0) (+ y 16.0) 0.5 power)
+           (when (>= gun 3)
+             (shot! shot-missile (- px 24.0) (+ y 20.0) -1.0 power)
+             (shot! shot-missile (+ px 24.0) (+ y 20.0) 1.0 power)))
+         (hear s-launch 0.14 px 1.0))]))
+  (when (and wings (= wing-wait 0.0))
+    (set! wing-wait 0.22)
+    (for (k 0 2)
+      (when (wing? k)
+        (shot! shot-bullet (wing-x k) (- (wing-y k) 10.0) 0.0 1.0)))))
+
+;; The plane is hit: a shield takes it, or a life does, and with the
+;; life the gun, which is the first one again, and the wingmen; and the
+;; row of medals is broken.
+(func (hit!)
+  (when (> safe 0.0) (return))
+  (cond
+    [shield
+     (set! shield 0)
+     (set! safe 1.2)
+     (hear s-shine 0.3 px 0.5)
+     (bit! bit-ring px py 0.0 0.0 0.4 60.0)
+     (popup! px (- py 34.0) "SHIELD GONE" 0)]
+    [else
+     (dec! lives)
+     ;; the gun is as it began; and something comes down to mend it
+     (set! arm arm-vulcan)
+     (set! gun 1)
+     (bonus! bonus-power px (max 40.0 (- py 260.0)))
+     ;; and its wingmen go with it
+     (for (k 0 2)
+       (when (wing? k) (burst! (wing-x k) (wing-y k) 1 0.0)))
+     (set! wings 0)
+     (set! chain 0)
+     (set! safe 2.5)
+     (set! shake 0.4)
+     (burst! px py 2 0.0)
+     (hear s-hurt 0.35 px 1.0)
+     (hear-boom px 2)
+     (memory.fill bullets 0 (* bullet-most (size-of shot)))
+     (when (<= lives 0) (over!))]))
+
+;; Moves the plane toward where it heads, a little behind, and no
+;; faster than a plane is; the keys head it from where it is. Its
+;; wingmen keep at its sides.
+(func (plane-step! [dt f32])
+  (when held
+    (set! to-x (+ px (* 70.0 (f32 (- (bit-and (shr held 1) 1)
+                                     (bit-and held 1))))))
+    (set! to-y (+ py (* 70.0 (f32 (- (bit-and (shr held 3) 1)
+                                     (bit-and (shr held 2) 1)))))))
+  (set! to-x (clamp to-x 20.0 (- fw 20.0)))
+  (set! to-y (clamp to-y 70.0 (- fh 30.0)))
+  (let ([dx (- to-x px)]
+        [dy (- to-y py)]
+        [d (sqrt (+ (* dx dx) (* dy dy)))]
+        [step (min (* d (min 1.0 (* 14.0 dt)))
+                   (* (if held 430.0 950.0) dt))])
+    (when (> d 0.0)
+      (inc! px (* step (/ dx d)))
+      (inc! py (* step (/ dy d))))
+    (inc! bank (* (- (clamp (/ dx 50.0) -1.0 1.0) bank)
+                  (min 1.0 (* 10.0 dt)))))
+  (for (k 0 2)
+    (let ([at (+ wing-at (shl k 3))]
+          [a (min 1.0 (* 9.0 dt))])
+      (f32.store at (+ (f32.load at)
+                       (* a (- (+ px (if k 42.0 -42.0)) (f32.load at)))))
+      (f32.store offset=4 at
+                 (+ (f32.load offset=4 at)
+                    (* a (- (+ py 16.0) (f32.load offset=4 at)))))))
+  (set! gun-wait (max 0.0 (- gun-wait dt)))
+  (set! missile-wait (max 0.0 (- missile-wait dt)))
+  (set! wing-wait (max 0.0 (- wing-wait dt)))
+  (set! safe (max 0.0 (- safe dt)))
+  (set! bomb-time (max 0.0 (- bomb-time dt)))
+  (when (and triggers (= gun-wait 0.0)) (fire!)))
+
+;;; ---------------------------------------------------------------- theirs
+
+;; A great machine is shot down: it goes in pieces, what was with it
+;; goes too, and the next zone begins.
+(func (boss-down! [x f32] [y f32])
+  (set! boss 0)
+  (set! beam-warn 0.0)
+  (set! beam-on 0.0)
+  (set! shake 1.0)
+  (for (k 0 8)
+    (burst! (+ x (random-in -100.0 100.0)) (+ y (random-in -34.0 34.0)) 3
+            0.0))
+  (hear-boom x 3)
+  (hear-after 0.2 s-boom 0.35 (- x 60.0) 0.8)
+  (hear-after 0.45 s-boom 0.35 (+ x 60.0) 0.7)
+  (hear-after 0.5 s-thud 0.4 x 0.8)
+  (hear-tune 0.0 4.0 6 0.22)
+  (memory.fill bullets 0 (* bullet-most (size-of shot)))
+  (for (i 0 foe-most)
+    (let ([f (foe-at i)])
+      (when (foe.on f)
+        (burst! (foe.x f) (foe.y f) 1 0.0)
+        (set! (foe.on f) 0))))
+  (bonus! bonus-power (- x 50.0) y)
+  (bonus! bonus-bomb (+ x 50.0) y)
+  (when (< lives 3) (bonus! bonus-life x (- y 30.0)))
+  (inc! round)
+  (zone-go! (zone-of-round) stretches)
+  (set! zone-shown 4.5)
+  (round-begin!)
+  (set! wave-wait 5.5))
+
+;; One that flies is gone: shot down, if `shot`, or away.
+(func (foe-gone! [f i32] [shot i32])
+  (let ([g (shl (foe.group f) 2)]
+        [x (foe.x f)]
+        [y (foe.y f)]
+        [kind (foe.kind f)]
+        [b (breed-of kind)])
+    (set! (foe.on f) 0)
+    (dec! (i32.load (+ group-left g)))
+    (unless shot
+      (i32.store (+ group-away g) 1)
+      (return))
+    (inc! score (breed.worth b))
+    (when (great? kind)
+      (boss-down! x y)
+      (return))
+    (burst! x y (breed.big b) 0.0)
+    (hear-boom x (breed.big b))
+    (when (> (breed.big b) 1)
+      (set! shake (max shake 0.2)))
+    ;; what it leaves: a bomber, a stronger gun; a supply plane, a
+    ;; capsule of guns; a mine, a ring of shots
+    (case kind
+      [(kind-heavy) (bonus! bonus-power x y)]
+      [(kind-supply) (bonus! bonus-arm x y)]
+      [(kind-chopper)
+       (when (< (random) 0.35)
+         (bonus! (if (!= wings 3) bonus-wing bonus-shield) x y))]
+      [(kind-spinner)
+       (when (< (random) 0.3) (bonus! bonus-bomb x y))]
+      [(kind-mine) (ring! x y 6 (random-in 0.0 1.0) 0.6)]
+      [(kind-gun) (popup! x y "GUN DOWN" 0)])
+    ;; the last of a flight that all were shot down leaves a medal
+    (when (and (one-of kind kind-dart kind-ace kind-wasp kind-tail)
+               (= (i32.load (+ group-left g)) 0)
+               (= (i32.load (+ group-away g)) 0))
+      (bonus! bonus-medal x y))))
+
+;; Takes so much off one that flies. A fortress takes nothing while it
+;; has a gun left on a wing.
+(func (foe-hurt! [f i32] [power f32])
+  (cond
+    [(and (= (foe.kind f) kind-fortress) (> guns-left 0))
+     (hear-hit (foe.x f) 1)]
+    [else
+     (set! (foe.hp f) (- (foe.hp f) power))
+     (set! (foe.flash f) 0.08)
+     (if (<= (foe.hp f) 0.0)
+         (foe-gone! f 1)
+         (hear-hit (foe.x f) 0))]))
+
+;; Turns a way (vx, vy) toward (dx, dy), by at most `turn` radians, and
+;; makes it `speed` long.
+(func (steer [vx f32] [vy f32] [dx f32] [dy f32] [turn f32] [speed f32])
+  -> (f32 f32)
+  (let ([a (atan2 vy vx)]
+        [d (- (atan2 dy dx) a)]
+        [d (- d (* tau (nearest (/ d tau))))]
+        [(s c) (sin-cos (+ a (clamp d (- turn) turn)))])
+    (values (* speed c) (* speed s))))
+
+;; One that chooses its way turns to the plane, and goes on.
+(func (foe-follow! [f i32] [turn f32] [speed f32])
+  (let ([(vx vy) (steer (foe.vx f) (foe.vy f) (- px (foe.x f))
+                        (- py (foe.y f)) turn speed)])
+    (set! (foe.vx f) vx)
+    (set! (foe.vy f) vy)))
+
+;; A great machine's way, each its own.
+(func (boss-fly! [f i32] [t f32] [dt f32])
+  (let ([mid (* 0.5 fw)]
+        [since (max 0.0 (- t 3.5))])
+    (case (foe.kind f)
+      [(kind-fortress)
+       ;; down to its place, and from side to side: faster once its
+       ;; guns are gone
+       (set! (foe.y f) (min 120.0 (+ -90.0 (* 60.0 t))))
+       (when (> t 3.5)
+         (inc! (foe.turn f) (* dt (if (> guns-left 0) 0.55 0.95))))
+       (set! (foe.x f)
+             (+ mid (* (max 0.0 (- mid 130.0)) (sin (foe.turn f)))))]
+      [(kind-airship)
+       ;; a slow eight in the top of the field
+       (set! (foe.y f) (+ (min 130.0 (+ -90.0 (* 60.0 t)))
+                          (* 46.0 (sin since))))
+       (set! (foe.x f)
+             (+ mid (* (max 0.0 (- mid 130.0)) (sin (* 0.5 since)))))]
+      [else
+       ;; the warden, by turns over eight and a half seconds: it stops
+       ;; and warns of its beams; they burn; it goes from side to side
+       ;; and fires; it warns again, and dives; and rests
+       (let ([u (fmod since 8.5)]
+             [phase (cond [(<= t 3.5) 0] [(< u 1.0) 1] [(< u 1.9) 2]
+                          [(< u 5.2) 3] [(< u 5.8) 4] [(< u 7.4) 5]
+                          [else 6])])
+         (when (!= phase (foe.state f))
+           (set! (foe.state f) phase)
+           (case phase
+             [(1)
+              (set! beam-x (foe.x f))
+              (set! beam-count
+                    (if (< (foe.hp f) (* 0.45 (foe.most f))) 5 3))
+              (hear s-charge 0.3 (foe.x f) 1.0)]
+             [(2)
+              (hear s-beam 0.3 (foe.x f) 1.0)
+              (set! shake 0.3)]
+             [(4) (hear s-alarm 0.2 (foe.x f) 1.6)]))
+         (set! beam-warn (if (= phase 1) (- 1.0 u) 0.0))
+         (set! beam-on (if (= phase 2) (- 1.9 u) 0.0))
+         (when (one-of phase 3 6)
+           (inc! (foe.turn f) (* 0.9 dt)))
+         (set! (foe.x f)
+               (+ mid (* (max 0.0 (- mid 140.0)) (sin (foe.turn f)))))
+         (set! (foe.y f)
+               (cond [(<= t 3.5) (min 110.0 (+ -90.0 (* 60.0 t)))]
+                     [(= phase 5)
+                      (+ 110.0 (* (- (* 0.6 fh) 110.0)
+                                  (sin (* pi (/ (- u 5.8) 1.6)))))]
+                     [else 110.0]))
+         (set! beam-y (+ (foe.y f) 30.0)))])))
+
+;; A great machine fires, each in its own ways; harder when it has
+;; less than half of what it could take.
+(func (boss-fire! [f i32] [t f32])
+  (let ([x (foe.x f)]
+        [y (foe.y f)]
+        [low (< (foe.hp f) (* 0.45 (foe.most f)))])
+    (case (foe.kind f)
+      [(kind-fortress)
+       (cond
+         [(> guns-left 0)
+          (set! (foe.fire f) 3.0)
+          (ring! x (+ y 20.0) 14 t 0.75)]
+         [else
+          ;; its guns gone, it fights for itself: a fan at the plane,
+          ;; and a ring that turns, by turns
+          (set! (foe.fire f) (if low 0.8 1.1))
+          (inc! (foe.state f))
+          (if (bit-and (foe.state f) 1)
+              (unroll (k -2 3)
+                (aim! x (+ y 24.0) (* 0.16 k)))
+              (ring! x (+ y 20.0) 16 (* 0.4 (f32 (foe.state f))) 0.8))])
+       (hear s-zap 0.16 x 0.5)]
+      [(kind-airship)
+       ;; by turns over nine seconds: a stream that goes round; wasps;
+       ;; mines; and fans at the plane
+       (let ([u (fmod t 9.0)]
+             [arms (if low 4 2)])
+         (cond
+           [(< u 3.2)
+            (set! (foe.fire f) 0.1)
+            (inc! (foe.turn f) 0.21)
+            (ring! x y arms (foe.turn f) 0.8)
+            (inc! (foe.state f))
+            (when (= (bit-and (foe.state f) 3) 0)
+              (hear s-zap 0.08 x 0.9))]
+           [(< u 4.6)
+            (set! (foe.fire f) (- 4.6 u))
+            (let ([g (group!)])
+              (for (k 0 (if low 5 3))
+                (let ([w (foe! kind-wasp way-wasp g)])
+                  (when w
+                    (set! (foe.x w) (+ x (* 30.0 (- (f32 k) 1.5))))
+                    (set! (foe.y w) (+ y 20.0))
+                    (set! (foe.vy w) 210.0)
+                    (set! (foe.age w) (* -0.15 (f32 k)))))))
+            (hear s-launch 0.16 x 0.7)]
+           [(< u 6.2)
+            (set! (foe.fire f) (- 6.2 u))
+            (let ([g (group!)])
+              (for (k 0 4)
+                (let ([m (foe! kind-mine way-mine g)])
+                  (when m
+                    (set! (foe.x m)
+                          (clamp (+ x (* 70.0 (- (f32 k) 1.5))) 30.0
+                                 (- fw 30.0)))
+                    (set! (foe.y m) (+ y 40.0))))))]
+           [else
+            (set! (foe.fire f) 0.65)
+            (unroll (k -1 2)
+              (aim! x (+ y 30.0) (* 0.22 k)))
+            (hear s-zap 0.14 x 0.7)]))]
+      [else
+       ;; the warden: fans at the plane while it goes from side to side
+       (set! (foe.fire f) (if low 0.65 0.85))
+       (when (= (foe.state f) 3)
+         (unroll (k -3 4)
+           (aim! x (+ y 24.0) (* 0.17 k)))
+         (hear s-zap 0.16 x 0.5))])))
+
+;; One that flies fires, by its kind.
+(func (foe-fire! [f i32] [t f32] [dt f32])
+  (let ([x (foe.x f)]
+        [y (foe.y f)])
+    ;; a burst that was begun goes on
+    (when (> (foe.burst f) 0)
+      (set! (foe.burst-wait f) (- (foe.burst-wait f) dt))
+      (when (<= (foe.burst-wait f) 0.0)
+        (set! (foe.burst-wait f) 0.13)
+        (dec! (foe.burst f))
+        (aim! x y 0.0)
+        (hear s-zap 0.1 x 1.1)))
+    (set! (foe.fire f) (- (foe.fire f) dt))
+    (when (or (> (foe.fire f) 0.0) (< y 20.0) (> y (* 0.66 fh))
+              (!= stage at-play))
+      (return))
+    (case (foe.kind f)
+      [(kind-dart)
+       ;; in the first round only some of them fire
+       (set! (foe.fire f) (random-in 2.2 4.8))
+       (when (or (> round 0) (< (random) 0.6))
+         (aim! x y 0.0)
+         (hear s-zap 0.1 x 1.0))]
+      [(kind-tail)
+       (set! (foe.fire f) 0.9)
+       (when (> (foe.vy f) 0.0)
+         (aim! x y 0.0)
+         (hear s-zap 0.1 x 1.2))]
+      [(kind-spinner)
+       (set! (foe.fire f) 1.0)
+       (ring! x y 6 (foe.turn f) 0.75)
+       (hear s-zap 0.12 x 0.6)]
+      [(kind-chopper kind-gun)
+       (set! (foe.fire f) 1.9)
+       (set! (foe.burst f) 3)
+       (set! (foe.burst-wait f) 0.0)]
+      [(kind-heavy)
+       (set! (foe.fire f) 1.7)
+       (unroll (k -1 2)
+         (aim! x (+ y 20.0) (* 0.25 k)))
+       (hear s-zap 0.14 x 0.7)]
+      [(kind-fortress kind-airship kind-warden) (boss-fire! f t)]
+      [else (set! (foe.fire f) 9.0)])))
+
+;; Moves one that flies dt seconds on, by its way, and has it fire.
+(func (foe-step! [f i32] [dt f32])
+  (let ([dt (* dt (hurry))])
+    (inc! (foe.age f) dt)
+    (set! (foe.flash f) (max 0.0 (- (foe.flash f) dt)))
+    (when (< (foe.age f) 0.0) (return))
+    (let ([t (foe.age f)]
+          [mid (* 0.5 fw)]
+          [kind (foe.kind f)])
+      (set! (foe.was-x f) (foe.x f))
+      (set! (foe.was-y f) (foe.y f))
+      (case (foe.way f)
+        [(way-column)
+         ;; down in a line that sways, and off to a side at the middle
+         (let ([y (+ -30.0 (* 150.0 t))])
+           (set! (foe.y f) y)
+           (set! (foe.x f) (+ (foe.x0 f) (* 40.0 (sin (* 2.2 t)))
+                              (* (foe.dir f) 1.2
+                                 (max 0.0 (- y (* 0.5 fh)))))))]
+        [(way-vee)
+         (set! (foe.y f) (+ -30.0 (foe.oy f) (* 125.0 t)))
+         (set! (foe.x f)
+               (+ (foe.x0 f) (foe.ox f) (* 26.0 (sin (* 1.3 t)))))]
+        [(way-sweep)
+         ;; in from a side, down through the middle, out at the other
+         (let ([(s c) (sin-cos (* 0.62 t))])
+           (set! (foe.x f) (- mid (* (foe.dir f) (+ mid 40.0) c)))
+           (set! (foe.y f) (+ 70.0 (* 0.45 fh s))))]
+        [(way-weave)
+         (set! (foe.y f) (+ -30.0 (* 88.0 t)))
+         (set! (foe.x f) (+ mid (* (foe.dir f) (- mid 50.0)
+                                   (sin (* 1.6 t)))))]
+        [(way-heavy)
+         (set! (foe.y f) (+ -50.0 (* 42.0 t)))
+         (set! (foe.x f) (+ (foe.x0 f) (* 50.0 (sin (* 0.8 t)))))]
+        [(way-ace)
+         ;; down a way, and then straight at where the plane is
+         (cond
+           [(!= (foe.vy f) 0.0)
+            (inc! (foe.x f) (* (foe.vx f) dt))
+            (inc! (foe.y f) (* (foe.vy f) dt))]
+           [else
+            (set! (foe.x f) (foe.x0 f))
+            (set! (foe.y f) (+ -30.0 (* 210.0 t)))
+            (when (>= (foe.y f) (* 0.22 fh))
+              (let ([dx (- px (foe.x f))]
+                    [dy (max 60.0 (- py (foe.y f)))]
+                    [d (sqrt (+ (* dx dx) (* dy dy)))])
+                (set! (foe.vx f) (* 340.0 (/ dx d)))
+                (set! (foe.vy f) (* 340.0 (/ dy d)))
+                (aim! (foe.x f) (foe.y f) 0.0)
+                (hear s-zap 0.12 (foe.x f) 1.3)))])]
+        [(way-wasp)
+         ;; after the plane, for four and a half seconds
+         (when (< t 4.5) (foe-follow! f (* 1.9 dt) 215.0))
+         (inc! (foe.x f) (* (foe.vx f) dt))
+         (inc! (foe.y f) (* (foe.vy f) dt))]
+        [(way-tail)
+         ;; up from behind; round to the plane, for a second and a half;
+         ;; and then straight on, firing
+         (when (and (= (foe.state f) 0) (< (foe.y f) (* 0.25 fh)))
+           (set! (foe.state f) 1)
+           (set! (foe.turn f) t))
+         (when (and (= (foe.state f) 1) (< (- t (foe.turn f)) 1.5))
+           (foe-follow! f (* 3.2 dt) 235.0))
+         (inc! (foe.x f) (* (foe.vx f) dt))
+         (inc! (foe.y f) (* (foe.vy f) dt))]
+        [(way-spinner)
+         ;; down to its place, where it turns and fires all round; and
+         ;; after nine seconds up again
+         (let ([place (+ (* 0.18 fh) (foe.oy f))])
+           (set! (foe.x f) (foe.x0 f))
+           (set! (foe.y f)
+                 (if (< t 9.0)
+                     (min place (+ -30.0 (* 110.0 t)))
+                     (- place (* 130.0 (- t 9.0)))))
+           (inc! (foe.turn f) (* 2.4 dt)))]
+        [(way-chopper)
+         ;; in from a side to its place; then it keeps over the plane,
+         ;; slowly; and after eleven seconds up and away
+         (let ([from (if (> (foe.dir f) 0.0) -40.0 (+ fw 40.0))]
+               [come (+ from (* (foe.dir f) 150.0 t))])
+           (cond
+             [(= (foe.state f) 0)
+              (set! (foe.x f) come)
+              (when (>= (* (foe.dir f) (- come (foe.x0 f))) 0.0)
+                (set! (foe.state f) 1))]
+             [else
+              (inc! (foe.x f)
+                    (* 55.0 dt (clamp (/ (- px (foe.x f)) 40.0) -1.0
+                                      1.0)))])
+           (set! (foe.y f)
+                 (if (< t 11.0)
+                     (+ (* 0.14 fh) (* 16.0 (sin (* 1.5 t))))
+                     (- (* 0.14 fh) (* 140.0 (- t 11.0)))))
+           (inc! (foe.turn f) (* 26.0 dt)))]
+        [(way-supply)
+         (set! (foe.x f) (+ (if (> (foe.dir f) 0.0) -50.0 (+ fw 50.0))
+                            (* (foe.dir f) 115.0 t)))
+         (set! (foe.y f) (+ (* 0.16 fh) (* 14.0 (sin (* 2.0 t)))))]
+        [(way-mine)
+         ;; it drifts with the ground, and goes off beside the plane
+         (inc! (foe.y f) (* cruise dt))
+         (inc! (foe.turn f) (* 0.8 dt))
+         (when (and (= stage at-play)
+                    (< (distance (foe.x f) (foe.y f) px py) 54.0))
+           (foe-gone! f 1)
+           (return))]
+        [(way-rocket)
+         ;; after the plane, faster and faster, until it burns out
+         (foe-follow! f (* 2.1 dt) (min 330.0 (+ 150.0 (* 150.0 t))))
+         (inc! (foe.x f) (* (foe.vx f) dt))
+         (inc! (foe.y f) (* (foe.vy f) dt))
+         (when (< (random) (* 20.0 dt))
+           (bit! bit-smoke (foe.x f) (foe.y f) 0.0 30.0 0.4 5.0))
+         (when (> t 3.6)
+           (burst! (foe.x f) (foe.y f) 1 0.0)
+           (foe-gone! f 0)
+           (return))]
+        [(way-gun)
+         ;; on its fortress's wing, turned to the plane
+         (unless boss
+           (foe-gone! f 0)
+           (return))
+         (set! (foe.x f) (+ (foe.x boss) (foe.ox f)))
+         (set! (foe.y f) (+ (foe.y boss) (foe.oy f)))
+         (set! (foe.turn f)
+               (atan2 (- py (foe.y f)) (- px (foe.x f))))]
+        [else (boss-fly! f t dt)])
+      ;; gone past an edge
+      (when (and (not (great? kind)) (!= kind kind-gun)
+                 (or (> (foe.y f) (+ fh 50.0))
+                     (and (> t 1.0)
+                          (or (< (foe.x f) -70.0)
+                              (> (foe.x f) (+ fw 70.0))
+                              (and (< (foe.y f) -130.0)
+                                   (!= kind kind-mine))))))
+        (foe-gone! f 0)
+        (return))
+      (foe-fire! f t dt))))
+
+;; A post of the ground is hit: what it is worth, and what it leaves.
+(func (thing-gone! [t i32])
+  (let ([y (ground-y (thing.far t))]
+        [x (thing.x t)]
+        [kind (thing.kind t)]
+        [p (post-of kind)])
+    (set! (thing.hp t) 0.0)
+    (inc! score (post.worth p))
+    (burst! x y (post.big p) cruise)
+    (hear-boom x 2)
+    (when (= (post.big p) 3)
+      (set! shake (max shake 0.3)))
+    (case kind
+      [(kind-tank) (bonus! bonus-medal x y)]
+      [(kind-hangar)
+       (bonus! (if (< (random) 0.5)
+                   bonus-bomb
+                   (if (!= wings 3) bonus-wing bonus-shield))
+               x y)]
+      [(kind-bridge) (bonus! bonus-power x y)]
+      [(kind-boat)
+       (when (< (random) 0.3) (bonus! bonus-medal x y))])))
+
+(func (thing-hurt! [t i32] [power f32])
+  (set! (thing.hp t) (- (thing.hp t) power))
+  (set! (thing.flash t) 0.08)
+  (if (<= (thing.hp t) 0.0)
+      (thing-gone! t)
+      (hear-hit (thing.x t) 0)))
+
+;; What stands on the ground goes by; its guns turn to the plane and
+;; fire, and its silos send rockets after it.
+(func (thing-step! [t i32] [dt f32])
+  (let ([y (ground-y (thing.far t))]
+        [x (thing.x t)]
+        [kind (thing.kind t)])
+    (set! (thing.flash t) (max 0.0 (- (thing.flash t) dt)))
+    (when (> y (+ fh 160.0))
+      (set! (thing.on t) 0)
+      (return))
+    (when (or (<= (thing.hp t) 0.0) (!= stage at-play)) (return))
+    (when (one-of kind kind-turret kind-boat)
+      (set! (thing.aim t) (atan2 (- py y) (- px x))))
+    (when (> (thing.burst t) 0)
+      (set! (thing.burst-wait t) (- (thing.burst-wait t) dt))
+      (when (<= (thing.burst-wait t) 0.0)
+        (set! (thing.burst-wait t) 0.16)
+        (dec! (thing.burst t))
+        (aim! x y 0.0)
+        (hear s-zap 0.1 x 0.8)))
+    (set! (thing.fire t) (- (thing.fire t) (* dt (hurry))))
+    (when (and (<= (thing.fire t) 0.0) (> y 30.0) (< y (- fh 140.0)))
+      (case kind
+        [(kind-turret kind-boat)
+         ;; one shot, and from the second zone on two
+         (set! (thing.fire t) (random-in 1.8 3.0))
+         (set! (thing.burst t) (if (> round 0) 2 1))
+         (set! (thing.burst-wait t) 0.0)]
+        [(kind-silo)
+         (set! (thing.fire t) 3.6)
+         (let ([r (foe! kind-rocket way-rocket (group!))])
+           (when r
+             (set! (foe.x r) x)
+             (set! (foe.y r) y)
+             (set! (foe.was-x r) x)
+             (set! (foe.was-y r) (+ y 1.0))
+             (set! (foe.vy r) -150.0)
+             (hear s-rocket 0.16 x 1.0)))]
+        [else (set! (thing.fire t) 9.0)]))))
+
+;;; ---------------------------------------------------------------- a frame
+
+;; Whether (x, y) is within rx across and ry down of (cx, cy).
+(func inline (near? [x f32] [y f32] [cx f32] [cy f32] [rx f32] [ry f32])
+  -> i32
+  (and (< (abs (- x cx)) rx) (< (abs (- y cy)) ry)))
+
+;; Returns what is nearest to (x, y) of what can be shot at: where it
+;; is, and whether there is any. What flies is nearer than it is, to a
+;; missile.
+(func (target-of [x f32] [y f32]) -> (f32 f32 i32)
+  (let ([best 1.0e9]
+        [tx 0.0]
+        [ty 0.0]
+        [found 0])
+    (for (i 0 foe-most)
+      (let ([f (foe-at i)])
+        (when (and (foe.on f) (>= (foe.age f) 0.0) (> (foe.y f) 0.0)
+                   (< (foe.y f) fh)
+                   (not (and (= (foe.kind f) kind-fortress)
+                             (> guns-left 0))))
+          (let ([d (distance x y (foe.x f) (foe.y f))])
+            (when (< d best)
+              (set! best d)
+              (set! tx (foe.x f))
+              (set! ty (foe.y f))
+              (set! found 1))))))
+    (for (i 0 thing-most)
+      (let ([t (thing-at i)]
+            [gy (ground-y (thing.far t))])
+        (when (and (thing.on t) (> (thing.hp t) 0.0) (> gy 0.0) (< gy fh))
+          (let ([d (+ 80.0 (distance x y (thing.x t) gy))])
+            (when (< d best)
+              (set! best d)
+              (set! tx (thing.x t))
+              (set! ty gy)
+              (set! found 1))))))
+    (values tx ty found)))
+
+;; The plane's shots: each flies, a missile turning to what is nearest;
+;; and each hits what it is on. A bullet and a missile are spent by it;
+;; a bolt goes on, through four.
+(func (shots-step! [dt f32])
+  (for (i 0 shot-most)
+    (let ([s (shot-at i)]
+          [kind (shot.on s)])
+      (when kind
+        (when (= kind shot-missile)
+          (let ([(tx ty found) (target-of (shot.x s) (shot.y s))]
+                [speed (min 470.0
+                            (+ (sqrt (+ (* (shot.vx s) (shot.vx s))
+                                        (* (shot.vy s) (shot.vy s))))
+                               (* 520.0 dt)))]
+                [(vx vy) (steer (shot.vx s) (shot.vy s)
+                                (if found (- tx (shot.x s)) 0.0)
+                                (if found (- ty (shot.y s)) -1.0)
+                                (* (if found 6.5 4.0) dt) speed)])
+            (set! (shot.vx s) vx)
+            (set! (shot.vy s) vy))
+          (when (< (random) (* 25.0 dt))
+            (bit! bit-smoke (shot.x s) (shot.y s) 0.0 40.0 0.3 3.5)))
+        (inc! (shot.x s) (* (shot.vx s) dt))
+        (inc! (shot.y s) (* (shot.vy s) dt))
+        (when (or (< (shot.y s) -20.0) (> (shot.y s) (+ fh 20.0))
+                  (< (shot.x s) -20.0) (> (shot.x s) (+ fw 20.0)))
+          (set! (shot.on s) 0))
+        (for (k 0 foe-most)
+          (let ([f (foe-at k)]
+                [b (breed-of (foe.kind f))])
+            (when (and (shot.on s) (foe.on f) (>= (foe.age f) 0.0)
+                       (!= (shot.last s) (+ k 1))
+                       ;; a fortress that is armored is left for last,
+                       ;; below: the guns on it are in front of it
+                       (not (and (= f boss) (> guns-left 0)))
+                       (near? (shot.x s) (shot.y s) (foe.x f) (foe.y f)
+                              (breed.wide b) (breed.high b)))
+              (bit! bit-spark (shot.x s) (shot.y s) 0.0 -40.0 0.15 3.0)
+              (cond
+                [(= kind shot-bolt)
+                 (set! (shot.last s) (+ k 1))
+                 (dec! (shot.left s))
+                 (when (<= (shot.left s) 0) (set! (shot.on s) 0))]
+                [else
+                 (when (= kind shot-missile)
+                   (bit! bit-flash (shot.x s) (shot.y s) 0.0 0.0 0.2
+                         16.0))
+                 (set! (shot.on s) 0)])
+              (foe-hurt! f (shot.power s)))))
+        ;; what reached no gun is stopped by the armor, and does nothing
+        (when (and (shot.on s) boss (> guns-left 0)
+                   (near? (shot.x s) (shot.y s) (foe.x boss) (foe.y boss)
+                          (- (breed.wide (breed-of (foe.kind boss))) 20.0)
+                          (- (breed.high (breed-of (foe.kind boss)))
+                             14.0)))
+          (bit! bit-spark (shot.x s) (shot.y s) 0.0 -40.0 0.15 3.0)
+          (set! (shot.on s) 0)
+          (foe-hurt! boss (shot.power s)))
+        (for (k 0 thing-most)
+          (let ([t (thing-at k)])
+            (when (and (shot.on s) (thing.on t) (> (thing.hp t) 0.0)
+                       (!= (shot.last s) (- -1 k))
+                       (near? (shot.x s) (shot.y s) (thing.x t)
+                              (ground-y (thing.far t)) 18.0 18.0))
+              (cond
+                [(= kind shot-bolt)
+                 (set! (shot.last s) (- -1 k))
+                 (dec! (shot.left s))
+                 (when (<= (shot.left s) 0) (set! (shot.on s) 0))]
+                [else (set! (shot.on s) 0)])
+              (thing-hurt! t (shot.power s)))))))))
+
+;; Their shots: each flies; one that reaches a wingman shoots it away,
+;; and one that reaches the plane hits it.
+(func (bullets-step! [dt f32])
+  (for (i 0 bullet-most)
+    (let ([s (bullet-at i)])
+      (when (shot.on s)
+        (inc! (shot.x s) (* (shot.vx s) dt))
+        (inc! (shot.y s) (* (shot.vy s) dt))
+        (cond
+          [(or (< (shot.y s) -20.0) (> (shot.y s) (+ fh 20.0))
+               (< (shot.x s) -20.0) (> (shot.x s) (+ fw 20.0)))
+           (set! (shot.on s) 0)]
+          [(!= stage at-play) (nop)]
+          [(on-wing? 0 (shot.x s) (shot.y s) 4.0 4.0)
+           (set! (shot.on s) 0)
+           (wing-lost! 0)]
+          [(on-wing? 1 (shot.x s) (shot.y s) 4.0 4.0)
+           (set! (shot.on s) 0)
+           (wing-lost! 1)]
+          [(on-plane? (shot.x s) (shot.y s) 4.0 4.0)
+           (set! (shot.on s) 0)
+           (hit!)])))))
+
+;; The gun is a step stronger; or, as strong as it gets, worth a score.
+(func (power-up!)
+  (cond
+    [(< gun gun-most)
+     (inc! gun)
+     (popup! px (- py 34.0) "POWER UP" 0)
+     (hear-tune 0.0 3.0 5 0.3)]
+    [else
+     (inc! score 2000)
+     (popup! px (- py 34.0) 0 2000)
+     (hear-tune 12.0 0.0 2 0.3)]))
+
+;; The plane takes what it has reached, and words say what it was.
+(func (take! [b i32])
+  (let ([x px]
+        [y (- py 34.0)])
+    (bit! bit-ring px py 0.0 0.0 0.35 50.0)
+    (case (bonus.kind b)
+      [(bonus-power) (power-up!)]
+      [(bonus-arm)
+       ;; the gun that the capsule shows: another gun, or the same and
+       ;; so a stronger one
+       (let ([a (arm-of-age (bonus.age b))])
+         (if (= a arm)
+             (power-up!)
+             (else (set! arm a)
+                   (popup! x y (i32.load (+ arm-names (shl a 2))) 0)
+                   (hear-tune 0.0 5.0 3 0.3))))]
+      [(bonus-shield)
+       (set! shield 1)
+       (popup! x y "SHIELD" 0)
+       (hear s-shine 0.3 px 1.0)]
+      [(bonus-bomb)
+       (set! bombs (min bomb-most (+ bombs 1)))
+       (popup! x y "BOMB" 0)
+       (hear-tune -5.0 0.0 2 0.3)]
+      [(bonus-wing)
+       (cond
+         [(!= wings 3)
+          ;; at the side that has none
+          (let ([k (bit-and wings 1)])
+            (f32.store (+ wing-at (shl k 3)) px)
+            (f32.store offset=4 (+ wing-at (shl k 3)) py)
+            (set! wings (bit-or wings (shl 1 k))))
+          (popup! x y "WINGMAN" 0)
+          (hear-tune 4.0 3.0 3 0.3)]
+         [else
+          (inc! score 1000)
+          (popup! x y 0 1000)
+          (hear s-ping 0.25 px 1.0)])]
+      [(bonus-life)
+       (set! lives (min 5 (+ lives 1)))
+       (popup! x y "1UP" 0)
+       (hear-tune 0.0 7.0 3 0.3)]
+      [else
+       ;; a medal: worth more for each taken in a row
+       (inc! score (bonus.value b))
+       (popup! x y 0 (bonus.value b))
+       (hear s-ping 0.25 px (tones (f32 (min chain 6))))
+       (inc! chain)])))
+
+;; What there is to take drifts down. A medal that is missed breaks the
+;; row.
+(func (bonuses-step! [dt f32])
+  (for (i 0 bonus-most)
+    (let ([b (bonus-at i)])
+      (when (bonus.on b)
+        (inc! (bonus.age b) dt)
+        (inc! (bonus.y b) (* 62.0 dt))
+        (inc! (bonus.x b) (* 30.0 dt (cos (* 2.0 (bonus.age b)))))
+        (cond
+          [(> (bonus.y b) (+ fh 30.0))
+           (set! (bonus.on b) 0)
+           (when (= (bonus.kind b) bonus-medal) (set! chain 0))]
+          [(near? (bonus.x b) (bonus.y b) px py 30.0 30.0)
+           (set! (bonus.on b) 0)
+           (take! b)])))))
+
+;; A bomb: the sky is cleared of their shots, and all that is in sight
+;; takes as much as most of it can.
+(func (bomb!)
+  (when (and (= stage at-play) (not paused) (> bombs 0)
+             (= bomb-time 0.0))
+    (dec! bombs)
+    (set! bomb-time 0.9)
+    (set! glare 0.3)
+    (set! shake 0.5)
+    (set! safe (max safe 2.0))
+    (hear s-bomb 0.5 px 1.0)
+    (hear s-thud 0.5 px 0.7)
+    (hear-after 0.15 s-thud 0.4 px 0.5)
+    (for (i 0 foe-most)
+      (let ([f (foe-at i)])
+        (when (and (foe.on f) (>= (foe.age f) 0.0))
+          (foe-hurt! f 60.0))))
+    (for (i 0 thing-most)
+      (let ([t (thing-at i)]
+            [y (ground-y (thing.far t))])
+        (when (and (thing.on t) (> (thing.hp t) 0.0) (> y -20.0)
+                   (< y (+ fh 20.0)))
+          (thing-hurt! t 60.0))))
+    (memory.fill bullets 0 (* bullet-most (size-of shot)))))
+
+(func (bits-step! [dt f32])
+  (for (i 0 bit-most)
+    (let ([b (bit-at i)])
+      (when (bit.on b)
+        (inc! (bit.age b) dt)
+        (inc! (bit.x b) (* (bit.vx b) dt))
+        (inc! (bit.y b) (* (bit.vy b) dt))
+        (when (>= (bit.age b) (bit.life b))
+          (set! (bit.on b) 0)))))
+  (for (i 0 popup-most)
+    (let ([p (popup-at i)])
+      (when (popup.on p)
+        (inc! (popup.age p) dt)
+        (when (>= (popup.age p) 1.1)
+          (set! (popup.on p) 0))))))
+
+(func (clouds-step! [dt f32])
+  (for (i 0 cloud-most)
+    (let ([c (cloud-at i)])
+      (inc! (cloud.y c) (* cruise (cloud.speed c) dt))
+      (when (> (cloud.y c) (+ fh 60.0))
+        (set! (cloud.y c) (random-in -260.0 -120.0))
+        (set! (cloud.x c) (random-in -60.0 (- fw 60.0)))
+        (set! (cloud.w c) (random-in 120.0 240.0))))))
+
+;; Moves the game dt seconds on.
+(func (step! [dt f32])
+  (field-step! dt (if (= stage at-play) 1.0 0.5))
+  (zone-step! dt)
+  (sounds-step! dt)
+  (set! shake (max 0.0 (- shake dt)))
+  (set! glare (max 0.0 (- glare dt)))
+  (set! zone-shown (max 0.0 (- zone-shown dt)))
+  (clouds-step! dt)
+  (bits-step! dt)
+  (when (= stage at-title) (return))
+  ;; the posts of a stretch that is coming into sight
+  (while (< (* (f32 stretches) stretch) (+ flown fh 160.0))
+    (when (= stage at-play)
+      (stretch-make! stretches (- stretches stretch-first)))
+    (inc! stretches))
+  (set! guns-left 0)
+  (set! guns-hp 0.0)
+  (for (i 0 foe-most)
+    (let ([f (foe-at i)])
+      (when (and (foe.on f) (= (foe.kind f) kind-gun))
+        (inc! guns-left)
+        (set! guns-hp (+ guns-hp (foe.hp f))))))
+  (for (i 0 thing-most)
+    (when (thing.on (thing-at i)) (thing-step! (thing-at i) dt)))
+  (for (i 0 foe-most)
+    (when (foe.on (foe-at i)) (foe-step! (foe-at i) dt)))
+  (bullets-step! dt)
+  (when (= stage at-play)
+    (round-step! dt)
+    (plane-step! dt)
+    (shots-step! dt)
+    (bonuses-step! dt)
+    ;; what flies into the plane hits it, and is hit; and so with a
+    ;; wingman, which it takes away
+    (for (i 0 foe-most)
+      (let ([f (foe-at i)]
+            [b (breed-of (foe.kind f))]
+            [rx (- (breed.wide b) 4.0)]
+            [ry (- (breed.high b) 4.0)])
+        (for (k 0 2)
+          (when (and (foe.on f) (>= (foe.age f) 0.0) (= stage at-play)
+                     (on-wing? k (foe.x f) (foe.y f) rx ry))
+            (wing-lost! k)
+            (foe-hurt! f 6.0)))
+        (when (and (foe.on f) (>= (foe.age f) 0.0) (= safe 0.0)
+                   (= stage at-play)
+                   (on-plane? (foe.x f) (foe.y f) rx ry))
+          (hit!)
+          (when (foe.on f) (foe-hurt! f 6.0)))))
+    ;; and so do the warden's beams, to all that is below it
+    (when (and (> beam-on 0.0) (= stage at-play))
+      (for (k 0 beam-count)
+        (let ([bx (+ beam-x
+                     (* 110.0 (- (f32 k)
+                                 (* 0.5 (f32 (- beam-count 1))))))])
+          (for (j 0 2)
+            (when (and (wing? j) (> (wing-y j) beam-y)
+                       (< (abs (- (wing-x j) bx)) 22.0))
+              (wing-lost! j)))
+          (when (and (> py beam-y) (< (abs (- px bx)) 15.0)
+                     (= stage at-play))
+            (hit!)))))
+    ;; a life for a score
+    (when (and (>= score extend-at) (= stage at-play))
+      (set! extend-at (+ extend-at 70000))
+      (set! lives (min 5 (+ lives 1)))
+      (popup! px (- py 40.0) "EXTEND" 0)
+      (hear-tune 0.0 7.0 3 0.3))
+    (engine-fly! (/ (- py to-y) 80.0) px)))
+
+;;; ---------------------------------------------------------------- drawing
+
+;; What a kind is told besides where it is (fliers.schwa): how far it
+;; has turned; of a fortress, whether it is armored; of the airship, how
+;; much of it is left; of the warden, how bright its eye is.
+(func (foe-more [f i32]) -> f32
+  (case (foe.kind f)
+    [(kind-fortress) (if (> guns-left 0) 1.0 0.0)]
+    [(kind-airship) (/ (foe.hp f) (foe.most f))]
+    [(kind-warden) (if (or (> beam-warn 0.0) (> beam-on 0.0)) 1.0 0.3)]
+    [else (foe.turn f)]))
+
+;; What flies, as itself or as its shadow on the ground: a great
+;; machine's shadow is farther from it, being higher.
+(func (draw-foe [f i32])
+  (let ([off (if shadow (if (great? (foe.kind f)) 2.0 1.0) 0.0)])
+    (draw-kind (foe.kind f) (+ (foe.x f) (* 16.0 off))
+               (+ (foe.y f) (* 22.0 off))
+               ;; its nose is the way it goes; but a bomber's is down,
+               ;; however it sways
+               (if (= (foe.way f) way-heavy)
+                   pi
+                   (atan2 (- (foe.x f) (foe.was-x f))
+                          (- (foe.was-y f) (foe.y f))))
+               (foe-more f)
+               (and (> (foe.flash f) 0.0)
+                    (or (not (great? (foe.kind f)))
+                        (< (fmod clock 0.12) 0.04))))))
+
+(func (draw-shot [s i32])
+  (let ([x (shot.x s)]
+        [y (shot.y s)]
+        [bx (- (shot.x s) (* 0.02 (shot.vx s)))]
+        [by (- (shot.y s) (* 0.02 (shot.vy s)))])
+    (case (shot.on s)
+      [(shot-bolt)
+       (draw-line x (- y 6.0) x (+ y 30.0) (alpha (rgb #x4ce0f4) 0.35)
+                  9.0)
+       (draw-line x (- y 6.0) x (+ y 28.0) (rgb #x9cf0ff) 4.0)
+       (draw-line x (- y 4.0) x (+ y 24.0) (rgb #xffffff) 1.6)]
+      [(shot-missile)
+       (draw-line x y bx by (rgb #xf0f0f0) 4.0)
+       (fill-circle bx by 3.2 (rgb #xffa838))
+       (fill-circle x y 2.2 (rgb #xd8402c))]
+      [else
+       (draw-line x y bx by (alpha (rgb #xfff07c) 0.3) 8.0)
+       (draw-line x y bx by (rgb #xfff07c) 3.5)])))
+
+(func (draw-bit [b i32])
+  (let ([x (bit.x b)]
+        [y (bit.y b)]
+        [u (/ (bit.age b) (bit.life b))]
+        [left (- 1.0 u)]
+        [size (bit.size b)])
+    (case (bit.on b)
+      [(bit-flash)
+       (fill-circle x y (* size (+ 0.5 (* 0.5 u)))
+                    (alpha (mix (rgb #xfffbe0) (rgb #xf2762c) u) left))]
+      [(bit-spark)
+       (fill-circle x y (* size left) (mix (rgb #xfff4a0) (rgb #xe84c1c) u))]
+      [(bit-smoke)
+       (fill-circle x y (* size (+ 0.5 u))
+                    (alpha (rgb #x3c3c44) (* 0.5 left)))]
+      [else
+       (stroke-circle x y (* size u) (alpha (rgb #xffffff) left) 3.0)])))
+
+(buffer big font-bytes)
+(buffer words font-bytes)
+(buffer small font-bytes)
+(buffer tiny font-bytes)
+(const face "monospace")
+
+;; The field as it is: the ground and what stands on it, the clouds
+;; over that, and over them what flies, the shots and the plane.
+(func (draw-field)
+  (draw-sea)
+  (draw-ground)
+  (for (i 0 thing-most)
+    (let ([t (thing-at i)])
+      (when (thing.on t)
+        (draw-thing (thing.kind t) (thing.x t) (ground-y (thing.far t))
+                    (thing.aim t) (> (thing.flash t) 0.0)
+                    (<= (thing.hp t) 0.0)))))
+  (shadows! 1)
+  (for (i 0 foe-most)
+    (let ([f (foe-at i)])
+      (when (and (foe.on f) (>= (foe.age f) 0.0)) (draw-foe f))))
+  (when (= stage at-play)
+    (draw-plane (+ px 16.0) (+ py 22.0) bank 1.0)
+    (for (k 0 2)
+      (when (wing? k)
+        (draw-plane (+ (wing-x k) 16.0) (+ (wing-y k) 22.0) bank 0.55))))
+  (shadows! 0)
+  ;; the clouds are under what flies, with their shadows on the ground:
+  ;; they hide a gun on an island, and no shot in the air
+  (for (i 0 cloud-most)
+    (let ([c (cloud-at i)])
+      (draw-cloud (cloud.x c) (cloud.y c) (cloud.w c) 1)))
+  (for (i 0 cloud-most)
+    (let ([c (cloud-at i)])
+      (draw-cloud (cloud.x c) (cloud.y c) (cloud.w c) 0)))
+  (for (i 0 bonus-most)
+    (let ([b (bonus-at i)])
+      (when (bonus.on b)
+        (draw-bonus (bonus.kind b) (bonus.x b) (bonus.y b) (bonus.age b)
+                    (bonus.value b)))))
+  (for (i 0 foe-most)
+    (let ([f (foe-at i)])
+      (when (and (foe.on f) (>= (foe.age f) 0.0)) (draw-foe f))))
+  (when (and boss (= (foe.kind boss) kind-warden)
+             (or (> beam-warn 0.0) (> beam-on 0.0)))
+    (draw-beams beam-x beam-y beam-count beam-warn (> beam-on 0.0)))
+  (for (i 0 shot-most)
+    (when (shot.on (shot-at i)) (draw-shot (shot-at i))))
+  (when (and (= stage at-play)
+             (or (= safe 0.0) (< (fmod clock 0.16) 0.09)))
+    (for (k 0 2)
+      (when (wing? k)
+        (draw-plane (wing-x k) (wing-y k) bank 0.55)))
+    (draw-plane px py bank 1.0)
+    (when (and triggers (< gun-wait 0.05))
+      (fill-circle px (- py 23.0) 6.0 (alpha (rgb #xfff4a0) 0.8)))
+    (when shield
+      (stroke-circle px py 31.0 (alpha (rgb #x7cd4ff) 0.8) 2.5)
+      (fill-circle px py 31.0 (alpha (rgb #x7cd4ff) 0.12))))
+  (for (i 0 bullet-most)
+    (let ([s (bullet-at i)])
+      (when (shot.on s)
+        (fill-circle (shot.x s) (shot.y s) 8.0 (alpha (rgb #xf2384c) 0.3))
+        (fill-circle (shot.x s) (shot.y s) 5.5 (rgb #xf2384c))
+        (fill-circle (shot.x s) (shot.y s) 2.8 (rgb #xffe8e8)))))
+  (for (i 0 bit-most)
+    (when (bit.on (bit-at i)) (draw-bit (bit-at i))))
+  ;; a bomb: a ring that goes out from the plane
+  (when (> bomb-time 0.0)
+    (let ([u (- 1.0 (/ bomb-time 0.9))])
+      (stroke-circle px py (* 760.0 u) (alpha (rgb #xffffff) (- 1.0 u))
+                     14.0)
+      (fill-circle px py (* 760.0 u) (alpha (rgb #xfff4c0)
+                                            (* 0.25 (- 1.0 u))))))
+  (for (i 0 popup-most)
+    (let ([p (popup-at i)])
+      (when (popup.on p)
+        (draw-text-centered
+         (popup.x p) (- (popup.y p) (* 34.0 (popup.age p)))
+         (if (popup.text p)
+             (popup.text p)
+             (string-of "+" (int (popup.value p))))
+         (alpha (if (popup.text p) (rgb #xffffff) (rgb #xf4dc4c))
+                (clamp01 (- 2.2 (* 2.0 (popup.age p)))))
+         words))))
+  (when (> glare 0.0)
+    (fill-box 0.0 0.0 fw fh (alpha (rgb #xffffff) (min 0.8 (* 3.0 glare))))))
+
+;; A score, as six digits, under its name.
+(func (draw-score [x f32] [y f32] [what i32] [n i32] [c paint])
+  (drop (draw-text x y what (rgb #x9cc4e8) small))
+  (drop (draw-text x (+ y 16.0)
+                   (string-of (str (cond [(< n 10) "00000"]
+                                         [(< n 100) "0000"]
+                                         [(< n 1000) "000"]
+                                         [(< n 10000) "00"]
+                                         [(< n 100000) "0"]
+                                         [else ""]))
+                              (int n))
+                   c words)))
+
+;; What is written over the field: a zone's name, a warning and the
+;; great machine's name, how much of it is left; a game's beginning and
+;; its end.
+(func (draw-words)
+  (let ([mid (* 0.5 fw)])
+    (when boss
+      ;; while a fortress has guns, the bar is what they can take
+      (let ([wide (- fw 120.0)]
+            [top (if (< fx 280.0) 42.0 14.0)]
+            [left (if (> guns-left 0)
+                      (clamp01 (/ guns-hp
+                                  (* 2.0 (breed.hp (breed-of kind-gun))
+                                     (tough))))
+                      (clamp01 (/ (foe.hp boss) (foe.most boss))))])
+        (fill-box 59.0 (- top 1.0) (+ wide 2.0) 10.0
+                  (alpha (rgb #x04101c) 0.6))
+        (fill-box 60.0 top (* wide left) 8.0
+                  (if (> guns-left 0) (rgb #x7cd4ff) (rgb #xe8563c)))
+        (draw-text-centered mid (+ top 12.0)
+                            (i32.load (+ boss-names
+                                         (shl (- (foe.kind boss)
+                                                 kind-fortress)
+                                              2)))
+                            (rgb #xffffff) small)
+        (when (and (> guns-left 0) (< (fmod clock 1.2) 0.9))
+          (draw-text-centered mid (+ top 30.0)
+                              "ARMORED: SHOOT THE GUNS ON ITS WINGS"
+                              (rgb #x7cd4ff) small))))
+    (cond
+      [(= stage at-title)
+       (fill-box 0.0 0.0 fw fh (alpha (rgb #x04101c) 0.35))
+       (draw-text-centered mid (* 0.17 fh) "TAILWIND" (rgb #xffffff) big)
+       (draw-plane mid (+ (* 0.17 fh) 110.0 (* 5.0 (sin (* 2.0 clock))))
+                   (sin (* 1.3 clock)) 1.4)
+       (when (< (fmod clock 1.0) 0.65)
+         (draw-text-centered mid (+ (* 0.17 fh) 180.0) "CLICK TO FLY"
+                             (rgb #xf4dc4c) words))
+       (draw-text-centered mid (+ (* 0.17 fh) 236.0)
+                           "The mouse, or A S D W: fly"
+                           (rgb #xc8dcf0) small)
+       (draw-text-centered mid (+ (* 0.17 fh) 258.0)
+                           "A button, or Space: fire"
+                           (rgb #xc8dcf0) small)
+       (draw-text-centered mid (+ (* 0.17 fh) 280.0)
+                           "E, or the middle button: a bomb"
+                           (rgb #xc8dcf0) small)
+       (draw-text-centered mid (+ (* 0.17 fh) 314.0)
+                           "Shoot a whole flight down for a medal"
+                           (rgb #x9cc4e8) small)]
+      [(= stage at-over)
+       (fill-box 0.0 0.0 fw fh (alpha (rgb #x04101c) 0.5))
+       (draw-text-centered mid (* 0.28 fh) "GAME OVER" (rgb #xffffff) big)
+       (draw-text-centered mid (+ (* 0.28 fh) 70.0)
+                           (string-of "SCORE " (int score))
+                           (rgb #xffffff) words)
+       (draw-text-centered mid (+ (* 0.28 fh) 104.0)
+                           (string-of "BEST " (int best))
+                           (rgb #xf4dc4c) words)
+       (draw-text-centered
+        mid (+ (* 0.28 fh) 138.0)
+        (string-of "ZONE " (int (+ round 1)) ": "
+                   (str (i32.load (+ zone-names (shl (rem round 3) 2)))))
+        (rgb #x9cc4e8) small)
+       (when (and (> clock 1.0) (< (fmod clock 1.0) 0.65))
+         (draw-text-centered mid (+ (* 0.28 fh) 190.0)
+                             "CLICK TO FLY AGAIN" (rgb #xf4dc4c) words))]
+      [paused
+       (draw-text-centered mid (* 0.4 fh) "PAUSED" (rgb #xffffff) big)]
+      [(and boss (< (foe.age boss) 3.2) (< (fmod clock 0.5) 0.3))
+       (draw-text-centered mid (* 0.35 fh) "WARNING" (rgb #xe8563c) big)]
+      [(> zone-shown 0.0)
+       (let ([a (clamp01 zone-shown)])
+         (draw-text-centered mid (* 0.3 fh)
+                             (string-of "ZONE " (int (+ round 1)))
+                             (alpha (rgb #xffffff) a) big)
+         (draw-text-centered
+          mid (+ (* 0.3 fh) 56.0)
+          (i32.load (+ zone-names (shl (rem round 3) 2)))
+          (alpha (rgb #xf4dc4c) a) words))])))
+
+;; A row of marks: so many of them lit, of so many.
+(func (draw-marks [x f32] [y f32] [lit i32] [of i32] [c paint])
+  (for (i 0 of)
+    (fill-box (+ x (* 15.0 (f32 i))) y 11.0 11.0
+              (if (< i lit) c (alpha (rgb #xffffff) 0.2)))))
+
+;; A panel at a side of the field, so wide.
+(func (draw-panel [x f32] [wide f32] [h f32])
+  (fill-round-box x 10.0 wide (- h 20.0) (alpha (rgb #x0c2238) 0.9) 12.0)
+  (stroke-box x 10.0 wide (- h 20.0) (alpha (rgb #x9cc4e8) 0.35) 1.5
+              12.0))
+
+;; Beside the field, where the screen has the room: at the left the
+;; score, the zone, and what there is to take, each with what it does;
+;; at the right what the plane has, and the keys.
+(func (draw-panels [w f32] [h f32])
+  (let ([x (- fx 272.0)]
+        [dim (rgb #x9cc4e8)])
+    (draw-panel x 260.0 h)
+    (with-translation ((+ x 16.0) 0.0)
+      (drop (draw-text 0.0 24.0 "TAILWIND" (rgb #xffffff) words))
+      (draw-score 0.0 62.0 "SCORE" score (rgb #xffffff))
+      (draw-score 0.0 108.0 "BEST" (max best score) (rgb #xf4dc4c))
+      (drop (draw-text 0.0 156.0
+                       (string-of "ZONE " (int (+ round 1))) dim small))
+      (drop (draw-text 0.0 172.0
+                       (i32.load (+ zone-names (shl (rem round 3) 2)))
+                       (rgb #xffffff) small))
+      (drop (draw-text 0.0 200.0 "MEDALS IN A ROW" dim small))
+      (drop (draw-text 0.0 216.0
+                       (string-of (int chain) ", next "
+                                  (int (medal-worth chain)))
+                       (rgb #xf4dc4c) small))
+      (when (> h 590.0)
+        (drop (draw-text 0.0 256.0 "TO TAKE" dim small))
+        (for (i 0 pickup-count)
+          (let ([y (+ 284.0 (* 42.0 (f32 i)))])
+            (draw-bonus (+ i 1) 12.0 (+ y 14.0) (* 0.7 clock) 500)
+            (drop (draw-text 34.0 y (i32.load (+ pickup-names (shl i 2)))
+                             (rgb #xffffff) small))
+            (drop (draw-text 34.0 (+ y 17.0)
+                             (i32.load (+ pickup-does (shl i 2))) dim
+                             tiny)))))))
+  (let ([x (+ fx fw 12.0)]
+        [dim (rgb #x9cc4e8)])
+    (draw-panel x 200.0 h)
+    (with-translation ((+ x 16.0) 0.0)
+      (drop (draw-text 0.0 24.0 "LIVES" dim small))
+      (for (i 0 lives)
+        (draw-plane (+ 12.0 (* 28.0 (f32 i))) 58.0 0.0 0.5))
+      (drop (draw-text 0.0 84.0 "BOMBS" dim small))
+      (for (i 0 bomb-most)
+        (fill-circle (+ 8.0 (* 22.0 (f32 i))) 112.0 7.0
+                     (if (< i bombs) (rgb #xf2584c)
+                         (alpha (rgb #xffffff) 0.2))))
+      (drop (draw-text 0.0 136.0 "GUN" dim small))
+      (drop (draw-text 0.0 152.0 (i32.load (+ arm-names (shl arm 2)))
+                       (case arm
+                         [(arm-vulcan) (rgb #xf4dc4c)]
+                         [(arm-laser) (rgb #x4ce0f4)]
+                         [else (rgb #x6ce070)])
+                       words))
+      (draw-marks 0.0 180.0 gun gun-most (rgb #xf2a02c))
+      (drop (draw-text 0.0 208.0 "WINGMEN" dim small))
+      (draw-marks 0.0 226.0 (i32.popcnt wings) 2 (rgb #xc88cf4))
+      (drop (draw-text 0.0 252.0 "SHIELD" dim small))
+      (draw-marks 0.0 270.0 shield 1 (rgb #x5c9cf4))
+      (when (> h 520.0)
+        (drop (draw-text 0.0 316.0 "KEYS" dim small))
+        (drop (draw-text 0.0 336.0 "mouse / A S D W" (rgb #xffffff)
+                         tiny))
+        (drop (draw-text 0.0 352.0 "fly" dim tiny))
+        (drop (draw-text 0.0 374.0 "button / Space" (rgb #xffffff) tiny))
+        (drop (draw-text 0.0 390.0 "fire, while held" dim tiny))
+        (drop (draw-text 0.0 412.0 "E / middle button" (rgb #xffffff)
+                         tiny))
+        (drop (draw-text 0.0 428.0 "a bomb" dim tiny))
+        (drop (draw-text 0.0 450.0 "P" (rgb #xffffff) tiny))
+        (drop (draw-text 0.0 466.0 "stop, and go on" dim tiny))))))
+
+;; Or, where the screen is no wider than the field, over the field: the
+;; score at the top, and at the bottom what the plane has.
+(func (draw-bar)
+  (fill-box 0.0 0.0 fw 34.0 (alpha (rgb #x04101c) 0.45))
+  (drop (draw-text 12.0 8.0
+                   (string-of (int score)) (rgb #xffffff) words))
+  (for (i 0 lives)
+    (draw-plane (- fw 20.0 (* 26.0 (f32 i))) 18.0 0.0 0.45))
+  (draw-marks 12.0 (- fh 20.0) gun gun-most
+              (case arm
+                [(arm-vulcan) (rgb #xf4dc4c)]
+                [(arm-laser) (rgb #x4ce0f4)]
+                [else (rgb #x6ce070)]))
+  (for (i 0 bombs)
+    (fill-circle (+ 90.0 (* 16.0 (f32 i))) (- fh 14.5) 5.5
+                 (rgb #xf2584c))))
+
+(impl (app-draw [w f32] [h f32])
+  (fill-box 0.0 0.0 w h (rgb #x04101c))
+  (with-translation
+   ((+ fx (if (> shake 0.0) (random-in -4.0 4.0) 0.0))
+    (if (> shake 0.0) (random-in -4.0 4.0) 0.0))
+   (draw-field))
+  ;; what is past the field's edges is covered
+  (fill-box 0.0 0.0 fx h (rgb #x04101c))
+  (fill-box (+ fx fw) 0.0 (- w (+ fx fw)) h (rgb #x04101c))
+  (fill-box (- fx 2.0) 0.0 2.0 h (alpha (rgb #x9cc4e8) 0.3))
+  (fill-box (+ fx fw) 0.0 2.0 h (alpha (rgb #x9cc4e8) 0.3))
+  (with-translation (fx 0.0)
+    (draw-words)
+    (when (and (< fx 280.0) (!= stage at-title)) (draw-bar)))
+  (when (>= fx 280.0) (draw-panels w h)))
+
+;;; ---------------------------------------------------------------- the app
+
+(impl (app-init)
+  (font-init! big face 44.0 700)
+  (font-init! words face 20.0 700)
+  (font-init! small face 14.0 700)
+  (font-init! tiny face 12.0 500)
+  (sounds-make!)
+  (breeds-make!)
+  (posts-make!)
+  (pickups-make!)
+  (rng-seed! (i64 (now)))
+  (field-fit! screen-w screen-h)
+  (clouds-make!))
+
+;; Runs a frame at t: the game moves on by the time since the last
+;; frame, at most a twentieth of a second.
+(impl (app-frame [t f64])
+  (field-fit! screen-w screen-h)
+  (when (and (>= last 0.0) (not paused))
+    (step! (f32 (min 0.05 (max 0.0 (/ (- t last) 1000.0))))))
+  (set! last t))
+
+;; The plane heads where the pointer is; the left button and the right
+;; fire for as long as either is down, and the middle one is a bomb. A
+;; click begins a game.
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (case what
+    [(pointer-down)
+     (cond
+       [(!= stage at-play)
+        (when (or (= stage at-title) (> clock 1.0))
+          ;; the button that begins a game fires, while it is held
+          (begin!)
+          (set! buttons 1)
+          (set! triggers (bit-or triggers 1)))]
+       [(= button 1) (bomb!)]
+       [else
+        (inc! buttons)
+        (set! triggers (bit-or triggers 1))])]
+    [(pointer-up)
+     (unless (= button 1)
+       (set! buttons (max 0 (- buttons 1)))
+       (unless buttons
+         (set! triggers (bit-and triggers 2))))])
+  (when (and (= stage at-play) (not held))
+    (set! to-x (- x fx))
+    (set! to-y y)))
+
+;; Which way a key heads the plane, a bit, or 0.
+(func (key-way [key i32]) -> i32
+  (case key
+    [(#\a #\A key-left) 1]
+    [(#\d #\D key-right) 2]
+    [(#\w #\W key-up) 4]
+    [(#\s #\S key-down) 8]
+    [else 0]))
+
+(impl (app-key [key i32] [mods i32])
+  (cond
+    [(!= stage at-play)
+     (when (and (one-of key key-space key-return)
+                (or (= stage at-title) (> clock 1.0)))
+       (begin!))]
+    [(one-of key #\p #\P) (set! paused (not paused))]
+    [(one-of key #\e #\E #\b #\B) (bomb!)]
+    [(= key key-space) (set! triggers (bit-or triggers 2))]
+    [else (set! held (bit-or held (key-way key)))]))
+
+(impl (app-key-up [key i32] [mods i32])
+  (if (= key key-space)
+      (set! triggers (bit-and triggers 1))
+      (set! held (bit-and held (bit-xor (key-way key) 15)))))

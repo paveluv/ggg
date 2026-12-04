@@ -70,6 +70,10 @@
      (f64 (bit-or 12 10)) (f64 (bit-xor 12 10)) (f64 (shl 1 20))
      (f64 (shr -16 2)) (f64 (shr-u 16 2)) (f64 (- 5)) (- 2.5)))
 
+;; 0 times a float is 0.0, a float: it is added, and a 0 is not
+(func (nothing-of [x f32]) -> f32
+  (+ (* 0 1.5) x (* 1.5 0) (+ 0 x) (/ 0 2.5) 0))
+
 (func (wide) -> i64
   (+ (shl 1 40) (bit-and #xffffffffff00 (shl #xff 36)) (* 1000000 1000000)
      (/ 1000000000000 1000) first-wide second-wide))
@@ -103,4 +107,4 @@
   (expose "<name>" name) ...)
 
 (expose-all divide bounds signs rounds orders bits converts folded wide
-            label chosen places asserted)
+            label chosen places asserted nothing-of)

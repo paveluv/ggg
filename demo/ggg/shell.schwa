@@ -1,7 +1,7 @@
 ;;; ggg/shell.schwa — the shell: what a module of the stack is to its
 ;;; host.
 ;;; It exports the functions that the host calls (the screen's size, a
-;;; frame, the mouse, a key, the wheel, a text that was pasted), keeps
+;;; frame, the mouse, a key down and up, the wheel, a pasted text), keeps
 ;;; the screen, and runs a frame; the app is its hooks' bodies. An
 ;;; app names no host and no export: it draws when the shell asks.
 ;;;
@@ -13,14 +13,15 @@
   (import (ggg heap) (ggg base) (ggg host) (ggg gfx))
   (export
    screen-w screen-h now log open-app offer-copy given-text
+   show-pointer
    pointer-move pointer-down pointer-up
    key-left key-right key-up key-down key-return key-escape key-space
    key-home key-end key-page-up key-page-down key-backspace key-tab
    key-delete
    mod-shift mod-ctrl mod-alt mod-meta command?
    ;; the hooks that an app gives their bodies, each with impl
-   app-init app-frame app-draw app-pointer app-key app-wheel app-paste
-   app-read app-timed))
+   app-init app-frame app-draw app-pointer app-key app-key-up app-wheel
+   app-paste app-read app-timed))
 
 (var screen-w f32 0.0)                  ; the screen, in logical pixels
 (var screen-h f32 0.0)
@@ -78,6 +79,11 @@
 ;; A key went down, or repeats, with `mods` held.
 (hook (app-key [key i32] [mods i32]) (nop))
 
+;; A key came up. A key that is held is told as down again and again,
+;; and as up once; and a host that can no longer tell, as when its
+;; window is left, says of every key that is down that it came up.
+(hook (app-key-up [key i32] [mods i32]) (nop))
+
 ;; The wheel turned: how far, in logical pixels, across and down.
 (hook (app-wheel [dx f32] [dy f32]) (nop))
 
@@ -99,6 +105,9 @@
 (func inline (now) -> f64 (host-now))
 
 (func inline (log [s i32]) (host-log s))
+
+;; Shows the host's pointer over the app, or hides it.
+(func inline (show-pointer [yes i32]) (host-pointer yes))
 
 ;; Leaves this app for another, by its module's name, as "galaxy".
 (func inline (open-app [name i32]) (host-open name))
@@ -158,6 +167,9 @@
 (func (shell-key [key i32] [mods i32])
   (app-key key mods))
 
+(func (shell-key-up [key i32] [mods i32])
+  (app-key-up key mods))
+
 (func (shell-wheel [dx f32] [dy f32])
   (app-wheel dx dy))
 
@@ -166,6 +178,7 @@
 (expose "frame" shell-frame)
 (expose "pointer" shell-pointer)
 (expose "key" shell-key)
+(expose "key-up" shell-key-up)
 (expose "wheel" shell-wheel)
 (expose "room" shell-room)
 (expose "paste" shell-paste)

@@ -207,6 +207,11 @@ async function begin({
   const own = threadGroups(module, () => memory, stop, () => clock);
   const groups = {
     ...own,
+    // the pointer is the page's to show or hide
+    host: {
+      ...own.host,
+      pointer: (shown) => postMessage({ pointer: shown }),
+    },
     gpu: {
       ...gpuOf('app', () => memory, string),
       // the app's frame, and over it the pane: the session's last

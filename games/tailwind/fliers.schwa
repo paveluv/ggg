@@ -1,0 +1,210 @@
+;;; games/tailwind/fliers.schwa — what flies in Tailwind, as it looks:
+;;; the plane, and those that come at it. Each is written nose up, in
+;;; points of its own (shapes.schwa), and drawn whichever way it flies.
+;;;
+;;; Those that come at the plane are each a function of one kind,
+;;; `flier`, so that the game draws any of them by its function's value
+;;; (kinds.schwa), and a new one is a function here and a row there.
+
+(library (games tailwind fliers)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (games tailwind field)
+          (games tailwind shapes))
+  (export flier draw-plane hot flame prop
+          draw-dart draw-ace draw-wasp draw-tail draw-spinner
+          draw-chopper draw-heavy draw-supply draw-mine draw-rocket))
+
+;; Draws one that flies at (x, y), its nose `turn` radians to the right
+;; of up. `more` is whatever its kind is told besides: how far a rotor
+;; has turned, whether a machine is armored. `lit` is whether it was
+;; just hit.
+(signature (flier [x f32] [y f32] [turn f32] [more f32] [lit i32]))
+
+(const white (rgb #xffffff))
+(const silver (rgb #xdde4ee))
+(const steel (rgb #x9aa7b8))
+(const red (rgb #xd8402c))
+(const dark (rgb #x20242c))
+(const glass (rgb #xa8d8ff))
+
+;; A color, or white for what was just hit.
+(func inline (hot [c paint] [lit i32]) -> paint
+  (if lit (rgb #xffffff) c))
+
+;; The flame of an engine at a shape's (x, y), so long, flickering; and
+;; a propeller there, so wide, a blur.
+(func (flame [x f32] [y f32] [long f32])
+  (unless shadow
+    (let ([f (* long (+ 0.75 (* 0.25 (sin (* 61.0 clock)))))])
+      (tri (- x 2.4) y (+ x 2.4) y x (+ y f) (rgb #xffa838))
+      (tri (- x 1.2) y (+ x 1.2) y x (+ y (* 0.55 f)) (rgb #xfff4c0)))))
+
+(func (prop [x f32] [y f32] [wide f32])
+  (unless shadow
+    (dot x y wide (alpha white 0.1))
+    (seg (- x wide) y (+ x wide) y (alpha white 0.45) 2.0)))
+
+;; The plane, leaning as it turns, and so many times its size.
+(func (draw-plane [x f32] [y f32] [lean f32] [size f32])
+  (shape-at x y (* 0.12 lean) size)
+  (let ([w (* 25.0 (- 1.0 (* 0.2 (abs lean))))]
+        [mark (* 0.58 w)])
+    ;; wings, their tips red, with a roundel and a gun on each
+    (quad (- w) 2.0 -5.0 -7.0 5.0 -7.0 w 2.0 silver)
+    (quad (- w) 2.0 w 2.0 w 7.0 (- w) 7.0 steel)
+    (quad (- w) 2.0 (- 6.0 w) 0.0 (- 6.0 w) 7.0 (- w) 7.0 red)
+    (quad w 2.0 (- w 6.0) 0.0 (- w 6.0) 7.0 w 7.0 red)
+    (unroll (side -1 2)
+      (when side
+        (dot (* side mark) 2.5 3.8 (rgb #x2c4c9c))
+        (dot (* side mark) 2.5 2.4 white)
+        (dot (* side mark) 2.5 1.1 red)
+        (seg (* side 0.34 w) -4.0 (* side 0.34 w) -10.0 dark 1.6)))
+    ;; the tail and its fin, the body, the nose, the cockpit
+    (quad -10.0 13.0 10.0 13.0 10.0 18.0 -10.0 18.0 steel)
+    (quad -4.5 -12.0 4.5 -12.0 3.0 18.0 -3.0 18.0 silver)
+    (seg -1.8 -10.0 -1.4 15.0 (rgb #xf8fbff) 1.2)
+    (seg 0.0 10.0 0.0 19.0 red 2.4)
+    (quad -4.5 -12.0 0.0 -20.0 4.5 -12.0 0.0 -10.0 red)
+    (dot 0.0 -4.0 3.4 (rgb #x3c6c9c))
+    (dot 0.0 -5.0 1.6 glass)
+    (prop 0.0 -20.5 9.0)))
+
+;; A fighter, of two colors.
+(func (draw-fighter [x f32] [y f32] [turn f32] [lit i32] [body paint]
+                    [wing paint] [stripe paint])
+  (shape-at x y turn 1.0)
+  (quad -15.0 4.0 0.0 -5.0 15.0 4.0 0.0 8.0 (hot wing lit))
+  (seg -11.0 3.6 -4.0 1.0 stripe 1.6)
+  (seg 11.0 3.6 4.0 1.0 stripe 1.6)
+  (quad -3.5 -13.0 3.5 -13.0 2.5 13.0 -2.5 13.0 (hot body lit))
+  (quad -7.0 10.0 7.0 10.0 7.0 14.0 -7.0 14.0 (hot wing lit))
+  (dot 0.0 -4.0 2.5 dark)
+  (dot 0.0 -4.8 1.1 glass)
+  (prop 0.0 -14.0 6.0))
+
+(func (draw-dart [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (draw-fighter x y turn lit (rgb #xe8563c) (rgb #xb83424)
+                (rgb #xffd0b0)))
+
+;; An ace: one that comes straight at the plane.
+(func (draw-ace [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (draw-fighter x y turn lit (rgb #xf2c84c) (rgb #x7848a8)
+                (rgb #xf2c84c))
+  (seg 0.0 -11.0 0.0 11.0 (rgb #x7848a8) 1.4))
+
+;; A wasp: small, striped, and it follows.
+(func (draw-wasp [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y turn 1.0)
+  (tri 0.0 -12.0 10.0 9.0 -10.0 9.0 (hot (rgb #xf4c430) lit))
+  (seg -4.0 -1.0 4.0 -1.0 dark 2.2)
+  (seg -7.5 5.0 7.5 5.0 dark 2.2)
+  (dot 0.0 -6.0 1.8 red)
+  (flame 0.0 9.0 7.0))
+
+;; One that comes from behind: swept wings and two flames.
+(func (draw-tail [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y turn 1.0)
+  (unroll (side -1 2)
+    (when side
+      (quad (* side 3.0) -2.0 (* side 19.0) 11.0 (* side 19.0) 15.0
+            (* side 3.0) 9.0 (hot (rgb #x2c4470) lit))
+      (quad (* side 2.0) 11.0 (* side 9.0) 18.0 (* side 9.0) 21.0
+            (* side 2.0) 16.0 (hot (rgb #x3c5890) lit))
+      (seg (* side 15.0) 10.0 (* side 15.0) 14.0 (rgb #xf2a02c) 1.6)))
+  (quad -4.0 -6.0 4.0 -6.0 3.5 15.0 -3.5 15.0 (hot (rgb #x3c5890) lit))
+  (tri 0.0 -19.0 4.0 -6.0 -4.0 -6.0 (hot (rgb #x9cb4dc) lit))
+  (dot 0.0 -8.0 2.2 glass)
+  (flame -2.0 15.0 9.0)
+  (flame 2.0 15.0 9.0))
+
+;; A spinner: a disk that turns, with a gun at each of six places on
+;; its rim. `more` is how far it has turned.
+(func (draw-spinner [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y more 1.0)
+  (dot 0.0 0.0 19.0 (hot (rgb #x5c6470) lit))
+  (seg -19.0 0.0 19.0 0.0 dark 2.4)
+  (seg -9.5 -16.5 9.5 16.5 dark 2.4)
+  (seg -9.5 16.5 9.5 -16.5 dark 2.4)
+  (unroll (side -1 2)
+    (when side
+      (dot (* side 16.0) 0.0 2.6 (rgb #xf2a02c))
+      (dot (* side 8.0) 13.86 2.6 (rgb #xf2a02c))
+      (dot (* side 8.0) -13.86 2.6 (rgb #xf2a02c))))
+  (dot 0.0 0.0 11.0 (hot (rgb #x8c96a4) lit))
+  (dot 0.0 0.0 5.5 red)
+  (dot -1.5 -1.5 1.8 (rgb #xffb0a0)))
+
+;; A helicopter: `more` is how far its rotor has turned.
+(func (draw-chopper [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y turn 1.0)
+  (seg 0.0 6.0 0.0 27.0 (hot (rgb #x4c5c34) lit) 3.6)
+  (seg -5.0 27.0 5.0 27.0 (rgb #x3c4828) 2.6)
+  (quad -9.0 -14.0 9.0 -14.0 11.0 8.0 -11.0 8.0
+        (hot (rgb #x6c7c44) lit))
+  (quad -9.0 -14.0 0.0 -21.0 9.0 -14.0 0.0 -11.0
+        (hot (rgb #x8c9c5c) lit))
+  (dot -4.0 -11.0 2.6 glass)
+  (dot 4.0 -11.0 2.6 glass)
+  (seg -13.0 -2.0 -13.0 6.0 dark 2.4)
+  (seg 13.0 -2.0 13.0 6.0 dark 2.4)
+  (let ([(s c) (sin-cos more)])
+    (dot 0.0 -1.0 25.0 (alpha white 0.07))
+    (seg (* -25.0 c) (- (* -25.0 s) 1.0) (* 25.0 c) (- (* 25.0 s) 1.0)
+         (alpha white 0.55) 2.6)
+    (seg (* 25.0 s) (- (* -25.0 c) 1.0) (* -25.0 s) (- (* 25.0 c) 1.0)
+         (alpha white 0.55) 2.6))
+  (dot 0.0 -1.0 2.8 dark))
+
+;; A bomber, of two engines.
+(func (draw-heavy [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y turn 1.0)
+  (quad -36.0 -2.0 36.0 -2.0 36.0 8.0 -36.0 8.0 (hot (rgb #x4c6a3c) lit))
+  (quad -36.0 -2.0 -22.0 -9.0 22.0 -9.0 36.0 -2.0
+        (hot (rgb #x5c7c48) lit))
+  (dot -28.0 2.5 3.2 red)
+  (dot 28.0 2.5 3.2 red)
+  (quad -21.0 -15.0 -13.0 -15.0 -13.0 6.0 -21.0 6.0 (rgb #x3c5430))
+  (quad 13.0 -15.0 21.0 -15.0 21.0 6.0 13.0 6.0 (rgb #x3c5430))
+  (quad -6.0 -26.0 6.0 -26.0 5.0 26.0 -5.0 26.0 (hot (rgb #x6c8c54) lit))
+  (quad -6.0 -26.0 0.0 -32.0 6.0 -26.0 0.0 -21.0 glass)
+  (quad -16.0 20.0 16.0 20.0 16.0 27.0 -16.0 27.0 (rgb #x4c6a3c))
+  (seg 0.0 15.0 0.0 28.0 (rgb #x30402c) 2.6)
+  (dot 0.0 -3.0 4.4 dark)
+  (dot 0.0 -3.0 2.0 steel)
+  (prop -17.0 -16.0 7.5)
+  (prop 17.0 -16.0 7.5))
+
+;; A supply plane: two wings, white, and a crate.
+(func (draw-supply [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y turn 1.0)
+  (quad -31.0 -7.0 31.0 -7.0 31.0 2.0 -31.0 2.0 (hot (rgb #xf4f0e4) lit))
+  (seg -27.0 -2.5 27.0 -2.5 red 2.4)
+  (quad -5.0 -18.0 5.0 -18.0 4.0 20.0 -4.0 20.0 (hot (rgb #xe4dcc4) lit))
+  (quad -12.0 15.0 12.0 15.0 12.0 20.0 -12.0 20.0 (rgb #xf4f0e4))
+  (quad -7.0 -2.0 7.0 -2.0 7.0 10.0 -7.0 10.0 (rgb #xf2a02c))
+  (seg -7.0 4.0 7.0 4.0 (rgb #x8c5c14) 1.6)
+  (seg 0.0 -2.0 0.0 10.0 (rgb #x8c5c14) 1.6)
+  (dot 0.0 -11.0 2.4 glass)
+  (prop 0.0 -19.0 8.0))
+
+;; A mine: it drifts, and a light on it goes on and off.
+(func (draw-mine [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y more 1.0)
+  (seg -15.0 0.0 15.0 0.0 dark 2.6)
+  (seg 0.0 -15.0 0.0 15.0 dark 2.6)
+  (seg -10.5 -10.5 10.5 10.5 dark 2.6)
+  (seg -10.5 10.5 10.5 -10.5 dark 2.6)
+  (dot 0.0 0.0 10.5 (hot (rgb #x383c46) lit))
+  (dot -3.0 -3.0 3.2 (rgb #x5c6470))
+  (when (< (fmod (+ clock (* 0.01 x)) 0.6) 0.3)
+    (dot 0.0 0.0 3.4 (rgb #xff4030))))
+
+;; A rocket from the ground.
+(func (draw-rocket [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y turn 1.0)
+  (tri -3.0 3.0 -7.5 9.0 -3.0 7.0 steel)
+  (tri 3.0 3.0 7.5 9.0 3.0 7.0 steel)
+  (quad -3.0 -5.0 3.0 -5.0 3.0 7.0 -3.0 7.0 (hot (rgb #xf0f0f0) lit))
+  (tri 0.0 -12.0 3.0 -5.0 -3.0 -5.0 red)
+  (flame 0.0 7.0 11.0))

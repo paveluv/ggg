@@ -362,7 +362,20 @@
   (check (= (voices-heard) sound-voices))
   (sound-hush)
   (listen! one second 512)
-  (check (= (voices-heard) 0)))
+  (check (= (voices-heard) 0))
+  ;; a voice that has lasted is not the one that is cut short: an
+  ;; engine goes on under any number of shots
+  (sound-reset!)
+  (tone! wave-is-saw 80.0 -1.0)
+  (let ([engine (arcade-play-at tone 0.05 0.0 1.0)])
+    (unroll (k 0 5)
+      (listen! one second 1024))
+    (tone! wave-is-sine 440.0 0.5)
+    (for (k 0 80)
+      (drop (arcade-play-at tone 0.01 0.0 1.0))
+      (listen! one 64 64))
+    (check (= (voices-heard) sound-voices))
+    (check (!= (voice-of engine) 0))))
 
 (test records
   (sound-reset!)

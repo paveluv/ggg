@@ -1,0 +1,75 @@
+;;; games/tailwind/shapes.schwa — how Tailwind's things are drawn: a
+;;; shape is drawn about a place, turned and sized, and its points are
+;;; given as its own, x to its right and y to its tail. So a plane is
+;;; written once, nose up, and drawn whichever way it flies.
+;;;
+;;; What flies is drawn twice: as its shadow on the ground, and as
+;;; itself. While shadows are drawn, every color is the shadow's.
+
+(library (games tailwind shapes)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx))
+  (export shape-at shape-x shape-y shadow shadows! ink
+          pt quad tri dot seg ring))
+
+(var at-x f32 0.0)
+(var at-y f32 0.0)
+(var at-cos f32 1.0)
+(var at-sin f32 0.0)
+(var at-size f32 1.0)
+(var shadow i32 0)                      ; what is drawn is a shadow
+
+;; The next shapes are at (x, y), their nose turned `turn` radians to
+;; the right of up, and `size` times as big.
+(func (shape-at [x f32] [y f32] [turn f32] [size f32])
+  (let ([(s c) (sin-cos turn)])
+    (set! at-x x)
+    (set! at-y y)
+    (set! at-sin s)
+    (set! at-cos c)
+    (set! at-size size)))
+
+(func inline (shape-x [x f32] [y f32]) -> f32
+  (+ at-x (* at-size (- (* x at-cos) (* y at-sin)))))
+
+(func inline (shape-y [x f32] [y f32]) -> f32
+  (+ at-y (* at-size (+ (* x at-sin) (* y at-cos)))))
+
+;; Shadows are drawn from here on, or things themselves.
+(func (shadows! [on i32])
+  (set! shadow on))
+
+;; A color, or a shadow's while shadows are drawn.
+(func (ink [c paint]) -> paint
+  (if shadow (alpha (rgb #x04101c) 0.28) c))
+
+(func (pt [x f32] [y f32])
+  (poly-point (shape-x x y) (shape-y x y)))
+
+(func (quad [x0 f32] [y0 f32] [x1 f32] [y1 f32] [x2 f32] [y2 f32]
+            [x3 f32] [y3 f32] [c paint])
+  (poly-begin)
+  (pt x0 y0)
+  (pt x1 y1)
+  (pt x2 y2)
+  (pt x3 y3)
+  (poly-fill (ink c)))
+
+(func (tri [x0 f32] [y0 f32] [x1 f32] [y1 f32] [x2 f32] [y2 f32]
+           [c paint])
+  (poly-begin)
+  (pt x0 y0)
+  (pt x1 y1)
+  (pt x2 y2)
+  (poly-fill (ink c)))
+
+(func (dot [x f32] [y f32] [r f32] [c paint])
+  (fill-circle (shape-x x y) (shape-y x y) (* r at-size) (ink c)))
+
+(func (ring [x f32] [y f32] [r f32] [c paint] [width f32])
+  (stroke-circle (shape-x x y) (shape-y x y) (* r at-size) (ink c)
+                 (* width at-size)))
+
+(func (seg [x0 f32] [y0 f32] [x1 f32] [y1 f32] [c paint] [width f32])
+  (draw-line (shape-x x0 y0) (shape-y x0 y0) (shape-x x1 y1)
+             (shape-y x1 y1) (ink c) (* width at-size)))

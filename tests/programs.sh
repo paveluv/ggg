@@ -44,6 +44,9 @@
 #   catch, a level, the moths, a crack, the jar's breaking, each in its
 #   turn and within 1; the module is two instances there, the game and
 #   its sound side, as in a browser (tests/fireflies.mjs);
+# - another game is flown by a hand that sees nothing, through games
+#   that end and begin again, and under each of its three great
+#   machines until one is shot down (tests/tailwind.mjs);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -233,6 +236,31 @@ node tests/flock-clock.mjs out/boids.wasm
 node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
   out/fireflies-heard.wasm > /dev/null
 node tests/fireflies.mjs out/fireflies-heard.wasm
+
+# Tailwind flown by a hand that sees nothing, for what it says is to be
+# heard: a game, its end and the next. And a copy of it begun in each
+# of its zones, with the zone's great machine first, where the hand
+# flies under the machine until one is shot down, by its gun alone:
+# a copy has many lives and its missiles at their strongest, which no
+# hit takes from it, since a hand that sees nothing is hit all the time
+node tools/run.mjs out/schwac.wasm games/tailwind.schwa \
+  out/tailwind-flown.wasm > /dev/null
+for zone in 0 1 2; do
+  sed -e "s/^(module (games tailwind)/(module (out tailwind-zone$zone)/" \
+    -e "s/^  (set! round 0)\$/  (set! round $zone)/" \
+    -e 's/^  (set! arm arm-vulcan)$/  (set! arm arm-missile)/' \
+    -e 's/^  (set! gun 1)$/  (set! gun 4)/' \
+    -e 's/^  (set! lives 3)$/  (set! lives 30)/' \
+    -e 's/^     (set! arm arm-vulcan)$/     (nop)/' \
+    -e 's/^     (set! gun 1)$/     (nop)/' \
+    -e "s/^  (zone-go! 0 stretches)\$/  (zone-go! $zone stretches)/" \
+    -e 's/^(data waves-[a-z]* f32$/&\n  3.0 12 1 0.5 1/' \
+    games/tailwind.schwa > "out/tailwind-zone$zone.schwa"
+  node tools/run.mjs out/schwac.wasm "out/tailwind-zone$zone.schwa" \
+    "out/tailwind-zone$zone.wasm" > /dev/null
+done
+node tests/tailwind.mjs out/tailwind-flown.wasm out/tailwind-zone0.wasm \
+  out/tailwind-zone1.wasm out/tailwind-zone2.wasm
 if command -v chromium > /dev/null; then
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null

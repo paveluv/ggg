@@ -1,0 +1,83 @@
+;;; games/tailwind/pickups.schwa — what the plane takes in Tailwind, as
+;;; it looks, and in words: each kind has its color and its letter, a
+;;; name, and a line that says what it does, which the game writes
+;;; beside the field.
+
+(library (games tailwind pickups)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (games tailwind shapes))
+  (export arm-vulcan arm-laser arm-missile arm-names arm-of-age
+          bonus-power bonus-arm bonus-shield bonus-bomb bonus-wing
+          bonus-life bonus-medal pickup-count pickup-names pickup-does
+          pickups-make! draw-bonus medal-worth))
+
+;; The plane's guns.
+(consts 0 arm-vulcan arm-laser arm-missile)
+(data arm-names i32 "VULCAN" "LASER" "MISSILES")
+
+;; What there is to take.
+(consts 1 bonus-power bonus-arm bonus-shield bonus-bomb bonus-wing
+        bonus-life bonus-medal)
+(const pickup-count 7)
+
+;; Each kind's name and what it does, by its number less one.
+(data pickup-names i32
+  "POWER" "WEAPON" "SHIELD" "BOMB" "WINGMAN" "1UP" "MEDAL")
+(data pickup-does i32
+  "the gun, one step stronger"
+  "V, L or M: the gun it shows"
+  "takes one hit for you"
+  "E clears the sky"
+  "at your side; it can be hit"
+  "a life"
+  "worth more each in a row")
+
+;; A capsule of guns goes round the three as it falls: which it shows
+;; at an age, in seconds.
+(func (arm-of-age [age f32]) -> i32
+  (rem (i32 (/ age 1.3)) 3))
+
+;; What the n-th medal in a row is worth.
+(func (medal-worth [n i32]) -> i32
+  (case (min n 6)
+    [(0) 100] [(1) 200] [(2) 300] [(3) 500] [(4) 800] [(5) 1000]
+    [else 1500]))
+
+(buffer letter font-bytes)
+
+(func (pickups-make!)
+  (font-init! letter "monospace" 17.0 700))
+
+(const white (rgb #xffffff))
+
+;; A capsule: a ring of its color about a dark middle, with its letter.
+(func (capsule [x f32] [y f32] [beat f32] [c paint] [mark i32])
+  (fill-circle x y (* 19.0 beat) (alpha c 0.3))
+  (fill-circle x y 14.0 c)
+  (fill-circle x y 10.5 (rgb #x101820))
+  (stroke-circle x y 14.0 white 1.6)
+  (draw-text-centered x (- y 10.0) mark c letter))
+
+;; Something to take, at (x, y): its age makes it beat, and says which
+;; gun a capsule of guns shows; `value` is what a medal is worth.
+(func (draw-bonus [kind i32] [x f32] [y f32] [age f32] [value i32])
+  (let ([beat (+ 1.0 (* 0.12 (sin (* 8.0 age))))])
+    (case kind
+      [(bonus-power) (capsule x y beat (rgb #xf2a02c) "P")]
+      [(bonus-arm)
+       (case (arm-of-age age)
+         [(arm-vulcan) (capsule x y beat (rgb #xf4dc4c) "V")]
+         [(arm-laser) (capsule x y beat (rgb #x4ce0f4) "L")]
+         [else (capsule x y beat (rgb #x6ce070) "M")])]
+      [(bonus-shield) (capsule x y beat (rgb #x5c9cf4) "S")]
+      [(bonus-bomb) (capsule x y beat (rgb #xf2584c) "B")]
+      [(bonus-wing) (capsule x y beat (rgb #xc88cf4) "W")]
+      [(bonus-life) (capsule x y beat (rgb #x58c858) "+")]
+      [else
+       ;; a medal: a star that turns, bigger for what it is worth
+       (let ([size (+ 0.8 (* 0.0004 (f32 (min value 1500))))])
+         (fill-circle x y (* 15.0 beat size) (alpha (rgb #xf4dc4c) 0.3))
+         (shape-at x y (* 2.0 age) size)
+         (quad 0.0 -13.0 4.0 0.0 0.0 13.0 -4.0 0.0 (rgb #xf4dc4c))
+         (quad -13.0 0.0 0.0 -4.0 13.0 0.0 0.0 4.0 (rgb #xf4dc4c))
+         (dot 0.0 0.0 4.0 (rgb #xfff8c0)))])))

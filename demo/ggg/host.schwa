@@ -18,7 +18,7 @@
 
 (library (ggg host)
   (layer 10)
-  (export host-log host-now host-open host-error clip-offer
+  (export host-log host-now host-open host-pointer host-error clip-offer
           args-count args-size args-read
           file-size file-read file-write
           host-thread-start host-thread-cores))
@@ -52,6 +52,11 @@
 ;; name: in a browser, the page goes to it. A host that has one app to
 ;; run does nothing.
 (host-func (host-open [app i32]) "host" "open")
+
+;; Shows the pointer over the app, or hides it: a host that has a
+;; pointer draws it, and an app that draws its own thing where the
+;; pointer is wants none over that.
+(host-func (host-pointer [shown i32]) "host" "pointer")
 
 ;; Says what a copy would take now, a string, which the host keeps: it
 ;; hands that to the system when whoever is at the keys copies or cuts.

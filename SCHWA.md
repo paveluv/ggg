@@ -17,6 +17,10 @@ Other files: `README.md` (the stack, its reasons), `WEBASSEMBLY.md`
 (every feature of a GPU, and what is still owed). `apps/sand.schwa` is
 a whole app to read: a grid of three ways computed on the GPU, cubes
 drawn as many as a buffer says, shadows, and input by keys and mouse.
+`games/tailwind.schwa` is a whole game, with its parts as libraries
+in `games/tailwind/`: rows of things in buffers, keys held and let go,
+drawing by `gfx`, sound, and kinds of things as rows of a table, each
+with a function's value for how it looks (`kinds.schwa`).
 
 ## 1. What it is
 
@@ -122,7 +126,8 @@ check 1`.
   `impl`, with the hook's types said again: one that says others is
   refused. The shell's hooks are an app's entry points: `app-init`,
   `app-frame [t f64]`, `app-draw [w f32] [h f32]`, `app-pointer`,
-  `app-key`, `app-wheel`, `app-paste`, `app-read`.
+  `app-key` (down, and again as it repeats), `app-key-up`, `app-wheel`,
+  `app-paste`, `app-read`. `(show-pointer 0)` hides the host's pointer.
 - **Globals** are set only by their own library's code.
 
 ## 4. Expressions

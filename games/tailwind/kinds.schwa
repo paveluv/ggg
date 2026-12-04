@@ -1,0 +1,65 @@
+;;; games/tailwind/kinds.schwa — the kinds of what flies at the plane in
+;;; Tailwind, each a row of a table: how it looks, a function's value;
+;;; how big it is to a shot; what it takes; what it is worth; and how
+;;; big it goes. The game asks the table, and names no kind's looks: a
+;;; new kind is a function among the fliers and a row here.
+
+(library (games tailwind kinds)
+  (layer 60)
+  (import (ggg base) (games tailwind fliers) (games tailwind machines))
+  (export kind-dart kind-ace kind-wasp kind-tail kind-spinner
+          kind-chopper kind-heavy kind-supply kind-mine kind-rocket
+          kind-gun kind-fortress kind-airship kind-warden
+          breed breed-of breeds-make! draw-kind great?))
+
+(consts 1 kind-dart kind-ace kind-wasp kind-tail kind-spinner
+        kind-chopper kind-heavy kind-supply kind-mine kind-rocket
+        kind-gun kind-fortress kind-airship kind-warden)
+(const kind-count 15)
+
+(layout breed
+  [draw i32]                            ; how it looks: a flier
+  [wide f32] [high f32]                 ; what a shot must be within, of
+                                        ; its middle
+  [hp f32]                              ; what it takes, in the first round
+  [worth i32]                           ; its score
+  [big i32])                            ; how big it goes: 1 to 3
+
+(buffer breeds (* kind-count (size-of breed)))
+
+(func inline (breed-of [kind i32]) -> i32
+  (+ breeds (* kind (size-of breed))))
+
+(macro (breed! kind look w h takes points size)
+  (let ([b (breed-of kind)])
+    (set! (breed.draw b) (function flier look))
+    (set! (breed.wide b) w)
+    (set! (breed.high b) h)
+    (set! (breed.hp b) takes)
+    (set! (breed.worth b) points)
+    (set! (breed.big b) size)))
+
+(func (breeds-make!)
+  (breed! kind-dart draw-dart 17.0 16.0 2.0 100 1)
+  (breed! kind-ace draw-ace 17.0 16.0 4.0 300 1)
+  (breed! kind-wasp draw-wasp 12.0 12.0 2.0 150 1)
+  (breed! kind-tail draw-tail 18.0 18.0 3.0 250 1)
+  (breed! kind-spinner draw-spinner 20.0 20.0 10.0 600 2)
+  (breed! kind-chopper draw-chopper 22.0 22.0 14.0 700 2)
+  (breed! kind-heavy draw-heavy 36.0 26.0 30.0 1000 2)
+  (breed! kind-supply draw-supply 30.0 20.0 12.0 300 2)
+  (breed! kind-mine draw-mine 14.0 14.0 3.0 100 1)
+  (breed! kind-rocket draw-rocket 9.0 12.0 2.0 50 1)
+  (breed! kind-gun draw-gun 17.0 17.0 150.0 1500 2)
+  (breed! kind-fortress draw-fortress 104.0 40.0 700.0 8000 3)
+  (breed! kind-airship draw-airship 120.0 40.0 1400.0 10000 3)
+  (breed! kind-warden draw-warden 130.0 34.0 1800.0 12000 3))
+
+;; Draws one of a kind (fliers.schwa says what it is told).
+(func (draw-kind [kind i32] [x f32] [y f32] [turn f32] [more f32]
+                 [lit i32])
+  (flier (breed.draw (breed-of kind)) x y turn more lit))
+
+;; Whether a kind is a great machine, which ends a zone.
+(func inline (great? [kind i32]) -> i32
+  (>= kind kind-fortress))

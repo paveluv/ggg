@@ -20,6 +20,10 @@
   "Catch the lit fireflies in a jar, and mind the moths"
   "a game"
 
+  "tailwind" "Tailwind"
+  "A silver plane over a sea of islands, and all that comes at it"
+  "a game, heard"
+
   "galaxy" "Galaxy"
   "Six thousand bodies that pull on one another"
   "threads, vectors"
@@ -67,10 +71,17 @@
 (const face "sans-serif")
 
 ;; The cards are one under another in the screen's middle, with the
-;; page's name over them.
-(const card-h 84.0)
-(const card-gap 14.0)
+;; page's name over them: 84 pixels high and 14 apart where the screen
+;; has room for them all, and less where it has not.
 (const head-h 124.0)
+
+;; From one card's top to the next's, on a screen h high; and how high
+;; a card is.
+(func (card-step [h f32]) -> f32
+  (max 40.0 (min 98.0 (/ (- h head-h 44.0) (f32 demo-count)))))
+
+(func inline (card-h [h f32]) -> f32
+  (* (/ 84.0 98.0) (card-step h)))
 
 (func inline (cards-w [w f32]) -> f32
   (min 560.0 (- w 32.0)))
@@ -80,11 +91,11 @@
 
 ;; Where the page's name is, on a screen h high.
 (func (page-top [h f32]) -> f32
-  (let ([all (+ head-h (* (f32 demo-count) (+ card-h card-gap)) 30.0)])
-    (max 20.0 (/ (- h all) 2.0))))
+  (let ([all (+ head-h (* (f32 demo-count) (card-step h)) 30.0)])
+    (max 6.0 (/ (- h all) 2.0))))
 
 (func (card-top [h f32] [i i32]) -> f32
-  (+ (page-top h) head-h (* (f32 i) (+ card-h card-gap))))
+  (+ (page-top h) head-h (* (f32 i) (card-step h))))
 
 ;; Returns the card that (x, y) is on, or -1.
 (func (card-at [x f32] [y f32]) -> i32
@@ -93,7 +104,7 @@
       (return -1))
     (for (i 0 demo-count)
       (let ([top (card-top screen-h i)])
-        (when (and (>= y top) (< y (+ top card-h)))
+        (when (and (>= y top) (< y (+ top (card-h screen-h))))
           (return i))))
     -1))
 
@@ -113,24 +124,25 @@
         [y (card-top h i)]
         [cw (cards-w w)]
         [k (card-lit i)]
-        [narrow (< cw 520.0)]
+        [ch (card-h h)]
+        [narrow (or (< cw 520.0) (< ch 70.0))]
         [d (demo-at i)]
         [shows (demo.shows d)])
-    (fill-round-box x y cw card-h
+    (fill-round-box x y cw ch
                     (mix (alpha (rgb #x151936) 0.85)
                          (alpha (rgb #x272d60) 0.95) k)
                     14.0)
-    (stroke-box x y cw card-h
+    (stroke-box x y cw ch
                 (mix (alpha (rgb #x8f95b8) 0.25) (alpha (rgb #xeaff9a) 0.9)
                      k)
                 1.5 14.0)
-    (drop (draw-text (+ x 22.0) (+ y 14.0) (demo.name d) (rgb #xf4f0ff)
-                     names))
-    (drop (draw-text (+ x 22.0) (+ y 50.0) (demo.about d) (rgb #xb8bcd8)
-                     (if narrow tiny small)))
+    (drop (draw-text (+ x 22.0) (+ y (* 0.16 ch)) (demo.name d)
+                     (rgb #xf4f0ff) names))
+    (drop (draw-text (+ x 22.0) (+ y (* 0.6 ch)) (demo.about d)
+                     (rgb #xb8bcd8) (if narrow tiny small)))
     (unless narrow
       (drop (draw-text (- (+ x cw) 22.0 (text-width shows small))
-                       (+ y 19.0) shows
+                       (+ y (* 0.23 ch)) shows
                        (mix (rgb #x8f95b8) (rgb #xeaff9a) k) small)))))
 
 (impl (app-draw [w f32] [h f32])

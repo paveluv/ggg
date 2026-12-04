@@ -1,0 +1,135 @@
+;;; games/tailwind/machines.schwa — Tailwind's great machines, as they
+;;; look: one ends each zone. The fortress, a flying boat with a gun on
+;;; each wing, which is armored while it has them; the leviathan, an
+;;; airship; and the warden, a flying wing that burns with beams. Each
+;;; is a `flier` (fliers.schwa), as what is small is.
+
+(library (games tailwind machines)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (games tailwind field)
+          (games tailwind shapes) (games tailwind fliers))
+  (export draw-fortress draw-gun draw-airship draw-warden draw-beams
+          boss-names))
+
+(data boss-names i32 "FORTRESS" "LEVIATHAN" "WARDEN")
+
+(const white (rgb #xffffff))
+(const dark (rgb #x20242c))
+
+;; The fortress, its nose down. `more` is whether it is armored: its
+;; body is ringed then, and shots do nothing to it.
+(func (draw-fortress [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y pi 1.0)
+  ;; the wings, and their four engines
+  (quad -104.0 -4.0 104.0 -4.0 98.0 15.0 -98.0 15.0
+        (hot (rgb #x5a5f6e) lit))
+  (quad -104.0 -4.0 -60.0 -15.0 60.0 -15.0 104.0 -4.0
+        (hot (rgb #x6c7284) lit))
+  (seg -96.0 8.0 96.0 8.0 (rgb #x484c58) 1.6)
+  (unroll (k 0 4)
+    (quad (- (* 40.0 k) 66.0) -22.0 (- (* 40.0 k) 54.0) -22.0
+          (- (* 40.0 k) 54.0) 4.0 (- (* 40.0 k) 66.0) 4.0 (rgb #x3a3e48))
+    (prop (- (* 40.0 k) 60.0) -23.0 11.0))
+  ;; the hull, with its windows and its tail
+  (quad -14.0 -46.0 14.0 -46.0 11.0 42.0 -11.0 42.0
+        (hot (rgb #x7c8498) lit))
+  (quad -14.0 -46.0 0.0 -60.0 14.0 -46.0 0.0 -38.0 (rgb #x9aa2b6))
+  (seg -7.0 -30.0 -7.0 30.0 (rgb #x9aa2b6) 1.4)
+  (unroll (k 0 5)
+    (dot 0.0 (- (* 13.0 k) 30.0) 2.6 (rgb #xffe890)))
+  (quad -32.0 32.0 32.0 32.0 32.0 43.0 -32.0 43.0 (rgb #x5a5f6e))
+  (seg 0.0 24.0 0.0 46.0 (rgb #xc83c30) 3.0)
+  (dot 0.0 -44.0 5.0 (rgb #xa8d8ff))
+  (when (and (> more 0.5) (not shadow))
+    (ring 0.0 0.0 (+ 52.0 (* 3.0 (sin (* 6.0 clock))))
+          (alpha (rgb #x7cd4ff) 0.55) 3.0)))
+
+;; A gun of the fortress's wing: it turns to the plane. `more` is where
+;; it aims, in radians from the screen's right.
+(func (draw-gun [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (let ([(s c) (sin-cos more)])
+    (fill-circle x y 15.0 (ink (hot (rgb #x3a3e48) lit)))
+    (fill-circle x y 10.0 (ink (hot (rgb #xc83c30) lit)))
+    (draw-line x y (+ x (* 22.0 c)) (+ y (* 22.0 s)) (ink dark) 6.0)
+    (fill-circle x y 4.0 (ink (rgb #xffb0a0)))
+    ;; it is what is to be shot at, and is ringed to say so
+    (unless shadow
+      (stroke-circle x y (+ 21.0 (* 3.0 (sin (* 8.0 clock))))
+                     (alpha (rgb #xfff07c) 0.85) 2.5))))
+
+;; The leviathan, an airship from above: `more` is how much of it is
+;; left, 1 to 0, and it burns as that goes.
+(func (draw-airship [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y 0.0 1.0)
+  ;; fins at the tail, to the left; the long body, its ribs
+  (quad -128.0 -30.0 -96.0 -18.0 -96.0 18.0 -128.0 30.0
+        (hot (rgb #x8c3c34) lit))
+  (fill-round-box (- x 120.0) (- y 38.0) 240.0 76.0
+                  (ink (hot (rgb #xb8b4a4) lit)) 38.0)
+  (fill-round-box (- x 116.0) (- y 38.0) 232.0 40.0
+                  (ink (hot (rgb #xd0ccbc) lit)) 30.0)
+  (unroll (k 0 7)
+    (seg (- (* 30.0 k) 90.0) -34.0 (- (* 30.0 k) 90.0) 34.0
+         (alpha (rgb #x6c6858) 0.5) 1.4))
+  (seg -112.0 0.0 112.0 0.0 (alpha (rgb #x6c6858) 0.6) 1.6)
+  ;; the nose, to the right, and the cabin under it
+  (dot 112.0 0.0 9.0 (rgb #x8c3c34))
+  (quad -34.0 -9.0 34.0 -9.0 28.0 9.0 -28.0 9.0 (rgb #x4c4840))
+  (unroll (k 0 5)
+    (dot (- (* 12.0 k) 24.0) 0.0 2.4 (rgb #xffe890)))
+  ;; engines on each side, and their propellers
+  (unroll (k 0 3)
+    (dot (- (* 70.0 k) 70.0) -42.0 6.5 (rgb #x3a3e48))
+    (dot (- (* 70.0 k) 70.0) 42.0 6.5 (rgb #x3a3e48))
+    (prop (- (* 70.0 k) 80.0) -42.0 9.0)
+    (prop (- (* 70.0 k) 80.0) 42.0 9.0))
+  ;; it burns where it has been hurt
+  (unless shadow
+    (when (< more 0.66)
+      (dot -60.0 -14.0 (+ 9.0 (* 3.0 (sin (* 14.0 clock))))
+           (alpha (rgb #xff8c28) 0.8)))
+    (when (< more 0.33)
+      (dot 50.0 12.0 (+ 11.0 (* 3.0 (sin (* 17.0 clock))))
+           (alpha (rgb #xff8c28) 0.8)))))
+
+;; The warden, a flying wing, its nose down. `more` is how bright its
+;; eye is, 0 to 1: brightest as its beams are about to burn.
+(func (draw-warden [x f32] [y f32] [turn f32] [more f32] [lit i32])
+  (shape-at x y pi 1.0)
+  (quad 0.0 -40.0 136.0 26.0 110.0 34.0 0.0 6.0 (hot (rgb #x343844) lit))
+  (quad 0.0 -40.0 -136.0 26.0 -110.0 34.0 0.0 6.0
+        (hot (rgb #x343844) lit))
+  (quad 0.0 -30.0 96.0 20.0 80.0 24.0 0.0 0.0 (hot (rgb #x4c5264) lit))
+  (quad 0.0 -30.0 -96.0 20.0 -80.0 24.0 0.0 0.0 (hot (rgb #x4c5264) lit))
+  (quad -16.0 -34.0 16.0 -34.0 10.0 30.0 -10.0 30.0
+        (hot (rgb #x5c6478) lit))
+  (seg -120.0 27.0 -30.0 5.0 (rgb #xc83c30) 2.0)
+  (seg 120.0 27.0 30.0 5.0 (rgb #xc83c30) 2.0)
+  ;; where its beams come from, and its eye
+  (unroll (side -1 2)
+    (dot (* side 110.0) 26.0 7.0 dark)
+    (dot (* side 110.0) 26.0 (+ 3.0 (* 3.0 more)) (rgb #xff5040)))
+  (dot 0.0 -16.0 11.0 dark)
+  (dot 0.0 -16.0 (+ 5.0 (* 4.0 more))
+       (mix (rgb #xc83c30) (rgb #xffe0d0) more))
+  (flame -6.0 30.0 14.0)
+  (flame 6.0 30.0 14.0))
+
+;; The warden's beams: `count` of them, 110 apart about x, from y down.
+;; `warn` is how much of the warning is left, 1 to 0, and `on` whether
+;; they burn.
+(func (draw-beams [x f32] [y f32] [count i32] [warn f32] [on i32])
+  (for (k 0 count)
+    (let ([bx (+ x (* 110.0 (- (f32 k) (* 0.5 (f32 (- count 1))))))])
+      (if on
+          (then
+           (fill-box (- bx 15.0) y 30.0 (- fh y)
+                     (alpha (rgb #xff4838) 0.35))
+           (fill-box (- bx 9.0) y 18.0 (- fh y)
+                     (alpha (rgb #xff8c78) 0.7))
+           (fill-box (- bx 4.0) y 8.0 (- fh y) white))
+          (else
+           (when (< (fmod clock 0.12) 0.07)
+             (draw-line bx y bx fh
+                        (alpha (rgb #xff5040) (- 1.0 (* 0.6 warn)))
+                        2.0)))))))

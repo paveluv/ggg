@@ -96,7 +96,16 @@
          [b (spread b a who)]
          [t (common-type who (list a b))])
     (cond
-      [(eq? t 'lit) (make-node (fold (lit-value a) (lit-value b)) 'lit)]
+      [(eq? t 'lit)
+       ;; what has a float in it is a float, but for a truth: Scheme's 0
+       ;; times a float is the whole number 0, and here it is 0.0
+       (let ([v (fold (lit-value a) (lit-value b))])
+         (make-node (if (and (not result) (exact? v)
+                             (or (inexact? (lit-value a))
+                                 (inexact? (lit-value b))))
+                        (inexact v)
+                        v)
+                    'lit))]
       [(lanes-type? t)
        (lanes-instr who t (lanes-names t int-op float-op) result
                     (list a b))]
