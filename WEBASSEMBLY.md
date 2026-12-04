@@ -151,7 +151,7 @@ that had it.
   of them, in a memory of its own too.
 - **Runs in:** Chrome 74, Firefox 79, Safari 14.1 (iOS 14.5), Node 16.4,
   Wasmtime 15. In a browser the page must be isolated from other sites;
-  `host/isolate.js` sees to it where a server doesn't.
+  `host/web/isolate.js` sees to it where a server doesn't.
 
 ### Tail calls (`tailCall`)
 
@@ -270,7 +270,7 @@ is delivered. Schwa writes nothing for them; a host may use them.
   that waits (a file, the network) look to the module like one that
   returns. Chrome 137, Firefox 153, Safari 27, Node 26.0. It is how a
   module that is interruptible is made to wait and then goes on: a
-  session's host (`host/ggg-session.js`) has what a statement runs
+  session's host (`host/js/ggg-session.js`) has what a statement runs
   wait while its app sees to the keys, where the engine has this, and
   does without where it hasn't. The browser's host could read files
   by it too.

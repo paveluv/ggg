@@ -1,6 +1,6 @@
 ;;; ggg/host.schwa — the host: what the module asks of the world outside
 ;;; it, which is all the code of the stack that isn't WebAssembly. A host
-;;; (host/ggg.js, in a browser) provides these functions, and calls the
+;;; (host/js/ggg.js, in a browser) provides these functions, and calls the
 ;;; functions that the shell exports; that is the whole of what passes
 ;;; between them, with the module's memory, which the host reads.
 ;;;

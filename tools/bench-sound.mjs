@@ -9,7 +9,7 @@
 // how long a block lasts at 48000 frames a second, which is all the
 // time that there is to make it in.
 import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node.mjs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 const path = process.argv[2] ?? 'out/beeps.wasm';
 const module = await WebAssembly.compile(readFileSync(path));

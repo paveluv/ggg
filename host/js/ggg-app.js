@@ -1,13 +1,15 @@
-// host/ggg-app.js - a module of the stack in a thread of its own: what
+// host/js/ggg-app.js - a module of the stack in a thread of its own: what
 // this worker runs when the page (ggg.js) has an app that is
-// interruptible. The page's thread has the GPU and the keys. This one
+// interruptible; the page, or the window that is in a page's place
+// (host/node-sdl/). The page's thread has the GPU and the keys. This one
 // has the module: it is sent what happens, calls what the module
 // exports for it, and sends back each frame to draw, the records as
 // the module wrote them. The glyphs are drawn here, where the module
 // asks their sizes, and the rows of them that are new go with a frame.
 //
 // A module that reads files, as a compiler does its libraries, reads
-// them from the tree that the page came from, each fetched once. One
+// them from the tree that the page came from, each fetched once; under
+// Node, from the tree on the disk. One
 // that has a session in it (ggg-session.js) is given the group
 // "session", and exports what the session tells it by: "said", with a
 // kind of line, after the line was written where "room" said, and
@@ -166,17 +168,24 @@ function give(text) {
 }
 
 // The files of the tree at `base`, read as they are asked for, and once.
+// A browser's worker may wait for a file that it asks its server for;
+// Node reads the disk.
+const disk = globalThis.process?.getBuiltinModule?.('node:fs');
 function files(base, string) {
   const read = new Map();
   function file(path) {
     if (!read.has(path)) {
       let bytes = null;
       try {
-        const request = new XMLHttpRequest();
-        request.open('GET', new URL(path, base), false);
-        request.responseType = 'arraybuffer';
-        request.send();
-        if (request.status === 200) bytes = new Uint8Array(request.response);
+        if (disk) {
+          bytes = new Uint8Array(disk.readFileSync(new URL(path, base)));
+        } else {
+          const request = new XMLHttpRequest();
+          request.open('GET', new URL(path, base), false);
+          request.responseType = 'arraybuffer';
+          request.send();
+          if (request.status === 200) bytes = new Uint8Array(request.response);
+        }
       } catch {
         // there is none to read
       }

@@ -15,7 +15,7 @@
 // in is stopped from another.
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { nodeMemory } from '../host/node.mjs';
+import { nodeMemory } from '../host/node/node.mjs';
 
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 const fail = (said) => { console.log(`FAIL ${said}`); process.exit(1); };

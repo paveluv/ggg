@@ -1,7 +1,7 @@
 ;;; apps/console.schwa — a session at a screen: schwa typed a statement
 ;;; at a time, built and run as it is entered. The compiler is in this
 ;;; module (schwa/session.schwa); the host makes what it builds and runs
-;;; it, on a memory of the session's own (host/ggg-session.js).
+;;; it, on a memory of the session's own (host/js/ggg-session.js).
 ;;;
 ;;; The screen is in two. On the left are the session's lines, with the
 ;;; statement being typed under them. On the right is what the session
@@ -59,7 +59,7 @@
   "session" "point")
 
 ;; The kinds of line: the first five are the host's to tell
-;; (host/ggg-session.js), and the rest this app's own.
+;; (host/js/ggg-session.js), and the rest this app's own.
 (consts 0
   line-said               ; by the compiler: "defined twice"
   line-mistake            ; a statement that was refused, and why

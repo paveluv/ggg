@@ -1,7 +1,8 @@
-// host/ggg-thread.js - a thread of a module, in a browser: a worker that
+// host/js/ggg-thread.js - a thread of a module, in a browser: a worker that
 // makes its own instance of the module, with the memory of the thread
 // that started it, and calls what the instance exports as "thread"
-// (ggg/thread.schwa). The thread is over when that returns.
+// (ggg/thread.schwa). The thread is over when that returns. Under Node
+// a worker is made to be as a browser's is (host/node-sdl/browser.mjs).
 //
 // This file is both what starts such a worker and what the worker runs.
 // A thread has the log, the time and threads of its own to start; what

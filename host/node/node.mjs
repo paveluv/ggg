@@ -1,4 +1,4 @@
-// host/node.mjs - Node's host for a module of the stack: what a module
+// host/node/node.mjs - Node's host for a module of the stack: what a module
 // can be given where there is no screen. It provides the groups "host"
 // (a log, the time), "args", "file" and "thread" of ggg/host.schwa, and
 // stands in for any other function a module imports with one that does
@@ -103,7 +103,7 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
     thread: {
       cores: () => availableParallelism(),
       // a thread is a worker with an instance of its own, made of the
-      // same module and the same memory (host/node-thread.mjs)
+      // same module and the same memory (host/node/node-thread.mjs)
       start(body, arg) {
         new Worker(new URL('./node-thread.mjs', import.meta.url), {
           workerData: { module, memory: shared, args, body, arg },

@@ -2,10 +2,10 @@
 // function that returns 0, or its first check that failed (which one it
 // is, counted from 1, and above those 12 bits the line it is on),
 // and every one named "trap:..." is a function that must trap. The host
-// is Node's (host/node.mjs): files and a log are real, and what would
+// is Node's (host/node/node.mjs): files and a log are real, and what would
 // draw does nothing.
 import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node.mjs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 const path = process.argv[2] ?? 'out/tests.wasm';
 const module = await WebAssembly.compile(readFileSync(path));

@@ -15,7 +15,7 @@
 // breaks it, which startles the crickets; they begin again. Then a new
 // game. What goes to a device all the while is within 1.
 import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node.mjs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 const path = process.argv[2] ?? 'out/fireflies.wasm';
 const module = await WebAssembly.compile(readFileSync(path));

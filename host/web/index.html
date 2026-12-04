@@ -22,7 +22,8 @@
   // directory of them if none is asked for, &headless draws its frames
   // where only a test reads them, and &stepped makes a frame only when
   // it is asked for one, at the time it is told (a film is made so).
-  import { boot } from './ggg.js';
+  import { boot } from '../js/ggg.js';
+  import { page } from './page.js';
 
   // Has this site's pages served as isolated from other sites, by a
   // worker that adds the headers a server didn't send, and loads the
@@ -41,11 +42,11 @@
 
   // Where the built modules are from this page. The copy of the page in
   // demo/ has them beside it (./build demo).
-  const modules = '../out';
+  const modules = '../../out';
   // And where the tree's own files are, for an app that reads them, as
   // the console reads the libraries: the copy in demo/ has those beside
   // it too.
-  const files = '..';
+  const files = '../..';
 
   const query = new URLSearchParams(location.search);
   const app = query.get('app') ?? 'demos';
@@ -58,7 +59,7 @@
     note.textContent = `${app} stopped: ${reason}`;
   };
   try {
-    window.ggg = await boot(document.getElementById('screen'),
+    window.ggg = await boot(page(document.getElementById('screen')),
                             `${modules}/${app}.wasm`,
                             { headless: query.has('headless'), stopped,
                               stepped: query.has('stepped'), files });

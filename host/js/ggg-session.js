@@ -1,4 +1,4 @@
-// host/ggg-session.js - a session's host: what makes and runs the code
+// host/js/ggg-session.js - a session's host: what makes and runs the code
 // that a compiler in a module builds a statement at a time
 // (schwa/session.schwa). The module, an app with the compiler in it,
 // can't make a module of bytes, nor call into one: that is the host's.

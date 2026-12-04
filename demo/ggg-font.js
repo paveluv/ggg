@@ -1,4 +1,4 @@
-// host/ggg-font.js - a module's fonts: the glyphs of each, drawn on a 2D
+// host/js/ggg-font.js - a module's fonts: the glyphs of each, drawn on a 2D
 // canvas, white on clear, in rows, and what the module is told of them.
 // The canvas is an atlas, which the shader reads glyphs from: what was
 // drawn on it since it was last asked for goes up to the GPU before the

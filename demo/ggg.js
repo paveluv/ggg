@@ -1,12 +1,19 @@
-// host/ggg.js - the browser's host for a module of the stack: all of ggg
-// that isn't WebAssembly. It gives the module what ggg/host.schwa names (a
-// log, the time, threads, the GPU, fonts) and calls what ggg/shell.schwa
-// exports (resize, init, frame, pointer, key, key-up, wheel, paste). It
-// knows a record only as 32 bytes; what records mean is a shader's
-// business, and the shaders come with the module: functions of the
-// module's own, which its compiler wrote for a GPU that takes WGSL, as
-// this one does, in a section named "wgsl". A module that draws and has
-// no such section was built for another host, and is turned away.
+// host/js/ggg.js - the host in JavaScript for a module of the stack: all
+// of ggg that isn't WebAssembly, wherever JavaScript and WebGPU are. It
+// gives the module what ggg/host.schwa names (a log, the time, threads,
+// the GPU, fonts) and calls what ggg/shell.schwa exports (resize, init,
+// frame, pointer, key, key-up, wheel, paste). It knows a record only as
+// 32 bytes; what records mean is a shader's business, and the shaders
+// come with the module: functions of the module's own, which its
+// compiler wrote for a GPU that takes WGSL, as this one does, in a
+// section named "wgsl". A module that draws and has no such section was
+// built for another host, and is turned away.
+//
+// Where it runs is a place: a browser's page (host/web/page.js), or a
+// window under Node (host/node-sdl/window.mjs). A place has what this
+// file has no one way to: something to draw frames on, a size, the
+// keys and the pointer, a sound device, when the next frame is due.
+// What a place is asked is said at boot, below.
 //
 // A shader is handed what it reads as memories of its host's, each by a
 // name, and says ahead of its text which it goes to. This host has four
@@ -15,20 +22,18 @@
 // part of the screen that is drawn in and then its corner, four floats;
 // and "atlas", the glyphs, a byte of cover for each pixel.
 //
-// A module runs in this thread, the page's, unless it is interruptible
+// A module runs in this thread, the place's, unless it is interruptible
 // (it has a section that says so): that one runs in a thread of its
 // own (ggg-app.js), where it can be stopped, and can be long at a thing
-// while the page goes on. This thread then has the GPU and the keys:
+// while the place goes on. This thread then has the GPU and the keys:
 // it draws the frames that the other sends, and sends it what happens.
 //
 // A module that is heard has a second instance of itself, its sound
-// side, in the thread that the browser has for a sound device
-// (ggg-sound.js). This thread sends that one what the module says is
-// to be heard, and has it made once a key or a button is pressed.
+// side, which the place makes where its sound device is. This thread
+// sends that one what the module says is to be heard.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
-import { soundOf } from './ggg-sound.js';
 
 const RECORD_BYTES = 32;
 
@@ -36,31 +41,41 @@ const RECORD_BYTES = 32;
 // has a compiler in it is told (ggg/host.schwa): WGSL.
 export const SHADING_WGSL = 1;
 
-// The keys that have a code of their own (ggg/shell.schwa); any other key
-// that types one character is that character.
-const KEYS = {
-  ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4,
-  Home: 5, End: 6, Backspace: 8, Tab: 9, PageUp: 11, PageDown: 12,
-  Enter: 13, Escape: 27, ' ': 32, Delete: 127,
-};
-
-// What a key went down with, a bit each (ggg/shell.schwa).
-const mods = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0)
-  | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
-
-// The keys that an app has though Control or Command is held: the rest
-// of those are the browser's, as a new tab is, or come by another way,
-// as a paste does.
-const COMMANDS = new Set([
-  'a', 'g', 'z', 'y', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
-  'Home', 'End', 'Backspace', 'Delete', 'Enter',
-]);
-
-// Runs the module at url on the canvas. Returns what a page or a test
-// may want of it: the module's exports, a count of the frames drawn, and
-// a way to read a frame back.
+// Runs a module at a place: `from` is the module's URL, or its bytes.
+// Returns what a page or a test may want of it: the module's exports,
+// a count of the frames drawn, and a way to read a frame back.
 //
-// With options.headless, frames are drawn on a texture of the canvas's
+// What a place is asked:
+//   gpu                the GPU, as a browser's navigator.gpu is
+//   surface(device, usage)
+//                      what frames are drawn on, of a device and for
+//                      those uses of a texture: its `format`,
+//                      `texture()` for the next frame, and `shown()`,
+//                      if a frame that was drawn is yet to be put on
+//                      the screen
+//   size()             what the app is told of its size: across, down,
+//                      and the screen's pixels to one of those; what
+//                      frames are drawn on is brought to that size
+//   frame(f)           calls f once, with the time, when the next frame
+//                      is due
+//   listen(to)         has what happens told from here on: to.resized();
+//                      to.pointer(what, x, y, button); to.key(code,
+//                      held) and to.keyUp, the keys by their codes
+//                      (ggg/shell.schwa); to.wheel(dx, dy), in pixels;
+//                      to.paste(text); to.woke(), when a key or a
+//                      button goes down; to.hidden(is), when the place
+//                      is no longer seen, or is again. And asks
+//                      to.offered() for what a copy takes
+//   cursor(shown)      shows the pointer over the app, or hides it
+//   open(name)         leaves for another app
+//   sound(bytes, { stopped, log })
+//                      the sound side of a module that is heard, made
+//                      of its bytes: say(records), wake(), hide(is)
+//   picture(url)       an image file: its width and height, and
+//                      onto(device, texture), which puts its pixels on
+//                      a texture of that size, premultiplied
+//
+// With options.headless, frames are drawn on a texture of the place's
 // size and never shown: a browser with no screen may have a GPU and yet
 // no way to put a frame on a canvas, and a test only reads frames back.
 //
@@ -79,9 +94,9 @@ const COMMANDS = new Set([
 // memory or by what it throws and doesn't catch, is not called again:
 // what it was at is half done. options.stopped is told why, for the
 // page to say, and state.stopped is the reason.
-export async function boot(canvas, url, options = {}) {
-  const adapter = await navigator.gpu?.requestAdapter();
-  if (!adapter) throw new Error('This browser has no WebGPU adapter.');
+export async function boot(place, from, options = {}) {
+  const adapter = await place.gpu?.requestAdapter();
+  if (!adapter) throw new Error('There is no WebGPU adapter here.');
   // with everything that the GPU has besides what every GPU has: a
   // shader says what it needs of that, and is refused by name where
   // the GPU has none of it
@@ -101,27 +116,27 @@ export async function boot(canvas, url, options = {}) {
     console.error(`ggg: the GPU refused something: ${e.error.message}`);
   });
   device.lost.then((e) => {
+    // one that its place put away is not lost
+    if (e.reason === 'destroyed') return;
     console.error(`ggg: the GPU device is lost (${e.reason}): ${e.message}`);
   });
-  const format = options.headless
-    ? 'rgba8unorm' : navigator.gpu.getPreferredCanvasFormat();
   // COPY_SRC, so that a frame can be read back (state.read)
   const targetUsage =
     GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
-  const context = options.headless ? null : canvas.getContext('webgpu');
-  context?.configure({
-    device, format, alphaMode: 'opaque', usage: targetUsage,
-  });
+  const surface = options.headless
+    ? null : place.surface(device, targetUsage);
+  const format = surface?.format ?? 'rgba8unorm';
   let offscreen = null;         // the headless frame's texture
+  let pixels = [1, 1];          // what frames are drawn on, across and down
 
   // Returns the texture that the next frame is drawn on.
   function frameTarget() {
-    if (context) return context.getCurrentTexture();
-    if (offscreen?.width !== canvas.width
-        || offscreen?.height !== canvas.height) {
+    if (surface) return surface.texture();
+    const [width, height] = pixels;
+    if (offscreen?.width !== width || offscreen?.height !== height) {
       offscreen?.destroy();
       offscreen = device.createTexture({
-        size: [canvas.width, canvas.height], format, usage: targetUsage,
+        size: [width, height], format, usage: targetUsage,
       });
     }
     return offscreen;
@@ -136,6 +151,9 @@ export async function boot(canvas, url, options = {}) {
     made: 0, refused: 0,        // shaders that the GPU was given, and
                                 // those of them that it refused
     stopped: null,              // why the app stopped, if it has
+    // Leaves the app, for another or for nothing: no more of it is
+    // called. Its threads and its sound are the place's to end.
+    end() { state.stopped ??= 'it was left'; },
     // Returns the next frame as { width, height, data }, data being its
     // pixels as RGBA bytes, row after row: what the GPU drew, for a test
     // or a picture.
@@ -438,7 +456,7 @@ export async function boot(canvas, url, options = {}) {
       // what it needs of the GPU that not every GPU has
       const lacks = [...part.matchAll(/^\/\/! needs (\S+)$/gm)]
         .map(([, need]) => need).filter((need) => !device.features.has(need)
-          && !navigator.gpu.wgslLanguageFeatures?.has(need.replace(/-/g, '_')));
+          && !place.gpu.wgslLanguageFeatures?.has(need.replace(/-/g, '_')));
       if (lacks.length) {
         console.error(`ggg: the shader ${called} of ${name} needs `
                       + `${lacks.join(', ')}, which this GPU has none of`);
@@ -628,7 +646,7 @@ export async function boot(canvas, url, options = {}) {
         : /^(rg8|r16|depth16)/.test(kind) ? 2 : /^r8/.test(kind) ? 1 : 0);
 
   // Where the tree's files are, for an image that a module names.
-  const files = new URL(options.files ?? '..', import.meta.url).href;
+  const files = new URL(options.files ?? '../..', import.meta.url).href;
 
   // The formats of textures that shaders may write texels of.
   const STORED = new Set([
@@ -783,20 +801,14 @@ export async function boot(canvas, url, options = {}) {
           }),
         };
         of.buffers.set(id, has);
-        return fetch(new URL(path, files))
-          .then((got) => (got.ok ? got.blob()
-            : Promise.reject(new Error(`${got.status}`))))
-          .then((blob) => createImageBitmap(
-            blob, { premultiplyAlpha: 'premultiply' }))
+        return place.picture(new URL(path, files))
           .then((picture) => {
             const { width, height } = picture;
             const texture = device.createTexture({
               format: 'rgba8unorm', size: [width, height], usage,
               mipLevelCount: 1 + Math.floor(Math.log2(Math.max(width, height))),
             });
-            device.queue.copyExternalImageToTexture(
-              { source: picture }, { texture, premultipliedAlpha: true },
-              [width, height]);
+            picture.onto(device, texture);
             smaller(texture);
             if (of.buffers.get(id) !== has) {
               texture.destroy();
@@ -1250,6 +1262,7 @@ export async function boot(canvas, url, options = {}) {
     for (const copy of kept.splice(0)) encoder.copyTextureToTexture(...copy);
     const reading = reader && readBack(encoder, target);
     device.queue.submit([encoder.finish()]);
+    surface?.shown?.();
     reading?.();
   }
 
@@ -1290,7 +1303,8 @@ export async function boot(canvas, url, options = {}) {
 
   // the module's bytes are kept if it is to be heard: its sound side
   // is made of them, in the device's thread
-  let bytes = await (await fetch(url)).arrayBuffer();
+  let bytes = typeof from === 'string' || from instanceof URL
+    ? await (await fetch(from)).arrayBuffer() : from;
   const module = await WebAssembly.compile(bytes);
   if (!WebAssembly.Module.exports(module)
     .some((e) => e.name === 'sound-fill')) bytes = null;
@@ -1321,18 +1335,14 @@ export async function boot(canvas, url, options = {}) {
   // what a copy takes, as the app last said
   let offered = '';
 
-  // The module's sound, if it has any (ggg-sound.js): what its game
-  // side says goes there, and nothing is heard until a key or a button
-  // is pressed, or of a page that is hidden. If the sound stops, the
-  // app goes on without it.
-  const sound = bytes && soundOf(bytes, {
+  // The module's sound, if it has any: what its game side says goes
+  // there. A place may have nothing heard until a key or a button is
+  // pressed, as a page does, and nothing of what is not seen. If the
+  // sound stops, the app goes on without it.
+  const sound = bytes && place.sound?.(bytes, {
     stopped: (reason) => console.error(`ggg: ${reason}`),
     log: (text) => console.log(new TextDecoder().decode(text)),
   });
-  if (sound) {
-    document.addEventListener('visibilitychange',
-                              () => sound.hide(document.hidden));
-  }
 
   // the module's shader, in the language that this host's GPU takes
   const [shaded] = WebAssembly.Module.customSections(module, 'wgsl');
@@ -1446,15 +1456,9 @@ export async function boot(canvas, url, options = {}) {
           new Uint8Array(memory.buffer, at, n).slice()),
       },
     };
-    groups.host.pointer = (shown) => {
-      canvas.style.cursor = shown ? '' : 'none';
-    };
-    // the page goes to another app, as it is otherwise
-    groups.host.open = (name) => {
-      const query = new URLSearchParams(location.search);
-      query.set('app', string(name));
-      location.search = query.toString();
-    };
+    groups.host.pointer = (shown) => place.cursor(!!shown);
+    // the place goes to another app, as it is otherwise
+    groups.host.open = (name) => place.open(string(name));
     const instance = await WebAssembly.instantiate(
       module, importsOf(module, groups, memory));
     const made = instance.exports;
@@ -1463,7 +1467,8 @@ export async function boot(canvas, url, options = {}) {
     state.exports = made;
     // a shader's run that was asked to be timed, to the app's hook
     layer('app').told = (by, ms) => call(() => made.timed?.(by, ms));
-    // a browser's first thread may not sleep
+    // a browser's first thread may not sleep; and wherever this is,
+    // the thread that has the keys is not to
     made['no-sleeping']?.();
     return {
       // an app that stops before it has begun is the page's to say, as
@@ -1544,9 +1549,7 @@ export async function boot(canvas, url, options = {}) {
         } else if (data.idle) answered();
         else if (data.offer !== undefined) offered = data.offer;
         else if (data.sound) sound?.say(data.sound);
-        else if (data.pointer !== undefined) {
-          canvas.style.cursor = data.pointer ? '' : 'none';
-        }
+        else if (data.pointer !== undefined) place.cursor(!!data.pointer);
         else if (data.word) {
           words.push(new Int32Array(data.word.buffer, data.word.at, 1));
           stops ||= data.word.stops;
@@ -1558,7 +1561,7 @@ export async function boot(canvas, url, options = {}) {
     worker.postMessage({
       module, memory, stepped: !!options.stepped, mostWords,
       // where the tree's files are, for a module that reads them
-      files: new URL(options.files ?? '..', import.meta.url).href,
+      files: new URL(options.files ?? '../..', import.meta.url).href,
     });
     for (const of of ['app', 'pane']) {
       layer(of).told = (by, ms) => send({ timed: { layer: of, by, ms } });
@@ -1602,88 +1605,30 @@ export async function boot(canvas, url, options = {}) {
     };
   }
 
-  // The canvas has a device pixel for each pixel of the screen it
-  // covers, and the module is told its size in CSS's pixels. Returns
-  // what it is told: its width, its height, and the pixels to one of
-  // CSS's.
+  // The app is told its size in the place's own measure, and how many
+  // of the screen's pixels there are to one of that.
   function sized() {
-    const scale = window.devicePixelRatio || 1;
-    const w = Math.max(1, canvas.clientWidth);
-    const h = Math.max(1, canvas.clientHeight);
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    return [w, h, canvas.width / w];
+    const [w, h, scale] = place.size();
+    pixels = [Math.max(1, Math.round(w * scale)),
+              Math.max(1, Math.round(h * scale))];
+    return [w, h, scale];
   }
   app.resize(...sized());
   await app.init();
-  new ResizeObserver(() => app.resize(...sized())).observe(canvas);
 
-  const pointer = (what) => (e) => {
-    const box = canvas.getBoundingClientRect();
-    app.pointer(what, e.clientX - box.left, e.clientY - box.top, e.button);
-  };
-  canvas.addEventListener('pointermove', pointer(0));
-  // a button or a key that goes down is when a page may first be
-  // heard; and of a finger, when it is lifted
-  canvas.addEventListener('pointerdown', () => sound?.wake());
-  canvas.addEventListener('pointerup', () => sound?.wake());
-  window.addEventListener('keydown', () => sound?.wake());
-  canvas.addEventListener('pointerdown', pointer(1));
-  canvas.addEventListener('pointerup', pointer(2));
-  // a button that went down on the app comes up to it, wherever the
-  // pointer is by then; and the right button is the app's as the left
-  // is, with no menu of the browser's
-  canvas.addEventListener('pointerdown',
-                          (e) => canvas.setPointerCapture(e.pointerId));
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  // and so is the middle one, which a browser may scroll by
-  canvas.addEventListener('mousedown', (e) => {
-    if (e.button === 1) e.preventDefault();
-  });
-  canvas.addEventListener('wheel', (e) => {
-    // a line of the wheel is some sixteen pixels
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-    app.wheel(e.deltaX * unit, e.deltaY * unit);
-    e.preventDefault();
-  }, { passive: false });
-  window.addEventListener('keydown', (e) => {
-    const key = KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
-    if (!key) return;
-    if ((e.ctrlKey || e.metaKey) && !COMMANDS.has(e.key)) {
-      // the browser's, but for what the app is told as it goes by: a
-      // copy, a cut and a paste come to it another way as well
-      if ('cxv'.includes(e.key)) app.key(key, mods(e));
-      return;
-    }
-    if (e.altKey) return;
-    down.add(key);
-    app.key(key, mods(e));
-    e.preventDefault();
-  });
-  // A key that the app was told of as down is told as up: when it comes
-  // up, and when the window is left, since it may come up unseen.
-  const down = new Set();
-  window.addEventListener('keyup', (e) => {
-    const key = KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
-    if (down.delete(key)) app.keyUp(key, mods(e));
-  });
-  window.addEventListener('blur', () => {
-    for (const key of down) app.keyUp(key, 0);
-    down.clear();
-  });
-  // a copy or a cut takes what the app last offered; a paste is the
-  // app's to put where it will
-  const copy = (e) => {
-    if (!offered) return;
-    e.clipboardData.setData('text/plain', offered);
-    e.preventDefault();
-  };
-  document.addEventListener('copy', copy);
-  document.addEventListener('cut', copy);
-  document.addEventListener('paste', (e) => {
-    const text = e.clipboardData.getData('text/plain');
-    if (text) app.paste(text);
-    e.preventDefault();
+  // What happens at the place is the app's to be told.
+  place.listen({
+    resized: () => app.resize(...sized()),
+    pointer: (...what) => app.pointer(...what),
+    key: (key, held) => app.key(key, held),
+    keyUp: (key, held) => app.keyUp(key, held),
+    wheel: (dx, dy) => app.wheel(dx, dy),
+    // a paste is the app's to put where it will
+    paste: (text) => app.paste(text),
+    // a copy or a cut takes what the app last offered
+    offered: () => offered,
+    woke: () => sound?.wake(),
+    hidden: (is) => sound?.hide(is),
   });
 
   if (options.stepped) {
@@ -1693,6 +1638,7 @@ export async function boot(canvas, url, options = {}) {
     };
   } else {
     const frame = (t) => {
+      if (state.stopped) return;
       app.frame(t);
       if (state.stopped) return;
       // with no screen to show a frame on, nothing holds the next one
@@ -1700,11 +1646,10 @@ export async function boot(canvas, url, options = {}) {
       // for, or what an app asks of the GPU each frame would pile up,
       // and what it asks to read would never come
       if (options.headless) {
-        device.queue.onSubmittedWorkDone()
-          .then(() => requestAnimationFrame(frame));
-      } else requestAnimationFrame(frame);
+        device.queue.onSubmittedWorkDone().then(() => place.frame(frame));
+      } else place.frame(frame);
     };
-    requestAnimationFrame(frame);
+    place.frame(frame);
   }
   // for a test: what the app would be sent
   // a layer given shaders as a module gives them, for a test

@@ -50,7 +50,11 @@
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
-#   the frames of what the page sends it (tests/beeps.js).
+#   the frames of what the page sends it (tests/beeps.js);
+# - and where the host with a window and no browser has its packages
+#   (host/node-sdl/) and there is a screen, the apps are run there, in
+#   a window that is never shown and with nothing heard
+#   (tests/window.mjs).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -439,4 +443,28 @@ and draws as it did when the GPU refuses one"
 frames in the device's thread, of what the page sends it, within 1"
 else
   echo "no browser here: the shaders were not given to one's compiler"
+fi
+
+# a window with no browser (host/node-sdl/), where its packages are
+# installed and there is a screen to open one on: never shown, and with
+# nothing heard
+if [ -d host/node-sdl/node_modules/@kmamal/sdl ] \
+  && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  # the apps it runs, each with its shaders: the tests above built some
+  # of them for no host
+  for app in apps/demos games/tailwind apps/galaxy; do
+    node tools/run.mjs out/schwac.wasm "$app.schwa" \
+      "out/$(basename "$app").wasm" wgsl > /dev/null
+  done
+  node tools/run.mjs out/schwac.wasm apps/console.schwa \
+    out/console-shaded.wasm wgsl > /dev/null
+  said="$(node tests/window.mjs 2>&1)" || true
+  if ! echo "$said" | grep -q "^a window with no browser runs the apps"; then
+    echo "$said" | grep -v "^Warning: max" | head -8
+    exit 1
+  fi
+  echo "$said" | grep "^a window with no browser"
+else
+  echo "no window was tried: host/node-sdl has no packages installed, \
+or there is no screen"
 fi

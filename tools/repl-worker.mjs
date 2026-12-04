@@ -18,7 +18,7 @@
 // answers each with { say: line } for every line to write, and then
 // { done }.
 import { parentPort, workerData } from 'node:worker_threads';
-import { nodeImports, nodeMemory } from '../host/node.mjs';
+import { nodeImports, nodeMemory } from '../host/node/node.mjs';
 import { chezSession, schwaSession } from './session.mjs';
 
 const { libraries, chez } = workerData;

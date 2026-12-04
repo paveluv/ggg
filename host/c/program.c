@@ -1,9 +1,9 @@
-/* host/program.c - the host of a command-line program that is built to
+/* host/c/program.c - the host of a command-line program that is built to
  * run with no engine: the program's module is made into C (wabt's
  * wasm2c, as the module "program"), and that C is compiled with this
  * file into one binary. ./build schwac-native makes the compiler so.
  *
- * It provides what host/node.mjs does of the groups "host", "args" and
+ * It provides what host/node/node.mjs does of the groups "host", "args" and
  * "file" of ggg/host.schwa, as far as the compiler asks: a log, the
  * arguments, a file's size, and reading and writing one. The program's
  * "main" is called once, and what it returns is the status. A trap is

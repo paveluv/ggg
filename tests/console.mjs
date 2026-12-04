@@ -4,7 +4,7 @@
 //
 //   node tests/console.mjs out/console.wasm
 //
-// The host here is Node's, with the session's own (host/ggg-session.js),
+// The host here is Node's, with the session's own (host/js/ggg-session.js),
 // the same that a browser's worker has. The GPU and the fonts are
 // stand-ins: a frame is counted, and every glyph is 8 pixels wide. What
 // the session draws is counted too, and its first record's place read.
@@ -13,8 +13,8 @@
 // statement waits, and this thread goes on with its keys.
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { nodeImports, nodeMemory } from '../host/node.mjs';
-import { session } from '../host/ggg-session.js';
+import { nodeImports, nodeMemory } from '../host/node/node.mjs';
+import { session } from '../host/js/ggg-session.js';
 
 const fail = (said) => { console.log(`FAIL ${said}`); process.exit(1); };
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));

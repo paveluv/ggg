@@ -1,4 +1,4 @@
-// host/ggg-sound.js - a module's sound side, in a browser: an instance of
+// host/web/ggg-sound.js - a module's sound side, in a browser: an instance of
 // the module of its own, with a memory of its own, in the thread that
 // the sound device calls (ggg/sound.schwa). The device asks it for
 // frames, 128 at a time, and plays what it makes; the page sends it the
@@ -87,7 +87,7 @@ export function soundOf(bytes, { stopped, log } = {}) {
 
 if (typeof AudioWorkletGlobalScope !== 'undefined') {
   // Returns the memory that a module asks to be given, or undefined if
-  // it makes its own (host/ggg.js): the pages are in a section named
+  // it makes its own (host/js/ggg.js): the pages are in a section named
   // "memory", in digits.
   const memoryOf = (module) => {
     const [section] = WebAssembly.Module.customSections(module, 'memory');

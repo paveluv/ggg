@@ -18,7 +18,7 @@
 // writes nothing out by itself. A change is worth having if it helps
 // one and hurts none.
 import { readFileSync } from 'node:fs';
-import { nodeImports } from '../host/node.mjs';
+import { nodeImports } from '../host/node/node.mjs';
 
 const path = process.argv[2];
 const frames = Number(process.argv[3] ?? 6000);

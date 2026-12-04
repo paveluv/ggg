@@ -493,7 +493,7 @@ for (const file of files) {
     continue;
   }
   // the shaders, one after another, each begun by what a host is to
-  // know of it (host/ggg.js)
+  // know of it (host/js/ggg.js)
   const parts = new TextDecoder().decode(section)
     .split(/^(?=\/\/! shader )/m).filter((part) => part.trim());
   const lines = [];

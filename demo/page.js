@@ -1,0 +1,166 @@
+// host/web/page.js - a browser's page as a place for a module: what the
+// host in JavaScript (ggg.js) asks of wherever it runs, as a page has
+// it. A canvas to draw frames on, by the browser's WebGPU; the canvas's
+// size; the keys, the pointer and the wheel, as the browser's events
+// tell them; a copy, a cut and a paste; the browser's own time for a
+// frame; and the sound, in the thread that the browser has for a sound
+// device (ggg-sound.js).
+
+import { soundOf } from './ggg-sound.js';
+
+// The keys that have a code of their own (ggg/shell.schwa); any other key
+// that types one character is that character.
+const KEYS = {
+  ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4,
+  Home: 5, End: 6, Backspace: 8, Tab: 9, PageUp: 11, PageDown: 12,
+  Enter: 13, Escape: 27, ' ': 32, Delete: 127,
+};
+
+// What a key went down with, a bit each (ggg/shell.schwa).
+const mods = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0)
+  | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+
+// The keys that an app has though Control or Command is held: the rest
+// of those are the browser's, as a new tab is, or come by another way,
+// as a paste does.
+const COMMANDS = new Set([
+  'a', 'g', 'z', 'y', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  'Home', 'End', 'Backspace', 'Delete', 'Enter',
+]);
+
+// Returns the page as a place, with frames drawn on `canvas`.
+export function page(canvas) {
+  return {
+    gpu: navigator.gpu,
+
+    surface(device, usage) {
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      const context = canvas.getContext('webgpu');
+      context.configure({ device, format, alphaMode: 'opaque', usage });
+      return { format, texture: () => context.getCurrentTexture() };
+    },
+
+    // The canvas has a device pixel for each pixel of the screen it
+    // covers, and the module is told its size in CSS's pixels.
+    size() {
+      const scale = window.devicePixelRatio || 1;
+      const w = Math.max(1, canvas.clientWidth);
+      const h = Math.max(1, canvas.clientHeight);
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      return [w, h, canvas.width / w];
+    },
+
+    frame: (f) => requestAnimationFrame(f),
+
+    listen(to) {
+      new ResizeObserver(() => to.resized()).observe(canvas);
+      document.addEventListener('visibilitychange',
+                                () => to.hidden(document.hidden));
+
+      const pointer = (what) => (e) => {
+        const box = canvas.getBoundingClientRect();
+        to.pointer(what, e.clientX - box.left, e.clientY - box.top, e.button);
+      };
+      canvas.addEventListener('pointermove', pointer(0));
+      // a button or a key that goes down is when a page may first be
+      // heard; and of a finger, when it is lifted
+      canvas.addEventListener('pointerdown', () => to.woke());
+      canvas.addEventListener('pointerup', () => to.woke());
+      window.addEventListener('keydown', () => to.woke());
+      canvas.addEventListener('pointerdown', pointer(1));
+      canvas.addEventListener('pointerup', pointer(2));
+      // a button that went down on the app comes up to it, wherever the
+      // pointer is by then; and the right button is the app's as the
+      // left is, with no menu of the browser's
+      canvas.addEventListener('pointerdown',
+                              (e) => canvas.setPointerCapture(e.pointerId));
+      canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+      // and so is the middle one, which a browser may scroll by
+      canvas.addEventListener('mousedown', (e) => {
+        if (e.button === 1) e.preventDefault();
+      });
+      canvas.addEventListener('wheel', (e) => {
+        // a line of the wheel is some sixteen pixels
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+        to.wheel(e.deltaX * unit, e.deltaY * unit);
+        e.preventDefault();
+      }, { passive: false });
+
+      const coded = (e) =>
+        KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
+      // A key that the app was told of as down is told as up: when it
+      // comes up, and when the window is left, since it may come up
+      // unseen.
+      const down = new Set();
+      window.addEventListener('keydown', (e) => {
+        const key = coded(e);
+        if (!key) return;
+        if ((e.ctrlKey || e.metaKey) && !COMMANDS.has(e.key)) {
+          // the browser's, but for what the app is told as it goes by:
+          // a copy, a cut and a paste come to it another way as well
+          if ('cxv'.includes(e.key)) to.key(key, mods(e));
+          return;
+        }
+        if (e.altKey) return;
+        down.add(key);
+        to.key(key, mods(e));
+        e.preventDefault();
+      });
+      window.addEventListener('keyup', (e) => {
+        const key = coded(e);
+        if (down.delete(key)) to.keyUp(key, mods(e));
+      });
+      window.addEventListener('blur', () => {
+        for (const key of down) to.keyUp(key, 0);
+        down.clear();
+      });
+
+      // a copy or a cut takes what the app last offered; a paste is the
+      // app's to put where it will
+      const copy = (e) => {
+        const offered = to.offered();
+        if (!offered) return;
+        e.clipboardData.setData('text/plain', offered);
+        e.preventDefault();
+      };
+      document.addEventListener('copy', copy);
+      document.addEventListener('cut', copy);
+      document.addEventListener('paste', (e) => {
+        const text = e.clipboardData.getData('text/plain');
+        if (text) to.paste(text);
+        e.preventDefault();
+      });
+    },
+
+    cursor(shown) {
+      canvas.style.cursor = shown ? '' : 'none';
+    },
+
+    // the page goes to another app, as it is otherwise
+    open(name) {
+      const query = new URLSearchParams(location.search);
+      query.set('app', name);
+      location.search = query.toString();
+    },
+
+    // nothing is heard until a key or a button is pressed, or of a page
+    // that is hidden: a browser's rule, and the first is why it is told
+    // of those (woke)
+    sound: soundOf,
+
+    async picture(url) {
+      const got = await fetch(url);
+      if (!got.ok) throw new Error(`${got.status}`);
+      const picture = await createImageBitmap(
+        await got.blob(), { premultiplyAlpha: 'premultiply' });
+      const { width, height } = picture;
+      return {
+        width, height,
+        onto: (device, texture) => device.queue.copyExternalImageToTexture(
+          { source: picture }, { texture, premultipliedAlpha: true },
+          [width, height]),
+      };
+    },
+  };
+}

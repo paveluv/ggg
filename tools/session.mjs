@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { nodeInstance } from '../host/node.mjs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 // How many brackets of a text are still open, strings, characters and
 // comments aside, and whether it has anything but space and comments.

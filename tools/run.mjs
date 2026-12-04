@@ -9,7 +9,7 @@
 // exits with 70. A trap says which functions it was in, the innermost
 // first, by the names that the module has for them.
 import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node.mjs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 const [path, ...args] = process.argv.slice(2);
 if (!path) {

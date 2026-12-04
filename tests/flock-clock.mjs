@@ -2,7 +2,7 @@
 // at different refresh rates should issue the same flight steps.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node.mjs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 function clock() {

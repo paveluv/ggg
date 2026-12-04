@@ -1,5 +1,5 @@
 // tests/beeps.js - apps/beeps.schwa in a browser, heard by nobody: the
-// host's part of sound (host/ggg-sound.js). No device is asked for
+// host's part of sound (host/web/ggg-sound.js). No device is asked for
 // until a key goes down; the key's own sound is then made, in the
 // device's thread, of the record that the page sent there; eight
 // voices that are each as loud as a wave can be come out within 1; and

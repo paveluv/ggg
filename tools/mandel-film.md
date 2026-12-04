@@ -8,7 +8,7 @@ console in a browser and see that it does there what the film shows.
 python3 -m http.server 8417
 ```
 
-Then open `http://localhost:8417/host/?app=console`.
+Then open `http://localhost:8417/host/web/?app=console`.
 
 Paste a block at the prompt and press Return: a paste goes in as it
 is, its lines and all, and nothing runs until Return. Each block is one

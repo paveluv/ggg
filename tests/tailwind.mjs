@@ -19,7 +19,7 @@
 // under the machine, each of the three comes with its own ways, and is
 // shot down in some game of the many.
 import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node.mjs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 const fail = (why) => {
   console.log(`FAIL Tailwind: ${why}`);

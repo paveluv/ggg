@@ -1,4 +1,4 @@
-// host/isolate.js - a service worker that serves its site's own pages as
+// host/web/isolate.js - a service worker that serves its site's own pages as
 // isolated from other sites, which a page must be before it may share
 // memory between threads. A server says so with two headers; where the
 // server can't be told to, as GitHub Pages can't, this worker adds them

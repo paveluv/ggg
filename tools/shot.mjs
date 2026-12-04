@@ -66,7 +66,7 @@ const film = option('film', null);
 const fps = Number(option('fps', 60));
 const app = args[0] ?? 'fireflies';
 const png = args[1] ?? `out/${app}.png`;
-const home = `host/index.html?app=${app}&headless${film ? '&stepped' : ''}`;
+const home = `host/web/index.html?app=${app}&headless${film ? '&stepped' : ''}`;
 
 const sleep = (t) => new Promise((done) => setTimeout(done, t));
 

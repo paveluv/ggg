@@ -24,33 +24,103 @@ Schevana's Fireflies, ported.
 
 ## Running
 
-It needs Node and Chez Scheme 10 to build, and a browser with WebGPU to
-run. The compiler is a program that Node runs, as the tests and the
-programs for the command line are; Chez builds it the first time, and
-again when its sources change. Node's engine must have the WebAssembly
-that the compiler and the tests use: Node 26 does, and Node 20 doesn't
-(it has no `try_table`).
+Two things are needed to build, and one of two to run: a browser, or
+Node again.
+
+### To build
+
+Chez Scheme 10 and Node 26. The compiler is written in schwa
+(`schwa/`), and what is built of it is a module of WebAssembly,
+`out/schwac.wasm`, as an app is. Chez builds that module: the first
+time, and again when its sources change. Node runs it: a module needs
+an engine to run in, and `./build` has the compiler build every app
+and game under Node, where the tests and the programs of the command
+line run too. So Node is needed though nothing that is built is
+JavaScript. Node's engine must have the WebAssembly that the compiler
+and the tests use: Node 26 does, and Node 20, which is what Debian 13
+has by apt, doesn't (it has no `try_table`).
+
+On Debian and Ubuntu, Chez is apt's own, where that is Chez 10, as
+Debian 13's is; and Node 26 is NodeSource's package, which their script
+has apt take in place of its own:
+
+```bash
+sudo apt install chezscheme curl
+curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
+sudo apt install nodejs
+```
+
+Or Node as nodejs.org has it built, with no package: a file of
+`https://nodejs.org/dist/latest-v26.x/` unpacked anywhere, and its
+`bin` on the path ahead of apt's. On a Mac, `brew install chezscheme
+node`; Homebrew names Chez `chez`, and `./build` calls it `scheme`, so
+it wants a link of that name. That much is known of a Mac, and no
+more: what is said here was tried on Linux.
+
+`node --version` is then to say 26 or later, and:
 
 ```bash
 ./build                      # the apps and the games, into out/
 ./build wat fireflies        # one of them as text too: out/fireflies.wat
-python3 -m http.server 8417  # any static server, at the tree's root
 ```
 
 The compiler's module is not kept in the tree: Chez makes it wherever
 the tree is built. `./build schwac-native` makes the compiler a binary
 of the machine's own too, `out/schwac-native`, which runs with no
 engine: wabt's `wasm2c` writes the module as C, and a C compiler makes
-that and the program's host (`host/program.c`) one file, of a third of
+that and the program's host (`host/c/program.c`) one file, of a third of
 a megabyte. It needs wabt 1.0.37 or later and says how to have it where
 it isn't found. It builds a module three times as fast as the compiler
 under Node does, and nothing in the tree uses it: `./build` runs the
 module.
 
-Then open `http://localhost:8417/host/`. The page opens on the
+### To run in a browser
+
+One with WebGPU, and any server of static files at the tree's root:
+
+```bash
+python3 -m http.server 8417
+```
+
+Then open `http://localhost:8417/host/web/`. The page opens on the
 directory of the demos, which is an app itself (`apps/demos.schwa`): a
 click on a card, or Return, opens that demo, and the browser's Back
 comes back. `?app=name` opens a module straight away.
+
+### To run in a window, with no browser
+
+Node again, which runs an app as it runs the compiler; three packages
+of npm's, which give it a window, the GPU and the glyphs of a font;
+and a driver of the GPU's for Vulkan, which is Mesa's where the card's
+maker has none installed. With the apps built:
+
+```bash
+sudo apt install libvulkan1 mesa-vulkan-drivers
+(cd host/node-sdl && npm install)
+node host/node-sdl/run.mjs
+```
+
+The second line is to be run once: it fetches the packages, SDL and
+Dawn among them as they come built, into `host/node-sdl/node_modules`,
+some 90 megabytes. The third opens the directory of the demos in a
+window, and a name after it opens that module straight away:
+
+```bash
+node host/node-sdl/run.mjs tailwind
+```
+
+Alt and the left arrow is the browser's Back there, and F11 has the
+window fill the screen. An app is as large in the window as in a page,
+by the desktop's own scale, and is heard from the start. On a Mac the
+packages are the same and the driver is there; that was not tried.
+[host/README.md](host/README.md) has the rest: the options, what is
+known of this way and what is not, and the other ways of running a
+module.
+
+### The demos
+
+What follows says `?app=name`, as a page is asked for a module; a
+window is asked by the name alone.
 
 `?app=console` is a session at a screen: schwa typed a statement at a
 time, built by the compiler, which is in the app, and run as it is
@@ -158,7 +228,7 @@ its 48 threads, two to a core, are no faster than 32. An app that runs
 threads needs a page
 that is isolated from other sites, which a server says with two
 headers; where it doesn't, as this one and GitHub Pages don't, the page
-has a service worker add them, and loads itself again (`host/isolate.js`).
+has a service worker add them, and loads itself again (`host/web/isolate.js`).
 
 `?app=boids` is starlings over a lake at dusk, four thousand of them
 and up to sixty-five thousand, every bird steered and drawn by the GPU:
@@ -345,14 +415,21 @@ node tools/bench.mjs out/fireflies.wasm
   session at a screen, with
   the compiler in it; and Demos, the directory of them, which is what
   the page shows first. A demo is added to it as a row of its table.
-- `host/`: the hosts, the only code that isn't WebAssembly: the
-  browser's (`ggg.js`; `ggg-thread.js` for a thread of a module;
-  `ggg-app.js` for a module that runs in a thread of its own, with
-  `ggg-font.js`, its glyphs, and `ggg-session.js`, the host of a
-  session; `ggg-sound.js` for a module's sound, in the thread that a
-  browser has for a sound device), Node's for what needs no screen (`node.mjs`,
-  `node-thread.mjs`), and a command-line program's where it is made a
-  binary (`program.c`).
+- `host/`: the hosts, the only code that isn't WebAssembly, a folder
+  for each and folders for what several share. `js/`: what a host in
+  JavaScript does, in a browser or under Node with a window (`ggg.js`,
+  which is given a place to run at; `ggg-thread.js` for a thread of a
+  module; `ggg-app.js` for a module that runs in a thread of its own,
+  with `ggg-font.js`, its glyphs, and `ggg-session.js`, the host of a
+  session). `web/`: a browser's page as that place (`page.js`), with
+  `ggg-sound.js` for a module's sound, in the thread that a browser's
+  sound device calls. `node-sdl/`: a window under Node as that place,
+  with no browser: `node host/node-sdl/run.mjs tailwind`. `node/`:
+  Node's, for what needs no screen. `c/`: a command-line program's,
+  where it is made a binary. [host/README.md](host/README.md) is the
+  guide to every way of running a module, with what each needs
+  installed, and to the ways that are planned: a program of Linux's
+  or a Mac's own, an iPhone's app and an Android's.
 - `demo/`: a built copy of the host's page and the modules, to serve,
   with the libraries' sources, which the console's compiler reads.
 - `tests/`, `tools/`.
@@ -472,7 +549,7 @@ leave room between them.
 - **100 and up**: kits, the libraries for apps to build on.
 - **none**: the top files of modules: apps, games and tests.
 
-Below them all is the host, `host/ggg.js`. It gives the module a log,
+Below them all is the host, `host/js/ggg.js`. It gives the module a log,
 the time, threads, the GPU and fonts, a device to be heard by, and a
 way to leave for another app; and it calls the module's `resize`,
 `init`, `frame`, `pointer` and `key`. The rule is about names, and a
@@ -1042,10 +1119,10 @@ a desktop's will be: an app with the compiler in it, which calls
 `session-begin` and `session-statement` as its own functions, and
 reads the compiler's records for what it shows of the session's
 definitions. The app is interruptible, so the browser's host runs it
-in a thread of its own (`host/ggg-app.js`): the page's thread has the
+in a thread of its own (`host/js/ggg-app.js`): the page's thread has the
 GPU and the keys, sends what happens, and draws each frame that comes
 back, its records as the app wrote them. The app can't make a module
-or call into one, so that is its host's (`host/ggg-session.js`, the
+or call into one, so that is its host's (`host/js/ggg-session.js`, the
 group "session"): handed what the compiler answered, it makes the
 pieces, runs what is to run, and tells the app each line that comes
 of it. The compiler reads the libraries from the tree that the page
@@ -1702,11 +1779,15 @@ alone does that itself. So a desktop will mix its windows, with a
 volume each, and add sounds of its own; none of that is built.
 
 **The host** has the device and knows nothing of what is heard
-(`host/ggg-sound.js`): it makes the sound side of the module's bytes,
-asks it for 128 frames at a time, and sends it the records. A browser
-lets a page be heard only once a key or a button has been pressed, so
-the device is asked for then; and a page that is hidden is not heard.
-Node has no device, and a module is both of its own sides there: so
+(`host/web/ggg-sound.js`): it makes the sound side of the module's
+bytes, asks it for 128 frames at a time, and sends it the records. A
+browser lets a page be heard only once a key or a button has been
+pressed, so the device is asked for then; and a page that is hidden is
+not heard. A window under Node is heard from the start
+(`host/node-sdl/sound.mjs`): SDL's device plays a queue, which the
+window's thread keeps some 45 milliseconds full.
+Node with no screen has no device, and a module is both of its own
+sides there: so
 sound is tested as numbers, exactly (`tests/sound.schwa`: a pitch is
 how often a wave rises through 0, and a sound that is over is zeros).
 And a game is played there for what it says: `tests/fireflies.mjs`
@@ -1760,7 +1841,7 @@ its memory, a divide by zero, an `unreachable`, a call of no function,
 or when it throws what nothing in it catches. WebAssembly unwinds it
 there, and what it was at is half done.
 
-- In a browser, the host (`host/ggg.js`) doesn't call an app again
+- In a browser, the host (`host/js/ggg.js`) doesn't call an app again
   once it has stopped, in a frame, at a key or the pointer, or in one
   of its threads, and the page says so over its last frame, with why:
   `fireflies stopped: memory access out of bounds`. An app that stops
