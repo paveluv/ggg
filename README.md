@@ -121,32 +121,47 @@ rules is from: Reynolds' three, with what was measured of starlings
 since, and the models that were held to that. Its functions are of
 numbers alone, so the same ones run in a shader for the birds on the
 screen and on the CPU for a test, `tests/flock.mjs`, which measures a
-flock of five hundred against the field:
+flock of 512 birds. After a minute, 289 are in the largest component
+connected by gaps under 3 m. The first six measurements describe that
+component. Turn rate uses all 512 birds over the last 40 seconds.
+The alarm wave comes from a separate falcon pass.
 
-| | the model | the field |
+| | the model | field comparison |
 | --- | --- | --- |
-| a bird's nearest neighbour | 1.09 m | 0.68 to 1.51 m |
-| birds within its reach | 6.4 | 6.5 |
-| how alike the headings are | 0.97 | 0.89 to 0.998 |
-| the spread of speeds | 1.0 m/s | about 2 |
-| width, and length, to thickness | 2.6, 5.1 | 2.8, 5.6 |
-| how much of a bird's way is up or down | 0.16 | 0.13 (a flock's) |
-| how fast a bird turns | 14 degrees a second | 9 (pigeons' flocks) |
-| a wave of alarm crosses it at | 7.7 m/s | 13, from 3.7 to 25 |
+| mean nearest-neighbour distance | 0.96 m | 0.68 to 1.51 m |
+| mean number of visible partners selected | 7.0 | 6 to 7 inferred |
+| polarization | 0.998 | 0.89 to 0.998 |
+| standard deviation of speeds | 0.93 m/s | about 2 m/s |
+| width and length to thickness | 2.1, 6.6 (axis extents) | 2.8, 5.6 |
+| vertical fraction of flock velocity | 0.061 | 0.13 |
+| individual turn rate | 9.1 degrees a second | 9 in pigeon flocks |
+| alarm wave speed | 10.6 m/s (roll onset) | 13 m/s (optical wave) |
 
-These are of the largest flock that the five hundred are in after a
-minute, which has about three quarters of them: the rest have parted
-from it. A turn that the birds at one side begin is taken up by the
-whole of such a flock; the test times it across at 5 m/s, coarsely, a
-flock of five hundred being crossed in a second or two (10 to 20 in
-the field).
+Each bird avoids the closest body in any direction and steers with up to
+seven visible neighbours within 3 m. It rolls into turns with finite
+lift and roll rate. When a falcon approaches, some birds make level turns
+and others dive. Birds can copy a visible neighbour's escape and have
+time to recover. The app advances at 60 physics steps per simulated second.
+
+In the controlled turn test, five adjacent birds at a tip start a turn.
+Each follower's radial acceleration is compared with its own unforced
+flight. Across two tips in each of three flock sizes, the fraction
+matching the initiating pulse improved at three tips and fell at three.
+Neither version qualified for a flock-wide propagation speed. The
+[model review](apps/boids/model-review.md) records the paired results.
+
+To repeat the comparison, keep a copy of the old CPU flock module and
+run the following from the root. This tests 256, 512 and 768 birds.
+
+```sh
+node tools/run.mjs out/schwac.wasm tests/flock.schwa out/flock.wasm
+node tests/flock.mjs out/flock.wasm --compare old-flock.wasm
+```
 
 Nothing holds the birds to one flock. Many birds begin as several
 flocks, of seven hundred or so, each with its own place, height and
-way; they part where a turn is not taken up by all, and meet again.
-The more birds are about a bird, the more room it takes, as the large
-flocks of the field are the sparse ones: a great flock is a veil that
-the sky shows through, and not a black cloud.
+way. They part where a turn is not taken up by all, and meet again.
+The same repulsion curve applies at every flock size.
 
 What makes a flock turn, wander and sway is partly the papers' and
 partly this app's: a few birds at an edge begin a turn now and then,

@@ -3,21 +3,26 @@
 // what they give is held to what was measured of starlings in the
 // field.
 //
-//   node tests/flock.mjs out/flock.wasm [--say]
+//   node tests/flock.mjs out/flock.wasm [--say] [--compare old-flock.wasm]
 //
 // The field's numbers are from Ballerini et al. 2008 (ten flocks over
 // Rome: how far a bird's nearest neighbour is, the flocks' shapes and
 // how they lie), Cavagna et al. 2010 and Bialek et al. 2014 (how alike
 // the birds' headings are, and their speeds), and Procaccini et al.
 // 2011, by way of Hemelrijk et al. 2015 (how fast a wave of alarm
-// crosses a flock). --say prints what was measured and checks nothing.
+// crosses a flock). --say prints the measurements and skips their bounds.
 
 import { readFileSync } from 'node:fs';
+import {
+  pulseResponse, rankSpeed, settled, turnExperiment,
+} from './flock-turn.mjs';
+
+import { flightChecks, attackPass, spacingTrial } from './flock-flight.mjs';
 
 const say = process.argv.includes('--say');
 const file = process.argv[2] ?? 'out/flock.wasm';
-const { exports: x } = new WebAssembly.Instance(
-  new WebAssembly.Module(readFileSync(file)), {});
+const model = new WebAssembly.Module(readFileSync(file));
+const { exports: x } = new WebAssembly.Instance(model, {});
 
 const N = 512;
 const DT = 1 / 60;
@@ -65,13 +70,14 @@ function axes(c) {
 // by being within three metres of one another. Nothing holds the birds
 // to one flock, and a flock may have parted.
 function largest(f) {
-  const of = Array.from({ length: N }, (_, i) => i);
+  const n = f.length / WORDS;
+  const of = Array.from({ length: n }, (_, i) => i);
   const top = (i) => {
     while (of[i] !== i) i = of[i] = of[of[i]];
     return i;
   };
-  for (let i = 0; i < N; i++) {
-    for (let j = i + 1; j < N; j++) {
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
       if (Math.hypot(f[j * WORDS] - f[i * WORDS],
                      f[j * WORDS + 1] - f[i * WORDS + 1],
                      f[j * WORDS + 2] - f[i * WORDS + 2]) < 3) {
@@ -80,7 +86,7 @@ function largest(f) {
     }
   }
   const groups = new Map();
-  for (let i = 0; i < N; i++) {
+  for (let i = 0; i < n; i++) {
     const t = top(i);
     groups.set(t, [...(groups.get(t) ?? []), i]);
   }
@@ -94,6 +100,7 @@ function measure() {
   const flock = largest(f);
   const n = flock.length;
   let nearest = 0, within = 0;
+  const spacings = [], meanV = [0, 0, 0];
   const head = [0, 0, 0], mid = [0, 0, 0];
   const speeds = [];
   for (const i of flock) {
@@ -107,11 +114,13 @@ function measure() {
       if (d < best) best = d;
       if (d < f[at + 7]) count++;
     }
+    spacings.push(best);
     nearest += best / n;
-    within += count / n;
+    within += (x.neighbours ? f[at + 7] : count) / n;
     const s = Math.hypot(f[at + 4], f[at + 5], f[at + 6]);
     speeds.push(s);
     for (let k = 0; k < 3; k++) {
+      meanV[k] += f[at + 4 + k] / n;
       head[k] += f[at + 4 + k] / s / n;
       mid[k] += f[at + k] / n;
     }
@@ -129,9 +138,37 @@ function measure() {
     }
   }
   const [thin, middling, long] = axes(c);
+  // Approximate depth beneath the convex envelope with support planes.
+  // This can bridge concavities. Quantiles keep edge/core groups comparable.
+  const depth = new Float64Array(n).fill(Infinity);
+  for (let k = 0; k < 96; k++) {
+    const y = 2 * (k + 0.5) / 96 - 1, r = Math.sqrt(1 - y * y);
+    const angle = k * Math.PI * (3 - Math.sqrt(5));
+    const a = r * Math.cos(angle), b = r * Math.sin(angle);
+    const projection = flock.map(i => a * f[16 * i] + y * f[16 * i + 1]
+                                  + b * f[16 * i + 2]);
+    const outer = Math.max(...projection);
+    projection.forEach((v, j) => { depth[j] = Math.min(depth[j], outer - v); });
+  }
+  const byDepth = Array.from(depth.keys()).sort((a, b) => depth[a] - depth[b]);
+  const fourth = Math.max(1, Math.floor(n / 4));
+  const meanSpacing = ids => ids.reduce((s, i) => s + spacings[i], 0)
+    / ids.length;
+  const sorted = [...spacings].sort((a, b) => a - b);
+  const span = ({ axis }) => {
+    const v = flock.map(i =>
+      axis.reduce((a, w, k) => a + w * f[16 * i + k], 0));
+    return Math.max(...v) - Math.min(...v);
+  };
   return {
     whole: n / N,
     nearest, within, speed, spread,
+    spacing: [0.05, 0.5, 0.95].map(q => sorted[Math.floor(q * (n - 1))]),
+    close: spacings.filter(s => s < 0.38).length / n,
+    edge: meanSpacing(byDepth.slice(0, fourth)),
+    core: meanSpacing(byDepth.slice(-fourth)),
+    spans: [span(middling) / span(thin), span(long) / span(thin)],
+    vertical: Math.abs(meanV[1]) / Math.hypot(...meanV),
     alike: Math.hypot(...head),
     thin: thin.spread,
     wide: middling.spread / thin.spread,
@@ -156,13 +193,15 @@ function want(what, got, least, most, field) {
 // its heading turns.
 x.begin(N);
 run(20);
-let climbs = 0, turns = 0;
+let climbs = 0, turns = 0, clamped = 0;
 const headings = new Float32Array(N);
 for (let k = 0; k < 80; k++) {
   run(0.5);
   const f = birds();
   for (let i = 0; i < N; i++) {
     const v = [f[i * WORDS + 4], f[i * WORDS + 5], f[i * WORDS + 6]];
+    const speed = Math.hypot(...v);
+    if (speed < 5.00001 || speed > 17.99999) clamped++;
     climbs += Math.abs(v[1]) / Math.hypot(...v) / N / 80;
     const heading = Math.atan2(v[2], v[0]);
     if (k > 0) {
@@ -178,7 +217,7 @@ want('the part of the birds that the largest flock has', calm.whole,
      0.4, 1.0, 'flocks part and meet');
 want('a bird\'s nearest neighbour, m', calm.nearest, 0.6, 1.6,
      '0.68 to 1.51');
-want('birds within a bird\'s reach', calm.within, 5.0, 8.5,
+want('social partners per bird', calm.within, 5.0, 8.5,
      '6.5 that it heeds');
 want('how alike the headings are', calm.alike, 0.9, 1.0, '0.89 to 0.998');
 want('speed, m/s', calm.speed, 7.0, 15.0, '6.9 to 15.2');
@@ -191,79 +230,102 @@ want('how fast a bird turns, degrees a second', turns * 180 / Math.PI,
      2.0, 30.0,
      'pigeons: 9, and 15 with a falcon about');
 
-// A turn: the birds along one side of a flock turn 40 degrees
-// into it and keep to that, as the few that begin a turn in the field
-// do, and the rest are timed by when each has turned 12 degrees itself
-// and how far it is from that side. In the field a turn crosses a
-// flock at a steady 10 to 20 m/s (Attanasi et al. 2014).
+if (say) {
+  console.log('  nearest distance p05, median, p95 (m):',
+              calm.spacing.map(v => round(v)).join(', '));
+  console.log('  fraction closer than 0.38 m:', round(calm.close));
+  console.log('  edge and core spacing (m):', round(calm.edge),
+              round(calm.core));
+  console.log('  extents along covariance axes, ratios:',
+              calm.spans.map(v => round(v)).join(', '));
+  console.log('  absolute vertical fraction of flock velocity:',
+              round(calm.vertical));
+  console.log('  fraction of speed samples at a clamp:',
+              round(clamped / N / 80));
+}
+
+// One dissenting neighbour has 1/k of the influence it has on its own
+// when the other k-1 neighbours match the focal bird. Measuring spin
+// after one step isolates alignment from the ordinary flight forces.
+function spinFromOne(neighbours, angle) {
+  x.begin(1 + neighbours);
+  const f = new Float32Array(x.memory.buffer, x.birds(),
+                             (1 + neighbours) * WORDS);
+  for (let i = 0; i <= neighbours; i++) {
+    const j = i * WORDS;
+    f[j] = i ? 0.8 : 0;
+    f[j + 1] = 0;
+    f[j + 2] = 0.1 * i;
+    f[j + 4] = 10 * Math.cos(i === 1 ? angle : 0);
+    f[j + 5] = 0;
+    f[j + 6] = 10 * Math.sin(i === 1 ? angle : 0);
+    f[j + 7] = 2;
+  }
+  x.step(DT);
+  return -new Float32Array(x.memory.buffer, x.birds(), WORDS)[9];
+}
+const one = spinFromOne(1, 0.04);
+if (!(one > 0 && Math.abs(4 * spinFromOne(4, 0.04) / one - 1) < 1e-4 &&
+      one / Math.sin(0.04) > spinFromOne(1, 0.02) / Math.sin(0.02))) {
+  failed.push('alignment must weight each difference before averaging');
+}
+
+// A known delayed and attenuated vector pulse, and a known front at
+// 25 m/s, exercise the estimator even when real flocks fail its gates.
 {
-  const M = 512;
-  x.begin(M);
-  for (let k = 0; k < Math.round(6 / DT); k++) x.step(DT);
-  let f = new Float32Array(x.memory.buffer, x.birds(), M * WORDS);
-  const mid = [0, 0, 0], going = [0, 0, 0];
-  for (let i = 0; i < M; i++) {
-    for (let k = 0; k < 3; k++) {
-      mid[k] += f[i * WORDS + k] / M;
-      going[k] += f[i * WORDS + 4 + k] / M;
+  const pulse = Float64Array.of(1, 0, 0, 2, 1, 0, 1, 0, 0);
+  const trace = new Float64Array(30);
+  trace.set(pulse.map(v => v / 4), 12);
+  const r = pulseResponse(trace, pulse, DT);
+  const arrivals = Array.from({ length: 50 }, (_, i) =>
+    ({ lag: Math.cbrt((5 + i + 1) / 0.4) / 25 }));
+  if (!(Math.abs(r.lag - 4 * DT) < 1e-9 && r.overlap > 0.999 &&
+        Math.abs(r.peak - Math.sqrt(5) / 4) < 1e-9 &&
+        Math.abs(rankSpeed(arrivals, 5, 0.4) - 25) < 1e-9)) {
+    failed.push('failed to recover a known pulse delay, peak or front speed');
+  }
+}
+
+// With --compare, equilibrate the original model and replay those exact
+// birds and clocks under both laws, including two additional flock sizes.
+const compare = process.argv.indexOf('--compare');
+const reference = compare < 0 ? model
+  : new WebAssembly.Module(readFileSync(process.argv[compare + 1]));
+const laws = compare < 0 ? [['model', model]]
+  : [['old', reference], ['new', model]];
+const cases = [[512, 6, [40, -40, 4, 0]]];
+if (compare >= 0) cases.push([256, 8, [40, -40, 4]], [768, 12, [40, -40, 4]]);
+for (const [n, age, angles] of cases) {
+  const warmSteps = Math.round(age / DT);
+  const warm = settled(reference, n, warmSteps, DT);
+  const initial = new Float32Array(warm.memory.buffer, warm.birds(), n * WORDS);
+  const group = largest(initial);
+  for (const degrees of angles) {
+    for (const [label, module] of laws) {
+      const r = turnExperiment(module, initial, warmSteps, group, degrees, DT);
+      if (say || compare >= 0) {
+        const percent = v => (100 * v).toFixed(1) + '%';
+        const wave = r.speed === null ? 'no flock-wide fit'
+          : r.speed.toFixed(1) + ' m/s';
+        const retained = r.retained === null ? 'n/a' : percent(r.retained);
+        console.log(`${n} birds, ${degrees}° ${label}: `
+          + `${percent(r.turned)} turned, ${percent(r.coherent)} matched `
+          + `the pulse, late/early peak ${retained}, ${wave}`);
+      }
+      if (!say && module === model) {
+        if (degrees === 0 && (r.turned || r.coherent || r.speed !== null)) {
+          failed.push('turn experiment detected a wave in a sham replay');
+        }
+        const relayed = r.turned > 0 && r.coherent > 0 && r.retained > 0;
+        if (Math.abs(degrees) >= 40 && !relayed) {
+          failed.push(`no measurable relay for ${degrees}° in ${n} birds`);
+        }
+        if (degrees === 4 && r.turned >= 0.5) {
+          failed.push('a 4° perturbation triggered a majority 12° response');
+        }
+      }
     }
   }
-  const side = [-going[2], 0, going[0]];
-  const way = side.map((v) => v / Math.hypot(...side));
-  const far = new Float32Array(M), was = new Float32Array(M);
-  for (let i = 0; i < M; i++) {
-    far[i] = [0, 1, 2].reduce(
-      (a, k) => a + (f[i * WORDS + k] - mid[k]) * way[k], 0);
-    was[i] = Math.atan2(f[i * WORDS + 6], f[i * WORDS + 4]);
-  }
-  // the flock's side: where all but its last few birds are, since a
-  // few stray
-  const edge = [...far].sort((a, b) => a - b)[Math.floor(0.97 * M)];
-  const to = Math.atan2(going[2], going[0]) - 40 * Math.PI / 180;
-  const leads = [];
-  for (let i = 0; i < M; i++) if (far[i] >= edge - 3) leads.push(i);
-  const lead = () => {
-    for (const i of leads) {
-      const speed = Math.hypot(f[i * WORDS + 4], f[i * WORDS + 6]);
-      f[i * WORDS + 4] = speed * Math.cos(to);
-      f[i * WORDS + 6] = speed * Math.sin(to);
-    }
-  };
-  const began = new Float32Array(M).fill(-1);
-  for (let step = 0; step < Math.round(3 / DT); step++) {
-    lead();
-    x.step(DT);
-    f = new Float32Array(x.memory.buffer, x.birds(), M * WORDS);
-    for (let i = 0; i < M; i++) {
-      if (began[i] >= 0) continue;
-      let turned = Math.atan2(f[i * WORDS + 6], f[i * WORDS + 4]) - was[i];
-      turned = Math.atan2(Math.sin(turned), Math.cos(turned));
-      if (Math.abs(turned) > 12 * Math.PI / 180) began[i] = (step + 1) * DT;
-    }
-  }
-  // by how far from that side the birds are, three metres at a time,
-  // and when the middle one of each such band had turned: a bird that
-  // turns for a reason of its own is then no matter
-  const bands = [];
-  for (let i = 0; i < M; i++) {
-    const d = edge - far[i];
-    if (began[i] < 0 || d < 4) continue;
-    (bands[Math.floor(d / 3)] ??= []).push(began[i]);
-  }
-  let n = 0, st = 0, sd = 0, stt = 0, std = 0;
-  bands.forEach((times, k) => {
-    if (times.length < 8) return;
-    const t = times.sort((a, b) => a - b)[times.length >> 1];
-    const d = 3 * k + 1.5;
-    n++; st += t; sd += d;
-    stt += t * t; std += t * d;
-  });
-  const turned = began.filter((b) => b >= 0).length / M;
-  if (say) console.log(`a turn begun at one side of a flock of ${M}:`);
-  want('the part of the flock that turned with it', turned, 0.5, 1.0,
-       'a turn crosses the flock');
-  want('the turn\'s speed across it, m/s',
-       (n * std - st * sd) / (n * stt - st * st), 5.0, 40.0, '10 to 20');
 }
 
 // A falcon over the middle of a flock for a moment, keeping pace with
@@ -330,13 +392,36 @@ want('how fast a bird turns, degrees a second', turns * 180 / Math.PI,
        '13.4, from 3.66 to 25.24');
 }
 
+if (x.flight) {
+  if (say) {
+    for (const n of [128, 384]) {
+      for (const scale of [0.8, 1.2]) {
+        const r = spacingTrial(model, n, scale);
+        console.log(n, 'birds at initial spacing ×' + scale,
+                    'mean nearest (m), fraction under 0.38 m,',
+                    'partners retained over 1 s:',
+                    round(r.spacing), round(r.close), round(r.retained));
+      }
+    }
+  }
+  const radius = flightChecks(x);
+  if (say) console.log('30° turn at 10 m/s, radius (m):', round(radius));
+  for (const pass of ['rear', 'flank', 'above']) {
+    const r = attackPass(model, pass);
+    if (!(r.level && r.dives && r.diveHeight < r.levelHeight)) {
+      failed.push(pass + ' pass failed to produce distinct flight paths');
+    }
+    if (say) console.log(pass, r.level, 'level and', r.dives, 'diving turns;',
+                         'mean height changes relative to sham (m)',
+                         round(r.levelHeight), round(r.diveHeight));
+  }
+}
+
 if (failed.length) {
-  console.error(`FAIL the flock is not as the field's:\n  ${
-    failed.join('\n  ')}`);
+  console.error(`FAIL flock checks:\n  ${failed.join('\n  ')}`);
   process.exit(1);
 }
 if (!say) {
-  console.log('a flock of the model\'s, run on the CPU, is as starlings '
-              + 'were measured: 11 things of a flock left alone, 2 of '
-              + 'one that begins a turn, and 3 of one with a falcon over it');
+  console.log('flock checks passed for ordinary flight, pairwise alignment, '
+              + 'controlled turns and falcon alarm waves');
 }

@@ -139,6 +139,44 @@ const near = (a, b) => Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(b));
 // of what it found wrong
 
 const tests = {
+  // Run the production hash insertion and steering passes on a crowded
+  // cell and a remote cell with the same hash. The all-pairs CPU harness
+  // supplies the expected state of every bird after the same tick.
+  async steering(code, shader, module) {
+    const bytes = await (await fetch('../out/flock.wasm')).arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(bytes);
+    const x = instance.exports, n = 64, words = 16 * n;
+    x.begin(n);
+    const initial = new Float32Array(x.memory.buffer, x.birds(), words);
+    for (let i = 0; i < n; i++) {
+      const j = i * 16;
+      initial.set([0.125 + (i % 7) / 4, 0.25 + (i % 5) / 4,
+                   0.25 + i / 32, 0, 10, (i % 7) / 10, (i % 3) / 8], j);
+      if (i >= 48) initial[j] += 3 * 32768;
+    }
+    const rule = new ArrayBuffer(160);
+    new Int32Array(rule).set([n, n]);
+    new Float32Array(rule).set([1 / 60, 0, 0,
+      40 + 1.2 * Math.sqrt(0.5 * n / Math.PI)], 4);
+    const memory = { flock: bufferOf(initial), next: bufferOf(words * 4),
+      rules: bufferOf(new Uint8Array(rule)), scene: bufferOf(32 + 8 * 48),
+      tally: bufferOf(32768 * 4), listed: bufferOf(n * 4) };
+    const [section] = WebAssembly.Module.customSections(module, 'wgsl');
+    const parts = new TextDecoder().decode(section)
+      .split(/^(?=\/\/! shader )/m);
+    for (const [name, rows] of [['clearing', 128], ['listing', 1]]) {
+      const src = parts.find(p => p.split('\n', 1)[0].includes(' ' + name));
+      compute(src, device.createShaderModule({ code: src }), memory, 256, rows);
+    }
+    compute(code, shader, memory, 256, 1);
+    const got = new Float32Array(await read(memory.next, words * 4));
+    x.step(1 / 60);
+    const want = new Float32Array(x.memory.buffer, x.birds(), words);
+    for (const b of Object.values(memory)) b.destroy();
+    const bad = got.findIndex((v, i) => !near(v, want[i]));
+    return bad < 0 ? [] : [`bird ${bad >> 4} word ${bad % 16}: `
+      + `${got[bad]} vs CPU ${want[bad]}`];
+  },
   // a grid of 16 by 4 cells, each a word of "counts"
   async counting(code, shader) {
     return cells(code, shader, (x, y) => x + 2 * y);

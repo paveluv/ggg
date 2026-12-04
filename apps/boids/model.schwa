@@ -9,35 +9,25 @@
 ;;; field work and the models since, each used for what it was tested
 ;;; for; lengths are metres, times seconds, forces newtons.
 ;;;
-;;;   - Who a bird heeds: the six or seven nearest, however far they are
-;;;     (Ballerini et al. 2008). A bird's reach grows and shrinks to
-;;;     keep that many within it, and it is blind to a wedge behind
-;;;     (Hildenbrandt, Carere and Hemelrijk 2010, "StarDisplay"; its
-;;;     2015 revision has the forms used here).
-;;;   - Apart: from the nearest bird alone, hard at a wing's length and
-;;;     fading out; together: toward the others, the more the more of
-;;;     them are to one side, so a bird at the flock's edge is drawn in
-;;;     and one inside is not (StarDisplay). The more birds are
-;;;     about, the more room each takes: the large flocks of the field
-;;;     are the sparse ones. Nothing holds the birds to one flock:
-;;;     flocks part and meet over a roost, beyond whose radius a bird
-;;;     turns back (StarDisplay); a bird alone makes for the roost.
-;;;   - The way the others go: a bird doesn't turn to its neighbours'
-;;;     heading, it turns faster or slower toward it. What it has is a
-;;;     rate of turn, a spin, which the difference pushes and little
-;;;     rubs away: so a turn crosses the flock as a wave, at ten to
-;;;     twenty metres a second, as it does in the field, where a rule
-;;;     without it would have the turn seep through (Attanasi et al.
-;;;     2014; Cavagna et al. 2015). The push is weak for a small
-;;;     difference and strong for a large one (Cavagna et al. 2025),
-;;;     by the ratio that paper has. Those papers give no numbers in
-;;;     metres and seconds: the ones here are set by the speed of the
-;;;     wave, which tests/flock.mjs measures.
+;;;   - A bird heeds up to seven visible neighbours inside 3 m. The
+;;;     number is informed by Ballerini et al. (2008). The perception
+;;;     limit and the rear blind cone are model parameters.
+;;;   - The nearest body in any direction causes repulsion. The push is
+;;;     strongest inside 0.38 m and fades out at 1.35 m. This is a soft
+;;;     response to the exclusion scale inferred from flock geometry.
+;;;     Cohesion draws edge birds toward their visible partners.
+;;;   - Alignment: each visible neighbour produces a torque that turns the
+;;;     bird toward its heading. The quadratic and quartic pair energies
+;;;     of Cavagna et al. (doi:10.1103/sppm-qsnb) give a gain a+b|d|²
+;;;     on the unit-heading difference d, with b proportional to 2 J4.
+;;;     We average these individual pushes and damp the spin. The gains
+;;;     and caps below are fitted to the app. Attanasi et al. (2014) measured
+;;;     turn propagation at 20–40 m/s in wild flocks; tests/flock.mjs
+;;;     measures the model's response to a localized turn.
 ;;;   - Speed: free near the speed a starling cruises at, and held hard
 ;;;     away from it, with a pull to the neighbours' speed (Cavagna et
-;;;     al. 2022); a climb costs speed and a dive gives it. Its wings
-;;;     carry a bird level at that speed: banked in a turn they carry
-;;;     less and it sinks, and faster they carry more (StarDisplay).
+;;;     al. 2022). As in StarDisplay, lift tilts with the body, gravity
+;;;     acts downward and a bird needs time to roll into a turn.
 ;;;   - What keeps a flock from flying on as it is: a few birds at one
 ;;;     place of its edge begin a turn now and then, which the rest
 ;;;     follow or don't, as turns begin in the field (Attanasi et al.
@@ -49,26 +39,18 @@
 ;;;     how much are this file's, set by what a flock in the field
 ;;;     does: how its speeds spread, how fast it turns, how much of its
 ;;;     way is up or down.
-;;;   - Fright: a falcon within 50 m alarms a bird, and the alarm goes
-;;;     from bird to bird, fading, and draws them together; within 16 m
-;;;     the bird flies out of the falcon's way (after Papadopoulou et
-;;;     al. 2022, 2024). A bird that is close to it rolls and rolls
-;;;     back, half a second in all, and a
-;;;     bird that sees a neighbour roll does the same a moment later:
-;;;     the dark band that crosses a flock under attack (Hemelrijk, van
-;;;     Zuidam and Hildenbrandt 2015).
-;;;
-;;; What joins these is this file's own: no paper has turning by spin
-;;; together with a flock that holds together. The forces that place a
-;;; bird among the others act on it at once, as in StarDisplay, and the
-;;; neighbours' heading alone goes by the spin.
+;;;   - Fright: a visible falcon raises alarm, and a close approach or a
+;;;     visible neighbour's escape starts a banked turn. Some directly
+;;;     threatened birds also dive, as in the footage of Papadopoulou et
+;;;     al. (2026). Escape odds, duration and alert distances are app
+;;;     parameters. Each bird recovers before it can initiate another turn.
 
 (library (apps boids model)
   (layer 60)
   (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3))
-  (export cruise reach-most
-          unit3 chance smoother
-          hatched room-of meet advance))
+  (export cruise reach-most banked-flight
+          unit3 level-right chance smoother
+          hatched cell-of missing consider ranked avoidance meet advance))
 
 (const cruise 10.0)                     ; a starling's speed, m/s
 (const mass 0.08)                       ; kg
@@ -76,38 +58,28 @@
 (const slowest 5.0)                     ; under this it would stall
 (const fastest 18.0)
 
-(const partners 6.5)                    ; the birds that one heeds
-(const reach-most 3.0)                  ; as far as one can be: the side
-                                        ; of a cell of the grid they are
-                                        ; listed by
-(const blind-cos -0.951)                ; behind: a wedge of 36 degrees
-
-(const hard 0.2)                        ; no nearer than this, and
-(const apart 1.2)                       ; no push beyond this, where few
-(const apart-loose 2.4)                 ; birds are about, or this,
-                                        ; where many are
+(const reach-most 3.0)                  ; perception limit and grid width, m
+(const blind-cos -0.951)                ; rear cone, 18° half angle
+(const hard 0.38)                       ; full soft repulsion inside this, m
+(const apart 1.35)                      ; no repulsion beyond this, m
 (const push 1.0)                        ; from the nearest, N
-(const pull 0.7)                        ; toward the others, N
+(const pull 1.1)                        ; toward the others, N
 (const home 0.3)                        ; a bird alone, to the roost, N
 
 (const roost-in 0.01)                   ; back toward the roost, N/m
                                         ; beyond its radius
-(const roost-up 0.04)                   ; to the height that is kept
-                                        ; where the bird is, N/m, which
-(const sway 35.0)                       ; is up to so far over or under
-                                        ; the roost's own
-(const level 0.4)                       ; a climb or a dive fades, 1/s
+(const sway 35.0)                       ; range of the target height, m
 (const gust 0.10)                       ; the air's own unrest, N
 (const jitter 0.08)                     ; at random, N: a push that is
                                         ; another every half second
 (const wander 0.30)                     ; and one along its way, N
 (const most-force 2.0)                  ; all a bird's wings give, N
 
-(const turn-soft 40.0)                  ; the spin's push, 1/s², for
-(const turn-stiff 5000.0)               ; a small difference; how it
-(const turn-most 2000.0)                ; grows with the difference; and
-(const turn-rub 1.0)                    ; its most. What rubs spin away
-(const spin-most 3.0)                   ; 1/s, and the most spin, rad/s
+(const turn-soft 40.0)                  ; small-angle alignment gain, 1/s²
+(const turn-quartic 400000.0)           ; added gain per |heading difference|²
+(const turn-most 500.0)                ; upper bound on each pair's gain
+(const turn-rub 10.0)                    ; spin damping, 1/s
+(const spin-most 3.0)                   ; maximum spin, rad/s
 
 (const hold 2.4)                        ; to the cruising speed, N
 (const match 0.5)                       ; to the neighbours' speed, 1/s
@@ -126,7 +98,8 @@
 
 (const alarm-far 50.0)                  ; a falcon alarms from here,
 (const alarm-near 16.0)                 ; and is fled from here
-(const flee 1.4)                        ; N
+(const dodge 14.0)                      ; lateral escape request, m/s²
+(const dive 11.5)                       ; downward escape request, m/s²
 (const roll-all 0.55)                   ; a roll and back, seconds
 (const roll-rest 1.0)                   ; and none for this long after
 
@@ -137,6 +110,10 @@
 ;; and of one of no length, itself.
 (func (unit3 [a f32x3]) -> f32x3
   (/ a (sqrt (max 1.0e-12 (dot3 a a)))))
+
+(func (level-right [e f32x3]) -> f32x3
+  (let ([side (cross3 e (f32x3 0.0 1.0 0.0))])
+    (if (> (dot3 side side) 1.0e-10) (unit3 side) (f32x3 1.0 0.0 0.0))))
 
 ;; A vector no longer than `most`.
 (func (limit3 [a f32x3] [most f32]) -> f32x3
@@ -189,31 +166,14 @@
         (* 0.4 (sin (+ (* -0.009 (lane p 0)) (* 0.015 (lane p 2))
                        (* 0.13 time) 2.1))))))
 
-;; How far apart birds keep where so many of them are about, within
-;; four or five metres: the more birds, the more room each takes. In
-;; the field the larger flocks are the sparser, and a flock is never so
-;; thick that the sky is not seen through it (Ballerini et al. 2008;
-;; Pearce et al. 2014).
-(func (room-of [crowd f32]) -> f32
-  (+ apart (* (- apart-loose apart) (clamp01 (/ (- crowd 120.0) 360.0)))))
-
 ;; 0 at 0 and 1 at 1, and flat at both.
 (func (smoother [x f32]) -> f32
   (* x x x (+ 10.0 (* x (- (* 6.0 x) 15.0)))))
 
-;; The cube root of a number from about a tenth to twenty.
-(func (cube-root [x f32]) -> f32
-  (let ([y (+ 0.7 (* 0.3 x))])
-    (set! y (/ (+ y y (/ x (* y y))) 3.0))
-    (set! y (/ (+ y y (/ x (* y y))) 3.0))
-    (set! y (/ (+ y y (/ x (* y y))) 3.0))
-    (/ (+ y y (/ x (* y y))) 3.0)))
-
 ;;; ---------------------------------------------------------------- a bird
 ;;; A bird is four vectors: where it is, and how it is banked as it is
-;;; drawn; how it goes, and its reach; its spin, and how alarmed it is;
-;;; and then the time since it last began to roll, and how its turning
-;;; banks it.
+;;; drawn; its velocity and partner count; its spin and alarm; the time
+;;; since escape onset, physical bank, signed escape mode and lead timer.
 
 ;; Bird i of n as the birds begin: in flocks of seven hundred or so,
 ;; each a flat disc somewhere over the roost, at its own height and
@@ -237,48 +197,125 @@
                    (+ (* gr gs) (* r s))
                    0.0)
             (f32x4 (* cruise hc) (- (chance (+ (* 7 i) 3)) 0.5)
-                   (* cruise hs) 1.5)
+                   (* cruise hs) 0.0)
             (f32x4 0.0)
             (f32x4 9.0 0.0 0.0 0.0))))
 
-;; What a bird makes of one other, added to what it has made of the
-;; rest: how many are within its reach, how many of those it sees, their
-;; speeds, and how many are at the moment of a roll that it would copy;
-;; the nearest, the way to it and how far; the way to those it sees,
-;; less of each the nearer it is, and the most alarm among them all;
-;; the way to them all; and how much their headings differ from its
-;; own.
-(func (meet [p f32x3] [e f32x3] [reach f32] [room f32]
-            [at-j f32x4] [going-j f32x4] [fear-j f32] [roll-j f32]
-            [counts f32x4] [near f32x4] [toward f32x4] [around f32x4]
-            [turn f32x4])
-  -> (f32x4 f32x4 f32x4 f32x4 f32x4)
+(func (cell-of [x f32]) -> i32
+  (i32 (floor (/ x reach-most))))
+
+;; A candidate is (squared distance, bird index). Indices up to 65535
+;; are exact as floats. Break distance ties by index in both traversal orders.
+(func (missing) -> f32x2 (f32x2 1.0e20 -1.0))
+
+(func (before [a f32x2] [b f32x2]) -> i32
+  (or (< (lane a 0) (lane b 0))
+      (and (= (lane a 0) (lane b 0)) (< (lane a 1) (lane b 1)))))
+
+(macro (insert-at candidate slot)
+  (when (before candidate slot)
+    (let ([displaced slot])
+      (set! slot candidate)
+      (set! candidate displaced))))
+
+;; Keep the nearest body in every direction and the nearest seven visible
+;; birds independently. The caller has already excluded the focal bird.
+(func (consider [offset f32x3] [far2 f32] [heading f32x3] [j i32]
+                [body f32x2] [a f32x2] [b f32x2] [c f32x2] [d f32x2]
+                [e f32x2] [f f32x2] [g f32x2])
+  -> (f32x2 f32x2 f32x2 f32x2 f32x2 f32x2 f32x2 f32x2)
+  (let ([candidate (f32x2 far2 (f32 j))])
+    (when (before candidate body) (set! body candidate))
+    (when (and (before candidate g)
+               (> (dot3 offset heading) (* blind-cos (sqrt far2))))
+      (insert-at candidate a)
+      (insert-at candidate b)
+      (insert-at candidate c)
+      (insert-at candidate d)
+      (insert-at candidate e)
+      (insert-at candidate f)
+      (insert-at candidate g))
+    (values body a b c d e f g)))
+
+(func (ranked [rank i32] [a f32x2] [b f32x2] [c f32x2] [d f32x2]
+              [e f32x2] [f f32x2] [g f32x2]) -> i32
+  (i32 (lane (case rank [(0) a] [(1) b] [(2) c] [(3) d] [(4) e]
+                        [(5) f] [else g]) 1)))
+
+(func (avoidance [delta f32x3] [i i32] [j i32]) -> f32x4
+  (let ([far (sqrt (dot3 delta delta))]
+        [to (if (> far 1.0e-6) (/ delta far)
+                (f32x3 (if (< i j) 1.0 -1.0) 0.0 0.0))])
+    (f32x4 to far)))
+
+;; Add one of the selected social partners. A hidden bird may cause
+;; avoidance but cannot pass a visual alarm or a roll.
+(func (meet [p f32x3] [e f32x3] [at-j f32x4] [going-j f32x4]
+            [fear-j f32] [roll-j f32] [mode-j f32]
+            [counts f32x3] [toward f32x4]
+            [around f32x4] [turn f32x4])
+  -> (f32x3 f32x4 f32x4 f32x4)
   (let ([d (- (lanes at-j 0 1 2) p)]
-        [far2 (dot3 d d)]
-        [in (if (and (< far2 (* reach reach)) (> far2 1.0e-8)) 1.0 0.0)]
-        [far (sqrt (max far2 1.0e-8))]
+        [far (sqrt (max 1.0e-12 (dot3 d d)))]
         [to (/ d far)]
         [vj (lanes going-j 0 1 2)]
         [sj (sqrt (max 1.0e-8 (dot3 vj vj)))]
-        [seen (if (> (dot3 to e) blind-cos) in 0.0)]
-        [x (clamp01 (/ (- far hard) (- room hard)))]
-        [copied (if (and (> roll-j 0.12) (< roll-j 0.30)) in 0.0)])
-    (values (+ counts (f32x4 in seen (* seen sj) copied))
-            (if (and (> in 0.5) (< far (lane near 3))) (f32x4 to far) near)
-            (f32x4 (+ (lanes toward 0 1 2) (* to (* seen (smoother x))))
-                   (max (lane toward 3) (* in fear-j)))
-            (+ around (f32x4 (* to in) 0.0))
-            (+ turn (f32x4 (* (- (/ vj sj) e) seen) 0.0)))))
+        [differ (- (/ vj sj) e)]
+        [gain (min turn-most
+                   (+ turn-soft (* turn-quartic (dot3 differ differ))))]
+        [x (clamp01 (/ (- far hard) (- apart hard)))]
+        [copied (if (and (> roll-j 0.12) (< roll-j 0.30)) 1.0 0.0)])
+    (values (+ counts (f32x3 1.0 sj copied))
+            (f32x4 (+ (lanes toward 0 1 2) (* to (smoother x)))
+                   (max (lane toward 3) fear-j))
+            (+ around (f32x4 to (* copied (if (< mode-j 0.0) -1.0 1.0))))
+            (+ turn (f32x4 (* differ gain) 0.0)))))
+
+(const max-bank 1.2)                    ; rad
+(const roll-rate 8.0)                   ; rad/s
+(const roll-response 0.04)              ; s
+
+;; The controller requests a normal acceleration in m/s². Realize it with
+;; lift perpendicular to flight and gravity in world coordinates. At a steady
+;; level bank this gives a lateral acceleration of g tan(bank). During roll-in
+;; lift compensation uses the previous bank, and the available lift is finite.
+(func (banked-flight [e f32x3] [side f32x3] [over f32x3] [s f32]
+                     [bank f32] [request f32x3] [thrust f32] [dt f32])
+  -> (f32x3 f32)
+  (let ([weight (f32x3 0.0 (- gravity) 0.0)]
+        [pitch (atan2 (lane e 1) (lane over 1))]
+        ;; Fade pitch authority near the flight-path limits, where a
+        ;; vertical heading would lose its level-right reference.
+        [pitch-acc (clamp (dot3 request over)
+                          (* 2.0 s (- -0.85 pitch))
+                          (* 2.0 s (- 0.55 pitch)))]
+        ;; An almost vertical climb can unload past zero to pitch over.
+        [support (max (if (> pitch 1.25) -3.0 0.0)
+                      (- pitch-acc (dot3 weight over)))]
+        [goal (clamp (atan2 (dot3 request side) (max 0.1 support))
+                     (- max-bank) max-bank)]
+        [roll (* dt roll-rate)]
+        [now (+ bank (clamp (* (- goal bank) (min 1.0 (/ dt roll-response)))
+                            (- roll) roll))]
+        [(sn cs) (sin-cos now)]
+        [u (/ s cruise)]
+        [lift (min (* (/ most-force mass) u u)
+                   (/ support (max 0.2 (cos bank))))]
+        [accel (+ weight (* (+ (* over cs) (* side sn)) lift))]
+        [along (dot3 accel e)]
+        [heading (unit3 (+ e (* (- accel (* e along)) (/ dt s))))]
+        [speed (clamp (+ s (* dt (+ thrust along))) slowest fastest)])
+    (values (* heading speed) now)))
 
 ;; Where a bird is dt seconds on, by what it made of the others: how
 ;; many birds are about it, the falcon (where it is, and how long it
 ;; still flies; and how it goes), which bird it is and what time it is,
 ;; for what is random, and the roost's radius. A bird's fourth vector
-;; has, after its roll and its bank, the birds that were about it, and
+;; has, after its roll timer and its bank, its signed escape mode and
 ;; how long it still leads a turn, less than nothing for one to the
 ;; left.
 (func (advance [at f32x4] [going f32x4] [spin f32x4] [more f32x4]
-               [counts f32x4] [near f32x4] [toward f32x4] [around f32x4]
+               [counts f32x3] [near f32x4] [toward f32x4] [around f32x4]
                [turn f32x4]
                [crowd f32] [hawk f32x4] [hawk-going f32x3]
                [dt f32] [bird i32] [time f32] [roost f32])
@@ -289,23 +326,17 @@
         [e (/ v s)]
         [fear (lane spin 3)]
         [n (lane counts 0)]
-        [sees (max 1.0 (lane counts 1))]
+        [sees (max 1.0 n)]
         ;; its right, level, and its up
-        [side (unit3 (cross3 e (f32x3 0.0 1.0 0.0)))]
+        [side (level-right e)]
         [over (cross3 side e)]
         [u (/ s cruise)]
         [bank (lane more 1)]
-        ;; its reach, toward the one that would hold its partners
-        [ease (min 1.0 (* 1.5 dt))]
-        [reach (clamp (* (lane going 3)
-                         (+ (- 1.0 ease)
-                            (* ease (cube-root (/ partners (max n 0.5))))))
-                      hard reach-most)]
         ;; apart from the nearest, and together
         [x (clamp01 (/ (- (lane near 3) hard)
-                       (- (room-of (lane more 2)) hard)))]
+                       (- apart hard)))]
         [f-apart (* (lanes near 0 1 2) (* (- push) (- 1.0 (smoother x))))]
-        [mean (/ (lanes around 0 1 2) (max n 1.0))]
+        [mean (/ (lanes around 0 1 2) sees)]
         [edge (dot3 mean mean)]
         [f-pull (* (lanes toward 0 1 2)
                    (/ (* pull edge (+ 1.0 (* 3.0 fear))) sees))]
@@ -317,10 +348,10 @@
                     (* (if (> (dot3 side outward) 0.0) -1.0 1.0)
                        (* roost-in (max 0.0 (- out-far roost))
                           (+ 0.5 (* 0.5 (dot3 e outward))))))]
-        [f-up (f32x3 0.0
-                     (- (* roost-up (- (height-at p time) (lane p 1)))
-                        (* mass level (lane v 1)))
-                     0.0)]
+        [pitch (atan2 (lane e 1) (lane over 1))]
+        [pitch-goal (clamp (* 0.015 (- (height-at p time) (lane p 1)))
+                           -0.32 0.32)]
+        [f-up (* over (* mass s 1.4 (- pitch-goal pitch)))]
         ;; a bird with few others about, alone or one of a handful,
         ;; makes for the roost, where the flocks are
         [f-home (* outward
@@ -328,51 +359,54 @@
                       (clamp01 (/ out-far 20.0))))]
         [f-random (+ (* (drift bird time 0.5) (* 2.0 jitter))
                      (* e (* 2.0 wander (lane (drift bird time 1.7) 1))))]
-        ;; its wings carry it at the speed it cruises at, level: banked
-        ;; in a turn they carry less, and it sinks; faster, more
-        ;; (StarDisplay)
-        [f-lift (* over (* mass gravity (- (* u u (cos bank)) 1.0)))]
-        ;; the falcon: out of its way, sideways from the line it flies
-        [flying (> (lane hawk 3) 0.0)]
+        ;; Direct alarm needs a visible falcon. A close approach can
+        ;; start an escape, and a receding falcon soon ceases to do so.
         [from (- p (lanes hawk 0 1 2))]
-        [gap (sqrt (max 1.0e-6 (dot3 from from)))]
-        [hawk-way (unit3 hawk-going)]
-        [off (- from (* hawk-way (dot3 from hawk-way)))]
-        [off-far (sqrt (max 1.0e-6 (dot3 off off)))]
-        [danger (if (and flying (< gap alarm-near))
-                    (- 1.0 (/ gap alarm-near))
-                    0.0)]
-        [f-flee (* (if (> off-far 0.01) (/ off off-far) side)
-                   (* flee danger))]
-        ;; alarm: by the falcon, or a neighbour's, a little less; it
-        ;; comes in a tenth of a second and goes in three
-        [scare (max (if (and flying (< gap alarm-far))
-                        (- 1.0 (/ gap alarm-far))
-                        0.0)
+        [gap (sqrt (max 1.0e-8 (dot3 from from)))]
+        [bearing (/ from gap)]
+        [visible (and (> (lane hawk 3) 0.0)
+                      (> (- (dot3 e bearing)) blind-cos))]
+        [relative (- hawk-going v)]
+        [closing (dot3 relative bearing)]
+        [direct (and visible (< gap alarm-near)
+                     (or (> closing -1.0) (< gap 5.0)))]
+        [scare (max (if visible (clamp01 (- 1.0 (/ gap alarm-far))) 0.0)
                     (* 0.9 (lane toward 3)))]
         [fear-now (if (> scare fear)
                       (+ fear (* (- scare fear) (min 1.0 (/ dt 0.1))))
                       (* fear (- 1.0 (min 1.0 (/ dt 3.0)))))]
-        ;; a roll, begun by the falcon near or by a neighbour's roll
+        ;; Commit once per encounter and keep the signed choice through
+        ;; recovery. Magnitude 1 is a level turn, 2 a descending turn.
         [rolled (lane more 0)]
         [begins (and (> rolled (+ roll-all roll-rest))
-                     (or (> danger 0.0) (> (lane counts 3) 0.5)))]
+                     (or direct (> (lane counts 2) 0.5)))]
         [rolling (if begins 0.0 (min 10.0 (+ rolled dt)))]
-        [roll (if (< rolling 0.25)
-                  (sin (* rolling (/ pi 0.5)))
-                  (if (< rolling roll-all)
-                      (cos (* (- rolling 0.25) (/ pi 0.6)))
-                      0.0))]
+        [mode (if begins
+                  (let ([event (+ (* bird 977) (i32 (* time 13.0)))]
+                        [ahead (clamp (/ (* closing gap)
+                                         (max 0.01 (dot3 relative relative)))
+                                      0.0 0.6)]
+                        [offset (dot3 (- from (* relative ahead)) side)]
+                        [vote (if direct offset (lane around 3))]
+                        [sign (if (< (abs vote) 0.02)
+                                  (if (< (chance event) 0.5) -1.0 1.0)
+                                  (if (< vote 0.0) -1.0 1.0))]
+                        [odds (clamp01 (+ 0.25 (* -0.35 (lane bearing 1))
+                                          (* 0.15 edge)
+                                          (* 0.1 (clamp01 (/ closing 25.0)))))]
+                        [dives (and direct (> (lane p 1) -48.0)
+                                    (< (chance (+ event 2971)) odds))])
+                    (* sign (if dives 2.0 1.0)))
+                  (if (< rolling (+ roll-all roll-rest)) (lane more 2) 0.0))]
+        [pulse (if (< rolling roll-all) (sin (* pi (/ rolling roll-all))) 0.0)]
         ;; all that pushes it, along its way and across
-        [f (limit3 (+ f-apart f-pull f-home f-roost f-up f-random f-lift
-                      f-flee (* (gust-at p time) gust))
+        [f (limit3 (+ f-apart f-pull f-home f-roost f-up f-random
+                      (* (gust-at p time) gust))
                    most-force)]
         [f-along (dot3 f e)]
         [f-across (- f (* e f-along))]
         ;; its spin, pushed by how the others' headings differ
-        [differ (/ (lanes turn 0 1 2) sees)]
-        [stiff (min turn-most
-                    (* turn-soft (+ 1.0 (* turn-stiff (dot3 differ differ)))))]
+        [alignment (/ (lanes turn 0 1 2) sees)]
         [w (lanes spin 0 1 2)]
         ;; or it is one of those that begin a turn: as a turn is asked
         ;; for, the birds of a place at an edge take it up, and lead it
@@ -396,26 +430,29 @@
                                     0.0)
                              w)
                           (min 1.0 (/ dt 0.3))))
-                  (+ w (* (- (* (cross3 e differ) stiff) (* w turn-rub))
+                  (+ w (* (- (cross3 e alignment) (* w turn-rub))
                           dt)))]
         [w-now (limit3 (- w-on (* e (dot3 w-on e))) spin-most)]
-        ;; its heading, turned by the spin and by what pushes across
-        [swing (+ (cross3 w-now e) (/ f-across (* mass s)))]
-        [e-now (unit3 (+ e (* swing dt)))]
-        ;; its speed
+        [ordinary (+ (* (cross3 w-now e) s) (/ f-across mass))]
+        [vertical (if (> (abs mode) 1.5) (- dive) (* -2.0 (lane v 1)))]
+        [escape (+ (* side (if (< mode 0.0) (- dodge) dodge))
+                   (* over vertical))]
+        [recover (if (and (> (abs mode) 1.5) (>= rolling roll-all))
+                     (* (clamp01 (- 1.0 (/ (- rolling roll-all) roll-rest)))
+                        (max 0.0 (* -2.0 (lane v 1))))
+                     0.0)]
+        ;; Lead the lateral request by one roll-response time to account
+        ;; for the lag between commanding a bank and producing lift.
+        [anticipate (* side (* s (dot3 side (cross3 (- w-now w) e))
+                               (/ roll-response (max 0.001 dt))))]
+        [request (+ (* anticipate (- 1.0 pulse)) ordinary
+                    (* (- escape ordinary) pulse) (* over recover))]
         [slack (- 1.0 (* u u))]
-        [others (if (> (lane counts 1) 0.5) (/ (lane counts 2) sees) s)]
-        [s-now (clamp (+ s (* dt (+ (/ (+ f-along
-                                          (* hold u slack slack slack))
-                                       mass)
-                                    (* match (- others s))
-                                    (* (- gravity) (lane e 1)))))
-                      slowest fastest)]
-        [v-now (* e-now s-now)]
-        ;; how the turn banks it
-        [lean (clamp (atan2 (* s (dot3 swing side)) gravity) -1.2 1.2)]
-        [bank-now (+ bank (* (- lean bank) (min 1.0 (/ dt 0.15))))])
-    (values (f32x4 (+ p (* v-now dt)) (+ bank-now (* 1.1 roll)))
-            (f32x4 v-now reach)
+        [others (if (> n 0.0) (/ (lane counts 1) sees) s)]
+        [thrust (+ (/ (+ f-along (* hold u slack slack slack)) mass)
+                   (* match (- others s)))]
+        [(v-now bank-now) (banked-flight e side over s bank request thrust dt)])
+    (values (f32x4 (+ p (* v-now dt)) bank-now)
+            (f32x4 v-now n)
             (f32x4 w-now fear-now)
-            (f32x4 rolling bank-now crowd leading))))
+            (f32x4 rolling bank-now mode leading))))

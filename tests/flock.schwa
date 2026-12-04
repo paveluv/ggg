@@ -6,7 +6,8 @@
 ;;; grid of cells: a bird's reach is no more than a cell either way.
 
 (module (tests flock)
-  (import (ggg base) (ggg math) (apps boids model)))
+  (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3)
+          (apps boids model)))
 
 (const most 1024)
 
@@ -14,6 +15,9 @@
 
 (buffer one (* most (size-of bird)))
 (buffer other (* most (size-of bird)))
+(buffer partners (* most 8 4))          ; closest body, then seven social IDs
+(func (neighbours) -> i32 partners)
+(expose "neighbours" neighbours)
 
 (var birds i32 0)
 (var from i32 0)                        ; the birds as they are
@@ -43,6 +47,21 @@
 (func (flock-birds) -> i32
   from)
 
+(func (test-flight [lateral f32] [upright f32] [dt f32])
+  (let ([v (lanes (bird.going from) 0 1 2)]
+        [s (sqrt (dot3 v v))]
+        [e (/ v s)]
+        [side (level-right e)]
+        [over (cross3 side e)]
+        [(going bank) (banked-flight e side over s (lane (bird.at from) 3)
+                                     (+ (* side lateral) (* over upright))
+                                     0.0 dt)])
+    (set! (bird.at from) (f32x4 (+ (lanes (bird.at from) 0 1 2)
+                                    (* going dt)) bank))
+    (set! (bird.going from) (f32x4 going 0.0))))
+
+(expose "flight" test-flight)
+
 ;; Sends a falcon from a place, going a way, for so many seconds.
 (func (flock-hawk [x f32] [y f32] [z f32] [vx f32] [vy f32] [vz f32]
                   [seconds f32])
@@ -58,24 +77,42 @@
           [more (bird.more r)]
           [p (lanes at 0 1 2)]
           [e (unit3 (lanes going 0 1 2))]
-          [room (room-of (lane more 2))]
+          [body (missing)] [n1 (missing)] [n2 (missing)] [n3 (missing)]
+          [n4 (missing)] [n5 (missing)] [n6 (missing)] [n7 (missing)]
+          [cx (cell-of (lane p 0))] [cy (cell-of (lane p 1))]
+          [cz (cell-of (lane p 2))]
           [crowd 0.0]
-          [counts (f32x4 0.0)]
+          [counts (f32x3 0.0)]
           [near (f32x4 0.0 0.0 0.0 1.0e9)]
           [toward (f32x4 0.0)]
           [around (f32x4 0.0)]
           [turn (f32x4 0.0)])
       (for (j 0 birds)
-        (let ([q (+ from (* j (size-of bird)))]
-              [d (abs (- (lanes (bird.at q) 0 1 2) p))])
-          ;; the birds about it: those of the cells that the app looks
-          ;; through, or near enough
-          (when (< (max (lane d 0) (max (lane d 1) (lane d 2))) 4.5)
+        (let ([other (bird.at (+ from (* j (size-of bird))))]
+              [delta (- (lanes other 0 1 2) p)]
+              [far2 (dot3 delta delta)])
+          (when (and (<= (abs (- (cell-of (lane other 0)) cx)) 1)
+                     (<= (abs (- (cell-of (lane other 1)) cy)) 1)
+                     (<= (abs (- (cell-of (lane other 2)) cz)) 1))
             (set! crowd (+ crowd 1.0)))
-          (set! (values counts near toward around turn)
-                (meet p e (lane going 3) room (bird.at q) (bird.going q)
-                      (lane (bird.spin q) 3) (lane (bird.more q) 0)
-                      counts near toward around turn))))
+          (when (and (!= i j) (< far2 (* reach-most reach-most)))
+            (set! (values body n1 n2 n3 n4 n5 n6 n7)
+                  (consider delta far2 e j body n1 n2 n3 n4 n5 n6 n7)))))
+      (let ([j (i32 (lane body 1))])
+        (i32.store (+ partners (* i 32)) j)
+        (when (>= j 0)
+          (let ([q (+ from (* j (size-of bird)))])
+            (set! near (avoidance (- (lanes (bird.at q) 0 1 2) p) i j)))))
+      (for (slot 0 7)
+        (let ([j (ranked slot n1 n2 n3 n4 n5 n6 n7)])
+          (i32.store (+ partners (* i 32) (* (+ slot 1) 4)) j)
+          (when (>= j 0)
+            (let ([q (+ from (* j (size-of bird)))])
+              (set! (values counts toward around turn)
+                    (meet p e (bird.at q) (bird.going q)
+                          (lane (bird.spin q) 3) (lane (bird.more q) 0)
+                          (lane (bird.more q) 2)
+                          counts toward around turn))))))
       (let ([(at-now going-now spin-now more-now)
              (advance at going (bird.spin r) more
                       counts near toward around turn

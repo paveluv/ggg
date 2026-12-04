@@ -216,6 +216,9 @@ node tests/shade.mjs
 node tools/run.mjs out/schwac.wasm tests/flock.schwa out/flock.wasm \
   > /dev/null
 node tests/flock.mjs out/flock.wasm
+node tools/run.mjs out/schwac.wasm apps/boids.schwa out/boids.wasm wgsl \
+  > /dev/null
+node tests/flock-clock.mjs out/boids.wasm
 if command -v chromium > /dev/null; then
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
@@ -227,9 +230,10 @@ if command -v chromium > /dev/null; then
     > /dev/null
   said="$(node --experimental-websocket tools/shot.mjs x --ms 5000 \
     --page "tests/shade.html?out/shade.wasm,out/shade-game.wasm,\
-out/twin.wasm,out/gpu.wasm" 2>&1)"
+out/twin.wasm,out/gpu.wasm,out/boids.wasm" 2>&1)"
   if ! echo "$said" | grep -q "^out/shade.wasm: ok, 4 shaders, 3 run" ||
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok" ||
+     ! echo "$said" | grep -q "^out/boids.wasm: ok, 7 shaders, 1 run" ||
      ! echo "$said" | grep -q "^out/twin.wasm: ok, 1 shaders, 1 run" ||
      ! echo "$said" | grep -q "^out/gpu.wasm: ok, 12 shaders, [0-9]* run"; then
     echo "FAIL a browser doesn't take the shaders, or its GPU computes \
