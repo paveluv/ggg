@@ -39,7 +39,7 @@
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
           form-type
           label type-of-name konst-instr attention-word
-          attend-entry!))
+          attend-entry! at-thing data-place))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -96,6 +96,16 @@
 
 (func inline (lit? [n i32]) -> i32
   (= (node.type n) t-lit))
+
+;; none is no place: the number 0 where a place that may be none is
+;; wanted, and no number to strict code.
+(func (node-none) -> i32
+  (let ([n (node-whole 0)])
+    (set! (node.whole n) 2)
+    n))
+
+(func (none? [n i32]) -> i32
+  (and (lit? n) (= (node.whole n) 2)))
 
 ;; A number as a float, whichever it is.
 (func (lit-float [n i32]) -> f64
@@ -156,6 +166,13 @@
     (oops (text->str c-who out))))
 
 (func (lit-instr [n i32] [t i32]) -> i32
+  (when (and (none? n) (strict?)
+             (not (and (at-type? t) (at-maybe? t))))
+    (oops (if (at-type? t)
+              (string-of "none is no place, and " (str (type-name t))
+                         " is always one")
+              (string-of "none is no place, and no number: "
+                         (str (type-name t)) " is wanted"))))
   (case t
     [(t-i32)
      (unless (node.whole n) (not-whole n "i32"))
@@ -191,11 +208,11 @@
        ;; a place is an address, which a number is, unless the code is
        ;; strict
        [(at-type? t)
-        (when (strict?)
+        (when (and (strict?) (not (none? n)))
           (oops (string-of "a number written out is no place: ("
                            (str (type-name t)) " n) is the place that n "
                            "is")))
-        (lit-instr n t-i32)]
+        (instr-with op-i32.const (i64 (i32 (node.value n))))]
        [else (oops "a number is wanted where no value is")])]))
 
 ;; Returns the instruction that leaves a vector of lanes t written out,
@@ -1465,6 +1482,32 @@
            (set! (instr.b i) (i64 (instr-align load)))
            (node-of type i))]))))
 
+;; (sure p) is a place that may be none as one that can't be: said by
+;; whoever writes it, and nothing is looked at.
+(func (ex-sure [args i32] [vars i32]) -> i32
+  (unless (= (form-length args) 1)
+    (oops "sure takes one: a place that may be none"))
+  (let ([n (ex (form-car args) vars 0)])
+    (unless (at-type? (node.type n))
+      (oops (string-of "sure takes a place that may be none, and is given "
+                       (str (type-name (node.type n))))))
+    (retyped n (at-sure (node.type n)))))
+
+;; Returns a place's node as its address: of a place that is known as
+;; the module is built, the number, which has no sign.
+(func (as-address [n i32]) -> i32
+  (if (and (node.first n) (= (node.first n) (node.last n))
+           (= (instr.op (node.first n)) op-i32.const))
+      (node-whole (bit-and (instr.a (node.first n)) #xffffffff))
+      (retyped n t-i32)))
+
+;; Returns a node that is an address as a place of type t: a number
+;; that is known is the one instruction that leaves it.
+(func (as-place [n i32] [t i32]) -> i32
+  (if (lit? n)
+      (node-of t (instr-with op-i32.const (i64 (i32 (node.value n)))))
+      (retyped n t)))
+
 ;; So many things as the bytes that they are, each of `size`.
 (func (things-bytes [n i32] [size i32]) -> i32
   (cond
@@ -1481,7 +1524,8 @@
                        "record of no bytes, which has no next")))
     size))
 
-;; An operator of which an operand is a place.
+;; An operator of which an operand is a place. What is made of places
+;; that are known as the module is built is known too.
 (func (at-op [op-word i32] [nodes i32] [count i32]) -> i32
   (let ([who (atom-str c-atoms op-word)]
         [a (word nodes 0)]
@@ -1493,7 +1537,7 @@
       [(w-i32)
        (unless (= count 1)
          (oops (string-of (str who) " takes one")))
-       (retyped a t-i32)]
+       (as-address a)]
       [(w-+ w--)
        (when (and (= op-word w--) (= count 1)) (not-for-at who t))
        (for (i 1 count)
@@ -1508,18 +1552,18 @@
                  (cond
                    [(and (at-type? at) (moves-nth? b))
                     (let ([by (things-bytes b (step-of who at))])
-                      (retyped (if (= op-word w-+)
-                                   (add2 (retyped a t-i32) by)
-                                   (sub2 (retyped a t-i32) by))
-                               at))]
+                      (as-place (if (= op-word w-+)
+                                    (add2 (as-address a) by)
+                                    (sub2 (as-address a) by))
+                                at))]
                    [(and (= op-word w-+) (moves-nth? a) (at-type? bt))
-                    (retyped (add2 (things-bytes a (step-of who bt))
-                                   (retyped b t-i32))
-                             bt)]
+                    (as-place (add2 (things-bytes a (step-of who bt))
+                                    (as-address b))
+                              bt)]
                    [(and (= op-word w--) (at-type? at) (= at bt))
                     (let ([size (step-of who at)]
-                          [apart (binary w-- (retyped a t-i32)
-                                         (retyped b t-i32))])
+                          [apart (binary w-- (as-address a)
+                                         (as-address b))])
                       (cond
                         [(= size 1) apart]
                         [(= (i32.popcnt size) 1)
@@ -1535,12 +1579,17 @@
              [at (node.type a)]
              [bt (node.type b)]
              [equal (one-of op-word w-= w-!=)])
-         ;; two places of one thing; and, by = and !=, a place and a
-         ;; number, which an address is
+         ;; two places of one thing; and, by = and !=, a place and none,
+         ;; or a number, which an address is to code that is not strict
          (unless (or (and (at-type? at) (at-type? bt)
                           (same-at? at bt))
+                     (and equal (or (none? a) (none? b)))
                      (and equal (not (strict?))
                           (or (moves-nth? a) (moves-nth? b))))
+           (when (and equal (strict?) (or (moves-nth? a) (moves-nth? b)))
+             (oops (string-of (str who) ": a place is compared with a "
+                              "place of its type, or with none: a number "
+                              "is neither")))
            (not-for-at who t))
          (unless equal
            (when (at-maybe? at) (not-for-at who at))
@@ -1552,9 +1601,13 @@
                    [(w->) w->u]
                    [(w->=) w->=u]
                    [else op-word])
-                 (if (at-type? at) (retyped a t-i32) a)
-                 (if (at-type? bt) (retyped b t-i32) b)))]
+                 (if (at-type? at) (as-address a) (unnone a))
+                 (if (at-type? bt) (as-address b) (unnone b))))]
       [else (not-for-at who t)])))
+
+;; none as the number that it is kept as, and any other node as it is.
+(func (unnone [n i32]) -> i32
+  (if (none? n) (node-whole 0) n))
 
 ;; ((@ shot) a), or a name that the type was given: the place that an
 ;; address is, or that a place of something else is.
@@ -1735,7 +1788,15 @@
          (set! (konst.value k)
                (i64 (static-data! (konst.form k) (konst.size k) 16)))]
         [else
-         (let ([n (const-node (konst.form k))])
+         ;; what is made of a place is a place: of a buffer that says
+         ;; what it holds, to strict code
+         (let ([made (ex (konst.form k) 0 0)]
+               [n (untyped made)])
+           (unless (or (lit? n) (str? n))
+             (oops (string-of (str (short-form (konst.form k)))
+                              " must be known as the module is built")))
+           (when (at-type? (node.type made))
+             (set! (konst.type k) (node.type made)))
            (set! (konst.what k) (node-what n))
            (set! (konst.value k) (node.value n)))])
       (drop (uses-into! uses))
@@ -1750,9 +1811,14 @@
         [(node.whole n) what-whole]
         [else what-float]))
 
-;; Returns a constant as a node.
+;; Returns a constant as a node: to strict code a place, of one that
+;; is a buffer or data which says what it holds, or is made of one. To
+;; other code it is the number that it was.
 (func (konst-node [k i32]) -> i32
   (konst-ready! k)
+  (when (and (konst.type k) (strict?))
+    (return (node-of (konst.type k)
+                     (instr-with op-i32.const (konst.value k)))))
   (case (konst.what k)
     [(what-whole) (node-whole (konst.value k))]
     [(what-float)
@@ -2542,12 +2608,16 @@
 ;; Returns the type that (@ type) names, and (@? type): a place of a
 ;; layout's record, of what a field of a layout can be, or of a place.
 (func (at-type-of [form i32]) -> i32
-  (let ([maybe (= (form-atom (form-car form)) w-@?)]
-        [what (if (= (form-length form) 2) (form-car (form-cdr form)) 0)]
-        [d 0])
-    (unless what
-      (oops (string-of "a place's type is (@ type): (@ f32), (@ shot) of "
-                       "a layout, or a place of a place")))
+  (unless (= (form-length form) 2)
+    (oops (string-of "a place's type is (@ type): (@ f32), (@ shot) of "
+                     "a layout, or a place of a place")))
+  (at-thing (form-car (form-cdr form)) (= (form-atom (form-car form)) w-@?)))
+
+;; Returns the type of a place of what a form names, which may be none
+;; if `maybe`: a layout, what a field of a layout can be, or a place's
+;; type.
+(func (at-thing [what i32] [maybe i32]) -> i32
+  (let ([d 0])
     ;; a place of a place: that one's type is written out, or is a name
     ;; that a library gave it
     (let ([inner (if (and (or (headed? what w-@) (headed? what w-@?))
@@ -2576,6 +2646,14 @@
                          "layout's record, of what a field of one can be, "
                          "or of a place")))
       (at-of 0 word size 0 maybe))))
+
+;; Returns the type of a place of what data of a type holds, a word; or
+;; 0 of a form that is no such word.
+(func (data-place [type i32]) -> i32
+  (if (= (form-kind type) kind-symbol)
+      (let ([(word size) (field-word type 0)])
+        (if size (at-of 0 word size 0 0) 0))
+      0))
 
 ;; Returns the type that (nth type) names: an index of a layout's
 ;; records, or of what a field of a layout can be.
@@ -2768,6 +2846,7 @@
         [t 0]
         [other 0]
         [numbers 0]
+        [nones 0]
         [floats 0])
     (for (i 0 count)
       (let ([n (i32.load (+ nodes (shl i 2)))]
@@ -2783,7 +2862,11 @@
                    [(= other 0) (set! other nt)]))]
           [(lit? n)
            (set! numbers 1)
+           (when (none? n) (set! nones 1))
            (unless (node.whole n) (set! floats 1))])))
+    ;; a place, or none: a place that may be none
+    (when (and nones (at-type? t))
+      (set! t (at-or-none t)))
     (cond
       [all-never t-never]
       [all-quiet t-void]
@@ -4981,6 +5064,11 @@
 ;; Returns the instruction that leaves a constant's value as a type: a
 ;; global's first value, when the module is linked.
 (func (konst-instr [k i32] [type i32] [who i32]) -> i32
+  ;; a place begins as the address that the constant is: whose code a
+  ;; global's first value is, is not known when the module is linked
+  (when (at-type? type)
+    (konst-ready! k)
+    (return (instr-with op-i32.const (konst.value k))))
   (co (konst-node k) type who))
 
 ;;; ---------------------------------------------------------------- made
@@ -5298,7 +5386,26 @@
       (set! (instr.args call) first))
     (node-of (if (fn.result f) (fn.result f) t-void) call)))
 
+;; A form that begins with a name, or with a type. A macro's use is what
+;; it stands for, and is expanded here: a macro in a macro in a macro
+;; has this function's few variables on the stack for each, and not the
+;; many of ex-form, which every other form goes to. `d` there is what
+;; the form's first name is defined as, unless it is a word of schwa's
+;; own, which nothing defines.
 (func (ex-pair [form i32] [vars i32] [hint i32]) -> i32
+  (let ([head (form-car form)]
+        [d (if (and (form-id? head) (not (own-word? (form-atom head))))
+               (lookup head)
+               0)])
+    (cond
+      [(and d (= (def.kind d) def-macro))
+       (macro-in! d 1000)
+       (let ([n (ex (macro-expand d form) vars hint)])
+         (macro-out!)
+         n)]
+      [else (ex-form form vars hint d)])))
+
+(func (ex-form [form i32] [vars i32] [hint i32] [d i32]) -> i32
   (let ([head (form-car form)])
     (unless (form-id? head)
       ;; an index's type gives a number that type, as i32 does; and a
@@ -5472,14 +5579,8 @@
                         "it is (size-of name)"))]))]
         [else
          ;; what is defined, and failing that an instruction by its name
-         (let ([d (lookup head)]
-               [op (word-instr word)])
+         (let ([op (word-instr word)])
            (cond
-             [(and d (= (def.kind d) def-macro))
-              (macro-in! d 1000)
-              (let ([n (ex (macro-expand d form) vars hint)])
-                (macro-out!)
-                n)]
              [(and d (= (def.kind d) def-fn))
               (ex-call d (form-cdr form) vars)]
              [(and d (= (def.kind d) def-sig))
@@ -5497,9 +5598,11 @@
                   (to-at (alias-def.type d) (form-cdr form) vars))]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
              ;; what a place holds, unless held is a name that a library
-             ;; has given something of its own
+             ;; has given something of its own; and so (sure p)
              [(= (form-atom head) w-held)
               (ex-held (form-cdr form) 0 vars)]
+             [(= (form-atom head) w-sure)
+              (ex-sure (form-cdr form) vars)]
              [(< op 0)
               (oops (string-of (str (name-of head)) " is not defined"))]
              [(= (instr-shape op) shape-memarg)
@@ -5528,6 +5631,8 @@
           (ref! d)
           (node-of (gvar.type d) (instr-with op-global.get (i64-u d)))]
          [d (oops (string-of (str (name-of form)) " is not a value"))]
+         ;; no place, unless none is a name of something
+         [(= (form-atom form) w-none) (node-none)]
          ;; an instruction that takes nothing may be written bare
          [(and (>= op 0) (!= (instr-shape op) shape-memarg))
           (ex-instr op 0 vars)]

@@ -391,3 +391,75 @@
 (layout pt [x f32])
 (layout node [v i32])
 (func (f [pp (@ (@ pt))]) -> i32 (node.v (held pp)))
+;; and buffers that say what they hold, constants, none
+;;; strict: none where a place that can't be none is wanted
+(layout shot [on i32] [x f32])
+(func (g [s (@ shot)]) -> i32 (shot.on s))
+(func (f) -> i32 (g none))
+;;; strict: none where a number is wanted
+(func (g [a i32]) -> i32 a)
+(func (f) -> i32 (g none))
+;;; strict: a number written out where a place that may be none is wanted
+(layout shot [on i32] [x f32])
+(func (g [s (@? shot)]) -> i32 (if s 1 0))
+(func (f) -> i32 (g 0))
+;;; strict: one of a place and none may be none
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)] [which i32]) -> i32
+  (shot.on (if which s none)))
+;;; sure of a number
+(func (f [a i32]) -> i32 (i32 (sure a)))
+;;; sure of two
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)]) -> i32 (shot.on (sure s s)))
+;;; a buffer of what is no type
+(buffer bolts nothing 8)
+;;; a buffer of fewer than none
+(layout shot [on i32] [x f32])
+(buffer bolts shot -1)
+;;; a buffer of four parts
+(buffer bolts i32 8 9)
+;;; strict: a buffer's name given to another layout's field
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(buffer bolts shot 8)
+(func (f) -> i32 (foe.hp bolts))
+;;; strict: the name of a buffer that says nothing is a number
+(layout shot [on i32] [x f32])
+(buffer bolts 96)
+(func (f) -> i32 (shot.on bolts))
+;;; strict: data's name is a place of what it holds
+(data primes i32 2 3 5 7)
+(func (f) -> f32 (f32.load primes))
+;;; strict: a constant made of a place is a place
+(layout shot [on i32] [x f32])
+(buffer bolts shot 8)
+(const last-bolt (+ bolts 7))
+(func (g [a i32]) -> i32 a)
+(func (f) -> i32 (g last-bolt))
+;;; a buffer's name is a number to code that is not strict
+(layout shot [on i32] [x f32])
+(buffer bolts shot 8)
+(const last-bolt (+ bolts 56))
+(data primes i32 2 3 5 7)
+(func (g [a i32]) -> i32 a)
+(func (f) -> i32
+  (+ (g last-bolt) (g bolts) (i32.load (+ primes 8)) (shot.on last-bolt)
+     (if (= bolts none) 1 0) (g none)))
+;;; strict: what is done with none and with constants is taken
+(layout shot [on i32] [x f32])
+(buffer bolts shot 8)
+(const last-bolt (+ bolts 7))
+(data primes i32 2 3 5 7)
+(var kept (@? shot) none)
+(func (find [i i32]) -> (@? shot) (if (< i 8) (+ bolts i) none))
+(func (f [i i32]) -> i32
+  (let ([m (find i)])
+    (set! kept m)
+    (set! kept none)
+    (+ (if (= m none) 0 (shot.on (sure m)))
+       (if (= none kept) 1 0)
+       (- last-bolt bolts)
+       (held (+ primes 2)))))
+;;; strict: none as a number
+(func (f) -> i32 (i32 none))

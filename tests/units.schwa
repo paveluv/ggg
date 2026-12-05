@@ -2452,3 +2452,18 @@
     (check (= (address-of (spot-at.y (spot-of 1))) (+ spots-here 20)))
     (check (= (address-of (i32.load offset=8 (i32 (spot-of 1))))
               (+ spots-here 20)))))
+
+(buffer spots-held spot-at 4)           ; a buffer that says what it holds
+
+;; To code that is not strict, as this is, a buffer's name is the number
+;; that it was, whatever the buffer says it holds: a number added to it
+;; adds bytes. The place that it is said to be moves by spots.
+(test places-of-buffers
+  (check (= (+ spots-held 12) (i32 (+ ((@ spot-at) spots-held) 1))))
+  (check (= (i32 (+ ((@ spot-at) spots-held) 4)) (+ spots-held 48)))
+  (set! (spot-at.x (+ spots-held 12)) 4.5)
+  (check (= (spot-at.x (+ ((@ spot-at) spots-held) 1)) 4.5))
+  ;; none is no place, and the number 0 here
+  (check (not none))
+  (check (= ((@? spot-at) 0) none))
+  (check (!= ((@? spot-at) spots-held) none)))

@@ -121,6 +121,36 @@
      (i32x4.extract_lane 3 (held v)) (held h)
      (held ((@ i8) b))))
 
+;; a buffer that says what it holds, and data: their names are places,
+;; and what is made of them as the module is built is one number
+(buffer bolts shot 8)
+(buffer words i32 16)
+(data primes i32 2 3 5 7 11)
+(const bolts-end (+ bolts 8))
+(const third-bolt (+ bolts 2))
+(var next-bolt (@ shot) bolts)
+
+(func (known) -> i32
+  (set! (shot.on third-bolt) 5)
+  (set! (held (+ words 3)) 40)
+  (set! next-bolt (+ next-bolt 1))
+  (+ (- bolts-end bolts) (- third-bolt bolts)
+     (shot.on (+ bolts 2)) (held (+ words 3)) (held (+ primes 4))
+     (- (i32 bolts-end) (i32 bolts)) (- next-bolt bolts)
+     (if (< third-bolt bolts-end) 1000 0)
+     (i32.load offset=4 words)))
+
+;; no place, and a place that is said to be one
+(func (find [i i32]) -> (@? shot)
+  (if (< i 8) (+ bolts i) none))
+
+(func (nothing) -> i32
+  (let ([m (find 9)]
+        [n (find 2)])
+    (+ (if (= m none) 1 0) (if (!= n none) 10 0)
+       (shot.on (sure n))
+       (if m 100 0) (if (= (find 2) third-bolt) 1000 0))))
+
 (func (main) -> i32
   (let ([s (shot-of 3)]
         [p (pair-of 5)])
@@ -132,5 +162,6 @@
        (linked)
        (holds ((@ u8) (+ room 100)) ((@ f32) (+ room 104))
               ((@ i64) (+ room 112)) ((@ (@? node)) (+ room 120))
-              ((@ i32x4) (+ room 128)) ((@ i16) (+ room 144))))))
+              ((@ i32x4) (+ room 128)) ((@ i16) (+ room 144)))
+       (known) (nothing))))
 (expose "main" main)

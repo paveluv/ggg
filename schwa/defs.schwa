@@ -874,10 +874,15 @@
   [size i32]
   [pending i32]                         ; data whose bytes are not worked
                                         ; out yet: `form` is its form
-  [born i32])                           ; the state it was made in, which
+  [born i32]                            ; the state it was made in, which
                                         ; says what it is once it is
                                         ; ready: a buffer, data, or a
                                         ; number or a string
+  [type i32])                           ; of a place that strict code has
+                                        ; it for, the place's type: a
+                                        ; buffer or data that says what
+                                        ; it holds, or what is made of
+                                        ; one; or 0
 
 (func (konst-new [atom i32] [line i32] [state i32]) -> i32
   (let ([k (def-new (size-of konst) def-const atom line)])

@@ -421,7 +421,7 @@
                        [(< v (- most)) (- most)]
                        [else (exact (truncate v))])])
          (make-node (lit->wat whole to) to))]
-      [(eq? t 'lit) (make-node (lit->wat (lit-value x) to) to)]
+      [(eq? t 'lit) (make-node (lit-node->wat x to) to)]
       [(eq? t to) x]
       [(assq t how)
        => (lambda (row) (make-node `(,(cdr row) ,(co x t to)) to))]
@@ -574,7 +574,8 @@
                    who (type-label t)))
     size))
 
-;; An operator of which an operand is a place.
+;; An operator of which an operand is a place. What is made of places
+;; that are known as the module is built is known too.
 (define (place-op who nodes)
   (define (place-node? n) (place? (node-type n)))
   (define (maybe-node? n)
@@ -582,7 +583,7 @@
   (let ([t (node-type (find place-node? nodes))]
         [a (car nodes)])
     (case who
-      [(i32) (retyped a 'i32)]
+      [(i32) (as-address a)]
       [(+ -)
        (when (and (eq? who '-) (null? (cdr nodes))) (not-for-place who t))
        (fold-left
@@ -594,18 +595,18 @@
             (cond
               [(and (place? at) (moves? b))
                (let ([by (things-bytes b (step-of who at))])
-                 (retyped (if (eq? who '+)
-                              (add2 (retyped a 'i32) by)
-                              (sub2 (retyped a 'i32) by))
-                          at))]
+                 (as-place (if (eq? who '+)
+                               (add2 (as-address a) by)
+                               (sub2 (as-address a) by))
+                           at))]
               [(and (eq? who '+) (moves? a) (place? bt))
-               (retyped (add2 (things-bytes a (step-of who bt))
-                              (retyped b 'i32))
-                        bt)]
+               (as-place (add2 (things-bytes a (step-of who bt))
+                               (as-address b))
+                         bt)]
               [(and (eq? who '-) (place? at) (eq? at bt))
                (let ([size (step-of who at)]
-                     [apart (binary '- - 'sub 'sub #f (retyped a 'i32)
-                                    (retyped b 'i32))])
+                     [apart (binary '- - 'sub 'sub #f (as-address a)
+                                    (as-address b))])
                  (cond
                    [(= size 1) apart]
                    [(power-of-two? size)
@@ -620,12 +621,17 @@
               [at (node-type a)]
               [bt (node-type b)]
               [equal? (memq who '(= !=))])
-         ;; two places of one thing; and, by = and !=, a place and a
-         ;; number, which an address is
+         ;; two places of one thing; and, by = and !=, a place and none,
+         ;; or a number, which an address is to code that is not strict
          (unless (or (and (place? at) (place? bt)
                           (eq? (place-of at) (place-of bt)))
+                     (and equal? (or (none? a) (none? b)))
                      (and equal? (not (strict?))
                           (or (moves? a) (moves? b))))
+           (when (and equal? (strict?) (or (moves? a) (moves? b)))
+             (schwa-error "~a: a place is compared with a place of its \
+                           type, or with none: a number is neither"
+                          who))
            (not-for-place who t))
          (unless equal?
            (when (maybe-node? a) (not-for-place who at))
@@ -637,6 +643,6 @@
                              [(>) '>u]
                              [(>=) '>=u]
                              [else who])))
-          (if (place? at) (retyped a 'i32) a)
-          (if (place? bt) (retyped b 'i32) b)))]
+          (if (place? at) (as-address a) (unnone a))
+          (if (place? bt) (as-address b) (unnone b))))]
       [else (not-for-place who t)])))

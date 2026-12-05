@@ -409,12 +409,19 @@
 
 ;; Returns the type that (@ type) names, and (@? type).
 (define (place-type-of t)
+  (unless (= (length t) 2)
+    (schwa-error "a place's type is (@ type): (@ f32), (@ shot) of a \
+                  layout, or a place of a place"))
+  (place-thing (cadr t) (named? (car t) '@?)))
+
+;; Returns the type of a place of what a form names, which may be none
+;; if `maybe?`: a layout, what a field of a layout can be, or a place's
+;; type.
+(define (place-thing what maybe?)
   (define (no-type)
     (schwa-error "a place's type is (@ type): (@ f32), (@ shot) of a \
                   layout, or a place of a place"))
-  (let* ([maybe? (named? (car t) '@?)]
-         [what (if (= (length t) 2) (cadr t) (no-type))]
-         [d (and (id? what)
+  (let* ([d (and (id? what)
                  ;; the layout that is being defined, by its name
                  (if (and *layout-in-hand*
                           (eq? (id-name what)
@@ -1152,6 +1159,57 @@
 (define (lit? n) (eq? (node-type n) 'lit))
 (define (lit-value n) (node-wat n))
 
+;; none is no place: the number 0 where a place that may be none is
+;; wanted, and no number to strict code. The nodes that are none are
+;; kept here.
+(define *nones* (make-weak-eq-hashtable))
+
+(define (node-none)
+  (let ([n (make-node 0 'lit)])
+    (hashtable-set! *nones* n #t)
+    n))
+
+(define (none? n) (and (hashtable-ref *nones* n #f) #t))
+
+;; none as the number that it is kept as, and any other node as it is.
+(define (unnone n) (if (none? n) (make-node 0 'lit) n))
+
+;; Returns a number's node as WAT that leaves a t.
+(define (lit-node->wat n t)
+  (cond
+    [(none? n)
+     (when (and (strict?) (not (and (place? t) (place-maybe? t))))
+       (if (place? t)
+           (schwa-error "none is no place, and ~a is always one"
+                        (type-label t))
+           (schwa-error "none is no place, and no number: ~a is wanted"
+                        (type-label t))))
+     (if (place? t) '(i32.const 0) (lit->wat 0 t))]
+    [else (lit->wat (lit-value n) t)]))
+
+;; The constants that strict code has for places, each with the
+;; place's type: a buffer or data that says what it holds, or what is
+;; made of one.
+(define *konst-types* (make-eq-hashtable))
+
+;; The type of the place that the constant last worked out is, or #f.
+(define *const-type* #f)
+
+;; Returns a place's node as its address: of a place that is known as
+;; the module is built, the number, which has no sign.
+(define (as-address n)
+  (let ([w (node-wat n)])
+    (if (and (pair? w) (eq? (car w) 'i32.const))
+        (make-node (mod (cadr w) (expt 2 32)) 'lit)
+        (make-node w 'i32))))
+
+;; Returns a node that is an address as a place of type t: a number
+;; that is known is the one instruction that leaves it.
+(define (as-place n t)
+  (if (lit? n)
+      (make-node `(i32.const ,(mod (lit-value n) (expt 2 32))) t)
+      (make-node (node-wat n) t)))
+
 (define (seq? w) (and (pair? w) (eq? (car w) '%seq)))
 
 ;; Returns the node's WAT as a list of forms.
@@ -1215,7 +1273,7 @@
   (cond
     [(lit? n)
      (let ([t (if (value-type? hint) hint (default-type (lit-value n)))])
-       (make-node (lit->wat (lit-value n) t) t))]
+       (make-node (lit-node->wat n t) t))]
     ;; a string is placed in memory once something wants its address
     [(str? n) (make-node `(i32.const ,(intern-string! (node-wat n))) 'i32)]
     [else n]))
@@ -1279,7 +1337,7 @@
   (let ([nt (node-type n)])
     (cond
       [(and (eq? nt 'lit) (not (values-type? t)))
-       (list (lit->wat (lit-value n) t))]
+       (list (lit-node->wat n t))]
       [(and (eq? nt 'str) (eq? t 'i32)) (seq-forms (materialize n #f))]
       [(type-fits? nt t) (seq-forms n)]
       [(eq? nt 'never)
@@ -1432,12 +1490,20 @@
     (cond
       [(pair? what) (make-node `(local.get ,(cadr what)) (cddr what))]
       [(konst? what)
-       (let ([v (konst-number what)])
-         (make-node v (if (string? v) 'str 'lit)))]
+       ;; to strict code a place, of one that is a buffer or data which
+       ;; says what it holds, or is made of one; to other code the
+       ;; number that it was
+       (let* ([v (konst-number what)]
+              [t (hashtable-ref *konst-types* what #f)])
+         (if (and t (strict?) (number? v))
+             (make-node `(i32.const ,v) t)
+             (make-node v (if (string? v) 'str 'lit))))]
       [(gvar? what)
        (ref! what)
        (make-node `(global.get ,what) (gvar-type what))]
       [what (schwa-error "~s is not a value" (id-name id))]
+      ;; no place, unless none is a name of something
+      [(eq? (id-name id) 'none) (node-none)]
       [(hashtable-ref *instrs* (id-name id) #f)
        (ex-pair (list id) vars #f)]
       [else (schwa-error "~s is not defined" (id-name id))])))
@@ -1571,6 +1637,7 @@
           ;; what a place holds, unless held is a name that a library
           ;; has given something of its own
           [(eq? name 'held) (ex-held (cdr form) #f vars)]
+          [(eq? name 'sure) (ex-sure (cdr form) vars)]
           [(hashtable-ref *instrs* name #f)
            => (lambda (row) (ex-instr name row (cdr form) vars))]
           [(hashtable-ref *memory-instrs* name #f)
@@ -2109,7 +2176,10 @@
                  (car valued) (cdr valued))])
          (when (and (pair? lits) (values-type? t))
            (schwa-error "~a: its ~a are ~a and a number" who parts t))
-         t)]
+         ;; a place, or none: a place that may be none
+         (if (and (place? t) (exists none? lits))
+             (at-type (place-of t) #t)
+             t))]
       ;; numbers, beside what jumps away, are all the value there is
       [(value-type? hint) hint]
       [(for-all (lambda (n) (eq? (default-type (lit-value n)) 'i32)) lits)
@@ -3847,6 +3917,8 @@
     [(form who) (const-value form who '())]
     [(form who vars)
      (let ([n (ex form vars #f)])
+       ;; what is made of a place is a place, to whoever keeps it
+       (set! *const-type* (and (place? (node-type n)) (node-type n)))
        (cond
          [(lit? n) (lit-value n)]
          [(str? n) (node-wat n)]
@@ -4054,6 +4126,17 @@
 ;; A field's word -> its layout, and the type of the field's place: (@
 ;; f32) of a float's.
 (define *field-places* (make-eq-hashtable))
+
+;; (sure p) is a place that may be none as one that can't be: said by
+;; whoever writes it, and nothing is looked at.
+(define (ex-sure args vars)
+  (unless (= (length args) 1)
+    (schwa-error "sure takes one: a place that may be none"))
+  (let ([n (ex (car args) vars #f)])
+    (unless (place? (node-type n))
+      (schwa-error "sure takes a place that may be none, and is given ~a"
+                   (type-label (node-type n))))
+    (retyped n (at-type (place-of (node-type n)) #f))))
 
 ;; (held p) is what a place holds, read by the instruction that the
 ;; thing it is of is read by: a float of an (@ f32), an i32 of an (@
@@ -4724,8 +4807,20 @@
 ;; module is built.
 (define-definer (const form)
   (want-parts form 2 "(const name value)")
-  (def-const! (cadr form)
-              (const-value-or-later (caddr form) "a constant")))
+  (let* ([k (make-konst (cadr form) #f *lib*)]
+         ;; what is made of a place is a place: of a buffer that says
+         ;; what it holds, to strict code
+         [typed! (lambda ()
+                   (when *const-type*
+                     (hashtable-set! *konst-types* k *const-type*)))]
+         [v (const-value-or-later (caddr form) "a constant")])
+    (konst-value-set! k (if (procedure? v)
+                            (lambda ()
+                              (let ([v (v)])
+                                (typed!)
+                                v))
+                            (begin (typed!) v)))
+    (def! (cadr form) k)))
 
 ;; (alias name type) gives a type another name.
 ;; (consts from name ...) names whole numbers in a row: the first name
@@ -4764,17 +4859,34 @@
         (make-talias (cadr form) (resolve-type (caddr form)) *lib*)))
 
 ;; (buffer name bytes) reserves zeroed memory at a fixed address, which
-;; name then is.
+;; name then is. (buffer name type count) is one that says what it
+;; holds, so many things of a type: (buffer shots shot 128). To strict
+;; code its name is the place of the first of them.
 (define-definer (buffer form)
-  (want-parts form 2 "(buffer name bytes)")
-  (let ([size (const-value-now (caddr form) "a buffer's size")])
-    (unless (and (exact? size) (integer? size))
-      (schwa-error "a buffer's size is a whole number"))
+  (unless (<= 3 (length form) 4)
+    (schwa-error "it is (buffer name bytes), or (buffer name type count)"))
+  (let* ([type (and (= (length form) 4) (place-thing (caddr form) #f))]
+         [each (if type (place-size type) 1)]
+         [n (const-value-now (car (last-pair form))
+                             (if type
+                                 "how many a buffer holds"
+                                 "a buffer's size"))])
+    (unless (and (exact? n) (integer? n))
+      (schwa-error "~a is a whole number"
+                   (if type "how many a buffer holds" "a buffer's size")))
     ;; one of fewer than no bytes would lie over what is before it
-    (unless (and (>= size 0) (<= size #x7fffffff))
-      (schwa-error "a buffer's size is 0 bytes or more, and this is ~a"
-                   size))
-    (def-const! (cadr form) (lambda () (static-alloc! size 16)))))
+    (unless (and (>= n 0) (<= (* n each) #x7fffffff))
+      (if type
+          (schwa-error "a buffer holds none or more, and no more than \
+                        memory has room for: this is ~a"
+                       n)
+          (schwa-error "a buffer's size is 0 bytes or more, and this is ~a"
+                       n)))
+    (let ([k (make-konst (cadr form)
+                         (lambda () (static-alloc! (* n each) 16))
+                         *lib*)])
+      (when type (hashtable-set! *konst-types* k type))
+      (def! (cadr form) k))))
 
 ;; Refuses a number in data that is no whole number, or is past what its
 ;; place holds, from `least` up to `most`.
@@ -5004,7 +5116,11 @@
                                     16))))
     (hashtable-set! *data-sizes* (lookup (cadr form))
                     (* (cadr (assq (caddr form) data-kinds))
-                       (length (cdddr form))))))
+                       (length (cdddr form))))
+    ;; to strict code its name is the place of the first of them
+    (when (assq (caddr form) word-sizes)
+      (hashtable-set! *konst-types* (lookup (cadr form))
+                      (at-type (caddr form) #f)))))
 
 ;; (data-aside name type value ...) is the same values kept aside: in no
 ;; memory until (memory.init name to from n) puts them there, as often

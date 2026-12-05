@@ -269,8 +269,8 @@ line 4: f: if: (@ shot) is always a place, and is no test
 line 4: f: not: (@ shot) is always a place, and is no test
   in (not s)
 > strict: a place compared with a number
-line 4: f: =: (@? shot) may be none: it is compared by = and !=, and a test
-makes (@ shot) of it
+line 4: f: =: a place is compared with a place of its type, or with none: a
+number is neither
   in (= s 0)
 > strict: one of a place and a number
 line 5: f: if: its branches are (@ shot) and i32
@@ -336,3 +336,52 @@ makes (@ i32) of it
 > what a place of a place holds is a place
 line 5: f: node.v is of a record of node, and is given (@ pt)
   in (node.v (held pp))
+> strict: none where a place that can't be none is wanted
+line 5: f: none is no place, and (@ shot) is always one
+  in (g none)
+> strict: none where a number is wanted
+line 4: f: none is no place, and no number: i32 is wanted
+  in (g none)
+> strict: a number written out where a place that may be none is wanted
+line 5: f: a number written out is no place: ((@? shot) n) is the place that n
+is
+  in (g 0)
+> strict: one of a place and none may be none
+line 5: f: shot.on: (@? shot) may be none: it is compared by = and !=, and a
+test makes (@ shot) of it
+  in (shot.on (if which s none))
+> sure of a number
+line 3: f: sure takes a place that may be none, and is given i32
+  in (sure a)
+  in (i32 (sure a))
+> sure of two
+line 4: f: sure takes one: a place that may be none
+  in (sure s s)
+  in (shot.on (sure s s))
+> a buffer of what is no type
+line 3: (@ nothing): a place is of a layout's record, of what a field of one
+can be, or of a place
+> a buffer of fewer than none
+line 4: a buffer holds none or more, and no more than memory has room for: this
+is -1
+> a buffer of four parts
+line 3: it is (buffer name bytes), or (buffer name type count)
+> strict: a buffer's name given to another layout's field
+line 6: f: foe.hp is of a record of foe, and is given (@ shot)
+  in (foe.hp bolts)
+> strict: the name of a buffer that says nothing is a number
+line 5: f: shot.on is of a record of shot, and is given a number
+  in (shot.on bolts)
+> strict: data's name is a place of what it holds
+line 4: f: f32.load takes (@ f32), and is given (@ i32)
+  in (f32.load primes)
+> strict: a constant made of a place is a place
+line 7: f: g wants i32, has (@ shot)
+  in (g last-bolt)
+> a buffer's name is a number to code that is not strict
+taken
+> strict: what is done with none and with constants is taken
+taken
+> strict: none as a number
+line 3: f: none is no place, and no number: i32 is wanted
+  in (i32 none)

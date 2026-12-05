@@ -1122,21 +1122,37 @@
                    "a static-assert doesn't hold")))))
 
 ;; (buffer name bytes) reserves zeroed memory at a fixed address, which
-;; the name then is.
+;; the name then is. (buffer name type count) is one that says what it
+;; holds, so many things of a type: (buffer shots shot 128). To strict
+;; code its name is the place of the first of them.
 (func (define-buffer! [form i32] [line i32])
-  (unless (and (= (form-length form) 3)
+  (unless (and (one-of (form-length form) 3 4)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
-    (fail-at c-path line "it is (buffer name bytes)"))
+    (fail-at c-path line
+             "it is (buffer name bytes), or (buffer name type count)"))
   (let ([atom (form-atom (form-car (form-cdr form)))]
-        [k (konst-new atom line konst-buffer)])
-    (let ([n (whole-now (form-car (form-cdr (form-cdr form)))
-                        "a buffer's size" line)])
+        [k (konst-new atom line konst-buffer)]
+        [rest (form-cdr (form-cdr form))]
+        [each 1])
+    (when (form-cdr rest)
+      (set! (konst.type k) (at-thing (form-car rest) 0))
+      (set! each (at-size (konst.type k)))
+      (set! rest (form-cdr rest)))
+    (let ([n (whole-now (form-car rest)
+                        (if (konst.type k)
+                            "how many a buffer holds"
+                            "a buffer's size")
+                        line)])
       ;; one of fewer than no bytes would lie over what is before it
-      (unless (and (>= n 0) (<= n #x7fffffff))
+      (unless (and (>= n 0) (<= (* n (i64 each)) #x7fffffff))
         (fail-at c-path line
-                 (string-of "a buffer's size is 0 bytes or more, and this "
-                            "is " (int (i32 n)))))
-      (set! (konst.size k) (i32 n)))
+                 (if (konst.type k)
+                     (string-of "a buffer holds none or more, and no more "
+                                "than memory has room for: this is "
+                                (int (i32 n)))
+                     (string-of "a buffer's size is 0 bytes or more, and "
+                                "this is " (int (i32 n))))))
+      (set! (konst.size k) (* (i32 n) each)))
     (lib-define! atom k line)))
 
 ;; (data name type value ...) places the values in memory, one after
@@ -1158,6 +1174,9 @@
         (set! (konst.form k) form)
         (set! (konst.pending k) 1)
         (set! (konst.size k) (data-size form))))
+    ;; to strict code its name is the place of the first of them
+    (set! (konst.type k)
+          (data-place (form-car (form-cdr (form-cdr form)))))
     (lib-define! atom k line)))
 
 ;; (layout name [field type] ...) describes a record in memory:
