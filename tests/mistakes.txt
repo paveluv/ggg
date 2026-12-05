@@ -410,3 +410,16 @@ line 6: f: g wants (@ u8), has (@ hawk)
   in (g (scene.hawks s))
 > a field of several is taken, and is an address to code not strict
 taken
+> strict: a variable that is a place begins as a number
+line 4: a number written out is no place: ((@ shot) n) is the place that n is
+> strict: a variable that can't be none begins as none
+line 4: none is no place, and (@ shot) is always one
+> strict: a variable that is a place begins as a place of another thing
+line 5: top wants (@ shot), has (@ foe)
+> strict: a variable that is a number begins as a place
+line 4: top wants i32, has (@ shot)
+> strict: a constant that is none is none
+line 6: f: none is no place, and (@ shot) is always one
+  in (g nobody)
+> strict: what a variable begins as is taken
+taken

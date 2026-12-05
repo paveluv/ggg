@@ -882,7 +882,7 @@
                                         ; it for, the place's type: a
                                         ; buffer or data that says what
                                         ; it holds, or what is made of
-                                        ; one; or 0
+                                        ; one; -1 of none; or 0
 
 (func (konst-new [atom i32] [line i32] [state i32]) -> i32
   (let ([k (def-new (size-of konst) def-const atom line)])

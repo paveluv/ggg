@@ -23,11 +23,12 @@ On the branch `places`, each step a commit that the suite passes.
     code (3);
   - `none`, `sure`, and the prelude's `when-some`, `if-some`,
     `while-some`, `some-or` (9) and `each` (12);
-  - `(strict)` in a header (14).
+  - `(strict)` in a header (14), which holds a module's variable to
+    its type in its first value too, and a constant that is `none`
+    to being none.
 - **Owed of the second ring**: a place written out past its buffer's
   end is not refused yet (3); two layouts can't name each other (1);
-  strict code's module variable is not held to its type in its first
-  value; the report (15). `mem-new` (8) waits for the ring that the
+  the report (15). `mem-new` (8) waits for the ring that the
   allocators are written again in.
 - **What it has cost**: the compiler is 464,449 bytes, which were
   451,391; it builds itself in between 211 and 220 thousandths of a

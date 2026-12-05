@@ -1192,8 +1192,24 @@
 ;; made of one.
 (define *konst-types* (make-eq-hashtable))
 
-;; The type of the place that the constant last worked out is, or #f.
+;; The type of the place that the constant last worked out is, the
+;; symbol none of none, or #f.
 (define *const-type* #f)
+
+;; Holds strict code's variable to its type in its first value, which
+;; was just worked out: a place of its thing where it is a place, and
+;; no place where it is a number.
+(define (first-value-fits! name type)
+  (when (strict?)
+    (cond
+      [(eq? *const-type* 'none)
+       (lit-node->wat (node-none) type)]
+      [(and (place? type) (not *const-type*))
+       (lit->wat 0 type)]
+      [(and (or (place? type) *const-type*)
+            (not (type-fits? (or *const-type* 'i32) type)))
+       (schwa-error "~a wants ~a, has ~a" name (type-label type)
+                    (type-label *const-type*))])))
 
 ;; Returns a place's node as its address: of a place that is known as
 ;; the module is built, the number, which has no sign.
@@ -1495,9 +1511,10 @@
        ;; number that it was
        (let* ([v (konst-number what)]
               [t (hashtable-ref *konst-types* what #f)])
-         (if (and t (strict?) (number? v))
-             (make-node `(i32.const ,v) t)
-             (make-node v (if (string? v) 'str 'lit))))]
+         (cond
+           [(eq? t 'none) (node-none)]
+           [(and t (strict?) (number? v)) (make-node `(i32.const ,v) t)]
+           [else (make-node v (if (string? v) 'str 'lit))]))]
       [(gvar? what)
        (ref! what)
        (make-node `(global.get ,what) (gvar-type what))]
@@ -3917,8 +3934,12 @@
     [(form who) (const-value form who '())]
     [(form who vars)
      (let ([n (ex form vars #f)])
-       ;; what is made of a place is a place, to whoever keeps it
-       (set! *const-type* (and (place? (node-type n)) (node-type n)))
+       ;; what is made of a place is a place, to whoever keeps it,
+       ;; and none is none
+       (set! *const-type* (cond
+                            [(place? (node-type n)) (node-type n)]
+                            [(none? n) 'none]
+                            [else #f]))
        (cond
          [(lit? n) (lit-value n)]
          [(str? n) (node-wat n)]
@@ -4729,8 +4750,24 @@
                                        (global-init-wat (car init) type))
                                   => (lambda (wat) wat)])
                          (const-value-or-later (car init)
-                                               "a global's first value"))])
-                (if (string? v) (lambda () (intern-string! v)) v))])
+                                               "a global's first value"))]
+                    [name (cadr form)]
+                    [lib *lib*]
+                    [where *cur-where*])
+                (cond
+                  [(string? v) (lambda () (intern-string! v))]
+                  ;; what waits for memory is held to the type when it
+                  ;; is worked out, as its library's code
+                  [(procedure? v)
+                   (lambda ()
+                     (let ([v (v)])
+                       (fluid-let ([*lib* lib] [*cur-fn* #f] [*code-lib* #f]
+                                   [*cur-where* where] [*cur-forms* '()])
+                         (first-value-fits! name type))
+                       v))]
+                  [else
+                   (unless (pair? v) (first-value-fits! name type))
+                   v]))])
            #t *lib* (next-seq!) #f #f))))
 
 ;; Returns a global's first value as WAT, where it isn't known as the

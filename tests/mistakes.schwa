@@ -517,3 +517,40 @@
 (func (f [s (@ scene)]) -> i32
   (+ (hawk.timer (+ (scene.hawks s) 8)) (i32.load8_u (+ (scene.marks s) 2))
      (size-of scene)))
+;; and what a variable of the module's begins as
+;;; strict: a variable that is a place begins as a number
+(layout shot [on i32] [x f32])
+(var top (@ shot) 64)
+(func (f) -> i32 (shot.on top))
+;;; strict: a variable that can't be none begins as none
+(layout shot [on i32] [x f32])
+(var top (@ shot) none)
+(func (f) -> i32 (shot.on top))
+;;; strict: a variable that is a place begins as a place of another thing
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(var top (@ shot) ((@ foe) 64))
+(func (f) -> i32 (shot.on top))
+;;; strict: a variable that is a number begins as a place
+(layout shot [on i32] [x f32])
+(var top i32 ((@ shot) 64))
+(func (f) -> i32 top)
+;;; strict: a constant that is none is none
+(layout shot [on i32] [x f32])
+(const nobody none)
+(func (g [s (@ shot)]) -> i32 (shot.on s))
+(func (f) -> i32 (g nobody))
+;;; strict: what a variable begins as is taken
+(layout shot [on i32] [x f32])
+(buffer shots shot 4)
+(const nobody none)
+(const second (+ shots 1))
+(var top (@ shot) shots)
+(var next (@ shot) second)
+(var last (@? shot) none)
+(var kept (@? shot) nobody)
+(var far (@ shot) ((@ shot) 4096))
+(func (f) -> i32
+  (set! last top)
+  (+ (shot.on top) (shot.on next) (if last 1 0) (if kept 1 0)
+     (shot.on far)))

@@ -39,7 +39,7 @@
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
           form-type
           label type-of-name konst-instr attention-word
-          attend-entry! at-thing data-place))
+          attend-entry! at-thing data-place const-typed))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -1788,15 +1788,8 @@
          (set! (konst.value k)
                (i64 (static-data! (konst.form k) (konst.size k) 16)))]
         [else
-         ;; what is made of a place is a place: of a buffer that says
-         ;; what it holds, to strict code
-         (let ([made (ex (konst.form k) 0 0)]
-               [n (untyped made)])
-           (unless (or (lit? n) (str? n))
-             (oops (string-of (str (short-form (konst.form k)))
-                              " must be known as the module is built")))
-           (when (at-type? (node.type made))
-             (set! (konst.type k) (node.type made)))
+         (let ([(n type) (const-typed (konst.form k))])
+           (set! (konst.type k) type)
            (set! (konst.what k) (node-what n))
            (set! (konst.value k) (node.value n)))])
       (drop (uses-into! uses))
@@ -1816,6 +1809,7 @@
 ;; other code it is the number that it was.
 (func (konst-node [k i32]) -> i32
   (konst-ready! k)
+  (when (= (konst.type k) -1) (return (node-none)))
   (when (and (konst.type k) (strict?))
     (return (node-of (konst.type k)
                      (instr-with op-i32.const (konst.value k)))))
@@ -1836,6 +1830,21 @@
            (one-of (instr.op (node.first n)) op-i32.const op-i64.const))
       (node-whole (instr.a (node.first n)))
       n))
+
+;; Returns what a form is as the module is built, as const-node does,
+;; and with it the type of the place that it is: what is made of a
+;; place is a place, of a buffer that says what it holds, to strict
+;; code. -1 of none, and 0 of a number or a string.
+(func (const-typed [form i32]) -> (i32 i32)
+  (let ([made (ex form 0 0)]
+        [n (untyped made)])
+    (unless (or (lit? n) (str? n))
+      (oops (string-of (str (short-form form))
+                       " must be known as the module is built")))
+    (values n (cond
+                [(at-type? (node.type made)) (node.type made)]
+                [(none? n) -1]
+                [else 0]))))
 
 ;; Returns what a form is as the module is built, a node that is a
 ;; number or a string; what is not known by then is a mistake. `vars`
@@ -5064,12 +5073,19 @@
 ;; Returns the instruction that leaves a constant's value as a type: a
 ;; global's first value, when the module is linked.
 (func (konst-instr [k i32] [type i32] [who i32]) -> i32
-  ;; a place begins as the address that the constant is: whose code a
-  ;; global's first value is, is not known when the module is linked
-  (when (at-type? type)
-    (konst-ready! k)
-    (return (instr-with op-i32.const (konst.value k))))
-  (co (konst-node k) type who))
+  ;; it is its library's code, strict or not, and a mistake in it is
+  ;; where the constant is
+  (let ([fn cur-fn]
+        [line cur-line]
+        [code code-lib])
+    (in-fn! 0)
+    (at-line! (konst.line k))
+    (in-code! (konst.lib k))
+    (let ([first (co (konst-node k) type who)])
+      (in-fn! fn)
+      (at-line! line)
+      (in-code! code)
+      first)))
 
 ;;; ---------------------------------------------------------------- made
 ;;; A global's first value is known as the module is built, or else it
