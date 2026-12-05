@@ -154,3 +154,12 @@ line 4: f: it is (if test branch), or (if test branch branch)
 taken
 > an if of several and of one form
 taken
+> a name that standard Scheme has none of is written as it is
+line 6: f: @ takes 1, and is given more
+  in (@ +x 2d)
+  in (1+ (@ +x 2d) -x .. 2d)
+> and so where the name is what is wrong
+line 3: f: @x is not defined
+  in (@x 1)
+> and such names are taken
+taken

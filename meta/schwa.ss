@@ -31,6 +31,14 @@
 (define *cur-forms* '())
 (define *cur-where* #f)
 
+;; A name is written as it was read. schwa's names are more than
+;; standard Scheme's: one may begin with @, a digit, a sign or a dot,
+;; which Chez reads as a symbol and would write the first letter of by
+;; its number, \x40;x for @x, so that a reader of the standard could
+;; take it. What is written here is read by people, and is to be the
+;; same words as the compiler in schwa says (tests/mistakes.schwa).
+(print-extended-identifiers #t)
+
 (define (short-form x)
   (let ([s (format "~s" (form->datum x))])
     (if (> (string-length s) 160)

@@ -184,3 +184,15 @@
 ;;; an if of several and of one form
 (func (f [x i32]) -> i32
   (if x (then (nop) 1) (+ x 1)))
+;;; a name that standard Scheme has none of is written as it is
+(func (@ [a i32]) -> i32 (+ a 1))
+(func (1+ [a i32] [b i32] [c i32] [d i32]) -> i32 a)
+(func (f [-x i32] [+x i32] [.. i32] [2d i32]) -> i32
+  (1+ (@ +x 2d) -x .. 2d))
+;;; and so where the name is what is wrong
+(func (f) -> i32 (@x 1))
+;;; and such names are taken
+(const .5x 5)
+(func (@ [a i32]) -> i32 (+ a .5x))
+(func (f [-x i32]) -> i32
+  (let ([2d (@ -x)]) (+ 2d 1)))
