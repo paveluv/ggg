@@ -188,8 +188,14 @@
        [(nth-type? t)
         (oops (string-of "a number written out is no index: ("
                          (str (type-name t)) " n) is the index that n is"))]
-       ;; a place is an address, which a number is
-       [(at-type? t) (lit-instr n t-i32)]
+       ;; a place is an address, which a number is, unless the code is
+       ;; strict
+       [(at-type? t)
+        (when (strict?)
+          (oops (string-of "a number written out is no place: ("
+                           (str (type-name t)) " n) is the place that n "
+                           "is")))
+        (lit-instr n t-i32)]
        [else (oops "a number is wanted where no value is")])]))
 
 ;; Returns the instruction that leaves a vector of lanes t written out,
@@ -1329,6 +1335,136 @@
                        "compared with another of its type: (i32 x) is its "
                        "address"))))
 
+;; Returns a node as the truth that a test takes it for: a place that
+;; may be none is true if it is one. One that can't be is no test to
+;; strict code.
+(func (as-truth [n i32] [who i32]) -> i32
+  (let ([t (node.type n)])
+    (cond
+      [(not (at-type? t)) n]
+      [(and (strict?) (not (at-maybe? t)))
+       (oops (string-of (str who) ": " (str (type-name t))
+                        " is always a place, and is no test"))]
+      [else (retyped n t-i32)])))
+
+;; What an instruction that goes to memory reads there, as the type of
+;; a place of it is written: by how many bytes it reads, and whether
+;; they are a float.
+(func (reads-says [op i32]) -> i32
+  (let ([float (= (str-byte (instr-name op) 0) #\f)])
+    (case (instr-align op)
+      [(0) "(@ u8)"]
+      [(1) "(@ u16)"]
+      [(2) (if float "(@ f32)" "(@ i32)")]
+      [(3) (if float "(@ f64)" "(@ i64)")]
+      [else "(@ v128)"])))
+
+;; Whether a place of type t is of what an instruction reads: as many
+;; bytes, and a float if it reads one. A place of a place is read as
+;; the i32 that it is, and a record by its fields alone.
+(func (reads? [op i32] [t i32]) -> i32
+  (let ([size (shl 1 (instr-align op))]
+        [first (str-byte (instr-name op) 0)]
+        [float (one-of (nth-word t) w-f32 w-f64)])
+    (cond
+      [(nth-layout t) 0]
+      [(at-inner t) (and (= size 4) (!= first #\f))]
+      [(!= (at-size t) size) 0]
+      [(= first #\f) float]
+      [(= first #\v) 1]
+      [else (not float)])))
+
+;; Returns the address that an instruction which goes to memory m is
+;; given, of a node: a place that it is given is of what it reads, and
+;; in the module's own memory; and strict code gives it nothing else
+;; there.
+(func (memory-at [at i32] [op i32] [m i32]) -> i32
+  (let ([t (node.type at)]
+        [who (instr-name op)])
+    (cond
+      [(at-type? t)
+       (when m
+         (oops (string-of (str who) ": " (str (type-name t)) " is a place "
+                          "in the module's own memory, and this goes to "
+                          "another")))
+       (when (and (strict?) (at-maybe? t)) (not-for-at who t))
+       (unless (reads? op t)
+         (oops (string-of (str who) " takes " (str (reads-says op))
+                          ", and is given " (str (type-name t)))))
+       (retyped at t-i32)]
+      [(and (strict?) (= m 0) (or (lit? at) (= t t-i32)))
+       (oops (string-of (str who) " takes " (str (reads-says op))
+                        ", and is given " (str (type-name t))))]
+      [else at])))
+
+;; Returns the one instruction that leaves the address of the record
+;; that a field's word is given: a place that it is given is of the
+;; field's layout, and strict code gives it nothing else in the
+;; module's own memory.
+(func (record-at [at i32] [f i32] [m i32] [who i32]) -> i32
+  (let ([t (node.type at)])
+    (cond
+      [(or (and (at-type? t) (!= (nth-layout t) (field.layout f)))
+           (and (strict?) (= m 0) (or (lit? at) (= t t-i32))))
+       (oops (string-of (str who) " is of a record of "
+                        (str (atom-str c-atoms (def.atom (field.layout f))))
+                        ", and is given " (str (type-name t))))]
+      [(at-type? t)
+       (when (and (strict?) (at-maybe? t)) (not-for-at who t))
+       (co (retyped at t-i32) t-i32 who)]
+      [else (co at t-i32 who)])))
+
+;; Returns the type of what a place of a word holds, and the
+;; instruction that reads it: of a u8 an i32, by i32.load8_u.
+(func (word-read [word i32]) -> (i32 i32)
+  (case word
+    [(w-i32) (values t-i32 op-i32.load)]
+    [(w-i64) (values t-i64 op-i64.load)]
+    [(w-f32) (values t-f32 op-f32.load)]
+    [(w-f64) (values t-f64 op-f64.load)]
+    [(w-u8) (values t-i32 op-i32.load8_u)]
+    [(w-i8) (values t-i32 op-i32.load8_s)]
+    [(w-u16) (values t-i32 op-i32.load16_u)]
+    [(w-i16) (values t-i32 op-i32.load16_s)]
+    [(w-i8x16) (values t-i8x16 op-v128.load)]
+    [(w-i16x8) (values t-i16x8 op-v128.load)]
+    [(w-i32x4) (values t-i32x4 op-v128.load)]
+    [(w-i64x2) (values t-i64x2 op-v128.load)]
+    [(w-f32x4) (values t-f32x4 op-v128.load)]
+    [(w-f64x2) (values t-f64x2 op-v128.load)]
+    [else (values t-v128 op-v128.load)]))
+
+;; (held p) is what a place holds, read by the instruction that the
+;; thing it is of is read by: a float of an (@ f32), an i32 of an (@
+;; u8), a place of an (@ (@ shot)). With a value it is written. A
+;; record is read by its fields, and there is no held of one.
+(func (ex-held [args i32] [value i32] [vars i32]) -> i32
+  (unless (= (form-length args) 1)
+    (oops "held takes one: the place whose thing it is"))
+  (let ([at (ex (form-car args) vars 0)]
+        [t (node.type at)])
+    (unless (at-type? t)
+      (oops (string-of "held takes a place, and is given "
+                       (str (type-name t)))))
+    (when (nth-layout t)
+      (oops (string-of "held: " (str (type-name t)) " is a place of a "
+                       "record, which is read by its fields")))
+    (when (and (strict?) (at-maybe? t)) (not-for-at "held" t))
+    (let ([(type load) (if (at-inner t)
+                           (values (at-inner t) op-i32.load)
+                           (word-read (nth-word t)))]
+          [p (co (retyped at t-i32) t-i32 "held")])
+      (cond
+        [value
+         (let ([v (ex value vars type)]
+               [i (op-on (store-of load) p (co v type "held"))])
+           (set! (instr.b i) (i64 (instr-align (store-of load))))
+           (node-of t-void i))]
+        [else
+         (let ([i (op-on load p)])
+           (set! (instr.b i) (i64 (instr-align load)))
+           (node-of type i))]))))
+
 ;; So many things as the bytes that they are, each of `size`.
 (func (things-bytes [n i32] [size i32]) -> i32
   (cond
@@ -1403,7 +1539,8 @@
          ;; number, which an address is
          (unless (or (and (at-type? at) (at-type? bt)
                           (same-at? at bt))
-                     (and equal (or (moves-nth? a) (moves-nth? b))))
+                     (and equal (not (strict?))
+                          (or (moves-nth? a) (moves-nth? b))))
            (not-for-at who t))
          (unless equal
            (when (at-maybe? at) (not-for-at who at))
@@ -1502,7 +1639,7 @@
           ;; a place is a truth: whether it is one
           [(and (one-of op-word w-not w-and w-or)
                 (at-type? (node.type (word nodes i))))
-           (i32.store (+ nodes (shl i 2)) (retyped (word nodes i) t-i32))]
+           (i32.store (+ nodes (shl i 2)) (as-truth (word nodes i) who))]
           [else
            (return (if (nth-type? (node.type (word nodes i)))
                        (nth-op op-word nodes count)
@@ -1964,6 +2101,7 @@
       (when (and at (nth-type? (node.type at)))
         (set! at (node-of (address-type m)
                           (nth-address at m 0 (instr-name op)))))
+      (when at (set! at (memory-at at op m)))
       (let ([(first end) (ex-args-after (instr-name op) at
                                         (if at (form-cdr args) args)
                                         types count vars)])
@@ -2267,23 +2405,14 @@
           [p (cond
                [(nth-type? (node.type at))
                 (nth-address at m (field.layout f) who)]
-               [else
-                ;; a place that is given is of this layout's record
-                (when (and (at-type? (node.type at))
-                           (!= (nth-layout (node.type at))
-                               (field.layout f)))
-                  (oops (string-of
-                         (str who) " is of a record of "
-                         (str (atom-str c-atoms
-                                        (def.atom (field.layout f))))
-                         ", and is given "
-                         (str (type-name (node.type at))))))
-                (co at t-i32 who)])])
+               [else (record-at at f m who)])])
       (cond
         [(= (field.load f) -1)
          (when value
            (oops (string-of (str who) " is bytes, and not a place")))
-         (node-of t-i32
+         ;; where the bytes are, or the record: a place to strict code,
+         ;; and to other code the address that it always was
+         (node-of (if (and (strict?) (= m 0)) (field.gives f) t-i32)
                   (if (= (field.offset f) 0)
                       p
                       (op-on op-i32.add p
@@ -2435,6 +2564,10 @@
     (unless (form-id? what)
       (oops (string-of "a place's type is (@ type): (@ f32), (@ shot) of "
                        "a layout, or a place of a place")))
+    ;; of the layout that is being defined, by its name
+    (when (and layout-in-hand
+               (= (form-atom what) (def.atom layout-in-hand)))
+      (set! d layout-in-hand))
     (when (and d (= (def.kind d) def-layout))
       (return (at-of d 0 0 0 maybe)))
     (let ([(word size) (field-word what d)])
@@ -2699,7 +2832,7 @@
          [(!= (node.value test) 0) (ex-branch (form-car rest) 0 vars hint)]
          [other (ex-branch (form-car other) 1 vars hint)]
          [else (node-new t-void 0 0)])))
-    (let ([if (op-on op-if (co test t-i32 "if's test"))])
+    (let ([if (op-on op-if (co (as-truth test "if") t-i32 "if's test"))])
       (set! (instr.a if) type-none)
       (cond
         [(= other 0)
@@ -2755,6 +2888,8 @@
                                   (list-with (form-cdr place) value)
                                   (form-line place))
                        vars 0)]
+        [(and (= d 0) (= (form-atom head) w-held))
+         (ex-held (form-cdr place) value vars)]
         [(and (= d 0) (>= op 0) (>= (store-of op) 0))
          (ex-memory (store-of op) (form-cdr place) value vars)]
         [(and (= d 0) (lanes-load (form-atom head)))
@@ -3140,7 +3275,7 @@
     (cond
       [(not (lit? test))
        (let ([(first last) (jump-one l carried vars "br_if")]
-             [truth (co test t-i32 "br_if")]
+             [truth (co (as-truth test "br_if") t-i32 "br_if")]
              [i (instr-with op-br_if (i64-u l))])
          (set! (values first last) (row-join first last truth truth))
          (set! (instr.args i) first)
@@ -4481,19 +4616,12 @@
         (set! (instr.other select) types)))
     (let ([x (co a t "select")]
           [y (co b t "select")]
-          [test (co (ex (list-last form) vars t-i32) t-i32 "select")])
+          [test (co (as-truth (ex (list-last form) vars t-i32) "select")
+                    t-i32 "select")])
       (set! (instr.next x) y)
       (set! (instr.next y) test)
       (set! (instr.args select) x)
       (node-of t select))))
-
-;; Returns the form (+ address offset).
-(func (plus-form [address i32] [offset i64] [line i32]) -> i32
-  (form-cons c-forms (form-symbol c-forms w-+)
-             (form-cons c-forms address
-                        (form-cons c-forms (form-int c-forms offset) 0 line)
-                        line)
-             line))
 
 ;; (address-of place) is where a place is in memory: of a layout's
 ;; field, (address-of (rec.x r)), or of what a load reads, or of a
@@ -4515,10 +4643,13 @@
           [(and d (= (def.kind d) def-field))
            (unless (= (form-length place) 2)
              (oops "address-of: a field is of one record"))
-           (return (in-bytes (ex (plus-form (form-car args)
-                                            (i64 (field.offset d))
-                                            (form-line place))
-                                 vars t-i32)))]
+           (let ([at (in-bytes (ex (form-car args) vars t-i32))]
+                 [who (atom-str c-atoms (field.atom d))])
+             (return
+              (place-at (if (and (lit? at) (not (strict?)))
+                            at
+                            (node-of t-i32 (record-at at d 0 who)))
+                        (i64 (field.offset d)) (field.gives d))))]
           ;; a load: its address, and its offset if it has one
           [(and (= d 0) (>= op 0) (= (instr-shape op) shape-memarg))
            (while (and args (form-id? (form-car args))
@@ -4536,10 +4667,29 @@
              (set! args (form-cdr args)))
            (unless (= (form-length args) 1)
              (oops "address-of: it is of a place in memory"))
-           (return (in-bytes (ex (plus-form (form-car args) offset
-                                            (form-line place))
-                                 vars t-i32)))]
+           (return (place-at (memory-at (in-bytes (ex (form-car args) vars
+                                                      t-i32))
+                                        op 0)
+                             offset (reads-type op)))]
           [else (oops "address-of: it is of a place in memory")])))))
+
+;; Returns the node of what is `offset` bytes on from an address: the
+;; address of a place in memory, which to strict code is a place of type
+;; `gives`.
+(func (place-at [at i32] [offset i64] [gives i32]) -> i32
+  (let ([sum (add2 at (node-whole offset))])
+    (if (strict?) (retyped (materialize sum t-i32) gives) sum)))
+
+;; Returns the type of a place of what an instruction that goes to
+;; memory reads there.
+(func (reads-type [op i32]) -> i32
+  (let ([float (= (str-byte (instr-name op) 0) #\f)])
+    (case (instr-align op)
+      [(0) (at-of 0 w-u8 1 0 0)]
+      [(1) (at-of 0 w-u16 2 0 0)]
+      [(2) (at-of 0 (if float w-f32 w-i32) 4 0 0)]
+      [(3) (at-of 0 (if float w-f64 w-i64) 8 0 0)]
+      [else (at-of 0 w-v128 16 0 0)])))
 
 ;; An address is bytes: an index is of a shader's memory, which has no
 ;; addresses for anything else to hold.
@@ -5346,6 +5496,10 @@
                   (to-nth (alias-def.type d) (form-cdr form) vars)
                   (to-at (alias-def.type d) (form-cdr form) vars))]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
+             ;; what a place holds, unless held is a name that a library
+             ;; has given something of its own
+             [(= (form-atom head) w-held)
+              (ex-held (form-cdr form) 0 vars)]
              [(< op 0)
               (oops (string-of (str (name-of head)) " is not defined"))]
              [(= (instr-shape op) shape-memarg)

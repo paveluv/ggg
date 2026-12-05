@@ -1,0 +1,136 @@
+;;; tests/compile/places.schwa — places: addresses whose types say what
+;;; is there, in code that is strict, to which a number is no place. For
+;;; the compiler in schwa to build as the compiler that Chez runs does.
+
+(module (tests compile places)
+  (strict))
+
+(layout shot [on i32] [x f32] [y f32])  ; twelve bytes
+(layout pair [a i32] [b i32])           ; eight
+(buffer shots 96)
+(alias a-shot (@ shot))
+
+;; a place of an address, and a place n things on
+(func (shot-of [i i32]) -> (@ shot)
+  (+ ((@ shot) shots) i))
+
+(func (pair-of [i i32]) -> (@ pair)
+  (+ ((@ pair) shots) i))
+
+;; back, and how many apart: by a size that is a power of two, and by
+;; one that is not
+(func (before [s a-shot] [n i32]) -> a-shot
+  (- s n))
+
+(func (shots-apart [a (@ shot)] [b (@ shot)]) -> i32
+  (- b a))
+
+(func (pairs-apart [a (@ pair)] [b (@ pair)]) -> i32
+  (- b a))
+
+;; compares, which take no sign
+(func (first? [a (@ shot)] [b (@ shot)]) -> i32
+  (+ (< a b) (<= a b) (> a b) (>= a b) (= a b) (!= a b) (<u a b)))
+
+;; a place that may be none: a truth, and compared
+(func (found [i i32]) -> (@? shot)
+  (if (< i 8) (shot-of i) ((@? shot) 0)))
+
+(func (same? [m (@? shot)] [s (@ shot)]) -> i32
+  (if (and m (= m s)) 1 0))
+
+(func (none? [m (@? shot)]) -> i32
+  (+ (not m) (select 1 2 m)))
+
+;; fields by a place, and what the instructions read by theirs
+(func (reads [s (@ shot)] [b (@ u8)] [w (@ i64)] [x (@ f64)]
+             [pp (@ (@ shot))]) -> i32
+  (set! (shot.x s) 1.5)
+  (i32.store8 b 7)
+  (set! (i64.load w) 9)
+  (f64.store x 0.5)
+  (+ (shot.on s) (i32.load8_u b) (i32.load16_s ((@ i16) b))
+     (i32 (i64.load w)) (i32 (f64.load x)) (i32.load pp)
+     (i32.atomic.load ((@ i32) b))))
+
+;; a place as its address, and of a place of something else
+(func (address [s (@ shot)]) -> i32
+  (+ (i32 s) (i32 ((@ u8) s)) (i32 (+ ((@ (@ shot)) shots) 2))))
+
+;; fields that are places: of the layout's own record, of another's, by
+;; a name that a library gave the type; and what a field of bytes and a
+;; record in a record give, which are places too
+(layout pt [x f32] [y f32])
+(layout node
+  [value i32]
+  [next (@? node)]
+  [at pt]
+  [name (bytes 6)]
+  [first (@ pt)]
+  [flag u8])
+(alias a-node (@ node))
+(layout holder [what a-node] [kept (@ (@ node))])
+(buffer room 256)
+
+(func (sum [n (@? node)]) -> i32
+  (let ([total 0])
+    (block done
+      (loop again
+        (br_if done (not n))
+        (let ([sure ((@ node) (i32 n))])
+          (set! total (+ total (node.value sure)))
+          (set! n (node.next sure)))
+        (br again)))
+    total))
+
+(func (linked) -> i32
+  (let ([a ((@ node) room)]
+        [b (+ a 1)]
+        [h ((@ holder) (+ ((@ u8) room) 200))])
+    (set! (node.value a) 3)
+    (set! (node.value b) 4)
+    (set! (node.next a) b)
+    (set! (node.next b) ((@? node) 0))
+    (set! (pt.y (node.at b)) 2.5)
+    (set! (node.first a) (node.at b))
+    (i32.store8 (+ (node.name a) 2) 65)
+    (set! (holder.what h) b)
+    (set! (holder.kept h) (address-of (holder.what h)))
+    (+ (sum a)
+       (* 10 (i32 (pt.y (node.first a))))
+       (* 100 (- (node.at b) ((@ pt) (i32 b))))
+       (- (i32 (address-of (node.flag a))) (i32 a))
+       (i32.load8_u (address-of (node.flag a)))
+       (- (i32 (node.name a)) (i32 a))
+       (if (= (i32.load (holder.kept h)) (i32 b)) 1000 0)
+       (- (i32 (address-of (f32.load offset=4 ((@ f32) (node.first a)))))
+          (i32 (node.first a)))
+       (size-of node))))
+
+;; what a place holds, by the thing that it is of
+(func (holds [b (@ u8)] [x (@ f32)] [w (@ i64)] [pp (@ (@? node))]
+             [v (@ i32x4)] [h (@ i16)]) -> i32
+  (set! (held b) 200)
+  (set! (held x) 2.5)
+  (set! (held w) -3)
+  (set! (held pp) (+ ((@ node) room) 1))
+  (set! (held v) (i32x4.splat 6))
+  (set! (held h) -2)
+  (+ (held b) (i32 (held x)) (i32 (held w))
+     (if (held pp) (node.value ((@ node) (i32 (held pp)))) 0)
+     (i32x4.extract_lane 3 (held v)) (held h)
+     (held ((@ i8) b))))
+
+(func (main) -> i32
+  (let ([s (shot-of 3)]
+        [p (pair-of 5)])
+    (+ (shots-apart (before s 2) s) (pairs-apart (pair-of 1) p)
+       (first? (shot-of 0) s) (same? (found 3) s) (none? (found 9))
+       (reads s ((@ u8) (+ shots 80)) ((@ i64) (+ shots 80))
+              ((@ f64) (+ shots 88)) ((@ (@ shot)) shots))
+       (- (address s) (* 2 shots))
+       (linked)
+       (holds ((@ u8) (+ room 100)) ((@ f32) (+ room 104))
+              ((@ i64) (+ room 112)) ((@ (@? node)) (+ room 120))
+              ((@ i32x4) (+ room 128)) ((@ i16) (+ room 144))))))
+(expose "main" main)

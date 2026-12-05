@@ -41,6 +41,7 @@
    macro-out! macros-none! for-another checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
+   strict? layout-in-hand layout-in-hand!
    base-lib
    ;; the table of functions
    c-table-fns fn-slot! table-used table-used! value-taken!
@@ -382,8 +383,12 @@
      1]
     ;; a place stands where a place of the same thing is wanted, and
     ;; where a number is; and a number where a place is
-    [(at-type? a) (or (= b t-i32) (and (at-type? b) (same-at? a b)))]
-    [(at-type? b) (= a t-i32)]
+    [(at-type? a)
+     (if (strict?)
+         (and (at-type? b) (same-at? a b)
+              (or (at-maybe? b) (not (at-maybe? a))))
+         (or (= b t-i32) (and (at-type? b) (same-at? a b))))]
+    [(at-type? b) (and (= a t-i32) (not (strict?)))]
     ;; a reference stands where one of a wider type is wanted, and not
     ;; the other way: that takes a cast
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
@@ -421,8 +426,8 @@
        [(not (same-at? a b)) 0]
        [(at-maybe? a) a]
        [else b])]
-    [(and (at-type? a) (= b t-i32)) a]
-    [(and (at-type? b) (= a t-i32)) b]
+    [(and (at-type? a) (= b t-i32)) (if (strict?) 0 a)]
+    [(and (at-type? b) (= a t-i32)) (if (strict?) 0 b)]
     ;; of two references, the one that the other is too, or failing
     ;; that the narrowest type that both are
     [(and (ref-type? a) (ref-type? b)) (ref-join a b)]
@@ -683,7 +688,9 @@
                                         ; inside of
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
-  [pieced i32])                         ; in a session, it has its piece
+  [pieced i32]                          ; in a session, it has its piece
+  [strict i32])                         ; to its code a number is no
+                                        ; place: its header's (strict)
 
 (var c-lib i32 0)                       ; the library being loaded
 (var c-libs i32 0)                      ; all of them, a vector
@@ -703,6 +710,7 @@
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.pieced l) 0)
+    (set! (lib.strict l) 0)
     (vec-push-i32! c-libs l)
     l))
 
@@ -886,10 +894,12 @@
   [offset i32]
   [load i32] [store i32]
   [type i32]
-  [layout i32])                         ; the layout whose field it is
+  [layout i32]                          ; the layout whose field it is
+  [gives i32])                          ; the type of the field's place:
+                                        ; (@ f32) of a float's
 
 (func (field-new [atom i32] [line i32] [offset i32] [load i32] [store i32]
-                 [type i32] [layout i32])
+                 [type i32] [layout i32] [gives i32])
   -> i32
   (let ([f (def-new (size-of field) def-field atom line)])
     (set! (field.layout f) layout)
@@ -897,7 +907,15 @@
     (set! (field.load f) load)
     (set! (field.store f) store)
     (set! (field.type f) type)
+    (set! (field.gives f) gives)
     f))
+
+;; The layout that is being defined, or 0: a field of it may be a place
+;; of its own record, (@ node) in node, before the layout has its name.
+(var layout-in-hand i32 0)
+
+(func (layout-in-hand! [l i32])
+  (set! layout-in-hand l))
 
 ;; A layout: a record in memory, of so many bytes, at a multiple of so
 ;; many where it is a field of another; and the names of its fields'
@@ -1436,6 +1454,15 @@
   (cond [code-lib code-lib]
         [cur-fn (fn.body-lib cur-fn)]
         [else c-lib]))
+
+;; Whether the code that is being read is strict, as its library's
+;; header says: a number is no place to it, nor a place a number,
+;; unless the code says that it is; and a place that may be none is not
+;; one that can't. Code that is not strict takes each for the other, as
+;; all code did before a place had a type.
+(func (strict?) -> i32
+  (let ([l (base-lib)])
+    (if l (lib.strict l) 0)))
 
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.

@@ -1178,6 +1178,7 @@
         [l (layout-new (form-atom name) line)]
         [at 0]
         [most 1])
+    (layout-in-hand! l)
     (while fields
       (let ([f (form-car fields)])
         (unless (and (= (form-kind f) kind-pair) (= (form-length f) 2)
@@ -1187,6 +1188,17 @@
               [who (name-atom (dotted (form-name c-forms name)
                                       (form-name c-forms (form-car f)) 0))])
           (cond
+            ;; a place, which is kept as the i32 that it is
+            [(place-named type)
+             (let ([t (place-named type)])
+               (set! at (* 4 (/u (+ at 3) 4)))
+               (vec-push-i32! (layout-def.names l) who)
+               (lib-define! who
+                            (field-new who line at op-i32.load op-i32.store
+                                       t l (at-of 0 0 4 t 0))
+                            line)
+               (inc! at 4)
+               (set! most (max most 4)))]
             [(= (form-kind type) kind-pair)
              (unless (and (= (form-length type) 2)
                           (= (form-kind (form-car type)) kind-symbol)
@@ -1194,7 +1206,10 @@
                (fail-at c-path line "a field's type is a type, or (bytes n)"))
              (set! at (* 4 (/u (+ at 3) 4)))
              (vec-push-i32! (layout-def.names l) who)
-             (lib-define! who (field-new who line at -1 -1 t-i32 l) line)
+             (lib-define! who
+                          (field-new who line at -1 -1 t-i32 l
+                                     (at-of 0 w-u8 1 0 0))
+                          line)
              (let ([n (whole-now (form-car (form-cdr type))
                                  "a field's size" line)])
                (unless (and (>= n 0) (<= n #x7fffffff))
@@ -1208,24 +1223,42 @@
                    [to (layout-def.align in)])
                (set! at (* to (/u (+ at (- to 1)) to)))
                (vec-push-i32! (layout-def.names l) who)
-               (lib-define! who (field-new who line at -1 -1 t-i32 l) line)
+               (lib-define! who
+                            (field-new who line at -1 -1 t-i32 l
+                                       (at-of in 0 0 0 0))
+                            line)
                (inc! at (layout-def.size in))
                (set! most (max most to)))]
             [else
              (let ([(size vt load store) (field-kind type line)])
                (set! at (* size (/u (+ at (- size 1)) size)))
                (vec-push-i32! (layout-def.names l) who)
-               (lib-define! who (field-new who line at load store vt l)
+               (lib-define! who
+                            (field-new who line at load store vt l
+                                       (at-of 0 (form-atom type) size 0 0))
                             line)
                (inc! at size)
                (set! most (max most size)))])))
       (set! fields (form-cdr fields)))
+    (layout-in-hand! 0)
     (set! (layout-def.size l) (* most (/u (+ at (- most 1)) most)))
     (set! (layout-def.align l) most)
     (let ([was (map-get (lib.defs c-lib) (form-atom name) 0)])
       (lib-define! (form-atom name) l line)
       (when (and was (= (lib-ref c-lib (form-atom name)) l))
         (forget-derived! was (layout-def.names l))))))
+
+;; Returns the place's type that a field's type names, (@ shot) or a
+;; name that a library gave one; or 0 if it names none.
+(func (place-named [type i32]) -> i32
+  (cond
+    [(or (headed? type w-@) (headed? type w-@?)) (type-of-name type)]
+    [(= (form-kind type) kind-symbol)
+     (let ([d (lib-ref c-lib (form-atom type))])
+       (if (and d (= (def.kind d) def-alias) (at-type? (alias-def.type d)))
+           (alias-def.type d)
+           0))]
+    [else 0]))
 
 ;; Returns the layout that a field's type names, or 0 if it names none.
 (func (layout-named [type i32]) -> i32
@@ -1374,6 +1407,8 @@
   (unless written-by-macro (forms-none!))
   (set! making-inline 0)
   (implementing! 0)
+  ;; no layout is being defined: a mistake in one may have left it so
+  (layout-in-hand! 0)
   (case (form-atom (form-car form))
     [(w-func) (define-func! form line)]
     [(w-expose) (define-expose! form line)]
@@ -1507,6 +1542,11 @@
                (set! n (form-cdr n))))]
           [(clause? c w-export) (when (form-cdr c) (set! exports 1))]
           [(clause? c w-import) (nop)]
+          [(clause? c w-strict)
+           (when (form-cdr c)
+             (fail-at c-path line
+                      "a library whose code is strict says (strict)"))
+           (set! (lib.strict l) 1)]
           [else
            (fail-at c-path line
                     (string-of (str (form-text c))

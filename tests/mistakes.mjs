@@ -22,8 +22,12 @@ for (const line of readFileSync('tests/mistakes.schwa', 'utf8')
 let said = '';
 parts.forEach((part, i) => {
   const path = `out/mistakes/m${i}.schwa`;
+  // a part whose name begins "strict: " is of a module whose code is
+  // strict, to which a number is no place
+  const strict = part.name.startsWith('strict: ') ? '(strict) ' : '';
   writeFileSync(path, `(module (out mistakes m${i})\n` +
-                `  (import (ggg base)))\n${part.forms.join('\n')}\n` +
+                `  ${strict}(import (ggg base)))\n` +
+                `${part.forms.join('\n')}\n` +
                 // a module gives its host something
                 `(func (given) -> i32 0)\n(expose "m${i}" given)\n`);
   const ran = spawnSync(process.execPath,

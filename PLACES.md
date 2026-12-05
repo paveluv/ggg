@@ -840,6 +840,14 @@ that are written are still checked against each other: a place of a
 foe given to `shot.x` is refused. So loose code is as safe as now,
 and safer wherever a type was written.
 
+What was written before a place had a type means what it meant. To
+loose code a record in a record, a field of bytes and `address-of`
+give the address that they gave, a number: `(+ (lib.more l) 4)` is
+four bytes on, as it was. To strict code each gives a place, and the
+4 would be four of the things there. Found as the type was built: had
+those words given places to all code, such a sum would have changed
+with nothing said.
+
 **Strict**, which a library says of itself once it is clean, by a word
 in its header: a number is not a place, nor a place a number, without
 the cast; a `(@? T)` is no `(@ T)` but by a form of 9, nor a place

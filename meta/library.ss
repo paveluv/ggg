@@ -231,7 +231,8 @@
                   [*cur-where* path])
         (for-each
          (lambda (c)
-           (unless (and (pair? c) (memq (car c) '(layer import export)))
+           (unless (and (pair? c)
+                        (memq (car c) '(layer import export strict)))
              (schwa-error "~s is no part of a ~a's header" c
                           (if module? 'module 'library))))
          clauses)
@@ -253,6 +254,11 @@
              (schwa-error "a layer is a whole number from 0 up, not ~s"
                           (if (null? (cdr layers)) (car layers) layers))]
             [else (lib-layer-set! lib (car layers))]))
+        ;; (strict): to its code a number is no place
+        (when (memp (lambda (c) (eq? (car c) 'strict)) clauses)
+          (unless (null? (clause 'strict))
+            (schwa-error "a library whose code is strict says (strict)"))
+          (hashtable-set! *strict-libs* lib #t))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
         (for-each (lambda (n) (export! lib n)) (clause 'export))

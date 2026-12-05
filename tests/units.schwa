@@ -2421,3 +2421,34 @@
     (check (and (spot-or-none 0) (spot-or-none 7)))
     ;; an address past half of what an i32 counts is after one below it
     (check (< ((@ u8) 16) ((@ u8) #x80000010)))))
+
+(layout link-at
+  [value i32]
+  [next (@? link-at)]                   ; a place of its own layout
+  [spot spot-at]                        ; a record in it
+  [name (bytes 6)]
+  [of (@ spot-at)])
+
+;; A field may be a place, and comes out with its type. To code that is
+;; not strict, as this is, a record in a record and a field of bytes
+;; are the addresses that they were: a number added to one adds bytes.
+(test places-in-fields
+  (let ([a ((@ link-at) spots-here)]
+        [b (+ a 1)])
+    (check (= (size-of link-at) 32))
+    (set! (link-at.value b) 4)
+    (set! (link-at.next a) b)
+    (set! (link-at.next b) 0)
+    (set! (link-at.of a) (spot-of 5))
+    (check (= (link-at.value (link-at.next a)) 4))
+    (check (not (link-at.next b)))
+    ;; the place that came out moves by its own things
+    (check (= (i32 (+ (link-at.of a) 1)) (+ spots-here 72)))
+    (check (= (- (link-at.of a) (spot-of 2)) 3))
+    ;; and what is no place moves by bytes, as it did
+    (check (= (+ (link-at.spot a) 4) (+ spots-here 12)))
+    (check (= (+ (link-at.name a) 4) (+ spots-here 24)))
+    (check (= (address-of (link-at.of a)) (+ spots-here 28)))
+    (check (= (address-of (spot-at.y (spot-of 1))) (+ spots-here 20)))
+    (check (= (address-of (i32.load offset=8 (i32 (spot-of 1))))
+              (+ spots-here 20)))))

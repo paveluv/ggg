@@ -3,7 +3,8 @@
 ;;; what must be said, in the same words by both, with the line that
 ;;; the mistake is on. Each part begins ";;; " and its name, and is
 ;;; built as a module's top file that imports (ggg base): its first
-;;; line is the module's third. What is no mistake is "taken".
+;;; line is the module's third. What is no mistake is "taken". A part
+;;; whose name begins "strict: " is of a module whose code is strict.
 
 ;;; a value that nothing uses
 (func (f [x i32]) -> i32
@@ -276,3 +277,117 @@
        (shot.on ((@ shot) shots))
        (shot.on shots)
        (shot.on a))))
+;;; strict: a number given where a place is wanted
+(layout shot [on i32] [x f32])
+(func (g [s (@ shot)]) -> f32 (shot.x s))
+(func (f [a i32]) -> f32 (g a))
+;;; strict: a number written out given where a place is wanted
+(layout shot [on i32] [x f32])
+(func (g [s (@ shot)]) -> f32 (shot.x s))
+(func (f) -> f32 (g 64))
+;;; strict: a place given where a number is wanted
+(layout shot [on i32] [x f32])
+(func (g [a i32]) -> i32 a)
+(func (f [s (@ shot)]) -> i32 (g s))
+;;; strict: a place that may be none given where one that can't be is
+(layout shot [on i32] [x f32])
+(func (g [s (@ shot)]) -> f32 (shot.x s))
+(func (f [s (@? shot)]) -> f32 (g s))
+;;; strict: a field of a number
+(layout shot [on i32] [x f32])
+(func (f [a i32]) -> f32 (shot.x a))
+;;; strict: a field of a place that may be none
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)]) -> f32 (shot.x s))
+;;; strict: a load of a number
+(func (f [a i32]) -> i32 (i32.load a))
+;;; strict: a store to a place that may be none
+(func (f [p (@? i32)]) (i32.store p 1))
+;;; strict: a place that can't be none as a test
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> i32 (if s 1 0))
+;;; strict: a place that can't be none to not
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> i32 (not s))
+;;; strict: a place compared with a number
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)]) -> i32 (= s 0))
+;;; strict: one of a place and a number
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)] [a i32] [which i32]) -> i32
+  (i32 (if which s a)))
+;;; a load of a place of another thing
+(func (f [p (@ f32)]) -> i32 (i32.load p))
+;;; a byte's load of a place of words
+(func (f [p (@ i32)]) -> i32 (i32.load8_u p))
+;;; a float's store to a place of whole numbers
+(func (f [p (@ i32)]) (f32.store p 1.5))
+;;; a load of a record's place
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> i32 (i32.load s))
+;;; a load from another memory of a place
+(memory scratch 1)
+(func (f [p (@ i32)]) -> i32 (i32.load scratch p))
+;;; strict: what strict code does is taken
+(layout shot [on i32] [x f32])
+(buffer shots 64)
+(func (g [s (@? shot)]) -> i32 (if s 1 0))
+(func (f [s (@ shot)] [m (@? shot)] [a i32] [pp (@ (@? shot))]
+         [b (@ u8)] [w (@ i64)] [x (@ f64)] [v (@ f32x4)]) -> i32
+  (let ([t (+ s 1)]
+        [u ((@ shot) a)])
+    (set! (shot.x t) 1.5)
+    (i32.store8 b 7)
+    (set! (i64.load w) 9)
+    (f64.store x 0.5)
+    (+ (- t s) (i32 u) (= m s) (g s) (g m) (i32.load pp)
+       (i32.load8_s b) (i32.load16_u ((@ u16) b))
+       (i32 (i64.load32_u ((@ i32) w)))
+       (i32x4.extract_lane 0 (v128.load v))
+       (if (and m (not m)) 1 0)
+       (select 1 2 m)
+       (shot.on ((@ shot) shots)))))
+;; and fields
+;;; a field that is a place set to a place of another thing
+(layout pt [x f32])
+(layout node [value i32] [next (@? node)])
+(func (f [n (@ node)] [p (@ pt)]) (set! (node.next n) p))
+;;; a field that is a place given to another layout's field
+(layout pt [x f32])
+(layout node [value i32] [first (@ pt)])
+(func (f [n (@ node)]) -> i32 (node.value (node.first n)))
+;;; a field of a place of nothing that is defined
+(layout node [value i32] [next (@ nod)])
+;;; strict: a field of bytes moved by a record's size
+(layout pt [x f32] [y f32])
+(layout node [name (bytes 6)] [at pt])
+(func (f [n (@ node)]) -> (@ pt) (+ (node.name n) 1))
+;;; strict: a record in a record given where bytes are wanted
+(layout pt [x f32] [y f32])
+(layout node [name (bytes 6)] [at pt])
+(func (g [b (@ u8)]) -> i32 (i32.load8_u b))
+(func (f [n (@ node)]) -> i32 (g (node.at n)))
+;;; strict: the address of a field is a place of what the field is
+(layout node [value i32] [flag u8])
+(func (f [n (@ node)]) -> i32 (i32.load (address-of (node.flag n))))
+;;; strict: the address of what a load reads is a place of it
+(func (f [p (@ f32)]) -> (@ i32) (address-of (f32.load offset=4 p)))
+;;; strict: a field that may be none given where a place is wanted
+(layout node [value i32] [next (@? node)])
+(func (f [n (@ node)]) -> i32 (node.value (node.next n)))
+;;; what a record's place holds
+(layout pt [x f32])
+(func (f [p (@ pt)]) -> f32 (held p))
+;;; what a number holds
+(func (f [a i32]) -> i32 (held a))
+;;; held of two
+(func (f [p (@ i32)]) -> i32 (held p 4))
+;;; what a place holds set to another type
+(func (f [p (@ f32)]) (set! (held p) 1))
+(func (g [p (@ i32)]) (set! (held p) 1.5))
+;;; strict: what a place that may be none holds
+(func (f [p (@? i32)]) -> i32 (held p))
+;;; what a place of a place holds is a place
+(layout pt [x f32])
+(layout node [v i32])
+(func (f [pp (@ (@ pt))]) -> i32 (node.v (held pp)))

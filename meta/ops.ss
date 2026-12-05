@@ -624,7 +624,8 @@
          ;; number, which an address is
          (unless (or (and (place? at) (place? bt)
                           (eq? (place-of at) (place-of bt)))
-                     (and equal? (or (moves? a) (moves? b))))
+                     (and equal? (not (strict?))
+                          (or (moves? a) (moves? b))))
            (not-for-place who t))
          (unless equal?
            (when (maybe-node? a) (not-for-place who at))

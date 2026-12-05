@@ -236,3 +236,103 @@ line 6: f: if: its branches are (@ shot) and (@ foe)
   in (i32 (if which s e))
 > what is done to a place is taken
 taken
+> strict: a number given where a place is wanted
+line 5: f: g wants (@ shot), has i32
+  in (g a)
+> strict: a number written out given where a place is wanted
+line 5: f: a number written out is no place: ((@ shot) n) is the place that n is
+  in (g 64)
+> strict: a place given where a number is wanted
+line 5: f: g wants i32, has (@ shot)
+  in (g s)
+> strict: a place that may be none given where one that can't be is
+line 5: f: g wants (@ shot), has (@? shot)
+  in (g s)
+> strict: a field of a number
+line 4: f: shot.x is of a record of shot, and is given i32
+  in (shot.x a)
+> strict: a field of a place that may be none
+line 4: f: shot.x: (@? shot) may be none: it is compared by = and !=, and a
+test makes (@ shot) of it
+  in (shot.x s)
+> strict: a load of a number
+line 3: f: i32.load takes (@ i32), and is given i32
+  in (i32.load a)
+> strict: a store to a place that may be none
+line 3: f: i32.store: (@? i32) may be none: it is compared by = and !=, and a
+test makes (@ i32) of it
+  in (i32.store p 1)
+> strict: a place that can't be none as a test
+line 4: f: if: (@ shot) is always a place, and is no test
+  in (if s 1 0)
+> strict: a place that can't be none to not
+line 4: f: not: (@ shot) is always a place, and is no test
+  in (not s)
+> strict: a place compared with a number
+line 4: f: =: (@? shot) may be none: it is compared by = and !=, and a test
+makes (@ shot) of it
+  in (= s 0)
+> strict: one of a place and a number
+line 5: f: if: its branches are (@ shot) and i32
+  in (if which s a)
+  in (i32 (if which s a))
+> a load of a place of another thing
+line 3: f: i32.load takes (@ i32), and is given (@ f32)
+  in (i32.load p)
+> a byte's load of a place of words
+line 3: f: i32.load8_u takes (@ u8), and is given (@ i32)
+  in (i32.load8_u p)
+> a float's store to a place of whole numbers
+line 3: f: f32.store takes (@ f32), and is given (@ i32)
+  in (f32.store p 1.5)
+> a load of a record's place
+line 4: f: i32.load takes (@ i32), and is given (@ shot)
+  in (i32.load s)
+> a load from another memory of a place
+line 4: f: i32.load: (@ i32) is a place in the module's own memory, and this
+goes to another
+  in (i32.load scratch p)
+> strict: what strict code does is taken
+taken
+> a field that is a place set to a place of another thing
+line 5: f: node.next wants (@? node), has (@ pt)
+  in (set! (node.next n) p)
+> a field that is a place given to another layout's field
+line 5: f: node.value is of a record of node, and is given (@ pt)
+  in (node.value (node.first n))
+> a field of a place of nothing that is defined
+line 3: (@ nod): a place is of a layout's record, of what a field of one can
+be, or of a place
+> strict: a field of bytes moved by a record's size
+line 5: f: the function wants (@ pt), has (@ u8)
+> strict: a record in a record given where bytes are wanted
+line 6: f: g wants (@ u8), has (@ pt)
+  in (g (node.at n))
+> strict: the address of a field is a place of what the field is
+line 4: f: i32.load takes (@ i32), and is given (@ u8)
+  in (i32.load (address-of (node.flag n)))
+> strict: the address of what a load reads is a place of it
+line 3: f: the function wants (@ i32), has (@ f32)
+> strict: a field that may be none given where a place is wanted
+line 4: f: node.value: (@? node) may be none: it is compared by = and !=, and a
+test makes (@ node) of it
+  in (node.value (node.next n))
+> what a record's place holds
+line 4: f: held: (@ pt) is a place of a record, which is read by its fields
+  in (held p)
+> what a number holds
+line 3: f: held takes a place, and is given i32
+  in (held a)
+> held of two
+line 3: f: held takes one: the place whose thing it is
+  in (held p 4)
+> what a place holds set to another type
+line 4: g: 1.5 is not a whole number, for an i32
+  in (set! (held p) 1.5)
+> strict: what a place that may be none holds
+line 3: f: held: (@? i32) may be none: it is compared by = and !=, and a test
+makes (@ i32) of it
+  in (held p)
+> what a place of a place holds is a place
+line 5: f: node.v is of a record of node, and is given (@ pt)
+  in (node.v (held pp))
