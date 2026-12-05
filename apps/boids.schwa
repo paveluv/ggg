@@ -74,6 +74,11 @@
 (macro (hawk-place k)
   (+ (size-of view) (* k (size-of hawk))))
 
+;; The shaders go to a bird by its number, (nth-bird i), and to a word
+;; of a list by its own, (nth-word k): indexes, and no addresses.
+(alias nth-bird (nth bird))
+(alias nth-word (nth i32))
+
 (shader-memory flock)                   ; the birds as they are
 (shader-memory next)                    ; and as they will be
 (shader-memory rules)
@@ -86,7 +91,7 @@
 ;; Sets the birds out.
 (func (hatch [x i32] [y i32])
   (let ([i (+ x (* y across))]
-        [r (* i (size-of bird))]
+        [r (nth-bird i)]
         [(at going spin more) (hatched i (rule.count rules 0))])
     (set! (bird.at next r) at)
     (set! (bird.going next r) going)
@@ -121,13 +126,13 @@
         [clicked 0]
         [clicked-off 1.0e12])
     (for (i 0 n)
-      (let ([p (lanes (bird.at flock (* i (size-of bird))) 0 1 2)]
+      (let ([p (lanes (bird.at flock (nth-bird i)) 0 1 2)]
             [w (- p eye)]
             [along (dot3 w ray)]
             [off (- (dot3 w w) (* along along))])
         (set! sum (+ sum p))
         (set! going
-              (+ going (lanes (bird.going flock (* i (size-of bird))) 0 1 2)))
+              (+ going (lanes (bird.going flock (nth-bird i)) 0 1 2)))
         (when (and (> along 0.0) (< off clicked-off))
           (set! clicked-off off)
           (set! clicked i))))
@@ -135,7 +140,7 @@
     ;; was sent eight falcons ago
     (when (!= sent (lane was 3))
       (let ([slot (rem (i32 sent) hawks)]
-            [to (lanes (bird.at flock (* clicked (size-of bird))) 0 1 2)])
+            [to (lanes (bird.at flock (nth-bird clicked)) 0 1 2)])
         (for (k 0 hawks)
           (when (= (lane (hawk.at scene (hawk-place (- (- hawks 1) k))) 3)
                    0.0)
@@ -157,7 +162,7 @@
                 [v (lanes gone 0 1 2)]
                 [speed (max 1.0 (sqrt (dot3 v v)))]
                 [way (/ v speed)]
-                [bird-at (* (min (i32 (lane aim 0)) (- n 1)) (size-of bird))]
+                [bird-at (nth-bird (min (i32 (lane aim 0)) (- n 1)))]
                 [q (lanes (bird.at flock bird-at) 0 1 2)]
                 [to (- q p)]
                 [far (sqrt (max 1.0e-6 (dot3 to to)))]
@@ -184,7 +189,7 @@
                                 (i32 (* (f32 n)
                                         (chance (+ (* 977 k) (* 131 t)
                                                    (i32 (* 60.0 time)))))))]
-                        [d (- (lanes (bird.at flock (* j (size-of bird))) 0 1 2)
+                        [d (- (lanes (bird.at flock (nth-bird j)) 0 1 2)
                               p)])
                     (when (< (dot3 d d) best)
                       (set! best (dot3 d d))
@@ -228,7 +233,7 @@
            (- cells 1)))
 
 (func (clear-list [x i32] [y i32])
-  (i32.store tally (shl (+ x (* y cells-across)) 2) 0))
+  (i32.store tally (nth-word (+ x (* y cells-across))) 0))
 
 (shader clearing clear-list)
 
@@ -237,11 +242,11 @@
 (func (list-bird [x i32] [y i32])
   (let ([i (+ x (* y across))])
     (when (< i (min (rule.count rules 0) (rule.born rules 0)))
-      (let ([p (bird.at flock (* i (size-of bird)))]
+      (let ([p (bird.at flock (nth-bird i))]
             [list (list-of (cell-of (lane p 0)) (cell-of (lane p 1))
                            (cell-of (lane p 2)))]
-            [head (i32.atomic.rmw.xchg tally (shl list 2) (+ i 1))])
-        (i32.store listed (shl i 2) head)))))
+            [head (i32.atomic.rmw.xchg tally (nth-word list) (+ i 1))])
+        (i32.store listed (nth-word i) head)))))
 
 (shader listing list-bird)
 
@@ -252,7 +257,7 @@
   (let ([i (+ x (* y across))]
         [born (rule.born rules 0)])
     (when (< i (rule.count rules 0))
-      (let ([r (* (if (< i born) i (rem i born)) (size-of bird))]
+      (let ([r (nth-bird (if (< i born) i (rem i born)))]
             [at (+ (bird.at flock r)
                    (if (< i born)
                        (f32x4 0.0)
@@ -290,11 +295,11 @@
           (for (dy -1 2)
             (for (dx -1 2)
               (let ([list (list-of (+ cx dx) (+ cy dy) (+ cz dz))]
-                    [entry (i32.load tally (shl list 2))])
+                    [entry (i32.load tally (nth-word list))])
                 (while entry
                   (let ([j (- entry 1)]
-                        [other (bird.at flock (* j (size-of bird)))])
-                    (set! entry (i32.load listed (shl j 2)))
+                        [other (bird.at flock (nth-bird j))])
+                    (set! entry (i32.load listed (nth-word j)))
                     (when (and (= (cell-of (lane other 0)) (+ cx dx))
                                (= (cell-of (lane other 1)) (+ cy dy))
                                (= (cell-of (lane other 2)) (+ cz dz)))
@@ -307,13 +312,13 @@
                                           body n1 n2 n3 n4 n5 n6 n7)))))))))))
         (let ([j (i32 (lane body 1))])
           (when (>= j 0)
-            (let ([q (* j (size-of bird))])
+            (let ([q (nth-bird j)])
               (set! near (avoidance (- (lanes (bird.at flock q) 0 1 2) p)
                                     i j)))))
         (for (slot 0 7)
           (let ([j (ranked slot n1 n2 n3 n4 n5 n6 n7)])
             (when (>= j 0)
-              (let ([q (* j (size-of bird))])
+              (let ([q (nth-bird j)])
                 (set! (values counts toward around turn)
                       (meet p e (bird.at flock q) (bird.going flock q)
                             (lane (bird.spin flock q) 3)
@@ -326,7 +331,7 @@
                         crowd falcon falcon-going
                         (rule.dt rules 0) i (rule.time rules 0)
                         (rule.roost rules 0))]
-              [to (* i (size-of bird))])
+              [to (nth-bird i)])
           (set! (bird.at next to) at-now)
           (set! (bird.going next to) going-now)
           (set! (bird.spin next to) spin-now)
@@ -380,7 +385,7 @@
         ;; smaller than nine pixels to a wing, however far they are
         [hawk (>= which count)]
         [its (hawk-place (if hawk (- which count) 0))]
-        [r (* which (size-of bird))]
+        [r (nth-bird which)]
         [here (if hawk (f32x4 (lanes (hawk.at scene its) 0 1 2) 0.0)
                   (bird.at flock r))]
         [p (lanes here 0 1 2)]

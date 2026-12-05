@@ -845,9 +845,10 @@
     (text-str! answers (atom-str c-atoms atom))
     (vec-push-i32! shown atom)))
 
-;; How a result's type is said to the host: a word for each value.
+;; How a result's type is said to the host: a word for each value. An
+;; index is said as the number that it is.
 (func (type-word [t i32]) -> i32
-  (case t
+  (case (plain-type t)
     [(t-i32) "i32"]
     [(t-i64) "i64"]
     [(t-f32) "f32"]

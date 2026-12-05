@@ -35,8 +35,8 @@ column when there is one.
 
 - `tests/twin.schwa`: 66 functions of every instruction that a shader
   has, run on the GPU and on the CPU, which must agree.
-- `tests/gpu.schwa`: what only a GPU does, twelve shaders, each held to
-  what it is to write. One that needs what the GPU has none of is
+- `tests/gpu.schwa`: what only a GPU does, thirteen shaders, each held
+  to what it is to write. One that needs what the GPU has none of is
   passed over, and the test says how many were.
 - `tests/pictures.schwa`: textures, through the host as an app has it.
 - `tests/meshes.schwa`: corners from buffers, draws and runs that a
@@ -174,6 +174,13 @@ A shader that uses what a GPU must be asked for says so to its host
 ### Memories
 
 - a storage buffer, read or written: `(shader-memory name)`
+- an element of one by its number, as `m[i]` and `m[i].field` are: an
+  index, `((nth f32) i)` and `(bird.going flock ((nth bird) i))`. Its
+  type, `(nth T)`, goes with the value, and the word is found with no
+  address made (SCHWA.md, section 9). An address in bytes is taken
+  too, and is what a byte of a word is found by. Not by an index yet:
+  records that come after something else in their memory
+  (WISHLIST.md).
 - a uniform buffer: `(shader-memory name (uniform words))`
 - `var<private>`, an array in a function: `(shader-memory name (own
   words))`
@@ -275,11 +282,20 @@ way is another than WGSL's:
   it is any number where it is out of range (in WGSL both are kept
   within). A shift's count is its low five bits in both.
 - **A memory is an array of int**, and a word of it is read with no
-  cast. A word past a buffer's end is the device's to keep harmless
+  cast. A place that is written out, of an address or of an index, is
+  worked out as the shader is written, in both languages; of a memory
+  that is `uniform`, which four of its words and which of the four. A
+  word past a buffer's end is the device's to keep harmless
   (`robustBufferAccess`, which the host on Vulkan has on): what is read
   there is zero or some word of the buffer, where WebGPU reads its last
   word. A word of a memory that is `own` or `group` is kept within the
   memory by the code, an instruction more, since nothing else would.
+- **A variable that is set again is a place** that is loaded and
+  stored, and so is a value that comes one of several ways, an `if`'s
+  or that of a block that something jumps out of: 761 in the tree. (A
+  name for one value is the value, in both languages.) SPIR-V could
+  have those as values too (`OpPhi`), which WGSL can't; an optimizer
+  that does so takes 8% off the tree's bytes. It is not done.
 - **A compare and swap is one instruction**, which doesn't fail
   (`OpAtomicCompareExchange`); WGSL's may fail for no reason, and is
   written in a loop.
@@ -407,17 +423,6 @@ sooner.
 - **In SPIR-V**: what "In SPIR-V" says is not written yet; and
   Vulkan's own check of a module as it is used (its validation
   layers), which this machine has none of.
-- **A name that is never set again, kept as a value.** Every `let`,
-  and every operand of a function that is written out, is a variable
-  in a shader's code, loaded where it is read: 41 of every 100
-  instructions of the tree's SPIR-V are those loads and stores. A
-  GPU's compiler makes values of them again, so they cost a module's
-  bytes and the time a shader takes to be made, and none as it runs:
-  `spirv-opt` brings the tree's 765 kilobytes of SPIR-V to 481 by
-  that alone. The compiler knows, where it reads a `let`, that
-  nothing sets the name again; what goes through a shader's code
-  after it is not told. To be weighed: it is the one large thing left
-  between what the compiler writes and what an optimizer would.
 - **MSL**, Metal's language: a third file beside the two, for a host
   on a Mac.
 

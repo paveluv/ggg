@@ -35,8 +35,8 @@
 ;;; jump past more than one sets `go`, which the blocks between look at
 ;;; as they are left in turn: so a target needs no jump but out of the
 ;;; innermost loop or switch, and round the innermost loop. A block
-;;; that nothing jumps out of, as most are, is no loop to a target: it
-;;; is told so at the block's end, and takes the loop back. A case by a
+;;; with no name, which nothing can jump to, is no block here: it is
+;;; its code, where it stands, and most blocks are so. A case by a
 ;;; table is a switch.
 ;;;
 ;;; What a shader is handed is in memories, and nowhere else: a
@@ -96,7 +96,8 @@
           shader-fn
           ;; what a target is told with, and may ask
           write-parts count-of floats? wholes-type floats-type
-          shader-lanes? lanes-like not-a-type local-type results-of
+          shader-lanes? lanes-like not-a-type local-type local-named?
+          results-of byte-op?
           as-is as-local as-truth
           so-add so-sub so-mul so-div so-rem so-and so-or so-xor
           so-eq so-ne so-lt so-gt so-le so-ge so-lt-u so-gt-u so-le-u
@@ -161,8 +162,12 @@
   [fn-begin i32] [fn-end i32]
   ;; variables: (local k) gives variable k as it is read, (local-set k
   ;; value) sets it, and (settled value) gives what a variable left
-  ;; lazily is now, before the variable is set
-  [local i32] [local-set i32] [settled i32]
+  ;; lazily is now, before the variable is set. A variable that is a
+  ;; name for one value (local-named?) is given no place, and is not
+  ;; set: (local k) is asked only of a parameter that is one, and
+  ;; (named value) gives what a value is known by where a name is to
+  ;; stand for it, which may be read many times
+  [local i32] [local-set i32] [settled i32] [named i32]
   ;; (number value type) gives a truth as a number, and (truth value
   ;; type) a number as a truth
   [number i32] [truth i32]
@@ -171,11 +176,8 @@
   ;; a block's value: (var type) gives a place for it, (var-set var
   ;; value) fills it, (var-get var type) gives what it has
   [var i32] [var-set i32] [var-get i32]
-  ;; blocks: (loop again) with whether anything goes round it; (break)
-  ;; and (continue); (loop-end falls jumped), with whether the code
-  ;; comes to its end, where it is left, and whether anything was
-  ;; written that leaves it or goes round it otherwise: if nothing was,
-  ;; it need be no loop. And (if test), (else), (if-end)
+  ;; blocks: (loop again) with whether anything goes round it,
+  ;; (loop-end), (break), (continue); (if test), (else), (if-end)
   [loop i32] [loop-end i32] [break i32] [continue i32]
   [if i32] [else i32] [if-end i32]
   ;; a choice by a number: (switch index); then for each way the
@@ -207,10 +209,16 @@
   ;; numbers: (two code a at b bt t), (one code a at kind to lane),
   ;; (bitselect a at b bt mask mt t)
   [two i32] [one i32] [bitselect i32]
-  ;; a memory's words: (address a offset) gives where, in bytes; (load
-  ;; op m k at type), (store op m k at value type), (swap m k at wanted
-  ;; value), (rmw op m k at value), m the memory and k its number
-  [address i32] [load i32] [store i32] [swap i32] [rmw i32]
+  ;; a memory's words: (address a offset) gives where, in bytes;
+  ;; (place at) the place among the memory's words of the word that an
+  ;; address is in; (index i words offset) the same of an index, which
+  ;; is of things of so many words, and so many words into the one; then
+  ;; (load op m k at type), (store op m k at value type), (swap m k at
+  ;; wanted value), (rmw op m k at value), m the memory and k its
+  ;; number, and `at` a word's place: or an address, of an instruction
+  ;; that is of a byte or two of a word (byte-op?)
+  [address i32] [place i32] [index i32]
+  [load i32] [store i32] [swap i32] [rmw i32]
   ;; the GPU's own: (given name type flags) a value that a stage is
   ;; given; (own f flags args arg-types m k result) a function, and
   ;; (own-part value k name type) one of the two that some leave;
@@ -399,10 +407,85 @@
         (set! (entry.value e) (gives-1 (writer.settled w) (entry.value e)))
         (set! (entry.kind e) as-is)))))
 
+;; A variable's type. An index is its number here, an i32: what it
+;; counts was the expander's to know, and is in the code (indexed-by).
 (func (local-type [k i32]) -> i32
+  (plain-type
+    (if (< k (fn.params cur))
+        (i32.load (+ (fn.param-types cur) (shl k 2)))
+        (i32.load offset=4 (vec-at (fn.locals cur) (- k (fn.params cur)))))))
+
+;;; ---------------------------------------------------------------- names
+;;; A variable that one instruction sets, and a parameter that none
+;;; does, is no variable here: it is a name for one value. The compiler
+;;; says which they are, having counted the instructions where it made
+;;; them (expand.schwa, set-of). A target gives such a name no place.
+;;; Where it is set, what the value is known by is kept here; where it
+;;; is read, that is what is left. A parameter's is the target's to
+;;; say.
+;;;
+;;; A name's value is to be had wherever the name is read: so the read
+;;; is to come after the set, in the part of the code that the set is
+;;; in or in one inside that. A `let`, and a function that is written
+;;; out, are so by how they are made. It is seen to here all the same,
+;;; as the code is gone through, and so is that a name is set once: a
+;;; name that is not as the compiler said is the compiler's own
+;;; mistake, and is refused aloud, where it would else be a shader that
+;;; is wrong.
+
+(var named i32 0)                       ; what each name's value is
+                                        ; known by, a word each, or 0
+(var named-in i32 0)                    ; and the part that it was set in
+(var names-set i32 0)                   ; the names set so far, in turn
+(var parts i32 0)                       ; the parts around the code that
+                                        ; not every way comes to, each by
+                                        ; a number, the innermost last
+(var part-last i32 0)
+
+(func (local-named? [k i32]) -> i32
   (if (< k (fn.params cur))
-      (i32.load (+ (fn.param-types cur) (shl k 2)))
-      (i32.load offset=4 (vec-at (fn.locals cur) (- k (fn.params cur))))))
+      (and (!= (fn.param-sets cur) 0)
+           (= (i32.load (+ (fn.param-sets cur) (shl k 2))) 0))
+      (= (i32.load offset=8 (vec-at (fn.locals cur) (- k (fn.params cur))))
+         1)))
+
+(func (part-open!)
+  (inc! part-last)
+  (vec-push-i32! parts part-last))
+
+(func (part-close!)
+  (vec-shorten! parts (- (vec-count parts) 1)))
+
+(func (part-now) -> i32
+  (if (vec-count parts)
+      (vec-i32 parts (- (vec-count parts) 1))
+      0))
+
+;; Whether a part is around the code being gone through; 0 is the
+;; function itself.
+(func (part-open? [p i32]) -> i32
+  (when (= p 0) (return 1))
+  (for (j 0 (vec-count parts))
+    (when (= (vec-i32 parts j) p) (return 1)))
+  0)
+
+;; Takes back the names that were set since so many were: their code
+;; is gone through again.
+(func (names-back! [count i32])
+  (for (j count (vec-count names-set))
+    (i32.store (+ named (shl (vec-i32 names-set j) 2)) 0))
+  (vec-shorten! names-set count))
+
+(func (wrong-name [k i32] [why i32]) -> never
+  (oops (string-of "a shader's code " (str why) " "
+                   (str (if (< k (fn.params cur))
+                            (form-name c-forms
+                                       (i32.load (+ (fn.param-names cur)
+                                                    (shl k 2))))
+                            (i32.load (vec-at (fn.locals cur)
+                                              (- k (fn.params cur))))))
+                   ", which the compiler took for a name of one value: "
+                   "the compiler's own mistake")))
 
 ;;; ---------------------------------------------------------------- blocks
 
@@ -418,10 +501,7 @@
   ;; them, and as those back to its start did, or 0; whether only some
   ;; took a jump back; and whether its value may differ
   [some i32] [some-rest i32] [left-with i32] [again-with i32]
-  [again-some i32] [differs i32]
-  ;; and whether anything was written that leaves it, or goes round it,
-  ;; but its own end: a block that nothing does is no loop to a target
-  [jumped i32])
+  [again-some i32] [differs i32])
 
 ;; A block around what is written from here on.
 (func (around-push! [again i32] [leave i32] [result i32] [type i32]) -> i32
@@ -462,12 +542,6 @@
       [(around-block.left-with c)
        (drop (varies-too! (around-block.left-with c) varies))]
       [else (set! (around-block.left-with c) (varies-kept))])))
-
-;; What is written here leaves the innermost block, or goes round it.
-(func (jumps-here!)
-  (when (vec-count around)
-    (set! (around-block.jumped (vec-at around (- (vec-count around) 1)))
-          1)))
 
 ;; The function is left here, by a return: if only some cells come
 ;; here, only some come to whatever is left of it.
@@ -522,7 +596,6 @@
                 (bit-or (around-block.differs c) (bit-or differs some))))
         (set! (around-block.left c) 1))
       (jumped! at back)
-      (jumps-here!)
       (cond
         [(= at (- n 1))
          (if back (does (writer.continue w)) (does (writer.break w)))]
@@ -576,7 +649,6 @@
     (for (k (+ low 1) n)
       (set! (around-block.crossed (vec-at around k)) 1))
     ;; and on, from the innermost block
-    (jumps-here!)
     (let ([c (vec-at around (- n 1))])
       (does-2 (writer.go-leave w) (shl n 1) 0)
       (when (around-block.again c)
@@ -590,7 +662,6 @@
   (let ([n (vec-count around)])
     (when (> n 0)
       (let ([p (vec-at around (- n 1))])
-        (jumps-here!)
         (does (writer.go-on w))
         (when (around-block.leave p)
           (does-2 (writer.go-leave w) (shl n 1) 0))
@@ -695,7 +766,9 @@
           (set! dead 0)
           (varies-as! before)
           (set! some within)
+          (part-open!)
           (shade-row! (instr.next block))
+          (part-close!)
           (unless dead
             (when type
               (let ([(v t) (pop-value!)])
@@ -760,6 +833,12 @@
     (when jump
       (shade-case! i jump)
       (return)))
+  ;; a block with no name is its code, where it stands: nothing can jump
+  ;; to it, and what it leaves is left. Most blocks are so: several
+  ;; instructions that are one operand.
+  (when (and (= (instr.op i) op-block) (= (i32 (instr.b i)) 0))
+    (shade-row! (instr.body i))
+    (return))
   (let ([body (instr.body i)]
         [again (if (= (instr.op i) op-loop) (i32 (instr.b i)) 0)]
         [leave (if (= (instr.op i) op-loop) 0 (i32 (instr.b i)))]
@@ -788,8 +867,10 @@
     (let ([head (varies-kept)]
           [head-some some]
           [mark (gives (writer.mark w))]
+          [names (vec-count names-set)]
           [was-dead dead]
           [settled 0])
+      (part-open!)
       (while (= settled 0)
         (varies-as! head)
         (set! some head-some)
@@ -801,9 +882,9 @@
               (does-2 (writer.var-set w) result v))
             (set! (around-block.differs (vec-at around at))
                   (bit-or (around-block.differs (vec-at around at))
-                          (bit-or differs some)))))
-        (does-2 (writer.loop-end w) (not dead)
-                (around-block.jumped (vec-at around at)))
+                          (bit-or differs some))))
+          (does (writer.break w)))
+        (does (writer.loop-end w))
         (let ([c (vec-at around at)]
               [news 0])
           (when (around-block.again-with c)
@@ -814,6 +895,7 @@
           (cond
             [news
              (does-1 (writer.rewind w) mark)
+             (names-back! names)
              (set! dead was-dead)
              (vec-shorten! stack base)
              (vec-shorten! around (+ at 1))
@@ -821,9 +903,9 @@
              (set! (around-block.left-with c) 0)
              (set! (around-block.again-with c) 0)
              (set! (around-block.again-some c) 0)
-             (set! (around-block.jumped c) 0)
              (set! (around-block.differs c) 0)]
-            [else (set! settled 1)]))))
+            [else (set! settled 1)])))
+      (part-close!))
     (let ([c (vec-at around at)]
           [crossed (around-block.crossed (vec-at around at))]
           [value-differs (around-block.differs (vec-at around at))])
@@ -867,7 +949,9 @@
     (set! base (vec-count stack))
     (set! some within)
     (does-1 (writer.if w) test)
+    (part-open!)
     (shade-row! (instr.body i))
+    (part-close!)
     (when (and type (not dead))
       (let ([(v t) (pop-value!)])
         (does-2 (writer.var-set w) result v))
@@ -880,7 +964,9 @@
     (when (instr.count i)
       (set! some within)
       (does (writer.else w))
+      (part-open!)
       (shade-row! (instr.other i))
+      (part-close!)
       (when (and type (not dead))
         (let ([(v t) (pop-value!)])
           (does-2 (writer.var-set w) result v))
@@ -964,6 +1050,14 @@
     [(or (= (fn.result f) 0) (= (fn.result f) t-never)) (values 0 0)]
     [else
      (let ([(types count) (type-words (fn.result f))])
+       ;; an index is its number
+       (for (k 0 count)
+         (when (nth-type? (i32.load (+ types (shl k 2))))
+           (let ([plain (mem-alloc c-who (shl count 2))])
+             (for (j 0 count)
+               (i32.store (+ plain (shl j 2))
+                          (plain-type (i32.load (+ types (shl j 2))))))
+             (return count plain))))
        (values count types))]))
 
 ;;; What a GPU has of its own, by the names that its language has them
@@ -1512,9 +1606,55 @@
           op-i32.atomic.rmw.xor op-i32.atomic.rmw.xchg
           op-i32.atomic.rmw.cmpxchg))
 
+;; Whether an instruction that goes to memory is of a byte or two of a
+;; word, which only an address in bytes says.
+(func (byte-op? [op i32]) -> i32
+  (one-of op op-i32.load8_u op-i32.load8_s op-i32.load16_u op-i32.load16_s
+          op-i32.store8 op-i32.store16))
+
+;; Where an instruction that goes to memory was given an index, of
+;; things that are whole words, the expander made bytes of it for
+;; WebAssembly, by an instruction that has the index's type: returns
+;; that one, or 0. A shader's memory is words, and the index is what
+;; says which: the bytes are never made here. An index of bytes, or one
+;; that a byte of a word is read by, is the address that it was made.
+(func (indexed-by [i i32]) -> i32
+  (let ([a (instr.args i)])
+    (if (and a (nth-type? (instr.type a))
+             (one-of (instr.op a) op-i32.shl op-i32.mul)
+             (= (instr-shape (instr.op i)) shape-memarg)
+             (not (byte-op? (instr.op i)))
+             (= (bit-and (bit-or (nth-size (instr.type a)) (i32 (instr.a i)))
+                         3)
+                0))
+        a
+        0)))
+
+;; A place that is written out, an address or an index, is worked out
+;; as the shader is written. In a memory of a size that is known it is
+;; to be one of its words, and so is the last of the `lanes` words that
+;; a vector is: a GPU's own compiler refuses one that is not, where it
+;; can tell, and here it is refused by name.
+(func (within! [i i32] [by i32] [m i32] [lanes i32])
+  (let ([a (if by (instr.args by) (instr.args i))])
+    (when (and m a (= (instr.op a) op-i32.const)
+               (one-of (memdef.kept m) kept-own kept-group kept-uniform))
+      (let ([place (if by
+                       (+ (* (i32 (instr.a a))
+                             (shr-u (nth-size (instr.type by)) 2))
+                          (shr-u (i32 (instr.a i)) 2))
+                       (shr-u (+ (i32 (instr.a a)) (i32 (instr.a i))) 2))])
+        (unless (and (<u place (memdef.words m))
+                     (<=u lanes (- (memdef.words m) place)))
+          (oops (string-of (str (atom-str c-atoms (def.atom m))) " is "
+                           (int (memdef.words m)) " words, and the word "
+                           (int (+ place (- lanes 1)))
+                           " is none of them")))))))
+
 ;; An instruction that reads or writes memory: of a memory that the
-;; shader's host gives, at an address that the code has left.
-(func (memory-op! [i i32])
+;; shader's host gives, at an address that the code has left; or, with
+;; `by`, at an index that it has left (indexed-by).
+(func (memory-op! [i i32] [by i32])
   (let ([op (instr.op i)]
         [m (if (bit-and (i32 (instr.b i)) 64) (i32 (shr-u (instr.b i) 8)) 0)]
         [atomic (atomic-op? (instr.op i))]
@@ -1541,8 +1681,24 @@
     ;; a shading language has it, and is atomic to all of the shader
     (when (and atomic m (memdef.gpu m)) (atomic! m))
     (set! k (memory-number! m (or stores atomic)))
+    (within! i by m
+             (case op
+               [(op-v128.load) (lanes-count (lanes-made i 0))]
+               [(op-v128.store)
+                (if (lanes-type? value-type) (lanes-count value-type) 4)]
+               [else 1]))
     (let ([(a t) (pop-value!)])
-      (set! at (gives-2 (writer.address w) a (i32 (instr.a i)))))
+      (set! at
+            (cond
+              [by
+               (gives-3 (writer.index w) a
+                        (shr-u (nth-size (instr.type by)) 2)
+                        (shr-u (i32 (instr.a i)) 2))]
+              [(byte-op? op) (gives-2 (writer.address w) a (i32 (instr.a i)))]
+              [else
+               (gives-1 (writer.place w)
+                        (gives-2 (writer.address w) a
+                                 (i32 (instr.a i))))])))
     (when (memory-differs? m) (set! differs 1))
     (case op
       [(op-i32.load op-i32.atomic.load op-i32.load8_u op-i32.load16_u
@@ -1940,7 +2096,7 @@
         [dot (named-dot (instr-name (instr.op i)))]
         [takes 0])
     (when (= (instr-shape op) shape-memarg)
-      (memory-op! i)
+      (memory-op! i 0)
       (return))
     (when (< dot 0) (not-for! name))
     (while (and (< takes 3) (!= (instr-takes op takes) sig-none))
@@ -1994,19 +2150,46 @@
 ;;; ---------------------------------------------------------------- code
 
 (func (set-local! [k i32])
-  (let ([(v t) (pop-value!)])
-    (settle! k)
-    ;; it differs if what it is set to does, or if only some cells set
-    ;; it
-    (i32.store8 (+ varies k) (bit-or differs some))
-    (does-2 (writer.local-set w) k v)))
+  (cond
+    ;; a name for one value is given it here, and nothing is written
+    ;; but what makes the value something to be read again
+    [(local-named? k)
+     (when (or (< k (fn.params cur)) (i32.load (+ named (shl k 2))))
+       (wrong-name k "sets again"))
+     (let ([(v t kind) (pop!)])
+       (set! v (value-of v t kind))
+       (when (= kind as-local)
+         (set! v (gives-1 (writer.settled w) v)))
+       (i32.store (+ named (shl k 2)) (gives-1 (writer.named w) v))
+       (i32.store (+ named-in (shl k 2)) (part-now))
+       (vec-push-i32! names-set k)
+       (i32.store8 (+ varies k) (bit-or differs some)))]
+    [else
+     (let ([(v t) (pop-value!)])
+       (settle! k)
+       ;; it differs if what it is set to does, or if only some cells
+       ;; set it
+       (i32.store8 (+ varies k) (bit-or differs some))
+       (does-2 (writer.local-set w) k v))]))
 
-;; A variable is read: where the target is lazy what is left is the
-;; variable itself, which is read where that is taken.
+;; A variable is read. A name for one value is that value, which is to
+;; be had where it is read. Of any other, where the target is lazy,
+;; what is left is the variable itself, which is read where that is
+;; taken.
 (func (get-local! [k i32])
   (set! differs (i32.load8_u (+ varies k)))
-  (push! (gives-1 (writer.local w) k) (local-type k)
-         (if (writer.lazy w) as-local as-is) k))
+  (cond
+    [(and (local-named? k) (>= k (fn.params cur)))
+     (unless (and (i32.load (+ named (shl k 2)))
+                  (part-open? (i32.load (+ named-in (shl k 2)))))
+       (wrong-name k "reads, where it has no value,"))
+     (push! (i32.load (+ named (shl k 2))) (local-type k) as-is k)]
+    [else
+     (push! (gives-1 (writer.local w) k) (local-type k)
+            (if (and (writer.lazy w) (not (local-named? k)))
+                as-local
+                as-is)
+            k)]))
 
 (func (shade-instr! [i i32])
   (shade-one! i)
@@ -2080,8 +2263,16 @@
      (shade-row! (instr.args i))
      (call-through! i)]
     [else
-     (shade-row! (instr.args i))
-     (named! i)]))
+     (let ([by (indexed-by i)])
+       (cond
+         ;; the index itself, and not the bytes that were made of it
+         [by
+          (unless dead (shade-instr! (instr.args by)))
+          (shade-row! (instr.next by))
+          (unless dead (memory-op! i by))]
+         [else
+          (shade-row! (instr.args i))
+          (named! i)]))]))
 
 (func (shade-row! [i i32])
   (while i
@@ -2105,7 +2296,7 @@
     (try
       (set! (fn.expanded f) 0)
       (set! (fn.code f) 0)
-      (vec-init! (fn.locals f) c-who 8)
+      (vec-init! (fn.locals f) c-who 12)
       (vec-init! (fn.refs f) c-who 4)
       (interruptible! 0)
       (shading-now! 1)
@@ -2118,6 +2309,15 @@
       (set! jumps 0)
       (vec-shorten! stack 0)
       (vec-shorten! around 0)
+      ;; no name has its value yet, and no part is around
+      (let ([n (+ (fn.params f) (vec-count (fn.locals f)))])
+        (set! named (mem-alloc c-who (max 4 (shl n 2))))
+        (set! named-in (mem-alloc c-who (max 4 (shl n 2))))
+        (memory.fill named 0 (shl n 2))
+        (memory.fill named-in 0 (shl n 2)))
+      (set! names-set (vec-new c-who 4))
+      (set! parts (vec-new c-who 4))
+      (set! part-last 0)
       (does-2 (writer.fn-begin w) f number)
       ;; nothing differs yet, and every cell comes here: but that a
       ;; cell's own place, which the function that computes is given,

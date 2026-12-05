@@ -1456,6 +1456,15 @@ rest of the language, briefly.
   draws records, and their names, are between `gfx.schwa` and a host.
   A shader's memory is not the CPU's, and code that is no shader's is
   refused it.
+- **A shader goes to its memory by indexes.** A buffer of the GPU's is
+  words and records, and has no bytes. `((nth rec) which)` is the
+  record of a number: an index, whose type, `(nth rec)`, goes with it
+  through variables and functions, so that a field or a load that is
+  given one knows what its number counts, and finds the word with no
+  arithmetic in the shader's text. Nothing in such code says bytes,
+  and what may be done to an index is little: a number moves it, two
+  of one type are compared or taken apart, and `(i32 p)` is its number
+  again. An address in bytes is still taken, as it is everywhere.
 - **Where a function runs** is by what it is made of, and nothing says
   it where the function is defined. One of numbers alone runs on the
   GPU and on the CPU. One that goes to a shader's memory, calls a
@@ -1539,9 +1548,11 @@ rest of the language, briefly.
   `schwa/wgsl.schwa` writes text, plain and long, every value a `let`
   of its own in the order it is worked out; `schwa/spirv.schwa` writes
   SPIR-V's words, a number for each value, with no name in it. Another
-  language is another such file. A block that nothing jumps out of is
-  its code alone in both, and one that something does is a loop that
-  is left at its end.
+  language is another such file. In both, a name that is given one
+  value, as a `let`'s is, is that value, and one that is set again is
+  a variable: the compiler counts the instructions that set each
+  where it makes them. A block that nothing can jump to is its code
+  alone, and one with a name is a loop that is left at its end.
 - **Atomic instructions.** The cells of a run go at once, and two that
   write one word leave it as either pleases. A shader that computes has
   WebAssembly's atomic instructions for that, on a shader's memory as

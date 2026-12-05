@@ -291,6 +291,38 @@ Object.assign(tests, {
     }
     return [];
   },
+  // a memory gone to by indexes, of its words and of records
+  async indexed(code, shader) {
+    const out = bufferOf(1024);
+    const tally = bufferOf(64);
+    const from = [5, 7, 11, 13, 17, 19, 23, 29];
+    const table = bufferOf(new Int32Array(from));
+    compute(code, shader, { out, table, tally }, 16, 1);
+    const got = await read(out, 512);
+    const words = new Int32Array(got);
+    const floats = new Float32Array(got);
+    for (let x = 0; x < 16; x++) {
+      const a = 100 * from[x & 7] + 3;
+      const want = [a, 0, a + 1, (x + 200) & 255,
+                    x, x + 1, Math.trunc(0.5 * x), (x + 200) & 255];
+      const k = want.findIndex(
+        (w, at) => at !== 1 && words[x * 8 + at] !== w);
+      if (k >= 0) {
+        return [`the word ${k} of the record ${x} is ${words[x * 8 + k]}, `
+                + `not ${want[k]}`];
+      }
+      if (floats[x * 8 + 1] !== 0.5 * x) {
+        return [`the float of the record ${x} is ${floats[x * 8 + 1]}`];
+      }
+    }
+    const sums = new Int32Array(await read(tally, 16));
+    for (let k = 0; k < 4; k++) {
+      if (sums[k] !== 28 + 4 * k) {
+        return [`the tally ${k} is ${sums[k]}, not ${28 + 4 * k}`];
+      }
+    }
+    return [];
+  },
   // cells in groups of four by four, which share a memory and wait
   async grouped(code, shader) {
     const out = bufferOf(1024);

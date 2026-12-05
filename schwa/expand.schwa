@@ -185,6 +185,9 @@
        [(ref-type? t)
         (oops (string-of "a number is not a reference, and "
                          (str (type-name t)) " is wanted"))]
+       [(nth-type? t)
+        (oops (string-of "a number written out is no index: ("
+                         (str (type-name t)) " n) is the index that n is"))]
        [else (oops "a number is wanted where no value is")])]))
 
 ;; Returns the instruction that leaves a vector of lanes t written out,
@@ -324,7 +327,8 @@
 ;; 32 bits.
 (func (block-word [t i32]) -> i64
   (cond
-    [(and (value-type? t) (<u t #x100)) (i64 (wasm-of t))]
+    [(or (and (value-type? t) (<u t #x100)) (nth-type? t))
+     (i64 (wasm-of t))]
     ;; several, or a reference whose type says what it is to
     [(valued? t) (shl (i64-u t) 32)]
     [else type-none]))
@@ -466,13 +470,59 @@
       (inc! n))
     (let ([at (vec-push! (fn.locals f))])
       (i32.store at (if n (dotted base 0 n) (str-make c-who (str-span base))))
-      (i32.store offset=4 at type))
+      (i32.store offset=4 at type)
+      (i32.store offset=8 at 0))
     (ref-type! type)
     (+ (fn.params f) (- (vec-count (fn.locals f)) 1))))
 
 ;; The same for the form that names a variable.
 (func (new-local! [name i32] [type i32]) -> i32
   (local-named! (form-name c-forms name) type))
+
+;;; How many instructions set each variable of a function's is counted
+;;; where the instructions are made: by the two functions below, which
+;;; nothing else does the work of. A variable that one instruction
+;;; sets, and a parameter that none does, is a name for one value, and
+;;; whoever writes the code for what has no variables to spare, a
+;;; shader, goes by that (shade.schwa). A count of 2 is two or more.
+
+;; Where a variable's count is kept: with the variable, or of a
+;; parameter with the function.
+(func (sets-at [local i32]) -> i32
+  (let ([f cur-fn])
+    (if (< local (fn.params f))
+        (+ (fn.param-sets f) (shl local 2))
+        (+ (vec-at (fn.locals f) (- local (fn.params f))) 8))))
+
+;; Whether the function in hand has a count for a variable: it has for
+;; its parameters once its own code is being made.
+(func (counted? [local i32]) -> i32
+  (and cur-fn
+       (or (>= local (fn.params cur-fn)) (!= (fn.param-sets cur-fn) 0))))
+
+(func (sets-more! [local i32])
+  (when (counted? local)
+    (i32.store (sets-at local) (min 2 (+ (i32.load (sets-at local)) 1)))))
+
+;; A variable that is no name for one value: it is zero until it is
+;; set, as one given no first value is.
+(func (set-later! [local i32])
+  (when (counted? local) (i32.store (sets-at local) 2)))
+
+;; An instruction that sets a variable to what an instruction leaves,
+;; or with none to what the code before it left; and one that leaves
+;; the value too.
+(func (set-of [local i32] [value i32]) -> i32
+  (let ([i (instr-with op-local.set (i64 local))])
+    (set! (instr.args i) value)
+    (sets-more! local)
+    i))
+
+(func (tee-of [local i32] [value i32]) -> i32
+  (let ([i (instr-with op-local.tee (i64 local))])
+    (set! (instr.args i) value)
+    (sets-more! local)
+    i))
 
 ;; Notes that the function names a definition: a function or a global,
 ;; which the module then holds.
@@ -799,10 +849,9 @@
   (let ([w (co n t who)])
     (if (simple? w)
         (values 0 w)
-        (let ([local (local-named! who t)]
-              [set (op-on op-local.set w)])
-          (set! (instr.a set) (i64 local))
-          (values set (instr-with op-local.get (i64 local)))))))
+        (let ([local (local-named! who t)])
+          (values (set-of local w)
+                  (instr-with op-local.get (i64 local)))))))
 
 ;; min and max of floats are instructions; of whole numbers, a choice,
 ;; each operand being worked out once.
@@ -1182,6 +1231,117 @@
             (set! (instr.other if) rest)])
          (node-of t-i32 if))])))
 
+;;; An index is the number of a thing among things of one type, (nth
+;;; f32) or (nth bird), and to WebAssembly an i32: the number is what is
+;;; kept. What it is of is in its type, which goes where the value goes,
+;;; through variables and functions; so an instruction that goes to
+;;; memory, given one where it takes an address, knows what the number
+;;; counts, and nothing in the code says bytes.
+;;;
+;;;   ((nth f32) n)   the index that a whole number is: no instruction
+;;;   (i32 p)         its number: none either
+;;;   (+ p n) (- p n) the index n things on, or back
+;;;   (- p q)         how many things apart two of one type are, an i32
+;;;   (= p q) (< p q) and the other compares, of two of one type
+;;;
+;;; Nothing else is done to one: what is to be done to its number is
+;;; done to (i32 p). A number written out is no index until it is said
+;;; to be one.
+
+;; A node's row as a node of another type: an index as its number, or a
+;; number as an index.
+(func (retyped [n i32] [t i32]) -> i32
+  (node-new t (node.first n) (node.last n)))
+
+(func (not-for-nth [who i32] [t i32]) -> never
+  (oops (string-of (str who) ": " (str (type-name t)) " is an index, which "
+                   "a number moves, by + and -, and which is compared "
+                   "with another of its type: (i32 x) is its number")))
+
+;; Whether a node is a whole number that an index is moved by.
+(func (moves-nth? [n i32]) -> i32
+  (or (lit? n) (= (node.type n) t-i32)))
+
+;; An operator of which an operand is an index.
+(func (nth-op [op-word i32] [nodes i32] [count i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [a (word nodes 0)]
+        [t 0])
+    (for (i 0 count)
+      (when (and (= t 0) (nth-type? (node.type (word nodes i))))
+        (set! t (node.type (word nodes i)))))
+    (case op-word
+      [(w-i32)
+       (unless (= count 1)
+         (oops (string-of (str who) " takes one")))
+       (retyped a t-i32)]
+      [(w-+ w--)
+       (when (and (= op-word w--) (= count 1)) (not-for-nth who t))
+       (for (i 1 count)
+         (let ([b (word nodes i)]
+               [at (node.type a)]
+               [bt (node.type b)])
+           (set! a
+                 (cond
+                   [(and (nth-type? at) (moves-nth? b))
+                    (retyped (if (= op-word w-+)
+                                 (add2 (retyped a t-i32) b)
+                                 (sub2 (retyped a t-i32) b))
+                             at)]
+                   [(and (= op-word w-+) (moves-nth? a) (nth-type? bt))
+                    (retyped (add2 a (retyped b t-i32)) bt)]
+                   [(and (= op-word w--) (nth-type? at) (= at bt))
+                    (binary w-- (retyped a t-i32) (retyped b t-i32))]
+                   [else (not-for-nth who t)]))))
+       a]
+      [(w-= w-!= w-< w-<= w-> w->= w-<u w-<=u w->u w->=u)
+       (unless (= count 2)
+         (oops (string-of (str who) " takes two")))
+       (unless (= (node.type a) (node.type (word nodes 1)))
+         (not-for-nth who t))
+       (binary op-word (retyped a t-i32) (retyped (word nodes 1) t-i32))]
+      [else (not-for-nth who t)])))
+
+;; ((nth f32) n), or a name that the type was given: the index that a
+;; whole number is.
+(func (to-nth [t i32] [args i32] [vars i32]) -> i32
+  (unless (= (form-length args) 1)
+    (oops (string-of (str (type-name t)) " takes one: the number that it "
+                     "is the index of")))
+  (let ([n (ex (form-car args) vars t-i32)])
+    (if (= (node.type n) t)
+        n
+        (let ([(first last) (tail-row n t-i32 (type-name t))])
+          (node-new t first last)))))
+
+;; Returns the one instruction that leaves where an instruction goes to
+;; in memory m, of an index: so many bytes as the things before it are.
+;; The instruction that makes bytes of it keeps the index's type, and
+;; what writes a shader, whose memory is words, takes the number that
+;; it is of instead (shade.schwa). `layout`, if not 0, is the layout
+;; whose field goes there.
+(func (nth-address [n i32] [m i32] [layout i32] [who i32]) -> i32
+  (let ([t (node.type n)]
+        [size (nth-size (node.type n))]
+        [p 0]
+        [i 0])
+    (unless (and m (memdef.gpu m))
+      (oops (string-of (str who) ": " (str (type-name t)) " is an index, "
+                       "which a shader's memory is gone to by: other "
+                       "memory is gone to by an address, in bytes")))
+    (when (and layout (!= (nth-layout t) layout))
+      (oops (string-of (str who) " is of a record of "
+                       (str (atom-str c-atoms (def.atom layout)))
+                       ", and is given " (str (type-name t)))))
+    (set! p (co n t who))
+    (when (= size 1) (return p))
+    (set! i (if (= (i32.popcnt size) 1)
+                (op-on op-i32.shl p
+                       (instr-with op-i32.const (i64 (i32.ctz size))))
+                (op-on op-i32.mul p (instr-with op-i32.const (i64 size)))))
+    (set! (instr.type i) t)
+    i))
+
 ;; An operator: its operands are expanded, in the order written, and
 ;; then it is. Where its operands are all of one type, the type of one
 ;; is what those after it are wanted as: a choice between numbers
@@ -1202,6 +1362,10 @@
                    (one-of (node.type n) t-i32 t-i64 t-f32 t-f64))
           (set! hint (node.type n))))
       (set! operands (form-cdr operands)))
+    ;; an index has few operators, and they are its own
+    (for (i 0 count)
+      (when (nth-type? (node.type (word nodes i)))
+        (return (nth-op op-word nodes count))))
     (when (= op-word w-str+) (return (str-join nodes count)))
     (when (= count 0)
       (oops (string-of (str who) " has no operands")))
@@ -1431,13 +1595,20 @@
 ;; several, it gives them all, to as many of the types in turn.
 (func (ex-args [who i32] [args i32] [types i32] [count i32] [vars i32])
   -> (i32 i32)
+  (ex-args-after who 0 args types count vars))
+
+;; The same, where the first operand is expanded already: `ready` is its
+;; node, or 0, and `args` the operands after it.
+(func (ex-args-after [who i32] [ready i32] [args i32] [types i32]
+                     [count i32] [vars i32])
+  -> (i32 i32)
   (let ([first 0]
         [last 0]
         [at 0])
-    (while args
+    (while (or ready args)
       (when (= at count) (miscount who count 1))
       (let ([type (word types at)]
-            [n (ex (form-car args) vars type)]
+            [n (if ready ready (ex (form-car args) vars type))]
             [nt (node.type n)])
         (cond
           [(not (several? nt))
@@ -1453,7 +1624,9 @@
              (set! (values first last)
                    (row-join first last (node.first n) (node.last n)))
              (inc! at many))]))
-      (set! args (form-cdr args)))
+      (if ready
+          (set! ready 0)
+          (set! args (form-cdr args))))
     (when (< at count) (miscount who count 0))
     (values first last)))
 
@@ -1641,8 +1814,19 @@
     (set! args (take-memargs i (if m (form-cdr args) args)))
     (in-memory! i m)
     (when count (i32.store types (address-type m)))
-    (set! (instr.args i)
-          (ex-operands (instr-name op) args last types count vars))
+    (when last (set! args (list-with args last)))
+    ;; the address is expanded first, for what it is: an index is the
+    ;; bytes that it is of, by an instruction that says so
+    (let ([at (if (and count args)
+                  (ex (form-car args) vars (address-type m))
+                  0)])
+      (when (and at (nth-type? (node.type at)))
+        (set! at (node-of (address-type m)
+                          (nth-address at m 0 (instr-name op)))))
+      (let ([(first end) (ex-args-after (instr-name op) at
+                                        (if at (form-cdr args) args)
+                                        types count vars)])
+        (set! (instr.args i) first)))
     (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
 
 ;; An instruction on a memory, which names it first and takes addresses
@@ -1938,7 +2122,10 @@
     (when (and m (memdef.wide m))
       (oops (string-of (str who) ": a layout is of a memory whose addresses "
                        "are i32")))
-    (let ([p (co (ex (form-car args) vars t-i32) t-i32 who)])
+    (let ([at (ex (form-car args) vars t-i32)]
+          [p (if (nth-type? (node.type at))
+                 (nth-address at m (field.layout f) who)
+                 (co at t-i32 who))])
       (cond
         [(= (field.load f) -1)
          (when value
@@ -2030,7 +2217,59 @@
              [(= (def.kind d) def-sig) t-i32]
              [(one-of (def.kind d) def-struct def-array) (ref-to d)]
              [else 0]))])
-      (if (headed? form w-ref) (ref-type-of form) 0)))
+      (cond
+        [(headed? form w-ref) (ref-type-of form)]
+        ;; (nth type), unless nth is a name that a library has given
+        ;; something of its own
+        [(and (headed? form w-nth) (= (lookup (form-car form)) 0))
+         (nth-type-of form)]
+        [else 0])))
+
+;; Returns the type that (nth type) names: an index of a layout's
+;; records, or of what a field of a layout can be.
+(func (nth-type-of [form i32]) -> i32
+  (let ([what (if (= (form-length form) 2) (form-car (form-cdr form)) 0)]
+        [d 0]
+        [word 0]
+        [size 0])
+    (unless (and what (form-id? what))
+      (oops "an index's type is (nth type): (nth f32), or a layout's name"))
+    (set! d (lookup what))
+    (when (and d (= (def.kind d) def-layout))
+      (when (= (layout-def.size d) 0)
+        (oops (string-of "(nth " (str (name-of what))
+                         "): a record of no bytes has no index")))
+      (return (nth-of d 0 (layout-def.size d))))
+    ;; a name that a library gave a type is that type
+    (set! word
+          (if (and d (= (def.kind d) def-alias))
+              (case (alias-def.type d)
+                [(t-i32) w-i32]
+                [(t-i64) w-i64]
+                [(t-f32) w-f32]
+                [(t-f64) w-f64]
+                [(t-v128) w-v128]
+                [(t-i8x16) w-i8x16]
+                [(t-i16x8) w-i16x8]
+                [(t-i32x4) w-i32x4]
+                [(t-i64x2) w-i64x2]
+                [(t-f32x4) w-f32x4]
+                [(t-f64x2) w-f64x2]
+                [else -1])
+              (form-atom what)))
+    (set! size
+          (case word
+            [(w-u8 w-i8) 1]
+            [(w-u16 w-i16) 2]
+            [(w-i32 w-f32) 4]
+            [(w-i64 w-f64) 8]
+            [(w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2) 16]
+            [else 0]))
+    (unless size
+      (oops (string-of "(nth " (str (name-of what)) "): an index is of a "
+                       "layout's records, or of what a field of one can "
+                       "be")))
+    (nth-of 0 word size)))
 
 ;; Returns the kind of reference that a word names, with none allowed,
 ;; or 0.
@@ -2109,8 +2348,7 @@
           (row-join first last (node.first init) (node.last init)))
     (for (i (- count 1) -1 -1)
       (set! (values first last)
-            (row-add! first last
-                      (instr-with op-local.set (i64 (word locals i))))))
+            (row-add! first last (set-of (word locals i) 0))))
     (values first last vars)))
 
 ;; [name init], [name type init] or [name type]: a variable of the
@@ -2143,10 +2381,11 @@
       (oops (string-of (str (name-of name))
                        " can't be none, and is given no first value")))
     (let ([local (new-local! name type)])
-      (when init
-        (let ([set (op-on op-local.set (co init type (name-of name)))])
-          (set! (instr.a set) (i64 local))
-          (set! (values first last) (row-add! first last set))))
+      (if init
+          (set! (values first last)
+                (row-add! first last
+                          (set-of local (co init type (name-of name)))))
+          (set-later! local))
       (values first last (bind vars name local type)))))
 
 ;; (let ([name init] [name type init] [name type] [(name ...) init] ...)
@@ -2343,11 +2582,10 @@
   (let ([(b d whose) (resolve name vars)])
     (cond
       [b
-       (let ([set (op-on op-local.set
-                         (co (ex value vars (binding.type b))
-                             (binding.type b) (name-of name)))])
-         (set! (instr.a set) (i64 (binding.local b)))
-         (node-of t-void set))]
+       (node-of t-void
+                (set-of (binding.local b)
+                        (co (ex value vars (binding.type b))
+                            (binding.type b) (name-of name))))]
       [(= d 0) (oops (string-of (str (name-of name)) " is not defined"))]
       [(not (and (= (def.kind d) def-global) (gvar.mutable d)))
        (oops (string-of (str (name-of name)) " can't be set"))]
@@ -2398,9 +2636,7 @@
        (for (i (- count 1) -1 -1)
          (set! (values first last)
                (row-add! first last
-                         (instr-with op-local.set
-                                     (i64 (binding.local
-                                           (word locals i)))))))]
+                         (set-of (binding.local (word locals i)) 0))))]
       [else
        ;; a variable for each value, which nothing else can name
        (let ([inner vars]
@@ -2413,9 +2649,7 @@
              (set! inner (bind inner key local (word types i)))))
          (for (i (- count 1) -1 -1)
            (set! (values first last)
-                 (row-add! first last
-                           (instr-with op-local.set
-                                       (i64 (word locals i))))))
+                 (row-add! first last (set-of (word locals i) 0))))
          (let ([p places])
            (for (i 0 count)
              (let ([(a b) (stmt-row (ex-set-to (form-car p) (word keys i)
@@ -2982,8 +3216,7 @@
           (set! rest-end if))))
     (cond
       [(>= keep 0)
-       (let ([set (op-on op-local.set index)])
-         (set! (instr.a set) (i64 keep))
+       (let ([set (set-of keep index)])
          (set! first set)
          (set! last set))]
       ;; with no clause to test it, it is still worked out
@@ -3152,7 +3385,7 @@
                 [else
                  (let ([local (new-local! name type)])
                    (set! vars (bind vars name local type))
-                   (set! set (instr-with op-local.set (i64 local))))])
+                   (set! set (set-of local 0)))])
               ;; the last value comes off first
               (set! (instr.next set) first)
               (set! first set)
@@ -3291,8 +3524,7 @@
               (when (>= (handler.caught h) 0)
                 (set! (values first last)
                       (row-add! first last
-                                (instr-with op-local.set
-                                            (i64 (handler.caught h))))))
+                                (set-of (handler.caught h) 0))))
               (set! (values first last)
                     (row-join first last (handler.sets h)
                               (handler.sets-end h)))
@@ -3454,11 +3686,10 @@
                (find-var vars (form-car (form-cdr form)))
                0)])
     (unless b (oops "local.tee: it is (local.tee variable value)"))
-    (let ([i (op-on op-local.tee
-                    (co (ex (list-last form) vars (binding.type b))
-                        (binding.type b) "local.tee"))])
-      (set! (instr.a i) (i64 (binding.local b)))
-      (node-of (binding.type b) i))))
+    (node-of (binding.type b)
+             (tee-of (binding.local b)
+                     (co (ex (list-last form) vars (binding.type b))
+                         (binding.type b) "local.tee")))))
 
 ;;; ---------------------------------------------------------------- collected
 ;;; A struct or an array is made where the engine keeps it, and not in
@@ -3993,8 +4224,7 @@
                           [(sig.result s) (sig.result s)]
                           [else t-void])])
           (if (>= keep 0)
-              (let ([set (op-on op-local.set f)])
-                (set! (instr.a set) (i64 keep))
+              (let ([set (set-of keep f)])
                 (set! (instr.next set) call)
                 (node-new type set call))
               (node-of type call)))))))
@@ -4088,9 +4318,10 @@
           [(and d (= (def.kind d) def-field))
            (unless (= (form-length place) 2)
              (oops "address-of: a field is of one record"))
-           (return (ex (plus-form (form-car args) (i64 (field.offset d))
-                                  (form-line place))
-                       vars t-i32))]
+           (return (in-bytes (ex (plus-form (form-car args)
+                                            (i64 (field.offset d))
+                                            (form-line place))
+                                 vars t-i32)))]
           ;; a load: its address, and its offset if it has one
           [(and (= d 0) (>= op 0) (= (instr-shape op) shape-memarg))
            (while (and args (form-id? (form-car args))
@@ -4108,9 +4339,18 @@
              (set! args (form-cdr args)))
            (unless (= (form-length args) 1)
              (oops "address-of: it is of a place in memory"))
-           (return (ex (plus-form (form-car args) offset (form-line place))
-                       vars t-i32))]
+           (return (in-bytes (ex (plus-form (form-car args) offset
+                                            (form-line place))
+                                 vars t-i32)))]
           [else (oops "address-of: it is of a place in memory")])))))
+
+;; An address is bytes: an index is of a shader's memory, which has no
+;; addresses for anything else to hold.
+(func (in-bytes [n i32]) -> i32
+  (when (nth-type? (node.type n))
+    (oops (string-of "address-of: " (str (type-name (node.type n)))
+                     " is an index, and no address in bytes")))
+  n)
 
 ;; What a function returns, as a mistake says it.
 (func (returns-says [result i32]) -> i32
@@ -4271,8 +4511,7 @@
                       [(sig.result s) (sig.result s)]
                       [else t-void])])
       (if (>= keep 0)
-          (let ([set (op-on op-local.set f)])
-            (set! (instr.a set) (i64 keep))
+          (let ([set (set-of keep f)])
             (set! (instr.next set) call)
             (node-new type set call))
           (node-of type call)))))
@@ -4331,8 +4570,7 @@
     (for (k (- params 1) -1 -1)
       (set! (values first last)
             (row-add! first last
-                      (instr-with op-local.set
-                                  (i64 (word (written.locals w) k))))))
+                      (set-of (word (written.locals w) k) 0))))
     (set! (values first last)
           (row-add! first last
                     (instr-with op-br (i64-u (written.again w)))))
@@ -4585,9 +4823,8 @@
            (for (k 0 params)
              (let ([next (instr.next i)])
                (set! (instr.next i) 0)
-               (let ([set (op-on op-local.set i)])
-                 (set! (instr.a set) (i64 (word locals k)))
-                 (set! (values first last) (row-add! first last set)))
+               (set! (values first last)
+                     (row-add! first last (set-of (word locals k) i)))
                (set! i next))))]
         ;; an operand gave several: they are taken off, the last first
         [else
@@ -4595,9 +4832,7 @@
          (set! last row-end)
          (for (k (- params 1) -1 -1)
            (set! (values first last)
-                 (row-add! first last
-                           (instr-with op-local.set
-                                       (i64 (word locals k))))))]))
+                 (row-add! first last (set-of (word locals k) 0))))]))
     (let ([want (if (valued? result) result 0)]
           [l (label-new 0 0 want)]
           [mark (mem-alloc c-who (size-of written))]
@@ -4718,7 +4953,11 @@
 
 (func (ex-pair [form i32] [vars i32] [hint i32]) -> i32
   (let ([head (form-car form)])
-    (unless (form-id? head) (oops "a form begins with a name"))
+    (unless (form-id? head)
+      ;; an index's type gives a number that type, as i32 does
+      (let ([t (if (headed? head w-nth) (type-of-name head) 0)])
+        (when t (return (to-nth t (form-cdr form) vars))))
+      (oops "a form begins with a name"))
     (let ([word (form-atom head)])
       (case word
         [(w-let) (ex-let form vars hint)]
@@ -4895,6 +5134,10 @@
               (ex-field d (form-cdr form) 0 vars)]
              [(and d (= (def.kind d) def-accessor))
               (ex-accessor d (form-cdr form) 0 vars)]
+             ;; an index's type by a name that a library gave it
+             [(and d (= (def.kind d) def-alias)
+                   (nth-type? (alias-def.type d)))
+              (to-nth (alias-def.type d) (form-cdr form) vars)]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
              [(< op 0)
               (oops (string-of (str (name-of head)) " is not defined"))]
@@ -5118,6 +5361,8 @@
           [was-uses (uses-into! (def.uses f))]
           [vars 0])
       (in-fn! f)
+      (set! (fn.param-sets f) (mem-alloc c-who (max 4 (shl (fn.params f) 2))))
+      (memory.fill (fn.param-sets f) 0 (shl (fn.params f) 2))
       (set! checks 0)
       (set! labels 0)
       (set! inlining 0)

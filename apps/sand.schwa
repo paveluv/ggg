@@ -68,6 +68,10 @@
 (shader-memory tally)                   ; how many cells hold each thing
 (shader-memory eight (own 8))           ; a run's own words
 (shader-memory group-has (group 64))    ; what a group's cells hold
+
+;; A word of one of them by its number, (nth-word k): an index, and
+;; not an address, which a memory of words has no use for.
+(alias nth-word (nth i32))
 (shader-texture shade depth (compare less) linear)
 (shader-texture grain mips repeat)
 (shader-texture glass nearest)          ; what the glass shows, a texel
@@ -111,13 +115,13 @@
 (func inline (inside? [x i32] [y i32] [z i32]) -> i32
   (and (<u x (edge)) (<u y (edge)) (<u z (edge))))
 
-;; A cell's number, across, then away, then up; and its address in the
-;; world.
+;; A cell's number, across, then away, then up; and the index of its
+;; word in the world.
 (func inline (cell-of [x i32] [y i32] [z i32]) -> i32
   (+ x (shl (+ z (shl y (rule.bits rules 0))) (rule.bits rules 0))))
 
-(func inline (cell-at [x i32] [y i32] [z i32]) -> i32
-  (shl (cell-of x y z) 2))
+(func inline (cell-at [x i32] [y i32] [z i32]) -> nth-word
+  (nth-word (cell-of x y z)))
 
 ;; A number scrambled, the same each time.
 (func (scramble [n i32]) -> i32
@@ -310,7 +314,7 @@
             [word (if (inside? cx cy cz)
                       (i32.load world (cell-at cx cy cz))
                       wall)])
-        (i32.store eight (shl k 2) word)
+        (i32.store eight (nth-word k) word)
         (case (kind-of word)
           [(fire) (set! fires 1)]
           [(water) (set! waters 1)]
@@ -320,38 +324,38 @@
     ;; by a flame is one, and by water, now and then, two; a flame
     ;; with nothing to burn goes out; and steam at the top is rain
     (for (k 0 8)
-      (let ([word (i32.load eight (shl k 2))]
-            [kind (kind-of (i32.load eight (shl k 2)))]
-            [shade (bit-and (i32.load eight (shl k 2)) -256)]
+      (let ([word (i32.load eight (nth-word k))]
+            [kind (kind-of (i32.load eight (nth-word k)))]
+            [shade (bit-and (i32.load eight (nth-word k)) -256)]
             [dice (bit-and (shr-u r k) 31)]
             [rare (bit-and (shr-u r (+ k 7)) 511)])
         (cond
           [(and (= kind fire) waters)
-           (i32.store eight (shl k 2) (bit-or steam shade))]
+           (i32.store eight (nth-word k) (bit-or steam shade))]
           [(and (= kind water) fires (< dice 8))
-           (i32.store eight (shl k 2) (bit-or steam shade))]
+           (i32.store eight (nth-word k) (bit-or steam shade))]
           [(and (= kind leaf) fires (not waters) (< dice 10))
-           (i32.store eight (shl k 2) (bit-or fire shade))]
+           (i32.store eight (nth-word k) (bit-or fire shade))]
           [(and (= kind fire) (not leaves) (= dice 0))
-           (i32.store eight (shl k 2) air)]
+           (i32.store eight (nth-word k) air)]
           [(and (= kind water) leaves (not fires) (= rare 1))
-           (i32.store eight (shl k 2) (bit-or leaf shade))]
+           (i32.store eight (nth-word k) (bit-or leaf shade))]
           [(and (= kind steam)
                 (or (and (>= by (- (edge) 4)) (< dice 3)) (= rare 0)))
-           (i32.store eight (shl k 2) (bit-or water shade))]
+           (i32.store eight (nth-word k) (bit-or water shade))]
           [else (nop)])))
     ;; the heavier of two, one over the other, goes under: at once
     ;; through nothing, and half as fast through water, or as steam
     ;; and flames rise
     (for (c 0 4)
-      (let ([under (i32.load eight (shl c 2))]
-            [over (i32.load eight (shl (+ c 4) 2))]
-            [under-heavy (heavy (kind-of (i32.load eight (shl c 2))))]
-            [over-heavy (heavy (kind-of (i32.load eight (shl (+ c 4) 2))))])
+      (let ([under (i32.load eight (nth-word c))]
+            [over (i32.load eight (nth-word (+ c 4)))]
+            [under-heavy (heavy (kind-of (i32.load eight (nth-word c))))]
+            [over-heavy (heavy (kind-of (i32.load eight (nth-word (+ c 4)))))])
         (when (and (>= under-heavy 0) (> over-heavy under-heavy)
                    (or (= under-heavy 2) (bit-and (shr-u r (+ 12 c)) 1)))
-          (i32.store eight (shl c 2) over)
-          (i32.store eight (shl (+ c 4) 2) under))))
+          (i32.store eight (nth-word c) over)
+          (i32.store eight (nth-word (+ c 4)) under))))
     ;; and beside each other, across the block one way or the other:
     ;; water, steam and flames spread into what is empty; and sand that
     ;; rests in the upper four slides off to where there is nothing
@@ -360,10 +364,10 @@
       (for (k 0 8)
         (when (< k (bit-xor k along))
           (let ([j (bit-xor k along)]
-                [a (i32.load eight (shl k 2))]
-                [b (i32.load eight (shl (bit-xor k along) 2))]
-                [ka (kind-of (i32.load eight (shl k 2)))]
-                [kb (kind-of (i32.load eight (shl (bit-xor k along) 2)))]
+                [a (i32.load eight (nth-word k))]
+                [b (i32.load eight (nth-word (bit-xor k along)))]
+                [ka (kind-of (i32.load eight (nth-word k)))]
+                [kb (kind-of (i32.load eight (nth-word (bit-xor k along))))]
                 [coin (bit-and (shr-u r (+ 17 (shr k 1))) 1)]
                 [slips (!= (bit-and (shr-u r (+ 21 (shr k 1))) 3) 0)]
                 [change 0])
@@ -373,20 +377,21 @@
               (set! change 1))
             (when (and (>= k 4) slips)
               (when (and (= ka sand) (gives? kb)
-                         (gives? (kind-of (i32.load eight (shl (- j 4) 2)))))
+                         (gives? (kind-of (i32.load eight (nth-word (- j 4))))))
                 (set! change 1))
               (when (and (= kb sand) (gives? ka)
-                         (gives? (kind-of (i32.load eight (shl (- k 4) 2)))))
+                         (gives? (kind-of (i32.load eight (nth-word (- k 4))))))
                 (set! change 1)))
             (when change
-              (i32.store eight (shl k 2) b)
-              (i32.store eight (shl j 2) a))))))
+              (i32.store eight (nth-word k) b)
+              (i32.store eight (nth-word j) a))))))
     (for (k 0 8)
       (let ([cx (+ bx (bit-and k 1))]
             [cz (+ bz (bit-and (shr k 1) 1))]
             [cy (+ by (shr k 2))])
         (when (inside? cx cy cz)
-          (i32.store world (cell-at cx cy cz) (i32.load eight (shl k 2))))))))
+          (i32.store world (cell-at cx cy cz)
+                     (i32.load eight (nth-word k))))))))
 
 ;; Whether a thing gives way to sand: what moves, and is lighter.
 (func (gives? [kind i32]) -> i32
@@ -411,25 +416,25 @@
 (func (list-cell [x i32] [y i32] [z i32])
   (let ([me (shader-local-index)]
         [kind (kind-of (i32.load world (cell-at x y z)))])
-    (i32.store group-has (shl me 2) kind)
+    (i32.store group-has (nth-word me) kind)
     (when (and (!= kind air)
                (or (open? (+ x 1) y z) (open? (- x 1) y z)
                    (open? x (+ y 1) z) (open? x (- y 1) z)
                    (open? x y (+ z 1)) (open? x y (- z 1))))
       (let ([n (i32.atomic.rmw.add draws 4 1)])
         (when (< n (rule.most rules 0))
-          (i32.store list (shl n 2) (cell-of x y z)))))
+          (i32.store list (nth-word n) (cell-of x y z)))))
     (shader-workgroup-barrier)
     (when (= me 0)
       (for (k 0 8)
-        (i32.store eight (shl k 2) 0))
+        (i32.store eight (nth-word k) 0))
       (for (i 0 64)
-        (let ([at (shl (bit-and (i32.load group-has (shl i 2)) 7) 2)])
+        (let ([at (nth-word (bit-and (i32.load group-has (nth-word i)) 7))])
           (i32.store eight at (+ 1 (i32.load eight at)))))
       (for (k 1 7)
-        (when (i32.load eight (shl k 2))
-          (drop (i32.atomic.rmw.add tally (shl k 2)
-                                    (i32.load eight (shl k 2)))))))))
+        (when (i32.load eight (nth-word k))
+          (drop (i32.atomic.rmw.add tally (nth-word k)
+                                    (i32.load eight (nth-word k)))))))))
 
 (shader listing list-cell (group 4 4 4))
 
@@ -455,8 +460,8 @@
 ;; Where a corner of a cell's cube is, and the cell's word. A flame and
 ;; a puff of steam are smaller than their cells.
 (func (cube-place [place f32x3] [cell i32]) -> (f32x3 i32)
-  (let ([word (i32.load world (shl cell 2))]
-        [size (if (one-of (kind-of (i32.load world (shl cell 2))) fire steam)
+  (let ([word (i32.load world (nth-word cell))]
+        [size (if (one-of (kind-of (i32.load world (nth-word cell))) fire steam)
                   0.55
                   1.0)])
     (values (+ (f32x3 (f32 (bit-and cell (- (edge) 1)))

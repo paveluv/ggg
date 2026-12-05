@@ -167,7 +167,7 @@ not know.
 
 Where, as of 2026-12-04: every load and store of a shader memory in
 the tree. The 59 shaders have 752 such shifts as they are written in
-SPIR-V, of 47,000 instructions, and as many again in WGSL.
+SPIR-V, of 31,000 instructions, and as many again in WGSL.
 `spirv-opt` took out 250 of them, where the
 address was a number written out or the two shifts were plainly a
 pair. `ggg/gfx.schwa` (a record's fields, in `rec-pixel` and what it
@@ -175,12 +175,64 @@ calls), `apps/boids.schwa` (a bird's floats, the cells' lists),
 `apps/sand.schwa` (a cell, its neighbours).
 
 What it costs today: an instruction for each word that a shader goes
-to, two with the shift that made the address. No mistake has come of
-it; the CPU, whose memory is bytes, pays nothing.
+to, two with the shift that made the address: about 990 in the tree,
+one in twenty of its shaders' instructions that do something, and 3%
+of their bytes. No mistake has come of it; the CPU, whose memory is
+bytes, pays nothing.
 
-Considered: nothing yet. A load by a word's number would be a second
-way to say an address, for shader memories only, and a layout's fields
-would need to be said in words too.
+What it costs as a shader runs, measured on 2026-12-04 on the one GPU
+here (an RTX 5090, by Vulkan): nothing that can be seen, but in a
+chain of reads. Four shaders that compute were each written twice,
+with addresses in bytes and with the words' own numbers, the second
+with the shift taken out of its SPIR-V by hand, which is what the
+compiler would write if an address counted words. Each pair wrote the
+same, over a grid of a million cells, timed by the GPU's own clock
+some 325 times:
+
+- 1024 words of a table summed, each at a place that the sum made:
+  1503 millionths of a second by bytes, 1505 by words.
+- 512 records of eight floats, six read of each: 932 and 932.
+- 256 such records whose numbers a list in memory has, as the flock's
+  birds are listed: 544 and 544.
+- 512 reads each of which says where the next is, so that a read
+  waits for the one before and the shift is on the way: 3819 and
+  3795, less by 0.6%.
+
+So on this GPU the case for words is the bytes and the plainer code,
+and no time. A weaker GPU, a phone's, was not there to be tried.
+
+Considered: that every shader memory's addresses count words, as its
+sizes do already (`(own 8)`, `gpu-buffer`, `gpu-write`). It is one
+rule, and it makes `i32.load` mean two things by the memory it is
+given. Not done.
+
+Built instead, on 2026-12-04: an index, a number whose type says what
+it counts, `(nth f32)` or `(nth bird)` (SCHWA.md, section 9). A load,
+a store or a layout's field that is given one finds the word by the
+number; an address in bytes means what it always did. The 2D shader,
+the flock and the sand were written again with it, some 60 lines.
+What that showed is still wanted:
+
+- **Records after a header.** The flock's `scene` is a `view` and
+  then eight `hawk`s: `(hawk-place k)` is `(+ (size-of view) (* k
+  (size-of hawk)))`, bytes, and its fifteen reads and writes are the
+  only ones in the tree's shaders that still shift (`apps/boids.schwa`).
+  An index has no place to begin at but 0. Considered: a layout's
+  field that takes `offset=` as a load does, which wants a number
+  written out where `(size-of view)` is a form; a memory of two parts
+  as two memories, which costs a binding. Nothing chosen.
+- **The CPU's memory by an index.** Refused today: there a thing's
+  place is an address and a number, `(+ recs (* i (size-of rec)))`,
+  as in `ggg/gfx.schwa`, the same want as the header's. With it, code
+  that fills a buffer and the shader that reads it would say the one
+  thing; and a native lowering would have its scaled index.
+- **`for` over indexes.** `for` counts with an `i32` or an `i64`, by
+  asking which (`type-is?`), so a loop over records counts a number
+  and makes the index inside: `(for (k 0 n) ... (nth-bird k))`, three
+  times in the flock. Small; a `for` that took its counter's type from
+  where it begins would do it.
+- **The bootstrap** takes an index as the `i32` that it is, and
+  checks nothing of one (`meta/schwa.ss`): it builds no shader's code.
 
 ## A contract said once
 

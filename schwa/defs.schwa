@@ -28,6 +28,7 @@
    wasm-of written-type unify-types type-fits? types-fit?
    nonnull? nullable-of nonnull-of ref-def ref-to def-ref? family-top
    several? valued? several-of type-words same-types?
+   nth-type? nth-of nth-size nth-layout nth-word plain-type
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry c-loaded lib-loaded!
@@ -118,7 +119,7 @@
 ;; Whether a type is a reference to a definition: a struct, an array, or
 ;; a signature's functions.
 (func inline (def-ref? [t i32]) -> i32
-  (and (>u t #x1ff) (!= (bit-and t 7) 0)))
+  (and (>u t #x1ff) (!= (bit-and t 3) 0)))
 
 (func inline (ref-type? [t i32]) -> i32
   (or (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
@@ -167,15 +168,75 @@
     [(one-of t t-i32x2 t-i32x3) t-i32x4]
     [else t]))
 
+(func inline (int-type? [t i32]) -> i32
+  (one-of t t-i32 t-i64))
+
+;; An index is a whole number that counts things of one type: (nth f32)
+;; is the type of a float's number among floats, and (nth bird) of a
+;; record's among records of the layout bird. To WebAssembly it is an
+;; i32, and the number is all that is kept. It is a type of schwa's so
+;; that an instruction that goes to memory can take one where it takes
+;; an address: the place is then so many of those things on, whatever
+;; an address counts in that memory.
+;;
+;; The type is the address of a record of what is counted, with 4
+;; added: a layout, or the word that a field's type is written by, i32
+;; or u8; and how many bytes one of them is. There is one record for
+;; each thing counted, so two such types are the same if they are one
+;; number.
+(layout nth-what [layout i32] [word i32] [size i32])
+
+(var c-nths i32 0)                      ; every such record, a vector
+
+(func inline (nth-type? [t i32]) -> i32
+  (and (>u t #x1ff) (= (bit-and t 7) 4)))
+
+(func inline (nth-layout [t i32]) -> i32
+  (nth-what.layout (bit-and t -8)))
+
+(func inline (nth-word [t i32]) -> i32
+  (nth-what.word (bit-and t -8)))
+
+(func inline (nth-size [t i32]) -> i32
+  (nth-what.size (bit-and t -8)))
+
+;; Returns the type of an index of a layout's records, or of what a
+;; word names where the layout is 0.
+(func (nth-of [layout i32] [word i32] [size i32]) -> i32
+  (for (i 0 (vec-count c-nths))
+    (let ([n (vec-i32 c-nths i)])
+      (when (and (= (nth-what.layout n) layout) (= (nth-what.word n) word)
+                 (= (nth-what.size n) size))
+        (return (bit-or n 4)))))
+  (let ([n (mem-alloc c-who (size-of nth-what))])
+    (when (bit-and n 7) (unreachable))
+    (set! (nth-what.layout n) layout)
+    (set! (nth-what.word n) word)
+    (set! (nth-what.size n) size)
+    (vec-push-i32! c-nths n)
+    (bit-or n 4)))
+
+;; Returns a type as code that has no indexes has it: an index is the
+;; i32 that its number is.
+(func inline (plain-type [t i32]) -> i32
+  (if (nth-type? t) t-i32 t))
+
 (func inline (value-type? [t i32]) -> i32
   (or (and (>= t #x7b) (<= t #x7f))
       (lanes-type? t)
-      (ref-type? t)))
+      (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
+           (<u t #x200))
+      ;; a reference to a definition, or an index: an address, and not
+      ;; that of several values
+      (and (>u t #x1ff) (!= (bit-and t 7) 0))))
 
 ;; Returns the type that WebAssembly has for a type of schwa's that is
 ;; one byte there.
 (func inline (wasm-of [t i32]) -> i32
-  (if (lanes-type? t) t-v128 t))
+  (cond
+    [(lanes-type? t) t-v128]
+    [(nth-type? t) t-i32]
+    [else t]))
 
 ;; Returns the type of one lane's number, as a function takes or returns
 ;; it: a lane narrower than an i32 is an i32 there.
@@ -208,9 +269,6 @@
     [(t-f32x3) t-i32x3]
     [(t-f64x2) t-i64x2]
     [else t]))
-
-(func inline (int-type? [t i32]) -> i32
-  (one-of t t-i32 t-i64))
 
 ;; Several values at once, as a function may return, are a type of
 ;; their own: a record of how many they are and then their types, a
@@ -372,6 +430,13 @@
                             (type-name (nullable-of t))))
              (text-byte! out #\))])
           (text->str c-who out))]
+       [(nth-type? t)
+        (string-of "(nth "
+                   (str (atom-str c-atoms
+                                  (if (nth-layout t)
+                                      (def.atom (nth-layout t))
+                                      (nth-word t))))
+                   ")")]
        [else "a number"])]))
 
 ;;; ---------------------------------------------------------------- compiling
@@ -430,6 +495,7 @@
   (set! c-table-fns (vec-new who 4))
   (set! table-used 0)
   (set! c-severals (vec-new who 4))
+  (set! c-nths (vec-new who 4))
   (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
   (set! interruptible 0)
@@ -640,7 +706,12 @@
                                         ; stale from then
   [expanded i32]
   [code i32]
-  [locals (bytes vec-bytes)]            ; two words each: name, type
+  [locals (bytes vec-bytes)]            ; three words each: name, type,
+                                        ; and how many instructions set
+                                        ; it, 2 standing for more
+  [param-sets i32]                      ; the same count for each
+                                        ; parameter, a word each, of the
+                                        ; code as it was last made
   [refs (bytes vec-bytes)]              ; the definitions it names
   [slot i32]                            ; its place in the table of
                                         ; functions, if its value is
@@ -681,7 +752,7 @@
     (set! (fn.body f) body)
     (set! (fn.body-lib f) c-lib)
     (set! (fn.written f) (def.seq f))
-    (vec-init! (fn.locals f) c-who 8)
+    (vec-init! (fn.locals f) c-who 12)
     (vec-init! (fn.refs f) c-who 4)
     f))
 
@@ -722,12 +793,14 @@
 (def-record field
   [offset i32]
   [load i32] [store i32]
-  [type i32])
+  [type i32]
+  [layout i32])                         ; the layout whose field it is
 
 (func (field-new [atom i32] [line i32] [offset i32] [load i32] [store i32]
-                 [type i32])
+                 [type i32] [layout i32])
   -> i32
   (let ([f (def-new (size-of field) def-field atom line)])
+    (set! (field.layout f) layout)
     (set! (field.offset f) offset)
     (set! (field.load f) load)
     (set! (field.store f) store)
@@ -1033,6 +1106,7 @@
 (func (written-type [t i32]) -> i32
   (cond
     [(lanes-type? t) t-v128]
+    [(nth-type? t) t-i32]
     [(<u t #x100) t]
     [(<u t #x200) (bit-or #x64 (shl (- (bit-and t #xff) #x80) 8))]
     [else

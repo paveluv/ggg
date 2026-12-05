@@ -8,10 +8,12 @@
 ;;; What it writes is plain, as the code is: an instruction for an
 ;;; instruction where the language has one, and no more.
 ;;;   - A value is known by its number, an id, which SPIR-V gives every
-;;;     result once. A variable is a place of the function's that is
-;;;     loaded and stored (OpVariable): nothing here works out where a
-;;;     value comes from by two ways (OpPhi), which is the reader's to
-;;;     do.
+;;;     result once; and a name for one value, as a `let` is, is that
+;;;     id (shade.schwa). A variable that is set again, and a block's
+;;;     value that comes one of several ways, is a place of the
+;;;     function's that is loaded and stored (OpVariable): nothing here
+;;;     works out where a value comes from by two ways (OpPhi), which
+;;;     is the reader's to do.
 ;;;   - A whole number is an int. SPIR-V's sums, products, shifts and
 ;;;     bits ask nothing of a number's sign, as wasm's do not: so there
 ;;;     is none of the casting to and fro that WGSL wants, and what is
@@ -21,9 +23,8 @@
 ;;;     harmless, which a host asks of it (robustBufferAccess); a word
 ;;;     of a memory that a run has to itself, or a group shares, is
 ;;;     kept within it here, since nothing else would.
-;;;   - A block that something jumps out of is a loop that is left at
-;;;     its end, as shade.schwa has it, and a far jump is `go`; one that
-;;;     nothing jumps out of is its code alone.
+;;;   - A block that has a name is a loop that is left at its end, as
+;;;     shade.schwa has it, and a far jump is `go`.
 ;;;   - Nothing is named: a name is of no use to a GPU.
 ;;;
 ;;; A shader is one module, with both its stages in it where it draws.
@@ -440,7 +441,7 @@
 ;; with where its ways are to be written once they are all known.
 (layout construct
   [kind i32] [merge i32] [round i32] [at i32] [default i32] [ways i32]
-  [next i32] [next-default i32] [head i32])
+  [next i32] [next-default i32])
 (consts 1 con-loop con-if con-switch)
 
 (var cons i32 0)
@@ -600,14 +601,18 @@
     (set! local-ids (mem-alloc c-who (max 4 (shl n 2))))
     (set! param-ids (mem-alloc c-who (max 4 (shl n 2))))
     ;; a variable that the function is handed begins as that, and any
-    ;; other as zero
+    ;; other as zero; a name for one value is no variable, and has no
+    ;; place
     (for (k 0 n)
       (i32.store (+ local-ids (shl k 2))
-                 (place (ty (local-type k)) (>= k (fn.params f)))))
+                 (if (local-named? k)
+                     0
+                     (place (ty (local-type k)) (>= k (fn.params f))))))
     (for (k 0 (fn.params f))
       (i32.store (+ param-ids (shl k 2)) (new-id))
-      (store! (i32.load (+ local-ids (shl k 2)))
-              (i32.load (+ param-ids (shl k 2)))))))
+      (unless (local-named? k)
+        (store! (i32.load (+ local-ids (shl k 2)))
+                (i32.load (+ param-ids (shl k 2))))))))
 
 ;; The function is put with those written: its head, what it is
 ;; handed, its variables, and then its code.
@@ -629,8 +634,17 @@
     (put-all code body)
     (put-0 code sp-function-end)))
 
+;; A variable as it is read: loaded; of a parameter that nothing sets,
+;; the parameter itself.
 (func (local-read [k i32]) -> i32
-  (load (ty (local-type k)) (i32.load (+ local-ids (shl k 2)))))
+  (if (local-named? k)
+      (i32.load (+ param-ids (shl k 2)))
+      (load (ty (local-type k)) (i32.load (+ local-ids (shl k 2))))))
+
+;; What a value is known by where a name stands for it: its id, as it
+;; is.
+(func (named-of [value i32]) -> i32
+  value)
 
 (func (local-set! [k i32] [value i32])
   (store! (i32.load (+ local-ids (shl k 2))) value))
@@ -704,40 +718,25 @@
 (func (var-get [at i32] [type i32]) -> i32
   (load (ty type) at))
 
-;; A loop's head is twelve words: a jump to it, its label, where it
-;; is left to and goes round by, a jump into it, and a label.
 (func (loop! [again i32])
   (let ([head (new-id)]
         [inside (new-id)]
         [c (con-push! con-loop (new-id))])
     (set! (construct.round c) (new-id))
-    (open!)
-    (set! (construct.at c) (vec-count body))
     (jump! head)
     (label! head)
     (put-3 body sp-loop-merge (construct.merge c) (construct.round c) 0)
     (jump! inside)
     (label! inside)
     ;; where the loop begins, for what goes round it
-    (set! (construct.head c) head)))
+    (set! (construct.at c) head)))
 
-;; The loop ends: its code comes to the end, and so leaves it, or
-;; doesn't. If nothing else was written that leaves it or goes round
-;; it, it is no loop: its head is taken back out of the code, and what
-;; was written in it is where it would be with no loop about it.
-(func (loop-end! [falls i32] [jumped i32])
-  (let ([c (con-top)]
-        [at (construct.at (con-top))])
-    (cond
-      [jumped
-       (when open (jump! (construct.merge c)))
-       (label! (construct.round c))
-       (jump! (construct.head c))
-       (label! (construct.merge c))]
-      [else
-       (memory.copy (vec-at body at) (+ (vec-at body at) 48)
-                    (shl (- (vec-count body) at 12) 2))
-       (vec-shorten! body (- (vec-count body) 12))])
+(func (loop-end!)
+  (let ([c (con-top)])
+    (when open (jump! (construct.merge c)))
+    (label! (construct.round c))
+    (jump! (construct.at c))
+    (label! (construct.merge c))
     (con-pop!)))
 
 (func (break!)
@@ -979,10 +978,16 @@
       [(kept-own kept-group)
        (r2 sp-access to (memory-id m k)
            (g2 gl-u-min (int-type) place (int-of (- (memdef.words m) 1))))]
+      ;; which four, and which of them: of a place that is written out,
+      ;; worked out here
       [(kept-uniform)
-       (r4 sp-access to (memory-id m k) (int-of 0)
-           (r2 sp-shift-right (int-type) place (int-of 2))
-           (r2 sp-bit-and (int-type) place (int-of 3)))]
+       (if (number? place)
+           (r4 sp-access to (memory-id m k) (int-of 0)
+               (int-of (shr-u (number-at place) 2))
+               (int-of (bit-and (number-at place) 3)))
+           (r4 sp-access to (memory-id m k) (int-of 0)
+               (r2 sp-shift-right (int-type) place (int-of 2))
+               (r2 sp-bit-and (int-type) place (int-of 3))))]
       [else (r3 sp-access to (memory-id m k) (int-of 0) place)])))
 
 ;; What an atomic instruction is told besides: how far its word is
@@ -1010,6 +1015,18 @@
     [(number? a) (int-of (+ (number-at a) offset))]
     [else (r2 sp-i-add (int-type) a (int-of offset))]))
 
+;; The place that an index says, of things of so many words, with so
+;; many more to a field.
+(func (word-index [i i32] [words i32] [offset i32]) -> i32
+  (if (number? i)
+      (int-of (+ (* (number-at i) words) offset))
+      (let ([at (if (= words 1)
+                    i
+                    (r2 sp-i-mul (int-type) i (int-of words)))])
+        (if offset
+            (r2 sp-i-add (int-type) at (int-of offset))
+            at))))
+
 ;; The place of the word that an address is in; and how far up the
 ;; word its byte is, in bits. An address that is written out has both
 ;; worked out here: the words and the shifts are this file's way of
@@ -1026,10 +1043,11 @@
           (r2 sp-bit-and (int-type) at (int-of 3))
           (int-of 3))))
 
+;; `at` is a word's place, or, of a byte or two of a word, an address.
 (func (loaded [op i32] [m i32] [k i32] [at i32] [t i32]) -> i32
   (case op
-    [(op-i32.load op-i32.atomic.load) (word m k (place-of at))]
-    [(op-f32.load) (cast (float-type) (word m k (place-of at)))]
+    [(op-i32.load op-i32.atomic.load) (word m k at)]
+    [(op-f32.load) (cast (float-type) (word m k at))]
     [(op-i32.load8_u op-i32.load16_u)
      (r2 sp-bit-and (int-type)
          (r2 sp-shift-right (int-type) (word m k (place-of at))
@@ -1045,7 +1063,7 @@
            (int-of top)))]
     ;; a vector: a word a lane
     [else
-     (let ([first (place-of at)]
+     (let ([first at]
            [n (lanes-count t)]
            [of (mem-alloc c-who 16)])
        (for (lane 0 n)
@@ -1067,10 +1085,8 @@
 (func (stored! [op i32] [m i32] [k i32] [at i32] [value i32]
                [value-type i32])
   (case op
-    [(op-i32.store op-i32.atomic.store)
-     (word-store! m k (place-of at) value)]
-    [(op-f32.store)
-     (word-store! m k (place-of at) (cast (int-type) value))]
+    [(op-i32.store op-i32.atomic.store) (word-store! m k at value)]
+    [(op-f32.store) (word-store! m k at (cast (int-type) value))]
     ;; a byte, or two, of a word: the word with those bits another. A
     ;; memory that is atomic has them cleared and then set, each at
     ;; once, so that the word's other bytes are as others left them.
@@ -1098,7 +1114,7 @@
                            put)))]))]
     ;; a vector: a word a lane
     [else
-     (let ([first (place-of at)])
+     (let ([first at])
        (for (lane 0 (lanes-count value-type))
          (let ([one (r2 sp-extract
                         (if (floats? value-type) (float-type) (int-type))
@@ -1115,8 +1131,8 @@
 ;; is left: at once, of a memory that is atomic, which SPIR-V does in
 ;; one instruction that doesn't fail; of words that are a run's own it
 ;; is a compare and a store.
-(func (swapped [m i32] [k i32] [at i32] [wanted i32] [value i32]) -> i32
-  (let ([to (word-at m k (place-of at))])
+(func (swapped [m i32] [k i32] [place i32] [wanted i32] [value i32]) -> i32
+  (let ([to (word-at m k place)])
     (cond
       [(atomic? m)
        (open!)
@@ -1141,8 +1157,8 @@
 ;; The word with a number, at once; and what the word was is left. Of
 ;; words that are a run's own: the word as it was, and then the word
 ;; with the number.
-(func (changed [op i32] [m i32] [k i32] [at i32] [value i32]) -> i32
-  (let ([to (word-at m k (place-of at))])
+(func (changed [op i32] [m i32] [k i32] [place i32] [value i32]) -> i32
+  (let ([to (word-at m k place)])
     (cond
       [(atomic? m)
        (r4 (case op
@@ -2580,6 +2596,7 @@
     (set! (writer.local t) (function gives-1 local-read))
     (set! (writer.local-set t) (function does-2 local-set!))
     (set! (writer.settled t) (function gives-1 settled))
+    (set! (writer.named t) (function gives-1 named-of))
     (set! (writer.number t) (function gives-2 to-number))
     (set! (writer.truth t) (function gives-2 to-truth))
     (set! (writer.whole t) (function gives-1 whole-of))
@@ -2589,7 +2606,7 @@
     (set! (writer.var-set t) (function does-2 var-set!))
     (set! (writer.var-get t) (function gives-2 var-get))
     (set! (writer.loop t) (function does-1 loop!))
-    (set! (writer.loop-end t) (function does-2 loop-end!))
+    (set! (writer.loop-end t) (function does loop-end!))
     (set! (writer.break t) (function does break!))
     (set! (writer.continue t) (function does continue!))
     (set! (writer.if t) (function does-1 if!))
@@ -2619,6 +2636,8 @@
     (set! (writer.one t) (function gives-6 of-one))
     (set! (writer.bitselect t) (function gives-7 bits-chosen))
     (set! (writer.address t) (function gives-2 word-address))
+    (set! (writer.place t) (function gives-1 place-of))
+    (set! (writer.index t) (function gives-3 word-index))
     (set! (writer.load t) (function gives-5 loaded))
     (set! (writer.store t) (function does-6 stored!))
     (set! (writer.swap t) (function gives-5 swapped))

@@ -331,7 +331,7 @@ session in it has those that it is itself built for
 (shader-memory cells)                       ; a buffer of the GPU's
 (func (escape [cr f32] [ci f32]) -> i32 ...)        ; CPU and GPU
 (func (fill [x i32] [y i32] [with f32x4])           ; a cell of a grid
-  (i32.store cells (shl (+ x (* y 256)) 2)
+  (i32.store cells ((nth i32) (+ x (* y 256)))
              (escape (+ (lane with 0) (f32 x)) (f32 y))))
 (shader filling fill)                       ; computes: one function
 
@@ -402,6 +402,48 @@ by the usual instructions and by layouts, the memory's name first:
 The atomic instructions work on a shader's memory
 (`(i32.atomic.rmw.add tally at 1)`); a memory touched by one is atomic
 for all of that shader.
+
+**Indexes.** `at` there is an address in bytes, as everywhere, or an
+index: the number of a thing among things of one type. Go to a
+shader's memory by indexes. It is words, and an index says which with
+no arithmetic, where an address is shifted at every load and store.
+
+```scheme
+(layout bird [at f32x4] [going f32x4])
+(alias nth-bird (nth bird))           ; a name for the type, if liked
+
+((nth f32) k)                         ; the index that k is: no code
+(nth-bird k)                          ; the same by the type's name
+(f32.load cells ((nth f32) k))        ; the float of number k
+(bird.going flock (nth-bird k))       ; a field of the record k
+(func (after [p (nth bird)]) -> (nth bird) (+ p 1))
+(i32 p)                               ; its number again: no code
+```
+
+- `(nth T)` is a type like any other, of variables, parameters and
+  results; T is a layout, or what a layout's field can be (`i32`,
+  `f32`, `u8`, `f32x4`...). To WebAssembly it is an `i32`.
+- **What is done to one**: `(+ p n)` and `(- p n)` move it n things;
+  `(- p q)` is how many apart two of one type are, an `i32`; `=` `<`
+  and the other compares take two of one type. Anything else is done
+  to `(i32 p)`. A number written out is no index until it is said to
+  be: `((nth i32) 3)`.
+- **Refused**, by name: an index where a number is wanted, or the
+  other way; a layout's field by an index of anything but that
+  layout; an index on memory that is no shader's, in `address-of`, or
+  as a variable of the module's. `for` counts with a number: `(for (k
+  0 n) ... (nth-bird k))`.
+- A place that is written out, an index or an address, is worked out
+  as the shader is written and costs nothing. In a memory of a known
+  size (`own`, `group`, `uniform`) one past its words is refused.
+- Any load or store takes any index: `(i32.load cells ((nth f32) k))`
+  reads that float's bits. A byte (`i32.load8_u`, a `u8` field) is
+  found by its address whatever it is given, and `(nth u8)` is one.
+- Records that come after something else in their memory (a header,
+  then records) have no index yet, and are gone to by addresses.
+- The bootstrap (`meta/`) takes an index as the `i32` that it is and
+  checks nothing of one: it builds no shader's code. What is a
+  mistake of one, the compiler in schwa says.
 
 A wait (`shader-workgroup-barrier`, `shader-group-load`) must be come
 to by every cell of a group: not inside an `if`, a loop or after a
@@ -656,20 +698,29 @@ clock answers `(app-timed shader ms)`, where the GPU tells time.
 ### On the GPU, by what an optimizer did to the tree's shaders
 
 Measured on 2026-12-04, in instructions and not in time: the 59
-shaders of the tree as the compiler writes them in SPIR-V, 47,000
-instructions, were given to `spirv-opt`, a kind of pass at a time, to
-see what it would take out. What it took, and what that says to
-whoever writes a shader:
+shaders of the tree as the compiler writes them in SPIR-V were given
+to `spirv-opt`, a kind of pass at a time, to see what it would take
+out. What it took, and what that says to whoever writes a shader:
 
-- **Write plainly: `let`, small functions, blocks.** 41% of the
-  instructions are loads and stores of variables, which is how every
-  `let` and every `inline` function's operand is written. An optimizer
-  makes them all values again, and so does a GPU's own compiler: they
-  cost bytes, and no time. Nothing is gained by writing a shader with
-  fewer names.
-- **What is left for the writer is small**: once those were out, 2.5%
-  of the instructions were numbers that could be worked out ahead, and
-  1.2% the same thing worked out twice. The 2D shader lost 17
+- **A `let` costs nothing, and neither does a function that is
+  written out.** A name that is given one value is that value in a
+  shader, in both languages, and a parameter that nothing sets is the
+  parameter. It was not so at first: every name was a variable,
+  loaded where it was read, and 41 of every 100 instructions were
+  those loads and stores, all of which the optimizer took out. The
+  compiler writes none of them now: 31,200 instructions where there
+  were 47,000.
+- **`set!` makes a variable.** A name that is set again is a place,
+  loaded at each read and stored at each set; and so is the value of
+  an `if`, or of a block that something jumps out of, which comes one
+  of several ways. The tree has 761 of these, and with their loads
+  and stores they are 11% of its instructions. A GPU's compiler makes
+  values of them, so they cost bytes and no time. A new name in a
+  `let`, `[c (* 1.25 c)]`, costs neither, and `(select a b test)` is
+  a value where an `if` is a variable.
+- **What is left for the writer is small**: beyond those, 3.5% of
+  the instructions were numbers that could be worked out ahead, and
+  1.7% the same thing worked out twice. The 2D shader lost 17
   instructions of 797. So the tricks below are for the inner loop of
   a shader that is run for every pixel or cell, and nowhere else.
 - **Multiply by a number written out, and don't divide by one.** `(*
@@ -679,13 +730,26 @@ whoever writes a shader:
   multiplies' time. The last bit may differ: where the CPU and the GPU
   must agree to the bit (`tests/twin.schwa`), write it one way for
   both.
+- **Go to a shader's memory by an index, and not by an address**
+  (section 9). An address in bytes is shifted to find its word, at
+  every load and store; an index is the word's number, and a record's
+  field is the index times the record's words, plus the field's. An
+  address or an index that is written out costs nothing in either
+  language: the place is worked out as the shader is written. The
+  time is the same (four kernels on an RTX 5090 on 2026-12-04, by
+  bytes and by words: 1503 and 1505, 932 and 932, 544 and 544
+  millionths of a second, and 3819 and 3795 where each read waits for
+  the one before); what is gained is the text and the instructions.
+  The sand's shaders went from 86,650 bytes of WGSL to 69,049 by
+  indexes and places worked out, and the 2D shader that every app has
+  from 13,916 to 12,245; the tree's, from 392,316 to 352,180, and in
+  SPIR-V from 528,079 to 512,719, with a shader more.
 - **Read a word of a memory once, into a `let`.** Every load and
-  store finds its word from an address in bytes: a shift, and where
-  the word is, before the load itself; one more of a memory that is
-  `own` or `group`, whose word is kept within the memory. In the
-  sand's falling, 82 of 929 instructions were repeats, most of them
-  the same word found again. A layout's field read twice is found
-  twice.
+  store finds where its word is before the load itself, with one more
+  instruction of a memory that is `own` or `group`, whose word is
+  kept within the memory. In the sand's falling, 82 of 929
+  instructions were repeats, most of them the same word found again.
+  A layout's field read twice is found twice.
 - **Keep a shader memory's fields whole words**, `i32` and `f32`. A
   word read is three instructions; a byte read (`u8`, `i32.load8_u`)
   is seven, and a byte written a dozen, its word read, changed and
@@ -710,8 +774,9 @@ whoever writes a shader:
   once sets a variable, which every block on the way out then tests.
   One function of the tree's 268 does it. An `if` about the rest of a
   loop's body is cheaper than a jump out of the middle of two blocks.
-- **A block that nothing jumps out of costs nothing**: it is written
-  as its code alone, in both languages (756 of the tree's 806 blocks).
+- **Several forms where one value is wanted cost nothing**: a
+  `begin`, a `let`, a function written out with no `return` in it are
+  their code alone, in both languages (756 of the tree's 806 blocks).
   A `for` or a `while` is one loop.
 
 - **Use the GPU's own functions.** `dot3`, `cross3`, `length3`, `unit3`

@@ -69,6 +69,42 @@
 
 (shader tabled table-cell)
 
+;;; ---------------------------------------------------------------- indexes
+;;; A memory gone to by indexes, which count its words, or records of a
+;;; layout, and not bytes: a cell writes the record of its number, and
+;;; reads back what it wrote, by the fields' names and by the words'
+;;; own numbers. An index goes through a function and comes back one. A
+;;; byte is read by an index of bytes, which is an address. A memory
+;;; that is only read, one that a run has to itself and one that is
+;;; gone to atomically are read and written by indexes too.
+
+(layout thing [a i32] [b f32] [c i32] [tag u8] [v i32x4])
+
+(shader-memory tally)
+
+(func (after [p (nth thing)] [n i32]) -> (nth thing)
+  (+ p n))
+
+(func (index-cell [x i32] [y i32])
+  (let ([p ((nth thing) x)]
+        [q (after p 3)]
+        [w ((nth i32) (* x 8))]         ; the record's first word
+        [spare ((nth i32) 3)])
+    (set! (thing.a out p)
+          (+ (* 100 (i32.load table ((nth i32) (bit-and x 7)))) (- q p)))
+    (set! (thing.b out p) (* 0.5 (f32 x)))
+    (i32.store out (+ w 2) (+ (i32.load out w) (< p q)))
+    (set! (thing.tag out p) (+ x 200))
+    (i32.store room spare (+ x 1))
+    (set! (thing.v out p)
+          (i32x4 x
+                 (i32.load room spare)
+                 (i32 (f32.load out offset=4 w))
+                 (i32.load8_u out ((nth u8) (+ (* x 32) 12)))))
+    (drop (i32.atomic.rmw.add tally ((nth i32) (bit-and x 3)) (+ x 1)))))
+
+(shader indexed index-cell)
+
 ;;; ---------------------------------------------------------------- groups
 ;;; Cells in groups of four by four. Each writes its number where its
 ;;; group shares it, and adds one to a word of the group's, atomically;

@@ -383,16 +383,16 @@ are written in that as it runs.
 
 What was measured, on 2026-12-04:
 
-- Every shader of the tree, 59, is a module that `spirv-val` takes as
+- Every shader of the tree, 60, is a module that `spirv-val` takes as
   fit for Vulkan 1.1 (`tests/spirv.mjs`).
-- SPIR-V is larger than WGSL, a text: 1.6 times its bytes over the
-  tree, and twice, packed (gzip). A game's module of 92 kilobytes, 18
-  of them WGSL, is 103 so. Tint's SPIR-V of the same WGSL is 1.9
-  times the compiler's own: it names things, keeps every index within
-  its array, and counts the turns of every loop.
-- The compiler with both writers is 442,997 bytes, 32,089 more than
-  it was with WGSL's alone. The console built for `wgsl` is 517,985,
-  for `spirv` 484,044, for both 581,186, and for neither 421,653: the
+- SPIR-V is larger than WGSL, a text: 1.46 times its bytes over the
+  tree, and 1.77 times, packed (gzip). A game's module of 86
+  kilobytes, 12 of them WGSL, is 91 so. Tint's SPIR-V of the same
+  WGSL is twice the compiler's own: it names things, keeps every
+  index within its array, and counts the turns of every loop.
+- The compiler with both writers is 451,391 bytes, 40,483 more than
+  it was with WGSL's alone. The console built for `wgsl` is 520,589,
+  for `spirv` 480,208, for both 571,404, and for neither 430,232: the
   writer of SPIR-V is less than half the size of WGSL's, having no
   text to write.
 - A scene with depths and four samples to a pixel is drawn to the
@@ -448,39 +448,39 @@ bytes, with the same packed (gzip) in brackets:
 
 | | code | WGSL | SPIR-V | sources |
 |---|---|---|---|---|
-| demos | 8 (6) | 18 (5) | 29 (9) | 91 (27) |
-| fireflies | 26 (15) | 18 (5) | 29 (9) | 149 (43) |
-| tailwind | 74 (35) | 18 (5) | 29 (9) | 247 (67) |
-| beeps | 19 (11) | 18 (5) | 29 (9) | 126 (37) |
-| boids | 7 (6) | 105 (25) | 165 (52) | 160 (46) |
-| sand | 19 (12) | 101 (20) | 158 (46) | 161 (46) |
-| galaxy | 9 (6) | 18 (5) | 29 (9) | 100 (30) |
+| demos | 8 (5) | 12 (3) | 17 (5) | 91 (27) |
+| fireflies | 26 (15) | 12 (3) | 17 (5) | 149 (43) |
+| tailwind | 74 (35) | 12 (3) | 17 (5) | 247 (67) |
+| beeps | 19 (11) | 12 (3) | 17 (5) | 126 (37) |
+| boids | 7 (5) | 79 (19) | 111 (35) | 160 (46) |
+| sand | 19 (12) | 67 (14) | 110 (32) | 161 (46) |
+| galaxy | 9 (6) | 12 (3) | 17 (5) | 100 (30) |
 
 An app's sources are its own file and every library that it reaches,
 whole, with their comments; the seven's, each file once, are 454
-(125). The compiler of a session, with no writer, is 349 (136);
-WGSL's writer adds about 76 (30) to it, and SPIR-V's about 35 (16).
+(125). The compiler of a session, with no writer, is 356 (140);
+WGSL's writer adds about 75 (29) to it, and SPIR-V's about 32 (13).
 
-- **One app, one language: its shaders made ahead.** Tailwind is 92
-  (40) for a browser; its sources and a compiler are 672 (233). The
-  seven for a browser are 458 (161) made ahead, and 879 (291) as
+- **One app, one language: its shaders made ahead.** Tailwind is 86
+  (38) for a browser; its sources and a compiler are 678 (236). The
+  seven for a browser are 370 (140) made ahead, and 885 (294) as
   sources with a compiler.
 - **A shader is long beside the code that it is made of.** The box of
-  sand's 13 shaders are 101 as WGSL and 158 as SPIR-V, of sources of
-  161 for the whole app. The 2D shader, 18 and 29, is in every app
+  sand's 13 shaders are 67 as WGSL and 110 as SPIR-V, of sources of
+  161 for the whole app. The 2D shader, 12 and 17, is in every app
   that draws: five copies above.
-- **Several apps, for several languages, come out even.** The seven
-  made ahead for both languages are 926 (304). Their sources and one
-  compiler with both writers are 914 (307). A third language tips it
-  to the sources; one app, or one language, to what is made ahead.
+- **Several apps, for two languages: still what is made ahead.** The
+  seven made ahead for both languages are 674 (233). Their sources
+  and one compiler with both writers are 917 (307). With a third
+  language as long as SPIR-V the two would be about even.
 - **Building takes a moment**: 30 to 40 thousandths of a second for
   an app here, of which 14 are Node starting; the console, which has
   the compiler in it, half a second.
 
-Nothing is changed for this yet: a module carries its shaders. What
-it says for later is that the 2D shader should be carried once for
-many apps, and that a host that runs many apps of many languages may
-do better to carry the compiler.
+Nothing is changed for this: a module carries its shaders. What it
+says for later is that the 2D shader should be carried once for many
+apps, and that only a host that runs many apps of three languages or
+more would do as well to carry the compiler.
 
 ## An iPhone's app, an Android's
 

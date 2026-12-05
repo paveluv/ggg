@@ -54,8 +54,10 @@
     [(= type 0) 0]
     [(and (= (form-kind type) kind-symbol) (= (form-atom type) w-never))
      t-never]
-    ;; (ref x) is one type, and not two
-    [(headed? type w-ref) (type-named type line)]
+    ;; (ref x) is one type, and not two; and so is (nth x)
+    [(or (headed? type w-ref)
+         (and (headed? type w-nth) (type-of-name type)))
+     (type-named type line)]
     [(and (= (form-kind type) kind-pair) (= (form-cdr type) 0))
      (type-named (form-car type) line)]
     [(= (form-kind type) kind-pair)
@@ -1020,6 +1022,13 @@
         [type (type-named (form-car rest) line)]
         [init (form-cdr rest)]
         [g (gvar-new atom line type 0)])
+    ;; an index is of a shader's memory, and a shader has none of the
+    ;; module's variables
+    (when (nth-type? type)
+      (fail-at c-path line
+               (string-of "a variable of the module's is no index: a "
+                          "shader, whose memory an index is of, reads "
+                          "none of them")))
     (cond
       ;; a reference begins as none, or as what is made of constants as
       ;; the module is
@@ -1182,7 +1191,7 @@
                (fail-at c-path line "a field's type is a type, or (bytes n)"))
              (set! at (* 4 (/u (+ at 3) 4)))
              (vec-push-i32! (layout-def.names l) who)
-             (lib-define! who (field-new who line at -1 -1 t-i32) line)
+             (lib-define! who (field-new who line at -1 -1 t-i32 l) line)
              (let ([n (whole-now (form-car (form-cdr type))
                                  "a field's size" line)])
                (unless (and (>= n 0) (<= n #x7fffffff))
@@ -1196,14 +1205,15 @@
                    [to (layout-def.align in)])
                (set! at (* to (/u (+ at (- to 1)) to)))
                (vec-push-i32! (layout-def.names l) who)
-               (lib-define! who (field-new who line at -1 -1 t-i32) line)
+               (lib-define! who (field-new who line at -1 -1 t-i32 l) line)
                (inc! at (layout-def.size in))
                (set! most (max most to)))]
             [else
              (let ([(size vt load store) (field-kind type line)])
                (set! at (* size (/u (+ at (- size 1)) size)))
                (vec-push-i32! (layout-def.names l) who)
-               (lib-define! who (field-new who line at load store vt) line)
+               (lib-define! who (field-new who line at load store vt l)
+                            line)
                (inc! at size)
                (set! most (max most size)))])))
       (set! fields (form-cdr fields)))

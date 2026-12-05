@@ -65,7 +65,7 @@
   i32 i64 f32 f64 f32-u i64-u
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
-  -> never then else u8 i8 u16 i16 bytes quote ... _ user
+  -> never then else u8 i8 u16 i16 bytes nth quote ... _ user
   catch catch_all catch_ref catch_all_ref mut
   funcref externref exnref extern exn
   ref null sub any eq i31 none nofunc noextern

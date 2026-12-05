@@ -73,6 +73,26 @@ for (const part of [
 }
 // a function that is written out where it is called is no function there
 if (text.includes('// half')) fail('half was to be written out');
+// a name that is given one value is that value, and a parameter that
+// nothing sets is the parameter: neither is a variable in the text.
+// One that is set again is: a sum, and the number that a for counts.
+const written = (name) => {
+  const from = text.indexOf(`\n// ${name}\n`);
+  const to = text.indexOf('\n// ', from + 1);
+  return text.slice(from, to < 0 ? text.length : to);
+};
+const color = written('color'), sum = written('sum-to');
+if (/^var l\d/m.test(color) || !color.includes('let t1 = p0.xy;\n')
+    || !color.includes(' * 0.5;\n')) {
+  fail(`color's names of one value are not its values:\n${color}`);
+}
+if (/^var l0/m.test(sum) || !sum.includes('var l1: f32;\nvar l2: i32;\n')
+    || !sum.includes('let t1 = l2 >= p0;\n') || !sum.includes('l1 = t3;\n')) {
+  fail(`sum-to's variables are not the two that are set again:\n${sum}`);
+}
+// and several forms that are one value are their code alone: a block
+// is written only where something jumps to it
+if (/^\{$/m.test(text)) fail(`a block that nothing jumps to:\n${text}`);
 
 // the same functions, on the CPU; the shaders' numbers, which are
 // constants; and the functions' values, their places in the table
@@ -106,6 +126,11 @@ const WAITS = `(shader-memory far)
     (shader-memory limits)
     (shader-func (wait) "workgroupBarrier")
     (shader-func (word [at i32]) -> i32 "workgroupUniformLoad")`;
+// and of an index
+const INDEXED = `(shader-memory far)
+    (shader-memory rules (uniform 16))
+    (layout bird [x f32] [y f32] [kind i32])
+    (layout fish [x f32])`;
 const cases = [
   // a fragment function writes memories, atomically too; a vertex
   // function reads them, and a GPU has it write none
@@ -214,7 +239,7 @@ const cases = [
     (shader-func (gpu-unit [v v128]) -> v128 "normalize")
     (func (shade) -> f32
       (let ([v (f32x3 1.0 2.0 3.0)])
-        (gpu-dot v (f32x3 (gpu-unit v)))))${stages}`, 'normalize(l0)'],
+        (gpu-dot v (f32x3 (gpu-unit v)))))${stages}`, 'normalize(t1)'],
   ['a fragment function is given what one is', null,
    `(shader-func (facing) -> i32 "front_facing")
     (func (shade) -> f32 (if (facing) 1.0 0.5))${stages}`,
@@ -452,6 +477,122 @@ const cases = [
       (case k
         [(0) 0.5] [(1) 0.25] [(2 3) 0.75] [(4) 1.0] [else 0.0]))${stages}`,
    'case 2, 3: {'],
+  // ---- an index: the number of a word, or of a record, and no address
+  ['a word is written by its index, with no address made', null,
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (i32.store far ((nth i32) x) (i32.load far (+ ((nth i32) y) 1))))
+    (shader counted cell)`, 'm0[u32(p0)] = bitcast<u32>('],
+  ['a field of a record by the record\'s index', null,
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (f32.store far 0 (bird.y far ((nth bird) x))))
+    (shader counted cell)`, 'bitcast<f32>(m0[u32(p0) * 3u + 1u])'],
+  ['an index that is written out is a place that is', null,
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (i32.store far ((nth i32) 3) x))
+    (shader counted cell)`, 'm0[3u] = bitcast<u32>('],
+  ['and of a memory that is uniform, which four and which of them', null,
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (i32.store far 0 (i32.load rules ((nth i32) 6))))
+    (shader counted cell)`, 'bitcast<i32>(m0[1][2])'],
+  ['an index goes through a function, and comes back one', null,
+   `${INDEXED}
+    (func (after [p (nth bird)]) -> (nth bird) (+ p 1))
+    (func (cell [x i32] [y i32])
+      (let ([p (after ((nth bird) x))])
+        (set! (bird.kind far p) (- p (after p)))))
+    (shader counted cell)`, 'fn f1(p0: i32) -> i32 {'],
+  ['an index by a name that its type was given', null,
+   `${INDEXED}
+    (alias word (nth i32))
+    (func (cell [x i32] [y i32]) (i32.store far (word y) 1))
+    (shader counted cell)`, 'm0[u32(p1)] = bitcast<u32>('],
+  ['a byte is read by an index of bytes, which is its address', null,
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (i32.store far 0 (i32.load8_u far ((nth u8) x))))
+    (shader counted cell)`, ' & 3u) * 8u)) & 255u)'],
+  ['a number written out is no index', 'a number written out is no index',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (let ([p (nth i32) 3]) (i32.store far p 1)))
+    (shader counted cell)`],
+  ['an index is not multiplied', '*: (nth i32) is an index',
+   `${INDEXED}
+    (func (cell [x i32] [y i32]) (i32.store far (* ((nth i32) x) 2) 1))
+    (shader counted cell)`],
+  ['nor two of them added', '+: (nth i32) is an index',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (i32.store far (+ ((nth i32) x) ((nth i32) y)) 1))
+    (shader counted cell)`],
+  ['nor compared with a number', 'compared with another of its type',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (when (< ((nth i32) x) 3) (i32.store far 0 1)))
+    (shader counted cell)`],
+  ['nor with an index of another type', '<: (nth i32) is an index',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (when (< ((nth i32) x) ((nth f32) y)) (i32.store far 0 1)))
+    (shader counted cell)`],
+  ['it is no test', 'test wants i32, has (nth i32)',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (when ((nth i32) x) (i32.store far 0 1)))
+    (shader counted cell)`],
+  ['nor a number to store', 'i32.store wants i32, has (nth i32)',
+   `${INDEXED}
+    (func (cell [x i32] [y i32]) (i32.store far 0 ((nth i32) x)))
+    (shader counted cell)`],
+  ['a field is of its own layout\'s records',
+   'bird.x is of a record of bird, and is given (nth fish)',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (f32.store far 0 (bird.x far ((nth fish) x))))
+    (shader counted cell)`],
+  ['a function that takes an index is given one',
+   'get wants (nth bird), has i32',
+   `${INDEXED}
+    (func (get [p (nth bird)]) -> f32 (bird.x far p))
+    (func (cell [x i32] [y i32]) (f32.store far 0 (get x)))
+    (shader counted cell)`],
+  ['an index is of what has a size', '(nth f32x3): an index is of',
+   `${INDEXED}
+    (func (cell [x i32] [y i32]) (i32.store far ((nth f32x3) x) 1))
+    (shader counted cell)`],
+  ['the module\'s own memory is gone to by addresses',
+   'which a shader\'s memory is gone to by',
+   `(func (peek [p (nth i32)]) -> i32 (i32.load p))
+    (func (asked) -> i32 (peek ((nth i32) 2)))
+    (expose "asked" asked)`],
+  ['and an index is no address', 'is an index, and no address in bytes',
+   `(func (peek [p (nth i32)]) -> i32 (address-of (i32.load p)))
+    (func (asked) -> i32 (peek ((nth i32) 2)))
+    (expose "asked" asked)`],
+  ['a variable of the module\'s is no index', 'of the module\'s is no index',
+   `(var cursor (nth i32) ((nth i32) 0))`],
+  ['a place that is written out is within a memory of a known size',
+   'rules is 16 words, and the word 16 is none of them',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (i32.store far 0 (i32.load rules ((nth i32) 16))))
+    (shader counted cell)`],
+  ['and so is the last word of a vector, and an address',
+   'rules is 16 words, and the word 17 is none of them',
+   `${INDEXED}
+    (func (cell [x i32] [y i32])
+      (f32.store far 0 (lane (f32x4.load rules 56) 0)))
+    (shader counted cell)`],
+  ['nth is a name like any other where a library defines it', null,
+   `${INDEXED}
+    (func (nth [x i32]) -> i32 (+ x 4))
+    (func (cell [x i32] [y i32])
+      (let ([a (nth x)]) (i32.store far a 1)))
+    (shader counted cell)`, '>> 2u] = bitcast<u32>('],
 ];
 for (const [what, words, source, has] of cases) {
   writeFileSync('out/shade-case.schwa',
@@ -467,6 +608,34 @@ for (const [what, words, source, has] of cases) {
     }
   } else if (made.status === 0 || !made.said.includes(words)) {
     fail(`${what}: ${made.status === 0 ? 'it was taken' : made.said}`);
+  }
+}
+// a memory that is gone to by indexes alone has no address made for
+// it, and no shift
+writeFileSync('out/shade-case.schwa',
+              `(module (out shade-case) (import (ggg base)))
+               ${INDEXED}
+               (func (cell [x i32] [y i32])
+                 (let ([p ((nth bird) (+ x (* y 8)))])
+                   (set! (bird.x far p)
+                         (+ (bird.y far (+ p 1))
+                            (f32.load rules ((nth f32) (bit-and x 15)))))
+                   (set! (bird.kind far p) (- (+ p 2) p))))
+               (shader counted cell)
+               (func (one) -> i32 counted)
+               (expose "one" one)\n`);
+made = build('out/shade-case.schwa', 'out/shade-case.wasm', 'wgsl');
+if (made.status !== 0) fail(`a shader of indexes: ${made.said}`);
+{
+  const { text } = shaderOf('out/shade-case.wasm');
+  for (const part of ['m0[u32(t2) * 3u] = bitcast<u32>(',
+                      'm0[u32(t3) * 3u + 1u]', '* 3u + 2u] = ']) {
+    if (!text.includes(part)) {
+      fail(`a shader of indexes has no ${part}:\n${text}`);
+    }
+  }
+  if (/m0\[t\d+ >> 2u\]/.test(text) || /let t\d+ = u32\(/.test(text)) {
+    fail(`a shader of indexes makes an address:\n${text}`);
   }
 }
 console.log(`a module's shaders are written of its functions, which run `

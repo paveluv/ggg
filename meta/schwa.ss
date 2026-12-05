@@ -336,10 +336,20 @@
 (define (int-type? t) (and (memq t '(i32 i64)) #t))
 (define (float-type? t) (and (memq t '(f32 f64)) #t))
 
+;; (nth type) is an index: the number of a thing among things of a type,
+;; which only a shader's memory is gone to by (schwa/expand.schwa). This
+;; compiler builds no shader's code, and to it an index is the i32 that
+;; its number is: what it counts is not kept, nor what may be done to
+;; one looked at. The compiler in schwa says what is a mistake of one.
+(define (nth-form? t)
+  (and (pair? t) (named? (car t) 'nth) (list? t) (= (length t) 2)
+       (not (lookup (car t)))))
+
 ;; Returns the value type that t names: itself, or what an alias stands
 ;; for ((alias paint i64) lets a signature say what a number is for).
 (define (resolve-type t)
   (cond
+    [(nth-form? t) 'i32]
     ;; (ref null x) is a reference to an x, or none; (ref x) is one that
     ;; can't be none. x is a struct's or an array's name, a signature's,
     ;; for a reference to a function of the kind, or a kind's word.
@@ -1312,6 +1322,12 @@
       [else (schwa-error "~s is not defined" (id-name id))])))
 
 (define (ex-pair form vars hint)
+  ;; ((nth type) n) is the index that n is: n itself here
+  (if (and (nth-form? (car form)) (= (length form) 2))
+      (make-node (co (ex (cadr form) vars 'i32) 'i32 "nth") 'i32)
+      (ex-named form vars hint)))
+
+(define (ex-named form vars hint)
   (let ([head (car form)])
     (unless (id? head) (schwa-error "~s is not a form" form))
     ;; a head is never a variable, so the variables are left out
@@ -1735,7 +1751,7 @@
 
 ;; Whether x names a type where a variable's value could be.
 (define (type-name? x vars)
-  (or (and (pair? x) (named? (car x) 'ref))
+  (or (and (pair? x) (or (named? (car x) 'ref) (nth-form? x)))
       (and (id? x)
            (not (assq x vars))
            (or (value-type? (id-name x))
@@ -3922,8 +3938,9 @@
   (cond
     [(eq? x 'never) 'never]
     [(null? x) #f]
-    ;; (ref x) is one type, and not two
-    [(and (pair? x) (named? (car x) 'ref)) (resolve-type x)]
+    ;; (ref x) is one type, and not two; and so is (nth x)
+    [(and (pair? x) (or (named? (car x) 'ref) (nth-form? x)))
+     (resolve-type x)]
     [(and (pair? x) (list? x))
      (if (null? (cdr x))
          (resolve-type (car x))

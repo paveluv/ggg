@@ -6,11 +6,15 @@
 ;;;
 ;;; The text is long, and plain. Each value is given a name as it is
 ;;; left, a `let` of its own: one thing a line, in the order it is
-;;; worked out. A variable that is read is its name until it is set, a
-;;; block is a `loop` that is left at its end, and a case by a table is
-;;; the language's own `switch`. A whole number is an i32 in the text,
-;;; and where WGSL wants one without a sign it is given the same bits.
-;;; A shader's memory is an array of u32, read and written by words.
+;;; worked out. A name for one value, as a `let` of schwa's is, is that
+;;; value's name here, and a parameter that nothing sets is the
+;;; parameter (shade.schwa); a variable that is set again is a `var`,
+;;; which is its name where it is read, until it is set. A block that
+;;; has a name is a `loop` that is left at its end, and a case by a
+;;; table is the language's own `switch`. A whole number is an i32 in
+;;; the text, and where WGSL wants one without a sign it is given the
+;;; same bits. A shader's memory is an array of u32, read and written
+;;; by words.
 ;;;
 ;;; Ahead of a shader's text are the lines that its host reads of it,
 ;;; which shade.schwa writes, each a note to the language: "//! ...".
@@ -120,8 +124,19 @@
     (say "let " (str name) " = " (str expression) ";\n")
     name))
 
+;; A variable as it is read: its name; of a parameter that nothing
+;; sets, the parameter itself.
 (func (local-read [k i32]) -> i32
-  (written "l" (int k)))
+  (if (local-named? k)
+      (written "p" (int k))
+      (written "l" (int k))))
+
+;; What a value is known by, where a name is to stand for it and may be
+;; read many times: a text that is long is given a name of its own.
+(func (named-of [value i32]) -> i32
+  (if (> (str-len value) 12)
+      (kept value)
+      value))
 
 (func (local-set! [k i32] [value i32])
   (say "l" (int k) " = " (str value) ";\n"))
@@ -175,26 +190,8 @@
 (func (var-get [name i32] [type i32]) -> i32
   name)
 
-;; Where each loop around the text being written begins in it, the
-;; innermost last.
-(var loops i32 0)
-
 (func (loop! [again i32])
-  (vec-push-i32! loops (text-size out))
   (say "loop {\n"))
-
-;; A block that nothing leaves but at its end, and nothing goes round,
-;; is no loop: the word is taken back, and it is braces alone.
-(func (loop-end! [falls i32] [jumped i32])
-  (let ([at (vec-i32 loops (- (vec-count loops) 1))])
-    (vec-shorten! loops (- (vec-count loops) 1))
-    (cond
-      [jumped (when falls (say "break;\n"))]
-      [else
-       (memory.copy (+ (text-start out) at) (+ (text-start out) at 5)
-                    (- (text-size out) at 5))
-       (vec-shorten! out (- (text-size out) 5))])
-    (say "}\n")))
 
 (func (ended!)
   (say "}\n"))
@@ -239,16 +236,14 @@
 ;; Where the writing is: how long the function's text is, and how many
 ;; names it has given.
 (func (mark-now) -> i32
-  (let ([m (mem-alloc c-who 12)])
+  (let ([m (mem-alloc c-who 8)])
     (i32.store m (text-size out))
     (i32.store offset=4 m temps)
-    (i32.store offset=8 m (vec-count loops))
     m))
 
 (func (rewind! [m i32])
   (vec-shorten! out (i32.load m))
-  (set! temps (i32.load offset=4 m))
-  (vec-shorten! loops (i32.load offset=8 m)))
+  (set! temps (i32.load offset=4 m)))
 
 ;;; ---------------------------------------------------------------- calls
 
@@ -311,6 +306,10 @@
 (func (word-of [m i32] [k i32] [place i32]) -> i32
   (cond
     [(atomic? m) (written "atomicLoad(&m" (int k) "[" (str place) "])")]
+    ;; of a place that is written out, which four and which of them
+    [(and (= (memdef.kept m) kept-uniform) (>= (place-written place) 0))
+     (written "m" (int k) "[" (int (shr-u (place-written place) 2)) "]["
+              (int (bit-and (place-written place) 3)) "]")]
     [(= (memdef.kept m) kept-uniform)
      (written "m" (int k) "[(" (str place) ") >> 2u][(" (str place)
               ") & 3u]")]
@@ -324,13 +323,70 @@
       (say "m" (int k) "[" (str place) "] = " (str value) ";\n")))
 
 (func (word-address [a i32] [offset i32]) -> i32
+  ;; an address that is written out is one here, and no value's name
+  (when (>= (whole-written a) 0)
+    (return (written (int (+ (whole-written a) offset)) "u")))
   (let ([at (new-name)])
     (say "let " (str at) " = u32(" (str a) ") + " (long (i64-u offset))
          "u;\n")
     at))
 
+;; The place of the word that an address is in; and the place that an
+;; index says, of things of so many words, with so many more to a field.
+(func (word-place [at i32]) -> i32
+  (if (>= (place-written at) 0)
+      (written (int (shr-u (place-written at) 2)) "u")
+      (written (str at) " >> 2u")))
+
+;; The number that a text is, of digits alone between what comes
+;; before them and after, as a whole number is written out (whole-of)
+;; and as a place is here: or -1, of any other text and of a number
+;; that is long.
+(func (digits-in [text i32] [before i32] [after i32]) -> i32
+  (let ([n (str-len text)]
+        [v 0])
+    (unless (and (> n (+ before after)) (<= n (+ before after 8)))
+      (return -1))
+    (for (k before (- n after))
+      (let ([c (str-byte text k)])
+        (unless (and (>= c #\0) (<= c #\9)) (return -1))
+        (set! v (+ (* v 10) (- c #\0)))))
+    v))
+
+(func (place-written [place i32]) -> i32
+  (if (and (> (str-len place) 1)
+           (= (str-byte place (- (str-len place) 1)) #\u))
+      (digits-in place 0 1)
+      -1))
+
+;; The number that a whole number written out is (whole-of), where it
+;; is not below 0; or -1.
+(func (whole-written [text i32]) -> i32
+  (if (str-is? "i32(" (str-bytes text) (min 4 (str-len text)))
+      (digits-in text 4 1)
+      -1))
+
+(func (word-index [i i32] [words i32] [offset i32]) -> i32
+  ;; an index that is written out is a place that is
+  (when (>= (whole-written i) 0)
+    (return (written (int (+ (* (whole-written i) words) offset)) "u")))
+  (let ([place (text-new c-who)])
+    (write-parts place "u32(" (str i) ")")
+    (when (!= words 1) (write-parts place " * " (int words) "u"))
+    (when offset (write-parts place " + " (int offset) "u"))
+    (text->str c-who place)))
+
+;; The place of a vector's lane, a word each from the first's.
+(func (lane-place [place i32] [lane i32]) -> i32
+  (cond
+    [(= lane 0) place]
+    [(>= (place-written place) 0)
+     (written (int (+ (place-written place) lane)) "u")]
+    [else (written "(" (str place) ") + " (int lane) "u")]))
+
+;; `at` is a word's place, or, of a byte or two of a word, an address.
 (func (loaded [op i32] [m i32] [k i32] [at i32] [t i32]) -> i32
-  (let ([place (written (str at) " >> 2u")])
+  (let ([place (if (byte-op? op) (word-place at) at)])
     (case op
       [(op-i32.load op-i32.atomic.load)
        (kept (written "bitcast<i32>(" (str (word-of m k place)) ")"))]
@@ -357,15 +413,13 @@
          (for (lane 0 (lanes-count t))
            (when lane (text-str! all ", "))
            (write-parts all "bitcast<" (str (wgsl-type (lane-type t))) ">("
-                        (str (word-of m k (written "(" (str at) " >> 2u) + "
-                                                   (int lane) "u")))
-                        ")"))
+                        (str (word-of m k (lane-place place lane))) ")"))
          (text-str! all ")")
          (kept (text->str c-who all)))])))
 
 (func (store! [op i32] [m i32] [k i32] [at i32] [value i32]
               [value-type i32])
-  (let ([place (written (str at) " >> 2u")])
+  (let ([place (if (byte-op? op) (word-place at) at)])
     (case op
       [(op-i32.store op-f32.store op-i32.atomic.store)
        (word-store! m k place (written "bitcast<u32>(" (str value) ")"))]
@@ -386,7 +440,7 @@
       ;; a vector: a word a lane
       [else
        (for (lane 0 (lanes-count value-type))
-         (word-store! m k (written "(" (str at) " >> 2u) + " (int lane) "u")
+         (word-store! m k (lane-place place lane)
                       (written "bitcast<u32>(" (str value) "."
                                (str (lane-name lane)) ")")))])))
 
@@ -394,9 +448,8 @@
 ;; is left. The language's own may fail though the word was as wanted,
 ;; and is tried again while that is so. Of words that are a run's own
 ;; it is a compare and a store.
-(func (swapped [m i32] [k i32] [at i32] [wanted i32] [value i32]) -> i32
-  (let ([place (written (str at) " >> 2u")]
-        [got (new-name)])
+(func (swapped [m i32] [k i32] [place i32] [wanted i32] [value i32]) -> i32
+  (let ([got (new-name)])
     (cond
       [(atomic? m)
        (say "var " (str got) " = atomicCompareExchangeWeak(&m" (int k)
@@ -418,9 +471,8 @@
 ;; The word with a number, at once; and what the word was is left. Of
 ;; words that are a run's own: the word as it was, and then the word
 ;; with the number.
-(func (changed [op i32] [m i32] [k i32] [at i32] [value i32]) -> i32
-  (let ([place (written (str at) " >> 2u")]
-        [(with sign) (atomic-with op)]
+(func (changed [op i32] [m i32] [k i32] [place i32] [value i32]) -> i32
+  (let ([(with sign) (atomic-with op)]
         [got (new-name)])
     (cond
       [(atomic? m)
@@ -824,7 +876,6 @@
   (set! fn-now f)
   (set! number-now number)
   (set! temps 0)
-  (set! loops (vec-new c-who 4))
   (text-clear! out))
 
 ;; A function's head, its variables, and then what was written of it.
@@ -848,12 +899,15 @@
        (write-parts code " -> " (str (wgsl-type (i32.load types))))]
       [(> count 1) (write-parts code " -> R" (int number))])
     (write-parts code " {\n")
+    ;; a variable for each that is one: a name for one value has none
     (for (k 0 (fn.params f))
-      (write-parts code "var l" (int k) " = p" (int k) ";\n"))
+      (unless (local-named? k)
+        (write-parts code "var l" (int k) " = p" (int k) ";\n")))
     (for (k 0 (vec-count (fn.locals f)))
-      (write-parts code "var l" (int (+ k (fn.params f))) ": "
-                   (str (wgsl-type (local-type (+ k (fn.params f)))))
-                   ";\n"))
+      (unless (local-named? (+ k (fn.params f)))
+        (write-parts code "var l" (int (+ k (fn.params f))) ": "
+                     (str (wgsl-type (local-type (+ k (fn.params f)))))
+                     ";\n")))
     (when jumps (write-parts code "var go = 0;\n"))
     (text-bytes! code (text-start out) (text-size out))
     (write-parts code "}\n")))
@@ -1133,6 +1187,7 @@
     (set! (writer.local t) (function gives-1 local-read))
     (set! (writer.local-set t) (function does-2 local-set!))
     (set! (writer.settled t) (function gives-1 settled))
+    (set! (writer.named t) (function gives-1 named-of))
     (set! (writer.number t) (function gives-2 number-of))
     (set! (writer.truth t) (function gives-2 truth-of))
     (set! (writer.whole t) (function gives-1 whole-of))
@@ -1142,7 +1197,7 @@
     (set! (writer.var-set t) (function does-2 var-set!))
     (set! (writer.var-get t) (function gives-2 var-get))
     (set! (writer.loop t) (function does-1 loop!))
-    (set! (writer.loop-end t) (function does-2 loop-end!))
+    (set! (writer.loop-end t) (function does ended!))
     (set! (writer.break t) (function does break!))
     (set! (writer.continue t) (function does continue!))
     (set! (writer.if t) (function does-1 if!))
@@ -1172,6 +1227,8 @@
     (set! (writer.one t) (function gives-6 of-one))
     (set! (writer.bitselect t) (function gives-7 bits-chosen))
     (set! (writer.address t) (function gives-2 word-address))
+    (set! (writer.place t) (function gives-1 word-place))
+    (set! (writer.index t) (function gives-3 word-index))
     (set! (writer.load t) (function gives-5 loaded))
     (set! (writer.store t) (function does-6 store!))
     (set! (writer.swap t) (function gives-5 swapped))
