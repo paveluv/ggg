@@ -634,6 +634,16 @@ layouts of memory, and macros. A function's body is WAT in folded form:
 - **Memory.** `layout` gives a record's fields as operators, and
   `(size-of name)` its size; `buffer` and `data` reserve static memory
   at fixed addresses.
+- **An address that says what is there.** `(@ shot)` is the type of a
+  place of a shot, and `(@? shot)` of one that may be `none`: an
+  `i32` to WebAssembly, which costs nothing. `(+ p 1)` is the next
+  shot, `(- p q)` how many apart two are, `(shot.x p)` takes no place
+  of anything else, and `(when-some (s (find i)) ...)` makes a place
+  of one that may be none by a test that names it. A library that
+  says `(strict)` in its header is held to it: a number is no place
+  there. The rest are as they were, until each is written again.
+  [PLACES.md](PLACES.md) is the design and what is built of it, and
+  [SCHWA.md](SCHWA.md) has every form.
 - **Strings.** A string in the code stands for its address in memory,
   where it is placed if something uses it. One can be named, `(const
   face "sans-serif")`; joined to others as the module is built, `(str+

@@ -263,6 +263,61 @@ Collections, each told who gives its memory: `vec` (`vec-new who
 size`, `vec-push!`, `vec-at`, `vec-i32`), `map` (i32 to i32), `text`
 (a string that grows), `atoms` (names as numbers).
 
+**Places.** An address may say what is there. `(@ shot)` is the type
+of a place of a `shot`, a layout's record; `(@ f32)` of a float, or of
+what else a field can be; `(@ (@ shot))` of a place that is kept in
+memory. `(@? shot)` is a place of a shot, or `none`. Each is an `i32`
+to WebAssembly, and costs nothing as the code runs.
+
+```scheme
+(buffer shots shot 128)              ; 128 shots: no size by hand
+(layout node [value i32] [next (@? node)]   ; a field that is a place,
+  [marks u8 6])                             ; and one of several things
+
+((@ shot) a)                         ; the place that an address is
+(i32 p)                              ; its address
+(+ p n) (- p n)                      ; n shots on, or back
+(- p q)                              ; how many shots from q to p
+(= p q) (< p q)                      ; of two places of one thing
+(shot.x p) (set! (shot.x p) 1.5)     ; a field, of a place of its layout
+(i32.load p) (f32.store p x)         ; of a place of what is read there
+(held p) (set! (held p) x)           ; what a place holds, by its type
+(address-of (shot.x p))              ; an (@ f32)
+
+none                                 ; no place
+(when-some (s (find i)) ...)         ; s is an (@ shot) in the body
+(if-some (s m) (then ...) (else ...))
+(while-some (at n) ... (set! n (node.next at)))   ; a list's walk
+(some-or m other)                    ; m if it is one, and else other
+(sure m)                             ; said to be one: nothing looked at
+(each (s shots 128) ...)             ; s is each of 128 shots in turn
+```
+
+- **Write new code strict**: `(strict)` in the header, after the
+  layer. To strict code a number is no place and a place no number
+  without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is no
+  `(@ T)`, nor a test that can't fail a test; and a buffer's name, a
+  `data`'s, a constant made of either, a record in a record, a field
+  of bytes or of several, and `address-of` are all places.
+- **Code that says nothing is loose**, as all code was: a number is
+  taken where a place is wanted and a place where a number is, and
+  the names and words above give the numbers that they gave. So
+  `(+ (lib.more l) 4)` is four bytes on there, and to strict code
+  four of what `more` holds. Mind which you are in before adding to
+  an address.
+- **Refused in any code**: a place of one thing where a place of
+  another is wanted; a field of a place of another layout; a load or
+  a store of a place of something else (`(i32.load p)` takes an `(@
+  i32)`, `(i32.load8_u p)` an `(@ u8)`); anything done to a place but
+  the forms above; anything done to an `(@? T)` but `=`, `!=`, a test
+  and the forms that name it.
+- A place that is known as the module is built is one number in the
+  code: `(shot.x (+ shots 3))` is a load from a constant.
+- `(@ node)` inside `node` is of the layout being defined. Two
+  layouts can't name each other yet.
+- The names are open: `held`, `sure`, `none`, the four that end
+  `-some`, `each`. PLACES.md is the design, and says what is built.
+
 Threads: `(shared-memory pages)` in the app; `(parallel-for (function
 range-body f) from to arg)` shares a range among a pool;
 `(i32.atomic.rmw.add at 1)` and the other atomic instructions; `lock!`

@@ -2,9 +2,38 @@
 
 *A design to read and discuss, of 2026-12-05, written again the same
 day around the place alone, where the first had an index beside it.
-Nothing of it is built.
 Where it says "I propose", that is the part to argue with; "Open" marks
-what I have no firm answer to.*
+what I have no firm answer to. What is built of it is said first.*
+
+## What is built
+
+On the branch `places`, each step a commit that the suite passes.
+
+- **The first ring** (16): `./build measure`.
+- **Of the second ring**, the type in the module's memory, in both
+  compilers and held to the same words by 79 parts of
+  `tests/mistakes.schwa`:
+  - `(@ T)` and `(@? T)`; the cast, `(i32 p)`, `+` and `-`, the
+    compares (4);
+  - fields and loads by type, `held`, `address-of` (5);
+  - a field that is a place, of its own layout too, and a field of
+    several (6);
+  - `(buffer name type count)`; a buffer's name, data's and a
+    constant made of them as places, which are one number in the
+    code (3);
+  - `none`, `sure`, and the prelude's `when-some`, `if-some`,
+    `while-some`, `some-or` (9) and `each` (12);
+  - `(strict)` in a header (14).
+- **Owed of the second ring**: a place written out past its buffer's
+  end is not refused yet (3); two layouts can't name each other (1);
+  strict code's module variable is not held to its type in its first
+  value; the report (15). `mem-new` (8) waits for the ring that the
+  allocators are written again in.
+- **What it has cost**: the compiler is 464,449 bytes, which were
+  451,391; it builds itself in between 211 and 220 thousandths of a
+  second, which were 212, the runs differing by more than the steps
+  did. Every module is the bytes that it was, but for the console,
+  which has the compiler in it.
 
 ## What is decided already
 
@@ -930,8 +959,8 @@ The rings:
    done to a place (4), fields and loads by type and `held` (5),
    places in fields and a field of several (6); what is refused of a
    place written out; the word by which a library says it is strict
-   (14). The prelude's macros of 9 and 12, and `mem-new`. And the
-   report of the compiler in schwa (15). Nothing in the tree is
+   (14). The prelude's macros of 9 and 12. And the report of the
+   compiler in schwa (15). Nothing in the tree is
    changed: all of it is loose, and builds as it did, to the byte.
 3. **A shader's memories** (2, 13): the memory that says what it
    holds, `(@ T m)`, the walker told a place; the eighteen memories
@@ -941,9 +970,10 @@ The rings:
    surest check: a shader's text is to be what it was, but for the
    hawks' fifteen reads, which lose a shift each. The eight modules'
    shaders are 223,404 bytes of WGSL and 328,491 of SPIR-V today.
-4. **The libraries with no vector**, strict: `base`, `heap` and
-   `lock`; then `host`, `file`, `math`, `matrix`, `pool`, `thread`,
-   `sound`, `gpu`, `shader`. Some 2,700 lines. The first that shows
+4. **The libraries with no vector**, strict, and `mem-new` beside
+   the allocators (8): `base`, `heap` and `lock`; then `host`,
+   `file`, `math`, `matrix`, `pool`, `thread`, `sound`, `gpu`,
+   `shader`. Some 2,700 lines. The first that shows
    what strict code is to write: the lines that changed are counted.
 5. **A layout that takes types** (8), in both compilers. `vec` and
    `map` are written with it; then `atoms` and `text`, which are made
