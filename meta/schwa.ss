@@ -5290,6 +5290,40 @@
                                      (talias-type d))))]
                         [else #f])])
           (cond
+           ;; several of a thing, [hawks hawk 8]: room for so many, and
+           ;; the field's word gives where the first is
+           [(= (length (car fields)) 3)
+            (let* ([t (fluid-let ([*layout-in-hand* self])
+                        (place-thing type #f))]
+                   [n (const-value-now (caddar fields)
+                                       "how many a field holds")]
+                   [of (place-of t)]
+                   [to (cond [(layout-def? of) (layout-def-align of)]
+                             [(place? of) 4]
+                             [else (place-size t)])])
+              (when (eq? of self)
+                (schwa-error "a record has no room for records of its own"))
+              (unless (and (exact? n) (integer? n))
+                (schwa-error "how many a field holds is a whole number"))
+              (unless (and (>= n 0) (<= (* n (place-size t)) #x7fffffff))
+                (schwa-error "a field holds none or more, and no more than \
+                              memory has room for: this is ~a"
+                             n))
+              (let* ([at (align-up at to)]
+                     [op (make-op who
+                                  (lambda (p)
+                                    (make-node
+                                     (if (zero? at)
+                                         (record-at p self who)
+                                         `(i32.add ,(record-at p self who)
+                                                   (i32.const ,at)))
+                                     (if (strict?) t 'i32)))
+                                  #f *lib*)])
+                (hashtable-set! *field-offsets* op at)
+                (hashtable-set! *field-places* op (cons self t))
+                (def! who op)
+                (loop (cdr fields) (+ at (* n (place-size t))) (max most to)
+                      (cons who names))))]
            [place
             ;; a place is kept as the i32 that it is
             (let ([at (align-up at 4)])
@@ -5386,7 +5420,7 @@
   (want-parts form 1 "(layout name [field type] ...)")
   (for-each
    (lambda (f)
-     (unless (and (list? f) (= (length f) 2) (symbol? (car f)))
+     (unless (and (list? f) (<= 2 (length f) 3) (symbol? (car f)))
        (schwa-error "a field is [name type], not ~s" f)))
    (cddr form))
   (def-layout! (cadr form) (cddr form)))

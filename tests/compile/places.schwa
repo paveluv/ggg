@@ -151,6 +151,62 @@
        (shot.on (sure n))
        (if m 100 0) (if (= (find 2) third-bolt) 1000 0))))
 
+;; a place that may be none made one that can't be, by a test that
+;; names it; and each of a row in turn
+(func (walked [n (@? node)]) -> i32
+  (let ([total 0])
+    (while-some (at n)
+      (set! total (+ total (node.value at)))
+      (set! n (node.next at)))
+    total))
+
+(func (fallen) -> never
+  (unreachable))
+
+(func (tested) -> i32
+  (let ([total 0])
+    (when-some (s (find 2))
+      (set! total (+ total (shot.on s))))
+    (when-some (s (find 9))
+      (set! total 1000))
+    (each (b bolts 8)
+      (set! (shot.x b) 0.5)
+      (set! total (+ total 1)))
+    (+ total
+       (if-some (s (find 3)) (then (i32 (* 4.0 (shot.x s)))) (else 50))
+       (if-some (s (find 8)) (then 100) (else 30))
+       (shot.on (some-or (find 2) (fallen)))
+       (- (some-or (find 9) third-bolt) bolts)
+       (walked ((@ node) room)))))
+
+;; a field that is several of a thing: its word gives the place of the
+;; first of them
+(layout hawk [at f32] [aim f32] [timer i32])
+(layout view [eye f32] [flags u8])
+(layout scene [seen view] [hawks hawk 4] [marks u8 6] [heads (@? hawk) 3]
+  [wide f64 2])
+(buffer one-scene scene 1)
+
+(func (several) -> i32
+  (let ([s one-scene]
+        [h (+ (scene.hawks s) 2)])
+    (set! (hawk.timer h) 9)
+    (set! (held (+ (scene.marks s) 5)) 77)
+    (set! (held (+ (scene.heads s) 1)) h)
+    (set! (held (+ (scene.wide s) 1)) 2.5)
+    (+ (hawk.timer (+ (scene.hawks s) 2))
+       (- h (scene.hawks s))
+       (held (+ (scene.marks s) 5))
+       (if-some (k (held (+ (scene.heads s) 1)))
+         (then (hawk.timer k))
+         (else 0))
+       (i32 (held (+ (scene.wide s) 1)))
+       (- (i32 (scene.hawks s)) (i32 s))
+       (- (i32 (scene.marks s)) (i32 s))
+       (- (i32 (scene.heads s)) (i32 s))
+       (- (i32 (scene.wide s)) (i32 s))
+       (size-of scene))))
+
 (func (main) -> i32
   (let ([s (shot-of 3)]
         [p (pair-of 5)])
@@ -163,5 +219,5 @@
        (holds ((@ u8) (+ room 100)) ((@ f32) (+ room 104))
               ((@ i64) (+ room 112)) ((@ (@? node)) (+ room 120))
               ((@ i32x4) (+ room 128)) ((@ i16) (+ room 144)))
-       (known) (nothing))))
+       (known) (nothing) (tested) (several))))
 (expose "main" main)

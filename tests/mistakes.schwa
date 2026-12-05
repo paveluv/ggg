@@ -463,3 +463,57 @@
        (held (+ primes 2)))))
 ;;; strict: none as a number
 (func (f) -> i32 (i32 none))
+;; and the forms that make a place of one that may be none
+;;; strict: a place that can't be none tested for one
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> i32
+  (let ([n 0])
+    (when-some (t s) (set! n (shot.on t)))
+    n))
+;;; strict: a place or a place of another thing
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(func (f [s (@? shot)] [e (@ foe)]) -> i32
+  (shot.on (some-or s e)))
+;;; strict: each of a row of numbers
+(func (f [a i32]) -> i32
+  (let ([n 0])
+    (each (p a 4) (set! n (+ n 1)))
+    n))
+;;; strict: what the forms of a place that may be none do is taken
+(layout node [value i32] [next (@? node)])
+(buffer nodes node 4)
+(func (stop) -> never (unreachable))
+(func (f [n (@? node)]) -> i32
+  (let ([sum 0])
+    (while-some (at n)
+      (set! sum (+ sum (node.value at)))
+      (set! n (node.next at)))
+    (each (p nodes 4)
+      (when-some (after (node.next p))
+        (set! sum (+ sum (node.value after)))))
+    (+ sum
+       (if-some (first (node.next nodes))
+         (then (node.value first))
+         (else 0))
+       (node.value (some-or (node.next nodes) (stop)))
+       (node.value (some-or (node.next nodes) nodes)))))
+;; and fields of several things
+;;; a field of fewer than none
+(layout hawk [at f32])
+(layout scene [hawks hawk -2])
+;;; a field of records of its own layout
+(layout scene [more scene 2])
+;;; a field of several of nothing that is defined
+(layout scene [hawks nothing 2])
+;;; strict: a field of several gives a place of the first
+(layout hawk [at f32] [timer i32])
+(layout scene [hawks hawk 4])
+(func (g [b (@ u8)]) -> i32 (held b))
+(func (f [s (@ scene)]) -> i32 (g (scene.hawks s)))
+;;; a field of several is taken, and is an address to code not strict
+(layout hawk [at f32] [timer i32])
+(layout scene [flag u8] [hawks hawk 4] [marks u8 3])
+(func (f [s (@ scene)]) -> i32
+  (+ (hawk.timer (+ (scene.hawks s) 8)) (i32.load8_u (+ (scene.marks s) 2))
+     (size-of scene)))

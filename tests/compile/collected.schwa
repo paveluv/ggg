@@ -359,7 +359,7 @@
     (return (spot.x (br_on_null nothing-there p))))
   otherwise)
 
-(func (some-or [p spot] [q (ref spot)]) -> (ref spot)
+(func (spot-or [p spot] [q (ref spot)]) -> (ref spot)
   (if (ref.is_null p) q (ref.as_non_null p)))
 
 ;; a block carries a reference as what its place wants: the jumps to it
@@ -454,7 +454,7 @@
 (expose "three-nodes" three-nodes)
 (expose "first-some" first-some)
 (expose "x-or" x-or)
-(expose "some-or" some-or)
+(expose "spot-or" spot-or)
 (expose "some-of" some-of)
 (expose "deep-or-flat" deep-or-flat)
 (expose "wanted-x" wanted-x)

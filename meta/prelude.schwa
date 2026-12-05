@@ -6,7 +6,7 @@
 (library (meta prelude)
   (layer 0)
   (export when unless cond while for forever inc! dec! one-of
-          check-near))
+          check-near when-some if-some while-some some-or each))
 
 (macro (when test body ...)
   (if test (then body ...)))
@@ -77,3 +77,52 @@
 ;; (check-near a b eps), in a test: checks that a is within eps of b.
 (macro (check-near a b eps)
   (check (< (abs (- a b)) eps)))
+
+;;; A place that may be none, (@? shot), is made a place that can't be,
+;;; (@ shot), by a form that tests it and names what it found: nothing
+;;; else is done to one. The place is worked out once.
+
+;; (when-some (name place) form ...) runs the forms if the place is
+;; one, with `name` for it.
+(macro (when-some (name place) body ...)
+  (let ([it place])
+    (if it
+        (then (let ([name (sure it)])
+                body ...)))))
+
+;; (if-some (name place) (then form ...) (else form ...)): the first
+;; forms if the place is one, with `name` for it, and the second if it
+;; is none.
+(macro (if-some (name place) ('then yes ...) ('else no ...))
+  (let ([it place])
+    (if it
+        (then (let ([name (sure it)])
+                yes ...))
+        (else no ...))))
+
+;; (while-some (name place) form ...) runs the forms again and again
+;; for as long as the place, worked out each time round, is one: a
+;; list's walk, where a form sets what the place is read from.
+(macro (while-some (name place) body ...)
+  (block out
+    (loop top
+      (let ([it place])
+        (br_if out (not it))
+        (let ([name (sure it)])
+          body ...))
+      (br top))))
+
+;; (some-or place other) is the place if it is one, and failing that
+;; what `other` gives: another place, or what never returns.
+(macro (some-or place other)
+  (let ([it place])
+    (if it (then (sure it)) (else other))))
+
+;; (each (name first count) form ...) runs the forms with `name` for
+;; each of `count` things in turn, from the place `first` on.
+(macro (each (name first count) body ...)
+  (let ([name first]
+        [end (+ name count)])
+    (while (< name end)
+      body ...
+      (set! name (+ name 1)))))

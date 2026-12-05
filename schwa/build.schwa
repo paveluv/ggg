@@ -1181,7 +1181,9 @@
 
 ;; (layout name [field type] ...) describes a record in memory:
 ;; (name.field address) reads a field and is a place for set!, and
-;; (size-of name) is the record's size in bytes. A field is at a
+;; (size-of name) is the record's size in bytes. [field type count] is
+;; room for so many of a thing, a layout's record or what a field can
+;; be, and its word returns where the first of them is. A field is at a
 ;; multiple of its own size, and the record's size is a multiple of its
 ;; biggest field's. A field of type (bytes n) is room for n bytes, at a
 ;; multiple of 4, and its operator returns its address. A field whose
@@ -1200,13 +1202,37 @@
     (layout-in-hand! l)
     (while fields
       (let ([f (form-car fields)])
-        (unless (and (= (form-kind f) kind-pair) (= (form-length f) 2)
+        (unless (and (= (form-kind f) kind-pair)
+                     (one-of (form-length f) 2 3)
                      (= (form-kind (form-car f)) kind-symbol))
           (fail-at c-path line "a field is [name type]"))
         (let ([type (form-car (form-cdr f))]
               [who (name-atom (dotted (form-name c-forms name)
                                       (form-name c-forms (form-car f)) 0))])
           (cond
+            ;; several of a thing, [hawks hawk 8]: room for so many, and
+            ;; the field's word gives where the first is
+            [(= (form-length f) 3)
+             (let ([t (at-thing type 0)]
+                   [n (whole-now (form-car (form-cdr (form-cdr f)))
+                                 "how many a field holds" line)]
+                   [to (cond
+                         [(nth-layout t) (layout-def.align (nth-layout t))]
+                         [(at-inner t) 4]
+                         [else (at-size t)])])
+               (when (= (nth-layout t) l)
+                 (fail-at c-path line
+                          "a record has no room for records of its own"))
+               (unless (and (>= n 0) (<= (* n (i64 (at-size t))) #x7fffffff))
+                 (fail-at c-path line
+                          (string-of "a field holds none or more, and no "
+                                     "more than memory has room for: this "
+                                     "is " (int (i32 n)))))
+               (set! at (* to (/u (+ at (- to 1)) to)))
+               (vec-push-i32! (layout-def.names l) who)
+               (lib-define! who (field-new who line at -1 -1 t-i32 l t) line)
+               (inc! at (* (i32 n) (at-size t)))
+               (set! most (max most to)))]
             ;; a place, which is kept as the i32 that it is
             [(place-named type)
              (let ([t (place-named type)])

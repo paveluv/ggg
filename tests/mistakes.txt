@@ -385,3 +385,28 @@ taken
 > strict: none as a number
 line 3: f: none is no place, and no number: i32 is wanted
   in (i32 none)
+> strict: a place that can't be none tested for one
+line 6: f: if: (@ shot) is always a place, and is no test
+  in (if it (then (let ((t (sure it))) (set! n (shot.on t)))))
+  in (let ((it s)) (if it (then (let ((t (sure it))) (set! n (shot.on t))))))
+> strict: a place or a place of another thing
+line 6: f: if: its branches are (@ shot) and (@ foe)
+  in (if it (then (sure it)) (else e))
+  in (let ((it s)) (if it (then (sure it)) (else e)))
+> strict: each of a row of numbers
+taken
+> strict: what the forms of a place that may be none do is taken
+taken
+> a field of fewer than none
+line 4: a field holds none or more, and no more than memory has room for: this
+is -2
+> a field of records of its own layout
+line 3: a record has no room for records of its own
+> a field of several of nothing that is defined
+line 3: (@ nothing): a place is of a layout's record, of what a field of one
+can be, or of a place
+> strict: a field of several gives a place of the first
+line 6: f: g wants (@ u8), has (@ hawk)
+  in (g (scene.hawks s))
+> a field of several is taken, and is an address to code not strict
+taken
