@@ -59,6 +59,17 @@ extern Framing gpu_framing;
 extern uint32_t gpu_made, gpu_refused;  // shaders given, and refused
 extern uint32_t gpu_frames, gpu_records;        // drawn; of the last
 
+// How long a frame takes to make. The GPU does all that a frame gave it
+// before the frame is shown, and gpu_took is how long that was from
+// when the frame's turn began, in thousandths of a second: the app's
+// own code and the GPU's work. The wait for the screen is not in it:
+// the GPU is waited for before the screen is asked for somewhere to
+// draw, which is where a frame waits, and again after the drawing. It
+// is -1 until a frame was drawn. gpu_since is when the turn began, by
+// SDL's clock, which the window's code says.
+extern uint64_t gpu_since;
+extern double gpu_took;
+
 // What has come back for a module of what it asked of the GPU: the
 // bytes of a buffer or of a texture's level, by its number and where
 // they were asked from; or how long a shader's run took, by the
@@ -129,6 +140,11 @@ uint64_t gpu_window(void);
 
 bool gpu_begin(struct SDL_Window *window, uint32_t w, uint32_t h);
 void gpu_resize(uint32_t w, uint32_t h);
+// Whether a frame waits for the screen's next turn as it is shown, as
+// it does at first, which holds an app to the screen's rate; or is
+// shown as it comes. Returns whether it is now as asked: a GPU may
+// have only the first way.
+bool gpu_waits(bool waits);
 void gpu_left(void);
 void gpu_end(void);
 void gpu_pump(void);

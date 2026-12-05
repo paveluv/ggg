@@ -256,6 +256,7 @@ Two names bound to one texture sample it two ways.
 - depths that are not cut away, where the GPU has it: `(unclipped)`
 - how long a pass took, by the GPU's clock: `gpu-time` and the hook
   `app-timed`
+- how long a frame took to make, by the host's: `gpu-took`
 - a depth for each pixel of the frame on the screen, and several
   samples to one: `(gpu-frame samples depth)`
 - a part of the frame on the screen as a texture, once it is drawn,

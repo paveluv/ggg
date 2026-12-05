@@ -44,6 +44,8 @@ const pane = { view: null, fresh: null, glyphs: null };
 // has the GPU, and is sent each in turn, ahead of the frame it is for.
 let buffers = 0;                // made so far, by any layer
 let mostWords = 0;              // the biggest buffer the GPU has, in words
+let took = -1;                  // how long the last frame took to make,
+                                // as the page says with each it asks for
 let within = null;              // the session that the app has, if any
 const gpuOf = (layer, memoryOf, text) => ({
   shading: () => 1,             // the page's GPU takes WGSL
@@ -104,6 +106,7 @@ const gpuOf = (layer, memoryOf, text) => ({
   'frame-keep': (...args) =>
     postMessage({ gpu: { layer, op: 'frameKeep', args } }),
   'most-words': () => mostWords,
+  took: () => took,
   draw: (by, count, after) =>
     postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
   // textures, and passes that draw on them
@@ -338,6 +341,7 @@ self.onmessage = ({ data }) => {
       }
     } else if (data.call === 'frame') {
       if (clock !== null) [clock] = data.args;
+      if (data.took !== undefined) took = data.took;
       framed = false;
       call(app.frame, ...data.args);
       if (!framed) postMessage({ idle: true });

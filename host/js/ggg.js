@@ -53,6 +53,8 @@ export const SHADING_WGSL = 1;
 //                      `texture()` for the next frame, and `shown()`,
 //                      if a frame that was drawn is yet to be put on
 //                      the screen
+//   late               true where the GPU's answers come late, not as
+//                      they are ready: no frame is timed there
 //   size()             what the app is told of its size: across, down,
 //                      and the screen's pixels to one of those; what
 //                      frames are drawn on is brought to that size
@@ -144,6 +146,12 @@ export async function boot(place, from, options = {}) {
 
   let memory;                   // the module's, if it runs here
   let clock = null;             // the time, where frames are stepped
+  // how long the last frame took to make, in milliseconds: from when
+  // the app was asked for it until the GPU had done what it was given,
+  // not the wait for the screen; -1 until one was drawn
+  let took = -1;
+  let turned = 0;               // when the app was last asked for one
+  let finished = 0;             // and when the GPU had last done one
   let reader = null;            // who waits for the next frame's pixels
   const state = {
     exports: null,              // the module's, if it runs here
@@ -151,6 +159,8 @@ export async function boot(place, from, options = {}) {
     made: 0, refused: 0,        // shaders that the GPU was given, and
                                 // those of them that it refused
     stopped: null,              // why the app stopped, if it has
+    // how long the last frame took to make, in milliseconds, or -1
+    get took() { return took; },
     // Leaves the app, for another or for nothing: no more of it is
     // called. Its threads and its sound are the place's to end.
     end() { state.stopped ??= 'it was left'; },
@@ -1262,6 +1272,19 @@ export async function boot(place, from, options = {}) {
     for (const copy of kept.splice(0)) encoder.copyTextureToTexture(...copy);
     const reading = reader && readBack(encoder, target);
     device.queue.submit([encoder.finish()]);
+    // How long the frame took to make: until the GPU has done what it
+    // was given, as near as it says when. Where the GPU has a frame
+    // waiting behind the one it is at, that is no longer than from
+    // the one's being done to the next's. A place where the GPU's
+    // answers come late has no such time.
+    const since = turned;
+    if (!place.late) {
+      device.queue.onSubmittedWorkDone().then(() => {
+        const now = performance.now();
+        took = Math.min(now - since, finished ? now - finished : Infinity);
+        finished = now;
+      });
+    }
     surface?.shown?.();
     reading?.();
   }
@@ -1417,6 +1440,7 @@ export async function boot(place, from, options = {}) {
         frame: (samples, depth) => gpuOf('app').frame(samples, depth),
         'frame-keep': (id, x, y) => gpuOf('app').frameKeep(id, x, y),
         'most-words': () => mostWords,
+        took: () => took,
         free: (id) => gpuOf('app').free(id),
         bind: (name, id) => gpuOf('app').bind(string(name), id),
         compute: (by, across, down, a, b, c, d) =>
@@ -1580,7 +1604,8 @@ export async function boot(place, from, options = {}) {
           return undefined;
         }
         asked = true;
-        send({ call: 'frame', args: [t] });
+        turned = performance.now();
+        send({ call: 'frame', args: [t], took });
         return new Promise((done) => {
           // and is told so again and again until it has
           const again = setInterval(raise, 4);
@@ -1634,11 +1659,13 @@ export async function boot(place, from, options = {}) {
   if (options.stepped) {
     state.step = async (t) => {
       clock = t;
+      turned = performance.now();
       await app.frame(t);
     };
   } else {
     const frame = (t) => {
       if (state.stopped) return;
+      turned = performance.now();
       app.frame(t);
       if (state.stopped) return;
       // with no screen to show a frame on, nothing holds the next one
@@ -1646,7 +1673,11 @@ export async function boot(place, from, options = {}) {
       // for, or what an app asks of the GPU each frame would pile up,
       // and what it asks to read would never come
       if (options.headless) {
-        device.queue.onSubmittedWorkDone().then(() => place.frame(frame));
+        device.queue.onSubmittedWorkDone().then(() => {
+          // and so long the frame took to make
+          took = performance.now() - turned;
+          place.frame(frame);
+        });
       } else place.frame(frame);
     };
     place.frame(frame);

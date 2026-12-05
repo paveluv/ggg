@@ -246,6 +246,9 @@ export async function opened({
       }),
     },
     surface,
+    // this package asks the GPU for its answers ten times a second, so
+    // when the GPU had done a frame is not known to a frame's length
+    late: true,
     // in the desktop's units, and the screen's pixels to one of them
     size() {
       const w = Math.max(1, Math.round(window.width / zoom));

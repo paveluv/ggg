@@ -355,7 +355,7 @@ try {
                           { expression: '!!window.ggg && !ggg.stopped' });
   const state = await send('Runtime.evaluate', {
     expression: 'window.ggg ? JSON.stringify({ frames: ggg.frames, ' +
-      'records: ggg.records }) + (ggg.stopped ? "\\n" + ' +
+      'records: ggg.records, took: ggg.took }) + (ggg.stopped ? "\\n" + ' +
       'document.body.innerText.trim() : "") : document.body.innerText',
   });
   console.log(state.result.value);

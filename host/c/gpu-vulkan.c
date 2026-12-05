@@ -358,6 +358,8 @@ static void moved(VkCommandBuffer commands, VkImage image, VkImageLayout from,
 // Makes the window's frames again, of so many pixels, or of as many as
 // the window is. Returns whether there are any to draw on: a window
 // that is put away has none.
+static VkPresentModeKHR presenting = VK_PRESENT_MODE_FIFO_KHR;
+
 static bool frames(uint32_t w, uint32_t h) {
   vkDeviceWaitIdle(vk_device);
   VkSurfaceCapabilitiesKHR can;
@@ -387,7 +389,7 @@ static bool frames(uint32_t w, uint32_t h) {
     .compositeAlpha = can.supportedCompositeAlpha
       & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
       : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
-    .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE,
+    .presentMode = presenting, .clipped = VK_TRUE,
     .oldSwapchain = swapchain,
   };
   VkSwapchainKHR made;
@@ -1454,13 +1456,48 @@ void vk_viewed(VkCommandBuffer commands, float x, float y, float w,
   vkCmdSetViewport(commands, 0, 1, &view);
 }
 
+uint64_t gpu_since;
+double gpu_took = -1;
+
+// A frame waits for the screen (FIFO), or is shown as it comes: the
+// newest at each turn of the screen and none torn, where the surface
+// has that way (MAILBOX), and failing that at once (IMMEDIATE), which
+// a desktop that puts windows together itself shows whole all the
+// same.
+bool gpu_waits(bool waits) {
+  VkPresentModeKHR to = VK_PRESENT_MODE_FIFO_KHR;
+  if (!waits) {
+    uint32_t count = 16;
+    VkPresentModeKHR ways[16];
+    vkGetPhysicalDeviceSurfacePresentModesKHR(vk_physical, surface, &count,
+                                              ways);
+    for (uint32_t k = 0; k < count; k++) {
+      if (ways[k] == VK_PRESENT_MODE_MAILBOX_KHR) to = ways[k];
+    }
+    for (uint32_t k = 0; k < count && to == VK_PRESENT_MODE_FIFO_KHR; k++) {
+      if (ways[k] == VK_PRESENT_MODE_IMMEDIATE_KHR) to = ways[k];
+    }
+    if (to == VK_PRESENT_MODE_FIFO_KHR) return false;
+  }
+  if (to != presenting) {
+    presenting = to;
+    if (swapchain) frames(asked_w, asked_h);
+  }
+  return true;
+}
+
 // Draws a frame: its layers, the first under the rest, over a screen
 // cleared to a color. Returns whether it was put on the screen.
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
   if (!swapchain && !frames(asked_w, asked_h)) return false;
+  // what the turn has given the GPU so far is done before the screen
+  // is asked for an image, which is where a frame waits for the screen
+  vkQueueWaitIdle(queue);
+  double made = (double)(SDL_GetTicksNS() - gpu_since) / 1e6;
   uint32_t index = 0;
   VkResult got = vkAcquireNextImageKHR(vk_device, swapchain, UINT64_MAX,
                                        acquired, VK_NULL_HANDLE, &index);
+  uint64_t drawing = SDL_GetTicksNS();
   if (got != VK_SUCCESS && got != VK_SUBOPTIMAL_KHR) {
     // the window is another size, or was away: the next frame is drawn
     frames(asked_w, asked_h);
@@ -1660,7 +1697,10 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
     .signalSemaphoreCount = 1, .pSignalSemaphores = &rendered,
   };
   vkQueueSubmit(queue, 1, &as, VK_NULL_HANDLE);
+  // the GPU does what the frame gave it before the frame is shown: so
+  // long the frame took to make
   vkQueueWaitIdle(queue);
+  gpu_took = made + (double)(SDL_GetTicksNS() - drawing) / 1e6;
   vkFreeCommandBuffers(vk_device, pool, 1, &commands);
   if (reads) {
     void (*to)(uint32_t, uint32_t, const uint8_t *) = reader;

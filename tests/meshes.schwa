@@ -4,9 +4,9 @@
 ;;; corner and a part for each thing; a draw and a run of as many as a
 ;;; buffer says; a number kept for each pixel, which a later draw is
 ;;; held to; a part of what is drawn on, and one of a color's numbers,
-;;; drawn alone; a texture read back, and one of an image file; and a
-;;; run that is timed. The module says what came of each, by the
-;;; host's log, where tests/programs.sh looks.
+;;; drawn alone; a texture read back, and one of an image file; a run
+;;; that is timed; and how long a frame takes to make. The module says
+;;; what came of each, by the host's log, where tests/programs.sh looks.
 
 (module (tests meshes)
   (import (ggg base) (ggg host) (ggg gpu) (ggg shader) (ggg gfx)
@@ -73,12 +73,17 @@
 (var marked i32 0)
 (var counted i32 0)
 (var picture i32 0)
+(var frames i32 0)
 
 (func (floats! [at i32] [a f32] [b f32])
   (f32.store (+ room at) a)
   (f32.store (+ room at 4) b))
 
 (impl (app-draw [w f32] [h f32])
+  ;; some frames in, the host knows how long one took to make
+  (inc! frames)
+  (when (= frames 12)
+    (host-log (string-of "made " (int (>= (gpu-took) 0.0)))))
   (unless canvas
     (set! canvas (gpu-texture "rgba8unorm" 8 8))
     (let ([stencil (gpu-texture "depth24plus-stencil8" 8 8)]

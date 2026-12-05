@@ -373,7 +373,8 @@ by a shader, and drawn on with depths, two at once"
     said="$(node --experimental-websocket tools/shot.mjs "$app" \
       "out/$app.png" --ms 3500 2>&1)" || true
     for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
-      "counted 128" "image 4 4" "texel -16744193" "timed 1 1"; do
+      "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
+      "made 1"; do
       if ! echo "$said" | grep -q "$line\$"; then
         echo "FAIL $app: it was to say: $line"
         echo "$said" | grep -v "^\[debug" | head -10
@@ -534,12 +535,27 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     echo "FAIL the host in C: an app's threads: $said"
     exit 1
   fi
-  # one that computes on the GPU, draws on textures and reads back
-  hosted sand --ms 1500
+  # one that computes on the GPU, draws on textures and reads back. Its
+  # frames wait for the screen while they are made within the screen's
+  # turn, and are shown as they come when they take longer: told a turn
+  # that every frame is made in, and one that none is
+  hosted sand --ms 1500 --turn 1000
+  if ! echo "$said" | grep -q '"waits":true'; then
+    echo "FAIL the host in C: frames made in time don't wait for the \
+screen: $said"
+    exit 1
+  fi
+  hosted sand --ms 1500 --turn 0.01
+  if echo "$said" | grep -q '"waits":true'; then
+    echo "FAIL the host in C: frames that are late still wait for the \
+screen: $said"
+    exit 1
+  fi
   # and a test's own shaders, for what they say (tests/meshes.schwa)
   hosted meshes --ms 3000
   for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
-    "counted 128" "image 4 4" "texel -16744193" "timed 1 1"; do
+    "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
+    "made 1"; do
     if ! echo "$said" | grep -q "^$line\$"; then
       echo "FAIL the host in C: meshes was to say: $line"
       echo "$said" | head -10
@@ -611,10 +627,22 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     echo "FAIL the host on Vulkan: an app's threads: $said"
     exit 1
   fi
-  vulkaned sand --ms 1500
+  vulkaned sand --ms 1500 --turn 1000
+  if ! echo "$said" | grep -q '"waits":true'; then
+    echo "FAIL the host on Vulkan: frames made in time don't wait for the \
+screen: $said"
+    exit 1
+  fi
+  vulkaned sand --ms 1500 --turn 0.01
+  if echo "$said" | grep -q '"waits":true'; then
+    echo "FAIL the host on Vulkan: frames that are late still wait for \
+the screen: $said"
+    exit 1
+  fi
   vulkaned meshes --ms 3000
   for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
-    "counted 128" "image 4 4" "texel -16744193" "timed 1 1"; do
+    "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
+    "made 1"; do
     if ! echo "$said" | grep -q "^$line\$"; then
       echo "FAIL the host on Vulkan: meshes was to say: $line"
       echo "$said" | head -10

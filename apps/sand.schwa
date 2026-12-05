@@ -689,6 +689,9 @@
 (var rate i32 0)                        ; frames a second, and what it
 (var rate-frames i32 0)                 ; is counted from
 (var rate-since f64 0.0)
+(var made f32 -1.0)                     ; how long a frame takes to make,
+(var made-sum f32 0.0)                  ; as the host says: -1 until it
+(var made-frames i32 0)                 ; has; and what it is counted from
 (var timed-at f32 -1.0)                 ; when a step was last timed,
 (var read-at f32 -1.0)                  ; and the tally last asked for
 (var took f32 -2.0)                     ; how long a step took, on the GPU:
@@ -776,11 +779,11 @@ After the second it all falls."
   "How long one step of the cells takes the GPU, in millionths of a \
 second, a new number twice a second; or that it tells no time."
   "The GPU's own clock, where it has one: no number is made up. After \
-it, how many frames are drawn in a second."
+it, how many frames are drawn in a second, and how long one takes to make."
   "Each + begins the box again with cells half as big, eight times as \
 many, and each - with cells twice as big: the second line says how many."
-  "From 16 each way to 512, if the GPU has room. A step takes longer, and \
-at some size fewer frames are drawn in a second."
+  "From 16 each way to 512, if the GPU has room. A step and a frame take \
+longer, and at some size fewer frames are drawn in a second."
   "The glass goes, and comes back."
   "It shows the frame drawn before this one: a part of the screen, kept \
 as a texture."
@@ -909,12 +912,22 @@ as a texture."
     (set! began t)
     (set! rate-since t))
   (set! clock (f32 (/ (- t began) 1000.0)))
-  ;; frames a second, counted over half a second
+  ;; frames a second, counted over half a second; and how long one
+  ;; takes to make, which is what tells two sizes apart that are both
+  ;; shown as fast as the screen turns
   (inc! rate-frames)
+  (let ([ms (gpu-took)])
+    (when (>= ms 0.0)
+      (set! made-sum (+ made-sum ms))
+      (inc! made-frames)))
   (when (>= (- t rate-since) 500.0)
     (set! rate (i32 (+ 0.5 (/ (* 1000.0 (f64 rate-frames)) (- t rate-since)))))
     (set! rate-frames 0)
-    (set! rate-since t)))
+    (set! rate-since t)
+    (when made-frames
+      (set! made (/ made-sum (f32 made-frames))))
+    (set! made-sum 0.0)
+    (set! made-frames 0)))
 
 ;; Where the eye is, by how the box is turned; and what it looks at.
 (func (eye-place) -> (f32x3 f32x3)
@@ -1078,7 +1091,12 @@ closer, Space begins again"
                             [(= took -1.0) "This GPU tells no time."]
                             [else "The GPU has not said yet how long a step \
 takes."]))
-                     "  " (int rate) " frames a second.")
+                     "  " (int rate) " frames a second"
+                     (str (if (>= made 0.0)
+                              (string-of ", each made in "
+                                         (int (i32 (* 1000.0 made)))
+                                         " millionths.")
+                              ".")))
                    (alpha (rgb #xf4ead8) 0.6) words))
   ;; the glass: what the last frame had about the pointer; and this
   ;; one's part there is kept for the next, once it is drawn

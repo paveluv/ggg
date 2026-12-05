@@ -148,6 +148,9 @@ bool gpu_refused_since(void (*made)(void *), void *with, char *why,
   return scope.wrong;
 }
 
+static WGPUPresentMode presenting = WGPUPresentMode_Fifo;
+static bool timed_waits;
+
 static void configure(void) {
   WGPUSurfaceConfiguration to = { 0 };
   to.device = gpu_device;
@@ -158,8 +161,72 @@ static void configure(void) {
   to.width = width;
   to.height = height;
   to.alphaMode = WGPUCompositeAlphaMode_Opaque;
-  to.presentMode = WGPUPresentMode_Fifo;
+  to.presentMode = presenting;
   wgpuSurfaceConfigure(surface, &to);
+}
+
+// A frame waits for the screen (Fifo), or is shown as it comes: the
+// newest at each turn of the screen and none torn, where the surface
+// has that way (Mailbox), and failing that at once (Immediate), which
+// a desktop that puts windows together itself shows whole all the
+// same.
+bool gpu_waits(bool waits) {
+  WGPUPresentMode to = WGPUPresentMode_Fifo;
+  if (!waits) {
+    WGPUSurfaceCapabilities can = { 0 };
+    if (wgpuSurfaceGetCapabilities(surface, adapter, &can)
+        == WGPUStatus_Success) {
+      for (size_t k = 0; k < can.presentModeCount; k++) {
+        if (can.presentModes[k] == WGPUPresentMode_Mailbox) {
+          to = WGPUPresentMode_Mailbox;
+        }
+      }
+      for (size_t k = 0; k < can.presentModeCount
+           && to == WGPUPresentMode_Fifo; k++) {
+        if (can.presentModes[k] == WGPUPresentMode_Immediate) {
+          to = WGPUPresentMode_Immediate;
+        }
+      }
+      wgpuSurfaceCapabilitiesFreeMembers(can);
+    }
+    if (to == WGPUPresentMode_Fifo) return false;
+  }
+  if (to != presenting) {
+    presenting = to;
+    configure();
+  }
+  return true;
+}
+
+// Waits until the GPU has done all that it was given. The library can
+// wait for that itself where its instance was made to (timed_waits);
+// where not, it is asked again and again.
+static void on_done(WGPUQueueWorkDoneStatus status, WGPUStringView message,
+                    void *done, void *u2) {
+  (void)status; (void)message; (void)u2;
+  *(bool *)done = true;
+}
+
+static void finished(void) {
+  bool done = false;
+  WGPUQueueWorkDoneCallbackInfo told = { 0 };
+  told.mode = timed_waits ? WGPUCallbackMode_WaitAnyOnly
+    : WGPUCallbackMode_AllowProcessEvents;
+  told.callback = on_done;
+  told.userdata1 = &done;
+  WGPUFuture future = wgpuQueueOnSubmittedWorkDone(gpu_queue, told);
+  if (timed_waits) {
+    WGPUFutureWaitInfo one = { future, false };
+    // five seconds at the most: a GPU that is lost never says
+    for (int tries = 0; tries < 50 && !done; tries++) {
+      wgpuInstanceWaitAny(gpu_instance, 1, &one, 100000000);
+    }
+  } else {
+    for (int tries = 0; tries < 50000 && !done; tries++) {
+      gpu_pump();
+      if (!done) SDL_DelayNS(100000);
+    }
+  }
 }
 
 // This GPU takes a module's shaders in WGSL.
@@ -196,8 +263,19 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
       its, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
   }
   if (!display) return false;
+  // an instance that can wait for the GPU, if the library has one
   WGPUInstanceDescriptor at = { 0 };
+  WGPUInstanceFeatureName waits = WGPUInstanceFeatureName_TimedWaitAny;
+  WGPUInstanceLimits waited = { NULL, 4 };
+  at.requiredFeatureCount = 1;
+  at.requiredFeatures = &waits;
+  at.requiredLimits = &waited;
   gpu_instance = wgpuCreateInstance(&at);
+  timed_waits = gpu_instance != NULL;
+  if (!gpu_instance) {
+    WGPUInstanceDescriptor plain = { 0 };
+    gpu_instance = wgpuCreateInstance(&plain);
+  }
   WGPUSurfaceSourceXlibWindow x11 = { 0 };
   x11.chain.sType = WGPUSType_SurfaceSourceXlibWindow;
   x11.display = display;
@@ -235,7 +313,16 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
   wgpuAdapterGetLimits(adapter, &most);
   limits.maxBufferSize = most.maxBufferSize;
   limits.maxStorageBufferBindingSize = most.maxStorageBufferBindingSize;
+  // the GPU's clock as it is: the library would round what it says to
+  // a ten-thousandth of a second, as a page's is for a page's safety,
+  // which is longer than a shader of a few cells takes
+  static const char *const exact[] = { "timestamp_quantization" };
+  WGPUDawnTogglesDescriptor toggles = { 0 };
+  toggles.chain.sType = WGPUSType_DawnTogglesDescriptor;
+  toggles.disabledToggleCount = 1;
+  toggles.disabledToggles = exact;
   WGPUDeviceDescriptor of = { 0 };
+  of.nextInChain = &toggles.chain;
   of.requiredFeatureCount = count;
   of.requiredFeatures = features;
   of.requiredLimits = &limits;
@@ -1042,12 +1129,19 @@ static double channel(uint32_t color, int shift) {
 }
 
 uint32_t gpu_frames, gpu_records;       // drawn, and of the last frame
+uint64_t gpu_since;
+double gpu_took = -1;
 
 // Draws a frame: its layers, the first under the rest, over a screen
 // cleared to a color. Returns whether it was put on the screen.
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
+  // what the turn has given the GPU so far is done before the screen
+  // is asked for a texture, which is where a frame waits for the screen
+  finished();
+  double made = (double)(SDL_GetTicksNS() - gpu_since) / 1e6;
   WGPUSurfaceTexture got = { 0 };
   wgpuSurfaceGetCurrentTexture(surface, &got);
+  uint64_t from = SDL_GetTicksNS();
   if (got.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
       && got.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
     // the window is another size, or was away: the next frame is drawn
@@ -1223,6 +1317,10 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
   wgpuQueueSubmit(gpu_queue, 1, &commands);
   wgpuCommandBufferRelease(commands);
   wgpuCommandEncoderRelease(encoder);
+  // the GPU does what the frame gave it before the frame is shown: so
+  // long the frame took to make
+  finished();
+  gpu_took = made + (double)(SDL_GetTicksNS() - from) / 1e6;
   if (reads) {
     WGPUBufferMapCallbackInfo told = { 0 };
     told.mode = WGPUCallbackMode_AllowProcessEvents;

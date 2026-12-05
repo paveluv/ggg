@@ -529,6 +529,7 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 (gpu-frame-keep (gpu-texture "screen" 64 64) x y)  ; a part of the frame
                                         ; in a texture, once it is drawn
 (gpu-most-words)                        ; the biggest buffer there may be
+(gpu-took)                              ; ms the last frame took to make
 (gpu-free b)                            ; a buffer or a texture, gone
 (fill-box 0.0 0.0 w h (shaded rings t w h 0.0))   ; a paint: any
                                         ; function of paint-of's kind
@@ -694,6 +695,13 @@ GPU. Each trick below says whether it was measured.
 
 Time a shader with `(gpu-time shader)` before its run: the GPU's own
 clock answers `(app-timed shader ms)`, where the GPU tells time.
+
+`(gpu-took)` is how long the last frame took to make, in milliseconds
+(an `f32`), by the host's clock: the app's turn and the GPU's work on
+what it was given, without the wait for the screen. Frames a second
+say nothing of an app that is shown as fast as the screen turns; this
+does. It is -1 where a host can't tell (`host/README.md`): show it
+only when it is not.
 
 ### On the GPU, by what an optimizer did to the tree's shaders
 

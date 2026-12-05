@@ -22,6 +22,8 @@
 // with the keys and the mouse, as SDL would tell them (move:X:Y,
 // click:X:Y, right:X:Y, key:NAME, up:NAME, type:TEXT, wheel:DY,
 // wait:MS, resize:W:H, back); --ms N lets the app run so long first;
+// --turn MS says how long the screen takes to turn, in thousandths of a
+// second, in place of the screen's own word;
 // --shot FILE.png then writes the frame as a picture, --pixel X:Y says
 // the color of a place in it, and the program ends, saying what it
 // counted.
@@ -261,6 +263,7 @@ static bool give(const char *text, size_t length) {
 #define F(k) (a[k].of.f32)
 #define GIVES_I32(v) (r[0].kind = WASMTIME_I32, r[0].of.i32 = (int32_t)(v))
 #define GIVES_F64(v) (r[0].kind = WASMTIME_F64, r[0].of.f64 = (v))
+#define GIVES_F32(v) (r[0].kind = WASMTIME_F32, r[0].of.f32 = (float)(v))
 
 static void host_log(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
@@ -336,6 +339,12 @@ static void gpu_submit_(const wasmtime_val_t *a, wasmtime_val_t *r) {
 static void gpu_most(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)a;
   GIVES_I32(gpu_most_words());
+}
+
+// How long the last frame took to make, in thousandths of a second.
+static void gpu_took_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_F32(gpu_took);
 }
 
 static void gpu_frame_(const wasmtime_val_t *a, wasmtime_val_t *r) {
@@ -622,6 +631,7 @@ static const Hosted HOSTS[] = {
   { "gpu", "shading", gpu_shading_ },
   { "gpu", "submit", gpu_submit_ },
   { "gpu", "most-words", gpu_most },
+  { "gpu", "took", gpu_took_ },
   { "gpu", "frame", gpu_frame_ },
   { "gpu", "frame-keep", gpu_keep },
   { "gpu", "buffer", gpu_buffer_ },
@@ -975,6 +985,8 @@ static bool run(const char *name) {
 // ---- the window
 
 static void sized(void);
+static void settle(void);
+static void screened(void);
 static struct { SDL_Scancode place; int code; } down[64];
 static int ndown;
 
@@ -1046,7 +1058,8 @@ static void sized(void) {
 // a session asked goes to the session.
 static void turn(void) {
   app.drew = false;
-  call("frame", 1, SDL_GetTicksNS() / 1e6);
+  gpu_since = SDL_GetTicksNS();
+  call("frame", 1, gpu_since / 1e6);
   gpu_pump();
   Given one;
   while (own_given(&one)) {
@@ -1065,13 +1078,58 @@ static void turn(void) {
     turning = false;
   }
   sound_turn();
+  settle();
 }
 
-// A frame that was shown waited for the screen; one that drew nothing
-// waits here, a sixtieth of a second from when its turn began.
+// A frame waits for the screen as it is shown, which holds an app that
+// makes frames faster than the screen shows them to the screen's rate,
+// each frame shown once, for one turn of the screen. An app that makes
+// them slower loses by the wait: the next frame is not begun until the
+// last is on the screen, so each takes a whole number of the screen's
+// turns, and one of 37 thousandths of a second, where a turn is 17,
+// takes three turns and not the two and a bit that it was made in. So
+// after some frames that each took longer to make than the screen
+// turns in, frames are shown as they come, the newest at each turn;
+// and after some that were each made well within a turn, they wait
+// again. A GPU that has only the wait is asked once.
+static double screen_turn = 1000.0 / 60;       // in thousandths of a second
+static bool turn_said;          // by a test (--turn), and not the screen
+static bool waiting = true, waits_only;
+static int late, swift;
+
+static void settle(void) {
+  if (!app.drew || gpu_took < 0 || waits_only) return;
+  if (waiting) {
+    late = gpu_took > screen_turn ? late + 1 : 0;
+    if (late < 8) return;
+    late = 0;
+    if (gpu_waits(false)) waiting = false;
+    else waits_only = true;
+  } else {
+    swift = gpu_took < 0.8 * screen_turn ? swift + 1 : 0;
+    if (swift < 30) return;
+    swift = 0;
+    gpu_waits(true);
+    waiting = true;
+  }
+}
+
+// How long the screen that the window is on takes to turn.
+static void screened(void) {
+  if (turn_said) return;
+  const SDL_DisplayMode *mode =
+    SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+  if (mode && mode->refresh_rate > 1) {
+    screen_turn = 1000.0 / mode->refresh_rate;
+  }
+}
+
+// A frame that was shown waited for the screen; one that drew nothing,
+// or that nothing held back, waits here, a sixtieth of a second from
+// when its turn began.
 static void paced(Uint64 at) {
   Uint64 took = SDL_GetTicksNS() - at;
-  if ((!app.drew || took < 3000000) && took < 16000000) {
+  if ((!app.drew || took < 3000000 || !waiting) && took < 16000000) {
     SDL_DelayNS(16000000 - took);
   }
 }
@@ -1188,6 +1246,9 @@ static void happened(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_RESIZED:
       sized();
+      break;
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+      screened();
       break;
     case SDL_EVENT_MOUSE_MOTION:
       call("pointer", 4, 0.0, e->motion.x / zoom, e->motion.y / zoom, -1.0);
@@ -1448,6 +1509,11 @@ int main(int argc, char **argv) {
   const char *size = option(&argc, argv, "--size", true);
   const char *scale = option(&argc, argv, "--scale", true);
   const char *ms = option(&argc, argv, "--ms", true);
+  const char *turned = option(&argc, argv, "--turn", true);
+  if (turned) {
+    screen_turn = strtod(turned, NULL);
+    turn_said = true;
+  }
   const char *doing = option(&argc, argv, "--do", true);
   shot = option(&argc, argv, "--shot", true);
   const char *place = option(&argc, argv, "--pixel", true);
@@ -1495,6 +1561,7 @@ int main(int argc, char **argv) {
   }
   float density = SDL_GetWindowPixelDensity(window);
   if (!scale && density > 0) zoom = zoom / density;
+  screened();
   int pw, ph;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
   if (!gpu_begin(window, pw, ph)) {
@@ -1563,7 +1630,11 @@ int main(int argc, char **argv) {
   if (testing) {
     uint64_t frames;
     float loudest;
-    printf("{\"frames\":%u,\"records\":%u", gpu_frames, gpu_records);
+    // with how long the last frame took to make, and whether frames
+    // wait for the screen
+    printf("{\"frames\":%u,\"records\":%u,\"took\":%.3f,\"waits\":%s",
+           gpu_frames, gpu_records, gpu_took,
+           waits_only ? "\"only\"" : waiting ? "true" : "false");
     if (sound_told(&frames, &loudest)) {
       printf(",\"sound\":{\"frames\":%llu,\"loudest\":%g}",
              (unsigned long long)frames, loudest);

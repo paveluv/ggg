@@ -236,6 +236,11 @@ What is known of it, and what is not:
 - What is heard is made in the window's own thread, which keeps
   SDL's queue some 45 milliseconds full: a frame that is long in the
   making is heard as a gap.
+- How long a frame takes to make is not known here, and an app that
+  asks is told so (`(gpu-took)` is -1): this version of the package
+  asks the GPU for its answers ten times a second, so when the GPU
+  had done a frame is known to a tenth of a second and no nearer. A
+  frame is shown as it is given to the GPU, which is not waited for.
 - A window that was shown was read back from the screen, and was the
   frame. The keys and the mouse were tried by events that a test
   makes as SDL would, and not yet by a hand; nor has anyone listened
@@ -310,10 +315,40 @@ the start.
 `./build test` builds it and tries it, where the libraries are
 unpacked and there is a screen: in a window that is never shown, with
 nothing heard (`--hidden`, and `--do`, `--ms` and `--shot`, which are
-as `host/node-sdl/shot.mjs` has them).
+as `host/node-sdl/shot.mjs` has them). A program that was run so says
+as it ends how many frames it drew, how long the last took to make
+(`took`, in milliseconds), and whether frames wait for the screen
+(`waits`).
 
 What is known of it, and what is not:
 
+- **A frame and the screen.** A frame waits for the screen's next
+  turn as it is shown, which holds an app to the screen's rate, each
+  frame shown once. The GPU is let finish a frame's work first, so the
+  host knows how long each took to make. One that takes longer than
+  the screen turns in would lose by the wait: the next is not begun
+  until the last is on the screen, so each takes a whole number of
+  turns. The user found it on 2026-12-04, by the sand at 512 cells
+  each way: 20 frames a second here, of frames made in 37 thousandths
+  of a second each, where the window under Node showed 27. So after
+  eight frames in a row that each took longer than a turn, frames are
+  shown as they come, with no wait (the newest at each turn where the
+  GPU has that way, and at once where it has not, which this desktop
+  still shows whole); and after thirty that were each made well
+  within a turn, they wait again. Tried unseen, where nothing waits
+  for a screen: the sand at 512 is 26.6 frames a second on both
+  programs, and a test says how long the screen turns (`--turn`) to
+  have the host go one way and the other. On a window that is shown,
+  the user then saw the sand at 512 at about 27 on both.
+- **How long a frame takes to make** is told an app that asks,
+  `(gpu-took)`: from when it was asked for the frame until the GPU
+  had done all that it gave it, by this program's clock. The box of
+  sand shows it beside its frames a second: at 64 cells each way,
+  about 550 millionths of a second here by Dawn and by Vulkan alike;
+  at 512, 37 thousandths.
+- The GPU's own clock is asked of Dawn as it is. Dawn rounds it to a
+  ten-thousandth of a second unless told not to, which read as 0 for
+  a step of the sand that takes 15 millionths.
 - An app that is interruptible, as the console is, runs in a thread of
   its own, which has the GPU too; the window's thread has the keys.
   What a session runs is not set aside for the screen, as it is in a
@@ -536,7 +571,10 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   threads.
 - `ggg/gpu.schwa`: frames by records, buffers, textures, passes,
   shaders that compute, fonts. The shaders are in the module, in a
-  section named "wgsl".
+  section named "wgsl". How long a frame took to make (`took`) is the
+  host's to measure, and -1 from one that can't: the wait for the
+  screen is not in it, so the GPU's work is to be known done apart
+  from the frame's being shown.
 - `ggg/shell.schwa`: what the host calls: `resize`, `init`, `frame`,
   `pointer`, `key`, `key-up`, `wheel`, `room` and `paste`.
 - `ggg/sound.schwa`: a second instance of the module, in the thread
