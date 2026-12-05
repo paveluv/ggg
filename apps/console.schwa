@@ -30,7 +30,7 @@
 
 (module (apps console)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gpu) (ggg gfx)
-          (ggg shell) (schwa session)))
+          (ggg shell) (schwa session) (schwa wgsl) (schwa spirv)))
 
 (interruptible)
 (shared-memory 4096)
@@ -472,7 +472,11 @@
 (func (begin!)
   (set! compiler (arena-new))
   ;; what the session draws is drawn by this app's host: its shader is
-  ;; written in the language that the host's GPU takes
+  ;; written in the language that the host's GPU takes, if this app has
+  ;; that language's writer in it: and it has the writers of the
+  ;; languages that it was itself built for, and no others
+  (when (built-for? wgsl) (wgsl-target!))
+  (when (built-for? spirv) (spirv-target!))
   (session-shading! (gpu-shading))
   (do! (session-begin compiler
                       (string-of "(interruptible) (shared-memory 16384) "

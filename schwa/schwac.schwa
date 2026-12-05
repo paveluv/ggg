@@ -15,7 +15,8 @@
 (module (schwa schwac)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
           (ggg program)
-          (schwa fail) (schwa defs) (schwa encode) (schwa build)))
+          (schwa fail) (schwa defs) (schwa encode) (schwa build)
+          (schwa shade) (schwa wgsl) (schwa spirv)))
 
 ;; Returns a file's name without the directories it is in and without
 ;; what follows its last dot: games/fireflies.schwa is fireflies.
@@ -30,16 +31,34 @@
         (set! to i)))
     (str-make 0 (+ (str-bytes path) from) (- to from))))
 
+;; What a module is built for, as it is said after the two files: a
+;; word, or words with + between them, each a language that the
+;; module's shaders are written in beside its code (wgsl), or wasm,
+;; which is the code itself and always there. So `wasm+wgsl` says what
+;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does.
+(func (targets! [said i32])
+  (let ([from 0])
+    (for (i 0 (+ (str-len said) 1))
+      (when (or (= i (str-len said)) (= (str-byte said i) #\+))
+        (let ([name (str-make 0 (+ (str-bytes said) from) (- i from))])
+          (unless (str=? name "wasm")
+            (unless (shade-target-named name)
+              (fail (string-of "schwac writes a shader in "
+                               (str (shade-targets)) ", and not in "
+                               (str name))))
+            (shading! (bit-or shading
+                              (writer.bit (shade-target-named name))))))
+        (set! from (+ i 1))))))
+
 (impl (main) -> i32
   (try
-    (unless (one-of (arg-count) 2 3)
+    (wgsl-target!)
+    (spirv-target!)
+    (unless (>= (arg-count) 2)
       (fail (string-of "schwac takes a file to build and a file to write, "
-                       "and may be told the language of its shader")))
-    (when (= (arg-count) 3)
-      (unless (str=? (arg 0 2) "wgsl")
-        (fail (string-of "schwac writes a shader in wgsl, and not in "
-                         (str (arg 0 2)))))
-      (shading! shading-wgsl))
+                       "and may be told the languages of its shaders")))
+    (for (k 2 (arg-count))
+      (targets! (arg 0 k)))
     (let ([a (arena-new)]
           [out (text-new 0)])
       (wasm-encode-linked (build-file a (arg 0 0)) out)

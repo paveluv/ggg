@@ -21,11 +21,12 @@
           gpu-pass-draw-by gpu-pass-draw-from gpu-pass-view gpu-pass-clip
           gpu-pass-stencil gpu-pass-constant gpu-pass-end))
 
-;; The language that the host's GPU takes a shader in: 1 for WGSL, and 0
-;; if it takes none. A module that has a compiler in it asks, and has
-;; the shader of what it compiles written in that (schwa/shade.schwa).
-;; A module that is built has its own shader beside its code already,
-;; in the language of the host that it was built for.
+;; The language that the host's GPU takes a shader in: 1 for WGSL, 2 for
+;; SPIR-V, and 0 if it takes none. A module that has a compiler in it
+;; asks, and has the shader of what it compiles written in that
+;; (schwa/shade.schwa). A module that is built has its own shader
+;; beside its code already, in the language of the host that it was
+;; built for.
 (host-func (gpu-shading) -> i32 "gpu" "shading")
 
 ;; Draws a frame with a shader of the module's, by its number: `count`

@@ -21,10 +21,13 @@
 #   ./build host-vulkan  the same host on Vulkan itself, out/ggg-vulkan,
 #                        with no compiler of WGSL in it: it runs the
 #                        modules that ./build spirv makes
-#   ./build spirv        the apps and the games, and then each again
-#                        with its shaders in SPIR-V, in out/spirv/, for
-#                        a host that has no compiler of WGSL in it
-#                        (tools/spirv.mjs)
+#   ./build spirv        the apps and the games with their shaders in
+#                        SPIR-V, in out/spirv/, for a host that has no
+#                        compiler of WGSL in it
+#
+# A module's shaders are written in the languages that it is built
+# for, each in a section of its own: WGSL here, for a browser, unless
+# FOR says others, as FOR=wgsl+spirv ./build boids does.
 #
 # The compiler is schwa's own (schwa/), a program that Node runs. Chez
 # builds it the first time, and again when its sources change; the
@@ -89,11 +92,12 @@ EOF
   exit 1
 }
 
-# Builds a module from its top file, into out/, with its shader written
-# for the host that the tree has: a browser, whose GPU takes WGSL.
+# Builds a module from its top file, into out/, with its shaders written
+# for the host that the tree has, a browser, whose GPU takes WGSL; or
+# for what FOR says.
 compile() {
   node tools/run.mjs out/schwac.wasm "$1" \
-    "out/$(basename "$1" .schwa).wasm" wgsl
+    "out/$(basename "$1" .schwa).wasm" "${FOR:-wgsl}"
 }
 
 # The files of the apps and the games.
@@ -244,10 +248,11 @@ finds not all of them"
       $(pkg-config --libs $packages) -lpthread -ldl -lm -o out/ggg-vulkan
     echo "out/ggg-vulkan: $(wc -c < out/ggg-vulkan) bytes" ;;
   spirv)
-    "$0" all > /dev/null
+    compiler
+    mkdir -p out/spirv
     for top in $(tops); do
-      name="$(basename "$top" .schwa)"
-      node tools/spirv.mjs "out/$name.wasm" "out/spirv/$name.wasm"
+      node tools/run.mjs out/schwac.wasm "$top" \
+        "out/spirv/$(basename "$top" .schwa).wasm" spirv
     done ;;
   wat)
     for top in "apps/$2.schwa" "games/$2.schwa"; do

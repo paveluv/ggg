@@ -65,15 +65,25 @@ writes them for the GPU as well (section 9).
 
 ```bash
 ./build                 # apps and games into out/, shaders in WGSL
+./build spirv           # the same into out/spirv/, shaders in SPIR-V
+FOR=wgsl+spirv ./build boids            # one of them, for both
 ./build boids           # one of them
 ./build test            # every test; the first check is line length
 ./build demo            # and then demo/, which is served as it is
 node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl   # one file
+node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl+spirv
 node tools/wgsl.mjs out/boids.wasm      # the shaders it was given
 node tools/bench.mjs out/fireflies.wasm # frame times, seven runs
 node tools/repl.mjs                     # a session at the terminal
 node --experimental-websocket tools/shot.mjs boids out/b.png --ms 3000
 ```
+
+What a module is built for is said after the two files: `wgsl`,
+`spirv`, both (`wgsl+spirv`, or two words), and `wasm`, the code
+itself, which is always there. Each language's shaders are in a section
+of the module named for it, and a host takes the one that its GPU
+does; with none said, no shader is written. `(built-for? spirv)` is
+known as a module is built (section 5).
 
 Node 26 is needed, and Chez Scheme to build the compiler the first
 time. Every source line is at most 80 columns: comments, tests, scripts
@@ -207,6 +217,7 @@ not even checked: that is how code is chosen at build time.
 ```scheme
 (static-assert (= (size-of rec) 32) "a record is 32 bytes")
 (if (shared-memory?) (lock! at) (nop))  ; also (interruptible?), (shading?)
+(when (built-for? spirv) (spirv-target!))    ; wasm, wgsl, spirv
 (type-is? x i64)                        ; a form's type, known then
 (unroll (k 0 4) (set! s (+ s (lane v k))))   ; written out four times
 ```
@@ -304,6 +315,17 @@ v)` read and write four floats; `(rows body 6000 x y vx)` of
 A shader is functions of schwa, named by a form. Nothing in a
 function's definition says GPU: it runs there when a shader's function
 calls it, and a function of numbers alone runs on both.
+
+The compiler writes a shader in WGSL, for WebGPU, and in SPIR-V, for
+Vulkan: whichever the module is built for (section 2). It reads a
+shader's code once, in `schwa/shade.schwa`, which knows what a shader
+may have and writes nothing; a language is a file beside it that
+writes what it is asked (`schwa/wgsl.schwa`, `schwa/spirv.schwa`). A
+compiler has the languages that its top file imports and says
+(`(wgsl-target!)`): `schwa/schwac.schwa` has both, and an app with a
+session in it has those that it is itself built for
+(`apps/console.schwa`). What differs between the two languages is in
+`SHADERS.md`, "In SPIR-V".
 
 ```scheme
 (shader-memory cells)                       ; a buffer of the GPU's
@@ -631,6 +653,67 @@ GPU. Each trick below says whether it was measured.
 Time a shader with `(gpu-time shader)` before its run: the GPU's own
 clock answers `(app-timed shader ms)`, where the GPU tells time.
 
+### On the GPU, by what an optimizer did to the tree's shaders
+
+Measured on 2026-12-04, in instructions and not in time: the 59
+shaders of the tree as the compiler writes them in SPIR-V, 47,000
+instructions, were given to `spirv-opt`, a kind of pass at a time, to
+see what it would take out. What it took, and what that says to
+whoever writes a shader:
+
+- **Write plainly: `let`, small functions, blocks.** 41% of the
+  instructions are loads and stores of variables, which is how every
+  `let` and every `inline` function's operand is written. An optimizer
+  makes them all values again, and so does a GPU's own compiler: they
+  cost bytes, and no time. Nothing is gained by writing a shader with
+  fewer names.
+- **What is left for the writer is small**: once those were out, 2.5%
+  of the instructions were numbers that could be worked out ahead, and
+  1.2% the same thing worked out twice. The 2D shader lost 17
+  instructions of 797. So the tricks below are for the inner loop of
+  a shader that is run for every pixel or cell, and nowhere else.
+- **Multiply by a number written out, and don't divide by one.** `(*
+  x 0.2)` for `(/ x 5.0)`: the optimizer made 21 of the 38 divisions
+  in the flock's steering so, and 86 across the tree. A GPU's compiler may
+  do the same, and the CPU's never does: a division there is several
+  multiplies' time. The last bit may differ: where the CPU and the GPU
+  must agree to the bit (`tests/twin.schwa`), write it one way for
+  both.
+- **Read a word of a memory once, into a `let`.** Every load and
+  store finds its word from an address in bytes: a shift, and where
+  the word is, before the load itself; one more of a memory that is
+  `own` or `group`, whose word is kept within the memory. In the
+  sand's falling, 82 of 929 instructions were repeats, most of them
+  the same word found again. A layout's field read twice is found
+  twice.
+- **Keep a shader memory's fields whole words**, `i32` and `f32`. A
+  word read is three instructions; a byte read (`u8`, `i32.load8_u`)
+  is seven, and a byte written a dozen, its word read, changed and
+  written back: two cells that write neighbouring bytes of one word
+  at once lose one of them. Pack small numbers into a word yourself,
+  with one load and shifts, where a cell owns the word.
+- **Take a lane once.** `(lane v 0)` twice is two instructions; so is
+  the same index, `(+ x (* y w))`, worked out at each use. Bind it.
+- **`(i32 x)` of a float is two instructions on a GPU**: it is kept
+  within an `i32`'s range first, as on the CPU. `(i32.trunc_f32_s x)`
+  is one in SPIR-V, and is for a float that is known to fit: out of
+  range it is any number there, and stops the CPU. (In WGSL both are
+  kept within.) There were 133 in the tree.
+- **A shift by a number written out is one instruction**; by a
+  variable two, its count being kept to five bits first. A turn
+  (`rotl`) is three, and six by a variable.
+- **`/u` and `rem-u` are four instructions in SPIR-V**, casts about
+  one, where `/` and `rem` are one. A compare without a sign (`<u`)
+  costs nothing more than one with.
+- **Leave a loop from where it is.** A `br`, or a `return` in a
+  function that is written out, that leaves more than one block at
+  once sets a variable, which every block on the way out then tests.
+  One function of the tree's 268 does it. An `if` about the rest of a
+  loop's body is cheaper than a jump out of the middle of two blocks.
+- **A block that nothing jumps out of costs nothing**: it is written
+  as its code alone, in both languages (756 of the tree's 806 blocks).
+  A `for` or a `while` is one loop.
+
 - **Use the GPU's own functions.** `dot3`, `cross3`, `length3`, `unit3`
   and the `shader-` names are one built-in each in the shader; the
   same written lane by lane is as many operations as it looks.
@@ -672,4 +755,6 @@ clock answers `(app-timed shader ms)`, where the GPU tells time.
   two to each other as `tests/twin.schwa` does.
 - A shader's text is long, every value a `let`: the GPU's compiler
   folds that. Read it with `tools/wgsl.mjs` when a shader misbehaves;
-  a GPU's refusal is in the browser's log.
+  a GPU's refusal is in the browser's log. Its SPIR-V is read with
+  `spirv-dis`, and asked of with `spirv-val` (`tests/spirv.mjs` takes
+  a module's section apart).

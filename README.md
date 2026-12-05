@@ -130,11 +130,11 @@ unpacked where [host/README.md](host/README.md) says:
 out/ggg tailwind
 ```
 
-The same program is made on Vulkan itself too, with no compiler of
-WGSL in it: 159 kilobytes where the other is 18 megabytes. A module's
-shaders are made SPIR-V for it as the module is built, by a tool, and
-the compiler in schwa is as it was. It runs all the demos, but in the
-console what a session draws:
+The same program is made on Vulkan itself too, with no compiler of a
+shading language in it: 159 kilobytes where the other is 18 megabytes.
+The compiler in schwa writes a module's shaders in SPIR-V for it, as
+it writes them in WGSL for a browser. It runs all the demos, the
+console and what its session draws among them:
 
 ```bash
 ./build spirv
@@ -1521,18 +1521,27 @@ rest of the language, briefly.
   through a value is a choice in a shader, among the functions whose
   value something took, since a GPU has no table.
 - **The language is the host's.** A browser's GPU takes WGSL, and
-  another's takes another: the compiler writes the shaders in the one
+  Vulkan takes SPIR-V: the compiler writes the shaders in the ones
   that it is told, `schwac file.schwa out.wasm wgsl`, as `./build`
-  tells it, and puts them beside the module's code, in a section named
-  for the language. A host looks for the section it takes before it
-  makes an instance, and turns away a module that draws and has none.
-  Built for no host, a module has no shader in it, and is otherwise the
-  same. A module with a compiler in it asks its host, `(gpu-shading)`,
-  and its session's shaders are written in that and sent with the
-  session's first pieces.
-- WGSL is the one language so far. The text is plain and long: every
-  value a `let` of its own, in the order it is worked out, and a block
-  a loop that is left at its end.
+  tells it, or `spirv`, or `wgsl+spirv` for both, and puts them beside
+  the module's code, each language's in a section named for it. A host
+  looks for the section it takes before it makes an instance, and
+  turns away a module that draws and has none. Built for no host, a
+  module has no shader in it, and is otherwise the same. A module with
+  a compiler in it asks its host, `(gpu-shading)`, and its session's
+  shaders are written in that and sent with the session's first
+  pieces; it has the writers of the languages that it was itself built
+  for, which `(built-for? spirv)` asks as it is built.
+- **A language is a file.** `schwa/shade.schwa` goes through a
+  shader's code once: it knows what a shader may have, refuses the
+  rest by name, and writes nothing. For each thing that the code
+  comes to it asks the language in hand, a record of functions:
+  `schwa/wgsl.schwa` writes text, plain and long, every value a `let`
+  of its own in the order it is worked out; `schwa/spirv.schwa` writes
+  SPIR-V's words, a number for each value, with no name in it. Another
+  language is another such file. A block that nothing jumps out of is
+  its code alone in both, and one that something does is a loop that
+  is left at its end.
 - **Atomic instructions.** The cells of a run go at once, and two that
   write one word leave it as either pleases. A shader that computes has
   WebAssembly's atomic instructions for that, on a shader's memory as
@@ -1921,8 +1930,10 @@ changes, so that schwa can keep up.
 
 - Text is ASCII only, and from the browser's fonts.
 - No clips, turns or images yet; one shader variant draws everything.
-- A shader is written in WGSL only, for a browser: there is no SPIR-V
-  or MSL yet, and no host that would take them. A buffer and a texture
+- A shader is written in WGSL, for a browser, and in SPIR-V, for
+  Vulkan; there is no MSL yet, for a Mac. In SPIR-V each instruction
+  alone is not yet tried on a GPU, as it is in WGSL: only what the
+  apps and four of the tests use. A buffer and a texture
   are the module's to give back. A paint and a run have four numbers
   each to tell them by, and a buffer for more. What a GPU does that a
   shader in schwa can't say yet is in `SHADERS.md`, under Owed: floats

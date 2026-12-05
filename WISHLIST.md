@@ -154,6 +154,34 @@ then. No mistake has come of it.
 
 Considered: nothing yet. A layout says a row's types already.
 
+## A shader memory's word by its number
+
+A memory is bytes, and an address counts them; a GPU's buffer is words
+of 32 bits, and has no bytes. So every load and store of a shader's
+finds its word of an address, a shift by two, in the shader as it
+runs; and most addresses were made by the opposite shift a line
+before, `(shl i 2)`, or by a layout's field at a place in bytes. A
+compiler after ours can't take the pair out: `(i << 2) >> 2` is `i`
+only for an `i` below a quarter of what an `i32` holds, which it does
+not know.
+
+Where, as of 2026-12-04: every load and store of a shader memory in
+the tree. The 59 shaders have 752 such shifts as they are written in
+SPIR-V, of 47,000 instructions, and as many again in WGSL.
+`spirv-opt` took out 250 of them, where the
+address was a number written out or the two shifts were plainly a
+pair. `ggg/gfx.schwa` (a record's fields, in `rec-pixel` and what it
+calls), `apps/boids.schwa` (a bird's floats, the cells' lists),
+`apps/sand.schwa` (a cell, its neighbours).
+
+What it costs today: an instruction for each word that a shader goes
+to, two with the shift that made the address. No mistake has come of
+it; the CPU, whose memory is bytes, pays nothing.
+
+Considered: nothing yet. A load by a word's number would be a second
+way to say an address, for shader memories only, and a layout's fields
+would need to be said in words too.
+
 ## A contract said once
 
 A hook says its types, and each `impl` says them again. On 2026-12-03

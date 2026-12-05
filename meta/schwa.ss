@@ -3770,6 +3770,22 @@
     (schwa-error "shading?: only a function's code asks it"))
   (make-node 0 'lit))
 
+;; (built-for? name) is whether the module is built for a target: wasm,
+;; which every module is, or a language that its shaders are written
+;; in. This compiler writes no shader, and to it only wasm is so; the
+;; compiler in schwa is told the others (schwa/schwac.schwa).
+(define-special (built-for? form vars hint)
+  (unless *cur-fn*
+    (schwa-error "built-for?: only a function's code asks it"))
+  (unless (and (= (length form) 2) (id? (cadr form)))
+    (schwa-error "built-for?: it is (built-for? name), of a target"))
+  (case (id-name (cadr form))
+    [(wasm) (make-node 1 'lit)]
+    [(wgsl spirv) (make-node 0 'lit)]
+    [else
+     (schwa-error "built-for?: ~a is no target that schwa knows"
+                  (id-name (cadr form)))]))
+
 ;; A layout's field's operator -> where the field is in its record.
 (define *field-offsets* (make-eq-hashtable))
 

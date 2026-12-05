@@ -1,22 +1,31 @@
-// tools/spirv.mjs - makes of a built module one for a host whose GPU takes
-// SPIR-V, and has no compiler of WGSL in it:
+// tools/spirv.mjs - makes of a module's WGSL the SPIR-V that tint writes
+// of it, tint being the compiler of WGSL that Dawn has:
 //
-//   node tools/spirv.mjs out/tailwind.wasm out/spirv/tailwind.wasm
+//   node tools/spirv.mjs out/tailwind.wasm out/tint/tailwind.wasm
 //
-// The compiler writes a module's shaders in WGSL, in a section named
-// "wgsl", and in nothing else. This turns each into SPIR-V with tint,
-// the compiler of WGSL that Dawn has, as a tool: so it is done as a
-// module is built, on the machine that builds, and the compiler in
-// schwa is no larger for it. The module that comes out has a section
-// named "spirv" in place of "wgsl", and is otherwise the same bytes.
+// The compiler writes SPIR-V itself (schwa/spirv.schwa; `./build spirv`,
+// or a module built for `spirv`), and nothing is built by this any
+// more. It is kept to hold the compiler's SPIR-V to: the same shaders
+// by another hand, to run on the same GPU and to measure against
+// (tests/spirv.mjs). The module that comes out has a section named
+// "spirv" in place of "wgsl", and is otherwise the same bytes.
 //
-// What the section has, for each shader in turn:
+// One thing of tint's is not for a host of ours: a fragment function
+// that writes its pixel's depth has it kept between two numbers that
+// tint expects of its host as push constants, which Dawn gives and the
+// host on Vulkan does not. So a depth that such a module writes is 0
+// there, where the compiler's own writes the depth as it is.
+//
+// What the section has, for each shader in turn (schwa/spirv.schwa
+// says the same):
 //   - a word, and so many bytes of text: the lines of the shader's WGSL
 //     that say something to its host, each "//! ...", as they were;
 //   - a word, how many stages it has; and for each stage a word that
 //     says which (0 a vertex function, "vs"; 1 a fragment's, "fs"; 2
 //     one that computes, "cs"), a word, and so many bytes of SPIR-V,
-//     with the stage's function named as it was.
+//     with the stage's function named as it was. Tint writes a module
+//     for each stage; the compiler writes one for both, and gives the
+//     second stage no bytes.
 // Words are of four bytes, the low one first.
 //
 // TINT says where tint is; if it is not set, it is the one that the

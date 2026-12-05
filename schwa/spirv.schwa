@@ -1,0 +1,2630 @@
+;;; schwa/spirv.schwa — a shader written in SPIR-V, the shading language
+;;; of Vulkan, which is no text: a module of words of 32 bits, an
+;;; instruction after another. One of the targets of schwa/shade.schwa,
+;;; which goes through a shader's code and asks this for each thing to
+;;; be written. A compiler whose top file imports this, and says
+;;; (spirv-target!) as it starts, writes SPIR-V.
+;;;
+;;; What it writes is plain, as the code is: an instruction for an
+;;; instruction where the language has one, and no more.
+;;;   - A value is known by its number, an id, which SPIR-V gives every
+;;;     result once. A variable is a place of the function's that is
+;;;     loaded and stored (OpVariable): nothing here works out where a
+;;;     value comes from by two ways (OpPhi), which is the reader's to
+;;;     do.
+;;;   - A whole number is an int. SPIR-V's sums, products, shifts and
+;;;     bits ask nothing of a number's sign, as wasm's do not: so there
+;;;     is none of the casting to and fro that WGSL wants, and what is
+;;;     without a sign is so by the instruction (OpUDiv, OpULessThan).
+;;;   - A shader's memory is an array of int, read and written by
+;;;     words. A word past the end of a buffer is the device's to keep
+;;;     harmless, which a host asks of it (robustBufferAccess); a word
+;;;     of a memory that a run has to itself, or a group shares, is
+;;;     kept within it here, since nothing else would.
+;;;   - A block that something jumps out of is a loop that is left at
+;;;     its end, as shade.schwa has it, and a far jump is `go`; one that
+;;;     nothing jumps out of is its code alone.
+;;;   - Nothing is named: a name is of no use to a GPU.
+;;;
+;;; A shader is one module, with both its stages in it where it draws.
+;;; In a module of wasm it is in the section "spirv", for each shader
+;;; in turn: a word, and so many bytes of the lines that its host reads
+;;; ("//! ...", which shade.schwa writes); a word, how many stages; and
+;;; for each stage a word that says which (0 a vertex function, "vs"; 1
+;;; a fragment's, "fs"; 2 one that computes, "cs"), a word, and so many
+;;; bytes of SPIR-V: none, where the stage is in the module of the
+;;; stage before it. Words are of four bytes, the low one first.
+;;; (tools/spirv.mjs writes the same of a module's WGSL, with tint: a
+;;; module for each stage.)
+
+(library (schwa spirv)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
+          (schwa fail) (schwa forms) (schwa words) (schwa instrs)
+          (schwa wasm) (schwa defs) (schwa shade))
+  (export spirv-target!))
+
+;;; ---------------------------------------------------------------- numbers
+;;; SPIR-V's own numbers: its instructions, and what some of them are
+;;; told by number.
+
+(consts 11 sp-ext-import sp-ext)
+(consts 14 sp-memory-model sp-entry-point sp-execution-mode sp-capability)
+(consts 19 sp-type-void sp-type-bool sp-type-int sp-type-float
+        sp-type-vector sp-type-matrix sp-type-image sp-type-sampler
+        sp-type-sampled sp-type-array sp-type-run sp-type-struct)
+(consts 32 sp-type-pointer sp-type-function)
+(consts 41 sp-true sp-false sp-constant sp-composite)
+(const sp-null 46)
+(consts 54 sp-function sp-parameter sp-function-end sp-call)
+(const sp-variable 59)
+(consts 61 sp-load sp-store)
+(const sp-access 65)
+(const sp-array-length 68)
+(consts 71 sp-decorate sp-member-decorate)
+(consts 79 sp-shuffle sp-construct sp-extract sp-insert)
+(consts 86 sp-sampled-image sp-sample sp-sample-lod sp-sample-dref
+        sp-sample-dref-lod)
+(consts 95 sp-fetch sp-gather sp-dref-gather sp-image-read sp-image-write)
+(consts 103 sp-size-lod sp-size)
+(consts 106 sp-levels sp-samples)
+(consts 109 sp-f-to-u sp-f-to-s sp-s-to-f sp-u-to-f)
+(const sp-quantize 116)
+(const sp-bitcast 124)
+(consts 126 sp-s-negate sp-f-negate sp-i-add sp-f-add sp-i-sub sp-f-sub
+        sp-i-mul sp-f-mul sp-u-div sp-s-div sp-f-div sp-u-mod sp-s-rem)
+(const sp-dot 148)
+(consts 154 sp-any sp-all)
+(consts 164 sp-logical-equal sp-logical-differ sp-logical-or sp-logical-and
+        sp-logical-not sp-select sp-i-equal sp-i-differ sp-u-greater
+        sp-s-greater sp-u-greater-equal sp-s-greater-equal sp-u-less
+        sp-s-less sp-u-less-equal sp-s-less-equal sp-f-equal sp-f-equal-or
+        sp-f-differ sp-f-differ-or sp-f-less sp-f-less-or sp-f-greater
+        sp-f-greater-or sp-f-less-equal sp-f-less-equal-or
+        sp-f-greater-equal)
+(consts 194 sp-shift-right sp-shift-right-signed sp-shift-left sp-bit-or
+        sp-bit-xor sp-bit-and sp-not sp-field-insert sp-field-signed
+        sp-field-bare sp-bit-reverse sp-bit-count)
+(consts 207 sp-dpdx)
+(consts 224 sp-control-barrier)
+(consts 227 sp-atomic-load sp-atomic-store sp-atomic-exchange
+        sp-atomic-swap)
+(consts 234 sp-atomic-add sp-atomic-sub sp-atomic-s-min sp-atomic-u-min
+        sp-atomic-s-max sp-atomic-u-max sp-atomic-and sp-atomic-or
+        sp-atomic-xor)
+(consts 246 sp-loop-merge sp-selection-merge sp-label sp-branch
+        sp-branch-if sp-switch sp-kill sp-return sp-return-value
+        sp-unreachable)
+(consts 333 sp-group-elect sp-group-all sp-group-any)
+(consts 337 sp-group-broadcast sp-group-first sp-group-ballot)
+(consts 345 sp-group-shuffle sp-group-shuffle-xor sp-group-shuffle-up
+        sp-group-shuffle-down sp-group-i-add sp-group-f-add sp-group-i-mul
+        sp-group-f-mul sp-group-s-min sp-group-u-min sp-group-f-min
+        sp-group-s-max sp-group-u-max sp-group-f-max sp-group-and
+        sp-group-or sp-group-xor)
+(consts 365 sp-quad-broadcast sp-quad-swap)
+
+;; Where a variable is kept.
+(consts 0 in-constant in-input in-uniform in-output in-workgroup)
+(consts 6 in-private in-function)
+(const in-buffer 12)
+
+;; What a thing is said to be besides its type.
+(const says-block 2)
+(const says-stride 6)
+(const says-builtin 11)
+(consts 13 says-no-perspective says-flat)
+(consts 16 says-centroid says-sample)
+(consts 24 says-unwritten says-unread)
+(consts 30 says-location says-component says-index says-binding says-set
+        says-offset)
+
+;; The functions of GLSL.std.450, which a module has by importing them.
+(consts 2 gl-round-even gl-trunc gl-f-abs gl-s-abs gl-f-sign gl-s-sign
+        gl-floor gl-ceil gl-fract gl-radians gl-degrees gl-sin gl-cos
+        gl-tan gl-asin gl-acos gl-atan gl-sinh gl-cosh gl-tanh gl-asinh
+        gl-acosh gl-atanh gl-atan2 gl-pow gl-exp gl-log gl-exp2 gl-log2
+        gl-sqrt gl-inverse-sqrt)
+(consts 36 gl-modf gl-f-min gl-u-min gl-s-min gl-f-max gl-u-max gl-s-max
+        gl-f-clamp gl-u-clamp gl-s-clamp gl-f-mix)
+(consts 48 gl-step gl-smoothstep gl-fma)
+(consts 52 gl-frexp gl-ldexp gl-pack-snorm-4x8 gl-pack-unorm-4x8
+        gl-pack-snorm-2x16 gl-pack-unorm-2x16 gl-pack-half-2x16)
+(consts 60 gl-unpack-snorm-2x16 gl-unpack-unorm-2x16 gl-unpack-half-2x16
+        gl-unpack-snorm-4x8 gl-unpack-unorm-4x8)
+(consts 66 gl-length gl-distance gl-cross gl-normalize gl-face-forward
+        gl-reflect gl-refract gl-low-bit gl-s-high-bit gl-u-high-bit)
+(consts 79 gl-n-min gl-n-max gl-n-clamp)
+
+;;; ---------------------------------------------------------------- words
+;;; A module is written in parts, each a row of words, which are put
+;;; one after another when the shader is whole: what the module asks of
+;;; its GPU; what is said of its things besides their types; its types,
+;;; the numbers written out in it, and its variables; and its
+;;; functions. A function in hand has its variables apart from its
+;;; code, since they all come first in it.
+
+(var caps i32 0)                        ; what is asked, a number each
+(var decos i32 0)
+(var globals i32 0)
+(var code i32 0)
+(var fvars i32 0)
+(var body i32 0)
+(var ids i32 1)                         ; the last id given; 1 is the
+                                        ; functions of GLSL.std.450
+
+(func (new-id) -> i32
+  (inc! ids)
+  ids)
+
+;; An instruction of so many operands, into a row.
+(func (put-0 [b i32] [op i32])
+  (vec-push-i32! b (bit-or op (shl 1 16))))
+
+(func (put-1 [b i32] [op i32] [x i32])
+  (vec-push-i32! b (bit-or op (shl 2 16)))
+  (vec-push-i32! b x))
+
+(func (put-2 [b i32] [op i32] [x i32] [y i32])
+  (vec-push-i32! b (bit-or op (shl 3 16)))
+  (vec-push-i32! b x)
+  (vec-push-i32! b y))
+
+(func (put-3 [b i32] [op i32] [x i32] [y i32] [z i32])
+  (vec-push-i32! b (bit-or op (shl 4 16)))
+  (vec-push-i32! b x)
+  (vec-push-i32! b y)
+  (vec-push-i32! b z))
+
+(func (put-4 [b i32] [op i32] [x i32] [y i32] [z i32] [u i32])
+  (put-3 b (+ op (shl 1 16)) x y z)
+  (vec-push-i32! b u))
+
+(func (put-5 [b i32] [op i32] [x i32] [y i32] [z i32] [u i32] [v i32])
+  (put-4 b (+ op (shl 1 16)) x y z u)
+  (vec-push-i32! b v))
+
+(func (put-6 [b i32] [op i32] [x i32] [y i32] [z i32] [u i32] [v i32]
+             [t i32])
+  (put-5 b (+ op (shl 1 16)) x y z u v)
+  (vec-push-i32! b t))
+
+;; The first word of an instruction of so many operands, which follow.
+(func (put-head [b i32] [op i32] [operands i32])
+  (vec-push-i32! b (bit-or op (shl (+ operands 1) 16))))
+
+;; The words of one row after those of another.
+(func (put-all [b i32] [from i32])
+  (for (k 0 (vec-count from))
+    (vec-push-i32! b (vec-i32 from k))))
+
+;; How many words a string is, with the zero that ends it; and the
+;; string as those words.
+(func (string-words [s i32]) -> i32
+  (+ (shr-u (str-len s) 2) 1))
+
+(func (put-string [b i32] [s i32])
+  (for (k 0 (string-words s))
+    (let ([word 0])
+      (for (j 0 4)
+        (when (< (+ (shl k 2) j) (str-len s))
+          (set! word (bit-or word (shl (str-byte s (+ (shl k 2) j))
+                                       (shl j 3))))))
+      (vec-push-i32! b word))))
+
+(func (ask! [cap i32])
+  (for (k 0 (vec-count caps))
+    (when (= (vec-i32 caps k) cap) (return)))
+  (vec-push-i32! caps cap))
+
+;;; ---------------------------------------------------------------- types
+;;; A type is written once, and found again by what it is: five words
+;;; each, a kind, three that say which of the kind, and its id.
+
+(var types i32 0)
+(consts 1 ty-void ty-bool ty-int ty-uint ty-float ty-vec ty-ptr ty-run
+        ty-array ty-block ty-image ty-sampler ty-sampled)
+
+(func (type-of [kind i32] [a i32] [b i32] [c i32]) -> i32
+  (for (k 0 (vec-count types))
+    (let ([e (vec-at types k)])
+      (when (and (= (i32.load e) kind) (= (i32.load offset=4 e) a)
+                 (= (i32.load offset=8 e) b) (= (i32.load offset=12 e) c))
+        (return (i32.load offset=16 e)))))
+  ;; what it is made of first, which may be a type or a number
+  (let ([length (if (= kind ty-array) (number-of (type-of ty-int 0 0 0) b)
+                    0)]
+        [id (new-id)]
+        [e (vec-push! types)])
+    (i32.store e kind)
+    (i32.store offset=4 e a)
+    (i32.store offset=8 e b)
+    (i32.store offset=12 e c)
+    (i32.store offset=16 e id)
+    (case kind
+      [(ty-void) (put-1 globals sp-type-void id)]
+      [(ty-bool) (put-1 globals sp-type-bool id)]
+      [(ty-int) (put-3 globals sp-type-int id 32 1)]
+      [(ty-uint) (put-3 globals sp-type-int id 32 0)]
+      [(ty-float) (put-2 globals sp-type-float id 32)]
+      ;; so many of a type
+      [(ty-vec) (put-3 globals sp-type-vector id a b)]
+      ;; where a thing of a type is, kept in a way
+      [(ty-ptr) (put-3 globals sp-type-pointer id a b)]
+      ;; things of a type in a row, as many as there turn out to be,
+      ;; and so many: each so many bytes after the one before, if that
+      ;; is said (of a buffer's it is to be)
+      [(ty-run)
+       (put-2 globals sp-type-run id a)
+       (put-3 decos sp-decorate id says-stride b)]
+      [(ty-array)
+       (put-3 globals sp-type-array id a length)
+       (when c (put-3 decos sp-decorate id says-stride c))]
+      ;; a buffer's contents: one thing, at its start
+      [(ty-block)
+       (put-2 globals sp-type-struct id a)
+       (put-2 decos sp-decorate id says-block)
+       (put-4 decos sp-member-decorate id 0 says-offset 0)]
+      ;; a texture, as its words say (image-type); how one is sampled;
+      ;; and the two together
+      [(ty-image)
+       (put-head globals sp-type-image 8)
+       (vec-push-i32! globals id)
+       (vec-push-i32! globals a)
+       (vec-push-i32! globals (bit-and b 15))
+       (vec-push-i32! globals 0)
+       (vec-push-i32! globals (bit-and (shr-u b 4) 1))
+       (vec-push-i32! globals (bit-and (shr-u b 5) 1))
+       (vec-push-i32! globals (bit-and (shr-u b 6) 3))
+       (vec-push-i32! globals c)]
+      [(ty-sampler) (put-1 globals sp-type-sampler id)]
+      [else (put-2 globals sp-type-sampled id a)])
+    id))
+
+(func (void-type) -> i32 (type-of ty-void 0 0 0))
+(func (bool-type) -> i32 (type-of ty-bool 0 0 0))
+(func (int-type) -> i32 (type-of ty-int 0 0 0))
+(func (uint-type) -> i32 (type-of ty-uint 0 0 0))
+(func (float-type) -> i32 (type-of ty-float 0 0 0))
+
+;; So many of a type: the type itself, of one.
+(func (vector [of i32] [n i32]) -> i32
+  (if (= n 1) of (type-of ty-vec of n 0)))
+
+(func (ints [n i32]) -> i32 (vector (int-type) n))
+(func (uints [n i32]) -> i32 (vector (uint-type) n))
+(func (floats [n i32]) -> i32 (vector (float-type) n))
+(func (bools [n i32]) -> i32 (vector (bool-type) n))
+
+(func (pointer [how i32] [to i32]) -> i32
+  (type-of ty-ptr how to 0))
+
+;; SPIR-V's type for a type of a shader's.
+(func (ty [t i32]) -> i32
+  (case t
+    [(t-i32) (int-type)]
+    [(t-f32) (float-type)]
+    [(t-f32x2) (floats 2)]
+    [(t-f32x3) (floats 3)]
+    [(t-f32x4) (floats 4)]
+    [(t-i32x2) (ints 2)]
+    [(t-i32x3) (ints 3)]
+    [(t-i32x4) (ints 4)]
+    [else (not-a-type t)]))
+
+;; A type that is several others in turn: what a function returns of
+;; several values, and a function's own type, which is what it returns
+;; and then what it takes. Four words each: whether it is a function's,
+;; how many types, where they are, and its id.
+(var lists i32 0)
+
+(func (list-type [function i32] [n i32] [of i32]) -> i32
+  (for (k 0 (vec-count lists))
+    (let ([e (vec-at lists k)]
+          [same (and (= (i32.load (vec-at lists k)) function)
+                     (= (i32.load offset=4 (vec-at lists k)) n))])
+      (when same
+        (for (j 0 n)
+          (unless (= (i32.load (+ (i32.load offset=8 e) (shl j 2)))
+                     (i32.load (+ of (shl j 2))))
+            (set! same 0)))
+        (when same (return (i32.load offset=12 e))))))
+  (let ([id (new-id)]
+        [kept (mem-alloc c-who (max 4 (shl n 2)))]
+        [e (vec-push! lists)])
+    (memory.copy kept of (shl n 2))
+    (i32.store e function)
+    (i32.store offset=4 e n)
+    (i32.store offset=8 e kept)
+    (i32.store offset=12 e id)
+    (put-head globals (if function sp-type-function sp-type-struct) (+ n 1))
+    (vec-push-i32! globals id)
+    (for (j 0 n)
+      (vec-push-i32! globals (i32.load (+ of (shl j 2)))))
+    id))
+
+;;; ---------------------------------------------------------------- numbers
+;;; A number written out is written once, and found again by its type
+;;; and its bits: three words each, with its id. And so is a vector of
+;;; such: seven words, its type, how many lanes, their ids, and its
+;;; id; a vector of no lanes here is all zeros of its type.
+
+(var numbers i32 0)
+(var vectors i32 0)
+
+(func (number-of [type i32] [bits i32]) -> i32
+  (for (k 0 (vec-count numbers))
+    (let ([e (vec-at numbers k)])
+      (when (and (= (i32.load e) type) (= (i32.load offset=4 e) bits))
+        (return (i32.load offset=8 e)))))
+  (let ([id (new-id)]
+        [e (vec-push! numbers)])
+    (i32.store e type)
+    (i32.store offset=4 e bits)
+    (i32.store offset=8 e id)
+    (put-3 globals sp-constant type id bits)
+    id))
+
+(func (int-of [n i32]) -> i32 (number-of (int-type) n))
+(func (uint-of [n i32]) -> i32 (number-of (uint-type) n))
+(func (float-of [bits i32]) -> i32 (number-of (float-type) bits))
+
+;; Whether an id is a whole number that is written out, and the number.
+(func (number? [id i32]) -> i32
+  (for (k 0 (vec-count numbers))
+    (when (= (i32.load offset=8 (vec-at numbers k)) id) (return 1)))
+  0)
+
+(func (number-at [id i32]) -> i32
+  (for (k 0 (vec-count numbers))
+    (when (= (i32.load offset=8 (vec-at numbers k)) id)
+      (return (i32.load offset=4 (vec-at numbers k)))))
+  0)
+
+;; A vector of n lanes, by their ids; with n of 0, it is all zeros of
+;; the type.
+(func (vector-of [type i32] [n i32] [a i32] [b i32] [c i32] [d i32])
+  -> i32
+  (when (and (> n 0) (< n 4)) (set! d 0))
+  (when (and (> n 0) (< n 3)) (set! c 0))
+  (for (k 0 (vec-count vectors))
+    (let ([e (vec-at vectors k)])
+      (when (and (= (i32.load e) type) (= (i32.load offset=4 e) n)
+                 (= (i32.load offset=8 e) a) (= (i32.load offset=12 e) b)
+                 (= (i32.load offset=16 e) c) (= (i32.load offset=20 e) d))
+        (return (i32.load offset=24 e)))))
+  (let ([id (new-id)]
+        [e (vec-push! vectors)])
+    (i32.store e type)
+    (i32.store offset=4 e n)
+    (i32.store offset=8 e a)
+    (i32.store offset=12 e b)
+    (i32.store offset=16 e c)
+    (i32.store offset=20 e d)
+    (i32.store offset=24 e id)
+    (cond
+      [(> n 0)
+       (put-head globals sp-composite (+ n 2))
+       (vec-push-i32! globals type)
+       (vec-push-i32! globals id)
+       (vec-push-i32! globals a)
+       (when (> n 1) (vec-push-i32! globals b))
+       (when (> n 2) (vec-push-i32! globals c))
+       (when (> n 3) (vec-push-i32! globals d))]
+      [else (put-2 globals sp-null type id)])
+    id))
+
+;; Whether an id is a vector that is written out.
+(func (vector? [id i32]) -> i32
+  (for (k 0 (vec-count vectors))
+    (when (= (i32.load offset=24 (vec-at vectors k)) id) (return 1)))
+  0)
+
+(func (zero-of [type i32]) -> i32 (vector-of type 0 0 0 0 0))
+
+;; So many lanes of one number that is written out.
+(func (all-of [type i32] [n i32] [one i32]) -> i32
+  (if (= n 1) one (vector-of type n one one one one)))
+
+;;; ---------------------------------------------------------------- code
+;;; A function's code is blocks, each begun by a label and ended by a
+;;; jump or a return. What is written after a block's end, and before
+;;; another is begun, can't be come to: it is given a block of its own,
+;;; which nothing jumps to.
+
+(var open i32 0)                        ; a block is begun, and not ended
+
+;; What is around the code being written, the innermost last: a loop,
+;; with where it is left to and where it goes round by; an `if`, with
+;; where in the code its other way is still to be said; and a switch,
+;; with where its ways are to be written once they are all known.
+(layout construct
+  [kind i32] [merge i32] [round i32] [at i32] [default i32] [ways i32]
+  [next i32] [next-default i32] [head i32])
+(consts 1 con-loop con-if con-switch)
+
+(var cons i32 0)
+
+
+(func (label! [id i32])
+  (put-1 body sp-label id)
+  (set! open 1))
+
+(func (open!)
+  (unless open (label! (new-id))))
+
+;; An instruction that leaves a value, of a type: its id is returned.
+(func (r1 [op i32] [type i32] [a i32]) -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-3 body op type id a)
+    id))
+
+(func (r2 [op i32] [type i32] [a i32] [b i32]) -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-4 body op type id a b)
+    id))
+
+(func (r3 [op i32] [type i32] [a i32] [b i32] [c i32]) -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-5 body op type id a b c)
+    id))
+
+(func (r4 [op i32] [type i32] [a i32] [b i32] [c i32] [d i32]) -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-6 body op type id a b c d)
+    id))
+
+;; One that leaves none.
+(func (s2 [op i32] [a i32] [b i32])
+  (open!)
+  (put-2 body op a b))
+
+(func (s3 [op i32] [a i32] [b i32] [c i32])
+  (open!)
+  (put-3 body op a b c))
+
+(func (s4 [op i32] [a i32] [b i32] [c i32] [d i32])
+  (open!)
+  (put-4 body op a b c d))
+
+;; And those that end a block: a jump, a jump one of two ways, and a
+;; return and the like.
+(func (jump! [to i32])
+  (open!)
+  (put-1 body sp-branch to)
+  (set! open 0))
+
+(func (jump-if! [test i32] [so i32] [not-so i32])
+  (open!)
+  (put-3 body sp-branch-if test so not-so)
+  (set! open 0))
+
+(func (leave! [op i32])
+  (open!)
+  (put-0 body op)
+  (set! open 0))
+
+;; A function of GLSL.std.450, of one operand, of two and of three.
+(func (g1 [which i32] [type i32] [a i32]) -> i32
+  (r3 sp-ext type 1 which a))
+
+(func (g2 [which i32] [type i32] [a i32] [b i32]) -> i32
+  (r4 sp-ext type 1 which a b))
+
+(func (g3 [which i32] [type i32] [a i32] [b i32] [c i32]) -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-head body sp-ext 7)
+    (vec-push-i32! body type)
+    (vec-push-i32! body id)
+    (vec-push-i32! body 1)
+    (vec-push-i32! body which)
+    (vec-push-i32! body a)
+    (vec-push-i32! body b)
+    (vec-push-i32! body c)
+    id))
+
+(func (load [type i32] [from i32]) -> i32
+  (r1 sp-load type from))
+
+(func (store! [to i32] [value i32])
+  (s2 sp-store to value))
+
+;; A value's bits as another type.
+(func (cast [type i32] [value i32]) -> i32
+  (r1 sp-bitcast type value))
+
+;; A vector of n lanes, each the one value.
+(func (splat [type i32] [n i32] [value i32]) -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-head body sp-construct (+ n 2))
+    (vec-push-i32! body type)
+    (vec-push-i32! body id)
+    (for (k 0 n)
+      (vec-push-i32! body value))
+    id))
+
+;;; ---------------------------------------------------------------- functions
+
+(var fn-now i32 0)                      ; the function being written
+(var number-now i32 0)                  ; and its number
+(var fn-ids i32 0)                      ; a function's id, by its number
+(var local-ids i32 0)                   ; where each variable is kept
+(var param-ids i32 0)                   ; what the function is handed
+(var go-id i32 0)                       ; where `go` is kept, or 0
+
+(func (fn-id [number i32]) -> i32
+  (while (<= (vec-count fn-ids) number)
+    (vec-push-i32! fn-ids 0))
+  (when (= (vec-i32 fn-ids number) 0)
+    (set! (vec-i32 fn-ids number) (new-id)))
+  (vec-i32 fn-ids number))
+
+;; The type of what a function returns: nothing, a value, or several
+;; in turn.
+(func (result-type-of [f i32]) -> i32
+  (let ([(count types) (results-of f)]
+        [of (mem-alloc c-who (max 4 (shl count 2)))])
+    (cond
+      [(= count 0) (void-type)]
+      [(= count 1) (ty (i32.load types))]
+      [else
+       (for (k 0 count)
+         (i32.store (+ of (shl k 2)) (ty (i32.load (+ types (shl k 2))))))
+       (list-type 0 count of)])))
+
+;; A place of the function's for a value of a type, which is zero, or
+;; anything, until it is filled.
+(func (place [type i32] [zero i32]) -> i32
+  (let ([id (new-id)])
+    (if zero
+        (put-4 fvars sp-variable (pointer in-function type) id in-function
+               (zero-of type))
+        (put-3 fvars sp-variable (pointer in-function type) id in-function))
+    id))
+
+(func (fn-begin! [f i32] [number i32])
+  (let ([n (+ (fn.params f) (vec-count (fn.locals f)))])
+    (set! fn-now f)
+    (set! number-now number)
+    (set! fvars (vec-new c-who 4))
+    (set! body (vec-new c-who 4))
+    (set! cons (vec-new c-who (size-of construct)))
+    (set! go-id 0)
+    (set! open 1)
+    (set! local-ids (mem-alloc c-who (max 4 (shl n 2))))
+    (set! param-ids (mem-alloc c-who (max 4 (shl n 2))))
+    ;; a variable that the function is handed begins as that, and any
+    ;; other as zero
+    (for (k 0 n)
+      (i32.store (+ local-ids (shl k 2))
+                 (place (ty (local-type k)) (>= k (fn.params f)))))
+    (for (k 0 (fn.params f))
+      (i32.store (+ param-ids (shl k 2)) (new-id))
+      (store! (i32.load (+ local-ids (shl k 2)))
+              (i32.load (+ param-ids (shl k 2)))))))
+
+;; The function is put with those written: its head, what it is
+;; handed, its variables, and then its code.
+(func (fn-end! [f i32] [number i32] [jumps i32])
+  (let ([n (fn.params f)]
+        [of (mem-alloc c-who (max 4 (shl (+ (fn.params f) 1) 2)))])
+    ;; code that came to no end is none that is come to
+    (when open (leave! sp-unreachable))
+    (i32.store of (result-type-of f))
+    (for (k 0 n)
+      (i32.store (+ of (shl (+ k 1) 2)) (ty (local-type k))))
+    (put-4 code sp-function (result-type-of f) (fn-id number) 0
+           (list-type 1 (+ n 1) of))
+    (for (k 0 n)
+      (put-2 code sp-parameter (ty (local-type k))
+             (i32.load (+ param-ids (shl k 2)))))
+    (put-1 code sp-label (new-id))
+    (put-all code fvars)
+    (put-all code body)
+    (put-0 code sp-function-end)))
+
+(func (local-read [k i32]) -> i32
+  (load (ty (local-type k)) (i32.load (+ local-ids (shl k 2)))))
+
+(func (local-set! [k i32] [value i32])
+  (store! (i32.load (+ local-ids (shl k 2))) value))
+
+;; No variable is left lazily: one that is read is loaded there.
+(func (settled [value i32]) -> i32
+  value)
+
+;;; ---------------------------------------------------------------- values
+
+;; A truth as a number: 1 or 0, and of a vector all ones or zero in
+;; each lane. And a number as a truth: whether its bits are not all
+;; zero, lane by lane.
+(func (to-number [value i32] [type i32]) -> i32
+  (let ([n (count-of type)])
+    (if (= n 1)
+        (r3 sp-select (int-type) value (int-of 1) (int-of 0))
+        (r3 sp-select (ints n) value (all-of (ints n) n (int-of -1))
+            (zero-of (ints n))))))
+
+(func (to-truth [value i32] [type i32]) -> i32
+  (let ([n (count-of type)])
+    (r2 sp-i-differ (bools n)
+        (if (floats? type) (cast (ints n) value) value)
+        (if (= n 1) (int-of 0) (zero-of (ints n))))))
+
+(func (whole-of [n i32]) -> i32
+  (int-of n))
+
+(func (float-const [bits i32]) -> i32
+  (float-of bits))
+
+(func (lanes-of [t i32] [bytes i32]) -> i32
+  (let ([n (lanes-count t)]
+        [of (if (floats? t) (float-type) (int-type))])
+    (vector-of (ty t) n
+               (number-of of (i32.load bytes))
+               (number-of of (i32.load offset=4 bytes))
+               (if (> n 2) (number-of of (i32.load offset=8 bytes)) 0)
+               (if (> n 3) (number-of of (i32.load offset=12 bytes)) 0))))
+
+;;; ---------------------------------------------------------------- blocks
+
+(func (con-push! [kind i32] [merge i32]) -> i32
+  (let ([c (vec-push! cons)])
+    (memory.fill c 0 (size-of construct))
+    (set! (construct.kind c) kind)
+    (set! (construct.merge c) merge)
+    c))
+
+(func (con-top) -> i32
+  (vec-at cons (- (vec-count cons) 1)))
+
+(func (con-pop!)
+  (vec-shorten! cons (- (vec-count cons) 1)))
+
+;; The innermost loop or switch, which a break leaves; and the
+;; innermost loop.
+(func (con-left) -> i32
+  (for (k (- (vec-count cons) 1) -1 -1)
+    (unless (= (construct.kind (vec-at cons k)) con-if)
+      (return (vec-at cons k))))
+  (oops "a shader's code leaves a block that it is not in"))
+
+(func (var-new [type i32]) -> i32
+  (place (ty type) 0))
+
+(func (var-set! [at i32] [value i32])
+  (store! at value))
+
+(func (var-get [at i32] [type i32]) -> i32
+  (load (ty type) at))
+
+;; A loop's head is twelve words: a jump to it, its label, where it
+;; is left to and goes round by, a jump into it, and a label.
+(func (loop! [again i32])
+  (let ([head (new-id)]
+        [inside (new-id)]
+        [c (con-push! con-loop (new-id))])
+    (set! (construct.round c) (new-id))
+    (open!)
+    (set! (construct.at c) (vec-count body))
+    (jump! head)
+    (label! head)
+    (put-3 body sp-loop-merge (construct.merge c) (construct.round c) 0)
+    (jump! inside)
+    (label! inside)
+    ;; where the loop begins, for what goes round it
+    (set! (construct.head c) head)))
+
+;; The loop ends: its code comes to the end, and so leaves it, or
+;; doesn't. If nothing else was written that leaves it or goes round
+;; it, it is no loop: its head is taken back out of the code, and what
+;; was written in it is where it would be with no loop about it.
+(func (loop-end! [falls i32] [jumped i32])
+  (let ([c (con-top)]
+        [at (construct.at (con-top))])
+    (cond
+      [jumped
+       (when open (jump! (construct.merge c)))
+       (label! (construct.round c))
+       (jump! (construct.head c))
+       (label! (construct.merge c))]
+      [else
+       (memory.copy (vec-at body at) (+ (vec-at body at) 48)
+                    (shl (- (vec-count body) at 12) 2))
+       (vec-shorten! body (- (vec-count body) 12))])
+    (con-pop!)))
+
+(func (break!)
+  (jump! (construct.merge (con-left))))
+
+(func (continue!)
+  (jump! (construct.round (con-left))))
+
+(func (if! [test i32])
+  (let ([so (new-id)]
+        [c (con-push! con-if (new-id))])
+    (open!)
+    (put-2 body sp-selection-merge (construct.merge c) 0)
+    ;; the other way is the end, until an else says another
+    (set! (construct.at c) (+ (vec-count body) 3))
+    (jump-if! test so (construct.merge c))
+    (label! so)))
+
+(func (else!)
+  (let ([c (con-top)]
+        [other (new-id)])
+    (when open (jump! (construct.merge c)))
+    (set! (vec-i32 body (construct.at c)) other)
+    (label! other)))
+
+(func (if-end!)
+  (let ([c (con-top)])
+    (when open (jump! (construct.merge c)))
+    (label! (construct.merge c))
+    (con-pop!)))
+
+(func (switch! [index i32])
+  (let ([c (con-push! con-switch (new-id))])
+    (open!)
+    (put-2 body sp-selection-merge (construct.merge c) 0)
+    (set! (construct.at c) (vec-count body))
+    (put-2 body sp-switch index (construct.merge c))
+    (set! open 0)
+    (set! (construct.ways c) (vec-new c-who 4))
+    (set! (construct.next c) (vec-new c-who 4))))
+
+(func (case! [k i32])
+  (vec-push-i32! (construct.next (con-top)) k))
+
+(func (default!)
+  (set! (construct.next-default (con-top)) 1))
+
+;; A way begins: the numbers said since the last are its own.
+(func (clause!)
+  (let ([c (con-top)]
+        [here (new-id)])
+    (for (k 0 (vec-count (construct.next c)))
+      (vec-push-i32! (construct.ways c) (vec-i32 (construct.next c) k))
+      (vec-push-i32! (construct.ways c) here))
+    (vec-shorten! (construct.next c) 0)
+    (when (construct.next-default c)
+      (set! (construct.default c) here)
+      (set! (construct.next-default c) 0))
+    (label! here)))
+
+(func (clause-end!)
+  (when open (jump! (construct.merge (con-top)))))
+
+;; The switch's ways are written where it began, now that they are
+;; known: the code after it is moved along by as many words.
+(func (switch-end!)
+  (let ([c (con-top)]
+        [at (construct.at (con-top))]
+        [ways (construct.ways (con-top))]
+        [more (vec-count (construct.ways (con-top)))]
+        [was (vec-count body)])
+    (when open (jump! (construct.merge c)))
+    (set! was (vec-count body))
+    (for (k 0 more)
+      (vec-push-i32! body 0))
+    (when (> was (+ at 3))
+      (memory.copy (vec-at body (+ at 3 more)) (vec-at body (+ at 3))
+                   (shl (- was (+ at 3)) 2)))
+    (for (k 0 more)
+      (set! (vec-i32 body (+ at 3 k)) (vec-i32 ways k)))
+    (set! (vec-i32 body at) (bit-or sp-switch (shl (+ 3 more) 16)))
+    (when (construct.default c)
+      (set! (vec-i32 body (+ at 2)) (construct.default c)))
+    (label! (construct.merge c))
+    (con-pop!)))
+
+;;; A far jump: `go` says which block it is for, and each block between
+;;; is left in turn.
+
+(func (go-at) -> i32
+  (when (= go-id 0)
+    (set! go-id (place (int-type) 1)))
+  go-id)
+
+(func (go-set! [n i32])
+  (store! (go-at) (int-of n)))
+
+(func (go-leave! [n i32] [again i32])
+  (let ([so (new-id)]
+        [on (new-id)]
+        [is (r2 sp-i-equal (bool-type) (load (int-type) (go-at)) (int-of n))])
+    (put-2 body sp-selection-merge on 0)
+    (jump-if! is so on)
+    (label! so)
+    (store! (go-at) (int-of 0))
+    (if again (continue!) (break!))
+    (label! on)))
+
+(func (go-on!)
+  (if! (r2 sp-i-differ (bool-type) (load (int-type) (go-at)) (int-of 0))))
+
+;; Where the writing is: how long the function's code is and how many
+;; variables it has, whether a block is begun, how many blocks are
+;; around, and where `go` is.
+(func (mark-now) -> i32
+  (let ([m (mem-alloc c-who 20)])
+    (i32.store m (vec-count body))
+    (i32.store offset=4 m (vec-count fvars))
+    (i32.store offset=8 m open)
+    (i32.store offset=12 m (vec-count cons))
+    (i32.store offset=16 m go-id)
+    m))
+
+(func (rewind! [m i32])
+  (vec-shorten! body (i32.load m))
+  (vec-shorten! fvars (i32.load offset=4 m))
+  (set! open (i32.load offset=8 m))
+  (vec-shorten! cons (i32.load offset=12 m))
+  (set! go-id (i32.load offset=16 m)))
+
+;;; ---------------------------------------------------------------- calls
+
+(func (called [number i32] [args i32] [n i32] [count i32] [into i32])
+  -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-head body sp-call (+ n 3))
+    (vec-push-i32! body (result-type-of (shader-fn number)))
+    (vec-push-i32! body id)
+    (vec-push-i32! body (fn-id number))
+    (for (k 0 n)
+      (vec-push-i32! body (i32.load (+ args (shl k 2)))))
+    (when into (store! into id))
+    id))
+
+(func (part-of [value i32] [k i32] [type i32]) -> i32
+  (r2 sp-extract (ty type) value k))
+
+(func (return! [left i32] [count i32])
+  (cond
+    [(= count 0) (leave! sp-return)]
+    [(= count 1)
+     (open!)
+     (put-1 body sp-return-value (i32.load left))
+     (set! open 0)]
+    [else
+     (open!)
+     (let ([id (new-id)])
+       (put-head body sp-construct (+ count 2))
+       (vec-push-i32! body (result-type-of fn-now))
+       (vec-push-i32! body id)
+       (for (k 0 count)
+         (vec-push-i32! body (i32.load (+ left (shl k 2)))))
+       (put-1 body sp-return-value id)
+       (set! open 0))]))
+
+;; A shader has no way to stop: it returns nothing of worth.
+(func (stop!)
+  (let ([(count types) (results-of fn-now)])
+    (cond
+      [(= count 0) (leave! sp-return)]
+      [else
+       (open!)
+       (put-1 body sp-return-value (zero-of (result-type-of fn-now)))
+       (set! open 0)])))
+
+;; a where the test holds, and b elsewhere: lane by lane, if the test
+;; is of lanes. One truth for vectors is said for every lane.
+(func (select-of [a i32] [b i32] [test i32] [tt i32] [type i32]) -> i32
+  (let ([n (count-of type)])
+    (r3 sp-select (ty type)
+        (if (and (> n 1) (= (count-of tt) 1))
+            (splat (bools n) n test)
+            test)
+        a b)))
+
+;;; ---------------------------------------------------------------- memories
+;;; A shader's memory is words of 32 bits, an array of int, read and
+;;; written at an address in bytes as any memory is. A buffer that a
+;;; host binds is a variable whose type is one thing, the array; words
+;;; of a run's own, and those that a group shares, are arrays of a
+;;; size.
+
+;; The variable that each memory of the shader's is, by the memory's
+;; number, or 0 of one that no code has gone to yet; and for a
+;; texture, the variable of how it is sampled.
+(var memory-ids i32 0)
+(var sampler-ids i32 0)
+
+(func (kept-id [of i32] [k i32]) -> i32
+  (while (<= (vec-count of) k)
+    (vec-push-i32! of 0))
+  (vec-i32 of k))
+
+;; How a memory's variable is kept, and the type of the variable.
+(func (memory-in [m i32]) -> i32
+  (case (memdef.kept m)
+    [(kept-own) in-private]
+    [(kept-group) in-workgroup]
+    [(kept-uniform) in-uniform]
+    [else in-buffer]))
+
+(func (memory-type [m i32]) -> i32
+  (case (memdef.kept m)
+    [(kept-own kept-group) (type-of ty-array (int-type) (memdef.words m) 0)]
+    ;; words by fours, as its kind of buffer has them
+    [(kept-uniform)
+     (type-of ty-block
+              (type-of ty-array (ints 4) (shr-u (+ (memdef.words m) 3) 2)
+                       16)
+              0 0)]
+    [else (type-of ty-block (type-of ty-run (int-type) 4 0) 0 0)]))
+
+(func (memory-id [m i32] [k i32]) -> i32
+  (when (= (kept-id memory-ids k) 0)
+    (let ([id (new-id)])
+      (put-3 globals sp-variable (pointer (memory-in m) (memory-type m)) id
+             (memory-in m))
+      (set! (vec-i32 memory-ids k) id)))
+  (vec-i32 memory-ids k))
+
+;; Where a word of a memory is: the memory, its number, and the id of
+;; the word's place among its words.
+(func (word-at [m i32] [k i32] [place i32]) -> i32
+  (let ([to (pointer (memory-in m) (int-type))])
+    (case (memdef.kept m)
+      ;; a word of the shader's own is within its memory, whatever the
+      ;; code asks: nothing else keeps it there
+      [(kept-own kept-group)
+       (r2 sp-access to (memory-id m k)
+           (g2 gl-u-min (int-type) place (int-of (- (memdef.words m) 1))))]
+      [(kept-uniform)
+       (r4 sp-access to (memory-id m k) (int-of 0)
+           (r2 sp-shift-right (int-type) place (int-of 2))
+           (r2 sp-bit-and (int-type) place (int-of 3)))]
+      [else (r3 sp-access to (memory-id m k) (int-of 0) place)])))
+
+;; What an atomic instruction is told besides: how far its word is
+;; shared, and that nothing is asked of the order of it and others.
+(func (shared-by [m i32]) -> i32
+  (int-of (if (= (memdef.kept m) kept-group) 2 1)))
+
+;; A word of a memory, read and written; of a memory that is atomic,
+;; at once.
+(func (word [m i32] [k i32] [place i32]) -> i32
+  (if (atomic? m)
+      (r3 sp-atomic-load (int-type) (word-at m k place) (shared-by m)
+          (int-of 0))
+      (load (int-type) (word-at m k place))))
+
+(func (word-store! [m i32] [k i32] [place i32] [value i32])
+  (if (atomic? m)
+      (s4 sp-atomic-store (word-at m k place) (shared-by m) (int-of 0)
+          value)
+      (store! (word-at m k place) value)))
+
+(func (word-address [a i32] [offset i32]) -> i32
+  (cond
+    [(= offset 0) a]
+    [(number? a) (int-of (+ (number-at a) offset))]
+    [else (r2 sp-i-add (int-type) a (int-of offset))]))
+
+;; The place of the word that an address is in; and how far up the
+;; word its byte is, in bits. An address that is written out has both
+;; worked out here: the words and the shifts are this file's way of
+;; saying a memory, and none of the code's own.
+(func (place-of [at i32]) -> i32
+  (if (number? at)
+      (int-of (shr-u (number-at at) 2))
+      (r2 sp-shift-right (int-type) at (int-of 2))))
+
+(func (bits-up [at i32]) -> i32
+  (if (number? at)
+      (int-of (shl (bit-and (number-at at) 3) 3))
+      (r2 sp-shift-left (int-type)
+          (r2 sp-bit-and (int-type) at (int-of 3))
+          (int-of 3))))
+
+(func (loaded [op i32] [m i32] [k i32] [at i32] [t i32]) -> i32
+  (case op
+    [(op-i32.load op-i32.atomic.load) (word m k (place-of at))]
+    [(op-f32.load) (cast (float-type) (word m k (place-of at)))]
+    [(op-i32.load8_u op-i32.load16_u)
+     (r2 sp-bit-and (int-type)
+         (r2 sp-shift-right (int-type) (word m k (place-of at))
+             (bits-up at))
+         (int-of (if (= op op-i32.load8_u) 255 65535)))]
+    ;; with its sign: the byte is put at the word's top, and brought
+    ;; down by a shift that keeps the sign
+    [(op-i32.load8_s op-i32.load16_s)
+     (let ([top (if (= op op-i32.load8_s) 24 16)])
+       (r2 sp-shift-right-signed (int-type)
+           (r2 sp-shift-left (int-type) (word m k (place-of at))
+               (r2 sp-i-sub (int-type) (int-of top) (bits-up at)))
+           (int-of top)))]
+    ;; a vector: a word a lane
+    [else
+     (let ([first (place-of at)]
+           [n (lanes-count t)]
+           [of (mem-alloc c-who 16)])
+       (for (lane 0 n)
+         (let ([one (word m k (if lane
+                                  (r2 sp-i-add (int-type) first
+                                      (int-of lane))
+                                  first))])
+           (i32.store (+ of (shl lane 2))
+                      (if (floats? t) (cast (float-type) one) one))))
+       (open!)
+       (let ([id (new-id)])
+         (put-head body sp-construct (+ n 2))
+         (vec-push-i32! body (ty t))
+         (vec-push-i32! body id)
+         (for (lane 0 n)
+           (vec-push-i32! body (i32.load (+ of (shl lane 2)))))
+         id))]))
+
+(func (stored! [op i32] [m i32] [k i32] [at i32] [value i32]
+               [value-type i32])
+  (case op
+    [(op-i32.store op-i32.atomic.store)
+     (word-store! m k (place-of at) value)]
+    [(op-f32.store)
+     (word-store! m k (place-of at) (cast (int-type) value))]
+    ;; a byte, or two, of a word: the word with those bits another. A
+    ;; memory that is atomic has them cleared and then set, each at
+    ;; once, so that the word's other bytes are as others left them.
+    [(op-i32.store8 op-i32.store16)
+     (let ([most (int-of (if (= op op-i32.store8) 255 65535))]
+           [place (place-of at)]
+           [by (bits-up at)]
+           [keep 0]
+           [put 0])
+       (set! keep (r1 sp-not (int-type)
+                      (r2 sp-shift-left (int-type) most by)))
+       (set! put (r2 sp-shift-left (int-type)
+                     (r2 sp-bit-and (int-type) value most) by))
+       (cond
+         [(atomic? m)
+          (drop (r4 sp-atomic-and (int-type) (word-at m k place)
+                    (shared-by m) (int-of 0) keep))
+          (drop (r4 sp-atomic-or (int-type) (word-at m k place)
+                    (shared-by m) (int-of 0) put))]
+         [else
+          (let ([to (word-at m k place)])
+            (store! to (r2 sp-bit-or (int-type)
+                           (r2 sp-bit-and (int-type) (load (int-type) to)
+                               keep)
+                           put)))]))]
+    ;; a vector: a word a lane
+    [else
+     (let ([first (place-of at)])
+       (for (lane 0 (lanes-count value-type))
+         (let ([one (r2 sp-extract
+                        (if (floats? value-type) (float-type) (int-type))
+                        value lane)])
+           (word-store! m k
+                        (if lane
+                            (r2 sp-i-add (int-type) first (int-of lane))
+                            first)
+                        (if (floats? value-type)
+                            (cast (int-type) one)
+                            one)))))]))
+
+;; The word is `value` from here on if it was `wanted`, and what it was
+;; is left: at once, of a memory that is atomic, which SPIR-V does in
+;; one instruction that doesn't fail; of words that are a run's own it
+;; is a compare and a store.
+(func (swapped [m i32] [k i32] [at i32] [wanted i32] [value i32]) -> i32
+  (let ([to (word-at m k (place-of at))])
+    (cond
+      [(atomic? m)
+       (open!)
+       (let ([id (new-id)])
+         (put-head body sp-atomic-swap 8)
+         (vec-push-i32! body (int-type))
+         (vec-push-i32! body id)
+         (vec-push-i32! body to)
+         (vec-push-i32! body (shared-by m))
+         (vec-push-i32! body (int-of 0))
+         (vec-push-i32! body (int-of 0))
+         (vec-push-i32! body value)
+         (vec-push-i32! body wanted)
+         id)]
+      [else
+       (let ([got (load (int-type) to)])
+         (store! to (r3 sp-select (int-type)
+                        (r2 sp-i-equal (bool-type) got wanted)
+                        value got))
+         got)])))
+
+;; The word with a number, at once; and what the word was is left. Of
+;; words that are a run's own: the word as it was, and then the word
+;; with the number.
+(func (changed [op i32] [m i32] [k i32] [at i32] [value i32]) -> i32
+  (let ([to (word-at m k (place-of at))])
+    (cond
+      [(atomic? m)
+       (r4 (case op
+             [(op-i32.atomic.rmw.add) sp-atomic-add]
+             [(op-i32.atomic.rmw.sub) sp-atomic-sub]
+             [(op-i32.atomic.rmw.and) sp-atomic-and]
+             [(op-i32.atomic.rmw.or) sp-atomic-or]
+             [(op-i32.atomic.rmw.xor) sp-atomic-xor]
+             [else sp-atomic-exchange])
+           (int-type) to (shared-by m) (int-of 0) value)]
+      [else
+       (let ([got (load (int-type) to)])
+         (store! to
+                 (case op
+                   [(op-i32.atomic.rmw.add)
+                    (r2 sp-i-add (int-type) got value)]
+                   [(op-i32.atomic.rmw.sub)
+                    (r2 sp-i-sub (int-type) got value)]
+                   [(op-i32.atomic.rmw.and)
+                    (r2 sp-bit-and (int-type) got value)]
+                   [(op-i32.atomic.rmw.or)
+                    (r2 sp-bit-or (int-type) got value)]
+                   [(op-i32.atomic.rmw.xor)
+                    (r2 sp-bit-xor (int-type) got value)]
+                   [else value]))
+         got)])))
+
+;;; ---------------------------------------------------------------- vectors
+
+;; A vector of some of the lanes of one or two others, by their
+;; numbers: those of the second are numbered after the first's.
+(func (lanes-from [type i32] [a i32] [b i32] [n i32] [l0 i32] [l1 i32]
+                  [l2 i32] [l3 i32])
+  -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-head body sp-shuffle (+ n 4))
+    (vec-push-i32! body type)
+    (vec-push-i32! body id)
+    (vec-push-i32! body a)
+    (vec-push-i32! body b)
+    (vec-push-i32! body l0)
+    (when (> n 1) (vec-push-i32! body l1))
+    (when (> n 2) (vec-push-i32! body l2))
+    (when (> n 3) (vec-push-i32! body l3))
+    id))
+
+;; A vector of n things, by their ids: lanes, or vectors whose lanes
+;; follow one another.
+(func (made-of [type i32] [n i32] [of i32]) -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-head body sp-construct (+ n 2))
+    (vec-push-i32! body type)
+    (vec-push-i32! body id)
+    (for (k 0 n)
+      (vec-push-i32! body (i32.load (+ of (shl k 2)))))
+    id))
+
+;; The type of one lane of a type; and zero as one lane.
+(func (lane-of [t i32]) -> i32
+  (if (floats? t) (float-type) (int-type)))
+
+(func (lane-zero [t i32]) -> i32
+  (if (floats? t) (float-of 0) (int-of 0)))
+
+;; The same bits read as other lanes: more lanes are lanes of zero,
+;; and fewer the first.
+(func (relane [v i32] [has i32] [t i32]) -> i32
+  (let ([as (lanes-like t (floats? has))]
+        [from (lanes-count has)]
+        [n (lanes-count t)]
+        [of (mem-alloc c-who 16)])
+    (cond
+      [(< from n)
+       (i32.store of v)
+       (for (k from n)
+         (i32.store (+ of (shl (+ (- k from) 1) 2)) (lane-zero has)))
+       (set! v (made-of (ty as) (+ (- n from) 1) of))]
+      [(> from n) (set! v (lanes-from (ty as) v v n 0 1 2 3))])
+    (if (= as t) v (cast (ty t) v))))
+
+;; A vector's lanes by their numbers: one lane is a number.
+(func (lanes-by [v i32] [type i32] [bytes i32] [n i32]) -> i32
+  (let ([of (if (floats? type) (floats n) (ints n))])
+    (if (= n 1)
+        (r2 sp-extract of v (shr-u (i32.load8_u bytes) 2))
+        (lanes-from of v v n
+                    (shr-u (i32.load8_u bytes) 2)
+                    (shr-u (i32.load8_u offset=4 bytes) 2)
+                    (shr-u (i32.load8_u offset=8 bytes) 2)
+                    (shr-u (i32.load8_u offset=12 bytes) 2)))))
+
+;; A vector with one lane another: lane by lane, those that the vector
+;; it is made of doesn't have being 0.
+(func (lane-put [v i32] [vt i32] [x i32] [t i32] [lane i32]) -> i32
+  (let ([has (if (lanes-type? vt) (lanes-count vt) 0)]
+        [n (lanes-count t)]
+        [of (mem-alloc c-who 16)])
+    (cond
+      [(and (= has n) (= (floats? vt) (floats? t)))
+       (r3 sp-insert (ty t) x v lane)]
+      [else
+       (for (k 0 n)
+         (i32.store (+ of (shl k 2))
+                    (cond
+                      [(= k lane) x]
+                      [(< k has) (r2 sp-extract (lane-of vt) v k)]
+                      [else (lane-zero t)])))
+       (made-of (ty t) n of)])))
+
+;; Lanes picked of two vectors: a lane that neither has is 0.
+(func (shuffled [a i32] [at i32] [b i32] [bt i32] [t i32] [bytes i32])
+  -> i32
+  (let ([n (lanes-count t)]
+        [of (mem-alloc c-who 16)]
+        [plain 1])
+    (for (k 0 n)
+      (let ([from (shr-u (i32.load8_u (+ bytes (shl k 2))) 2)])
+        (cond
+          [(and (< from 4) (< from (count-of at)))
+           (i32.store (+ of (shl k 2)) from)]
+          [(and (>= from 4) (< (- from 4) (count-of bt)))
+           (i32.store (+ of (shl k 2)) (+ (count-of at) (- from 4)))]
+          [else (set! plain 0)])))
+    (cond
+      [(and plain (> (count-of at) 1) (> (count-of bt) 1))
+       (lanes-from (ty t) a b n (i32.load of) (i32.load offset=4 of)
+                   (i32.load offset=8 of) (i32.load offset=12 of))]
+      [else
+       (for (k 0 n)
+         (let ([from (shr-u (i32.load8_u (+ bytes (shl k 2))) 2)])
+           (i32.store (+ of (shl k 2))
+                      (cond
+                        [(and (< from 4) (< from (count-of at)))
+                         (if (> (count-of at) 1)
+                             (r2 sp-extract (lane-of at) a from)
+                             a)]
+                        [(and (>= from 4) (< (- from 4) (count-of bt)))
+                         (if (> (count-of bt) 1)
+                             (r2 sp-extract (lane-of bt) b (- from 4))
+                             b)]
+                        [else (lane-zero t)]))))
+       (made-of (ty t) n of)])))
+
+;;; ---------------------------------------------------------------- numbers
+
+;; A count to shift by, as a shader's code has one: its low five bits,
+;; which is worked out here of a count that is written out.
+(func (shift-by [b i32]) -> i32
+  (if (number? b)
+      (int-of (bit-and (number-at b) 31))
+      (r2 sp-bit-and (int-type) b (int-of 31))))
+
+;; A value's bits as whole numbers, as many as it is.
+(func (whole [v i32] [t i32]) -> i32
+  (if (floats? t) (cast (ints (count-of t)) v) v))
+
+;; And whole numbers' bits as a type.
+(func (back [v i32] [t i32]) -> i32
+  (if (floats? t) (cast (ty t) v) v))
+
+;; SPIR-V's instruction for a compare, of floats and of whole numbers.
+;; A float that is no number is not equal to anything, and is not less
+;; or more.
+(func (compare-of [code i32] [floats i32]) -> i32
+  (if floats
+      (case code
+        [(so-eq) sp-f-equal]
+        [(so-ne) sp-f-differ-or]
+        [(so-lt so-lt-u) sp-f-less]
+        [(so-gt so-gt-u) sp-f-greater]
+        [(so-le so-le-u) sp-f-less-equal]
+        [else sp-f-greater-equal])
+      (case code
+        [(so-eq) sp-i-equal]
+        [(so-ne) sp-i-differ]
+        [(so-lt) sp-s-less]
+        [(so-gt) sp-s-greater]
+        [(so-le) sp-s-less-equal]
+        [(so-ge) sp-s-greater-equal]
+        [(so-lt-u) sp-u-less]
+        [(so-gt-u) sp-u-greater]
+        [(so-le-u) sp-u-less-equal]
+        [else sp-u-greater-equal])))
+
+(func (of-two [code i32] [a i32] [at i32] [b i32] [bt i32] [t i32]) -> i32
+  (let ([n (count-of t)]
+        [f (floats? t)]
+        [as (ty t)])
+    (case code
+      ;; truths of vectors, which stay truths
+      [(so-both) (r2 sp-logical-and (bools (count-of at)) a b)]
+      [(so-either) (r2 sp-logical-or (bools (count-of at)) a b)]
+      [(so-differ) (r2 sp-logical-differ (bools (count-of at)) a b)]
+      [(so-but-not)
+       (r2 sp-logical-and (bools (count-of at)) a
+           (r1 sp-logical-not (bools (count-of at)) b))]
+      ;; a compare is of the operands as they are, and leaves a truth
+      ;; for each lane
+      [(so-eq so-ne so-lt so-gt so-le so-ge so-lt-u so-gt-u so-le-u so-ge-u)
+       (r2 (compare-of code (floats? at)) (bools (count-of at)) a
+           (if (= (floats? at) (floats? bt)) b (cast (ty at) b)))]
+      ;; a vector's bits, whatever its lanes are
+      [(so-and so-or so-xor)
+       (back (r2 (case code
+                   [(so-and) sp-bit-and]
+                   [(so-or) sp-bit-or]
+                   [else sp-bit-xor])
+                 (ints n) (whole a at) (whole b bt))
+             t)]
+      [(so-andnot)
+       (back (r2 sp-bit-and (ints n) (whole a at)
+                 (r1 sp-not (ints n) (whole b bt)))
+             t)]
+      [(so-add) (r2 (if f sp-f-add sp-i-add) as a b)]
+      [(so-sub) (r2 (if f sp-f-sub sp-i-sub) as a b)]
+      [(so-mul) (r2 (if f sp-f-mul sp-i-mul) as a b)]
+      [(so-div) (r2 (if f sp-f-div sp-s-div) as a b)]
+      [(so-rem) (r2 sp-s-rem as a b)]
+      [(so-min) (g2 (if f gl-n-min gl-s-min) as a b)]
+      [(so-max) (g2 (if f gl-n-max gl-s-max) as a b)]
+      [(so-min-u) (g2 gl-u-min as a b)]
+      [(so-max-u) (g2 gl-u-max as a b)]
+      ;; without a sign: SPIR-V has these of numbers that are typed so
+      [(so-div-u so-rem-u)
+       (cast as (r2 (if (= code so-div-u) sp-u-div sp-u-mod) (uints n)
+                    (cast (uints n) a) (cast (uints n) b)))]
+      ;; a vector's lanes are all shifted by one count
+      [(so-shl so-shr so-shr-u)
+       (let ([by (shift-by b)])
+         (r2 (case code
+               [(so-shl) sp-shift-left]
+               [(so-shr) sp-shift-right-signed]
+               [else sp-shift-right])
+             as a
+             (cond
+               [(= n 1) by]
+               [(number? by) (all-of (ints n) n by)]
+               [else (splat (ints n) n by)])))]
+      ;; a turn is two shifts, the bits that leave at one end coming in
+      ;; at the other
+      [(so-rotl so-rotr)
+       (let ([by (shift-by b)]
+             [other 0])
+         (set! other
+               (if (number? by)
+                   (int-of (bit-and (- 32 (number-at by)) 31))
+                   (r2 sp-bit-and (int-type)
+                       (r2 sp-i-sub (int-type) (int-of 32) by)
+                       (int-of 31))))
+         (r2 sp-bit-or as
+             (r2 (if (= code so-rotl) sp-shift-left sp-shift-right) as a by)
+             (r2 (if (= code so-rotl) sp-shift-right sp-shift-left) as a
+                 other)))]
+      ;; a's size with b's sign: the bits of each
+      [else
+       (cast as
+             (r2 sp-bit-or (int-type)
+                 (r2 sp-bit-and (int-type) (cast (int-type) a)
+                     (int-of #x7FFFFFFF))
+                 (r2 sp-bit-and (int-type) (cast (int-type) b)
+                     (int-of #x80000000))))])))
+
+;; A float within what a whole number can be, with a sign and without:
+;; SPIR-V leaves anything of one that is not, where the code asks for
+;; the nearest. One that is no number is the least.
+(func (within [a i32] [to i32] [bare i32]) -> i32
+  (let ([n (count-of to)])
+    (g3 gl-n-clamp (floats n) a
+        (all-of (floats n) n (float-of (if bare 0 #xCF000000)))
+        (all-of (floats n) n (float-of (if bare #x4F7FFFFF #x4EFFFFFF))))))
+
+(func (of-one [code i32] [a i32] [at i32] [kind i32] [to i32] [lane i32])
+  -> i32
+  (let ([n (count-of to)]
+        [f (floats? to)]
+        [as (if (= code so-lane) 0 (ty to))])
+    (case code
+      [(so-eqz)
+       (if (= kind as-truth)
+           (r1 sp-logical-not (bool-type) a)
+           (r2 sp-i-equal (bool-type) a (int-of 0)))]
+      [(so-any) (r1 sp-any (bool-type) a)]
+      [(so-all) (r1 sp-all (bool-type) a)]
+      ;; a bit for each lane, the first lane's the lowest: of a mask,
+      ;; whether the lane is true, and of numbers, whether it is below
+      ;; 0; each lane has its bit or none, and the bits are put together
+      [(so-bitmask)
+       (let ([lanes (count-of at)]
+             [truth a]
+             [bits 0]
+             [all 0])
+         (unless (= kind as-truth)
+           (set! truth
+                 (r2 (if (floats? at) sp-f-less sp-s-less) (bools lanes) a
+                     (zero-of (ty at)))))
+         (set! bits
+               (r3 sp-select (ints lanes) truth
+                   (vector-of (ints lanes) lanes (int-of 1) (int-of 2)
+                              (if (> lanes 2) (int-of 4) 0)
+                              (if (> lanes 3) (int-of 8) 0))
+                   (zero-of (ints lanes))))
+         (set! all (r2 sp-extract (int-type) bits 0))
+         (for (k 1 lanes)
+           (set! all (r2 sp-bit-or (int-type) all
+                         (r2 sp-extract (int-type) bits k))))
+         all)]
+      [(so-not)
+       (cond
+         [(= kind as-truth) (r1 sp-logical-not (bools (count-of at)) a)]
+         [else (back (r1 sp-not (ints n) (whole a at)) to)])]
+      [(so-abs) (g1 (if f gl-f-abs gl-s-abs) as a)]
+      [(so-neg) (r1 (if f sp-f-negate sp-s-negate) as a)]
+      [(so-sqrt) (g1 gl-sqrt as a)]
+      [(so-ceil) (g1 gl-ceil as a)]
+      [(so-floor) (g1 gl-floor as a)]
+      [(so-trunc) (g1 gl-trunc as a)]
+      [(so-nearest) (g1 gl-round-even as a)]
+      ;; the zeros above a number's highest one bit, 32 of none: and
+      ;; SPIR-V has where the highest is, -1 of none
+      [(so-clz)
+       (r2 sp-i-sub as (all-of as n (int-of 31)) (g1 gl-u-high-bit as a))]
+      ;; and those below its lowest, 32 of none, where SPIR-V has -1
+      [(so-ctz)
+       (g2 gl-u-min as (g1 gl-low-bit as a) (all-of as n (int-of 32)))]
+      [(so-popcnt) (r1 sp-bit-count as a)]
+      [(so-splat) (splat as n a)]
+      [(so-lane) (r2 sp-extract (lane-of at) a lane)]
+      [(so-convert) (r1 sp-s-to-f as a)]
+      [(so-convert-u) (r1 sp-u-to-f as a)]
+      [(so-whole) (r1 sp-f-to-s as a)]
+      [(so-whole-sat) (r1 sp-f-to-s as (within a to 0))]
+      [(so-bare) (cast as (r1 sp-f-to-u (uints n) a))]
+      [(so-bare-sat) (cast as (r1 sp-f-to-u (uints n) (within a to 1)))]
+      [(so-as-float) (cast (float-type) a)]
+      [(so-as-whole) (cast (int-type) a)]
+      ;; the low byte, and the low two, with their sign
+      [else
+       (let ([by (int-of (if (= code so-extend8) 24 16))])
+         (r2 sp-shift-right-signed (int-type)
+             (r2 sp-shift-left (int-type) a by)
+             by))])))
+
+;; a's bits where the mask's are ones, and b's elsewhere.
+(func (bits-chosen [a i32] [at i32] [b i32] [bt i32] [m i32] [mt i32]
+                   [t i32])
+  -> i32
+  (let ([n (count-of t)]
+        [mask (whole m mt)])
+    (back (r2 sp-bit-or (ints n)
+              (r2 sp-bit-and (ints n) (whole a at) mask)
+              (r2 sp-bit-and (ints n) (whole b bt)
+                  (r1 sp-not (ints n) mask)))
+          t)))
+
+;;; ---------------------------------------------------------------- GPU's own
+;;; The GPU's own are named in schwa as WGSL has them. Here each is an
+;;; instruction of SPIR-V's, or a function of GLSL.std.450, or a few
+;;; instructions where SPIR-V has neither.
+
+;; Whether a string is one of those written.
+(macro named
+  [(named s) 0]
+  [(named s a rest ...) (if (str=? s a) 1 (named s rest ...))])
+
+;; The values that a stage is given, each a variable of the module's
+;; that any function reads: three words each, its name, its id, and
+;; the type of what is read of it.
+(var inputs i32 0)
+
+;; What SPIR-V calls a value that a stage is given, by its number.
+(func (builtin-of [name i32]) -> i32
+  (cond
+    [(str=? name "position") 15]
+    [(str=? name "front_facing") 17]
+    [(str=? name "sample_index") 18]
+    [(str=? name "sample_mask") 20]
+    [(str=? name "vertex_index") 42]
+    [(str=? name "instance_index") 43]
+    [(str=? name "local_invocation_index") 29]
+    [(str=? name "local_invocation_id") 27]
+    [(str=? name "global_invocation_id") 28]
+    [(str=? name "workgroup_id") 26]
+    [(str=? name "num_workgroups") 24]
+    [(str=? name "primitive_index") 7]
+    [(str=? name "subgroup_invocation_id") 41]
+    [else 36]))
+
+;; The variable of a value that a stage is given, of a type.
+(func (input [name i32] [type i32]) -> i32
+  (for (k 0 (/ (vec-count inputs) 3))
+    (when (str=? (vec-i32 inputs (* k 3)) name)
+      (return (vec-i32 inputs (+ (* k 3) 1)))))
+  (let ([id (new-id)])
+    (put-3 globals sp-variable (pointer in-input type) id in-input)
+    (put-3 decos sp-decorate id says-builtin (builtin-of name))
+    ;; a whole number that a pixel is given is the same all over what
+    ;; is drawn
+    (when (named name "sample_index" "sample_mask" "primitive_index"
+                 "subgroup_invocation_id" "subgroup_size")
+      (when in-second (put-2 decos sp-decorate id says-flat)))
+    (when (str=? name "sample_index") (ask! 35))
+    (when (str=? name "primitive_index") (ask! 2))
+    (when (named name "subgroup_invocation_id" "subgroup_size") (ask! 61))
+    (vec-push-i32! inputs name)
+    (vec-push-i32! inputs id)
+    (vec-push-i32! inputs type)
+    id))
+
+;; A cell's three numbers of a kind, read.
+(func (cell-of [name i32]) -> i32
+  (load (ints 3) (input name (ints 3))))
+
+(func (part [of i32] [v i32] [k i32]) -> i32
+  (r2 sp-extract of v k))
+
+(func (given-of [field i32] [want i32] [flags i32]) -> i32
+  (cond
+    [(bit-and flags own-truth)
+     (load (bool-type) (input field (bool-type)))]
+    ;; which samples of its pixel are drawn: one word of them
+    [(str=? field "sample_mask")
+     (let ([of (type-of ty-array (int-type) 1 0)])
+       (load (int-type)
+             (r2 sp-access (pointer in-input (int-type)) (input field of)
+                 (int-of 0))))]
+    ;; a cell's number among all the cells of a run, and its group's
+    ;; among the groups: SPIR-V has neither, and each is made of the
+    ;; three ways
+    [(str=? field "workgroup_index")
+     (let ([at (cell-of "workgroup_id")]
+           [of (cell-of "num_workgroups")])
+       (r2 sp-i-add (int-type) (part (int-type) at 0)
+           (r2 sp-i-mul (int-type) (part (int-type) of 0)
+               (r2 sp-i-add (int-type) (part (int-type) at 1)
+                   (r2 sp-i-mul (int-type) (part (int-type) of 1)
+                       (part (int-type) at 2))))))]
+    [(str=? field "global_invocation_index")
+     (let ([at (cell-of "global_invocation_id")]
+           [of (cell-of "num_workgroups")]
+           [across 0]
+           [down 0])
+       (set! across (r2 sp-i-mul (int-type) (part (int-type) of 0)
+                        (int-of in-across)))
+       (set! down (r2 sp-i-mul (int-type) (part (int-type) of 1)
+                      (int-of in-down)))
+       (r2 sp-i-add (int-type) (part (int-type) at 0)
+           (r2 sp-i-mul (int-type) across
+               (r2 sp-i-add (int-type) (part (int-type) at 1)
+                   (r2 sp-i-mul (int-type) down
+                       (part (int-type) at 2))))))]
+    [else (load (ty want) (input field (ty want)))]))
+
+;; How SPIR-V has one of the GPU's own that is a function of numbers:
+;; 1 a function of GLSL.std.450, 2 an instruction, each by its number
+;; for floats and for whole numbers; 0 of what is neither, and is
+;; written by its name.
+(func (own-how [s i32]) -> (i32 i32 i32)
+  (cond
+    [(str=? s "abs") (values 1 gl-f-abs gl-s-abs)]
+    [(str=? s "acos") (values 1 gl-acos 0)]
+    [(str=? s "acosh") (values 1 gl-acosh 0)]
+    [(str=? s "asin") (values 1 gl-asin 0)]
+    [(str=? s "asinh") (values 1 gl-asinh 0)]
+    [(str=? s "atan") (values 1 gl-atan 0)]
+    [(str=? s "atanh") (values 1 gl-atanh 0)]
+    [(str=? s "atan2") (values 1 gl-atan2 0)]
+    [(str=? s "ceil") (values 1 gl-ceil 0)]
+    [(str=? s "clamp") (values 1 gl-n-clamp gl-s-clamp)]
+    [(str=? s "cos") (values 1 gl-cos 0)]
+    [(str=? s "cosh") (values 1 gl-cosh 0)]
+    [(str=? s "cross") (values 1 gl-cross 0)]
+    [(str=? s "degrees") (values 1 gl-degrees 0)]
+    [(str=? s "distance") (values 1 gl-distance 0)]
+    [(str=? s "exp") (values 1 gl-exp 0)]
+    [(str=? s "exp2") (values 1 gl-exp2 0)]
+    [(str=? s "faceForward") (values 1 gl-face-forward 0)]
+    [(str=? s "firstLeadingBit") (values 1 0 gl-s-high-bit)]
+    [(str=? s "firstTrailingBit") (values 1 0 gl-low-bit)]
+    [(str=? s "floor") (values 1 gl-floor 0)]
+    [(str=? s "fma") (values 1 gl-fma 0)]
+    [(str=? s "fract") (values 1 gl-fract 0)]
+    [(str=? s "frexp") (values 1 gl-frexp 0)]
+    [(str=? s "inverseSqrt") (values 1 gl-inverse-sqrt 0)]
+    [(str=? s "ldexp") (values 1 gl-ldexp 0)]
+    [(str=? s "length") (values 1 gl-length 0)]
+    [(str=? s "log") (values 1 gl-log 0)]
+    [(str=? s "log2") (values 1 gl-log2 0)]
+    [(str=? s "max") (values 1 gl-n-max gl-s-max)]
+    [(str=? s "min") (values 1 gl-n-min gl-s-min)]
+    [(str=? s "mix") (values 1 gl-f-mix 0)]
+    [(str=? s "modf") (values 1 gl-modf 0)]
+    [(str=? s "normalize") (values 1 gl-normalize 0)]
+    [(str=? s "pow") (values 1 gl-pow 0)]
+    [(str=? s "radians") (values 1 gl-radians 0)]
+    [(str=? s "reflect") (values 1 gl-reflect 0)]
+    [(str=? s "refract") (values 1 gl-refract 0)]
+    [(str=? s "round") (values 1 gl-round-even 0)]
+    [(str=? s "sign") (values 1 gl-f-sign gl-s-sign)]
+    [(str=? s "sin") (values 1 gl-sin 0)]
+    [(str=? s "sinh") (values 1 gl-sinh 0)]
+    [(str=? s "smoothstep") (values 1 gl-smoothstep 0)]
+    [(str=? s "sqrt") (values 1 gl-sqrt 0)]
+    [(str=? s "step") (values 1 gl-step 0)]
+    [(str=? s "tan") (values 1 gl-tan 0)]
+    [(str=? s "tanh") (values 1 gl-tanh 0)]
+    [(str=? s "trunc") (values 1 gl-trunc 0)]
+    [(str=? s "pack4x8snorm") (values 1 gl-pack-snorm-4x8 0)]
+    [(str=? s "pack4x8unorm") (values 1 gl-pack-unorm-4x8 0)]
+    [(str=? s "pack2x16snorm") (values 1 gl-pack-snorm-2x16 0)]
+    [(str=? s "pack2x16unorm") (values 1 gl-pack-unorm-2x16 0)]
+    [(str=? s "pack2x16float") (values 1 gl-pack-half-2x16 0)]
+    [(str=? s "unpack4x8snorm") (values 1 gl-unpack-snorm-4x8 0)]
+    [(str=? s "unpack4x8unorm") (values 1 gl-unpack-unorm-4x8 0)]
+    [(str=? s "unpack2x16snorm") (values 1 gl-unpack-snorm-2x16 0)]
+    [(str=? s "unpack2x16unorm") (values 1 gl-unpack-unorm-2x16 0)]
+    [(str=? s "unpack2x16float") (values 1 gl-unpack-half-2x16 0)]
+    [(str=? s "countOneBits") (values 2 0 sp-bit-count)]
+    [(str=? s "reverseBits") (values 2 0 sp-bit-reverse)]
+    [(str=? s "quantizeToF16") (values 2 sp-quantize 0)]
+    [(str=? s "dpdx") (values 2 sp-dpdx 0)]
+    [(str=? s "dpdy") (values 2 (+ sp-dpdx 1) 0)]
+    [(str=? s "fwidth") (values 2 (+ sp-dpdx 2) 0)]
+    [(str=? s "dpdxFine") (values 2 (+ sp-dpdx 3) 0)]
+    [(str=? s "dpdyFine") (values 2 (+ sp-dpdx 4) 0)]
+    [(str=? s "fwidthFine") (values 2 (+ sp-dpdx 5) 0)]
+    [(str=? s "dpdxCoarse") (values 2 (+ sp-dpdx 6) 0)]
+    [(str=? s "dpdyCoarse") (values 2 (+ sp-dpdx 7) 0)]
+    [(str=? s "fwidthCoarse") (values 2 (+ sp-dpdx 8) 0)]
+    [else (values 0 0 0)]))
+
+;; How SPIR-V has one of a subgroup's: its instruction for floats and
+;; for whole numbers, and of those that take the cells before one into
+;; account, which of them: 0 all, 1 those and the cell, 2 those alone.
+(func (group-how [s i32]) -> (i32 i32 i32)
+  (cond
+    [(str=? s "subgroupAdd") (values sp-group-f-add sp-group-i-add 0)]
+    [(str=? s "subgroupMul") (values sp-group-f-mul sp-group-i-mul 0)]
+    [(str=? s "subgroupMin") (values sp-group-f-min sp-group-s-min 0)]
+    [(str=? s "subgroupMax") (values sp-group-f-max sp-group-s-max 0)]
+    [(str=? s "subgroupAnd") (values 0 sp-group-and 0)]
+    [(str=? s "subgroupOr") (values 0 sp-group-or 0)]
+    [(str=? s "subgroupXor") (values 0 sp-group-xor 0)]
+    [(str=? s "subgroupInclusiveAdd")
+     (values sp-group-f-add sp-group-i-add 1)]
+    [(str=? s "subgroupInclusiveMul")
+     (values sp-group-f-mul sp-group-i-mul 1)]
+    [(str=? s "subgroupExclusiveAdd")
+     (values sp-group-f-add sp-group-i-add 2)]
+    [(str=? s "subgroupExclusiveMul")
+     (values sp-group-f-mul sp-group-i-mul 2)]
+    [else (values 0 0 -1)]))
+
+;; A whole number as one without a sign, which some instructions want
+;; written out so.
+(func (bare [v i32]) -> i32
+  (if (number? v)
+      (uint-of (number-at v))
+      (cast (uint-type) v)))
+
+;; Of the cells, or the pixels, that a GPU runs side by side as one.
+(func (group-called [field i32] [args i32] [arg-types i32] [result i32])
+  -> i32
+  (let ([(of-floats of-wholes which) (group-how field)]
+        [all (int-of 3)]
+        [a (i32.load args)]
+        [at (i32.load arg-types)])
+    (ask! 61)
+    (cond
+      [(>= which 0)
+       (ask! 63)
+       (r3 (if (floats? at) of-floats of-wholes) (ty result) all which a)]
+      [(str=? field "subgroupBroadcastFirst")
+       (ask! 64)
+       (r2 sp-group-first (ty result) all a)]
+      [(str=? field "subgroupBroadcast")
+       (ask! 64)
+       (r3 sp-group-broadcast (ty result) all a
+           (bare (i32.load offset=4 args)))]
+      [(str=? field "subgroupShuffle")
+       (ask! 65)
+       (r3 sp-group-shuffle (ty result) all a
+           (bare (i32.load offset=4 args)))]
+      [(str=? field "subgroupShuffleXor")
+       (ask! 65)
+       (r3 sp-group-shuffle-xor (ty result) all a
+           (bare (i32.load offset=4 args)))]
+      [(str=? field "subgroupShuffleUp")
+       (ask! 66)
+       (r3 sp-group-shuffle-up (ty result) all a
+           (bare (i32.load offset=4 args)))]
+      [(str=? field "subgroupShuffleDown")
+       (ask! 66)
+       (r3 sp-group-shuffle-down (ty result) all a
+           (bare (i32.load offset=4 args)))]
+      [(str=? field "quadBroadcast")
+       (ask! 68)
+       (r3 sp-quad-broadcast (ty result) all a
+           (bare (i32.load offset=4 args)))]
+      [(named field "quadSwapX" "quadSwapY" "quadSwapDiagonal")
+       (ask! 68)
+       (r3 sp-quad-swap (ty result) all a
+           (uint-of (cond
+                      [(str=? field "quadSwapX") 0]
+                      [(str=? field "quadSwapY") 1]
+                      [else 2])))]
+      ;; whether all of them hold, and whether any does: a truth
+      [(named field "subgroupAll" "subgroupAny")
+       (ask! 62)
+       (r2 (if (str=? field "subgroupAll") sp-group-all sp-group-any)
+           (bool-type) all
+           (r2 sp-i-differ (bool-type) a (int-of 0)))]
+      [(str=? field "subgroupElect") (r1 sp-group-elect (bool-type) all)]
+      ;; a bit for each of them that holds
+      [else
+       (ask! 64)
+       (cast (ints 4)
+             (r2 sp-group-ballot (uints 4) all
+                 (r2 sp-i-differ (bool-type) a (int-of 0))))])))
+
+;; Four small numbers in a word, a byte each, and out of one: SPIR-V
+;; has no function for these, and each is shifts of a vector's lanes.
+(func (packed [field i32] [a i32] [b i32]) -> i32
+  (let ([v4 (ints 4)]
+        [ups (vector-of (ints 4) 4 (int-of 0) (int-of 8) (int-of 16)
+                        (int-of 24))]
+        [downs (vector-of (ints 4) 4 (int-of 24) (int-of 16) (int-of 8)
+                          (int-of 0))]
+        [bytes (all-of (ints 4) 4 (int-of 255))]
+        [tops (all-of (ints 4) 4 (int-of 24))]
+        [x 0])
+    (cond
+      ;; into a word: each lane's low byte, at its place
+      [(named field "pack4xI8" "pack4xU8" "pack4xI8Clamp" "pack4xU8Clamp")
+       (set! x a)
+       (when (str=? field "pack4xI8Clamp")
+         (set! x (g3 gl-s-clamp v4 x (all-of v4 4 (int-of -128))
+                     (all-of v4 4 (int-of 127)))))
+       (when (str=? field "pack4xU8Clamp")
+         (set! x (g3 gl-u-clamp v4 x (zero-of v4) bytes)))
+       (set! x (r2 sp-shift-left v4 (r2 sp-bit-and v4 x bytes) ups))
+       (r2 sp-bit-or (int-type)
+           (r2 sp-bit-or (int-type) (part (int-type) x 0)
+               (part (int-type) x 1))
+           (r2 sp-bit-or (int-type) (part (int-type) x 2)
+               (part (int-type) x 3)))]
+      ;; out of one: each byte brought to a lane's top and down again,
+      ;; with its sign or without
+      [(str=? field "unpack4xI8")
+       (r2 sp-shift-right-signed v4
+           (r2 sp-shift-left v4 (splat v4 4 a) downs)
+           tops)]
+      [(str=? field "unpack4xU8")
+       (r2 sp-bit-and v4 (r2 sp-shift-right v4 (splat v4 4 a) ups) bytes)]
+      ;; and the sum of the products of two words' bytes
+      [else
+       (let ([one (packed (if (str=? field "dot4I8Packed")
+                              "unpack4xI8"
+                              "unpack4xU8")
+                          a 0)]
+             [other (packed (if (str=? field "dot4I8Packed")
+                                "unpack4xI8"
+                                "unpack4xU8")
+                            b 0)])
+         (set! x (r2 sp-i-mul v4 one other))
+         (r2 sp-i-add (int-type)
+             (r2 sp-i-add (int-type) (part (int-type) x 0)
+                 (part (int-type) x 1))
+             (r2 sp-i-add (int-type) (part (int-type) x 2)
+                 (part (int-type) x 3))))])))
+
+;; A function that the GPU has of its own: `args` is what the operands
+;; are known by, and `arg-types` their types; m is the memory that the
+;; call names first, with its number, or 0; `result` the type of what
+;; it leaves, if that is one thing.
+(func (own-called [f i32] [flags i32] [args i32] [arg-types i32] [m i32]
+                  [k i32] [result i32])
+  -> i32
+  (let ([field (fn.field f)]
+        [n (fn.params f)]
+        [a (i32.load args)]
+        [b (i32.load offset=4 args)]
+        [c (i32.load offset=8 args)]
+        [at (i32.load arg-types)]
+        [(how of-floats of-wholes) (own-how (fn.field f))]
+        [which 0]
+        [as 0])
+    (cond
+      ;; a memory's words: how many they are, one read, and the more
+      ;; and the less of one and a number, at once
+      [(str=? field "arrayLength")
+       (cast (int-type) (r2 sp-array-length (uint-type) (memory-id m k) 0))]
+      [(str=? field "workgroupUniformLoad") (word m k (place-of a))]
+      [(named field "atomicMax" "atomicMin")
+       (r4 (if (str=? field "atomicMax") sp-atomic-u-max sp-atomic-u-min)
+           (int-type) (word-at m k (place-of a)) (shared-by m) (int-of 0)
+           b)]
+      ;; the cells of a group wait for each other: for what they share
+      ;; among themselves, and for the buffers
+      [(named field "workgroupBarrier" "storageBarrier")
+       (s3 sp-control-barrier (int-of 2) (int-of 2)
+           (int-of (if (str=? field "workgroupBarrier") #x108 #x48)))
+       0]
+      ;; the pixel is not drawn, and nothing more of its code is run
+      [(str=? field "discard")
+       (leave! sp-kill)
+       0]
+      [(or (str-is? "subgroup" (str-bytes field) 8)
+           (str-is? "quad" (str-bytes field) 4))
+       (group-called field args arg-types result)]
+      [(named field "pack4xI8" "pack4xU8" "pack4xI8Clamp" "pack4xU8Clamp"
+              "unpack4xI8" "unpack4xU8" "dot4I8Packed" "dot4U8Packed")
+       (packed field a b)]
+      ;; between 0 and 1
+      [(str=? field "saturate")
+       (g3 gl-n-clamp (ty result) a (zero-of (ty result))
+           (all-of (ty result) (count-of result) (float-of #x3F800000)))]
+      ;; the zeros above the highest bit, and below the lowest: 32 of
+      ;; a number that is zero
+      [(str=? field "countLeadingZeros")
+       (r2 sp-i-sub (ty result)
+           (all-of (ty result) (count-of result) (int-of 31))
+           (g1 gl-u-high-bit (ty result) a))]
+      [(str=? field "countTrailingZeros")
+       (g2 gl-u-min (ty result) (g1 gl-low-bit (ty result) a)
+           (all-of (ty result) (count-of result) (int-of 32)))]
+      ;; the sum of the products of two vectors' lanes: of whole
+      ;; numbers, lane by lane
+      [(str=? field "dot")
+       (cond
+         [(floats? at) (r2 sp-dot (float-type) a b)]
+         [else
+          (set! as (r2 sp-i-mul (ty at) a b))
+          (set! which (part (int-type) as 0))
+          (for (j 1 (count-of at))
+            (set! which (r2 sp-i-add (int-type) which
+                            (part (int-type) as j))))
+          which])]
+      ;; some of a number's bits, and a number with some of its bits
+      ;; another's: from a bit, so many, both kept within the number
+      [(str=? field "extractBits")
+       (set! which (g2 gl-u-min (int-type) b (int-of 32)))
+       (r3 sp-field-signed (ty result) a which
+           (g2 gl-u-min (int-type) c
+               (r2 sp-i-sub (int-type) (int-of 32) which)))]
+      [(str=? field "insertBits")
+       (set! which (g2 gl-u-min (int-type) c (int-of 32)))
+       (r4 sp-field-insert (ty result) a b which
+           (g2 gl-u-min (int-type) (i32.load offset=12 args)
+               (r2 sp-i-sub (int-type) (int-of 32) which)))]
+      ;; a float's fraction and its exponent, or its fraction and its
+      ;; whole part: two things, which are taken apart after
+      [(named field "frexp" "modf")
+       (let ([of (mem-alloc c-who 8)])
+         (i32.store of (ty at))
+         (i32.store offset=4 of
+                    (if (str=? field "frexp") (ints (count-of at)) (ty at)))
+         (g1 of-floats (list-type 0 2 of) a))]
+      [(= how 0)
+       (oops (string-of "the writer of SPIR-V has no " (str field)
+                        " yet"))]
+      [else
+       (set! which (cond
+                     [(= of-wholes 0) of-floats]
+                     [(= of-floats 0) of-wholes]
+                     [(floats? at) of-floats]
+                     [else of-wholes]))
+       (set! as (ty result))
+       (when (named field "dpdxFine" "dpdyFine" "fwidthFine" "dpdxCoarse"
+                    "dpdyCoarse" "fwidthCoarse")
+         (ask! 51))
+       (cond
+         ;; numbers packed into a word, which SPIR-V has without a
+         ;; sign, and taken out of one
+         [(bit-and flags own-bare) (cast as (g1 which (uint-type) a))]
+         [(bit-and flags own-bare-0) (g1 which as (bare a))]
+         ;; a mix by one number, of vectors, is by that number in every
+         ;; lane
+         [(and (str=? field "mix") (> (count-of result) 1)
+               (= (count-of (i32.load offset=8 arg-types)) 1))
+          (g3 which as a b (splat as (count-of result) c))]
+         [(= how 2) (r1 which as a)]
+         [(= n 1) (g1 which as a)]
+         [(= n 2) (g2 which as a b)]
+         [else (g3 which as a b c)])])))
+
+;; One of the two things that some leave.
+(func (own-part [value i32] [which i32] [field i32] [type i32]) -> i32
+  (r2 sp-extract (ty type) value which))
+
+;;; ---------------------------------------------------------------- textures
+;;; A texture is a variable of the module's, of an image's type; how it
+;;; is sampled is another, bound 500 after it. One that samples puts
+;;; the two together where it does.
+
+;; SPIR-V's number for a format that shaders write texels of.
+(func (format-of [s i32]) -> i32
+  (cond
+    [(str=? s "rgba32float") 1]
+    [(str=? s "rgba16float") 2]
+    [(str=? s "r32float") 3]
+    [(str=? s "rgba8unorm") 4]
+    [(str=? s "rgba8snorm") 5]
+    [(str=? s "rgba32sint") 21]
+    [(str=? s "rgba16sint") 22]
+    [(str=? s "rgba8sint") 23]
+    [(str=? s "r32sint") 24]
+    [(str=? s "rgba32uint") 30]
+    [(str=? s "rgba16uint") 31]
+    [(str=? s "rgba8uint") 32]
+    [(str=? s "r32uint") 33]
+    [else
+     ;; and those that a GPU is to be asked for
+     (ask! 49)
+     (cond
+       [(str=? s "rg32float") 6]
+       [(str=? s "rg16float") 7]
+       [(str=? s "rg11b10ufloat") 8]
+       [(str=? s "r16float") 9]
+       [(str=? s "rgba16unorm") 10]
+       [(str=? s "rgb10a2unorm") 11]
+       [(str=? s "rg16unorm") 12]
+       [(str=? s "rg8unorm") 13]
+       [(str=? s "r16unorm") 14]
+       [(str=? s "r8unorm") 15]
+       [(str=? s "rgba16snorm") 16]
+       [(str=? s "rg16snorm") 17]
+       [(str=? s "rg8snorm") 18]
+       [(str=? s "r16snorm") 19]
+       [(str=? s "r8snorm") 20]
+       [(str=? s "rg32sint") 25]
+       [(str=? s "rg16sint") 26]
+       [(str=? s "rg8sint") 27]
+       [(str=? s "r16sint") 28]
+       [(str=? s "r8sint") 29]
+       [(str=? s "rgb10a2uint") 34]
+       [(str=? s "rg32uint") 35]
+       [(str=? s "rg16uint") 36]
+       [(str=? s "rg8uint") 37]
+       [(str=? s "r16uint") 38]
+       [(str=? s "r8uint") 39]
+       [else
+        (oops (string-of "SPIR-V has no texture of " (str s)
+                         " that shaders write"))])]))
+
+;; The type of one of a texel's numbers; how many numbers a place on
+;; the texture is; and the texture's own type.
+(func (texel-of [look i32]) -> i32
+  (case (texture-look.texel look)
+    [(texel-wholes) (int-type)]
+    [(texel-bares) (uint-type)]
+    [else (float-type)]))
+
+(func (ways-of [look i32]) -> i32
+  (case (texture-look.shape look)
+    [(texture-row) 1]
+    [(texture-volume texture-cube) 3]
+    [else 2]))
+
+(func (image-type [look i32]) -> i32
+  (let ([row (= (texture-look.shape look) texture-row)]
+        [cube (= (texture-look.shape look) texture-cube)]
+        [stored (!= (texture-look.format look) 0)])
+    (when row (ask! (if stored 44 43)))
+    (when (and cube (texture-look.layers look)) (ask! (if stored 34 45)))
+    (type-of ty-image (texel-of look)
+             (bit-or (case (texture-look.shape look)
+                       [(texture-row) 0]
+                       [(texture-volume) 2]
+                       [(texture-cube) 3]
+                       [else 1])
+                     (bit-or (if (texture-look.layers look) 16 0)
+                             (bit-or (if (texture-look.samples look) 32 0)
+                                     (if stored 128 64))))
+             (if stored (format-of (texture-look.format look)) 0))))
+
+(func (texture-id [m i32] [k i32]) -> i32
+  (when (= (kept-id memory-ids k) 0)
+    (let ([id (new-id)])
+      (put-3 globals sp-variable
+             (pointer in-constant (image-type (memdef.look m))) id
+             in-constant)
+      (set! (vec-i32 memory-ids k) id)))
+  (vec-i32 memory-ids k))
+
+(func (sampler-id [m i32] [k i32]) -> i32
+  (when (= (kept-id sampler-ids k) 0)
+    (let ([id (new-id)])
+      (put-3 globals sp-variable
+             (pointer in-constant (type-of ty-sampler 0 0 0)) id in-constant)
+      (set! (vec-i32 sampler-ids k) id)))
+  (vec-i32 sampler-ids k))
+
+;; An instruction on a texture: so many operands that it always has,
+;; and then, if any, a word of which others follow, and those.
+(var more i32 0)                        ; which others
+(var others i32 0)                      ; and their ids, in their order
+
+(func (also! [which i32] [id i32])
+  (set! more (bit-or more which))
+  (vec-push-i32! others id))
+
+(func (texture-op [op i32] [type i32] [n i32] [x i32] [y i32] [z i32])
+  -> i32
+  (open!)
+  (let ([id (new-id)])
+    (put-head body op (+ n 2 (if more (+ 1 (vec-count others)) 0)))
+    (vec-push-i32! body type)
+    (vec-push-i32! body id)
+    (vec-push-i32! body x)
+    (when (> n 1) (vec-push-i32! body y))
+    (when (> n 2) (vec-push-i32! body z))
+    (when more
+      (vec-push-i32! body more)
+      (put-all body others))
+    id))
+
+;; A vector of a vector's lanes and one number more after them.
+(func (with-one [type i32] [v i32] [x i32]) -> i32
+  (let ([of (mem-alloc c-who 8)])
+    (i32.store of v)
+    (i32.store offset=4 of x)
+    (made-of type 2 of)))
+
+;; How many texels a texture is each way, at a level, with its layers
+;; after them if it has layers.
+(func (size-of-texture [look i32] [image i32] [level i32]) -> i32
+  (let ([n (+ (if (= (texture-look.shape look) texture-cube)
+                  2
+                  (ways-of look))
+              (if (texture-look.layers look) 1 0))])
+    (ask! 50)
+    (if (or (texture-look.samples look) (texture-look.format look))
+        (r1 sp-size (ints n) image)
+        (r2 sp-size-lod (ints n) image level))))
+
+;; One of the GPU's own that goes to a texture: the texture first, and
+;; then the operands, which are as WGSL has them, in its order: where
+;; on the texture; which layer, of a texture that is layers; what the
+;; function is of besides; and last, of some, how many texels aside.
+(func (texture-called [f i32] [args i32] [arg-types i32] [m i32] [k i32]
+                      [flags i32])
+  -> i32
+  (let ([field (fn.field f)]
+        [look (memdef.look m)]
+        [n (fn.params f)]
+        [(count types) (results-of f)]
+        [image (load (image-type (memdef.look m)) (texture-id m k))]
+        [ways (ways-of (memdef.look m))]
+        [depth (= (texture-look.texel (memdef.look m)) texel-depth)]
+        [texel (vector (texel-of (memdef.look m)) 4)]
+        [next 0]
+        [at 0]
+        [sampled 0]
+        [got 0])
+    (set! more 0)
+    (set! others (vec-new c-who 4))
+    (cond
+      ;; how large it is, and how many layers, levels and samples
+      [(str=? field "textureDimensions")
+       (set! got (size-of-texture look image (if n (i32.load args)
+                                                 (int-of 0))))
+       (set! ways (count-of (i32.load types)))
+       (cond
+         [(= (texture-look.layers look) 0) got]
+         [(= ways 1) (part (int-type) got 0)]
+         [else (lanes-from (ints ways) got got ways 0 1 2 3)])]
+      [(str=? field "textureNumLayers")
+       (set! got (size-of-texture look image (int-of 0)))
+       (part (int-type) got
+             (if (= (texture-look.shape look) texture-cube) 2 ways))]
+      [(str=? field "textureNumLevels")
+       (ask! 50)
+       (r1 sp-levels (int-type) image)]
+      [(str=? field "textureNumSamples")
+       (ask! 50)
+       (r1 sp-samples (int-type) image)]
+      ;; a texel by its place, read and written
+      [(named field "textureLoad" "textureStore")
+       (set! at (i32.load args))
+       (set! next 1)
+       (when (texture-look.layers look)
+         (set! at (with-one (ints (+ ways 1)) at (i32.load offset=4 args)))
+         (set! next 2))
+       (cond
+         [(str=? field "textureStore")
+          (set! got (i32.load (+ args (shl next 2))))
+          (s3 sp-image-write image at
+              (if (= (texture-look.texel look) texel-bares)
+                  (cast (uints 4) got)
+                  got))
+          0]
+         [else
+          (set! got
+                (cond
+                  [(texture-look.format look)
+                   (texture-op sp-image-read texel 2 image at 0)]
+                  [else
+                   ;; a level of it, or a sample of a pixel
+                   (when (< next n)
+                     (also! (if (texture-look.samples look) #x40 2)
+                            (i32.load (+ args (shl next 2)))))
+                   (texture-op sp-fetch texel 2 image at 0)]))
+          (cond
+            [(not (lanes-type? (i32.load types))) (part (float-type) got 0)]
+            [(= (texture-look.texel look) texel-bares) (cast (ints 4) got)]
+            [else got])])]
+      ;; sampled between its texels
+      [else
+       (set! sampled
+             (r2 sp-sampled-image (type-of ty-sampled (image-type look) 0 0)
+                 image
+                 (load (type-of ty-sampler 0 0 0) (sampler-id m k))))
+       ;; which of a texel's four numbers are gathered comes first
+       (when (and (str=? field "textureGather") (not depth))
+         (set! next 1))
+       (set! at (i32.load (+ args (shl next 2))))
+       (inc! next)
+       (when (texture-look.layers look)
+         (set! at (with-one (floats (+ ways 1)) at
+                            (r1 sp-s-to-f (float-type)
+                                (i32.load (+ args (shl next 2))))))
+         (inc! next))
+       (cond
+         [(str=? field "textureSample")
+          (texel-aside! args arg-types next n)
+          (set! got (texture-op sp-sample texel 2 sampled at 0))]
+         [(str=? field "textureSampleBias")
+          (also! 1 (i32.load (+ args (shl next 2))))
+          (texel-aside! args arg-types (+ next 1) n)
+          (set! got (texture-op sp-sample texel 2 sampled at 0))]
+         ;; at a level that the code says: a float, but of a depth
+         ;; texture a whole number
+         [(str=? field "textureSampleLevel")
+          (also! 2 (if (floats? (i32.load (+ arg-types (shl next 2))))
+                       (i32.load (+ args (shl next 2)))
+                       (r1 sp-s-to-f (float-type)
+                           (i32.load (+ args (shl next 2))))))
+          (texel-aside! args arg-types (+ next 1) n)
+          (set! got (texture-op sp-sample-lod texel 2 sampled at 0))]
+         [(str=? field "textureSampleGrad")
+          (also! 4 (i32.load (+ args (shl next 2))))
+          (vec-push-i32! others (i32.load (+ args (shl (+ next 1) 2))))
+          (texel-aside! args arg-types (+ next 2) n)
+          (set! got (texture-op sp-sample-lod texel 2 sampled at 0))]
+         ;; how much of what is about the place is on a side of a depth
+         [(str=? field "textureSampleCompare")
+          (texel-aside! args arg-types (+ next 1) n)
+          (return (texture-op sp-sample-dref (float-type) 3 sampled at
+                              (i32.load (+ args (shl next 2)))))]
+         [(str=? field "textureSampleCompareLevel")
+          (also! 2 (float-of 0))
+          (texel-aside! args arg-types (+ next 1) n)
+          (return (texture-op sp-sample-dref-lod (float-type) 3 sampled at
+                              (i32.load (+ args (shl next 2)))))]
+         ;; at its first level, no nearer its edge than half a texel
+         [(str=? field "textureSampleBaseClampToEdge")
+          (let ([half (r2 sp-f-div (floats ways)
+                          (all-of (floats ways) ways (float-of #x3F000000))
+                          (r1 sp-s-to-f (floats ways)
+                              (size-of-texture look image (int-of 0))))])
+            (also! 2 (float-of 0))
+            (set! got
+                  (texture-op sp-sample-lod texel 2 sampled
+                              (g3 gl-n-clamp (floats ways) at half
+                                  (r2 sp-f-sub (floats ways)
+                                      (all-of (floats ways) ways
+                                              (float-of #x3F800000))
+                                      half))
+                              0)))]
+         ;; the four texels about a place
+         [(str=? field "textureGather")
+          (texel-aside! args arg-types next n)
+          (set! got (texture-op sp-gather texel 3 sampled at
+                                (if depth (int-of 0) (i32.load args))))]
+         [(str=? field "textureGatherCompare")
+          (texel-aside! args arg-types (+ next 1) n)
+          (set! got (texture-op sp-dref-gather texel 3 sampled at
+                                (i32.load (+ args (shl next 2)))))]
+         [else
+          (oops (string-of "the writer of SPIR-V has no " (str field)
+                           " yet"))])
+       ;; a depth is one number, where a color is four
+       (if (lanes-type? (i32.load types))
+           got
+           (part (float-type) got 0))])))
+
+;; The last operand of some: how many texels aside the place is, whole
+;; numbers that are written out.
+(func (texel-aside! [args i32] [arg-types i32] [at i32] [n i32])
+  (when (< at n)
+    (let ([id (i32.load (+ args (shl at 2)))])
+      (unless (or (number? id) (vector? id))
+        (oops (string-of "how many texels aside a texture is sampled is "
+                         "written out, whole numbers")))
+      (also! 8 id))))
+
+;;; ---------------------------------------------------------------- stages
+;;; Each stage is a function of the module's that takes nothing and
+;;; returns nothing, an entry point: it reads what the stage is given,
+;;; of variables, calls the shader's own function, and writes what
+;;; that returns to variables. An entry point says which variables of
+;;; those are its own.
+
+(var face-first i32 0)                  ; a vertex function's, or of
+                                        ; one that computes
+(var face-second i32 0)                 ; a fragment function's
+(var depth-given i32 0)                 ; a pixel's depth is written
+
+(func (begin!)
+  (set! caps (vec-new c-who 4))
+  (set! decos (vec-new c-who 4))
+  (set! globals (vec-new c-who 4))
+  (set! code (vec-new c-who 4))
+  (set! types (vec-new c-who 20))
+  (set! lists (vec-new c-who 16))
+  (set! numbers (vec-new c-who 12))
+  (set! vectors (vec-new c-who 28))
+  (set! fn-ids (vec-new c-who 4))
+  (set! memory-ids (vec-new c-who 4))
+  (set! sampler-ids (vec-new c-who 4))
+  (set! inputs (vec-new c-who 4))
+  (set! face-first (vec-new c-who 4))
+  (set! face-second (vec-new c-who 4))
+  (set! depth-given 0)
+  (set! ids 1)
+  (ask! 1))
+
+;; A variable that a stage reads or writes, of a type: one of the
+;; stage's own.
+(func (stage-var [face i32] [how i32] [type i32]) -> i32
+  (let ([id (new-id)])
+    (put-3 globals sp-variable (pointer how type) id how)
+    (vec-push-i32! face id)
+    id))
+
+(func (stage-begin!)
+  (set! fvars (vec-new c-who 4))
+  (set! body (vec-new c-who 4))
+  (set! cons (vec-new c-who (size-of construct)))
+  (set! go-id 0)
+  (set! open 1))
+
+(func (stage-end!) -> i32
+  (let ([id (new-id)]
+        [of (mem-alloc c-who 4)])
+    (when open (leave! sp-return))
+    (i32.store of (void-type))
+    (put-4 code sp-function (void-type) id 0 (list-type 1 1 of))
+    (put-1 code sp-label (new-id))
+    (put-all code fvars)
+    (put-all code body)
+    (put-0 code sp-function-end)
+    id))
+
+;; What is said of a value that the corners return and a pixel is
+;; given, by the shader's form: of the variable on either side.
+(func (blended! [id i32] [k i32])
+  (let ([said (blend-said in-options
+                          (form-atom (i32.load (+ (fn.param-names in-second)
+                                                  (shl k 2))))
+                          (i32.load (+ in-types (shl k 2))))])
+    (put-3 decos sp-decorate id says-location (- k 1))
+    (when (bit-and said (bit-or blend-flat blend-either))
+      (put-2 decos sp-decorate id says-flat))
+    (when (bit-and said blend-linear)
+      (put-2 decos sp-decorate id says-no-perspective))
+    (when (bit-and said blend-centroid)
+      (put-2 decos sp-decorate id says-centroid))
+    (when (bit-and said blend-sample)
+      (ask! 35)
+      (put-2 decos sp-decorate id says-sample))))
+
+;; A buffer that a host binds for a stage besides the shader's
+;; memories, which is only read: of a type, at a binding.
+(func (bound [of i32] [binding i32]) -> i32
+  (let ([id (new-id)])
+    (put-3 globals sp-variable
+           (pointer in-buffer (type-of ty-block (type-of ty-run of 4 0) 0 0))
+           id in-buffer)
+    (put-3 decos sp-decorate id says-set 0)
+    (put-3 decos sp-decorate id says-binding binding)
+    (put-2 decos sp-decorate id says-unwritten)
+    id))
+
+;; The function of a shader that computes: a cell past the grid's edge
+;; is not run, unless cells wait for their groups, which all of a
+;; group are then to come to.
+(func (compute-stage!) -> i32
+  (stage-begin!)
+  (let ([at (cell-of "global_invocation_id")]
+        [args (mem-alloc c-who 16)]
+        [n in-ways]
+        [next (vec-count memories)]
+        [run 0]
+        [grid 0]
+        [past 0])
+    (when (takes-a-run? in-first)
+      (set! run (bound (float-type) next))
+      (inc! next))
+    (for (k 0 in-ways)
+      (i32.store (+ args (shl k 2)) (part (int-type) at k)))
+    (unless waits
+      (set! grid (bound (int-type) next))
+      (for (k 0 in-ways)
+        (let ([one (r2 sp-u-greater-equal (bool-type)
+                       (i32.load (+ args (shl k 2)))
+                       (load (int-type)
+                             (r3 sp-access (pointer in-buffer (int-type))
+                                 grid (int-of 0) (int-of k))))])
+          (set! past (if past
+                         (r2 sp-logical-or (bool-type) past one)
+                         one))))
+      (if! past)
+      (leave! sp-return)
+      (if-end!))
+    ;; the four numbers of a run
+    (when run
+      (let ([four (mem-alloc c-who 16)])
+        (for (k 0 4)
+          (i32.store (+ four (shl k 2))
+                     (load (float-type)
+                           (r3 sp-access (pointer in-buffer (float-type))
+                               run (int-of 0) (int-of k)))))
+        (i32.store (+ args (shl n 2)) (made-of (floats 4) 4 four))
+        (inc! n)))
+    (drop (called 0 args n 0 0))
+    (stage-end!)))
+
+;; A vertex function's: the corner's number and the number of what is
+;; drawn, then what the corner has of the buffers that corners are
+;; read from; and it gives where the corner is, what a pixel is handed,
+;; and how far inside each plane it is.
+(func (vertex-stage!) -> i32
+  (stage-begin!)
+  (let ([f in-first]
+        [n (fn.params in-first)]
+        [args (mem-alloc c-who (max 8 (shl (fn.params in-first) 2)))]
+        [left 0]
+        [to 0])
+    (i32.store args (load (int-type) (input "vertex_index" (int-type))))
+    (i32.store offset=4 args
+               (load (int-type) (input "instance_index" (int-type))))
+    (for (k 2 n)
+      (let ([type (ty (i32.load (+ (fn.param-types f) (shl k 2))))]
+            [id (stage-var face-first in-input
+                           (ty (i32.load (+ (fn.param-types f)
+                                            (shl k 2)))))])
+        (put-3 decos sp-decorate id says-location (- k 2))
+        (i32.store (+ args (shl k 2)) (load type id))))
+    (set! left (called 0 args n in-carried 0))
+    ;; where the corner is; and a point is one pixel
+    (set! to (stage-var face-first in-output (floats 4)))
+    (put-3 decos sp-decorate to says-builtin 0)
+    (store! to (if (= in-carried 1) left (part (floats 4) left 0)))
+    (set! to (stage-var face-first in-output (float-type)))
+    (put-3 decos sp-decorate to says-builtin 1)
+    (store! to (float-of #x3F800000))
+    (for (k 1 in-handed)
+      (let ([type (ty (i32.load (+ in-types (shl k 2))))])
+        (set! to (stage-var face-first in-output type))
+        (blended! to k)
+        (store! to (part type left k))))
+    (when in-clips
+      (ask! 32)
+      (set! to (stage-var face-first in-output
+                          (type-of ty-array (float-type) in-clips 0)))
+      (put-3 decos sp-decorate to says-builtin 3)
+      (for (k 0 in-clips)
+        (store! (r2 sp-access (pointer in-output (float-type)) to (int-of k))
+                (part (float-type) left (+ in-handed k)))))
+    (stage-end!)))
+
+;; A fragment function's: where the pixel is, and what it is handed;
+;; and it gives a color for each thing that is drawn on, and after
+;; those the pixel's depth and its samples, if it returns them.
+(func (fragment-stage!) -> i32
+  (stage-begin!)
+  (let ([f in-second]
+        [args (mem-alloc c-who (max 8 (shl in-handed 2)))]
+        [(colors color-types) (results-of in-second)]
+        [left 0]
+        [to 0])
+    (i32.store args (load (floats 4) (input "position" (floats 4))))
+    (for (k 1 in-handed)
+      (let ([type (ty (i32.load (+ in-types (shl k 2))))])
+        (set! to (stage-var face-second in-input type))
+        (blended! to k)
+        (i32.store (+ args (shl k 2)) (load type to))))
+    (set! left (called 1 args in-handed colors 0))
+    (for (k 0 colors)
+      (let ([t (i32.load (+ color-types (shl k 2)))]
+            [one 0])
+        (set! one (if (= colors 1) left (part (ty t) left k)))
+        (cond
+          ;; two colors for the one thing drawn on, to be blended
+          [(and in-dual (< k 2))
+           (set! to (stage-var face-second in-output (floats 4)))
+           (put-3 decos sp-decorate to says-location 0)
+           (put-3 decos sp-decorate to says-index k)
+           (store! to one)]
+          [(lanes-type? t)
+           (set! to (stage-var face-second in-output (ty t)))
+           (put-3 decos sp-decorate to says-location k)
+           (store! to one)]
+          [(= t t-f32)
+           (set! to (stage-var face-second in-output (float-type)))
+           (put-3 decos sp-decorate to says-builtin 22)
+           (set! depth-given 1)
+           (store! to one)]
+          ;; which samples of the pixel are drawn: one word of them
+          [else
+           (set! to (stage-var face-second in-output
+                               (type-of ty-array (int-type) 1 0)))
+           (put-3 decos sp-decorate to says-builtin 20)
+           (store! (r2 sp-access (pointer in-output (int-type)) to
+                       (int-of 0))
+                   one)])))
+    (stage-end!)))
+
+;; A word, and words, as bytes of a text: the low byte first.
+(func (word! [all i32] [x i32])
+  (for (k 0 4)
+    (text-byte! all (bit-and (shr-u x (shl k 3)) 255))))
+
+;; An entry point: which kind of stage, its function, its name, and
+;; the variables that are its own, those of `face` and the values that
+;; its stage is given.
+(func (entry! [to i32] [model i32] [id i32] [name i32] [face i32]
+              [of i32])
+  (let ([own (vec-new c-who 4)])
+    (put-all own face)
+    (for (k 0 (/ (vec-count inputs) 3))
+      (let ([(flags type) (own-of (vec-i32 inputs (* k 3)))])
+        (when (or (= of own-compute)
+                  (!= (bit-and flags of) 0)
+                  (and (!= (bit-and flags own-no-vertex) 0)
+                       (= of own-fragment)))
+          (vec-push-i32! own (vec-i32 inputs (+ (* k 3) 1))))))
+    (put-head to sp-entry-point (+ 2 (string-words name) (vec-count own)))
+    (vec-push-i32! to model)
+    (vec-push-i32! to id)
+    (put-string to name)
+    (put-all to own)))
+
+;; Adds the shader in hand to `all`: the lines for its host, and its
+;; module, whole.
+(func (shader-end! [all i32] [head i32])
+  (let ([first 0]
+        [second 0]
+        [module (vec-new c-who 4)])
+    (if in-second
+        (begin
+          (set! first (vertex-stage!))
+          (set! second (fragment-stage!)))
+        (set! first (compute-stage!)))
+    ;; what is said of each memory: where a host binds it, and that it
+    ;; is only read, or only written
+    (for (k 0 (vec-count memories))
+      (let ([e (vec-at memories k)]
+            [m (gone-to.memory (vec-at memories k))]
+            [id (kept-id memory-ids k)])
+        (when (and id (not (one-of (memdef.kept m) kept-own kept-group)))
+          (put-3 decos sp-decorate id says-set 0)
+          (put-3 decos sp-decorate id says-binding k)
+          (cond
+            [(= (memdef.kept m) kept-texture)
+             (when (texture-look.format (memdef.look m))
+               (unless (gone-to.written e)
+                 (put-2 decos sp-decorate id says-unwritten))
+               (unless (gone-to.read e)
+                 (put-2 decos sp-decorate id says-unread)))
+             (when (kept-id sampler-ids k)
+               (put-3 decos sp-decorate (vec-i32 sampler-ids k) says-set 0)
+               (put-3 decos sp-decorate (vec-i32 sampler-ids k) says-binding
+                      (+ 500 k)))]
+            [(= (memdef.kept m) kept-bound)
+             (unless (gone-to.written e)
+               (put-2 decos sp-decorate id says-unwritten))]))))
+    ;; the module: its head, what it asks, the functions it imports,
+    ;; its entry points and what is said of them, and then its parts
+    (vec-push-i32! module #x07230203)
+    (vec-push-i32! module #x00010300)
+    (vec-push-i32! module 0)
+    (vec-push-i32! module (+ ids 1))
+    (vec-push-i32! module 0)
+    (for (k 0 (vec-count caps))
+      (put-1 module sp-capability (vec-i32 caps k)))
+    (put-head module sp-ext-import (+ 1 (string-words "GLSL.std.450")))
+    (vec-push-i32! module 1)
+    (put-string module "GLSL.std.450")
+    (put-2 module sp-memory-model 0 1)
+    (cond
+      [in-second
+       (entry! module 0 first "vs" face-first own-vertex)
+       (entry! module 4 second "fs" face-second own-fragment)
+       (put-2 module sp-execution-mode second 7)
+       (when depth-given (put-2 module sp-execution-mode second 12))]
+      [else
+       (entry! module 5 first "cs" face-first own-compute)
+       (put-5 module sp-execution-mode first 17 in-across in-down
+              (if (= in-ways 3) in-deep 1))])
+    (put-all module decos)
+    (put-all module globals)
+    (put-all module code)
+    ;; and into the section: the lines, how many stages, and each
+    ;; stage; a fragment function is in the module of the vertex
+    ;; function before it
+    (word! all (str-len head))
+    (text-str! all head)
+    (word! all (if in-second 2 1))
+    (word! all (if in-second 0 2))
+    (word! all (shl (vec-count module) 2))
+    (for (k 0 (vec-count module))
+      (word! all (vec-i32 module k)))
+    (when in-second
+      (word! all 1)
+      (word! all 0))))
+
+;;; ---------------------------------------------------------------- the target
+
+(buffer spirv-writer (size-of writer))
+
+;; Says to shade.schwa that this compiler writes SPIR-V.
+(func (spirv-target!)
+  (let ([t spirv-writer])
+    (set! (writer.bit t) shading-spirv)
+    (set! (writer.name t) "spirv")
+    (set! (writer.lazy t) 0)
+    (set! (writer.begin t) (function does begin!))
+    (set! (writer.end t) (function does-2 shader-end!))
+    (set! (writer.fn-begin t) (function does-2 fn-begin!))
+    (set! (writer.fn-end t) (function does-3 fn-end!))
+    (set! (writer.local t) (function gives-1 local-read))
+    (set! (writer.local-set t) (function does-2 local-set!))
+    (set! (writer.settled t) (function gives-1 settled))
+    (set! (writer.number t) (function gives-2 to-number))
+    (set! (writer.truth t) (function gives-2 to-truth))
+    (set! (writer.whole t) (function gives-1 whole-of))
+    (set! (writer.float t) (function gives-1 float-const))
+    (set! (writer.lanes t) (function gives-2 lanes-of))
+    (set! (writer.var t) (function gives-1 var-new))
+    (set! (writer.var-set t) (function does-2 var-set!))
+    (set! (writer.var-get t) (function gives-2 var-get))
+    (set! (writer.loop t) (function does-1 loop!))
+    (set! (writer.loop-end t) (function does-2 loop-end!))
+    (set! (writer.break t) (function does break!))
+    (set! (writer.continue t) (function does continue!))
+    (set! (writer.if t) (function does-1 if!))
+    (set! (writer.else t) (function does else!))
+    (set! (writer.if-end t) (function does if-end!))
+    (set! (writer.switch t) (function does-1 switch!))
+    (set! (writer.case t) (function does-1 case!))
+    (set! (writer.default t) (function does default!))
+    (set! (writer.clause t) (function does clause!))
+    (set! (writer.clause-end t) (function does clause-end!))
+    (set! (writer.switch-end t) (function does switch-end!))
+    (set! (writer.go-set t) (function does-1 go-set!))
+    (set! (writer.go-leave t) (function does-2 go-leave!))
+    (set! (writer.go-on t) (function does go-on!))
+    (set! (writer.mark t) (function gives mark-now))
+    (set! (writer.rewind t) (function does-1 rewind!))
+    (set! (writer.call t) (function gives-5 called))
+    (set! (writer.part t) (function gives-3 part-of))
+    (set! (writer.return t) (function does-2 return!))
+    (set! (writer.stop t) (function does stop!))
+    (set! (writer.select t) (function gives-5 select-of))
+    (set! (writer.relane t) (function gives-3 relane))
+    (set! (writer.picked t) (function gives-4 lanes-by))
+    (set! (writer.lane-put t) (function gives-5 lane-put))
+    (set! (writer.shuffle t) (function gives-6 shuffled))
+    (set! (writer.two t) (function gives-6 of-two))
+    (set! (writer.one t) (function gives-6 of-one))
+    (set! (writer.bitselect t) (function gives-7 bits-chosen))
+    (set! (writer.address t) (function gives-2 word-address))
+    (set! (writer.load t) (function gives-5 loaded))
+    (set! (writer.store t) (function does-6 stored!))
+    (set! (writer.swap t) (function gives-5 swapped))
+    (set! (writer.rmw t) (function gives-5 changed))
+    (set! (writer.given t) (function gives-3 given-of))
+    (set! (writer.own t) (function gives-7 own-called))
+    (set! (writer.own-part t) (function gives-4 own-part))
+    (set! (writer.texture t) (function gives-6 texture-called))
+    (shade-target! t)))

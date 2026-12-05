@@ -43,8 +43,9 @@ A folder for each host, and folders for what several share:
   the command line.
 - **A program of Linux's own, with no JavaScript** (`c/`): works on
   Linux. Everything a browser runs. Not written for a Mac.
-- **The same program with no compiler of WGSL in it**, on Vulkan
-  itself (`c/`): works on Linux, but for what a session draws.
+- **The same program with no compiler of a shading language in
+  it**, on Vulkan itself (`c/`): works on Linux. Everything a browser
+  runs.
 - **An iPhone's app, an Android's**: planned.
 
 ## A browser
@@ -337,7 +338,7 @@ What is known of it, and what is not:
 ## The same program, with no compiler of WGSL in it
 
 *Works on Linux, where it was tried: the same machine. All the demos
-run; in the console, what a session draws does not. `host/c/`.*
+run, the console and what its session draws among them. `host/c/`.*
 
 Almost all of `out/ggg` is Dawn, and most of Dawn is its compiler of
 WGSL with what checks that compiler's work: some 9 of the program's 18
@@ -349,13 +350,13 @@ the window, the keys, the fonts, the sound, threads and the session
 are the same files.
 
 A Vulkan driver takes a shader in SPIR-V, and the compiler in schwa
-writes WGSL and nothing else. So a module's shaders are turned into
-SPIR-V as it is built, by tint, the compiler of WGSL that Dawn has,
-used as a tool on the machine that builds: the compiler in schwa is no
-larger for it, and a module for a browser is as it was.
+writes that as it writes WGSL (`schwa/spirv.schwa`): a module built
+for `spirv` has its shaders so, in a section named "spirv", and this
+host reads that. A module for a browser is as it was, built for
+`wgsl`; one built for `wgsl+spirv` runs in both.
 
-It needs what the program above needs, but for Dawn itself, of which
-only tint is used; and Vulkan's headers:
+It needs what the program above needs, but for Dawn, of which nothing
+is used; and Vulkan's headers:
 
 - Debian and Ubuntu: `sudo apt install libvulkan-dev`, besides what
   is said above.
@@ -372,33 +373,55 @@ only tint is used; and Vulkan's headers:
 out/ggg-vulkan
 ```
 
-`./build spirv` makes each app again in `out/spirv/`, with a section
-"spirv" in place of "wgsl" (`tools/spirv.mjs` says what is in it; tint
-is the one that Dawn was unpacked with, and `TINT` says where another
-is). `./build host-vulkan` makes the program, and `out/ggg-vulkan`
-runs the modules of `out/spirv/`, with the options and the keys that
-`out/ggg` has.
+`./build spirv` makes each app in `out/spirv/`, with its shaders in a
+section "spirv" (`schwa/spirv.schwa` says what is in it).
+`./build host-vulkan` makes the program, and `out/ggg-vulkan` runs the
+modules of `out/spirv/`, with the options and the keys that `out/ggg`
+has. An app with the compiler in it, the console, is built with the
+writer of the language that it is built for, and its session's shaders
+are written in that as it runs.
 
 What was measured, on 2026-12-04:
 
-- Every shader of the tree, 101 of them in 157 stages, was turned so,
-  and `spirv-val` took each as fit for Vulkan 1.1.
-- SPIR-V is larger: 3.7 times the WGSL's bytes, over the tree. A
-  game's module of 95 kilobytes, 19 of them WGSL, is 151 so.
+- Every shader of the tree, 59, is a module that `spirv-val` takes as
+  fit for Vulkan 1.1 (`tests/spirv.mjs`).
+- SPIR-V is larger than WGSL, a text: 1.6 times its bytes over the
+  tree, and twice, packed (gzip). A game's module of 92 kilobytes, 18
+  of them WGSL, is 103 so. Tint's SPIR-V of the same WGSL is 1.9
+  times the compiler's own: it names things, keeps every index within
+  its array, and counts the turns of every loop.
+- The compiler with both writers is 442,997 bytes, 32,089 more than
+  it was with WGSL's alone. The console built for `wgsl` is 517,985,
+  for `spirv` 484,044, for both 581,186, and for neither 421,653: the
+  writer of SPIR-V is less than half the size of WGSL's, having no
+  text to write.
 - A scene with depths and four samples to a pixel is drawn to the
-  byte as the host by Dawn draws it, and so is the demos' page; the
-  suite holds the first to that.
+  byte as the host by Dawn draws it, and as this host draws it of
+  tint's SPIR-V; so is the demos' page. The suite holds the scene to
+  both.
 - A step of the box of sand's cells takes the GPU 9 millionths of a
   second here, and the box is drawn 62 times a second.
 
+`tools/spirv.mjs` makes SPIR-V of a module's WGSL with tint, which is
+how this host was first fed. It builds nothing now, and is kept to
+hold the compiler's SPIR-V to. One thing was found by that: tint has a
+fragment function's depth kept between two numbers that it expects of
+its host (push constants), which Dawn gives and this host does not,
+so a depth that such a module wrote was 0 here. The compiler's own
+writes the depth as it is.
+
 What is known of it, and what is not:
 
-- What a session draws is not drawn: its compiler, in the app, writes
-  WGSL as it goes, and nothing here takes that. The console's own
-  screen is there, and what is typed is built and run. A writer of
-  SPIR-V in the compiler itself would be about as large as the one of
-  WGSL, which is 28 of every 100 bytes of the compiler's code; it is
-  not written.
+- A shader in SPIR-V is as the code says, and no safer: a word past a
+  buffer's end is the device's to keep harmless, which this host asks
+  of it (`robustBufferAccess`), and a loop that never ends is the
+  driver's to stop. `SHADERS.md`, "In SPIR-V", has what differs from
+  WGSL.
+- Each instruction of a shader's, and each of the GPU's own
+  functions, is tried one at a time only by WGSL, in a browser
+  (`tests/twin.schwa`, `tests/gpu.schwa`): this host has no runner for
+  those two. In SPIR-V they are valid, and what the apps and the
+  other tests use of them is seen to work.
 - It is plain where it could be clever. All that the GPU is asked is
   waited for before the next thing is; and a module's buffers are in
   memory of the card's own that the CPU reaches too, where a card has
@@ -413,6 +436,51 @@ What is known of it, and what is not:
   named in it yet.
 - The lines of a shader that say something to its host are read
   twice over, once in each pair of files: that is to be one file.
+
+## What to ship: shaders made ahead, or the compiler
+
+A module carries its shaders ready, in each language that it is built
+for. The other way is to carry the sources and a compiler, and make
+the code and the shaders where the module is run; or one program that
+is the compiler, which is handed any app's sources (the console is
+nearly that already). Measured on 2026-12-04, in kilobytes of 1024
+bytes, with the same packed (gzip) in brackets:
+
+| | code | WGSL | SPIR-V | sources |
+|---|---|---|---|---|
+| demos | 8 (6) | 18 (5) | 29 (9) | 91 (27) |
+| fireflies | 26 (15) | 18 (5) | 29 (9) | 149 (43) |
+| tailwind | 74 (35) | 18 (5) | 29 (9) | 247 (67) |
+| beeps | 19 (11) | 18 (5) | 29 (9) | 126 (37) |
+| boids | 7 (6) | 105 (25) | 165 (52) | 160 (46) |
+| sand | 19 (12) | 101 (20) | 158 (46) | 161 (46) |
+| galaxy | 9 (6) | 18 (5) | 29 (9) | 100 (30) |
+
+An app's sources are its own file and every library that it reaches,
+whole, with their comments; the seven's, each file once, are 454
+(125). The compiler of a session, with no writer, is 349 (136);
+WGSL's writer adds about 76 (30) to it, and SPIR-V's about 35 (16).
+
+- **One app, one language: its shaders made ahead.** Tailwind is 92
+  (40) for a browser; its sources and a compiler are 672 (233). The
+  seven for a browser are 458 (161) made ahead, and 879 (291) as
+  sources with a compiler.
+- **A shader is long beside the code that it is made of.** The box of
+  sand's 13 shaders are 101 as WGSL and 158 as SPIR-V, of sources of
+  161 for the whole app. The 2D shader, 18 and 29, is in every app
+  that draws: five copies above.
+- **Several apps, for several languages, come out even.** The seven
+  made ahead for both languages are 926 (304). Their sources and one
+  compiler with both writers are 914 (307). A third language tips it
+  to the sources; one app, or one language, to what is made ahead.
+- **Building takes a moment**: 30 to 40 thousandths of a second for
+  an app here, of which 14 are Node starting; the console, which has
+  the compiler in it, half a second.
+
+Nothing is changed for this yet: a module carries its shaders. What
+it says for later is that the 2D shader should be carried once for
+many apps, and that a host that runs many apps of many languages may
+do better to carry the compiler.
 
 ## An iPhone's app, an Android's
 
@@ -435,10 +503,10 @@ Two ways for each, and the first is little work:
 
 ## What is not done, and why
 
-- **SDL's own GPU, Vulkan or Metal by hand.** Each takes another
-  shader language (SPIR-V, MSL), which the compiler would have to
-  write: more compiler in every app that ships it. Not while WGSL
-  reaches every platform by a library.
+- **SDL's own GPU, or Metal by hand.** Metal takes another shader
+  language, MSL, which the compiler would have to write as it now
+  writes SPIR-V for Vulkan: a file beside the two
+  (`schwa/shade.schwa` says how a language is added).
 - **A web view on a desktop.** It is a browser again; and Linux's
   (WebKitGTK) has no WebGPU.
 - **Dawn's own package for Node (`webgpu`).** It draws to no window:

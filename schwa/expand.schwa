@@ -4820,6 +4820,30 @@
          (unless cur-fn
            (oops "shading?: only a function's code asks it"))
          (node-whole (if shading-now 1 0))]
+        ;; and whether the module is built for a target, (built-for?
+        ;; spirv): wasm, which every module is so far, or a language
+        ;; that its shaders are written in beside its code
+        [(w-built-for?)
+         (unless cur-fn
+           (oops "built-for?: only a function's code asks it"))
+         (let ([name (if (= (form-length form) 2)
+                         (form-car (form-cdr form))
+                         0)]
+               [bit 0])
+           (unless (and name (= (form-kind name) kind-symbol))
+             (oops "built-for?: it is (built-for? name), of a target"))
+           (set! bit
+                 (cond
+                   [(str=? (form-name c-forms name) "wasm") 0]
+                   [(str=? (form-name c-forms name) "wgsl") shading-wgsl]
+                   [(str=? (form-name c-forms name) "spirv") shading-spirv]
+                   [else
+                    (oops (string-of "built-for?: "
+                                     (str (form-name c-forms name))
+                                     " is no target that schwa knows"))]))
+           (node-whole (if (or (= bit 0) (!= (bit-and shading bit) 0))
+                           1
+                           0)))]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]

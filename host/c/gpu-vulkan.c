@@ -2,9 +2,9 @@
 // device, the window's frames, a module's shaders, and the frame that
 // is drawn of its records (gpu-vulkan.h says how it is laid out, and
 // what it keeps plain). The shaders come with the module in SPIR-V, in
-// a section named "spirv", as tools/spirv.mjs makes it of the WGSL that
-// the compiler writes: a driver takes those as they are, and no
-// compiler of a shading language is in this program.
+// a section named "spirv", as the compiler writes it (schwa/spirv.schwa):
+// a driver takes those as they are, and no compiler of a shading
+// language is in this program.
 //
 // A shader is handed what it reads as memories of its host's, each by
 // a name, as in gpu-webgpu.c: "records", "extras", "screen" and "atlas" for a
@@ -1136,8 +1136,11 @@ static void forgotten(Shader *by) {
   if (by->bindings) {
     vkDestroyDescriptorSetLayout(vk_device, by->bindings, NULL);
   }
+  // two stages may be in one module
   for (int k = 0; k < 3; k++) {
-    if (by->stages[k]) vkDestroyShaderModule(vk_device, by->stages[k], NULL);
+    if (by->stages[k] && !(k > 0 && by->stages[k] == by->stages[k - 1])) {
+      vkDestroyShaderModule(vk_device, by->stages[k], NULL);
+    }
   }
 }
 
@@ -1172,11 +1175,13 @@ static uint32_t word_at(const char *bytes) {
   return value;
 }
 
-// Gives a layer shaders, as tools/spirv.mjs made them of what a
-// compiler wrote: one after another, each the lines of its text that
-// say something to its host, the first its number, its name and what
-// it does, and then its stages in SPIR-V. The layer's other shaders are
-// left as they are.
+// Gives a layer shaders, as the compiler wrote them (schwa/spirv.schwa),
+// or as tools/spirv.mjs made them of the compiler's WGSL: one after
+// another, each the lines that say something to its host, the first
+// its number, its name and what it does, and then its stages in
+// SPIR-V. A stage of no bytes is in the module of the stage before it:
+// a vertex function and a fragment function may be in one. The layer's
+// other shaders are left as they are.
 void gpu_shaders(const char *layer, const char *bytes, size_t length) {
   Layer *of = gpu_layer(layer);
   if (length > 4 && !strncmp(bytes, "//! ", 4)) {
@@ -1205,10 +1210,16 @@ void gpu_shaders(const char *layer, const char *bytes, size_t length) {
     fresh.computes = strcmp(does, "draws") != 0;
     if (head) said_of(&fresh, text, much);
     bool taken = head;
+    int before = -1;
     for (uint32_t s = 0; s < stages && at + 8 <= length; s++) {
       uint32_t which = word_at(bytes + at), size = word_at(bytes + at + 4);
       at += 8;
       if (at + size > length) break;
+      if (size == 0) {
+        if (!head || which > 2 || before < 0) taken = false;
+        else fresh.stages[which] = fresh.stages[before];
+        continue;
+      }
       // its words, where words may be
       uint32_t *code = malloc(size ? size : 4);
       memcpy(code, bytes + at, size);
@@ -1220,6 +1231,8 @@ void gpu_shaders(const char *layer, const char *bytes, size_t length) {
       if (!head || which > 2 || vkCreateShaderModule(
             vk_device, &as, NULL, &fresh.stages[which]) != VK_SUCCESS) {
         taken = false;
+      } else {
+        before = (int)which;
       }
       free(code);
     }

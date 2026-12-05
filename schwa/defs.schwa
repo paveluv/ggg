@@ -45,7 +45,8 @@
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
-   shading shading! shading-wgsl shader-count shader-at shader!
+   shading shading! shading-wgsl shading-spirv shader-count shader-at
+   shader!
    shader-more
    shading-now shading-now!
    own-memory-given own-memory-given!
@@ -1070,14 +1071,19 @@
 
 ;; Whether the module's code looks, wherever it may go round, at the
 ;; word that the host raises to have its attention (expand.schwa).
-;; The language that a module's shader is written in, for the host that
-;; the module is built for: 0 for none, and then no shader is written.
+;; The languages that a module's shaders are written in, for the hosts
+;; that the module is built for: a bit for each, and 0 for none, and
+;; then no shader is written. A host says its GPU's language by the
+;; same number (ggg/gpu.schwa, gpu-shading). Each is written by a
+;; library of its own (schwa/shade.schwa), which a compiler has or has
+;; not.
 (const shading-wgsl 1)
+(const shading-spirv 2)
 
 (var shading i32 0)
 
-(func (shading! [language i32])
-  (set! shading language))
+(func (shading! [languages i32])
+  (set! shading languages))
 
 ;; Whether the code that is being made is a shader's: (shading?) asks.
 (var shading-now i32 0)

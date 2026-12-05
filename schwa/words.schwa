@@ -44,7 +44,8 @@
   block loop br br_if br_table case return drop type-is? unroll
   function select address-of static-assert values throw try rethrow
   try_table throw_ref
-  shared-memory? interruptible? shading? v128.const i8x16.shuffle check
+  shared-memory? interruptible? shading? built-for? v128.const
+  i8x16.shuffle check
   table.get table.set table.size table.grow table.fill table.copy
   table.init elem.drop call_indirect return_call_indirect return_call
   call inline local.tee ref.null ref.is_null

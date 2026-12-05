@@ -518,11 +518,12 @@
 (func (shader-span [k i32]) -> (i32 i32)
   (values (vec-i32 spans (shl k 1)) (vec-i32 spans (+ (shl k 1) 1))))
 
-;; Returns the module's shaders in the language of its host, a string
-;; of them all, each after what a host is to know of it; or 0, if it has
-;; none or is built for no host.
-(func (module-shader) -> i32
-  (when (or (= (shader-count) 0) (= shading 0)) (return 0))
+;; Returns the module's shaders as a target writes them (shade.schwa,
+;; writer), a string of them all, each with what a host is to know of
+;; it; or 0, if the module has none, or the target is 0, a language
+;; that this compiler writes none of.
+(func (module-shader [target i32]) -> i32
+  (when (or (= (shader-count) 0) (= target 0)) (return 0))
   (let ([all (text-new c-who)])
     (shades-begin!)
     (set! spans (vec-new c-who 4))
@@ -537,8 +538,8 @@
                            (str (lib-label lib)))))
         (vec-push-i32! spans (text-size all))
         (let ([(options across down deep) (shader-more k)])
-          (shade-into! all k (atom-str c-atoms name) f g options across
-                       down deep))
+          (shade-into! target all k (atom-str c-atoms name) f g options
+                       across down deep))
         (vec-push-i32! spans (text-size all))))
     (text->str c-who all)))
 
@@ -1760,16 +1761,20 @@
     (unless (lib.module (load-source! path source))
       (fail (string-of (str path) " is a library: a build begins from a "
                        "module's top file, (module name ...)")))
-    (let ([m (link)]
-          [text (module-shader)])
-      ;; the shader is beside the module's code, in a section of its
-      ;; own that is named for its language: a host looks for the one
-      ;; it takes before it makes an instance
-      (when text
-        (let ([c (vec-push! (wasm-module.customs m))])
-          (set! (wasm-custom.name c) "wgsl")
-          (set! (wasm-custom.size c) (str-len text))
-          (set! (wasm-custom.bytes c) (str-bytes text))))
+    (let ([m (link)])
+      ;; the shaders are beside the module's code, in a section for
+      ;; each language that the module is built for, named for the
+      ;; language: a host looks for the one it takes before it makes an
+      ;; instance
+      (for (b 0 31)
+        (when (bit-and shading (shl 1 b))
+          (let ([target (shade-target (shl 1 b))]
+                [text (module-shader (shade-target (shl 1 b)))])
+            (when text
+              (let ([c (vec-push! (wasm-module.customs m))])
+                (set! (wasm-custom.name c) (writer.name target))
+                (set! (wasm-custom.size c) (str-len text))
+                (set! (wasm-custom.bytes c) (str-bytes text)))))))
       m)))
 
 ;; Expands every function that the module did not take: one that

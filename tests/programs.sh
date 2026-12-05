@@ -40,6 +40,11 @@
 #   does with the shaders that a session gives it: only those that are
 #   another are made again, and one that the GPU refuses leaves what
 #   was drawing as it drew (tests/rewrite.js);
+# - the same shaders are written in SPIR-V, each a module that Vulkan
+#   takes and smaller than another compiler's of its WGSL, and a module
+#   is built for the languages that its command line says
+#   (tests/spirv.mjs); where the host on Vulkan is built they are run
+#   on its GPU, for what the same say and draw by WGSL;
 # - a game is played for what it says is to be heard: its meadow, a
 #   catch, a level, the moths, a crack, the jar's breaking, each in its
 #   turn and within 1; the module is two instances there, the game and
@@ -215,8 +220,10 @@ node tests/stops.mjs out/stops.wasm
 node tests/interrupt.mjs
 node tests/long.mjs
 # the console, an app with the compiler in it, with no screen
+# (built for a host that takes WGSL: a session's shaders are written by
+# the writers of the languages that its app is built for)
 node tools/run.mjs out/schwac.wasm apps/console.schwa out/console.wasm \
-  > /dev/null
+  wgsl > /dev/null
 node tests/console.mjs out/console.wasm
 {
   sed 's/^(module (schwa schwac)/(module (out schwac-stops)/' \
@@ -235,6 +242,9 @@ echo "the compiler, built interruptible, builds the compiler as it is"
 
 # a module's shader, of its functions
 node tests/shade.mjs
+
+# and in SPIR-V; the languages that a module is built for
+node tests/spirv.mjs
 
 # the flock of apps/boids, on the CPU: its model's own functions, held
 # to what was measured of starlings in the field
@@ -561,24 +571,21 @@ there is no screen"
 fi
 
 # the same host on Vulkan itself (host/c/gpu-vulkan.c), where there are
-# Vulkan's headers too, and tint to make a module's WGSL SPIR-V of: a
-# program with no compiler of a shading language in it
+# Vulkan's headers too: a program with no compiler of a shading
+# language in it, which runs the modules with their shaders in SPIR-V,
+# as the compiler in schwa writes them
 if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
-  && [ -x host/c/unpacked/dawn/bin/tint ] \
   && pkg-config --exists vulkan sdl3 \
   && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
   ./build host-vulkan > /dev/null
-  for app in apps/demos games/tailwind apps/galaxy apps/sand; do
-    node tools/run.mjs out/schwac.wasm "$app.schwa" \
-      "out/$(basename "$app").wasm" wgsl > /dev/null
+  mkdir -p out/spirv
+  for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
+    tests/solid tests/pictures tests/back; do
+    node tools/run.mjs out/schwac.wasm "$top.schwa" \
+      "out/spirv/$(basename "$top").wasm" spirv > /dev/null
   done
-  node tools/run.mjs out/schwac.wasm tests/meshes.schwa out/meshes.wasm \
-    wgsl > /dev/null
-  node tools/run.mjs out/schwac.wasm tests/solid.schwa out/solid.wasm \
-    wgsl > /dev/null
-  for name in demos tailwind galaxy sand meshes solid; do
-    node tools/spirv.mjs "out/$name.wasm" "out/spirv/$name.wasm" > /dev/null
-  done
+  node tools/run.mjs out/schwac.wasm apps/console.schwa \
+    out/spirv/console-shaded.wasm spirv > /dev/null
   # Runs an app in it, and says what it said; fails if it stopped, or a
   # shader of it was not taken.
   vulkaned() {
@@ -619,6 +626,8 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   # is, to the byte
   vulkaned solid --ms 1200 --shot out/solid-vulkan.png
   if [ -x out/ggg ]; then
+    node tools/run.mjs out/schwac.wasm tests/solid.schwa out/solid.wasm \
+      wgsl > /dev/null
     out/ggg solid --hidden --mute --ms 1200 --shot out/solid-dawn.png \
       > /dev/null 2>&1
     if ! cmp -s out/solid-vulkan.png out/solid-dawn.png; then
@@ -627,10 +636,56 @@ Dawn: out/solid-vulkan.png, out/solid-dawn.png"
       exit 1
     fi
   fi
-  echo "the same host on Vulkan itself, with no compiler of WGSL in it, \
-runs the apps of their SPIR-V, and draws a frame as the host by Dawn does, \
-to the byte"
+  # and the one that it draws of another compiler's SPIR-V of the same
+  # shaders, tint's of their WGSL, where tint is
+  if [ -x host/c/unpacked/dawn/bin/tint ]; then
+    node tools/run.mjs out/schwac.wasm tests/solid.schwa out/solid.wasm \
+      wgsl > /dev/null
+    node tools/spirv.mjs out/solid.wasm out/tint/solid.wasm > /dev/null
+    vulkaned out/tint/solid.wasm --ms 1200 --shot out/solid-tint.png
+    if ! cmp -s out/solid-vulkan.png out/solid-tint.png; then
+      echo "FAIL the host on Vulkan draws another frame of the \
+compiler's SPIR-V than of tint's: out/solid-vulkan.png, out/solid-tint.png"
+      exit 1
+    fi
+  fi
+  # words asked of a buffer; and textures: painted, sampled three ways,
+  # written by a shader, and drawn on with depths that a fragment
+  # function gives, the last number here the depth of a texel
+  vulkaned back --ms 1500
+  if ! echo "$said" | grep -q "read back 1 8 16 2680"; then
+    echo "FAIL the host on Vulkan: back was to be given its words: $said"
+    exit 1
+  fi
+  vulkaned pictures --ms 2000
+  if ! echo "$said" | grep -q \
+    "pictures 0 60 120 180 90 90 30 90 344 60 0 180 159 96 51 153 250"
+  then
+    echo "FAIL the host on Vulkan: pictures' textures are not as they \
+should be:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  # the console, whose session writes its shaders as it goes, in the
+  # language that this host takes: what it draws is on the screen
+  vulkaned console-shaded --scale 1 --ms 2500 --pixel 720:180 \
+    --shot out/vulkan-console.png --do "type:(var turns i32 0),key:return,\
+wait:900,type:(func (spin) (loop again (inc! turns) (br again))),key:return,\
+wait:900,type:(spin),key:return,wait:1200,key:escape,wait:1000,\
+type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #xff0000))),\
+key:return,wait:2500"
+  if ! echo "$said" | grep -q "^pixel 255 0 0\$"; then
+    echo "FAIL the host on Vulkan: the console's session was to paint its \
+pane, with shaders that it wrote in SPIR-V:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  echo "the same host on Vulkan itself, with no compiler of a shading \
+language in it, runs the apps of the SPIR-V that the compiler writes: it \
+draws a frame as the host by Dawn does, to the byte, and as it does of \
+another compiler's SPIR-V; and the console's session draws there, by \
+shaders written in SPIR-V as it runs"
 else
-  echo "the host on Vulkan was not tried: Vulkan's headers, tint or a \
-screen is missing"
+  echo "the host on Vulkan was not tried: Vulkan's headers or a screen \
+is missing"
 fi
