@@ -1,0 +1,997 @@
+# Places: an address that says what is there, and in which memory
+
+*A design to read and discuss, of 2026-12-05, written again the same
+day around the place alone, where the first had an index beside it.
+Nothing of it is built.
+Where it says "I propose", that is the part to argue with; "Open" marks
+what I have no firm answer to.*
+
+## What is decided already
+
+- Every buffer says what it holds, `u8` where that is bytes.
+- A thing in memory is gone to by a place, which has a type,
+  `(@ T)`, and the tree moves to it everywhere.
+- There is one such type, for the module's memory and for a shader's:
+  the index that there is today, `(nth T)`, goes.
+- Its word is `@`, and not `at`: `at` is the tree's usual name for an
+  address already, a variable or a parameter some 240 times and a
+  field of three layouts (`bird.at`), which stay as they are.
+- A place that may be none is of a type of its own (9): `(@ T)` is a
+  T's place always, and `(@? T)` is one or none. Nothing is read of
+  the second until a test has made the first of it.
+- A shader's memory says what it holds and how many, as a buffer of
+  the module's does, and then its kind (2): `(shader-memory rules
+  rule 1 uniform)`. One of several kinds of thing is a record, a
+  layout's field being several of a thing where it says: `[hawks
+  hawk 8]`.
+- A family of layouts says its kinds in one place (7): a place of
+  the family is of exactly one of them, found by a test that names
+  it, and a `case` of the kinds that leaves one out is refused. A sum
+  of layouts.
+- A layout stays its writer's. The language lays nothing out and
+  keeps no mark of its own: how a kind is told is an expression that
+  the family gives, of bits or of several fields as well as of one.
+- A layout may take types, `(layout (vec T) ...)`, and a function be
+  written for any of a type, `(any T)` (8): a vector's type says what
+  it holds. A type's name makes no code: it is behind a place, or the
+  function is one that is written out where it is called.
+- A string is a place too, an `(@ str)`, in this work and not after
+  it (10).
+- Both compilers have it, the one in schwa and the one that Chez runs,
+  and say the same of a mistake.
+
+## In short
+
+```scheme
+(layout shot [on i32] [x f32] [y f32] ...)
+(buffer shots shot 128)             ; 128 shots, in the module's memory
+(shader-memory flock bird)          ; birds, in a memory of the GPU's
+
+(+ shots i)                         ; the shot of number i: an (@ shot)
+(+ flock i)                         ; the bird: an (@ bird flock)
+(shot.x (+ shots i))                ; its x
+(bird.at (+ flock i))               ; no memory is named: the place has it
+(- p shots)                         ; how many shots from the first: i
+```
+
+A place is where a thing is. Its type says what the thing is and
+which memory it is in. A buffer's name and a memory's name are each
+the place of the first thing there, and a number added to a place is
+the place that many things on. That is C's pointer, with the memory
+added to its type, and with none taken out of it: a place that may be
+none is a `(@? shot)`, of which nothing is read.
+
+## 1. The type
+
+`(@ T)` is a place of a T in the module's own memory. `(@ T m)` is
+one in the memory `m`: a shader's, or another memory of WebAssembly's
+that the module defines. `(@? T)` is a place of a T or none, in the
+module's own memory alone (9).
+
+T is one of:
+
+- what a layout's field can be: `u8 i8 u16 i16 i32 i64 f32 f64`, `v128`
+  and the lanes;
+- a layout's name;
+- a place itself, of either type: `(@ (@ shot))` is where a place of
+  a shot is kept.
+
+To WebAssembly a place is an `i32` and costs nothing: the type is the
+compiler's alone. There is one type for each T and memory, so two are
+the same if they say the same of both; `(alias a-bird (@ bird flock))`
+names one.
+
+It stands wherever a type does: a variable, a parameter, a result, one
+of several results, a variable of the module's, a field of a struct.
+
+**The word.** `@` means something at the head of a type alone, as
+`bytes` does, and is a name like any other elsewhere. It is no
+identifier of standard Scheme, where a name may have an `@` in it and
+not begin with one, `,@` being a form of its own. schwa has no such
+form, and both of its readers take the word: its own, to which a name
+is whatever is no bracket, quote nor space, and Chez's, which the
+other compiler reads by, in every mode but its strict one. Tried on
+2026-12-05: a module that names a function `@`, a macro `@@` and
+variables `@x` and `x@` is built to the same bytes by both. What an
+editor that holds to the standard makes of it was not tried.
+
+**A layout may be named before it is defined.** `[next (@ node)]`
+inside `node` names the layout that is being defined, and two layouts
+may name each other. So `(@ T)` of a name is taken on trust where it
+is written, and the name is looked up where its size or its fields are
+first wanted.
+
+**A function is of the memory that its types say.** One that takes an
+`(@ bird flock)` takes no bird of `next`. Nothing can be written once
+for a bird of either: what two memories have in common is the bird's
+number, which is a number, and a function may be handed that. One
+thing in the tree is wanted for two memories today, `matrix-apply`,
+which is a macro for it and stays one; the want is in WISHLIST.md,
+"A function for any memory".
+
+## 2. Memories that say what they hold
+
+A buffer of the GPU's is a row of one kind of thing, or a record. The
+memory says which, and how many, as a buffer of the module's does
+(decided on 2026-12-05): its name, what it holds, how many, and then
+what kind of memory it is.
+
+```scheme
+(shader-memory flock bird)              ; birds, as many as are bound
+(shader-memory aim aimed 1)             ; one record
+(shader-memory rules rule 1 uniform)    ; one record, only read
+(shader-memory eight i32 8 own)         ; eight words, a run's own
+(shader-memory group-has i32 64 group)  ; 64, shared by a group's cells
+(shader-memory gpu-atlas u8 "atlas")    ; bytes, by another name
+```
+
+The number is of those things. Today it is of words, and inside the
+kind: `(own 8)`, `(uniform 56)`. A memory that says none holds as
+many as the buffer that is bound has; `own`, `group` and `uniform`
+are made at their size, and must say it. The name is the place of the
+first: `flock` is an `(@ bird flock)`, and `(rule.dt rules)` is what
+`(rule.dt rules 0)` is today. A place written out past the number is
+refused (3): `(+ aim 2)`.
+
+**The tree's memories**, eighteen of them, would say:
+
+| today | holds |
+|---|---|
+| `gpu-recs` | `rec`, a row |
+| `gpu-extras` | `i32`, and floats: see below |
+| `gpu-screen` | four floats, read by their numbers |
+| `gpu-atlas` | `u8` |
+| the sand's `world` `list` `draws` `tally` | `i32` |
+| its `eight (own 8)`, `group-has (group 64)` | `i32`, 8 and 64 |
+| its `rules (uniform 56)` | `rule`, one |
+| its `aim` | `aimed`, one |
+| the flock's `flock`, `next` | `bird`, a row |
+| its `rules` | `rule`, one |
+| its `scene` | a `view` and then eight hawks |
+| its `tally`, `listed` | `i32` |
+
+Nine rows of words, three of records, four single records, one of
+floats and one of bytes.
+
+**What is worked out by hand today, and would not be:**
+
+- `(uniform 56)`, the sand's: 56 is `(size-of rule)` in words.
+- `(const see-at 0)` and `(const sun-at 64)`, where the two matrices
+  of `rule` are, in bytes: a field can't give a matrix's place today.
+  They are `(rule.see rules)` and `(rule.sun rules)`.
+- The 0 of `(rule.dt rules 0)`, 54 times in the two apps.
+- `hawk-place`, next.
+
+**A memory of more than one kind of thing** is a record, whose layout
+says what is where. The flock's `scene` is a `view` and then eight
+hawks, and has no layout today, only a macro that works out a hawk's
+address in bytes: its fifteen reads and writes are the last in the
+tree's shaders that shift an address. With a field that is several of
+a thing (6), it is:
+
+```scheme
+(layout scene-of [seen view] [hawks hawk 8])
+(shader-memory scene scene-of 1)
+
+(hawk.at (+ (scene-of.hawks scene) k))   ; the hawk of number k
+```
+
+**A memory of words that are read as two things.** `gpu-extras` has
+whole numbers and floats, as each paint needs them, found by a number
+that a record keeps. It says `i32`, and the one read of a float says
+so: `(f32.load ((@ f32 gpu-extras) p))`. A cast in a shader's memory
+costs nothing where both are whole words. `gpu-screen` is given a
+layout for its four floats.
+
+**What a memory may hold**: a T of whole words, or `u8` or `u16`,
+whose places count bytes. A layout of six bytes is refused as a
+row's.
+
+**A chain in a shader's memory keeps numbers.** The flock's `tally`
+and `listed` keep, for each cell, the birds in it: a bird's number
+and one, 0 after the last. There being no `(@? T m)` (9), they stay
+`i32`, as they are.
+
+**The buffer on the CPU's side is not reached.** It is a number of
+the host's, with no type, and one buffer is bound to this memory and
+then to that, as the flock's two are. Nine of the 23 calls that make,
+write or read one work words out by hand: `(gpu-buffer (/ (* most
+(size-of bird)) 4))`. Macros beside them in `ggg/gpu.schwa` count
+things, with nothing new in the language: `(gpu-buffer-of bird
+most)`, `(gpu-write-of told rule-here 1)`. Nothing checks that a
+buffer of birds is bound to a memory of birds.
+
+All of this section was decided on 2026-12-05.
+
+**Another memory of WebAssembly's** (`(memory scratch 1)`, which only
+the tests have) is bytes, as the module's own is. It says nothing of
+what it holds, and a place in it is made of an address: `((@ shot
+scratch) a)`.
+
+**How a place is kept** is the compiler's to say, by its type, and
+code never sees the number: in a memory of WebAssembly's, the address
+in bytes; in a shader's, the number of the thing's first word, a
+buffer of the GPU's being words (and the number of its byte, of a
+thing that is no whole words: a `u8`, a `u16`). So a shader reads its
+word with no arithmetic but the field's own, which is why the index
+was made. The code of the CPU may make a place in a shader's memory
+and keep it, in a record that a shader will read: it is a number
+there. Only a shader reads through it.
+
+## 3. Buffers and data that say what they hold
+
+```scheme
+(buffer shots shot 128)        ; 128 shots
+(buffer room u8 96)            ; 96 bytes
+(buffer one-pool pool 1)       ; a single record
+(data primes i32 2 3 5 7)      ; as now: it says its type already
+```
+
+The name is a constant, as it is now, and its type is `(@ T)`: the
+first of them. `(buffer name bytes)`, with no type, goes when the tree
+no longer has one.
+
+The tree has 152 buffers and 53 `data`. Of the buffers outside the
+tests, 31 are `(buffer x (size-of arcade))`, one record each; 18 are
+bytes for a font; the rest are rows of records or of words.
+
+**A constant may be a place.** Today a constant is a number or a
+string, with no type until it is used. A buffer's name must be a place
+wherever it goes, and so must what is made of it as the module is
+built:
+
+```scheme
+(const recs-end (+ recs rec-most))      ; a place: one past the last
+(var rec-top (@ rec) recs)              ; where the next record goes
+```
+
+So a constant gains a type where it is made of a place, and only
+there: a number written out stays a number that takes its type from
+where it stands.
+
+**How many a buffer or a memory holds is known**, where it says, so a
+place written out past the end is refused as the module is built:
+`(+ shots 128)` is allowed, being one past the last, as C has it;
+`(shot.x (+ shots 128))` and `(+ shots 129)` are not. A place that is
+worked out as the program runs is not looked at: see "What it does not
+do".
+
+Open: whether to have `(count-of shots)`, 128 here, and of a memory
+that the host binds how many are bound (`shader-words`, today).
+
+## 4. What is done to a place
+
+| form | what it is |
+|---|---|
+| `(+ p n)` `(- p n)` | the T that is n on, or back |
+| `(- p q)` | how many Ts from q to p, an `i32` |
+| `(= p q)` `(< p q)` ... | of two places of one type |
+| `(i32 p)` | the address, in bytes |
+| `((@ T) x)` | the place that x is |
+
+`n` is an `i32`, or a number written out. Two places are of one type
+if they are of one T and one memory. `p` and `q` are each a `(@ T)`.
+A place that may be none is tested, compared by `=`, and made a
+`(@ T)` of, and nothing else is done to it (9).
+
+**The last two are of a memory that has addresses**: the module's own,
+and another of WebAssembly's. `x` is an `i32`, or a place of another T
+in the same memory. A shader's memory has no address to say or to be
+given: a place there is come by from the memory's name, and its number
+is `(- p flock)`. So no form means bytes in one memory and something
+else in another. A place of one thing in a shader's memory may still
+be said to be a place of another there, `((@ f32 gpu-extras) p)`.
+
+Nothing else is done to a place. What an allocator does to an address,
+rounding it up to a multiple of eight, is done to `(i32 p)` and the
+result said to be a place again.
+
+In the module's memory the instructions are those that are written by
+hand today: `(+ shots i)` is `shots + i * 32`, a shift where the size
+is a power of two. A size that is no power of two makes `(- p q)` a
+division, as it is in C.
+
+## 5. Reading and writing by type
+
+A field takes a place of its own layout, in whatever memory:
+
+```scheme
+(shot.x s)                    ; s is an (@ shot)
+(set! (shot.x s) 1.5)
+(bird.at b)                   ; b is an (@ bird flock)
+```
+
+An instruction takes a place of what it reads, and names no memory:
+
+| instruction | takes a place of |
+|---|---|
+| `i32.load` `i32.store`, the atomic ones | `i32`; see below |
+| `f32.load` `f32.store` | `f32` |
+| `i64...` `f64...` | `i64`, `f64` |
+| `i32.load8_u` `i32.store8` | `u8` |
+| `i32.load8_s` | `i8` |
+| `i32.load16_u` `_s` `i32.store16` | `u16`, `i16` |
+| `v128.load` and the lanes' | `v128`, or those lanes |
+
+`offset=n` still adds bytes. So what is `(i32.load (+ filled (shl i
+2)))` today is `(i32.load (+ filled i))`: the shift is written by hand
+some 280 times in the tree. The GPU's own functions that take a memory
+and an address (`shader-atomic-max`, `shader-group-load`) take a place.
+
+To read a thing as another, its place is said to be another's:
+`(i32.load ((@ i32) p))` of a float's place reads its bits. It is
+written out, and found by looking for the cast.
+
+**What a place of a place holds** is a place, and `i32.load` gives a
+number: it takes such a place, but what it leaves has lost its type.
+So there is one form more, which reads what the place is of:
+
+```scheme
+(held p)                      ; a T, of an (@ T)
+(set! (held p) x)
+```
+
+Of a place of a number it is the instruction that the table above has
+for it; of a place of a place, the `i32` given that type; of a place of
+a layout there is none, a record being read by its fields. The name is
+open: `held`, `the`, `in`.
+
+**The instructions on a run of bytes** (`memory.fill`, `memory.copy`)
+take a place of anything, and count bytes, as they do: 103 uses.
+
+Raw loads and stores are 1,144 in the tree, half of them in the
+compiler and a third in the tests. Most are of words in a row, and
+become the plain form above; those that walk bytes are of `(@ u8)`
+already in all but name.
+
+**A buffer that holds one thing after another of different kinds**, as
+`room` does in `tests/meshes.schwa`, floats and then whole numbers
+written before a `gpu-write`, would be all casts as bytes. I propose
+that such a buffer is given a layout that says what is in it, which is
+what it lacks today.
+
+## 6. Places that are kept in memory, and rows in a record
+
+A layout's field may be a place. It is four bytes there, and comes out
+with its type:
+
+```scheme
+(layout link [what (@ def)]            ; always one
+             [next (@? link)])         ; the next, or none after the last
+
+(def.kind (link.what l))               ; a chain keeps its types
+(link.what (link.next l))              ; refused: next may be none (9)
+```
+
+A field of `(@ T)` is so by its writer's word that it was set: see 9.
+
+A field may be several of a thing, as a buffer is: `[hawks hawk 8]`.
+What it gives is the place of the first, `(@ hawk)` in the record's
+memory. A field whose type is a layout is one of them, and `(bytes n)`
+is `u8`, n of them, by an older name. `(address-of (shot.x s))` gives
+`(@ f32)`.
+
+Left out until something needs it: a row with no number, at a
+record's end, for a memory that the host binds at any length, a
+header and then as many records as there are. Nothing in the tree is
+so today.
+
+## 7. A layout that is one of several
+
+The compiler's definitions are of seventeen kinds, whose records each
+begin with the same twelve fields: `def-record` writes those out for
+each, and `(def.kind d)` says which a record is. Its forms are of six
+kinds the same way, each layout saying `[kind i32]` again. A kind is
+asked 170 times, 30 of them by a `case`. With types, a place of a
+function's record is no place of a `def`; and nothing says that a
+`def` is one of seventeen.
+
+Decided on 2026-12-05: a family says its kinds in one place, and how
+a record's kind is told. A place of the family is then a place of
+exactly one of them, and which is found by a test that names it. It
+is a sum of layouts.
+
+**A layout stays its writer's.** How a kind is kept is not the
+language's to say: in a field, in some bits of one, in two fields
+together, in a byte beside the record. The language lays nothing out
+and keeps no mark of its own. The family gives an expression that
+works a number out of a place, any that could be written by hand, and
+says which numbers are which kind:
+
+```scheme
+(layout def [index i32] [kind i32] [atom i32] ...)   ; what each has
+(layout fn (sub def) [params i32] [result i32] ...)
+(layout gvar (sub def) [type i32] ...)
+
+(sum-layout (def d) (def.kind d)        ; a def is one of these, and
+  [def-fn fn] [def-global gvar] ...)    ; this number says which
+```
+
+and, of layouts as they might be elsewhere:
+
+```scheme
+(sum-layout (shape s)                   ; a kind kept in four bits
+    (bit-and (shape.head s) 15)
+  [1 disc] [2 box] [(3 4) curve])       ; and one that two numbers mean
+
+(sum-layout (cell c)                    ; a kind kept in two fields
+    (bit-or (shl (cell.wet c) 1) (cell.hot c))
+  [0 dry] [1 hot] [2 wet] [3 steam])
+```
+
+The compiler reads nothing into the expression but its number. What
+the form says is its writer's word, given once: that a place of the
+family always gives one of those numbers, and that a record which
+gives a kind's number is laid out as that kind's layout says.
+Everything after it is checked.
+
+**A kind is any layout.** It need not begin as its family does: it
+may be the same bytes read another way, as a union is in C. Where it
+does begin so, it says `(sub def)`, the word that a struct has
+already, `(struct spot3 (sub spot) [z f32])`: its first fields are
+its base's, by the base's names and by its own (`def.kind`,
+`fn.kind`), and they are not written again. A layout has one base,
+which may have its own. `sub` needs no sum, and a sum no `sub`.
+
+**Going up is free, and is not said.** A place of a kind is taken
+wherever a place of its family is wanted, and of a layout wherever
+one of its base is: an `(@ fn)` for an `(@ def)`, an `(@? fn)` for an
+`(@? def)`. Only the place itself goes up: a place where an `(@ fn)`
+is kept, `(@ (@ fn))`, is no place where an `(@ def)` is.
+
+**Going down is by a test that names**, as with none (9):
+
+```scheme
+(fn.params d)                         ; refused: d is an (@ def)
+
+(when-is (f fn d)                     ; f is an (@ fn) in the body
+  (fn.params f))
+
+(if-is (g gvar d)
+  (then (gvar.type g))
+  (else 0))
+
+(case-is d                            ; a jump by the number, as case is
+  [(f fn) (fn.result f)]
+  [(g gvar) (gvar.type g)]
+  [(_ sig tagdef) 0]                  ; several kinds, and no name
+  [else 0])
+
+(is? fn d)                            ; the test alone, a truth
+(sure-is fn d)                        ; said to be one, nothing looked at
+```
+
+**A `case-is` with no `else` has an arm for every kind**, or is
+refused, and is told which it lacks. So an eighteenth kind of
+definition is pointed at wherever it was forgotten, which nothing
+does today.
+
+None of it costs anything as the code runs. `(is? fn d)` is the
+family's expression and a compare, as it is written by hand today;
+`case-is` is the `case` of that expression, which jumps.
+
+**Making a record of a kind is its maker's.** The language can't
+write what it does not lay out. A record is made as any is, of bytes
+(8), and its maker writes whatever says its kind: the maker's word
+again, once for each kind. Both families do it in one function
+today.
+
+**What is refused:**
+
+- A cast of a family's place to a kind, `((@ fn) d)`: that is
+  `sure-is`, so that each is found by the word.
+- `(is? fn g)` of an `(@ gvar)`, which is never one, and of an
+  `(@ fn)`, which is always.
+- A number that two kinds have; a kind twice; a layout that says
+  `(sub def)` and is none of its kinds.
+- `(+ d 1)` of an `(@ def)`, where a kind is bigger than `def`: there
+  is no next. A family whose kinds are all of its size is stepped
+  through as any row is.
+- A `sum-layout` in another library than its family's layout is in:
+  a family is closed by whoever made it.
+
+**What it is not.** It is by place alone: nothing holds "any def" as
+a value. Nothing is taken apart by a pattern: the test names the
+place, and fields are read as fields. A kind is of one sum.
+
+**What it does not catch.** What says a record's kind is memory like
+any other. A record whose kind is written again, while a place of
+what it was is still held, is read as what it was.
+
+**What it asks of the tree.** `def-record` goes: seventeen layouts
+say `(sub def)`, and one `sum-layout` lists them; the forms the same.
+The 170 tests become the forms above. The forms' getters check the
+kind as the code runs today, and trap (`form-is`,
+`schwa/forms.schwa`); where a parameter's type says the kind they
+need not. Whether the compiler is faster for it is to be measured.
+
+**What it costs in the compilers** was not measured: a layout's base,
+a sum's table, `is?`, `sure-is` and `case-is`, in both; `when-is` and
+`if-is` are macros of the prelude. It is to be weighed in the
+compiler's bytes and in the time of a build when it is built.
+
+Open: the words. `sub` is the struct's. `sum` alone is a variable 39
+times in the tree, so the form has a longer name; `is?`, `sure-is`,
+and the three that end `-is`.
+
+Left out, decided on 2026-12-05: a kind that is told by a test of its
+own, where no one number says it. A number is enough.
+
+## 8. Addresses of nothing in particular, and the collections
+
+What hands out memory can't know what will be put there: `heap-alloc`,
+`frame-alloc`, `mem-alloc`, `arena-alloc`, some 210 calls, 151 of them
+in the compiler. They return `(@ u8)`: bytes, which is what they are
+until something is put there; and a place always, running out of
+memory being a trap (`ggg/heap.schwa`). The caller says what:
+
+```scheme
+(let ([n ((@ node) (mem-alloc c-who (size-of node)))]) ...)
+```
+
+That is long for something so common, and says the layout twice. I
+propose a macro beside each allocator that takes the layout:
+
+```scheme
+(mem-new c-who node)          ; an (@ node), of (size-of node) bytes
+(mem-new c-who i32 16)        ; an (@ i32), of sixteen of them
+```
+
+**The collections** are where most places pass through. Outside the
+tests the tree makes 142 vectors: 104 of things of four bytes,
+numbers or addresses, with nothing to say which; 30 of a record that
+is kept in the vector, of 27 layouts; six whose element's size is a
+number written out, a 12 or a 28; two of bytes. They are read and
+written at some 670 places: `vec-i32` 247, `vec-push-i32!` 206,
+`vec-at` 140, `vec-push!` 76. Maps are few: five are made, and asked
+15 times.
+
+Decided on 2026-12-05: a layout may take types, and a vector's type
+says what it holds.
+
+```scheme
+(layout (vec T) [data (@? T)] [count i32] [room i32] [size i32] [who i32])
+
+(func (vec-at [v (@ (vec T))] [i i32]) -> (@ T)
+  (any T)
+  (when (>=u i (vec.count v)) (unreachable))
+  ((@ T) (+ (i32 (sure (vec.data v))) (* i (vec.size v)))))
+```
+
+That is the library's code as it is today, with types, and the same
+instructions: a vector carries its element's size as the code runs,
+so nothing is made for a type. The one cast that looks at nothing is
+the library's.
+
+```scheme
+(buffer c-libs (vec (@ lib)) 1)           ; a vector of places of libs
+(vec-init! c-libs who)                    ; an element's size is T's
+[types (vec wasm-type)]                   ; a field: a vector of records
+[uses (@? (vec (@ def)))]                 ; a vector's place, or none
+
+(let ([l (vec-ref c-libs i)]) ...)        ; l is an (@ lib)
+(vec-add! c-libs l)                       ; l is to be one
+(let ([t (vec-push! (wasm-module.types m))]) ...)   ; an (@ wasm-type)
+
+(vec-add! c-libs d)                       ; refused: d is an (@ def)
+(def.kind (vec-ref c-libs i))             ; refused: a lib is no def
+```
+
+Each of the last two is taken today.
+
+**Any layout may take types**, a library's or an app's: the vector is
+no word of the language's.
+
+```scheme
+(layout (ring T) [slots (@ T)] [room i32] [first i32] [count i32])
+(layout (link T) [what (@ T)] [next (@? (link T))])
+(layout (map V) [slots (@ u8)] [room i32] [count i32] ...)
+```
+
+- **The names are in the layout's head**, as many as it takes. One
+  that no field has is allowed: so a map says what its values are,
+  its slots being bytes of the library's own.
+- **`vec` alone is then no type.** `(@ vec)` is refused, and
+  `(@ (vec shot))` is one. Two are one type if they are of the same
+  types; `(alias libs (vec (@ lib)))` names one.
+- **A name is in a field only behind a place**, `[what (@ T)]`. So a
+  layout that takes types is the same bytes whatever they are, and is
+  as its writer laid it out (7). `[value T]`, the thing itself in the
+  record, is refused for now: the record's size, and where its later
+  fields are, would follow T. Nothing in the tree wants it; a map's
+  slot is the nearest.
+- **A function says the types that it is written for any of**,
+  `(any T)`, first in its body. A name that is not said so is a type
+  that is not defined, as now. At a call each is found from what the
+  function is given: `(vec-at c-libs i)` is of `(@ lib)`, and gives a
+  place of one.
+- **In a function that is compiled once, T is not known.** It is
+  behind a place, and nothing is asked of it: no field, no size, no
+  step. The function's code is the same for every T, and is made
+  once.
+- **In an `inline` function, T is what the call says**: `(size-of T)`
+  and `(held p)` are known there. Such a function is written out
+  where it is called, as it always was, so nothing new is made for a
+  type. `vec-push!`, which grows the vector, is compiled once;
+  `vec-init!`, `vec-ref` and `vec-add!` are inline ones around it,
+  and no size is said by hand.
+
+**What is refused**, so that it stays this small:
+
+- code that is compiled once for each type;
+- a limit on T, as "any layout that begins with `def`" would be;
+- going up under a name: a `(vec (@ fn))` is no `(vec (@ def))`;
+- a function with `(any T)` as a value, as a hook, or in an `impl`.
+
+So the vectors' functions of the wishlist ("A function of several
+types": `dot2`, `dot3`, `dot4`) are not helped by it: they are other
+code for each type.
+
+**What it costs in the compilers** was not measured: type names in a
+layout's head and in a function's body, found at each call. It is to
+be weighed in the compiler's bytes and in the time of a build when it
+is built.
+
+Open: the words `any`, `vec-ref`, `vec-add!`.
+
+## 9. No place
+
+Code here says "none" with 0 everywhere: a list's end, a definition
+not found, `[last i32]` of a bolt that has hit nothing. Nothing is at
+address 0 in the module's memory: both compilers lay it out from 16,
+so that 0 can mean none.
+
+There are two types for each T, decided on 2026-12-05:
+
+- `(@ shot)` is a shot's place, always;
+- `(@? shot)` is a shot's place, or none.
+
+```scheme
+(layout shot ... [last (@? foe)])      ; what a bolt hit last, or none
+
+(foe.hp (shot.last s))                 ; refused: shot.last may be none
+
+(when-some (f (shot.last s))           ; f is an (@ foe) in the body
+  (dec! (foe.hp f)))
+```
+
+Today the second line is taken, and of a bolt that has hit nothing it
+reads the bytes near address 0, or writes them, with nothing said.
+The engine can't help, as it does with a reference: to it a place is
+a number.
+
+| | `(@ T)` | `(@? T)` |
+|---|---|---|
+| a field, a load, `(held p)` | yes | refused |
+| `+` `-`, `<` and its like | yes | refused |
+| `=` `!=` | yes | yes, and with a `(@ T)` |
+| where a test stands | refused: it is always one | true if a place |
+| `(i32 p)` | the address | the address, or 0 |
+| given where the other is wanted | yes | refused |
+
+`none` is no place, where a `(@? T)` is wanted: `(set! (shot.last s)
+none)`. It takes its T from where it stands, as a number written out
+takes its type. `((@? T) x)` makes one of a number, 0 being none.
+`((@ T) x)` says of a number that it is a place, with nothing looked
+at; a 0 written out is refused there.
+
+**A `(@? T)` is made a `(@ T)`** by a form that tests it and names
+what it found. So the compiler follows no test, which nothing in it
+does today:
+
+```scheme
+(when-some (f (shot.last s)) ...)       ; the body, if it is a place
+
+(if-some (d (find-def name))            ; one branch or the other
+  (then (def.kind d))
+  (else 0))
+
+(while-some (a args)                    ; a list's walk
+  (use (node.value a))
+  (set! args (node.next a)))
+
+(some-or (find-def name)                ; the place, or else what is
+         (oops "not defined"))          ; said: here, what never returns
+
+(sure p)                                ; said to be one, nothing looked at
+```
+
+`sure` is the compiler's own, and the four before it are macros of
+the prelude, made of it and a test. None of them costs anything as
+the code runs: the test is the one that is written today. `sure` is
+for where the writer knows, and is found by looking for the word; the
+cast, `((@ T) p)`, makes no `(@ T)` of a `(@? T)`.
+
+**What is so by construction**: a parameter, a result and a variable
+of `(@ T)` are never none, in code that has no `sure` and makes no
+place of a number.
+
+**What is not: a field.** Memory begins as zeros, and what an
+allocator hands out is whatever was there. A field `[what (@ def)]`
+of a record that was just made holds none until it is set, and is
+read as a place all the same: a field's type is its writer's word.
+What the collector keeps has no such gap, `struct.new` being given
+every field. The want is in WISHLIST.md, "A record made with every
+field".
+
+**Another memory has no none.** In a shader's memory, and in another
+of WebAssembly's, 0 is the first thing there: there is no `(@? T m)`.
+A record that may have no bird says so otherwise, as it does today,
+with a number that is no bird's.
+
+**What it asks of the tree**: a result that is "or 0" becomes a
+`(@? T)`, and a test of an address becomes one of the forms. Outside
+the tests there are some 350 tests of a bare name, 280 of them in the
+compiler, and 117 of a field. That is more than there are of
+addresses, some being of a truth.
+
+Open: the words. `none` is a word of a reference's type already, at
+the head of nothing; `sure`, and the `-some` of the four.
+
+## 10. Strings
+
+A string is an address: its length there, four bytes, and then its
+bytes. It is the commonest address in the tree. Outside the tests
+some 2,700 strings are written out, most of them what the compiler
+says of a mistake; `str=?` is asked 245 times and `string-of` builds
+one 303 times; some 150 parameters are a string by their names:
+`[s i32]`, `[name i32]`, `[path i32]`.
+
+Decided on 2026-12-05: strings are places in this work, and not after
+it.
+
+```scheme
+(layout str [length i32])             ; and then its bytes
+
+"not defined"                         ; written out: an (@ str)
+(str-len s)                           ; s is an (@ str)
+(str-bytes s)                         ; where its bytes are: an (@ u8)
+(str=? a b)                           ; of two (@ str)
+(func (lib-label [l (@? lib)]) -> (@ str) ...)
+[home (@? str)]                       ; a string, or none
+```
+
+- **A string that is written out is an `(@ str)`** wherever a value
+  stands. The compilers place such a string already, its length and
+  its bytes, so this one layout is theirs to name: it is the
+  prelude's, which both read, and the libraries' words for a string
+  stay in `ggg/base.schwa`.
+- **The bytes have no field.** A row of no known length is left out
+  of layouts (6), so `str-bytes` is the library's word, with the one
+  cast in it. What takes bytes and how many takes an `(@ u8)` and a
+  number: `(str-span s)` gives the two, as now.
+- **Where there may be no string it is an `(@? str)`**: 0 is given
+  for one today.
+- **A host is handed an `(@ str)`**, which is the `i32` that it was.
+- A name in a form that is read as the module is built, a host
+  function's two names or a memory's, is no value and is as it was.
+
+`string-of` is told what each of its parts is, `(str x)` or `(int
+n)`, 642 times for a string: a macro knows no types. It could ask the
+part's type. That is not part of this: asking a type costs a build
+time that was not measured.
+
+It is the last ring in the order of work, since it touches
+everything: a library's strings are given their type when the rest of
+it is strict.
+
+## 11. What the host is handed
+
+A function of the host's that takes an address says so:
+`[from (@ u8)]`, or `(@ i32)` where it reads words, as `gpu-write`
+does. To the host it is the `i32` that it was. Nothing changes in a
+host.
+
+A memory is still bound by its name: `(gpu-bind flock buffer)` hands
+the host the name's letters, and is as it was.
+
+## 12. Loops
+
+`for` counts with a number. Walking a row of records is then
+
+```scheme
+(for (i 0 shot-most)
+  (let ([s (+ shots i)]) ...))
+```
+
+which is what the tree writes today with `shot-at`. I propose one
+macro in the prelude for it, which both compilers have without knowing:
+
+```scheme
+(each (s shots shot-most) ...)     ; s is each of 128 shots in turn
+```
+
+## 13. What becomes of the index
+
+`(nth T)` was built on 2026-12-04, and is in some sixty lines of
+`ggg/gfx.schwa`, `apps/sand.schwa` and `apps/boids.schwa`, in a test
+of the GPU's, and in the guides. It goes, and those are written again:
+
+```scheme
+;; as it is
+(alias nth-bird (nth bird))
+(let ([r (nth-bird i)])
+  (set! (bird.at next r) (bird.at flock r)))
+
+;; as it would be
+(set! (bird.at (+ next i)) (bird.at (+ flock i)))
+```
+
+What it gave is kept: a shader's text has no arithmetic to find a
+word. What it could not do is gained: the wrong memory is refused, and
+records after a header have places.
+
+One thing is lost. An index was a number with a type: a bird's number
+could not be given where a hawk's was wanted. A number is a number
+again, and the type is the place's. I think that is right: where it
+matters which thing a number is of, the code can hold the place.
+
+## 14. Loose and strict
+
+The tree can't change at once: it is 39,000 lines.
+
+**Loose**, which is how every library begins: a number is taken
+wherever a place in the module's memory is wanted, as it is today, and
+such a place wherever a number is; a place that may be none is taken
+wherever one that can't be is wanted, and a place of a sum wherever
+one of its kinds is; and a memory may be named at a
+use with an address in bytes, `(bird.at flock a)`, as now. Places
+that are written are still checked against each other: a place of a
+foe given to `shot.x` is refused. So loose code is as safe as now,
+and safer wherever a type was written.
+
+**Strict**, which a library says of itself once it is clean, by a word
+in its header: a number is not a place, nor a place a number, without
+the cast; a `(@? T)` is no `(@ T)` but by a form of 9, nor a place
+of a sum a place of one kind but by a form of 7; and no memory is
+named at a use.
+
+When every library is strict the word and the loose way go, and so do
+the buffer and the memory with no type, and the index.
+
+Open: whether a strict library may be given a number by a loose one
+that calls it. I think yes, while there are loose ones: the mistake is
+then the caller's to find when its turn comes.
+
+## 15. Both compilers
+
+All of it is in the compiler that Chez runs as well: the two types
+with their memory, the scaling, the checks, the constants, `none` and
+`sure`, a layout's base and a sum with its forms, the types that
+a layout and a function take. The forms that make
+a `(@ T)` of a `(@? T)`, and `when-is` and `if-is`, are the
+prelude's, which both read. That compiler
+writes no shader, but it reads a shader's functions, and holds them to
+the same rules. `tests/mistakes.schwa` gains the mistakes of a place,
+and holds the two to the same words; the suite already builds every
+module with both and compares the bytes.
+
+The compiler that Chez runs wrote a form with an `@` in it as Chez
+does, `(\x40; shot)`, where the other writes `(@ shot)`; and so any
+name that standard Scheme has none of: `-x`, `1+`, `2d`. That is
+mended, on 2026-12-05 and apart from this design: it is told to write
+such names plainly (`print-extended-identifiers`), and three parts of
+`tests/mistakes.schwa` hold the two to it.
+
+What writes a shader (`schwa/shade.schwa`) is told a place in a
+shader's memory as the number of a word, and no longer looks for the
+instruction that made bytes of an index.
+
+A report helps the conversion along, from the compiler in schwa
+alone: of each `i32` variable and parameter, the layouts whose fields
+it is given to. Most of the work is then taking what it suggests.
+
+## 16. The order of work
+
+In rings, each whole before the next begins.
+
+**What a ring is.** Its part of both compilers; a part of
+`tests/mistakes.schwa` for every refusal it brings, said in the same
+words by both; the guides (`SCHWA.md`, `README.md`); the suite
+passing; and its numbers. The compiler that Chez runs has a thing
+before the compiler in schwa is written with it, since Chez's builds
+that one first.
+
+**What is measured at each ring**, on a machine that is doing nothing
+else, by one script that is the same throughout:
+
+- the compiler's bytes: 451,391 today;
+- how long it takes to build itself: 209 thousandths of a second at
+  the least of seven runs today, 217 at the middle;
+- every module's bytes, and its shaders' in WGSL and in SPIR-V;
+- the frames that the apps draw, which are to be the same.
+
+**A library that is given types builds to the bytes it built to
+before**, where types are all that was written. Where its code
+changed shape, as `(+ shots i)` for a product written by hand, the
+difference is looked at and said. It is not to be bigger with no
+reason given.
+
+**What a ring cost is said before the next is begun.** The second,
+the third, the fifth and the seventh each bring something new to the
+compilers, and each is weighed by itself: one that costs more than it
+is worth is yours to stop there, with what is before it standing.
+
+The rings:
+
+1. **The measures.** The script, and today's numbers by it.
+2. **The type, in the module's memory.** In both compilers: `(@ T)`
+   and `(@? T)`, `none` and `sure`; a buffer and `data` that say what
+   they hold, their names places; a constant that is a place; what is
+   done to a place (4), fields and loads by type and `held` (5),
+   places in fields and a field of several (6); what is refused of a
+   place written out; the word by which a library says it is strict
+   (14). The prelude's macros of 9 and 12, and `mem-new`. And the
+   report of the compiler in schwa (15). Nothing in the tree is
+   changed: all of it is loose, and builds as it did, to the byte.
+3. **A shader's memories** (2, 13): the memory that says what it
+   holds, `(@ T m)`, the walker told a place; the eighteen memories
+   and their sixty lines in `ggg/gfx.schwa`, the sand and the flock;
+   the macros that count things for a buffer. `nth` goes. It is the
+   first to be converted because it is the least code with the
+   surest check: a shader's text is to be what it was, but for the
+   hawks' fifteen reads, which lose a shift each. The shaders are
+   352,180 bytes of WGSL and 512,719 of SPIR-V today.
+4. **The libraries with no vector**, strict: `base`, `heap` and
+   `lock`; then `host`, `file`, `math`, `matrix`, `pool`, `thread`,
+   `sound`, `gpu`, `shader`. Some 2,700 lines. The first that shows
+   what strict code is to write: the lines that changed are counted.
+5. **A layout that takes types** (8), in both compilers. `vec` and
+   `map` are written with it; then `atoms` and `text`, which are made
+   of them.
+6. **The rest of the stack, the apps and the games**, strict: `gfx`
+   as the CPU has it, `arcade`, `shell`, `program`; the eight apps;
+   the two games and their libraries. Some 8,500 lines.
+7. **A sum of layouts** (7), in both compilers. Its first family is
+   the compiler's forms, six kinds: their getters stop checking the
+   kind as the code runs, and the compiler's time to build itself
+   says what that was worth.
+8. **The compiler in schwa**, strict, a library at a time from the
+   bottom: 22,600 lines, its definitions a sum of seventeen kinds,
+   its vectors saying what they hold. The report of ring 2 is for
+   this.
+9. **Strings** (10), through all of it.
+10. **The tests**, strict: 5,400 lines. Then the loose way goes from
+    both compilers, with the buffer and the memory that say nothing;
+    the wishlist's entries that this answered leave it; and the
+    numbers are taken a last time.
+
+Each ring is one commit or a few, made when you say. The demos that
+the site serves are built again when you ask for them.
+
+## What it does not do
+
+- **A place past the end.** `(+ shots i)` with an `i` that is too big
+  is a place like any other. Nothing is checked as the program runs,
+  which would cost what this language is not to cost. What is written
+  out is checked as the module is built. (A shader's memory is kept
+  within by the GPU, as it is now.)
+- **A place of what is gone**: memory given back to the heap, a frame
+  that has ended.
+- **Which buffer.** Two buffers of one layout, in the module's memory,
+  give places of one type. Two memories do not.
+- **A function for any memory** (1): in WISHLIST.md, until a case
+  asks for it.
+- **A kind that is written again** (7), under a place of what the
+  record was.
+- **A field that was never set** (9): a field of `(@ T)` in a record
+  that was just made is none, and is read as a place. In WISHLIST.md,
+  "A record made with every field".
+
+It makes mistakes of *kind* impossible to write: the wrong layout, the
+wrong memory, bytes where records are, a count where a place is, a
+size worked out by hand; a record of one kind read as another, and a
+kind forgotten where each is to be told apart; and none read as a
+place, but through such a field.
+
+## What I most want your word on
+
+All but the words is decided, and the order of work (16) is mine to
+be argued with.
+
+1. **The order of work** (16): the rings, what is measured, and that
+   each new thing in the compilers is weighed by itself.
+2. **The names**: `held`, `each`, `mem-new`; of 7, `sum-layout`,
+   `is?`, `sure-is`, `when-is`, `if-is`, `case-is`; of 8, `any`,
+   `vec-ref`, `vec-add!`; and of 9, `none`, `sure`, `when-some`,
+   `if-some`, `while-some`, `some-or`.

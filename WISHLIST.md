@@ -53,6 +53,12 @@ What it costs today: a new function of vectors is written two or
 three times. A call says its width, which its writer knows, and a
 wrong one is refused by the types; no mistake has come of it.
 
+Decided on 2026-12-05 for places alone (PLACES.md, 8), and no help
+here: a layout takes types, and a function is written for any of one,
+`(any T)`, where the type is behind a place or the function is
+written out at its call. No code is made for a type, and these
+functions are other code for each.
+
 Considered:
 
 - `(where T f32x2 f32x3 f32x4)` first in a body: a type that stands
@@ -67,6 +73,56 @@ Considered:
   operand out again each time it asks, so calls inside calls multiply
   the work of a build. Not built: on 2026-12-03 the sites were
   counted, as above, and the numbered names were left as they are.
+
+## A function for any memory
+
+A function says which memory it reads. Today that is the name at each
+use, `(bird.at flock r)`; with a place whose type has its memory in it
+(PLACES.md), it is the parameter's type, `(@ bird flock)`. Either
+way, one that does the same to a bird of `flock` and to a bird of
+`next` is written once for each, or is a macro, which has no types
+and is written out wherever it is used.
+
+It is the wish above in another place: the definitions would differ
+in the memory alone, as those differ in the lanes.
+
+Where, as of 2026-12-05:
+
+- `ggg/matrix.schwa:36`, `matrix-apply`, a vector taken through a
+  matrix: a macro of two patterns that differ in a memory's name
+  alone, one for the module's memory (2 uses, in the library) and one
+  for a memory that is named (6, of the sand's `rules`). With a place
+  it is one pattern, a field taking a place in any memory; and a
+  macro still, a function's parameter having to say which memory.
+
+No other. The flock reads a bird of `flock` 20 times and writes one
+of `next` 8 times, and nothing does both to either
+(`apps/boids.schwa`); the sand has one memory of cells; and the
+module's own memory is the only one of WebAssembly's outside the
+tests, Safari having no other. Where to look for the next:
+
+- A function that reads a record where the CPU fills it and where a
+  shader reads it: `rec` is in the module's memory as `recs` and in
+  the GPU's as `gpu-recs` (`ggg/gfx.schwa`), and so far the one side
+  only writes and the other only reads.
+- A step that is run on birds as they are and on birds as they will
+  be: a second pass over `next`.
+- A function of the CPU's and a shader's both, as `tests/twin.schwa`
+  runs them, that goes to memory: those there take numbers.
+
+What it costs today: a macro where a function would do, written out
+at each of its 8 uses and with no types of its own. Elsewhere
+nothing: what two memories have in common is a thing's number, and a
+function may be handed that.
+
+Considered, and nothing chosen:
+
+- A memory as a parameter, `[m memory]`, known where the function is
+  called: the compiler writes the function once for each memory it is
+  called with, as it would by hand. It costs nothing as the code runs.
+  It is a function of several types by another door, with the same to
+  come after it.
+- A macro, as today.
 
 ## Names for kinds of i32
 
@@ -104,6 +160,43 @@ Where: none written down yet.
 
 Considered: a word in a module that builds it with the checks, as
 `(interruptible)` builds its own in, at no cost where it is not said.
+
+## A record made with every field
+
+A record in memory is bytes that an allocator hands out, or a
+buffer's zeros: each field is whatever was there until it is set, and
+nothing says that all were. With a place that can't be none
+(PLACES.md, 9), a field of that type, `[what (@ def)]`, is none in a
+record that was just made, and is read as a place all the same. A
+parameter, a result and a variable of `(@ T)` are never none by
+construction; a field is so by its writer's word. What the collector
+keeps has no such gap: `struct.new` is given every field.
+
+Where, as of 2026-12-05: no mistake of it yet, the type not being
+built. Today's shape of it is a field that is read before it is set,
+of which none has been written down. One library makes its records
+whole already, by a macro of its own: `form-of`
+(`schwa/forms.schwa:68`) defines for each kind of form a function
+that is given every field and sets them, four kinds so. Where to look
+for more: a record is made by an
+allocation and then its `set!`s, some 210 times in the tree, 151 of
+them in the compiler, whose definitions are given their fields over
+many lines and by more than one function.
+
+What it costs today: nothing that was counted.
+
+Considered, and nothing chosen:
+
+- A form that makes a record and is given every field that can't be
+  none, as `struct.new` is, and is refused where one is left out:
+  `(mem-new c-who link [what d] [next none])`. A record's place would
+  then be come by through the form alone, an allocator's bytes being
+  no record. A record that is filled as the work goes would have such
+  a field as `(@? T)`, with a `sure` where it is read.
+- The checks of "A build that checks", above: a read of a field of
+  `(@ T)` that finds none there traps, in a build that asks for it.
+- "A table of rows, known as the module is built", below, wants the
+  same of the module's own data: a row's fields given at once.
 
 ## Constants in any order
 
@@ -211,7 +304,9 @@ it counts, `(nth f32)` or `(nth bird)` (SCHWA.md, section 9). A load,
 a store or a layout's field that is given one finds the word by the
 number; an address in bytes means what it always did. The 2D shader,
 the flock and the sand were written again with it, some 60 lines.
-What that showed is still wanted:
+What that showed is still wanted, and PLACES.md, of 2026-12-05, is a
+design for the first three that is being discussed: a place, whose
+type says what is there and in which memory, in the index's stead.
 
 - **Records after a header.** The flock's `scene` is a `view` and
   then eight `hawk`s: `(hawk-place k)` is `(+ (size-of view) (* k
@@ -248,3 +343,11 @@ Not wishes: each is to be refused, with a part of
 
 - A `for` whose step is written out as 0 never ends.
 - A library whose header exports one name twice.
+- A name with `{`, `}`, `|`, `\`, `,` or a backquote in it, or a `#`
+  after its first letter, is a name to the compiler in schwa alone:
+  to its reader a name is whatever is no bracket, quote nor space.
+  The compiler that Chez runs reads as Chez does, to which those mean
+  something: `x{y}` is four things, `a\b` is `ab`, `a,b` is `a` and
+  an unquote, `a#b` is no number. Found on 2026-12-05, each tried as
+  a function's name; nothing in the tree has such a name. The reader
+  in schwa is to refuse them, Chez's being as it is.
