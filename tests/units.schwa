@@ -2368,3 +2368,56 @@
   ;; past what a float holds
   (check (= (exp2 500.0) (exp2 127.0)))
   (check (> (exp2 -500.0) 0.0)))
+
+;;; ---------------------------------------------------------------- places
+
+(layout spot-at [on i32] [x f32] [y f32])       ; twelve bytes
+(layout pair-at [a i32] [b i32])                ; eight
+(buffer spots-here (* 8 (size-of spot-at)))
+(alias a-spot (@ spot-at))
+
+(func (spot-of [i i32]) -> (@ spot-at)
+  (+ ((@ spot-at) spots-here) i))
+
+(func (spot-or-none [i i32]) -> (@? spot-at)
+  (if (< i 8) (spot-of i) 0))
+
+;; A place is an address that says what is there: a number moves it by
+;; so many of those things, and two are so many apart.
+(test places
+  (let ([first (spot-of 0)]
+        [third (spot-of 2)]
+        [p ((@ pair-at) spots-here)])
+    (check (= (i32 first) spots-here))
+    (check (= (i32 third) (+ spots-here 24)))
+    (check (= (i32 (+ third 1)) (+ spots-here 36)))
+    (check (= (i32 (+ 1 third)) (+ spots-here 36)))
+    (check (= (i32 (- third 2)) spots-here))
+    (check (= (- third first) 2))
+    (check (= (- first third) -2))
+    (check (= (i32 (+ p 3)) (+ spots-here 24)))
+    (check (= (- (+ p 3) p) 3))
+    ;; by a number that is worked out
+    (let ([n 5])
+      (check (= (i32 (+ first n)) (+ spots-here 60)))
+      (check (= (i32 (+ p n)) (+ spots-here 40)))
+      (check (= (- (+ first n) first) 5)))
+    (check (< first third))
+    (check (>= third first))
+    (check (= first (spot-of 0)))
+    (check (!= first third))
+    ;; a field by its place, and a place by a name that its type has
+    (set! (spot-at.x third) 2.5)
+    (check (= (f32.load offset=4 (+ spots-here 24)) 2.5))
+    (check (= (spot-at.x (a-spot (+ spots-here 24))) 2.5))
+    ;; a place of bytes, of floats, and of a place
+    (check (= (i32 (+ ((@ u8) spots-here) 7)) (+ spots-here 7)))
+    (check (= (i32 (+ ((@ (@ spot-at)) spots-here) 2)) (+ spots-here 8)))
+    (check (= (- (+ ((@ f64) spots-here) 2) ((@ f64) spots-here)) 2))
+    ;; a place that may be none is a truth
+    (check (if (spot-or-none 1) 1 0))
+    (check (not (spot-or-none 9)))
+    (check (= (spot-or-none 2) third))
+    (check (and (spot-or-none 0) (spot-or-none 7)))
+    ;; an address past half of what an i32 counts is after one below it
+    (check (< ((@ u8) 16) ((@ u8) #x80000010)))))

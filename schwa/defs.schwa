@@ -29,6 +29,8 @@
    nonnull? nullable-of nonnull-of ref-def ref-to def-ref? family-top
    several? valued? several-of type-words same-types?
    nth-type? nth-of nth-size nth-layout nth-word plain-type
+   counts? at-type? at-maybe? at-of at-sure at-or-none
+   at-size at-inner same-at?
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry c-loaded lib-loaded!
@@ -184,12 +186,36 @@
 ;; or u8; and how many bytes one of them is. There is one record for
 ;; each thing counted, so two such types are the same if they are one
 ;; number.
-(layout nth-what [layout i32] [word i32] [size i32])
+;;
+;; A place is where a thing is in the module's memory, (@ f32) or (@
+;; shot): an address that says what is there, and to WebAssembly an i32
+;; too. (@? shot) is a place of a shot, or none. A place's type is such
+;; a record as an index's, which says besides that it is a place and
+;; whether it may be none. A place may be of a place, (@ (@ shot)):
+;; then `of` is the type of the place that is kept there. Of a layout
+;; the size is not kept, the layout's own being asked when it is
+;; wanted: so a layout's field may be a place of that layout.
+(layout nth-what [layout i32] [word i32] [size i32]
+  [how i32]                             ; 0 an index, 1 a place, 2 a
+                                        ; place or none
+  [of i32])                             ; of a place of a place, the
+                                        ; place's type; or 0
 
 (var c-nths i32 0)                      ; every such record, a vector
 
-(func inline (nth-type? [t i32]) -> i32
+;; Whether a type is an index's or a place's: a number that says what
+;; it counts, or what is at it.
+(func inline (counts? [t i32]) -> i32
   (and (>u t #x1ff) (= (bit-and t 7) 4)))
+
+(func (nth-type? [t i32]) -> i32
+  (and (counts? t) (= (nth-what.how (bit-and t -8)) 0)))
+
+(func (at-type? [t i32]) -> i32
+  (and (counts? t) (!= (nth-what.how (bit-and t -8)) 0)))
+
+(func (at-maybe? [t i32]) -> i32
+  (and (counts? t) (= (nth-what.how (bit-and t -8)) 2)))
 
 (func inline (nth-layout [t i32]) -> i32
   (nth-what.layout (bit-and t -8)))
@@ -200,26 +226,75 @@
 (func inline (nth-size [t i32]) -> i32
   (nth-what.size (bit-and t -8)))
 
-;; Returns the type of an index of a layout's records, or of what a
-;; word names where the layout is 0.
-(func (nth-of [layout i32] [word i32] [size i32]) -> i32
+;; Returns the one type that says these of what it counts or is at.
+(func (counted-of [layout i32] [word i32] [size i32] [how i32] [of i32])
+  -> i32
   (for (i 0 (vec-count c-nths))
     (let ([n (vec-i32 c-nths i)])
       (when (and (= (nth-what.layout n) layout) (= (nth-what.word n) word)
-                 (= (nth-what.size n) size))
+                 (= (nth-what.size n) size) (= (nth-what.how n) how)
+                 (= (nth-what.of n) of))
         (return (bit-or n 4)))))
   (let ([n (mem-alloc c-who (size-of nth-what))])
     (when (bit-and n 7) (unreachable))
     (set! (nth-what.layout n) layout)
     (set! (nth-what.word n) word)
     (set! (nth-what.size n) size)
+    (set! (nth-what.how n) how)
+    (set! (nth-what.of n) of)
     (vec-push-i32! c-nths n)
     (bit-or n 4)))
 
-;; Returns a type as code that has no indexes has it: an index is the
-;; i32 that its number is.
+;; Returns the type of an index of a layout's records, or of what a
+;; word names where the layout is 0.
+(func (nth-of [layout i32] [word i32] [size i32]) -> i32
+  (counted-of layout word size 0 0))
+
+;; Returns the type of a place: of a layout's record; of what a word
+;; names, of `size` bytes; or of a place, whose type `of` is. `maybe`
+;; is whether it may be none.
+(func (at-of [layout i32] [word i32] [size i32] [of i32] [maybe i32])
+  -> i32
+  (counted-of layout word (if layout 0 size) (if maybe 2 1) of))
+
+;; Returns the type of a place of what t is a place of, that can't be
+;; none; and that may be.
+(func (at-sure [t i32]) -> i32
+  (let ([n (bit-and t -8)])
+    (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 1
+                (nth-what.of n))))
+
+(func (at-or-none [t i32]) -> i32
+  (let ([n (bit-and t -8)])
+    (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 2
+                (nth-what.of n))))
+
+;; How many bytes what a place is of takes.
+(func (at-size [t i32]) -> i32
+  (let ([n (bit-and t -8)])
+    (if (nth-what.layout n)
+        (layout-def.size (nth-what.layout n))
+        (nth-what.size n))))
+
+;; Of a place of a place, the type of the place that is kept there; or
+;; 0.
+(func (at-inner [t i32]) -> i32
+  (nth-what.of (bit-and t -8)))
+
+;; Whether two places' types are of the same thing, whether or not
+;; either may be none.
+(func (same-at? [a i32] [b i32]) -> i32
+  (let ([m (bit-and a -8)]
+        [n (bit-and b -8)])
+    (and (= (nth-what.layout m) (nth-what.layout n))
+         (= (nth-what.word m) (nth-what.word n))
+         (= (nth-what.size m) (nth-what.size n))
+         (= (nth-what.of m) (nth-what.of n)))))
+
+;; Returns a type as code that has no indexes and no places has it:
+;; each is the i32 that its number is.
 (func inline (plain-type [t i32]) -> i32
-  (if (nth-type? t) t-i32 t))
+  (if (counts? t) t-i32 t))
 
 (func inline (value-type? [t i32]) -> i32
   (or (and (>= t #x7b) (<= t #x7f))
@@ -235,7 +310,7 @@
 (func inline (wasm-of [t i32]) -> i32
   (cond
     [(lanes-type? t) t-v128]
-    [(nth-type? t) t-i32]
+    [(counts? t) t-i32]
     [else t]))
 
 ;; Returns the type of one lane's number, as a function takes or returns
@@ -305,6 +380,10 @@
     [(or (and (= a t-v128) (lanes-type? b))
          (and (= b t-v128) (lanes-type? a)))
      1]
+    ;; a place stands where a place of the same thing is wanted, and
+    ;; where a number is; and a number where a place is
+    [(at-type? a) (or (= b t-i32) (and (at-type? b) (same-at? a b)))]
+    [(at-type? b) (= a t-i32)]
     ;; a reference stands where one of a wider type is wanted, and not
     ;; the other way: that takes a cast
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
@@ -335,6 +414,15 @@
        (several-of types n))]
     [(and (= a t-v128) (lanes-type? b)) b]
     [(and (= b t-v128) (lanes-type? a)) a]
+    ;; of two places of one thing, the one that may be none if either
+    ;; may; of a place and a number, the place
+    [(and (at-type? a) (at-type? b))
+     (cond
+       [(not (same-at? a b)) 0]
+       [(at-maybe? a) a]
+       [else b])]
+    [(and (at-type? a) (= b t-i32)) a]
+    [(and (at-type? b) (= a t-i32)) b]
     ;; of two references, the one that the other is too, or failing
     ;; that the narrowest type that both are
     [(and (ref-type? a) (ref-type? b)) (ref-join a b)]
@@ -430,12 +518,16 @@
                             (type-name (nullable-of t))))
              (text-byte! out #\))])
           (text->str c-who out))]
-       [(nth-type? t)
-        (string-of "(nth "
-                   (str (atom-str c-atoms
-                                  (if (nth-layout t)
-                                      (def.atom (nth-layout t))
-                                      (nth-word t))))
+       [(counts? t)
+        (string-of (cond
+                     [(nth-type? t) "(nth "]
+                     [(at-maybe? t) "(@? "]
+                     [else "(@ "])
+                   (str (cond
+                          [(at-inner t) (type-name (at-inner t))]
+                          [(nth-layout t)
+                           (atom-str c-atoms (def.atom (nth-layout t)))]
+                          [else (atom-str c-atoms (nth-word t))]))
                    ")")]
        [else "a number"])]))
 
@@ -1106,7 +1198,7 @@
 (func (written-type [t i32]) -> i32
   (cond
     [(lanes-type? t) t-v128]
-    [(nth-type? t) t-i32]
+    [(counts? t) t-i32]
     [(<u t #x100) t]
     [(<u t #x200) (bit-or #x64 (shl (- (bit-and t #xff) #x80) 8))]
     [else

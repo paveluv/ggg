@@ -188,6 +188,8 @@
        [(nth-type? t)
         (oops (string-of "a number written out is no index: ("
                          (str (type-name t)) " n) is the index that n is"))]
+       ;; a place is an address, which a number is
+       [(at-type? t) (lit-instr n t-i32)]
        [else (oops "a number is wanted where no value is")])]))
 
 ;; Returns the instruction that leaves a vector of lanes t written out,
@@ -327,7 +329,7 @@
 ;; 32 bits.
 (func (block-word [t i32]) -> i64
   (cond
-    [(or (and (value-type? t) (<u t #x100)) (nth-type? t))
+    [(or (and (value-type? t) (<u t #x100)) (counts? t))
      (i64 (wasm-of t))]
     ;; several, or a reference whose type says what it is to
     [(valued? t) (shl (i64-u t) 32)]
@@ -1302,6 +1304,136 @@
        (binary op-word (retyped a t-i32) (retyped (word nodes 1) t-i32))]
       [else (not-for-nth who t)])))
 
+;;; A place is where a thing is in the module's memory, (@ f32) or (@
+;;; shot): an address, in bytes, whose type says what is there. (@?
+;;; shot) is a place of a shot, or none.
+;;;
+;;;   ((@ shot) a)    the place that an address is, or that a place of
+;;;                   something else is: no instruction
+;;;   (i32 p)         its address: none either
+;;;   (+ p n) (- p n) the place n things on, or back: n times the bytes
+;;;                   that one of them is
+;;;   (- p q)         how many things from q to p, an i32
+;;;   (= p q) (< p q) and the other compares, of two places of one thing
+;;;
+;;; A place that may be none is compared by = and !=, and nothing else is
+;;; done to it.
+
+(func (not-for-at [who i32] [t i32]) -> never
+  (oops (if (at-maybe? t)
+            (string-of (str who) ": " (str (type-name t)) " may be none: "
+                       "it is compared by = and !=, and a test makes "
+                       (str (type-name (at-sure t))) " of it")
+            (string-of (str who) ": " (str (type-name t)) " is a place, "
+                       "which a number moves, by + and -, and which is "
+                       "compared with another of its type: (i32 x) is its "
+                       "address"))))
+
+;; So many things as the bytes that they are, each of `size`.
+(func (things-bytes [n i32] [size i32]) -> i32
+  (cond
+    [(= size 1) n]
+    [(and (= (i32.popcnt size) 1) (not (lit? n)))
+     (binary w-shl n (node-whole (i64 (i32.ctz size))))]
+    [else (binary w-* n (node-whole (i64 size)))]))
+
+;; How big the thing is that a place is of, for what steps by it.
+(func (step-of [who i32] [t i32]) -> i32
+  (let ([size (at-size t)])
+    (unless size
+      (oops (string-of (str who) ": " (str (type-name t)) " is of a "
+                       "record of no bytes, which has no next")))
+    size))
+
+;; An operator of which an operand is a place.
+(func (at-op [op-word i32] [nodes i32] [count i32]) -> i32
+  (let ([who (atom-str c-atoms op-word)]
+        [a (word nodes 0)]
+        [t 0])
+    (for (i 0 count)
+      (when (and (= t 0) (at-type? (node.type (word nodes i))))
+        (set! t (node.type (word nodes i)))))
+    (case op-word
+      [(w-i32)
+       (unless (= count 1)
+         (oops (string-of (str who) " takes one")))
+       (retyped a t-i32)]
+      [(w-+ w--)
+       (when (and (= op-word w--) (= count 1)) (not-for-at who t))
+       (for (i 1 count)
+         (let ([b (word nodes i)]
+               [at (node.type a)]
+               [bt (node.type b)])
+           (when (and (at-type? at) (at-maybe? at))
+             (not-for-at who at))
+           (when (and (at-type? bt) (at-maybe? bt))
+             (not-for-at who bt))
+           (set! a
+                 (cond
+                   [(and (at-type? at) (moves-nth? b))
+                    (let ([by (things-bytes b (step-of who at))])
+                      (retyped (if (= op-word w-+)
+                                   (add2 (retyped a t-i32) by)
+                                   (sub2 (retyped a t-i32) by))
+                               at))]
+                   [(and (= op-word w-+) (moves-nth? a) (at-type? bt))
+                    (retyped (add2 (things-bytes a (step-of who bt))
+                                   (retyped b t-i32))
+                             bt)]
+                   [(and (= op-word w--) (at-type? at) (= at bt))
+                    (let ([size (step-of who at)]
+                          [apart (binary w-- (retyped a t-i32)
+                                         (retyped b t-i32))])
+                      (cond
+                        [(= size 1) apart]
+                        [(= (i32.popcnt size) 1)
+                         (binary w-shr apart
+                                 (node-whole (i64 (i32.ctz size))))]
+                        [else (binary w-/ apart (node-whole (i64 size)))]))]
+                   [else (not-for-at who t)]))))
+       a]
+      [(w-= w-!= w-< w-<= w-> w->= w-<u w-<=u w->u w->=u)
+       (unless (= count 2)
+         (oops (string-of (str who) " takes two")))
+       (let ([b (word nodes 1)]
+             [at (node.type a)]
+             [bt (node.type b)]
+             [equal (one-of op-word w-= w-!=)])
+         ;; two places of one thing; and, by = and !=, a place and a
+         ;; number, which an address is
+         (unless (or (and (at-type? at) (at-type? bt)
+                          (same-at? at bt))
+                     (and equal (or (moves-nth? a) (moves-nth? b))))
+           (not-for-at who t))
+         (unless equal
+           (when (at-maybe? at) (not-for-at who at))
+           (when (at-maybe? bt) (not-for-at who bt)))
+         ;; an address has no sign
+         (binary (case op-word
+                   [(w-<) w-<u]
+                   [(w-<=) w-<=u]
+                   [(w->) w->u]
+                   [(w->=) w->=u]
+                   [else op-word])
+                 (if (at-type? at) (retyped a t-i32) a)
+                 (if (at-type? bt) (retyped b t-i32) b)))]
+      [else (not-for-at who t)])))
+
+;; ((@ shot) a), or a name that the type was given: the place that an
+;; address is, or that a place of something else is.
+(func (to-at [t i32] [args i32] [vars i32]) -> i32
+  (unless (= (form-length args) 1)
+    (oops (string-of (str (type-name t)) " takes one: the address, or the "
+                     "place, that it is the place of")))
+  (let ([n (ex (form-car args) vars t-i32)])
+    (if (= (node.type n) t)
+        n
+        (let ([(first last) (tail-row (if (at-type? (node.type n))
+                                          (retyped n t-i32)
+                                          n)
+                                      t-i32 (type-name t))])
+          (node-new t first last)))))
+
 ;; ((nth f32) n), or a name that the type was given: the index that a
 ;; whole number is.
 (func (to-nth [t i32] [args i32] [vars i32]) -> i32
@@ -1362,10 +1494,19 @@
                    (one-of (node.type n) t-i32 t-i64 t-f32 t-f64))
           (set! hint (node.type n))))
       (set! operands (form-cdr operands)))
-    ;; an index has few operators, and they are its own
+    ;; an index has few operators, and they are its own; and so has a
+    ;; place
     (for (i 0 count)
-      (when (nth-type? (node.type (word nodes i)))
-        (return (nth-op op-word nodes count))))
+      (when (counts? (node.type (word nodes i)))
+        (cond
+          ;; a place is a truth: whether it is one
+          [(and (one-of op-word w-not w-and w-or)
+                (at-type? (node.type (word nodes i))))
+           (i32.store (+ nodes (shl i 2)) (retyped (word nodes i) t-i32))]
+          [else
+           (return (if (nth-type? (node.type (word nodes i)))
+                       (nth-op op-word nodes count)
+                       (at-op op-word nodes count)))])))
     (when (= op-word w-str+) (return (str-join nodes count)))
     (when (= count 0)
       (oops (string-of (str who) " has no operands")))
@@ -2123,9 +2264,21 @@
       (oops (string-of (str who) ": a layout is of a memory whose addresses "
                        "are i32")))
     (let ([at (ex (form-car args) vars t-i32)]
-          [p (if (nth-type? (node.type at))
-                 (nth-address at m (field.layout f) who)
-                 (co at t-i32 who))])
+          [p (cond
+               [(nth-type? (node.type at))
+                (nth-address at m (field.layout f) who)]
+               [else
+                ;; a place that is given is of this layout's record
+                (when (and (at-type? (node.type at))
+                           (!= (nth-layout (node.type at))
+                               (field.layout f)))
+                  (oops (string-of
+                         (str who) " is of a record of "
+                         (str (atom-str c-atoms
+                                        (def.atom (field.layout f))))
+                         ", and is given "
+                         (str (type-name (node.type at))))))
+                (co at t-i32 who)])])
       (cond
         [(= (field.load f) -1)
          (when value
@@ -2223,7 +2376,73 @@
         ;; something of its own
         [(and (headed? form w-nth) (= (lookup (form-car form)) 0))
          (nth-type-of form)]
+        ;; (@ type) and (@? type), a place's
+        [(and (or (headed? form w-@) (headed? form w-@?))
+              (= (lookup (form-car form)) 0))
+         (at-type-of form)]
         [else 0])))
+
+;; Returns the word that a name says a field's type by, and how many
+;; bytes such a field is: a word of schwa's, or a name that a library
+;; gave one. 0 and 0 of a name that says none.
+(func (field-word [what i32] [d i32]) -> (i32 i32)
+  (let ([word (if (and d (= (def.kind d) def-alias))
+                  (case (alias-def.type d)
+                    [(t-i32) w-i32]
+                    [(t-i64) w-i64]
+                    [(t-f32) w-f32]
+                    [(t-f64) w-f64]
+                    [(t-v128) w-v128]
+                    [(t-i8x16) w-i8x16]
+                    [(t-i16x8) w-i16x8]
+                    [(t-i32x4) w-i32x4]
+                    [(t-i64x2) w-i64x2]
+                    [(t-f32x4) w-f32x4]
+                    [(t-f64x2) w-f64x2]
+                    [else -1])
+                  (form-atom what))])
+    (values word
+            (case word
+              [(w-u8 w-i8) 1]
+              [(w-u16 w-i16) 2]
+              [(w-i32 w-f32) 4]
+              [(w-i64 w-f64) 8]
+              [(w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2) 16]
+              [else 0]))))
+
+;; Returns the type that (@ type) names, and (@? type): a place of a
+;; layout's record, of what a field of a layout can be, or of a place.
+(func (at-type-of [form i32]) -> i32
+  (let ([maybe (= (form-atom (form-car form)) w-@?)]
+        [what (if (= (form-length form) 2) (form-car (form-cdr form)) 0)]
+        [d 0])
+    (unless what
+      (oops (string-of "a place's type is (@ type): (@ f32), (@ shot) of "
+                       "a layout, or a place of a place")))
+    ;; a place of a place: that one's type is written out, or is a name
+    ;; that a library gave it
+    (let ([inner (if (and (or (headed? what w-@) (headed? what w-@?))
+                          (= (lookup (form-car what)) 0))
+                     (at-type-of what)
+                     0)])
+      (when (and (= inner 0) (form-id? what))
+        (set! d (lookup what))
+        (when (and d (= (def.kind d) def-alias)
+                   (at-type? (alias-def.type d)))
+          (set! inner (alias-def.type d))))
+      (when (and inner (at-type? inner))
+        (return (at-of 0 0 4 inner maybe))))
+    (unless (form-id? what)
+      (oops (string-of "a place's type is (@ type): (@ f32), (@ shot) of "
+                       "a layout, or a place of a place")))
+    (when (and d (= (def.kind d) def-layout))
+      (return (at-of d 0 0 0 maybe)))
+    (let ([(word size) (field-word what d)])
+      (unless size
+        (oops (string-of "(@ " (str (name-of what)) "): a place is of a "
+                         "layout's record, of what a field of one can be, "
+                         "or of a place")))
+      (at-of 0 word size 0 maybe))))
 
 ;; Returns the type that (nth type) names: an index of a layout's
 ;; records, or of what a field of a layout can be.
@@ -2240,31 +2459,9 @@
         (oops (string-of "(nth " (str (name-of what))
                          "): a record of no bytes has no index")))
       (return (nth-of d 0 (layout-def.size d))))
-    ;; a name that a library gave a type is that type
-    (set! word
-          (if (and d (= (def.kind d) def-alias))
-              (case (alias-def.type d)
-                [(t-i32) w-i32]
-                [(t-i64) w-i64]
-                [(t-f32) w-f32]
-                [(t-f64) w-f64]
-                [(t-v128) w-v128]
-                [(t-i8x16) w-i8x16]
-                [(t-i16x8) w-i16x8]
-                [(t-i32x4) w-i32x4]
-                [(t-i64x2) w-i64x2]
-                [(t-f32x4) w-f32x4]
-                [(t-f64x2) w-f64x2]
-                [else -1])
-              (form-atom what)))
-    (set! size
-          (case word
-            [(w-u8 w-i8) 1]
-            [(w-u16 w-i16) 2]
-            [(w-i32 w-f32) 4]
-            [(w-i64 w-f64) 8]
-            [(w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2) 16]
-            [else 0]))
+    (let ([(w n) (field-word what d)])
+      (set! word w)
+      (set! size n))
     (unless size
       (oops (string-of "(nth " (str (name-of what)) "): an index is of a "
                        "layout's records, or of what a field of one can "
@@ -4954,9 +5151,16 @@
 (func (ex-pair [form i32] [vars i32] [hint i32]) -> i32
   (let ([head (form-car form)])
     (unless (form-id? head)
-      ;; an index's type gives a number that type, as i32 does
-      (let ([t (if (headed? head w-nth) (type-of-name head) 0)])
-        (when t (return (to-nth t (form-cdr form) vars))))
+      ;; an index's type gives a number that type, as i32 does; and a
+      ;; place's
+      (let ([t (if (or (headed? head w-nth) (headed? head w-@)
+                       (headed? head w-@?))
+                   (type-of-name head)
+                   0)])
+        (when t
+          (return (if (nth-type? t)
+                      (to-nth t (form-cdr form) vars)
+                      (to-at t (form-cdr form) vars)))))
       (oops "a form begins with a name"))
     (let ([word (form-atom head)])
       (case word
@@ -5134,10 +5338,13 @@
               (ex-field d (form-cdr form) 0 vars)]
              [(and d (= (def.kind d) def-accessor))
               (ex-accessor d (form-cdr form) 0 vars)]
-             ;; an index's type by a name that a library gave it
+             ;; an index's type by a name that a library gave it, or a
+             ;; place's
              [(and d (= (def.kind d) def-alias)
-                   (nth-type? (alias-def.type d)))
-              (to-nth (alias-def.type d) (form-cdr form) vars)]
+                   (counts? (alias-def.type d)))
+              (if (nth-type? (alias-def.type d))
+                  (to-nth (alias-def.type d) (form-cdr form) vars)
+                  (to-at (alias-def.type d) (form-cdr form) vars))]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
              [(< op 0)
               (oops (string-of (str (name-of head)) " is not defined"))]

@@ -203,7 +203,7 @@
 (define (type-def? t) (or (gc-type? t) (sigref? t)))
 
 (define (value-type? t)
-  (or (and (memq t value-types) #t) (type-def? t) (nonnull? t)))
+  (or (and (memq t value-types) #t) (type-def? t) (nonnull? t) (place? t)))
 (define (ref-type? t)
   (or (and (memq t ref-types) #t) (type-def? t) (nonnull? t)))
 
@@ -306,6 +306,7 @@
 (define (wasm-type t)
   (cond [(lanes-type? t) 'v128]
         [(memq t short-lanes) 'v128]
+        [(place? t) 'i32]
         [(type-def? t) `(ref null ,t)]
         [(nonnull? t) `(ref ,(ref-kind t))]
         [else t]))
@@ -322,9 +323,18 @@
             (and (for-all values ts) ts)))]
     [(and (eq? a 'v128) (lanes-type? b)) b]
     [(and (eq? b 'v128) (lanes-type? a)) a]
+    [(or (pair? a) (pair? b)) #f]
+    ;; of two places of one thing, the one that may be none if either
+    ;; may; of a place and a number, the place
+    [(and (place? a) (place? b))
+     (cond
+       [(not (eq? (place-of a) (place-of b))) #f]
+       [(place-maybe? a) a]
+       [else b])]
+    [(and (place? a) (eq? b 'i32)) a]
+    [(and (place? b) (eq? a 'i32)) b]
     ;; of two references, the one that the other is too, or failing
     ;; that the narrowest type that both are
-    [(or (pair? a) (pair? b)) #f]
     [(and (ref-type? a) (ref-type? b)) (ref-join a b)]
     [else #f]))
 
@@ -340,6 +350,11 @@
     [(or (and (eq? a 'v128) (lanes-type? b))
          (and (eq? b 'v128) (lanes-type? a)))
      #t]
+    ;; a place stands where a place of the same thing is wanted, and
+    ;; where a number is; and a number where a place is
+    [(place? a)
+     (or (eq? b 'i32) (and (place? b) (eq? (place-of a) (place-of b))))]
+    [(place? b) (eq? a 'i32)]
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
 (define (int-type? t) (and (memq t '(i32 i64)) #t))
 (define (float-type? t) (and (memq t '(f32 f64)) #t))
@@ -353,11 +368,71 @@
   (and (pair? t) (named? (car t) 'nth) (list? t) (= (length t) 2)
        (not (lookup (car t)))))
 
+;; A place is where a thing is in the module's memory, (@ f32) or (@
+;; shot): an address that says what is there, and to WebAssembly an
+;; i32. (@? shot) is a place of a shot, or none. What it is of is a
+;; layout's definition, the word that a field's type is written by, or
+;; a place's type, of a place of a place. There is one type for each,
+;; so two are the same if they are one record.
+(define-record-type place (fields of maybe?))
+
+(define *places* (make-eq-hashtable))   ; what -> (the place . or none)
+
+(define (at-type of maybe?)
+  (let ([both (or (hashtable-ref *places* of #f)
+                  (let ([both (cons (make-place of #f) (make-place of #t))])
+                    (hashtable-set! *places* of both)
+                    both))])
+    (if maybe? (cdr both) (car both))))
+
+;; How many bytes a field of each word is.
+(define word-sizes
+  '((u8 . 1) (i8 . 1) (u16 . 2) (i16 . 2) (i32 . 4) (f32 . 4) (i64 . 8)
+    (f64 . 8) (v128 . 16) (i8x16 . 16) (i16x8 . 16) (i32x4 . 16)
+    (i64x2 . 16) (f32x4 . 16) (f64x2 . 16)))
+
+;; How many bytes what a place is of takes.
+(define (place-size t)
+  (let ([of (place-of t)])
+    (cond
+      [(layout-def? of) (layout-def-size of)]
+      [(place? of) 4]
+      [else (cdr (assq of word-sizes))])))
+
+(define (place-form? t)
+  (and (pair? t) (list? t) (or (named? (car t) '@) (named? (car t) '@?))
+       (not (lookup (car t)))))
+
+;; Returns the type that (@ type) names, and (@? type).
+(define (place-type-of t)
+  (define (no-type)
+    (schwa-error "a place's type is (@ type): (@ f32), (@ shot) of a \
+                  layout, or a place of a place"))
+  (let* ([maybe? (named? (car t) '@?)]
+         [what (if (= (length t) 2) (cadr t) (no-type))]
+         [d (and (id? what) (lookup what))])
+    (cond
+      ;; a place of a place: that one's type is written out, or is a
+      ;; name that a library gave it
+      [(place-form? what) (at-type (place-type-of what) maybe?)]
+      [(and d (talias? d) (place? (talias-type d)))
+       (at-type (talias-type d) maybe?)]
+      [(not (id? what)) (no-type)]
+      [(and d (layout-def? d)) (at-type d maybe?)]
+      [else
+       (let ([word (if (and d (talias? d)) (talias-type d) (id-name what))])
+         (unless (and (symbol? word) (assq word word-sizes))
+           (schwa-error "(@ ~a): a place is of a layout's record, of what \
+                         a field of one can be, or of a place"
+                        (id-name what)))
+         (at-type word maybe?))])))
+
 ;; Returns the value type that t names: itself, or what an alias stands
 ;; for ((alias paint i64) lets a signature say what a number is for).
 (define (resolve-type t)
   (cond
     [(nth-form? t) 'i32]
+    [(place-form? t) (place-type-of t)]
     ;; (ref null x) is a reference to an x, or none; (ref x) is one that
     ;; can't be none. x is a struct's or an array's name, a signature's,
     ;; for a reference to a function of the kind, or a kind's word.
@@ -1064,14 +1139,16 @@
   (if (and (exact? v) (integer? v)) 'i32 'f32))
 
 (define (lit->wat v t)
-  (case t
+  ;; a place is an address, which a number is
+  (case (if (place? t) 'i32 t)
     [(i32 i64)
-     (let ([bits (if (eq? t 'i32) 32 64)])
+     (let ([bits (if (eq? t 'i64) 64 32)])
        (unless (and (exact? v) (integer? v))
-         (schwa-error "~s is not a whole number, for an ~a" v t))
+         (schwa-error "~s is not a whole number, for an ~a" v
+                      (if (place? t) 'i32 t)))
        (unless (and (>= v (- (expt 2 (- bits 1)))) (< v (expt 2 bits)))
-         (schwa-error "~s doesn't fit an ~a" v t))
-       `(,(sym t ".const") ,v))]
+         (schwa-error "~s doesn't fit an ~a" v (if (place? t) 'i32 t)))
+       `(,(sym (if (place? t) 'i32 t) ".const") ,v))]
     [(f32 f64) `(,(sym t ".const") ,(inexact v))]
     ;; a number where lanes are wanted is in every lane
     [else
@@ -1139,6 +1216,12 @@
                                 [(type-def? kind) (type-label kind)]
                                 [else kind])))]
     [(pair? t) (format "~a" (map type-label t))]
+    [(place? t)
+     (let ([of (place-of t)])
+       (format "(~a ~a)" (if (place-maybe? t) "@?" "@")
+               (cond [(layout-def? of) (layout-def-name of)]
+                     [(place? of) (type-label of)]
+                     [else of])))]
     [else
      (case t
        [(str) "a string"]
@@ -1330,10 +1413,32 @@
       [else (schwa-error "~s is not defined" (id-name id))])))
 
 (define (ex-pair form vars hint)
-  ;; ((nth type) n) is the index that n is: n itself here
-  (if (and (nth-form? (car form)) (= (length form) 2))
-      (make-node (co (ex (cadr form) vars 'i32) 'i32 "nth") 'i32)
-      (ex-named form vars hint)))
+  (cond
+    ;; ((nth type) n) is the index that n is: n itself here
+    [(and (nth-form? (car form)) (= (length form) 2))
+     (make-node (co (ex (cadr form) vars 'i32) 'i32 "nth") 'i32)]
+    ;; ((@ type) a) is the place that an address is
+    [(place-form? (car form))
+     (to-place (place-type-of (car form)) (cdr form) vars)]
+    [else (ex-named form vars hint)]))
+
+;; A node as a node of another type: a place as its address, or an
+;; address as a place.
+(define (retyped n t) (make-node (node-wat n) t))
+
+;; ((@ shot) a), or a name that the type was given: the place that an
+;; address is, or that a place of something else is.
+(define (to-place t args vars)
+  (unless (= (length args) 1)
+    (schwa-error "~a takes one: the address, or the place, that it is the \
+                  place of"
+                 (type-label t)))
+  (let ([n (ex (car args) vars 'i32)])
+    (if (eq? (node-type n) t)
+        n
+        (make-node (co (if (place? (node-type n)) (retyped n 'i32) n) 'i32
+                       (type-label t))
+                   t))))
 
 (define (ex-named form vars hint)
   (let ([head (car form)])
@@ -1351,9 +1456,29 @@
           [(op? what)
            (field-of-one what (cdr form))
            (op-takes! name (op-proc what) (length (cdr form)))
-           (apply-meta (op-proc what) (ex-operands name (cdr form) vars))]
+           (let ([operands (ex-operands name (cdr form) vars)])
+             (cond
+               ;; a field's word takes a place as it takes an address
+               [(or (hashtable-ref *field-offsets* what #f)
+                    (hashtable-ref *struct-fields* what #f))
+                (apply-meta (op-proc what) operands)]
+               ;; a place is a truth: whether it is one
+               [(memq name '(not and or))
+                (apply-meta (op-proc what)
+                            (map (lambda (n)
+                                   (if (place? (node-type n))
+                                       (retyped n 'i32)
+                                       n))
+                                 operands))]
+               ;; a place has few operators, and they are its own
+               [(exists (lambda (n) (place? (node-type n))) operands)
+                (apply-meta place-op (list name operands))]
+               [else (apply-meta (op-proc what) operands)]))]
           [(fn? what) (ex-call what (cdr form) vars)]
           [(sigdef? what) (ex-call-through what (cdr form) vars #f)]
+          ;; a place's type by a name that a library gave it
+          [(and (talias? what) (place? (talias-type what)))
+           (to-place (talias-type what) (cdr form) vars)]
           [what (schwa-error "~s is not a function" name)]
           [(hashtable-ref *instrs* name #f)
            => (lambda (row) (ex-instr name row (cdr form) vars))]
@@ -1759,7 +1884,8 @@
 
 ;; Whether x names a type where a variable's value could be.
 (define (type-name? x vars)
-  (or (and (pair? x) (or (named? (car x) 'ref) (nth-form? x)))
+  (or (and (pair? x)
+           (or (named? (car x) 'ref) (nth-form? x) (place-form? x)))
       (and (id? x)
            (not (assq x vars))
            (or (value-type? (id-name x))
@@ -3946,8 +4072,10 @@
   (cond
     [(eq? x 'never) 'never]
     [(null? x) #f]
-    ;; (ref x) is one type, and not two; and so is (nth x)
-    [(and (pair? x) (or (named? (car x) 'ref) (nth-form? x)))
+    ;; (ref x) is one type, and not two; and so are (nth x) and a
+    ;; place's, (@ x)
+    [(and (pair? x)
+          (or (named? (car x) 'ref) (nth-form? x) (place-form? x)))
      (resolve-type x)]
     [(and (pair? x) (list? x))
      (if (null? (cdr x))
@@ -4813,6 +4941,15 @@
 (define (memarg-offset n)
   (if (zero? n) '() (list (sym "offset=" n))))
 
+;; Returns the address that a field's word is given, as WAT: a place
+;; that it is given is of the layout's record.
+(define (record-at p self who)
+  (let ([t (node-type p)])
+    (when (and (place? t) (not (eq? (place-of t) (vector-ref self 0))))
+      (schwa-error "~a is of a record of ~a, and is given ~a" who
+                   (layout-def-name (vector-ref self 0)) (type-label t)))
+    (co p 'i32 who)))
+
 ;; (layout name [field type] ...) describes a record in memory:
 ;; (name.field address) reads a field and is a place for set!, and
 ;; (size-of name) is the record's size in bytes. A field of type (bytes n)
@@ -4821,11 +4958,15 @@
 ;; it, at a multiple of what its biggest field is at: its operator
 ;; returns the record's address, which that layout's fields then take.
 (define (def-layout! name fields)
+  ;; the layout's definition, once it is made: what a field's word
+  ;; holds a place that it is given to
+  (define self (make-vector 1 #f))
   (let loop ([fields fields] [at 0] [most 1] [names '()])
     (if (null? fields)
-        (def! name
-              (make-layout-def name (reverse names) (align-up at most)
-                               *lib* most))
+        (let ([d (make-layout-def name (reverse names) (align-up at most)
+                                  *lib* most)])
+          (vector-set! self 0 d)
+          (def! name d))
         (let* ([field (caar fields)]
                [type (cadar fields)]
                [who (sym name "." field)]
@@ -4848,8 +4989,8 @@
                                    (lambda (p)
                                      (make-node
                                       (if (zero? at)
-                                          (co p 'i32 who)
-                                          `(i32.add ,(co p 'i32 who)
+                                          (record-at p self who)
+                                          `(i32.add ,(record-at p self who)
                                                     (i32.const ,at)))
                                       'i32))
                                    #f *lib*)])
@@ -4869,7 +5010,7 @@
                            who
                            (lambda (p)
                              (make-node `(,load ,@(memarg-offset at)
-                                                ,(co p 'i32 who))
+                                                ,(record-at p self who))
                                         vt))
                            (lambda (p v)
                              ;; a number written out that is past a
@@ -4886,7 +5027,7 @@
                                              of ~a bits"
                                             (lit-value v) who (* 8 size)))
                              (make-node `(,store ,@(memarg-offset at)
-                                                 ,(co p 'i32 who)
+                                                 ,(record-at p self who)
                                                  ,(co v vt who))
                                         'void))
                            *lib*)])

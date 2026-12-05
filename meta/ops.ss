@@ -526,3 +526,116 @@
     (unless (or (eq? t 'v128) (lanes-type? t))
       (schwa-error "v128: ~a is not a vector" (type-label t)))
     (make-node (node-wat x) 'v128)))
+
+;;; ---------------------------------------------------------------- places
+;;; A place is an address whose type says what is there (schwa.ss):
+;;;
+;;;   (i32 p)         its address
+;;;   (+ p n) (- p n) the place n things on, or back: n times the bytes
+;;;                   that one of them is
+;;;   (- p q)         how many things from q to p, an i32
+;;;   (= p q) (< p q) and the other compares, of two places of one thing
+;;;
+;;; A place that may be none is compared by = and !=, and nothing else is
+;;; done to it.
+
+(define (not-for-place who t)
+  (if (place-maybe? t)
+      (schwa-error "~a: ~a may be none: it is compared by = and !=, and a \
+                    test makes ~a of it"
+                   who (type-label t)
+                   (type-label (at-type (place-of t) #f)))
+      (schwa-error "~a: ~a is a place, which a number moves, by + and -, \
+                    and which is compared with another of its type: (i32 \
+                    x) is its address"
+                   who (type-label t))))
+
+;; Whether a node is a whole number that a place is moved by.
+(define (moves? n) (or (lit? n) (eq? (node-type n) 'i32)))
+
+(define (whole n) (make-node n 'lit))
+
+(define (power-of-two? n) (and (> n 0) (= (bitwise-bit-count n) 1)))
+
+;; So many things as the bytes that they are, each of `size`.
+(define (things-bytes n size)
+  (cond
+    [(= size 1) n]
+    [(and (power-of-two? size) (not (lit? n)))
+     (shift 'shl bitwise-arithmetic-shift-left 'shl n
+            (whole (- (integer-length size) 1)))]
+    [else (binary '* * 'mul 'mul #f n (whole size))]))
+
+;; How big the thing is that a place is of, for what steps by it.
+(define (step-of who t)
+  (let ([size (place-size t)])
+    (when (zero? size)
+      (schwa-error "~a: ~a is of a record of no bytes, which has no next"
+                   who (type-label t)))
+    size))
+
+;; An operator of which an operand is a place.
+(define (place-op who nodes)
+  (define (place-node? n) (place? (node-type n)))
+  (define (maybe-node? n)
+    (and (place-node? n) (place-maybe? (node-type n))))
+  (let ([t (node-type (find place-node? nodes))]
+        [a (car nodes)])
+    (case who
+      [(i32) (retyped a 'i32)]
+      [(+ -)
+       (when (and (eq? who '-) (null? (cdr nodes))) (not-for-place who t))
+       (fold-left
+        (lambda (a b)
+          (let ([at (node-type a)]
+                [bt (node-type b)])
+            (when (maybe-node? a) (not-for-place who at))
+            (when (maybe-node? b) (not-for-place who bt))
+            (cond
+              [(and (place? at) (moves? b))
+               (let ([by (things-bytes b (step-of who at))])
+                 (retyped (if (eq? who '+)
+                              (add2 (retyped a 'i32) by)
+                              (sub2 (retyped a 'i32) by))
+                          at))]
+              [(and (eq? who '+) (moves? a) (place? bt))
+               (retyped (add2 (things-bytes a (step-of who bt))
+                              (retyped b 'i32))
+                        bt)]
+              [(and (eq? who '-) (place? at) (eq? at bt))
+               (let ([size (step-of who at)]
+                     [apart (binary '- - 'sub 'sub #f (retyped a 'i32)
+                                    (retyped b 'i32))])
+                 (cond
+                   [(= size 1) apart]
+                   [(power-of-two? size)
+                    (shift 'shr bitwise-arithmetic-shift-right 'shr_s apart
+                           (whole (- (integer-length size) 1)))]
+                   [else
+                    (binary '/ lit/ 'div_s 'div #f apart (whole size))]))]
+              [else (not-for-place who t)])))
+        a (cdr nodes))]
+      [(= != < <= > >= <u <=u >u >=u)
+       (let* ([b (cadr nodes)]
+              [at (node-type a)]
+              [bt (node-type b)]
+              [equal? (memq who '(= !=))])
+         ;; two places of one thing; and, by = and !=, a place and a
+         ;; number, which an address is
+         (unless (or (and (place? at) (place? bt)
+                          (eq? (place-of at) (place-of bt)))
+                     (and equal? (or (moves? a) (moves? b))))
+           (not-for-place who t))
+         (unless equal?
+           (when (maybe-node? a) (not-for-place who at))
+           (when (maybe-node? b) (not-for-place who bt)))
+         ;; an address has no sign
+         ((op-proc (lookup (case who
+                             [(<) '<u]
+                             [(<=) '<=u]
+                             [(>) '>u]
+                             [(>=) '>=u]
+                             [else who])))
+          (if (place? at) (retyped a 'i32) a)
+          (if (place? bt) (retyped b 'i32) b)))]
+      [else (not-for-place who t)])))

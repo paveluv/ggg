@@ -54,9 +54,12 @@
     [(= type 0) 0]
     [(and (= (form-kind type) kind-symbol) (= (form-atom type) w-never))
      t-never]
-    ;; (ref x) is one type, and not two; and so is (nth x)
+    ;; (ref x) is one type, and not two; and so are (nth x) and a
+    ;; place's, (@ x)
     [(or (headed? type w-ref)
-         (and (headed? type w-nth) (type-of-name type)))
+         (and (or (headed? type w-nth) (headed? type w-@)
+                  (headed? type w-@?))
+              (type-of-name type)))
      (type-named type line)]
     [(and (= (form-kind type) kind-pair) (= (form-cdr type) 0))
      (type-named (form-car type) line)]

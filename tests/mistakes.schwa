@@ -196,3 +196,83 @@
 (func (@ [a i32]) -> i32 (+ a .5x))
 (func (f [-x i32]) -> i32
   (let ([2d (@ -x)]) (+ 2d 1)))
+;;; a place's type of nothing that is defined
+(func (f [p (@ nothing)]) -> i32 1)
+;;; a place's type of no type
+(func (f [p (@)]) -> i32 1)
+;;; a place's type of what no field can be
+(func (f [p (@ f32x3)]) -> i32 1)
+;;; a field given a place of another layout's record
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(func (f [s (@ shot)]) -> i32 (foe.hp s))
+;;; a place given where a place of another thing is wanted
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(func (g [e (@ foe)]) -> i32 (foe.hp e))
+(func (f [s (@ shot)]) -> i32 (g s))
+;;; a place given where a float is wanted
+(layout shot [on i32] [x f32])
+(func (g [x f32]) -> f32 x)
+(func (f [s (@ shot)]) -> f32 (g s))
+;;; a place times a number
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> (@ shot) (* s 2))
+;;; two places added
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)] [t (@ shot)]) -> (@ shot) (+ s t))
+;;; a number less a place
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> i32 (- 4 s))
+;;; a place negated
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> i32 (- s))
+;;; places of two things compared
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(func (f [s (@ shot)] [e (@ foe)]) -> i32 (< s e))
+;;; a place and a number compared for which is first
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> i32 (< s 64))
+;;; a place that may be none moved
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)]) -> (@? shot) (+ s 1))
+;;; places that may be none compared for which is first
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)] [t (@ shot)]) -> i32 (<= t s))
+;;; a place's type takes one
+(layout shot [on i32] [x f32])
+(func (f [a i32]) -> (@ shot) ((@ shot) a 4))
+;;; a place of a float written out
+(layout shot [on i32] [x f32])
+(func (f) -> (@ shot) ((@ shot) 1.5))
+;;; a place of a float
+(layout shot [on i32] [x f32])
+(func (f [x f32]) -> (@ shot) ((@ shot) x))
+;;; a place as a float
+(layout shot [on i32] [x f32])
+(func (f [s (@ shot)]) -> f32 (f32 s))
+;;; a place of a record of no bytes moved
+(layout nothing-in)
+(func (f [s (@ nothing-in)]) -> (@ nothing-in) (+ s 1))
+;;; one of two places of two things
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(func (f [s (@ shot)] [e (@ foe)] [which i32]) -> i32
+  (i32 (if which s e)))
+;;; what is done to a place is taken
+(layout shot [on i32] [x f32])
+(alias a-shot (@ shot))
+(buffer shots 64)
+(func (f [s (@ shot)] [m (@? shot)] [a i32] [pp (@ (@? shot))]) -> i32
+  (let ([t (+ s 1)]
+        [u (- (+ 2 t) a)]
+        [v (a-shot a)]
+        [w (if a s m)])
+    (set! (shot.x u) 1.5)
+    (+ (- u s) (i32 t) (= m s) (!= m 0) (<= s u) (>u u v)
+       (i32 (+ pp 1))
+       (if (and m (not w)) 1 0)
+       (shot.on ((@ shot) shots))
+       (shot.on shots)
+       (shot.on a))))

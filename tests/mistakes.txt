@@ -163,3 +163,76 @@ line 3: f: @x is not defined
   in (@x 1)
 > and such names are taken
 taken
+> a place's type of nothing that is defined
+line 3: (@ nothing): a place is of a layout's record, of what a field of one
+can be, or of a place
+> a place's type of no type
+line 3: a place's type is (@ type): (@ f32), (@ shot) of a layout, or a place
+of a place
+> a place's type of what no field can be
+line 3: (@ f32x3): a place is of a layout's record, of what a field of one can
+be, or of a place
+> a field given a place of another layout's record
+line 5: f: foe.hp is of a record of foe, and is given (@ shot)
+  in (foe.hp s)
+> a place given where a place of another thing is wanted
+line 6: f: g wants (@ foe), has (@ shot)
+  in (g s)
+> a place given where a float is wanted
+line 5: f: g wants f32, has (@ shot)
+  in (g s)
+> a place times a number
+line 4: f: *: (@ shot) is a place, which a number moves, by + and -, and which
+is compared with another of its type: (i32 x) is its address
+  in (* s 2)
+> two places added
+line 4: f: +: (@ shot) is a place, which a number moves, by + and -, and which
+is compared with another of its type: (i32 x) is its address
+  in (+ s t)
+> a number less a place
+line 4: f: -: (@ shot) is a place, which a number moves, by + and -, and which
+is compared with another of its type: (i32 x) is its address
+  in (- 4 s)
+> a place negated
+line 4: f: -: (@ shot) is a place, which a number moves, by + and -, and which
+is compared with another of its type: (i32 x) is its address
+  in (- s)
+> places of two things compared
+line 5: f: <: (@ shot) is a place, which a number moves, by + and -, and which
+is compared with another of its type: (i32 x) is its address
+  in (< s e)
+> a place and a number compared for which is first
+line 4: f: <: (@ shot) is a place, which a number moves, by + and -, and which
+is compared with another of its type: (i32 x) is its address
+  in (< s 64)
+> a place that may be none moved
+line 4: f: +: (@? shot) may be none: it is compared by = and !=, and a test
+makes (@ shot) of it
+  in (+ s 1)
+> places that may be none compared for which is first
+line 4: f: <=: (@? shot) may be none: it is compared by = and !=, and a test
+makes (@ shot) of it
+  in (<= t s)
+> a place's type takes one
+line 4: f: (@ shot) takes one: the address, or the place, that it is the place
+of
+  in ((@ shot) a 4)
+> a place of a float written out
+line 4: f: 1.5 is not a whole number, for an i32
+  in ((@ shot) 1.5)
+> a place of a float
+line 4: f: (@ shot) wants i32, has f32
+  in ((@ shot) x)
+> a place as a float
+line 4: f: f32: (@ shot) is a place, which a number moves, by + and -, and
+which is compared with another of its type: (i32 x) is its address
+  in (f32 s)
+> a place of a record of no bytes moved
+line 4: f: +: (@ nothing-in) is of a record of no bytes, which has no next
+  in (+ s 1)
+> one of two places of two things
+line 6: f: if: its branches are (@ shot) and (@ foe)
+  in (if which s e)
+  in (i32 (if which s e))
+> what is done to a place is taken
+taken
