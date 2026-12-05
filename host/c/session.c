@@ -30,6 +30,9 @@
 #include <string.h>
 #include "gpu.h"
 
+// All of it is for an engine that compiles (gpu.h).
+#ifdef WASMTIME_FEATURE_COMPILER
+
 // The kinds of line that the app is told (apps/console.schwa).
 enum { SAID, MISTAKE, VALUE, LOGGED, STOPPED };
 
@@ -761,3 +764,5 @@ void session_left(void) {
   memset(&fresh, 0, sizeof fresh);
   context = NULL;
 }
+
+#endif

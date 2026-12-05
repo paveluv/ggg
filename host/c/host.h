@@ -20,18 +20,30 @@
 typedef void Host(const wasmtime_val_t *a, wasmtime_val_t *r);
 typedef struct { const char *group, *name; Host *does; } Hosted;
 
+// The engine may be one that only runs what was compiled ahead of time:
+// wasmtime built with no compiler in it, a twenty-fifth of the size,
+// whose header says so, and which this code is then built another way
+// by. Such a program compiles nothing as it runs, so it has no session
+// (session.c); and the library that there is of it has no threads, so
+// no memory that threads share.
+#ifdef WASMTIME_FEATURE_THREADS
+typedef wasmtime_sharedmemory_t Shared;
+#else
+typedef void Shared;
+#endif
+
 // An instance of a module, in a store of its own, and its memory.
 typedef struct {
   wasmtime_store_t *store;
   wasmtime_context_t *context;
   wasmtime_instance_t instance;
   wasmtime_memory_t memory;
-  wasmtime_sharedmemory_t *shared;
+  Shared *shared;
 } Made;
 
 // window.c
 bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
-               wasmtime_sharedmemory_t *shared, Made *made, const char *name);
+               Shared *shared, Made *made, const char *name);
 uint8_t *host_memory(Made *made);
 wasm_engine_t *host_engine(void);
 const uint8_t *host_section(const uint8_t *bytes, size_t size,

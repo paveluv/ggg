@@ -113,7 +113,10 @@ void own_compute(Layer *of, uint32_t by, uint32_t across, uint32_t down,
                  uint32_t deep, const float numbers[4], uint32_t counts,
                  uint32_t at);
 
-// session.c
+// session.c, where the engine has a compiler: a session is made of
+// pieces that are compiled as it runs. Where it has none there is no
+// session, and an app that would have one is not run.
+#ifdef WASMTIME_FEATURE_COMPILER
 void session_begin(wasmtime_context_t *in);
 void session_left(void);
 uint8_t *session_memory(void);
@@ -128,6 +131,30 @@ void session_given(const Given *one);
 void session_fresh(uint32_t shader, const uint8_t *records, uint32_t count,
                    const uint8_t *extras, uint32_t words);
 bool session_sheet(Sheet *sheet);
+#else
+static inline void session_begin(wasmtime_context_t *in) { (void)in; }
+static inline void session_left(void) {}
+static inline uint8_t *session_memory(void) { return NULL; }
+static inline int32_t *session_word(void) { return NULL; }
+static inline void session_turn(void) {}
+static inline void session_do(const char *answer) { (void)answer; }
+static inline void session_stop(void) {}
+static inline void session_pane(const float view[4], bool is, double w,
+                                double h, double scale, double t) {
+  (void)view; (void)is; (void)w; (void)h; (void)scale; (void)t;
+}
+static inline void session_point(double what, double x, double y,
+                                 double button) {
+  (void)what; (void)x; (void)y; (void)button;
+}
+static inline void session_given(const Given *one) { (void)one; }
+static inline void session_fresh(uint32_t shader, const uint8_t *records,
+                                 uint32_t count, const uint8_t *extras,
+                                 uint32_t words) {
+  (void)shader; (void)records; (void)count; (void)extras; (void)words;
+}
+static inline bool session_sheet(Sheet *sheet) { (void)sheet; return false; }
+#endif
 
 // The language that this GPU takes a shader in, as a module that has a
 // compiler in it is told (ggg/host.schwa): 1 is WGSL, 2 SPIR-V. And the

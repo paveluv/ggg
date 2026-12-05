@@ -91,8 +91,10 @@ static bool apart_over;         // the thread is to end
 static int cursor;              // 1 to show the pointer, 2 to hide it
 static bool retitle;            // the window's title is to say more
 
+#ifdef WASMTIME_FEATURE_THREADS
 static const Hosted *const THREAD_HOSTS;
 static const size_t THREAD_HOSTS_COUNT;
+#endif
 
 // A string in the module's memory: its length, then its UTF-8. The
 // bytes are copied out, and are the caller's to free.
@@ -547,13 +549,15 @@ static void clip_offer(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // nobody wakes it by, until the program ends.
 typedef struct {
   wasmtime_module_t *module;
-  wasmtime_sharedmemory_t *shared;
+  Shared *shared;
   int32_t body, arg;
 } Starting;
 
-static _Thread_local Starting *mine;    // what this thread was started as
 static SDL_Mutex *telling;
 static char thread_stopped[300];        // why a thread stopped, if one has
+
+#ifdef WASMTIME_FEATURE_THREADS
+static _Thread_local Starting *mine;    // what this thread was started as
 
 static int threaded(void *with) {
   Starting *as = with;
@@ -597,8 +601,14 @@ static int threaded(void *with) {
   return 0;
 }
 
+#endif
+
+// An engine that has no threads starts none.
 static void thread_start(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
+#ifndef WASMTIME_FEATURE_THREADS
+  (void)a;
+#else
   wasmtime_module_t *module = mine ? mine->module : app.module;
   wasmtime_sharedmemory_t *shared = mine ? mine->shared : app.made.shared;
   if (!module || !shared) return;
@@ -609,6 +619,7 @@ static void thread_start(const wasmtime_val_t *a, wasmtime_val_t *r) {
   as->arg = I(1);
   SDL_Thread *thread = SDL_CreateThread(threaded, "a module's thread", as);
   if (thread) SDL_DetachThread(thread);
+#endif
 }
 
 static void thread_cores(const wasmtime_val_t *a, wasmtime_val_t *r) {
@@ -688,6 +699,7 @@ void host_ran(void) {
   called("ran", 0, NULL);
 }
 
+#ifdef WASMTIME_FEATURE_THREADS
 static const Hosted THREAD_HOSTED[] = {
   { "host", "log", host_log },
   { "host", "now", host_now },
@@ -698,6 +710,7 @@ static const Hosted THREAD_HOSTED[] = {
 static const Hosted *const THREAD_HOSTS = THREAD_HOSTED;
 static const size_t THREAD_HOSTS_COUNT =
   sizeof THREAD_HOSTED / sizeof THREAD_HOSTED[0];
+#endif
 
 // What stands behind a function that a module imports: the host's own
 // of that name, or nothing; and the kinds of what it returns, which
@@ -707,6 +720,13 @@ typedef struct {
   int side;                     // whose code imports it: 0, or 1
   wasm_valkind_t kinds[4];
 } Import;
+
+// How long this thread has been in functions of the host's that a
+// module called, in billionths of a second: what a frame took of the
+// module's own code is its turn less this (turn).
+static _Thread_local uint64_t hosting;
+static uint64_t own_sum, own_count;     // the module's own, all told, and
+                                        // of how many frames, for a test
 
 static wasm_trap_t *imported(void *env, wasmtime_caller_t *caller,
                              const wasmtime_val_t *args, size_t nargs,
@@ -720,10 +740,12 @@ static wasm_trap_t *imported(void *env, wasmtime_caller_t *caller,
       : import->kinds[k] == WASM_F64 ? WASMTIME_F64 : WASMTIME_I32;
   }
   // the host's function reads the memory of whoever calls it, and draws
-  // in its layer
+  // in its layer; how long it is at it is no time of the module's own
   int whose = side;
   side = import->side;
+  uint64_t began = SDL_GetTicksNS();
   if (import->does) import->does(args, results);
+  hosting += SDL_GetTicksNS() - began;
   side = whose;
   // what the module asked of the GPU that can't be done stops it
   const char *failed = gpu_failed();
@@ -777,8 +799,10 @@ wasm_engine_t *host_engine(void) {
 }
 
 uint8_t *host_memory(Made *made) {
-  return made->shared ? wasmtime_sharedmemory_data(made->shared)
-    : wasmtime_memory_data(made->context, &made->memory);
+#ifdef WASMTIME_FEATURE_THREADS
+  if (made->shared) return wasmtime_sharedmemory_data(made->shared);
+#endif
+  return wasmtime_memory_data(made->context, &made->memory);
 }
 
 // Makes an instance of a module, in a store of its own, with the
@@ -788,8 +812,7 @@ uint8_t *host_memory(Made *made) {
 // one that is made for it. Returns whether it was made; if not, why is
 // said, of `name`.
 bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
-               wasmtime_sharedmemory_t *shared, Made *made,
-               const char *name) {
+               Shared *shared, Made *made, const char *name) {
   memset(made, 0, sizeof *made);
   made->store = wasmtime_store_new(engine, NULL, NULL);
   made->context = wasmtime_store_context(made->store);
@@ -807,10 +830,17 @@ bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
       // its threads share, if it says so
       const wasm_memorytype_t *of = wasm_externtype_as_memorytype_const(type);
       if (wasmtime_memorytype_isshared(of)) {
+#ifdef WASMTIME_FEATURE_THREADS
         if (shared) made->shared = wasmtime_sharedmemory_clone(shared);
         else error = wasmtime_sharedmemory_new(engine, of, &made->shared);
         given[k].kind = WASMTIME_EXTERN_SHAREDMEMORY;
         given[k].of.sharedmemory = made->shared;
+#else
+        (void)shared;
+        fprintf(stderr, "ggg: %s can't run here: its threads share its "
+                "memory, and this program's engine has no threads\n", name);
+        return false;
+#endif
       } else {
         error = wasmtime_memory_new(made->context, of, &made->memory);
         given[k].kind = WASMTIME_EXTERN_MEMORY;
@@ -927,8 +957,76 @@ const uint8_t *host_section(const uint8_t *bytes, size_t size,
 static char modules[400] = "out"; // where the built modules are
 static bool muted;                // nothing is to be heard
 
+#ifdef WASMTIME_FEATURE_COMPILER
+// Compiles a module ahead of time, for the program of an engine that
+// has no compiler: that engine has no threads either, nor exceptions,
+// and the code is made for one that is so. Returns whether it was
+// written, beside the module.
+static bool ahead(const char *name) {
+  char path[700];
+  snprintf(path, sizeof path, "%s/%s.wasm", modules, name);
+  FILE *file = fopen(path, "rb");
+  if (!file) {
+    fprintf(stderr, "ggg: there is no %s\n", path);
+    return false;
+  }
+  fseek(file, 0, SEEK_END);
+  size_t size = ftell(file);
+  fseek(file, 0, SEEK_SET);
+  uint8_t *bytes = malloc(size);
+  if (fread(bytes, 1, size, file) != size) size = 0;
+  fclose(file);
+  wasm_config_t *config = wasm_config_new();
+  wasmtime_config_wasm_tail_call_set(config, true);
+  wasmtime_config_wasm_gc_set(config, false);
+  wasmtime_config_wasm_function_references_set(config, false);
+  wasmtime_config_gc_support_set(config, false);
+  wasmtime_config_concurrency_support_set(config, false);
+  wasmtime_config_wasm_threads_set(config, false);
+  wasmtime_config_shared_memory_set(config, false);
+  wasmtime_config_wasm_exceptions_set(config, false);
+  wasmtime_config_wasm_component_model_set(config, false);
+  // and no picture of the module's memory as it begins, which is as
+  // long as the memory that the module lays out, zeros and all
+  wasmtime_config_memory_init_cow_set(config, false);
+  wasm_engine_t *plain = wasm_engine_new_with_config(config);
+  wasmtime_module_t *module = NULL;
+  wasmtime_error_t *error = wasmtime_module_new(plain, bytes, size, &module);
+  free(bytes);
+  wasm_byte_vec_t code = { 0 };
+  if (!error) error = wasmtime_module_serialize(module, &code);
+  if (error) {
+    wasm_byte_vec_t said = { 0 };
+    wasmtime_error_message(error, &said);
+    fprintf(stderr, "ggg: %s is not compiled ahead: %.*s\n", name,
+            (int)said.size, said.data);
+    return false;
+  }
+  snprintf(path, sizeof path, "%s/%s.cwasm", modules, name);
+  file = fopen(path, "wb");
+  bool written = file && fwrite(code.data, 1, code.size, file) == code.size;
+  if (file) fclose(file);
+  printf("%s: %zu bytes\n", path, code.size);
+  wasm_byte_vec_delete(&code);
+  wasmtime_module_delete(module);
+  wasm_engine_delete(plain);
+  return written;
+}
+#endif
+
 // Runs the module of a name in the window. Returns whether it began.
 static bool run(const char *name) {
+#ifdef WASMTIME_MODULE_WITHIN
+  // the module is in the program, made into C ahead of time, and so is
+  // what it says of itself: its shaders, in sections of their names
+  size_t size = 0;
+  uint8_t *bytes = wasmtime_module_within(name, &size);
+  if (!bytes) {
+    fprintf(stderr, "ggg: %s can't run here: this program is one app, and "
+            "no other is in it\n", name);
+    return false;
+  }
+#else
   char path[700];
   snprintf(path, sizeof path, "%s/%s.wasm", modules, name);
   FILE *file = fopen(path, "rb");
@@ -942,12 +1040,37 @@ static bool run(const char *name) {
   uint8_t *bytes = malloc(size);
   if (fread(bytes, 1, size, file) != size) size = 0;
   fclose(file);
+#endif
 
   memset(&app, 0, sizeof app);
   snprintf(app.name, sizeof app.name, "%s", name);
   SDL_SetWindowTitle(window, name);
+#if defined(WASMTIME_FEATURE_COMPILER) || defined(WASMTIME_MODULE_WITHIN)
   wasmtime_error_t *error =
     wasmtime_module_new(engine, bytes, size, &app.module);
+#else
+  // the module's code as it was compiled ahead, beside the module
+  // (--ahead, of the program whose engine compiles): the module itself
+  // is read for its shaders and what else it says of itself
+  snprintf(path, sizeof path, "%s/%s.cwasm", modules, name);
+  file = fopen(path, "rb");
+  if (!file) {
+    fprintf(stderr, "ggg: %s is to be compiled ahead for this program, "
+            "which compiles nothing: ggg-vulkan --ahead %s\n", name, name);
+    free(bytes);
+    return false;
+  }
+  fclose(file);
+  wasmtime_error_t *error =
+    wasmtime_module_deserialize_file(engine, path, &app.module);
+  if (!error && host_section(bytes, size, "interruptible", &size)) {
+    fprintf(stderr, "ggg: %s can't run here: it has a session, which is "
+            "compiled as it runs, and this program compiles nothing\n",
+            name);
+    free(bytes);
+    return false;
+  }
+#endif
   if (error) {
     complain(name, error, NULL);
     free(bytes);
@@ -1059,7 +1182,10 @@ static void sized(void) {
 static void turn(void) {
   app.drew = false;
   gpu_since = SDL_GetTicksNS();
+  hosting = 0;
   call("frame", 1, gpu_since / 1e6);
+  own_sum += SDL_GetTicksNS() - gpu_since - hosting;
+  own_count++;
   gpu_pump();
   Given one;
   while (own_given(&one)) {
@@ -1097,7 +1223,14 @@ static bool turn_said;          // by a test (--turn), and not the screen
 static bool waiting = true, waits_only;
 static int late, swift;
 
+static double took_sum;         // how long the frames took, all told,
+static uint64_t took_count;     // and how many they were, for a test
+
 static void settle(void) {
+  if (app.drew && gpu_took >= 0) {
+    took_sum += gpu_took;
+    took_count++;
+  }
   if (!app.drew || gpu_took < 0 || waits_only) return;
   if (waiting) {
     late = gpu_took > screen_turn ? late + 1 : 0;
@@ -1521,9 +1654,23 @@ int main(int argc, char **argv) {
   bool fullscreen = option(&argc, argv, "--fullscreen", false);
   bool hidden = option(&argc, argv, "--hidden", false);
   muted = option(&argc, argv, "--mute", false);
+#ifdef WASMTIME_MODULE_WITHIN
+  // a program that is one app runs that one
+  const char *name = argc > 1 ? argv[1] : wasmtime_module_named();
+#else
   const char *name = argc > 1 ? argv[1] : "demos";
+#endif
   // the modules that a host of SPIR-V runs are made beside the others
   if (gpu_shading() == 2) snprintf(modules, sizeof modules, "out/spirv");
+#ifdef WASMTIME_FEATURE_COMPILER
+  // --ahead NAME...: compiles each module for the program whose engine
+  // has no compiler, and writes its code beside it, NAME.cwasm
+  if (argc > 2 && !strcmp(argv[1], "--ahead")) {
+    int failed = 0;
+    for (int k = 2; k < argc; k++) failed |= !ahead(argv[k]);
+    return failed;
+  }
+#endif
   // a module by its path is found where it is, and so are the apps
   // that it leaves for
   static char named[200];
@@ -1571,10 +1718,15 @@ int main(int argc, char **argv) {
   SDL_StartTextInput(window);
 
   wasm_config_t *config = wasm_config_new();
-  wasmtime_config_wasm_exceptions_set(config, true);
   wasmtime_config_wasm_tail_call_set(config, true);
+#ifdef WASMTIME_FEATURE_COMPILER
+  wasmtime_config_wasm_exceptions_set(config, true);
   wasmtime_config_wasm_threads_set(config, true);
   wasmtime_config_shared_memory_set(config, true);
+#else
+  // as the code that it runs was compiled (ahead)
+  wasmtime_config_memory_init_cow_set(config, false);
+#endif
   engine = wasm_engine_new_with_config(config);
   telling = SDL_CreateMutex();
   sending = SDL_CreateMutex();
@@ -1630,10 +1782,13 @@ int main(int argc, char **argv) {
   if (testing) {
     uint64_t frames;
     float loudest;
-    // with how long the last frame took to make, and whether frames
-    // wait for the screen
-    printf("{\"frames\":%u,\"records\":%u,\"took\":%.3f,\"waits\":%s",
+    // with how long the last frame took to make, and a frame at the
+    // mean, and whether frames wait for the screen
+    printf("{\"frames\":%u,\"records\":%u,\"took\":%.3f,\"mean\":%.3f,"
+           "\"own\":%.4f,\"waits\":%s",
            gpu_frames, gpu_records, gpu_took,
+           took_count ? took_sum / (double)took_count : -1.0,
+           own_count ? (double)own_sum / (double)own_count / 1e6 : -1.0,
            waits_only ? "\"only\"" : waiting ? "true" : "false");
     if (sound_told(&frames, &loudest)) {
       printf(",\"sound\":{\"frames\":%llu,\"loudest\":%g}",

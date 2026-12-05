@@ -69,7 +69,11 @@
 # - and where Vulkan's headers are too, the same host on Vulkan itself,
 #   with no compiler of WGSL in it: the apps made again with their
 #   shaders in SPIR-V, and run so; and a frame of it held to the other
-#   host's, byte for byte.
+#   host's, byte for byte;
+# - and that host two ways more, where what each needs is unpacked, an
+#   app's code being compiled ahead of time: by an engine that then only
+#   runs it, and with no engine, the module made into C; each for what a
+#   test's own shaders say, and a frame held to the first's.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -713,6 +717,94 @@ language in it, runs the apps of the SPIR-V that the compiler writes: it \
 draws a frame as the host by Dawn does, to the byte, and as it does of \
 another compiler's SPIR-V; and the console's session draws there, by \
 shaders written in SPIR-V as it runs"
+  # ---- an app's code compiled ahead of time, two ways
+  # by the engine, for one that only runs what was compiled: a test's
+  # own shaders, for what they say; a frame, which is the first host's;
+  # and an app that compiles as it runs is refused, by name
+  if [ -e host/c/unpacked/wasmtime/min/lib/libwasmtime.a ]; then
+    ./build host-vulkan-ahead > /dev/null
+    out/ggg-vulkan --ahead meshes solid sand > /dev/null
+    aheaded() {
+      said="$(out/ggg-vulkan-ahead "$@" --hidden --mute 2>&1)" || {
+        echo "FAIL the host of what was compiled ahead, at $1:"
+        echo "$said" | head -8
+        exit 1
+      }
+    }
+    aheaded sand --ms 1000
+    aheaded meshes --ms 3000
+    for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+      "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
+      "made 1"; do
+      if ! echo "$said" | grep -q "^$line\$"; then
+        echo "FAIL the host of what was compiled ahead: meshes was to \
+say: $line"
+        echo "$said" | head -10
+        exit 1
+      fi
+    done
+    aheaded solid --ms 1200 --shot out/solid-ahead.png
+    if ! cmp -s out/solid-vulkan.png out/solid-ahead.png; then
+      echo "FAIL code compiled ahead draws another frame than the engine \
+that compiles: out/solid-vulkan.png, out/solid-ahead.png"
+      exit 1
+    fi
+    if out/ggg-vulkan-ahead console --hidden --mute --ms 300 \
+      > out/ahead-console.txt 2>&1 ||
+      ! grep -q "compiled ahead" out/ahead-console.txt; then
+      echo "FAIL the host of what was compiled ahead was to say that the \
+console is not compiled for it:"
+      head -4 out/ahead-console.txt
+      exit 1
+    fi
+    echo "the host on Vulkan runs code that was compiled ahead of time, \
+by an engine with no compiler in it: it says and draws the same"
+  else
+    echo "the host of what was compiled ahead was not tried: wasmtime's \
+small library is not unpacked"
+  fi
+  # and with no engine: the module made into C by wasm2c, and compiled
+  # with the host into one program
+  if { [ -e host/c/unpacked/wabt/bin/wasm2c ] ||
+       command -v wasm2c > /dev/null; } &&
+     { [ -e host/c/unpacked/simde/simde/wasm/simd128.h ] ||
+       [ -e /usr/include/simde/wasm/simd128.h ]; }; then
+    for app in sand meshes solid; do
+      ./build native "$app" > /dev/null
+    done
+    alone() {
+      app="$1"
+      shift
+      said="$("out/$app-native" "$@" --hidden --mute 2>&1)" || {
+        echo "FAIL an app as a program with no engine, $app:"
+        echo "$said" | head -8
+        exit 1
+      }
+    }
+    alone sand --ms 1000
+    alone meshes --ms 3000
+    for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+      "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
+      "made 1"; do
+      if ! echo "$said" | grep -q "^$line\$"; then
+        echo "FAIL an app as a program with no engine: meshes was to \
+say: $line"
+        echo "$said" | head -10
+        exit 1
+      fi
+    done
+    alone solid --ms 1200 --shot out/solid-native.png
+    if ! cmp -s out/solid-vulkan.png out/solid-native.png; then
+      echo "FAIL an app with no engine draws another frame than the \
+engine's: out/solid-vulkan.png, out/solid-native.png"
+      exit 1
+    fi
+    echo "an app is a program with no engine in it, its module made \
+into C: it says and draws the same"
+  else
+    echo "an app as a program with no engine was not tried: wabt or \
+simde is not unpacked"
+  fi
 else
   echo "the host on Vulkan was not tried: Vulkan's headers or a screen \
 is missing"

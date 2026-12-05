@@ -31,7 +31,8 @@ A folder for each host, and folders for what several share:
   the command line.
 - `c/`: hosts in C. A program that runs a module in a window, with
   no JavaScript in it; and the host of a command-line program that is
-  made a binary.
+  made a binary. `c/native/` is what stands in for an engine in a
+  program that has none, its app made into C.
 
 ## The ways, at a glance
 
@@ -46,6 +47,11 @@ A folder for each host, and folders for what several share:
 - **The same program with no compiler of a shading language in
   it**, on Vulkan itself (`c/`): works on Linux. Everything a browser
   runs.
+- **That program with its app's code compiled ahead of time**
+  (`c/`), two ways: by an engine that then only runs it, a twentieth
+  of the size; and with no engine, the app one program of a third of
+  a megabyte. Works on Linux, but for an app with threads and the
+  console.
 - **An iPhone's app, an Android's**: planned.
 
 ## A browser
@@ -138,8 +144,9 @@ It needs wabt 1.0.37 or later (the first whose `wasm2c` has
 ./build schwac-native
 ```
 
-It has no window, no GPU and no sound: see a program of the machine's
-own, below, for those.
+It has no window, no GPU and no sound: an app is made a binary so
+with those too, by `./build native` (code compiled ahead of time,
+below).
 
 ## Node, with a window
 
@@ -471,6 +478,104 @@ What is known of it, and what is not:
   named in it yet.
 - The lines of a shader that say something to its host are read
   twice over, once in each pair of files: that is to be one file.
+
+## That program, with its app's code compiled ahead of time
+
+*Works on Linux, where it was tried on 2026-12-04, unseen and unheard,
+for every app but two. `host/c/`, `host/c/native/`, `tools/native.mjs`.*
+
+The program above compiles a module as it begins, by wasmtime, whose
+library is 30 megabytes. A module's code may be compiled before that,
+once, where the app is built. Two ways were built, to be held to each
+other, both of the host on Vulkan and its own files as they are.
+
+**By the engine, for an engine that only runs.** wasmtime is built
+small too, with no compiler in it (`min`, in the same archive): a
+megabyte, linked into the program. The program with the compiler
+writes a module's code for it:
+
+```bash
+./build host-vulkan-ahead
+```
+
+```bash
+out/ggg-vulkan --ahead sand tailwind
+```
+
+```bash
+out/ggg-vulkan-ahead sand
+```
+
+`--ahead` writes `out/spirv/sand.cwasm` beside the module, which is
+still read for its shaders. The host's files are built one way or the
+other by what wasmtime's own header says it has: a compiler, threads.
+
+**With no engine.** wabt's `wasm2c` writes the module as C, which gcc
+compiles with the host into one program, the app's own: nothing is
+read as it runs but the system's libraries. What the host asks of
+wasmtime, some sixty of its names, is answered by 430 lines that
+stand in for it (`c/native/`), so the window, the sound and the GPU's
+files are the same; `tools/native.mjs` writes what is between the
+module's C and those, and the module's shaders into the program.
+
+```bash
+./build native sand
+```
+
+```bash
+out/sand-native
+```
+
+It needs wabt and simde, the headers that wasm2c's C has its vectors
+by: unpacked in `host/c/unpacked/wabt` and
+`host/c/unpacked/simde/simde` (releases of github.com/WebAssembly/wabt
+and github.com/simd-everywhere/simde, the one named "amalgamated").
+wabt 1.0.42 and simde 0.8.2 were used. Debian 13 has both as packages
+(`wabt`, `libsimde-dev`), its wabt being 1.0.36, which was not tried.
+
+What was measured, on 2026-12-04, of six apps (demos, fireflies,
+tailwind, beeps, boids, sand):
+
+In the table, `engine` is the program that compiles as it begins,
+`ahead` the engine that only runs, and `none` the app with no engine.
+Sizes are in kilobytes; times in millionths of a second, of a frame.
+
+| | engine | ahead | none |
+|---|---|---|---|
+| the program | 160 | 1,400 | 195 to 340 |
+| the engine beside it | 30,000 | in it | none |
+| an app's code, beside it | its module | 45 to 235 | in it |
+| building that code, seconds | 0 | 0.007 | 0.3 to 1.4 |
+| tailwind's own code | 13 | 13 | 9 |
+| the sand's own code | 13 | 14 | 9 |
+| a frame of the sand, all told | 600 | 620 | 620 |
+
+- **They draw the same.** A scene that stands still is the same frame
+  to the byte in all three, and a test's shaders say the same of the
+  GPU (`tests/programs.sh`).
+- **gcc's code is faster than the engine's**, by a third, of what the
+  module itself does in a frame. It is not seen: that is a few
+  hundredths of a frame's making here, the rest being the GPU's and
+  the host's.
+- **Nothing is gained at the start** that could be told apart: a
+  program is about 260 thousandths of a second from its start to its
+  first frame in all three, most of it the window's and the GPU's.
+- **So what is gained is the size, and what is needed to run.**
+
+What neither runs:
+
+- **An app with threads** (Galaxy). The small wasmtime that there is
+  was built with no threads; one built with them would have to be
+  made from its sources. `wasm2c` writes the atomic instructions, and
+  stops at a thread's waiting for another and its waking one
+  (`memory.atomic.wait`, `notify`).
+- **The console**, and any app with a session: a session's pieces are
+  compiled as it runs.
+- A program with no engine is one app: the directory of demos opens,
+  and can go to none of them.
+
+Not done: a program of several apps; the same for the host by Dawn,
+which nothing stands in the way of; a Mac.
 
 ## What to ship: shaders made ahead, or the compiler
 

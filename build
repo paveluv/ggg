@@ -24,6 +24,13 @@
 #   ./build spirv        the apps and the games with their shaders in
 #                        SPIR-V, in out/spirv/, for a host that has no
 #                        compiler of WGSL in it
+#   ./build host-vulkan-ahead   that host of an engine that only runs
+#                        what was compiled ahead, out/ggg-vulkan-ahead:
+#                        `out/ggg-vulkan --ahead NAME` compiles a module
+#                        for it
+#   ./build native sand  one app as a program with no engine in it,
+#                        out/sand-native: its module made into C, and
+#                        compiled with the host on Vulkan
 #
 # A module's shaders are written in the languages that it is built
 # for, each in a section of its own: WGSL here, for a browser, unless
@@ -64,6 +71,28 @@ Or else unpack a release of wabt for this machine from
 https://github.com/WebAssembly/wabt/releases, and say where it is:
 
   WABT=/path/to/wabt-1.0.42 ./build schwac-native
+EOF
+  exit 1
+}
+
+# Says what ./build native lacks, and how to have what it needs.
+app_needs() {
+  cat >&2 <<EOF
+build: native needs $1.
+
+An app is made a program with no engine in it of its module, by:
+  - wasm2c, of wabt, which writes the module as C, with the files it
+    brings to run that;
+  - simde's headers, which that C has its vectors by;
+  - gcc, and what the host on Vulkan is built with (./build host-vulkan).
+
+Unpack a release of each for this machine, from
+https://github.com/WebAssembly/wabt/releases and
+https://github.com/simd-everywhere/simde/releases (the one named
+"amalgamated"), in host/c/unpacked/wabt and host/c/unpacked/simde/simde;
+or say where they are: WABT=/path/to/wabt-1.0.42, SIMDE=/path/above/simde.
+Debian 13 has both as packages (wabt, libsimde-dev); its wabt is
+1.0.36, where 1.0.42 was what this was tried with.
 EOF
   exit 1
 }
@@ -247,6 +276,89 @@ finds not all of them"
       "-Wl,-rpath,$(cd "$wasmtime/lib" && pwd)" \
       $(pkg-config --libs $packages) -lpthread -ldl -lm -o out/ggg-vulkan
     echo "out/ggg-vulkan: $(wc -c < out/ggg-vulkan) bytes" ;;
+  host-vulkan-ahead)
+    # the same program, of the engine that only runs what was compiled
+    # ahead (wasmtime's `min`), which is linked into it
+    wasmtime="${WASMTIME:-host/c/unpacked/wasmtime}"
+    [ -e "$wasmtime/min/lib/libwasmtime.a" ] ||
+      host_needs "wasmtime's small library for C, and there is none at \
+$wasmtime/min"
+    packages="sdl3 freetype2 fontconfig libpng vulkan"
+    pkg-config --exists $packages ||
+      host_needs "SDL3, FreeType, fontconfig, libpng and Vulkan's headers \
+(libvulkan-dev), and pkg-config finds not all of them"
+    mkdir -p out/host-ahead
+    for file in host/c/gpu-vulkan.c host/c/own-vulkan.c host/c/font.c \
+      host/c/sound.c host/c/session.c host/c/window.c; do
+      gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation \
+        "-I$wasmtime/min/include" $(pkg-config --cflags $packages) \
+        -c "$file" -o "out/host-ahead/$(basename "$file" .c).o"
+    done
+    gcc out/host-ahead/*.o "$wasmtime/min/lib/libwasmtime.a" \
+      $(pkg-config --libs $packages) -lpthread -ldl -lm \
+      -o out/ggg-vulkan-ahead
+    echo "out/ggg-vulkan-ahead: $(wc -c < out/ggg-vulkan-ahead) bytes" ;;
+  native)
+    # WABT and SIMDE are where a release of each is unpacked: here, if
+    # they say nothing and it is; or else the tools are the system's
+    [ -n "$2" ] || { echo "build: it is ./build native NAME" >&2; exit 1; }
+    top=""
+    for at in "apps/$2.schwa" "games/$2.schwa" "tests/$2.schwa"; do
+      [ -e "$at" ] && top="$at"
+    done
+    [ -n "$top" ] || { echo "build: there is no app $2" >&2; exit 1; }
+    [ -z "$WABT" ] && [ -e host/c/unpacked/wabt/bin/wasm2c ] &&
+      WABT=host/c/unpacked/wabt
+    [ -z "$SIMDE" ] && [ -e host/c/unpacked/simde/simde/wasm/simd128.h ] &&
+      SIMDE=host/c/unpacked/simde
+    wasm2c="${WABT:+$WABT/bin/}wasm2c"
+    runtime="${WABT:-/usr}/share/wabt/wasm2c"
+    command -v "$wasm2c" > /dev/null ||
+      app_needs "wasm2c, and there is no $wasm2c"
+    [ -e "$runtime/wasm-rt-impl.c" ] ||
+      app_needs "the files that wasm2c's C runs with, and $runtime has none"
+    [ -e "${SIMDE:-/usr/include}/simde/wasm/simd128.h" ] ||
+      app_needs "simde's headers, and there is no \
+${SIMDE:-/usr/include}/simde/wasm/simd128.h"
+    packages="sdl3 freetype2 fontconfig libpng vulkan"
+    pkg-config --exists $packages ||
+      host_needs "SDL3, FreeType, fontconfig, libpng and Vulkan's headers \
+(libvulkan-dev), and pkg-config finds not all of them"
+    compiler
+    mkdir -p out/spirv "out/native/$2" out/native/host
+    node tools/run.mjs out/schwac.wasm "$top" "out/spirv/$2.wasm" spirv \
+      > /dev/null
+    # the module as C, and what stands between that and the host
+    "$wasm2c" "out/spirv/$2.wasm" -n app -o "out/native/$2/app.c" || {
+      echo "build: wasm2c makes no C of $2: it has none of a thread's \
+waiting for another, nor of some of what is newest in WebAssembly" >&2
+      exit 1
+    }
+    node tools/native.mjs "$2" "out/spirv/$2.wasm" "out/native/$2/app.h" \
+      > "out/native/$2/glue.c"
+    with="${WABT:+-I$WABT/include} -I$runtime ${SIMDE:+-I$SIMDE} \
+-DWASM_RT_ENABLE_SIMD"
+    # the host, with what stands in for an engine where wasmtime's
+    # header would be found; and wasm2c's own files
+    for file in host/c/gpu-vulkan.c host/c/own-vulkan.c host/c/font.c \
+      host/c/sound.c host/c/session.c host/c/window.c \
+      host/c/native/native.c; do
+      gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation \
+        -Ihost/c/native $with $(pkg-config --cflags $packages) \
+        -c "$file" -o "out/native/host/$(basename "$file" .c).o"
+    done
+    for file in wasm-rt-impl wasm-rt-mem-impl wasm-rt-exceptions-impl; do
+      gcc -std=gnu11 -O2 -w $with -c "$runtime/$file.c" \
+        -o "out/native/host/$file.o"
+    done
+    gcc -std=gnu11 -O2 -w $with -include host/c/native/vectors.h \
+      "-Iout/native/$2" -c "out/native/$2/app.c" -o "out/native/$2/app.o"
+    gcc -std=gnu11 -O2 -Wall -Ihost/c/native $with \
+      -include host/c/native/vectors.h "-Iout/native/$2" \
+      -c "out/native/$2/glue.c" -o "out/native/$2/glue.o"
+    gcc "out/native/$2/app.o" "out/native/$2/glue.o" out/native/host/*.o \
+      $(pkg-config --libs $packages) -lpthread -ldl -lm -o "out/$2-native"
+    echo "out/$2-native: $(wc -c < "out/$2-native") bytes" ;;
   spirv)
     compiler
     mkdir -p out/spirv
