@@ -19,10 +19,13 @@
 
 // The module is in the program: the host asks for what it says of
 // itself by wasmtime_module_within, and reads no file. There is no
-// compiler here, so no session (gpu.h); and no threads, since wasm2c
-// makes no C of a thread's waiting for another, nor of its waking one
-// (memory.atomic.wait, memory.atomic.notify): it stops at them.
+// compiler here, so no session (gpu.h); there are threads, each an
+// instance on a memory that they share. wasm2c as it is released makes
+// no C of a thread's waiting for another, nor of its waking one, and
+// stops at them: it is taught to by wabt.patch here, and what the two
+// do is in native.c.
 #define WASMTIME_MODULE_WITHIN 1
+#define WASMTIME_FEATURE_THREADS 1
 
 // ---- kinds, names, types
 
@@ -176,6 +179,7 @@ void wasmtime_store_delete(wasmtime_store_t *store);
 // instance exports, by its place among the module's exports.
 typedef struct { void *of; uint32_t at; } wasmtime_func_t;
 typedef struct { void *of; } wasmtime_memory_t;
+typedef struct wasmtime_sharedmemory wasmtime_sharedmemory_t;
 typedef struct { void *of; } wasmtime_instance_t;
 
 typedef uint8_t wasmtime_extern_kind_t;
@@ -183,11 +187,13 @@ typedef uint8_t wasmtime_extern_kind_t;
 #define WASMTIME_EXTERN_GLOBAL 1
 #define WASMTIME_EXTERN_TABLE 2
 #define WASMTIME_EXTERN_MEMORY 3
+#define WASMTIME_EXTERN_SHAREDMEMORY 4
 typedef struct {
   wasmtime_extern_kind_t kind;
   union {
     wasmtime_func_t func;
     wasmtime_memory_t memory;
+    wasmtime_sharedmemory_t *sharedmemory;
   } of;
 } wasmtime_extern_t;
 
@@ -211,6 +217,12 @@ wasmtime_error_t *wasmtime_memory_new(wasmtime_context_t *context,
                                       wasmtime_memory_t *made);
 uint8_t *wasmtime_memory_data(const wasmtime_context_t *context,
                               const wasmtime_memory_t *memory);
+wasmtime_error_t *wasmtime_sharedmemory_new(const wasm_engine_t *engine,
+                                            const wasm_memorytype_t *of,
+                                            wasmtime_sharedmemory_t **made);
+wasmtime_sharedmemory_t *
+wasmtime_sharedmemory_clone(const wasmtime_sharedmemory_t *of);
+uint8_t *wasmtime_sharedmemory_data(const wasmtime_sharedmemory_t *of);
 
 wasmtime_error_t *wasmtime_instance_new(wasmtime_context_t *context,
                                         const wasmtime_module_t *module,

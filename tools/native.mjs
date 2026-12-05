@@ -10,7 +10,9 @@
 // - for each function that the module imports, the C function that its
 //   code calls, which hands what it was given to the host by the
 //   import's number (native_imported), and gives back what the host
-//   returned; for a memory that it imports, the one that it was given;
+//   returned; for a memory that it imports, the one that it was given,
+//   with how many pages the module says it is, which the header does
+//   not and the module's own bytes do;
 // - for each function that it exports, one that the host calls with
 //   values as wasmtime has them;
 // - the module's bytes with no code in them, only the sections that
@@ -51,9 +53,16 @@ const declared = (line) => {
 
 const imports = [], exports = [];
 for (let k = 0; k < header.length; k++) {
-  let m = header[k].match(/^\/\* import: '(.*)' '(.*)' \*\/$/);
+  let m = header[k].match(/^\s*\/\* import: '(.*)' '(.*)' \*\/$/);
   if (m) {
-    const of = declared(header[k + 1]);
+    // a memory is a place in the instance's record, and is had by a
+    // function of the same name
+    const held = header[k + 1].match(
+      /^\s*(wasm_rt_(?:shared_)?memory_t) \*(w2c_\w+);$/);
+    const of = held ? {
+      gives: `${held[1]}*`, called: held[2], first: `struct w2c_${m[1]}*`,
+      takes: [],
+    } : declared(header[k + 1]);
     if (!of) fail(`it imports ${m[1]}.${m[2]}, which is no function nor a `
       + `memory: ${header[k + 1]}`);
     imports.push({ group: m[1], name: m[2], ...of });
@@ -71,6 +80,46 @@ if (!made) fail('its header has no wasm2c_app_instantiate');
 const groups = made[1].split(',').map((t) => t.trim()).filter(Boolean);
 
 const memory = (of) => /^wasm_rt_(shared_)?memory_t\*$/.test(of.gives);
+
+// The module's bytes: for how many pages a memory that it imports is,
+// at first and at the most, by the import's group and name.
+const bytes = readFileSync(modulePath);
+const pages = new Map();
+{
+  let at = 8;
+  const number = () => {
+    let value = 0, shift = 0, byte;
+    do {
+      byte = bytes[at++];
+      value += (byte & 127) * 2 ** shift;
+      shift += 7;
+    } while (byte & 128);
+    return value;
+  };
+  const text = () => {
+    const length = number();
+    at += length;
+    return bytes.subarray(at - length, at).toString();
+  };
+  const limits = () => {
+    const flags = number(), first = number();
+    return [first, flags & 1 ? number() : 0];
+  };
+  while (at < bytes.length) {
+    const id = bytes[at++], size = number(), end = at + size;
+    if (id === 2) {
+      for (let count = number(); count > 0; count--) {
+        const group = text(), name = text(), kind = bytes[at++];
+        if (kind === 0) number();
+        else if (kind === 1) { at++; limits(); }
+        else if (kind === 2) pages.set(`${group} ${name}`, limits());
+        else if (kind === 3) at += 2;
+        else { at++; number(); }
+      }
+    }
+    at = end;
+  }
+}
 const out = [];
 out.push(`// What stands between the module ${name}, as wasm2c made it into C,`,
   '// and the host: written by tools/native.mjs, and not by hand.',
@@ -133,9 +182,11 @@ exports.forEach((of, k) => {
 const letters = (types) => quoted(types.map((t) => KINDS[t][0]).join(''));
 out.push('static const NativeItem IMPORTS[] = {');
 for (const of of imports) {
+  const [first, most] = pages.get(`${of.group} ${of.name}`) ?? [0, 0];
   out.push(memory(of)
     ? `  { ${quoted(of.group)}, ${quoted(of.name)}, WASM_EXTERN_MEMORY, `
-      + `NULL, NULL, 0, 0, ${of.gives.includes('shared')}, NULL, NULL },`
+      + `NULL, NULL, ${first}, ${most}, ${of.gives.includes('shared')}, `
+      + 'NULL, NULL },'
     : `  { ${quoted(of.group)}, ${quoted(of.name)}, WASM_EXTERN_FUNC, `
       + `${letters(of.takes)}, ${letters(of.gives === 'void' ? []
         : [of.gives])}, 0, 0, false, NULL, NULL },`);
@@ -160,7 +211,6 @@ out.push('static void make(void *instance, void *given) {',
     `(${g})given`)].join(', ')});`, '}', '');
 
 // ---- the sections that have names
-const bytes = readFileSync(modulePath);
 const kept = [bytes.subarray(0, 8)];
 for (let at = 8; at < bytes.length;) {
   const start = at;

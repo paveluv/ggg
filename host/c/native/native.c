@@ -5,14 +5,29 @@
 // module is a call of a C function, and a call out of it comes here by
 // the import's number, to the function that the host gave for it.
 //
+// An app's threads are each an instance, on a memory that they share;
+// and a thread sleeps on a place in that memory until another wakes it
+// (the last part of this file), which the tool as it is released has no
+// C for: wabt.patch here teaches it, and ./build wasm2c makes it so.
+//
 // A trap leaves the module's code by a jump to where it was called
 // from (wasm-rt's own way), and is a trap as wasmtime has one, with
 // what it was in words. The host stops the module by giving back a trap
 // from a function of its own: that is jumped out by, the same way.
 
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#ifdef __linux__
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include "wasm-rt.h"
 #include "wasm-rt-exceptions.h"
 #include "wasm-rt-impl.h"
@@ -38,6 +53,8 @@ typedef struct {
   wasmtime_extern_t *given;     // for each import, in the module's order
   void *code;                   // wasm2c's own of the instance
 } Instance;
+
+struct wasmtime_sharedmemory { wasm_rt_shared_memory_t memory; };
 
 // ---- words
 
@@ -305,6 +322,9 @@ void native_imported(void *given, uint32_t import, const wasmtime_val_t *a,
 void *native_memory(void *given, uint32_t import) {
   Instance *in = given;
   const wasmtime_extern_t *item = &in->given[import];
+  if (item->kind == WASMTIME_EXTERN_SHAREDMEMORY) {
+    return &item->of.sharedmemory->memory;
+  }
   return item->of.memory.of;
 }
 
@@ -362,6 +382,162 @@ uint8_t *wasmtime_memory_data(const wasmtime_context_t *context,
                               const wasmtime_memory_t *memory) {
   (void)context;
   return memory->of ? ((wasm_rt_memory_t *)memory->of)->data : NULL;
+}
+
+// A memory that threads share is theirs for as long as the program
+// runs: nothing counts who has it.
+wasmtime_error_t *wasmtime_sharedmemory_new(const wasm_engine_t *engine,
+                                            const wasm_memorytype_t *of,
+                                            wasmtime_sharedmemory_t **made) {
+  (void)engine;
+  wasmtime_sharedmemory_t *shared = calloc(1, sizeof *shared);
+  wasm_rt_allocate_memory_shared(&shared->memory, of->first,
+                                 of->most ? of->most : 65536, false, 65536);
+  *made = shared;
+  return NULL;
+}
+
+wasmtime_sharedmemory_t *
+wasmtime_sharedmemory_clone(const wasmtime_sharedmemory_t *of) {
+  return (wasmtime_sharedmemory_t *)of;
+}
+
+uint8_t *wasmtime_sharedmemory_data(const wasmtime_sharedmemory_t *of) {
+  return (uint8_t *)of->memory.data;
+}
+
+// ---- a thread's sleep on a place in memory, and its waking
+//
+// What memory.atomic.wait32, wait64 and notify do, which the module's C
+// asks of whoever runs it (wabt.patch).
+//
+// On Linux a sleep on four bytes is the kernel's own (futex), which the
+// two instructions were made after: it looks at the number and sleeps
+// in one step, and wakes all who sleep on a place at once, each on its
+// own core. That matters to a pool of threads that is woken for a
+// thousandth of a second's work: woken one after another, the last of
+// forty-seven would begin when the work was done.
+//
+// Elsewhere, and for a sleep on eight bytes, those that sleep are in a
+// row, each with the place it sleeps on, under one lock. A sleeper
+// looks at the place with the lock held, and a waker takes the lock
+// too: so one that changed the number and then wakes either finds the
+// sleeper in the row, or the sleeper found the number changed. Who is
+// woken is who has slept longest there; each takes the lock again as
+// it wakes, so they begin one after another.
+
+typedef struct Sleeper {
+  void *at;
+  bool woken;
+  pthread_cond_t wake;
+  struct Sleeper *next;
+} Sleeper;
+
+static pthread_mutex_t sleeping = PTHREAD_MUTEX_INITIALIZER;
+static Sleeper *sleepers;
+static _Atomic uint32_t in_row;         // how many are in the row
+
+// Sleeps on a place until it is woken, or so many billionths of a
+// second have passed: none, if the number is below 0. It is come to
+// with the lock held, the sleeper counted, and the place seen to hold
+// what was expected; and gives the lock up. The sleeper is counted
+// before it looks at the place, and a waker changes the number before
+// it looks at the count: so a waker that finds the count 0, and takes
+// no lock, has left a number that the sleeper will see.
+static uint32_t slept(void *at, int64_t timeout) {
+  Sleeper me = { at, false, PTHREAD_COND_INITIALIZER, NULL };
+  Sleeper **last = &sleepers;
+  while (*last) last = &(*last)->next;
+  *last = &me;
+  if (timeout < 0) {
+    while (!me.woken) pthread_cond_wait(&me.wake, &sleeping);
+  } else {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += timeout / 1000000000;
+    until.tv_nsec += timeout % 1000000000;
+    if (until.tv_nsec >= 1000000000) {
+      until.tv_sec++;
+      until.tv_nsec -= 1000000000;
+    }
+    while (!me.woken
+           && pthread_cond_timedwait(&me.wake, &sleeping, &until)
+              != ETIMEDOUT) {
+    }
+  }
+  if (!me.woken) {
+    // nobody woke it: it leaves the row itself
+    for (Sleeper **in = &sleepers; *in; in = &(*in)->next) {
+      if (*in == &me) {
+        *in = me.next;
+        break;
+      }
+    }
+  }
+  atomic_fetch_sub(&in_row, 1);
+  pthread_mutex_unlock(&sleeping);
+  pthread_cond_destroy(&me.wake);
+  return me.woken ? 0 : 2;
+}
+
+uint32_t wasm_rt_atomic_wait32(void *at, uint32_t expected, int64_t timeout) {
+#ifdef __linux__
+  struct timespec span = { timeout / 1000000000, timeout % 1000000000 };
+  for (;;) {
+    if (syscall(SYS_futex, at, FUTEX_WAIT_PRIVATE, expected,
+                timeout < 0 ? NULL : &span, NULL, 0) == 0) {
+      return 0;
+    }
+    if (errno == EAGAIN) return 1;
+    if (errno == ETIMEDOUT) return 2;
+    // a signal cut the sleep short, and it is slept again
+    if (errno != EINTR) return 0;
+  }
+#endif
+  pthread_mutex_lock(&sleeping);
+  atomic_fetch_add(&in_row, 1);
+  if (atomic_load((_Atomic uint32_t *)at) != expected) {
+    atomic_fetch_sub(&in_row, 1);
+    pthread_mutex_unlock(&sleeping);
+    return 1;
+  }
+  return slept(at, timeout);
+}
+
+uint32_t wasm_rt_atomic_wait64(void *at, uint64_t expected, int64_t timeout) {
+  pthread_mutex_lock(&sleeping);
+  atomic_fetch_add(&in_row, 1);
+  if (atomic_load((_Atomic uint64_t *)at) != expected) {
+    atomic_fetch_sub(&in_row, 1);
+    pthread_mutex_unlock(&sleeping);
+    return 1;
+  }
+  return slept(at, timeout);
+}
+
+uint32_t wasm_rt_atomic_notify(void *at, uint32_t count) {
+  uint32_t woken = 0;
+#ifdef __linux__
+  long some = syscall(SYS_futex, at, FUTEX_WAKE_PRIVATE,
+                      count > INT_MAX ? INT_MAX : (int)count, NULL, NULL, 0);
+  if (some > 0) woken = (uint32_t)some;
+  // and those in the row, if there are any: sleepers on eight bytes
+  if (!atomic_load(&in_row)) return woken;
+#endif
+  pthread_mutex_lock(&sleeping);
+  for (Sleeper **in = &sleepers; *in && woken < count;) {
+    Sleeper *one = *in;
+    if (one->at != at) {
+      in = &one->next;
+      continue;
+    }
+    *in = one->next;
+    one->woken = true;
+    pthread_cond_signal(&one->wake);
+    woken++;
+  }
+  pthread_mutex_unlock(&sleeping);
+  return woken;
 }
 
 // ---- instances

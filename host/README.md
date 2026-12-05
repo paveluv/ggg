@@ -50,8 +50,8 @@ A folder for each host, and folders for what several share:
 - **That program with its app's code compiled ahead of time**
   (`c/`), two ways: by an engine that then only runs it, a twentieth
   of the size; and with no engine, the app one program of a third of
-  a megabyte. Works on Linux, but for an app with threads and the
-  console.
+  a megabyte. Works on Linux, but for the console; an app with threads
+  runs the second way, by a tool that is patched.
 - **An iPhone's app, an Android's**: planned.
 
 ## A browser
@@ -482,7 +482,8 @@ What is known of it, and what is not:
 ## That program, with its app's code compiled ahead of time
 
 *Works on Linux, where it was tried on 2026-12-04, unseen and unheard,
-for every app but two. `host/c/`, `host/c/native/`, `tools/native.mjs`.*
+for every app but the console; one with threads, the second way alone.
+`host/c/`, `host/c/native/`, `tools/native.mjs`.*
 
 The program above compiles a module as it begins, by wasmtime, whose
 library is 30 megabytes. A module's code may be compiled before that,
@@ -526,6 +527,24 @@ module's C and those, and the module's shaders into the program.
 out/sand-native
 ```
 
+An app with threads is made so too, once the tool is taught them:
+
+```bash
+./build wasm2c
+```
+
+`wasm2c` as it is released makes no C of a module whose threads share
+its memory, but for the simplest. It stops at a thread's sleep and at
+its waking another (`memory.atomic.wait32`, `notify`), with nothing
+said; and of a memory that is shared it has no `memory.fill`, `copy`
+nor `init`, and no load nor store of a vector. `host/c/native/wabt.patch`
+adds those, 250 lines to four of its files, and `./build wasm2c` makes
+the tool of wabt's sources with it (cmake, g++), in the place of the
+release's. What a sleep and a waking do is `native.c`'s: the kernel's
+own on Linux (futex), which wakes all who sleep on a place at once,
+each on its own core; elsewhere those that sleep are in a row, and
+begin one after another.
+
 It needs wabt and simde, the headers that wasm2c's C has its vectors
 by: unpacked in `host/c/unpacked/wabt` and
 `host/c/unpacked/simde/simde` (releases of github.com/WebAssembly/wabt
@@ -560,17 +579,23 @@ Sizes are in kilobytes; times in millionths of a second, of a frame.
 - **Nothing is gained at the start** that could be told apart: a
   program is about 260 thousandths of a second from its start to its
   first frame in all three, most of it the window's and the GPU's.
+- **An app with threads runs with no engine** (Galaxy, its 48
+  threads each an instance on one memory), and is told the same of
+  its threads as by the engine. A step of it, the middle of runs
+  taken in turn on 2026-12-05: 0.82 thousandths of a second with no
+  engine, 1.17 by the engine, and a browser showed 1.1. That was with
+  24 of the machine's 48 threads busy at other work. A step wants
+  them all at once, so what else runs is most of what it takes: 1.5
+  with 36 busy, and 5 to 9 with all of them, on any host.
 - **So what is gained is the size, and what is needed to run.**
 
-What neither runs:
+What does not run:
 
-- **An app with threads** (Galaxy). The small wasmtime that there is
-  was built with no threads; one built with them would have to be
-  made from its sources. `wasm2c` writes the atomic instructions, and
-  stops at a thread's waiting for another and its waking one
-  (`memory.atomic.wait`, `notify`).
-- **The console**, and any app with a session: a session's pieces are
-  compiled as it runs.
+- **An app with threads, by the engine that only runs.** The small
+  wasmtime that there is was built with no threads; one built with
+  them would have to be made from its sources.
+- **The console**, and any app with a session, either way: a
+  session's pieces are compiled as it runs.
 - A program with no engine is one app: the directory of demos opens,
   and can go to none of them.
 

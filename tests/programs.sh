@@ -799,8 +799,22 @@ say: $line"
 engine's: out/solid-vulkan.png, out/solid-native.png"
       exit 1
     fi
+    # an app with threads, where the tool was taught them (./build
+    # wasm2c): each thread an instance on one memory, which sleep and
+    # wake one another
+    if ./build native galaxy > /dev/null 2>&1; then
+      alone galaxy --ms 2000
+      if ! echo "$said" | grep -q "^galaxy: [0-9]* threads"; then
+        echo "FAIL an app as a program with no engine: its threads: $said"
+        exit 1
+      fi
+      threaded=", and an app's threads run"
+    else
+      threaded="; an app with threads was not tried, the tool being as it \
+is released"
+    fi
     echo "an app is a program with no engine in it, its module made \
-into C: it says and draws the same"
+into C: it says and draws the same$threaded"
   else
     echo "an app as a program with no engine was not tried: wabt or \
 simde is not unpacked"

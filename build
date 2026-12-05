@@ -31,6 +31,10 @@
 #   ./build native sand  one app as a program with no engine in it,
 #                        out/sand-native: its module made into C, and
 #                        compiled with the host on Vulkan
+#   ./build wasm2c       the tool that makes a module into C, of wabt's
+#                        sources and a patch (host/c/native/wabt.patch):
+#                        as it is released it makes none of a module
+#                        with threads
 #
 # A module's shaders are written in the languages that it is built
 # for, each in a section of its own: WGSL here, for a browser, unless
@@ -93,6 +97,26 @@ https://github.com/simd-everywhere/simde/releases (the one named
 or say where they are: WABT=/path/to/wabt-1.0.42, SIMDE=/path/above/simde.
 Debian 13 has both as packages (wabt, libsimde-dev); its wabt is
 1.0.36, where 1.0.42 was what this was tried with.
+EOF
+  exit 1
+}
+
+# Says what ./build wasm2c lacks, and how to have what it needs.
+wasm2c_needs() {
+  cat >&2 <<EOF
+build: wasm2c needs $1.
+
+The tool is built of wabt's sources, with what host/c/native/wabt.patch
+adds to them, by cmake and g++:
+
+  sudo apt install cmake g++
+
+The sources are the archive named for no machine among a release's files,
+wabt-1.0.42.tar.xz at https://github.com/WebAssembly/wabt/releases, which
+the patch is of: unpacked in host/c/unpacked/wabt-source, or where
+WABT_SOURCE says. The tool is put where a release of wabt for this
+machine is unpacked, host/c/unpacked/wabt or where WABT says, in the
+place of the one there.
 EOF
   exit 1
 }
@@ -329,9 +353,11 @@ ${SIMDE:-/usr/include}/simde/wasm/simd128.h"
     node tools/run.mjs out/schwac.wasm "$top" "out/spirv/$2.wasm" spirv \
       > /dev/null
     # the module as C, and what stands between that and the host
-    "$wasm2c" "out/spirv/$2.wasm" -n app -o "out/native/$2/app.c" || {
-      echo "build: wasm2c makes no C of $2: it has none of a thread's \
-waiting for another, nor of some of what is newest in WebAssembly" >&2
+    "$wasm2c" --enable-threads "out/spirv/$2.wasm" -n app \
+      -o "out/native/$2/app.c" || {
+      echo "build: wasm2c makes no C of $2. As it is released it has \
+none of a thread's waiting for another: ./build wasm2c makes one that \
+has" >&2
       exit 1
     }
     node tools/native.mjs "$2" "out/spirv/$2.wasm" "out/native/$2/app.h" \
@@ -359,6 +385,27 @@ waiting for another, nor of some of what is newest in WebAssembly" >&2
     gcc "out/native/$2/app.o" "out/native/$2/glue.o" out/native/host/*.o \
       $(pkg-config --libs $packages) -lpthread -ldl -lm -o "out/$2-native"
     echo "out/$2-native: $(wc -c < "out/$2-native") bytes" ;;
+  wasm2c)
+    source="${WABT_SOURCE:-host/c/unpacked/wabt-source}"
+    to="${WABT:-host/c/unpacked/wabt}"
+    [ -e "$source/src/c-writer.cc" ] ||
+      wasm2c_needs "wabt's sources, and there are none at $source"
+    [ -e "$to/bin/wasm2c" ] ||
+      wasm2c_needs "a release of wabt, and there is none at $to"
+    command -v cmake > /dev/null || wasm2c_needs "cmake, and there is none"
+    command -v g++ > /dev/null || wasm2c_needs "g++, and there is none"
+    # the patch, unless the sources have it already
+    grep -q "Write(const AtomicWaitExpr" "$source/src/c-writer.cc" ||
+      patch -s -d "$source" -p1 < host/c/native/wabt.patch
+    cmake -S "$source" -B "$source/build" -DBUILD_TESTS=OFF \
+      -DBUILD_LIBWASM=OFF -DCMAKE_BUILD_TYPE=Release > /dev/null
+    cmake --build "$source/build" --target wasm2c -j "$(nproc)" > /dev/null
+    # in the place of the release's tool, which is kept beside it: the
+    # files that its C is run by are the release's, as they are
+    [ -e "$to/bin/wasm2c-released" ] ||
+      cp "$to/bin/wasm2c" "$to/bin/wasm2c-released"
+    cp "$source/build/wasm2c" "$to/bin/wasm2c"
+    echo "$to/bin/wasm2c: $(wc -c < "$to/bin/wasm2c") bytes" ;;
   spirv)
     compiler
     mkdir -p out/spirv
