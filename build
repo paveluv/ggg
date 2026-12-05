@@ -31,6 +31,12 @@
 #   ./build native sand  one app as a program with no engine in it,
 #                        out/sand-native: its module made into C, and
 #                        compiled with the host on Vulkan
+#   ./build measure      builds the apps and the games both ways, and
+#                        says what a change to the language is weighed
+#                        by: the compiler's bytes and the time it takes
+#                        to build itself, every module's bytes and its
+#                        shaders' (tools/measure.mjs has the options,
+#                        as ./build measure --keep before)
 #   ./build wasm2c       the tool that makes a module into C, of wabt's
 #                        sources and a patch (host/c/native/wabt.patch):
 #                        as it is released it makes none of a module
@@ -406,6 +412,11 @@ has" >&2
       cp "$to/bin/wasm2c" "$to/bin/wasm2c-released"
     cp "$source/build/wasm2c" "$to/bin/wasm2c"
     echo "$to/bin/wasm2c: $(wc -c < "$to/bin/wasm2c") bytes" ;;
+  measure)
+    "$0" > /dev/null
+    "$0" spirv > /dev/null
+    shift
+    node tools/measure.mjs "$@" ;;
   spirv)
     compiler
     mkdir -p out/spirv

@@ -893,7 +893,8 @@ before the compiler in schwa is written with it, since Chez's builds
 that one first.
 
 **What is measured at each ring**, on a machine that is doing nothing
-else, by one script that is the same throughout:
+else, by one script that is the same throughout (`./build measure`,
+`tools/measure.mjs`):
 
 - the compiler's bytes: 451,391 today;
 - how long it takes to build itself: 209 thousandths of a second at
@@ -930,8 +931,8 @@ The rings:
    the macros that count things for a buffer. `nth` goes. It is the
    first to be converted because it is the least code with the
    surest check: a shader's text is to be what it was, but for the
-   hawks' fifteen reads, which lose a shift each. The shaders are
-   352,180 bytes of WGSL and 512,719 of SPIR-V today.
+   hawks' fifteen reads, which lose a shift each. The eight modules'
+   shaders are 223,404 bytes of WGSL and 328,491 of SPIR-V today.
 4. **The libraries with no vector**, strict: `base`, `heap` and
    `lock`; then `host`, `file`, `math`, `matrix`, `pool`, `thread`,
    `sound`, `gpu`, `shader`. Some 2,700 lines. The first that shows
