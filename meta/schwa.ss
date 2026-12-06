@@ -2129,9 +2129,10 @@
 ;; what the parameter is known by then. 1 of a variable: the operand is
 ;; a read of it and no more, and nothing has set it since the clock
 ;; said `since`, which was before the first operand. 3 of a number
-;; written out, and 1 of one that a parameter of the caller's borrowed,
-;; which is that parameter's still. And 0 if a parameter before is to
-;; have what this one would: `before` is what was borrowed so far.
+;; written out; and 1 of one that a parameter of the caller's borrowed,
+;; which is that parameter's still, unless something has set that since
+;; then too. And 0 if a parameter before has what this one would:
+;; `before` is what was borrowed so far.
 (define (borrows? x since before)
   (let-values
       ([(how name)
@@ -2141,7 +2142,9 @@
            (values (if (set-since? (cadr x) since) 0 1) (cadr x))]
           [(memq (car x) '(i32.const i64.const f32.const f64.const))
            (cond
-             [(number-name x) => (lambda (name) (values 1 name))]
+             [(number-name x)
+              => (lambda (name)
+                   (values (if (set-since? name since) 0 1) name))]
              [else
               (let ([name (gensym "number")]
                     [read (list (car x) (cadr x))])

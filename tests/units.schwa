@@ -1518,6 +1518,13 @@
 (func inline (thrice-in [x f32] [k f32]) -> f32
   (+ (* x k) (* k k)))
 
+;; a call in it reads its parameter, and then sets it
+(func inline (tens-and-ones [a i32] [b i32]) -> i32
+  (+ (* a 10) b))
+
+(func inline (twisted [p i32]) -> i32
+  (tens-and-ones p (local.tee p 7)))
+
 (test borrowed-operands
   (let ([a 5]
         [b 12])
@@ -1550,6 +1557,10 @@
     (check (= (spread-of 3 10) 7))
     (check (= (spread-twice 3 b) 18))
     (check-near (thrice-in 2.0 1.5) 5.25 0.001)
+    ;; a number that was passed on, and set by the operand after
+    (check (= (twisted 5) 57))
+    (check (= (twisted a) 27))
+    (check (= a 2))
     ;; and one that goes round sets what it was given
     (check (= (total-down a 0) 3))
     (check (= (common b a) 2))

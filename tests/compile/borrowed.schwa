@@ -117,6 +117,17 @@
 (func (passed-on [a i32]) -> i32
   (+ (both-rounded a 9) (both-rounded 3 a) a))
 
+;; a call in it reads its parameter and then sets it: the first operand
+;; is what the parameter was, a number or a variable
+(func inline (tens-and-ones [a i32] [b i32]) -> i32
+  (+ (* a 10) b))
+
+(func inline (twisted [p i32]) -> i32
+  (tens-and-ones p (local.tee p 7)))
+
+(func (twists [a i32]) -> i32
+  (+ (twisted 5) (twisted a)))
+
 ;; one that calls itself last sets its parameters as it goes round
 (func inline (sum-down [n i32] [sum i64]) -> i64
   (if n
@@ -182,6 +193,7 @@
 (expose "rounded-nine" rounded-nine)
 (expose "rounded-nine-by-hand" rounded-nine-by-hand)
 (expose "passed-on" passed-on)
+(expose "twists" twists)
 (expose "summed" summed)
 (expose "steps" steps)
 (expose "out-and-in" out-and-in)

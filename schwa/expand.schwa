@@ -540,8 +540,12 @@
 
 (func (sets-more! [local i32])
   (cond
-    ;; no variable: what a number that a parameter borrowed is known by
-    [(< local 0) (borrowed-set! local)]
+    ;; no variable: what a number that a parameter borrowed is known by,
+    ;; and when it was set is kept with the number (number-read)
+    [(< local 0)
+     (inc! set-clock)
+     (set! (instr.b (- 0 local)) (i64 set-clock))
+     (borrowed-set! local)]
     [(counted? local)
      (inc! set-clock)
      (let ([at (sets-at local)])
@@ -5687,7 +5691,8 @@
 ;;; variable's number would be, is less than 0: the instruction that
 ;;; left the number, taken from 0. Each instruction that reads it says
 ;;; so in `other`, which an instruction with a number has no other use
-;;; for, and the first of them counts the reads. So a body that sets
+;;; for; and that first one has how many read it, in `count`, and when
+;;; the parameter was last set, in `b`. So a body that sets
 ;;; the parameter is mended as it is of a variable; and so is one that
 ;;; reads a number so often, or so long a number, that it would be
 ;;; fewer bytes read from a variable (dearer?). To the body it is a
@@ -5755,9 +5760,9 @@
 ;; what the parameter is known by then. 1 of a variable: the operand is
 ;; a read of it and no more, and nothing has set it since the clock
 ;; said `since`, which was before the first operand. 3 of a number
-;; written out, and 1 of one that a parameter of the caller's borrowed,
-;; which is that parameter's still. And 0 if no parameter before `k`
-;; is to have what this one would.
+;; written out; and 1 of one that a parameter of the caller's borrowed,
+;; which is that parameter's still, unless something has set that since
+;; then too. And 0 if a parameter before `k` has what this one would.
 (func (borrows? [i i32] [since i32] [locals i32] [borrowed i32] [k i32])
   -> (i32 i32)
   (let ([how 0]
@@ -5773,7 +5778,7 @@
        (cond
          [(instr.other i)
           (set! name (instr.other i))
-          (set! how 1)]
+          (set! how (if (>u (i32 (instr.b (- 0 name))) since) 0 1))]
          [else
           (set! name (- 0 i))
           (set! how 3)])]
