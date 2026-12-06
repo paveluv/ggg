@@ -752,3 +752,87 @@
 (func (f) -> i32
   (+ (size-of i32) (size-of u8) (size-of f64) (size-of f32x4)
      (size-of a-word)))
+;; a definition that is given a part more than it has
+;;; a shared memory of two numbers
+(shared-memory 1 16)
+;;; a static-assert with a part after its message
+(static-assert 1 "so" 2)
+;;; a variable with two first values
+(var a i32 0 1)
+;;; a host's variable with a part more
+(host-var a i32 "env" "a" 1)
+;;; two functions to start with
+(func (f))
+(func (g))
+(start f g)
+;;; a constant of two values
+(const a 1 2)
+;;; a name for two types
+(alias a i32 i64)
+;;; an array of two types
+(array a i32 i64)
+;;; a memory of three numbers
+(memory m 1 2 3)
+;;; a string of two files
+(string-file s "tests/mistakes.txt" "tests/mistakes.txt")
+;;; two functions exposed by one name
+(func (f))
+(func (g))
+(expose "f" f g)
+;;; a table of three numbers
+(table t funcref 1 2 3)
+;; and one that is given a part fewer
+;;; a shared memory of no pages
+(shared-memory)
+;;; a static-assert with no message
+(static-assert 1)
+;;; a variable with no type
+(var a)
+;;; a host's variable by one name
+(host-var a i32 "env")
+;;; nothing to start with
+(start)
+;;; a constant of no value
+(const a)
+;;; a name for no type
+(alias a)
+;;; an array of nothing
+(array a)
+;;; a memory of no pages
+(memory m)
+;;; a string of no file
+(string-file s)
+;;; a name that exposes nothing
+(expose "f")
+;;; a table of no size
+(table t funcref)
+;;; a host's table by one name
+(host-table t funcref 1 "env")
+;;; a host's memory by one name
+(host-memory m 1 "env")
+;;; a host's function by one name
+(host-func (f [a i32]) -> i32 "env")
+;;; a host's function by three
+(host-func (f [a i32]) -> i32 "env" "f" "g")
+;;; a host's tag by one name
+(host-tag (t [a i32]) "env")
+;;; constants from nowhere
+(consts)
+;;; elements of no table
+(elem)
+;;; elements aside with no name
+(elem-aside)
+;;; data of no type
+(data d)
+;;; data aside of no type
+(data-aside d)
+;;; a macro of no rule
+(macro m)
+;;; a test of no name
+(test)
+;;; a layout of no name
+(layout)
+;;; a struct of no name
+(struct)
+;;; a function of no name
+(func)

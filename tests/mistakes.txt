@@ -542,3 +542,81 @@ and nothing is there
 taken
 > the size of what a field can be is taken
 taken
+> a shared memory of two numbers
+line 3: it is (shared-memory pages)
+> a static-assert with a part after its message
+line 3: it is (static-assert test "message")
+> a variable with two first values
+line 3: it is (var name type init)
+> a host's variable with a part more
+line 3: it is (host-var name type "module" "field")
+> two functions to start with
+line 5: a start is a function that takes nothing and returns nothing
+> a constant of two values
+line 3: it is (const name value)
+> a name for two types
+line 3: it is (alias name type)
+> an array of two types
+line 3: it is (array name type)
+> a memory of three numbers
+line 3: it is (memory name pages most)
+> a string of two files
+line 3: it is (string-file name "file")
+> two functions exposed by one name
+line 5: it is (expose "name" function)
+> a table of three numbers
+line 3: it is (table name type size most)
+> a shared memory of no pages
+line 3: it is (shared-memory pages)
+> a static-assert with no message
+line 3: it is (static-assert test "message")
+> a variable with no type
+line 3: it is (var name type init)
+> a host's variable by one name
+line 3: it is (host-var name type "module" "field")
+> nothing to start with
+line 3: a start is a function that takes nothing and returns nothing
+> a constant of no value
+line 3: it is (const name value)
+> a name for no type
+line 3: it is (alias name type)
+> an array of nothing
+line 3: it is (array name type)
+> a memory of no pages
+line 3: it is (memory name pages most)
+> a string of no file
+line 3: it is (string-file name "file")
+> a name that exposes nothing
+line 3: it is (expose "name" function)
+> a table of no size
+line 3: it is (table name type size most)
+> a host's table by one name
+line 3: it is (host-table name type size most "m" "f")
+> a host's memory by one name
+line 3: it is (host-memory name pages most "m" "f")
+> a host's function by one name
+line 3: a host-func ends with "module" "field"
+> a host's function by three
+line 3: a host-func ends with "module" "field"
+> a host's tag by one name
+line 3: a host-tag ends with "module" "field"
+> constants from nowhere
+line 3: it is (consts from name ...)
+> elements of no table
+line 3: it is (elem table place function ...)
+> elements aside with no name
+line 3: it is (elem-aside name function ...)
+> data of no type
+line 3: it is (data name type value ...)
+> data aside of no type
+line 3: it is (data-aside name type value ...)
+> a macro of no rule
+line 3: it is (macro (name part ...) template ...)
+> a test of no name
+line 3: it is (test name form ...)
+> a layout of no name
+line 3: it is (layout name [field type] ...)
+> a struct of no name
+line 3: it is (struct name [field type] ...)
+> a function of no name
+line 3: (func) has no (name [parameter type] ...)

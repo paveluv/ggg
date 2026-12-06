@@ -1140,7 +1140,7 @@
   '(let ([scratch 8]) (i32.load scratch at)))
 (check-memory "a copy names two memories or none" "not a memory" #f
   '(memory.copy scratch plain 0 0 4))
-(check-user "a memory's pages are numbers" "is not (memory" '((ggg math))
+(check-user "a memory's pages are numbers" "it is (memory" '((ggg math))
   '(memory odd i64))
 
 ;;; ---------------------------------------------------------------- collected
@@ -1267,7 +1267,8 @@
   '(drop (table.get far n)))
 (check-host "and so numbered" #f #f
   '(drop (table.get far w)))
-(check-user "a table of the host's says where it is from" "is not"
+(check-user "a table of the host's says where it is from"
+  "it is (host-table"
   '((ggg math))
   '(host-table lent funcref 4))
 (check-user "and holds references" "holds references" '((ggg math))
@@ -1290,7 +1291,8 @@
   '(table doers funcref 4)
   '(func (f))
   '(elem doers -1 f))
-(check-user "a memory of the host's says where it is from" "is not"
+(check-user "a memory of the host's says where it is from"
+  "it is (host-memory"
   '((ggg math))
   '(host-memory lent 1))
 (check-user "and is then a memory" #f '((ggg math))

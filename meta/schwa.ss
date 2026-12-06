@@ -4648,11 +4648,13 @@
          (define-form! (form->datum (macro-expand m form))))]
       [else (schwa-error "~a is not a definition" (short-form form))])))
 
-;; Checks a definition's shape: that it has at least n parts after its
-;; word.
-(define (want-parts form n what)
-  (unless (>= (length (cdr form)) n)
-    (schwa-error "~a is not ~a" (short-form form) what)))
+;; Checks a definition's shape: that it has `least` parts after its
+;; word or more, and no more than `most`, where there is a most. What
+;; is said of one that hasn't is what the compiler in schwa says.
+(define (want-parts form least most what)
+  (unless (and (>= (length (cdr form)) least)
+               (or (not most) (<= (length (cdr form)) most)))
+    (schwa-error "it is ~a" what)))
 
 (define (parse-params params)
   (let ([parsed (map (lambda (p)
@@ -4751,8 +4753,7 @@
            (fn-hook?-set! old #f)])))))
 
 (define (want-head form)
-  (want-parts form 1 "(word (name [parameter type] ...) ...)")
-  (unless (and (pair? (cadr form)) (list? (cadr form)))
+  (unless (and (pair? (cdr form)) (pair? (cadr form)) (list? (cadr form)))
     (schwa-error "~a has no (name [parameter type] ...)" (short-form form))))
 
 ;; (func (name [parameter type] ...) -> type form ...) defines a
@@ -4793,7 +4794,7 @@
     (let-values ([(result names) (parse-result (cddr form))])
       (unless (and (= (length names) 2) (string? (car names))
                    (string? (cadr names)))
-        (schwa-error "~a wants \"module\" \"field\"" (short-form form)))
+        (schwa-error "a host-func ends with \"module\" \"field\""))
       (def! (caadr form)
             (make-fn* (caadr form) params result #f
                       (cons (car names) (cadr names)) #f)))))
@@ -4829,7 +4830,7 @@
   (let ([names (cddr form)])
     (unless (and (= (length names) 2) (string? (car names))
                  (string? (cadr names)))
-      (schwa-error "~a wants \"module\" \"field\"" (short-form form)))
+      (schwa-error "a host-tag ends with \"module\" \"field\""))
     (def! (caadr form)
           (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
                        (next-seq!) (cons (car names) (cadr names)) #f))))
@@ -4841,7 +4842,7 @@
 ;; where it can't hold the reference. (table name i64 type size most) is
 ;; one whose places are numbered by an i64.
 (define-definer (table form)
-  (want-parts form 3 "(table name type size most)")
+  (want-parts form 3 #f "(table name type size most)")
   (let* ([rest (cddr form)]
          [wide? (eq? (car rest) 'i64)]
          [rest (if wide? (cdr rest) rest)]
@@ -4857,8 +4858,7 @@
     (unless (and (<= 1 (length sizes) 2)
                  (for-all (lambda (n) (and (exact? n) (integer? n) (>= n 0)))
                           sizes))
-      (schwa-error "~a is not (table name type size most)"
-                   (short-form form)))
+      (schwa-error "it is (table name type size most)"))
     (def! (cadr form)
           (make-tabledef (cadr form) type (car sizes)
                          (and (pair? (cdr sizes)) (cadr sizes))
@@ -4870,7 +4870,7 @@
   (let* ([n (length form)]
          [names (if (>= n 3) (list-tail form (- n 2)) '())])
     (unless (and (pair? names) (string? (car names)) (string? (cadr names)))
-      (schwa-error "~a is not ~a" (short-form form) shape))
+      (schwa-error "it is ~a" shape))
     (values (list-head form (- n 2)) (cons (car names) (cadr names)))))
 
 ;; (host-table name type size most "module" "field") is a table that the
@@ -4902,7 +4902,7 @@
 ;; starts: the functions, from that place on. It traps there, and the
 ;; module is not made, if the table is too small.
 (define-definer (elem form)
-  (want-parts form 3 "(elem table place function ...)")
+  (want-parts form 3 #f "(elem table place function ...)")
   (let* ([t (let ([d (and (symbol? (cadr form)) (lookup (cadr form)))])
               (unless (and d (tabledef? d))
                 (schwa-error "~a is not a table" (short-form (cadr form))))
@@ -4924,7 +4924,7 @@
 ;; (elem-aside name function ...) keeps functions aside, in no table
 ;; until (table.init table name to from n) puts them in one.
 (define-definer (elem-aside form)
-  (want-parts form 2 "(elem-aside name function ...)")
+  (want-parts form 2 #f "(elem-aside name function ...)")
   (let ([fns (map (lambda (x)
                     (let ([d (and (symbol? x) (lookup x))])
                       (unless (and d (fn? d))
@@ -5070,7 +5070,7 @@
 ;; says its most as it is made. A library that is for threads says it,
 ;; and a module that holds the library is of that kind.
 (define-definer (shared-memory form)
-  (want-parts form 1 "(shared-memory pages)")
+  (want-parts form 1 1 "(shared-memory pages)")
   (let ([pages (const-value-now (cadr form) "a memory's most pages")])
     (unless (and (exact? pages) (integer? pages) (> pages 0)
                  (<= pages 65536))
@@ -5081,7 +5081,7 @@
 ;; function: the module isn't built, and the message says why, unless
 ;; the test holds.
 (define-definer (static-assert form)
-  (want-parts form 2 "(static-assert test \"message\")")
+  (want-parts form 2 2 "(static-assert test \"message\")")
   (when (zero? (const-value-now (cadr form) "what static-assert tests"))
     (schwa-error "~a" (caddr form))))
 
@@ -5089,12 +5089,12 @@
 ;; vector's first value is written out, as (f32x4 1.0 2.0 3.0 4.0) or a
 ;; number for every lane; a reference begins as none if it has no init.
 (define-definer (var form)
-  (want-parts form 2 "(var name type init)")
+  (want-parts form 2 3 "(var name type init)")
   (let* ([type (resolve-type (caddr form))]
          [init (cdddr form)])
     (define (want-init)
       (when (null? init)
-        (schwa-error "~a is not (var name type init)" (short-form form))))
+        (schwa-error "it is (var name type init)")))
     (def! (cadr form)
           (make-gvar
            (cadr form) type
@@ -5193,14 +5193,13 @@
 ;; not set. (host-var name (mut type) ...) is one that both set, which
 ;; the host keeps as a global of its own.
 (define-definer (host-var form)
-  (want-parts form 4 "(host-var name type \"module\" \"field\")")
+  (unless (and (= (length form) 5) (symbol? (cadr form))
+               (string? (cadddr form)) (string? (car (cddddr form))))
+    (schwa-error "it is (host-var name type \"module\" \"field\")"))
   (let* ([t (caddr form)]
          [mut? (and (pair? t) (eq? (car t) 'mut) (pair? (cdr t)))]
          [type (resolve-type (if mut? (cadr t) t))]
          [names (cdddr form)])
-    (unless (and (= (length names) 2) (string? (car names))
-                 (string? (cadr names)))
-      (schwa-error "~a wants \"module\" \"field\"" (short-form form)))
     (def! (cadr form)
           (make-gvar (cadr form) type #f mut? *lib* (next-seq!) #f
                      (cons (car names) (cadr names))))))
@@ -5213,14 +5212,13 @@
 ;; (start function) has a function of no parameters and no result run
 ;; so.
 (define-definer (start form)
-  (want-parts form 1 "(start function)")
-  (let ([d (and (symbol? (cadr form)) (lookup (cadr form)))])
+  (let ([d (and (= (length form) 2) (symbol? (cadr form))
+                (lookup (cadr form)))])
     (unless (and d (fn? d) (null? (fn-params d)) (not (fn-result d)))
       (schwa-error "a start is a function that takes nothing and returns \
-                    nothing, and ~a isn't"
-                   (short-form (cadr form))))
+                    nothing"))
     (when *start*
-      (schwa-error "the module has a start already, ~s" (fn-name *start*)))
+      (schwa-error "the module has a start already"))
     (set! *start* d)))
 
 (define (def-const! name value)
@@ -5229,7 +5227,7 @@
 ;; (const name value) names a number or a string that is known as the
 ;; module is built.
 (define-definer (const form)
-  (want-parts form 2 "(const name value)")
+  (want-parts form 2 2 "(const name value)")
   (let* ([k (make-konst (cadr form) #f *lib*)]
          ;; what is made of a place is a place: of a buffer that says
          ;; what it holds, to strict code
@@ -5250,7 +5248,7 @@
 ;; is `from`, and each after it one more. It is for kinds, which only
 ;; have to differ: none is written twice, and none is left out.
 (define-definer (consts form)
-  (want-parts form 2 "(consts from name ...)")
+  (want-parts form 1 #f "(consts from name ...)")
   (let ([from (const-value-now (cadr form) "where constants begin")])
     (unless (and (exact? from) (integer? from))
       (schwa-error "constants in a row are whole numbers, and they begin \
@@ -5277,7 +5275,7 @@
    (cdr form)))
 
 (define-definer (alias form)
-  (want-parts form 2 "(alias name type)")
+  (want-parts form 2 2 "(alias name type)")
   (def! (cadr form)
         (make-talias (cadr form) (resolve-type (caddr form)) *lib*)))
 
@@ -5358,7 +5356,7 @@
 ;; of another: it has the other's fields and then its own, and stands
 ;; wherever the other is wanted.
 (define-definer (struct form)
-  (want-parts form 1 "(struct name [field type] ...)")
+  (want-parts form 1 #f "(struct name [field type] ...)")
   (let* ([name (cadr form)]
          [kind-of (and (pair? (cddr form)) (pair? (caddr form))
                        (eq? (car (caddr form)) 'sub)
@@ -5427,9 +5425,7 @@
 ;; elements of a type: a type as a struct is, of which one is made of
 ;; whatever length is asked for.
 (define-definer (array form)
-  (want-parts form 2 "(array name type)")
-  (unless (= (length form) 3)
-    (schwa-error "~a is not (array name type)" (short-form form)))
+  (want-parts form 2 2 "(array name type)")
   (def! (cadr form)
         (make-arraydef (cadr form) (caddr form) #f *lib* (next-seq!) #f
                        *cur-where*)))
@@ -5445,7 +5441,7 @@
 ;; i64: a module that holds either runs only where they are. The stack's
 ;; own libraries keep to the module's own memory.
 (define-definer (memory form)
-  (want-parts form 2 "(memory name pages most)")
+  (want-parts form 2 #f "(memory name pages most)")
   (let* ([rest (cddr form)]
          [wide? (eq? (car rest) 'i64)]
          [rest (if (memq (car rest) '(i32 i64)) (cdr rest) rest)]
@@ -5454,7 +5450,7 @@
     (unless (and (<= 1 (length sizes) 2)
                  (for-all (lambda (n) (and (exact? n) (integer? n) (>= n 0)))
                           sizes))
-      (schwa-error "~a is not (memory name pages most)" (short-form form)))
+      (schwa-error "it is (memory name pages most)"))
     (def! (cadr form)
           (make-memdef (cadr form) wide? (car sizes)
                        (and (pair? (cdr sizes)) (cadr sizes))
@@ -5529,7 +5525,7 @@
 (define *data-sizes* (make-eq-hashtable))  ; a constant -> its data's bytes
 
 (define-definer (data form)
-  (want-parts form 2 "(data name type value ...)")
+  (want-parts form 2 #f "(data name type value ...)")
   ;; data that holds a string's address, or anything else that waits
   ;; for memory, is worked out when it is placed itself
   (let* ([bv (guard (c [(eq? c later) #f]) (data-bytes form #f))]
@@ -5560,7 +5556,7 @@
 ;; memory until (memory.init name to from n) puts them there, as often
 ;; as it likes. (size-of name) is how many bytes they are.
 (define-definer (data-aside form)
-  (want-parts form 2 "(data-aside name type value ...)")
+  (want-parts form 2 #f "(data-aside name type value ...)")
   (def! (cadr form)
         (make-aside (cadr form)
                     (guard (c [(eq? c later)
@@ -5573,7 +5569,9 @@
 ;; (string-file name "file") names a file's text, as a string that is
 ;; known as the module is built. The file is beside the library's own.
 (define-definer (string-file form)
-  (want-parts form 2 "(string-file name \"file\")")
+  (want-parts form 2 2 "(string-file name \"file\")")
+  (unless (and (symbol? (cadr form)) (string? (caddr form)))
+    (schwa-error "it is (string-file name \"file\")"))
   (let ([path (string-append (path-parent (lib-path *lib*)) "/"
                              (caddr form))])
     (unless (file-exists? path)
@@ -5583,7 +5581,7 @@
 ;; (macro (name pattern ...) template ...) defines a macro of one rule;
 ;; (macro name [(name pattern ...) template ...] ...) one of several.
 (define-definer (macro form)
-  (want-parts form 2 "(macro (name pattern ...) template ...)")
+  (want-parts form 2 #f "(macro (name part ...) template ...)")
   ;; a use of it among the definitions would be the word, and not the
   ;; macro
   (let ([name (if (pair? (cadr form)) (caadr form) (cadr form))])
@@ -5638,14 +5636,14 @@
     (set! *exports* (cons (cons string d) *exports*))))
 
 (define-definer (expose form)
-  (want-parts form 2 "(expose \"name\" function)")
+  (want-parts form 2 2 "(expose \"name\" function)")
   (expose! (cadr form) (caddr form)))
 
 ;; (test name form ...) defines a function that the module exports as
 ;; "test:name". It returns 0 if every check in it holds, or else the
 ;; number of the first check that doesn't, counting from 1.
 (define-definer (test form)
-  (want-parts form 1 "(test name form ...)")
+  (want-parts form 1 #f "(test name form ...)")
   (let ([f (sym "test:" (cadr form))])
     (def-func! f '() (append '(-> i32) (cddr form) '(0)))
     (expose! (symbol->string f) f)))
@@ -5653,7 +5651,7 @@
 ;; (test-trap name form ...) defines a test that passes by trapping: the
 ;; module exports it as "trap:name", and it must not return.
 (define-definer (test-trap form)
-  (want-parts form 1 "(test-trap name form ...)")
+  (want-parts form 1 #f "(test-trap name form ...)")
   (let ([f (sym "trap:" (cadr form))])
     (def-func! f '() (cddr form))
     (expose! (symbol->string f) f)))
@@ -5884,7 +5882,7 @@
                       (cons who names)))])))))
 
 (define-definer (layout form)
-  (want-parts form 1 "(layout name [field type] ...)")
+  (want-parts form 1 #f "(layout name [field type] ...)")
   (for-each
    (lambda (f)
      (unless (and (list? f) (<= 2 (length f) 3) (symbol? (car f)))
