@@ -856,3 +856,144 @@
 (buffer birds bird 4)
 (func (f [y i32]) -> i32
   (bird.kind (+ (let ([z y]) ((@ bird) birds)) 4)))
+;; a layout that takes types, and a function for any type
+;;; strict: what a layout of types and a function for any do is taken
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(layout (link T) [what (@ T)] [next (@? (link T))])
+(layout (pair A B) [first (@ A)] [second (@ B)] [rows (row A) 2])
+(buffer room u8 256)
+(buffer shots (row shot) 1)
+(buffer words (row i32) 1)
+(buffer both (pair shot foe) 1)
+(func (row-at [r (@ (row T))] [i i32]) -> (@ T)
+  (any T)
+  (when (>=u i (row.count r)) (unreachable))
+  ((@ T) (+ (i32 (sure (row.data r))) (* i (row.size r)))))
+(func inline (row-init! [r (@ (row T))] [at (@ u8)] [n i32])
+  (any T)
+  (set! (row.data r) ((@ T) at))
+  (set! (row.count r) n)
+  (set! (row.size r) (size-of T)))
+(func (same? [a (@ T)] [b (@? T)]) -> i32
+  (any T)
+  (= a b))
+(func (first-of [l (@ (link T))]) -> (@ T)
+  (any T)
+  (link.what l))
+(func (f [l (@ (link foe))]) -> i32
+  (row-init! shots room 4)
+  (row-init! words (+ room 64) 8)
+  (set! (held (row-at words 3)) 5)
+  (set! (pair.first both) (row-at shots 1))
+  (+ (shot.on (row-at shots 2)) (held (row-at words 3))
+     (foe.hp (first-of l)) (same? (row-at shots 0) (row.data shots))
+     (shot.on (pair.first both)) (foe.hp (pair.second both))
+     (row.count (+ (pair.rows both) 1))
+     (size-of (row shot)) (size-of (pair shot foe))))
+;;; strict: a row of shots read as foes
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(buffer shots (row shot) 1)
+(func (row-at [r (@ (row T))] [i i32]) -> (@ T)
+  (any T)
+  ((@ T) (+ (i32 (sure (row.data r))) (* i (row.size r)))))
+(func (f) -> i32 (foe.hp (row-at shots 1)))
+;;; strict: a foe put in a row of shots
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(buffer shots (row shot) 1)
+(func (row-put! [r (@ (row T))] [x (@ T)])
+  (any T)
+  (set! (row.data r) x))
+(func (f [e (@ foe)]) (row-put! shots e))
+;;; strict: a row of shots where one of foes is wanted
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func (g [r (@ (row foe))]) -> i32 (row.count r))
+(func (f [r (@ (row shot))]) -> i32 (g r))
+;;; strict: a field of a row of shots given a foe
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func (f [r (@ (row shot))] [e (@ foe)]) (set! (row.data r) e))
+;;; strict: the size of any type, in a function that is compiled once
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func (f [r (@ (row T))]) -> i32
+  (any T)
+  (size-of T))
+;;; strict: a place of any type moved on
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func (f [r (@ (row T))]) -> (@ T)
+  (any T)
+  (+ (sure (row.data r)) 1))
+;;; strict: what a place of any type holds
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func (f [r (@ (row T))]) -> i32
+  (any T)
+  (held (sure (row.data r))))
+;;; strict: one name for two types
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+(func (same? [a (@ T)] [b (@ T)]) -> i32
+  (any T)
+  (= a b))
+(func (f [s (@ shot)] [e (@ foe)]) -> i32 (same? s e))
+;;; strict: a number given for a place of any type
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func (row-count [r (@ (row T))]) -> i32
+  (any T)
+  (row.count r))
+(func (f [n i32]) -> i32 (row-count n))
+;;; a number given for a row by code that is not strict
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func (row-at [r (@ (row T))] [i i32]) -> (@ T)
+  (any T)
+  ((@ T) (+ (i32 (sure (row.data r))) (* i (row.size r)))))
+(func (f [n i32]) -> i32
+  (+ (i32.load (+ (row-at n 1) 4)) (i32.load8_u (row.data n))))
+;;; a layout that takes types, named with none
+(layout (row T) [data (@? T)] [count i32])
+(func (f [r (@ row)]) -> i32 (row.count r))
+;;; a layout that takes one type, given two
+(layout shot [on i32] [x f32])
+(layout (row T) [data (@? T)] [count i32])
+(buffer rows (row shot shot) 1)
+;;; a field that is the thing itself, of a type of the layout's head
+(layout (pair T) [first T] [second (@ T)])
+;;; a layout's head that names a type twice
+(layout (pair T T) [first (@ T)])
+;;; a layout's head that is no name
+(layout (5 T) [first (@ T)])
+;;; any that names a type no parameter has
+(layout (row T) [data (@? T)] [count i32])
+(func (f [r (@ (row T))]) -> (@ U)
+  (any T U)
+  (sure (row.data r)))
+;;; any that names nothing
+(func (f [n i32]) -> i32
+  (any)
+  n)
+;;; any that is not first in a function's body
+(layout (row T) [data (@? T)] [count i32])
+(func (f [r (@ (row i32))]) -> i32
+  (drop (row.count r))
+  (any T)
+  0)
+;;; the value of a function for any type
+(layout (row T) [data (@? T)] [count i32])
+(signature (counter [r i32]) -> i32)
+(func (row-count [r (@ (row T))]) -> i32
+  (any T)
+  (row.count r))
+(func (f) -> i32 (function counter row-count))
+;;; a type of a call that nothing says, in a function that is written out
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(func inline (row-init! [r (@ (row T))] [n i32])
+  (any T)
+  (set! (row.size r) (size-of T)))
+(func (f [n i32]) (row-init! n 4))

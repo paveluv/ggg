@@ -1,14 +1,21 @@
-;;; ggg/vec.schwa — a vector: elements of one size in a row, which grows
-;;; as elements are added at its end. An element is whatever fits its
-;;; size, and is reached by its address: a record through its layout, a
-;;; whole number through vec-i32, a byte as it is.
+;;; ggg/vec.schwa — a vector: elements of one type in a row, which grows
+;;; as elements are added at its end. Its type says what it holds, (vec
+;;; shot) or (vec (@ shot)) or (vec i32), and what comes out of it is a
+;;; place of that.
 ;;;
-;;;   (vec-new who size)      an empty vector of elements of `size` bytes,
-;;;                           in memory that `who` gives (heap.schwa)
+;;;   (vec-of who shot)       a new vector of shots, empty, in memory
+;;;                           that `who` gives (heap.schwa): an (@ (vec
+;;;                           shot))
+;;;   (vec-begin! v who)      makes the record at v, a field or a
+;;;                           buffer, an empty vector of what its type
+;;;                           says
 ;;;   (vec-count v)           how many elements it holds
-;;;   (vec-at v i)            where element i is
+;;;   (vec-at v i)            where element i is: an (@ shot)
 ;;;   (vec-push! v)           adds an element, and returns where it is,
 ;;;                           for its fields to be set
+;;;   (vec-ref v i)           element i of a vector of numbers or of
+;;;                           places, itself: a place for set! too
+;;;   (vec-add! v x)          adds x, a number or a place, at the end
 ;;;   (vec-pop! v)            takes the last one off, and returns where it
 ;;;                           still is until the next push
 ;;;   (vec-append! v from n)  adds copies of the n elements at `from`
@@ -18,117 +25,159 @@
 ;;;                           them in
 ;;;   (vec-shorten! v n)      leaves it its first n elements
 ;;;
-;;; An element's address holds only until the vector grows, so it is not
+;;; An element's place holds only until the vector grows, so it is not
 ;;; kept across a push. Reaching past the end is a trap.
+;;;
+;;; A vector keeps its element's size with it, so what grows one and
+;;; finds an element is compiled once, for every type. Code that is not
+;;; strict gives a vector's address as a number, and says the size
+;;; itself: (vec-new who size), (vec-init! v who size), and vec-i32 for
+;;; an element that is a whole number.
 
 (library (ggg vec)
   (layer 0)
+  (strict)
   (import (ggg heap))
-  (export vec-bytes vec-init! vec-new vec-drop! vec-free!
+  (export vec vec-bytes vec-init! vec-new vec-drop! vec-free!
           vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
           vec-end vec-added! vec-clear! vec-shorten!
-          vec-i32 vec-push-i32! vec-push-byte!))
+          vec-i32 vec-push-i32! vec-push-byte!
+          vec-of vec-begin! vec-ref vec-add!))
 
-(layout vec
-  [data i32]                            ; its elements, or 0 while it has
-                                        ; room for none
+(layout (vec T)
+  [data (@? T)]                         ; its elements, or none while it
+                                        ; has room for none
   [count i32]                           ; how many it holds
   [room i32]                            ; how many it has room for
   [size i32]                            ; an element's size
-  [who i32])                            ; who gives its memory
+  [who (@? arena)])                     ; who gives its memory
 
 ;; How much memory a vector's own record takes, for one that is a part
 ;; of something else: vec-init! makes that many bytes an empty vector.
 (const vec-bytes (size-of vec))
 
-(func (vec-init! [v i32] [who i32] [size i32])
-  (set! (vec.data v) 0)
+(func (vec-init! [v (@ (vec T))] [who (@? arena)] [size i32])
+  (any T)
+  (set! (vec.data v) none)
   (set! (vec.count v) 0)
   (set! (vec.room v) 0)
   (set! (vec.size v) size)
   (set! (vec.who v) who))
 
-(func (vec-new [who i32] [size i32]) -> i32
+;; Returns a new vector of elements of `size` bytes: its address, which
+;; says nothing of what it holds.
+(func (vec-new [who (@? arena)] [size i32]) -> i32
   (let ([v (mem-alloc who (size-of vec))])
-    (vec-init! v who size)
+    (vec-init! ((@ (vec u8)) v) who size)
+    v))
+
+;; (vec-begin! v who) makes the record at v an empty vector of what its
+;; type says it holds, in memory that `who` gives.
+(func inline (vec-begin! [v (@ (vec T))] [who (@? arena)])
+  (any T)
+  (vec-init! v who (size-of T)))
+
+;; (vec-of who type) is a new vector of a type, empty, in memory that
+;; `who` gives: its place, an (@ (vec type)).
+(macro (vec-of who type)
+  (let ([giver (@? arena) who]
+        [v (mem-new giver (vec type))])
+    (vec-begin! v giver)
     v))
 
 ;; Gives back the vector's elements: it is empty, and can be used again.
-(func (vec-drop! [v i32])
-  (mem-free (vec.who v) (vec.data v) (* (vec.room v) (vec.size v)))
-  (set! (vec.data v) 0)
+(func (vec-drop! [v (@ (vec T))])
+  (any T)
+  (mem-free (vec.who v) (i32 (vec.data v)) (* (vec.room v) (vec.size v)))
+  (set! (vec.data v) none)
   (set! (vec.count v) 0)
   (set! (vec.room v) 0))
 
-;; Gives back a vector that vec-new made.
-(func (vec-free! [v i32])
+;; Gives back a vector that vec-new made, or vec-of.
+(func (vec-free! [v (@ (vec T))])
+  (any T)
   (vec-drop! v)
-  (mem-free (vec.who v) v (size-of vec)))
+  (mem-free (vec.who v) (i32 v) (size-of vec)))
 
-(func inline (vec-count [v i32]) -> i32
+(func inline (vec-count [v (@ (vec T))]) -> i32
+  (any T)
   (vec.count v))
 
-(func inline (vec-end [v i32]) -> i32
-  (+ (vec.data v) (* (vec.count v) (vec.size v))))
+(func inline (vec-end [v (@ (vec T))]) -> (@ T)
+  (any T)
+  ((@ T) (+ (i32 (vec.data v)) (* (vec.count v) (vec.size v)))))
 
-(func (vec-at [v i32] [i i32]) -> i32
+(func (vec-at [v (@ (vec T))] [i i32]) -> (@ T)
+  (any T)
   (when (>=u i (vec.count v)) (unreachable))
-  (+ (vec.data v) (* i (vec.size v))))
+  ((@ T) (+ (i32 (vec.data v)) (* i (vec.size v)))))
 
 ;; Makes room for n more elements: twice the room each time it runs out,
 ;; so that adding one at a time copies each element a few times at most.
-(func (vec-reserve! [v i32] [n i32])
+(func (vec-reserve! [v (@ (vec T))] [n i32])
+  (any T)
   (let ([want (+ (vec.count v) n)])
     (when (>u want (vec.room v))
       (let ([room (max-u 8 (shl (vec.room v) 1))])
         (while (<u room want)
           (set! room (shl room 1)))
         (set! (vec.data v)
-              (mem-resize (vec.who v) (vec.data v)
-                          (* (vec.room v) (vec.size v))
-                          (* room (vec.size v))))
+              ((@ T) (mem-resize (vec.who v) (i32 (vec.data v))
+                                 (* (vec.room v) (vec.size v))
+                                 (* room (vec.size v)))))
         (set! (vec.room v) room)))))
 
-(func (vec-push! [v i32]) -> i32
+(func (vec-push! [v (@ (vec T))]) -> (@ T)
+  (any T)
   (let ([n (vec.count v)])
     (when (= n (vec.room v))
       (vec-reserve! v 1))
     (set! (vec.count v) (+ n 1))
-    (+ (vec.data v) (* n (vec.size v)))))
+    ((@ T) (+ (i32 (vec.data v)) (* n (vec.size v))))))
 
-(func (vec-pop! [v i32]) -> i32
+(func (vec-pop! [v (@ (vec T))]) -> (@ T)
+  (any T)
   (when (= (vec.count v) 0) (unreachable))
   (dec! (vec.count v))
   (vec-end v))
 
-(func (vec-append! [v i32] [from i32] [n i32])
+(func (vec-append! [v (@ (vec T))] [from (@ T)] [n i32])
+  (any T)
   (vec-reserve! v n)
   (memory.copy (vec-end v) from (* n (vec.size v)))
   (inc! (vec.count v) n))
 
 ;; Counts in n elements that were written at the vector's end, in room
 ;; that vec-reserve! made.
-(func (vec-added! [v i32] [n i32])
+(func (vec-added! [v (@ (vec T))] [n i32])
+  (any T)
   (when (>u (+ (vec.count v) n) (vec.room v)) (unreachable))
   (inc! (vec.count v) n))
 
 ;; Takes every element out; the room stays.
-(func (vec-clear! [v i32])
+(func (vec-clear! [v (@ (vec T))])
+  (any T)
   (set! (vec.count v) 0))
 
 ;; Leaves a vector its first n elements, and takes the rest out.
-(func (vec-shorten! [v i32] [n i32])
+(func (vec-shorten! [v (@ (vec T))] [n i32])
+  (any T)
   (when (>u n (vec.count v)) (unreachable))
   (set! (vec.count v) n))
 
-;;; A vector of whole numbers has elements of 4 bytes, and one of bytes
-;;; elements of 1.
+;; Element i of a vector of numbers or of places, itself: a place for
+;; set! too. And x added at a vector's end.
+(macro (vec-ref v i) (held (vec-at v i)))
+(macro (vec-add! v x) (set! (held (vec-push! v)) x))
+
+;;; For code that is not strict, and for vectors of whole numbers and
+;;; of bytes.
 
 ;; Element i of a vector of whole numbers: a place for set! too.
 (macro (vec-i32 v i) (i32.load (vec-at v i)))
 
-(func (vec-push-i32! [v i32] [x i32])
+(func (vec-push-i32! [v (@ (vec i32))] [x i32])
   (i32.store (vec-push! v) x))
 
-(func (vec-push-byte! [v i32] [b i32])
+(func (vec-push-byte! [v (@ (vec u8))] [b i32])
   (i32.store8 (vec-push! v) b))

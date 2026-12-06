@@ -1,0 +1,121 @@
+;;; tests/compile/any.schwa - a layout that takes types, and functions
+;;; that are written for any type: both compilers build this to the
+;;; same bytes (tests/compile.sh). It is strict, as what is written
+;;; with them is to be; tests/units.schwa has what a vector of types
+;;; gives, and tests/mistakes.schwa what is refused.
+
+(module (tests compile any)
+  (strict)
+  (import (ggg heap) (ggg vec)))
+
+(layout shot [on i32] [x f32])
+(layout foe [hp i32])
+
+;; a layout of one type, with a place of it; one that names itself;
+;; and one of two types, with rows of the first in it
+(layout (row T) [data (@? T)] [count i32] [size i32])
+(layout (link T) [what (@ T)] [next (@? (link T))])
+(layout (pair A B) [first (@ A)] [second (@? B)] [rows (row A) 2]
+  [both (row B)])
+
+(buffer room u8 512)
+(buffer shots (row shot) 1)
+(buffer words (row i32) 1)
+(buffer links (link foe) 4)
+(buffer both (pair shot foe) 1)
+(buffer shot-places (row (@ shot)) 1)
+(alias a-row (@ (row shot)))
+
+;; compiled once: the type is behind a place, and nothing is asked of
+;; it
+(func (row-at [r (@ (row T))] [i i32]) -> (@ T)
+  (any T)
+  (when (>=u i (row.count r)) (unreachable))
+  ((@ T) (+ (i32 (sure (row.data r))) (* i (row.size r)))))
+
+(func (same? [a (@ T)] [b (@? T)]) -> i32
+  (any T)
+  (= a b))
+
+(func (last-of [l (@ (link T))]) -> (@ T)
+  (any T)
+  (while-some (next (link.next l))
+    (set! l next))
+  (link.what l))
+
+(func (first-and-count [r (@ (row T))]) -> ((@ T) i32)
+  (any T)
+  (values (row-at r 0) (row.count r)))
+
+;; written out where it is called: the type is what the call says
+(func inline (row-init! [r (@ (row T))] [at (@ u8)] [n i32])
+  (any T)
+  (set! (row.data r) ((@ T) at))
+  (set! (row.count r) n)
+  (set! (row.size r) (size-of T)))
+
+(func inline (row-next [r (@ (row T))] [p (@ T)]) -> (@ T)
+  (any T)
+  (+ p 1))
+
+(macro (row-ref r i) (held (row-at r i)))
+
+(func (rows) -> i32
+  (row-init! shots room 4)
+  (row-init! words (+ room 64) 8)
+  (row-init! shot-places (+ room 128) 4)
+  (set! (shot.on (row-at shots 2)) 7)
+  (set! (row-ref words 5) 500)
+  (set! (row-ref shot-places 1) (row-at shots 2))
+  (let ([(first count) (first-and-count shots)]
+        [r a-row shots])
+    (+ (shot.on (row-at r 2)) (row-ref words 5)
+       (shot.on (row-ref shot-places 1))
+       (- (row-next shots (row-at shots 1)) first) count
+       (same? first (row.data shots))
+       (* 1000 (row.size shots)) (* 10000 (row.size words)))))
+
+(func (linked) -> i32
+  (let ([a links]
+        [b (+ links 1)]
+        [e ((@ foe) (+ room 256))])
+    (set! (foe.hp e) 30)
+    (set! (link.what a) e)
+    (set! (link.next a) b)
+    (set! (link.what b) (+ e 1))
+    (set! (link.next b) none)
+    (set! (foe.hp (+ e 1)) 31)
+    (foe.hp (last-of a))))
+
+(func (paired) -> i32
+  (set! (pair.first both) (row-at shots 2))
+  (set! (pair.second both) none)
+  (row-init! (+ (pair.rows both) 1) (+ room 300) 2)
+  (row-init! (pair.both both) (+ room 400) 3)
+  (+ (shot.on (pair.first both))
+     (if-some (e (pair.second both)) (then (foe.hp e)) (else 100))
+     (row.size (+ (pair.rows both) 1)) (row.size (pair.both both))
+     (size-of (pair shot foe)) (size-of (row shot))))
+
+;; the vector of the stack
+(layout game [shots (vec shot)] [foes (@? (vec (@ foe)))])
+(buffer one-game game 1)
+
+(func (vectors) -> i32
+  (let ([foes (vec-of none (@ foe))]
+        [e (mem-new none foe)])
+    (vec-begin! (game.shots one-game) none)
+    (set! (game.foes one-game) foes)
+    (set! (foe.hp e) 9)
+    (vec-add! foes e)
+    (set! (shot.on (vec-push! (game.shots one-game))) 4)
+    (+ (shot.on (vec-at (game.shots one-game) 0))
+       (foe.hp (vec-ref foes 0))
+       (vec.size (game.shots one-game))
+       (if-some (fs (game.foes one-game))
+         (then (vec-count fs))
+         (else 0)))))
+
+(func (main) -> i32
+  (+ (rows) (* 100000 (linked)) (paired) (* 1000000 (vectors))))
+(expose "main" main)

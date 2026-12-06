@@ -1210,7 +1210,7 @@
 (array octets u8)
 (array signed-octets i8)
 (array spots spot)
-(var held spot)
+(var kept-spot spot)
 
 ;; Returns the sum of a list's values: a struct that refers to itself.
 (func (links-sum [l link]) -> i32
@@ -1239,9 +1239,9 @@
     (check (ref.is_null (ref.null spot)))
     (check (= (spot.x (struct.new_default spot)) 0.0))
     ;; in a global, which begins as none
-    (check (ref.is_null held))
-    (set! held p)
-    (check (= (spot.y held) 4.0))
+    (check (ref.is_null kept-spot))
+    (set! kept-spot p)
+    (check (= (spot.y kept-spot) 4.0))
     ;; a list of ten, each made in front of the last
     (let ([l link])
       (for (i 1 11)
@@ -2563,6 +2563,45 @@
   ;; past what a float holds
   (check (= (exp2 500.0) (exp2 127.0)))
   (check (> (exp2 -500.0) 0.0)))
+
+;; A vector says what it holds: what comes out of it is a place of
+;; that, and a number or a place goes in and comes out by vec-add! and
+;; vec-ref. Its element's size is its type's.
+(layout dot-at [on i32] [x f32] [y f32])
+(buffer dot-row (vec dot-at) 1)
+
+(test vectors-of-types
+  (let ([dots (vec-of 0 dot-at)]
+        [words (vec-of 0 i32)]
+        [places (vec-of 0 (@ dot-at))]
+        ;; to code that is not strict, as this is, a buffer's name is a
+        ;; number: its place is said
+        [dot-row ((@ (vec dot-at)) dot-row)])
+    (vec-begin! dot-row 0)
+    (check (= (vec.size dot-row) 12))
+    (check (= (vec.size words) 4))
+    (check (= (vec.size places) 4))
+    (let ([d (vec-push! dots)])
+      (set! (dot-at.on d) 7)
+      (vec-add! places d))
+    (set! (dot-at.on (vec-push! dots)) 8)
+    (vec-add! words 40)
+    (vec-add! words 41)
+    (inc! (vec-ref words 1))
+    (check (= (vec-count dots) 2))
+    (check (= (dot-at.on (vec-at dots 1)) 8))
+    ;; places of dots move by dots, and are so many apart
+    (check (= (- (vec-at dots 1) (vec-at dots 0)) 1))
+    (check (= (i32 (vec-end dots)) (+ (i32 (vec-at dots 0)) 24)))
+    (check (= (+ (vec-ref words 0) (vec-ref words 1)) 82))
+    (check (= (dot-at.on (vec-ref places 0)) 7))
+    (check (= (vec-ref places 0) (vec-at dots 0)))
+    (set! (dot-at.x (vec-push! dot-row)) 2.5)
+    (check (= (dot-at.x (vec-pop! dot-row)) 2.5))
+    (vec-free! dots)
+    (vec-free! words)
+    (vec-free! places)
+    (vec-drop! dot-row)))
 
 ;;; ---------------------------------------------------------------- places
 

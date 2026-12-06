@@ -123,10 +123,69 @@
                (= (form-atom (form-car rest)) w-inline))
       (set! making-inline 1)
       (set! form (form-cons c-forms (form-car form) (form-cdr rest) line))))
-  (let ([(name params names types result rest) (read-head form line)]
-        [f (fn-new (form-atom name) line params names types result rest)])
-    (set! (fn.inline f) making-inline)
-    (lib-define! (form-atom name) f line)))
+  ;; the types that it is written for any of are in scope as its head
+  ;; is read
+  (let ([anys (anys-of form line)])
+    (any-names! anys)
+    (let ([(name params names types result rest) (read-head form line)]
+          [f (fn-new (form-atom name) line params names types result
+                     (if anys (form-cdr rest) rest))])
+      (any-names! 0)
+      (when anys
+        (for (i 0 (any-row.count anys))
+          (let ([a (i32.load (+ anys 4 (shl i 2)))]
+                [in 0])
+            (for (k 0 params)
+              (when (names-any? (i32.load (+ types (shl k 2))) a)
+                (set! in 1)))
+            (unless in
+              (fail-at c-path line
+                       (string-of (str (form-name c-forms name)) ": "
+                                  (str (atom-str c-atoms a))
+                                  " is in no parameter's type, and so "
+                                  "nothing that the function is given "
+                                  "says what it is")))))
+        (set! (fn.anys f) anys))
+      (set! (fn.inline f) making-inline)
+      (lib-define! (form-atom name) f line))))
+
+;; Returns the types that a function is written for any of: the names
+;; of (any T ...), where that is first in its body, a row of atoms; or
+;; 0, of most functions.
+(func (anys-of [form i32] [line i32]) -> i32
+  (let ([rest (if (form-cdr form) (form-cdr (form-cdr form)) 0)])
+    (when (and rest (= (form-kind (form-car rest)) kind-symbol)
+               (= (form-atom (form-car rest)) w-->) (form-cdr rest))
+      (set! rest (form-cdr (form-cdr rest))))
+    (let ([first (if rest (form-car rest) 0)])
+      (unless (and (= (form-kind first) kind-pair)
+                   (= (form-kind (form-car first)) kind-symbol)
+                   (= (form-atom (form-car first)) w-any))
+        (return 0))
+      (let ([count (- (form-length first) 1)]
+            [names (mem-alloc c-who (+ 4 (shl (max count 1) 2)))]
+            [p (form-cdr first)])
+        (unless (and (form-list? first) (> count 0))
+          (fail-at c-path line
+                   (string-of "it is (any T ...), first in a function's "
+                              "body: the types that it is written for any "
+                              "of")))
+        (set! (any-row.count names) count)
+        (for (i 0 count)
+          (unless (= (form-kind (form-car p)) kind-symbol)
+            (fail-at c-path line
+                     (string-of "it is (any T ...), first in a function's "
+                                "body: the types that it is written for "
+                                "any of")))
+          (for (k 0 i)
+            (when (= (i32.load (+ names 4 (shl k 2))) (form-atom (form-car p)))
+              (fail-at c-path line
+                       (string-of "any names "
+                                  (str (form-name c-forms (form-car p)))
+                                  " twice"))))
+          (i32.store (+ names 4 (shl i 2)) (form-atom (form-car p)))
+          (set! p (form-cdr p)))
+        names))))
 
 ;; (impl (name [parameter type] ...) -> type form ...) gives a hook its
 ;; body: the function that a library below declared, and calls, is this
@@ -1255,11 +1314,41 @@
 ;; type is a layout, one defined before, is room for a record of it, at
 ;; a multiple of what its biggest field is at: its operator returns the
 ;; record's address, which that layout's fields then take.
+;; Returns the names in a layout's head, (name T ...), of one that
+;; takes types: a row of atoms.
+(func (head-names [head i32] [line i32]) -> i32
+  (let ([count (- (form-length head) 1)]
+        [names (mem-alloc c-who (+ 4 (shl (max count 1) 2)))]
+        [p head]
+        [fine (and (form-list? head) (> count 0))])
+    (while (and fine p)
+      (unless (= (form-kind (form-car p)) kind-symbol) (set! fine 0))
+      (set! p (form-cdr p)))
+    (unless fine
+      (fail-at c-path line
+               (string-of "a layout's head is its name, or (name T ...) of "
+                          "one that takes types")))
+    (set! (any-row.count names) count)
+    (set! p (form-cdr head))
+    (for (i 0 count)
+      (for (k 0 i)
+        (when (= (i32.load (+ names 4 (shl k 2))) (form-atom (form-car p)))
+          (fail-at c-path line
+                   (string-of "a layout's head names "
+                              (str (form-name c-forms (form-car p)))
+                              " twice"))))
+      (i32.store (+ names 4 (shl i 2)) (form-atom (form-car p)))
+      (set! p (form-cdr p)))
+    names))
+
 (func (define-layout! [form i32] [line i32])
-  (unless (and (>= (form-length form) 2)
-               (= (form-kind (form-car (form-cdr form))) kind-symbol))
+  (unless (>= (form-length form) 2)
     (fail-at c-path line "it is (layout name [field type] ...)"))
-  (let ([name (form-car (form-cdr form))]
+  (let ([head (form-car (form-cdr form))]
+        ;; (layout (name T ...) [field type] ...) of one that takes
+        ;; types
+        [takes (if (= (form-kind head) kind-symbol) 0 (head-names head line))]
+        [name (if takes (form-car head) head)]
         [fields (form-cdr (form-cdr form))]
         ;; the layout that a field promised by this name, if one did
         [l (promised-layout (form-atom name) 1)]
@@ -1268,6 +1357,8 @@
     (if l
         (set! (def.line l) line)
         (set! l (layout-new (form-atom name) line)))
+    (set! (layout-def.takes l) takes)
+    (any-names! takes)
     (layout-in-hand! l)
     (while fields
       (let ([f (form-car fields)])
@@ -1321,6 +1412,19 @@
                             line)
                (inc! at 4)
                (set! most (max most 4)))]
+            ;; a record of a layout that takes types, with its types
+            [(applied-form? type)
+             (let ([t (at-thing type 0)]
+                   [in (nth-layout t)]
+                   [to (layout-def.align in)])
+               (when (= in l)
+                 (fail-at c-path line
+                          "a record has no room for records of its own"))
+               (set! at (* to (/u (+ at (- to 1)) to)))
+               (vec-push-i32! (layout-def.names l) who)
+               (lib-define! who (field-new who line at -1 -1 t-i32 l t) line)
+               (inc! at (layout-def.size in))
+               (set! most (max most to)))]
             [(= (form-kind type) kind-pair)
              (unless (and (= (form-length type) 2)
                           (= (form-kind (form-car type)) kind-symbol)
@@ -1352,6 +1456,13 @@
                (inc! at (layout-def.size in))
                (set! most (max most to)))]
             [else
+             (when (and (= (form-kind type) kind-symbol)
+                        (any-named? (form-atom type)))
+               (fail-at c-path line
+                        (string-of (str (form-name c-forms type))
+                                   " is a type of the layout's head, and a "
+                                   "field holds a place of one: (@ "
+                                   (str (form-name c-forms type)) ")")))
              (let ([(size vt load store) (field-kind type line)])
                (set! at (* size (/u (+ at (- size 1)) size)))
                (vec-push-i32! (layout-def.names l) who)
@@ -1363,6 +1474,7 @@
                (set! most (max most size)))])))
       (set! fields (form-cdr fields)))
     (layout-in-hand! 0)
+    (any-names! 0)
     (set! (layout-def.size l) (* most (/u (+ at (- most 1)) most)))
     (set! (layout-def.align l) most)
     (let ([was (map-get (lib.defs c-lib) (form-atom name) 0)])
@@ -1431,6 +1543,11 @@
                (string-of "the export \"" (str name) "\" names nothing "
                           "that the host can be given: a function, a "
                           "global, a table, a memory or a tag")))
+    (when (and (= (def.kind d) def-fn) (fn.anys d))
+      (fail-at c-path line
+               (string-of (str (atom-str c-atoms (fn.atom d)))
+                          " is written for any type, and the host is not "
+                          "given it: a function of one type calls it")))
     (exposed-once! name line)
     (let ([e (vec-push! c-exports)])
       (set! (export-entry.name e) name)

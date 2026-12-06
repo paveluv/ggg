@@ -124,8 +124,11 @@
      (lambda (l)
        (vector-for-each
         (lambda (d)
+          ;; but for one that is only written out where it is called,
+          ;; which has no code of its own, and is in no piece
           (when (and (fn? d) (fn-body d) (not (fn-import d))
-                     (eq? (fn-body-lib d) lib) (not (memq d fns)))
+                     (eq? (fn-body-lib d) lib) (not (memq d fns))
+                     (not (only-written-out? d)))
             (set! fns (cons d fns))))
         (hashtable-values (lib-defs l))))
      *loaded*)
@@ -243,15 +246,19 @@
                                        (- (length *hooks-filled*) hooks)))]
            [fns (append
                  filled
+                 ;; but for one that is only written out where it is
+                 ;; called: it has no code, and no place
                  (filter (lambda (d)
-                           (and (fn? d) (fn-body d) (not (fn-import d))))
+                           (and (fn? d) (fn-body d) (not (fn-import d))
+                                (not (only-written-out? d))))
                          (map caddr made)))])
       ;; a function of the session's is called through its place, and
       ;; one that is defined again takes the place of the last
       (for-each
        (lambda (e)
          (let ([old (cadr e)] [new (caddr e)])
-           (when (and (fn? new) (fn-body new) (not (fn-import new)))
+           (when (and (fn? new) (fn-body new) (not (fn-import new))
+                      (not (only-written-out? new)))
              (hashtable-set! *late* new #t)
              ;; the old one has a place by now, if only for this: what
              ;; was built to call it calls there

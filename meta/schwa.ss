@@ -416,6 +416,108 @@
   (and (eq? (place-of a) (place-of b))
        (eq? (place-memory a) (place-memory b))))
 
+;;; A layout may take types: (layout (vec T) [data (@? T)] ...) names
+;;; them in its head, and (vec shot) is that layout of shots. A function
+;;; may be written for any type, (any T) first in its body, and what a
+;;; call gives it says what T is there. So what a place is of may be two
+;;; things more: a layout with the types it is of, and a name that
+;;; stands for a type not yet said. There is one record of each, as of
+;;; a place's type, so that two types are the same if they are one.
+(define-record-type tvar (fields name))
+(define-record-type applied (fields layout args))
+
+(define *tvars* (make-eq-hashtable))    ; name -> the one tvar
+(define (tvar-of name)
+  (or (hashtable-ref *tvars* name #f)
+      (let ([t (make-tvar name)])
+        (hashtable-set! *tvars* name t)
+        t)))
+
+(define *applieds* (make-eq-hashtable)) ; layout -> ((args . applied) ...)
+(define (applied-of layout args)
+  (let ([all (hashtable-ref *applieds* layout '())])
+    (cond
+      [(find (lambda (a) (for-all eq? (car a) args)) all) => cdr]
+      [else
+       (let ([a (make-applied layout args)])
+         (hashtable-set! *applieds* layout (cons (cons args a) all))
+         a)])))
+
+;; The names in a layout's head, in order: none, of most layouts.
+(define *layout-params* (make-eq-hashtable))
+(define (layout-params d) (hashtable-ref *layout-params* d '()))
+
+;; The layout that a thing is a record of, or #f.
+(define (thing-layout of)
+  (cond [(layout-def? of) of]
+        [(applied? of) (applied-layout of)]
+        [else #f]))
+
+;; The names of types that are in scope and not known: those of the
+;; layout being defined, or of the function whose code is being made.
+;; And those that are known, each with the thing it is, where a call is
+;; being written out: ((name . thing) ...).
+(define *any-names* '())
+(define *any-env* '())
+
+(define (any-not-known name)
+  (schwa-error "~a is any type here, and nothing is known of it: a \
+                function knows what it is where it is written out (func \
+                inline)"
+               name))
+
+;; Whether a type has a name in it that stands for a type; and whether
+;; it has this one.
+(define (any-in? t)
+  (cond [(pair? t) (exists any-in? t)]
+        [(place? t) (thing-any? (place-of t))]
+        [else #f]))
+(define (thing-any? of)
+  (cond [(tvar? of) #t]
+        [(applied? of) (exists thing-any? (applied-args of))]
+        [(place? of) (any-in? of)]
+        [else #f]))
+(define (names-any? t name)
+  (let in ([of t])
+    (cond [(pair? of) (exists in of)]
+          [(place? of) (in (place-of of))]
+          [(tvar? of) (eq? (tvar-name of) name)]
+          [(applied? of) (exists in (applied-args of))]
+          [else #f])))
+
+;; A type with the things that its names stand for, as `env` has them,
+;; ((name . thing) ...). The name of one that env has none for is left
+;; in *any-missed*.
+(define *any-missed* #f)
+(define (subst-type t env)
+  (cond [(pair? t) (map (lambda (x) (subst-type x env)) t)]
+        [(place? t)
+         (at-type-in (subst-thing (place-of t) env) (place-maybe? t)
+                     (place-memory t))]
+        [else t]))
+(define (subst-thing of env)
+  (cond [(tvar? of)
+         (cond [(assq (tvar-name of) env) => cdr]
+               [else (set! *any-missed* (tvar-name of)) of])]
+        [(applied? of)
+         (applied-of (applied-layout of)
+                     (map (lambda (x) (subst-thing x env))
+                          (applied-args of)))]
+        [(place? of) (subst-type of env)]
+        [else of]))
+
+;; What a thing is called in a mistake.
+(define (thing-label of)
+  (cond [(layout-def? of) (format "~a" (layout-def-name of))]
+        [(applied? of)
+         (format "(~a~a)" (layout-def-name (applied-layout of))
+                 (apply string-append
+                        (map (lambda (x) (string-append " " (thing-label x)))
+                             (applied-args of))))]
+        [(tvar? of) (format "~a" (tvar-name of))]
+        [(place? of) (type-label of)]
+        [else (format "~a" of)]))
+
 ;; The memories that are a shader's, buffers of the GPU's; and of each
 ;; memory that says what it holds, the type of a place of that in it
 ;; and how many, or #f if it says no number.
@@ -446,8 +548,9 @@
 (define (place-size t)
   (let ([of (place-of t)])
     (cond
-      [(layout-def? of) (layout-def-size of)]
+      [(thing-layout of) => layout-def-size]
       [(place? of) 4]
+      [(tvar? of) (any-not-known (tvar-name of))]
       [else (cdr (assq of word-sizes))])))
 
 (define (place-form? t)
@@ -478,6 +581,35 @@
           (at-in type m))
         type)))
 
+;; The layout that a name is of, or #f: the one being defined by its
+;; own name, before it has it.
+(define (layout-named id)
+  (and (id? id)
+       (if (and *layout-in-hand*
+                (eq? (id-name id) (layout-def-name *layout-in-hand*)))
+           *layout-in-hand*
+           (let ([d (lookup id)])
+             (and d (layout-def? d) d)))))
+
+;; Whether a form is a layout that takes types with types after it,
+;; (vec shot); and the thing that it then names.
+(define (applied-form? what)
+  (and (pair? what) (list? what)
+       (let ([d (layout-named (car what))])
+         (and d (pair? (layout-params d))))))
+
+(define (takes-types d)
+  (schwa-error "~a is a layout that takes types: it is ~a"
+               (layout-def-name d)
+               (cons (layout-def-name d) (layout-params d))))
+
+(define (applied-thing what)
+  (let ([d (layout-named (car what))])
+    (unless (= (length (cdr what)) (length (layout-params d)))
+      (takes-types d))
+    (applied-of d (map (lambda (x) (place-of (place-thing x #f)))
+                       (cdr what)))))
+
 ;; Returns the type of a place of what a form names, which may be none
 ;; if `maybe?`: a layout, what a field of a layout can be, or a place's
 ;; type.
@@ -496,10 +628,19 @@
       ;; a place of a place: that one's type is written out, or is a
       ;; name that a library gave it
       [(place-form? what) (at-type (place-type-of what) maybe?)]
+      ;; a layout that takes types, with the types it is of
+      [(applied-form? what) (at-type (applied-thing what) maybe?)]
+      ;; a name that stands for a type: known, or not yet
+      [(and (id? what) (assq (id-name what) *any-env*))
+       => (lambda (b) (at-type (cdr b) maybe?))]
+      [(and (id? what) (memq (id-name what) *any-names*))
+       (at-type (tvar-of (id-name what)) maybe?)]
       [(and d (talias? d) (place? (talias-type d)))
        (at-type (talias-type d) maybe?)]
       [(not (id? what)) (no-type)]
-      [(and d (layout-def? d)) (at-type d maybe?)]
+      [(and d (layout-def? d))
+       (when (pair? (layout-params d)) (takes-types d))
+       (at-type d maybe?)]
       [else
        (let ([word (if (and d (talias? d)) (talias-type d) (id-name what))])
          (cond
@@ -1509,9 +1650,7 @@
     [(place? t)
      (let ([of (place-of t)])
        (format "(~a ~a~a)" (if (place-maybe? t) "@?" "@")
-               (cond [(layout-def? of) (layout-def-name of)]
-                     [(place? of) (type-label of)]
-                     [else of])
+               (thing-label of)
                (if (place-memory t)
                    (format " ~a" (memdef-name (place-memory t)))
                    "")))]
@@ -1850,7 +1989,7 @@
          [of (place-of t)]
          [float? (and (memq of '(f32 f64)) #t)])
     (cond
-      [(layout-def? of) #f]
+      [(or (thing-layout of) (tvar? of)) #f]
       [(place? of) (and (= size 4) (not (char=? first #\f)))]
       [(not (= (place-size t) size)) #f]
       [(char=? first #\f) float?]
@@ -2042,6 +2181,13 @@
                           (= (length left) (length types)))
                      ((car first) n)
                      n)]
+              ;; of a function for any type: the operand says what the
+              ;; names in its parameter's type stand for
+              [left (if (and *any-binding* (any-in? (car left))
+                             (not (values-type? (node-type n))))
+                        (cons (bound-type (car left) (node-type n) who)
+                              (cdr left))
+                        left)]
               [n (if (and run?
                           (or (not (values-type? (node-type n))) (strict?)))
                      (run-place n who)
@@ -2052,9 +2198,18 @@
             (loop (cdr args) (cdr left)
                   (cons (co n (car left) who) forms))]
            [(> (length nt) (length left)) (miscount #t)]
-           [(not (type-fits? nt (list-head left (length nt))))
-            (schwa-error "~a takes ~a there, and is given ~a" who
-                         (list-head left (length nt)) nt)]
+           ;; several values, each for a parameter: of a function for
+           ;; any type, each says what the names of its type stand for
+           [(not (type-fits?
+                  nt
+                  (let ([wanted (list-head left (length nt))])
+                    (if *any-binding*
+                        (map (lambda (p a)
+                               (if (any-in? p) (bound-type p a who) p))
+                             wanted nt)
+                        wanted))))
+            (schwa-error "~a is given ~a where it takes other types" who
+                         (type-label nt))]
            [else
             (loop (cdr args) (list-tail left (length nt))
                   (append (reverse (seq-forms n)) forms))]))])))
@@ -2068,13 +2223,81 @@
       (ex-inline f args vars)
       (ex-call-of f args vars)))
 
+;;; A call of a function for any type. What each operand is says what
+;;; the names in its parameter's type stand for: the box below holds
+;;; them, ((name . thing) ...), while the call's operands are worked
+;;; out, and ex-args fills it. A name is one thing in a call. To code
+;;; that is not strict, and gives a number where a place of some T is
+;;; wanted, the parameter is a number, and so is what the function
+;;; returns of a T that nothing said: the code is as it always was.
+
+(define *any-binding* #f)
+
+;; Notes what the names of a parameter's type stand for, of an operand's
+;; type.
+(define (match-any! p a who)
+  (define (thing! p a)
+    (cond
+      [(tvar? p)
+       (let* ([env (car *any-binding*)]
+              [was (assq (tvar-name p) env)])
+         (cond
+           [(not was)
+            (set-car! *any-binding* (cons (cons (tvar-name p) a) env))]
+           [(not (eq? (cdr was) a))
+            (schwa-error "~a: ~a is ~a of one that it is given, and ~a of \
+                          another"
+                         who (tvar-name p) (thing-label (cdr was))
+                         (thing-label a))]))]
+      [(and (applied? p) (applied? a)
+            (eq? (applied-layout p) (applied-layout a)))
+       (for-each thing! (applied-args p) (applied-args a))]
+      [(and (place? p) (place? a)) (thing! (place-of p) (place-of a))]
+      [else (void)]))
+  (when (and (place? p) (place? a))
+    (thing! (place-of p) (place-of a))))
+
+;; A parameter's type with what its names stand for, once an operand of
+;; type `a` is given for it. A name that a number said nothing of is
+;; left in it: to code that is not strict the number is a place of
+;; that.
+(define (bound-type p a who)
+  (match-any! p a who)
+  (subst-type p (car *any-binding*)))
+
+;; A type of the function's with what the call said: of a name that
+;; nothing said, a number to code that is not strict.
+(define (given-type t who)
+  (define (one t)
+    (set! *any-missed* #f)
+    (let ([given (subst-type t (car *any-binding*))])
+      (cond
+        [(not *any-missed*) given]
+        [(strict?)
+         (schwa-error "~a: nothing that it is given says what ~a is" who
+                      *any-missed*)]
+        [else 'i32])))
+  (cond [(not t) t]
+        [(pair? t) (map one t)]
+        [else (one t)]))
+
 ;; A call that is a call, whatever the function says of itself.
 (define (ex-call-of f args vars)
+  (when (only-written-out? f)
+    (schwa-error "~a is written out where it is called, with the types \
+                  that each call says, and is not called otherwise"
+                 (fn-name f)))
   (ref! f)
-  (make-node `(call ,f
-                    ,@(ex-args (fn-name f) args (map cdr (fn-params f))
-                               vars))
-             (or (fn-result f) 'void)))
+  (if (null? (fn-anys f))
+      (make-node `(call ,f
+                        ,@(ex-args (fn-name f) args (map cdr (fn-params f))
+                                   vars))
+                 (or (fn-result f) 'void))
+      (fluid-let ([*any-binding* (list '())])
+        (let ([given (ex-args (fn-name f) args (map cdr (fn-params f))
+                              vars)])
+          (make-node `(call ,f ,@given)
+                     (or (given-type (fn-result f) (fn-name f)) 'void))))))
 
 ;;; A call that is written out where it is: the function's operands are
 ;;; worked out once each, in order, into variables of the function that
@@ -2301,17 +2524,38 @@
 (define (written-out? f) (hashtable-ref *written-out* f #f))
 
 (define (ex-inline f args vars)
-  (let ([name (fn-name f)]
-        [result (fn-result f)])
-    (hashtable-set! *written-out* f #t)
-    (let* ([since *set-clock*]
-           [given (ex-args name args (map cdr (fn-params f)) vars)]
-           [each? (= (length given) (length (fn-params f)))]
-           [borrowed (make-vector (length (fn-params f)) 0)]
+  (hashtable-set! *written-out* f #t)
+  (if (null? (fn-anys f))
+      (let* ([since *set-clock*]
+             [given (ex-args (fn-name f) args (map cdr (fn-params f)) vars)])
+        (written-out f given since (fn-params f) (fn-result f) '()))
+      ;; of a function for any type: what it is given says the types,
+      ;; and its body is written out with them known. One that a number
+      ;; said nothing of, from code that is not strict, is as little
+      ;; known there as in a function that is compiled once.
+      (fluid-let ([*any-binding* (list '())])
+        (let* ([since *set-clock*]
+               [given (ex-args (fn-name f) args (map cdr (fn-params f))
+                               vars)]
+               [params (map (lambda (p)
+                              (cons (car p)
+                                    (subst-type (cdr p) (car *any-binding*))))
+                            (fn-params f))])
+          (written-out f given since params
+                       (given-type (fn-result f) (fn-name f))
+                       (car *any-binding*))))))
+
+;; The rest of it, the operands being worked out: `params` and `result`
+;; are the function's, with the types that the call said, and `env` what
+;; its names of types stand for.
+(define (written-out f given since params result env)
+  (let ([name (fn-name f)])
+    (let* ([each? (= (length given) (length params))]
+           [borrowed (make-vector (length params) 0)]
            ;; in the order written, which map doesn't promise; and an
            ;; operand that reads a variable makes none, or that is a
            ;; number, where the parameter can be that
-           [names (let each ([ps (fn-params f)]
+           [names (let each ([ps params]
                              [given (if each? given '())]
                              [k 0]
                              [before '()])
@@ -2362,11 +2606,14 @@
                              [*borrowings* '()]
                              [*code-lib* (fn-body-lib f)]
                              [*labels* (list l)]
-                             [*rethrow* #f])
+                             [*rethrow* #f]
+                             [*any-env* env]
+                             [*any-names* (fn-anys f)]
+                             [*any-binding* #f])
                    (materialize
                     (ex-body (fn-body f)
                              (map (lambda (p w) (cons* (car p) w (cdr p)))
-                                  (fn-params f) names)
+                                  params names)
                              want)
                     want))]
            [forms (cond
@@ -2398,12 +2645,12 @@
       ;; what was borrowed, and the body set after all, or a number that
       ;; is fewer bytes in a variable: the parameter has its own, in all
       ;; that the body does
-      (let loop ([k 0] [ps (fn-params f)] [names names] [sets sets]
+      (let loop ([k 0] [ps params] [names names] [sets sets]
                  [forms forms])
         (cond
           [(null? ps)
            (let ([n (make-node `(%seq ,@sets ,@forms) type)])
-             (if (null? (fn-params f)) n (stays! n)))]
+             (if (null? params) n (stays! n)))]
           [(or (= (vector-ref borrowed k) 2)
                (and (= (vector-ref borrowed k) 3) (dearer? (car names))))
            (let* ([from (car names)]
@@ -4810,11 +5057,13 @@
       (schwa-error "~s is not a signature" (id-name (cadr form))))
     (unless (and f (fn? f))
       (schwa-error "~s is not a function" (id-name (caddr form))))
+    (not-for-any! f "its value is not taken")
     (unless (and (equal? (map cdr (fn-params f)) (map cdr (sigdef-params sig)))
                  (equal? (fn-result f) (sigdef-result sig)))
-      (schwa-error "~s is not a ~s: it takes ~s and returns ~s"
-                   (fn-name f) (sigdef-name sig) (map cdr (fn-params f))
-                   (or (fn-result f) 'nothing)))
+      (schwa-error "~s is not a ~s: it takes ~a and returns ~a"
+                   (fn-name f) (sigdef-name sig)
+                   (map type-label (map cdr (fn-params f)))
+                   (if (fn-result f) (type-label (fn-result f)) 'nothing)))
     (ref! f)
     (make-node `(i32.const ,(fn-slot! f)) 'i32)))
 
@@ -4822,6 +5071,13 @@
 (define-special (size-of form vars hint)
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
     (cond
+      ;; of a layout with its types, and of a name that stands for one
+      [(and (pair? (cdr form))
+            (or (applied-form? (cadr form))
+                (and (id? (cadr form))
+                     (or (assq (id-name (cadr form)) *any-env*)
+                         (memq (id-name (cadr form)) *any-names*)))))
+       (make-node (place-size (place-thing (cadr form) #f)) 'lit)]
       [(and d (layout-def? d)) (make-node (layout-def-size d) 'lit)]
       ;; and of data, in memory or kept aside, its bytes
       [(and d (aside? d))
@@ -4910,10 +5166,11 @@
          [t (node-type at)])
     (unless (place? t)
       (schwa-error "held takes a place, and is given ~a" (type-label t)))
-    (when (layout-def? (place-of t))
+    (when (thing-layout (place-of t))
       (schwa-error "held: ~a is a place of a record, which is read by its \
                     fields"
                    (type-label t)))
+    (when (tvar? (place-of t)) (any-not-known (tvar-name (place-of t))))
     (when (and (strict?) (place-maybe? t)) (not-for-place 'held t))
     (holds-there! 'held at)
     (let* ([of (place-of t)]
@@ -4982,7 +5239,7 @@
                               (make-node (record-at at (car of)
                                                     (op-name what))
                                          'i32))
-                          offset (cdr of))))]
+                          offset (part-gives at (car of) (cdr of)))))]
         ;; a load, plain or atomic: its address, and its offset if it
         ;; has one
         [(and (not what)
@@ -5118,11 +5375,66 @@
   (make-fn name params result body *lib* *lib* import hook? (next-seq!)
            *cur-where* #f #f #f '() '()))
 
+;; The types that a function is written for any of: the names of (any
+;; T ...), where that is first in its body; none, of most functions.
+(define *fn-anys* (make-eq-hashtable))
+(define (fn-anys f) (hashtable-ref *fn-anys* f '()))
+
+;; Returns them, of what follows a function's head.
+(define (anys-of rest)
+  (let* ([body (if (and (pair? rest) (eq? (car rest) '->) (pair? (cdr rest)))
+                   (cddr rest)
+                   rest)]
+         [first (and (pair? body) (car body))])
+    (cond
+      [(and (pair? first) (eq? (car first) 'any))
+       (unless (and (list? first) (pair? (cdr first))
+                    (for-all symbol? (cdr first)))
+         (schwa-error "it is (any T ...), first in a function's body: the \
+                       types that it is written for any of"))
+       (twice-named! (cdr first) "any names " " twice")
+       (cdr first)]
+      [else '()])))
+
 ;; Defines a function.
 (define (def-func! name params rest)
-  (let ([params (parse-params params)])
-    (let-values ([(result body) (parse-result rest)])
-      (def! name (make-fn* name params result body #f #f)))))
+  (let ([anys (anys-of rest)])
+    (fluid-let ([*any-names* anys])
+      (let ([params (parse-params params)])
+        (let-values ([(result body) (parse-result rest)])
+          (let ([f (make-fn* name params result
+                             (if (null? anys) body (cdr body)) #f #f)])
+            (for-each
+             (lambda (a)
+               (unless (exists (lambda (p) (names-any? (cdr p) a)) params)
+                 (schwa-error "~a: ~a is in no parameter's type, and so \
+                               nothing that the function is given says \
+                               what it is"
+                              name a)))
+             anys)
+            (unless (null? anys) (hashtable-set! *fn-anys* f anys))
+            (def! name f)))))))
+
+;; (any T ...) is no form of the code: it is read where a function is
+;; defined, first in its body.
+(define-special (any form vars hint)
+  (schwa-error "(any T ...) is first in the body of a function that func \
+                defines"))
+
+;; Whether a function is one that is only written out where it is
+;; called: for any type, and defined with func inline. Its body knows
+;; its types, each call's own, so there is no code of it but there: it
+;; is not checked by itself, and not called.
+(define (only-written-out? f)
+  (and (pair? (fn-anys f)) (inline? f)))
+
+;; A function for any type is no function of one: its value is not
+;; taken, and the host is not given it.
+(define (not-for-any! f what)
+  (when (and (fn? f) (pair? (fn-anys f)))
+    (schwa-error "~a is written for any type, and ~a: a function of one \
+                  type calls it"
+                 (fn-name f) what)))
 
 ;; Gives a hook its body: the function that a library below declared,
 ;; and calls, is this library's code from here on, and stays the other's
@@ -6034,6 +6346,7 @@
                     given: a function, a global, a table, a memory or a \
                     tag"
                    string))
+    (not-for-any! d "the host is not given it")
     (when (equal? string "memory")
       (schwa-error "\"memory\" is the module's own memory, and nothing \
                     else is exposed by that name"))
@@ -6082,7 +6395,7 @@
 (define (record-at p self who)
   (let ([t (node-type p)])
     (cond
-      [(or (and (place? t) (not (eq? (place-of t) self)))
+      [(or (and (place? t) (not (eq? (thing-layout (place-of t)) self)))
            (and (strict?) (memq t '(lit i32))))
        (schwa-error "~a is of a record of ~a, and is given ~a" who
                     (layout-def-name self) (type-label t))]
@@ -6133,7 +6446,29 @@
 ;; whose type is a layout, one defined before, is room for a record of
 ;; it, at a multiple of what its biggest field is at: its operator
 ;; returns the record's address, which that layout's fields then take.
-(define (def-layout! name fields)
+;; What a field gives, of the record that it is read of: where the
+;; layout takes types, with those that the record's place says. Of a
+;; record that is given as a number, by code that is not strict, a
+;; field that would be a place of one of them is a number.
+(define (field-gives p self type)
+  (if (null? (layout-params self))
+      type
+      (let* ([t (node-type p)]
+             [of (and (place? t) (place-of t))]
+             [env (if (and (applied? of) (eq? (applied-layout of) self))
+                      (map cons (layout-params self) (applied-args of))
+                      '())])
+        (set! *any-missed* #f)
+        (let ([given (subst-type type env)])
+          (if *any-missed* 'i32 given)))))
+
+;; The same of a part of a record, which is a place always: as it was
+;; written, where the record's place says no types.
+(define (part-gives p self type)
+  (let ([given (field-gives p self type)])
+    (if (eq? given 'i32) type given)))
+
+(define (def-layout! name fields . params)
   ;; the layout's definition, which is its own from the first: a field
   ;; of it may be a place of its record, and a field's word holds a
   ;; place that it is given to it
@@ -6141,6 +6476,11 @@
     ;; the layout that a field promised by this name, if one did
     (or (promised-layout name #t)
         (make-layout-def name '() 0 *lib* 1)))
+  (unless (null? params) (hashtable-set! *layout-params* self params))
+  (fluid-let ([*any-names* params])
+    (layout-fields! name self fields)))
+
+(define (layout-fields! name self fields)
   (let loop ([fields fields] [at 0] [most 1] [names '()])
     (if (null? fields)
         (begin
@@ -6151,9 +6491,14 @@
         (let* ([field (caar fields)]
                [type (cadar fields)]
                [who (sym name "." field)]
-               [in (and (symbol? type)
-                        (let ([d (guard (c [#t #f]) (lookup type))])
-                          (and d (layout-def? d) d)))]
+               ;; a layout that takes types, with its types: (vec shot)
+               [applied (and (applied-form? type)
+                             (fluid-let ([*layout-in-hand* self])
+                               (applied-thing type)))]
+               [in (or (and applied (applied-layout applied))
+                       (and (symbol? type)
+                            (let ([d (guard (c [#t #f]) (lookup type))])
+                              (and d (layout-def? d) d))))]
                ;; a place, written out or by a name that a library gave
                ;; its type
                [place (cond
@@ -6174,10 +6519,10 @@
                    [n (const-value-now (caddar fields)
                                        "how many a field holds")]
                    [of (place-of t)]
-                   [to (cond [(layout-def? of) (layout-def-align of)]
+                   [to (cond [(thing-layout of) => layout-def-align]
                              [(place? of) 4]
                              [else (place-size t)])])
-              (when (eq? of self)
+              (when (eq? (thing-layout of) self)
                 (schwa-error "a record has no room for records of its own"))
               ;; and none for those of a layout that is not defined yet,
               ;; whose size nothing knows
@@ -6193,7 +6538,9 @@
                              n))
               (let* ([at (align-up at to)]
                      [op (make-op who
-                                  (lambda (p) (part-place p self who at t))
+                                  (lambda (p)
+                                    (part-place p self who at
+                                                (part-gives p self t)))
                                   #f *lib*)])
                 (hashtable-set! *field-offsets* op at)
                 (hashtable-set! *field-places* op (cons self t))
@@ -6209,12 +6556,15 @@
                            (make-node `(i32.load ,@(memory-operand p)
                                                  ,@(memarg-offset at)
                                                  ,(record-at p self who))
-                                      place))
+                                      (field-gives p self place)))
                          (lambda (p v)
                            (make-node `(i32.store ,@(memory-operand p)
                                                   ,@(memarg-offset at)
                                                   ,(record-at p self who)
-                                                  ,(co v place who))
+                                                  ,(co v
+                                                       (field-gives p self
+                                                                    place)
+                                                       who))
                                       'void))
                          *lib*)])
                 (hashtable-set! *field-offsets* op at)
@@ -6223,6 +6573,8 @@
                 (def! who op))
               (loop (cdr fields) (+ at 4) (max most 4) (cons who names)))]
            [(or in (pair? type))
+              (when (eq? in self)
+                (schwa-error "a record has no room for records of its own"))
               (let* ([to (if in (layout-def-align in) 4)]
                      [at (align-up at to)]
                      [bytes (if in
@@ -6234,10 +6586,11 @@
                   (schwa-error "a field's size is 0 bytes or more, and \
                                 this is ~a"
                                bytes))
-                (let* ([gives (at-type (or in 'u8) #f)]
+                (let* ([gives (at-type (or applied in 'u8) #f)]
                        [op (make-op who
                                     (lambda (p)
-                                      (part-place p self who at gives))
+                                      (part-place p self who at
+                                                  (part-gives p self gives)))
                                     #f *lib*)])
                   (hashtable-set! *field-offsets* op at)
                   (hashtable-set! *field-places* op (cons self gives))
@@ -6245,6 +6598,10 @@
                 (loop (cdr fields) (+ at bytes) (max most to)
                       (cons who names)))]
            [else
+              (when (memq type *any-names*)
+                (schwa-error "~a is a type of the layout's head, and a \
+                              field holds a place of one: (@ ~a)"
+                             type type))
               (let* ([kind (or (assq type field-kinds)
                                (schwa-error "~s is not a field's type"
                                             type))]
@@ -6287,6 +6644,8 @@
                 (loop (cdr fields) (+ at size) (max most size)
                       (cons who names)))])))))
 
+;; (layout name [field type] ...), and (layout (name T ...) [field
+;; type] ...) of a layout that takes types.
 (define-definer (layout form)
   (want-parts form 1 #f "(layout name [field type] ...)")
   (for-each
@@ -6294,11 +6653,28 @@
      (unless (and (list? f) (<= 2 (length f) 3) (symbol? (car f)))
        (schwa-error "a field is [name type], not ~s" f)))
    (cddr form))
-  (def-layout! (cadr form) (cddr form)))
+  (let ([head (cadr form)])
+    (cond
+      [(symbol? head) (def-layout! head (cddr form))]
+      [(and (pair? head) (list? head) (pair? (cdr head))
+            (for-all symbol? head))
+       (twice-named! (cdr head) "a layout's head names " " twice")
+       (apply def-layout! (car head) (cddr form) (cdr head))]
+      [else
+       (schwa-error "a layout's head is its name, or (name T ...) of one \
+                     that takes types")])))
 
 ;;; ---------------------------------------------------------------- linking
 
 (define (expand-fn! f)
+  (if (only-written-out? f)
+      (begin
+        (fn-wat-set! f '())
+        (fn-locals-set! f '())
+        (fn-refs-set! f '()))
+      (expand-fn-of! f)))
+
+(define (expand-fn-of! f)
   (fluid-let ([*cur-fn* f]
               [*code-lib* #f]
               [*inlining* '()]
@@ -6318,7 +6694,10 @@
               [*labels* '()]
               [*rethrow* #f]
               [*refs* '()]
-              [*checks* 0])
+              [*checks* 0]
+              [*any-names* (fn-anys f)]
+              [*any-env* '()]
+              [*any-binding* #f])
     (let* ([vars (map (lambda (p)
                         (let ([wat-name ($ (car p))])
                           (hashtable-set! *local-names* wat-name #t)

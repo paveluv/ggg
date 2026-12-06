@@ -32,6 +32,10 @@
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words?
    index-words
+   any-row types-row at-any at-applied at-like at-args at-var thing-name
+   any-names any-names! any-named? any-env any-env! any-bound
+   any-bound-of any-missed any-missed! subst-any any-in? names-any?
+   any-not-known
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry c-loaded lib-loaded!
@@ -205,8 +209,12 @@
                                         ; place or none
   [of i32]                              ; of a place of a place, the
                                         ; place's type; or 0
-  [memory i32])                         ; the memory that a place is in,
+  [memory i32]                          ; the memory that a place is in,
                                         ; if not the module's own; or 0
+  [args i32]                            ; of a layout that takes types,
+                                        ; the types it is of, a row; or 0
+  [var i32])                            ; the atom of a name that stands
+                                        ; for a type not yet said; or 0
 
 (var c-nths i32 0)                      ; every such record, a vector
 
@@ -233,15 +241,42 @@
 (func inline (nth-size [t i32]) -> i32
   (nth-what.size (bit-and t -8)))
 
+;;; A layout may take types: (layout (vec T) [data (@? T)] ...) names
+;;; them in its head, and (vec shot) is that layout of shots. A function
+;;; may be written for any type, (any T) first in its body, and what a
+;;; call gives it says what T is there. So what a place is of may be two
+;;; things more: a layout with the types it is of (`args`), and a name
+;;; that stands for a type not yet said (`var`). A type among those that
+;;; a layout is of is kept as the type of a place of it in the module's
+;;; own memory, that can't be none: a thing.
+
+;; A row of types, or of names: how many, and then a word each. A row of
+;; types is the one of its kind.
+(layout any-row [count i32])
+(var c-rows i32 0)                      ; every row of types, a vector
+
+(func (types-row [types i32] [count i32]) -> i32
+  (for (i 0 (vec-count c-rows))
+    (let ([r (vec-i32 c-rows i)])
+      (when (and (= (any-row.count r) count)
+                 (same-types? (+ r 4) types count))
+        (return r))))
+  (let ([r (mem-alloc c-who (+ 4 (shl count 2)))])
+    (set! (any-row.count r) count)
+    (memory.copy (+ r 4) types (shl count 2))
+    (vec-push-i32! c-rows r)
+    r))
+
 ;; Returns the one type that says these of what it counts or is at.
-(func (counted-of [layout i32] [word i32] [size i32] [how i32] [of i32]
-                  [memory i32])
+(func (counted-any [layout i32] [word i32] [size i32] [how i32] [of i32]
+                   [memory i32] [args i32] [var i32])
   -> i32
   (for (i 0 (vec-count c-nths))
     (let ([n (vec-i32 c-nths i)])
       (when (and (= (nth-what.layout n) layout) (= (nth-what.word n) word)
                  (= (nth-what.size n) size) (= (nth-what.how n) how)
-                 (= (nth-what.of n) of) (= (nth-what.memory n) memory))
+                 (= (nth-what.of n) of) (= (nth-what.memory n) memory)
+                 (= (nth-what.args n) args) (= (nth-what.var n) var))
         (return (bit-or n 4)))))
   (let ([n (mem-alloc c-who (size-of nth-what))])
     (when (bit-and n 7) (unreachable))
@@ -251,8 +286,36 @@
     (set! (nth-what.how n) how)
     (set! (nth-what.of n) of)
     (set! (nth-what.memory n) memory)
+    (set! (nth-what.args n) args)
+    (set! (nth-what.var n) var)
     (vec-push-i32! c-nths n)
     (bit-or n 4)))
+
+(func (counted-of [layout i32] [word i32] [size i32] [how i32] [of i32]
+                  [memory i32])
+  -> i32
+  (counted-any layout word size how of memory 0 0))
+
+;; Returns the type of a place of what `thing` is a place of, which is
+;; `how` it is said to be, in a memory or in the module's own.
+(func (at-like [thing i32] [how i32] [memory i32]) -> i32
+  (let ([n (bit-and thing -8)])
+    (counted-any (nth-what.layout n) (nth-what.word n) (nth-what.size n) how
+                 (nth-what.of n) memory (nth-what.args n) (nth-what.var n))))
+
+;; Returns the type of a place of what a name stands for, a type not
+;; yet said; and of a record of a layout with the types it is of.
+(func (at-any [atom i32] [maybe i32]) -> i32
+  (counted-any 0 0 0 (if maybe 2 1) 0 0 0 atom))
+
+(func (at-applied [layout i32] [args i32] [maybe i32]) -> i32
+  (counted-any layout 0 0 (if maybe 2 1) 0 0 args 0))
+
+(func (at-args [t i32]) -> i32
+  (nth-what.args (bit-and t -8)))
+
+(func (at-var [t i32]) -> i32
+  (nth-what.var (bit-and t -8)))
 
 ;; Returns the type of an index of a layout's records, or of what a
 ;; word names where the layout is 0.
@@ -269,30 +332,121 @@
 ;; Returns the type of a place of what t is a place of, that can't be
 ;; none; and that may be.
 (func (at-sure [t i32]) -> i32
-  (let ([n (bit-and t -8)])
-    (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 1
-                (nth-what.of n) (nth-what.memory n))))
+  (at-like t 1 (nth-what.memory (bit-and t -8))))
 
 (func (at-or-none [t i32]) -> i32
-  (let ([n (bit-and t -8)])
-    (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 2
-                (nth-what.of n) (nth-what.memory n))))
+  (at-like t 2 (nth-what.memory (bit-and t -8))))
 
 ;; Returns the type of a place of what t is a place of, in a memory:
 ;; (@ bird flock). A place there is never none.
 (func (at-in [t i32] [memory i32]) -> i32
-  (let ([n (bit-and t -8)])
-    (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 1
-                (nth-what.of n) memory)))
+  (at-like t 1 memory))
 
 ;; The memory that a place is in, if that is not the module's own; or
 ;; 0.
 (func (at-memory [t i32]) -> i32
   (nth-what.memory (bit-and t -8)))
 
+;; The names of types that are in scope and not known: those of the
+;; layout being defined, or of the function whose code is being made. A
+;; row of atoms, or 0. And those that are known, each with the thing it
+;; is, where a call is being written out: a list.
+(var any-names i32 0)
+(var any-env i32 0)
+(layout any-bound [next i32] [name i32] [thing i32])
+
+(func (any-names! [row i32])
+  (set! any-names row))
+
+(func (any-env! [env i32])
+  (set! any-env env))
+
+(func (any-named? [atom i32]) -> i32
+  (when any-names
+    (for (i 0 (any-row.count any-names))
+      (when (= (i32.load (+ any-names 4 (shl i 2))) atom) (return 1))))
+  0)
+
+;; Returns the thing that a name stands for in a list of those that are
+;; known, or 0.
+(func (any-bound-of [env i32] [name i32]) -> i32
+  (while env
+    (when (= (any-bound.name env) name) (return (any-bound.thing env)))
+    (set! env (any-bound.next env)))
+  0)
+
+(func (any-not-known [atom i32]) -> never
+  (oops (string-of (str (atom-str c-atoms atom)) " is any type here, and "
+                   "nothing is known of it: a function knows what it is "
+                   "where it is written out (func inline)")))
+
+;; Whether a type has a name in it that stands for a type; and whether
+;; it has this one.
+(func (names-any? [t i32] [atom i32]) -> i32
+  (cond
+    [(several? t)
+     (for (i 0 (several.count t))
+       (when (names-any? (i32.load (+ t 4 (shl i 2))) atom) (return 1)))
+     0]
+    [(not (at-type? t)) 0]
+    [(at-var t) (or (= atom 0) (= (at-var t) atom))]
+    [(at-args t)
+     (let ([args (at-args t)])
+       (for (i 0 (any-row.count args))
+         (when (names-any? (i32.load (+ args 4 (shl i 2))) atom)
+           (return 1))))
+     0]
+    [(at-inner t) (names-any? (at-inner t) atom)]
+    [else 0]))
+
+(func (any-in? [t i32]) -> i32
+  (names-any? t 0))
+
+;; A type with the things that its names stand for, as a list has them.
+;; The name of one that the list has none for is left in any-missed.
+(var any-missed i32 0)
+
+(func (any-missed! [atom i32])
+  (set! any-missed atom))
+
+(func (subst-any [t i32] [env i32]) -> i32
+  (cond
+    [(several? t)
+     (let ([count (several.count t)]
+           [types (mem-alloc c-who (shl count 2))])
+       (for (i 0 count)
+         (i32.store (+ types (shl i 2))
+                    (subst-any (i32.load (+ t 4 (shl i 2))) env)))
+       (several-of types count))]
+    [(not (at-type? t)) t]
+    [(at-var t)
+     (let ([thing (any-bound-of env (at-var t))]
+           [n (bit-and t -8)])
+       (cond
+         [thing (at-like thing (nth-what.how n) (nth-what.memory n))]
+         [else
+          (set! any-missed (at-var t))
+          t]))]
+    [(at-args t)
+     (let ([args (at-args t)]
+           [n (bit-and t -8)]
+           [count (any-row.count args)]
+           [types (mem-alloc c-who (shl count 2))])
+       (for (i 0 count)
+         (i32.store (+ types (shl i 2))
+                    (subst-any (i32.load (+ args 4 (shl i 2))) env)))
+       (counted-any (nth-what.layout n) 0 0 (nth-what.how n) 0
+                    (nth-what.memory n) (types-row types count) 0))]
+    [(at-inner t)
+     (let ([n (bit-and t -8)])
+       (counted-any 0 0 4 (nth-what.how n) (subst-any (at-inner t) env)
+                    (nth-what.memory n) 0 0))]
+    [else t]))
+
 ;; How many bytes what a place is of takes.
 (func (at-size [t i32]) -> i32
   (let ([n (bit-and t -8)])
+    (when (nth-what.var n) (any-not-known (nth-what.var n)))
     (if (nth-what.layout n)
         (layout-def.size (nth-what.layout n))
         (nth-what.size n))))
@@ -311,7 +465,9 @@
          (= (nth-what.word m) (nth-what.word n))
          (= (nth-what.size m) (nth-what.size n))
          (= (nth-what.of m) (nth-what.of n))
-         (= (nth-what.memory m) (nth-what.memory n)))))
+         (= (nth-what.memory m) (nth-what.memory n))
+         (= (nth-what.args m) (nth-what.args n))
+         (= (nth-what.var m) (nth-what.var n)))))
 
 ;; Whether a place is kept as the number of a word: in a shader's
 ;; memory, which is words, of a thing that is whole words. Any other
@@ -514,6 +670,24 @@
        (values one 1))]
     [else (values 0 0)]))
 
+;; What a place is of, as a message says it.
+(func (thing-name [t i32]) -> i32
+  (cond
+    [(at-inner t) (type-name (at-inner t))]
+    [(at-var t) (atom-str c-atoms (at-var t))]
+    [(at-args t)
+     (let ([out (text-new c-who)]
+           [args (at-args t)])
+       (text-byte! out #\()
+       (text-str! out (atom-str c-atoms (def.atom (nth-layout t))))
+       (for (i 0 (any-row.count args))
+         (text-byte! out 32)
+         (text-str! out (thing-name (i32.load (+ args 4 (shl i 2))))))
+       (text-byte! out #\))
+       (text->str c-who out))]
+    [(nth-layout t) (atom-str c-atoms (def.atom (nth-layout t)))]
+    [else (atom-str c-atoms (nth-word t))]))
+
 ;; Returns a type as a message says it.
 (func (type-name [t i32]) -> i32
   (case t
@@ -576,11 +750,7 @@
                      [(nth-type? t) "(nth "]
                      [(at-maybe? t) "(@? "]
                      [else "(@ "])
-                   (str (cond
-                          [(at-inner t) (type-name (at-inner t))]
-                          [(nth-layout t)
-                           (atom-str c-atoms (def.atom (nth-layout t)))]
-                          [else (atom-str c-atoms (nth-word t))]))
+                   (str (thing-name t))
                    (str (if (at-memory t) " " ""))
                    (str (if (at-memory t)
                             (atom-str c-atoms (def.atom (at-memory t)))
@@ -645,6 +815,9 @@
   (set! table-used 0)
   (set! c-severals (vec-new who 4))
   (set! c-nths (vec-new who 4))
+  (set! c-rows (vec-new who 4))
+  (set! any-names 0)
+  (set! any-env 0)
   (set! c-promised (vec-new who 4))
   (set! c-held (vec-new who (size-of held-range)))
   (set! c-sigrefs (vec-new who 4))
@@ -867,6 +1040,10 @@
                                         ; parameter, a word each, of the
                                         ; code as it was last made
   [refs (bytes vec-bytes)]              ; the definitions it names
+  [anys i32]                            ; the types that it is written
+                                        ; for any of, the names of its
+                                        ; (any T ...): a row of atoms;
+                                        ; or 0
   [slot i32]                            ; its place in the table of
                                         ; functions, if its value is
                                         ; taken; else 0
@@ -1043,7 +1220,10 @@
 ;; A layout: a record in memory, of so many bytes, at a multiple of so
 ;; many where it is a field of another; and the names of its fields'
 ;; operators, atoms, which go where its own name does.
-(def-record layout-def [size i32] [names (bytes vec-bytes)] [align i32])
+(def-record layout-def [size i32] [names (bytes vec-bytes)] [align i32]
+  [takes i32])                          ; the names in its head, of one
+                                        ; that takes types: a row of
+                                        ; atoms; or 0
 
 (func (layout-new [atom i32] [line i32]) -> i32
   (let ([l (def-new (size-of layout-def) def-layout atom line)])

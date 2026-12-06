@@ -92,7 +92,46 @@ On the branch `places`, each step a commit that the suite passes.
     ring, or less**: 6 bytes less in the heap, and 9 less where a
     voice is looked for. A module carries its variables' names, and
     with the heap's three new ones each is 5 to 14 bytes more.
-- **Found there**:
+- **Of the fifth ring**, a layout that takes types (8), in both
+  compilers and held to the same words by 24 parts of
+  `tests/mistakes.schwa`: a layout's head with type names; `(vec
+  shot)` wherever a thing is named, in a place's type, a buffer's, a
+  field's, and in `size-of`; `(any T ...)` first in a function's body,
+  the types found at each call from what it is given; T not known in
+  a function that is compiled once, and known in one that is written
+  out. And `vec` is written with it (`ggg/vec.schwa`, strict). Owed:
+  `map`, then `atoms` and `text`.
+  - **Its cost**: 8,039 bytes of the compiler, 2.5%: it is 331,227,
+    and was 323,188. It builds itself in 74 thousandths of a second,
+    which were 71. Every app and game is the module that it was, to
+    the byte, with the vector that they all have written again under
+    them.
+  - **Code that is not strict is as it was**, which was not settled:
+    it gives a vector's address as a number, T is then not said, and
+    what comes back of a T that nothing said is a number. So
+    `vec-at`, `vec-push!` and the rest keep their names and are given
+    types where they stand; none of their 1,300 calls changed.
+  - **What takes a type has a name of its own beside what takes a
+    size**, while both are called: `(vec-begin! v who)` beside
+    `(vec-init! v who size)`, and `(vec-of who shot)` beside `(vec-new
+    who size)`. Section 8 had the first by the old one's name.
+  - **A function for any type that is written out has no code of its
+    own**: its body needs its types, which only a call says. It is
+    not checked by itself, as a macro is not, and `(call f ...)` of it
+    is refused.
+  - **`held` is a name that libraries have**: a variable is called
+    that in the unit tests, in Tailwind and in the flock. A macro
+    that writes `held`, as `vec-ref` and `vec-add!` do, is refused
+    where its user has such a name, since a macro takes nothing of its
+    user's. The unit tests' variable has another name now; the word
+    is still open (5), and this is a reason to settle it.
+  - **`[x T]`, a parameter that is the thing itself**, is not built:
+    `vec-add!` and `vec-ref` are macros of `held`, which knows what a
+    place holds. Nothing has wanted it yet.
+  - An element is found by its size as the code runs, a multiply. A
+    function that is written out knows the size as the module is
+    built, and could shift: not done, and worth measuring.
+- **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
     handed bytes, and is refused. So an allocator returns a number
@@ -681,7 +720,7 @@ the library's.
 
 ```scheme
 (buffer c-libs (vec (@ lib)) 1)           ; a vector of places of libs
-(vec-init! c-libs who)                    ; an element's size is T's
+(vec-begin! c-libs who)                   ; an element's size is T's
 [types (vec wasm-type)]                   ; a field: a vector of records
 [uses (@? (vec (@ def)))]                 ; a vector's place, or none
 
@@ -729,8 +768,8 @@ no word of the language's.
   and `(held p)` are known there. Such a function is written out
   where it is called, as it always was, so nothing new is made for a
   type. `vec-push!`, which grows the vector, is compiled once;
-  `vec-init!`, `vec-ref` and `vec-add!` are inline ones around it,
-  and no size is said by hand.
+  `vec-begin!` is an inline one around `vec-init!`, and `vec-ref` and
+  `vec-add!` are macros of `held`: no size is said by hand.
 
 **What is refused**, so that it stays this small:
 
@@ -743,12 +782,11 @@ So the vectors' functions of the wishlist ("A function of several
 types": `dot2`, `dot3`, `dot4`) are not helped by it: they are other
 code for each type.
 
-**What it costs in the compilers** was not measured: type names in a
-layout's head and in a function's body, found at each call. It is to
-be weighed in the compiler's bytes and in the time of a build when it
-is built.
+**What it costs in the compilers**: 8,039 bytes of the one in schwa,
+2.5%, and three thousandths of a second of its 71 to build itself
+("What is built" has the rest).
 
-Open: the words `any`, `vec-ref`, `vec-add!`.
+Open: the words `any`, `vec-ref`, `vec-add!`, `vec-begin!`, `vec-of`.
 
 ## 9. No place
 

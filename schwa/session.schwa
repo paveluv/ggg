@@ -91,9 +91,12 @@
             [i (map-next (lib.defs (vec-i32 c-loaded k)) 0)])
         (while (>= i 0)
           (let ([d (map-value-at defs i)])
+            ;; but for one that is only written out where it is
+            ;; called, which has no code of its own, and is in no piece
             (when (and (= (def.kind d) def-fn)
                        (= (fn.module d) 0) (= (fn.empty d) 0)
-                       (= (fn.body-lib d) l))
+                       (= (fn.body-lib d) l)
+                       (not (only-written-out? d)))
               (vec-push-i32! fns d)))
           (set! i (map-next defs (+ i 1))))))
     (sort-by-seq! fns)
@@ -219,10 +222,12 @@
 ;; names of the session's, and are built again as its own are.
 (var fills i32 0)
 
-;; Whether a definition is a function that is built: one with code of
-;; its own, and not the host's.
+;; Whether a definition is a function that the session builds: one
+;; that has a body, and code of its own. One that is only written out
+;; where it is called has none, and no place.
 (func (built? [d i32]) -> i32
-  (and (= (def.kind d) def-fn) (= (fn.module d) 0) (= (fn.empty d) 0)))
+  (and (= (def.kind d) def-fn) (= (fn.module d) 0) (= (fn.empty d) 0)
+       (not (only-written-out? d))))
 
 ;; Refuses a function that names one the session doesn't have.
 (func (check-usable! [f i32])
@@ -354,6 +359,9 @@
           ;; it is built now: after all that the form defined
           (set! (def.built f) (next-seq!))
           (cond
+            ;; one that is only written out where it is called has no
+            ;; code of its own: it is kept, and is in no piece
+            [(only-written-out? f) (nop)]
             ;; one that is shader-only is kept, and is in no piece
             [(shader-only? f)
              (when noting (vec-push-i32! shaders-alone f))]

@@ -40,7 +40,8 @@
           form-type
           label type-of-name konst-instr attention-word
           attend-entry! at-thing data-place const-typed
-          report-places! places-reported))
+          report-places! places-reported applied-form?
+          only-written-out?))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -1496,7 +1497,7 @@
         [first (str-byte (instr-name op) 0)]
         [float (one-of (nth-word t) w-f32 w-f64)])
     (cond
-      [(nth-layout t) 0]
+      [(or (nth-layout t) (at-var t)) 0]
       [(at-inner t) (and (= size 4) (!= first #\f))]
       [(!= (at-size t) size) 0]
       [(= first #\f) float]
@@ -1627,6 +1628,7 @@
     (when (nth-layout t)
       (oops (string-of "held: " (str (type-name t)) " is a place of a "
                        "record, which is read by its fields")))
+    (when (at-var t) (any-not-known (at-var t)))
     (when (and (strict?) (at-maybe? t)) (not-for-at "held" t))
     (let ([(type load) (if (at-inner t)
                            (values (at-inner t) op-i32.load)
@@ -2242,6 +2244,89 @@
                                              (materialize n t-i32)))))))]
       [else n])))
 
+;;; A call of a function for any type. What each operand is says what
+;;; the names in its parameter's type stand for: a word holds the list
+;;; of them while the call's operands are worked out, and any-binding
+;;; is where the word is, or 0. A name is one thing in a call. To code
+;;; that is not strict, and gives a number where a place of some T is
+;;; wanted, the parameter is a number, and so is what the function
+;;; returns of a T that nothing said: the code is as it always was.
+
+(var any-binding i32 0)
+
+;; Notes what the names of a parameter's type stand for, of an operand's
+;; type.
+(func (match-any! [p i32] [a i32] [who i32])
+  (when (and (at-type? p) (at-type? a))
+    (cond
+      [(at-var p)
+       (let ([env (i32.load any-binding)]
+             [was (any-bound-of env (at-var p))]
+             [thing (at-like a 1 0)])
+         (cond
+           [(= was 0) (i32.store any-binding (bound env (at-var p) thing))]
+           [(!= was thing)
+            (oops (string-of (str who) ": "
+                             (str (atom-str c-atoms (at-var p))) " is "
+                             (str (thing-name was))
+                             " of one that it is given, and "
+                             (str (thing-name thing)) " of another"))]))]
+      [(and (at-args p) (at-args a) (= (nth-layout p) (nth-layout a)))
+       (let ([ps (at-args p)]
+             [as (at-args a)])
+         (for (i 0 (any-row.count ps))
+           (match-any! (i32.load (+ ps 4 (shl i 2)))
+                       (i32.load (+ as 4 (shl i 2))) who)))]
+      [(and (at-inner p) (at-inner a))
+       (match-any! (at-inner p) (at-inner a) who)])))
+
+;; A parameter's type with what its names stand for, once an operand of
+;; type `a` is given for it. A name that a number said nothing of is
+;; left in it: to code that is not strict the number is a place of
+;; that.
+(func (bound-type [p i32] [a i32] [who i32]) -> i32
+  (match-any! p a who)
+  (subst-any p (i32.load any-binding)))
+
+;; A type of the function's with what the call said: of a name that
+;; nothing said, a number to code that is not strict.
+(func (given-one [t i32] [who i32]) -> i32
+  (any-missed! 0)
+  (let ([given (subst-any t (i32.load any-binding))])
+    (cond
+      [(= any-missed 0) given]
+      [(strict?)
+       (oops (string-of (str who) ": nothing that it is given says what "
+                        (str (atom-str c-atoms any-missed)) " is"))]
+      [else t-i32])))
+
+(func (given-type [t i32] [who i32]) -> i32
+  (cond
+    [(= t 0) 0]
+    [(several? t)
+     (let ([(theirs count) (type-words t)]
+           [types (mem-alloc c-who (shl count 2))])
+       (for (i 0 count)
+         (i32.store (+ types (shl i 2))
+                    (given-one (i32.load (+ theirs (shl i 2))) who)))
+       (several-of types count))]
+    [else (given-one t who)]))
+
+;; Whether a function is one that is only written out where it is
+;; called: for any type, and defined with func inline. Its body knows
+;; its types, each call's own, so there is no code of it but there: it
+;; is not checked by itself, and not called.
+(func (only-written-out? [f i32]) -> i32
+  (and (fn.anys f) (fn.inline f)))
+
+;; A function for any type is no function of one: its value is not
+;; taken, and the host is not given it.
+(func (not-for-any! [f i32] [what i32])
+  (when (and (= (def.kind f) def-fn) (fn.anys f))
+    (oops (string-of (str (atom-str c-atoms (fn.atom f)))
+                     " is written for any type, and " (str what)
+                     ": a function of one type calls it"))))
+
 ;; Expands a call's operands against the types it takes, `count` of them
 ;; at `types`, a word each, and returns their row. An operand gives one
 ;; value, or if it has several, as a call of a function that returns
@@ -2269,15 +2354,31 @@
           (i32.store (+ types (shl at 2)) t-i32)
           (when (or (not (several? nt)) (strict?))
             (set! n (run-place n who))))
+        ;; of a function for any type: the operand says what the names
+        ;; in its parameter's type stand for
+        (when (and any-binding (not (several? nt)) (any-in? type))
+          (set! type (bound-type type nt who)))
         (cond
           [(not (several? nt))
            (set! (values first last)
                  (row-add! first last (co n type who)))
            (inc! at)]
           [else
-           (let ([(theirs many) (type-words nt)])
+           (let ([(theirs many) (type-words nt)]
+                 [wanted (+ types (shl at 2))])
              (when (> many (- count at)) (miscount who count 1))
-             (unless (types-fit? theirs (+ types (shl at 2)) many)
+             ;; several values, each for a parameter: of a function for
+             ;; any type, each says what the names of its type stand for
+             (when any-binding
+               (let ([given (mem-alloc c-who (shl many 2))])
+                 (for (k 0 many)
+                   (let ([p (word wanted k)])
+                     (i32.store (+ given (shl k 2))
+                                (if (any-in? p)
+                                    (bound-type p (word theirs k) who)
+                                    p))))
+                 (set! wanted given)))
+             (unless (types-fit? theirs wanted many)
                (oops (string-of (str who) " is given " (str (type-name nt))
                                 " where it takes other types")))
              (set! (values first last)
@@ -2871,6 +2972,40 @@
 
 ;; A layout's field: (name.field p) reads it, and with a value it is
 ;; written. A field that is bytes is their address.
+;; One more in a list of names that stand for types, each with the
+;; thing it is.
+(func (bound [env i32] [name i32] [thing i32]) -> i32
+  (let ([b (mem-alloc c-who (size-of any-bound))])
+    (set! (any-bound.next b) env)
+    (set! (any-bound.name b) name)
+    (set! (any-bound.thing b) thing)
+    b))
+
+;; What a field gives, of the record that it is read of, whose type t
+;; is: where the layout takes types, with those that the record's place
+;; says. Of a record that is given as a number, by code that is not
+;; strict, a field that would be a place of one of them is a number
+;; (`value`); and where a part of it is, is as it was written.
+(func (field-given [f i32] [t i32] [type i32] [value i32]) -> i32
+  (let ([l (field.layout f)]
+        [names (layout-def.takes l)])
+    (if (and names (any-in? type))
+        (let ([env 0]
+              [args (if (and (at-type? t) (= (nth-layout t) l))
+                        (at-args t)
+                        0)])
+          (when args
+            (for (i 0 (any-row.count names))
+              (set! env (bound env (i32.load (+ names 4 (shl i 2)))
+                               (i32.load (+ args 4 (shl i 2)))))))
+          (any-missed! 0)
+          (let ([given (subst-any type env)])
+            (cond
+              [(= any-missed 0) given]
+              [value t-i32]
+              [else type])))
+        type)))
+
 (func (ex-field [f i32] [args i32] [value i32] [vars i32]) -> i32
   (let ([who (atom-str c-atoms (field.atom f))]
         ;; a memory's name first, as an instruction that goes to memory
@@ -2894,7 +3029,10 @@
                [else
                 (when (and reported (= m 0) (not (at-type? (node.type at))))
                   (note-place! (form-car args) (field.layout f) 0))
-                (record-at at f m who)])])
+                (record-at at f m who)])]
+          ;; of a layout that takes types, with those of the record
+          [type (field-given f (node.type at) (field.type f) 1)]
+          [gives (field-given f (node.type at) (field.gives f) 0)])
       (cond
         [(= (field.load f) -1)
          (when value
@@ -2904,7 +3042,7 @@
            ;; kept as a word's number where it is of whole words in a
            ;; shader's, and else as a byte's
            [(and m (at-type? (node.type at)))
-            (let ([gives (at-in (field.gives f) m)]
+            (let ([gives (at-in gives m)]
                   [from (as-address at)])
               (as-place
                (cond
@@ -2923,18 +3061,18 @@
                                  (as-address at)
                                  at)
                              (node-whole (i64 (field.offset f))))])
-              (if (strict?) (as-place sum (field.gives f)) sum))]
+              (if (strict?) (as-place sum gives) sum))]
            ;; where the bytes are, or the record: a place to strict
            ;; code, and to other code the address that it always was
            [else
-            (node-of (if (and (strict?) (= m 0)) (field.gives f) t-i32)
+            (node-of (if (and (strict?) (= m 0)) gives t-i32)
                      (if (= (field.offset f) 0)
                          p
                          (op-on op-i32.add p
                                 (instr-with op-i32.const
                                             (i64 (field.offset f))))))])]
         [value
-         (let ([v (ex value vars (field.type f))]
+         (let ([v (ex value vars type)]
                [bits (case (field.store f)
                        [(op-i32.store8) 8]
                        [(op-i32.store16) 16]
@@ -2948,7 +3086,7 @@
              (wont-fit (node.value v)
                        (string-of (str who) ", a field of " (int bits)
                                   " bits")))
-           (set! i (op-on (field.store f) p (co v (field.type f) who)))
+           (set! i (op-on (field.store f) p (co v type who)))
            (set! (instr.a i) (i64 (field.offset f)))
            (set! (instr.b i) (i64 (instr-align (field.store f))))
            (in-memory! i m)
@@ -2958,7 +3096,7 @@
            (set! (instr.a i) (i64 (field.offset f)))
            (set! (instr.b i) (i64 (instr-align (field.load f))))
            (in-memory! i m)
-           (node-of (field.type f) i))]))))
+           (node-of type i))]))))
 
 ;;; ---------------------------------------------------------------- forms
 
@@ -3088,6 +3226,48 @@
       (oops (string-of "a place is in a memory whose addresses are i32")))
     (at-in t m)))
 
+;; The layout that a form names, or 0: the one being defined by its own
+;; name, before it has it.
+(func (layout-of-name [id i32]) -> i32
+  (if (form-id? id)
+      (if (and layout-in-hand (= (form-atom id) (def.atom layout-in-hand)))
+          layout-in-hand
+          (let ([d (lookup id)])
+            (if (and d (= (def.kind d) def-layout)) d 0)))
+      0))
+
+;; Whether a form is a layout that takes types with types after it,
+;; (vec shot).
+(func (applied-form? [what i32]) -> i32
+  (if (and (= (form-kind what) kind-pair) (form-list? what))
+      (let ([d (layout-of-name (form-car what))])
+        (and d (!= (layout-def.takes d) 0)))
+      0))
+
+(func (takes-types [d i32]) -> never
+  (let ([out (text-new c-who)]
+        [names (layout-def.takes d)])
+    (text-str! out (atom-str c-atoms (def.atom d)))
+    (text-str! out " is a layout that takes types: it is (")
+    (text-str! out (atom-str c-atoms (def.atom d)))
+    (for (i 0 (any-row.count names))
+      (text-byte! out 32)
+      (text-str! out (atom-str c-atoms (i32.load (+ names 4 (shl i 2))))))
+    (text-byte! out #\))
+    (oops (text->str c-who out))))
+
+;; Returns the thing that such a form names: the type of a place of it.
+(func (applied-thing [what i32]) -> i32
+  (let ([d (layout-of-name (form-car what))]
+        [count (any-row.count (layout-def.takes d))]
+        [types (mem-alloc c-who (shl count 2))]
+        [rest (form-cdr what)])
+    (unless (= (form-length rest) count) (takes-types d))
+    (for (i 0 count)
+      (i32.store (+ types (shl i 2)) (at-thing (form-car rest) 0))
+      (set! rest (form-cdr rest)))
+    (at-applied d (types-row types count) 0)))
+
 ;; Returns the type of a place of what a form names, which may be none
 ;; if `maybe`: a layout, what a field of a layout can be, or a place's
 ;; type.
@@ -3106,14 +3286,23 @@
           (set! inner (alias-def.type d))))
       (when (and inner (at-type? inner))
         (return (at-of 0 0 4 inner maybe))))
+    ;; a layout that takes types, with the types it is of
+    (when (applied-form? what)
+      (return (at-like (applied-thing what) (if maybe 2 1) 0)))
     (unless (form-id? what)
       (oops (string-of "a place's type is (@ type): (@ f32), (@ shot) of "
                        "a layout, or a place of a place")))
+    ;; a name that stands for a type: known, or not yet
+    (let ([thing (any-bound-of any-env (form-atom what))])
+      (when thing (return (at-like thing (if maybe 2 1) 0))))
+    (when (any-named? (form-atom what))
+      (return (at-any (form-atom what) maybe)))
     ;; of the layout that is being defined, by its name
     (when (and layout-in-hand
                (= (form-atom what) (def.atom layout-in-hand)))
       (set! d layout-in-hand))
     (when (and d (= (def.kind d) def-layout))
+      (when (layout-def.takes d) (takes-types d))
       (return (at-of d 0 0 0 maybe)))
     (let ([(word size) (field-word what d)])
       (unless size
@@ -5305,7 +5494,8 @@
               (place-at (if (and (lit? at) (not (strict?)))
                             at
                             (node-of t-i32 (record-at at d 0 who)))
-                        (i64 (field.offset d)) (field.gives d))))]
+                        (i64 (field.offset d))
+                        (field-given d (node.type at) (field.gives d) 0))))]
           ;; a load: its address, and its offset if it has one
           [(and (= d 0) (>= op 0) (= (instr-shape op) shape-memarg))
            (while (and args (form-id? (form-car args))
@@ -5463,6 +5653,7 @@
       (oops (string-of (str (name-of kind)) " is not a signature")))
     (unless (and f (= (def.kind f) def-fn))
       (oops (string-of (str (name-of name)) " is not a function")))
+    (not-for-any! f "its value is not taken")
     (unless (and (= (fn.params f) (sig.params s))
                  (same-types? (fn.param-types f) (sig.param-types s)
                               (fn.params f))
@@ -6022,6 +6213,14 @@
   (let ([who (atom-str c-atoms (fn.atom f))]
         [result (fn.result f)]
         [params (fn.params f)]
+        ;; of a function for any type: its parameters' types and what
+        ;; it returns with the types that the call says, and what its
+        ;; names of types stand for
+        [types (fn.param-types f)]
+        [was-binding any-binding]
+        [cell (if (fn.anys f) (mem-alloc c-who 4) 0)]
+        [was-names any-names]
+        [was-env any-env]
         [locals (mem-alloc c-who (max 4 (shl (fn.params f) 2)))]
         [borrowed (mem-alloc c-who (max 4 (shl (fn.params f) 2)))]
         [inner 0]
@@ -6031,9 +6230,22 @@
     (memory.fill borrowed 0 (shl params 2))
     ;; the operands, in the caller's code, all of them first; and then
     ;; a variable for each, which is all that the body sees
+    (when cell (i32.store cell 0))
+    (set! any-binding cell)
     (let ([since set-clock]
           [(row row-end) (ex-args who args (fn.param-types f) params vars)]
           [forms 0])
+      ;; a name that a number said nothing of, from code that is not
+      ;; strict, is as little known in the body as in a function that
+      ;; is compiled once
+      (when cell
+        (set! types (mem-alloc c-who (max 4 (shl params 2))))
+        (for (k 0 params)
+          (i32.store (+ types (shl k 2))
+                     (subst-any (word (fn.param-types f) k)
+                                (i32.load cell))))
+        (set! result (given-type result who)))
+      (set! any-binding was-binding)
       (let ([i row])
         (while i
           (inc! forms)
@@ -6047,7 +6259,7 @@
            (for (k 0 params)
              (let ([next (instr.next i)]
                    [name (word (fn.param-names f) k)]
-                   [type (word (fn.param-types f) k)]
+                   [type (word types k)]
                    [(how theirs) (borrows? i since locals borrowed k)]
                    [local (if how theirs (new-local! name type))])
                (set! (instr.next i) 0)
@@ -6062,7 +6274,7 @@
         [else
          (for (k 0 params)
            (let ([name (word (fn.param-names f) k)]
-                 [type (word (fn.param-types f) k)]
+                 [type (word types k)]
                  [local (new-local! name type)])
              (i32.store (+ locals (shl k 2)) local)
              (set! inner (bind inner name local type))))
@@ -6094,9 +6306,15 @@
       (set! exit-label l)
       (set! exit-fn f)
       (in-code! (fn.body-lib f))
+      (any-env! (if cell (i32.load cell) 0))
+      (any-names! (fn.anys f))
+      (set! any-binding 0)
       (let ([lent (forms-lent!)]
             [body (materialize (ex-body (fn.body f) inner want) want)])
         (forms-own! lent)
+        (any-env! was-env)
+        (any-names! was-names)
+        (set! any-binding was-binding)
         (set! inlining (written.next mark))
         (set! labels was-labels)
         (set! exit-label was-label)
@@ -6136,7 +6354,7 @@
             (when (= (word borrowed k) 2)
               (let ([from (word locals k)]
                     [to (new-local! (word (fn.param-names f) k)
-                                    (word (fn.param-types f) k))])
+                                    (word types k))])
                 (mend-row! a from to)
                 (set! (values first last)
                       (row-add! first last
@@ -6204,14 +6422,25 @@
         ;; one of the GPU's own that goes to a memory takes the memory's
         ;; name first, as an instruction that goes to memory does
         [m (if (and (fn.gpu f) args) (memory-named (form-car args) vars) 0)])
+    (when (only-written-out? f)
+      (oops (string-of (str who) " is written out where it is called, with "
+                       "the types that each call says, and is not called "
+                       "otherwise")))
     (ref! f)
     (when m
       (in-memory! call m)
       (set! args (form-cdr args)))
-    (let ([(first last) (ex-args who args (fn.param-types f) (fn.params f)
-                                 vars)])
-      (set! (instr.args call) first))
-    (node-of (if (fn.result f) (fn.result f) t-void) call)))
+    ;; of a function for any type: what it is given says the types
+    (let ([was any-binding]
+          [cell (if (fn.anys f) (mem-alloc c-who 4) 0)])
+      (when cell (i32.store cell 0))
+      (set! any-binding cell)
+      (let ([(first last) (ex-args who args (fn.param-types f) (fn.params f)
+                                   vars)])
+        (set! (instr.args call) first))
+      (let ([result (if cell (given-type (fn.result f) who) (fn.result f))])
+        (set! any-binding was)
+        (node-of (if result result t-void) call)))))
 
 ;; A form that begins with a name, or with a type. A macro's use is what
 ;; it stands for, and is expanded here: a macro in a macro in a macro
@@ -6391,6 +6620,13 @@
          (let ([of (if (form-cdr form) (form-car (form-cdr form)) 0)]
                [d (if (form-id? of) (lookup of) 0)])
            (cond
+             ;; of a layout with its types, and of a name that stands
+             ;; for one
+             [(and of (or (applied-form? of)
+                          (and (form-id? of)
+                               (or (any-bound-of any-env (form-atom of))
+                                   (any-named? (form-atom of))))))
+              (node-whole (i64 (at-size (at-thing of 0))))]
              [(and d (= (def.kind d) def-layout))
               (node-whole (i64 (layout-def.size d)))]
              ;; and of data, its bytes
@@ -6435,6 +6671,11 @@
               (ex-sure (form-cdr form) vars)]
              [(= (form-atom head) w-if-some)
               (ex-if-some form vars hint)]
+             ;; (any T ...) is no form of the code: it is read where a
+             ;; function is defined, first in its body
+             [(= (form-atom head) w-any)
+              (oops (string-of "(any T ...) is first in the body of a "
+                               "function that func defines"))]
              [(< op 0)
               (oops (string-of (str (name-of head)) " is not defined"))]
              [(= (instr-shape op) shape-memarg)
@@ -6645,6 +6886,10 @@
 ;;; ---------------------------------------------------------------- functions
 
 (func (expand-fn! [f i32])
+  ;; one that is only written out has no code of its own
+  (when (only-written-out? f)
+    (set! (fn.expanded f) 1)
+    (return))
   (unless (fn.expanded f)
     (set! (fn.expanded f) 1)
     ;; what its code is fit for is found again of the new code
@@ -6663,8 +6908,14 @@
           [was-code code-lib]
           [was-checks checks]
           [was-uses (uses-into! (def.uses f))]
+          [was-names any-names]
+          [was-env any-env]
+          [was-binding any-binding]
           [vars 0])
       (in-fn! f)
+      (any-names! (fn.anys f))
+      (any-env! 0)
+      (set! any-binding 0)
       (set! (fn.param-sets f) (mem-alloc c-who (max 4 (shl (fn.params f) 2))))
       (memory.fill (fn.param-sets f) 0 (shl (fn.params f) 2))
       (set! checks 0)
@@ -6704,5 +6955,8 @@
       (set! exit-fn was-exit)
       (in-code! was-code)
       (set! checks was-checks)
+      (any-names! was-names)
+      (any-env! was-env)
+      (set! any-binding was-binding)
       (drop (uses-into! was-uses))
       (in-fn! was))))

@@ -278,9 +278,24 @@ No collector. Three kinds, cheapest first:
   `(@ shot)`; `(mem-new who shot 64)` the place of the first of 64.
   `(frame-new shot)` is the same of the frame's memory.
 
-Collections, each told who gives its memory: `vec` (`vec-new who
-size`, `vec-push!`, `vec-at`, `vec-i32`), `map` (i32 to i32), `text`
-(a string that grows), `atoms` (names as numbers).
+Collections, each told who gives its memory: `vec`, `map` (i32 to
+i32), `text` (a string that grows), `atoms` (names as numbers).
+
+A vector says what it holds, `(vec shot)`, `(vec i32)`, `(vec (@
+shot))`, and what comes out of it is a place of that:
+
+```scheme
+(layout game [shots (vec shot)] [foes (@? (vec (@ foe)))])
+(vec-begin! (game.shots g) who)      ; a field or a buffer made empty
+(vec-of who (@ foe))                 ; a new one: an (@ (vec (@ foe)))
+(vec-push! v) (vec-at v i)           ; an (@ shot), for its fields
+(vec-add! foes e) (vec-ref foes i)   ; a number or a place, itself
+(vec-count v) (vec-pop! v) (vec-shorten! v n) (vec-free! v)
+```
+
+Code that is not strict gives a vector's address as a number and says
+the size itself, as all code did: `(vec-new who 12)`, `(vec-init! v
+who 12)`, `(vec-i32 v i)`, `(vec-push-i32! v x)`.
 
 **Places.** An address may say what is there. `(@ shot)` is the type
 of a place of a `shot`, a layout's record; `(@ f32)` of a float, or of
@@ -305,6 +320,12 @@ to WebAssembly, and costs nothing as the code runs.
 (memory.copy p q n) (memory.fill p 0 n)   ; places of anything; n bytes
 (mem-new who shot) (mem-new who shot 64)  ; memory for one, or for 64
 
+(layout (row T) [data (@? T)] [count i32])   ; a layout that takes types
+(@ (row shot))                       ; a place of a row of shots
+(func (row-first [r (@ (row T))]) -> (@? T)  ; a function for any type
+  (any T)
+  (row.data r))
+
 none                                 ; no place
 (when-some (s (find i)) ...)         ; s is an (@ shot) in the body
 (if-some (s m) (then ...) (else ...))
@@ -314,6 +335,25 @@ none                                 ; no place
 (each (s shots 128) ...)             ; s is each of 128 shots in turn
 ```
 
+- **A layout may take types, and a function be written for any.**
+  A layout's head names them, `(layout (row T) ...)`, and a field has
+  one only behind a place, `[data (@? T)]`: the record is the same
+  bytes whatever T is. `(row shot)` is then what a place may be of, a
+  buffer hold, or a field be; `row` alone is none, but `(size-of row)`
+  is its size. A function says `(any T ...)` first in its body, and
+  each T is in some parameter's type: what a call gives it says what T
+  is there, and what comes back is of that. Nothing is made for a
+  type:
+  - a function that is compiled once knows nothing of T. It can pass a
+    place of one on, compare it, cast it and say its address; `held`,
+    `+` and `(size-of T)` are refused;
+  - a `func inline` knows T at each call, and all of those work. It
+    has no code but where it is called: its value can't be taken, and
+    `(call f ...)` of it is refused.
+  To code that is not strict, which gives a number where a `(@ (row
+  T))` is wanted, T is not said and what comes back of it is a number,
+  as it was. A macro that writes `held`, as `vec-ref` does, is not for
+  a library that has something of its own named `held`.
 - **A form that names a place costs what its test does.** `if-some`
   is the compiler's own and the three beside it are made of it. Of a
   variable `m`, `(when-some (s m) ...)` copies nothing: `s` is `m`

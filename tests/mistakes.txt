@@ -628,3 +628,66 @@ taken
 taken
 > nor what a let leaves, whose variable is another's name
 taken
+> strict: what a layout of types and a function for any do is taken
+taken
+> strict: a row of shots read as foes
+line 10: f: foe.hp is of a record of foe, and is given (@ shot)
+  in (foe.hp (row-at shots 1))
+> strict: a foe put in a row of shots
+line 10: f: row-put!: T is shot of one that it is given, and foe of another
+  in (row-put! shots e)
+> strict: a row of shots where one of foes is wanted
+line 7: f: g wants (@ (row foe)), has (@ (row shot))
+  in (g r)
+> strict: a field of a row of shots given a foe
+line 6: f: row.data wants (@? shot), has (@ foe)
+  in (set! (row.data r) e)
+> strict: the size of any type, in a function that is compiled once
+line 6: f: T is any type here, and nothing is known of it: a function knows
+what it is where it is written out (func inline)
+  in (size-of T)
+> strict: a place of any type moved on
+line 6: f: T is any type here, and nothing is known of it: a function knows
+what it is where it is written out (func inline)
+  in (+ (sure (row.data r)) 1)
+> strict: what a place of any type holds
+line 6: f: T is any type here, and nothing is known of it: a function knows
+what it is where it is written out (func inline)
+  in (held (sure (row.data r)))
+> strict: one name for two types
+line 8: f: same?: T is shot of one that it is given, and foe of another
+  in (same? s e)
+> strict: a number given for a place of any type
+line 7: f: row-count wants (@ (row T)), has i32
+  in (row-count n)
+> a number given for a row by code that is not strict
+taken
+> a layout that takes types, named with none
+line 4: row is a layout that takes types: it is (row T)
+> a layout that takes one type, given two
+line 5: row is a layout that takes types: it is (row T)
+> a field that is the thing itself, of a type of the layout's head
+line 3: T is a type of the layout's head, and a field holds a place of one: (@
+T)
+> a layout's head that names a type twice
+line 3: a layout's head names T twice
+> a layout's head that is no name
+line 3: a layout's head is its name, or (name T ...) of one that takes types
+> any that names a type no parameter has
+line 4: f: U is in no parameter's type, and so nothing that the function is
+given says what it is
+> any that names nothing
+line 3: it is (any T ...), first in a function's body: the types that it is
+written for any of
+> any that is not first in a function's body
+line 6: f: (any T ...) is first in the body of a function that func defines
+  in (any T)
+> the value of a function for any type
+line 8: f: row-count is written for any type, and its value is not taken: a
+function of one type calls it
+  in (function counter row-count)
+> a type of a call that nothing says, in a function that is written out
+line 7: f: T is any type here, and nothing is known of it: a function knows
+what it is where it is written out (func inline)
+  in (size-of T)
+  in (set! (row.size r) (size-of T))
