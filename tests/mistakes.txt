@@ -620,3 +620,11 @@ line 3: it is (layout name [field type] ...)
 line 3: it is (struct name [field type] ...)
 > a function of no name
 line 3: (func) has no (name [parameter type] ...)
+> a number that a parameter borrows is no number written out there
+taken
+> nor is it a place that is known as the module is built
+taken
+> and what a call leaves is no place that is known then
+taken
+> nor what a let leaves, whose variable is another's name
+taken

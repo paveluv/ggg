@@ -1,0 +1,380 @@
+;;; tests/compile/borrowed.schwa — what a call that is written out
+;;; costs, and a let's variable that is another's name. An operand that
+;;; reads a variable, or is a number written out, is given no variable
+;;; of its own: the parameter borrows it, and the call is the bytes of
+;;; its body. Where that would not be the same program the operand is
+;;; copied as it was: the body sets its parameter, a later operand sets
+;;; the variable, two parameters would have one variable, or the number
+;;; is fewer bytes in a variable. And [b a] in a let makes no variable
+;;; while neither is set.
+;;;
+;;; Each function here that calls, or names a variable again, is beside
+;;; one named for it, -by-hand, which says the same without, and the two
+;;; must be the same bytes (tests/borrowed.mjs); the rest is for the
+;;; compiler in schwa to build as the compiler that Chez runs does. By
+;;; hand a copy is a variable with no first value, and then a set!.
+
+(module (tests compile borrowed))
+
+;; The place that a run of n pages ends at: the helper that was 11
+;; bytes more at each call than its body.
+(func inline (run-end [run i32] [n i32]) -> i32
+  (+ run (shl n 16)))
+
+(func (end-of [a i32] [b i32]) -> i32
+  (run-end a b))
+
+(func (end-of-by-hand [a i32] [b i32]) -> i32
+  (+ a (shl b 16)))
+
+;; a number written out is written where the body reads it
+(func inline (scaled [x i32] [by i32]) -> i32
+  (* x by))
+
+(func (tripled [a i32]) -> i32
+  (scaled a 3))
+
+(func (tripled-by-hand [a i32]) -> i32
+  (* a 3))
+
+;; a call in a call, of the first's parameters
+(func inline (ends-apart [run i32] [n i32] [by i32]) -> i32
+  (- (run-end run n) (scaled run by)))
+
+(func (apart [a i32] [b i32]) -> i32
+  (ends-apart a b 2))
+
+(func (apart-by-hand [a i32] [b i32]) -> i32
+  (- (+ a (shl b 16)) (* a 2)))
+
+;; a float is five bytes: read twice it is written twice, and read three
+;; times it is in a variable, which is fewer
+(func inline (twice-in [x f32] [k f32]) -> f32
+  (+ (* x k) k))
+
+(func inline (thrice-in [x f32] [k f32]) -> f32
+  (+ (* x k) (* k k)))
+
+(func (two-reads [a f32]) -> f32
+  (twice-in a 1.5))
+
+(func (two-reads-by-hand [a f32]) -> f32
+  (+ (* a 1.5) 1.5))
+
+(func (three-reads [a f32]) -> f32
+  (thrice-in a 1.5))
+
+(func (three-reads-by-hand [a f32]) -> f32
+  (let ([k 1.5])
+    (+ (* a k) (* k k))))
+
+;; one variable for two parameters: the second has its own
+(func (end-of-itself [a i32]) -> i32
+  (run-end a a))
+
+(func (end-of-itself-by-hand [a i32]) -> i32
+  (let ([n i32])
+    (set! n a)
+    (+ a (shl n 16))))
+
+;; a later operand sets the variable that an earlier one read
+(func (end-of-set [a i32]) -> i32
+  (run-end a (local.tee a 7)))
+
+(func (end-of-set-by-hand [a i32]) -> i32
+  (let ([run i32]
+        [n i32])
+    (set! run a)
+    (set! n (local.tee a 7))
+    (+ run (shl n 16))))
+
+;; the body sets its parameter: the caller's variable is as it was
+(func inline (rounded-up [n i32]) -> i32
+  (while (bit-and n 7)
+    (inc! n))
+  n)
+
+(func (rounded [a i32]) -> i32
+  (+ (rounded-up a) a))
+
+(func (rounded-by-hand [a i32]) -> i32
+  (+ (let ([n i32])
+       (set! n a)
+       (while (bit-and n 7)
+         (inc! n))
+       n)
+     a))
+
+;; and a number that it sets
+(func (rounded-nine) -> i32
+  (rounded-up 9))
+
+(func (rounded-nine-by-hand) -> i32
+  (let ([n 9])
+    (while (bit-and n 7)
+      (inc! n))
+    n))
+
+;; A let's variable that is another's name makes none
+(func (renamed [a i32]) -> i32
+  (let ([b a]
+        [c i32 a])
+    (+ b (* c b))))
+
+(func (renamed-by-hand [a i32]) -> i32
+  (+ a (* a a)))
+
+;; as where a loop counts up to a variable
+(func (counted [n i32]) -> i32
+  (let ([sum 0])
+    (for (i 0 n)
+      (inc! sum i))
+    sum))
+
+(func (counted-by-hand [n i32]) -> i32
+  (let ([sum 0]
+        [i i32 0])
+    (block out
+      (loop top
+        (br_if out (>= i n))
+        (inc! sum i)
+        (set! i (+ i 1))
+        (br top)))
+    sum))
+
+;; and to a call that is written out it is the variable that it names
+(func (renamed-end [a i32] [b i32]) -> i32
+  (let ([run a]
+        [n b])
+    (run-end run n)))
+
+(func (renamed-end-by-hand [a i32] [b i32]) -> i32
+  (+ a (shl b 16)))
+
+;; it is set: it has its own variable, from where it was bound
+(func (renamed-and-set [a i32]) -> i32
+  (let ([b a])
+    (inc! b)
+    (+ a b)))
+
+(func (renamed-and-set-by-hand [a i32]) -> i32
+  (let ([b i32])
+    (set! b a)
+    (inc! b)
+    (+ a b)))
+
+;; the variable that it names is set: the same
+(func (renamed-of-set [a i32]) -> i32
+  (let ([b a])
+    (inc! a)
+    (+ a b)))
+
+(func (renamed-of-set-by-hand [a i32]) -> i32
+  (let ([b i32])
+    (set! b a)
+    (inc! a)
+    (+ a b)))
+
+;; a loop's end is worked out once, whatever its forms set
+(func (counted-down [n i32]) -> i32
+  (let ([sum 0])
+    (for (i 0 n)
+      (dec! n)
+      (inc! sum i))
+    (+ sum n)))
+
+(func (counted-down-by-hand [n i32]) -> i32
+  (let ([sum 0]
+        [i i32 0]
+        [end i32])
+    (set! end n)
+    (block out
+      (loop top
+        (br_if out (>= i end))
+        (dec! n)
+        (inc! sum i)
+        (set! i (+ i 1))
+        (br top)))
+    (+ sum n)))
+
+;; For the two compilers to build alike, and no more.
+
+;; names of names, set here and there
+(func (names [a i32] [b i32]) -> i32
+  (let ([c a]
+        [d c]
+        [e b])
+    (let ([f e]
+          [g a])
+      (when (> a 3)
+        (set! e (+ e 1)))
+      (set! g (+ g d))
+      (+ c d e f g a b))))
+
+;; a variable that is bound again each time round
+(func (rebound [a i32]) -> i32
+  (let ([sum 0])
+    (while (< a 20)
+      (let ([was a])
+        (set! a (+ a 3))
+        (inc! sum (- a was))
+        (inc! sum was)))
+    sum))
+
+;; a let's variable given to calls: one that sets its parameter, one
+;; whose later operand sets the variable, and one whose sets the name
+(func (given [a i32]) -> i32
+  (let ([b a]
+        [c a])
+    (+ (rounded-up b)
+       (tens-and-ones b (local.tee a 7))
+       (tens-and-ones c (local.tee c 9))
+       a b c)))
+
+;; what a let leaves is its variable, and the let is over
+(func (left [a i32]) -> i32
+  (tens-and-ones (let ([b a]) b) (local.tee a 7)))
+
+;; in a function that is written out: of its parameter, and of its own
+(func inline (within [p i32] [q i32]) -> i32
+  (let ([was p]
+        [t (+ q 1)])
+    (let ([u t])
+      (set! p (+ p u))
+      (inc! t)
+      (+ was p u t))))
+
+(func (inside [a i32]) -> i32
+  (+ (within a a) (within 4 a) a))
+
+;; a loop that begins at a variable sets its own
+(func (from-to [from i32] [to i32]) -> i32
+  (let ([sum 0])
+    (for (i from to)
+      (inc! sum i))
+    (+ sum from)))
+
+;; a parameter that is passed on, to a function that sets it
+(func inline (both-rounded [from i32] [by i32]) -> i32
+  (+ (rounded-up from) (rounded-up by) from by))
+
+(func (passed-on [a i32]) -> i32
+  (+ (both-rounded a 9) (both-rounded 3 a) a))
+
+;; a call in it reads its parameter and then sets it: the first operand
+;; is what the parameter was, a number or a variable
+(func inline (tens-and-ones [a i32] [b i32]) -> i32
+  (+ (* a 10) b))
+
+(func inline (twisted [p i32]) -> i32
+  (tens-and-ones p (local.tee p 7)))
+
+(func (twists [a i32]) -> i32
+  (+ (twisted 5) (twisted a)))
+
+;; one that calls itself last sets its parameters as it goes round
+(func inline (sum-down [n i32] [sum i64]) -> i64
+  (if n
+      (return_call sum-down (- n 1) (+ sum (i64 n)))
+      sum))
+
+(func (summed [a i32]) -> i64
+  (+ (sum-down a 0) (i64 a)))
+
+;; two that are mended, and one between them that is not
+(func inline (stepped [a i32] [b i32] [c i32]) -> i32
+  (inc! a b)
+  (inc! c a)
+  (+ a b c))
+
+(func (steps [x i32] [y i32] [z i32]) -> i32
+  (+ (stepped x y z) (stepped 1 y 2) x y z))
+
+;; a number that comes out of one call goes into another, which sets it
+(func inline (the-same [x i32]) -> i32
+  x)
+
+(func (out-and-in) -> i32
+  (+ (rounded-up (the-same 5)) (scaled (the-same 4) (the-same 4))))
+
+;; what a call leaves, or a let, is worked out where it stands: before
+;; the operand after it, which here sets the variable
+(func (in-order [a i32]) -> i32
+  (+ (min (the-same a) (local.tee a 9))
+     (min (let ([c a]) c) (local.tee a 20))
+     (min (the-same 4) a)))
+
+;; what is read with no call is known, and a parameter's number is not:
+;; the test is made as the code runs
+(func inline (chosen [which i32] [a i32] [b i32]) -> i32
+  (if which a b))
+
+(func (chooses [a i32] [b i32]) -> i32
+  (+ (chosen 1 a b) (chosen 0 a 70000)))
+
+;; a variable that is read as a test names it, and what sets the name
+;; there sets the parameter
+(layout cell [value i32] [next (@? cell)])
+
+(func inline (next-value [at (@? cell)]) -> i32
+  (if-some (c at)
+    (then (set! c (sure (cell.next c)))
+          (cell.value at))
+    (else 0)))
+
+(func (after [at (@? cell)]) -> i32
+  (+ (next-value at) (next-value at)))
+
+;; and a place that is tested by its let's name
+(func (named-cell [at (@? cell)]) -> i32
+  (let ([m at])
+    (if-some (c m)
+      (then (set! c (sure (cell.next c)))
+            (+ (cell.value m) (if (= m at) 100 0)))
+      (else 0))))
+
+(expose "end-of" end-of)
+(expose "end-of-by-hand" end-of-by-hand)
+(expose "tripled" tripled)
+(expose "tripled-by-hand" tripled-by-hand)
+(expose "apart" apart)
+(expose "apart-by-hand" apart-by-hand)
+(expose "two-reads" two-reads)
+(expose "two-reads-by-hand" two-reads-by-hand)
+(expose "three-reads" three-reads)
+(expose "three-reads-by-hand" three-reads-by-hand)
+(expose "end-of-itself" end-of-itself)
+(expose "end-of-itself-by-hand" end-of-itself-by-hand)
+(expose "end-of-set" end-of-set)
+(expose "end-of-set-by-hand" end-of-set-by-hand)
+(expose "rounded" rounded)
+(expose "rounded-by-hand" rounded-by-hand)
+(expose "rounded-nine" rounded-nine)
+(expose "rounded-nine-by-hand" rounded-nine-by-hand)
+(expose "renamed" renamed)
+(expose "renamed-by-hand" renamed-by-hand)
+(expose "counted" counted)
+(expose "counted-by-hand" counted-by-hand)
+(expose "renamed-end" renamed-end)
+(expose "renamed-end-by-hand" renamed-end-by-hand)
+(expose "renamed-and-set" renamed-and-set)
+(expose "renamed-and-set-by-hand" renamed-and-set-by-hand)
+(expose "renamed-of-set" renamed-of-set)
+(expose "renamed-of-set-by-hand" renamed-of-set-by-hand)
+(expose "counted-down" counted-down)
+(expose "counted-down-by-hand" counted-down-by-hand)
+(expose "names" names)
+(expose "rebound" rebound)
+(expose "given" given)
+(expose "left" left)
+(expose "inside" inside)
+(expose "from-to" from-to)
+(expose "named-cell" named-cell)
+(expose "passed-on" passed-on)
+(expose "in-order" in-order)
+(expose "twists" twists)
+(expose "summed" summed)
+(expose "steps" steps)
+(expose "out-and-in" out-and-in)
+(expose "chooses" chooses)
+(expose "after" after)

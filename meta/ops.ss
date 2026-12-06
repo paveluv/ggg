@@ -203,7 +203,8 @@
       (if (simple? w)
           (values '() w)
           (let ([name (new-local! who t)])
-            (values `((local.set ,name ,w)) `(local.get ,name))))))
+            (values `((local.set ,(set-of! name) ,w))
+                    `(local.get ,name))))))
   (let*-values ([(set-a a) (once a)]
                 [(set-b b) (once b)])
     (make-node `(%seq ,@set-a ,@set-b
@@ -271,7 +272,9 @@
                [name (and (not (simple? w)) (new-local! 'abs t))]
                [v (if name `(local.get ,name) w)]
                [zero `(,(sym t ".const") 0)])
-          (make-node `(%seq ,@(if name `((local.set ,name ,w)) '())
+          (make-node `(%seq ,@(if name
+                                      `((local.set ,(set-of! name) ,w))
+                                      '())
                             (select ,v (,(sym t ".sub") ,zero ,v)
                                     (,(sym t ".ge_s") ,v ,zero)))
                      t))

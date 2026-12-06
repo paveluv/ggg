@@ -3,10 +3,14 @@
 # (meta/), from the tree's root (./build test runs this): each builds
 # every file of tests/compile/, and the modules they make must be the
 # same, to the byte. The compiler in schwa is a program, which Chez's
-# builds first. So must every program of the tree be: the apps, the
-# games and the tests, each a module's top file. Then it builds itself:
-# that must be the module that Chez's made of it, and built by itself
-# it must build itself the same again.
+# builds first. One of those files is held to more: a call that is
+# written out, and a let that names a variable again, must be the bytes
+# of the same written by hand (tests/borrowed.mjs); and programs
+# written at random must return what they do with nothing borrowed
+# (tests/borrowing.mjs). So must every program of the tree be, built by
+# both: the apps, the games and the tests, each a module's top file.
+# Then it builds itself: that must be the module that Chez's made of
+# it, and built by itself it must build itself the same again.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -34,6 +38,11 @@ for file in tests/compile/*.schwa; do
   fi
 done
 echo "the compiler in schwa builds $files files as Chez's does, to the byte"
+
+# and of one of them, the bytes themselves: a call that is written out
+# is what its body is, and a variable's other name is the variable
+node tests/borrowed.mjs out/compile-borrowed.wasm
+node tests/borrowing.mjs
 
 # and every program of the tree: the apps, the games and the tests,
 # which are the files there that begin a module. One that is

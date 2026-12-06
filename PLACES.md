@@ -48,9 +48,10 @@ On the branch `places`, each step a commit that the suite passes.
   451,391: 26,565 more, 5.9%. Of them 17,157 are the second ring's,
   7,112 the third's so far, 1,562 `if-some` (9), and 720 the fourth's:
   the runs of bytes (5) and a field's address. (All of these with
-  its variables' names in it, as a module then had: they are left
-  out since, unless a build asks for them, and it is 369,030.) It
-  builds
+  its variables' names in it, and with every operand of a call that
+  is written out copied, as a module then was: with the names left
+  out unless a build asks for them, and nothing copied, it is
+  322,739.) It builds
   itself in between 215 and 223 thousandths of a second, which were
   212, the runs differing by more than the steps did. After the
   second ring every module was the bytes that it had been. After the
@@ -112,12 +113,14 @@ On the branch `places`, each step a commit that the suite passes.
     says to the sound side, is a cast at each use until a layout can
     be one of several (7): it is a case for that, beside the
     compiler's forms.
-  - A function that is written out where it is called copies each
+  - A function that is written out where it is called copied each
     operand into a variable. The heap as first written, with one such
     helper, was 35 bytes more: 11 at each call of it. The helper is a
-    macro now. The copies are the compiler's to stop making, and are
-    roughly an eighth of its own code; that is work apart from this,
-    begun on a branch of its own.
+    macro now, and need not be: since 2026-12-05 a parameter borrows
+    the variable that its operand reads, or the number that it is,
+    and such a call is the bytes of its body (SCHWA.md, section 11).
+    That was work apart from this, and took a fifth off the
+    compiler's module.
 
 ## What is decided already
 

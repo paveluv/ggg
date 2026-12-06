@@ -178,6 +178,15 @@
 ;;;   labels                   `count` of them at `other`, a word each
 ;;;   a select's types         `count` of them at `other`
 ;;;
+;;; While a function's code is being made, an instruction that leaves a
+;;; number may be a read of a parameter that borrowed the number, and
+;;; one that reads a variable may be a read of a let's variable that
+;;; borrowed that one: then `other` is what the borrower is known by,
+;;; less than 0, and the first such has in `count` how many read it,
+;;; and in `b` when the borrower was last set (expand.schwa,
+;;; number-read). Nothing reads those of an instruction of either shape
+;;; afterwards.
+;;;
 ;;; `args` is a row of the instructions that work out its operands,
 ;;; which are written before it: the compiler makes an instruction with
 ;;; its operands in it, and what is read from bytes has them before it
