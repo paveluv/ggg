@@ -491,23 +491,59 @@
     (set! (wasm-elem.count e) n)
     (set! (wasm-elem.items e) (function-numbers fns n))))
 
-;; Returns a function's variables as runs of one type: a count and a
-;; type each, and how many runs.
-(func (local-runs [f i32]) -> (i32 i32)
+;; Returns a function's variables as runs of one type, a count and a
+;; type each, and how many runs: each type's variables together, the
+;; types in the order that they first come in. A run is two bytes of
+;; the module, and the code makes variables in whatever order it wants
+;; them: a whole number among floats was three runs where one does.
+;; Returns too the number that each parameter and variable is then
+;; written by, a word each: it is not the number that the code made it
+;; with, where another type's variable was made before it. A function
+;; with no variables has no runs, and its parameters keep their
+;; numbers: three zeros.
+(func (local-runs [f i32]) -> (i32 i32 i32)
+  (when (= (vec-count (fn.locals f)) 0) (return 0 0 0))
   (let ([locals (fn.locals f)]
         [n (vec-count locals)]
-        [runs (mem-alloc c-who (max 8 (shl n 3)))]
-        [count 0])
+        [params (fn.params f)]
+        ;; one piece of memory: the runs, at most one for each variable;
+        ;; each run's next number; and the numbers
+        [runs (mem-alloc c-who (shl (+ (* 4 n) params) 2))]
+        [end runs]                      ; after the last run so far
+        [next (+ runs (shl n 3))]
+        [numbers (+ next (shl n 2))]
+        [number (+ numbers (shl params 2))]   ; the first variable's
+        [at params])
+    ;; the runs, and for now which run each variable is of: how far
+    ;; into `next` its run's word is
     (for (i 0 n)
       (let ([type (written-type (i32.load offset=4 (vec-at locals i)))]
-            [last (+ runs (shl (- count 1) 3))])
-        (if (and count (= (i32.load offset=4 last) type))
-            (i32.store last (+ (i32.load last) 1))
-            (begin
-              (i32.store (+ runs (shl count 3)) 1)
-              (i32.store offset=4 (+ runs (shl count 3)) type)
-              (inc! count)))))
-    (values runs count)))
+            [run runs])
+        (while (and (< run end) (!= (i32.load offset=4 run) type))
+          (set! run (+ run 8)))
+        (when (= run end)
+          (i32.store run 0)
+          (i32.store offset=4 run type)
+          (set! end (+ end 8)))
+        (i32.store run (+ (i32.load run) 1))
+        (i32.store (+ number (shl i 2)) (shr (- run runs) 1))))
+    ;; a parameter's number is its own, and a variable's the next of
+    ;; its run
+    (let ([run runs]
+          [to next])
+      (while (< run end)
+        (i32.store to at)
+        (set! at (+ at (i32.load run)))
+        (set! run (+ run 8))
+        (set! to (+ to 4))))
+    (for (p 0 params)
+      (i32.store (+ numbers (shl p 2)) p))
+    (for (i 0 n)
+      (let ([to (+ number (shl i 2))]
+            [from (+ next (i32.load to))])
+        (i32.store to (i32.load from))
+        (i32.store from (+ (i32.load from) 1))))
+    (values runs (shr (- end runs) 3) numbers)))
 
 ;; In a piece, all that it is made of, in the order that says which of
 ;; two is the first: its own, the others', the types, and what is kept
@@ -601,9 +637,15 @@
                        (form-name c-forms
                                   (i32.load (+ (fn.param-names f)
                                                (shl k 2))))))
-          (for (k 0 locals)
-            (put-uleb! part (i64-u (+ params k)))
-            (put-name! part (i32.load (vec-at (fn.locals f) k))))))
+          ;; by their numbers, which are not in the order that they
+          ;; were made in
+          (let ([(runs count numbers) (local-runs f)])
+            (for (j params (+ params locals))
+              (for (k 0 locals)
+                (when (= (i32.load (+ numbers (shl (+ params k) 2))) j)
+                  (put-uleb! part (i64-u j))
+                  (put-name! part
+                             (i32.load (vec-at (fn.locals f) k)))))))))
       (when filler
         (put-uleb! part (i64-u n))
         (put-uleb! part 0))
@@ -1051,10 +1093,11 @@
              (set! (wasm-import.type w) type))]
           [else
            (let ([w (vec-push! (wasm-module.funcs m))]
-                 [(runs count) (local-runs f)])
+                 [(runs count numbers) (local-runs f)])
              (set! (wasm-func.type w) type)
              (set! (wasm-func.runs w) count)
              (set! (wasm-func.locals w) runs)
+             (set! (wasm-func.numbers w) numbers)
              (set! (wasm-func.body w) (fn.code f)))])))
     ;; the tables: the ones that the host gives, as they come first by
     ;; number, then the table of the functions that are values, where
@@ -1121,6 +1164,7 @@
         (set! (wasm-func.type w) (type-index! m 0 0 0))
         (set! (wasm-func.runs w) 0)
         (set! (wasm-func.locals w) 0)
+        (set! (wasm-func.numbers w) 0)
         (set! (wasm-func.body w) (memory-fill))
         ;; the host makes the memory, of the size that the module says
         ;; in a section of its own, and gives it to every thread's
@@ -1628,10 +1672,11 @@
         (if (< i given)
             (set! (wasm-import.type (import-of! m f kind-func)) type)
             (let ([w (vec-push! (wasm-module.funcs m))]
-                  [(runs run-count) (local-runs f)])
+                  [(runs run-count numbers) (local-runs f)])
               (set! (wasm-func.type w) type)
               (set! (wasm-func.runs w) run-count)
               (set! (wasm-func.locals w) runs)
+              (set! (wasm-func.numbers w) numbers)
               (set! (wasm-func.body w) (fn.code f))))))
     ;; the tables: the others', the session's own of functions, and
     ;; then this piece's

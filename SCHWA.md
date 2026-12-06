@@ -376,7 +376,10 @@ none                                 ; no place
   variable `m`, `(when-some (s m) ...)` copies nothing: `s` is `m`
   there, and `m` is an `(@ T)` by its own name too, so neither is set
   to none in the body, and what sets one sets the other. Of anything
-  else `s` is a new variable, set as it is tested. `while-some` has a
+  else `s` is a new variable, set as it is tested: so of a module's
+  own, `(var boss (@? foe) none)`, which a call in the body may set.
+  That is one instruction more than testing it, and the body reads
+  the function's variable, not the module's again. `while-some` has a
   variable of its own always. Write them, and keep `sure` for what no
   test shows.
 - **Write new code strict**: `(strict)` in the header, after the

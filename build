@@ -199,6 +199,7 @@ case "${1:-all}" in
     tests/programs.sh
     tests/compile.sh
     node tests/names.mjs
+    node tests/runs.mjs
     tests/portable.sh
     node tools/ledger.mjs
     # the tests built some of the apps for no host, and in their place:

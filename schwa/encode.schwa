@@ -56,6 +56,11 @@
 (func inline (word-at [words i32] [i i32]) -> i32
   (i32.load (+ words (shl i 2))))
 
+;; The number that each parameter and variable of the function being
+;; written goes by, a word each, where that is not the number its
+;; instructions say (wasm-func.numbers); or 0.
+(var numbers i32 0)
+
 ;; (section (part out who id count) form ...) writes a section of a
 ;; kind: the forms write its `count` things to `part`, a text of its
 ;; own, which then follows the kind's byte with its size ahead of it.
@@ -152,7 +157,10 @@
         (text-byte! out code))
     (case (instr-shape op)
       [(shape-none) (nop)]
-      [(shape-local) (put-uleb! out (instr.a i))]
+      [(shape-local)
+       (put-uleb! out (if numbers
+                          (i64-u (word-at numbers (i32 (instr.a i))))
+                          (instr.a i)))]
       [(shape-label) (put-label! out (instr.a i))]
       [(shape-func shape-type shape-global shape-table shape-elem
         shape-data shape-memory shape-tag)
@@ -269,7 +277,9 @@
     (for (k 0 (wasm-func.runs f))
       (put-count! code (word-at (wasm-func.locals f) (* 2 k)))
       (put-valtype! code (word-at (wasm-func.locals f) (+ (* 2 k) 1))))
+    (set! numbers (wasm-func.numbers f))
     (put-body! code (wasm-func.body f))
+    (set! numbers 0)
     (put-sized! out code)
     (text-free! code)))
 

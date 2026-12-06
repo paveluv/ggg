@@ -104,7 +104,14 @@
   [type i32]                            ; its type's index
   [runs i32]                            ; its variables, in runs of one
   [locals i32]                          ; type: a count and a type each
-  [body i32])                           ; its first instruction
+  [body i32]                            ; its first instruction
+  [numbers i32])                        ; the number that each of its
+                                        ; parameters and variables is
+                                        ; written by, a word each, the
+                                        ; runs being in another order
+                                        ; than its instructions count
+                                        ; them in; 0: by the numbers
+                                        ; that the instructions say
 
 (layout wasm-table [type i32] [flags i32] [least i64] [most i64])
 (layout wasm-memory [flags i32] [pad i32] [least i64] [most i64])

@@ -1,0 +1,30 @@
+;;; tests/compile/runs.schwa - a function's variables are declared with
+;;; each type's together, whatever order its code makes them in: a
+;;; module says them in runs of one type, two bytes a run. Both
+;;; compilers build it to the same bytes (tests/compile.sh), and
+;;; tests/runs.mjs looks at the runs, at the names that a build keeps,
+;;; and at what main gives.
+
+(module (tests compile runs))
+
+;; Whole numbers and floats by turns, a wide one and a double among
+;; them: seven runs as they are made, and four types.
+(func (mixed [n i32] [x f32]) -> f64
+  (let ([count (+ n 1)]
+        [half (* x 0.5)]
+        [twice (* count 2)]
+        [wide (i64 twice)]
+        [third (/ half 3.0)]
+        [far (f64 third)]
+        [last (+ twice 1)])
+    (+ (f64 count) (f64 half) (f64 twice) (f64 wide) far (f64 last))))
+
+;; One type: no variable is numbered otherwise than it was made.
+(func (plain [n i32]) -> i32
+  (let ([a (+ n 1)]
+        [b (* a 2)])
+    (+ a b)))
+
+(func (main) -> i32
+  (+ (i32 (mixed 4 6.0)) (* 100 (plain 1))))
+(expose "main" main)

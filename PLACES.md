@@ -169,10 +169,26 @@ On the branch `places`, each step a commit that the suite passes.
     `(when-some (boss boss) ...)` where its fields are read, and once
     `(sure boss)`, in a `cond`'s test after `(and boss ...)`, where
     no form fits.
-  - **Naming a module's variable costs a variable of the function**:
-    `(when-some (boss boss) ...)` of a global copies it, since a call
-    in the body may set it to none; a local is named in place. It is
-    6 bytes at each of two places in Tailwind.
+  - **Naming a module's variable costs one instruction**, two
+    bytes: `(when-some (boss boss) ...)` of a global keeps what it
+    found in a variable of the function, set as it is tested, since a
+    call in the body may set the global to none; a function's own
+    variable is named in place. What is read in the body is then the
+    function's variable, which an engine keeps where it likes, and
+    not the module's, which it must read again after every call. It
+    was 6 bytes at each of two places in Tailwind, and four of the six
+    were not the form's: the next.
+  - **A function's variables are declared with each type's
+    together**, in both compilers (`tests/runs.mjs`). A module says
+    them in runs of one type, two bytes a run, and both compilers
+    said them in the order that the code made them: the variable
+    that names the machine, a whole number made among floats, made
+    three runs of one. Every module is less by it, Tailwind 322
+    bytes, Fireflies 122, Beeps 64, and the eight together 124, the
+    console's 446 more counted: it has the compiler in it, which is
+    293 more for the code that numbers them. It builds itself in the
+    time it did. Built by one compiler, Tailwind strict is 21 bytes
+    less than Tailwind as it was.
   - **An instrument takes places.** `instrument`, the sound's
     signature, is `[v (@ voice)] [out (@ f32)]`, the arcade's and the
     cricket's being strict: what the fourth ring left. A function

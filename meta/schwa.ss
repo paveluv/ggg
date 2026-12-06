@@ -6728,8 +6728,26 @@
          [else
           (schwa-error "the function is said never to return, and its \
                         body can come to an end")]))
-      (fn-locals-set! f (reverse *locals*))
+      (fn-locals-set! f (locals-by-type (reverse *locals*)))
       (fn-refs-set! f *refs*))))
+
+;; A function's variables with each type's together, the types in the
+;; order that they first come in. A module declares variables in runs
+;; of one type, two bytes a run, and the code makes them in whatever
+;; order it wants them: a whole number among floats was three runs
+;; where one does. A type is what the module says of it: a place is an
+;; i32 there.
+(define (locals-by-type locals)
+  (let loop ([ls locals] [types '()])
+    (cond
+      [(null? ls)
+       (apply append
+              (map (lambda (type)
+                     (filter (lambda (l) (equal? (wasm-type (cdr l)) type))
+                             locals))
+                   (reverse types)))]
+      [(member (wasm-type (cdar ls)) types) (loop (cdr ls) types)]
+      [else (loop (cdr ls) (cons (wasm-type (cdar ls)) types))])))
 
 (define (def-name d)
   (cond [(fn? d) (fn-name d)]

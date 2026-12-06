@@ -349,6 +349,7 @@
           (set! (word-at locals (+ (* 2 k) 1)) (get-valtype in)))
         (set! (wasm-func.runs f) runs)
         (set! (wasm-func.locals f) locals)
+        (set! (wasm-func.numbers f) 0)
         (set! (wasm-func.body f) (get-body in who))
         (unless (= (bytes-in.at in) end)
           (bytes-fail in "a function's code is not the size it says"))))))
