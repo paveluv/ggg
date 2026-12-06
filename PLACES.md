@@ -273,6 +273,12 @@ On the branch `places`, each step a commit that the suite passes.
 - A place that may be none is of a type of its own (9): `(@ T)` is a
   T's place always, and `(@? T)` is one or none. Nothing is read of
   the second until a test has made the first of it.
+- A form that names a place keeps what it found (9), 2026-12-06: of
+  a module's variable, in a variable of the function, one instruction
+  more than the test, so that a call which sets the module's to none
+  takes nothing from the name. `(sure p)` is the way without: the
+  variable read again at each use, the code as it was, with nothing
+  checked.
 - A shader's memory says what it holds and how many, as a buffer of
   the module's does, and then its kind (2): `(shader-memory rules
   rule 1 uniform)`. One of several kinds of thing is a record, a
