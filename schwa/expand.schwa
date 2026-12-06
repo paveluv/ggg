@@ -6620,9 +6620,11 @@
          (let ([of (if (form-cdr form) (form-car (form-cdr form)) 0)]
                [d (if (form-id? of) (lookup of) 0)])
            (cond
-             ;; of a layout with its types, and of a name that stands
-             ;; for one
+             ;; of a layout with its types, of a place's type, which is
+             ;; four bytes, and of a name that stands for a type
              [(and of (or (applied-form? of)
+                          (and (or (headed? of w-@) (headed? of w-@?))
+                               (= (lookup (form-car of)) 0))
                           (and (form-id? of)
                                (or (any-bound-of any-env (form-atom of))
                                    (any-named? (form-atom of))))))

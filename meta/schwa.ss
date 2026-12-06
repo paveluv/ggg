@@ -5071,9 +5071,11 @@
 (define-special (size-of form vars hint)
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
     (cond
-      ;; of a layout with its types, and of a name that stands for one
+      ;; of a layout with its types, of a place's type, which is four
+      ;; bytes, and of a name that stands for a type
       [(and (pair? (cdr form))
             (or (applied-form? (cadr form))
+                (place-form? (cadr form))
                 (and (id? (cadr form))
                      (or (assq (id-name (cadr form)) *any-env*)
                          (memq (id-name (cadr form)) *any-names*)))))

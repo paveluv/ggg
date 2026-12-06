@@ -92,19 +92,27 @@ On the branch `places`, each step a commit that the suite passes.
     ring, or less**: 6 bytes less in the heap, and 9 less where a
     voice is looked for. A module carries its variables' names, and
     with the heap's three new ones each is 5 to 14 bytes more.
-- **Of the fifth ring**, a layout that takes types (8), in both
-  compilers and held to the same words by 24 parts of
+- **The fifth ring**, a layout that takes types (8), is whole. In
+  both compilers, and held to the same words by 24 parts of
   `tests/mistakes.schwa`: a layout's head with type names; `(vec
   shot)` wherever a thing is named, in a place's type, a buffer's, a
   field's, and in `size-of`; `(any T ...)` first in a function's body,
   the types found at each call from what it is given; T not known in
   a function that is compiled once, and known in one that is written
-  out. And `vec` is written with it (`ggg/vec.schwa`, strict). Owed:
-  `map`, then `atoms` and `text`.
-  - **Its cost**: 8,039 bytes of the compiler, 2.5%: it is 331,227,
-    and was 323,188. It builds itself in 74 thousandths of a second,
-    which were 71. Every app and game is the module that it was, to
-    the byte, with the vector that they all have written again under
+  out. The four collections are written with it, and strict:
+  - `vec`: `(vec shot)`, `(vec i32)`, `(vec (@ shot))`;
+  - `text`, which is a `(vec u8)`;
+  - `atoms`, whose names are a `(vec i32)` until a string is a place,
+    and whose index is places of numbers;
+  - `map`: `(map i32)` or `(map (@ shot))`, a map saying what its
+    values are, four bytes each. A value is reached by where it is,
+    `(map-at m key)` an `(@? V)` and `(map-place! m key)` an `(@ V)`,
+    with `map-ref` and `map-set!` macros of `held` on those; a map of
+    numbers has `map-get` and `map-put!` as it had.
+  - **Its cost**: 8,107 bytes of the compiler, 2.5%: it is 331,295,
+    and was 323,188. It builds itself in 72 to 74 thousandths of a
+    second, which were 71. Every app and game is the module that it
+    was, to the byte, with the four collections written again under
     them.
   - **Code that is not strict is as it was**, which was not settled:
     it gives a vector's address as a number, T is then not said, and

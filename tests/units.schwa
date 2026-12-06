@@ -2603,6 +2603,43 @@
     (vec-free! places)
     (vec-drop! dot-row)))
 
+;; A map says what its values are, numbers or places: where a key's
+;; value is, is a place of that, and held there is the value.
+(test maps-of-types
+  (let ([dots (map-of 0 (@ dot-at))]
+        [counts (map-of 0 i32)]
+        [d (mem-new 0 dot-at)]
+        [sum 0])
+    (set! (dot-at.on d) 9)
+    (map-set! dots 7 d)
+    (map-set! counts 7 70)
+    (inc! (held (map-place! counts 7)))
+    (check (= (map-ref counts 7 0) 71))
+    (check (= (map-ref counts 8 -1) -1))
+    ;; a map of numbers is put to and got from by the numbers too
+    (check (= (map-get counts 7 0) 71))
+    (map-put! counts 9 1)
+    (check (= (map-count counts) 2))
+    (if-some (at (map-at dots 7))
+      (then (check (= (held at) d))
+            (check (= (dot-at.on (held at)) 9)))
+      (else (check 0)))
+    (check (not (map-at dots 8)))
+    (check (= (dot-at.on (map-ref dots 7 d)) 9))
+    ;; the key that a free slot has is kept apart
+    (map-set! counts #x80000000 5)
+    (check (= (map-ref counts #x80000000 0) 5))
+    (let ([i (map-next counts 0)])
+      (while (>= i 0)
+        (set! sum (+ sum (held (map-place-at counts i))))
+        (set! i (map-next counts (+ i 1)))))
+    (check (= sum 77))
+    (map-remove! counts 7)
+    (check (not (map-at counts 7)))
+    (map-free! dots)
+    (map-free! counts)
+    (mem-free 0 d (size-of dot-at))))
+
 ;;; ---------------------------------------------------------------- places
 
 (layout spot-at [on i32] [x f32] [y f32])       ; twelve bytes

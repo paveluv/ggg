@@ -297,6 +297,22 @@ Code that is not strict gives a vector's address as a number and says
 the size itself, as all code did: `(vec-new who 12)`, `(vec-init! v
 who 12)`, `(vec-i32 v i)`, `(vec-push-i32! v x)`.
 
+A map says what its values are, numbers or places, four bytes each:
+
+```scheme
+(map-of who (@ def))                 ; a new one: an (@ (map (@ def)))
+(map-set! defs atom d)               ; puts a value
+(map-ref defs atom other)            ; the value, or `other` with no key
+(map-at defs atom)                   ; where it is: an (@? (@ def))
+(map-place! defs atom)               ; where it is to be: an (@ (@ def))
+(map-has? m key) (map-remove! m key) (map-count m)
+(map-next m i) (map-key-at m i) (map-place-at m i)   ; going through it
+```
+
+A `(map i32)`, and any map to code that is not strict, has `(map-get m
+key default)` and `(map-put! m key value)` too. A text is a `(vec
+u8)`, and an `atoms` has a layout of that name.
+
 **Places.** An address may say what is there. `(@ shot)` is the type
 of a place of a `shot`, a layout's record; `(@ f32)` of a float, or of
 what else a field can be; `(@ (@ shot))` of a place that is kept in
