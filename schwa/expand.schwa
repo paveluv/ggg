@@ -5168,10 +5168,11 @@
 
 ;; Returns the node of what is `offset` bytes on from an address: the
 ;; address of a place in memory, which to strict code is a place of type
-;; `gives`.
+;; `gives`. Of an address that is known as the module is built, a
+;; buffer's name, it is one number.
 (func (place-at [at i32] [offset i64] [gives i32]) -> i32
-  (let ([sum (add2 at (node-whole offset))])
-    (if (strict?) (retyped (materialize sum t-i32) gives) sum)))
+  (let ([sum (add2 (if (lit? at) at (as-address at)) (node-whole offset))])
+    (if (strict?) (as-place sum gives) sum)))
 
 ;; Returns the type of a place of what an instruction that goes to
 ;; memory reads there.

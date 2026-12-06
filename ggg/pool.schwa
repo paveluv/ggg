@@ -28,6 +28,7 @@
 
 (library (ggg pool)
   (layer 30)
+  (strict)
   (import (ggg lock) (ggg base) (ggg thread))
   (export range-body parallel-for pool-start! pool-stop! pool-threads))
 
@@ -47,12 +48,12 @@
   [round i32])                          ; counts the pools started and
                                         ; stopped: a thread is of one
 
-(buffer the-pool (size-of pool))
+(buffer the-pool pool 1)
 
-;; A field of the pool that threads read and write at once: its address,
+;; A field of the pool that threads read and write at once: its place,
 ;; (pool-job) and the like, for the atomic instructions.
 (macro (pool-places field ...)
-  (func inline (pool-<field>) -> i32
+  (func inline (pool-<field>) -> (@ i32)
     (address-of (pool.<field> the-pool)))
   ...)
 

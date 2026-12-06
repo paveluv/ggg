@@ -4,7 +4,8 @@
 ;;; functions that the shell exports; that is the whole of what passes
 ;;; between them, with the module's memory, which the host reads.
 ;;;
-;;; A string is passed as its address (base.schwa). The functions come in
+;;; A string is passed as its address (base.schwa), and bytes as their
+;;; place, which is the same number to a host. The functions come in
 ;;; groups, by the module they are imported from ("host", "args", "file",
 ;;; "thread"), and a host provides the groups it can: a module that
 ;;; names none of a group's functions runs on a host without that group.
@@ -18,6 +19,7 @@
 
 (library (ggg host)
   (layer 10)
+  (strict)
   (export host-log host-now host-open host-pointer host-error clip-offer
           args-count args-size args-read
           file-size file-read file-write
@@ -69,7 +71,7 @@
 (host-func (args-size [i i32]) -> i32 "args" "size")
 
 ;; Writes argument i's bytes at `at`.
-(host-func (args-read [i i32] [at i32]) "args" "read")
+(host-func (args-read [i i32] [at (@ u8)]) "args" "read")
 
 ;; Starts a thread: the host makes another instance of the module, with
 ;; the same memory, and calls what that instance exports as "thread"
@@ -85,9 +87,10 @@
 
 ;; Reads the file at a path into the `bytes` bytes at `at`, from the
 ;; file's start, and returns how many bytes it read, or -1.
-(host-func (file-read [path i32] [at i32] [bytes i32]) -> i32 "file" "read")
+(host-func (file-read [path i32] [at (@ u8)] [bytes i32]) -> i32
+  "file" "read")
 
 ;; Writes the `bytes` bytes at `at` as the file at a path, in place of
 ;; what it held, and returns 0, or -1 if it couldn't.
-(host-func (file-write [path i32] [at i32] [bytes i32]) -> i32
+(host-func (file-write [path i32] [at (@ u8)] [bytes i32]) -> i32
   "file" "write")

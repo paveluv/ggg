@@ -15,18 +15,18 @@
 (module (schwa repl)
   (import (ggg heap) (ggg base) (schwa session)))
 
-(var arena i32 0)                       ; what the session is made in
+(var made-in i32 0)                     ; what the session is made in
 (var sent i32 0)                        ; the text that the host wrote
 
 ;; Returns where the host may write n bytes of text.
 (func (room [n i32]) -> i32
-  (when (= arena 0) (set! arena (arena-new)))
-  (set! sent (mem-alloc arena (str-room n)))
+  (when (= made-in 0) (set! made-in (arena-new)))
+  (set! sent (mem-alloc made-in (str-room n)))
   (set! (str-len sent) n)
   (str-bytes sent))
 
 (func (begin-session) -> i32
-  (session-begin arena sent))
+  (session-begin made-in sent))
 
 (func (statement) -> i32
   (session-statement sent))

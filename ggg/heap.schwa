@@ -39,7 +39,7 @@
   (strict)
   (import (ggg lock))
   (export heap-alloc heap-free heap-resize
-          arena-new arena-alloc arena-reset! arena-free!
+          arena arena-new arena-alloc arena-reset! arena-free!
           mem-alloc mem-free mem-resize mem-new))
 
 ;;; ---------------------------------------------------------------- pages

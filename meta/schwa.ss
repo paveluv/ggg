@@ -4527,8 +4527,9 @@
 ;; address of a place in memory, which to strict code is a place of type
 ;; `gives`.
 (define (place-at at offset gives)
-  (let ([sum (add2 at (make-node offset 'lit))])
-    (if (strict?) (retyped (materialize sum 'i32) gives) sum)))
+  (let ([sum (add2 (if (lit? at) at (as-address at))
+                   (make-node offset 'lit))])
+    (if (strict?) (as-place sum gives) sum)))
 
 ;; How many bytes an instruction that goes to memory reads there, as
 ;; the power of 2 that they are: a load or a store, plain or atomic.
