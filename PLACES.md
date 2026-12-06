@@ -230,8 +230,8 @@ On the branch `places`, each step a commit that the suite passes.
     each module's functions were compared with what they were. Before
     the eighth ring, which is 22,600 lines of this, the report of 15
     could list them: a place added a shift, or a product by a size.
-- **Of the seventh ring**, a layout that is one of several (7), in
-  both compilers, held to the same words by 28 parts of
+- **The seventh ring**, a layout that is one of several (7), is
+  whole: in both compilers, held to the same words by 29 parts of
   `tests/mistakes.schwa` and to the same bytes by
   `tests/compile/sums.schwa`:
   - `(layout fn (sub def) ...)`, a layout that begins as another
@@ -274,6 +274,20 @@ On the branch `places`, each step a commit that the suite passes.
     and nothing where it can't. A `case-is` of such a place has an
     `else`, which none goes to by a number that is no kind's. 858
     bytes of the compiler.
+  - **The compiler's forms are a family**, `form`, of six kinds, and
+    `schwa/forms.schwa` is strict: the first of the compiler's
+    libraries to be. Its own walks are `while-is` and `case-is`, a
+    form being a place that may be none, the empty list. An
+    identifier begins as a symbol does, `(layout form-id (sub
+    form-sym) ...)`, and is a kind of its own. What it exports takes
+    a form as a place, for which code that is not strict gives a
+    number, and returns one as a number still: so of the compiler's
+    1,120 functions the 1,113 outside it are the bytes they were, and
+    its own are 6 bytes more together. Four of those are an operand
+    that a call written out copies, `(vec-begin! (forms.symbols fs)
+    who)`, the operand being no variable; and the rest the variable
+    that `while-is` keeps what it found in, less a loop that is three
+    bytes shorter than `while`'s.
   - **What the forms' getters' checks are worth** was measured, in a
     copy: with `form-is` checking nothing the compiler is 30,256
     bytes less, 8.8%, and builds itself in 69 thousandths of a second

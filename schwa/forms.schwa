@@ -17,9 +17,21 @@
 ;;; Forms are made in a space, which says who gives their memory and
 ;;; holds the names. They are never freed alone: a space in an arena goes
 ;;; when the arena does.
+;;;
+;;; The six kinds of record are a family of layouts, `form`, and a form
+;;; is a place of one, or none (PLACES.md, 7). This library is strict;
+;;; the compiler's others are not yet, and to them a form is still the
+;;; number that its address is. So what is exported takes a form as a
+;;; place, which code that is not strict gives a number for, and
+;;; returns one as a number; and a getter checks the kind as the code
+;;; runs, since nothing says what its caller holds. Both go as the
+;;; callers are made strict, a library at a time: they then ask the
+;;; kind by if-is and case-is, and read the fields by the layouts'
+;;; own words, which are exported then.
 
 (library (schwa forms)
   (layer 20)
+  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa float))
   (export forms-new forms-who forms-atoms
@@ -38,166 +50,206 @@
   kind-nil kind-symbol kind-int kind-float kind-string kind-pair
   kind-ident)
 
-(layout forms
-  [who i32]                             ; who gives the forms' memory
-  [atoms i32]                           ; the names
-  [symbols (bytes vec-bytes)])          ; each atom's symbol, by atom, or 0
-
-(func (forms-new [who i32] [atoms i32]) -> i32
-  (let ([fs (mem-alloc who (size-of forms))])
-    (set! (forms.who fs) who)
-    (set! (forms.atoms fs) atoms)
-    (vec-init! (forms.symbols fs) who 4)
-    fs))
-
-(func inline (forms-who [fs i32]) -> i32 (forms.who fs))
-(func inline (forms-atoms [fs i32]) -> i32 (forms.atoms fs))
-
 ;;; ---------------------------------------------------------------- records
 
-(func inline (form-kind [f i32]) -> i32
-  (if f (i32.load f) kind-nil))
+(layout form [kind i32])
 
-;; Traps unless f is of a kind: asking a form for what its kind doesn't
-;; have is a mistake in the compiler.
-(func inline (form-is [f i32] [kind i32])
-  (when (!= (form-kind f) kind) (unreachable)))
-
-;; A kind of form, but for a symbol, is a layout that begins with the
-;; kind, a function that makes one from its fields, and a function for
-;; each field that returns it:
-;;
-;;   (form-of kind layout (maker [field type getter] ...))
-(macro (form-of kind layout (maker [field type getter] ...))
-  (func (maker [fs i32] [field type] ...) -> i32
-    (let ([f (mem-alloc (forms.who fs) (size-of layout))])
-      (set! (<layout>.kind f) kind)
-      (set! (<layout>.<field> f) field) ...
-      f))
-  (func inline (getter [f i32]) -> type
-    (form-is f kind)
-    (<layout>.<field> f))
-  ...)
-
-(layout form-whole
-  [kind i32]
+(layout form-whole (sub form)
   [written i32]                         ; how it was written, for a
                                         ; message: 0 a number, 1 a
                                         ; character, 2 a truth
   [value i64])
-(form-of kind-int form-whole
-  (form-whole-new [written i32 form-written] [value i64 form-int-value]))
 
-(func (form-int [fs i32] [value i64]) -> i32
-  (form-whole-new fs 0 value))
-
-;; Returns a whole number that was written as a character, #\a, or as a
-;; truth, #t: the number it is, which a message writes as it was.
-(func (form-char [fs i32] [value i64]) -> i32
-  (form-whole-new fs 1 value))
-
-(func (form-truth [fs i32] [value i64]) -> i32
-  (form-whole-new fs 2 value))
-
-(layout form-flo [kind i32] [pad i32] [value f64])
-(form-of kind-float form-flo
-  (form-float [value f64 form-float-value]))
+(layout form-flo (sub form) [pad i32] [value f64])
 
 ;; A string's form keeps the string, and doesn't copy it.
-(layout form-text [kind i32] [str i32])
-(form-of kind-string form-text
-  (form-string [str i32 form-str]))
+(layout form-text (sub form) [str i32])
 
 ;; A pair knows the line it was read on.
-(layout form-pair [kind i32] [car i32] [cdr i32] [line i32])
-(form-of kind-pair form-pair
-  (form-cons [car i32 form-car] [cdr i32 form-cdr] [line i32 form-line]))
-
-(func inline (form-set-cdr! [f i32] [cdr i32])
-  (form-is f kind-pair)
-  (set! (form-pair.cdr f) cdr))
+(layout form-pair (sub form) [car (@? form)] [cdr (@? form)] [line i32])
 
 ;; A symbol is one form for each name, found by the name's atom.
-(layout form-sym [kind i32] [atom i32])
-
-;; Returns the symbol whose name is an atom.
-(func (form-symbol [fs i32] [atom i32]) -> i32
-  (let ([symbols (forms.symbols fs)])
-    (while (<=u (vec-count symbols) atom)
-      (vec-push-i32! symbols 0))
-    (let ([at (vec-at symbols atom)])
-      (when (= (i32.load at) 0)
-        (let ([f (mem-alloc (forms.who fs) (size-of form-sym))])
-          (set! (form-sym.kind f) kind-symbol)
-          (set! (form-sym.atom f) atom)
-          (i32.store at f)))
-      (i32.load at))))
-
-;; Returns the symbol whose name is a string.
-(func (form-symbol-named [fs i32] [name i32]) -> i32
-  (form-symbol fs (atom! (forms.atoms fs) (str-span name))))
+(layout form-sym (sub form) [atom i32])
 
 ;; An identifier begins as a symbol does, with its name's atom, and
 ;; then says which use of a macro wrote it: what macro.schwa calls an
 ;; expn. Each is made new: whoever makes them keeps one for each name of
 ;; a use, so that two are the same name if they are one address.
-(layout form-id [kind i32] [atom i32] [expn i32])
+(layout form-id (sub form-sym) [expn i32])
 
-(func (form-ident [fs i32] [atom i32] [expn i32]) -> i32
-  (let ([f (mem-alloc (forms.who fs) (size-of form-id))])
+(sum-layout (form f) (form.kind f)
+  [kind-symbol form-sym] [kind-int form-whole] [kind-float form-flo]
+  [kind-string form-text] [kind-pair form-pair] [kind-ident form-id])
+
+(layout forms
+  [who (@? arena)]                      ; who gives the forms' memory
+  [atoms (@ atoms)]                     ; the names
+  [symbols (vec (@? form-sym))])        ; each atom's symbol, by atom, or
+                                        ; none
+
+(func (forms-new [who (@? arena)] [names (@ atoms)]) -> i32
+  (let ([fs (mem-new who forms)])
+    (set! (forms.who fs) who)
+    (set! (forms.atoms fs) names)
+    (vec-begin! (forms.symbols fs) who)
+    (i32 fs)))
+
+(func inline (forms-who [fs (@ forms)]) -> i32 (i32 (forms.who fs)))
+(func inline (forms-atoms [fs (@ forms)]) -> i32 (i32 (forms.atoms fs)))
+
+(func inline (form-kind [f (@? form)]) -> i32
+  (if-some (g f)
+    (then (form.kind g))
+    (else kind-nil)))
+
+;; Traps unless f is of a kind: asking a form for what its kind doesn't
+;; have is a mistake in the compiler.
+(func inline (form-is [f (@? form)] [kind i32])
+  (when (!= (form-kind f) kind) (unreachable)))
+
+;; A kind of form, but for a symbol and a pair, has a function that
+;; makes one from its fields, and a function for each field that
+;; returns it:
+;;
+;;   (form-of kind layout (maker [field type getter] ...))
+(macro (form-of kind layout (maker [field type getter] ...))
+  (func (maker [fs (@ forms)] [field type] ...) -> i32
+    (let ([f (mem-new (forms.who fs) layout)])
+      (set! (<layout>.kind f) kind)
+      (set! (<layout>.<field> f) field) ...
+      (i32 f)))
+  (func inline (getter [f (@? form)]) -> type
+    (form-is f kind)
+    (<layout>.<field> (sure-is layout f)))
+  ...)
+
+(form-of kind-int form-whole
+  (form-whole-new [written i32 form-written] [value i64 form-int-value]))
+
+(func (form-int [fs (@ forms)] [value i64]) -> i32
+  (form-whole-new fs 0 value))
+
+;; Returns a whole number that was written as a character, #\a, or as a
+;; truth, #t: the number it is, which a message writes as it was.
+(func (form-char [fs (@ forms)] [value i64]) -> i32
+  (form-whole-new fs 1 value))
+
+(func (form-truth [fs (@ forms)] [value i64]) -> i32
+  (form-whole-new fs 2 value))
+
+(form-of kind-float form-flo
+  (form-float [value f64 form-float-value]))
+
+(form-of kind-string form-text
+  (form-string [str i32 form-str]))
+
+;; A pair's first form and its rest are places, and numbers to whoever
+;; makes one or asks.
+(func (form-cons [fs (@ forms)] [car (@? form)] [cdr (@? form)] [line i32])
+  -> i32
+  (let ([f (mem-new (forms.who fs) form-pair)])
+    (set! (form-pair.kind f) kind-pair)
+    (set! (form-pair.car f) car)
+    (set! (form-pair.cdr f) cdr)
+    (set! (form-pair.line f) line)
+    (i32 f)))
+
+(func inline (form-car [f (@? form)]) -> i32
+  (form-is f kind-pair)
+  (i32 (form-pair.car (sure-is form-pair f))))
+
+(func inline (form-cdr [f (@? form)]) -> i32
+  (form-is f kind-pair)
+  (i32 (form-pair.cdr (sure-is form-pair f))))
+
+(func inline (form-line [f (@? form)]) -> i32
+  (form-is f kind-pair)
+  (form-pair.line (sure-is form-pair f)))
+
+(func inline (form-set-cdr! [f (@? form)] [cdr (@? form)])
+  (form-is f kind-pair)
+  (set! (form-pair.cdr (sure-is form-pair f)) cdr))
+
+;; Returns the symbol whose name is an atom.
+(func (form-symbol [fs (@ forms)] [atom i32]) -> i32
+  (let ([symbols (forms.symbols fs)])
+    (while (<=u (vec-count symbols) atom)
+      (vec-add! symbols none))
+    (let ([at (vec-at symbols atom)])
+      (unless (^ at)
+        (let ([f (mem-new (forms.who fs) form-sym)])
+          (set! (form-sym.kind f) kind-symbol)
+          (set! (form-sym.atom f) atom)
+          (set! (^ at) f)))
+      (i32 (^ at)))))
+
+;; Returns the symbol whose name is a string.
+(func (form-symbol-named [fs (@ forms)] [name i32]) -> i32
+  (form-symbol fs (atom! (forms.atoms fs) (str-span name))))
+
+(func (form-ident [fs (@ forms)] [atom i32] [expn i32]) -> i32
+  (let ([f (mem-new (forms.who fs) form-id)])
     (set! (form-id.kind f) kind-ident)
     (set! (form-id.atom f) atom)
     (set! (form-id.expn f) expn)
-    f))
+    (i32 f)))
 
 ;; Whether a form is a name: a symbol, or an identifier.
-(func inline (form-id? [f i32]) -> i32
+(func inline (form-id? [f (@? form)]) -> i32
   (one-of (form-kind f) kind-symbol kind-ident))
 
-;; Returns the atom of a name's name.
-(func inline (form-atom [f i32]) -> i32
+;; Returns the atom of a name's name: an identifier begins as a symbol
+;; does.
+(func inline (form-atom [f (@? form)]) -> i32
   (unless (form-id? f) (unreachable))
-  (form-sym.atom f))
+  (form-sym.atom ((@ form-sym) (i32 f))))
 
-(func inline (form-expn [f i32]) -> i32
+(func inline (form-expn [f (@? form)]) -> i32
   (form-is f kind-ident)
-  (form-id.expn f))
+  (form-id.expn (sure-is form-id f)))
 
 ;; Returns a name's name, as a string.
-(func (form-name [fs i32] [f i32]) -> i32
+(func (form-name [fs (@ forms)] [f (@? form)]) -> i32
   (atom-str (forms.atoms fs) (form-atom f)))
 
 ;; Returns how many forms a list holds.
-(func (form-length [f i32]) -> i32
+(func (form-length [f (@? form)]) -> i32
   (let ([n 0])
-    (while (= (form-kind f) kind-pair)
+    (while-is (p form-pair f)
       (inc! n)
-      (set! f (form-pair.cdr f)))
+      (set! f (form-pair.cdr p)))
     n))
 
 ;; Whether a form is a list: pairs that end in the empty list.
-(func (form-list? [f i32]) -> i32
-  (while (= (form-kind f) kind-pair)
-    (set! f (form-pair.cdr f)))
-  (= f 0))
+(func (form-list? [f (@? form)]) -> i32
+  (while-is (p form-pair f)
+    (set! f (form-pair.cdr p)))
+  (= f none))
 
 ;; Returns a form as its user would have written it: every identifier
 ;; in it is the symbol of its name.
-(func (form-plain [fs i32] [f i32]) -> i32
-  (case (form-kind f)
-    [(kind-ident) (form-symbol fs (form-id.atom f))]
-    [(kind-pair)
-     (let ([first 0]
-           [last 0])
-       (while (= (form-kind f) kind-pair)
-         (let ([p (form-cons fs (form-plain fs (form-pair.car f)) 0
-                             (form-pair.line f))])
-           (if last (set! (form-pair.cdr last) p) (set! first p))
+(func (form-plain [fs (@ forms)] [f (@? form)]) -> i32
+  (case-is f
+    [(id form-id) (form-symbol fs (form-id.atom id))]
+    [(_ form-pair)
+     (let ([first (@? form-pair) none]
+           [last (@? form-pair) none])
+       (while-is (pair form-pair f)
+         (let ([p ((@ form-pair)
+                   (form-cons fs
+                              ((@? form)
+                               (form-plain fs (form-pair.car pair)))
+                              none (form-pair.line pair)))])
+           (if-some (l last)
+             (then (set! (form-pair.cdr l) p))
+             (else (set! first p)))
            (set! last p))
-         (set! f (form-pair.cdr f)))
-       (when f (set! (form-pair.cdr last) (form-plain fs f)))
-       first)]
-    [else f]))
+         (set! f (form-pair.cdr pair)))
+       ;; it was a pair, so there is a last
+       (when f
+         (set! (form-pair.cdr (sure last)) ((@? form) (form-plain fs f))))
+       (i32 first))]
+    [else (i32 f)]))
 
 ;;; ---------------------------------------------------------------- writing
 ;;; A form written out so that two readers can be held to each other:
@@ -205,7 +257,7 @@
 ;;; float as #f and the sixteen hex digits of its bits, which say exactly
 ;;; which float it is.
 
-(func (dump-string [out i32] [s i32])
+(func (dump-string [out (@ (vec u8))] [s i32])
   (text-byte! out #\")
   (for (i 0 (str-len s))
     (let ([c (str-byte s i)])
@@ -218,34 +270,35 @@
   (text-byte! out #\"))
 
 ;; Writes form f to a text.
-(func (form-dump! [fs i32] [out i32] [f i32])
-  (case (form-kind f)
-    [(kind-nil) (text-str! out "()")]
-    [(kind-symbol kind-ident) (text-str! out (form-name fs f))]
-    [(kind-int) (text-int! out (form-whole.value f))]
+(func (form-dump! [fs (@ forms)] [out (@ (vec u8))] [f (@? form)])
+  (case-is f
+    [(_ form-sym form-id) (text-str! out (form-name fs f))]
+    [(n form-whole) (text-int! out (form-whole.value n))]
     ;; a float's bits, and the float as it is written
-    [(kind-float)
+    [(x form-flo)
      (text-str! out "#f")
-     (text-hex! out (i64.reinterpret_f64 (form-flo.value f)) 16)
+     (text-hex! out (i64.reinterpret_f64 (form-flo.value x)) 16)
      (text-byte! out #\=)
-     (float-text! (forms.who fs) out (form-flo.value f))]
-    [(kind-string) (dump-string out (form-text.str f))]
-    [(kind-pair)
+     (float-text! (forms-who fs) (i32 out) (form-flo.value x))]
+    [(s form-text) (dump-string out (form-text.str s))]
+    [(p form-pair)
      (text-byte! out #\()
-     (form-dump! fs out (form-pair.car f))
-     (let ([rest (form-pair.cdr f)])
-       (while (= (form-kind rest) kind-pair)
+     (form-dump! fs out (form-pair.car p))
+     (let ([rest (form-pair.cdr p)])
+       (while-is (more form-pair rest)
          (text-byte! out 32)
-         (form-dump! fs out (form-pair.car rest))
-         (set! rest (form-pair.cdr rest)))
+         (form-dump! fs out (form-pair.car more))
+         (set! rest (form-pair.cdr more)))
        (when rest
          (text-str! out " . ")
          (form-dump! fs out rest)))
-     (text-byte! out #\))]))
+     (text-byte! out #\))]
+    ;; none, the empty list
+    [else (text-str! out "()")]))
 
 ;; Writes a string as Scheme writes one: between quotes, with a \ before
 ;; a quote and a \, and the ends of lines and the tabs named.
-(func (write-string [out i32] [s i32])
+(func (write-string [out (@ (vec u8))] [s i32])
   (text-byte! out #\")
   (for (i 0 (str-len s))
     (let ([c (str-byte s i)])
@@ -262,55 +315,61 @@
 ;; Writes form f to a text as Scheme writes it, for a message: a name
 ;; that a macro's template wrote as the name it is, and a character and
 ;; a truth as they were written.
-(func (form-write! [fs i32] [out i32] [f i32])
-  (case (form-kind f)
-    [(kind-nil) (text-str! out "()")]
-    [(kind-symbol kind-ident) (text-str! out (form-name fs f))]
-    [(kind-int)
-     (case (form-whole.written f)
+(func (form-write! [fs (@ forms)] [out (@ (vec u8))] [f (@? form)])
+  (case-is f
+    [(_ form-sym form-id) (text-str! out (form-name fs f))]
+    [(n form-whole)
+     (case (form-whole.written n)
        [(1)
         (text-str! out "#\\")
-        (case (i32 (form-whole.value f))
+        (case (i32 (form-whole.value n))
           [(32) (text-str! out "space")]
           [(10) (text-str! out "newline")]
           [(9) (text-str! out "tab")]
           [(0) (text-str! out "nul")]
-          [else (text-byte! out (i32 (form-whole.value f)))])]
-       [(2) (text-str! out (if (= (form-whole.value f) 0) "#f" "#t"))]
-       [else (text-int! out (form-whole.value f))])]
-    [(kind-float) (float-text! (forms.who fs) out (form-flo.value f))]
-    [(kind-string) (write-string out (form-text.str f))]
-    [(kind-pair)
+          [else (text-byte! out (i32 (form-whole.value n)))])]
+       [(2) (text-str! out (if (= (form-whole.value n) 0) "#f" "#t"))]
+       [else (text-int! out (form-whole.value n))])]
+    [(x form-flo) (float-text! (forms-who fs) (i32 out) (form-flo.value x))]
+    [(s form-text) (write-string out (form-text.str s))]
+    [(p form-pair)
      (text-byte! out #\()
-     (form-write! fs out (form-pair.car f))
-     (let ([rest (form-pair.cdr f)])
-       (while (= (form-kind rest) kind-pair)
+     (form-write! fs out (form-pair.car p))
+     (let ([rest (form-pair.cdr p)])
+       (while-is (more form-pair rest)
          (text-byte! out 32)
-         (form-write! fs out (form-pair.car rest))
-         (set! rest (form-pair.cdr rest)))
+         (form-write! fs out (form-pair.car more))
+         (set! rest (form-pair.cdr more)))
        (when rest
          (text-str! out " . ")
          (form-write! fs out rest)))
-     (text-byte! out #\))]))
+     (text-byte! out #\))]
+    ;; none, the empty list
+    [else (text-str! out "()")]))
 
 ;; Whether two forms are written the same: the same names, numbers and
 ;; strings in the same lists. A name that a macro's template wrote is
 ;; the same only as itself.
-(func (form-equal? [a i32] [b i32]) -> i32
+(func (form-equal? [a (@? form)] [b (@? form)]) -> i32
   (when (= a b) (return 1))
   (when (!= (form-kind a) (form-kind b)) (return 0))
-  (case (form-kind a)
-    [(kind-symbol) (= (form-sym.atom a) (form-sym.atom b))]
-    [(kind-int) (= (form-whole.value a) (form-whole.value b))]
-    [(kind-float)
-     (= (i64.reinterpret_f64 (form-flo.value a))
-        (i64.reinterpret_f64 (form-flo.value b)))]
-    [(kind-string) (str=? (form-text.str a) (form-text.str b))]
-    [(kind-pair)
-     (while (and (= (form-kind a) kind-pair) (= (form-kind b) kind-pair))
-       (unless (form-equal? (form-pair.car a) (form-pair.car b))
+  ;; b is of a's kind from here on, and is said to be
+  (case-is a
+    [(s form-sym) (= (form-sym.atom s) (form-sym.atom (sure-is form-sym b)))]
+    [(n form-whole)
+     (= (form-whole.value n) (form-whole.value (sure-is form-whole b)))]
+    [(x form-flo)
+     (= (i64.reinterpret_f64 (form-flo.value x))
+        (i64.reinterpret_f64 (form-flo.value (sure-is form-flo b))))]
+    [(s form-text)
+     (str=? (form-text.str s) (form-text.str (sure-is form-text b)))]
+    ;; the two are walked together, so neither is named
+    [(_ form-pair)
+     (while (and (is? form-pair a) (is? form-pair b))
+       (unless (form-equal? (form-pair.car (sure-is form-pair a))
+                            (form-pair.car (sure-is form-pair b)))
          (return 0))
-       (set! a (form-pair.cdr a))
-       (set! b (form-pair.cdr b)))
+       (set! a (form-pair.cdr (sure-is form-pair a)))
+       (set! b (form-pair.cdr (sure-is form-pair b))))
      (form-equal? a b)]
     [else 0]))

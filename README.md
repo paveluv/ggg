@@ -644,6 +644,15 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   there. The rest are as they were, until each is written again.
   [PLACES.md](PLACES.md) is the design and what is built of it, and
   [SCHWA.md](SCHWA.md) has every form.
+- **A layout that is one of several.** `(layout fn (sub def) ...)`
+  begins as `def` does, and `(sum-layout (def d) (def.kind d) [def-fn
+  fn] [def-global gvar])` says that a def is one of those, and by what
+  number each is told: the expression is the writer's, and nothing is
+  laid out for them. A place of a kind goes wherever the family's is
+  wanted; down is by a test that names, `(if-is (f fn d) ...)`,
+  `when-is`, `while-is`, and `case-is`, which is told of a kind that
+  it forgot. Each is the test that is written by hand. The sound's
+  records and the compiler's forms are families.
 - **Strings.** A string in the code stands for its address in memory,
   where it is placed if something uses it. One can be named, `(const
   face "sans-serif")`; joined to others as the module is built, `(str+
