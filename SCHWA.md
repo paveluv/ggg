@@ -244,8 +244,9 @@ not even checked: that is how code is chosen at build time.
   among definitions). It can't run code.
 
 Use a macro to name a place, to take forms that aren't values, to write
-definitions. For a helper of values use `func inline`: typed, and each
-operand worked out once.
+definitions. For a helper of values use `func inline`: typed, each
+operand worked out once, and no more bytes than the macro where its
+operands are variables or numbers (section 11).
 
 ## 6. Memory
 
@@ -766,14 +767,34 @@ GPU. Each trick below says whether it was measured.
   an arena, then the heap, which has one lock for all threads.
 - **An operand is worked out wherever a macro names it** (`inc!` names
   its place twice); an inline function works each out once.
-- **And an inline function copies each operand** into a variable of
-  its own, a variable's too, and what is then several instructions
-  where one is wanted is a block. A helper that adds a shifted number
-  to an address was 11 bytes more at each call than the same as a
-  macro (`run-end`, `ggg/heap.schwa`). So is a new name for a variable
-  in a `let`: four bytes. Counted roughly, such copies are an eighth
-  of the compiler's own code. Bytes, and not time that was measured;
-  where they matter and each operand is named once, write a macro.
+- **An inline function's call costs what its body does, where its
+  operands are variables or numbers written out.** The parameter
+  borrows the variable that its operand reads: nothing is copied, no
+  variable is made, and the call is the bytes of its body written by
+  hand (`tests/compile/borrowed.schwa` holds nine to that, by
+  `tests/borrowed.mjs`). A number is written wherever the body reads
+  the parameter, unless it would be fewer bytes in a variable: a float
+  read three times is. The caller's variable is as it was after the
+  call, whatever the body does: an operand is copied still where the
+  body sets its parameter, where a later operand of the call sets the
+  variable, and where a parameter before it has borrowed the same
+  one. Any other operand, `(+ x 1)` or a global, is worked out into a
+  variable of the call's, as it was: against a macro whose body names
+  it once that is four bytes and a variable, and a block where one
+  instruction is wanted.
+- **So a helper of values is a function**, and no macro for its bytes'
+  sake. Measured on 2026-12-05, by `./build measure`: the compiler's
+  module went from 477,935 bytes to 376,316, its code from 284,385 to
+  238,780 and the names of its variables from 123,309 to 67,283, for
+  1,725 bytes of compiler; it builds itself in 72 thousandths of a
+  second where it took 234, having so many fewer variables to make;
+  and the apps and games are 0.2% to 5.1% less, Tailwind the most (the
+  console, which has the compiler in it, 19%). Their shaders are the
+  bytes they were. Not measured: the time of the code itself.
+- **A new name for a variable in a `let` is a copy still**, `(let ([b
+  a]) ...)`: four bytes and a variable. `for` makes one of its end,
+  where that is a variable. Counted, there are 486 in the compiler:
+  about 2 KB of its code.
 
 ### On the GPU (none measured on a real GPU yet: add the numbers)
 

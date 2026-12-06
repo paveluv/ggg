@@ -446,7 +446,10 @@
   (if (< k (fn.params cur))
       (and (!= (fn.param-sets cur) 0)
            (= (i32.load (+ (fn.param-sets cur) (shl k 2))) 0))
-      (= (i32.load offset=8 (vec-at (fn.locals cur) (- k (fn.params cur))))
+      ;; the count, without when it was last set (expand.schwa)
+      (= (bit-and (i32.load offset=8
+                            (vec-at (fn.locals cur) (- k (fn.params cur))))
+                  3)
          1)))
 
 (func (part-open!)

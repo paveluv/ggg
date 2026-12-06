@@ -74,11 +74,14 @@ On the branch `places`, each step a commit that the suite passes.
     export `arena`, its layout, yet: the compiler's `repl` has a
     variable of that name, and strict code that keeps an arena's
     place will want the type's.
-  - A function that is written out where it is called copies each
+  - A function that is written out where it is called copied each
     operand into a variable. The heap as first written, with one such
     helper, was 35 bytes more: 11 at each call of it. The helper is a
-    macro now. The copies are the compiler's to stop making, and are
-    roughly an eighth of its own code; that is work apart from this.
+    macro now, and need not be: since 2026-12-05 a parameter borrows
+    the variable that its operand reads, or the number that it is,
+    and such a call is the bytes of its body (SCHWA.md, section 11).
+    That was work apart from this, and took a fifth off the
+    compiler's module.
 
 ## What is decided already
 

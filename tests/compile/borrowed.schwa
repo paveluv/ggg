@@ -1,0 +1,189 @@
+;;; tests/compile/borrowed.schwa — what a call that is written out
+;;; costs. An operand that reads a variable, or is a number written out,
+;;; is given no variable of its own: the parameter borrows it, and the
+;;; call is the bytes of its body. Where that would not be the same
+;;; program the operand is copied as it was: the body sets its
+;;; parameter, a later operand sets the variable, two parameters would
+;;; have one variable, or the number is fewer bytes in a variable.
+;;;
+;;; Each function here that calls is beside one named for it, -by-hand,
+;;; which says the same without the call, and the two must be the same
+;;; bytes (tests/borrowed.mjs); the rest is for the compiler in schwa
+;;; to build as the compiler that Chez runs does.
+
+(module (tests compile borrowed))
+
+;; The place that a run of n pages ends at: the helper that was 11
+;; bytes more at each call than its body.
+(func inline (run-end [run i32] [n i32]) -> i32
+  (+ run (shl n 16)))
+
+(func (end-of [a i32] [b i32]) -> i32
+  (run-end a b))
+
+(func (end-of-by-hand [a i32] [b i32]) -> i32
+  (+ a (shl b 16)))
+
+;; a number written out is written where the body reads it
+(func inline (scaled [x i32] [by i32]) -> i32
+  (* x by))
+
+(func (tripled [a i32]) -> i32
+  (scaled a 3))
+
+(func (tripled-by-hand [a i32]) -> i32
+  (* a 3))
+
+;; a call in a call, of the first's parameters
+(func inline (ends-apart [run i32] [n i32] [by i32]) -> i32
+  (- (run-end run n) (scaled run by)))
+
+(func (apart [a i32] [b i32]) -> i32
+  (ends-apart a b 2))
+
+(func (apart-by-hand [a i32] [b i32]) -> i32
+  (- (+ a (shl b 16)) (* a 2)))
+
+;; a float is five bytes: read twice it is written twice, and read three
+;; times it is in a variable, which is fewer
+(func inline (twice-in [x f32] [k f32]) -> f32
+  (+ (* x k) k))
+
+(func inline (thrice-in [x f32] [k f32]) -> f32
+  (+ (* x k) (* k k)))
+
+(func (two-reads [a f32]) -> f32
+  (twice-in a 1.5))
+
+(func (two-reads-by-hand [a f32]) -> f32
+  (+ (* a 1.5) 1.5))
+
+(func (three-reads [a f32]) -> f32
+  (thrice-in a 1.5))
+
+(func (three-reads-by-hand [a f32]) -> f32
+  (let ([k 1.5])
+    (+ (* a k) (* k k))))
+
+;; one variable for two parameters: the second has its own
+(func (end-of-itself [a i32]) -> i32
+  (run-end a a))
+
+(func (end-of-itself-by-hand [a i32]) -> i32
+  (let ([n a])
+    (+ a (shl n 16))))
+
+;; a later operand sets the variable that an earlier one read
+(func (end-of-set [a i32]) -> i32
+  (run-end a (local.tee a 7)))
+
+(func (end-of-set-by-hand [a i32]) -> i32
+  (let ([run a]
+        [n (local.tee a 7)])
+    (+ run (shl n 16))))
+
+;; the body sets its parameter: the caller's variable is as it was
+(func inline (rounded-up [n i32]) -> i32
+  (while (bit-and n 7)
+    (inc! n))
+  n)
+
+(func (rounded [a i32]) -> i32
+  (+ (rounded-up a) a))
+
+(func (rounded-by-hand [a i32]) -> i32
+  (+ (let ([n a])
+       (while (bit-and n 7)
+         (inc! n))
+       n)
+     a))
+
+;; and a number that it sets
+(func (rounded-nine) -> i32
+  (rounded-up 9))
+
+(func (rounded-nine-by-hand) -> i32
+  (let ([n 9])
+    (while (bit-and n 7)
+      (inc! n))
+    n))
+
+;; For the two compilers to build alike, and no more.
+
+;; a parameter that is passed on, to a function that sets it
+(func inline (both-rounded [from i32] [by i32]) -> i32
+  (+ (rounded-up from) (rounded-up by) from by))
+
+(func (passed-on [a i32]) -> i32
+  (+ (both-rounded a 9) (both-rounded 3 a) a))
+
+;; one that calls itself last sets its parameters as it goes round
+(func inline (sum-down [n i32] [sum i64]) -> i64
+  (if n
+      (return_call sum-down (- n 1) (+ sum (i64 n)))
+      sum))
+
+(func (summed [a i32]) -> i64
+  (+ (sum-down a 0) (i64 a)))
+
+;; two that are mended, and one between them that is not
+(func inline (stepped [a i32] [b i32] [c i32]) -> i32
+  (inc! a b)
+  (inc! c a)
+  (+ a b c))
+
+(func (steps [x i32] [y i32] [z i32]) -> i32
+  (+ (stepped x y z) (stepped 1 y 2) x y z))
+
+;; a number that comes out of one call goes into another, which sets it
+(func inline (the-same [x i32]) -> i32
+  x)
+
+(func (out-and-in) -> i32
+  (+ (rounded-up (the-same 5)) (scaled (the-same 4) (the-same 4))))
+
+;; what is read with no call is known, and a parameter's number is not:
+;; the test is made as the code runs
+(func inline (chosen [which i32] [a i32] [b i32]) -> i32
+  (if which a b))
+
+(func (chooses [a i32] [b i32]) -> i32
+  (+ (chosen 1 a b) (chosen 0 a 70000)))
+
+;; a variable that is read as a test names it, and what sets the name
+;; there sets the parameter
+(layout cell [value i32] [next (@? cell)])
+
+(func inline (next-value [at (@? cell)]) -> i32
+  (if-some (c at)
+    (then (set! c (sure (cell.next c)))
+          (cell.value at))
+    (else 0)))
+
+(func (after [at (@? cell)]) -> i32
+  (+ (next-value at) (next-value at)))
+
+(expose "end-of" end-of)
+(expose "end-of-by-hand" end-of-by-hand)
+(expose "tripled" tripled)
+(expose "tripled-by-hand" tripled-by-hand)
+(expose "apart" apart)
+(expose "apart-by-hand" apart-by-hand)
+(expose "two-reads" two-reads)
+(expose "two-reads-by-hand" two-reads-by-hand)
+(expose "three-reads" three-reads)
+(expose "three-reads-by-hand" three-reads-by-hand)
+(expose "end-of-itself" end-of-itself)
+(expose "end-of-itself-by-hand" end-of-itself-by-hand)
+(expose "end-of-set" end-of-set)
+(expose "end-of-set-by-hand" end-of-set-by-hand)
+(expose "rounded" rounded)
+(expose "rounded-by-hand" rounded-by-hand)
+(expose "rounded-nine" rounded-nine)
+(expose "rounded-nine-by-hand" rounded-nine-by-hand)
+(expose "passed-on" passed-on)
+(expose "summed" summed)
+(expose "steps" steps)
+(expose "out-and-in" out-and-in)
+(expose "chooses" chooses)
+(expose "after" after)

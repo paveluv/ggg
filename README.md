@@ -995,12 +995,23 @@ holds.
 ```
 
 A function's call can be written out where it is, in place of a call.
-Its operands are worked out once each, in order, into variables of the
-caller, and its body follows, seeing those and nothing of the caller's;
-a `return` in it leaves it, and not the caller. That is what a small
-helper wants: where a macro would do, a function has types, and never
-works an operand out twice. A macro is still the way to name a place,
-to take forms that aren't values, and to write definitions.
+Its operands are worked out once each, in order, and its body follows,
+seeing its parameters and nothing of the caller's; a `return` in it
+leaves it, and not the caller. That is what a small helper wants: where
+a macro would do, a function has types, and never works an operand out
+twice. A macro is still the way to name a place, to take forms that
+aren't values, and to write definitions.
+
+Such a call costs what its body does where its operands are variables
+or numbers written out. A parameter borrows the variable that its
+operand reads, and makes none of its own; a number is written where
+the body reads the parameter. The caller's variable is as it was after
+the call all the same: the compiler sees, as it writes the body out,
+whether that sets the parameter, and gives it a variable of its own if
+so, as it does where a later operand sets the variable that an earlier
+one read. Any other operand is worked out into a variable that the
+call makes. Borrowing took a fifth off the compiler's own module, and
+two thirds off the time it takes to build itself.
 
 Whether a call is written out is the call's to say, and the function
 says only what its calls are when they don't:

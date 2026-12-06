@@ -516,6 +516,13 @@
 ;;; sets, and a parameter that none does, is a name for one value, and
 ;;; whoever writes the code for what has no variables to spare, a
 ;;; shader, goes by that (shade.schwa). A count of 2 is two or more.
+;;;
+;;; The count is the two low bits of a word, and the rest of the word is
+;;; when the variable was last set: the number that the instruction has
+;;; among all that set a variable. A call that is written out asks it,
+;;; of a variable that an operand reads (ex-inline).
+
+(var set-clock i32 0)                   ; the instructions so far
 
 ;; Where a variable's count is kept: with the variable, or of a
 ;; parameter with the function.
@@ -532,13 +539,26 @@
        (or (>= local (fn.params cur-fn)) (!= (fn.param-sets cur-fn) 0))))
 
 (func (sets-more! [local i32])
-  (when (counted? local)
-    (i32.store (sets-at local) (min 2 (+ (i32.load (sets-at local)) 1)))))
+  (cond
+    ;; no variable: what a number that a parameter borrowed is known by
+    [(< local 0) (borrowed-set! local)]
+    [(counted? local)
+     (inc! set-clock)
+     (let ([at (sets-at local)])
+       (i32.store at (bit-or (shl set-clock 2)
+                             (min 2 (+ (bit-and (i32.load at) 3) 1)))))
+     (borrowed-set! local)]))
+
+;; Whether a variable has been set since the clock said `since`.
+(func (set-since? [local i32] [since i32]) -> i32
+  (>u (shr-u (i32.load (sets-at local)) 2) since))
 
 ;; A variable that is no name for one value: it is zero until it is
 ;; set, as one given no first value is.
 (func (set-later! [local i32])
-  (when (counted? local) (i32.store (sets-at local) 2)))
+  (when (counted? local)
+    (let ([at (sets-at local)])
+      (i32.store at (bit-or (bit-and (i32.load at) -4) 2)))))
 
 ;; An instruction that sets a variable to what an instruction leaves,
 ;; or with none to what the code before it left; and one that leaves
@@ -868,9 +888,12 @@
                          (co x t "-")))]
       [else (node-of t (op-on (float-op t neg) (co x t "-")))])))
 
-;; Returns a simple instruction again: it is in the code twice.
+;; Returns a simple instruction again: it is in the code twice. If it
+;; reads a number that a parameter borrowed, both do (number-read).
 (func (again [i i32]) -> i32
-  (instr-with (instr.op i) (instr.a i)))
+  (let ([twice (instr-with (instr.op i) (instr.a i))])
+    (set! (instr.other twice) (instr.other i))
+    twice))
 
 ;; Returns the instructions that work a node out once, where its value
 ;; is wanted more than once: one that keeps it in a variable of the
@@ -1564,7 +1587,9 @@
 ;; the module is built, the number, which has no sign.
 (func (as-address [n i32]) -> i32
   (if (and (node.first n) (= (node.first n) (node.last n))
-           (= (instr.op (node.first n)) op-i32.const))
+           (= (instr.op (node.first n)) op-i32.const)
+           ;; a parameter's, which is not known: the body may set it
+           (= (instr.other (node.first n)) 0))
       (node-whole (bit-and (instr.a (node.first n)) #xffffffff))
       (retyped n t-i32)))
 
@@ -1993,7 +2018,9 @@
 (func (untyped [n i32]) -> i32
   (if (and (not (lit? n)) (not (str? n)) (node.first n)
            (= (node.first n) (node.last n))
-           (one-of (instr.op (node.first n)) op-i32.const op-i64.const))
+           (one-of (instr.op (node.first n)) op-i32.const op-i64.const)
+           ;; but for a parameter's (number-read)
+           (= (instr.other (node.first n)) 0))
       (node-whole (instr.a (node.first n)))
       n))
 
@@ -5635,51 +5662,198 @@
 ;;; call. But one that calls itself last, with return_call, goes round
 ;;; where it is written out: the operands become its parameters, and its
 ;;; body is come to again, a loop.
+;;;
+;;; An operand that only reads a variable is given no variable of its
+;;; own: the parameter borrows the caller's, and the call costs what its
+;;; body does. That holds while nothing sets the variable from the read
+;;; to the body's end. No operand after it does, or it is not borrowed
+;;; (set-since?); and the body sees no name of the caller's, so it can
+;;; set the variable only by the parameter's name. Whether it does is
+;;; not known until it is expanded. So it is expanded with the variable
+;;; borrowed, and what sets a variable says if that was one
+;;; (borrowed-set!): then the parameter has a variable after all, set
+;;; from the caller's before the body, and the body's code is gone
+;;; through for every instruction that names the caller's (mend-row!),
+;;; each of which was the parameter's. Few bodies set a parameter, so
+;;; few are gone through. One parameter of a call borrows a variable:
+;;; the next that reads it has its own, so that what names it in the
+;;; body is one parameter's. In a shader's code none is borrowed: a
+;;; variable that is set once costs a shader nothing as it is
+;;; (shade.schwa).
+;;;
+;;; An operand that is a number written out is borrowed too: the
+;;; parameter is no variable then, and where the body reads it the
+;;; number is written again. What such a parameter is known by, where a
+;;; variable's number would be, is less than 0: the instruction that
+;;; left the number, taken from 0. Each instruction that reads it says
+;;; so in `other`, which an instruction with a number has no other use
+;;; for, and the first of them counts the reads. So a body that sets
+;;; the parameter is mended as it is of a variable; and so is one that
+;;; reads a number so often, or so long a number, that it would be
+;;; fewer bytes read from a variable (dearer?). To the body it is a
+;;; variable all the while: no code is chosen by it as the module is
+;;; built, and it is no place that is known then (untyped, as-address).
 
 ;; A function that is being written out; they are a list, the innermost
 ;; first. It has the variables that its parameters are, a word each, and
 ;; the loop that it is, if it calls itself last: 0 until it does.
-(layout written [next i32] [fn i32] [locals i32] [again i32])
+;; `borrowed` is a word for each parameter too: 1 of one that is a
+;; variable of the caller's, 3 of one that is a number written out, and
+;; 2 once the body has set either.
+(layout written
+  [next i32] [fn i32] [locals i32] [again i32] [borrowed i32])
 
 (var inlining i32 0)                    ; the ones being written out
 (var exit-label i32 0)                  ; where a return in one goes
 (var exit-fn i32 0)                     ; and which function it leaves
+
+;; Notes that a variable is set which a parameter of the function
+;; being written out borrowed. Only the innermost is asked: its body is
+;; the code being made, and names no variable of a function around it
+;; but by its own parameters.
+(func (borrowed-set! [local i32])
+  (let ([w inlining])
+    (when w
+      (for (k 0 (fn.params (written.fn w)))
+        (when (and (= (word (written.locals w) k) local)
+                   (word (written.borrowed w) k))
+          (i32.store (+ (written.borrowed w) (shl k 2)) 2))))))
+
+;; An instruction that reads a number which a parameter borrowed:
+;; `name` is what the parameter is known by.
+(func (number-read [name i32]) -> i32
+  (let ([number (- 0 name)]
+        [i (instr-with (instr.op number) (instr.a number))])
+    (set! (instr.count number) (+ (instr.count number) 1))
+    (set! (instr.other i) name)
+    i))
+
+;; How many bytes the instruction that leaves a number is.
+(func (number-bytes [i i32]) -> i32
+  (case (instr.op i)
+    [(op-f32.const) 5]
+    [(op-f64.const) 9]
+    [else
+     (let ([v (if (= (instr.op i) op-i32.const)
+                  (i64 (i32 (instr.a i)))
+                  (instr.a i))]
+           [bytes 2])
+       (while (or (< v -64) (> v 63))
+         (set! v (shr v 7))
+         (inc! bytes))
+       bytes)]))
+
+;; Whether a number that was borrowed is more bytes written at every
+;; read of it than kept in a variable: there it is written once and set,
+;; and a read is two bytes.
+(func (dearer? [number i32]) -> i32
+  (let ([each (number-bytes number)]
+        [reads (instr.count number)])
+    (> (* reads each) (+ each 2 (* reads 2)))))
+
+;; Whether parameter `k` of a call can borrow what its operand is, and
+;; what the parameter is known by then. 1 of a variable: the operand is
+;; a read of it and no more, and nothing has set it since the clock
+;; said `since`, which was before the first operand. 3 of a number
+;; written out, and 1 of one that a parameter of the caller's borrowed,
+;; which is that parameter's still. And 0 if no parameter before `k`
+;; is to have what this one would.
+(func (borrows? [i i32] [since i32] [locals i32] [borrowed i32] [k i32])
+  -> (i32 i32)
+  (let ([how 0]
+        [name 0])
+    (when shading-now (return (values 0 0)))
+    (case (instr.op i)
+      [(op-local.get)
+       (set! name (i32 (instr.a i)))
+       (set! how (if (and (counted? name) (not (set-since? name since)))
+                     1
+                     0))]
+      [(op-i32.const op-i64.const op-f32.const op-f64.const)
+       (cond
+         [(instr.other i)
+          (set! name (instr.other i))
+          (set! how 1)]
+         [else
+          (set! name (- 0 i))
+          (set! how 3)])]
+      [else (nop)])
+    (for (j 0 k)
+      (when (and (word borrowed j) (= (word locals j) name))
+        (set! how 0)))
+    (values how name)))
+
+;; Gives a row of code one variable for another, or for a number that
+;; was borrowed: every instruction in it that reads the one or sets it,
+;; however deep.
+(func (mend-row! [i i32] [from i32] [to i32])
+  (while i
+    (cond
+      [(and (one-of (instr.op i) op-local.get op-local.set op-local.tee)
+            (= (i32 (instr.a i)) from))
+       (set! (instr.a i) (i64 to))]
+      ;; a number's read: nothing else has less than 0 there
+      [(and (< from 0) (= (instr.other i) from))
+       (set! (instr.op i) op-local.get)
+       (set! (instr.a i) (i64 to))
+       (set! (instr.other i) 0)])
+    (mend-row! (instr.args i) from to)
+    (case (instr-shape (instr.op i))
+      [(shape-block shape-try) (mend-row! (instr.body i) from to)]
+      [(shape-if)
+       (mend-row! (instr.body i) from to)
+       (mend-row! (instr.other i) from to)]
+      [else (nop)])
+    (set! i (instr.next i))))
 
 (func (ex-inline [f i32] [args i32] [vars i32]) -> i32
   (let ([who (atom-str c-atoms (fn.atom f))]
         [result (fn.result f)]
         [params (fn.params f)]
         [locals (mem-alloc c-who (max 4 (shl (fn.params f) 2)))]
+        [borrowed (mem-alloc c-who (max 4 (shl (fn.params f) 2)))]
         [inner 0]
         [first 0]
         [last 0])
     (wrote! f)
+    (memory.fill borrowed 0 (shl params 2))
     ;; the operands, in the caller's code, all of them first; and then
     ;; a variable for each, which is all that the body sees
-    (let ([(row row-end) (ex-args who args (fn.param-types f) params vars)]
+    (let ([since set-clock]
+          [(row row-end) (ex-args who args (fn.param-types f) params vars)]
           [forms 0])
       (let ([i row])
         (while i
           (inc! forms)
           (set! i (instr.next i))))
-      (for (i 0 params)
-        (let ([name (word (fn.param-names f) i)]
-              [type (word (fn.param-types f) i)]
-              [local (new-local! name type)])
-          (i32.store (+ locals (shl i 2)) local)
-          (set! inner (bind inner name local type))))
       (cond
-        ;; each operand is set as it is worked out
+        ;; each operand is set as it is worked out; and one that reads a
+        ;; variable is not, or that is a number, where the parameter can
+        ;; be that
         [(= forms params)
          (let ([i row])
            (for (k 0 params)
-             (let ([next (instr.next i)])
+             (let ([next (instr.next i)]
+                   [name (word (fn.param-names f) k)]
+                   [type (word (fn.param-types f) k)]
+                   [(how theirs) (borrows? i since locals borrowed k)]
+                   [local (if how theirs (new-local! name type))])
                (set! (instr.next i) 0)
-               (set! (values first last)
-                     (row-add! first last (set-of (word locals k) i)))
+               (i32.store (+ locals (shl k 2)) local)
+               (i32.store (+ borrowed (shl k 2)) how)
+               (set! inner (bind inner name local type))
+               (unless how
+                 (set! (values first last)
+                       (row-add! first last (set-of local i))))
                (set! i next))))]
         ;; an operand gave several: they are taken off, the last first
         [else
+         (for (k 0 params)
+           (let ([name (word (fn.param-names f) k)]
+                 [type (word (fn.param-types f) k)]
+                 [local (new-local! name type)])
+             (i32.store (+ locals (shl k 2)) local)
+             (set! inner (bind inner name local type))))
          (set! first row)
          (set! last row-end)
          (for (k (- params 1) -1 -1)
@@ -5698,6 +5872,7 @@
       (set! (written.fn mark) f)
       (set! (written.locals mark) locals)
       (set! (written.again mark) 0)
+      (set! (written.borrowed mark) borrowed)
       (set! inlining mark)
       ;; a jump in the body sees no block of the caller's
       (set! (label.next l) 0)
@@ -5736,6 +5911,25 @@
               (set! (instr.body block) a)
               (set! a block)
               (set! b block)))
+          ;; what was borrowed, and the body set after all, or a number
+          ;; that is fewer bytes in a variable: the parameter has its
+          ;; own, in all that the body does
+          (for (k 0 params)
+            (when (and (= (word borrowed k) 3)
+                       (dearer? (- 0 (word locals k))))
+              (i32.store (+ borrowed (shl k 2)) 2))
+            (when (= (word borrowed k) 2)
+              (let ([from (word locals k)]
+                    [to (new-local! (word (fn.param-names f) k)
+                                    (word (fn.param-types f) k))])
+                (mend-row! a from to)
+                (set! (values first last)
+                      (row-add! first last
+                                (set-of to (if (< from 0)
+                                               (number-read from)
+                                               (instr-with op-local.get
+                                                           (i64 from))))))
+                (set-later! to))))
           (set! (values first last) (row-join first last a b))
           (node-new (if result result t-void) first last))))))
 
@@ -6047,7 +6241,9 @@
        (cond
          [b
           (node-of (binding.type b)
-                   (instr-with op-local.get (i64 (binding.local b))))]
+                   (if (< (binding.local b) 0)
+                       (number-read (binding.local b))
+                       (instr-with op-local.get (i64 (binding.local b)))))]
          [(and d (= (def.kind d) def-const)) (konst-node d)]
          [(and d (= (def.kind d) def-global))
           (ref! d)
