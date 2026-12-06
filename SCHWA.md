@@ -771,7 +771,7 @@ GPU. Each trick below says whether it was measured.
   operands are variables or numbers written out.** The parameter
   borrows the variable that its operand reads: nothing is copied, no
   variable is made, and the call is the bytes of its body written by
-  hand (`tests/compile/borrowed.schwa` holds nine to that, by
+  hand (`tests/compile/borrowed.schwa` holds calls to that, by
   `tests/borrowed.mjs`). A number is written wherever the body reads
   the parameter, unless it would be fewer bytes in a variable: a float
   read three times is. The caller's variable is as it was after the
@@ -782,19 +782,25 @@ GPU. Each trick below says whether it was measured.
   variable of the call's, as it was: against a macro whose body names
   it once that is four bytes and a variable, and a block where one
   instruction is wanted.
+- **A new name for a variable in a `let` costs nothing**, `(let ([b
+  a]) ...)`, while neither is set: `b` borrows `a` as a parameter
+  does. Where either is set, anywhere in the let, `b` has a variable
+  of its own, set where the let bound it, and is what `a` was then. So
+  `for` to an end that is a variable makes none for the end; and one
+  that begins at a variable has its own count, which it sets. Copied
+  as before: a number (`[k 5]`), a name for what is itself borrowed,
+  and in a function that is written out a name for a parameter that
+  borrowed a variable.
 - **So a helper of values is a function**, and no macro for its bytes'
-  sake. Measured on 2026-12-05, by `./build measure`: the compiler's
-  module went from 477,935 bytes to 376,316, its code from 284,385 to
-  238,780 and the names of its variables from 123,309 to 67,283, for
-  1,725 bytes of compiler; it builds itself in 72 thousandths of a
-  second where it took 234, having so many fewer variables to make;
-  and the apps and games are 0.2% to 5.1% less, Tailwind the most (the
-  console, which has the compiler in it, 19%). Their shaders are the
-  bytes they were. Not measured: the time of the code itself.
-- **A new name for a variable in a `let` is a copy still**, `(let ([b
-  a]) ...)`: four bytes and a variable. `for` makes one of its end,
-  where that is a variable. Counted, there are 486 in the compiler:
-  about 2 KB of its code.
+  sake. Measured on 2026-12-05, by `./build measure`, with both of the
+  above: the compiler's module went from 477,935 bytes to 373,228, its
+  code from 284,385 to 237,960 and the names of its variables from
+  123,309 to 65,003, for 2,771 bytes of compiler; it builds itself in
+  69 thousandths of a second where it took 234, having so many fewer
+  variables to make; and the apps and games are 0.3% to 5.4% less,
+  Tailwind the most (the console, which has the compiler in it, 20%).
+  Their shaders are the bytes they were. Not measured: the time of the
+  code itself.
 
 ### On the GPU (none measured on a real GPU yet: add the numbers)
 

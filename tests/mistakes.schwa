@@ -761,3 +761,14 @@
 (func inline (kind-at [a i32]) -> i32
   (bird.kind ((@ bird) a)))
 (func (f) -> i32 (kind-at (+ birds 32)))
+;;; and what a call leaves is no place that is known then
+(layout bird [at f32] [kind i32])
+(buffer birds bird 4)
+(func inline (first-of [x i32]) -> (@ bird)
+  ((@ bird) birds))
+(func (f [y i32]) -> i32 (bird.kind (+ (first-of y) 4)))
+;;; nor what a let leaves, whose variable is another's name
+(layout bird [at f32] [kind i32])
+(buffer birds bird 4)
+(func (f [y i32]) -> i32
+  (bird.kind (+ (let ([z y]) ((@ bird) birds)) 4)))

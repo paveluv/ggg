@@ -1394,8 +1394,10 @@
 (define (as-address n)
   (let ([w (node-wat n)])
     (if (and (pair? w) (eq? (car w) 'i32.const)
-             ;; a parameter's, which is not known: the body may set it
-             (not (number-name w)))
+             ;; a parameter's, which is not known: the body may set it;
+             ;; nor is what a call left
+             (not (number-name w))
+             (not (stays? w)))
         (make-node (mod (cadr w) (expt 2 32)) 'lit)
         (make-node w 'i32))))
 
@@ -1529,11 +1531,34 @@
                       return_call_indirect throw throw_ref))
        #t))
 
+;;; What a call that was written out leaves, where its operands were
+;;; borrowed, may be one form that reads a variable or leaves a number;
+;;; and so may what a let leaves, whose variable borrowed. It was more
+;;; while each operand had a variable, and whoever was given it worked
+;;; it out where it stood, before whatever came after it, and knew
+;;; nothing of it as the module was built. That is so still: such a
+;;; form is noted here, and is neither simple nor known.
+
+(define *stays* (make-eq-hashtable))
+
+(define (stays? w) (hashtable-ref *stays* w #f))
+
+(define (stays! n)
+  (let* ([w (node-wat n)]
+         [w (if (and (seq? w) (pair? (cdr w)) (null? (cddr w)))
+                (cadr w)
+                w)])
+    (when (and (pair? w)
+               (memq (car w) '(local.get global.get i32.const i64.const)))
+      (hashtable-set! *stays* w #t)))
+  n)
+
 ;; Whether WAT form w can be worked out twice, or later, for the cost and
-;; effect of once and now: a name or a number.
+;; effect of once and now: a name or a number, but for what a call
+;; left, or a let.
 (define (simple? w)
   (and (pair? w) (memq (car w) '(local.get global.get i32.const i64.const))
-       #t))
+       (not (stays? w))))
 
 ;; Returns the node's WAT as forms that leave a t.
 (define (tail-forms n t who)
@@ -2055,6 +2080,28 @@
 ;;; would be fewer bytes read from a variable (dearer?). To the body it
 ;;; is a variable all the while: no code is chosen by it as the module
 ;;; is built, and it is no place that is known then.
+;;;
+;;; A let's variable that is another variable and no more, [b a],
+;;; borrows as a parameter does: it is known by a name that is no
+;;; variable's, and every read of it is one form, a read of `a`, the
+;;; same wherever it is in the code. Here the body sees both names. So
+;;; whatever sets a variable looks through the lets that are borrowing,
+;;; for one whose own name is set or whose variable is: that one has a
+;;; variable of its own after all, set where it was bound, and the code
+;;; from there to the let's end is mended. Only the forms that are its
+;;; reads are, and those that set it by its name: a read of `a` by its
+;;; own name is `a` still.
+;;;
+;;; So what goes by a variable alone never touches a read that is
+;;; known for whose it is: a parameter's mending leaves a let's reads
+;;; be. And that is right only if no let borrows what a parameter of
+;;; the function being written out has borrowed, so none does
+;;; (let-borrows?); nor does one borrow what is itself borrowed, a
+;;; let's variable or a number. A read of a let's variable that is an
+;;; operand makes the parameter that variable, by the same name, while
+;;; nothing has set the name or the variable under it since. The lets
+;;; around a call are none of its body's: the body names their
+;;; variables by its parameters alone.
 
 (define *inline-fns* (make-eq-hashtable))
 (define *written-out* (make-eq-hashtable)) ; the ones that have been
@@ -2072,10 +2119,17 @@
                                         ; written out, and 2 once the
                                         ; body has set either
 
+;; The lets' variables that have borrowed, the innermost first: each a
+;; vector of what it is known by, the variable that it borrowed, whether
+;; one of the two has been set, and its own name and type.
+(define *borrowings* '())
+
 ;; Notes that a variable is set which a parameter of the function
 ;; being written out borrowed. Only the innermost is asked: its body is
 ;; the code being made, and names no variable of a function around it
-;; but by its own parameters.
+;; but by its own parameters. And a let's variable that borrowed is
+;; noted so, if it is set by what it is known by or if the variable
+;; that it borrowed is.
 (define (borrowed-set! w)
   (when *inline-again*
     (let ([borrowed (vector-ref *inline-again* 2)])
@@ -2083,23 +2137,46 @@
         (unless (null? names)
           (when (and (eq? (car names) w) (> (vector-ref borrowed k) 0))
             (vector-set! borrowed k 2))
-          (loop (cdr names) (+ k 1)))))))
+          (loop (cdr names) (+ k 1))))))
+  (for-each
+   (lambda (r)
+     (when (or (eq? (vector-ref r 0) w) (eq? (vector-ref r 1) w))
+       (vector-set! r 2 #t)))
+   *borrowings*))
 
-;; The numbers that parameters borrowed, of the function being
-;; expanded: a name that is no variable's to the form that every read
-;; of the number is and how many reads there were, a vector; and that
-;; form to the name.
+;; Whether a let's variable can borrow the variable that its value is:
+;; the value is a read of one and no more, which is no other's read and
+;; which no parameter of the function being written out has borrowed.
+(define (let-borrows? x)
+  (and (pair? x) (eq? (car x) 'local.get)
+       (not (number-name x))
+       (not (and *inline-again*
+                 (let ([borrowed (vector-ref *inline-again* 2)])
+                   (let loop ([names (vector-ref *inline-again* 0)] [k 0])
+                     (and (pair? names)
+                          (or (and (eq? (car names) (cadr x))
+                                   (> (vector-ref borrowed k) 0))
+                              (loop (cdr names) (+ k 1))))))))))
+
+;; What is borrowed by a name that is no variable's, in the function
+;; being expanded: a number that a parameter has, or the variable that
+;; a let's variable has. The name, to what a read of it is and how many
+;; reads there were, a vector; and each form that is a read of it, to
+;; the name.
 (define *numbers* (make-eq-hashtable))
 (define *number-names* (make-eq-hashtable))
 
 (define (number-named name) (hashtable-ref *numbers* name #f))
 (define (number-name w) (hashtable-ref *number-names* w #f))
 
-;; What reads a number that a parameter borrowed.
+;; What reads it: a form of its own each time, known for whose it is.
 (define (number-read name)
-  (let ([number (number-named name)])
+  (let* ([number (number-named name)]
+         [read (list (car (vector-ref number 0))
+                     (cadr (vector-ref number 0)))])
     (vector-set! number 1 (+ (vector-ref number 1) 1))
-    (vector-ref number 0)))
+    (hashtable-set! *number-names* read name)
+    read))
 
 ;; How many bytes the instruction that leaves a number is.
 (define (number-bytes w)
@@ -2129,45 +2206,52 @@
 ;; what the parameter is known by then. 1 of a variable: the operand is
 ;; a read of it and no more, and nothing has set it since the clock
 ;; said `since`, which was before the first operand. 3 of a number
-;; written out; and 1 of one that a parameter of the caller's borrowed,
-;; which is that parameter's still, unless something has set that since
-;; then too. And 0 if a parameter before has what this one would:
-;; `before` is what was borrowed so far.
+;; written out. And 1 of a read that is known for whose it is, a
+;; number's that a parameter of the caller's borrowed or a let's
+;; variable's: the parameter is known as that is, unless something has
+;; set that since then too, or the variable under it. And 0 if a
+;; parameter before has what this one would: `before` is what was
+;; borrowed so far.
 (define (borrows? x since before)
   (let-values
       ([(how name)
         (cond
-          [(not (pair? x)) (values 0 #f)]
+          [(not (and (pair? x)
+                     (memq (car x) '(local.get i32.const i64.const
+                                               f32.const f64.const))))
+           (values 0 #f)]
+          [(number-name x)
+           => (lambda (name)
+                (values (if (or (set-since? name since)
+                                (and (eq? (car x) 'local.get)
+                                     (set-since? (cadr x) since)))
+                            0
+                            1)
+                        name))]
           [(eq? (car x) 'local.get)
            (values (if (set-since? (cadr x) since) 0 1) (cadr x))]
-          [(memq (car x) '(i32.const i64.const f32.const f64.const))
-           (cond
-             [(number-name x)
-              => (lambda (name)
-                   (values (if (set-since? name since) 0 1) name))]
-             [else
-              (let ([name (gensym "number")]
-                    [read (list (car x) (cadr x))])
-                (hashtable-set! *numbers* name (vector read 0))
-                (hashtable-set! *number-names* read name)
-                (values 3 name))])]
-          [else (values 0 #f)])])
+          [else
+           (let ([name (gensym "number")]
+                 [read (list (car x) (cadr x))])
+             (hashtable-set! *numbers* name (vector read 0))
+             (hashtable-set! *number-names* read name)
+             (values 3 name))])])
     (if (memq name before)
         (values 0 #f)
         (values how name))))
 
-;; Gives code one variable for another, or for a number that was
-;; borrowed: every instruction in it that reads the one or sets it,
-;; however deep.
+;; Gives code one variable for another, or for what is known by no
+;; variable's name, a number that was borrowed or a let's variable:
+;; every instruction in it that reads the one or sets it, however deep.
 (define (mend w from to)
-  (let ([read (let ([number (number-named from)])
-                (and number (vector-ref number 0)))])
-    (let walk ([w w])
+  (let walk ([w w])
+    (let ([whose (and (pair? w) (number-name w))])
       (cond
         [(not (pair? w)) w]
-        [(eq? w read) `(local.get ,to)]
-        ;; another number's read stays the form that it is known by
-        [(number-name w) w]
+        [(eq? whose from) `(local.get ,to)]
+        ;; another's read stays the form that it is known by: what
+        ;; goes by a variable leaves a let's variable's reads be
+        [whose w]
         [(and (memq (car w) '(local.get local.set local.tee))
               (pair? (cdr w)) (eq? (cadr w) from))
          (cons* (car w) to (walk (cddr w)))]
@@ -2235,6 +2319,7 @@
                              [*own-forms* (or *own-forms* *cur-forms*)]
                              [*inline-exit* (cons l f)]
                              [*inline-again* again]
+                             [*borrowings* '()]
                              [*code-lib* (fn-body-lib f)]
                              [*labels* (list l)]
                              [*rethrow* #f])
@@ -2276,7 +2361,9 @@
       (let loop ([k 0] [ps (fn-params f)] [names names] [sets sets]
                  [forms forms])
         (cond
-          [(null? ps) (make-node `(%seq ,@sets ,@forms) type)]
+          [(null? ps)
+           (let ([n (make-node `(%seq ,@sets ,@forms) type)])
+             (if (null? (fn-params f)) n (stays! n)))]
           [(or (= (vector-ref borrowed k) 2)
                (and (= (vector-ref borrowed k) 3) (dearer? (car names))))
            (let* ([from (car names)]
@@ -2557,9 +2644,16 @@
 (define-special (let form vars hint)
   (unless (and (pair? (cdr form)) (list? (cadr form)))
     (schwa-error "it is (let ([name value] ...) form ...)"))
+  (fluid-let ([*borrowings* *borrowings*])
+    (let-bindings form vars hint *borrowings*)))
+
+;; A let's variables, bound one after another, and then its forms.
+;; `around` is the lets' variables that were borrowing as it began; one
+;; of its own that borrows is in `sets` where it was bound, as itself.
+(define (let-bindings form vars hint around)
   (let loop ([bindings (cadr form)] [vars vars] [sets '()])
     (if (null? bindings)
-        (make-seq (reverse sets) (ex-body (cddr form) vars hint) hint)
+        (let-end around (reverse sets) (ex-body (cddr form) vars hint) hint)
         (let* ([b (let ([b (car bindings)])
                     (unless (and (pair? b) (list? b)
                                  (or (pair? (car b)) (<= 2 (length b) 3)))
@@ -2612,14 +2706,54 @@
                (schwa-error "~s can't be none, and is given no first \
                              value"
                             (id-name name)))
-             (let ([wat-name (new-local! name type)])
-               (loop (cdr bindings)
-                     (cons (cons* name wat-name type) vars)
-                     (if init
-                         (cons `(local.set ,(set-of! wat-name)
-                                           ,(co init type (id-name name)))
-                               sets)
-                         sets)))])))))
+             (let ([value (and init (co init type (id-name name)))])
+               (if (and value (let-borrows? value))
+                   ;; another variable's name and no more: it borrows
+                   ;; that one
+                   (let* ([w (gensym "variable")]
+                          [read (list 'local.get (cadr value))]
+                          [r (vector w (cadr value) #f name type)])
+                     (hashtable-set! *numbers* w (vector read 0))
+                     (hashtable-set! *number-names* read w)
+                     (set! *borrowings* (cons r *borrowings*))
+                     (loop (cdr bindings)
+                           (cons (cons* name w type) vars)
+                           (cons r sets)))
+                   (let ([wat-name (new-local! name type)])
+                     (loop (cdr bindings)
+                           (cons (cons* name wat-name type) vars)
+                           (if value
+                               (cons `(local.set ,(set-of! wat-name) ,value)
+                                     sets)
+                               sets)))))])))))
+
+;; A let's end. A variable that borrowed, and that was set after all,
+;; or the one it borrowed: it has its own, set where it was bound, in
+;; all that comes after. The last bound is the first seen to.
+(define (let-end around stmts body hint)
+  (let loop ([rs *borrowings*] [stmts stmts] [body body])
+    (cond
+      ;; a number that it leaves has its type, as it had after the
+      ;; variable was set
+      [(eq? rs around)
+       (if (eq? *borrowings* around)
+           (make-seq stmts body hint)
+           (stays! (make-seq stmts
+                             (if (null? stmts) (materialize body hint) body)
+                             hint)))]
+      [(vector-ref (car rs) 2)
+       (let* ([r (car rs)]
+              [name (vector-ref r 0)]
+              [to (new-local! (vector-ref r 3) (vector-ref r 4))]
+              [copy `(local.set ,(set-of! to)
+                                (local.get ,(vector-ref r 1)))])
+         (loop (cdr rs)
+               (let from-it ([s stmts])
+                 (if (eq? (car s) r)
+                     (cons copy (mend (cdr s) name to))
+                     (cons (car s) (from-it (cdr s)))))
+               (make-node (mend (node-wat body) name to) (node-type body))))]
+      [else (loop (cdr rs) (remq (car rs) stmts) body)])))
 
 ;; Checks a binding of several names, [(name ...) init], and returns it
 ;; with its init expanded already, as (names #f init-node): init must
@@ -4491,8 +4625,10 @@
          ;; too, and is the number here
          [(and (pair? (node-wat n))
                (memq (car (node-wat n)) '(i32.const i64.const))
-               ;; but for a parameter's (number-read)
-               (not (number-name (node-wat n))))
+               ;; but for a parameter's (number-read), and what a call
+               ;; left
+               (not (number-name (node-wat n)))
+               (not (stays? (node-wat n))))
           (let ([v (cadr (node-wat n))]
                 [bits (if (eq? (car (node-wat n)) 'i32.const) 32 64)])
             ;; the bits, as the number with a sign that they are
@@ -6118,6 +6254,8 @@
               [*last-set* (make-eq-hashtable)]
               [*numbers* (make-eq-hashtable)]
               [*number-names* (make-eq-hashtable)]
+              [*borrowings* '()]
+              [*stays* (make-eq-hashtable)]
               [*own-forms* #f]
               [*macro-deep* 0]
               [*inline-exit* #f]

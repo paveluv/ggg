@@ -1566,6 +1566,80 @@
     (check (= (common b a) 2))
     (check (and (= a 2) (= b 12)))))
 
+;; A let's variable that is another variable and no more borrows it too,
+;; and each is its own all the same: what sets one leaves the other as
+;; it was when the let bound it.
+(func inline (the-same [x i32]) -> i32
+  x)
+
+(func inline (kept-and-set [p i32] [q i32]) -> i32
+  (let ([was p]
+        [t (+ q 1)])
+    (let ([u t])
+      (set! p (+ p u))
+      (inc! t)
+      (+ (* was 1000) (* p 100) (* u 10) t))))
+
+(test borrowed-names
+  (let ([a 5]
+        [b 12])
+    (let ([c a]
+          [d i32 b])
+      (check (= (+ c d) 17))
+      ;; the name is set, and not the variable
+      (inc! c)
+      (check (and (= c 6) (= a 5)))
+      ;; the variable is set, and the name is what it was
+      (set! b 20)
+      (check (and (= d 12) (= b 20))))
+    ;; bound again each time round, to what the variable is then
+    (let ([sum 0])
+      (while (< a 8)
+        (let ([was a])
+          (inc! a)
+          (inc! sum (* was (- a was)))))
+      (check (= sum 18)))
+    ;; a loop's end is worked out once, and its count is its own
+    (let ([n 4]
+          [from 2]
+          [turns 0])
+      (for (i 0 n)
+        (inc! n)
+        (inc! turns))
+      (check (and (= turns 4) (= n 8)))
+      (for (i from n)
+        (inc! turns i))
+      (check (and (= turns 31) (= from 2))))
+    ;; a name of a name
+    (set! a 5)
+    (let ([c a])
+      (let ([d c])
+        (set! c 9)
+        (check (and (= a 5) (= c 9) (= d 5)))))
+    ;; given to a call that is written out: one that sets its parameter,
+    ;; one whose later operand sets the variable, and one whose sets the
+    ;; name
+    (let ([c a]
+          [d a])
+      (check (= (rounded-up c) 8))
+      (check (= c 5))
+      (check (= (tens-and-ones c (local.tee a 7)) 57))
+      (check (= c 5))
+      (check (= (tens-and-ones d (local.tee d 9)) 59))
+      (check (and (= a 7) (= c 5) (= d 9))))
+    ;; what a let leaves, when the let is over
+    (check (= (tens-and-ones (let ([c a]) c) (local.tee a 3)) 73))
+    ;; and in a function that is written out, of its parameter and of
+    ;; its own
+    (check (= (kept-and-set a a) 3745))
+    (check (= (kept-and-set 3 a) 3745))
+    (check (= a 3))
+    ;; what a call leaves, or a let, is worked out where it stands:
+    ;; before the operand after it, which sets the variable
+    (check (= (min (the-same a) (local.tee a 9)) 3))
+    (check (= (min (let ([c a]) c) (local.tee a 20)) 9))
+    (check (= a 20))))
+
 ;; A macro among the definitions writes definitions, a name joined from
 ;; its parts each: rows of floats here, and how each is read and set.
 (macro (float-rows count name ...)

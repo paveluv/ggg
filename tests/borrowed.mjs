@@ -1,13 +1,14 @@
 // tests/borrowed.mjs - holds a call that is written out to what its
-// body costs (tests/compile.sh runs this, of the module that both
-// compilers made of tests/compile/borrowed.schwa):
+// body costs, and a let's variable that is another's name to nothing
+// (tests/compile.sh runs this, of the module that both compilers made
+// of tests/compile/borrowed.schwa):
 //
 //   node tests/borrowed.mjs out/compile-borrowed.wasm
 //
 // Every function that the module exposes as NAME-by-hand says without a
-// call what NAME says with one, and the two must be the same bytes:
-// their variables, and their code. The first pair is held to the bytes
-// themselves besides.
+// call, or without the name, what NAME says with one, and the two must
+// be the same bytes: their variables, and their code. The first pair
+// is held to the bytes themselves besides.
 import { readFileSync } from 'node:fs';
 
 const path = process.argv[2];
@@ -80,5 +81,6 @@ const found = hex(bodies[exposed.get('end-of')]);
 if (found !== wanted) fail(`end-of is ${found}, and not ${wanted}`);
 
 console.log(`a call that is written out costs what its body does, where ` +
-            `its operands are variables or numbers: ${pairs} calls are the ` +
-            `bytes of the same by hand, those that must copy among them`);
+            `its operands are variables or numbers, and a let's variable ` +
+            `that is another's name costs nothing: ${pairs} functions are ` +
+            `the bytes of the same by hand, those that must copy among them`);

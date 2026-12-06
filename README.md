@@ -1010,8 +1010,11 @@ the call all the same: the compiler sees, as it writes the body out,
 whether that sets the parameter, and gives it a variable of its own if
 so, as it does where a later operand sets the variable that an earlier
 one read. Any other operand is worked out into a variable that the
-call makes. Borrowing took a fifth off the compiler's own module, and
-two thirds off the time it takes to build itself.
+call makes. A `let` does the same for a variable that is another's
+name and no more, `[b a]`: `b` is `a` until either is set, and then
+has its own, set where it was bound. Borrowing took a fifth off the
+compiler's own module, and two thirds off the time it takes to build
+itself.
 
 Whether a call is written out is the call's to say, and the function
 says only what its calls are when they don't:
