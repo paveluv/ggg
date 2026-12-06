@@ -53,6 +53,7 @@
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
    shading shading! shading-wgsl shading-spirv shader-count shader-at
+   names-kept names-kept!
    shader!
    shader-more
    shading-now shading-now!
@@ -1394,6 +1395,15 @@
 
 (func (shading! [languages i32])
   (set! shading languages))
+
+;; Whether a module is to say its variables' names, for a debugger. It
+;; says its functions' always, which an error's trace is read by; the
+;; variables' are most of what the names take, and nothing that runs
+;; reads them.
+(var names-kept i32 0)
+
+(func (names-kept!)
+  (set! names-kept 1))
 
 ;; Whether the code that is being made is a shader's: (shading?) asks.
 (var shading-now i32 0)

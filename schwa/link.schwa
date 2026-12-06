@@ -563,10 +563,12 @@
           (text->str c-who out))
         name)))
 
-;; Writes the names of a module's functions and of their variables, for
-;; a debugger: a section of the module's own, called "name". `given` is
-;; how many of the functions are not the module's own, and `filler`
-;; whether it has the function that fills a shared memory, its last.
+;; Writes the names of a module's functions, which an error's trace is
+;; read by, in a section of the module's own, called "name"; and those
+;; of their variables too, for a debugger, where the build asked to
+;; keep them (names-kept, schwa/defs.schwa). `given` is how many of the
+;; functions are not the module's own, and `filler` whether it has the
+;; function that fills a shared memory, its last.
 (func (put-names! [m i32] [given i32] [filler i32])
   (let ([out (text-new c-who)]
         [part (text-new c-who)]
@@ -584,27 +586,29 @@
     (put-sized! out part)
     ;; each function's variables, its parameters first; the ones that
     ;; the host gives, which come first, have none to name
-    (text-clear! part)
-    (put-uleb! part (i64-u (+ (- n given) (if filler 1 0))))
-    (for (i given n)
-      (let ([f (vec-i32 reached i)]
-            [params (fn.params f)]
-            [locals (vec-count (fn.locals f))])
-        (put-uleb! part (i64-u (def.index f)))
-        (put-uleb! part (i64-u (+ params locals)))
-        (for (k 0 params)
-          (put-uleb! part (i64-u k))
-          (put-name! part
-                     (form-name c-forms
-                                (i32.load (+ (fn.param-names f) (shl k 2))))))
-        (for (k 0 locals)
-          (put-uleb! part (i64-u (+ params k)))
-          (put-name! part (i32.load (vec-at (fn.locals f) k))))))
-    (when filler
-      (put-uleb! part (i64-u n))
-      (put-uleb! part 0))
-    (text-byte! out 2)
-    (put-sized! out part)
+    (when names-kept
+      (text-clear! part)
+      (put-uleb! part (i64-u (+ (- n given) (if filler 1 0))))
+      (for (i given n)
+        (let ([f (vec-i32 reached i)]
+              [params (fn.params f)]
+              [locals (vec-count (fn.locals f))])
+          (put-uleb! part (i64-u (def.index f)))
+          (put-uleb! part (i64-u (+ params locals)))
+          (for (k 0 params)
+            (put-uleb! part (i64-u k))
+            (put-name! part
+                       (form-name c-forms
+                                  (i32.load (+ (fn.param-names f)
+                                               (shl k 2))))))
+          (for (k 0 locals)
+            (put-uleb! part (i64-u (+ params k)))
+            (put-name! part (i32.load (vec-at (fn.locals f) k))))))
+      (when filler
+        (put-uleb! part (i64-u n))
+        (put-uleb! part 0))
+      (text-byte! out 2)
+      (put-sized! out part))
     (let ([c (vec-push! (wasm-module.customs m))])
       (set! (wasm-custom.name c) "name")
       (set! (wasm-custom.size c) (text-size out))

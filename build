@@ -46,6 +46,11 @@
 # for, each in a section of its own: WGSL here, for a browser, unless
 # FOR says others, as FOR=wgsl+spirv ./build boids does.
 #
+# A module says its functions' names, which an error's trace is read
+# by, and not its variables', which only a debugger reads: they were
+# up to an eighth of an app, and more than a fifth of the compiler.
+# FOR=wgsl+names ./build boids keeps them.
+#
 # The compiler is schwa's own (schwa/), a program that Node runs. Chez
 # builds it the first time, and again when its sources change; the
 # tests hold the two compilers to each other.
@@ -193,6 +198,7 @@ case "${1:-all}" in
     node tools/test.mjs out/sound.wasm
     tests/programs.sh
     tests/compile.sh
+    node tests/names.mjs
     tests/portable.sh
     node tools/ledger.mjs
     # the tests built some of the apps for no host, and in their place:

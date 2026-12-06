@@ -1124,7 +1124,8 @@
                           (for-each (lambda (s) (put-bytevector out s))
                                     (cddr c))))))
           (of '@custom))
-         ;; the functions' and their locals' names, for a debugger
+         ;; the functions' names, and their locals' too, for a
+         ;; debugger, where the build asked to keep those
          (put-u8 out 0)
          (put-bytes
           out
@@ -1147,20 +1148,27 @@
              (put-bytes out
                         (bytes-of (lambda (out)
                                     (put-names out func-names))))
-             (put-u8 out 2)
-             (put-bytes
-              out
-              (bytes-of
-               (lambda (out)
-                 (put-uleb out (length defined))
-                 (let loop ([fs defined] [i (length imported)])
-                   (unless (null? fs)
-                     (put-uleb out i)
-                     (put-names out
-                                (map car
-                                     (append (afunc-params (car fs))
-                                             (afunc-locals (car fs)))))
-                     (loop (cdr fs) (+ i 1)))))))))))))))
+             (when *variable-names*
+               (put-u8 out 2)
+               (put-bytes
+                out
+                (bytes-of
+                 (lambda (out)
+                   (put-uleb out (length defined))
+                   (let loop ([fs defined] [i (length imported)])
+                     (unless (null? fs)
+                       (put-uleb out i)
+                       (put-names out
+                                  (map car
+                                       (append (afunc-params (car fs))
+                                               (afunc-locals (car fs)))))
+                       (loop (cdr fs) (+ i 1))))))))))))))))
+
+;; Whether a module is to say its variables' names, for a debugger. It
+;; says its functions' always, which an error's trace is read by; the
+;; variables' are most of what the names take, and nothing that runs
+;; reads them. A build sets it (meta/build.ss).
+(define *variable-names* #f)
 
 (define (read-file path)
   (call-with-input-file path

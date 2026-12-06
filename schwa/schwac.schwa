@@ -4,13 +4,17 @@
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm wgsl
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm places
+;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm names
 ;;;
 ;;; The second is for a host whose GPU takes WGSL: the module's shader
 ;;; is written in that, beside its code. With no language named, a
 ;;; module has no shader in it. The third says besides, a line each,
 ;;; what each name is used as a place of by code that gives it no
 ;;; place's type (expand.schwa): for whoever writes a library again
-;;; with places.
+;;; with places. The fourth keeps the names of the module's variables
+;;; in it, for a debugger: a module says its functions' names always,
+;;; and its variables' only when it is built so, since nothing that
+;;; runs reads them, and they were more than a fifth of this compiler.
 ;;;
 ;;; It says what it wrote: the module's bytes, and how much memory the
 ;;; module lays out for its data, its buffers and its strings. A mistake
@@ -39,7 +43,8 @@
 ;; word, or words with + between them, each a language that the
 ;; module's shaders are written in beside its code (wgsl), or wasm,
 ;; which is the code itself and always there. So `wasm+wgsl` says what
-;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does.
+;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does. `places` and
+;; `names` are no languages: each asks one thing more of the build.
 (func (targets! [said i32])
   (let ([from 0])
     (for (i 0 (+ (str-len said) 1))
@@ -47,7 +52,10 @@
         (let ([name (str-make 0 (+ (str-bytes said) from) (- i from))])
           (when (str=? name "places")
             (report-places!))
-          (unless (or (str=? name "wasm") (str=? name "places"))
+          (when (str=? name "names")
+            (names-kept!))
+          (unless (or (str=? name "wasm") (str=? name "places")
+                      (str=? name "names"))
             (unless (shade-target-named name)
               (fail (string-of "schwac writes a shader in "
                                (str (shade-targets)) ", and not in "

@@ -83,6 +83,20 @@ sites. Where the server does not say so, the page has a worker add the
 headers (`web/isolate.js`) and loads itself again. A page is heard
 only once a key or a button has gone down: that is the browser's rule.
 
+**To step through a module in the browser's debugger**, build it with
+its variables' names, which a module leaves out unless it is asked:
+
+```bash
+FOR=wgsl+names ./build fireflies
+```
+
+Its functions are by their names either way, in the debugger and in
+an error's trace; with `names` so are each function's parameters and
+variables, where there would be `$var0`, `$var1`. It is the same
+module but for that section, 1 to 12 bytes in a hundred bigger.
+Any host's module is built so: with `FOR=spirv+names` for a host that
+takes SPIR-V.
+
 ## Node, with no screen
 
 *Works. `host/node/`.*

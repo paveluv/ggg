@@ -47,7 +47,10 @@ On the branch `places`, each step a commit that the suite passes.
 - **What it has cost**: the compiler is 477,956 bytes, which were
   451,391: 26,565 more, 5.9%. Of them 17,157 are the second ring's,
   7,112 the third's so far, 1,562 `if-some` (9), and 720 the fourth's:
-  the runs of bytes (5) and a field's address. It builds
+  the runs of bytes (5) and a field's address. (All of these with
+  its variables' names in it, as a module then had: they are left
+  out since, unless a build asks for them, and it is 369,030.) It
+  builds
   itself in between 215 and 223 thousandths of a second, which were
   212, the runs differing by more than the steps did. After the
   second ring every module was the bytes that it had been. After the

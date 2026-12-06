@@ -67,6 +67,7 @@ writes them for the GPU as well (section 9).
 ./build                 # apps and games into out/, shaders in WGSL
 ./build spirv           # the same into out/spirv/, shaders in SPIR-V
 FOR=wgsl+spirv ./build boids            # one of them, for both
+FOR=wgsl+names ./build boids            # with its variables' names
 ./build boids           # one of them
 ./build test            # every test; the first check is line length
 ./build demo            # and then demo/, which is served as it is
@@ -84,6 +85,17 @@ itself, which is always there. Each language's shaders are in a section
 of the module named for it, and a host takes the one that its GPU
 does; with none said, no shader is written. `(built-for? spirv)` is
 known as a module is built (section 5).
+
+**To debug a module, build it with `names`.** A module says its
+functions' names always, so an error's trace reads as the source
+does. It leaves out its variables' names, which nothing that runs
+reads: they were 1 to 12 bytes in a hundred of an app, and 23 of the
+compiler. A debugger then shows a function's variables by their
+numbers. `names` among what it is built
+for keeps them, `FOR=wgsl+names ./build boids` or `names` after the
+two files of `tools/run.mjs`; and `names` after the module's name
+does the same of the compiler that Chez runs (`scheme --script
+meta/build.ss apps/boids.schwa boids names`).
 
 Node 26 is needed, and Chez Scheme to build the compiler the first
 time. Every source line is at most 80 columns: comments, tests, scripts
