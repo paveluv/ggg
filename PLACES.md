@@ -33,6 +33,12 @@ On the branch `places`, each step a commit that the suite passes.
     1,559 lines of the compiler itself.
 - **The second ring is whole**, but for `mem-new` (8), which waits
   for the ring that the allocators are written again in.
+- **Of the third ring**, a shader's memories, in both compilers:
+  `(@ T m)`; `(shader-memory name type count kind)`, the forms as
+  they were being taken still; a memory's name as the place of its
+  first thing; a record's part as a place in the record's memory
+  (2). The 2D shader and the sand are written with them. Owed: the
+  flock; `nth` to go; the macros that count things for a buffer.
 - **What it has cost**: the compiler is 468,548 bytes, which were
   451,391: 17,157 more, 3.8%. It builds itself in between 211 and 220
   thousandths of a second, which were 212, the runs differing by more
@@ -971,9 +977,14 @@ The rings:
    and their sixty lines in `ggg/gfx.schwa`, the sand and the flock;
    the macros that count things for a buffer. `nth` goes. It is the
    first to be converted because it is the least code with the
-   surest check: a shader's text is to be what it was, but for the
-   hawks' fifteen reads, which lose a shift each. The eight modules'
-   shaders are 223,404 bytes of WGSL and 328,491 of SPIR-V today.
+   surest check: a shader's text. That is what it was where a memory
+   is words, as the sand's are, to the letter. Where it is records
+   the text is other, and no longer: an index was multiplied by its
+   record's words at each read, `m0[u32(i) * 8u + 1u]`, and a place
+   is made once, `i << 3`, and read as it is, `m0[u32(t) + 1u]`. (I
+   had written that only the hawks' reads would change.) The eight
+   modules' shaders were 223,404 bytes of WGSL and 328,491 of SPIR-V
+   before the ring.
 4. **The libraries with no vector**, strict, and `mem-new` beside
    the allocators (8): `base`, `heap` and `lock`; then `host`,
    `file`, `math`, `matrix`, `pool`, `thread`, `sound`, `gpu`,
@@ -998,6 +1009,22 @@ The rings:
     both compilers, with the buffer and the memory that say nothing;
     the wishlist's entries that this answered leave it; and the
     numbers are taken a last time.
+
+**No form as it was is left when the rings are done** (your word, of
+2026-12-05). Each of these is taken until its ring, so that the tree
+builds all the way through, and each is then refused by both
+compilers, with a part of `tests/mistakes.schwa` that says so:
+
+- a memory named first where it is read, `(i32.load cells at)` and
+  `(bird.at flock a)`: a place says its memory;
+- `(shader-memory name)`, `(own 8)`, `(group 64)` and `(uniform 16)`
+  as forms: a memory says what it holds, how many, and its kind;
+- `(buffer name bytes)`, and `(bytes n)` in a layout: each says what
+  it holds, `u8` of bytes;
+- `(nth T)` and what is done with one;
+- a number where a place is wanted, and a place where a number is,
+  with no cast: the header's `(strict)` is then every library's, and
+  the word itself goes.
 
 Each ring is one commit or a few, made when you say. The demos that
 the site serves are built again when you ask for them.

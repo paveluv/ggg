@@ -1767,6 +1767,20 @@
       [(char=? first #\v) #t]
       [else (not float?)])))
 
+;; Whether the first of an instruction's operands names the memory
+;; that it goes to, as the instruction was written before a place said
+;; its memory: (i32.load cells at). A memory that says what it holds
+;; is a place by its name, the place of its first thing, so its name is
+;; the memory only where the instruction has its operands besides:
+;; (i32.store tally 1) writes that first thing. `count` is how many
+;; operands the instruction takes.
+(define (memory-first args count vars)
+  (let ([m (and (pair? args) (memory-named (car args) vars))])
+    (and m
+         (or (not (hashtable-ref *memory-holds* m #f))
+             (>= (length (remp memarg? (cdr args))) count))
+         m)))
+
 ;; Returns the memory that a field's word or an instruction goes to:
 ;; the one that is named first, if one is; and failing that the one
 ;; that the place it is given is in, which is #f for the module's own.
@@ -2236,7 +2250,7 @@
 ;; if any; and its operands, the address first.
 ;; (i32.load scratch offset=4 p) reads the memory named scratch.
 (define (ex-memory name row args vars)
-  (let* ([m (and (pair? args) (memory-named (car args) vars))]
+  (let* ([m (memory-first args (if (vector-ref row 3) 2 1) vars)]
          [at (address-type m)])
     (let loop ([args (if m (cdr args) args)] [memargs '()])
       (if (and (pair? args) (memarg? (car args)))
@@ -2257,7 +2271,7 @@
 
 ;; An atomic instruction: the same, with the operands that it has.
 (define (ex-atomic name row args vars)
-  (let* ([m (and (pair? args) (memory-named (car args) vars))]
+  (let* ([m (memory-first args (length (vector-ref row 1)) vars)]
          [at (address-type m)])
     (let loop ([args (if m (cdr args) args)] [memargs '()])
       (if (and (pair? args) (memarg? (car args)))
@@ -5611,10 +5625,17 @@
                     (whole at))]
              [else (add2 from (whole at))])
            gives))
-        (make-node (if (zero? at)
-                       address
-                       `(i32.add ,address (i32.const ,at)))
-                   (if (strict?) gives 'i32)))))
+        (let ([from (if (place? t) (as-address p) p)])
+          (if (lit? from)
+              ;; of a record whose place is known as the module is
+              ;; built, a buffer's name, the part's place is known too:
+              ;; one number
+              (let ([sum (add2 from (make-node at 'lit))])
+                (if (strict?) (as-place sum gives) sum))
+              (make-node (if (zero? at)
+                             address
+                             `(i32.add ,address (i32.const ,at)))
+                         (if (strict?) gives 'i32)))))))
 
 ;; (layout name [field type] ...) describes a record in memory:
 ;; (name.field address) reads a field and is a place for set!, and

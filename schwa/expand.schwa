@@ -2307,6 +2307,31 @@
     (set! (fn.alone cur-fn) 1))
   (ref! d))
 
+;; Whether the first of an instruction's operands names the memory
+;; that it goes to, as the instruction was written before a place said
+;; its memory: (i32.load cells at). A memory that says what it holds
+;; is a place by its name, the place of its first thing, so its name is
+;; the memory only where the instruction has its operands besides:
+;; (i32.store tally 1) writes that first thing. `count` is how many
+;; operands the instruction takes, and `last` one of them that is not
+;; in `args`, or 0.
+(func (memory-first? [args i32] [count i32] [last i32]) -> i32
+  (unless (and args (form-id? (form-car args))) (return 0))
+  (let ([d (lookup (form-car args))]
+        [given (if last 1 0)]
+        [rest (form-cdr args)])
+    (unless (and d (= (def.kind d) def-memory)) (return 0))
+    (unless (memdef.holds d) (return 1))
+    (while rest
+      (let ([name (if (form-id? (form-car rest))
+                      (form-name c-forms (form-car rest))
+                      "")])
+        (unless (or (>= (word-number name "offset=") 0)
+                    (>= (word-number name "align=") 0))
+          (inc! given)))
+      (set! rest (form-cdr rest)))
+    (>= given count)))
+
 ;; Returns the memory that a field's word or an instruction goes to:
 ;; the one that is named first, if one is; and failing that the one
 ;; that the place it is given is in, which is 0 for the module's own.
@@ -2367,7 +2392,9 @@
 (func (ex-memory [op i32] [args i32] [last i32] [vars i32]) -> i32
   (let ([i (instr-new c-who op)]
         [(types count) (instr-types op)]
-        [m (if args (memory-named (form-car args) vars) 0)])
+        [m (if (memory-first? args count last)
+               (memory-named (form-car args) vars)
+               0)])
     (set! (instr.b i) (i64 (instr-align op)))
     (set! args (take-memargs i (if m (form-cdr args) args)))
     (in-memory! i m)
@@ -2728,6 +2755,15 @@
                         (node-whole (i64 (field.offset f))))]
                  [else (add2 from (node-whole (i64 (field.offset f))))])
                gives))]
+           ;; of a record whose place is known as the module is built,
+           ;; a buffer's name, the part's place is known too: one number
+           [(and (= m 0)
+                 (lit? (if (at-type? (node.type at)) (as-address at) at)))
+            (let ([sum (add2 (if (at-type? (node.type at))
+                                 (as-address at)
+                                 at)
+                             (node-whole (i64 (field.offset f))))])
+              (if (strict?) (as-place sum (field.gives f)) sum))]
            ;; where the bytes are, or the record: a place to strict
            ;; code, and to other code the address that it always was
            [else
