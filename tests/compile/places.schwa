@@ -223,6 +223,34 @@
      (if-some (g (ship.gun one-ship)) (then (gun.heat g)) (else 0))
      (size-of ship) (size-of gun)))
 
+;; places in another memory: in one of WebAssembly's, which has
+;; addresses; and in a shader's, which is words, whose name is the
+;; place of the first thing in it, and which this code makes places in
+;; and reads nothing of
+(memory scratch 1)
+(layout bird [at f32] [going f32] [kind i32])
+(shader-memory flock bird)
+(shader-memory seen scene 1)
+(shader-memory dots u8 16 own)
+
+(func (birds-on [b (@ bird flock)] [n i32]) -> (@ bird flock)
+  (+ b n))
+
+(func (elsewhere [i i32]) -> i32
+  (let ([p ((@ i32 scratch) 64)]
+        [q (+ p i)]
+        [b (birds-on flock i)]
+        [h (+ (scene.hawks seen) 2)])
+    (set! (held q) 7)
+    (i32.store (+ p 1) 9)
+    (set! (pair.b ((@ pair scratch) p)) 11)
+    (+ (held q) (i32.load offset=4 p) (- q p) (- (i32 q) 64)
+       (pair.b ((@ pair scratch) p))
+       (- b flock) (- (birds-on b 2) b)
+       (- h (scene.hawks seen))
+       (- (+ dots 5) dots)
+       (if (< b (+ flock 100)) 1000 0))))
+
 (func (main) -> i32
   (let ([s (shot-of 3)]
         [p (pair-of 5)])
@@ -235,5 +263,5 @@
        (holds ((@ u8) (+ room 100)) ((@ f32) (+ room 104))
               ((@ i64) (+ room 112)) ((@ (@? node)) (+ room 120))
               ((@ i32x4) (+ room 128)) ((@ i16) (+ room 144)))
-       (known) (nothing) (tested) (several) (armed))))
+       (known) (nothing) (tested) (several) (armed) (elsewhere 3))))
 (expose "main" main)

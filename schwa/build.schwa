@@ -242,47 +242,103 @@
 ;;                 a GPU may read faster than one of any size.
 (func (define-shader-memory! [form i32] [line i32])
   (let ([n (form-length form)]
-        [shape (str+ "it is (shader-memory name), with \"its name\" and "
-                     "(own n), (group n) or (uniform n) if it likes")]
+        [shape (str+ "it is (shader-memory name type), with how many, own, "
+                     "group or uniform, and \"its name\" after if it "
+                     "likes; or (shader-memory name), with \"its name\" "
+                     "and (own n), (group n) or (uniform n)")]
         [rest (if (form-cdr form) (form-cdr (form-cdr form)) 0)]
         [named 0]
         [kept kept-bound]
-        [words 0])
+        [words 0]
+        [what 0]
+        [count -1])
     (unless (and (>= n 2)
                  (= (form-kind (form-car (form-cdr form))) kind-symbol))
       (fail-at c-path line shape))
-    (when (and rest (= (form-kind (form-car rest)) kind-string))
-      (set! named (form-str (form-car rest)))
-      (set! rest (form-cdr rest)))
-    (when rest
-      (let ([how (form-car rest)])
-        (unless (and (= (form-cdr rest) 0) (= (form-kind how) kind-pair)
-                     (= (form-length how) 2)
-                     (= (form-kind (form-car how)) kind-symbol))
-          (fail-at c-path line shape))
-        (set! kept (case (form-atom (form-car how))
-                     [(w-own) kept-own]
-                     [(w-group) kept-group]
-                     [(w-uniform) kept-uniform]
-                     [else (fail-at c-path line shape)]))
-        (set! words (i32 (whole-now (form-car (form-cdr how))
-                                    "a memory's words" line)))
+    (cond
+      ;; one that says what it holds: the type, how many, how it is
+      ;; kept, and a host's name for it
+      [(and rest (!= (form-kind (form-car rest)) kind-string)
+            (not (kept-form? (form-car rest))))
+       (set! what (form-car rest))
+       (set! rest (form-cdr rest))
+       (when (and rest (!= (form-kind (form-car rest)) kind-string)
+                  (= (kept-word (form-car rest)) -1))
+         (set! count (i32 (whole-now (form-car rest)
+                                     "how many a memory holds" line)))
+         (unless (> count 0)
+           (fail-at c-path line "a memory holds one or more"))
+         (set! rest (form-cdr rest)))
+       (when (and rest (!= (kept-word (form-car rest)) -1))
+         (set! kept (kept-word (form-car rest)))
+         (set! rest (form-cdr rest)))
+       (when (and rest (= (form-kind (form-car rest)) kind-string))
+         (set! named (form-str (form-car rest)))
+         (set! rest (form-cdr rest)))
+       (when rest (fail-at c-path line shape))
+       (when (and (!= kept kept-bound) (= count -1))
+         (fail-at c-path line
+                  (string-of "a memory that is kept so says how many it "
+                             "holds: (shader-memory eight i32 8 own)")))]
+      [else
+       (when (and rest (= (form-kind (form-car rest)) kind-string))
+         (set! named (form-str (form-car rest)))
+         (set! rest (form-cdr rest)))
+       (when rest
+         (let ([how (form-car rest)])
+           (unless (and (= (form-cdr rest) 0) (kept-form? how)
+                        (= (form-length how) 2))
+             (fail-at c-path line shape))
+           (set! kept (kept-word (form-car how)))
+           (set! words (i32 (whole-now (form-car (form-cdr how))
+                                       "a memory's words" line)))))])
+    (let ([atom (form-atom (form-car (form-cdr form)))]
+          [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
+      (set! (memdef.gpu m) 1)
+      ;; what it holds, and with that how many words it is
+      (when what
+        (let ([t (at-thing what 0)]
+              [size (at-size t)])
+          (unless (or (and size (= (bit-and size 3) 0)) (one-of size 1 2))
+            (fail-at c-path line
+                     (string-of "a shader's memory is words: it holds "
+                                "things of whole words, or u8 or u16, "
+                                "and " (str (short-form what)) " is "
+                                (int size) " bytes")))
+          (set! (memdef.holds m) (at-in t m))
+          (when (!= count -1)
+            (set! (memdef.count m) count)
+            (set! words (shr-u (+ (* count size) 3) 2)))))
+      (when (!= kept kept-bound)
         (unless (and (> words 0) (<= words 16384))
           (fail-at c-path line
                    "a memory that is kept so is 1 to 16384 words"))
         (when (and named (!= kept kept-uniform))
           (fail-at c-path line
                    (string-of "a memory that no host binds has no name "
-                              "of a host's")))))
-    (let ([atom (form-atom (form-car (form-cdr form)))]
-          [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
-      (set! (memdef.gpu m) 1)
+                              "of a host's"))))
       (set! (memdef.kept m) kept)
-      (set! (memdef.words m) words)
+      (set! (memdef.words m) (if (= kept kept-bound) 0 words))
       (set! (memdef.module m) "shader")
       (set! (memdef.field m)
             (if named named (atom-str c-atoms atom)))
       (lib-define! atom m line))))
+
+;; How a shader's memory is kept, as a word says it: own, group or
+;; uniform; or -1 of a form that is none of them.
+(func (kept-word [x i32]) -> i32
+  (if (= (form-kind x) kind-symbol)
+      (case (form-atom x)
+        [(w-own) kept-own]
+        [(w-group) kept-group]
+        [(w-uniform) kept-uniform]
+        [else -1])
+      -1))
+
+;; Whether a form is how a memory is kept with its words, as it was
+;; written before a memory said what it holds: (own 8).
+(func (kept-form? [x i32]) -> i32
+  (and (= (form-kind x) kind-pair) (!= (kept-word (form-car x)) -1)))
 
 ;; (shader-texture name word ...) names a texture that shaders have: a
 ;; picture of the GPU's, or more than a picture, which the GPU's own

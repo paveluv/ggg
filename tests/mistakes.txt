@@ -289,8 +289,7 @@ line 3: f: f32.store takes (@ f32), and is given (@ i32)
 line 4: f: i32.load takes (@ i32), and is given (@ shot)
   in (i32.load s)
 > a load from another memory of a place
-line 4: f: i32.load: (@ i32) is a place in the module's own memory, and this
-goes to another
+line 4: f: i32.load: (@ i32) is no place in scratch
   in (i32.load scratch p)
 > strict: what strict code does is taken
 taken
@@ -452,4 +451,58 @@ line 5: f: +: this is past the end of words, which holds 4
   in (+ 2 last-word)
   in (i32.load (+ 2 last-word))
 > strict: the place after a buffer's last, and what is within it, are taken
+taken
+> a place in what is no memory
+line 3: a place's type in a memory is (@ type memory), and nothing is no memory
+> a place in another memory that may be none
+line 4: a place in another memory than the module's own is never none: 0 there
+is the first thing in it
+> a place in one memory given where one in another is wanted
+line 7: f: g wants (@ bird next), has (@ bird flock)
+  in (g (+ flock 2))
+  in (- (g (+ flock 2)) next)
+> places in two memories apart
+line 5: f: -: (@ i32 scratch) is a place, which a number moves, by + and -, and
+which is compared with another of its type: (i32 x) is its address
+  in (- a b)
+> a number given where a place in another memory is wanted
+line 5: f: g wants (@ i32 scratch), has i32
+  in (g a)
+> a number written out where a place in another memory is wanted
+line 5: f: a number written out is no place in scratch: a place there is made
+of the memory's name
+  in (g 64)
+> the address of a place in a shader's memory
+line 5: f: i32: (@ bird flock) is a place in a shader's memory, which has no
+addresses: (- p flock) is how many it is from the first
+  in (i32 (+ flock 3))
+> a place in a shader's memory of a number
+line 5: f: (@ bird flock): a place in a shader's memory is made of the memory's
+name, (+ flock n), or of a place there, and is given i32
+  in ((@ bird flock) i)
+  in (- ((@ bird flock) i) flock)
+> a place in the module's memory as one in another
+line 4: f: (@ i32 scratch): (@ i32) is a place in another memory
+  in ((@ i32 scratch) p)
+  in (held ((@ i32 scratch) p))
+> a load from a memory that is named, of a place in another
+line 5: f: i32.load: (@ i32 scratch) is no place in other
+  in (i32.load other p)
+> a shader's memory of things that are no whole words
+line 5: a shader's memory is words: it holds things of whole words, or u8 or
+u16, and three is 3 bytes
+> a shader's memory that is a run's own, of no number
+line 3: a memory that is kept so says how many it holds: (shader-memory eight
+i32 8 own)
+> a shader's memory of none
+line 3: a memory holds one or more
+> a place written out past the end of a memory
+line 5: f: +: this is past the end of flock, which holds 4
+  in (+ flock 5)
+  in (- (+ flock 5) flock)
+> what the place after a memory's last holds
+line 6: f: bird.kind: this is the place after the last of flock, which holds 4,
+and nothing is there
+  in (bird.kind (+ flock 4))
+> what is done to places in another memory is taken
 taken

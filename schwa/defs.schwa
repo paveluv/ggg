@@ -30,7 +30,8 @@
    several? valued? several-of type-words same-types?
    nth-type? nth-of nth-size nth-layout nth-word plain-type
    counts? at-type? at-maybe? at-of at-sure at-or-none
-   at-size at-inner same-at?
+   at-size at-inner same-at? at-in at-memory at-step at-words?
+   index-words
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
    c-exports export-entry c-loaded lib-loaded!
@@ -201,8 +202,10 @@
 (layout nth-what [layout i32] [word i32] [size i32]
   [how i32]                             ; 0 an index, 1 a place, 2 a
                                         ; place or none
-  [of i32])                             ; of a place of a place, the
+  [of i32]                              ; of a place of a place, the
                                         ; place's type; or 0
+  [memory i32])                         ; the memory that a place is in,
+                                        ; if not the module's own; or 0
 
 (var c-nths i32 0)                      ; every such record, a vector
 
@@ -230,13 +233,14 @@
   (nth-what.size (bit-and t -8)))
 
 ;; Returns the one type that says these of what it counts or is at.
-(func (counted-of [layout i32] [word i32] [size i32] [how i32] [of i32])
+(func (counted-of [layout i32] [word i32] [size i32] [how i32] [of i32]
+                  [memory i32])
   -> i32
   (for (i 0 (vec-count c-nths))
     (let ([n (vec-i32 c-nths i)])
       (when (and (= (nth-what.layout n) layout) (= (nth-what.word n) word)
                  (= (nth-what.size n) size) (= (nth-what.how n) how)
-                 (= (nth-what.of n) of))
+                 (= (nth-what.of n) of) (= (nth-what.memory n) memory))
         (return (bit-or n 4)))))
   (let ([n (mem-alloc c-who (size-of nth-what))])
     (when (bit-and n 7) (unreachable))
@@ -245,32 +249,45 @@
     (set! (nth-what.size n) size)
     (set! (nth-what.how n) how)
     (set! (nth-what.of n) of)
+    (set! (nth-what.memory n) memory)
     (vec-push-i32! c-nths n)
     (bit-or n 4)))
 
 ;; Returns the type of an index of a layout's records, or of what a
 ;; word names where the layout is 0.
 (func (nth-of [layout i32] [word i32] [size i32]) -> i32
-  (counted-of layout word size 0 0))
+  (counted-of layout word size 0 0 0))
 
-;; Returns the type of a place: of a layout's record; of what a word
-;; names, of `size` bytes; or of a place, whose type `of` is. `maybe`
-;; is whether it may be none.
+;; Returns the type of a place in the module's own memory: of a
+;; layout's record; of what a word names, of `size` bytes; or of a
+;; place, whose type `of` is. `maybe` is whether it may be none.
 (func (at-of [layout i32] [word i32] [size i32] [of i32] [maybe i32])
   -> i32
-  (counted-of layout word (if layout 0 size) (if maybe 2 1) of))
+  (counted-of layout word (if layout 0 size) (if maybe 2 1) of 0))
 
 ;; Returns the type of a place of what t is a place of, that can't be
 ;; none; and that may be.
 (func (at-sure [t i32]) -> i32
   (let ([n (bit-and t -8)])
     (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 1
-                (nth-what.of n))))
+                (nth-what.of n) (nth-what.memory n))))
 
 (func (at-or-none [t i32]) -> i32
   (let ([n (bit-and t -8)])
     (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 2
-                (nth-what.of n))))
+                (nth-what.of n) (nth-what.memory n))))
+
+;; Returns the type of a place of what t is a place of, in a memory:
+;; (@ bird flock). A place there is never none.
+(func (at-in [t i32] [memory i32]) -> i32
+  (let ([n (bit-and t -8)])
+    (counted-of (nth-what.layout n) (nth-what.word n) (nth-what.size n) 1
+                (nth-what.of n) memory)))
+
+;; The memory that a place is in, if that is not the module's own; or
+;; 0.
+(func (at-memory [t i32]) -> i32
+  (nth-what.memory (bit-and t -8)))
 
 ;; How many bytes what a place is of takes.
 (func (at-size [t i32]) -> i32
@@ -284,15 +301,39 @@
 (func (at-inner [t i32]) -> i32
   (nth-what.of (bit-and t -8)))
 
-;; Whether two places' types are of the same thing, whether or not
-;; either may be none.
+;; Whether two places' types are of the same thing in the same memory,
+;; whether or not either may be none.
 (func (same-at? [a i32] [b i32]) -> i32
   (let ([m (bit-and a -8)]
         [n (bit-and b -8)])
     (and (= (nth-what.layout m) (nth-what.layout n))
          (= (nth-what.word m) (nth-what.word n))
          (= (nth-what.size m) (nth-what.size n))
-         (= (nth-what.of m) (nth-what.of n)))))
+         (= (nth-what.of m) (nth-what.of n))
+         (= (nth-what.memory m) (nth-what.memory n)))))
+
+;; Whether a place is kept as the number of a word: in a shader's
+;; memory, which is words, of a thing that is whole words. Any other
+;; place is kept as the number of a byte, which in a memory of
+;; WebAssembly's is its address.
+(func (at-words? [t i32]) -> i32
+  (let ([m (at-memory t)])
+    (and m (memdef.gpu m) (= (bit-and (at-size t) 3) 0))))
+
+;; How far one thing moves a place: so many of what the place is kept
+;; as the number of, bytes or words.
+(func (at-step [t i32]) -> i32
+  (if (at-words? t)
+      (shr-u (at-size t) 2)
+      (at-size t)))
+
+;; How many words an index or a place is moved by for each of what its
+;; number counts, in a shader's memory: an index counts things, and a
+;; place there counts words.
+(func (index-words [t i32]) -> i32
+  (if (nth-type? t)
+      (shr-u (nth-size t) 2)
+      1))
 
 ;; Returns a type as code that has no indexes and no places has it:
 ;; each is the i32 that its number is.
@@ -385,12 +426,14 @@
      1]
     ;; a place stands where a place of the same thing is wanted, and
     ;; where a number is; and a number where a place is
+    ;; and a number is no place in another memory, to any code
     [(at-type? a)
-     (if (strict?)
+     (if (or (strict?) (at-memory a))
          (and (at-type? b) (same-at? a b)
               (or (at-maybe? b) (not (at-maybe? a))))
          (or (= b t-i32) (and (at-type? b) (same-at? a b))))]
-    [(at-type? b) (and (= a t-i32) (not (strict?)))]
+    [(at-type? b)
+     (and (= a t-i32) (not (strict?)) (= (at-memory b) 0))]
     ;; a reference stands where one of a wider type is wanted, and not
     ;; the other way: that takes a cast
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
@@ -428,8 +471,10 @@
        [(not (same-at? a b)) 0]
        [(at-maybe? a) a]
        [else b])]
-    [(and (at-type? a) (= b t-i32)) (if (strict?) 0 a)]
-    [(and (at-type? b) (= a t-i32)) (if (strict?) 0 b)]
+    [(and (at-type? a) (= b t-i32))
+     (if (or (strict?) (at-memory a)) 0 a)]
+    [(and (at-type? b) (= a t-i32))
+     (if (or (strict?) (at-memory b)) 0 b)]
     ;; of two references, the one that the other is too, or failing
     ;; that the narrowest type that both are
     [(and (ref-type? a) (ref-type? b)) (ref-join a b)]
@@ -535,6 +580,10 @@
                           [(nth-layout t)
                            (atom-str c-atoms (def.atom (nth-layout t)))]
                           [else (atom-str c-atoms (nth-word t))]))
+                   (str (if (at-memory t) " " ""))
+                   (str (if (at-memory t)
+                            (atom-str c-atoms (def.atom (at-memory t)))
+                            ""))
                    ")")]
        [else "a number"])]))
 
@@ -1084,8 +1133,12 @@
                                         ; the GPU's, by the name `field`
   [kept i32] [words i32]                ; or one that is kept otherwise,
                                         ; of so many words
-  [look i32])                           ; or a texture, and this is what
+  [look i32]                            ; or a texture, and this is what
                                         ; it is (texture-look)
+  [holds i32]                           ; of one that says what it holds,
+                                        ; the type of a place of that in
+                                        ; it, (@ bird flock); or 0
+  [count i32])                          ; and how many, if it says; or 0
 
 ;; How a shader's memory is kept: a buffer that the host binds, of any
 ;; size; so many words that each run of a shader's function has of its

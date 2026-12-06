@@ -544,7 +544,7 @@
       (schwa-error "~a: ~a may be none: it is compared by = and !=, and a \
                     test makes ~a of it"
                    who (type-label t)
-                   (type-label (at-type (place-of t) #f)))
+                   (type-label (place-sure t)))
       (schwa-error "~a: ~a is a place, which a number moves, by + and -, \
                     and which is compared with another of its type: (i32 \
                     x) is its address"
@@ -568,11 +568,11 @@
 
 ;; How big the thing is that a place is of, for what steps by it.
 (define (step-of who t)
-  (let ([size (place-size t)])
-    (when (zero? size)
+  (let ([step (place-step t)])
+    (when (zero? step)
       (schwa-error "~a: ~a is of a record of no bytes, which has no next"
                    who (type-label t)))
-    size))
+    step))
 
 ;; An operator of which an operand is a place. What is made of places
 ;; that are known as the module is built is known too.
@@ -583,7 +583,15 @@
   (let ([t (node-type (find place-node? nodes))]
         [a (car nodes)])
     (case who
-      [(i32) (as-address a)]
+      [(i32)
+       ;; a shader's memory has no addresses to say
+       (when (and (place-memory t)
+                  (hashtable-ref *shader-memories* (place-memory t) #f))
+         (schwa-error "i32: ~a is a place in a shader's memory, which has \
+                       no addresses: (- p ~a) is how many it is from the \
+                       first"
+                      (type-label t) (memdef-name (place-memory t))))
+       (as-address a)]
       [(+ -)
        (when (and (eq? who '-) (null? (cdr nodes))) (not-for-place who t))
        (fold-left
@@ -627,7 +635,7 @@
          ;; two places of one thing; and, by = and !=, a place and none,
          ;; or a number, which an address is to code that is not strict
          (unless (or (and (place? at) (place? bt)
-                          (eq? (place-of at) (place-of bt)))
+                          (same-place? at bt))
                      (and equal? (or (none? a) (none? b)))
                      (and equal? (not (strict?))
                           (or (moves? a) (moves? b))))

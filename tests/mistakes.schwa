@@ -607,3 +607,78 @@
      (held (+ primes 3)) (shot.on (+ shots i)) (shot.on more)
      (i32 ((@ u8) (+ shots 8)))
      (if (< (+ shots i) shots-end) 1 0)))
+;; and places in another memory
+;;; a place in what is no memory
+(func (f [p (@ i32 nothing)]) -> i32 1)
+;;; a place in another memory that may be none
+(memory scratch 1)
+(func (f [p (@? i32 scratch)]) -> i32 1)
+;;; a place in one memory given where one in another is wanted
+(layout bird [at f32] [kind i32])
+(shader-memory flock bird)
+(shader-memory next bird)
+(func (g [b (@ bird next)]) -> (@ bird next) (+ b 1))
+(func (f) -> i32 (- (g (+ flock 2)) next))
+;;; places in two memories apart
+(memory scratch 1)
+(memory other 1)
+(func (f [a (@ i32 scratch)] [b (@ i32 other)]) -> i32 (- a b))
+;;; a number given where a place in another memory is wanted
+(memory scratch 1)
+(func (g [p (@ i32 scratch)]) -> i32 (held p))
+(func (f [a i32]) -> i32 (g a))
+;;; a number written out where a place in another memory is wanted
+(memory scratch 1)
+(func (g [p (@ i32 scratch)]) -> i32 (held p))
+(func (f) -> i32 (g 64))
+;;; the address of a place in a shader's memory
+(layout bird [at f32] [kind i32])
+(shader-memory flock bird)
+(func (f) -> i32 (i32 (+ flock 3)))
+;;; a place in a shader's memory of a number
+(layout bird [at f32] [kind i32])
+(shader-memory flock bird)
+(func (f [i i32]) -> i32 (- ((@ bird flock) i) flock))
+;;; a place in the module's memory as one in another
+(memory scratch 1)
+(func (f [p (@ i32)]) -> i32 (held ((@ i32 scratch) p)))
+;;; a load from a memory that is named, of a place in another
+(memory scratch 1)
+(memory other 1)
+(func (f [p (@ i32 scratch)]) -> i32 (i32.load other p))
+;;; a shader's memory of things that are no whole words
+(layout odd [a i32] [b u16])
+(layout three [a u8] [b u8] [c u8])
+(shader-memory bits three)
+;;; a shader's memory that is a run's own, of no number
+(shader-memory eight i32 own)
+;;; a shader's memory of none
+(shader-memory eight i32 0 own)
+;;; a place written out past the end of a memory
+(layout bird [at f32] [kind i32])
+(shader-memory flock bird 4)
+(func (f) -> i32 (- (+ flock 5) flock))
+;;; what the place after a memory's last holds
+(memory scratch 1)
+(layout bird [at f32] [kind i32])
+(shader-memory flock bird 4)
+(func (f) -> i32 (bird.kind (+ flock 4)))
+;;; what is done to places in another memory is taken
+(memory scratch 1)
+(layout bird [at f32] [kind i32])
+(layout hawk [aim f32] [timer i32])
+(layout scene [count i32] [hawks hawk 4] [marks u8 4])
+(shader-memory flock bird)
+(shader-memory next bird 8)
+(shader-memory seen scene 1)
+(alias a-bird (@ bird flock))
+(func (g [b a-bird] [n i32]) -> a-bird (+ b n))
+(func (f [i i32]) -> i32
+  (let ([p ((@ i32 scratch) 64)]
+        [b (g flock i)]
+        [h (+ (scene.hawks seen) 3)])
+    (set! (held (+ p i)) 1)
+    (+ (i32.load p) (bird.kind ((@ bird scratch) p)) (- b flock)
+       (- (+ next 8) next) (- h (scene.hawks seen))
+       (- ((@ f32 flock) b) ((@ f32 flock) flock))
+       (if (= b flock) 1 0) (i32 (+ p 2)))))

@@ -328,11 +328,13 @@
     ;; may; of a place and a number, the place
     [(and (place? a) (place? b))
      (cond
-       [(not (eq? (place-of a) (place-of b))) #f]
+       [(not (same-place? a b)) #f]
        [(place-maybe? a) a]
        [else b])]
-    [(and (place? a) (eq? b 'i32)) (and (not (strict?)) a)]
-    [(and (place? b) (eq? a 'i32)) (and (not (strict?)) b)]
+    [(and (place? a) (eq? b 'i32))
+     (and (not (strict?)) (not (place-memory a)) a)]
+    [(and (place? b) (eq? a 'i32))
+     (and (not (strict?)) (not (place-memory b)) b)]
     ;; of two references, the one that the other is too, or failing
     ;; that the narrowest type that both are
     [(and (ref-type? a) (ref-type? b)) (ref-join a b)]
@@ -352,13 +354,13 @@
      #t]
     ;; a place stands where a place of the same thing is wanted, and
     ;; where a number is; and a number where a place is
+    ;; and a number is no place in another memory, to any code
     [(place? a)
-     (if (strict?)
-         (and (place? b) (eq? (place-of a) (place-of b))
+     (if (or (strict?) (place-memory a))
+         (and (place? b) (same-place? a b)
               (or (place-maybe? b) (not (place-maybe? a))))
-         (or (eq? b 'i32)
-             (and (place? b) (eq? (place-of a) (place-of b)))))]
-    [(place? b) (and (eq? a 'i32) (not (strict?)))]
+         (or (eq? b 'i32) (and (place? b) (same-place? a b))))]
+    [(place? b) (and (eq? a 'i32) (not (strict?)) (not (place-memory b)))]
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
 (define (int-type? t) (and (memq t '(i32 i64)) #t))
 (define (float-type? t) (and (memq t '(f32 f64)) #t))
@@ -378,16 +380,61 @@
 ;; layout's definition, the word that a field's type is written by, or
 ;; a place's type, of a place of a place. There is one type for each,
 ;; so two are the same if they are one record.
-(define-record-type place (fields of maybe?))
+(define-record-type place (fields of maybe? memory))
 
-(define *places* (make-eq-hashtable))   ; what -> (the place . or none)
+;; what -> ((memory . (the place . or none)) ...), the memory #f for the
+;; module's own
+(define *places* (make-eq-hashtable))
 
-(define (at-type of maybe?)
-  (let ([both (or (hashtable-ref *places* of #f)
-                  (let ([both (cons (make-place of #f) (make-place of #t))])
-                    (hashtable-set! *places* of both)
-                    both))])
+(define (at-type-in of maybe? memory)
+  (let* ([all (hashtable-ref *places* of '())]
+         [both (cond
+                 [(assq memory all) => cdr]
+                 [else
+                  (let ([both (cons (make-place of #f memory)
+                                    (make-place of #t memory))])
+                    (hashtable-set! *places* of
+                                    (cons (cons memory both) all))
+                    both)])])
     (if maybe? (cdr both) (car both))))
+
+;; Returns the type of a place in the module's own memory.
+(define (at-type of maybe?) (at-type-in of maybe? #f))
+
+;; Returns the type of a place of what t is a place of, in a memory:
+;; (@ bird flock). A place there is never none.
+(define (at-in t memory) (at-type-in (place-of t) #f memory))
+
+;; Returns the type of a place of what t is a place of, where t is,
+;; that can't be none; and that may be.
+(define (place-sure t) (at-type-in (place-of t) #f (place-memory t)))
+(define (place-or-none t) (at-type-in (place-of t) #t (place-memory t)))
+
+;; Whether two places' types are of the same thing in the same memory,
+;; whether or not either may be none.
+(define (same-place? a b)
+  (and (eq? (place-of a) (place-of b))
+       (eq? (place-memory a) (place-memory b))))
+
+;; The memories that are a shader's, buffers of the GPU's; and of each
+;; memory that says what it holds, the type of a place of that in it
+;; and how many, or #f if it says no number.
+(define *shader-memories* (make-eq-hashtable))
+(define *memory-holds* (make-eq-hashtable))  ; memory -> (type . count)
+
+;; Whether a place is kept as the number of a word: in a shader's
+;; memory, which is words, of a thing that is whole words. Any other
+;; place is kept as the number of a byte, which in a memory of
+;; WebAssembly's is its address.
+(define (place-words? t)
+  (let ([m (place-memory t)])
+    (and m (hashtable-ref *shader-memories* m #f)
+         (zero? (mod (place-size t) 4)))))
+
+;; How far one thing moves a place: so many of what the place is kept
+;; as the number of, bytes or words.
+(define (place-step t)
+  (if (place-words? t) (quotient (place-size t) 4) (place-size t)))
 
 ;; How many bytes a field of each word is.
 (define word-sizes
@@ -407,12 +454,29 @@
   (and (pair? t) (list? t) (or (named? (car t) '@) (named? (car t) '@?))
        (not (lookup (car t)))))
 
-;; Returns the type that (@ type) names, and (@? type).
+;; Returns the type that (@ type) names, and (@? type); and (@ type
+;; memory), of a place in a memory that is named. What would be none
+;; there is the first thing in it, so no place in another memory may be
+;; none.
 (define (place-type-of t)
-  (unless (= (length t) 2)
+  (unless (<= 2 (length t) 3)
     (schwa-error "a place's type is (@ type): (@ f32), (@ shot) of a \
                   layout, or a place of a place"))
-  (place-thing (cadr t) (named? (car t) '@?)))
+  (let* ([maybe? (named? (car t) '@?)]
+         [type (place-thing (cadr t) maybe?)])
+    (if (= (length t) 3)
+        (let ([m (and (id? (caddr t)) (lookup (caddr t)))])
+          (unless (and m (memdef? m))
+            (schwa-error "a place's type in a memory is (@ type memory), \
+                          and ~a is no memory"
+                         (short-form (caddr t))))
+          (when maybe?
+            (schwa-error "a place in another memory than the module's own \
+                          is never none: 0 there is the first thing in it"))
+          (when (memdef-wide? m)
+            (schwa-error "a place is in a memory whose addresses are i32"))
+          (at-in type m))
+        type)))
 
 ;; Returns the type of a place of what a form names, which may be none
 ;; if `maybe?`: a layout, what a field of a layout can be, or a place's
@@ -1216,7 +1280,9 @@
                         (type-label t))
            (schwa-error "none is no place, and no number: ~a is wanted"
                         (type-label t))))
-     (if (place? t) '(i32.const 0) (lit->wat 0 t))]
+     (if (and (place? t) (not (place-memory t)))
+         '(i32.const 0)
+         (lit->wat 0 t))]
     [else (lit->wat (lit-value n) t)]))
 
 ;; The buffers and the data that say what they hold, once each is
@@ -1244,6 +1310,15 @@
                 (= address (+ (vector-ref r 0) (vector-ref r 1))))
               same))))
 
+;; Returns the number that is just past the last thing of a memory
+;; which says how many it holds, as a place of type t there is kept: a
+;; word's number, or a byte's; or #f of a memory that says no number.
+(define (memory-end m t)
+  (let ([holds (hashtable-ref *memory-holds* m #f)])
+    (and holds (cdr holds)
+         (let ([bytes (* (cdr holds) (place-size (car holds)))])
+           (if (place-words? t) (quotient bytes 4) bytes)))))
+
 ;; What a buffer or data that says what it holds is called in a
 ;; mistake, and how many it holds: "shots, which holds 128".
 (define (held-says r)
@@ -1255,7 +1330,15 @@
 ;; was made of is in, where that says what it holds: within it, or the
 ;; place after its last.
 (define (within-held! who from to t)
-  (let ([r (held-of from t)])
+  (let ([m (place-memory t)]
+        [r (and (not (place-memory t)) (held-of from t))])
+    ;; in a memory that says how many it holds: from its first on
+    (when (and m (memory-end m t))
+      (when (or (< to 0) (> to (memory-end m t)))
+        (schwa-error "~a: this is ~a of ~a, which holds ~a" who
+                     (if (< to 0) "before the first" "past the end")
+                     (memdef-name m)
+                     (cdr (hashtable-ref *memory-holds* m #f)))))
     (when r
       (when (< to (vector-ref r 0))
         (schwa-error "~a: this is before the first of ~a" who
@@ -1266,8 +1349,15 @@
 ;; Refuses what reads or writes at a place that is written out, where
 ;; that is the place after the last of a buffer: nothing is there.
 (define (holds-there! who at)
-  (let ([n (as-address at)])
-    (when (lit? n)
+  (let ([n (as-address at)]
+        [m (place-memory (node-type at))])
+    (when (and m (lit? n) (memory-end m (node-type at))
+               (= (lit-value n) (memory-end m (node-type at))))
+      (schwa-error "~a: this is the place after the last of ~a, which \
+                    holds ~a, and nothing is there"
+                   who (memdef-name m)
+                   (cdr (hashtable-ref *memory-holds* m #f))))
+    (when (and (not m) (lit? n))
       (let ([r (held-of (lit-value n) (node-type at))])
         (when (and r (= (lit-value n)
                         (+ (vector-ref r 0) (vector-ref r 1))))
@@ -1327,6 +1417,10 @@
   (if (and (exact? v) (integer? v)) 'i32 'f32))
 
 (define (lit->wat v t)
+  (when (and (place? t) (place-memory t))
+    (schwa-error "a number written out is no place in ~a: a place there \
+                  is made of the memory's name"
+                 (memdef-name (place-memory t))))
   ;; a place is an address, which a number is, unless the code is strict
   (when (and (place? t) (strict?))
     (schwa-error "a number written out is no place: (~a n) is the place \
@@ -1410,10 +1504,13 @@
     [(pair? t) (format "~a" (map type-label t))]
     [(place? t)
      (let ([of (place-of t)])
-       (format "(~a ~a)" (if (place-maybe? t) "@?" "@")
+       (format "(~a ~a~a)" (if (place-maybe? t) "@?" "@")
                (cond [(layout-def? of) (layout-def-name of)]
                      [(place? of) (type-label of)]
-                     [else of])))]
+                     [else of])
+               (if (place-memory t)
+                   (format " ~a" (memdef-name (place-memory t)))
+                   "")))]
     [else
      (case t
        [(str) "a string"]
@@ -1606,6 +1703,9 @@
       [(gvar? what)
        (ref! what)
        (make-node `(global.get ,what) (gvar-type what))]
+      ;; a memory that says what it holds: the place of the first
+      [(and (memdef? what) (hashtable-ref *memory-holds* what #f))
+       => (lambda (holds) (make-node '(i32.const 0) (car holds)))]
       [what (schwa-error "~s is not a value" (id-name id))]
       ;; no place, unless none is a name of something
       [(eq? (id-name id) 'none) (node-none)]
@@ -1667,24 +1767,48 @@
       [(char=? first #\v) #t]
       [else (not float?)])))
 
+;; Returns the memory that a field's word or an instruction goes to:
+;; the one that is named first, if one is; and failing that the one
+;; that the place it is given is in, which is #f for the module's own.
+(define (memory-of named at who)
+  (let* ([t (node-type at)]
+         [m (and (place? t) (place-memory t))])
+    (cond
+      [(and named (place? t) (not (eq? m named)))
+       (schwa-error "~a: ~a is no place in ~a" who (type-label t)
+                    (memdef-name named))]
+      [named named]
+      [m (ref! m) m]
+      [else #f])))
+
+;; Returns what names the memory that a place is in, in the WAT of what
+;; goes there: nothing of the module's own.
+(define (memory-operand p)
+  (let ([m (memory-of #f p #f)])
+    (if m (list m) '())))
+
+;; Returns a place's node as the address that goes to it, as WAT: of a
+;; place that is kept as a word's number, in a shader's memory, four
+;; times the number.
+(define (place-address at who)
+  (let ([w (co (retyped at 'i32) 'i32 who)])
+    (if (place-words? (node-type at))
+        `(i32.shl ,w (i32.const 2))
+        w)))
+
 ;; Returns the address that an instruction which goes to memory m is
-;; given, of a node: a place that it is given is of what it reads, and
-;; in the module's own memory; and strict code gives it nothing else
-;; there.
+;; given, of a node: a place that it is given is of what it reads; and
+;; strict code gives it nothing else in the module's own memory.
 (define (memory-at at name align m)
   (let ([t (node-type at)])
     (cond
       [(place? t)
-       (when m
-         (schwa-error "~a: ~a is a place in the module's own memory, and \
-                       this goes to another"
-                      name (type-label t)))
        (when (and (strict?) (place-maybe? t)) (not-for-place name t))
        (unless (reads? name align t)
          (schwa-error "~a takes ~a, and is given ~a" name
                       (reads-says name align) (type-label t)))
        (holds-there! name at)
-       (retyped at 'i32)]
+       (make-node (place-address at name) 'i32)]
       [(and (strict?) (not m) (memq t '(lit i32)))
        (schwa-error "~a takes ~a, and is given ~a" name
                     (reads-says name align) (type-label t))]
@@ -1697,12 +1821,31 @@
     (schwa-error "~a takes one: the address, or the place, that it is the \
                   place of"
                  (type-label t)))
-  (let ([n (ex (car args) vars 'i32)])
-    (if (eq? (node-type n) t)
-        n
-        (make-node (co (if (place? (node-type n)) (retyped n 'i32) n) 'i32
-                       (type-label t))
-                   t))))
+  (let* ([n (ex (car args) vars 'i32)]
+         [nt (node-type n)]
+         [m (place-memory t)])
+    (cond
+      [(eq? nt t) n]
+      ;; a place in a shader's memory is come by from the memory's
+      ;; name, and is made the place of another thing there: one that
+      ;; is kept as the same number
+      [(and m (hashtable-ref *shader-memories* m #f))
+       (unless (and (place? nt) (eq? (place-memory nt) m)
+                    (eq? (and (place-words? nt) #t)
+                         (and (place-words? t) #t)))
+         (schwa-error "~a: a place in a shader's memory is made of the \
+                       memory's name, (+ ~a n), or of a place there, and \
+                       is given ~a"
+                      (type-label t) (memdef-name m) (type-label nt)))
+       (retyped n t)]
+      ;; a place elsewhere is of an address there, or of a place there
+      [(and (place? nt) (not (eq? (place-memory nt) m)))
+       (schwa-error "~a: ~a is a place in another memory" (type-label t)
+                    (type-label nt))]
+      [else
+       (make-node (co (if (place? nt) (retyped n 'i32) n) 'i32
+                      (type-label t))
+                  t)])))
 
 (define (ex-named form vars hint)
   (let ([head (car form)])
@@ -2098,14 +2241,18 @@
     (let loop ([args (if m (cdr args) args)] [memargs '()])
       (if (and (pair? args) (memarg? (car args)))
           (loop (cdr args) (cons (id-name (car args)) memargs))
-          (let ([type (vector-ref row 1)] [store? (vector-ref row 3)])
+          (let* ([type (vector-ref row 1)]
+                 [store? (vector-ref row 3)]
+                 ;; the memory may be the one that the place is in
+                 [operands
+                  (ex-args name args
+                           (if store? (list at type) (list at))
+                           vars
+                           (lambda (n)
+                             (set! m (memory-of m n name))
+                             (memory-at n name (vector-ref row 2) m)))])
             (make-node
-             `(,name ,@(if m (list m) '()) ,@(reverse memargs)
-                     ,@(ex-args name args
-                                (if store? (list at type) (list at))
-                                vars
-                                (lambda (n)
-                                  (memory-at n name (vector-ref row 2) m))))
+             `(,name ,@(if m (list m) '()) ,@(reverse memargs) ,@operands)
              (if store? 'void type)))))))
 
 ;; An atomic instruction: the same, with the operands that it has.
@@ -2115,14 +2262,14 @@
     (let loop ([args (if m (cdr args) args)] [memargs '()])
       (if (and (pair? args) (memarg? (car args)))
           (loop (cdr args) (cons (id-name (car args)) memargs))
-          (make-node `(,name ,@(if m (list m) '()) ,@(reverse memargs)
-                             ,@(ex-args name args
-                                        (cons at (cdr (vector-ref row 1)))
-                                        vars
-                                        (lambda (n)
-                                          (memory-at n name
-                                                     (vector-ref row 3) m))))
-                     (vector-ref row 2))))))
+          (let ([operands
+                 (ex-args name args (cons at (cdr (vector-ref row 1))) vars
+                          (lambda (n)
+                            (set! m (memory-of m n name))
+                            (memory-at n name (vector-ref row 3) m)))])
+            (make-node `(,name ,@(if m (list m) '()) ,@(reverse memargs)
+                               ,@operands)
+                       (vector-ref row 2)))))))
 
 ;; An instruction that names a lane of a vector: the lane comes first,
 ;; a number known as the module is built, after the memarg of one that
@@ -2284,7 +2431,7 @@
            (schwa-error "~a: its ~a are ~a and a number" who parts t))
          ;; a place, or none: a place that may be none
          (if (and (place? t) (exists none? lits))
-             (at-type (place-of t) #t)
+             (place-or-none t)
              t))]
       ;; numbers, beside what jumps away, are all the value there is
       [(value-type? hint) hint]
@@ -4246,7 +4393,7 @@
     (unless (place? (node-type n))
       (schwa-error "sure takes a place that may be none, and is given ~a"
                    (type-label (node-type n))))
-    (retyped n (at-type (place-of (node-type n)) #f))))
+    (retyped n (place-sure (node-type n)))))
 
 ;; (held p) is what a place holds, read by the instruction that the
 ;; thing it is of is read by: a float of an (@ f32), an i32 of an (@
@@ -4270,11 +4417,12 @@
            [type (if kind (caddr kind) of)]
            [load (if kind (cadddr kind) 'i32.load)]
            [store (if kind (car (cddddr kind)) 'i32.store)]
-           [p (co (retyped at 'i32) 'i32 'held)])
+           [in (memory-operand at)]
+           [p (place-address at 'held)])
       (if value
           (let ([v (ex value vars type)])
-            (make-node `(,store ,p ,(co v type 'held)) 'void))
-          (make-node `(,load ,p) type)))))
+            (make-node `(,store ,@in ,p ,(co v type 'held)) 'void))
+          (make-node `(,load ,@in ,p) type)))))
 
 ;; Returns the node of what is `offset` bytes on from an address: the
 ;; address of a place in memory, which to strict code is a place of type
@@ -4731,18 +4879,67 @@
 ;; the GPU has of its own (schwa/shade.schwa). No code that this
 ;; compiler builds has either: they are names here, and no more.
 (define-definer (shader-memory form)
-  ;; a host's name for it may follow its own, and how it is kept, a
-  ;; form, after that (schwa/build.schwa)
-  (unless (and (memv (length form) '(2 3 4)) (symbol? (cadr form))
-               (for-all (lambda (x) (or (string? x) (pair? x))) (cddr form)))
-    (schwa-error "~a: it is (shader-memory name), or (shader-memory name \
-                  \"n\")"
-                 (short-form form)))
-  ((hashtable-ref *definers* 'host-memory #f)
-   `(host-memory ,(cadr form) 1 "shader"
-                 ,(if (and (pair? (cddr form)) (string? (caddr form)))
-                      (caddr form)
-                      (symbol->string (cadr form))))))
+  ;; what it holds may follow its name, with how many, how it is kept
+  ;; and a host's name for it; or, as it was written before a memory
+  ;; said what it holds, a host's name and how it is kept, a form
+  ;; (schwa/build.schwa)
+  (define shape
+    "it is (shader-memory name type), with how many, own, group or \
+     uniform, and \"its name\" after if it likes; or (shader-memory \
+     name), with \"its name\" and (own n), (group n) or (uniform n)")
+  (define (kept-word? x) (and (memq x '(own group uniform)) #t))
+  (define (kept-form? x) (and (pair? x) (kept-word? (car x))))
+  (unless (and (>= (length form) 2) (symbol? (cadr form)))
+    (schwa-error "~a" shape))
+  (let* ([rest (cddr form)]
+         [typed? (and (pair? rest) (not (string? (car rest)))
+                      (not (kept-form? (car rest))))]
+         [what (and typed? (car rest))]
+         [rest (if typed? (cdr rest) rest)]
+         [count (and typed? (pair? rest) (not (string? (car rest)))
+                     (not (kept-word? (car rest)))
+                     (let ([n (const-value-now (car rest)
+                                               "how many a memory holds")])
+                       (unless (and (exact? n) (integer? n) (> n 0))
+                         (schwa-error "a memory holds one or more"))
+                       n))]
+         [rest (if count (cdr rest) rest)]
+         [kept (and typed? (pair? rest) (kept-word? (car rest)) (car rest))]
+         [rest (if kept (cdr rest) rest)]
+         [named (and (pair? rest) (string? (car rest)) (car rest))]
+         [rest (if named (cdr rest) rest)])
+    (cond
+      [typed?
+       (unless (null? rest) (schwa-error "~a" shape))
+       (when (and kept (not count))
+         (schwa-error "a memory that is kept so says how many it holds: \
+                       (shader-memory eight i32 8 own)"))]
+      [(pair? rest)
+       (unless (and (null? (cdr rest)) (kept-form? (car rest))
+                    (= (length (car rest)) 2))
+         (schwa-error "~a" shape))])
+    ((hashtable-ref *definers* 'host-memory #f)
+     `(host-memory ,(cadr form) 1 "shader"
+                   ,(or named (symbol->string (cadr form)))))
+    (let ([m (lookup (cadr form))])
+      (hashtable-set! *shader-memories* m #t)
+      ;; what it holds, and how many
+      (when what
+        (let* ([t (place-thing what #f)]
+               [size (place-size t)])
+          (unless (or (and (> size 0) (zero? (mod size 4))) (memv size '(1 2)))
+            (schwa-error "a shader's memory is words: it holds things of \
+                          whole words, or u8 or u16, and ~a is ~a bytes"
+                         (short-form what) size))
+          (hashtable-set! *memory-holds* m (cons (at-in t m) count))
+          (when kept
+            (let ([words (quotient (+ (* count size) 3) 4)])
+              (unless (<= 1 words 16384)
+                (schwa-error "a memory that is kept so is 1 to 16384 \
+                              words"))
+              (when (and named (not (eq? kept 'uniform)))
+                (schwa-error "a memory that no host binds has no name of \
+                              a host's")))))))))
 
 ;; (shader-texture name word ...) names a texture of the GPU's, which
 ;; only a shader's code goes to: a name here, as a shader's memory is.
@@ -5389,8 +5586,35 @@
       [(place? t)
        (when (and (strict?) (place-maybe? t)) (not-for-place who t))
        (holds-there! who p)
-       (co (retyped p 'i32) 'i32 who)]
+       (place-address p who)]
       [else (co p 'i32 who)])))
+
+;; Returns the node of where a part of a record is, `at` bytes into it:
+;; a record in it, bytes, or several of a thing. Of a record in another
+;; memory it is a place in that memory, kept as a word's number where
+;; it is of whole words in a shader's, and else as a byte's. Of one in
+;; the module's own it is a place to strict code, and to other code the
+;; address that it always was.
+(define (part-place p self who at gives)
+  (let* ([t (node-type p)]
+         [m (and (place? t) (place-memory t))]
+         [address (record-at p self who)])
+    (if m
+        (let ([gives (at-in gives m)]
+              [from (as-address p)])
+          (as-place
+           (cond
+             [(place-words? gives) (add2 from (whole (quotient at 4)))]
+             [(place-words? t)
+              (add2 (shift 'shl bitwise-arithmetic-shift-left 'shl from
+                           (whole 2))
+                    (whole at))]
+             [else (add2 from (whole at))])
+           gives))
+        (make-node (if (zero? at)
+                       address
+                       `(i32.add ,address (i32.const ,at)))
+                   (if (strict?) gives 'i32)))))
 
 ;; (layout name [field type] ...) describes a record in memory:
 ;; (name.field address) reads a field and is a place for set!, and
@@ -5459,13 +5683,7 @@
                              n))
               (let* ([at (align-up at to)]
                      [op (make-op who
-                                  (lambda (p)
-                                    (make-node
-                                     (if (zero? at)
-                                         (record-at p self who)
-                                         `(i32.add ,(record-at p self who)
-                                                   (i32.const ,at)))
-                                     (if (strict?) t 'i32)))
+                                  (lambda (p) (part-place p self who at t))
                                   #f *lib*)])
                 (hashtable-set! *field-offsets* op at)
                 (hashtable-set! *field-places* op (cons self t))
@@ -5478,11 +5696,13 @@
               (let ([op (make-op
                          who
                          (lambda (p)
-                           (make-node `(i32.load ,@(memarg-offset at)
+                           (make-node `(i32.load ,@(memory-operand p)
+                                                 ,@(memarg-offset at)
                                                  ,(record-at p self who))
                                       place))
                          (lambda (p v)
-                           (make-node `(i32.store ,@(memarg-offset at)
+                           (make-node `(i32.store ,@(memory-operand p)
+                                                  ,@(memarg-offset at)
                                                   ,(record-at p self who)
                                                   ,(co v place who))
                                       'void))
@@ -5506,17 +5726,8 @@
                                bytes))
                 (let* ([gives (at-type (or in 'u8) #f)]
                        [op (make-op who
-                                    ;; where the bytes are, or the
-                                    ;; record: a place to strict code,
-                                    ;; and to other code the address
-                                    ;; that it always was
                                     (lambda (p)
-                                      (make-node
-                                       (if (zero? at)
-                                           (record-at p self who)
-                                           `(i32.add ,(record-at p self who)
-                                                     (i32.const ,at)))
-                                       (if (strict?) gives 'i32)))
+                                      (part-place p self who at gives))
                                     #f *lib*)])
                   (hashtable-set! *field-offsets* op at)
                   (hashtable-set! *field-places* op (cons self gives))
@@ -5535,7 +5746,8 @@
                 (let ([op (make-op
                            who
                            (lambda (p)
-                             (make-node `(,load ,@(memarg-offset at)
+                             (make-node `(,load ,@(memory-operand p)
+                                                ,@(memarg-offset at)
                                                 ,(record-at p self who))
                                         vt))
                            (lambda (p v)
@@ -5552,7 +5764,8 @@
                                (schwa-error "~a doesn't fit ~a, a field \
                                              of ~a bits"
                                             (lit-value v) who (* 8 size)))
-                             (make-node `(,store ,@(memarg-offset at)
+                             (make-node `(,store ,@(memory-operand p)
+                                                 ,@(memarg-offset at)
                                                  ,(record-at p self who)
                                                  ,(co v vt who))
                                         'void))

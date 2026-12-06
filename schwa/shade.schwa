@@ -1052,7 +1052,7 @@
      (let ([(types count) (type-words (fn.result f))])
        ;; an index is its number
        (for (k 0 count)
-         (when (nth-type? (i32.load (+ types (shl k 2))))
+         (when (counts? (i32.load (+ types (shl k 2))))
            (let ([plain (mem-alloc c-who (shl count 2))])
              (for (j 0 count)
                (i32.store (+ plain (shl j 2))
@@ -1620,11 +1620,15 @@
 ;; that a byte of a word is read by, is the address that it was made.
 (func (indexed-by [i i32]) -> i32
   (let ([a (instr.args i)])
-    (if (and a (nth-type? (instr.type a))
+    (if (and a (counts? (instr.type a))
              (one-of (instr.op a) op-i32.shl op-i32.mul)
              (= (instr-shape (instr.op i)) shape-memarg)
              (not (byte-op? (instr.op i)))
-             (= (bit-and (bit-or (nth-size (instr.type a)) (i32 (instr.a i)))
+             ;; a place there is of whole words where this is so made
+             (= (bit-and (bit-or (if (nth-type? (instr.type a))
+                                     (nth-size (instr.type a))
+                                     4)
+                                 (i32 (instr.a i)))
                          3)
                 0))
         a
@@ -1641,7 +1645,7 @@
                (one-of (memdef.kept m) kept-own kept-group kept-uniform))
       (let ([place (if by
                        (+ (* (i32 (instr.a a))
-                             (shr-u (nth-size (instr.type by)) 2))
+                             (index-words (instr.type by)))
                           (shr-u (i32 (instr.a i)) 2))
                        (shr-u (+ (i32 (instr.a a)) (i32 (instr.a i))) 2))])
         (unless (and (<u place (memdef.words m))
@@ -1692,7 +1696,7 @@
             (cond
               [by
                (gives-3 (writer.index w) a
-                        (shr-u (nth-size (instr.type by)) 2)
+                        (index-words (instr.type by))
                         (shr-u (i32 (instr.a i)) 2))]
               [(byte-op? op) (gives-2 (writer.address w) a (i32 (instr.a i)))]
               [else
