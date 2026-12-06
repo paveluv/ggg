@@ -506,3 +506,5 @@ and nothing is there
   in (bird.kind (+ flock 4))
 > what is done to places in another memory is taken
 taken
+> the size of what a field can be is taken
+taken

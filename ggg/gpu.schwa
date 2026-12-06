@@ -11,7 +11,7 @@
   (layer 30)
   (export gpu-shading gpu-submit font-load font-reset
           gpu-buffer gpu-most-words gpu-write gpu-read gpu-free gpu-bind
-          gpu-bind-to
+          gpu-bind-to gpu-buffer-of gpu-write-of
           gpu-compute gpu-compute-deep gpu-compute-by gpu-draw gpu-draw-by
           gpu-draw-from gpu-time gpu-took gpu-frame gpu-frame-keep
           gpu-texture gpu-texture-of gpu-paint gpu-mips gpu-read-texture
@@ -76,6 +76,17 @@
 
 ;; Gives a buffer back.
 (host-func (gpu-free [buffer i32]) "gpu" "free")
+
+;; A buffer is words to the host, and a shader's memory holds things:
+;; (gpu-buffer-of bird most) makes a buffer of so many of a type, a
+;; layout's records or what a field can be, and (gpu-write-of buffer
+;; bird from n) writes n of them from `from` to the buffer's first on.
+;; The words are worked out of the type, and not by hand.
+(macro (gpu-buffer-of type count)
+  (gpu-buffer (* count (/ (size-of type) 4))))
+
+(macro (gpu-write-of buffer type from count)
+  (gpu-write buffer 0 from (* count (/ (size-of type) 4))))
 
 ;; Says which buffer the shaders have as the memory of a name, a
 ;; string, from here on: those that compute as they are run, and those

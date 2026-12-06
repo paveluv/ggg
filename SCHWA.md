@@ -456,62 +456,57 @@ function's parameters after its first two from a buffer bound as
 `name` (`(gpu-bind-to "points" buffer)`), a part for each corner;
 `instances`, a part for each thing drawn.
 
-**Memories.** A shader has no memory but a shader's, read and written
-by the usual instructions and by layouts, the memory's name first:
-`(i32.load cells at)`, `(rec.x cells at)`.
-
-```scheme
-(shader-memory cells)                 ; a buffer; the host binds it
-(shader-memory rules (uniform 16))    ; 16 words, only read
-(shader-memory room (own 64))         ; each run's own scratch, zeroed
-(shader-memory shared (group 256))    ; shared by the cells of a group
-```
-
-The atomic instructions work on a shader's memory
-(`(i32.atomic.rmw.add tally at 1)`); a memory touched by one is atomic
-for all of that shader.
-
-**Indexes.** `at` there is an address in bytes, as everywhere, or an
-index: the number of a thing among things of one type. Go to a
-shader's memory by indexes. It is words, and an index says which with
-no arithmetic, where an address is shifted at every load and store.
+**Memories.** A shader has no memory but a shader's. Each says what it
+holds, how many, and how it is kept, and its name is the place of the
+first thing in it (section 6, "Places"): what reads there names no
+memory.
 
 ```scheme
 (layout bird [at f32x4] [going f32x4])
-(alias nth-bird (nth bird))           ; a name for the type, if liked
+(layout scene [seen view] [hawks hawk 8]) ; one of several kinds
 
-((nth f32) k)                         ; the index that k is: no code
-(nth-bird k)                          ; the same by the type's name
-(f32.load cells ((nth f32) k))        ; the float of number k
-(bird.going flock (nth-bird k))       ; a field of the record k
-(func (after [p (nth bird)]) -> (nth bird) (+ p 1))
-(i32 p)                               ; its number again: no code
+(shader-memory flock bird)            ; birds, as many as are bound
+(shader-memory seen scene 1)          ; one record
+(shader-memory rules rule 1 uniform)  ; one, only read
+(shader-memory room i32 64 own)       ; each run's own scratch, zeroed
+(shader-memory shared i32 256 group)  ; shared by the cells of a group
+(shader-memory atlas u8 "atlas")      ; bytes, by a host's name
+
+(+ flock k)                           ; the bird of number k
+(bird.going (+ flock k))              ; a field of it: m0[u32(p) + 4u]
+(i32.load (+ room 3)) (held (+ room 3))   ; a word; m1[3u]
+(rule.dt rules)                       ; of the one record
+(hawk.at (+ (scene.hawks seen) k))    ; a part of a record, and on
+(- p flock)                           ; how many p is from the first
+(func (after [p (@ bird flock)]) -> (@ bird flock) (+ p 1))
 ```
 
-- `(nth T)` is a type like any other, of variables, parameters and
-  results; T is a layout, or what a layout's field can be (`i32`,
-  `f32`, `u8`, `f32x4`...). To WebAssembly it is an `i32`.
-- **What is done to one**: `(+ p n)` and `(- p n)` move it n things;
-  `(- p q)` is how many apart two of one type are, an `i32`; `=` `<`
-  and the other compares take two of one type. Anything else is done
-  to `(i32 p)`. A number written out is no index until it is said to
-  be: `((nth i32) 3)`.
-- **Refused**, by name: an index where a number is wanted, or the
-  other way; a layout's field by an index of anything but that
-  layout; an index on memory that is no shader's, in `address-of`, or
-  as a variable of the module's. `for` counts with a number: `(for (k
-  0 n) ... (nth-bird k))`.
-- A place that is written out, an index or an address, is worked out
-  as the shader is written and costs nothing. In a memory of a known
-  size (`own`, `group`, `uniform`) one past its words is refused.
-- Any load or store takes any index: `(i32.load cells ((nth f32) k))`
-  reads that float's bits. A byte (`i32.load8_u`, a `u8` field) is
-  found by its address whatever it is given, and `(nth u8)` is one.
-- Records that come after something else in their memory (a header,
-  then records) have no index yet, and are gone to by addresses.
-- The bootstrap (`meta/`) takes an index as the `i32` that it is and
-  checks nothing of one: it builds no shader's code. What is a
-  mistake of one, the compiler in schwa says.
+- **A place there is kept as its word's number**, where its thing is
+  whole words, and is read with no arithmetic but the field's own. So
+  make it once and keep it: `(let ([b (+ flock k)]) ...)` multiplies
+  k by a bird's words once, where each `(bird.x (+ flock k))` would
+  again. It has no address: `(i32 p)` is refused, and a number is no
+  place there; `(- p flock)` is its number.
+- **What a memory may hold**: a thing of whole words, or `u8` or
+  `u16`, whose places count bytes and are read by a shift.
+- **A place in one memory is none in another**, so the wrong memory is
+  refused. A number says the same thing in two: `(+ flock i)` and
+  `(+ next i)`. No function is written once for both (WISHLIST.md).
+- A place that is written out is worked out as the shader is written,
+  and is held to how many its memory says it holds.
+- The CPU may work out a place there and keep it, a number. Only a
+  shader reads or writes at one.
+- The CPU's side of a buffer counts things too: `(gpu-buffer-of bird
+  most)`, `(gpu-write-of buffer rule rule-here 1)`.
+- The atomic instructions work on a shader's memory
+  (`(i32.atomic.rmw.add (+ tally k) 1)`); a memory touched by one is
+  atomic for all of that shader.
+
+The forms as they were are still taken until the flock is written
+again, and go then (PLACES.md 16): `(shader-memory cells)`, `(own
+64)`; a memory named first with an address in bytes, `(i32.load cells
+at)`; and an index, `(nth bird)`, which counted things where a place
+counts words.
 
 A wait (`shader-workgroup-barrier`, `shader-group-load`) must be come
 to by every cell of a group: not inside an `if`, a loop or after a

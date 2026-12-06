@@ -1734,7 +1734,9 @@
   (let ([t (node-type n)])
     (cond
       [(not (place? t)) n]
-      [(and (strict?) (not (place-maybe? t)))
+      ;; and so is one in another memory, to any code: there is no none
+      ;; there
+      [(and (not (place-maybe? t)) (or (strict?) (place-memory t)))
        (schwa-error "~a: ~a is always a place, and is no test" who
                     (type-label t))]
       [else (retyped n 'i32)])))
@@ -4343,6 +4345,11 @@
        (make-node (bytevector-length (aside-bytes d)) 'lit)]
       [(and d (hashtable-ref *data-sizes* d #f))
        => (lambda (bytes) (make-node bytes 'lit))]
+      ;; and of what a field can be, its bytes: (size-of i32)
+      [(and (pair? (cdr form)) (id? (cadr form))
+            (assq (if (and d (talias? d)) (talias-type d) (id-name (cadr form)))
+                  word-sizes))
+       => (lambda (word) (make-node (cdr word) 'lit))]
       [(null? (cdr form)) (schwa-error "it is (size-of name)")]
       [else
        (schwa-error "size-of is of a layout or of data, and ~a is neither"

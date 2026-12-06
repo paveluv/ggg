@@ -546,9 +546,14 @@
                    who (type-label t)
                    (type-label (place-sure t)))
       (schwa-error "~a: ~a is a place, which a number moves, by + and -, \
-                    and which is compared with another of its type: (i32 \
-                    x) is its address"
-                   who (type-label t))))
+                    and which is compared with another of its type: ~a"
+                   who (type-label t)
+                   ;; a shader's memory has no addresses
+                   (if (and (place-memory t)
+                            (hashtable-ref *shader-memories* (place-memory t)
+                                           #f))
+                       "(- p q) is how many apart two are"
+                       "(i32 x) is its address"))))
 
 ;; Whether a node is a whole number that a place is moved by.
 (define (moves? n) (or (lit? n) (eq? (node-type n) 'i32)))

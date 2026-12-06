@@ -1355,8 +1355,11 @@
                        (str (type-name (at-sure t))) " of it")
             (string-of (str who) ": " (str (type-name t)) " is a place, "
                        "which a number moves, by + and -, and which is "
-                       "compared with another of its type: (i32 x) is its "
-                       "address"))))
+                       "compared with another of its type: "
+                       ;; a shader's memory has no addresses
+                       (str (if (and (at-memory t) (memdef.gpu (at-memory t)))
+                                "(- p q) is how many apart two are"
+                                "(i32 x) is its address"))))))
 
 ;; Returns a node as the truth that a test takes it for: a place that
 ;; may be none is true if it is one. One that can't be is no test to
@@ -1365,7 +1368,9 @@
   (let ([t (node.type n)])
     (cond
       [(not (at-type? t)) n]
-      [(and (strict?) (not (at-maybe? t)))
+      ;; and so is one in another memory, to any code: there is no none
+      ;; there
+      [(and (not (at-maybe? t)) (or (strict?) (at-memory t)))
        (oops (string-of (str who) ": " (str (type-name t))
                         " is always a place, and is no test"))]
       [else (retyped n t-i32)])))
@@ -2893,6 +2898,12 @@
               [(w-i64 w-f64) 8]
               [(w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2) 16]
               [else 0]))))
+
+;; How many bytes a field of a type is, by the word that a name says
+;; it by; or 0 of a name that says none.
+(func (field-size [what i32] [d i32]) -> i32
+  (let ([(word size) (field-word what d)])
+    size))
 
 ;; Returns the type that (@ type) names, and (@? type): a place of a
 ;; layout's record, of what a field of a layout can be, or of a place.
@@ -5892,6 +5903,9 @@
               (node-whole (i64 (konst.size d)))]
              [(and d (= (def.kind d) def-aside))
               (node-whole (i64 (asidedef.size d)))]
+             ;; and of what a field can be, its bytes: (size-of i32)
+             [(and (form-id? of) (!= (field-size of d) 0))
+              (node-whole (i64 (field-size of d)))]
              [else
               (oops (if of
                         (string-of "size-of is of a layout or of data, and "

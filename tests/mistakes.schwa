@@ -682,3 +682,8 @@
        (- (+ next 8) next) (- h (scene.hawks seen))
        (- ((@ f32 flock) b) ((@ f32 flock) flock))
        (if (= b flock) 1 0) (i32 (+ p 2)))))
+;;; the size of what a field can be is taken
+(alias a-word i32)
+(func (f) -> i32
+  (+ (size-of i32) (size-of u8) (size-of f64) (size-of f32x4)
+     (size-of a-word)))

@@ -131,6 +131,21 @@ const INDEXED = `(shader-memory far)
     (shader-memory rules (uniform 16))
     (layout bird [x f32] [y f32] [kind i32])
     (layout fish [x f32])`;
+// what the cases of a place in a shader's memory have besides their own
+const PLACED = `(layout bird [x f32] [y f32] [kind i32])
+    (layout fish [x f32])
+    (layout hawk [aim f32] [timer i32])
+    (layout scene [count i32] [hawks hawk 4] [marks u8 4])
+    (shader-memory far i32)
+    (shader-memory flock bird)
+    (shader-memory next bird)
+    (shader-memory rules i32 16 uniform)
+    (shader-memory eight i32 8 own)
+    (shader-memory dots u8)
+    (shader-memory seen scene 1)`;
+const placed = (body) => `${PLACED}
+    (func (cell [x i32] [y i32]) ${body})
+    (shader counted cell)`;
 const cases = [
   // a fragment function writes memories, atomically too; a vertex
   // function reads them, and a GPU has it write none
@@ -515,6 +530,80 @@ const cases = [
     (func (cell [x i32] [y i32])
       (i32.store far 0 (i32.load8_u far ((nth u8) x))))
     (shader counted cell)`, ' & 3u) * 8u)) & 255u)'],
+  // ---- a place: where a thing is in a memory that says what it holds.
+  // Its name is the place of the first, and no memory is named where a
+  // place is read
+  ['a word is written at its place, with no address made', null,
+   placed('(i32.store (+ far x) (i32.load (+ far y 1)))'),
+   'm0[u32(p0)] = bitcast<u32>('],
+  ['a field of a record at the record\'s place', null,
+   placed('(i32.store far (i32 (bird.y (+ flock x))))'),
+   'bitcast<f32>(m0[u32(t1) + 1u])'],
+  ['a place that is written out is a word that is', null,
+   placed('(i32.store (+ far 3) x)'), 'm0[3u] = bitcast<u32>('],
+  ['and of a memory that is uniform, which four and which of them', null,
+   placed('(i32.store far (i32.load (+ rules 6)))'),
+   'bitcast<i32>(m0[1][2])'],
+  ['a place goes through a function, and comes back one', null,
+   `${PLACED}
+    (func (after [p (@ bird flock)]) -> (@ bird flock) (+ p 1))
+    (func (cell [x i32] [y i32])
+      (let ([p (after (+ flock x))])
+        (set! (bird.kind p) (- p (after p)))))
+    (shader counted cell)`, 'fn f1(p0: i32) -> i32 {'],
+  ['a place by a name that its type was given', null,
+   `${PLACED}
+    (alias a-word (@ i32 far))
+    (func (word-of [k i32]) -> a-word (+ far k))
+    (func (cell [x i32] [y i32]) (i32.store (word-of y) 1))
+    (shader counted cell)`, 'm0[u32(t1)] = bitcast<u32>('],
+  ['a byte is read at a place of bytes', null,
+   placed('(i32.store far (held (+ dots x)))'), ' & 3u) * 8u)) & 255u)'],
+  ['a part of a record is a place in the record\'s memory', null,
+   placed('(i32.store far (hawk.timer (+ (scene.hawks seen) x)))'),
+   'bitcast<i32>(m0[u32(t2) + 1u])'],
+  ['what a place holds is read and written by its type', null,
+   placed('(set! (held (+ far x)) (held (+ far y)))'),
+   'm0[u32(p0)] = bitcast<u32>(t1)'],
+  ['a place there is said to be of another thing there', null,
+   placed('(f32.store ((@ f32 far) (+ far x)) 0.5)'),
+   'm0[u32(p0)] = bitcast<u32>(0.5)'],
+  ['a thing of one memory is written to another, by one number', null,
+   placed('(set! (bird.x (+ next x)) (bird.x (+ flock x)))'),
+   'm1[u32(t1)] = bitcast<u32>(t3)'],
+  ['a memory of a run\'s own, which says how many it holds', null,
+   placed('(i32.store (+ eight 7) (i32.load eight))'),
+   'm0[7u] = bitcast<u32>(t1)'],
+  ['a place there is made of no number',
+   'a place in a shader\'s memory is made of the memory\'s name',
+   placed('(i32.store ((@ i32 far) x) 1)')],
+  ['a place is not multiplied', '*: (@ i32 far) is a place',
+   placed('(i32.store (* (+ far x) 2) 1)')],
+  ['it has no address', 'which has no addresses',
+   placed('(i32.store far (i32 (+ far x)))')],
+  ['it is no test', '(@ i32 far) is always a place, and is no test',
+   placed('(when (+ far x) (i32.store far 1))')],
+  ['nor a number to store', 'i32.store wants i32, has (@ i32 far)',
+   placed('(i32.store far (+ far x))')],
+  ['a place in one memory is none in another',
+   'get wants (@ bird flock), has (@ bird next)',
+   `${PLACED}
+    (func (get [p (@ bird flock)]) -> f32 (bird.x p))
+    (func (cell [x i32] [y i32])
+      (f32.store ((@ f32 far) far) (get (+ next x))))
+    (shader counted cell)`],
+  ['a field is of its own layout\'s record there',
+   'bird.x is of a record of bird, and is given (@ fish flock)',
+   placed('(i32.store far (i32 (bird.x ((@ fish flock) (+ flock x)))))')],
+  ['a load is of what the place is of',
+   'f32.load takes (@ f32), and is given (@ i32 far)',
+   placed('(i32.store far (i32 (f32.load (+ far x))))')],
+  ['a place that is written out is within what the memory holds',
+   'this is past the end of eight, which holds 8',
+   placed('(i32.store (+ eight 9) 1)')],
+  ['and nothing is at the place after its last',
+   'the place after the last of eight, which holds 8',
+   placed('(i32.store (+ eight 8) 1)')],
   ['a number written out is no index', 'a number written out is no index',
    `${INDEXED}
     (func (cell [x i32] [y i32])
