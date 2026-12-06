@@ -1553,6 +1553,44 @@
       (hashtable-set! *stays* w #t)))
   n)
 
+;;; Operands are worked out in the order written. One that is simple, a
+;;; variable or a number, is read where it is wanted, which may be
+;;; after the operands that follow it: of a whole number's min and max,
+;;; whose operands are each read twice, and of a call through a
+;;; function's value, which the call takes last. That is the value it
+;;; had where it stood only if nothing that follows has changed it.
+
+;; When the operands of the operator in hand began to be worked out, by
+;; the clock of sets.
+(define *op-since* 0)
+
+;; Whether a WAT form only reads: a variable, or a number.
+(define (quiet? w)
+  (and (pair? w)
+       (memq (car w) '(local.get global.get i32.const i64.const f32.const
+                                 f64.const))
+       #t))
+
+;; Whether a simple form is what it was where it stood, read after the
+;; forms that follow it. It is if those only read (`quiet?`). A number
+;; is. A read of a variable of the function's is, unless something has
+;; set the variable since the clock said `since`, which was before what
+;; follows began. A read of a variable of the module's can't be told, a
+;; call being able to set it, and is not.
+(define (waits? w since quiet?)
+  (cond
+    [quiet? #t]
+    [(eq? (car w) 'global.get) #f]
+    ;; a borrower's read: of what it is known by, and of the variable
+    ;; under it
+    [(number-name w)
+     => (lambda (name)
+          (not (or (set-since? name since)
+                   (and (eq? (car w) 'local.get)
+                        (set-since? (cadr w) since)))))]
+    [(eq? (car w) 'local.get) (not (set-since? (cadr w) since))]
+    [else #t]))
+
 ;; Whether WAT form w can be worked out twice, or later, for the cost and
 ;; effect of once and now: a name or a number, but for what a call
 ;; left, or a let.
@@ -1929,7 +1967,9 @@
           [(op? what)
            (field-of-one what (cdr form))
            (op-takes! name (op-proc what) (length (cdr form)))
-           (let ([operands (ex-operands name (cdr form) vars)])
+           (let* ([since *set-clock*]
+                  [operands (ex-operands name (cdr form) vars)])
+             (set! *op-since* since)
              (cond
                ;; a field's word takes a place as it takes an address
                [(or (hashtable-ref *field-offsets* what #f)
@@ -2466,7 +2506,12 @@
     (set! *table-used?* #t)
     (let* ([f (co (ex (car operands) vars 'i32) 'i32 who)]
            [keep (and (not (simple? f)) (new-local! who 'i32))]
-           [args (ex-args who (cdr operands) types vars)])
+           [since *set-clock*]
+           [args (ex-args who (cdr operands) types vars)]
+           ;; a variable that an operand has set since is kept after all
+           [keep (or keep
+                     (and (not (waits? f since (for-all quiet? args)))
+                          (new-local! who 'i32)))])
       (make-node
        `(%seq ,@(if keep `((local.set ,(set-of! keep) ,f)) '())
               (,(if tail? 'return_call_indirect 'call_indirect)
@@ -3339,7 +3384,11 @@
            [result (sigdef-result sig)]
            [r (co (ex (caddr form) vars t) t who)]
            [keep (and (not (simple? r)) (new-local! who t))]
-           [args (ex-args who (cdddr form) (sigref-params t) vars)])
+           [since *set-clock*]
+           [args (ex-args who (cdddr form) (sigref-params t) vars)]
+           [keep (or keep
+                     (and (not (waits? r since (for-all quiet? args)))
+                          (new-local! who t)))])
       (ref! t)
       (when tail?
         (unless (and *cur-fn* (equal? result (fn-result *cur-fn*)))
@@ -3512,7 +3561,11 @@
            [at (place-type t)]
            [place (co (ex (cadddr form) vars at) at who)]
            [keep (and (not (simple? place)) (new-local! who at))]
-           [args (ex-args who (cddddr form) types vars)])
+           [since *set-clock*]
+           [args (ex-args who (cddddr form) types vars)]
+           [keep (or keep
+                     (and (not (waits? place since (for-all quiet? args)))
+                          (new-local! who at)))])
       (unless (eq? (tabledef-type t) 'funcref)
         (schwa-error "~a: ~s holds ~a, and a call is of a function" who
                      (tabledef-name t) (type-label (tabledef-type t))))

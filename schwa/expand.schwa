@@ -922,12 +922,61 @@
 ;; function's, or 0 if it is a variable or a number as it is, and one
 ;; that reads it.
 (func (once [n i32] [t i32] [who i32]) -> (i32 i32)
-  (let ([w (co n t who)])
-    (if (simple? w)
-        (values 0 w)
-        (let ([local (local-named! who t)])
-          (values (set-of local w)
-                  (instr-with op-local.get (i64 local)))))))
+  (kept-once (co n t who) t who 0))
+
+;; The same of an instruction: `keep` says to keep it in a variable
+;; though it is simple.
+(func (kept-once [w i32] [t i32] [who i32] [keep i32]) -> (i32 i32)
+  (if (and (simple? w) (not keep))
+      (values 0 w)
+      (let ([local (local-named! who t)])
+        (values (set-of local w)
+                (instr-with op-local.get (i64 local))))))
+
+;;; Operands are worked out in the order written. One that is simple, a
+;;; variable or a number, is read where it is wanted, which may be
+;;; after the operands that follow it: of a whole number's min and max,
+;;; whose operands are each read twice, and of a call through a
+;;; function's value, which the call takes last. That is the value it
+;;; had where it stood only if nothing that follows has changed it.
+
+;; When the operands of the operator in hand began to be worked out, by
+;; the clock of sets (set-clock).
+(var op-since i32 0)
+
+;; Whether an instruction only reads: a variable, or a number.
+(func (quiet? [i i32]) -> i32
+  (one-of (instr.op i) op-local.get op-global.get op-i32.const op-i64.const
+          op-f32.const op-f64.const))
+
+;; Whether every instruction of a row only reads.
+(func (row-quiet? [i i32]) -> i32
+  (while i
+    (unless (quiet? i) (return 0))
+    (set! i (instr.next i)))
+  1)
+
+;; Whether a simple instruction is what it was where it stood, read
+;; after the instructions that follow it. It is if those only read
+;; (`quiet`). A number is. A read of a variable of the function's is,
+;; unless something has set the variable since the clock said `since`,
+;; which was before what follows began. A read of a variable of the
+;; module's can't be told, a call being able to set it, and is not.
+(func (waits? [i i32] [since i32] [quiet i32]) -> i32
+  (let ([op (instr.op i)])
+    (cond
+      [quiet 1]
+      [(= op op-global.get) 0]
+      ;; a borrower's read: of what it is known by, and of the variable
+      ;; under it
+      [(instr.other i)
+       (not (or (>u (i32 (instr.b (- 0 (instr.other i)))) since)
+                (and (= op op-local.get)
+                     (set-since? (i32 (instr.a i)) since))))]
+      [(= op op-local.get)
+       (and (counted? (i32 (instr.a i)))
+            (not (set-since? (i32 (instr.a i)) since)))]
+      [else 1])))
 
 ;; min and max of floats are instructions; of whole numbers, a choice,
 ;; each operand being worked out once.
@@ -960,8 +1009,15 @@
     (when (one-of op-word w-min w-max)
       (sign-fits! who fold-min a t)
       (sign-fits! who fold-min b t))
-    (let ([(set-a get-a) (once a t who)]
-          [(set-b get-b) (once b t who)]
+    ;; the first is read after the second is worked out: if that is
+    ;; more than a read, and may have changed it, it is kept
+    (let ([wa (co a t who)]
+          [wb (co b t who)]
+          [(set-a get-a)
+           (kept-once wa t who
+                      (and (simple? wa)
+                           (not (waits? wa op-since (simple? wb)))))]
+          [(set-b get-b) (kept-once wb t who 0)]
           [compare (case op-word
                      [(w-min) (int-op t lt_s)]
                      [(w-max) (int-op t gt_s)]
@@ -1881,6 +1937,7 @@
   (let ([count (form-length operands)]
         [nodes (mem-alloc c-who (max 4 (shl count 2)))]
         [who (atom-str c-atoms op-word)]
+        [since set-clock]
         [alike (one-of op-word w-+ w-- w-* w-/ w-/u w-rem w-rem-u w-min
                        w-max w-min-u w-max-u w-= w-!= w-< w-<= w-> w->=
                        w-<u w-<=u w->u w->=u w-bit-and w-bit-or w-bit-xor
@@ -1909,6 +1966,7 @@
     (when (= op-word w-str+) (return (str-join nodes count)))
     (when (= count 0)
       (oops (string-of (str who) " has no operands")))
+    (set! op-since since)
     (let ([a (word nodes 0)])
       (case op-word
         ;; these take any number of operands, two at a time
@@ -5130,12 +5188,16 @@
                        (ref-to (sigref-of s)))
                    (ref-to (sigref-of s)) who)]
             [keep (if (simple? f) -1 (local-named! who t))]
+            [since set-clock]
             [call (instr-with (if tail op-return_call_ref op-call_ref)
                               (i64-u r))]
             [(first last) (ex-args who
                                    (form-cdr (form-cdr (form-cdr form)))
                                    (sig.param-types s) (sig.params s)
                                    vars)])
+        ;; a variable that an operand has set since is kept after all
+        (when (and (< keep 0) (not (waits? f since (row-quiet? first))))
+          (set! keep (local-named! who t)))
         (ref! r)
         (when (and tail (!= (sig.result s) (fn.result cur-fn)))
           (oops (string-of (str who) ": the function called returns what "
@@ -5438,10 +5500,14 @@
   (let ([at (if table (place-type table) t-i32)]
         [f (co (ex place vars at) at who)]
         [keep (if (simple? f) -1 (local-named! who at))]
+        [since set-clock]
         [call (instr-with (if tail op-return_call_indirect op-call_indirect)
                           (i64-u s))]
         [(first last) (ex-args who args (sig.param-types s) (sig.params s)
                                vars)])
+    ;; a variable that an operand has set since is kept after all
+    (when (and (< keep 0) (not (waits? f since (row-quiet? first))))
+      (set! keep (local-named! who at)))
     (set! (instr.b call) (i64-u table))
     (set! (values first last)
           (row-add! first last

@@ -196,20 +196,25 @@
 
 ;; Returns the lesser or the greater of two whole numbers, by compare (an
 ;; instruction's name, as lt_s): each operand is worked out once, into a
-;; variable of the function's if it is more than a name or a number.
+;; variable of the function's if it is more than a name or a number. The
+;; first is read after the second is worked out: if that is more than a
+;; read, and may have changed it, the first is kept too (waits?).
 (define (int-pick who t compare a b)
-  (define (once n)
-    (let ([w (co n t who)])
-      (if (simple? w)
-          (values '() w)
-          (let ([name (new-local! who t)])
-            (values `((local.set ,(set-of! name) ,w))
-                    `(local.get ,name))))))
-  (let*-values ([(set-a a) (once a)]
-                [(set-b b) (once b)])
-    (make-node `(%seq ,@set-a ,@set-b
-                      (select ,a ,b (,(sym t "." compare) ,a ,b)))
-               t)))
+  (define (once w keep?)
+    (if (and (simple? w) (not keep?))
+        (values '() w)
+        (let ([name (new-local! who t)])
+          (values `((local.set ,(set-of! name) ,w))
+                  `(local.get ,name)))))
+  (let* ([wa (co a t who)]
+         [wb (co b t who)])
+    (let*-values ([(set-a a)
+                   (once wa (and (simple? wa)
+                                 (not (waits? wa *op-since* (simple? wb)))))]
+                  [(set-b b) (once wb #f)])
+      (make-node `(%seq ,@set-a ,@set-b
+                        (select ,a ,b (,(sym t "." compare) ,a ,b)))
+                 t))))
 
 ;; min and max of floats are instructions; of whole numbers, a choice.
 ;; Of vectors they are instructions, which for whole numbers say whether

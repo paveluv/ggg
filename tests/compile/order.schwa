@@ -1,0 +1,27 @@
+;;; tests/compile/order.schwa - operands are worked out in the order
+;;; written: a whole number's min and max, which read each operand
+;;; twice, and a call through a function's value, which takes that
+;;; last, see a variable as it was where it stood though a later
+;;; operand sets it. Both compilers build it to the same bytes
+;;; (tests/compile.sh); tests/units.schwa has what each gives.
+
+(module (tests compile order))
+(signature (one-of-them [x i32]) -> i32)
+(func (plus-one [x i32]) -> i32 (+ x 1))
+(func (times-ten [x i32]) -> i32 (* x 10))
+(var g i32 5)
+(func (bump) -> i32 (set! g 100) 7)
+(func (least [a i32]) -> i32 (min a (local.tee a 9)))
+(func (most [a i32]) -> i32 (max a (begin (set! a 9) a)))
+(func (least-u [a i32]) -> i32 (min-u a (local.tee a 9)))
+(func (of-three [a i32]) -> i32 (min a 50 (local.tee a 9)))
+(func (of-global) -> i32 (set! g 5) (min g (bump)))
+(func (through [f one-of-them]) -> i32
+  (one-of-them f (begin (set! f (function one-of-them times-ten)) 4)))
+(func (plain [a i32] [b i32]) -> i32 (min a (+ b 1)))
+(func (main) -> i32
+  (+ (least 3) (* 10 (least 20)) (* 100 (most 30)) (* 1000 (least-u 4))
+     (* 10000 (of-three 2)) (* 100000 (of-global))
+     (* 1000000 (through (function one-of-them plus-one)))
+     (* 10000000 (plain 8 1))))
+(expose "main" main)

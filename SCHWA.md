@@ -161,6 +161,8 @@ truths are `i32`, zero or not. There are no implicit conversions
 between variables: `(f32 n)`, `(i32 x)` (drops the fraction, never
 traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
 
+- Operands are worked out in the order written, each once: `(min a
+  (local.tee a 9))` is of `a` as it was.
 - A choice between literals takes the type of the operand before it:
   `(>= n64 (if far 32 64))`. Nothing else is guessed: `(i64 ...)` says.
 - Numbers alone are worked out exactly: `(/ 7 2)` is 3.5, and no whole

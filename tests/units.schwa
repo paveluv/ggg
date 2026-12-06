@@ -1640,6 +1640,37 @@
     (check (= (min (let ([c a]) c) (local.tee a 20)) 9))
     (check (= a 20))))
 
+;; Operands are worked out in the order written. A whole number's min
+;; and max read each operand twice, and a call through a function's
+;; value takes that last: a variable that a later operand sets is what
+;; it was where it stood.
+(var order-kept i32 5)
+(func (order-bump) -> i32
+  (set! order-kept 100)
+  7)
+(func (order-and-one [x i32]) -> i32 (+ x 1))
+(func (order-times-ten [x i32]) -> i32 (* x 10))
+(func (order-through [f one-number]) -> i32
+  (one-number f (begin (set! f (function one-number order-times-ten)) 4)))
+
+(test operands-in-order
+  (let ([a 3])
+    (check (= (min a (local.tee a 9)) 3))
+    (check (= a 9))
+    (set! a 30)
+    (check (= (max a (begin (set! a 9) a)) 30))
+    (set! a 4)
+    (check (= (min-u a (local.tee a 9)) 4))
+    (set! a 2)
+    (check (= (min a 50 (local.tee a 9)) 2))
+    (set! a 20)
+    (check (= (min a (local.tee a 9)) 9))
+    ;; a variable of the module's, which a call sets
+    (check (= (min order-kept (order-bump)) 5))
+    (check (= order-kept 100))
+    ;; and the function that a call through a value calls
+    (check (= (order-through (function one-number order-and-one)) 5))))
+
 ;; A macro among the definitions writes definitions, a name joined from
 ;; its parts each: rows of floats here, and how each is read and set.
 (macro (float-rows count name ...)
