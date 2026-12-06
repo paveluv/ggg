@@ -44,21 +44,41 @@ On the branch `places`, each step a commit that the suite passes.
   is being written again on another branch (`murmuration`, where it
   is `apps/starlings.schwa`) and is left to that work; and after it
   `nth` to go.
-- **What it has cost**: the compiler is 477,222 bytes, which were
-  451,391: 25,831 more, 5.7%. Of them 17,157 are the second ring's,
-  7,112 the third's so far, and 1,562 `if-some` (9). It builds
+- **What it has cost**: the compiler is 477,935 bytes, which were
+  451,391: 26,544 more, 5.9%. Of them 17,157 are the second ring's,
+  7,112 the third's so far, 1,562 `if-some` (9), and 699 the runs of
+  bytes (5). It builds
   itself in between 215 and 223 thousandths of a second, which were
   212, the runs differing by more than the steps did. After the
   second ring every module was the bytes that it had been. After the
   third the eight modules' shaders are 16 bytes less in WGSL and
   2,016 less in SPIR-V, and each module that has one 2 to 8 bytes
   less.
-- **Found as the fourth ring was looked at**, and not yet settled:
-  what hands out memory can't return `(@ u8)` (8) while code that is
-  not strict calls it, since that code stores a word where it was
-  handed bytes, and is refused. So the allocators keep returning a
-  number until their callers are strict, and `mem-new` makes a place
-  of it.
+- **Of the fourth ring**, the libraries with no vector: `lock` and
+  `heap` are strict, and `mem-new` is beside the allocators (8). In
+  both compilers `memory.copy` and `memory.fill` take a place of
+  anything in the module's memory (5), which strict code could not
+  give them. The heap's free runs, its classes' lists and an arena's
+  chunks are lists of places that may be none, walked by `while-some`
+  and tested by `if-some`: 91 of its 278 lines are written again, and
+  7 of the lock's 62. Its code is 6 bytes less than it was, and a
+  module that has it 14 more, the names of three more variables.
+  Owed: `base`, then the nine after it.
+- **Found there**:
+  - What hands out memory can't return `(@ u8)` (8) while code that
+    is not strict calls it: that code stores a word where it was
+    handed bytes, and is refused. So an allocator returns a number
+    still, which says as much as bytes do, and `mem-new` makes a
+    place of it. Giving memory back takes a number too, until a
+    function can take a place of anything (8). And the heap does not
+    export `arena`, its layout, yet: the compiler's `repl` has a
+    variable of that name, and strict code that keeps an arena's
+    place will want the type's.
+  - A function that is written out where it is called copies each
+    operand into a variable. The heap as first written, with one such
+    helper, was 35 bytes more: 11 at each call of it. The helper is a
+    macro now. The copies are the compiler's to stop making, and are
+    roughly an eighth of its own code; that is work apart from this.
 
 ## What is decided already
 

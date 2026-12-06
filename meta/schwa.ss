@@ -1943,10 +1943,18 @@
       [(null? left) (miscount #t)]
       [else
        ;; `first`, if it is given, is what the first operand's node is
-       ;; made by before it is coerced: an address, of a place
-       (let* ([n (ex (car args) vars (car left))]
-              [n (if (and (pair? first) (null? forms) (eq? left types))
+       ;; made by before it is coerced: an address, of a place. And
+       ;; where a run of bytes is, a place is its address.
+       (let* ([run? (eq? (car left) 'run)]
+              [left (if run? (cons 'i32 (cdr left)) left)]
+              [n (ex (car args) vars (car left))]
+              [n (if (and (pair? first) (null? forms)
+                          (= (length left) (length types)))
                      ((car first) n)
+                     n)]
+              [n (if (and run?
+                          (or (not (values-type? (node-type n))) (strict?)))
+                     (run-place n who)
                      n)]
               [nt (node-type n)])
          (cond
@@ -3590,8 +3598,35 @@
 (define-special (memory.grow form vars hint)
   (memory-instr form vars (lambda (at) (list at)) (lambda (at) at)))
 (define-special (memory.fill form vars hint)
-  (memory-instr form vars (lambda (at) (list at 'i32 at))
-                (lambda (at) 'void)))
+  (if (and (pair? (cdr form)) (memory-named (cadr form) vars))
+      (memory-instr form vars (lambda (at) (list at 'i32 at))
+                    (lambda (at) 'void))
+      (run-instr form vars '(run i32 i32))))
+
+;; Where a run of bytes is, for the instructions that fill and copy
+;; them: a place of anything in the module's memory, which is taken as
+;; its address. To strict code a number is no place here either, nor
+;; is a place that may be none.
+(define (run-place n who)
+  (let ([t (node-type n)])
+    (cond
+      [(and (place? t) (not (place-memory t))
+            (not (and (strict?) (place-maybe? t))))
+       (as-address n)]
+      [(strict?)
+       (schwa-error "~a takes a place in the module's memory, and is \
+                     given ~a"
+                    who
+                    (if (values-type? t)
+                        "several values"
+                        (type-label (node-type (materialize n 'i32)))))]
+      [else n])))
+
+;; memory.fill and memory.copy in the module's memory: the bytes are
+;; where a place is, of anything, and what is counted is bytes.
+(define (run-instr form vars types)
+  (let ([name (id-name (car form))])
+    (make-node `(,name ,@(ex-args name (cdr form) types vars)) 'void)))
 
 (define-special (memory.copy form vars hint)
   (define (memory x)
@@ -3613,7 +3648,7 @@
                                                   (address-type from) n)
                                             vars))
                    'void))
-      (plain-instr form vars)))
+      (run-instr form vars '(run run i32))))
 
 ;;; -- data kept aside
 

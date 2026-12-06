@@ -391,6 +391,20 @@ line 6: f: if-some: (@ shot) is always a place, and is no test
 line 6: f: if: its branches are (@ shot) and (@ foe)
   in (if-some (it s) (then it) (else e))
   in (some-or s e)
+> strict: bytes copied to a place and filled there
+taken
+> strict: bytes copied to a number
+line 5: f: memory.copy takes a place in the module's memory, and is given i32
+  in (memory.copy a room 8)
+> strict: bytes filled where a place may be none
+line 5: f: memory.fill takes a place in the module's memory, and is given (@?
+shot)
+  in (memory.fill s 0 8)
+> strict: bytes copied from none
+line 5: f: memory.copy takes a place in the module's memory, and is given i32
+  in (memory.copy room 0 8)
+> bytes copied by code that is not strict, to a number and to a place
+taken
 > strict: a number tested for a place
 line 4: f: if-some takes a place that may be none, and is given i32
   in (if-some (p a) (then 1) (else 0))

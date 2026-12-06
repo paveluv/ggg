@@ -475,6 +475,35 @@
 (layout foe [hp i32])
 (func (f [s (@? shot)] [e (@ foe)]) -> i32
   (shot.on (some-or s e)))
+;; the instructions on a run of bytes take a place of anything
+;;; strict: bytes copied to a place and filled there
+(layout shot [on i32] [x f32])
+(buffer bolts shot 8)
+(buffer room u8 64)
+(func (f [s (@ shot)]) -> i32
+  (memory.copy s (+ bolts 1) (size-of shot))
+  (memory.fill room 0 64)
+  (memory.copy room s 8)
+  (shot.on s))
+;;; strict: bytes copied to a number
+(buffer room u8 64)
+(func (f [a i32])
+  (memory.copy a room 8))
+;;; strict: bytes filled where a place may be none
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)])
+  (memory.fill s 0 8))
+;;; strict: bytes copied from none
+(buffer room u8 64)
+(func (f)
+  (memory.copy room 0 8))
+;;; bytes copied by code that is not strict, to a number and to a place
+(layout shot [on i32] [x f32])
+(buffer room 64)
+(func (f [a i32] [s (@ shot)])
+  (memory.copy a room 8)
+  (memory.copy s a 8)
+  (memory.fill s 0 8))
 ;;; strict: a number tested for a place
 (func (f [a i32]) -> i32
   (if-some (p a) (then 1) (else 0)))

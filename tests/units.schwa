@@ -141,6 +141,24 @@
       (heap-free d 262144)
       (check (= (page-run.pages a) 6)))))
 
+;; Memory for a type: a place of it, and of the first of several.
+(test memory-for-a-type
+  (let ([a (arena-new)]
+        [one (mem-new 0 page-run)]
+        [row (mem-new a page-run 4)]
+        [words (mem-new a i32 16)])
+    (set! (page-run.pages one) 3)
+    (set! (page-run.pages (+ row 3)) 5)
+    (i32.store (+ words 15) 7)
+    (check (= (- (+ row 3) row) 3))
+    (check (= (i32 (+ row 3)) (+ (i32 row) 24)))
+    (check (= (i32 (+ words 15)) (+ (i32 words) 60)))
+    (check (= (+ (page-run.pages one) (page-run.pages (+ row 3))
+                 (i32.load (+ words 15)))
+              15))
+    (mem-free 0 one (size-of page-run))
+    (arena-free! a)))
+
 (test arenas
   (let ([a (arena-new)]
         [p (arena-alloc a 10)]

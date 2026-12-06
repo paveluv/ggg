@@ -2108,6 +2108,29 @@
   (oops (string-of (str who) " takes " (int count) ", and is given "
                    (str (if more "more" "fewer")))))
 
+;; Among the types that an instruction takes, where a run of bytes is:
+;; no type, but what memory.fill and memory.copy take there.
+(const t-run 15)
+
+;; Where a run of bytes is, for the instructions that fill and copy
+;; them: a place of anything in the module's memory, which is taken as
+;; its address. To strict code a number is no place here either, nor
+;; is a place that may be none.
+(func (run-place [n i32] [who i32]) -> i32
+  (let ([t (node.type n)])
+    (cond
+      [(and (at-type? t) (= (at-memory t) 0)
+            (not (and (strict?) (at-maybe? t))))
+       (as-address n)]
+      [(strict?)
+       (oops (string-of (str who) " takes a place in the module's memory, "
+                        "and is given "
+                        (str (if (several? t)
+                                 "several values"
+                                 (type-name (node.type
+                                             (materialize n t-i32)))))))]
+      [else n])))
+
 ;; Expands a call's operands against the types it takes, `count` of them
 ;; at `types`, a word each, and returns their row. An operand gives one
 ;; value, or if it has several, as a call of a function that returns
@@ -2126,9 +2149,15 @@
         [at 0])
     (while (or ready args)
       (when (= at count) (miscount who count 1))
-      (let ([type (word types at)]
+      (let ([run (= (word types at) t-run)]
+            [type (if run t-i32 (word types at))]
             [n (if ready ready (ex (form-car args) vars type))]
             [nt (node.type n)])
+        ;; where a run of bytes is, a place is its address
+        (when run
+          (i32.store (+ types (shl at 2)) t-i32)
+          (when (or (not (several? nt)) (strict?))
+            (set! n (run-place n who))))
         (cond
           [(not (several? nt))
            (set! (values first last)
@@ -2442,7 +2471,10 @@
   (let ([m (if (form-cdr form)
                (memory-named (form-car (form-cdr form)) vars)
                0)])
-    (when (= m 0) (return (ex-instr op (form-cdr form) vars)))
+    (when (= m 0)
+      (return (if (= op op-memory.fill)
+                  (ex-run op (form-cdr form) t-i32 vars)
+                  (ex-instr op (form-cdr form) vars))))
     (let ([at (address-type m)]
           [i (instr-with op (i64-u m))]
           [types (mem-alloc c-who 12)]
@@ -2473,9 +2505,21 @@
                        " is not a memory")))
     m))
 
+;; memory.fill and memory.copy in the module's memory: the bytes are
+;; where a place is, of anything, and what is counted is bytes.
+;; `second` is what the second operand is: t-run of another run.
+(func (ex-run [op i32] [args i32] [second i32] [vars i32]) -> i32
+  (let ([types (mem-alloc c-who 12)]
+        [i (instr-new c-who op)])
+    (i32.store types t-run)
+    (i32.store offset=4 types second)
+    (i32.store offset=8 types t-i32)
+    (set! (instr.args i) (ex-operands (instr-name op) args 0 types 3 vars))
+    (node-of t-void i)))
+
 (func (ex-memory-copy [form i32] [vars i32]) -> i32
   (unless (= (form-length form) 6)
-    (return (ex-instr op-memory.copy (form-cdr form) vars)))
+    (return (ex-run op-memory.copy (form-cdr form) t-run vars)))
   (let ([to (copied-memory (form-car (form-cdr form)) vars)]
         [from (copied-memory (form-car (form-cdr (form-cdr form))) vars)]
         [types (mem-alloc c-who 12)]

@@ -258,6 +258,9 @@ No collector. Three kinds, cheapest first:
   the size is said again on freeing, no header. `(arena-new)`,
   `(arena-alloc a n)`, `(arena-reset! a)` for many blocks given back at
   once. `mem-alloc who n` takes from the heap (`who` 0) or an arena.
+  Each of these gives an address, a number: nothing is there yet.
+  `(mem-new who shot)` takes room for a shot and gives its place, an
+  `(@ shot)`; `(mem-new who shot 64)` the place of the first of 64.
 
 Collections, each told who gives its memory: `vec` (`vec-new who
 size`, `vec-push!`, `vec-at`, `vec-i32`), `map` (i32 to i32), `text`
@@ -283,6 +286,8 @@ to WebAssembly, and costs nothing as the code runs.
 (i32.load p) (f32.store p x)         ; of a place of what is read there
 (held p) (set! (held p) x)           ; what a place holds, by its type
 (address-of (shot.x p))              ; an (@ f32)
+(memory.copy p q n) (memory.fill p 0 n)   ; places of anything; n bytes
+(mem-new who shot) (mem-new who shot 64)  ; memory for one, or for 64
 
 none                                 ; no place
 (when-some (s (find i)) ...)         ; s is an (@ shot) in the body
@@ -761,6 +766,14 @@ GPU. Each trick below says whether it was measured.
   an arena, then the heap, which has one lock for all threads.
 - **An operand is worked out wherever a macro names it** (`inc!` names
   its place twice); an inline function works each out once.
+- **And an inline function copies each operand** into a variable of
+  its own, a variable's too, and what is then several instructions
+  where one is wanted is a block. A helper that adds a shifted number
+  to an address was 11 bytes more at each call than the same as a
+  macro (`run-end`, `ggg/heap.schwa`). So is a new name for a variable
+  in a `let`: four bytes. Counted roughly, such copies are an eighth
+  of the compiler's own code. Bytes, and not time that was measured;
+  where they matter and each operand is named once, write a macro.
 
 ### On the GPU (none measured on a real GPU yet: add the numbers)
 
