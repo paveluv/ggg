@@ -554,3 +554,20 @@
   (set! last top)
   (+ (shot.on top) (shot.on next) (if last 1 0) (if kept 1 0)
      (shot.on far)))
+;; and layouts that name each other
+;;; a field of a place of a layout that is never defined
+(layout ship [hull i32] [gun (@? gun)])
+(func (f [s (@ ship)]) -> i32 (ship.hull s))
+;;; a field of several of a layout that is defined further on
+(layout ship [hull i32] [gun (@ gun)] [more gun 2])
+(layout gun [heat i32])
+;;; a place of a layout that is defined further on, in no field
+(func (f [g (@ gun)]) -> i32 1)
+(layout gun [heat i32])
+;;; two layouts that name each other are taken
+(layout ship [hull i32] [gun (@? gun)])
+(layout gun [heat i32] [on (@ ship)])
+(func (f [s (@ ship)] [g (@ gun)]) -> i32
+  (set! (ship.gun s) g)
+  (set! (gun.on g) s)
+  (+ (ship.hull (gun.on g)) (size-of gun)))

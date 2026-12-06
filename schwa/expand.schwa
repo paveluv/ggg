@@ -2651,6 +2651,10 @@
       (return (at-of d 0 0 0 maybe)))
     (let ([(word size) (field-word what d)])
       (unless size
+        ;; in a layout's field, a name that nothing defines yet is
+        ;; taken for a layout that the library defines further on
+        (when (and (= d 0) layout-in-hand)
+          (return (at-of (promise-layout! (form-atom what)) 0 0 0 maybe)))
         (oops (string-of "(@ " (str (name-of what)) "): a place is of a "
                          "layout's record, of what a field of one can be, "
                          "or of a place")))

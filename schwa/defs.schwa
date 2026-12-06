@@ -42,6 +42,7 @@
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    strict? layout-in-hand layout-in-hand!
+   promise-layout! promised-layout layout-promised?
    base-lib
    ;; the table of functions
    c-table-fns fn-slot! table-used table-used! value-taken!
@@ -593,6 +594,7 @@
   (set! table-used 0)
   (set! c-severals (vec-new who 4))
   (set! c-nths (vec-new who 4))
+  (set! c-promised (vec-new who 4))
   (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
   (set! interruptible 0)
@@ -921,6 +923,40 @@
 
 (func (layout-in-hand! [l i32])
   (set! layout-in-hand l))
+
+;; The layouts that a field has named a place of ahead of their own
+;; definitions, (@ later) before (layout later ...): each a definition
+;; with no fields yet, which its layout then fills. So two layouts may
+;; name each other. One that its library never defines is a mistake,
+;; said when the library has been read.
+(var c-promised i32 0)
+
+;; Returns the layout that the library being loaded has promised by a
+;; name, or 0; and has it promised no longer, if `take`. With no name,
+;; the first that the library has promised, of any name.
+(func (promised-layout [atom i32] [take i32]) -> i32
+  (for (i 0 (vec-count c-promised))
+    (let ([l (vec-i32 c-promised i)])
+      (when (and l (= (def.lib l) c-lib)
+                 (or (= atom 0) (= (def.atom l) atom)))
+        (when take (set! (vec-i32 c-promised i) 0))
+        (return l))))
+  0)
+
+;; Whether a layout is promised still, and has no fields.
+(func (layout-promised? [l i32]) -> i32
+  (for (i 0 (vec-count c-promised))
+    (when (= (vec-i32 c-promised i) l) (return 1)))
+  0)
+
+;; Returns the layout that a name is promised to be, in the library
+;; being loaded: a new one, unless it was promised before.
+(func (promise-layout! [atom i32]) -> i32
+  (let ([l (promised-layout atom 0)])
+    (when (= l 0)
+      (set! l (layout-new atom cur-line))
+      (vec-push-i32! c-promised l))
+    l))
 
 ;; A layout: a record in memory, of so many bytes, at a multiple of so
 ;; many where it is a field of another; and the names of its fields'

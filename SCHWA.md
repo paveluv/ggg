@@ -313,8 +313,10 @@ none                                 ; no place
   and the forms that name it.
 - A place that is known as the module is built is one number in the
   code: `(shot.x (+ shots 3))` is a load from a constant.
-- `(@ node)` inside `node` is of the layout being defined. Two
-  layouts can't name each other yet.
+- `(@ node)` inside `node` is of the layout being defined; and a
+  field may be a place of a layout that its library defines further
+  on, so two layouts can name each other. (A field of several of one
+  can't: its size is not known yet.)
 - The names are open: `held`, `sure`, `none`, the four that end
   `-some`, `each`. PLACES.md is the design, and says what is built.
 

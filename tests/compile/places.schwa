@@ -207,6 +207,22 @@
        (- (i32 (scene.wide s)) (i32 s))
        (size-of scene))))
 
+;; two layouts that name each other: the first is written before the
+;; second is defined
+(layout ship [hull i32] [gun (@? gun)] [guns (@ (@ gun))])
+(layout gun [heat i32] [on (@ ship)])
+(buffer one-ship ship 1)
+(buffer one-gun gun 1)
+
+(func (armed) -> i32
+  (set! (gun.on one-gun) one-ship)
+  (set! (gun.heat one-gun) 7)
+  (set! (ship.gun one-ship) one-gun)
+  (set! (ship.hull (gun.on one-gun)) 30)
+  (+ (ship.hull one-ship)
+     (if-some (g (ship.gun one-ship)) (then (gun.heat g)) (else 0))
+     (size-of ship) (size-of gun)))
+
 (func (main) -> i32
   (let ([s (shot-of 3)]
         [p (pair-of 5)])
@@ -219,5 +235,5 @@
        (holds ((@ u8) (+ room 100)) ((@ f32) (+ room 104))
               ((@ i64) (+ room 112)) ((@ (@? node)) (+ room 120))
               ((@ i32x4) (+ room 128)) ((@ i16) (+ room 144)))
-       (known) (nothing) (tested) (several))))
+       (known) (nothing) (tested) (several) (armed))))
 (expose "main" main)

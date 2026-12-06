@@ -261,6 +261,15 @@
           (hashtable-set! *strict-libs* lib #t))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
+        ;; a layout that a field named a place of, and nothing defined
+        (let ([p (find (lambda (p) (eq? (layout-def-lib (car p)) lib))
+                       *promised*)])
+          (when p
+            (set! *promised* (remq p *promised*))
+            (fluid-let ([*cur-where* (cdr p)])
+              (schwa-error "(@ ~a): ~a is not defined"
+                           (layout-def-name (car p))
+                           (layout-def-name (car p))))))
         (for-each (lambda (n) (export! lib n)) (clause 'export))
         ;; and what its definitions said to export, which a macro that
         ;; writes definitions does of the names it makes

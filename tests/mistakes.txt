@@ -301,8 +301,7 @@ line 5: f: node.next wants (@? node), has (@ pt)
 line 5: f: node.value is of a record of node, and is given (@ pt)
   in (node.value (node.first n))
 > a field of a place of nothing that is defined
-line 3: (@ nod): a place is of a layout's record, of what a field of one can
-be, or of a place
+line 3: (@ nod): nod is not defined
 > strict: a field of bytes moved by a record's size
 line 5: f: the function wants (@ pt), has (@ u8)
 > strict: a record in a record given where bytes are wanted
@@ -403,8 +402,7 @@ is -2
 > a field of records of its own layout
 line 3: a record has no room for records of its own
 > a field of several of nothing that is defined
-line 3: (@ nothing): a place is of a layout's record, of what a field of one
-can be, or of a place
+line 3: nothing is not defined yet, and a field of several needs its size
 > strict: a field of several gives a place of the first
 line 6: f: g wants (@ u8), has (@ hawk)
   in (g (scene.hawks s))
@@ -422,4 +420,13 @@ line 4: top wants i32, has (@ shot)
 line 6: f: none is no place, and (@ shot) is always one
   in (g nobody)
 > strict: what a variable begins as is taken
+taken
+> a field of a place of a layout that is never defined
+line 3: (@ gun): gun is not defined
+> a field of several of a layout that is defined further on
+line 3: gun is not defined yet, and a field of several needs its size
+> a place of a layout that is defined further on, in no field
+line 3: (@ gun): a place is of a layout's record, of what a field of one can
+be, or of a place
+> two layouts that name each other are taken
 taken

@@ -1205,9 +1205,13 @@
     (fail-at c-path line "it is (layout name [field type] ...)"))
   (let ([name (form-car (form-cdr form))]
         [fields (form-cdr (form-cdr form))]
-        [l (layout-new (form-atom name) line)]
+        ;; the layout that a field promised by this name, if one did
+        [l (promised-layout (form-atom name) 1)]
         [at 0]
         [most 1])
+    (if l
+        (set! (def.line l) line)
+        (set! l (layout-new (form-atom name) line)))
     (layout-in-hand! l)
     (while fields
       (let ([f (form-car fields)])
@@ -1232,6 +1236,14 @@
                (when (= (nth-layout t) l)
                  (fail-at c-path line
                           "a record has no room for records of its own"))
+               ;; and none for those of a layout that is not defined
+               ;; yet, whose size nothing knows
+               (when (and (nth-layout t) (layout-promised? (nth-layout t)))
+                 (fail-at c-path line
+                          (string-of (str (atom-str c-atoms
+                                                    (def.atom (nth-layout t))))
+                                     " is not defined yet, and a field of "
+                                     "several needs its size")))
                (unless (and (>= n 0) (<= (* n (i64 (at-size t))) #x7fffffff))
                  (fail-at c-path line
                           (string-of "a field holds none or more, and no "
@@ -1811,6 +1823,14 @@
             (definition-begins!)
             (define-form! form at)
             (set! (values form at) (read-form r))))
+        ;; a layout that a field named a place of, and nothing defined
+        (let ([p (promised-layout 0 0)])
+          (when p
+            (fail-at path (def.line p)
+                     (string-of "(@ " (str (atom-str c-atoms (def.atom p)))
+                                "): "
+                                (str (atom-str c-atoms (def.atom p)))
+                                " is not defined"))))
         (each-of clauses w-export (name)
           (export! l name line))
         ;; and what its definitions said to export

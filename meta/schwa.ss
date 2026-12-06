@@ -438,11 +438,17 @@
       [(and d (layout-def? d)) (at-type d maybe?)]
       [else
        (let ([word (if (and d (talias? d)) (talias-type d) (id-name what))])
-         (unless (and (symbol? word) (assq word word-sizes))
-           (schwa-error "(@ ~a): a place is of a layout's record, of what \
-                         a field of one can be, or of a place"
-                        (id-name what)))
-         (at-type word maybe?))])))
+         (cond
+           [(and (symbol? word) (assq word word-sizes))
+            (at-type word maybe?)]
+           ;; in a layout's field, a name that nothing defines yet is
+           ;; taken for a layout that the library defines further on
+           [(and (not d) *layout-in-hand*)
+            (at-type (promise-layout! (id-name what)) maybe?)]
+           [else
+            (schwa-error "(@ ~a): a place is of a layout's record, of \
+                          what a field of one can be, or of a place"
+                         (id-name what))]))])))
 
 ;; Returns the value type that t names: itself, or what an alias stands
 ;; for ((alias paint i64) lets a signature say what a number is for).
@@ -581,6 +587,32 @@
 ;; The layout that is being defined, or #f: a field of it may be a place
 ;; of its own record, (@ node) in node, before the layout has its name.
 (define *layout-in-hand* #f)
+
+;; The layouts that a field has named a place of ahead of their own
+;; definitions, (@ later) before (layout later ...): each a definition
+;; with no fields yet, which its layout then fills, and where it was
+;; first named. So two layouts may name each other. One that its
+;; library never defines is a mistake, said when the library has been
+;; read.
+(define *promised* '())                 ; ((layout . where) ...)
+
+;; Returns the layout that the library being loaded has promised by a
+;; name, or #f; and has it promised no longer, if `take?`.
+(define (promised-layout name take?)
+  (let ([found (find (lambda (p)
+                       (and (eq? (layout-def-lib (car p)) *lib*)
+                            (eq? (layout-def-name (car p)) name)))
+                     *promised*)])
+    (when (and found take?) (set! *promised* (remq found *promised*)))
+    (and found (car found))))
+
+(define (layout-promised? l) (and (assq l *promised*) #t))
+
+(define (promise-layout! name)
+  (or (promised-layout name #f)
+      (let ([l (make-layout-def name '() 0 *lib* 1)])
+        (set! *promised* (append *promised* (list (cons l *cur-where*))))
+        l)))
 ;; A tag is a kind of exception: the name that a throw and a catch
 ;; share, and the values that one carries, as ((name . type) ...).
 ;; A tag that the host gives has the names it is imported by.
@@ -5301,7 +5333,10 @@
   ;; the layout's definition, which is its own from the first: a field
   ;; of it may be a place of its record, and a field's word holds a
   ;; place that it is given to it
-  (define self (make-layout-def name '() 0 *lib* 1))
+  (define self
+    ;; the layout that a field promised by this name, if one did
+    (or (promised-layout name #t)
+        (make-layout-def name '() 0 *lib* 1)))
   (let loop ([fields fields] [at 0] [most 1] [names '()])
     (if (null? fields)
         (begin
@@ -5340,6 +5375,12 @@
                              [else (place-size t)])])
               (when (eq? of self)
                 (schwa-error "a record has no room for records of its own"))
+              ;; and none for those of a layout that is not defined yet,
+              ;; whose size nothing knows
+              (when (and (layout-def? of) (layout-promised? of))
+                (schwa-error "~a is not defined yet, and a field of \
+                              several needs its size"
+                             (layout-def-name of)))
               (unless (and (exact? n) (integer? n))
                 (schwa-error "how many a field holds is a whole number"))
               (unless (and (>= n 0) (<= (* n (place-size t)) #x7fffffff))

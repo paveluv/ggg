@@ -16,8 +16,9 @@ On the branch `places`, each step a commit that the suite passes.
   - `(@ T)` and `(@? T)`; the cast, `(i32 p)`, `+` and `-`, the
     compares (4);
   - fields and loads by type, `held`, `address-of` (5);
-  - a field that is a place, of its own layout too, and a field of
-    several (6);
+  - a field that is a place, of its own layout and of one that is
+    defined further on, so that two layouts name each other (1); and
+    a field of several (6);
   - `(buffer name type count)`; a buffer's name, data's and a
     constant made of them as places, which are one number in the
     code (3);
@@ -27,9 +28,8 @@ On the branch `places`, each step a commit that the suite passes.
     its type in its first value too, and a constant that is `none`
     to being none.
 - **Owed of the second ring**: a place written out past its buffer's
-  end is not refused yet (3); two layouts can't name each other (1);
-  the report (15). `mem-new` (8) waits for the ring that the
-  allocators are written again in.
+  end is not refused yet (3); the report (15). `mem-new` (8) waits
+  for the ring that the allocators are written again in.
 - **What it has cost**: the compiler is 464,449 bytes, which were
   451,391; it builds itself in between 211 and 220 thousandths of a
   second, which were 212, the runs differing by more than the steps
