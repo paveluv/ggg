@@ -44,41 +44,77 @@ On the branch `places`, each step a commit that the suite passes.
   is being written again on another branch (`murmuration`, where it
   is `apps/starlings.schwa`) and is left to that work; and after it
   `nth` to go.
-- **What it has cost**: the compiler is 477,935 bytes, which were
-  451,391: 26,544 more, 5.9%. Of them 17,157 are the second ring's,
-  7,112 the third's so far, 1,562 `if-some` (9), and 699 the runs of
-  bytes (5). It builds
+- **What it has cost**: the compiler is 477,956 bytes, which were
+  451,391: 26,565 more, 5.9%. Of them 17,157 are the second ring's,
+  7,112 the third's so far, 1,562 `if-some` (9), and 720 the fourth's:
+  the runs of bytes (5) and a field's address. It builds
   itself in between 215 and 223 thousandths of a second, which were
   212, the runs differing by more than the steps did. After the
   second ring every module was the bytes that it had been. After the
   third the eight modules' shaders are 16 bytes less in WGSL and
   2,016 less in SPIR-V, and each module that has one 2 to 8 bytes
   less.
-- **Of the fourth ring**, the libraries with no vector: `lock` and
-  `heap` are strict, and `mem-new` is beside the allocators (8). In
-  both compilers `memory.copy` and `memory.fill` take a place of
-  anything in the module's memory (5), which strict code could not
-  give them. The heap's free runs, its classes' lists and an arena's
-  chunks are lists of places that may be none, walked by `while-some`
-  and tested by `if-some`: 91 of its 278 lines are written again, and
-  7 of the lock's 62. Its code is 6 bytes less than it was, and a
-  module that has it 14 more, the names of three more variables.
-  Owed: `base`, then the nine after it.
+- **The fourth ring**, the libraries with no vector, is whole: all
+  twelve are strict. Lines written again, of each library's own:
+
+  | | lines | written again |
+  |---|---|---|
+  | `lock` | 62 | 7 |
+  | `heap` | 278 | 91 |
+  | `base` | 219 | 32 |
+  | `host` | 93 | 4 |
+  | `file` | 24 | 1 |
+  | `thread` | 69 | 1 |
+  | `math` | 228 | 0 |
+  | `matrix` | 202 | 38 |
+  | `pool` | 163 | 3 |
+  | `sound` | 497 | 102 |
+  | `gpu` | 332 | 1 |
+  | `shader` | 443 | 0 |
+
+  281 of 2,610. Most of a library is what it works out, and not
+  where it keeps it: `math` and `shader` go to no memory at all. What
+  changed is a list's walk (the heap), rows of floats (the matrix's
+  inverse, a sound's frames), and a record that is one of two layouts
+  (what the game says to the sound side).
+  - `mem-new` is beside the heap's allocators and `frame-new` beside
+    the frame's (8).
+  - In both compilers `memory.copy` and `memory.fill` take a place of
+    anything in the module's memory (5), which strict code could not
+    give them; and the address of a field of a record whose place is
+    known is one number to strict code, as a part of such a record
+    was.
+  - **The code of every app and game is what it was before the
+    ring, or less**: 6 bytes less in the heap, and 9 less where a
+    voice is looked for. A module carries its variables' names, and
+    with the heap's three new ones each is 5 to 14 bytes more.
 - **Found there**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
     handed bytes, and is refused. So an allocator returns a number
     still, which says as much as bytes do, and `mem-new` makes a
     place of it. Giving memory back takes a number too, until a
-    function can take a place of anything (8). And the heap does not
-    export `arena`, its layout, yet: the compiler's `repl` has a
-    variable of that name, and strict code that keeps an arena's
-    place will want the type's.
+    function can take a place of anything (8).
+  - **A signature can't be given places while the functions of it
+    are not strict.** `instrument`, the sound's, takes a voice and
+    where its floats go as numbers still: a function that is written
+    with numbers is no instrument of places, and is refused; and one
+    whose parameters were only given the types would add to its
+    places wrongly, with nothing said. It changes with the arcade and
+    the games that have instruments, in their ring.
+  - What a string's functions take as bytes is an `(@ u8)` already;
+    a string is a number until its ring (10), so `base` has a cast
+    wherever it reads one.
+  - A record that is one of two layouts at one place, what the game
+    says to the sound side, is a cast at each use until a layout can
+    be one of several (7): it is a case for that, beside the
+    compiler's forms.
   - A function that is written out where it is called copies each
     operand into a variable. The heap as first written, with one such
     helper, was 35 bytes more: 11 at each call of it. The helper is a
     macro now. The copies are the compiler's to stop making, and are
-    roughly an eighth of its own code; that is work apart from this.
+    roughly an eighth of its own code; that is work apart from this,
+    begun on a branch of its own.
 
 ## What is decided already
 

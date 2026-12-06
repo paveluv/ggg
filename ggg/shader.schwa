@@ -12,6 +12,7 @@
 ;;; names any other of the GPU's own for itself, with shader-func.
 
 (library (ggg shader)
+  (strict)
   (layer 30)
   (export
    ;; of vectors

@@ -261,6 +261,7 @@ No collector. Three kinds, cheapest first:
   Each of these gives an address, a number: nothing is there yet.
   `(mem-new who shot)` takes room for a shot and gives its place, an
   `(@ shot)`; `(mem-new who shot 64)` the place of the first of 64.
+  `(frame-new shot)` is the same of the frame's memory.
 
 Collections, each told who gives its memory: `vec` (`vec-new who
 size`, `vec-push!`, `vec-at`, `vec-i32`), `map` (i32 to i32), `text`

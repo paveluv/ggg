@@ -8,6 +8,7 @@
 ;;; shader is asked for here by its number.
 
 (library (ggg gpu)
+  (strict)
   (layer 30)
   (export gpu-shading gpu-submit font-load font-reset
           gpu-buffer gpu-most-words gpu-write gpu-read gpu-free gpu-bind
@@ -86,7 +87,7 @@
   (gpu-buffer (* count (/ (size-of type) 4))))
 
 (macro (gpu-write-of buffer type from count)
-  (gpu-write buffer 0 from (* count (/ (size-of type) 4))))
+  (gpu-write buffer 0 (i32 from) (* count (/ (size-of type) 4))))
 
 ;; Says which buffer the shaders have as the memory of a name, a
 ;; string, from here on: those that compute as they are run, and those
