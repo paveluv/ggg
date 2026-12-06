@@ -17,6 +17,7 @@
 
 (library (schwa words)
   (layer 20)
+  (strict)
   (import (ggg base) (ggg atoms) (schwa instrs))
   (export words-intern! word-instr own-word? defining-word?))
 
@@ -79,21 +80,20 @@
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.
-(buffer atom-ops (* 2 (+ words-end op-count)))
+(buffer atom-ops u16 (+ words-end op-count))
 
-(func (words-intern! [atoms i32])
+(func (words-intern! [atoms (@ atoms)])
   (for (w 0 words-end)
-    (unless (= (atom! atoms (str-span (i32.load (+ word-names (shl w 2)))))
-               w)
+    (unless (= (atom! atoms (str-span (^ (+ word-names w)))) w)
       (unreachable)))
   ;; an instruction's name may be a word too, as if is
   (for (op 0 op-count)
     (let ([atom (atom! atoms (str-span (instr-name op)))])
-      (i32.store16 (+ atom-ops (shl atom 1)) (+ op 1)))))
+      (set! (^ (+ atom-ops atom)) (+ op 1)))))
 
 (func (word-instr [atom i32]) -> i32
   (if (<u atom (+ words-end op-count))
-      (- (i32.load16_u (+ atom-ops (shl atom 1))) 1)
+      (- (^ (+ atom-ops atom)) 1)
       -1))
 
 (func (own-word? [atom i32]) -> i32

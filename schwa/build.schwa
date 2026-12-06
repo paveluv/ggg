@@ -1965,7 +1965,7 @@
     (text->str c-who out)))
 
 ;; A form written out, for a message.
-(func (form-text [form i32]) -> i32
+(func (form-said [form i32]) -> i32
   (let ([out (text-new c-who)])
     (form-dump! c-forms out form)
     (text->str c-who out)))
@@ -2017,7 +2017,7 @@
            (set! (lib.strict l) 1)]
           [else
            (fail-at c-path line
-                    (string-of (str (form-text c))
+                    (string-of (str (form-said c))
                                " is no part of a header"))]))
       (set! clauses (form-cdr clauses)))
     (cond
@@ -2047,7 +2047,7 @@
     (unless d
       (fail-at c-path line
                (string-of (str (lib-label from)) " doesn't export "
-                          (str (form-text name)))))
+                          (str (form-said name)))))
     (vec-push-i32! listed (form-atom name))
     (when (one-of (def.kind d) def-layout def-struct)
       (let ([names (if (= (def.kind d) def-layout)
@@ -2164,7 +2164,7 @@
     (unless d
       (fail-at c-path line
                (string-of (str (lib-label l)) " exports "
-                          (str (form-text name))
+                          (str (form-said name))
                           ", which it neither defines nor imports")))
     (map-put! (lib.exports l) (form-atom name) d)
     (when (one-of (def.kind d) def-layout def-struct)
@@ -2209,7 +2209,7 @@
           [named (library-path name)])
       (unless (and named (str=? named path))
         (fail-at path line
-                 (string-of "the file's header names " (str (form-text name))
+                 (string-of "the file's header names " (str (form-said name))
                             ", which is not where the file is")))
       (let ([l (lib-new name path (= (form-atom (form-car header)) w-module))])
         (in-lib! l)
@@ -2248,19 +2248,19 @@
   (let ([path (library-path name)])
     (unless path
       (fail-at c-path line
-               (string-of (str (form-text name)) " names no library")))
+               (string-of (str (form-said name)) " names no library")))
     (for (i 0 (vec-count c-libs))
       (let ([l (vec-i32 c-libs i)])
         (when (str=? (lib.path l) path)
           (unless (lib.ready l)
             (fail-at c-path line
-                     (string-of (str (form-text name)) " is imported while "
+                     (string-of (str (form-said name)) " is imported while "
                                 "it loads: the imports go in a circle")))
           (return l))))
     (let ([source (file-string c-who path)])
       (when (= source 0)
         (fail-at c-path line
-                 (string-of "there is no library " (str (form-text name))
+                 (string-of "there is no library " (str (form-said name))
                             ": no file " (str path))))
       (load-source! path source))))
 

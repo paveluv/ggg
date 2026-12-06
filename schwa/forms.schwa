@@ -20,23 +20,23 @@
 ;;;
 ;;; The six kinds of record are a family of layouts, `form`, and a form
 ;;; is a place of one, or none (PLACES.md, 7). This library is strict;
-;;; the compiler's others are not yet, and to them a form is still the
-;;; number that its address is. So what is exported takes a form as a
-;;; place, which code that is not strict gives a number for, and
-;;; returns one as a number; and a getter checks the kind as the code
-;;; runs, since nothing says what its caller holds. Both go as the
-;;; callers are made strict, a library at a time: they then ask the
-;;; kind by if-is and case-is, and read the fields by the layouts'
-;;; own words, which are exported then.
+;;; most of the compiler's others are not yet, and to them a form is
+;;; still the number that its address is: they give a number where a
+;;; place is taken here, and take what is returned for one. A getter
+;;; checks the kind as the code runs, since nothing says what such a
+;;; caller holds. That goes as the callers are made strict, a library
+;;; at a time: they then ask the kind by if-is and case-is, and read
+;;; the fields by the layouts' own words.
 
 (library (schwa forms)
   (layer 20)
   (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa float))
-  (export forms-new forms-who forms-atoms
+  (export forms forms-new forms-who forms-atoms
           kind-nil kind-symbol kind-int kind-float kind-string kind-pair
           kind-ident
+          form form-whole form-flo form-text form-pair form-sym form-id
           form-kind form-id?
           form-symbol form-symbol-named form-int form-float form-string
           form-char form-truth
@@ -87,15 +87,15 @@
   [symbols (vec (@? form-sym))])        ; each atom's symbol, by atom, or
                                         ; none
 
-(func (forms-new [who (@? arena)] [names (@ atoms)]) -> i32
+(func (forms-new [who (@? arena)] [names (@ atoms)]) -> (@ forms)
   (let ([fs (mem-new who forms)])
     (set! (forms.who fs) who)
     (set! (forms.atoms fs) names)
-    (vec-begin! (forms.symbols fs) who)
-    (i32 fs)))
+    (vec-init! (forms.symbols fs) who (size-of (@? form-sym)))
+    fs))
 
-(func inline (forms-who [fs (@ forms)]) -> i32 (i32 (forms.who fs)))
-(func inline (forms-atoms [fs (@ forms)]) -> i32 (i32 (forms.atoms fs)))
+(func inline (forms-who [fs (@ forms)]) -> (@? arena) (forms.who fs))
+(func inline (forms-atoms [fs (@ forms)]) -> (@ atoms) (forms.atoms fs))
 
 (func inline (form-kind [f (@? form)]) -> i32
   (if-some (g f)
@@ -113,11 +113,11 @@
 ;;
 ;;   (form-of kind layout (maker [field type getter] ...))
 (macro (form-of kind layout (maker [field type getter] ...))
-  (func (maker [fs (@ forms)] [field type] ...) -> i32
+  (func (maker [fs (@ forms)] [field type] ...) -> (@ layout)
     (let ([f (mem-new (forms.who fs) layout)])
       (set! (<layout>.kind f) kind)
       (set! (<layout>.<field> f) field) ...
-      (i32 f)))
+      f))
   (func inline (getter [f (@? form)]) -> type
     (form-is f kind)
     (<layout>.<field> (sure-is layout f)))
@@ -126,15 +126,15 @@
 (form-of kind-int form-whole
   (form-whole-new [written i32 form-written] [value i64 form-int-value]))
 
-(func (form-int [fs (@ forms)] [value i64]) -> i32
+(func (form-int [fs (@ forms)] [value i64]) -> (@ form-whole)
   (form-whole-new fs 0 value))
 
 ;; Returns a whole number that was written as a character, #\a, or as a
 ;; truth, #t: the number it is, which a message writes as it was.
-(func (form-char [fs (@ forms)] [value i64]) -> i32
+(func (form-char [fs (@ forms)] [value i64]) -> (@ form-whole)
   (form-whole-new fs 1 value))
 
-(func (form-truth [fs (@ forms)] [value i64]) -> i32
+(func (form-truth [fs (@ forms)] [value i64]) -> (@ form-whole)
   (form-whole-new fs 2 value))
 
 (form-of kind-float form-flo
@@ -146,21 +146,21 @@
 ;; A pair's first form and its rest are places, and numbers to whoever
 ;; makes one or asks.
 (func (form-cons [fs (@ forms)] [car (@? form)] [cdr (@? form)] [line i32])
-  -> i32
+  -> (@ form-pair)
   (let ([f (mem-new (forms.who fs) form-pair)])
     (set! (form-pair.kind f) kind-pair)
     (set! (form-pair.car f) car)
     (set! (form-pair.cdr f) cdr)
     (set! (form-pair.line f) line)
-    (i32 f)))
+    f))
 
-(func inline (form-car [f (@? form)]) -> i32
+(func inline (form-car [f (@? form)]) -> (@? form)
   (form-is f kind-pair)
-  (i32 (form-pair.car (sure-is form-pair f))))
+  (form-pair.car (sure-is form-pair f)))
 
-(func inline (form-cdr [f (@? form)]) -> i32
+(func inline (form-cdr [f (@? form)]) -> (@? form)
   (form-is f kind-pair)
-  (i32 (form-pair.cdr (sure-is form-pair f))))
+  (form-pair.cdr (sure-is form-pair f)))
 
 (func inline (form-line [f (@? form)]) -> i32
   (form-is f kind-pair)
@@ -171,7 +171,7 @@
   (set! (form-pair.cdr (sure-is form-pair f)) cdr))
 
 ;; Returns the symbol whose name is an atom.
-(func (form-symbol [fs (@ forms)] [atom i32]) -> i32
+(func (form-symbol [fs (@ forms)] [atom i32]) -> (@ form-sym)
   (let ([symbols (forms.symbols fs)])
     (while (<=u (vec-count symbols) atom)
       (vec-add! symbols none))
@@ -181,18 +181,19 @@
           (set! (form-sym.kind f) kind-symbol)
           (set! (form-sym.atom f) atom)
           (set! (^ at) f)))
-      (i32 (^ at)))))
+      ;; it is there now
+      (sure (^ at)))))
 
 ;; Returns the symbol whose name is a string.
-(func (form-symbol-named [fs (@ forms)] [name i32]) -> i32
+(func (form-symbol-named [fs (@ forms)] [name i32]) -> (@ form-sym)
   (form-symbol fs (atom! (forms.atoms fs) (str-span name))))
 
-(func (form-ident [fs (@ forms)] [atom i32] [expn i32]) -> i32
+(func (form-ident [fs (@ forms)] [atom i32] [expn i32]) -> (@ form-id)
   (let ([f (mem-new (forms.who fs) form-id)])
     (set! (form-id.kind f) kind-ident)
     (set! (form-id.atom f) atom)
     (set! (form-id.expn f) expn)
-    (i32 f)))
+    f))
 
 ;; Whether a form is a name: a symbol, or an identifier.
 (func inline (form-id? [f (@? form)]) -> i32
@@ -228,18 +229,15 @@
 
 ;; Returns a form as its user would have written it: every identifier
 ;; in it is the symbol of its name.
-(func (form-plain [fs (@ forms)] [f (@? form)]) -> i32
+(func (form-plain [fs (@ forms)] [f (@? form)]) -> (@? form)
   (case-is f
     [(id form-id) (form-symbol fs (form-id.atom id))]
     [(_ form-pair)
      (let ([first (@? form-pair) none]
            [last (@? form-pair) none])
        (while-is (pair form-pair f)
-         (let ([p ((@ form-pair)
-                   (form-cons fs
-                              ((@? form)
-                               (form-plain fs (form-pair.car pair)))
-                              none (form-pair.line pair)))])
+         (let ([p (form-cons fs (form-plain fs (form-pair.car pair)) none
+                             (form-pair.line pair))])
            (if-some (l last)
              (then (set! (form-pair.cdr l) p))
              (else (set! first p)))
@@ -247,9 +245,9 @@
          (set! f (form-pair.cdr pair)))
        ;; it was a pair, so there is a last
        (when f
-         (set! (form-pair.cdr (sure last)) ((@? form) (form-plain fs f))))
-       (i32 first))]
-    [else (i32 f)]))
+         (set! (form-pair.cdr (sure last)) (form-plain fs f)))
+       first)]
+    [else f]))
 
 ;;; ---------------------------------------------------------------- writing
 ;;; A form written out so that two readers can be held to each other:
@@ -279,7 +277,7 @@
      (text-str! out "#f")
      (text-hex! out (i64.reinterpret_f64 (form-flo.value x)) 16)
      (text-byte! out #\=)
-     (float-text! (forms-who fs) (i32 out) (form-flo.value x))]
+     (float-text! (forms.who fs) out (form-flo.value x))]
     [(s form-text) (dump-string out (form-text.str s))]
     [(p form-pair)
      (text-byte! out #\()
@@ -330,7 +328,7 @@
           [else (text-byte! out (i32 (form-whole.value n)))])]
        [(2) (text-str! out (if (= (form-whole.value n) 0) "#f" "#t"))]
        [else (text-int! out (form-whole.value n))])]
-    [(x form-flo) (float-text! (forms-who fs) (i32 out) (form-flo.value x))]
+    [(x form-flo) (float-text! (forms.who fs) out (form-flo.value x))]
     [(s form-text) (write-string out (form-text.str s))]
     [(p form-pair)
      (text-byte! out #\()

@@ -27,14 +27,15 @@
 
 (library (schwa bytes)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg text) (schwa fail))
+  (strict)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (schwa fail))
   (export put-uleb! put-sleb! put-u32! put-u64! put-name! put-sized!
           bytes-in bytes-in-new get-byte peek-byte get-uleb get-sleb
           get-u32 get-u64 get-name get-bytes bytes-left bytes-fail))
 
 ;;; ---------------------------------------------------------------- writing
 
-(func (put-uleb! [out i32] [n i64])
+(func (put-uleb! [out (@ (vec u8))] [n i64])
   (forever
     (let ([b (i32 (bit-and n 127))])
       (set! n (shr-u n 7))
@@ -45,7 +46,7 @@
 
 ;; The last byte's second bit from the top says the sign, so a number
 ;; ends where what is left of it is all that bit.
-(func (put-sleb! [out i32] [n i64])
+(func (put-sleb! [out (@ (vec u8))] [n i64])
   (forever
     (let ([b (i32 (bit-and n 127))])
       (set! n (shr n 7))
@@ -55,32 +56,33 @@
         (return))
       (text-byte! out (bit-or b 128)))))
 
-(func (put-u32! [out i32] [x i32])
+(func (put-u32! [out (@ (vec u8))] [x i32])
   (unroll (i 0 4)
     (text-byte! out (bit-and (shr-u x (* 8 i)) 255))))
 
-(func (put-u64! [out i32] [x i64])
+(func (put-u64! [out (@ (vec u8))] [x i64])
   (put-u32! out (i32 x))
   (put-u32! out (i32 (shr-u x 32))))
 
-(func (put-name! [out i32] [s i32])
+(func (put-name! [out (@ (vec u8))] [s i32])
   (put-uleb! out (i64-u (str-len s)))
   (text-str! out s))
 
-(func (put-sized! [out i32] [part i32])
+(func (put-sized! [out (@ (vec u8))] [part (@ (vec u8))])
   (put-uleb! out (i64-u (text-size part)))
   (text-bytes! out (text-start part) (text-size part)))
 
 ;;; ---------------------------------------------------------------- reading
 
 (layout bytes-in
-  [start i32]                           ; the first byte
-  [at i32]                              ; the next
-  [end i32]                             ; past the last
+  [start (@ u8)]                        ; the first byte
+  [at (@ u8)]                           ; the next
+  [end (@ u8)]                          ; past the last
   [path i32])                           ; what the bytes are called
 
-(func (bytes-in-new [who i32] [at i32] [n i32] [path i32]) -> i32
-  (let ([in (mem-alloc who (size-of bytes-in))])
+(func (bytes-in-new [who (@? arena)] [at (@ u8)] [n i32] [path i32])
+  -> (@ bytes-in)
+  (let ([in (mem-new who bytes-in)])
     (set! (bytes-in.start in) at)
     (set! (bytes-in.at in) at)
     (set! (bytes-in.end in) (+ at n))
@@ -89,24 +91,24 @@
 
 ;; A mistake is said with the byte it is at, counted from the first, in
 ;; the place of a line.
-(func (bytes-fail [in i32] [message i32]) -> never
+(func (bytes-fail [in (@ bytes-in)] [message i32]) -> never
   (fail-at (bytes-in.path in) (- (bytes-in.at in) (bytes-in.start in))
            message))
 
-(func inline (bytes-left [in i32]) -> i32
+(func inline (bytes-left [in (@ bytes-in)]) -> i32
   (- (bytes-in.end in) (bytes-in.at in)))
 
-(func (peek-byte [in i32]) -> i32
-  (when (>=u (bytes-in.at in) (bytes-in.end in))
+(func (peek-byte [in (@ bytes-in)]) -> i32
+  (when (>= (bytes-in.at in) (bytes-in.end in))
     (bytes-fail in "the bytes end early"))
-  (i32.load8_u (bytes-in.at in)))
+  (^ (bytes-in.at in)))
 
-(func (get-byte [in i32]) -> i32
+(func (get-byte [in (@ bytes-in)]) -> i32
   (let ([b (peek-byte in)])
     (inc! (bytes-in.at in))
     b))
 
-(func (get-uleb [in i32]) -> i64
+(func (get-uleb [in (@ bytes-in)]) -> i64
   (let ([value i64 0]
         [shift i64 0])
     (forever
@@ -116,7 +118,7 @@
         (inc! shift 7)
         (when (> shift 63) (bytes-fail in "a number has too many bytes"))))))
 
-(func (get-sleb [in i32]) -> i64
+(func (get-sleb [in (@ bytes-in)]) -> i64
   (let ([value i64 0]
         [shift i64 0])
     (forever
@@ -131,19 +133,19 @@
         (when (> shift 63) (bytes-fail in "a number has too many bytes"))))))
 
 ;; Returns where the next n bytes are, and goes past them.
-(func (get-bytes [in i32] [n i32]) -> i32
+(func (get-bytes [in (@ bytes-in)] [n i32]) -> (@ u8)
   (when (>u n (bytes-left in))
     (bytes-fail in "the bytes end early"))
   (let ([at (bytes-in.at in)])
     (inc! (bytes-in.at in) n)
     at))
 
-(func (get-u32 [in i32]) -> i32
-  (i32.load (get-bytes in 4)))
+(func (get-u32 [in (@ bytes-in)]) -> i32
+  (^ ((@ i32) (get-bytes in 4))))
 
-(func (get-u64 [in i32]) -> i64
-  (i64.load (get-bytes in 8)))
+(func (get-u64 [in (@ bytes-in)]) -> i64
+  (^ ((@ i64) (get-bytes in 8))))
 
-(func (get-name [in i32] [who i32]) -> i32
+(func (get-name [in (@ bytes-in)] [who (@? arena)]) -> i32
   (let ([n (i32 (get-uleb in))])
     (str-make who (get-bytes in n) n)))

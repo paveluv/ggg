@@ -10,6 +10,7 @@
 
 (library (schwa fail)
   (layer 20)
+  (strict)
   (import (ggg base))
   (export mistake fail fail-at mistake-text))
 
