@@ -6,7 +6,7 @@
 (library (meta prelude)
   (layer 0)
   (export when unless cond while for forever inc! dec! one-of
-          check-near when-some while-some some-or each))
+          check-near when-some while-some some-or each when-is))
 
 (macro (when test body ...)
   (if test (then body ...)))
@@ -109,6 +109,17 @@
 ;; what `other` gives: another place, or what never returns.
 (macro (some-or place other)
   (if-some (it place) (then it) (else other)))
+
+;;; A place of a family of layouts, (sum-layout (def d) ...), is of one
+;;; of its kinds, and is made that kind's place by a form that asks and
+;;; names what it found. The compiler's own are (if-is (name kind place)
+;;; (then form ...) (else form ...)), case-is, the test alone, (is? kind
+;;; place), and (sure-is kind place), which looks at nothing.
+
+;; (when-is (name kind place) form ...) runs the forms if the place is
+;; of the kind, with `name` for it.
+(macro (when-is (name kind place) body ...)
+  (if-is (name kind place) (then body ...)))
 
 ;; (each (name first count) form ...) runs the forms with `name` for
 ;; each of `count` things in turn, from the place `first` on.

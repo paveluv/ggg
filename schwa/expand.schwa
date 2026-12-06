@@ -1582,7 +1582,8 @@
 (func (record-at [at i32] [f i32] [m i32] [who i32]) -> i32
   (let ([t (node.type at)])
     (cond
-      [(or (and (at-type? t) (!= (nth-layout t) (field.layout f)))
+      [(or (and (at-type? t)
+                (not (layout-begins? (nth-layout t) (field.layout f))))
            (and (strict?) (= m 0) (or (lit? at) (= t t-i32))))
        (oops (string-of (str who) " is of a record of "
                         (str (atom-str c-atoms (def.atom (field.layout f))))
@@ -1751,12 +1752,23 @@
      (binary w-shl n (node-whole (i64 (i32.ctz size))))]
     [else (binary w-* n (node-whole (i64 size)))]))
 
-;; How big the thing is that a place is of, for what steps by it.
+;; How big the thing is that a place is of, for what steps by it. A
+;; place of a family is of one of its kinds: where one of those is
+;; bigger than the family's own layout, the next is not that far on.
 (func (step-of [who i32] [t i32]) -> i32
-  (let ([step (at-step t)])
+  (let ([step (at-step t)]
+        [of (if (at-args t) 0 (nth-layout t))])
     (unless step
       (oops (string-of (str who) ": " (str (type-name t)) " is of a "
                        "record of no bytes, which has no next")))
+    (when (and of (layout-def.sum of))
+      (let ([kinds (sum-def.kinds (layout-def.sum of))])
+        (for (i 0 (vec-count kinds))
+          (when (> (layout-def.size (sum-kind.kind (vec-at kinds i)))
+                   (layout-def.size of))
+            (oops (string-of (str who) ": " (str (type-name t)) " is one "
+                             "of several layouts, which are not all of "
+                             "its size: there is no next"))))))
     step))
 
 ;; An operator of which an operand is a place. What is made of places
@@ -1831,7 +1843,7 @@
          ;; two places of one thing; and, by = and !=, a place and none,
          ;; or a number, which an address is to code that is not strict
          (unless (or (and (at-type? at) (at-type? bt)
-                          (same-at? at bt))
+                          (or (at-up? at bt) (at-up? bt at)))
                      (and equal (or (none? a) (none? b)))
                      (and equal (not (strict?))
                           (or (moves-nth? a) (moves-nth? b))))
@@ -1886,6 +1898,17 @@
       [(and (at-type? nt) (!= (at-memory nt) m))
        (oops (string-of (str (type-name t)) ": " (str (type-name nt))
                         " is a place in another memory"))]
+      ;; one of several layouts is said to be this one by sure-is, where
+      ;; the word is found
+      [(and (at-type? nt) (nth-layout nt) (nth-layout t)
+            (= (at-args nt) 0) (= (at-args t) 0)
+            (!= (nth-layout nt) (nth-layout t))
+            (layout-up? (nth-layout t) (nth-layout nt)))
+       (oops (string-of (str (type-name t)) ": " (str (type-name nt))
+                        " is this or another layout, and is said to be "
+                        "this by (sure-is "
+                        (str (atom-str c-atoms (def.atom (nth-layout t))))
+                        " ...)"))]
       [else
        (let ([(first last) (tail-row (if (at-type? nt) (retyped n t-i32) n)
                                      t-i32 (type-name t))])
@@ -2606,7 +2629,7 @@
 ;; `layout`, if not 0, is the layout whose field goes there.
 (func (at-address [n i32] [layout i32] [who i32]) -> i32
   (let ([t (node.type n)])
-    (when (and layout (!= (nth-layout t) layout))
+    (when (and layout (not (layout-begins? (nth-layout t) layout)))
       (oops (string-of (str who) " is of a record of "
                        (str (atom-str c-atoms (def.atom layout)))
                        ", and is given " (str (type-name t)))))
@@ -3698,6 +3721,287 @@
               (if-of (tee-of local test) rest (bind vars name local sure)
                      vars hint)))))))
 
+;;; What a place of a family is, one of its kinds, is asked by the
+;;; number that the family's sum-layout says tells them: (is? fn d) is
+;;; whether d is a fn, (sure-is fn d) is d as a fn's place with nothing
+;;; looked at, (if-is (f fn d) ...) tests and names what it found, and
+;;; (case-is d [(f fn) ...] ...) chooses by the number. The prelude's
+;;; when-is is made of if-is.
+
+;; The name of a layout, a string.
+(func inline (layout-name [l i32]) -> i32
+  (atom-str c-atoms (def.atom l)))
+
+;; The kind that a form names: a layout that some sum-layout says.
+(func (kind-said [form i32] [who i32]) -> i32
+  (let ([k (if (form-id? form) (lookup form) 0)])
+    (unless (and k (= (def.kind k) def-layout) (layout-def.family k))
+      (oops (string-of (str who) ": " (str (short-form form))
+                       " is one of no sum-layout's layouts")))
+    k))
+
+;; Returns what is asked of a kind, a node, as the instruction that
+;; leaves a place of the kind's family: which it is to be, a place of
+;; the kind being one always, and a place of another of the kinds
+;; never. `kind` is 0 where every kind is asked of.
+(func (asked-of [who i32] [family i32] [kind i32] [n i32]) -> i32
+  (let ([t (node.type n)]
+        [of (if (and (at-type? t) (= (at-args t) 0)) (nth-layout t) 0)])
+    (cond
+      [(and of (!= of family) kind (layout-up? of kind))
+       (oops (string-of (str who) ": " (str (type-name t))
+                        " is a place of " (str (layout-name kind))
+                        " always, and there is nothing to ask"))]
+      [(and of (!= of family) (layout-up? of family))
+       (if kind
+           (oops (string-of (str who) ": " (str (type-name t))
+                            " is no place of " (str (layout-name kind))
+                            ", ever"))
+           (oops (string-of (str who) ": " (str (type-name t))
+                            " is a place of " (str (layout-name of))
+                            " always, and there is nothing to ask")))]
+      [else (co n (at-of family 0 0 0 0) who)])))
+
+;; Works out the number that tells what a place of a family is: the
+;; family's own expression of it, written out as a call is. `place` is
+;; the instruction that leaves the place.
+(func (kind-number [family i32] [place i32] [since i32]) -> i32
+  (written-out (sum-def.teller (layout-def.sum family)) 0 0 place place
+               since))
+
+;; Whether a family's number of a place is a kind's: a compare, or of a
+;; kind that several numbers tell, as many, the number worked out once.
+;; Returns the instruction that leaves the truth.
+(func (kind-test [who i32] [kind i32] [number i32]) -> i32
+  (let ([row (kind-of-sum kind)]
+        [count (sum-kind.count row)]
+        [numbers (sum-kind.numbers row)]
+        [i (co number t-i32 who)])
+    (if (= count 1)
+        (op-on op-i32.eq i
+               (instr-with op-i32.const (i64 (word numbers 0))))
+        (let ([keep (local-named! "kind" t-i32)]
+              [first (op-on op-i32.eq (tee-of keep i)
+                            (instr-with op-i32.const
+                                        (i64 (word numbers 0))))]
+              [rest 0])
+          ;; the last first: each or has the ones after it
+          (for (k (- count 1) 0 -1)
+            (let ([one (op-on op-i32.eq
+                              (instr-with op-local.get (i64 keep))
+                              (instr-with op-i32.const
+                                          (i64 (word numbers k))))])
+              (set! rest (if rest (op-on op-i32.or one rest) one))))
+          (op-on op-i32.or first rest)))))
+
+;; (is? kind place) is whether a place of a family is of one of its
+;; kinds: the family's number of it, compared.
+(func (ex-is? [args i32] [vars i32]) -> i32
+  (unless (= (form-length args) 2)
+    (oops "it is (is? kind place)"))
+  (let ([kind (kind-said (form-car args) "is?")]
+        [family (layout-def.family kind)]
+        [since set-clock]
+        [place (asked-of "is?" family kind
+                         (materialize (ex (form-car (form-cdr args)) vars 0)
+                                      0))])
+    (node-of t-i32 (kind-test "is?" kind (kind-number family place since)))))
+
+;; (sure-is kind place) is a place of a family as a place of one of its
+;; kinds: said by whoever writes it, and nothing is looked at.
+(func (ex-sure-is [args i32] [vars i32]) -> i32
+  (unless (= (form-length args) 2)
+    (oops "it is (sure-is kind place)"))
+  (let ([kind (kind-said (form-car args) "sure-is")]
+        [place (asked-of "sure-is" (layout-def.family kind) kind
+                         (materialize (ex (form-car (form-cdr args)) vars 0)
+                                      0))])
+    (node-of (at-of kind 0 0 0 0) place)))
+
+;; (if-is (name kind place) (then form ...) (else form ...)): the first
+;; branch if the place is of the kind, with `name` for it there, a
+;; place of the kind; and the second, if it has one, if it is not. It
+;; costs what the test alone does. Where the place is a variable,
+;; `name` is that variable and no other, and the variable is a place of
+;; the kind by its own name too in the first branch, as with if-some.
+;; Of anything else `name` is a new variable, which the place is put in
+;; before it is asked.
+(func (ex-if-is [form i32] [vars i32] [hint i32]) -> i32
+  (let ([head (if (form-cdr form) (form-car (form-cdr form)) 0)])
+    (unless (and (one-of (form-length form) 3 4)
+                 (= (form-length head) 3) (form-id? (form-car head)))
+      (oops "it is (if-is (name kind place) branch), or with a branch more"))
+    (let ([name (form-car head)]
+          [kind (kind-said (form-car (form-cdr head)) "if-is")]
+          [from (form-car (form-cdr (form-cdr head)))]
+          [family (layout-def.family kind)]
+          [b (if (form-id? from) (find-var vars from) 0)]
+          [since set-clock]
+          [place (asked-of "if-is" family kind
+                           (materialize (ex from vars 0) 0))]
+          [narrow (at-of kind 0 0 0 0)]
+          [rest (form-cdr (form-cdr form))])
+      (if b
+          (let ([local (binding.local b)])
+            (if-of (kind-test "if-is" kind (kind-number family place since))
+                   rest
+                   (bind (bind vars from local narrow) name local narrow)
+                   vars hint))
+          (let ([local (new-local! name narrow)]
+                [set (set-of local place)]
+                [since set-clock]
+                [test (kind-test
+                       "if-is" kind
+                       (kind-number family
+                                    (instr-with op-local.get (i64 local))
+                                    since))]
+                [node (if-of test rest (bind vars name local narrow) vars
+                             hint)]
+                [(a z) (row-join set set (node.first node)
+                                 (node.last node))])
+            (node-new (node.type node) a z))))))
+
+;; (case-is place [(name kind) form ...] ... [else form ...]) is a case
+;; of the number that tells what a place of a family is. A clause is of
+;; one kind, with a name for the place as that kind's, or of several,
+;; (_ kind kind ...), with no name. With no else it has a clause for
+;; every kind of the family, and its last clause is then what is left
+;; when the others are not it: the sum says that the number is one of
+;; theirs. Where the place is a variable, a clause's name is that
+;; variable, which is of the kind by its own name too there, as with
+;; if-some.
+(func (ex-case-is [form i32] [vars i32] [hint i32]) -> i32
+  (unless (>= (form-length form) 3)
+    (oops "it is (case-is place [(name kind) form ...] ...)"))
+  (let ([from (form-car (form-cdr form))]
+        [clauses (form-cdr (form-cdr form))]
+        [n (form-length clauses)]
+        [other 0]
+        [kinds (vec-new c-who 4)]       ; every clause's kinds, in a row,
+        [kind-ends 0]                   ; and where each clause's end
+        [keys (vec-new c-who 4)]        ; their numbers, the same way
+        [ends 0]
+        [seen 0]
+        [family 0])
+    (when (headed? (list-last clauses) w-else)
+      (set! other (list-last clauses))
+      (dec! n))
+    (let ([c clauses])
+      (for (i 0 n)
+        (let ([clause (form-car c)]
+              [head (if (= (form-kind clause) kind-pair)
+                        (form-car clause)
+                        0)]
+              [ids (and (= (form-kind head) kind-pair) (form-list? head)
+                        (form-list? clause))])
+          (let ([h head])
+            (while (and ids h)
+              (unless (form-id? (form-car h)) (set! ids 0))
+              (set! h (form-cdr h))))
+          (unless (and ids (>= (form-length head) 2))
+            (oops (string-of "case-is: " (str (short-form clause))
+                             " is not [(name kind) form ...]")))
+          (when (and (> (form-length head) 2)
+                     (!= (form-atom (form-car head)) w-_))
+            (oops (string-of "case-is: " (str (name-of (form-car head)))
+                             " names a place of one kind, and of several "
+                             "the name is _"))))
+        (set! c (form-cdr c))))
+    (when (= n 0)
+      (oops "case-is: it has a clause for a kind, [(name kind) form ...]"))
+    (set! kind-ends (mem-alloc c-who (shl n 2)))
+    (set! ends (mem-alloc c-who (shl n 2)))
+    (set! seen (mem-alloc c-who (shl n 2)))
+    (let ([c clauses])
+      (for (i 0 n)
+        (let ([ks (form-cdr (form-car (form-car c)))])
+          (while ks
+            (vec-push-i32! kinds (kind-said (form-car ks) "case-is"))
+            (set! ks (form-cdr ks))))
+        (i32.store (+ kind-ends (shl i 2)) (vec-count kinds))
+        (set! c (form-cdr c))))
+    (set! family (layout-def.family (vec-i32 kinds 0)))
+    (for (j 0 (vec-count kinds))
+      (let ([k (vec-i32 kinds j)])
+        (unless (= (layout-def.family k) family)
+          (oops (string-of "case-is: " (str (layout-name (vec-i32 kinds 0)))
+                           " is one of " (str (layout-name family))
+                           "'s layouts, and " (str (layout-name k)) " of "
+                           (str (layout-name (layout-def.family k)))
+                           "'s")))))
+    (for (j 0 (vec-count kinds))
+      (for (m (+ j 1) (vec-count kinds))
+        (when (= (vec-i32 kinds j) (vec-i32 kinds m))
+          (oops (string-of "case-is: "
+                           (str (layout-name (vec-i32 kinds j)))
+                           " is there twice")))))
+    ;; with no else, every kind: one that is added is pointed at
+    ;; wherever it was forgotten
+    (unless other
+      (let ([all (sum-def.kinds (layout-def.sum family))]
+            [lacks (vec-new c-who 4)])
+        (for (i 0 (vec-count all))
+          (let ([k (sum-kind.kind (vec-at all i))]
+                [found 0])
+            (for (j 0 (vec-count kinds))
+              (when (= (vec-i32 kinds j) k) (set! found 1)))
+            (unless found (vec-push-i32! lacks k))))
+        (when (vec-count lacks)
+          (let ([out (text-new c-who)]
+                [m (vec-count lacks)])
+            (text-str! out "case-is: it has no clause for ")
+            (for (i 0 m)
+              (when i (text-str! out (if (= i (- m 1)) " and " ", ")))
+              (text-str! out (layout-name (vec-i32 lacks i))))
+            (text-str! out ", and no else")
+            (oops (text->str c-who out))))))
+    (let ([b (if (form-id? from) (find-var vars from) 0)]
+          [wide (at-of family 0 0 0 0)]
+          [place (asked-of "case-is" family 0
+                           (materialize (ex from vars 0) 0))]
+          ;; the place in a variable: its own, or one made for it
+          [local (if b (binding.local b) (local-named! "case-is" wide))]
+          [before (if b 0 (set-of local place))]
+          [since set-clock]
+          [index (kind-number family
+                              (if b
+                                  place
+                                  (instr-with op-local.get (i64 local)))
+                              since)]
+          ;; with no else the last clause is what is left: the number
+          ;; is one of the kinds', by the sum's word, and is not asked
+          ;; whether it is the last one's
+          [tested (if other n (- n 1))]
+          [c clauses]
+          [from-kind 0])
+      (for (i 0 n)
+        (let ([head (form-car (form-car c))]
+              [narrow (at-of (vec-i32 kinds from-kind) 0 0 0 0)])
+          (when (< i tested)
+            (for (j from-kind (word kind-ends i))
+              (let ([row (kind-of-sum (vec-i32 kinds j))])
+                (for (k 0 (sum-kind.count row))
+                  (vec-push-i32! keys (word (sum-kind.numbers row) k)))))
+            (i32.store (+ ends (shl i 2)) (vec-count keys)))
+          (i32.store (+ seen (shl i 2))
+                     (cond
+                       [(= (form-atom (form-car head)) w-_) vars]
+                       [b (bind (bind vars from local narrow)
+                                (form-car head) local narrow)]
+                       [else (bind vars (form-car head) local narrow)])))
+        (set! from-kind (word kind-ends i))
+        (set! c (form-cdr c)))
+      (let ([node (if other
+                      (case-of index clauses n other keys ends seen vars
+                               hint)
+                      (case-of index clauses tested (list-last clauses) keys
+                               ends seen (word seen tested) hint))])
+        (if before
+            (let ([(a z) (row-join before before (node.first node)
+                                   (node.last node))])
+              (node-new (node.type node) a z))
+            node)))))
+
 ;; A branch of an if: a form, or several, the first branch's as (then
 ;; form ...) and the second's as (else form ...).
 (func (ex-branch [form i32] [second i32] [vars i32] [hint i32]) -> i32
@@ -4311,6 +4615,16 @@
             (set! ks (form-cdr ks)))
           (i32.store (+ ends (shl i 2)) (vec-count keys)))
         (set! c (form-cdr c))))
+    (case-of index clauses n other keys ends 0 vars hint)))
+
+;; The rest of a case, its index worked out and its keys known: `n`
+;; clauses, and `other`, the clause that is else's, or 0. `seen` is 0,
+;; or the variables that each clause sees, a word each, where a case-is
+;; has given each a name of its own; `vars` is what else's forms see,
+;; and every clause's where `seen` is 0.
+(func (case-of [index i32] [clauses i32] [n i32] [other i32] [keys i32]
+               [ends i32] [seen i32] [vars i32] [hint i32])
+  -> i32
     (when (lit? index)
       (unless (node.whole index) (oops "case: the index is not an i32"))
       ;; the clause that it picks, and no other is looked at
@@ -4320,7 +4634,8 @@
         (for (i 0 n)
           (for (j from (word ends i))
             (when (= (vec-i32 keys j) v)
-              (return (ex-body (form-cdr (form-car c)) vars hint))))
+              (return (ex-body (form-cdr (form-car c))
+                               (if seen (word seen i) vars) hint))))
           (set! from (word ends i))
           (set! c (form-cdr c)))
         (return (if other
@@ -4331,7 +4646,8 @@
           [c clauses])
       (for (i 0 n)
         (i32.store (+ bodies (shl i 2))
-                   (ex-body (form-cdr (form-car c)) vars hint))
+                   (ex-body (form-cdr (form-car c))
+                            (if seen (word seen i) vars) hint))
         (set! c (form-cdr c)))
       (i32.store (+ bodies (shl n 2))
                  (if other (ex-body (form-cdr other) vars hint) 0))
@@ -4347,7 +4663,7 @@
         (if (and (>= count 4)
                  (<= (+ (- (i64 high) (i64 low)) 1) (i64 (* 4 count))))
             (case-table at keys ends bodies n t low high)
-            (case-tests at keys ends bodies n t))))))
+            (case-tests at keys ends bodies n t)))))
 
 ;; A case as a test for each clause, one inside the other's else.
 ;; `bodies` is the clauses' nodes, and then else's, or 0.
@@ -6218,6 +6534,15 @@
     (set! i (instr.next i))))
 
 (func (ex-inline [f i32] [args i32] [vars i32]) -> i32
+  (written-out f args vars 0 0 0))
+
+;; The same, of operands that may be worked out already: `given`, if
+;; not 0, is their code as far as `given-end`, an instruction each, and
+;; `clock` the clock of sets as it was before them. What asks a
+;; family's number of a place has the place in hand.
+(func (written-out [f i32] [args i32] [vars i32] [given i32]
+                   [given-end i32] [clock i32])
+  -> i32
   (let ([who (atom-str c-atoms (fn.atom f))]
         [result (fn.result f)]
         [params (fn.params f)]
@@ -6240,8 +6565,11 @@
     ;; a variable for each, which is all that the body sees
     (when cell (i32.store cell 0))
     (set! any-binding cell)
-    (let ([since set-clock]
-          [(row row-end) (ex-args who args (fn.param-types f) params vars)]
+    (let ([since (if given clock set-clock)]
+          [(row row-end) (if given
+                             (values given given-end)
+                             (ex-args who args (fn.param-types f) params
+                                      vars))]
           [forms 0])
       ;; a name that a number said nothing of, from code that is not
       ;; strict, is as little known in the body as in a function that
@@ -6681,6 +7009,14 @@
               (ex-sure (form-cdr form) vars)]
              [(= (form-atom head) w-if-some)
               (ex-if-some form vars hint)]
+             [(= (form-atom head) w-is?)
+              (ex-is? (form-cdr form) vars)]
+             [(= (form-atom head) w-if-is)
+              (ex-if-is form vars hint)]
+             [(= (form-atom head) w-sure-is)
+              (ex-sure-is (form-cdr form) vars)]
+             [(= (form-atom head) w-case-is)
+              (ex-case-is form vars hint)]
              ;; (any T ...) is no form of the code: it is read where a
              ;; function is defined, first in its body
              [(= (form-atom head) w-any)

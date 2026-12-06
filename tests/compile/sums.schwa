@@ -1,0 +1,148 @@
+;;; tests/compile/sums.schwa - a layout that is one of several: a base,
+;;; (layout fn (sub def) ...), a sum, (sum-layout (def d) (def.kind d)
+;;; [def-fn fn] ...), and the forms that ask what a place of the
+;;; family is: is?, if-is, when-is, case-is and sure-is. Both compilers
+;;; build it to the same bytes (tests/compile.sh); tests/units.schwa
+;;; has what each gives, and tests/mistakes.schwa what is refused.
+
+(module (tests compile sums)
+  (strict))
+
+;;; A family whose kinds begin as it does, each told by a field.
+(consts 1 def-fn def-global def-sig def-tag def-wide def-wider)
+(layout def [index i32] [kind i32])
+(layout fn (sub def) [params i32] [result i32])
+(layout gvar (sub def) [type i32])
+(layout sig (sub def))
+(layout tagdef (sub def) [values i32])
+;; one that two numbers tell
+(layout wide (sub def) [span i64])
+(sum-layout (def d) (def.kind d)
+  [def-fn fn] [def-global gvar] [def-sig sig] [def-tag tagdef]
+  [(def-wide def-wider) wide])
+
+(buffer fns fn 2)
+(buffer gvars gvar 2)
+(buffer sigs sig 1)
+(buffer tags tagdef 1)
+(buffer wides wide 2)
+
+;; a record that holds a place of the family, and one that may be none
+(layout holder [what (@ def)] [other (@? def)])
+(buffer holders holder 1)
+
+(func (begin!)
+  (set! (fn.kind fns) def-fn)
+  (set! (fn.params fns) 3)
+  (set! (fn.result fns) 40)
+  (set! (gvar.kind gvars) def-global)
+  (set! (gvar.type gvars) 500)
+  (set! (sig.kind sigs) def-sig)
+  (set! (tagdef.kind tags) def-tag)
+  (set! (tagdef.values tags) 6)
+  (set! (wide.kind wides) def-wide)
+  (set! (wide.span wides) 9)
+  (set! (wide.kind (+ wides 1)) def-wider)
+  (set! (wide.span (+ wides 1)) 11)
+  (set! (holder.what holders) gvars)
+  (set! (holder.other holders) none))
+
+;; a place of a kind goes up to the family's, unsaid
+(func (kind-of [d (@ def)]) -> i32 (def.kind d))
+(func inline (as-def [d (@ def)]) -> (@ def) d)
+
+;; every kind, with no else: the last clause is what is left
+(func (worth [d (@ def)]) -> i32
+  (case-is d
+    [(f fn) (+ (fn.params f) (fn.result f))]
+    [(g gvar) (gvar.type g)]
+    [(_ sig) 7]
+    [(t tagdef) (tagdef.values t)]
+    [(w wide) (i32 (wide.span w))]))
+
+;; some, and else: by a table, the numbers being close
+(func (named [d (@ def)]) -> i32
+  (case-is d
+    [(f fn) (fn.params f)]
+    [(g gvar) (gvar.type g)]
+    [(_ sig tagdef) 2]
+    [else -1]))
+
+;; of a place that is no variable: it is kept in one
+(func (held-worth [h (@ holder)]) -> i32
+  (case-is (holder.what h)
+    [(g gvar) (gvar.type g)]
+    [else 0]))
+
+(func (params-of [d (@ def)]) -> i32
+  (if-is (f fn d)
+    (then (fn.params f))
+    (else -1)))
+
+(func (held-type [h (@ holder)]) -> i32
+  (if-is (g gvar (holder.what h))
+    (then (gvar.type g))
+    (else -2)))
+
+(func (type-or [d (@ def)] [other i32]) -> i32
+  (when-is (g gvar d)
+    (set! other (gvar.type g)))
+  other)
+
+;; the variable is of the kind by its own name too
+(func (result-by-name [d (@ def)]) -> i32
+  (if-is (f fn d)
+    (then (fn.result d))
+    (else 0)))
+
+;; a kind that two numbers tell
+(func (span-of [d (@ def)]) -> i64
+  (if (is? wide d)
+      (wide.span (sure-is wide d))
+      -1))
+
+;; two places, one of a kind and one of the family
+(func (same? [f (@ fn)] [d (@ def)]) -> i32
+  (= f d))
+
+;; one of two, each going up
+(func (either [which i32]) -> (@ def)
+  (if which fns gvars))
+
+;;; A family whose kinds are the same bytes read another way, told by
+;;; some bits of a word.
+(layout shape [head i32])
+(layout disc [head i32] [r f32])
+(layout box [head i32] [w f32] [h f32])
+(sum-layout (shape s) (bit-and (shape.head s) 15)
+  [1 disc] [2 box])
+(buffer discs disc 1)
+(buffer boxes box 1)
+
+(func (area [s (@ shape)]) -> f32
+  (case-is s
+    [(d disc) (* 3.0 (disc.r d) (disc.r d))]
+    [(b box) (* (box.w b) (box.h b))]))
+
+(func (main) -> i32
+  (begin!)
+  (set! (disc.head discs) #x31)
+  (set! (disc.r discs) 2.0)
+  (set! (box.head boxes) #x52)
+  (set! (box.w boxes) 3.0)
+  (set! (box.h boxes) 5.0)
+  (+ (worth fns) (worth gvars) (worth sigs) (worth tags) (worth wides)
+     (worth (+ wides 1))
+     (* 3 (named fns)) (named gvars) (named sigs) (named tags)
+     (named wides)
+     (held-worth holders) (held-type holders)
+     (* 1000 (params-of fns)) (* 10000 (+ 2 (params-of gvars)))
+     (* 100000 (is? sig (as-def sigs)))
+     (type-or gvars 1) (type-or fns 1)
+     (result-by-name fns)
+     (i32 (span-of wides)) (i32 (span-of (+ wides 1))) (i32 (span-of fns))
+     (same? fns fns) (same? fns gvars)
+     (kind-of (either 1)) (kind-of (either 0))
+     (i32 (area discs)) (i32 (area boxes))
+     (size-of wide)))
+(expose "main" main)

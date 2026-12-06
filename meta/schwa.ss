@@ -325,12 +325,17 @@
     [(and (eq? b 'v128) (lanes-type? a)) a]
     [(or (pair? a) (pair? b)) #f]
     ;; of two places of one thing, the one that may be none if either
-    ;; may; of a place and a number, the place
+    ;; may; of two where one goes up to the other, the other's; of two
+    ;; kinds of one family, the family's; of a place and a number, the
+    ;; place
     [(and (place? a) (place? b))
-     (cond
-       [(not (same-place? a b)) #f]
-       [(place-maybe? a) a]
-       [else b])]
+     (let ([wide (cond [(place-up? a b) b]
+                       [(place-up? b a) a]
+                       [else (place-join a b)])])
+       (and wide
+            (if (or (place-maybe? a) (place-maybe? b))
+                (place-or-none wide)
+                wide)))]
     [(and (place? a) (eq? b 'i32))
      (and (not (strict?)) (not (place-memory a)) a)]
     [(and (place? b) (eq? a 'i32))
@@ -357,9 +362,9 @@
     ;; and a number is no place in another memory, to any code
     [(place? a)
      (if (or (strict?) (place-memory a))
-         (and (place? b) (same-place? a b)
+         (and (place? b) (place-up? a b)
               (or (place-maybe? b) (not (place-maybe? a))))
-         (or (eq? b 'i32) (and (place? b) (same-place? a b))))]
+         (or (eq? b 'i32) (and (place? b) (place-up? a b))))]
     [(place? b) (and (eq? a 'i32) (not (strict?)) (not (place-memory b)))]
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
 (define (int-type? t) (and (memq t '(i32 i64)) #t))
@@ -415,6 +420,60 @@
 (define (same-place? a b)
   (and (eq? (place-of a) (place-of b))
        (eq? (place-memory a) (place-memory b))))
+
+;;; A layout may begin as another does, (layout fn (sub def) ...): the
+;;; other is its base. And a layout may be one of several, a sum:
+;;; (sum-layout (def d) (def.kind d) [def-fn fn] ...) says which
+;;; layouts a def is, and by what number each is told. The layout that
+;;; is one of several is the family, and each of those a kind.
+(define *layout-base* (make-eq-hashtable))  ; a layout -> its base
+(define *layout-subs* (make-eq-hashtable))  ; a layout -> those it is the
+                                            ; base of, the last first
+;; a family -> (the function that tells . ((kind number ...) ...)), the
+;; kinds in the order written
+(define *sums* (make-eq-hashtable))
+(define *kind-family* (make-eq-hashtable))  ; a kind -> its family
+
+(define (layout-base l) (hashtable-ref *layout-base* l #f))
+(define (sum-of l) (hashtable-ref *sums* l #f))
+(define (family-of l) (hashtable-ref *kind-family* l #f))
+
+;; Whether a record of layout k begins as one of layout f does: f is k,
+;; or a base of it. A field of f is read of such a record.
+(define (layout-begins? k f)
+  (and k (or (eq? k f) (layout-begins? (layout-base k) f))))
+
+;; Whether a place of a k is taken where a place of an f is wanted: k
+;; begins as f does, or is one of f's kinds, or goes up to either so.
+(define (layout-up? k f)
+  (and k (or (eq? k f)
+             (layout-up? (layout-base k) f)
+             (layout-up? (family-of k) f))))
+
+;; The nearest layout that a place of a k and a place of an f both go
+;; up to, or #f: of two kinds of a family, the family.
+(define (layout-join k f)
+  (and k (or (and (layout-up? f k) k)
+             (layout-join (layout-base k) f)
+             (layout-join (family-of k) f))))
+
+;; The type of a place that places of types a and b both go up to,
+;; which can't be none; or #f.
+(define (place-join a b)
+  (and (eq? (place-memory a) (place-memory b))
+       (layout-def? (place-of a)) (layout-def? (place-of b))
+       (let ([l (layout-join (place-of a) (place-of b))])
+         (and l (at-type-in l #f (place-memory a))))))
+
+;; Whether a place of type a is taken where one of type b is wanted,
+;; but for which of them may be none: they are of the same thing, or of
+;; a layout that goes up to b's, in the same memory. Only the place
+;; itself goes up: a place of a place is of that place.
+(define (place-up? a b)
+  (and (eq? (place-memory a) (place-memory b))
+       (or (eq? (place-of a) (place-of b))
+           (and (layout-def? (place-of a)) (layout-def? (place-of b))
+                (layout-up? (place-of a) (place-of b))))))
 
 ;;; A layout may take types: (layout (vec T) [data (@? T)] ...) names
 ;;; them in its head, and (vec shot) is that layout of shots. A function
@@ -2085,6 +2144,16 @@
       [(and (place? nt) (not (eq? (place-memory nt) m)))
        (schwa-error "~a: ~a is a place in another memory" (type-label t)
                     (type-label nt))]
+      ;; one of several layouts is said to be this one by sure-is, where
+      ;; the word is found
+      [(and (place? nt) (layout-def? (place-of nt))
+            (layout-def? (place-of t))
+            (not (eq? (place-of nt) (place-of t)))
+            (layout-up? (place-of t) (place-of nt)))
+       (schwa-error "~a: ~a is this or another layout, and is said to be \
+                     this by (sure-is ~a ...)"
+                    (type-label t) (type-label nt)
+                    (layout-def-name (place-of t)))]
       [else
        (make-node (co (if (place? nt) (retyped n 'i32) n) 'i32
                       (type-label t))
@@ -2133,6 +2202,10 @@
           [(eq? name '^) (ex-held (cdr form) #f vars)]
           [(eq? name 'sure) (ex-sure (cdr form) vars)]
           [(eq? name 'if-some) (ex-if-some form vars hint)]
+          [(eq? name 'is?) (ex-is? (cdr form) vars)]
+          [(eq? name 'if-is) (ex-if-is form vars hint)]
+          [(eq? name 'sure-is) (ex-sure-is (cdr form) vars)]
+          [(eq? name 'case-is) (ex-case-is form vars hint)]
           [(hashtable-ref *instrs* name #f)
            => (lambda (row) (ex-instr name row (cdr form) vars))]
           [(hashtable-ref *memory-instrs* name #f)
@@ -3445,21 +3518,31 @@
         (when (memv (car all) (cdr all))
           (schwa-error "case: the key ~s is there twice" (car all)))
         (loop (cdr all))))
+    (case-of index keys
+             (map (lambda (c) (cons vars (cdr c))) clauses)
+             (and other (cons vars (cdr other)))
+             hint)))
+
+;; The rest of a case, its index worked out and its keys known: each
+;; clause is the variables that it sees and then its forms, and so is
+;; the else, if there is one. A case-is gives each clause a name of its
+;; own.
+(define (case-of index keys clauses other hint)
     (if (lit? index)
         (let ([v (case-key (lit-value index) "the index")])
           (let pick ([clauses clauses] [keys keys])
             (cond
               [(pair? clauses)
                (if (memv v (car keys))
-                   (ex-body (cdar clauses) vars hint)
+                   (ex-body (cdar clauses) (caar clauses) hint)
                    (pick (cdr clauses) (cdr keys)))]
-              [other (ex-body (cdr other) vars hint)]
+              [other (ex-body (cdr other) (car other) hint)]
               [else (make-node '(%seq) 'void)])))
         (let* ([index (co index 'i32 "a case's index")]
                [bodies (map-in-order
-                        (lambda (c) (ex-body (cdr c) vars hint))
+                        (lambda (c) (ex-body (cdr c) (car c) hint))
                         clauses)]
-               [other (and other (ex-body (cdr other) vars hint))]
+               [other (and other (ex-body (cdr other) (car other) hint))]
                [t (if other
                       (nodes-type (append bodies (list other)) hint 'case
                                   "clauses")
@@ -3471,7 +3554,7 @@
            (if (and (>= count 4) (<= (- high low -1) (* 4 count)))
                (case-table index keys bodies other t low high)
                (case-tests index keys bodies other t))
-           t)))))
+           t))))
 
 ;; Returns one of a form's parts, as a case's clause is, as the forms
 ;; that leave the type of the whole.
@@ -5163,6 +5246,256 @@
                    (type-label (node-type n))))
     (retyped n (place-sure (node-type n)))))
 
+;;; What a place of a family is, one of its kinds, is asked by the
+;;; number that the family's sum-layout says tells them: (is? fn d) is
+;;; whether d is a fn, (sure-is fn d) is d as a fn's place with nothing
+;;; looked at, (if-is (f fn d) ...) tests and names what it found, and
+;;; (case-is d [(f fn) ...] ...) chooses by the number. The prelude's
+;;; when-is is made of if-is.
+
+;; The kind that a form names: a layout that some sum-layout says.
+(define (kind-named form who)
+  (let ([k (and (id? form) (lookup form))])
+    (unless (and k (layout-def? k) (family-of k))
+      (schwa-error "~a: ~a is one of no sum-layout's layouts" who
+                   (short-form form)))
+    k))
+
+;; A kind's numbers, by its family's sum.
+(define (kind-numbers kind)
+  (cdr (assq kind (cdr (sum-of (family-of kind))))))
+
+;; Returns what is asked of a kind, a node, as a place of the kind's
+;; family: which it is to be, a place of the kind being one always,
+;; and a place of another of the kinds never.
+(define (asked-of who family kind n)
+  (let* ([t (node-type n)]
+         [of (and (place? t) (place-of t))])
+    (cond
+      [(and of (layout-def? of) (not (eq? of family)) kind
+            (layout-up? of kind))
+       (schwa-error "~a: ~a is a place of ~a always, and there is nothing \
+                     to ask"
+                    who (type-label t) (layout-def-name kind))]
+      [(and of (layout-def? of) (not (eq? of family))
+            (layout-up? of family))
+       (if kind
+           (schwa-error "~a: ~a is no place of ~a, ever" who (type-label t)
+                        (layout-def-name kind))
+           (schwa-error "~a: ~a is a place of ~a always, and there is \
+                         nothing to ask"
+                        who (type-label t) (layout-def-name of)))]
+      [else
+       (let ([wanted (at-type family #f)])
+         (make-node (co n wanted who) wanted))])))
+
+;; Works out the number that tells what a place of a family is: the
+;; family's own expression of it, written out as a call is.
+(define (kind-number family n since)
+  (let ([f (car (sum-of family))])
+    (hashtable-set! *written-out* f #t)
+    (written-out f (list (node-wat n)) since (fn-params f) (fn-result f)
+                 '())))
+
+;; (is? kind place) is whether a place of a family is of one of its
+;; kinds: the family's number of it, compared.
+(define (ex-is? args vars)
+  (unless (= (length args) 2)
+    (schwa-error "it is (is? kind place)"))
+  (let* ([kind (kind-named (car args) "is?")]
+         [family (family-of kind)]
+         [since *set-clock*]
+         [n (asked-of "is?" family kind
+                      (materialize (ex (cadr args) vars #f) #f))])
+    (make-node (kind-test "is?" kind (kind-number family n since)) 'i32)))
+
+;; Whether a family's number of a place is a kind's: a compare, or of a
+;; kind that several numbers tell, as many, the number worked out once.
+(define (kind-test who kind number)
+  (let ([number (co number 'i32 who)]
+        [numbers (kind-numbers kind)])
+    (if (null? (cdr numbers))
+        `(i32.eq ,number (i32.const ,(car numbers)))
+        (let ([keep (new-local! 'kind 'i32)])
+          (let test ([numbers numbers] [first? #t])
+            (let ([one `(i32.eq ,(if first?
+                                     `(local.tee ,(set-of! keep) ,number)
+                                     `(local.get ,keep))
+                                (i32.const ,(car numbers)))])
+              (if (null? (cdr numbers))
+                  one
+                  `(i32.or ,one ,(test (cdr numbers) #f)))))))))
+
+;; (if-is (name kind place) (then form ...) (else form ...)): the first
+;; branch if the place is of the kind, with `name` for it there, a
+;; place of the kind; and the second, if it has one, if it is not. It
+;; costs what the test alone does. Where the place is a variable,
+;; `name` is that variable and no other, and the variable is a place of
+;; the kind by its own name too in the first branch, as with if-some.
+;; Of anything else `name` is a new variable, which the place is put in
+;; before it is asked.
+(define (ex-if-is form vars hint)
+  (unless (and (list? form) (<= 3 (length form) 4)
+               (list? (cadr form)) (= (length (cadr form)) 3)
+               (id? (caadr form)))
+    (schwa-error "it is (if-is (name kind place) branch), or with a branch \
+                  more"))
+  (let* ([name (caadr form)]
+         [kind (kind-named (cadr (cadr form)) "if-is")]
+         [from (caddr (cadr form))]
+         [family (family-of kind)]
+         [b (and (id? from) (assq from vars))]
+         [since *set-clock*]
+         [n (asked-of "if-is" family kind
+                      (materialize (ex from vars #f) #f))]
+         [narrow (at-type kind #f)]
+         [rest (cddr form)])
+    (if b
+        (if-of (kind-test "if-is" kind (kind-number family n since)) rest
+               (cons* (cons* name (cadr b) narrow)
+                      (cons* from (cadr b) narrow)
+                      vars)
+               vars hint)
+        (let* ([wat (new-local! name narrow)]
+               [set `(local.set ,(set-of! wat) ,(node-wat n))]
+               [since *set-clock*]
+               [test (kind-test
+                      "if-is" kind
+                      (kind-number family
+                                   (make-node `(local.get ,wat)
+                                              (at-type family #f))
+                                   since))]
+               [node (if-of test rest (cons (cons* name wat narrow) vars)
+                            vars hint)])
+          (make-node `(%seq ,set ,@(seq-forms node)) (node-type node))))))
+
+;; (sure-is kind place) is a place of a family as a place of one of its
+;; kinds: said by whoever writes it, and nothing is looked at.
+(define (ex-sure-is args vars)
+  (unless (= (length args) 2)
+    (schwa-error "it is (sure-is kind place)"))
+  (let* ([kind (kind-named (car args) "sure-is")]
+         [n (asked-of "sure-is" (family-of kind) kind
+                      (materialize (ex (cadr args) vars #f) #f))])
+    (retyped n (at-type kind #f))))
+
+;; (case-is place [(name kind) form ...] ... [else form ...]) is a case
+;; of the number that tells what a place of a family is. A clause is of
+;; one kind, with a name for the place as that kind's, or of several,
+;; (_ kind kind ...), with no name. With no else it has a clause for
+;; every kind of the family, and its last clause is then what is left
+;; when the others are not it: the sum says that the number is one of
+;; theirs. Where the place is a variable, a clause's name is that
+;; variable, which is of the kind by its own name too there, as with
+;; if-some.
+(define (ex-case-is form vars hint)
+  (unless (and (list? form) (>= (length form) 3))
+    (schwa-error "it is (case-is place [(name kind) form ...] ...)"))
+  (let* ([from (cadr form)]
+         [clauses (cddr form)]
+         [other (let ([last (car (last-pair clauses))])
+                  (and (pair? last) (named? (car last) 'else) last))]
+         [clauses (if other
+                      (list-head clauses (- (length clauses) 1))
+                      clauses)])
+    (for-each
+     (lambda (c)
+       (unless (and (pair? c) (list? c) (pair? (car c)) (list? (car c))
+                    (>= (length (car c)) 2) (for-all id? (car c)))
+         (schwa-error "case-is: ~a is not [(name kind) form ...]"
+                      (short-form c)))
+       (when (and (> (length (car c)) 2) (not (named? (caar c) '_)))
+         (schwa-error "case-is: ~a names a place of one kind, and of \
+                       several the name is _"
+                      (id-name (caar c)))))
+     clauses)
+    (when (null? clauses)
+      (schwa-error "case-is: it has a clause for a kind, [(name kind) \
+                    form ...]"))
+    (let* ([kinds (map (lambda (c)
+                         (map (lambda (k) (kind-named k "case-is"))
+                              (cdar c)))
+                       clauses)]
+           [family (family-of (caar kinds))]
+           [all (apply append kinds)])
+      (for-each
+       (lambda (k)
+         (unless (eq? (family-of k) family)
+           (schwa-error "case-is: ~a is one of ~a's layouts, and ~a of \
+                         ~a's"
+                        (layout-def-name (car all)) (layout-def-name family)
+                        (layout-def-name k)
+                        (layout-def-name (family-of k)))))
+       all)
+      (let loop ([all all])
+        (unless (null? all)
+          (when (memq (car all) (cdr all))
+            (schwa-error "case-is: ~a is there twice"
+                         (layout-def-name (car all))))
+          (loop (cdr all))))
+      ;; with no else, every kind: one that is added is pointed at
+      ;; wherever it was forgotten
+      (unless other
+        (let ([lacks (filter (lambda (k) (not (memq (car k) all)))
+                             (cdr (sum-of family)))])
+          (unless (null? lacks)
+            (schwa-error "case-is: it has no clause for ~a, and no else"
+                         (said-all (map (lambda (k)
+                                          (layout-def-name (car k)))
+                                        lacks))))))
+      (let* ([b (and (id? from) (assq from vars))]
+             [wide (at-type family #f)]
+             [n (asked-of "case-is" family #f
+                          (materialize (ex from vars #f) #f))]
+             ;; the place in a variable: its own, or one made for it
+             [wat (if b (cadr b) (new-local! 'case-is wide))]
+             [before (if b
+                         '()
+                         `((local.set ,(set-of! wat) ,(node-wat n))))]
+             [since *set-clock*]
+             [index (kind-number family
+                                 (if b n (make-node `(local.get ,wat) wide))
+                                 since)]
+             [keys (map (lambda (ks) (apply append (map kind-numbers ks)))
+                        kinds)]
+             [arms (map (lambda (c ks)
+                          (cons
+                           (if (named? (caar c) '_)
+                               vars
+                               (let ([narrow (at-type (car ks) #f)])
+                                 (if b
+                                     (cons* (cons* (caar c) wat narrow)
+                                            (cons* from wat narrow)
+                                            vars)
+                                     (cons (cons* (caar c) wat narrow)
+                                           vars))))
+                           (cdr c)))
+                        clauses kinds)]
+             ;; with no else the last clause is what is left: the
+             ;; number is one of the kinds', by the sum's word, and is
+             ;; not asked whether it is the last one's
+             [node (if other
+                       (case-of index keys arms (cons vars (cdr other))
+                                hint)
+                       (let ([most (- (length arms) 1)])
+                         (case-of index (list-head keys most)
+                                  (list-head arms most)
+                                  (list-ref arms most) hint)))])
+        (if (null? before)
+            node
+            (make-node `(%seq ,@before ,@(seq-forms node))
+                       (node-type node)))))))
+
+;; Names, as a message lists them: a, b and c.
+(define (said-all names)
+  (let ([names (map symbol->string names)])
+    (cond
+      [(null? (cdr names)) (car names)]
+      [(null? (cddr names)) (string-append (car names) " and " (cadr names))]
+      [else (string-append (car names) ", " (said-all
+                                             (map string->symbol
+                                                  (cdr names))))])))
+
 ;; (^ p) is what a place holds, read by the instruction that the thing
 ;; it is of is read by: a float of an (@ f32), an i32 of an (@ u8), a
 ;; place of an (@ (@ shot)). With a value it is written. A record is
@@ -6403,7 +6736,8 @@
 (define (record-at p self who)
   (let ([t (node-type p)])
     (cond
-      [(or (and (place? t) (not (eq? (thing-layout (place-of t)) self)))
+      [(or (and (place? t)
+                (not (layout-begins? (thing-layout (place-of t)) self)))
            (and (strict?) (memq t '(lit i32))))
        (schwa-error "~a is of a record of ~a, and is given ~a" who
                     (layout-def-name self) (type-label t))]
@@ -6476,7 +6810,7 @@
   (let ([given (field-gives p self type)])
     (if (eq? given 'i32) type given)))
 
-(define (def-layout! name fields . params)
+(define (def-layout! name base fields . params)
   ;; the layout's definition, which is its own from the first: a field
   ;; of it may be a place of its record, and a field's word holds a
   ;; place that it is given to it
@@ -6485,11 +6819,60 @@
     (or (promised-layout name #t)
         (make-layout-def name '() 0 *lib* 1)))
   (unless (null? params) (hashtable-set! *layout-params* self params))
+  (when base
+    ;; a family is closed by its sum: what begins as it does is one of
+    ;; the kinds that it says
+    (when (sum-of base)
+      (schwa-error "~a is one of the layouts that its sum-layout says, \
+                    and ~a is none of them"
+                   (layout-def-name base) name))
+    (hashtable-set! *layout-base* self base)
+    (hashtable-set! *layout-subs* base
+                    (cons self (hashtable-ref *layout-subs* base '()))))
   (fluid-let ([*any-names* params])
-    (layout-fields! name self fields)))
+    (layout-fields! name self fields
+                    (if base (layout-def-size base) 0)
+                    (if base (layout-def-align base) 1)
+                    (if base (base-fields! name self base) '()))))
 
-(define (layout-fields! name self fields)
-  (let loop ([fields fields] [at 0] [most 1] [names '()])
+;; Defines a field's word: the operator that `make` makes of the word
+;; and the layout, how far into a record the field is, and the type of
+;; its place. And keeps `make`, for a layout that begins as this one
+;; does to have the field by a word of its own.
+(define *field-makers* (make-eq-hashtable)) ; a field's operator ->
+                                            ; (make . the place's type)
+(define *layout-ops* (make-eq-hashtable))   ; a layout -> its fields'
+                                            ; operators, the last first
+(define (field! who self at gives make)
+  (let ([op (make who self)])
+    (hashtable-set! *field-offsets* op at)
+    (hashtable-set! *field-places* op (cons self gives))
+    (hashtable-set! *field-makers* op (cons make gives))
+    (hashtable-set! *layout-ops* self
+                    (cons op (hashtable-ref *layout-ops* self '())))
+    (def! who op)))
+
+;; A layout that begins as its base does has the base's fields by its
+;; own name too, fn.kind of def.kind: each the operator that the
+;; base's is, of a record of this layout. Returns their words, the last
+;; first.
+(define (base-fields! name self base)
+  (let ([skip (+ 1 (string-length
+                    (symbol->string (layout-def-name base))))])
+    (let each ([ops (reverse (hashtable-ref *layout-ops* base '()))]
+               [names '()])
+      (if (null? ops)
+          names
+          (let* ([theirs (symbol->string (op-name (car ops)))]
+                 [who (sym name "."
+                           (substring theirs skip (string-length theirs)))]
+                 [made (hashtable-ref *field-makers* (car ops) #f)])
+            (field! who self (hashtable-ref *field-offsets* (car ops) 0)
+                    (cdr made) (car made))
+            (each (cdr ops) (cons who names)))))))
+
+(define (layout-fields! name self fields from align before)
+  (let loop ([fields fields] [at from] [most align] [names before])
     (if (null? fields)
         (begin
           (layout-def-names-set! self (reverse names))
@@ -6544,41 +6927,37 @@
                 (schwa-error "a field holds none or more, and no more than \
                               memory has room for: this is ~a"
                              n))
-              (let* ([at (align-up at to)]
-                     [op (make-op who
-                                  (lambda (p)
-                                    (part-place p self who at
-                                                (part-gives p self t)))
-                                  #f *lib*)])
-                (hashtable-set! *field-offsets* op at)
-                (hashtable-set! *field-places* op (cons self t))
-                (def! who op)
+              (let ([at (align-up at to)])
+                (field! who self at t
+                        (lambda (who self)
+                          (make-op who
+                                   (lambda (p)
+                                     (part-place p self who at
+                                                 (part-gives p self t)))
+                                   #f *lib*)))
                 (loop (cdr fields) (+ at (* n (place-size t))) (max most to)
                       (cons who names))))]
            [place
             ;; a place is kept as the i32 that it is
             (let ([at (align-up at 4)])
-              (let ([op (make-op
-                         who
-                         (lambda (p)
-                           (make-node `(i32.load ,@(memory-operand p)
-                                                 ,@(memarg-offset at)
-                                                 ,(record-at p self who))
-                                      (field-gives p self place)))
-                         (lambda (p v)
-                           (make-node `(i32.store ,@(memory-operand p)
-                                                  ,@(memarg-offset at)
-                                                  ,(record-at p self who)
-                                                  ,(co v
-                                                       (field-gives p self
-                                                                    place)
-                                                       who))
-                                      'void))
-                         *lib*)])
-                (hashtable-set! *field-offsets* op at)
-                (hashtable-set! *field-places* op
-                                (cons self (at-type place #f)))
-                (def! who op))
+              (field!
+               who self at (at-type place #f)
+               (lambda (who self)
+                 (make-op
+                  who
+                  (lambda (p)
+                    (make-node `(i32.load ,@(memory-operand p)
+                                          ,@(memarg-offset at)
+                                          ,(record-at p self who))
+                               (field-gives p self place)))
+                  (lambda (p v)
+                    (make-node `(i32.store ,@(memory-operand p)
+                                           ,@(memarg-offset at)
+                                           ,(record-at p self who)
+                                           ,(co v (field-gives p self place)
+                                                who))
+                               'void))
+                  *lib*)))
               (loop (cdr fields) (+ at 4) (max most 4) (cons who names)))]
            [(or in (pair? type))
               (when (eq? in self)
@@ -6594,15 +6973,15 @@
                   (schwa-error "a field's size is 0 bytes or more, and \
                                 this is ~a"
                                bytes))
-                (let* ([gives (at-type (or applied in 'u8) #f)]
-                       [op (make-op who
-                                    (lambda (p)
-                                      (part-place p self who at
-                                                  (part-gives p self gives)))
-                                    #f *lib*)])
-                  (hashtable-set! *field-offsets* op at)
-                  (hashtable-set! *field-places* op (cons self gives))
-                  (def! who op))
+                (let ([gives (at-type (or applied in 'u8) #f)])
+                  (field! who self at gives
+                          (lambda (who self)
+                            (make-op who
+                                     (lambda (p)
+                                       (part-place p self who at
+                                                   (part-gives p self
+                                                               gives)))
+                                     #f *lib*))))
                 (loop (cdr fields) (+ at bytes) (max most to)
                       (cons who names)))]
            [else
@@ -6618,7 +6997,10 @@
                      [load (cadddr kind)]
                      [store (car (cddddr kind))]
                      [at (align-up at size)])
-                (let ([op (make-op
+                (field!
+                 who self at (at-type type #f)
+                 (lambda (who self)
+                  (make-op
                            who
                            (lambda (p)
                              (make-node `(,load ,@(memory-operand p)
@@ -6644,33 +7026,137 @@
                                                  ,(record-at p self who)
                                                  ,(co v vt who))
                                         'void))
-                           *lib*)])
-                  (hashtable-set! *field-offsets* op at)
-                  (hashtable-set! *field-places* op
-                                  (cons self (at-type type #f)))
-                  (def! who op))
+                           *lib*)))
                 (loop (cdr fields) (+ at size) (max most size)
                       (cons who names)))])))))
 
 ;; (layout name [field type] ...), and (layout (name T ...) [field
-;; type] ...) of a layout that takes types.
+;; type] ...) of a layout that takes types. (layout name (sub other)
+;; [field type] ...) begins as the other does: it has the other's
+;; fields, by the other's words and by its own, and then these.
 (define-definer (layout form)
   (want-parts form 1 #f "(layout name [field type] ...)")
-  (for-each
-   (lambda (f)
-     (unless (and (list? f) (<= 2 (length f) 3) (symbol? (car f)))
-       (schwa-error "a field is [name type], not ~s" f)))
-   (cddr form))
-  (let ([head (cadr form)])
+  (let* ([head (cadr form)]
+         [says (and (pair? (cddr form)) (pair? (caddr form))
+                    (eq? (car (caddr form)) 'sub)
+                    (caddr form))]
+         [fields (if says (cdddr form) (cddr form))]
+         [base (and says
+                    (let ([b (and (list? says) (= (length says) 2)
+                                  (symbol? (cadr says))
+                                  (lookup (cadr says)))])
+                      (unless (and b (layout-def? b)
+                                   (not (layout-promised? b))
+                                   (null? (layout-params b)))
+                        (schwa-error "~a is not (sub layout)"
+                                     (short-form says)))
+                      b))])
+    (for-each
+     (lambda (f)
+       (unless (and (list? f) (<= 2 (length f) 3) (symbol? (car f)))
+         (schwa-error "a field is [name type], not ~s" f)))
+     fields)
     (cond
-      [(symbol? head) (def-layout! head (cddr form))]
+      [(symbol? head) (def-layout! head base fields)]
       [(and (pair? head) (list? head) (pair? (cdr head))
             (for-all symbol? head))
+       (when base
+         (schwa-error "a layout that takes types begins as no other \
+                       does"))
        (twice-named! (cdr head) "a layout's head names " " twice")
-       (apply def-layout! (car head) (cddr form) (cdr head))]
+       (apply def-layout! (car head) #f fields (cdr head))]
       [else
        (schwa-error "a layout's head is its name, or (name T ...) of one \
                      that takes types")])))
+
+;; (sum-layout (family name) expression [number kind] ...) says that a
+;; record of the family's layout is one of the kinds, each a layout,
+;; and how it is told which: the expression is of `name`, a place of
+;; the family, and gives a number, and each kind has its number, or
+;; several, [(3 4) curve]. It is said once, in the library that the
+;; family's layout is defined in. A layout stays its writer's: nothing
+;; is laid out here, and nothing kept.
+(define-definer (sum-layout form)
+  (unless (and (list? form) (>= (length form) 4)
+               (list? (cadr form)) (= (length (cadr form)) 2)
+               (symbol? (caadr form)) (symbol? (cadadr form))
+               (for-all (lambda (k)
+                          (and (list? k) (= (length k) 2)
+                               (symbol? (cadr k))))
+                        (cdddr form)))
+    (schwa-error "it is (sum-layout (family name) expression [number \
+                  kind] ...)"))
+  (let* ([says (caadr form)]
+         [family (lookup says)]
+         [teller (sym says ":kind")])
+    (unless (and family (layout-def? family) (not (layout-promised? family))
+                 (null? (layout-params family)))
+      (schwa-error "~a is not a layout" says))
+    (unless (eq? (layout-def-lib family) *lib*)
+      (schwa-error "~a is a layout of ~a, and what it is one of is said \
+                    there"
+                   says (lib-label (layout-def-lib family))))
+    (when (sum-of family)
+      (schwa-error "~a has a sum-layout already" says))
+    (when (family-of family)
+      (schwa-error "~a is one of ~a's layouts, and no family of its own"
+                   says (layout-def-name (family-of family))))
+    (let ([kinds
+           (map-in-order
+            (lambda (k)
+              (let ([kind (lookup (cadr k))]
+                    [numbers (if (pair? (car k)) (car k) (list (car k)))])
+                (unless (and kind (layout-def? kind)
+                             (not (layout-promised? kind))
+                             (null? (layout-params kind)))
+                  (schwa-error "~a is not a layout" (cadr k)))
+                (when (eq? kind family)
+                  (schwa-error "~a is the family, and none of its own \
+                                kinds"
+                               says))
+                (when (family-of kind)
+                  (schwa-error "~a is one of ~a's layouts already: a \
+                                layout is of one sum-layout"
+                               (cadr k)
+                               (layout-def-name (family-of kind))))
+                (when (sum-of kind)
+                  (schwa-error "~a is a family, and no kind of another"
+                               (cadr k)))
+                (cons kind
+                      (map-in-order
+                       (lambda (n)
+                         (case-key (const-value-now n "a kind's number")
+                                   "a kind's number"))
+                       numbers))))
+            (cdddr form))])
+      (let loop ([ks kinds])
+        (unless (null? ks)
+          (when (assq (caar ks) (cdr ks))
+            (schwa-error "sum-layout: ~a is there twice"
+                         (layout-def-name (caar ks))))
+          (loop (cdr ks))))
+      (let loop ([all (apply append (map cdr kinds))])
+        (unless (null? all)
+          (when (memv (car all) (cdr all))
+            (schwa-error "sum-layout: the number ~a is of two kinds"
+                         (car all)))
+          (loop (cdr all))))
+      ;; what begins as the family does is one of its kinds
+      (for-each
+       (lambda (l)
+         (unless (assq l kinds)
+           (schwa-error "~a begins as ~a does, and is none of the kinds \
+                         said"
+                        (layout-def-name l) says)))
+       (reverse (hashtable-ref *layout-subs* family '())))
+      ;; the function that tells: the expression, of a place of the
+      ;; family, written out wherever it is asked
+      ((hashtable-ref *definers* 'func #f)
+       `(func inline (,teller [,(cadadr form) (@ ,says)]) -> i32
+          ,(caddr form)))
+      (hashtable-set! *sums* family (cons (lookup teller) kinds))
+      (for-each (lambda (k) (hashtable-set! *kind-family* (car k) family))
+                kinds))))
 
 ;;; ---------------------------------------------------------------- linking
 

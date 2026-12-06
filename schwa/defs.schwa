@@ -32,6 +32,7 @@
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words?
    index-words
+   layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
    any-row types-row at-any at-applied at-like at-args at-var thing-name
    any-names any-names! any-named? any-env any-env! any-bound
    any-bound-of any-missed any-missed! subst-any any-in? names-any?
@@ -586,9 +587,9 @@
     ;; and a number is no place in another memory, to any code
     [(at-type? a)
      (if (or (strict?) (at-memory a))
-         (and (at-type? b) (same-at? a b)
+         (and (at-type? b) (at-up? a b)
               (or (at-maybe? b) (not (at-maybe? a))))
-         (or (= b t-i32) (and (at-type? b) (same-at? a b))))]
+         (or (= b t-i32) (and (at-type? b) (at-up? a b))))]
     [(at-type? b)
      (and (= a t-i32) (not (strict?)) (= (at-memory b) 0))]
     ;; a reference stands where one of a wider type is wanted, and not
@@ -622,12 +623,17 @@
     [(and (= a t-v128) (lanes-type? b)) b]
     [(and (= b t-v128) (lanes-type? a)) a]
     ;; of two places of one thing, the one that may be none if either
-    ;; may; of a place and a number, the place
+    ;; may; of two where one goes up to the other, the other's; of two
+    ;; kinds of one family, the family's; of a place and a number, the
+    ;; place
     [(and (at-type? a) (at-type? b))
-     (cond
-       [(not (same-at? a b)) 0]
-       [(at-maybe? a) a]
-       [else b])]
+     (let ([wide (cond [(at-up? a b) b]
+                       [(at-up? b a) a]
+                       [else (at-join a b)])])
+       (cond
+         [(= wide 0) 0]
+         [(or (at-maybe? a) (at-maybe? b)) (at-or-none wide)]
+         [else wide]))]
     [(and (at-type? a) (= b t-i32))
      (if (or (strict?) (at-memory a)) 0 a)]
     [(and (at-type? b) (= a t-i32))
@@ -1221,14 +1227,97 @@
 ;; many where it is a field of another; and the names of its fields'
 ;; operators, atoms, which go where its own name does.
 (def-record layout-def [size i32] [names (bytes vec-bytes)] [align i32]
-  [takes i32])                          ; the names in its head, of one
+  [takes i32]                           ; the names in its head, of one
                                         ; that takes types: a row of
                                         ; atoms; or 0
+  ;; A layout may begin as another does, (layout fn (sub def) ...): the
+  ;; other is its base. And a layout may be one of several, a sum:
+  ;; (sum-layout (def d) (def.kind d) [def-fn fn] ...) says which
+  ;; layouts a def is, and by what number each is told. The layout that
+  ;; is one of several is the family, and each of those a kind.
+  [base i32]                            ; its base, or 0
+  [subs i32]                            ; the last layout that it is the
+  [next-sub i32]                        ; base of, and the one before
+                                        ; this of its own base's
+  [family i32]                          ; the family it is a kind of
+  [sum i32])                            ; a family's sum, a sum-def
 
 (func (layout-new [atom i32] [line i32]) -> i32
   (let ([l (def-new (size-of layout-def) def-layout atom line)])
     (vec-init! (layout-def.names l) c-who 4)
     l))
+
+;; A family's sum: the function that tells, which is the family's
+;; expression of a place of it, and the kinds in the order written,
+;; each with its numbers, a row of them.
+(layout sum-def [teller i32] [kinds (bytes vec-bytes)])
+(layout sum-kind [kind i32] [count i32] [numbers i32])
+
+(func (sum-new!) -> i32
+  (let ([s (mem-alloc c-who (size-of sum-def))])
+    (set! (sum-def.teller s) 0)
+    (vec-init! (sum-def.kinds s) c-who (size-of sum-kind))
+    s))
+
+;; A kind's row in its family's sum.
+(func (kind-of-sum [kind i32]) -> i32
+  (let ([kinds (sum-def.kinds (layout-def.sum (layout-def.family kind)))])
+    (for (i 0 (vec-count kinds))
+      (when (= (sum-kind.kind (vec-at kinds i)) kind)
+        (return (vec-at kinds i))))
+    (unreachable)))
+
+;; Whether a record of layout k begins as one of layout f does: f is k,
+;; or a base of it. A field of f is read of such a record.
+(func (layout-begins? [k i32] [f i32]) -> i32
+  (while k
+    (when (= k f) (return 1))
+    (set! k (layout-def.base k)))
+  0)
+
+;; Whether a place of a k is taken where a place of an f is wanted: k
+;; begins as f does, or is one of f's kinds, or goes up to either so.
+(func (layout-up? [k i32] [f i32]) -> i32
+  (cond
+    [(= k 0) 0]
+    [(= k f) 1]
+    [else (or (layout-up? (layout-def.base k) f)
+              (layout-up? (layout-def.family k) f))]))
+
+;; The nearest layout that a place of a k and a place of an f both go
+;; up to, or 0: of two kinds of a family, the family.
+(func (layout-join [k i32] [f i32]) -> i32
+  (cond
+    [(= k 0) 0]
+    [(layout-up? f k) k]
+    [else
+     (let ([by-base (layout-join (layout-def.base k) f)])
+       (if by-base by-base (layout-join (layout-def.family k) f)))]))
+
+;; The type of a place that places of types a and b both go up to,
+;; which can't be none; or 0.
+(func (at-join [a i32] [b i32]) -> i32
+  (let ([m (bit-and a -8)]
+        [n (bit-and b -8)])
+    (if (and (= (nth-what.memory m) (nth-what.memory n))
+             (!= (nth-what.layout m) 0) (!= (nth-what.layout n) 0)
+             (= (nth-what.args m) 0) (= (nth-what.args n) 0))
+        (let ([l (layout-join (nth-what.layout m) (nth-what.layout n))])
+          (if l (counted-of l 0 0 1 0 (nth-what.memory m)) 0))
+        0)))
+
+;; Whether a place of type a is taken where one of type b is wanted,
+;; but for which of them may be none: they are of the same thing, or of
+;; a layout that goes up to b's, in the same memory. Only the place
+;; itself goes up: a place of a place is of that place.
+(func (at-up? [a i32] [b i32]) -> i32
+  (or (same-at? a b)
+      (let ([m (bit-and a -8)]
+            [n (bit-and b -8)])
+        (and (= (nth-what.memory m) (nth-what.memory n))
+             (!= (nth-what.layout m) 0) (!= (nth-what.layout n) 0)
+             (= (nth-what.args m) 0) (= (nth-what.args n) 0)
+             (layout-up? (nth-what.layout m) (nth-what.layout n))))))
 
 ;; A global: a value of the module's that functions read, and that its
 ;; own library's code sets. Its first value is a constant with no name,

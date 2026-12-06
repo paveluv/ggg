@@ -1358,6 +1358,60 @@
         (set! (def.line l) line)
         (set! l (layout-new (form-atom name) line)))
     (set! (layout-def.takes l) takes)
+    ;; (sub other), before the fields: the layout that this one begins
+    ;; as. It has the other's fields by its own name too, fn.kind of
+    ;; def.kind, each the field that the other's is, of a record of
+    ;; this layout; and then its own.
+    (when (and fields (= (form-kind (form-car fields)) kind-pair)
+               (= (form-kind (form-car (form-car fields))) kind-symbol)
+               (= (form-atom (form-car (form-car fields))) w-sub))
+      (let ([says (form-car fields)]
+            [b (if (and (form-list? says) (= (form-length says) 2)
+                        (= (form-kind (form-car (form-cdr says)))
+                           kind-symbol))
+                   (lib-ref c-lib (form-atom (form-car (form-cdr says))))
+                   0)])
+        (unless (and b (= (def.kind b) def-layout)
+                     (not (layout-promised? b))
+                     (= (layout-def.takes b) 0))
+          (fail-at c-path line
+                   (string-of (str (short-form says))
+                              " is not (sub layout)")))
+        (when takes
+          (fail-at c-path line
+                   "a layout that takes types begins as no other does"))
+        ;; a family is closed by its sum: what begins as it does is one
+        ;; of the kinds that it says
+        (when (layout-def.sum b)
+          (fail-at c-path line
+                   (string-of (str (atom-str c-atoms (def.atom b)))
+                              " is one of the layouts that its sum-layout "
+                              "says, and " (str (form-name c-forms name))
+                              " is none of them")))
+        (set! (layout-def.base l) b)
+        (set! (layout-def.next-sub l) (layout-def.subs b))
+        (set! (layout-def.subs b) l)
+        (let ([names (layout-def.names b)]
+              [skip (+ 1 (str-len (atom-str c-atoms (def.atom b))))])
+          (for (i 0 (vec-count names))
+            (let ([theirs (map-get (lib.defs (def.lib b)) (vec-i32 names i)
+                                   0)]
+                  [said (atom-str c-atoms (vec-i32 names i))]
+                  [field (str-make c-who (+ (str-bytes said) skip)
+                                   (- (str-len said) skip))]
+                  [who (name-atom (dotted (form-name c-forms name) field
+                                          0))])
+              (vec-push-i32! (layout-def.names l) who)
+              (lib-define! who
+                           (field-new who line (field.offset theirs)
+                                      (field.load theirs)
+                                      (field.store theirs)
+                                      (field.type theirs) l
+                                      (field.gives theirs))
+                           line))))
+        (set! at (layout-def.size b))
+        (set! most (layout-def.align b))
+        (set! fields (form-cdr fields))))
     (any-names! takes)
     (layout-in-hand! l)
     (while fields
@@ -1481,6 +1535,180 @@
       (lib-define! (form-atom name) l line)
       (when (and was (= (lib-ref c-lib (form-atom name)) l))
         (forget-derived! was (layout-def.names l))))))
+
+;; A kind's number, in a sum-layout: known as the module is built, and
+;; an i32.
+(func (kind-key [form i32] [line i32]) -> i32
+  (let ([v (whole-now form "a kind's number" line)])
+    (unless (and (>= v -2147483648) (<= v 4294967295))
+      (fail-at c-path line "case: a kind's number is not an i32"))
+    (i32 v)))
+
+;; (sum-layout (family name) expression [number kind] ...) says that a
+;; record of the family's layout is one of the kinds, each a layout,
+;; and how it is told which: the expression is of `name`, a place of
+;; the family, and gives a number, and each kind has its number, or
+;; several, [(3 4) curve]. It is said once, in the library that the
+;; family's layout is defined in. A layout stays its writer's: nothing
+;; is laid out here, and nothing kept.
+(func (define-sum-layout! [form i32] [line i32])
+  (let ([head (if (form-cdr form) (form-car (form-cdr form)) 0)]
+        [rest (if (form-cdr form) (form-cdr (form-cdr form)) 0)]
+        [shaped (and (form-list? form) (>= (form-length form) 4)
+                     (= (form-kind head) kind-pair) (form-list? head)
+                     (= (form-length head) 2)
+                     (= (form-kind (form-car head)) kind-symbol)
+                     (= (form-kind (form-car (form-cdr head)))
+                        kind-symbol))])
+    (let ([k (if shaped (form-cdr rest) 0)])
+      (while k
+        (let ([one (form-car k)])
+          (unless (and (= (form-kind one) kind-pair) (form-list? one)
+                       (= (form-length one) 2)
+                       (= (form-kind (form-car (form-cdr one)))
+                          kind-symbol))
+            (set! shaped 0)))
+        (set! k (form-cdr k))))
+    (unless shaped
+      (fail-at c-path line
+               (string-of "it is (sum-layout (family name) expression "
+                          "[number kind] ...)")))
+    (let ([says (form-car head)]
+          [said (form-name c-forms (form-car head))]
+          [family (lib-ref c-lib (form-atom (form-car head)))]
+          [s (sum-new!)]
+          [all (vec-new c-who 4)])      ; every kind's numbers, in a row
+      (unless (and family (= (def.kind family) def-layout)
+                   (not (layout-promised? family))
+                   (= (layout-def.takes family) 0))
+        (fail-at c-path line (string-of (str said) " is not a layout")))
+      (unless (= (def.lib family) c-lib)
+        (fail-at c-path line
+                 (string-of (str said) " is a layout of "
+                            (str (lib-label (def.lib family)))
+                            ", and what it is one of is said there")))
+      (when (layout-def.sum family)
+        (fail-at c-path line
+                 (string-of (str said) " has a sum-layout already")))
+      (when (layout-def.family family)
+        (fail-at c-path line
+                 (string-of (str said) " is one of "
+                            (str (atom-str c-atoms
+                                           (def.atom
+                                            (layout-def.family family))))
+                            "'s layouts, and no family of its own")))
+      (let ([k (form-cdr rest)])
+        (while k
+          (let ([key (form-car (form-car k))]
+                [named (form-name c-forms
+                                  (form-car (form-cdr (form-car k))))]
+                [kind (lib-ref c-lib
+                               (form-atom
+                                (form-car (form-cdr (form-car k)))))]
+                [count (if (= (form-kind key) kind-pair)
+                           (form-length key)
+                           1)]
+                [numbers (mem-alloc c-who (max 4 (shl count 2)))])
+            (unless (and kind (= (def.kind kind) def-layout)
+                         (not (layout-promised? kind))
+                         (= (layout-def.takes kind) 0))
+              (fail-at c-path line
+                       (string-of (str named) " is not a layout")))
+            (when (= kind family)
+              (fail-at c-path line
+                       (string-of (str said) " is the family, and none of "
+                                  "its own kinds")))
+            (when (layout-def.family kind)
+              (fail-at c-path line
+                       (string-of (str named) " is one of "
+                                  (str (atom-str
+                                        c-atoms
+                                        (def.atom (layout-def.family kind))))
+                                  "'s layouts already: a layout is of one "
+                                  "sum-layout")))
+            (when (layout-def.sum kind)
+              (fail-at c-path line
+                       (string-of (str named) " is a family, and no kind "
+                                  "of another")))
+            (if (= (form-kind key) kind-pair)
+                (let ([ks key])
+                  (for (i 0 count)
+                    (i32.store (+ numbers (shl i 2))
+                               (kind-key (form-car ks) line))
+                    (set! ks (form-cdr ks))))
+                (i32.store numbers (kind-key key line)))
+            (let ([row (vec-push! (sum-def.kinds s))])
+              (set! (sum-kind.kind row) kind)
+              (set! (sum-kind.count row) count)
+              (set! (sum-kind.numbers row) numbers))
+            (for (i 0 count)
+              (vec-push-i32! all (i32.load (+ numbers (shl i 2))))))
+          (set! k (form-cdr k))))
+      (let ([kinds (sum-def.kinds s)]
+            [m (vec-count kinds)])
+        (for (i 0 m)
+          (for (j (+ i 1) m)
+            (when (= (sum-kind.kind (vec-at kinds i))
+                     (sum-kind.kind (vec-at kinds j)))
+              (fail-at c-path line
+                       (string-of "sum-layout: "
+                                  (str (atom-str
+                                        c-atoms
+                                        (def.atom
+                                         (sum-kind.kind (vec-at kinds i)))))
+                                  " is there twice")))))
+        (for (i 0 (vec-count all))
+          (for (j (+ i 1) (vec-count all))
+            (when (= (vec-i32 all i) (vec-i32 all j))
+              (fail-at c-path line
+                       (string-of "sum-layout: the number "
+                                  (int (vec-i32 all i))
+                                  " is of two kinds")))))
+        ;; what begins as the family does is one of its kinds: the
+        ;; first that was defined and is none is said
+        (let ([sub (layout-def.subs family)]
+              [lacks 0])
+          (while sub
+            (let ([found 0])
+              (for (i 0 m)
+                (when (= (sum-kind.kind (vec-at kinds i)) sub)
+                  (set! found 1)))
+              (unless found (set! lacks sub)))
+            (set! sub (layout-def.next-sub sub)))
+          (when lacks
+            (fail-at c-path line
+                     (string-of (str (atom-str c-atoms (def.atom lacks)))
+                                " begins as " (str said)
+                                " does, and is none of the kinds said"))))
+        ;; the function that tells: the expression, of a place of the
+        ;; family, written out wherever it is asked:
+        ;;   (func inline (family:kind [name (@ family)]) -> i32
+        ;;     expression)
+        (let ([teller (name-atom (string-of (str said) ":kind"))]
+              [of (form-cons c-forms (form-symbol c-forms w-@)
+                             (form-cons c-forms says 0 line) line)]
+              [param (form-cons c-forms (form-car (form-cdr head))
+                                (form-cons c-forms of 0 line) line)]
+              [named (form-cons c-forms (form-symbol c-forms teller)
+                                (form-cons c-forms param 0 line) line)]
+              [body (form-cons c-forms (form-car rest) 0 line)]
+              [result (form-cons c-forms (form-symbol c-forms w-->)
+                                 (form-cons c-forms
+                                            (form-symbol c-forms w-i32)
+                                            body line)
+                                 line)])
+          (define-func!
+            (form-cons c-forms (form-symbol c-forms w-func)
+                       (form-cons c-forms (form-symbol c-forms w-inline)
+                                  (form-cons c-forms named result line)
+                                  line)
+                       line)
+            line)
+          (set! (sum-def.teller s) (lib-ref c-lib teller)))
+        (set! (layout-def.sum family) s)
+        (for (i 0 m)
+          (set! (layout-def.family (sum-kind.kind (vec-at kinds i)))
+                family))))))
 
 ;; Returns the place's type that a field's type names, (@ shot) or a
 ;; name that a library gave one; or 0 if it names none.
@@ -1655,6 +1883,7 @@
     [(w-buffer) (define-buffer! form line)]
     [(w-data) (define-data! form line)]
     [(w-layout) (define-layout! form line)]
+    [(w-sum-layout) (define-sum-layout! form line)]
     [(w-macro) (define-macro! form line)]
     [(w-var) (define-var! form line)]
     [(w-hook) (define-hook! form line)]

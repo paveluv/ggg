@@ -31,8 +31,8 @@
   ;; a file's header
   module library layer import export only except internals
   ;; definitions, from func to array
-  func expose const buffer data layout macro var hook impl signature
-  consts
+  func expose const buffer data layout sum-layout macro var hook impl
+  signature consts
   host-func tag host-tag alias string-file shared-memory start
   test test-trap table host-table elem elem-aside data-aside memory
   host-memory host-var interruptible shader shader-memory shader-func
@@ -66,7 +66,7 @@
   ;; words that mean something only inside a form: a function's result,
   ;; an if's branches, what a field or data may be, and a macro's
   -> never then else u8 i8 u16 i16 bytes nth @ @? strict ^ sure
-  if-some
+  if-some is? sure-is if-is case-is
   quote ... _ user
   catch catch_all catch_ref catch_all_ref mut
   funcref externref exnref extern exn

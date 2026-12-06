@@ -1005,3 +1005,157 @@
   (any T)
   (set! (row.size r) (size-of T)))
 (func (f [n i32]) (row-init! n 4))
+;;; strict: a family's place said to be a kind's by a cast
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [d (@ def)]) -> i32 (fn.params ((@ fn) d)))
+;;; strict: a kind's field read of the family's place
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [d (@ def)]) -> i32 (fn.params d))
+;;; strict: the family's field by a kind's word, of the family's place
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(func (f [d (@ def)]) -> i32 (fn.kind d))
+;;; strict: a kind's place given where another kind's is wanted
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (g [f (@ fn)]) -> i32 (fn.params f))
+(func (f [v (@ gvar)]) -> i32 (g v))
+;;; strict: is? of a place that is of the kind always
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ fn)]) -> i32 (is? fn x))
+;;; strict: is? of a place that is never of the kind
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ gvar)]) -> i32 (is? fn x))
+;;; strict: is? of a place that may be none
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)]) -> i32 (is? fn x))
+;;; strict: is? of a layout that no sum-layout says
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(func (f [x (@ def)]) -> i32 (is? fn x))
+;;; strict: sure-is of a place that is of another kind
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ gvar)]) -> i32 (fn.params (sure-is fn x)))
+;;; strict: if-is with no name
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ def)]) -> i32 (if-is (fn x) (then 1) (else 0)))
+;;; strict: a case-is with no else that lacks kinds
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(layout sig (sub def))
+(layout tagdef (sub def))
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar] [3 sig] [4 tagdef])
+(func (f [x (@ def)]) -> i32
+  (case-is x
+    [(g fn) (fn.params g)]))
+;;; strict: a case-is with a kind twice
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ def)]) -> i32
+  (case-is x
+    [(g fn) (fn.params g)]
+    [(_ gvar fn) 0]))
+;;; strict: a case-is clause that names a place of two kinds
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ def)]) -> i32
+  (case-is x
+    [(g fn gvar) 1]))
+;;; strict: a case-is of kinds of two families
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(sum-layout (def d) (def.kind d) [1 fn])
+(layout shape [head i32])
+(layout disc [head i32] [r f32])
+(sum-layout (shape s) (shape.head s) [1 disc])
+(func (f [x (@ def)]) -> i32
+  (case-is x
+    [(g fn) 1]
+    [(c disc) 2]))
+;;; strict: a clause's name is no place of another clause's kind
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ def)]) -> i32
+  (case-is x
+    [(g fn) (gvar.type g)]
+    [(v gvar) 0]))
+;;; strict: the next of a family whose kinds are bigger
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(sum-layout (def d) (def.kind d) [1 fn])
+(func (f [x (@ def)]) -> (@ def) (+ x 1))
+;;; a sum-layout with a number of two kinds
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [1 gvar])
+;;; a sum-layout with a kind twice
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 fn])
+;;; a layout that begins as a family does, and is none of its kinds
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn])
+;;; a layout that begins as a family does, after its sum-layout
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(sum-layout (def d) (def.kind d) [1 fn])
+(layout gvar (sub def) [type i32])
+;;; a kind of two sum-layouts
+(layout def [kind i32])
+(layout fn [kind i32] [params i32])
+(sum-layout (def d) (def.kind d) [1 fn])
+(layout shape [kind i32])
+(sum-layout (shape s) (shape.kind s) [1 fn])
+;;; a family that is a kind of its own sum-layout
+(layout def [kind i32])
+(sum-layout (def d) (def.kind d) [1 def])
+;;; a second sum-layout of a family
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(sum-layout (def d) (def.kind d) [1 fn])
+(sum-layout (def d) (def.kind d) [1 fn])
+;;; a sum-layout of what is no layout
+(const def 3)
+(layout fn [params i32])
+(sum-layout (def d) 0 [1 fn])
+;;; a sum-layout with no kinds
+(layout def [kind i32])
+(sum-layout (def d) (def.kind d))
+;;; a base that is no layout
+(layout fn (sub nothing) [params i32])
+;;; a layout that takes types and begins as another
+(layout def [kind i32])
+(layout (row T) (sub def) [data (@? T)])

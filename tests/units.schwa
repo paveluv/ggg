@@ -2802,3 +2802,56 @@
   (check (not none))
   (check (= ((@? spot-at) 0) none))
   (check (!= ((@? spot-at) spots-held) none)))
+
+;; A layout that is one of several: a base, whose fields its kinds have
+;; by their own words too; a sum, which says the kinds and the number
+;; that tells each; and the forms that ask what a place of the family
+;; is.
+(consts 1 thing-ball thing-crate thing-long thing-longer)
+(layout thing [kind i32] [x f32])
+(layout ball (sub thing) [r f32])
+(layout crate (sub thing) [w f32] [h f32])
+(layout long (sub thing) [far i64])
+(sum-layout (thing t) (thing.kind t)
+  [thing-ball ball] [thing-crate crate] [(thing-long thing-longer) long])
+(buffer balls ball 1)
+(buffer crates crate 1)
+(buffer longs long 1)
+
+(func (thing-size [t (@ thing)]) -> f32
+  (case-is t
+    [(b ball) (ball.r b)]
+    [(c crate) (* (crate.w c) (crate.h c))]
+    [(_ long) -1.0]))
+
+(test sums-of-layouts
+  (let ([b ((@ ball) balls)]
+        [c ((@ crate) crates)]
+        [l ((@ long) longs)])
+    (set! (ball.kind b) thing-ball)
+    (set! (ball.r b) 2.5)
+    (set! (crate.kind c) thing-crate)
+    (set! (crate.w c) 2.0)
+    (set! (crate.h c) 3.0)
+    (set! (long.kind l) thing-longer)
+    ;; the base's fields by either word, at the same place
+    (set! (thing.x b) 7.0)
+    (check (= (ball.x b) 7.0))
+    (check (= (size-of ball) 12))
+    (check (= (size-of long) 16))
+    ;; a place of a kind goes up to the family's
+    (check (= (thing-size b) 2.5))
+    (check (= (thing-size c) 6.0))
+    (check (= (thing-size l) -1.0))
+    (let ([t ((@ thing) c)])
+      (check (is? crate t))
+      (check (not (is? ball t)))
+      ;; a kind that two numbers tell
+      (check (is? long ((@ thing) l)))
+      (check (not (is? long t)))
+      (check (= (if-is (k crate t) (then (crate.w k)) (else 0.0)) 2.0))
+      (check (= (if-is (k ball t) (then (ball.r k)) (else -5.0)) -5.0))
+      (when-is (k crate t)
+        (set! (crate.h k) 4.0))
+      (check (= (crate.h c) 4.0))
+      (check (= (crate.w (sure-is crate t)) 2.0)))))

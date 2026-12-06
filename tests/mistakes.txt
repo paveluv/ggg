@@ -701,3 +701,79 @@ line 7: f: T is any type here, and nothing is known of it: a function knows
 what it is where it is written out (func inline)
   in (size-of T)
   in (set! (row.size r) (size-of T))
+> strict: a family's place said to be a kind's by a cast
+line 7: f: (@ fn): (@ def) is this or another layout, and is said to be this by
+(sure-is fn ...)
+  in ((@ fn) d)
+  in (fn.params ((@ fn) d))
+> strict: a kind's field read of the family's place
+line 7: f: fn.params is of a record of fn, and is given (@ def)
+  in (fn.params d)
+> strict: the family's field by a kind's word, of the family's place
+line 5: f: fn.kind is of a record of fn, and is given (@ def)
+  in (fn.kind d)
+> strict: a kind's place given where another kind's is wanted
+line 8: f: g wants (@ fn), has (@ gvar)
+  in (g v)
+> strict: is? of a place that is of the kind always
+line 7: f: is?: (@ fn) is a place of fn always, and there is nothing to ask
+  in (is? fn x)
+> strict: is? of a place that is never of the kind
+line 7: f: is?: (@ gvar) is no place of fn, ever
+  in (is? fn x)
+> strict: is? of a place that may be none
+line 7: f: is? wants (@ def), has (@? def)
+  in (is? fn x)
+> strict: is? of a layout that no sum-layout says
+line 5: f: is?: fn is one of no sum-layout's layouts
+  in (is? fn x)
+> strict: sure-is of a place that is of another kind
+line 7: f: sure-is: (@ gvar) is no place of fn, ever
+  in (sure-is fn x)
+  in (fn.params (sure-is fn x))
+> strict: if-is with no name
+line 7: f: it is (if-is (name kind place) branch), or with a branch more
+  in (if-is (fn x) (then 1) (else 0))
+> strict: a case-is with no else that lacks kinds
+line 10: f: case-is: it has no clause for gvar, sig and tagdef, and no else
+  in (case-is x ((g fn) (fn.params g)))
+> strict: a case-is with a kind twice
+line 8: f: case-is: fn is there twice
+  in (case-is x ((g fn) (fn.params g)) ((_ gvar fn) 0))
+> strict: a case-is clause that names a place of two kinds
+line 8: f: case-is: g names a place of one kind, and of several the name is _
+  in (case-is x ((g fn gvar) 1))
+> strict: a case-is of kinds of two families
+line 10: f: case-is: fn is one of def's layouts, and disc of shape's
+  in (case-is x ((g fn) 1) ((c disc) 2))
+> strict: a clause's name is no place of another clause's kind
+line 9: f: gvar.type is of a record of gvar, and is given (@ fn)
+  in (gvar.type g)
+  in (case-is x ((g fn) (gvar.type g)) ((v gvar) 0))
+> strict: the next of a family whose kinds are bigger
+line 6: f: +: (@ def) is one of several layouts, which are not all of its size:
+there is no next
+  in (+ x 1)
+> a sum-layout with a number of two kinds
+line 6: sum-layout: the number 1 is of two kinds
+> a sum-layout with a kind twice
+line 5: sum-layout: fn is there twice
+> a layout that begins as a family does, and is none of its kinds
+line 6: gvar begins as def does, and is none of the kinds said
+> a layout that begins as a family does, after its sum-layout
+line 6: def is one of the layouts that its sum-layout says, and gvar is none of
+them
+> a kind of two sum-layouts
+line 7: fn is one of def's layouts already: a layout is of one sum-layout
+> a family that is a kind of its own sum-layout
+line 4: def is the family, and none of its own kinds
+> a second sum-layout of a family
+line 6: def has a sum-layout already
+> a sum-layout of what is no layout
+line 5: def is not a layout
+> a sum-layout with no kinds
+line 4: it is (sum-layout (family name) expression [number kind] ...)
+> a base that is no layout
+line 3: (sub nothing) is not (sub layout)
+> a layout that takes types and begins as another
+line 4: a layout that takes types begins as no other does

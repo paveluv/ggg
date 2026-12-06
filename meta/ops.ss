@@ -579,11 +579,21 @@
             (whole (- (integer-length size) 1)))]
     [else (binary '* * 'mul 'mul #f n (whole size))]))
 
-;; How big the thing is that a place is of, for what steps by it.
+;; How big the thing is that a place is of, for what steps by it. A
+;; place of a family is of one of its kinds: where one of those is
+;; bigger than the family's own layout, the next is not that far on.
 (define (step-of who t)
-  (let ([step (place-step t)])
+  (let ([step (place-step t)]
+        [of (place-of t)])
     (when (zero? step)
       (schwa-error "~a: ~a is of a record of no bytes, which has no next"
+                   who (type-label t)))
+    (when (and (layout-def? of) (sum-of of)
+               (exists (lambda (k)
+                         (> (layout-def-size (car k)) (layout-def-size of)))
+                       (cdr (sum-of of))))
+      (schwa-error "~a: ~a is one of several layouts, which are not all \
+                    of its size: there is no next"
                    who (type-label t)))
     step))
 
@@ -648,7 +658,7 @@
          ;; two places of one thing; and, by = and !=, a place and none,
          ;; or a number, which an address is to code that is not strict
          (unless (or (and (place? at) (place? bt)
-                          (same-place? at bt))
+                          (or (place-up? at bt) (place-up? bt at)))
                      (and equal? (or (none? a) (none? b)))
                      (and equal? (not (strict?))
                           (or (moves? a) (moves? b))))
