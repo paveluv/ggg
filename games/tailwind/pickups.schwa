@@ -5,6 +5,7 @@
 
 (library (games tailwind pickups)
   (layer 60)
+  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (games tailwind shapes))
   (export arm-vulcan arm-laser arm-missile arm-names arm-of-age
           bonus-power bonus-arm bonus-shield bonus-bomb bonus-wing
@@ -43,7 +44,7 @@
     [(0) 100] [(1) 200] [(2) 300] [(3) 500] [(4) 800] [(5) 1000]
     [else 1500]))
 
-(buffer letter font-bytes)
+(buffer letter font 1)
 
 (func (pickups-make!)
   (font-init! letter "monospace" 17.0 700))

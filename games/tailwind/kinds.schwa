@@ -6,6 +6,7 @@
 
 (library (games tailwind kinds)
   (layer 60)
+  (strict)
   (import (ggg base) (games tailwind fliers) (games tailwind machines))
   (export kind-dart kind-ace kind-wasp kind-tail kind-spinner
           kind-chopper kind-heavy kind-supply kind-mine kind-rocket
@@ -25,10 +26,10 @@
   [worth i32]                           ; its score
   [big i32])                            ; how big it goes: 1 to 3
 
-(buffer breeds (* kind-count (size-of breed)))
+(buffer breeds breed kind-count)
 
-(func inline (breed-of [kind i32]) -> i32
-  (+ breeds (* kind (size-of breed))))
+(func inline (breed-of [kind i32]) -> (@ breed)
+  (+ breeds kind))
 
 (macro (breed! kind look w h takes points size)
   (let ([b (breed-of kind)])

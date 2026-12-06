@@ -8,6 +8,7 @@
 
 (library (games tailwind fliers)
   (layer 60)
+  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (games tailwind field)
           (games tailwind shapes))
   (export flier draw-plane hot flame prop

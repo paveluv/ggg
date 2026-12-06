@@ -10,6 +10,7 @@
 
 (library (games tailwind ground)
   (layer 60)
+  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (games tailwind field)
           (games tailwind shapes))
   (export draw-sea draw-ground draw-cloud
@@ -73,6 +74,7 @@
 
 ;; The puffs of a cloud, each where it is and how big, as parts of the
 ;; cloud's width.
+(layout cloud-puff [x f32] [y f32] [r f32])
 (data cloud-puffs f32
   0.16 0.30 0.16  0.34 0.20 0.22  0.56 0.18 0.24  0.78 0.28 0.18
   0.46 0.34 0.26  0.26 0.38 0.18  0.68 0.38 0.20)
@@ -82,17 +84,17 @@
 (func (draw-cloud [x f32] [y f32] [w f32] [shadowed i32])
   (if shadowed
       (unroll (k 0 7)
-        (let ([puff (+ cloud-puffs (* 12 k))])
-          (fill-circle (+ x 50.0 (* w (f32.load puff)))
-                       (+ y 76.0 (* w (f32.load offset=4 puff)))
-                       (* w (f32.load offset=8 puff))
+        (let ([puff (+ ((@ cloud-puff) cloud-puffs) k)])
+          (fill-circle (+ x 50.0 (* w (cloud-puff.x puff)))
+                       (+ y 76.0 (* w (cloud-puff.y puff)))
+                       (* w (cloud-puff.r puff))
                        (alpha (rgb #x04101c) 0.07))))
       (unroll (layer 0 3)
         (unroll (k 0 7)
-          (let ([puff (+ cloud-puffs (* 12 k))]
-                [px (+ x (* w (f32.load puff)))]
-                [py (+ y (* w (f32.load offset=4 puff)))]
-                [r (* w (f32.load offset=8 puff))])
+          (let ([puff (+ ((@ cloud-puff) cloud-puffs) k)]
+                [px (+ x (* w (cloud-puff.x puff)))]
+                [py (+ y (* w (cloud-puff.y puff)))]
+                [r (* w (cloud-puff.r puff))])
             (case layer
               [(0)
                (fill-circle (+ px (* 0.02 w)) (+ py (* 0.035 w)) r
@@ -386,10 +388,10 @@
   [worth i32]                           ; its score
   [big i32])                            ; how big it goes: 2 or 3
 
-(buffer posts (* post-count (size-of post)))
+(buffer posts post post-count)
 
-(func inline (post-of [kind i32]) -> i32
-  (+ posts (* kind (size-of post))))
+(func inline (post-of [kind i32]) -> (@ post)
+  (+ posts kind))
 
 (func inline (lit-or [c paint] [lit i32]) -> paint
   (if lit (rgb #xffffff) c))
