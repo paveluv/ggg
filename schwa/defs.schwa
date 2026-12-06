@@ -43,6 +43,7 @@
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    strict? layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised?
+   held-range held-note! held-of
    base-lib
    ;; the table of functions
    c-table-fns fn-slot! table-used table-used! value-taken!
@@ -595,6 +596,7 @@
   (set! c-severals (vec-new who 4))
   (set! c-nths (vec-new who 4))
   (set! c-promised (vec-new who 4))
+  (set! c-held (vec-new who (size-of held-range)))
   (set! c-sigrefs (vec-new who 4))
   (set! shared-pages 0)
   (set! interruptible 0)
@@ -923,6 +925,36 @@
 
 (func (layout-in-hand! [l i32])
   (set! layout-in-hand l))
+
+;; The buffers and the data that say what they hold, once each is
+;; placed: where it begins, how many bytes it is, the type of a place
+;; of what it holds, and its name. A place that is written out, of one
+;; of them, is held to being within it.
+(layout held-range [start i32] [bytes i32] [type i32] [atom i32])
+
+(var c-held i32 0)                      ; a vector of them
+
+(func (held-note! [start i32] [bytes i32] [type i32] [atom i32])
+  (let ([r (vec-push! c-held)])
+    (set! (held-range.start r) start)
+    (set! (held-range.bytes r) bytes)
+    (set! (held-range.type r) type)
+    (set! (held-range.atom r) atom)))
+
+;; Returns the buffer or data of things of a place's type that an
+;; address is in, or failing that the one that it is just past the
+;; last of; or 0.
+(func (held-of [address i32] [type i32]) -> i32
+  (let ([past 0])
+    (for (i 0 (vec-count c-held))
+      (let ([r (vec-at c-held i)]
+            [end (+ (held-range.start r) (held-range.bytes r))])
+        (when (same-at? (held-range.type r) type)
+          (when (and (>=u address (held-range.start r)) (<u address end))
+            (return r))
+          (when (and (= address end) (= past 0))
+            (set! past r)))))
+    past))
 
 ;; The layouts that a field has named a place of ahead of their own
 ;; definitions, (@ later) before (layout later ...): each a definition

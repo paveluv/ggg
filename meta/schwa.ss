@@ -1219,6 +1219,62 @@
      (if (place? t) '(i32.const 0) (lit->wat 0 t))]
     [else (lit->wat (lit-value n) t)]))
 
+;; The buffers and the data that say what they hold, once each is
+;; placed: where it begins, how many bytes it is, the type of a place
+;; of what it holds, and its name, in the order they were placed. A
+;; place that is written out, of one of them, is held to being within
+;; it.
+(define *held* '())                     ; (#(start bytes type name) ...)
+
+(define (held-note! start bytes type name)
+  (set! *held* (append *held* (list (vector start bytes type name)))))
+
+;; Returns the buffer or data of things of a place's type that an
+;; address is in, or failing that the one that it is just past the
+;; last of; or #f.
+(define (held-of address type)
+  (let ([same (filter (lambda (r)
+                        (eq? (place-of (vector-ref r 2)) (place-of type)))
+                      *held*)])
+    (or (find (lambda (r)
+                (and (>= address (vector-ref r 0))
+                     (< address (+ (vector-ref r 0) (vector-ref r 1)))))
+              same)
+        (find (lambda (r)
+                (= address (+ (vector-ref r 0) (vector-ref r 1))))
+              same))))
+
+;; What a buffer or data that says what it holds is called in a
+;; mistake, and how many it holds: "shots, which holds 128".
+(define (held-says r)
+  (format "~a, which holds ~a" (vector-ref r 3)
+          (quotient (vector-ref r 1)
+                    (max 1 (place-size (vector-ref r 2))))))
+
+;; Holds a place that is written out to the buffer that the place it
+;; was made of is in, where that says what it holds: within it, or the
+;; place after its last.
+(define (within-held! who from to t)
+  (let ([r (held-of from t)])
+    (when r
+      (when (< to (vector-ref r 0))
+        (schwa-error "~a: this is before the first of ~a" who
+                     (held-says r)))
+      (when (> to (+ (vector-ref r 0) (vector-ref r 1)))
+        (schwa-error "~a: this is past the end of ~a" who (held-says r))))))
+
+;; Refuses what reads or writes at a place that is written out, where
+;; that is the place after the last of a buffer: nothing is there.
+(define (holds-there! who at)
+  (let ([n (as-address at)])
+    (when (lit? n)
+      (let ([r (held-of (lit-value n) (node-type at))])
+        (when (and r (= (lit-value n)
+                        (+ (vector-ref r 0) (vector-ref r 1))))
+          (schwa-error "~a: this is the place after the last of ~a, and \
+                        nothing is there"
+                       who (held-says r)))))))
+
 ;; The constants that strict code has for places, each with the
 ;; place's type: a buffer or data that says what it holds, or what is
 ;; made of one.
@@ -1627,6 +1683,7 @@
        (unless (reads? name align t)
          (schwa-error "~a takes ~a, and is given ~a" name
                       (reads-says name align) (type-label t)))
+       (holds-there! name at)
        (retyped at 'i32)]
       [(and (strict?) (not m) (memq t '(lit i32)))
        (schwa-error "~a takes ~a, and is given ~a" name
@@ -4207,6 +4264,7 @@
                     fields"
                    (type-label t)))
     (when (and (strict?) (place-maybe? t)) (not-for-place 'held t))
+    (holds-there! 'held at)
     (let* ([of (place-of t)]
            [kind (and (symbol? of) (assq of field-kinds))]
            [type (if kind (caddr kind) of)]
@@ -4952,7 +5010,11 @@
           (schwa-error "a buffer's size is 0 bytes or more, and this is ~a"
                        n)))
     (let ([k (make-konst (cadr form)
-                         (lambda () (static-alloc! (* n each) 16))
+                         (lambda ()
+                           (let ([at (static-alloc! (* n each) 16)])
+                             (when type
+                               (held-note! at (* n each) type (cadr form)))
+                             at))
                          *lib*)])
       (when type (hashtable-set! *konst-types* k type))
       (def! (cadr form) k))))
@@ -5174,15 +5236,22 @@
   (want-parts form 2 "(data name type value ...)")
   ;; data that holds a string's address, or anything else that waits
   ;; for memory, is worked out when it is placed itself
-  (let ([bv (guard (c [(eq? c later) #f]) (data-bytes form #f))]
-        [lib *lib*])
+  (let* ([bv (guard (c [(eq? c later) #f]) (data-bytes form #f))]
+         [lib *lib*]
+         [type (and (assq (caddr form) word-sizes)
+                    (at-type (caddr form) #f))]
+         ;; data that says what it holds is noted where it is placed
+         [noted (lambda (at bv)
+                  (when type
+                    (held-note! at (bytevector-length bv) type (cadr form)))
+                  at)])
     (def-const! (cadr form)
                 (if bv
-                    (lambda () (static-data! bv 16))
+                    (lambda () (noted (static-data! bv 16) bv))
                     (lambda ()
-                      (static-data! (fluid-let ([*code-lib* lib])
-                                      (data-bytes form #t))
-                                    16))))
+                      (let ([bv (fluid-let ([*code-lib* lib])
+                                  (data-bytes form #t))])
+                        (noted (static-data! bv 16) bv)))))
     (hashtable-set! *data-sizes* (lookup (cadr form))
                     (* (cadr (assq (caddr form) data-kinds))
                        (length (cdddr form))))
@@ -5319,6 +5388,7 @@
                     (layout-def-name self) (type-label t))]
       [(place? t)
        (when (and (strict?) (place-maybe? t)) (not-for-place who t))
+       (holds-there! who p)
        (co (retyped p 'i32) 'i32 who)]
       [else (co p 'i32 who)])))
 

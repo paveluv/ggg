@@ -571,3 +571,39 @@
   (set! (ship.gun s) g)
   (set! (gun.on g) s)
   (+ (ship.hull (gun.on g)) (size-of gun)))
+;; and a place that is written out, of a buffer that says what it holds
+;;; strict: a place written out past the end of its buffer
+(layout shot [on i32] [x f32])
+(buffer shots shot 8)
+(func (f) -> (@ shot) (+ shots 9))
+;;; strict: a place written out before its buffer
+(layout shot [on i32] [x f32])
+(buffer shots shot 8)
+(func (f) -> (@ shot) (- shots 1))
+;;; strict: a field of the place after a buffer's last
+(layout shot [on i32] [x f32])
+(buffer shots shot 8)
+(func (f) -> i32 (shot.on (+ shots 8)))
+;;; strict: what the place after data's last holds
+(data primes i32 2 3 5 7)
+(func (f) -> i32 (held (+ primes 4)))
+;;; strict: a constant that is a place past the end of its buffer
+(layout shot [on i32] [x f32])
+(buffer shots shot 8)
+(const far (+ shots 20))
+(func (f) -> (@ shot) far)
+;;; strict: a load of a place past the end, made of a constant
+(buffer words i32 4)
+(const last-word (+ words 3))
+(func (f) -> i32 (i32.load (+ 2 last-word)))
+;;; strict: the place after a buffer's last, and what is within it, are taken
+(layout shot [on i32] [x f32])
+(buffer shots shot 8)
+(buffer more shot 2)
+(data primes i32 2 3 5 7)
+(const shots-end (+ shots 8))
+(func (f [i i32]) -> i32
+  (+ (- shots-end shots) (shot.on (+ shots 7)) (shot.on (- shots-end 1))
+     (held (+ primes 3)) (shot.on (+ shots i)) (shot.on more)
+     (i32 ((@ u8) (+ shots 8)))
+     (if (< (+ shots i) shots-end) 1 0)))

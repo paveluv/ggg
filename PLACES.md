@@ -21,14 +21,14 @@ On the branch `places`, each step a commit that the suite passes.
     a field of several (6);
   - `(buffer name type count)`; a buffer's name, data's and a
     constant made of them as places, which are one number in the
-    code (3);
+    code, and are held to the buffer: one written out past its end
+    is refused, and a read of the place after its last (3);
   - `none`, `sure`, and the prelude's `when-some`, `if-some`,
     `while-some`, `some-or` (9) and `each` (12);
   - `(strict)` in a header (14), which holds a module's variable to
     its type in its first value too, and a constant that is `none`
     to being none.
-- **Owed of the second ring**: a place written out past its buffer's
-  end is not refused yet (3); the report (15). `mem-new` (8) waits
+- **Owed of the second ring**: the report (15). `mem-new` (8) waits
   for the ring that the allocators are written again in.
 - **What it has cost**: the compiler is 464,449 bytes, which were
   451,391; it builds itself in between 211 and 220 thousandths of a

@@ -1408,6 +1408,7 @@
        (unless (reads? op t)
          (oops (string-of (str who) " takes " (str (reads-says op))
                           ", and is given " (str (type-name t)))))
+       (holds-there! who at)
        (retyped at t-i32)]
       [(and (strict?) (= m 0) (or (lit? at) (= t t-i32)))
        (oops (string-of (str who) " takes " (str (reads-says op))
@@ -1428,6 +1429,7 @@
                         ", and is given " (str (type-name t))))]
       [(at-type? t)
        (when (and (strict?) (at-maybe? t)) (not-for-at who t))
+       (holds-there! who at)
        (co (retyped at t-i32) t-i32 who)]
       [else (co at t-i32 who)])))
 
@@ -1467,6 +1469,7 @@
       (oops (string-of "held: " (str (type-name t)) " is a place of a "
                        "record, which is read by its fields")))
     (when (and (strict?) (at-maybe? t)) (not-for-at "held" t))
+    (holds-there! "held" at)
     (let ([(type load) (if (at-inner t)
                            (values (at-inner t) op-i32.load)
                            (word-read (nth-word t)))]
@@ -1507,6 +1510,40 @@
   (if (lit? n)
       (node-of t (instr-with op-i32.const (i64 (i32 (node.value n)))))
       (retyped n t)))
+
+;; What a buffer or data that says what it holds is called in a
+;; mistake, and how many it holds: "shots, which holds 128".
+(func (held-says [r i32]) -> i32
+  (string-of (str (atom-str c-atoms (held-range.atom r))) ", which holds "
+             (int (/u (held-range.bytes r)
+                      (max 1 (at-size (held-range.type r)))))))
+
+;; Holds a place that is written out to the buffer that the place it
+;; was made of is in, where that says what it holds: within it, or the
+;; place after its last. `from` is where it was made from, and `to`
+;; where it is.
+(func (within-held! [who i32] [from i64] [to i64] [t i32])
+  (let ([r (held-of (i32 from) t)])
+    (when r
+      (when (< to (i64-u (held-range.start r)))
+        (oops (string-of (str who) ": this is before the first of "
+                         (str (held-says r)))))
+      (when (> to (+ (i64-u (held-range.start r))
+                     (i64-u (held-range.bytes r))))
+        (oops (string-of (str who) ": this is past the end of "
+                         (str (held-says r))))))))
+
+;; Refuses what reads or writes at a place that is written out, where
+;; that is the place after the last of a buffer: nothing is there.
+(func (holds-there! [who i32] [at i32])
+  (let ([n (as-address at)])
+    (when (lit? n)
+      (let ([r (held-of (i32 (node.value n)) (node.type at))])
+        (when (and r (= (i32 (node.value n))
+                        (+ (held-range.start r) (held-range.bytes r))))
+          (oops (string-of (str who) ": this is the place after the last "
+                           "of " (str (held-says r))
+                           ", and nothing is there")))))))
 
 ;; So many things as the bytes that they are, each of `size`.
 (func (things-bytes [n i32] [size i32]) -> i32
@@ -1551,15 +1588,22 @@
            (set! a
                  (cond
                    [(and (at-type? at) (moves-nth? b))
-                    (let ([by (things-bytes b (step-of who at))])
-                      (as-place (if (= op-word w-+)
-                                    (add2 (as-address a) by)
-                                    (sub2 (as-address a) by))
-                                at))]
+                    (let ([by (things-bytes b (step-of who at))]
+                          [from (as-address a)]
+                          [to (if (= op-word w-+)
+                                  (add2 from by)
+                                  (sub2 from by))])
+                      (when (and (lit? from) (lit? to))
+                        (within-held! who (node.value from) (node.value to)
+                                      at))
+                      (as-place to at))]
                    [(and (= op-word w-+) (moves-nth? a) (at-type? bt))
-                    (as-place (add2 (things-bytes a (step-of who bt))
-                                    (as-address b))
-                              bt)]
+                    (let ([from (as-address b)]
+                          [to (add2 (things-bytes a (step-of who bt)) from)])
+                      (when (and (lit? from) (lit? to))
+                        (within-held! who (node.value from) (node.value to)
+                                      bt))
+                      (as-place to bt))]
                    [(and (= op-word w--) (at-type? at) (= at bt))
                     (let ([size (step-of who at)]
                           [apart (binary w-- (as-address a)
@@ -1777,7 +1821,10 @@
       (in-code! (konst.lib k))
       (case (konst.state k)
         [(konst-buffer)
-         (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))]
+         (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))
+         (when (konst.type k)
+           (held-note! (i32 (konst.value k)) (konst.size k) (konst.type k)
+                       (def.atom k)))]
         [(konst-data)
          ;; data whose bytes waited for memory is worked out now
          (when (konst.pending k)
@@ -1786,7 +1833,10 @@
              (set! (konst.form k) bytes)
              (set! (konst.size k) size)))
          (set! (konst.value k)
-               (i64 (static-data! (konst.form k) (konst.size k) 16)))]
+               (i64 (static-data! (konst.form k) (konst.size k) 16)))
+         (when (konst.type k)
+           (held-note! (i32 (konst.value k)) (konst.size k) (konst.type k)
+                       (def.atom k)))]
         [else
          (let ([(n type) (const-typed (konst.form k))])
            (set! (konst.type k) type)

@@ -594,15 +594,18 @@
             (when (maybe-node? b) (not-for-place who bt))
             (cond
               [(and (place? at) (moves? b))
-               (let ([by (things-bytes b (step-of who at))])
-                 (as-place (if (eq? who '+)
-                               (add2 (as-address a) by)
-                               (sub2 (as-address a) by))
-                           at))]
+               (let* ([by (things-bytes b (step-of who at))]
+                      [from (as-address a)]
+                      [to (if (eq? who '+) (add2 from by) (sub2 from by))])
+                 (when (and (lit? from) (lit? to))
+                   (within-held! who (lit-value from) (lit-value to) at))
+                 (as-place to at))]
               [(and (eq? who '+) (moves? a) (place? bt))
-               (as-place (add2 (things-bytes a (step-of who bt))
-                               (as-address b))
-                         bt)]
+               (let* ([from (as-address b)]
+                      [to (add2 (things-bytes a (step-of who bt)) from)])
+                 (when (and (lit? from) (lit? to))
+                   (within-held! who (lit-value from) (lit-value to) bt))
+                 (as-place to bt))]
               [(and (eq? who '-) (place? at) (eq? at bt))
                (let ([size (step-of who at)]
                      [apart (binary '- - 'sub 'sub #f (as-address a)

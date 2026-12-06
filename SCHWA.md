@@ -312,7 +312,12 @@ none                                 ; no place
   the forms above; anything done to an `(@? T)` but `=`, `!=`, a test
   and the forms that name it.
 - A place that is known as the module is built is one number in the
-  code: `(shot.x (+ shots 3))` is a load from a constant.
+  code: `(shot.x (+ shots 3))` is a load from a constant. It is held
+  to its buffer, where that says what it holds: of `(buffer shots
+  shot 128)`, `(+ shots 128)` is the place after the last and is
+  taken, `(+ shots 129)` is refused, and so is `(shot.x (+ shots
+  128))`. A place that is worked out as the code runs is not looked
+  at.
 - `(@ node)` inside `node` is of the layout being defined; and a
   field may be a place of a layout that its library defines further
   on, so two layouts can name each other. (A field of several of one
