@@ -15,14 +15,17 @@
   (layer 0)
   (strict)
   (import (ggg heap) (ggg base) (ggg vec))
-  (export text-new text-free! text-byte! text-str! text-bytes! text-int!
-          text-hex! text->str text-clear! text-size text-start))
+  (export text-new text-of text-free! text-byte! text-str! text-bytes!
+          text-int! text-hex! text->str text-clear! text-size text-start))
 
 ;;; A text is a vector of bytes, an (@ (vec u8)).
 
 ;; Returns a new text: its address, as vec-new gives a vector's.
 (func inline (text-new [who (@? arena)]) -> i32
   (vec-new who 1))
+
+;; (text-of who) is a new text: its place, an (@ (vec u8)).
+(macro (text-of who) ((@ (vec u8)) (text-new who)))
 
 (func inline (text-free! [t (@ (vec u8))])
   (vec-free! t))

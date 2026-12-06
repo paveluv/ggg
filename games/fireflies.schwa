@@ -19,6 +19,7 @@
 ;;; static buffers: nothing is allocated as it plays.
 
 (module (games fireflies)
+  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg sound)
           (ggg arcade)))
 
@@ -78,13 +79,13 @@
 (const ff-fireflies 7)
 (const ff-moth-most 10)
 (const ff-bug-most (+ ff-fireflies ff-moth-most))
-(buffer ff-bugs (* ff-bug-most (size-of ff-bug)))
+(buffer ff-bugs ff-bug ff-bug-most)
 (var ff-bug-count i32 0)
 
 ;; A catch's spark: where, and when.
 (layout ff-spark [x f32] [y f32] [at f32])
 (const ff-spark-most 16)
-(buffer ff-sparks (* ff-spark-most (size-of ff-spark)))
+(buffer ff-sparks ff-spark ff-spark-most)
 (var ff-spark-count i32 0)
 
 ;; The stars: where each is in the sky, as fractions of it, and its own
@@ -98,32 +99,32 @@
 ;; How far below the grass's top the far hills reach, at each of the
 ;; points along them: worked out once, as a game is made.
 (const ff-hill-points 17)
-(buffer ff-hills (* 4 ff-hill-points))
-(macro (ff-hill i) (f32.load (+ ff-hills (shl i 2))))
+(buffer ff-hills f32 ff-hill-points)
+(macro (ff-hill i) (^ (+ ff-hills i)))
 
-(buffer ff-small font-bytes)
-(buffer ff-big font-bytes)
+(buffer ff-small font 1)
+(buffer ff-big font 1)
 
 ;; The fonts' family.
 (const ff-face "sans-serif")
 
-(func inline (ff-bug-at [i i32]) -> i32
-  (+ ff-bugs (* i (size-of ff-bug))))
+(func inline (ff-bug-at [i i32]) -> (@ ff-bug)
+  (+ ff-bugs i))
 
-(func inline (ff-spark-at [i i32]) -> i32
-  (+ ff-sparks (* i (size-of ff-spark))))
+(func inline (ff-spark-at [i i32]) -> (@ ff-spark)
+  (+ ff-sparks i))
 
 ;;; ---------------------------------------------------------------- sounds
 ;;; What is heard, each a few numbers for the arcade's instrument.
 
-(buffer ff-chime (size-of arcade))      ; a firefly, caught
-(buffer ff-glint (size-of arcade))      ; and the ring over it
-(buffer ff-note (size-of arcade))       ; a note of a tune
-(buffer ff-knock (size-of arcade))      ; a moth on the glass
-(buffer ff-tink (size-of arcade))       ; glass, ringing
-(buffer ff-crash (size-of arcade))      ; the jar, breaking
-(buffer ff-fall (size-of arcade))       ; and a note that falls after it
-(buffer ff-wings (size-of arcade))      ; the moths, setting out
+(buffer ff-chime arcade 1)              ; a firefly, caught
+(buffer ff-glint arcade 1)              ; and the ring over it
+(buffer ff-note arcade 1)               ; a note of a tune
+(buffer ff-knock arcade 1)              ; a moth on the glass
+(buffer ff-tink arcade 1)               ; glass, ringing
+(buffer ff-crash arcade 1)              ; the jar, breaking
+(buffer ff-fall arcade 1)               ; and a note that falls after it
+(buffer ff-wings arcade 1)              ; the moths, setting out
 
 (func (ff-sounds-make!)
   ;; a soft high note that rings off, and a fainter one a twelfth over
@@ -162,7 +163,7 @@
 
 ;; A firefly is caught at x, the n-th of its level, from 0.
 (func (ff-hear-catch! [x f32] [n i32])
-  (let ([pitch (ff-up (f32.load (+ ff-scale (shl n 2))))]
+  (let ([pitch (ff-up (^ (+ ff-scale n)))]
         [pan (ff-pan x)])
     (drop (arcade-play-at ff-chime 0.4 pan pitch))
     (drop (arcade-play-at ff-glint 0.12 pan pitch))))
@@ -188,6 +189,7 @@
 
 ;; The pieces of a jar that breaks: when each is heard, in seconds from
 ;; the crash, and how many half tones over the glass's ring.
+(layout ff-piece [after f32] [tones f32])
 (data ff-pieces f32
   0.04 0  0.10 5  0.17 -4  0.26 8  0.37 3  0.52 -2)
 
@@ -198,11 +200,11 @@
     (drop (arcade-play-at ff-crash 0.4 pan 1.0))
     (drop (arcade-play-at ff-knock 0.4 pan 0.7))
     (for (k 0 6)
-      (let ([piece (+ ff-pieces (shl k 3))])
+      (let ([piece (+ ((@ ff-piece) ff-pieces) k)])
         (drop (arcade-play-after
-               (f32.load piece) ff-tink 0.18
+               (ff-piece.after piece) ff-tink 0.18
                (clamp (+ pan (if (bit-and k 1) 0.35 -0.35)) -1.0 1.0)
-               (ff-up (f32.load offset=4 piece))))))
+               (ff-up (ff-piece.tones piece))))))
     (drop (arcade-play-after 0.35 ff-fall 0.3 0.0 1.0))
     (ff-startle!)))
 
@@ -227,7 +229,7 @@
   [every f32]                           ; and from a chirp to the next
   [rests f32]                           ; the chance, after a chirp, that
                                         ; it rests
-  [spare (bytes 76)])
+  [spare u8 76])
 
 (static-assert (= (size-of ff-song) sound-numbers-bytes)
   "a song is as many numbers as a voice is begun with")
@@ -251,8 +253,12 @@
 ;; its voice's number. It runs where the sound is made, and has nothing
 ;; of the game but its song.
 (func (ff-cricket [v i32] [out i32] [frames i32] [rate f32]) -> i32
-  (let ([n (voice.numbers v)]
-        [s (voice.state v)]
+  ;; an instrument is given a voice's address and where its samples go
+  ;; as numbers (ggg/sound.schwa): what each is, is said here
+  (let ([v ((@ voice) v)]
+        [out ((@ f32) out)]
+        [n ((@ ff-song) (voice.numbers v))]
+        [s ((@ ff-singer) (voice.state v))]
         [seed (address-of (ff-singer.seed s))]
         [dt (/ (* (ff-song.pitch n) (voice.pitch v)) rate)]
         [pulses (i32 (ff-song.pulses n))]
@@ -263,7 +269,7 @@
         [at (ff-singer.at s)]
         [long (ff-singer.long s)])
     (when (= (voice.age v) 0)
-      (i32.store seed (bit-or (* (voice.id v) 40503) 1))
+      (set! (^ seed) (bit-or (* (voice.id v) 40503) 1))
       (set! long 0))
     (for (i 0 frames)
       (when (>= at long)
@@ -277,10 +283,10 @@
       (let ([k (if (>= at 0) (/ at pulse) pulses)]
             [u (/ (f32 (- at (* k pulse))) (f32 sung))]
             [hump (* 4.0 u (- 1.0 u))])
-        (f32.store (+ out (shl i 2))
-                   (if (and (< k pulses) (< u 1.0))
-                       (* hump hump (wave-sine phase))
-                       0.0))
+        (set! (^ (+ out i))
+              (if (and (< k pulses) (< u 1.0))
+                  (* hump hump (wave-sine phase))
+                  0.0))
         (set! phase (+ phase dt))
         (set! phase (- phase (floor phase)))
         (inc! at)))
@@ -292,25 +298,29 @@
 ;; The crickets: each one's song, and where it is heard and how loud.
 ;; They are quiet: a note this high is one that an ear hears well.
 (const ff-crickets 3)
-(buffer ff-songs (* ff-crickets (size-of ff-song)))
+(buffer ff-songs ff-song ff-crickets)
+(layout ff-seat [pan f32] [loud f32])
 (data ff-cricket-places f32
   -0.75 0.03  0.15 0.022  0.8 0.026)
-(buffer ff-cricket-voices (* 4 ff-crickets))
-(buffer ff-air (size-of arcade))        ; the air over the grass
+(buffer ff-cricket-voices i32 ff-crickets)
+(buffer ff-air arcade 1)                ; the air over the grass
 (var ff-air-voice i32 0)                ; its voice, once it is heard
 (var ff-air-due f32 0.0)                ; seconds until it is next told
 (var ff-startled f32 -1.0)              ; seconds since a crash, or -1
 
+(func inline (ff-seat-of [k i32]) -> (@ ff-seat)
+  (+ ((@ ff-seat) ff-cricket-places) k))
+
 (func inline (ff-cricket-loud [k i32]) -> f32
-  (f32.load offset=4 (+ ff-cricket-places (shl k 3))))
+  (ff-seat.loud (ff-seat-of k)))
 
 (func (ff-meadow-make!)
   (ff-song! ff-songs [pitch 4300.0] [pulses 3.0] [pulse 0.034]
             [every 0.46] [rests 0.03])
-  (ff-song! (+ ff-songs (size-of ff-song)) [pitch 4750.0] [pulses 4.0]
-            [pulse 0.03] [every 0.61] [rests 0.04])
-  (ff-song! (+ ff-songs (* 2 (size-of ff-song))) [pitch 5150.0]
-            [pulses 3.0] [pulse 0.038] [every 0.39] [rests 0.025])
+  (ff-song! (+ ff-songs 1) [pitch 4750.0] [pulses 4.0] [pulse 0.03]
+            [every 0.61] [rests 0.04])
+  (ff-song! (+ ff-songs 2) [pitch 5150.0] [pulses 3.0] [pulse 0.038]
+            [every 0.39] [rests 0.025])
   ;; noise with all but its low part taken out, which comes over two
   ;; seconds and goes on
   (arcade! ff-air [wave wave-is-noise] [pitch 20000.0] [attack 2.5]
@@ -320,18 +330,18 @@
 ;; the air.
 (func (ff-meadow!)
   (for (k 0 ff-crickets)
-    (i32.store (+ ff-cricket-voices (shl k 2))
-               (sound-play-after
-                (* 0.7 (f32 k)) (function instrument ff-cricket)
-                (+ ff-songs (* k (size-of ff-song))) (ff-cricket-loud k)
-                (f32.load (+ ff-cricket-places (shl k 3))) 1.0)))
+    (set! (^ (+ ff-cricket-voices k))
+          (sound-play-after
+           (* 0.7 (f32 k)) (function instrument ff-cricket)
+           ((@ f32) (+ ff-songs k)) (ff-cricket-loud k)
+           (ff-seat.pan (ff-seat-of k)) 1.0)))
   (set! ff-air-voice (arcade-play-at ff-air 0.1 0.0 1.0)))
 
 ;; A crash: the crickets stop.
 (func (ff-startle!)
   (set! ff-startled 0.0)
   (for (k 0 ff-crickets)
-    (sound-set (i32.load (+ ff-cricket-voices (shl k 2))) sound-loud 0.0)))
+    (sound-set (^ (+ ff-cricket-voices k)) sound-loud 0.0)))
 
 ;; Moves the meadow's sounds dt seconds on, ten times a second: the air
 ;; swells and dies as a breeze does, brighter as it swells; and crickets
@@ -349,7 +359,7 @@
       (when (>= ff-startled 0.0)
         (set! ff-startled (+ ff-startled 0.1))
         (for (k 0 ff-crickets)
-          (sound-set (i32.load (+ ff-cricket-voices (shl k 2))) sound-loud
+          (sound-set (^ (+ ff-cricket-voices k)) sound-loud
                      (* (ff-cricket-loud k)
                         (clamp01 (- ff-startled 2.0 (* 1.4 (f32 k)))))))
         (when (> ff-startled 6.0)
@@ -371,7 +381,7 @@
 (func inline (ff-over?) -> i32
   (<= ff-lives 0))
 
-(func inline (ff-from-jar [b i32]) -> f32
+(func inline (ff-from-jar [b (@ ff-bug)]) -> f32
   (distance (ff-bug.x b) (ff-bug.y b) ff-x ff-y))
 
 ;; Returns heading a at (x, y), turned toward (x1, y1) by at most `most`
@@ -385,7 +395,7 @@
 ;; How lit firefly b is now, from 0 to 1: lit for its lit seconds, then
 ;; dark for its dark seconds, offset by its own phase, fading in and out
 ;; over a fifth of a second.
-(func (ff-glow [b i32]) -> f32
+(func (ff-glow [b (@ ff-bug)]) -> f32
   (let ([lit (ff-bug.lit b)]
         [s (fmod (+ ff-clock (ff-bug.phase b)) (+ lit (ff-bug.dark b)))])
     (if (< s lit)
@@ -405,7 +415,7 @@
 ;; Puts b somewhere new: a moth just past the left or right edge, heading
 ;; in; a firefly in the sky, away from the jar, just gone dark, so that
 ;; it shows itself by lighting up.
-(func (ff-place! [b i32])
+(func (ff-place! [b (@ ff-bug)])
   (let ([top (ff-ground ff-h)])
     (if (ff-bug.moth b)
         (then
@@ -421,7 +431,7 @@
          (set! (ff-bug.phase b) (- (ff-bug.lit b) ff-clock))))))
 
 ;; Adds a firefly or a moth, placed, and returns it.
-(func (ff-bug-new [moth i32]) -> i32
+(func (ff-bug-new [moth i32]) -> (@ ff-bug)
   (let ([b (ff-bug-at ff-bug-count)])
     (inc! ff-bug-count)
     (set! (ff-bug.moth b) moth)
@@ -487,7 +497,7 @@
 ;; Moves b dt seconds on, wandering in lazy curves. It turns back in near
 ;; an edge, and a moth turns a little toward the jar, the more so the
 ;; fuller the jar is: moths come to the light.
-(func (ff-fly! [b i32] [dt f32])
+(func (ff-fly! [b (@ ff-bug)] [dt f32])
   (let ([moth (ff-bug.moth b)]
         [t ff-clock]
         [p (ff-bug.phase b)]
@@ -532,7 +542,7 @@
 ;; Catches firefly b: a spark shows where it was, and it moves elsewhere.
 ;; Every tenth catch starts a new level, with one more moth, up to ten
 ;; moths.
-(func (ff-catch! [b i32])
+(func (ff-catch! [b (@ ff-bug)])
   (ff-hear-catch! (ff-bug.x b) (rem ff-score 10))
   (inc! ff-score)
   (when (< ff-spark-count ff-spark-most)
@@ -570,7 +580,8 @@
   (let ([kept 0])
     (for (i 0 ff-spark-count)
       (when (< (- ff-clock (ff-spark.at (ff-spark-at i))) 0.6)
-        (memory.copy (ff-spark-at kept) (ff-spark-at i) (size-of ff-spark))
+        (memory.copy (ff-spark-at kept) (ff-spark-at i)
+                     (size-of ff-spark))
         (inc! kept)))
     (set! ff-spark-count kept)))
 
@@ -692,7 +703,7 @@
 
 ;; Draws a firefly: a dim speck when dark, a soft green-gold glow when
 ;; lit.
-(func (ff-draw-firefly [b i32])
+(func (ff-draw-firefly [b (@ ff-bug)])
   (let ([x (ff-bug.x b)]
         [y (ff-bug.y b)]
         [k (ff-glow b)])
@@ -731,7 +742,7 @@
 ;; Draws a moth along its heading: hind and fore wings beating fast, a
 ;; dark body and two feelers, a quarter larger than its numbers say, so
 ;; that it is easy to see.
-(func (ff-draw-moth [b i32])
+(func (ff-draw-moth [b (@ ff-bug)])
   (let ([x (ff-bug.x b)]
         [y (ff-bug.y b)]
         [(s c) (sin-cos (ff-bug.heading b))]
@@ -782,11 +793,10 @@
             [d (f32 (+ 5 (* 4 (rem i 3))))])
         (fill-circle (+ x (* d c)) (+ y 3.0 (* d s)) 2.0 (rgb #xeaff9a))))
     (for (i 0 (- ff-lives-first (max 0 ff-lives)))
-      (let ([crack (+ ff-cracks
-                      (* i ff-crack-points (size-of ff-point)))])
+      (let ([crack (+ ((@ ff-point) ff-cracks) (* i ff-crack-points))])
         (pen-to (+ x (ff-point.x crack)) (+ y (ff-point.y crack)))
         (for (j 1 ff-crack-points)
-          (let ([point (+ crack (* j (size-of ff-point)))])
+          (let ([point (+ crack j)])
             (line-to (+ x (ff-point.x point)) (+ y (ff-point.y point))
                      (alpha (rgb #xffffff) 0.85) 1.5)))))
     (stroke-circle x y r
