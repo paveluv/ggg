@@ -1,0 +1,58 @@
+;;; tests/compile/sure.schwa - a module's variable that may be none,
+;;; read the safe way, and the way that code read it before places.
+;;; (if-some (b boss) ...) and the forms made of it keep what they
+;;; found in a variable of the function: one instruction more, and a
+;;; call in the body that sets the module's variable to none takes
+;;; nothing from the name. (sure boss) at each read, after a test,
+;;; keeps nothing: it is the code as it was, to the byte, and as
+;;; unsafe, since after such a call it reads what is near address 0.
+;;; tests/sure.mjs holds both to their bytes and to what they give;
+;;; both compilers build this to the same bytes (tests/compile.sh).
+
+(module (tests compile sure)
+  (strict))
+
+(layout foe [on i32] [x f32] [y f32])
+(buffer foes foe 2)
+(var boss (@? foe) none)
+
+(func (begin!)
+  (set! (foe.x foes) 1.5)
+  (set! (foe.y foes) 2.5)
+  (set! boss foes))
+
+(func (clear!)
+  (set! boss none))
+
+;; Kept: the module's variable is read once.
+(func (kept) -> f32
+  (if-some (b boss)
+    (then (+ (foe.x b) (foe.y b)))
+    (else -1.0)))
+
+;; Read at each use, with nothing kept.
+(func (read-again) -> f32
+  (if boss
+      (+ (foe.x (sure boss)) (foe.y (sure boss)))
+      -1.0))
+
+;; And each with a call between the test and the reads, which sets the
+;; module's variable to none.
+(func (kept-over-a-call) -> f32
+  (if-some (b boss)
+    (then (clear!)
+          (+ (foe.x b) (foe.y b)))
+    (else -1.0)))
+
+(func (read-again-over-a-call) -> f32
+  (if boss
+      (begin
+        (clear!)
+        (+ (foe.x (sure boss)) (foe.y (sure boss))))
+      -1.0))
+
+(expose "begin!" begin!)
+(expose "kept" kept)
+(expose "read-again" read-again)
+(expose "kept-over-a-call" kept-over-a-call)
+(expose "read-again-over-a-call" read-again-over-a-call)

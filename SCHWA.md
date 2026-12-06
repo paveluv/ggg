@@ -382,6 +382,12 @@ none                                 ; no place
   the function's variable, not the module's again. `while-some` has a
   variable of its own always. Write them, and keep `sure` for what no
   test shows.
+- **To read a module's variable again at each use, with nothing
+  kept, say `sure` at each read**: `(when boss ... (foe.x (sure
+  boss)) ...)`. It is the code as it was before places, to the byte,
+  two less than the form that names it, and as unsafe: after a call
+  that sets `boss` to none it reads what is near address 0, with
+  nothing said. `tests/sure.mjs` holds both ways to their bytes.
 - **Write new code strict**: `(strict)` in the header, after the
   layer. To strict code a number is no place and a place no number
   without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is no

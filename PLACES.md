@@ -177,7 +177,15 @@ On the branch `places`, each step a commit that the suite passes.
     function's variable, which an engine keeps where it likes, and
     not the module's, which it must read again after every call. It
     was 6 bytes at each of two places in Tailwind, and four of the six
-    were not the form's: the next.
+    were not the form's: the next. Whoever wants the two bytes, and
+    the module's variable read again at each use as it was, says
+    `(sure boss)` at each read after a test of it: that is the old
+    code to the byte, and reads through none after a call that sets
+    it (`tests/sure.mjs` holds both ways to their bytes). In V8's
+    optimized code the two are the same instructions where only
+    stores are between the reads, and after a call the kept one is a
+    load less; in its first, unoptimized code the kept one is two
+    loads less at every read.
   - **A function's variables are declared with each type's
     together**, in both compilers (`tests/runs.mjs`). A module says
     them in runs of one type, two bytes a run, and both compilers
