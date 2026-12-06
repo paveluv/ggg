@@ -5638,6 +5638,18 @@
 ;;; ---------------------------------------------------------------- functions
 ;;; as values
 
+;; Writes what a function or a signature takes and returns, for a
+;; refusal: so many types, and a result.
+(func (takes-says! [out i32] [n i32] [types i32] [result i32])
+  (text-str! out "takes (")
+  (for (i 0 n)
+    (when i (text-str! out " "))
+    (text-str! out (type-name (word types i))))
+  (text-str! out ") and returns ")
+  (text-str! out (if result
+                     (if (= result t-never) "never" (type-name result))
+                     "nothing")))
+
 ;; (function kind f) is the value of function f, as one of the signature
 ;; `kind`, which f's parameters and result must be.
 (func (ex-function [form i32] [vars i32]) -> i32
@@ -5658,20 +5670,16 @@
                  (same-types? (fn.param-types f) (sig.param-types s)
                               (fn.params f))
                  (= (fn.result f) (sig.result s)))
+      ;; both are said: one that differs by a place where the other has
+      ;; a number is seen at once
       (let ([out (text-new c-who)])
         (text-str! out (name-of name))
-        (text-str! out " is not a ")
+        (text-str! out " is not of the kind ")
         (text-str! out (name-of kind))
-        (text-str! out ": it takes (")
-        (for (i 0 (fn.params f))
-          (when i (text-str! out " "))
-          (text-str! out (type-name (word (fn.param-types f) i))))
-        (text-str! out ") and returns ")
-        (text-str! out (if (fn.result f)
-                           (if (= (fn.result f) t-never)
-                               "never"
-                               (type-name (fn.result f)))
-                           "nothing"))
+        (text-str! out ": it ")
+        (takes-says! out (fn.params f) (fn.param-types f) (fn.result f))
+        (text-str! out ", and the kind ")
+        (takes-says! out (sig.params s) (sig.param-types s) (sig.result s))
         (oops (text->str c-who out))))
     ;; shader-only is none of the module's code: its value is a
     ;; number, for a shader that is handed it

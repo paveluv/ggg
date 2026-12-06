@@ -120,13 +120,20 @@ line 3: f: a variable is [name value] or [name type value]
 line 4: f: (a b) names 2 values, and is given (i32 i32 i32)
   in (let (((a b) (g))) a)
 > a function's value of another kind
-line 5: f: v1 is not a visitor: it takes (f32) and returns i32
+line 5: f: v1 is not of the kind visitor: it takes (f32) and returns i32, and
+the kind takes (i32) and returns i32
   in (function visitor v1)
   in (visitor (function visitor v1) 3)
 > one that returns nothing
-line 5: f: v1 is not a visitor: it takes (i32 i64) and returns nothing
+line 5: f: v1 is not of the kind visitor: it takes (i32 i64) and returns
+nothing, and the kind takes (i32) and returns i32
   in (function visitor v1)
   in (visitor (function visitor v1) 3)
+> one written with a number where its kind takes a place
+line 6: f: v1 is not of the kind visitor: it takes (i32) and returns i32, and
+the kind takes ((@ spot)) and returns i32
+  in (function visitor v1)
+  in (visitor (function visitor v1) ((@ spot) 64))
 > a tail call of a function that returns another type
 line 4: f: return_call: g returns f32, and this function returns i32
   in (return_call g x)

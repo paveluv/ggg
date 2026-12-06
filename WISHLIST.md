@@ -261,6 +261,15 @@ What it costs today: some two hundred bytes of stores in the module
 for each table, a call at the start, and a table that is 0 until
 then. No mistake has come of it.
 
+Seen again as the games were given places, 2026-12-06: a `data` of
+floats that is rows of a layout is read by a cast at each use,
+`((@ wave-row) waves-coral)`, the layout written beside the data and
+nothing holding the two together. In `games/fireflies.schwa`: the
+cracks (points), the pieces of the jar, where the crickets sit. In
+Tailwind: a cloud's puffs, and the three tables of waves, whose way
+and count are whole numbers written as floats and made whole at each
+read, since `data` is values of one type.
+
 Considered: nothing yet. A layout says a row's types already.
 
 ## A shader memory's word by its number

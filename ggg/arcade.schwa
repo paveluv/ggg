@@ -88,12 +88,9 @@
   "a voice has room for what this instrument keeps")
 
 ;; The instrument: a voice's next samples (ggg/sound.schwa).
-(func (arcade-voice [v i32] [out i32] [frames i32] [rate f32]) -> i32
-  ;; an instrument is given a voice's address and where its samples go
-  ;; as numbers (ggg/sound.schwa): what each is, is said here
-  (let ([v ((@ voice) v)]
-        [out ((@ f32) out)]
-        [n ((@ arcade) (voice.numbers v))]
+(func (arcade-voice [v (@ voice)] [out (@ f32)] [frames i32] [rate f32])
+  -> i32
+  (let ([n ((@ arcade) (voice.numbers v))]
         [s ((@ arcade-state) (voice.state v))]
         [per (/ 1.0 rate)]
         [age (voice.age v)]

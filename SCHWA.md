@@ -121,9 +121,9 @@ check 1`.
 (const face "sans-serif")               ; a string is a constant too
 (consts 0 kind-box kind-line kind-text) ; 0, 1, 2
 (var count i32 0)                       ; a global; each thread's own
-(buffer recs (* most (size-of rec)))    ; static bytes, an address
+(buffer recs rec most)                  ; static: room for so many recs
 (data primes i32 2 3 5 7)               ; static, with values
-(layout rec [kind i32] [x f32] [y f32] [name (bytes 16)] [flag u8])
+(layout rec [kind i32] [x f32] [y f32] [name u8 16] [flag u8])
 (func (area [w f32] [h f32]) -> f32 (* w h))
 (func inline (half [x f32]) -> f32 (* x 0.5))
 (func (div-rem [a i32] [b i32]) -> (i32 i32) (values (/ a b) (rem a b)))
@@ -140,9 +140,10 @@ check 1`.
 - **Layout.** `(rec.x p)` reads a field of the record at address `p`,
   `(set! (rec.x p) 1.0)` writes it, `(size-of rec)` is its bytes,
   `(address-of (rec.x p))` the field's address. Fields are `i32 i64 f32
-  f64`, `u8 i8 u16 i16`, a vector type, `(bytes n)`, which reads as its
-  address, or a layout defined before, which reads as the address of
-  the record in it: `(layout seg [a pt] [b pt])`, `(pt.y (seg.b p))`.
+  f64`, `u8 i8 u16 i16`, a vector type, several of one, `[name u8 16]`,
+  which reads as where the first is, or a layout defined before, which
+  reads as the address of the record in it: `(layout seg [a pt] [b
+  pt])`, `(pt.y (seg.b p))`.
   A number written out that doesn't fit a narrow field is refused.
 - **Hooks.** A library below declares `hook`; one library above gives
   `impl`, with the hook's types said again: one that says others is
@@ -390,6 +391,12 @@ none                                 ; no place
   `(+ (lib.more l) 4)` is four bytes on there, and to strict code
   four of what `more` holds. Mind which you are in before adding to
   an address.
+- **Giving a buffer its type, take the scale off every add to it.**
+  `(+ rows (shl i 2))` of a `(buffer rows f32 64)` still builds in
+  strict code, and is sixteen bytes a step: nothing says so. Look for
+  each `(+ name (shl` and `(+ name (*` of the name, and compare the
+  module's functions with what they were: one that changed and
+  should not have is this.
 - **Refused in any code**: a place of one thing where a place of
   another is wanted; a field of a place of another layout; a load or
   a store of a place of something else (`(i32.load p)` takes an `(@
@@ -694,11 +701,11 @@ and takes its corners through it. A place is `(x y z 1)`, a way `(x y
 z 0)`; the eye looks down -z, y up; depths are 0 (near) to 1.
 
 ```scheme
-(buffer m (* 3 (size-of matrix)))
+(buffer m matrix 3)                                    ; three of them
 (matrix-perspective! m (/ pi 3.0) (/ w h) 0.1 100.0)   ; angle, w/h
-(matrix-look-at! (+ m 64) eye at (f32x3 0.0 1.0 0.0))  ; f32x3 each
-(matrix-times! (+ m 128) m (+ m 64))                   ; through the
-(gpu-write seen 0 (+ m 128) 16)                        ; second first
+(matrix-look-at! (+ m 1) eye at (f32x3 0.0 1.0 0.0))   ; f32x3 each
+(matrix-times! (+ m 2) m (+ m 1))                      ; through the
+(gpu-write-of seen matrix (+ m 2) 1)                   ; second first
 ;; in the vertex function, of (shader-memory view):
 (matrix-apply view 0 (f32x4 x y z 1.0))                ; its place
 (matrix-apply at v)                                    ; on the CPU
@@ -726,7 +733,7 @@ A sound is worked out, never recorded (`ggg/sound.schwa`). By numbers,
 with the instrument of `ggg/arcade.schwa`:
 
 ```scheme
-(buffer zap (size-of arcade))           ; 96 bytes; what is 0 does nothing
+(buffer zap arcade 1)                   ; 96 bytes; what is 0 does nothing
 (arcade! zap [wave wave-is-saw] [pitch 1400.0] [hold 0.04]
          [release 0.16] [slide -6.0])   ; once, in app-init
 (arcade-play zap)                       ; half as loud as can be, middle
@@ -750,7 +757,7 @@ over so often), `low-pass` with `low-pass-sweep` and `ring`,
 An instrument of your own is a function of the kind `instrument`:
 
 ```scheme
-(func (bell [v i32] [out i32] [frames i32] [rate f32]) -> i32
+(func (bell [v (@ voice)] [out (@ f32)] [frames i32] [rate f32]) -> i32
   ;; writes `frames` floats at `out`, all of them, silence after the
   ;; voice's end; returns whether the voice goes on
   ...)
@@ -758,11 +765,15 @@ An instrument of your own is a function of the kind `instrument`:
 (sound-play-after wait (function instrument bell) numbers loud pan pitch)
 ```
 
-`(voice.numbers v)` is the 96 bytes it was played with, `(voice.state
-v)` 96 bytes of its own, all 0 when `(voice.age v)` is 0; `(voice.age
-v)` is the frames made so far, `(voice.pitch v)` what to multiply its
-pitch by, and `voice-released` in `(voice.flags v)` says it was
-stopped. Shapes take a place in the turn, 0 up to 1, and the turns to
+`(voice.numbers v)` is the 96 bytes it was played with, floats, and
+`(voice.state v)` 96 bytes of its own, all 0 when `(voice.age v)` is
+0: an instrument says what each is by a cast, `((@ arcade)
+(voice.numbers v))`, a layout of its own. `(voice.age v)` is the
+frames made so far, `(voice.pitch v)` what to multiply its pitch by,
+and `voice-released` in `(voice.flags v)` says it was stopped. What it
+plays is given as floats: `((@ f32) (+ songs k))` of a record of a
+layout that is all floats. Shapes take a place in the turn, 0 up to 1,
+and the turns to
 a frame: `(wave-sine p)`, `(wave-triangle p)`, `(wave-saw p dt)`,
 `(wave-square p dt duty)`; `(noise! at)`; a `filter` with
 `filter-tune!`, `filter-low`, `filter-high`. Read `arcade-voice`

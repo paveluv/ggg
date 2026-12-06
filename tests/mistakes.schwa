@@ -157,6 +157,11 @@
 (signature (visitor [node i32]) -> i32)
 (func (v1 [node i32] [more i64]) (nop))
 (func (f) -> i32 (visitor (function visitor v1) 3))
+;;; one written with a number where its kind takes a place
+(layout spot [x f32])
+(signature (visitor [s (@ spot)]) -> i32)
+(func (v1 [s i32]) -> i32 1)
+(func (f) -> i32 (visitor (function visitor v1) ((@ spot) 64)))
 ;;; a tail call of a function that returns another type
 (func (g [x i32]) -> f32 1.0)
 (func (f [x i32]) -> i32 (return_call g x))

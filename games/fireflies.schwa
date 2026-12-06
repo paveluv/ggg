@@ -252,12 +252,9 @@
 ;; a rest of some seconds: by chances that are each cricket's own, from
 ;; its voice's number. It runs where the sound is made, and has nothing
 ;; of the game but its song.
-(func (ff-cricket [v i32] [out i32] [frames i32] [rate f32]) -> i32
-  ;; an instrument is given a voice's address and where its samples go
-  ;; as numbers (ggg/sound.schwa): what each is, is said here
-  (let ([v ((@ voice) v)]
-        [out ((@ f32) out)]
-        [n ((@ ff-song) (voice.numbers v))]
+(func (ff-cricket [v (@ voice)] [out (@ f32)] [frames i32] [rate f32])
+  -> i32
+  (let ([n ((@ ff-song) (voice.numbers v))]
         [s ((@ ff-singer) (voice.state v))]
         [seed (address-of (ff-singer.seed s))]
         [dt (/ (* (ff-song.pitch n) (voice.pitch v)) rate)]

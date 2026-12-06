@@ -91,7 +91,9 @@
 ;; `out`, a float each, every one of them, with silence after the
 ;; voice's end; and returns whether the voice goes on. `rate` is frames
 ;; to a second. It reads the voice, and writes only its state.
-(signature (instrument [v i32] [out i32] [frames i32] [rate f32]) -> i32)
+(signature (instrument [v (@ voice)] [out (@ f32)] [frames i32]
+                       [rate f32])
+  -> i32)
 
 ;;; ---------------------------------------------------------------- records
 ;;; What the game side says, each a record that begins with its size.
@@ -316,9 +318,8 @@
                     [wait (if (< age 0) (min n (- 0 age)) 0)])
                 (set! (voice.age v) (+ age wait))
                 (when (< wait n)
-                  (let ([on (instrument (voice.by v) (i32 v)
-                                        (i32 (+ mono wait)) (- n wait)
-                                        rate)]
+                  (let ([on (instrument (voice.by v) v (+ mono wait)
+                                        (- n wait) rate)]
                         [left (voice.left v)]
                         [right (voice.right v)])
                     (for (i wait n)
@@ -401,7 +402,7 @@
     (while (< done frames)
       (let ([n (min sound-chunk (- frames done))]
             [to (+ out done)])
-        (unless (instrument by (i32 v) (i32 to) n rate)
+        (unless (instrument by v to n rate)
           (set! done (+ done n))
           (memory.fill (+ out done) 0 (shl (- frames done) 2))
           (return))

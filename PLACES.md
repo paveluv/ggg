@@ -138,6 +138,74 @@ On the branch `places`, each step a commit that the suite passes.
   - An element is found by its size as the code runs, a multiply. A
     function that is written out knows the size as the module is
     built, and could shift: not done, and worth measuring.
+- **The sixth ring**, the rest of the stack, is whole but for the
+  flock: `program`, `shell`, `gfx` and `arcade`; the five apps that
+  are not the flock; and the two games with Tailwind's eight
+  libraries. Every file of `ggg/`, `apps/` and `games/` is strict but
+  `apps/boids.schwa` and its model, which the other branch has.
+  Lines written again, of 8,450: 418, one in twenty. Of the console's
+  1,143 they are 76, of Tailwind's 1,996 they are 116, of the sand's
+  1,159 they are 34; Tailwind's four libraries that only draw say
+  `(strict)` and nothing else.
+  - **Its cost**: nothing of the compiler but a refusal said more
+    fully, below, which is 122 bytes. All eight modules are 747,911
+    bytes, 5 more than after the fifth ring, and with that refusal
+    out of the console, which has the compiler in it, they are less:
+    the console's own code is 105 bytes less, Tailwind's 10, and
+    the 2D library's 3 in each module that paints a gradient; the
+    sand is the bytes it was; and in Fireflies six functions shift
+    where they multiplied, the same size. The shaders are what they
+    were.
+  - **What a game writes** now: its rows as `(buffer foes foe 64)`
+    and `(foe-at i)` a place of one; a font as `(buffer big font 1)`
+    and a sound as `(buffer zap arcade 1)`; a record's function
+    taking `[f (@ foe)]`. The products by a record's size are gone
+    from both games, and with them the constant that said a record's
+    bytes.
+  - **What may be none says so**: Tailwind's `foe-new` and `foe!`
+    give an `(@? foe)`, and each of the six places that are handed
+    one names it by `when-some` before setting anything of it, where
+    it tested a number. The great machine is an `(@? foe)`:
+    `(when-some (boss boss) ...)` where its fields are read, and once
+    `(sure boss)`, in a `cond`'s test after `(and boss ...)`, where
+    no form fits.
+  - **Naming a module's variable costs a variable of the function**:
+    `(when-some (boss boss) ...)` of a global copies it, since a call
+    in the body may set it to none; a local is named in place. It is
+    6 bytes at each of two places in Tailwind.
+  - **An instrument takes places.** `instrument`, the sound's
+    signature, is `[v (@ voice)] [out (@ f32)]`, the arcade's and the
+    cricket's being strict: what the fourth ring left. A function
+    written with numbers is refused as one, and the refusal says both
+    now, in both compilers: `bell is not of the kind instrument: it
+    takes (i32 i32 i32 f32) and returns i32, and the kind takes ((@
+    voice) (@ f32) i32 f32) and returns i32`. The shell's hooks that
+    take an address, `app-read` and `app-paste`, wait: tests that are
+    not strict give them bodies (10), and a pasted text is a string
+    (9).
+  - **Where the compiler is called, a place is given as its
+    number**: the console is strict and `schwa/` is not (8), so its
+    texts and its panel's memory cross as `(i32 t)`, and a vector
+    that comes back is cast, in two helpers.
+  - **A vector of the module's own is a static buffer**, `(buffer
+    lines (vec line) 1)`, begun by `vec-begin!`: the console's eight,
+    which were variables holding what `vec-new` gave.
+  - **A group of records in two buffers became one record**
+    (Tailwind's flights: how many are left, whether any got away),
+    where the two were read by one number scaled by hand.
+  - **Floats in `data` that are rows of a record** are read by a
+    layout and a cast, `((@ wave-row) waves-coral)`: seven tables in
+    the two games. `data` can't say a layout; the case is in
+    WISHLIST.md, with the tables of rows.
+  - **How far into a record a field is** has no word: `arcade-set!`
+    takes a difference of two casts (WISHLIST.md).
+  - **A scale left on an add is taken, and wrong.** Once `(buffer
+    names i32 9)` says what it holds, a `(+ names (shl i 2))` that
+    was missed still builds, and reads sixteen bytes a step. One was
+    missed in Beeps, written over two lines, and found only because
+    each module's functions were compared with what they were. Before
+    the eighth ring, which is 22,600 lines of this, the report of 15
+    could list them: a place added a shift, or a product by a size.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -150,8 +218,8 @@ On the branch `places`, each step a commit that the suite passes.
     where its floats go as numbers still: a function that is written
     with numbers is no instrument of places, and is refused; and one
     whose parameters were only given the types would add to its
-    places wrongly, with nothing said. It changes with the arcade and
-    the games that have instruments, in their ring.
+    places wrongly, with nothing said. It changed in the sixth ring,
+    with the arcade and Fireflies.
   - What a string's functions take as bytes is an `(@ u8)` already;
     a string is a number until its ring (10), so `base` has a cast
     wherever it reads one.
@@ -1134,7 +1202,7 @@ The rings:
    `map` are written with it; then `atoms` and `text`, which are made
    of them.
 6. **The rest of the stack, the apps and the games**, strict: `gfx`
-   as the CPU has it, `arcade`, `shell`, `program`; the eight apps;
+   as the CPU has it, `arcade`, `shell`, `program`; the six apps;
    the two games and their libraries. Some 8,500 lines.
 7. **A sum of layouts** (7), in both compilers. Its first family is
    the compiler's forms, six kinds: their getters stop checking the

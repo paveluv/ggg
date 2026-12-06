@@ -295,7 +295,8 @@
   '(func (twice [a i32]) -> i32 (* a 2))
   '(func (through [g op]) -> i32 (op g 3))
   '(func (f) -> i32 (through (function op twice))))
-(check-user "a function of another shape is refused" "is not a" '()
+(check-user "a function of another shape is refused"
+  "is not of the kind op" '()
   '(signature (op [a i32]) -> i32)
   '(func (half [a f32]) -> f32 (* a 0.5))
   '(func (f) -> i32 (function op half)))

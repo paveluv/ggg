@@ -955,8 +955,8 @@ layouts of memory, and macros. A function's body is WAT in folded form:
 
 What is made of numbers alone is worked out as the module is built
 (a constant may be a string too):
-`(/ pi 2)` in a body is one constant, and so is a buffer's size, as in
-`(buffer recs (* rec-most (size-of rec)))`. Whole numbers stay whole,
+`(/ pi 2)` in a body is one constant, and so is how many a buffer
+holds, as in `(buffer recs rec (* 4 most))`. Whole numbers stay whole,
 and one over another is whole if it goes evenly and a float if not.
 
 `(consts 0 kind-box kind-segment kind-polygon)` names whole numbers in
@@ -1728,10 +1728,11 @@ the one before.
 With a matrix of `ggg/matrix.schwa`, that is a scene of three ways:
 
 ```scheme
+(buffer m matrix 3)
 (matrix-perspective! m (/ pi 3.0) (/ w h) 0.1 100.0)
-(matrix-look-at! (+ m 64) eye at (f32x3 0.0 1.0 0.0))
-(matrix-times! (+ m 128) m (+ m 64))
-(gpu-write seen 0 (+ m 128) 16)         ; for the vertex function, which
+(matrix-look-at! (+ m 1) eye at (f32x3 0.0 1.0 0.0))
+(matrix-times! (+ m 2) m (+ m 1))
+(gpu-write-of seen matrix (+ m 2) 1)    ; for the vertex function, which
 (draw-with slabs 2)                     ; says (matrix-apply view 0 at)
 ```
 
@@ -1797,7 +1798,7 @@ instrument. `ggg/sound.schwa` is that, and `ggg/arcade.schwa` is one
 instrument, which is told what to sound like by numbers:
 
 ```scheme
-(buffer coin (size-of arcade))
+(buffer coin arcade 1)
 (arcade! coin [pitch 988.0] [hold 0.04] [release 0.3]
          [jump 5.0] [jump-at 0.07])     ; in app-init
 (arcade-play coin)                      ; where the coin is taken

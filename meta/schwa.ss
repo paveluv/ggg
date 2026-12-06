@@ -5060,10 +5060,16 @@
     (not-for-any! f "its value is not taken")
     (unless (and (equal? (map cdr (fn-params f)) (map cdr (sigdef-params sig)))
                  (equal? (fn-result f) (sigdef-result sig)))
-      (schwa-error "~s is not a ~s: it takes ~a and returns ~a"
-                   (fn-name f) (sigdef-name sig)
-                   (map type-label (map cdr (fn-params f)))
-                   (if (fn-result f) (type-label (fn-result f)) 'nothing)))
+      ;; both are said: one that differs by a place where the other has
+      ;; a number is seen at once
+      (let ([says (lambda (params result)
+                    (format "takes ~a and returns ~a"
+                            (map type-label (map cdr params))
+                            (if result (type-label result) 'nothing)))])
+        (schwa-error "~s is not of the kind ~s: it ~a, and the kind ~a"
+                     (fn-name f) (sigdef-name sig)
+                     (says (fn-params f) (fn-result f))
+                     (says (sigdef-params sig) (sigdef-result sig)))))
     (ref! f)
     (make-node `(i32.const ,(fn-slot! f)) 'i32)))
 
