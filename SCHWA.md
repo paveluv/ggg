@@ -322,6 +322,12 @@ none                                 ; no place
   field may be a place of a layout that its library defines further
   on, so two layouts can name each other. (A field of several of one
   can't: its size is not known yet.)
+- To write a library again with places, ask the compiler what its
+  numbers are used as: `node tools/run.mjs out/schwac.wasm top.schwa
+  out/x.wasm places` says, a line for each, `ggg/vec.schwa: vec-at: v
+  is used as (@ vec)`, of every name that code with no place's type
+  gives to a field's word or to a load. `(word ...)` there is what a
+  field or a function gave.
 - The names are open: `held`, `sure`, `none`, the four that end
   `-some`, `each`. PLACES.md is the design, and says what is built.
 

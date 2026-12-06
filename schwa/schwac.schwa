@@ -3,10 +3,14 @@
 ;;;
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm wgsl
+;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm places
 ;;;
 ;;; The second is for a host whose GPU takes WGSL: the module's shader
 ;;; is written in that, beside its code. With no language named, a
-;;; module has no shader in it.
+;;; module has no shader in it. The third says besides, a line each,
+;;; what each name is used as a place of by code that gives it no
+;;; place's type (expand.schwa): for whoever writes a library again
+;;; with places.
 ;;;
 ;;; It says what it wrote: the module's bytes, and how much memory the
 ;;; module lays out for its data, its buffers and its strings. A mistake
@@ -14,9 +18,9 @@
 
 (module (schwa schwac)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
-          (ggg program)
+          (ggg program) (ggg atoms)
           (schwa fail) (schwa defs) (schwa encode) (schwa build)
-          (schwa shade) (schwa wgsl) (schwa spirv)))
+          (schwa expand) (schwa shade) (schwa wgsl) (schwa spirv)))
 
 ;; Returns a file's name without the directories it is in and without
 ;; what follows its last dot: games/fireflies.schwa is fireflies.
@@ -41,7 +45,9 @@
     (for (i 0 (+ (str-len said) 1))
       (when (or (= i (str-len said)) (= (str-byte said i) #\+))
         (let ([name (str-make 0 (+ (str-bytes said) from) (- i from))])
-          (unless (str=? name "wasm")
+          (when (str=? name "places")
+            (report-places!))
+          (unless (or (str=? name "wasm") (str=? name "places"))
             (unless (shade-target-named name)
               (fail (string-of "schwac writes a shader in "
                                (str (shade-targets)) ", and not in "
@@ -71,7 +77,11 @@
           (fail "the module can't be written"))
         (host-log (string-of (str (arg 0 1)) ": " (int (text-size out))
                              " bytes; " (str (name-of-file (arg 0 0))) ": "
-                             (int laid) " bytes of memory laid out"))))
+                             (int laid) " bytes of memory laid out"))
+        ;; and what was used as a place, if that was asked
+        (when (places-reported)
+          (for (i 0 (atoms-count (places-reported)))
+            (host-log (atom-str (places-reported) i))))))
     0
     (catch (mistake message path line)
       (host-log (mistake-text message path line))

@@ -39,7 +39,8 @@
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
           form-type
           label type-of-name konst-instr attention-word
-          attend-entry! at-thing data-place const-typed))
+          attend-entry! at-thing data-place const-typed
+          report-places! places-reported))
 
 ;; A form's name, for a message.
 (func (name-of [form i32]) -> i32
@@ -1415,6 +1416,57 @@
                         ", and is given " (str (type-name t))))]
       [else at])))
 
+;;; The report of places, which `schwac file out places` says: of each
+;;; name that is used as a place by code that gives it no place's type,
+;;; what it is used as a place of. It is for whoever writes a library
+;;; again with places: most of that is taking what this suggests.
+;;;
+;;;   schwa/defs.schwa: lib-loaded!: l is used as (@ lib)
+;;;   schwa/defs.schwa: lib-label: (lib.name ...) is used as (@ form)
+;;;
+;;; A name is a variable's, a parameter's or a constant's; (word ...) is
+;;; what a field's word or a function gives. Each line is said once.
+
+(var reported i32 0)                    ; the lines, names in a table of
+                                        ; their own; or 0 if none is kept
+(var report-line i32 0)                 ; the line being written, a text
+
+(func (report-places!)
+  (set! reported (atoms-new c-who))
+  (set! report-line (text-new c-who)))
+
+(func (places-reported) -> i32
+  reported)
+
+;; Notes that a form is used as a place of something, where the form's
+;; own type says no place: of a layout's record, or failing a layout of
+;; `what`, as the place's type is written.
+(func (note-place! [form i32] [layout i32] [what i32])
+  (let ([f (if exit-fn exit-fn cur-fn)]
+        [out report-line])
+    (when (and f (or (form-id? form)
+                     (and (= (form-kind form) kind-pair)
+                          (form-id? (form-car form)))))
+      (text-clear! out)
+      (text-str! out (lib.path (fn.body-lib f)))
+      (text-str! out ": ")
+      (text-str! out (atom-str c-atoms (fn.atom f)))
+      (text-str! out ": ")
+      (cond
+        [(form-id? form) (text-str! out (name-of form))]
+        [else
+         (text-byte! out #\()
+         (text-str! out (name-of (form-car form)))
+         (text-str! out " ...)")])
+      (text-str! out " is used as ")
+      (cond
+        [layout
+         (text-str! out "(@ ")
+         (text-str! out (atom-str c-atoms (def.atom layout)))
+         (text-byte! out #\))]
+        [else (text-str! out what)])
+      (drop (atom! reported (text-start out) (text-size out))))))
+
 ;; Returns the one instruction that leaves the address of the record
 ;; that a field's word is given: a place that it is given is of the
 ;; field's layout, and strict code gives it nothing else in the
@@ -2226,6 +2278,8 @@
       (when (and at (nth-type? (node.type at)))
         (set! at (node-of (address-type m)
                           (nth-address at m 0 (instr-name op)))))
+      (when (and at reported (= m 0) (not (counts? (node.type at))))
+        (note-place! (form-car args) 0 (reads-says op)))
       (when at (set! at (memory-at at op m)))
       (let ([(first end) (ex-args-after (instr-name op) at
                                         (if at (form-cdr args) args)
@@ -2530,7 +2584,10 @@
           [p (cond
                [(nth-type? (node.type at))
                 (nth-address at m (field.layout f) who)]
-               [else (record-at at f m who)])])
+               [else
+                (when (and reported (= m 0) (not (at-type? (node.type at))))
+                  (note-place! (form-car args) (field.layout f) 0))
+                (record-at at f m who)])])
       (cond
         [(= (field.load f) -1)
          (when value

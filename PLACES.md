@@ -28,13 +28,16 @@ On the branch `places`, each step a commit that the suite passes.
   - `(strict)` in a header (14), which holds a module's variable to
     its type in its first value too, and a constant that is `none`
     to being none.
-- **Owed of the second ring**: the report (15). `mem-new` (8) waits
+  - the report (15): `schwac file out places` says what each name
+    is used as a place of by code that gives it no place's type,
+    1,559 lines of the compiler itself.
+- **The second ring is whole**, but for `mem-new` (8), which waits
   for the ring that the allocators are written again in.
-- **What it has cost**: the compiler is 464,449 bytes, which were
-  451,391; it builds itself in between 211 and 220 thousandths of a
-  second, which were 212, the runs differing by more than the steps
-  did. Every module is the bytes that it was, but for the console,
-  which has the compiler in it.
+- **What it has cost**: the compiler is 468,548 bytes, which were
+  451,391: 17,157 more, 3.8%. It builds itself in between 211 and 220
+  thousandths of a second, which were 212, the runs differing by more
+  than the steps did. Every module is the bytes that it was, but for
+  the console, which has the compiler in it.
 
 ## What is decided already
 
