@@ -1653,6 +1653,19 @@
 (func (order-through [f one-number]) -> i32
   (one-number f (begin (set! f (function one-number order-times-ten)) 4)))
 
+;; A module's variable that begins as a function's value: the function
+;; is in the module though nothing else names it, and so is one whose
+;; variable nothing reads.
+(func (begun-plus-two [x i32]) -> i32 (+ x 2))
+(func (begun-times-three [x i32]) -> i32 (* x 3))
+(var begun-by one-number (function one-number begun-plus-two))
+(var begun-unread one-number (function one-number begun-times-three))
+
+(test variables-begun-with-functions
+  (check (= (one-number begun-by 5) 7))
+  (set! begun-by (function one-number order-times-ten))
+  (check (= (one-number begun-by 5) 50)))
+
 (test operands-in-order
   (let ([a 3])
     (check (= (min a (local.tee a 9)) 3))

@@ -6855,6 +6855,15 @@
       (schwa-error "nothing is exported to the host: the module is empty"))
     (for-each (lambda (e) (reach! (cdr e))) *exports*)
     (when *start* (reach! *start*))
+    ;; a function in the table is in the module, whoever took its
+    ;; value: a variable's first value may, and that is worked out
+    ;; where the variable is defined, though nothing should reach it.
+    ;; Reaching one may put more in the table.
+    (let loop ([taken 0])
+      (let ([fns (reverse *table-fns*)])
+        (when (< taken (length fns))
+          (reach! (list-ref fns taken))
+          (loop (+ taken 1)))))
     (assign-ids! defs)
     (let* ([by-seq (lambda (seq) (lambda (a b) (< (seq a) (seq b))))]
            ;; the globals that the host gives come first, as their
