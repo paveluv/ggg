@@ -105,6 +105,42 @@
 
 (shader indexed index-cell)
 
+;;; ---------------------------------------------------------------- places
+;;; The same, gone to by places. Each memory says what it holds, and its
+;;; name is the place of the first thing in it: the records are the
+;;; host's `out` again, the words that are only read its `table`, and
+;;; those that are added to its `tally`. A place goes through a function
+;;; and comes back one; a record's first word is its place said to be a
+;;; word's; and no memory is named where a place is read or written.
+
+(shader-memory things thing "out")
+(shader-memory primes i32 8 uniform "table")
+(shader-memory kept i32 16 own)
+(shader-memory sums i32 "tally")
+
+(func (things-on [p (@ thing things)] [n i32]) -> (@ thing things)
+  (+ p n))
+
+(func (reach-cell [x i32] [y i32])
+  (let ([p (+ things x)]
+        [q (things-on p 3)]
+        [w ((@ i32 things) p)]          ; the record's first word
+        [spare (+ kept 3)])
+    (set! (thing.a p)
+          (+ (* 100 (held (+ primes (bit-and x 7)))) (- q p)))
+    (set! (thing.b p) (* 0.5 (f32 x)))
+    (i32.store (+ w 2) (+ (i32.load w) (< p q)))
+    (set! (thing.tag p) (+ x 200))
+    (i32.store spare (+ x 1))
+    (set! (thing.v p)
+          (i32x4 x
+                 (i32.load spare)
+                 (i32 (f32.load offset=4 ((@ f32 things) w)))
+                 (thing.tag p)))
+    (drop (i32.atomic.rmw.add (+ sums (bit-and x 3)) (+ x 1)))))
+
+(shader reached reach-cell)
+
 ;;; ---------------------------------------------------------------- groups
 ;;; Cells in groups of four by four. Each writes its number where its
 ;;; group shares it, and adds one to a word of the group's, atomically;

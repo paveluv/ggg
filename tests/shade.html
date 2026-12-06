@@ -323,6 +323,10 @@ Object.assign(tests, {
     }
     return [];
   },
+  // the same memories, gone to by places: it is to write the same
+  async reached(code, shader) {
+    return tests.indexed(code, shader);
+  },
   // cells in groups of four by four, which share a memory and wait
   async grouped(code, shader) {
     const out = bufferOf(1024);
