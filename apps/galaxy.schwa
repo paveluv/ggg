@@ -8,6 +8,7 @@
 ;;; Space begins the disc again.
 
 (module (apps galaxy)
+  (strict)
   (import (ggg base) (ggg math) (ggg thread) (ggg pool) (ggg gfx)
           (ggg shell)))
 
@@ -40,7 +41,7 @@
 (var steps-ms f64 0.0)                  ; and how long they took together
 (var step-tenths i32 0)                 ; a step's time, in tenths of a ms
 
-(buffer words font-bytes)
+(buffer words font 1)
 
 ;;; ---------------------------------------------------------------- the disc
 

@@ -10,6 +10,7 @@
 
 (library (ggg shell)
   (layer 50)
+  (strict)
   (import (ggg heap) (ggg base) (ggg host) (ggg gfx))
   (export
    screen-w screen-h now log open-app offer-copy given-text
@@ -125,10 +126,10 @@
 
 (var given-text i32 0)
 
-(func (shell-room [n i32]) -> i32
+(func (shell-room [n i32]) -> (@ u8)
   (when given-text
-    (mem-free 0 given-text (str-room (str-len given-text))))
-  (set! given-text (mem-alloc 0 (str-room n)))
+    (mem-free none given-text (str-room (str-len given-text))))
+  (set! given-text (mem-alloc none (str-room n)))
   (set! (str-len given-text) n)
   (str-bytes given-text))
 
@@ -137,7 +138,7 @@
 
 ;; A buffer's words are given as a text is: in the room that was asked.
 (func (shell-read [buffer i32] [at i32] [words i32])
-  (app-read buffer at (str-bytes given-text) words))
+  (app-read buffer at (i32 (str-bytes given-text)) words))
 
 (func (shell-timed [shader i32] [ms f32])
   (app-timed shader ms))

@@ -17,19 +17,20 @@
 ;;;   Space         everything dies away
 
 (module (apps beeps)
+  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg sound)
           (ggg arcade)))
 
 ;;; ---------------------------------------------------------------- the sounds
 
 (const sounds 8)
-(buffer made (* sounds (size-of arcade)))
-(buffer whistle (size-of arcade))
-(buffer hum (size-of arcade))
-(buffer saw (size-of arcade))
+(buffer made arcade sounds)
+(buffer whistle arcade 1)
+(buffer hum arcade 1)
+(buffer saw arcade 1)
 
-(func inline (sound-at [k i32]) -> i32
-  (+ made (* k (size-of arcade))))
+(func inline (sound-at [k i32]) -> (@ arcade)
+  (+ made k))
 
 (data sound-names i32
   "a coin" "a laser" "an explosion" "a jump" "a power-up" "a hit" "a blip"
@@ -96,18 +97,19 @@
 
 (const rate 48000.0)
 (const most-frames 96000)
-(buffer samples (* 4 most-frames))
+(buffer samples f32 most-frames)
 (const columns 480)
-(buffer lows (* 4 columns))             ; of each column of all of it,
-(buffer highs (* 4 columns))            ; its lowest and highest sample
+(buffer lows f32 columns)               ; of each column of all of it,
+(buffer highs f32 columns)              ; its lowest and highest sample
 (var long i32 0)                        ; frames until it is over
 
 (func (picture! [k i32])
   (set! last-played k)
-  (sound-sample! (function instrument arcade-voice) (sound-at k) 1.0
-                 samples most-frames rate)
+  ;; a sound's numbers are the floats that an instrument is given
+  (sound-sample! (function instrument arcade-voice) ((@ f32) (sound-at k))
+                 1.0 samples most-frames rate)
   (let ([n most-frames])
-    (while (and (> n 1) (= (f32.load (+ samples (shl (- n 1) 2))) 0.0))
+    (while (and (> n 1) (= (f32.load (+ samples (- n 1))) 0.0))
       (dec! n))
     (set! long n))
   (for (c 0 columns)
@@ -116,11 +118,11 @@
           [low 0.0]
           [high 0.0])
       (for (i from to)
-        (let ([x (f32.load (+ samples (shl i 2)))])
+        (let ([x (f32.load (+ samples i))])
           (set! low (min low x))
           (set! high (max high x))))
-      (f32.store (+ lows (shl c 2)) low)
-      (f32.store (+ highs (shl c 2)) high))))
+      (f32.store (+ lows c) low)
+      (f32.store (+ highs c) high))))
 
 ;;; ---------------------------------------------------------------- the checks
 ;;; To be made by hand: what to do, what is then to be heard, and what
@@ -181,9 +183,9 @@
 
 ;;; ---------------------------------------------------------------- drawing
 
-(buffer big font-bytes)
-(buffer text font-bytes)
-(buffer small font-bytes)
+(buffer big font 1)
+(buffer text font 1)
+(buffer small font 1)
 
 (const face "sans-serif")
 (const ink (rgb #xf4f0ff))
@@ -205,8 +207,8 @@
           [half (- (/ h 2.0) 26.0)]
           [step (/ (- w 16.0) (f32 columns))])
       (for (c 0 columns)
-        (let ([low (f32.load (+ lows (shl c 2)))]
-              [high (f32.load (+ highs (shl c 2)))])
+        (let ([low (f32.load (+ lows c))]
+              [high (f32.load (+ highs c))])
           (fill-box (+ x 8.0 (* (f32 c) step)) (- mid (* high half))
                     (max 1.0 step) (max 1.0 (* (- high low) half)) lit))))))
 
@@ -218,8 +220,8 @@
           [half (- (/ h 2.0) 26.0)]
           [step (/ (- w 16.0) 480.0)])
       (for (i 0 480)
-        (let ([a (f32.load (+ samples (shl (* 2 i) 2)))]
-              [b (f32.load (+ samples (shl (+ (* 2 i) 2) 2)))])
+        (let ([a (f32.load (+ samples (* 2 i)))]
+              [b (f32.load (+ samples (+ (* 2 i) 2)))])
           (draw-line (+ x 8.0 (* (f32 i) step)) (- mid (* a half))
                      (+ x 8.0 (* (f32 (+ i 1)) step)) (- mid (* b half))
                      lit 1.5))))))
@@ -245,8 +247,7 @@
     (drop (draw-text left 100.0
                      (if (>= last-played 0)
                          (string-of "The picture is of "
-                                    (str (i32.load (+ sound-names
-                                                      (shl last-played 2))))
+                                    (str (i32.load (+ sound-names last-played)))
                                     ", "
                                     (int (/ (* long 1000) 48000))
                                     " thousandths of a second long")
@@ -262,12 +263,12 @@ button: a whistle. E: an engine. Space: quiet.")
     (drop (draw-text (+ left 16.0) (+ under 12.0)
                      (string-of "Check " (int (+ shown 1)) " of "
                                 (int checks) ". "
-                                (str (i32.load (+ check-do (shl shown 2)))))
+                                (str (i32.load (+ check-do shown))))
                      ink text))
     (drop (draw-text (+ left 16.0) (+ under 42.0)
-                     (i32.load (+ check-hear (shl shown 2))) lit text))
+                     (i32.load (+ check-hear shown)) lit text))
     (drop (draw-text (+ left 16.0) (+ under 68.0)
-                     (i32.load (+ check-see (shl shown 2))) dim text))
+                     (i32.load (+ check-see shown)) dim text))
     (drop (draw-text (+ left 16.0) (+ under 96.0)
                      "Return: the next check. Backspace: the one before."
                      (alpha dim 0.7) small))))

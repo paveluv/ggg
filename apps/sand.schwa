@@ -49,6 +49,7 @@
 ;;; made again when the box is.
 
 (module (apps sand)
+  (strict)
   (import (ggg base) (ggg math) (ggg gpu) (ggg shader) (ggg matrix)
           (ggg gfx) (ggg shell)))
 
@@ -786,18 +787,19 @@ as a texture."
 
 ;; What a check says: what to do, and the two lines of what is seen.
 (func (check-lines [k i32]) -> (i32 i32 i32)
-  (values (i32.load (+ check-do (shl k 2)))
+  (values (i32.load (+ check-do k))
           (if (< k 8)
-              (i32.load (+ check-see (shl k 2)))
-              (i32.load (+ check-rest (shl (shl (- k 8) 1) 2))))
+              (i32.load (+ check-see k))
+              (i32.load (+ check-rest (shl (- k 8) 1))))
           (if (< k 8)
-              (i32.load (+ check-see-more (shl k 2)))
-              (i32.load (+ check-rest (shl (+ (shl (- k 8) 1) 1) 2))))))
+              (i32.load (+ check-see-more k))
+              (i32.load (+ check-rest (+ (shl (- k 8) 1) 1))))))
 
-(buffer rule-here (size-of rule))
-(buffer room-for (* 24 24 4))           ; a cube's corners, and more
-(buffer look (* 2 (size-of matrix)))
-(buffer words font-bytes)
+(buffer rule-here rule 1)
+(buffer room-for u8 (* 24 24 4))        ; a cube's corners, and more:
+                                        ; bytes, as what each wants
+(buffer look matrix 2)
+(buffer words font 1)
 
 ;; The cube that every cell is drawn as: for each of its six sides,
 ;; four corners, each a place and the way the side faces; and six
@@ -810,27 +812,28 @@ as a texture."
           [second (rem (+ (shr face 1) 1) 3)]
           [third (rem (+ (shr face 1) 2) 3)])
       (for (k 0 4)
-        (let ([corner (+ room-for (* 24 (+ (* 4 face) k)))])
+        ;; a corner is six floats: where it is, and which way it faces
+        (let ([corner ((@ f32) (+ room-for (* 24 (+ (* 4 face) k))))])
           (memory.fill corner 0 24)
-          (f32.store (+ corner (shl axis 2)) (* 0.5 way))
-          (f32.store (+ corner (shl second 2))
+          (f32.store (+ corner axis) (* 0.5 way))
+          (f32.store (+ corner second)
                      (* way (if (bit-and k 1) 0.5 -0.5)))
-          (f32.store (+ corner (shl third 2)) (if (bit-and k 2) 0.5 -0.5))
-          (f32.store (+ corner 12 (shl axis 2)) way)))))
+          (f32.store (+ corner third) (if (bit-and k 2) 0.5 -0.5))
+          (f32.store (+ corner 3 axis) way)))))
   (let ([corners (gpu-buffer (* 24 6))])
-    (gpu-write corners 0 room-for (* 24 6))
+    (gpu-write-of corners f32 room-for (* 24 6))
     (gpu-bind-to "corners" corners))
   (for (face 0 6)
-    (let ([six (+ room-for (* 24 face))]
+    (let ([six ((@ i32) (+ room-for (* 24 face)))]
           [first (* 4 face)])
       (i32.store six first)
+      (i32.store (+ six 1) (+ first 1))
+      (i32.store (+ six 2) (+ first 2))
+      (i32.store (+ six 3) (+ first 2))
       (i32.store (+ six 4) (+ first 1))
-      (i32.store (+ six 8) (+ first 2))
-      (i32.store (+ six 12) (+ first 2))
-      (i32.store (+ six 16) (+ first 1))
-      (i32.store (+ six 20) (+ first 3))))
+      (i32.store (+ six 5) (+ first 3))))
   (set! numbers-in (gpu-buffer 36))
-  (gpu-write numbers-in 0 room-for 36))
+  (gpu-write-of numbers-in i32 room-for 36))
 
 ;; The boards of the table: a texture of streaks, painted here.
 (func (grain!)
@@ -840,13 +843,13 @@ as a texture."
       (for (x 0 24)
         (let ([v (i32 (* 255.0 (+ 0.52 (* 0.2 row)
                                   (* 0.1 (random-in 0.0 1.0)))))])
-          (i32.store (+ room-for (shl (+ x (* 24 y)) 2))
+          (i32.store (+ ((@ i32) room-for) (+ x (* 24 y)))
                      (bit-or (i32 (* 1.0 (f32 v)))
                              (shl (i32 (* 0.78 (f32 v))) 8)
                              (shl (i32 (* 0.55 (f32 v))) 16)
                              (shl 255 24)))))))
   (let ([wood (gpu-texture-of "rgba8unorm" 24 24 1 4 1 0)])
-    (gpu-paint wood 0 0 room-for (* 24 24 4) 24 24)
+    (gpu-paint wood 0 0 (i32 room-for) (* 24 24 4) 24 24)
     (gpu-mips wood)
     (gpu-bind grain wood)))
 
@@ -971,13 +974,13 @@ as a texture."
         [across (* (- (/ (* 2.0 at-x) w) 1.0) reach (/ w h))]
         [up (* (- 1.0 (/ (* 2.0 at-y) h)) reach)])
     (matrix-perspective! look (/ pi 4.0) (/ w h) (/ long 64.0) (* 16.0 long))
-    (matrix-look-at! (+ look 64) eye middle (f32x3 0.0 1.0 0.0))
-    (matrix-times! (rule.see rule-here) look (+ look 64))
+    (matrix-look-at! (+ look 1) eye middle (f32x3 0.0 1.0 0.0))
+    (matrix-times! (rule.see rule-here) look (+ look 1))
     ;; the sun sees all of the box, and far as big as near
     (matrix-flat! look (* 1.9 long) 1.0 (/ long 64.0) (* 4.0 long))
-    (matrix-look-at! (+ look 64) (+ middle (* sun (* 2.0 long))) middle
+    (matrix-look-at! (+ look 1) (+ middle (* sun (* 2.0 long))) middle
                      (f32x3 0.0 1.0 0.0))
-    (matrix-times! (rule.sun rule-here) look (+ look 64))
+    (matrix-times! (rule.sun rule-here) look (+ look 1))
     (set! (rule.eye rule-here) (f32x4 eye 1.0))
     (set! (rule.ray rule-here)
           (f32x4 (unit3 (+ ahead (* right across) (* over up))) 0.0))
@@ -1016,9 +1019,9 @@ as a texture."
   ;; the cells that are seen, counted from none: a draw is told 36
   ;; corners' numbers for each of them
   (memory.fill room-for 0 32)
-  (i32.store room-for 36)
-  (gpu-write draws-in 0 room-for 5)
-  (gpu-write tally-in 0 (+ room-for 4) 7)
+  (i32.store ((@ i32) room-for) 36)
+  (gpu-write-of draws-in i32 room-for 5)
+  (gpu-write-of tally-in i32 (+ room-for 4) 7)
   (gpu-compute-deep listing side side side 0.0 0.0 0.0 0.0)
   (gpu-compute capping 1 1 0.0 0.0 0.0 0.0)
   (when (>= (- clock read-at) 0.3)
@@ -1108,10 +1111,12 @@ takes."]))
 ;; What the tally said: how many cells hold each thing.
 (impl (app-read [id i32] [at i32] [from i32] [n i32])
   (when (= id tally-in)
-    (set! has-sand (i32.load (+ from (shl sand 2))))
-    (set! has-water (i32.load (+ from (shl water 2))))
-    (set! has-leaf (i32.load (+ from (shl leaf 2))))
-    (set! has-cubes (i32.load from))))
+    ;; the words that came, by where the shell says they are
+    (let ([from ((@ i32) from)])
+      (set! has-sand (^ (+ from sand)))
+      (set! has-water (^ (+ from water)))
+      (set! has-leaf (^ (+ from leaf)))
+      (set! has-cubes (^ from)))))
 
 (impl (app-timed [shader i32] [ms f32])
   (when (= shader falling) (set! took ms)))

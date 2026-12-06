@@ -5,6 +5,7 @@
 
 (library (ggg program)
   (layer 50)
+  (strict)
   (import (ggg heap) (ggg base) (ggg host))
   (export main arg-count arg))
 
@@ -20,7 +21,7 @@
 
 ;; Returns argument i, from 0, as a string in memory that `who` gives
 ;; (heap.schwa).
-(func (arg [who i32] [i i32]) -> i32
+(func (arg [who (@? arena)] [i i32]) -> i32
   (let ([n (args-size i)]
         [s (mem-alloc who (str-room n))])
     (set! (str-len s) n)

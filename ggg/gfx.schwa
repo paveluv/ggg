@@ -12,6 +12,7 @@
 
 (library (ggg gfx)
   (layer 40)
+  (strict)
   (import (ggg base) (ggg math) (ggg gpu))
   (export
    ;; paints
@@ -22,7 +23,7 @@
    draw-line pen-to line-to poly-begin poly-point poly-fill
    with-translation
    ;; text
-   font-bytes font-init! text-width draw-text draw-text-centered
+   font font-bytes font-init! text-width draw-text draw-text-centered
    draw-chars font-height
    ;; frames, for the shell; and the screen's scale, for an app that
    ;; has a thing for each device pixel, as a grid that a shader fills
@@ -71,21 +72,21 @@
 ;; start each frame. A frame that draws more than fits loses what it
 ;; draws last.
 (const rec-most 32768)
-(buffer recs (* rec-most (size-of rec)))
-(const recs-end (+ recs (* rec-most (size-of rec))))
-(var rec-top i32 recs)                  ; where the next record goes
+(buffer recs rec rec-most)
+(const recs-end (+ recs rec-most))
+(var rec-top (@ rec) recs)              ; where the next record goes
 
 ;; The extras: 32-bit words that records point into, for what doesn't
 ;; fit a record (a gradient's stops, a polygon's points).
 (const extra-most 65536)
 (static-assert (<= extra-most 16777216)
   "a place in the extras is given to the shader as an f32")
-(buffer extras (* 4 extra-most))
+(buffer extras i32 extra-most)
 (var extra-top i32 0)                   ; in words
 
 (func (extra! [word i32])
   (when (< extra-top extra-most)
-    (i32.store (+ extras (shl extra-top 2)) word)
+    (i32.store (+ extras extra-top) word)
     (inc! extra-top)))
 
 (func (extra-f32! [x f32])
@@ -157,7 +158,7 @@
 (func (rec! [kind i32] [p paint] [x0 f32] [y0 f32] [x1 f32] [y1 f32]
             [a f32] [b f32])
   (let ([r rec-top])
-    (when (<u r recs-end)
+    (when (< r recs-end)
       (set! (rec.head r) (bit-or kind (shl (i32 (shr-u p 32)) 4)))
       (set! (rec.paint r) (i32 p))
       (set! (rec.x0 r) x0)
@@ -166,7 +167,7 @@
       (set! (rec.y1 r) y1)
       (set! (rec.a r) a)
       (set! (rec.b r) b)
-      (set! rec-top (+ r (size-of rec))))))
+      (set! rec-top (+ r 1)))))
 
 ;; Fills a box. Its edges are put on whole device pixels, so that they
 ;; are crisp at any scale.
@@ -254,11 +255,12 @@
 
 (const grad-head-words (shr (size-of grad-head) 2))
 
-;; Begins a row, and returns where it is, or 0 if the extras have no
+;; Begins a row, and returns where it is, or none if the extras have no
 ;; room for it: its paint is then no color at all.
-(func (grad-begin [kind i32] [x0 f32] [y0 f32] [x1 f32] [y1 f32]) -> i32
-  (when (> (+ extra-top grad-head-words) extra-most) (return 0))
-  (let ([row (+ extras (shl extra-top 2))])
+(func (grad-begin [kind i32] [x0 f32] [y0 f32] [x1 f32] [y1 f32])
+  -> (@? grad-head)
+  (when (> (+ extra-top grad-head-words) extra-most) (return none))
+  (let ([row ((@ grad-head) (+ extras extra-top))])
     (set! (grad-head.kind row) kind)
     (set! (grad-head.x0 row) x0)
     (set! (grad-head.y0 row) y0)
@@ -270,16 +272,19 @@
 
 ;; A color that the extras have no room for is left out, and not
 ;; counted.
-(func (grad-color [row i32] [c paint])
-  (when (and row (< extra-top extra-most))
-    (extra! (i32 c))
-    (inc! (grad-head.colors row))))
+(func (grad-color [row (@? grad-head)] [c paint])
+  (when-some (row row)
+    (when (< extra-top extra-most)
+      (extra! (i32 c))
+      (inc! (grad-head.colors row)))))
 
-;; Returns the paint that a row is.
-(func (grad-paint [row i32]) -> paint
-  (if row
-      (bit-or (shl paint-gradient 32) (i64-u (shr-u (- row extras) 2)))
-      0))
+;; Returns the paint that a row is: by which word of the extras it
+;; begins at.
+(func (grad-paint [row (@? grad-head)]) -> paint
+  (if-some (row row)
+    (then (bit-or (shl paint-gradient 32)
+                  (i64-u (- ((@ i32) row) extras))))
+    (else 0)))
 
 ;; (linear-gradient x0 y0 x1 y1 color ...) is a paint that spreads the
 ;; colors from (x0, y0) to (x1, y1); (radial-gradient cx cy r color ...)
@@ -355,10 +360,10 @@
 ;; What the host writes for a font (host.schwa, font-load).
 (layout font-metrics
   [ascent f32] [descent f32]
-  [glyphs (bytes (* glyph-count (size-of glyph)))])
+  [glyphs glyph glyph-count])
 
 ;; A font: what was asked for, and what the host made of it. An app
-;; keeps one in a static buffer of font-bytes bytes.
+;; keeps one in a static buffer, (buffer big font 1).
 (layout font
   [family i32] [px f32] [weight i32]
   [metrics font-metrics])
@@ -368,40 +373,40 @@
 ;; The fonts made so far, to load again when the scale changes. More
 ;; than font-most of them is a mistake in the program, and traps.
 (const font-most 16)
-(buffer font-table (* 4 font-most))
+(buffer font-table (@ font) font-most)
 (var font-count i32 0)
 
-(func (font-known? [f i32]) -> i32
+(func (font-known? [f (@ font)]) -> i32
   (for (i 0 font-count)
-    (when (= (i32.load (+ font-table (shl i 2))) f) (return 1)))
+    (when (= (^ (+ font-table i)) f) (return 1)))
   0)
 
-(func (font-rasterize! [f i32])
+(func (font-rasterize! [f (@ font)])
   (font-load (font.family f) (dev (font.px f)) (font.weight f)
-             (font.metrics f)))
+             (i32 (font.metrics f))))
 
 ;; Makes the font at f: a family by its CSS name, px logical pixels
 ;; high, of a CSS weight.
-(func (font-init! [f i32] [family i32] [px f32] [weight i32])
+(func (font-init! [f (@ font)] [family i32] [px f32] [weight i32])
   (set! (font.family f) family)
   (set! (font.px f) px)
   (set! (font.weight f) weight)
   ;; noted once, however often it is made again
   (unless (font-known? f)
     (when (= font-count font-most) (unreachable))
-    (i32.store (+ font-table (shl font-count 2)) f)
+    (set! (^ (+ font-table font-count)) f)
     (inc! font-count))
   (font-rasterize! f))
 
 ;; Returns the glyph of byte c in the metrics at m.
-(func (glyph-of [m i32] [c i32]) -> i32
+(func (glyph-of [m (@ font-metrics)] [c i32]) -> (@ glyph)
   (let ([k (- c glyph-first)])
     (when (>=u k glyph-count)
       (set! k (- #\? glyph-first)))
-    (+ (font-metrics.glyphs m) (* k (size-of glyph)))))
+    (+ (font-metrics.glyphs m) k)))
 
 ;; Returns the width of string s in font f.
-(func (text-width [s i32] [f i32]) -> f32
+(func (text-width [s i32] [f (@ font)]) -> f32
   (let ([m (font.metrics f)]
         [w 0.0])
     (for (i 0 (str-len s))
@@ -409,14 +414,15 @@
     (/ w gfx-scale)))
 
 ;; Returns how high a line of font f is: its letters' rise and fall.
-(func (font-height [f i32]) -> f32
+(func (font-height [f (@ font)]) -> f32
   (let ([m (font.metrics f)])
     (/ (+ (font-metrics.ascent m) (font-metrics.descent m)) gfx-scale)))
 
 ;; Draws the n bytes at `bytes` from x, their line's top at y, and
 ;; returns where they end. Each glyph sits on whole device pixels, as
 ;; it was drawn into the atlas.
-(func (draw-chars [x f32] [y f32] [bytes i32] [n i32] [p paint] [f i32])
+(func (draw-chars [x f32] [y f32] [bytes (@ u8)] [n i32] [p paint]
+                  [f (@ font)])
   -> f32
   (let ([m (font.metrics f)]
         [pen (dev-x x)]
@@ -433,11 +439,12 @@
 
 ;; Draws string s from x, its line's top at y, and returns where it
 ;; ends.
-(func (draw-text [x f32] [y f32] [s i32] [p paint] [f i32]) -> f32
+(func (draw-text [x f32] [y f32] [s i32] [p paint] [f (@ font)]) -> f32
   (draw-chars x y (str-span s) p f))
 
 ;; Draws string s centered on cx, its line's top at y.
-(func (draw-text-centered [cx f32] [y f32] [s i32] [p paint] [f i32])
+(func (draw-text-centered [cx f32] [y f32] [s i32] [p paint]
+                          [f (@ font)])
   (drop (draw-text (- cx (/ (text-width s f) 2.0)) y s p f)))
 
 ;;; ---------------------------------------------------------------- frames
@@ -448,7 +455,7 @@
     (set! gfx-scale scale)
     (font-reset)
     (for (i 0 font-count)
-      (font-rasterize! (i32.load (+ font-table (shl i 2)))))))
+      (font-rasterize! (^ (+ font-table i))))))
 
 ;; Begins a frame: what is drawn from here on is the frame.
 (func (gfx-begin)
@@ -459,7 +466,7 @@
 
 ;; Returns how many records the frame has so far.
 (func (gfx-record-count) -> i32
-  (/u (- rec-top recs) (size-of rec)))
+  (/u (- (i32 rec-top) (i32 recs)) (size-of rec)))
 
 ;; Draws with a shader of the app's own that draws, by its number:
 ;; `count` rectangles, each placed and colored by the shader's two
@@ -481,7 +488,8 @@
 
 ;; Sends the frame to the screen, over a screen cleared to a color.
 (func (gfx-present [clear paint])
-  (gpu-submit rec-shader recs (gfx-record-count) extras extra-top
+  (gpu-submit rec-shader (i32 recs) (gfx-record-count) (i32 extras)
+              extra-top
               (i32 clear)))
 
 ;;; ---------------------------------------------------------------- shader

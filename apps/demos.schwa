@@ -6,6 +6,7 @@
 ;;; back here.
 
 (module (apps demos)
+  (strict)
   (import (ggg base) (ggg gfx) (ggg shell)))
 
 ;;; ---------------------------------------------------------------- the demos
@@ -46,8 +47,9 @@
 
 (const demo-count (/ (size-of demos) (size-of demo)))
 
-(func inline (demo-at [i i32]) -> i32
-  (+ demos (* i (size-of demo))))
+;; The data is strings, four to a demo: demo i is its record.
+(func inline (demo-at [i i32]) -> (@ demo)
+  (+ ((@ demo) demos) i))
 
 ;;; ---------------------------------------------------------------- the page
 
@@ -58,15 +60,15 @@
 
 ;; How lit each card is, from 0 to 1: the chosen one's goes to 1 and the
 ;; others' to 0, a little each frame.
-(buffer lit (* 4 demo-count))
+(buffer lit f32 demo-count)
 
 ;; A place: it is read, and set.
-(macro (card-lit i) (f32.load (+ lit (shl i 2))))
+(macro (card-lit i) (^ (+ lit i)))
 
-(buffer big font-bytes)
-(buffer names font-bytes)
-(buffer small font-bytes)
-(buffer tiny font-bytes)
+(buffer big font 1)
+(buffer names font 1)
+(buffer small font 1)
+(buffer tiny font 1)
 
 (const face "sans-serif")
 

@@ -14,6 +14,7 @@
 
 (library (ggg arcade)
   (layer 40)
+  (strict)
   (import (ggg base) (ggg math) (ggg sound))
   (export arcade arcade! arcade-set! arcade-voice arcade-play
           arcade-play-at arcade-play-after
@@ -45,7 +46,7 @@
   [low-pass-sweep f32]                  ; dulled; it rises so many octaves
   [ring f32]                            ; a second, and rings, 0 to 1
   [high-pass f32]                       ; what is below this is thinned
-  [spare (bytes 24)])
+  [spare u8 24])
 
 (static-assert (= (size-of arcade) sound-numbers-bytes)
   "a sound is as many numbers as a voice is begun with")
@@ -55,9 +56,14 @@
   (begin (set! (arcade.<field> at) value) ...))
 
 ;; (arcade-set! voice field value) changes a field of a sound as it
-;; is heard, by its voice's number.
+;; is heard, by its voice's number. Which of a sound's numbers a field
+;; is, is how many floats into the record it is: asked of a record that
+;; is nowhere, of which nothing is read.
 (macro (arcade-set! id field value)
-  (sound-set id (shr (address-of (arcade.<field> 0)) 2) value))
+  (sound-set id
+             (- ((@ f32) (address-of (arcade.<field> ((@ arcade) 16))))
+                ((@ f32) 16))
+             value))
 
 ;; What a voice of it keeps: where it is, and how far what moves has
 ;; moved from the sound's numbers. The numbers themselves are read as
@@ -83,8 +89,12 @@
 
 ;; The instrument: a voice's next samples (ggg/sound.schwa).
 (func (arcade-voice [v i32] [out i32] [frames i32] [rate f32]) -> i32
-  (let ([n (voice.numbers v)]
-        [s (voice.state v)]
+  ;; an instrument is given a voice's address and where its samples go
+  ;; as numbers (ggg/sound.schwa): what each is, is said here
+  (let ([v ((@ voice) v)]
+        [out ((@ f32) out)]
+        [n ((@ arcade) (voice.numbers v))]
+        [s ((@ arcade-state) (voice.state v))]
         [per (/ 1.0 rate)]
         [age (voice.age v)]
         [wave (i32 (arcade.wave n))]
@@ -176,7 +186,7 @@
               (set! cutoff (+ cutoff (* cutoff low-step))))
             (when high?
               (set! x (filter-high (arcade-state.high s) x)))
-            (f32.store (+ out (shl made 2)) (* x level))
+            (f32.store (+ out made) (* x level))
             ;; and on by a frame
             (set! phase (+ phase dt))
             (when (>= phase 1.0)
@@ -192,7 +202,7 @@
             (inc! age)
             (inc! made)))))
     ;; silence after its end
-    (memory.fill (+ out (shl made 2)) 0 (shl (- frames made) 2))
+    (memory.fill (+ out made) 0 (shl (- frames made) 2))
     (set! (arcade-state.phase s) phase)
     (set! (arcade-state.bend s) bend)
     (set! (arcade-state.slide s) slide)
@@ -207,18 +217,21 @@
 
 ;; Plays a sound, half as loud as a wave can be, in the middle. Returns
 ;; the voice's number (sound-set, sound-stop).
-(func (arcade-play [sound i32]) -> i32
-  (sound-play (function instrument arcade-voice) sound 0.5 0.0 1.0))
+(func (arcade-play [sound (@ arcade)]) -> i32
+  (sound-play (function instrument arcade-voice) ((@ f32) sound) 0.5 0.0
+              1.0))
 
 ;; Plays a sound so loud, at a place from -1, the left, to 1, and at so
 ;; many times its pitch.
-(func (arcade-play-at [sound i32] [loud f32] [pan f32] [pitch f32]) -> i32
-  (sound-play (function instrument arcade-voice) sound loud pan pitch))
+(func (arcade-play-at [sound (@ arcade)] [loud f32] [pan f32] [pitch f32])
+  -> i32
+  (sound-play (function instrument arcade-voice) ((@ f32) sound) loud pan
+              pitch))
 
 ;; And so many seconds from now: notes that are said together, each
 ;; with its own wait, follow one another to the frame.
-(func (arcade-play-after [wait f32] [sound i32] [loud f32] [pan f32]
-                         [pitch f32])
+(func (arcade-play-after [wait f32] [sound (@ arcade)] [loud f32]
+                         [pan f32] [pitch f32])
   -> i32
-  (sound-play-after wait (function instrument arcade-voice) sound loud
-                    pan pitch))
+  (sound-play-after wait (function instrument arcade-voice) ((@ f32) sound)
+                    loud pan pitch))
