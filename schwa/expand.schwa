@@ -5778,7 +5778,7 @@
             [keep (if (simple? f) -1 (local-named! who t))]
             [since set-clock]
             [call (instr-with (if tail op-return_call_ref op-call_ref)
-                              (i64-u r))]
+                              (i64-u (i32 r)))]
             [(first last) (ex-args who
                                    (form-cdr (form-cdr (form-cdr form)))
                                    (sig.param-types s) (sig.params s)

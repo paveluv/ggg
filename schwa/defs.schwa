@@ -13,6 +13,7 @@
 
 (library (schwa defs)
   (layer 20)
+  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words))
   (export
@@ -217,7 +218,11 @@
   [var i32])                            ; the atom of a name that stands
                                         ; for a type not yet said; or 0
 
-(var c-nths i32 0)                      ; every such record, a vector
+(var c-nths (@? (vec i32)) none)        ; every such record, a vector
+
+;; The record that an index's type or a place's is the address of, with
+;; its low bits off.
+(macro (what-of t) ((@ nth-what) (bit-and t -8)))
 
 ;; Whether a type is an index's or a place's: a number that says what
 ;; it counts, or what is at it.
@@ -225,22 +230,22 @@
   (and (>u t #x1ff) (= (bit-and t 7) 4)))
 
 (func (nth-type? [t i32]) -> i32
-  (and (counts? t) (= (nth-what.how (bit-and t -8)) 0)))
+  (and (counts? t) (= (nth-what.how (what-of t)) 0)))
 
 (func (at-type? [t i32]) -> i32
-  (and (counts? t) (!= (nth-what.how (bit-and t -8)) 0)))
+  (and (counts? t) (!= (nth-what.how (what-of t)) 0)))
 
 (func (at-maybe? [t i32]) -> i32
-  (and (counts? t) (= (nth-what.how (bit-and t -8)) 2)))
+  (and (counts? t) (= (nth-what.how (what-of t)) 2)))
 
 (func inline (nth-layout [t i32]) -> i32
-  (nth-what.layout (bit-and t -8)))
+  (nth-what.layout (what-of t)))
 
 (func inline (nth-word [t i32]) -> i32
-  (nth-what.word (bit-and t -8)))
+  (nth-what.word (what-of t)))
 
 (func inline (nth-size [t i32]) -> i32
-  (nth-what.size (bit-and t -8)))
+  (nth-what.size (what-of t)))
 
 ;;; A layout may take types: (layout (vec T) [data (@? T)] ...) names
 ;;; them in its head, and (vec shot) is that layout of shots. A function
@@ -254,33 +259,39 @@
 ;; A row of types, or of names: how many, and then a word each. A row of
 ;; types is the one of its kind.
 (layout any-row [count i32])
-(var c-rows i32 0)                      ; every row of types, a vector
+(var c-rows (@? (vec i32)) none)        ; every row of types, a vector
 
-(func (types-row [types i32] [count i32]) -> i32
-  (for (i 0 (vec-count c-rows))
-    (let ([r (vec-i32 c-rows i)])
-      (when (and (= (any-row.count r) count)
-                 (same-types? (+ r 4) types count))
+;; Word i of a row that begins with its count, of types or of names;
+;; and where its words begin. A row is known by its address, a number,
+;; as a type is.
+(macro (row-word r i) (i32.load offset=4 (+ ((@ i32) r) i)))
+(macro (row-words r) (+ ((@ i32) r) 1))
+
+(func (types-row [types (@ i32)] [count i32]) -> i32
+  (for (i 0 (vec-count (sure c-rows)))
+    (let ([r (vec-i32 (sure c-rows) i)])
+      (when (and (= (any-row.count ((@ any-row) r)) count)
+                 (same-types? (row-words r) types count))
         (return r))))
   (let ([r (mem-alloc c-who (+ 4 (shl count 2)))])
-    (set! (any-row.count r) count)
-    (memory.copy (+ r 4) types (shl count 2))
-    (vec-push-i32! c-rows r)
+    (set! (any-row.count ((@ any-row) r)) count)
+    (memory.copy (row-words r) types (shl count 2))
+    (vec-push-i32! (sure c-rows) r)
     r))
 
 ;; Returns the one type that says these of what it counts or is at.
 (func (counted-any [layout i32] [word i32] [size i32] [how i32] [of i32]
                    [memory i32] [args i32] [var i32])
   -> i32
-  (for (i 0 (vec-count c-nths))
-    (let ([n (vec-i32 c-nths i)])
+  (for (i 0 (vec-count (sure c-nths)))
+    (let ([n ((@ nth-what) (vec-i32 (sure c-nths) i))])
       (when (and (= (nth-what.layout n) layout) (= (nth-what.word n) word)
                  (= (nth-what.size n) size) (= (nth-what.how n) how)
                  (= (nth-what.of n) of) (= (nth-what.memory n) memory)
                  (= (nth-what.args n) args) (= (nth-what.var n) var))
-        (return (bit-or n 4)))))
-  (let ([n (mem-alloc c-who (size-of nth-what))])
-    (when (bit-and n 7) (unreachable))
+        (return (bit-or (i32 n) 4)))))
+  (let ([n (mem-new c-who nth-what)])
+    (when (bit-and (i32 n) 7) (unreachable))
     (set! (nth-what.layout n) layout)
     (set! (nth-what.word n) word)
     (set! (nth-what.size n) size)
@@ -289,8 +300,8 @@
     (set! (nth-what.memory n) memory)
     (set! (nth-what.args n) args)
     (set! (nth-what.var n) var)
-    (vec-push-i32! c-nths n)
-    (bit-or n 4)))
+    (vec-push-i32! (sure c-nths) (i32 n))
+    (bit-or (i32 n) 4)))
 
 (func (counted-of [layout i32] [word i32] [size i32] [how i32] [of i32]
                   [memory i32])
@@ -300,7 +311,7 @@
 ;; Returns the type of a place of what `thing` is a place of, which is
 ;; `how` it is said to be, in a memory or in the module's own.
 (func (at-like [thing i32] [how i32] [memory i32]) -> i32
-  (let ([n (bit-and thing -8)])
+  (let ([n (what-of thing)])
     (counted-any (nth-what.layout n) (nth-what.word n) (nth-what.size n) how
                  (nth-what.of n) memory (nth-what.args n) (nth-what.var n))))
 
@@ -313,10 +324,10 @@
   (counted-any layout 0 0 (if maybe 2 1) 0 0 args 0))
 
 (func (at-args [t i32]) -> i32
-  (nth-what.args (bit-and t -8)))
+  (nth-what.args (what-of t)))
 
 (func (at-var [t i32]) -> i32
-  (nth-what.var (bit-and t -8)))
+  (nth-what.var (what-of t)))
 
 ;; Returns the type of an index of a layout's records, or of what a
 ;; word names where the layout is 0.
@@ -333,10 +344,10 @@
 ;; Returns the type of a place of what t is a place of, that can't be
 ;; none; and that may be.
 (func (at-sure [t i32]) -> i32
-  (at-like t 1 (nth-what.memory (bit-and t -8))))
+  (at-like t 1 (nth-what.memory (what-of t))))
 
 (func (at-or-none [t i32]) -> i32
-  (at-like t 2 (nth-what.memory (bit-and t -8))))
+  (at-like t 2 (nth-what.memory (what-of t))))
 
 ;; Returns the type of a place of what t is a place of, in a memory:
 ;; (@ bird flock). A place there is never none.
@@ -346,38 +357,39 @@
 ;; The memory that a place is in, if that is not the module's own; or
 ;; 0.
 (func (at-memory [t i32]) -> i32
-  (nth-what.memory (bit-and t -8)))
+  (nth-what.memory (what-of t)))
 
 ;; The names of types that are in scope and not known: those of the
 ;; layout being defined, or of the function whose code is being made. A
 ;; row of atoms, or 0. And those that are known, each with the thing it
 ;; is, where a call is being written out: a list.
-(var any-names i32 0)
-(var any-env i32 0)
-(layout any-bound [next i32] [name i32] [thing i32])
+(layout any-bound [next (@? any-bound)] [name i32] [thing i32])
+(var any-names (@? any-row) none)
+(var any-env (@? any-bound) none)
 
-(func (any-names! [row i32])
+(func (any-names! [row (@? any-row)])
   (set! any-names row))
 
-(func (any-env! [env i32])
+(func (any-env! [env (@? any-bound)])
   (set! any-env env))
 
 (func (any-named? [atom i32]) -> i32
-  (when any-names
-    (for (i 0 (any-row.count any-names))
-      (when (= (i32.load (+ any-names 4 (shl i 2))) atom) (return 1))))
+  (when-some (names any-names)
+    (for (i 0 (any-row.count names))
+      (when (= (row-word names i) atom) (return 1))))
   0)
 
 ;; Returns the thing that a name stands for in a list of those that are
 ;; known, or 0.
-(func (any-bound-of [env i32] [name i32]) -> i32
-  (while env
-    (when (= (any-bound.name env) name) (return (any-bound.thing env)))
-    (set! env (any-bound.next env)))
+(func (any-bound-of [env (@? any-bound)] [name i32]) -> i32
+  (while-some (bound env)
+    (when (= (any-bound.name bound) name) (return (any-bound.thing bound)))
+    (set! env (any-bound.next bound)))
   0)
 
 (func (any-not-known [atom i32]) -> never
-  (oops (string-of (str (atom-str c-atoms atom)) " is any type here, and "
+  (oops (string-of (str (atom-str (sure c-atoms) atom))
+                   " is any type here, and "
                    "nothing is known of it: a function knows what it is "
                    "where it is written out (func inline)")))
 
@@ -386,15 +398,15 @@
 (func (names-any? [t i32] [atom i32]) -> i32
   (cond
     [(several? t)
-     (for (i 0 (several.count t))
-       (when (names-any? (i32.load (+ t 4 (shl i 2))) atom) (return 1)))
+     (for (i 0 (several.count ((@ several) t)))
+       (when (names-any? (row-word t i) atom) (return 1)))
      0]
     [(not (at-type? t)) 0]
     [(at-var t) (or (= atom 0) (= (at-var t) atom))]
     [(at-args t)
      (let ([args (at-args t)])
-       (for (i 0 (any-row.count args))
-         (when (names-any? (i32.load (+ args 4 (shl i 2))) atom)
+       (for (i 0 (any-row.count ((@ any-row) args)))
+         (when (names-any? (row-word args i) atom)
            (return 1))))
      0]
     [(at-inner t) (names-any? (at-inner t) atom)]
@@ -410,19 +422,19 @@
 (func (any-missed! [atom i32])
   (set! any-missed atom))
 
-(func (subst-any [t i32] [env i32]) -> i32
+(func (subst-any [t i32] [env (@? any-bound)]) -> i32
   (cond
     [(several? t)
-     (let ([count (several.count t)]
-           [types (mem-alloc c-who (shl count 2))])
+     (let ([count (several.count ((@ several) t))]
+           [types ((@ i32) (mem-alloc c-who (shl count 2)))])
        (for (i 0 count)
-         (i32.store (+ types (shl i 2))
-                    (subst-any (i32.load (+ t 4 (shl i 2))) env)))
+         (set! (^ (+ types i))
+                    (subst-any (row-word t i) env)))
        (several-of types count))]
     [(not (at-type? t)) t]
     [(at-var t)
      (let ([thing (any-bound-of env (at-var t))]
-           [n (bit-and t -8)])
+           [n (what-of t)])
        (cond
          [thing (at-like thing (nth-what.how n) (nth-what.memory n))]
          [else
@@ -430,38 +442,38 @@
           t]))]
     [(at-args t)
      (let ([args (at-args t)]
-           [n (bit-and t -8)]
-           [count (any-row.count args)]
-           [types (mem-alloc c-who (shl count 2))])
+           [n (what-of t)]
+           [count (any-row.count ((@ any-row) args))]
+           [types ((@ i32) (mem-alloc c-who (shl count 2)))])
        (for (i 0 count)
-         (i32.store (+ types (shl i 2))
-                    (subst-any (i32.load (+ args 4 (shl i 2))) env)))
+         (set! (^ (+ types i))
+                    (subst-any (row-word args i) env)))
        (counted-any (nth-what.layout n) 0 0 (nth-what.how n) 0
                     (nth-what.memory n) (types-row types count) 0))]
     [(at-inner t)
-     (let ([n (bit-and t -8)])
+     (let ([n (what-of t)])
        (counted-any 0 0 4 (nth-what.how n) (subst-any (at-inner t) env)
                     (nth-what.memory n) 0 0))]
     [else t]))
 
 ;; How many bytes what a place is of takes.
 (func (at-size [t i32]) -> i32
-  (let ([n (bit-and t -8)])
+  (let ([n (what-of t)])
     (when (nth-what.var n) (any-not-known (nth-what.var n)))
     (if (nth-what.layout n)
-        (layout-def.size (nth-what.layout n))
+        (layout-def.size ((@ layout-def) (nth-what.layout n)))
         (nth-what.size n))))
 
 ;; Of a place of a place, the type of the place that is kept there; or
 ;; 0.
 (func (at-inner [t i32]) -> i32
-  (nth-what.of (bit-and t -8)))
+  (nth-what.of (what-of t)))
 
 ;; Whether two places' types are of the same thing in the same memory,
 ;; whether or not either may be none.
 (func (same-at? [a i32] [b i32]) -> i32
-  (let ([m (bit-and a -8)]
-        [n (bit-and b -8)])
+  (let ([m (what-of a)]
+        [n (what-of b)])
     (and (= (nth-what.layout m) (nth-what.layout n))
          (= (nth-what.word m) (nth-what.word n))
          (= (nth-what.size m) (nth-what.size n))
@@ -476,7 +488,7 @@
 ;; WebAssembly's is its address.
 (func (at-words? [t i32]) -> i32
   (let ([m (at-memory t)])
-    (and m (memdef.gpu m) (= (bit-and (at-size t) 3) 0))))
+    (and m (memdef.gpu ((@ memdef) m)) (= (bit-and (at-size t) 3) 0))))
 
 ;; How far one thing moves a place: so many of what the place is kept
 ;; as the number of, bytes or words.
@@ -554,7 +566,7 @@
 ;; every other type's number.
 (layout several [count i32])
 
-(var c-severals i32 0)                  ; every such type, a vector
+(var c-severals (@? (vec i32)) none)    ; every such type, a vector
 
 (func inline (several? [t i32]) -> i32
   (and (>u t #x1ff) (= (bit-and t 7) 0)))
@@ -564,9 +576,9 @@
   (or (value-type? t) (several? t)))
 
 ;; Whether two rows of n types are the same.
-(func (same-types? [a i32] [b i32] [n i32]) -> i32
+(func (same-types? [a (@ i32)] [b (@ i32)] [n i32]) -> i32
   (for (i 0 n)
-    (unless (= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
+    (unless (= (^ (+ a i)) (^ (+ b i)))
       (return 0)))
   1)
 
@@ -577,8 +589,9 @@
   (cond
     [(= a b) 1]
     [(and (several? a) (several? b))
-     (and (= (several.count a) (several.count b))
-          (types-fit? (+ a 4) (+ b 4) (several.count a)))]
+     (and (= (several.count ((@ several) a)) (several.count ((@ several) b)))
+          (types-fit? (row-words a) (row-words b)
+                      (several.count ((@ several) a))))]
     [(or (and (= a t-v128) (lanes-type? b))
          (and (= b t-v128) (lanes-type? a)))
      1]
@@ -597,10 +610,9 @@
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
 
 ;; The same of two rows of n types.
-(func (types-fit? [a i32] [b i32] [n i32]) -> i32
+(func (types-fit? [a (@ i32)] [b (@ i32)] [n i32]) -> i32
   (for (i 0 n)
-    (unless (type-fits? (i32.load (+ a (shl i 2)))
-                        (i32.load (+ b (shl i 2))))
+    (unless (type-fits? (^ (+ a i)) (^ (+ b i)))
       (return 0)))
   1)
 
@@ -611,14 +623,14 @@
   (cond
     [(= a b) a]
     [(and (several? a) (several? b)
-          (= (several.count a) (several.count b)))
-     (let ([n (several.count a)]
-           [types (mem-alloc c-who (shl (several.count a) 2))])
+          (= (several.count ((@ several) a)) (several.count ((@ several) b))))
+     (let ([n (several.count ((@ several) a))]
+           [types ((@ i32) (mem-alloc c-who (shl n 2)))])
        (for (i 0 n)
-         (let ([t (unify-types (i32.load (+ a 4 (shl i 2)))
-                               (i32.load (+ b 4 (shl i 2))))])
+         (let ([t (unify-types (row-word a i)
+                               (row-word b i))])
            (unless t (return 0))
-           (i32.store (+ types (shl i 2)) t)))
+           (set! (^ (+ types i)) t)))
        (several-of types n))]
     [(and (= a t-v128) (lanes-type? b)) b]
     [(and (= b t-v128) (lanes-type? a)) a]
@@ -645,54 +657,58 @@
 
 ;; Returns the type that a row of types is together: no value of none,
 ;; a type of one, and of more the type of those several.
-(func (several-of [types i32] [count i32]) -> i32
+(func (several-of [types (@ i32)] [count i32]) -> i32
   (when (= count 0) (return t-void))
-  (when (= count 1) (return (i32.load types)))
-  (for (i 0 (vec-count c-severals))
-    (let ([s (vec-i32 c-severals i)])
-      (when (and (= (several.count s) count)
-                 (same-types? (+ s 4) types count))
+  (when (= count 1) (return (^ types)))
+  (for (i 0 (vec-count (sure c-severals)))
+    (let ([s (vec-i32 (sure c-severals) i)])
+      (when (and (= (several.count ((@ several) s)) count)
+                 (same-types? (row-words s) types count))
         (return s))))
   (let ([s (mem-alloc c-who (+ 4 (shl count 2)))])
-    (set! (several.count s) count)
-    (memory.copy (+ s 4) types (shl count 2))
-    (vec-push-i32! c-severals s)
+    (set! (several.count ((@ several) s)) count)
+    (memory.copy (row-words s) types (shl count 2))
+    (vec-push-i32! (sure c-severals) s)
     s))
 
 ;; Each type by itself, a word for every number that a type is.
-(buffer one-type (* 4 128))
+(buffer one-type i32 128)
 
 ;; Returns the value types of a type, a word each, and how many: none of
 ;; what has no value, one of a value, and each of several.
 (func (type-words [t i32]) -> (i32 i32)
   (cond
-    [(several? t) (values (+ t 4) (several.count t))]
+    [(several? t)
+     (values (i32 (row-words t)) (several.count ((@ several) t)))]
     [(and (value-type? t) (<u t 128))
-     (i32.store (+ one-type (shl t 2)) t)
-     (values (+ one-type (shl t 2)) 1)]
+     (set! (^ (+ one-type t)) t)
+     (values (i32 (+ one-type t)) 1)]
     [(value-type? t)
-     (let ([one (mem-alloc c-who 4)])
-       (i32.store one t)
-       (values one 1))]
+     (let ([one (mem-new c-who i32)])
+       (set! (^ one) t)
+       (values (i32 one) 1))]
     [else (values 0 0)]))
 
 ;; What a place is of, as a message says it.
 (func (thing-name [t i32]) -> i32
   (cond
     [(at-inner t) (type-name (at-inner t))]
-    [(at-var t) (atom-str c-atoms (at-var t))]
+    [(at-var t) (atom-str (sure c-atoms) (at-var t))]
     [(at-args t)
-     (let ([out (text-new c-who)]
+     (let ([out (text-of c-who)]
            [args (at-args t)])
        (text-byte! out #\()
-       (text-str! out (atom-str c-atoms (def.atom (nth-layout t))))
-       (for (i 0 (any-row.count args))
+       (text-str! out
+                  (atom-str (sure c-atoms)
+                            (def.atom ((@ def) (nth-layout t)))))
+       (for (i 0 (any-row.count ((@ any-row) args)))
          (text-byte! out 32)
-         (text-str! out (thing-name (i32.load (+ args 4 (shl i 2))))))
+         (text-str! out (thing-name (row-word args i))))
        (text-byte! out #\))
        (text->str c-who out))]
-    [(nth-layout t) (atom-str c-atoms (def.atom (nth-layout t)))]
-    [else (atom-str c-atoms (nth-word t))]))
+    [(nth-layout t)
+     (atom-str (sure c-atoms) (def.atom ((@ def) (nth-layout t))))]
+    [else (atom-str (sure c-atoms) (nth-word t))]))
 
 ;; Returns a type as a message says it.
 (func (type-name [t i32]) -> i32
@@ -729,25 +745,25 @@
     [else
      (cond
        [(several? t)
-        (let ([out (text-new c-who)])
-          (for (i 0 (several.count t))
+        (let ([out (text-of c-who)])
+          (for (i 0 (several.count ((@ several) t)))
             (text-byte! out (if i 32 #\())
-            (text-str! out (type-name (i32.load (+ t 4 (shl i 2))))))
+            (text-str! out (type-name (row-word t i))))
           (text-byte! out #\))
           (text->str c-who out))]
        ;; a struct or an array by its name; one that can't be none, and
        ;; a signature's functions, as they are written
        [(ref-type? t)
-        (let ([out (text-new c-who)]
-              [d (ref-def t)])
+        (let ([out (text-of c-who)]
+              [d ((@? def) (ref-def t))])
           (cond
-            [(and d (not (nonnull? t)) (!= (def.kind d) def-sigref))
-             (text-str! out (atom-str c-atoms (def.atom d)))]
+            [(and d (not (nonnull? t)) (!= (def.kind (sure d)) def-sigref))
+             (text-str! out (atom-str (sure c-atoms) (def.atom (sure d))))]
             [else
              (text-str! out (if (nonnull? t) "(ref " "(ref null "))
              (text-str! out
                         (if d
-                            (atom-str c-atoms (def.atom d))
+                            (atom-str (sure c-atoms) (def.atom (sure d)))
                             (type-name (nullable-of t))))
              (text-byte! out #\))])
           (text->str c-who out))]
@@ -759,7 +775,8 @@
                    (str (thing-name t))
                    (str (if (at-memory t) " " ""))
                    (str (if (at-memory t)
-                            (atom-str c-atoms (def.atom (at-memory t)))
+                            (atom-str (sure c-atoms)
+                                      (def.atom ((@ def) (at-memory t))))
                             ""))
                    ")")]
        [else "a number"])]))
@@ -768,27 +785,30 @@
 ;;; One program is compiled at a time, in memory that one arena gives:
 ;;; the arena is freed, and all of it goes.
 
-(var c-who i32 0)                       ; the arena
-(var c-atoms i32 0)                     ; the names
-(var c-forms i32 0)                     ; where forms are made
+;; What the host is given: by what name, a string, and which definition.
+(layout export-entry [name i32] [def i32])
+
+;; Data that is placed: where, how many bytes, and the bytes.
+(layout segment [at i32] [size i32] [bytes i32])
+
+(var c-who (@? arena) none)             ; the arena
+(var c-atoms (@? atoms) none)           ; the names
+(var c-forms (@? forms) none)           ; where forms are made
 (var c-path i32 0)                      ; the file being read, a string
 (var c-seq i32 0)                       ; counts the definitions
 (var c-serial i32 0)                    ; counts the uses of macros
-(var c-loaded i32 0)                    ; the libraries in the order they
+(var c-loaded (@? (vec i32)) none)      ; the libraries in the order they
                                         ; finished loading, schwa's own
                                         ; macros aside: each after the
                                         ; ones it imports
-(var c-exports i32 0)                   ; what the host is given: a
+(var c-exports (@? (vec export-entry)) none) ; what the host is given: a
                                         ; vector of export-entry
-(var c-segments i32 0)                  ; the data that is placed: a
+(var c-segments (@? (vec segment)) none) ; the data that is placed: a
                                         ; vector of segment
-(var c-strings i32 0)                   ; the strings that code names, as
+(var c-strings (@? atoms) none)         ; the strings that code names, as
                                         ; atoms of their own
-(var c-string-places i32 0)             ; and where each is, a vector of
+(var c-string-places (@? (vec i32)) none) ; and where each is, a vector of
                                         ; addresses by the string's atom
-
-;; What the host is given: by what name, a string, and which definition.
-(layout export-entry [name i32] [def i32])
 
 (func (next-seq!) -> i32
   (inc! c-seq)
@@ -799,43 +819,44 @@
   c-serial)
 
 ;; Begins a compilation, in memory that an arena gives.
-(func (compiler-new! [who i32] [atoms i32] [forms i32])
+(func (compiler-new! [who (@? arena)] [atoms (@ atoms)] [forms (@ forms)])
   (set! c-who who)
   (set! c-atoms atoms)
   (set! c-forms forms)
   (set! c-path 0)
   (set! c-seq 0)
   (set! c-serial 0)
-  (set! cur-fn 0)
+  (set! cur-fn none)
   (set! cur-line 0)
-  (set! c-lib 0)
-  (set! code-lib 0)
-  (set! c-libs (vec-new who 4))
-  (set! cur-forms (vec-new who 4))
-  (set! cur-uses 0)
-  (set! c-session-defs 0)
+  (set! c-lib none)
+  (set! code-lib none)
+  (set! c-libs ((@? (vec i32)) (vec-new who 4)))
+  (set! cur-forms ((@? (vec i32)) (vec-new who 4)))
+  (set! cur-uses none)
+  (set! c-session-defs none)
   (set! c-rerun 0)
-  (set! c-loaded (vec-new who 4))
-  (set! c-prelude (map-new who))
-  (set! c-table-fns (vec-new who 4))
+  (set! c-loaded ((@? (vec i32)) (vec-new who 4)))
+  (set! c-prelude ((@? (map i32)) (map-new who)))
+  (set! c-table-fns ((@? (vec i32)) (vec-new who 4)))
   (set! table-used 0)
-  (set! c-severals (vec-new who 4))
-  (set! c-nths (vec-new who 4))
-  (set! c-rows (vec-new who 4))
-  (set! any-names 0)
-  (set! any-env 0)
-  (set! c-promised (vec-new who 4))
-  (set! c-held (vec-new who (size-of held-range)))
-  (set! c-sigrefs (vec-new who 4))
+  (set! c-severals ((@? (vec i32)) (vec-new who 4)))
+  (set! c-nths ((@? (vec i32)) (vec-new who 4)))
+  (set! c-rows ((@? (vec i32)) (vec-new who 4)))
+  (set! any-names none)
+  (set! any-env none)
+  (set! c-promised ((@? (vec i32)) (vec-new who 4)))
+  (set! c-held ((@? (vec held-range)) (vec-new who (size-of held-range))))
+  (set! c-sigrefs ((@? (vec i32)) (vec-new who 4)))
   (set! shared-pages 0)
   (set! interruptible 0)
-  (set! shaders (vec-new who (size-of named-shader)))
+  (set! shaders ((@? (vec named-shader)) (vec-new who (size-of named-shader))))
   (set! own-memory-given 0)
   (set! start-fn 0)
-  (set! c-exports (vec-new who (size-of export-entry)))
-  (set! c-segments (vec-new who (size-of segment)))
+  (set! c-exports
+        ((@? (vec export-entry)) (vec-new who (size-of export-entry))))
+  (set! c-segments ((@? (vec segment)) (vec-new who (size-of segment))))
   (set! c-strings (atoms-new who))
-  (set! c-string-places (vec-new who 4))
+  (set! c-string-places ((@? (vec i32)) (vec-new who 4)))
   (set! static-top 16)
   (set! lazy-ok 0))
 
@@ -847,9 +868,6 @@
 ;;; memory. Address 0 stays unused, to mean none.
 
 (var static-top i32 16)
-
-;; Data that is placed: where, how many bytes, and the bytes.
-(layout segment [at i32] [size i32] [bytes i32])
 
 ;; Whether memory may be placed now: while a function is expanded, and
 ;; not while definitions are read.
@@ -884,7 +902,7 @@
 ;; Places `size` bytes in memory, and returns their address.
 (func (static-data! [bytes i32] [size i32] [align i32]) -> i32
   (let ([at (static-alloc! size align)]
-        [s (vec-push! c-segments)])
+        [s (vec-push! (sure c-segments))])
     (set! (segment.at s) at)
     (set! (segment.size s) size)
     (set! (segment.bytes s) bytes)
@@ -893,13 +911,13 @@
 ;; Returns where a string is in memory, placing it if no string of the
 ;; same bytes was placed before: its length, as a u32, and its UTF-8.
 (func (intern-string! [s i32]) -> i32
-  (let ([atom (atom! c-strings (str-span s))])
-    (while (<= (vec-count c-string-places) atom)
-      (vec-push-i32! c-string-places 0))
-    (when (= (vec-i32 c-string-places atom) 0)
-      (set! (vec-i32 c-string-places atom)
+  (let ([atom (atom! (sure c-strings) (str-span s))])
+    (while (<= (vec-count (sure c-string-places)) atom)
+      (vec-push-i32! (sure c-string-places) 0))
+    (when (= (vec-i32 (sure c-string-places) atom) 0)
+      (set! (vec-i32 (sure c-string-places) atom)
             (static-data! s (str-room (str-len s)) 4)))
-    (vec-i32 c-string-places atom)))
+    (vec-i32 (sure c-string-places) atom)))
 
 ;;; ---------------------------------------------------------------- libraries
 ;;; A library is a file's definitions and what it lets others see of
@@ -910,14 +928,14 @@
   [name i32]                            ; as (ggg gfx), a form
   [path i32]                            ; its file, a string
   [layer i32]                           ; a number, or -1 for none
-  [defs i32]                            ; what it defines: a map, a
+  [defs (@ (map i32))]                  ; what it defines: a map, a
                                         ; name's atom -> its definition
-  [scope i32]                           ; what its code can name: its own
+  [scope (@ (map i32))]                 ; what its code can name: its own
                                         ; and its imports'
-  [exports i32]                         ; what it gives
-  [more (bytes vec-bytes)]              ; the names that its definitions
+  [exports (@ (map i32))]               ; what it gives
+  [more (vec i32)]                      ; the names that its definitions
                                         ; said to export, forms
-  [internals (bytes vec-bytes)]         ; the libraries it sees the
+  [internals (vec i32)]                 ; the libraries it sees the
                                         ; inside of
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
@@ -925,59 +943,58 @@
   [strict i32])                         ; to its code a number is no
                                         ; place: its header's (strict)
 
-(var c-lib i32 0)                       ; the library being loaded
-(var c-libs i32 0)                      ; all of them, a vector
-(var c-prelude i32 0)                   ; what every library can name
+(var c-lib (@? lib) none)               ; the library being loaded
+(var c-libs (@? (vec i32)) none)        ; all of them, a vector
+(var c-prelude (@? (map i32)) none)     ; what every library can name
                                         ; unasked: atom -> definition
 
-(func (lib-new [name i32] [path i32] [module i32]) -> i32
-  (let ([l (mem-alloc c-who (size-of lib))])
+(func (lib-new [name i32] [path i32] [module i32]) -> (@ lib)
+  (let ([l (mem-new c-who lib)])
     (set! (lib.name l) name)
     (set! (lib.path l) path)
     (set! (lib.layer l) -1)
-    (set! (lib.defs l) (map-new c-who))
-    (set! (lib.scope l) (map-new c-who))
-    (set! (lib.exports l) (map-new c-who))
+    (set! (lib.defs l) ((@ (map i32)) (map-new c-who)))
+    (set! (lib.scope l) ((@ (map i32)) (map-new c-who)))
+    (set! (lib.exports l) ((@ (map i32)) (map-new c-who)))
     (vec-init! (lib.more l) c-who 4)
     (vec-init! (lib.internals l) c-who 4)
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.pieced l) 0)
     (set! (lib.strict l) 0)
-    (vec-push-i32! c-libs l)
+    (vec-push-i32! (sure c-libs) (i32 l))
     l))
 
 ;; Notes that a library has finished loading.
-(func (lib-loaded! [l i32])
+(func (lib-loaded! [l (@ lib)])
   (set! (lib.ready l) 1)
-  (vec-push-i32! c-loaded l))
+  (vec-push-i32! (sure c-loaded) (i32 l)))
 
 ;; Says which library is being loaded.
-(func (in-lib! [l i32])
+(func (in-lib! [l (@? lib)])
   (set! c-lib l)
-  (set! c-path (if l (lib.path l) 0)))
+  (set! c-path (if l (lib.path (sure l)) 0)))
 
 ;; Returns a library as a message says it: its name, or schwa for none.
-(func (lib-label [l i32]) -> i32
+(func (lib-label [l (@? lib)]) -> i32
   (if l
-      (let ([out (text-new c-who)])
-        (form-dump! c-forms out (lib.name l))
+      (let ([out (text-of c-who)])
+        (form-dump! (sure c-forms) out ((@? form) (lib.name (sure l))))
         (text->str c-who out))
       "schwa"))
 
 ;;; ---------------------------------------------------------------- defs
 
-;; (def-record name [field type] ...) is a layout of a kind of
-;; definition: the fields that every definition begins with, and then
-;; its own.
-(macro (def-record name [field type] ...)
-  (layout name
+;; What every definition begins with. A definition is a record of one
+;; of seventeen layouts, each of which begins so, and its kind says
+;; which: the sum-layout below the last of them.
+(layout def
     [index i32]                         ; its number in the module
     [kind i32]
     [atom i32]                          ; its name
     [seq i32]                           ; its place among the definitions
     [line i32]                          ; where it was defined
-    [lib i32]                           ; and in which library
+    [lib (@? lib)]                      ; and in which library
     [home i32]                          ; in a session, the library whose
                                         ; piece it is in, as its label,
                                         ; a string; else 0
@@ -989,10 +1006,12 @@
     [built i32]
     [changed i32]
     [uses i32]
-    [unit i32]
-    [field type] ...))
+    [unit i32])
 
-(def-record def)
+;; (def-record name [field type] ...) is the layout of a kind of
+;; definition: what every definition begins with, and then its own.
+(macro (def-record name [field type] ...)
+  (layout name (sub def) [field type] ...))
 
 (consts 1 def-fn def-const def-field def-layout def-macro def-global
         def-sig def-tag def-alias def-table def-elems def-struct def-array
@@ -1000,8 +1019,8 @@
 
 ;; Returns a new definition of a kind, in the library being loaded: a
 ;; record of `size` bytes, all zeros but for what every one has.
-(func (def-new [size i32] [kind i32] [atom i32] [line i32]) -> i32
-  (let ([d (mem-alloc c-who size)])
+(func (def-new [size i32] [kind i32] [atom i32] [line i32]) -> (@ def)
+  (let ([d ((@ def) (mem-alloc c-who size))])
     (memory.fill d 0 size)
     (set! (def.kind d) kind)
     (set! (def.atom d) atom)
@@ -1022,11 +1041,13 @@
 ;; define: `lib` stays the library that declared it, whose name it is,
 ;; and `body-lib` is the library whose code its body is. A function that
 ;; the host gives has no body, and the two names it is imported by.
+(layout fn-local [name i32] [type i32] [sets i32])
+
 (def-record fn
   [params i32] [param-names i32] [param-types i32]
   [result i32]
   [body i32]
-  [body-lib i32]
+  [body-lib (@? lib)]
   [hook i32]                            ; declared, and not filled yet
   [empty i32]                           ; it has no body: a hook with no
                                         ; default, until it is filled
@@ -1039,13 +1060,13 @@
                                         ; stale from then
   [expanded i32]
   [code i32]
-  [locals (bytes vec-bytes)]            ; three words each: name, type,
+  [locals (vec fn-local)]               ; three words each: name, type,
                                         ; and how many instructions set
                                         ; it, 2 standing for more
   [param-sets i32]                      ; the same count for each
                                         ; parameter, a word each, of the
                                         ; code as it was last made
-  [refs (bytes vec-bytes)]              ; the definitions it names
+  [refs (vec i32)]                      ; the definitions it names
   [anys i32]                            ; the types that it is written
                                         ; for any of, the names of its
                                         ; (any T ...): a row of atoms;
@@ -1080,8 +1101,9 @@
 
 (func (fn-new [atom i32] [line i32] [params i32] [names i32] [types i32]
               [result i32] [body i32])
-  -> i32
-  (let ([f (def-new (size-of fn) def-fn atom line)])
+  -> (@ fn)
+  (let ([f (sure-is fn
+                    (def-new (size-of fn) def-fn atom line))])
     (set! (fn.params f) params)
     (set! (fn.param-names f) names)
     (set! (fn.param-types f) types)
@@ -1121,8 +1143,9 @@
                                         ; it holds, or what is made of
                                         ; one; -1 of none; or 0
 
-(func (konst-new [atom i32] [line i32] [state i32]) -> i32
-  (let ([k (def-new (size-of konst) def-const atom line)])
+(func (konst-new [atom i32] [line i32] [state i32]) -> (@ konst)
+  (let ([k (sure-is konst
+                    (def-new (size-of konst) def-const atom line))])
     (set! (konst.state k) state)
     (set! (konst.born k) state)
     (set! (konst.what k) what-whole)
@@ -1142,8 +1165,9 @@
 
 (func (field-new [atom i32] [line i32] [offset i32] [load i32] [store i32]
                  [type i32] [layout i32] [gives i32])
-  -> i32
-  (let ([f (def-new (size-of field) def-field atom line)])
+  -> (@ field)
+  (let ([f (sure-is field
+                    (def-new (size-of field) def-field atom line))])
     (set! (field.layout f) layout)
     (set! (field.offset f) offset)
     (set! (field.load f) load)
@@ -1165,10 +1189,10 @@
 ;; of them, is held to being within it.
 (layout held-range [start i32] [bytes i32] [type i32] [atom i32])
 
-(var c-held i32 0)                      ; a vector of them
+(var c-held (@? (vec held-range)) none) ; a vector of them
 
 (func (held-note! [start i32] [bytes i32] [type i32] [atom i32])
-  (let ([r (vec-push! c-held)])
+  (let ([r (vec-push! (sure c-held))])
     (set! (held-range.start r) start)
     (set! (held-range.bytes r) bytes)
     (set! (held-range.type r) type)
@@ -1177,56 +1201,22 @@
 ;; Returns the buffer or data of things of a place's type that an
 ;; address is in, or failing that the one that it is just past the
 ;; last of; or 0.
-(func (held-of [address i32] [type i32]) -> i32
-  (let ([past 0])
-    (for (i 0 (vec-count c-held))
-      (let ([r (vec-at c-held i)]
+(func (held-of [address i32] [type i32]) -> (@? held-range)
+  (let ([past (@? held-range) none])
+    (for (i 0 (vec-count (sure c-held)))
+      (let ([r (vec-at (sure c-held) i)]
             [end (+ (held-range.start r) (held-range.bytes r))])
         (when (same-at? (held-range.type r) type)
           (when (and (>=u address (held-range.start r)) (<u address end))
             (return r))
-          (when (and (= address end) (= past 0))
+          (when (and (= address end) (= past none))
             (set! past r)))))
     past))
-
-;; The layouts that a field has named a place of ahead of their own
-;; definitions, (@ later) before (layout later ...): each a definition
-;; with no fields yet, which its layout then fills. So two layouts may
-;; name each other. One that its library never defines is a mistake,
-;; said when the library has been read.
-(var c-promised i32 0)
-
-;; Returns the layout that the library being loaded has promised by a
-;; name, or 0; and has it promised no longer, if `take`. With no name,
-;; the first that the library has promised, of any name.
-(func (promised-layout [atom i32] [take i32]) -> i32
-  (for (i 0 (vec-count c-promised))
-    (let ([l (vec-i32 c-promised i)])
-      (when (and l (= (def.lib l) c-lib)
-                 (or (= atom 0) (= (def.atom l) atom)))
-        (when take (set! (vec-i32 c-promised i) 0))
-        (return l))))
-  0)
-
-;; Whether a layout is promised still, and has no fields.
-(func (layout-promised? [l i32]) -> i32
-  (for (i 0 (vec-count c-promised))
-    (when (= (vec-i32 c-promised i) l) (return 1)))
-  0)
-
-;; Returns the layout that a name is promised to be, in the library
-;; being loaded: a new one, unless it was promised before.
-(func (promise-layout! [atom i32]) -> i32
-  (let ([l (promised-layout atom 0)])
-    (when (= l 0)
-      (set! l (layout-new atom cur-line))
-      (vec-push-i32! c-promised l))
-    l))
 
 ;; A layout: a record in memory, of so many bytes, at a multiple of so
 ;; many where it is a field of another; and the names of its fields'
 ;; operators, atoms, which go where its own name does.
-(def-record layout-def [size i32] [names (bytes vec-bytes)] [align i32]
+(def-record layout-def [size i32] [names (vec i32)] [align i32]
   [takes i32]                           ; the names in its head, of one
                                         ; that takes types: a row of
                                         ; atoms; or 0
@@ -1235,33 +1225,70 @@
   ;; (sum-layout (def d) (def.kind d) [def-fn fn] ...) says which
   ;; layouts a def is, and by what number each is told. The layout that
   ;; is one of several is the family, and each of those a kind.
-  [base i32]                            ; its base, or 0
-  [subs i32]                            ; the last layout that it is the
-  [next-sub i32]                        ; base of, and the one before
+  [base (@? layout-def)]                ; its base, or none
+  [subs (@? layout-def)]                ; the last layout that it is the
+  [next-sub (@? layout-def)]            ; base of, and the one before
                                         ; this of its own base's
-  [family i32]                          ; the family it is a kind of
-  [sum i32])                            ; a family's sum, a sum-def
+  [family (@? layout-def)]              ; the family it is a kind of
+  [sum (@? sum-def)])                   ; a family's sum
 
-(func (layout-new [atom i32] [line i32]) -> i32
-  (let ([l (def-new (size-of layout-def) def-layout atom line)])
+(func (layout-new [atom i32] [line i32]) -> (@ layout-def)
+  (let ([l (sure-is layout-def
+                    (def-new (size-of layout-def) def-layout atom line))])
     (vec-init! (layout-def.names l) c-who 4)
     l))
+
+;; The layouts that a field has named a place of ahead of their own
+;; definitions, (@ later) before (layout later ...): each a definition
+;; with no fields yet, which its layout then fills. So two layouts may
+;; name each other. One that its library never defines is a mistake,
+;; said when the library has been read.
+(var c-promised (@? (vec i32)) none)
+
+;; Returns the layout that the library being loaded has promised by a
+;; name, or 0; and has it promised no longer, if `take`. With no name,
+;; the first that the library has promised, of any name.
+(func (promised-layout [atom i32] [take i32]) -> (@? layout-def)
+  (for (i 0 (vec-count (sure c-promised)))
+    (let ([l ((@? layout-def) (vec-i32 (sure c-promised) i))])
+      (when (and l (= (def.lib (sure l)) c-lib)
+                 (or (= atom 0) (= (def.atom (sure l)) atom)))
+        (when take (set! (vec-i32 (sure c-promised) i) 0))
+        (return l))))
+  none)
+
+;; Whether a layout is promised still, and has no fields.
+(func (layout-promised? [l (@ layout-def)]) -> i32
+  (for (i 0 (vec-count (sure c-promised)))
+    (when (= (vec-i32 (sure c-promised) i) (i32 l)) (return 1)))
+  0)
+
+;; Returns the layout that a name is promised to be, in the library
+;; being loaded: a new one, unless it was promised before.
+(func (promise-layout! [atom i32]) -> (@ layout-def)
+  (let ([l (promised-layout atom 0)])
+    (when (= l none)
+      (set! l (layout-new atom cur-line))
+      (vec-push-i32! (sure c-promised) (i32 l)))
+    (sure l)))
 
 ;; A family's sum: the function that tells, which is the family's
 ;; expression of a place of it, and the kinds in the order written,
 ;; each with its numbers, a row of them.
-(layout sum-def [teller i32] [kinds (bytes vec-bytes)])
-(layout sum-kind [kind i32] [count i32] [numbers i32])
+(layout sum-kind [kind (@ layout-def)] [count i32] [numbers (@ i32)])
+(layout sum-def [teller i32] [kinds (vec sum-kind)])
 
-(func (sum-new!) -> i32
-  (let ([s (mem-alloc c-who (size-of sum-def))])
+(func (sum-new!) -> (@ sum-def)
+  (let ([s (mem-new c-who sum-def)])
     (set! (sum-def.teller s) 0)
     (vec-init! (sum-def.kinds s) c-who (size-of sum-kind))
     s))
 
-;; A kind's row in its family's sum.
-(func (kind-of-sum [kind i32]) -> i32
-  (let ([kinds (sum-def.kinds (layout-def.sum (layout-def.family kind)))])
+;; A kind's row in its family's sum: a kind has a family, which has a
+;; sum.
+(func (kind-of-sum [kind (@ layout-def)]) -> (@ sum-kind)
+  (let ([kinds (sum-def.kinds
+                (sure (layout-def.sum (sure (layout-def.family kind)))))])
     (for (i 0 (vec-count kinds))
       (when (= (sum-kind.kind (vec-at kinds i)) kind)
         (return (vec-at kinds i))))
@@ -1269,41 +1296,45 @@
 
 ;; Whether a record of layout k begins as one of layout f does: f is k,
 ;; or a base of it. A field of f is read of such a record.
-(func (layout-begins? [k i32] [f i32]) -> i32
+(func (layout-begins? [k (@? layout-def)] [f (@? layout-def)]) -> i32
   (while k
     (when (= k f) (return 1))
-    (set! k (layout-def.base k)))
+    (set! k (layout-def.base (sure k))))
   0)
 
 ;; Whether a place of a k is taken where a place of an f is wanted: k
 ;; begins as f does, or is one of f's kinds, or goes up to either so.
-(func (layout-up? [k i32] [f i32]) -> i32
+(func (layout-up? [k (@? layout-def)] [f (@? layout-def)]) -> i32
   (cond
-    [(= k 0) 0]
+    [(= k none) 0]
     [(= k f) 1]
-    [else (or (layout-up? (layout-def.base k) f)
-              (layout-up? (layout-def.family k) f))]))
+    [else (or (layout-up? (layout-def.base (sure k)) f)
+              (layout-up? (layout-def.family (sure k)) f))]))
 
 ;; The nearest layout that a place of a k and a place of an f both go
-;; up to, or 0: of two kinds of a family, the family.
-(func (layout-join [k i32] [f i32]) -> i32
+;; up to, or none: of two kinds of a family, the family.
+(func (layout-join [k (@? layout-def)] [f (@? layout-def)])
+  -> (@? layout-def)
   (cond
-    [(= k 0) 0]
+    [(= k none) none]
     [(layout-up? f k) k]
     [else
-     (let ([by-base (layout-join (layout-def.base k) f)])
-       (if by-base by-base (layout-join (layout-def.family k) f)))]))
+     (let ([by-base (layout-join (layout-def.base (sure k)) f)])
+       (if by-base
+           by-base
+           (layout-join (layout-def.family (sure k)) f)))]))
 
 ;; The type of a place that places of types a and b both go up to,
 ;; which can't be none; or 0.
 (func (at-join [a i32] [b i32]) -> i32
-  (let ([m (bit-and a -8)]
-        [n (bit-and b -8)])
+  (let ([m (what-of a)]
+        [n (what-of b)])
     (if (and (= (nth-what.memory m) (nth-what.memory n))
              (!= (nth-what.layout m) 0) (!= (nth-what.layout n) 0)
              (= (nth-what.args m) 0) (= (nth-what.args n) 0))
-        (let ([l (layout-join (nth-what.layout m) (nth-what.layout n))])
-          (if l (counted-of l 0 0 1 0 (nth-what.memory m)) 0))
+        (let ([l (layout-join ((@? layout-def) (nth-what.layout m))
+                              ((@? layout-def) (nth-what.layout n)))])
+          (if l (counted-of (i32 l) 0 0 1 0 (nth-what.memory m)) 0))
         0)))
 
 ;; Whether a place of type a is taken where one of type b is wanted,
@@ -1312,12 +1343,13 @@
 ;; itself goes up: a place of a place is of that place.
 (func (at-up? [a i32] [b i32]) -> i32
   (or (same-at? a b)
-      (let ([m (bit-and a -8)]
-            [n (bit-and b -8)])
+      (let ([m (what-of a)]
+            [n (what-of b)])
         (and (= (nth-what.memory m) (nth-what.memory n))
              (!= (nth-what.layout m) 0) (!= (nth-what.layout n) 0)
              (= (nth-what.args m) 0) (= (nth-what.args n) 0)
-             (layout-up? (nth-what.layout m) (nth-what.layout n))))))
+             (layout-up? ((@? layout-def) (nth-what.layout m))
+                         ((@? layout-def) (nth-what.layout n)))))))
 
 ;; A global: a value of the module's that functions read, and that its
 ;; own library's code sets. Its first value is a constant with no name,
@@ -1328,8 +1360,9 @@
   [made i32])                           ; a first value that is made as
                                         ; the module is: instructions
 
-(func (gvar-new [atom i32] [line i32] [type i32] [init i32]) -> i32
-  (let ([g (def-new (size-of gvar) def-global atom line)])
+(func (gvar-new [atom i32] [line i32] [type i32] [init i32]) -> (@ gvar)
+  (let ([g (sure-is gvar
+                    (def-new (size-of gvar) def-global atom line))])
     (set! (gvar.type g) type)
     (set! (gvar.mutable g) 1)
     (set! (gvar.init g) init)
@@ -1342,8 +1375,9 @@
 (def-record sig [params i32] [param-types i32] [result i32])
 
 (func (sig-new [atom i32] [line i32] [params i32] [types i32] [result i32])
-  -> i32
-  (let ([s (def-new (size-of sig) def-sig atom line)])
+  -> (@ sig)
+  (let ([s (sure-is sig
+                    (def-new (size-of sig) def-sig atom line))])
     (set! (sig.params s) params)
     (set! (sig.param-types s) types)
     (set! (sig.result s) result)
@@ -1354,18 +1388,19 @@
 ;; places are numbered by i64s. One that the host gives has the two
 ;; names it is imported by. `filled` is what is in it as the module
 ;; starts, a vector of `placed`: functions, from a place on.
+(layout placed [at i64] [count i32] [fns i32])
+
 (def-record tabledef
   [type i32] [wide i32]
   [size i64] [most i64]
   [module i32] [field i32]
-  [filled (bytes vec-bytes)])
-
-(layout placed [at i64] [count i32] [fns i32])
+  [filled (vec placed)])
 
 (func (table-new [atom i32] [line i32] [type i32] [wide i32] [size i64]
                  [most i64])
-  -> i32
-  (let ([t (def-new (size-of tabledef) def-table atom line)])
+  -> (@ tabledef)
+  (let ([t (sure-is tabledef
+                    (def-new (size-of tabledef) def-table atom line))])
     (set! (tabledef.type t) type)
     (set! (tabledef.wide t) wide)
     (set! (tabledef.size t) size)
@@ -1377,8 +1412,9 @@
 ;; them in one.
 (def-record elemdef [count i32] [fns i32])
 
-(func (elems-new [atom i32] [line i32] [count i32] [fns i32]) -> i32
-  (let ([e (def-new (size-of elemdef) def-elems atom line)])
+(func (elems-new [atom i32] [line i32] [count i32] [fns i32]) -> (@ elemdef)
+  (let ([e (sure-is elemdef
+                    (def-new (size-of elemdef) def-elems atom line))])
     (set! (elemdef.count e) count)
     (set! (elemdef.fns e) fns)
     e))
@@ -1387,8 +1423,9 @@
 ;; them there.
 (def-record asidedef [bytes i32] [size i32])
 
-(func (aside-new [atom i32] [line i32] [bytes i32] [size i32]) -> i32
-  (let ([d (def-new (size-of asidedef) def-aside atom line)])
+(func (aside-new [atom i32] [line i32] [bytes i32] [size i32]) -> (@ asidedef)
+  (let ([d (sure-is asidedef
+                    (def-new (size-of asidedef) def-aside atom line))])
     (set! (asidedef.bytes d) bytes)
     (set! (asidedef.size d) size)
     d))
@@ -1435,8 +1472,9 @@
 (consts 0 texel-floats texel-wholes texel-bares texel-depth)
 
 (func (memory-new [atom i32] [line i32] [wide i32] [pages i64] [most i64])
-  -> i32
-  (let ([m (def-new (size-of memdef) def-memory atom line)])
+  -> (@ memdef)
+  (let ([m (sure-is memdef
+                    (def-new (size-of memdef) def-memory atom line))])
     (set! (memdef.wide m) wide)
     (set! (memdef.pages m) pages)
     (set! (memdef.most m) most)
@@ -1468,11 +1506,13 @@
   [forms i32]
   [ready i32]
   [count i32] [slots i32]
-  [fields (bytes vec-bytes)]            ; its fields' names, atoms
-  [names (bytes vec-bytes)])
+  [fields (vec i32)]                    ; its fields' names, atoms
+  [names (vec i32)])
 
-(func (struct-new [atom i32] [line i32] [parent i32] [forms i32]) -> i32
-  (let ([d (def-new (size-of structdef) def-struct atom line)])
+(func (struct-new [atom i32] [line i32] [parent i32] [forms i32])
+  -> (@ structdef)
+  (let ([d (sure-is structdef
+                    (def-new (size-of structdef) def-struct atom line))])
     (set! (structdef.parent d) parent)
     (set! (structdef.forms d) forms)
     (vec-init! (structdef.fields d) c-who 4)
@@ -1480,18 +1520,20 @@
     d))
 
 ;; An array: its elements' type as written, and then as a slot.
-(def-record arraydef [form i32] [ready i32] [elem (bytes (size-of slot))])
+(def-record arraydef [form i32] [ready i32] [elem slot])
 
-(func (array-new [atom i32] [line i32] [form i32]) -> i32
-  (let ([d (def-new (size-of arraydef) def-array atom line)])
+(func (array-new [atom i32] [line i32] [form i32]) -> (@ arraydef)
+  (let ([d (sure-is arraydef
+                    (def-new (size-of arraydef) def-array atom line))])
     (set! (arraydef.form d) form)
     d))
 
 ;; The operator that reads a field of a struct, and is a place.
 (def-record accessor [struct i32] [at i32])
 
-(func (accessor-new [atom i32] [line i32] [struct i32] [at i32]) -> i32
-  (let ([a (def-new (size-of accessor) def-accessor atom line)])
+(func (accessor-new [atom i32] [line i32] [struct i32] [at i32]) -> (@ accessor)
+  (let ([a (sure-is accessor
+                    (def-new (size-of accessor) def-accessor atom line))])
     (set! (accessor.struct a) struct)
     (set! (accessor.at a) at)
     a))
@@ -1501,22 +1543,24 @@
 ;; tells them apart by nothing else.
 (def-record sigref [params i32] [param-types i32] [result i32])
 
-(var c-sigrefs i32 0)
+(var c-sigrefs (@? (vec i32)) none)
 
-(func (sigref-of [s i32]) -> i32
-  (for (i 0 (vec-count c-sigrefs))
-    (let ([r (vec-i32 c-sigrefs i)])
+(func (sigref-of [s (@ sig)]) -> (@ sigref)
+  (for (i 0 (vec-count (sure c-sigrefs)))
+    (let ([r ((@ sigref) (vec-i32 (sure c-sigrefs) i))])
       (when (and (= (sigref.params r) (sig.params s))
-                 (same-types? (sigref.param-types r) (sig.param-types s)
-                              (sig.params s))
+                 (same-types? ((@ i32) (sigref.param-types r))
+                              ((@ i32) (sig.param-types s)) (sig.params s))
                  (= (sigref.result r) (sig.result s)))
         (return r))))
-  (let ([r (def-new (size-of sigref) def-sigref (sig.atom s) (sig.line s))])
+  (let ([r (sure-is sigref
+                    (def-new (size-of sigref) def-sigref (sig.atom s)
+                             (sig.line s)))])
     (set! (sigref.lib r) (sig.lib s))
     (set! (sigref.params r) (sig.params s))
     (set! (sigref.param-types r) (sig.param-types s))
     (set! (sigref.result r) (sig.result s))
-    (vec-push-i32! c-sigrefs r)
+    (vec-push-i32! (sure c-sigrefs) (i32 r))
     r))
 
 ;; Whether a reference of type a is one of type b too, both with none
@@ -1528,7 +1572,7 @@
 (func (heap-subtype? [a i32] [b i32]) -> i32
   (let ([da (ref-def a)]
         [db (ref-def b)]
-        [ka (if (ref-def a) (def.kind (ref-def a)) 0)])
+        [ka (if (ref-def a) (def.kind ((@ def) (ref-def a))) 0)])
     (when (= a b) (return 1))
     (case b
       [(t-anyref)
@@ -1544,15 +1588,15 @@
       [(t-externref) (= a t-nullexternref)]
       [else
        (when (= db 0) (return 0))
-       (case (def.kind db)
+       (case (def.kind ((@ def) db))
          [(def-struct)
           (when (= a t-nullref) (return 1))
           (when (= ka def-struct)
             ;; b is one of the structs that a is a kind of
-            (let ([up (structdef.parent da)])
+            (let ([up (structdef.parent ((@ structdef) da))])
               (while up
                 (when (= up db) (return 1))
-                (set! up (structdef.parent up)))))
+                (set! up (structdef.parent ((@ structdef) up))))))
           0]
          [(def-array) (= a t-nullref)]
          [else (= a t-nullfuncref)])])))
@@ -1571,15 +1615,16 @@
   (let ([na (nullable-of a)]
         [nb (nullable-of b)]
         [both (and (nonnull? a) (nonnull? b))]
-        [up (if (and (ref-def a) (= (def.kind (ref-def a)) def-struct))
-                (structdef.parent (ref-def a))
+        [up (if (and (ref-def a)
+                     (= (def.kind ((@ def) (ref-def a))) def-struct))
+                (structdef.parent ((@ structdef) (ref-def a)))
                 0)])
     ;; the structs that a is a kind of, the nearest first, and then the
     ;; kinds, the narrowest first
     (while up
       (when (heap-subtype? nb (ref-to up))
         (return (if both (nonnull-of (ref-to up)) (ref-to up))))
-      (set! up (structdef.parent up)))
+      (set! up (structdef.parent ((@ structdef) up))))
     (unroll (k 0 5)
       (let ([wide (case k
                     [(0) t-structref]
@@ -1597,7 +1642,7 @@
   (let ([n (nullable-of t)]
         [d (ref-def t)])
     (cond
-      [(or (and d (= (def.kind d) def-sigref))
+      [(or (and d (= (def.kind ((@ def) d)) def-sigref))
            (one-of n t-funcref t-nullfuncref))
        t-funcref]
       [(one-of n t-externref t-nullexternref) t-externref]
@@ -1617,13 +1662,14 @@
     [(<u t #x200) (bit-or #x64 (shl (- (bit-and t #xff) #x80) 8))]
     [else
      (bit-or (if (nonnull? t) #x64 #x63)
-             (shl (def.index (bit-and t -8)) 8))]))
+             (shl (def.index ((@ def) (bit-and t -8))) 8))]))
 
 ;; Another name for a type.
 (def-record alias-def [type i32])
 
-(func (alias-new [atom i32] [line i32] [type i32]) -> i32
-  (let ([a (def-new (size-of alias-def) def-alias atom line)])
+(func (alias-new [atom i32] [line i32] [type i32]) -> (@ alias-def)
+  (let ([a (sure-is alias-def
+                    (def-new (size-of alias-def) def-alias atom line))])
     (set! (alias-def.type a) type)
     a))
 
@@ -1634,8 +1680,9 @@
   [params i32] [param-types i32]
   [module i32] [field i32])
 
-(func (tag-new [atom i32] [line i32] [params i32] [types i32]) -> i32
-  (let ([t (def-new (size-of tagdef) def-tag atom line)])
+(func (tag-new [atom i32] [line i32] [params i32] [types i32]) -> (@ tagdef)
+  (let ([t (sure-is tagdef
+                    (def-new (size-of tagdef) def-tag atom line))])
     (set! (tagdef.params t) params)
     (set! (tagdef.param-types t) types)
     t))
@@ -1690,7 +1737,7 @@
   [lib i32] [name i32] [first i32] [second i32]
   [options i32] [across i32] [down i32] [deep i32])
 
-(var shaders i32 0)
+(var shaders (@? (vec named-shader)) none)
 
 ;; Notes a shader, and returns its number: the one it had, if its
 ;; library named it before, as a session's may.
@@ -1698,14 +1745,14 @@
                [options i32] [across i32] [down i32] [deep i32])
   -> i32
   (let ([at -1])
-    (for (k 0 (vec-count shaders))
-      (when (and (= (named-shader.lib (vec-at shaders k)) lib)
-                 (= (named-shader.name (vec-at shaders k)) name))
+    (for (k 0 (vec-count (sure shaders)))
+      (when (and (= (named-shader.lib (vec-at (sure shaders) k)) lib)
+                 (= (named-shader.name (vec-at (sure shaders) k)) name))
         (set! at k)))
     (when (< at 0)
-      (set! at (vec-count shaders))
-      (drop (vec-push! shaders)))
-    (let ([s (vec-at shaders at)])
+      (set! at (vec-count (sure shaders)))
+      (drop (vec-push! (sure shaders))))
+    (let ([s (vec-at (sure shaders) at)])
       (set! (named-shader.lib s) lib)
       (set! (named-shader.name s) name)
       (set! (named-shader.first s) first)
@@ -1717,16 +1764,16 @@
     at))
 
 (func (shader-count) -> i32
-  (if shaders (vec-count shaders) 0))
+  (if shaders (vec-count (sure shaders)) 0))
 
 (func (shader-at [k i32]) -> (i32 i32 i32 i32)
-  (let ([s (vec-at shaders k)])
+  (let ([s (vec-at (sure shaders) k)])
     (values (named-shader.lib s) (named-shader.name s)
             (named-shader.first s) (named-shader.second s))))
 
 ;; What a shader's form says besides its functions.
 (func (shader-more [k i32]) -> (i32 i32 i32 i32)
-  (let ([s (vec-at shaders k)])
+  (let ([s (vec-at (sure shaders) k)])
     (values (named-shader.options s) (named-shader.across s)
             (named-shader.down s) (named-shader.deep s))))
 
@@ -1751,7 +1798,7 @@
 ;;; an i32; 0 is no function. Only the functions whose value something
 ;;; takes are in the table.
 
-(var c-table-fns i32 0)                 ; the functions in it, a vector
+(var c-table-fns (@? (vec i32)) none)   ; the functions in it, a vector
 (var table-used i32 0)                  ; whether anything calls through it
 
 (func (table-used!)
@@ -1763,25 +1810,34 @@
 ;; counts them as they come to be so.
 (var values-taken i32 0)
 
-(func (value-taken! [f i32])
+(func (value-taken! [f (@ fn)])
   (unless (fn.valued f)
     (set! (fn.valued f) 1)
     (inc! values-taken)))
 
 ;; Returns a function's place in the table, giving it one if it has
 ;; none.
-(func (fn-slot! [f i32]) -> i32
+(func (fn-slot! [f (@ fn)]) -> i32
   (when (= (fn.slot f) 0)
-    (vec-push-i32! c-table-fns f)
-    (set! (fn.slot f) (vec-count c-table-fns)))
+    (vec-push-i32! (sure c-table-fns) (i32 f))
+    (set! (fn.slot f) (vec-count (sure c-table-fns))))
   (fn.slot f))
 
 ;; A macro: its rules, a list, each a pattern, (name part ...), and
 ;; then the template that a use which fits the pattern stands for.
 (def-record macro-def [rules i32])
 
-(func (macro-new [atom i32] [line i32] [rules i32]) -> i32
-  (let ([m (def-new (size-of macro-def) def-macro atom line)])
+;; A definition is one of these, and its kind says which.
+(sum-layout (def d) (def.kind d)
+  [def-fn fn] [def-const konst] [def-field field] [def-layout layout-def]
+  [def-macro macro-def] [def-global gvar] [def-sig sig] [def-tag tagdef]
+  [def-alias alias-def] [def-table tabledef] [def-elems elemdef]
+  [def-struct structdef] [def-array arraydef] [def-sigref sigref]
+  [def-accessor accessor] [def-aside asidedef] [def-memory memdef])
+
+(func (macro-new [atom i32] [line i32] [rules i32]) -> (@ macro-def)
+  (let ([m (sure-is macro-def
+                    (def-new (size-of macro-def) def-macro atom line))])
     (set! (macro-def.rules m) rules)
     m))
 
@@ -1789,18 +1845,18 @@
 
 ;; The function being expanded, or 0 while a definition is read: then
 ;; cur-line is the line that the definition is on.
-(var cur-fn i32 0)
+(var cur-fn (@? fn) none)
 (var cur-line i32 0)
 
 ;; The library whose code is being read where that is neither the
 ;; function being expanded nor the library being loaded: a constant's,
 ;; worked out when it is first wanted.
-(var code-lib i32 0)
+(var code-lib (@? lib) none)
 
-(func (in-fn! [f i32])
+(func (in-fn! [f (@? fn)])
   (set! cur-fn f))
 
-(func (in-code! [l i32])
+(func (in-code! [l (@? lib)])
   (set! code-lib l))
 
 ;; Says which line the definition being read is on.
@@ -1810,7 +1866,7 @@
 ;; Forgets the forms that were being expanded: a definition, a function
 ;; and a statement each begin with none.
 (func (forms-none!)
-  (vec-shorten! cur-forms 0)
+  (vec-shorten! (sure cur-forms) 0)
   (set! own-forms -1))
 
 ;; How many of the forms being expanded are the definition's own: the
@@ -1823,7 +1879,7 @@
 (func (forms-lent!) -> i32
   (let ([was own-forms])
     (when (< own-forms 0)
-      (set! own-forms (vec-count cur-forms)))
+      (set! own-forms (vec-count (sure cur-forms))))
     was))
 
 (func (forms-own! [was i32])
@@ -1837,11 +1893,11 @@
 ;; more of the compiler's room.
 (var macro-deep i32 0)
 
-(func (macro-in! [m i32] [most i32])
+(func (macro-in! [m (@ def)] [most i32])
   (inc! macro-deep)
   (when (> macro-deep most)
     (set! macro-deep 0)
-    (oops (string-of "the macro " (str (atom-str c-atoms (def.atom m)))
+    (oops (string-of "the macro " (str (atom-str (sure c-atoms) (def.atom m)))
                      " is used in what macros stand for, "
                      (int most) " deep: one that uses itself needs "
                      "a rule that ends it"))))
@@ -1855,9 +1911,9 @@
   (set! macro-deep 0))
 
 ;; Returns the library whose own code is being read.
-(func (base-lib) -> i32
+(func (base-lib) -> (@? lib)
   (cond [code-lib code-lib]
-        [cur-fn (fn.body-lib cur-fn)]
+        [cur-fn (fn.body-lib (sure cur-fn))]
         [else c-lib]))
 
 ;; Whether the code that is being read is strict, as its library's
@@ -1867,106 +1923,107 @@
 ;; all code did before a place had a type.
 (func (strict?) -> i32
   (let ([l (base-lib)])
-    (if l (lib.strict l) 0)))
+    (if l (lib.strict (sure l)) 0)))
 
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.
 ;; The forms that are being expanded, each inside the one before it, a
 ;; vector: a mistake says the two innermost.
-(var cur-forms i32 0)
+(var cur-forms (@? (vec i32)) none)
 
 ;; Notes that a form is being expanded, and returns how many were.
 (func (form-in! [form i32]) -> i32
-  (let ([depth (vec-count cur-forms)])
-    (vec-push-i32! cur-forms form)
+  (let ([depth (vec-count (sure cur-forms))])
+    (vec-push-i32! (sure cur-forms) form)
     depth))
 
 ;; Notes that the forms from one on are done with: `depth` is what
 ;; form-in! returned of it. A mistake that was caught on the way may
 ;; have left more than the one.
 (func (forms-out! [depth i32])
-  (vec-shorten! cur-forms depth))
+  (vec-shorten! (sure cur-forms) depth))
 
 ;; A form as a message has it: as it is written, and no more than 160
 ;; characters of it.
-(func (short-form! [out i32] [form i32])
+(func (short-form! [out (@ (vec u8))] [form (@? form)])
   (let ([from (text-size out)])
-    (form-write! c-forms out form)
+    (form-write! (sure c-forms) out form)
     (when (> (- (text-size out) from) 160)
       (vec-shorten! out (+ from 157))
       (text-str! out "..."))))
 
 ;; Returns a form as a message has it, a string.
-(func (short-form [form i32]) -> i32
-  (let ([out (text-new c-who)])
+(func (short-form [form (@? form)]) -> i32
+  (let ([out (text-of c-who)])
     (short-form! out form)
     (text->str c-who out)))
 
 (func (oops [message i32]) -> never
-  (let ([out (text-new c-who)]
-        [depth (vec-count cur-forms)])
+  (let ([out (text-of c-who)]
+        [depth (vec-count (sure cur-forms))])
     (when cur-fn
-      (text-str! out (atom-str c-atoms (fn.atom cur-fn)))
+      (text-str! out (atom-str (sure c-atoms) (fn.atom (sure cur-fn))))
       (text-str! out ": "))
     (text-str! out message)
     ;; in which form, and in which around that
     (for (i (- depth 1) (max -1 (- depth 3)) -1)
       (text-byte! out 10)
       (text-str! out "  in ")
-      (short-form! out (vec-i32 cur-forms i)))
+      (short-form! out ((@? form) (vec-i32 (sure cur-forms) i))))
     ;; the line is the innermost form's that is the definition's own,
     ;; which a long function's mistake is found by
-    (let ([line (if cur-fn (fn.line cur-fn) cur-line)]
+    (let ([line (if cur-fn (fn.line (sure cur-fn)) cur-line)]
           [first line])
       (for (i (- (if (< own-forms 0) depth (min own-forms depth)) 1) -1 -1)
-        (let ([form (vec-i32 cur-forms i)])
+        (let ([form ((@? form) (vec-i32 (sure cur-forms) i))])
           (when (and (= line first) (= (form-kind form) kind-pair)
                      (> (form-line form) first))
             (set! line (form-line form)))))
       (if cur-fn
-          (fail-at (lib.path (fn.body-lib cur-fn)) line
+          (fail-at (lib.path (sure (fn.body-lib (sure cur-fn)))) line
                    (text->str c-who out))
-          (fail-at (if code-lib (lib.path code-lib) c-path) line
+          (fail-at (if code-lib (lib.path (sure code-lib)) c-path) line
                    (text->str c-who out))))))
 
 ;;; ---------------------------------------------------------------- names
 
 ;; Returns the atom of a name that is written as a string.
 (func (name-atom [name i32]) -> i32
-  (atom! c-atoms (str-span name)))
+  (atom! (sure c-atoms) (str-span name)))
 
 ;; Where a name is joined from parts. The compiler makes many names, and
 ;; none of them in the frame's memory: that is the program's, and a long
 ;; build would use it up.
-(var joining i32 0)
+(var joining (@? (vec u8)) none)
 
 ;; Returns the instruction that is named a.b, b being n bytes, or -1 if
 ;; none is.
-(func (dotted-op [a i32] [bytes i32] [n i32]) -> i32
-  (when (= joining 0) (set! joining (text-new 0)))
-  (text-clear! joining)
-  (text-str! joining a)
-  (text-byte! joining #\.)
-  (text-bytes! joining bytes n)
-  (let ([atom (atom-find c-atoms (text-start joining) (text-size joining))])
+(func (dotted-op [a i32] [bytes (@ u8)] [n i32]) -> i32
+  (when (= joining none) (set! joining (text-of none)))
+  (text-clear! (sure joining))
+  (text-str! (sure joining) a)
+  (text-byte! (sure joining) #\.)
+  (text-bytes! (sure joining) bytes n)
+  (let ([atom (atom-find (sure c-atoms) (text-start (sure joining))
+                         (text-size (sure joining)))])
     (if (>= atom 0) (word-instr atom) -1)))
 
 ;; Returns the name a.b, of two strings, or a.n if b is 0, as a string
 ;; of the compiler's own.
 (func (dotted [a i32] [b i32] [n i32]) -> i32
-  (when (= joining 0) (set! joining (text-new 0)))
-  (text-clear! joining)
-  (text-str! joining a)
-  (text-byte! joining #\.)
+  (when (= joining none) (set! joining (text-of none)))
+  (text-clear! (sure joining))
+  (text-str! (sure joining) a)
+  (text-byte! (sure joining) #\.)
   (if b
-      (text-str! joining b)
-      (text-int! joining (i64 n)))
-  (text->str c-who joining))
+      (text-str! (sure joining) b)
+      (text-int! (sure joining) (i64 n)))
+  (text->str c-who (sure joining)))
 
 ;; Returns what a name means in a library's code, or 0.
-(func (lib-ref [l i32] [atom i32]) -> i32
-  (let ([d (if l (map-get (lib.scope l) atom 0) 0)])
-    (if d d (map-get c-prelude atom 0))))
+(func (lib-ref [l (@? lib)] [atom i32]) -> i32
+  (let ([d (if l (map-get (lib.scope (sure l)) atom 0) 0)])
+    (if d d (map-get (sure c-prelude) atom 0))))
 
 ;; What a session has defined in the statement it is at, a vector of
 ;; these, the oldest first: a name; what it was before, or 0 if it is
@@ -1979,9 +2036,9 @@
   [atom i32] [old i32] [new i32]
   [was-built i32] [was-uses i32] [was-unit i32])
 
-(var c-session-defs i32 0)
+(var c-session-defs (@? (vec session-def)) none)
 
-(func (session-defs! [defs i32])
+(func (session-defs! [defs (@? (vec session-def))])
   (set! c-session-defs defs))
 
 ;; Whether a definition that a session makes is as the one it replaces:
@@ -2005,30 +2062,30 @@
 ;; Notes in what a session's statement did that a definition is as it
 ;; was, or is no more.
 (func (session-note! [atom i32] [old i32] [new i32])
-  (let ([e (vec-push! c-session-defs)])
+  (let ([e (vec-push! (sure c-session-defs))])
     (set! (session-def.atom e) atom)
     (set! (session-def.old e) old)
     (set! (session-def.new e) new)
-    (set! (session-def.was-built e) (if old (def.built old) 0))
-    (set! (session-def.was-uses e) (if old (def.uses old) 0))
-    (set! (session-def.was-unit e) (if old (def.unit old) 0))))
+    (set! (session-def.was-built e) (if old (def.built ((@ def) old)) 0))
+    (set! (session-def.was-uses e) (if old (def.uses ((@ def) old)) 0))
+    (set! (session-def.was-unit e) (if old (def.unit ((@ def) old)) 0))))
 
 ;; Takes a name out of a session's library, if it has it: a field of a
 ;; layout that no longer has the field, or what a form made that it no
 ;; longer makes.
 (func (lib-forget! [atom i32])
-  (let ([old (map-get (lib.defs c-lib) atom 0)])
+  (let ([old (map-get (lib.defs (sure c-lib)) atom 0)])
     (when (and old c-session-defs)
       (session-note! atom old 0)
-      (map-remove! (lib.defs c-lib) atom)
-      (map-remove! (lib.scope c-lib) atom))))
+      (map-remove! (lib.defs (sure c-lib)) atom)
+      (map-remove! (lib.scope (sure c-lib)) atom))))
 
 ;; The definitions that are looked up go here, a vector, or 0 for
 ;; nowhere: they are what the definition being built is made of.
-(var cur-uses i32 0)
+(var cur-uses (@? (vec i32)) none)
 
 ;; Says where to note what is looked up, and returns where it was.
-(func (uses-into! [uses i32]) -> i32
+(func (uses-into! [uses (@? (vec i32))]) -> (@? (vec i32))
   (let ([was cur-uses])
     (set! cur-uses uses)
     was))
@@ -2036,9 +2093,9 @@
 ;; Notes that what is being built looked a definition up.
 (func (use! [d i32])
   (when cur-uses
-    (for (i 0 (vec-count cur-uses))
-      (when (= (vec-i32 cur-uses i) d) (return)))
-    (vec-push-i32! cur-uses d)))
+    (for (i 0 (vec-count (sure cur-uses)))
+      (when (= (vec-i32 (sure cur-uses) i) d) (return)))
+    (vec-push-i32! (sure cur-uses) d)))
 
 ;; Notes that what is being built holds a function itself, and not the
 ;; way to call it: a reference taken of it, or its place among elements
@@ -2064,45 +2121,47 @@
 (func (implementing! [yes i32])
   (set! implementing yes))
 
-(func (lib-define! [atom i32] [d i32] [line i32])
-  (let ([old (map-get (lib.scope c-lib) atom 0)]
-        [name (atom-str c-atoms atom)])
-    (when (or (own-word? atom) (map-has? c-prelude atom))
+(func (lib-define! [atom i32] [d (@ def)] [line i32])
+  (let ([old ((@? def) (map-get (lib.scope (sure c-lib)) atom 0))]
+        [name (atom-str (sure c-atoms) atom)])
+    (when (or (own-word? atom) (map-has? (sure c-prelude) atom))
       (fail-at c-path line
                (string-of (str name) " is schwa's own, and can't be defined")))
     ;; a function of a hook's name, which is not the hook said again:
     ;; it would take the hook's place unasked, or be thought to
-    (when (and old (= (def.kind old) def-fn) (fn.hooked old)
+    (when (and old (= (def.kind (sure old)) def-fn)
+               (fn.hooked (sure-is fn old))
                (= (def.kind d) def-fn) (not implementing)
-               (not (fn.hook d)))
+               (not (fn.hook (sure-is fn d))))
       (fail-at c-path line
                (string-of (str name) " is a hook of "
-                          (str (lib-label (def.lib old)))
+                          (str (lib-label (def.lib (sure old))))
                           ": (impl (" (str name) " ...) ...) gives it its "
                           "body")))
-    (when (and old (!= (def.lib old) c-lib))
+    (when (and old (!= (def.lib (sure old)) c-lib))
       (fail-at c-path line
                (string-of (str name) " is imported from "
-                          (str (lib-label (def.lib old)))
+                          (str (lib-label (def.lib (sure old))))
                           ", and can't be defined")))
-    (when (and old (= c-session-defs 0))
+    (when (and old (= c-session-defs none))
       (fail-at c-path line (string-of (str name) " is defined twice")))
     (when c-session-defs
       ;; a unit that is built again leaves a name that is another's now
-      (when (and c-rerun old (!= (def.unit old) c-rerun)) (return))
-      (case (if old (same-def? old d) 0)
+      (when (and c-rerun old (!= (def.unit (sure old)) c-rerun)) (return))
+      (case (if old (same-def? (i32 old) (i32 d)) 0)
         ;; as it was: the old one stays, and is as new as this one
         [(1)
-         (session-note! atom old old)
-         (set! (def.built old) (def.built d))
+         (session-note! atom (i32 old) (i32 old))
+         (set! (def.built (sure old)) (def.built d))
          (return)]
         [(2)
-         (session-note! atom old d)
-         (set! (def.changed d) (def.changed old))]
+         (session-note! atom (i32 old) (i32 d))
+         (set! (def.changed d) (def.changed (sure old)))]
+        ;; functions both, by what the session said of them
         [(3)
-         (session-note! atom old d)
-         (set! (def.changed d) (def.changed old))
-         (set! (fn.written d) (fn.written old))]
-        [else (session-note! atom old d)]))
-    (map-put! (lib.defs c-lib) atom d)
-    (map-put! (lib.scope c-lib) atom d)))
+         (session-note! atom (i32 old) (i32 d))
+         (set! (def.changed d) (def.changed (sure old)))
+         (set! (fn.written (sure-is fn d)) (fn.written (sure-is fn old)))]
+        [else (session-note! atom (i32 old) (i32 d))]))
+    (map-put! (lib.defs (sure c-lib)) atom (i32 d))
+    (map-put! (lib.scope (sure c-lib)) atom (i32 d))))
