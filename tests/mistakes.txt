@@ -384,13 +384,33 @@ taken
 line 3: f: none is no place, and no number: i32 is wanted
   in (i32 none)
 > strict: a place that can't be none tested for one
-line 6: f: if: (@ shot) is always a place, and is no test
-  in (if it (then (let ((t (sure it))) (set! n (shot.on t)))))
-  in (let ((it s)) (if it (then (let ((t (sure it))) (set! n (shot.on t))))))
+line 6: f: if-some: (@ shot) is always a place, and is no test
+  in (if-some (t s) (then (set! n (shot.on t))))
+  in (when-some (t s) (set! n (shot.on t)))
 > strict: a place or a place of another thing
 line 6: f: if: its branches are (@ shot) and (@ foe)
-  in (if it (then (sure it)) (else e))
-  in (let ((it s)) (if it (then (sure it)) (else e)))
+  in (if-some (it s) (then it) (else e))
+  in (some-or s e)
+> strict: a number tested for a place
+line 4: f: if-some takes a place that may be none, and is given i32
+  in (if-some (p a) (then 1) (else 0))
+> strict: a place tested with no name for it
+line 5: f: it is (if-some (name place) branch), or with a branch more
+  in (if-some s (then 1) (else 0))
+> strict: the variable that is tested set to none where it is a place
+line 6: f: none is no place, and (@ shot) is always one
+  in (set! s none)
+  in (if-some (t s) (then (set! s none) (shot.on t)) (else 0))
+> strict: and set there to what may be none
+line 8: f: s wants (@ shot), has (@? shot)
+  in (set! s (find 1))
+  in (if-some (t s) (then (set! s (find 1)) (set! n (shot.on t))))
+> strict: the name of a place in the branch where it is none
+line 5: f: t is not defined
+  in (shot.on t)
+  in (if-some (t s) (then 1) (else (shot.on t)))
+> strict: a variable that is tested is a place by its own name
+taken
 > strict: each of a row of numbers
 taken
 > strict: what the forms of a place that may be none do is taken

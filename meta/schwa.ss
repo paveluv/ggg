@@ -1903,6 +1903,7 @@
           ;; has given something of its own
           [(eq? name 'held) (ex-held (cdr form) #f vars)]
           [(eq? name 'sure) (ex-sure (cdr form) vars)]
+          [(eq? name 'if-some) (ex-if-some form vars hint)]
           [(hashtable-ref *instrs* name #f)
            => (lambda (row) (ex-instr name row (cdr form) vars))]
           [(hashtable-ref *memory-instrs* name #f)
@@ -2468,45 +2469,87 @@
   (unless (and (list? form) (<= 3 (length form) 4))
     (schwa-error "it is (if test branch), or (if test branch branch)"))
   (let* ([test (ex (cadr form) vars 'i32)]
-         [rest (cddr form)]
-         ;; a branch is a form, or several: the first branch's as (then
-         ;; form ...) and the second's as (else form ...)
-         [branch
-          (lambda (b second?)
-            (when (and (pair? b) (named? (car b) (if second? 'then 'else)))
-              (schwa-error "an if's first branch is (then ...), and its \
-                            second (else ...)"))
-            (if (and (pair? b) (named? (car b) (if second? 'else 'then)))
-                (ex-body (cdr b) vars hint)
-                (ex b vars hint)))]
-         [then-node (lambda () (branch (car rest) #f))]
-         [else-node (and (pair? (cdr rest))
-                         (lambda () (branch (cadr rest) #t)))])
+         [rest (cddr form)])
     (cond
       [(lit? test)
        (unless (and (exact? (lit-value test)) (integer? (lit-value test)))
          (schwa-error "if: ~s is not a truth" (lit-value test)))
-       (cond [(not (zero? (lit-value test))) (then-node)]
-             [else-node (else-node)]
+       (cond [(not (zero? (lit-value test)))
+              (if-branch (car rest) #f vars hint)]
+             [(pair? (cdr rest)) (if-branch (cadr rest) #t vars hint)]
              [else (make-node '(%seq) 'void)])]
-      [(not else-node)
-       (make-node `(if ,(co (as-truth test "if") 'i32 "if's test")
-                       (then ,@(stmt-forms (then-node) "if")))
-                  'void)]
       [else
-       (let* ([test (co (as-truth test "if") 'i32 "if's test")]
-              [a (then-node)]
-              [b (else-node)]
-              [t (branch-type a b hint)])
-         (if (valued? t)
-             (make-node `(if (result ,@(result-types t)) ,test
-                             (then ,@(tail-forms a t "if"))
-                             (else ,@(tail-forms b t "if")))
-                        t)
-             (make-node `(if ,test
-                             (then ,@(stmt-forms a "if"))
-                             (else ,@(stmt-forms b "if")))
-                        t)))])))
+       (if-of (co (as-truth test "if") 'i32 "if's test") rest vars vars
+              hint)])))
+
+;; A branch of an if: a form, or several, the first branch's as (then
+;; form ...) and the second's as (else form ...).
+(define (if-branch b second? vars hint)
+  (when (and (pair? b) (named? (car b) (if second? 'then 'else)))
+    (schwa-error "an if's first branch is (then ...), and its second \
+                  (else ...)"))
+  (if (and (pair? b) (named? (car b) (if second? 'else 'then)))
+      (ex-body (cdr b) vars hint)
+      (ex b vars hint)))
+
+;; An if of a test that is made already, and of its branches, one or
+;; two. `yes` is what the first branch has in scope: more than the
+;; second by a name, where the test gave one (if-some).
+(define (if-of test rest yes vars hint)
+  (if (null? (cdr rest))
+      (make-node `(if ,test
+                      (then ,@(stmt-forms (if-branch (car rest) #f yes hint)
+                                          "if")))
+                 'void)
+      (let* ([a (if-branch (car rest) #f yes hint)]
+             [b (if-branch (cadr rest) #t vars hint)]
+             [t (branch-type a b hint)])
+        (if (valued? t)
+            (make-node `(if (result ,@(result-types t)) ,test
+                            (then ,@(tail-forms a t "if"))
+                            (else ,@(tail-forms b t "if")))
+                       t)
+            (make-node `(if ,test
+                            (then ,@(stmt-forms a "if"))
+                            (else ,@(stmt-forms b "if")))
+                       t)))))
+
+;; (if-some (name place) (then form ...) (else form ...)): the first
+;; branch if the place is one, with `name` for it there, a place that
+;; can't be none; and the second, if it has one, if the place is none.
+;; It costs what the test alone does. Where the place is a variable,
+;; `name` is that variable and no other: nothing is copied, and the
+;; variable is a place that can't be none by its own name too in the
+;; first branch, so that what it is set to there is one. Of anything
+;; else `name` is a new variable, set by the instruction that leaves
+;; the place for the test.
+(define (ex-if-some form vars hint)
+  (unless (and (list? form) (<= 3 (length form) 4)
+               (list? (cadr form)) (= (length (cadr form)) 2)
+               (id? (caadr form)))
+    (schwa-error "it is (if-some (name place) branch), or with a branch \
+                  more"))
+  (let* ([name (caadr form)]
+         [from (cadadr form)]
+         [b (and (id? from) (assq from vars))]
+         [n (materialize (ex from vars #f) #f)]
+         [t (node-type n)])
+    (unless (place? t)
+      (schwa-error "if-some takes a place that may be none, and is given ~a"
+                   (type-label t)))
+    (let ([test (co (as-truth n "if-some") 'i32 "if-some")]
+          [sure (place-sure t)]
+          [rest (cddr form)])
+      (if b
+          (if-of test rest
+                 (cons* (cons* name (cadr b) sure)
+                        (cons* from (cadr b) sure)
+                        vars)
+                 vars hint)
+          (let ([wat-name (new-local! name sure)])
+            (if-of `(local.tee ,wat-name ,test) rest
+                   (cons (cons* name wat-name sure) vars)
+                   vars hint))))))
 
 ;;; -- blocks, and the jumps that leave them
 

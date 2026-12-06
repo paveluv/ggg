@@ -179,6 +179,18 @@
        (- (some-or (find 9) third-bolt) bolts)
        (walked ((@ node) room)))))
 
+;; where the place that is tested is a variable, the name is that
+;; variable and nothing is copied: the variable is a place by its own
+;; name too in the first branch, and what sets one sets the other
+(func (named [m (@? shot)] [other (@ shot)]) -> i32
+  (let ([n 0])
+    (when-some (m m)
+      (set! n (shot.on m)))
+    (if-some (s m)
+      (then (set! m other)
+            (+ n (- s other)))
+      (else -1))))
+
 ;; a field that is several of a thing: its word gives the place of the
 ;; first of them
 (layout hawk [at f32] [aim f32] [timer i32])
@@ -263,5 +275,6 @@
        (holds ((@ u8) (+ room 100)) ((@ f32) (+ room 104))
               ((@ i64) (+ room 112)) ((@ (@? node)) (+ room 120))
               ((@ i32x4) (+ room 128)) ((@ i16) (+ room 144)))
-       (known) (nothing) (tested) (several) (armed) (elsewhere 3))))
+       (known) (nothing) (tested) (several) (armed) (elsewhere 3)
+       (named (find 3) third-bolt) (named (find 9) third-bolt))))
 (expose "main" main)

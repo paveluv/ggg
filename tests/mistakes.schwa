@@ -475,6 +475,42 @@
 (layout foe [hp i32])
 (func (f [s (@? shot)] [e (@ foe)]) -> i32
   (shot.on (some-or s e)))
+;;; strict: a number tested for a place
+(func (f [a i32]) -> i32
+  (if-some (p a) (then 1) (else 0)))
+;;; strict: a place tested with no name for it
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)]) -> i32
+  (if-some s (then 1) (else 0)))
+;;; strict: the variable that is tested set to none where it is a place
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)]) -> i32
+  (if-some (t s)
+    (then (set! s none) (shot.on t))
+    (else 0)))
+;;; strict: and set there to what may be none
+(layout shot [on i32] [x f32])
+(func (find [i i32]) -> (@? shot) none)
+(func (f [s (@? shot)]) -> i32
+  (let ([n 0])
+    (when-some (t s)
+      (set! s (find 1))
+      (set! n (shot.on t)))
+    n))
+;;; strict: the name of a place in the branch where it is none
+(layout shot [on i32] [x f32])
+(func (f [s (@? shot)]) -> i32
+  (if-some (t s) (then 1) (else (shot.on t))))
+;;; strict: a variable that is tested is a place by its own name
+(layout node [value i32] [next (@? node)])
+(func (f [n (@? node)] [m (@ node)]) -> i32
+  (let ([sum 0])
+    (when-some (n n)
+      (set! sum (node.value n)))
+    (if-some (at n)
+      (then (set! n m)
+            (+ sum (node.value at) (node.value n)))
+      (else 0))))
 ;;; strict: each of a row of numbers
 (func (f [a i32]) -> i32
   (let ([n 0])

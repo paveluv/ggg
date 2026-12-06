@@ -2453,6 +2453,44 @@
     (check (= (address-of (i32.load offset=8 (i32 (spot-of 1))))
               (+ spots-here 20)))))
 
+;; A place that may be none is made one that can't be by a form that
+;; tests it and names it. Where the place is a variable the name is
+;; that variable, and nothing is copied: what sets one sets the other.
+;; Of anything else, and in while-some, the name is a variable of its
+;; own.
+(test places-named
+  (let ([first (spot-of 0)]
+        [m (spot-or-none 2)]
+        [n 0])
+    (set! (spot-at.on first) 7)
+    (set! (spot-at.on (spot-of 2)) 9)
+    (if-some (s m)
+      (then (check (= (spot-at.on s) 9))
+            (set! m first)
+            (check (= (spot-at.on s) 7)))
+      (else (check 0)))
+    (check (= m first))
+    (when-some (s (spot-or-none 2))
+      (set! n (spot-at.on s)))
+    (check (= n 9))
+    (when-some (s (spot-or-none 9))
+      (check 0))
+    (check (= (if-some (s (spot-or-none 9)) (then 1) (else 2)) 2))
+    (check (= (if-some (s (spot-or-none 2)) (then (spot-at.on s)) (else 2))
+              9))
+    (check (= (spot-at.on (some-or (spot-or-none 9) first)) 7))
+    (check (= (spot-at.on (some-or (spot-or-none 2) first)) 9))
+    ;; while-some reads the place each time round: its name is what was
+    ;; found, while the forms set what it is read from
+    (set! m (spot-of 6))
+    (set! n 0)
+    (while-some (s m)
+      (set! m (spot-or-none (+ (- s first) 1)))
+      (check (!= s m))
+      (inc! n))
+    (check (= n 2))
+    (check (not m))))
+
 (buffer spots-held spot-at 4)           ; a buffer that says what it holds
 
 ;; To code that is not strict, as this is, a buffer's name is the number

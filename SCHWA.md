@@ -293,6 +293,14 @@ none                                 ; no place
 (each (s shots 128) ...)             ; s is each of 128 shots in turn
 ```
 
+- **A form that names a place costs what its test does.** `if-some`
+  is the compiler's own and the three beside it are made of it. Of a
+  variable `m`, `(when-some (s m) ...)` copies nothing: `s` is `m`
+  there, and `m` is an `(@ T)` by its own name too, so neither is set
+  to none in the body, and what sets one sets the other. Of anything
+  else `s` is a new variable, set as it is tested. `while-some` has a
+  variable of its own always. Write them, and keep `sure` for what no
+  test shows.
 - **Write new code strict**: `(strict)` in the header, after the
   layer. To strict code a number is no place and a place no number
   without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is no

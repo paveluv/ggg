@@ -6,7 +6,7 @@
 (library (meta prelude)
   (layer 0)
   (export when unless cond while for forever inc! dec! one-of
-          check-near when-some if-some while-some some-or each))
+          check-near when-some while-some some-or each))
 
 (macro (when test body ...)
   (if test (then body ...)))
@@ -82,41 +82,33 @@
 ;;; (@ shot), by a form that tests it and names what it found: nothing
 ;;; else is done to one. The place is worked out once.
 
+;;; A place that may be none is made one that can't be by a form that
+;;; tests it and names what it found. The first of them is the
+;;; compiler's own, (if-some (name place) (then form ...) (else form
+;;; ...)), and those here are made of it. None costs more than the
+;;; test: where the place is a variable, the name is that variable.
+
 ;; (when-some (name place) form ...) runs the forms if the place is
 ;; one, with `name` for it.
 (macro (when-some (name place) body ...)
-  (let ([it place])
-    (if it
-        (then (let ([name (sure it)])
-                body ...)))))
-
-;; (if-some (name place) (then form ...) (else form ...)): the first
-;; forms if the place is one, with `name` for it, and the second if it
-;; is none.
-(macro (if-some (name place) ('then yes ...) ('else no ...))
-  (let ([it place])
-    (if it
-        (then (let ([name (sure it)])
-                yes ...))
-        (else no ...))))
+  (if-some (name place) (then body ...)))
 
 ;; (while-some (name place) form ...) runs the forms again and again
 ;; for as long as the place, worked out each time round, is one: a
-;; list's walk, where a form sets what the place is read from.
+;; list's walk, where a form sets what the place is read from. So
+;; `name` is a variable of its own here, which holds what was found
+;; while the forms set the other: the begin is what keeps it from being
+;; the variable that the place is read from.
 (macro (while-some (name place) body ...)
-  (block out
-    (loop top
-      (let ([it place])
-        (br_if out (not it))
-        (let ([name (sure it)])
-          body ...))
-      (br top))))
+  (loop top
+    (if-some (name (begin place))
+      (then body ...
+            (br top)))))
 
 ;; (some-or place other) is the place if it is one, and failing that
 ;; what `other` gives: another place, or what never returns.
 (macro (some-or place other)
-  (let ([it place])
-    (if it (then (sure it)) (else other))))
+  (if-some (it place) (then it) (else other)))
 
 ;; (each (name first count) form ...) runs the forms with `name` for
 ;; each of `count` things in turn, from the place `first` on.

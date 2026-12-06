@@ -23,7 +23,7 @@ On the branch `places`, each step a commit that the suite passes.
     constant made of them as places, which are one number in the
     code, and are held to the buffer: one written out past its end
     is refused, and a read of the place after its last (3);
-  - `none`, `sure`, and the prelude's `when-some`, `if-some`,
+  - `none`, `sure` and `if-some`, and the prelude's `when-some`,
     `while-some`, `some-or` (9) and `each` (12);
   - `(strict)` in a header (14), which holds a module's variable to
     its type in its first value too, and a constant that is `none`
@@ -37,13 +37,28 @@ On the branch `places`, each step a commit that the suite passes.
   `(@ T m)`; `(shader-memory name type count kind)`, the forms as
   they were being taken still; a memory's name as the place of its
   first thing; a record's part as a place in the record's memory
-  (2). The 2D shader and the sand are written with them. Owed: the
-  flock; `nth` to go; the macros that count things for a buffer.
-- **What it has cost**: the compiler is 468,548 bytes, which were
-  451,391: 17,157 more, 3.8%. It builds itself in between 211 and 220
-  thousandths of a second, which were 212, the runs differing by more
-  than the steps did. Every module is the bytes that it was, but for
-  the console, which has the compiler in it.
+  (2). The 2D shader and the sand are written with them; a buffer of
+  the GPU's is made and written by things (`gpu-buffer-of`,
+  `gpu-write-of`); and a browser's GPU runs a shader that goes by
+  places (`reached`, in `tests/gpu.schwa`). Owed: the flock, which
+  is being written again on another branch (`murmuration`, where it
+  is `apps/starlings.schwa`) and is left to that work; and after it
+  `nth` to go.
+- **What it has cost**: the compiler is 477,222 bytes, which were
+  451,391: 25,831 more, 5.7%. Of them 17,157 are the second ring's,
+  7,112 the third's so far, and 1,562 `if-some` (9). It builds
+  itself in between 215 and 223 thousandths of a second, which were
+  212, the runs differing by more than the steps did. After the
+  second ring every module was the bytes that it had been. After the
+  third the eight modules' shaders are 16 bytes less in WGSL and
+  2,016 less in SPIR-V, and each module that has one 2 to 8 bytes
+  less.
+- **Found as the fourth ring was looked at**, and not yet settled:
+  what hands out memory can't return `(@ u8)` (8) while code that is
+  not strict calls it, since that code stores a word where it was
+  handed bytes, and is refused. So the allocators keep returning a
+  number until their callers are strict, and `mem-new` makes a place
+  of it.
 
 ## What is decided already
 
@@ -735,11 +750,27 @@ does today:
 (sure p)                                ; said to be one, nothing looked at
 ```
 
-`sure` is the compiler's own, and the four before it are macros of
-the prelude, made of it and a test. None of them costs anything as
-the code runs: the test is the one that is written today. `sure` is
+`sure` and `if-some` are the compiler's own, and the other three are
+macros of the prelude, made of `if-some`. None of them costs anything
+as the code runs: the test is the one that is written today. `sure` is
 for where the writer knows, and is found by looking for the word; the
 cast, `((@ T) p)`, makes no `(@ T)` of a `(@? T)`.
+
+**The name is the variable, where the place is one.** `(when-some (r
+run) ...)` copies nothing: `r` is `run` in the body, and `run` is an
+`(@ T)` there by its own name too. So what either is set to there is
+a place and not none, and what sets one sets the other. Of a place
+that is anything else, a field or a call, the name is a new variable,
+set by the instruction that leaves the place for the test.
+`while-some` always has a variable of its own: its forms set what the
+place is read from, while the name is still what was found.
+
+Found by measuring, as the first strict library was begun: the four
+were macros that copied the place twice, to a variable of their own
+and then to the name, and a list's walk whose code is 83 bytes was 116
+written with them. It is 82 now: the loop is an `if` in a `loop`,
+three bytes less than `while`'s block around one, and one instruction
+more sets the name. The form is 1,562 bytes of the compiler.
 
 **What is so by construction**: a parameter, a result and a variable
 of `(@ T)` are never none, in code that has no `sure` and makes no

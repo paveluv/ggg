@@ -3239,32 +3239,74 @@
          [(!= (node.value test) 0) (ex-branch (form-car rest) 0 vars hint)]
          [other (ex-branch (form-car other) 1 vars hint)]
          [else (node-new t-void 0 0)])))
-    (let ([if (op-on op-if (co (as-truth test "if") t-i32 "if's test"))])
-      (set! (instr.a if) type-none)
-      (cond
-        [(= other 0)
-         (let ([(a b) (stmt-row (ex-branch (form-car rest) 0 vars hint)
-                                "if")])
-           (set! (instr.body if) a))
-         (node-of t-void if)]
-        [else
-         (let ([a (ex-branch (form-car rest) 0 vars hint)]
-               [b (ex-branch (form-car other) 1 vars hint)]
-               [t (branch-type a b hint)])
-           (set! (instr.count if) 1)
-           (cond
-             [(valued? t)
-              (set! (instr.a if) (block-word t))
-              (let ([(first last) (tail-row a t "if")])
-                (set! (instr.body if) first))
-              (let ([(first last) (tail-row b t "if")])
-                (set! (instr.other if) first))]
-             [else
-              (let ([(first last) (stmt-row a "if")])
-                (set! (instr.body if) first))
-              (let ([(first last) (stmt-row b "if")])
-                (set! (instr.other if) first))])
-           (node-of t if))]))))
+    (if-of (co (as-truth test "if") t-i32 "if's test") rest vars vars
+           hint)))
+
+;; An if of a test that is an instruction already, and of its branches,
+;; one or two. `yes` is what the first branch has in scope: more than
+;; the second by a name, where the test gave one (if-some).
+(func (if-of [test i32] [rest i32] [yes i32] [vars i32] [hint i32]) -> i32
+  (let ([other (form-cdr rest)]
+        [if (op-on op-if test)])
+    (set! (instr.a if) type-none)
+    (cond
+      [(= other 0)
+       (let ([(a b) (stmt-row (ex-branch (form-car rest) 0 yes hint)
+                              "if")])
+         (set! (instr.body if) a))
+       (node-of t-void if)]
+      [else
+       (let ([a (ex-branch (form-car rest) 0 yes hint)]
+             [b (ex-branch (form-car other) 1 vars hint)]
+             [t (branch-type a b hint)])
+         (set! (instr.count if) 1)
+         (cond
+           [(valued? t)
+            (set! (instr.a if) (block-word t))
+            (let ([(first last) (tail-row a t "if")])
+              (set! (instr.body if) first))
+            (let ([(first last) (tail-row b t "if")])
+              (set! (instr.other if) first))]
+           [else
+            (let ([(first last) (stmt-row a "if")])
+              (set! (instr.body if) first))
+            (let ([(first last) (stmt-row b "if")])
+              (set! (instr.other if) first))])
+         (node-of t if))])))
+
+;; (if-some (name place) (then form ...) (else form ...)): the first
+;; branch if the place is one, with `name` for it there, a place that
+;; can't be none; and the second, if it has one, if the place is none.
+;; It costs what the test alone does. Where the place is a variable,
+;; `name` is that variable and no other: nothing is copied, and the
+;; variable is a place that can't be none by its own name too in the
+;; first branch, so that what it is set to there is one. Of anything
+;; else `name` is a new variable, set by the instruction that leaves
+;; the place for the test.
+(func (ex-if-some [form i32] [vars i32] [hint i32]) -> i32
+  (let ([head (if (form-cdr form) (form-car (form-cdr form)) 0)])
+    (unless (and (one-of (form-length form) 3 4)
+                 (= (form-length head) 2) (form-id? (form-car head)))
+      (oops "it is (if-some (name place) branch), or with a branch more"))
+    (let ([name (form-car head)]
+          [from (form-car (form-cdr head))]
+          [b (if (form-id? from) (find-var vars from) 0)]
+          [n (materialize (ex from vars 0) 0)]
+          [t (node.type n)])
+      (unless (at-type? t)
+        (oops (string-of "if-some takes a place that may be none, and is "
+                         "given " (str (type-name t)))))
+      (let ([test (co (as-truth n "if-some") t-i32 "if-some")]
+            [sure (at-sure t)]
+            [rest (form-cdr (form-cdr form))])
+        (if b
+            (let ([local (binding.local b)])
+              (if-of test rest
+                     (bind (bind vars from local sure) name local sure)
+                     vars hint))
+            (let ([local (new-local! name sure)])
+              (if-of (tee-of local test) rest (bind vars name local sure)
+                     vars hint)))))))
 
 ;; A branch of an if: a form, or several, the first branch's as (then
 ;; form ...) and the second's as (else form ...).
@@ -5937,6 +5979,8 @@
               (ex-held (form-cdr form) 0 vars)]
              [(= (form-atom head) w-sure)
               (ex-sure (form-cdr form) vars)]
+             [(= (form-atom head) w-if-some)
+              (ex-if-some form vars hint)]
              [(< op 0)
               (oops (string-of (str (name-of head)) " is not defined"))]
              [(= (instr-shape op) shape-memarg)
