@@ -2854,4 +2854,20 @@
       (when-is (k crate t)
         (set! (crate.h k) 4.0))
       (check (= (crate.h c) 4.0))
-      (check (= (crate.w (sure-is crate t)) 2.0)))))
+      (check (= (crate.w (sure-is crate t)) 2.0)))
+    ;; a place that may be none is of no kind
+    (let ([m (@? thing) c]
+          [gone (@? thing) none]
+          [seen 0])
+      (check (is? crate m))
+      (check (not (is? ball m)))
+      (check (not (is? crate gone)))
+      (check (= (if-is (k crate m) (then (crate.w k)) (else 0.0)) 2.0))
+      (check (= (if-is (k crate gone) (then (crate.w k)) (else -7.0)) -7.0))
+      (check (= (case-is gone [(k crate) 1] [(k ball) 2] [else 3]) 3))
+      (check (= (case-is m [(k crate) 1] [(k ball) 2] [else 3]) 1))
+      ;; while it is of the kind: once, and then it is none
+      (while-is (k crate m)
+        (inc! seen)
+        (set! m none))
+      (check (= seen 1)))))

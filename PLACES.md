@@ -267,17 +267,21 @@ On the branch `places`, each step a commit that the suite passes.
     one `case-is` chooses among the four as the `case` did: written
     as one kind of three numbers, with a `case` of those inside, it
     was 9 bytes more. As it is, it is 2 bytes less than the `case`.
-  - **The compiler's forms are not a family yet**, and two things
-    are yours to say first. What their getters' checks are worth was
-    measured, in a copy: with `form-is` checking nothing the compiler
-    is 313,009 bytes, 30,256 less, 8.8%, and builds itself in 69
-    thousandths of a second where it took 76. But every caller of
-    them is code that is not strict, which gives a getter a number:
-    with the check gone and the callers not yet typed, nothing says
-    that a `form-car` is of a pair until the eighth ring. And a form
-    is a place that may be none, the empty list being 0: every test
-    of a kind would be inside an `if-some`, where `(form-kind f)`
-    answers both today.
+  - **A place that may be none is of no kind** (your word, of
+    2026-12-06): `is?`, `if-is` and `when-is` take an `(@? def)`, and
+    so does the prelude's `while-is`, a list's walk. It is one test
+    of the place before the number's, where the place may be none,
+    and nothing where it can't. A `case-is` of such a place has an
+    `else`, which none goes to by a number that is no kind's. 858
+    bytes of the compiler.
+  - **What the forms' getters' checks are worth** was measured, in a
+    copy: with `form-is` checking nothing the compiler is 30,256
+    bytes less, 8.8%, and builds itself in 69 thousandths of a second
+    where it took 76. Every caller of them is code that is not
+    strict, which gives a getter a number: with the check gone and
+    the callers not yet typed, nothing would say that a `form-car` is
+    of a pair. So the checks stay, and go as each library that calls
+    them is made strict, in the eighth ring.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -339,6 +343,9 @@ On the branch `places`, each step a commit that the suite passes.
 - A layout stays its writer's. The language lays nothing out and
   keeps no mark of its own: how a kind is told is an expression that
   the family gives, of bits or of several fields as well as of one.
+- A place that may be none is of no kind (7), 2026-12-06: `is?`,
+  `if-is`, `when-is` and `while-is` take an `(@? def)`, and none is
+  not of the kind asked. A `case-is` of one has an `else`.
 - A layout may take types, `(layout (vec T) ...)`, and a function be
   written for any of a type, `(any T)` (8): a vector's type says what
   it holds. A type's name makes no code: it is behind a place, or the
@@ -748,6 +755,12 @@ wherever a place of its family is wanted, and of a layout wherever
 one of its base is: an `(@ fn)` for an `(@ def)`, an `(@? fn)` for an
 `(@? def)`. Only the place itself goes up: a place where an `(@ fn)`
 is kept, `(@ (@ fn))`, is no place where an `(@ def)` is.
+
+**A place that may be none is of no kind.** `(is? fn d)` of an `(@?
+def)` is whether d is a place and of the kind, and `if-is`, `when-is`
+and `while-is` the same: where a family's records are in a list that
+ends in none, as the compiler's forms are, the walk asks one thing.
+Decided on 2026-12-06.
 
 **Going down is by a test that names**, as with none (9):
 

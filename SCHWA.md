@@ -359,6 +359,7 @@ none                                 ; no place
   [def-fn fn] [def-global gvar])     ; number of it says which
 (if-is (f fn d) (then ...) (else ...))   ; f is an (@ fn) in the then
 (when-is (f fn d) ...)
+(while-is (p pair l) ... (set! l (pair.cdr p)))   ; a list's walk
 (case-is d [(f fn) ...] [(g gvar) ...])  ; a jump by the number
 (is? fn d)                           ; the test alone
 (sure-is fn d)                       ; said to be one: nothing looked at
@@ -420,6 +421,12 @@ none                                 ; no place
   - Each costs what the test written by hand does: the expression is
     written out where it is asked, a compare, or a `case`'s jump.
     Where the place is a variable the name is that variable.
+  - **A place that may be none is of no kind.** `is?`, `if-is`,
+    `when-is` and `while-is` take an `(@? def)` too, and none is not
+    of the kind: one test of the place, and then the number's, as
+    `(and d (= (def.kind d) def-fn))` is by hand. So a list that ends
+    in none is walked by `(while-is (p pair l) ...)`. A `case-is` of
+    such a place has an `else`, which none goes to.
   - `((@ fn) d)` is refused: say `(sure-is fn d)`. So are `(is? fn
     x)` of an `(@ fn)`, which is one always, and of an `(@ gvar)`,
     which never is; and `(+ d 1)` of a family whose kinds are bigger

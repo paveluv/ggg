@@ -109,6 +109,82 @@
 (func (either [which i32]) -> (@ def)
   (if which fns gvars))
 
+;;; A place that may be none is of no kind: a list of pairs that ends
+;;; in none is walked by asking whether each is a pair.
+(consts 1 kind-pair kind-leaf)
+(layout form [kind i32])
+(layout pair (sub form) [car (@? form)] [cdr (@? form)])
+(layout leaf (sub form) [value i32])
+(sum-layout (form f) (form.kind f) [kind-pair pair] [kind-leaf leaf])
+(buffer pairs pair 3)
+(buffer leaves leaf 3)
+(layout keeper [what (@? form)])
+(buffer keepers keeper 1)
+
+(func (list-begin!)
+  (for (i 0 3)
+    (let ([p (+ pairs i)]
+          [l (+ leaves i)])
+      (set! (leaf.kind l) kind-leaf)
+      (set! (leaf.value l) (+ 10 i))
+      (set! (pair.kind p) kind-pair)
+      (set! (pair.car p) l)
+      (set! (pair.cdr p) (if (< i 2) (+ pairs (+ i 1)) none))))
+  (set! (keeper.what keepers) none))
+
+(func (list-length [f (@? form)]) -> i32
+  (let ([n 0])
+    (while-is (p pair f)
+      (inc! n)
+      (set! f (pair.cdr p)))
+    n))
+
+(func (list-sum [f (@? form)]) -> i32
+  (let ([n 0])
+    (while-is (p pair f)
+      (when-is (l leaf (pair.car p))
+        (set! n (+ n (leaf.value l))))
+      (set! f (pair.cdr p)))
+    n))
+
+(func (pair? [f (@? form)]) -> i32
+  (is? pair f))
+
+(func (kept-pair? [k (@ keeper)]) -> i32
+  (is? pair (keeper.what k)))
+
+(func (value-of [f (@? form)]) -> i32
+  (if-is (l leaf f)
+    (then (leaf.value l))
+    (else -1)))
+
+;; none goes to else, with what is no kind's
+(func (what-of [f (@? form)]) -> i32
+  (case-is f
+    [(p pair) 1]
+    [(l leaf) (leaf.value l)]
+    [else 0]))
+
+(func (kept-what [k (@ keeper)]) -> i32
+  (case-is (keeper.what k)
+    [(_ pair) 1]
+    [(l leaf) (leaf.value l)]
+    [else 0]))
+
+;; said to be a pair, and its first a leaf: nothing is looked at
+(func (first-value [f (@? form)]) -> i32
+  (leaf.value (sure-is leaf (pair.car (sure-is pair f)))))
+
+(func (lists) -> i32
+  (list-begin!)
+  (+ (list-length pairs) (* 10 (list-length none)) (* 100 (list-sum pairs))
+     (* 10000 (pair? pairs)) (* 20000 (pair? none)) (* 40000 (pair? leaves))
+     (* 100000 (kept-pair? keepers))
+     (value-of (+ leaves 2)) (value-of none) (value-of pairs)
+     (* 1000000 (+ (what-of pairs) (what-of none) (what-of leaves)
+                   (kept-what keepers)))
+     (first-value pairs)))
+
 ;;; A family whose kinds are the same bytes read another way, told by
 ;;; some bits of a word.
 (layout shape [head i32])
@@ -144,5 +220,6 @@
      (same? fns fns) (same? fns gvars)
      (kind-of (either 1)) (kind-of (either 0))
      (i32 (area discs)) (i32 (area boxes))
-     (size-of wide)))
+     (size-of wide)
+     (* 3 (lists))))
 (expose "main" main)

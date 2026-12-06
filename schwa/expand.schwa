@@ -3760,7 +3760,24 @@
            (oops (string-of (str who) ": " (str (type-name t))
                             " is a place of " (str (layout-name of))
                             " always, and there is nothing to ask")))]
-      [else (co n (at-of family 0 0 0 0) who)])))
+      ;; a place that may be none is asked as one that may: none is
+      ;; of no kind
+      [else (co n (at-of family 0 0 0 (at-maybe? t)) who)])))
+
+;; The test of a kind, of a place that may be none: `first` leaves the
+;; place, for the test of it, and `second` the place again, which the
+;; number is asked of only where the place is one. Returns the
+;; instruction that leaves the truth.
+(func (none-or-kind [who i32] [family i32] [kind i32] [first i32]
+                    [second i32] [since i32])
+  -> i32
+  (let ([test (kind-test who kind (kind-number family second since))]
+        [if (op-on op-if first)])
+    (set! (instr.a if) (block-word t-i32))
+    (set! (instr.body if) test)
+    (set! (instr.count if) 1)
+    (set! (instr.other if) (instr-with op-i32.const 0))
+    if))
 
 ;; Works out the number that tells what a place of a family is: the
 ;; family's own expression of it, written out as a call is. `place` is
@@ -3801,14 +3818,30 @@
     (oops "it is (is? kind place)"))
   (let ([kind (kind-said (form-car args) "is?")]
         [family (layout-def.family kind)]
+        [from (form-car (form-cdr args))]
+        [b (if (form-id? from) (find-var vars from) 0)]
         [since set-clock]
-        [place (asked-of "is?" family kind
-                         (materialize (ex (form-car (form-cdr args)) vars 0)
-                                      0))])
-    (node-of t-i32 (kind-test "is?" kind (kind-number family place since)))))
+        [n (materialize (ex from vars 0) 0)]
+        [maybe (at-maybe? (node.type n))]
+        [place (asked-of "is?" family kind n)])
+    (node-of
+     t-i32
+     (cond
+       [(not maybe) (kind-test "is?" kind (kind-number family place since))]
+       ;; none is of no kind. A variable is read again for its number;
+       ;; anything else is kept in one as it is tested
+       [b
+        (none-or-kind "is?" family kind place
+                      (node.first (materialize (ex from vars 0) 0)) since)]
+       [else
+        (let ([w (local-named! "place" (at-of family 0 0 0 1))]
+              [first (tee-of w place)])
+          (none-or-kind "is?" family kind first
+                        (instr-with op-local.get (i64 w)) set-clock))]))))
 
 ;; (sure-is kind place) is a place of a family as a place of one of its
-;; kinds: said by whoever writes it, and nothing is looked at.
+;; kinds: said by whoever writes it, and nothing is looked at, nor
+;; whether a place that may be none is one.
 (func (ex-sure-is [args i32] [vars i32]) -> i32
   (unless (= (form-length args) 2)
     (oops "it is (sure-is kind place)"))
@@ -3820,8 +3853,9 @@
 
 ;; (if-is (name kind place) (then form ...) (else form ...)): the first
 ;; branch if the place is of the kind, with `name` for it there, a
-;; place of the kind; and the second, if it has one, if it is not. It
-;; costs what the test alone does. Where the place is a variable,
+;; place of the kind; and the second, if it has one, if it is not. A
+;; place that may be none is of no kind where it is none. It costs
+;; what the test alone does. Where the place is a variable,
 ;; `name` is that variable and no other, and the variable is a place of
 ;; the kind by its own name too in the first branch, as with if-some.
 ;; Of anything else `name` is a new variable, which the place is put in
@@ -3837,29 +3871,46 @@
           [family (layout-def.family kind)]
           [b (if (form-id? from) (find-var vars from) 0)]
           [since set-clock]
-          [place (asked-of "if-is" family kind
-                           (materialize (ex from vars 0) 0))]
+          [n (materialize (ex from vars 0) 0)]
+          [maybe (at-maybe? (node.type n))]
+          [place (asked-of "if-is" family kind n)]
           [narrow (at-of kind 0 0 0 0)]
           [rest (form-cdr (form-cdr form))])
-      (if b
-          (let ([local (binding.local b)])
-            (if-of (kind-test "if-is" kind (kind-number family place since))
-                   rest
-                   (bind (bind vars from local narrow) name local narrow)
-                   vars hint))
-          (let ([local (new-local! name narrow)]
-                [set (set-of local place)]
-                [since set-clock]
-                [test (kind-test
-                       "if-is" kind
-                       (kind-number family
-                                    (instr-with op-local.get (i64 local))
-                                    since))]
-                [node (if-of test rest (bind vars name local narrow) vars
-                             hint)]
-                [(a z) (row-join set set (node.first node)
-                                 (node.last node))])
-            (node-new (node.type node) a z))))))
+      (cond
+        [b
+         (let ([local (binding.local b)])
+           (if-of (if maybe
+                      (none-or-kind "if-is" family kind place
+                                    (node.first
+                                     (materialize (ex from vars 0) 0))
+                                    since)
+                      (kind-test "if-is" kind
+                                 (kind-number family place since)))
+                  rest
+                  (bind (bind vars from local narrow) name local narrow)
+                  vars hint))]
+        ;; a place that may be none is kept as it is tested for one
+        [maybe
+         (let ([local (new-local! name narrow)]
+               [first (tee-of local place)]
+               [test (none-or-kind "if-is" family kind first
+                                   (instr-with op-local.get (i64 local))
+                                   set-clock)])
+           (if-of test rest (bind vars name local narrow) vars hint))]
+        [else
+         (let ([local (new-local! name narrow)]
+               [set (set-of local place)]
+               [since set-clock]
+               [test (kind-test
+                      "if-is" kind
+                      (kind-number family
+                                   (instr-with op-local.get (i64 local))
+                                   since))]
+               [node (if-of test rest (bind vars name local narrow) vars
+                            hint)]
+               [(a z) (row-join set set (node.first node)
+                                (node.last node))])
+           (node-new (node.type node) a z))]))))
 
 ;; (case-is place [(name kind) form ...] ... [else form ...]) is a case
 ;; of the number that tells what a place of a family is. A clause is of
@@ -3957,17 +4008,49 @@
             (oops (text->str c-who out))))))
     (let ([b (if (form-id? from) (find-var vars from) 0)]
           [wide (at-of family 0 0 0 0)]
-          [place (asked-of "case-is" family 0
-                           (materialize (ex from vars 0) 0))]
-          ;; the place in a variable: its own, or one made for it
-          [local (if b (binding.local b) (local-named! "case-is" wide))]
-          [before (if b 0 (set-of local place))]
+          [given (materialize (ex from vars 0) 0)]
+          [maybe (at-maybe? (node.type given))]
+          [place (asked-of "case-is" family 0 given)])
+     (when (and maybe (= other 0))
+       (oops (string-of "case-is: "
+                        (str (type-name (at-of family 0 0 0 1)))
+                        " may be none, which is of no kind: an else is "
+                        "for that")))
+     (let (;; the place in a variable: its own, or one made for it
+          [local (if b
+                     (binding.local b)
+                     (local-named! "case-is" (at-of family 0 0 0 maybe)))]
+          ;; one that may be none is kept as it is tested for one
+          [first (cond [(not maybe) 0]
+                       [b place]
+                       [else (tee-of local place)])]
+          [before (if (or b maybe) 0 (set-of local place))]
           [since set-clock]
-          [index (kind-number family
-                              (if b
-                                  place
-                                  (instr-with op-local.get (i64 local)))
-                              since)]
+          [number (kind-number
+                   family
+                   (cond [(= b 0) (instr-with op-local.get (i64 local))]
+                         [maybe (node.first (materialize (ex from vars 0) 0))]
+                         [else place])
+                   since)]
+          ;; none has a number that is no kind's, and goes to else
+          [index (if maybe
+                     (let ([if (op-on op-if first)]
+                           [all (sum-def.kinds (layout-def.sum family))]
+                           [low (i32.load
+                                 (sum-kind.numbers (vec-at all 0)))])
+                       (for (i 0 (vec-count all))
+                         (let ([row (vec-at all i)])
+                           (for (k 0 (sum-kind.count row))
+                             (set! low (min low
+                                            (word (sum-kind.numbers row)
+                                                  k))))))
+                       (set! (instr.a if) (block-word t-i32))
+                       (set! (instr.body if) (co number t-i32 "case-is"))
+                       (set! (instr.count if) 1)
+                       (set! (instr.other if)
+                             (instr-with op-i32.const (i64 (- low 1))))
+                       (node-of t-i32 if))
+                     number)]
           ;; with no else the last clause is what is left: the number
           ;; is one of the kinds', by the sum's word, and is not asked
           ;; whether it is the last one's
@@ -4000,7 +4083,7 @@
             (let ([(a z) (row-join before before (node.first node)
                                    (node.last node))])
               (node-new (node.type node) a z))
-            node)))))
+            node))))))
 
 ;; A branch of an if: a form, or several, the first branch's as (then
 ;; form ...) and the second's as (else form ...).

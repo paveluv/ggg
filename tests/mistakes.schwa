@@ -1040,12 +1040,24 @@
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (f [x (@ gvar)]) -> i32 (is? fn x))
-;;; strict: is? of a place that may be none
+;;; strict: a case-is of a place that may be none, with no else
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
-(func (f [x (@? def)]) -> i32 (is? fn x))
+(func (f [x (@? def)]) -> i32
+  (case-is x
+    [(g fn) 1]
+    [(v gvar) 2]))
+;;; strict: a kind's field of what if-is found, where it was not found
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)]) -> i32
+  (if-is (g fn x)
+    (then 1)
+    (else (fn.params x))))
 ;;; strict: is? of a layout that no sum-layout says
 (layout def [kind i32])
 (layout fn (sub def) [params i32])

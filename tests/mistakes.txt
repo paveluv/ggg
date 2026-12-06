@@ -721,9 +721,14 @@ line 7: f: is?: (@ fn) is a place of fn always, and there is nothing to ask
 > strict: is? of a place that is never of the kind
 line 7: f: is?: (@ gvar) is no place of fn, ever
   in (is? fn x)
-> strict: is? of a place that may be none
-line 7: f: is? wants (@ def), has (@? def)
-  in (is? fn x)
+> strict: a case-is of a place that may be none, with no else
+line 8: f: case-is: (@? def) may be none, which is of no kind: an else is for
+that
+  in (case-is x ((g fn) 1) ((v gvar) 2))
+> strict: a kind's field of what if-is found, where it was not found
+line 10: f: fn.params is of a record of fn, and is given (@? def)
+  in (fn.params x)
+  in (if-is (g fn x) (then 1) (else (fn.params x)))
 > strict: is? of a layout that no sum-layout says
 line 5: f: is?: fn is one of no sum-layout's layouts
   in (is? fn x)

@@ -5285,9 +5285,19 @@
            (schwa-error "~a: ~a is a place of ~a always, and there is \
                          nothing to ask"
                         who (type-label t) (layout-def-name of)))]
+      ;; a place that may be none is asked as one that may: none is
+      ;; of no kind
       [else
-       (let ([wanted (at-type family #f)])
+       (let ([wanted (at-type family (and (place? t) (place-maybe? t)))])
          (make-node (co n wanted who) wanted))])))
+
+;; The test of a kind, of a place that may be none: `first` leaves the
+;; place, for the test of it, and `second` is the place again, a node,
+;; which the number is asked of only where the place is one.
+(define (none-or-kind who family kind first second since)
+  `(if (result i32) ,first
+       (then ,(kind-test who kind (kind-number family second since)))
+       (else (i32.const 0))))
 
 ;; Works out the number that tells what a place of a family is: the
 ;; family's own expression of it, written out as a call is.
@@ -5304,10 +5314,27 @@
     (schwa-error "it is (is? kind place)"))
   (let* ([kind (kind-named (car args) "is?")]
          [family (family-of kind)]
+         [from (cadr args)]
+         [b (and (id? from) (assq from vars))]
          [since *set-clock*]
          [n (asked-of "is?" family kind
-                      (materialize (ex (cadr args) vars #f) #f))])
-    (make-node (kind-test "is?" kind (kind-number family n since)) 'i32)))
+                      (materialize (ex from vars #f) #f))])
+    (make-node
+     (cond
+       [(not (place-maybe? (node-type n)))
+        (kind-test "is?" kind (kind-number family n since))]
+       ;; none is of no kind. A variable is read again for its number;
+       ;; anything else is kept in one as it is tested
+       [b
+        (none-or-kind "is?" family kind (node-wat n)
+                      (materialize (ex from vars #f) #f) since)]
+       [else
+        (let* ([w (new-local! 'place (node-type n))]
+               [first `(local.tee ,(set-of! w) ,(node-wat n))])
+          (none-or-kind "is?" family kind first
+                        (make-node `(local.get ,w) (node-type n))
+                        *set-clock*))])
+     'i32)))
 
 ;; Whether a family's number of a place is a kind's: a compare, or of a
 ;; kind that several numbers tell, as many, the number worked out once.
@@ -5328,8 +5355,9 @@
 
 ;; (if-is (name kind place) (then form ...) (else form ...)): the first
 ;; branch if the place is of the kind, with `name` for it there, a
-;; place of the kind; and the second, if it has one, if it is not. It
-;; costs what the test alone does. Where the place is a variable,
+;; place of the kind; and the second, if it has one, if it is not. A
+;; place that may be none is of no kind where it is none. It costs
+;; what the test alone does. Where the place is a variable,
 ;; `name` is that variable and no other, and the variable is a place of
 ;; the kind by its own name too in the first branch, as with if-some.
 ;; Of anything else `name` is a new variable, which the place is put in
@@ -5349,28 +5377,45 @@
          [n (asked-of "if-is" family kind
                       (materialize (ex from vars #f) #f))]
          [narrow (at-type kind #f)]
+         [maybe? (place-maybe? (node-type n))]
          [rest (cddr form)])
-    (if b
-        (if-of (kind-test "if-is" kind (kind-number family n since)) rest
-               (cons* (cons* name (cadr b) narrow)
-                      (cons* from (cadr b) narrow)
-                      vars)
-               vars hint)
-        (let* ([wat (new-local! name narrow)]
-               [set `(local.set ,(set-of! wat) ,(node-wat n))]
-               [since *set-clock*]
-               [test (kind-test
-                      "if-is" kind
-                      (kind-number family
-                                   (make-node `(local.get ,wat)
-                                              (at-type family #f))
-                                   since))]
-               [node (if-of test rest (cons (cons* name wat narrow) vars)
-                            vars hint)])
-          (make-node `(%seq ,set ,@(seq-forms node)) (node-type node))))))
+    (cond
+      [b
+       (if-of (if maybe?
+                  (none-or-kind "if-is" family kind (node-wat n)
+                                (materialize (ex from vars #f) #f) since)
+                  (kind-test "if-is" kind (kind-number family n since)))
+              rest
+              (cons* (cons* name (cadr b) narrow)
+                     (cons* from (cadr b) narrow)
+                     vars)
+              vars hint)]
+      ;; a place that may be none is kept as it is tested for one
+      [maybe?
+       (let* ([wat (new-local! name narrow)]
+              [first `(local.tee ,(set-of! wat) ,(node-wat n))]
+              [test (none-or-kind "if-is" family kind first
+                                  (make-node `(local.get ,wat)
+                                             (at-type family #f))
+                                  *set-clock*)])
+         (if-of test rest (cons (cons* name wat narrow) vars) vars hint))]
+      [else
+       (let* ([wat (new-local! name narrow)]
+              [set `(local.set ,(set-of! wat) ,(node-wat n))]
+              [since *set-clock*]
+              [test (kind-test
+                     "if-is" kind
+                     (kind-number family
+                                  (make-node `(local.get ,wat)
+                                             (at-type family #f))
+                                  since))]
+              [node (if-of test rest (cons (cons* name wat narrow) vars)
+                           vars hint)])
+         (make-node `(%seq ,set ,@(seq-forms node)) (node-type node)))])))
 
 ;; (sure-is kind place) is a place of a family as a place of one of its
-;; kinds: said by whoever writes it, and nothing is looked at.
+;; kinds: said by whoever writes it, and nothing is looked at, nor
+;; whether a place that may be none is one.
 (define (ex-sure-is args vars)
   (unless (= (length args) 2)
     (schwa-error "it is (sure-is kind place)"))
@@ -5447,15 +5492,35 @@
              [wide (at-type family #f)]
              [n (asked-of "case-is" family #f
                           (materialize (ex from vars #f) #f))]
+             [maybe? (place-maybe? (node-type n))]
+             [_ (when (and maybe? (not other))
+                  (schwa-error "case-is: ~a may be none, which is of no \
+                                kind: an else is for that"
+                               (type-label (node-type n))))]
              ;; the place in a variable: its own, or one made for it
-             [wat (if b (cadr b) (new-local! 'case-is wide))]
-             [before (if b
+             [wat (if b (cadr b) (new-local! 'case-is (node-type n)))]
+             ;; one that may be none is kept as it is tested for one
+             [first (cond [(not maybe?) #f]
+                          [b (node-wat n)]
+                          [else `(local.tee ,(set-of! wat) ,(node-wat n))])]
+             [before (if (or b maybe?)
                          '()
                          `((local.set ,(set-of! wat) ,(node-wat n))))]
              [since *set-clock*]
-             [index (kind-number family
-                                 (if b n (make-node `(local.get ,wat) wide))
-                                 since)]
+             [number (kind-number
+                      family
+                      (cond [(not b) (make-node `(local.get ,wat) wide)]
+                            [maybe? (materialize (ex from vars #f) #f)]
+                            [else n])
+                      since)]
+             ;; none has a number that is no kind's, and goes to else
+             [index (if maybe?
+                        (make-node
+                         `(if (result i32) ,first
+                              (then ,(co number 'i32 "case-is"))
+                              (else (i32.const ,(none-number family))))
+                         'i32)
+                        number)]
              [keys (map (lambda (ks) (apply append (map kind-numbers ks)))
                         kinds)]
              [arms (map (lambda (c ks)
@@ -5485,6 +5550,14 @@
             node
             (make-node `(%seq ,@before ,@(seq-forms node))
                        (node-type node)))))))
+
+;; A number that is no kind's of a family: one less than the least of
+;; theirs, as an i32 has it. A place that may be none has it in a
+;; case-is, where it is none.
+(define (none-number family)
+  (let ([k (- (apply min (apply append (map cdr (cdr (sum-of family)))))
+              1)])
+    (if (< k (- (expt 2 31))) (+ k (expt 2 32)) k)))
 
 ;; Names, as a message lists them: a, b and c.
 (define (said-all names)

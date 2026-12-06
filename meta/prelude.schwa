@@ -6,7 +6,7 @@
 (library (meta prelude)
   (layer 0)
   (export when unless cond while for forever inc! dec! one-of
-          check-near when-some while-some some-or each when-is))
+          check-near when-some while-some some-or each when-is while-is))
 
 (macro (when test body ...)
   (if test (then body ...)))
@@ -120,6 +120,16 @@
 ;; of the kind, with `name` for it.
 (macro (when-is (name kind place) body ...)
   (if-is (name kind place) (then body ...)))
+
+;; (while-is (name kind place) form ...) runs the forms again and again
+;; for as long as the place, worked out each time round, is of the
+;; kind: a list's walk, where a form sets what the place is read from.
+;; `name` is a variable of its own here, as while-some's is.
+(macro (while-is (name kind place) body ...)
+  (loop top
+    (if-is (name kind (begin place))
+      (then body ...
+            (br top)))))
 
 ;; (each (name first count) form ...) runs the forms with `name` for
 ;; each of `count` things in turn, from the place `first` on.
