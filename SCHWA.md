@@ -351,6 +351,17 @@ none                                 ; no place
 (some-or m other)                    ; m if it is one, and else other
 (sure m)                             ; said to be one: nothing looked at
 (each (s shots 128) ...)             ; s is each of 128 shots in turn
+
+(layout def [index i32] [kind i32])  ; what each of several begins with
+(layout fn (sub def) [params i32])   ; a layout that begins as another
+(layout gvar (sub def) [type i32])   ; does: fn.kind is def.kind
+(sum-layout (def d) (def.kind d)     ; a def is one of these, and this
+  [def-fn fn] [def-global gvar])     ; number of it says which
+(if-is (f fn d) (then ...) (else ...))   ; f is an (@ fn) in the then
+(when-is (f fn d) ...)
+(case-is d [(f fn) ...] [(g gvar) ...])  ; a jump by the number
+(is? fn d)                           ; the test alone
+(sure-is fn d)                       ; said to be one: nothing looked at
 ```
 
 - **A layout may take types, and a function be written for any.**
@@ -388,6 +399,31 @@ none                                 ; no place
   two less than the form that names it, and as unsafe: after a call
   that sets `boss` to none it reads what is near address 0, with
   nothing said. `tests/sure.mjs` holds both ways to their bytes.
+- **A layout may be one of several, a sum.** Where records of
+  several layouts are told apart by a number, say it once:
+  `(sum-layout (def d) (def.kind d) [def-fn fn] ...)`. The expression
+  is yours, of the place `d`: a field, some bits of one, two fields
+  together; a kind may have several numbers, `[(3 4) curve]`. Nothing
+  is laid out for you and no mark kept, and making a record of a kind
+  is yours: write what says its kind. It is said in the library that
+  the family's layout is in.
+  - A kind is any layout. One that begins as the family does says
+    `(sub def)`, and has the family's fields by its own word too;
+    every layout that says `(sub def)` is one of def's kinds.
+  - A place of a kind is taken wherever the family's is wanted, with
+    nothing said, and two kinds in an `if`'s branches are the
+    family's. Down is by a form that tests and names: `if-is`,
+    `when-is`, `case-is`. A `case-is` with no `else` has a clause for
+    every kind, or is refused and told which it lacks; its last
+    clause is then what is left, untested. `[(_ sig tagdef) ...]` is
+    a clause of several kinds, with no name.
+  - Each costs what the test written by hand does: the expression is
+    written out where it is asked, a compare, or a `case`'s jump.
+    Where the place is a variable the name is that variable.
+  - `((@ fn) d)` is refused: say `(sure-is fn d)`. So are `(is? fn
+    x)` of an `(@ fn)`, which is one always, and of an `(@ gvar)`,
+    which never is; and `(+ d 1)` of a family whose kinds are bigger
+    than it.
 - **Write new code strict**: `(strict)` in the header, after the
   layer. To strict code a number is no place and a place no number
   without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is no

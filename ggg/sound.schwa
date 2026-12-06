@@ -96,15 +96,20 @@
   -> i32)
 
 ;;; ---------------------------------------------------------------- records
-;;; What the game side says, each a record that begins with its size.
+;;; What the game side says, each a record that begins with its size,
+;;; what it says, and the voice. It is one of two layouts, and what it
+;;; says tells which.
 
 (consts 1 said-play said-set said-stop said-hush)
 
 (layout said
   [bytes i32]
   [kind i32]
-  [id i32]
-  [by i32]                              ; of a play: the instrument
+  [id i32])
+
+;; A voice begins.
+(layout said-voice (sub said)
+  [by i32]                              ; the instrument
   [loud f32]
   [pan f32]
   [pitch f32]
@@ -112,12 +117,18 @@
   [numbers f32 (/ sound-numbers-bytes 4)])
 
 ;; A voice's number changed: `which` of its 24, or one of those below.
-(layout said-number
-  [bytes i32]
-  [kind i32]
-  [id i32]
+(layout said-number (sub said)
   [which i32]
   [value f32])
+
+;; A voice is to die away, or every voice is: each is the record that a
+;; number is, and says none.
+(layout said-stopped (sub said-number))
+(layout said-hushed (sub said-number))
+
+(sum-layout (said r) (said.kind r)
+  [said-play said-voice] [said-set said-number]
+  [said-stop said-stopped] [said-hush said-hushed])
 
 (const sound-loud -1)
 (const sound-pan -2)
@@ -129,8 +140,9 @@
 ;; A host with no device does nothing.
 (host-func (host-sound-send [at (@ u8)] [bytes i32]) "sound" "send")
 
-;; What is being said: a record of either layout, at one place.
-(buffer saying said 1)
+;; What is being said: a record of either layout, at one place, which
+;; has room for the bigger.
+(buffer saying said-voice 1)
 (macro (saying-number) ((@ said-number) saying))
 (var said-last i32 0)
 
@@ -143,18 +155,20 @@
   -> i32
   (inc! said-last)
   (when (= said-last 0) (inc! said-last))
-  (set! (said.bytes saying) (size-of said))
-  (set! (said.kind saying) said-play)
-  (set! (said.id saying) said-last)
-  (set! (said.by saying) by)
-  (set! (said.loud saying) loud)
-  (set! (said.pan saying) pan)
-  (set! (said.pitch saying) pitch)
-  (set! (said.wait saying) wait)
+  (set! (said-voice.bytes saying) (size-of said-voice))
+  (set! (said-voice.kind saying) said-play)
+  (set! (said-voice.id saying) said-last)
+  (set! (said-voice.by saying) by)
+  (set! (said-voice.loud saying) loud)
+  (set! (said-voice.pan saying) pan)
+  (set! (said-voice.pitch saying) pitch)
+  (set! (said-voice.wait saying) wait)
   (if-some (from numbers)
-    (then (memory.copy (said.numbers saying) from sound-numbers-bytes))
-    (else (memory.fill (said.numbers saying) 0 sound-numbers-bytes)))
-  (host-sound-send ((@ u8) saying) (size-of said))
+    (then (memory.copy (said-voice.numbers saying) from
+                       sound-numbers-bytes))
+    (else (memory.fill (said-voice.numbers saying) 0
+                       sound-numbers-bytes)))
+  (host-sound-send ((@ u8) saying) (size-of said-voice))
   said-last)
 
 ;; And at once.
@@ -227,25 +241,24 @@
 ;; Does what a record says. A voice that is to begin in a while has
 ;; that many frames for its age, below 0: a minute of them at the most.
 (func (hear! [r (@ said)] [rate f32])
-  (case (said.kind r)
-    [(said-play)
+  (case-is r
+    [(play said-voice)
      (when-some (v (voice-room rate))
        (memory.fill v 0 (size-of voice))
-       (set! (voice.id v) (said.id r))
-       (set! (voice.by v) (said.by r))
-       (set! (voice.loud v) (said.loud r))
-       (set! (voice.pan v) (said.pan r))
-       (set! (voice.pitch v) (said.pitch r))
+       (set! (voice.id v) (said-voice.id play))
+       (set! (voice.by v) (said-voice.by play))
+       (set! (voice.loud v) (said-voice.loud play))
+       (set! (voice.pan v) (said-voice.pan play))
+       (set! (voice.pitch v) (said-voice.pitch play))
        (set! (voice.age v)
-             (- 0 (i32 (* (clamp (said.wait r) 0.0 60.0) rate))))
-       (memory.copy (voice.numbers v) (said.numbers r)
+             (- 0 (i32 (* (clamp (said-voice.wait play) 0.0 60.0) rate))))
+       (memory.copy (voice.numbers v) (said-voice.numbers play)
                     sound-numbers-bytes)
        (voice-sides! v))]
-    ;; the rest are records of the smaller layout
-    [(said-set)
-     (when-some (v (voice-of (said-number.id ((@ said-number) r))))
-       (let ([which (said-number.which ((@ said-number) r))]
-             [value (said-number.value ((@ said-number) r))])
+    [(n said-number)
+     (when-some (v (voice-of (said-number.id n)))
+       (let ([which (said-number.which n)]
+             [value (said-number.value n)])
          (cond
            [(= which sound-loud) (set! (voice.loud v) value)]
            [(= which sound-pan) (set! (voice.pan v) value)]
@@ -253,10 +266,10 @@
            [(and (>= which 0) (< which (shr sound-numbers-bytes 2)))
             (set! (^ (+ (voice.numbers v) which)) value)])
          (voice-sides! v)))]
-    [(said-stop)
-     (when-some (v (voice-of (said-number.id ((@ said-number) r))))
+    [(stop said-stopped)
+     (when-some (v (voice-of (said-stopped.id stop)))
        (set! (voice.flags v) (bit-or (voice.flags v) voice-released)))]
-    [(said-hush)
+    [(_ said-hushed)
      (for (k 0 sound-voices)
        (let ([v (+ voices k)])
          (set! (voice.flags v) (bit-or (voice.flags v) voice-released))))]))
@@ -288,7 +301,7 @@
             (set! at heard-bytes)
             (else
              (when (or (!= (said.kind r) said-play)
-                       (>= bytes (size-of said)))
+                       (>= bytes (size-of said-voice)))
                (hear! r rate))
              (set! at (+ at bytes)))))))
   (set! heard-bytes 0))

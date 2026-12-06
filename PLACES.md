@@ -230,6 +230,52 @@ On the branch `places`, each step a commit that the suite passes.
     each module's functions were compared with what they were. Before
     the eighth ring, which is 22,600 lines of this, the report of 15
     could list them: a place added a shift, or a product by a size.
+- **Of the seventh ring**, a layout that is one of several (7), in
+  both compilers, held to the same words by 28 parts of
+  `tests/mistakes.schwa` and to the same bytes by
+  `tests/compile/sums.schwa`:
+  - `(layout fn (sub def) ...)`, a layout that begins as another
+    does, with the other's fields by its own word too;
+  - `(sum-layout (def d) (def.kind d) [def-fn fn] ...)`, a kind told
+    by one number or by several;
+  - a place of a kind taken where the family's is wanted; two kinds
+    in an `if`'s branches being the family's;
+  - `if-is`, `case-is`, `is?` and `sure-is`, the compilers' own, and
+    the prelude's `when-is`;
+  - what 7 says is refused.
+  - **Its cost**: 11,564 bytes of the compiler, 3.5%: it is 343,265,
+    and was 331,701. No module is other for it.
+  - **What they compile to is the code written by hand**: `(if-is (f
+    fn d) (then (fn.params f)) ...)` is a load of the kind, a compare
+    and an `if`, and `f` is `d`. A family's expression is kept as an
+    inline function of its library, `def:kind`, and written out where
+    it is asked, so a test costs what any inline helper does.
+  - **`if-is` is the compilers' own, and not a macro** as 7 had it:
+    made of `let`, `is?` and `sure-is` it copied the place, a `let`
+    that names a variable again not borrowing through another such
+    `let`. 4 bytes, where it was looked at.
+  - **A `case-is` with no `else` takes its last clause for what is
+    left**, and so has a value as one with an `else` does: the sum
+    says that the number is one of the kinds', and it is not asked
+    whether it is the last one's.
+  - **The first family is the sound's**: what the game says to the
+    sound side, a record that was one of two layouts by a cast at
+    each use, is `said`, with four kinds. A stop and a hush are each
+    a layout that begins as a number's does and adds nothing, so that
+    one `case-is` chooses among the four as the `case` did: written
+    as one kind of three numbers, with a `case` of those inside, it
+    was 9 bytes more. As it is, it is 2 bytes less than the `case`.
+  - **The compiler's forms are not a family yet**, and two things
+    are yours to say first. What their getters' checks are worth was
+    measured, in a copy: with `form-is` checking nothing the compiler
+    is 313,009 bytes, 30,256 less, 8.8%, and builds itself in 69
+    thousandths of a second where it took 76. But every caller of
+    them is code that is not strict, which gives a getter a number:
+    with the check gone and the callers not yet typed, nothing says
+    that a `form-car` is of a pair until the eighth ring. And a form
+    is a place that may be none, the empty list being 0: every test
+    of a kind would be inside an `if-some`, where `(form-kind f)`
+    answers both today.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -767,10 +813,9 @@ kind as the code runs today, and trap (`form-is`,
 `schwa/forms.schwa`); where a parameter's type says the kind they
 need not. Whether the compiler is faster for it is to be measured.
 
-**What it costs in the compilers** was not measured: a layout's base,
-a sum's table, `is?`, `sure-is` and `case-is`, in both; `when-is` and
-`if-is` are macros of the prelude. It is to be weighed in the
-compiler's bytes and in the time of a build when it is built.
+**What it costs in the compilers**, as built: 11,564 bytes of the
+compiler in schwa, 3.5%, for a layout's base, a sum's table, `is?`,
+`sure-is`, `if-is` and `case-is`; `when-is` is a macro of the prelude.
 
 Open: the words. `sub` is the struct's. `sum` alone is a variable 39
 times in the tree, so the form has a longer name; `is?`, `sure-is`,
