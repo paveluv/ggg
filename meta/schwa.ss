@@ -2128,9 +2128,9 @@
           [(and (talias? what) (place? (talias-type what)))
            (to-place (talias-type what) (cdr form) vars)]
           [what (schwa-error "~s is not a function" name)]
-          ;; what a place holds, unless held is a name that a library
-          ;; has given something of its own
-          [(eq? name 'held) (ex-held (cdr form) #f vars)]
+          ;; what a place holds, (^ p), unless ^ is a name that a
+          ;; library has given something of its own
+          [(eq? name '^) (ex-held (cdr form) #f vars)]
           [(eq? name 'sure) (ex-sure (cdr form) vars)]
           [(eq? name 'if-some) (ex-if-some form vars hint)]
           [(hashtable-ref *instrs* name #f)
@@ -4684,7 +4684,7 @@
        (let* ([operands (map (lambda (f) (ex f vars #f)) (cdr place))]
               [v (ex value vars #f)])
          (apply-meta (op-setter what) (append operands (list v))))]
-      [(and (not what) (named? (car place) 'held))
+      [(and (not what) (named? (car place) '^))
        (ex-held (cdr place) value vars)]
       ;; so does an array's element
       [(and (not what) (named? (car place) 'array.get))
@@ -5157,23 +5157,23 @@
                    (type-label (node-type n))))
     (retyped n (place-sure (node-type n)))))
 
-;; (held p) is what a place holds, read by the instruction that the
-;; thing it is of is read by: a float of an (@ f32), an i32 of an (@
-;; u8), a place of an (@ (@ shot)). With a value it is written. A
-;; record is read by its fields, and there is no held of one.
+;; (^ p) is what a place holds, read by the instruction that the thing
+;; it is of is read by: a float of an (@ f32), an i32 of an (@ u8), a
+;; place of an (@ (@ shot)). With a value it is written. A record is
+;; read by its fields, and there is no ^ of one.
 (define (ex-held args value vars)
   (unless (= (length args) 1)
-    (schwa-error "held takes one: the place whose thing it is"))
+    (schwa-error "^ takes one: the place whose thing it is"))
   (let* ([at (ex (car args) vars #f)]
          [t (node-type at)])
     (unless (place? t)
-      (schwa-error "held takes a place, and is given ~a" (type-label t)))
+      (schwa-error "^ takes a place, and is given ~a" (type-label t)))
     (when (thing-layout (place-of t))
-      (schwa-error "held: ~a is a place of a record, which is read by its \
+      (schwa-error "^: ~a is a place of a record, which is read by its \
                     fields"
                    (type-label t)))
     (when (tvar? (place-of t)) (any-not-known (tvar-name (place-of t))))
-    (when (and (strict?) (place-maybe? t)) (not-for-place 'held t))
+    (when (and (strict?) (place-maybe? t)) (not-for-place '^ t))
     (holds-there! 'held at)
     (let* ([of (place-of t)]
            [kind (and (symbol? of) (assq of field-kinds))]
@@ -5181,10 +5181,10 @@
            [load (if kind (cadddr kind) 'i32.load)]
            [store (if kind (car (cddddr kind)) 'i32.store)]
            [in (memory-operand at)]
-           [p (place-address at 'held)])
+           [p (place-address at '^)])
       (if value
           (let ([v (ex value vars type)])
-            (make-node `(,store ,@in ,p ,(co v type 'held)) 'void))
+            (make-node `(,store ,@in ,p ,(co v type '^)) 'void))
           (make-node `(,load ,@in ,p) type)))))
 
 ;; Returns the node of what is `offset` bytes on from an address: the

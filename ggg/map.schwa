@@ -202,7 +202,7 @@
       (map-slot.value (map-slot-at m i))))
 
 ;;; A map to anything else is put to and got from by where a value is,
-;;; a place of what the map's type says: and held there is the value.
+;;; a place of what the map's type says: (^ p) is then the value.
 
 ;; Returns where the value of a key is, or none if the map has no such
 ;; key.
@@ -245,6 +245,6 @@
 ;; has no such key; and (map-set! m key value) puts one.
 (macro (map-ref m key other)
   (if-some (at (map-at m key))
-    (then (held at))
+    (then (^ at))
     (else other)))
-(macro (map-set! m key value) (set! (held (map-place! m key)) value))
+(macro (map-set! m key value) (set! (^ (map-place! m key)) value))

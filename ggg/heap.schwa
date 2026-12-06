@@ -159,7 +159,7 @@
         (set! (free-block.next block) next)
         (set! block next)))
     (set! (free-block.next block) none)
-    (set! (held (class-list k)) first)
+    (set! (^ (class-list k)) first)
     first))
 
 ;; Returns a block of n bytes, the heap being this thread's for now.
@@ -167,8 +167,8 @@
   (when (>u n small-most)
     (return (i32 (pages-alloc (pages-of n)))))
   (let ([list (class-list (class-of n))]
-        [block (some-or (held list) (class-refill (class-of n)))])
-    (set! (held list) (free-block.next block))
+        [block (some-or (^ list) (class-refill (class-of n)))])
+    (set! (^ list) (free-block.next block))
     (i32 block)))
 
 ;; Gives back the block at `at`, of n bytes, the same.
@@ -178,8 +178,8 @@
     [(>u n small-most) (pages-free ((@ page-run) at) (pages-of n))]
     [else
      (let ([list (class-list (class-of n))])
-       (set! (free-block.next ((@ free-block) at)) (held list))
-       (set! (held list) ((@ free-block) at)))]))
+       (set! (free-block.next ((@ free-block) at)) (^ list))
+       (set! (^ list) ((@ free-block) at)))]))
 
 ;; Returns a block of n bytes: an address, and no place until its taker
 ;; says what is there.

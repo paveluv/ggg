@@ -518,14 +518,14 @@
 ;; The extras are whole numbers and floats, as each paint needs them: a
 ;; word that is a float is read as one by saying so.
 (func inline (extra-at [at i32]) -> i32
-  (held (+ gpu-extras at)))
+  (^ (+ gpu-extras at)))
 
 (func inline (extra-float [at i32]) -> f32
-  (held ((@ f32 gpu-extras) (+ gpu-extras at))))
+  (^ ((@ f32 gpu-extras) (+ gpu-extras at))))
 
 ;; How much of a pixel of the atlas is covered, 0 to 1.
 (func inline (atlas-at [x i32] [y i32]) -> f32
-  (/ (f32 (held (+ gpu-atlas (+ x (* y atlas-across))))) 255.0))
+  (/ (f32 (^ (+ gpu-atlas (+ x (* y atlas-across))))) 255.0))
 
 (func inline (dot2 [a f32x2] [b f32x2]) -> f32
   (let ([m (* a b)])

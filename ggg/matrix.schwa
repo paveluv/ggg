@@ -113,8 +113,8 @@
 
 ;; A matrix as four rows of four floats: row r of the matrix at m, and
 ;; the float that is i-th in it. Each is a place, which set! sets too.
-(macro (row-of m r) (held (+ ((@ f32x4) m) r)))
-(macro (float-of m r i) (held (+ ((@ f32) (+ ((@ f32x4) m) r)) i)))
+(macro (row-of m r) (^ (+ ((@ f32x4) m) r)))
+(macro (float-of m r i) (^ (+ ((@ f32) (+ ((@ f32x4) m) r)) i)))
 
 ;; The matrix that undoes another: a vector taken through `a` and then
 ;; through it is as it was. Returns whether `a` has one; where it has

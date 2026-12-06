@@ -249,7 +249,7 @@
            [(= which sound-pan) (set! (voice.pan v) value)]
            [(= which sound-pitch) (set! (voice.pitch v) value)]
            [(and (>= which 0) (< which (shr sound-numbers-bytes 2)))
-            (set! (held (+ (voice.numbers v) which)) value)])
+            (set! (^ (+ (voice.numbers v) which)) value)])
          (voice-sides! v)))]
     [(said-stop)
      (when-some (v (voice-of (said-number.id ((@ said-number) r))))
@@ -322,7 +322,7 @@
                         [left (voice.left v)]
                         [right (voice.right v)])
                     (for (i wait n)
-                      (let ([x (held (+ mono i))]
+                      (let ([x (^ (+ mono i))]
                             [at (+ to i)])
                         (set! (frame.left at) (+ (frame.left at) (* x left)))
                         (set! (frame.right at)

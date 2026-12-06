@@ -317,7 +317,8 @@ u8)`, and an `atoms` has a layout of that name.
 of a place of a `shot`, a layout's record; `(@ f32)` of a float, or of
 what else a field can be; `(@ (@ shot))` of a place that is kept in
 memory. `(@? shot)` is a place of a shot, or `none`. Each is an `i32`
-to WebAssembly, and costs nothing as the code runs.
+to WebAssembly, and costs nothing as the code runs. `(^ p)` is what a
+place holds, C's `*p`: read by the instruction that its type says.
 
 ```scheme
 (buffer shots shot 128)              ; 128 shots: no size by hand
@@ -331,7 +332,7 @@ to WebAssembly, and costs nothing as the code runs.
 (= p q) (< p q)                      ; of two places of one thing
 (shot.x p) (set! (shot.x p) 1.5)     ; a field, of a place of its layout
 (i32.load p) (f32.store p x)         ; of a place of what is read there
-(held p) (set! (held p) x)           ; what a place holds, by its type
+(^ p) (set! (^ p) x)                 ; what a place holds, by its type
 (address-of (shot.x p))              ; an (@ f32)
 (memory.copy p q n) (memory.fill p 0 n)   ; places of anything; n bytes
 (mem-new who shot) (mem-new who shot 64)  ; memory for one, or for 64
@@ -361,15 +362,14 @@ none                                 ; no place
   is there, and what comes back is of that. Nothing is made for a
   type:
   - a function that is compiled once knows nothing of T. It can pass a
-    place of one on, compare it, cast it and say its address; `held`,
-    `+` and `(size-of T)` are refused;
+    place of one on, compare it, cast it and say its address; `(^
+    p)`, `+` and `(size-of T)` are refused;
   - a `func inline` knows T at each call, and all of those work. It
     has no code but where it is called: its value can't be taken, and
     `(call f ...)` of it is refused.
   To code that is not strict, which gives a number where a `(@ (row
   T))` is wanted, T is not said and what comes back of it is a number,
-  as it was. A macro that writes `held`, as `vec-ref` does, is not for
-  a library that has something of its own named `held`.
+  as it was.
 - **A form that names a place costs what its test does.** `if-some`
   is the compiler's own and the three beside it are made of it. Of a
   variable `m`, `(when-some (s m) ...)` copies nothing: `s` is `m`
@@ -413,7 +413,7 @@ none                                 ; no place
   is used as (@ vec)`, of every name that code with no place's type
   gives to a field's word or to a load. `(word ...)` there is what a
   field or a function gave.
-- The names are open: `held`, `sure`, `none`, the four that end
+- The names are open: `sure`, `none`, the four that end
   `-some`, `each`. PLACES.md is the design, and says what is built.
 
 Threads: `(shared-memory pages)` in the app; `(parallel-for (function
@@ -559,7 +559,7 @@ memory.
 
 (+ flock k)                           ; the bird of number k
 (bird.going (+ flock k))              ; a field of it: m0[u32(p) + 4u]
-(i32.load (+ room 3)) (held (+ room 3))   ; a word; m1[3u]
+(i32.load (+ room 3)) (^ (+ room 3))      ; a word; m1[3u]
 (rule.dt rules)                       ; of the one record
 (hawk.at (+ (scene.hawks seen) k))    ; a part of a record, and on
 (- p flock)                           ; how many p is from the first

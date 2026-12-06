@@ -377,20 +377,22 @@
 (func (f [n (@ node)]) -> i32 (node.value (node.next n)))
 ;;; what a record's place holds
 (layout pt [x f32])
-(func (f [p (@ pt)]) -> f32 (held p))
+(func (f [p (@ pt)]) -> f32 (^ p))
 ;;; what a number holds
-(func (f [a i32]) -> i32 (held a))
-;;; held of two
-(func (f [p (@ i32)]) -> i32 (held p 4))
+(func (f [a i32]) -> i32 (^ a))
+;;; what a place holds, by the word that it was
+(func (f [p (@ i32)]) -> i32 (held p))
+;;; ^ of two
+(func (f [p (@ i32)]) -> i32 (^ p 4))
 ;;; what a place holds set to another type
-(func (f [p (@ f32)]) (set! (held p) 1))
-(func (g [p (@ i32)]) (set! (held p) 1.5))
+(func (f [p (@ f32)]) (set! (^ p) 1))
+(func (g [p (@ i32)]) (set! (^ p) 1.5))
 ;;; strict: what a place that may be none holds
-(func (f [p (@? i32)]) -> i32 (held p))
+(func (f [p (@? i32)]) -> i32 (^ p))
 ;;; what a place of a place holds is a place
 (layout pt [x f32])
 (layout node [v i32])
-(func (f [pp (@ (@ pt))]) -> i32 (node.v (held pp)))
+(func (f [pp (@ (@ pt))]) -> i32 (node.v (^ pp)))
 ;; and buffers that say what they hold, constants, none
 ;;; strict: none where a place that can't be none is wanted
 (layout shot [on i32] [x f32])
@@ -460,7 +462,7 @@
     (+ (if (= m none) 0 (shot.on (sure m)))
        (if (= none kept) 1 0)
        (- last-bolt bolts)
-       (held (+ primes 2)))))
+       (^ (+ primes 2)))))
 ;;; strict: none as a number
 (func (f) -> i32 (i32 none))
 ;; and the forms that make a place of one that may be none
@@ -574,7 +576,7 @@
 ;;; strict: a field of several gives a place of the first
 (layout hawk [at f32] [timer i32])
 (layout scene [hawks hawk 4])
-(func (g [b (@ u8)]) -> i32 (held b))
+(func (g [b (@ u8)]) -> i32 (^ b))
 (func (f [s (@ scene)]) -> i32 (g (scene.hawks s)))
 ;;; a field of several is taken, and is an address to code not strict
 (layout hawk [at f32] [timer i32])
@@ -651,7 +653,7 @@
 (func (f) -> i32 (shot.on (+ shots 8)))
 ;;; strict: what the place after data's last holds
 (data primes i32 2 3 5 7)
-(func (f) -> i32 (held (+ primes 4)))
+(func (f) -> i32 (^ (+ primes 4)))
 ;;; strict: a constant that is a place past the end of its buffer
 (layout shot [on i32] [x f32])
 (buffer shots shot 8)
@@ -669,7 +671,7 @@
 (const shots-end (+ shots 8))
 (func (f [i i32]) -> i32
   (+ (- shots-end shots) (shot.on (+ shots 7)) (shot.on (- shots-end 1))
-     (held (+ primes 3)) (shot.on (+ shots i)) (shot.on more)
+     (^ (+ primes 3)) (shot.on (+ shots i)) (shot.on more)
      (i32 ((@ u8) (+ shots 8)))
      (if (< (+ shots i) shots-end) 1 0)))
 ;; and places in another memory
@@ -690,11 +692,11 @@
 (func (f [a (@ i32 scratch)] [b (@ i32 other)]) -> i32 (- a b))
 ;;; a number given where a place in another memory is wanted
 (memory scratch 1)
-(func (g [p (@ i32 scratch)]) -> i32 (held p))
+(func (g [p (@ i32 scratch)]) -> i32 (^ p))
 (func (f [a i32]) -> i32 (g a))
 ;;; a number written out where a place in another memory is wanted
 (memory scratch 1)
-(func (g [p (@ i32 scratch)]) -> i32 (held p))
+(func (g [p (@ i32 scratch)]) -> i32 (^ p))
 (func (f) -> i32 (g 64))
 ;;; the address of a place in a shader's memory
 (layout bird [at f32] [kind i32])
@@ -706,7 +708,7 @@
 (func (f [i i32]) -> i32 (- ((@ bird flock) i) flock))
 ;;; a place in the module's memory as one in another
 (memory scratch 1)
-(func (f [p (@ i32)]) -> i32 (held ((@ i32 scratch) p)))
+(func (f [p (@ i32)]) -> i32 (^ ((@ i32 scratch) p)))
 ;;; a load from a memory that is named, of a place in another
 (memory scratch 1)
 (memory other 1)
@@ -742,7 +744,7 @@
   (let ([p ((@ i32 scratch) 64)]
         [b (g flock i)]
         [h (+ (scene.hawks seen) 3)])
-    (set! (held (+ p i)) 1)
+    (set! (^ (+ p i)) 1)
     (+ (i32.load p) (bird.kind ((@ bird scratch) p)) (- b flock)
        (- (+ next 8) next) (- h (scene.hawks seen))
        (- ((@ f32 flock) b) ((@ f32 flock) flock))
@@ -886,9 +888,9 @@
 (func (f [l (@ (link foe))]) -> i32
   (row-init! shots room 4)
   (row-init! words (+ room 64) 8)
-  (set! (held (row-at words 3)) 5)
+  (set! (^ (row-at words 3)) 5)
   (set! (pair.first both) (row-at shots 1))
-  (+ (shot.on (row-at shots 2)) (held (row-at words 3))
+  (+ (shot.on (row-at shots 2)) (^ (row-at words 3))
      (foe.hp (first-of l)) (same? (row-at shots 0) (row.data shots))
      (shot.on (pair.first both)) (foe.hp (pair.second both))
      (row.count (+ (pair.rows both) 1))
@@ -936,7 +938,7 @@
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (f [r (@ (row T))]) -> i32
   (any T)
-  (held (sure (row.data r))))
+  (^ (sure (row.data r))))
 ;;; strict: one name for two types
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])

@@ -316,24 +316,27 @@ line 4: f: node.value: (@? node) may be none: it is compared by = and !=, and a
 test makes (@ node) of it
   in (node.value (node.next n))
 > what a record's place holds
-line 4: f: held: (@ pt) is a place of a record, which is read by its fields
-  in (held p)
+line 4: f: ^: (@ pt) is a place of a record, which is read by its fields
+  in (^ p)
 > what a number holds
-line 3: f: held takes a place, and is given i32
-  in (held a)
-> held of two
-line 3: f: held takes one: the place whose thing it is
-  in (held p 4)
+line 3: f: ^ takes a place, and is given i32
+  in (^ a)
+> what a place holds, by the word that it was
+line 3: f: held is not defined
+  in (held p)
+> ^ of two
+line 3: f: ^ takes one: the place whose thing it is
+  in (^ p 4)
 > what a place holds set to another type
 line 4: g: 1.5 is not a whole number, for an i32
-  in (set! (held p) 1.5)
+  in (set! (^ p) 1.5)
 > strict: what a place that may be none holds
-line 3: f: held: (@? i32) may be none: it is compared by = and !=, and a test
+line 3: f: ^: (@? i32) may be none: it is compared by = and !=, and a test
 makes (@ i32) of it
-  in (held p)
+  in (^ p)
 > what a place of a place holds is a place
 line 5: f: node.v is of a record of node, and is given (@ pt)
-  in (node.v (held pp))
+  in (node.v (^ pp))
 > strict: none where a place that can't be none is wanted
 line 5: f: none is no place, and (@ shot) is always one
   in (g none)
@@ -476,7 +479,7 @@ and nothing is there
 > strict: what the place after data's last holds
 line 4: f: held: this is the place after the last of primes, which holds 4, and
 nothing is there
-  in (held (+ primes 4))
+  in (^ (+ primes 4))
 > strict: a constant that is a place past the end of its buffer
 line 5: +: this is past the end of shots, which holds 8
   in (+ shots 20)
@@ -518,7 +521,7 @@ name, (+ flock n), or of a place there, and is given i32
 > a place in the module's memory as one in another
 line 4: f: (@ i32 scratch): (@ i32) is a place in another memory
   in ((@ i32 scratch) p)
-  in (held ((@ i32 scratch) p))
+  in (^ ((@ i32 scratch) p))
 > a load from a memory that is named, of a place in another
 line 5: f: i32.load: (@ i32 scratch) is no place in other
   in (i32.load other p)
@@ -653,7 +656,7 @@ what it is where it is written out (func inline)
 > strict: what a place of any type holds
 line 6: f: T is any type here, and nothing is known of it: a function knows
 what it is where it is written out (func inline)
-  in (held (sure (row.data r)))
+  in (^ (sure (row.data r)))
 > strict: one name for two types
 line 8: f: same?: T is shot of one that it is given, and foe of another
   in (same? s e)

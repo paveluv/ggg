@@ -62,9 +62,9 @@
         [i (bit-and (bytes-hash bytes n) mask)])
     (forever
       (let ([slot (+ (atoms.index t) i)]
-            [taken (held slot)])
-        (when (= taken 0) (return slot))
-        (when (str-is? (atom-str t (- taken 1)) bytes n)
+            [held (^ slot)])
+        (when (= held 0) (return slot))
+        (when (str-is? (atom-str t (- held 1)) bytes n)
           (return slot)))
       (set! i (bit-and (+ i 1) mask)))))
 
@@ -74,18 +74,18 @@
   (set! (atoms.room t) (shl (atoms.room t) 1))
   (set! (atoms.index t) (atoms-index-new (atoms.who t) (atoms.room t)))
   (for (atom 0 (atoms-count t))
-    (set! (held (atoms-slot t (str-span (atom-str t atom)))) (+ atom 1))))
+    (set! (^ (atoms-slot t (str-span (atom-str t atom)))) (+ atom 1))))
 
 (func (atom-find [t (@ atoms)] [bytes (@ u8)] [n i32]) -> i32
-  (- (held (atoms-slot t bytes n)) 1))
+  (- (^ (atoms-slot t bytes n)) 1))
 
 (func (atom! [t (@ atoms)] [bytes (@ u8)] [n i32]) -> i32
   (let ([slot (atoms-slot t bytes n)]
-        [atom (- (held slot) 1)])
+        [atom (- (^ slot) 1)])
     (when (>= atom 0) (return atom))
     (set! atom (atoms-count t))
     (vec-push-i32! (atoms.names t) (str-make (atoms.who t) bytes n))
-    (set! (held slot) (+ atom 1))
+    (set! (^ slot) (+ atom 1))
     ;; the index stays under half full
     (when (>u (shl (+ atom 1) 1) (atoms.room t))
       (atoms-grow t))

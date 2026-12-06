@@ -110,16 +110,16 @@
 ;; what a place holds, by the thing that it is of
 (func (holds [b (@ u8)] [x (@ f32)] [w (@ i64)] [pp (@ (@? node))]
              [v (@ i32x4)] [h (@ i16)]) -> i32
-  (set! (held b) 200)
-  (set! (held x) 2.5)
-  (set! (held w) -3)
-  (set! (held pp) (+ ((@ node) room) 1))
-  (set! (held v) (i32x4.splat 6))
-  (set! (held h) -2)
-  (+ (held b) (i32 (held x)) (i32 (held w))
-     (if (held pp) (node.value ((@ node) (i32 (held pp)))) 0)
-     (i32x4.extract_lane 3 (held v)) (held h)
-     (held ((@ i8) b))))
+  (set! (^ b) 200)
+  (set! (^ x) 2.5)
+  (set! (^ w) -3)
+  (set! (^ pp) (+ ((@ node) room) 1))
+  (set! (^ v) (i32x4.splat 6))
+  (set! (^ h) -2)
+  (+ (^ b) (i32 (^ x)) (i32 (^ w))
+     (if (^ pp) (node.value ((@ node) (i32 (^ pp)))) 0)
+     (i32x4.extract_lane 3 (^ v)) (^ h)
+     (^ ((@ i8) b))))
 
 ;; a buffer that says what it holds, and data: their names are places,
 ;; and what is made of them as the module is built is one number
@@ -132,10 +132,10 @@
 
 (func (known) -> i32
   (set! (shot.on third-bolt) 5)
-  (set! (held (+ words 3)) 40)
+  (set! (^ (+ words 3)) 40)
   (set! next-bolt (+ next-bolt 1))
   (+ (- bolts-end bolts) (- third-bolt bolts)
-     (shot.on (+ bolts 2)) (held (+ words 3)) (held (+ primes 4))
+     (shot.on (+ bolts 2)) (^ (+ words 3)) (^ (+ primes 4))
      (- (i32 bolts-end) (i32 bolts)) (- next-bolt bolts)
      (if (< third-bolt bolts-end) 1000 0)
      (i32.load offset=4 words)))
@@ -203,16 +203,16 @@
   (let ([s one-scene]
         [h (+ (scene.hawks s) 2)])
     (set! (hawk.timer h) 9)
-    (set! (held (+ (scene.marks s) 5)) 77)
-    (set! (held (+ (scene.heads s) 1)) h)
-    (set! (held (+ (scene.wide s) 1)) 2.5)
+    (set! (^ (+ (scene.marks s) 5)) 77)
+    (set! (^ (+ (scene.heads s) 1)) h)
+    (set! (^ (+ (scene.wide s) 1)) 2.5)
     (+ (hawk.timer (+ (scene.hawks s) 2))
        (- h (scene.hawks s))
-       (held (+ (scene.marks s) 5))
-       (if-some (k (held (+ (scene.heads s) 1)))
+       (^ (+ (scene.marks s) 5))
+       (if-some (k (^ (+ (scene.heads s) 1)))
          (then (hawk.timer k))
          (else 0))
-       (i32 (held (+ (scene.wide s) 1)))
+       (i32 (^ (+ (scene.wide s) 1)))
        (- (i32 (scene.hawks s)) (i32 s))
        (- (i32 (scene.marks s)) (i32 s))
        (- (i32 (scene.heads s)) (i32 s))
@@ -253,10 +253,10 @@
         [q (+ p i)]
         [b (birds-on flock i)]
         [h (+ (scene.hawks seen) 2)])
-    (set! (held q) 7)
+    (set! (^ q) 7)
     (i32.store (+ p 1) 9)
     (set! (pair.b ((@ pair scratch) p)) 11)
-    (+ (held q) (i32.load offset=4 p) (- q p) (- (i32 q) 64)
+    (+ (^ q) (i32.load offset=4 p) (- q p) (- (i32 q) 64)
        (pair.b ((@ pair scratch) p))
        (- b flock) (- (birds-on b 2) b)
        (- h (scene.hawks seen))

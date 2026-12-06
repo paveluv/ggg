@@ -1210,7 +1210,7 @@
 (array octets u8)
 (array signed-octets i8)
 (array spots spot)
-(var kept-spot spot)
+(var held spot)
 
 ;; Returns the sum of a list's values: a struct that refers to itself.
 (func (links-sum [l link]) -> i32
@@ -1239,9 +1239,9 @@
     (check (ref.is_null (ref.null spot)))
     (check (= (spot.x (struct.new_default spot)) 0.0))
     ;; in a global, which begins as none
-    (check (ref.is_null kept-spot))
-    (set! kept-spot p)
-    (check (= (spot.y kept-spot) 4.0))
+    (check (ref.is_null held))
+    (set! held p)
+    (check (= (spot.y held) 4.0))
     ;; a list of ten, each made in front of the last
     (let ([l link])
       (for (i 1 11)
@@ -2604,7 +2604,7 @@
     (vec-drop! dot-row)))
 
 ;; A map says what its values are, numbers or places: where a key's
-;; value is, is a place of that, and held there is the value.
+;; value is, is a place of that, and (^ p) is then the value.
 (test maps-of-types
   (let ([dots (map-of 0 (@ dot-at))]
         [counts (map-of 0 i32)]
@@ -2613,7 +2613,7 @@
     (set! (dot-at.on d) 9)
     (map-set! dots 7 d)
     (map-set! counts 7 70)
-    (inc! (held (map-place! counts 7)))
+    (inc! (^ (map-place! counts 7)))
     (check (= (map-ref counts 7 0) 71))
     (check (= (map-ref counts 8 -1) -1))
     ;; a map of numbers is put to and got from by the numbers too
@@ -2621,8 +2621,8 @@
     (map-put! counts 9 1)
     (check (= (map-count counts) 2))
     (if-some (at (map-at dots 7))
-      (then (check (= (held at) d))
-            (check (= (dot-at.on (held at)) 9)))
+      (then (check (= (^ at) d))
+            (check (= (dot-at.on (^ at)) 9)))
       (else (check 0)))
     (check (not (map-at dots 8)))
     (check (= (dot-at.on (map-ref dots 7 d)) 9))
@@ -2631,7 +2631,7 @@
     (check (= (map-ref counts #x80000000 0) 5))
     (let ([i (map-next counts 0)])
       (while (>= i 0)
-        (set! sum (+ sum (held (map-place-at counts i))))
+        (set! sum (+ sum (^ (map-place-at counts i))))
         (set! i (map-next counts (+ i 1)))))
     (check (= sum 77))
     (map-remove! counts 7)

@@ -58,7 +58,7 @@
   (any T)
   (+ p 1))
 
-(macro (row-ref r i) (held (row-at r i)))
+(macro (row-ref r i) (^ (row-at r i)))
 
 (func (rows) -> i32
   (row-init! shots room 4)

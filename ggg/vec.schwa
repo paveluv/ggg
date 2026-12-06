@@ -167,8 +167,8 @@
 
 ;; Element i of a vector of numbers or of places, itself: a place for
 ;; set! too. And x added at a vector's end.
-(macro (vec-ref v i) (held (vec-at v i)))
-(macro (vec-add! v x) (set! (held (vec-push! v)) x))
+(macro (vec-ref v i) (^ (vec-at v i)))
+(macro (vec-add! v x) (set! (^ (vec-push! v)) x))
 
 ;;; For code that is not strict, and for vectors of whole numbers and
 ;;; of bytes.

@@ -1613,36 +1613,36 @@
     [(w-f64x2) (values t-f64x2 op-v128.load)]
     [else (values t-v128 op-v128.load)]))
 
-;; (held p) is what a place holds, read by the instruction that the
-;; thing it is of is read by: a float of an (@ f32), an i32 of an (@
-;; u8), a place of an (@ (@ shot)). With a value it is written. A
-;; record is read by its fields, and there is no held of one.
+;; (^ p) is what a place holds, read by the instruction that the thing
+;; it is of is read by: a float of an (@ f32), an i32 of an (@ u8), a
+;; place of an (@ (@ shot)). With a value it is written. A record is
+;; read by its fields, and there is no ^ of one.
 (func (ex-held [args i32] [value i32] [vars i32]) -> i32
   (unless (= (form-length args) 1)
-    (oops "held takes one: the place whose thing it is"))
+    (oops "^ takes one: the place whose thing it is"))
   (let ([at (ex (form-car args) vars 0)]
         [t (node.type at)])
     (unless (at-type? t)
-      (oops (string-of "held takes a place, and is given "
+      (oops (string-of "^ takes a place, and is given "
                        (str (type-name t)))))
     (when (nth-layout t)
-      (oops (string-of "held: " (str (type-name t)) " is a place of a "
+      (oops (string-of "^: " (str (type-name t)) " is a place of a "
                        "record, which is read by its fields")))
     (when (at-var t) (any-not-known (at-var t)))
-    (when (and (strict?) (at-maybe? t)) (not-for-at "held" t))
+    (when (and (strict?) (at-maybe? t)) (not-for-at "^" t))
     (let ([(type load) (if (at-inner t)
                            (values (at-inner t) op-i32.load)
                            (word-read (nth-word t)))]
-          [m (memory-of 0 at "held" 1)]
+          [m (memory-of 0 at "^" 1)]
           [p (cond
-               [(and m (memdef.gpu m)) (at-address at 0 "held")]
+               [(and m (memdef.gpu m)) (at-address at 0 "^")]
                [else
                 (holds-there! "held" at)
-                (co (retyped at t-i32) t-i32 "held")])])
+                (co (retyped at t-i32) t-i32 "^")])])
       (cond
         [value
          (let ([v (ex value vars type)]
-               [i (op-on (store-of load) p (co v type "held"))])
+               [i (op-on (store-of load) p (co v type "^"))])
            (set! (instr.b i) (i64 (instr-align (store-of load))))
            (in-memory! i m)
            (node-of t-void i))]
@@ -3727,7 +3727,7 @@
                                   (list-with (form-cdr place) value)
                                   (form-line place))
                        vars 0)]
-        [(and (= d 0) (= (form-atom head) w-held))
+        [(and (= d 0) (= (form-atom head) w-^))
          (ex-held (form-cdr place) value vars)]
         [(and (= d 0) (>= op 0) (>= (store-of op) 0))
          (ex-memory (store-of op) (form-cdr place) value vars)]
@@ -6665,9 +6665,9 @@
                   (to-nth (alias-def.type d) (form-cdr form) vars)
                   (to-at (alias-def.type d) (form-cdr form) vars))]
              [d (oops (string-of (str (name-of head)) " is not a function"))]
-             ;; what a place holds, unless held is a name that a library
-             ;; has given something of its own; and so (sure p)
-             [(= (form-atom head) w-held)
+             ;; what a place holds, (^ p), unless ^ is a name that a
+             ;; library has given something of its own; and so (sure p)
+             [(= (form-atom head) w-^)
               (ex-held (form-cdr form) 0 vars)]
              [(= (form-atom head) w-sure)
               (ex-sure (form-cdr form) vars)]

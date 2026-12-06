@@ -122,7 +122,7 @@
 (func (str-is? [s i32] [bytes (@ u8)] [n i32]) -> i32
   (unless (= n (str-len s)) (return 0))
   (for (i 0 n)
-    (unless (= (str-byte s i) (held (+ bytes i))) (return 0)))
+    (unless (= (str-byte s i) (^ (+ bytes i))) (return 0)))
   1)
 
 (func (str=? [a i32] [b i32]) -> i32
@@ -141,7 +141,7 @@
 (func (bytes-hash [bytes (@ u8)] [n i32]) -> i32
   (let ([h i32 #x811c9dc5])
     (for (i 0 n)
-      (set! h (* (bit-xor h (held (+ bytes i))) 16777619)))
+      (set! h (* (bit-xor h (^ (+ bytes i))) 16777619)))
     h))
 
 ;;; A string is built at the frame's top, and so lasts the frame. Between

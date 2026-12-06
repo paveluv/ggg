@@ -127,7 +127,7 @@
         [w ((@ i32 things) p)]          ; the record's first word
         [spare (+ kept 3)])
     (set! (thing.a p)
-          (+ (* 100 (held (+ primes (bit-and x 7)))) (- q p)))
+          (+ (* 100 (^ (+ primes (bit-and x 7)))) (- q p)))
     (set! (thing.b p) (* 0.5 (f32 x)))
     (i32.store (+ w 2) (+ (i32.load w) (< p q)))
     (set! (thing.tag p) (+ x 200))

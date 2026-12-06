@@ -15,7 +15,7 @@ On the branch `places`, each step a commit that the suite passes.
   `tests/mistakes.schwa`:
   - `(@ T)` and `(@? T)`; the cast, `(i32 p)`, `+` and `-`, the
     compares (4);
-  - fields and loads by type, `held`, `address-of` (5);
+  - fields and loads by type, `(^ p)`, `address-of` (5);
   - a field that is a place, of its own layout and of one that is
     defined further on, so that two layouts name each other (1); and
     a field of several (6);
@@ -107,7 +107,7 @@ On the branch `places`, each step a commit that the suite passes.
   - `map`: `(map i32)` or `(map (@ shot))`, a map saying what its
     values are, four bytes each. A value is reached by where it is,
     `(map-at m key)` an `(@? V)` and `(map-place! m key)` an `(@ V)`,
-    with `map-ref` and `map-set!` macros of `held` on those; a map of
+    with `map-ref` and `map-set!` macros of `^` on those; a map of
     numbers has `map-get` and `map-put!` as it had.
   - **Its cost**: 8,107 bytes of the compiler, 2.5%: it is 331,295,
     and was 323,188. It builds itself in 72 to 74 thousandths of a
@@ -127,14 +127,13 @@ On the branch `places`, each step a commit that the suite passes.
     own**: its body needs its types, which only a call says. It is
     not checked by itself, as a macro is not, and `(call f ...)` of it
     is refused.
-  - **`held` is a name that libraries have**: a variable is called
-    that in the unit tests, in Tailwind and in the flock. A macro
-    that writes `held`, as `vec-ref` and `vec-add!` do, is refused
-    where its user has such a name, since a macro takes nothing of its
-    user's. The unit tests' variable has another name now; the word
-    is still open (5), and this is a reason to settle it.
+  - **What a place holds was `(held p)`, and is `(^ p)`** (5): a
+    variable is called `held` in the unit tests, in Tailwind and in
+    the flock, and a macro that wrote the word, as `vec-ref` and
+    `vec-add!` do, was refused where its user had such a name, since
+    a macro takes nothing of its user's.
   - **`[x T]`, a parameter that is the thing itself**, is not built:
-    `vec-add!` and `vec-ref` are macros of `held`, which knows what a
+    `vec-add!` and `vec-ref` are macros of `^`, which knows what a
     place holds. Nothing has wanted it yet.
   - An element is found by its size as the code runs, a multiply. A
     function that is written out knows the size as the module is
@@ -490,14 +489,16 @@ number: it takes such a place, but what it leaves has lost its type.
 So there is one form more, which reads what the place is of:
 
 ```scheme
-(held p)                      ; a T, of an (@ T)
-(set! (held p) x)
+(^ p)                         ; a T, of an (@ T)
+(set! (^ p) x)
 ```
 
 Of a place of a number it is the instruction that the table above has
 for it; of a place of a place, the `i32` given that type; of a place of
-a layout there is none, a record being read by its fields. The name is
-open: `held`, `the`, `in`.
+a layout there is none, a record being read by its fields. It is what
+C writes `*p`, and the mark is Pascal's (yours, of 2026-12-06): it was
+`held` until then, a word that libraries have for their own things.
+`(held p)` is no form now.
 
 **The instructions on a run of bytes** (`memory.fill`, `memory.copy`)
 take a place of anything, and count bytes, as they do: 103 uses.
@@ -773,11 +774,11 @@ no word of the language's.
   step. The function's code is the same for every T, and is made
   once.
 - **In an `inline` function, T is what the call says**: `(size-of T)`
-  and `(held p)` are known there. Such a function is written out
+  and `(^ p)` are known there. Such a function is written out
   where it is called, as it always was, so nothing new is made for a
   type. `vec-push!`, which grows the vector, is compiled once;
   `vec-begin!` is an inline one around `vec-init!`, and `vec-ref` and
-  `vec-add!` are macros of `held`: no size is said by hand.
+  `vec-add!` are macros of `^`: no size is said by hand.
 
 **What is refused**, so that it stays this small:
 
@@ -824,7 +825,7 @@ a number.
 
 | | `(@ T)` | `(@? T)` |
 |---|---|---|
-| a field, a load, `(held p)` | yes | refused |
+| a field, a load, `(^ p)` | yes | refused |
 | `+` `-`, `<` and its like | yes | refused |
 | `=` `!=` | yes | yes, and with a `(@ T)` |
 | where a test stands | refused: it is always one | true if a place |
@@ -1105,7 +1106,7 @@ The rings:
 2. **The type, in the module's memory.** In both compilers: `(@ T)`
    and `(@? T)`, `none` and `sure`; a buffer and `data` that say what
    they hold, their names places; a constant that is a place; what is
-   done to a place (4), fields and loads by type and `held` (5),
+   done to a place (4), fields and loads by type and `(^ p)` (5),
    places in fields and a field of several (6); what is refused of a
    place written out; the word by which a library says it is strict
    (14). The prelude's macros of 9 and 12. And the report of the
@@ -1200,7 +1201,7 @@ be argued with.
 
 1. **The order of work** (16): the rings, what is measured, and that
    each new thing in the compilers is weighed by itself.
-2. **The names**: `held`, `each`, `mem-new`; of 7, `sum-layout`,
+2. **The names**: `each`, `mem-new`; of 7, `sum-layout`,
    `is?`, `sure-is`, `when-is`, `if-is`, `case-is`; of 8, `any`,
    `vec-ref`, `vec-add!`; and of 9, `none`, `sure`, `when-some`,
    `if-some`, `while-some`, `some-or`.
