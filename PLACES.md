@@ -244,7 +244,9 @@ On the branch `places`, each step a commit that the suite passes.
     the prelude's `when-is`;
   - what 7 says is refused.
   - **Its cost**: 11,564 bytes of the compiler, 3.5%: it is 343,265,
-    and was 331,701. No module is other for it.
+    and was 331,701, and builds itself in 76 thousandths of a second,
+    which were 74. The console, which has the compiler in it, is
+    13,449 more. No other module is other for it.
   - **What they compile to is the code written by hand**: `(if-is (f
     fn d) (then (fn.params f)) ...)` is a load of the kind, a compare
     and an `if`, and `f` is `d`. A family's expression is kept as an
