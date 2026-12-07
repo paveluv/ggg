@@ -23,6 +23,7 @@
 
 (library (schwa fits)
   (layer 20)
+  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa instrs) (schwa wasm) (schwa defs)
           (schwa shade))
@@ -53,7 +54,7 @@
 (func inline (of-a-shader? [kind i32]) -> i32
   (<= kind cause-shader-only))
 
-(func (cause! [causes i32] [kind i32] [what i32])
+(func (cause! [causes (@ (vec cause))] [kind i32] [what i32])
   (for (k 0 (vec-count causes))
     (when (and (= (cause.kind (vec-at causes k)) kind)
                (= (cause.what (vec-at causes k)) what))
@@ -64,14 +65,14 @@
 
 ;; Returns the memory that an instruction goes to, or 0 for the
 ;; module's own.
-(func inline (memory-of [i i32]) -> i32
+(func inline (memory-of [i (@ instr)]) -> (@? memdef)
   (if (bit-and (i32 (instr.b i)) 64)
-      (i32 (shr-u (instr.b i) 8))
-      0))
+      ((@? memdef) (i32 (shr-u (instr.b i) 8)))
+      none))
 
 ;; Reads an instruction of a function's code for its causes, with what
 ;; it takes.
-(func (scan-one! [causes i32] [i i32])
+(func (scan-one! [causes (@ (vec cause))] [i (@ instr)])
   (scan! causes (instr.args i))
   (let ([op (instr.op i)])
     (cond
@@ -80,20 +81,21 @@
       [(= (instr-shape op) shape-memarg)
        (let ([m (memory-of i)])
          (cond
-           [(= m 0) (cause! causes cause-own-memory 0)]
-           [(memdef.gpu m)
-            (cause! causes cause-shader-memory m)
+           [(= m none) (cause! causes cause-own-memory 0)]
+           [(memdef.gpu (sure m))
+            (cause! causes cause-shader-memory (i32 m))
             (unless (shader-writes? i) (cause! causes cause-instr op))]
-           [else (cause! causes cause-memory m)]))]
+           [else (cause! causes cause-memory (i32 m))]))]
       [(one-of op op-call op-return_call)
-       (let ([g (i32 (instr.a i))])
+       (let ([g (i32 (instr.a i))]
+             [called ((@ fn) g)])
          ;; a call that takes the caller's place is the CPU's
          (when (= op op-return_call) (cause! causes cause-instr op))
          (cond
-           [(fn.gpu g) (cause! causes cause-gpu-fn g)]
-           [(fn.module g) (cause! causes cause-host-fn g)]
+           [(fn.gpu called) (cause! causes cause-gpu-fn g)]
+           [(fn.module called) (cause! causes cause-host-fn g)]
            [else
-            (case (fit-of g)
+            (case (fit-of called)
               [(fit-shader) (cause! causes cause-shader-only g)]
               [(fit-cpu fit-neither) (cause! causes cause-cpu-only g)]
               [(fit-working) (cause! causes cause-itself g)]
@@ -104,38 +106,38 @@
     [(shape-block shape-try) (scan! causes (instr.body i))]
     [(shape-if)
      (scan! causes (instr.body i))
-     (scan! causes (instr.other i))]
+     (scan! causes ((@? instr) (instr.other i)))]
     [else (nop)]))
 
 ;; Reads a row of a function's code for its causes. The look that the
 ;; compiler puts in a loop of a module that can be stopped is none of
 ;; what the function does, and is passed by: a shader has no such look.
-(func (scan! [causes i32] [i i32])
+(func (scan! [causes (@ (vec cause))] [i (@? instr)])
   (while i
-    (unless (= (instr.type i) -1)
-      (scan-one! causes i))
-    (set! i (instr.next i))))
+    (unless (= (instr.type (sure i)) -1)
+      (scan-one! causes (sure i)))
+    (set! i (instr.next (sure i)))))
 
 ;; Returns what a function is fit for, and keeps why. It is read once,
 ;; and again when its code is made again; and it is read of code that
 ;; no module has been made of yet, where a memory is still its
 ;; definition: a session asks as it builds a function, before the piece.
-(func (fit-of [f i32]) -> i32
+(func (fit-of [f (@ fn)]) -> i32
   (when (fn.fit f) (return (fn.fit f)))
   ;; what the host gives is the CPU's, and so is what was not built,
   ;; unless it was found to be a shader's
   (when (or (fn.module f) (= (fn.expanded f) 0))
     (return (if (fn.alone f) fit-shader fit-cpu)))
   (set! (fn.fit f) fit-working)
-  (let ([causes (vec-new c-who (size-of cause))]
+  (let ([causes ((@ (vec cause)) (vec-new c-who (size-of cause)))]
         [shaders 0]
         [others 0])
-    (scan! causes (fn.code f))
+    (scan! causes ((@? instr) (fn.code f)))
     (for (k 0 (vec-count causes))
       (if (of-a-shader? (cause.kind (vec-at causes k)))
           (inc! shaders)
           (inc! others)))
-    (set! (fn.why f) causes)
+    (set! (fn.why f) (i32 causes))
     (set! (fn.fit f)
           (cond
             [(and shaders others) fit-neither]
@@ -145,41 +147,41 @@
     (fn.fit f)))
 
 ;; Writes a cause, as what the function does.
-(func (cause-says! [out i32] [c i32])
+(func (cause-says! [out (@ (vec u8))] [c (@ cause)])
   (let ([what (cause.what c)])
     (case (cause.kind c)
       [(cause-shader-memory)
        (text-str! out "goes to ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", a shader's memory")]
       [(cause-gpu-fn)
        (text-str! out "calls ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", the GPU's own")]
       [(cause-shader-only)
        (text-str! out "calls ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", shader-only itself")]
       [(cause-reads)
        (text-str! out "reads ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", a global")]
       [(cause-sets)
        (text-str! out "sets ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", a global")]
       [(cause-own-memory) (text-str! out "goes to the module's own memory")]
       [(cause-memory)
        (text-str! out "goes to ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", a memory of the module's")]
       [(cause-host-fn)
        (text-str! out "calls ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", the host's")]
       [(cause-cpu-only)
        (text-str! out "calls ")
-       (text-str! out (atom-str c-atoms (def.atom what)))
+       (text-str! out (atom-str (sure c-atoms) (def.atom ((@ def) what))))
        (text-str! out ", cpu-only itself")]
       [else (text-str! out "calls itself, or what calls it")])))
 
@@ -188,14 +190,14 @@
 ;; first, and then the instructions that no shader has, together. The
 ;; first few of each are said, and how many more there are. `between`
 ;; is what is written between two causes.
-(func (fit-says! [out i32] [f i32] [shaders i32] [between i32])
-  (let ([causes (fn.why f)]
+(func (fit-says! [out (@ (vec u8))] [f (@ fn)] [shaders i32] [between i32])
+  (let ([causes ((@? (vec cause)) (fn.why f))]
         [said 0]
         [more 0]
         [instrs 0])
-    (when (= causes 0) (return))
-    (for (k 0 (vec-count causes))
-      (let ([c (vec-at causes k)])
+    (when (= causes none) (return))
+    (for (k 0 (vec-count (sure causes)))
+      (let ([c (vec-at (sure causes) k)])
         (when (and (= (of-a-shader? (cause.kind c)) (!= shaders 0))
                    (!= (cause.kind c) cause-instr))
           (cond
@@ -211,8 +213,8 @@
       (text-str! out " more"))
     (set! more 0)
     (when (= shaders 0)
-      (for (k 0 (vec-count causes))
-        (let ([c (vec-at causes k)])
+      (for (k 0 (vec-count (sure causes)))
+        (let ([c (vec-at (sure causes) k)])
           (when (= (cause.kind c) cause-instr)
             (cond
               [(< instrs 3)
