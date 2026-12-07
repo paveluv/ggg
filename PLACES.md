@@ -373,12 +373,41 @@ On the branch `places`, each step a commit that the suite passes.
     hook that says numbers. Such a function names what it is given
     again, in a let around its body, `[m ((@ memdef) m)]`: the same
     name, and no instruction.
-  - **Left as it was**: the forms' getters still look at the kind as
-    the code runs (30,256 bytes, measured in the seventh ring); a
-    vector of definitions is a `(vec i32)` whose words are cast
-    where they are read; and what a type's number holds, its layout
-    and its memory, is read as a place through three macros of the
-    expander's, the definitions giving numbers.
+  - **Left as it was**: a vector of definitions is a `(vec i32)`
+    whose words are cast where they are read; and what a type's
+    number holds, its layout and its memory, is read as a place
+    through three macros of the expander's, the definitions giving
+    numbers.
+- **The forms' getters ask nothing now** (your word, 2026-12-06).
+  `(form-car x)` read a pair's first after looking, as the code ran,
+  at whether `x` was a pair, and trapped if not: twelve instructions
+  at each of 1,400 reads.
+  - **What it was worth, and what it cost.** The compiler is 309,821
+    bytes and was 343,823: 34,002 less, 9.9%. The console, which
+    holds it, is 377,732 and was 412,711. It builds itself a
+    thousandth of a second sooner, of 77, which is as much as the
+    timing can tell. What the looking found: nothing. Of 2,000 files
+    of `tests/compile/` with a form mangled in each, a part dropped
+    or doubled, a name where a list was, a compiler that looks and
+    one that doesn't said the same of every one, a mistake of 1,886
+    and a module of 114: a shape is asked, and a mistake said of it,
+    before it is read. So it was a net for the compiler's own
+    mistakes.
+  - **The net is kept, and costs no byte.** The looking is behind a
+    constant of the forms' library, `forms-checked`, which is 0.
+    With 1 the compiler is the bytes that it was before, to the last.
+    `tests/checked.mjs` builds that one and gives it what the suite
+    gives the other: 54 programs, the 276 of `tests/mistakes.schwa`,
+    and 240 files with a form mangled. A getter that is given another
+    kind traps there, and says the functions that it was in.
+  - **What is given up** is the trap in the compiler as it is
+    shipped: there a getter of the wrong kind reads what a pair has
+    at that place, of another record, or of the first words of
+    memory if it is given none.
+  - **Where it is to go** (your word): the type says it. A field is
+    read of a place of its kind, the kind asked once, and a list is
+    read by its shape, asked once: `WISHLIST.md` has it, "A list
+    read by its shape", until it is designed.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was

@@ -19,14 +19,20 @@
 ;;; when the arena does.
 ;;;
 ;;; The six kinds of record are a family of layouts, `form`, and a form
-;;; is a place of one, or none (PLACES.md, 7). This library is strict;
-;;; most of the compiler's others are not yet, and to them a form is
-;;; still the number that its address is: they give a number where a
-;;; place is taken here, and take what is returned for one. A getter
-;;; checks the kind as the code runs, since nothing says what such a
-;;; caller holds. That goes as the callers are made strict, a library
-;;; at a time: they then ask the kind by if-is and case-is, and read
-;;; the fields by the layouts' own words.
+;;; is a place of one, or none (PLACES.md, 7). A getter reads its field
+;;; of whatever it is given, and asks nothing: (form-car x) of an x
+;;; that is no pair is the word that a pair has there, of another kind
+;;; of record, or of the first words of memory if x is none. No file
+;;; brings that about: a shape is looked at, and a mistake said of it,
+;;; before it is read. A mistake in the compiler could. `forms-checked`
+;;; says whether the getters look first, and trap; it is 0, and the
+;;; suite builds a compiler in which it is 1 and holds that one to
+;;; this (tests/checked.sh).
+;;;
+;;; Where this is to go: the code says what it knows of a form by the
+;;; form's type, asking its kind by if-is and case-is, and reads a
+;;; list by its shape, asked once (WISHLIST.md). Until then a getter is
+;;; where the code says, unasked, that a form is a pair.
 
 (library (schwa forms)
   (layer 20)
@@ -102,10 +108,16 @@
     (then (form.kind g))
     (else kind-nil)))
 
-;; Traps unless f is of a kind: asking a form for what its kind doesn't
-;; have is a mistake in the compiler.
+;; Whether a getter looks at its form's kind as the code runs. It is
+;; no instruction where this is 0.
+(const forms-checked 0)
+
+;; Traps unless f is of a kind, in a compiler that is built to look:
+;; asking a form for what its kind doesn't have is a mistake in the
+;; compiler.
 (func inline (form-is [f (@? form)] [kind i32])
-  (when (!= (form-kind f) kind) (unreachable)))
+  (when forms-checked
+    (when (!= (form-kind f) kind) (unreachable))))
 
 ;; A kind of form, but for a symbol and a pair, has a function that
 ;; makes one from its fields, and a function for each field that
@@ -202,7 +214,8 @@
 ;; Returns the atom of a name's name: an identifier begins as a symbol
 ;; does.
 (func inline (form-atom [f (@? form)]) -> i32
-  (unless (form-id? f) (unreachable))
+  (when forms-checked
+    (unless (form-id? f) (unreachable)))
   (form-sym.atom ((@ form-sym) (i32 f))))
 
 (func inline (form-expn [f (@? form)]) -> i32

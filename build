@@ -198,6 +198,7 @@ case "${1:-all}" in
     node tools/test.mjs out/sound.wasm
     tests/programs.sh
     tests/compile.sh
+    node tests/checked.mjs
     node tests/names.mjs
     node tests/runs.mjs
     node tests/sure.mjs

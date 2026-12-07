@@ -172,7 +172,12 @@ block given back to the heap with another size than it was taken with
 are not caught: the numbers are wrong, or a trap comes far from the
 mistake.
 
-Where: none written down yet.
+Where, as of 2026-12-06: the getters of the compiler's forms
+(`schwa/forms.schwa`), which read a field of what they are given and
+ask nothing. A build in which they look first is made of a constant,
+`(const forms-checked 0)`, that a test writes again as 1 in a copy of
+the compiler's source (`tests/checked.mjs`): the word that would
+build it is that copy.
 
 Considered: a word in a module that builds it with the checks, as
 `(interruptible)` builds its own in, at no cost where it is not said.
@@ -271,6 +276,58 @@ and count are whole numbers written as floats and made whole at each
 read, since `data` is values of one type.
 
 Considered: nothing yet. A layout says a row's types already.
+
+## A list read by its shape
+
+The compiler reads what a file says as lists, a part at a time:
+`(form-car (form-cdr form))`. A form is one of six kinds (PLACES.md,
+7), and each of those reads says, unasked, that what it is given is a
+pair. The shape was asked before, but as a count,
+`(unless (= (form-length form) 3) (oops "it is (if test branch)"))`,
+and a count says nothing to a type: `form` is an `(@? form)` after it
+as before. So the getters take a form of any kind, and were looking
+at the kind as the code ran until they stopped (below).
+
+Where, as of 2026-12-06, in `schwa/*.schwa`:
+
+- the reads: `form-car` 557, `form-cdr` 651, `form-atom` 161,
+  `form-str` 23, `form-set-cdr!` 14, `form-line` 12,
+  `form-int-value` 12, `form-float-value` 4, `form-expn` 2. A part
+  three deep, `(form-car (form-cdr (form-cdr x)))`, 42 times;
+- a shape asked as a count: `form-length` 144 times, 62 of them the
+  test that a mistake is said by, as `ex-if` in `expand.schwa` has
+  it, with three reads after;
+- a kind asked by hand, `(= (form-kind x) kind-pair)` and its like,
+  66 times, and `form-id?` or `form-list?` 86;
+- and by the forms that name a kind, which give a place of the kind
+  to read by its own fields: `if-is` 3, `while-is` 5, `case-is` 7,
+  `is?` 5.
+
+What it costs today: no bytes. The getters' looking was 34,002 bytes,
+9.9% of the compiler, twelve instructions at each read, and it found
+nothing in 2,000 files with a form mangled in each; it is behind
+`forms-checked` now, and `tests/checked.mjs` holds a compiler that
+looks to the one that doesn't. What is given up is that a read of
+another kind, which only a mistake in the compiler makes, is said
+where it is.
+
+Decided, 2026-12-06 (your words: "we should go with the type version
+... and figure out how to do it properly with list shape. But we can
+keep it in the wishlist for now"): this is where the reads go. A
+field is read of a place of its kind, `(form-pair.car p)`, and the
+kind is asked once; `(sure-is form-pair x)` at each of 1,400 reads
+would say the same as a getter and no more, so a list's shape is to
+be asked once too, by something that gives its parts.
+
+Considered, and not designed: a form that names a list's parts and
+has another branch for any other shape, the count and the reads in
+one walk. What it must answer before it is weighed: a part that may
+be missing (`if` has three or four), the rest of a list as one part,
+a shape inside a shape (`[name type]` in a function's head), the line
+that a pair was read on; whether it is a macro of the forms' own
+library over `if-is`, a list being the compiler's layout and none of
+the language's; and what it costs in bytes against the reads that it
+takes the place of.
 
 ## A shader memory's word by its number
 
