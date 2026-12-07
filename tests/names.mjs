@@ -79,7 +79,7 @@ if (plain.get(1) !== kept.get(1))
 for (const path of ['out/names-plain.wasm', 'out/names-kept.wasm']) {
   const m = new WebAssembly.Instance(new WebAssembly.Module(
     readFileSync(path)));
-  if (m.exports.main() !== 5257) fail(`${path} gives ${m.exports.main()}`);
+  if (m.exports.main() !== 5262) fail(`${path} gives ${m.exports.main()}`);
 }
 
 const less = readFileSync('out/names-kept.wasm').length -

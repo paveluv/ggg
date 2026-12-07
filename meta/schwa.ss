@@ -2154,10 +2154,13 @@
                      this by (sure-is ~a ...)"
                     (type-label t) (type-label nt)
                     (layout-def-name (place-of t)))]
+      ;; what leaves the number is left as it is: the forms of a call
+      ;; that is written out, with no block around them
       [else
-       (make-node (co (if (place? nt) (retyped n 'i32) n) 'i32
-                      (type-label t))
-                  t)])))
+       (let ([forms (tail-forms (if (place? nt) (retyped n 'i32) n) 'i32
+                                (type-label t))])
+         (make-node (if (null? (cdr forms)) (car forms) `(%seq ,@forms))
+                    t))])))
 
 (define (ex-named form vars hint)
   (let ([head (car form)])

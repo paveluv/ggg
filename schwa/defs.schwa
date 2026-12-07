@@ -1825,7 +1825,7 @@
 
 ;; A macro: its rules, a list, each a pattern, (name part ...), and
 ;; then the template that a use which fits the pattern stands for.
-(def-record macro-def [rules i32])
+(def-record macro-def [rules (@? form)])
 
 ;; A definition is one of these, and its kind says which.
 (sum-layout (def d) (def.kind d)
@@ -1835,7 +1835,8 @@
   [def-struct structdef] [def-array arraydef] [def-sigref sigref]
   [def-accessor accessor] [def-aside asidedef] [def-memory memdef])
 
-(func (macro-new [atom i32] [line i32] [rules i32]) -> (@ macro-def)
+(func (macro-new [atom i32] [line i32] [rules (@? form)])
+  -> (@ macro-def)
   (let ([m (sure-is macro-def
                     (def-new (size-of macro-def) def-macro atom line))])
     (set! (macro-def.rules m) rules)

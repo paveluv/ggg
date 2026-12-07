@@ -35,6 +35,7 @@
 
 (library (schwa macro)
   (layer 20)
+  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa defs))
   (export macro-expand use-site-id ident-lib not-taken! pattern-vars!))
@@ -44,72 +45,76 @@
 ;; One use of a macro, written out.
 (layout expn
   [macro i32]                           ; the macro's name, an atom
-  [lib i32]                             ; and its library
-  [outer i32]                           ; the use whose template wrote
-                                        ; this one, or 0 if the file did
+  [lib (@? lib)]                        ; and its library
+  [outer (@? expn)]                     ; the use whose template wrote
+                                        ; this one, or none if the file
+                                        ; did
   [serial i32]
-  [idents i32]                          ; the names its template wrote, a
+  [idents (@? (map i32))]               ; the names its template wrote, a
                                         ; map: atom -> identifier
-  [user i32]                            ; the words its template says are
+  [user (@? form)]                      ; the words its template says are
                                         ; its user's, a list
-  [joined (bytes vec-bytes)])           ; the names that it joined from
+  [joined (vec i32)])                   ; the names that it joined from
                                         ; parts, atoms
 
-(func (expn-new [m i32] [head i32]) -> i32
-  (let ([e (mem-alloc c-who (size-of expn))])
+;; The use that wrote an identifier.
+(macro (expn-of id) ((@ expn) (form-expn id)))
+
+(func (expn-new [m (@ macro-def)] [head (@? form)]) -> (@ expn)
+  (let ([e (mem-new c-who expn)])
     (set! (expn.macro e) (macro-def.atom m))
     (set! (expn.lib e) (macro-def.lib m))
     (set! (expn.outer e)
-          (if (= (form-kind head) kind-ident) (form-expn head) 0))
+          (if (= (form-kind head) kind-ident) (expn-of head) none))
     (set! (expn.serial e) (next-serial!))
-    (set! (expn.idents e) 0)
-    (set! (expn.user e) 0)
+    (set! (expn.idents e) none)
+    (set! (expn.user e) none)
     (vec-init! (expn.joined e) c-who 4)
     e))
 
-(func (macro-name [e i32]) -> i32
-  (atom-str c-atoms (expn.macro e)))
+(func (macro-name [e (@ expn)]) -> i32
+  (atom-str (sure c-atoms) (expn.macro e)))
 
 ;; Returns the identifier that a name is in a use of a macro: one for
 ;; each name, so that two are the same if they are one address.
-(func (expn-ident [e i32] [atom i32]) -> i32
-  (when (= (expn.idents e) 0)
-    (set! (expn.idents e) (map-new c-who)))
-  (let ([id (map-get (expn.idents e) atom 0)])
+(func (expn-ident [e (@ expn)] [atom i32]) -> (@ form-id)
+  (when (= (expn.idents e) none)
+    (set! (expn.idents e) ((@ (map i32)) (map-new c-who))))
+  (let ([id (map-get (sure (expn.idents e)) atom 0)])
     (when (= id 0)
-      (set! id (form-ident c-forms atom e))
-      (map-put! (expn.idents e) atom id))
-    id))
+      (set! id (i32 (form-ident (sure c-forms) atom (i32 e))))
+      (map-put! (sure (expn.idents e)) atom id))
+    ((@ form-id) id)))
 
-(func (ident-lib [id i32]) -> i32
-  (expn.lib (form-expn id)))
+(func (ident-lib [id (@? form)]) -> (@? lib)
+  (expn.lib (expn-of id)))
 
-(func (use-site-id [id i32]) -> i32
-  (let ([outer (expn.outer (form-expn id))])
+(func (use-site-id [id (@? form)]) -> (@ form-sym)
+  (let ([outer (expn.outer (expn-of id))])
     (if outer
-        (expn-ident outer (form-atom id))
-        (form-symbol c-forms (form-atom id)))))
+        (expn-ident (sure outer) (form-atom id))
+        (form-symbol (sure c-forms) (form-atom id)))))
 
 ;; A name that a template joined from parts is its user's where the
 ;; macro has none of that name; any other word must be said.
-(func (not-taken! [id i32])
-  (let ([e (form-expn id)]
+(func (not-taken! [id (@? form)])
+  (let ([e (expn-of id)]
         [joined (expn.joined e)]
-        [name (form-name c-forms id)])
+        [name (form-name (sure c-forms) id)])
     (for (i 0 (vec-count joined))
       (when (= (vec-i32 joined i) (form-atom id)) (return)))
     (oops (string-of "the macro " (str (macro-name e)) " wrote " (str name)
                      ", which is no word of its own: if it means its "
                      "user's, its template begins (user " (str name) ")"))))
 
-(func (joined! [e i32] [atom i32])
+(func (joined! [e (@ expn)] [atom i32])
   (let ([joined (expn.joined e)])
     (for (i 0 (vec-count joined))
       (when (= (vec-i32 joined i) atom) (return)))
     (vec-push-i32! joined atom)))
 
 ;; Whether a template says that a word is its user's.
-(func (user-word? [e i32] [word i32]) -> i32
+(func (user-word? [e (@ expn)] [word (@? form)]) -> i32
   (let ([words (expn.user e)])
     (while words
       (when (= (form-car words) word) (return 1))
@@ -126,45 +131,50 @@
   [count i32])
 
 ;; A variable, a symbol, and what it took. The ones of a use are a list.
-(layout bound [next i32] [name i32] [took (bytes (size-of took))])
+(layout bound [next (@? bound)] [name (@? form)] [took took])
 
-(func (bind-var [binds i32] [name i32]) -> i32
-  (let ([b (mem-alloc c-who (size-of bound))])
+;; The form that a variable took, and the row of what it took where it
+;; took many.
+(macro (took-form t) ((@? form) (took.what t)))
+(macro (took-row t) ((@ took) (took.what t)))
+
+(func (bind-var [binds (@? bound)] [name (@? form)]) -> (@ bound)
+  (let ([b (mem-new c-who bound)])
     (memory.fill b 0 (size-of bound))
     (set! (bound.next b) binds)
     (set! (bound.name b) name)
     b))
 
-;; Returns the variable that a symbol is, with what it took, or 0.
-(func (find-bound [binds i32] [name i32]) -> i32
+;; Returns the variable that a symbol is, with what it took, or none.
+(func (find-bound [binds (@? bound)] [name (@? form)]) -> (@? bound)
   (while binds
-    (when (= (bound.name binds) name) (return binds))
-    (set! binds (bound.next binds)))
-  0)
+    (when (= (bound.name (sure binds)) name) (return binds))
+    (set! binds (bound.next (sure binds))))
+  none)
 
 ;; Whether a form of a pattern or a template is a word. Those are read
 ;; from a file, so their names are symbols.
-(func (word? [f i32] [word i32]) -> i32
+(func (word? [f (@? form)] [word i32]) -> i32
   (and (= (form-kind f) kind-symbol) (= (form-atom f) word)))
 
 ;; Whether a pattern is 'word.
-(func (quoted? [p i32]) -> i32
+(func (quoted? [p (@? form)]) -> i32
   (and (= (form-kind p) kind-pair)
        (word? (form-car p) w-quote)
        (= (form-kind (form-cdr p)) kind-pair)
-       (= (form-cdr (form-cdr p)) 0)))
+       (= (form-cdr (form-cdr p)) none)))
 
 ;; Whether a list goes on with a ... after its first form.
-(func (dots-next? [list i32]) -> i32
+(func (dots-next? [list (@? form)]) -> i32
   (and (= (form-kind (form-cdr list)) kind-pair)
        (word? (form-car (form-cdr list)) w-...)))
 
 ;; Adds a pattern's variables to a vector.
-(func (pattern-vars! [p i32] [vars i32])
+(func (pattern-vars! [p (@? form)] [vars (@ (vec i32))])
   (case (form-kind p)
     [(kind-symbol)
      (unless (one-of (form-atom p) w-_ w-...)
-       (vec-push-i32! vars p))]
+       (vec-push-i32! vars (i32 p)))]
     [(kind-pair)
      (unless (quoted? p)
        (pattern-vars! (form-car p) vars)
@@ -173,7 +183,7 @@
 
 ;; Whether two forms that are neither names nor lists are the same: two
 ;; numbers, or two strings.
-(func (same-literal? [a i32] [b i32]) -> i32
+(func (same-literal? [a (@? form)] [b (@? form)]) -> i32
   (and (= (form-kind a) (form-kind b))
        (case (form-kind a)
          [(kind-int) (= (form-int-value a) (form-int-value b))]
@@ -183,19 +193,21 @@
          [(kind-string) (str=? (form-str a) (form-str b))]
          [else 0])))
 
-;; What match returns of a form that a pattern doesn't fit.
-(const no-fit -1)
+;; What match returns of a form that a pattern doesn't fit: a place
+;; that is no variable's.
+(macro (no-fit) ((@? bound) -1))
 
 ;; Returns what a pattern's variables take if a form fits it, ahead of
 ;; `binds`; or no-fit.
-(func (match [p i32] [form i32] [binds i32]) -> i32
+(func (match [p (@? form)] [form (@? form)] [binds (@? bound)])
+  -> (@? bound)
   (case (form-kind p)
-    [(kind-nil) (if (= form 0) binds no-fit)]
+    [(kind-nil) (if (= form none) binds (no-fit))]
     [(kind-symbol)
      (if (= (form-atom p) w-_)
          binds
          (let ([b (bind-var binds p)])
-           (set! (took.what (bound.took b)) form)
+           (set! (took.what (bound.took b)) (i32 form))
            b))]
     [(kind-pair)
      (cond
@@ -204,42 +216,46 @@
           (if (and (form-id? word) (form-id? form)
                    (= (form-atom form) (form-atom word)))
               binds
-              no-fit))]
+              (no-fit)))]
        [(dots-next? p) (match-many p form binds)]
        [(= (form-kind form) kind-pair)
         (let ([more (match (form-car p) (form-car form) binds)])
-          (if (= more no-fit)
-              no-fit
+          (if (= more (no-fit))
+              (no-fit)
               (match (form-cdr p) (form-cdr form) more)))]
-       [else no-fit])]
-    [else (if (same-literal? p form) binds no-fit)]))
+       [else (no-fit)])]
+    [else (if (same-literal? p form) binds (no-fit))]))
 
 ;; (part ... rest): the part takes as many of a list's forms as leave
 ;; the rest its own, and each of its variables takes something from
 ;; every one of them.
-(func (match-many [p i32] [form i32] [binds i32]) -> i32
+(func (match-many [p (@? form)] [form (@? form)] [binds (@? bound)])
+  -> (@? bound)
   (let ([part (form-car p)]
         [rest (form-cdr (form-cdr p))]
         [n (- (form-length form) (form-length rest))]
-        [vars (vec-new c-who 4)])
-    (unless (and (form-list? form) (>= n 0)) (return no-fit))
+        [vars ((@ (vec i32)) (vec-new c-who 4))])
+    (unless (and (form-list? form) (>= n 0)) (return (no-fit)))
     (pattern-vars! part vars)
     ;; a row of what each variable took, one row after another
     (let ([count (vec-count vars)]
-          [rows (mem-alloc c-who (max 4 (* count n (size-of took))))])
+          [rows ((@ took)
+                 (mem-alloc c-who (max 4 (* count n (size-of took)))))])
       (for (i 0 n)
-        (let ([each (match part (form-car form) 0)])
-          (when (= each no-fit) (return no-fit))
+        (let ([each (match part (form-car form) none)])
+          (when (= each (no-fit)) (return (no-fit)))
           (for (k 0 count)
-            (memory.copy (+ rows (* (+ (* k n) i) (size-of took)))
-                         (bound.took (find-bound each (vec-i32 vars k)))
+            (memory.copy (+ rows (+ (* k n) i))
+                         (bound.took
+                          (sure (find-bound each
+                                            ((@? form) (vec-i32 vars k)))))
                          (size-of took))))
         (set! form (form-cdr form)))
       ;; the first variable is the first found
       (for (k (- count 1) -1 -1)
-        (set! binds (bind-var binds (vec-i32 vars k)))
-        (let ([t (bound.took binds)])
-          (set! (took.what t) (+ rows (* k n (size-of took))))
+        (set! binds (bind-var binds ((@? form) (vec-i32 vars k))))
+        (let ([t (bound.took (sure binds))])
+          (set! (took.what t) (i32 (+ rows (* k n))))
           (set! (took.many t) 1)
           (set! (took.count t) n)))
       (match rest form binds))))
@@ -251,72 +267,75 @@
 (var use-line i32 0)
 
 ;; A name, or a string, that is being joined from parts.
-(var joining i32 0)
+(var joining (@? (vec u8)) none)
 
-(func (took-many [e i32] [name i32]) -> never
+(func (took-many [e (@ expn)] [name (@? form)]) -> never
   (oops (string-of "the macro " (str (macro-name e)) ": "
-                   (str (form-name c-forms name))
+                   (str (form-name (sure c-forms) name))
                    " took many, and wants ... after it")))
 
 ;; Returns the variable that is named between a < at `i` of a text and
-;; the next >, and where the text goes on after it; or 0 if none is
+;; the next >, and where the text goes on after it; or none if none is
 ;; named there.
-(func (part-at [s i32] [i i32] [binds i32]) -> (i32 i32)
+(func (part-at [s i32] [i i32] [binds (@? bound)]) -> ((@? bound) i32)
   (let ([n (str-len s)]
         [j (+ i 1)])
-    (unless (= (str-byte s i) #\<) (return 0 0))
+    (unless (= (str-byte s i) #\<) (return none 0))
     (while (and (< j n) (!= (str-byte s j) #\>))
       (inc! j))
-    (when (= j n) (return 0 0))
-    (let ([atom (atom-find c-atoms (+ (str-bytes s) (+ i 1))
+    (when (= j n) (return none 0))
+    (let ([atom (atom-find (sure c-atoms) (+ (str-bytes s) (+ i 1))
                            (- j (+ i 1)))])
       (if (>= atom 0)
-          (values (find-bound binds (form-symbol c-forms atom)) (+ j 1))
-          (values 0 0)))))
+          (values (find-bound binds (form-symbol (sure c-forms) atom))
+                  (+ j 1))
+          (values none 0)))))
 
 ;; Writes what a variable took as a part of a name: a name, a string or
 ;; a whole number.
-(func (part-text! [b i32] [e i32])
+(func (part-text! [b (@ bound)] [e (@ expn)])
   (let ([t (bound.took b)]
-        [x (took.what t)])
+        [x (took-form t)])
     (when (took.many t) (took-many e (bound.name b)))
     (case (form-kind x)
-      [(kind-symbol kind-ident) (text-str! joining (form-name c-forms x))]
-      [(kind-string) (text-str! joining (form-str x))]
-      [(kind-int) (text-int! joining (form-int-value x))]
+      [(kind-symbol kind-ident)
+       (text-str! (sure joining) (form-name (sure c-forms) x))]
+      [(kind-string) (text-str! (sure joining) (form-str x))]
+      [(kind-int) (text-int! (sure joining) (form-int-value x))]
       [else
        (oops (string-of "the macro " (str (macro-name e)) ": what "
-                        (str (form-name c-forms (bound.name b)))
+                        (str (form-name (sure c-forms) (bound.name b)))
                         " took is no part of a name"))])))
 
 ;; Writes a template's symbol or string to `joining` with what its
 ;; variables took in their places, <variable> by <variable>, and
 ;; returns whether it held any.
-(func (join-text! [s i32] [binds i32] [e i32]) -> i32
+(func (join-text! [s i32] [binds (@? bound)] [e (@ expn)]) -> i32
   (let ([n (str-len s)]
         [i 0]
         [from 0]
         [any 0])
-    (when (= joining 0) (set! joining (text-new 0)))
-    (text-clear! joining)
+    (when (= joining none) (set! joining (text-of none)))
+    (text-clear! (sure joining))
     (while (< i n)
       (let ([(b next) (part-at s i binds)])
         (cond
           [b
-           (text-bytes! joining (+ (str-bytes s) from) (- i from))
-           (part-text! b e)
+           (text-bytes! (sure joining) (+ (str-bytes s) from) (- i from))
+           (part-text! (sure b) e)
            (set! i next)
            (set! from next)
            (set! any 1)]
           [else (inc! i)])))
     (when any
-      (text-bytes! joining (+ (str-bytes s) from) (- n from)))
+      (text-bytes! (sure joining) (+ (str-bytes s) from) (- n from)))
     any))
 
 ;; Adds a form to a list that is being made, and returns the list's
 ;; first pair and its last.
-(func (list-add [first i32] [last i32] [x i32]) -> (i32 i32)
-  (let ([p (form-cons c-forms x 0 use-line)])
+(func (list-add [first (@? form)] [last (@? form)] [x (@? form)])
+  -> ((@? form) (@? form))
+  (let ([p (form-cons (sure c-forms) x none use-line)])
     (cond
       [last
        (form-set-cdr! last p)
@@ -326,29 +345,32 @@
 ;; Returns a template written out for one use of its macro: its
 ;; variables as what they took, its user's words as the user would have
 ;; written them, and its own words as identifiers of the use.
-(func (instantiate [t i32] [binds i32] [e i32]) -> i32
+(func (instantiate [t (@? form)] [binds (@? bound)] [e (@ expn)])
+  -> (@? form)
   (case (form-kind t)
     [(kind-symbol)
      (let ([b (find-bound binds t)])
        (cond
          [b
-          (when (took.many (bound.took b)) (took-many e t))
-          (took.what (bound.took b))]
+          (when (took.many (bound.took (sure b))) (took-many e t))
+          (took-form (bound.took (sure b)))]
          [(user-word? e t)
-          (if (expn.outer e) (expn-ident (expn.outer e) (form-atom t)) t)]
-         [(join-text! (form-name c-forms t) binds e)
-          (let ([atom (atom! c-atoms (text-start joining)
-                             (text-size joining))])
+          (if (expn.outer e)
+              (expn-ident (sure (expn.outer e)) (form-atom t))
+              t)]
+         [(join-text! (form-name (sure c-forms) t) binds e)
+          (let ([atom (atom! (sure c-atoms) (text-start (sure joining))
+                             (text-size (sure joining)))])
             (joined! e atom)
             (expn-ident e atom))]
          [else (expn-ident e (form-atom t))]))]
     [(kind-string)
      (if (join-text! (form-str t) binds e)
-         (form-string c-forms (text->str c-who joining))
+         (form-string (sure c-forms) (text->str c-who (sure joining)))
          t)]
     [(kind-pair)
-     (let ([first 0]
-           [last 0])
+     (let ([first (@? form) none]
+           [last (@? form) none])
        (while (= (form-kind t) kind-pair)
          (cond
            [(dots-next? t)
@@ -367,35 +389,36 @@
     [else t]))
 
 ;; Adds a variable to a vector if it took many, and is not there.
-(func (many-var! [b i32] [vars i32])
-  (when (and b (took.many (bound.took b)))
+(func (many-var! [b (@? bound)] [vars (@ (vec i32))])
+  (when (and b (took.many (bound.took (sure b))))
     (for (i 0 (vec-count vars))
-      (when (= (vec-i32 vars i) b) (return)))
-    (vec-push-i32! vars b)))
+      (when (= (vec-i32 vars i) (i32 b)) (return)))
+    (vec-push-i32! vars (i32 b))))
 
 ;; The same of the variables that a text holds in angle brackets.
-(func (many-parts! [s i32] [binds i32] [vars i32])
+(func (many-parts! [s i32] [binds (@? bound)] [vars (@ (vec i32))])
   (let ([open -1])
     (for (i 0 (str-len s))
       (case (str-byte s i)
         [(#\<) (set! open (+ i 1))]
         [(#\>)
          (when (>= open 0)
-           (let ([atom (atom-find c-atoms (+ (str-bytes s) open)
+           (let ([atom (atom-find (sure c-atoms) (+ (str-bytes s) open)
                                   (- i open))])
              (when (>= atom 0)
-               (many-var! (find-bound binds (form-symbol c-forms atom))
+               (many-var! (find-bound binds
+                                      (form-symbol (sure c-forms) atom))
                           vars)))
            (set! open -1))]
         [else (nop)]))))
 
 ;; And of all that a template names: by a symbol, or in the angle
 ;; brackets of a symbol or a string.
-(func (many-vars! [t i32] [binds i32] [vars i32])
+(func (many-vars! [t (@? form)] [binds (@? bound)] [vars (@ (vec i32))])
   (case (form-kind t)
     [(kind-symbol)
      (many-var! (find-bound binds t) vars)
-     (many-parts! (form-name c-forms t) binds vars)]
+     (many-parts! (form-name (sure c-forms) t) binds vars)]
     [(kind-string) (many-parts! (form-str t) binds vars)]
     [(kind-pair)
      (while (= (form-kind t) kind-pair)
@@ -404,49 +427,52 @@
      (many-vars! t binds vars)]
     [else (nop)]))
 
+;; The variable that a vector of them has at an index.
+(macro (bound-at vars k) ((@ bound) (vec-i32 vars k)))
+
 ;; Adds a template to a list once for each thing that its variables
 ;; took: the ones that took many.
-(func (instantiate-each [t i32] [binds i32] [e i32] [first i32] [last i32])
-  -> (i32 i32)
-  (let ([vars (vec-new c-who 4)])
+(func (instantiate-each [t (@? form)] [binds (@? bound)] [e (@ expn)]
+                        [first (@? form)] [last (@? form)])
+  -> ((@? form) (@? form))
+  (let ([vars ((@ (vec i32)) (vec-new c-who 4))])
     (many-vars! t binds vars)
     (let ([count (vec-count vars)]
           [own binds])
       (when (= count 0)
         (oops (string-of "the macro " (str (macro-name e))
                          ": nothing before a ... took many")))
-      (let ([n (took.count (bound.took (vec-i32 vars 0)))])
+      (let ([n (took.count (bound.took (bound-at vars 0)))])
         (for (k 1 count)
-          (unless (= (took.count (bound.took (vec-i32 vars k))) n)
+          (unless (= (took.count (bound.took (bound-at vars k))) n)
             (oops (string-of "the macro " (str (macro-name e))
                              ": the parts before a ... took different "
                              "numbers"))))
         ;; each variable again, as what it takes one at a time; the
         ;; last of them is the first of `own`
         (for (k 0 count)
-          (set! own (bind-var own (bound.name (vec-i32 vars k)))))
+          (set! own (bind-var own (bound.name (bound-at vars k)))))
         (for (i 0 n)
           (let ([b own])
             (for (k (- count 1) -1 -1)
-              (memory.copy (bound.took b)
-                           (+ (took.what (bound.took (vec-i32 vars k)))
-                              (* i (size-of took)))
+              (memory.copy (bound.took (sure b))
+                           (+ (took-row (bound.took (bound-at vars k))) i)
                            (size-of took))
-              (set! b (bound.next b))))
+              (set! b (bound.next (sure b)))))
           (set! (values first last)
                 (list-add first last (instantiate t own e))))
         (values first last)))))
 
 ;;; ---------------------------------------------------------------- using
 
-(func (macro-expand [m i32] [form i32]) -> i32
+(func (macro-expand [m (@ macro-def)] [form (@? form)]) -> (@? form)
   (let ([e (expn-new m (form-car form))]
         [rules (macro-def.rules m)]
         [was use-line])
     (while rules
       (let ([rule (form-car rules)]
-            [binds (match (form-cdr (form-car rule)) (form-cdr form) 0)])
-        (when (!= binds no-fit)
+            [binds (match (form-cdr (form-car rule)) (form-cdr form) none)])
+        (when (!= binds (no-fit))
           (let ([template (form-cdr rule)])
             ;; (user word ...), ahead of the template
             (when (and (= (form-kind template) kind-pair)
@@ -464,9 +490,10 @@
             (let ([forms (instantiate template binds e)])
               (set! use-line was)
               (return
-               (if (and forms (= (form-cdr forms) 0))
+               (if (and forms (= (form-cdr forms) none))
                    (form-car forms)
-                   (form-cons c-forms (form-symbol c-forms w-begin) forms
+                   (form-cons (sure c-forms)
+                              (form-symbol (sure c-forms) w-begin) forms
                               (form-line form))))))))
       (set! rules (form-cdr rules)))
     (oops (string-of "the macro " (str (macro-name e))
