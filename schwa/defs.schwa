@@ -71,7 +71,7 @@
    def def-fn def-const def-field def-layout def-macro def-global def-sig
    def-tag def-alias def-table def-elems def-struct def-array def-sigref
    def-accessor def-aside def-memory
-   fn fn-new
+   fn fn-new fn-local
    konst konst-new konst-ready konst-buffer konst-data konst-form
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
