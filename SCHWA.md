@@ -449,6 +449,18 @@ none                                 ; no place
   each `(+ name (shl` and `(+ name (*` of the name, and compare the
   module's functions with what they were: one that changed and
   should not have is this.
+- **Giving a function's result or a field a place's type, look at
+  every caller that is not strict.** `(+ (array-elem a) 4)` built
+  there before and builds after, and is four slots on, not four
+  bytes: a session answered wrongly for two commits by this. Compare
+  the functions of every module that holds a caller with what they
+  were, not of the one you are in alone (`out/repl.wasm` holds all of
+  the compiler's).
+- **A function that is of a kind keeps the kind's types**: one whose
+  value is taken, `(function does-2 end!)`, and an `(impl ...)` of a
+  hook. Where the kind says numbers it names what it is given again
+  in a let around its body, `(let ([m ((@ memdef) m)]) ...)`: the
+  same name, and no instruction.
 - **Refused in any code**: a place of one thing where a place of
   another is wanted; a field of a place of another layout; a load or
   a store of a place of something else (`(i32.load p)` takes an `(@

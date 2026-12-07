@@ -297,6 +297,88 @@ On the branch `places`, each step a commit that the suite passes.
     the callers not yet typed, nothing would say that a `form-car` is
     of a pair. So the checks stay, and go as each library that calls
     them is made strict, in the eighth ring.
+- **The eighth ring**, the compiler in schwa, is strict: all 22 of
+  its libraries and modules, 26,500 lines. Nothing of the language
+  changed for it.
+  - **What it cost.** The compiler is 343,823 bytes and was 344,129:
+    306 less. It builds itself the same, in 77 thousandths of a
+    second where it took 78. `out/repl.wasm` holds every library:
+    of its 922 functions 863 are the bytes that they were at the
+    seventh ring's end, and the rest are named and looked at. 35 are
+    less: the encoder's and the reader's walks, by the forms that
+    name a place; 24 of the expander's, because the word of a row is
+    a macro now, `(word types i)`, and what a row is read at is not
+    kept in a variable first, and because a variable that was begun
+    as 0 only to be set is begun as what it is; seven of the
+    definitions', their rows read by a load with an offset; and one
+    that asked a signature's count twice. 19 are the same but for
+    the numbers of some of the module's variables, which were moved
+    to stand after the layouts that they name. Four are more, by 44
+    bytes together: one byte each in two loops that keep what they
+    found in a variable, as `while-some` does, and 42 that were
+    added, of which below.
+  - **What the code says now that it did not.** `(sure x)` 2,083
+    times, where a place that may be none is read and nothing was
+    asked; `(sure-is fn d)` 434 times, where one of several layouts
+    is taken for a kind; and a cast 1,047 times, where a word read
+    from memory is a place, `((@ def) (vec-i32 reached i))`. Each is
+    what the code did before, to the byte. Most of the first are the
+    compiler's own state: `(sure c-atoms)`, the walker's `(sure w)`
+    and `(sure stack)`, a module's variables that are set before
+    anything reads them and begin as none because a variable must
+    begin as something.
+  - **How it was done**, for the tests, which are next. The compiler
+    that Chez runs stops at the first mistake; a script that is no
+    part of the build has it go on, a function at a time, and say
+    every function's first. What the refusals say plainly was taken
+    by two more scripts: a parameter that is read as a record's is
+    given the record's place for a type, and so is what a function
+    returns; a 0 that is no place is none; what may be none and was
+    read all the same is `(sure x)`. A library of 7,400 lines came
+    down from 284 functions refused to 100 that way, and those were
+    read and written by hand. Each library was held to the bytes it
+    made before, function by function, and to the strings it had.
+  - **A scale left on an add was taken twice, and wrong both times**
+    (the fourth ring's finding, again). In the expander a field
+    became an `(@ i32)`, and `(+ (written.borrowed w) (shl k 2))`
+    still built: the compiler built itself, to the same bytes as it
+    did by Chez's, and failed on the first program whose function
+    set a parameter of a call written out. The suite said so. And in
+    a library that was not yet strict: `(+ (array-elem old) 4)`,
+    once what `array-elem` returns was a place of a slot of twenty
+    bytes, is eighty bytes on. A session then said that an array's
+    type was unchanged when its elements were others. Nothing said
+    so: no test defined an array again, and the library is in no
+    compiler that builds itself. It was in two commits, and was
+    found by comparing every function of `out/repl.wasm` with what
+    it had been; `tests/session.schwa` defines an array again now.
+    Both compilers could say an add of a place and what is already
+    times the place's size, in any code: the script above does, and
+    found no other.
+  - **A cast made a name that it seldom said.** `((@ def) x)` wrote
+    out the type's name, for the mistake that it would say of an `x`
+    that is no address, before it looked at `x`: a string in the
+    frame's memory at every cast. Code that is not strict has few
+    casts. The compiler has a thousand now, and the console, which
+    holds the compiler, could no longer be built by it: the frame's
+    64 KB were names. The name is made where the mistake is, which
+    is the 42 bytes; the suite builds the console, and holds it.
+  - **The two compilers were apart in one thing**, which no file of
+    `tests/compile/` had: `((@ shot) (f s))`, of a function that is
+    written out and is more forms than one, got a block around the
+    forms from the compiler that Chez runs. `places.schwa` has it.
+  - **What a function is of a kind keeps the kind's types.** A
+    target's functions are called through `(does-2 ...)` and its
+    like, whose parameters are numbers; so is an `(impl ...)` of a
+    hook that says numbers. Such a function names what it is given
+    again, in a let around its body, `[m ((@ memdef) m)]`: the same
+    name, and no instruction.
+  - **Left as it was**: the forms' getters still look at the kind as
+    the code runs (30,256 bytes, measured in the seventh ring); a
+    vector of definitions is a `(vec i32)` whose words are cast
+    where they are read; and what a type's number holds, its layout
+    and its memory, is read as a place through three macros of the
+    expander's, the definitions giving numbers.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
