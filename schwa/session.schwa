@@ -36,6 +36,7 @@
 
 (library (schwa session)
   (layer 20)
+  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa defs) (schwa macro)
@@ -48,8 +49,8 @@
           session-own? session-fills? word-kind
           word-plain word-defines word-form word-own word-library))
 
-(var session i32 0)                     ; the session's own library
-(var answers i32 0)                     ; the lines to send, a text
+(var session (@? lib) none)             ; the session's own library
+(var answers (@? (vec u8)) none)        ; the lines to send, a text
 
 ;;; ---------------------------------------------------------------- answers
 
@@ -58,23 +59,24 @@
 ;; piece.
 (func (answer-piece! [label i32] [own i32] [count i32])
   (when count
-    (let ([bytes (text-new c-who)])
+    (let ([bytes (text-of c-who)])
       (wasm-encode-linked (piece label own count) bytes)
-      (text-str! answers "piece\t")
-      (text-str! answers label)
-      (text-byte! answers 9)
+      (text-str! (sure answers) "piece\t")
+      (text-str! (sure answers) label)
+      (text-byte! (sure answers) 9)
       (for (i 0 (text-size bytes))
-        (text-hex! answers (i64 (i32.load8_u (+ (text-start bytes) i))) 2))
-      (text-byte! answers 10))))
+        (text-hex! (sure answers) (i64 (i32.load8_u (+ (text-start bytes) i)))
+                   2))
+      (text-byte! (sure answers) 10))))
 
 ;; Reads the forms of a text, and returns them as a list.
-(func (forms-of [text i32]) -> i32
-  (let ([r (reader-new c-forms text "the session")]
-        [first 0]
-        [last 0]
+(func (forms-of [text i32]) -> (@? form)
+  (let ([r (reader-new (sure c-forms) text "the session")]
+        [first (@? form) none]
+        [last (@? form) none]
         [(form line) (read-form r)])
     (while (!= form read-end)
-      (let ([p (form-cons c-forms form 0 line)])
+      (let ([p (form-cons (sure c-forms) ((@? form) form) none line)])
         (if last (form-set-cdr! last p) (set! first p))
         (set! last p))
       (set! (values form line) (read-form r)))
@@ -84,29 +86,31 @@
 
 ;; Returns every function whose code is a library's: its own, and the
 ;; hooks of others that it fills; in the order they were defined in.
-(func (library-fns [l i32]) -> i32
-  (let ([fns (vec-new c-who 4)])
-    (for (k 0 (vec-count c-loaded))
-      (let ([defs (lib.defs (vec-i32 c-loaded k))]
-            [i (map-next (lib.defs (vec-i32 c-loaded k)) 0)])
+(func (library-fns [l (@? lib)]) -> (@ (vec i32))
+  (let ([fns ((@ (vec i32)) (vec-new c-who 4))])
+    (for (k 0 (vec-count (sure c-loaded)))
+      (let ([defs (lib.defs ((@ lib) (vec-i32 (sure c-loaded) k)))]
+            [i (map-next (lib.defs ((@ lib) (vec-i32 (sure c-loaded) k)))
+                         0)])
         (while (>= i 0)
-          (let ([d (map-value-at defs i)])
+          (let ([d ((@ def) (map-value-at defs i))])
             ;; but for one that is only written out where it is
             ;; called, which has no code of its own, and is in no piece
             (when (and (= (def.kind d) def-fn)
-                       (= (fn.module d) 0) (= (fn.empty d) 0)
-                       (= (fn.body-lib d) l)
-                       (not (only-written-out? d)))
-              (vec-push-i32! fns d)))
+                       (= (fn.module (sure-is fn d)) 0)
+                       (= (fn.empty (sure-is fn d)) 0)
+                       (= (fn.body-lib (sure-is fn d)) l)
+                       (not (only-written-out? (sure-is fn d))))
+              (vec-push-i32! fns (i32 d))))
           (set! i (map-next defs (+ i 1))))))
     (sort-by-seq! fns)
     fns))
 
 ;; Returns why a function didn't build: the first line of what was
 ;; said, after the function's name, which whoever asks knows.
-(func (why [f i32] [message i32]) -> i32
-  (let ([name (atom-str c-atoms (def.atom f))]
-        [n (str-len (atom-str c-atoms (def.atom f)))]
+(func (why [f (@ def)] [message i32]) -> i32
+  (let ([name (atom-str (sure c-atoms) (def.atom f))]
+        [n (str-len (atom-str (sure c-atoms) (def.atom f)))]
         [from 0]
         [to (str-len message)])
     (when (and (> (str-len message) (+ n 2))
@@ -120,7 +124,7 @@
 
 ;; Expands a function for the session, and returns why it didn't build
 ;; there, or 0.
-(func (built-or-why [f i32]) -> i32
+(func (built-or-why [f (@ fn)]) -> i32
   (ex-keep!)
   (try
     (expand-fn! f)
@@ -136,60 +140,60 @@
 ;; Builds a library's piece: all of its functions that build in a
 ;; session, and what else of it runs. A function that doesn't build is
 ;; left out, with why, and so is one that calls it.
-(func (library-piece! [l i32])
+(func (library-piece! [l (@? lib)])
   (let ([fns (library-fns l)]
-        [own (vec-new c-who 4)]
+        [own ((@ (vec i32)) (vec-new c-who 4))]
         [more 1])
     (for (i 0 (vec-count fns))
-      (let ([f (vec-i32 fns i)])
+      (let ([f ((@ fn) (vec-i32 fns i))])
         (set! (fn.unusable f) (built-or-why f))))
     ;; what each is fit for is read now, of its code as the expander
     ;; left it: once the piece is made, the code names its memories by
     ;; their numbers, and says no more of them
     (for (i 0 (vec-count fns))
-      (unless (fn.unusable (vec-i32 fns i))
-        (drop (fit-of (vec-i32 fns i)))))
+      (unless (fn.unusable ((@ fn) (vec-i32 fns i)))
+        (drop (fit-of ((@ fn) (vec-i32 fns i))))))
     (while more
       (set! more 0)
       (for (i 0 (vec-count fns))
-        (let ([f (vec-i32 fns i)])
+        (let ([f ((@ fn) (vec-i32 fns i))])
           (unless (fn.unusable f)
             (for (k 0 (vec-count (fn.refs f)))
-              (let ([d (vec-i32 (fn.refs f) k)])
+              (let ([d ((@ def) (vec-i32 (fn.refs f) k))])
                 (when (and (= (fn.unusable f) 0) (= (def.kind d) def-fn)
-                           (fn.unusable d))
+                           (fn.unusable (sure-is fn d)))
                   (set! (fn.unusable f)
                         (str-make c-who
                                   (str-span
                                    (string-of "it calls "
-                                              (str (atom-str c-atoms
+                                              (str (atom-str (sure c-atoms)
                                                              (def.atom d)))))))
                   (set! more 1))))))))
     ;; what else of it runs, in the order it was defined in
-    (let ([defs (lib.defs l)]
-          [i (map-next (lib.defs l) 0)])
+    (let ([defs (lib.defs (sure l))]
+          [i (map-next (lib.defs (sure l)) 0)])
       (while (>= i 0)
-        (let ([d (map-value-at defs i)])
+        (let ([d ((@ def) (map-value-at defs i))])
           (when (case (def.kind d)
-                  [(def-global) (= (gvar.module d) 0)]
-                  [(def-tag) (= (tagdef.module d) 0)]
-                  [(def-table) (= (tabledef.module d) 0)]
-                  [(def-memory) (= (memdef.module d) 0)]
+                  [(def-global) (= (gvar.module (sure-is gvar d)) 0)]
+                  [(def-tag) (= (tagdef.module (sure-is tagdef d)) 0)]
+                  [(def-table) (= (tabledef.module (sure-is tabledef d)) 0)]
+                  [(def-memory) (= (memdef.module (sure-is memdef d)) 0)]
                   [else 0])
-            (vec-push-i32! own d)))
+            (vec-push-i32! own (i32 d))))
         (set! i (map-next defs (+ i 1)))))
     (sort-by-seq! own)
     (for (i 0 (vec-count fns))
-      (unless (fn.unusable (vec-i32 fns i))
+      (unless (fn.unusable ((@ fn) (vec-i32 fns i)))
         (vec-push-i32! own (vec-i32 fns i))))
     (when (vec-count own)
-      (answer-piece! (lib-label l) (vec-at own 0) (vec-count own)))))
+      (answer-piece! (lib-label l) (i32 (vec-at own 0)) (vec-count own)))))
 
 ;; Gives every library that is loaded and has none its piece: each
 ;; after the ones it imports.
 (func (piece-libraries!)
-  (for (i 0 (vec-count c-loaded))
-    (let ([l (vec-i32 c-loaded i)])
+  (for (i 0 (vec-count (sure c-loaded)))
+    (let ([l ((@ lib) (vec-i32 (sure c-loaded) i))])
       (unless (lib.pieced l)
         (set! (lib.pieced l) 1)
         (library-piece! l)))))
@@ -203,10 +207,10 @@
 ;; built, a number that grows: units are built again in the order they
 ;; were built in, so that one is built after what it is made of. A
 ;; (begin ...) of a statement is no unit: each form in it is one.
-(layout unit [form i32] [order i32])
+(layout unit [form (@? form)] [order i32])
 
-(func (unit-new [form i32]) -> i32
-  (let ([u (mem-alloc c-who (size-of unit))])
+(func (unit-new [form (@? form)]) -> (@ unit)
+  (let ([u (mem-new c-who unit)])
     (set! (unit.form u) form)
     (set! (unit.order u) (next-seq!))
     u))
@@ -216,72 +220,73 @@
   [fn i32] [param-names i32] [body i32] [body-lib i32] [line i32] [seq i32]
   [hook i32] [empty i32] [built i32] [uses i32] [unit i32] [written i32])
 
-(var hooks-filled i32 0)
+(var hooks-filled (@? (vec filled-hook)) none)
 
 ;; The hooks of libraries that the session has filled: they are no
 ;; names of the session's, and are built again as its own are.
-(var fills i32 0)
+(var fills (@? (vec i32)) none)
 
 ;; Whether a definition is a function that the session builds: one
 ;; that has a body, and code of its own. One that is only written out
 ;; where it is called has none, and no place.
-(func (built? [d i32]) -> i32
-  (and (= (def.kind d) def-fn) (= (fn.module d) 0) (= (fn.empty d) 0)
-       (not (only-written-out? d))))
+(func (built? [d (@ def)]) -> i32
+  (and (= (def.kind d) def-fn) (= (fn.module (sure-is fn d)) 0)
+       (= (fn.empty (sure-is fn d)) 0)
+       (not (only-written-out? (sure-is fn d)))))
 
 ;; Refuses a function that names one the session doesn't have.
-(func (check-usable! [f i32])
+(func (check-usable! [f (@ fn)])
   (for (k 0 (vec-count (fn.refs f)))
-    (let ([d (vec-i32 (fn.refs f) k)])
-      (when (and (= (def.kind d) def-fn) (fn.unusable d))
-        (fail (string-of (str (atom-str c-atoms (def.atom d)))
+    (let ([d ((@ def) (vec-i32 (fn.refs f) k))])
+      (when (and (= (def.kind d) def-fn) (fn.unusable (sure-is fn d)))
+        (fail (string-of (str (atom-str (sure c-atoms) (def.atom d)))
                          " is not in this session: "
-                         (str (fn.unusable d))))))))
+                         (str (fn.unusable (sure-is fn d)))))))))
 
 ;; Gives a function that is defined again the place of the one it
 ;; replaces.
-(func (take-place! [new i32] [old i32])
+(func (take-place! [new (@ fn)] [old (@ fn)])
   (set! (fn.slot new) (fn.slot old))
   ;; and what took the old one's value has this one's now
   (set! (fn.valued new) (fn.valued old))
-  (for (i 0 (vec-count c-table-fns))
-    (when (= (vec-i32 c-table-fns i) old)
-      (set! (vec-i32 c-table-fns i) new))))
+  (for (i 0 (vec-count (sure c-table-fns)))
+    (when (= (vec-i32 (sure c-table-fns) i) (i32 old))
+      (set! (vec-i32 (sure c-table-fns) i) (i32 new)))))
 
 ;; If a form fills a hook that was filled before, makes the hook one
 ;; again, and notes how it was.
-(func (ready-hook! [form i32])
+(func (ready-hook! [form (@? form)])
   (when (and (headed? form w-impl) (form-cdr form)
              (= (form-kind (form-car (form-cdr form))) kind-pair)
              (= (form-kind (form-car (form-car (form-cdr form)))) kind-symbol))
     (let ([f (lib-ref session
                       (form-atom (form-car (form-car (form-cdr form)))))])
-      (when (and f (= (def.kind f) def-fn) (fn.hooked f)
-                 (!= (fn.lib f) session))
-        (let ([h (vec-push! hooks-filled)])
-          (set! (filled-hook.fn h) f)
-          (set! (filled-hook.param-names h) (fn.param-names f))
-          (set! (filled-hook.body h) (fn.body f))
-          (set! (filled-hook.body-lib h) (fn.body-lib f))
-          (set! (filled-hook.line h) (fn.line f))
-          (set! (filled-hook.seq h) (fn.seq f))
-          (set! (filled-hook.hook h) (fn.hook f))
-          (set! (filled-hook.empty h) (fn.empty f))
-          (set! (filled-hook.built h) (def.built f))
-          (set! (filled-hook.uses h) (def.uses f))
-          (set! (filled-hook.unit h) (def.unit f))
-          (set! (filled-hook.written h) (fn.written f)))
-        (set! (fn.hook f) 1)))))
+      (when (and f (= (def.kind (sure f)) def-fn) (fn.hooked (sure-is fn f))
+                 (!= (fn.lib (sure-is fn f)) session))
+        (let ([h (vec-push! (sure hooks-filled))])
+          (set! (filled-hook.fn h) (i32 f))
+          (set! (filled-hook.param-names h) (fn.param-names (sure-is fn f)))
+          (set! (filled-hook.body h) (fn.body (sure-is fn f)))
+          (set! (filled-hook.body-lib h) (i32 (fn.body-lib (sure-is fn f))))
+          (set! (filled-hook.line h) (fn.line (sure-is fn f)))
+          (set! (filled-hook.seq h) (fn.seq (sure-is fn f)))
+          (set! (filled-hook.hook h) (fn.hook (sure-is fn f)))
+          (set! (filled-hook.empty h) (fn.empty (sure-is fn f)))
+          (set! (filled-hook.built h) (def.built (sure f)))
+          (set! (filled-hook.uses h) (def.uses (sure f)))
+          (set! (filled-hook.unit h) (def.unit (sure f)))
+          (set! (filled-hook.written h) (fn.written (sure-is fn f))))
+        (set! (fn.hook (sure-is fn f)) 1)))))
 
 ;; Returns a copy of a vector of words.
-(func (copy-of [v i32]) -> i32
-  (let ([out (vec-new c-who 4)])
+(func (copy-of [v (@ (vec i32))]) -> (@ (vec i32))
+  (let ([out ((@ (vec i32)) (vec-new c-who 4))])
     (for (i 0 (vec-count v))
       (vec-push-i32! out (vec-i32 v i)))
     out))
 
 ;; Whether a number is one of a vector's.
-(func (seen? [v i32] [x i32]) -> i32
+(func (seen? [v (@ (vec i32))] [x i32]) -> i32
   (for (i 0 (vec-count v))
     (when (= (vec-i32 v i) x) (return 1)))
   0)
@@ -292,70 +297,72 @@
 ;; defined, and one that it made and makes no more is taken out.
 ;; Returns the functions and the rest of what it made that runs, a
 ;; vector.
-(func (define-and-build! [form i32] [again i32]) -> i32
-  (let ([before (vec-count c-session-defs)]
-        [hooks (vec-count hooks-filled)]
+(func (define-and-build! [form (@? form)] [again (@? unit)])
+  -> (@ (vec i32))
+  (let ([before (vec-count (sure c-session-defs))]
+        [hooks (vec-count (sure hooks-filled))]
         [u (unit-new form)]
-        [looked (vec-new c-who 4)]
-        [fns (vec-new c-who 4)])
+        [looked ((@ (vec i32)) (vec-new c-who 4))]
+        [fns ((@ (vec i32)) (vec-new c-who 4))])
     (ready-hook! form)
     (ex-rest!)
     (in-lib! session)
-    (rerun! again)
+    (rerun! (i32 again))
     ;; what the form looks up as it defines is what all that it defines
     ;; is made of
     (drop (uses-into! looked))
     (definition-begins!)
     (define-form! form 0)
-    (drop (uses-into! 0))
+    (drop (uses-into! none))
     (rerun! 0)
-    (for (i before (vec-count c-session-defs))
-      (let ([d (session-def.new (vec-at c-session-defs i))])
+    (for (i before (vec-count (sure c-session-defs)))
+      (let ([d (session-def.new (vec-at (sure c-session-defs) i))])
         (when d
-          (set! (def.unit d) u)
-          (set! (def.uses d) (copy-of looked)))))
+          (set! (def.unit (sure d)) (i32 u))
+          (set! (def.uses (sure d)) (i32 (copy-of looked))))))
     (when again
       ;; what the unit made before and makes no more
-      (let ([defs (lib.defs session)]
-            [gone (vec-new c-who 4)]
-            [i (map-next (lib.defs session) 0)])
+      (let ([defs (lib.defs (sure session))]
+            [gone ((@ (vec i32)) (vec-new c-who 4))]
+            [i (map-next (lib.defs (sure session)) 0)])
         (while (>= i 0)
-          (when (= (def.unit (map-value-at defs i)) again)
+          (when (= (def.unit ((@ def) (map-value-at defs i))) (i32 again))
             (vec-push-i32! gone (map-key-at defs i)))
           (set! i (map-next defs (+ i 1))))
         (for (k 0 (vec-count gone))
           (lib-forget! (vec-i32 gone k)))))
     ;; the hooks it filled, and the functions it made, the last first
-    (for (i (- (vec-count hooks-filled) 1) (- hooks 1) -1)
-      (let ([f (filled-hook.fn (vec-at hooks-filled i))])
-        (vec-push-i32! fns f)
-        (unless (seen? fills f) (vec-push-i32! fills f))
-        (set! (def.unit f) u)
-        (set! (def.uses f) (copy-of looked))
+    (for (i (- (vec-count (sure hooks-filled)) 1) (- hooks 1) -1)
+      (let ([f ((@ fn) (filled-hook.fn (vec-at (sure hooks-filled) i)))])
+        (vec-push-i32! fns (i32 f))
+        (unless (seen? (sure fills) (i32 f))
+          (vec-push-i32! (sure fills) (i32 f)))
+        (set! (def.unit f) (i32 u))
+        (set! (def.uses f) (i32 (copy-of looked)))
         ;; it is built again, and takes its place again
         (set! (fn.placed f) 0)
         (set! (fn.expanded f) 0)
         (set! (fn.code f) 0)
         (vec-shorten! (fn.locals f) 0)
         (vec-shorten! (fn.refs f) 0)))
-    (for (i (- (vec-count c-session-defs) 1) (- before 1) -1)
-      (let ([new (session-def.new (vec-at c-session-defs i))]
-            [old (session-def.old (vec-at c-session-defs i))])
-        (when (and new (!= new old) (built? new))
-          (vec-push-i32! fns new)
+    (for (i (- (vec-count (sure c-session-defs)) 1) (- before 1) -1)
+      (let ([new (session-def.new (vec-at (sure c-session-defs) i))]
+            [old (session-def.old (vec-at (sure c-session-defs) i))])
+        (when (and new (!= new old) (built? (sure new)))
+          (vec-push-i32! fns (i32 new))
           ;; a function of the session's is called through its place,
           ;; and one that is defined again takes the place of the last:
           ;; the old one has a place by now, if only for this, since
           ;; what was built to call it calls there
-          (set! (fn.late new) 1)
+          (set! (fn.late (sure-is fn new)) 1)
           (cond
-            [(and old (= (def.kind old) def-fn))
-             (drop (fn-slot! old))
-             (take-place! new old)]
-            [else (drop (fn-slot! new))]))))
-    (let ([kept (vec-new c-who 4)])
+            [(and old (= (def.kind (sure old)) def-fn))
+             (drop (fn-slot! (sure-is fn old)))
+             (take-place! (sure-is fn new) (sure-is fn old))]
+            [else (drop (fn-slot! (sure-is fn new)))]))))
+    (let ([kept ((@ (vec i32)) (vec-new c-who 4))])
       (for (i 0 (vec-count fns))
-        (let ([f (vec-i32 fns i)])
+        (let ([f ((@ fn) (vec-i32 fns i))])
           ;; it is built now: after all that the form defined
           (set! (def.built f) (next-seq!))
           (cond
@@ -364,56 +371,57 @@
             [(only-written-out? f) (nop)]
             ;; one that is shader-only is kept, and is in no piece
             [(shader-only? f)
-             (when noting (vec-push-i32! shaders-alone f))]
+             (when noting (vec-push-i32! (sure shaders-alone) (i32 f)))]
             [else
              (check-usable! f)
-             (vec-push-i32! kept f)])))
+             (vec-push-i32! kept (i32 f))])))
       (set! fns kept))
     ;; and then the rest of what it made that runs: a shader's memory
     ;; is the GPU's, and runs nowhere here
-    (for (i (- (vec-count c-session-defs) 1) (- before 1) -1)
-      (let ([new (session-def.new (vec-at c-session-defs i))]
-            [old (session-def.old (vec-at c-session-defs i))])
-        (when (and new (!= new old) (runs? new) (!= (def.kind new) def-fn)
-                   (not (and (= (def.kind new) def-memory)
-                             (memdef.gpu new))))
-          (vec-push-i32! fns new))))
+    (for (i (- (vec-count (sure c-session-defs)) 1) (- before 1) -1)
+      (let ([new (session-def.new (vec-at (sure c-session-defs) i))]
+            [old (session-def.old (vec-at (sure c-session-defs) i))])
+        (when (and new (!= new old) (runs? (sure new))
+                   (!= (def.kind (sure new)) def-fn)
+                   (not (and (= (def.kind (sure new)) def-memory)
+                             (memdef.gpu (sure-is memdef new)))))
+          (vec-push-i32! fns (i32 new)))))
     fns))
 
 ;; The functions that a statement defined which are shader-only, and
 ;; those which are cpu-only; and whether the statement is at what it
 ;; defines itself, of which that is said, or at what is built again
 ;; because of it.
-(var shaders-alone i32 0)
-(var cpu-alone i32 0)
+(var shaders-alone (@? (vec i32)) none)
+(var cpu-alone (@? (vec i32)) none)
 (var noting i32 0)
 
 ;; Says what a function is fit for, and why: on one line, where that
 ;; is no more than a line holds, and else a cause to a line after it.
-(func (say-fit! [word i32] [f i32] [shaders i32])
-  (let ([line (text-new c-who)]
-        [name (atom-str c-atoms (def.atom f))])
+(func (say-fit! [word i32] [f (@ def)] [shaders i32])
+  (let ([line (text-of c-who)]
+        [name (atom-str (sure c-atoms) (def.atom f))])
     (text-str! line word)
     (text-str! line name)
     (text-str! line " (")
-    (fit-says! line f shaders "; ")
+    (fit-says! line (sure-is fn f) shaders "; ")
     (text-str! line ")")
-    (text-str! answers "say\t")
+    (text-str! (sure answers) "say\t")
     (cond
       [(<= (text-size line) 78)
-       (text-bytes! answers (text-start line) (text-size line))]
+       (text-bytes! (sure answers) (text-start line) (text-size line))]
       [else
-       (text-str! answers word)
-       (text-str! answers name)
-       (text-str! answers "\\n  ")
-       (fit-says! answers f shaders "\\n  ")])
-    (text-byte! answers 10)))
+       (text-str! (sure answers) word)
+       (text-str! (sure answers) name)
+       (text-str! (sure answers) "\\n  ")
+       (fit-says! (sure answers) (sure-is fn f) shaders "\\n  ")])
+    (text-byte! (sure answers) 10)))
 
 ;; Begins what is said of a function that can't be had as it is: its
 ;; name, and then the words.
-(func (unfit [f i32] [words i32]) -> i32
-  (let ([said (text-new c-who)])
-    (text-str! said (atom-str c-atoms (def.atom f)))
+(func (unfit [f (@ fn)] [words i32]) -> (@ (vec u8))
+  (let ([said (text-of c-who)])
+    (text-str! said (atom-str (sure c-atoms) (def.atom f)))
     (text-str! said words)
     said))
 
@@ -424,7 +432,7 @@
 ;; that is cpu-only is noted. One that could run nowhere is a mistake,
 ;; and so is a hook's body that would be shader-only, since the code
 ;; that declared the hook calls it.
-(func (shader-only? [f i32]) -> i32
+(func (shader-only? [f (@ fn)]) -> i32
   (expand-fn! f)
   (case (fit-of f)
     [(fit-shader)
@@ -445,7 +453,7 @@
        (text-str! said ", which no shader does")
        (fail (text->str c-who said)))]
     [(fit-cpu)
-     (when noting (vec-push-i32! cpu-alone f))
+     (when noting (vec-push-i32! (sure cpu-alone) (i32 f)))
      0]
     [else 0]))
 
@@ -461,26 +469,28 @@
 
 (func (same-words? [a i32] [b i32] [n i32]) -> i32
   (for (i 0 n)
-    (when (!= (i32.load (+ a (shl i 2))) (i32.load (+ b (shl i 2))))
+    (when (!= (i32.load ((@ i32) (+ a (shl i 2))))
+              (i32.load ((@ i32) (+ b (shl i 2)))))
       (return 0)))
   1)
 
 (func (same-bytes? [a i32] [b i32] [n i32]) -> i32
   (for (i 0 n)
-    (when (!= (i32.load8_u (+ a i)) (i32.load8_u (+ b i)))
+    (when (!= (i32.load8_u ((@ u8) (+ a i))) (i32.load8_u ((@ u8) (+ b i))))
       (return 0)))
   1)
 
-(func (same-vec? [a i32] [b i32]) -> i32
+(func (same-vec? [a (@ (vec i32))] [b (@ (vec i32))]) -> i32
   (and (= (vec-count a) (vec-count b))
        (or (= (vec-count a) 0)
-           (same-words? (vec-at a 0) (vec-at b 0) (vec-count a)))))
+           (same-words? (i32 (vec-at a 0)) (i32 (vec-at b 0)) (vec-count a)))))
 
 ;; Whether two functions are called the same way: with the same types,
 ;; for the same, and both the host's or neither.
-(func (same-call? [old i32] [new i32]) -> i32
+(func (same-call? [old (@ fn)] [new (@ fn)]) -> i32
   (and (= (fn.params old) (fn.params new))
-       (same-types? (fn.param-types old) (fn.param-types new) (fn.params old))
+       (same-types? ((@ i32) (fn.param-types old))
+                    ((@ i32) (fn.param-types new)) (fn.params old))
        (= (fn.result old) (fn.result new))
        (same-strings? (fn.module old) (fn.module new))
        (same-strings? (fn.field old) (fn.field new))))
@@ -488,7 +498,7 @@
 ;; Whether two constants are the same: buffers of one size, data of the
 ;; same bytes, or numbers and strings that are known and equal. One
 ;; that still waits for memory is not known to be.
-(func (same-konst? [old i32] [new i32]) -> i32
+(func (same-konst? [old (@ konst)] [new (@ konst)]) -> i32
   (when (!= (konst.born old) (konst.born new)) (return 0))
   (case (konst.born new)
     [(konst-buffer) (= (konst.size old) (konst.size new))]
@@ -507,7 +517,7 @@
 ;; fields of the same types. The new one's types are read now, and
 ;; where one is not defined yet, the structs are not known to be the
 ;; same.
-(func (same-struct? [old i32] [new i32]) -> i32
+(func (same-struct? [old (@ structdef)] [new (@ structdef)]) -> i32
   (unless (and (= (structdef.parent old) (structdef.parent new))
                (same-vec? (structdef.fields old) (structdef.fields new)))
     (return 0))
@@ -520,175 +530,218 @@
       (ex-back!)
       (return 0))))
 
-(func (same-array? [old i32] [new i32]) -> i32
+(func (same-array? [old (@ arraydef)] [new (@ arraydef)]) -> i32
   (ex-keep!)
   (try
-    (return (same-bytes? (+ (array-elem old) 4) (+ (array-elem new) 4)
-                         (- (size-of slot) 4)))
+    (return
+     (same-bytes? (+ (i32 (array-elem old)) 4) (+ (i32 (array-elem new)) 4)
+                  (- (size-of slot) 4)))
     (catch (mistake message path line)
       (ex-back!)
       (return 0))))
 
 (impl (same-def? [old i32] [new i32]) -> i32
-  (when (!= (def.kind old) (def.kind new)) (return 0))
-  (case (def.kind new)
-    ;; a function takes the old one's place, and those that call it see
-    ;; no change if it is called the same way; those that have it
-    ;; written out, only if it is written the same
-    [(def-fn)
-     (cond
-       [(not (and (same-call? old new) (= (fn.inline old) (fn.inline new))))
-        0]
-       [(and (same-words? (fn.param-names old) (fn.param-names new)
-                          (fn.params new))
-             (form-equal? (fn.body old) (fn.body new)))
-        3]
-       [else 2])]
-    [(def-const) (same-konst? old new)]
-    [(def-field)
-     (and (= (field.offset old) (field.offset new))
-          (= (field.load old) (field.load new))
-          (= (field.store old) (field.store new))
-          (= (field.type old) (field.type new)))]
-    [(def-layout)
-     (and (= (layout-def.size old) (layout-def.size new))
-          (same-vec? (layout-def.names old) (layout-def.names new)))]
-    [(def-macro) (form-equal? (macro-def.rules old) (macro-def.rules new))]
-    [(def-global)
-     (and (= (gvar.type old) (gvar.type new))
-          (= (gvar.mutable old) (gvar.mutable new))
-          (same-strings? (gvar.module old) (gvar.module new))
-          (same-strings? (gvar.field old) (gvar.field new)))]
-    [(def-sig)
-     (and (= (sig.params old) (sig.params new))
-          (same-types? (sig.param-types old) (sig.param-types new)
-                       (sig.params old))
-          (= (sig.result old) (sig.result new)))]
-    [(def-tag)
-     (and (= (tagdef.params old) (tagdef.params new))
-          (same-types? (tagdef.param-types old) (tagdef.param-types new)
-                       (tagdef.params old))
-          (same-strings? (tagdef.module old) (tagdef.module new))
-          (same-strings? (tagdef.field old) (tagdef.field new)))]
-    [(def-alias) (= (alias-def.type old) (alias-def.type new))]
-    [(def-table)
-     (and (= (tabledef.type old) (tabledef.type new))
-          (= (tabledef.wide old) (tabledef.wide new))
-          (= (tabledef.size old) (tabledef.size new))
-          (= (tabledef.most old) (tabledef.most new))
-          (same-strings? (tabledef.module old) (tabledef.module new))
-          (same-strings? (tabledef.field old) (tabledef.field new)))]
-    [(def-memory)
-     (and (= (memdef.wide old) (memdef.wide new))
-          (= (memdef.pages old) (memdef.pages new))
-          (= (memdef.most old) (memdef.most new))
-          (same-strings? (memdef.module old) (memdef.module new))
-          (same-strings? (memdef.field old) (memdef.field new)))]
-    [(def-elems)
-     (and (= (elemdef.count old) (elemdef.count new))
-          (same-words? (elemdef.fns old) (elemdef.fns new)
-                       (elemdef.count new)))]
-    [(def-aside)
-     (and (= (asidedef.size old) (asidedef.size new))
-          (same-bytes? (asidedef.bytes old) (asidedef.bytes new)
-                       (asidedef.size new)))]
-    [(def-struct) (same-struct? old new)]
-    [(def-array) (same-array? old new)]
-    [(def-accessor)
-     (and (= (accessor.struct old) (accessor.struct new))
-          (= (accessor.at old) (accessor.at new)))]
-    [else 0]))
+  (let ([old ((@ def) old)]
+        [new ((@ def) new)])
+    (when (!= (def.kind old) (def.kind new)) (return 0))
+    (case (def.kind new)
+      ;; a function takes the old one's place, and those that call it see
+      ;; no change if it is called the same way; those that have it
+      ;; written out, only if it is written the same
+      [(def-fn)
+       (cond
+         [(not
+           (and (same-call? (sure-is fn old) (sure-is fn new))
+                (= (fn.inline (sure-is fn old)) (fn.inline (sure-is fn new)))))
+          0]
+         [(and (same-words? (fn.param-names (sure-is fn old))
+                            (fn.param-names (sure-is fn new))
+                            (fn.params (sure-is fn new)))
+               (form-equal? ((@? form) (fn.body (sure-is fn old)))
+                            ((@? form) (fn.body (sure-is fn new)))))
+          3]
+         [else 2])]
+      [(def-const) (same-konst? (sure-is konst old) (sure-is konst new))]
+      [(def-field)
+       (and (= (field.offset (sure-is field old))
+               (field.offset (sure-is field new)))
+            (= (field.load (sure-is field old))
+               (field.load (sure-is field new)))
+            (= (field.store (sure-is field old))
+               (field.store (sure-is field new)))
+            (= (field.type (sure-is field old))
+               (field.type (sure-is field new))))]
+      [(def-layout)
+       (and (= (layout-def.size (sure-is layout-def old))
+               (layout-def.size (sure-is layout-def new)))
+            (same-vec? (layout-def.names (sure-is layout-def old))
+                       (layout-def.names (sure-is layout-def new))))]
+      [(def-macro) (form-equal? (macro-def.rules (sure-is macro-def old))
+                                (macro-def.rules (sure-is macro-def new)))]
+      [(def-global)
+       (and (= (gvar.type (sure-is gvar old)) (gvar.type (sure-is gvar new)))
+            (= (gvar.mutable (sure-is gvar old))
+               (gvar.mutable (sure-is gvar new)))
+            (same-strings? (gvar.module (sure-is gvar old))
+                           (gvar.module (sure-is gvar new)))
+            (same-strings? (gvar.field (sure-is gvar old))
+                           (gvar.field (sure-is gvar new))))]
+      [(def-sig)
+       (and (= (sig.params (sure-is sig old)) (sig.params (sure-is sig new)))
+            (same-types? ((@ i32) (sig.param-types (sure-is sig old)))
+                         ((@ i32) (sig.param-types (sure-is sig new)))
+                         (sig.params (sure-is sig old)))
+            (= (sig.result (sure-is sig old)) (sig.result (sure-is sig new))))]
+      [(def-tag)
+       (and (= (tagdef.params (sure-is tagdef old))
+               (tagdef.params (sure-is tagdef new)))
+            (same-types? ((@ i32) (tagdef.param-types (sure-is tagdef old)))
+                         ((@ i32) (tagdef.param-types (sure-is tagdef new)))
+                         (tagdef.params (sure-is tagdef old)))
+            (same-strings? (tagdef.module (sure-is tagdef old))
+                           (tagdef.module (sure-is tagdef new)))
+            (same-strings? (tagdef.field (sure-is tagdef old))
+                           (tagdef.field (sure-is tagdef new))))]
+      [(def-alias) (= (alias-def.type (sure-is alias-def old))
+                      (alias-def.type (sure-is alias-def new)))]
+      [(def-table)
+       (and (= (tabledef.type (sure-is tabledef old))
+               (tabledef.type (sure-is tabledef new)))
+            (= (tabledef.wide (sure-is tabledef old))
+               (tabledef.wide (sure-is tabledef new)))
+            (= (tabledef.size (sure-is tabledef old))
+               (tabledef.size (sure-is tabledef new)))
+            (= (tabledef.most (sure-is tabledef old))
+               (tabledef.most (sure-is tabledef new)))
+            (same-strings? (tabledef.module (sure-is tabledef old))
+                           (tabledef.module (sure-is tabledef new)))
+            (same-strings? (tabledef.field (sure-is tabledef old))
+                           (tabledef.field (sure-is tabledef new))))]
+      [(def-memory)
+       (and (= (memdef.wide (sure-is memdef old))
+               (memdef.wide (sure-is memdef new)))
+            (= (memdef.pages (sure-is memdef old))
+               (memdef.pages (sure-is memdef new)))
+            (= (memdef.most (sure-is memdef old))
+               (memdef.most (sure-is memdef new)))
+            (same-strings? (memdef.module (sure-is memdef old))
+                           (memdef.module (sure-is memdef new)))
+            (same-strings? (memdef.field (sure-is memdef old))
+                           (memdef.field (sure-is memdef new))))]
+      [(def-elems)
+       (and (= (elemdef.count (sure-is elemdef old))
+               (elemdef.count (sure-is elemdef new)))
+            (same-words? (elemdef.fns (sure-is elemdef old))
+                         (elemdef.fns (sure-is elemdef new))
+                         (elemdef.count (sure-is elemdef new))))]
+      [(def-aside)
+       (and (= (asidedef.size (sure-is asidedef old))
+               (asidedef.size (sure-is asidedef new)))
+            (same-bytes? (asidedef.bytes (sure-is asidedef old))
+                         (asidedef.bytes (sure-is asidedef new))
+                         (asidedef.size (sure-is asidedef new))))]
+      [(def-struct)
+       (same-struct? (sure-is structdef old) (sure-is structdef new))]
+      [(def-array) (same-array? (sure-is arraydef old) (sure-is arraydef new))]
+      [(def-accessor)
+       (and (= (accessor.struct (sure-is accessor old))
+               (accessor.struct (sure-is accessor new)))
+            (= (accessor.at (sure-is accessor old))
+               (accessor.at (sure-is accessor new))))]
+      [else 0])))
 
 ;;; -- what must be built again
 ;;; A definition is stale if something that it looked up as it was built
 ;;; has changed since, to those that use it, or is no more. The session
 ;;; knows what each of its own looked up, and when.
 
-(func (stale? [d i32]) -> i32
-  (let ([uses (def.uses d)])
-    (when (= uses 0) (return 0))
-    (for (i 0 (vec-count uses))
+(func (stale? [d (@ def)]) -> i32
+  (let ([uses ((@? (vec i32)) (def.uses d))])
+    (when (= uses none) (return 0))
+    (for (i 0 (vec-count (sure uses)))
       ;; a use with its low bit set holds the function itself, and one
       ;; with the next has the function's body written out
-      (let ([held (bit-and (vec-i32 uses i) 1)]
-            [wrote (bit-and (vec-i32 uses i) 2)]
-            [used (bit-and (vec-i32 uses i) -4)])
+      (let ([held (bit-and (vec-i32 (sure uses) i) 1)]
+            [wrote (bit-and (vec-i32 (sure uses) i) 2)]
+            [used ((@ def) (bit-and (vec-i32 (sure uses) i) -4))])
         (cond
           [(= (def.lib used) session)
-           (let ([now (map-get (lib.defs session) (def.atom used) 0)])
-             (when (or (= now 0)
-                       (> (def.changed now) (def.built d))
+           (let ([now ((@? def)
+                       (map-get (lib.defs (sure session)) (def.atom used) 0))])
+             (when (or (= now none)
+                       (> (def.changed (sure now)) (def.built d))
                        (and held (!= now used))
-                       (and wrote (= (def.kind now) def-fn)
-                            (> (fn.written now) (def.built d))))
+                       (and wrote (= (def.kind (sure now)) def-fn)
+                            (> (fn.written (sure-is fn now)) (def.built d))))
                (return 1)))]
           ;; a hook of a library's, whose body the session gives
-          [(and wrote (> (fn.written used) (def.built d)))
+          [(and wrote (> (fn.written (sure-is fn used)) (def.built d)))
            (return 1)])))
     0))
 
 ;; Returns a stale definition that a unit made, or 0: one of the
 ;; session's own, or a hook that it filled.
-(func (stale-of [u i32]) -> i32
-  (let ([defs (lib.defs session)]
-        [i (map-next (lib.defs session) 0)])
+(func (stale-of [u i32]) -> (@? def)
+  (let ([defs (lib.defs (sure session))]
+        [i (map-next (lib.defs (sure session)) 0)])
     (while (>= i 0)
-      (let ([d (map-value-at defs i)])
+      (let ([d ((@ def) (map-value-at defs i))])
         (when (and (= (def.unit d) u) (stale? d)) (return d)))
       (set! i (map-next defs (+ i 1)))))
-  (for (i 0 (vec-count fills))
-    (let ([f (vec-i32 fills i)])
+  (for (i 0 (vec-count (sure fills)))
+    (let ([f ((@ fn) (vec-i32 (sure fills) i))])
       (when (and (= (def.unit f) u) (stale? f)) (return f))))
-  0)
+  none)
 
 ;; Returns the units that have something stale, the first built first.
-(func (stale-units) -> i32
-  (let ([units (vec-new c-who 4)]
-        [defs (lib.defs session)]
-        [i (map-next (lib.defs session) 0)])
+(func (stale-units) -> (@ (vec i32))
+  (let ([units ((@ (vec i32)) (vec-new c-who 4))]
+        [defs (lib.defs (sure session))]
+        [i (map-next (lib.defs (sure session)) 0)])
     (while (>= i 0)
-      (let ([d (map-value-at defs i)])
+      (let ([d ((@ def) (map-value-at defs i))])
         (when (and (def.unit d) (not (seen? units (def.unit d))) (stale? d))
           (vec-push-i32! units (def.unit d))))
       (set! i (map-next defs (+ i 1))))
-    (for (i 0 (vec-count fills))
-      (let ([f (vec-i32 fills i)])
+    (for (i 0 (vec-count (sure fills)))
+      (let ([f ((@ fn) (vec-i32 (sure fills) i))])
         (when (and (def.unit f) (not (seen? units (def.unit f))) (stale? f))
           (vec-push-i32! units (def.unit f)))))
     ;; in the order they were built in
     (for (i 1 (vec-count units))
-      (let ([u (vec-i32 units i)]
+      (let ([u ((@ unit) (vec-i32 units i))]
             [j i])
         (while (and (> j 0)
-                    (> (unit.order (vec-i32 units (- j 1))) (unit.order u)))
+                    (> (unit.order ((@ unit) (vec-i32 units (- j 1))))
+                       (unit.order u)))
           (set! (vec-i32 units j) (vec-i32 units (- j 1)))
           (dec! j))
-        (set! (vec-i32 units j) u)))
+        (set! (vec-i32 units j) (i32 u))))
     units))
 
 ;; Puts the session back as it was before a statement that failed:
 ;; `table` is the functions that had places, `count` of them, and
 ;; `filled` the hooks that the session had filled.
-(func (undo! [table i32] [count i32] [filled i32])
-  (for (i (- (vec-count c-session-defs) 1) -1 -1)
-    (let ([e (vec-at c-session-defs i)]
-          [old (session-def.old (vec-at c-session-defs i))])
+(func (undo! [table i32] [count i32] [filled (@? (vec i32))])
+  (for (i (- (vec-count (sure c-session-defs)) 1) -1 -1)
+    (let ([e (vec-at (sure c-session-defs) i)]
+          [old (session-def.old (vec-at (sure c-session-defs) i))])
       (cond
         [old
-         (map-put! (lib.defs session) (session-def.atom e) old)
-         (map-put! (lib.scope session) (session-def.atom e) old)
-         (set! (def.built old) (session-def.was-built e))
-         (set! (def.uses old) (session-def.was-uses e))
-         (set! (def.unit old) (session-def.was-unit e))]
+         (map-put! (lib.defs (sure session)) (session-def.atom e) (i32 old))
+         (map-put! (lib.scope (sure session)) (session-def.atom e) (i32 old))
+         (set! (def.built (sure old)) (session-def.was-built e))
+         (set! (def.uses (sure old)) (session-def.was-uses e))
+         (set! (def.unit (sure old)) (session-def.was-unit e))]
         [else
-         (map-remove! (lib.defs session) (session-def.atom e))
-         (map-remove! (lib.scope session) (session-def.atom e))])))
-  (for (i (- (vec-count hooks-filled) 1) -1 -1)
-    (let ([h (vec-at hooks-filled i)]
-          [f (filled-hook.fn (vec-at hooks-filled i))])
+         (map-remove! (lib.defs (sure session)) (session-def.atom e))
+         (map-remove! (lib.scope (sure session)) (session-def.atom e))])))
+  (for (i (- (vec-count (sure hooks-filled)) 1) -1 -1)
+    (let ([h (vec-at (sure hooks-filled) i)]
+          [f ((@ fn) (filled-hook.fn (vec-at (sure hooks-filled) i)))])
       (set! (fn.param-names f) (filled-hook.param-names h))
       (set! (fn.body f) (filled-hook.body h))
-      (set! (fn.body-lib f) (filled-hook.body-lib h))
+      (set! (fn.body-lib f) ((@? lib) (filled-hook.body-lib h)))
       (set! (fn.line f) (filled-hook.line h))
       (set! (fn.seq f) (filled-hook.seq h))
       (set! (fn.hook f) (filled-hook.hook h))
@@ -698,21 +751,21 @@
       (set! (def.unit f) (filled-hook.unit h))
       (set! (fn.written f) (filled-hook.written h))
       (set! (fn.placed f) 1)))
-  (vec-shorten! c-table-fns 0)
+  (vec-shorten! (sure c-table-fns) 0)
   (for (i 0 count)
-    (vec-push-i32! c-table-fns (i32.load (+ table (shl i 2)))))
+    (vec-push-i32! (sure c-table-fns) (i32.load ((@ i32) (+ table (shl i 2))))))
   (set! fills filled))
 
 ;; Builds a unit again, and returns what it made. If it no longer
 ;; builds, the statement is refused, and says which of its names it
 ;; was: `d` is one.
-(func (rebuilt [u i32] [d i32]) -> i32
+(func (rebuilt [u (@ unit)] [d (@ def)]) -> (@ (vec i32))
   (try
-    (return (define-and-build! (unit.form u) u))
+    (return (define-and-build! ((@? form) (unit.form u)) u))
     (catch (mistake message path line)
-      (let ([said (text-new c-who)])
+      (let ([said (text-of c-who)])
         (text-str! said "then ")
-        (text-str! said (atom-str c-atoms (def.atom d)))
+        (text-str! said (atom-str (sure c-atoms) (def.atom d)))
         (text-str! said " no longer builds:")
         (text-byte! said 10)
         (text-str! said message)
@@ -720,7 +773,7 @@
 
 ;; Defines the forms of a statement that defines, each a unit: what a
 ;; (begin ...) holds, one after another.
-(func (define-units! [form i32] [own i32])
+(func (define-units! [form (@? form)] [own (@ (vec i32))])
   (cond
     [(headed? form w-begin)
      (let ([forms (form-cdr form)])
@@ -728,36 +781,38 @@
          (define-units! (form-car forms) own)
          (set! forms (form-cdr forms))))]
     [else
-     (let ([made (define-and-build! form 0)])
+     (let ([made (define-and-build! form none)])
        (for (i 0 (vec-count made))
          (vec-push-i32! own (vec-i32 made i))))]))
 
 ;; A statement that defines. What it changes for those that use it has
 ;; them built again, and what they change in turn, until nothing of the
 ;; session's is stale.
-(func (define-statement! [form i32])
-  (let ([count (vec-count c-table-fns)]
-        [table (mem-alloc c-who (max 4 (shl (vec-count c-table-fns) 2)))]
-        [filled (copy-of fills)]
-        [own (vec-new c-who 4)]
+(func (define-statement! [form (@? form)])
+  (let ([count (vec-count (sure c-table-fns))]
+        [table (mem-alloc c-who (max 4 (shl (vec-count (sure c-table-fns)) 2)))]
+        [filled (copy-of (sure fills))]
+        [own ((@ (vec i32)) (vec-new c-who 4))]
         [names 0]
         [own-fills 0]
         [reshaded 0]
         [rounds 0])
     (for (i 0 count)
-      (i32.store (+ table (shl i 2)) (vec-i32 c-table-fns i)))
-    (session-defs! (vec-new c-who (size-of session-def)))
-    (set! hooks-filled (vec-new c-who (size-of filled-hook)))
-    (set! shaders-alone (vec-new c-who 4))
-    (set! cpu-alone (vec-new c-who 4))
+      (i32.store ((@ i32) (+ table (shl i 2))) (vec-i32 (sure c-table-fns) i)))
+    (session-defs! ((@ (vec session-def))
+                    (vec-new c-who (size-of session-def))))
+    (set! hooks-filled
+          ((@ (vec filled-hook)) (vec-new c-who (size-of filled-hook))))
+    (set! shaders-alone ((@ (vec i32)) (vec-new c-who 4)))
+    (set! cpu-alone ((@ (vec i32)) (vec-new c-who 4)))
     (try
       ;; what the statement defines itself is said of, and not what is
       ;; built again because of it
       (set! noting 1)
       (define-units! form own)
       (set! noting 0)
-      (set! names (vec-count c-session-defs))
-      (set! own-fills (vec-count hooks-filled))
+      (set! names (vec-count (sure c-session-defs)))
+      (set! own-fills (vec-count (sure hooks-filled)))
       (block settled
         (forever
           (let ([units (stale-units)])
@@ -769,11 +824,11 @@
               ;; one that was built before another may be stale no more
               (let ([d (stale-of (vec-i32 units i))])
                 (when d
-                  (let ([made (rebuilt (vec-i32 units i) d)])
+                  (let ([made (rebuilt ((@ unit) (vec-i32 units i)) (sure d))])
                     (for (k 0 (vec-count made))
                       (vec-push-i32! own (vec-i32 made k))))))))))
       (set! reshaded (reshade!))
-      (answer-piece! session-label (if (vec-count own) (vec-at own 0) 0)
+      (answer-piece! session-label (if (vec-count own) (i32 (vec-at own 0)) 0)
                      (vec-count own))
       ;; what it defined, in the order it did: the names that are new,
       ;; those that had a definition and have another now, and those
@@ -786,23 +841,23 @@
       (say-defs! "unchanged: " 0 names 4 0 0 -1)
       (say-defs! "implemented " 0 names 5 0 own-fills 1)
       (say-defs! "reimplemented " 0 names 6 0 own-fills 0)
-      (say-defs! "recompiled: " names (vec-count c-session-defs) 1
-                 own-fills (vec-count hooks-filled) -1)
-      (say-defs! "no longer defined: " 0 (vec-count c-session-defs) 2 0 0
+      (say-defs! "recompiled: " names (vec-count (sure c-session-defs)) 1
+                 own-fills (vec-count (sure hooks-filled)) -1)
+      (say-defs! "no longer defined: " 0 (vec-count (sure c-session-defs)) 2 0 0
                  -1)
       ;; where each function that it defined can run, if not on both
       ;; the CPU and the GPU, and by what: nothing in how a function is
       ;; defined says it
-      (for (k 0 (vec-count shaders-alone))
-        (say-fit! "shader-only: " (vec-i32 shaders-alone k) 1))
-      (for (k 0 (vec-count cpu-alone))
-        (say-fit! "cpu-only: " (vec-i32 cpu-alone k) 0))
+      (for (k 0 (vec-count (sure shaders-alone)))
+        (say-fit! "shader-only: " ((@ def) (vec-i32 (sure shaders-alone) k)) 1))
+      (for (k 0 (vec-count (sure cpu-alone)))
+        (say-fit! "cpu-only: " ((@ def) (vec-i32 (sure cpu-alone) k)) 0))
       (when reshaded (say-shaded!))
       (catch (mistake message path line)
         (undo! table count filled)
-        (session-defs! 0)
+        (session-defs! none)
         (throw mistake message path line)))
-    (session-defs! 0)))
+    (session-defs! none)))
 
 ;; Says names that a statement defined, each once: those of its notes
 ;; from one to another, and then the hooks that it filled, from one to
@@ -815,43 +870,45 @@
 ;; no body of the session's; 0, those that had; -1, all of them.
 (func (say-defs! [said i32] [from i32] [to i32] [which i32]
                  [fills-from i32] [fills-to i32] [fills i32])
-  (let ([shown (vec-new c-who 4)])
+  (let ([shown ((@ (vec i32)) (vec-new c-who 4))])
     (for (i from to)
-      (let ([e (vec-at c-session-defs i)]
-            [old (session-def.old (vec-at c-session-defs i))]
-            [new (session-def.new (vec-at c-session-defs i))])
+      (let ([e (vec-at (sure c-session-defs) i)]
+            [old (session-def.old (vec-at (sure c-session-defs) i))]
+            [new (session-def.new (vec-at (sure c-session-defs) i))])
         (when (case which
-                [(0) (and (!= new 0) (= old 0))]
-                [(3) (and (!= new 0) (!= old 0) (!= new old)
+                [(0) (and (!= new none) (= old none))]
+                [(3) (and (!= new none) (!= old none) (!= new old)
                           (not (body-of-hook? old new)))]
-                [(4) (and (!= new 0) (= new old))]
-                [(5) (and (body-of-hook? old new) (fn.hook old))]
-                [(6) (and (body-of-hook? old new) (= (fn.hook old) 0))]
-                [(1) (and (!= new 0) (!= new old))]
-                [else (and (= new 0)
-                           (= (map-get (lib.defs session)
+                [(4) (and (!= new none) (= new old))]
+                [(5) (and (body-of-hook? old new) (fn.hook (sure-is fn old)))]
+                [(6)
+                 (and (body-of-hook? old new) (= (fn.hook (sure-is fn old)) 0))]
+                [(1) (and (!= new none) (!= new old))]
+                [else (and (= new none)
+                           (= (map-get (lib.defs (sure session))
                                        (session-def.atom e) 0)
                               0))])
           (say-name! said shown (session-def.atom e)))))
     (for (i fills-from fills-to)
-      (let ([h (vec-at hooks-filled i)])
+      (let ([h (vec-at (sure hooks-filled) i)])
         (when (or (< fills 0) (= (filled-hook.hook h) fills))
-          (say-name! said shown (def.atom (filled-hook.fn h))))))
-    (when (vec-count shown) (text-byte! answers 10))))
+          (say-name! said shown (def.atom ((@ def) (filled-hook.fn h)))))))
+    (when (vec-count shown) (text-byte! (sure answers) 10))))
 
 ;; Whether a definition is the body that an impl gave a hook of the
 ;; session's own, in place of what the hook was.
-(func (body-of-hook? [old i32] [new i32]) -> i32
+(func (body-of-hook? [old (@? def)] [new (@? def)]) -> i32
   (and old new (!= new old)
-       (= (def.kind old) def-fn) (fn.hooked old)
-       (= (def.kind new) def-fn) (fn.hooked new) (= (fn.hook new) 0)))
+       (= (def.kind (sure old)) def-fn) (fn.hooked (sure-is fn old))
+       (= (def.kind (sure new)) def-fn) (fn.hooked (sure-is fn new))
+       (= (fn.hook (sure-is fn new)) 0)))
 
-(func (say-name! [said i32] [shown i32] [atom i32])
+(func (say-name! [said i32] [shown (@ (vec i32))] [atom i32])
   (unless (seen? shown atom)
-    (text-str! answers (if (vec-count shown) ", " "say\t"))
-    (when (= (vec-count shown) 0) (text-str! answers said))
-    (text-str! answers (atom-str c-atoms atom))
-    (vec-push-i32! shown atom)))
+    (text-str! (sure answers) (if (vec-count shown) ", " "say\t"))
+    (when (= (vec-count shown) 0) (text-str! (sure answers) said))
+    (text-str! (sure answers) (atom-str (sure c-atoms) (i32 atom)))
+    (vec-push-i32! shown (i32 atom))))
 
 ;; How a result's type is said to the host: a word for each value. An
 ;; index is said as the number that it is.
@@ -865,36 +922,39 @@
 
 ;; A statement that is run: a function of no name is made of it, built,
 ;; and called once.
-(func (run-statement! [form i32])
+(func (run-statement! [form (@? form)])
   (let ([run (name-atom "%run")]
         [t (form-type (fn-new (name-atom "%run") 0 0 0 0 0 0) form)]
         [result (if (one-of t t-void t-never) 0 t)]
-        [f (fn-new run 0 0 0 0 result (form-cons c-forms form 0 0))]
+        [f (fn-new run 0 0 0 0 result
+                   (i32 (form-cons (sure c-forms) form none 0)))]
         [(types n) (type-words result)]
         [own (mem-alloc c-who 4)])
     (for (i 0 n)
-      (when (str=? (type-word (i32.load (+ types (shl i 2)))) "vector")
+      (when
+        (str=? (type-word (i32.load ((@ i32) (+ types (shl i 2))))) "vector")
         (fail (string-of "a vector can't be handed to the host: take a "
                          "lane of it, or keep it in memory"))))
     (expand-fn! f)
     ;; what is run here is run on the CPU
     (when (one-of (fit-of f) fit-shader fit-neither)
-      (let ([said (text-new c-who)])
+      (let ([said (text-of c-who)])
         (text-str! said "what is run here is run on the CPU, and this ")
         (fit-says! said f 1 "; ")
         (fail (text->str c-who said))))
     (check-usable! f)
-    (i32.store own f)
+    (i32.store ((@ i32) own) (i32 f))
     (answer-piece! session-label own 1)
-    (text-str! answers "run\t")
+    (text-str! (sure answers) "run\t")
     (for (i 0 n)
-      (when i (text-byte! answers 32))
-      (text-str! answers (type-word (i32.load (+ types (shl i 2))))))
-    (text-byte! answers 10)))
+      (when i (text-byte! (sure answers) 32))
+      (text-str! (sure answers)
+                 (type-word (i32.load ((@ i32) (+ types (shl i 2)))))))
+    (text-byte! (sure answers) 10)))
 
 ;; Whether a form defines: its word is one that defines, or a macro's
 ;; whose forms define.
-(func (defines? [form i32]) -> i32
+(func (defines? [form (@? form)]) -> i32
   (unless (and (= (form-kind form) kind-pair) (form-list? form)
                (form-id? (form-car form)))
     (return 0))
@@ -905,23 +965,24 @@
        (if (form-cdr form) (defines? (form-car (form-cdr form))) 0)]
       [else
        (let ([m (lib-ref session head)])
-         (if (and m (= (def.kind m) def-macro))
-             (defines? (macro-expand m form))
+         (if (and m (= (def.kind (sure m)) def-macro))
+             (defines? (macro-expand (sure-is macro-def m) form))
              0))])))
 
 ;; A global that is defined again with the type it has keeps its place,
 ;; and is given its first value again.
-(func (same-var? [form i32]) -> i32
+(func (same-var? [form (@? form)]) -> i32
   (unless (and (headed? form w-var) (= (form-length form) 4)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
     (return 0))
-  (let ([old (map-get (lib.defs session)
-                      (form-atom (form-car (form-cdr form))) 0)])
-    (and (!= old 0) (= (def.kind old) def-global)
-         (= (gvar.type old)
+  (let ([old ((@? def)
+              (map-get (lib.defs (sure session))
+                       (form-atom (form-car (form-cdr form))) 0))])
+    (and (!= old none) (= (def.kind (sure old)) def-global)
+         (= (gvar.type (sure-is gvar old))
             (type-of-name (form-car (form-cdr (form-cdr form))))))))
 
-(func (statement! [form i32])
+(func (statement! [form (@? form)])
   (ex-rest!)
   (in-lib! session)
   (at-line! 0)
@@ -929,23 +990,23 @@
     [(headed? form w-import)
      (let ([specs (form-cdr form)])
        (while specs
-         (import! session (form-car specs) 0)
+         (import! (sure session) (form-car specs) 0)
          (in-lib! session)
          (set! specs (form-cdr specs))))
      (piece-libraries!)
-     (text-str! answers "say\timported")
+     (text-str! (sure answers) "say\timported")
      (let ([specs (form-cdr form)])
        (while specs
-         (text-byte! answers 32)
-         (form-dump! c-forms answers (form-car specs))
+         (text-byte! (sure answers) 32)
+         (form-dump! (sure c-forms) (sure answers) (form-car specs))
          (set! specs (form-cdr specs))))
-     (text-byte! answers 10)]
+     (text-byte! (sure answers) 10)]
     [(and (defines? form) (same-var? form))
      ;; (set! name init)
      (let ([rest (form-cdr (form-cdr (form-cdr form)))])
        (run-statement!
-        (form-cons c-forms (form-symbol c-forms w-set!)
-                   (form-cons c-forms (form-car (form-cdr form)) rest 0)
+        (form-cons (sure c-forms) (form-symbol (sure c-forms) w-set!)
+                   (form-cons (sure c-forms) (form-car (form-cdr form)) rest 0)
                    0)))]
     [(defines? form) (define-statement! form)]
     [else (run-statement! form)]))
@@ -956,17 +1017,17 @@
   (let ([said (if (and path line (not (str=? path "the session")))
                   (mistake-text message path line)
                   message)])
-    (text-clear! answers)
-    (text-str! answers "error\t")
+    (text-clear! (sure answers))
+    (text-str! (sure answers) "error\t")
     (for (i 0 (str-len said))
       (let ([c (str-byte said i)])
         (case c
-          [(10) (text-str! answers "\\n")]
-          [(9) (text-str! answers "\\t")]
-          [(92) (text-str! answers "\\\\")]
-          [else (text-byte! answers c)])))
-    (text-byte! answers 10)
-    (text->str c-who answers)))
+          [(10) (text-str! (sure answers) "\\n")]
+          [(9) (text-str! (sure answers) "\\t")]
+          [(92) (text-str! (sure answers) "\\\\")]
+          [else (text-byte! (sure answers) c)])))
+    (text-byte! (sure answers) 10)
+    (text->str c-who (sure answers))))
 
 ;; Begins a session, in memory that `who` gives: `text` names the
 ;; libraries that it imports. Returns what it answers: their pieces.
@@ -988,44 +1049,46 @@
 ;; and a function's name; and which shaders the last writing made
 ;; another, two words each, a number and whether the host had it before.
 (var shader-named i32 0)
-(var shader-texts i32 0)
-(var shader-pairs i32 0)
-(var shader-changed i32 0)
+(var shader-texts (@? (vec i32)) none)
+(var shader-pairs (@? (vec i32)) none)
+(var shader-changed (@? (vec i32)) none)
 
 ;; The shaders as the host has them, the names of the session's
 ;; functions that they are made of, and how many functions had had
 ;; their value taken as they were written: a shader that calls through
 ;; a function's value is another when one more has.
 (var shader-said i32 0)
-(var shader-names i32 0)
+(var shader-names (@? (vec i32)) none)
 (var shader-table i32 0)
 
 ;; Writes the shader again, and keeps what it is made of.
 (func (shader-now) -> i32
   (let ([code (module-shader (shade-target shading))]
-        [defs (lib.defs session)]
+        [defs (lib.defs (sure session))]
         [i 0])
     (when code
       (set! shader-table values-taken)
       (set! shader-named (shader-count))
       ;; of the session's own, and of the hooks that it filled: no
       ;; other function of a shader's can be another
-      (set! shader-names (vec-new c-who 4))
+      (set! shader-names ((@ (vec i32)) (vec-new c-who 4)))
       (set! i (map-next defs 0))
       (while (>= i 0)
         (when (shader-has? (map-key-at defs i))
-          (vec-push-i32! shader-names (map-key-at defs i)))
+          (vec-push-i32! (sure shader-names) (map-key-at defs i)))
         (set! i (map-next defs (+ i 1))))
-      (for (k 0 (vec-count fills))
-        (when (shader-has? (def.atom (vec-i32 fills k)))
-          (vec-push-i32! shader-names (def.atom (vec-i32 fills k)))))
+      (for (k 0 (vec-count (sure fills)))
+        (when (shader-has? (def.atom ((@ def) (vec-i32 (sure fills) k))))
+          (vec-push-i32! (sure shader-names)
+                         (def.atom ((@ def) (vec-i32 (sure fills) k))))))
       ;; and which shader has which
-      (set! shader-pairs (vec-new c-who 4))
+      (set! shader-pairs ((@ (vec i32)) (vec-new c-who 4)))
       (for (k 0 (shader-count))
-        (for (j 0 (vec-count shader-names))
-          (when (shader-fn-in? k (vec-i32 shader-names j))
-            (vec-push-i32! shader-pairs k)
-            (vec-push-i32! shader-pairs (vec-i32 shader-names j))))))
+        (for (j 0 (vec-count (sure shader-names)))
+          (when (shader-fn-in? k (vec-i32 (sure shader-names) j))
+            (vec-push-i32! (sure shader-pairs) k)
+            (vec-push-i32! (sure shader-pairs)
+                           (vec-i32 (sure shader-names) j))))))
     code))
 
 ;; Answers the shaders that are not as the host has them, and returns
@@ -1035,77 +1098,80 @@
   (let ([code (shader-now)]
         [any 0])
     (when (= code 0) (return 0))
-    (set! shader-changed (vec-new c-who 4))
+    (set! shader-changed ((@ (vec i32)) (vec-new c-who 4)))
     (for (k 0 (shader-count))
       (let ([(from to) (shader-span k)]
             [part (str-make c-who (+ (str-bytes code) from) (- to from))]
-            [was (if (< k (vec-count shader-texts))
-                     (vec-i32 shader-texts k)
+            [was (if (< k (vec-count (sure shader-texts)))
+                     (vec-i32 (sure shader-texts) k)
                      0)])
         (unless (and was (str=? was part))
-          (vec-push-i32! shader-changed k)
-          (vec-push-i32! shader-changed (if was 1 0))
+          (vec-push-i32! (sure shader-changed) k)
+          (vec-push-i32! (sure shader-changed) (if was 1 0))
           (set! any 1))
-        (while (<= (vec-count shader-texts) k)
-          (vec-push-i32! shader-texts 0))
-        (set! (vec-i32 shader-texts k) part)))
+        (while (<= (vec-count (sure shader-texts)) k)
+          (vec-push-i32! (sure shader-texts) 0))
+        (set! (vec-i32 (sure shader-texts) k) part)))
     (when any
       (set! shader-said code)
-      (text-str! answers "shader\t")
-      (text-str! answers (writer.name (shade-target shading)))
-      (text-str! answers "\t")
-      (for (c 0 (shr-u (vec-count shader-changed) 1))
-        (let ([part (vec-i32 shader-texts
-                             (vec-i32 shader-changed (shl c 1)))])
+      (text-str! (sure answers) "shader\t")
+      (text-str! (sure answers) (writer.name (sure (shade-target shading))))
+      (text-str! (sure answers) "\t")
+      (for (c 0 (shr-u (vec-count (sure shader-changed)) 1))
+        (let ([part (vec-i32 (sure shader-texts)
+                             (vec-i32 (sure shader-changed) (shl c 1)))])
           (for (i 0 (str-len part))
-            (text-hex! answers (i64 (str-byte part i)) 2))))
-      (text-byte! answers 10))
+            (text-hex! (sure answers) (i64 (str-byte part i)) 2))))
+      (text-byte! (sure answers) 10))
     any))
 
 ;; Returns the name of the shader of a number.
 (func (shader-name [k i32]) -> i32
   (let ([(lib name first second) (shader-at k)])
-    (atom-str c-atoms name)))
+    (atom-str (sure c-atoms) name)))
 
 ;; Says each shader that was written, by its name, or rewritten, if the
 ;; host had it before; and what of the session's own is in it now: those
 ;; run on the GPU, by being called from the shader and by nothing they
 ;; say.
 (func (say-shaded!)
-  (for (c 0 (shr-u (vec-count shader-changed) 1))
-    (let ([k (vec-i32 shader-changed (shl c 1))]
+  (for (c 0 (shr-u (vec-count (sure shader-changed)) 1))
+    (let ([k (vec-i32 (sure shader-changed) (shl c 1))]
           [n 0])
-      (text-str! answers "say\tthe shader ")
-      (text-str! answers (shader-name k))
-      (text-str! answers (if (vec-i32 shader-changed (+ (shl c 1) 1))
-                             " is rewritten"
-                             " is written"))
-      (for (p 0 (shr-u (vec-count shader-pairs) 1))
-        (when (= (vec-i32 shader-pairs (shl p 1)) k)
-          (text-str! answers (if n ", " ", with "))
-          (text-str! answers
-                     (atom-str c-atoms (vec-i32 shader-pairs (+ (shl p 1) 1))))
+      (text-str! (sure answers) "say\tthe shader ")
+      (text-str! (sure answers) (shader-name k))
+      (text-str! (sure answers)
+                 (if (vec-i32 (sure shader-changed) (+ (shl c 1) 1))
+                     " is rewritten"
+                     " is written"))
+      (for (p 0 (shr-u (vec-count (sure shader-pairs)) 1))
+        (when (= (vec-i32 (sure shader-pairs) (shl p 1)) k)
+          (text-str! (sure answers) (if n ", " ", with "))
+          (text-str! (sure answers)
+                     (atom-str (sure c-atoms)
+                               (vec-i32 (sure shader-pairs) (+ (shl p 1) 1))))
           (inc! n)))
-      (text-byte! answers 10))))
+      (text-byte! (sure answers) 10))))
 
 ;; Writes after a function of the session's the shaders that have it,
 ;; by their names: ", in mandel-counts". Returns how many they are.
-(func (def-shaders! [out i32] [d i32]) -> i32
+(func (def-shaders! [out (@ (vec u8))] [d (@ def)]) -> i32
   (let ([n 0])
     (when (and shader-pairs (= (def.kind d) def-fn))
-      (for (p 0 (shr-u (vec-count shader-pairs) 1))
-        (when (= (vec-i32 shader-pairs (+ (shl p 1) 1)) (def.atom d))
+      (for (p 0 (shr-u (vec-count (sure shader-pairs)) 1))
+        (when (= (vec-i32 (sure shader-pairs) (+ (shl p 1) 1)) (def.atom d))
           (text-str! out (if n ", " ", in "))
-          (text-str! out (shader-name (vec-i32 shader-pairs (shl p 1))))
+          (text-str! out (shader-name (vec-i32 (sure shader-pairs) (shl p 1))))
           (inc! n))))
     n))
 
 ;; Returns the number of the shader that a constant of the session's
 ;; names, or -1.
-(func (shader-of-name [d i32]) -> i32
+(func (shader-of-name [d (@ def)]) -> i32
   (for (k 0 (shader-count))
     (let ([(lib name first second) (shader-at k)])
-      (when (and (= lib (def.lib d)) (= name (def.atom d))) (return k))))
+      (when (and (= ((@? lib) lib) (def.lib d)) (= name (def.atom d)))
+        (return k))))
   -1)
 
 
@@ -1115,12 +1181,14 @@
   (when (!= (shader-count) shader-named) (return 1))
   (when (= shader-said 0) (return 0))
   (when (!= values-taken shader-table) (return 1))
-  (for (i 0 (vec-count c-session-defs))
-    (when (or (seen? shader-names (session-def.atom (vec-at c-session-defs i)))
-              (shader-has? (session-def.atom (vec-at c-session-defs i))))
+  (for (i 0 (vec-count (sure c-session-defs)))
+    (when (or (seen? (sure shader-names)
+                     (session-def.atom (vec-at (sure c-session-defs) i)))
+              (shader-has? (session-def.atom (vec-at (sure c-session-defs) i))))
       (return 1)))
-  (for (i 0 (vec-count hooks-filled))
-    (when (shader-has? (def.atom (filled-hook.fn (vec-at hooks-filled i))))
+  (for (i 0 (vec-count (sure hooks-filled)))
+    (when (shader-has?
+           (def.atom ((@ def) (filled-hook.fn (vec-at (sure hooks-filled) i)))))
       (return 1)))
   0)
 
@@ -1133,7 +1201,7 @@
   (try
     (return (answer-shader!))
     (catch (mistake message path line)
-      (let ([said (text-new c-who)])
+      (let ([said (text-of c-who)])
         (text-str! said "then the shader ")
         (text-str! said (shader-in-hand))
         (text-str! said " no longer builds:")
@@ -1141,28 +1209,28 @@
         (text-str! said message)
         (fail (text->str c-who said))))))
 
-(func (session-begin [who i32] [text i32]) -> i32
+(func (session-begin [who (@? arena)] [text i32]) -> i32
   (let ([mark (frame-mark)]
         [answer (begin-answer who text)])
     (frame-back! mark)
     answer))
 
-(func (begin-answer [who i32] [text i32]) -> i32
+(func (begin-answer [who (@? arena)] [text i32]) -> i32
   (try
     (compiler-begin! who)
     (set! shader-said 0)
-    (set! shader-names 0)
-    (set! shader-texts (vec-new who 4))
-    (set! shader-pairs 0)
-    (set! shader-changed (vec-new who 4))
-    (set! answers (text-new who))
-    (set! fills (vec-new who 4))
+    (set! shader-names none)
+    (set! shader-texts ((@ (vec i32)) (vec-new who 4)))
+    (set! shader-pairs none)
+    (set! shader-changed ((@ (vec i32)) (vec-new who 4)))
+    (set! answers (text-of who))
+    (set! fills ((@ (vec i32)) (vec-new who 4)))
     (set! session (session-lib (forms-of text)))
     (piece-libraries!)
     (drop (answer-shader!))
-    (return (text->str who answers))
+    (return (text->str who (sure answers)))
     (catch (mistake message path line)
-      (when (= answers 0) (set! answers (text-new who)))
+      (when (= (sure answers) none) (set! answers (text-of who)))
       (return (refusal message path line)))))
 
 ;; Builds the statements that a text is, each form one, and returns what
@@ -1175,13 +1243,13 @@
     answer))
 
 (func (statement-answer [text i32]) -> i32
-  (text-clear! answers)
+  (text-clear! (sure answers))
   (try
     (let ([forms (forms-of text)])
       (while forms
         (statement! (form-car forms))
         (set! forms (form-cdr forms))))
-    (return (text->str c-who answers))
+    (return (text->str c-who (sure answers)))
     (catch (mistake message path line)
       (ex-rest!)
       (return (refusal message path line)))))
@@ -1198,49 +1266,49 @@
 ;; that it has filled, in the order they were last defined in. A
 ;; layout's fields and a struct's are not among them, nor what a
 ;; statement that was only run left: they go with what made them.
-(func (session-defs [who i32]) -> i32
-  (let ([out (vec-new who 4)])
+(func (session-defs [who (@? arena)]) -> (@ (vec i32))
+  (let ([out ((@ (vec i32)) (vec-new who 4))])
     (when session
-      (let ([defs (lib.defs session)]
-            [i (map-next (lib.defs session) 0)])
+      (let ([defs (lib.defs (sure session))]
+            [i (map-next (lib.defs (sure session)) 0)])
         (while (>= i 0)
-          (let ([d (map-value-at defs i)])
+          (let ([d ((@ def) (map-value-at defs i))])
             (unless (or (one-of (def.kind d) def-field def-accessor)
                         (= (str-byte (def-name d) 0) #\%))
-              (vec-push-i32! out d)))
+              (vec-push-i32! out (i32 d))))
           (set! i (map-next defs (+ i 1)))))
-      (for (i 0 (vec-count fills))
-        (unless (seen? out (vec-i32 fills i))
-          (vec-push-i32! out (vec-i32 fills i))))
+      (for (i 0 (vec-count (sure fills)))
+        (unless (seen? out (vec-i32 (sure fills) i))
+          (vec-push-i32! out (vec-i32 (sure fills) i))))
       (sort-by-seq! out))
     out))
 
-(func (def-name [d i32]) -> i32
-  (atom-str c-atoms (def.atom d)))
+(func (def-name [d (@ def)]) -> i32
+  (atom-str (sure c-atoms) (def.atom d)))
 
 ;; Whether a definition is the session's own, and not a library's.
-(func (session-own? [d i32]) -> i32
+(func (session-own? [d (@ def)]) -> i32
   (= (def.lib d) session))
 
 ;; Whether the session has filled the hook of a name, the n bytes at
 ;; `bytes`: defined it, where a library only declared it.
-(func (session-fills? [bytes i32] [n i32]) -> i32
-  (when (= session 0) (return 0))
-  (let ([atom (atom-find c-atoms bytes n)])
-    (for (i 0 (vec-count fills))
-      (when (= (def.atom (vec-i32 fills i)) atom) (return 1))))
+(func (session-fills? [bytes (@ u8)] [n i32]) -> i32
+  (when (= session none) (return 0))
+  (let ([atom (atom-find (sure c-atoms) bytes n)])
+    (for (i 0 (vec-count (sure fills)))
+      (when (= (def.atom ((@ def) (vec-i32 (sure fills) i))) atom) (return 1))))
   0)
 
 ;; Returns the word that says what kind of definition one is.
-(func (def-kind-name [d i32]) -> i32
+(func (def-kind-name [d (@ def)]) -> i32
   (case (def.kind d)
     [(def-fn)
-     (cond [(fn.inline d) "inline"]
-           [(fn.hooked d) "hook"]
-           [(fn.module d) "host-func"]
+     (cond [(fn.inline (sure-is fn d)) "inline"]
+           [(fn.hooked (sure-is fn d)) "hook"]
+           [(fn.module (sure-is fn d)) "host-func"]
            [else "func"])]
     [(def-const)
-     (case (if (>= (shader-of-name d) 0) -1 (konst.born d))
+     (case (if (>= (shader-of-name d) 0) -1 (konst.born (sure-is konst d)))
        [(-1) "shader"]
        [(konst-buffer) "buffer"]
        [(konst-data) "data"]
@@ -1260,96 +1328,107 @@
     [else "a definition"]))
 
 ;; Writes parameters as they are written: [name type] and so on.
-(func (params-say! [out i32] [n i32] [names i32] [types i32])
+(func (params-say! [out (@ (vec u8))] [n i32] [names i32] [types i32])
   (for (i 0 n)
     (when i (text-byte! out #\space))
     (text-byte! out #\[)
     (when names
-      (text-str! out (form-name c-forms (i32.load (+ names (shl i 2)))))
+      (text-str! out
+                 (form-name (sure c-forms)
+                            ((@? form)
+                             (i32.load ((@ i32) (+ names (shl i 2)))))))
       (text-byte! out #\space))
-    (text-str! out (type-name (i32.load (+ types (shl i 2)))))
+    (text-str! out (type-name (i32.load ((@ i32) (+ types (shl i 2))))))
     (text-byte! out #\])))
 
 ;; Writes what a definition is, after its name: a function's parameters
 ;; and what it returns, a variable's type, a constant's value.
-(func (def-says! [out i32] [d i32])
+(func (def-says! [out (@ (vec u8))] [d (@ def)])
   (case (def.kind d)
     [(def-fn)
-     (params-say! out (fn.params d) (fn.param-names d) (fn.param-types d))
-     (when (fn.result d)
-       (when (fn.params d) (text-byte! out #\space))
+     (params-say! out (fn.params (sure-is fn d)) (fn.param-names (sure-is fn d))
+                  (fn.param-types (sure-is fn d)))
+     (when (fn.result (sure-is fn d))
+       (when (fn.params (sure-is fn d)) (text-byte! out #\space))
        (text-str! out "-> ")
-       (text-str! out (type-name (fn.result d))))]
-    [(def-global) (text-str! out (type-name (gvar.type d)))]
+       (text-str! out (type-name (fn.result (sure-is fn d)))))]
+    [(def-global) (text-str! out (type-name (gvar.type (sure-is gvar d))))]
     [(def-const)
      (cond
-       [(!= (konst.state d) konst-ready)
-        (text-int! out (i64 (konst.size d)))
+       [(!= (konst.state (sure-is konst d)) konst-ready)
+        (text-int! out (i64 (konst.size (sure-is konst d))))
         (text-str! out " bytes")]
        [(>= (shader-of-name d) 0)
         (let ([(lib name first second) (shader-at (shader-of-name d))])
           (text-str! out (if second "draws, by " "computes, by "))
-          (text-str! out (atom-str c-atoms first))
+          (text-str! out (atom-str (sure c-atoms) first))
           (when second
             (text-str! out " and ")
-            (text-str! out (atom-str c-atoms second))))]
-       [(= (konst.what d) what-whole) (text-int! out (konst.value d))]
-       [(= (konst.what d) what-float)
-        (float-text! c-who out (f64.reinterpret_i64 (konst.value d)))]
+            (text-str! out (atom-str (sure c-atoms) second))))]
+       [(= (konst.what (sure-is konst d)) what-whole)
+        (text-int! out (konst.value (sure-is konst d)))]
+       [(= (konst.what (sure-is konst d)) what-float)
+        (float-text! c-who out
+                     (f64.reinterpret_i64 (konst.value (sure-is konst d))))]
        [else (text-str! out "a string")])]
     [(def-tag)
-     (params-say! out (tagdef.params d) 0 (tagdef.param-types d))]
+     (params-say! out (tagdef.params (sure-is tagdef d)) 0
+                  (tagdef.param-types (sure-is tagdef d)))]
     ;; a shader's memory is none of the module's own
     [(def-memory)
-     (when (memdef.gpu d) (text-str! out "a shader's, on the GPU"))]
+     (when (memdef.gpu (sure-is memdef d))
+       (text-str! out "a shader's, on the GPU"))]
     [else (nop)]))
 
 ;; Returns why the session has no use of a function, a string, or 0 if
 ;; it has: one that didn't build with what the session has.
-(func (def-unusable [d i32]) -> i32
-  (if (= (def.kind d) def-fn) (fn.unusable d) 0))
+(func (def-unusable [d (@ def)]) -> i32
+  (if (= (def.kind d) def-fn) (fn.unusable (sure-is fn d)) 0))
 
 ;; Returns what a definition was made of, a vector: the definitions that
 ;; were looked up as it was built, each once, and each the one of its
 ;; name that the session has now.
-(func (def-made-of [who i32] [d i32]) -> i32
-  (let ([out (vec-new who 4)]
-        [uses (def.uses d)])
+(func (def-made-of [who (@? arena)] [d (@ def)]) -> (@ (vec i32))
+  (let ([out ((@ (vec i32)) (vec-new who 4))]
+        [uses ((@? (vec i32)) (def.uses d))])
     (when uses
-      (for (i 0 (vec-count uses))
-        (let ([used (bit-and (vec-i32 uses i) -4)])
-          (when (= (def.lib used) session)
-            (set! used (map-get (lib.defs session) (def.atom used) 0)))
-          (unless (or (= used 0) (= used d) (seen? out used))
-            (vec-push-i32! out used)))))
+      (for (i 0 (vec-count (sure uses)))
+        (let ([used ((@? def) (bit-and (vec-i32 (sure uses) i) -4))])
+          (when (= (def.lib (sure used)) session)
+            (set! used ((@? def)
+                        (map-get (lib.defs (sure session))
+                                 (def.atom (sure used)) 0))))
+          (unless (or (= used none) (= used d) (seen? out (i32 used)))
+            (vec-push-i32! out (i32 used))))))
     out))
 
 ;; Returns the session's definitions that were made of a definition.
-(func (def-users [who i32] [d i32]) -> i32
-  (let ([out (vec-new who 4)]
+(func (def-users [who (@? arena)] [d (@ def)]) -> (@ (vec i32))
+  (let ([out ((@ (vec i32)) (vec-new who 4))]
         [all (session-defs who)])
     (for (i 0 (vec-count all))
-      (let ([e (vec-i32 all i)])
-        (when (and (!= e d) (seen? (def-made-of who e) d))
-          (vec-push-i32! out e))))
+      (let ([e ((@ def) (vec-i32 all i))])
+        (when (and (!= e d) (seen? (def-made-of who e) (i32 d)))
+          (vec-push-i32! out (i32 e)))))
     out))
 
 ;; Writes the name of the library that a definition is of, as (ggg base).
-(func (def-library! [out i32] [d i32])
-  (form-write! c-forms out (lib.name (def.lib d))))
+(func (def-library! [out (@ (vec u8))] [d (@ def)])
+  (form-write! (sure c-forms) out ((@? form) (lib.name (sure (def.lib d))))))
 
 ;; Returns what stands for the form that made a definition, which is
 ;; the same of all that the form made, and still is when the form is
 ;; built again, as it is when something that it was made of changes: the
 ;; form itself, which is kept. Or 0.
-(func (def-unit [d i32]) -> i32
-  (if (def.unit d) (unit.form (def.unit d)) 0))
+(func (def-unit [d (@ def)]) -> (@? form)
+  (if (def.unit d) (unit.form ((@ unit) (def.unit d))) none))
 
 ;; Writes the form that made a definition, as it is written, if the
 ;; session has it.
-(func (def-source! [out i32] [d i32])
+(func (def-source! [out (@ (vec u8))] [d (@ def)])
   (when (def.unit d)
-    (form-write! c-forms out (unit.form (def.unit d)))))
+    (form-write! (sure c-forms) out
+                 ((@? form) (unit.form ((@ unit) (def.unit d)))))))
 
 ;; What a word of a statement is to the session, for whoever colors it.
 (consts 0
@@ -1359,15 +1438,16 @@
   word-own                ; a name that the session has defined
   word-library)           ; a name of a library that it imports
 
-(func (word-kind [bytes i32] [n i32]) -> i32
-  (when (= session 0) (return word-plain))
-  (let ([atom (atom-find c-atoms bytes n)]
-        [d 0])
+(func (word-kind [bytes (@ u8)] [n i32]) -> i32
+  (when (= session none) (return word-plain))
+  (let ([atom (atom-find (sure c-atoms) bytes n)]
+        [d (@? def) none])
     (when (< atom 0) (return word-plain))
     (set! d (lib-ref session atom))
     (cond
-      [(and d (= (def.lib d) session)) word-own]
+      [(and d (= (def.lib (sure d)) session)) word-own]
       [(defining-word? atom) word-defines]
-      [(or (own-word? atom) (and d (= (def.kind d) def-macro))) word-form]
+      [(or (own-word? atom) (and d (= (def.kind (sure d)) def-macro)))
+       word-form]
       [d word-library]
       [else word-plain])))

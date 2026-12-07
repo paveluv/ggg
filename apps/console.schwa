@@ -31,7 +31,8 @@
 (module (apps console)
   (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gpu) (ggg gfx)
-          (ggg shell) (schwa session) (schwa wgsl) (schwa spirv)))
+          (ggg shell) (schwa session) (schwa wgsl) (schwa spirv)
+          (only (schwa defs) def)))
 
 (interruptible)
 (shared-memory 4096)
@@ -143,7 +144,7 @@
 (func (word-class [bytes (@ u8)] [n i32]) -> i32
   (if (number? bytes n)
       class-number
-      (case (word-kind (i32 bytes) n)
+      (case (word-kind bytes n)
         [(word-defines) class-defines]
         [(word-form) class-form]
         [(word-own) class-own]
@@ -481,7 +482,7 @@
   (when (built-for? wgsl) (wgsl-target!))
   (when (built-for? spirv) (spirv-target!))
   (session-shading! (gpu-shading))
-  (do! (session-begin (i32 compiler)
+  (do! (session-begin compiler
                       (string-of "(interruptible) (shared-memory 16384) "
                                  "(ggg base) (ggg math) (ggg gpu) "
                                  "(ggg gfx) (ggg shell)"))))
@@ -511,7 +512,7 @@
 ;;; compiler whenever an answer is done, into memory that is given back
 ;;; all at once before the next reading.
 
-(layout shown [def i32] [kind i32] [name i32] [says i32])
+(layout shown [def (@? def)] [kind i32] [name i32] [says i32])
 
 ;; A row of what is said of the definition that was clicked: its text,
 ;; and its bytes' classes if it is code.
@@ -549,13 +550,13 @@
 ;; The session's definitions, as the compiler lists them: a vector of
 ;; them, which the compiler says is a number.
 (func (defs-now) -> (@ (vec i32))
-  ((@ (vec i32)) (session-defs (i32 (panel-memory)))))
+  (session-defs (panel-memory)))
 
 ;; Notes that a statement made the definitions that are new with it.
 (func (made-by! [s i32])
   (let ([defs (defs-now)])
     (for (i 0 (vec-count defs))
-      (let ([unit (def-unit (vec-i32 defs i))])
+      (let ([unit (i32 (def-unit ((@ def) (vec-i32 defs i))))])
         (when (and unit (= (made-text unit) 0))
           (let ([m (vec-push! mades)])
             (set! (made.unit m) unit)
@@ -587,12 +588,12 @@
 (func (names! [t (@ (vec u8))] [defs (@ (vec i32))])
   (when (= (vec-count defs) 0) (text-str! t "nothing"))
   (for (i 0 (vec-count defs))
-    (let ([d (vec-i32 defs i)])
+    (let ([d ((@ def) (vec-i32 defs i))])
       (when i (text-str! t ", "))
       (text-str! t (def-name d))
       (unless (session-own? d)
         (text-byte! t 32)
-        (def-library! (i32 t) d)))))
+        (def-library! t d)))))
 
 (func (panel-read!)
   (arena-reset! (panel-memory))
@@ -601,18 +602,18 @@
   (let ([defs (defs-now)]
         [t (text-of panel)])
     (for (i 0 (vec-count defs))
-      (let ([d (vec-i32 defs i)]
+      (let ([d ((@ def) (vec-i32 defs i))]
             [x (vec-push! showns)])
         (text-clear! t)
-        (def-says! (i32 t) d)
+        (def-says! t d)
         ;; a hook that the session gave its body is a library's, and
         ;; which is said after what it is
         (unless (session-own? d)
           (text-str! t " of ")
-          (def-library! (i32 t) d))
+          (def-library! t d))
         ;; and one that shaders of the session's have runs on the GPU:
         ;; in which is said
-        (drop (def-shaders! (i32 t) d))
+        (drop (def-shaders! t d))
         (set! (shown.def x) d)
         (set! (shown.kind x) (def-kind-name d))
         (set! (shown.name x) (def-name d))
@@ -621,22 +622,22 @@
         (when (and chosen-name (str=? chosen-name (def-name d)))
           (unless (session-own? d)
             (text-clear! t)
-            (def-library! (i32 t) d)
+            (def-library! t d)
             (tell! "a hook of" t 0))
           (text-clear! t)
-          (names! t ((@ (vec i32)) (def-made-of (i32 panel) d)))
+          (names! t (def-made-of panel d))
           (tell! "made of" t 0)
           (text-clear! t)
-          (names! t ((@ (vec i32)) (def-users (i32 panel) d)))
+          (names! t (def-users panel d))
           (tell! "makes" t 0)
           (when (def-unusable d)
             (text-clear! t)
             (text-str! t (def-unusable d))
             (tell! "not built" t 0))
           (text-clear! t)
-          (if (made-text (def-unit d))
-              (text-str! t (made-text (def-unit d)))
-              (def-source! (i32 t) d))
+          (if (made-text (i32 (def-unit d)))
+              (text-str! t (made-text (i32 (def-unit d))))
+              (def-source! t d))
           (when (text-size t) (tell! "" t 1)))))))
 
 ;;; ---------------------------------------------------------------- the screen
@@ -893,7 +894,7 @@
   (let ([x (+ panel-x pad 4.0)]
         [y (+ pad 6.0)])
     (fill-box panel-x 0.0 panel-w panel-top ground-pane)
-    (unless (session-fills? (i32 (str-bytes "app-draw"))
+    (unless (session-fills? (str-bytes "app-draw")
                             (str-len "app-draw"))
       (draw-plain x y "What the session draws is shown here. Define" ink-dim)
       (draw-plain x (+ y line-h) "app-draw, and then define it again:"

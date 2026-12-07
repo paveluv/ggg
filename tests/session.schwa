@@ -102,3 +102,11 @@ count
 (func (div [a i32] [b i32]) -> i32 (/ a b))
 (div 1 0)
 (div 9 3)
+
+;; an array's type that is said again as it was is the type it was; of
+;; other elements it is another, and what is made of it is built again
+(array bytes u8)
+(func (first-of [b bytes]) -> i32 (array.get b 0))
+(array bytes u8)
+(array bytes i32)
+(first-of (array.new bytes 7 1))

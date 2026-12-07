@@ -47,8 +47,6 @@
 ;;; What the definitions give as numbers still, as the places that they
 ;;; are: until every library that reads them is strict.
 
-;; What a name means in a library's code, a definition, or none.
-(macro (lib-def l atom) ((@? def) (lib-ref l atom)))
 ;; The memory that a place is in, if not the module's own, and the
 ;; layout that it is a record of, if of one.
 (macro (at-memdef t) ((@? memdef) (at-memory t)))
@@ -468,11 +466,11 @@
       ;; a definition that is looked up is what the one being built is
       ;; made of
       [(= (form-kind id) kind-symbol)
-       (let ([d (lib-def (base-lib) (form-atom id))])
+       (let ([d (lib-ref (base-lib) (form-atom id))])
          (when d (use! (i32 d)))
          (values none d (base-lib)))]
       [else
-       (let ([d (lib-def (ident-lib id) (form-atom id))])
+       (let ([d (lib-ref (ident-lib id) (form-atom id))])
          (cond
            [d (use! (i32 d)) (values none d (ident-lib id))]
            [(own-word? (form-atom id)) (values none none none)]
@@ -1954,9 +1952,15 @@
                         (str (atom-str (sure c-atoms)
                                        (def.atom (sure (layout-of t)))))
                         " ...)"))]
+      ;; the type's name is for a mistake, and is made only where one
+      ;; may be said: an address or a place has none to say, and a
+      ;; module of many casts would fill the frame's memory with names
       [else
        (let ([(first last) (tail-row (if (at-type? nt) (retyped n t-i32) n)
-                                     t-i32 (type-name t))])
+                                     t-i32
+                                     (if (or (at-type? nt) (= nt t-i32))
+                                         ""
+                                         (type-name t)))])
          (node-new t first last))])))
 
 ;; ((nth f32) n), or a name that the type was given: the index that a
@@ -1968,7 +1972,10 @@
   (let ([n (ex (form-car args) vars t-i32)])
     (if (= (node.type n) t)
         n
-        (let ([(first last) (tail-row n t-i32 (type-name t))])
+        (let ([(first last) (tail-row n t-i32
+                                      (if (= (node.type n) t-i32)
+                                          ""
+                                          (type-name t)))])
           (node-new t first last)))))
 
 ;; Returns the one instruction that leaves where an instruction goes to
@@ -4107,48 +4114,51 @@
                         " may be none, which is of no kind: an else is "
                         "for that")))
      (let (;; the place in a variable: its own, or one made for it
-          [local (if b
-                     (binding.local (sure b))
-                     (local-named! "case-is" (at-of (i32 family) 0 0 0 maybe)))]
+              [local (if b
+                         (binding.local (sure b))
+                         (local-named! "case-is"
+                                       (at-of (i32 family) 0 0 0 maybe)))]
           ;; one that may be none is kept as it is tested for one
-          [first (cond [(not maybe) none]
+              [first (cond [(not maybe) none]
                        [b place]
                        [else (tee-of local place)])]
-          [before (if (or b maybe) none (set-of local place))]
-          [since set-clock]
-          [number (kind-number
-                   (sure family)
-                   (sure
-                    (cond [(= b none) (instr-with op-local.get (i64 local))]
+              [before (if (or b maybe) none (set-of local place))]
+              [since set-clock]
+              [number (kind-number
+                       (sure family)
+                       (sure
+                        (cond [(= b none) (instr-with op-local.get (i64 local))]
                           [maybe (node.first (materialize (ex from vars 0) 0))]
                           [else place]))
-                   since)]
+                       since)]
           ;; none has a number that is no kind's, and goes to else
-          [index (if maybe
-                     (let ([if (op-on op-if first)]
-                           [all (sum-def.kinds
-                                 (sure (layout-def.sum (sure family))))]
-                           [low (i32.load
-                                 (sum-kind.numbers (vec-at all 0)))])
-                       (for (i 0 (vec-count all))
-                         (let ([row (vec-at all i)])
-                           (for (k 0 (sum-kind.count row))
-                             (set! low (min low
-                                            (word (sum-kind.numbers row)
-                                                  k))))))
-                       (set! (instr.a if) (block-word t-i32))
-                       (set! (instr.body if) (co number t-i32 "case-is"))
-                       (set! (instr.count if) 1)
-                       (set! (instr.other if)
-                             (i32 (instr-with op-i32.const (i64 (- low 1)))))
-                       (node-of t-i32 if))
-                     number)]
+              [index (if maybe
+                         (let ([if (op-on op-if first)]
+                               [all (sum-def.kinds
+                                     (sure (layout-def.sum (sure family))))]
+                               [low (i32.load
+                                     (sum-kind.numbers (vec-at all 0)))])
+                               (for (i 0 (vec-count all))
+                                 (let ([row (vec-at all i)])
+                                   (for (k 0 (sum-kind.count row))
+                                     (set! low (min low
+                                                    (word (sum-kind.numbers row)
+                                                          k))))))
+                               (set! (instr.a if) (block-word t-i32))
+                               (set! (instr.body if)
+                                     (co number t-i32 "case-is"))
+                               (set! (instr.count if) 1)
+                               (set! (instr.other if)
+                                     (i32 (instr-with op-i32.const
+                                                      (i64 (- low 1)))))
+                               (node-of t-i32 if))
+                         number)]
           ;; with no else the last clause is what is left: the number
           ;; is one of the kinds', by the sum's word, and is not asked
           ;; whether it is the last one's
-          [tested (if other n (- n 1))]
-          [c clauses]
-          [from-kind 0])
+              [tested (if other n (- n 1))]
+              [c clauses]
+              [from-kind 0])
       (for (i 0 n)
         (let ([head (form-car (form-car c))]
               [narrow (at-of (vec-i32 kinds from-kind) 0 0 0 0)])

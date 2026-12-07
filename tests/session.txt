@@ -159,3 +159,15 @@ defined div
 it stopped: divide by zero
 > (div 9 3)
 3
+> (array bytes u8)
+defined bytes
+> (func (first-of [b bytes]) -> i32 (array.get b 0))
+defined first-of
+cpu-only: first-of (has array.get_u, that no shader has)
+> (array bytes u8)
+unchanged: bytes
+> (array bytes i32)
+redefined bytes
+recompiled: first-of
+> (first-of (array.new bytes 7 1))
+7

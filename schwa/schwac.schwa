@@ -21,6 +21,7 @@
 ;;; in the file is said, with its file and line, and the status is 1.
 
 (module (schwa schwac)
+  (strict)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
           (ggg program) (ggg atoms)
           (schwa fail) (schwa defs) (schwa encode) (schwa build)
@@ -37,7 +38,7 @@
     (for (i from (str-len path))
       (when (= (str-byte path i) #\.)
         (set! to i)))
-    (str-make 0 (+ (str-bytes path) from) (- to from))))
+    (str-make none (+ (str-bytes path) from) (- to from))))
 
 ;; What a module is built for, as it is said after the two files: a
 ;; word, or words with + between them, each a language that the
@@ -49,7 +50,7 @@
   (let ([from 0])
     (for (i 0 (+ (str-len said) 1))
       (when (or (= i (str-len said)) (= (str-byte said i) #\+))
-        (let ([name (str-make 0 (+ (str-bytes said) from) (- i from))])
+        (let ([name (str-make none (+ (str-bytes said) from) (- i from))])
           (when (str=? name "places")
             (report-places!))
           (when (str=? name "names")
@@ -61,7 +62,7 @@
                                (str (shade-targets)) ", and not in "
                                (str name))))
             (shading! (bit-or shading
-                              (writer.bit (shade-target-named name))))))
+                              (writer.bit (sure (shade-target-named name)))))))
         (set! from (+ i 1))))))
 
 (impl (main) -> i32
@@ -72,24 +73,24 @@
       (fail (string-of "schwac takes a file to build and a file to write, "
                        "and may be told the languages of its shaders")))
     (for (k 2 (arg-count))
-      (targets! (arg 0 k)))
+      (targets! (arg none k)))
     (let ([a (arena-new)]
-          [out (text-new 0)])
-      (wasm-encode-linked (build-file a (arg 0 0)) out)
+          [out (text-of none)])
+      (wasm-encode-linked (build-file a (arg none 0)) out)
       ;; the module's memory is what was laid out up to here: what is
       ;; checked next is not in it
       (let ([laid static-top])
         ;; a mistake in what nothing calls is a mistake still
         (drop (check-rest!))
-        (unless (file-save (arg 0 1) (text->str 0 out))
+        (unless (file-save (arg none 1) (text->str none out))
           (fail "the module can't be written"))
-        (host-log (string-of (str (arg 0 1)) ": " (int (text-size out))
-                             " bytes; " (str (name-of-file (arg 0 0))) ": "
+        (host-log (string-of (str (arg none 1)) ": " (int (text-size out))
+                             " bytes; " (str (name-of-file (arg none 0))) ": "
                              (int laid) " bytes of memory laid out"))
         ;; and what was used as a place, if that was asked
         (when (places-reported)
-          (for (i 0 (atoms-count (places-reported)))
-            (host-log (atom-str (places-reported) i))))))
+          (for (i 0 (atoms-count (sure (places-reported))))
+            (host-log (atom-str (sure (places-reported)) i))))))
     0
     (catch (mistake message path line)
       (host-log (mistake-text message path line))

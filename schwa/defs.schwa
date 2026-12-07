@@ -851,7 +851,7 @@
   (set! interruptible 0)
   (set! shaders ((@? (vec named-shader)) (vec-new who (size-of named-shader))))
   (set! own-memory-given 0)
-  (set! start-fn 0)
+  (set! start-fn none)
   (set! c-exports
         ((@? (vec export-entry)) (vec-new who (size-of export-entry))))
   (set! c-segments ((@? (vec segment)) (vec-new who (size-of segment))))
@@ -1691,7 +1691,7 @@
 ;; has its memory to itself; and the function that runs as an instance
 ;; is made, or 0.
 (var shared-pages i32 0)
-(var start-fn i32 0)
+(var start-fn (@? fn) none)
 
 (func (shared-pages! [pages i32])
   (set! shared-pages pages))
@@ -1789,7 +1789,7 @@
 (func (own-memory-given!)
   (set! own-memory-given 1))
 
-(func (start-fn! [f i32])
+(func (start-fn! [f (@? fn)])
   (set! start-fn f))
 
 ;;; ---------------------------------------------------------------- values
@@ -2022,9 +2022,9 @@
   (text->str c-who (sure joining)))
 
 ;; Returns what a name means in a library's code, or 0.
-(func (lib-ref [l (@? lib)] [atom i32]) -> i32
+(func (lib-ref [l (@? lib)] [atom i32]) -> (@? def)
   (let ([d (if l (map-get (lib.scope (sure l)) atom 0) 0)])
-    (if d d (map-get (sure c-prelude) atom 0))))
+    ((@? def) (if d d (map-get (sure c-prelude) atom 0)))))
 
 ;; What a session has defined in the statement it is at, a vector of
 ;; these, the oldest first: a name; what it was before, or 0 if it is
@@ -2034,7 +2034,7 @@
 ;; again, which no file may. What the old one was built of is kept, for
 ;; a statement that is undone.
 (layout session-def
-  [atom i32] [old i32] [new i32]
+  [atom i32] [old (@? def)] [new (@? def)]
   [was-built i32] [was-uses i32] [was-unit i32])
 
 (var c-session-defs (@? (vec session-def)) none)
@@ -2062,14 +2062,14 @@
 
 ;; Notes in what a session's statement did that a definition is as it
 ;; was, or is no more.
-(func (session-note! [atom i32] [old i32] [new i32])
+(func (session-note! [atom i32] [old (@? def)] [new (@? def)])
   (let ([e (vec-push! (sure c-session-defs))])
     (set! (session-def.atom e) atom)
     (set! (session-def.old e) old)
     (set! (session-def.new e) new)
-    (set! (session-def.was-built e) (if old (def.built ((@ def) old)) 0))
-    (set! (session-def.was-uses e) (if old (def.uses ((@ def) old)) 0))
-    (set! (session-def.was-unit e) (if old (def.unit ((@ def) old)) 0))))
+    (set! (session-def.was-built e) (if old (def.built (sure old)) 0))
+    (set! (session-def.was-uses e) (if old (def.uses (sure old)) 0))
+    (set! (session-def.was-unit e) (if old (def.unit (sure old)) 0))))
 
 ;; Takes a name out of a session's library, if it has it: a field of a
 ;; layout that no longer has the field, or what a form made that it no
@@ -2077,7 +2077,7 @@
 (func (lib-forget! [atom i32])
   (let ([old (map-get (lib.defs (sure c-lib)) atom 0)])
     (when (and old c-session-defs)
-      (session-note! atom old 0)
+      (session-note! atom ((@? def) old) none)
       (map-remove! (lib.defs (sure c-lib)) atom)
       (map-remove! (lib.scope (sure c-lib)) atom))))
 
@@ -2152,17 +2152,17 @@
       (case (if old (same-def? (i32 old) (i32 d)) 0)
         ;; as it was: the old one stays, and is as new as this one
         [(1)
-         (session-note! atom (i32 old) (i32 old))
+         (session-note! atom old old)
          (set! (def.built (sure old)) (def.built d))
          (return)]
         [(2)
-         (session-note! atom (i32 old) (i32 d))
+         (session-note! atom old d)
          (set! (def.changed d) (def.changed (sure old)))]
         ;; functions both, by what the session said of them
         [(3)
-         (session-note! atom (i32 old) (i32 d))
+         (session-note! atom old d)
          (set! (def.changed d) (def.changed (sure old)))
          (set! (fn.written (sure-is fn d)) (fn.written (sure-is fn old)))]
-        [else (session-note! atom (i32 old) (i32 d))]))
+        [else (session-note! atom old d)]))
     (map-put! (lib.defs (sure c-lib)) atom (i32 d))
     (map-put! (lib.scope (sure c-lib)) atom (i32 d))))
