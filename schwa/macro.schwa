@@ -91,9 +91,9 @@
 
 (func (use-site-id [id (@? form)]) -> (@ form-sym)
   (let ([outer (expn.outer (expn-of id))])
-    (if outer
-        (expn-ident (sure outer) (form-atom id))
-        (form-symbol (sure c-forms) (form-atom id)))))
+    (if-some (outer outer)
+      (then (expn-ident outer (form-atom id)))
+      (else (form-symbol (sure c-forms) (form-atom id))))))
 
 ;; A name that a template joined from parts is its user's where the
 ;; macro has none of that name; any other word must be said.
@@ -390,10 +390,11 @@
 
 ;; Adds a variable to a vector if it took many, and is not there.
 (func (many-var! [b (@? bound)] [vars (@ (vec i32))])
-  (when (and b (took.many (bound.took (sure b))))
-    (for (i 0 (vec-count vars))
-      (when (= (vec-i32 vars i) (i32 b)) (return)))
-    (vec-push-i32! vars (i32 b))))
+  (when-some (b b)
+    (when (took.many (bound.took b))
+      (for (i 0 (vec-count vars))
+        (when (= (vec-i32 vars i) (i32 b)) (return)))
+      (vec-push-i32! vars (i32 b)))))
 
 ;; The same of the variables that a text holds in angle brackets.
 (func (many-parts! [s i32] [binds (@? bound)] [vars (@ (vec i32))])

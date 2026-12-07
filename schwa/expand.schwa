@@ -81,8 +81,9 @@
     (set! (node.last n) last)
     ;; a vector's lanes are kept with the instruction that leaves it:
     ;; WebAssembly doesn't say them, and a shader must (shade.schwa)
-    (when (and last (lanes-type? type))
-      (set! (instr.type (sure last)) type))
+    (when-some (last last)
+      (when (lanes-type? type)
+        (set! (instr.type last) type)))
     n))
 
 ;; A node of one instruction.
@@ -935,10 +936,11 @@
 
 (func (stays! [n (@ node)]) -> (@ node)
   (let ([i (node.first n)])
-    (when (and i (= i (node.last n))
-               (one-of (instr.op (sure i)) op-local.get op-global.get
-                       op-i32.const op-i64.const))
-      (set! (instr.count (sure i)) 1)))
+    (when-some (i i)
+      (when (and (= i (node.last n))
+                 (one-of (instr.op i) op-local.get op-global.get
+                         op-i32.const op-i64.const))
+        (set! (instr.count i) 1))))
   n)
 
 ;; Returns a simple instruction again: it is in the code twice. If it
@@ -1062,8 +1064,8 @@
       (set! (instr.next get-a) get-b)
       (set! (instr.next get-b) (op-on compare (again get-a) (again get-b)))
       (set! (instr.args select) get-a)
-      (when set-b
-        (set! (values first last) (row-add! first last (sure set-b))))
+      (when-some (set-b set-b)
+        (set! (values first last) (row-add! first last set-b)))
       (set! (values first last) (row-add! first last select))
       (node-new t first last))))
 
@@ -1080,11 +1082,10 @@
       (set! (instr.next (sure (instr.next v)))
             (op-on (int-op t ge_s) (again v) (again zero)))
       (set! (instr.args select) v)
-      (if set
-          (begin
-            (set! (instr.next (sure set)) select)
-            (node-new t set select))
-          (node-of t select)))))
+      (if-some (set set)
+        (then (set! (instr.next set) select)
+              (node-new t set select))
+        (else (node-of t select))))))
 
 ;; An operator of one float: of a number written out it is worked out
 ;; here, a whole number staying whole where it can.
@@ -1586,28 +1587,29 @@
 (func (note-place! [form (@? form)] [layout (@? layout-def)] [what i32])
   (let ([f (if exit-fn exit-fn cur-fn)]
         [out (sure report-line)])
-    (when (and f (or (form-id? form)
-                     (and (= (form-kind form) kind-pair)
-                          (form-id? (form-car form)))))
-      (text-clear! out)
-      (text-str! out (lib.path (sure (fn.body-lib (sure f)))))
-      (text-str! out ": ")
-      (text-str! out (atom-str (sure c-atoms) (fn.atom (sure f))))
-      (text-str! out ": ")
-      (cond
-        [(form-id? form) (text-str! out (name-of form))]
-        [else
-         (text-byte! out #\()
-         (text-str! out (name-of (form-car form)))
-         (text-str! out " ...)")])
-      (text-str! out " is used as ")
-      (cond
-        [layout
-         (text-str! out "(@ ")
-         (text-str! out (atom-str (sure c-atoms) (def.atom (sure layout))))
-         (text-byte! out #\))]
-        [else (text-str! out what)])
-      (drop (atom! (sure reported) (text-start out) (text-size out))))))
+    (when-some (f f)
+      (when (or (form-id? form)
+                (and (= (form-kind form) kind-pair)
+                     (form-id? (form-car form))))
+        (text-clear! out)
+        (text-str! out (lib.path (sure (fn.body-lib f))))
+        (text-str! out ": ")
+        (text-str! out (atom-str (sure c-atoms) (fn.atom f)))
+        (text-str! out ": ")
+        (cond
+          [(form-id? form) (text-str! out (name-of form))]
+          [else
+           (text-byte! out #\()
+           (text-str! out (name-of (form-car form)))
+           (text-str! out " ...)")])
+        (text-str! out " is used as ")
+        (cond
+          [layout
+           (text-str! out "(@ ")
+           (text-str! out (atom-str (sure c-atoms) (def.atom (sure layout))))
+           (text-byte! out #\))]
+          [else (text-str! out what)])
+        (drop (atom! (sure reported) (text-start out) (text-size out)))))))
 
 ;; Returns the one instruction that leaves the address of the record
 ;; that a field's word is given: a place that it is given is of the
@@ -1745,46 +1747,48 @@
 (func (within-held! [who i32] [from i64] [to i64] [t i32])
   ;; in a memory that says how many it holds: from its first on
   (let ([m (at-memdef t)])
-    (when m
-      (when (memdef.count (sure m))
-        (when (or (< to 0) (> to (memory-end (sure m) t)))
+    (when-some (m m)
+      (when (memdef.count m)
+        (when (or (< to 0) (> to (memory-end m t)))
           (oops (string-of (str who) ": this is "
                            (str (if (< to 0) "before the first" "past the end"))
                            " of "
-                           (str (atom-str (sure c-atoms) (def.atom (sure m))))
-                           ", which holds " (int (memdef.count (sure m)))))))
+                           (str (atom-str (sure c-atoms) (def.atom m)))
+                           ", which holds " (int (memdef.count m))))))
       (return)))
   (let ([r (held-of (i32 from) t)])
-    (when r
-      (when (< to (i64-u (held-range.start (sure r))))
+    (when-some (r r)
+      (when (< to (i64-u (held-range.start r)))
         (oops (string-of (str who) ": this is before the first of "
-                         (str (held-says (sure r))))))
-      (when (> to (+ (i64-u (held-range.start (sure r)))
-                     (i64-u (held-range.bytes (sure r)))))
+                         (str (held-says r)))))
+      (when (> to (+ (i64-u (held-range.start r))
+                     (i64-u (held-range.bytes r))))
         (oops (string-of (str who) ": this is past the end of "
-                         (str (held-says (sure r)))))))))
+                         (str (held-says r))))))))
 
 ;; Refuses what reads or writes at a place that is written out, where
 ;; that is the place after the last of a buffer: nothing is there.
 (func (holds-there! [who i32] [at (@ node)])
   (let ([n (as-address at)]
         [m (at-memdef (node.type at))])
-    (when (and m (lit? n))
-      (when (and (memdef.count (sure m))
-                 (= (node.value n) (memory-end (sure m) (node.type at))))
-        (oops (string-of (str who) ": this is the place after the last of "
-                         (str (atom-str (sure c-atoms) (def.atom (sure m))))
-                         ", which holds " (int (memdef.count (sure m)))
-                         ", and nothing is there")))
-      (return))
+    (when-some (m m)
+      (when (lit? n)
+        (when (and (memdef.count m)
+                   (= (node.value n) (memory-end m (node.type at))))
+          (oops (string-of (str who) ": this is the place after the last of "
+                           (str (atom-str (sure c-atoms) (def.atom m)))
+                           ", which holds " (int (memdef.count m))
+                           ", and nothing is there")))
+        (return)))
     (when (lit? n)
       (let ([r (held-of (i32 (node.value n)) (node.type at))])
-        (when (and r (= (i32 (node.value n))
-                        (+ (held-range.start (sure r))
-                           (held-range.bytes (sure r)))))
-          (oops (string-of (str who) ": this is the place after the last "
-                           "of " (str (held-says (sure r)))
-                           ", and nothing is there")))))))
+        (when-some (r r)
+          (when (= (i32 (node.value n))
+                   (+ (held-range.start r)
+                      (held-range.bytes r)))
+            (oops (string-of (str who) ": this is the place after the last "
+                             "of " (str (held-says r))
+                             ", and nothing is there"))))))))
 
 ;; So many things as the bytes that they are, each of `size`.
 (func (things-bytes [n (@ node)] [size i32]) -> (@ node)
@@ -1803,14 +1807,15 @@
     (unless step
       (oops (string-of (str who) ": " (str (type-name t)) " is of a "
                        "record of no bytes, which has no next")))
-    (when (and of (layout-def.sum (sure of)))
-      (let ([kinds (sum-def.kinds (sure (layout-def.sum (sure of))))])
-        (for (i 0 (vec-count kinds))
-          (when (> (layout-def.size (sum-kind.kind (vec-at kinds i)))
-                   (layout-def.size (sure of)))
-            (oops (string-of (str who) ": " (str (type-name t)) " is one "
-                             "of several layouts, which are not all of "
-                             "its size: there is no next"))))))
+    (when-some (of of)
+      (when (layout-def.sum of)
+        (let ([kinds (sum-def.kinds (sure (layout-def.sum of)))])
+          (for (i 0 (vec-count kinds))
+            (when (> (layout-def.size (sum-kind.kind (vec-at kinds i)))
+                     (layout-def.size of))
+              (oops (string-of (str who) ": " (str (type-name t)) " is one "
+                               "of several layouts, which are not all of "
+                               "its size: there is no next")))))))
     step))
 
 ;; An operator of which an operand is a place. What is made of places
@@ -1993,10 +1998,11 @@
       (oops (string-of (str who) ": " (str (type-name t)) " is an index, "
                        "which a shader's memory is gone to by: other "
                        "memory is gone to by an address, in bytes")))
-    (when (and layout (!= (layout-of t) layout))
-      (oops (string-of (str who) " is of a record of "
-                       (str (atom-str (sure c-atoms) (def.atom (sure layout))))
-                       ", and is given " (str (type-name t)))))
+    (when-some (layout layout)
+      (when (!= (layout-of t) layout)
+        (oops (string-of (str who) " is of a record of "
+                         (str (atom-str (sure c-atoms) (def.atom layout)))
+                         ", and is given " (str (type-name t))))))
     (let ([p (co n t who)])
       (when (= size 1) (return p))
       (let ([i (if (= (i32.popcnt size) 1)
@@ -2430,7 +2436,9 @@
       (when (= at count) (miscount who count 1))
       (let ([run (= (word types at) t-run)]
             [type (if run t-i32 (word types at))]
-            [n (if ready (sure ready) (ex (form-car args) vars type))]
+            [n (if-some (ready ready)
+                 (then ready)
+                 (else (ex (form-car args) vars type)))]
             [nt (node.type n)])
         ;; where a run of bytes is, a place is its address
         (when run
@@ -2513,7 +2521,9 @@
   (let ([last (instr.args i)])
     (while (and last (instr.next (sure last)))
       (set! last (instr.next (sure last))))
-    (let ([t (if last (instr.type (sure last)) 0)])
+    (let ([t (if-some (last last)
+               (then (instr.type last))
+               (else 0))])
       (when (and (> t 0) (lanes-type? t) (< (lanes-count t) 4)
                  (one-of (lanes-as t) t-f32x4 t-i32x4))
         (let ([bytes ((@ i32) (mem-alloc c-who 16))]
@@ -2651,7 +2661,7 @@
   (let ([d (lookup (form-car args))]
         [given (if last 1 0)]
         [rest (form-cdr args)])
-    (unless (and d (= (def.kind (sure d)) def-memory)) (return 0))
+    (unless (is? memdef d) (return 0))
     (unless (memdef.holds (sure-is memdef d)) (return 1))
     (while rest
       (let ([name (if (form-id? (form-car rest))
@@ -2694,10 +2704,11 @@
 ;; `layout`, if not 0, is the layout whose field goes there.
 (func (at-address [n (@ node)] [layout (@? layout-def)] [who i32]) -> (@ instr)
   (let ([t (node.type n)])
-    (when (and layout (not (layout-begins? (layout-of t) layout)))
-      (oops (string-of (str who) " is of a record of "
-                       (str (atom-str (sure c-atoms) (def.atom (sure layout))))
-                       ", and is given " (str (type-name t)))))
+    (when-some (layout layout)
+      (when (not (layout-begins? (layout-of t) layout))
+        (oops (string-of (str who) " is of a record of "
+                         (str (atom-str (sure c-atoms) (def.atom layout)))
+                         ", and is given " (str (type-name t))))))
     (holds-there! who n)
     (let ([p (co (retyped n t-i32) t-i32 who)])
       (if (at-words? t)
@@ -2715,8 +2726,8 @@
 ;; beside its alignment, where the module's own is not said at all. The
 ;; memory is a definition until the module is linked.
 (func (in-memory! [i (@ instr)] [m (@? memdef)])
-  (when m
-    (set! (instr.b i) (bit-or (instr.b i) 64 (shl (i64-u (i32 (sure m))) 8)))))
+  (when-some (m m)
+    (set! (instr.b i) (bit-or (instr.b i) 64 (shl (i64-u (i32 m)) 8)))))
 
 ;; An instruction that reads or writes memory takes, in this order: a
 ;; memory's name, if it means another than the module's own; offset=n
@@ -2741,14 +2752,15 @@
     (let ([at (if (and count args)
                   (ex (form-car args) vars (address-type m))
                   none)])
-      (when at
-        (set! m (memory-of m (sure at) (instr-name op) 1))
+      (when-some (at at)
+        (set! m (memory-of m at (instr-name op) 1))
         (in-memory! i m))
       (when (and at (nth-type? (node.type (sure at))))
         (set! at (node-of (address-type m)
                           (nth-address (sure at) m none (instr-name op)))))
-      (when (and at reported (= m none) (not (counts? (node.type (sure at)))))
-        (note-place! (form-car args) none (reads-says op)))
+      (when-some (at at)
+        (when (and reported (= m none) (not (counts? (node.type at))))
+          (note-place! (form-car args) none (reads-says op))))
       (when at
         (set! at
               (if (and m (memdef.gpu (sure m)) (at-type? (node.type (sure at))))
@@ -2848,7 +2860,7 @@
 
 (func (aside-named [id (@? form)] [who i32]) -> (@ asidedef)
   (let ([d (if (form-id? id) (lookup id) none)])
-    (unless (and d (= (def.kind (sure d)) def-aside))
+    (unless (is? asidedef d)
       (oops (string-of (str who) ": "
                        (str (if (form-id? id) (name-of id) "that"))
                        " is not data kept aside")))
@@ -3113,9 +3125,10 @@
     (when m (set! args (form-cdr args)))
     (unless (= (form-length args) 1)
       (oops (string-of (str who) " takes a record's address")))
-    (when (and m (memdef.wide (sure m)))
-      (oops (string-of (str who) ": a layout is of a memory whose addresses "
-                       "are i32")))
+    (when-some (m m)
+      (when (memdef.wide m)
+        (oops (string-of (str who) ": a layout is of a memory whose addresses "
+                         "are i32"))))
     (let ([at (ex (form-car args) vars t-i32)]
           [m (memory-of m at who (!= (field.load f) -1))]
           [p (cond
@@ -3266,21 +3279,21 @@
 ;; bytes such a field is: a word of schwa's, or a name that a library
 ;; gave one. 0 and 0 of a name that says none.
 (func (field-word [what (@? form)] [d (@? def)]) -> (i32 i32)
-  (let ([word (if (and d (= (def.kind (sure d)) def-alias))
-                  (case (alias-def.type (sure-is alias-def d))
-                    [(t-i32) w-i32]
-                    [(t-i64) w-i64]
-                    [(t-f32) w-f32]
-                    [(t-f64) w-f64]
-                    [(t-v128) w-v128]
-                    [(t-i8x16) w-i8x16]
-                    [(t-i16x8) w-i16x8]
-                    [(t-i32x4) w-i32x4]
-                    [(t-i64x2) w-i64x2]
-                    [(t-f32x4) w-f32x4]
-                    [(t-f64x2) w-f64x2]
-                    [else -1])
-                  (form-atom what))])
+  (let ([word (if-is (d alias-def d)
+                (then (case (alias-def.type d)
+                        [(t-i32) w-i32]
+                        [(t-i64) w-i64]
+                        [(t-f32) w-f32]
+                        [(t-f64) w-f64]
+                        [(t-v128) w-v128]
+                        [(t-i8x16) w-i8x16]
+                        [(t-i16x8) w-i16x8]
+                        [(t-i32x4) w-i32x4]
+                        [(t-i64x2) w-i64x2]
+                        [(t-f32x4) w-f32x4]
+                        [(t-f64x2) w-f64x2]
+                        [else -1]))
+                (else (form-atom what)))])
     (values word
             (case word
               [(w-u8 w-i8) 1]
@@ -3314,7 +3327,7 @@
 ;; first thing in it, so no place in another memory may be none.
 (func (at-in-named [t i32] [name (@? form)] [maybe i32]) -> i32
   (let ([m (if (form-id? name) (lookup name) none)])
-    (unless (and m (= (def.kind (sure m)) def-memory))
+    (unless (is? memdef m)
       (oops (string-of "a place's type in a memory is (@ type memory), and "
                        (str (short-form name)) " is no memory")))
     (when maybe
@@ -3331,9 +3344,9 @@
       (if (and layout-in-hand (= (form-atom id) (def.atom (sure (in-hand)))))
           (in-hand)
           (let ([d (lookup id)])
-            (if (and d (= (def.kind (sure d)) def-layout))
-                (sure-is layout-def d)
-                none)))
+            (if-is (d layout-def d)
+              (then d)
+              (else none))))
       none))
 
 ;; Whether a form is a layout that takes types with types after it,
@@ -3382,9 +3395,9 @@
                      0)])
       (when (and (= inner 0) (form-id? what))
         (set! d (lookup what))
-        (when (and d (= (def.kind (sure d)) def-alias)
-                   (at-type? (alias-def.type (sure-is alias-def d))))
-          (set! inner (alias-def.type (sure-is alias-def d)))))
+        (when-is (d alias-def d)
+          (when (at-type? (alias-def.type d))
+            (set! inner (alias-def.type d)))))
       (when (and inner (at-type? inner))
         (return (at-of 0 0 4 inner maybe))))
     ;; a layout that takes types, with the types it is of
@@ -3402,9 +3415,9 @@
     (when (and layout-in-hand
                (= (form-atom what) (def.atom (sure (in-hand)))))
       (set! d (in-hand)))
-    (when (and d (= (def.kind (sure d)) def-layout))
-      (when (layout-def.takes (sure-is layout-def d))
-        (takes-types (sure-is layout-def d)))
+    (when-is (d layout-def d)
+      (when (layout-def.takes d)
+        (takes-types d))
       (return (at-of (i32 d) 0 0 0 maybe)))
     (let ([(word size) (field-word what d)])
       (unless size
@@ -3436,11 +3449,11 @@
     (unless (and what (form-id? what))
       (oops "an index's type is (nth type): (nth f32), or a layout's name"))
     (set! d (lookup what))
-    (when (and d (= (def.kind (sure d)) def-layout))
-      (when (= (layout-def.size (sure-is layout-def d)) 0)
+    (when-is (d layout-def d)
+      (when (= (layout-def.size d) 0)
         (oops (string-of "(nth " (str (name-of what))
                          "): a record of no bytes has no index")))
-      (return (nth-of (i32 d) 0 (layout-def.size (sure-is layout-def d)))))
+      (return (nth-of (i32 d) 0 (layout-def.size d))))
     (let ([(w n) (field-word what d)])
       (set! word w)
       (set! size n))
@@ -3475,7 +3488,7 @@
     (cond
       [(and d (one-of (def.kind (sure d)) def-struct def-array))
        (ref-to (i32 d))]
-      [(and d (= (def.kind (sure d)) def-sig))
+      [(is? sig d)
        (ref-to (i32 (sigref-of (sure-is sig d))))]
       [(form-id? x) (kind-named (form-atom x))]
       [else 0])))
@@ -3565,7 +3578,9 @@
     (when (and (nonnull? type) (= init none))
       (oops (string-of (str (name-of name))
                        " can't be none, and is given no first value")))
-    (let ([value (if init (co (sure init) type (name-of name)) none)])
+    (let ([value (if-some (init init)
+                   (then (co init type (name-of name)))
+                   (else none))])
       (cond
         ;; another variable's name and no more: it borrows that one
         [(and value (let-borrows? (sure value)))
@@ -3638,7 +3653,9 @@
                   [to (new-local! (borrowing.form r) (borrowing.type r))]
                   [copy (set-of to ((@ instr) (- 0 name)))])
               (set-later! to)
-              (mend-row! (if after (instr.next (sure after)) first) name to)
+              (mend-row! (if-some (after after)
+                           (then (instr.next after))
+                           (else first)) name to)
               (mend-row! (node.first body) name to)
               (cond
                 [after
@@ -3801,14 +3818,14 @@
       (let ([test (co (as-truth n "if-some") t-i32 "if-some")]
             [sure (at-sure t)]
             [rest (form-cdr (form-cdr form))])
-        (if b
-            (let ([local (binding.local (sure b))])
-              (if-of test rest
-                     (bind (bind vars from local sure) name local sure)
-                     vars hint))
-            (let ([local (new-local! name sure)])
-              (if-of (tee-of local test) rest (bind vars name local sure)
-                     vars hint)))))))
+        (if-some (b b)
+          (then (let ([local (binding.local b)])
+                  (if-of test rest
+                         (bind (bind vars from local sure) name local sure)
+                         vars hint)))
+          (else (let ([local (new-local! name sure)])
+                  (if-of (tee-of local test) rest (bind vars name local sure)
+                         vars hint))))))))
 
 ;;; What a place of a family is, one of its kinds, is asked by the
 ;;; number that the family's sum-layout says tells them: (is? fn d) is
@@ -3824,7 +3841,7 @@
 ;; The kind that a form names: a layout that some sum-layout says.
 (func (kind-said [form (@? form)] [who i32]) -> (@ layout-def)
   (let ([k (if (form-id? form) (lookup form) none)])
-    (unless (and k (= (def.kind (sure k)) def-layout)
+    (unless (and (is? layout-def k)
                  (layout-def.family (sure-is layout-def k)))
       (oops (string-of (str who) ": " (str (short-form form))
                        " is one of no sum-layout's layouts")))
@@ -3845,13 +3862,13 @@
                         " is a place of " (str (layout-name (sure kind)))
                         " always, and there is nothing to ask"))]
       [(and of (!= of family) (layout-up? of family))
-       (if kind
-           (oops (string-of (str who) ": " (str (type-name t))
-                            " is no place of " (str (layout-name (sure kind)))
-                            ", ever"))
-           (oops (string-of (str who) ": " (str (type-name t))
-                            " is a place of " (str (layout-name (sure of)))
-                            " always, and there is nothing to ask")))]
+       (if-some (kind kind)
+         (then (oops (string-of (str who) ": " (str (type-name t))
+                                " is no place of " (str (layout-name kind))
+                                ", ever")))
+         (else (oops (string-of (str who) ": " (str (type-name t))
+                                " is a place of " (str (layout-name (sure of)))
+                                " always, and there is nothing to ask"))))]
       ;; a place that may be none is asked as one that may: none is
       ;; of no kind
       [else (co n (at-of (i32 family) 0 0 0 (at-maybe? t)) who)])))
@@ -3903,7 +3920,9 @@
                               (instr-with op-local.get (i64 keep))
                               (instr-with op-i32.const
                                           (i64 (word numbers k))))])
-              (set! rest (if rest (op-on op-i32.or one (sure rest)) one))))
+              (set! rest (if-some (rest rest)
+                           (then (op-on op-i32.or one rest))
+                           (else one)))))
           (op-on op-i32.or first (sure rest))))))
 
 ;; (is? kind place) is whether a place of a family is of one of its
@@ -4114,10 +4133,10 @@
                         " may be none, which is of no kind: an else is "
                         "for that")))
      (let (;; the place in a variable: its own, or one made for it
-              [local (if b
-                         (binding.local (sure b))
-                         (local-named! "case-is"
-                                       (at-of (i32 family) 0 0 0 maybe)))]
+              [local (if-some (b b)
+                       (then (binding.local b))
+                       (else (local-named! "case-is"
+                                           (at-of (i32 family) 0 0 0 maybe))))]
           ;; one that may be none is kept as it is tested for one
               [first (cond [(not maybe) none]
                        [b place]
@@ -4206,11 +4225,11 @@
     (let ([d (lookup head)]
           [op (word-instr (form-atom head))])
       (cond
-        [(and d (= (def.kind (sure d)) def-macro))
+        [(is? macro-def d)
          (ex-set-to (macro-expand (sure-is macro-def d) place) value vars)]
-        [(and d (= (def.kind (sure d)) def-field))
+        [(is? field d)
          (ex-field (sure-is field d) (form-cdr place) value vars)]
-        [(and d (= (def.kind (sure d)) def-accessor))
+        [(is? accessor d)
          (ex-accessor (sure-is accessor d) (form-cdr place) value vars)]
         ;; so is an array's element
         [(and (= d none) (= (form-atom head) w-array.get))
@@ -4378,9 +4397,9 @@
 ;; failing that, what the name is where the macro was used.
 (func (label-named [id (@? form)]) -> (@? label)
   (let ([l labels])
-    (while l
-      (when (= (label.key (sure l)) id) (return l))
-      (set! l (label.next (sure l))))
+    (while-some (at l)
+      (when (= (label.key at) id) (return l))
+      (set! l (label.next at)))
     (if (= (form-kind id) kind-ident)
         (let ([theirs (label-named (use-site-id id))])
           (when theirs (not-taken! id))
@@ -4842,7 +4861,9 @@
           (for (j from (word ends i))
             (when (= (vec-i32 keys j) v)
               (return (ex-body (form-cdr (form-car c))
-                               (if seen (word (sure seen) i) vars) hint))))
+                               (if-some (seen seen)
+                                 (then (word seen i))
+                                 (else vars)) hint))))
           (set! from (word ends i))
           (set! c (form-cdr c)))
         (return (if other
@@ -4854,7 +4875,9 @@
       (for (i 0 n)
         (set! (word bodies i)
               (ex-body (form-cdr (form-car c))
-                       (if seen (word (sure seen) i) vars) hint))
+                       (if-some (seen seen)
+                         (then (word seen i))
+                         (else vars)) hint))
         (set! c (form-cdr c)))
       (set! (word bodies n)
             (if other (ex-body (form-cdr other) vars hint) none))
@@ -4884,8 +4907,8 @@
         [rest-end (@? instr) none]
         [first (@? instr) none]
         [last (@? instr) none])
-    (when other
-      (set! (values rest rest-end) (part-row (sure other) t "case")))
+    (when-some (other other)
+      (set! (values rest rest-end) (part-row other t "case")))
     ;; the last clause first: each is in the else of the one before
     (for (i (- n 1) -1 -1)
       (let ([from (if i (word ends (- i 1)) 0)]
@@ -4899,7 +4922,9 @@
                                             (instr.a index)))
                             (instr-with op-i32.const
                                         (i64 (vec-i32 keys j))))])
-            (set! test (if test (op-on op-i32.or one (sure test)) one))))
+            (set! test (if-some (test test)
+                         (then (op-on op-i32.or one test))
+                         (else one)))))
         (let ([if (op-on op-if (sure test))]
               [(a b) (part-row (sure (word bodies i)) t "case")])
           (set! (instr.a if) (block-word t))
@@ -4980,9 +5005,9 @@
                   (row-add! first last (instr-with op-br (i64-u (i32 end))))))))
       (let ([whole (instr-with op-block (block-word t))])
         (set! (instr.b whole) (i64-u (i32 end)))
-        (when other
+        (when-some (other other)
           (let ([inner (instr-with op-block type-none)]
-                [(a b) (part-row (sure other) t "case")])
+                [(a b) (part-row other t "case")])
             (set! (instr.b inner) (i64-u (i32 else-block)))
             (set! (instr.body inner) first)
             (set! (values first last) (row-join inner inner a b))))
@@ -5002,7 +5027,7 @@
 
 (func (tag-named [id (@? form)] [who i32]) -> (@ tagdef)
   (let ([d (if (form-id? id) (lookup id) none)])
-    (unless (and d (= (def.kind (sure d)) def-tag))
+    (unless (is? tagdef d)
       (oops (string-of (str who) ": " (str (name-of id)) " is not a tag")))
     (sure-is tagdef d)))
 
@@ -5259,14 +5284,14 @@
 
 (func (table-named [id (@? form)] [who i32]) -> (@ tabledef)
   (let ([d (if (form-id? id) (lookup id) none)])
-    (unless (and d (= (def.kind (sure d)) def-table))
+    (unless (is? tabledef d)
       (oops (string-of (str who) ": " (str (name-of id)) " is not a table")))
     (ref! (sure d))
     (sure-is tabledef d)))
 
 (func (elems-named [id (@? form)] [who i32]) -> (@? def)
   (let ([d (if (form-id? id) (lookup id) none)])
-    (unless (and d (= (def.kind (sure d)) def-elems))
+    (unless (is? elemdef d)
       (oops (string-of (str who) ": " (str (name-of id))
                        " is not elements kept aside")))
     (ref! (sure d))
@@ -5500,7 +5525,7 @@
 
 (func (struct-named [id (@? form)] [who i32]) -> (@ structdef)
   (let ([d (if (form-id? id) (lookup id) none)])
-    (unless (and d (= (def.kind (sure d)) def-struct))
+    (unless (is? structdef d)
       (oops (string-of (str who) ": " (str (name-of id))
                        " is not a struct")))
     (ref! (sure d))
@@ -5508,7 +5533,7 @@
 
 (func (array-named [id (@? form)] [who i32]) -> (@ arraydef)
   (let ([d (if (form-id? id) (lookup id) none)])
-    (unless (and d (= (def.kind (sure d)) def-array))
+    (unless (is? arraydef d)
       (oops (string-of (str who) ": " (str (name-of id))
                        " is not an array's type")))
     (ref! (sure d))
@@ -5605,7 +5630,7 @@
   -> ((@ node) (@ arraydef))
   (let ([n (ex form vars 0)]
         [d ((@? def) (ref-def (node.type n)))])
-    (unless (and d (= (def.kind (sure d)) def-array))
+    (unless (is? arraydef d)
       (oops (string-of (str who) ": " (str (type-name (node.type n)))
                        " is not an array of a type that says its "
                        "elements")))
@@ -5705,11 +5730,11 @@
                   (lookup (form-car (form-cdr form)))
                   none)]
         [f (if (form-id? (list-last form)) (lookup (list-last form)) none)])
-    (unless (and f (= (def.kind (sure f)) def-fn) (<= 2 n) (<= n 3))
+    (unless (and (is? fn f) (<= 2 n) (<= n 3))
       (oops (string-of "ref.func: " (str (name-of name))
                        " is not a function")))
     (when (= n 3)
-      (unless (and kind (= (def.kind (sure kind)) def-sig))
+      (unless (is? sig kind)
         (oops "ref.func: it is (ref.func kind name), of a signature"))
       (unless
         (and (= (fn.params (sure-is fn f)) (sig.params (sure-is sig kind)))
@@ -5917,7 +5942,7 @@
     (let ([s (if (form-id? (form-car (form-cdr form)))
                  (lookup (form-car (form-cdr form)))
                  none)])
-      (unless (and s (= (def.kind (sure s)) def-sig))
+      (unless (is? sig s)
         (oops (string-of (str who) ": it wants a signature first")))
       (let ([r (sigref-of (sure-is sig s))]
             [t (ref-to (i32 (sigref-of (sure-is sig s))))]
@@ -6035,9 +6060,9 @@
             [args (form-cdr place)]
             [offset i64 0])
         (cond
-          [(and d (= (def.kind (sure d)) def-macro))
+          [(is? macro-def d)
            (set! place (macro-expand (sure-is macro-def d) place))]
-          [(and d (= (def.kind (sure d)) def-field))
+          [(is? field d)
            (unless (= (form-length place) 2)
              (oops "address-of: a field is of one record"))
            (let ([at (in-bytes (ex (form-car args) vars t-i32))]
@@ -6133,15 +6158,19 @@
   (unless (= (form-length form) 3) (oops "it is (type-is? form type)"))
   (let ([t (type-of-name (form-car (form-cdr (form-cdr form))))]
         [f cur-fn]
-        [locals (if f (vec-count (fn.locals (sure f))) 0)]
-        [refs (if f (vec-count (fn.refs (sure f))) 0)]
+        [locals (if-some (f f)
+                  (then (vec-count (fn.locals f)))
+                  (else 0))]
+        [refs (if-some (f f)
+                (then (vec-count (fn.refs f)))
+                (else 0))]
         [counted checks])
     (unless t (oops "type-is?: a type is wanted"))
     (let ([n (ex (form-car (form-cdr form)) vars 0)])
       (set! checks counted)
-      (when f
-        (vec-shorten! (fn.locals (sure f)) locals)
-        (vec-shorten! (fn.refs (sure f)) refs))
+      (when-some (f f)
+        (vec-shorten! (fn.locals f) locals)
+        (vec-shorten! (fn.refs f) refs))
       (node-whole (i64 (cond [(lit? n) (= t (default-type n))]
                              [(str? n) (= t t-i32)]
                              [else (type-fits? (node.type n) t)]))))))
@@ -6216,9 +6245,9 @@
         [name (form-car (form-cdr (form-cdr form)))]
         [s (lookup kind)]
         [f (lookup name)])
-    (unless (and s (= (def.kind (sure s)) def-sig))
+    (unless (is? sig s)
       (oops (string-of (str (name-of kind)) " is not a signature")))
-    (unless (and f (= (def.kind (sure f)) def-fn))
+    (unless (is? fn f)
       (oops (string-of (str (name-of name)) " is not a function")))
     (not-for-any! (sure f) "its value is not taken")
     (unless (and (= (fn.params (sure-is fn f)) (sig.params (sure-is sig s)))
@@ -6257,7 +6286,9 @@
                [args (@? form)]
                [vars (@? binding)] [tail i32])
   -> (@ node)
-  (let ([at (if table (place-type (sure table)) t-i32)]
+  (let ([at (if-some (table table)
+              (then (place-type table))
+              (else t-i32))]
         [f (co (ex place vars at) at who)]
         [keep (if (simple? f) -1 (local-named! who at))]
         [since set-clock]
@@ -6314,7 +6345,7 @@
                  (lookup (form-car (form-cdr (form-cdr form))))
                  none)]
           [rest (form-cdr (form-cdr (form-cdr form)))])
-      (unless (and s (= (def.kind (sure s)) def-sig))
+      (unless (is? sig s)
         (oops (string-of (str who) ": " (str (name-of kind))
                          " is not a signature")))
       (let ([n (call-at who (sure-is sig s) t (form-car rest) (form-cdr rest)
@@ -6388,7 +6419,7 @@
       (return (ex-again (sure-is fn d) (form-cdr (form-cdr form)) vars)))
     ;; an inline function's own code calls it as any function's does
     (when (or exit-label
-              (and d (= (def.kind (sure d)) def-fn) (fn.inline (sure-is fn d))
+              (and (is? fn d) (fn.inline (sure-is fn d))
                    (!= d (sure cur-fn))))
       (return (untail form vars hint)))
     (unless (and d (one-of (def.kind (sure d)) def-fn def-sig))
@@ -6453,9 +6484,9 @@
       op-struct.new op-struct.new_default op-array.new
       op-array.new_default op-array.new_fixed)
      (let ([operand (instr.args i)])
-       (while operand
-         (unless (constant-instr? (sure operand)) (return 0))
-         (set! operand (instr.next (sure operand)))))
+       (while-some (at operand)
+         (unless (constant-instr? at) (return 0))
+         (set! operand (instr.next at))))
      1]
     [else 0]))
 
@@ -6692,11 +6723,11 @@
         (when (and (= (word (written.locals (sure w)) k) local)
                    (word (written.borrowed (sure w)) k))
           (set! (word (written.borrowed (sure w)) k) 2))))
-    (while r
-      (when (or (= (borrowing.name (sure r)) local)
-                (= (borrowing.from (sure r)) local))
-        (set! (borrowing.set (sure r)) 1))
-      (set! r (borrowing.next (sure r))))))
+    (while-some (at r)
+      (when (or (= (borrowing.name at) local)
+                (= (borrowing.from at) local))
+        (set! (borrowing.set at) 1))
+      (set! r (borrowing.next at)))))
 
 ;; An instruction that reads what was borrowed by something known by
 ;; less than 0, `name`: a number that a parameter has, or the variable
@@ -6776,26 +6807,26 @@
 ;; by less than 0, a number that was borrowed or a let's variable: every
 ;; instruction in it that reads the one or sets it, however deep.
 (func (mend-row! [i (@? instr)] [from i32] [to i32])
-  (while i
+  (while-some (at i)
     (cond
       ;; but for a read that says whose it is: a let's variable's
-      [(and (one-of (instr.op (sure i)) op-local.get op-local.set
+      [(and (one-of (instr.op at) op-local.get op-local.set
                     op-local.tee)
-            (= (i32 (instr.a (sure i))) from) (= (instr.other (sure i)) 0))
-       (set! (instr.a (sure i)) (i64 to))]
+            (= (i32 (instr.a at)) from) (= (instr.other at) 0))
+       (set! (instr.a at) (i64 to))]
       ;; a read that says so: nothing else has less than 0 there
-      [(and (< from 0) (= (instr.other (sure i)) from))
-       (set! (instr.op (sure i)) op-local.get)
-       (set! (instr.a (sure i)) (i64 to))
-       (set! (instr.other (sure i)) 0)])
-    (mend-row! (instr.args (sure i)) from to)
-    (case (instr-shape (instr.op (sure i)))
-      [(shape-block shape-try) (mend-row! (instr.body (sure i)) from to)]
+      [(and (< from 0) (= (instr.other at) from))
+       (set! (instr.op at) op-local.get)
+       (set! (instr.a at) (i64 to))
+       (set! (instr.other at) 0)])
+    (mend-row! (instr.args at) from to)
+    (case (instr-shape (instr.op at))
+      [(shape-block shape-try) (mend-row! (instr.body at) from to)]
       [(shape-if)
-       (mend-row! (instr.body (sure i)) from to)
-       (mend-row! ((@? instr) (instr.other (sure i))) from to)]
+       (mend-row! (instr.body at) from to)
+       (mend-row! ((@? instr) (instr.other at)) from to)]
       [else (nop)])
-    (set! i (instr.next (sure i)))))
+    (set! i (instr.next at))))
 
 (func (ex-inline [f (@ fn)] [args (@? form)] [vars (@? binding)]) -> (@ node)
   (written-out f args vars none none 0))
@@ -6830,7 +6861,7 @@
     (memory.fill borrowed 0 (shl params 2))
     ;; the operands, in the caller's code, all of them first; and then
     ;; a variable for each, which is all that the body sees
-    (when cell (set! (^ (sure cell)) none))
+    (when-some (cell cell) (set! (^ cell) none))
     (set! any-binding cell)
     (let ([since (if given clock set-clock)]
           [(row row-end) (if given
@@ -6841,18 +6872,18 @@
       ;; a name that a number said nothing of, from code that is not
       ;; strict, is as little known in the body as in a function that
       ;; is compiled once
-      (when cell
+      (when-some (cell cell)
         (set! types ((@ i32) (mem-alloc c-who (max 4 (shl params 2)))))
         (for (k 0 params)
           (set! (word types k)
                 (subst-any (word-of (fn.param-types f) k)
-                           (^ (sure cell)))))
+                           (^ cell))))
         (set! result (given-type result who)))
       (set! any-binding was-binding)
       (let ([i row])
-        (while i
+        (while-some (at i)
           (inc! forms)
-          (set! i (instr.next (sure i)))))
+          (set! i (instr.next at))))
       (cond
         ;; each operand is set as it is worked out; and one that reads a
         ;; variable is not, or that is a number, where the parameter can
@@ -6909,7 +6940,9 @@
       (set! exit-label l)
       (set! exit-fn f)
       (in-code! (fn.body-lib f))
-      (any-env! (if cell (^ (sure cell)) none))
+      (any-env! (if-some (cell cell)
+                  (then (^ cell))
+                  (else none)))
       (any-names! ((@? any-row) (fn.anys f)))
       (set! any-binding none)
       (let ([lent (forms-lent!)]
@@ -7002,7 +7035,7 @@
     (unless (and rest (form-id? (form-car rest)))
       (oops "inline: it is (inline function operand ...)"))
     (let ([f (lookup (form-car rest))])
-      (unless (and f (= (def.kind (sure f)) def-fn))
+      (unless (is? fn f)
         (oops (string-of "inline: " (str (name-of (form-car rest)))
                          " is not a function")))
       (let ([who (atom-str (sure c-atoms) (fn.atom (sure-is fn f)))])
@@ -7043,7 +7076,7 @@
           [cell (if (fn.anys f)
                     ((@ (@? any-bound)) (mem-alloc c-who 4))
                     none)])
-      (when cell (set! (^ (sure cell)) none))
+      (when-some (cell cell) (set! (^ cell) none))
       (set! any-binding cell)
       (let ([(first last) (ex-args who args ((@ i32) (fn.param-types f))
                                    (fn.params f) vars)])
@@ -7064,7 +7097,7 @@
                (lookup head)
                none)])
     (cond
-      [(and d (= (def.kind (sure d)) def-macro))
+      [(is? macro-def d)
        (macro-in! (sure d) 1000)
        (let ([n (ex (macro-expand (sure-is macro-def d) form) vars hint)])
          (macro-out!)
@@ -7141,7 +7174,7 @@
                            (form-id? (form-car (form-cdr form))))
                       (lookup (form-car (form-cdr form)))
                       none)])
-           (unless (and d (= (def.kind (sure d)) def-fn))
+           (unless (is? fn d)
              (oops "call: it is (call function operand ...)"))
            (ex-call-of (sure-is fn d) (form-cdr (form-cdr form)) vars))]
         [(w-inline) (ex-written form vars)]
@@ -7244,14 +7277,14 @@
                                (or (any-bound-of any-env (form-atom of))
                                    (any-named? (form-atom of))))))
               (node-whole (i64 (at-size (at-thing of 0))))]
-             [(and d (= (def.kind (sure d)) def-layout))
+             [(is? layout-def d)
               (node-whole (i64 (layout-def.size (sure-is layout-def d))))]
              ;; and of data, its bytes
-             [(and d (= (def.kind (sure d)) def-const)
+             [(and (is? konst d)
                    (= (konst.what (sure-is konst d)) what-whole)
                    (konst.size (sure-is konst d)))
               (node-whole (i64 (konst.size (sure-is konst d))))]
-             [(and d (= (def.kind (sure d)) def-aside))
+             [(is? asidedef d)
               (node-whole (i64 (asidedef.size (sure-is asidedef d))))]
              ;; and of what a field can be, its bytes: (size-of i32)
              [(and (form-id? of) (!= (field-size of d) 0))
@@ -7265,17 +7298,17 @@
          ;; what is defined, and failing that an instruction by its name
          (let ([op (word-instr word)])
            (cond
-             [(and d (= (def.kind (sure d)) def-fn))
+             [(is? fn d)
               (ex-call (sure-is fn d) (form-cdr form) vars)]
-             [(and d (= (def.kind (sure d)) def-sig))
+             [(is? sig d)
               (ex-call-through (sure-is sig d) (form-cdr form) vars 0)]
-             [(and d (= (def.kind (sure d)) def-field))
+             [(is? field d)
               (ex-field (sure-is field d) (form-cdr form) none vars)]
-             [(and d (= (def.kind (sure d)) def-accessor))
+             [(is? accessor d)
               (ex-accessor (sure-is accessor d) (form-cdr form) none vars)]
              ;; an index's type by a name that a library gave it, or a
              ;; place's
-             [(and d (= (def.kind (sure d)) def-alias)
+             [(and (is? alias-def d)
                    (counts? (alias-def.type (sure-is alias-def d))))
               (if (nth-type? (alias-def.type (sure-is alias-def d)))
                   (to-nth (alias-def.type (sure-is alias-def d)) (form-cdr form)
@@ -7330,14 +7363,14 @@
                        (number-read (binding.local (sure b)))
                        (instr-with op-local.get
                                    (i64 (binding.local (sure b))))))]
-         [(and d (= (def.kind (sure d)) def-const))
+         [(is? konst d)
           (konst-node (sure-is konst d))]
-         [(and d (= (def.kind (sure d)) def-global))
+         [(is? gvar d)
           (ref! (sure d))
           (node-of (gvar.type (sure-is gvar d))
                    (instr-with op-global.get (i64-u (i32 d))))]
          ;; a memory that says what it holds: the place of the first
-         [(and d (= (def.kind (sure d)) def-memory)
+         [(and (is? memdef d)
                (memdef.holds (sure-is memdef d)))
           (node-of (memdef.holds (sure-is memdef d))
                    (instr-with op-i32.const 0))]
@@ -7489,21 +7522,21 @@
 
 ;; Puts the looks in the loops of a row of code.
 (func (attend-row! [i (@? instr)])
-  (while i
-    (attend-row! (instr.args (sure i)))
-    (case (instr-shape (instr.op (sure i)))
+  (while-some (at i)
+    (attend-row! (instr.args at))
+    (case (instr-shape (instr.op at))
       [(shape-block shape-try)
-       (let ([body (instr.body (sure i))])
-         (when (= (instr.op (sure i)) op-loop)
-           (if (= (instr.a (sure i)) type-none)
-               (attend-loop! (sure i))
-               (set! (instr.body (sure i)) (attention-before body))))
+       (let ([body (instr.body at)])
+         (when (= (instr.op at) op-loop)
+           (if (= (instr.a at) type-none)
+               (attend-loop! at)
+               (set! (instr.body at) (attention-before body))))
          (attend-row! body))]
       [(shape-if)
-       (attend-row! (instr.body (sure i)))
-       (attend-row! ((@? instr) (instr.other (sure i))))]
+       (attend-row! (instr.body at))
+       (attend-row! ((@? instr) (instr.other at)))]
       [else (nop)])
-    (set! i (instr.next (sure i)))))
+    (set! i (instr.next at))))
 
 ;; Has a function look as it is come into, once: the linker says which
 ;; functions do. Returns the host's function, which the function names

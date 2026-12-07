@@ -63,20 +63,20 @@
 
 ;; Whether a row of code calls a function, as against taking its value.
 (func (calls? [i (@? instr)] [f (@ def)]) -> i32
-  (while i
-    (when (and (one-of (instr.op (sure i)) op-call op-return_call)
-               (= (i32 (instr.a (sure i))) (i32 f)))
+  (while-some (at i)
+    (when (and (one-of (instr.op at) op-call op-return_call)
+               (= (i32 (instr.a at)) (i32 f)))
       (return 1))
-    (when (calls? (instr.args (sure i)) f) (return 1))
-    (case (instr-shape (instr.op (sure i)))
+    (when (calls? (instr.args at) f) (return 1))
+    (case (instr-shape (instr.op at))
       [(shape-block shape-try)
-       (when (calls? (instr.body (sure i)) f) (return 1))]
+       (when (calls? (instr.body at) f) (return 1))]
       [(shape-if)
-       (when (or (calls? (instr.body (sure i)) f)
-                 (calls? ((@? instr) (instr.other (sure i))) f))
+       (when (or (calls? (instr.body at) f)
+                 (calls? ((@? instr) (instr.other at)) f))
          (return 1))]
       [else (nop)])
-    (set! i (instr.next (sure i))))
+    (set! i (instr.next at)))
   0)
 
 ;; Expands a function for the module, and returns whether it is
@@ -99,74 +99,74 @@
       (vec-shorten! (sure reached) (- n 1)))))
 
 (func (reach! [d (@ def)])
-  (case (def.kind d)
-    [(def-fn)
-     (unless (or (and (fn.expanded (sure-is fn d)) (fn.alone (sure-is fn d)))
+  (case-is d
+    [(d fn)
+     (unless (or (and (fn.expanded d) (fn.alone d))
                  (seen? (sure reached) d))
        (vec-push-i32! (sure reached) (i32 d))
-       (reach-types! (fn.param-types (sure-is fn d)) (fn.params (sure-is fn d)))
-       (reach-type! (fn.result (sure-is fn d)))
-       (when (fn.empty (sure-is fn d))
+       (reach-types! (fn.param-types d) (fn.params d))
+       (reach-type! (fn.result d))
+       (when (fn.empty d)
          (fail
           (string-of "the hook " (str (atom-str (sure c-atoms) (def.atom d)))
                      " is not filled")))
        ;; what the host gives has no code to expand
-       (unless (fn.module (sure-is fn d))
+       (unless (fn.module d)
          (cond
            ;; one that is shader-only is none of the module's, as is
            ;; what only it names
-           [(expand-or-alone! (sure-is fn d)) (unreach! d)]
+           [(expand-or-alone! d) (unreach! d)]
            [else
             ;; what it names, the last named first
-            (for (i (- (vec-count (fn.refs (sure-is fn d))) 1) -1 -1)
-              (reach! ((@ def) (vec-i32 (fn.refs (sure-is fn d)) i))))
+            (for (i (- (vec-count (fn.refs d)) 1) -1 -1)
+              (reach! ((@ def) (vec-i32 (fn.refs d) i))))
             ;; one that calls a shader-only function is one itself:
             ;; its value may be taken, as that one's may, and no more
-            (for (i 0 (vec-count (fn.refs (sure-is fn d))))
-              (let ([r ((@ def) (vec-i32 (fn.refs (sure-is fn d)) i))])
+            (for (i 0 (vec-count (fn.refs d)))
+              (let ([r ((@ def) (vec-i32 (fn.refs d) i))])
                 (when (and (= (def.kind r) def-fn) (fn.alone (sure-is fn r))
-                           (= (fn.alone (sure-is fn d)) 0)
-                           (calls? ((@? instr) (fn.code (sure-is fn d))) r))
-                  (set! (fn.alone (sure-is fn d)) 1)
+                           (= (fn.alone d) 0)
+                           (calls? ((@? instr) (fn.code d)) r))
+                  (set! (fn.alone d) 1)
                   (unreach! d))))])))]
-    [(def-global)
+    [(d gvar)
      (unless (seen? (sure reached-globals) d)
        (vec-push-i32! (sure reached-globals) (i32 d))
-       (reach-type! (gvar.type (sure-is gvar d)))
+       (reach-type! (gvar.type d))
        ;; and what its first value is made of
-       (reach-made! ((@? instr) (gvar.made (sure-is gvar d)))))]
+       (reach-made! ((@? instr) (gvar.made d))))]
     ;; a shader's memory is the GPU's, and none of the module's
-    [(def-memory)
+    [(d memdef)
      (unless
-       (or (memdef.gpu (sure-is memdef d)) (seen? (sure reached-memories) d))
+       (or (memdef.gpu d) (seen? (sure reached-memories) d))
        (vec-push-i32! (sure reached-memories) (i32 d)))]
-    [(def-aside)
+    [(d asidedef)
      (unless (seen? (sure reached-asides) d)
        (vec-push-i32! (sure reached-asides) (i32 d)))]
-    [(def-tag)
+    [(d tagdef)
      (unless (seen? (sure reached-tags) d)
        (vec-push-i32! (sure reached-tags) (i32 d))
-       (reach-types! (tagdef.param-types (sure-is tagdef d))
-                     (tagdef.params (sure-is tagdef d))))]
+       (reach-types! (tagdef.param-types d)
+                     (tagdef.params d)))]
     ;; a table, and the functions that are in it as the module starts
-    [(def-table)
+    [(d tabledef)
      (unless (seen? (sure reached-tables) d)
        (vec-push-i32! (sure reached-tables) (i32 d))
-       (reach-type! (tabledef.type (sure-is tabledef d)))
-       (for (i 0 (vec-count (tabledef.filled (sure-is tabledef d))))
-         (let ([p (vec-at (tabledef.filled (sure-is tabledef d)) i)])
+       (reach-type! (tabledef.type d))
+       (for (i 0 (vec-count (tabledef.filled d)))
+         (let ([p (vec-at (tabledef.filled d) i)])
            (for (k 0 (placed.count p))
              (reach!
               ((@ def) (i32.load ((@ i32) (+ (placed.fns p) (shl k 2))))))))))]
-    [(def-elems)
+    [(d elemdef)
      (unless (seen? (sure reached-elems) d)
        (vec-push-i32! (sure reached-elems) (i32 d))
-       (for (k 0 (elemdef.count (sure-is elemdef d)))
+       (for (k 0 (elemdef.count d))
          (reach!
-          ((@ def) (i32.load ((@ i32) (+ (elemdef.fns (sure-is elemdef d))
+          ((@ def) (i32.load ((@ i32) (+ (elemdef.fns d)
                                          (shl k 2))))))))]
     ;; a type, and the types that it is made of
-    [(def-struct def-array def-sigref)
+    [(_ structdef arraydef sigref)
      (unless (seen? (sure reached-types) d)
        (vec-push-i32! (sure reached-types) (i32 d))
        (when (= (def.kind d) def-sigref)
@@ -180,16 +180,16 @@
 ;; fields', an array's elements', a signature's operands' and then its
 ;; results'.
 (macro (for-each-type d (f operand ...))
-  (case (def.kind d)
-    [(def-struct)
-     (when (structdef.parent (sure-is structdef d))
-       (f operand ... (ref-to (structdef.parent (sure-is structdef d)))))
-     (let ([(slots n) (struct-slots (sure-is structdef d))])
+  (case-is d
+    [(d structdef)
+     (when (structdef.parent d)
+       (f operand ... (ref-to (structdef.parent d))))
+     (let ([(slots n) (struct-slots d)])
        (for (k 0 n)
          (f operand ...
             (slot.type ((@ slot) (+ slots (* k (size-of slot))))))))]
-    [(def-array)
-     (f operand ... (slot.type (array-elem (sure-is arraydef d))))]
+    [(d arraydef)
+     (f operand ... (slot.type (array-elem d)))]
     [else
      (for (k 0 (sigref.params (sure-is sigref d)))
        (f operand ...
@@ -371,75 +371,77 @@
 ;; operands first, so that the types come in the order the code names
 ;; them.
 (func (link-row! [m (@ wasm-module)] [i (@? instr)])
-  (while i
-    (link-row! m (instr.args (sure i)))
-    (case (instr-shape (instr.op (sure i)))
+  (while-some (at i)
+    (link-row! m (instr.args at))
+    (case (instr-shape (instr.op at))
       [(shape-block shape-try)
-       (link-block! m (sure i))
-       (link-row! m (instr.body (sure i)))]
+       (link-block! m at)
+       (link-row! m (instr.body at))]
       [(shape-if)
-       (link-block! m (sure i))
-       (link-row! m (instr.body (sure i)))
-       (link-row! m ((@? instr) (instr.other (sure i))))]
+       (link-block! m at)
+       (link-row! m (instr.body at))
+       (link-row! m ((@? instr) (instr.other at)))]
       [else (nop)])
-    (case (instr-shape (instr.op (sure i)))
+    (case (instr-shape (instr.op at))
       ;; a call through a table: its signature's type, and the table,
       ;; which is the module's own of functions if none is named
       [(shape-type-table)
-       (let ([s ((@ sig) (i32 (instr.a (sure i))))]
-             [t ((@? def) (i32 (instr.b (sure i))))])
-         (set! (instr.a (sure i))
+       (let ([s ((@ sig) (i32 (instr.a at)))]
+             [t ((@? def) (i32 (instr.b at)))])
+         (set! (instr.a at)
                (i64 (type-index! m (sig.params s) (sig.param-types s)
                                  (sig.result s))))
-         (set! (instr.b (sure i)) (i64 (if t (def.index (sure t)) fn-table))))]
+         (set! (instr.b at) (i64 (if-some (t t)
+                                         (then (def.index t))
+                                         (else fn-table)))))]
       ;; another memory than the module's own, said beside the
       ;; alignment: its number takes the definition's place
       [(shape-memarg shape-memarg-lane)
-       (when (!= (bit-and (instr.b (sure i)) 64) 0)
-         (let ([m (bit-and (shr-u (instr.b (sure i)) 8) #xffffffff)])
-           (set! (instr.b (sure i))
-                 (bit-or (bit-xor (instr.b (sure i)) (shl m 8))
+       (when (!= (bit-and (instr.b at) 64) 0)
+         (let ([m (bit-and (shr-u (instr.b at) 8) #xffffffff)])
+           (set! (instr.b at)
+                 (bit-or (bit-xor (instr.b at) (shl m 8))
                          (shl (i64 (def.index ((@ def) (i32 m)))) 8)))))]
       ;; two memories, or data and a memory: no memory is the module's
       ;; own
       [(shape-memory2)
-       (set! (instr.a (sure i))
-             (memory-number ((@? def) (i32 (instr.a (sure i))))))
-       (set! (instr.b (sure i))
-             (memory-number ((@? def) (i32 (instr.b (sure i))))))]
+       (set! (instr.a at)
+             (memory-number ((@? def) (i32 (instr.a at)))))
+       (set! (instr.b at)
+             (memory-number ((@? def) (i32 (instr.b at)))))]
       [(shape-data-memory)
-       (set! (instr.a (sure i))
-             (i64 (def.index ((@ def) (i32 (instr.a (sure i)))))))
-       (set! (instr.b (sure i))
-             (memory-number ((@? def) (i32 (instr.b (sure i))))))]
+       (set! (instr.a at)
+             (i64 (def.index ((@ def) (i32 (instr.a at))))))
+       (set! (instr.b at)
+             (memory-number ((@? def) (i32 (instr.b at)))))]
       ;; a jump on a cast: what the reference is to before and after
       [(shape-cast)
-       (set! (instr.b (sure i))
-             (bit-or (bit-and (heap-number (i32 (instr.b (sure i)))) #xffffffff)
-                     (shl (heap-number (i32 (shr-u (instr.b (sure i)) 32)))
+       (set! (instr.b at)
+             (bit-or (bit-and (heap-number (i32 (instr.b at))) #xffffffff)
+                     (shl (heap-number (i32 (shr-u (instr.b at) 32)))
                           32)))]
       ;; two tables, elements and a table, two types, or a type and
       ;; data or elements
       [(shape-table-table shape-elem-table shape-type-type shape-type-data
         shape-type-elem)
-       (set! (instr.a (sure i))
-             (i64 (def.index ((@ def) (i32 (instr.a (sure i)))))))
-       (set! (instr.b (sure i))
-             (i64 (def.index ((@ def) (i32 (instr.b (sure i)))))))]
+       (set! (instr.a at)
+             (i64 (def.index ((@ def) (i32 (instr.a at))))))
+       (set! (instr.b at)
+             (i64 (def.index ((@ def) (i32 (instr.b at))))))]
       ;; a type, and a field's number or a count
       [(shape-type-field shape-type-count)
-       (set! (instr.a (sure i))
-             (i64 (def.index ((@ def) (i32 (instr.a (sure i)))))))]
+       (set! (instr.a at)
+             (i64 (def.index ((@ def) (i32 (instr.a at))))))]
       ;; what a reference is to
       [(shape-heap)
-       (set! (instr.a (sure i)) (heap-number (i32 (instr.a (sure i)))))]
+       (set! (instr.a at) (heap-number (i32 (instr.a at))))]
       ;; the types that a select says
       [(shape-types)
-       (set! (instr.other (sure i))
+       (set! (instr.other at)
              (i32
-              (written-types (instr.other (sure i)) (instr.count (sure i)))))]
+              (written-types (instr.other at) (instr.count at))))]
       [else (nop)])
-    (set! i (instr.next (sure i)))))
+    (set! i (instr.next at))))
 
 ;; Returns what a table says of its size as the module has it: whether
 ;; it has a most, and whether its places are numbered by i64s.
@@ -477,21 +479,23 @@
 ;; Returns a memory's number: 0, of the module's own, where none is
 ;; named.
 (func (memory-number [m (@? def)]) -> i64
-  (if m (i64 (def.index (sure m))) 0))
+  (if-some (m m)
+    (then (i64 (def.index m)))
+    (else 0)))
 
 ;; Reaches what a global's first value is made of, where it is made as
 ;; the module is: the globals, the functions and the types that its
 ;; instructions name, each before its operands.
 (func (reach-made! [i (@? instr)])
-  (while i
-    (case (instr.op (sure i))
+  (while-some (at i)
+    (case (instr.op at)
       [(op-global.get op-ref.func op-struct.new op-struct.new_default
         op-array.new op-array.new_default op-array.new_fixed)
-       (reach! ((@ def) (i32 (instr.a (sure i)))))]
-      [(op-ref.null) (reach-type! (i32 (instr.a (sure i))))]
+       (reach! ((@ def) (i32 (instr.a at))))]
+      [(op-ref.null) (reach-type! (i32 (instr.a at)))]
       [else (nop)])
-    (reach-made! (instr.args (sure i)))
-    (set! i (instr.next (sure i)))))
+    (reach-made! (instr.args at))
+    (set! i (instr.next at))))
 
 ;; Writes a row of functions as the numbers they have in the module.
 (func (function-numbers [fns (@ i32)] [n i32]) -> (@ i32)
@@ -714,7 +718,7 @@
     (set! (instr.b i) 2)
     (set! (instr.args i) at)
     (set! (instr.next at) x)
-    (when x (set! (instr.next (sure x)) y))
+    (when-some (x x) (set! (instr.next x) y))
     i))
 
 (func (dropped [value (@ instr)]) -> (@ instr)
@@ -869,20 +873,20 @@
 
 ;; Whether a row of code calls a function as a value.
 (func (calls-a-value? [i (@? instr)]) -> i32
-  (while i
-    (when (one-of (instr.op (sure i)) op-call_indirect op-return_call_indirect
+  (while-some (at i)
+    (when (one-of (instr.op at) op-call_indirect op-return_call_indirect
                   op-call_ref op-return_call_ref)
       (return 1))
-    (when (calls-a-value? (instr.args (sure i))) (return 1))
-    (case (instr-shape (instr.op (sure i)))
+    (when (calls-a-value? (instr.args at)) (return 1))
+    (case (instr-shape (instr.op at))
       [(shape-block shape-try)
-       (when (calls-a-value? (instr.body (sure i))) (return 1))]
+       (when (calls-a-value? (instr.body at)) (return 1))]
       [(shape-if)
-       (when (or (calls-a-value? (instr.body (sure i)))
-                 (calls-a-value? ((@? instr) (instr.other (sure i)))))
+       (when (or (calls-a-value? (instr.body at))
+                 (calls-a-value? ((@? instr) (instr.other at))))
          (return 1))]
       [else (nop)])
-    (set! i (instr.next (sure i))))
+    (set! i (instr.next at)))
   0)
 
 ;; Has the functions of a row that calls may come back round to look as
@@ -994,9 +998,9 @@
         (set! (wasm-type.group t)
               (i32.load ((@ i32) (+ group-sizes (shl i 2)))))
         (set! (wasm-type.super t) -1)
-        (case (def.kind d)
-          [(def-struct)
-           (let ([(slots count) (struct-slots (sure-is structdef d))]
+        (case-is d
+          [(d structdef)
+           (let ([(slots count) (struct-slots d)]
                  [words (mem-alloc c-who (max 8 (shl count 3)))])
              (for (k 0 count)
                (let ([f ((@ slot) (+ slots (* k (size-of slot))))])
@@ -1010,11 +1014,11 @@
              ;; a struct that is a kind of another says so, and one
              ;; that others here are kinds of says that they may be
              (cond
-               [(structdef.parent (sure-is structdef d))
+               [(structdef.parent d)
                 (set! (wasm-type.sub t) #x50)
                 (set! (wasm-type.super t)
                       (def.index
-                       ((@ def) (structdef.parent (sure-is structdef d)))))]
+                       ((@ def) (structdef.parent d))))]
                [else
                 (for (k 0 n)
                   (let ([other ((@ def)
@@ -1023,9 +1027,9 @@
                                (= (structdef.parent (sure-is structdef other))
                                   (i32 d)))
                       (set! (wasm-type.sub t) #x50))))]))]
-          [(def-array)
+          [(d arraydef)
            (let ([words (mem-alloc c-who 8)]
-                 [f (array-elem (sure-is arraydef d))])
+                 [f (array-elem d)])
              (i32.store ((@ i32) words) (written-type (slot.storage f)))
              (i32.store offset=4 ((@ i32) words) (slot.set f))
              (set! (wasm-type.kind t) #x5e)
@@ -1082,7 +1086,7 @@
     (when (and interruptible (vec-count (sure reached)))
       (let ([asked (attend-entries! (i32 (vec-at (sure reached) 0))
                                      (vec-count (sure reached)))])
-        (when asked (reach! (sure asked)))))
+        (when-some (asked asked) (reach! asked))))
     (sort-by-seq! (sure reached))
     (sort-by-seq! (sure reached-globals))
     (sort-by-seq! (sure reached-tags))
@@ -1449,9 +1453,9 @@
 ;; all but its calls of itself: `i` is a row of its code. A function
 ;; that is called so has its place before its operands are looked at.
 (func (bind-late! [f (@ fn)] [i (@? instr)])
-  (while i
-    (when (one-of (instr.op (sure i)) op-call op-return_call)
-      (let ([g ((@ fn) (i32 (instr.a (sure i))))])
+  (while-some (at i)
+    (when (one-of (instr.op at) op-call op-return_call)
+      (let ([g ((@ fn) (i32 (instr.a at)))])
         (when (and (late? g) (!= g f))
           (let ([s (mem-new c-who sig)]
                 [place (instr-new c-who op-i32.const)])
@@ -1461,27 +1465,27 @@
             (set! (sig.params s) (fn.params g))
             (set! (sig.param-types s) (fn.param-types g))
             (set! (sig.result s) (fn.result g))
-            (set! (instr.op (sure i))
-                  (if (= (instr.op (sure i)) op-call)
+            (set! (instr.op at)
+                  (if (= (instr.op at) op-call)
                       op-call_indirect
                       op-return_call_indirect))
-            (set! (instr.a (sure i)) (i64-u (i32 s)))
-            (set! (instr.b (sure i)) 0)
+            (set! (instr.a at) (i64-u (i32 s)))
+            (set! (instr.b at) 0)
             ;; the place comes after the operands
-            (if (instr.args (sure i))
-                (let ([last (instr.args (sure i))])
+            (if (instr.args at)
+                (let ([last (instr.args at)])
                   (while (instr.next (sure last))
                     (set! last (instr.next (sure last))))
                   (set! (instr.next (sure last)) place))
-                (set! (instr.args (sure i)) place))))))
-    (bind-late! f (instr.args (sure i)))
-    (case (instr-shape (instr.op (sure i)))
-      [(shape-block shape-try) (bind-late! f (instr.body (sure i)))]
+                (set! (instr.args at) place))))))
+    (bind-late! f (instr.args at))
+    (case (instr-shape (instr.op at))
+      [(shape-block shape-try) (bind-late! f (instr.body at))]
       [(shape-if)
-       (bind-late! f (instr.body (sure i)))
-       (bind-late! f ((@? instr) (instr.other (sure i))))]
+       (bind-late! f (instr.body at))
+       (bind-late! f ((@? instr) (instr.other at)))]
       [else (nop)])
-    (set! i (instr.next (sure i)))))
+    (set! i (instr.next at))))
 
 ;; Notes the definitions that a type is a reference to.
 (func (look-type! [t i32])
@@ -1502,75 +1506,75 @@
   (when (= (def.mark d) piece-serial) (return))
   (set! (def.mark d) piece-serial)
   (vec-push-i32! (sure named) (i32 d))
-  (case (def.kind d)
-    [(def-fn)
-     (look-types! (fn.param-types (sure-is fn d)) (fn.params (sure-is fn d)))
-     (look-type! (fn.result (sure-is fn d)))]
-    [(def-global) (look-type! (gvar.type (sure-is gvar d)))]
-    [(def-tag) (look-types! (tagdef.param-types (sure-is tagdef d))
-                            (tagdef.params (sure-is tagdef d)))]
-    [(def-table) (look-type! (tabledef.type (sure-is tabledef d)))]
-    [(def-struct def-array def-sigref) (for-each-type d (look-type!))]
-    [(def-elems)
-     (for (k 0 (elemdef.count (sure-is elemdef d)))
-       (note! ((@ def) (i32.load ((@ i32) (+ (elemdef.fns (sure-is elemdef d))
+  (case-is d
+    [(d fn)
+     (look-types! (fn.param-types d) (fn.params d))
+     (look-type! (fn.result d))]
+    [(d gvar) (look-type! (gvar.type d))]
+    [(d tagdef) (look-types! (tagdef.param-types d)
+                             (tagdef.params d))]
+    [(d tabledef) (look-type! (tabledef.type d))]
+    [(_ structdef arraydef sigref) (for-each-type d (look-type!))]
+    [(d elemdef)
+     (for (k 0 (elemdef.count d))
+       (note! ((@ def) (i32.load ((@ i32) (+ (elemdef.fns d)
                                              (shl k 2)))))))]
     [else (nop)]))
 
 ;; Notes what a row of code names, as the code is written: what an
 ;; instruction names itself, then its operands, then what is inside it.
 (func (look-row! [i (@? instr)])
-  (while i
-    (let ([a ((@? def) (i32 (instr.a (sure i))))]
-          [b ((@? def) (i32 (instr.b (sure i))))])
-      (case (instr-shape (instr.op (sure i)))
+  (while-some (at i)
+    (let ([a ((@? def) (i32 (instr.a at)))]
+          [b ((@? def) (i32 (instr.b at)))])
+      (case (instr-shape (instr.op at))
         [(shape-func shape-global shape-tag shape-elem shape-data shape-type
           shape-type-field shape-type-count)
          (note! (sure a))]
-        [(shape-table shape-memory) (when a (note! (sure a)))]
+        [(shape-table shape-memory) (when-some (a a) (note! a))]
         [(shape-type-type shape-type-data shape-type-elem) (note! (sure a))
          (note! (sure b))]
         [(shape-table-table shape-memory2)
-         (when a (note! (sure a)))
-         (when b (note! (sure b)))]
+         (when-some (a a) (note! a))
+         (when-some (b b) (note! b))]
         ;; a table and then elements; a memory and then data
         [(shape-elem-table shape-data-memory)
-         (when b (note! (sure b)))
+         (when-some (b b) (note! b))
          (note! (sure a))]
         [(shape-memarg shape-memarg-lane)
-         (when (!= (bit-and (instr.b (sure i)) 64) 0)
+         (when (!= (bit-and (instr.b at) 64) 0)
            (note! ((@ def)
-                   (i32 (bit-and (shr-u (instr.b (sure i)) 8) #xffffffff)))))]
+                   (i32 (bit-and (shr-u (instr.b at) 8) #xffffffff)))))]
         [(shape-heap) (look-type! (i32 a))]
         [(shape-cast)
          (look-type! (i32 b))
-         (look-type! (i32 (shr-u (instr.b (sure i)) 32)))]
+         (look-type! (i32 (shr-u (instr.b at) 32)))]
         [(shape-types)
-         (look-types! (instr.other (sure i)) (instr.count (sure i)))]
+         (look-types! (instr.other at) (instr.count at))]
         ;; a call through a table: the table, and the types of who is
         ;; called
         [(shape-type-table)
-         (when b (note! (sure b)))
+         (when-some (b b) (note! b))
          (look-types! (sig.param-types (sure-is sig a))
                       (sig.params (sure-is sig a)))
          (look-type! (sig.result (sure-is sig a)))]
         ;; a block's types, and the tags that a try_table catches
         [(shape-block shape-if shape-try)
-         (look-type! (i32 (shr-u (instr.a (sure i)) 32)))
-         (when (= (instr-shape (instr.op (sure i))) shape-try)
-           (for (k 0 (instr.count (sure i)))
-             (let ([tag (i32.load offset=4 ((@ i32) (+ (instr.other (sure i))
+         (look-type! (i32 (shr-u (instr.a at) 32)))
+         (when (= (instr-shape (instr.op at)) shape-try)
+           (for (k 0 (instr.count at))
+             (let ([tag (i32.load offset=4 ((@ i32) (+ (instr.other at)
                                                        (* 12 k))))])
                (when tag (note! ((@ def) tag))))))]
         [else (nop)]))
-    (look-row! (instr.args (sure i)))
-    (case (instr-shape (instr.op (sure i)))
-      [(shape-block shape-try) (look-row! (instr.body (sure i)))]
+    (look-row! (instr.args at))
+    (case (instr-shape (instr.op at))
+      [(shape-block shape-try) (look-row! (instr.body at))]
       [(shape-if)
-       (look-row! (instr.body (sure i)))
-       (look-row! ((@? instr) (instr.other (sure i))))]
+       (look-row! (instr.body at))
+       (look-row! ((@? instr) (instr.other at)))]
       [else (nop)])
-    (set! i (instr.next (sure i)))))
+    (set! i (instr.next at))))
 
 ;; Whether a definition is one of a row of them.
 (func (among? [defs i32] [count i32] [d i32]) -> i32
@@ -1581,17 +1585,17 @@
 ;; Returns the two names that a piece takes a definition of another's
 ;; by: the host's, or a piece's and the definition's own.
 (func (origin [d (@ def)]) -> (i32 i32)
-  (let ([module (case (def.kind d)
-                  [(def-fn) (fn.module (sure-is fn d))]
-                  [(def-global) (gvar.module (sure-is gvar d))]
-                  [(def-tag) (tagdef.module (sure-is tagdef d))]
-                  [(def-table) (tabledef.module (sure-is tabledef d))]
+  (let ([module (case-is d
+                  [(d fn) (fn.module d)]
+                  [(d gvar) (gvar.module d)]
+                  [(d tagdef) (tagdef.module d)]
+                  [(d tabledef) (tabledef.module d)]
                   [else (memdef.module (sure-is memdef d))])]
-        [field (case (def.kind d)
-                 [(def-fn) (fn.field (sure-is fn d))]
-                 [(def-global) (gvar.field (sure-is gvar d))]
-                 [(def-tag) (tagdef.field (sure-is tagdef d))]
-                 [(def-table) (tabledef.field (sure-is tabledef d))]
+        [field (case-is d
+                 [(d fn) (fn.field d)]
+                 [(d gvar) (gvar.field d)]
+                 [(d tagdef) (tagdef.field d)]
+                 [(d tabledef) (tabledef.field d)]
                  [else (memdef.field (sure-is memdef d))])])
     (cond
       [module (values module field)]
@@ -1663,19 +1667,19 @@
     (for (i 0 count)
       (let ([d ((@ def) (i32.load ((@ i32) (+ own (shl i 2)))))])
         (note! d)
-        (case (def.kind d)
-          [(def-fn)
-           (look-row! ((@? instr) (fn.code (sure-is fn d))))
-           (for (k 0 (vec-count (fn.locals (sure-is fn d))))
+        (case-is d
+          [(d fn)
+           (look-row! ((@? instr) (fn.code d)))
+           (for (k 0 (vec-count (fn.locals d)))
              (look-type!
-              (fn-local.type (vec-at (fn.locals (sure-is fn d)) k))))]
-          [(def-global) (look-row! ((@? instr) (gvar.made (sure-is gvar d))))]
+              (fn-local.type (vec-at (fn.locals d) k))))]
+          [(d gvar) (look-row! ((@? instr) (gvar.made d)))]
           ;; what is in a table as the module starts, the last said
           ;; first
-          [(def-table)
+          [(d tabledef)
            (for
-             (k (- (vec-count (tabledef.filled (sure-is tabledef d))) 1) -1 -1)
-             (let ([p (vec-at (tabledef.filled (sure-is tabledef d)) k)])
+             (k (- (vec-count (tabledef.filled d)) 1) -1 -1)
+             (let ([p (vec-at (tabledef.filled d) k)])
                (for (j 0 (placed.count p))
                  (note! ((@ def)
                          (i32.load ((@ i32) (+ (placed.fns p) (shl j 2)))))))))]

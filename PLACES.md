@@ -408,6 +408,31 @@ On the branch `places`, each step a commit that the suite passes.
     read of a place of its kind, the kind asked once, and a list is
     read by its shape, asked once: `WISHLIST.md` has it, "A list
     read by its shape", until it is designed.
+- **The compiler's code asks by the forms that name** (2026-12-07),
+  where it asked by hand and then said `(sure x)`: 179 forms, by a
+  script that writes one only where it stands for the same test.
+  `(when x ...)` and `(if x ...)` are `when-some` and `if-some`, 63;
+  a list's walk is `while-some`, 13; `(and d (= (def.kind (sure d))
+  def-fn))` is `(is? fn d)`, 60; a `case` on a definition's kind is
+  `case-is`, 12, and a `when` or an `if` on one `when-is` and
+  `if-is`, 5; and a `when` whose test is such a test and more is the
+  form around a `when` of the rest, 26.
+  - **What it cost.** The compiler is 309,741 bytes and was 309,821.
+    Of its 1,121 functions 1,082 are the bytes they were; 30 are
+    less, by 80 together; none is more; and 9 are the same size with
+    two tests in another order, an `is?` leaving its truth where the
+    `and` went on. Of `out/repl.wasm`, 881 of 922 the same, 32 less.
+    The strings are the same, each library's.
+  - **What it bought.** `(sure x)` of a function's variable is said
+    258 times, and was 571; `(sure-is fn d)` 281, and was 434. Those
+    reads are checked now: the compiler refuses them if the test is
+    taken away.
+  - **Six walks were left by hand**, with `while` and `sure`. In a
+    function with no variable of its own, the one that `while-some`
+    keeps what it found in is a byte more than its loop is less.
+  - **What is left**, and why no form stands there, is in
+    `WISHLIST.md`, "A place asked where no form that names it
+    stands"; with what was seen of `while` beside it.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was

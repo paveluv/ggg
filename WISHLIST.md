@@ -329,6 +329,44 @@ library over `if-is`, a list being the compiler's layout and none of
 the language's; and what it costs in bytes against the reads that it
 takes the place of.
 
+## A place asked where no form that names it stands
+
+A place that may be none is made one by a form that tests it and
+names what it found (PLACES.md, 9): `when-some`, `if-some`,
+`while-some`, `some-or`; and of a kind, `is?`, `if-is`, `when-is`,
+`case-is`. The compiler's own code was written again with them on
+2026-12-07, wherever one stands for what was written by hand at the
+same bytes or fewer. What is left says `(sure x)` of a function's
+variable 258 times and `(sure-is fn d)` 281 times. Of those, with the
+test in sight and no form for it:
+
+- a later operand of an `and`, 32 and 42: `(and last (instr.next
+  (sure last)))`. Where the `and` is all of a `when`'s test it is
+  written `(when-some (x x) (when rest ...))`, which is three bytes
+  less; where its value is used there is no form.
+- a clause of a `cond`, 27 and 25: `[d ... (sure d) ...]`.
+- after a form that leaves if it is none, 29, or of another kind, 87:
+  `(unless (is? fn d) (oops ...))`, and then `(sure-is fn d)` to the
+  function's end. `some-or` says the first where the variable is
+  bound, and nothing says it after.
+- a list's walk by a parameter in a function with no variable of its
+  own, 6 loops: `while-some` keeps what it found in a variable, and
+  the function's first variable is a byte more than the loop is less.
+
+And 142 and 93 with no test in sight: what was asked in another
+function, or never.
+
+What it costs today: no bytes. Those reads are not checked.
+
+Seen beside it: `while`, as schwa's own macros write it, is a block
+around a loop that leaves by `br_if`, three bytes more than a loop
+with an `if` in it of a test that is a variable. Written the second
+way the compiler is 351 bytes less (tried in a copy, not built). A
+walk by `while-some` is a byte less than by `while` only because of
+that: against the shorter `while` its variable is two bytes more.
+
+Considered: nothing yet.
+
 ## A shader memory's word by its number
 
 A memory is bytes, and an address counts them; a GPU's buffer is words

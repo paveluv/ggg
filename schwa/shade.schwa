@@ -797,9 +797,9 @@
                             (bit-or differs within))))
             ;; a clause that comes to its end leaves the variables as
             ;; they are there
-            (if ends
-                (drop (varies-too! (sure ends) (sure varies)))
-                (set! ends (varies-kept)))
+            (if-some (ends ends)
+              (then (drop (varies-too! ends (sure varies))))
+              (else (set! ends (varies-kept))))
             (set! live 1))
           (vec-shorten! (sure stack) base)
           (does (writer.clause-end (sure w))))))
@@ -829,15 +829,16 @@
       ;; the variables are as any clause left them: at its end, by a
       ;; jump out of the case, or as they were where no clause is run
       (let ([after (if skips before none)])
-        (when ends
-          (if after (drop (varies-too! (sure after) (sure ends)))
-              (set! after ends)))
+        (when-some (ends ends)
+          (if-some (after after)
+            (then (drop (varies-too! after ends)))
+            (else (set! after ends))))
         (when (around-block.left-with c)
-          (if after
-              (drop
-               (varies-too! (sure after) (sure (around-block.left-with c))))
-              (set! after (around-block.left-with c))))
-        (when after (varies-as! (sure after))))
+          (if-some (after after)
+            (then (drop
+                   (varies-too! after (sure (around-block.left-with c)))))
+            (else (set! after (around-block.left-with c)))))
+        (when-some (after after) (varies-as! after)))
       (set! some (some-after at))
       (set! dead (not (or live (around-block.left c))))
       (vec-shorten! (sure stack) base)
@@ -851,8 +852,8 @@
 
 (func (shade-block! [i (@ instr)])
   (let ([jump (if (= (instr.op i) op-block) (table-of i) none)])
-    (when jump
-      (shade-case! i (sure jump))
+    (when-some (jump jump)
+      (shade-case! i jump)
       (return)))
   ;; a block with no name is its code, where it stands: nothing can jump
   ;; to it, and what it leaves is left. Most blocks are so: several
@@ -1390,15 +1391,17 @@
           (oops (string-of (str who) " returns a vector of the lanes of "
                            "one that it is given, and is given none")))))
     ;; a memory of a size that is known is that many words
-    (when (and m (!= (bit-and flags own-length) 0)
-               (!= (memdef.kept (sure m)) kept-bound))
-      (push! (gives-1 (writer.whole (sure w)) (memdef.words (sure m))) t-i32
-             as-is 0)
-      (return))
-    (when (and m (!= (bit-and flags own-atomic) 0)
-               (= (memdef.kept (sure m)) kept-own))
-      (oops (string-of (str who) ": words that a run has of its own are "
-                       "no other's to go to at once")))
+    (when-some (m m)
+      (when (and (!= (bit-and flags own-length) 0)
+                 (!= (memdef.kept m) kept-bound))
+        (push! (gives-1 (writer.whole (sure w)) (memdef.words m)) t-i32
+               as-is 0)
+        (return)))
+    (when-some (m m)
+      (when (and (!= (bit-and flags own-atomic) 0)
+                 (= (memdef.kept m) kept-own))
+        (oops (string-of (str who) ": words that a run has of its own are "
+                         "no other's to go to at once"))))
     (when (str=? field "workgroupUniformLoad")
       (unless (and m (= (memdef.kept (sure m)) kept-group))
         (oops (string-of (str who) " reads a memory that a group shares: "
@@ -1410,8 +1413,8 @@
                (!= (bit-and flags own-statement) 0))
       (waits-here! who))
     ;; the memory that it goes to, by its number
-    (when m
-      (when (bit-and flags own-atomic) (atomic! (sure m)))
+    (when-some (m m)
+      (when (bit-and flags own-atomic) (atomic! m))
       (set! k (memory-number! m (bit-and flags own-atomic))))
     ;; what it leaves is as many things as the GPU's own does
     (cond
@@ -1680,22 +1683,26 @@
 ;; a vector is: a GPU's own compiler refuses one that is not, where it
 ;; can tell, and here it is refused by name.
 (func (within! [i (@ instr)] [by (@? instr)] [m (@? memdef)] [lanes i32])
-  (let ([a (if by (instr.args (sure by)) (instr.args i))])
-    (when (and m a (= (instr.op (sure a)) op-i32.const)
-               (one-of (memdef.kept (sure m)) kept-own kept-group kept-uniform))
-      (let ([place (if by
-                       (+ (* (i32 (instr.a (sure a)))
-                             (index-words (instr.type (sure by))))
-                          (shr-u (i32 (instr.a i)) 2))
-                       (shr-u (+ (i32 (instr.a (sure a))) (i32 (instr.a i)))
-                              2))])
-        (unless (and (<u place (memdef.words (sure m)))
-                     (<=u lanes (- (memdef.words (sure m)) place)))
-          (oops
-           (string-of (str (atom-str (sure c-atoms) (def.atom (sure m)))) " is "
-                      (int (memdef.words (sure m))) " words, and the word "
-                      (int (+ place (- lanes 1)))
-                      " is none of them")))))))
+  (let ([a (if-some (by by)
+             (then (instr.args by))
+             (else (instr.args i)))])
+    (when-some (m m)
+      (when-some (a a)
+        (when (and (= (instr.op a) op-i32.const)
+                   (one-of (memdef.kept m) kept-own kept-group kept-uniform))
+          (let ([place (if-some (by by)
+                         (then (+ (* (i32 (instr.a a))
+                                     (index-words (instr.type by)))
+                                  (shr-u (i32 (instr.a i)) 2)))
+                         (else (shr-u (+ (i32 (instr.a a)) (i32 (instr.a i)))
+                                      2)))])
+            (unless (and (<u place (memdef.words m))
+                         (<=u lanes (- (memdef.words m) place)))
+              (oops
+               (string-of (str (atom-str (sure c-atoms) (def.atom m))) " is "
+                          (int (memdef.words m)) " words, and the word "
+                          (int (+ place (- lanes 1)))
+                          " is none of them")))))))))
 
 ;; An instruction that reads or writes memory: of a memory that the
 ;; shader's host gives, at an address that the code has left; or, with
@@ -1716,10 +1723,11 @@
         [wanted 0]
         [at 0]
         [k 0])
-    (when (and m (memdef.gpu (sure m)) (= (memdef.kept (sure m)) kept-texture))
-      (oops (string-of (str (atom-str (sure c-atoms) (def.atom (sure m))))
-                       " is a texture, which the GPU's own functions read "
-                       "and write: no instruction goes to it")))
+    (when-some (m m)
+      (when (and (memdef.gpu m) (= (memdef.kept m) kept-texture))
+        (oops (string-of (str (atom-str (sure c-atoms) (def.atom m)))
+                         " is a texture, which the GPU's own functions read "
+                         "and write: no instruction goes to it"))))
     (when stores
       (set! (values value value-type) (pop-value!)))
     (when swaps
@@ -2814,7 +2822,7 @@
       (set! calling -1)
       (does (writer.begin (sure w)))
       (drop (fn-number! first))
-      (when second (drop (fn-number! (sure second))))
+      (when-some (second second) (drop (fn-number! second)))
       (while (< done (vec-count (sure fns)))
         (shade-fn! (fn-at done))
         (inc! done))
@@ -2887,7 +2895,7 @@
           (write-parts head "//! memory " (int at) " grid reads\n"))))
     ;; what a shader that draws takes and gives, and what its form says
     ;; for the host: how what is drawn is put on what it is drawn on
-    (when second
+    (when-some (second second)
       (for (k 2 (fn.params first))
         (write-parts head "//! attribute " (int (- k 2)) " "
                      (str (form-name (sure c-forms)
@@ -2896,7 +2904,7 @@
                                        ((@ i32) (+ (fn.param-names first)
                                                    (shl k 2)))))))
                      "\n"))
-      (let ([(colors color-types) (results-of (sure second))]
+      (let ([(colors color-types) (results-of second)]
             [targets 0])
         (for (k 0 colors)
           (when (lanes-type? (i32.load ((@ i32) (+ color-types (shl k 2)))))
@@ -2928,7 +2936,7 @@
                           (form-atom
                            ((@? form)
                             (i32.load
-                             ((@ i32) (+ (fn.param-names (sure second))
+                             ((@ i32) (+ (fn.param-names second)
                                          (shl k 2))))))
                           (i32.load ((@ i32) (+ types (shl k 2))))))))
     (does-2 (writer.end (sure w)) all (text->str c-who head))))

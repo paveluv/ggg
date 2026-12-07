@@ -762,9 +762,9 @@
             [else
              (text-str! out (if (nonnull? t) "(ref " "(ref null "))
              (text-str! out
-                        (if d
-                            (atom-str (sure c-atoms) (def.atom (sure d)))
-                            (type-name (nullable-of t))))
+                        (if-some (d d)
+                          (then (atom-str (sure c-atoms) (def.atom d)))
+                          (else (type-name (nullable-of t)))))
              (text-byte! out #\))])
           (text->str c-who out))]
        [(counts? t)
@@ -973,15 +973,17 @@
 ;; Says which library is being loaded.
 (func (in-lib! [l (@? lib)])
   (set! c-lib l)
-  (set! c-path (if l (lib.path (sure l)) 0)))
+  (set! c-path (if-some (l l)
+                 (then (lib.path l))
+                 (else 0))))
 
 ;; Returns a library as a message says it: its name, or schwa for none.
 (func (lib-label [l (@? lib)]) -> i32
-  (if l
-      (let ([out (text-of c-who)])
-        (form-dump! (sure c-forms) out ((@? form) (lib.name (sure l))))
-        (text->str c-who out))
-      "schwa"))
+  (if-some (l l)
+    (then (let ([out (text-of c-who)])
+            (form-dump! (sure c-forms) out ((@? form) (lib.name l)))
+            (text->str c-who out)))
+    (else "schwa")))
 
 ;;; ---------------------------------------------------------------- defs
 
@@ -1251,10 +1253,11 @@
 (func (promised-layout [atom i32] [take i32]) -> (@? layout-def)
   (for (i 0 (vec-count (sure c-promised)))
     (let ([l ((@? layout-def) (vec-i32 (sure c-promised) i))])
-      (when (and l (= (def.lib (sure l)) c-lib)
-                 (or (= atom 0) (= (def.atom (sure l)) atom)))
-        (when take (set! (vec-i32 (sure c-promised) i) 0))
-        (return l))))
+      (when-some (l l)
+        (when (and (= (def.lib l) c-lib)
+                   (or (= atom 0) (= (def.atom l) atom)))
+          (when take (set! (vec-i32 (sure c-promised) i) 0))
+          (return l)))))
   none)
 
 ;; Whether a layout is promised still, and has no fields.
@@ -1924,7 +1927,9 @@
 ;; all code did before a place had a type.
 (func (strict?) -> i32
   (let ([l (base-lib)])
-    (if l (lib.strict (sure l)) 0)))
+    (if-some (l l)
+      (then (lib.strict l))
+      (else 0))))
 
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.
@@ -2023,7 +2028,9 @@
 
 ;; Returns what a name means in a library's code, or 0.
 (func (lib-ref [l (@? lib)] [atom i32]) -> (@? def)
-  (let ([d (if l (map-get (lib.scope (sure l)) atom 0) 0)])
+  (let ([d (if-some (l l)
+             (then (map-get (lib.scope l) atom 0))
+             (else 0))])
     ((@? def) (if d d (map-get (sure c-prelude) atom 0)))))
 
 ;; What a session has defined in the statement it is at, a vector of
@@ -2067,9 +2074,15 @@
     (set! (session-def.atom e) atom)
     (set! (session-def.old e) old)
     (set! (session-def.new e) new)
-    (set! (session-def.was-built e) (if old (def.built (sure old)) 0))
-    (set! (session-def.was-uses e) (if old (def.uses (sure old)) 0))
-    (set! (session-def.was-unit e) (if old (def.unit (sure old)) 0))))
+    (set! (session-def.was-built e) (if-some (old old)
+                                      (then (def.built old))
+                                      (else 0)))
+    (set! (session-def.was-uses e) (if-some (old old)
+                                     (then (def.uses old))
+                                     (else 0)))
+    (set! (session-def.was-unit e) (if-some (old old)
+                                     (then (def.unit old))
+                                     (else 0)))))
 
 ;; Takes a name out of a session's library, if it has it: a field of a
 ;; layout that no longer has the field, or what a form made that it no
@@ -2130,20 +2143,21 @@
                (string-of (str name) " is schwa's own, and can't be defined")))
     ;; a function of a hook's name, which is not the hook said again:
     ;; it would take the hook's place unasked, or be thought to
-    (when (and old (= (def.kind (sure old)) def-fn)
-               (fn.hooked (sure-is fn old))
-               (= (def.kind d) def-fn) (not implementing)
-               (not (fn.hook (sure-is fn d))))
-      (fail-at c-path line
-               (string-of (str name) " is a hook of "
-                          (str (lib-label (def.lib (sure old))))
-                          ": (impl (" (str name) " ...) ...) gives it its "
-                          "body")))
-    (when (and old (!= (def.lib (sure old)) c-lib))
-      (fail-at c-path line
-               (string-of (str name) " is imported from "
-                          (str (lib-label (def.lib (sure old))))
-                          ", and can't be defined")))
+    (when-is (old fn old)
+      (when (and (fn.hooked old)
+                 (= (def.kind d) def-fn) (not implementing)
+                 (not (fn.hook (sure-is fn d))))
+        (fail-at c-path line
+                 (string-of (str name) " is a hook of "
+                            (str (lib-label (def.lib old)))
+                            ": (impl (" (str name) " ...) ...) gives it its "
+                            "body"))))
+    (when-some (old old)
+      (when (!= (def.lib old) c-lib)
+        (fail-at c-path line
+                 (string-of (str name) " is imported from "
+                            (str (lib-label (def.lib old)))
+                            ", and can't be defined"))))
     (when (and old (= c-session-defs none))
       (fail-at c-path line (string-of (str name) " is defined twice")))
     (when c-session-defs

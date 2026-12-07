@@ -394,6 +394,16 @@ none                                 ; no place
   the function's variable, not the module's again. `while-some` has a
   variable of its own always. Write them, and keep `sure` for what no
   test shows.
+- **Ask by the form, not by hand and then `sure`.** Of a function's
+  variable each of these is the same bytes as the test written out,
+  and the compiler then checks the reads: `(when m ...)` with `(sure
+  m)` in it is `(when-some (m m) ...)`; `(and d (= (def.kind (sure
+  d)) def-fn))` is `(is? fn d)`; a `case` on a family's number is
+  `case-is`. A `when` whose test is such a test and more is the form
+  around a `when` of the rest, `(when-some (m m) (when (live? m)
+  ...))`, which is three bytes less than the `and`. A walk by
+  `while-some` is a byte less than by `while` where the function has
+  a variable already, and a byte more where its own is the first.
 - **To read a module's variable again at each use, with nothing
   kept, say `sure` at each read**: `(when boss ... (foe.x (sure
   boss)) ...)`. It is the code as it was before places, to the byte,
