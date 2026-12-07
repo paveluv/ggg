@@ -349,23 +349,46 @@ test in sight and no form for it:
   `(unless (is? fn d) (oops ...))`, and then `(sure-is fn d)` to the
   function's end. `some-or` says the first where the variable is
   bound, and nothing says it after.
-- a list's walk by a parameter in a function with no variable of its
-  own, 6 loops: `while-some` keeps what it found in a variable, and
-  the function's first variable is a byte more than the loop is less.
+- a list's walk, 6 loops left with `while`: the form for it costs
+  bytes, and has an entry of its own, "A walk that lends its
+  variable".
 
 And 142 and 93 with no test in sight: what was asked in another
 function, or never.
 
 What it costs today: no bytes. Those reads are not checked.
 
-Seen beside it: `while`, as schwa's own macros write it, is a block
-around a loop that leaves by `br_if`, three bytes more than a loop
-with an `if` in it of a test that is a variable. Written the second
-way the compiler is 351 bytes less (tried in a copy, not built). A
-walk by `while-some` is a byte less than by `while` only because of
-that: against the shorter `while` its variable is two bytes more.
-
 Considered: nothing yet.
+
+## A walk that lends its variable
+
+A list's walk asks whether there is another, reads it, and steps to
+the one after: `(while-some (at i) ... (set! i (instr.next at)))`.
+The name is a variable of its own, set as the place is tested, since
+the walk's last form sets what it was read from. That is one
+instruction, two bytes, which `(while i ... (sure i) ...)` doesn't
+have. It is the one form that names which costs: `when-some` of a
+variable costs nothing.
+
+Where, as of 2026-12-07: 15 walks by `while-some` in `schwa/` (6 in
+`link.schwa`, 6 in `expand.schwa`), 3 in `ggg/heap.schwa`; 5 by
+`while-is` in `schwa/forms.schwa`; and 6 left with `while` and `sure`
+for it (`layout-begins?`, `find-bound`, `find-var`, `row-quiet?`,
+`shade-row!`, `scan!`).
+
+What it costs today: 30 bytes of the compiler in the 13 of them that
+are its own, measured by writing them with `while` in a copy: two a
+walk, four in the two functions that have no other variable. Until
+2026-12-07 `while` was a block around its loop, three bytes more than
+these forms' loop, and a walk by them was a byte less for it.
+
+Considered, and not designed: the name borrows the variable, as
+`when-some`'s does, where nothing reads the name after the variable
+is set, the set being the walk's last form. Today a set of what was
+lent gives the borrower a variable of its own, whatever comes after
+(`sets-more!` and `mend-row!` in `schwa/expand.schwa`). What it must
+answer: how "nothing reads it after" is known without following the
+code, and that both compilers know it the same.
 
 ## A shader memory's word by its number
 

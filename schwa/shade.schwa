@@ -869,7 +869,7 @@
         [base 0]
         [at 0])
     ;; a block that is all one loop is that loop, which a jump leaves
-    ;; and a jump goes round: for and while are so
+    ;; and a jump goes round: for is so
     (when (and (= (instr.op i) op-block) (= type 0) body
                (= (instr.op (sure body)) op-loop)
                (= (instr.next (sure body)) none)

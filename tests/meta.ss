@@ -696,7 +696,7 @@
 (check-body "a jump names a block around it" "no block" #f
   '(br nowhere))
 (check-body "a macro's block is not its user's" "no block" #f
-  '(while n (br out)))
+  '(while n (br top)))
 (check-body "a block's jumps carry the same" "carries nothing" #f
   '(drop (block out (br_if out n) (br out 1))))
 (check-body "a block's end leaves what its jumps carry" "the end of" 'f32

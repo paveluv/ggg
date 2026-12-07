@@ -429,10 +429,18 @@ On the branch `places`, each step a commit that the suite passes.
     taken away.
   - **Six walks were left by hand**, with `while` and `sure`. In a
     function with no variable of its own, the one that `while-some`
-    keeps what it found in is a byte more than its loop is less.
+    keeps what it found in was a byte more than its loop was less.
+  - **`while` is that loop now**, an `if` in a `loop`: the pass
+    showed that it was a block around one, three bytes more. It is
+    351 bytes of the compiler, three in each of 117 loops, and no
+    function is larger; of a shader's loop the WGSL is 15 bytes less
+    and the SPIR-V the same. So a walk by `while-some` is no longer
+    a byte less than one by `while` and `sure`, but two more, the
+    instruction that sets its name: 30 bytes in the compiler's 13.
   - **What is left**, and why no form stands there, is in
     `WISHLIST.md`, "A place asked where no form that names it
-    stands"; with what was seen of `while` beside it.
+    stands"; and the walks' two bytes in "A walk that lends its
+    variable".
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -1187,8 +1195,9 @@ Found by measuring, as the first strict library was begun: the four
 were macros that copied the place twice, to a variable of their own
 and then to the name, and a list's walk whose code is 83 bytes was 116
 written with them. It is 82 now: the loop is an `if` in a `loop`,
-three bytes less than `while`'s block around one, and one instruction
-more sets the name. The form is 1,562 bytes of the compiler.
+three bytes less than the block around one that `while` was then, and
+one instruction more sets the name. (`while` is the same loop since
+2026-12-07.) The form is 1,562 bytes of the compiler.
 
 **What is so by construction**: a parameter, a result and a variable
 of `(@ T)` are never none, in code that has no `sure` and makes no

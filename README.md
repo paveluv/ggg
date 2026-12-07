@@ -1071,11 +1071,10 @@ A macro is patterns and the templates they stand for, written in schwa:
 
 ```scheme
 (macro (while test body ...)
-  (block out
-    (loop top
-      (br_if out (not test))
-      body ...
-      (br top))))
+  (loop top
+    (if test
+        (then body ...
+              (br top)))))
 
 (macro cond
   [(cond) (begin)]

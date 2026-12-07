@@ -239,7 +239,7 @@ not even checked: that is how code is chosen at build time.
 
 ```scheme
 (macro (while test body ...)            ; one rule
-  (block out (loop top (br_if out (not test)) body ... (br top))))
+  (loop top (if test (then body ... (br top)))))
 (macro cond                             ; several: the first that fits
   [(cond) (begin)]
   [(cond ['else body ...]) (begin body ...)]
@@ -401,9 +401,10 @@ none                                 ; no place
   d)) def-fn))` is `(is? fn d)`; a `case` on a family's number is
   `case-is`. A `when` whose test is such a test and more is the form
   around a `when` of the rest, `(when-some (m m) (when (live? m)
-  ...))`, which is three bytes less than the `and`. A walk by
-  `while-some` is a byte less than by `while` where the function has
-  a variable already, and a byte more where its own is the first.
+  ...))`, which is three bytes less than the `and`. A walk is the
+  one that costs: `while-some` and `while-is` set a variable of
+  their own each time round, two bytes that `while` with `sure` in
+  it doesn't have, and four where the function has no other.
 - **To read a module's variable again at each use, with nothing
   kept, say `sure` at each read**: `(when boss ... (foe.x (sure
   boss)) ...)`. It is the code as it was before places, to the byte,
@@ -1053,6 +1054,11 @@ out. What it took, and what that says to whoever writes a shader:
   `begin`, a `let`, a function written out with no `return` in it are
   their code alone, in both languages (756 of the tree's 806 blocks).
   A `for` or a `while` is one loop.
+- **A loop that asks first is an `if` in a `loop`**: `(loop top (if
+  test (then ... (br top))))`, as `while` is written. A block around
+  the loop, left by `(br_if out (not test))`, is three bytes more,
+  two for the block and one that turns the test over. `for` is still
+  that block, with the test said the other way: two bytes a loop.
 
 - **Use the GPU's own functions.** `dot3`, `cross3`, `length3`, `unit3`
   and the `shader-` names are one built-in each in the shader; the
