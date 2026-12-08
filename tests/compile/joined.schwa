@@ -1,0 +1,45 @@
+;;; tests/compile/joined.schwa — data that is placed side by side is one
+;;; piece of the module's data: pieces less than eight bytes apart are
+;;; joined, with the zeros between them that memory has there, since a
+;;; piece by itself costs the module seven bytes to say where it goes.
+;;; A string is a piece, and so is each (data ...). For the compiler in
+;;; schwa to build as the compiler that Chez runs does; and
+;;; tests/joined.mjs holds the module to the three pieces that this
+;;; makes, and to what main reads of them.
+;;;
+;;; What is placed is placed as it is first used, from address 16: a
+;;; string at a multiple of 4, its length and its bytes, and a buffer or
+;;; data at a multiple of 16. The function that is exposed last is gone
+;;; through first, so the order is main's.
+
+(module (tests compile joined))
+
+(const first "one")                     ; 16 to 23
+(const second "second")                 ; 24 to 34: one byte on
+(const third "third")                   ; 36 to 45: two on
+(buffer small 4)                        ; 48 to 52: zeros, and no data
+(const fourth "fourth")                 ; 52 to 62: seven on, the buffer
+                                        ; among them
+(buffer wide 4096)                      ; 64 to 4160: none is joined
+                                        ; across it
+(data primes i32 2 3 5 7)               ; 4160 to 4176: a second piece
+(const fifth "x")                       ; 4176 to 4181: none on
+(data far f64 1.5)                      ; 4192 to 4200: eleven on, and a
+                                        ; third piece
+
+(func (main) -> i32
+  (+ (i32.load first)
+     (* 10 (i32.load second))
+     (* 100 (i32.load third))
+     (* 1000 (+ 1 (i32.load small)))
+     (* 10000 (i32.load8_u offset=4 fourth))
+     (i32.load8_u offset=4095 wide)
+     (* 1000000 (i32.load offset=12 primes))
+     (* 10000000 (i32.load fifth))
+     (i32 (* 2.0 (f64.load far)))))
+
+;; and where each is, for what holds the module to it
+(func (places) -> i32
+  (+ first second third small fourth wide primes fifth far))
+(expose "places" places)
+(expose "main" main)

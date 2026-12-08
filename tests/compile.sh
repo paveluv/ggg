@@ -7,10 +7,12 @@
 # written out, and a let that names a variable again, must be the bytes
 # of the same written by hand (tests/borrowed.mjs); and programs
 # written at random must return what they do with nothing borrowed
-# (tests/borrowing.mjs). So must every program of the tree be, built by
-# both: the apps, the games and the tests, each a module's top file.
-# Then it builds itself: that must be the module that Chez's made of
-# it, and built by itself it must build itself the same again.
+# (tests/borrowing.mjs); and data that is placed side by side must be
+# one piece of the module's (tests/joined.mjs). So must every program
+# of the tree be, built by both: the apps, the games and the tests,
+# each a module's top file. Then it builds itself: that must be the
+# module that Chez's made of it, and built by itself it must build
+# itself the same again.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -43,6 +45,9 @@ echo "the compiler in schwa builds $files files as Chez's does, to the byte"
 # is what its body is, and a variable's other name is the variable
 node tests/borrowed.mjs out/compile-borrowed.wasm
 node tests/borrowing.mjs
+
+# and of two more, their data: what is placed side by side is one piece
+node tests/joined.mjs out/compile-joined.wasm out/compile-shared.wasm
 
 # and every program of the tree: the apps, the games and the tests,
 # which are the files there that begin a module. One that is

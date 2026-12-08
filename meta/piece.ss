@@ -260,7 +260,7 @@
        (for-each (lambda (piece) (line "    " (wat-string piece)))
                  (data-pieces (cdr s)))
        (line "  )"))
-     (reverse new-segments))
+     (joined-segments (reverse new-segments)))
     (line ")")
     ;; it is made: its definitions are at home, its functions in their
     ;; places, and its data gone out

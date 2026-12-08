@@ -663,7 +663,9 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   where it is placed if something uses it. One can be named, `(const
   face "sans-serif")`; joined to others as the module is built, `(str+
   face " bold")`; and written over several lines, a `\` at a line's end
-  carrying it on.
+  carrying it on. Strings and data that are placed side by side are
+  one piece of the module's data: a string costs its bytes and four
+  for its length, and nothing to say where it goes.
 - **Places.** `set!` sets a variable, or stores where a field or a load
   reads: `(set! (ff-bug.x b) 1.0)`, `(set! (i32.load p) 1)`.
 - **Several values.** A function may return several, as WebAssembly's

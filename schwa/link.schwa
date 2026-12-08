@@ -723,6 +723,37 @@
     (set! (instr.args i) value)
     i))
 
+;; The data that was placed, as a module has it: pieces of it that are
+;; less than eight bytes apart are one, with the zeros between them
+;; that memory has there. A piece by itself costs the module seven
+;; bytes to say where it goes, and where the memory is shared an
+;; instruction to put it there and one to let it go; and a string is a
+;; piece. `from` is the first of them that is the module's.
+(var joined (@? (vec segment)) none)
+
+(func (join-segments! [from i32])
+  (let ([all (sure c-segments)]
+        [out ((@ (vec segment)) (vec-new c-who (size-of segment)))]
+        [bytes (text-of c-who)]
+        [end 0])
+    (for (i from (vec-count all))
+      (let ([p (vec-at all i)]
+            [at (segment.at p)])
+        ;; nothing is placed below 16, so the first is no neighbour
+        (unless (<u (- at end) 8)
+          (set! bytes (text-of c-who))
+          (set! (segment.at (vec-push! out)) at)
+          (set! end at))
+        (while (< end at)
+          (text-byte! bytes 0)
+          (inc! end))
+        (text-bytes! bytes ((@ u8) (segment.bytes p)) (segment.size p))
+        (set! end (+ at (segment.size p)))
+        (let ([s (- (vec-end out) 1)])
+          (set! (segment.size s) (text-size bytes))
+          (set! (segment.bytes s) (i32 (text-start bytes))))))
+    (set! joined out)))
+
 ;; Returns the code of the function that fills a shared memory, and then
 ;; calls the module's own start, if it has one.
 ;;
@@ -761,8 +792,8 @@
     (set! (instr.b loop) (i64-u (i32 filling)))
     (set! (instr.body loop) waiting)
     ;; the first fills it: each piece of data to its place
-    (for (i 0 (vec-count (sure c-segments)))
-      (let ([s (vec-at (sure c-segments) i)]
+    (for (i 0 (vec-count (sure joined)))
+      (let ([s (vec-at (sure joined) i)]
             [init (num op-memory.init
                        (i64 (+ (vec-count (sure reached-asides)) i)))]
             [at (num op-i32.const (i64 (segment.at s)))]
@@ -789,7 +820,7 @@
     ;; record of its number, as a definition is
     (set! first whole)
     (set! last whole)
-    (for (i 0 (vec-count (sure c-segments)))
+    (for (i 0 (vec-count (sure joined)))
       (let ([index (mem-alloc c-who 4)])
         (i32.store ((@ i32) index) (+ (vec-count (sure reached-asides)) i))
         (set! (values first last)
@@ -1202,6 +1233,7 @@
     (for (i 0 (vec-count (sure reached-elems)))
       (set! (def.index ((@ def) (vec-i32 (sure reached-elems) i)))
             (+ i (if declared-count 1 0))))
+    (join-segments! 0)
     ;; the function that fills a shared memory is the last of them
     (when shared-pages
       (let ([pages (/u (+ static-top 65535) 65536)]
@@ -1234,8 +1266,7 @@
                 (str-bytes (str-make c-who (str-span says)))))
         (set! (wasm-module.start m) (vec-count (sure reached)))
         (set! (wasm-module.data-count m)
-              (if (vec-count (sure c-segments)) (vec-count (sure c-segments))
-                  -1))))
+              (if (vec-count (sure joined)) (vec-count (sure joined)) -1))))
     (when (and start-fn (= shared-pages 0))
       (set! (wasm-module.start m) (def.index (sure start-fn))))
     ;; a memory that the host gives, and makes of the size that a
@@ -1272,7 +1303,7 @@
     (when (vec-count (sure reached-asides))
       (set! (wasm-module.data-count m)
             (+ (vec-count (sure reached-asides))
-               (vec-count (sure c-segments)))))
+               (vec-count (sure joined)))))
     ;; the tags, the host's first: a tag's type is a function's that
     ;; takes what it carries
     (for (pass 0 2)
@@ -1391,8 +1422,8 @@
         (set! (wasm-data.offset d) none)
         (set! (wasm-data.size d) (asidedef.size a))
         (set! (wasm-data.bytes d) ((@ u8) (asidedef.bytes a)))))
-    (for (i 0 (vec-count (sure c-segments)))
-      (let ([s (vec-at (sure c-segments) i)]
+    (for (i 0 (vec-count (sure joined)))
+      (let ([s (vec-at (sure joined) i)]
             [d (vec-push! (wasm-module.datas m))]
             [at (instr-new c-who op-i32.const)])
         (set! (instr.a at) (i64 (segment.at s)))
@@ -1896,8 +1927,9 @@
         (set! (wasm-data.offset d) none)
         (set! (wasm-data.size d) (asidedef.size a))
         (set! (wasm-data.bytes d) ((@ u8) (asidedef.bytes a)))))
-    (for (i segments-sent (vec-count (sure c-segments)))
-      (let ([s (vec-at (sure c-segments) i)]
+    (join-segments! segments-sent)
+    (for (i 0 (vec-count (sure joined)))
+      (let ([s (vec-at (sure joined) i)]
             [d (vec-push! (wasm-module.datas m))]
             [at (instr-new c-who op-i32.const)])
         (set! (instr.a at) (i64 (segment.at s)))
@@ -1909,7 +1941,7 @@
     (when (vec-count (sure reached-asides))
       (set! (wasm-module.data-count m)
             (+ (vec-count (sure reached-asides))
-               (- (vec-count (sure c-segments)) segments-sent))))
+               (vec-count (sure joined)))))
     (set! piece-defs ((@ (vec i32)) (vec-new c-who 4)))
     (for (i 0 count)
       (vec-push-i32! (sure piece-defs) (i32.load ((@ i32) (+ own (shl i 2))))))

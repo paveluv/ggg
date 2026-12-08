@@ -268,7 +268,9 @@ operands are variables or numbers (section 11).
 
 No collector. Three kinds, cheapest first:
 
-- **Static**: `buffer`, `data`, strings. Free; fixed addresses.
+- **Static**: `buffer`, `data`, strings. Free; fixed addresses. Each
+  is placed as it is first used: a string at a multiple of 4, its
+  length as a u32 and then its bytes; the others at a multiple of 16.
 - **A frame's**: `(frame-alloc n)`: a bump of a pointer, all taken back
   when the next frame begins (`string-of` uses it).
 - **The heap** (`ggg/heap.schwa`): `(heap-alloc n)`, `(heap-free p n)`:
@@ -934,6 +936,16 @@ GPU. Each trick below says whether it was measured.
   records of a power of two bytes with `shl`.
 - **Memory**: static first, then the frame's (a pointer's bump), then
   an arena, then the heap, which has one lock for all threads.
+- **A string costs its bytes and four**, and `data` its bytes: what is
+  placed less than eight bytes after other data is one piece of the
+  module's data with it, with zeros between, so nothing says where
+  each goes. (Each was a piece of its own until 2026-12-07: seven
+  bytes, or about twenty where the memory is shared, an instruction
+  to put it in memory and one to let it go. The compiler's 2,225
+  strings and data are 12 pieces, 11,570 bytes less; the console is
+  38,806 less.) A buffer of fewer than eight bytes between two
+  strings is zeros that the module writes as it starts, which is
+  what a buffer is.
 - **An operand is worked out wherever a macro names it** (`inc!` names
   its place twice); an inline function works each out once.
 - **An inline function's call costs what its body does, where its

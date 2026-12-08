@@ -1401,6 +1401,33 @@
     (set! *segments* (cons (cons at bv) *segments*))
     at))
 
+;; The data that was placed, as a module has it: pieces of it that are
+;; less than eight bytes apart are one, with the zeros between them
+;; that memory has there. A piece by itself costs the module seven
+;; bytes to say where it goes, and where the memory is shared an
+;; instruction to put it there and one to let it go; and a string is a
+;; piece. `segments` is in the order that it was placed.
+(define (joined-segments segments)
+  (define (end s) (+ (car s) (bytevector-length (cdr s))))
+  ;; a run, its last piece first, as one piece
+  (define (joined run)
+    (let* ([at (car (car (last-pair run)))]
+           [bv (make-bytevector (- (end (car run)) at) 0)])
+      (for-each (lambda (s)
+                  (bytevector-copy! (cdr s) 0 bv (- (car s) at)
+                                    (bytevector-length (cdr s))))
+                run)
+      (cons at bv)))
+  (let loop ([rest segments] [run '()] [out '()])
+    (cond
+      [(and (pair? rest) (pair? run) (< (- (caar rest) (end (car run))) 8))
+       (loop (cdr rest) (cons (car rest) run) out)]
+      [else
+       (let ([out (if (pair? run) (cons (joined run) out) out)])
+         (if (pair? rest)
+             (loop (cdr rest) (list (car rest)) out)
+             (reverse out)))])))
+
 ;; A string in memory is its length in bytes, as a u32, then its UTF-8:
 ;; one address is all a function needs to take.
 (define *strings* (make-hashtable string-hash string=?))
@@ -7918,14 +7945,14 @@
                        (loop (cdr fns) (+ at 1 (string-length id))))))))
       (line ")"))
     (if *shared-memory*
-        (print-shared-data port (reverse *segments*))
+        (print-shared-data port (joined-segments (reverse *segments*)))
         (for-each
          (lambda (s)
            (line "  (data (i32.const " (car s) ")")
            (for-each (lambda (piece) (line "    " (wat-string piece)))
                      (data-pieces (cdr s)))
            (line "  )"))
-         (reverse *segments*)))
+         (joined-segments (reverse *segments*))))
     (line ")")))
 
 ;; Where a shared memory says how far it is filled: 0 not yet, 1 being
