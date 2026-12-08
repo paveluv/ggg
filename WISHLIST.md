@@ -376,19 +376,48 @@ Where, as of 2026-12-07: 15 walks by `while-some` in `schwa/` (6 in
 for it (`layout-begins?`, `find-bound`, `find-var`, `row-quiet?`,
 `shade-row!`, `scan!`).
 
-What it costs today: 30 bytes of the compiler in the 13 of them that
-are its own, measured by writing them with `while` in a copy: two a
-walk, four in the two functions that have no other variable. Until
+What it costs today: 47 bytes of the compiler in 20 of its
+functions, measured by building it both ways in a copy: two a walk,
+four in the three functions that have no other variable. Until
 2026-12-07 `while` was a block around its loop, three bytes more than
 these forms' loop, and a walk by them was a byte less for it.
 
-Considered, and not designed: the name borrows the variable, as
-`when-some`'s does, where nothing reads the name after the variable
-is set, the set being the walk's last form. Today a set of what was
-lent gives the borrower a variable of its own, whatever comes after
-(`sets-more!` and `mend-row!` in `schwa/expand.schwa`). What it must
-answer: how "nothing reads it after" is known without following the
-code, and that both compilers know it the same.
+Considered: two designs, each built in a copy of the compiler in
+schwa on 2026-12-07 and weighed there, and neither built in the tree.
+Each costs the compiler more than the walks cost it: the tree has 29,
+and one of the two pays for itself at about a hundred.
+
+- **The walk lends its variable.** A walk is written as it is, and
+  means what it means: `at` is what was found. It has no variable
+  of its own while nothing reads it after `i` is set, and where a
+  form does, `(set! i (instr.next at)) (unlink! at)`, it has one as
+  today. How: the name is known by a read of the variable, as a
+  let's name that borrowed is; and when the branch's code is made it
+  is gone through once in the order that it runs, for a read of the
+  name after a set of the variable, a loop that sets it twice. What
+  is asked is the code, so nothing hangs on the order that forms were
+  expanded in. Weight: 644 bytes, 276 of them the going through; 19
+  of the compiler's 21 walks by these forms are lent, 45 bytes; 599
+  more in all. Not lent: the one that reads the name after it steps
+  (`arena-reset!`), and one of a variable that had itself borrowed,
+  `(let ([i row]) (while-some (at i) ...))`.
+- **The step in the walk's head.** `(while-some (at i (instr.next
+  at)) form ...)`, as a `for` says its own step. `at` is `i`, as
+  `when-some`'s name is a variable's, and `i` is set to the step as
+  the loop goes round. Under it is one new thing: a jump back to a
+  loop sets a variable on its way, `(br top i value)`, and the value
+  is of the type that the variable had where the loop begins. That
+  is why nothing is followed: the jump leaves every form that found
+  the variable to be more. A walk that steps in its middle keeps the
+  head of two and its own variable. Weight: 202 bytes (the jump 128,
+  the loop's variables kept 18, a message 55); 20 of the same 21
+  walks, 47 bytes; 155 more in all. With several variables to a
+  jump, `[i x] [j y]`, it is 366, and 319 more.
+
+Neither changed the time of a build that could be measured. If one is
+built it is the second: a quarter of the bytes, and the walk reads as
+a `for` does. The copies are `out/probe/wh/expand-lending.schwa` and
+`expand-step-one.schwa`, with `prelude-step-one.schwa`.
 
 ## A shader memory's word by its number
 
