@@ -11,14 +11,18 @@
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   const told = () => ggg.sound.told();
   // Asks ten times a second until something has been heard and is
-  // over, and returns the loudest sample of it.
+  // over, and returns the loudest sample of it. An answer of silence
+  // says that it is over only if frames were made since the answer
+  // before: on a busy machine two come with none made between them.
   const heard = async (what) => {
     let most = 0;
+    let made = 0;
     for (let asked = 0; asked < 150; asked++) {
       await wait(100);
-      const { loudest } = await told();
-      if (most > 0 && loudest === 0) return most;
+      const { frames, loudest } = await told();
+      if (most > 0 && loudest === 0 && frames > made) return most;
       most = Math.max(most, loudest);
+      made = frames;
     }
     throw new Error(`${what} was waited for, and ${most ? 'went on' : 'none'}`);
   };
