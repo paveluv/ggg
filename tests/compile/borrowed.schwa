@@ -134,12 +134,11 @@
 (func (counted-by-hand [n i32]) -> i32
   (let ([sum 0]
         [i i32 0])
-    (block out
-      (loop top
-        (br_if out (>= i n))
-        (inc! sum i)
-        (set! i (+ i 1))
-        (br top)))
+    (loop top
+      (if (< i n)
+          (then (inc! sum i)
+                (set! i (+ i 1))
+                (br top))))
     sum))
 
 ;; and to a call that is written out it is the variable that it names
@@ -188,13 +187,12 @@
         [i i32 0]
         [end i32])
     (set! end n)
-    (block out
-      (loop top
-        (br_if out (>= i end))
-        (dec! n)
-        (inc! sum i)
-        (set! i (+ i 1))
-        (br top)))
+    (loop top
+      (if (< i end)
+          (then (dec! n)
+                (inc! sum i)
+                (set! i (+ i 1))
+                (br top))))
     (+ sum n)))
 
 ;; For the two compilers to build alike, and no more.

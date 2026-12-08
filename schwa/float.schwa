@@ -129,12 +129,9 @@
 ;; byte's place from `first` up to `end`, which it does not reach.
 (macro (bytes-to (p first end) body ...)
   (let ([p first])
-    (block out
-      (loop top
-        (br_if out (>= p end))
-        body ...
-        (set! p (+ p 1))
-        (br top)))))
+    (while (< p end)
+      body ...
+      (set! p (+ p 1)))))
 
 ;; Returns the float whose top bit is 2^e, from q, a number of 55 bits
 ;; or more that begins there, and whether anything below q was left

@@ -1055,10 +1055,11 @@ out. What it took, and what that says to whoever writes a shader:
   their code alone, in both languages (756 of the tree's 806 blocks).
   A `for` or a `while` is one loop.
 - **A loop that asks first is an `if` in a `loop`**: `(loop top (if
-  test (then ... (br top))))`, as `while` is written. A block around
-  the loop, left by `(br_if out (not test))`, is three bytes more,
-  two for the block and one that turns the test over. `for` is still
-  that block, with the test said the other way: two bytes a loop.
+  test (then ... (br top))))`, as `while` and `for` are written. A
+  block around the loop, left by `(br_if out (not test))`, is three
+  bytes more, two for the block and one that turns the test over:
+  two where the test is said the other way. Write `while`, not the
+  block: the compiler's own two such loops were eight bytes.
 
 - **Use the GPU's own functions.** `dot3`, `cross3`, `length3`, `unit3`
   and the `shader-` names are one built-in each in the shader; the

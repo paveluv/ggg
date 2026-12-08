@@ -151,15 +151,12 @@
     ;; a whole number, which an i64 holds
     (let ([value i64 0])
       (let ([p digits])
-        (block out
-          (loop top
-            (br_if out (>= p past))
-            (let ([d (i64 (- (^ p) #\0))])
-              (when (>u value (/u (- -1 d) 10))
-                (reader-fail r "a number has too many digits"))
-              (set! value (+ (* value 10) d)))
-            (set! p (+ p 1))
-            (br top))))
+        (while (< p past)
+          (let ([d (i64 (- (^ p) #\0))])
+            (when (>u value (/u (- -1 d) 10))
+              (reader-fail r "a number has too many digits"))
+            (set! value (+ (* value 10) d)))
+          (set! p (+ p 1))))
       (cond
         [(not negative) (form-int fs value)]
         [(>u value #x8000000000000000)

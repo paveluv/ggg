@@ -44,15 +44,16 @@
        (then (for-as i64 (i from to step) body ...))
        (else (for-as i32 (i from to step) body ...)))])
 
+;; It is a loop that goes round from inside an if, as a while is: two
+;; bytes less than a block that the loop leaves by.
 (macro (for-as type (i from to step) body ...)
   (let ([i type from]
         [end type to])
-    (block out
-      (loop top
-        (br_if out (if (< step 0) (<= i end) (>= i end)))
-        body ...
-        (set! i (+ i step))
-        (br top)))))
+    (loop top
+      (if (if (< step 0) (> i end) (< i end))
+          (then body ...
+                (set! i (+ i step))
+                (br top))))))
 
 ;; (forever form ...) runs the forms again and again: a return, or a
 ;; jump to a block around it, is the way out.

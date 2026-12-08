@@ -87,7 +87,7 @@ if (/^var l\d/m.test(color) || !color.includes('let t1 = p0.xy;\n')
   fail(`color's names of one value are not its values:\n${color}`);
 }
 if (/^var l0/m.test(sum) || !sum.includes('var l1: f32;\nvar l2: i32;\n')
-    || !sum.includes('let t1 = l2 >= p0;\n') || !sum.includes('l1 = t3;\n')) {
+    || !sum.includes('let t1 = l2 < p0;\n') || !sum.includes('l1 = t3;\n')) {
   fail(`sum-to's variables are not the two that are set again:\n${sum}`);
 }
 // and several forms that are one value are their code alone: a block
@@ -241,6 +241,19 @@ const cases = [
    `(func inline (down [n i32] [sum f32]) -> f32
       (if n (return_call down (- n 1) (+ sum 0.25)) sum))
     (func (shade) -> f32 (down 3 0.0))${stages}`, 'continue;'],
+  // a loop that asks first, written by hand as a block around a loop
+  // that leaves it, is the one loop: no for or while is that now
+  ['a block that is all one loop is the loop', null,
+   `(func (shade) -> f32
+      (let ([n 0] [sum 0.0])
+        (block out
+          (loop top
+            (br_if out (>= n 3))
+            (set! sum (+ sum 0.25))
+            (inc! n)
+            (br top)))
+        sum))${stages}`,
+   'l1 = 0.0;\nloop {\nlet t1 = l0 >= i32(3);\nif t1 {\nbreak;\n}\n'],
   // a memory of the shader's host is written through a layout's field
   ['a layout\'s field is of a memory that is named', null,
    `(shader-memory far)

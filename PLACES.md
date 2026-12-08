@@ -437,6 +437,14 @@ On the branch `places`, each step a commit that the suite passes.
     and the SPIR-V the same. So a walk by `while-some` is no longer
     a byte less than one by `while` and `sure`, but two more, the
     instruction that sets its name: 30 bytes in the compiler's 13.
+  - **`for` is the same loop**, which was the same block with its
+    test said the other way: 861 bytes of the compiler, two in each
+    of 428 loops, and no function larger. Eight more were in two
+    loops of the compiler's written by hand as that block, which are
+    a `while` now (`bytes-to` in `schwa/float.schwa`, and the
+    reader's of a number's digits). A `for` in a shader is a byte
+    less in WGSL, `<` where `>=` was, and the same size in SPIR-V.
+    The compiler is 308,521 bytes.
   - **What is left**, and why no form stands there, is in
     `WISHLIST.md`, "A place asked where no form that names it
     stands"; and the walks' two bytes in "A walk that lends its
