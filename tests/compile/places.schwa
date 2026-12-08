@@ -160,6 +160,14 @@
       (set! n (node.next at)))
     total))
 
+;; and with the step in the walk's head, where the name is the variable
+;; itself: the step is set on the way back, to where it may be none
+(func (stepped [n (@? node)]) -> i32
+  (let ([total 0])
+    (while-some (at n (node.next at))
+      (set! total (+ total (node.value n))))
+    total))
+
 (func (fallen) -> never
   (unreachable))
 
@@ -177,7 +185,8 @@
        (if-some (s (find 8)) (then 100) (else 30))
        (shot.on (some-or (find 2) (fallen)))
        (- (some-or (find 9) third-bolt) bolts)
-       (walked ((@ node) room)))))
+       (walked ((@ node) room))
+       (- (stepped ((@ node) room)) (walked ((@ node) room))))))
 
 ;; where the place that is tested is a variable, the name is that
 ;; variable and nothing is copied: the variable is a place by its own

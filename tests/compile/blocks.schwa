@@ -17,6 +17,18 @@
         (br again)))
     n))
 
+;; a jump back to a loop sets a variable on the way: the loop's own,
+;; whatever a let inside has named so, and of two loops the one named
+(func (count-back [to i32]) -> i32
+  (let ([n 0] [x f32 0.0])
+    (loop out
+      (loop again
+        (when (< n to)
+          (let ([n (* n 2)])
+            (when (and (bit-and n 2) (< x 1.0)) (br out x (+ x 1.0)))
+            (br again n (+ (shr n 1) 1))))))
+    (+ n (i32 x))))
+
 ;; a block's value is what a jump to it carries
 (func (first-over [limit i32]) -> i32
   (let ([i 0])
@@ -235,7 +247,8 @@
 (macro (expose-all name ...)
   (expose "<name>" name) ...)
 
-(expose-all count-up first-over pick plain known table table-carry early
+(expose-all count-up count-back first-over pick plain known table
+            table-carry early
             store-once! checked or-spin far far-store! kept near
             near-store! named chosen only-else sum-to sum-for sum-wide
             grid find-zero leaving halves which-types fill! unrolled-sum)

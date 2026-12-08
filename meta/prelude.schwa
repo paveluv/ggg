@@ -97,17 +97,30 @@
 (macro (when-some (name place) body ...)
   (if-some (name place) (then body ...)))
 
-;; (while-some (name place) form ...) runs the forms again and again
-;; for as long as the place, worked out each time round, is one: a
-;; list's walk, where a form sets what the place is read from. So
-;; `name` is a variable of its own here, which holds what was found
-;; while the forms set the other: the begin is what keeps it from being
-;; the variable that the place is read from.
-(macro (while-some (name place) body ...)
-  (loop top
-    (if-some (name (begin place))
-      (then body ...
-            (br top)))))
+;; (while-some (name variable step) form ...) is a list's walk: the
+;; forms are run for as long as the variable is a place, with `name`
+;; for it, and the variable is then set to the step, which names what
+;; comes after. `name` is the variable, as when-some's is, so the walk
+;; costs what its test and its step do. The step rides the jump back,
+;; which is where the variable may be none again.
+;;
+;; (while-some (name place) form ...) is for any other place, worked
+;; out each time round, and for a walk that steps in its middle: a form
+;; sets what the place is read from. So `name` is a variable of its own
+;; there, which holds what was found while the forms set the other: the
+;; begin is what keeps it from being the variable that the place is
+;; read from.
+(macro while-some
+  [(while-some (name place) body ...)
+   (loop top
+     (if-some (name (begin place))
+       (then body ...
+             (br top))))]
+  [(while-some (name var step) body ...)
+   (loop top
+     (if-some (name var)
+       (then body ...
+             (br top var step))))])
 
 ;; (some-or place other) is the place if it is one, and failing that
 ;; what `other` gives: another place, or what never returns.
@@ -125,15 +138,23 @@
 (macro (when-is (name kind place) body ...)
   (if-is (name kind place) (then body ...)))
 
-;; (while-is (name kind place) form ...) runs the forms again and again
-;; for as long as the place, worked out each time round, is of the
-;; kind: a list's walk, where a form sets what the place is read from.
-;; `name` is a variable of its own here, as while-some's is.
-(macro (while-is (name kind place) body ...)
-  (loop top
-    (if-is (name kind (begin place))
-      (then body ...
-            (br top)))))
+;; (while-is (name kind variable step) form ...) is a list's walk for
+;; as long as the variable is of the kind, as while-some's is for as
+;; long as it is a place: `name` is the variable, and the step rides
+;; the jump back. (while-is (name kind place) form ...) is for any
+;; other place and for a walk that steps in its middle, with `name` a
+;; variable of its own.
+(macro while-is
+  [(while-is (name kind place) body ...)
+   (loop top
+     (if-is (name kind (begin place))
+       (then body ...
+             (br top))))]
+  [(while-is (name kind var step) body ...)
+   (loop top
+     (if-is (name kind var)
+       (then body ...
+             (br top var step))))])
 
 ;; (each (name first count) form ...) runs the forms with `name` for
 ;; each of `count` things in turn, from the place `first` on.

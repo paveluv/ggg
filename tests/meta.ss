@@ -704,8 +704,16 @@
 (check-body "a block with a value is not left with none" "carries nothing"
   'f32
   '(block out (br_if out n) x))
-(check-body "a jump back to a loop carries nothing" "back to the loop" #f
+(check-body "a jump back to a loop carries nothing" "to a loop it is" #f
   '(loop top (br top 1)))
+(check-body "nor does a br_if back to one" "back to the loop" #f
+  '(loop top (br_if top 1 n)))
+(check-body "a jump back to a loop sets a variable from before it" #f #f
+  '(loop top (when n (br top n (- n 1)))))
+(check-body "and no variable from inside it" "to a loop it is" #f
+  '(loop top (let ([i n]) (br top i 0))))
+(check-body "what it sets takes the variable's type" "x wants f32" #f
+  '(loop top (br top x n)))
 (check-body "the blocks of a br_table want the same" "carries nothing" #f
   '(drop (block a (block b (br_if b n) (br_table a b 1 n)) 5)))
 (check-body "a loop that nothing leaves needs no value after it" #f 'f32

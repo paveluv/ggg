@@ -6,7 +6,8 @@
 ;;; copied as it was: the body sets its parameter, a later operand sets
 ;;; the variable, two parameters would have one variable, or the number
 ;;; is fewer bytes in a variable. And [b a] in a let makes no variable
-;;; while neither is set.
+;;; while neither is set. Nor does a list's walk with its step in its
+;;; head, whose name is the variable that it walks by.
 ;;;
 ;;; Each function here that calls, or names a variable again, is beside
 ;;; one named for it, -by-hand, which says the same without, and the two
@@ -331,6 +332,62 @@
             (+ (cell.value m) (if (= m at) 100 0)))
       (else 0))))
 
+;; a list's walk with its step in its head: the name is the variable
+;; itself, and the step rides the jump back, to where the variable may
+;; be none again. It is the bytes of the walk by `while`, which says
+;; `sure` at each use
+(func (cells-sum [at (@? cell)]) -> i32
+  (let ([sum 0])
+    (while-some (c at (cell.next c))
+      (inc! sum (cell.value c)))
+    sum))
+
+(func (cells-sum-by-hand [at (@? cell)]) -> i32
+  (let ([sum 0])
+    (while at
+      (inc! sum (cell.value (sure at)))
+      (set! at (cell.next (sure at))))
+    sum))
+
+;; and the walk of a family's kind, which ends at what is of another
+(consts 1 kind-link kind-end)
+(layout item [kind i32])
+(layout link (sub item) [weight i32] [next (@? item)])
+(layout tail (sub item))
+(sum-layout (item i) (item.kind i) [kind-link link] [kind-end tail])
+
+(func (links-weight [at (@? item)]) -> i32
+  (let ([sum 0])
+    (while-is (l link at (link.next l))
+      (inc! sum (link.weight l)))
+    sum))
+
+(func (links-weight-by-hand [at (@? item)]) -> i32
+  (let ([sum 0])
+    (while (is? link at)
+      (inc! sum (link.weight (sure-is link at)))
+      (set! at (link.next (sure-is link at))))
+    sum))
+
+;; the jump that the walks are made of, by itself: back to a loop's
+;; start with a variable set on the way
+(func (counted-back [n i32]) -> i32
+  (let ([i 0] [sum 0])
+    (loop top
+      (when (< i n)
+        (inc! sum i)
+        (br top i (+ i 1))))
+    sum))
+
+(func (counted-back-by-hand [n i32]) -> i32
+  (let ([i 0] [sum 0])
+    (loop top
+      (when (< i n)
+        (inc! sum i)
+        (set! i (+ i 1))
+        (br top)))
+    sum))
+
 (expose "end-of" end-of)
 (expose "end-of-by-hand" end-of-by-hand)
 (expose "tripled" tripled)
@@ -361,6 +418,12 @@
 (expose "renamed-of-set-by-hand" renamed-of-set-by-hand)
 (expose "counted-down" counted-down)
 (expose "counted-down-by-hand" counted-down-by-hand)
+(expose "cells-sum" cells-sum)
+(expose "cells-sum-by-hand" cells-sum-by-hand)
+(expose "links-weight" links-weight)
+(expose "links-weight-by-hand" links-weight-by-hand)
+(expose "counted-back" counted-back)
+(expose "counted-back-by-hand" counted-back-by-hand)
 (expose "names" names)
 (expose "rebound" rebound)
 (expose "given" given)

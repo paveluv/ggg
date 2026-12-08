@@ -229,15 +229,13 @@
 ;; Returns how many forms a list holds.
 (func (form-length [f (@? form)]) -> i32
   (let ([n 0])
-    (while-is (p form-pair f)
-      (inc! n)
-      (set! f (form-pair.cdr p)))
+    (while-is (p form-pair f (form-pair.cdr p))
+      (inc! n))
     n))
 
 ;; Whether a form is a list: pairs that end in the empty list.
 (func (form-list? [f (@? form)]) -> i32
-  (while-is (p form-pair f)
-    (set! f (form-pair.cdr p)))
+  (while-is (p form-pair f (form-pair.cdr p)))
   (= f none))
 
 ;; Returns a form as its user would have written it: every identifier
@@ -248,14 +246,13 @@
     [(_ form-pair)
      (let ([first (@? form-pair) none]
            [last (@? form-pair) none])
-       (while-is (pair form-pair f)
+       (while-is (pair form-pair f (form-pair.cdr pair))
          (let ([p (form-cons fs (form-plain fs (form-pair.car pair)) none
                              (form-pair.line pair))])
            (if-some (l last)
              (then (set! (form-pair.cdr l) p))
              (else (set! first p)))
-           (set! last p))
-         (set! f (form-pair.cdr pair)))
+           (set! last p)))
        ;; it was a pair, so there is a last
        (when f
          (set! (form-pair.cdr (sure last)) (form-plain fs f)))
@@ -296,10 +293,9 @@
      (text-byte! out #\()
      (form-dump! fs out (form-pair.car p))
      (let ([rest (form-pair.cdr p)])
-       (while-is (more form-pair rest)
+       (while-is (more form-pair rest (form-pair.cdr more))
          (text-byte! out 32)
-         (form-dump! fs out (form-pair.car more))
-         (set! rest (form-pair.cdr more)))
+         (form-dump! fs out (form-pair.car more)))
        (when rest
          (text-str! out " . ")
          (form-dump! fs out rest)))
@@ -347,10 +343,9 @@
      (text-byte! out #\()
      (form-write! fs out (form-pair.car p))
      (let ([rest (form-pair.cdr p)])
-       (while-is (more form-pair rest)
+       (while-is (more form-pair rest (form-pair.cdr more))
          (text-byte! out 32)
-         (form-write! fs out (form-pair.car more))
-         (set! rest (form-pair.cdr more)))
+         (form-write! fs out (form-pair.car more)))
        (when rest
          (text-str! out " . ")
          (form-write! fs out rest)))

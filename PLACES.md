@@ -430,6 +430,8 @@ On the branch `places`, each step a commit that the suite passes.
   - **Six walks were left by hand**, with `while` and `sure`. In a
     function with no variable of its own, the one that `while-some`
     keeps what it found in was a byte more than its loop was less.
+    They are walks by the form since its step went into its head,
+    below.
   - **`while` is that loop now**, an `if` in a `loop`: the pass
     showed that it was a block around one, three bytes more. It is
     351 bytes of the compiler, three in each of 117 loops, and no
@@ -445,10 +447,37 @@ On the branch `places`, each step a commit that the suite passes.
     reader's of a number's digits). A `for` in a shader is a byte
     less in WGSL, `<` where `>=` was, and the same size in SPIR-V.
     The compiler is 308,521 bytes.
+  - **A walk has its step in its head** (2026-12-07, 9): `(while-some
+    (at i (instr.next at)) ...)`, and `while-is` the same. The tree's
+    walks are written so: 22 that had a variable of their own, and 7
+    by hand with `while` and `sure`, whose 13 `sure`s are gone. One
+    keeps the head with no step, `arena-reset!`, which gives back the
+    chunk that it stands on after it has stepped off it.
+    - **It is the loop by hand**: `tests/borrowed.mjs` holds a walk
+      by each form, and the jump by itself, to the bytes of the same
+      with `while`, `sure` and `set!`. The 7 that were by hand are
+      the bytes they were; the 22 are two bytes less each, and four
+      where the function has no other variable.
+    - **What it cost.** The jump is 216 bytes of the compiler: 132
+      in `ex-br`, 18 for a block to keep the variables that it
+      begins with, and 66 for the words of its refusal. The 20 walks
+      that are in the compiler are 47 less. So the compiler is 169
+      bytes more, 308,690; `out/repl.wasm` the same 169; the console
+      183; and every other app 4 or 5 less, the heap's two walks.
+      The time of a build is what it was.
+    - **Weighed beside it**, in a copy, and not built: the walk as
+      it was written, with its name lent the variable while no form
+      reads it after the variable is set. It needs the branch's code
+      gone through for such a read: 644 bytes, three times this. And
+      several variables to a jump, `[i x] [j y]`: 366.
+    - **Left out**: a check that the name still names the loop's
+      variable at the jump. Inside `(let ([i ...]) ...)` in the
+      loop, `(br top i v)` works `v` out by the names there and sets
+      the `i` from before the loop. It was 34 bytes, and no type
+      hangs on it.
   - **What is left**, and why no form stands there, is in
     `WISHLIST.md`, "A place asked where no form that names it
-    stands"; and the walks' two bytes in "A walk that lends its
-    variable".
+    stands".
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -1174,9 +1203,8 @@ does today:
   (then (def.kind d))
   (else 0))
 
-(while-some (a args)                    ; a list's walk
-  (use (node.value a))
-  (set! args (node.next a)))
+(while-some (a args (node.next a))      ; a list's walk: a is args,
+  (use (node.value a)))                 ; set to the step on the way back
 
 (some-or (find-def name)                ; the place, or else what is
          (oops "not defined"))          ; said: here, what never returns
@@ -1196,8 +1224,27 @@ run) ...)` copies nothing: `r` is `run` in the body, and `run` is an
 a place and not none, and what sets one sets the other. Of a place
 that is anything else, a field or a call, the name is a new variable,
 set by the instruction that leaves the place for the test.
-`while-some` always has a variable of its own: its forms set what the
-place is read from, while the name is still what was found.
+
+**A walk says its step in its head.** `(while-some (a args (node.next
+a)) ...)` is a list's walk, as a `for` says its own step: `a` is
+`args`, as `when-some`'s name is a variable's, an `(@ node)` in the
+body that nothing there sets to none; and the step, which may be none,
+is what `args` is set to on the way back to the test. It is the loop
+written by hand with `while` and `sure`, to the byte. With no step,
+`(while-some (a (next-arg)) ...)`, the place is read each time round
+and the name is a variable of its own: for a place that is no
+variable, and for a walk that steps in its middle, whose forms set
+what the place is read from while the name is still what was found.
+`while-is` (7) has the same two heads.
+
+Under the step is one thing of the compiler's own: **a jump back to a
+loop sets a variable on its way**, `(br top args (node.next a))`. The
+variable is the one that the name is where the loop begins, one of
+the function's from before it; and the value is of the type that the
+variable had there, whatever a form between has found it to be. That
+is why nothing is followed to keep it sound: the jump leaves every
+form that found the variable to be more, and comes to where it is
+tested again. `set!` there takes no `(@? node)`, and stays so.
 
 Found by measuring, as the first strict library was begun: the four
 were macros that copied the place twice, to a variable of their own

@@ -63,7 +63,7 @@
 
 ;; Whether a row of code calls a function, as against taking its value.
 (func (calls? [i (@? instr)] [f (@ def)]) -> i32
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (when (and (one-of (instr.op at) op-call op-return_call)
                (= (i32 (instr.a at)) (i32 f)))
       (return 1))
@@ -75,8 +75,7 @@
        (when (or (calls? (instr.body at) f)
                  (calls? ((@? instr) (instr.other at)) f))
          (return 1))]
-      [else (nop)])
-    (set! i (instr.next at)))
+      [else (nop)]))
   0)
 
 ;; Expands a function for the module, and returns whether it is
@@ -371,7 +370,7 @@
 ;; operands first, so that the types come in the order the code names
 ;; them.
 (func (link-row! [m (@ wasm-module)] [i (@? instr)])
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (link-row! m (instr.args at))
     (case (instr-shape (instr.op at))
       [(shape-block shape-try)
@@ -440,8 +439,7 @@
        (set! (instr.other at)
              (i32
               (written-types (instr.other at) (instr.count at))))]
-      [else (nop)])
-    (set! i (instr.next at))))
+      [else (nop)])))
 
 ;; Returns what a table says of its size as the module has it: whether
 ;; it has a most, and whether its places are numbered by i64s.
@@ -487,15 +485,14 @@
 ;; the module is: the globals, the functions and the types that its
 ;; instructions name, each before its operands.
 (func (reach-made! [i (@? instr)])
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (case (instr.op at)
       [(op-global.get op-ref.func op-struct.new op-struct.new_default
         op-array.new op-array.new_default op-array.new_fixed)
        (reach! ((@ def) (i32 (instr.a at))))]
       [(op-ref.null) (reach-type! (i32 (instr.a at)))]
       [else (nop)])
-    (reach-made! (instr.args at))
-    (set! i (instr.next at))))
+    (reach-made! (instr.args at))))
 
 ;; Writes a row of functions as the numbers they have in the module.
 (func (function-numbers [fns (@ i32)] [n i32]) -> (@ i32)
@@ -873,7 +870,7 @@
 
 ;; Whether a row of code calls a function as a value.
 (func (calls-a-value? [i (@? instr)]) -> i32
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (when (one-of (instr.op at) op-call_indirect op-return_call_indirect
                   op-call_ref op-return_call_ref)
       (return 1))
@@ -885,8 +882,7 @@
        (when (or (calls-a-value? (instr.body at))
                  (calls-a-value? ((@? instr) (instr.other at))))
          (return 1))]
-      [else (nop)])
-    (set! i (instr.next at)))
+      [else (nop)]))
   0)
 
 ;; Has the functions of a row that calls may come back round to look as
@@ -1453,7 +1449,7 @@
 ;; all but its calls of itself: `i` is a row of its code. A function
 ;; that is called so has its place before its operands are looked at.
 (func (bind-late! [f (@ fn)] [i (@? instr)])
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (when (one-of (instr.op at) op-call op-return_call)
       (let ([g ((@ fn) (i32 (instr.a at)))])
         (when (and (late? g) (!= g f))
@@ -1484,8 +1480,7 @@
       [(shape-if)
        (bind-late! f (instr.body at))
        (bind-late! f ((@? instr) (instr.other at)))]
-      [else (nop)])
-    (set! i (instr.next at))))
+      [else (nop)])))
 
 ;; Notes the definitions that a type is a reference to.
 (func (look-type! [t i32])
@@ -1524,7 +1519,7 @@
 ;; Notes what a row of code names, as the code is written: what an
 ;; instruction names itself, then its operands, then what is inside it.
 (func (look-row! [i (@? instr)])
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (let ([a ((@? def) (i32 (instr.a at)))]
           [b ((@? def) (i32 (instr.b at)))])
       (case (instr-shape (instr.op at))
@@ -1573,8 +1568,7 @@
       [(shape-if)
        (look-row! (instr.body at))
        (look-row! ((@? instr) (instr.other at)))]
-      [else (nop)])
-    (set! i (instr.next at))))
+      [else (nop)])))
 
 ;; Whether a definition is one of a row of them.
 (func (among? [defs i32] [count i32] [d i32]) -> i32

@@ -193,6 +193,7 @@ traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
 (while test ...) (forever ...)
 (for (i 0 n) ...) (for (i n 0 -1) ...)         ; i32, or i64 if an end is
 (block out ... (br out) ... (br_if out test))  ; WAT's, labels checked
+(loop top ... (br top i (+ i 1)))              ; back, with i set so
 (return x) (return_call f x)                   ; a tail call
 (one-of x 1 4 5)                               ; x worked out once
 (select a b test)                              ; both worked out, no jump
@@ -347,7 +348,9 @@ place holds, C's `*p`: read by the instruction that its type says.
 none                                 ; no place
 (when-some (s (find i)) ...)         ; s is an (@ shot) in the body
 (if-some (s m) (then ...) (else ...))
-(while-some (at n) ... (set! n (node.next at)))   ; a list's walk
+(while-some (at n (node.next at)) ...)   ; a list's walk: at is n,
+                                     ; set to the step on the way back
+(while-some (job (next-job)) ...)    ; any other place, read each time
 (some-or m other)                    ; m if it is one, and else other
 (sure m)                             ; said to be one: nothing looked at
 (each (s shots 128) ...)             ; s is each of 128 shots in turn
@@ -359,7 +362,7 @@ none                                 ; no place
   [def-fn fn] [def-global gvar])     ; number of it says which
 (if-is (f fn d) (then ...) (else ...))   ; f is an (@ fn) in the then
 (when-is (f fn d) ...)
-(while-is (p pair l) ... (set! l (pair.cdr p)))   ; a list's walk
+(while-is (p pair l (pair.cdr p)) ...)   ; a list's walk, the same
 (case-is d [(f fn) ...] [(g gvar) ...])  ; a jump by the number
 (is? fn d)                           ; the test alone
 (sure-is fn d)                       ; said to be one: nothing looked at
@@ -391,9 +394,20 @@ none                                 ; no place
   else `s` is a new variable, set as it is tested: so of a module's
   own, `(var boss (@? foe) none)`, which a call in the body may set.
   That is one instruction more than testing it, and the body reads
-  the function's variable, not the module's again. `while-some` has a
-  variable of its own always. Write them, and keep `sure` for what no
-  test shows.
+  the function's variable, not the module's again. Write them, and
+  keep `sure` for what no test shows.
+- **A list's walk says its step in its head**, as a `for` does:
+  `(while-some (at n (node.next at)) ...)`, and `(while-is (p pair l
+  (pair.cdr p)) ...)`. `at` is `n`, an `(@ node)` in the body by
+  either name, which nothing there sets to what may be none; and the
+  step, which may be, is what `n` is set to on the way back to the
+  test. It is the bytes of `(while n ... (set! n (node.next (sure
+  n))))`. The variable is the function's, from before the walk. With
+  no step, `(while-some (at place) ...)`, the place is read each time
+  round and the name is a variable of its own, two bytes more, and
+  four where the function has no other: for a place that is no
+  variable, and for a walk that steps in its middle, `(set! n
+  (node.next at)) (free! at)`.
 - **Ask by the form, not by hand and then `sure`.** Of a function's
   variable each of these is the same bytes as the test written out,
   and the compiler then checks the reads: `(when m ...)` with `(sure
@@ -401,10 +415,8 @@ none                                 ; no place
   d)) def-fn))` is `(is? fn d)`; a `case` on a family's number is
   `case-is`. A `when` whose test is such a test and more is the form
   around a `when` of the rest, `(when-some (m m) (when (live? m)
-  ...))`, which is three bytes less than the `and`. A walk is the
-  one that costs: `while-some` and `while-is` set a variable of
-  their own each time round, two bytes that `while` with `sure` in
-  it doesn't have, and four where the function has no other.
+  ...))`, which is three bytes less than the `and`. A list's walk
+  by `while` and `sure` is `while-some` with its step in its head.
 - **To read a module's variable again at each use, with nothing
   kept, say `sure` at each read**: `(when boss ... (foe.x (sure
   boss)) ...)`. It is the code as it was before places, to the byte,
@@ -436,8 +448,8 @@ none                                 ; no place
     `when-is` and `while-is` take an `(@? def)` too, and none is not
     of the kind: one test of the place, and then the number's, as
     `(and d (= (def.kind d) def-fn))` is by hand. So a list that ends
-    in none is walked by `(while-is (p pair l) ...)`. A `case-is` of
-    such a place has an `else`, which none goes to.
+    in none is walked by `(while-is (p pair l (pair.cdr p)) ...)`. A
+    `case-is` of such a place has an `else`, which none goes to.
   - `((@ fn) d)` is refused: say `(sure-is fn d)`. So are `(is? fn
     x)` of an `(@ fn)`, which is one always, and of an `(@ gvar)`,
     which never is; and `(+ d 1)` of a family whose kinds are bigger
@@ -1060,6 +1072,14 @@ out. What it took, and what that says to whoever writes a shader:
   bytes more, two for the block and one that turns the test over:
   two where the test is said the other way. Write `while`, not the
   block: the compiler's own two such loops were eight bytes.
+- **A jump back to a loop's start sets a variable on the way**: `(br
+  top n (node.next at))` is `(set! n (node.next at))` and `(br top)`,
+  the same bytes. What it is for: the value is of the type that `n`
+  had where the loop begins, though a form around the jump has found
+  `n` to be a place, where `set!` takes no `(@? node)`. The variable
+  is one of the function's from before the loop, by its name there,
+  and one to a jump. `br_if` and `br_table` back to a loop set none.
+  The walks with a step are made of it.
 
 - **Use the GPU's own functions.** `dot3`, `cross3`, `length3`, `unit3`
   and the `shader-` names are one built-in each in the shader; the

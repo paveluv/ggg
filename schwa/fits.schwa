@@ -113,10 +113,9 @@
 ;; compiler puts in a loop of a module that can be stopped is none of
 ;; what the function does, and is passed by: a shader has no such look.
 (func (scan! [causes (@ (vec cause))] [i (@? instr)])
-  (while i
-    (unless (= (instr.type (sure i)) -1)
-      (scan-one! causes (sure i)))
-    (set! i (instr.next (sure i)))))
+  (while-some (at i (instr.next at))
+    (unless (= (instr.type at) -1)
+      (scan-one! causes at))))
 
 ;; Returns what a function is fit for, and keeps why. It is read once,
 ;; and again when its code is made again; and it is read of code that

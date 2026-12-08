@@ -570,6 +570,108 @@
          (else 0))
        (node.value (some-or (node.next nodes) (stop)))
        (node.value (some-or (node.next nodes) nodes)))))
+;; a walk with its step in its head, and the jump that it is made of
+;;; strict: a walk with its step in its head is taken
+(layout node [value i32] [next (@? node)])
+(func (f [n (@? node)]) -> i32
+  (let ([sum 0])
+    (while-some (at n (node.next at))
+      (set! sum (+ sum (node.value at) (node.value n))))
+    (if n 1 sum)))
+;;; strict: the variable of a walk set in its body to what may be none
+(layout node [value i32] [next (@? node)])
+(func (f [n (@? node)]) -> i32
+  (let ([sum 0])
+    (while-some (at n (node.next at))
+      (set! sum (+ sum (node.value at)))
+      (set! n (node.next at)))
+    sum))
+;;; strict: a walk's step that is no place of the walk's
+(layout node [value i32] [next (@? node)])
+(layout shot [on i32])
+(func (f [n (@? node)] [s (@ shot)]) -> i32
+  (let ([sum 0])
+    (while-some (at n s)
+      (set! sum (+ sum (node.value at))))
+    sum))
+;;; strict: a walk with a step, of what is no variable
+(layout node [value i32] [next (@? node)])
+(func (f [n (@ node)]) -> i32
+  (let ([sum 0])
+    (while-some (at (node.next n) (node.next at))
+      (set! sum (+ sum (node.value at))))
+    sum))
+;;; strict: a walk with a step, of a variable of the module's
+(layout node [value i32] [next (@? node)])
+(var first (@? node) none)
+(func (f) -> i32
+  (let ([sum 0])
+    (while-some (at first (node.next at))
+      (set! sum (+ sum (node.value at))))
+    sum))
+;;; strict: a walk of a kind with its step in its head is taken
+(consts 1 kind-pair kind-leaf)
+(layout form [kind i32])
+(layout pair (sub form) [car (@? form)] [cdr (@? form)])
+(layout leaf (sub form) [value i32])
+(sum-layout (form f) (form.kind f) [kind-pair pair] [kind-leaf leaf])
+(func (f [l (@? form)]) -> i32
+  (let ([n 0])
+    (while-is (p pair l (pair.cdr p))
+      (when (pair.car l) (set! n (+ n 1))))
+    n))
+;;; strict: the variable of a walk of a kind set to another in its body
+(consts 1 kind-pair kind-leaf)
+(layout form [kind i32])
+(layout pair (sub form) [car (@? form)] [cdr (@? form)])
+(layout leaf (sub form) [value i32])
+(sum-layout (form f) (form.kind f) [kind-pair pair] [kind-leaf leaf])
+(func (f [l (@? form)]) -> i32
+  (let ([n 0])
+    (while-is (p pair l (pair.cdr p))
+      (set! l (pair.cdr p))
+      (set! n (+ n 1)))
+    n))
+;;; strict: a jump back to a loop inside the form that found the place
+(layout node [value i32] [next (@? node)])
+(func (f [n (@? node)]) -> i32
+  (let ([sum 0])
+    (when-some (at n)
+      (loop top
+        (set! sum (+ sum (node.value at)))
+        (when (< sum 9) (br top n (node.next at)))))
+    sum))
+;;; a jump back to a loop that carries a value
+(func (f) -> i32
+  (loop top (br top 1)))
+;;; a jump back to a loop that sets a variable from inside it
+(func (f) -> i32
+  (loop top
+    (let ([i 0])
+      (br top i (+ i 1)))))
+;;; a jump back to a loop that sets two variables
+(func (f [i i32] [j i32]) -> i32
+  (loop top (br top i 1 j 2)))
+;;; a jump back to a loop that sets a variable to another type
+(func (f [x f32] [n i64]) -> i32
+  (loop top (br top x n)))
+;;; a jump back to a loop that sets a constant
+(const nine 9)
+(func (f) -> i32
+  (loop top (br top nine 1)))
+;;; br_if back to a loop sets nothing
+(func (f [i i32]) -> i32
+  (loop top (br_if top i (+ i 1) (< i 9)))
+  i)
+;;; a jump back to a loop that sets a variable is taken
+(func (f [n i32]) -> i32
+  (let ([i 0] [x f32 0.0])
+    (loop top
+      (when (< i n)
+        (let ([i (+ i 1)])
+          (when (< x 1.0) (br top x 2))
+          (br top i i))))
+    i))
 ;; and fields of several things
 ;;; a field of fewer than none
 (layout hawk [at f32])

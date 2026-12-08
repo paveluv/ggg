@@ -1,5 +1,6 @@
 // tests/borrowed.mjs - holds a call that is written out to what its
-// body costs, and a let's variable that is another's name to nothing
+// body costs, and a let's variable that is another's name to nothing,
+// and so the name of a walk with its step in its head
 // (tests/compile.sh runs this, of the module that both compilers made
 // of tests/compile/borrowed.schwa):
 //
@@ -82,5 +83,6 @@ if (found !== wanted) fail(`end-of is ${found}, and not ${wanted}`);
 
 console.log(`a call that is written out costs what its body does, where ` +
             `its operands are variables or numbers, and a let's variable ` +
-            `that is another's name costs nothing: ${pairs} functions are ` +
-            `the bytes of the same by hand, those that must copy among them`);
+            `that is another's name costs nothing, nor does a walk's ` +
+            `with its step in its head: ${pairs} functions are the bytes ` +
+            `of the same by hand, those that must copy among them`);

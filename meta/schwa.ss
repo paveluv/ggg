@@ -2673,7 +2673,7 @@
                               (make-expn name (fn-body-lib f) #f *serial*
                                          (make-eq-hashtable) '() '())))]
            [want (and (valued? result) result)]
-           [l (make-label key (label-id key) #f want #f)]
+           [l (make-label key (label-id key) #f want #f '())]
            [again (vector names #f borrowed)]
            [body (fluid-let ([*inlining* (cons f *inlining*)]
                              [*own-forms* (or *own-forms* *cur-forms*)]
@@ -2774,7 +2774,7 @@
                              (make-expn name (fn-body-lib f) #f *serial*
                                         (make-eq-hashtable) '() '()))])
         (vector-set! again 1
-                     (make-label key (label-id key) #t #f 'void))))
+                     (make-label key (label-id key) #t #f 'void '()))))
     (make-node
      ;; the last operand is the first to be taken off
      `(%seq ,@given
@@ -3277,8 +3277,9 @@
           wat                   ; its name in the WAT
           loop?                 ; whether a jump to it goes back to its start
           hint                  ; the type that the block's place wants
-          (mutable type)))      ; what a jump to it carries: void, or a
+          (mutable type)        ; what a jump to it carries: void, or a
                                 ; type, or #f while nothing jumps to it
+          vars))                ; the variables where it begins
 
 (define *labels* '())                   ; innermost first
 
@@ -3383,7 +3384,7 @@
   (let* ([loop? (eq? kind 'loop)]
          [l (and key
                  (make-label key (label-id key) loop? hint
-                             (and loop? 'void)))]
+                             (and loop? 'void) vars))]
          [head (if l (list kind (label-wat l)) (list kind))]
          [body (fluid-let ([*labels* (if l (cons l *labels*) *labels*)])
                  (materialize (ex-body forms vars hint) hint))]
@@ -3413,13 +3414,32 @@
 (define-special (loop form vars hint) (ex-block form vars hint))
 
 ;; (br label value ...) leaves the block, carrying the values to it.
+;; (br loop variable value) goes back to a loop's start with a variable
+;; set on the way: the one that the name is where the loop begins. The
+;; value is of the type that the variable had there, whatever a form
+;; between has found it to be: the jump leaves every such form. A
+;; list's walk steps so, whose variable is a place in its body and may
+;; be none where it begins.
 (define-special (br form vars hint)
   (unless (pair? (cdr form))
     (schwa-error "br: it is (br label value ...)"))
-  (let ([l (find-label (cadr form) 'br)])
-    (make-node `(br ,(label-wat l)
-                    ,@(jump-values (list l) (cddr form) vars 'br))
-               'never)))
+  (let ([l (find-label (cadr form) 'br)]
+        [rest (cddr form)])
+    (if (and (label-loop? l) (pair? rest))
+        (let* ([name (car rest)]
+               [b (and (id? name) (assq name (label-vars l)))])
+          (unless (and (= (length rest) 2) b)
+            (schwa-error
+             "br: to a loop it is (br loop v value), v from before it"))
+          (make-node
+           `(%seq (local.set ,(set-of! (cadr b))
+                             ,(co (ex (cadr rest) vars (cddr b)) (cddr b)
+                                  (id-name name)))
+                  (br ,(label-wat l)))
+           'never))
+        (make-node `(br ,(label-wat l)
+                        ,@(jump-values (list l) rest vars 'br))
+                   'never))))
 
 ;; (br_if label value ... test) leaves the block if the test holds; if
 ;; it doesn't, the values that it would have carried are left here. A

@@ -2346,9 +2346,8 @@
           (named! i)]))]))
 
 (func (shade-row! [i (@? instr)])
-  (while i
-    (unless dead (shade-instr! i))
-    (set! i (instr.next (sure i)))))
+  (while-some (at i (instr.next at))
+    (unless dead (shade-instr! at))))
 
 ;;; ---------------------------------------------------------------- functions
 

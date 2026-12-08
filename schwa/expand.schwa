@@ -446,9 +446,8 @@
 
 ;; Returns the variable that a form names, or none.
 (func (find-var [vars (@? binding)] [name (@? form)]) -> (@? binding)
-  (while vars
-    (when (= (binding.name (sure vars)) name) (return vars))
-    (set! vars (binding.next (sure vars))))
+  (while-some (b vars (binding.next b))
+    (when (= (binding.name b) name) (return b)))
   none)
 
 ;; Returns what a name means: a variable in scope, or else a definition,
@@ -985,9 +984,8 @@
 
 ;; Whether every instruction of a row only reads.
 (func (row-quiet? [i (@? instr)]) -> i32
-  (while i
-    (unless (quiet? (sure i)) (return 0))
-    (set! i (instr.next (sure i))))
+  (while-some (at i (instr.next at))
+    (unless (quiet? at) (return 0)))
   1)
 
 ;; Whether a simple instruction is what it was where it stood, read
@@ -4376,9 +4374,10 @@
   [loop i32]                            ; whether a jump to it goes back
                                         ; to its start
   [hint i32]                            ; the type that its place wants
-  [type i32])                           ; what a jump to it carries:
+  [type i32]                            ; what a jump to it carries:
                                         ; t-void, or a type; 0 while
                                         ; nothing jumps to it
+  [vars (@? binding)])                  ; the variables where it begins
 
 (var labels (@? label) none)            ; the innermost first
 
@@ -4390,6 +4389,7 @@
     (set! (label.loop l) loop)
     (set! (label.hint l) hint)
     (set! (label.type l) (if loop t-void 0))
+    (set! (label.vars l) none)
     l))
 
 ;; Returns the block that a name names, the innermost of that name, or
@@ -4397,9 +4397,8 @@
 ;; failing that, what the name is where the macro was used.
 (func (label-named [id (@? form)]) -> (@? label)
   (let ([l labels])
-    (while-some (at l)
-      (when (= (label.key at) id) (return l))
-      (set! l (label.next at)))
+    (while-some (at l (label.next at))
+      (when (= (label.key at) id) (return l)))
     (if (= (form-kind id) kind-ident)
         (let ([theirs (label-named (use-site-id id))])
           (when theirs (not-taken! id))
@@ -4469,8 +4468,10 @@
         (ex-catch! (form-car rest) (+ catches (* 12 i)))
         (set! rest (form-cdr rest))))
     (when key
-      (set! l (label-new key loop hint))
-      (set! labels l))
+      (let ([new (label-new key loop hint)])
+        (set! (label.vars new) vars)
+        (set! l new)
+        (set! labels new)))
     (let ([body (materialize (ex-body rest vars hint) hint)]
           [t (node.type body)]
           [carried (if (and l (not loop)) (label.type (sure l)) 0)]
@@ -4618,13 +4619,33 @@
     (jump-values ls 1 forms vars who)))
 
 ;; (br label value ...) leaves the block, carrying the value to it.
+;; (br loop variable value) goes back to a loop's start with a variable
+;; set on the way: the one that the name is where the loop begins. The
+;; value is of the type that the variable had there, whatever a form
+;; between has found it to be: the jump leaves every such form. A
+;; list's walk steps so, whose variable is a place in its body and may
+;; be none where it begins.
 (func (ex-br [form (@? form)] [vars (@? binding)]) -> (@ node)
   (unless (form-cdr form) (oops "br: it is (br label value ...)"))
   (let ([l (find-label (form-car (form-cdr form)) "br")]
-        [(first last) (jump-one l (form-cdr (form-cdr form)) vars "br")]
+        [rest (form-cdr (form-cdr form))]
         [i (instr-with op-br (i64-u (i32 l)))])
-    (set! (instr.args i) first)
-    (node-of t-never i)))
+    (cond
+      [(and (label.loop l) rest)
+       (let ([name (form-car rest)]
+             [b (find-var (label.vars l) name)])
+         (unless (and (= (form-length rest) 2) b)
+           (oops "br: to a loop it is (br loop v value), v from before it"))
+         (let ([t (binding.type (sure b))]
+               [set (set-of (binding.local (sure b))
+                            (co (ex (form-car (form-cdr rest)) vars t) t
+                                (name-of name)))])
+           (set! (instr.next set) i)
+           (node-new t-never set i)))]
+      [else
+       (let ([(first last) (jump-one l rest vars "br")])
+         (set! (instr.args i) first)
+         (node-of t-never i))])))
 
 ;; (br_if label value ... test) leaves the block if the test holds; if
 ;; it doesn't, the value that it would have carried is left here. A
@@ -6484,9 +6505,8 @@
       op-struct.new op-struct.new_default op-array.new
       op-array.new_default op-array.new_fixed)
      (let ([operand (instr.args i)])
-       (while-some (at operand)
-         (unless (constant-instr? at) (return 0))
-         (set! operand (instr.next at))))
+       (while-some (at operand (instr.next at))
+         (unless (constant-instr? at) (return 0))))
      1]
     [else 0]))
 
@@ -6723,11 +6743,10 @@
         (when (and (= (word (written.locals (sure w)) k) local)
                    (word (written.borrowed (sure w)) k))
           (set! (word (written.borrowed (sure w)) k) 2))))
-    (while-some (at r)
+    (while-some (at r (borrowing.next at))
       (when (or (= (borrowing.name at) local)
                 (= (borrowing.from at) local))
-        (set! (borrowing.set at) 1))
-      (set! r (borrowing.next at)))))
+        (set! (borrowing.set at) 1)))))
 
 ;; An instruction that reads what was borrowed by something known by
 ;; less than 0, `name`: a number that a parameter has, or the variable
@@ -6807,7 +6826,7 @@
 ;; by less than 0, a number that was borrowed or a let's variable: every
 ;; instruction in it that reads the one or sets it, however deep.
 (func (mend-row! [i (@? instr)] [from i32] [to i32])
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (cond
       ;; but for a read that says whose it is: a let's variable's
       [(and (one-of (instr.op at) op-local.get op-local.set
@@ -6825,8 +6844,7 @@
       [(shape-if)
        (mend-row! (instr.body at) from to)
        (mend-row! ((@? instr) (instr.other at)) from to)]
-      [else (nop)])
-    (set! i (instr.next at))))
+      [else (nop)])))
 
 (func (ex-inline [f (@ fn)] [args (@? form)] [vars (@? binding)]) -> (@ node)
   (written-out f args vars none none 0))
@@ -6881,9 +6899,8 @@
         (set! result (given-type result who)))
       (set! any-binding was-binding)
       (let ([i row])
-        (while-some (at i)
-          (inc! forms)
-          (set! i (instr.next at))))
+        (while-some (at i (instr.next at))
+          (inc! forms)))
       (cond
         ;; each operand is set as it is worked out; and one that reads a
         ;; variable is not, or that is a number, where the parameter can
@@ -7007,9 +7024,8 @@
 ;; Whether a function is being written out.
 (func (written-now? [f (@ fn)]) -> i32
   (let ([w inlining])
-    (while w
-      (when (= (written.fn (sure w)) f) (return 1))
-      (set! w (written.next (sure w)))))
+    (while-some (at w (written.next at))
+      (when (= (written.fn at) f) (return 1))))
   0)
 
 ;; A call: its operands are expanded against the types it takes. A call
@@ -7522,7 +7538,7 @@
 
 ;; Puts the looks in the loops of a row of code.
 (func (attend-row! [i (@? instr)])
-  (while-some (at i)
+  (while-some (at i (instr.next at))
     (attend-row! (instr.args at))
     (case (instr-shape (instr.op at))
       [(shape-block shape-try)
@@ -7535,8 +7551,7 @@
       [(shape-if)
        (attend-row! (instr.body at))
        (attend-row! ((@? instr) (instr.other at)))]
-      [else (nop)])
-    (set! i (instr.next at))))
+      [else (nop)])))
 
 ;; Has a function look as it is come into, once: the linker says which
 ;; functions do. Returns the host's function, which the function names

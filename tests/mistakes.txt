@@ -439,6 +439,64 @@ taken
 taken
 > strict: what the forms of a place that may be none do is taken
 taken
+> strict: a walk with its step in its head is taken
+taken
+> strict: the variable of a walk set in its body to what may be none
+line 8: f: n wants (@ node), has (@? node)
+  in (set! n (node.next at))
+  in (if-some (at n) (then (set! sum (+ sum (node.value at))) (set! n
+(node.next at)) (br top n (node.next at))))
+> strict: a walk's step that is no place of the walk's
+line 7: f: n wants (@? node), has (@ shot)
+  in (br top n s)
+  in (if-some (at n) (then (set! sum (+ sum (node.value at))) (br top n s)))
+> strict: a walk with a step, of what is no variable
+line 6: f: br: to a loop it is (br loop v value), v from before it
+  in (br top (node.next n) (node.next at))
+  in (if-some (at (node.next n)) (then (set! sum (+ sum (node.value at))) (br
+top (node.next n) (node.next at))))
+> strict: a walk with a step, of a variable of the module's
+line 7: f: br: to a loop it is (br loop v value), v from before it
+  in (br top first (node.next at))
+  in (if-some (at first) (then (set! sum (+ sum (node.value at))) (br top first
+(node.next at))))
+> strict: a walk of a kind with its step in its head is taken
+taken
+> strict: the variable of a walk of a kind set to another in its body
+line 11: f: l wants (@ pair), has (@? form)
+  in (set! l (pair.cdr p))
+  in (if-is (p pair l) (then (set! l (pair.cdr p)) (set! n (+ n 1)) (br top l
+(pair.cdr p))))
+> strict: a jump back to a loop inside the form that found the place
+line 9: f: n wants (@ node), has (@? node)
+  in (br top n (node.next at))
+  in (if (< sum 9) (then (br top n (node.next at))))
+> a jump back to a loop that carries a value
+line 4: f: br: to a loop it is (br loop v value), v from before it
+  in (br top 1)
+  in (loop top (br top 1))
+> a jump back to a loop that sets a variable from inside it
+line 6: f: br: to a loop it is (br loop v value), v from before it
+  in (br top i (+ i 1))
+  in (let ((i 0)) (br top i (+ i 1)))
+> a jump back to a loop that sets two variables
+line 4: f: br: to a loop it is (br loop v value), v from before it
+  in (br top i 1 j 2)
+  in (loop top (br top i 1 j 2))
+> a jump back to a loop that sets a variable to another type
+line 4: f: x wants f32, has i64
+  in (br top x n)
+  in (loop top (br top x n))
+> a jump back to a loop that sets a constant
+line 5: f: br: to a loop it is (br loop v value), v from before it
+  in (br top nine 1)
+  in (loop top (br top nine 1))
+> br_if back to a loop sets nothing
+line 4: f: br_if: a jump back to the loop top carries nothing
+  in (br_if top i (+ i 1) (< i 9))
+  in (loop top (br_if top i (+ i 1) (< i 9)))
+> a jump back to a loop that sets a variable is taken
+taken
 > a field of fewer than none
 line 4: a field holds none or more, and no more than memory has room for: this
 is -2

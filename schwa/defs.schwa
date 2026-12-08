@@ -382,9 +382,8 @@
 ;; Returns the thing that a name stands for in a list of those that are
 ;; known, or 0.
 (func (any-bound-of [env (@? any-bound)] [name i32]) -> i32
-  (while-some (bound env)
-    (when (= (any-bound.name bound) name) (return (any-bound.thing bound)))
-    (set! env (any-bound.next bound)))
+  (while-some (bound env (any-bound.next bound))
+    (when (= (any-bound.name bound) name) (return (any-bound.thing bound))))
   0)
 
 (func (any-not-known [atom i32]) -> never
@@ -1300,9 +1299,8 @@
 ;; Whether a record of layout k begins as one of layout f does: f is k,
 ;; or a base of it. A field of f is read of such a record.
 (func (layout-begins? [k (@? layout-def)] [f (@? layout-def)]) -> i32
-  (while k
-    (when (= k f) (return 1))
-    (set! k (layout-def.base (sure k))))
+  (while-some (at k (layout-def.base at))
+    (when (= at f) (return 1)))
   0)
 
 ;; Whether a place of a k is taken where a place of an f is wanted: k

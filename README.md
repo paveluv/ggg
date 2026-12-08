@@ -653,6 +653,12 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   `when-is`, `while-is`, and `case-is`, which is told of a kind that
   it forgot. Each is the test that is written by hand. The sound's
   records and the compiler's forms are families.
+- **A list's walk.** `(while-some (at n (node.next at)) ...)` goes
+  through a list that ends in none, as a `for` goes through numbers:
+  `at` is `n`, a place in the body that nothing there sets to none,
+  and the step is what `n` is set to on the way back to the test.
+  `while-is` walks so while each is of a kind. Both are the loop
+  written by hand, to the byte.
 - **Strings.** A string in the code stands for its address in memory,
   where it is placed if something uses it. One can be named, `(const
   face "sans-serif")`; joined to others as the module is built, `(str+
@@ -681,7 +687,9 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   and what its end leaves are one type: the first jump's, or for a
   reference the type that the block's place wants, of which each may
   then leave a kind. A loop that only a `return` leaves needs no value
-  after it.
+  after it. A jump back to a loop's start carries no value, and may set
+  a variable on the way, `(br top i (+ i 1))`: one from before the
+  loop, to a value of the type that it has there.
 - **Case.** `(case kind [(kind-int kind-float) ...] [(kind-pair) ...]
   [else ...])` runs the clause that has the index among its keys, which
   are numbers known as the module is built, a character among them.

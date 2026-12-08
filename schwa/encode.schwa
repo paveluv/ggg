@@ -135,10 +135,9 @@
 
 ;; Writes a row of instructions, each after its operands.
 (func (put-row! [out (@ (vec u8))] [row (@? instr)])
-  (while-some (i row)
+  (while-some (i row (instr.next i))
     (put-row! out (instr.args i))
-    (put-instr! out i)
-    (set! row (instr.next i))))
+    (put-instr! out i)))
 
 ;; Writes a row and the end that closes it.
 (func (put-body! [out (@ (vec u8))] [row (@? instr)])

@@ -510,6 +510,41 @@
       (when (= i n) (return i))
       (inc! i))))
 
+;; A jump back to a loop's start sets a variable on the way: one from
+;; before the loop, by its name there.
+(func (sum-below [n i32]) -> i32
+  (let ([i 0] [sum 0])
+    (loop top
+      (when (< i n)
+        (inc! sum i)
+        (br top i (+ i 1))))
+    sum))
+
+;; The value is worked out by the names at the jump, and it is the
+;; loop's variable that is set: a let's i inside is read here, and the
+;; i before the loop goes one on.
+(func (sum-over [n i32]) -> i32
+  (let ([i 0] [sum 0])
+    (loop top
+      (when (< i n)
+        (let ([i (+ i 100)])
+          (inc! sum i)
+          (br top i (- i 99)))))
+    sum))
+
+;; A number that the jump sets takes the variable's type, and of two
+;; loops it is the one that the jump names that begins again.
+(func (halves-to [end f32]) -> i32
+  (let ([x f32 0.0] [n 0])
+    (loop out
+      (loop in
+        (inc! n)
+        (when (< x end)
+          (when (< x 1.0) (br in x (+ x 0.5)))
+          (when (< x 2.0) (br out x 2))
+          (br out x (+ x 1.0)))))
+    n))
+
 ;; br_table leaves the block that an index picks: 10, 20 or 30 for 0, 1
 ;; or anything else.
 (func (table-of [i i32]) -> i32
@@ -541,6 +576,10 @@
   (check (= (half-or-zero -3.0) 0.0))
   (check (= (count-to 12) 12))
   (check (= (count-while 12) 12))
+  (check (= (sum-below 5) 10))
+  (check (= (sum-below 0) 0))
+  (check (= (sum-over 3) 303))
+  (check (= (halves-to 3.0) 5))
   (check (= (table-of 0) 10))
   (check (= (table-of 1) 20))
   (check (= (table-of 2) 30))
@@ -2774,13 +2813,41 @@
       (inc! n))
     (check (= n 2))
     (check (not m))
+    ;; with its step in its head the name is the variable itself, and
+    ;; the step is set on the way back to the test
+    (set! m (spot-of 6))
+    (set! n 0)
+    (while-some (s m (spot-or-none (+ (- s first) 1)))
+      (check (= s m))
+      (inc! n (spot-at.on m)))
+    (check (= n (+ (spot-at.on (spot-of 6)) (spot-at.on (spot-of 7)))))
+    (check (not m))
     ;; a function that is written out borrows the variable, and what it
     ;; sets by the name is its own parameter
     (set! (spot-at.on (spot-of 3)) 4)
     (set! m (spot-of 2))
     (check (= (on-of-next m) 4))
     (check (= m (spot-of 2)))
-    (check (= (on-of-next (spot-or-none 9)) 0))))
+    (check (= (on-of-next (spot-or-none 9)) 0))
+    ;; and so does one that walks by its parameter: the step is the
+    ;; parameter's, and the variable is where it was after each call
+    (set! m (spot-of 5))
+    (check (= (spots-from m first) 3))
+    (check (= (spots-from m first) 3))
+    (check (= m (spot-of 5)))
+    ;; nor is a number that the parameter borrowed stepped
+    (check (= (+ (stepped-to-ten 7) (stepped-to-ten 7)) 20))))
+
+(func inline (spots-from [m (@? spot-at)] [first (@ spot-at)]) -> i32
+  (let ([n 0])
+    (while-some (s m (spot-or-none (+ (- s first) 1)))
+      (inc! n))
+    n))
+
+(func inline (stepped-to-ten [i i32]) -> i32
+  (loop top
+    (when (< i 10) (br top i (+ i 1))))
+  i)
 
 (func inline (on-of-next [m (@? spot-at)]) -> i32
   (if-some (s m)
@@ -2870,4 +2937,11 @@
       (while-is (k crate m)
         (inc! seen)
         (set! m none))
-      (check (= seen 1)))))
+      (check (= seen 1))
+      ;; and with its step in its head, where the name is the variable
+      (set! m c)
+      (while-is (k crate m (if (< seen 3) c l))
+        (check (= (crate.w m) 2.0))
+        (inc! seen))
+      (check (= seen 3))
+      (check (is? long m)))))

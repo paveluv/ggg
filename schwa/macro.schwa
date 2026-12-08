@@ -147,9 +147,8 @@
 
 ;; Returns the variable that a symbol is, with what it took, or none.
 (func (find-bound [binds (@? bound)] [name (@? form)]) -> (@? bound)
-  (while binds
-    (when (= (bound.name (sure binds)) name) (return binds))
-    (set! binds (bound.next (sure binds))))
+  (while-some (b binds (bound.next b))
+    (when (= (bound.name b) name) (return b)))
   none)
 
 ;; Whether a form of a pattern or a template is a word. Those are read

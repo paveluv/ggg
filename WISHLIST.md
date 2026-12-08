@@ -334,10 +334,11 @@ takes the place of.
 A place that may be none is made one by a form that tests it and
 names what it found (PLACES.md, 9): `when-some`, `if-some`,
 `while-some`, `some-or`; and of a kind, `is?`, `if-is`, `when-is`,
-`case-is`. The compiler's own code was written again with them on
-2026-12-07, wherever one stands for what was written by hand at the
-same bytes or fewer. What is left says `(sure x)` of a function's
-variable 258 times and `(sure-is fn d)` 281 times. Of those, with the
+`while-is`, `case-is`. The compiler's own code was written again with
+them on 2026-12-07, wherever one stands for what was written by hand
+at the same bytes or fewer, and its lists' walks once a walk said its
+step in its head. What is left says `(sure x)` of a function's
+variable 249 times and `(sure-is fn d)` 281 times. Of those, with the
 test in sight and no form for it:
 
 - a later operand of an `and`, 32 and 42: `(and last (instr.next
@@ -345,13 +346,10 @@ test in sight and no form for it:
   written `(when-some (x x) (when rest ...))`, which is three bytes
   less; where its value is used there is no form.
 - a clause of a `cond`, 27 and 25: `[d ... (sure d) ...]`.
-- after a form that leaves if it is none, 29, or of another kind, 87:
+- after a form that leaves if it is none, 31, or of another kind, 87:
   `(unless (is? fn d) (oops ...))`, and then `(sure-is fn d)` to the
   function's end. `some-or` says the first where the variable is
   bound, and nothing says it after.
-- a list's walk, 6 loops left with `while`: the form for it costs
-  bytes, and has an entry of its own, "A walk that lends its
-  variable".
 
 And 142 and 93 with no test in sight: what was asked in another
 function, or never.
@@ -359,65 +357,6 @@ function, or never.
 What it costs today: no bytes. Those reads are not checked.
 
 Considered: nothing yet.
-
-## A walk that lends its variable
-
-A list's walk asks whether there is another, reads it, and steps to
-the one after: `(while-some (at i) ... (set! i (instr.next at)))`.
-The name is a variable of its own, set as the place is tested, since
-the walk's last form sets what it was read from. That is one
-instruction, two bytes, which `(while i ... (sure i) ...)` doesn't
-have. It is the one form that names which costs: `when-some` of a
-variable costs nothing.
-
-Where, as of 2026-12-07: 15 walks by `while-some` in `schwa/` (6 in
-`link.schwa`, 6 in `expand.schwa`), 3 in `ggg/heap.schwa`; 5 by
-`while-is` in `schwa/forms.schwa`; and 6 left with `while` and `sure`
-for it (`layout-begins?`, `find-bound`, `find-var`, `row-quiet?`,
-`shade-row!`, `scan!`).
-
-What it costs today: 47 bytes of the compiler in 20 of its
-functions, measured by building it both ways in a copy: two a walk,
-four in the three functions that have no other variable. Until
-2026-12-07 `while` was a block around its loop, three bytes more than
-these forms' loop, and a walk by them was a byte less for it.
-
-Considered: two designs, each built in a copy of the compiler in
-schwa on 2026-12-07 and weighed there, and neither built in the tree.
-Each costs the compiler more than the walks cost it: the tree has 29,
-and one of the two pays for itself at about a hundred.
-
-- **The walk lends its variable.** A walk is written as it is, and
-  means what it means: `at` is what was found. It has no variable
-  of its own while nothing reads it after `i` is set, and where a
-  form does, `(set! i (instr.next at)) (unlink! at)`, it has one as
-  today. How: the name is known by a read of the variable, as a
-  let's name that borrowed is; and when the branch's code is made it
-  is gone through once in the order that it runs, for a read of the
-  name after a set of the variable, a loop that sets it twice. What
-  is asked is the code, so nothing hangs on the order that forms were
-  expanded in. Weight: 644 bytes, 276 of them the going through; 19
-  of the compiler's 21 walks by these forms are lent, 45 bytes; 599
-  more in all. Not lent: the one that reads the name after it steps
-  (`arena-reset!`), and one of a variable that had itself borrowed,
-  `(let ([i row]) (while-some (at i) ...))`.
-- **The step in the walk's head.** `(while-some (at i (instr.next
-  at)) form ...)`, as a `for` says its own step. `at` is `i`, as
-  `when-some`'s name is a variable's, and `i` is set to the step as
-  the loop goes round. Under it is one new thing: a jump back to a
-  loop sets a variable on its way, `(br top i value)`, and the value
-  is of the type that the variable had where the loop begins. That
-  is why nothing is followed: the jump leaves every form that found
-  the variable to be more. A walk that steps in its middle keeps the
-  head of two and its own variable. Weight: 202 bytes (the jump 128,
-  the loop's variables kept 18, a message 55); 20 of the same 21
-  walks, 47 bytes; 155 more in all. With several variables to a
-  jump, `[i x] [j y]`, it is 366, and 319 more.
-
-Neither changed the time of a build that could be measured. If one is
-built it is the second: a quarter of the bytes, and the walk reads as
-a `for` does. The copies are `out/probe/wh/expand-lending.schwa` and
-`expand-step-one.schwa`, with `prelude-step-one.schwa`.
 
 ## A shader memory's word by its number
 

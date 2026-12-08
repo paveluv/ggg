@@ -1722,13 +1722,12 @@
         ;; first that was defined and is none is said
         (let ([sub (layout-def.subs (sure-is layout-def family))]
               [lacks (@? layout-def) none])
-          (while-some (at sub)
+          (while-some (at sub (layout-def.next-sub at))
             (let ([found 0])
               (for (i 0 m)
                 (when (= (sum-kind.kind (vec-at kinds i)) sub)
                   (set! found 1)))
-              (unless found (set! lacks sub)))
-            (set! sub (layout-def.next-sub at)))
+              (unless found (set! lacks sub))))
           (when-some (lacks lacks)
             (fail-at c-path line
                      (string-of

@@ -147,6 +147,15 @@
       (set! f (pair.cdr p)))
     n))
 
+;; with the step in the walk's head the variable is the pair by its own
+;; name, and the step is set on the way back
+(func (list-count [f (@? form)]) -> i32
+  (let ([n 0])
+    (while-is (p pair f (pair.cdr p))
+      (when-is (l leaf (pair.car f))
+        (inc! n)))
+    n))
+
 (func (pair? [f (@? form)]) -> i32
   (is? pair f))
 
@@ -178,6 +187,7 @@
 (func (lists) -> i32
   (list-begin!)
   (+ (list-length pairs) (* 10 (list-length none)) (* 100 (list-sum pairs))
+     (- (list-count pairs) (list-length pairs)) (list-count none)
      (* 10000 (pair? pairs)) (* 20000 (pair? none)) (* 40000 (pair? leaves))
      (* 100000 (kept-pair? keepers))
      (value-of (+ leaves 2)) (value-of none) (value-of pairs)

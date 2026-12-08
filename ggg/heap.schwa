@@ -73,7 +73,7 @@
 (func (pages-alloc [n i32]) -> (@ page-run)
   (let ([before (@? page-run) none]
         [at (page-runs)])
-    (while-some (run at)
+    (while-some (run at (page-run.next run))
       (when (>=u (page-run.pages run) n)
         (let ([left (- (page-run.pages run) n)])
           (if left
@@ -82,8 +82,7 @@
                 (then (set! (page-run.next b) (page-run.next run)))
                 (else (set! (page-runs) (page-run.next run)))))
           (return (run-end run left))))
-      (set! before run)
-      (set! at (page-run.next run))))
+      (set! before run)))
   (let ([old (memory.grow n)])
     (when (= old -1) (unreachable))
     ((@ page-run) (shl old page-shift))))
@@ -93,10 +92,9 @@
   (let ([before (@? page-run) none]
         [after (page-runs)])
     (block found
-      (while-some (run after)
+      (while-some (run after (page-run.next run))
         (when (>= run at) (br found))
-        (set! before run)
-        (set! after (page-run.next run))))
+        (set! before run)))
     (set! (page-run.next at) after)
     (set! (page-run.pages at) n)
     (if-some (b before)
