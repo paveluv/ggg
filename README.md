@@ -987,10 +987,16 @@ a row, for kinds that only have to differ.
 `(str+ "const N: u32 = " count "u;")` joins strings and whole numbers
 into one string as the module is built: the shader's source is made so.
 
-`(data name i32 1 2 3)` places numbers in memory as the module starts.
-A string among an i32's values is its address, so `(data names i32
-"one" "two")` is a table of strings; `(size-of names)` is its bytes.
-Strict code reads one with a cast, `((@ str) (i32.load (+ names 4)))`.
+`(data name i32 1 2 3)` places numbers in memory as the module
+starts: `u8`, `i32`, `i64`, `f32` or `f64`. `(size-of name)` is its
+bytes. `(data names (@ str) "one" "two")` is data of a place's type,
+here a table of strings: `names` is an `(@ (@ str))` and `(^ (+ names
+1))` the second of them. A value of such data is a string, a place
+known as the module is built, `none` where the type is an `(@? T)`,
+and nothing else; code that is not strict may write a number. A
+string among an `i32`'s values is its address, for rows that mix
+strings and numbers, and strict code reads it with a cast: `((@ str)
+(i32.load p))`.
 `(data-aside name i32 1 2 3)` keeps them aside instead, in no memory
 until `(memory.init name to from n)` puts them there, as often as that
 is wanted: the first values of what a program sets back to how it

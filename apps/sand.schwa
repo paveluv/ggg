@@ -704,7 +704,7 @@
 
 (const checks 16)
 
-(data check-do i32
+(data check-do (@ str)
   "Look at the box as it begins (Space begins it again)."
   "Move the pointer over the box, and off it."
   "Press 1, and hold the button with the pointer on the stone."
@@ -722,7 +722,7 @@
   "Press L, and L again."
   "Press Space.")
 
-(data check-see i32
+(data check-see (@ str)
   "A box of thin lines on a table of boards. In it a floor of stone, \
 higher at one side, with a hollow, and leaves round it."
   "A small cube of lines goes with the pointer, on the first thing under \
@@ -739,7 +739,7 @@ slowly, into it."
 burn away. Flames in water turn to white steam."
   "It is taken away, stone and all: a hole about where the pointer points.")
 
-(data check-see-more i32
+(data check-see-more (@ str)
   "Above it a cloud of sand and one of water, which fall: the sand to \
 a heap on the slope, the water to the hollow."
   "A line stands up from it. Off the box both are gone. They are tinted \
@@ -755,7 +755,7 @@ a leaf is made of a drop."
 The number of leaves gets less as they burn."
   "The numbers at the top get less as what they count is taken.")
 
-(data check-rest i32
+(data check-rest (@ str)
   "Left and right turn the box, up and down tip it, the wheel brings \
 it nearer. The small cube still goes with the pointer."
   "The shadows turn with the box: they lie away from the sun, which is \
@@ -787,13 +787,13 @@ as a texture."
 
 ;; What a check says: what to do, and the two lines of what is seen.
 (func (check-lines [k i32]) -> ((@ str) (@ str) (@ str))
-  (values ((@ str) (i32.load (+ check-do k)))
+  (values (^ (+ check-do k))
           (if (< k 8)
-              ((@ str) (i32.load (+ check-see k)))
-              ((@ str) (i32.load (+ check-rest (shl (- k 8) 1)))))
+              (^ (+ check-see k))
+              (^ (+ check-rest (shl (- k 8) 1))))
           (if (< k 8)
-              ((@ str) (i32.load (+ check-see-more k)))
-              ((@ str) (i32.load (+ check-rest (+ (shl (- k 8) 1) 1)))))))
+              (^ (+ check-see-more k))
+              (^ (+ check-rest (+ (shl (- k 8) 1) 1))))))
 
 (buffer rule-here rule 1)
 (buffer room-for u8 (* 24 24 4))        ; a cube's corners, and more:

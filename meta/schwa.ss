@@ -6710,38 +6710,81 @@
                              (and (pair? (cdr sizes)) (cadr sizes))
                              *lib* (next-seq!) #f names))))))
 
+;; What data of places holds: the place's type, where the data's type
+;; is one written out, (@ type) or (@? type), in the module's own
+;; memory; or #f.
+(define (data-held type)
+  (and (place-form? type)
+       (let ([t (place-type-of type)])
+         (and (not (place-memory t)) t))))
+
+;; How data of a type is written, one of data-kinds: a number's, or an
+;; address's where the data is of places.
+(define (data-kind type)
+  (or (and (data-held type) (assq 'i32 data-kinds))
+      (and (symbol? type) (assq type data-kinds))
+      (schwa-error "data is of u8, i32, i64, f32 or f64, or of (@ type)")))
+
+;; A value of data that holds places of a type, as the address that it
+;; is: a string, none, or a place that is known as the module is built.
+;; A number is none of them to strict code. `x` was just worked out,
+;; and *const-type* is of it. Where memory may not be placed yet a
+;; string is only looked at, as the values after it are to be.
+(define (held-value x held placed?)
+  (define (wants has)
+    (unless (type-fits? has held)
+      (schwa-error "data wants ~a, has ~a" (type-label held)
+                   (type-label has))))
+  (cond
+    [(string? x)
+     (wants (str-type))
+     (if placed? (intern-string! x) 0)]
+    [(eq? *const-type* 'none) (lit-node->wat (node-none) held) 0]
+    [*const-type* (wants *const-type*) x]
+    [else (lit->wat x held) x]))
+
 ;; Returns the bytes of (word name type value ...): the values one
 ;; after another, each as its type has it.
 ;; A value that is a string is its address, in data that is in memory:
 ;; `placed?` says that memory may be placed now, and else such data is
 ;; refused by raising `later`.
 (define (data-bytes form placed?)
-  (let* ([kind (or (assq (caddr form) data-kinds)
-                   (schwa-error "~s is not a type that data has"
-                                (caddr form)))]
+  (let* ([kind (data-kind (caddr form))]
+         [held (data-held (caddr form))]
          [size (cadr kind)]
          [values (map (lambda (v)
                         (let ([x (const-value v "data")])
                           (cond
+                            [held (held-value x held placed?)]
                             [(not (string? x)) x]
                             [(not (eq? (car kind) 'i32))
                              (schwa-error "a string in data is its \
-                                           address, an i32, and this \
-                                           data is ~s"
-                                          (car kind))]
+                                           address, an i32")]
                             [placed? (intern-string! x)]
                             [else (raise later)])))
                       (cdddr form))]
          [bv (make-bytevector (* size (length values)))])
+    ;; data of places is of addresses, which wait for memory
+    (when (and held (not placed?)) (raise later))
     (let loop ([values values] [i 0])
       (unless (null? values)
         ((cddr kind) bv i (car values))
         (loop (cdr values) (+ i size))))
     bv))
 
+;; The type of the place that data of a type is: of the first of its
+;; values; or #f of a type that data has none of.
+(define (data-place type)
+  (let ([held (data-held type)])
+    (cond [held (at-type held #f)]
+          [(and (symbol? type) (assq type word-sizes)) (at-type type #f)]
+          [else #f])))
+
 ;; (data name type value ...) places the values in memory, one after
 ;; another, each as its type (u8, i32, i64, f32 or f64) has it; name is
-;; their address.
+;; their address. Data of a place's type, (data names (@ str) "one"
+;; "two"), is the addresses of what its values are: strings, none where
+;; the type may be, and places that are known as the module is built.
 (define *data-sizes* (make-eq-hashtable))  ; a constant -> its data's bytes
 
 (define-definer (data form)
@@ -6750,8 +6793,7 @@
   ;; for memory, is worked out when it is placed itself
   (let* ([bv (guard (c [(eq? c later) #f]) (data-bytes form #f))]
          [lib *lib*]
-         [type (and (assq (caddr form) word-sizes)
-                    (at-type (caddr form) #f))]
+         [type (data-place (caddr form))]
          ;; data that says what it holds is noted where it is placed
          [noted (lambda (at bv)
                   (when type
@@ -6765,12 +6807,11 @@
                                   (data-bytes form #t))])
                         (noted (static-data! bv 16) bv)))))
     (hashtable-set! *data-sizes* (lookup (cadr form))
-                    (* (cadr (assq (caddr form) data-kinds))
+                    (* (cadr (data-kind (caddr form)))
                        (length (cdddr form))))
     ;; to strict code its name is the place of the first of them
-    (when (assq (caddr form) word-sizes)
-      (hashtable-set! *konst-types* (lookup (cadr form))
-                      (at-type (caddr form) #f)))))
+    (when type
+      (hashtable-set! *konst-types* (lookup (cadr form)) type))))
 
 ;; (data-aside name type value ...) is the same values kept aside: in no
 ;; memory until (memory.init name to from n) puts them there, as often

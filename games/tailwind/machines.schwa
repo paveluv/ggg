@@ -12,7 +12,7 @@
   (export draw-fortress draw-gun draw-airship draw-warden draw-beams
           boss-names))
 
-(data boss-names i32 "FORTRESS" "LEVIATHAN" "WARDEN")
+(data boss-names (@ str) "FORTRESS" "LEVIATHAN" "WARDEN")
 
 (const white (rgb #xffffff))
 (const dark (rgb #x20242c))

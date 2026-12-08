@@ -275,33 +275,12 @@ Tailwind: a cloud's puffs, and the three tables of waves, whose way
 and count are whole numbers written as floats and made whole at each
 read, since `data` is values of one type.
 
+And as the tables of strings were given their type, 2026-12-08
+(`(data names (@ str) ...)`, PLACES.md): `demos` in
+`apps/demos.schwa` is rows of two strings and three numbers, so it
+is `i32` still, with a cast where a string of it is read.
+
 Considered: nothing yet. A layout says a row's types already.
-
-## A table of strings that says so
-
-`data` is of numbers: `u8`, `i32`, `i64`, `f32`, `f64`. A string
-among an `i32`'s values is its address, so a table of strings is
-`(data names i32 "one" "two")`, and strict code, to which a string is
-an `(@ str)`, reads one by a cast: `((@ str) (i32.load (+ names (shl
-k 2))))`. Nothing holds the table to strings, and the scale is
-written by hand.
-
-Where, as of 2026-12-08, 13 tables and 16 reads: `apps/beeps.schwa`
-(`sound-names`, `check-do`, `check-hear`, `check-see`; 4 reads),
-`apps/sand.schwa` (`check-do`, `check-see`, `check-see-more`,
-`check-rest`; 5), `games/tailwind/pickups.schwa` (`arm-names`,
-`pickup-names`, `pickup-does`), `games/tailwind/machines.schwa`
-(`boss-names`), `games/tailwind/field.schwa` (`zone-names`), read 7
-times in `games/tailwind.schwa`. A fourteenth, `demos` in
-`apps/demos.schwa`, is rows of two strings and three numbers, read
-as a layout's records: "A table of rows", above.
-
-What it costs today: no bytes. A cast and a scale at each read, and
-a table that could hold a number where a string is read.
-
-Considered: `(data names (@ str) "one" "two")`, a `data` of places:
-its name an `(@ (@ str))`, `(^ (+ names k))` the read, and a value
-that is no string refused. Not built: it waited for these sites.
 
 ## A list read by its shape
 

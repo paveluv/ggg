@@ -2259,7 +2259,15 @@
 (func (const-whole [form (@? form)] [who (@ str)]) -> i64
   (const-whole-in form none who))
 
-;; How many bytes one value of data of a kind is, or 0 for no kind.
+;; What data of places holds: the place's type, where the data's type
+;; is one written out, (@ type) or (@? type), in the module's own
+;; memory; or 0.
+(func (data-held [kind (@? form)]) -> i32
+  (let ([t (at-written kind)])
+    (if (and t (at-memdef t)) 0 t)))
+
+;; How many bytes one value of data of a kind is, an address where the
+;; data is of places; or 0 for no kind.
 (func (data-unit [kind (@? form)]) -> i32
   (if (form-id? kind)
       (case (form-atom kind)
@@ -2267,7 +2275,23 @@
         [(w-i32 w-f32) 4]
         [(w-i64 w-f64) 8]
         [else 0])
-      0))
+      (if (data-held kind) 4 0)))
+
+;; A value of data that holds places of a type, as the address that it
+;; is: a string, none, or a place that is known as the module is built.
+;; A number is none of them to strict code. Where memory may not be
+;; placed yet a string is only looked at, as the values after it are
+;; to be.
+(func (held-value [form (@? form)] [t i32]) -> i32
+  (let ([(n type) (const-typed form)])
+    (cond
+      [(str? n)
+       (unless (type-fits? (str-type) t) (wants "data" t (str-type)))
+       (if lazy-ok (intern-string! (node-str n)) 0)]
+      [(> type 0)
+       (unless (type-fits? type t) (wants "data" t type))
+       (i32 (node.value n))]
+      [else (i32 (instr.a (lit-instr n t)))])))
 
 ;; How many bytes (data name type value ...) is.
 (func (data-size [form (@? form)]) -> i32
@@ -2275,44 +2299,56 @@
      (form-length (form-cdr (form-cdr (form-cdr form))))))
 
 ;; Returns the bytes of (data name type value ...), and how many: the
-;; values one after another, each as its type has it. A string, among
-;; i32s, is its address, which places it: where memory may not be
-;; placed yet, `later` is thrown.
+;; values one after another, each as its type has it; of data of
+;; places, the address of each. A string, among i32s, is its address,
+;; which places it: where memory may not be placed yet, `later` is
+;; thrown.
 (func (data-bytes [form (@? form)] [line i32]) -> (i32 i32)
   (let ([kind (form-car (form-cdr (form-cdr form)))]
         [values (form-cdr (form-cdr (form-cdr form)))]
         [size (data-unit kind)]
+        [held (data-held kind)]
         [count (form-length values)]
         [bytes (mem-alloc c-who (max 8 (* size count)))])
-    (when (= size 0) (oops "data is of u8, i32, i64, f32 or f64"))
-    (for (i 0 count)
-      (let ([n (const-node (form-car values))]
-            [at (+ bytes (* i size))])
-        (cond
-          [(str? n)
-           (unless (= (form-atom kind) w-i32)
-             (oops "a string in data is its address, an i32"))
-           (unless lazy-ok (throw later))
-           (i32.store ((@ i32) at) (intern-string! (node-str n)))]
-          [else
-           (case (form-atom kind)
-             [(w-u8)
-              (unless (node.whole n) (oops "a byte is a whole number"))
-              (unless (and (>= (node.value n) 0) (<= (node.value n) 255))
-                (wont-fit (node.value n) "a u8"))
-              (i32.store8 ((@ u8) at) (i32 (node.value n)))]
-             [(w-i32)
-              (unless (node.whole n) (oops "an i32 is a whole number"))
-              (unless (and (>= (node.value n) -2147483648)
-                           (<= (node.value n) 4294967295))
-                (wont-fit (node.value n) "an i32"))
-              (i32.store ((@ i32) at) (i32 (node.value n)))]
-             [(w-i64)
-              (unless (node.whole n) (oops "an i64 is a whole number"))
-              (i64.store ((@ i64) at) (node.value n))]
-             [(w-f32) (f32.store ((@ f32) at) (f32 (lit-float n)))]
-             [else (f64.store ((@ f64) at) (lit-float n))])]))
-      (set! values (form-cdr values)))
+    (when (= size 0)
+      (oops "data is of u8, i32, i64, f32 or f64, or of (@ type)"))
+    (if held
+        (begin
+          (for (i 0 count)
+            (set! (^ (+ ((@ i32) bytes) i))
+                  (held-value (form-car values) held))
+            (set! values (form-cdr values)))
+          ;; data of places is of addresses, which wait for memory
+          (unless lazy-ok (throw later)))
+        (for (i 0 count)
+          (let ([n (const-node (form-car values))]
+                [at (+ bytes (* i size))])
+            (cond
+              [(str? n)
+               (unless (= (form-atom kind) w-i32)
+                 (oops "a string in data is its address, an i32"))
+               (unless lazy-ok (throw later))
+               (i32.store ((@ i32) at) (intern-string! (node-str n)))]
+              [else
+               (case (form-atom kind)
+                 [(w-u8)
+                  (unless (node.whole n) (oops "a byte is a whole number"))
+                  (unless (and (>= (node.value n) 0)
+                               (<= (node.value n) 255))
+                    (wont-fit (node.value n) "a u8"))
+                  (i32.store8 ((@ u8) at) (i32 (node.value n)))]
+                 [(w-i32)
+                  (unless (node.whole n) (oops "an i32 is a whole number"))
+                  (unless (and (>= (node.value n) -2147483648)
+                               (<= (node.value n) 4294967295))
+                    (wont-fit (node.value n) "an i32"))
+                  (i32.store ((@ i32) at) (i32 (node.value n)))]
+                 [(w-i64)
+                  (unless (node.whole n) (oops "an i64 is a whole number"))
+                  (i64.store ((@ i64) at) (node.value n))]
+                 [(w-f32) (f32.store ((@ f32) at) (f32 (lit-float n)))]
+                 [else (f64.store ((@ f64) at) (lit-float n))])]))
+          (set! values (form-cdr values))))
     (values bytes (* size count))))
 
 ;;; ---------------------------------------------------------------- instrs
@@ -3404,6 +3440,14 @@
       (set! rest (form-cdr rest)))
     (at-applied (i32 d) (types-row types count) 0)))
 
+;; Returns the type that a form names where it is a place's type
+;; written out, (@ type) or (@? type); or 0 of any other form.
+(func (at-written [what (@? form)]) -> i32
+  (if (and (or (headed? what w-@) (headed? what w-@?))
+           (= (lookup (form-car what)) none))
+      (at-type-of what)
+      0))
+
 ;; Returns the type of a place of what a form names, which may be none
 ;; if `maybe`: a layout, what a field of a layout can be, or a place's
 ;; type.
@@ -3411,10 +3455,7 @@
   (let ([d (@? def) none])
     ;; a place of a place: that one's type is written out, or is a name
     ;; that a library gave it
-    (let ([inner (if (and (or (headed? what w-@) (headed? what w-@?))
-                          (= (lookup (form-car what)) none))
-                     (at-type-of what)
-                     0)])
+    (let ([inner (at-written what)])
       (when (and (= inner 0) (form-id? what))
         (set! d (lookup what))
         (when-is (d alias-def d)
@@ -3453,13 +3494,14 @@
                          "or of a place")))
       (at-of 0 word size 0 maybe))))
 
-;; Returns the type of a place of what data of a type holds, a word; or
-;; 0 of a form that is no such word.
+;; Returns the type of a place of what data of a type holds, a word or
+;; a place; or 0 of a form that is neither.
 (func (data-place [type (@? form)]) -> i32
   (if (= (form-kind type) kind-symbol)
       (let ([(word size) (field-word type none)])
         (if size (at-of 0 word size 0 0) 0))
-      0))
+      (let ([held (data-held type)])
+        (if held (at-of 0 0 4 held 0) 0))))
 
 ;; Returns the type that (nth type) names: an index of a layout's
 ;; records, or of what a field of a layout can be.

@@ -6,8 +6,10 @@
 // read here from the module's memory or summed by the module. The type
 // costs no instruction: what returns a written string is its address
 // and nothing more, to the byte. A string that is written twice is one
-// place. Both compilers make the same of the file. ./build test runs
-// this, from the root.
+// place. A table of strings is data of their type: it holds what data
+// of i32 held, and the function that reads it by (^ p) is the bytes of
+// the one that loads a number and says it is a string. Both compilers
+// make the same of the file. ./build test runs this, from the root.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -121,6 +123,27 @@ const found = hex(bodies[exposed.get('returned')]);
 if (found !== wanted)
   fail(`returned is ${found}, and not ${wanted}`);
 
+// a table of strings: what it holds, and one that may be none
+const [typed, plain, size] = m.tables();
+if (size !== 12) fail(`a table of three strings is ${size} bytes`);
+['one', 'two', 'three'].forEach((text, k) => {
+  names('typed-at', text, k);
+  names('plain-at', text, k);
+  if (m['typed-at'](k) !== m['plain-at'](k))
+    fail(`"${text}" is two places in two tables`);
+});
+gives('gap', sum('first'), 0);
+gives('gap', -1, 1);
+gives('gap', sum('third'), 2);
+// read by its type, a table is read as the numbers were: the same
+// bytes, but for the table's address
+const byType = hex(bodies[exposed.get('typed-at')]);
+const byHand = hex(bodies[exposed.get('plain-at')])
+  .replace(`41 ${hex(signed(plain))}`, `41 ${hex(signed(typed))}`);
+if (byType !== byHand)
+  fail(`typed-at is ${byType}, and by a load and a cast ${byHand}`);
+
 console.log('a string that is written out is a place of str to strict ' +
             'code, wherever a value stands, and its address and nothing ' +
-            'more in the module; written twice it is one place');
+            'more in the module; written twice it is one place; a table ' +
+            'of strings is data of their type, read as the numbers were');

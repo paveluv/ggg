@@ -123,6 +123,7 @@ check 1`.
 (var count i32 0)                       ; a global; each thread's own
 (buffer recs rec most)                  ; static: room for so many recs
 (data primes i32 2 3 5 7)               ; static, with values
+(data names (@ str) "one" "two")        ; of places: (^ (+ names 1))
 (layout rec [kind i32] [x f32] [y f32] [name u8 16] [flag u8])
 (func (area [w f32] [h f32]) -> f32 (* w h))
 (func inline (half [x f32]) -> f32 (* x 0.5))
@@ -496,11 +497,22 @@ none                                 ; no place
   instruction (`tests/strings.mjs`). `(str-bytes s)` is its bytes, an
   `(@ u8)`; `(i32 s)` its address. `(string-of ...)` is told what
   each part is still: `(str s)` of an `(@ str)`, `(int n)`.
-- **A table of strings is numbers, with a cast where one is read**:
-  `(data names i32 "one" "two")` and `((@ str) (i32.load (+ names
-  4)))`; a vector of them is a `(vec i32)`, `(vec-push-i32! v (i32
-  s))` and `((@ str) (vec-i32 v i))`. Neither cast is an
-  instruction, and a `(vec (@ str))` is three bytes more a push.
+- **A table of strings says so**: `(data names (@ str) "one" "two")`
+  is data of a place's type. `names` is an `(@ (@ str))`, `(^ (+
+  names k))` the string there, with no cast and no scale written;
+  `(size-of names)` is four bytes a value. The type is any `(@ T)`
+  or `(@? T)` of the module's own memory, and a value is a string, a
+  place known as the module is built (`(+ shots 2)` of a buffer,
+  another table), `none` under `(@? T)`, or, in code that is not
+  strict, a number. Any other is refused. It costs nothing: the
+  bytes are those of `(data names i32 "one" "two")`, and the read
+  those of a load and a cast (`tests/strings.mjs`). Rows that mix
+  strings and numbers are `i32` still, a string read with a cast,
+  `((@ str) (i32.load p))`; and data kept aside is of numbers only.
+- **A vector of strings is numbers, with a cast where one is read**:
+  a `(vec i32)`, `(vec-push-i32! v (i32 s))` and `((@ str) (vec-i32
+  v i))`. Neither cast is an instruction, and a `(vec (@ str))` is
+  three bytes more a push.
 - **Where the code leaves if a place is none, test it and then say
   `sure`**: `(unless path (fail ...))`, and `(sure path)` at each
   read after, is the code as it was. `[path (some-or found (fail

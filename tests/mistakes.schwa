@@ -1320,3 +1320,41 @@
 ;;; a string's address, in code that is not strict
 (func (f) -> i32
   (+ (i32 "abc") (str-len "abc") (i32.load "abc")))
+;;; strict: data of a place's type
+(layout shot [x f32] [on i32])
+(buffer shots shot 4)
+(const one "one")
+(data names (@ str) one "two" (str+ one "!" 2))
+(data maybe (@? str) "one" none)
+(data some (@ shot) (+ shots 2) shots)
+(data tables (@ (@ str)) names (+ names 1))
+(func (f [k i32]) -> i32
+  (+ (str-len (^ (+ names k)))
+     (if-some (s (^ (+ maybe k))) (then (str-len s)) (else -1))
+     (shot.on (^ (+ some k)))
+     (str-len (^ (^ (+ tables k))))
+     (size-of names)))
+;;; strict: none in data of strings that are always one
+(data names (@ str) "one" none)
+;;; strict: a number in data of strings
+(data names (@ str) "one" 2)
+;;; strict: a string in data of places of something else
+(layout shot [x f32] [on i32])
+(data some (@ shot) "one")
+;;; strict: the place after the last of data of strings
+(data names (@ str) "one" "two")
+(func (f) -> i32 (str-len (^ (+ names 2))))
+;;; strict: data of a layout
+(layout shot [x f32] [on i32])
+(data some shot 1 2)
+;;; strict: data of places in another memory
+(memory scratch 1)
+(data some (@ i32 scratch) 0)
+;;; a string in data of bytes
+(data some u8 "one")
+;;; strict: data kept aside of strings
+(data-aside names (@ str) "one")
+;;; data of strings, in code that is not strict
+(data names (@ str) "one" "two" 0)
+(func (f [k i32]) -> i32
+  (str-len (i32.load (+ names (shl k 2)))))

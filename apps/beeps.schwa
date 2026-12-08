@@ -32,7 +32,7 @@
 (func inline (sound-at [k i32]) -> (@ arcade)
   (+ made k))
 
-(data sound-names i32
+(data sound-names (@ str)
   "a coin" "a laser" "an explosion" "a jump" "a power-up" "a hit" "a blip"
   "an alarm")
 
@@ -130,7 +130,7 @@
 
 (const checks 15)
 
-(data check-do i32
+(data check-do (@ str)
   "Press 1."
   "Press 2."
   "Press 3."
@@ -147,7 +147,7 @@
   "Press 3 and 8 and 1 together, and anything else you like."
   "That is all of the checks.")
 
-(data check-hear i32
+(data check-hear (@ str)
   "A coin: two short high notes, the second higher, that ring off."
   "A laser: a thin note that falls fast, a fifth of a second long."
   "An explosion: a burst of noise that gets lower and duller for a second."
@@ -164,7 +164,7 @@
   "Each is heard as it is alone, over the others."
   "")
 
-(data check-see i32
+(data check-see (@ str)
   "Left: a block that tapers. Right: square steps, some twenty of them."
   "Right: square steps that get wider from left to right."
   "Left: a long ragged shape that tapers. Right: steps with no pattern."
@@ -247,9 +247,7 @@
     (drop (draw-text left 100.0
                      (if (>= last-played 0)
                          (string-of "The picture is of "
-                                    (str ((@ str)
-                                          (i32.load (+ sound-names
-                                                       last-played))))
+                                    (str (^ (+ sound-names last-played)))
                                     ", "
                                     (int (/ (* long 1000) 48000))
                                     " thousandths of a second long")
@@ -265,12 +263,12 @@ button: a whistle. E: an engine. Space: quiet.")
     (drop (draw-text (+ left 16.0) (+ under 12.0)
                      (string-of "Check " (int (+ shown 1)) " of "
                                 (int checks) ". "
-                                (str ((@ str) (i32.load (+ check-do shown)))))
+                                (str (^ (+ check-do shown))))
                      ink text))
     (drop (draw-text (+ left 16.0) (+ under 42.0)
-                     ((@ str) (i32.load (+ check-hear shown))) lit text))
+                     (^ (+ check-hear shown)) lit text))
     (drop (draw-text (+ left 16.0) (+ under 68.0)
-                     ((@ str) (i32.load (+ check-see shown))) dim text))
+                     (^ (+ check-see shown)) dim text))
     (drop (draw-text (+ left 16.0) (+ under 96.0)
                      "Return: the next check. Backspace: the one before."
                      (alpha dim 0.7) small))))

@@ -14,7 +14,7 @@
 
 ;; The plane's guns.
 (consts 0 arm-vulcan arm-laser arm-missile)
-(data arm-names i32 "VULCAN" "LASER" "MISSILES")
+(data arm-names (@ str) "VULCAN" "LASER" "MISSILES")
 
 ;; What there is to take.
 (consts 1 bonus-power bonus-arm bonus-shield bonus-bomb bonus-wing
@@ -22,9 +22,9 @@
 (const pickup-count 7)
 
 ;; Each kind's name and what it does, by its number less one.
-(data pickup-names i32
+(data pickup-names (@ str)
   "POWER" "WEAPON" "SHIELD" "BOMB" "WINGMAN" "1UP" "MEDAL")
-(data pickup-does i32
+(data pickup-does (@ str)
   "the gun, one step stronger"
   "V, L or M: the gun it shows"
   "takes one hit for you"

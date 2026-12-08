@@ -886,3 +886,26 @@ line 4: f: sb-str wants (@ str), has i32
   in (begin (sb-begin) (sb-str it) (sb-str it) (sb-end))
 > a string's address, in code that is not strict
 taken
+> strict: data of a place's type
+taken
+> strict: none in data of strings that are always one
+line 3: none is no place, and (@ str) is always one
+> strict: a number in data of strings
+line 3: a number written out is no place: ((@ str) n) is the place that n is
+> strict: a string in data of places of something else
+line 4: data wants (@ shot), has (@ str)
+> strict: the place after the last of data of strings
+line 4: f: held: this is the place after the last of names, which holds 2, and
+nothing is there
+  in (^ (+ names 2))
+  in (str.length (^ (+ names 2)))
+> strict: data of a layout
+line 4: data is of u8, i32, i64, f32 or f64, or of (@ type)
+> strict: data of places in another memory
+line 4: data is of u8, i32, i64, f32 or f64, or of (@ type)
+> a string in data of bytes
+line 3: a string in data is its address, an i32
+> strict: data kept aside of strings
+line 3: data kept aside is in no memory, and can't hold an address in it
+> data of strings, in code that is not strict
+taken

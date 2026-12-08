@@ -536,11 +536,11 @@ On the branch `places`, each step a commit that the suite passes.
     the walker hands them `(i32 field)`, and WGSL's name again what
     they are given, `(let ([value ((@ str) value)]) ...)`, in 26
     functions.
-  - **Vectors and tables of strings are numbers still**, with a cast
-    at the read: `((@ str) (vec-i32 names i))`, `((@ str) (i32.load
-    (+ zone-names k)))`. A `(vec (@ str))` is pushed by `vec-add!`,
-    three bytes more a push than `vec-push-i32!`; and `data` is of
-    numbers. The tables are in `WISHLIST.md`.
+  - **Vectors of strings are numbers still**, with a cast at the
+    read: `((@ str) (vec-i32 names i))`. A `(vec (@ str))` is pushed
+    by `vec-add!`, three bytes more a push than `vec-push-i32!`. So
+    were the tables of strings, `data` being of numbers: they have
+    their type since, which is the next entry.
   - **A guard and then `sure` was kept where it stood.** `[path
     (some-or found (fail ...))]` reads better and is two bytes more
     a site, the variable that the form keeps what it found in beside
@@ -557,6 +557,46 @@ On the branch `places`, each step a commit that the suite passes.
     by hand came after the script's. It went too far at first: what
     an allocator returns and what a vector holds are strings to some
     callers and not to others, and were left numbers.
+- **Data of a place's type** (3; your word, 2026-12-08), in both
+  compilers: `(data names (@ str) "one" "two")` is a table of
+  strings. The name is an `(@ (@ str))`, `(^ (+ names k))` the
+  string there, `(size-of names)` four bytes a value. The type is
+  any `(@ T)` or `(@? T)` of the module's own memory; a value is a
+  string, a place known as the module is built (`(+ shots 2)`,
+  another table), `none` under `(@? T)`, or, in code that is not
+  strict, a number. Ten parts of `tests/mistakes.schwa` hold what is
+  refused to the same words by both, and `tests/strings.mjs` what
+  is taken to what it gives.
+  - **What it bought.** The 13 tables of strings in the tree say
+    `(@ str)`, in Beeps, Sand and Tailwind, and their 17 reads are
+    `(^ (+ names k))`, where each was `((@ str) (i32.load (+ names
+    k)))`. A table is held to strings: a number among them, or a
+    place of something else, is refused where the table is written,
+    `data wants (@ shot), has (@ str)`, and was read as a string.
+  - **What it cost.** No module has a byte for it: every app and
+    game is the module it was, to the byte, the three whose tables
+    changed too, and `tests/strings.mjs` holds the read by type to
+    the bytes of the load and the cast. The compiler is 297,714
+    bytes and was 297,391: 323 more. Of them 263 are code:
+    `held-value`, which holds a value to the type, 114;
+    `data-bytes` 73 more, a loop of its own for places;
+    `at-written`, whether a form is a place's type written out, 52,
+    and `at-thing`, which asked it in its own words, 45 less;
+    `data-held` 32; `data-place` 26 more; `data-unit` 11 more. The
+    rest: 38 of three names, 16 of the refusals' words, 6 of there
+    being three functions more. The console is 402 more: these, and
+    79 of being interruptible, the look at the host's word where
+    `held-value` and `at-written` begin and in the new loop.
+  - **What is refused.** A place in another memory, `(data x (@ rec
+    m) ...)`, and a layout's name alone, `(data x rec ...)`: `data
+    is of u8, i32, i64, f32 or f64, or of (@ type)`. Data kept aside
+    of places, `data-aside`: aside it is in no memory, and holds no
+    address in one. `none` under `(@ T)`; a number in strict code; a
+    read past the last, as of any data.
+  - **Rows that mix strings and numbers are `i32` still**: `demos`
+    in `apps/demos.schwa`, two strings and three numbers a row. A
+    string among an `i32`'s values is its address as it was, and is
+    read with a cast. `WISHLIST.md`, "A table of rows".
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -815,6 +855,7 @@ there. Only a shader reads through it.
 (buffer room u8 96)            ; 96 bytes
 (buffer one-pool pool 1)       ; a single record
 (data primes i32 2 3 5 7)      ; as now: it says its type already
+(data names (@ str) "a" "b")   ; places: two strings
 ```
 
 The name is a constant, as it is now, and its type is `(@ T)`: the
@@ -838,6 +879,12 @@ built:
 So a constant gains a type where it is made of a place, and only
 there: a number written out stays a number that takes its type from
 where it stands.
+
+**Data may be of places**: `(data names (@ str) "one" "two")`, whose
+name is an `(@ (@ str))`. A value is a string, a place known as the
+module is built, or `none` under `(@? T)`. It was not in this design
+at first: the tables of strings asked for it in the ninth ring
+("What is built").
 
 **How many a buffer or a memory holds is known**, where it says, so a
 place written out past the end is refused as the module is built:
