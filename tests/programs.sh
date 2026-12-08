@@ -89,7 +89,9 @@ echo "a program takes its arguments, writes a file and returns a status"
 
 scheme --script meta/build.ss tests/read-forms.schwa
 files=0
-for file in $(find . -name '*.schwa' -not -path './out/*' | sort); do
+# the tree's own files: not what was built, nor another session's tree
+for file in $(find . -name '*.schwa' -not -path './out/*' \
+                -not -path './.claude/*' | sort); do
   files=$((files + 1))
   node tools/run.mjs out/read-forms.wasm "$file" out/forms-schwa.txt
   scheme --script tests/forms.ss "$file" out/forms-chez.txt
@@ -749,7 +751,9 @@ say: $line"
 that compiles: out/solid-vulkan.png, out/solid-ahead.png"
       exit 1
     fi
-    if out/ggg-vulkan-ahead console --hidden --mute --ms 300 \
+    # the console as it was built for this host above: out/spirv has
+    # no other, in a tree where nothing else built one
+    if out/ggg-vulkan-ahead console-shaded --hidden --mute --ms 300 \
       > out/ahead-console.txt 2>&1 ||
       ! grep -q "compiled ahead" out/ahead-console.txt; then
       echo "FAIL the host of what was compiled ahead was to say that the \
