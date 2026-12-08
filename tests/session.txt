@@ -171,3 +171,13 @@ redefined bytes
 recompiled: first-of
 > (first-of (array.new bytes 7 1))
 7
+> (buffer spare u8 16)
+defined spare
+> (const beyond (+ spare nowhere))
+defined beyond
+> beyond
+nowhere is not defined
+  in (+ spare nowhere)
+> beyond
+nowhere is not defined
+  in (+ spare nowhere)

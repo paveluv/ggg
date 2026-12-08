@@ -909,3 +909,18 @@ line 3: a string in data is its address, an i32
 line 3: data kept aside is in no memory, and can't hold an address in it
 > data of strings, in code that is not strict
 taken
+> a mistake in data that waited for memory is on the data's line
+line 3: an i32 is a whole number
+> strict: a wrong place in data, after one that waits
+line 7: data wants (@ shot), has (@ gun)
+> strict: a constant's mistake, first read in an inline function
+line 4: +: this is past the end of room, which holds 16
+  in (+ room 300)
+> a constant that is made of itself
+line 4: far is made of itself
+  in (+ room far)
+> two constants that are made of each other
+line 4: far is made of itself
+  in (+ room far)
+> data and a constant that are made of each other
+line 4: second is made of itself

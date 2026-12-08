@@ -2137,11 +2137,19 @@
 (func (konst-ready! [k (@ konst)])
   (when (!= (konst.state k) konst-ready)
     (unless lazy-ok (throw later))
+    ;; one that is asked for while it is worked out is made of itself,
+    ;; and would never be done
+    (when (= (konst.state k) konst-busy)
+      (oops (string-of (str (atom-str (sure c-atoms) (def.atom k)))
+                       " is made of itself")))
     ;; what it is made of is read where the constant is defined: in its
-    ;; library, and in no function
+    ;; library, in no function, and in none of the forms that are being
+    ;; expanded, which a 0 among them says
     (let ([fn cur-fn]
           [line cur-line]
           [code code-lib]
+          [state (konst.state k)]
+          [depth (form-in! 0)]
           ;; and what it looks up is its own, where it keeps that, and
           ;; not whoever was the first to ask for it
           [uses (uses-into! (if (def.uses k)
@@ -2150,30 +2158,37 @@
       (in-fn! none)
       (at-line! (konst.line k))
       (in-code! (konst.lib k))
-      (case (konst.state k)
-        [(konst-buffer)
-         (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))
-         (when (konst.type k)
-           (held-note! (i32 (konst.value k)) (konst.size k) (konst.type k)
-                       (def.atom k)))]
-        [(konst-data)
-         ;; data whose bytes waited for memory is worked out now
-         (when (konst.pending k)
-           (set! (konst.pending k) 0)
-           (let ([(bytes size) (data-bytes ((@? form) (konst.form k))
-                                            (konst.line k))])
-             (set! (konst.form k) bytes)
-             (set! (konst.size k) size)))
-         (set! (konst.value k)
-               (i64 (static-data! (konst.form k) (konst.size k) 16)))
-         (when (konst.type k)
-           (held-note! (i32 (konst.value k)) (konst.size k) (konst.type k)
-                       (def.atom k)))]
-        [else
-         (let ([(n type) (const-typed ((@? form) (konst.form k)))])
-           (set! (konst.type k) type)
-           (set! (konst.what k) (node-what n))
-           (set! (konst.value k) (node.value n)))])
+      (set! (konst.state k) konst-busy)
+      (try
+        (case state
+          [(konst-buffer)
+           (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))
+           (when (konst.type k)
+             (held-note! (i32 (konst.value k)) (konst.size k)
+                         (konst.type k) (def.atom k)))]
+          [(konst-data)
+           ;; data whose bytes waited for memory is worked out now
+           (when (konst.pending k)
+             (let ([(bytes size) (data-bytes ((@? form) (konst.form k))
+                                              (konst.line k))])
+               (set! (konst.form k) bytes)
+               (set! (konst.size k) size))
+             (set! (konst.pending k) 0))
+           (set! (konst.value k)
+                 (i64 (static-data! (konst.form k) (konst.size k) 16)))
+           (when (konst.type k)
+             (held-note! (i32 (konst.value k)) (konst.size k)
+                         (konst.type k) (def.atom k)))]
+          [else
+           (let ([(n type) (const-typed ((@? form) (konst.form k)))])
+             (set! (konst.type k) type)
+             (set! (konst.what k) (node-what n))
+             (set! (konst.value k) (node.value n)))])
+        ;; a mistake in it leaves it as it was, to say again
+        (catch (mistake message path at)
+          (set! (konst.state k) state)
+          (throw mistake message path at)))
+      (forms-out! depth)
       (drop (uses-into! uses))
       (in-fn! fn)
       (at-line! line)

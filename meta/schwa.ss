@@ -1463,9 +1463,16 @@
     (cond
       [(not (procedure? v)) v]
       [*lazy-ok*
-       (let ([v (v)])
-         (konst-value-set! d v)
-         v)]
+       ;; one that is asked for while it is worked out is made of
+       ;; itself, and would never be done; a mistake in it leaves it
+       ;; as it was, to say again
+       (konst-value-set! d (lambda ()
+                             (schwa-error "~a is made of itself"
+                                          (konst-name d))))
+       (let ([value (guard (c [#t (konst-value-set! d v) (raise c)])
+                      (v))])
+         (konst-value-set! d value)
+         value)]
       [else (raise later)])))
 
 ;;; ---------------------------------------------------------------- nodes
@@ -5124,6 +5131,7 @@
                   [*code-lib* #f]
                   [*cur-where* where]
                   [*cur-forms* '()]
+                  [*own-forms* #f]
                   [*local-names* #f]
                   [*lazy-ok* #t])
         (const-value form who)))))
@@ -6790,9 +6798,12 @@
 (define-definer (data form)
   (want-parts form 2 #f "(data name type value ...)")
   ;; data that holds a string's address, or anything else that waits
-  ;; for memory, is worked out when it is placed itself
+  ;; for memory, is worked out when it is placed itself: read then in
+  ;; the library and at the place where the data is, as a constant is,
+  ;; whoever names it first
   (let* ([bv (guard (c [(eq? c later) #f]) (data-bytes form #f))]
          [lib *lib*]
+         [where *cur-where*]
          [type (data-place (caddr form))]
          ;; data that says what it holds is noted where it is placed
          [noted (lambda (at bv)
@@ -6803,7 +6814,13 @@
                 (if bv
                     (lambda () (noted (static-data! bv 16) bv))
                     (lambda ()
-                      (let ([bv (fluid-let ([*code-lib* lib])
+                      (let ([bv (fluid-let ([*lib* lib]
+                                            [*cur-fn* #f]
+                                            [*code-lib* #f]
+                                            [*cur-where* where]
+                                            [*cur-forms* '()]
+                                            [*own-forms* #f]
+                                            [*local-names* #f])
                                   (data-bytes form #t))])
                         (noted (static-data! bv 16) bv)))))
     (hashtable-set! *data-sizes* (lookup (cadr form))

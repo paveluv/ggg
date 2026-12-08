@@ -597,6 +597,31 @@ On the branch `places`, each step a commit that the suite passes.
     in `apps/demos.schwa`, two strings and three numbers a row. A
     string among an `i32`'s values is its address as it was, and is
     read with a cast. `WISHLIST.md`, "A table of rows".
+  - **Found on the way, and fixed apart.** Data with a string in it,
+    and a constant made of a buffer, wait for memory: they are worked
+    out when a function first names them.
+    - A mistake in one was said where it was first read: that
+      function's line and forms, and of data its name too by the
+      compiler that Chez runs, which gave the caller's line where
+      the reader was an inline function. Both give the line of the
+      data or the constant now, and no form of whoever read it.
+    - One that is made of itself was not refused, `(const far (+
+      room far))`, nor two made of each other. Chez's compiler never
+      ended; the one in schwa ran out of stack, or laid out bytes of
+      nothing where data was one of the two. Both say `far is made
+      of itself`.
+    - The two cost the compiler 171 bytes, 297,885 in all:
+      `konst-ready!` is 101 more, `oops` 46, and 24 are the words.
+      The console is 218 more for them: 34 of being interruptible,
+      and 15 for its data being 17 pieces where it was 16, by where
+      the new words fell. Six parts of `tests/mistakes.schwa` hold
+      them, and one of `tests/session.schwa`: a mistake in such a
+      constant is said each time that it is asked for.
+    - The time of a build was taken on a busy machine only, 97 of
+      its 48 threads at work: by turns with the ninth ring's
+      compiler, three rounds of 41 and 61 runs, the least was 207,
+      185 and 209 thousandths of a second against 201, 195 and 216.
+      No change shows; `./build measure` on a quiet machine is owed.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was

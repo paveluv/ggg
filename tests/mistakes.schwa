@@ -1358,3 +1358,41 @@
 (data names (@ str) "one" "two" 0)
 (func (f [k i32]) -> i32
   (str-len (i32.load (+ names (shl k 2)))))
+;;; a mistake in data that waited for memory is on the data's line
+(data names i32 "one" 1.5)
+(func (f [k i32]) -> i32
+  (i32.load (+ names k)))
+;;; strict: a wrong place in data, after one that waits
+(layout shot [x i32])
+(layout gun [x i32])
+(buffer shots shot 4)
+(buffer guns gun 4)
+(data some (@ shot) shots guns)
+(func (f [k i32]) -> i32
+  (shot.x (^ (+ some k))))
+;;; strict: a constant's mistake, first read in an inline function
+(buffer room i32 16)
+(const far (+ room 300))
+(func inline (g [k i32]) -> i32
+  (+ k
+     (^ far)))
+(func (f [k i32]) -> i32
+  (+ 1
+     (g k)))
+;;; a constant that is made of itself
+(buffer room u8 16)
+(const far (+ room far))
+(func (f [k i32]) -> i32
+  (+ k far))
+;;; two constants that are made of each other
+(buffer room u8 16)
+(const near (+ room far))
+(const far (+ room near))
+(func (f [k i32]) -> i32
+  (+ k far))
+;;; data and a constant that are made of each other
+(buffer room u8 16)
+(data spots i32 room second)
+(const second (+ spots 4))
+(func (f [k i32]) -> i32
+  (+ k second))

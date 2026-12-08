@@ -110,3 +110,10 @@ count
 (array bytes u8)
 (array bytes i32)
 (first-of (array.new bytes 7 1))
+
+;; a constant that waited for memory and has a mistake in it says so
+;; each time that it is asked for
+(buffer spare u8 16)
+(const beyond (+ spare nowhere))
+beyond
+beyond

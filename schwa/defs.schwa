@@ -74,6 +74,7 @@
    def-accessor def-aside def-memory
    fn fn-new fn-local
    konst konst-new konst-ready konst-buffer konst-data konst-form
+   konst-busy
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
@@ -1126,7 +1127,8 @@
 ;; built. One that is an address in the memory that is laid out, or is
 ;; made of one, waits until that memory is placed: a buffer of `size`
 ;; bytes, data of `size` bytes at `form`, or a form to work out then.
-(consts 0 konst-ready konst-buffer konst-data konst-form)
+;; While it is worked out it is busy.
+(consts 0 konst-ready konst-buffer konst-data konst-form konst-busy)
 
 (def-record konst
   [state i32]
@@ -1934,7 +1936,10 @@
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.
 ;; The forms that are being expanded, each inside the one before it, a
-;; vector: a mistake says the two innermost.
+;; vector: a mistake says the two innermost. A 0 among them is where a
+;; constant that waited for memory began to be worked out, inside the
+;; forms of whoever asked for it first: a mistake in it is in none of
+;; those, and says the ones after the 0.
 (var cur-forms (@? (vec i32)) none)
 
 ;; Notes that a form is being expanded, and returns how many were.
@@ -1966,22 +1971,28 @@
 
 (func (oops [message (@ str)]) -> never
   (let ([out (text-of c-who)]
-        [depth (vec-count (sure cur-forms))])
+        [forms (sure cur-forms)]
+        [depth (vec-count forms)]
+        ;; the forms that the mistake is in begin after the last 0
+        [base depth])
+    (while (and base (vec-i32 forms (- base 1)))
+      (dec! base))
     (when cur-fn
       (text-str! out (atom-str (sure c-atoms) (fn.atom (sure cur-fn))))
       (text-str! out ": "))
     (text-str! out message)
     ;; in which form, and in which around that
-    (for (i (- depth 1) (max -1 (- depth 3)) -1)
+    (for (i (- depth 1) (max (- base 1) (- depth 3)) -1)
       (text-byte! out 10)
       (text-str! out "  in ")
-      (short-form! out ((@? form) (vec-i32 (sure cur-forms) i))))
+      (short-form! out ((@? form) (vec-i32 forms i))))
     ;; the line is the innermost form's that is the definition's own,
     ;; which a long function's mistake is found by
     (let ([line (if cur-fn (fn.line (sure cur-fn)) cur-line)]
           [first line])
-      (for (i (- (if (< own-forms 0) depth (min own-forms depth)) 1) -1 -1)
-        (let ([form ((@? form) (vec-i32 (sure cur-forms) i))])
+      (for (i (- (if (< own-forms 0) depth (min own-forms depth)) 1)
+              (- base 1) -1)
+        (let ([form ((@? form) (vec-i32 forms i))])
           (when (and (= line first) (= (form-kind form) kind-pair)
                      (> (form-line form) first))
             (set! line (form-line form)))))
