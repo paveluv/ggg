@@ -2771,9 +2771,9 @@
     ;; and what is no place moves by bytes, as it did
     (check (= (+ (link-at.spot a) 4) (+ spots-here 12)))
     (check (= (+ (link-at.name a) 4) (+ spots-here 24)))
-    (check (= (address-of (link-at.of a)) (+ spots-here 28)))
-    (check (= (address-of (spot-at.y (spot-of 1))) (+ spots-here 20)))
-    (check (= (address-of (i32.load offset=8 (i32 (spot-of 1))))
+    (check (= (place-of (link-at.of a)) (+ spots-here 28)))
+    (check (= (place-of (spot-at.y (spot-of 1))) (+ spots-here 20)))
+    (check (= (place-of (i32.load offset=8 (i32 (spot-of 1))))
               (+ spots-here 20)))))
 
 ;; A place that may be none is made one that can't be by a form that

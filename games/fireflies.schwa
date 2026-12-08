@@ -256,7 +256,7 @@
   -> i32
   (let ([n ((@ ff-song) (voice.numbers v))]
         [s ((@ ff-singer) (voice.state v))]
-        [seed (address-of (ff-singer.seed s))]
+        [seed (place-of (ff-singer.seed s))]
         [dt (/ (* (ff-song.pitch n) (voice.pitch v)) rate)]
         [pulses (i32 (ff-song.pulses n))]
         [pulse (max 8 (i32 (* (ff-song.pulse n) rate)))]

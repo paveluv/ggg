@@ -139,7 +139,7 @@ check 1`.
 
 - **Layout.** `(rec.x p)` reads a field of the record at address `p`,
   `(set! (rec.x p) 1.0)` writes it, `(size-of rec)` is its bytes,
-  `(address-of (rec.x p))` the field's address. Fields are `i32 i64 f32
+  `(place-of (rec.x p))` where the field is. Fields are `i32 i64 f32
   f64`, `u8 i8 u16 i16`, a vector type, several of one, `[name u8 16]`,
   which reads as where the first is, or a layout defined before, which
   reads as the address of the record in it: `(layout seg [a pt] [b
@@ -337,7 +337,7 @@ place holds, C's `*p`: read by the instruction that its type says.
 (shot.x p) (set! (shot.x p) 1.5)     ; a field, of a place of its layout
 (i32.load p) (f32.store p x)         ; of a place of what is read there
 (^ p) (set! (^ p) x)                 ; what a place holds, by its type
-(address-of (shot.x p))              ; an (@ f32)
+(place-of (shot.x p))                ; an (@ f32): where the field is
 (memory.copy p q n) (memory.fill p 0 n)   ; places of anything; n bytes
 (mem-new who shot) (mem-new who shot 64)  ; memory for one, or for 64
 
@@ -461,7 +461,7 @@ none                                 ; no place
   without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is no
   `(@ T)`, nor a test that can't fail a test; and a buffer's name, a
   `data`'s, a constant made of either, a record in a record, a field
-  of bytes or of several, and `address-of` are all places.
+  of bytes or of several, and `place-of` are all places.
 - **Code that says nothing is loose**, as all code was: a number is
   taken where a place is wanted and a place where a number is, and
   the names and words above give the numbers that they gave. So

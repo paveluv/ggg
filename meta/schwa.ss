@@ -5679,23 +5679,24 @@
                [else 'v128])
              #f)))
 
-;; (address-of place) is where a place is in memory: of a layout's
-;; field, (address-of (rec.x r)), or of what a load reads. It is what an
-;; atomic instruction is given, which takes an address and not a place.
-(define-special (address-of form vars hint)
+;; (place-of what) is the place in memory of a layout's field,
+;; (place-of (rec.x r)), or of what a load reads, or of a macro that
+;; stands for either: where the field is, and not what is in it. To
+;; code that is not strict it is an address.
+(define-special (place-of form vars hint)
   (define (bad)
-    (schwa-error "address-of: ~a is not a place in memory"
-                 (short-form (cdr form))))
+    (schwa-error "place-of: it is of a field or a load"))
   (unless (and (= (length form) 2) (pair? (cadr form)) (id? (caadr form)))
     (bad))
   (let ([place (cadr form)])
     (let-values ([(what lib) (resolve (car place) '())])
       (cond
         [(and what (macro? what))
-         (ex `(address-of ,(macro-expand what place)) vars hint)]
+         (ex `(place-of ,(macro-expand what place)) vars hint)]
         [(and what (op? what) (hashtable-ref *field-offsets* what #f))
          => (lambda (offset)
-              (unless (= (length place) 2) (bad))
+              (unless (= (length place) 2)
+                (schwa-error "place-of: a field is of one record"))
               (let ([at (ex (cadr place) vars 'i32)]
                     [of (hashtable-ref *field-places* what #f)])
                 (place-at (if (and (lit? at) (not (strict?)))

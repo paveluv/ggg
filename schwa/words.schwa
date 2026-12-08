@@ -43,7 +43,7 @@
   ;; wherever they are written
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
-  function select address-of static-assert values throw try rethrow
+  function select place-of static-assert values throw try rethrow
   try_table throw_ref
   shared-memory? interruptible? shading? built-for? v128.const
   i8x16.shuffle check

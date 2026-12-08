@@ -1043,7 +1043,7 @@
 ;; word its byte is, in bits. An address that is written out has both
 ;; worked out here: the words and the shifts are this file's way of
 ;; saying a memory, and none of the code's own.
-(func (place-of [at i32]) -> i32
+(func (address-word [at i32]) -> i32
   (if (number? at)
       (int-of (shr-u (number-at at) 2))
       (r2 sp-shift-right (int-type) at (int-of 2))))
@@ -1063,7 +1063,7 @@
       [(op-f32.load) (cast (float-type) (word m k at))]
       [(op-i32.load8_u op-i32.load16_u)
        (r2 sp-bit-and (int-type)
-           (r2 sp-shift-right (int-type) (word m k (place-of at))
+           (r2 sp-shift-right (int-type) (word m k (address-word at))
                (bits-up at))
            (int-of (if (= op op-i32.load8_u) 255 65535)))]
       ;; with its sign: the byte is put at the word's top, and brought
@@ -1071,7 +1071,7 @@
       [(op-i32.load8_s op-i32.load16_s)
        (let ([top (if (= op op-i32.load8_s) 24 16)])
          (r2 sp-shift-right-signed (int-type)
-             (r2 sp-shift-left (int-type) (word m k (place-of at))
+             (r2 sp-shift-left (int-type) (word m k (address-word at))
                  (r2 sp-i-sub (int-type) (int-of top) (bits-up at)))
              (int-of top)))]
       ;; a vector: a word a lane
@@ -1107,7 +1107,7 @@
       ;; once, so that the word's other bytes are as others left them.
       [(op-i32.store8 op-i32.store16)
        (let ([most (int-of (if (= op op-i32.store8) 255 65535))]
-             [place (place-of at)]
+             [place (address-word at)]
              [by (bits-up at)]
              [keep 0]
              [put 0])
@@ -1873,10 +1873,10 @@
         ;; and the less of one and a number, at once
         [(str=? field "arrayLength")
          (cast (int-type) (r2 sp-array-length (uint-type) (memory-id m k) 0))]
-        [(str=? field "workgroupUniformLoad") (word m k (place-of a))]
+        [(str=? field "workgroupUniformLoad") (word m k (address-word a))]
         [(named field "atomicMax" "atomicMin")
          (r4 (if (str=? field "atomicMax") sp-atomic-u-max sp-atomic-u-min)
-             (int-type) (word-at m k (place-of a)) (shared-by m) (int-of 0)
+             (int-type) (word-at m k (address-word a)) (shared-by m) (int-of 0)
              b)]
         ;; the cells of a group wait for each other: for what they share
         ;; among themselves, and for the buffers
@@ -2678,7 +2678,7 @@
     (set! (writer.one t) (function gives-6 of-one))
     (set! (writer.bitselect t) (function gives-7 bits-chosen))
     (set! (writer.address t) (function gives-2 word-address))
-    (set! (writer.place t) (function gives-1 place-of))
+    (set! (writer.place t) (function gives-1 address-word))
     (set! (writer.index t) (function gives-3 word-index))
     (set! (writer.load t) (function gives-5 loaded))
     (set! (writer.store t) (function does-6 stored!))

@@ -374,9 +374,9 @@
 (func (f [n (@ node)]) -> i32 (g (node.at n)))
 ;;; strict: the address of a field is a place of what the field is
 (layout node [value i32] [flag u8])
-(func (f [n (@ node)]) -> i32 (i32.load (address-of (node.flag n))))
+(func (f [n (@ node)]) -> i32 (i32.load (place-of (node.flag n))))
 ;;; strict: the address of what a load reads is a place of it
-(func (f [p (@ f32)]) -> (@ i32) (address-of (f32.load offset=4 p)))
+(func (f [p (@ f32)]) -> (@ i32) (place-of (f32.load offset=4 p)))
 ;;; strict: a field that may be none given where a place is wanted
 (layout node [value i32] [next (@? node)])
 (func (f [n (@ node)]) -> i32 (node.value (node.next n)))
@@ -570,6 +570,18 @@
          (else 0))
        (node.value (some-or (node.next nodes) (stop)))
        (node.value (some-or (node.next nodes) nodes)))))
+;; the place of a field, by the word that was address-of
+;;; the place of what is no field and no load
+(func (f [n i32]) -> i32 (place-of (+ n 1)))
+;;; the place of a field of two records
+(layout pair [a i32] [b i32])
+(func (f [p i32]) -> i32 (place-of (pair.b p p)))
+;;; the place of a field by its old word
+(layout pair [a i32] [b i32])
+(func (f [p i32]) -> i32 (address-of (pair.b p)))
+;;; strict: the place of a field is a place of what the field holds
+(layout pair [a i32] [b f32])
+(func (f [p (@ pair)]) -> (@ f32) (place-of (pair.b p)))
 ;; a walk with its step in its head, and the jump that it is made of
 ;;; strict: a walk with its step in its head is taken
 (layout node [value i32] [next (@? node)])

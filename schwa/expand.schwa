@@ -559,7 +559,7 @@
   (let ([f (sure cur-fn)])
     (if (< local (fn.params f))
         ((@ i32) (+ (fn.param-sets f) (shl local 2)))
-        (address-of
+        (place-of
          (fn-local.sets (vec-at (fn.locals f) (- local (fn.params f))))))))
 
 ;; Whether the function in hand has a count for a variable: it has for
@@ -5139,7 +5139,7 @@
           (set! forms (form-cdr forms)))))
     (set! (handler.sets h) first)
     (set! (handler.sets-end h) last)
-    (set! rethrow-keep (address-of (handler.caught h)))
+    (set! rethrow-keep (place-of (handler.caught h)))
     (set! (handler.node h) (ex-body forms vars hint))
     (set! rethrow-keep was)
     h))
@@ -6066,15 +6066,16 @@
       (set! (instr.args select) x)
       (node-of t select))))
 
-;; (address-of place) is where a place is in memory: of a layout's
-;; field, (address-of (rec.x r)), or of what a load reads, or of a
-;; macro that stands for either.
-(func (ex-address-of [form (@? form)] [vars (@? binding)]) -> (@ node)
+;; (place-of what) is the place in memory of a layout's field,
+;; (place-of (rec.x r)), or of what a load reads, or of a macro that
+;; stands for either: where the field is, and not what is in it. To
+;; code that is not strict it is an address.
+(func (ex-place-of [form (@? form)] [vars (@? binding)]) -> (@ node)
   (let ([place (if (= (form-length form) 2) (form-car (form-cdr form)) none)])
     (forever
       (unless (and (= (form-kind place) kind-pair)
                    (form-id? (form-car place)))
-        (oops "address-of: it is of a place in memory"))
+        (oops "place-of: it is of a field or a load"))
       (let ([head (form-car place)]
             [d (lookup head)]
             [op (word-instr (form-atom head))]
@@ -6085,7 +6086,7 @@
            (set! place (macro-expand (sure-is macro-def d) place))]
           [(is? field d)
            (unless (= (form-length place) 2)
-             (oops "address-of: a field is of one record"))
+             (oops "place-of: a field is of one record"))
            (let ([at (in-bytes (ex (form-car args) vars t-i32))]
                  [f (sure-is field d)]
                  [who (atom-str (sure c-atoms) (field.atom f))])
@@ -6111,12 +6112,12 @@
                (when (>= n 0) (set! offset n)))
              (set! args (form-cdr args)))
            (unless (= (form-length args) 1)
-             (oops "address-of: it is of a place in memory"))
+             (oops "place-of: it is of a field or a load"))
            (return (place-at (memory-at (in-bytes (ex (form-car args) vars
                                                       t-i32))
                                         op none)
                              offset (reads-type op)))]
-          [else (oops "address-of: it is of a place in memory")])))))
+          [else (oops "place-of: it is of a field or a load")])))))
 
 ;; Returns the node of what is `offset` bytes on from an address: the
 ;; address of a place in memory, which to strict code is a place of type
@@ -6141,7 +6142,7 @@
 ;; addresses for anything else to hold.
 (func (in-bytes [n (@ node)]) -> (@ node)
   (when (nth-type? (node.type n))
-    (oops (string-of "address-of: " (str (type-name (node.type n)))
+    (oops (string-of "place-of: " (str (type-name (node.type n)))
                      " is an index, and no address in bytes")))
   n)
 
@@ -7268,7 +7269,7 @@
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]
         [(w-select) (ex-select form vars hint)]
-        [(w-address-of) (ex-address-of form vars)]
+        [(w-place-of) (ex-place-of form vars)]
         [(w-static-assert) (ex-static-assert form vars)]
         [(w-+ w-- w-* w-/ w-/u w-rem w-rem-u w-min w-max w-min-u w-max-u
           w-copysign w-abs w-sqrt w-floor w-ceil w-trunc w-nearest

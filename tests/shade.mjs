@@ -672,7 +672,7 @@ const cases = [
     (func (asked) -> i32 (peek ((nth i32) 2)))
     (expose "asked" asked)`],
   ['and an index is no address', 'is an index, and no address in bytes',
-   `(func (peek [p (nth i32)]) -> i32 (address-of (i32.load p)))
+   `(func (peek [p (nth i32)]) -> i32 (place-of (i32.load p)))
     (func (asked) -> i32 (peek ((nth i32) 2)))
     (expose "asked" asked)`],
   ['a variable of the module\'s is no index', 'of the module\'s is no index',

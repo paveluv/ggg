@@ -210,11 +210,11 @@
   (any V)
   (when (= key map-none)
     (return (if (map.has-none m)
-                ((@ V) (address-of (map.none-value m)))
+                ((@ V) (place-of (map.none-value m)))
                 none)))
   (let ([slot (map-find m key)])
     (if (= (map-slot.key slot) key)
-        ((@ V) (address-of (map-slot.value slot)))
+        ((@ V) (place-of (map-slot.value slot)))
         none)))
 
 ;; Returns where the value of a key is to be: the key is put in the map
@@ -223,7 +223,7 @@
   (any V)
   (when (= key map-none)
     (set! (map.has-none m) 1)
-    (return ((@ V) (address-of (map.none-value m)))))
+    (return ((@ V) (place-of (map.none-value m)))))
   (let ([slot (map-find m key)])
     (when (= (map-slot.key slot) map-none)
       ;; a new key: the table stays under three quarters full
@@ -232,14 +232,14 @@
         (set! slot (map-find m key)))
       (set! (map-slot.key slot) key)
       (inc! (map.count m)))
-    ((@ V) (address-of (map-slot.value slot)))))
+    ((@ V) (place-of (map-slot.value slot)))))
 
 ;; Returns where the value is at a place that map-next gave.
 (func (map-place-at [m (@ (map V))] [i i32]) -> (@ V)
   (any V)
   (if (= i (map.room m))
-      ((@ V) (address-of (map.none-value m)))
-      ((@ V) (address-of (map-slot.value (map-slot-at m i))))))
+      ((@ V) (place-of (map.none-value m)))
+      ((@ V) (place-of (map-slot.value (map-slot-at m i))))))
 
 ;; (map-ref m key other) is the value of a key, or `other` if the map
 ;; has no such key; and (map-set! m key value) puts one.

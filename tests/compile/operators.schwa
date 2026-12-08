@@ -1,7 +1,7 @@
 ;;; tests/compile/operators.schwa — the operators that choose an
 ;;; instruction by their operands' types, the conversions, and what is
 ;;; worked out of numbers that are written out; and consts,
-;;; static-assert, select and address-of. For the compiler in schwa to
+;;; static-assert, select and place-of. For the compiler in schwa to
 ;;; build as the compiler that Chez runs does.
 
 (module (tests compile operators))
@@ -93,11 +93,11 @@
   (cell.count (+ cells (* i (size-of cell)))))
 
 (func (places [p i32]) -> i32
-  (+ (address-of (cell.tag p)) (address-of (cell.count p))
-     (address-of (cell.weight p)) (address-of (cell.name p))
-     (address-of (i32.load p)) (address-of (i32.load offset=12 p))
-     (address-of (i64.load align=4 offset=24 (+ p 1)))
-     (address-of (cell-count-at 2))))
+  (+ (place-of (cell.tag p)) (place-of (cell.count p))
+     (place-of (cell.weight p)) (place-of (cell.name p))
+     (place-of (i32.load p)) (place-of (i32.load offset=12 p))
+     (place-of (i64.load align=4 offset=24 (+ p 1)))
+     (place-of (cell-count-at 2))))
 
 (func (asserted [a i32]) -> i32
   (static-assert (= (size-of cell) 24) "a cell is 24 bytes")

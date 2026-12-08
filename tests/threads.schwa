@@ -143,16 +143,16 @@
 
 (func (count-locked [times i32])
   (for (i 0 times)
-    (lock! (address-of (guarded.lock guard)))
+    (lock! (place-of (guarded.lock guard)))
     (inc! (guarded.count guard))
-    (unlock! (address-of (guarded.lock guard))))
-  (drop (i32.atomic.rmw.add (address-of (guarded.done guard)) 1))
-  (wake (address-of (guarded.done guard)) 1))
+    (unlock! (place-of (guarded.lock guard))))
+  (drop (i32.atomic.rmw.add (place-of (guarded.done guard)) 1))
+  (wake (place-of (guarded.done guard)) 1))
 
 (test a-lock-keeps-a-plain-count
   (for (i 0 4)
     (thread-start (function thread-body count-locked) 50000))
-  (check (wait-for (address-of (guarded.done guard)) 4))
+  (check (wait-for (place-of (guarded.done guard)) 4))
   (check (= (guarded.count guard) 200000))
   (check (= (guarded.lock guard) 0)))
 
@@ -207,15 +207,15 @@
             (inc! bad))
           (heap-free b n))))
     (heap-free blocks (* 4 32))
-    (drop (i32.atomic.rmw.add (address-of (churned.bad churn-seen)) bad))
-    (drop (i32.atomic.rmw.add (address-of (churned.done churn-seen)) 1))
-    (wake (address-of (churned.done churn-seen)) 1)))
+    (drop (i32.atomic.rmw.add (place-of (churned.bad churn-seen)) bad))
+    (drop (i32.atomic.rmw.add (place-of (churned.done churn-seen)) 1))
+    (wake (place-of (churned.done churn-seen)) 1)))
 
 (test the-heap-is-everyones
   (for (i 0 4)
     (thread-start (function thread-body churn) (+ i 1)))
   (churn 9)
-  (check (wait-for (address-of (churned.done churn-seen)) 5))
+  (check (wait-for (place-of (churned.done churn-seen)) 5))
   (check (= (churned.bad churn-seen) 0)))
 
 ;;; ---------------------------------------------------------------- a pool
@@ -262,14 +262,14 @@
 ;; work is held up until another thread has taken one too.
 (func (meet [from i32] [to i32] [at i32])
   (when (= token 0)
-    (set! token (+ 1 (i32.atomic.rmw.add (address-of (meeting.tokens at))
+    (set! token (+ 1 (i32.atomic.rmw.add (place-of (meeting.tokens at))
                                          1))))
-  (drop (i32.atomic.rmw.or (address-of (meeting.came at)) (shl 1 token)))
-  (wake (address-of (meeting.came at)) -1)
+  (drop (i32.atomic.rmw.or (place-of (meeting.came at)) (shl 1 token)))
+  (wake (place-of (meeting.came at)) -1)
   (loop again
-    (let ([came (i32.atomic.load (address-of (meeting.came at)))])
+    (let ([came (i32.atomic.load (place-of (meeting.came at)))])
       (when (< (i32.popcnt came) 2)
-        (when (!= (memory.atomic.wait32 (address-of (meeting.came at)) came
+        (when (!= (memory.atomic.wait32 (place-of (meeting.came at)) came
                                         10000000000)
                   2)
           (br again))))))
@@ -294,7 +294,7 @@
     (i64.store squares 0)
     (parallel-for (function range-body add-squares) 0 1000000 squares)
     (check (= (i64.atomic.load squares) 333332833333500000)))
-  (i32.store (address-of (meeting.came met)) 0)
+  (i32.store (place-of (meeting.came met)) 0)
   (parallel-for (function range-body meet) 0 8 met)
   (check (>= (i32.popcnt (meeting.came met)) 2))
   (pool-stop!))

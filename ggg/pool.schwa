@@ -54,7 +54,7 @@
 ;; (pool-job) and the like, for the atomic instructions.
 (macro (pool-places field ...)
   (func inline (pool-<field>) -> (@ i32)
-    (address-of (pool.<field> the-pool)))
+    (place-of (pool.<field> the-pool)))
   ...)
 
 (pool-places job open active next round lock)

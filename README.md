@@ -769,8 +769,8 @@ layouts of memory, and macros. A function's body is WAT in folded form:
     between them to one thread at a time; a lock is an i32 in memory.
     A place that threads only add to or swap needs none: WebAssembly's
     atomic instructions, `(i32.atomic.rmw.add at 1)` and the rest, are
-    each done whole, and `(address-of (rec.field r))` gives one the
-    address of a field. A thread sleeps on a number in memory until
+    each done whole, and `(place-of (rec.field r))` gives one the
+    place of a field. A thread sleeps on a number in memory until
     another changes it and wakes it.
   - `(shared-memory?)` is known as the module is built, so what is
     only for threads costs a module without them nothing: its locks

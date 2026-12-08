@@ -34,7 +34,7 @@
   (+ (i32.atomic.load offset=8 counters)
      (i32.atomic.rmw.cmpxchg counters 0 1)
      (i32.atomic.rmw8.xchg_u offset=12 counters 255)
-     (address-of (i32.atomic.load offset=8 counters))))
+     (place-of (i32.atomic.load offset=8 counters))))
 
 (func (third) -> i32
   (+ (i32.load offset=8 primes) (i32.load "a string") begun))

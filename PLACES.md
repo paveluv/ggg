@@ -15,7 +15,7 @@ On the branch `places`, each step a commit that the suite passes.
   `tests/mistakes.schwa`:
   - `(@ T)` and `(@? T)`; the cast, `(i32 p)`, `+` and `-`, the
     compares (4);
-  - fields and loads by type, `(^ p)`, `address-of` (5);
+  - fields and loads by type, `(^ p)`, `place-of` (5);
   - a field that is a place, of its own layout and of one that is
     defined further on, so that two layouts name each other (1); and
     a field of several (6);
@@ -881,8 +881,10 @@ A field of `(@ T)` is so by its writer's word that it was set: see 9.
 A field may be several of a thing, as a buffer is: `[hawks hawk 8]`.
 What it gives is the place of the first, `(@ hawk)` in the record's
 memory. A field whose type is a layout is one of them, and `(bytes n)`
-is `u8`, n of them, by an older name. `(address-of (shot.x s))` gives
-`(@ f32)`.
+is `u8`, n of them, by an older name. `(place-of (shot.x s))` gives
+`(@ f32)`: the word was `address-of` until 2026-12-07, which no
+compiler knows now. What it gives strict code is a place, and an
+address there is the number, `(i32 p)`.
 
 Left out until something needs it: a row with no number, at a
 record's end, for a memory that the host binds at any length, a
@@ -1393,7 +1395,7 @@ foe given to `shot.x` is refused. So loose code is as safe as now,
 and safer wherever a type was written.
 
 What was written before a place had a type means what it meant. To
-loose code a record in a record, a field of bytes and `address-of`
+loose code a record in a record, a field of bytes and `place-of`
 give the address that they gave, a number: `(+ (lib.more l) 4)` is
 four bytes on, as it was. To strict code each gives a place, and the
 4 would be four of the things there. Found as the type was built: had
@@ -1538,6 +1540,11 @@ compilers, with a part of `tests/mistakes.schwa` that says so:
 - a number where a place is wanted, and a place where a number is,
   with no cast: the header's `(strict)` is then every library's, and
   the word itself goes.
+
+One is gone already: `address-of`, which is `place-of` since
+2026-12-07, with no ring to wait for. The tree was written over in
+the same commit, and both compilers say that the old word is not
+defined.
 
 Each ring is one commit or a few, made when you say. The demos that
 the site serves are built again when you ask for them.

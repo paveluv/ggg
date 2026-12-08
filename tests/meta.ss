@@ -1028,11 +1028,11 @@
 (check-user "a field has an address" #f '((ggg math))
   '(layout pair [a i32] [b i32])
   '(func (f [p i32]) -> i32
-     (i32.atomic.rmw.add (address-of (pair.b p)) 1)))
+     (i32.atomic.rmw.add (place-of (pair.b p)) 1)))
 (check-body "and so has what a load reads" #f 'i32
-  '(address-of (i32.load offset=8 n)))
-(check-body "and nothing else has" "not a place" 'i32
-  '(address-of (+ n 1)))
+  '(place-of (i32.load offset=8 n)))
+(check-body "and nothing else has" "of a field or a load" 'i32
+  '(place-of (+ n 1)))
 
 ;;; ---------------------------------------------------------------- lanes
 
@@ -1469,7 +1469,7 @@
   '(func (g [p i32])
      (set! (pt.x (seg.a p)) 1.5)
      (set! (wide.b (seg.w p)) 7))
-  '(func (h [p i32]) -> i32 (- (address-of (wide.b (seg.w p))) p)))
+  '(func (h [p i32]) -> i32 (- (place-of (wide.b (seg.w p))) p)))
 (check-user "one defined before it, and not itself"
   "node is not a field's type" '()
   '(layout node [next node] [x f32]))

@@ -61,7 +61,7 @@
 ;; is nowhere, of which nothing is read.
 (macro (arcade-set! id field value)
   (sound-set id
-             (- ((@ f32) (address-of (arcade.<field> ((@ arcade) 16))))
+             (- ((@ f32) (place-of (arcade.<field> ((@ arcade) 16))))
                 ((@ f32) 16))
              value))
 
@@ -138,7 +138,7 @@
     (when (= age 0)
       (set! bend 1.0)
       (set! cutoff 1.0)
-      (set! held (noise! (address-of (arcade-state.seed s))))
+      (set! held (noise! (place-of (arcade-state.seed s))))
       (when high?
         (filter-tune! (arcade-state.high s) (arcade.high-pass n) 0.0 rate)))
     (while (and on (< made frames))
@@ -188,7 +188,7 @@
             (set! phase (+ phase dt))
             (when (>= phase 1.0)
               (set! phase (- phase 1.0))
-              (set! held (noise! (address-of (arcade-state.seed s)))))
+              (set! held (noise! (place-of (arcade-state.seed s)))))
             (set! waver (+ waver waver-step))
             (set! waver (- waver (floor waver)))
             ;; an octave a second is ln 2 times as much pitch a second

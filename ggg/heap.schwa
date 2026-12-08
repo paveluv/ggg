@@ -61,7 +61,7 @@
 
 (macro (page-runs) (heap-own.runs heap-cells))
 (func inline (heap-lock) -> (@ i32)
-  (address-of (heap-own.lock heap-cells)))
+  (place-of (heap-own.lock heap-cells)))
 
 ;; The place that a run of n pages ends at, which is where the pages
 ;; after it begin.

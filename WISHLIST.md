@@ -128,13 +128,13 @@ Considered, and nothing chosen:
 
 A field's place in its record, as a number: C's `offsetof`. One case,
 `ggg/arcade.schwa:60`, `arcade-set!`, which says which of a sound's
-numbers a field is. It asked `(address-of (arcade.<field> 0))`, of a
+numbers a field is. It asked `(place-of (arcade.<field> 0))`, of a
 record at address 0, which strict code refuses: a number is no place.
 It asks now of a record that is nowhere, said by a cast, and takes the
 difference:
 
 ```scheme
-(- ((@ f32) (address-of (arcade.<field> ((@ arcade) 16)))) ((@ f32) 16))
+(- ((@ f32) (place-of (arcade.<field> ((@ arcade) 16)))) ((@ f32) 16))
 ```
 
 That is known as the module is built and costs nothing, but it reads

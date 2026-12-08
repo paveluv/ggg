@@ -315,7 +315,7 @@ line 6: f: g wants (@ u8), has (@ pt)
   in (g (node.at n))
 > strict: the address of a field is a place of what the field is
 line 4: f: i32.load takes (@ i32), and is given (@ u8)
-  in (i32.load (address-of (node.flag n)))
+  in (i32.load (place-of (node.flag n)))
 > strict: the address of what a load reads is a place of it
 line 3: f: the function wants (@ i32), has (@ f32)
 > strict: a field that may be none given where a place is wanted
@@ -438,6 +438,17 @@ taken
 > strict: each of a row of numbers
 taken
 > strict: what the forms of a place that may be none do is taken
+taken
+> the place of what is no field and no load
+line 3: f: place-of: it is of a field or a load
+  in (place-of (+ n 1))
+> the place of a field of two records
+line 4: f: place-of: a field is of one record
+  in (place-of (pair.b p p))
+> the place of a field by its old word
+line 4: f: address-of is not defined
+  in (address-of (pair.b p))
+> strict: the place of a field is a place of what the field holds
 taken
 > strict: a walk with its step in its head is taken
 taken
