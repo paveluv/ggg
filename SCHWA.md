@@ -211,10 +211,11 @@ number of operands. Any instruction is there by name too:
 **Memory.** Loads and stores are WAT's: `(i32.load p)`, `(f32.store p
 x)`, `(set! (i32.load p) 1)`; `memory.copy`, `memory.fill`. A string in
 code is its address: its length, an i32, and then its bytes (`str-len`,
-`str-bytes`, `str-byte`, `str=?`). `(= s "text")` would compare
-addresses, and is refused: `(str=? s "text")` is whether they hold the
-same, `(i32.eq s tag)` whether they are one string (a string known as
-the module is built is placed once, so a constant makes a tag).
+`str-bytes`, `str-byte`, `str=?`). To strict code it is a place, an
+`(@ str)` (below). `(= s "text")` would compare addresses, and is
+refused: `(str=? s "text")` is whether they hold the same, `(= (i32 s)
+(i32 tag))` whether they are one string (a string known as the module
+is built is placed once, so a constant makes a tag).
 `(string-of "n = " (int n) " " (str s))` builds one that lasts the
 frame; `(str+ "a" name 3)` joins strings and numbers as the module is
 built.
@@ -486,6 +487,25 @@ none                                 ; no place
   hook. Where the kind says numbers it names what it is given again
   in a let around its body, `(let ([m ((@ memdef) m)]) ...)`: the
   same name, and no instruction.
+- **A string is a place of `str`**, the prelude's `(layout str
+  [length i32])`, with its bytes after its length. To strict code a
+  string that is written out is an `(@ str)` wherever a value stands:
+  given, returned, chosen by an `if`, a variable's, a field's. Where
+  there may be none it is an `(@? str)`, which a written string and
+  `none` are both given for. It is the address that it was, and no
+  instruction (`tests/strings.mjs`). `(str-bytes s)` is its bytes, an
+  `(@ u8)`; `(i32 s)` its address. `(string-of ...)` is told what
+  each part is still: `(str s)` of an `(@ str)`, `(int n)`.
+- **A table of strings is numbers, with a cast where one is read**:
+  `(data names i32 "one" "two")` and `((@ str) (i32.load (+ names
+  4)))`; a vector of them is a `(vec i32)`, `(vec-push-i32! v (i32
+  s))` and `((@ str) (vec-i32 v i))`. Neither cast is an
+  instruction, and a `(vec (@ str))` is three bytes more a push.
+- **Where the code leaves if a place is none, test it and then say
+  `sure`**: `(unless path (fail ...))`, and `(sure path)` at each
+  read after, is the code as it was. `[path (some-or found (fail
+  ...))]` reads better and is two bytes more a site, the form's own
+  variable; a let that names it again, `[path (sure found)]`, four.
 - **Refused in any code**: a place of one thing where a place of
   another is wanted; a field of a place of another layout; a load or
   a store of a place of something else (`(i32.load p)` takes an `(@

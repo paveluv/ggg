@@ -14,19 +14,20 @@
   (import (ggg base))
   (export mistake fail fail-at mistake-text))
 
-;; What is wrong, as a string; and the file and the line it is in, or 0
-;; and 0 where it is in no file.
-(tag (mistake [message i32] [path i32] [line i32]))
+;; What is wrong, as a string; and the file and the line it is in, or
+;; none and 0 where it is in no file.
+(tag (mistake [message (@ str)] [path (@? str)] [line i32]))
 
-(func (fail [message i32]) -> never
-  (throw mistake message 0 0))
+(func (fail [message (@ str)]) -> never
+  (throw mistake message none 0))
 
 ;; The same, of a line of a file.
-(func (fail-at [path i32] [line i32] [message i32]) -> never
+(func (fail-at [path (@? str)] [line i32] [message (@ str)]) -> never
   (throw mistake message path line))
 
 ;; Returns a mistake as the line that says it, in the frame's memory.
-(func (mistake-text [message i32] [path i32] [line i32]) -> i32
-  (if path
-      (string-of (str path) ":" (int line) ": " (str message))
-      message))
+(func (mistake-text [message (@ str)] [path (@? str)] [line i32])
+  -> (@ str)
+  (if-some (path path)
+    (then (string-of (str path) ":" (int line) ": " (str message)))
+    (else message)))

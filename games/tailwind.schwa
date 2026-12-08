@@ -152,7 +152,8 @@
 (buffer bits bit bit-most)
 
 ;; Words that rise from where something was taken: a text, or a number.
-(layout popup [on i32] [x f32] [y f32] [age f32] [text i32] [value i32])
+(layout popup [on i32] [x f32] [y f32] [age f32] [text (@? str)]
+  [value i32])
 (const popup-most 8)
 (buffer popups popup popup-most)
 
@@ -233,7 +234,7 @@
             (* size (random-in 0.6 1.0))))))
 
 ;; Words that rise from (x, y): a text, or if it is 0 a number.
-(func (popup! [x f32] [y f32] [text i32] [value i32])
+(func (popup! [x f32] [y f32] [text (@? str)] [value i32])
   (for (i 0 popup-most)
     (let ([p (popup-at i)])
       (unless (popup.on p)
@@ -1371,7 +1372,7 @@
      (hear-tune 0.0 3.0 5 0.3)]
     [else
      (inc! score 2000)
-     (popup! px (- py 34.0) 0 2000)
+     (popup! px (- py 34.0) none 2000)
      (hear-tune 12.0 0.0 2 0.3)]))
 
 ;; The plane takes what it has reached, and words say what it was.
@@ -1388,7 +1389,7 @@
          (if (= a arm)
              (power-up!)
              (else (set! arm a)
-                   (popup! x y (^ (+ arm-names a)) 0)
+                   (popup! x y ((@ str) (^ (+ arm-names a))) 0)
                    (hear-tune 0.0 5.0 3 0.3))))]
       [(bonus-shield)
        (set! shield 1)
@@ -1410,7 +1411,7 @@
           (hear-tune 4.0 3.0 3 0.3)]
          [else
           (inc! score 1000)
-          (popup! x y 0 1000)
+          (popup! x y none 1000)
           (hear s-ping 0.25 px 1.0)])]
       [(bonus-life)
        (set! lives (min 5 (+ lives 1)))
@@ -1419,7 +1420,7 @@
       [else
        ;; a medal: worth more for each taken in a row
        (inc! score (bonus.value b))
-       (popup! x y 0 (bonus.value b))
+       (popup! x y none (bonus.value b))
        (hear s-ping 0.25 px (tones (f32 (min chain 6))))
        (inc! chain)])))
 
@@ -1707,9 +1708,8 @@
       (when (popup.on p)
         (draw-text-centered
          (popup.x p) (- (popup.y p) (* 34.0 (popup.age p)))
-         (if (popup.text p)
-             (popup.text p)
-             (string-of "+" (int (popup.value p))))
+         (some-or (popup.text p)
+                  (string-of "+" (int (popup.value p))))
          (alpha (if (popup.text p) (rgb #xffffff) (rgb #xf4dc4c))
                 (clamp01 (- 2.2 (* 2.0 (popup.age p)))))
          words))))
@@ -1717,7 +1717,7 @@
     (fill-box 0.0 0.0 fw fh (alpha (rgb #xffffff) (min 0.8 (* 3.0 glare))))))
 
 ;; A score, as six digits, under its name.
-(func (draw-score [x f32] [y f32] [what i32] [n i32] [c paint])
+(func (draw-score [x f32] [y f32] [what (@ str)] [n i32] [c paint])
   (drop (draw-text x y what (rgb #x9cc4e8) small))
   (drop (draw-text x (+ y 16.0)
                    (string-of (str (cond [(< n 10) "00000"]
@@ -1748,8 +1748,9 @@
         (fill-box 60.0 top (* wide left) 8.0
                   (if (> guns-left 0) (rgb #x7cd4ff) (rgb #xe8563c)))
         (draw-text-centered mid (+ top 12.0)
-                            (^ (+ boss-names
-                                  (- (foe.kind boss) kind-fortress)))
+                            ((@ str)
+                             (^ (+ boss-names
+                                   (- (foe.kind boss) kind-fortress))))
                             (rgb #xffffff) small)
         (when (and (> guns-left 0) (< (fmod clock 1.2) 0.9))
           (draw-text-centered mid (+ top 30.0)
@@ -1788,7 +1789,7 @@
        (draw-text-centered
         mid (+ (* 0.28 fh) 138.0)
         (string-of "ZONE " (int (+ round 1)) ": "
-                   (str (^ (+ zone-names (rem round 3)))))
+                   (str ((@ str) (^ (+ zone-names (rem round 3))))))
         (rgb #x9cc4e8) small)
        (when (and (> clock 1.0) (< (fmod clock 1.0) 0.65))
          (draw-text-centered mid (+ (* 0.28 fh) 190.0)
@@ -1805,7 +1806,7 @@
                              (alpha (rgb #xffffff) a) big)
          (draw-text-centered
           mid (+ (* 0.3 fh) 56.0)
-          (^ (+ zone-names (rem round 3)))
+          ((@ str) (^ (+ zone-names (rem round 3))))
           (alpha (rgb #xf4dc4c) a) words))])))
 
 ;; A row of marks: so many of them lit, of so many.
@@ -1834,7 +1835,7 @@
       (drop (draw-text 0.0 156.0
                        (string-of "ZONE " (int (+ round 1))) dim small))
       (drop (draw-text 0.0 172.0
-                       (^ (+ zone-names (rem round 3)))
+                       ((@ str) (^ (+ zone-names (rem round 3))))
                        (rgb #xffffff) small))
       (drop (draw-text 0.0 200.0 "MEDALS IN A ROW" dim small))
       (drop (draw-text 0.0 216.0
@@ -1846,10 +1847,10 @@
         (for (i 0 pickup-count)
           (let ([y (+ 284.0 (* 42.0 (f32 i)))])
             (draw-bonus (+ i 1) 12.0 (+ y 14.0) (* 0.7 clock) 500)
-            (drop (draw-text 34.0 y (^ (+ pickup-names i))
+            (drop (draw-text 34.0 y ((@ str) (^ (+ pickup-names i)))
                              (rgb #xffffff) small))
             (drop (draw-text 34.0 (+ y 17.0)
-                             (^ (+ pickup-does i)) dim
+                             ((@ str) (^ (+ pickup-does i))) dim
                              tiny)))))))
   (let ([x (+ fx fw 12.0)]
         [dim (rgb #x9cc4e8)])
@@ -1864,7 +1865,7 @@
                      (if (< i bombs) (rgb #xf2584c)
                          (alpha (rgb #xffffff) 0.2))))
       (drop (draw-text 0.0 136.0 "GUN" dim small))
-      (drop (draw-text 0.0 152.0 (^ (+ arm-names arm))
+      (drop (draw-text 0.0 152.0 ((@ str) (^ (+ arm-names arm)))
                        (case arm
                          [(arm-vulcan) (rgb #xf4dc4c)]
                          [(arm-laser) (rgb #x4ce0f4)]

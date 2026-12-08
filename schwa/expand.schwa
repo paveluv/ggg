@@ -42,7 +42,7 @@
           label type-of-name konst-instr attention-word
           attend-entry! at-thing data-place const-typed
           report-places! places-reported applied-form?
-          only-written-out?))
+          only-written-out? wants))
 
 ;;; What the definitions give as numbers still, as the places that they
 ;;; are: until every library that reads them is strict.
@@ -58,7 +58,7 @@
 (macro (kind-at kinds i) ((@ layout-def) (vec-i32 kinds i)))
 
 ;; A form's name, for a message.
-(func (name-of [form (@? form)]) -> i32
+(func (name-of [form (@? form)]) -> (@ str)
   (if (form-id? form)
       (form-name (sure c-forms) form)
       "a form"))
@@ -104,13 +104,17 @@
 
 ;; A string that hasn't been placed in memory yet: `value` is where the
 ;; compiler has it.
-(func (node-string [s i32]) -> (@ node)
+(func (node-string [s (@ str)]) -> (@ node)
   (let ([n (node-new t-str none none)])
-    (set! (node.value n) (i64 s))
+    (set! (node.value n) (i64 (i32 s)))
     n))
 
 (func inline (str? [n (@ node)]) -> i32
   (= (node.type n) t-str))
+
+;; The string that such a node is.
+(func inline (node-str [n (@ node)]) -> (@ str)
+  ((@ str) (i32 (node.value n))))
 
 (func inline (lit? [n (@ node)]) -> i32
   (= (node.type n) t-lit))
@@ -168,7 +172,7 @@
 ;; Returns the instruction that leaves a number of a type.
 ;; Refuses a float where a whole number of a type is wanted, and says
 ;; the float.
-(func (not-whole [n (@ node)] [type i32]) -> never
+(func (not-whole [n (@ node)] [type (@ str)]) -> never
   (let ([out (text-of c-who)])
     (float-text! c-who out (f64.reinterpret_i64 (node.value n)))
     (text-str! out " is not a whole number, for an ")
@@ -176,7 +180,7 @@
     (oops (text->str c-who out))))
 
 ;; Refuses a whole number that is past what its place holds.
-(func (wont-fit [v i64] [place i32]) -> never
+(func (wont-fit [v i64] [place (@ str)]) -> never
   (let ([out (text-of c-who)])
     (text-int! out v)
     (text-str! out " doesn't fit ")
@@ -286,7 +290,7 @@
       (dotted-op (type-name (lanes-as t)) bytes n)))
 
 ;; The same, where there must be one.
-(func (lanes-op! [who i32] [t i32] [bytes (@ u8)] [n i32]) -> i32
+(func (lanes-op! [who (@ str)] [t i32] [bytes (@ u8)] [n i32]) -> i32
   (let ([op (lanes-op t bytes n)])
     (when (< op 0)
       (oops (string-of (str who)
@@ -296,7 +300,7 @@
 
 ;; Returns the lanes that an instruction's name begins with, i32x4 of
 ;; i32x4.add, or 0 if it begins with none.
-(func (lanes-of-name [name i32]) -> i32
+(func (lanes-of-name [name (@ str)]) -> i32
   (unless (and (> (str-len name) 6) (= (str-byte name 5) #\.))
     (return 0))
   (unroll (k 0 6)
@@ -335,10 +339,15 @@
        (node-of t (lit-instr n t)))]
     ;; a string is placed in memory once something wants its address
     [(str? n)
-     (node-of t-i32
+     (node-of (str-type)
               (instr-with op-i32.const
-                          (i64 (intern-string! (i32 (node.value n))))))]
+                          (i64 (intern-string! (node-str n)))))]
     [else n]))
+
+;; A node that is a string written out, as the place that it is; and
+;; any other as it is.
+(func (in-place [n (@ node)]) -> (@ node)
+  (if (str? n) (materialize n 0) n))
 
 ;; Whether an instruction leaves by going elsewhere, so that what
 ;; follows it is never reached.
@@ -346,17 +355,21 @@
   (one-of (instr.op i) op-return op-br op-br_table op-unreachable
           op-return_call op-return_call_indirect op-throw op-throw_ref))
 
+;; Says that what wants a `t` has an `nt`.
+(func (wants [who (@ str)] [t i32] [nt i32]) -> never
+  (oops (string-of (str who) " wants " (str (type-name t)) ", has "
+                   (str (type-name nt)))))
+
 ;; Returns a node's code as a row that leaves a `t`.
-(func (tail-row [n (@ node)] [t i32] [who i32])
+(func (tail-row [n (@ node)] [t i32] [who (@ str)])
   -> ((@? instr) (@? instr))
+  ;; a string is placed in memory, and is what that makes of it
+  (when (str? n) (set! n (materialize n 0)))
   (let ([nt (node.type n)])
     (cond
       [(and (= nt t-lit) (not (several? t)))
        (let ([i (lit-instr n t)])
          (values i i))]
-      [(and (= nt t-str) (= t t-i32))
-       (let ([placed (materialize n 0)])
-         (values (node.first placed) (node.last placed)))]
       ;; what never comes back fits any place, and ends by going
       ;; elsewhere
       [(= nt t-never)
@@ -367,9 +380,7 @@
       [(= nt t-void)
        (oops (string-of (str who) " wants " (str (type-name t))
                         ", and has no value"))]
-      [else
-       (oops (string-of (str who) " wants " (str (type-name t)) ", has "
-                        (str (type-name nt))))])))
+      [else (wants who t nt)])))
 
 ;; Returns what a block of a type is written with: that it has no
 ;; value, or a value's type. A block of several values is written with
@@ -386,7 +397,7 @@
 
 ;; Returns a node's code as one instruction that leaves a `t`: a row of
 ;; several is a block of them.
-(func (co [n (@ node)] [t i32] [who i32]) -> (@ instr)
+(func (co [n (@ node)] [t i32] [who (@ str)]) -> (@ instr)
   (let ([(first last) (tail-row n t who)])
     (if (= first last)
         (sure first)
@@ -401,7 +412,7 @@
           block))))
 
 ;; Returns a node's code as statements.
-(func (stmt-row [n (@ node)] [who i32]) -> ((@? instr) (@? instr))
+(func (stmt-row [n (@ node)] [who (@ str)]) -> ((@? instr) (@? instr))
   (unless (one-of (node.type n) t-void t-never)
     (oops (string-of (str who) ": a value is left unused (drop it)")))
   (values (node.first n) (node.last n)))
@@ -488,7 +499,7 @@
 ;; Whether a name is `base`, or, with an n that is not 0, base.n. No
 ;; string is made to tell: a function with many variables of one name
 ;; asks this of every one of them, for every number it tries.
-(func (named-so? [s i32] [base i32] [n i32]) -> i32
+(func (named-so? [s (@ str)] [base (@ str)] [n i32]) -> i32
   (let ([len (str-len base)]
         [value 0])
     (when (= n 0) (return (str=? s base)))
@@ -505,7 +516,7 @@
 
 ;; Whether one of the function's variables has a name already, as the
 ;; module's names will say it: base, or base.n.
-(func (name-taken? [f (@ fn)] [base i32] [n i32]) -> i32
+(func (name-taken? [f (@ fn)] [base (@ str)] [n i32]) -> i32
   (for (i 0 (fn.params f))
     (when (named-so? (form-name (sure c-forms)
                                 (word ((@ (@? form)) (fn.param-names f))
@@ -520,7 +531,7 @@
 ;; Makes a variable of the function's, and returns its number. It is
 ;; called by the name given where that is free, and else by the name
 ;; with a number after it.
-(func (local-named! [base i32] [type i32]) -> i32
+(func (local-named! [base (@ str)] [type i32]) -> i32
   (unless cur-fn
     (oops (string-of (str base) ": a variable needs a function to be in")))
   (let ([f (sure cur-fn)]
@@ -529,7 +540,7 @@
       (inc! n))
     (let ([at (vec-push! (fn.locals f))])
       (set! (fn-local.name at)
-            (if n (dotted base 0 n) (str-make c-who (str-span base))))
+            (if n (dotted base none n) (str-make c-who (str-span base))))
       (set! (fn-local.type at) type)
       (set! (fn-local.sets at) 0))
     (ref-type! type)
@@ -652,7 +663,7 @@
 ;; negative number to an operator that takes a sign: beside an i32 that
 ;; is worked out it is refused there, where it would be taken as the
 ;; number it isn't. The operator's like without a sign is named.
-(func (sign-fits! [who i32] [how i32] [n (@ node)] [t i32])
+(func (sign-fits! [who (@ str)] [how i32] [n (@ node)] [t i32])
   (when (and (= t t-i32) (signed? how) (lit? n) (node.whole n)
              (> (node.value n) 2147483647))
     (let ([out (text-of c-who)]
@@ -669,11 +680,11 @@
       (text-str! out "u takes none")
       (oops (text->str c-who out)))))
 
-(func (no-sign [who i32]) -> never
+(func (no-sign [who (@ str)]) -> never
   (oops (string-of (str who)
                    ": a negative number has no value without a sign")))
 
-(func (fold-whole [who i32] [how i32] [x i64] [y i64]) -> (@ node)
+(func (fold-whole [who (@ str)] [how i32] [x i64] [y i64]) -> (@ node)
   (when (and (unsigned? how) (or (< x 0) (< y 0)))
     (no-sign who))
   (case how
@@ -722,7 +733,7 @@
        [(or (>= y 64) (!= (shr (shl x y) y) x)) (too-big)]
        [else (node-whole (shl x y))])]))
 
-(func (fold-floats [who i32] [how i32] [x f64] [y f64]) -> (@ node)
+(func (fold-floats [who (@ str)] [how i32] [x f64] [y f64]) -> (@ node)
   (when (and (unsigned? how) (or (< x 0.0) (< y 0.0)))
     (no-sign who))
   (case how
@@ -741,7 +752,7 @@
     [(fold-ge fold-geu) (node-whole (i64 (>= x y)))]
     [else (oops (string-of (str who) ": of whole numbers alone"))]))
 
-(func (fold [who i32] [how i32] [a (@ node)] [b (@ node)]) -> (@ node)
+(func (fold [who (@ str)] [how i32] [a (@ node)] [b (@ node)]) -> (@ node)
   (if (and (node.whole a) (node.whole b))
       (fold-whole who how (node.value a) (node.value b))
       (fold-floats who how (lit-float a) (lit-float b))))
@@ -753,7 +764,7 @@
 
 ;; Returns the one type that two operands have, or t-lit if both are
 ;; numbers written out.
-(func (common-type [who i32] [a (@ node)] [b (@ node)]) -> i32
+(func (common-type [who (@ str)] [a (@ node)] [b (@ node)]) -> i32
   (let ([t t-lit])
     (unroll (k 0 2)
       (let ([n (if (= k 0) a b)]
@@ -818,7 +829,7 @@
 ;; A number beside a vector is in every lane of a vector like it: (* v
 ;; x) is v with each of its lanes times x. Returns the vector, or the
 ;; node as it is where it is none such.
-(func (spread [n (@ node)] [beside (@ node)] [who i32]) -> (@ node)
+(func (spread [n (@ node)] [beside (@ node)] [who (@ str)]) -> (@ node)
   (let ([t (node.type beside)])
     (if (and (lanes-type? t) (not (lit? n))
              (= (node.type n) (lane-type t)))
@@ -833,14 +844,6 @@
   (let ([who (atom-str (sure c-atoms) op-word)]
         [row 0]
         [t 0])
-    ;; a string is its address, and two that hold the same are not
-    ;; the same string, unless both are known as the module is built:
-    ;; those are placed once
-    (when (and (one-of op-word w-= w-!=) (!= (str? a) (str? b)))
-      (oops (string-of (str who) ": a string is its address, and "
-                       (str who) " would compare two addresses: (str=? a "
-                       "b) is whether they hold the same, (i32.eq a b) "
-                       "whether they are one string")))
     (set! a (spread a b who))
     (set! b (spread b a who))
     (set! t (common-type who a b))
@@ -953,12 +956,12 @@
 ;; is wanted more than once: one that keeps it in a variable of the
 ;; function's, or none if it is a variable or a number as it is, and
 ;; one that reads it.
-(func (once [n (@ node)] [t i32] [who i32]) -> ((@? instr) (@ instr))
+(func (once [n (@ node)] [t i32] [who (@ str)]) -> ((@? instr) (@ instr))
   (kept-once (co n t who) t who 0))
 
 ;; The same of an instruction: `keep` says to keep it in a variable
 ;; though it is simple.
-(func (kept-once [w (@ instr)] [t i32] [who i32] [keep i32])
+(func (kept-once [w (@ instr)] [t i32] [who (@ str)] [keep i32])
   -> ((@? instr) (@ instr))
   (if (and (simple? w) (not keep))
       (values none w)
@@ -1347,7 +1350,7 @@
     (for (i 0 count)
       (let ([n (word nodes i)])
         (cond
-          [(str? n) (text-str! out (i32 (node.value n)))]
+          [(str? n) (text-str! out (node-str n))]
           [(and (lit? n) (node.whole n)) (text-int! out (node.value n))]
           [else
            (oops (string-of "str+: a part isn't known as the module is "
@@ -1416,7 +1419,7 @@
 (func (retyped [n (@ node)] [t i32]) -> (@ node)
   (node-new t (node.first n) (node.last n)))
 
-(func (not-for-nth [who i32] [t i32]) -> never
+(func (not-for-nth [who (@ str)] [t i32]) -> never
   (oops (string-of (str who) ": " (str (type-name t)) " is an index, which "
                    "a number moves, by + and -, and which is compared "
                    "with another of its type: (i32 x) is its number")))
@@ -1481,7 +1484,7 @@
 ;;; A place that may be none is compared by = and !=, and nothing else is
 ;;; done to it.
 
-(func (not-for-at [who i32] [t i32]) -> never
+(func (not-for-at [who (@ str)] [t i32]) -> never
   (oops (if (at-maybe? t)
             (string-of (str who) ": " (str (type-name t)) " may be none: "
                        "it is compared by = and !=, and a test makes "
@@ -1498,8 +1501,9 @@
 ;; Returns a node as the truth that a test takes it for: a place that
 ;; may be none is true if it is one. One that can't be is no test to
 ;; strict code.
-(func (as-truth [n (@ node)] [who i32]) -> (@ node)
-  (let ([t (node.type n)])
+(func (as-truth [n (@ node)] [who (@ str)]) -> (@ node)
+  (let ([n (in-place n)]
+        [t (node.type n)])
     (cond
       [(not (at-type? t)) n]
       ;; and so is one in another memory, to any code: there is no none
@@ -1512,7 +1516,7 @@
 ;; What an instruction that goes to memory reads there, as the type of
 ;; a place of it is written: by how many bytes it reads, and whether
 ;; they are a float.
-(func (reads-says [op i32]) -> i32
+(func (reads-says [op i32]) -> (@ str)
   (let ([float (= (str-byte (instr-name op) 0) #\f)])
     (case (instr-align op)
       [(0) "(@ u8)"]
@@ -1582,7 +1586,8 @@
 ;; Notes that a form is used as a place of something, where the form's
 ;; own type says no place: of a layout's record, or failing a layout of
 ;; `what`, as the place's type is written.
-(func (note-place! [form (@? form)] [layout (@? layout-def)] [what i32])
+(func (note-place! [form (@? form)] [layout (@? layout-def)]
+                   [what (@? str)])
   (let ([f (if exit-fn exit-fn cur-fn)]
         [out (sure report-line)])
     (when-some (f f)
@@ -1606,16 +1611,17 @@
            (text-str! out "(@ ")
            (text-str! out (atom-str (sure c-atoms) (def.atom (sure layout))))
            (text-byte! out #\))]
-          [else (text-str! out what)])
+          [else (text-str! out (sure what))])
         (drop (atom! (sure reported) (text-start out) (text-size out)))))))
 
 ;; Returns the one instruction that leaves the address of the record
 ;; that a field's word is given: a place that it is given is of the
 ;; field's layout, and strict code gives it nothing else in the
 ;; module's own memory.
-(func (record-at [at (@ node)] [f (@ field)] [m (@? memdef)] [who i32])
+(func (record-at [at (@ node)] [f (@ field)] [m (@? memdef)] [who (@ str)])
   -> (@ instr)
-  (let ([t (node.type at)])
+  (let ([at (in-place at)]
+        [t (node.type at)])
     (cond
       [(or (and (at-type? t)
                 (not (layout-begins? (layout-of t)
@@ -1724,7 +1730,7 @@
 
 ;; What a buffer or data that says what it holds is called in a
 ;; mistake, and how many it holds: "shots, which holds 128".
-(func (held-says [r (@ held-range)]) -> i32
+(func (held-says [r (@ held-range)]) -> (@ str)
   (string-of (str (atom-str (sure c-atoms) (held-range.atom r)))
              ", which holds "
              (int (/u (held-range.bytes r)
@@ -1742,7 +1748,7 @@
 ;; was made of is in, where that says what it holds: within it, or the
 ;; place after its last. `from` is where it was made from, and `to`
 ;; where it is.
-(func (within-held! [who i32] [from i64] [to i64] [t i32])
+(func (within-held! [who (@ str)] [from i64] [to i64] [t i32])
   ;; in a memory that says how many it holds: from its first on
   (let ([m (at-memdef t)])
     (when-some (m m)
@@ -1766,7 +1772,7 @@
 
 ;; Refuses what reads or writes at a place that is written out, where
 ;; that is the place after the last of a buffer: nothing is there.
-(func (holds-there! [who i32] [at (@ node)])
+(func (holds-there! [who (@ str)] [at (@ node)])
   (let ([n (as-address at)]
         [m (at-memdef (node.type at))])
     (when-some (m m)
@@ -1799,7 +1805,7 @@
 ;; How big the thing is that a place is of, for what steps by it. A
 ;; place of a family is of one of its kinds: where one of those is
 ;; bigger than the family's own layout, the next is not that far on.
-(func (step-of [who i32] [t i32]) -> i32
+(func (step-of [who (@ str)] [t i32]) -> i32
   (let ([step (at-step t)]
         [of (if (at-args t) none (layout-of t))])
     (unless step
@@ -1988,7 +1994,7 @@
 ;; it is of instead (shade.schwa). `layout`, if not 0, is the layout
 ;; whose field goes there.
 (func (nth-address [n (@ node)] [m (@? memdef)] [layout (@? layout-def)]
-                     [who i32])
+                     [who (@ str)])
   -> (@ instr)
   (let ([t (node.type n)]
         [size (nth-size (node.type n))])
@@ -2025,14 +2031,31 @@
                        w-max w-min-u w-max-u w-= w-!= w-< w-<= w-> w->=
                        w-<u w-<=u w->u w->=u w-bit-and w-bit-or w-bit-xor
                        w-shl w-shr w-shr-u w-copysign)]
-        [hint 0])
+        [hint 0]
+        [strings 0])                    ; operands that are strings
+                                        ; written out
     (for (i 0 count)
       (let ([n (ex (form-car operands) vars hint)])
         (set! (word nodes i) n)
+        (when (str? n) (set! strings (+ strings 1)))
         (when (and alike (= hint 0) (not (lit? n)) (not (str? n))
                    (one-of (node.type n) t-i32 t-i64 t-f32 t-f64))
           (set! hint (node.type n))))
       (set! operands (form-cdr operands)))
+    (when strings
+      ;; a string that is written out is its address, and two that
+      ;; hold the same are not the same string, unless both are known
+      ;; as the module is built, which are placed once
+      (when (and (one-of op-word w-= w-!=) (= count 2) (= strings 1))
+        (oops (string-of (str who) ": a string is its address, and "
+                         (str who) " would compare two addresses: (str=? "
+                         "a b) is whether they hold the same, (= (i32 a) "
+                         "(i32 b)) whether they are one string")))
+      ;; and it is placed for every operator but str+, which joins
+      ;; what is written as the module is built
+      (unless (= op-word w-str+)
+        (for (i 0 count)
+          (set! (word nodes i) (in-place (word nodes i))))))
     ;; an index has few operators, and they are its own; and so has a
     ;; place
     (for (i 0 count)
@@ -2178,7 +2201,7 @@
      (let ([n (node-new t-lit none none)])
        (set! (node.value n) (konst.value k))
        n)]
-    [else (node-string (i32 (konst.value k)))]))
+    [else (node-string ((@ str) (i32 (konst.value k))))]))
 
 ;; A whole number that (i32 x) or (i64 x) gave a type is known as the
 ;; module is built too: returns it as the number, and any other node as
@@ -2224,7 +2247,7 @@
   (const-node-in form none))
 
 ;; Returns the whole number that a form is as the module is built.
-(func (const-whole-in [form (@? form)] [vars (@? binding)] [who i32]) -> i64
+(func (const-whole-in [form (@? form)] [vars (@? binding)] [who (@ str)]) -> i64
   (let ([n (untyped (ex form vars 0))])
     (unless (and (lit? n) (node.whole n))
       (oops (string-of (str who)
@@ -2233,7 +2256,7 @@
                                 " must be known as the module is built")))))
     (node.value n)))
 
-(func (const-whole [form (@? form)] [who i32]) -> i64
+(func (const-whole [form (@? form)] [who (@ str)]) -> i64
   (const-whole-in form none who))
 
 ;; How many bytes one value of data of a kind is, or 0 for no kind.
@@ -2270,7 +2293,7 @@
            (unless (= (form-atom kind) w-i32)
              (oops "a string in data is its address, an i32"))
            (unless lazy-ok (throw later))
-           (i32.store ((@ i32) at) (intern-string! (i32 (node.value n))))]
+           (i32.store ((@ i32) at) (intern-string! (node-str n)))]
           [else
            (case (form-atom kind)
              [(w-u8)
@@ -2301,7 +2324,7 @@
         [else byte]))
 
 ;; Says that a call is given more operands than it takes, or fewer.
-(func (miscount [who i32] [count i32] [more i32]) -> never
+(func (miscount [who (@ str)] [count i32] [more i32]) -> never
   (oops (string-of (str who) " takes " (int count) ", and is given "
                    (str (if more "more" "fewer")))))
 
@@ -2313,7 +2336,7 @@
 ;; them: a place of anything in the module's memory, which is taken as
 ;; its address. To strict code a number is no place here either, nor
 ;; is a place that may be none.
-(func (run-place [n (@ node)] [who i32]) -> (@ node)
+(func (run-place [n (@ node)] [who (@ str)]) -> (@ node)
   (let ([t (node.type n)])
     (cond
       [(and (at-type? t) (= (at-memdef t) none)
@@ -2340,7 +2363,7 @@
 
 ;; Notes what the names of a parameter's type stand for, of an operand's
 ;; type.
-(func (match-any! [p i32] [a i32] [who i32])
+(func (match-any! [p i32] [a i32] [who (@ str)])
   (when (and (at-type? p) (at-type? a))
     (cond
       [(at-var p)
@@ -2369,13 +2392,13 @@
 ;; type `a` is given for it. A name that a number said nothing of is
 ;; left in it: to code that is not strict the number is a place of
 ;; that.
-(func (bound-type [p i32] [a i32] [who i32]) -> i32
+(func (bound-type [p i32] [a i32] [who (@ str)]) -> i32
   (match-any! p a who)
   (subst-any p (^ (sure any-binding))))
 
 ;; A type of the function's with what the call said: of a name that
 ;; nothing said, a number to code that is not strict.
-(func (given-one [t i32] [who i32]) -> i32
+(func (given-one [t i32] [who (@ str)]) -> i32
   (any-missed! 0)
   (let ([given (subst-any t (^ (sure any-binding)))])
     (cond
@@ -2385,7 +2408,7 @@
                         (str (atom-str (sure c-atoms) any-missed)) " is"))]
       [else t-i32])))
 
-(func (given-type [t i32] [who i32]) -> i32
+(func (given-type [t i32] [who (@ str)]) -> i32
   (cond
     [(= t 0) 0]
     [(several? t)
@@ -2406,7 +2429,7 @@
 
 ;; A function for any type is no function of one: its value is not
 ;; taken, and the host is not given it.
-(func (not-for-any! [f (@ def)] [what i32])
+(func (not-for-any! [f (@ def)] [what (@ str)])
   (when (and (= (def.kind f) def-fn) (fn.anys (sure-is fn f)))
     (oops (string-of (str (atom-str (sure c-atoms) (def.atom f)))
                      " is written for any type, and " (str what)
@@ -2416,14 +2439,14 @@
 ;; at `types`, a word each, and returns their row. An operand gives one
 ;; value, or if it has several, as a call of a function that returns
 ;; several, it gives them all, to as many of the types in turn.
-(func (ex-args [who i32] [args (@? form)] [types (@ i32)] [count i32]
+(func (ex-args [who (@ str)] [args (@? form)] [types (@ i32)] [count i32]
                [vars (@? binding)])
   -> ((@? instr) (@? instr))
   (ex-args-after who none args types count vars))
 
 ;; The same, where the first operand is expanded already: `ready` is its
 ;; node, or 0, and `args` the operands after it.
-(func (ex-args-after [who i32] [ready (@? node)] [args (@? form)]
+(func (ex-args-after [who (@ str)] [ready (@? node)] [args (@? form)]
                      [types (@ i32)]
                      [count i32] [vars (@? binding)])
   -> ((@? instr) (@? instr))
@@ -2493,8 +2516,8 @@
 
 ;; The same of an instruction's operands, returning the row's first.
 ;; `last`, if not 0, is one more operand, after the others.
-(func (ex-operands [who i32] [args (@? form)] [last (@? form)] [types (@ i32)]
-                   [count i32] [vars (@? binding)])
+(func (ex-operands [who (@ str)] [args (@? form)] [last (@? form)]
+                   [types (@ i32)] [count i32] [vars (@? binding)])
   -> (@? instr)
   (let ([(first end) (ex-args who (if last (list-with args last) args)
                               types count vars)])
@@ -2577,7 +2600,7 @@
 
 ;; Returns the number that follows `prefix` in a word, as offset= is
 ;; followed in offset=8; or -1 if the word doesn't begin so.
-(func (word-number [word i32] [prefix i32]) -> i64
+(func (word-number [word (@ str)] [prefix (@ str)]) -> i64
   (let ([n (str-len prefix)]
         [value i64 0])
     (unless (and (> (str-len word) n) (str-is? prefix (str-bytes word) n))
@@ -2677,7 +2700,7 @@
 ;; `reads` is whether it reads or writes there: a place of a record's
 ;; part is worked out with nothing read, by whoever has the record's
 ;; place, and a shader's memory is gone to by a shader alone.
-(func (memory-of [named (@? memdef)] [at (@ node)] [who i32]
+(func (memory-of [named (@? memdef)] [at (@ node)] [who (@ str)]
                  [reads i32])
   -> (@? memdef)
   (let ([t (node.type at)]
@@ -2700,7 +2723,8 @@
 ;; an instruction that has the place's type, and what writes a shader,
 ;; whose memory is words, takes the number itself (shade.schwa).
 ;; `layout`, if not 0, is the layout whose field goes there.
-(func (at-address [n (@ node)] [layout (@? layout-def)] [who i32]) -> (@ instr)
+(func (at-address [n (@ node)] [layout (@? layout-def)] [who (@ str)])
+  -> (@ instr)
   (let ([t (node.type n)])
     (when-some (layout layout)
       (when (not (layout-begins? (layout-of t) layout))
@@ -2856,7 +2880,7 @@
 
 ;;; -- data kept aside
 
-(func (aside-named [id (@? form)] [who i32]) -> (@ asidedef)
+(func (aside-named [id (@? form)] [who (@ str)]) -> (@ asidedef)
   (let ([d (if (form-id? id) (lookup id) none)])
     (unless (is? asidedef d)
       (oops (string-of (str who) ": "
@@ -3127,7 +3151,7 @@
       (when (memdef.wide m)
         (oops (string-of (str who) ": a layout is of a memory whose addresses "
                          "are i32"))))
-    (let ([at (ex (form-car args) vars t-i32)]
+    (let ([at (in-place (ex (form-car args) vars t-i32))]
           [m (memory-of m at who (!= (field.load f) -1))]
           [p (cond
                [(nth-type? (node.type at))
@@ -3136,7 +3160,7 @@
                 (at-address at (field-layout f) who)]
                [else
                 (when (and reported (= m none) (not (at-type? (node.type at))))
-                  (note-place! (form-car args) (field-layout f) 0))
+                  (note-place! (form-car args) (field-layout f) none))
                 (record-at at f m who)])]
           ;; of a layout that takes types, with those of the record
           [type (field-given f (node.type at) (field.type f) 1)]
@@ -3605,7 +3629,7 @@
 ;; follows it.
 ;; Refuses a list of names that has one twice, with what is said before
 ;; the name and after it. _ is no name, where it may be written.
-(func (twice-named! [names (@? form)] [before i32] [after i32])
+(func (twice-named! [names (@? form)] [before (@ str)] [after (@ str)])
   (let ([a names])
     (while (= (form-kind a) kind-pair)
       (let ([b (form-cdr a)])
@@ -3676,8 +3700,8 @@
 ;; are: `who` is the form, and `parts` what it calls them. They leave
 ;; the same type, apart from those that jump away, and a number among
 ;; them takes the others' type.
-(func (nodes-type [nodes (@ (@ node))] [count i32] [hint i32] [who i32]
-                   [parts i32])
+(func (nodes-type [nodes (@ (@ node))] [count i32] [hint i32] [who (@ str)]
+                   [parts (@ str)])
   -> i32
   (let ([all-never 1]
         [all-quiet 1]
@@ -3689,8 +3713,8 @@
         [floats 0])
     (for (i 0 count)
       (let ([n (^ (+ nodes i))]
-            ;; a string is the i32 that its address will be
-            [nt (if (str? n) t-i32 (node.type n))])
+            ;; a string is what its address will be
+            [nt (if (str? n) (str-type) (node.type n))])
         (unless (= nt t-never) (set! all-never 0))
         (unless (one-of nt t-void t-never) (set! all-quiet 0))
         (when (= nt t-void) (set! any-void 1))
@@ -3833,11 +3857,11 @@
 ;;; when-is is made of if-is.
 
 ;; The name of a layout, a string.
-(func inline (layout-name [l (@ def)]) -> i32
+(func inline (layout-name [l (@ def)]) -> (@ str)
   (atom-str (sure c-atoms) (def.atom l)))
 
 ;; The kind that a form names: a layout that some sum-layout says.
-(func (kind-said [form (@? form)] [who i32]) -> (@ layout-def)
+(func (kind-said [form (@? form)] [who (@ str)]) -> (@ layout-def)
   (let ([k (if (form-id? form) (lookup form) none)])
     (unless (and (is? layout-def k)
                  (layout-def.family (sure-is layout-def k)))
@@ -3849,7 +3873,7 @@
 ;; leaves a place of the kind's family: which it is to be, a place of
 ;; the kind being one always, and a place of another of the kinds
 ;; never. `kind` is 0 where every kind is asked of.
-(func (asked-of [who i32] [family (@ layout-def)]
+(func (asked-of [who (@ str)] [family (@ layout-def)]
                 [kind (@? layout-def)] [n (@ node)])
   -> (@ instr)
   (let ([t (node.type n)]
@@ -3875,7 +3899,7 @@
 ;; place, for the test of it, and `second` the place again, which the
 ;; number is asked of only where the place is one. Returns the
 ;; instruction that leaves the truth.
-(func (none-or-kind [who i32] [family (@ layout-def)] [kind (@ layout-def)]
+(func (none-or-kind [who (@ str)] [family (@ layout-def)] [kind (@ layout-def)]
                     [first (@ instr)] [second (@ instr)] [since i32])
   -> (@ instr)
   (let ([test (kind-test who kind (kind-number family second since))]
@@ -3898,7 +3922,7 @@
 ;; Whether a family's number of a place is a kind's: a compare, or of a
 ;; kind that several numbers tell, as many, the number worked out once.
 ;; Returns the instruction that leaves the truth.
-(func (kind-test [who i32] [kind (@ layout-def)] [number (@ node)])
+(func (kind-test [who (@ str)] [kind (@ layout-def)] [number (@ node)])
   -> (@ instr)
   (let ([row (kind-of-sum kind)]
         [count (sum-kind.count row)]
@@ -4405,7 +4429,7 @@
           theirs)
         none)))
 
-(func (find-label [id (@? form)] [who i32]) -> (@ label)
+(func (find-label [id (@? form)] [who (@ str)]) -> (@ label)
   (unless (form-id? id)
     (oops (string-of (str who) ": a block's name is wanted")))
   (let ([l (label-named id)])
@@ -4559,7 +4583,7 @@
 ;; carried as what the block's place wants, where it is of that: the
 ;; jumps after it, and the block's end, may then leave another kind of
 ;; it, or none.
-(func (label-carry! [l (@ label)] [t i32] [who i32])
+(func (label-carry! [l (@ label)] [t i32] [who (@ str)])
   (let ([had (label.type l)]
         [hint (label.hint l)]
         [name (name-of (label.key l))])
@@ -4579,14 +4603,14 @@
                         (str (carried-name t))))])))
 
 ;; What a jump carries, as a message says it.
-(func (carried-name [t i32]) -> i32
+(func (carried-name [t i32]) -> (@ str)
   (if (= t t-void) "nothing" (type-name t)))
 
 ;; Expands the values that a jump carries to the blocks it may leave,
 ;; `count` of them at `ls`, which all take the same, and returns their
 ;; row: 0 and 0 for a jump that carries nothing.
 (func (jump-values [ls (@ (@ label))] [count i32] [forms (@? form)]
-                   [vars (@? binding)] [who i32])
+                   [vars (@? binding)] [who (@ str)])
   -> ((@? instr) (@? instr))
   (when (= forms none)
     (for (i 0 count)
@@ -4612,7 +4636,7 @@
 
 ;; The same of a jump to one block.
 (func (jump-one [l (@ label)] [forms (@? form)] [vars (@? binding)]
-                [who i32])
+                [who (@ str)])
   -> ((@? instr) (@? instr))
   (let ([ls ((@ (@ label)) (mem-alloc c-who 4))])
     (set! (^ ls) l)
@@ -4800,14 +4824,15 @@
 ;;; ---------------------------------------------------------------- case
 
 ;; Returns a number as the i32 that a case's key is.
-(func (case-key [v i64] [what i32]) -> i32
+(func (case-key [v i64] [what (@ str)]) -> i32
   (unless (and (>= v -2147483648) (<= v 4294967295))
     (oops (string-of "case: " (str what) " is not an i32")))
   (i32 v))
 
 ;; Returns one of a form's parts, as a case's clause is, as the row
 ;; that leaves the type of the whole.
-(func (part-row [body (@ node)] [t i32] [who i32]) -> ((@? instr) (@? instr))
+(func (part-row [body (@ node)] [t i32] [who (@ str)])
+  -> ((@? instr) (@? instr))
   (if (valued? t)
       (tail-row body t who)
       (stmt-row body who)))
@@ -5046,7 +5071,7 @@
 ;;; A trap is not an exception, and nothing catches one: dividing by
 ;;; zero, reading past memory or (unreachable) stops the module.
 
-(func (tag-named [id (@? form)] [who i32]) -> (@ tagdef)
+(func (tag-named [id (@? form)] [who (@ str)]) -> (@ tagdef)
   (let ([d (if (form-id? id) (lookup id) none)])
     (unless (is? tagdef d)
       (oops (string-of (str who) ": " (str (name-of id)) " is not a tag")))
@@ -5303,14 +5328,14 @@
 ;;;
 ;;; A place that a table doesn't have traps.
 
-(func (table-named [id (@? form)] [who i32]) -> (@ tabledef)
+(func (table-named [id (@? form)] [who (@ str)]) -> (@ tabledef)
   (let ([d (if (form-id? id) (lookup id) none)])
     (unless (is? tabledef d)
       (oops (string-of (str who) ": " (str (name-of id)) " is not a table")))
     (ref! (sure d))
     (sure-is tabledef d)))
 
-(func (elems-named [id (@? form)] [who i32]) -> (@? def)
+(func (elems-named [id (@? form)] [who (@ str)]) -> (@? def)
   (let ([d (if (form-id? id) (lookup id) none)])
     (unless (is? elemdef d)
       (oops (string-of (str who) ": " (str (name-of id))
@@ -5544,7 +5569,7 @@
     (set! (arraydef.ready d) 1))
   (arraydef.elem d))
 
-(func (struct-named [id (@? form)] [who i32]) -> (@ structdef)
+(func (struct-named [id (@? form)] [who (@ str)]) -> (@ structdef)
   (let ([d (if (form-id? id) (lookup id) none)])
     (unless (is? structdef d)
       (oops (string-of (str who) ": " (str (name-of id))
@@ -5552,7 +5577,7 @@
     (ref! (sure d))
     (sure-is structdef d)))
 
-(func (array-named [id (@? form)] [who i32]) -> (@ arraydef)
+(func (array-named [id (@? form)] [who (@ str)]) -> (@ arraydef)
   (let ([d (if (form-id? id) (lookup id) none)])
     (unless (is? arraydef d)
       (oops (string-of (str who) ": " (str (name-of id))
@@ -5647,7 +5672,7 @@
 ;; Expands the array that an instruction is given first, and returns its
 ;; node and its type's definition: the type is known from the array, so
 ;; an instruction on one doesn't say it.
-(func (array-operand [form (@? form)] [vars (@? binding)] [who i32])
+(func (array-operand [form (@? form)] [vars (@? binding)] [who (@ str)])
   -> ((@ node) (@ arraydef))
   (let ([n (ex form vars 0)]
         [d ((@? def) (ref-def (node.type n)))])
@@ -5660,7 +5685,7 @@
 
 ;; Refuses to set the elements of an array whose elements are given as
 ;; it is made.
-(func (array-set! [d (@ arraydef)] [who i32])
+(func (array-set! [d (@ arraydef)] [who (@ str)])
   (unless (slot.set (array-elem d))
     (oops (string-of (str who) ": the array's elements are given as it is "
                      "made, and not set"))))
@@ -5779,7 +5804,8 @@
       (node-of t (instr-with op-ref.func (i64-u (i32 f)))))))
 
 ;; Expands a form that must be a reference, and returns its node.
-(func (ref-operand [form (@? form)] [vars (@? binding)] [who i32]) -> (@ node)
+(func (ref-operand [form (@? form)] [vars (@? binding)] [who (@ str)])
+  -> (@ node)
   (let ([n (ex form vars 0)])
     (unless (ref-type? (node.type n))
       (oops (string-of (str who) ": " (str (type-name (node.type n)))
@@ -5813,7 +5839,7 @@
 ;; Returns the reference type that a form names, for a test or a cast,
 ;; and whether it was written with (ref ...): a struct's or an array's
 ;; name, a wide type's, or (ref x) or (ref null x).
-(func (cast-type [form (@? form)] [who i32]) -> (i32 i32)
+(func (cast-type [form (@? form)] [who (@ str)]) -> (i32 i32)
   (let ([t (type-of-name form)])
     (unless (and t (ref-type? t)
                  (or (= (form-kind form) kind-pair)
@@ -5881,7 +5907,7 @@
 
 ;; Checks that an array's elements can be made of data, which is bytes,
 ;; or of elements, which are functions.
-(func (array-holds! [d (@ arraydef)] [elems i32] [who i32])
+(func (array-holds! [d (@ arraydef)] [elems i32] [who (@ str)])
   (let ([type (slot.type (array-elem d))])
     (if elems
         (unless (type-fits? t-funcref type)
@@ -6147,7 +6173,7 @@
   n)
 
 ;; What a function returns, as a mistake says it.
-(func (returns-says [result i32]) -> i32
+(func (returns-says [result i32]) -> (@ str)
   (cond
     [(= result 0) "returns nothing"]
     [(= result t-never) "never returns"]
@@ -6194,7 +6220,7 @@
         (vec-shorten! (fn.locals f) locals)
         (vec-shorten! (fn.refs f) refs))
       (node-whole (i64 (cond [(lit? n) (= t (default-type n))]
-                             [(str? n) (= t t-i32)]
+                             [(str? n) (type-fits? (str-type) t)]
                              [else (type-fits? (node.type n) t)]))))))
 
 ;; Returns a form with every `from` in it written as `to`.
@@ -6304,7 +6330,7 @@
 ;; does. The place is worked out first, as it is written first, and is
 ;; the last thing that the call takes: so one that is not simple is kept
 ;; in a variable meanwhile.
-(func (call-at [who i32] [s (@ sig)] [table (@? tabledef)] [place (@? form)]
+(func (call-at [who (@ str)] [s (@ sig)] [table (@? tabledef)] [place (@? form)]
                [args (@? form)]
                [vars (@? binding)] [tail i32])
   -> (@ node)
@@ -6468,7 +6494,7 @@
 
 ;; Returns the instruction that leaves a constant's value as a type: a
 ;; global's first value, when the module is linked.
-(func (konst-instr [k (@ konst)] [type i32] [who i32]) -> (@ instr)
+(func (konst-instr [k (@ konst)] [type i32] [who (@ str)]) -> (@ instr)
   ;; it is its library's code, strict or not, and a mistake in it is
   ;; where the constant is
   (let ([fn (sure cur-fn)]
@@ -6500,7 +6526,7 @@
      1]
     [(op-global.get)
      (let ([g ((@ gvar) (i32 (instr.a i)))])
-       (and (!= (gvar.module g) 0) (= (gvar.mutable g) 0)))]
+       (and (!= (gvar.module g) none) (= (gvar.mutable g) 0)))]
     [(op-i32.add op-i32.sub op-i32.mul op-i64.add op-i64.sub op-i64.mul
       op-ref.i31 op-any.convert_extern op-extern.convert_any
       op-struct.new op-struct.new_default op-array.new
@@ -6593,7 +6619,7 @@
 ;; vector written out, which has the global's lanes as it would
 ;; anywhere, or a number for every lane; or 0. `who` is the global's
 ;; name, for a mistake.
-(func (vector-init [form (@? form)] [type i32] [who i32])
+(func (vector-init [form (@? form)] [type i32] [who (@ str)])
   -> (@? instr)
   (let ([n (ex form none type)])
     (cond

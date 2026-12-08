@@ -44,7 +44,7 @@
 ;; Draws a font's glyphs into the atlas, px device pixels high, and
 ;; writes its metrics at `out` (gfx.schwa, font-metrics): family is a
 ;; string, and weight is CSS's, 400 for regular and 700 for bold.
-(host-func (font-load [family i32] [px f32] [weight i32] [out i32])
+(host-func (font-load [family (@ str)] [px f32] [weight i32] [out i32])
   "font" "load")
 
 ;; Empties the atlas, ahead of loading every font again at a new scale.
@@ -93,7 +93,7 @@
 ;; string, from here on: those that compute as they are run, and those
 ;; that draw with the frame. (gpu-bind counts buffer) says it of a
 ;; shader's memory by the memory's own name.
-(host-func (gpu-bind-to [name i32] [buffer i32]) "gpu" "bind")
+(host-func (gpu-bind-to [name (@ str)] [buffer i32]) "gpu" "bind")
 
 (macro (gpu-bind name buffer)
   (gpu-bind-to "<name>" buffer))
@@ -186,13 +186,13 @@
 ;; texels across and down; `deep` layers of them, six for a cube, or
 ;; slices if `volume` is not 0; `levels` levels, each half the one
 ;; before it across and down; and `samples` samples to a pixel, 1 or 4.
-(host-func (gpu-texture-of [format i32] [w i32] [h i32] [deep i32]
+(host-func (gpu-texture-of [format (@ str)] [w i32] [h i32] [deep i32]
                            [levels i32] [samples i32] [volume i32])
   -> i32
   "gpu" "texture")
 
 ;; One plane of texels, with one level and one sample to a pixel.
-(func inline (gpu-texture [format i32] [w i32] [h i32]) -> i32
+(func inline (gpu-texture [format (@ str)] [w i32] [h i32]) -> i32
   (gpu-texture-of format w h 1 1 1 0))
 
 ;; Writes a level of a layer of a texture from the module's memory:
@@ -216,7 +216,7 @@
 ;; texel of nothing until the file is read; then (app-read texture 0
 ;; from 2) is given two words, how many texels it is across and down,
 ;; or two of 0 if there is no such image.
-(host-func (gpu-image [path i32]) -> i32 "gpu" "image")
+(host-func (gpu-image [path (@ str)]) -> i32 "gpu" "image")
 
 ;;; A pass draws on textures in place of the screen, by shaders that
 ;;; draw, ahead of the frame that is being made: so that the frame's

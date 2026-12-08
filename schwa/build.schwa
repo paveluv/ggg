@@ -315,7 +315,7 @@
                      "likes; or (shader-memory name), with \"its name\" "
                      "and (own n), (group n) or (uniform n)")]
         [rest (if (form-cdr form) (form-cdr (form-cdr form)) none)]
-        [named 0]
+        [named (@? str) none]
         [kept kept-bound]
         [words 0]
         [what (@? form) none]
@@ -389,7 +389,7 @@
       (set! (memdef.words m) (if (= kept kept-bound) 0 words))
       (set! (memdef.module m) "shader")
       (set! (memdef.field m)
-            (if named named (atom-str (sure c-atoms) atom)))
+            (some-or named (atom-str (sure c-atoms) atom)))
       (lib-define! atom m line))))
 
 ;; How a shader's memory is kept, as a word says it: own, group or
@@ -653,10 +653,10 @@
 
 ;; Returns the module's shaders as a target writes them (shade.schwa,
 ;; writer), a string of them all, each with what a host is to know of
-;; it; or 0, if the module has none, or the target is 0, a language
-;; that this compiler writes none of.
-(func (module-shader [target (@? writer)]) -> i32
-  (when (or (= (shader-count) 0) (= target none)) (return 0))
+;; it; or none, if the module has none, or the target is none, a
+;; language that this compiler writes none of.
+(func (module-shader [target (@? writer)]) -> (@? str)
+  (when (or (= (shader-count) 0) (= target none)) (return none))
   (let ([all (text-of c-who)])
     (shades-begin!)
     (set! spans ((@ (vec i32)) (vec-new c-who 4)))
@@ -866,7 +866,7 @@
 ;; Reads what a memory says after its name, `rest`: i64 if its addresses
 ;; are, its pages as the module starts, and the most it may grow to.
 ;; `shape` is what a mistake says it is.
-(func (read-memory [form (@? form)] [rest (@? form)] [line i32] [shape i32])
+(func (read-memory [form (@? form)] [rest (@? form)] [line i32] [shape (@ str)])
   -> (@ memdef)
   (unless (and (form-cdr form) rest
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
@@ -1072,21 +1072,21 @@
   (let ([atom (form-atom (form-car (form-cdr form)))]
         [file (form-str (form-car (form-cdr (form-cdr form))))]
         [path (text-of c-who)]
-        [slash (- (str-len c-path) 1)])
+        [slash (- (str-len (sure c-path)) 1)])
     ;; the library's folder, a slash, and the file
-    (while (and (>= slash 0) (!= (str-byte c-path slash) #\/))
+    (while (and (>= slash 0) (!= (str-byte (sure c-path) slash) #\/))
       (dec! slash))
-    (text-bytes! path (str-bytes c-path) (max slash 0))
+    (text-bytes! path (str-bytes (sure c-path)) (max slash 0))
     (text-byte! path #\/)
     (text-str! path file)
     (let ([text (file-string c-who (text->str c-who path))]
           [k (konst-new atom line konst-ready)])
-      (when (= text 0)
+      (when (= text none)
         (fail-at c-path line
                  (string-of "there is no file "
                             (str (text->str c-who path)))))
       (set! (konst.what k) what-string)
-      (set! (konst.value k) (i64 text))
+      (set! (konst.value k) (i64 (i32 text)))
       (lib-define! atom k line))))
 
 ;; (tag (name [value type] ...)) names a kind of exception, and says
@@ -1217,19 +1217,23 @@
              (throw mistake message path at))))])
     ;; strict code's variable is held to its type in its first value:
     ;; here if that is known already, and else when the module is
-    ;; linked. Only a place is looked at here, or what begins as one: a
-    ;; string would be placed in memory by the looking, and it is
-    ;; placed only if the module holds the global
-    (when
-      (and (gvar.init g) (= (konst.state ((@ konst) (gvar.init g))) konst-ready)
-           (or (at-type? type) (konst.type ((@ konst) (gvar.init g)))))
-      (drop (konst-instr ((@ konst) (gvar.init g)) type
-                         (atom-str (sure c-atoms) atom))))
+    ;; linked. Only a place is looked at here, or what begins as one;
+    ;; and of a string its type alone, since the looking would place it
+    ;; in memory, and it is placed only if the module holds the global
+    (when (and (gvar.init g)
+               (= (konst.state ((@ konst) (gvar.init g))) konst-ready))
+      (cond
+        [(= (konst.what ((@ konst) (gvar.init g))) what-string)
+         (unless (type-fits? (str-type) type)
+           (wants (atom-str (sure c-atoms) atom) type (str-type)))]
+        [(or (at-type? type) (konst.type ((@ konst) (gvar.init g))))
+         (drop (konst-instr ((@ konst) (gvar.init g)) type
+                            (atom-str (sure c-atoms) atom)))]))
     (lib-define! atom g line)))
 
 ;; Returns a whole number that a definition needs at once: it can't be
 ;; made of what waits for memory to be placed.
-(func (whole-now [form (@? form)] [who i32] [line i32]) -> i64
+(func (whole-now [form (@? form)] [who (@ str)] [line i32]) -> i64
   (try
     (return (const-whole form who))
     (catch (later)
@@ -1845,7 +1849,7 @@
 ;; A name is exposed once: the host asks for a thing by it, and an
 ;; engine takes no module that gives two things one name. "memory" is
 ;; the module's own memory, which every module gives.
-(func (exposed-once! [name i32] [line i32])
+(func (exposed-once! [name (@ str)] [line i32])
   (when (str=? name "memory")
     (fail-at c-path line
              (string-of "\"memory\" is the module's own memory, and "
@@ -2016,12 +2020,12 @@
 ;;; ---------------------------------------------------------------- libraries
 
 ;; Returns the file of the library that a name names, as (ggg gfx) is
-;; ggg/gfx.schwa; or 0 if it is no name of a library.
-(func (library-path [name (@? form)]) -> i32
+;; ggg/gfx.schwa; or none if it is no name of a library.
+(func (library-path [name (@? form)]) -> (@? str)
   (let ([out (text-of c-who)])
-    (unless (and name (form-list? name)) (return 0))
+    (unless (and name (form-list? name)) (return none))
     (while name
-      (unless (= (form-kind (form-car name)) kind-symbol) (return 0))
+      (unless (= (form-kind (form-car name)) kind-symbol) (return none))
       (when (text-size out) (text-byte! out #\/))
       (text-str! out (form-name (sure c-forms) (form-car name)))
       (set! name (form-cdr name)))
@@ -2029,7 +2033,7 @@
     (text->str c-who out)))
 
 ;; A form written out, for a message.
-(func (form-said [form (@? form)]) -> i32
+(func (form-said [form (@? form)]) -> (@ str)
   (let ([out (text-of c-who)])
     (form-dump! (sure c-forms) out form)
     (text->str c-who out)))
@@ -2042,7 +2046,7 @@
   (or (= from -1)
       (and (!= to -1) (<= to from))))
 
-(func (layer-label [layer i32]) -> i32
+(func (layer-label [layer i32]) -> (@ str)
   (if (= layer -1)
       "no layer"
       (string-of "layer " (int layer))))
@@ -2259,7 +2263,7 @@
 ;; Makes the library that a file's text is, its header first, and
 ;; returns it. The header names the library, and the name is where the
 ;; file is.
-(func (load-source! [path i32] [source i32]) -> (@ lib)
+(func (load-source! [path (@ str)] [source (@ str)]) -> (@ lib)
   (let ([r (reader-new (sure c-forms) source path)]
         [(read line) (read-form r)]
         [header ((@? form) read)]
@@ -2276,7 +2280,7 @@
     (let ([name (form-car (form-cdr header))]
           [clauses (form-cdr (form-cdr header))]
           [named (library-path name)])
-      (unless (and named (str=? named path))
+      (unless (and named (str=? (sure named) path))
         (fail-at path line
                  (string-of "the file's header names " (str (form-said name))
                             ", which is not where the file is")))
@@ -2323,18 +2327,18 @@
                (string-of (str (form-said name)) " names no library")))
     (for (i 0 (vec-count (sure c-libs)))
       (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
-        (when (str=? (lib.path l) path)
+        (when (str=? (lib.path l) (sure path))
           (unless (lib.ready l)
             (fail-at c-path line
                      (string-of (str (form-said name)) " is imported while "
                                 "it loads: the imports go in a circle")))
           (return l))))
-    (let ([source (file-string c-who path)])
-      (when (= source 0)
+    (let ([source (file-string c-who (sure path))])
+      (when (= source none)
         (fail-at c-path line
                  (string-of "there is no library " (str (form-said name))
-                            ": no file " (str path))))
-      (load-source! path source))))
+                            ": no file " (str (sure path)))))
+      (load-source! (sure path) (sure source)))))
 
 ;; Loads schwa's own macros, the ones that are written in schwa, and
 ;; gives their names to every library.
@@ -2356,12 +2360,12 @@
 
 ;;; ---------------------------------------------------------------- building
 
-(func (build-file [who (@? arena)] [path i32]) -> (@ wasm-module)
+(func (build-file [who (@? arena)] [path (@ str)]) -> (@ wasm-module)
   (let ([source (file-string who path)])
-    (when (= source 0)
+    (when (= source none)
       (fail (string-of (str path) " can't be read")))
     (compiler-begin! who)
-    (unless (lib.module (load-source! path source))
+    (unless (lib.module (load-source! path (sure source)))
       (fail (string-of (str path) " is a library: a build begins from a "
                        "module's top file, (module name ...)")))
     (let ([m (link)])
@@ -2373,7 +2377,7 @@
         (when (bit-and shading (shl 1 b))
           (let ([target (shade-target (shl 1 b))]
                 [text (module-shader (shade-target (shl 1 b)))])
-            (when text
+            (when-some (text text)
               (let ([c (vec-push! (wasm-module.customs m))])
                 (set! (wasm-custom.name c) (writer.name (sure target)))
                 (set! (wasm-custom.size c) (str-len text))
@@ -2397,7 +2401,7 @@
           (let ([d ((@ def) (map-value-at defs i))])
             (when (and (= (def.kind d) def-fn) (fn.body (sure-is fn d))
                        (= (fn.expanded (sure-is fn d)) 0)
-                       (= (fn.module (sure-is fn d)) 0)
+                       (= (fn.module (sure-is fn d)) none)
                        (= (fn.gpu (sure-is fn d)) 0))
               (vec-push-i32! rest (i32 d))))
           (set! i (map-next defs (+ i 1))))))

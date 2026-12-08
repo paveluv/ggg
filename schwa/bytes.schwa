@@ -64,7 +64,7 @@
   (put-u32! out (i32 x))
   (put-u32! out (i32 (shr-u x 32))))
 
-(func (put-name! [out (@ (vec u8))] [s i32])
+(func (put-name! [out (@ (vec u8))] [s (@ str)])
   (put-uleb! out (i64-u (str-len s)))
   (text-str! out s))
 
@@ -78,9 +78,9 @@
   [start (@ u8)]                        ; the first byte
   [at (@ u8)]                           ; the next
   [end (@ u8)]                          ; past the last
-  [path i32])                           ; what the bytes are called
+  [path (@ str)])                       ; what the bytes are called
 
-(func (bytes-in-new [who (@? arena)] [at (@ u8)] [n i32] [path i32])
+(func (bytes-in-new [who (@? arena)] [at (@ u8)] [n i32] [path (@ str)])
   -> (@ bytes-in)
   (let ([in (mem-new who bytes-in)])
     (set! (bytes-in.start in) at)
@@ -91,7 +91,7 @@
 
 ;; A mistake is said with the byte it is at, counted from the first, in
 ;; the place of a line.
-(func (bytes-fail [in (@ bytes-in)] [message i32]) -> never
+(func (bytes-fail [in (@ bytes-in)] [message (@ str)]) -> never
   (fail-at (bytes-in.path in) (- (bytes-in.at in) (bytes-in.start in))
            message))
 
@@ -146,6 +146,6 @@
 (func (get-u64 [in (@ bytes-in)]) -> i64
   (^ ((@ i64) (get-bytes in 8))))
 
-(func (get-name [in (@ bytes-in)] [who (@? arena)]) -> i32
+(func (get-name [in (@ bytes-in)] [who (@? arena)]) -> (@ str)
   (let ([n (i32 (get-uleb in))])
     (str-make who (get-bytes in n) n)))

@@ -660,7 +660,10 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   `while-is` walks so while each is of a kind. Both are the loop
   written by hand, to the byte.
 - **Strings.** A string in the code stands for its address in memory,
-  where it is placed if something uses it. One can be named, `(const
+  where it is placed if something uses it: its length, four bytes,
+  and then its bytes. To strict code it is a place, an `(@ str)` of
+  the prelude's `(layout str [length i32])`, and an `(@? str)` where
+  there may be none. One can be named, `(const
   face "sans-serif")`; joined to others as the module is built, `(str+
   face " bold")`; and written over several lines, a `\` at a line's end
   carrying it on. Strings and data that are placed side by side are
@@ -987,6 +990,7 @@ into one string as the module is built: the shader's source is made so.
 `(data name i32 1 2 3)` places numbers in memory as the module starts.
 A string among an i32's values is its address, so `(data names i32
 "one" "two")` is a table of strings; `(size-of names)` is its bytes.
+Strict code reads one with a cast, `((@ str) (i32.load (+ names 4)))`.
 `(data-aside name i32 1 2 3)` keeps them aside instead, in no memory
 until `(memory.init name to from n)` puts them there, as often as that
 is wanted: the first values of what a program sets back to how it

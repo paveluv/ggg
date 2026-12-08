@@ -84,14 +84,6 @@
 ;; int-op or float-op, either of which may be #f. Two literals are worked
 ;; out here, by fold.
 (define (binary who fold int-op float-op result a b)
-  ;; a string is its address, and two that hold the same are not the
-  ;; same string, unless both are known as the module is built: those
-  ;; are placed once
-  (when (and (memq who '(= !=)) (not (eq? (str? a) (str? b))))
-    (schwa-error "~a: a string is its address, and ~a would compare two \
-                  addresses: (str=? a b) is whether they hold the same, \
-                  (i32.eq a b) whether they are one string"
-                 who who))
   (let* ([a (spread a b who)]
          [b (spread b a who)]
          [t (common-type who (list a b))])
@@ -433,7 +425,8 @@
       [(eq? t to) x]
       [(assq t how)
        => (lambda (row) (make-node `(,(cdr row) ,(co x t to)) to))]
-      [else (schwa-error "~a: not from ~a" to t)])))
+      [else (schwa-error "~a: not from ~a" to
+                         (if (eq? t 'str) "a string" (type-label t)))])))
 
 (define-op (f32 x)
   (convert 'f32 x '((i32 . f32.convert_i32_s) (i64 . f32.convert_i64_s)

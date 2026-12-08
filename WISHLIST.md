@@ -277,6 +277,32 @@ read, since `data` is values of one type.
 
 Considered: nothing yet. A layout says a row's types already.
 
+## A table of strings that says so
+
+`data` is of numbers: `u8`, `i32`, `i64`, `f32`, `f64`. A string
+among an `i32`'s values is its address, so a table of strings is
+`(data names i32 "one" "two")`, and strict code, to which a string is
+an `(@ str)`, reads one by a cast: `((@ str) (i32.load (+ names (shl
+k 2))))`. Nothing holds the table to strings, and the scale is
+written by hand.
+
+Where, as of 2026-12-08, 13 tables and 16 reads: `apps/beeps.schwa`
+(`sound-names`, `check-do`, `check-hear`, `check-see`; 4 reads),
+`apps/sand.schwa` (`check-do`, `check-see`, `check-see-more`,
+`check-rest`; 5), `games/tailwind/pickups.schwa` (`arm-names`,
+`pickup-names`, `pickup-does`), `games/tailwind/machines.schwa`
+(`boss-names`), `games/tailwind/field.schwa` (`zone-names`), read 7
+times in `games/tailwind.schwa`. A fourteenth, `demos` in
+`apps/demos.schwa`, is rows of two strings and three numbers, read
+as a layout's records: "A table of rows", above.
+
+What it costs today: no bytes. A cast and a scale at each read, and
+a table that could hold a number where a string is read.
+
+Considered: `(data names (@ str) "one" "two")`, a `data` of places:
+its name an `(@ (@ str))`, `(^ (+ names k))` the read, and a value
+that is no string refused. Not built: it waited for these sites.
+
 ## A list read by its shape
 
 The compiler reads what a file says as lists, a part at a time:
@@ -349,7 +375,14 @@ test in sight and no form for it:
 - after a form that leaves if it is none, 31, or of another kind, 87:
   `(unless (is? fn d) (oops ...))`, and then `(sure-is fn d)` to the
   function's end. `some-or` says the first where the variable is
-  bound, and nothing says it after.
+  bound, and nothing says it after. And `some-or` is two bytes more
+  a site than the guard, measured as strings were given their type
+  (2026-12-08): the form keeps what it found in a variable of its
+  own, beside the one that the let binds. So `load-library!`,
+  `build-file` and the like in `schwa/build.schwa` kept their guards,
+  `(unless path (fail ...))`, with `(sure path)` at each read after.
+  What would cost nothing: an `if-some` whose else never comes back
+  lending the let its variable.
 
 And 142 and 93 with no test in sight: what was asked in another
 function, or never.

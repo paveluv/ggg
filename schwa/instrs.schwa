@@ -584,8 +584,8 @@
   [i64.atomic.rmw16.cmpxchg_u #xfe004d memarg (i32 i64 i64) i64 1]
   [i64.atomic.rmw32.cmpxchg_u #xfe004e memarg (i32 i64 i64) i64 2])
 
-(func inline (instr-name [op i32]) -> i32
-  (^ (+ instr-names op)))
+(func inline (instr-name [op i32]) -> (@ str)
+  ((@ str) (^ (+ instr-names op))))
 
 (func inline (instr-code [op i32]) -> i32
   (^ (+ instr-codes op)))

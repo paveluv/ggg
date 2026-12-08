@@ -44,7 +44,7 @@
 
 ;; Has the host do what the compiler answered, a string, after what it
 ;; was given before.
-(host-func (host-do [answer i32]) "session" "do")
+(host-func (host-do [answer (@ str)]) "session" "do")
 
 ;; Has it stop what runs.
 (host-func (host-stop) "session" "stop")
@@ -239,7 +239,7 @@
 ;;; statement has its bytes' classes too, as they were when it was
 ;;; entered.
 
-(layout line [text i32] [kind i32]
+(layout line [text (@ str)] [kind i32]
   [classes (@? u8)])                    ; of a statement's bytes; or none
 
 (buffer lines (vec line) 1)             ; a vector of them
@@ -260,7 +260,7 @@
         (set! (line.classes l) classes)
         (drop (classify! (str-bytes s) n classes))))))
 
-(func (note! [s i32])
+(func (note! [s (@ str)])
   (say! line-note (str-span s)))
 
 ;; Lays out the lines that have no rows yet, or all of them if the
@@ -350,7 +350,7 @@
     [(chosen?)
      (let ([from (min anchor cursor)]
            [n (- (max anchor cursor) (min anchor cursor))]
-           [s (frame-alloc (str-room n))])
+           [s ((@ str) (frame-alloc (str-room n)))])
        (set! (str-len s) n)
        (memory.copy (str-bytes s) (+ typed from) n)
        (offer-copy s)
@@ -440,11 +440,11 @@
 
 (buffer entered (vec i32) 1)            ; a vector of strings
 (var entered-at i32 0)                  ; which is shown; the count, none
-(var draft i32 0)                       ; what was being typed, a string
+(var draft (@? str) none)               ; what was being typed, a string
 (var recalling i32 0)                   ; the last key was Up or Down, and
                                         ; brought one of them back
 
-(func (typed-is! [s i32])
+(func (typed-is! [s (@ str)])
   (set! typed-n (min (str-len s) typed-most))
   (memory.copy typed (str-bytes s) typed-n)
   (set! cursor typed-n)
@@ -454,10 +454,12 @@
   (when (and (>= to 0) (<= to (vec-count entered)))
     (when (= entered-at (vec-count entered))
       (when draft
-        (mem-free none draft (str-room (str-len draft))))
+        (mem-free none (i32 draft) (str-room (str-len (sure draft)))))
       (set! draft (str-make none typed typed-n)))
     (set! entered-at to)
-    (typed-is! (if (= to (vec-count entered)) draft (vec-i32 entered to)))))
+    (typed-is! (if (= to (vec-count entered))
+                   (sure draft)
+                   ((@ str) (vec-i32 entered to))))))
 
 ;;; ---------------------------------------------------------------- the session
 
@@ -468,7 +470,7 @@
 (var blink-from f64 0.0)                ; when a key was last pressed
 
 ;; Hands the host what the compiler answered.
-(func (do! [answer i32])
+(func (do! [answer (@ str)])
   (when (= busy 0) (set! began (now)))
   (inc! busy)
   (host-do answer))
@@ -496,7 +498,7 @@
     (when (= n 0) (return))
     (let ([s (str-make none typed n)])
       (say! line-statement typed n)
-      (vec-push-i32! entered s)
+      (vec-push-i32! entered (i32 s))
       (set! entered-at (vec-count entered))
       (set! typed-n 0)
       (set! cursor 0)
@@ -512,16 +514,16 @@
 ;;; compiler whenever an answer is done, into memory that is given back
 ;;; all at once before the next reading.
 
-(layout shown [def (@? def)] [kind i32] [name i32] [says i32])
+(layout shown [def (@? def)] [kind (@ str)] [name (@ str)] [says (@ str)])
 
 ;; A row of what is said of the definition that was clicked: its text,
 ;; and its bytes' classes if it is code.
-(layout told [text (@ u8)] [n i32] [classes (@? u8)] [head i32])
+(layout told [text (@ u8)] [n i32] [classes (@? u8)] [head (@? str)])
 
 (var panel (@? arena) none)             ; the memory of what is shown
 (buffer showns (vec shown) 1)           ; a vector of shown
 (buffer tolds (vec told) 1)             ; a vector of told
-(var chosen-name i32 0)                 ; the clicked definition's name
+(var chosen-name (@? str) none)         ; the clicked definition's name
 (var reveal i32 0)                      ; it is to be brought into view
 (var panel-scroll i32 0)
 (var panel-cols i32 40)
@@ -529,16 +531,16 @@
 ;;; A definition is shown with the statement that made it, as it was
 ;;; typed: the compiler keeps the form, and not how it was written.
 
-(layout made [unit i32] [text i32])
+(layout made [unit i32] [text (@ str)])
 
 (buffer mades (vec made) 1)             ; a vector of them
 
-;; Returns the statement that made what a unit stands for, or 0.
-(func (made-text [unit i32]) -> i32
+;; Returns the statement that made what a unit stands for, or none.
+(func (made-text [unit i32]) -> (@? str)
   (for (i 0 (vec-count mades))
     (when (= (made.unit (vec-at mades i)) unit)
       (return (made.text (vec-at mades i)))))
-  0)
+  none)
 
 ;; The panel's memory, which is made when it is first wanted.
 (func (panel-memory) -> (@ arena)
@@ -553,17 +555,17 @@
   (session-defs (panel-memory)))
 
 ;; Notes that a statement made the definitions that are new with it.
-(func (made-by! [s i32])
+(func (made-by! [s (@ str)])
   (let ([defs (defs-now)])
     (for (i 0 (vec-count defs))
       (let ([unit (i32 (def-unit ((@ def) (vec-i32 defs i))))])
-        (when (and unit (= (made-text unit) 0))
+        (when (and unit (= (made-text unit) none))
           (let ([m (vec-push! mades)])
             (set! (made.unit m) unit)
             (set! (made.text m) s)))))))
 
 ;; Adds a text to what is told, in rows no wider than the panel.
-(func (tell! [head i32] [t (@ (vec u8))] [code i32])
+(func (tell! [head (@ str)] [t (@ (vec u8))] [code i32])
   (let ([rows (vec-of panel row)]
         [s (text->str panel t)]
         [classes (if code (mem-new panel u8 (max (str-len s) 1)) none)])
@@ -582,7 +584,7 @@
               (if-some (classes classes)
                 (then (+ classes (row.from r)))
                 (else none)))
-        (set! (told.head x) (if (= i 0) head 0))))))
+        (set! (told.head x) (if (= i 0) head none))))))
 
 ;; Writes definitions' names, with a library's name after one of its.
 (func (names! [t (@ (vec u8))] [defs (@ (vec i32))])
@@ -619,7 +621,7 @@
         (set! (shown.name x) (def-name d))
         (set! (shown.says x) (text->str panel t))
         ;; and of the one that was clicked, the rest
-        (when (and chosen-name (str=? chosen-name (def-name d)))
+        (when (and chosen-name (str=? (sure chosen-name) (def-name d)))
           (unless (session-own? d)
             (text-clear! t)
             (def-library! t d)
@@ -630,14 +632,14 @@
           (text-clear! t)
           (names! t (def-users panel d))
           (tell! "makes" t 0)
-          (when (def-unusable d)
+          (when-some (why (def-unusable d))
             (text-clear! t)
-            (text-str! t (def-unusable d))
+            (text-str! t why)
             (tell! "not built" t 0))
           (text-clear! t)
-          (if (made-text (i32 (def-unit d)))
-              (text-str! t (made-text (i32 (def-unit d))))
-              (def-source! t d))
+          (if-some (made (made-text (i32 (def-unit d))))
+            (then (text-str! t made))
+            (else (def-source! t d)))
           (when (text-size t) (tell! "" t 1)))))))
 
 ;;; ---------------------------------------------------------------- the screen
@@ -709,7 +711,7 @@
         (drop (draw-chars (+ x (* (f32 from) char-w)) y (+ bytes from)
                           (- i from) (class-ink class) mono))))))
 
-(func (draw-plain [x f32] [y f32] [s i32] [p paint])
+(func (draw-plain [x f32] [y f32] [s (@ str)] [p paint])
   (drop (draw-text x y s p mono)))
 
 (func (draw-lines)
@@ -792,7 +794,8 @@
       (set! reveal 0)
       (for (k 0 (vec-count showns))
         (when (and chosen-name
-                   (str=? chosen-name (shown.name (vec-at showns k))))
+                   (str=? (sure chosen-name)
+                          (shown.name (vec-at showns k))))
           (set! panel-scroll
                 (max (- k (- showns-rows 1)) (min panel-scroll k))))))
     (set! panel-scroll
@@ -804,7 +807,8 @@
             [row-y (+ showns-top (* (f32 k) line-h))]
             [name-x (+ x (* 10.0 char-w))]
             [room (- panel-cols 12 (str-len (shown.name s)))])
-        (when (and chosen-name (str=? chosen-name (shown.name s)))
+        (when (and chosen-name
+                   (str=? (sure chosen-name) (shown.name s)))
           (fill-box panel-x row-y panel-w line-h lit-picked))
         (draw-plain x row-y (shown.kind s) (class-ink class-defines))
         (draw-plain name-x row-y (shown.name s) (class-ink class-own))
@@ -825,8 +829,8 @@
             (if-some (classes (told.classes t))
               (then (draw-code x row-y (told.text t) classes (told.n t)))
               (else
-               (when (told.head t)
-                 (draw-plain x row-y (told.head t) ink-dim))
+               (when-some (head (told.head t))
+                 (draw-plain x row-y head ink-dim))
                (drop (draw-chars (+ x (* 10.0 char-w)) row-y (told.text t)
                                  (min (told.n t) (- panel-cols 10))
                                  ink mono))))))))))
@@ -1010,7 +1014,7 @@
 
 ;; A pasted text goes in at the cursor, as the bytes that a statement
 ;; is made of: its lines, with no tabs, and "?" for what is not ASCII.
-(impl (app-paste [text i32])
+(impl (app-paste [text (@ str)])
   (for (i 0 (str-len text))
     (let ([c (str-byte text i)])
       (cond
@@ -1065,7 +1069,9 @@
        (when (and (>= y showns-top) (>= k 0) (< k (vec-count showns)))
          (let ([name (shown.name (vec-at showns k))])
            (set! chosen-name
-                 (if (and chosen-name (str=? chosen-name name)) 0 name))
+                 (if (and chosen-name (str=? (sure chosen-name) name))
+                     none
+                     name))
            (set! reveal 1)
            (panel-read!))))]
     ;; the statement: the cursor goes there
@@ -1091,7 +1097,7 @@
 ;;; written where the shell had room, and then that the answer is done.
 
 (func (said [kind i32])
-  (say! kind (str-span given-text)))
+  (say! kind (str-span (sure given-text))))
 
 (func (ran)
   (dec! busy)
@@ -1106,9 +1112,9 @@
 ;;; being typed; then what the session has, a definition to a line; and
 ;;; what is told of the one that was clicked.
 
-(var seen i32 0)
+(var seen (@? str) none)
 
-(func (seen-text) -> i32
+(func (seen-text) -> (@ str)
   (let ([t (text-of none)])
     (for (i 0 (vec-count lines))
       (let ([l (vec-at lines i)])
@@ -1130,15 +1136,15 @@
     (text-str! t "--\n")
     (for (i 0 (vec-count tolds))
       (let ([x (vec-at tolds i)])
-        (when (told.head x)
-          (text-str! t (told.head x))
+        (when-some (head (told.head x))
+          (text-str! t head)
           (text-byte! t 58))
         (text-bytes! t (told.text x) (told.n x))
         (text-byte! t 10)))
     (when seen
-      (mem-free none seen (str-room (str-len seen))))
+      (mem-free none (i32 seen) (str-room (str-len (sure seen)))))
     (set! seen (text->str none t))
     (text-free! t)
-    seen))
+    (sure seen)))
 
 (expose "seen" seen-text)

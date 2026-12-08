@@ -189,7 +189,7 @@
 ;; first, and then the instructions that no shader has, together. The
 ;; first few of each are said, and how many more there are. `between`
 ;; is what is written between two causes.
-(func (fit-says! [out (@ (vec u8))] [f (@ fn)] [shaders i32] [between i32])
+(func (fit-says! [out (@ (vec u8))] [f (@ fn)] [shaders i32] [between (@ str)])
   (let ([causes ((@? (vec cause)) (fn.why f))]
         [said 0]
         [more 0]

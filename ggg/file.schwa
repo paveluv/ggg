@@ -9,17 +9,17 @@
   (export file-string file-save))
 
 ;; Returns what the file at a path holds, as a string in memory that
-;; `who` gives (heap.schwa), or 0 if it can't be read.
-(func (file-string [who (@? arena)] [path i32]) -> i32
+;; `who` gives (heap.schwa), or none if it can't be read.
+(func (file-string [who (@? arena)] [path (@ str)]) -> (@? str)
   (let ([n (file-size path)])
-    (when (< n 0) (return 0))
-    (let ([s (mem-alloc who (str-room n))])
+    (when (< n 0) (return none))
+    (let ([s ((@ str) (mem-alloc who (str-room n)))])
       (when (!= (file-read path (str-bytes s) n) n)
-        (mem-free who s (str-room n))
-        (return 0))
+        (mem-free who (i32 s) (str-room n))
+        (return none))
       (set! (str-len s) n)
       s)))
 
 ;; Writes a string as the file at a path, and returns whether it could.
-(func (file-save [path i32] [s i32]) -> i32
+(func (file-save [path (@ str)] [s (@ str)]) -> i32
   (= (file-write path (str-span s)) 0))

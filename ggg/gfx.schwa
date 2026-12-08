@@ -365,7 +365,7 @@
 ;; A font: what was asked for, and what the host made of it. An app
 ;; keeps one in a static buffer, (buffer big font 1).
 (layout font
-  [family i32] [px f32] [weight i32]
+  [family (@ str)] [px f32] [weight i32]
   [metrics font-metrics])
 
 (const font-bytes (size-of font))
@@ -387,7 +387,7 @@
 
 ;; Makes the font at f: a family by its CSS name, px logical pixels
 ;; high, of a CSS weight.
-(func (font-init! [f (@ font)] [family i32] [px f32] [weight i32])
+(func (font-init! [f (@ font)] [family (@ str)] [px f32] [weight i32])
   (set! (font.family f) family)
   (set! (font.px f) px)
   (set! (font.weight f) weight)
@@ -406,7 +406,7 @@
     (+ (font-metrics.glyphs m) k)))
 
 ;; Returns the width of string s in font f.
-(func (text-width [s i32] [f (@ font)]) -> f32
+(func (text-width [s (@ str)] [f (@ font)]) -> f32
   (let ([m (font.metrics f)]
         [w 0.0])
     (for (i 0 (str-len s))
@@ -439,11 +439,11 @@
 
 ;; Draws string s from x, its line's top at y, and returns where it
 ;; ends.
-(func (draw-text [x f32] [y f32] [s i32] [p paint] [f (@ font)]) -> f32
+(func (draw-text [x f32] [y f32] [s (@ str)] [p paint] [f (@ font)]) -> f32
   (draw-chars x y (str-span s) p f))
 
 ;; Draws string s centered on cx, its line's top at y.
-(func (draw-text-centered [cx f32] [y f32] [s i32] [p paint]
+(func (draw-text-centered [cx f32] [y f32] [s (@ str)] [p paint]
                           [f (@ font)])
   (drop (draw-text (- cx (/ (text-width s f) 2.0)) y s p f)))
 

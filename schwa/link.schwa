@@ -588,7 +588,7 @@
 ;; Returns a function's name as the module's names say it: its own, or
 ;; with its library's file ahead of it where two libraries have a
 ;; function or a global each of the name, for their own use.
-(func (name-in-module [f (@ def)]) -> i32
+(func (name-in-module [f (@ def)]) -> (@ str)
   (let ([name (atom-str (sure c-atoms) (def.atom f))]
         [path (lib.path (sure (def.lib f)))])
     (if
@@ -1128,7 +1128,7 @@
       (for (pass 0 2)
         (for (i 0 (vec-count (sure reached-memories)))
           (let ([d ((@ memdef) (vec-i32 (sure reached-memories) i))])
-            (when (= (= pass 0) (!= (memdef.module d) 0))
+            (when (= (= pass 0) (!= (memdef.module d) none))
               (set! (def.index d) n)
               (inc! n)
               (when (memdef.module d) (set! memory-given 1)))))))
@@ -1142,7 +1142,7 @@
       (for (pass 0 2)
         (for (i 0 (vec-count (sure reached-globals)))
           (let ([g ((@ gvar) (vec-i32 (sure reached-globals) i))])
-            (when (= (= pass 0) (!= (gvar.module g) 0))
+            (when (= (= pass 0) (!= (gvar.module g) none))
               (set! (def.index g) n)
               (inc! n)
               (unless (gvar.module g)
@@ -1166,8 +1166,8 @@
           [(< i given)
            (let ([w (vec-push! (wasm-module.imports m))])
              (memory.fill w 0 (size-of wasm-import))
-             (set! (wasm-import.module w) (fn.module f))
-             (set! (wasm-import.name w) (fn.field f))
+             (set! (wasm-import.module w) (sure (fn.module f)))
+             (set! (wasm-import.name w) (sure (fn.field f)))
              (set! (wasm-import.kind w) kind-func)
              (set! (wasm-import.type w) type))]
           [else
@@ -1187,8 +1187,8 @@
           (when (tabledef.module t)
             (let ([w (vec-push! (wasm-module.imports m))])
               (memory.fill w 0 (size-of wasm-import))
-              (set! (wasm-import.module w) (tabledef.module t))
-              (set! (wasm-import.name w) (tabledef.field t))
+              (set! (wasm-import.module w) (sure (tabledef.module t)))
+              (set! (wasm-import.name w) (sure (tabledef.field t)))
               (set! (wasm-import.kind w) kind-table)
               (set! (wasm-import.type w) (written-type (tabledef.type t)))
               (set! (wasm-import.flags w)
@@ -1292,8 +1292,8 @@
         (when (memdef.module d)
           (let ([imp (vec-push! (wasm-module.imports m))])
             (memory.fill imp 0 (size-of wasm-import))
-            (set! (wasm-import.module imp) (memdef.module d))
-            (set! (wasm-import.name imp) (memdef.field d))
+            (set! (wasm-import.module imp) (sure (memdef.module d)))
+            (set! (wasm-import.name imp) (sure (memdef.field d)))
             (set! (wasm-import.kind imp) kind-memory)
             (set! (wasm-import.flags imp) (memory-flags d))
             (set! (wasm-import.least imp) (memdef.pages d))
@@ -1309,7 +1309,7 @@
     (for (pass 0 2)
       (for (i 0 (vec-count (sure reached-tags)))
         (let ([t ((@ tagdef) (vec-i32 (sure reached-tags) i))])
-          (when (= (= pass 0) (!= (tagdef.module t) 0))
+          (when (= (= pass 0) (!= (tagdef.module t) none))
             (let ([type (type-index! m (tagdef.params t)
                                      (tagdef.param-types t) 0)])
               (set! (def.index t) tag-count)
@@ -1318,8 +1318,8 @@
                 [(tagdef.module t)
                  (let ([w (vec-push! (wasm-module.imports m))])
                    (memory.fill w 0 (size-of wasm-import))
-                   (set! (wasm-import.module w) (tagdef.module t))
-                   (set! (wasm-import.name w) (tagdef.field t))
+                   (set! (wasm-import.module w) (sure (tagdef.module t)))
+                   (set! (wasm-import.name w) (sure (tagdef.field t)))
                    (set! (wasm-import.kind w) kind-tag)
                    (set! (wasm-import.type w) type))]
                 [else
@@ -1331,8 +1331,8 @@
         (when (gvar.module g)
           (let ([w (vec-push! (wasm-module.imports m))])
             (memory.fill w 0 (size-of wasm-import))
-            (set! (wasm-import.module w) (gvar.module g))
-            (set! (wasm-import.name w) (gvar.field g))
+            (set! (wasm-import.module w) (sure (gvar.module g)))
+            (set! (wasm-import.name w) (sure (gvar.field g)))
             (set! (wasm-import.kind w) kind-global)
             (set! (wasm-import.type w) (written-type (gvar.type g)))
             (set! (wasm-import.mut w) (gvar.mutable g))))))
@@ -1609,7 +1609,7 @@
 
 ;; Returns the two names that a piece takes a definition of another's
 ;; by: the host's, or a piece's and the definition's own.
-(func (origin [d (@ def)]) -> (i32 i32)
+(func (origin [d (@ def)]) -> ((@ str) (@ str))
   (let ([module (case-is d
                   [(d fn) (fn.module d)]
                   [(d gvar) (gvar.module d)]
@@ -1623,9 +1623,9 @@
                  [(d tabledef) (tabledef.field d)]
                  [else (memdef.field (sure-is memdef d))])])
     (cond
-      [module (values module field)]
+      [module (values (sure module) (sure field))]
       [(def.home d)
-       (values (def.home d) (atom-str (sure c-atoms) (def.atom d)))]
+       (values (sure (def.home d)) (atom-str (sure c-atoms) (def.atom d)))]
       [else
        (fail (string-of (str (atom-str (sure c-atoms) (def.atom d)))
                         " is in no piece that this one can take it from"))])))
@@ -1655,7 +1655,7 @@
 ;; Returns the piece of the library called `label` that defines `own`,
 ;; `count` definitions whose functions are expanded: a module, in which
 ;; each of them is exported by its name.
-(func (piece [label i32] [own i32] [count i32]) -> (@ wasm-module)
+(func (piece [label (@ str)] [own i32] [count i32]) -> (@ wasm-module)
   (let ([m (wasm-new c-who)]
         [others ((@ (vec i32)) (vec-new c-who 4))]
         [to-place ((@ (vec i32)) (vec-new c-who 4))]

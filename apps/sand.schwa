@@ -786,14 +786,14 @@ as a texture."
   "That is all of the checks.")
 
 ;; What a check says: what to do, and the two lines of what is seen.
-(func (check-lines [k i32]) -> (i32 i32 i32)
-  (values (i32.load (+ check-do k))
+(func (check-lines [k i32]) -> ((@ str) (@ str) (@ str))
+  (values ((@ str) (i32.load (+ check-do k)))
           (if (< k 8)
-              (i32.load (+ check-see k))
-              (i32.load (+ check-rest (shl (- k 8) 1))))
+              ((@ str) (i32.load (+ check-see k)))
+              ((@ str) (i32.load (+ check-rest (shl (- k 8) 1)))))
           (if (< k 8)
-              (i32.load (+ check-see-more k))
-              (i32.load (+ check-rest (+ (shl (- k 8) 1) 1))))))
+              ((@ str) (i32.load (+ check-see-more k)))
+              ((@ str) (i32.load (+ check-rest (+ (shl (- k 8) 1) 1)))))))
 
 (buffer rule-here rule 1)
 (buffer room-for u8 (* 24 24 4))        ; a cube's corners, and more:
@@ -936,7 +936,7 @@ as a texture."
             middle)))
 
 ;; The name of a thing that is poured.
-(func (name-of [thing i32]) -> i32
+(func (name-of [thing i32]) -> (@ str)
   (case thing
     [(sand) "sand"]
     [(water) "water"]

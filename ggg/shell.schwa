@@ -89,7 +89,7 @@
 (hook (app-wheel [dx f32] [dy f32]) (nop))
 
 ;; A text was pasted, a string that lasts until the hook returns.
-(hook (app-paste [text i32]) (nop))
+(hook (app-paste [text (@ str)]) (nop))
 
 ;; Words that the app asked of a buffer of the GPU's have come
 ;; (gpu-read): `words` of them at `from`, in the module's memory until
@@ -105,18 +105,18 @@
 ;; Returns the time of day, in milliseconds.
 (func inline (now) -> f64 (host-now))
 
-(func inline (log [s i32]) (host-log s))
+(func inline (log [s (@ str)]) (host-log s))
 
 ;; Shows the host's pointer over the app, or hides it.
 (func inline (show-pointer [yes i32]) (host-pointer yes))
 
 ;; Leaves this app for another, by its module's name, as "galaxy".
-(func inline (open-app [name i32]) (host-open name))
+(func inline (open-app [name (@ str)]) (host-open name))
 
 ;; Says what a copy would take now, a string: the host hands it to the
 ;; system when whoever is at the keys copies or cuts. The app says it
 ;; again whenever what is chosen changes.
-(func inline (offer-copy [s i32]) (clip-offer s))
+(func inline (offer-copy [s (@ str)]) (clip-offer s))
 
 ;;; A text that the host has for the app, a pasted one or another that
 ;;; an app's own host function brings, is written into the module's
@@ -124,21 +124,21 @@
 ;;; calls what the text is for. The text is a string until room is
 ;;; asked for again.
 
-(var given-text i32 0)
+(var given-text (@? str) none)
 
 (func (shell-room [n i32]) -> (@ u8)
   (when given-text
-    (mem-free none given-text (str-room (str-len given-text))))
-  (set! given-text (mem-alloc none (str-room n)))
-  (set! (str-len given-text) n)
-  (str-bytes given-text))
+    (mem-free none (i32 given-text) (str-room (str-len (sure given-text)))))
+  (set! given-text ((@ str) (mem-alloc none (str-room n))))
+  (set! (str-len (sure given-text)) n)
+  (str-bytes (sure given-text)))
 
 (func (shell-paste)
-  (app-paste given-text))
+  (app-paste (sure given-text)))
 
 ;; A buffer's words are given as a text is: in the room that was asked.
 (func (shell-read [buffer i32] [at i32] [words i32])
-  (app-read buffer at (i32 (str-bytes given-text)) words))
+  (app-read buffer at (i32 (str-bytes (sure given-text))) words))
 
 (func (shell-timed [shader i32] [ms f32])
   (app-timed shader ms))

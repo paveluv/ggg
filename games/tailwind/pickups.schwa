@@ -52,7 +52,7 @@
 (const white (rgb #xffffff))
 
 ;; A capsule: a ring of its color about a dark middle, with its letter.
-(func (capsule [x f32] [y f32] [beat f32] [c paint] [mark i32])
+(func (capsule [x f32] [y f32] [beat f32] [c paint] [mark (@ str)])
   (fill-circle x y (* 19.0 beat) (alpha c 0.3))
   (fill-circle x y 14.0 c)
   (fill-circle x y 10.5 (rgb #x101820))

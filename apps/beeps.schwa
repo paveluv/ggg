@@ -193,7 +193,7 @@
 (const lit (rgb #xeaff9a))
 
 ;; A panel for a picture, with what it is of written in it.
-(func (panel [x f32] [y f32] [w f32] [h f32] [what i32])
+(func (panel [x f32] [y f32] [w f32] [h f32] [what (@ str)])
   (fill-round-box x y w h (alpha (rgb #x151936) 0.9) 10.0)
   (draw-line (+ x 8.0) (+ y (/ h 2.0)) (- (+ x w) 8.0) (+ y (/ h 2.0))
              (alpha (rgb #x8f95b8) 0.3) 1.0)
@@ -247,7 +247,9 @@
     (drop (draw-text left 100.0
                      (if (>= last-played 0)
                          (string-of "The picture is of "
-                                    (str (i32.load (+ sound-names last-played)))
+                                    (str ((@ str)
+                                          (i32.load (+ sound-names
+                                                       last-played))))
                                     ", "
                                     (int (/ (* long 1000) 48000))
                                     " thousandths of a second long")
@@ -263,12 +265,12 @@ button: a whistle. E: an engine. Space: quiet.")
     (drop (draw-text (+ left 16.0) (+ under 12.0)
                      (string-of "Check " (int (+ shown 1)) " of "
                                 (int checks) ". "
-                                (str (i32.load (+ check-do shown))))
+                                (str ((@ str) (i32.load (+ check-do shown)))))
                      ink text))
     (drop (draw-text (+ left 16.0) (+ under 42.0)
-                     (i32.load (+ check-hear shown)) lit text))
+                     ((@ str) (i32.load (+ check-hear shown))) lit text))
     (drop (draw-text (+ left 16.0) (+ under 68.0)
-                     (i32.load (+ check-see shown)) dim text))
+                     ((@ str) (i32.load (+ check-see shown))) dim text))
     (drop (draw-text (+ left 16.0) (+ under 96.0)
                      "Return: the next check. Backspace: the one before."
                      (alpha dim 0.7) small))))

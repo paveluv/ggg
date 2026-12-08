@@ -57,7 +57,7 @@
 ;; Adds a piece to the answers: its library's name, and the bytes of the
 ;; module that the definitions are, in hex. No definitions are no
 ;; piece.
-(func (answer-piece! [label i32] [own i32] [count i32])
+(func (answer-piece! [label (@ str)] [own i32] [count i32])
   (when count
     (let ([bytes (text-of c-who)])
       (wasm-encode-linked (piece label own count) bytes)
@@ -70,7 +70,7 @@
       (text-byte! (sure answers) 10))))
 
 ;; Reads the forms of a text, and returns them as a list.
-(func (forms-of [text i32]) -> (@? form)
+(func (forms-of [text (@ str)]) -> (@? form)
   (let ([r (reader-new (sure c-forms) text "the session")]
         [first (@? form) none]
         [last (@? form) none]
@@ -97,7 +97,7 @@
             ;; but for one that is only written out where it is
             ;; called, which has no code of its own, and is in no piece
             (when (and (= (def.kind d) def-fn)
-                       (= (fn.module (sure-is fn d)) 0)
+                       (= (fn.module (sure-is fn d)) none)
                        (= (fn.empty (sure-is fn d)) 0)
                        (= (fn.body-lib (sure-is fn d)) l)
                        (not (only-written-out? (sure-is fn d))))
@@ -108,7 +108,7 @@
 
 ;; Returns why a function didn't build: the first line of what was
 ;; said, after the function's name, which whoever asks knows.
-(func (why [f (@ def)] [message i32]) -> i32
+(func (why [f (@ def)] [message (@ str)]) -> (@ str)
   (let ([name (atom-str (sure c-atoms) (def.atom f))]
         [n (str-len (atom-str (sure c-atoms) (def.atom f)))]
         [from 0]
@@ -123,8 +123,8 @@
     (str-make c-who (+ (str-bytes message) from) (- to from))))
 
 ;; Expands a function for the session, and returns why it didn't build
-;; there, or 0.
-(func (built-or-why [f (@ fn)]) -> i32
+;; there, or none.
+(func (built-or-why [f (@ fn)]) -> (@? str)
   (ex-keep!)
   (try
     (expand-fn! f)
@@ -132,7 +132,7 @@
     ;; of the session's own code
     (return (if (fn.alone f)
                 "it is shader-only, and runs on the GPU"
-                0))
+                none))
     (catch (mistake message path line)
       (ex-back!)
       (return (why f message)))))
@@ -160,7 +160,7 @@
           (unless (fn.unusable f)
             (for (k 0 (vec-count (fn.refs f)))
               (let ([d ((@ def) (vec-i32 (fn.refs f) k))])
-                (when (and (= (fn.unusable f) 0) (= (def.kind d) def-fn)
+                (when (and (= (fn.unusable f) none) (= (def.kind d) def-fn)
                            (fn.unusable (sure-is fn d)))
                   (set! (fn.unusable f)
                         (str-make c-who
@@ -175,10 +175,10 @@
       (while (>= i 0)
         (let ([d ((@ def) (map-value-at defs i))])
           (when (case-is d
-                  [(d gvar) (= (gvar.module d) 0)]
-                  [(d tagdef) (= (tagdef.module d) 0)]
-                  [(d tabledef) (= (tabledef.module d) 0)]
-                  [(d memdef) (= (memdef.module d) 0)]
+                  [(d gvar) (= (gvar.module d) none)]
+                  [(d tagdef) (= (tagdef.module d) none)]
+                  [(d tabledef) (= (tabledef.module d) none)]
+                  [(d memdef) (= (memdef.module d) none)]
                   [else 0])
             (vec-push-i32! own (i32 d))))
         (set! i (map-next defs (+ i 1)))))
@@ -230,7 +230,7 @@
 ;; that has a body, and code of its own. One that is only written out
 ;; where it is called has none, and no place.
 (func (built? [d (@ def)]) -> i32
-  (and (= (def.kind d) def-fn) (= (fn.module (sure-is fn d)) 0)
+  (and (= (def.kind d) def-fn) (= (fn.module (sure-is fn d)) none)
        (= (fn.empty (sure-is fn d)) 0)
        (not (only-written-out? (sure-is fn d)))))
 
@@ -241,7 +241,7 @@
       (when (and (= (def.kind d) def-fn) (fn.unusable (sure-is fn d)))
         (fail (string-of (str (atom-str (sure c-atoms) (def.atom d)))
                          " is not in this session: "
-                         (str (fn.unusable (sure-is fn d)))))))))
+                         (str (sure (fn.unusable (sure-is fn d))))))))))
 
 ;; Gives a function that is defined again the place of the one it
 ;; replaces.
@@ -401,7 +401,7 @@
 
 ;; Says what a function is fit for, and why: on one line, where that
 ;; is no more than a line holds, and else a cause to a line after it.
-(func (say-fit! [word i32] [f (@ def)] [shaders i32])
+(func (say-fit! [word (@ str)] [f (@ def)] [shaders i32])
   (let ([line (text-of c-who)]
         [name (atom-str (sure c-atoms) (def.atom f))])
     (text-str! line word)
@@ -422,7 +422,7 @@
 
 ;; Begins what is said of a function that can't be had as it is: its
 ;; name, and then the words.
-(func (unfit [f (@ fn)] [words i32]) -> (@ (vec u8))
+(func (unfit [f (@ fn)] [words (@ str)]) -> (@ (vec u8))
   (let ([said (text-of c-who)])
     (text-str! said (atom-str (sure c-atoms) (def.atom f)))
     (text-str! said words)
@@ -467,8 +467,8 @@
 ;;; global, a buffer, a table, it keeps what it holds. Each kind says
 ;;; when it is the same.
 
-(func (same-strings? [a i32] [b i32]) -> i32
-  (or (= a b) (and (!= a 0) (!= b 0) (str=? a b))))
+(func (same-strings? [a (@? str)] [b (@? str)]) -> i32
+  (or (= a b) (and (!= a none) (!= b none) (str=? (sure a) (sure b)))))
 
 (func (same-words? [a i32] [b i32] [n i32]) -> i32
   (for (i 0 n)
@@ -513,7 +513,8 @@
      (and (= (konst.state old) konst-ready) (= (konst.state new) konst-ready)
           (= (konst.what old) (konst.what new))
           (if (= (konst.what new) what-string)
-              (str=? (i32 (konst.value old)) (i32 (konst.value new)))
+              (str=? ((@ str) (i32 (konst.value old)))
+                     ((@ str) (i32 (konst.value new))))
               (= (konst.value old) (konst.value new))))]))
 
 ;; Whether two structs are the same: kinds of the same, with the same
@@ -871,7 +872,7 @@
 ;; unchanged, what is not as it was; 2, what was taken out and is not
 ;; there. `fills` says which of the libraries' hooks: 1, those that had
 ;; no body of the session's; 0, those that had; -1, all of them.
-(func (say-defs! [said i32] [from i32] [to i32] [which i32]
+(func (say-defs! [said (@ str)] [from i32] [to i32] [which i32]
                  [fills-from i32] [fills-to i32] [fills i32])
   (let ([shown ((@ (vec i32)) (vec-new c-who 4))])
     (for (i from to)
@@ -906,7 +907,7 @@
        (= (def.kind (sure new)) def-fn) (fn.hooked (sure-is fn new))
        (= (fn.hook (sure-is fn new)) 0)))
 
-(func (say-name! [said i32] [shown (@ (vec i32))] [atom i32])
+(func (say-name! [said (@ str)] [shown (@ (vec i32))] [atom i32])
   (unless (seen? shown atom)
     (text-str! (sure answers) (if (vec-count shown) ", " "say\t"))
     (when (= (vec-count shown) 0) (text-str! (sure answers) said))
@@ -915,7 +916,7 @@
 
 ;; How a result's type is said to the host: a word for each value. An
 ;; index is said as the number that it is.
-(func (type-word [t i32]) -> i32
+(func (type-word [t i32]) -> (@ str)
   (case (plain-type t)
     [(t-i32) "i32"]
     [(t-i64) "i64"]
@@ -1016,8 +1017,9 @@
 
 ;; A mistake as the answer: its text, with no line ends or tabs in it.
 ;; What is the session's own says no file.
-(func (refusal [message i32] [path i32] [line i32]) -> i32
-  (let ([said (if (and path line (not (str=? path "the session")))
+(func (refusal [message (@ str)] [path (@? str)] [line i32]) -> (@ str)
+  (let ([said (if (and path line
+                       (not (str=? (sure path) "the session")))
                   (mistake-text message path line)
                   message)])
     (text-clear! (sure answers))
@@ -1060,12 +1062,12 @@
 ;; functions that they are made of, and how many functions had had
 ;; their value taken as they were written: a shader that calls through
 ;; a function's value is another when one more has.
-(var shader-said i32 0)
+(var shader-said (@? str) none) 
 (var shader-names (@? (vec i32)) none)
 (var shader-table i32 0)
 
 ;; Writes the shader again, and keeps what it is made of.
-(func (shader-now) -> i32
+(func (shader-now) -> (@? str)
   (let ([code (module-shader (shade-target shading))]
         [defs (lib.defs (sure session))]
         [i 0])
@@ -1098,38 +1100,38 @@
 ;; whether there were any: a host is given what is new or another, and
 ;; has the rest as they are. Which they were is kept, to be said.
 (func (answer-shader!) -> i32
-  (let ([code (shader-now)]
+  (let ([code (some-or (shader-now) (return 0))]
         [any 0])
-    (when (= code 0) (return 0))
     (set! shader-changed ((@ (vec i32)) (vec-new c-who 4)))
     (for (k 0 (shader-count))
       (let ([(from to) (shader-span k)]
             [part (str-make c-who (+ (str-bytes code) from) (- to from))]
             [was (if (< k (vec-count (sure shader-texts)))
-                     (vec-i32 (sure shader-texts) k)
-                     0)])
-        (unless (and was (str=? was part))
+                     ((@? str) (vec-i32 (sure shader-texts) k))
+                     none)])
+        (unless (and was (str=? (sure was) part))
           (vec-push-i32! (sure shader-changed) k)
           (vec-push-i32! (sure shader-changed) (if was 1 0))
           (set! any 1))
         (while (<= (vec-count (sure shader-texts)) k)
           (vec-push-i32! (sure shader-texts) 0))
-        (set! (vec-i32 (sure shader-texts) k) part)))
+        (set! (vec-i32 (sure shader-texts) k) (i32 part))))
     (when any
       (set! shader-said code)
       (text-str! (sure answers) "shader\t")
       (text-str! (sure answers) (writer.name (sure (shade-target shading))))
       (text-str! (sure answers) "\t")
       (for (c 0 (shr-u (vec-count (sure shader-changed)) 1))
-        (let ([part (vec-i32 (sure shader-texts)
-                             (vec-i32 (sure shader-changed) (shl c 1)))])
+        (let ([part ((@ str)
+                     (vec-i32 (sure shader-texts)
+                              (vec-i32 (sure shader-changed) (shl c 1))))])
           (for (i 0 (str-len part))
             (text-hex! (sure answers) (i64 (str-byte part i)) 2))))
       (text-byte! (sure answers) 10))
     any))
 
 ;; Returns the name of the shader of a number.
-(func (shader-name [k i32]) -> i32
+(func (shader-name [k i32]) -> (@ str)
   (let ([(lib name first second) (shader-at k)])
     (atom-str (sure c-atoms) name)))
 
@@ -1182,7 +1184,7 @@
 ;; function of the shader's: then the shader is another.
 (func (shader-touched?) -> i32
   (when (!= (shader-count) shader-named) (return 1))
-  (when (= shader-said 0) (return 0))
+  (when (= shader-said none) (return 0))
   (when (!= values-taken shader-table) (return 1))
   (for (i 0 (vec-count (sure c-session-defs)))
     (when (or (seen? (sure shader-names)
@@ -1212,16 +1214,16 @@
         (text-str! said message)
         (fail (text->str c-who said))))))
 
-(func (session-begin [who (@? arena)] [text i32]) -> i32
+(func (session-begin [who (@? arena)] [text (@ str)]) -> (@ str)
   (let ([mark (frame-mark)]
         [answer (begin-answer who text)])
     (frame-back! mark)
     answer))
 
-(func (begin-answer [who (@? arena)] [text i32]) -> i32
+(func (begin-answer [who (@? arena)] [text (@ str)]) -> (@ str)
   (try
     (compiler-begin! who)
-    (set! shader-said 0)
+    (set! shader-said none)
     (set! shader-names none)
     (set! shader-texts ((@ (vec i32)) (vec-new who 4)))
     (set! shader-pairs none)
@@ -1239,13 +1241,13 @@
 ;; Builds the statements that a text is, each form one, and returns what
 ;; the session answers. After a mistake the rest of the text is left,
 ;; and the answer is the mistake alone.
-(func (session-statement [text i32]) -> i32
+(func (session-statement [text (@ str)]) -> (@ str)
   (let ([mark (frame-mark)]
         [answer (statement-answer text)])
     (frame-back! mark)
     answer))
 
-(func (statement-answer [text i32]) -> i32
+(func (statement-answer [text (@ str)]) -> (@ str)
   (text-clear! (sure answers))
   (try
     (let ([forms (forms-of text)])
@@ -1286,7 +1288,7 @@
       (sort-by-seq! out))
     out))
 
-(func (def-name [d (@ def)]) -> i32
+(func (def-name [d (@ def)]) -> (@ str)
   (atom-str (sure c-atoms) (def.atom d)))
 
 ;; Whether a definition is the session's own, and not a library's.
@@ -1303,7 +1305,7 @@
   0)
 
 ;; Returns the word that says what kind of definition one is.
-(func (def-kind-name [d (@ def)]) -> i32
+(func (def-kind-name [d (@ def)]) -> (@ str)
   (case-is d
     [(d fn)
      (cond [(fn.inline d) "inline"]
@@ -1383,10 +1385,10 @@
        (text-str! out "a shader's, on the GPU"))]
     [else (nop)]))
 
-;; Returns why the session has no use of a function, a string, or 0 if
-;; it has: one that didn't build with what the session has.
-(func (def-unusable [d (@ def)]) -> i32
-  (if (= (def.kind d) def-fn) (fn.unusable (sure-is fn d)) 0))
+;; Returns why the session has no use of a function, a string, or none
+;; if it has: one that didn't build with what the session has.
+(func (def-unusable [d (@ def)]) -> (@? str)
+  (if (= (def.kind d) def-fn) (fn.unusable (sure-is fn d)) none))
 
 ;; Returns what a definition was made of, a vector: the definitions that
 ;; were looked up as it was built, each once, and each the one of its

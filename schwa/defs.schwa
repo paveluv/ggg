@@ -39,7 +39,8 @@
    any-bound-of any-missed any-missed! subst-any any-in? names-any?
    any-not-known
    ;; the compiler
-   compiler-new! c-who c-atoms c-forms c-path next-seq! next-serial!
+   compiler-new! c-who c-atoms c-forms c-path str-type next-seq!
+   next-serial!
    c-exports export-entry c-loaded lib-loaded!
    session-def c-session-defs session-defs! same-def? rerun! lib-forget!
    uses-into! use! hold! wrote! cur-uses
@@ -689,7 +690,7 @@
     [else (values 0 0)]))
 
 ;; What a place is of, as a message says it.
-(func (thing-name [t i32]) -> i32
+(func (thing-name [t i32]) -> (@ str)
   (cond
     [(at-inner t) (type-name (at-inner t))]
     [(at-var t) (atom-str (sure c-atoms) (at-var t))]
@@ -710,7 +711,7 @@
     [else (atom-str (sure c-atoms) (nth-word t))]))
 
 ;; Returns a type as a message says it.
-(func (type-name [t i32]) -> i32
+(func (type-name [t i32]) -> (@ str)
   (case t
     [(t-i32) "i32"]
     [(t-i64) "i64"]
@@ -785,7 +786,7 @@
 ;;; the arena is freed, and all of it goes.
 
 ;; What the host is given: by what name, a string, and which definition.
-(layout export-entry [name i32] [def i32])
+(layout export-entry [name (@ str)] [def i32])
 
 ;; Data that is placed: where, how many bytes, and the bytes.
 (layout segment [at i32] [size i32] [bytes i32])
@@ -793,7 +794,7 @@
 (var c-who (@? arena) none)             ; the arena
 (var c-atoms (@? atoms) none)           ; the names
 (var c-forms (@? forms) none)           ; where forms are made
-(var c-path i32 0)                      ; the file being read, a string
+(var c-path (@? str) none)              ; the file being read, a string
 (var c-seq i32 0)                       ; counts the definitions
 (var c-serial i32 0)                    ; counts the uses of macros
 (var c-loaded (@? (vec i32)) none)      ; the libraries in the order they
@@ -822,7 +823,8 @@
   (set! c-who who)
   (set! c-atoms atoms)
   (set! c-forms forms)
-  (set! c-path 0)
+  (set! c-path none)
+  (set! str-place 0)
   (set! c-seq 0)
   (set! c-serial 0)
   (set! cur-fn none)
@@ -909,13 +911,13 @@
 
 ;; Returns where a string is in memory, placing it if no string of the
 ;; same bytes was placed before: its length, as a u32, and its UTF-8.
-(func (intern-string! [s i32]) -> i32
+(func (intern-string! [s (@ str)]) -> i32
   (let ([atom (atom! (sure c-strings) (str-span s))])
     (while (<= (vec-count (sure c-string-places)) atom)
       (vec-push-i32! (sure c-string-places) 0))
     (when (= (vec-i32 (sure c-string-places) atom) 0)
       (set! (vec-i32 (sure c-string-places) atom)
-            (static-data! s (str-room (str-len s)) 4)))
+            (static-data! (i32 s) (str-room (str-len s)) 4)))
     (vec-i32 (sure c-string-places) atom)))
 
 ;;; ---------------------------------------------------------------- libraries
@@ -925,7 +927,7 @@
 
 (layout lib
   [name i32]                            ; as (ggg gfx), a form
-  [path i32]                            ; its file, a string
+  [path (@ str)]                        ; its file, a string
   [layer i32]                           ; a number, or -1 for none
   [defs (@ (map i32))]                  ; what it defines: a map, a
                                         ; name's atom -> its definition
@@ -947,7 +949,7 @@
 (var c-prelude (@? (map i32)) none)     ; what every library can name
                                         ; unasked: atom -> definition
 
-(func (lib-new [name i32] [path i32] [module i32]) -> (@ lib)
+(func (lib-new [name i32] [path (@ str)] [module i32]) -> (@ lib)
   (let ([l (mem-new c-who lib)])
     (set! (lib.name l) name)
     (set! (lib.path l) path)
@@ -974,10 +976,10 @@
   (set! c-lib l)
   (set! c-path (if-some (l l)
                  (then (lib.path l))
-                 (else 0))))
+                 (else none))))
 
 ;; Returns a library as a message says it: its name, or schwa for none.
-(func (lib-label [l (@? lib)]) -> i32
+(func (lib-label [l (@? lib)]) -> (@ str)
   (if-some (l l)
     (then (let ([out (text-of c-who)])
             (form-dump! (sure c-forms) out ((@? form) (lib.name l)))
@@ -996,9 +998,9 @@
     [seq i32]                           ; its place among the definitions
     [line i32]                          ; where it was defined
     [lib (@? lib)]                      ; and in which library
-    [home i32]                          ; in a session, the library whose
+    [home (@? str)]                     ; in a session, the library whose
                                         ; piece it is in, as its label,
-                                        ; a string; else 0
+                                        ; a string; else none
     [mark i32]                          ; the last piece that named it
     ;; in a session: when it was built, or found to be as it was, and
     ;; when what others see of it last changed, each a number that
@@ -1042,7 +1044,7 @@
 ;; define: `lib` stays the library that declared it, whose name it is,
 ;; and `body-lib` is the library whose code its body is. A function that
 ;; the host gives has no body, and the two names it is imported by.
-(layout fn-local [name i32] [type i32] [sets i32])
+(layout fn-local [name (@ str)] [type i32] [sets i32])
 
 (def-record fn
   [params i32] [param-names i32] [param-types i32]
@@ -1052,8 +1054,8 @@
   [hook i32]                            ; declared, and not filled yet
   [empty i32]                           ; it has no body: a hook with no
                                         ; default, until it is filled
-  [module i32] [field i32]              ; the host's names for it,
-                                        ; strings, or 0
+  [module (@? str)] [field (@? str)]    ; the host's names for it,
+                                        ; strings, or none
   [inline i32]                          ; its calls are written out
                                         ; where they are
   [written i32]                         ; when its body was last another:
@@ -1095,7 +1097,7 @@
   [late i32]                            ; it is the session's own: called
                                         ; through its place in the table
   [placed i32]                          ; its place in the table has it
-  [unusable i32])                       ; why the session doesn't have
+  [unusable (@? str)])                  ; why the session doesn't have
                                         ; it, a string: it didn't build
                                         ; there, or it calls one that
                                         ; didn't; else 0
@@ -1357,7 +1359,7 @@
 ;; which may wait for memory as any constant may: it is worked out when
 ;; the module is linked, if the module holds the global.
 (def-record gvar [type i32] [mutable i32] [init i32]
-  [module i32] [field i32]              ; of one that the host gives
+  [module (@? str)] [field (@? str)]    ; of one that the host gives
   [made i32])                           ; a first value that is made as
                                         ; the module is: instructions
 
@@ -1394,7 +1396,7 @@
 (def-record tabledef
   [type i32] [wide i32]
   [size i64] [most i64]
-  [module i32] [field i32]
+  [module (@? str)] [field (@? str)]
   [filled (vec placed)])
 
 (func (table-new [atom i32] [line i32] [type i32] [wide i32] [size i64]
@@ -1436,7 +1438,7 @@
 ;; One that the host gives has the names it is given by.
 (def-record memdef
   [wide i32] [pages i64] [most i64]
-  [module i32] [field i32]
+  [module (@? str)] [field (@? str)]
   [gpu i32]                             ; it is a shader's: a buffer of
                                         ; the GPU's, by the name `field`
   [kept i32] [words i32]                ; or one that is kept otherwise,
@@ -1467,7 +1469,7 @@
 ;; sampled, the words as they were written.
 (layout texture-look
   [shape i32] [layers i32] [texel i32] [samples i32] [compare i32]
-  [format i32] [sampling i32])
+  [format (@? str)] [sampling (@ str)])
 
 (consts 0 texture-plane texture-row texture-volume texture-cube)
 (consts 0 texel-floats texel-wholes texel-bares texel-depth)
@@ -1679,7 +1681,7 @@
 ;; host gives has the two names it is imported by.
 (def-record tagdef
   [params i32] [param-types i32]
-  [module i32] [field i32])
+  [module (@? str)] [field (@? str)])
 
 (func (tag-new [atom i32] [line i32] [params i32] [types i32]) -> (@ tagdef)
   (let ([t (sure-is tagdef
@@ -1957,12 +1959,12 @@
       (text-str! out "..."))))
 
 ;; Returns a form as a message has it, a string.
-(func (short-form [form (@? form)]) -> i32
+(func (short-form [form (@? form)]) -> (@ str)
   (let ([out (text-of c-who)])
     (short-form! out form)
     (text->str c-who out)))
 
-(func (oops [message i32]) -> never
+(func (oops [message (@ str)]) -> never
   (let ([out (text-of c-who)]
         [depth (vec-count (sure cur-forms))])
     (when cur-fn
@@ -1992,8 +1994,22 @@
 ;;; ---------------------------------------------------------------- names
 
 ;; Returns the atom of a name that is written as a string.
-(func (name-atom [name i32]) -> i32
+(func (name-atom [name (@ str)]) -> i32
   (atom! (sure c-atoms) (str-span name)))
+
+;; The type (@ str) of the prelude's `str`, once it was asked for.
+(var str-place i32 0)
+
+;; What a string that is written out is where a value stands: to strict
+;; code a place of the prelude's `str`, its length and then its bytes;
+;; to other code the number that its address is.
+(func (str-type) -> i32
+  (unless (strict?) (return t-i32))
+  (unless str-place
+    (let ([d (map-get (sure c-prelude) (name-atom "str") 0)])
+      (unless d (return t-i32))
+      (set! str-place (at-of d 0 0 0 0))))
+  str-place)
 
 ;; Where a name is joined from parts. The compiler makes many names, and
 ;; none of them in the frame's memory: that is the program's, and a long
@@ -2002,7 +2018,7 @@
 
 ;; Returns the instruction that is named a.b, b being n bytes, or -1 if
 ;; none is.
-(func (dotted-op [a i32] [bytes (@ u8)] [n i32]) -> i32
+(func (dotted-op [a (@ str)] [bytes (@ u8)] [n i32]) -> i32
   (when (= joining none) (set! joining (text-of none)))
   (text-clear! (sure joining))
   (text-str! (sure joining) a)
@@ -2012,16 +2028,16 @@
                          (text-size (sure joining)))])
     (if (>= atom 0) (word-instr atom) -1)))
 
-;; Returns the name a.b, of two strings, or a.n if b is 0, as a string
-;; of the compiler's own.
-(func (dotted [a i32] [b i32] [n i32]) -> i32
+;; Returns the name a.b, of two strings, or a.n if b is none, as a
+;; string of the compiler's own.
+(func (dotted [a (@ str)] [b (@? str)] [n i32]) -> (@ str)
   (when (= joining none) (set! joining (text-of none)))
   (text-clear! (sure joining))
   (text-str! (sure joining) a)
   (text-byte! (sure joining) #\.)
-  (if b
-      (text-str! (sure joining) b)
-      (text-int! (sure joining) (i64 n)))
+  (if-some (b b)
+    (then (text-str! (sure joining) b))
+    (else (text-int! (sure joining) (i64 n))))
   (text->str c-who (sure joining)))
 
 ;; Returns what a name means in a library's code, or 0.

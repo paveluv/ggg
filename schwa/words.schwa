@@ -84,7 +84,7 @@
 
 (func (words-intern! [atoms (@ atoms)])
   (for (w 0 words-end)
-    (unless (= (atom! atoms (str-span (^ (+ word-names w)))) w)
+    (unless (= (atom! atoms (str-span ((@ str) (^ (+ word-names w))))) w)
       (unreachable)))
   ;; an instruction's name may be a word too, as if is
   (for (op 0 op-count)

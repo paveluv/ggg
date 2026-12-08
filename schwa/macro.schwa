@@ -72,7 +72,7 @@
     (vec-init! (expn.joined e) c-who 4)
     e))
 
-(func (macro-name [e (@ expn)]) -> i32
+(func (macro-name [e (@ expn)]) -> (@ str)
   (atom-str (sure c-atoms) (expn.macro e)))
 
 ;; Returns the identifier that a name is in a use of a macro: one for
@@ -276,7 +276,7 @@
 ;; Returns the variable that is named between a < at `i` of a text and
 ;; the next >, and where the text goes on after it; or none if none is
 ;; named there.
-(func (part-at [s i32] [i i32] [binds (@? bound)]) -> ((@? bound) i32)
+(func (part-at [s (@ str)] [i i32] [binds (@? bound)]) -> ((@? bound) i32)
   (let ([n (str-len s)]
         [j (+ i 1)])
     (unless (= (str-byte s i) #\<) (return none 0))
@@ -309,7 +309,7 @@
 ;; Writes a template's symbol or string to `joining` with what its
 ;; variables took in their places, <variable> by <variable>, and
 ;; returns whether it held any.
-(func (join-text! [s i32] [binds (@? bound)] [e (@ expn)]) -> i32
+(func (join-text! [s (@ str)] [binds (@? bound)] [e (@ expn)]) -> i32
   (let ([n (str-len s)]
         [i 0]
         [from 0]
@@ -396,7 +396,7 @@
       (vec-push-i32! vars (i32 b)))))
 
 ;; The same of the variables that a text holds in angle brackets.
-(func (many-parts! [s i32] [binds (@? bound)] [vars (@ (vec i32))])
+(func (many-parts! [s (@ str)] [binds (@? bound)] [vars (@ (vec i32))])
   (let ([open -1])
     (for (i 0 (str-len s))
       (case (str-byte s i)

@@ -29,7 +29,7 @@
 
 ;; Returns a file's name without the directories it is in and without
 ;; what follows its last dot: games/fireflies.schwa is fireflies.
-(func (name-of-file [path i32]) -> i32
+(func (name-of-file [path (@ str)]) -> (@ str)
   (let ([from 0]
         [to (str-len path)])
     (for (i 0 (str-len path))
@@ -46,7 +46,7 @@
 ;; which is the code itself and always there. So `wasm+wgsl` says what
 ;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does. `places` and
 ;; `names` are no languages: each asks one thing more of the build.
-(func (targets! [said i32])
+(func (targets! [said (@ str)])
   (let ([from 0])
     (for (i 0 (+ (str-len said) 1))
       (when (or (= i (str-len said)) (= (str-byte said i) #\+))

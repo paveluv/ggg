@@ -6,7 +6,13 @@
 (library (meta prelude)
   (layer 0)
   (export when unless cond while for forever inc! dec! one-of
-          check-near when-some while-some some-or each when-is while-is))
+          check-near when-some while-some some-or each when-is while-is str))
+
+;; A string: its length, and then its bytes. One that is written out is
+;; a place of this, an (@ str), which the compiler has put in memory.
+;; The bytes have no field, a row of no known length having none: the
+;; libraries' words for a string are in ggg/base.schwa.
+(layout str [length i32])
 
 (macro (when test body ...)
   (if test (then body ...)))

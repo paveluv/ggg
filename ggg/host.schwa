@@ -26,7 +26,7 @@
           host-thread-start host-thread-cores))
 
 ;; Writes a string to the host's log.
-(host-func (host-log [s i32]) "host" "log")
+(host-func (host-log [s (@ str)]) "host" "log")
 
 ;; Returns the time of day, in milliseconds.
 (host-func (host-now) -> f64 "host" "now")
@@ -53,7 +53,7 @@
 ;; Leaves this app for another that the host can run, by its module's
 ;; name: in a browser, the page goes to it. A host that has one app to
 ;; run does nothing.
-(host-func (host-open [app i32]) "host" "open")
+(host-func (host-open [app (@ str)]) "host" "open")
 
 ;; Shows the pointer over the app, or hides it: a host that has a
 ;; pointer draws it, and an app that draws its own thing where the
@@ -62,7 +62,7 @@
 
 ;; Says what a copy would take now, a string, which the host keeps: it
 ;; hands that to the system when whoever is at the keys copies or cuts.
-(host-func (clip-offer [s i32]) "clip" "offer")
+(host-func (clip-offer [s (@ str)]) "clip" "offer")
 
 ;; Returns how many arguments the program was run with.
 (host-func (args-count) -> i32 "args" "count")
@@ -83,14 +83,14 @@
 
 ;; Returns the size in bytes of the file at a path, or -1 if there is
 ;; none to read.
-(host-func (file-size [path i32]) -> i32 "file" "size")
+(host-func (file-size [path (@ str)]) -> i32 "file" "size")
 
 ;; Reads the file at a path into the `bytes` bytes at `at`, from the
 ;; file's start, and returns how many bytes it read, or -1.
-(host-func (file-read [path i32] [at (@ u8)] [bytes i32]) -> i32
+(host-func (file-read [path (@ str)] [at (@ u8)] [bytes i32]) -> i32
   "file" "read")
 
 ;; Writes the `bytes` bytes at `at` as the file at a path, in place of
 ;; what it held, and returns 0, or -1 if it couldn't.
-(host-func (file-write [path i32] [at (@ u8)] [bytes i32]) -> i32
+(host-func (file-write [path (@ str)] [at (@ u8)] [bytes i32]) -> i32
   "file" "write")

@@ -398,7 +398,7 @@
     (set! (wasm-custom.size c) size)
     (set! (wasm-custom.bytes c) bytes)))
 
-(func (wasm-decode [who (@? arena)] [at (@ u8)] [n i32] [path i32])
+(func (wasm-decode [who (@? arena)] [at (@ u8)] [n i32] [path (@ str)])
   -> (@ wasm-module)
   (let ([in (bytes-in-new who at n path)]
         [m (wasm-new who)])

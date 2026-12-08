@@ -71,7 +71,7 @@
 ;; (1), is shared (2), and is numbered by i64s (4); its size at first,
 ;; and at most.
 (layout wasm-import
-  [module i32] [name i32]               ; strings
+  [module (@ str)] [name (@ str)]               ; strings
   [kind i32]
   [type i32]                            ; a function's or a tag's type's
                                         ; index; a table's or a global's
@@ -96,7 +96,7 @@
 (layout wasm-memory [flags i32] [pad i32] [least i64] [most i64])
 (layout wasm-tag [type i32])
 (layout wasm-global [type i32] [mut i32] [init (@? instr)])
-(layout wasm-export [name i32] [kind i32] [index i32])
+(layout wasm-export [name (@ str)] [kind i32] [index i32])
 
 ;; Elements: functions for a table. `flags` say where they go: 0, in the
 ;; first table as the module starts, at `offset`; 2, in the table said;
@@ -117,7 +117,7 @@
 
 ;; A section of the module's own: a name and bytes that mean something
 ;; to someone else.
-(layout wasm-custom [name i32] [size i32] [bytes (@ u8)])
+(layout wasm-custom [name (@ str)] [size i32] [bytes (@ u8)])
 
 (layout wasm-module
   [who (@? arena)]                      ; who gives its memory

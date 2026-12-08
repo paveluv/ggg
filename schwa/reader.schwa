@@ -35,13 +35,13 @@
 
 (layout reader
   [fs (@ forms)]                        ; where its forms are made
-  [path i32]                            ; the text's name
+  [path (@ str)]                            ; the text's name
   [at (@ u8)]                           ; the next byte
   [end (@ u8)]                          ; past the last one
   [line i32]                            ; the line `at` is on
   [scratch (@ (vec u8))])               ; a text, for a string being read
 
-(func (reader-new [fs (@ forms)] [text i32] [path i32]) -> (@ reader)
+(func (reader-new [fs (@ forms)] [text (@ str)] [path (@ str)]) -> (@ reader)
   (let ([r (mem-new (forms-who fs) reader)])
     (set! (reader.fs r) fs)
     (set! (reader.path r) path)
@@ -51,10 +51,10 @@
     (set! (reader.scratch r) (text-of (forms-who fs)))
     r))
 
-(func (reader-fail-at [r (@ reader)] [line i32] [message i32]) -> never
+(func (reader-fail-at [r (@ reader)] [line i32] [message (@ str)]) -> never
   (fail-at (reader.path r) line message))
 
-(func (reader-fail [r (@ reader)] [message i32]) -> never
+(func (reader-fail [r (@ reader)] [message (@ str)]) -> never
   (reader-fail-at r (reader.line r) message))
 
 ;; Returns the next byte, or -1 at the text's end.

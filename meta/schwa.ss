@@ -1704,12 +1704,39 @@
      (let ([t (if (value-type? hint) hint (default-type (lit-value n)))])
        (make-node (lit-node->wat n t) t))]
     ;; a string is placed in memory once something wants its address
-    [(str? n) (make-node `(i32.const ,(intern-string! (node-wat n))) 'i32)]
+    [(str? n)
+     (make-node `(i32.const ,(intern-string! (node-wat n))) (str-type))]
     [else n]))
+
+;; What a string that is written out is where a value stands: to strict
+;; code a place of the prelude's `str`, its length and then its bytes;
+;; to other code the number that its address is.
+(define (str-type)
+  (let ([d (and (strict?) (hashtable-ref *prelude* 'str #f))])
+    (if d (at-type d #f) 'i32)))
 
 ;; Whether a node is a string that is known as the module is built: its
 ;; WAT is the string itself, until its address is wanted.
 (define (str? n) (eq? (node-type n) 'str))
+
+;; A node that is a string written out, as the place that it is; and
+;; any other as it is.
+(define (placed n) (if (str? n) (materialize n #f) n))
+
+;; An operator's operands. A string that is written out is its address,
+;; and two that hold the same are not the same string, unless both are
+;; known as the module is built, which are placed once: so = and != are
+;; not for one beside anything else. Such a string is placed for every
+;; operator but str+, which joins what is written as the module is
+;; built.
+(define (strings-placed who operands)
+  (when (and (memq who '(= !=)) (= (length operands) 2)
+             (not (eq? (str? (car operands)) (str? (cadr operands)))))
+    (schwa-error "~a: a string is its address, and ~a would compare two \
+                  addresses: (str=? a b) is whether they hold the same, \
+                  (= (i32 a) (i32 b)) whether they are one string"
+                 who who))
+  (if (eq? who 'str+) operands (map placed operands)))
 
 ;; Whether a type is several values, as a function may return: a list of
 ;; value types. A node of such a type leaves them all, in order.
@@ -1829,7 +1856,7 @@
     (cond
       [(and (eq? nt 'lit) (not (values-type? t)))
        (list (lit-node->wat n t))]
-      [(and (eq? nt 'str) (eq? t 'i32)) (seq-forms (materialize n #f))]
+      [(eq? nt 'str) (tail-forms (materialize n #f) t who)]
       [(type-fits? nt t) (seq-forms n)]
       [(eq? nt 'never)
        (let ([forms (seq-forms n)])
@@ -2044,7 +2071,8 @@
 ;; may be none is true if it is one. One that can't be is no test to
 ;; strict code.
 (define (as-truth n who)
-  (let ([t (node-type n)])
+  (let* ([n (placed n)]
+         [t (node-type n)])
     (cond
       [(not (place? t)) n]
       ;; and so is one in another memory, to any code: there is no none
@@ -2206,7 +2234,8 @@
            (field-of-one what (cdr form))
            (op-takes! name (op-proc what) (length (cdr form)))
            (let* ([since *set-clock*]
-                  [operands (ex-operands name (cdr form) vars)])
+                  [operands (strings-placed
+                             name (ex-operands name (cdr form) vars))])
              (set! *op-since* since)
              (cond
                ;; a field's word takes a place as it takes an address
@@ -3173,8 +3202,9 @@
 ;; the same type, apart from those that jump away, and a number among
 ;; them takes the others' type.
 (define (nodes-type nodes hint who parts)
-  ;; a string is the i32 that its address will be
-  (let* ([types (map (lambda (n) (if (str? n) 'i32 (node-type n))) nodes)]
+  ;; a string is what its address will be
+  (let* ([types (map (lambda (n) (if (str? n) (str-type) (node-type n)))
+                     nodes)]
          [valued (filter valued? types)]
          [lits (filter lit? nodes)])
     (cond
@@ -5130,7 +5160,7 @@
          [nt (node-type n)])
     (make-node
      (if (cond [(eq? nt 'lit) (eq? t (default-type (lit-value n)))]
-               [(eq? nt 'str) (eq? t 'i32)]
+               [(eq? nt 'str) (type-fits? (str-type) t)]
                [else (and (value-type? nt) (type-fits? nt t))])
          1
          0)
@@ -6324,7 +6354,14 @@
                     [lib *lib*]
                     [where *cur-where*])
                 (cond
-                  [(string? v) (lambda () (intern-string! v))]
+                  ;; and is held to the variable's type here: to
+                  ;; strict code it is a place
+                  [(string? v)
+                   (unless (type-fits? (str-type) type)
+                     (schwa-error "~a wants ~a, has ~a" name
+                                  (type-label type)
+                                  (type-label (str-type))))
+                   (lambda () (intern-string! v))]
                   ;; what waits for memory is held to the type when it
                   ;; is worked out, as its library's code
                   [(procedure? v)
@@ -6858,7 +6895,8 @@
 ;; Returns the address that a field's word is given, as WAT: a place
 ;; that it is given is of the layout's record.
 (define (record-at p self who)
-  (let ([t (node-type p)])
+  (let* ([p (placed p)]
+         [t (node-type p)])
     (cond
       [(or (and (place? t)
                 (not (layout-begins? (thing-layout (place-of t)) self)))
@@ -6878,7 +6916,8 @@
 ;; the module's own it is a place to strict code, and to other code the
 ;; address that it always was.
 (define (part-place p self who at gives)
-  (let* ([t (node-type p)]
+  (let* ([p (placed p)]
+         [t (node-type p)]
          [m (and (place? t) (place-memory t))]
          [address (record-at p self who)])
     (if m

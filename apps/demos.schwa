@@ -14,7 +14,7 @@
 ;;; it; its own name; a line about it; and what it shows. Its number is
 ;;; its row's, from 0, and there are as many demos as rows.
 
-(layout demo [module i32] [name i32] [about i32] [shows i32])
+(layout demo [module (@ str)] [name (@ str)] [about (@ str)] [shows (@ str)])
 
 (data demos i32
   "fireflies" "Fireflies"

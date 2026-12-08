@@ -153,7 +153,7 @@
   ;; which is its section's in a module; and whether a variable that is
   ;; read is left as the variable itself, to be read where the value is
   ;; taken (a language of text, where that is the variable's name)
-  [bit i32] [name i32] [lazy i32]
+  [bit i32] [name (@ str)] [lazy i32]
   ;; a shader: (begin) as its functions are about to be written, which
   ;; may be more than once; (end all head) once they are, which adds
   ;; the shader to `all`, with `head`, the lines that a host reads
@@ -247,7 +247,7 @@
       (return (^ (+ target-slots k)))))
   none)
 
-(func (shade-target-named [name i32]) -> (@? writer)
+(func (shade-target-named [name (@ str)]) -> (@? writer)
   (for (k 0 target-count)
     (when (str=? (writer.name (sure (^ (+ target-slots k)))) name)
       (return (^ (+ target-slots k)))))
@@ -255,7 +255,7 @@
 
 ;; The names of the languages that this compiler writes, as a string:
 ;; "wgsl, spirv".
-(func (shade-targets) -> i32
+(func (shade-targets) -> (@ str)
   (let ([all (text-of none)])
     (for (k 0 target-count)
       (when k (text-str! all ", "))
@@ -483,7 +483,7 @@
     (i32.store ((@ i32) (+ named (shl (vec-i32 (sure names-set) j) 2))) 0))
   (vec-shorten! (sure names-set) count))
 
-(func (wrong-name [k i32] [why i32]) -> never
+(func (wrong-name [k i32] [why (@ str)]) -> never
   (oops (string-of "a shader's code " (str why) " "
                    (str (if (< k (fn.params (sure cur)))
                             (form-name
@@ -1027,13 +1027,13 @@
 (var had (@? (vec i32)) none)
 
 ;; The name of the shader that is being written, or was last.
-(var in-hand i32 0)
+(var in-hand (@? str) none)
 
 (func (shades-begin!)
   (set! had ((@ (vec i32)) (vec-new c-who 4))))
 
-(func (shader-in-hand) -> i32
-  in-hand)
+(func (shader-in-hand) -> (@ str)
+  (sure in-hand))
 
 ;; Whether the shader of a number, as it was last written, has a
 ;; function of a name; and whether any does: one that a shader is made
@@ -1124,7 +1124,7 @@
 
 ;; What a name is of the GPU's own, as the flags above; and of a value,
 ;; its type. -1 of a name that is none.
-(func (own-of [s i32]) -> (i32 i32)
+(func (own-of [s (@ str)]) -> (i32 i32)
   (cond
     ;; functions of numbers, and of vectors lane by lane or as wholes
     [(among s "abs" "acos" "acosh" "asin" "asinh" "atan" "atanh" "atan2"
@@ -1230,23 +1230,23 @@
     [else (values -1 0)]))
 
 ;; What a GPU is to be asked for before it has one of its own: the
-;; language's name for it, or 0 of what every GPU has.
-(func (needs-of [s i32]) -> i32
+;; language's name for it, or none of what every GPU has.
+(func (needs-of [s (@ str)]) -> (@? str)
   (cond
     [(or (str-is? "subgroup" (str-bytes s) 8) (str-is? "quad" (str-bytes s) 4))
      "subgroups"]
     [(str=? s "primitive_index") "primitive_index"]
     [(among s "global_invocation_index" "workgroup_index") "linear_indexing"]
-    [else 0]))
+    [else none]))
 
 ;; What the shader in hand needs of its GPU that not every GPU has, by
 ;; the language's names: each is asked for ahead of the shader's text.
 (var needs (@? (vec i32)) none)
 
-(func (need! [name i32])
+(func (need! [name (@ str)])
   (for (k 0 (vec-count (sure needs)))
-    (when (str=? (vec-i32 (sure needs) k) name) (return)))
-  (vec-push-i32! (sure needs) name))
+    (when (str=? ((@ str) (vec-i32 (sure needs) k)) name) (return)))
+  (vec-push-i32! (sure needs) (i32 name)))
 
 ;; What the shader in hand has of the GPU's own. `uses` is three words
 ;; for each that is written: the function it is in, the flags, and the
@@ -1257,10 +1257,10 @@
 (var given (@? (vec i32)) none)
 (var waits i32 0)
 
-(func (given-value! [name i32] [type i32])
+(func (given-value! [name (@ str)] [type i32])
   (for (k 0 (shr-u (vec-count (sure given)) 1))
-    (when (str=? (vec-i32 (sure given) (shl k 1)) name) (return)))
-  (vec-push-i32! (sure given) name)
+    (when (str=? ((@ str) (vec-i32 (sure given) (shl k 1))) name) (return)))
+  (vec-push-i32! (sure given) (i32 name))
   (vec-push-i32! (sure given) type))
 
 ;; One of the GPU's own that goes to a texture: the texture first, and
@@ -1268,13 +1268,13 @@
 ;; and takes the same bits as numbers with one.
 (func (texture! [f (@ fn)] [args i32] [arg-types i32] [m (@ memdef)]
                 [flags i32])
-  (let ([field (fn.field f)]
+  (let ([field (sure (fn.field f))]
         [who (atom-str (sure c-atoms) (fn.atom f))]
         [look ((@ texture-look) (memdef.look m))]
         [(count types) (results-of f)]
-        [stores (str=? (fn.field f) "textureStore")]
-        [loads (str=? (fn.field f) "textureLoad")]
-        [k (memory-number! m (str=? (fn.field f) "textureStore"))]
+        [stores (str=? (sure (fn.field f)) "textureStore")]
+        [loads (str=? (sure (fn.field f)) "textureLoad")]
+        [k (memory-number! m (str=? (sure (fn.field f)) "textureStore"))]
         [e (@? gone-to) none])
     (set! e (vec-at (sure memories) k))
     (when loads (set! (gone-to.read (sure e)) 1))
@@ -1286,7 +1286,7 @@
       (oops (string-of (str who) " compares a depth with a texture's, and "
                        (str (atom-str (sure c-atoms) (def.atom m)))
                        " is not sampled so: (compare less) says it")))
-    (when (and stores (= (texture-look.format look) 0))
+    (when (and stores (= (texture-look.format look) none))
       (oops (string-of (str who) " writes a texel of "
                        (str (atom-str (sure c-atoms) (def.atom m)))
                        ", which is no texture that shaders write: "
@@ -1316,7 +1316,7 @@
 
 ;; A host's name for how a shader sees a texture: of the texture at a
 ;; place among the memories.
-(func (texture-view [e (@ gone-to)]) -> i32
+(func (texture-view [e (@ gone-to)]) -> (@ str)
   (let ([look ((@ texture-look) (memdef.look (gone-to.memory e)))]
         [view (text-of c-who)])
     (write-parts view
@@ -1332,8 +1332,8 @@
 ;; the operands are known by, and `types` their types; m is the memory
 ;; that the call names first, or 0.
 (func (given! [f (@ fn)] [args i32] [arg-types i32] [m (@? memdef)])
-  (let ([field (fn.field f)]
-        [(flags want) (own-of (fn.field f))]
+  (let ([field (sure (fn.field f))]
+        [(flags want) (own-of (sure (fn.field f)))]
         [(count types) (results-of f)]
         [who (atom-str (sure c-atoms) (fn.atom f))]
         [result 0]
@@ -1344,8 +1344,8 @@
                        " that this knows of")))
     (vec-push-i32! (sure uses) (fn-number! (sure cur)))
     (vec-push-i32! (sure uses) flags)
-    (vec-push-i32! (sure uses) field)
-    (when (needs-of field) (need! (needs-of field)))
+    (vec-push-i32! (sure uses) (i32 field))
+    (when-some (need (needs-of field)) (need! need))
     (when (and (!= (bit-and flags own-memory) 0)
                (or (= m none) (= (memdef.kept (sure m)) kept-texture)))
       (oops (string-of (str who) " goes to a memory, whose name is its "
@@ -1370,10 +1370,11 @@
       (given-value! field want)
       (set! differs 1)
       (if (bit-and flags own-truth)
-          (push! (gives-3 (writer.given (sure w)) field want flags) t-i32
+          (push! (gives-3 (writer.given (sure w)) (i32 field) want flags) t-i32
                  as-truth
                  0)
-          (push! (gives-3 (writer.given (sure w)) field want flags) want as-is
+          (push! (gives-3 (writer.given (sure w)) (i32 field) want flags) want
+                 as-is
                  0))
       (return))
     ;; what it leaves: a vector of any lanes has those of the first
@@ -1439,10 +1440,10 @@
       ;; two things at once: a float's fraction and its exponent, or
       ;; its fraction and its whole part
       [(bit-and flags own-parts)
-       (push! (gives-4 (writer.own-part (sure w)) got 0 field
+       (push! (gives-4 (writer.own-part (sure w)) got 0 (i32 field)
                        (i32.load ((@ i32) types)))
               (i32.load ((@ i32) types)) as-is 0)
-       (push! (gives-4 (writer.own-part (sure w)) got 1 field
+       (push! (gives-4 (writer.own-part (sure w)) got 1 (i32 field)
                        (i32.load offset=4 ((@ i32) types)))
               (i32.load offset=4 ((@ i32) types)) as-is 0)]
       [else (push! got result as-is 0)])))
@@ -1516,7 +1517,7 @@
     (for (k 0 (vec-count (sure c-table-fns)))
       (let ([f ((@ fn) (vec-i32 (sure c-table-fns) k))])
         (when (and (fn.valued f) (= (fn.params f) n)
-                   (= (fn.result f) result) (= (fn.module f) 0)
+                   (= (fn.result f) result) (= (fn.module f) none)
                    (same-types? ((@ i32) (fn.param-types f))
                                 ((@ i32) (sig.param-types s)) n))
           (let ([number (fn-number! f)])
@@ -1606,7 +1607,7 @@
 
 ;; A cell waits here for the others of its group: every cell of the
 ;; group is to come here.
-(func (waits-here! [who i32])
+(func (waits-here! [who (@ str)])
   (set! waits 1)
   (waiting! (sure cur))
   (when some
@@ -2038,11 +2039,11 @@
     [(str-is? "extend16_s" s n) so-extend16]
     [else 0]))
 
-(func (not-for! [name i32])
+(func (not-for! [name (@ str)])
   (oops (string-of (str name) " is not for a shader")))
 
 ;; Whether an instruction's name begins with a vector's lanes, or v128.
-(func (of-lanes? [name i32] [whose i32]) -> i32
+(func (of-lanes? [name (@ str)] [whose i32]) -> i32
   (or (str-is? "f32x4" (str-bytes name) whose)
       (str-is? "i32x4" (str-bytes name) whose)
       (str-is? "v128" (str-bytes name) whose)))
@@ -2147,7 +2148,7 @@
 ;; Whether an instruction's name is one that this finds: an i32's, an
 ;; f32's, or a vector's by its lanes or its bits. Returns where its dot
 ;; is, or -1.
-(func (named-dot [name i32]) -> i32
+(func (named-dot [name (@ str)]) -> i32
   (let ([dot 0])
     (while (and (< dot (str-len name)) (!= (str-byte name dot) #\.))
       (inc! dot))
@@ -2412,7 +2413,7 @@
         (let ([said (text-of c-who)])
           (text-str! said message)
           (text-str! said "\n  it is in ")
-          (text-str! said in-hand)
+          (text-str! said (sure in-hand))
           (text-str! said " by way of ")
           (way-to! said number)
           (throw mistake (text->str c-who said) path line))))
@@ -2448,7 +2449,7 @@
 
 ;;; ---------------------------------------------------------------- stages
 
-(func (stage-oops [f (@ fn)] [why i32])
+(func (stage-oops [f (@ fn)] [why (@ str)])
   (oops (string-of "shader: " (str (atom-str (sure c-atoms) (fn.atom f))) " "
                    (str why))))
 
@@ -2541,7 +2542,7 @@
           [flags (vec-i32 (sure uses) (+ (* u 3) 1))]
           [r
            (i32.load ((@ i32) (+ reach (shl (vec-i32 (sure uses) (* u 3)) 2))))]
-          [why 0])
+          [why (@? str) none])
       (set! why
             (cond
               [(and (!= (bit-and flags own-fragment) 0)
@@ -2555,12 +2556,13 @@
               [(and (!= (bit-and flags own-no-vertex) 0) draws
                     (!= (bit-and r 1) 0))
                "no vertex function's"]
-              [else 0]))
-      (when why
-        (oops (string-of "shader: " (str (vec-i32 (sure uses) (+ (* u 3) 2)))
+              [else none]))
+      (when-some (why why)
+        (oops (string-of "shader: "
+                         (str ((@ str) (vec-i32 (sure uses) (+ (* u 3) 2))))
                          " is " (str why) ": "
                          (str (atom-str (sure c-atoms) (fn.atom (fn-at k))))
-                         " has it, in " (str in-hand))))))
+                         " has it, in " (str (sure in-hand)))))))
   ;; a vertex function reads its memories, and writes none; and only a
   ;; shader that computes has cells in groups
   (when draws
@@ -2685,7 +2687,8 @@
 ;;   //! attribute place name, for what a vertex function takes of the
 ;;       buffers that corners are read from
 ;;   //! targets n, and //! draw word ..., of one that draws
-(func (shade-into! [target (@ writer)] [all i32] [number i32] [name i32]
+(func (shade-into! [target (@ writer)] [all i32] [number i32]
+                   [name (@ str)]
                    [first (@ fn)] [second (@? fn)] [options (@? form)]
                    [across i32]
                    [down i32] [deep i32])
@@ -2844,7 +2847,7 @@
     ;; what the GPU is to be asked for, by a host's names for them,
     ;; which are WGSL's with dashes
     (for (k 0 (vec-count (sure needs)))
-      (let ([need (vec-i32 (sure needs) k)])
+      (let ([need ((@ str) (vec-i32 (sure needs) k))])
         (text-str! head "//! needs ")
         (for (c 0 (str-len need))
           (text-byte! head (if (= (str-byte need c) #\_)
@@ -2856,17 +2859,19 @@
             [m (gone-to.memory (vec-at (sure memories) k))])
         (case (memdef.kept m)
           [(kept-bound)
-           (write-parts head "//! memory " (int k) " " (str (memdef.field m))
+           (write-parts head "//! memory " (int k) " "
+                        (str (sure (memdef.field m)))
                         (str (if (gone-to.written e) " writes\n"
                                  " reads\n")))]
           [(kept-uniform)
-           (write-parts head "//! memory " (int k) " " (str (memdef.field m))
+           (write-parts head "//! memory " (int k) " "
+                        (str (sure (memdef.field m)))
                         " reads uniform " (int (memdef.words m)) "\n")]
           ;; a texture, with how a shader sees it; and how it is
           ;; sampled, if it is, bound apart from it
           [(kept-texture)
            (write-parts head "//! texture " (int k) " "
-                        (str (memdef.field m)) " " (str (texture-view e))
+                        (str (sure (memdef.field m))) " " (str (texture-view e))
                         (str (if (texture-look.format
                                   ((@ texture-look) (memdef.look m)))
                                  " storage"
@@ -2874,7 +2879,7 @@
                         "\n")
            (when (gone-to.sampled e)
              (write-parts head "//! sampler " (int (+ 500 k)) " "
-                          (str (memdef.field m)) " "
+                          (str (sure (memdef.field m))) " "
                           (str (texture-look.sampling
                                 ((@ texture-look) (memdef.look m))))
                           "\n"))]
@@ -2938,4 +2943,4 @@
                              ((@ i32) (+ (fn.param-names second)
                                          (shl k 2))))))
                           (i32.load ((@ i32) (+ types (shl k 2))))))))
-    (does-2 (writer.end (sure w)) all (text->str c-who head))))
+    (does-2 (writer.end (sure w)) all (i32 (text->str c-who head)))))

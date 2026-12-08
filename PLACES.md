@@ -478,6 +478,85 @@ On the branch `places`, each step a commit that the suite passes.
   - **What is left**, and why no form stands there, is in
     `WISHLIST.md`, "A place asked where no form that names it
     stands".
+- **The ninth ring**, strings (10), is whole: a string is a place of
+  `str` in all that is strict, the stack, the compiler, the apps and
+  the games, 36 files. `(layout str [length i32])` is the prelude's;
+  in both compilers a string that is written out is an `(@ str)` to
+  strict code wherever a value stands, and to code that is not the
+  number that it was. `tests/strings.mjs` holds what is taken to what
+  it gives; eleven parts of `tests/mistakes.schwa` hold the refusals
+  to the same words by both.
+  - **What it cost.** No module has an instruction for it. Beeps,
+    Demos, Galaxy, Sand, Fireflies and the flock are the modules
+    they were, to the byte; Tailwind is a byte less. The compiler is
+    297,391 bytes and was 297,106: 285 more. With the types alone
+    written, before either compiler knew the rule, 1,120 of its
+    1,122 functions were the bytes they had been and two were less,
+    by 9. The rule is the other 294: 62 for what a written string's
+    type is, which is asked of the prelude once a build; 23 to place
+    one; 85 where an operator takes its operands (below); 38 where a
+    module's variable is held to its type; 23 in five more
+    functions; 30 for three functions' names and 6 to declare them;
+    17 of strings; 16 for one variable of the module's, 7 of them
+    because it stands before others, and one of those is two bytes
+    to name now; and 6 less where the words "wants ..., has ..." are
+    a function of their own, which two refusals share. It builds
+    itself in 72 thousandths of a second at the least of 41 runs,
+    taken by turns with the compiler before, which took 71, and in
+    80 at the middle against 80: the same, by what runs differ.
+    `out/repl.wasm` is 287 more and the console 279, the compiler in
+    them; the console's own code is 19 less.
+  - **What the code says now that it did not.** `(@ str)` 287 times
+    and `(@? str)` 43 as a type; a cast to a string 107 times, where
+    one is read from a vector or a table of numbers, or is what a
+    function of a kind was given; and `(sure s)` 71 times more, where
+    a string that may be none is read after a test. Each is the code
+    that it was.
+  - **A written string is a place to every form**: given, returned,
+    chosen by an `if`, set, stored, one of several values. `(i32
+    "abc")` is its address, which was refused, and is taken by code
+    that is not strict too. `(not "abc")` and `(if "abc" ...)` are
+    refused, as of any place that is never none. `(= "abc" "abc")` is
+    of two places, and they are one, a string being placed once. `(=
+    s "abc")` is refused as it was, and by what takes an operator's
+    operands now: to strict code it had become two places compared,
+    and taken. Its words say `(= (i32 a) (i32 b))` for whether two
+    are one string. A module's variable is held to its type where it
+    is defined, with the string not yet placed: `(var name i32
+    "abc")` is refused in strict code, and `(var name f32 "abc")` in
+    any, which the compiler that Chez runs took.
+  - **Found by the test of it**: where a strict module's variable
+    begins as a string, the compiler in schwa placed the string when
+    the variable was defined, and Chez's when it was first read, so
+    the two laid a module's strings out in another order. No file of
+    the tree had such a variable; `tests/compile/strings.schwa` has.
+  - **What is of a kind keeps numbers.** The two shader writers are
+    functions of the walker's kinds, and what one makes of a value
+    is a string to WGSL and an id to SPIR-V. So the kinds say `i32`,
+    the walker hands them `(i32 field)`, and WGSL's name again what
+    they are given, `(let ([value ((@ str) value)]) ...)`, in 26
+    functions.
+  - **Vectors and tables of strings are numbers still**, with a cast
+    at the read: `((@ str) (vec-i32 names i))`, `((@ str) (i32.load
+    (+ zone-names k)))`. A `(vec (@ str))` is pushed by `vec-add!`,
+    three bytes more a push than `vec-push-i32!`; and `data` is of
+    numbers. The tables are in `WISHLIST.md`.
+  - **A guard and then `sure` was kept where it stood.** `[path
+    (some-or found (fail ...))]` reads better and is two bytes more
+    a site, the variable that the form keeps what it found in beside
+    the let's own; `[path (sure found)]` after the guard is four. So
+    the guards are as they were, with `(sure path)` at the reads:
+    `WISHLIST.md`, "A place asked where no form that names it
+    stands".
+  - **How it was done.** As the eighth ring: the script that has
+    Chez's compiler say every function's first refusal, a refusal of
+    a call's operand naming the operand; a second that types what
+    the refusals agree on, a parameter by its callers and a result
+    by its uses, and writes down why; and every module's functions
+    compared with what they were after each round. Fourteen rounds
+    by hand came after the script's. It went too far at first: what
+    an allocator returns and what a vector holds are strings to some
+    callers and not to others, and were left numbers.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -1328,6 +1407,11 @@ time that was not measured.
 It is the last ring in the order of work, since it touches
 everything: a library's strings are given their type when the rest of
 it is strict.
+
+Built so in the ninth ring ("What is built" has what it cost and what
+was found). One thing is other than was written here: where a string
+that may be none is read after a test, the code says `(sure s)`, and
+not `(@? str)` alone.
 
 ## 11. What the host is handed
 

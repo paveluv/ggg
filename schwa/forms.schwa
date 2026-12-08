@@ -69,7 +69,7 @@
 (layout form-flo (sub form) [pad i32] [value f64])
 
 ;; A string's form keeps the string, and doesn't copy it.
-(layout form-text (sub form) [str i32])
+(layout form-text (sub form) [str (@ str)])
 
 ;; A pair knows the line it was read on.
 (layout form-pair (sub form) [car (@? form)] [cdr (@? form)] [line i32])
@@ -153,7 +153,7 @@
   (form-float [value f64 form-float-value]))
 
 (form-of kind-string form-text
-  (form-string [str i32 form-str]))
+  (form-string [str (@ str) form-str]))
 
 ;; A pair's first form and its rest are places, and numbers to whoever
 ;; makes one or asks.
@@ -197,7 +197,7 @@
       (sure (^ at)))))
 
 ;; Returns the symbol whose name is a string.
-(func (form-symbol-named [fs (@ forms)] [name i32]) -> (@ form-sym)
+(func (form-symbol-named [fs (@ forms)] [name (@ str)]) -> (@ form-sym)
   (form-symbol fs (atom! (forms.atoms fs) (str-span name))))
 
 (func (form-ident [fs (@ forms)] [atom i32] [expn i32]) -> (@ form-id)
@@ -223,7 +223,7 @@
   (form-id.expn (sure-is form-id f)))
 
 ;; Returns a name's name, as a string.
-(func (form-name [fs (@ forms)] [f (@? form)]) -> i32
+(func (form-name [fs (@ forms)] [f (@? form)]) -> (@ str)
   (atom-str (forms.atoms fs) (form-atom f)))
 
 ;; Returns how many forms a list holds.
@@ -265,7 +265,7 @@
 ;;; float as #f and the sixteen hex digits of its bits, which say exactly
 ;;; which float it is.
 
-(func (dump-string [out (@ (vec u8))] [s i32])
+(func (dump-string [out (@ (vec u8))] [s (@ str)])
   (text-byte! out #\")
   (for (i 0 (str-len s))
     (let ([c (str-byte s i)])
@@ -305,7 +305,7 @@
 
 ;; Writes a string as Scheme writes one: between quotes, with a \ before
 ;; a quote and a \, and the ends of lines and the tabs named.
-(func (write-string [out (@ (vec u8))] [s i32])
+(func (write-string [out (@ (vec u8))] [s (@ str)])
   (text-byte! out #\")
   (for (i 0 (str-len s))
     (let ([c (str-byte s i)])

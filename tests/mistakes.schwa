@@ -1285,3 +1285,38 @@
 ;;; a layout that takes types and begins as another
 (layout def [kind i32])
 (layout (row T) (sub def) [data (@? T)])
+;;; strict: a string that is written out is a place of str
+(func (f [x i32]) -> i32
+  (let ([s (if x "yes" "no")])
+    (+ (str-len s) (str-byte "abc" 1) (= "abc" "abc") (i32 "abc"))))
+;;; strict: a string where a number is wanted
+(func (g [n i32]) -> i32 (+ n 1))
+(func (f) -> i32
+  (g "abc"))
+;;; strict: a number where a string is wanted
+(func (f [n i32]) -> i32
+  (str-len n))
+;;; strict: a string that may be none where one is wanted
+(func (f [s (@? str)]) -> i32
+  (str-len s))
+;;; strict: a string returned as a number
+(func (f) -> i32 "abc")
+;;; strict: a string compared with one that is written out
+(func (f [s (@ str)]) -> i32
+  (= s "abc"))
+;;; strict: a string that is written out as a test
+(func (f) -> i32
+  (if "abc" 1 2))
+;;; strict: a module's variable that says a number and is a string
+(var name i32 "abc")
+;;; strict: a number in a string's field
+(layout thing [name (@ str)])
+(buffer things thing 1)
+(func (f [n i32])
+  (set! (thing.name things) n))
+;;; strict: a number for a string in string-of
+(func (f [n i32]) -> (@ str)
+  (string-of "a " (str n)))
+;;; a string's address, in code that is not strict
+(func (f) -> i32
+  (+ (i32 "abc") (str-len "abc") (i32.load "abc")))

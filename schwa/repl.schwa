@@ -17,20 +17,20 @@
   (import (ggg heap) (ggg base) (schwa session)))
 
 (var made-in (@? arena) none)           ; what the session is made in
-(var sent i32 0)                        ; the text that the host wrote
+(var sent (@? str) none)                ; the text that the host wrote
 
 ;; Returns where the host may write n bytes of text.
 (func (room [n i32]) -> i32
   (when (= made-in none) (set! made-in (arena-new)))
-  (set! sent (mem-alloc made-in (str-room n)))
-  (set! (str-len sent) n)
-  (i32 (str-bytes sent)))
+  (set! sent ((@ str) (mem-alloc made-in (str-room n))))
+  (set! (str-len (sure sent)) n)
+  (i32 (str-bytes (sure sent))))
 
-(func (begin-session) -> i32
-  (session-begin made-in sent))
+(func (begin-session) -> (@ str)
+  (session-begin made-in (sure sent)))
 
-(func (statement) -> i32
-  (session-statement sent))
+(func (statement) -> (@ str)
+  (session-statement (sure sent)))
 
 (expose "room" room)
 (expose "begin" begin-session)

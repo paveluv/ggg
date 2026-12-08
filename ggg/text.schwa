@@ -49,7 +49,7 @@
 (func inline (text-bytes! [t (@ (vec u8))] [from (@ u8)] [n i32])
   (vec-append! t from n))
 
-(func inline (text-str! [t (@ (vec u8))] [s i32])
+(func inline (text-str! [t (@ (vec u8))] [s (@ str)])
   (vec-append! t (str-span s)))
 
 ;; The digits are written where the text ends, in room made for the most
@@ -68,5 +68,5 @@
       (text-byte! t (+ d (if (< d 10) 48 87))))))
 
 ;; Returns what was written as a string, in memory that `who` gives.
-(func (text->str [who (@? arena)] [t (@ (vec u8))]) -> i32
+(func (text->str [who (@? arena)] [t (@ (vec u8))]) -> (@ str)
   (str-make who (text-start t) (text-size t)))

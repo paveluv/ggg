@@ -50,8 +50,8 @@ line 4: f: -40000 doesn't fit rec.m, a field of 16 bits
 taken
 > a string compared by =
 line 3: f: =: a string is its address, and = would compare two addresses:
-(str=? a b) is whether they hold the same, (i32.eq a b) whether they are one
-string
+(str=? a b) is whether they hold the same, (= (i32 a) (i32 b)) whether they are
+one string
   in (= s "one")
 > two strings that are known, and one by its address
 taken
@@ -851,3 +851,38 @@ line 4: it is (sum-layout (family name) expression [number kind] ...)
 line 3: (sub nothing) is not (sub layout)
 > a layout that takes types and begins as another
 line 4: a layout that takes types begins as no other does
+> strict: a string that is written out is a place of str
+taken
+> strict: a string where a number is wanted
+line 5: f: g wants i32, has (@ str)
+  in (g "abc")
+> strict: a number where a string is wanted
+line 4: f: str.length is of a record of str, and is given i32
+  in (str.length n)
+  in (str-len n)
+> strict: a string that may be none where one is wanted
+line 4: f: str.length: (@? str) may be none: it is compared by = and !=, and a
+test makes (@ str) of it
+  in (str.length s)
+  in (str-len s)
+> strict: a string returned as a number
+line 3: f: the function wants i32, has (@ str)
+> strict: a string compared with one that is written out
+line 4: f: =: a string is its address, and = would compare two addresses:
+(str=? a b) is whether they hold the same, (= (i32 a) (i32 b)) whether they are
+one string
+  in (= s "abc")
+> strict: a string that is written out as a test
+line 4: f: if: (@ str) is always a place, and is no test
+  in (if "abc" 1 2)
+> strict: a module's variable that says a number and is a string
+line 3: name wants i32, has (@ str)
+> strict: a number in a string's field
+line 6: f: thing.name wants (@ str), has i32
+  in (set! (thing.name things) n)
+> strict: a number for a string in string-of
+line 4: f: sb-str wants (@ str), has i32
+  in (sb-str it)
+  in (begin (sb-begin) (sb-str it) (sb-str it) (sb-end))
+> a string's address, in code that is not strict
+taken
