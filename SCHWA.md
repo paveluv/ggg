@@ -339,8 +339,11 @@ place holds, C's `*p`: read by the instruction that its type says.
 (shot.x p) (set! (shot.x p) 1.5)     ; a field, of a place of its layout
 (i32.load p) (f32.store p x)         ; of a place of what is read there
 (^ p) (set! (^ p) x)                 ; what a place holds, by its type
-(place-of (shot.x p))                ; an (@ f32): where the field is
+(place-of (shot.x p))                ; an (@ f32): where the field is,
+                                     ; in the memory that p is in
 (memory.copy p q n) (memory.fill p 0 n)   ; places of anything; n bytes
+(memory.init kept p 0 n)             ; data kept aside, put at a place
+(v128.load32_lane 0 p v)             ; a lane, at a place of what it is
 (mem-new who shot) (mem-new who shot 64)  ; memory for one, or for 64
 
 (layout (row T) [data (@? T)] [count i32])   ; a layout that takes types

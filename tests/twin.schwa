@@ -17,7 +17,7 @@
   (strict)
   (import (ggg base) (ggg shader)))
 
-(shader-memory results)
+(shader-memory results i32)
 
 (const wholes 42)
 (const floats 24)
@@ -199,10 +199,10 @@
 ;; A cell's check, and its sample: the checks that return whole numbers
 ;; first, across, and then those that return floats.
 (func (twin-cell [x i32] [y i32])
-  (let ([at (shl (+ x (* y (+ wholes floats))) 2)])
+  (let ([at (+ results (+ x (* y (+ wholes floats))))])
     (if (< x wholes)
-        (i32.store results at (whole x y))
-        (f32.store results at (float (- x wholes) y)))))
+        (i32.store at (whole x y))
+        (f32.store ((@ f32 results) at) (float (- x wholes) y)))))
 
 (shader twinning twin-cell)
 

@@ -639,6 +639,14 @@ and nothing is there
   in (bird.kind (+ flock 4))
 > what is done to places in another memory is taken
 taken
+> strict: the place of a field in another memory is a place there
+line 6: f: g wants (@ i32), has (@ i32 flock)
+  in (g (place-of (bird.kind (+ flock i))))
+> strict: and so is the place of what a load reads there
+line 6: f: g wants (@ i32), has (@ i32 scratch)
+  in (g (place-of (i32.load offset=8 ((@ i32 scratch) 64))))
+> strict: places of fields and of loads in another memory are taken
+taken
 > the size of what a field can be is taken
 taken
 > a shared memory of two numbers

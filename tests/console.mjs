@@ -441,10 +441,10 @@ if (seen().lines.some((line) => line.includes('-only: doubled'))) {
 // is said, and the session's own code has no use of it; the shader is
 // named, and it alone is given to the host, which has the shader that
 // draws records as it is
-type('(shader-memory cells)');
+type('(shader-memory cells i32)');
 key(RETURN);
 await until('0 defined cells');
-type('(func (fill [x i32] [y i32]) (i32.store cells (shl x 2) (+ x y)))');
+type('(func (fill [x i32] [y i32]) (i32.store (+ cells x) (+ x y)))');
 key(RETURN);
 await until('0 shader-only: fill (goes to cells, a shader\'s memory)');
 type('(fill 1 2)');
@@ -473,7 +473,7 @@ type('filling');
 key(RETURN);
 await until('2 1');
 // and a function that could run nowhere is refused, with both reasons
-type('(func (mixed [x i32]) (i32.store cells 0 (i32 level)))');
+type('(func (mixed [x i32]) (i32.store cells (i32 level)))');
 key(RETURN);
 await until('1 mixed could run nowhere: it goes to cells, a shader\'s '
             + 'memory, which only a shader does; and it reads level, a '

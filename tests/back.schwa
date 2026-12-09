@@ -8,10 +8,10 @@
   (strict)
   (import (ggg base) (ggg host) (ggg gpu) (ggg gfx) (ggg shell)))
 
-(shader-memory marks)
+(shader-memory marks i32)
 
 (func (mark-cell [x i32] [y i32])
-  (i32.store marks (shl (+ x (* 8 y)) 2) (+ (* x x) (* 100 y))))
+  (i32.store (+ marks (+ x (* 8 y))) (+ (* x x) (* 100 y))))
 
 (shader marking mark-cell)
 

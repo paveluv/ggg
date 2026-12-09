@@ -13,9 +13,9 @@
   (import (ggg base) (ggg host) (ggg gpu) (ggg shader) (ggg gfx)
           (ggg shell)))
 
-(shader-memory points)                  ; four corners' places
-(shader-memory marks)                   ; what the shaders that compute
-(shader-memory tally)                   ; write
+(shader-memory points f32)              ; four corners' places
+(shader-memory marks i32)               ; what the shaders that compute
+(shader-memory tally i32)               ; write
 
 ;;; ---------------------------------------------------------------- drawing
 
@@ -23,8 +23,8 @@
 ;; by their numbers, which six numbers of a buffer make two triangles
 ;; of. It leaves 1 for each of its pixels in the stencil.
 (func (square-corner [corner i32] [which i32]) -> (f32x4 f32x4)
-  (values (f32x4 (f32.load points (shl corner 3))
-                 (f32.load points (+ (shl corner 3) 4)) 0.0 1.0)
+  (values (f32x4 (f32.load (+ points (shl corner 1)))
+                 (f32.load (+ points (+ (shl corner 1) 1))) 0.0 1.0)
           (f32x4 1.0 0.0 0.0 1.0)))
 
 (func (plain-pixel [at f32x4] [color f32x4]) -> f32x4
@@ -57,13 +57,13 @@
 
 ;; A grid of three ways: each cell leaves 1.
 (func (mark-cell [x i32] [y i32] [z i32])
-  (i32.store marks (shl (+ x (* 4 (+ y (* 4 z)))) 2) 1))
+  (i32.store (+ marks (+ x (* 4 (+ y (* 4 z))))) 1))
 
 (shader marking mark-cell (group 2 2 2))
 
 ;; Every cell that is run adds 1 to a word: how many were run.
 (func (count-cell [x i32] [y i32])
-  (drop (i32.atomic.rmw.add tally 0 1)))
+  (drop (i32.atomic.rmw.add tally 1)))
 
 (shader counting count-cell)
 

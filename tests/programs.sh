@@ -324,7 +324,7 @@ functions, and pixels given values as a shader's form says"
   # page's own thread, and in one of its own
   node tools/run.mjs out/schwac.wasm tests/back.schwa out/back.wasm wgsl \
     > /dev/null
-  sed -e 's/^(shader-memory marks)/(interruptible)\n(shader-memory marks)/' \
+  sed -e 's/^(shader-memory marks i32)/(interruptible)\n&/' \
     -e 's/^(module (tests back)/(module (out back-apart)/' \
     tests/back.schwa > out/back-apart.schwa
   node tools/run.mjs out/schwac.wasm out/back-apart.schwa \
@@ -345,7 +345,7 @@ in the page's thread and in its own"
   # drawn on, two at once, with depths that decide what is drawn
   node tools/run.mjs out/schwac.wasm tests/pictures.schwa \
     out/pictures.wasm wgsl > /dev/null
-  sed -e 's/^(shader-memory out)/(interruptible)\n(shader-memory out)/' \
+  sed -e 's/^(shader-memory out i32)/(interruptible)\n&/' \
     -e 's/^(module (tests pictures)/(module (out pictures-apart)/' \
     tests/pictures.schwa > out/pictures-apart.schwa
   node tools/run.mjs out/schwac.wasm out/pictures-apart.schwa \
@@ -370,7 +370,7 @@ by a shader, and drawn on with depths, two at once"
   # timed
   node tools/run.mjs out/schwac.wasm tests/meshes.schwa out/meshes.wasm \
     wgsl > /dev/null
-  sed -e 's/^(shader-memory points) /(interruptible)\n&/' \
+  sed -e 's/^(shader-memory points f32) /(interruptible)\n&/' \
     -e 's/^(module (tests meshes)/(module (out meshes-apart)/' \
     tests/meshes.schwa > out/meshes-apart.schwa
   node tools/run.mjs out/schwac.wasm out/meshes-apart.schwa \

@@ -621,7 +621,75 @@ On the branch `places`, each step a commit that the suite passes.
       its 48 threads at work: by turns with the ninth ring's
       compiler, three rounds of 41 and 61 runs, the least was 207,
       185 and 209 thousandths of a second against 201, 195 and 216.
-      No change shows; `./build measure` on a quiet machine is owed.
+      No change showed. On a machine doing nothing else, by turns over
+      121 runs, the ninth ring's compiler built itself in 73.7
+      thousandths of a second at the least and 79.2 at the middle, and
+      this one in 73.4 and 79.7: nothing.
+- **Of the tenth ring**, the tests (2026-12-08):
+  - **Every module under `tests/` is strict**, with the libraries
+    and fixtures that they build with, and the programs that
+    `tests/shade.mjs`, `tests/borrowing.mjs`, `tests/spirv.mjs` and
+    `tests/programs.sh` write. `tests/units.schwa` is its 94 tests.
+    The shell hands `app-read` a place of the words that came, `(@
+    i32)`.
+  - **The tests' shaders go to memories by places**: `tests/gpu`,
+    `shade`, `twin`, `back`, `pictures` and `meshes`, the cases of
+    `tests/shade.mjs` and the shader that `tests/console.mjs` types.
+    Their text is shorter, a word's number being used as it is,
+    `m0[u32(t2)]` for `m0[(u32(t3) + 0u) >> 2u]`, and a GPU computes
+    by them what it did. `tests/compile/places.schwa` has buffers
+    that say what they hold and a field of `u8`, and is the module
+    it was to the byte.
+  - **Found on the way**, in both compilers unless said, each with
+    parts of `tests/mistakes.schwa` (332 now) or a check that runs:
+    - A lane read from memory or written to it, `v128.load8_lane`
+      and its like, took its address as it came in the compiler in
+      schwa: a place was refused, and a number taken from strict
+      code. Both take a place of what the lane is, as a load does.
+    - At a place in another memory of WebAssembly's both read the
+      lane from the module's own. `tests/given.schwa` reads a word
+      and a lane of the host's memory by a place.
+    - `memory.init` took a number alone for where it puts the data.
+      It takes a place of anything in the module's memory, as
+      `memory.copy` and `memory.fill` do.
+    - `(place-of (bird.kind p))` and `(place-of (i32.load p))`, of a
+      `p` in another memory, a shader's or WebAssembly's, gave a
+      place in the module's own: a shader was refused for having no
+      memory, and the CPU's code read its own memory with nothing
+      said. Both give a place in the memory that `p` is in, kept as
+      a part of a record is.
+  - **What it cost.** The compiler is 298,092 bytes, 207 more than
+    the 297,885 that the ring began with. Lanes: `ex-lane` 95.
+    `memory.init`: `ex-memory-init` 8. `place-of`: `place-in`, which
+    makes a place in another memory and is a part's too, 88 with its
+    being one function more; `ex-place-of` 85 more and `ex-field` 84
+    less, a part's place being made there before; 11 of a name, 3 of
+    words. The console is 224 more, 338,768: these, and 17 for its
+    data being 18 pieces where it was 17, by where the words fell.
+    The other seven modules are what they were, to the byte.
+  - **What is left of the ring** is its second half, where the loose
+    way goes and no form as it was is left (16). It waits on:
+    - **the flock.** `apps/boids.schwa`, its model and
+      `tests/flock.schwa` are the only code that is not strict, and
+      the only code outside the tests with a memory named first and
+      an index. While they build, both compilers keep the loose way
+      and the old forms.
+    - **a place in a memory of 64-bit addresses**, which is refused:
+      such a memory is read by its name alone, `(i32.load far at)`,
+      in `tests/compile/memories.schwa`, `tests/units.schwa` and
+      `tests/meta.ss`.
+    - **a run of bytes in another memory**: `memory.copy` and
+      `memory.fill` take a place in the module's own, and name
+      another memory first.
+    - **a GPU's function of a memory**, `atomicMax` and
+      `workgroupUniformLoad`, which takes the memory's name and an
+      address in bytes: `(shader-group-load shared 0)`.
+    - what tests the old forms themselves until then: the indexes
+      of `tests/gpu.schwa`, with three memories that say nothing,
+      the cases of an index in `tests/shade.mjs`, and the parts of
+      `tests/mistakes.schwa` that are not said strict; and a
+      session's forms and the libraries of `tests/meta.ss`, which
+      have no word for strict.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was

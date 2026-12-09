@@ -5739,14 +5739,20 @@
          => (lambda (offset)
               (unless (= (length place) 2)
                 (schwa-error "place-of: a field is of one record"))
-              (let ([at (ex (cadr place) vars 'i32)]
-                    [of (hashtable-ref *field-places* what #f)])
-                (place-at (if (and (lit? at) (not (strict?)))
-                              at
-                              (make-node (record-at at (car of)
-                                                    (op-name what))
-                                         'i32))
-                          offset (part-gives at (car of) (cdr of)))))]
+              (let* ([at (placed (ex (cadr place) vars 'i32))]
+                     [of (hashtable-ref *field-places* what #f)]
+                     [gives (part-gives at (car of) (cdr of))]
+                     [m (place-memory-of at)])
+                (if m
+                    ;; of a record in another memory, a place there
+                    (begin (record-at at (car of) (op-name what))
+                           (place-in at m offset gives))
+                    (place-at (if (and (lit? at) (not (strict?)))
+                                  at
+                                  (make-node (record-at at (car of)
+                                                        (op-name what))
+                                             'i32))
+                              offset gives))))]
         ;; a load, plain or atomic: its address, and its offset if it
         ;; has one
         [(and (not what)
@@ -5764,9 +5770,13 @@
                           offset)))]
              [(and (pair? args) (null? (cdr args)))
               (let* ([name (id-name (car place))]
-                     [align (memory-align name)])
-                (place-at (memory-at (ex (car args) vars 'i32) name align #f)
-                          offset (reads-type name align)))]
+                     [align (memory-align name)]
+                     [at (placed (ex (car args) vars 'i32))]
+                     [m (place-memory-of at)]
+                     [address (memory-at at name align m)])
+                (if m
+                    (place-in at m offset (reads-type name align))
+                    (place-at address offset (reads-type name align))))]
              [else (bad)]))]
         [else (bad)]))))
 
@@ -6971,29 +6981,41 @@
        (place-address p who)]
       [else (co p 'i32 who)])))
 
+;; Returns the memory that a node's place is in, or #f: of what is no
+;; place, and of one in the module's own.
+(define (place-memory-of p)
+  (let ([t (node-type p)])
+    (and (place? t) (place-memory t))))
+
+;; Returns the node of the place that is `at` bytes on from a place in
+;; another memory, m: a place there of what `gives` is of, kept as a
+;; word's number where it is of whole words in a shader's, and else as
+;; a byte's.
+(define (place-in p m at gives)
+  (let ([gives (at-in gives m)]
+        [from (as-address p)])
+    (as-place
+     (cond
+       [(place-words? gives) (add2 from (whole (quotient at 4)))]
+       [(place-words? (node-type p))
+        (add2 (shift 'shl bitwise-arithmetic-shift-left 'shl from
+                     (whole 2))
+              (whole at))]
+       [else (add2 from (whole at))])
+     gives)))
+
 ;; Returns the node of where a part of a record is, `at` bytes into it:
 ;; a record in it, bytes, or several of a thing. Of a record in another
-;; memory it is a place in that memory, kept as a word's number where
-;; it is of whole words in a shader's, and else as a byte's. Of one in
-;; the module's own it is a place to strict code, and to other code the
-;; address that it always was.
+;; memory it is a place in that memory. Of one in the module's own it
+;; is a place to strict code, and to other code the address that it
+;; always was.
 (define (part-place p self who at gives)
   (let* ([p (placed p)]
          [t (node-type p)]
-         [m (and (place? t) (place-memory t))]
+         [m (place-memory-of p)]
          [address (record-at p self who)])
     (if m
-        (let ([gives (at-in gives m)]
-              [from (as-address p)])
-          (as-place
-           (cond
-             [(place-words? gives) (add2 from (whole (quotient at 4)))]
-             [(place-words? t)
-              (add2 (shift 'shl bitwise-arithmetic-shift-left 'shl from
-                           (whole 2))
-                    (whole at))]
-             [else (add2 from (whole at))])
-           gives))
+        (place-in p m at gives)
         (let ([from (if (place? t) (as-address p) p)])
           (if (lit? from)
               ;; of a record whose place is known as the module is

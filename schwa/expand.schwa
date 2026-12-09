@@ -3234,21 +3234,9 @@
          (when value
            (oops (string-of (str who) " is bytes, and not a place")))
          (cond
-           ;; of a record in another memory, a place in that memory:
-           ;; kept as a word's number where it is of whole words in a
-           ;; shader's, and else as a byte's
+           ;; of a record in another memory, a place in that memory
            [(and m (at-type? (node.type at)))
-            (let ([gives (at-in gives (i32 m))]
-                  [from (as-address at)])
-              (as-place
-               (cond
-                 [(at-words? gives)
-                  (add2 from (node-whole (i64 (shr-u (field.offset f) 2))))]
-                 [(at-words? (node.type at))
-                  (add2 (binary w-shl from (node-whole 2))
-                        (node-whole (i64 (field.offset f))))]
-                 [else (add2 from (node-whole (i64 (field.offset f))))])
-               gives))]
+            (place-in at (sure m) (field.offset f) gives)]
            ;; of a record whose place is known as the module is built,
            ;; a buffer's name, the part's place is known too: one number
            [(and (= m none)
@@ -6185,13 +6173,17 @@
              (oops "place-of: a field is of one record"))
            (let ([at (in-bytes (ex (form-car args) vars t-i32))]
                  [f (sure-is field d)]
-                 [who (atom-str (sure c-atoms) (field.atom f))])
+                 [who (atom-str (sure c-atoms) (field.atom f))]
+                 [gives (field-given f (node.type at) (field.gives f) 0)]
+                 [m (memory-of none at who 0)]
+                 [address (if (and (lit? at) (not (strict?)))
+                              at
+                              (node-of t-i32 (record-at at f m who)))])
              (return
-              (place-at (if (and (lit? at) (not (strict?)))
-                            at
-                            (node-of t-i32 (record-at at f none who)))
-                        (i64 (field.offset f))
-                        (field-given f (node.type at) (field.gives f) 0))))]
+              (if-some (m m)
+                ;; of a record in another memory, a place there
+                (then (place-in at m (field.offset f) gives))
+                (else (place-at address (i64 (field.offset f)) gives)))))]
           ;; a load: its address, and its offset if it has one
           [(and (= d none) (>= op 0) (= (instr-shape op) shape-memarg))
            (while (and args (form-id? (form-car args))
@@ -6209,11 +6201,31 @@
              (set! args (form-cdr args)))
            (unless (= (form-length args) 1)
              (oops "place-of: it is of a field or a load"))
-           (return (place-at (memory-at (in-bytes (ex (form-car args) vars
-                                                      t-i32))
-                                        op none)
-                             offset (reads-type op)))]
+           (let ([at (in-bytes (ex (form-car args) vars t-i32))]
+                 [m (memory-of none at "place-of" 0)]
+                 [address (memory-at at op m)])
+             (return
+              (if-some (m m)
+                (then (place-in at m (i32 offset) (reads-type op)))
+                (else (place-at address offset (reads-type op))))))]
           [else (oops "place-of: it is of a field or a load")])))))
+
+;; Returns the node of the place that is `offset` bytes on from a place
+;; in another memory, m: a place there of what `gives` is of, kept as a
+;; word's number where it is of whole words in a shader's, and else as
+;; a byte's.
+(func (place-in [at (@ node)] [m (@ memdef)] [offset i32] [gives i32])
+  -> (@ node)
+  (let ([gives (at-in gives (i32 m))]
+        [from (as-address at)])
+    (as-place
+     (add2 (if (and (at-words? (node.type at)) (not (at-words? gives)))
+               (binary w-shl from (node-whole 2))
+               from)
+           (node-whole (i64 (if (at-words? gives)
+                                (shr-u offset 2)
+                                offset))))
+     gives)))
 
 ;; Returns the node of what is `offset` bytes on from an address: the
 ;; address of a place in memory, which to strict code is a place of type

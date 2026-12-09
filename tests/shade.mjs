@@ -120,10 +120,10 @@ const stages = `
 (func (pixel [at f32x4]) -> f32x4 (* at (shade)))
 (shader drawn corner pixel)`;
 // what the cases of a wait have besides their own code
-const WAITS = `(shader-memory far)
-    (shader-memory shared (group 64))
-    (shader-memory rules (uniform 16))
-    (shader-memory limits)
+const WAITS = `(shader-memory far i32)
+    (shader-memory shared i32 64 group)
+    (shader-memory rules i32 16 uniform)
+    (shader-memory limits i32)
     (shader-func (wait) "workgroupBarrier")
     (shader-func (word [at i32]) -> i32 "workgroupUniformLoad")`;
 // and of an index
@@ -150,12 +150,12 @@ const cases = [
   // a fragment function writes memories, atomically too; a vertex
   // function reads them, and a GPU has it write none
   ['a fragment function writes a memory, atomically', null,
-   `(shader-memory marks)
-    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 0 1)))${stages}`,
+   `(shader-memory marks i32)
+    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 1)))${stages}`,
    'atomicAdd(&m0['],
   ['a vertex function writes none', 'a memory that its shader writes',
-   `(shader-memory marks)
-    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 0 1)))
+   `(shader-memory marks i32)
+    (func (shade) -> f32 (f32 (i32.atomic.rmw.add marks 1)))
     (func (corner [c i32] [which i32]) -> f32x4 (f32x4 (shade)))
     (func (pixel [at f32x4]) -> f32x4 (* at (shade)))
     (shader drawn corner pixel)`],
@@ -183,21 +183,21 @@ const cases = [
     (func (shade) -> f32 (deep))${stages}`],
   ['a shader\'s memory is not the CPU\'s',
    'near is exposed to the host, and is shader-only',
-   `(shader-memory far)
-    (func (near) -> i32 (i32.load far 0))
+   `(shader-memory far i32)
+    (func (near) -> i32 (i32.load far))
     (expose "near" near)`],
   ['nor is what calls a function that goes to one',
    'nearer is exposed to the host, and is shader-only',
-   `(shader-memory far)
-    (func (near) -> i32 (i32.load far 0))
+   `(shader-memory far i32)
+    (func (near) -> i32 (i32.load far))
     (func (nearer) -> i32 (+ 1 (near)))
     (expose "nearer" nearer)`],
   // the value of a function that is shader-only is taken by the
   // module's code, which hands it to a shader: it is in the choice
   ['a function that is shader-only has a value', null,
-   `(shader-memory far)
+   `(shader-memory far i32)
     (signature (tint-of [x f32]) -> f32)
-    (func (deep [x f32]) -> f32 (+ x (f32.load far 0)))
+    (func (deep [x f32]) -> f32 (+ x (f32.load ((@ f32 far) far))))
     (func (plain [x f32]) -> f32 (* x 2.0))
     (func (values-of) -> i32
       (+ (* 10 (function tint-of deep)) (function tint-of plain)))
@@ -208,7 +208,7 @@ const cases = [
   ['a memory of a host called shader is no shader\'s',
    'no memory but a shader\'s',
    `(host-memory far 1 "shader" "far")
-    (func (shade) -> f32 (f32.load far 0))${stages}`],
+    (func (shade) -> f32 (f32.load ((@ f32 far) 0)))${stages}`],
   ['a GPU has the functions that it has', 'a GPU has no function',
    `(shader-func (wobble [x f32]) -> f32)
     (func (shade) -> f32 (wobble 0.5))${stages}`],
@@ -218,9 +218,9 @@ const cases = [
     (expose "near" near)`],
   // one that computes may take four numbers that its run is given
   ['a run is given four numbers', null,
-   `(shader-memory far)
+   `(shader-memory far i32)
     (func (cell [x i32] [y i32] [with f32x4])
-      (f32.store far (shl x 2) (lane with 3)))
+      (f32.store ((@ f32 far) (+ far x)) (lane with 3)))
     (shader counted cell)`, '//! memory 1 with reads'],
   ['a corner is given two numbers', 'takes the corner\'s number and',
    `(func (corner [c f32]) -> f32x4 (f32x4 c))
@@ -254,12 +254,13 @@ const cases = [
             (br top)))
         sum))${stages}`,
    'l1 = 0.0;\nloop {\nlet t1 = l0 >= i32(3);\nif t1 {\nbreak;\n}\n'],
-  // a memory of the shader's host is written through a layout's field
-  ['a layout\'s field is of a memory that is named', null,
-   `(shader-memory far)
-    (layout spot [x f32] [y f32])
+  // a memory of the shader's host is written through a layout's field,
+  // of a place there
+  ['a layout\'s field is of a record in a memory', null,
+   `(layout spot [x f32] [y f32])
+    (shader-memory far spot)
     (func (cell [x i32] [y i32])
-      (set! (spot.y far (* x (size-of spot))) (spot.x far 0)))
+      (set! (spot.y (+ far x)) (spot.x far)))
     (shader counted cell)`, '//! memory 0 far writes'],
   // ---- what a GPU has of its own, by name, and where
   ['a GPU\'s function of vectors is called as it is', null,
@@ -292,7 +293,7 @@ const cases = [
    `(shader-func (wait) "workgroupBarrier")
     (func (shade) -> f32 (wait) 0.5)${stages}`],
   ['a GPU\'s function of a memory takes its name first', null,
-   `(shader-memory marks)
+   `(shader-memory marks i32)
     (shader-func (most [at i32] [x i32]) -> i32 "atomicMax")
     (shader-func (words) -> i32 "arrayLength")
     (func (cell [x i32] [y i32])
@@ -304,32 +305,32 @@ const cases = [
     (shader counted cell)`],
   // ---- memories that are kept otherwise than as a buffer
   ['a run has words of its own', null,
-   `(shader-memory far)
-    (shader-memory room (own 8))
+   `(shader-memory far i32)
+    (shader-memory room i32 8 own)
     (func (cell [x i32] [y i32])
-      (i32.store room 4 x)
-      (i32.store far 0 (i32.load room 4)))
+      (i32.store (+ room 1) x)
+      (i32.store far (i32.load (+ room 1))))
     (shader counted cell)`, 'var<private> m0: array<u32, 8>;'],
   ['a group shares some, and its cells wait', null,
-   `(shader-memory far)
-    (shader-memory shared (group 64))
+   `(shader-memory far i32)
+    (shader-memory shared i32 64 group)
     (shader-func (wait) "workgroupBarrier")
     (func (cell [x i32] [y i32])
-      (i32.store shared 0 x)
+      (i32.store shared x)
       (wait)
-      (i32.store far 0 (i32.load shared 0)))
+      (i32.store far (i32.load shared)))
     (shader counted cell (group 16 4))`, '@workgroup_size(16, 4)'],
   ['a group is of a shader that computes', 'a memory that a group shares',
-   `(shader-memory shared (group 64))
-    (func (shade) -> f32 (f32.load shared 0))${stages}`],
+   `(shader-memory shared i32 64 group)
+    (func (shade) -> f32 (f32.load ((@ f32 shared) shared)))${stages}`],
   ['a memory that is uniform is only read', 'only reads a memory',
-   `(shader-memory rules (uniform 16))
-    (func (cell [x i32] [y i32]) (i32.store rules 0 x))
+   `(shader-memory rules i32 16 uniform)
+    (func (cell [x i32] [y i32]) (i32.store rules x))
     (shader counted cell)`],
   ['and is words by fours', null,
-   `(shader-memory far)
-    (shader-memory rules (uniform 16))
-    (func (cell [x i32] [y i32]) (i32.store far 0 (i32.load rules 8)))
+   `(shader-memory far i32)
+    (shader-memory rules i32 16 uniform)
+    (func (cell [x i32] [y i32]) (i32.store far (i32.load (+ rules 2))))
     (shader counted cell)`, 'var<uniform> m0: array<vec4u, 4>;'],
   ['a group is 256 cells at most', 'a group is 1 to 256 cells',
    `(func (cell [x i32] [y i32]) (nop))
@@ -368,14 +369,14 @@ const cases = [
     (func (shade) -> f32 (lane (sample picture (f32x2 0.5 0.5)) 0))${stages}`,
    '//! sampler 500 picture nearest repeat'],
   ['of the shape and the texels that its form says', null,
-   `(shader-memory far)
+   `(shader-memory far i32)
     (shader-texture sky cube layers)
     (shader-texture ids u32)
     (shader-func (level [at v128] [layer i32] [l f32]) -> f32x4
       "textureSampleLevel")
     (shader-func (texel [at i32x2] [l i32]) -> i32x4 "textureLoad")
     (func (cell [x i32] [y i32])
-      (i32.store far 0
+      (i32.store far
                  (+ (lane (texel ids (i32x2 x y) 0) 0)
                     (i32 (lane (level sky (f32x3 1.0 0.0 0.0) 2 0.0) 1)))))
     (shader counted cell)`, 'texture_cube_array<f32>'],
@@ -396,12 +397,12 @@ const cases = [
     (shader counted cell)`],
   // ---- a grid of three, corners from buffers, and what a GPU is asked
   ['a grid has three ways', null,
-   `(shader-memory far)
-    (func (cell [x i32] [y i32] [z i32]) (i32.store far 0 (+ x y z)))
+   `(shader-memory far i32)
+    (func (cell [x i32] [y i32] [z i32]) (i32.store far (+ x y z)))
     (shader counted cell (group 4 4 4))`, '|| at.z >= grid[2]'],
   ['a group is deep only where the grid is', 'takes a cell of two ways',
-   `(shader-memory far)
-    (func (cell [x i32] [y i32]) (i32.store far 0 x))
+   `(shader-memory far i32)
+    (func (cell [x i32] [y i32]) (i32.store far x))
     (shader counted cell (group 4 4 4))`],
   ['a vertex function takes what buffers give its corners', null,
    `(func (corner [c i32] [w i32] [place f32x3] [tint i32x4]) -> f32x4
@@ -431,11 +432,11 @@ const cases = [
     (shader drawn corner pixel (dual) (blend add one src1))`,
    '@location(0) @blend_src(1) v1: vec4f'],
   ['what a subgroup has together is asked of the GPU', null,
-   `(shader-memory far)
+   `(shader-memory far i32)
     (shader-func (sum [x i32]) -> i32 "subgroupAdd")
     (shader-func (first?) -> i32 "subgroupElect")
     (func (cell [x i32] [y i32])
-      (when (first?) (i32.store far 0 (sum x))))
+      (when (first?) (i32.store far (sum x))))
     (shader counted cell)`, 'enable subgroups;'],
   ['and is no vertex function\'s', 'no vertex function\'s',
    `(shader-func (sum [x i32]) -> i32 "subgroupAdd")
@@ -463,8 +464,8 @@ const cases = [
    'only some come here',
    `${WAITS}
     (func (cell [x i32] [y i32])
-      (when (> (i32.load far 0) 3) (wait))
-      (i32.store far 4 x))
+      (when (> (i32.load far) 3) (wait))
+      (i32.store (+ far 1) x))
     (shader counted cell)`],
   ['and a call of a function that waits', 'is called where only some',
    `${WAITS}
@@ -475,14 +476,14 @@ const cases = [
    `${WAITS}
     (func (cell [x i32] [y i32])
       (let ([n x])
-        (i32.store shared 0 1)
+        (i32.store shared 1)
         (for (i 0 2) (wait))
-        (when (> (i32.load rules 0) 3) (wait))
-        (when (> (i32.load limits 0) 3) (wait))
+        (when (> (i32.load rules) 3) (wait))
+        (when (> (i32.load limits) 3) (wait))
         (set! n 3)
         (for (i 0 n) (wait))
         (for (i 0 (word shared 0)) (wait))
-        (i32.store far 0 (+ n (i32.load shared 0)))))
+        (i32.store far (+ n (i32.load shared)))))
     (shader counted cell)`, 'workgroupBarrier();'],
   // ---- vectors of whole numbers, and a case by a table
   ['a compare of vectors is a truth for each lane', null,
