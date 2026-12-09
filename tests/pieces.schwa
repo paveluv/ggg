@@ -76,8 +76,8 @@
 (memory far i64 1 2)
 (data-aside tens i32 10 20 30)
 (func (put) -> i32
-  (memory.init scratch tens 0 0 12)
-  (memory.copy far scratch 0 0 12)
+  (memory.init tens ((@ i32 scratch) 0) 0 12)
+  (memory.copy ((@ u8 far) 0) ((@ u8 scratch) 0) 12)
   (+ (i32.load scratch 4) (i32.load far 8)))
 (put)
 (memory.size scratch)

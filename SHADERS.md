@@ -186,12 +186,12 @@ A shader that uses what a GPU must be asked for says so to its host
   words))`
 - `var<workgroup>`: `(shader-memory name (group words))`
 - `atomic<u32>`, and every atomic function: WebAssembly's atomic
-  instructions on a memory; `(shader-atomic-max m at x)`,
-  `(shader-atomic-min m at x)`
+  instructions on a memory; `(shader-atomic-max p x)`,
+  `(shader-atomic-min p x)`, of a word's place
 - `arrayLength`: `(shader-words name)`
 - `workgroupBarrier`, `storageBarrier`, `workgroupUniformLoad`:
   `(shader-workgroup-barrier)`, `(shader-storage-barrier)`,
-  `(shader-group-load m at)`
+  `(shader-group-load p)`
 - a storage buffer that a fragment function writes: the same memory:
   only a vertex function writes none
 - a barrier that every cell of a group comes to (uniformity): the

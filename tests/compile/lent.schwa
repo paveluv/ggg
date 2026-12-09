@@ -97,7 +97,7 @@
 ;; the module's data is in the memory that it was given
 (func (in-memories [at i32]) -> i32
   (i32.store8 lent at 42)
-  (i64.store far-lent (i64 at) 1)
+  (i64.store ((@ i64 far-lent) (i64 at)) 1)
   (i32.store own at 2)
   (+ (i32.load offset=8 primes) (str.length hello)
      (i32.load8_u lent at)

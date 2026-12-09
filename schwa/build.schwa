@@ -1507,7 +1507,7 @@
                (set! most (max most to)))]
             ;; a place, which is kept as the i32 that it is
             [(place-named type)
-             (let ([t (place-named type)])
+             (let ([t (at-kept (place-named type))])
                (set! at (* 4 (/u (+ at 3) 4)))
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who

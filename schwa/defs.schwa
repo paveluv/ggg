@@ -31,7 +31,7 @@
    several? valued? several-of type-words same-types?
    nth-type? nth-of nth-size nth-layout nth-word plain-type
    counts? at-type? at-maybe? at-of at-sure at-or-none
-   at-size at-inner same-at? at-in at-memory at-step at-words?
+   at-size at-inner same-at? at-in at-memory at-step at-words? at-word
    index-words
    layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
    any-row types-row at-any at-applied at-like at-args at-var thing-name
@@ -491,6 +491,15 @@
   (let ([m (at-memory t)])
     (and m (memdef.gpu ((@ memdef) m)) (= (bit-and (at-size t) 3) 0))))
 
+;; The type of the number that a place is kept as, and any other type
+;; an i32: an address's, which is an i64 in a memory of 64-bit
+;; addresses.
+(func (at-word [t i32]) -> i32
+  (when (counts? t)
+    (let ([m (at-memory t)])
+      (when (and m (memdef.wide ((@ memdef) m))) (return t-i64))))
+  t-i32)
+
 ;; How far one thing moves a place: so many of what the place is kept
 ;; as the number of, bytes or words.
 (func (at-step [t i32]) -> i32
@@ -509,7 +518,7 @@
 ;; Returns a type as code that has no indexes and no places has it:
 ;; each is the i32 that its number is.
 (func inline (plain-type [t i32]) -> i32
-  (if (counts? t) t-i32 t))
+  (if (counts? t) (at-word t) t))
 
 (func inline (value-type? [t i32]) -> i32
   (or (and (>= t #x7b) (<= t #x7f))
@@ -525,7 +534,7 @@
 (func inline (wasm-of [t i32]) -> i32
   (cond
     [(lanes-type? t) t-v128]
-    [(counts? t) t-i32]
+    [(counts? t) (at-word t)]
     [else t]))
 
 ;; Returns the type of one lane's number, as a function takes or returns
@@ -1662,7 +1671,7 @@
 (func (written-type [t i32]) -> i32
   (cond
     [(lanes-type? t) t-v128]
-    [(counts? t) t-i32]
+    [(counts? t) (at-word t)]
     [(<u t #x100) t]
     [(<u t #x200) (bit-or #x64 (shl (- (bit-and t #xff) #x80) 8))]
     [else

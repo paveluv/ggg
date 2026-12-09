@@ -1,7 +1,7 @@
 ;;; tests/compile/memories.schwa — memories besides the module's own,
-;;; one of them with addresses that are i64, the instructions that name
-;;; a memory first, and data kept aside. For the compiler in schwa to
-;;; build as the compiler that Chez runs does.
+;;; one of them with addresses that are i64, the instructions that go
+;;; to a place in one, and data kept aside. For the compiler in schwa
+;;; to build as the compiler that Chez runs does.
 
 (module (tests compile memories)
   (strict)
@@ -35,72 +35,73 @@
   (data.drop first-values)
   (data.drop floats))
 
-;; the instructions that read and write memory take a memory's name
-;; first, and then offset= and align=
-(func (in-scratch [at i32]) -> i32
-  (i32.store scratch at 77)
-  (i32.store scratch offset=4 align=2 at 9)
-  (set! (i32.load scratch offset=8 at) 10)
-  (i64.store32 scratch offset=12 at 11)
-  (f64.store scratch offset=16 at 0.5)
-  (+ (i32.load scratch at)
-     (i32.load8_u scratch offset=1 at)
-     (i32.load16_s scratch align=1 at)
-     (i32 (i64.load32_u scratch offset=12 at))
-     (i32 (f64.load scratch offset=16 at))
-     (i32.load ((@ i32) at))))
+;; the instructions that read and write memory go to the memory that
+;; a place is in, with offset= and align=
+(func (in-scratch [at (@ i32 scratch)]) -> i32
+  (i32.store at 77)
+  (i32.store offset=4 align=2 at 9)
+  (set! (i32.load offset=8 at) 10)
+  (i64.store32 offset=12 at 11)
+  (f64.store offset=16 ((@ f64 scratch) (i32 at)) 0.5)
+  (+ (i32.load at)
+     (i32.load8_u offset=1 ((@ u8 scratch) (i32 at)))
+     (i32.load16_s align=1 ((@ i16 scratch) (i32 at)))
+     (i32 (i64.load32_u offset=12 at))
+     (i32 (f64.load offset=16 ((@ f64 scratch) (i32 at))))
+     (i32.load ((@ i32) (i32 at)))))
 
 ;; the atomics and the vectors go there too
-(func (in-scratch-more [at i32]) -> f32
-  (v128.store scratch 512 (f32x4 1.0 2.0 3.0 4.0))
-  (v128.store scratch offset=16 512 (f32x4 5.0))
-  (+ (f32 (i32.atomic.rmw.add scratch offset=4 at 1))
-     (f32 (i32.atomic.load scratch at))
-     (f32x4.extract_lane 0 (v128.load scratch 512))
-     (f32x4.extract_lane 1 (f32x4.load scratch offset=16 512))
-     (f32x4.extract_lane 1 (v128.load32_lane scratch offset=8 1
-                                             512 (f32x4 0.0)))
-     (f32x4.extract_lane 2 (v128.load32_splat scratch 512))))
+(func (in-scratch-more [at (@ i32 scratch)]) -> f32
+  (v128.store ((@ v128 scratch) 512) (f32x4 1.0 2.0 3.0 4.0))
+  (v128.store offset=16 ((@ v128 scratch) 512) (f32x4 5.0))
+  (+ (f32 (i32.atomic.rmw.add offset=4 at 1))
+     (f32 (i32.atomic.load at))
+     (f32x4.extract_lane 0 (v128.load ((@ v128 scratch) 512)))
+     (f32x4.extract_lane 1 (f32x4.load offset=16 ((@ f32x4 scratch) 512)))
+     (f32x4.extract_lane 1 (v128.load32_lane offset=8 1
+                                             ((@ f32 scratch) 512)
+                                             (f32x4 0.0)))
+     (f32x4.extract_lane 2 (v128.load32_splat ((@ f32 scratch) 512)))))
 
 (func (keep-lane! [v v128])
-  (v128.store32_lane scratch offset=4 2 600 v)
-  (i32.atomic.store scratch 604 1))
+  (v128.store32_lane offset=4 2 ((@ i32 scratch) 600) v)
+  (i32.atomic.store ((@ i32 scratch) 604) 1))
 
 ;; its size, in pages, which grows as far as it said
 (func (sizes) -> i32
-  (memory.fill scratch 100 7 8)
+  (memory.fill ((@ u8 scratch) 100) 7 8)
   (+ (memory.size scratch)
      (memory.grow scratch 2)
      (memory.size)
      (memory.grow 0)))
 
-;; from one memory to another: 0 is the module's own
+;; from one memory to another: each place says its own
 (func (copies)
-  (memory.copy scratch 0 2000 (i32 near) 16)
-  (memory.copy 0 scratch (i32 near) 2000 16)
-  (memory.copy scratch scratch 0 64 8)
+  (memory.copy ((@ u8 scratch) 2000) near 16)
+  (memory.copy near ((@ u8 scratch) 2000) 16)
+  (memory.copy ((@ u8 scratch) 0) ((@ u8 scratch) 64) 8)
   (memory.copy near put-here 16)
   (memory.fill near 0 16)
-  (memory.init scratch tens 3000 4 8))
+  (memory.init tens ((@ i32 scratch) 3000) 4 8))
 
 ;; a memory whose addresses are i64 takes them as such, and says its
-;; size as one
-(func (in-far [at i64]) -> i64
-  (i64.store far at #x1122334455667788)
-  (i32.store8 far offset=9 at 1)
-  (memory.fill far 70000 9 4)
+;; size as one: a place there is an i64
+(func (in-far [at (@ i64 far)]) -> i64
+  (i64.store at #x1122334455667788)
+  (i32.store8 offset=9 ((@ u8 far) (i64 at)) 1)
+  (memory.fill ((@ u8 far) 70000) 9 4)
   ;; between it and the others, so many bytes as an i32 says; between
   ;; two of its kind, as an i64 does
-  (memory.copy scratch far 4000 at 8)
-  (memory.copy far 0 80000 (i32 near) 16)
-  (memory.copy far far 0 at 8)
-  (memory.init far tens 90000 0 16)
-  (+ (i64.load far at)
-     (i64 (i32.load8_u far offset=7 at))
+  (memory.copy ((@ u8 scratch) 4000) at 8)
+  (memory.copy ((@ u8 far) 80000) near 16)
+  (memory.copy ((@ u8 far) 0) at 8)
+  (memory.init tens ((@ i32 far) 90000) 0 16)
+  (+ (i64.load at)
+     (i64 (i32.load8_u offset=7 ((@ u8 far) (i64 at))))
      (memory.size far)
      (memory.grow far 1)
-     (i64 (f32x4.extract_lane 0 (v128.load far at)))
-     (i64 (i32.atomic.rmw.sub far at 1))))
+     (i64 (f32x4.extract_lane 0 (v128.load ((@ v128 far) (i64 at)))))
+     (i64 (i32.atomic.rmw.sub ((@ i32 far) (i64 at)) 1))))
 
 ;; a variable that has a memory's name is the variable
 (func (shadowed [scratch (@ i32)]) -> i32
@@ -109,9 +110,9 @@
 ;; another library's memory and data
 (func (from-rooms) -> i32
   (fill-attic! 3)
-  (i32.store attic 8 1)
-  (memory.init attic greeting-bytes 16 0 (size-of greeting-bytes))
-  (+ (attic-word 0) (i32.load8_u attic 16)))
+  (i32.store ((@ i32 attic) 8) 1)
+  (memory.init greeting-bytes ((@ u8 attic) 16) 0 (size-of greeting-bytes))
+  (+ (attic-word 0) (i32.load8_u ((@ u8 attic) 16))))
 
 (expose "put-values" put-values)
 (expose "let-go" let-go)

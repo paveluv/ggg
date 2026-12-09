@@ -125,7 +125,7 @@ const WAITS = `(shader-memory far i32)
     (shader-memory rules i32 16 uniform)
     (shader-memory limits i32)
     (shader-func (wait) "workgroupBarrier")
-    (shader-func (word [at i32]) -> i32 "workgroupUniformLoad")`;
+    (shader-func (word [at (@ i32)]) -> i32 "workgroupUniformLoad")`;
 // and of an index
 const INDEXED = `(shader-memory far)
     (shader-memory rules (uniform 16))
@@ -292,14 +292,32 @@ const cases = [
   ['a wait is of a shader that computes', 'of a shader that computes',
    `(shader-func (wait) "workgroupBarrier")
     (func (shade) -> f32 (wait) 0.5)${stages}`],
-  ['a GPU\'s function of a memory takes its name first', null,
+  ['a GPU\'s function of a word takes its place, and of a memory its name',
+   null,
    `(shader-memory marks i32)
-    (shader-func (most [at i32] [x i32]) -> i32 "atomicMax")
+    (shader-func (most [at (@ i32)] [x i32]) -> i32 "atomicMax")
     (shader-func (words) -> i32 "arrayLength")
     (func (cell [x i32] [y i32])
-      (drop (most marks 0 (+ x (words marks)))))
-    (shader counted cell)`, 'atomicMax(&m0[u32('],
-  ['and is refused without one', 'goes to a memory, whose name',
+      (drop (most (+ marks y) (+ x (words marks)))))
+    (shader counted cell)`, 'atomicMax(&m0[u32(p1)], '],
+  ['and the place is of what the function says', 'wants (@ i32), has (@ f32)',
+   `(shader-memory floats f32)
+    (shader-func (most [at (@ i32)] [x i32]) -> i32 "atomicMax")
+    (func (cell [x i32] [y i32]) (drop (most (+ floats y) x)))
+    (shader counted cell)`],
+  ['and in a shader\'s memory', 'wants (@ i32), has (@ i32 near)',
+   `(memory near 1)
+    (shader-func (most [at (@ i32)] [x i32]) -> i32 "atomicMax")
+    (func (cell [x i32] [y i32]) (drop (most ((@ i32 near) 8) x)))
+    (shader counted cell)`],
+  ['a memory\'s name and an address are not taken for it',
+   'takes 2, and is given more',
+   `(shader-memory marks i32)
+    (shader-func (most [at (@ i32)] [x i32]) -> i32 "atomicMax")
+    (func (cell [x i32] [y i32]) (drop (most marks 0 x)))
+    (shader counted cell)`],
+  ['and one that says no place is refused where it is written',
+   'goes to a memory, which its first operand says',
    `(shader-func (most [at i32] [x i32]) -> i32 "atomicMax")
     (func (cell [x i32] [y i32]) (drop (most 0 x)))
     (shader counted cell)`],
@@ -482,7 +500,7 @@ const cases = [
         (when (> (i32.load limits) 3) (wait))
         (set! n 3)
         (for (i 0 n) (wait))
-        (for (i 0 (word shared 0)) (wait))
+        (for (i 0 (word shared)) (wait))
         (i32.store far (+ n (i32.load shared)))))
     (shader counted cell)`, 'workgroupBarrier();'],
   // ---- vectors of whole numbers, and a case by a table

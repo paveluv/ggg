@@ -672,6 +672,70 @@ On the branch `places`, each step a commit that the suite passes.
     words. The console is 224 more, 338,768: these, and 17 for its
     data being 18 pieces where it was 17, by where the words fell.
     The other seven modules are what they were, to the byte.
+  - **Three forms that the second half waited on** (2026-12-08),
+    each in both compilers unless said, with parts of
+    `tests/mistakes.schwa` (344 now):
+    - **A place in a memory of 64-bit addresses**, `(@ i32 far)` of
+      a `(memory far i64 1)`, which was refused. It is an i64:
+      `((@ i32 far) a)` is made of one, `(i64 p)` is its address and
+      `(i32 p)` is refused, an i32 or an i64 moves it (an i32 is
+      widened before it is multiplied), `(- p q)` is an i64, and a
+      load, a store, a field and `place-of` go there. No memory keeps
+      one: a place of such a place and a field that is one are
+      refused, a place in memory being four bytes.
+    - **A run of bytes in whatever memory.** `(memory.fill p byte
+      n)`, `(memory.copy to from n)` and `(memory.init data p from
+      n)` take a place of anything, and go to the memory that it is
+      in; a copy's two places may be in two. What is counted is an
+      i64 where every memory of the instruction has 64-bit addresses.
+      The forms that named a memory first, `(memory.fill scratch at
+      byte n)`, `(memory.copy to from at-to at-from n)` and
+      `(memory.init scratch data to from n)`, are refused: nothing
+      but the tests wrote them. An operand of several values is no
+      run's place, to any code.
+    - **A GPU's function of a word takes its place**,
+      `(shader-atomic-max (+ tally i) x)` and `(shader-group-load
+      shared)`, where it took a memory's name and an address in
+      bytes. Its parameter says `(@ i32)`, and for a GPU's function
+      that is a place of an i32 in whichever of a shader's memories:
+      the place says the memory and is its word's number, of which
+      nothing is made, `atomicMax(&m0[u32(p0)], ...)`. One of a
+      memory whole, `(shader-words tally)`, names it. This is the
+      compiler in schwa's alone, as a shader is.
+    - **Found on the way.** A module's variable that is a place in
+      another memory, `(var spot (@ i32 scratch) ((@ i32 scratch)
+      96))`, was refused by the compiler that Chez runs and taken
+      by the other: both take it. And a number where a place in a
+      memory of WebAssembly's is wanted was told to make the place
+      "of the memory's name", which is a shader's memory's way: it
+      is told the cast.
+    - **What they cost.** The compiler is 298,116 bytes, 24 more
+      than the 298,092 before them. A step at a time, as each was
+      measured: the place of 64 bits 346; runs by places 225, and
+      then 750 less for the forms that named a memory; a GPU's
+      function of a place 185; the number that is told the cast 18.
+      By function, of the whole: new are `at-word` 57, which says
+      whether a place is an i64, `at-kept` 59, `wide-by` 40 and
+      `run-at` 218; more are `ex-run` 181, `ex-call-of` 143, `at-op`
+      50, `as-address` 28, `as-place` 23, `lit-instr` 18,
+      `not-for-at` 17, `ex-form` 13, and thirteen others by 30
+      between them, which ask a place's word or name a variable
+      whose number went up; less are `ex-memory-instr` 92,
+      `ex-args-after` 86, `ex-memory-init` 44, `at-in-named` 28,
+      `konst-node` 15, the SPIR-V writer's `own-called` 6 and
+      `ex-memory` 5; gone are `ex-memory-copy` 304, `run-place` 150
+      and `copied-memory` 140. That is 7 more of code; with 17 of
+      what it says, 5 of a variable, which keeps a run's memory, 1
+      of a function's being one more, and 6 less of names.
+    - The console is 49 more, 338,817: these 24, and 25 of its own.
+      Its data is 19 pieces where it was 18, by where the words
+      fell, which is 16 in what fills its memory; it has no SPIR-V
+      writer to be 6 less; the calls that it checks for attention
+      are 3 more; variables whose numbers passed 127 are 4, and a
+      function's size 1; and its data grew by 5 less. The other
+      seven modules are what they were, to the byte, and so are
+      `tests/compile/memories.schwa` and `lent`, written with the
+      new forms.
   - **What is left of the ring** is its second half, where the loose
     way goes and no form as it was is left (16). It waits on:
     - **the flock.** `apps/boids.schwa`, its model and
@@ -679,19 +743,10 @@ On the branch `places`, each step a commit that the suite passes.
       the only code outside the tests with a memory named first and
       an index. While they build, both compilers keep the loose way
       and the old forms.
-    - **a place in a memory of 64-bit addresses**, which is refused:
-      such a memory is read by its name alone, `(i32.load far at)`,
-      in `tests/compile/memories.schwa`, `tests/units.schwa` and
-      `tests/meta.ss`.
-    - **a run of bytes in another memory**: `memory.copy` and
-      `memory.fill` take a place in the module's own, and name
-      another memory first.
-    - **a GPU's function of a memory**, `atomicMax` and
-      `workgroupUniformLoad`, which takes the memory's name and an
-      address in bytes: `(shader-group-load shared 0)`.
     - what tests the old forms themselves until then: the indexes
       of `tests/gpu.schwa`, with three memories that say nothing,
-      the cases of an index in `tests/shade.mjs`, and the seven
+      the cases of an index in `tests/shade.mjs`, the loads that
+      name a memory in `tests/given.schwa` and `lent`, and the seven
       parts of `tests/mistakes.schwa` whose names begin "loose: ";
       and a session's forms and the libraries of `tests/meta.ss`,
       which have no word for strict.
@@ -1074,7 +1129,8 @@ C writes `*p`, and the mark is Pascal's (yours, of 2026-12-06): it was
 `(held p)` is no form now.
 
 **The instructions on a run of bytes** (`memory.fill`, `memory.copy`)
-take a place of anything, and count bytes, as they do: 103 uses.
+take a place of anything, and count bytes, as they do: 103 uses. The
+place says the memory, and a copy's two places may be in two.
 
 Raw loads and stores are 1,144 in the tree, half of them in the
 compiler and a third in the tests. Most are of words in a row, and
@@ -1773,7 +1829,10 @@ compilers, with a part of `tests/mistakes.schwa` that says so:
 One is gone already: `address-of`, which is `place-of` since
 2026-12-07, with no ring to wait for. The tree was written over in
 the same commit, and both compilers say that the old word is not
-defined.
+defined. And so, since 2026-12-08, are the fill, the copy and the
+data put in memory that named a memory first, `(memory.copy to from
+at-to at-from n)`, and a GPU's function that took a memory's name and
+an address: nothing but the tests wrote them.
 
 Each ring is one commit or a few, made when you say. The demos that
 the site serves are built again when you ask for them.

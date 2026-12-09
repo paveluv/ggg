@@ -341,8 +341,11 @@ place holds, C's `*p`: read by the instruction that its type says.
 (^ p) (set! (^ p) x)                 ; what a place holds, by its type
 (place-of (shot.x p))                ; an (@ f32): where the field is,
                                      ; in the memory that p is in
-(memory.copy p q n) (memory.fill p 0 n)   ; places of anything; n bytes
+(memory.copy p q n) (memory.fill p 0 n)   ; places of anything; n bytes,
+                                     ; each place in its own memory
 (memory.init kept p 0 n)             ; data kept aside, put at a place
+((@ u8 far) a) (i64 p) (+ p n)       ; in a (memory far i64 1) a place
+                                     ; is an i64; an i32 or i64 moves it
 (v128.load32_lane 0 p v)             ; a lane, at a place of what it is
 (mem-new who shot) (mem-new who shot 64)  ; memory for one, or for 64
 
@@ -729,7 +732,7 @@ to by every cell of a group: not inside an `if`, a loop or after a
 `return` that depends on the cell's place, on a value a stage is
 given, or on a memory the shader writes. The compiler refuses one
 that isn't, by name. What a `uniform` memory, a buffer that is only
-read, or `(shader-group-load m at)` gives is the same for every cell,
+read, or `(shader-group-load p)` gives is the same for every cell,
 and may decide.
 
 **The GPU's own**, by `shader-func`; `ggg/shader.schwa` declares all
@@ -740,8 +743,10 @@ of them as `shader-` names, and a module may declare its own:
 (shader-func (gpu-unit [v v128]) -> v128 "normalize")   ; any lanes
 (shader-func (facing) -> i32 "front_facing")            ; a stage's value
 (shader-func (give-up) "discard")
-(shader-atomic-max tally at x)        ; a memory's name first
-(shader-words cells)                  ; how many words it is
+(shader-func (most [at (@ i32)] [x i32]) -> i32 "atomicMax")
+(shader-atomic-max (+ tally i) x)     ; a word's place, in whichever
+                                      ; of a shader's memories
+(shader-words cells)                  ; a memory's name: how many words
 ```
 
 What a GPU must be asked for is refused by the host, by name, where

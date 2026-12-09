@@ -530,6 +530,35 @@
 (buffer room u8 64)
 (func (f)
   (memory.copy room 0 8))
+;;; bytes filled in a memory that is named
+(memory scratch 1)
+(func (f) (memory.fill scratch 100 7 8))
+;;; bytes copied between memories that are named
+(memory scratch 1)
+(buffer near u8 16)
+(func (f) (memory.copy scratch 0 2000 (i32 near) 16))
+;;; data kept aside is put in a memory that is named
+(memory scratch 1)
+(data-aside tens i32 10 20 30 40)
+(func (f) (memory.init scratch tens 3000 4 8))
+;;; how many bytes of a memory of 64-bit addresses, as an i32
+(memory far i64 1)
+(func (f [n i32]) (memory.fill ((@ u8 far) 0) 5 n))
+;;; bytes filled and copied in other memories, each place in its own, are taken
+(memory scratch 1)
+(memory far i64 1)
+(memory other i64 1)
+(buffer room u8 64)
+(data-aside tens i32 10 20 30 40)
+(func (f [a i64] [n i32])
+  (memory.fill ((@ u8 scratch) 32) 9 n)
+  (memory.fill ((@ u8 far) a) 5 (i64 n))
+  (memory.copy ((@ u8 scratch) 100) room 16)
+  (memory.copy (+ room 16) ((@ i32 scratch) 32) n)
+  (memory.copy ((@ u8 far) 200) (+ room 2) 8)
+  (memory.copy ((@ u8 other) 8) ((@ u8 far) a) (i64 n))
+  (memory.init tens ((@ u8 scratch) 300) 0 8)
+  (memory.init tens ((@ i32 far) 300) 4 4))
 ;;; loose: bytes copied by code that is not strict, to a number and to a place
 (layout shot [on i32] [x f32])
 (buffer room 64)
@@ -915,6 +944,42 @@
        (- (place-of (bird.kind (+ flock i))) ((@ i32 flock) flock))
        (- (+ tag 1) tag)
        (^ (place-of (i32.load offset=4 ((@ i32 scratch) p)))))))
+;;; the address of a place in a memory of 64-bit addresses is no i32
+(memory far i64 1)
+(func (f [p (@ i32 far)]) -> i32 (i32 p))
+;;; and the place is made of no i32
+(memory far i64 1)
+(func (f [a i32]) -> i32 (^ ((@ i32 far) a)))
+;;; no memory keeps such a place: no place is of one
+(memory far i64 1)
+(func (f [p (@ (@ i32 far))]) -> i32 0)
+;;; and no field is one
+(memory far i64 1)
+(layout link [next (@ i32 far)] [value i32])
+;;; what is done to places in a memory of 64-bit addresses is taken
+(memory far i64 1)
+(layout bird [at f32] [kind i32] [tag u8])
+(alias far-word (@ i32 far))
+(var spot far-word ((@ i32 far) 96))
+(func (g [p far-word] [n i64]) -> far-word (+ n p))
+(func (f [a i64] [i i32]) -> i64
+  (let ([p ((@ i32 far) a)]
+        [b ((@ bird far) (i64 p))])
+    (set! (^ (+ p i)) 1)
+    (set! spot (- (g spot 2) 1))
+    (set! (bird.tag (+ b 1)) 7)
+    (+ (- (+ p i) p) (i64 spot) (if (< p spot) (i64 1) (i64 0))
+       (i64 (bird.kind (- b i))) (i64 (place-of (bird.kind b)))
+       (i64 (place-of (i32.load offset=8 p))))))
+;;; a variable that is a place in another memory begins as no number
+(memory scratch 1)
+(var spot (@ i32 scratch) 96)
+;;; and as a place there it is taken
+(memory scratch 1)
+(var spot (@ i32 scratch) ((@ i32 scratch) 96))
+(func (f) -> i32
+  (set! spot (+ spot 1))
+  (^ spot))
 ;;; the size of what a field can be is taken
 (alias a-word i32)
 (layout shot [on i32] [x f32])

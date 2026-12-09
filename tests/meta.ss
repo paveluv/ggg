@@ -1147,8 +1147,17 @@
   '(memory.size far))
 (check-memory "a variable of a memory's name is the variable" "takes 1" 'i32
   '(let ([scratch 8]) (i32.load scratch at)))
-(check-memory "a copy names two memories or none" "not a memory" #f
-  '(memory.copy scratch plain 0 0 4))
+(check-memory "a place in a wide memory is an i64" #f 'i32
+  '(i32.load ((@ i32 far) wide)))
+(check-memory "which an i32 moves, and an i64" #f 'i32
+  '(+ (i32.load (+ ((@ i32 far) wide) at))
+      (i32.load (+ ((@ i32 far) wide) wide))))
+(check-memory "and its address is one" "(i64 x) is its address" 'i32
+  '(i32 ((@ i32 far) wide)))
+(check-memory "a copy is from a place to a place, each in its memory" #f #f
+  '(memory.copy ((@ u8 far) wide) ((@ u8 scratch) at) 4))
+(check-memory "and names no memory" "takes 3, and is given more" #f
+  '(memory.copy scratch far 0 0 4))
 (check-user "a memory's pages are numbers" "it is (memory" '((ggg math))
   '(memory odd i64))
 

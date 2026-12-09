@@ -94,18 +94,13 @@ Where, as of 2026-12-05:
   for a memory that is named (6, of the sand's `rules`). With a place
   it is one pattern, a field taking a place in any memory; and a
   macro still, a function's parameter having to say which memory.
-- `ggg/shader.schwa:279`, `shader-atomic-max`, with `-min` and
-  `shader-group-load` after it: a GPU's own function of a word in a
-  memory. It is declared with an address, `[at i32]`, and called with
-  a memory's name and then the address in bytes, `(shader-group-load
-  shared 0)`: no parameter can say a place in whatever memory. They
-  are called twice, in `tests/gpu.schwa`, and in three cases of
-  `tests/shade.mjs`. It is the one call that names a memory first
-  where every read and write is by a place (PLACES.md, "Of the tenth
-  ring").
 
-No other. The flock reads a bird of `flock` 20 times and writes one
-of `next` 8 times, and nothing does both to either
+No other. A GPU's own function of a word, `shader-atomic-max`, was
+one until 2026-12-08: it takes a place in whichever of a shader's
+memories, as an instruction does, by a rule of the GPU's functions
+alone (PLACES.md, "Of the tenth ring"). The flock reads a bird of
+`flock` 20 times and writes one of `next` 8 times, and nothing does
+both to either
 (`apps/boids.schwa`); the sand has one memory of cells; and the
 module's own memory is the only one of WebAssembly's outside the
 tests, Safari having no other. Where to look for the next:

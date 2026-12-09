@@ -225,8 +225,9 @@ it, and `tests/portable.sh` keeps them out of the demos.
 ### Multiple memories (`multiMemory`)
 
 - **Written as:** `(memory name pages most)`, or `(host-memory name
-  pages most "module" "field")` for one that the host gives, and the
-  memory's name first in an instruction that reads or writes memory.
+  pages most "module" "field")` for one that the host gives. A
+  place's type says the memory, `(@ i32 name)`, and what goes to a
+  place goes there; `memory.copy` takes two places, each in its own.
 - **To know:** what a host gives comes before what a module makes, and
   the module's own memory is the first: so a module with a memory of
   the host's is given its own by the host as well.

@@ -807,7 +807,7 @@
       (write-parts call "&m" (int k))
       (unless (bit-and flags own-length)
         (write-parts call "[u32(" (str ((@ str) (i32.load ((@ i32) args))))
-                     ") >> 2u]")))
+                     ")]")))
     (for (j (if (and m (= (bit-and flags own-length) 0)) 1 0) (fn.params f))
       (when (or j m) (text-str! call ", "))
       (text-str! call

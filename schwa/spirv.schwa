@@ -1874,11 +1874,10 @@
       ;; and the less of one and a number, at once
       [(str=? field "arrayLength")
        (cast (int-type) (r2 sp-array-length (uint-type) (memory-id m k) 0))]
-      [(str=? field "workgroupUniformLoad") (word m k (address-word a))]
+      [(str=? field "workgroupUniformLoad") (word m k a)]
       [(named field "atomicMax" "atomicMin")
        (r4 (if (str=? field "atomicMax") sp-atomic-u-max sp-atomic-u-min)
-           (int-type) (word-at m k (address-word a)) (shared-by m) (int-of 0)
-           b)]
+           (int-type) (word-at m k a) (shared-by m) (int-of 0) b)]
       ;; the cells of a group wait for each other: for what they share
       ;; among themselves, and for the buffers
       [(named field "workgroupBarrier" "storageBarrier")

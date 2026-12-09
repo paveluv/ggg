@@ -14,8 +14,8 @@
 (memory cellar 2 4)
 
 (func (attic-word [at i32]) -> i32
-  (+ (i32.load attic at) (i32.load8_u cellar at)))
+  (+ (i32.load ((@ i32 attic) at)) (i32.load8_u ((@ u8 cellar) at))))
 
 (func (fill-attic! [byte i32])
-  (memory.fill attic 0 byte 64)
-  (memory.init cellar greeting-bytes 0 0 5))
+  (memory.fill ((@ u8 attic) 0) byte 64)
+  (memory.init greeting-bytes ((@ u8 cellar) 0) 0 5))

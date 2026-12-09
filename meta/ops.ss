@@ -550,11 +550,13 @@
                     and which is compared with another of its type: ~a"
                    who (type-label t)
                    ;; a shader's memory has no addresses
-                   (if (and (place-memory t)
-                            (hashtable-ref *shader-memories* (place-memory t)
-                                           #f))
-                       "(- p q) is how many apart two are"
-                       "(i32 x) is its address"))))
+                   (cond
+                     [(and (place-memory t)
+                           (hashtable-ref *shader-memories* (place-memory t)
+                                          #f))
+                      "(- p q) is how many apart two are"]
+                     [(eq? (place-word t) 'i64) "(i64 x) is its address"]
+                     [else "(i32 x) is its address"]))))
 
 ;; Whether a node is a whole number that a place is moved by.
 (define (moves? n) (or (lit? n) (eq? (node-type n) 'i32)))
@@ -571,6 +573,14 @@
      (shift 'shl bitwise-arithmetic-shift-left 'shl n
             (whole (- (integer-length size) 1)))]
     [else (binary '* * 'mul 'mul #f n (whole size))]))
+
+;; So many things as a place of type t is moved by: an i64 in a
+;; memory of 64-bit addresses, where an i32 that is worked out is made
+;; one.
+(define (wide-by n t)
+  (if (and (eq? (place-word t) 'i64) (eq? (node-type n) 'i32))
+      (make-node `(i64.extend_i32_s ,(node-wat n)) 'i64)
+      n))
 
 ;; How big the thing is that a place is of, for what steps by it. A
 ;; place of a family is of one of its kinds: where one of those is
@@ -599,7 +609,9 @@
   (let ([t (node-type (find place-node? nodes))]
         [a (car nodes)])
     (case who
-      [(i32)
+      [(i32 i64)
+       ;; an address is of the memory's width
+       (unless (eq? who (place-word t)) (not-for-place who t))
        ;; a shader's memory has no addresses to say
        (when (and (place-memory t)
                   (hashtable-ref *shader-memories* (place-memory t) #f))
@@ -617,16 +629,19 @@
             (when (maybe-node? a) (not-for-place who at))
             (when (maybe-node? b) (not-for-place who bt))
             (cond
-              [(and (place? at) (moves? b))
-               (let* ([by (things-bytes b (step-of who at))]
+              [(and (place? at) (or (moves? b) (eq? bt (place-word at))))
+               (let* ([by (things-bytes (wide-by b at) (step-of who at))]
                       [from (as-address a)]
                       [to (if (eq? who '+) (add2 from by) (sub2 from by))])
                  (when (and (lit? from) (lit? to))
                    (within-held! who (lit-value from) (lit-value to) at))
                  (as-place to at))]
-              [(and (eq? who '+) (moves? a) (place? bt))
+              [(and (eq? who '+) (place? bt)
+                    (or (moves? a) (eq? at (place-word bt))))
                (let* ([from (as-address b)]
-                      [to (add2 (things-bytes a (step-of who bt)) from)])
+                      [to (add2 (things-bytes (wide-by a bt)
+                                              (step-of who bt))
+                                from)])
                  (when (and (lit? from) (lit? to))
                    (within-held! who (lit-value from) (lit-value to) bt))
                  (as-place to bt))]

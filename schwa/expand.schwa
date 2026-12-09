@@ -40,7 +40,7 @@
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
           form-type
           label type-of-name konst-instr attention-word
-          attend-entry! at-thing data-place const-typed
+          attend-entry! at-thing at-kept data-place const-typed
           report-places! places-reported applied-form?
           only-written-out? wants))
 
@@ -230,13 +230,14 @@
        ;; a place is an address, which a number is, unless the code is
        ;; strict
        [(at-type? t)
-        (when (at-memdef t)
-          (oops (string-of
-                 "a number written out is no place in "
-                 (str (atom-str (sure c-atoms)
-                                (def.atom (sure (at-memdef t)))))
-                 ": a place there is made of the memory's name")))
-        (when (and (strict?) (not (none? n)))
+        (when-some (m (at-memdef t))
+          (when (memdef.gpu m)
+            (oops (string-of
+                   "a number written out is no place in "
+                   (str (atom-str (sure c-atoms) (def.atom m)))
+                   ": a place there is made of the memory's name"))))
+        ;; nor is it one in another memory, to any code
+        (when (or (at-memdef t) (and (strict?) (not (none? n))))
           (oops (string-of "a number written out is no place: ("
                            (str (type-name t)) " n) is the place that n "
                            "is")))
@@ -1493,10 +1494,12 @@
                        "which a number moves, by + and -, and which is "
                        "compared with another of its type: "
                        ;; a shader's memory has no addresses
-                       (str (if (and (at-memdef t)
-                                     (memdef.gpu (sure (at-memdef t))))
-                                "(- p q) is how many apart two are"
-                                "(i32 x) is its address"))))))
+                       (str (cond
+                              [(and (at-memdef t)
+                                    (memdef.gpu (sure (at-memdef t))))
+                               "(- p q) is how many apart two are"]
+                              [(= (at-word t) t-i64) "(i64 x) is its address"]
+                              [else "(i32 x) is its address"]))))))
 
 ;; Returns a node as the truth that a test takes it for: a place that
 ;; may be none is true if it is one. One that can't be is no test to
@@ -1554,7 +1557,7 @@
          (oops (string-of (str who) " takes " (str (reads-says op))
                           ", and is given " (str (type-name t)))))
        (holds-there! who at)
-       (retyped at t-i32)]
+       (retyped at (at-word t))]
       [(and (strict?) (= m none) (or (lit? at) (= t t-i32)))
        (oops (string-of (str who) " takes " (str (reads-says op))
                         ", and is given " (str (type-name t))))]
@@ -1635,7 +1638,7 @@
       [(at-type? t)
        (when (and (strict?) (at-maybe? t)) (not-for-at who t))
        (holds-there! who at)
-       (co (retyped at t-i32) t-i32 who)]
+       (co (retyped at (at-word t)) (at-word t) who)]
       [else (co at t-i32 who)])))
 
 ;; Returns the type of what a place of a word holds, and the
@@ -1684,7 +1687,7 @@
                [(and m (memdef.gpu (sure m))) (at-address at none "^")]
                [else
                 (holds-there! "held" at)
-                (co (retyped at t-i32) t-i32 "^")])])
+                (co (retyped at (at-word t)) (at-word t) "^")])])
       (cond
         [value
          (let ([v (ex value vars type)]
@@ -1712,20 +1715,26 @@
 ;; Returns a place's node as its address: of a place that is known as
 ;; the module is built, the number, which has no sign.
 (func (as-address [n (@ node)]) -> (@ node)
-  (if (and (node.first n) (= (node.first n) (node.last n))
-           (= (instr.op (sure (node.first n))) op-i32.const)
-           ;; a parameter's, which is not known: the body may set it;
-           ;; nor is what a call left (stays!)
-           (= (instr.other (sure (node.first n))) 0)
-           (= (instr.count (sure (node.first n))) 0))
-      (node-whole (bit-and (instr.a (sure (node.first n))) #xffffffff))
-      (retyped n t-i32)))
+  (let ([wide (= (at-word (node.type n)) t-i64)])
+    (when-some (i (node.first n))
+      (when (and (= (node.last n) i)
+                 (= (instr.op i) (if wide op-i64.const op-i32.const))
+                 ;; a parameter's, which is not known: the body may set
+                 ;; it; nor is what a call left (stays!)
+                 (= (instr.other i) 0)
+                 (= (instr.count i) 0))
+        (return (node-whole (if wide
+                                (instr.a i)
+                                (bit-and (instr.a i) #xffffffff))))))
+    (retyped n (if wide t-i64 t-i32))))
 
 ;; Returns a node that is an address as a place of type t: a number
 ;; that is known is the one instruction that leaves it.
 (func (as-place [n (@ node)] [t i32]) -> (@ node)
   (if (lit? n)
-      (node-of t (instr-with op-i32.const (i64 (i32 (node.value n)))))
+      (node-of t (if (= (at-word t) t-i64)
+                     (instr-with op-i64.const (node.value n))
+                     (instr-with op-i32.const (i64 (i32 (node.value n))))))
       (retyped n t)))
 
 ;; What a buffer or data that says what it holds is called in a
@@ -1802,6 +1811,14 @@
      (binary w-shl n (node-whole (i64 (i32.ctz size))))]
     [else (binary w-* n (node-whole (i64 size)))]))
 
+;; So many things as a place of type t is moved by: an i64 in a
+;; memory of 64-bit addresses, where an i32 that is worked out is made
+;; one.
+(func (wide-by [n (@ node)] [t i32]) -> (@ node)
+  (if (and (= (at-word t) t-i64) (= (node.type n) t-i32))
+      (convert w-i64 n)
+      n))
+
 ;; How big the thing is that a place is of, for what steps by it. A
 ;; place of a family is of one of its kinds: where one of those is
 ;; bigger than the family's own layout, the next is not that far on.
@@ -1832,9 +1849,12 @@
       (when (and (= t 0) (at-type? (node.type (word nodes i))))
         (set! t (node.type (word nodes i)))))
     (case op-word
-      [(w-i32)
+      [(w-i32 w-i64)
        (unless (= count 1)
          (oops (string-of (str who) " takes one")))
+       ;; an address is of the memory's width
+       (unless (= (= op-word w-i64) (= (at-word t) t-i64))
+         (not-for-at who t))
        ;; a shader's memory has no addresses to say
        (when (and (at-memdef t) (memdef.gpu (sure (at-memdef t))))
          (oops (string-of
@@ -1855,8 +1875,10 @@
              (not-for-at who bt))
            (set! a
                  (cond
-                   [(and (at-type? at) (moves-nth? b))
-                    (let ([by (things-bytes b (step-of who at))]
+                   [(and (at-type? at)
+                         (or (moves-nth? b) (= bt (at-word at))))
+                    (let ([by (things-bytes (wide-by b at)
+                                            (step-of who at))]
                           [from (as-address a)]
                           [to (if (= op-word w-+)
                                   (add2 from by)
@@ -1865,9 +1887,12 @@
                         (within-held! who (node.value from) (node.value to)
                                       at))
                       (as-place to at))]
-                   [(and (= op-word w-+) (moves-nth? a) (at-type? bt))
+                   [(and (= op-word w-+) (at-type? bt)
+                         (or (moves-nth? a) (= at (at-word bt))))
                     (let ([from (as-address b)]
-                          [to (add2 (things-bytes a (step-of who bt)) from)])
+                          [to (add2 (things-bytes (wide-by a bt)
+                                                  (step-of who bt))
+                                    from)])
                       (when (and (lit? from) (lit? to))
                         (within-held! who (node.value from) (node.value to)
                                       bt))
@@ -1927,7 +1952,8 @@
   (unless (= (form-length args) 1)
     (oops (string-of (str (type-name t)) " takes one: the address, or the "
                      "place, that it is the place of")))
-  (let ([n (ex (form-car args) vars t-i32)]
+  (let ([word (at-word t)]
+        [n (ex (form-car args) vars word)]
         [nt (node.type n)]
         [m (at-memdef t)])
     (cond
@@ -1965,9 +1991,9 @@
       ;; may be said: an address or a place has none to say, and a
       ;; module of many casts would fill the frame's memory with names
       [else
-       (let ([(first last) (tail-row (if (at-type? nt) (retyped n t-i32) n)
-                                     t-i32
-                                     (if (or (at-type? nt) (= nt t-i32))
+       (let ([(first last) (tail-row (if (at-type? nt) (retyped n word) n)
+                                     word
+                                     (if (or (at-type? nt) (= nt word))
                                          ""
                                          (type-name t)))])
          (node-new t first last))])))
@@ -2208,8 +2234,7 @@
   (konst-ready! k)
   (when (= (konst.type k) -1) (return (node-none)))
   (when (and (konst.type k) (strict?))
-    (return (node-of (konst.type k)
-                     (instr-with op-i32.const (konst.value k)))))
+    (return (as-place (node-whole (konst.value k)) (konst.type k))))
   (case (konst.what k)
     [(what-whole) (node-whole (konst.value k))]
     [(what-float)
@@ -2379,28 +2404,31 @@
   (oops (string-of (str who) " takes " (int count) ", and is given "
                    (str (if more "more" "fewer")))))
 
-;; Among the types that an instruction takes, where a run of bytes is:
-;; no type, but what memory.fill and memory.copy take there.
-(const t-run 15)
-
 ;; Where a run of bytes is, for the instructions that fill and copy
-;; them: a place of anything in the module's memory, which is taken as
-;; its address. To strict code a number is no place here either, nor
-;; is a place that may be none.
-(func (run-place [n (@ node)] [who (@ str)]) -> (@ node)
-  (let ([t (node.type n)])
+;; them: a place of anything, which is taken as its address in the
+;; memory that it is in. Returns the instruction that leaves the
+;; address, and run-in is the memory, none of the module's own. To
+;; strict code a number is no place here, nor is a place that may be
+;; none; to other code a number is an address in the module's memory.
+(var run-in (@? memdef) none)
+
+(func (run-at [form (@? form)] [vars (@? binding)] [who (@ str)])
+  -> (@ instr)
+  (let ([n (ex form vars t-i32)]
+        [t (node.type n)])
+    (set! run-in none)
     (cond
-      [(and (at-type? t) (= (at-memdef t) none)
-            (not (and (strict?) (at-maybe? t))))
-       (as-address n)]
-      [(strict?)
-       (oops (string-of (str who) " takes a place in the module's memory, "
-                        "and is given "
+      [(and (at-type? t) (not (and (strict?) (at-maybe? t))))
+       (set! run-in (memory-of none n who 1))
+       (set! n (as-address n))]
+      [(or (strict?) (several? t))
+       (oops (string-of (str who) " takes a place, and is given "
                         (str (if (several? t)
                                  "several values"
                                  (type-name (node.type
                                              (materialize n t-i32)))))))]
-      [else n])))
+      [else (nop)])
+    (co n (address-type run-in) who)))
 
 ;;; A call of a function for any type. What each operand is says what
 ;;; the names in its parameter's type stand for: a word holds the list
@@ -2506,17 +2534,11 @@
         [at 0])
     (while (or ready args)
       (when (= at count) (miscount who count 1))
-      (let ([run (= (word types at) t-run)]
-            [type (if run t-i32 (word types at))]
+      (let ([type (word types at)]
             [n (if-some (ready ready)
                  (then ready)
                  (else (ex (form-car args) vars type)))]
             [nt (node.type n)])
-        ;; where a run of bytes is, a place is its address
-        (when run
-          (set! (word types at) t-i32)
-          (when (or (not (several? nt)) (strict?))
-            (set! n (run-place n who))))
         ;; of a function for any type: the operand says what the names
         ;; in its parameter's type stand for
         (when (and any-binding (not (several? nt)) (any-in? type))
@@ -2685,18 +2707,18 @@
 
 ;;; The module has a memory of its own, which is what an address means
 ;;; where nothing else is said. A library may define others: each is its
-;;; own run of bytes from 0, which no address of another reaches. The
-;;; instructions that read and write memory take such a memory's name
-;;; first:
+;;; own run of bytes from 0, which no address of another reaches. A
+;;; place says which memory it is in, (@ u8 scratch), and what goes to
+;;; a place goes there: a load, a store, memory.fill, and memory.copy,
+;;; whose two places may be in two memories. What is of a memory whole
+;;; names it:
 ;;;
-;;;   (i32.load scratch p)            (i32.store scratch offset=4 p x)
 ;;;   (memory.size scratch)           (memory.grow scratch pages)
-;;;   (memory.fill scratch at byte n)
-;;;   (memory.copy to from at-to at-from n)
 ;;;
-;;; memory.copy names both memories, or neither; 0 there is the module's
-;;; own, as it is in WAT. An address of a memory whose addresses are
-;;; i64 is an i64, and so are its sizes.
+;;; An address of a memory whose addresses are i64 is an i64, and so
+;;; are its sizes. Code that was written before a place said its
+;;; memory names the memory first in a load or a store: (i32.load
+;;; scratch p).
 
 ;; Returns the memory that x names, or 0: a memory's name, unless a
 ;; variable has the name.
@@ -2818,7 +2840,6 @@
     (set! (instr.b i) (i64 (instr-align op)))
     (set! args (take-memargs i (if m (form-cdr args) args)))
     (in-memory! i m)
-    (when count (set! (^ types) (address-type m)))
     (when last (set! args (list-with args last)))
     ;; the address is expanded first, for what it is: an index is the
     ;; bytes that it is of, by an instruction that says so
@@ -2827,7 +2848,8 @@
                   none)])
       (when-some (at at)
         (set! m (memory-of m at (instr-name op) 1))
-        (in-memory! i m))
+        (in-memory! i m)
+        (set! (^ types) (address-type m)))
       (when (and at (nth-type? (node.type (sure at))))
         (set! at (node-of (address-type m)
                           (nth-address (sure at) m none (instr-name op)))))
@@ -2852,82 +2874,57 @@
         (set! (instr.args i) first)))
     (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
 
-;; An instruction on a memory, which names it first and takes addresses
-;; of its type; of the module's own memory it is as the table has it.
+;; memory.size and memory.grow name a memory first, and count its
+;; pages as its addresses are; of the module's own memory each is as
+;; the table has it.
 (func (ex-memory-instr [op i32] [form (@? form)] [vars (@? binding)])
   -> (@ node)
   (let ([m (if (form-cdr form)
                (memory-named (form-car (form-cdr form)) vars)
                none)])
     (when (= m none)
-      (return (if (= op op-memory.fill)
-                  (ex-run op (form-cdr form) t-i32 vars)
-                  (ex-instr op (form-cdr form) vars))))
+      (return (ex-instr op (form-cdr form) vars)))
     (let ([at (address-type m)]
           [i (instr-with op (i64-u (i32 m)))]
-          [types ((@ i32) (mem-alloc c-who 12))]
-          [count 0])
-      (case op
-        [(op-memory.grow)
-         (i32.store types at)
-         (set! count 1)]
-        [(op-memory.fill)
-         (i32.store types at)
-         (i32.store offset=4 types t-i32)
-         (i32.store offset=8 types at)
-         (set! count 3)]
-        [else (nop)])
+          [types ((@ i32) (mem-alloc c-who 4))])
+      (i32.store types at)
       (set! (instr.args i)
             (ex-operands (instr-name op) (form-cdr (form-cdr form)) none types
-                         count vars))
-      (node-of (if (= op op-memory.fill) t-void at) i))))
+                         (= op op-memory.grow) vars))
+      (node-of at i))))
 
-;; Returns the memory that memory.copy names: a memory's, or 0 for the
-;; module's own.
-(func (copied-memory [x (@? form)] [vars (@? binding)]) -> (@? memdef)
-  (let ([m (memory-named x vars)])
-    (unless (or m (and (= (form-kind x) kind-int)
-                       (= (form-int-value x) 0)))
-      (oops (string-of "memory.copy: "
-                       (str (if (form-id? x) (name-of x) "what it names"))
-                       " is not a memory")))
-    m))
-
-;; memory.fill and memory.copy in the module's memory: the bytes are
-;; where a place is, of anything, and what is counted is bytes.
-;; `second` is what the second operand is: t-run of another run.
-(func (ex-run [op i32] [args (@? form)] [second i32] [vars (@? binding)])
+;; memory.fill and memory.copy: the bytes are where a place is, of
+;; anything, in the memory that the place is in, and what is counted
+;; is bytes: as many as the narrower of two memories can say. `copies`
+;; is 1 of memory.copy, whose second operand is another run.
+(func (ex-run [op i32] [args (@? form)] [copies i32] [vars (@? binding)])
   -> (@ node)
-  (let ([types ((@ i32) (mem-alloc c-who 12))]
+  (let ([who (instr-name op)]
+        [types ((@ i32) (mem-alloc c-who 8))]
         [i (instr-new c-who op)])
-    (i32.store types t-run)
-    (i32.store offset=4 types second)
-    (i32.store offset=8 types t-i32)
-    (set! (instr.args i)
-          (ex-operands (instr-name op) args none types 3 vars))
-    (node-of t-void i)))
-
-(func (ex-memory-copy [form (@? form)] [vars (@? binding)]) -> (@ node)
-  (unless (= (form-length form) 6)
-    (return (ex-run op-memory.copy (form-cdr form) t-run vars)))
-  (let ([to (copied-memory (form-car (form-cdr form)) vars)]
-        [from (copied-memory (form-car (form-cdr (form-cdr form))) vars)]
-        [types ((@ i32) (mem-alloc c-who 12))]
-        [i (instr-new c-who op-memory.copy)])
-    (i32.store types (address-type to))
-    (i32.store offset=4 types (address-type from))
-    ;; so many bytes as the narrower of the two can say
-    (i32.store offset=8 types
-               (if (and (= (address-type to) t-i64)
-                        (= (address-type from) t-i64))
-                   t-i64
-                   t-i32))
-    (set! (instr.a i) (i64-u (i32 to)))
-    (set! (instr.b i) (i64-u (i32 from)))
-    (set! (instr.args i)
-          (ex-operands "memory.copy" (form-cdr (form-cdr (form-cdr form))) none
-                       types 3 vars))
-    (node-of t-void i)))
+    (unless (= (form-length args) 3)
+      (miscount who 3 (> (form-length args) 3)))
+    (let ([to (run-at (form-car args) vars who)]
+          [last to]
+          [m run-in]
+          [rest (form-cdr args)])
+      (set! (instr.a i) (i64-u (i32 m)))
+      (when copies
+        (set! last (run-at (form-car rest) vars who))
+        (set! (instr.next to) last)
+        (set! rest (form-cdr rest)))
+      ;; the memories, of which a fill has the first alone
+      (set! (instr.b i) (i64-u (i32 run-in)))
+      ;; a fill's byte, and then how many
+      (i32.store types t-i32)
+      (set! (word types (- 1 copies))
+            (if (= (address-type run-in) t-i64)
+                (address-type m)
+                t-i32))
+      (set! (instr.next last)
+            (ex-operands who rest none types (- 2 copies) vars))
+      (set! (instr.args i) to)
+      (node-of t-void i))))
 
 ;;; -- data kept aside
 
@@ -2941,28 +2938,25 @@
     (sure-is asidedef d)))
 
 ;; (memory.init data to from n) puts n bytes of data that is kept aside,
-;; from its byte `from` on, in memory at `to`; (data.drop data) lets the
-;; data go, after which there is none of it to put anywhere. Into
-;; another memory than the module's own it is (memory.init memory data
-;; to from n).
+;; from its byte `from` on, in memory at `to`, a place of anything, in
+;; the memory that the place is in; (data.drop data) lets the data go,
+;; after which there is none of it to put anywhere.
 (func (ex-memory-init [form (@? form)] [vars (@? binding)]) -> (@ node)
-  (let ([m (if (form-cdr form)
-               (memory-named (form-car (form-cdr form)) vars)
-               none)]
-        [rest (if m (form-cdr (form-cdr form)) (form-cdr form))])
+  (let ([rest (form-cdr form)])
     (unless (= (form-length rest) 4)
       (oops "memory.init: it is (memory.init data to from n)"))
     (let ([d (aside-named (form-car rest) "memory.init")]
-          [types ((@ i32) (mem-alloc c-who 12))]
-          [i (instr-new c-who op-memory.init)])
-      ;; in the module's memory, where a place is, of anything
-      (i32.store types (if m (address-type m) t-run))
-      (i32.store offset=4 types t-i32)
-      (i32.store offset=8 types t-i32)
+          [types ((@ i32) (mem-alloc c-who 8))]
+          [i (instr-new c-who op-memory.init)]
+          [at (run-at (form-car (form-cdr rest)) vars "memory.init")])
       (set! (instr.a i) (i64-u (i32 d)))
-      (set! (instr.b i) (i64-u (i32 m)))
-      (set! (instr.args i)
-            (ex-operands "memory.init" (form-cdr rest) none types 3 vars))
+      (set! (instr.b i) (i64-u (i32 run-in)))
+      (i32.store types t-i32)
+      (i32.store offset=4 types t-i32)
+      (set! (instr.next at)
+            (ex-operands "memory.init" (form-cdr (form-cdr rest)) none types
+                         2 vars))
+      (set! (instr.args i) at)
       (node-of t-void i))))
 
 (func (ex-data-drop [form (@? form)]) -> (@ node)
@@ -2992,8 +2986,7 @@
       (set! m (if args (memory-named (form-car args) vars) none))
       (set! (instr.b i) (i64 (instr-align op)))
       (set! args (take-memargs i (if m (form-cdr args) args)))
-      (in-memory! i m)
-      (i32.store types (address-type m)))
+      (in-memory! i m))
     (when (= args none)
       (oops (string-of (str name) " takes a lane first")))
     (let ([lane (const-whole-in (form-car args) vars "a lane")])
@@ -3010,6 +3003,7 @@
           (let ([at (ex (form-car rest) vars (word types 0))])
             (set! m (memory-of m at name 1))
             (in-memory! i m)
+            (i32.store types (address-type m))
             (let ([(first end)
                    (ex-args-after name (memory-at at op m) (form-cdr rest)
                                   types count vars)])
@@ -3407,9 +3401,15 @@
     (when maybe
       (oops (string-of "a place in another memory than the module's own is "
                        "never none: 0 there is the first thing in it")))
-    (when (memdef.wide (sure-is memdef m))
-      (oops (string-of "a place is in a memory whose addresses are i32")))
     (at-in t (i32 m))))
+
+;; Returns a place's type where a place is kept in memory, a word of
+;; four bytes: a place of a place, and a field. One of eight is not.
+(func (at-kept [t i32]) -> i32
+  (when (= (at-word t) t-i64)
+    (oops (string-of (str (type-name t)) " is a place in a memory of "
+                     "64-bit addresses, which no memory keeps")))
+  t)
 
 ;; The layout that a form names, or 0: the one being defined by its own
 ;; name, before it has it.
@@ -3478,7 +3478,7 @@
           (when (at-type? (alias-def.type d))
             (set! inner (alias-def.type d)))))
       (when (and inner (at-type? inner))
-        (return (at-of 0 0 4 inner maybe))))
+        (return (at-of 0 0 4 (at-kept inner) maybe))))
     ;; a layout that takes types, with the types it is of
     (when (applied-form? what)
       (return (at-like (applied-thing what) (if maybe 2 1) 0)))
@@ -7183,11 +7183,16 @@
     (set! (fn.alone (sure cur-fn)) 1))
   (let ([who (atom-str (sure c-atoms) (fn.atom f))]
         [call (instr-with op-call (i64 (i32 f)))]
-        ;; one of the GPU's own that goes to a memory takes the memory's
-        ;; name first, as an instruction that goes to memory does
-        [m (if (and (fn.gpu f) args)
+        [types ((@ i32) (fn.param-types f))]
+        ;; one of the GPU's own that goes to a word of a memory takes a
+        ;; place there first, as an instruction that goes to memory
+        ;; does, in whichever of a shader's memories; and one that is
+        ;; of a memory whole takes the memory's name
+        [gets (and (fn.gpu f) (fn.params f) (at-type? (^ types)))]
+        [m (if (and (fn.gpu f) args (not gets))
                (memory-named (form-car args) vars)
-               none)])
+               none)]
+        [ready (@? node) none])
     (when (only-written-out? f)
       (oops (string-of (str who) " is written out where it is called, with "
                        "the types that each call says, and is not called "
@@ -7196,6 +7201,19 @@
     (when m
       (in-memory! call m)
       (set! args (form-cdr args)))
+    (when (and gets args)
+      (set! ready (ex (form-car args) vars 0))
+      (set! args (form-cdr args))
+      ;; the place says the memory, and is then a place of its thing
+      ;; and no more, which the parameter's type is held to: its
+      ;; word's number there, of which nothing is made
+      (let ([t (node.type (sure ready))])
+        (when (at-type? t)
+          (when-some (in (at-memdef t))
+            (when (memdef.gpu in)
+              (gone-to! in)
+              (in-memory! call in)
+              (set! ready (retyped (sure ready) (at-in t 0))))))))
     ;; of a function for any type: what it is given says the types
     (let ([was any-binding]
           [cell (if (fn.anys f)
@@ -7203,8 +7221,8 @@
                     none)])
       (when-some (cell cell) (set! (^ cell) none))
       (set! any-binding cell)
-      (let ([(first last) (ex-args who args ((@ i32) (fn.param-types f))
-                                   (fn.params f) vars)])
+      (let ([(first last) (ex-args-after who ready args types
+                                         (fn.params f) vars)])
         (set! (instr.args call) first))
       (let ([result (if cell (given-type (fn.result f) who) (fn.result f))])
         (set! any-binding was)
@@ -7254,8 +7272,8 @@
         [(w-block w-loop w-try_table) (ex-block form vars hint)]
         [(w-memory.size) (ex-memory-instr op-memory.size form vars)]
         [(w-memory.grow) (ex-memory-instr op-memory.grow form vars)]
-        [(w-memory.fill) (ex-memory-instr op-memory.fill form vars)]
-        [(w-memory.copy) (ex-memory-copy form vars)]
+        [(w-memory.fill) (ex-run op-memory.fill (form-cdr form) 0 vars)]
+        [(w-memory.copy) (ex-run op-memory.copy (form-cdr form) 1 vars)]
         [(w-memory.init) (ex-memory-init form vars)]
         [(w-data.drop) (ex-data-drop form)]
         [(w-br_on_cast) (ex-br-on-cast form vars 0)]

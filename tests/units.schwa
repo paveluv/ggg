@@ -1177,72 +1177,83 @@
   (data.drop first-values)
   (memory.init first-values put-here 0 16))
 
-;; A memory besides the module's own is its own run of bytes from 0: the
-;; instructions that read and write memory take its name first. Not
-;; every engine has one: a module that does runs only where they are.
+;; A memory besides the module's own is its own run of bytes from 0: a
+;; place says which memory it is in, and the instructions that read
+;; and write memory go there. Not every engine has one: a module that
+;; does runs only where they are.
 (memory scratch 1 3)
 (memory far i64 1 2)
 (data-aside tens i32 10 20 30 40)
 (buffer near i32 4)
 
 (test other-memories
-  ;; a place in one is no place of the other's
-  (i32.store scratch 64 77)
-  (check (= (i32.load scratch 64) 77))
-  (check (= (i32.load8_u scratch offset=1 64) 0))
-  (check (!= (i32.load ((@ i32) 64)) 77))
-  ;; a load of one is a place, and the atomics and the vectors go there
-  (set! (i32.load scratch offset=4 64) 9)
-  (check (= (i32.atomic.rmw.add scratch offset=4 64 1) 9))
-  (check (= (i32.load scratch offset=4 64) 10))
-  (v128.store scratch 512 (f32x4 1.0 2.0 3.0 4.0))
-  (check (= (lanes-sum (v128.load scratch 512)) 10.0))
-  (check (= (f32x4.extract_lane 1 (v128.load32_lane scratch offset=8 1
-                                                   512 (f32x4 0.0)))
-            3.0))
-  ;; its size, in pages, which grows as far as it said
-  (check (= (memory.size scratch) 1))
-  (check (= (memory.grow scratch 2) 1))
-  (check (= (memory.size scratch) 3))
-  (check (= (memory.grow scratch 1) -1))
-  (memory.fill scratch 100000 7 8)
-  (check (= (i32.load8_u scratch 100007) 7))
-  (check (= (i32.load8_u scratch 100008) 0))
-  ;; from one memory to another: 0 is the module's own
-  (i32.store offset=8 near 1234)
-  (memory.copy scratch 0 2000 (i32 near) 16)
-  (check (= (i32.load scratch 2008) 1234))
-  (i32.store scratch 2008 4321)
-  (memory.copy 0 scratch (i32 near) 2000 16)
-  (check (= (i32.load offset=8 near) 4321))
-  ;; and data kept aside, put in one
-  (memory.init scratch tens 3000 4 8)
-  (check (= (i32.load scratch 3000) 20))
-  (check (= (i32.load scratch 3004) 30)))
+  (let ([p ((@ i32 scratch) 64)]
+        [lanes ((@ v128 scratch) 512)]
+        [copied ((@ i32 scratch) 2000)])
+    ;; a place in one is no place of the other's
+    (i32.store p 77)
+    (check (= (i32.load p) 77))
+    (check (= (i32.load8_u offset=1 ((@ u8 scratch) (i32 p))) 0))
+    (check (!= (i32.load ((@ i32) 64)) 77))
+    ;; a load of one is a place, and the atomics and the vectors go
+    ;; there
+    (set! (i32.load offset=4 p) 9)
+    (check (= (i32.atomic.rmw.add (+ p 1) 1) 9))
+    (check (= (^ (+ p 1)) 10))
+    (v128.store lanes (f32x4 1.0 2.0 3.0 4.0))
+    (check (= (lanes-sum (v128.load lanes)) 10.0))
+    (check (= (f32x4.extract_lane 1 (v128.load32_lane offset=8 1
+                                                     ((@ f32 scratch) 512)
+                                                     (f32x4 0.0)))
+              3.0))
+    ;; its size, in pages, which grows as far as it said
+    (check (= (memory.size scratch) 1))
+    (check (= (memory.grow scratch 2) 1))
+    (check (= (memory.size scratch) 3))
+    (check (= (memory.grow scratch 1) -1))
+    (memory.fill ((@ u8 scratch) 100000) 7 8)
+    (check (= (i32.load8_u ((@ u8 scratch) 100007)) 7))
+    (check (= (i32.load8_u ((@ u8 scratch) 100008)) 0))
+    ;; from one memory to another: each place says its own
+    (i32.store offset=8 near 1234)
+    (memory.copy copied near 16)
+    (check (= (^ (+ copied 2)) 1234))
+    (set! (^ (+ copied 2)) 4321)
+    (memory.copy near copied 16)
+    (check (= (i32.load offset=8 near) 4321))
+    ;; and data kept aside, put in one
+    (memory.init tens ((@ i32 scratch) 3000) 4 8)
+    (check (= (i32.load ((@ i32 scratch) 3000)) 20))
+    (check (= (i32.load ((@ i32 scratch) 3004)) 30))))
 
 ;; A memory whose addresses are i64 takes them as such, and says its
-;; size as one.
+;; size as one: a place there is an i64, which an i32 or an i64 moves.
 (test wide-memory
-  (let ([at i64 60000])
-    (i64.store far at #x1122334455667788)
-    (check (= (i64.load far at) #x1122334455667788))
-    (check (= (i32.load8_u far offset=7 at) #x11))
+  (let ([at ((@ i64 far) 60000)]
+        [k i64 2])
+    (i64.store at #x1122334455667788)
+    (check (= (i64.load at) #x1122334455667788))
+    (check (= (i32.load8_u offset=7 ((@ u8 far) (i64 at))) #x11))
+    (check (= (i64 (+ at 2)) 60016))
+    (check (= (i64 (+ k at)) 60016))
+    (check (= (- (+ at k) at) 2))
+    (check (< at (+ at 1)))
     (check (= (memory.size far) 1))
     (check (= (memory.grow far 1) 1))
     (check (= (memory.grow far 1) -1))
-    (memory.fill far 70000 9 4)
-    (check (= (i32.load far 70000) #x09090909))
+    (memory.fill ((@ u8 far) 70000) 9 4)
+    (check (= (i32.load ((@ i32 far) 70000)) #x09090909))
     ;; between it and the others, so many bytes as an i32 says
-    (memory.copy scratch far 4000 at 8)
-    (check (= (i32.load scratch 4004) #x11223344))
+    (memory.copy ((@ u8 scratch) 4000) at 8)
+    (check (= (i32.load ((@ i32 scratch) 4004)) #x11223344))
     (i32.store offset=8 near 4321)
-    (memory.copy far 0 80000 (i32 near) 16)
-    (check (= (i32.load far 80008) 4321))
-    (memory.init far tens 90000 0 16)
-    (check (= (i32.load far 90012) 40))))
+    (memory.copy ((@ u8 far) 80000) near 16)
+    (check (= (i32.load ((@ i32 far) 80008)) 4321))
+    (memory.init tens ((@ i32 far) 90000) 0 16)
+    (check (= (i32.load ((@ i32 far) 90012)) 40))))
 
 (test-trap past-another-memorys-end
-  (drop (i32.load scratch 400000)))
+  (drop (i32.load ((@ i32 scratch) 400000))))
 
 ;; What the collector keeps: structs and arrays that are made where the
 ;; engine keeps them, last for as long as a reference to them does, and

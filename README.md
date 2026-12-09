@@ -896,14 +896,16 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   module's, taken and given back.
 - **Memories.** `(memory scratch 1 16)` defines a memory besides the
   module's own, of pages that begin as zero: its own run of bytes from
-  0. The instructions that read and write memory take its name first,
-  `(i32.load scratch offset=4 p)`, as do `memory.size`, `memory.grow`
-  and `memory.fill`; `(memory.copy to from at-to at-from n)` copies
-  between two, 0 being the module's own. `(memory far i64 1)` is one
-  whose addresses are i64. The module's own memory, where the stack's
-  libraries are, keeps its i32 addresses. A layout's field is of the
-  module's own memory, or of the one that is named first, as a load's
-  is: `(point.x scratch p)`.
+  0. A place says which memory it is in, `(@ i32 scratch)`, and
+  `((@ i32 scratch) a)` is the place that an address is there. What
+  goes to a place goes to its memory: a load, a store and a layout's
+  field, `(memory.fill p byte n)`, `(memory.init data p from n)`, and
+  `(memory.copy to from n)`, whose two places may be in two memories.
+  `memory.size` and `memory.grow` name the memory itself: `(memory.size
+  scratch)`. `(memory far i64 1)` is one whose addresses are i64: a
+  place there is an i64, which an i32 or an i64 moves, `(i64 p)` is
+  its address, and no memory keeps one. The module's own memory, where
+  the stack's libraries are, keeps its i32 addresses.
 - **The host's globals, and a start.** `(host-var scale f32 "host"
   "scale")` names a number that the host gives as the module is made,
   and `(host-var name (mut i32) ...)` one that both set; `(expose
@@ -1635,8 +1637,10 @@ rest of the language, briefly.
   a `v128` takes any lanes); a value that a stage is given, as a
   function of nothing, `(shader-func (facing) -> i32 "front_facing")`;
   and what leaves no value, as `"discard"` is. One that goes to a
-  memory takes its name first, as an instruction does:
-  `(shader-atomic-max tally at x)`. `ggg/shader.schwa` names them all,
+  word of a memory takes its place first, `[at (@ i32)]`, in whichever
+  of a shader's memories, as an instruction does: `(shader-atomic-max
+  (+ tally i) x)`; and one that is of a memory whole takes its name,
+  `(shader-words tally)`. `ggg/shader.schwa` names them all,
   each as `shader-` and its name. Each is for the stages that have it,
   and refused of a function that another comes to.
 - **One thing here, another there.** `(shading?)` is whether the code

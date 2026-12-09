@@ -1348,8 +1348,9 @@
     (when-some (need (needs-of field)) (need! need))
     (when (and (!= (bit-and flags own-memory) 0)
                (or (= m none) (= (memdef.kept (sure m)) kept-texture)))
-      (oops (string-of (str who) " goes to a memory, whose name is its "
-                       "first operand: " (str field) " is the GPU's so")))
+      (oops (string-of (str who) " goes to a memory, which its first "
+                       "operand says, a place there or the memory's name: "
+                       (str field) " is the GPU's so")))
     (when (and (!= (bit-and flags own-texture) 0)
                (or (= m none) (!= (memdef.kept (sure m)) kept-texture)))
       (oops (string-of (str who) " goes to a texture, whose name is its "
@@ -1406,7 +1407,7 @@
     (when (str=? field "workgroupUniformLoad")
       (unless (and m (= (memdef.kept (sure m)) kept-group))
         (oops (string-of (str who) " reads a memory that a group shares: "
-                         "(shader-memory name (group n))")))
+                         "(shader-memory name i32 n group)")))
       ;; and is the same for every cell of the group
       (waits-here! who)
       (set! differs 0))

@@ -306,7 +306,7 @@
 (define (wasm-type t)
   (cond [(lanes-type? t) 'v128]
         [(memq t short-lanes) 'v128]
-        [(place? t) 'i32]
+        [(place? t) (place-word t)]
         [(type-def? t) `(ref null ,t)]
         [(nonnull? t) `(ref ,(ref-kind t))]
         [else t]))
@@ -405,6 +405,22 @@
 
 ;; Returns the type of a place in the module's own memory.
 (define (at-type of maybe?) (at-type-in of maybe? #f))
+
+;; The type of the number that a place is kept as: an address's, which
+;; is an i64 in a memory of 64-bit addresses.
+(define (place-word t)
+  (if (and (place? t) (place-memory t) (memdef-wide? (place-memory t)))
+      'i64
+      'i32))
+
+;; Returns a place's type where a place is kept in memory, a word of
+;; four bytes: a place of a place, and a field. One of eight is not.
+(define (place-kept t)
+  (when (eq? (place-word t) 'i64)
+    (schwa-error "~a is a place in a memory of 64-bit addresses, which \
+                  no memory keeps"
+                 (type-label t)))
+  t)
 
 ;; Returns the type of a place of what t is a place of, in a memory:
 ;; (@ bird flock). A place there is never none.
@@ -635,8 +651,6 @@
           (when maybe?
             (schwa-error "a place in another memory than the module's own \
                           is never none: 0 there is the first thing in it"))
-          (when (memdef-wide? m)
-            (schwa-error "a place is in a memory whose addresses are i32"))
           (at-in type m))
         type)))
 
@@ -686,7 +700,8 @@
     (cond
       ;; a place of a place: that one's type is written out, or is a
       ;; name that a library gave it
-      [(place-form? what) (at-type (place-type-of what) maybe?)]
+      [(place-form? what)
+       (at-type (place-kept (place-type-of what)) maybe?)]
       ;; a layout that takes types, with the types it is of
       [(applied-form? what) (at-type (applied-thing what) maybe?)]
       ;; a name that stands for a type: known, or not yet
@@ -695,7 +710,7 @@
       [(and (id? what) (memq (id-name what) *any-names*))
        (at-type (tvar-of (id-name what)) maybe?)]
       [(and d (talias? d) (place? (talias-type d)))
-       (at-type (talias-type d) maybe?)]
+       (at-type (place-kept (talias-type d)) maybe?)]
       [(not (id? what)) (no-type)]
       [(and d (layout-def? d))
        (when (pair? (layout-params d)) (takes-types d))
@@ -1612,34 +1627,44 @@
 ;; was just worked out: a place of its thing where it is a place, and
 ;; no place where it is a number.
 (define (first-value-fits! name type)
-  (when (strict?)
-    (cond
-      [(eq? *const-type* 'none)
-       (lit-node->wat (node-none) type)]
-      [(and (place? type) (not *const-type*))
-       (lit->wat 0 type)]
-      [(and (or (place? type) *const-type*)
-            (not (type-fits? (or *const-type* 'i32) type)))
-       (schwa-error "~a wants ~a, has ~a" name (type-label type)
-                    (type-label *const-type*))])))
+  (if (strict?)
+      (cond
+        [(eq? *const-type* 'none)
+         (lit-node->wat (node-none) type)]
+        [(and (place? type) (not *const-type*))
+         (lit->wat 0 type)]
+        [(and (or (place? type) *const-type*)
+              (not (type-fits? (or *const-type* 'i32) type)))
+         (schwa-error "~a wants ~a, has ~a" name (type-label type)
+                      (type-label *const-type*))])
+      ;; to other code a constant is a number, which is no place in
+      ;; another memory
+      (when (and (place? type) (place-memory type))
+        (lit->wat 0 type))))
 
 ;; Returns a place's node as its address: of a place that is known as
 ;; the module is built, the number, which has no sign.
 (define (as-address n)
   (let ([w (node-wat n)])
-    (if (and (pair? w) (eq? (car w) 'i32.const)
+    (if (and (pair? w) (memq (car w) '(i32.const i64.const))
              ;; a parameter's, which is not known: the body may set it;
              ;; nor is what a call left
              (not (number-name w))
              (not (stays? w)))
-        (make-node (mod (cadr w) (expt 2 32)) 'lit)
-        (make-node w 'i32))))
+        (make-node (if (eq? (car w) 'i32.const)
+                       (mod (cadr w) (expt 2 32))
+                       (cadr w))
+                   'lit)
+        (make-node w (place-word (node-type n))))))
 
 ;; Returns a node that is an address as a place of type t: a number
 ;; that is known is the one instruction that leaves it.
 (define (as-place n t)
   (if (lit? n)
-      (make-node `(i32.const ,(mod (lit-value n) (expt 2 32))) t)
+      (make-node (if (eq? (place-word t) 'i64)
+                     `(i64.const ,(lit-value n))
+                     `(i32.const ,(mod (lit-value n) (expt 2 32))))
+                 t)
       (make-node (node-wat n) t)))
 
 (define (seq? w) (and (pair? w) (eq? (car w) '%seq)))
@@ -1655,12 +1680,14 @@
   (if (and (exact? v) (integer? v)) 'i32 'f32))
 
 (define (lit->wat v t)
-  (when (and (place? t) (place-memory t))
+  (when (and (place? t) (place-memory t)
+             (hashtable-ref *shader-memories* (place-memory t) #f))
     (schwa-error "a number written out is no place in ~a: a place there \
                   is made of the memory's name"
                  (memdef-name (place-memory t))))
-  ;; a place is an address, which a number is, unless the code is strict
-  (when (and (place? t) (strict?))
+  ;; a place is an address, which a number is, unless the code is
+  ;; strict; nor is it one in another memory, to any code
+  (when (and (place? t) (or (strict?) (place-memory t)))
     (schwa-error "a number written out is no place: (~a n) is the place \
                   that n is"
                  (type-label t)))
@@ -2155,7 +2182,8 @@
 ;; place that is kept as a word's number, in a shader's memory, four
 ;; times the number.
 (define (place-address at who)
-  (let ([w (co (retyped at 'i32) 'i32 who)])
+  (let* ([word (place-word (node-type at))]
+         [w (co (retyped at word) word who)])
     (if (place-words? (node-type at))
         `(i32.shl ,w (i32.const 2))
         w)))
@@ -2172,7 +2200,7 @@
          (schwa-error "~a takes ~a, and is given ~a" name
                       (reads-says name align) (type-label t)))
        (holds-there! name at)
-       (make-node (place-address at name) 'i32)]
+       (make-node (place-address at name) (place-word t))]
       [(and (strict?) (not m) (memq t '(lit i32)))
        (schwa-error "~a takes ~a, and is given ~a" name
                     (reads-says name align) (type-label t))]
@@ -2185,7 +2213,8 @@
     (schwa-error "~a takes one: the address, or the place, that it is the \
                   place of"
                  (type-label t)))
-  (let* ([n (ex (car args) vars 'i32)]
+  (let* ([word (place-word t)]
+         [n (ex (car args) vars word)]
          [nt (node-type n)]
          [m (place-memory t)])
     (cond
@@ -2219,7 +2248,7 @@
       ;; what leaves the number is left as it is: the forms of a call
       ;; that is written out, with no block around them
       [else
-       (let ([forms (tail-forms (if (place? nt) (retyped n 'i32) n) 'i32
+       (let ([forms (tail-forms (if (place? nt) (retyped n word) n) word
                                 (type-label t))])
          (make-node (if (null? (cdr forms)) (car forms) `(%seq ,@forms))
                     t))])))
@@ -2311,15 +2340,16 @@
       [(null? left) (miscount #t)]
       [else
        ;; `first`, if it is given, is what the first operand's node is
-       ;; made by before it is coerced: an address, of a place. And
-       ;; where a run of bytes is, a place is its address.
-       (let* ([run? (eq? (car left) 'run)]
-              [left (if run? (cons 'i32 (cdr left)) left)]
-              [n (ex (car args) vars (car left))]
-              [n (if (and (pair? first) (null? forms)
-                          (= (length left) (length types)))
-                     ((car first) n)
-                     n)]
+       ;; made by before it is coerced: an address, of a place.
+       (let* ([given (ex (car args) vars (car left))]
+              [first? (and (pair? first) (null? forms)
+                           (= (length left) (length types)))]
+              [n (if first? ((car first) given) given)]
+              ;; an address in the memory that the place is in, which
+              ;; may be one of 64-bit addresses
+              [left (if (and first? (eq? (place-word (node-type given)) 'i64))
+                        (cons 'i64 (cdr left))
+                        left)]
               ;; of a function for any type: the operand says what the
               ;; names in its parameter's type stand for
               [left (if (and *any-binding* (any-in? (car left))
@@ -2327,10 +2357,6 @@
                         (cons (bound-type (car left) (node-type n) who)
                               (cdr left))
                         left)]
-              [n (if (and run?
-                          (or (not (values-type? (node-type n))) (strict?)))
-                     (run-place n who)
-                     n)]
               [nt (node-type n)])
          (cond
            [(not (values-type? nt))
@@ -4379,17 +4405,17 @@
 ;;; The module has a memory of its own, which is what an address means
 ;;; where nothing else is said. A library may define others (memory,
 ;;; below): each is its own run of bytes from 0, which no address of
-;;; another reaches. The instructions that read and write memory take
-;;; such a memory's name first:
+;;; another reaches. A place says which memory it is in, (@ u8
+;;; scratch), and what goes to a place goes there: a load, a store,
+;;; memory.fill, and memory.copy, whose two places may be in two
+;;; memories. What is of a memory whole names it:
 ;;;
-;;;   (i32.load scratch p)            (i32.store scratch offset=4 p x)
 ;;;   (memory.size scratch)           (memory.grow scratch pages)
-;;;   (memory.fill scratch at byte n)
-;;;   (memory.copy to from at-to at-from n)
 ;;;
-;;; memory.copy names both memories, or neither; 0 there is the module's
-;;; own, as it is in WAT. An address of a memory whose addresses are
-;;; i64 is an i64, and so are its sizes.
+;;; An address of a memory whose addresses are i64 is an i64, and so
+;;; are its sizes. Code that was written before a place said its
+;;; memory names the memory first in a load or a store: (i32.load
+;;; scratch p).
 
 ;; An instruction of the module's own memory, as the table has it.
 (define (plain-instr form vars)
@@ -4413,57 +4439,58 @@
 (define-special (memory.grow form vars hint)
   (memory-instr form vars (lambda (at) (list at)) (lambda (at) at)))
 (define-special (memory.fill form vars hint)
-  (if (and (pair? (cdr form)) (memory-named (cadr form) vars))
-      (memory-instr form vars (lambda (at) (list at 'i32 at))
-                    (lambda (at) 'void))
-      (run-instr form vars '(run i32 i32))))
+  (run-instr form vars #f))
 
 ;; Where a run of bytes is, for the instructions that fill and copy
-;; them: a place of anything in the module's memory, which is taken as
-;; its address. To strict code a number is no place here either, nor
-;; is a place that may be none.
-(define (run-place n who)
-  (let ([t (node-type n)])
+;; them: a place of anything, which is taken as its address in the
+;; memory that it is in. Returns the address as WAT, and the memory,
+;; #f of the module's own. To strict code a number is no place here,
+;; nor is a place that may be none; to other code a number is an
+;; address in the module's memory.
+(define (run-at form vars who)
+  (let* ([n (ex form vars 'i32)]
+         [t (node-type n)])
     (cond
-      [(and (place? t) (not (place-memory t))
-            (not (and (strict?) (place-maybe? t))))
-       (as-address n)]
-      [(strict?)
-       (schwa-error "~a takes a place in the module's memory, and is \
-                     given ~a"
+      [(and (place? t) (not (and (strict?) (place-maybe? t))))
+       (let ([m (memory-of #f n who)])
+         (values (co (as-address n) (address-type m) who) m))]
+      [(or (strict?) (values-type? t))
+       (schwa-error "~a takes a place, and is given ~a"
                     who
                     (if (values-type? t)
                         "several values"
                         (type-label (node-type (materialize n 'i32)))))]
-      [else n])))
+      [else (values (co n 'i32 who) #f)])))
 
-;; memory.fill and memory.copy in the module's memory: the bytes are
-;; where a place is, of anything, and what is counted is bytes.
-(define (run-instr form vars types)
-  (let ([name (id-name (car form))])
-    (make-node `(,name ,@(ex-args name (cdr form) types vars)) 'void)))
+;; memory.fill and memory.copy: the bytes are where a place is, of
+;; anything, in the memory that the place is in, and what is counted
+;; is bytes: as many as the narrower of two memories can say.
+(define (run-instr form vars copies?)
+  (let ([name (id-name (car form))]
+        [args (cdr form)])
+    (unless (= (length args) 3)
+      (schwa-error "~a takes 3, and is given ~a" name
+                   (if (> (length args) 3) "more" "fewer")))
+    (let*-values ([(to m) (run-at (car args) vars name)]
+                  [(from m2) (if copies?
+                                 (run-at (cadr args) vars name)
+                                 (values #f m))])
+      (let ([n (if (and (eq? (address-type m) 'i64)
+                        (eq? (address-type m2) 'i64))
+                   'i64
+                   'i32)])
+        (make-node
+         (if copies?
+             `(memory.copy ,@(if (or m m2) (list (or m 0) (or m2 0)) '())
+                           ,to ,from
+                           ,@(ex-args name (cddr args) (list n) vars))
+             `(memory.fill ,@(if m (list m) '())
+                           ,to
+                           ,@(ex-args name (cdr args) (list 'i32 n) vars)))
+         'void)))))
 
 (define-special (memory.copy form vars hint)
-  (define (memory x)
-    (cond [(memory-named x vars)]
-          [(eqv? x 0) #f]
-          [else (schwa-error "memory.copy: ~a is not a memory"
-                             (short-form x))]))
-  (if (= (length form) 6)
-      (let* ([to (memory (cadr form))]
-             [from (memory (caddr form))]
-             ;; so many bytes as the narrower of the two can say
-             [n (if (and (eq? (address-type to) 'i64)
-                         (eq? (address-type from) 'i64))
-                    'i64
-                    'i32)])
-        (make-node `(memory.copy ,(or to 0) ,(or from 0)
-                                 ,@(ex-args 'memory.copy (cdddr form)
-                                            (list (address-type to)
-                                                  (address-type from) n)
-                                            vars))
-                   'void))
-      (run-instr form vars '(run run i32))))
+  (run-instr form vars #t))
 
 ;;; -- data kept aside
 
@@ -4475,23 +4502,18 @@
     d))
 
 ;; (memory.init data to from n) puts n bytes of data that is kept aside,
-;; from its byte `from` on, in memory at `to`; (data.drop data) lets the
-;; data go, after which there is none of it to put anywhere. Into
-;; another memory than the module's own it is (memory.init memory data
-;; to from n).
+;; from its byte `from` on, in memory at `to`, a place of anything,
+;; in the memory that the place is in; (data.drop data) lets the data
+;; go, after which there is none of it to put anywhere.
 (define-special (memory.init form vars hint)
-  (let* ([m (and (pair? (cdr form)) (memory-named (cadr form) vars))]
-         [rest (if m (cddr form) (cdr form))])
+  (let ([rest (cdr form)])
     (unless (= (length rest) 4)
       (schwa-error "memory.init: it is (memory.init data to from n)"))
-    (let ([d (aside-named (car rest) 'memory.init)])
-      (make-node `(memory.init ,@(if m (list m) '()) ,d
-                               ,@(ex-args 'memory.init (cdr rest)
-                                          ;; in the module's memory, where
-                                          ;; a place is, of anything
-                                          (list (if m (address-type m) 'run)
-                                                'i32 'i32)
-                                          vars))
+    (let*-values ([(d) (aside-named (car rest) 'memory.init)]
+                  [(to m) (run-at (cadr rest) vars 'memory.init)])
+      (make-node `(memory.init ,@(if m (list m) '()) ,d ,to
+                               ,@(ex-args 'memory.init (cddr rest)
+                                          '(i32 i32) vars))
                  'void))))
 
 (define-special (data.drop form vars hint)
@@ -7186,7 +7208,8 @@
                       (cons who names))))]
            [place
             ;; a place is kept as the i32 that it is
-            (let ([at (align-up at 4)])
+            (let ([at (align-up at 4)]
+                  [place (place-kept place)])
               (field!
                who self at (at-type place #f)
                (lambda (who self)
@@ -7854,7 +7877,11 @@
            ,(cond
               [(eq? (gvar-init g) 'null) `(ref.null ,(ref-kind (gvar-type g)))]
               [(pair? (gvar-init g)) (gvar-init g)]
-              [else (lit->wat (gvar-init g) (gvar-type g))])))
+              ;; a place is the address that it was held to being
+              [else
+               (let ([t (gvar-type g)])
+                 (lit->wat (gvar-init g)
+                           (if (place? t) (place-word t) t)))])))
 
 ;; Writes a function that the module makes: its head, as much to a line
 ;; as fits; its variables; and its body, whose last form its own )

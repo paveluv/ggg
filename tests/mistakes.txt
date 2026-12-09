@@ -415,24 +415,36 @@ line 6: f: if: its branches are (@ shot) and (@ foe)
 > bytes copied to a place and filled there
 taken
 > bytes copied to a number
-line 5: f: memory.copy takes a place in the module's memory, and is given i32
+line 5: f: memory.copy takes a place, and is given i32
   in (memory.copy a room 8)
 > data kept aside is put where a place is
 taken
 > data kept aside is put at a number
-line 5: f: memory.init takes a place in the module's memory, and is given i32
+line 5: f: memory.init takes a place, and is given i32
   in (memory.init tens a 0 16)
 > data kept aside is put where a place may be none
-line 5: f: memory.init takes a place in the module's memory, and is given (@?
-i32)
+line 5: f: memory.init takes a place, and is given (@? i32)
   in (memory.init tens p 0 16)
 > bytes filled where a place may be none
-line 5: f: memory.fill takes a place in the module's memory, and is given (@?
-shot)
+line 5: f: memory.fill takes a place, and is given (@? shot)
   in (memory.fill s 0 8)
 > bytes copied from none
-line 5: f: memory.copy takes a place in the module's memory, and is given i32
+line 5: f: memory.copy takes a place, and is given i32
   in (memory.copy room 0 8)
+> bytes filled in a memory that is named
+line 4: f: memory.fill takes 3, and is given more
+  in (memory.fill scratch 100 7 8)
+> bytes copied between memories that are named
+line 5: f: memory.copy takes 3, and is given more
+  in (memory.copy scratch 0 2000 (i32 near) 16)
+> data kept aside is put in a memory that is named
+line 5: f: memory.init: it is (memory.init data to from n)
+  in (memory.init scratch tens 3000 4 8)
+> how many bytes of a memory of 64-bit addresses, as an i32
+line 4: f: memory.fill wants i64, has i32
+  in (memory.fill ((@ u8 far) 0) 5 n)
+> bytes filled and copied in other memories, each place in its own, are taken
+taken
 > loose: bytes copied by code that is not strict, to a number and to a place
 taken
 > a number tested for a place
@@ -602,8 +614,8 @@ which is compared with another of its type: (i32 x) is its address
 line 5: f: g wants (@ i32 scratch), has i32
   in (g a)
 > a number written out where a place in another memory is wanted
-line 5: f: a number written out is no place in scratch: a place there is made
-of the memory's name
+line 5: f: a number written out is no place: ((@ i32 scratch) n) is the place
+that n is
   in (g 64)
 > the address of a place in a shader's memory
 line 5: f: i32: (@ bird flock) is a place in a shader's memory, which has no
@@ -646,6 +658,27 @@ line 6: f: g wants (@ i32), has (@ i32 flock)
 line 6: f: g wants (@ i32), has (@ i32 scratch)
   in (g (place-of (i32.load offset=8 ((@ i32 scratch) 64))))
 > places of fields and of loads in another memory are taken
+taken
+> the address of a place in a memory of 64-bit addresses is no i32
+line 4: f: i32: (@ i32 far) is a place, which a number moves, by + and -, and
+which is compared with another of its type: (i64 x) is its address
+  in (i32 p)
+> and the place is made of no i32
+line 4: f: (@ i32 far) wants i64, has i32
+  in ((@ i32 far) a)
+  in (^ ((@ i32 far) a))
+> no memory keeps such a place: no place is of one
+line 4: (@ i32 far) is a place in a memory of 64-bit addresses, which no memory
+keeps
+> and no field is one
+line 4: (@ i32 far) is a place in a memory of 64-bit addresses, which no memory
+keeps
+> what is done to places in a memory of 64-bit addresses is taken
+taken
+> a variable that is a place in another memory begins as no number
+line 4: a number written out is no place: ((@ i32 scratch) n) is the place that
+n is
+> and as a place there it is taken
 taken
 > the size of what a field can be is taken
 taken

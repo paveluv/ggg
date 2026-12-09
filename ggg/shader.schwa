@@ -271,21 +271,24 @@
 (shader-func (shader-storage-barrier) "storageBarrier")
 
 ;;; ---------------------------------------------------------------- memories
-;;; These take a memory's name first, as an instruction that goes to
-;;; memory does: (shader-atomic-max marks at x).
+;;; One of a word takes its place first, in whichever of a shader's
+;;; memories, as an instruction that goes to memory does:
+;;; (shader-atomic-max (+ marks i) x). One of a memory whole takes the
+;;; memory's name.
 
-;; The word at an address becomes the more of itself and x, or the
-;; less, as numbers without a sign, at once: what it was is returned.
-(shader-func (shader-atomic-max [at i32] [x i32]) -> i32 "atomicMax")
-(shader-func (shader-atomic-min [at i32] [x i32]) -> i32 "atomicMin")
+;; The word at a place becomes the more of itself and x, or the less,
+;; as numbers without a sign, at once: what it was is returned.
+(shader-func (shader-atomic-max [at (@ i32)] [x i32]) -> i32 "atomicMax")
+(shader-func (shader-atomic-min [at (@ i32)] [x i32]) -> i32 "atomicMin")
 
 ;; How many words a memory is: (shader-words marks).
 (shader-func (shader-words) -> i32 "arrayLength")
 
-;; The word at an address of a memory that a group shares, read so
-;; that what is decided by it is the same for every cell of the group:
-;; a wait may follow it.
-(shader-func (shader-group-load [at i32]) -> i32 "workgroupUniformLoad")
+;; The word at a place in a memory that a group shares, read so that
+;; what is decided by it is the same for every cell of the group: a
+;; wait may follow it.
+(shader-func (shader-group-load [at (@ i32)]) -> i32
+  "workgroupUniformLoad")
 
 ;;; ---------------------------------------------------------------- textures
 ;;; These take a texture's name first, (shader-sample picture uv), of

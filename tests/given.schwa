@@ -40,9 +40,9 @@
   (check (= (i32.load8_u lent 200) 7))
   ;; a place in one is no place of the other's
   (check (!= (i32.load8_u ((@ u8) 200)) 7))
-  ;; from one to the other: 0 is the module's own
+  ;; from one to the other: each place says its own
   (i32.store near 1234)
-  (memory.copy lent 0 300 (i32 near) 4)
+  (memory.copy ((@ i32 lent) 300) near 4)
   (check (= (i32.load lent 300) 1234))
   ;; a place in it says so, and what reads a place reads it there: a
   ;; word, and a lane of a vector
