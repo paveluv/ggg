@@ -54,7 +54,7 @@ b
 ;; a layout: a field that keeps its place leaves what reads it alone,
 ;; and a buffer of the layout's size is laid out again when that grows
 (layout p [x i32] [y i32])
-(buffer here (size-of p))
+(buffer here p 1)
 (func (get-x) -> i32 (p.x here))
 (func (get-y) -> i32 (p.y here))
 (layout p [x i32] [y i32])
@@ -84,14 +84,14 @@ b
 
 ;; a buffer keeps its bytes when something else that uses it is built
 ;; again
-(buffer room 16)
-(const at 4)
+(buffer room i32 4)
+(const at 1)
 (func (put [x i32]) (i32.store (+ room at) x))
 (func (got) -> i32 (i32.load (+ room at)))
 (put 77)
-(const at 8)
+(const at 2)
 (got)
-(i32.load (+ room 4))
+(i32.load (+ room 1))
 
 ;; what the collector keeps: a struct that is written the same is the
 ;; same, and one that changes has what is made of it built again
@@ -134,8 +134,8 @@ b
 
 ;; data, and a constant that waits for memory
 (data words i32 1 2 3)
-(const words-end (+ words (size-of words)))
-(func (last-word) -> i32 (i32.load (- words-end 4)))
+(const words-end (+ words (/ (size-of words) (size-of i32))))
+(func (last-word) -> i32 (i32.load (- words-end 1)))
 (last-word)
 (data words i32 1 2 3 4)
 (last-word)

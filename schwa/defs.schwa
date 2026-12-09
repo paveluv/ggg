@@ -1936,11 +1936,7 @@
 ;; unless the code says that it is; and a place that may be none is not
 ;; one that can't. Code that is not strict takes each for the other, as
 ;; all code did before a place had a type.
-(func (strict?) -> i32
-  (let ([l (base-lib)])
-    (if-some (l l)
-      (then (lib.strict l))
-      (else 0))))
+(func (strict?) -> i32 1)
 
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.

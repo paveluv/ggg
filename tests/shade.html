@@ -309,8 +309,8 @@ Object.assign(tests, {
     }
     return [];
   },
-  // a memory gone to by indexes, of its words and of records
-  async indexed(code, shader) {
+  // memories gone to by places, of their words and of records
+  async reached(code, shader) {
     const out = bufferOf(1024);
     const tally = bufferOf(64);
     const from = [5, 7, 11, 13, 17, 19, 23, 29];
@@ -340,10 +340,6 @@ Object.assign(tests, {
       }
     }
     return [];
-  },
-  // the same memories, gone to by places: it is to write the same
-  async reached(code, shader) {
-    return tests.indexed(code, shader);
   },
   // cells in groups of four by four, which share a memory and wait
   async grouped(code, shader) {

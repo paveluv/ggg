@@ -329,7 +329,7 @@ key(ESCAPE);
 await until('4 what the session draws: it was stopped');
 await frameAndTurn();
 if (drew.frames !== stuck) fail('it was asked for frames after it stopped');
-type('(impl (app-draw [w f32] [h f32]) (drop (i32.load -4)))');
+type('(impl (app-draw [w f32] [h f32]) (drop (i32.load ((@ i32) -4))))');
 key(RETURN);
 await until('4 what the session draws: it stopped: memory access out of '
             + 'bounds');
@@ -407,7 +407,7 @@ if (shaded === shadedWas || shaded.includes('sin(')) {
 shadedWas = shaded;
 type('(func (glow [p f32x2] [with f32x4]) -> f32x4');
 key(RETURN);
-type('(f32x4 (f32 (i32.load 64))))');
+type('(f32x4 (f32 (i32.load ((@ i32) 64)))))');
 key(RETURN);
 await until('1 then the shader rec-shader no longer builds:');
 // with how the shader comes to have the function that it can't

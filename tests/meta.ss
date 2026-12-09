@@ -163,7 +163,7 @@
 (check-user "a kit hands on what its part exports" #f (list kit)
   '(func (f) -> i32 (handed)))
 (check-user "a layout's name exports its fields" #f (list kit)
-  '(func (f [p i32]) -> f32 (+ (pt.x p) (f32 (size-of pt)))))
+  '(func (f [p (@ pt)]) -> f32 (+ (pt.x p) (f32 (size-of pt)))))
 (check-user "a layout isn't a value" "not a value" (list kit)
   '(func (f) -> i32 pt))
 
@@ -234,7 +234,7 @@
      ...)
   '(data names i32 "a" "b")
   '(named cat dog)
-  '(func (f) -> i32 (+ name-of-cat name-of-dog)))
+  '(func (f) -> i32 (= name-of-cat name-of-dog)))
 (check-user "a joined name is defined" "not defined" '((ggg math))
   '(macro (count-of which) count-<which>)
   '(func (f) -> i32 (count-of a)))
@@ -246,8 +246,8 @@
   '((ggg math))
   '(macro (rows count name ...)
      (begin
-       (buffer <name>s (* 4 count))
-       (macro (<name>-at i) (f32.load (+ <name>s (shl i 2)))))
+       (buffer <name>s f32 count)
+       (macro (<name>-at i) (^ (+ <name>s i))))
      ...)
   '(rows 8 x y)
   '(func (f [i i32]) -> f32
@@ -358,13 +358,13 @@
 (check-user "a constant may be a string" #f '()
   '(const name "schwa")
   '(const both (str+ name " and " name))
-  '(func (f) -> i32 both))
+  '(func (f) -> (@ str) both))
 (check-user "str+ joins what is known" "isn't known" '()
   '(func (f [s i32]) -> i32 (str+ "a" s)))
 (check-user "and writes a number that is known" #f '()
   '(const count 3)
   '(const said (str+ "there are " count " of " (* count 2)))
-  '(func (f) -> i32 said))
+  '(func (f) -> (@ str) said))
 (check-user "constants are numbered in a row" #f '()
   '(consts 4 red green blue colors-end)
   '(static-assert (and (= red 4) (= blue 6) (= colors-end 7)) "in a row")
@@ -388,7 +388,7 @@
 
 (check-user "a field may have any name, size too" #f '()
   '(layout box [size i32] [bytes i32])
-  '(func (f [b i32]) -> i32 (+ (box.size b) (size-of box))))
+  '(func (f [b (@ box)]) -> i32 (+ (box.size b) (size-of box))))
 (check-user "size-of takes a layout" "and n is neither" '()
   '(var n i32 0)
   '(func (f) -> i32 (size-of n)))
@@ -676,11 +676,11 @@
 (check-body "and its name is a number there" "not a variable" #f
   '(unroll (i 0 2) (set! i 5)))
 (check-body "a load may say its vector's lanes" #f 'f32
-  '(let ([v (+ (f32x4.load n) 1.0)])
-     (set! (f32x4.load offset=16 n) (* v v))
-     (f32x4.extract_lane 0 (f32x4.load n))))
+  '(let ([v (+ (f32x4.load ((@ f32x4) n)) 1.0)])
+     (set! (f32x4.load offset=16 ((@ f32x4) n)) (* v v))
+     (f32x4.extract_lane 0 (f32x4.load ((@ f32x4) n)))))
 (check-body "which a v128.load doesn't" "says them" 'f32
-  '(f32x4.extract_lane 0 (+ (v128.load n) 1.0)))
+  '(f32x4.extract_lane 0 (+ (v128.load ((@ v128) n)) 1.0)))
 (check-user "data may hold a string's address" #f '((ggg math))
   '(data names i32 "one" "two" "three")
   '(func (f [i i32]) -> i32
@@ -1012,9 +1012,9 @@
        schwa-rows))))
 
 (check-body "an atomic instruction is given what it takes" "wants i64" #f
-  '(drop (i64.atomic.rmw.add n n)))
+  '(drop (i64.atomic.rmw.add ((@ i64) n) n)))
 (check-body "an atomic load is a place" #f #f
-  '(set! (i32.atomic.load offset=4 n) 1))
+  '(set! (i32.atomic.load offset=4 ((@ i32) n)) 1))
 (check "a shared memory's pages are a number of pages" "65536 pages"
   (lambda ()
     (library! '(tests meta too-shared) '() '(shared-memory 70000))))
@@ -1027,10 +1027,10 @@
 
 (check-user "a field has an address" #f '((ggg math))
   '(layout pair [a i32] [b i32])
-  '(func (f [p i32]) -> i32
+  '(func (f [p (@ pair)]) -> i32
      (i32.atomic.rmw.add (place-of (pair.b p)) 1)))
 (check-body "and so has what a load reads" #f 'i32
-  '(place-of (i32.load offset=8 n)))
+  '(i32 (place-of (i32.load offset=8 ((@ i32) n)))))
 (check-body "and nothing else has" "of a field or a load" 'i32
   '(place-of (+ n 1)))
 
@@ -1145,8 +1145,8 @@
   '(i32.load scratch wide))
 (check-memory "a wide memory's size is an i64" "wants i32" 'i32
   '(memory.size far))
-(check-memory "a variable of a memory's name is the variable" "takes 1" 'i32
-  '(let ([scratch 8]) (i32.load scratch at)))
+(check-memory "a variable of a memory's name is the variable" #f 'i32
+  '(let ([scratch ((@ i32) 8)]) (i32.load scratch)))
 (check-memory "a place in a wide memory is an i64" #f 'i32
   '(i32.load ((@ i32 far) wide)))
 (check-memory "which an i32 moves, and an i64" #f 'i32
@@ -1434,7 +1434,7 @@
   '(data d i32 1 4294967296))
 (check-user "a narrow field takes what fits it" #f '()
   '(layout rec [n u8] [m i16] [k i8] [j u16])
-  '(func (f [p i32] [v i32])
+  '(func (f [p (@ rec)] [v i32])
      (set! (rec.n p) 255) (set! (rec.n p) -1) (set! (rec.m p) -32768)
      (set! (rec.m p) 65535) (set! (rec.k p) -128) (set! (rec.j p) v)))
 (check-user "and no number written out that doesn't"
@@ -1455,7 +1455,8 @@
 (check-user "but two that are known are one string if they hold the same"
   #f '()
   '(const one "one")
-  '(func (f [s i32]) -> i32 (+ (= one "one") (i32.eq s one))))
+  '(func (f [s (@ str)]) -> i32
+     (+ (= one "one") (i32.eq (i32 s) (i32 one)))))
 (check-user "nor by !=" "!=: a string is its address" '()
   '(func (f [s i32]) -> i32 (!= "one" s)))
 
@@ -1474,11 +1475,12 @@
   '(layout wide [a f64] [b u8])
   '(layout seg [tag u8] [a pt] [b pt] [w wide] [last u8])
   '(static-assert (= (size-of seg) 48) "a seg is 48 bytes")
-  '(func (f [p i32]) -> f32 (pt.y (seg.b p)))
-  '(func (g [p i32])
+  '(func (f [p (@ seg)]) -> f32 (pt.y (seg.b p)))
+  '(func (g [p (@ seg)])
      (set! (pt.x (seg.a p)) 1.5)
      (set! (wide.b (seg.w p)) 7))
-  '(func (h [p i32]) -> i32 (- (place-of (wide.b (seg.w p))) p)))
+  '(func (h [p (@ seg)]) -> i32
+     (- (i32 (place-of (wide.b (seg.w p)))) (i32 p))))
 (check-user "one defined before it, and not itself"
   "node is not a field's type" '()
   '(layout node [next node] [x f32]))

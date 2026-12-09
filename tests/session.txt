@@ -59,7 +59,7 @@ defined thrice
 18
 > (layout point [x f32] [y f32])
 defined point.x, point.y, point
-> (buffer here (size-of point))
+> (buffer here point 1)
 defined here
 > (set! (point.x here) 1.5)
 > (set! (point.y here) 2.5)
@@ -132,14 +132,14 @@ cpu-only: both
 2.75
 > (f32x4.extract_lane 2 (* (f32x4 1.0 2.0 3.0 4.0) 2.0))
 6
-> (import (ggg heap) (ggg text))
-imported (ggg heap) (ggg text)
-> (var t i32 0)
+> (import (ggg heap) (ggg text) (ggg vec))
+imported (ggg heap) (ggg text) (ggg vec)
+> (var t (@? (vec u8)) none)
 defined t
-> (set! t (text-new 0))
-> (text-str! t "a text of ")
-> (text-int! t 12345678901234)
-> (text-size t)
+> (set! t (text-of none))
+> (text-str! (sure t) "a text of ")
+> (text-int! (sure t) 12345678901234)
+> (text-size (sure t))
 24
 > (import (tests fixtures caller))
 imported (tests fixtures caller)

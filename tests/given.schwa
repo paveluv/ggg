@@ -34,26 +34,26 @@
 ;; The other memory is the host's and the module's at once.
 (test another-is-the-hosts
   (check (= (memory.size lent) 1))
-  (i32.store8 lent 100 42)
+  (i32.store8 ((@ u8 lent) 100) 42)
   (check (= (test-lent 100) 42))
   (test-lend! 200 7)
-  (check (= (i32.load8_u lent 200) 7))
+  (check (= (i32.load8_u ((@ u8 lent) 200)) 7))
   ;; a place in one is no place of the other's
   (check (!= (i32.load8_u ((@ u8) 200)) 7))
   ;; from one to the other: each place says its own
   (i32.store near 1234)
   (memory.copy ((@ i32 lent) 300) near 4)
-  (check (= (i32.load lent 300) 1234))
+  (check (= (i32.load ((@ i32 lent) 300)) 1234))
   ;; a place in it says so, and what reads a place reads it there: a
   ;; word, and a lane of a vector
   (let ([there ((@ i32 lent) 400)])
     (i32.store there 77)
-    (check (= (i32.load lent 400) 77))
+    (check (= (i32.load ((@ i32 lent) 400)) 77))
     (check (= (i32x4.extract_lane 2 (i32x4 (v128.load32_lane 2 there
                                                            (i32x4 0))))
               77))
     (v128.store32_lane 1 (+ there 1) (i32x4 5 6 7 8))
-    (check (= (i32.load lent 404) 6)))
+    (check (= (i32.load ((@ i32 lent) 404)) 6)))
   ;; and it grows as far as it said
   (check (= (memory.grow lent 1) 1))
   (check (= (memory.grow lent 1) -1)))

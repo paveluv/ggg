@@ -1586,8 +1586,14 @@
                 (map-get (lib.defs (sure c-lib)) (form-atom name) 0))])
       (lib-define! (form-atom name) (sure l) line)
       (when-some (was was)
-        (when (= (lib-ref c-lib (form-atom name)) l)
-          (forget-derived! was (layout-def.names (sure l))))))))
+        (let ([now (lib-ref c-lib (form-atom name))]
+              [names (layout-def.names (sure l))])
+          (when (= now l) (forget-derived! was names))
+          ;; in a session a field that is as it was stays, and so may
+          ;; the layout: each field is of the layout that is kept
+          (for (i 0 (vec-count names))
+            (when-is (f field (lib-ref c-lib (vec-i32 names i)))
+              (set! (field.layout f) (i32 now)))))))))
 
 ;; A kind's number, in a sum-layout: known as the module is built, and
 ;; an i32.

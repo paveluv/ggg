@@ -1101,9 +1101,7 @@
 ;; all code did before a place had a type.
 (define *strict-libs* (make-eq-hashtable))
 
-(define (strict?)
-  (let ([l (base-lib)])
-    (and l (hashtable-ref *strict-libs* l #f))))
+(define (strict?) #t)
 
 ;; Returns the identifier with id's name where id's macro was used.
 (define (use-site-id id)

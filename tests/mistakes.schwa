@@ -3,10 +3,7 @@
 ;;; what must be said, in the same words by both, with the line that
 ;;; the mistake is on. Each part begins ";;; " and its name, and is
 ;;; built as a module's top file that imports (ggg base): its first
-;;; line is the module's third. What is no mistake is "taken". The
-;;; module is strict, unless the part's name begins "loose: ": those
-;;; seven are of the code that says nothing, and go with it (PLACES.md,
-;;; 16).
+;;; line is the module's third. What is no mistake is "taken".
 
 ;;; a value that nothing uses
 (func (f [x i32]) -> i32
@@ -456,15 +453,6 @@
 (const last-bolt (+ bolts 7))
 (func (g [a i32]) -> i32 a)
 (func (f) -> i32 (g last-bolt))
-;;; loose: a buffer's name is a number to code that is not strict
-(layout shot [on i32] [x f32])
-(buffer bolts shot 8)
-(const last-bolt (+ bolts 56))
-(data primes i32 2 3 5 7)
-(func (g [a i32]) -> i32 a)
-(func (f) -> i32
-  (+ (g last-bolt) (g bolts) (i32.load (+ primes 8)) (shot.on last-bolt)
-     (if (= bolts none) 1 0) (g none)))
 ;;; what is done with none and with constants is taken
 (layout shot [on i32] [x f32])
 (buffer bolts shot 8)
@@ -559,13 +547,6 @@
   (memory.copy ((@ u8 other) 8) ((@ u8 far) a) (i64 n))
   (memory.init tens ((@ u8 scratch) 300) 0 8)
   (memory.init tens ((@ i32 far) 300) 4 4))
-;;; loose: bytes copied by code that is not strict, to a number and to a place
-(layout shot [on i32] [x f32])
-(buffer room 64)
-(func (f [a i32] [s (@ shot)])
-  (memory.copy a room 8)
-  (memory.copy s a 8)
-  (memory.fill s 0 8))
 ;;; a number tested for a place
 (func (f [a i32]) -> i32
   (if-some (p a) (then 1) (else 0)))
@@ -752,12 +733,6 @@
 (layout scene [hawks hawk 4])
 (func (g [b (@ u8)]) -> i32 (^ b))
 (func (f [s (@ scene)]) -> i32 (g (scene.hawks s)))
-;;; loose: a field of several is taken, and is an address to code not strict
-(layout hawk [at f32] [timer i32])
-(layout scene [flag u8] [hawks hawk 4] [marks u8 3])
-(func (f [s (@ scene)]) -> i32
-  (+ (hawk.timer (+ (scene.hawks s) 8)) (i32.load8_u (+ (scene.marks s) 2))
-     (size-of scene)))
 ;; and what a variable of the module's begins as
 ;;; a variable that is a place begins as a number
 (layout shot [on i32] [x f32])
@@ -1183,13 +1158,6 @@
   (any T)
   (row.count r))
 (func (f [n i32]) -> i32 (row-count n))
-;;; loose: a number given for a row by code that is not strict
-(layout (row T) [data (@? T)] [count i32] [size i32])
-(func (row-at [r (@ (row T))] [i i32]) -> (@ T)
-  (any T)
-  ((@ T) (+ (i32 (sure (row.data r))) (* i (row.size r)))))
-(func (f [n i32]) -> i32
-  (+ (i32.load (+ (row-at n 1) 4)) (i32.load8_u (row.data n))))
 ;;; a layout that takes types, named with none
 (layout (row T) [data (@? T)] [count i32])
 (func (f [r (@ row)]) -> i32 (row.count r))
@@ -1225,12 +1193,6 @@
   (any T)
   (row.count r))
 (func (f) -> i32 (function counter row-count))
-;;; loose: a type of a call that nothing says, in a function that is written out
-(layout (row T) [data (@? T)] [count i32] [size i32])
-(func inline (row-init! [r (@ (row T))] [n i32])
-  (any T)
-  (set! (row.size r) (size-of T)))
-(func (f [n i32]) (row-init! n 4))
 ;;; a family's place said to be a kind's by a cast
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
@@ -1429,9 +1391,6 @@
 ;;; a number for a string in string-of
 (func (f [n i32]) -> (@ str)
   (string-of "a " (str n)))
-;;; loose: a string's address, in code that is not strict
-(func (f) -> i32
-  (+ (i32 "abc") (str-len "abc") (i32.load "abc")))
 ;;; data of a place's type
 (layout shot [x f32] [on i32])
 (buffer shots shot 4)
@@ -1466,10 +1425,6 @@
 (data some u8 "one")
 ;;; data kept aside of strings
 (data-aside names (@ str) "one")
-;;; loose: data of strings, in code that is not strict
-(data names (@ str) "one" "two" 0)
-(func (f [k i32]) -> i32
-  (str-len (i32.load (+ names (shl k 2)))))
 ;;; a mistake in data that waited for memory is on the data's line
 (data names i32 "one" 1.5)
 (func (f [k i32]) -> i32

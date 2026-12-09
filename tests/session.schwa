@@ -40,7 +40,7 @@ count
 (macro (thrice x) (* 3 x))
 (thrice (thrice 2))
 (layout point [x f32] [y f32])
-(buffer here (size-of point))
+(buffer here point 1)
 (set! (point.x here) 1.5)
 (set! (point.y here) 2.5)
 (+ (point.x here) (point.y here))
@@ -83,12 +83,12 @@ count
 
 ;; a library that is imported as the session goes: its piece is made
 ;; then, on the pieces that it imports
-(import (ggg heap) (ggg text))
-(var t i32 0)
-(set! t (text-new 0))
-(text-str! t "a text of ")
-(text-int! t 12345678901234)
-(text-size t)
+(import (ggg heap) (ggg text) (ggg vec))
+(var t (@? (vec u8)) none)
+(set! t (text-of none))
+(text-str! (sure t) "a text of ")
+(text-int! (sure t) 12345678901234)
+(text-size (sure t))
 
 ;; a library's hook is filled, and filled again
 (import (tests fixtures caller))

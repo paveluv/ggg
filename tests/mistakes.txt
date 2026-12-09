@@ -397,8 +397,6 @@ line 4: f: f32.load takes (@ f32), and is given (@ i32)
 > a constant made of a place is a place
 line 7: f: g wants i32, has (@ shot)
   in (g last-bolt)
-> loose: a buffer's name is a number to code that is not strict
-taken
 > what is done with none and with constants is taken
 taken
 > none as a number
@@ -444,8 +442,6 @@ line 5: f: memory.init: it is (memory.init data to from n)
 line 4: f: memory.fill wants i64, has i32
   in (memory.fill ((@ u8 far) 0) 5 n)
 > bytes filled and copied in other memories, each place in its own, are taken
-taken
-> loose: bytes copied by code that is not strict, to a number and to a place
 taken
 > a number tested for a place
 line 4: f: if-some takes a place that may be none, and is given i32
@@ -550,8 +546,6 @@ line 3: nothing is not defined yet, and a field of several needs its size
 > a field of several gives a place of the first
 line 6: f: g wants (@ u8), has (@ hawk)
   in (g (scene.hawks s))
-> loose: a field of several is taken, and is an address to code not strict
-taken
 > a variable that is a place begins as a number
 line 4: a number written out is no place: ((@ shot) n) is the place that n is
 > a variable that can't be none begins as none
@@ -800,8 +794,6 @@ line 8: f: same?: T is shot of one that it is given, and foe of another
 > a number given for a place of any type
 line 7: f: row-count wants (@ (row T)), has i32
   in (row-count n)
-> loose: a number given for a row by code that is not strict
-taken
 > a layout that takes types, named with none
 line 4: row is a layout that takes types: it is (row T)
 > a layout that takes one type, given two
@@ -826,11 +818,6 @@ line 6: f: (any T ...) is first in the body of a function that func defines
 line 8: f: row-count is written for any type, and its value is not taken: a
 function of one type calls it
   in (function counter row-count)
-> loose: a type of a call that nothing says, in a function that is written out
-line 7: f: T is any type here, and nothing is known of it: a function knows
-what it is where it is written out (func inline)
-  in (size-of T)
-  in (set! (row.size r) (size-of T))
 > a family's place said to be a kind's by a cast
 line 7: f: (@ fn): (@ def) is this or another layout, and is said to be this by
 (sure-is fn ...)
@@ -945,8 +932,6 @@ line 6: f: thing.name wants (@ str), has i32
 line 4: f: sb-str wants (@ str), has i32
   in (sb-str it)
   in (begin (sb-begin) (sb-str it) (sb-str it) (sb-end))
-> loose: a string's address, in code that is not strict
-taken
 > data of a place's type
 taken
 > none in data of strings that are always one
@@ -968,8 +953,6 @@ line 4: data is of u8, i32, i64, f32 or f64, or of (@ type)
 line 3: a string in data is its address, an i32
 > data kept aside of strings
 line 3: data kept aside is in no memory, and can't hold an address in it
-> loose: data of strings, in code that is not strict
-taken
 > a mistake in data that waited for memory is on the data's line
 line 3: an i32 is a whole number
 > a wrong place in data, after one that waits

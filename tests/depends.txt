@@ -85,7 +85,7 @@ recompiled: use-sq
 127
 > (layout p [x i32] [y i32])
 defined p.x, p.y, p
-> (buffer here (size-of p))
+> (buffer here p 1)
 defined here
 > (func (get-x) -> i32 (p.x here))
 defined get-x
@@ -147,9 +147,9 @@ cpu-only: bump
   has i64.const, i64.add, that no shader has
 > (bump)
 110
-> (buffer room 16)
+> (buffer room i32 4)
 defined room
-> (const at 4)
+> (const at 1)
 defined at
 > (func (put [x i32]) (i32.store (+ room at) x))
 defined put
@@ -158,12 +158,12 @@ cpu-only: put (goes to the module's own memory)
 defined got
 cpu-only: got (goes to the module's own memory)
 > (put 77)
-> (const at 8)
+> (const at 2)
 redefined at
 recompiled: put, got
 > (got)
 0
-> (i32.load (+ room 4))
+> (i32.load (+ room 1))
 77
 > (struct spot [x f32] [y f32])
 defined spot, spot.x, spot.y
@@ -240,9 +240,9 @@ small: too-big takes 2, and is given fewer
   in (if (> n 9) (then (throw too-big n)))
 > (data words i32 1 2 3)
 defined words
-> (const words-end (+ words (size-of words)))
+> (const words-end (+ words (/ (size-of words) (size-of i32))))
 defined words-end
-> (func (last-word) -> i32 (i32.load (- words-end 4)))
+> (func (last-word) -> i32 (i32.load (- words-end 1)))
 defined last-word
 cpu-only: last-word (goes to the module's own memory)
 > (last-word)
