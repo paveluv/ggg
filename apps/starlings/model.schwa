@@ -1,0 +1,772 @@
+;;; apps/starlings/model.schwa — how a starling flies in a murmuration: what
+;;; a bird makes of the birds near it and of the flock as far as it
+;;; sees, and where that leaves it a moment later. The functions here
+;;; are of numbers alone, so they run on the GPU, for every bird of a
+;;; flock, and on the CPU, where a test measures what they give.
+;;;
+;;; The model was made as an experiment is. What flocks do was taken
+;;; from the field work and from three films measured frame by frame;
+;;; each rule was tried in a bench against those numbers, and kept only
+;;; if the flock was nearer to them with it than without.
+;;; apps/starlings/model.md has the measurements, the trials and the
+;;; sources. Lengths are metres, times seconds, forces newtons.
+;;;
+;;;   - Flight is a bird's (Hildenbrandt, Carere and Hemelrijk 2010):
+;;;     lift grows with the square of its speed and is along its own
+;;;     up; drag is a part of lift, thrust what holds its cruising
+;;;     speed, and its weight is down. It turns by rolling: what it
+;;;     wants sideways is a bank, which its roll comes to in a fifth of
+;;;     a second, and the lift, tilted, turns it. So a banked bird
+;;;     sinks, and a flock dips in a turn.
+;;;   - Apart from the one nearest bird, and from no other (Hemelrijk
+;;;     and Hildenbrandt 2015); toward its seven nearest (Ballerini et
+;;;     al. 2008), the more the more of them are to one side of it, as
+;;;     at the flock's edge; and the way those seven go.
+;;;   - The flock is a sheet. A bird moves along its own up to where
+;;;     the flock is thickest as far as it sees, by a count of the
+;;;     birds in cells of twelve metres. So a flock is thin along
+;;;     gravity as it flies level, and its edges bank with its birds
+;;;     in a turn, as Ballerini et al. measured; and it is seen through
+;;;     where it is face on and dark where it is edge on or folded, as
+;;;     in the films.
+;;;   - A bird with few others about it goes up that count's slope, to
+;;;     where the flock is: this is what keeps a flock one body. And
+;;;     one far from the flock's middle makes for where that middle
+;;;     will be three seconds on, hard enough to hurry: a part that the
+;;;     wind or a falcon has taken off comes back, where one that only
+;;;     follows the flock at the flock's own speed never does.
+;;;   - A manoeuvre is a roll held for a time, and is passed on: a bird
+;;;     that sees one begun near it begins the same 0.08 s later, a
+;;;     starling's own time to react, so it goes through the flock at
+;;;     some twenty metres a second and loses nothing on the way
+;;;     (Attanasi et al. 2014). A turn is one: begun by a bird beyond
+;;;     the roost's edge, to a heading back in, and held by each bird
+;;;     until its own heading has come round to that. Turns are
+;;;     numbered as they are begun, and a bird takes up one that is
+;;;     newer than the last it took, whatever else it does, and no
+;;;     other. So of two begun at once in two places, to two headings,
+;;;     the later is every bird's in the end: the flock is bent by the
+;;;     two for a moment, and not torn; and no turn is taken twice,
+;;;     which a flock longer than a turn's rest would have it do, round
+;;;     and round. A flock too big for the wave to cross in a moment is
+;;;     stretched and folded by it, and is dense and dark where its
+;;;     stream bends. A quick roll to and fro is another (Hemelrijk et
+;;;     al. 2015): it fades from bird to bird, and is seen as a dark
+;;;     band going through.
+;;;   - The roost is a place: a reed bed, and the air about it as far
+;;;     as a flock of so many birds needs to wheel in. A bird beyond
+;;;     that is turned back, each turn skewed by another amount; and
+;;;     all are held to a height, which is another from place to place
+;;;     and from minute to minute. Each keeps clear of the water from
+;;;     a height of its own, and none is set down on a floor: a flock
+;;;     that sinks in a turn while it is low has a ragged underside,
+;;;     and not a flat one.
+;;;   - A descent to the reeds, as flocks make before they go to roost:
+;;;     begun by a few birds over the bed at once, and taken up by the
+;;;     birds about them as a manoeuvre is, a little less full by each,
+;;;     so that a part of the flock plunges, the nearest to the first
+;;;     the farthest down, and rises again. And a bird that is told to
+;;;     go to roost goes: in over the bed, down into the reeds.
+;;;   - A falcon: from near it is fled, and a bird in its way rolls
+;;;     away from where it will pass, which the others take up (Storms
+;;;     et al. 2019). Nothing draws the afraid together: a stronger
+;;;     pull to the seven packed them into knots of eight, one bird
+;;;     upon another.
+;;;   - The air: gusts, a push that is another some tens of metres on
+;;;     and a second or two later, as strong as the model is told; and
+;;;     with them air that moves across the lake, slower near the water
+;;;     and faster over it, which carries a bird along: so a flock is
+;;;     swept downwind and beats back up to its roost. In still air a
+;;;     flock is tidy; in a wind it is drawn out, parts and joins, as
+;;;     the films' flocks do.
+
+(library (apps starlings model)
+  (strict)
+  (layer 60)
+  (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3 shader-exp))
+  (export cruise reach-most roost-of bed-long bed-wide perch wind-at
+          unit3 level-right chance smoother
+          hatched cell-of
+          field-wide field-high field-cells field-of field-about
+          field-weight field-step field-slope field-own
+          missing consider ranked begun? notice avoidance meet advance))
+
+(const cruise 10.0)                     ; a starling's speed, m/s
+(const mass 0.08)                       ; kg
+(const gravity 9.81)
+(const glide 3.3)                       ; lift over drag
+(const settle 1.0)                      ; back to its speed in so long
+(const slowest 5.0)                     ; under this it would stall
+(const fastest 18.0)
+(const roll-in 0.2)                     ; the roll comes to the bank
+                                        ; wanted in so long
+(const bank-most 1.3)                   ; rad
+(const slip 0.3)                        ; of what it wants sideways, the
+                                        ; part had at once, with no roll
+
+(const reach-most 2.4)                  ; perception limit and grid width
+(const hollow 0.2)                      ; the push in full inside this,
+(const halo 1.37)                       ; and fading over this beyond
+(const push 1.0)                        ; from the nearest, N
+(const pull 1.0)                        ; toward the seven, N
+(const along 5.0)                       ; to the seven's heading, N/rad,
+(const along-most 0.5)                  ; and no more than this, N
+
+;; The count of birds as far as one sees: cells of twelve metres, 48
+;; by 24 by 48 of them, over the roost and from the water up.
+(const field-wide 48)
+(const field-high 24)
+(const field-cells (* field-wide field-high field-wide))
+(const field-cell 12.0)
+(const field-under 60.0)                ; the lowest cell's floor, under
+                                        ; the roost's height
+(const spread (* 0.5 field-cell field-cell))    ; a cell's count is of
+                                        ; birds this far about, squared
+(const sheet 0.03)                      ; to the sheet's middle, N/m,
+(const sheet-most 0.3)                  ; and no more than this, N
+(const edge-pull 0.6)                   ; a bird at the edge, inward, N
+(const few 6.0)                         ; birds in reach: with fewer, a
+                                        ; bird is at the edge
+(const back 0.5)                        ; to the flock's middle, from
+(const back-from 0.4)                   ; beyond this of the roost's
+                                        ; radius, N: to where it will be
+(const back-lead 3.0)                   ; in so many seconds; and in
+(const back-full 20.0)                  ; full so many metres beyond
+
+(const bed-long 60.0)                   ; the reed bed that is roosted
+(const bed-wide 15.0)                   ; in: so far to each side of the
+                                        ; roost's middle, along z and
+                                        ; along x, m
+(const roost-in 0.01)                   ; back toward the roost, N/m
+(const roost-most 1.0)                  ; beyond its radius; no more, N
+(const level 0.2)                       ; to the height birds keep, N,
+(const band 25.0)                       ; in full so far from it
+(const keep -28.0)                      ; that height, from the roost's
+                                        ; own, which is 60 m over water;
+(const sway 22.0)                       ; and how far it wanders, m
+(const room 0.022)                      ; and it is higher for a flock of
+                                        ; more than 1,024 birds, which is
+                                        ; thicker and needs the room: so
+                                        ; much for each bird in the
+                                        ; square root of their number, m
+(const clear-least 5.0)                 ; a bird keeps clear of the
+(const clear-more 7.0)                  ; water, from so far over it or
+                                        ; up to so much more, each bird
+                                        ; its own: it is pushed up by
+(const clear-push 2.0)                  ; so much at the water, N, and by
+                                        ; the square of how far in it is
+(const water -59.0)                     ; and none is ever under this
+
+(const reaction 0.08)                   ; a bird begins what it sees
+                                        ; begun so long after
+(const fresh 0.35)                      ; and sees what began no longer
+                                        ; ago than this
+(const turn-bank 0.7)                   ; a turn's roll, rad
+(const turn-odds 0.5)                   ; a bird beyond the roost begins
+                                        ; one so often, 1/s
+(const skew-least 0.2)                  ; on round the roost, by so much
+(const skew-most 1.3)                   ; or so much: each turn its own
+(const turn-most 12.0)                  ; no turn is longer
+(const turn-rest 2.0)                   ; and none is begun so soon after
+(const roll-bank 1.0)                   ; a quick roll, rad
+(const roll-all 0.55)                   ; there and back
+(const roll-rest 1.0)
+(const roll-fade 0.92)                  ; from bird to bird
+(const roll-least 0.08)                 ; and under this it is not taken up
+(const ripple 0.00002)                  ; a roll begun for nothing, by a
+                                        ; bird in a second
+
+(const dip-rate 0.06)                   ; a descent to the reeds is begun
+                                        ; so often, 1/s,
+(const dip-seeds 15.0)                  ; by so many of all the birds, of
+                                        ; those over the reed bed;
+(const dip-fade 0.92)                   ; it is less full from bird to
+(const dip-least 0.3)                   ; bird, and under this not taken
+                                        ; up;
+(const dip-all 6.0)                     ; it is so long, s, and there is
+(const dip-rest 20.0)                   ; none again for so long;
+(const dip-low -55.0)                   ; down to here, over the reeds,
+(const dip-deep 12.0)                   ; or up to so much over that, each
+                                        ; bird to a depth of its own,
+(const dip-pull 1.0)                    ; by so much, N, in full until
+(const dip-band 8.0)                    ; so near to that height, m,
+(const dip-in 0.2)                      ; and in over the bed from beside
+                                        ; it, N
+(const reeds-top -57.0)                 ; a bird that goes to roost is in
+                                        ; the reeds once it is under this
+                                        ; over the bed;
+(const reeds-floor -58.5)               ; it makes for this,
+(const perch -59.5)                     ; and sits here, where no bird
+                                        ; that flies is in reach of it;
+(const settle-pull 0.6)                 ; in over the bed, N
+(const breeze 20.0)                     ; the air moves so fast, ten
+                                        ; metres over the water, for each
+                                        ; newton that its gusts are, m/s
+
+(const alarm-near 16.0)                 ; a falcon is fled from here,
+(const flee 1.0)                        ; away from it, N
+
+;;; ---------------------------------------------------------------- numbers
+
+;; dot3 and cross3 are the GPU's own in a shader, and instructions on
+;; the CPU (ggg/shader.schwa). A vector of length 1 the same way as a,
+;; and of one of no length, itself.
+(func (unit3 [a f32x3]) -> f32x3
+  (/ a (sqrt (max 1.0e-12 (dot3 a a)))))
+
+(func (level-right [e f32x3]) -> f32x3
+  (let ([side (cross3 e (f32x3 0.0 1.0 0.0))])
+    (if (> (dot3 side side) 1.0e-10) (unit3 side) (f32x3 1.0 0.0 0.0))))
+
+;; A number from 0 to 1 that a whole number gives, the same each time.
+(func (chance [n i32]) -> f32
+  (let ([x (* (bit-xor n (shr-u n 16)) #x7feb352d)]
+        [y (* (bit-xor x (shr-u x 15)) #x846ca68b)]
+        [z (bit-xor y (shr-u y 16))])
+    (* (f32 (bit-and z #xffffff)) (/ 1.0 16777216.0))))
+
+;; 0 at 0 and 1 at 1, and flat at both.
+(func (smoother [x f32]) -> f32
+  (* x x x (+ 10.0 (* x (- (* 6.0 x) 15.0)))))
+
+;; e to the power of less than nothing, x of it.
+(func (fall [x f32]) -> f32
+  (if (shading?) (shader-exp (- x)) (exp2 (* x (/ -1.0 ln-2)))))
+
+;; The height that birds keep to at a place and a time: it is another
+;; some hundreds of metres on and a minute later, so a flock climbs and
+;; comes down as it goes, from 50 m over the water to 10. A flock of
+;; many birds is thick, and keeps higher by half of what it is thicker
+;; than one of a thousand: 2 m for 16,384 birds, 7 m for 131,072. A
+;; flock that came down to 10 m at any size was pressed on the water.
+(func (height-at [p f32x3] [time f32] [all i32]) -> f32
+  (+ keep
+     (* room (- (sqrt (f32 (max all 1024))) 32.0))
+     (* sway
+        (+ (* 0.6 (sin (+ (* 0.011 (lane p 0)) (* 0.007 (lane p 2))
+                          (* 0.09 time))))
+           (* 0.4 (sin (+ (* -0.009 (lane p 0)) (* 0.015 (lane p 2))
+                          (* 0.13 time) 2.1)))))))
+
+;; The air's unrest at a place and a time: a push that is another some
+;; tens of metres on and a second or two later, so that one part of a
+;; flock is carried one way and another part another.
+(func (gust-at [p f32x3] [time f32]) -> f32x3
+  (+ (* (f32x3 0.6 0.5 -0.6)
+        (sin (+ (* 0.105 (lane p 0)) (* 0.061 (lane p 2)) (* 0.7 time))))
+     (* (f32x3 -0.5 0.6 0.6)
+        (sin (+ (* -0.093 (lane p 0)) (* 0.11 (lane p 1))
+                (* 0.17 (lane p 2)) (* 0.9 time) 1.7)))
+     (* (f32x3 0.4 -0.5 0.75)
+        (sin (+ (* 0.27 (lane p 0)) (* 0.19 (lane p 1))
+                (* -0.15 (lane p 2)) (* 1.3 time) 4.1)))))
+
+;; The air that moves, of which the gusts are the unrest: across the
+;; lake, so fast ten metres over the water, slower under that and
+;; faster over it by the eighth root of the height, as wind is over
+;; open water (three square roots, the same on a CPU and a GPU).
+(func (wind-at [p f32x3] [wind f32]) -> f32x3
+  (* (f32x3 0.2 0.0 0.98)
+     (* breeze wind
+        (sqrt (sqrt (sqrt (* 0.1 (max 1.0 (+ (lane p 1) field-under)))))))))
+
+;; The roost's radius for so many birds: some way beyond the flock as
+;; it begins, so that a flock of any size wheels over it.
+(func (roost-of [n i32]) -> f32
+  (+ 40.0 (* 1.2 (sqrt (* (f32 n) (/ 0.5 pi))))))
+
+;;; ---------------------------------------------------------------- a bird
+;;; A bird is four vectors: where it is, and its manoeuvre's time (more
+;;; than nothing under way, less while it waits to begin, nothing with
+;;; none); its velocity, and its bank; its manoeuvre: the heading it
+;;; turns to, on the level (none for a quick roll), the roll, and when
+;;; it ends; and how long it rests (less than nothing after a turn, and
+;;; counted up), and the number of the turn it last took.
+
+;; Bird i of n as the birds begin: one flock, a slab ten metres thick
+;; and twice as wide as it is long, off the roost's middle and going
+;; round it.
+(func (hatched [i i32] [n i32]) -> (f32x4 f32x4 f32x4 f32x4)
+  (let ([long (sqrt (* (f32 n) 0.05))]
+        [k (* 7 i)])
+    (values (f32x4 (+ (* 0.3 (roost-of n))
+                      (* 2.0 long (- (* 2.0 (chance k)) 1.0)))
+                   (+ keep (* 10.0 (- (chance (+ k 1)) 0.5)))
+                   (* long (- (* 2.0 (chance (+ k 2))) 1.0))
+                   0.0)
+            (f32x4 (* cruise
+                      (unit3 (f32x3 (* 0.05 (- (chance (+ k 3)) 0.5))
+                                    (* 0.02 (- (chance (+ k 4)) 0.5))
+                                    1.0)))
+                   0.0)
+            (f32x4 0.0)
+            (f32x4 0.0))))
+
+(func (cell-of [x f32]) -> i32
+  (i32 (floor (* x (/ 1.0 reach-most)))))
+
+;;; ---------------------------------------------------------------- the field
+;;; The count's cells are numbered across, then up, then deep. A cell
+;;; has the count's slope there, by the metre, and the count.
+
+;; The cell that a place is in, or -1 for one outside them all.
+(func (field-of [p f32x3]) -> i32
+  (let ([x (i32 (floor (+ (* (lane p 0) (/ 1.0 field-cell))
+                          (* 0.5 field-wide))))]
+        [y (i32 (floor (* (+ (lane p 1) field-under) (/ 1.0 field-cell))))]
+        [z (i32 (floor (+ (* (lane p 2) (/ 1.0 field-cell))
+                          (* 0.5 field-wide))))])
+    (if (and (>= x 0) (< x field-wide) (>= y 0) (< y field-high)
+             (>= z 0) (< z field-wide))
+        (+ x (* field-wide (+ y (* field-high z))))
+        -1)))
+
+;; The eight cells that a place is among, by their middles: the first
+;; of them, or -1 where there are not eight; and how far the place is
+;; from that one's middle toward the next's, each way, 0 to 1.
+(func (field-about [p f32x3]) -> (i32 f32x3)
+  (let ([at (- (f32x3 (+ (* (lane p 0) (/ 1.0 field-cell))
+                         (* 0.5 field-wide))
+                      (* (+ (lane p 1) field-under) (/ 1.0 field-cell))
+                      (+ (* (lane p 2) (/ 1.0 field-cell))
+                         (* 0.5 field-wide)))
+               0.5)]
+        [x (i32 (floor (lane at 0)))]
+        [y (i32 (floor (lane at 1)))]
+        [z (i32 (floor (lane at 2)))])
+    (values (if (and (>= x 0) (< x (- field-wide 1))
+                     (>= y 0) (< y (- field-high 1))
+                     (>= z 0) (< z (- field-wide 1)))
+                (+ x (* field-wide (+ y (* field-high z))))
+                -1)
+            (- at (f32x3 (f32 x) (f32 y) (f32 z))))))
+
+;; How far on the kth of the eight is from the first, in cells; and how
+;; much of it there is at a place so far between them.
+(func (field-step [k i32]) -> i32
+  (+ (bit-and k 1)
+     (* field-wide (+ (bit-and (shr k 1) 1)
+                      (* field-high (shr k 2))))))
+
+(func (field-weight [t f32x3] [k i32]) -> f32
+  (* (if (bit-and k 1) (lane t 0) (- 1.0 (lane t 0)))
+     (if (bit-and k 2) (lane t 1) (- 1.0 (lane t 1)))
+     (if (bit-and k 4) (lane t 2) (- 1.0 (lane t 2)))))
+
+;; What a bird's own count is of what it finds where it is, so far
+;; between the eight cells: it is counted in the cell whose middle is
+;; nearest, which is one of the eight; that cell's count has it, and the
+;; slopes of the three cells beside that one. A bird goes by the others,
+;; and takes this off.
+(func (field-own [t f32x3]) -> f32x4
+  (let ([tx (lane t 0)] [ty (lane t 1)] [tz (lane t 2)]
+        [ox (max tx (- 1.0 tx))] [oy (max ty (- 1.0 ty))]
+        [oz (max tz (- 1.0 tz))]
+        [k (/ 0.5 field-cell)])
+    (f32x4 (* (- 1.0 ox) oy oz (if (>= tx 0.5) k (- k)))
+           (* ox (- 1.0 oy) oz (if (>= ty 0.5) k (- k)))
+           (* ox oy (- 1.0 oz) (if (>= tz 0.5) k (- k)))
+           (* ox oy oz))))
+
+;; A cell's slope and count, from its own count and its six
+;; neighbours': across, up and deep, before and after.
+(func (field-slope [here i32] [x0 i32] [x1 i32] [y0 i32] [y1 i32]
+                   [z0 i32] [z1 i32]) -> f32x4
+  (f32x4 (* (f32 (- x1 x0)) (/ 0.5 field-cell))
+         (* (f32 (- y1 y0)) (/ 0.5 field-cell))
+         (* (f32 (- z1 z0)) (/ 0.5 field-cell))
+         (f32 here)))
+
+;;; ---------------------------------------------------------------- the others
+
+;; A candidate is (squared distance, bird index). A bird's index is
+;; exact as a float, there being fewer than 2 to the 24th of them.
+;; Distance ties are broken by index, so the seven are the same in
+;; whatever order the birds are come to.
+(func (missing) -> f32x2 (f32x2 1.0e20 -1.0))
+
+(func (before [a f32x2] [b f32x2]) -> i32
+  (or (< (lane a 0) (lane b 0))
+      (and (= (lane a 0) (lane b 0)) (< (lane a 1) (lane b 1)))))
+
+(macro (insert-at candidate slot)
+  (when (before candidate slot)
+    (let ([displaced slot])
+      (set! slot candidate)
+      (set! candidate displaced))))
+
+;; Keeps the nearest seven birds, the nearest first. The caller has
+;; already left the bird itself out.
+(func (consider [far2 f32] [j i32]
+                [a f32x2] [b f32x2] [c f32x2] [d f32x2]
+                [e f32x2] [f f32x2] [g f32x2])
+  -> (f32x2 f32x2 f32x2 f32x2 f32x2 f32x2 f32x2)
+  (let ([candidate (f32x2 far2 (f32 j))])
+    (when (before candidate g)
+      (insert-at candidate a)
+      (insert-at candidate b)
+      (insert-at candidate c)
+      (insert-at candidate d)
+      (insert-at candidate e)
+      (insert-at candidate f)
+      (insert-at candidate g))
+    (values a b c d e f g)))
+
+(func (ranked [rank i32] [a f32x2] [b f32x2] [c f32x2] [d f32x2]
+              [e f32x2] [f f32x2] [g f32x2]) -> i32
+  (i32 (lane (case rank [(0) a] [(1) b] [(2) c] [(3) d] [(4) e]
+                        [(5) f] [else g]) 1)))
+
+;; Whether a manoeuvre whose time is this was begun just now: one to be
+;; seen, and taken up.
+(func inline (begun? [time f32]) -> i32
+  (and (> time 0.0) (< time fresh)))
+
+;; A bird in reach has just begun a manoeuvre: of the turns seen, the
+;; newest is kept, its heading, its roll and its number; of the quick
+;; rolls, the strongest, its roll and its length.
+(func (notice [its f32x4] [number f32] [turn f32x4] [roll f32x2])
+  -> (f32x4 f32x2)
+  (let ([a-turn (or (!= (lane its 0) 0.0) (!= (lane its 1) 0.0))])
+    (values (if (and a-turn (> number (lane turn 3)))
+                (f32x4 (lane its 0) (lane its 1) (lane its 2) number)
+                turn)
+            (if (and (not a-turn)
+                     (> (abs (lane its 2)) (abs (lane roll 0))))
+                (f32x2 (lane its 2) (lane its 3))
+                roll))))
+
+;; The way to the nearest bird, and how far it is.
+(func (avoidance [delta f32x3] [i i32] [j i32]) -> f32x4
+  (let ([far (sqrt (dot3 delta delta))]
+        [to (if (> far 1.0e-6) (/ delta far)
+                (f32x3 (if (< i j) 1.0 -1.0) 0.0 0.0))])
+    (f32x4 to far)))
+
+;; Adds one of the seven: the way to it; and the way it goes, with how
+;; many they are.
+(func (meet [p f32x3] [at-j f32x4] [going-j f32x4]
+            [toward f32x3] [heads f32x4])
+  -> (f32x3 f32x4)
+  (values (+ toward (unit3 (- (lanes at-j 0 1 2) p)))
+          (+ heads (f32x4 (unit3 (lanes going-j 0 1 2)) 1.0))))
+
+;; Where a bird is dt seconds on, by what it made of the others: the
+;; nearest (the way to it, and how far); the seven (the ways to them
+;; added up; the ways they go, with how many); all in
+;; reach (the ways to them, with how many); the count where it is (its
+;; slope, and the count); the newest turn and the strongest quick roll
+;; just begun near it (as `notice` leaves them, from none: all nought),
+;; and the fullest descent; the flock's middle and the way it goes, all
+;; of it; how hard the wind gusts, in newtons; the falcon, 1 after its
+;; place if there is one, and how it goes; which bird this is and which
+;; step, for what is by chance and for a turn's number; how many birds
+;; there are; whether descents begin of themselves, as in the app, or
+;; only where a test begins one; the first bird of those that go to
+;; roost, or the number of birds if none does; and the roost's radius.
+(func (advance [at f32x4] [going f32x4] [turn f32x4] [more f32x4]
+               [near f32x4] [toward f32x3] [heads f32x4] [around f32x4]
+               [field f32x4] [seen-turn f32x4] [seen-roll f32x2]
+               [seen-dip f32]
+               [middle f32x3] [way f32x3] [wind f32]
+               [hawk f32x4] [hawk-going f32x3]
+               [dt f32] [bird i32] [step i32] [all i32] [wild i32]
+               [stays i32] [roost f32])
+  -> (f32x4 f32x4 f32x4 f32x4)
+  (let ([p (lanes at 0 1 2)]
+        [v (lanes going 0 1 2)]
+        [s (max 0.1 (sqrt (dot3 v v)))]
+        [e (* v (/ 1.0 s))]
+        [bank (lane going 3)]
+        ;; its right and its up: level, and as it is banked
+        [side (level-right e)]
+        [over (cross3 side e)]
+        [(sb cb) (sin-cos bank)]
+        [right (- (* side cb) (* over sb))]
+        [up (+ (* over cb) (* side sb))]
+        ;; the falcon: from near, it is fled
+        [from (- p (lanes hawk 0 1 2))]
+        [gap (+ (sqrt (dot3 from from)) 1.0e-4)]
+        [bearing (* from (/ 1.0 gap))]
+        [there (> (lane hawk 3) 0.0)]
+        [closing-way (- hawk-going v)]
+        [closing (dot3 closing-way bearing)]
+        [direct (and there (< gap alarm-near)
+                     (or (> closing -1.0) (< gap 5.0)))]
+        [f-flee (if direct
+                    (* bearing (* flee (- 1.0 (* gap (/ 1.0 alarm-near)))))
+                    (f32x3 0.0 0.0 0.0))]
+        ;; apart from the nearest
+        [r (lane near 3)]
+        [beyond (- r hollow)]
+        [f-apart (* (lanes near 0 1 2)
+                    (* (- push)
+                       (if (< beyond 0.0)
+                           1.0
+                           (fall (* beyond beyond (/ 1.0 (* halo halo)))))))]
+        ;; toward the seven, by how much the birds in reach are to one
+        ;; side of it
+        [n (lane heads 3)]
+        [sees (/ 1.0 (max 1.0 n))]
+        [crowd (lane around 3)]
+        [mean (* (lanes around 0 1 2) (/ 1.0 (max 1.0 crowd)))]
+        [f-pull (* toward (* pull (sqrt (dot3 mean mean)) sees))]
+        ;; and the way they go
+        [differ (- (* (lanes heads 0 1 2) sees) e)]
+        [f-along (if (> n 0.0)
+                     (* differ
+                        (min along
+                             (/ along-most
+                                (max 1.0e-6 (sqrt (dot3 differ differ))))))
+                     (f32x3 0.0 0.0 0.0))]
+        ;; the sheet: along its own up to where the count is most; and
+        ;; a bird at the edge up the count's slope, or to the flock's
+        ;; middle where there is no count
+        [to-middle (- middle p)]
+        [middle-far (sqrt (max 1.0e-6 (dot3 to-middle to-middle)))]
+        [slope (lanes field 0 1 2)]
+        [count (lane field 3)]
+        [f-sheet (* up
+                    (if (> count 1.0e-3)
+                        (clamp (* sheet spread (dot3 slope up) (/ 1.0 count))
+                               (- sheet-most) sheet-most)
+                        0.0))]
+        [steep (sqrt (dot3 slope slope))]
+        [f-edge (* (if (> steep 1.0e-4)
+                       (* slope (/ 1.0 steep))
+                       (* to-middle (/ 1.0 middle-far)))
+                   (* edge-pull (clamp01 (- 1.0 (* crowd (/ 1.0 few))))))]
+        ;; the roost: back in from beyond it, and to its height
+        [out (f32x3 (lane p 0) 0.0 (lane p 2))]
+        [out-far (sqrt (max 1.0e-6 (dot3 out out)))]
+        [outward (* out (/ 1.0 out-far))]
+        ;; the air that it flies in moves, and takes it along: the way
+        ;; it goes over the ground is the two together
+        [air (wind-at p wind)]
+        [goes (unit3 (f32x3 (+ (lane v 0) (lane air 0)) 0.0
+                            (+ (lane v 2) (lane air 2))))]
+        [heading-out (+ 0.5 (* 0.5 (dot3 goes outward)))]
+        [f-roost (* side
+                    (* (if (> (dot3 side outward) 0.0) -1.0 1.0) heading-out
+                       (min roost-most
+                            (* roost-in (max 0.0 (- out-far roost))))))]
+        ;; a descent that it is in: down to the reeds, the more the
+        ;; fuller the descent is, and in over them from beside them
+        [from-bed (f32x3 (lane p 0) 0.0
+                         (- (lane p 2)
+                            (clamp (lane p 2) (- bed-long) bed-long)))]
+        [bed-far (sqrt (max 1.0e-6 (dot3 from-bed from-bed)))]
+        [dip (lane more 1)]
+        [dip-full (lane more 3)]
+        ;; a bird whose number is not under `stays` goes to roost: all
+        ;; the way down, and in over the bed
+        [roosts (>= bird stays)]
+        [down (cond [roosts 1.0]
+                    [(> dip 0.0) (* dip-full (clamp01 (* 2.0 dip)))]
+                    [else 0.0])]
+        [keeps (height-at p (* (f32 step) dt) all)]
+        [f-level (f32x3 0.0
+                        (* (- (+ level (* (- dip-pull level) down)))
+                           (clamp (* (- (lane p 1)
+                                        (+ keeps
+                                           (* (- (if roosts
+                                                     reeds-floor
+                                                     (+ dip-low
+                                                        (* dip-deep
+                                                           (chance
+                                                            (+ (* bird 7)
+                                                               3)))))
+                                                 keeps)
+                                              down)))
+                                     (/ 1.0 (+ band
+                                               (* (- dip-band band) down))))
+                                  -1.0 1.0))
+                        0.0)]
+        [f-in (if (and (> down 0.0)
+                       (> bed-far (if roosts (* 0.5 bed-wide) bed-wide)))
+                  (* from-bed
+                     (/ (* (- (if roosts settle-pull dip-in)) down) bed-far))
+                  (f32x3 0.0 0.0 0.0))]
+        ;; the water: a bird keeps clear of it, from a height of its
+        ;; own. No floor: a bird set down where it came too low is
+        ;; one of many at that height, a line to the eye
+        [clear (+ clear-least (* clear-more (chance (+ (* bird 11) 5))))]
+        [into (clamp01 (/ (- clear (+ (lane p 1) field-under)) clear))]
+        [f-clear (f32x3 0.0 (if roosts 0.0 (* clear-push into into)) 0.0)]
+        ;; and back to the flock's middle from far off
+        [f-back (* (unit3 (+ to-middle (* way (* cruise back-lead))))
+                   (* back
+                      (clamp01 (* (/ 1.0 back-full)
+                                  (- middle-far (* back-from roost))))))]
+        ;; and the wind's gusts
+        [f-wind (* (gust-at p (* (f32 step) dt)) wind)]
+        ;; a bird that goes to roost has left the flock: it is held to
+        ;; its neighbours, and by nothing to the flock or the roost's air
+        [f (+ f-flee f-apart f-pull f-along f-level f-in f-wind f-clear
+              (if roosts
+                  (f32x3 0.0 0.0 0.0)
+                  (+ f-sheet f-edge f-back f-roost)))]
+        ;; A descent is begun by a few birds over the reeds at once, now
+        ;; and then; taken up from a bird in reach that has just begun
+        ;; one, a little less full; over after so long, and then none
+        ;; for a while. Its time is as a manoeuvre's: under way, waited
+        ;; for, or, from a half down, rested from.
+        [takes (and (= dip 0.0) (> (* seen-dip dip-fade) dip-least))]
+        [seeds (and wild (= dip 0.0) (not takes)
+                    (< (chance (+ (* step 7919) 17)) (* dip-rate dt))
+                    (< bed-far bed-wide)
+                    (< (chance (+ (* bird 31) (* step 57)))
+                       (/ dip-seeds (f32 all))))]
+        [dip-full (cond [takes (* seen-dip dip-fade)]
+                        [seeds 1.0]
+                        [else dip-full])]
+        [dip (cond
+               [(> dip 0.0) (if (> (+ dip dt) dip-all) (- dip-rest) (+ dip dt))]
+               [(< dip -0.5) (if (>= (+ dip dt) -0.5) 0.0 (+ dip dt))]
+               [(< dip 0.0) (if (>= (+ dip dt) 0.0) 1.0e-4 (+ dip dt))]
+               [takes (- reaction)]
+               [seeds 1.0e-4]
+               [else 0.0])]
+        ;; its manoeuvre: under way, waited for, or rested from
+        [time (lane at 3)]
+        [to-x (lane turn 0)]
+        [to-z (lane turn 1)]
+        [roll (lane turn 2)]
+        [ends (lane turn 3)]
+        [rest (lane more 0)]
+        [number (lane more 2)]
+        [turning (and (!= time 0.0) (or (!= to-x 0.0) (!= to-z 0.0)))]
+        [time (cond [(> time 0.0) (+ time dt)]
+                    [(< time 0.0) (if (>= (+ time dt) 0.0) 1.0e-4 (+ time dt))]
+                    [else 0.0])]
+        ;; a turn is over when its heading is come round to
+        [over-now (and (> time 1.0e-3)
+                       (or (> time ends)
+                           (and turning
+                                (> (+ (* (lane e 0) to-x) (* (lane e 2) to-z))
+                                   0.0)
+                                (< (* (+ (* (lane side 0) to-x)
+                                         (* (lane side 2) to-z))
+                                      (if (> roll 0.0) 1.0 -1.0))
+                                   0.04))))]
+        [rest (cond [over-now (if turning (- turn-rest) roll-rest)]
+                    [(!= time 0.0) rest]
+                    [(> rest 0.0) (max 0.0 (- rest dt))]
+                    [else (min 0.0 (+ rest dt))])]
+        [turning (and turning (not over-now))]
+        [time (if over-now 0.0 time)]
+        [to-x (if over-now 0.0 to-x)]
+        [to-z (if over-now 0.0 to-z)]
+        ;; A turn is begun by a bird not in one nor resting from one,
+        ;; and a quick roll taken up or begun only by a bird at rest.
+        [can-turn (and (not roosts) (not turning) (>= rest 0.0))]
+        [can-roll (and (= time 0.0) (= rest 0.0))]
+        [event (+ (* bird 977) (* step 131))])
+    (cond
+      ;; a newer turn than its last: taken up, whatever else it does
+      [(and (not roosts) (> (lane seen-turn 3) number))
+       (set! to-x (lane seen-turn 0))
+       (set! to-z (lane seen-turn 1))
+       (set! roll (lane seen-turn 2))
+       (set! number (lane seen-turn 3))
+       (set! ends turn-most)
+       (set! time (- reaction))
+       (set! rest 0.0)]
+      [(and can-turn (= time 0.0) (> out-far roost)
+            (< (chance event)
+               (* turn-odds dt (clamp01 (dot3 goes outward))
+                  (clamp01 (* 0.05 (- out-far roost))))))
+       ;; a turn back, begun: to the roost's middle from where the
+       ;; bird is, and on round it the way it goes already, by another
+       ;; amount each time, so that no two crossings are alike
+       (let ([round (f32x3 (- (lane outward 2)) 0.0 (lane outward 0))]
+             [skew (+ skew-least
+                      (* (- skew-most skew-least)
+                         (chance (+ (* step 613) 5))))]
+             [to (unit3 (- (* round (if (< (dot3 round e) 0.0)
+                                        (- skew)
+                                        skew))
+                           outward))])
+         (set! to-x (lane to 0))
+         (set! to-z (lane to 2))
+         (set! roll (if (> (dot3 to side) 0.0) turn-bank (- turn-bank)))
+         (set! number (f32 (+ step 1)))
+         (set! ends turn-most)
+         (set! time 1.0e-4)
+         (set! rest 0.0))]
+      [(and direct (or (= time 0.0) turning))
+       ;; out of the falcon's way, whatever else it is at, a turn or a
+       ;; rest: to the side that the falcon will not pass
+       (let ([ahead (clamp (/ (* closing gap)
+                              (max 0.01 (dot3 closing-way closing-way)))
+                           0.0 0.6)])
+         (set! roll (if (< (dot3 (- from (* closing-way ahead)) side) 0.0)
+                        (- roll-bank)
+                        roll-bank))
+         (set! to-x 0.0)
+         (set! to-z 0.0)
+         (set! ends roll-all)
+         (set! time 1.0e-4))]
+      [(and can-roll (!= (lane seen-roll 0) 0.0))
+       (when (> (abs (* (lane seen-roll 0) roll-fade)) roll-least)
+         (set! roll (* (lane seen-roll 0) roll-fade))
+         (set! ends (lane seen-roll 1))
+         (set! time (- reaction)))]
+      [(and can-roll (< (chance (+ event 3)) (* ripple dt)))
+       (set! roll (if (< (chance (+ event 5)) 0.5) (- roll-bank) roll-bank))
+       (set! ends roll-all)
+       (set! time 1.0e-4)])
+    ;; The roll that its manoeuvre holds: a turn's eases off as the
+    ;; heading comes round, a quick roll's goes as it came. Then
+    ;; flight: what it wants sideways is a bank, with that roll; lift
+    ;; along its own up, and what it wants along that; drag, thrust and
+    ;; its weight.
+    (let ([held (cond
+                  [(<= time 0.0) 0.0]
+                  [(or (!= to-x 0.0) (!= to-z 0.0))
+                   (* roll (clamp01 (* time 4.0))
+                      (if (> (+ (* (lane e 0) to-x) (* (lane e 2) to-z)) 0.0)
+                          (clamp01 (* 4.0
+                                      (+ (* (lane side 0) to-x)
+                                         (* (lane side 2) to-z))
+                                      (if (> roll 0.0) 1.0 -1.0)))
+                          1.0))]
+                  [else
+                   (* roll (min (clamp01 (* time 4.0))
+                                (clamp01 (* (- ends time) (/ 1.0 0.3)))))])]
+          [u (* s (/ 1.0 cruise))]
+          [lift (* u u mass gravity)]
+          [wants (dot3 f right)]
+          [tilt (clamp (* (- 1.0 slip) wants (/ 1.0 lift)) -0.95 0.95)]
+          [goal (clamp (+ (atan2 tilt (sqrt (- 1.0 (* tilt tilt)))) held)
+                       (- bank-most) bank-most)]
+          [bank (+ bank (* (- goal bank) (min 1.0 (* dt (/ 1.0 roll-in)))))]
+          [force (+ (* up (clamp (+ lift (dot3 f up))
+                                 0.0 (* 3.0 mass gravity)))
+                    (* right (* slip wants))
+                    (* e (+ (* (- (* mass gravity) lift) (/ 1.0 glide))
+                            (* (- cruise s) (/ mass settle))
+                            (dot3 f e)))
+                    (f32x3 0.0 (* (- mass) gravity) 0.0))]
+          [v (+ v (* force (/ dt mass)))]
+          [fast (sqrt (max 1.0e-12 (dot3 v v)))]
+          [e (* v (/ 1.0 fast))]
+          [q (+ p (* e (* dt (clamp fast slowest fastest))) (* air dt))]
+          ;; no bird flies into the water
+          [floor (if roosts reeds-floor water)]
+          [wet (< (lane q 1) floor)]
+          [e (if (and wet (< (lane e 1) 0.0))
+                 (unit3 (f32x3 (lane e 0) 0.0 (lane e 2)))
+                 e)]
+          [q (if wet (f32x3 (lane q 0) floor (lane q 2)) q)]
+          ;; in the reeds: once down among them over the bed, and from
+          ;; then on
+          [sits (and roosts
+                     (or (< (lane p 1) (+ perch 0.5))
+                         (and (< (lane q 1) reeds-top) (< bed-far bed-wide))))])
+      (values (if sits (f32x4 (lane p 0) perch (lane p 2) 0.0) (f32x4 q time))
+              (if sits
+                  (f32x4 (* e 0.5) 0.0)
+                  (f32x4 (* e (clamp fast slowest fastest)) bank))
+              (f32x4 to-x to-z roll ends)
+              (f32x4 rest dip number dip-full)))))

@@ -257,7 +257,12 @@ export async function opened({
     },
     frame,
     listen(told) { to = told; },
-    cursor: (shown) => sdl.mouse.showCursor(shown),
+    // this host can't hold the pointer for an app: it says so, and
+    // the pointer is shown
+    cursor(how) {
+      sdl.mouse.showCursor(how !== 0);
+      if (how === 2) setImmediate(() => to?.pointer(3, 0, 0, -1));
+    },
     // once the app has returned from where it asked
     open(next) {
       before.push(name);

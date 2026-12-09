@@ -68,7 +68,11 @@ export const SHADING_WGSL = 1;
 //                      button goes down; to.hidden(is), when the place
 //                      is no longer seen, or is again. And asks
 //                      to.offered() for what a copy takes
-//   cursor(shown)      shows the pointer over the app, or hides it
+//   cursor(how)        shows the pointer over the app (1), hides it
+//                      (0), or holds it for the app (2): unseen, and
+//                      told on past the app's edge by how far the mouse
+//                      went; to.pointer(3, x, y, -1) says that it is
+//                      held no longer, or can't be
 //   open(name)         leaves for another app
 //   sound(bytes, { stopped, log })
 //                      the sound side of a module that is heard, made
@@ -1480,7 +1484,7 @@ export async function boot(place, from, options = {}) {
           new Uint8Array(memory.buffer, at, n).slice()),
       },
     };
-    groups.host.pointer = (shown) => place.cursor(!!shown);
+    groups.host.pointer = (how) => place.cursor(how);
     // the place goes to another app, as it is otherwise
     groups.host.open = (name) => place.open(string(name));
     const instance = await WebAssembly.instantiate(
@@ -1573,7 +1577,7 @@ export async function boot(place, from, options = {}) {
         } else if (data.idle) answered();
         else if (data.offer !== undefined) offered = data.offer;
         else if (data.sound) sound?.say(data.sound);
-        else if (data.pointer !== undefined) place.cursor(!!data.pointer);
+        else if (data.pointer !== undefined) place.cursor(data.pointer);
         else if (data.word) {
           words.push(new Int32Array(data.word.buffer, data.word.at, 1));
           stops ||= data.word.stops;

@@ -23,6 +23,10 @@ typedef struct Layer Layer;
 
 #define SHADERS 64
 #define DRAWS 256
+// The most memories, textures and samplers that one shader goes to,
+// all told; a shader that goes to more is refused. The starlings'
+// scene goes to 17.
+#define SHADER_MEMORIES 32
 
 // What a draw says: so many things of so many corners, numbered by a
 // buffer's words or from 0, or as many as a buffer says; or what the
@@ -175,6 +179,11 @@ bool gpu_waits(bool waits);
 void gpu_left(void);
 void gpu_end(void);
 void gpu_pump(void);
+// Waits until the screen has room for a frame, where a GPU's frames
+// wait for the screen in a queue: the window asks the keys and the
+// mouse what they did after this, so that it is as new in the frame as
+// it can be. Returns whether there is room.
+bool gpu_ready(void);
 uint32_t gpu_most_words(void);
 void gpu_fail(const char *why, const char *what);
 const char *gpu_failed(void);

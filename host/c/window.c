@@ -20,8 +20,12 @@
 //
 // For a test: --hidden never shows the window; --do STEPS does things
 // with the keys and the mouse, as SDL would tell them (move:X:Y,
-// click:X:Y, right:X:Y, key:NAME, up:NAME, type:TEXT, wheel:DY,
-// wait:MS, resize:W:H, back); --ms N lets the app run so long first;
+// click:X:Y, right:X:Y, key:NAME, up:NAME, again:NAME for a key's
+// repeat, held:NAME for a key down that no keyboard has down,
+// type:TEXT, wheel:DY,
+// wait:MS, resize:W:H, back; and mouse:DX:DY, the mouse gone so far
+// with the pointer where it was, as one that is held for an app is
+// told); --ms N lets the app run so long first;
 // --turn MS says how long the screen takes to turn, in thousandths of a
 // second, in place of the screen's own word;
 // --shot FILE.png then writes the frame as a picture, --pixel X:Y says
@@ -88,8 +92,21 @@ static SDL_Mutex *sending;
 static Sent sent[256];
 static int nsent;
 static bool apart_over;         // the thread is to end
-static int cursor;              // 1 to show the pointer, 2 to hide it
+static int cursor;              // 1 to show the pointer, 2 to hide it,
+                                // 3 to hold it for the app
+// A pointer that is held is not seen and does not stop at the window's
+// edge: SDL says how far the mouse went, and where the pointer is told
+// to be goes on from where it was held, by that.
+static bool holding;
+static bool unseen;             // for a test: the mouse is left alone
+static float at_x, at_y;        // where the pointer is, as the app is told
 static bool retitle;            // the window's title is to say more
+// GGG_TRACE=FILE writes there how long each key took: from the
+// keyboard to the window, as SDL stamps it; from there to the app; and
+// until the frame that was drawn next had been given to the screen.
+static FILE *trace;
+static Uint64 told_at;          // when the app was last told of a key
+static Uint64 moves, moves_late;  // the mouse's, since they were said
 
 #ifdef WASMTIME_FEATURE_THREADS
 static const Hosted *const THREAD_HOSTS;
@@ -303,10 +320,10 @@ static void host_open(const wasmtime_val_t *a, wasmtime_val_t *r) {
   free(name);
 }
 
-// the pointer is the window's thread's to show or hide
+// the pointer is the window's thread's to show, hide or hold
 static void host_pointer(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
-  cursor = I(0) ? 1 : 2;
+  cursor = I(0) == 2 ? 3 : I(0) ? 1 : 2;
 }
 
 static void gpu_shading_(const wasmtime_val_t *a, wasmtime_val_t *r) {
@@ -1138,7 +1155,7 @@ static void leave(void) {
   free(app.offered);
   memset(&app, 0, sizeof app);
   ndown = 0;
-  SDL_ShowCursor();
+  cursor = 1;
 }
 
 // Runs an app in the window in place of the one there, if any. Returns
@@ -1186,6 +1203,13 @@ static void turn(void) {
   call("frame", 1, gpu_since / 1e6);
   own_sum += SDL_GetTicksNS() - gpu_since - hosting;
   own_count++;
+  if (trace && told_at && app.drew) {
+    Uint64 now = SDL_GetTicksNS();
+    fprintf(trace, "    the frame after it: begun %.1f ms after the app was "
+            "told, and given to the screen %.1f ms after that\n",
+            (gpu_since - told_at) / 1e6, (now - gpu_since) / 1e6);
+    told_at = 0;
+  }
   gpu_pump();
   Given one;
   while (own_given(&one)) {
@@ -1328,11 +1352,54 @@ static int mods(SDL_Keymod with) {
 }
 
 // A key is told as a browser tells it: by its own code, if it has one,
-// or as the character that it types, which SDL says after the key, as
-// text. A key that the app was told of as down is told as up by the
-// same code: when it comes up, and when the window is left.
-static struct { bool is; SDL_Scancode place; SDL_Keycode key; SDL_Keymod with;
-                Uint64 since; } typing;
+// or as the character that it types with what is held with it, which
+// the keyboard's layout says. The desktop is asked for no text: where
+// it has an input method, SDL would ask the method of every key, down
+// and up, and a key would be late by as long as the method takes. So
+// what takes more keys than one is not typed here: a letter with an
+// accent put on it by a key before, or what an input method makes of
+// many keys. A key that the app was told of as down is told as up by
+// the same code: when it comes up, and when the window is left.
+
+// For the trace: a key was told to the app, having been stamped by SDL
+// at `stamp` and seen by the window at `seen`.
+static void traced(const char *what, int code, Uint64 stamp, Uint64 seen) {
+  if (!trace) return;
+  Uint64 now = SDL_GetTicksNS();
+  fprintf(trace, "%9.1f key %s %d: %.1f ms from the keyboard to the "
+          "window, %.1f ms more to the app\n", now / 1e6, what, code,
+          stamp ? (seen - stamp) / 1e6 : 0.0, (now - seen) / 1e6);
+  told_at = now;
+}
+
+// The character that a key types with what is held with it, as the
+// keyboard's layout has it, where SDL knows the key by its place: a
+// capital with Shift or Caps Lock, the sign over a digit, what Alt Gr
+// gives. The keypad types its digits with Num Lock, and its signs. A
+// key that SDL knows by no place, as a test's are, types what it is
+// named for, a capital with Shift. 0 for a key that types nothing.
+static int typed(SDL_Scancode place, SDL_Keycode key, SDL_Keymod with) {
+  SDL_Keycode by = place < SDL_SCANCODE_COUNT
+    ? SDL_GetKeyFromScancode(place, with, false) : 0;
+  if (by >= 32 && by < 0x110000 && by != SDLK_DELETE) return (int)by;
+  switch (key) {
+    case SDLK_KP_DIVIDE: return '/';
+    case SDLK_KP_MULTIPLY: return '*';
+    case SDLK_KP_MINUS: return '-';
+    case SDLK_KP_PLUS: return '+';
+    case SDLK_KP_EQUALS: return '=';
+    default: break;
+  }
+  if (with & SDL_KMOD_NUM) {
+    if (key >= SDLK_KP_1 && key <= SDLK_KP_9) return '1' + (key - SDLK_KP_1);
+    if (key == SDLK_KP_0) return '0';
+    if (key == SDLK_KP_PERIOD) return '.';
+  }
+  if (key < 32 || key >= 0x110000 || key == SDLK_DELETE) return 0;
+  int code = (int)key;
+  if ((with & SDL_KMOD_SHIFT) && code >= 'a' && code <= 'z') code -= 32;
+  return code;
+}
 
 static void press(SDL_Scancode place, int code, int held) {
   // what runs in a session can't be made to wait while its app sees to
@@ -1352,14 +1419,28 @@ static void press(SDL_Scancode place, int code, int held) {
   call("key", 2, (double)code, (double)held);
 }
 
-// The text never came: the key is told by the character it is named
-// for.
-static void untyped(void) {
-  if (!typing.is) return;
-  typing.is = false;
-  int code = (int)typing.key;
-  if ((typing.with & SDL_KMOD_SHIFT) && code >= 'a' && code <= 'z') code -= 32;
-  press(typing.place, code, mods(typing.with));
+// A key that the app has as down and the keyboard has as up is told up.
+// SDL keeps what the keyboard has, whatever became of its events: it
+// has room for so many, and drops what comes when it is full, as when
+// frames are slow and a mouse tells of itself thousands of times a
+// second; and a key that came up so would be down for the app until
+// it was pressed again. A test's keys are at places where SDL knows
+// no key (300 and on): those are as the test says.
+static void let_go(void) {
+  int count = 0;
+  const bool *has = SDL_GetKeyboardState(&count);
+  for (int k = 0; k < ndown;) {
+    int place = (int)down[k].place;
+    if (place >= 300 || place >= count || has[place]) {
+      k++;
+      continue;
+    }
+    int code = down[k].code;
+    down[k] = down[--ndown];
+    Uint64 seen = SDL_GetTicksNS();
+    call("key-up", 2, (double)code, 0.0);
+    traced("let go", code, 0, seen);
+  }
 }
 
 static void fills(void) {
@@ -1384,15 +1465,31 @@ static void happened(const SDL_Event *e) {
       screened();
       break;
     case SDL_EVENT_MOUSE_MOTION:
-      call("pointer", 4, 0.0, e->motion.x / zoom, e->motion.y / zoom, -1.0);
+      if (trace) {
+        Uint64 late = SDL_GetTicksNS() - e->motion.timestamp;
+        moves++;
+        if (late > moves_late) moves_late = late;
+      }
+      if (holding) {
+        at_x += e->motion.xrel;
+        at_y += e->motion.yrel;
+      } else {
+        at_x = e->motion.x;
+        at_y = e->motion.y;
+      }
+      call("pointer", 4, 0.0, at_x / zoom, at_y / zoom, -1.0);
       break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
       // SDL counts the buttons left, middle, right from 1
       bool goes = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
       if (goes && held++ == 0) SDL_CaptureMouse(true);
-      call("pointer", 4, goes ? 1.0 : 2.0, e->button.x / zoom,
-           e->button.y / zoom, (double)(e->button.button - 1));
+      if (!holding) {
+        at_x = e->button.x;
+        at_y = e->button.y;
+      }
+      call("pointer", 4, goes ? 1.0 : 2.0, at_x / zoom, at_y / zoom,
+           (double)(e->button.button - 1));
       if (!goes && (held = held > 0 ? held - 1 : 0) == 0) {
         SDL_CaptureMouse(false);
       }
@@ -1406,7 +1503,6 @@ static void happened(const SDL_Event *e) {
       break;
     }
     case SDL_EVENT_KEY_DOWN: {
-      untyped();
       SDL_Keycode key = e->key.key;
       SDL_Keymod with = e->key.mod;
       if (with & SDL_KMOD_ALT) {
@@ -1422,20 +1518,28 @@ static void happened(const SDL_Event *e) {
         if (!e->key.repeat) fills();
         break;
       }
+      // with Control or Command a key is a command, by the key's own
+      // name; else it is what it types
       bool commanded = (with & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
-      bool types = key >= 32 && key < 0x110000 && key != SDLK_DELETE;
-      if (types && !commanded) {
-        typing.is = true;
-        typing.place = e->key.scancode;
-        typing.key = key;
-        typing.with = with;
-        typing.since = SDL_GetTicks();
-        break;
-      }
+      bool named = key >= 32 && key < 0x110000 && key != SDLK_DELETE;
+      Uint64 seen = SDL_GetTicksNS();
       int code = coded(key);
-      if (!code && types) code = (int)key;
+      if (!code && commanded && named) code = (int)key;
+      if (!code && !commanded) code = typed(e->key.scancode, key, with);
       if (!code) break;
+      if (e->key.repeat) {
+        // a key that repeats is one that is down: a repeat that comes
+        // after its key came up is of no key, and would leave the key
+        // down for good
+        int k = 0;
+        while (k < ndown && down[k].place != e->key.scancode) k++;
+        if (k == ndown) {
+          traced("again, and not down", code, e->key.timestamp, seen);
+          break;
+        }
+      }
       press(e->key.scancode, code, mods(with));
+      traced(e->key.repeat ? "again" : "down", code, e->key.timestamp, seen);
       // a copy or a cut takes what the app last offered; a paste is the
       // app's to put where it will
       if (commanded && (key == 'c' || key == 'x') && app.offered
@@ -1447,36 +1551,22 @@ static void happened(const SDL_Event *e) {
       }
       break;
     }
-    case SDL_EVENT_TEXT_INPUT: {
-      bool from = typing.is;
-      typing.is = false;
-      const uint8_t *text = (const uint8_t *)e->text.text;
-      while (text && *text) {
-        // a character of UTF-8
-        int more = *text >= 0xf0 ? 3 : *text >= 0xe0 ? 2
-          : *text >= 0xc0 ? 1 : 0;
-        int code = more == 3 ? *text & 7 : more == 2 ? *text & 15
-          : more == 1 ? *text & 31 : *text;
-        for (text++; more > 0 && *text; more--) {
-          code = code << 6 | (*text++ & 63);
-        }
-        if (from) press(typing.place, code, mods(typing.with));
-        else call("key", 2, (double)code, 0.0);
-      }
-      break;
-    }
     case SDL_EVENT_KEY_UP:
-      if (typing.is && typing.place == e->key.scancode) untyped();
       for (int k = 0; k < ndown; k++) {
         if (down[k].place != e->key.scancode) continue;
         int code = down[k].code;
         down[k] = down[--ndown];
+        Uint64 seen = SDL_GetTicksNS();
         call("key-up", 2, (double)code, (double)mods(e->key.mod));
+        traced("up", code, e->key.timestamp, seen);
         break;
       }
       break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
-      typing.is = false;
+      if (trace) {
+        fprintf(trace, "%9.1f the window was left, with %d keys down\n",
+                SDL_GetTicksNS() / 1e6, ndown);
+      }
       for (int k = 0; k < ndown; k++) {
         call("key-up", 2, (double)down[k].code, 0.0);
       }
@@ -1490,7 +1580,7 @@ static void happened(const SDL_Event *e) {
 // ---- for a test: things done with the keys and the mouse, and a
 // picture
 
-typedef struct { Uint64 after; SDL_Event event; char text[8]; } Step;
+typedef struct { Uint64 after; SDL_Event event; } Step;
 static Step *steps;
 static int nsteps, atstep;
 static Uint64 stepped;          // when the step before was done
@@ -1514,17 +1604,17 @@ static Step *step(Uint64 after, Uint32 type) {
   return s;
 }
 
-static void key_step(Uint64 after, SDL_Keycode key, bool goes, bool types,
+static void key_step(Uint64 after, SDL_Keycode key, bool goes,
                      SDL_Keymod with) {
   Step *s = step(after, goes ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP);
   s->event.key.key = key;
-  // a place on the keyboard, made up, one for each key
+  // `again:KEY` is a repeat of the key, as a keyboard makes them
+  s->event.key.repeat = (with & SDL_KMOD_MODE) != 0;
+  with &= ~SDL_KMOD_MODE;
+  // a place on the keyboard, made up, one for each key: SDL knows no
+  // key there, so the key types what it is named for
   s->event.key.scancode = (SDL_Scancode)(300 + (key & 127));
   s->event.key.mod = with;
-  if (goes && types) {
-    s = step(0, SDL_EVENT_TEXT_INPUT);
-    s->text[0] = (char)key;
-  }
 }
 
 static void planned(char *list) {
@@ -1534,13 +1624,26 @@ static void planned(char *list) {
     if (rest) *rest++ = 0;
     else rest = "";
     float x = 0, y = 0;
+    // how far the mouse went is from where the step before left it
+    static float was_x, was_y;
     sscanf(rest, "%f:%f", &x, &y);
     if (!strcmp(one, "wait")) wait += (Uint64)x;
-    else if (!strcmp(one, "move") || !strcmp(one, "click")
-             || !strcmp(one, "right")) {
+    else if (!strcmp(one, "mouse")) {
+      Step *s = step(wait + 40, SDL_EVENT_MOUSE_MOTION);
+      s->event.motion.x = was_x;
+      s->event.motion.y = was_y;
+      s->event.motion.xrel = x * zoom;
+      s->event.motion.yrel = y * zoom;
+      wait = 0;
+    } else if (!strcmp(one, "move") || !strcmp(one, "click")
+               || !strcmp(one, "right")) {
       Step *s = step(wait + 40, SDL_EVENT_MOUSE_MOTION);
       s->event.motion.x = x * zoom;
       s->event.motion.y = y * zoom;
+      s->event.motion.xrel = x * zoom - was_x;
+      s->event.motion.yrel = y * zoom - was_y;
+      was_x = x * zoom;
+      was_y = y * zoom;
       if (strcmp(one, "move")) {
         for (int goes = 1; goes >= 0; goes--) {
           s = step(goes ? 0 : 60, goes ? SDL_EVENT_MOUSE_BUTTON_DOWN
@@ -1556,18 +1659,30 @@ static void planned(char *list) {
       wait = 0;
     } else if (!strcmp(one, "key") || !strcmp(one, "up")) {
       SDL_Keycode key = keyed(rest);
-      key_step(wait + 40, key, one[0] == 'k', key >= 32 && key < 127, 0);
+      key_step(wait + 40, key, one[0] == 'k', 0);
+      wait = 0;
+    } else if (!strcmp(one, "held")) {
+      // a key that went down at its own place on the keyboard, with no
+      // keyboard that has it down: one whose coming up was never told
+      SDL_Keycode key = keyed(rest);
+      Step *s = step(wait + 40, SDL_EVENT_KEY_DOWN);
+      s->event.key.key = key;
+      s->event.key.scancode = SDL_GetScancodeFromKey(key, NULL);
+      wait = 0;
+    } else if (!strcmp(one, "again")) {
+      // a repeat of a key, with no word of whether the key is down
+      key_step(wait + 40, keyed(rest), true, SDL_KMOD_MODE);
       wait = 0;
     } else if (!strcmp(one, "type")) {
       for (const char *c = rest; *c; c++) {
         SDL_Keycode key = (SDL_Keycode)(unsigned char)*c;
-        key_step(wait + 10, key, true, true, 0);
-        key_step(0, key, false, false, 0);
+        key_step(wait + 10, key, true, 0);
+        key_step(0, key, false, 0);
         wait = 0;
       }
     } else if (!strcmp(one, "back")) {
-      key_step(wait + 40, SDLK_LEFT, true, false, SDL_KMOD_LALT);
-      key_step(0, SDLK_LEFT, false, false, SDL_KMOD_LALT);
+      key_step(wait + 40, SDLK_LEFT, true, SDL_KMOD_LALT);
+      key_step(0, SDLK_LEFT, false, SDL_KMOD_LALT);
       wait = 0;
     } else if (!strcmp(one, "resize")) {
       Step *s = step(wait + 40, SDL_EVENT_USER);
@@ -1592,7 +1707,6 @@ static bool steps_done(void) {
       SDL_SetWindowSize(window, (int)((s->event.user.code >> 16) * zoom),
                         (int)((s->event.user.code & 0xffff) * zoom));
     } else if (s->event.type != SDL_EVENT_LAST) {
-      if (s->event.type == SDL_EVENT_TEXT_INPUT) s->event.text.text = s->text;
       happened(&s->event);
     }
   }
@@ -1653,6 +1767,7 @@ int main(int argc, char **argv) {
   if (place) sscanf(place, "%f:%f", &pixel[0], &pixel[1]);
   bool fullscreen = option(&argc, argv, "--fullscreen", false);
   bool hidden = option(&argc, argv, "--hidden", false);
+  unseen = hidden;
   muted = option(&argc, argv, "--mute", false);
 #ifdef WASMTIME_MODULE_WITHIN
   // a program that is one app runs that one
@@ -1715,7 +1830,14 @@ int main(int argc, char **argv) {
     fprintf(stderr, "ggg: there is no GPU to draw with here\n");
     return 1;
   }
-  SDL_StartTextInput(window);
+  const char *traced_to = getenv("GGG_TRACE");
+  if (traced_to && traced_to[0]) trace = fopen(traced_to, "w");
+  if (trace) {
+    setvbuf(trace, NULL, _IOLBF, 0);
+    fprintf(trace, "%s, on SDL's %s; times are in milliseconds\n", name,
+            SDL_GetCurrentVideoDriver());
+  }
+  Uint64 said_at = SDL_GetTicksNS();
 
   wasm_config_t *config = wasm_config_new();
   wasmtime_config_wasm_tail_call_set(config, true);
@@ -1743,16 +1865,40 @@ int main(int argc, char **argv) {
   bool testing = shot || doing || ms;
   while (!leaving) {
     Uint64 at = SDL_GetTicksNS();
+    // the screen's room for a frame is waited for before the keys and
+    // the mouse are asked, not after it: what they did is then as new
+    // in the frame as it can be. An app that is apart draws in its own
+    // thread, and waits there
+    if (!apart) gpu_ready();
     SDL_Event e;
+    Uint64 asked = SDL_GetTicksNS();
     while (SDL_PollEvent(&e)) happened(&e);
-    if (typing.is && SDL_GetTicks() - typing.since > 30) untyped();
+    let_go();
+    if (trace && SDL_GetTicksNS() - asked > 4000000) {
+      // SDL asks an input method of a key in here, and waits for it
+      fprintf(trace, "%9.1f the window was %.1f ms at its events\n",
+              SDL_GetTicksNS() / 1e6, (SDL_GetTicksNS() - asked) / 1e6);
+    }
     if (testing && SDL_GetTicks() >= began + lets && steps_done()) {
       if (!shot || shot_done || app.stopped[0]) break;
       gpu_read(pictured);
     }
     // an app that is apart has its turns in its own thread
     if (!apart) turn();
+    if (trace && SDL_GetTicksNS() - said_at > 1000000000 && moves) {
+      fprintf(trace, "%9.1f the mouse: %llu moves, the latest %.1f ms "
+              "from the mouse to the window\n", SDL_GetTicksNS() / 1e6,
+              (unsigned long long)moves, moves_late / 1e6);
+      moves = moves_late = 0;
+      said_at = SDL_GetTicksNS();
+    }
     if (cursor) {
+      // a window that is never shown holds nobody's mouse: its test
+      // says how far the mouse went, and that is all there is to it
+      if ((cursor == 3) != holding) {
+        holding = cursor == 3;
+        if (!unseen) SDL_SetWindowRelativeMouseMode(window, holding);
+      }
       if (cursor == 1) SDL_ShowCursor();
       else SDL_HideCursor();
       cursor = 0;

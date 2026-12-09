@@ -113,6 +113,11 @@ static void on_lost(WGPUDevice const *device, WGPUDeviceLostReason reason,
           message.data);
 }
 
+// The library has the screen's queue, and says nothing of its room.
+bool gpu_ready(void) {
+  return true;
+}
+
 // Has the library call back what it has answers for.
 void gpu_pump(void) {
   wgpuInstanceProcessEvents(gpu_instance);
@@ -517,8 +522,14 @@ static void said_of(Shader *by, const char *text, size_t length) {
       else if (!strcmp(w[0], "group") && n > 3) {
         for (int k = 0; k < 3; k++) by->group[k] = atoi(w[k + 1]);
       } else if ((!strcmp(w[0], "memory") || !strcmp(w[0], "texture")
-                  || !strcmp(w[0], "sampler")) && n > 2
-                 && by->nmemories < 16) {
+                  || !strcmp(w[0], "sampler")) && n > 2) {
+        // one more than there is room for is refused, and not left out:
+        // the GPU would be asked for what it was never given
+        if (by->nmemories == SHADER_MEMORIES) {
+          gpu_fail("a shader goes to more than %s memories, textures and "
+                   "samplers", "32");
+          continue;
+        }
         Memory *m = &by->memories[by->nmemories++];
         memset(m, 0, sizeof *m);
         m->binding = atoi(w[1]);
@@ -800,8 +811,8 @@ static bool memory_of(Layer *of, const char *name, WGPUBuffer *buffer,
 }
 
 static WGPUBindGroup bind(Layer *of, Shader *by, WGPUBindGroupLayout layout) {
-  WGPUBindGroupEntry entries[16];
-  WGPUTextureView views[16];
+  WGPUBindGroupEntry entries[SHADER_MEMORIES];
+  WGPUTextureView views[SHADER_MEMORIES];
   int nviews = 0;
   for (int k = 0; k < by->nmemories; k++) {
     const Memory *m = &by->memories[k];

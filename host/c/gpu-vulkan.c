@@ -48,6 +48,10 @@ static uint32_t width, height;          // of the frames, in pixels
 static uint32_t asked_w, asked_h;       // of the window, as it was told
 static bool copies;                     // a frame can be copied of
 static VkSemaphore acquired, rendered;
+// The image of the screen's that the next frame is to be drawn on, once
+// it is taken (gpu_ready), and that `acquired` is raised for.
+static bool taken;
+static uint32_t taken_index;
 static char failed[400];                // what the module asked wrongly
 
 #define STAGES (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT \
@@ -361,6 +365,17 @@ static void moved(VkCommandBuffer commands, VkImage image, VkImageLayout from,
 static VkPresentModeKHR presenting = VK_PRESENT_MODE_FIFO_KHR;
 
 static bool frames(uint32_t w, uint32_t h) {
+  if (taken) {
+    // the image that was taken goes with the frames that it was one
+    // of; what was raised for it is waited for, and is to raise again
+    taken = false;
+    VkPipelineStageFlags when = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo none = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = 1,
+      .pWaitSemaphores = &acquired, .pWaitDstStageMask = &when,
+    };
+    vkQueueSubmit(queue, 1, &none, VK_NULL_HANDLE);
+  }
   vkDeviceWaitIdle(vk_device);
   VkSurfaceCapabilitiesKHR can;
   vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk_physical, surface, &can);
@@ -372,9 +387,36 @@ static bool frames(uint32_t w, uint32_t h) {
       : h > can.maxImageExtent.height ? can.maxImageExtent.height : h;
   }
   if (!size.width || !size.height) return false;
-  uint32_t count = can.minImageCount + 1;
+  // The frames that are done wait for the screen in a queue, each for
+  // a turn of the screen, and a queue is as long as there are images:
+  // so no more are made than the screen asks for, and three at the
+  // least, of which one is shown, one waits and one is drawn on. One
+  // more was a sixtieth of a second more between a key and what is
+  // seen of it.
+  uint32_t count = can.minImageCount < 3 ? 3 : can.minImageCount;
   if (can.maxImageCount && count > can.maxImageCount) {
     count = can.maxImageCount;
+  }
+  if (getenv("GGG_TRACE")) {
+    // for whoever traces the keys (window.c): the frames that wait for
+    // the screen are between a key and what is seen of it
+    VkPhysicalDeviceProperties of;
+    vkGetPhysicalDeviceProperties(vk_physical, &of);
+    VkPresentModeKHR modes[16];
+    uint32_t nmodes = 16;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(vk_physical, surface, &nmodes,
+                                              modes);
+    fprintf(stderr, "ggg: %s; the screen's queue has %u images at the "
+            "least and %u at the most, %u are made; it can be shown by",
+            of.deviceName, can.minImageCount, can.maxImageCount, count);
+    for (uint32_t k = 0; k < nmodes; k++) {
+      fprintf(stderr, " %s", modes[k] == VK_PRESENT_MODE_IMMEDIATE_KHR
+              ? "immediate" : modes[k] == VK_PRESENT_MODE_MAILBOX_KHR
+              ? "mailbox" : modes[k] == VK_PRESENT_MODE_FIFO_KHR ? "fifo"
+              : modes[k] == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo-relaxed"
+              : "another");
+    }
+    fprintf(stderr, "\n");
   }
   // COPY, so that a frame can be read back and a part of it kept
   copies = (can.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
@@ -698,8 +740,14 @@ static void said_of(Shader *by, const char *text, size_t length) {
       else if (!strcmp(w[0], "group") && n > 3) {
         for (int k = 0; k < 3; k++) by->group[k] = atoi(w[k + 1]);
       } else if ((!strcmp(w[0], "memory") || !strcmp(w[0], "texture")
-                  || !strcmp(w[0], "sampler")) && n > 2
-                 && by->nmemories < 16) {
+                  || !strcmp(w[0], "sampler")) && n > 2) {
+        // one more than there is room for is refused, and not left out:
+        // the GPU would be asked for what it was never given
+        if (by->nmemories == SHADER_MEMORIES) {
+          gpu_fail("a shader goes to more than %s memories, textures and "
+                   "samplers", "32");
+          continue;
+        }
         Memory *m = &by->memories[by->nmemories++];
         memset(m, 0, sizeof *m);
         m->binding = atoi(w[1]);
@@ -1052,9 +1100,9 @@ VkDescriptorSet vk_bound(Layer *of, Shader *by) {
     gpu_fail("the GPU has no room to bind a %s", "shader");
     return VK_NULL_HANDLE;
   }
-  VkWriteDescriptorSet writes[16];
-  VkDescriptorBufferInfo buffers[16];
-  VkDescriptorImageInfo images[16];
+  VkWriteDescriptorSet writes[SHADER_MEMORIES];
+  VkDescriptorBufferInfo buffers[SHADER_MEMORIES];
+  VkDescriptorImageInfo images[SHADER_MEMORIES];
   for (int k = 0; k < by->nmemories; k++) {
     const Memory *m = &by->memories[k];
     VkWriteDescriptorSet *write = &writes[k];
@@ -1263,7 +1311,7 @@ void gpu_shaders(const char *layer, const char *bytes, size_t length) {
     }
     if (taken) {
       // where each memory is bound, and what it is bound as
-      VkDescriptorSetLayoutBinding places[16];
+      VkDescriptorSetLayoutBinding places[SHADER_MEMORIES];
       for (int k = 0; k < fresh.nmemories; k++) {
         const Memory *m = &fresh.memories[k];
         memset(&places[k], 0, sizeof places[k]);
@@ -1486,23 +1534,39 @@ bool gpu_waits(bool waits) {
   return true;
 }
 
-// Draws a frame: its layers, the first under the rest, over a screen
-// cleared to a color. Returns whether it was put on the screen.
-bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
-  if (!swapchain && !frames(asked_w, asked_h)) return false;
-  // what the turn has given the GPU so far is done before the screen
-  // is asked for an image, which is where a frame waits for the screen
-  vkQueueWaitIdle(queue);
-  double made = (double)(SDL_GetTicksNS() - gpu_since) / 1e6;
-  uint32_t index = 0;
+// Waits until the screen's queue has room for a frame, and takes the
+// image that the frame is to be drawn on. The wait is for the screen: a
+// window that asks its keys and its mouse after it, and not before,
+// has what they did in the frame a turn of the screen sooner.
+bool gpu_ready(void) {
+  if (!swapchain) return false;
+  if (taken) return true;
   VkResult got = vkAcquireNextImageKHR(vk_device, swapchain, UINT64_MAX,
-                                       acquired, VK_NULL_HANDLE, &index);
-  uint64_t drawing = SDL_GetTicksNS();
+                                       acquired, VK_NULL_HANDLE,
+                                       &taken_index);
   if (got != VK_SUCCESS && got != VK_SUBOPTIMAL_KHR) {
     // the window is another size, or was away: the next frame is drawn
     frames(asked_w, asked_h);
     return false;
   }
+  taken = true;
+  return true;
+}
+
+// Draws a frame: its layers, the first under the rest, over a screen
+// cleared to a color. Returns whether it was put on the screen.
+bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
+  if (!swapchain && !frames(asked_w, asked_h)) return false;
+  // what the turn has given the GPU so far is done before the frame is
+  // drawn: so long it took, from when the turn began. The wait for the
+  // screen is not in it: the image was taken before the turn (window.c
+  // asks gpu_ready before the keys), or is taken here, after it
+  vkQueueWaitIdle(queue);
+  double made = (double)(SDL_GetTicksNS() - gpu_since) / 1e6;
+  if (!gpu_ready()) return false;
+  uint64_t drawing = SDL_GetTicksNS();
+  uint32_t index = taken_index;
+  taken = false;
   uint32_t tw = width, th = height;
   beside_of(tw, th);
   VkFormat held = gpu_framing.depth ? FRAME_DEPTH : VK_FORMAT_UNDEFINED;

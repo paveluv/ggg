@@ -44,12 +44,12 @@
 #
 # A module's shaders are written in the languages that it is built
 # for, each in a section of its own: WGSL here, for a browser, unless
-# FOR says others, as FOR=wgsl+spirv ./build boids does.
+# FOR says others, as FOR=wgsl+spirv ./build starlings does.
 #
 # A module says its functions' names, which an error's trace is read
 # by, and not its variables', which only a debugger reads: they were
 # up to an eighth of an app, and more than a fifth of the compiler.
-# FOR=wgsl+names ./build boids keeps them.
+# FOR=wgsl+names ./build starlings keeps them.
 #
 # The compiler is schwa's own (schwa/), a program that Node runs. Chez
 # builds it the first time, and again when its sources change; the

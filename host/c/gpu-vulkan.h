@@ -93,7 +93,7 @@ typedef struct {
   bool there, broken, computes;
   VkShaderModule stages[3];     // a vertex's, a fragment's, one that computes
   Said said;
-  Memory memories[16];
+  Memory memories[SHADER_MEMORIES];
   int nmemories;
   VkDescriptorSetLayout bindings;
   VkPipelineLayout layout;
@@ -101,7 +101,7 @@ typedef struct {
   int npipes;
   VkPipeline compute;
   VkDescriptorSet bound;        // what it goes to, as it is now
-  VkImageView views[16];        // of the textures among them
+  VkImageView views[SHADER_MEMORIES];  // of the textures among them
   int nviews;
   Buffer with, grid;            // a run's four numbers, its grid's size
   uint32_t group[3];

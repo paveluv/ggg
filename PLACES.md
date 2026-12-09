@@ -40,10 +40,10 @@ On the branch `places`, each step a commit that the suite passes.
   (2). The 2D shader and the sand are written with them; a buffer of
   the GPU's is made and written by things (`gpu-buffer-of`,
   `gpu-write-of`); and a browser's GPU runs a shader that goes by
-  places (`reached`, in `tests/gpu.schwa`). Owed: the flock, which
-  is being written again on another branch (`murmuration`, where it
-  is `apps/starlings.schwa`) and is left to that work; and after it
-  `nth` to go.
+  places (`reached`, in `tests/gpu.schwa`). The flock was written
+  again on another branch (`murmuration`) as `apps/starlings.schwa`,
+  and by places when it was merged, on 2026-12-08 (10). `nth` goes
+  with the second half of the tenth ring.
 - **What it has cost**: the compiler is 477,956 bytes, which were
   451,391: 26,565 more, 5.9%. Of them 17,157 are the second ring's,
   7,112 the third's so far, 1,562 `if-some` (9), and 720 the fourth's:
@@ -138,11 +138,11 @@ On the branch `places`, each step a commit that the suite passes.
   - An element is found by its size as the code runs, a multiply. A
     function that is written out knows the size as the module is
     built, and could shift: not done, and worth measuring.
-- **The sixth ring**, the rest of the stack, is whole but for the
-  flock: `program`, `shell`, `gfx` and `arcade`; the five apps that
-  are not the flock; and the two games with Tailwind's eight
-  libraries. Every file of `ggg/`, `apps/` and `games/` is strict but
-  `apps/boids.schwa` and its model, which the other branch has.
+- **The sixth ring**, the rest of the stack, is whole: `program`,
+  `shell`, `gfx` and `arcade`; the five apps that are not the flock;
+  and the two games with Tailwind's eight libraries. Every file of
+  `ggg/`, `apps/` and `games/` is strict, the flock since it was
+  merged (10).
   Lines written again, of 8,450: 418, one in twenty. Of the console's
   1,143 they are 76, of Tailwind's 1,996 they are 116, of the sand's
   1,159 they are 34; Tailwind's four libraries that only draw say
@@ -736,20 +736,49 @@ On the branch `places`, each step a commit that the suite passes.
       seven modules are what they were, to the byte, and so are
       `tests/compile/memories.schwa` and `lent`, written with the
       new forms.
+  - **The flock**, merged from the branch `murmuration` on
+    2026-12-08, where it was written again as Starlings: a scene of
+    a lake at dusk, its model and its sky apart
+    (`apps/starlings.schwa`, `apps/starlings/model.schwa` and
+    `sky.schwa`, with `tests/flock.schwa` and `tests/sky.schwa`).
+    Each is strict now. Every memory says what it holds,
+    `(shader-memory flock bird)`, `(shader-memory scene view 1)`; a
+    bird is `(+ flock i)`, a list's entry `(^ (+ tally list))`; the
+    eight hawks are a field of the view, `[falcons hawk 8]`, where
+    they were bytes after it; one rule is `(rule.dt rules)`, where
+    it was `(rule.dt rules 0)`, 128 times; and a buffer of the GPU's
+    is made and written by things.
+    - **What it cost**: nothing of the code, which is the same to
+      the byte as it was loose, 89 functions; the shaders are 2,253
+      bytes less in WGSL, 543,551 to 541,298, and 2,948 less in
+      SPIR-V, 712,250 to 709,302, the shifts that made bytes of
+      words. The module is 554,327 bytes. The pictures of the two,
+      by Vulkan, are the same: a falcon, a bird near, a flock
+      arriving, three times each.
+    - **Found on the way.** A function of the sky's own was named
+      `place-of`, which is schwa's and is refused: it is `texel-at`.
+      `app-read` takes its `from` as an `(@ i32)`. And a form that
+      names a memory first, `(bird.at flock r)`, is taken in strict
+      code until the second half: a few were left in the flock,
+      which the build did not find and a search for them did.
+    - **What came with it**, of the other branch's, and is not
+      places': WGSL's functions are `f_7` where they were `f7`, the
+      thirty-third having been `f32`, a type; and a node that is
+      made fresh clears whether its number is whole, which a node
+      before it in the same memory had left set. The compiler is
+      298,142 bytes, 26 more: `node-new` 14, its data 12. The
+      console is 338,862, 45 more: those, and 19 of its 2D shader's
+      WGSL, by the names.
   - **What is left of the ring** is its second half, where the loose
-    way goes and no form as it was is left (16). It waits on:
-    - **the flock.** `apps/boids.schwa`, its model and
-      `tests/flock.schwa` are the only code that is not strict, and
-      the only code outside the tests with a memory named first and
-      an index. While they build, both compilers keep the loose way
-      and the old forms.
-    - what tests the old forms themselves until then: the indexes
-      of `tests/gpu.schwa`, with three memories that say nothing,
-      the cases of an index in `tests/shade.mjs`, the loads that
-      name a memory in `tests/given.schwa` and `lent`, and the seven
-      parts of `tests/mistakes.schwa` whose names begin "loose: ";
-      and a session's forms and the libraries of `tests/meta.ss`,
-      which have no word for strict.
+    way goes and no form as it was is left (16). Nothing outside the
+    tests waits for it now. What tests the old forms themselves is
+    written again with it: the indexes of `tests/gpu.schwa`, with
+    three memories that say nothing, the cases of an index in
+    `tests/shade.mjs`, the loads that name a memory in
+    `tests/given.schwa` and `lent`, and the seven parts of
+    `tests/mistakes.schwa` whose names begin "loose: "; and a
+    session's forms and the libraries of `tests/meta.ss`, which have
+    no word for strict.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was

@@ -37,7 +37,7 @@ Where, as of 2026-12-03:
   `reflect2/3`, `mix2/3/4`). But for `dot`, the definitions of a name
   differ in the type alone.
 - They are called 69 times: 10 by each other, 5 by `ggg/matrix.schwa`,
-  43 by the apps (Boids 31, Sand 12), 11 by `tests/twin.schwa`. Of
+  43 by the apps (Starlings 31, Sand 12), 11 by `tests/twin.schwa`. Of
   the 48 calls outside the library and its test, 47 are of three
   lanes: `dot3` 36, `unit3` 7, `mix3` 3, `reflect3` 1; and one is
   `length2`. Eight of the 16 are called by nothing but the test.
@@ -46,8 +46,8 @@ Where, as of 2026-12-03:
 
 Beside those, and no want of the language: `ggg/gfx.schwa:523` writes
 `dot2` and `length2` again (it does not import `(ggg shader)`), and
-Boids has a `unit3` of its own that differs on purpose
-(`apps/boids/model.schwa:138`).
+Starlings has a `unit3` of its own that differs on purpose
+(`apps/starlings/model.schwa:213`).
 
 What it costs today: a new function of vectors is written two or
 three times. A call says its width, which its writer knows, and a
@@ -99,9 +99,9 @@ No other. A GPU's own function of a word, `shader-atomic-max`, was
 one until 2026-12-08: it takes a place in whichever of a shader's
 memories, as an instruction does, by a rule of the GPU's functions
 alone (PLACES.md, "Of the tenth ring"). The flock reads a bird of
-`flock` 20 times and writes one of `next` 8 times, and nothing does
-both to either
-(`apps/boids.schwa`); the sand has one memory of cells; and the
+`flock` 23 times and writes one of `next` 8 times, and nothing does
+both to either (`apps/starlings.schwa`); the sand has one memory of
+cells; and the
 module's own memory is the only one of WebAssembly's outside the
 tests, Safari having no other. Where to look for the next:
 
@@ -391,7 +391,7 @@ SPIR-V, of 31,000 instructions, and as many again in WGSL.
 `spirv-opt` took out 250 of them, where the
 address was a number written out or the two shifts were plainly a
 pair. `ggg/gfx.schwa` (a record's fields, in `rec-pixel` and what it
-calls), `apps/boids.schwa` (a bird's floats, the cells' lists),
+calls), `apps/starlings.schwa` (a bird's floats, the cells' lists),
 `apps/sand.schwa` (a cell, its neighbours).
 
 What it costs today: an instruction for each word that a shader goes
@@ -435,14 +435,13 @@ What that showed is still wanted, and PLACES.md, of 2026-12-05, is a
 design for the first three that is being discussed: a place, whose
 type says what is there and in which memory, in the index's stead.
 
-- **Records after a header.** The flock's `scene` is a `view` and
-  then eight `hawk`s: `(hawk-place k)` is `(+ (size-of view) (* k
-  (size-of hawk)))`, bytes, and its fifteen reads and writes are the
-  only ones in the tree's shaders that still shift (`apps/boids.schwa`).
-  An index has no place to begin at but 0. Considered: a layout's
-  field that takes `offset=` as a load does, which wants a number
-  written out where `(size-of view)` is a form; a memory of two parts
-  as two memories, which costs a binding. Nothing chosen.
+- **Records after a header.** The flock's `scene` was a `view` and
+  then eight `hawk`s: `(hawk-place k)` was `(+ (size-of view) (* k
+  (size-of hawk)))`, bytes, and its fifteen reads and writes were the
+  only ones in the tree's shaders that still shifted. An index has no
+  place to begin at but 0. Met by places, on 2026-12-08: the hawks
+  are a field of the view, `[falcons hawk 8]`, and `(hawk-place k)`
+  is `(+ (view.falcons scene) k)`, a place (`apps/starlings.schwa`).
 - **The CPU's memory by an index.** Refused today: there a thing's
   place is an address and a number, `(+ recs (* i (size-of rec)))`,
   as in `ggg/gfx.schwa`, the same want as the header's. With it, code
@@ -451,8 +450,9 @@ type says what is there and in which memory, in the index's stead.
 - **`for` over indexes.** `for` counts with an `i32` or an `i64`, by
   asking which (`type-is?`), so a loop over records counts a number
   and makes the index inside: `(for (k 0 n) ... (nth-bird k))`, three
-  times in the flock. Small; a `for` that took its counter's type from
-  where it begins would do it.
+  times in the flock as it was. With places it makes the place,
+  `(hawk-place k)`, and `each` walks places where the number is not
+  wanted (SCHWA.md, section 6).
 - **The bootstrap** takes an index as the `i32` that it is, and
   checks nothing of one (`meta/schwa.ss`): it builds no shader's code.
 

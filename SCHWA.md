@@ -48,7 +48,7 @@ writes them for the GPU as well (section 9).
   (import (ggg base) (only (ggg math) clamp) (except (ggg gfx) mix))
   (export button-draw button-hit?))
 
-(module (apps boids)               ; a top file: no layer, no exports
+(module (apps starlings)           ; a top file: no layer, no exports
   (import (ggg base) (ggg gfx) (ggg shell)))
 ```
 
@@ -66,17 +66,17 @@ writes them for the GPU as well (section 9).
 ```bash
 ./build                 # apps and games into out/, shaders in WGSL
 ./build spirv           # the same into out/spirv/, shaders in SPIR-V
-FOR=wgsl+spirv ./build boids            # one of them, for both
-FOR=wgsl+names ./build boids            # with its variables' names
-./build boids           # one of them
+FOR=wgsl+spirv ./build starlings            # one of them, for both
+FOR=wgsl+names ./build starlings            # with its variables' names
+./build starlings           # one of them
 ./build test            # every test; the first check is line length
 ./build demo            # and then demo/, which is served as it is
 node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl   # one file
 node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl+spirv
-node tools/wgsl.mjs out/boids.wasm      # the shaders it was given
+node tools/wgsl.mjs out/starlings.wasm      # the shaders it was given
 node tools/bench.mjs out/fireflies.wasm # frame times, seven runs
 node tools/repl.mjs                     # a session at the terminal
-node --experimental-websocket tools/shot.mjs boids out/b.png --ms 3000
+node --experimental-websocket tools/shot.mjs starlings out/b.png --ms 3000
 ```
 
 What a module is built for is said after the two files: `wgsl`,
@@ -92,10 +92,10 @@ does. It leaves out its variables' names, which nothing that runs
 reads: they were 1 to 12 bytes in a hundred of an app, and 23 of the
 compiler. A debugger then shows a function's variables by their
 numbers. `names` among what it is built
-for keeps them, `FOR=wgsl+names ./build boids` or `names` after the
-two files of `tools/run.mjs`; and `names` after the module's name
+for keeps them, `FOR=wgsl+names ./build starlings` or `names` after
+the two files of `tools/run.mjs`; and `names` after the module's name
 does the same of the compiler that Chez runs (`scheme --script
-meta/build.ss apps/boids.schwa boids names`).
+meta/build.ss apps/starlings.schwa starlings names`).
 
 Node 26 is needed, and Chez Scheme to build the compiler the first
 time. Every source line is at most 80 columns: comments, tests, scripts
@@ -151,7 +151,10 @@ check 1`.
   refused. The shell's hooks are an app's entry points: `app-init`,
   `app-frame [t f64]`, `app-draw [w f32] [h f32]`, `app-pointer`,
   `app-key` (down, and again as it repeats), `app-key-up`, `app-wheel`,
-  `app-paste`, `app-read`. `(show-pointer 0)` hides the host's pointer.
+  `app-paste`, `app-read`. `(show-pointer 0)` hides the host's pointer;
+  `(hold-pointer 1)` has the host hold it for the app, unseen and with
+  no edge to stop at, for a thing that the mouse turns, and
+  `app-pointer` is told `pointer-freed` when a host lets it go.
 - **Globals** are set only by their own library's code.
 
 ## 4. Expressions
@@ -641,6 +644,53 @@ session in it has those that it is itself built for
 - **Refused in a shader**, by name: `i64`, `f64`, globals, the module's
   own memory, the host's functions, recursion (a `return_call` of
   itself in an `inline` function is a loop, and fine).
+- **An `if` or a `cond` leaves one value in a shader**, a number or a
+  vector. A function may return several, but an `if` can't choose
+  between two calls that do: give each value its own `if`, or make two
+  shaders that share what they can. One function may be the fragment
+  function of several shaders (`apps/starlings.schwa`: `trees` and
+  `reeds` have one).
+- **An `if` is a branch in a shader too**: the side not taken is not
+  worked out. A fragment function skips what is costly where it would
+  be for nothing: `(when (> share 0.001) (set! wet (+ wet (lit ...))))`
+  (`apps/starlings.schwa`, `water`: a pixel of glass does not work out
+  ruffled water).
+- **A shader's function loops** with `for`, and `set!`s what its
+  `let` names: a sum over waves, or a texture read at several places
+  with `shader-sample-level`, which may be anywhere
+  (`apps/starlings.schwa`, `face` and `seen-again`).
+- **A GPU's compiler writes a function out wherever it is called.** A
+  large function called at two places is twice as long to compile, and
+  a small one called at twenty is twenty of it. Where the calls differ
+  by their numbers alone, go through one call in a `for`, with the
+  numbers by `if` or `cond` on the loop's count (`water` calls `lit`
+  so, for glass and for ruffled water; `row`, `sheet-dense`). A
+  browser with no GPU was 4.1 s at one shader and is 1.8 s for this
+  and the next; `tests/shade-time.html` times each shader of a module,
+  by `tools/shot.mjs --page`. A paint is a call too: an app's paints
+  are all in the 2D shader, and two paints that ask the same large
+  function have it there twice (Starlings had its whole scene twice
+  so, half of that shader's time; one paint with a number that says
+  which it is has it once).
+- **No loop within a loop by way of a call, in a shader for every
+  pixel.** A browser that draws by the processor lost its GPU, with no
+  word why, at a fragment function whose loop called a function with
+  a loop of eight in it; found by trying the app there with one part
+  and another left out (`tools/shot.mjs` with `GGG_CHROMIUM_FLAGS`).
+  Give the inner call a twin with no loop where what it is asked
+  there allows one (`land` and `land-again`). Such a GPU is minutes
+  at a long shader's first frame: a test that looks at no picture
+  takes none (`tools/shot.mjs --no-picture`).
+- **A shorter text is not a sooner start.** A noise's four grains by a
+  loop of four, for four calls, made the scene's shader 35,200 lines
+  for 49,700 with every call written out; a driver was 8.5 s and
+  8.3 s at them. Time the start on a driver that has not seen the
+  shaders: change a number in them, and time the first run and the
+  second.
+- **No `rem` of whole numbers in a shader that is run for every
+  pixel**: it is what a GPU's compiler is longest at, and a GPU is
+  slow at it. A number is taken round by floats, which are whole to
+  sixteen million: `(- x (* a (floor (/ x a))))` (`grain`).
 
 The shader's form says more, after its functions:
 
@@ -721,8 +771,9 @@ memory.
   (`(i32.atomic.rmw.add (+ tally k) 1)`); a memory touched by one is
   atomic for all of that shader.
 
-The forms as they were are still taken until the flock is written
-again, and go then (PLACES.md 16): `(shader-memory cells)`, `(own
+The forms as they were are still taken, though nothing outside the
+tests says them since the flock was written again, and go with the
+tests that try them (PLACES.md 16): `(shader-memory cells)`, `(own
 64)`; a memory named first with an address in bytes, `(i32.load cells
 at)`; and an index, `(nth bird)`, which counted things where a place
 counts words.
@@ -800,6 +851,8 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 (gpu-image "art/sky.png")               ; a texture; its size to app-read
 (gpu-pass color depth #xff000000)       ; draw on textures; -1: no clear
 (gpu-pass-also color2) (gpu-pass-stencil 1) (gpu-pass-clip x y w h)
+                                        ; a clip within what is drawn
+                                        ; on, or the pass is refused
 (gpu-pass-draw drawing count)
 (gpu-pass-draw-by drawing indices from corners count)  ; corners by a
 (gpu-pass-draw-from drawing indices counts at)         ; buffer's words;
@@ -821,7 +874,45 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 
 A compute run, a pass and a write happen in the order they are said,
 ahead of the frame being drawn. Swap two buffers by binding them the
-other way round.
+other way round. A paint (`shaded`) is a shader's function like any
+other: it reads the module's shader memories and samples its textures,
+one that a pass has drawn on in the same frame among them. A pass
+takes several draws, each of its own shader (`apps/starlings.schwa`:
+the birds, the trees and the reeds are drawn upside down on two
+textures, which the lake's shader reads for what it gives back).
+
+**A picture that is developed.** For what a lens does to light (a
+glow about what is very bright), no shader takes the screen's curve
+for itself: the scene is drawn as light in a pass on an
+`"rgba16float"` texture that is said with `mips`, `(gpu-mips t)`
+gives it its levels after the pass, and one shader draws the screen
+of it with `shader-sample-level`: level 0 for the picture, some of
+the higher levels for the glow, and then the curve, once for all of
+it (`apps/starlings.schwa`: `vista` and the strokes, then
+`developing`). It cost no frames at 3840 by 2160.
+
+**Shadows of thin things.** The sun's picture is a depth texture that
+a pass draws on with no color (`(gpu-pass 0 depths 0)`, shaders that
+say `(blend none) (depth less)`), and a place asks it by
+`shader-sample-compare-level`, which may be said in a vertex function
+too: a stroke is lit or shaded once, at its corners, and not at every
+pixel. Draw a thing as wide as it is, though a texel be wider: it is
+then in some texels and not in others, and four askings about the
+place, each between four texels (`linear` in the texture's form),
+give what the thing covers; made a texel wide it would shade three
+times what it does. Where what is drawn is a few of what is there
+(reeds), shade the rest in closed form, as a mist of stems
+(`apps/starlings.schwa`: `sunned`, `stroke-shade`, `bed-sunned`).
+
+**A library may have textures and shader memories of its own**, and
+export their names for the app to bind (`apps/starlings/sky.schwa`:
+the sky's tables). A function of it that reads a table in a shader
+works the same out the long way on the CPU, `(if (shading?)
+(shader-sample-level table at 0.0) (the-long-way ...))`: so a test
+holds on the CPU what the GPU reads from tables (`tests/sky.mjs`). A
+table is filled by a pass that draws one rectangle over all of its
+texture, the fragment function taking the texel from its place (`at`,
+in pixels).
 
 **Three ways** (`ggg/matrix.schwa`). A matrix is four `f32x4` columns,
 64 bytes by the layout `matrix`. The CPU makes it in the module's

@@ -30,6 +30,9 @@
 //     --page PATH   another page of the tree to load, in place of the
 //                   host's: its text is printed, and a picture taken if
 //                   it runs a module
+//     --no-picture  take no picture: for a test of what the page says,
+//                   which then need not wait for a GPU that is long at
+//                   an app's shaders to draw a frame
 //     --plain       serve the tree as any static server does. Otherwise
 //                   its pages are served as isolated from other sites,
 //                   which an app that runs threads needs; served plain,
@@ -56,6 +59,7 @@ const flag = (name) => {
   return i >= 0;
 };
 const plain = flag('plain');
+const blind = flag('no-picture');
 const ms = Number(option('ms', 3000));
 const [width, height] = option('size', '960x640').split('x').map(Number);
 const scale = Number(option('scale', 1));
@@ -360,7 +364,7 @@ try {
   });
   console.log(state.result.value);
   // a film is in the picture's place: no frame is made unasked there
-  if (runs.result.value && !film) {
+  if (runs.result.value && !film && !blind) {
     const shot = await send('Runtime.evaluate',
                             { expression: picture, awaitPromise: true });
     if (!shot.result.value) throw new Error('the page gave no picture');

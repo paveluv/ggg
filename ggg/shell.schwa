@@ -14,8 +14,8 @@
   (import (ggg heap) (ggg base) (ggg host) (ggg gfx))
   (export
    screen-w screen-h now log open-app offer-copy given-text
-   show-pointer
-   pointer-move pointer-down pointer-up
+   show-pointer hold-pointer
+   pointer-move pointer-down pointer-up pointer-freed
    key-left key-right key-up key-down key-return key-escape key-space
    key-home key-end key-page-up key-page-down key-backspace key-tab
    key-delete
@@ -32,6 +32,7 @@
 (const pointer-move 0)
 (const pointer-down 1)
 (const pointer-up 2)
+(const pointer-freed 3)                 ; a pointer that was held is not
 
 ;; A key, for app-key: one of these, or the character it types.
 (const key-left 1)
@@ -109,6 +110,15 @@
 
 ;; Shows the host's pointer over the app, or hides it.
 (func inline (show-pointer [yes i32]) (host-pointer yes))
+
+;; Has the host hold its pointer for the app, or let it go and show it.
+;; A pointer that is held is not seen, and does not stop at the app's
+;; edge: where app-pointer says it is goes on past the edge, by how far
+;; the mouse went, so that an app turns a thing by it for as long as
+;; the mouse goes. A host that can't hold it, or that lets it go by a
+;; rule of its own, as a browser does at Escape, says so: app-pointer
+;; with pointer-freed.
+(func inline (hold-pointer [yes i32]) (host-pointer (if yes 2 1)))
 
 ;; Leaves this app for another, by its module's name, as "galaxy".
 (func inline (open-app [name (@ str)]) (host-open name))

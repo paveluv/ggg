@@ -77,7 +77,7 @@ typedef struct {
   bool there, broken, computes;
   WGPUShaderModule module;
   Said said;
-  Memory memories[16];
+  Memory memories[SHADER_MEMORIES];
   int nmemories;
   Pipe pipes[8];
   int npipes;

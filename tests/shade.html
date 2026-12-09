@@ -152,21 +152,39 @@ const tests = {
       const j = i * 16;
       initial.set([0.125 + (i % 7) / 4, 0.25 + (i % 5) / 4,
                    0.25 + i / 32, 0, 10, (i % 7) / 10, (i % 3) / 8], j);
-      if (i >= 48) initial[j] += 3 * 32768;
+      // sixteen of them where a cell 65,536 cells on is, which has
+      // the same list
+      if (i >= 48) initial[j] += 2.4 * 65536 + 0.1;
     }
-    const rule = new ArrayBuffer(160);
+    // the flock's middle and the way it goes, which the app's first
+    // shader says: here, of every bird, as the CPU's harness has them
+    const scene = new Float32Array((48 + 8 * 48) / 4);
+    for (let i = 0; i < n; i++) {
+      const j = i * 16;
+      const fast = Math.hypot(initial[j + 4], initial[j + 5], initial[j + 6]);
+      for (let k = 0; k < 3; k++) {
+        scene[k] += initial[j + k] / n;
+        scene[8 + k] += initial[j + 4 + k] / fast / n;
+      }
+    }
+    const rule = new ArrayBuffer(176);
     new Int32Array(rule).set([n, n]);
+    new Int32Array(rule)[10] = n;         // all of them stay: none to roost
     new Float32Array(rule).set([1 / 60, 0, 0,
       40 + 1.2 * Math.sqrt(0.5 * n / Math.PI)], 4);
+    const wide = 48 * 24 * 48;
     const memory = { flock: bufferOf(initial), next: bufferOf(words * 4),
-      rules: bufferOf(new Uint8Array(rule)), scene: bufferOf(32 + 8 * 48),
-      tally: bufferOf(32768 * 4), listed: bufferOf(n * 4) };
+      rules: bufferOf(new Uint8Array(rule)), scene: bufferOf(scene),
+      tally: bufferOf(65536 * 4), listed: bufferOf(n * 4),
+      counted: bufferOf(wide * 4), slopes: bufferOf(wide * 16) };
     const [section] = WebAssembly.Module.customSections(module, 'wgsl');
     const parts = new TextDecoder().decode(section)
       .split(/^(?=\/\/! shader )/m);
-    for (const [name, rows] of [['clearing', 128], ['listing', 1]]) {
+    for (const [name, across, down, deep] of [['clearing', 256, 256, 1],
+      ['listing', 256, 1, 1], ['sloping', 48, 24, 48]]) {
       const src = parts.find(p => p.split('\n', 1)[0].includes(' ' + name));
-      compute(src, device.createShaderModule({ code: src }), memory, 256, rows);
+      compute(src, device.createShaderModule({ code: src }), memory,
+        across, down, undefined, deep);
     }
     compute(code, shader, memory, 256, 1);
     const got = new Float32Array(await read(memory.next, words * 4));
