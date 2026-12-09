@@ -2100,13 +2100,13 @@
       [(char=? first #\v) #t]
       [else (not float?)])))
 
-;; Whether the first of an instruction's operands names the memory
-;; that it goes to, as the instruction was written before a place said
-;; its memory: (i32.load cells at). A memory that says what it holds
-;; is a place by its name, the place of its first thing, so its name is
-;; the memory only where the instruction has its operands besides:
-;; (i32.store tally 1) writes that first thing. `count` is how many
-;; operands the instruction takes.
+;; Whether the first of an instruction's operands names the memory that
+;; it goes to, as the instruction was written before a place said its
+;; memory, (i32.load cells at), which is refused. A memory that says
+;; what it holds is a place by its name, the place of its first thing,
+;; so its name is the memory only where the instruction has its operands
+;; besides: (i32.store tally 1) writes that first thing. `count` is how
+;; many operands the instruction takes.
 (define (memory-first args count vars)
   (let ([m (and (pair? args) (memory-named (car args) vars))])
     (and m
@@ -2968,10 +2968,9 @@
 (define (address-type m)
   (if (and m (memdef-wide? m)) 'i64 'i32))
 
-;; An instruction that reads or writes memory takes, in this order: a
-;; memory's name, if it means another than the module's own; a memarg,
-;; if any; and its operands, the address first.
-;; (i32.load scratch offset=4 p) reads the memory named scratch.
+;; An instruction that reads or writes memory takes a memarg, if any,
+;; and its operands, the address first: a place, which says its
+;; memory. (i32.load offset=4 ((@ i32 scratch) a)) reads scratch.
 (define (ex-memory name row args vars)
   (let ([named (memory-first args (if (vector-ref row 3) 2 1) vars)])
     (when named (named-first name named)))
@@ -4379,9 +4378,9 @@
 ;;;   (memory.size scratch)           (memory.grow scratch pages)
 ;;;
 ;;; An address of a memory whose addresses are i64 is an i64, and so
-;;; are its sizes. Code that was written before a place said its
-;;; memory names the memory first in a load or a store: (i32.load
-;;; scratch p).
+;;; are its sizes. A memory named first in a load or a store, as code
+;;; was written before a place said its memory, (i32.load scratch p),
+;;; is refused.
 
 ;; An instruction of the module's own memory, as the table has it.
 (define (plain-instr form vars)

@@ -2583,9 +2583,9 @@
 ;;;   (memory.size scratch)           (memory.grow scratch pages)
 ;;;
 ;;; An address of a memory whose addresses are i64 is an i64, and so
-;;; are its sizes. Code that was written before a place said its
-;;; memory names the memory first in a load or a store: (i32.load
-;;; scratch p).
+;;; are its sizes. A memory named first in a load or a store, as code
+;;; was written before a place said its memory, (i32.load scratch p),
+;;; is refused.
 
 ;; Returns the memory that x names, or 0: a memory's name, unless a
 ;; variable has the name.
@@ -2609,14 +2609,14 @@
     (set! (fn.alone (sure cur-fn)) 1))
   (ref! d))
 
-;; Whether the first of an instruction's operands names the memory
-;; that it goes to, as the instruction was written before a place said
-;; its memory: (i32.load cells at). A memory that says what it holds
-;; is a place by its name, the place of its first thing, so its name is
-;; the memory only where the instruction has its operands besides:
-;; (i32.store tally 1) writes that first thing. `count` is how many
-;; operands the instruction takes, and `last` one of them that is not
-;; in `args`, or 0.
+;; Whether the first of an instruction's operands names the memory that
+;; it goes to, as the instruction was written before a place said its
+;; memory, (i32.load cells at), which is refused. A memory that says
+;; what it holds is a place by its name, the place of its first thing,
+;; so its name is the memory only where the instruction has its operands
+;; besides: (i32.store tally 1) writes that first thing. `count` is how
+;; many operands the instruction takes, and `last` one of them that is
+;; not in `args`, or 0.
 (func (memory-first? [args (@? form)] [count i32] [last (@? form)]) -> i32
   (unless (and args (form-id? (form-car args))) (return 0))
   (let ([d (lookup (form-car args))]
@@ -2635,8 +2635,8 @@
     (>= given count)))
 
 ;; Returns the memory that a field's word or an instruction goes to:
-;; the one that is named first, if one is; and failing that the one
-;; that the place it is given is in, which is 0 for the module's own.
+;; the one that the place it is given is in, which is 0 for the
+;; module's own.
 ;; `reads` is whether it reads or writes there: a place of a record's
 ;; part is worked out with nothing read, by whoever has the record's
 ;; place, and a shader's memory is gone to by a shader alone.
