@@ -22,9 +22,10 @@ for (const line of readFileSync('tests/mistakes.schwa', 'utf8')
 let said = '';
 parts.forEach((part, i) => {
   const path = `out/mistakes/m${i}.schwa`;
-  // a part whose name begins "strict: " is of a module whose code is
-  // strict, to which a number is no place
-  const strict = part.name.startsWith('strict: ') ? '(strict) ' : '';
+  // a part's module is strict, to which a number is no place, unless
+  // the part's name begins "loose: ": those are of the code that says
+  // nothing, and go with it (PLACES.md, 16)
+  const strict = part.name.startsWith('loose: ') ? '' : '(strict) ';
   writeFileSync(path, `(module (out mistakes m${i})\n` +
                 `  ${strict}(import (ggg base)))\n` +
                 `${part.forms.join('\n')}\n` +

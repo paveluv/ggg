@@ -998,9 +998,9 @@ string among an `i32`'s values is its address, for rows that mix
 strings and numbers, and strict code reads it with a cast: `((@ str)
 (i32.load p))`.
 `(data-aside name i32 1 2 3)` keeps them aside instead, in no memory
-until `(memory.init name to from n)` puts them there, as often as that
-is wanted: the first values of what a program sets back to how it
-began. `(data.drop name)` lets them go.
+until `(memory.init name to from n)` puts them there, at a place of
+anything, as often as that is wanted: the first values of what a
+program sets back to how it began. `(data.drop name)` lets them go.
 
 An `if` whose test is known then is the branch it takes, and the other
 is never looked at; so it is with a `case` whose index is known, and a

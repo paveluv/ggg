@@ -640,6 +640,11 @@ On the branch `places`, each step a commit that the suite passes.
     by them what it did. `tests/compile/places.schwa` has buffers
     that say what they hold and a field of `u8`, and is the module
     it was to the byte.
+  - **A part of `tests/mistakes.schwa` is strict** unless its name
+    begins "loose: ", where it was loose unless said strict. Of the
+    210 that said nothing 13 leaned on the loose way: seven were
+    given places and say what they said, and six are of the loose
+    way itself, and are so named with one more.
   - **Found on the way**, in both compilers unless said, each with
     parts of `tests/mistakes.schwa` (332 now) or a check that runs:
     - A lane read from memory or written to it, `v128.load8_lane`
@@ -686,10 +691,10 @@ On the branch `places`, each step a commit that the suite passes.
       address in bytes: `(shader-group-load shared 0)`.
     - what tests the old forms themselves until then: the indexes
       of `tests/gpu.schwa`, with three memories that say nothing,
-      the cases of an index in `tests/shade.mjs`, and the parts of
-      `tests/mistakes.schwa` that are not said strict; and a
-      session's forms and the libraries of `tests/meta.ss`, which
-      have no word for strict.
+      the cases of an index in `tests/shade.mjs`, and the seven
+      parts of `tests/mistakes.schwa` whose names begin "loose: ";
+      and a session's forms and the libraries of `tests/meta.ss`,
+      which have no word for strict.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was

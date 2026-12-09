@@ -3,8 +3,10 @@
 ;;; what must be said, in the same words by both, with the line that
 ;;; the mistake is on. Each part begins ";;; " and its name, and is
 ;;; built as a module's top file that imports (ggg base): its first
-;;; line is the module's third. What is no mistake is "taken". A part
-;;; whose name begins "strict: " is of a module whose code is strict.
+;;; line is the module's third. What is no mistake is "taken". The
+;;; module is strict, unless the part's name begins "loose: ": those
+;;; seven are of the code that says nothing, and go with it (PLACES.md,
+;;; 16).
 
 ;;; a value that nothing uses
 (func (f [x i32]) -> i32
@@ -68,20 +70,21 @@
 (data d i32 1 4294967296)
 ;;; a narrow field given what doesn't fit it
 (layout rec [x f32] [n u8] [m i16])
-(func (f [p i32]) (set! (rec.n p) 300))
+(func (f [p (@ rec)]) (set! (rec.n p) 300))
 ;;; a field of 16 bits
 (layout rec [x f32] [n u8] [m i16])
-(func (f [p i32]) (set! (rec.m p) -40000))
+(func (f [p (@ rec)]) (set! (rec.m p) -40000))
 ;;; and what fits, with a sign or without
 (layout rec [x f32] [n u8] [m i16] [k i8] [j u16])
-(func (f [p i32] [v i32])
+(func (f [p (@ rec)] [v i32])
   (set! (rec.n p) 255) (set! (rec.n p) -1) (set! (rec.m p) -32768)
   (set! (rec.m p) 65535) (set! (rec.k p) -128) (set! (rec.j p) v))
 ;;; a string compared by =
 (func (f [s i32]) -> i32 (= s "one"))
 ;;; two strings that are known, and one by its address
 (const one "one")
-(func (f [s i32]) -> i32 (+ (= one "one") (i32.eq s one)))
+(func (f [s (@ str)]) -> i32
+  (+ (= (i32 one) (i32 "one")) (= (i32 s) (i32 one))))
 ;;; a shift by all the bits there are
 (func (f [x i32]) -> i32 (shl x 32))
 ;;; of an i64
@@ -95,8 +98,9 @@
 (layout wide [a f64] [b u8])
 (layout seg [tag u8] [a pt] [b pt] [w wide] [last u8])
 (static-assert (= (size-of seg) 48) "a seg is 48 bytes")
-(func (f [p i32]) -> f32 (pt.y (seg.b p)))
-(func (g [p i32]) (set! (pt.x (seg.a p)) 1.5) (set! (wide.b (seg.w p)) 7))
+(func (f [p (@ seg)]) -> f32 (pt.y (seg.b p)))
+(func (g [p (@ seg)])
+  (set! (pt.x (seg.a p)) 1.5) (set! (wide.b (seg.w p)) 7))
 ;;; a layout in itself
 (layout node [next node] [x f32])
 ;;; an impl says what its hook does
@@ -269,63 +273,63 @@
 ;;; what is done to a place is taken
 (layout shot [on i32] [x f32])
 (alias a-shot (@ shot))
-(buffer shots 64)
+(buffer shots shot 8)
 (func (f [s (@ shot)] [m (@? shot)] [a i32] [pp (@ (@? shot))]) -> i32
   (let ([t (+ s 1)]
         [u (- (+ 2 t) a)]
         [v (a-shot a)]
         [w (if a s m)])
     (set! (shot.x u) 1.5)
-    (+ (- u s) (i32 t) (= m s) (!= m 0) (<= s u) (>u u v)
+    (+ (- u s) (i32 t) (= m s) (!= m none) (<= s u) (>u u v)
        (i32 (+ pp 1))
        (if (and m (not w)) 1 0)
-       (shot.on ((@ shot) shots))
+       (shot.on ((@ shot) (i32 shots)))
        (shot.on shots)
-       (shot.on a))))
-;;; strict: a number given where a place is wanted
+       (shot.on v))))
+;;; a number given where a place is wanted
 (layout shot [on i32] [x f32])
 (func (g [s (@ shot)]) -> f32 (shot.x s))
 (func (f [a i32]) -> f32 (g a))
-;;; strict: a number written out given where a place is wanted
+;;; a number written out given where a place is wanted
 (layout shot [on i32] [x f32])
 (func (g [s (@ shot)]) -> f32 (shot.x s))
 (func (f) -> f32 (g 64))
-;;; strict: a place given where a number is wanted
+;;; a place given where a number is wanted
 (layout shot [on i32] [x f32])
 (func (g [a i32]) -> i32 a)
 (func (f [s (@ shot)]) -> i32 (g s))
-;;; strict: a place that may be none given where one that can't be is
+;;; a place that may be none given where one that can't be is
 (layout shot [on i32] [x f32])
 (func (g [s (@ shot)]) -> f32 (shot.x s))
 (func (f [s (@? shot)]) -> f32 (g s))
-;;; strict: a field of a number
+;;; a field of a number
 (layout shot [on i32] [x f32])
 (func (f [a i32]) -> f32 (shot.x a))
-;;; strict: a field of a place that may be none
+;;; a field of a place that may be none
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> f32 (shot.x s))
-;;; strict: a load of a number
+;;; a load of a number
 (func (f [a i32]) -> i32 (i32.load a))
-;;; strict: a lane that is read from memory, at a number
+;;; a lane that is read from memory, at a number
 (func (f [a i32] [v v128]) -> v128 (v128.load8_lane 2 a v))
-;;; strict: a lane that is read from memory, at a place of another size
+;;; a lane that is read from memory, at a place of another size
 (func (f [p (@ i32)] [v v128]) -> v128 (v128.load8_lane 2 p v))
-;;; strict: a lane that is written to memory, at a place of a lane
+;;; a lane that is written to memory, at a place of a lane
 (func (f [p (@ u16)] [v v128]) (v128.store16_lane offset=64 3 p v))
 ;;; a lane that is read from memory, with no address
 (func (f [v v128]) -> v128 (v128.load8_lane 2))
-;;; strict: a store to a place that may be none
+;;; a store to a place that may be none
 (func (f [p (@? i32)]) (i32.store p 1))
-;;; strict: a place that can't be none as a test
+;;; a place that can't be none as a test
 (layout shot [on i32] [x f32])
 (func (f [s (@ shot)]) -> i32 (if s 1 0))
-;;; strict: a place that can't be none to not
+;;; a place that can't be none to not
 (layout shot [on i32] [x f32])
 (func (f [s (@ shot)]) -> i32 (not s))
-;;; strict: a place compared with a number
+;;; a place compared with a number
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> i32 (= s 0))
-;;; strict: one of a place and a number
+;;; one of a place and a number
 (layout shot [on i32] [x f32])
 (func (f [s (@ shot)] [a i32] [which i32]) -> i32
   (i32 (if which s a)))
@@ -341,7 +345,7 @@
 ;;; a load from another memory of a place
 (memory scratch 1)
 (func (f [p (@ i32)]) -> i32 (i32.load scratch p))
-;;; strict: what strict code does is taken
+;;; what strict code does is taken
 (layout shot [on i32] [x f32])
 (buffer shots 64)
 (func (g [s (@? shot)]) -> i32 (if s 1 0))
@@ -371,21 +375,21 @@
 (func (f [n (@ node)]) -> i32 (node.value (node.first n)))
 ;;; a field of a place of nothing that is defined
 (layout node [value i32] [next (@ nod)])
-;;; strict: a field of bytes moved by a record's size
+;;; a field of bytes moved by a record's size
 (layout pt [x f32] [y f32])
 (layout node [name (bytes 6)] [at pt])
 (func (f [n (@ node)]) -> (@ pt) (+ (node.name n) 1))
-;;; strict: a record in a record given where bytes are wanted
+;;; a record in a record given where bytes are wanted
 (layout pt [x f32] [y f32])
 (layout node [name (bytes 6)] [at pt])
 (func (g [b (@ u8)]) -> i32 (i32.load8_u b))
 (func (f [n (@ node)]) -> i32 (g (node.at n)))
-;;; strict: the address of a field is a place of what the field is
+;;; the address of a field is a place of what the field is
 (layout node [value i32] [flag u8])
 (func (f [n (@ node)]) -> i32 (i32.load (place-of (node.flag n))))
-;;; strict: the address of what a load reads is a place of it
+;;; the address of what a load reads is a place of it
 (func (f [p (@ f32)]) -> (@ i32) (place-of (f32.load offset=4 p)))
-;;; strict: a field that may be none given where a place is wanted
+;;; a field that may be none given where a place is wanted
 (layout node [value i32] [next (@? node)])
 (func (f [n (@ node)]) -> i32 (node.value (node.next n)))
 ;;; what a record's place holds
@@ -400,25 +404,25 @@
 ;;; what a place holds set to another type
 (func (f [p (@ f32)]) (set! (^ p) 1))
 (func (g [p (@ i32)]) (set! (^ p) 1.5))
-;;; strict: what a place that may be none holds
+;;; what a place that may be none holds
 (func (f [p (@? i32)]) -> i32 (^ p))
 ;;; what a place of a place holds is a place
 (layout pt [x f32])
 (layout node [v i32])
 (func (f [pp (@ (@ pt))]) -> i32 (node.v (^ pp)))
 ;; and buffers that say what they hold, constants, none
-;;; strict: none where a place that can't be none is wanted
+;;; none where a place that can't be none is wanted
 (layout shot [on i32] [x f32])
 (func (g [s (@ shot)]) -> i32 (shot.on s))
 (func (f) -> i32 (g none))
-;;; strict: none where a number is wanted
+;;; none where a number is wanted
 (func (g [a i32]) -> i32 a)
 (func (f) -> i32 (g none))
-;;; strict: a number written out where a place that may be none is wanted
+;;; a number written out where a place that may be none is wanted
 (layout shot [on i32] [x f32])
 (func (g [s (@? shot)]) -> i32 (if s 1 0))
 (func (f) -> i32 (g 0))
-;;; strict: one of a place and none may be none
+;;; one of a place and none may be none
 (layout shot [on i32] [x f32])
 (func (f [s (@ shot)] [which i32]) -> i32
   (shot.on (if which s none)))
@@ -434,25 +438,25 @@
 (buffer bolts shot -1)
 ;;; a buffer of four parts
 (buffer bolts i32 8 9)
-;;; strict: a buffer's name given to another layout's field
+;;; a buffer's name given to another layout's field
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (buffer bolts shot 8)
 (func (f) -> i32 (foe.hp bolts))
-;;; strict: the name of a buffer that says nothing is a number
+;;; the name of a buffer that says nothing is a number
 (layout shot [on i32] [x f32])
 (buffer bolts 96)
 (func (f) -> i32 (shot.on bolts))
-;;; strict: data's name is a place of what it holds
+;;; data's name is a place of what it holds
 (data primes i32 2 3 5 7)
 (func (f) -> f32 (f32.load primes))
-;;; strict: a constant made of a place is a place
+;;; a constant made of a place is a place
 (layout shot [on i32] [x f32])
 (buffer bolts shot 8)
 (const last-bolt (+ bolts 7))
 (func (g [a i32]) -> i32 a)
 (func (f) -> i32 (g last-bolt))
-;;; a buffer's name is a number to code that is not strict
+;;; loose: a buffer's name is a number to code that is not strict
 (layout shot [on i32] [x f32])
 (buffer bolts shot 8)
 (const last-bolt (+ bolts 56))
@@ -461,7 +465,7 @@
 (func (f) -> i32
   (+ (g last-bolt) (g bolts) (i32.load (+ primes 8)) (shot.on last-bolt)
      (if (= bolts none) 1 0) (g none)))
-;;; strict: what is done with none and with constants is taken
+;;; what is done with none and with constants is taken
 (layout shot [on i32] [x f32])
 (buffer bolts shot 8)
 (const last-bolt (+ bolts 7))
@@ -476,22 +480,22 @@
        (if (= none kept) 1 0)
        (- last-bolt bolts)
        (^ (+ primes 2)))))
-;;; strict: none as a number
+;;; none as a number
 (func (f) -> i32 (i32 none))
 ;; and the forms that make a place of one that may be none
-;;; strict: a place that can't be none tested for one
+;;; a place that can't be none tested for one
 (layout shot [on i32] [x f32])
 (func (f [s (@ shot)]) -> i32
   (let ([n 0])
     (when-some (t s) (set! n (shot.on t)))
     n))
-;;; strict: a place or a place of another thing
+;;; a place or a place of another thing
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (func (f [s (@? shot)] [e (@ foe)]) -> i32
   (shot.on (some-or s e)))
 ;; the instructions on a run of bytes take a place of anything
-;;; strict: bytes copied to a place and filled there
+;;; bytes copied to a place and filled there
 (layout shot [on i32] [x f32])
 (buffer bolts shot 8)
 (buffer room u8 64)
@@ -500,53 +504,53 @@
   (memory.fill room 0 64)
   (memory.copy room s 8)
   (shot.on s))
-;;; strict: bytes copied to a number
+;;; bytes copied to a number
 (buffer room u8 64)
 (func (f [a i32])
   (memory.copy a room 8))
-;;; strict: data kept aside is put where a place is
+;;; data kept aside is put where a place is
 (data-aside tens i32 10 20 30 40)
 (buffer here i32 4)
 (func (f)
   (memory.init tens here 0 16)
   (memory.init tens (+ here 2) 8 8))
-;;; strict: data kept aside is put at a number
+;;; data kept aside is put at a number
 (data-aside tens i32 10 20 30 40)
 (func (f [a i32])
   (memory.init tens a 0 16))
-;;; strict: data kept aside is put where a place may be none
+;;; data kept aside is put where a place may be none
 (data-aside tens i32 10 20 30 40)
 (func (f [p (@? i32)])
   (memory.init tens p 0 16))
-;;; strict: bytes filled where a place may be none
+;;; bytes filled where a place may be none
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)])
   (memory.fill s 0 8))
-;;; strict: bytes copied from none
+;;; bytes copied from none
 (buffer room u8 64)
 (func (f)
   (memory.copy room 0 8))
-;;; bytes copied by code that is not strict, to a number and to a place
+;;; loose: bytes copied by code that is not strict, to a number and to a place
 (layout shot [on i32] [x f32])
 (buffer room 64)
 (func (f [a i32] [s (@ shot)])
   (memory.copy a room 8)
   (memory.copy s a 8)
   (memory.fill s 0 8))
-;;; strict: a number tested for a place
+;;; a number tested for a place
 (func (f [a i32]) -> i32
   (if-some (p a) (then 1) (else 0)))
-;;; strict: a place tested with no name for it
+;;; a place tested with no name for it
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> i32
   (if-some s (then 1) (else 0)))
-;;; strict: the variable that is tested set to none where it is a place
+;;; the variable that is tested set to none where it is a place
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> i32
   (if-some (t s)
     (then (set! s none) (shot.on t))
     (else 0)))
-;;; strict: and set there to what may be none
+;;; and set there to what may be none
 (layout shot [on i32] [x f32])
 (func (find [i i32]) -> (@? shot) none)
 (func (f [s (@? shot)]) -> i32
@@ -555,11 +559,11 @@
       (set! s (find 1))
       (set! n (shot.on t)))
     n))
-;;; strict: the name of a place in the branch where it is none
+;;; the name of a place in the branch where it is none
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> i32
   (if-some (t s) (then 1) (else (shot.on t))))
-;;; strict: a variable that is tested is a place by its own name
+;;; a variable that is tested is a place by its own name
 (layout node [value i32] [next (@? node)])
 (func (f [n (@? node)] [m (@ node)]) -> i32
   (let ([sum 0])
@@ -569,12 +573,12 @@
       (then (set! n m)
             (+ sum (node.value at) (node.value n)))
       (else 0))))
-;;; strict: each of a row of numbers
+;;; each of a row of numbers
 (func (f [a i32]) -> i32
   (let ([n 0])
     (each (p a 4) (set! n (+ n 1)))
     n))
-;;; strict: what the forms of a place that may be none do is taken
+;;; what the forms of a place that may be none do is taken
 (layout node [value i32] [next (@? node)])
 (buffer nodes node 4)
 (func (stop) -> never (unreachable))
@@ -601,18 +605,18 @@
 ;;; the place of a field by its old word
 (layout pair [a i32] [b i32])
 (func (f [p i32]) -> i32 (address-of (pair.b p)))
-;;; strict: the place of a field is a place of what the field holds
+;;; the place of a field is a place of what the field holds
 (layout pair [a i32] [b f32])
 (func (f [p (@ pair)]) -> (@ f32) (place-of (pair.b p)))
 ;; a walk with its step in its head, and the jump that it is made of
-;;; strict: a walk with its step in its head is taken
+;;; a walk with its step in its head is taken
 (layout node [value i32] [next (@? node)])
 (func (f [n (@? node)]) -> i32
   (let ([sum 0])
     (while-some (at n (node.next at))
       (set! sum (+ sum (node.value at) (node.value n))))
     (if n 1 sum)))
-;;; strict: the variable of a walk set in its body to what may be none
+;;; the variable of a walk set in its body to what may be none
 (layout node [value i32] [next (@? node)])
 (func (f [n (@? node)]) -> i32
   (let ([sum 0])
@@ -620,7 +624,7 @@
       (set! sum (+ sum (node.value at)))
       (set! n (node.next at)))
     sum))
-;;; strict: a walk's step that is no place of the walk's
+;;; a walk's step that is no place of the walk's
 (layout node [value i32] [next (@? node)])
 (layout shot [on i32])
 (func (f [n (@? node)] [s (@ shot)]) -> i32
@@ -628,14 +632,14 @@
     (while-some (at n s)
       (set! sum (+ sum (node.value at))))
     sum))
-;;; strict: a walk with a step, of what is no variable
+;;; a walk with a step, of what is no variable
 (layout node [value i32] [next (@? node)])
 (func (f [n (@ node)]) -> i32
   (let ([sum 0])
     (while-some (at (node.next n) (node.next at))
       (set! sum (+ sum (node.value at))))
     sum))
-;;; strict: a walk with a step, of a variable of the module's
+;;; a walk with a step, of a variable of the module's
 (layout node [value i32] [next (@? node)])
 (var first (@? node) none)
 (func (f) -> i32
@@ -643,7 +647,7 @@
     (while-some (at first (node.next at))
       (set! sum (+ sum (node.value at))))
     sum))
-;;; strict: a walk of a kind with its step in its head is taken
+;;; a walk of a kind with its step in its head is taken
 (consts 1 kind-pair kind-leaf)
 (layout form [kind i32])
 (layout pair (sub form) [car (@? form)] [cdr (@? form)])
@@ -654,7 +658,7 @@
     (while-is (p pair l (pair.cdr p))
       (when (pair.car l) (set! n (+ n 1))))
     n))
-;;; strict: the variable of a walk of a kind set to another in its body
+;;; the variable of a walk of a kind set to another in its body
 (consts 1 kind-pair kind-leaf)
 (layout form [kind i32])
 (layout pair (sub form) [car (@? form)] [cdr (@? form)])
@@ -666,7 +670,7 @@
       (set! l (pair.cdr p))
       (set! n (+ n 1)))
     n))
-;;; strict: a jump back to a loop inside the form that found the place
+;;; a jump back to a loop inside the form that found the place
 (layout node [value i32] [next (@? node)])
 (func (f [n (@? node)]) -> i32
   (let ([sum 0])
@@ -714,41 +718,41 @@
 (layout scene [more scene 2])
 ;;; a field of several of nothing that is defined
 (layout scene [hawks nothing 2])
-;;; strict: a field of several gives a place of the first
+;;; a field of several gives a place of the first
 (layout hawk [at f32] [timer i32])
 (layout scene [hawks hawk 4])
 (func (g [b (@ u8)]) -> i32 (^ b))
 (func (f [s (@ scene)]) -> i32 (g (scene.hawks s)))
-;;; a field of several is taken, and is an address to code not strict
+;;; loose: a field of several is taken, and is an address to code not strict
 (layout hawk [at f32] [timer i32])
 (layout scene [flag u8] [hawks hawk 4] [marks u8 3])
 (func (f [s (@ scene)]) -> i32
   (+ (hawk.timer (+ (scene.hawks s) 8)) (i32.load8_u (+ (scene.marks s) 2))
      (size-of scene)))
 ;; and what a variable of the module's begins as
-;;; strict: a variable that is a place begins as a number
+;;; a variable that is a place begins as a number
 (layout shot [on i32] [x f32])
 (var top (@ shot) 64)
 (func (f) -> i32 (shot.on top))
-;;; strict: a variable that can't be none begins as none
+;;; a variable that can't be none begins as none
 (layout shot [on i32] [x f32])
 (var top (@ shot) none)
 (func (f) -> i32 (shot.on top))
-;;; strict: a variable that is a place begins as a place of another thing
+;;; a variable that is a place begins as a place of another thing
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (var top (@ shot) ((@ foe) 64))
 (func (f) -> i32 (shot.on top))
-;;; strict: a variable that is a number begins as a place
+;;; a variable that is a number begins as a place
 (layout shot [on i32] [x f32])
 (var top i32 ((@ shot) 64))
 (func (f) -> i32 top)
-;;; strict: a constant that is none is none
+;;; a constant that is none is none
 (layout shot [on i32] [x f32])
 (const nobody none)
 (func (g [s (@ shot)]) -> i32 (shot.on s))
 (func (f) -> i32 (g nobody))
-;;; strict: what a variable begins as is taken
+;;; what a variable begins as is taken
 (layout shot [on i32] [x f32])
 (buffer shots shot 4)
 (const nobody none)
@@ -780,31 +784,31 @@
   (set! (gun.on g) s)
   (+ (ship.hull (gun.on g)) (size-of gun)))
 ;; and a place that is written out, of a buffer that says what it holds
-;;; strict: a place written out past the end of its buffer
+;;; a place written out past the end of its buffer
 (layout shot [on i32] [x f32])
 (buffer shots shot 8)
 (func (f) -> (@ shot) (+ shots 9))
-;;; strict: a place written out before its buffer
+;;; a place written out before its buffer
 (layout shot [on i32] [x f32])
 (buffer shots shot 8)
 (func (f) -> (@ shot) (- shots 1))
-;;; strict: a field of the place after a buffer's last
+;;; a field of the place after a buffer's last
 (layout shot [on i32] [x f32])
 (buffer shots shot 8)
 (func (f) -> i32 (shot.on (+ shots 8)))
-;;; strict: what the place after data's last holds
+;;; what the place after data's last holds
 (data primes i32 2 3 5 7)
 (func (f) -> i32 (^ (+ primes 4)))
-;;; strict: a constant that is a place past the end of its buffer
+;;; a constant that is a place past the end of its buffer
 (layout shot [on i32] [x f32])
 (buffer shots shot 8)
 (const far (+ shots 20))
 (func (f) -> (@ shot) far)
-;;; strict: a load of a place past the end, made of a constant
+;;; a load of a place past the end, made of a constant
 (buffer words i32 4)
 (const last-word (+ words 3))
 (func (f) -> i32 (i32.load (+ 2 last-word)))
-;;; strict: the place after a buffer's last, and what is within it, are taken
+;;; the place after a buffer's last, and what is within it, are taken
 (layout shot [on i32] [x f32])
 (buffer shots shot 8)
 (buffer more shot 2)
@@ -890,17 +894,17 @@
        (- (+ next 8) next) (- h (scene.hawks seen))
        (- ((@ f32 flock) b) ((@ f32 flock) flock))
        (if (= b flock) 1 0) (i32 (+ p 2)))))
-;;; strict: the place of a field in another memory is a place there
+;;; the place of a field in another memory is a place there
 (layout bird [at f32] [kind i32])
 (shader-memory flock bird)
 (func (g [p (@ i32)]) -> i32 (^ p))
 (func (f [i i32]) -> i32 (g (place-of (bird.kind (+ flock i)))))
-;;; strict: and so is the place of what a load reads there
+;;; and so is the place of what a load reads there
 (memory scratch 1)
 (func (g [p (@ i32)]) -> i32 (^ p))
 (func (f [i i32]) -> i32
   (g (place-of (i32.load offset=8 ((@ i32 scratch) 64)))))
-;;; strict: places of fields and of loads in another memory are taken
+;;; places of fields and of loads in another memory are taken
 (memory scratch 1)
 (layout bird [at f32] [kind i32] [tag u8])
 (shader-memory flock bird)
@@ -1009,7 +1013,7 @@
 (buffer birds bird 4)
 (func inline (kind-at [a i32]) -> i32
   (bird.kind ((@ bird) a)))
-(func (f) -> i32 (kind-at (+ birds 32)))
+(func (f) -> i32 (kind-at (+ (i32 birds) 32)))
 ;;; and what a call leaves is no place that is known then
 (layout bird [at f32] [kind i32])
 (buffer birds bird 4)
@@ -1022,7 +1026,7 @@
 (func (f [y i32]) -> i32
   (bird.kind (+ (let ([z y]) ((@ bird) birds)) 4)))
 ;; a layout that takes types, and a function for any type
-;;; strict: what a layout of types and a function for any do is taken
+;;; what a layout of types and a function for any do is taken
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (layout (row T) [data (@? T)] [count i32] [size i32])
@@ -1057,7 +1061,7 @@
      (shot.on (pair.first both)) (foe.hp (pair.second both))
      (row.count (+ (pair.rows both) 1))
      (size-of (row shot)) (size-of (pair shot foe))))
-;;; strict: a row of shots read as foes
+;;; a row of shots read as foes
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (layout (row T) [data (@? T)] [count i32] [size i32])
@@ -1066,7 +1070,7 @@
   (any T)
   ((@ T) (+ (i32 (sure (row.data r))) (* i (row.size r)))))
 (func (f) -> i32 (foe.hp (row-at shots 1)))
-;;; strict: a foe put in a row of shots
+;;; a foe put in a row of shots
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (layout (row T) [data (@? T)] [count i32] [size i32])
@@ -1075,46 +1079,46 @@
   (any T)
   (set! (row.data r) x))
 (func (f [e (@ foe)]) (row-put! shots e))
-;;; strict: a row of shots where one of foes is wanted
+;;; a row of shots where one of foes is wanted
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (g [r (@ (row foe))]) -> i32 (row.count r))
 (func (f [r (@ (row shot))]) -> i32 (g r))
-;;; strict: a field of a row of shots given a foe
+;;; a field of a row of shots given a foe
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (f [r (@ (row shot))] [e (@ foe)]) (set! (row.data r) e))
-;;; strict: the size of any type, in a function that is compiled once
+;;; the size of any type, in a function that is compiled once
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (f [r (@ (row T))]) -> i32
   (any T)
   (size-of T))
-;;; strict: a place of any type moved on
+;;; a place of any type moved on
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (f [r (@ (row T))]) -> (@ T)
   (any T)
   (+ (sure (row.data r)) 1))
-;;; strict: what a place of any type holds
+;;; what a place of any type holds
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (f [r (@ (row T))]) -> i32
   (any T)
   (^ (sure (row.data r))))
-;;; strict: one name for two types
+;;; one name for two types
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (func (same? [a (@ T)] [b (@ T)]) -> i32
   (any T)
   (= a b))
 (func (f [s (@ shot)] [e (@ foe)]) -> i32 (same? s e))
-;;; strict: a number given for a place of any type
+;;; a number given for a place of any type
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (row-count [r (@ (row T))]) -> i32
   (any T)
   (row.count r))
 (func (f [n i32]) -> i32 (row-count n))
-;;; a number given for a row by code that is not strict
+;;; loose: a number given for a row by code that is not strict
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func (row-at [r (@ (row T))] [i i32]) -> (@ T)
   (any T)
@@ -1156,48 +1160,48 @@
   (any T)
   (row.count r))
 (func (f) -> i32 (function counter row-count))
-;;; a type of a call that nothing says, in a function that is written out
+;;; loose: a type of a call that nothing says, in a function that is written out
 (layout (row T) [data (@? T)] [count i32] [size i32])
 (func inline (row-init! [r (@ (row T))] [n i32])
   (any T)
   (set! (row.size r) (size-of T)))
 (func (f [n i32]) (row-init! n 4))
-;;; strict: a family's place said to be a kind's by a cast
+;;; a family's place said to be a kind's by a cast
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (f [d (@ def)]) -> i32 (fn.params ((@ fn) d)))
-;;; strict: a kind's field read of the family's place
+;;; a kind's field read of the family's place
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (f [d (@ def)]) -> i32 (fn.params d))
-;;; strict: the family's field by a kind's word, of the family's place
+;;; the family's field by a kind's word, of the family's place
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (func (f [d (@ def)]) -> i32 (fn.kind d))
-;;; strict: a kind's place given where another kind's is wanted
+;;; a kind's place given where another kind's is wanted
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (g [f (@ fn)]) -> i32 (fn.params f))
 (func (f [v (@ gvar)]) -> i32 (g v))
-;;; strict: is? of a place that is of the kind always
+;;; is? of a place that is of the kind always
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (f [x (@ fn)]) -> i32 (is? fn x))
-;;; strict: is? of a place that is never of the kind
+;;; is? of a place that is never of the kind
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (f [x (@ gvar)]) -> i32 (is? fn x))
-;;; strict: a case-is of a place that may be none, with no else
+;;; a case-is of a place that may be none, with no else
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1206,7 +1210,7 @@
   (case-is x
     [(g fn) 1]
     [(v gvar) 2]))
-;;; strict: a kind's field of what if-is found, where it was not found
+;;; a kind's field of what if-is found, where it was not found
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1215,23 +1219,23 @@
   (if-is (g fn x)
     (then 1)
     (else (fn.params x))))
-;;; strict: is? of a layout that no sum-layout says
+;;; is? of a layout that no sum-layout says
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (func (f [x (@ def)]) -> i32 (is? fn x))
-;;; strict: sure-is of a place that is of another kind
+;;; sure-is of a place that is of another kind
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (f [x (@ gvar)]) -> i32 (fn.params (sure-is fn x)))
-;;; strict: if-is with no name
+;;; if-is with no name
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
 (sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
 (func (f [x (@ def)]) -> i32 (if-is (fn x) (then 1) (else 0)))
-;;; strict: a case-is with no else that lacks kinds
+;;; a case-is with no else that lacks kinds
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1241,7 +1245,7 @@
 (func (f [x (@ def)]) -> i32
   (case-is x
     [(g fn) (fn.params g)]))
-;;; strict: a case-is with a kind twice
+;;; a case-is with a kind twice
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1250,7 +1254,7 @@
   (case-is x
     [(g fn) (fn.params g)]
     [(_ gvar fn) 0]))
-;;; strict: a case-is clause that names a place of two kinds
+;;; a case-is clause that names a place of two kinds
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1258,7 +1262,7 @@
 (func (f [x (@ def)]) -> i32
   (case-is x
     [(g fn gvar) 1]))
-;;; strict: a case-is of kinds of two families
+;;; a case-is of kinds of two families
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (sum-layout (def d) (def.kind d) [1 fn])
@@ -1269,7 +1273,7 @@
   (case-is x
     [(g fn) 1]
     [(c disc) 2]))
-;;; strict: a clause's name is no place of another clause's kind
+;;; a clause's name is no place of another clause's kind
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1278,7 +1282,7 @@
   (case-is x
     [(g fn) (gvar.type g)]
     [(v gvar) 0]))
-;;; strict: the next of a family whose kinds are bigger
+;;; the next of a family whose kinds are bigger
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
 (sum-layout (def d) (def.kind d) [1 fn])
@@ -1328,42 +1332,42 @@
 ;;; a layout that takes types and begins as another
 (layout def [kind i32])
 (layout (row T) (sub def) [data (@? T)])
-;;; strict: a string that is written out is a place of str
+;;; a string that is written out is a place of str
 (func (f [x i32]) -> i32
   (let ([s (if x "yes" "no")])
     (+ (str-len s) (str-byte "abc" 1) (= "abc" "abc") (i32 "abc"))))
-;;; strict: a string where a number is wanted
+;;; a string where a number is wanted
 (func (g [n i32]) -> i32 (+ n 1))
 (func (f) -> i32
   (g "abc"))
-;;; strict: a number where a string is wanted
+;;; a number where a string is wanted
 (func (f [n i32]) -> i32
   (str-len n))
-;;; strict: a string that may be none where one is wanted
+;;; a string that may be none where one is wanted
 (func (f [s (@? str)]) -> i32
   (str-len s))
-;;; strict: a string returned as a number
+;;; a string returned as a number
 (func (f) -> i32 "abc")
-;;; strict: a string compared with one that is written out
+;;; a string compared with one that is written out
 (func (f [s (@ str)]) -> i32
   (= s "abc"))
-;;; strict: a string that is written out as a test
+;;; a string that is written out as a test
 (func (f) -> i32
   (if "abc" 1 2))
-;;; strict: a module's variable that says a number and is a string
+;;; a module's variable that says a number and is a string
 (var name i32 "abc")
-;;; strict: a number in a string's field
+;;; a number in a string's field
 (layout thing [name (@ str)])
 (buffer things thing 1)
 (func (f [n i32])
   (set! (thing.name things) n))
-;;; strict: a number for a string in string-of
+;;; a number for a string in string-of
 (func (f [n i32]) -> (@ str)
   (string-of "a " (str n)))
-;;; a string's address, in code that is not strict
+;;; loose: a string's address, in code that is not strict
 (func (f) -> i32
   (+ (i32 "abc") (str-len "abc") (i32.load "abc")))
-;;; strict: data of a place's type
+;;; data of a place's type
 (layout shot [x f32] [on i32])
 (buffer shots shot 4)
 (const one "one")
@@ -1377,27 +1381,27 @@
      (shot.on (^ (+ some k)))
      (str-len (^ (^ (+ tables k))))
      (size-of names)))
-;;; strict: none in data of strings that are always one
+;;; none in data of strings that are always one
 (data names (@ str) "one" none)
-;;; strict: a number in data of strings
+;;; a number in data of strings
 (data names (@ str) "one" 2)
-;;; strict: a string in data of places of something else
+;;; a string in data of places of something else
 (layout shot [x f32] [on i32])
 (data some (@ shot) "one")
-;;; strict: the place after the last of data of strings
+;;; the place after the last of data of strings
 (data names (@ str) "one" "two")
 (func (f) -> i32 (str-len (^ (+ names 2))))
-;;; strict: data of a layout
+;;; data of a layout
 (layout shot [x f32] [on i32])
 (data some shot 1 2)
-;;; strict: data of places in another memory
+;;; data of places in another memory
 (memory scratch 1)
 (data some (@ i32 scratch) 0)
 ;;; a string in data of bytes
 (data some u8 "one")
-;;; strict: data kept aside of strings
+;;; data kept aside of strings
 (data-aside names (@ str) "one")
-;;; data of strings, in code that is not strict
+;;; loose: data of strings, in code that is not strict
 (data names (@ str) "one" "two" 0)
 (func (f [k i32]) -> i32
   (str-len (i32.load (+ names (shl k 2)))))
@@ -1405,7 +1409,7 @@
 (data names i32 "one" 1.5)
 (func (f [k i32]) -> i32
   (i32.load (+ names k)))
-;;; strict: a wrong place in data, after one that waits
+;;; a wrong place in data, after one that waits
 (layout shot [x i32])
 (layout gun [x i32])
 (buffer shots shot 4)
@@ -1413,7 +1417,7 @@
 (data some (@ shot) shots guns)
 (func (f [k i32]) -> i32
   (shot.x (^ (+ some k))))
-;;; strict: a constant's mistake, first read in an inline function
+;;; a constant's mistake, first read in an inline function
 (buffer room i32 16)
 (const far (+ room 300))
 (func inline (g [k i32]) -> i32

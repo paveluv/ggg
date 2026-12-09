@@ -243,54 +243,54 @@ line 6: f: if: its branches are (@ shot) and (@ foe)
   in (i32 (if which s e))
 > what is done to a place is taken
 taken
-> strict: a number given where a place is wanted
+> a number given where a place is wanted
 line 5: f: g wants (@ shot), has i32
   in (g a)
-> strict: a number written out given where a place is wanted
+> a number written out given where a place is wanted
 line 5: f: a number written out is no place: ((@ shot) n) is the place that n is
   in (g 64)
-> strict: a place given where a number is wanted
+> a place given where a number is wanted
 line 5: f: g wants i32, has (@ shot)
   in (g s)
-> strict: a place that may be none given where one that can't be is
+> a place that may be none given where one that can't be is
 line 5: f: g wants (@ shot), has (@? shot)
   in (g s)
-> strict: a field of a number
+> a field of a number
 line 4: f: shot.x is of a record of shot, and is given i32
   in (shot.x a)
-> strict: a field of a place that may be none
+> a field of a place that may be none
 line 4: f: shot.x: (@? shot) may be none: it is compared by = and !=, and a
 test makes (@ shot) of it
   in (shot.x s)
-> strict: a load of a number
+> a load of a number
 line 3: f: i32.load takes (@ i32), and is given i32
   in (i32.load a)
-> strict: a lane that is read from memory, at a number
+> a lane that is read from memory, at a number
 line 3: f: v128.load8_lane takes (@ u8), and is given i32
   in (v128.load8_lane 2 a v)
-> strict: a lane that is read from memory, at a place of another size
+> a lane that is read from memory, at a place of another size
 line 3: f: v128.load8_lane takes (@ u8), and is given (@ i32)
   in (v128.load8_lane 2 p v)
-> strict: a lane that is written to memory, at a place of a lane
+> a lane that is written to memory, at a place of a lane
 taken
 > a lane that is read from memory, with no address
 line 3: f: v128.load8_lane takes 2, and is given fewer
   in (v128.load8_lane 2)
-> strict: a store to a place that may be none
+> a store to a place that may be none
 line 3: f: i32.store: (@? i32) may be none: it is compared by = and !=, and a
 test makes (@ i32) of it
   in (i32.store p 1)
-> strict: a place that can't be none as a test
+> a place that can't be none as a test
 line 4: f: if: (@ shot) is always a place, and is no test
   in (if s 1 0)
-> strict: a place that can't be none to not
+> a place that can't be none to not
 line 4: f: not: (@ shot) is always a place, and is no test
   in (not s)
-> strict: a place compared with a number
+> a place compared with a number
 line 4: f: =: a place is compared with a place of its type, or with none: a
 number is neither
   in (= s 0)
-> strict: one of a place and a number
+> one of a place and a number
 line 5: f: if: its branches are (@ shot) and i32
   in (if which s a)
   in (i32 (if which s a))
@@ -309,7 +309,7 @@ line 4: f: i32.load takes (@ i32), and is given (@ shot)
 > a load from another memory of a place
 line 4: f: i32.load: (@ i32) is no place in scratch
   in (i32.load scratch p)
-> strict: what strict code does is taken
+> what strict code does is taken
 taken
 > a field that is a place set to a place of another thing
 line 5: f: node.next wants (@? node), has (@ pt)
@@ -319,17 +319,17 @@ line 5: f: node.value is of a record of node, and is given (@ pt)
   in (node.value (node.first n))
 > a field of a place of nothing that is defined
 line 3: (@ nod): nod is not defined
-> strict: a field of bytes moved by a record's size
+> a field of bytes moved by a record's size
 line 5: f: the function wants (@ pt), has (@ u8)
-> strict: a record in a record given where bytes are wanted
+> a record in a record given where bytes are wanted
 line 6: f: g wants (@ u8), has (@ pt)
   in (g (node.at n))
-> strict: the address of a field is a place of what the field is
+> the address of a field is a place of what the field is
 line 4: f: i32.load takes (@ i32), and is given (@ u8)
   in (i32.load (place-of (node.flag n)))
-> strict: the address of what a load reads is a place of it
+> the address of what a load reads is a place of it
 line 3: f: the function wants (@ i32), has (@ f32)
-> strict: a field that may be none given where a place is wanted
+> a field that may be none given where a place is wanted
 line 4: f: node.value: (@? node) may be none: it is compared by = and !=, and a
 test makes (@ node) of it
   in (node.value (node.next n))
@@ -348,24 +348,24 @@ line 3: f: ^ takes one: the place whose thing it is
 > what a place holds set to another type
 line 4: g: 1.5 is not a whole number, for an i32
   in (set! (^ p) 1.5)
-> strict: what a place that may be none holds
+> what a place that may be none holds
 line 3: f: ^: (@? i32) may be none: it is compared by = and !=, and a test
 makes (@ i32) of it
   in (^ p)
 > what a place of a place holds is a place
 line 5: f: node.v is of a record of node, and is given (@ pt)
   in (node.v (^ pp))
-> strict: none where a place that can't be none is wanted
+> none where a place that can't be none is wanted
 line 5: f: none is no place, and (@ shot) is always one
   in (g none)
-> strict: none where a number is wanted
+> none where a number is wanted
 line 4: f: none is no place, and no number: i32 is wanted
   in (g none)
-> strict: a number written out where a place that may be none is wanted
+> a number written out where a place that may be none is wanted
 line 5: f: a number written out is no place: ((@? shot) n) is the place that n
 is
   in (g 0)
-> strict: one of a place and none may be none
+> one of a place and none may be none
 line 5: f: shot.on: (@? shot) may be none: it is compared by = and !=, and a
 test makes (@ shot) of it
   in (shot.on (if which s none))
@@ -385,79 +385,79 @@ line 4: a buffer holds none or more, and no more than memory has room for: this
 is -1
 > a buffer of four parts
 line 3: it is (buffer name bytes), or (buffer name type count)
-> strict: a buffer's name given to another layout's field
+> a buffer's name given to another layout's field
 line 6: f: foe.hp is of a record of foe, and is given (@ shot)
   in (foe.hp bolts)
-> strict: the name of a buffer that says nothing is a number
+> the name of a buffer that says nothing is a number
 line 5: f: shot.on is of a record of shot, and is given a number
   in (shot.on bolts)
-> strict: data's name is a place of what it holds
+> data's name is a place of what it holds
 line 4: f: f32.load takes (@ f32), and is given (@ i32)
   in (f32.load primes)
-> strict: a constant made of a place is a place
+> a constant made of a place is a place
 line 7: f: g wants i32, has (@ shot)
   in (g last-bolt)
-> a buffer's name is a number to code that is not strict
+> loose: a buffer's name is a number to code that is not strict
 taken
-> strict: what is done with none and with constants is taken
+> what is done with none and with constants is taken
 taken
-> strict: none as a number
+> none as a number
 line 3: f: none is no place, and no number: i32 is wanted
   in (i32 none)
-> strict: a place that can't be none tested for one
+> a place that can't be none tested for one
 line 6: f: if-some: (@ shot) is always a place, and is no test
   in (if-some (t s) (then (set! n (shot.on t))))
   in (when-some (t s) (set! n (shot.on t)))
-> strict: a place or a place of another thing
+> a place or a place of another thing
 line 6: f: if: its branches are (@ shot) and (@ foe)
   in (if-some (it s) (then it) (else e))
   in (some-or s e)
-> strict: bytes copied to a place and filled there
+> bytes copied to a place and filled there
 taken
-> strict: bytes copied to a number
+> bytes copied to a number
 line 5: f: memory.copy takes a place in the module's memory, and is given i32
   in (memory.copy a room 8)
-> strict: data kept aside is put where a place is
+> data kept aside is put where a place is
 taken
-> strict: data kept aside is put at a number
+> data kept aside is put at a number
 line 5: f: memory.init takes a place in the module's memory, and is given i32
   in (memory.init tens a 0 16)
-> strict: data kept aside is put where a place may be none
+> data kept aside is put where a place may be none
 line 5: f: memory.init takes a place in the module's memory, and is given (@?
 i32)
   in (memory.init tens p 0 16)
-> strict: bytes filled where a place may be none
+> bytes filled where a place may be none
 line 5: f: memory.fill takes a place in the module's memory, and is given (@?
 shot)
   in (memory.fill s 0 8)
-> strict: bytes copied from none
+> bytes copied from none
 line 5: f: memory.copy takes a place in the module's memory, and is given i32
   in (memory.copy room 0 8)
-> bytes copied by code that is not strict, to a number and to a place
+> loose: bytes copied by code that is not strict, to a number and to a place
 taken
-> strict: a number tested for a place
+> a number tested for a place
 line 4: f: if-some takes a place that may be none, and is given i32
   in (if-some (p a) (then 1) (else 0))
-> strict: a place tested with no name for it
+> a place tested with no name for it
 line 5: f: it is (if-some (name place) branch), or with a branch more
   in (if-some s (then 1) (else 0))
-> strict: the variable that is tested set to none where it is a place
+> the variable that is tested set to none where it is a place
 line 6: f: none is no place, and (@ shot) is always one
   in (set! s none)
   in (if-some (t s) (then (set! s none) (shot.on t)) (else 0))
-> strict: and set there to what may be none
+> and set there to what may be none
 line 8: f: s wants (@ shot), has (@? shot)
   in (set! s (find 1))
   in (if-some (t s) (then (set! s (find 1)) (set! n (shot.on t))))
-> strict: the name of a place in the branch where it is none
+> the name of a place in the branch where it is none
 line 5: f: t is not defined
   in (shot.on t)
   in (if-some (t s) (then 1) (else (shot.on t)))
-> strict: a variable that is tested is a place by its own name
+> a variable that is tested is a place by its own name
 taken
-> strict: each of a row of numbers
+> each of a row of numbers
 taken
-> strict: what the forms of a place that may be none do is taken
+> what the forms of a place that may be none do is taken
 taken
 > the place of what is no field and no load
 line 3: f: place-of: it is of a field or a load
@@ -468,37 +468,37 @@ line 4: f: place-of: a field is of one record
 > the place of a field by its old word
 line 4: f: address-of is not defined
   in (address-of (pair.b p))
-> strict: the place of a field is a place of what the field holds
+> the place of a field is a place of what the field holds
 taken
-> strict: a walk with its step in its head is taken
+> a walk with its step in its head is taken
 taken
-> strict: the variable of a walk set in its body to what may be none
+> the variable of a walk set in its body to what may be none
 line 8: f: n wants (@ node), has (@? node)
   in (set! n (node.next at))
   in (if-some (at n) (then (set! sum (+ sum (node.value at))) (set! n
 (node.next at)) (br top n (node.next at))))
-> strict: a walk's step that is no place of the walk's
+> a walk's step that is no place of the walk's
 line 7: f: n wants (@? node), has (@ shot)
   in (br top n s)
   in (if-some (at n) (then (set! sum (+ sum (node.value at))) (br top n s)))
-> strict: a walk with a step, of what is no variable
+> a walk with a step, of what is no variable
 line 6: f: br: to a loop it is (br loop v value), v from before it
   in (br top (node.next n) (node.next at))
   in (if-some (at (node.next n)) (then (set! sum (+ sum (node.value at))) (br
 top (node.next n) (node.next at))))
-> strict: a walk with a step, of a variable of the module's
+> a walk with a step, of a variable of the module's
 line 7: f: br: to a loop it is (br loop v value), v from before it
   in (br top first (node.next at))
   in (if-some (at first) (then (set! sum (+ sum (node.value at))) (br top first
 (node.next at))))
-> strict: a walk of a kind with its step in its head is taken
+> a walk of a kind with its step in its head is taken
 taken
-> strict: the variable of a walk of a kind set to another in its body
+> the variable of a walk of a kind set to another in its body
 line 11: f: l wants (@ pair), has (@? form)
   in (set! l (pair.cdr p))
   in (if-is (p pair l) (then (set! l (pair.cdr p)) (set! n (+ n 1)) (br top l
 (pair.cdr p))))
-> strict: a jump back to a loop inside the form that found the place
+> a jump back to a loop inside the form that found the place
 line 9: f: n wants (@ node), has (@? node)
   in (br top n (node.next at))
   in (if (< sum 9) (then (br top n (node.next at))))
@@ -535,23 +535,23 @@ is -2
 line 3: a record has no room for records of its own
 > a field of several of nothing that is defined
 line 3: nothing is not defined yet, and a field of several needs its size
-> strict: a field of several gives a place of the first
+> a field of several gives a place of the first
 line 6: f: g wants (@ u8), has (@ hawk)
   in (g (scene.hawks s))
-> a field of several is taken, and is an address to code not strict
+> loose: a field of several is taken, and is an address to code not strict
 taken
-> strict: a variable that is a place begins as a number
+> a variable that is a place begins as a number
 line 4: a number written out is no place: ((@ shot) n) is the place that n is
-> strict: a variable that can't be none begins as none
+> a variable that can't be none begins as none
 line 4: none is no place, and (@ shot) is always one
-> strict: a variable that is a place begins as a place of another thing
+> a variable that is a place begins as a place of another thing
 line 5: top wants (@ shot), has (@ foe)
-> strict: a variable that is a number begins as a place
+> a variable that is a number begins as a place
 line 4: top wants i32, has (@ shot)
-> strict: a constant that is none is none
+> a constant that is none is none
 line 6: f: none is no place, and (@ shot) is always one
   in (g nobody)
-> strict: what a variable begins as is taken
+> what a variable begins as is taken
 taken
 > a field of a place of a layout that is never defined
 line 3: (@ gun): gun is not defined
@@ -562,28 +562,28 @@ line 3: (@ gun): a place is of a layout's record, of what a field of one can
 be, or of a place
 > two layouts that name each other are taken
 taken
-> strict: a place written out past the end of its buffer
+> a place written out past the end of its buffer
 line 5: f: +: this is past the end of shots, which holds 8
   in (+ shots 9)
-> strict: a place written out before its buffer
+> a place written out before its buffer
 line 5: f: -: this is before the first of shots, which holds 8
   in (- shots 1)
-> strict: a field of the place after a buffer's last
+> a field of the place after a buffer's last
 line 5: f: shot.on: this is the place after the last of shots, which holds 8,
 and nothing is there
   in (shot.on (+ shots 8))
-> strict: what the place after data's last holds
+> what the place after data's last holds
 line 4: f: held: this is the place after the last of primes, which holds 4, and
 nothing is there
   in (^ (+ primes 4))
-> strict: a constant that is a place past the end of its buffer
+> a constant that is a place past the end of its buffer
 line 5: +: this is past the end of shots, which holds 8
   in (+ shots 20)
-> strict: a load of a place past the end, made of a constant
+> a load of a place past the end, made of a constant
 line 5: f: +: this is past the end of words, which holds 4
   in (+ 2 last-word)
   in (i32.load (+ 2 last-word))
-> strict: the place after a buffer's last, and what is within it, are taken
+> the place after a buffer's last, and what is within it, are taken
 taken
 > a place in what is no memory
 line 3: a place's type in a memory is (@ type memory), and nothing is no memory
@@ -639,13 +639,13 @@ and nothing is there
   in (bird.kind (+ flock 4))
 > what is done to places in another memory is taken
 taken
-> strict: the place of a field in another memory is a place there
+> the place of a field in another memory is a place there
 line 6: f: g wants (@ i32), has (@ i32 flock)
   in (g (place-of (bird.kind (+ flock i))))
-> strict: and so is the place of what a load reads there
+> and so is the place of what a load reads there
 line 6: f: g wants (@ i32), has (@ i32 scratch)
   in (g (place-of (i32.load offset=8 ((@ i32 scratch) 64))))
-> strict: places of fields and of loads in another memory are taken
+> places of fields and of loads in another memory are taken
 taken
 > the size of what a field can be is taken
 taken
@@ -735,39 +735,39 @@ taken
 taken
 > nor what a let leaves, whose variable is another's name
 taken
-> strict: what a layout of types and a function for any do is taken
+> what a layout of types and a function for any do is taken
 taken
-> strict: a row of shots read as foes
+> a row of shots read as foes
 line 10: f: foe.hp is of a record of foe, and is given (@ shot)
   in (foe.hp (row-at shots 1))
-> strict: a foe put in a row of shots
+> a foe put in a row of shots
 line 10: f: row-put!: T is shot of one that it is given, and foe of another
   in (row-put! shots e)
-> strict: a row of shots where one of foes is wanted
+> a row of shots where one of foes is wanted
 line 7: f: g wants (@ (row foe)), has (@ (row shot))
   in (g r)
-> strict: a field of a row of shots given a foe
+> a field of a row of shots given a foe
 line 6: f: row.data wants (@? shot), has (@ foe)
   in (set! (row.data r) e)
-> strict: the size of any type, in a function that is compiled once
+> the size of any type, in a function that is compiled once
 line 6: f: T is any type here, and nothing is known of it: a function knows
 what it is where it is written out (func inline)
   in (size-of T)
-> strict: a place of any type moved on
+> a place of any type moved on
 line 6: f: T is any type here, and nothing is known of it: a function knows
 what it is where it is written out (func inline)
   in (+ (sure (row.data r)) 1)
-> strict: what a place of any type holds
+> what a place of any type holds
 line 6: f: T is any type here, and nothing is known of it: a function knows
 what it is where it is written out (func inline)
   in (^ (sure (row.data r)))
-> strict: one name for two types
+> one name for two types
 line 8: f: same?: T is shot of one that it is given, and foe of another
   in (same? s e)
-> strict: a number given for a place of any type
+> a number given for a place of any type
 line 7: f: row-count wants (@ (row T)), has i32
   in (row-count n)
-> a number given for a row by code that is not strict
+> loose: a number given for a row by code that is not strict
 taken
 > a layout that takes types, named with none
 line 4: row is a layout that takes types: it is (row T)
@@ -793,66 +793,66 @@ line 6: f: (any T ...) is first in the body of a function that func defines
 line 8: f: row-count is written for any type, and its value is not taken: a
 function of one type calls it
   in (function counter row-count)
-> a type of a call that nothing says, in a function that is written out
+> loose: a type of a call that nothing says, in a function that is written out
 line 7: f: T is any type here, and nothing is known of it: a function knows
 what it is where it is written out (func inline)
   in (size-of T)
   in (set! (row.size r) (size-of T))
-> strict: a family's place said to be a kind's by a cast
+> a family's place said to be a kind's by a cast
 line 7: f: (@ fn): (@ def) is this or another layout, and is said to be this by
 (sure-is fn ...)
   in ((@ fn) d)
   in (fn.params ((@ fn) d))
-> strict: a kind's field read of the family's place
+> a kind's field read of the family's place
 line 7: f: fn.params is of a record of fn, and is given (@ def)
   in (fn.params d)
-> strict: the family's field by a kind's word, of the family's place
+> the family's field by a kind's word, of the family's place
 line 5: f: fn.kind is of a record of fn, and is given (@ def)
   in (fn.kind d)
-> strict: a kind's place given where another kind's is wanted
+> a kind's place given where another kind's is wanted
 line 8: f: g wants (@ fn), has (@ gvar)
   in (g v)
-> strict: is? of a place that is of the kind always
+> is? of a place that is of the kind always
 line 7: f: is?: (@ fn) is a place of fn always, and there is nothing to ask
   in (is? fn x)
-> strict: is? of a place that is never of the kind
+> is? of a place that is never of the kind
 line 7: f: is?: (@ gvar) is no place of fn, ever
   in (is? fn x)
-> strict: a case-is of a place that may be none, with no else
+> a case-is of a place that may be none, with no else
 line 8: f: case-is: (@? def) may be none, which is of no kind: an else is for
 that
   in (case-is x ((g fn) 1) ((v gvar) 2))
-> strict: a kind's field of what if-is found, where it was not found
+> a kind's field of what if-is found, where it was not found
 line 10: f: fn.params is of a record of fn, and is given (@? def)
   in (fn.params x)
   in (if-is (g fn x) (then 1) (else (fn.params x)))
-> strict: is? of a layout that no sum-layout says
+> is? of a layout that no sum-layout says
 line 5: f: is?: fn is one of no sum-layout's layouts
   in (is? fn x)
-> strict: sure-is of a place that is of another kind
+> sure-is of a place that is of another kind
 line 7: f: sure-is: (@ gvar) is no place of fn, ever
   in (sure-is fn x)
   in (fn.params (sure-is fn x))
-> strict: if-is with no name
+> if-is with no name
 line 7: f: it is (if-is (name kind place) branch), or with a branch more
   in (if-is (fn x) (then 1) (else 0))
-> strict: a case-is with no else that lacks kinds
+> a case-is with no else that lacks kinds
 line 10: f: case-is: it has no clause for gvar, sig and tagdef, and no else
   in (case-is x ((g fn) (fn.params g)))
-> strict: a case-is with a kind twice
+> a case-is with a kind twice
 line 8: f: case-is: fn is there twice
   in (case-is x ((g fn) (fn.params g)) ((_ gvar fn) 0))
-> strict: a case-is clause that names a place of two kinds
+> a case-is clause that names a place of two kinds
 line 8: f: case-is: g names a place of one kind, and of several the name is _
   in (case-is x ((g fn gvar) 1))
-> strict: a case-is of kinds of two families
+> a case-is of kinds of two families
 line 10: f: case-is: fn is one of def's layouts, and disc of shape's
   in (case-is x ((g fn) 1) ((c disc) 2))
-> strict: a clause's name is no place of another clause's kind
+> a clause's name is no place of another clause's kind
 line 9: f: gvar.type is of a record of gvar, and is given (@ fn)
   in (gvar.type g)
   in (case-is x ((g fn) (gvar.type g)) ((v gvar) 0))
-> strict: the next of a family whose kinds are bigger
+> the next of a family whose kinds are bigger
 line 6: f: +: (@ def) is one of several layouts, which are not all of its size:
 there is no next
   in (+ x 1)
@@ -879,69 +879,69 @@ line 4: it is (sum-layout (family name) expression [number kind] ...)
 line 3: (sub nothing) is not (sub layout)
 > a layout that takes types and begins as another
 line 4: a layout that takes types begins as no other does
-> strict: a string that is written out is a place of str
+> a string that is written out is a place of str
 taken
-> strict: a string where a number is wanted
+> a string where a number is wanted
 line 5: f: g wants i32, has (@ str)
   in (g "abc")
-> strict: a number where a string is wanted
+> a number where a string is wanted
 line 4: f: str.length is of a record of str, and is given i32
   in (str.length n)
   in (str-len n)
-> strict: a string that may be none where one is wanted
+> a string that may be none where one is wanted
 line 4: f: str.length: (@? str) may be none: it is compared by = and !=, and a
 test makes (@ str) of it
   in (str.length s)
   in (str-len s)
-> strict: a string returned as a number
+> a string returned as a number
 line 3: f: the function wants i32, has (@ str)
-> strict: a string compared with one that is written out
+> a string compared with one that is written out
 line 4: f: =: a string is its address, and = would compare two addresses:
 (str=? a b) is whether they hold the same, (= (i32 a) (i32 b)) whether they are
 one string
   in (= s "abc")
-> strict: a string that is written out as a test
+> a string that is written out as a test
 line 4: f: if: (@ str) is always a place, and is no test
   in (if "abc" 1 2)
-> strict: a module's variable that says a number and is a string
+> a module's variable that says a number and is a string
 line 3: name wants i32, has (@ str)
-> strict: a number in a string's field
+> a number in a string's field
 line 6: f: thing.name wants (@ str), has i32
   in (set! (thing.name things) n)
-> strict: a number for a string in string-of
+> a number for a string in string-of
 line 4: f: sb-str wants (@ str), has i32
   in (sb-str it)
   in (begin (sb-begin) (sb-str it) (sb-str it) (sb-end))
-> a string's address, in code that is not strict
+> loose: a string's address, in code that is not strict
 taken
-> strict: data of a place's type
+> data of a place's type
 taken
-> strict: none in data of strings that are always one
+> none in data of strings that are always one
 line 3: none is no place, and (@ str) is always one
-> strict: a number in data of strings
+> a number in data of strings
 line 3: a number written out is no place: ((@ str) n) is the place that n is
-> strict: a string in data of places of something else
+> a string in data of places of something else
 line 4: data wants (@ shot), has (@ str)
-> strict: the place after the last of data of strings
+> the place after the last of data of strings
 line 4: f: held: this is the place after the last of names, which holds 2, and
 nothing is there
   in (^ (+ names 2))
   in (str.length (^ (+ names 2)))
-> strict: data of a layout
+> data of a layout
 line 4: data is of u8, i32, i64, f32 or f64, or of (@ type)
-> strict: data of places in another memory
+> data of places in another memory
 line 4: data is of u8, i32, i64, f32 or f64, or of (@ type)
 > a string in data of bytes
 line 3: a string in data is its address, an i32
-> strict: data kept aside of strings
+> data kept aside of strings
 line 3: data kept aside is in no memory, and can't hold an address in it
-> data of strings, in code that is not strict
+> loose: data of strings, in code that is not strict
 taken
 > a mistake in data that waited for memory is on the data's line
 line 3: an i32 is a whole number
-> strict: a wrong place in data, after one that waits
+> a wrong place in data, after one that waits
 line 7: data wants (@ shot), has (@ gun)
-> strict: a constant's mistake, first read in an inline function
+> a constant's mistake, first read in an inline function
 line 4: +: this is past the end of room, which holds 16
   in (+ room 300)
 > a constant that is made of itself
