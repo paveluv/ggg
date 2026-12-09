@@ -919,8 +919,8 @@
     (set! (lib.defs l) (map-of c-who i32))
     (set! (lib.scope l) (map-of c-who i32))
     (set! (lib.exports l) (map-of c-who i32))
-    (vec-init! (lib.more l) c-who 4)
-    (vec-init! (lib.internals l) c-who 4)
+    (vec-init! (lib.more l) c-who (size-of i32))
+    (vec-init! (lib.internals l) c-who (size-of i32))
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.pieced l) 0)
@@ -1075,8 +1075,8 @@
     (set! (fn.body f) body)
     (set! (fn.body-lib f) c-lib)
     (set! (fn.written f) (def.seq f))
-    (vec-init! (fn.locals f) c-who 12)
-    (vec-init! (fn.refs f) c-who 4)
+    (vec-init! (fn.locals f) c-who (size-of fn-local))
+    (vec-init! (fn.refs f) c-who (size-of i32))
     f))
 
 ;; What a number that is known as the module is built is: a whole
@@ -1200,7 +1200,7 @@
 (func (layout-new [atom i32] [line i32]) -> (@ layout-def)
   (let ([l (sure-is layout-def
                     (def-new (size-of layout-def) def-layout atom line))])
-    (vec-init! (layout-def.names l) c-who 4)
+    (vec-init! (layout-def.names l) c-who (size-of i32))
     l))
 
 ;; The layouts that a field has named a place of ahead of their own
@@ -1480,8 +1480,8 @@
                     (def-new (size-of structdef) def-struct atom line))])
     (set! (structdef.parent d) parent)
     (set! (structdef.forms d) forms)
-    (vec-init! (structdef.fields d) c-who 4)
-    (vec-init! (structdef.names d) c-who 4)
+    (vec-init! (structdef.fields d) c-who (size-of i32))
+    (vec-init! (structdef.names d) c-who (size-of i32))
     d))
 
 ;; An array: its elements' type as written, and then as a slot.

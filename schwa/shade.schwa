@@ -2360,8 +2360,8 @@
     (try
       (set! (fn.expanded f) 0)
       (set! (fn.code f) 0)
-      (vec-init! (fn.locals f) c-who 12)
-      (vec-init! (fn.refs f) c-who 4)
+      (vec-init! (fn.locals f) c-who (size-of fn-local))
+      (vec-init! (fn.refs f) c-who (size-of i32))
       (interruptible! 0)
       (shading-now! 1)
       (expand-fn! f)

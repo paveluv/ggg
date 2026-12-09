@@ -68,7 +68,7 @@
     (set! (expn.serial e) (next-serial!))
     (set! (expn.idents e) none)
     (set! (expn.user e) none)
-    (vec-init! (expn.joined e) c-who 4)
+    (vec-init! (expn.joined e) c-who (size-of i32))
     e))
 
 (func (macro-name [e (@ expn)]) -> (@ str)
