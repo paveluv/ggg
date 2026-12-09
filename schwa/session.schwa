@@ -36,7 +36,6 @@
 
 (library (schwa session)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa defs) (schwa macro)

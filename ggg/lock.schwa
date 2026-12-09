@@ -14,7 +14,6 @@
 
 (library (ggg lock)
   (layer 0)
-  (strict)
   (export lock! unlock! sleep-while wake no-sleeping!))
 
 ;; Whether this thread may sleep. A browser's first thread may not: its

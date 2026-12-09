@@ -4,8 +4,7 @@
 ;;; static-assert, select and place-of. For the compiler in schwa to
 ;;; build as the compiler that Chez runs does.
 
-(module (tests compile operators)
-  (strict))
+(module (tests compile operators))
 
 (consts 0 red green blue colours)
 (consts (* 2 colours) first-wide second-wide)

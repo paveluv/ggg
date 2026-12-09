@@ -17,7 +17,6 @@
 ;;;   Space         everything dies away
 
 (module (apps beeps)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg sound)
           (ggg arcade)))
 

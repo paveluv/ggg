@@ -21,7 +21,6 @@
 
 (library (schwa wgsl)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa float)
           (schwa instrs) (schwa wasm) (schwa defs) (schwa shade))

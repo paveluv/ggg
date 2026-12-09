@@ -5,8 +5,7 @@
 ;;; build it to the same bytes (tests/compile.sh); tests/units.schwa
 ;;; has what each gives, and tests/mistakes.schwa what is refused.
 
-(module (tests compile sums)
-  (strict))
+(module (tests compile sums))
 
 ;;; A family whose kinds begin as it does, each told by a field.
 (consts 1 def-fn def-global def-sig def-tag def-wide def-wider)

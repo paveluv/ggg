@@ -3,7 +3,6 @@
 ;;; runs does.
 
 (module (tests compile globals)
-  (strict)
   (import (tests compile lib low) (tests compile lib mid)
           (tests compile lib aside)
           (internals (tests compile lib mid))))

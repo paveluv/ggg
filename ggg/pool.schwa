@@ -28,7 +28,6 @@
 
 (library (ggg pool)
   (layer 30)
-  (strict)
   (import (ggg lock) (ggg base) (ggg thread))
   (export range-body parallel-for pool-start! pool-stop! pool-threads))
 

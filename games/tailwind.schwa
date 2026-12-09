@@ -32,7 +32,6 @@
 ;;; as it plays.
 
 (module (games tailwind)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell)
           (games tailwind field) (games tailwind shapes)
           (games tailwind sounds) (games tailwind fliers)

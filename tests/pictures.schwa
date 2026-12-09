@@ -7,7 +7,6 @@
 ;;; looks.
 
 (module (tests pictures)
-  (strict)
   (import (ggg base) (ggg host) (ggg gpu) (ggg shader) (ggg gfx)
           (ggg shell)))
 

@@ -5,8 +5,7 @@
 ;;; compiler that Chez runs does. The macros here have other names than
 ;;; schwa's own, which the compiler in schwa doesn't have yet.
 
-(module (tests compile macros)
-  (strict))
+(module (tests compile macros))
 
 ;; one rule
 (macro (only-if test body ...)

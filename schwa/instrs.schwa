@@ -18,7 +18,6 @@
 
 (library (schwa instrs)
   (layer 20)
-  (strict)
   (import (ggg base))
   (export instr-name instr-code instr-shape instr-of op-count
           instr-leaves instr-takes instr-align

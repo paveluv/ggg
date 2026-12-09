@@ -84,7 +84,6 @@
 
 (library (schwa shade)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa float)
           (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
@@ -1620,7 +1619,7 @@
 (func (memory-number! [m (@? memdef)] [writes i32]) -> i32
   (unless (and m (memdef.gpu (sure m)))
     (oops (string-of "a shader has no memory but a shader's: "
-                     "(shader-memory name)")))
+                     "(shader-memory name type)")))
   (when (and writes (= (memdef.kept (sure m)) kept-uniform))
     (oops (string-of "a shader only reads a memory that is uniform: "
                      (str (atom-str (sure c-atoms) (def.atom (sure m)))))))
@@ -1657,11 +1656,11 @@
   (one-of op op-i32.load8_u op-i32.load8_s op-i32.load16_u op-i32.load16_s
           op-i32.store8 op-i32.store16))
 
-;; Where an instruction that goes to memory was given an index, of
+;; Where an instruction that goes to memory was given a place of
 ;; things that are whole words, the expander made bytes of it for
-;; WebAssembly, by an instruction that has the index's type: returns
-;; that one, or 0. A shader's memory is words, and the index is what
-;; says which: the bytes are never made here. An index of bytes, or one
+;; WebAssembly, by an instruction that has the place's type: returns
+;; that one, or 0. A shader's memory is words, and the place is what
+;; says which: the bytes are never made here. A place of bytes, or one
 ;; that a byte of a word is read by, is the address that it was made.
 (func (indexed-by [i (@ instr)]) -> (@? instr)
   (let ([a (instr.args i)])
@@ -1670,12 +1669,7 @@
              (= (instr-shape (instr.op i)) shape-memarg)
              (not (byte-op? (instr.op i)))
              ;; a place there is of whole words where this is so made
-             (= (bit-and (bit-or (if (nth-type? (instr.type (sure a)))
-                                     (nth-size (instr.type (sure a)))
-                                     4)
-                                 (i32 (instr.a i)))
-                         3)
-                0))
+             (= (bit-and (i32 (instr.a i)) 3) 0))
         a
         none)))
 
@@ -1693,8 +1687,7 @@
         (when (and (= (instr.op a) op-i32.const)
                    (one-of (memdef.kept m) kept-own kept-group kept-uniform))
           (let ([place (if-some (by by)
-                         (then (+ (* (i32 (instr.a a))
-                                     (index-words (instr.type by)))
+                         (then (+ (i32 (instr.a a))
                                   (shr-u (i32 (instr.a i)) 2)))
                          (else (shr-u (+ (i32 (instr.a a)) (i32 (instr.a i)))
                                       2)))])
@@ -1749,8 +1742,7 @@
       (set! at
             (cond
               [by
-               (gives-3 (writer.index (sure w)) a
-                        (index-words (instr.type (sure by)))
+               (gives-3 (writer.index (sure w)) a 1
                         (shr-u (i32 (instr.a i)) 2))]
               [(byte-op? op)
                (gives-2 (writer.address (sure w)) a (i32 (instr.a i)))]

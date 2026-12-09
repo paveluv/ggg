@@ -1,7 +1,7 @@
-;;; tests/compile/strings.schwa - a string that is written out, to
-;;; strict code: a place of the prelude's `str`, its length and then
-;;; its bytes, wherever a value stands. It is given to a function and
-;;; returned by one, chosen by an if, kept in a variable of a function
+;;; tests/compile/strings.schwa - a string that is written out: a
+;;; place of the prelude's `str`, its length and then its bytes,
+;;; wherever a value stands. It is given to a function and returned by
+;;; one, chosen by an if, kept in a variable of a function
 ;;; or of the module, in a field and in a buffer, and is one of several
 ;;; values; where a string may be none it is one that is, and a test
 ;;; makes a string of that again. All of it is the address that it was:
@@ -13,8 +13,7 @@
 ;;; to its bytes; both compilers build this to the same bytes
 ;;; (tests/compile.sh).
 
-(module (tests compile strings)
-  (strict))
+(module (tests compile strings))
 
 ;; A string's byte: its bytes come after its length.
 (func (byte-of [s (@ str)] [i i32]) -> i32

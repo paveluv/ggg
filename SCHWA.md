@@ -215,8 +215,8 @@ number of operands. Any instruction is there by name too:
 **Memory.** Loads and stores are WAT's: `(i32.load p)`, `(f32.store p
 x)`, `(set! (i32.load p) 1)`; `memory.copy`, `memory.fill`. A string in
 code is its address: its length, an i32, and then its bytes (`str-len`,
-`str-bytes`, `str-byte`, `str=?`). To strict code it is a place, an
-`(@ str)` (below). `(= s "text")` would compare addresses, and is
+`str-bytes`, `str-byte`, `str=?`). It is a place, an `(@ str)`
+(below). `(= s "text")` would compare addresses, and is
 refused: `(str=? s "text")` is whether they hold the same, `(= (i32 s)
 (i32 tag))` whether they are one string (a string known as the module
 is built is placed once, so a constant makes a tag).
@@ -302,9 +302,9 @@ shot))`, and what comes out of it is a place of that:
 (vec-count v) (vec-pop! v) (vec-shorten! v n) (vec-free! v)
 ```
 
-Code that is not strict gives a vector's address as a number and says
-the size itself, as all code did: `(vec-new who 12)`, `(vec-init! v
-who 12)`, `(vec-i32 v i)`, `(vec-push-i32! v x)`.
+Of a vector whose address is kept as a number the size is said:
+`(vec-new who 12)`, `(vec-init! v who 12)`. `(vec-i32 v i)` and
+`(vec-push-i32! v x)` are of whole numbers.
 
 A map says what its values are, numbers or places, four bytes each:
 
@@ -318,8 +318,8 @@ A map says what its values are, numbers or places, four bytes each:
 (map-next m i) (map-key-at m i) (map-place-at m i)   ; going through it
 ```
 
-A `(map i32)`, and any map to code that is not strict, has `(map-get m
-key default)` and `(map-put! m key value)` too. A text is a `(vec
+A `(map i32)` has `(map-get m key default)` and `(map-put! m key
+value)` too. A text is a `(vec
 u8)`, and an `atoms` has a layout of that name.
 
 **Places.** An address may say what is there. `(@ shot)` is the type
@@ -396,9 +396,6 @@ none                                 ; no place
   - a `func inline` knows T at each call, and all of those work. It
     has no code but where it is called: its value can't be taken, and
     `(call f ...)` of it is refused.
-  To code that is not strict, which gives a number where a `(@ (row
-  T))` is wanted, T is not said and what comes back of it is a number,
-  as it was.
 - **A form that names a place costs what its test does.** `if-some`
   is the compiler's own and the three beside it are made of it. Of a
   variable `m`, `(when-some (s m) ...)` copies nothing: `s` is `m`
@@ -467,28 +464,23 @@ none                                 ; no place
     x)` of an `(@ fn)`, which is one always, and of an `(@ gvar)`,
     which never is; and `(+ d 1)` of a family whose kinds are bigger
     than it.
-- **Write new code strict**: `(strict)` in the header, after the
-  layer. To strict code a number is no place and a place no number
+- **All code is strict.** A number is no place and a place no number
   without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is no
   `(@ T)`, nor a test that can't fail a test; and a buffer's name, a
   `data`'s, a constant made of either, a record in a record, a field
-  of bytes or of several, and `place-of` are all places.
-- **Code that says nothing is loose**, as all code was: a number is
-  taken where a place is wanted and a place where a number is, and
-  the names and words above give the numbers that they gave. So
-  `(+ (lib.more l) 4)` is four bytes on there, and to strict code
-  four of what `more` holds. Mind which you are in before adding to
-  an address.
-- **Giving a buffer its type, take the scale off every add to it.**
-  `(+ rows (shl i 2))` of a `(buffer rows f32 64)` still builds in
-  strict code, and is sixteen bytes a step: nothing says so. Look for
-  each `(+ name (shl` and `(+ name (*` of the name, and compare the
-  module's functions with what they were: one that changed and
-  should not have is this.
+  of several, and `place-of` are all places. A header says no
+  `(strict)`: that was a library's word while code could be loose,
+  and is refused now.
+- **A place moves by things, so take the scale off every add to
+  one.** `(+ rows (shl i 2))` of a `(buffer rows f32 64)` builds, and
+  is sixteen bytes a step: nothing says so. In code brought from
+  numbers to places, look for each `(+ name (shl` and `(+ name (*` of
+  the name, and compare the module's functions with what they were:
+  one that changed and should not have is this.
 - **Giving a function's result or a field a place's type, look at
-  every caller that is not strict.** `(+ (array-elem a) 4)` built
-  there before and builds after, and is four slots on, not four
-  bytes: a session answered wrongly for two commits by this. Compare
+  every caller.** `(+ (array-elem a) 4)` built before and builds
+  after, and is four slots on, not four bytes: a session answered
+  wrongly for two commits by this. Compare
   the functions of every module that holds a caller with what they
   were, not of the one you are in alone (`out/repl.wasm` holds all of
   the compiler's).
@@ -498,8 +490,8 @@ none                                 ; no place
   in a let around its body, `(let ([m ((@ memdef) m)]) ...)`: the
   same name, and no instruction.
 - **A string is a place of `str`**, the prelude's `(layout str
-  [length i32])`, with its bytes after its length. To strict code a
-  string that is written out is an `(@ str)` wherever a value stands:
+  [length i32])`, with its bytes after its length. A string that is
+  written out is an `(@ str)` wherever a value stands:
   given, returned, chosen by an `if`, a variable's, a field's. Where
   there may be none it is an `(@? str)`, which a written string and
   `none` are both given for. It is the address that it was, and no
@@ -512,10 +504,10 @@ none                                 ; no place
   `(size-of names)` is four bytes a value. The type is any `(@ T)`
   or `(@? T)` of the module's own memory, and a value is a string, a
   place known as the module is built (`(+ shots 2)` of a buffer,
-  another table), `none` under `(@? T)`, or, in code that is not
-  strict, a number. Any other is refused. It costs nothing: the
-  bytes are those of `(data names i32 "one" "two")`, and the read
-  those of a load and a cast (`tests/strings.mjs`). Rows that mix
+  another table), or `none` under `(@? T)`. Any other is refused. It
+  costs nothing: the bytes are those of `(data names i32 "one"
+  "two")`, and the read those of a load and a cast
+  (`tests/strings.mjs`). Rows that mix
   strings and numbers are `i32` still, a string read with a cast,
   `((@ str) (i32.load p))`; and data kept aside is of numbers only.
 - **A vector of strings is numbers, with a cast where one is read**:
@@ -592,9 +584,10 @@ v)` read and write four floats; `(rows body 6000 x y vx)` of
 - **What the engine collects**: `(struct point [x f32] [y f32])`,
   `(array bytes u8)`, `struct.new`, `(point.x p)`, `array.get/set`,
   `ref.test`, `ref.cast`. The stack's own libraries use none of it.
-- **More memories**: `(memory scratch 1 16)`, then the memory's name
-  first: `(i32.load scratch p)`, `(rec.x scratch p)`. Not in Safari:
-  keep them out of `ggg/` and the demos.
+- **More memories**: `(memory scratch 1 16)`, then a place says its
+  memory: `((@ i32 scratch) a)` is a place of an i32 there, which
+  `(i32.load p)` reads, and `(rec.x p)` of an `(@ rec scratch)`. Not
+  in Safari: keep them out of `ggg/` and the demos.
 - **The host**: `host-func`, `host-var`, `host-table`, `host-memory`,
   `host-tag`; `(start f)`; `(expose "name" thing)`.
 - **Stopping from outside**: `(interruptible)` in a top file makes the
@@ -618,10 +611,10 @@ session in it has those that it is itself built for
 `SHADERS.md`, "In SPIR-V".
 
 ```scheme
-(shader-memory cells)                       ; a buffer of the GPU's
+(shader-memory cells i32)                   ; a buffer of the GPU's
 (func (escape [cr f32] [ci f32]) -> i32 ...)        ; CPU and GPU
 (func (fill [x i32] [y i32] [with f32x4])           ; a cell of a grid
-  (i32.store cells ((nth i32) (+ x (* y 256)))
+  (i32.store (+ cells (+ x (* y 256)))
              (escape (+ (lane with 0) (f32 x)) (f32 y))))
 (shader filling fill)                       ; computes: one function
 
@@ -771,12 +764,13 @@ memory.
   (`(i32.atomic.rmw.add (+ tally k) 1)`); a memory touched by one is
   atomic for all of that shader.
 
-The forms as they were are still taken, though nothing outside the
-tests says them since the flock was written again, and go with the
-tests that try them (PLACES.md 16): `(shader-memory cells)`, `(own
-64)`; a memory named first with an address in bytes, `(i32.load cells
-at)`; and an index, `(nth bird)`, which counted things where a place
-counts words.
+The forms as they were are refused by both compilers (PLACES.md 16):
+`(shader-memory cells)`, which said nothing of what it holds; `(own
+64)`, a form where a word and a count are; a memory named first,
+`(i32.load cells at)` or `(bird.at flock a)`, where a place says its
+memory; an index, `(nth bird)`, which counted things where a place
+counts words; `(buffer name bytes)`; and a field of bytes, `[name
+(bytes n)]`, which is `[name u8 n]`.
 
 A wait (`shader-workgroup-barrier`, `shader-group-load`) must be come
 to by every cell of a group: not inside an `if`, a loop or after a
@@ -926,8 +920,8 @@ z 0)`; the eye looks down -z, y up; depths are 0 (near) to 1.
 (matrix-look-at! (+ m 1) eye at (f32x3 0.0 1.0 0.0))   ; f32x3 each
 (matrix-times! (+ m 2) m (+ m 1))                      ; through the
 (gpu-write-of seen matrix (+ m 2) 1)                   ; second first
-;; in the vertex function, of (shader-memory view):
-(matrix-apply view 0 (f32x4 x y z 1.0))                ; its place
+;; in the vertex function, of (shader-memory view matrix):
+(matrix-apply view (f32x4 x y z 1.0))                  ; its place
 (matrix-apply at v)                                    ; on the CPU
 ```
 

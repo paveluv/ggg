@@ -4,7 +4,6 @@
 ;;; in schwa to build as the compiler that Chez runs does.
 
 (module (tests compile inline)
-  (strict)
   (import (tests compile lib small)))
 
 (signature (unary [x i32]) -> i32)

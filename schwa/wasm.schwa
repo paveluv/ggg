@@ -17,7 +17,6 @@
 
 (library (schwa wasm)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec))
   (export wasm-module wasm-new wasm-who
           wasm-type wasm-import wasm-func wasm-table wasm-memory wasm-tag

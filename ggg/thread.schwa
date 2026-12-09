@@ -30,7 +30,6 @@
 
 (library (ggg thread)
   (layer 30)
-  (strict)
   (import (ggg lock) (ggg heap) (ggg base) (ggg host))
   (export thread-body thread-start thread-cores))
 

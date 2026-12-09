@@ -58,8 +58,8 @@
   // a shader that computes, which is new: the one that draws is as it
   // was, and is not made again
   made = ggg.made;
-  say('(shader-memory cells)\n'
-      + '(func (fill [x i32] [y i32]) (i32.store cells (shl x 2) y))\n'
+  say('(shader-memory cells i32)\n'
+      + '(func (fill [x i32] [y i32]) (i32.store (+ cells x) y))\n'
       + '(shader filling fill)');
   await until(() => ggg.made > made, 'a shader that computes is not given');
   await wait(300);

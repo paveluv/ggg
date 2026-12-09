@@ -1,9 +1,8 @@
 ;;; tests/compile/places.schwa — places: addresses whose types say what
-;;; is there, in code that is strict, to which a number is no place. For
-;;; the compiler in schwa to build as the compiler that Chez runs does.
+;;; is there, to which a number is no place. For the compiler in schwa
+;;; to build as the compiler that Chez runs does.
 
-(module (tests compile places)
-  (strict))
+(module (tests compile places))
 
 (layout shot [on i32] [x f32] [y f32])  ; twelve bytes
 (layout pair [a i32] [b i32])           ; eight

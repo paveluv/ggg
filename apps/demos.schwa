@@ -6,7 +6,6 @@
 ;;; back here.
 
 (module (apps demos)
-  (strict)
   (import (ggg base) (ggg gfx) (ggg shell)))
 
 ;;; ---------------------------------------------------------------- the demos

@@ -25,7 +25,6 @@
 
 (library (schwa build)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
@@ -55,11 +54,9 @@
     [(= type none) 0]
     [(and (= (form-kind type) kind-symbol) (= (form-atom type) w-never))
      t-never]
-    ;; (ref x) is one type, and not two; and so are (nth x) and a
-    ;; place's, (@ x)
+    ;; (ref x) is one type, and not two; and so is a place's, (@ x)
     [(or (headed? type w-ref)
-         (and (or (headed? type w-nth) (headed? type w-@)
-                  (headed? type w-@?))
+         (and (or (headed? type w-@) (headed? type w-@?))
               (type-of-name type)))
      (type-named type line)]
     [(and (= (form-kind type) kind-pair) (= (form-cdr type) none))
@@ -294,77 +291,61 @@
                 (atom-str (sure c-atoms) (form-atom name))))
       (lib-define! (form-atom name) f line))))
 
-;; (shader-memory name) names a memory that shaders have: a buffer of
-;; the GPU's, which a shader's code reads and writes as any code does
-;; a memory, by the name first. Which buffer it is the module says as
-;; it runs, by the name; (shader-memory name "its name") is one that a
-;; host knows by another. The module's own code has no such memory:
-;; what goes to one is a shader's and no other's.
-;;
-;; A memory may be kept otherwise than as a buffer that the host binds,
-;; which its last form says, with how many words it is:
-;;   (own 64)      each run of a shader's function has its own, all 0
-;;                 as it begins: room to work in, which no other sees;
-;;   (group 256)   the cells of one group share it, and no others;
-;;   (uniform 16)  a buffer that shaders only read, of that size, which
-;;                 a GPU may read faster than one of any size.
+;; (shader-memory name type) names a memory that shaders have, of
+;; things of a type: a buffer of the GPU's, which a shader's code reads
+;; and writes by places, its name the place of the first thing. Which
+;; buffer it is the module says as it runs, by the name. After the type
+;; it may say how many it holds; how it is kept otherwise than as a
+;; buffer that the host binds, with how many:
+;;   own       each run of a shader's function has its own, all 0 as
+;;             it begins: room to work in, which no other sees;
+;;   group     the cells of one group share it, and no others;
+;;   uniform   a buffer that shaders only read, of that size, which a
+;;             GPU may read faster than one of any size;
+;; and last a host's name for it, "its name". The module's own code has
+;; no such memory: what goes to one is a shader's and no other's.
 (func (define-shader-memory! [form (@? form)] [line i32])
-  (let ([n (form-length form)]
-        [shape (str+ "it is (shader-memory name type), with how many, own, "
+  (let ([shape (str+ "it is (shader-memory name type), with how many, own, "
                      "group or uniform, and \"its name\" after if it "
-                     "likes; or (shader-memory name), with \"its name\" "
-                     "and (own n), (group n) or (uniform n)")]
+                     "likes")]
         [rest (if (form-cdr form) (form-cdr (form-cdr form)) none)]
         [named (@? str) none]
         [kept kept-bound]
         [words 0]
-        [what (@? form) none]
         [count -1])
-    (unless (and (>= n 2)
-                 (= (form-kind (form-car (form-cdr form))) kind-symbol))
+    (unless (and (>= (form-length form) 3)
+                 (= (form-kind (form-car (form-cdr form))) kind-symbol)
+                 (!= (form-kind (form-car rest)) kind-string)
+                 (= (kept-word (form-car rest)) -1)
+                 (not (kept-form? (form-car rest)))
+                 (not (and (form-cdr rest)
+                           (kept-form? (form-car (form-cdr rest))))))
       (fail-at c-path line shape))
-    (cond
-      ;; one that says what it holds: the type, how many, how it is
-      ;; kept, and a host's name for it
-      [(and rest (!= (form-kind (form-car rest)) kind-string)
-            (not (kept-form? (form-car rest))))
-       (set! what (form-car rest))
-       (set! rest (form-cdr rest))
-       (when (and rest (!= (form-kind (form-car rest)) kind-string)
-                  (= (kept-word (form-car rest)) -1))
-         (set! count (i32 (whole-now (form-car rest)
-                                     "how many a memory holds" line)))
-         (unless (> count 0)
-           (fail-at c-path line "a memory holds one or more"))
-         (set! rest (form-cdr rest)))
-       (when (and rest (!= (kept-word (form-car rest)) -1))
-         (set! kept (kept-word (form-car rest)))
-         (set! rest (form-cdr rest)))
-       (when (and rest (= (form-kind (form-car rest)) kind-string))
-         (set! named (form-str (form-car rest)))
-         (set! rest (form-cdr rest)))
-       (when rest (fail-at c-path line shape))
-       (when (and (!= kept kept-bound) (= count -1))
-         (fail-at c-path line
-                  (string-of "a memory that is kept so says how many it "
-                             "holds: (shader-memory eight i32 8 own)")))]
-      [else
-       (when (and rest (= (form-kind (form-car rest)) kind-string))
-         (set! named (form-str (form-car rest)))
-         (set! rest (form-cdr rest)))
-       (when rest
-         (let ([how (form-car rest)])
-           (unless (and (= (form-cdr rest) none) (kept-form? how)
-                        (= (form-length how) 2))
-             (fail-at c-path line shape))
-           (set! kept (kept-word (form-car how)))
-           (set! words (i32 (whole-now (form-car (form-cdr how))
-                                       "a memory's words" line)))))])
-    (let ([atom (form-atom (form-car (form-cdr form)))]
-          [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
-      (set! (memdef.gpu m) 1)
-      ;; what it holds, and with that how many words it is
-      (when what
+    ;; the type, how many, how it is kept, and a host's name for it
+    (let ([what (form-car rest)])
+      (set! rest (form-cdr rest))
+      (when (and rest (!= (form-kind (form-car rest)) kind-string)
+                 (= (kept-word (form-car rest)) -1))
+        (set! count (i32 (whole-now (form-car rest)
+                                    "how many a memory holds" line)))
+        (unless (> count 0)
+          (fail-at c-path line "a memory holds one or more"))
+        (set! rest (form-cdr rest)))
+      (when (and rest (!= (kept-word (form-car rest)) -1))
+        (set! kept (kept-word (form-car rest)))
+        (set! rest (form-cdr rest)))
+      (when (and rest (= (form-kind (form-car rest)) kind-string))
+        (set! named (form-str (form-car rest)))
+        (set! rest (form-cdr rest)))
+      (when rest (fail-at c-path line shape))
+      (when (and (!= kept kept-bound) (= count -1))
+        (fail-at c-path line
+                 (string-of "a memory that is kept so says how many it "
+                            "holds: (shader-memory eight i32 8 own)")))
+      (let ([atom (form-atom (form-car (form-cdr form)))]
+            [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
+        (set! (memdef.gpu m) 1)
+        ;; what it holds, and with that how many words it is
         (let ([t (at-thing what 0)]
               [size (at-size t)])
           (unless (or (and size (= (bit-and size 3) 0)) (one-of size 1 2))
@@ -376,21 +357,26 @@
           (set! (memdef.holds m) (at-in t (i32 m)))
           (when (!= count -1)
             (set! (memdef.count m) count)
-            (set! words (shr-u (+ (* count size) 3) 2)))))
-      (when (!= kept kept-bound)
-        (unless (and (> words 0) (<= words 16384))
-          (fail-at c-path line
-                   "a memory that is kept so is 1 to 16384 words"))
-        (when (and named (!= kept kept-uniform))
-          (fail-at c-path line
-                   (string-of "a memory that no host binds has no name "
-                              "of a host's"))))
-      (set! (memdef.kept m) kept)
-      (set! (memdef.words m) (if (= kept kept-bound) 0 words))
-      (set! (memdef.module m) "shader")
-      (set! (memdef.field m)
-            (some-or named (atom-str (sure c-atoms) atom)))
-      (lib-define! atom m line))))
+            (set! words (shr-u (+ (* count size) 3) 2))))
+        (when (!= kept kept-bound)
+          (unless (and (> words 0) (<= words 16384))
+            (fail-at c-path line
+                     "a memory that is kept so is 1 to 16384 words"))
+          (when (and named (!= kept kept-uniform))
+            (fail-at c-path line
+                     (string-of "a memory that no host binds has no name "
+                                "of a host's"))))
+        (set! (memdef.kept m) kept)
+        (set! (memdef.words m) (if (= kept kept-bound) 0 words))
+        (set! (memdef.module m) "shader")
+        (set! (memdef.field m)
+              (some-or named (atom-str (sure c-atoms) atom)))
+        (lib-define! atom m line)))))
+
+;; Whether a form says how a shader's memory is kept as a memory once
+;; said it, before it said what it holds: (own 8).
+(func (kept-form? [x (@? form)]) -> i32
+  (and (= (form-kind x) kind-pair) (!= (kept-word (form-car x)) -1)))
 
 ;; How a shader's memory is kept, as a word says it: own, group or
 ;; uniform; or -1 of a form that is none of them.
@@ -402,11 +388,6 @@
         [(w-uniform) kept-uniform]
         [else -1])
       -1))
-
-;; Whether a form is how a memory is kept with its words, as it was
-;; written before a memory said what it holds: (own 8).
-(func (kept-form? [x (@? form)]) -> i32
-  (and (= (form-kind x) kind-pair) (!= (kept-word (form-car x)) -1)))
 
 ;; (shader-texture name word ...) names a texture that shaders have: a
 ;; picture of the GPU's, or more than a picture, which the GPU's own
@@ -1168,13 +1149,6 @@
         [type (type-named (form-car rest) line)]
         [init (form-cdr rest)]
         [g (gvar-new atom line type 0)])
-    ;; an index is of a shader's memory, and a shader has none of the
-    ;; module's variables
-    (when (nth-type? type)
-      (fail-at c-path line
-               (string-of "a variable of the module's is no index: a "
-                          "shader, whose memory an index is of, reads "
-                          "none of them")))
     (cond
       ;; a reference begins as none, or as what is made of constants as
       ;; the module is
@@ -1215,7 +1189,7 @@
            (set! (gvar.made g) (i32 (made-init (form-car init) type)))
            (unless (gvar.made g)
              (throw mistake message path at))))])
-    ;; strict code's variable is held to its type in its first value:
+    ;; a variable is held to its type in its first value:
     ;; here if that is known already, and else when the module is
     ;; linked. Only a place is looked at here, or what begins as one;
     ;; and of a string its type alone, since the looking would place it
@@ -1280,37 +1254,26 @@
                    (form-str message)
                    "a static-assert doesn't hold")))))
 
-;; (buffer name bytes) reserves zeroed memory at a fixed address, which
-;; the name then is. (buffer name type count) is one that says what it
-;; holds, so many things of a type: (buffer shots shot 128). To strict
-;; code its name is the place of the first of them.
+;; (buffer name type count) reserves zeroed memory at a fixed address,
+;; for so many things of a type: (buffer shots shot 128). Its name is
+;; the place of the first of them.
 (func (define-buffer! [form (@? form)] [line i32])
-  (unless (and (one-of (form-length form) 3 4)
+  (unless (and (= (form-length form) 4)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
-    (fail-at c-path line
-             "it is (buffer name bytes), or (buffer name type count)"))
+    (fail-at c-path line "it is (buffer name type count)"))
   (let ([atom (form-atom (form-car (form-cdr form)))]
         [k (konst-new atom line konst-buffer)]
-        [rest (form-cdr (form-cdr form))]
-        [each 1])
-    (when (form-cdr rest)
-      (set! (konst.type k) (at-thing (form-car rest) 0))
-      (set! each (at-size (konst.type k)))
-      (set! rest (form-cdr rest)))
-    (let ([n (whole-now (form-car rest)
-                        (if (konst.type k)
-                            "how many a buffer holds"
-                            "a buffer's size")
+        [rest (form-cdr (form-cdr form))])
+    (set! (konst.type k) (at-thing (form-car rest) 0))
+    (let ([each (at-size (konst.type k))]
+          [n (whole-now (form-car (form-cdr rest)) "how many a buffer holds"
                         line)])
-      ;; one of fewer than no bytes would lie over what is before it
+      ;; one of fewer than none would lie over what is before it
       (unless (and (>= n 0) (<= (* n (i64 each)) #x7fffffff))
         (fail-at c-path line
-                 (if (konst.type k)
-                     (string-of "a buffer holds none or more, and no more "
-                                "than memory has room for: this is "
-                                (int (i32 n)))
-                     (string-of "a buffer's size is 0 bytes or more, and "
-                                "this is " (int (i32 n))))))
+                 (string-of "a buffer holds none or more, and no more "
+                            "than memory has room for: this is "
+                            (int (i32 n)))))
       (set! (konst.size k) (* (i32 n) each)))
     (lib-define! atom k line)))
 
@@ -1333,22 +1296,21 @@
         (set! (konst.form k) (i32 form))
         (set! (konst.pending k) 1)
         (set! (konst.size k) (data-size form))))
-    ;; to strict code its name is the place of the first of them
+    ;; its name is the place of the first of them
     (set! (konst.type k)
           (data-place (form-car (form-cdr (form-cdr form)))))
     (lib-define! atom k line)))
 
 ;; (layout name [field type] ...) describes a record in memory:
-;; (name.field address) reads a field and is a place for set!, and
+;; (name.field place) reads a field and is a place for set!, and
 ;; (size-of name) is the record's size in bytes. [field type count] is
 ;; room for so many of a thing, a layout's record or what a field can
 ;; be, and its word returns where the first of them is. A field is at a
 ;; multiple of its own size, and the record's size is a multiple of its
-;; biggest field's. A field of type (bytes n) is room for n bytes, at a
-;; multiple of 4, and its operator returns its address. A field whose
-;; type is a layout, one defined before, is room for a record of it, at
-;; a multiple of what its biggest field is at: its operator returns the
-;; record's address, which that layout's fields then take.
+;; biggest field's. A field whose type is a layout, one defined before,
+;; is room for a record of it, at a multiple of what its biggest field
+;; is at: its operator returns the record's place, which that layout's
+;; fields then take.
 ;; Returns the names in a layout's head, (name T ...), of one that
 ;; takes types: a row of atoms.
 (func (head-names [head (@? form)] [line i32]) -> i32
@@ -1531,24 +1493,8 @@
                (inc! at (layout-def.size (sure in)))
                (set! most (max most to)))]
             [(= (form-kind type) kind-pair)
-             (unless (and (= (form-length type) 2)
-                          (= (form-kind (form-car type)) kind-symbol)
-                          (= (form-atom (form-car type)) w-bytes))
-               (fail-at c-path line "a field's type is a type, or (bytes n)"))
-             (set! at (* 4 (/u (+ at 3) 4)))
-             (vec-push-i32! (layout-def.names (sure l)) who)
-             (lib-define! who
-                          (field-new who line at -1 -1 t-i32 (i32 l)
-                                     (at-of 0 w-u8 1 0 0))
-                          line)
-             (let ([n (whole-now (form-car (form-cdr type))
-                                 "a field's size" line)])
-               (unless (and (>= n 0) (<= n #x7fffffff))
-                 (fail-at c-path line
-                          (string-of "a field's size is 0 bytes or more, "
-                                     "and this is " (int (i32 n)))))
-               (inc! at (i32 n)))
-             (set! most (max most 4))]
+             (fail-at c-path line
+                      "a field's type is a type, and n bytes are [name u8 n]")]
             [(layout-named type)
              (let ([in (layout-named type)]
                    [to (layout-def.align (sure-is layout-def in))])
@@ -1801,7 +1747,8 @@
 ;; and the instructions that read and write it.
 (func (field-kind [type (@? form)] [line i32]) -> (i32 i32 i32 i32)
   (unless (= (form-kind type) kind-symbol)
-    (fail-at c-path line "a field's type is a type, or (bytes n)"))
+    (fail-at c-path line
+             "a field's type is a type, and n bytes are [name u8 n]"))
   (case (form-atom type)
     [(w-i32) (values 4 t-i32 op-i32.load op-i32.store)]
     [(w-i64) (values 8 t-i64 op-i64.load op-i64.store)]
@@ -2084,15 +2031,11 @@
                (set! n (form-cdr n))))]
           [(clause? c w-export) (when (form-cdr c) (set! exports 1))]
           [(clause? c w-import) (nop)]
-          [(clause? c w-strict)
-           (when (form-cdr c)
-             (fail-at c-path line
-                      "a library whose code is strict says (strict)"))
-           (set! (lib.strict l) 1)]
           [else
            (fail-at c-path line
-                    (string-of (str (form-said c))
-                               " is no part of a header"))]))
+                    (string-of (str (form-said c)) " is no part of a "
+                               (if (lib.module l) "module" "library")
+                               "'s header"))]))
       (set! clauses (form-cdr clauses)))
     (cond
       [(lib.module l)

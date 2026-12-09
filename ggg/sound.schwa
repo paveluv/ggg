@@ -42,7 +42,6 @@
 
 (library (ggg sound)
   (layer 30)
-  (strict)
   (import (ggg base) (ggg math))
   (export
    ;; what the game side says

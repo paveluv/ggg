@@ -6,7 +6,6 @@
 ;;; that draws, whose pixels are given values as its form says.
 
 (module (tests gpu)
-  (strict)
   (import (ggg base) (ggg shader)))
 
 (shader-memory out i32)                 ; what each shader writes

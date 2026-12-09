@@ -83,7 +83,6 @@ if (made.status === 0
 // source, a function says which languages its module has
 writeFileSync('out/built.schwa', `
 (module (out built)
-  (strict)
   (import (ggg base)))
 (func (built) -> i32
   (+ (if (built-for? wasm) 100 0)
@@ -110,7 +109,6 @@ for (const [words, wants] of [[[], 100], [['wgsl'], 110], [['spirv'], 101],
 }
 writeFileSync('out/built.schwa', `
 (module (out built)
-  (strict)
   (import (ggg base)))
 (func (built) -> i32 (if (built-for? glsl) 1 0))
 (expose "built" built)

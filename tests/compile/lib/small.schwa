@@ -5,7 +5,6 @@
 
 (library (tests compile lib small)
   (layer 0)
-  (strict)
   (export clamp-to squared twice-of first-byte limit-of room-left bump!
           half? give-up-if never-back bumps-so-far))
 

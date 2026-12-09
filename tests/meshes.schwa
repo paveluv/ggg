@@ -9,7 +9,6 @@
 ;;; what came of each, by the host's log, where tests/programs.sh looks.
 
 (module (tests meshes)
-  (strict)
   (import (ggg base) (ggg host) (ggg gpu) (ggg shader) (ggg gfx)
           (ggg shell)))
 

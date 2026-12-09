@@ -9,8 +9,7 @@
 ;;; tests/sure.mjs holds both to their bytes and to what they give;
 ;;; both compilers build this to the same bytes (tests/compile.sh).
 
-(module (tests compile sure)
-  (strict))
+(module (tests compile sure))
 
 (layout foe [on i32] [x f32] [y f32])
 (buffer foes foe 2)

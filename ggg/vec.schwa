@@ -29,14 +29,12 @@
 ;;; kept across a push. Reaching past the end is a trap.
 ;;;
 ;;; A vector keeps its element's size with it, so what grows one and
-;;; finds an element is compiled once, for every type. Code that is not
-;;; strict gives a vector's address as a number, and says the size
-;;; itself: (vec-new who size), (vec-init! v who size), and vec-i32 for
-;;; an element that is a whole number.
+;;; finds an element is compiled once, for every type. Code that keeps
+;;; a vector's address as a number says the size itself: (vec-new who
+;;; size), (vec-init! v who size).
 
 (library (ggg vec)
   (layer 0)
-  (strict)
   (import (ggg heap))
   (export vec vec-bytes vec-init! vec-new vec-drop! vec-free!
           vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
@@ -170,8 +168,7 @@
 (macro (vec-ref v i) (^ (vec-at v i)))
 (macro (vec-add! v x) (set! (^ (vec-push! v)) x))
 
-;;; For code that is not strict, and for vectors of whole numbers and
-;;; of bytes.
+;;; For vectors of whole numbers and of bytes.
 
 ;; Element i of a vector of whole numbers: a place for set! too.
 (macro (vec-i32 v i) (i32.load (vec-at v i)))

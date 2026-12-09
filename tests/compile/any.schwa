@@ -1,11 +1,9 @@
 ;;; tests/compile/any.schwa - a layout that takes types, and functions
 ;;; that are written for any type: both compilers build this to the
-;;; same bytes (tests/compile.sh). It is strict, as what is written
-;;; with them is to be; tests/units.schwa has what a vector of types
-;;; gives, and tests/mistakes.schwa what is refused.
+;;; same bytes (tests/compile.sh). tests/units.schwa has what a vector
+;;; of types gives, and tests/mistakes.schwa what is refused.
 
 (module (tests compile any)
-  (strict)
   (import (ggg heap) (ggg vec)))
 
 (layout shot [on i32] [x f32])

@@ -7,7 +7,6 @@
 ;;; the frame back and looks.
 
 (module (tests solid)
-  (strict)
   (import (ggg base) (ggg math) (ggg gpu) (ggg shader) (ggg matrix)
           (ggg gfx) (ggg shell)))
 

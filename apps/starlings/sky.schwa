@@ -30,7 +30,6 @@
 ;;; against a sun of 1 in each color above the air, on what faces it.
 
 (library (apps starlings sky)
-  (strict)
   (layer 60)
   (import (ggg base) (ggg math) (ggg gpu)
           (only (ggg shader) dot3 shader-exp shader-pow shader-log

@@ -194,7 +194,7 @@ both compilers say the same: the mistake, and its line"
 mkdir -p out/twice
 for case in 'f' 'memory'; do
   {
-    echo '(module (out twice m) (strict))'
+    echo '(module (out twice m))'
     echo '(func (f) -> i32 1)'
     echo '(func (g) -> i32 2)'
     echo '(expose "f" f)'
@@ -216,6 +216,26 @@ for case in 'f' 'memory'; do
   fi
 done
 echo "a name is exposed once, and the module's memory is its own"
+
+# (strict) was a header's, when code could be loose: both compilers
+# refuse it now, in the same words
+{
+  echo '(module (out twice m)'
+  echo '  (strict))'
+  echo '(func (f) -> i32 1)'
+  echo '(expose "f" f)'
+} > out/twice/m.schwa
+said="(strict) is no part of a module's header"
+by_chez="$(scheme --script meta/build.ss out/twice/m.schwa twice 2>&1)" || true
+by_schwa="$(node tools/run.mjs out/schwac.wasm out/twice/m.schwa \
+  out/twice.wasm 2>&1)" || true
+case "$by_chez" in *"$said"*) ;; *)
+  echo "FAIL the compiler that Chez runs takes (strict): $by_chez"; exit 1 ;;
+esac
+case "$by_schwa" in *"$said"*) ;; *)
+  echo "FAIL the compiler in schwa takes (strict): $by_schwa"; exit 1 ;;
+esac
+echo "no header says (strict): all code is"
 
 # what is interruptible: a module, whose every kind of code that goes
 # round is stopped; a session, as ctrl-C stops what it runs; and the

@@ -6,7 +6,6 @@
 
 (library (tests compile lib keeper)
   (layer 1)
-  (strict)
   (import (tests compile lib kept))
   (export pair-first swap-pair! first-pair))
 

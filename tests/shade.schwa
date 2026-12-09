@@ -4,7 +4,6 @@
 ;;; runs on the CPU too.
 
 (module (tests shade)
-  (strict)
   (import (ggg base)))
 
 ;; a cell, as the CPU would write it and the shaders read it

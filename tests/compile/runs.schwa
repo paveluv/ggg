@@ -5,8 +5,7 @@
 ;;; tests/runs.mjs looks at the runs, at the names that a build keeps,
 ;;; and at what main gives.
 
-(module (tests compile runs)
-  (strict))
+(module (tests compile runs))
 
 ;; Whole numbers and floats by turns, a wide one and a double among
 ;; them: seven runs as they are made, and four types.

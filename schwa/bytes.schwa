@@ -27,7 +27,6 @@
 
 (library (schwa bytes)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (schwa fail))
   (export put-uleb! put-sleb! put-u32! put-u64! put-name! put-sized!
           bytes-in bytes-in-new get-byte peek-byte get-uleb get-sleb

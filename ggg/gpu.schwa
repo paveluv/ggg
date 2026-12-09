@@ -8,7 +8,6 @@
 ;;; shader is asked for here by its number.
 
 (library (ggg gpu)
-  (strict)
   (layer 30)
   (export gpu-shading gpu-submit font-load font-reset
           gpu-buffer gpu-most-words gpu-write gpu-read gpu-free gpu-bind

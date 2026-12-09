@@ -13,7 +13,6 @@
 
 (library (ggg base)
   (layer 0)
-  (strict)
   (import (ggg heap))
   (export frame-reset! frame-alloc frame-new frame-memory! frame-bytes rows
           frame-mark frame-back!

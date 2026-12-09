@@ -36,7 +36,6 @@
 
 (library (ggg heap)
   (layer 0)
-  (strict)
   (import (ggg lock))
   (export heap-alloc heap-free heap-resize
           arena arena-new arena-alloc arena-reset! arena-free!

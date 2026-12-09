@@ -12,8 +12,7 @@
 ;;; data at a multiple of 16. The function that is exposed last is gone
 ;;; through first, so the order is main's.
 
-(module (tests compile joined)
-  (strict))
+(module (tests compile joined))
 
 (const first "one")                     ; 16 to 23
 (const second "second")                 ; 24 to 34: one byte on

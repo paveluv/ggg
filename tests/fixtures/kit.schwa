@@ -5,7 +5,6 @@
 
 (library (tests fixtures kit)
   (layer 100)
-  (strict)
   (import (ggg math) (tests fixtures kit part))
   (export kit-twice kit-count kit-bump! kit-area
           ;; the part's

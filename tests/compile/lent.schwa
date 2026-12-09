@@ -5,8 +5,7 @@
 ;;; vector written out, and references. For the compiler in schwa to
 ;;; build as the compiler that Chez runs does.
 
-(module (tests compile lent)
-  (strict))
+(module (tests compile lent))
 
 (signature (unary [x i32]) -> i32)
 (struct spot [x f32] [y f32])

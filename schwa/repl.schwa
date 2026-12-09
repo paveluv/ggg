@@ -13,7 +13,6 @@
 ;;; length, and then lines, as session.schwa says them.
 
 (module (schwa repl)
-  (strict)
   (import (ggg heap) (ggg base) (schwa session)))
 
 (var made-in (@? arena) none)           ; what the session is made in

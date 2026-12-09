@@ -6,7 +6,6 @@
 
 (library (games tailwind kinds)
   (layer 60)
-  (strict)
   (import (ggg base) (games tailwind fliers) (games tailwind machines))
   (export kind-dart kind-ace kind-wasp kind-tail kind-spinner
           kind-chopper kind-heavy kind-supply kind-mine kind-rocket

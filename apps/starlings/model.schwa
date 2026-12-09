@@ -81,7 +81,6 @@
 ;;;     the films' flocks do.
 
 (library (apps starlings model)
-  (strict)
   (layer 60)
   (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3 shader-exp))
   (export cruise reach-most roost-of bed-long bed-wide perch wind-at

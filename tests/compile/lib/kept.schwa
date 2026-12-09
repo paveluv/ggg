@@ -6,7 +6,6 @@
 
 (library (tests compile lib kept)
   (layer 0)
-  (strict)
   (export pair pairs pair-of pair-sum tail-count))
 
 ;; the library's own: nobody else names it

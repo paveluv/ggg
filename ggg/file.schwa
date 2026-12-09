@@ -4,7 +4,6 @@
 
 (library (ggg file)
   (layer 10)
-  (strict)
   (import (ggg heap) (ggg base) (ggg host))
   (export file-string file-save))
 

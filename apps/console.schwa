@@ -29,7 +29,6 @@
 ;;; or a frame to see to.
 
 (module (apps console)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gpu) (ggg gfx)
           (ggg shell) (schwa session) (schwa wgsl) (schwa spirv)
           (only (schwa defs) def)))

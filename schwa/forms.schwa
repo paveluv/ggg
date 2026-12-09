@@ -36,7 +36,6 @@
 
 (library (schwa forms)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa float))
   (export forms forms-new forms-who forms-atoms

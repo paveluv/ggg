@@ -14,7 +14,6 @@
 
 (library (schwa link)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)

@@ -5,7 +5,6 @@
 
 (library (tests compile lib shapes)
   (layer 0)
-  (strict)
   (export spot spot-set! spot-area spot-grow! corners shape-name
           twice-area clamp-low! shapes-used))
 

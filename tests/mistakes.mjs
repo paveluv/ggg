@@ -22,9 +22,8 @@ for (const line of readFileSync('tests/mistakes.schwa', 'utf8')
 let said = '';
 parts.forEach((part, i) => {
   const path = `out/mistakes/m${i}.schwa`;
-  const strict = '(strict) ';
   writeFileSync(path, `(module (out mistakes m${i})\n` +
-                `  ${strict}(import (ggg base)))\n` +
+                `  (import (ggg base)))\n` +
                 `${part.forms.join('\n')}\n` +
                 // a module gives its host something
                 `(func (given) -> i32 0)\n(expose "m${i}" given)\n`);

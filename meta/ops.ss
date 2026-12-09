@@ -663,14 +663,11 @@
               [at (node-type a)]
               [bt (node-type b)]
               [equal? (memq who '(= !=))])
-         ;; two places of one thing; and, by = and !=, a place and none,
-         ;; or a number, which an address is to code that is not strict
+         ;; two places of one thing; and, by = and !=, a place and none
          (unless (or (and (place? at) (place? bt)
                           (or (place-up? at bt) (place-up? bt at)))
-                     (and equal? (or (none? a) (none? b)))
-                     (and equal? (not (strict?))
-                          (or (moves? a) (moves? b))))
-           (when (and equal? (strict?) (or (moves? a) (moves? b)))
+                     (and equal? (or (none? a) (none? b))))
+           (when (and equal? (or (moves? a) (moves? b)))
              (schwa-error "~a: a place is compared with a place of its \
                            type, or with none: a number is neither"
                           who))

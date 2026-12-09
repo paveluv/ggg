@@ -3,7 +3,6 @@
 ;;; argument names, and returns how many it was given (./build test).
 
 (module (tests args)
-  (strict)
   (import (ggg heap) (ggg base) (ggg text) (ggg file) (ggg program)))
 
 (impl (main) -> i32

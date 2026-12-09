@@ -5,7 +5,6 @@
 
 (library (games tailwind pickups)
   (layer 60)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (games tailwind shapes))
   (export arm-vulcan arm-laser arm-missile arm-names arm-of-age
           bonus-power bonus-arm bonus-shield bonus-bomb bonus-wing

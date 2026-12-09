@@ -237,7 +237,7 @@ let calls = 0;
 let byChez = 0;
 for (let seed = 1; seed <= programs; seed++) {
   const text = written(seed);
-  const head = (way) => `(module (out borrowing ${way}${seed}) (strict))\n\n`;
+  const head = (way) => `(module (out borrowing ${way}${seed}))\n\n`;
   // as it is; and with nothing to borrow: calls, and names that are sums
   const borrowed = built(
     `out/borrowing/b${seed}.schwa`,

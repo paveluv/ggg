@@ -66,7 +66,6 @@
 ;;; and the sun again.
 
 (module (apps starlings)
-  (strict)
   (import (ggg base) (ggg math) (ggg gpu) (ggg gfx) (ggg shell)
           (only (ggg shader) dot2 dot3 cross3 shader-exp shader-log shader-acos
                 shader-sample-level shader-sample-compare-level)

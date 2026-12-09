@@ -25,7 +25,6 @@
 
 (library (ggg map)
   (layer 0)
-  (strict)
   (import (ggg heap))
   (export map map-new map-free! map-put! map-get map-has? map-remove!
           map-count map-next map-key-at map-value-at
@@ -123,8 +122,7 @@
     (mem-free (map.who m) (i32 old) (shl old-room 3))))
 
 ;;; A map to whole numbers is put to and got from by the numbers
-;;; themselves; and so is any map by code that is not strict, which
-;;; gives its address as a number.
+;;; themselves.
 
 (func (map-put! [m (@ (map i32))] [key i32] [value i32])
   (when (= key map-none)

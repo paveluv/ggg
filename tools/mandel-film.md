@@ -49,13 +49,13 @@ console should answer.
 ## 2. A buffer of the GPU's, and a shader that fills it
 
 ```scheme
-(shader-memory counts)
+(shader-memory counts i32)
 ```
 
 `defined counts`
 
 ```scheme
-(i32.load counts 0)
+(^ counts)
 ```
 
 Refused: `what is run here is run on the CPU, and this goes to counts,
@@ -63,7 +63,7 @@ a shader's memory`
 
 ```scheme
 (func (mandel [x i32] [y i32] [with f32x4])
-  (i32.store counts (shl (+ x (* y (i32 (lane with 3)))) 2)
+  (i32.store (+ counts (+ x (* y (i32 (lane with 3)))))
     (escape (+ (lane with 0) (* (lane with 2) (f32 x)))
       (+ (lane with 1) (* (lane with 2) (f32 y))))))
 ```
@@ -84,8 +84,8 @@ on the right now says `in mandel-counts` after `mandel`.
 ```scheme
 (func (view [p f32x2] [with f32x4]) -> f32x4
   (let ([at (* p (lane with 1))]
-      [n (i32.load counts (shl (+ (i32 (lane at 0))
-              (* (i32 (lane at 1)) (i32 (lane with 0)))) 2))]
+      [n (i32.load (+ counts (+ (i32 (lane at 0))
+              (* (i32 (lane at 1)) (i32 (lane with 0))))))]
       [t (sqrt (/ (f32 n) (f32 cap)))] [u (- 1.0 t)])
     (if (>= n cap) (f32x4 0.0 0.0 0.0 1.0)
       (f32x4 (* 9.0 (* u (* t (* t t)))) (* 15.0 (* (* u u) (* t t)))
@@ -169,8 +169,8 @@ with Control-Left, deletes `8.5` and types `0.5`. Or paste it:
 ```scheme
 (func (view [p f32x2] [with f32x4]) -> f32x4
   (let ([at (* p (lane with 1))]
-      [n (i32.load counts (shl (+ (i32 (lane at 0))
-              (* (i32 (lane at 1)) (i32 (lane with 0)))) 2))]
+      [n (i32.load (+ counts (+ (i32 (lane at 0))
+              (* (i32 (lane at 1)) (i32 (lane with 0))))))]
       [t (sqrt (/ (f32 n) (f32 cap)))] [u (- 1.0 t)])
     (if (>= n cap) (f32x4 0.0 0.0 0.0 1.0)
       (f32x4 (* 9.0 (* u (* t (* t t)))) (* 15.0 (* (* u u) (* t t)))

@@ -8,7 +8,6 @@
 ;;; Space begins the disc again.
 
 (module (apps galaxy)
-  (strict)
   (import (ggg base) (ggg math) (ggg thread) (ggg pool) (ggg gfx)
           (ggg shell)))
 

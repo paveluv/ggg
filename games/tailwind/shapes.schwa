@@ -8,7 +8,6 @@
 
 (library (games tailwind shapes)
   (layer 60)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx))
   (export shape-at shape-x shape-y shadow shadows! ink
           pt quad tri dot seg ring))

@@ -6,7 +6,6 @@
 
 (library (games tailwind machines)
   (layer 60)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (games tailwind field)
           (games tailwind shapes) (games tailwind fliers))
   (export draw-fortress draw-gun draw-airship draw-warden draw-beams

@@ -4,8 +4,7 @@
 ;;; that are vectors. For the compiler in schwa to build as the compiler
 ;;; that Chez runs does.
 
-(module (tests compile caught)
-  (strict))
+(module (tests compile caught))
 
 (tag (too-big [value i32] [most i32]))
 (tag (empty))

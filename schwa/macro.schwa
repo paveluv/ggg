@@ -35,7 +35,6 @@
 
 (library (schwa macro)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa defs))
   (export macro-expand use-site-id ident-lib not-taken! pattern-vars!))

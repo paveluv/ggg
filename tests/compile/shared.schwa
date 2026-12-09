@@ -3,8 +3,7 @@
 ;;; the memory once and then runs the module's own. For the compiler in
 ;;; schwa to build as the compiler that Chez runs does.
 
-(module (tests compile shared)
-  (strict))
+(module (tests compile shared))
 
 (shared-memory 16)
 ;; the most that is said is what holds

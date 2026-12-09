@@ -4,7 +4,6 @@
 
 (library (games tailwind sounds)
   (layer 60)
-  (strict)
   (import (ggg base) (ggg math) (ggg sound) (ggg arcade)
           (games tailwind field))
   (export sounds-make! sounds-step! pan-of tones hear hear-after

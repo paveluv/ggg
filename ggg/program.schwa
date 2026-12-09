@@ -5,7 +5,6 @@
 
 (library (ggg program)
   (layer 50)
-  (strict)
   (import (ggg heap) (ggg base) (ggg host))
   (export main arg-count arg))
 

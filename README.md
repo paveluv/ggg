@@ -735,10 +735,9 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   `i32` to WebAssembly, which costs nothing. `(+ p 1)` is the next
   shot, `(- p q)` how many apart two are, `(shot.x p)` takes no place
   of anything else, and `(when-some (s (find i)) ...)` makes a place
-  of one that may be none by a test that names it. A library that
-  says `(strict)` in its header is held to it: a number is no place
-  there. The rest are as they were, until each is written again.
-  [PLACES.md](PLACES.md) is the design and what is built of it, and
+  of one that may be none by a test that names it. A number is no
+  place, nor a place a number, without a cast: `((@ shot) a)`, `(i32
+  p)`. [PLACES.md](PLACES.md) is the design and what is built of it, and
   [SCHWA.md](SCHWA.md) has every form.
 - **A layout that is one of several.** `(layout fn (sub def) ...)`
   begins as `def` does, and `(sum-layout (def d) (def.kind d) [def-fn
@@ -757,14 +756,14 @@ layouts of memory, and macros. A function's body is WAT in folded form:
   written by hand, to the byte.
 - **Strings.** A string in the code stands for its address in memory,
   where it is placed if something uses it: its length, four bytes,
-  and then its bytes. To strict code it is a place, an `(@ str)` of
-  the prelude's `(layout str [length i32])`, and an `(@? str)` where
-  there may be none. One can be named, `(const
-  face "sans-serif")`; joined to others as the module is built, `(str+
-  face " bold")`; and written over several lines, a `\` at a line's end
-  carrying it on. Strings and data that are placed side by side are
-  one piece of the module's data: a string costs its bytes and four
-  for its length, and nothing to say where it goes.
+  and then its bytes. It is a place, an `(@ str)` of the prelude's
+  `(layout str [length i32])`, and an `(@? str)` where there may be
+  none. One can be named, `(const face "sans-serif")`; joined to
+  others as the module is built, `(str+ face " bold")`; and written
+  over several lines, a `\` at a line's end carrying it on. Strings
+  and data that are placed side by side are one piece of the module's
+  data: a string costs its bytes and four for its length, and nothing
+  to say where it goes.
 - **Places.** `set!` sets a variable, or stores where a field or a load
   reads: `(set! (ff-bug.x b) 1.0)`, `(set! (i32.load p) 1)`.
 - **Several values.** A function may return several, as WebAssembly's
@@ -1091,9 +1090,8 @@ bytes. `(data names (@ str) "one" "two")` is data of a place's type,
 here a table of strings: `names` is an `(@ (@ str))` and `(^ (+ names
 1))` the second of them. A value of such data is a string, a place
 known as the module is built, `none` where the type is an `(@? T)`,
-and nothing else; code that is not strict may write a number. A
-string among an `i32`'s values is its address, for rows that mix
-strings and numbers, and strict code reads it with a cast: `((@ str)
+and nothing else. A string among an `i32`'s values is its address,
+for rows that mix strings and numbers, read with a cast: `((@ str)
 (i32.load p))`.
 `(data-aside name i32 1 2 3)` keeps them aside instead, in no memory
 until `(memory.init name to from n)` puts them there, at a place of
@@ -1234,9 +1232,9 @@ A macro is patterns and the templates they stand for, written in schwa:
   ```scheme
   (macro (rows name count field ...)
     (begin
-      (buffer <name>-<field>s (* 4 count))
+      (buffer <name>-<field>s f32 count)
       (macro (<name>-<field> i)
-        (f32.load (+ <name>-<field>s (shl i 2)))))
+        (f32.load (+ <name>-<field>s i))))
     ...)
 
   (rows body 6000 x y vx vy)       ; body-xs, (body-x i), body-ys, ...
@@ -1558,12 +1556,12 @@ second language to keep in step. The one that draws a frame's records
 is at the end of `gfx.schwa`:
 
 ```scheme
-(shader-memory gpu-recs "records")              ; a buffer of the GPU's
+(shader-memory gpu-recs rec "records")          ; a buffer of the GPU's
 
 (func (rec-corner [corner i32] [which i32])     ; a record's corner
   -> (f32x4 i32 i32 f32x4 f32x2)
-  (let ([r (* which (size-of rec))]
-        [head (rec.head gpu-recs r)]            ; by the CPU's own layout
+  (let ([r (+ gpu-recs which)]
+        [head (rec.head r)]                     ; by the CPU's own layout
         ...
 
 (shader rec-shader rec-corner rec-pixel)
@@ -1595,26 +1593,25 @@ still owed; [SCHWA.md](SCHWA.md) is the guide to writing it, and the
 rest of the language, briefly.
 
 - **What a shader is handed is in memories.** A buffer of the GPU's is
-  a shader's memory, `(shader-memory name)`, read and written by the
-  instructions that read and write any memory, and through a layout's
-  fields: a field takes a memory's name first, as a load does,
-  `(rec.head gpu-recs r)`. So the CPU writes a record and the shader
-  reads it by one layout. `(shader-memory name "its name")` is one that
-  a host knows by another name. The compiler knows of no buffer by
+  a shader's memory, `(shader-memory name type)`, of things of a type,
+  and its name is the place of the first. A place says its memory, so
+  the instructions that read and write any memory, and a layout's
+  fields, go there as they go to the module's own: `(rec.head (+
+  gpu-recs k))`. So the CPU writes a record and the shader reads it by
+  one layout. `(shader-memory name type "its name")` is one that a
+  host knows by another name. The compiler knows of no buffer by
   name: a shader says which memories it goes to, ahead of its text, and
   the host has them by their names. The memories of the shader that
   draws records, and their names, are between `gfx.schwa` and a host.
   A shader's memory is not the CPU's, and code that is no shader's is
   refused it.
-- **A shader goes to its memory by indexes.** A buffer of the GPU's is
-  words and records, and has no bytes. `((nth rec) which)` is the
-  record of a number: an index, whose type, `(nth rec)`, goes with it
-  through variables and functions, so that a field or a load that is
-  given one knows what its number counts, and finds the word with no
-  arithmetic in the shader's text. Nothing in such code says bytes,
-  and what may be done to an index is little: a number moves it, two
-  of one type are compared or taken apart, and `(i32 p)` is its number
-  again. An address in bytes is still taken, as it is everywhere.
+- **A shader goes to its memory by places.** A buffer of the GPU's is
+  words and records, and has no bytes. A place there, `(+ gpu-recs
+  k)`, is kept as the number of its word, so that a field or a load
+  that is given one finds the word with no arithmetic in the shader's
+  text: nothing in such code says bytes. A number moves a place by
+  things, two of one type are compared or taken apart, and a place of
+  bytes, `(@ u8 name)`, is what a byte of a word is found by.
 - **Where a function runs** is by what it is made of, and nothing says
   it where the function is defined. One of numbers alone runs on the
   GPU and on the CPU. One that goes to a shader's memory, calls a
@@ -1630,7 +1627,7 @@ rest of the language, briefly.
   with what makes it so, by name:
 
   ```
-  > (func (fill [x i32] [y i32]) (i32.store counts (shl x 2) y))
+  > (func (fill [x i32] [y i32]) (i32.store (+ counts x) y))
   defined fill
   shader-only: fill (goes to counts, a shader's memory)
   > (impl (app-frame [now f64]) (set! t (f32 now)))
@@ -1715,15 +1712,15 @@ rest of the language, briefly.
   So the flock's birds are listed by the cells they are in, many at a
   time: a cell's count is added to, and the count before is the bird's
   place in the cell's list (`apps/starlings.schwa`).
-- **Memories that are kept otherwise.** `(shader-memory name (own
-  64))` is 64 words that each run of a shader's function has to
+- **Memories that are kept otherwise.** `(shader-memory name i32 64
+  own)` is 64 words that each run of a shader's function has to
   itself, all 0 as it begins: room to work in, which no buffer is.
-  `(shader-memory name (group 256))` is shared by the cells of one
+  `(shader-memory name i32 256 group)` is shared by the cells of one
   group, which wait for each other with `(shader-workgroup-barrier)`,
   a wait that every cell of the group is to come to, and that the
   compiler refuses, by name, where only some would;
-  and `(shader-memory name (uniform 16))` a buffer of that size which
-  shaders only read, and a GPU may read faster. All are read and
+  and `(shader-memory name i32 16 uniform)` a buffer of that size
+  which shaders only read, and a GPU may read faster. All are read and
   written as any memory is. A fragment function writes memories, and
   atomically; a vertex function reads them, and a GPU has it write
   none.
@@ -1787,10 +1784,10 @@ cell, and a paint colors by what that wrote:
 defined escape
 > (escape 0.0 0.0)
 300
-> (shader-memory counts)
+> (shader-memory counts i32)
 defined counts
 > (func (mandel [x i32] [y i32] [with f32x4])       ; cx cy step across
-    (i32.store counts (shl (+ x (* y (i32 (lane with 3)))) 2)
+    (i32.store (+ counts (+ x (* y (i32 (lane with 3)))))
                (escape (+ (lane with 0) (* (lane with 2) (f32 x)))
                        (+ (lane with 1) (* (lane with 2) (f32 y))))))
 defined mandel
@@ -1908,9 +1905,9 @@ the session says when that is so, of which shader, and how:
 implemented app-draw
 the shader rec-shader is rewritten, with rings
 > (func (rings [p f32x2] [with f32x4]) -> f32x4
-    (f32x4 (f32 (i32.load 64))))
+    (f32x4 (f32 (i32.load ((@ i32) 64)))))
 then the shader rec-shader no longer builds:
-rings: a shader has no memory but a shader's: (shader-memory name)
+rings: a shader has no memory but a shader's: (shader-memory name type)
   it is in rec-shader by way of rec-pixel, shaded-at, rings
 ```
 

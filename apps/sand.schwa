@@ -49,7 +49,6 @@
 ;;; made again when the box is.
 
 (module (apps sand)
-  (strict)
   (import (ggg base) (ggg math) (ggg gpu) (ggg shader) (ggg matrix)
           (ggg gfx) (ggg shell)))
 

@@ -44,7 +44,7 @@
 (func (g [x i64]) -> i32 (< x 3000000000))
 ;;; (i32 x) of a float written out drops its fraction
 (const cols 7)
-(buffer half (i32 (/ cols 2)))
+(buffer half u8 (i32 (/ cols 2)))
 (const down (i32 3.99))
 (const up (i32 -3.99))
 (const most (i64 1e30))
@@ -53,14 +53,14 @@
 (static-assert (= up -3) "towards zero")
 (static-assert (= most #x7fffffffffffffff) "the biggest")
 (static-assert (= least -2147483648) "the least")
-(func (f [x i32]) -> i32 (+ x (i32 (/ cols 2)) half))
+(func (f [x i32]) -> i32 (+ x (i32 (/ cols 2)) (i32 half)))
 ;;; and with no (i32 ...), it is no whole number
 (const cols 7)
 (func (f [x i32]) -> i32 (+ x (/ cols 2)))
-;;; a buffer of fewer than no bytes
-(buffer b (- 4 8))
-;;; a field of fewer than no bytes
-(layout rec [room (bytes -4)] [x f32])
+;;; a buffer of bytes, as one was before a buffer said what it holds
+(buffer b 64)
+;;; a field of bytes, as one was before it said how many of a type
+(layout rec [room (bytes 4)] [x f32])
 ;;; data past its type
 (data d u8 1 2 300)
 ;;; data past an i32
@@ -339,12 +339,12 @@
 ;;; a load of a record's place
 (layout shot [on i32] [x f32])
 (func (f [s (@ shot)]) -> i32 (i32.load s))
-;;; a load from another memory of a place
+;;; a memory named first in a load, as before a place said it
 (memory scratch 1)
 (func (f [p (@ i32)]) -> i32 (i32.load scratch p))
-;;; what strict code does is taken
+;;; what code does by places is taken
 (layout shot [on i32] [x f32])
-(buffer shots 64)
+(buffer shots shot 4)
 (func (g [s (@? shot)]) -> i32 (if s 1 0))
 (func (f [s (@ shot)] [m (@? shot)] [a i32] [pp (@ (@? shot))]
          [b (@ u8)] [w (@ i64)] [x (@ f64)] [v (@ f32x4)]) -> i32
@@ -360,7 +360,7 @@
        (i32x4.extract_lane 0 (v128.load v))
        (if (and m (not m)) 1 0)
        (select 1 2 m)
-       (shot.on ((@ shot) shots)))))
+       (shot.on shots))))
 ;; and fields
 ;;; a field that is a place set to a place of another thing
 (layout pt [x f32])
@@ -374,11 +374,11 @@
 (layout node [value i32] [next (@ nod)])
 ;;; a field of bytes moved by a record's size
 (layout pt [x f32] [y f32])
-(layout node [name (bytes 6)] [at pt])
+(layout node [name u8 6] [at pt])
 (func (f [n (@ node)]) -> (@ pt) (+ (node.name n) 1))
 ;;; a record in a record given where bytes are wanted
 (layout pt [x f32] [y f32])
-(layout node [name (bytes 6)] [at pt])
+(layout node [name u8 6] [at pt])
 (func (g [b (@ u8)]) -> i32 (i32.load8_u b))
 (func (f [n (@ node)]) -> i32 (g (node.at n)))
 ;;; the address of a field is a place of what the field is
@@ -440,10 +440,6 @@
 (layout foe [hp i32])
 (buffer bolts shot 8)
 (func (f) -> i32 (foe.hp bolts))
-;;; the name of a buffer that says nothing is a number
-(layout shot [on i32] [x f32])
-(buffer bolts 96)
-(func (f) -> i32 (shot.on bolts))
 ;;; data's name is a place of what it holds
 (data primes i32 2 3 5 7)
 (func (f) -> f32 (f32.load primes))
@@ -858,10 +854,10 @@
 ;;; a place in the module's memory as one in another
 (memory scratch 1)
 (func (f [p (@ i32)]) -> i32 (^ ((@ i32 scratch) p)))
-;;; a load from a memory that is named, of a place in another
+;;; a memory named first in a field, as before a place said it
+(layout pt [x f32] [y f32])
 (memory scratch 1)
-(memory other 1)
-(func (f [p (@ i32 scratch)]) -> i32 (i32.load other p))
+(func (f [p (@ pt scratch)]) -> f32 (pt.x scratch p))
 ;;; a shader's memory of things that are no whole words
 (layout odd [a i32] [b u16])
 (layout three [a u8] [b u8] [c u8])
@@ -870,6 +866,19 @@
 (shader-memory eight i32 own)
 ;;; a shader's memory of none
 (shader-memory eight i32 0 own)
+;;; a shader's memory that says not what it holds
+(shader-memory far)
+;;; a shader's memory kept as one was before it said what it holds
+(shader-memory eight "eight" (own 8))
+;;; how a shader's memory is kept, said as a form
+(shader-memory eight i32 (group 8))
+;;; an instruction given a texture
+(shader-texture picture)
+(func (f) -> f32 (f32.load picture 0))
+;;; an index, as there was before a place said what it is of
+(func (f [i (nth f32)]) -> i32 0)
+;;; an index made of a number
+(func (f) -> i32 (i32 ((nth f32) 3)))
 ;;; a place written out past the end of a memory
 (layout bird [at f32] [kind i32])
 (shader-memory flock bird 4)

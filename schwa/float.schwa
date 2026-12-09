@@ -21,7 +21,6 @@
 
 (library (schwa float)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text))
   (export decimal-float float-digits-most float-text!))
 

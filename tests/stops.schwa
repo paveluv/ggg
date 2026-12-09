@@ -3,8 +3,7 @@
 ;;; such a module looks at, and has each of these stopped, made to wait,
 ;;; or left to finish with the answer it would have had.
 
-(module (tests stops)
-  (strict))
+(module (tests stops))
 
 (interruptible)
 (shared-memory 4)

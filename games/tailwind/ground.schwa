@@ -10,7 +10,6 @@
 
 (library (games tailwind ground)
   (layer 60)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (games tailwind field)
           (games tailwind shapes))
   (export draw-sea draw-ground draw-cloud

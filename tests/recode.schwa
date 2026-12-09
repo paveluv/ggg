@@ -8,7 +8,6 @@
 ;;;   node tools/run.mjs out/recode.wasm out/units.wasm out/again.wasm
 
 (module (tests recode)
-  (strict)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
           (ggg program)
           (schwa fail) (schwa wasm) (schwa decode) (schwa encode)))

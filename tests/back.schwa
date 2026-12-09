@@ -5,7 +5,6 @@
 ;;; the shell's.
 
 (module (tests back)
-  (strict)
   (import (ggg base) (ggg host) (ggg gpu) (ggg gfx) (ggg shell)))
 
 (shader-memory marks i32)

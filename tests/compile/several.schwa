@@ -3,8 +3,7 @@
 ;;; gives several, and the ifs, blocks and jumps that have them. For the
 ;;; compiler in schwa to build as the compiler that Chez runs does.
 
-(module (tests compile several)
-  (strict))
+(module (tests compile several))
 
 (layout pair [a i32] [b i32])
 (buffer spot pair 2)

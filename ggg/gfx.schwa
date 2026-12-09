@@ -12,7 +12,6 @@
 
 (library (ggg gfx)
   (layer 40)
-  (strict)
   (import (ggg base) (ggg math) (ggg gpu))
   (export
    ;; paints

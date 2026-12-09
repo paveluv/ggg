@@ -1,4 +1,4 @@
-// tests/strings.mjs - a string that is written out, to strict code
+// tests/strings.mjs - a string that is written out
 // (tests/compile/strings.schwa): a place of the prelude's `str`, its
 // length and then its bytes. It is given and returned, chosen, kept in
 // variables, in a field and in a buffer, one of several values, and one
@@ -143,7 +143,7 @@ const byHand = hex(bodies[exposed.get('plain-at')])
 if (byType !== byHand)
   fail(`typed-at is ${byType}, and by a load and a cast ${byHand}`);
 
-console.log('a string that is written out is a place of str to strict ' +
-            'code, wherever a value stands, and its address and nothing ' +
+console.log('a string that is written out is a place of str, ' +
+            'wherever a value stands, and its address and nothing ' +
             'more in the module; written twice it is one place; a table ' +
             'of strings is data of their type, read as the numbers were');

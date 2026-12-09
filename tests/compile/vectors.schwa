@@ -3,8 +3,7 @@
 ;;; name a lane, vectors written out, and vectors in memory. For the
 ;;; compiler in schwa to build as the compiler that Chez runs does.
 
-(module (tests compile vectors)
-  (strict))
+(module (tests compile vectors))
 
 (buffer room v128 6)
 

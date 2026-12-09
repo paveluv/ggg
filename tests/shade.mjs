@@ -597,7 +597,7 @@ const cases = [
    'rules is 16 words, and the word 17 is none of them',
    placed('(f32.store ((@ f32 far) far) '
           + '(lane (f32x4.load ((@ f32x4 rules) (+ rules 14))) 0))')],
-  ['nth is a name like any other where a library defines it', null,
+  ['nth is a name like any other', null,
    `${PLACED}
     (func (nth [x i32]) -> i32 (+ x 4))
     (func (cell [x i32] [y i32])
@@ -606,7 +606,7 @@ const cases = [
 ];
 for (const [what, words, source, has] of cases) {
   writeFileSync('out/shade-case.schwa',
-                `(module (out shade-case) (strict) (import (ggg base)))
+                `(module (out shade-case) (import (ggg base)))
                  (func (one) -> i32 1)
                  (expose "one" one)
                  ${source}\n`);
@@ -623,7 +623,7 @@ for (const [what, words, source, has] of cases) {
 // a memory that is gone to by places alone has no address made for
 // it, and no shift
 writeFileSync('out/shade-case.schwa',
-              `(module (out shade-case) (strict) (import (ggg base)))
+              `(module (out shade-case) (import (ggg base)))
                ${PLACED}
                (func (cell [x i32] [y i32])
                  (let ([p (+ flock (+ x (* y 8)))])
@@ -654,7 +654,7 @@ if (made.status !== 0) fail(`a shader of places: ${made.said}`);
 // WGSL's own word. The thirty-third was f32 once, and a browser took
 // it for a function that returns itself.
 writeFileSync('out/shade-many.schwa',
-              `(module (out shade-many) (strict) (import (ggg base)))
+              `(module (out shade-many) (import (ggg base)))
                (func (one) -> i32 1)
                (expose "one" one)
                (func (step0 [x f32]) -> f32 (+ x 1.0))

@@ -7,7 +7,6 @@
 ;;; test).
 
 (module (tests threads)
-  (strict)
   (import (ggg lock) (ggg heap) (ggg base) (ggg thread) (ggg pool)))
 
 ;; The memory is shared, and may grow to 64 MB.

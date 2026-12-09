@@ -9,7 +9,6 @@
 
 (library (games tailwind field)
   (layer 60)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx))
   (export field-most cruise stretch fw fh fx flown clock
           field-fit! field-step! clock-reset! ground-y chance

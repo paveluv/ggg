@@ -19,7 +19,6 @@
 
 (library (ggg host)
   (layer 10)
-  (strict)
   (export host-log host-now host-open host-pointer host-error clip-offer
           args-count args-size args-read
           file-size file-read file-write

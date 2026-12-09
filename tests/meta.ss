@@ -374,7 +374,7 @@
 (check-user "each once" "defined twice" '()
   '(consts 0 red green red))
 (check-user "a size is a number" "is a string" '()
-  '(buffer room "big"))
+  '(buffer room u8 "big"))
 (check "a string that nothing uses takes no memory" #f
   (lambda ()
     (let ([before *static-top*])
@@ -398,8 +398,8 @@
 (check-user "a constant is worked out as the module is built" #f
   '((ggg math))
   '(const quarter (/ pi 4))
-  '(buffer room (* 4 (+ 1 2)))
-  '(var start i32 (+ room 4))
+  '(buffer room u8 (* 4 (+ 1 2)))
+  '(var start i32 (+ (i32 room) 4))
   '(func (f) -> f32 quarter))
 (check-user "it can't wait for the module to run" "must be known"
   '((ggg math))
@@ -425,7 +425,7 @@
   '(func (g [x i64]) -> i32 (< x 3000000000)))
 (check-user "(i32 x) of a float written out drops its fraction" #f '()
   '(const cols 7)
-  '(buffer half (i32 (/ cols 2)))
+  '(buffer half u8 (i32 (/ cols 2)))
   '(const down (i32 3.99))
   '(const up (i32 -3.99))
   '(const most (i64 1e30))
@@ -434,7 +434,7 @@
   '(static-assert (= up -3) "towards zero")
   '(static-assert (= most #x7fffffffffffffff) "the biggest")
   '(static-assert (= least -2147483648) "the least")
-  '(func (f [x i32]) -> i32 (+ x (i32 (/ cols 2)) half)))
+  '(func (f [x i32]) -> i32 (+ x (i32 (/ cols 2)) (i32 half))))
 (check-user "and where no (i32 ...) says so, it is refused"
   "3.5 is not a whole number" '()
   '(const cols 7)
@@ -443,21 +443,21 @@
   (lambda ()
     (let ([before *static-top*])
       (library! '(tests meta roomy) '()
-        '(buffer big 100000)
+        '(buffer big u8 100000)
         '(const end (+ big 100000))
-        '(var at i32 big)
+        '(var at (@ u8) big)
         '(func (f) -> i32 5))
       (unless (= *static-top* before)
         (error 'check "a buffer that nothing uses took memory"))
       (library! '(tests meta filled) '()
-        '(buffer big 100000)
+        '(buffer big u8 100000)
         '(const end (+ big 100000))
-        '(func (f) -> i32 end))
+        '(func (f) -> i32 (i32 end)))
       (unless (>= *static-top* (+ before 100000))
         (error 'check "a buffer in use took no memory")))))
 (check-user "a size can't wait for memory to be placed" "can't wait" '()
-  '(buffer first 16)
-  '(buffer second first))
+  '(buffer first u8 16)
+  '(buffer second u8 (i32 first)))
 (check-user "a library is made of definitions" "is not a definition" '()
   '(define x 1))
 (check-user "a variable needs a function" "needs a function" '()
@@ -524,8 +524,8 @@
   '(+ x nowhere))
 (check-body "set! takes a place and a value" "is not (set! place value)" #f
   '(set! n 1 2))
-(check-user "a field's word takes its record's address, and no more"
-  "takes a record's address" '((ggg math))
+(check-user "a field's word takes its record's place, and no more"
+  "takes a record's place" '((ggg math))
   '(layout rec [x i32])
   '(func (f) -> i32 (rec.x 8 16)))
 
@@ -549,9 +549,9 @@
     (load-library-forms!
      '(tests meta waits) "a test"
      '((library (tests meta waits) (layer 0) (export waited))
-       (buffer room 8)
+       (buffer room u8 8)
        (const own 4)
-       (const waited (+ room own))))
+       (const waited (+ (i32 room) own))))
     ;; an inline function of another library is the first to name it
     (load-library-forms!
      '(tests meta asks) "a test"
@@ -1135,14 +1135,15 @@
        ,@(if result `(-> ,result) '())
        ,@body)))
 
-(check-memory "an instruction names the memory it reads" #f 'i32
-  '(i32.load scratch offset=4 at))
+(check-memory "an instruction goes to the memory that its place is in" #f
+  'i32
+  '(i32.load offset=4 ((@ i32 scratch) at)))
 (check-memory "a wide memory's addresses are i64" #f 'i32
-  '(i32.load far wide))
+  '(i32.load ((@ i32 far) wide)))
 (check-memory "and not i32" "wants i64" 'i32
-  '(i32.load far at))
+  '(i32.load ((@ i32 far) at)))
 (check-memory "nor are the others' i64" "wants i32" 'i32
-  '(i32.load scratch wide))
+  '(i32.load ((@ i32 scratch) wide)))
 (check-memory "a wide memory's size is an i64" "wants i32" 'i32
   '(memory.size far))
 (check-memory "a variable of a memory's name is the variable" #f 'i32
@@ -1315,7 +1316,7 @@
   '(host-memory lent 1))
 (check-user "and is then a memory" #f '((ggg math))
   '(host-memory lent 1 2 "test" "memory")
-  '(func (f) -> i32 (i32.load lent 0)))
+  '(func (f) -> i32 (i32.load ((@ i32 lent) 0))))
 (check-user "a global made of the host's is a first value" #f '((ggg math))
   '(host-var given i32 "test" "given")
   '(var made i32 (* (+ given 1) 2)))
@@ -1422,12 +1423,13 @@
   '(struct other [x f32])
   '(var kept (ref spot) (struct.new other 1.0)))
 ;;; What doesn't fit its place is refused, where its bits would be lost.
-(check-user "a buffer has no fewer than no bytes" "0 bytes or more, and \
-                                                    this is -4"
+(check-user "a buffer holds no fewer than none" "none or more, and no \
+                                                    more than memory has \
+                                                    room for: this is -4"
   '()
-  '(buffer b (- 4 8)))
-(check-user "nor a field of bytes" "a field's size is 0 bytes or more" '()
-  '(layout rec [room (bytes -4)] [x f32]))
+  '(buffer b u8 (- 4 8)))
+(check-user "nor a field" "a field holds none or more" '()
+  '(layout rec [room u8 -4] [x f32]))
 (check-user "data's values fit its type" "300 doesn't fit a u8" '()
   '(data d u8 1 2 300))
 (check-user "an i32 among them too" "4294967296 doesn't fit an i32" '()

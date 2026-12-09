@@ -2,8 +2,7 @@
 ;;; the host's, throw, and try with its clauses. For the compiler in
 ;;; schwa to build as the compiler that Chez runs does.
 
-(module (tests compile tags)
-  (strict))
+(module (tests compile tags))
 
 (tag (oops [code i32]))
 (tag (empty))

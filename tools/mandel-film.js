@@ -107,13 +107,13 @@
   await sleep(1000);
   // a buffer of the GPU's, where the CPU cannot look; and a shader
   // that fills it with that
-  await say('(shader-memory counts)');
+  await say('(shader-memory counts i32)');
   await sleep(300);
-  await say('(i32.load counts 0)');
+  await say('(^ counts)');
   await sleep(1500);
   part('refused');
   await say('(func (mandel [x i32] [y i32] [with f32x4])',
-            '(i32.store counts (shl (+ x (* y (i32 (lane with 3)))) 2)',
+            '(i32.store (+ counts (+ x (* y (i32 (lane with 3)))))',
             '(escape (+ (lane with 0) (* (lane with 2) (f32 x)))',
             '(+ (lane with 1) (* (lane with 2) (f32 y))))))');
   await sleep(500);
@@ -122,8 +122,8 @@
   // a paint that colors by what it wrote
   await say('(func (view [p f32x2] [with f32x4]) -> f32x4',
             '(let ([at (* p (lane with 1))]',
-            '[n (i32.load counts (shl (+ (i32 (lane at 0))',
-            '(* (i32 (lane at 1)) (i32 (lane with 0)))) 2))]',
+            '[n (i32.load (+ counts (+ (i32 (lane at 0))',
+            '(* (i32 (lane at 1)) (i32 (lane with 0))))))]',
             '[t (sqrt (/ (f32 n) (f32 cap)))] [u (- 1.0 t)])',
             '(if (>= n cap) (f32x4 0.0 0.0 0.0 1.0)',
             '(f32x4 (* 9.0 (* u (* t (* t t)))) (* 15.0 (* (* u u) (* t t)))',

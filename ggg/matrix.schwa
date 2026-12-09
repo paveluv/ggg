@@ -15,7 +15,6 @@
 
 (library (ggg matrix)
   (layer 30)
-  (strict)
   (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3 unit3))
   (export matrix columns-times matrix-apply
           matrix-identity! matrix-copy! matrix-times! matrix-move!
@@ -32,16 +31,10 @@
      (+ (* z (lane v 2)) (* w (lane v 3)))))
 
 ;; (matrix-apply at v) is a vector taken through the matrix at a place,
-;; in the module's memory or in another, as a shader's is; (matrix-apply
-;; memory at v), through one at an address in a memory that is named.
-(macro matrix-apply
-  [(matrix-apply at v)
-   (let ([m at])
-     (columns-times (matrix.x m) (matrix.y m) (matrix.z m) (matrix.w m) v))]
-  [(matrix-apply memory at v)
-   (let ([m at])
-     (columns-times (matrix.x memory m) (matrix.y memory m)
-                    (matrix.z memory m) (matrix.w memory m) v))])
+;; in the module's memory or in another, as a shader's is.
+(macro (matrix-apply at v)
+  (let ([m at])
+    (columns-times (matrix.x m) (matrix.y m) (matrix.z m) (matrix.w m) v)))
 
 ;;; ---------------------------------------------------------------- made
 

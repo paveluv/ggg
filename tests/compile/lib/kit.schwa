@@ -5,7 +5,6 @@
 
 (library (tests compile lib kit)
   (layer 1)
-  (strict)
   (import (tests compile lib shapes))
   (export spot spot-set! spot-area twice-area corners
           kit-area define-counter define-shared-counter))

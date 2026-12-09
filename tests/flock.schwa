@@ -7,7 +7,6 @@
 ;;; made as the app's shaders make them.
 
 (module (tests flock)
-  (strict)
   (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3)
           (apps starlings model)))
 

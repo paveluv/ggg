@@ -3,8 +3,7 @@
 ;;; own macros make of them; and type-is? and unroll. For the compiler
 ;;; in schwa to build as the compiler that Chez runs does.
 
-(module (tests compile blocks)
-  (strict))
+(module (tests compile blocks))
 
 (buffer cells i32 16)
 

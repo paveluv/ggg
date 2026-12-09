@@ -3,8 +3,7 @@
 ;;; instructions by their own names. For the compiler in schwa to build
 ;;; as the compiler that Chez runs does.
 
-(module (tests compile memory)
-  (strict))
+(module (tests compile memory))
 
 ;; constants: numbers, one made of another, a float, a string
 (const limit 10)

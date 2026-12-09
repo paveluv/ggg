@@ -4,7 +4,6 @@
 ;;; module of the stack's own has one.
 
 (module (tests given)
-  (strict)
   (import (ggg base) (ggg heap)))
 
 ;; Another memory, which the host made. Since it is given, the module's

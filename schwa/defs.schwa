@@ -13,7 +13,6 @@
 
 (library (schwa defs)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words))
   (export
@@ -29,10 +28,9 @@
    wasm-of written-type unify-types type-fits? types-fit?
    nonnull? nullable-of nonnull-of ref-def ref-to def-ref? family-top
    several? valued? several-of type-words same-types?
-   nth-type? nth-of nth-size nth-layout nth-word plain-type
+   nth-layout nth-word plain-type
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words? at-word
-   index-words
    layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
    any-row types-row at-any at-applied at-like at-args at-var thing-name
    any-names any-names! any-named? any-env any-env! any-bound
@@ -49,7 +47,7 @@
    macro-out! macros-none! for-another checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
-   strict? layout-in-hand layout-in-hand!
+   layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised?
    held-range held-note! held-of
    base-lib
@@ -186,31 +184,19 @@
 (func inline (int-type? [t i32]) -> i32
   (one-of t t-i32 t-i64))
 
-;; An index is a whole number that counts things of one type: (nth f32)
-;; is the type of a float's number among floats, and (nth bird) of a
-;; record's among records of the layout bird. To WebAssembly it is an
-;; i32, and the number is all that is kept. It is a type of schwa's so
-;; that an instruction that goes to memory can take one where it takes
-;; an address: the place is then so many of those things on, whatever
-;; an address counts in that memory.
-;;
-;; The type is the address of a record of what is counted, with 4
-;; added: a layout, or the word that a field's type is written by, i32
-;; or u8; and how many bytes one of them is. There is one record for
-;; each thing counted, so two such types are the same if they are one
-;; number.
-;;
-;; A place is where a thing is in the module's memory, (@ f32) or (@
-;; shot): an address that says what is there, and to WebAssembly an i32
-;; too. (@? shot) is a place of a shot, or none. A place's type is such
-;; a record as an index's, which says besides that it is a place and
-;; whether it may be none. A place may be of a place, (@ (@ shot)):
+;; A place is where a thing is in memory, (@ f32) or (@ shot): an
+;; address that says what is there, and to WebAssembly an i32. (@?
+;; shot) is a place of a shot, or none. A place's type is the address
+;; of a record of what is there, with 4 added: a layout, or the word
+;; that a field's type is written by, i32 or u8; how many bytes one of
+;; them is; and whether it may be none. There is one record for each,
+;; so two such types are the same if they are one number. A place may
+;; be of a place, (@ (@ shot)):
 ;; then `of` is the type of the place that is kept there. Of a layout
 ;; the size is not kept, the layout's own being asked when it is
 ;; wanted: so a layout's field may be a place of that layout.
 (layout nth-what [layout i32] [word i32] [size i32]
-  [how i32]                             ; 0 an index, 1 a place, 2 a
-                                        ; place or none
+  [how i32]                             ; 1 a place, 2 a place or none
   [of i32]                              ; of a place of a place, the
                                         ; place's type; or 0
   [memory i32]                          ; the memory that a place is in,
@@ -222,17 +208,13 @@
 
 (var c-nths (@? (vec i32)) none)        ; every such record, a vector
 
-;; The record that an index's type or a place's is the address of, with
-;; its low bits off.
+;; The record that a place's type is the address of, with its low bits
+;; off.
 (macro (what-of t) ((@ nth-what) (bit-and t -8)))
 
-;; Whether a type is an index's or a place's: a number that says what
-;; it counts, or what is at it.
+;; Whether a type is a place's: a number that says what is at it.
 (func inline (counts? [t i32]) -> i32
   (and (>u t #x1ff) (= (bit-and t 7) 4)))
-
-(func (nth-type? [t i32]) -> i32
-  (and (counts? t) (= (nth-what.how (what-of t)) 0)))
 
 (func (at-type? [t i32]) -> i32
   (and (counts? t) (!= (nth-what.how (what-of t)) 0)))
@@ -245,9 +227,6 @@
 
 (func inline (nth-word [t i32]) -> i32
   (nth-what.word (what-of t)))
-
-(func inline (nth-size [t i32]) -> i32
-  (nth-what.size (what-of t)))
 
 ;;; A layout may take types: (layout (vec T) [data (@? T)] ...) names
 ;;; them in its head, and (vec shot) is that layout of shots. A function
@@ -330,11 +309,6 @@
 
 (func (at-var [t i32]) -> i32
   (nth-what.var (what-of t)))
-
-;; Returns the type of an index of a layout's records, or of what a
-;; word names where the layout is 0.
-(func (nth-of [layout i32] [word i32] [size i32]) -> i32
-  (counted-of layout word size 0 0 0))
 
 ;; Returns the type of a place in the module's own memory: of a
 ;; layout's record; of what a word names, of `size` bytes; or of a
@@ -507,16 +481,8 @@
       (shr-u (at-size t) 2)
       (at-size t)))
 
-;; How many words an index or a place is moved by for each of what its
-;; number counts, in a shader's memory: an index counts things, and a
-;; place there counts words.
-(func (index-words [t i32]) -> i32
-  (if (nth-type? t)
-      (shr-u (nth-size t) 2)
-      1))
-
-;; Returns a type as code that has no indexes and no places has it:
-;; each is the i32 that its number is.
+;; Returns a type as code that has no places has it: each is the i32,
+;; or i64, that its number is.
 (func inline (plain-type [t i32]) -> i32
   (if (counts? t) (at-word t) t))
 
@@ -525,7 +491,7 @@
       (lanes-type? t)
       (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
            (<u t #x200))
-      ;; a reference to a definition, or an index: an address, and not
+      ;; a reference to a definition, or a place: an address, and not
       ;; that of several values
       (and (>u t #x1ff) (!= (bit-and t 7) 0))))
 
@@ -605,16 +571,11 @@
     [(or (and (= a t-v128) (lanes-type? b))
          (and (= b t-v128) (lanes-type? a)))
      1]
-    ;; a place stands where a place of the same thing is wanted, and
-    ;; where a number is; and a number where a place is
-    ;; and a number is no place in another memory, to any code
+    ;; a place stands where a place of the same thing is wanted, or of
+    ;; what it begins as; one that may be none, where such a place is
     [(at-type? a)
-     (if (or (strict?) (at-memory a))
-         (and (at-type? b) (at-up? a b)
-              (or (at-maybe? b) (not (at-maybe? a))))
-         (or (= b t-i32) (and (at-type? b) (at-up? a b))))]
-    [(at-type? b)
-     (and (= a t-i32) (not (strict?)) (= (at-memory b) 0))]
+     (and (at-type? b) (at-up? a b)
+          (or (at-maybe? b) (not (at-maybe? a))))]
     ;; a reference stands where one of a wider type is wanted, and not
     ;; the other way: that takes a cast
     [else (and (ref-type? a) (ref-type? b) (ref-subtype? a b))]))
@@ -646,8 +607,7 @@
     [(and (= b t-v128) (lanes-type? a)) a]
     ;; of two places of one thing, the one that may be none if either
     ;; may; of two where one goes up to the other, the other's; of two
-    ;; kinds of one family, the family's; of a place and a number, the
-    ;; place
+    ;; kinds of one family, the family's
     [(and (at-type? a) (at-type? b))
      (let ([wide (cond [(at-up? a b) b]
                        [(at-up? b a) a]
@@ -656,10 +616,6 @@
          [(= wide 0) 0]
          [(or (at-maybe? a) (at-maybe? b)) (at-or-none wide)]
          [else wide]))]
-    [(and (at-type? a) (= b t-i32))
-     (if (or (strict?) (at-memory a)) 0 a)]
-    [(and (at-type? b) (= a t-i32))
-     (if (or (strict?) (at-memory b)) 0 b)]
     ;; of two references, the one that the other is too, or failing
     ;; that the narrowest type that both are
     [(and (ref-type? a) (ref-type? b)) (ref-join a b)]
@@ -779,7 +735,6 @@
           (text->str c-who out))]
        [(counts? t)
         (string-of (cond
-                     [(nth-type? t) "(nth "]
                      [(at-maybe? t) "(@? "]
                      [else "(@ "])
                    (str (thing-name t))
@@ -950,9 +905,7 @@
                                         ; inside of
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
-  [pieced i32]                          ; in a session, it has its piece
-  [strict i32])                         ; to its code a number is no
-                                        ; place: its header's (strict)
+  [pieced i32])                         ; in a session, it has its piece
 
 (var c-lib (@? lib) none)               ; the library being loaded
 (var c-libs (@? (vec i32)) none)        ; all of them, a vector
@@ -972,7 +925,6 @@
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.pieced l) 0)
-    (set! (lib.strict l) 0)
     (vec-push-i32! (sure c-libs) (i32 l))
     l))
 
@@ -1151,8 +1103,8 @@
                                         ; says what it is once it is
                                         ; ready: a buffer, data, or a
                                         ; number or a string
-  [type i32])                           ; of a place that strict code has
-                                        ; it for, the place's type: a
+  [type i32])                           ; of a place that code has it
+                                        ; for, the place's type: a
                                         ; buffer or data that says what
                                         ; it holds, or what is made of
                                         ; one; -1 of none; or 0
@@ -1931,13 +1883,6 @@
         [cur-fn (fn.body-lib (sure cur-fn))]
         [else c-lib]))
 
-;; Whether the code that is being read is strict, as its library's
-;; header says: a number is no place to it, nor a place a number,
-;; unless the code says that it is; and a place that may be none is not
-;; one that can't. Code that is not strict takes each for the other, as
-;; all code did before a place had a type.
-(func (strict?) -> i32 1)
-
 ;; Says a mistake in the function being expanded, or in the definition
 ;; being read.
 ;; The forms that are being expanded, each inside the one before it, a
@@ -2016,11 +1961,9 @@
 ;; The type (@ str) of the prelude's `str`, once it was asked for.
 (var str-place i32 0)
 
-;; What a string that is written out is where a value stands: to strict
-;; code a place of the prelude's `str`, its length and then its bytes;
-;; to other code the number that its address is.
+;; What a string that is written out is where a value stands: a place
+;; of the prelude's `str`, its length and then its bytes.
 (func (str-type) -> i32
-  (unless (strict?) (return t-i32))
   (unless str-place
     (let ([d (map-get (sure c-prelude) (name-atom "str") 0)])
       (unless d (return t-i32))

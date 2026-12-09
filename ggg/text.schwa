@@ -13,7 +13,6 @@
 
 (library (ggg text)
   (layer 0)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec))
   (export text-new text-of text-free! text-byte! text-str! text-bytes!
           text-int! text-hex! text->str text-clear! text-size text-start))

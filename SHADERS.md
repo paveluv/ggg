@@ -173,18 +173,18 @@ A shader that uses what a GPU must be asked for says so to its host
 
 ### Memories
 
-- a storage buffer, read or written: `(shader-memory name)`
-- an element of one by its number, as `m[i]` and `m[i].field` are: an
-  index, `((nth f32) i)` and `(bird.going flock ((nth bird) i))`. Its
-  type, `(nth T)`, goes with the value, and the word is found with no
-  address made (SCHWA.md, section 9). An address in bytes is taken
-  too, and is what a byte of a word is found by. Not by an index yet:
-  records that come after something else in their memory
-  (WISHLIST.md).
-- a uniform buffer: `(shader-memory name (uniform words))`
-- `var<private>`, an array in a function: `(shader-memory name (own
-  words))`
-- `var<workgroup>`: `(shader-memory name (group words))`
+- a storage buffer, read or written: `(shader-memory name type)`, of
+  things of a type, with how many if it says
+- an element of one by its number, as `m[i]` and `m[i].field` are: a
+  place, `(+ cells i)` and `(bird.going (+ flock i))`. A place there
+  is kept as its word's number, and the word is found with no address
+  made (SCHWA.md, section 9). A place of bytes, `(@ u8 name)`, is
+  what a byte of a word is found by. Records after something else in
+  their memory are a layout's field of several, `[hawks hawk 8]`.
+- a uniform buffer: `(shader-memory name type n uniform)`
+- `var<private>`, an array in a function: `(shader-memory name type n
+  own)`
+- `var<workgroup>`: `(shader-memory name type n group)`
 - `atomic<u32>`, and every atomic function: WebAssembly's atomic
   instructions on a memory; `(shader-atomic-max p x)`,
   `(shader-atomic-min p x)`, of a word's place

@@ -25,9 +25,10 @@ On the branch `places`, each step a commit that the suite passes.
     is refused, and a read of the place after its last (3);
   - `none`, `sure` and `if-some`, and the prelude's `when-some`,
     `while-some`, `some-or` (9) and `each` (12);
-  - `(strict)` in a header (14), which holds a module's variable to
+  - `(strict)` in a header (14), which held a module's variable to
     its type in its first value too, and a constant that is `none`
-    to being none.
+    to being none. Since the tenth ring all code is so, and the word
+    is refused.
   - the report (15): `schwac file out places` says what each name
     is used as a place of by code that gives it no place's type,
     1,559 lines of the compiler itself.
@@ -35,14 +36,14 @@ On the branch `places`, each step a commit that the suite passes.
   for the ring that the allocators are written again in.
 - **Of the third ring**, a shader's memories, in both compilers:
   `(@ T m)`; `(shader-memory name type count kind)`, the forms as
-  they were being taken still; a memory's name as the place of its
-  first thing; a record's part as a place in the record's memory
+  they were being taken until the tenth ring; a memory's name as the
+  place of its first thing; a record's part as a place in the record's memory
   (2). The 2D shader and the sand are written with them; a buffer of
   the GPU's is made and written by things (`gpu-buffer-of`,
   `gpu-write-of`); and a browser's GPU runs a shader that goes by
   places (`reached`, in `tests/gpu.schwa`). The flock was written
   again on another branch (`murmuration`) as `apps/starlings.schwa`,
-  and by places when it was merged, on 2026-12-08 (10). `nth` goes
+  and by places when it was merged, on 2026-12-08 (10). `nth` went
   with the second half of the tenth ring.
 - **What it has cost**: the compiler is 477,956 bytes, which were
   451,391: 26,565 more, 5.9%. Of them 17,157 are the second ring's,
@@ -768,17 +769,70 @@ On the branch `places`, each step a commit that the suite passes.
       before it in the same memory had left set. The compiler is
       298,142 bytes, 26 more: `node-new` 14, its data 12. The
       console is 338,862, 45 more: those, and 19 of its 2D shader's
-      WGSL, by the names.
-  - **What is left of the ring** is its second half, where the loose
-    way goes and no form as it was is left (16). Nothing outside the
-    tests waits for it now. What tests the old forms themselves is
-    written again with it: the indexes of `tests/gpu.schwa`, with
-    three memories that say nothing, the cases of an index in
-    `tests/shade.mjs`, the loads that name a memory in
-    `tests/given.schwa` and `lent`, and the seven parts of
-    `tests/mistakes.schwa` whose names begin "loose: "; and a
-    session's forms and the libraries of `tests/meta.ss`, which have
-    no word for strict.
+      WGSL, by the names. The flock's shaders, taken again at the
+      merge's commit, are 541,293 bytes of WGSL and 709,296 of
+      SPIR-V, 5 and 6 fewer than above, which was taken before what
+      came with it.
+  - **The second half** (2026-12-08): the loose way is gone from
+    both compilers, and every form as it was with it (16).
+    - **Every library is strict**, whatever its header said; then the
+      word went, from 124 files, and `(strict)` in a header is
+      refused: "(strict) is no part of a module's header". The tests
+      that were loose were written strict first, in a commit of their
+      own: the indexes and the three memories that said nothing in
+      `tests/gpu.schwa`, `shade.html`'s and `shade.mjs`'s cases, the
+      loads that named a memory in `tests/given.schwa` and `lent`, the
+      sessions, the pieces, `depends`, `interrupt` and the console,
+      the libraries of `tests/meta.ss`, and the seven parts of
+      `tests/mistakes.schwa` whose names began "loose: ".
+    - **Refused by both compilers, in the same words**, each with a
+      part of `tests/mistakes.schwa`: a memory named first, in a load,
+      a store, an instruction of a lane or an atomic one, and a field,
+      "a place says its memory, which is not named first"; and of a
+      texture so named, that it is one, which only the shader writer
+      said before, after the instruction was taken.
+      `(shader-memory name)`, which says nothing of what it holds, and
+      `(own 8)`, `(group 64)` and `(uniform 16)` as forms: "it is
+      (shader-memory name type), ...". `(buffer name bytes)`: "it is
+      (buffer name type count)". A field of bytes, `[name (bytes
+      n)]`, which is `[name u8 n]`. `(nth T)`, "is not a type", and
+      `((nth T) n)`, "a form begins with a name". The header's word is
+      tried by the suite (`tests/programs.sh`), as a part's header is
+      the harness's.
+    - **Found on the way.** A layout that a session defined again,
+      the same, kept its fields but was made anew, so that a place of
+      the old record was no place of the new: the old layout is kept.
+      `matrix-apply` had a form that named a memory first, which
+      nothing called. The film of the console (`tools/mandel-film`)
+      and a test of the console's session in a browser
+      (`tests/rewrite.js`) said `(shader-memory cells)` and named it
+      first, in text that no scan of the sources had read. A form
+      that does not begin with a name was "not a form" to one
+      compiler and "a form begins with a name" to the other: both say
+      the second.
+    - **What it cost.** The compiler is 294,086 bytes, 4,117 fewer than
+      the 298,203 of every library being strict, which was 61 more than
+      the 298,142 before: 79 for the layout that a session keeps, and 18
+      fewer for `strict?` being 1. Of the 4,117: gone are the index's
+      functions, 1,495 (`nth-op` 582, `nth-address` 299, `nth-type-of`
+      280, `to-nth` 127, `not-for-nth` 69, `in-bytes` 60, `nth-type?`
+      39, `index-words` 23, `nth-of` 16; `moves-nth?` is `moves?`), and
+      `strict?` 4; less are `define-layout!` 241, a field of bytes,
+      `define-shader-memory!` 120, `memory-of` 98, which names no
+      memory, `ex-field` 97, `type-fits?` 85 and `unify-types` 84, where
+      a number was a place, `define-buffer!` 79, `ex-memory` 79,
+      `lit-instr` 66, `ex-form` 60, `run-at` 53, `define-var!` 50,
+      `at-op` 49, and 28 others by 312 between them; new is
+      `named-first`, 95. That is 2,877 less of code; 1,112 of what it
+      says, its messages; and 128 of functions' types, names and
+      lengths. The console is 334,706 bytes, 4,251 fewer: the compiler's
+      4,117, and 134 more of its own, which is the looks that the code
+      that went had in a module that is interruptible, 138, less 5 of
+      its data and 1 more of names and lengths. The other seven modules,
+      and all the shaders, are what they were, to the byte. The compiler
+      builds itself in 79 thousandths of a second at the least of seven
+      runs, 85 at the middle, where it was 82 and 83: the same, by what
+      a busy machine says.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was
@@ -1694,6 +1748,9 @@ could not be given where a hawk's was wanted. A number is a number
 again, and the type is the place's. I think that is right: where it
 matters which thing a number is of, the code can hold the place.
 
+Done: the index went from both compilers on 2026-12-08, with the
+second half of the tenth ring, and `(nth T)` is no type.
+
 ## 14. Loose and strict
 
 The tree can't change at once: it is 39,000 lines.
@@ -1728,6 +1785,10 @@ the buffer and the memory with no type, and the index.
 Open: whether a strict library may be given a number by a loose one
 that calls it. I think yes, while there are loose ones: the mistake is
 then the caller's to find when its turn comes.
+
+Done on 2026-12-08: every library is strict, the word is refused in a
+header, and the loose way, the buffer and the memory that say nothing,
+and the index are gone from both compilers ("What is built").
 
 ## 15. Both compilers
 
@@ -1837,7 +1898,9 @@ The rings:
 10. **The tests**, strict: 5,400 lines. Then the loose way goes from
     both compilers, with the buffer and the memory that say nothing;
     the wishlist's entries that this answered leave it; and the
-    numbers are taken a last time.
+    numbers are taken a last time. Done on 2026-12-08: "A shader
+    memory's word by its number" left the wishlist, and the numbers
+    are in "What is built".
 
 **No form as it was is left when the rings are done** (your word, of
 2026-12-05). Each of these is taken until its ring, so that the tree
@@ -1854,6 +1917,9 @@ compilers, with a part of `tests/mistakes.schwa` that says so:
 - a number where a place is wanted, and a place where a number is,
   with no cast: the header's `(strict)` is then every library's, and
   the word itself goes.
+
+All of them are refused since 2026-12-08, by both compilers in the
+same words ("What is built").
 
 One is gone already: `address-of`, which is `place-of` since
 2026-12-07, with no ring to wait for. The tree was written over in

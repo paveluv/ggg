@@ -14,7 +14,6 @@
 
 (library (ggg arcade)
   (layer 40)
-  (strict)
   (import (ggg base) (ggg math) (ggg sound))
   (export arcade arcade! arcade-set! arcade-voice arcade-play
           arcade-play-at arcade-play-after

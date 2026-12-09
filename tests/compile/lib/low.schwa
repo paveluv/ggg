@@ -4,7 +4,6 @@
 
 (library (tests compile lib low)
   (layer 0)
-  (strict)
   (export events event! last-event describe reset-events! on-event
           scale-of scaled count-event! total-of binary apply-binary))
 

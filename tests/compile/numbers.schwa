@@ -2,8 +2,7 @@
 ;;; and what is made of numbers: all that the compiler in schwa knew at
 ;;; first, for it to build as the compiler that Chez runs does.
 
-(module (tests compile numbers)
-  (strict))
+(module (tests compile numbers))
 
 ;; a parameter, a number beside it, and a number that is worked out as
 ;; the module is built

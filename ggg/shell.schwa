@@ -10,7 +10,6 @@
 
 (library (ggg shell)
   (layer 50)
-  (strict)
   (import (ggg heap) (ggg base) (ggg host) (ggg gfx))
   (export
    screen-w screen-h now log open-app offer-copy given-text

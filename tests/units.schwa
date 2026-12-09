@@ -9,7 +9,6 @@
 ;;; no library exports a name for a test.
 
 (module (tests units)
-  (strict)
   (import (internals (ggg base))
           (internals (ggg heap))
           (ggg vec)

@@ -25,7 +25,6 @@
 
 (library (schwa reader)
   (layer 20)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa float))
   (export reader-new read-form read-end))

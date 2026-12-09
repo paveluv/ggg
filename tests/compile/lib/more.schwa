@@ -4,7 +4,6 @@
 
 (library (tests compile lib more)
   (layer 1)
-  (strict)
   (import (only (tests compile lib kit) define-counter
                 define-shared-counter)
           (except (tests compile lib shapes) corners spot))

@@ -7,7 +7,6 @@
 ;;; host hands straight back to the same module (tools/test.mjs).
 
 (module (tests sound)
-  (strict)
   (import (ggg base) (ggg math) (internals (ggg sound)) (ggg arcade)))
 
 (const rate 48000.0)

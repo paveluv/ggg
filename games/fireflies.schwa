@@ -19,7 +19,6 @@
 ;;; static buffers: nothing is allocated as it plays.
 
 (module (games fireflies)
-  (strict)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg sound)
           (ggg arcade)))
 

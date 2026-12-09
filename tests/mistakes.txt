@@ -32,10 +32,10 @@ taken
 > and with no (i32 ...), it is no whole number
 line 4: f: 3.5 is not a whole number, for an i32
   in (+ x (/ cols 2))
-> a buffer of fewer than no bytes
-line 3: a buffer's size is 0 bytes or more, and this is -4
-> a field of fewer than no bytes
-line 3: a field's size is 0 bytes or more, and this is -4
+> a buffer of bytes, as one was before a buffer said what it holds
+line 3: it is (buffer name type count)
+> a field of bytes, as one was before it said how many of a type
+line 3: a field's type is a type, and n bytes are [name u8 n]
 > data past its type
 line 3: 300 doesn't fit a u8
 > data past an i32
@@ -306,10 +306,10 @@ line 3: f: f32.store takes (@ f32), and is given (@ i32)
 > a load of a record's place
 line 4: f: i32.load takes (@ i32), and is given (@ shot)
   in (i32.load s)
-> a load from another memory of a place
-line 4: f: i32.load: (@ i32) is no place in scratch
+> a memory named first in a load, as before a place said it
+line 4: f: i32.load: a place says its memory, which is not named first
   in (i32.load scratch p)
-> what strict code does is taken
+> what code does by places is taken
 taken
 > a field that is a place set to a place of another thing
 line 5: f: node.next wants (@? node), has (@ pt)
@@ -384,13 +384,10 @@ can be, or of a place
 line 4: a buffer holds none or more, and no more than memory has room for: this
 is -1
 > a buffer of four parts
-line 3: it is (buffer name bytes), or (buffer name type count)
+line 3: it is (buffer name type count)
 > a buffer's name given to another layout's field
 line 6: f: foe.hp is of a record of foe, and is given (@ shot)
   in (foe.hp bolts)
-> the name of a buffer that says nothing is a number
-line 5: f: shot.on is of a record of shot, and is given a number
-  in (shot.on bolts)
 > data's name is a place of what it holds
 line 4: f: f32.load takes (@ f32), and is given (@ i32)
   in (f32.load primes)
@@ -624,9 +621,9 @@ name, (+ flock n), or of a place there, and is given i32
 line 4: f: (@ i32 scratch): (@ i32) is a place in another memory
   in ((@ i32 scratch) p)
   in (^ ((@ i32 scratch) p))
-> a load from a memory that is named, of a place in another
-line 5: f: i32.load: (@ i32 scratch) is no place in other
-  in (i32.load other p)
+> a memory named first in a field, as before a place said it
+line 5: f: pt.x: a place says its memory, which is not named first
+  in (pt.x scratch p)
 > a shader's memory of things that are no whole words
 line 5: a shader's memory is words: it holds things of whole words, or u8 or
 u16, and three is 3 bytes
@@ -635,6 +632,25 @@ line 3: a memory that is kept so says how many it holds: (shader-memory eight
 i32 8 own)
 > a shader's memory of none
 line 3: a memory holds one or more
+> a shader's memory that says not what it holds
+line 3: it is (shader-memory name type), with how many, own, group or uniform,
+and "its name" after if it likes
+> a shader's memory kept as one was before it said what it holds
+line 3: it is (shader-memory name type), with how many, own, group or uniform,
+and "its name" after if it likes
+> how a shader's memory is kept, said as a form
+line 3: it is (shader-memory name type), with how many, own, group or uniform,
+and "its name" after if it likes
+> an instruction given a texture
+line 4: f: picture is a texture, which the GPU's own functions read and write:
+no instruction goes to it
+  in (f32.load picture 0)
+> an index, as there was before a place said what it is of
+line 3: (nth f32) is not a type
+> an index made of a number
+line 3: f: a form begins with a name
+  in ((nth f32) 3)
+  in (i32 ((nth f32) 3))
 > a place written out past the end of a memory
 line 5: f: +: this is past the end of flock, which holds 4
   in (+ flock 5)

@@ -4,7 +4,6 @@
 ;;; the compiler in schwa to build as the compiler that Chez runs does.
 
 (module (tests compile imports)
-  (strict)
   (import (tests compile lib kit)
           (only (tests compile lib shapes) spot-grow! shape-name
                 clamp-low! shapes-used)

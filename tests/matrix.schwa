@@ -4,7 +4,6 @@
 ;;; farthest.
 
 (module (tests matrix)
-  (strict)
   (import (ggg base) (ggg math) (ggg matrix)))
 
 (buffer m matrix 1)

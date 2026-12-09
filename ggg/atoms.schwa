@@ -16,7 +16,6 @@
 
 (library (ggg atoms)
   (layer 0)
-  (strict)
   (import (ggg heap) (ggg base) (ggg vec))
   (export atoms atoms-new atoms-free! atom! atom-find atom-str atoms-count))
 

@@ -21,7 +21,6 @@
 ;;; in the file is said, with its file and line, and the status is 1.
 
 (module (schwa schwac)
-  (strict)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
           (ggg program) (ggg atoms)
           (schwa fail) (schwa defs) (schwa encode) (schwa build)
