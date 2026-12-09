@@ -2,7 +2,7 @@
 ;;; addresses, whatever a number stands for. It grows as it fills, and
 ;;; finding a key looks at a slot or two.
 ;;;
-;;;   (map-new who)                 an empty map, in memory `who` gives
+;;;   (map-of who i32)              an empty map, in memory `who` gives
 ;;;   (map-put! m key value)        sets what key maps to
 ;;;   (map-get m key default)       what it maps to, or default
 ;;;   (map-has? m key)
@@ -26,7 +26,7 @@
 (library (ggg map)
   (layer 0)
   (import (ggg heap))
-  (export map map-new map-free! map-put! map-get map-has? map-remove!
+  (export map map-free! map-put! map-get map-has? map-remove!
           map-count map-next map-key-at map-value-at
           map-of map-at map-place! map-ref map-set! map-place-at))
 
@@ -60,9 +60,9 @@
       (set! (map-slot.key (+ slots i)) map-none))
     slots))
 
-;; Returns a new map: its address, which says nothing of what its
-;; values are.
-(func (map-new [who (@? arena)]) -> i32
+;; Returns a new map: its address, which map-of gives the type of its
+;; values.
+(func (map-made [who (@? arena)]) -> i32
   (let ([m ((@ (map i32)) (mem-alloc who (size-of map)))])
     (set! (map.slots m) (map-slots-new who 8))
     (set! (map.room m) 8)
@@ -78,7 +78,7 @@
   (begin
     (static-assert (= (size-of type) 4)
                    "a map's values are four bytes each: numbers, or places")
-    ((@ (map type)) (map-new who))))
+    ((@ (map type)) (map-made who))))
 
 (func (map-free! [m (@ (map V))])
   (any V)

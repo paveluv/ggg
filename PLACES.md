@@ -124,6 +124,8 @@ On the branch `places`, each step a commit that the suite passes.
     size**, while both are called: `(vec-begin! v who)` beside
     `(vec-init! v who size)`, and `(vec-of who shot)` beside `(vec-new
     who size)`. Section 8 had the first by the old one's name.
+    (`vec-new` went after the tenth ring: see "No maker gives a
+    number".)
   - **A function for any type that is written out has no code of its
     own**: its body needs its types, which only a call says. It is
     not checked by itself, as a macro is not, and `(call f ...)` of it
@@ -833,6 +835,31 @@ On the branch `places`, each step a commit that the suite passes.
       builds itself in 79 thousandths of a second at the least of seven
       runs, 85 at the middle, where it was 82 and 83: the same, by what
       a busy machine says.
+  - **No maker gives a number** (2026-12-08, after the flip). A
+    vector, a map and a text are made by `(vec-of who T)`, `(map-of
+    who T)` and `(text-of who)`, places that say what they hold.
+    `vec-new` and `map-new`, which gave an address for each caller to
+    cast, are their libraries' own now, as `vec-made` and `map-made`,
+    which the macros call; `text-new` is gone. The compiler had 116
+    vectors and 5 maps made as `((@ (vec i32)) (vec-new c-who 4))`, a
+    size said beside a type with nothing to hold them together. Four
+    of them said `(vec i32)` of rows of 5, 4, 3 and 7 words, read by
+    offsets: the SPIR-V writer's tables of types, lists, numbers and
+    vectors. They are layouts now, `spirv-type`, `spirv-list`,
+    `spirv-number` and `spirv-vector`, read by fields, to the same
+    bytes.
+  - **What it cost.** The compiler is 293,115 bytes, 971 fewer. Every
+    vector and map that it makes is the bytes it was; the 973 less
+    of code are of texts, in 61 functions, 22 of them through wgsl's
+    `written`. `text-of` was a cast of an inline `text-new`, which
+    copied the arena, a module's variable, into a variable of its own
+    inside a block, 13 bytes, and is a call of 6. Two more bytes are
+    of the new names. The console is 265 bytes fewer, the REPL 239,
+    the units 172. `vec-of` was `mem-new` and `vec-begin!` written
+    out, and is a call too: so `tests/compile/any.schwa`, whose one
+    vector is all it makes, is 15 more, for the function it calls
+    now, 22 bytes, and its name. The apps and games are what they
+    were, to the byte.
 - **Found in the fourth ring**:
   - What hands out memory can't return `(@ u8)` (8) while code that
     is not strict calls it: that code stores a word where it was

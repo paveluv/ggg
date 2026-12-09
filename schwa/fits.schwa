@@ -127,7 +127,7 @@
   (when (or (fn.module f) (= (fn.expanded f) 0))
     (return (if (fn.alone f) fit-shader fit-cpu)))
   (set! (fn.fit f) fit-working)
-  (let ([causes ((@ (vec cause)) (vec-new c-who (size-of cause)))]
+  (let ([causes (vec-of c-who cause)]
         [shaders 0]
         [others 0])
     (scan! causes ((@? instr) (fn.code f)))

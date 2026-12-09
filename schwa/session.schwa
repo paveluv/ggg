@@ -86,7 +86,7 @@
 ;; Returns every function whose code is a library's: its own, and the
 ;; hooks of others that it fills; in the order they were defined in.
 (func (library-fns [l (@? lib)]) -> (@ (vec i32))
-  (let ([fns ((@ (vec i32)) (vec-new c-who 4))])
+  (let ([fns (vec-of c-who i32)])
     (for (k 0 (vec-count (sure c-loaded)))
       (let ([defs (lib.defs ((@ lib) (vec-i32 (sure c-loaded) k)))]
             [i (map-next (lib.defs ((@ lib) (vec-i32 (sure c-loaded) k)))
@@ -141,7 +141,7 @@
 ;; left out, with why, and so is one that calls it.
 (func (library-piece! [l (@? lib)])
   (let ([fns (library-fns l)]
-        [own ((@ (vec i32)) (vec-new c-who 4))]
+        [own (vec-of c-who i32)]
         [more 1])
     (for (i 0 (vec-count fns))
       (let ([f ((@ fn) (vec-i32 fns i))])
@@ -280,7 +280,7 @@
 
 ;; Returns a copy of a vector of words.
 (func (copy-of [v (@ (vec i32))]) -> (@ (vec i32))
-  (let ([out ((@ (vec i32)) (vec-new c-who 4))])
+  (let ([out (vec-of c-who i32)])
     (for (i 0 (vec-count v))
       (vec-push-i32! out (vec-i32 v i)))
     out))
@@ -302,8 +302,8 @@
   (let ([before (vec-count (sure c-session-defs))]
         [hooks (vec-count (sure hooks-filled))]
         [u (unit-new form)]
-        [looked ((@ (vec i32)) (vec-new c-who 4))]
-        [fns ((@ (vec i32)) (vec-new c-who 4))])
+        [looked (vec-of c-who i32)]
+        [fns (vec-of c-who i32)])
     (ready-hook! form)
     (ex-rest!)
     (in-lib! session)
@@ -323,7 +323,7 @@
     (when again
       ;; what the unit made before and makes no more
       (let ([defs (lib.defs (sure session))]
-            [gone ((@ (vec i32)) (vec-new c-who 4))]
+            [gone (vec-of c-who i32)]
             [i (map-next (lib.defs (sure session)) 0)])
         (while (>= i 0)
           (when (= (def.unit ((@ def) (map-value-at defs i))) (i32 again))
@@ -361,7 +361,7 @@
                (drop (fn-slot! (sure-is fn old)))
                (take-place! (sure-is fn new) (sure-is fn old))]
               [else (drop (fn-slot! (sure-is fn new)))])))))
-    (let ([kept ((@ (vec i32)) (vec-new c-who 4))])
+    (let ([kept (vec-of c-who i32)])
       (for (i 0 (vec-count fns))
         (let ([f ((@ fn) (vec-i32 fns i))])
           ;; it is built now: after all that the form defined
@@ -698,7 +698,7 @@
 
 ;; Returns the units that have something stale, the first built first.
 (func (stale-units) -> (@ (vec i32))
-  (let ([units ((@ (vec i32)) (vec-new c-who 4))]
+  (let ([units (vec-of c-who i32)]
         [defs (lib.defs (sure session))]
         [i (map-next (lib.defs (sure session)) 0)])
     (while (>= i 0)
@@ -795,19 +795,17 @@
   (let ([count (vec-count (sure c-table-fns))]
         [table (mem-alloc c-who (max 4 (shl (vec-count (sure c-table-fns)) 2)))]
         [filled (copy-of (sure fills))]
-        [own ((@ (vec i32)) (vec-new c-who 4))]
+        [own (vec-of c-who i32)]
         [names 0]
         [own-fills 0]
         [reshaded 0]
         [rounds 0])
     (for (i 0 count)
       (i32.store ((@ i32) (+ table (shl i 2))) (vec-i32 (sure c-table-fns) i)))
-    (session-defs! ((@ (vec session-def))
-                    (vec-new c-who (size-of session-def))))
-    (set! hooks-filled
-          ((@ (vec filled-hook)) (vec-new c-who (size-of filled-hook))))
-    (set! shaders-alone ((@ (vec i32)) (vec-new c-who 4)))
-    (set! cpu-alone ((@ (vec i32)) (vec-new c-who 4)))
+    (session-defs! (vec-of c-who session-def))
+    (set! hooks-filled (vec-of c-who filled-hook))
+    (set! shaders-alone (vec-of c-who i32))
+    (set! cpu-alone (vec-of c-who i32))
     (try
       ;; what the statement defines itself is said of, and not what is
       ;; built again because of it
@@ -873,7 +871,7 @@
 ;; no body of the session's; 0, those that had; -1, all of them.
 (func (say-defs! [said (@ str)] [from i32] [to i32] [which i32]
                  [fills-from i32] [fills-to i32] [fills i32])
-  (let ([shown ((@ (vec i32)) (vec-new c-who 4))])
+  (let ([shown (vec-of c-who i32)])
     (for (i from to)
       (let ([e (vec-at (sure c-session-defs) i)]
             [old (session-def.old (vec-at (sure c-session-defs) i))]
@@ -1075,7 +1073,7 @@
       (set! shader-named (shader-count))
       ;; of the session's own, and of the hooks that it filled: no
       ;; other function of a shader's can be another
-      (set! shader-names ((@ (vec i32)) (vec-new c-who 4)))
+      (set! shader-names (vec-of c-who i32))
       (set! i (map-next defs 0))
       (while (>= i 0)
         (when (shader-has? (map-key-at defs i))
@@ -1086,7 +1084,7 @@
           (vec-push-i32! (sure shader-names)
                          (def.atom ((@ def) (vec-i32 (sure fills) k))))))
       ;; and which shader has which
-      (set! shader-pairs ((@ (vec i32)) (vec-new c-who 4)))
+      (set! shader-pairs (vec-of c-who i32))
       (for (k 0 (shader-count))
         (for (j 0 (vec-count (sure shader-names)))
           (when (shader-fn-in? k (vec-i32 (sure shader-names) j))
@@ -1101,7 +1099,7 @@
 (func (answer-shader!) -> i32
   (let ([code (some-or (shader-now) (return 0))]
         [any 0])
-    (set! shader-changed ((@ (vec i32)) (vec-new c-who 4)))
+    (set! shader-changed (vec-of c-who i32))
     (for (k 0 (shader-count))
       (let ([(from to) (shader-span k)]
             [part (str-make c-who (+ (str-bytes code) from) (- to from))]
@@ -1224,11 +1222,11 @@
     (compiler-begin! who)
     (set! shader-said none)
     (set! shader-names none)
-    (set! shader-texts ((@ (vec i32)) (vec-new who 4)))
+    (set! shader-texts (vec-of who i32))
     (set! shader-pairs none)
-    (set! shader-changed ((@ (vec i32)) (vec-new who 4)))
+    (set! shader-changed (vec-of who i32))
     (set! answers (text-of who))
-    (set! fills ((@ (vec i32)) (vec-new who 4)))
+    (set! fills (vec-of who i32))
     (set! session (session-lib (forms-of text)))
     (piece-libraries!)
     (drop (answer-shader!))
@@ -1271,7 +1269,7 @@
 ;; layout's fields and a struct's are not among them, nor what a
 ;; statement that was only run left: they go with what made them.
 (func (session-defs [who (@? arena)]) -> (@ (vec i32))
-  (let ([out ((@ (vec i32)) (vec-new who 4))])
+  (let ([out (vec-of who i32)])
     (when session
       (let ([defs (lib.defs (sure session))]
             [i (map-next (lib.defs (sure session)) 0)])
@@ -1393,7 +1391,7 @@
 ;; were looked up as it was built, each once, and each the one of its
 ;; name that the session has now.
 (func (def-made-of [who (@? arena)] [d (@ def)]) -> (@ (vec i32))
-  (let ([out ((@ (vec i32)) (vec-new who 4))]
+  (let ([out (vec-of who i32)]
         [uses ((@? (vec i32)) (def.uses d))])
     (when uses
       (for (i 0 (vec-count (sure uses)))
@@ -1408,7 +1406,7 @@
 
 ;; Returns the session's definitions that were made of a definition.
 (func (def-users [who (@? arena)] [d (@ def)]) -> (@ (vec i32))
-  (let ([out ((@ (vec i32)) (vec-new who 4))]
+  (let ([out (vec-of who i32)]
         [all (session-defs who)])
     (for (i 0 (vec-count all))
       (let ([e ((@ def) (vec-i32 all i))])

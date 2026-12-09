@@ -219,29 +219,30 @@
   (vec-push-i32! (sure caps) cap))
 
 ;;; ---------------------------------------------------------------- types
-;;; A type is written once, and found again by what it is: five words
-;;; each, a kind, three that say which of the kind, and its id.
+;;; A type is written once, and found again by what it is: a kind,
+;;; three words that say which of the kind, and its id.
 
-(var types (@? (vec i32)) none)
+(layout spirv-type [kind i32] [a i32] [b i32] [c i32] [id i32])
+(var types (@? (vec spirv-type)) none)
 (consts 1 ty-void ty-bool ty-int ty-uint ty-float ty-vec ty-ptr ty-run
         ty-array ty-block ty-image ty-sampler ty-sampled)
 
 (func (type-of [kind i32] [a i32] [b i32] [c i32]) -> i32
   (for (k 0 (vec-count (sure types)))
     (let ([e (vec-at (sure types) k)])
-      (when (and (= (i32.load e) kind) (= (i32.load offset=4 e) a)
-                 (= (i32.load offset=8 e) b) (= (i32.load offset=12 e) c))
-        (return (i32.load offset=16 e)))))
+      (when (and (= (spirv-type.kind e) kind) (= (spirv-type.a e) a)
+                 (= (spirv-type.b e) b) (= (spirv-type.c e) c))
+        (return (spirv-type.id e)))))
   ;; what it is made of first, which may be a type or a number
   (let ([length (if (= kind ty-array) (number-of (type-of ty-int 0 0 0) b)
                     0)]
         [id (new-id)]
         [e (vec-push! (sure types))])
-    (i32.store e kind)
-    (i32.store offset=4 e a)
-    (i32.store offset=8 e b)
-    (i32.store offset=12 e c)
-    (i32.store offset=16 e id)
+    (set! (spirv-type.kind e) kind)
+    (set! (spirv-type.a e) a)
+    (set! (spirv-type.b e) b)
+    (set! (spirv-type.c e) c)
+    (set! (spirv-type.id e) id)
     (case kind
       [(ty-void) (put-1 (sure globals) sp-type-void id)]
       [(ty-bool) (put-1 (sure globals) sp-type-bool id)]
@@ -315,29 +316,30 @@
 
 ;; A type that is several others in turn: what a function returns of
 ;; several values, and a function's own type, which is what it returns
-;; and then what it takes. Four words each: whether it is a function's,
-;; how many types, where they are, and its id.
-(var lists (@? (vec i32)) none)
+;; and then what it takes: whether it is a function's, how many types,
+;; where they are, and its id.
+(layout spirv-list [function i32] [n i32] [of (@ i32)] [id i32])
+(var lists (@? (vec spirv-list)) none)
 
 (func (list-type [function i32] [n i32] [of i32]) -> i32
   (for (k 0 (vec-count (sure lists)))
     (let ([e (vec-at (sure lists) k)]
-          [same (and (= (i32.load (vec-at (sure lists) k)) function)
-                     (= (i32.load offset=4 (vec-at (sure lists) k)) n))])
+          [same (and (= (spirv-list.function (vec-at (sure lists) k)) function)
+                     (= (spirv-list.n (vec-at (sure lists) k)) n))])
       (when same
         (for (j 0 n)
-          (unless (= (i32.load ((@ i32) (+ (i32.load offset=8 e) (shl j 2))))
+          (unless (= (^ (+ (spirv-list.of e) j))
                      (i32.load ((@ i32) (+ of (shl j 2)))))
             (set! same 0)))
-        (when same (return (i32.load offset=12 e))))))
+        (when same (return (spirv-list.id e))))))
   (let ([id (new-id)]
         [kept (mem-alloc c-who (max 4 (shl n 2)))]
         [e (vec-push! (sure lists))])
     (memory.copy ((@ u8) kept) ((@ u8) of) (shl n 2))
-    (i32.store e function)
-    (i32.store offset=4 e n)
-    (i32.store offset=8 e kept)
-    (i32.store offset=12 e id)
+    (set! (spirv-list.function e) function)
+    (set! (spirv-list.n e) n)
+    (set! (spirv-list.of e) ((@ i32) kept))
+    (set! (spirv-list.id e) id)
     (put-head (sure globals) (if function sp-type-function sp-type-struct)
               (+ n 1))
     (vec-push-i32! (sure globals) id)
@@ -347,23 +349,27 @@
 
 ;;; ---------------------------------------------------------------- numbers
 ;;; A number written out is written once, and found again by its type
-;;; and its bits: three words each, with its id. And so is a vector of
-;;; such: seven words, its type, how many lanes, their ids, and its
-;;; id; a vector of no lanes here is all zeros of its type.
+;;; and its bits, with its id. And so is a vector of such: its type, how
+;;; many lanes, their ids, and its id; a vector of no lanes here is all
+;;; zeros of its type.
 
-(var numbers (@? (vec i32)) none)
-(var vectors (@? (vec i32)) none)
+(layout spirv-number [type i32] [bits i32] [id i32])
+(layout spirv-vector [type i32] [n i32] [a i32] [b i32] [c i32] [d i32]
+  [id i32])
+(var numbers (@? (vec spirv-number)) none)
+(var vectors (@? (vec spirv-vector)) none)
 
 (func (number-of [type i32] [bits i32]) -> i32
   (for (k 0 (vec-count (sure numbers)))
     (let ([e (vec-at (sure numbers) k)])
-      (when (and (= (i32.load e) type) (= (i32.load offset=4 e) bits))
-        (return (i32.load offset=8 e)))))
+      (when (and (= (spirv-number.type e) type)
+                 (= (spirv-number.bits e) bits))
+        (return (spirv-number.id e)))))
   (let ([id (new-id)]
         [e (vec-push! (sure numbers))])
-    (i32.store e type)
-    (i32.store offset=4 e bits)
-    (i32.store offset=8 e id)
+    (set! (spirv-number.type e) type)
+    (set! (spirv-number.bits e) bits)
+    (set! (spirv-number.id e) id)
     (put-3 (sure globals) sp-constant type id bits)
     id))
 
@@ -374,13 +380,13 @@
 ;; Whether an id is a whole number that is written out, and the number.
 (func (number? [id i32]) -> i32
   (for (k 0 (vec-count (sure numbers)))
-    (when (= (i32.load offset=8 (vec-at (sure numbers) k)) id) (return 1)))
+    (when (= (spirv-number.id (vec-at (sure numbers) k)) id) (return 1)))
   0)
 
 (func (number-at [id i32]) -> i32
   (for (k 0 (vec-count (sure numbers)))
-    (when (= (i32.load offset=8 (vec-at (sure numbers) k)) id)
-      (return (i32.load offset=4 (vec-at (sure numbers) k)))))
+    (when (= (spirv-number.id (vec-at (sure numbers) k)) id)
+      (return (spirv-number.bits (vec-at (sure numbers) k)))))
   0)
 
 ;; A vector of n lanes, by their ids; with n of 0, it is all zeros of
@@ -391,19 +397,19 @@
   (when (and (> n 0) (< n 3)) (set! c 0))
   (for (k 0 (vec-count (sure vectors)))
     (let ([e (vec-at (sure vectors) k)])
-      (when (and (= (i32.load e) type) (= (i32.load offset=4 e) n)
-                 (= (i32.load offset=8 e) a) (= (i32.load offset=12 e) b)
-                 (= (i32.load offset=16 e) c) (= (i32.load offset=20 e) d))
-        (return (i32.load offset=24 e)))))
+      (when (and (= (spirv-vector.type e) type) (= (spirv-vector.n e) n)
+                 (= (spirv-vector.a e) a) (= (spirv-vector.b e) b)
+                 (= (spirv-vector.c e) c) (= (spirv-vector.d e) d))
+        (return (spirv-vector.id e)))))
   (let ([id (new-id)]
         [e (vec-push! (sure vectors))])
-    (i32.store e type)
-    (i32.store offset=4 e n)
-    (i32.store offset=8 e a)
-    (i32.store offset=12 e b)
-    (i32.store offset=16 e c)
-    (i32.store offset=20 e d)
-    (i32.store offset=24 e id)
+    (set! (spirv-vector.type e) type)
+    (set! (spirv-vector.n e) n)
+    (set! (spirv-vector.a e) a)
+    (set! (spirv-vector.b e) b)
+    (set! (spirv-vector.c e) c)
+    (set! (spirv-vector.d e) d)
+    (set! (spirv-vector.id e) id)
     (cond
       [(> n 0)
        (put-head (sure globals) sp-composite (+ n 2))
@@ -419,7 +425,7 @@
 ;; Whether an id is a vector that is written out.
 (func (vector? [id i32]) -> i32
   (for (k 0 (vec-count (sure vectors)))
-    (when (= (i32.load offset=24 (vec-at (sure vectors) k)) id) (return 1)))
+    (when (= (spirv-vector.id (vec-at (sure vectors) k)) id) (return 1)))
   0)
 
 (func (zero-of [type i32]) -> i32 (vector-of type 0 0 0 0 0))
@@ -598,9 +604,9 @@
         [n (+ (fn.params f) (vec-count (fn.locals f)))])
     (set! fn-now f)
     (set! number-now number)
-    (set! fvars ((@ (vec i32)) (vec-new c-who 4)))
-    (set! body ((@ (vec i32)) (vec-new c-who 4)))
-    (set! cons ((@ (vec construct)) (vec-new c-who (size-of construct))))
+    (set! fvars (vec-of c-who i32))
+    (set! body (vec-of c-who i32))
+    (set! cons (vec-of c-who construct))
     (set! go-id 0)
     (set! open 1)
     (set! local-ids (mem-alloc c-who (max 4 (shl n 2))))
@@ -782,8 +788,8 @@
     (set! (construct.at c) (vec-count (sure body)))
     (put-2 (sure body) sp-switch index (construct.merge c))
     (set! open 0)
-    (set! (construct.ways c) ((@ (vec i32)) (vec-new c-who 4)))
-    (set! (construct.next c) ((@ (vec i32)) (vec-new c-who 4)))))
+    (set! (construct.ways c) (vec-of c-who i32))
+    (set! (construct.next c) (vec-of c-who i32))))
 
 (func (case! [k i32])
   (vec-push-i32! (sure (construct.next (con-top))) k))
@@ -2143,7 +2149,7 @@
         [sampled 0]
         [got 0])
     (set! more 0)
-    (set! others ((@ (vec i32)) (vec-new c-who 4)))
+    (set! others (vec-of c-who i32))
     (cond
       ;; how large it is, and how many layers, levels and samples
       [(str=? field "textureDimensions")
@@ -2302,20 +2308,20 @@
 (var depth-given i32 0)                 ; a pixel's depth is written
 
 (func (begin!)
-  (set! caps ((@ (vec i32)) (vec-new c-who 4)))
-  (set! decos ((@ (vec i32)) (vec-new c-who 4)))
-  (set! globals ((@ (vec i32)) (vec-new c-who 4)))
-  (set! code ((@ (vec i32)) (vec-new c-who 4)))
-  (set! types ((@ (vec i32)) (vec-new c-who 20)))
-  (set! lists ((@ (vec i32)) (vec-new c-who 16)))
-  (set! numbers ((@ (vec i32)) (vec-new c-who 12)))
-  (set! vectors ((@ (vec i32)) (vec-new c-who 28)))
-  (set! fn-ids ((@ (vec i32)) (vec-new c-who 4)))
-  (set! memory-ids ((@ (vec i32)) (vec-new c-who 4)))
-  (set! sampler-ids ((@ (vec i32)) (vec-new c-who 4)))
-  (set! inputs ((@ (vec i32)) (vec-new c-who 4)))
-  (set! face-first ((@ (vec i32)) (vec-new c-who 4)))
-  (set! face-second ((@ (vec i32)) (vec-new c-who 4)))
+  (set! caps (vec-of c-who i32))
+  (set! decos (vec-of c-who i32))
+  (set! globals (vec-of c-who i32))
+  (set! code (vec-of c-who i32))
+  (set! types (vec-of c-who spirv-type))
+  (set! lists (vec-of c-who spirv-list))
+  (set! numbers (vec-of c-who spirv-number))
+  (set! vectors (vec-of c-who spirv-vector))
+  (set! fn-ids (vec-of c-who i32))
+  (set! memory-ids (vec-of c-who i32))
+  (set! sampler-ids (vec-of c-who i32))
+  (set! inputs (vec-of c-who i32))
+  (set! face-first (vec-of c-who i32))
+  (set! face-second (vec-of c-who i32))
   (set! depth-given 0)
   (set! ids 1)
   (ask! 1))
@@ -2329,9 +2335,9 @@
     id))
 
 (func (stage-begin!)
-  (set! fvars ((@ (vec i32)) (vec-new c-who 4)))
-  (set! body ((@ (vec i32)) (vec-new c-who 4)))
-  (set! cons ((@ (vec construct)) (vec-new c-who (size-of construct))))
+  (set! fvars (vec-of c-who i32))
+  (set! body (vec-of c-who i32))
+  (set! cons (vec-of c-who construct))
   (set! go-id 0)
   (set! open 1))
 
@@ -2527,7 +2533,7 @@
 (func (entry! [to (@ (vec i32))] [model i32] [id i32] [name (@ str)]
               [face (@ (vec i32))]
               [of i32])
-  (let ([own ((@ (vec i32)) (vec-new c-who 4))])
+  (let ([own (vec-of c-who i32)])
     (put-all own face)
     (for (k 0 (/ (vec-count (sure inputs)) 3))
       (let ([(flags type) (own-of ((@ str) (vec-i32 (sure inputs) (* k 3))))])
@@ -2549,7 +2555,7 @@
         [all ((@ (vec u8)) all)])
     (let ([first 0]
           [second 0]
-          [module ((@ (vec i32)) (vec-new c-who 4))])
+          [module (vec-of c-who i32)])
       (if in-second
           (begin
             (set! first (vertex-stage!))

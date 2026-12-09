@@ -78,7 +78,7 @@
 ;; each name, so that two are the same if they are one address.
 (func (expn-ident [e (@ expn)] [atom i32]) -> (@ form-id)
   (when (= (expn.idents e) none)
-    (set! (expn.idents e) ((@ (map i32)) (map-new c-who))))
+    (set! (expn.idents e) (map-of c-who i32)))
   (let ([id (map-get (sure (expn.idents e)) atom 0)])
     (when (= id 0)
       (set! id (i32 (form-ident (sure c-forms) atom (i32 e))))
@@ -232,7 +232,7 @@
   (let ([part (form-car p)]
         [rest (form-cdr (form-cdr p))]
         [n (- (form-length form) (form-length rest))]
-        [vars ((@ (vec i32)) (vec-new c-who 4))])
+        [vars (vec-of c-who i32)])
     (unless (and (form-list? form) (>= n 0)) (return (no-fit)))
     (pattern-vars! part vars)
     ;; a row of what each variable took, one row after another
@@ -434,7 +434,7 @@
 (func (instantiate-each [t (@? form)] [binds (@? bound)] [e (@ expn)]
                         [first (@? form)] [last (@? form)])
   -> ((@? form) (@? form))
-  (let ([vars ((@ (vec i32)) (vec-new c-who 4))])
+  (let ([vars (vec-of c-who i32)])
     (many-vars! t binds vars)
     (let ([count (vec-count vars)]
           [own binds])

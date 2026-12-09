@@ -741,7 +741,7 @@
         [count (instr.count jump)]
         [other (i32.load ((@ i32) (+ (instr.other jump)
                                      (shl (- (instr.count jump) 1) 2))))]
-        [chain ((@ (vec i32)) (vec-new c-who 4))]
+        [chain (vec-of c-who i32)]
         [result 0]
         [base 0]
         [at 0]
@@ -1029,7 +1029,7 @@
 (var in-hand (@? str) none)
 
 (func (shades-begin!)
-  (set! had ((@ (vec i32)) (vec-new c-who 4))))
+  (set! had (vec-of c-who i32)))
 
 (func (shader-in-hand) -> (@ str)
   (sure in-hand))
@@ -2379,8 +2379,8 @@
         (set! named-in (mem-alloc c-who (max 4 (shl n 2))))
         (memory.fill ((@ u8) named) 0 (shl n 2))
         (memory.fill ((@ u8) named-in) 0 (shl n 2)))
-      (set! names-set ((@ (vec i32)) (vec-new c-who 4)))
-      (set! parts ((@ (vec i32)) (vec-new c-who 4)))
+      (set! names-set (vec-of c-who i32))
+      (set! parts (vec-of c-who i32))
       (set! part-last 0)
       (does-2 (writer.fn-begin (sure w)) (i32 f) number)
       ;; nothing differs yet, and every cell comes here: but that a
@@ -2694,10 +2694,10 @@
         [done 0])
     (set! w target)
     (set! in-hand name)
-    (set! atomics ((@ (vec i32)) (vec-new c-who 4)))
-    (set! needs ((@ (vec i32)) (vec-new c-who 4)))
-    (set! written-ever ((@ (vec i32)) (vec-new c-who 4)))
-    (set! waiting ((@ (vec i32)) (vec-new c-who 4)))
+    (set! atomics (vec-of c-who i32))
+    (set! needs (vec-of c-who i32))
+    (set! written-ever (vec-of c-who i32))
+    (set! waiting (vec-of c-who i32))
     (set! cell-numbers (if second 0 ways))
     (set! handed (- carried clips))
     (set! in-number number)
@@ -2802,16 +2802,15 @@
     (while late
       (set! late 0)
       (set! done 0)
-      (set! stack ((@ (vec entry)) (vec-new c-who (size-of entry))))
-      (set! around
-            ((@ (vec around-block)) (vec-new c-who (size-of around-block))))
-      (set! fns ((@ (vec i32)) (vec-new c-who 4)))
-      (set! calls ((@ (vec i32)) (vec-new c-who 4)))
-      (set! callers ((@ (vec i32)) (vec-new c-who 4)))
-      (set! memories ((@ (vec gone-to)) (vec-new c-who (size-of gone-to))))
-      (set! touches ((@ (vec i32)) (vec-new c-who 4)))
-      (set! uses ((@ (vec i32)) (vec-new c-who 4)))
-      (set! given ((@ (vec i32)) (vec-new c-who 4)))
+      (set! stack (vec-of c-who entry))
+      (set! around (vec-of c-who around-block))
+      (set! fns (vec-of c-who i32))
+      (set! calls (vec-of c-who i32))
+      (set! callers (vec-of c-who i32))
+      (set! memories (vec-of c-who gone-to))
+      (set! touches (vec-of c-who i32))
+      (set! uses (vec-of c-who i32))
+      (set! given (vec-of c-who i32))
       (set! waits 0)
       (set! stale 0)
       (set! calling -1)

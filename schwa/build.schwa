@@ -640,7 +640,7 @@
   (when (or (= (shader-count) 0) (= target none)) (return none))
   (let ([all (text-of c-who)])
     (shades-begin!)
-    (set! spans ((@ (vec i32)) (vec-new c-who 4)))
+    (set! spans (vec-of c-who i32))
     (for (k 0 (shader-count))
       (let ([(lib-number name first second) (shader-at k)]
             [lib ((@? lib) lib-number)]
@@ -1583,7 +1583,7 @@
           [family (lib-ref c-lib (form-atom (form-car head)))]
           [s (sum-new!)]
           ;; every kind's numbers, in a row
-          [all ((@ (vec i32)) (vec-new c-who 4))])
+          [all (vec-of c-who i32)])
       (unless (and (is? layout-def family)
                    (not (layout-promised? (sure-is layout-def family)))
                    (= (layout-def.takes (sure-is layout-def family)) 0))
@@ -1852,7 +1852,7 @@
   ;; mean
   (let ([r rules])
     (while r
-      (let ([vars ((@ (vec i32)) (vec-new c-who 4))])
+      (let ([vars (vec-of c-who i32)])
         (pattern-vars! (form-cdr (form-car (form-car r))) vars)
         (for (i 0 (vec-count vars))
           (for (k 0 i)
@@ -2112,7 +2112,7 @@
       (set! names (form-cdr (form-cdr spec))))
     (let ([from (load-library! name line)]
           [table (if (= kind w-internals) (lib.defs from) (lib.exports from))]
-          [listed ((@ (vec i32)) (vec-new c-who 4))])
+          [listed (vec-of c-who i32)])
       (when (lib.module from)
         (fail-at c-path line
                  (string-of (str (lib-label from)) " is a module's top "
@@ -2342,7 +2342,7 @@
 ;; function whose static-assert doesn't hold says of itself that it is
 ;; for another kind of module, and is left. Returns how many it tried.
 (func (check-rest!) -> i32
-  (let ([rest ((@ (vec i32)) (vec-new c-who 4))])
+  (let ([rest (vec-of c-who i32)])
     (for (k 0 (vec-count (sure c-libs)))
       (let ([defs (lib.defs ((@ lib) (vec-i32 (sure c-libs) k)))]
             [i (map-next defs 0)])

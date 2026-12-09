@@ -29,14 +29,14 @@
 ;;; kept across a push. Reaching past the end is a trap.
 ;;;
 ;;; A vector keeps its element's size with it, so what grows one and
-;;; finds an element is compiled once, for every type. Code that keeps
-;;; a vector's address as a number says the size itself: (vec-new who
-;;; size), (vec-init! v who size).
+;;; finds an element is compiled once, for every type. vec-begin! of a
+;;; field copies the field's place, as an inline call copies what is no
+;;; variable; (vec-init! v who (size-of T)) is the same with no copy.
 
 (library (ggg vec)
   (layer 0)
   (import (ggg heap))
-  (export vec vec-bytes vec-init! vec-new vec-drop! vec-free!
+  (export vec vec-bytes vec-init! vec-drop! vec-free!
           vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
           vec-end vec-added! vec-clear! vec-shorten!
           vec-i32 vec-push-i32! vec-push-byte!
@@ -63,8 +63,8 @@
   (set! (vec.who v) who))
 
 ;; Returns a new vector of elements of `size` bytes: its address, which
-;; says nothing of what it holds.
-(func (vec-new [who (@? arena)] [size i32]) -> i32
+;; vec-of gives the type of what it holds.
+(func (vec-made [who (@? arena)] [size i32]) -> i32
   (let ([v (mem-alloc who (size-of vec))])
     (vec-init! ((@ (vec u8)) v) who size)
     v))
@@ -78,10 +78,7 @@
 ;; (vec-of who type) is a new vector of a type, empty, in memory that
 ;; `who` gives: its place, an (@ (vec type)).
 (macro (vec-of who type)
-  (let ([giver (@? arena) who]
-        [v (mem-new giver (vec type))])
-    (vec-begin! v giver)
-    v))
+  ((@ (vec type)) (vec-made who (size-of type))))
 
 ;; Gives back the vector's elements: it is empty, and can be used again.
 (func (vec-drop! [v (@ (vec T))])
@@ -91,7 +88,7 @@
   (set! (vec.count v) 0)
   (set! (vec.room v) 0))
 
-;; Gives back a vector that vec-new made, or vec-of.
+;; Gives back a vector that vec-of made.
 (func (vec-free! [v (@ (vec T))])
   (any T)
   (vec-drop! v)

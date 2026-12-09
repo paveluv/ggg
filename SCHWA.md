@@ -302,9 +302,12 @@ shot))`, and what comes out of it is a place of that:
 (vec-count v) (vec-pop! v) (vec-shorten! v n) (vec-free! v)
 ```
 
-Of a vector whose address is kept as a number the size is said:
-`(vec-new who 12)`, `(vec-init! v who 12)`. `(vec-i32 v i)` and
-`(vec-push-i32! v x)` are of whole numbers.
+A vector, a map or a text is made as a place that says what it
+holds, by `vec-of`, `map-of` or `text-of`: no maker gives a number.
+`vec-begin!` of a field copies the field's place, as an inline call
+copies what is no variable; `(vec-init! (game.shots g) who (size-of
+shot))` is the same with no copy. `(vec-i32 v i)` and `(vec-push-i32!
+v x)` are of whole numbers.
 
 A map says what its values are, numbers or places, four bytes each:
 
@@ -319,8 +322,8 @@ A map says what its values are, numbers or places, four bytes each:
 ```
 
 A `(map i32)` has `(map-get m key default)` and `(map-put! m key
-value)` too. A text is a `(vec
-u8)`, and an `atoms` has a layout of that name.
+value)` too. A text is a `(vec u8)`, `(text-of who)`, and an `atoms`
+has a layout of that name.
 
 **Places.** An address may say what is there. `(@ shot)` is the type
 of a place of a `shot`, a layout's record; `(@ f32)` of a float, or of
@@ -1087,7 +1090,8 @@ GPU. Each trick below says whether it was measured.
   one. Any other operand, `(+ x 1)` or a global, is worked out into a
   variable of the call's, as it was: against a macro whose body names
   it once that is four bytes and a variable, and a block where one
-  instruction is wanted.
+  instruction is wanted: `text-of` was such a call, of the compiler's
+  arena, 7 bytes at each use, until it was made a macro.
 - **A new name for a variable in a `let` costs nothing**, `(let ([b
   a]) ...)`, while neither is set: `b` borrows `a` as a parameter
   does. Where either is set, anywhere in the let, `b` has a variable
