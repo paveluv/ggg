@@ -5,12 +5,13 @@
 
 (library (tests compile lib small)
   (layer 0)
+  (strict)
   (export clamp-to squared twice-of first-byte limit-of room-left bump!
           half? give-up-if never-back bumps-so-far))
 
 ;; the library's own
 (const limit 10)
-(buffer room 16)
+(buffer room u8 16)
 (const room-end (+ room 16))
 (var bumps i32 0)
 
@@ -26,7 +27,7 @@
 (func inline (twice-of [x i32]) -> i32
   (+ (squared x) (squared (+ x 0))))
 
-(func inline (first-byte [p i32]) -> i32
+(func inline (first-byte [p (@ u8)]) -> i32
   (i32.load8_u p))
 
 (func inline (limit-of) -> i32
@@ -35,7 +36,7 @@
 ;; a constant that waits for memory, which an importer's call is the
 ;; first to name
 (func inline (room-left [at i32]) -> i32
-  (- room-end at))
+  (- (i32 room-end) at))
 
 (func inline (bump! [by i32])
   (when (= by 0) (return))

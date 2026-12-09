@@ -3,4 +3,5 @@
 
 (library (tests fixtures circle)
   (layer 100)
+  (strict)
   (import (tests fixtures circle back)))

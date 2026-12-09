@@ -3,13 +3,14 @@
 ;;; argument names, and returns how many it was given (./build test).
 
 (module (tests args)
+  (strict)
   (import (ggg heap) (ggg base) (ggg text) (ggg file) (ggg program)))
 
 (impl (main) -> i32
-  (let ([out (text-new 0)])
+  (let ([out (text-of none)])
     (for (i 1 (arg-count))
-      (text-str! out (arg 0 i))
+      (text-str! out (arg none i))
       (text-byte! out 10))
-    (unless (file-save (arg 0 0) (text->str 0 out))
+    (unless (file-save (arg none 0) (text->str none out))
       (return -1))
     (arg-count)))

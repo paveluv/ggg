@@ -5,7 +5,8 @@
 ;;; compiler that Chez runs does. The macros here have other names than
 ;;; schwa's own, which the compiler in schwa doesn't have yet.
 
-(module (tests compile macros))
+(module (tests compile macros)
+  (strict))
 
 ;; one rule
 (macro (only-if test body ...)
@@ -27,7 +28,7 @@
           [(= x 0) 0]
           [otherwise 1]))
 
-(func (clip! [p i32])
+(func (clip! [p (@ i32)])
   (only-if (< (i32.load p) 0)
     (i32.store p 0))
   (if-not (<= (i32.load p) 100)
@@ -108,17 +109,17 @@
 (macro (kilo n) (* n 1024))
 
 (const big (kilo 64))
-(buffer room (kilo 2))
+(buffer room u8 (kilo 2))
 
 (func (room-end) -> i32
-  (+ room (kilo 2) big))
+  (+ (i32 room) (kilo 2) big))
 
 ;; macros among the definitions: a use is the definitions that its
 ;; template writes, with names joined from parts
 (layout spot [x i32] [y i32] [seen u8])
 
 (macro (readers of field ...)
-  (func (<of>-<field> [p i32]) -> i32
+  (func (<of>-<field> [p (@ of)]) -> i32
     (<of>.<field> p))
   ...)
 
@@ -136,21 +137,21 @@
 (slot 3)
 
 (func (answers) -> i32
-  (+ answer (i32.load answer-name) slot-3))
+  (+ answer (str.length answer-name) slot-3))
 
 ;; a string joined for each part taken, and data of them
 (macro (keyed name [key value] ...)
-  (data <name>-keys i32 "<key>" ...)
+  (data <name>-keys (@ str) "<key>" ...)
   (data <name>-values i32 value ...)
   (const <name>-bytes (size-of <name>-values)))
 
 (keyed colour [red 1] [green 2] [blue 3])
 
-(func (colour-key [i i32]) -> i32
-  (i32.load (+ colour-keys (* i 4))))
+(func (colour-key [i i32]) -> (@ str)
+  (^ (+ colour-keys i)))
 
 (func (colour-value [i i32]) -> i32
-  (+ (i32.load (+ colour-values (* i 4))) colour-bytes))
+  (+ (i32.load (+ colour-values i)) colour-bytes))
 
 ;; a macro that defines a macro
 (macro (define-times name n)
@@ -166,9 +167,9 @@
 (macro (first-word p) (i32.load p))
 (macro (the x) x)
 
-(func (move! [p i32] [by i32]) -> i32
+(func (move! [p (@ spot)] [by i32]) -> i32
   (set! (spot-x-of p) (+ (spot-x-of p) by))
-  (set! (first-word (+ p 8)) 1)
+  (set! (first-word ((@ i32) (+ (i32 p) 8))) 1)
   (set! (the by) (* by 2))
   by)
 

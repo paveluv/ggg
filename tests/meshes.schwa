@@ -9,6 +9,7 @@
 ;;; what came of each, by the host's log, where tests/programs.sh looks.
 
 (module (tests meshes)
+  (strict)
   (import (ggg base) (ggg host) (ggg gpu) (ggg shader) (ggg gfx)
           (ggg shell)))
 
@@ -68,7 +69,7 @@
 
 ;;; ---------------------------------------------------------------- the app
 
-(buffer room 96)
+(buffer room i32 24)
 (var canvas i32 0)
 (var marked i32 0)
 (var counted i32 0)
@@ -76,8 +77,8 @@
 (var frames i32 0)
 
 (func (floats! [at i32] [a f32] [b f32])
-  (f32.store (+ room at) a)
-  (f32.store (+ room at 4) b))
+  (f32.store ((@ f32) (+ (i32 room) at)) a)
+  (f32.store ((@ f32) (+ (i32 room) at 4)) b))
 
 (impl (app-draw [w f32] [h f32])
   ;; some frames in, the host knows how long one took to make
@@ -97,38 +98,38 @@
       (floats! 8 0.0 -1.0)
       (floats! 16 -1.0 1.0)
       (floats! 24 0.0 1.0)
-      (gpu-write square 0 room 8)
+      (gpu-write-of square i32 room 8)
       (gpu-bind points square)
       (i32.store room 0)
+      (i32.store (+ room 1) 1)
+      (i32.store (+ room 2) 2)
+      (i32.store (+ room 3) 2)
       (i32.store (+ room 4) 1)
-      (i32.store (+ room 8) 2)
-      (i32.store (+ room 12) 2)
-      (i32.store (+ room 16) 1)
-      (i32.store (+ room 20) 3)
-      (gpu-write numbers 0 room 6)
+      (i32.store (+ room 5) 3)
+      (gpu-write-of numbers i32 room 6)
       ;; a triangle over everything
       (floats! 0 -1.0 -1.0)
       (floats! 8 3.0 -1.0)
       (floats! 16 -1.0 3.0)
-      (gpu-write corners 0 room 6)
+      (gpu-write-of corners i32 room 6)
       (gpu-bind-to "corners" corners)
       ;; two things: green where it is, and white
       (floats! 0 0.0 0.0)
-      (i32.store (+ room 8) #xff00ff00)
+      (i32.store (+ room 2) #xff00ff00)
       (floats! 12 0.0 0.0)
-      (i32.store (+ room 20) #xffffffff)
-      (gpu-write things 0 room 6)
+      (i32.store (+ room 5) #xffffffff)
+      (gpu-write-of things i32 room 6)
       (gpu-bind-to "things" things)
       ;; what a buffer says to draw: three corners, one thing, from the
       ;; first corner, the second thing; and three groups to run
       (i32.store room 3)
-      (i32.store (+ room 4) 1)
-      (i32.store (+ room 8) 0)
-      (i32.store (+ room 12) 1)
-      (i32.store (+ room 16) 2)
-      (i32.store (+ room 20) 1)
-      (i32.store (+ room 24) 1)
-      (gpu-write counts 0 room 7)
+      (i32.store (+ room 1) 1)
+      (i32.store (+ room 2) 0)
+      (i32.store (+ room 3) 1)
+      (i32.store (+ room 4) 2)
+      (i32.store (+ room 5) 1)
+      (i32.store (+ room 6) 1)
+      (gpu-write-of counts i32 room 7)
       (gpu-pass canvas stencil #xff000000)
       (gpu-pass-stencil 1)
       (gpu-pass-draw-by squares numbers 0 6 1)
@@ -150,15 +151,15 @@
       (gpu-read counted 0 1)
       (set! picture (gpu-image "tests/fixtures/four.png")))))
 
-(func (say-words [what i32] [from i32] [at i32] [n i32])
+(func (say-words [what (@ str)] [from (@ i32)] [at i32] [n i32])
   (sb-begin)
   (sb-str what)
   (for (i 0 n)
     (sb-str " ")
-    (sb-int (i32.load (+ from (shl (+ at i) 2)))))
+    (sb-int (^ (+ from (+ at i)))))
   (host-log (sb-end)))
 
-(impl (app-read [id i32] [at i32] [from i32] [words i32])
+(impl (app-read [id i32] [at i32] [from (@ i32)] [words i32])
   (cond
     ;; a texel of each quarter of what was drawn on
     [(= id canvas)
@@ -166,14 +167,13 @@
      (sb-str "drawn")
      (for (k 0 4)
        (sb-str " ")
-       (sb-int (i32.load (+ from (shl (+ (if (bit-and k 1) 6 1)
-                                         (* 8 (if (bit-and k 2) 6 1)))
-                                      2)))))
+       (sb-int (^ (+ from (+ (if (bit-and k 1) 6 1)
+                             (* 8 (if (bit-and k 2) 6 1)))))))
      (host-log (sb-end))]
     [(= id marked)
      (let ([sum 0])
        (for (i 0 words)
-         (set! sum (+ sum (i32.load (+ from (shl i 2))))))
+         (set! sum (+ sum (^ (+ from i)))))
        (host-log (string-of "marked " (int sum))))]
     [(= id counted) (say-words "counted" from 0 1)]
     ;; an image's size, and then its first texel

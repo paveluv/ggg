@@ -5,6 +5,7 @@
 ;;; the shell's.
 
 (module (tests back)
+  (strict)
   (import (ggg base) (ggg host) (ggg gpu) (ggg gfx) (ggg shell)))
 
 (shader-memory marks)
@@ -24,9 +25,9 @@
     (gpu-compute marking 8 8 0.0 0.0 0.0 0.0)
     (gpu-read buffer 8 16)))
 
-(impl (app-read [id i32] [at i32] [from i32] [words i32])
+(impl (app-read [id i32] [at i32] [from (@ i32)] [words i32])
   (let ([sum 0])
     (for (i 0 words)
-      (set! sum (+ sum (i32.load (+ from (shl i 2))))))
+      (set! sum (+ sum (^ (+ from i)))))
     (host-log (string-of "read back " (int (= id buffer)) " " (int at) " "
                          (int words) " " (int sum)))))

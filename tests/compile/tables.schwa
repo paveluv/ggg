@@ -4,7 +4,8 @@
 ;;; that take their function's place. For the compiler in schwa to build
 ;;; as the compiler that Chez runs does.
 
-(module (tests compile tables))
+(module (tests compile tables)
+  (strict))
 
 (signature (binary [a i32] [b i32]) -> i32)
 (signature (thunk))

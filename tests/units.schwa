@@ -9,6 +9,7 @@
 ;;; no library exports a name for a test.
 
 (module (tests units)
+  (strict)
   (import (internals (ggg base))
           (internals (ggg heap))
           (ggg vec)
@@ -21,7 +22,7 @@
           (ggg file)
           (schwa fail)
           (schwa forms)
-          (schwa reader)
+          (internals (schwa reader))
           (schwa instrs)
           (schwa wasm)
           (schwa encode)
@@ -42,8 +43,8 @@
   (frame-reset!)
   (let ([a (frame-alloc 5)]
         [b (frame-alloc 8)])
-    (check (= a frame-arena))
-    (check (= b (+ frame-arena 8)))
+    (check (= a (i32 frame-arena)))
+    (check (= b (+ (i32 frame-arena) 8)))
     (frame-reset!)
     (check (= (frame-alloc 1) a))))
 
@@ -64,11 +65,11 @@
                            (str (labelled 2)) (int (frame-count)))
                 "a b1 c <2>3")))
 
-(func (labelled [n i32]) -> i32
+(func (labelled [n i32]) -> (@ str)
   (string-of "<" (int n) ">"))
 
 (func (frame-count) -> i32
-  (i32.store (frame-alloc 4) 3)
+  (i32.store (frame-new i32) 3)
   3)
 
 ;;; ---------------------------------------------------------------- heap
@@ -106,17 +107,19 @@
     (heap-free a 33)
     (heap-free b 40))
   (let ([p (heap-alloc 20)])
-    (set! (i32.load p) 1234567)
+    (set! (i32.load ((@ i32) p)) 1234567)
     (check (= (heap-resize p 20 24) p))
     (let ([q (heap-resize p 24 100)])
       (check (!= q p))
-      (check (= (i32.load q) 1234567))
+      (check (= (i32.load ((@ i32) q)) 1234567))
       (heap-free q 100)))
   (heap-free 0 16)
   (check (!= (heap-resize 0 0 16) 0)))
 
 ;; Blocks past the classes are whole pages, and free pages side by side
 ;; are one run again.
+(macro (run-at a) ((@ page-run) a))
+
 (test heap-pages
   (let ([a (heap-alloc 100000)]
         [b (heap-alloc 70000)]
@@ -125,26 +128,26 @@
     (check (= b (+ a 131072)))
     (check (= c (+ b 131072)))
     (heap-free b 70000)
-    (check (= (page-runs) b))
-    (check (= (page-run.pages b) 2))
+    (check (= (i32 (page-runs)) b))
+    (check (= (page-run.pages (run-at b)) 2))
     (heap-free a 100000)
-    (check (= (page-runs) a))
-    (check (= (page-run.pages a) 4))
+    (check (= (i32 (page-runs)) a))
+    (check (= (page-run.pages (run-at a)) 4))
     (heap-free c 65537)
-    (check (= (page-run.pages a) 6))
-    (check (= (page-run.next a) 0))
+    (check (= (page-run.pages (run-at a)) 6))
+    (check (= (page-run.next (run-at a)) none))
     ;; four pages come from the run's end
     (let ([d (heap-alloc 200000)])
       (check (= d (+ a 131072)))
-      (check (= (page-run.pages a) 2))
+      (check (= (page-run.pages (run-at a)) 2))
       (check (= (heap-resize d 200000 262144) d))
       (heap-free d 262144)
-      (check (= (page-run.pages a) 6)))))
+      (check (= (page-run.pages (run-at a)) 6)))))
 
 ;; Memory for a type: a place of it, and of the first of several.
 (test memory-for-a-type
   (let ([a (arena-new)]
-        [one (mem-new 0 page-run)]
+        [one (mem-new none page-run)]
         [row (mem-new a page-run 4)]
         [words (mem-new a i32 16)])
     (set! (page-run.pages one) 3)
@@ -156,7 +159,7 @@
     (check (= (+ (page-run.pages one) (page-run.pages (+ row 3))
                  (i32.load (+ words 15)))
               15))
-    (mem-free 0 one (size-of page-run))
+    (mem-free none (i32 one) (size-of page-run))
     (arena-free! a)))
 
 (test arenas
@@ -167,8 +170,8 @@
     (check (= q (+ p 16)))
     ;; more than a chunk holds gets a chunk of its own
     (let ([big (arena-alloc a 100000)])
-      (set! (i32.load (+ big 99996)) 7)
-      (check (= (i32.load (+ big 99996)) 7)))
+      (set! (i32.load ((@ i32) (+ big 99996))) 7)
+      (check (= (i32.load ((@ i32) (+ big 99996))) 7)))
     ;; the first chunk is the first to come back
     (arena-reset! a)
     (check (= (arena-alloc a 10) p))
@@ -179,7 +182,7 @@
 (layout test-pair [a i32] [b f32])
 
 (test vectors
-  (let ([v (vec-new 0 (size-of test-pair))])
+  (let ([v (vec-of none test-pair)])
     (check (= (vec-count v) 0))
     (for (i 0 100)
       (let ([e (vec-push! v)])
@@ -193,7 +196,7 @@
     (check (= (vec-count v) 99))
     (vec-free! v))
   ;; whole numbers, set through vec-i32 too
-  (let ([v (vec-new 0 4)])
+  (let ([v (vec-of none i32)])
     (for (i 0 20)
       (vec-push-i32! v (* i i)))
     (check (= (vec-i32 v 19) 361))
@@ -207,7 +210,7 @@
     (vec-free! v))
   ;; bytes, in an arena
   (let ([a (arena-new)]
-        [v (vec-new a 1)])
+        [v (vec-of a u8)])
     (vec-append! v (str-bytes "hello, ") 7)
     (vec-append! v (str-bytes "world") 5)
     (vec-push-byte! v #\!)
@@ -216,7 +219,7 @@
     (arena-free! a)))
 
 (test maps
-  (let ([m (map-new 0)])
+  (let ([m (map-of none i32)])
     (check (= (map-count m) 0))
     (check (= (map-get m 5 -1) -1))
     (for (i 0 1000)
@@ -258,7 +261,7 @@
     (map-free! m)))
 
 (test atom-tables
-  (let ([t (atoms-new 0)]
+  (let ([t (atoms-new none)]
         [a (atom! t (str-span "alpha"))]
         [b (atom! t (str-span "beta"))])
     (check (= a 0))
@@ -278,26 +281,27 @@
     (atoms-free! t)))
 
 (test strings-made
-  (let ([s (str-make 0 (str-bytes "copied") 6)])
+  (let ([s (str-make none (str-bytes "copied") 6)])
     (check (str=? s "copied"))
     (check (= (bytes-hash (str-bytes s) 6) (bytes-hash (str-bytes "copied") 6)))
     (check (!= (bytes-hash (str-bytes s) 6) (bytes-hash (str-bytes s) 5)))
-    (heap-free s 10)))
+    (heap-free (i32 s) 10)))
 
 ;;; ---------------------------------------------------------------- files
 
 (test files
   (check (= (file-size "tests/no-such-file") -1))
-  (check (= (file-string 0 "tests/no-such-file") 0))
+  (check (= (file-string none "tests/no-such-file") none))
   (check (file-save "out/units-file.txt" "one line\n"))
   (check (= (file-size "out/units-file.txt") 9))
-  (let ([s (file-string 0 "out/units-file.txt")])
-    (check (!= s 0))
-    (check (str=? s "one line\n"))
-    (heap-free s (+ (str-len s) 4)))
+  (let ([read (file-string none "out/units-file.txt")])
+    (check (!= read none))
+    (let ([s (sure read)])
+      (check (str=? s "one line\n"))
+      (heap-free (i32 s) (+ (str-len s) 4))))
   ;; this file begins with its own name
   (let ([a (arena-new)]
-        [s (file-string a "tests/units.schwa")])
+        [s (sure (file-string a "tests/units.schwa"))])
     (check (>u (str-len s) 1000))
     (check (str-is? ";;; tests/units.schwa" (str-bytes s) 21))
     (arena-free! a)))
@@ -381,7 +385,7 @@
   (check (= thunks-run 2))
   (check (= (scale (function scale halve) 3.0) 1.5))
   ;; values kept in memory, as any number is
-  (let ([ops (vec-new 0 4)])
+  (let ([ops (vec-of none i32)])
     (vec-push-i32! ops (function binary-op op-add))
     (vec-push-i32! ops (function binary-op op-mul))
     (check (= (binary-op (vec-i32 ops 0) 6 7) 13))
@@ -403,7 +407,7 @@
   (drop (binary-op (function scale halve) 1 2)))
 
 (test-trap past-a-vectors-end
-  (let ([v (vec-new 0 4)])
+  (let ([v (vec-of none i32)])
     (vec-push-i32! v 1)
     (drop (vec-at v 1))))
 
@@ -454,7 +458,7 @@
     (check (and (= q 2) (= r 1)))
     ;; set to a global and a place in memory
     (frame-reset!)
-    (let ([p (frame-alloc 8)])
+    (let ([p (frame-new i32 2)])
       (set! (values pair-first (i32.load p)) (div-rem 29 6))
       (check (= pair-first 4))
       (check (= (i32.load p) 5)))
@@ -914,15 +918,15 @@
 
 ;; Returns the sum of the n floats at p, four at a time, and then what
 ;; is left of them one at a time.
-(func (sum-floats [p i32] [n i32]) -> f32
+(func (sum-floats [p (@ f32)] [n i32]) -> f32
   (let ([sums (f32x4.splat 0.0)]
         [i 0])
     (while (<= (+ i 4) n)
-      (set! sums (f32x4.add sums (v128.load (+ p (shl i 2)))))
+      (set! sums (f32x4.add sums (v128.load ((@ v128) (i32 (+ p i))))))
       (inc! i 4))
     (let ([sum (lanes-sum sums)])
       (while (< i n)
-        (inc! sum (f32.load (+ p (shl i 2))))
+        (inc! sum (f32.load (+ p i)))
         (inc! i))
       sum)))
 
@@ -937,15 +941,16 @@
 
 (test vector-lanes
   (frame-reset!)
-  (let ([p (frame-alloc 64)]
+  (let ([p (frame-new v128 4)]
+        [floats ((@ f32) (i32 p))]
         [a (v128.const f32x4 1.0 2.0 3.0 4.0)]
         [b (f32x4.splat 10.0)]
         [c (f32x4.mul a b)]
-        [none v128])
+        [nothing v128])
     (check (= (f32x4.extract_lane 0 c) 10.0))
     (check (= (f32x4.extract_lane 3 c) 40.0))
     (check (= (lanes-sum c) 100.0))
-    (check (not (v128.any_true none)))
+    (check (not (v128.any_true nothing)))
     (set! c (f32x4.replace_lane 1 c -5.0))
     (check (= (f32x4.extract_lane 1 c) -5.0))
     ;; a vector written out, in each shape, and read in another
@@ -981,17 +986,17 @@
       (check (= (f32x4.extract_lane 3 back) 1.0)))
     ;; in memory
     (v128.store p a)
-    (check (= (f32.load offset=8 p) 3.0))
+    (check (= (f32.load offset=8 floats) 3.0))
     (set! (v128.load offset=16 p) b)
-    (check (= (f32.load offset=28 p) 10.0))
+    (check (= (f32.load offset=28 floats) 10.0))
     (check (= (lanes-sum (v128.load p)) 10.0))
-    (check (= (lanes-sum (v128.load32_splat offset=4 p)) 8.0))
-    (check (= (lanes-sum (v128.load32_zero offset=12 p)) 4.0))
+    (check (= (lanes-sum (v128.load32_splat offset=4 floats)) 8.0))
+    (check (= (lanes-sum (v128.load32_zero offset=12 floats)) 4.0))
     ;; one lane read from memory, and one written to it
-    (set! c (v128.load32_lane offset=8 0 p c))
+    (set! c (v128.load32_lane offset=8 0 floats c))
     (check (= (f32x4.extract_lane 0 c) 3.0))
-    (v128.store32_lane offset=32 3 p a)
-    (check (= (f32.load offset=32 p) 4.0))
+    (v128.store32_lane offset=32 3 floats a)
+    (check (= (f32.load offset=32 floats) 4.0))
     ;; through an if, a select, a function and a layout's fields
     (check (= (lanes-sum (one-of-two 1 a b)) 10.0))
     (check (= (lanes-sum (one-of-two 0 a b)) 40.0))
@@ -999,7 +1004,7 @@
     (let ([(minus sum) (negated-and-sum a)])
       (check (= sum 10.0))
       (check (= (lanes-sum minus) -10.0)))
-    (let ([dots (frame-alloc (size-of four-dots))])
+    (let ([dots (frame-new four-dots)])
       (check (= (size-of four-dots) 48))
       (set! (four-dots.x dots) a)
       (set! (four-dots.y dots) (f32x4.neg a))
@@ -1013,9 +1018,9 @@
     ;; a relaxed one: a times b, and c
     (check (= (lanes-sum (f32x4.relaxed_madd a b a)) 110.0))
     ;; many floats summed, four at a time
-    (let ([q (frame-alloc 40)])
+    (let ([q (frame-new f32 10)])
       (for (i 0 10)
-        (f32.store (+ q (shl i 2)) (f32 (+ i 1))))
+        (f32.store (+ q i) (f32 (+ i 1))))
       (check (= (sum-floats q 10) 55.0))
       (check (= (sum-floats q 3) 6.0)))))
 
@@ -1076,7 +1081,7 @@
               #x3f800000))
     ;; a v128 has the lanes of the vector beside it, or of its place
     (frame-reset!)
-    (let ([p (frame-alloc 16)])
+    (let ([p (frame-new v128)])
       (v128.store p a)
       (check (= (lanes-sum (+ a (v128.load p))) 20.0))
       (let ([kept f32x4 (v128.load p)])
@@ -1086,15 +1091,15 @@
 ;; shared out is done by whoever asks, and a lock is nothing at all.
 (func (add-range [from i32] [to i32] [at i32])
   (for (i from to)
-    (inc! (i32.load at) i)))
+    (inc! (i32.load ((@ i32) at)) i)))
 
 (test work-with-one-thread
   (frame-reset!)
-  (let ([sum (frame-alloc 4)])
+  (let ([sum (frame-new i32)])
     (i32.store sum 0)
     (pool-start! 3)
     (check (= (pool-threads) 0))
-    (parallel-for (function range-body add-range) 0 101 sum)
+    (parallel-for (function range-body add-range) 0 101 (i32 sum))
     (check (= (i32.load sum) 5050))
     (lock! sum)
     (check (= (i32.load sum) 5050))
@@ -1155,7 +1160,7 @@
 ;; Data that is kept aside is in no memory until it is put there, as
 ;; often as that is wanted.
 (data-aside first-values i32 10 20 30 40)
-(buffer put-here 16)
+(buffer put-here i32 4)
 
 (test data-kept-aside
   (check (= (size-of first-values) 16))
@@ -1163,7 +1168,7 @@
   (check (= (i32.load offset=8 put-here) 30))
   (i32.store offset=8 put-here 99)
   ;; the last two of them again, over what was changed
-  (memory.init first-values (+ put-here 8) 8 8)
+  (memory.init first-values (+ put-here 2) 8 8)
   (check (= (i32.load offset=8 put-here) 30))
   (check (= (i32.load offset=12 put-here) 40)))
 
@@ -1178,14 +1183,14 @@
 (memory scratch 1 3)
 (memory far i64 1 2)
 (data-aside tens i32 10 20 30 40)
-(buffer near 16)
+(buffer near i32 4)
 
 (test other-memories
   ;; a place in one is no place of the other's
   (i32.store scratch 64 77)
   (check (= (i32.load scratch 64) 77))
   (check (= (i32.load8_u scratch offset=1 64) 0))
-  (check (!= (i32.load 64) 77))
+  (check (!= (i32.load ((@ i32) 64)) 77))
   ;; a load of one is a place, and the atomics and the vectors go there
   (set! (i32.load scratch offset=4 64) 9)
   (check (= (i32.atomic.rmw.add scratch offset=4 64 1) 9))
@@ -1205,10 +1210,10 @@
   (check (= (i32.load8_u scratch 100008) 0))
   ;; from one memory to another: 0 is the module's own
   (i32.store offset=8 near 1234)
-  (memory.copy scratch 0 2000 near 16)
+  (memory.copy scratch 0 2000 (i32 near) 16)
   (check (= (i32.load scratch 2008) 1234))
   (i32.store scratch 2008 4321)
-  (memory.copy 0 scratch near 2000 16)
+  (memory.copy 0 scratch (i32 near) 2000 16)
   (check (= (i32.load offset=8 near) 4321))
   ;; and data kept aside, put in one
   (memory.init scratch tens 3000 4 8)
@@ -1231,7 +1236,7 @@
     (memory.copy scratch far 4000 at 8)
     (check (= (i32.load scratch 4004) #x11223344))
     (i32.store offset=8 near 4321)
-    (memory.copy far 0 80000 near 16)
+    (memory.copy far 0 80000 (i32 near) 16)
     (check (= (i32.load far 80008) 4321))
     (memory.init far tens 90000 0 16)
     (check (= (i32.load far 90012) 40))))
@@ -1727,8 +1732,8 @@
 ;; its parts each: rows of floats here, and how each is read and set.
 (macro (float-rows count name ...)
   (begin
-    (buffer row-<name>s (* 4 count))
-    (macro (row-<name> i) (f32.load (+ row-<name>s (shl i 2)))))
+    (buffer row-<name>s f32 count)
+    (macro (row-<name> i) (f32.load (+ row-<name>s i))))
   ...)
 
 (float-rows 8 x y)
@@ -1765,7 +1770,7 @@
 (macro (wide? x)
   (if (type-is? x i64) 1 0))
 
-(data three-names i32 "one" "three" "eleven")
+(data three-names (@ str) "one" "three" "eleven")
 
 (test known-as-built
   (let ([n 5] [w (i64 5)] [sum 0] [far (i64 0)])
@@ -1781,11 +1786,10 @@
     (unroll (k 0 4)
       (inc! sum (i32x4.extract_lane k (i32x4 10 20 30 40))))
     (check (= sum 100))
-    ;; data that holds the addresses of strings
+    ;; data that holds strings
     (check (= (size-of three-names) 12))
-    (check (= (i32.load (i32.load offset=4 three-names)) 5))
-    (check (= (i32.load8_u offset=4 (i32.load offset=8 three-names))
-              #\e))))
+    (check (= (str-len (^ (+ three-names 1))) 5))
+    (check (= (str-byte (^ (+ three-names 2)) 0) #\e))))
 
 ;; The libraries' own: a sine and a cosine at once; a number's digits,
 ;; of an i32 and past one; rows of floats; a vector's end, written at.
@@ -1810,7 +1814,7 @@
   (check (str=? (string-of (int 0)) "0"))
   (check (str=? (string-of (int -2147483648)) "-2147483648"))
   (check (str=? (string-of "<" (int 1234567890) ">") "<1234567890>"))
-  (let ([t (text-new 0)])
+  (let ([t (text-of none)])
     (text-int! t 0)
     (text-byte! t 32)
     (text-int! t -9223372036854775808)
@@ -1818,11 +1822,11 @@
     (text-int! t 18446744073709551615)
     (text-byte! t 32)
     (text-int! t 4294967296)
-    (check (str=? (text->str 0 t)
+    (check (str=? (text->str none t)
                   "0 -9223372036854775808 -1 4294967296"))
     (text-clear! t)
     (text-hex! t #x1f0a 4)
-    (check (str=? (text->str 0 t) "1f0a"))
+    (check (str=? (text->str none t) "1f0a"))
     (text-free! t))
   ;; rows: one float of a row, and four
   (for (i 0 8)
@@ -1832,7 +1836,7 @@
   (set! (spot-row-y4 0) (+ (spot-row-y4 0) 1.0))
   (check (= (spot-row-y 3) 7.0))
   ;; a vector written at its end
-  (let ([v (vec-new 0 4)])
+  (let ([v (vec-of none i32)])
     (vec-push-i32! v 5)
     (vec-reserve! v 2)
     (i32.store (vec-end v) 6)
@@ -2027,14 +2031,14 @@
 (const greeting-twice (str+ greeting ", " greeting))
 (const long-text "one line, \
                   carried on")
-(var greeting-kept i32 greeting)
+(var greeting-kept (@ str) greeting)
 
 (test strings-known
   (check (str=? greeting "hello"))
-  (check (= greeting "hello"))
+  (check (= (i32 greeting) (i32 "hello")))
   (check (str=? greeting-twice "hello, hello"))
   (check (str=? long-text "one line, carried on"))
-  (check (i32.eq greeting-kept greeting))
+  (check (= (i32 greeting-kept) (i32 greeting)))
   (check (str=? (str+ "a" "b" "c") "abc"))
   (check (= (str-len greeting-twice) 12))
   ;; a string's bytes and their number, for what takes those
@@ -2047,13 +2051,15 @@
 ;; A load is a place: set! stores where it reads.
 (test load-places
   (frame-reset!)
-  (let ([p (frame-alloc 16)])
+  (let ([p (frame-new i32 4)]
+        [bytes ((@ u8) (i32 p))]
+        [floats ((@ f32) (i32 p))])
     (set! (i32.load p) 77)
-    (set! (i32.load8_u offset=4 p) 300)
-    (set! (f32.load offset=8 p) 1.5)
+    (set! (i32.load8_u offset=4 bytes) 300)
+    (set! (f32.load offset=8 floats) 1.5)
     (check (= (i32.load p) 77))
-    (check (= (i32.load8_u offset=4 p) 44))
-    (check (= (f32.load offset=8 p) 1.5))
+    (check (= (i32.load8_u offset=4 bytes) 44))
+    (check (= (f32.load offset=8 floats) 1.5))
     (inc! (i32.load p) 3)
     (check (= (i32.load p) 80))))
 
@@ -2148,7 +2154,7 @@
   -0.839071529 0.862318872 0.955336489 0.362357754 -0.970958165
   0.753902254 0.964966028)
 
-(macro (f32-at table i) (f32.load (+ table (* 4 i))))
+(macro (f32-at table i) (f32.load (+ table i)))
 
 (test sines
   (for (i 0 angle-count)
@@ -2166,15 +2172,16 @@
 ;; opposite, and one 31 times as far.
 (test sines-by-fours
   (frame-reset!)
-  (let ([p (frame-alloc 16)])
+  (let ([p (frame-new f32 4)]
+        [four ((@ v128) (i32 p))])
     (for (i 0 2000)
       (let ([x (* 0.37 (f32 (- i 1000)))])
         (f32.store p x)
         (f32.store offset=4 p (+ x 0.1))
         (f32.store offset=8 p (- x))
         (f32.store offset=12 p (* 31.0 x))
-        (let ([s (sin4 (v128.load p))]
-              [c (cos4 (v128.load p))])
+        (let ([s (sin4 (v128.load four))]
+              [c (cos4 (v128.load four))])
           (check-near (f32x4.extract_lane 0 s) (sin x) 1e-6)
           (check-near (f32x4.extract_lane 1 s) (sin (+ x 0.1)) 1e-6)
           (check-near (f32x4.extract_lane 2 s) (sin (- x)) 1e-6)
@@ -2258,7 +2265,7 @@
   (check (= (rec.b recs) 0.0))
   (with-translation (100.0 200.0)
     (draw-line 0.0 0.0 1.0 1.0 (rgb #xffffff) 3.0))
-  (let ([r (+ recs (size-of rec))])
+  (let ([r (+ recs 1)])
     (check (= (rec.head r) kind-segment))
     (check (= (rec.x0 r) 200.0))
     (check (= (rec.y1 r) 402.0))
@@ -2267,7 +2274,7 @@
   (set! gfx-scale 1.0))
 
 ;; A gradient's alpha is its colors' own, and a font is noted once.
-(buffer one-font font-bytes)
+(buffer one-font font 1)
 
 (test paints-and-fonts
   (gfx-begin)
@@ -2285,7 +2292,7 @@
 (test extras-that-are-full
   (gfx-begin)
   ;; where the count of a row that began 3 words from the end would be
-  (let ([past (+ extras (* 4 extra-most) 8)])
+  (let ([past ((@ i32) (+ (i32 extras) (* 4 extra-most) 8))])
     (let ([after (i32.load past)])
       (set! extra-top (- extra-most 3))
       (check (= (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000)
@@ -2298,7 +2305,7 @@
                                   (rgb #xffffff) (rgb #xff0000))
                  0))
       (check (= extra-top extra-most))
-      (check (= (i32.load (- past 16)) 1))
+      (check (= (i32.load (- past 4)) 1))
       (check (= (i32.load past) after))))
   (gfx-begin))
 
@@ -2311,7 +2318,7 @@
     (check (= g (shl 1 32)))
     (check (= extra-top 9))
     (check (= (i32.load extras) gradient-linear))
-    (check (= (f32.load offset=16 extras) 8.0))
+    (check (= (f32.load offset=16 ((@ f32) (i32 extras))) 8.0))
     (check (= (i32.load offset=20 extras) 3))
     (check (= (i32.load offset=32 extras) #xffff0000))
     (fill-box 0.0 0.0 4.0 4.0 g)
@@ -2322,7 +2329,7 @@
   (poly-point 5.0 2.0)
   (poly-point 3.0 9.0)
   (poly-fill (rgb #x00ff00))
-  (let ([r (+ recs (size-of rec))])
+  (let ([r (+ recs 1)])
     (check (= (rec.head r) kind-polygon))
     (check (= (rec.x0 r) 1.0))
     (check (= (rec.y1 r) 9.0))
@@ -2349,13 +2356,18 @@
 ;;; The compiler's own, in schwa. That it reads every file of the tree as
 ;;; Chez's reader does is checked apart (tests/programs.sh).
 
-;; Returns the next form, without the line it began on.
-(func (read-one [r i32]) -> i32
+;; Returns the next form as a form, and the line that it began on.
+(func (read-next [r (@ reader)]) -> ((@? form) i32)
   (let ([(form line) (read-form r)])
+    (values ((@? form) form) line)))
+
+;; Returns the next form, without the line it began on.
+(func (read-one [r (@ reader)]) -> (@? form)
+  (let ([(form line) (read-next r)])
     form))
 
 ;; Returns the form at place i of a list.
-(func (form-nth [f i32] [i i32]) -> i32
+(func (form-nth [f (@? form)] [i i32]) -> (@? form)
   (for (k 0 i)
     (set! f (form-cdr f)))
   (form-car f))
@@ -2368,7 +2380,7 @@
             "(alpha 12 -3 #x1f 1.5 \"s\\n\" 'q [b ()])\n  \
              beta ; rest\n #\\a"
             "a test")]
-        [(f line) (read-form r)])
+        [(f line) (read-next r)])
     (check (= line 1))
     (check (= (form-kind f) kind-pair))
     (check (= (form-length f) 8))
@@ -2385,13 +2397,13 @@
     (check (= (form-length (form-nth f 7)) 2))
     (check (= (form-kind (form-nth (form-nth f 7) 1)) kind-nil))
     ;; the next forms, and the lines they begin on
-    (set! (values f line) (read-form r))
+    (set! (values f line) (read-next r))
     (check (= line 2))
     (check (= f (form-symbol-named fs "beta")))
-    (set! (values f line) (read-form r))
+    (set! (values f line) (read-next r))
     (check (= line 3))
     (check (= (form-int-value f) 97))
-    (check (= (read-one r) read-end))
+    (check (= (i32 (read-one r)) read-end))
     (arena-free! a)))
 
 ;; A float is read as the float that Chez reads of the same digits: these
@@ -2455,15 +2467,15 @@
                        "a test")])
     (for (i 0 9)
       (check (= (form-kind (read-one r)) kind-symbol)))
-    (check (= (read-one r) read-end))
+    (check (= (i32 (read-one r)) read-end))
     (arena-free! a)))
 
 ;; Returns the mistake that reading a text's first form makes, and the
 ;; line it is said to be on, or 0 and 0 if it makes none. What was read
 ;; before the mistake is in an arena, and goes with it.
-(func (read-mistake [text i32]) -> (i32 i32)
+(func (read-mistake [text (@ str)]) -> ((@? str) i32)
   (let ([a (arena-new)]
-        [message 0]
+        [message (@? str) none]
         [line 0])
     (try
       (drop (read-form (reader-new (forms-new a (atoms-new a)) text
@@ -2476,7 +2488,7 @@
 
 (macro (check-mistake text line message)
   (let ([(said where) (read-mistake text)])
-    (check (and said (str=? said message)))
+    (check (and said (str=? (sure said) message)))
     (check (= where line))))
 
 (test reader-mistakes
@@ -2489,7 +2501,7 @@
   (check-mistake "99999999999999999999" 1 "a number has too many digits")
   ;; and what reads well makes none
   (let ([(said where) (read-mistake "(a b)")])
-    (check (= said 0))))
+    (check (= said none))))
 
 ;;; ---------------------------------------------------------------- modules
 ;;; A module made as a tree, by hand: one function, exported as "f",
@@ -2497,7 +2509,7 @@
 ;;; the ones that the format says; the engine makes a module of them and
 ;;; runs it; and the bytes are read back into a tree.
 
-(host-func (test-run [at i32] [n i32] [x i32]) -> i32 "test" "run")
+(host-func (test-run [at (@ u8)] [n i32] [x i32]) -> i32 "test" "run")
 
 (data add-one-bytes u8
   #x00 #x61 #x73 #x6d #x01 #x00 #x00 #x00
@@ -2513,11 +2525,11 @@
         [t (vec-push! (wasm-module.types m))]
         [f (vec-push! (wasm-module.funcs m))]
         [e (vec-push! (wasm-module.exports m))]
-        [i32s (arena-alloc a 8)]
+        [i32s ((@ i32) (arena-alloc a 8))]
         [given (instr-new a op-local.get)]
         [one (instr-new a op-i32.const)]
         [sum (instr-new a op-i32.add)]
-        [out (text-new a)])
+        [out (text-of a)])
     (memory.fill t 0 (size-of wasm-type))
     (set! (wasm-type.super t) -1)
     (set! (wasm-type.kind t) #x60)
@@ -2526,7 +2538,7 @@
     (set! (wasm-type.params t) 1)
     (set! (wasm-type.param-types t) i32s)
     (set! (wasm-type.count t) 1)
-    (set! (wasm-type.words t) (+ i32s 4))
+    (set! (wasm-type.words t) (+ i32s 1))
     ;; (i32.add (local.get 0) (i32.const 1)): the sum has its operands
     ;; in it, and they are written before it
     (set! (instr.a one) 1)
@@ -2545,14 +2557,15 @@
     (check (= (test-run (text-start out) (text-size out) 41) 42))
     ;; read back, the operands are a row ahead of the sum
     (let ([back (wasm-decode a (text-start out) (text-size out) "a test")]
-          [code (wasm-func.body (vec-at (wasm-module.funcs back) 0))])
+          [code (sure (wasm-func.body (vec-at (wasm-module.funcs back) 0)))])
       (check (= (vec-count (wasm-module.types back)) 1))
       (check (= (wasm-type.params (vec-at (wasm-module.types back) 0)) 1))
       (check (str=? (wasm-export.name (vec-at (wasm-module.exports back) 0))
                     "f"))
       (check (= (instr.op code) op-local.get))
-      (check (= (instr.a (instr.next code)) 1))
-      (check (= (instr.op (instr.next (instr.next code))) op-i32.add))
+      (let ([one (sure (instr.next code))])
+        (check (= (instr.a one) 1))
+        (check (= (instr.op (sure (instr.next one))) op-i32.add)))
       (check (str=? (instr-name (instr.op code)) "local.get")))
     (arena-free! a)))
 
@@ -2586,7 +2599,7 @@
   (check (= kit-count 2))
   ;; a layout that the part defines and the kit hands on
   (frame-reset!)
-  (let ([p (frame-alloc (size-of kit-point))])
+  (let ([p (frame-new kit-point)])
     (set! (kit-point.x p) 3.0)
     (set! (kit-point.y p) 4.0)
     (check (= (size-of kit-point) 8))
@@ -2623,13 +2636,10 @@
 (buffer dot-row (vec dot-at) 1)
 
 (test vectors-of-types
-  (let ([dots (vec-of 0 dot-at)]
-        [words (vec-of 0 i32)]
-        [places (vec-of 0 (@ dot-at))]
-        ;; to code that is not strict, as this is, a buffer's name is a
-        ;; number: its place is said
-        [dot-row ((@ (vec dot-at)) dot-row)])
-    (vec-begin! dot-row 0)
+  (let ([dots (vec-of none dot-at)]
+        [words (vec-of none i32)]
+        [places (vec-of none (@ dot-at))])
+    (vec-begin! dot-row none)
     (check (= (vec.size dot-row) 12))
     (check (= (vec.size words) 4))
     (check (= (vec.size places) 4))
@@ -2658,9 +2668,9 @@
 ;; A map says what its values are, numbers or places: where a key's
 ;; value is, is a place of that, and (^ p) is then the value.
 (test maps-of-types
-  (let ([dots (map-of 0 (@ dot-at))]
-        [counts (map-of 0 i32)]
-        [d (mem-new 0 dot-at)]
+  (let ([dots (map-of none (@ dot-at))]
+        [counts (map-of none i32)]
+        [d (mem-new none dot-at)]
         [sum 0])
     (set! (dot-at.on d) 9)
     (map-set! dots 7 d)
@@ -2690,40 +2700,41 @@
     (check (not (map-at counts 7)))
     (map-free! dots)
     (map-free! counts)
-    (mem-free 0 d (size-of dot-at))))
+    (mem-free none (i32 d) (size-of dot-at))))
 
 ;;; ---------------------------------------------------------------- places
 
 (layout spot-at [on i32] [x f32] [y f32])       ; twelve bytes
 (layout pair-at [a i32] [b i32])                ; eight
-(buffer spots-here (* 8 (size-of spot-at)))
+(buffer spots-here spot-at 8)
 (alias a-spot (@ spot-at))
 
 (func (spot-of [i i32]) -> (@ spot-at)
-  (+ ((@ spot-at) spots-here) i))
+  (+ spots-here i))
 
 (func (spot-or-none [i i32]) -> (@? spot-at)
-  (if (< i 8) (spot-of i) 0))
+  (if (< i 8) (spot-of i) none))
 
 ;; A place is an address that says what is there: a number moves it by
 ;; so many of those things, and two are so many apart.
 (test places
   (let ([first (spot-of 0)]
         [third (spot-of 2)]
-        [p ((@ pair-at) spots-here)])
-    (check (= (i32 first) spots-here))
-    (check (= (i32 third) (+ spots-here 24)))
-    (check (= (i32 (+ third 1)) (+ spots-here 36)))
-    (check (= (i32 (+ 1 third)) (+ spots-here 36)))
-    (check (= (i32 (- third 2)) spots-here))
+        [here (i32 spots-here)]
+        [p ((@ pair-at) here)])
+    (check (= (i32 first) here))
+    (check (= (i32 third) (+ here 24)))
+    (check (= (i32 (+ third 1)) (+ here 36)))
+    (check (= (i32 (+ 1 third)) (+ here 36)))
+    (check (= (i32 (- third 2)) here))
     (check (= (- third first) 2))
     (check (= (- first third) -2))
-    (check (= (i32 (+ p 3)) (+ spots-here 24)))
+    (check (= (i32 (+ p 3)) (+ here 24)))
     (check (= (- (+ p 3) p) 3))
     ;; by a number that is worked out
     (let ([n 5])
-      (check (= (i32 (+ first n)) (+ spots-here 60)))
-      (check (= (i32 (+ p n)) (+ spots-here 40)))
+      (check (= (i32 (+ first n)) (+ here 60)))
+      (check (= (i32 (+ p n)) (+ here 40)))
       (check (= (- (+ first n) first) 5)))
     (check (< first third))
     (check (>= third first))
@@ -2731,12 +2742,12 @@
     (check (!= first third))
     ;; a field by its place, and a place by a name that its type has
     (set! (spot-at.x third) 2.5)
-    (check (= (f32.load offset=4 (+ spots-here 24)) 2.5))
-    (check (= (spot-at.x (a-spot (+ spots-here 24))) 2.5))
+    (check (= (f32.load offset=4 ((@ f32) (+ here 24))) 2.5))
+    (check (= (spot-at.x (a-spot (+ here 24))) 2.5))
     ;; a place of bytes, of floats, and of a place
-    (check (= (i32 (+ ((@ u8) spots-here) 7)) (+ spots-here 7)))
-    (check (= (i32 (+ ((@ (@ spot-at)) spots-here) 2)) (+ spots-here 8)))
-    (check (= (- (+ ((@ f64) spots-here) 2) ((@ f64) spots-here)) 2))
+    (check (= (i32 (+ ((@ u8) here) 7)) (+ here 7)))
+    (check (= (i32 (+ ((@ (@ spot-at)) here) 2)) (+ here 8)))
+    (check (= (- (+ ((@ f64) here) 2) ((@ f64) here)) 2))
     ;; a place that may be none is a truth
     (check (if (spot-or-none 1) 1 0))
     (check (not (spot-or-none 9)))
@@ -2749,32 +2760,34 @@
   [value i32]
   [next (@? link-at)]                   ; a place of its own layout
   [spot spot-at]                        ; a record in it
-  [name (bytes 6)]
+  [name u8 6]
   [of (@ spot-at)])
 
-;; A field may be a place, and comes out with its type. To code that is
-;; not strict, as this is, a record in a record and a field of bytes
-;; are the addresses that they were: a number added to one adds bytes.
+;; A field may be a place, and comes out with its type. A record in a
+;; record is the place of that record, and a field of several the place
+;; of the first: a number added to one adds so many of what is there.
 (test places-in-fields
-  (let ([a ((@ link-at) spots-here)]
+  (let ([here (i32 spots-here)]
+        [a ((@ link-at) here)]
         [b (+ a 1)])
     (check (= (size-of link-at) 32))
     (set! (link-at.value b) 4)
     (set! (link-at.next a) b)
-    (set! (link-at.next b) 0)
+    (set! (link-at.next b) none)
     (set! (link-at.of a) (spot-of 5))
-    (check (= (link-at.value (link-at.next a)) 4))
+    (check (= (link-at.value (sure (link-at.next a))) 4))
     (check (not (link-at.next b)))
     ;; the place that came out moves by its own things
-    (check (= (i32 (+ (link-at.of a) 1)) (+ spots-here 72)))
+    (check (= (i32 (+ (link-at.of a) 1)) (+ here 72)))
     (check (= (- (link-at.of a) (spot-of 2)) 3))
-    ;; and what is no place moves by bytes, as it did
-    (check (= (+ (link-at.spot a) 4) (+ spots-here 12)))
-    (check (= (+ (link-at.name a) 4) (+ spots-here 24)))
-    (check (= (place-of (link-at.of a)) (+ spots-here 28)))
-    (check (= (place-of (spot-at.y (spot-of 1))) (+ spots-here 20)))
-    (check (= (place-of (i32.load offset=8 (i32 (spot-of 1))))
-              (+ spots-here 20)))))
+    ;; and so do the place of the record within, and of its bytes
+    (check (= (i32 (+ (link-at.spot a) 1)) (+ here 20)))
+    (check (= (i32 (+ (link-at.name a) 4)) (+ here 24)))
+    (check (= (i32 (place-of (link-at.of a))) (+ here 28)))
+    (check (= (i32 (place-of (spot-at.y (spot-of 1)))) (+ here 20)))
+    (check (= (i32 (place-of (i32.load offset=8
+                                       ((@ i32) (i32 (spot-of 1))))))
+              (+ here 20)))))
 
 ;; A place that may be none is made one that can't be by a form that
 ;; tests it and names it. Where the place is a variable the name is
@@ -2857,18 +2870,16 @@
 
 (buffer spots-held spot-at 4)           ; a buffer that says what it holds
 
-;; To code that is not strict, as this is, a buffer's name is the number
-;; that it was, whatever the buffer says it holds: a number added to it
-;; adds bytes. The place that it is said to be moves by spots.
+;; A buffer's name is the place of the first that it holds: a number
+;; added to it adds spots, and its address is a number that is asked for.
 (test places-of-buffers
-  (check (= (+ spots-held 12) (i32 (+ ((@ spot-at) spots-held) 1))))
-  (check (= (i32 (+ ((@ spot-at) spots-held) 4)) (+ spots-held 48)))
-  (set! (spot-at.x (+ spots-held 12)) 4.5)
-  (check (= (spot-at.x (+ ((@ spot-at) spots-held) 1)) 4.5))
-  ;; none is no place, and the number 0 here
-  (check (not none))
+  (check (= (+ (i32 spots-held) 12) (i32 (+ spots-held 1))))
+  (check (= (i32 (+ spots-held 4)) (+ (i32 spots-held) 48)))
+  (set! (spot-at.x (+ spots-held 1)) 4.5)
+  (check (= (spot-at.x ((@ spot-at) (+ (i32 spots-held) 12))) 4.5))
+  ;; none is no place, and the place that 0 is said to be
   (check (= ((@? spot-at) 0) none))
-  (check (!= ((@? spot-at) spots-held) none)))
+  (check (!= ((@? spot-at) (i32 spots-held)) none)))
 
 ;; A layout that is one of several: a base, whose fields its kinds have
 ;; by their own words too; a sum, which says the kinds and the number

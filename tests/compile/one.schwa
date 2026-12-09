@@ -1,7 +1,8 @@
 ;;; tests/compile/one.schwa — the least there is to compile: a module of
 ;;; one function that the host is given.
 
-(module (tests compile one))
+(module (tests compile one)
+  (strict))
 
 (func (answer) -> i32
   42)

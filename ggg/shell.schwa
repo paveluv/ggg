@@ -94,7 +94,7 @@
 ;; Words that the app asked of a buffer of the GPU's have come
 ;; (gpu-read): `words` of them at `from`, in the module's memory until
 ;; the hook returns, which were the buffer's from its word `at` on.
-(hook (app-read [buffer i32] [at i32] [from i32] [words i32]) (nop))
+(hook (app-read [buffer i32] [at i32] [from (@ i32)] [words i32]) (nop))
 
 ;; A shader's run that the app asked to have timed (gpu-time) took so
 ;; many milliseconds on the GPU; -1 where the GPU tells no time.
@@ -138,7 +138,7 @@
 
 ;; A buffer's words are given as a text is: in the room that was asked.
 (func (shell-read [buffer i32] [at i32] [words i32])
-  (app-read buffer at (i32 (str-bytes (sure given-text))) words))
+  (app-read buffer at ((@ i32) (i32 (str-bytes (sure given-text)))) words))
 
 (func (shell-timed [shader i32] [ms f32])
   (app-timed shader ms))

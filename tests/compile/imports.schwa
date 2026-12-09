@@ -4,13 +4,14 @@
 ;;; the compiler in schwa to build as the compiler that Chez runs does.
 
 (module (tests compile imports)
+  (strict)
   (import (tests compile lib kit)
           (only (tests compile lib shapes) spot-grow! shape-name
                 clamp-low! shapes-used)
           (except (tests compile lib more) more-area)
           (internals (tests compile lib more))))
 
-(buffer here (size-of spot))
+(buffer here spot 1)
 
 ;; a third helper: each library's is its own
 (func (helper [n i32]) -> i32
@@ -27,7 +28,7 @@
   (clamp-low! n)
   n)
 
-(func (named [i i32]) -> i32
+(func (named [i i32]) -> (@ str)
   (shape-name i))
 
 (func (visits) -> i32

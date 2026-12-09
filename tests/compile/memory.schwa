@@ -3,7 +3,8 @@
 ;;; instructions by their own names. For the compiler in schwa to build
 ;;; as the compiler that Chez runs does.
 
-(module (tests compile memory))
+(module (tests compile memory)
+  (strict))
 
 ;; constants: numbers, one made of another, a float, a string
 (const limit 10)
@@ -12,10 +13,10 @@
 (const greeting "hello")
 
 ;; buffers, and a constant that waits for one to be placed
-(buffer scratch 64)
-(buffer more (* 4 limit))
+(buffer scratch u8 64)
+(buffer more i32 limit)
 (const scratch-end (+ scratch 64))
-(buffer never-used 4096)
+(buffer never-used u8 4096)
 
 ;; data of each type, and data that holds strings' addresses
 (data primes i32 2 3 5 7 11)
@@ -28,12 +29,12 @@
 
 ;; how many bytes data is, is known though its strings aren't placed yet
 (const names-size (size-of names))
-(buffer per-name (* 2 (size-of names)))
+(buffer per-name i32 (/ (size-of names) 2))
 
 ;; layouts: a field is at a multiple of its size
 (layout point [x f32] [y f32])
 (layout mixed
-  [tag u8] [count i32] [small i16] [big i64] [name (bytes 6)] [b i8]
+  [tag u8] [count i32] [small i16] [big i64] [name u8 6] [b i8]
   [w u16] [f f64])
 
 (func (use-consts [n i32]) -> i32
@@ -43,33 +44,33 @@
   (* x half))
 
 ;; a string is its address, and is placed once however often it is named
-(func (greet) -> i32
+(func (greet) -> (@ str)
   greeting)
 
 (func (greeting-length) -> i32
-  (i32.load "hello"))
+  (str.length "hello"))
 
 (func (third-prime) -> i32
   (i32.load offset=8 primes))
 
 ;; stores, and a load that set! makes a store of
-(func (poke [at i32] [v i32])
+(func (poke [at (@ i32)] [v i32])
   (i32.store at v)
-  (i32.store8 offset=3 at 255)
+  (i32.store8 offset=3 ((@ u8) (i32 at)) 255)
   (set! (i32.load offset=4 at) (+ v 1))
-  (set! (i32.load16_u at) 7))
+  (set! (i32.load16_u ((@ u16) (i32 at))) 7))
 
 (func (span) -> i32
   (- scratch-end scratch))
 
-(func (move! [p i32] [dx f32])
+(func (move! [p (@ point)] [dx f32])
   (set! (point.x p) (+ (point.x p) dx))
   (set! (point.y p) 0.0))
 
 (func (sizes) -> i32
   (+ (size-of point) (size-of mixed) (size-of primes)))
 
-(func (fields [m i32]) -> i64
+(func (fields [m (@ mixed)]) -> i64
   (set! (mixed.tag m) 1)
   (set! (mixed.small m) -2)
   (set! (mixed.w m) 9)
@@ -91,15 +92,15 @@
 (func (pages) -> i32
   (memory.size))
 
-(func (fill! [at i32])
+(func (fill! [at (@ u8)])
   (memory.fill at 0 16)
   (memory.copy at (+ at 16) 8))
 
-(func (aligned [at i32]) -> i64
+(func (aligned [at (@ i64)]) -> i64
   (i64.load align=1 offset=16 at))
 
 (func (name-at [i i32]) -> i32
-  (i32.load (+ names (* i 4))))
+  (i32.load (+ names i)))
 
 (func (data-at) -> i32
   (+ (i32.load8_u offset=2 few) (i32.load more)))

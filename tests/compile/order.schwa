@@ -5,7 +5,8 @@
 ;;; operand sets it. Both compilers build it to the same bytes
 ;;; (tests/compile.sh); tests/units.schwa has what each gives.
 
-(module (tests compile order))
+(module (tests compile order)
+  (strict))
 (signature (one-of-them [x i32]) -> i32)
 (func (plus-one [x i32]) -> i32 (+ x 1))
 (func (times-ten [x i32]) -> i32 (* x 10))

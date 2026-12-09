@@ -2,9 +2,10 @@
 ;;; memory to itself, and an if on whether it is shared. For the
 ;;; compiler in schwa to build as the compiler that Chez runs does.
 
-(module (tests compile begins))
+(module (tests compile begins)
+  (strict))
 
-(buffer room 8)
+(buffer room i32 2)
 (var ready i32 0)
 
 (func (prepare!)

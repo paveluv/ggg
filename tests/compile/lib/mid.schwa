@@ -4,6 +4,7 @@
 
 (library (tests compile lib mid)
   (layer 1)
+  (strict)
   (import (tests compile lib low))
   (export mid-total doubled))
 

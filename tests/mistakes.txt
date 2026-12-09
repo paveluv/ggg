@@ -265,6 +265,17 @@ test makes (@ shot) of it
 > strict: a load of a number
 line 3: f: i32.load takes (@ i32), and is given i32
   in (i32.load a)
+> strict: a lane that is read from memory, at a number
+line 3: f: v128.load8_lane takes (@ u8), and is given i32
+  in (v128.load8_lane 2 a v)
+> strict: a lane that is read from memory, at a place of another size
+line 3: f: v128.load8_lane takes (@ u8), and is given (@ i32)
+  in (v128.load8_lane 2 p v)
+> strict: a lane that is written to memory, at a place of a lane
+taken
+> a lane that is read from memory, with no address
+line 3: f: v128.load8_lane takes 2, and is given fewer
+  in (v128.load8_lane 2)
 > strict: a store to a place that may be none
 line 3: f: i32.store: (@? i32) may be none: it is compared by = and !=, and a
 test makes (@ i32) of it
@@ -406,6 +417,15 @@ taken
 > strict: bytes copied to a number
 line 5: f: memory.copy takes a place in the module's memory, and is given i32
   in (memory.copy a room 8)
+> strict: data kept aside is put where a place is
+taken
+> strict: data kept aside is put at a number
+line 5: f: memory.init takes a place in the module's memory, and is given i32
+  in (memory.init tens a 0 16)
+> strict: data kept aside is put where a place may be none
+line 5: f: memory.init takes a place in the module's memory, and is given (@?
+i32)
+  in (memory.init tens p 0 16)
 > strict: bytes filled where a place may be none
 line 5: f: memory.fill takes a place in the module's memory, and is given (@?
 shot)

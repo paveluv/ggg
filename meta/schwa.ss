@@ -3043,16 +3043,17 @@
                         (>= lane 0) (< lane (vector-ref row 1)))
              (schwa-error "~a: ~s is not one of its ~a lanes" name lane
                           (vector-ref row 1)))
-           (make-node `(,name ,@(if m (list m) '()) ,@(reverse memargs)
-                              ,lane
-                              ,@(if (vector-ref row 4)
-                                    (ex-args name (cdr args) types vars
-                                             (lambda (n)
-                                               (memory-at
-                                                n name (vector-ref row 4)
-                                                m)))
-                                    (ex-args name (cdr args) types vars)))
-                      (instr-lanes name (vector-ref row 3))))]))))
+           ;; the memory may be the one that the place is in
+           (let ([operands
+                  (if (vector-ref row 4)
+                      (ex-args name (cdr args) types vars
+                               (lambda (n)
+                                 (set! m (memory-of m n name))
+                                 (memory-at n name (vector-ref row 4) m)))
+                      (ex-args name (cdr args) types vars))])
+             (make-node `(,name ,@(if m (list m) '()) ,@(reverse memargs)
+                                ,lane ,@operands)
+                        (instr-lanes name (vector-ref row 3)))))]))))
 
 ;;; -- the forms that the expander knows itself
 
@@ -4486,7 +4487,10 @@
     (let ([d (aside-named (car rest) 'memory.init)])
       (make-node `(memory.init ,@(if m (list m) '()) ,d
                                ,@(ex-args 'memory.init (cdr rest)
-                                          (list (address-type m) 'i32 'i32)
+                                          ;; in the module's memory, where
+                                          ;; a place is, of anything
+                                          (list (if m (address-type m) 'run)
+                                                'i32 'i32)
                                           vars))
                  'void))))
 

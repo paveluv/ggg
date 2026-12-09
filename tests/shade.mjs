@@ -161,7 +161,7 @@ const cases = [
     (shader drawn corner pixel)`],
   ['the module\'s own memory is not a shader\'s',
    'no memory but a shader\'s',
-   `(buffer room 16)
+   `(buffer room i32 4)
     (func (shade) -> f32 (f32 (i32.load room)))${stages}`],
   ['a global is not read', 'global.get is not for a shader',
    `(var level f32 0.5)
@@ -698,7 +698,7 @@ const cases = [
 ];
 for (const [what, words, source, has] of cases) {
   writeFileSync('out/shade-case.schwa',
-                `(module (out shade-case) (import (ggg base)))
+                `(module (out shade-case) (strict) (import (ggg base)))
                  (func (one) -> i32 1)
                  (expose "one" one)
                  ${source}\n`);
@@ -715,7 +715,7 @@ for (const [what, words, source, has] of cases) {
 // a memory that is gone to by indexes alone has no address made for
 // it, and no shift
 writeFileSync('out/shade-case.schwa',
-              `(module (out shade-case) (import (ggg base)))
+              `(module (out shade-case) (strict) (import (ggg base)))
                ${INDEXED}
                (func (cell [x i32] [y i32])
                  (let ([p ((nth bird) (+ x (* y 8)))])

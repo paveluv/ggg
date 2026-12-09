@@ -4,6 +4,7 @@
 
 (library (tests compile lib aside)
   (layer 0)
+  (strict)
   (export aside-seven))
 
 (func (describe) -> i32

@@ -2,6 +2,7 @@
 
 (library (tests fixtures kit part)
   (layer 100)
+  (strict)
   (export part-answer kit-point))
 
 (layout kit-point [x f32] [y f32])

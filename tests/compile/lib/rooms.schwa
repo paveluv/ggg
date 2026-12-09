@@ -4,6 +4,7 @@
 
 (library (tests compile lib rooms)
   (layer 0)
+  (strict)
   (export attic attic-word fill-attic! greeting-bytes))
 
 (memory attic 1)

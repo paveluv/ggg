@@ -3,9 +3,10 @@
 ;;; and can be values. For the compiler in schwa to build as the
 ;;; compiler that Chez runs does.
 
-(module (tests compile host))
+(module (tests compile host)
+  (strict))
 
-(host-func (host-log [s i32]) "host" "log")
+(host-func (host-log [s (@ str)]) "host" "log")
 (host-func (host-now) -> f64 "host" "now")
 (host-func (host-add [a i32] [b i32]) -> i32 "math" "add")
 (host-func (host-unused [x f32]) -> f32 "math" "unused")

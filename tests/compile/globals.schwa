@@ -3,11 +3,12 @@
 ;;; runs does.
 
 (module (tests compile globals)
+  (strict)
   (import (tests compile lib low) (tests compile lib mid)
           (tests compile lib aside)
           (internals (tests compile lib mid))))
 
-(buffer scratch 32)
+(buffer scratch u8 32)
 
 ;; a global of each type; ones that wait for memory to be placed; a
 ;; string, placed when the module is linked; and one that nothing names
@@ -15,10 +16,10 @@
 (var scale f32 1.5)
 (var wide i64 -1)
 (var ratio f64 0.25)
-(var cursor i32 scratch)
-(var limit i32 (+ scratch 32))
-(var title i32 "globals")
-(var unused i32 "never placed")
+(var cursor (@ u8) scratch)
+(var limit (@ u8) (+ scratch 32))
+(var title (@ str) "globals")
+(var unused (@ str) "never placed")
 
 ;; a function's value is an i32, and a signature's name is its type
 (var handler binary 0)
@@ -41,7 +42,7 @@
   (set! cursor (+ cursor 4))
   ;; a macro of the library below sets its global from here
   (count-event!)
-  (+ (event! by) (i32.load title) (- limit cursor) (total 1)))
+  (+ (event! by) (str.length title) (- limit cursor) (total 1)))
 
 (func (floats) -> f64
   (+ (f64.promote_f32 scale) ratio))
@@ -57,7 +58,7 @@
 ;; a hook with a default that nothing fills, and a function elsewhere of
 ;; its name
 (func (described) -> i32
-  (+ (i32.load (describe)) (aside-seven) (last-event)))
+  (+ (str.length (describe)) (aside-seven) (last-event)))
 
 ;; functions as values
 (func (add [a i32] [b i32]) -> i32

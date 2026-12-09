@@ -4,11 +4,12 @@
 ;;; farthest.
 
 (module (tests matrix)
+  (strict)
   (import (ggg base) (ggg math) (ggg matrix)))
 
-(buffer m (size-of matrix))
-(buffer n (size-of matrix))
-(buffer p (size-of matrix))
+(buffer m matrix 1)
+(buffer n matrix 1)
+(buffer p matrix 1)
 
 (func (near? [v f32x4] [x f32] [y f32] [z f32] [w f32]) -> i32
   (let ([d (abs (- v (f32x4 x y z w)))])

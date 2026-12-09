@@ -2955,7 +2955,8 @@
     (let ([d (aside-named (form-car rest) "memory.init")]
           [types ((@ i32) (mem-alloc c-who 12))]
           [i (instr-new c-who op-memory.init)])
-      (i32.store types (address-type m))
+      ;; in the module's memory, where a place is, of anything
+      (i32.store types (if m (address-type m) t-run))
       (i32.store offset=4 types t-i32)
       (i32.store offset=8 types t-i32)
       (set! (instr.a i) (i64-u (i32 d)))
@@ -2984,14 +2985,15 @@
         ;; memory, as many as its piece of memory goes into a vector
         [lanes (if (lanes-of-name (instr-name op))
                    (lanes-count (lanes-of-name (instr-name op)))
-                   (shr 16 (instr-align op)))])
+                   (shr 16 (instr-align op)))]
+        [m (@? memdef) none])
     ;; one that goes to memory may name a memory first, as a load does
     (when to-memory
-      (let ([m (if args (memory-named (form-car args) vars) none)])
-        (set! (instr.b i) (i64 (instr-align op)))
-        (set! args (take-memargs i (if m (form-cdr args) args)))
-        (in-memory! i m)
-        (i32.store types (address-type m))))
+      (set! m (if args (memory-named (form-car args) vars) none))
+      (set! (instr.b i) (i64 (instr-align op)))
+      (set! args (take-memargs i (if m (form-cdr args) args)))
+      (in-memory! i m)
+      (i32.store types (address-type m)))
     (when (= args none)
       (oops (string-of (str name) " takes a lane first")))
     (let ([lane (const-whole-in (form-car args) vars "a lane")])
@@ -3001,8 +3003,19 @@
       (if to-memory
           (set! (instr.b i) (bit-or (instr.b i) (shl lane 40)))
           (set! (instr.a i) lane)))
-    (set! (instr.args i)
-          (ex-operands name (form-cdr args) none types count vars))
+    (let ([rest (form-cdr args)])
+      (if (and to-memory rest)
+          ;; the address is a place of what is read, as a load's is,
+          ;; and the memory may be the one that the place is in
+          (let ([at (ex (form-car rest) vars (word types 0))])
+            (set! m (memory-of m at name 1))
+            (in-memory! i m)
+            (let ([(first end)
+                   (ex-args-after name (memory-at at op m) (form-cdr rest)
+                                  types count vars)])
+              (set! (instr.args i) first)))
+          (set! (instr.args i)
+                (ex-operands name rest none types count vars))))
     (node-of (instr-lanes op (sig-type (instr-leaves op))) i)))
 
 ;; (v128.const shape number ...) is a vector written out, as WebAssembly

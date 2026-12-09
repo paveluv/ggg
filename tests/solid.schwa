@@ -7,10 +7,11 @@
 ;;; the frame back and looks.
 
 (module (tests solid)
+  (strict)
   (import (ggg base) (ggg math) (ggg gpu) (ggg shader) (ggg matrix)
           (ggg gfx) (ggg shell)))
 
-(shader-memory view)                    ; how the eye sees the scene
+(shader-memory view matrix 1)           ; how the eye sees the scene
 
 ;; A red square, turned a little, a unit off toward the eye; and a
 ;; green one of twice the size, a unit off behind.
@@ -21,7 +22,7 @@
         [at (if which
                 (f32x4 (* 2.0 x) (* 2.0 y) -1.0 1.0)
                 (f32x4 (- (* x c) (* y s)) (+ (* x s) (* y c)) 1.0 1.0))])
-    (values (matrix-apply view 0 at)
+    (values (matrix-apply view at)
             (if which (f32x4 0.0 1.0 0.0 1.0) (f32x4 1.0 0.0 0.0 1.0)))))
 
 (func (slab-pixel [at f32x4] [color f32x4]) -> f32x4
@@ -29,7 +30,7 @@
 
 (shader slabs slab-corner slab-pixel (flat color) (blend none) (depth less))
 
-(buffer matrices (* 3 (size-of matrix)))
+(buffer matrices matrix 3)
 (var seen i32 0)
 
 (impl (app-init)
@@ -41,8 +42,8 @@
     (gpu-bind view seen))
   ;; an eye five off, which sees a third of a turn from bottom to top
   (matrix-perspective! matrices (/ pi 3.0) (/ w h) 0.1 100.0)
-  (matrix-look-at! (+ matrices 64) (f32x3 0.0 0.0 5.0) (f32x3 0.0 0.0 0.0)
+  (matrix-look-at! (+ matrices 1) (f32x3 0.0 0.0 5.0) (f32x3 0.0 0.0 0.0)
                    (f32x3 0.0 1.0 0.0))
-  (matrix-times! (+ matrices 128) matrices (+ matrices 64))
-  (gpu-write seen 0 (+ matrices 128) 16)
+  (matrix-times! (+ matrices 2) matrices (+ matrices 1))
+  (gpu-write-of seen matrix (+ matrices 2) 1)
   (draw-with slabs 2))

@@ -8,20 +8,20 @@
 ;;;   node tools/run.mjs out/recode.wasm out/units.wasm out/again.wasm
 
 (module (tests recode)
+  (strict)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
           (ggg program)
           (schwa fail) (schwa wasm) (schwa decode) (schwa encode)))
 
 ;; Reads the module at path, and writes it again to the file at `to`.
-(func (recode [path i32] [to i32])
-  (let ([bytes (file-string 0 path)])
-    (when (= bytes 0)
-      (fail (string-of (str path) " can't be read")))
+(func (recode [path (@ str)] [to (@ str)])
+  (let ([bytes (some-or (file-string none path)
+                 (fail (string-of (str path) " can't be read")))])
     (let ([a (arena-new)]
           [m (wasm-decode a (str-span bytes) path)]
-          [out (text-new 0)])
+          [out (text-of none)])
       (wasm-encode m out)
-      (unless (file-save to (text->str 0 out))
+      (unless (file-save to (text->str none out))
         (fail "the module can't be written")))))
 
 ;; A mistake, in the arguments or in what is read, is said, and the
@@ -30,7 +30,7 @@
   (try
     (when (!= (arg-count) 2)
       (fail "recode takes a module to read and a file to write"))
-    (recode (arg 0 0) (arg 0 1))
+    (recode (arg none 0) (arg none 1))
     0
     (catch (mistake message path at)
       (host-log (mistake-text message path at))

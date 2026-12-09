@@ -4,6 +4,7 @@
 ;;; build as the compiler that Chez runs does.
 
 (module (tests compile memories)
+  (strict)
   (import (tests compile lib rooms)))
 
 (memory scratch 1 3)
@@ -15,8 +16,8 @@
 (data-aside floats f64 1.5 -2.5)
 (data-aside never-used u8 1 2 3)
 
-(buffer put-here 16)
-(buffer near 16)
+(buffer put-here i32 4)
+(buffer near u8 16)
 (data placed i32 7 8 9)
 
 (const aside-sizes (+ (size-of first-values) (size-of floats)))
@@ -26,7 +27,7 @@
 (func (put-values) -> i32
   (memory.init first-values put-here 0 16)
   (i32.store offset=8 put-here 99)
-  (memory.init first-values (+ put-here 8) 8 8)
+  (memory.init first-values (+ put-here 2) 8 8)
   (+ (i32.load offset=8 put-here) (size-of first-values) aside-sizes
      (i32.load placed)))
 
@@ -47,7 +48,7 @@
      (i32.load16_s scratch align=1 at)
      (i32 (i64.load32_u scratch offset=12 at))
      (i32 (f64.load scratch offset=16 at))
-     (i32.load at)))
+     (i32.load ((@ i32) at))))
 
 ;; the atomics and the vectors go there too
 (func (in-scratch-more [at i32]) -> f32
@@ -75,8 +76,8 @@
 
 ;; from one memory to another: 0 is the module's own
 (func (copies)
-  (memory.copy scratch 0 2000 near 16)
-  (memory.copy 0 scratch near 2000 16)
+  (memory.copy scratch 0 2000 (i32 near) 16)
+  (memory.copy 0 scratch (i32 near) 2000 16)
   (memory.copy scratch scratch 0 64 8)
   (memory.copy near put-here 16)
   (memory.fill near 0 16)
@@ -91,7 +92,7 @@
   ;; between it and the others, so many bytes as an i32 says; between
   ;; two of its kind, as an i64 does
   (memory.copy scratch far 4000 at 8)
-  (memory.copy far 0 80000 near 16)
+  (memory.copy far 0 80000 (i32 near) 16)
   (memory.copy far far 0 at 8)
   (memory.init far tens 90000 0 16)
   (+ (i64.load far at)
@@ -102,8 +103,8 @@
      (i64 (i32.atomic.rmw.sub far at 1))))
 
 ;; a variable that has a memory's name is the variable
-(func (shadowed [scratch i32]) -> i32
-  (+ (i32.load scratch) (i32.load8_u offset=4 scratch)))
+(func (shadowed [scratch (@ i32)]) -> i32
+  (+ (i32.load scratch) (i32.load8_u offset=4 ((@ u8) (i32 scratch)))))
 
 ;; another library's memory and data
 (func (from-rooms) -> i32

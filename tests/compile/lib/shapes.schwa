@@ -5,6 +5,7 @@
 
 (library (tests compile lib shapes)
   (layer 0)
+  (strict)
   (export spot spot-set! spot-area spot-grow! corners shape-name
           twice-area clamp-low! shapes-used))
 
@@ -12,23 +13,23 @@
 
 ;; the library's own, which no importer sees
 (const least 1)
-(buffer used 4)
-(const used-end (+ used 4))
-(data names i32 "box" "ring" "blade")
+(buffer used i32 1)
+(const used-end (+ used 1))
+(data names (@ str) "box" "ring" "blade")
 
 ;; another library has a helper too, and the module a third
 (func (helper [n i32]) -> i32
   (if (< n least) least n))
 
-(func (spot-set! [p i32] [w i32] [h i32])
+(func (spot-set! [p (@ spot)] [w i32] [h i32])
   (set! (spot.w p) (helper w))
   (set! (spot.h p) (helper h))
   (inc! (i32.load used)))
 
-(func (spot-area [p i32]) -> i32
+(func (spot-area [p (@ spot)]) -> i32
   (* (spot.w p) (spot.h p)))
 
-(func (spot-grow! [p i32] [by i32])
+(func (spot-grow! [p (@ spot)] [by i32])
   (unless (= by 0)
     (inc! (spot.w p) by)
     (dec! (spot.h p) (- 0 by)))
@@ -37,9 +38,9 @@
 
 (const corners 4)
 
-(func (shape-name [i i32]) -> i32
+(func (shape-name [i i32]) -> (@ str)
   (cond [(< i 0) "none"]
-        [(< i 3) (i32.load (+ names (* i 4)))]
+        [(< i 3) (^ (+ names i))]
         [else "many"]))
 
 ;; macros whose words are this library's: helper and least are not
@@ -52,4 +53,4 @@
     (set! place least)))
 
 (func (shapes-used) -> i32
-  (+ (i32.load used) (- used-end used)))
+  (+ (i32.load used) (- (i32 used-end) (i32 used))))

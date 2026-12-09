@@ -5,6 +5,7 @@
 ;;; compiler in schwa to build as the compiler that Chez runs does.
 
 (module (tests compile collected)
+  (strict)
   (import (tests compile lib kept)
           (tests compile lib keeper)))
 

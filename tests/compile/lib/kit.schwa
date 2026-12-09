@@ -5,6 +5,7 @@
 
 (library (tests compile lib kit)
   (layer 1)
+  (strict)
   (import (tests compile lib shapes))
   (export spot spot-set! spot-area twice-area corners
           kit-area define-counter define-shared-counter))
@@ -13,12 +14,12 @@
 (func (helper [n i32]) -> i32
   (+ n 1))
 
-(func (kit-area [p i32]) -> i32
+(func (kit-area [p (@ spot)]) -> i32
   (helper (twice-area p)))
 
 ;; (define-counter name) defines a count and a function that counts
 (macro (define-counter name)
-  (buffer <name>-count 4)
+  (buffer <name>-count i32 1)
   (func (<name>-count!) -> i32
     (inc! (i32.load <name>-count))
     (i32.load <name>-count)))

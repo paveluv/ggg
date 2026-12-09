@@ -4,6 +4,7 @@
 ;;; runs on the CPU too.
 
 (module (tests shade)
+  (strict)
   (import (ggg base)))
 
 ;; what the shaders are handed: memories of their own, on the GPU

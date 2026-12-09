@@ -12,15 +12,16 @@
 ;;; data at a multiple of 16. The function that is exposed last is gone
 ;;; through first, so the order is main's.
 
-(module (tests compile joined))
+(module (tests compile joined)
+  (strict))
 
 (const first "one")                     ; 16 to 23
 (const second "second")                 ; 24 to 34: one byte on
 (const third "third")                   ; 36 to 45: two on
-(buffer small 4)                        ; 48 to 52: zeros, and no data
+(buffer small i32 1)                     ; 48 to 52: zeros, and no data
 (const fourth "fourth")                 ; 52 to 62: seven on, the buffer
                                         ; among them
-(buffer wide 4096)                      ; 64 to 4160: none is joined
+(buffer wide u8 4096)                     ; 64 to 4160: none is joined
                                         ; across it
 (data primes i32 2 3 5 7)               ; 4160 to 4176: a second piece
 (const fifth "x")                       ; 4176 to 4181: none on
@@ -28,18 +29,19 @@
                                         ; third piece
 
 (func (main) -> i32
-  (+ (i32.load first)
-     (* 10 (i32.load second))
-     (* 100 (i32.load third))
+  (+ (str.length first)
+     (* 10 (str.length second))
+     (* 100 (str.length third))
      (* 1000 (+ 1 (i32.load small)))
-     (* 10000 (i32.load8_u offset=4 fourth))
+     (* 10000 (i32.load8_u offset=4 ((@ u8) (i32 fourth))))
      (i32.load8_u offset=4095 wide)
      (* 1000000 (i32.load offset=12 primes))
-     (* 10000000 (i32.load fifth))
+     (* 10000000 (str.length fifth))
      (i32 (* 2.0 (f64.load far)))))
 
 ;; and where each is, for what holds the module to it
 (func (places) -> i32
-  (+ first second third small fourth wide primes fifth far))
+  (+ (i32 first) (i32 second) (i32 third) (i32 small) (i32 fourth)
+     (i32 wide) (i32 primes) (i32 fifth) (i32 far)))
 (expose "places" places)
 (expose "main" main)

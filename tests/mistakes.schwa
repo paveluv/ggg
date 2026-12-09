@@ -306,6 +306,14 @@
 (func (f [s (@? shot)]) -> f32 (shot.x s))
 ;;; strict: a load of a number
 (func (f [a i32]) -> i32 (i32.load a))
+;;; strict: a lane that is read from memory, at a number
+(func (f [a i32] [v v128]) -> v128 (v128.load8_lane 2 a v))
+;;; strict: a lane that is read from memory, at a place of another size
+(func (f [p (@ i32)] [v v128]) -> v128 (v128.load8_lane 2 p v))
+;;; strict: a lane that is written to memory, at a place of a lane
+(func (f [p (@ u16)] [v v128]) (v128.store16_lane offset=64 3 p v))
+;;; a lane that is read from memory, with no address
+(func (f [v v128]) -> v128 (v128.load8_lane 2))
 ;;; strict: a store to a place that may be none
 (func (f [p (@? i32)]) (i32.store p 1))
 ;;; strict: a place that can't be none as a test
@@ -496,6 +504,20 @@
 (buffer room u8 64)
 (func (f [a i32])
   (memory.copy a room 8))
+;;; strict: data kept aside is put where a place is
+(data-aside tens i32 10 20 30 40)
+(buffer here i32 4)
+(func (f)
+  (memory.init tens here 0 16)
+  (memory.init tens (+ here 2) 8 8))
+;;; strict: data kept aside is put at a number
+(data-aside tens i32 10 20 30 40)
+(func (f [a i32])
+  (memory.init tens a 0 16))
+;;; strict: data kept aside is put where a place may be none
+(data-aside tens i32 10 20 30 40)
+(func (f [p (@? i32)])
+  (memory.init tens p 0 16))
 ;;; strict: bytes filled where a place may be none
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)])

@@ -3,10 +3,11 @@
 ;;; gives several, and the ifs, blocks and jumps that have them. For the
 ;;; compiler in schwa to build as the compiler that Chez runs does.
 
-(module (tests compile several))
+(module (tests compile several)
+  (strict))
 
 (layout pair [a i32] [b i32])
-(buffer spot (size-of pair))
+(buffer spot pair 2)
 (var kept i32 0)
 
 (func (div-mod [a i32] [b i32]) -> (i32 i32)
@@ -47,7 +48,8 @@
 
 (func (store-pair! [a i32] [b i32]) -> i32
   (set! (values (pair.a spot) kept) (div-mod a b))
-  (set! (values (pair.b spot) (i32.load offset=8 spot)) (early a))
+  (set! (values (pair.b spot) (i32.load offset=8 ((@ i32) (i32 spot))))
+        (early a))
   (+ (pair.a spot) (pair.b spot) kept))
 
 ;; the values that a form of several has are let go

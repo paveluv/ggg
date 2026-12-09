@@ -14,6 +14,7 @@
 ;;; (ggg/shader.schwa).
 
 (module (tests twin)
+  (strict)
   (import (ggg base) (ggg shader)))
 
 (shader-memory results)

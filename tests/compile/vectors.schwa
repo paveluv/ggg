@@ -3,9 +3,10 @@
 ;;; name a lane, vectors written out, and vectors in memory. For the
 ;;; compiler in schwa to build as the compiler that Chez runs does.
 
-(module (tests compile vectors))
+(module (tests compile vectors)
+  (strict))
 
-(buffer room 96)
+(buffer room v128 6)
 
 (func inline (sum4 [v f32x4]) -> f32
   (+ (f32x4.extract_lane 0 v) (f32x4.extract_lane 1 v)
@@ -62,14 +63,15 @@
 
 ;; vectors in memory: loads whose lanes are said, which are places, and
 ;; the instructions that load and store a lane
-(func (stored [p i32] [v f32x4]) -> f32x4
+(func (stored [p (@ v128)] [v f32x4]) -> f32x4
   (set! (f32x4.load p) (* (f32x4.load p) v))
   (set! (f32x4.load offset=16 p) v)
   (v128.store offset=32 p (v128.load p))
   (set! (v128.load align=1 offset=48 p) (i32x4.load p))
-  (v128.store16_lane offset=64 3 p (v128.load8_lane 2 p (v128.load p)))
-  (+ (f32x4.load p) (f32x4 (v128.load32_zero p))
-     (f32x4 (v128.load32_splat offset=4 p))))
+  (v128.store16_lane offset=64 3 ((@ u16) (i32 p))
+                     (v128.load8_lane 2 ((@ u8) (i32 p)) (v128.load p)))
+  (+ (f32x4.load p) (f32x4 (v128.load32_zero ((@ i32) (i32 p))))
+     (f32x4 (v128.load32_splat offset=4 ((@ i32) (i32 p))))))
 
 ;; vectors written out, and shuffled
 (func (written) -> f32x4

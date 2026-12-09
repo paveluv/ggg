@@ -7,26 +7,26 @@
 ;;;   node tools/run.mjs out/read-forms.wasm file.schwa out/file.forms
 
 (module (tests read-forms)
+  (strict)
   (import (ggg heap) (ggg base) (ggg atoms) (ggg text) (ggg host)
           (ggg file) (ggg program)
           (schwa fail) (schwa forms) (schwa reader)))
 
 ;; Reads the file at path, and writes its forms to the file at `to`.
-(func (read-forms [path i32] [to i32])
-  (let ([source (file-string 0 path)])
-    (when (= source 0)
-      (fail (string-of (str path) " can't be read")))
-    (let ([fs (forms-new 0 (atoms-new 0))]
+(func (read-forms [path (@ str)] [to (@ str)])
+  (let ([source (some-or (file-string none path)
+                  (fail (string-of (str path) " can't be read")))])
+    (let ([fs (forms-new none (atoms-new none))]
           [r (reader-new fs source path)]
-          [out (text-new 0)]
+          [out (text-of none)]
           [(form line) (read-form r)])
       (while (!= form read-end)
         (text-int! out (i64 line))
         (text-str! out ": ")
-        (form-dump! fs out form)
+        (form-dump! fs out ((@? form) form))
         (text-byte! out 10)
         (set! (values form line) (read-form r)))
-      (unless (file-save to (text->str 0 out))
+      (unless (file-save to (text->str none out))
         (fail "the forms can't be written")))))
 
 ;; A mistake, in the arguments or in what is read, is said, and the
@@ -35,7 +35,7 @@
   (try
     (when (!= (arg-count) 2)
       (fail "read-forms takes a file to read and a file to write"))
-    (read-forms (arg 0 0) (arg 0 1))
+    (read-forms (arg none 0) (arg none 1))
     0
     (catch (mistake message path line)
       (host-log (mistake-text message path line))

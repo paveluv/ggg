@@ -194,7 +194,7 @@ both compilers say the same: the mistake, and its line"
 mkdir -p out/twice
 for case in 'f' 'memory'; do
   {
-    echo '(module (out twice m))'
+    echo '(module (out twice m) (strict))'
     echo '(func (f) -> i32 1)'
     echo '(func (g) -> i32 2)'
     echo '(expose "f" f)'

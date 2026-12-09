@@ -15,7 +15,8 @@
 ;;; compiler in schwa to build as the compiler that Chez runs does. By
 ;;; hand a copy is a variable with no first value, and then a set!.
 
-(module (tests compile borrowed))
+(module (tests compile borrowed)
+  (strict))
 
 ;; The place that a run of n pages ends at: the helper that was 11
 ;; bytes more at each call than its body.

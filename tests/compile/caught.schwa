@@ -4,7 +4,8 @@
 ;;; that are vectors. For the compiler in schwa to build as the compiler
 ;;; that Chez runs does.
 
-(module (tests compile caught))
+(module (tests compile caught)
+  (strict))
 
 (tag (too-big [value i32] [most i32]))
 (tag (empty))
@@ -82,7 +83,7 @@
 ;; four things side by side: a layout's fields that are vectors
 (layout four-dots [x v128] [y f32x4] [lit i32] [ids i32x4])
 
-(func (dots-sum [p i32]) -> f32x4
+(func (dots-sum [p (@ four-dots)]) -> f32x4
   (set! (four-dots.y p) (+ (four-dots.y p) (f32x4 1.0)))
   (set! (four-dots.x p) (v128.not (four-dots.x p)))
   (set! (four-dots.ids p) (+ (four-dots.ids p) (i32x4 (four-dots.lit p))))

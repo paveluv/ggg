@@ -4,7 +4,8 @@
 ;;; static-assert, select and place-of. For the compiler in schwa to
 ;;; build as the compiler that Chez runs does.
 
-(module (tests compile operators))
+(module (tests compile operators)
+  (strict))
 
 (consts 0 red green blue colours)
 (consts (* 2 colours) first-wide second-wide)
@@ -13,8 +14,8 @@
 (static-assert (= colours 3) "there are three colours")
 (static-assert (> second-wide first-wide) "constants in a row go up")
 
-(layout cell [tag u8] [count i32] [weight f64] [name (bytes 8)])
-(buffer cells (* 4 (size-of cell)))
+(layout cell [tag u8] [count i32] [weight f64] [name u8 8])
+(buffer cells cell 4)
 
 ;; division and what is left of it, with a sign and without
 (func (divide [a i32] [b i32] [c i64] [x f32] [y f64]) -> f64
@@ -80,7 +81,7 @@
 
 ;; strings joined as the module is built
 (const prefix "cell")
-(func (label) -> i32
+(func (label) -> (@ str)
   (str+ prefix "-" colours " of " (* 2 colours)))
 
 ;; select: both are worked out, and one is taken
@@ -90,14 +91,16 @@
 
 ;; where a place is in memory
 (macro (cell-count-at i)
-  (cell.count (+ cells (* i (size-of cell)))))
+  (cell.count (+ cells i)))
 
-(func (places [p i32]) -> i32
-  (+ (place-of (cell.tag p)) (place-of (cell.count p))
-     (place-of (cell.weight p)) (place-of (cell.name p))
-     (place-of (i32.load p)) (place-of (i32.load offset=12 p))
-     (place-of (i64.load align=4 offset=24 (+ p 1)))
-     (place-of (cell-count-at 2))))
+(func (places [p (@ cell)]) -> i32
+  (let ([w ((@ i32) (i32 p))])
+    (+ (i32 (place-of (cell.tag p))) (i32 (place-of (cell.count p)))
+       (i32 (place-of (cell.weight p))) (i32 (place-of (cell.name p)))
+       (i32 (place-of (i32.load w))) (i32 (place-of (i32.load offset=12 w)))
+       (i32 (place-of (i64.load align=4 offset=24
+                                ((@ i64) (+ (i32 p) 1)))))
+       (i32 (place-of (cell-count-at 2))))))
 
 (func (asserted [a i32]) -> i32
   (static-assert (= (size-of cell) 24) "a cell is 24 bytes")

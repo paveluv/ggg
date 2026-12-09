@@ -7,6 +7,7 @@
 ;;; test).
 
 (module (tests threads)
+  (strict)
   (import (ggg lock) (ggg heap) (ggg base) (ggg thread) (ggg pool)))
 
 ;; The memory is shared, and may grow to 64 MB.
@@ -25,7 +26,9 @@
 (test a-start-ran-here
   (check (= began 1)))
 
-(buffer cells 32)
+(buffer cells i32 8)
+(const cell-bytes ((@ u8) (i32 cells)))
+(const cells-wide ((@ i64) (i32 cells)))
 
 ;; Each atomic instruction does what the plain ones would, in one step.
 (test atomics
@@ -47,16 +50,16 @@
   (set! (i32.atomic.load offset=4 cells) -1)
   (check (= (i32.load offset=4 cells) -1))
   ;; narrower than the number: the place's bits, with no sign
-  (check (= (i32.atomic.load8_u offset=4 cells) 255))
-  (check (= (i32.atomic.rmw8.add_u offset=4 cells 2) 255))
-  (check (= (i32.atomic.load8_u offset=4 cells) 1))
-  (check (= (i32.atomic.load16_u offset=4 cells) #xff01))
+  (check (= (i32.atomic.load8_u offset=4 cell-bytes) 255))
+  (check (= (i32.atomic.rmw8.add_u offset=4 cell-bytes 2) 255))
+  (check (= (i32.atomic.load8_u offset=4 cell-bytes) 1))
+  (check (= (i32.atomic.load16_u offset=4 ((@ u16) (i32 cells))) #xff01))
   ;; and wider
-  (i64.atomic.store offset=8 cells #x100000000)
-  (check (= (i64.atomic.rmw.add offset=8 cells 5) #x100000000))
-  (check (= (i64.atomic.load offset=8 cells) #x100000005))
+  (i64.atomic.store offset=8 cells-wide #x100000000)
+  (check (= (i64.atomic.rmw.add offset=8 cells-wide 5) #x100000000))
+  (check (= (i64.atomic.load offset=8 cells-wide) #x100000005))
   (check (= (i64.atomic.rmw32.xchg_u offset=8 cells 9) 5))
-  (check (= (i64.load offset=8 cells) #x100000009))
+  (check (= (i64.load offset=8 cells-wide) #x100000009))
   ;; nobody sleeps there to be woken, and a sleep on another number
   ;; than is there is over at once
   (check (= (memory.atomic.notify cells 1) 0))
@@ -67,7 +70,7 @@
 
 ;; Waits until the number at `at` is n, for ten seconds at most, and
 ;; returns whether it is.
-(func (wait-for [at i32] [n i32]) -> i32
+(func (wait-for [at (@ i32)] [n i32]) -> i32
   (loop again
     (let ([now (i32.atomic.load at)])
       (when (= now n) (return 1))
@@ -76,14 +79,14 @@
 
 ;; A count that threads add to, and how many of them are done.
 (layout tally [count i32] [done i32])
-(buffer counted (size-of tally))
+(buffer counted tally 1)
 
 ;; Adds 1 to the count, times over, and says that it is done.
 (func (count-up [times i32])
   (for (i 0 times)
-    (drop (i32.atomic.rmw.add counted 1)))
-  (drop (i32.atomic.rmw.add offset=4 counted 1))
-  (drop (memory.atomic.notify offset=4 counted 1)))
+    (drop (i32.atomic.rmw.add (place-of (tally.count counted)) 1)))
+  (drop (i32.atomic.rmw.add (place-of (tally.done counted)) 1))
+  (drop (memory.atomic.notify (place-of (tally.done counted)) 1)))
 
 ;; Four threads add to one number at once, and none of their additions
 ;; is lost.
@@ -91,22 +94,23 @@
   (static-assert (= (size-of tally) 8) "a tally is two numbers")
   (for (i 0 4)
     (thread-start (function thread-body count-up) 250000))
-  (check (wait-for (+ counted 4) 4))
+  (check (wait-for (place-of (tally.done counted)) 4))
   (check (= (tally.count counted) 1000000)))
 
 ;; A variable is a thread's own, and memory is everyone's.
 (var mine i32 1)
-(buffer seen 12)
+(buffer seen i32 3)
 (data kept i32 5 6 7)
 
 ;; Writes down, for the first thread to read, what this one finds its
 ;; variable and the module's data to be.
 (func (look [at i32])
-  (i32.store at mine)
-  (i32.store offset=4 at (i32.load offset=4 kept))
-  (set! mine 99)
-  (i32.atomic.store offset=8 at 1)
-  (drop (memory.atomic.notify offset=8 at 1)))
+  (let ([at ((@ i32) at)])
+    (i32.store at mine)
+    (i32.store offset=4 at (i32.load offset=4 kept))
+    (set! mine 99)
+    (i32.atomic.store offset=8 at 1)
+    (drop (memory.atomic.notify offset=8 at 1))))
 
 (test own-variables-shared-memory
   (set! mine 7)
@@ -114,23 +118,24 @@
   ;; what was written over it, and not what the module began with
   (check (= (i32.load offset=4 kept) 6))
   (i32.store offset=4 kept 60)
-  (thread-start (function thread-body look) seen)
-  (check (wait-for (+ seen 8) 1))
+  (thread-start (function thread-body look) (i32 seen))
+  (check (wait-for (+ seen 2) 1))
   (check (= (i32.load seen) 1))
   (check (= (i32.load offset=4 seen) 60))
   (check (= mine 7)))
 
 ;; A thread wakes the one that sleeps on a number, by changing it.
-(buffer baton 4)
+(buffer baton i32 1)
 
 (func (pass-on [at i32])
   ;; waits to be handed 1, and hands back 2
-  (drop (wait-for at 1))
-  (i32.atomic.store at 2)
-  (drop (memory.atomic.notify at 1)))
+  (let ([at ((@ i32) at)])
+    (drop (wait-for at 1))
+    (i32.atomic.store at 2)
+    (drop (memory.atomic.notify at 1))))
 
 (test waking
-  (thread-start (function thread-body pass-on) baton)
+  (thread-start (function thread-body pass-on) (i32 baton))
   (i32.atomic.store baton 1)
   (drop (memory.atomic.notify baton 1))
   (check (wait-for baton 2)))
@@ -139,7 +144,7 @@
 
 ;; A count that is kept by a lock, and read and written plainly.
 (layout guarded [lock i32] [count i32] [done i32])
-(buffer guard (size-of guarded))
+(buffer guard guarded 1)
 
 (func (count-locked [times i32])
   (for (i 0 times)
@@ -159,22 +164,23 @@
 ;;; ---------------------------------------------------------------- memory
 
 ;; A thread's frame memory is its own.
-(buffer frame-seen 12)
+(buffer frame-seen i32 3)
 
 (func (use-frame [at i32])
-  (let ([block (frame-alloc 64)])
+  (let ([at ((@ i32) at)]
+        [block (frame-new u8 64)])
     (memory.fill block 255 64)
-    (i32.store at block)
+    (i32.store at (i32 block))
     (i32.atomic.store offset=8 at 1)
-    (wake (+ at 8) 1)))
+    (wake (+ at 2) 1)))
 
 (test each-thread-has-its-frame
   (frame-reset!)
-  (let ([mine (frame-alloc 64)])
+  (let ([mine (frame-new u8 64)])
     (memory.fill mine 7 64)
-    (thread-start (function thread-body use-frame) frame-seen)
-    (check (wait-for (+ frame-seen 8) 1))
-    (check (!= (i32.load frame-seen) mine))
+    (thread-start (function thread-body use-frame) (i32 frame-seen))
+    (check (wait-for (+ frame-seen 2) 1))
+    (check (!= (i32.load frame-seen) (i32 mine)))
     (check (= (i32.load8_u mine) 7))
     (check (= (i32.load8_u offset=63 mine) 7))))
 
@@ -183,7 +189,7 @@
 ;; gives them back, time after time; a block that another thread was
 ;; given too would not hold the number to its end.
 (layout churned [bad i32] [done i32])
-(buffer churn-seen (size-of churned))
+(buffer churn-seen churned 1)
 
 (func (churn-size [k i32] [round i32] [id i32]) -> i32
   (if (= k 0)
@@ -191,22 +197,22 @@
       (+ 8 (* 24 (rem (+ k round id) 37)))))
 
 (func (churn [id i32])
-  (let ([blocks (heap-alloc (* 4 32))]
+  (let ([blocks ((@ (@ u8)) (heap-alloc (* 4 32)))]
         [bad 0])
     (for (round 0 200)
       (for (k 0 32)
         (let ([n (churn-size k round id)]
-              [b (heap-alloc n)])
+              [b ((@ u8) (heap-alloc n))])
           (memory.fill b id n)
-          (i32.store (+ blocks (shl k 2)) b)))
+          (set! (^ (+ blocks k)) b)))
       (for (k 0 32)
         (let ([n (churn-size k round id)]
-              [b (i32.load (+ blocks (shl k 2)))])
+              [b (^ (+ blocks k))])
           (unless (and (= (i32.load8_u b) id)
                        (= (i32.load8_u (+ b (- n 1))) id))
             (inc! bad))
-          (heap-free b n))))
-    (heap-free blocks (* 4 32))
+          (heap-free (i32 b) n))))
+    (heap-free (i32 blocks) (* 4 32))
     (drop (i32.atomic.rmw.add (place-of (churned.bad churn-seen)) bad))
     (drop (i32.atomic.rmw.add (place-of (churned.done churn-seen)) 1))
     (wake (place-of (churned.done churn-seen)) 1)))
@@ -226,63 +232,64 @@
   (let ([sum i64 0])
     (for (i from to)
       (inc! sum (* (i64 i) (i64 i))))
-    (drop (i64.atomic.rmw.add at sum))))
+    (drop (i64.atomic.rmw.add ((@ i64) at) sum))))
 
 ;; Shares its numbers out again, from inside a piece of work.
 (func (squares-within [from i32] [to i32] [at i32])
   (parallel-for (function range-body add-squares) from to at))
 
-(buffer squares 8)
+(buffer squares i64 1)
 
 (test work-shared-out
   ;; with no pool, whoever asks does it all
   (check (= (pool-threads) 0))
-  (parallel-for (function range-body add-squares) 0 1000 squares)
+  (parallel-for (function range-body add-squares) 0 1000 (i32 squares))
   (check (= (i64.load squares) 332833500))
   (pool-start! 3)
   (check (= (pool-threads) 3))
   ;; twice over, so that a second job finds the pool as a first does
   (for (round 0 2)
     (i64.store squares 0)
-    (parallel-for (function range-body add-squares) 0 1000000 squares)
+    (parallel-for (function range-body add-squares) 0 1000000 (i32 squares))
     (check (= (i64.atomic.load squares) 333332833333500000)))
   ;; nothing to do, and work within work
   (i64.store squares 0)
-  (parallel-for (function range-body add-squares) 5 5 squares)
+  (parallel-for (function range-body add-squares) 5 5 (i32 squares))
   (check (= (i64.load squares) 0))
-  (parallel-for (function range-body squares-within) 0 1000 squares)
+  (parallel-for (function range-body squares-within) 0 1000 (i32 squares))
   (check (= (i64.atomic.load squares) 332833500)))
 
 ;; Each thread has a number of its own, from 1, once it asks for one.
 (var token i32 0)
 (layout meeting [tokens i32] [came i32])
-(buffer met (size-of meeting))
+(buffer met meeting 1)
 
 ;; Says that this thread came, and waits for a second to: a piece of the
 ;; work is held up until another thread has taken one too.
 (func (meet [from i32] [to i32] [at i32])
-  (when (= token 0)
-    (set! token (+ 1 (i32.atomic.rmw.add (place-of (meeting.tokens at))
-                                         1))))
-  (drop (i32.atomic.rmw.or (place-of (meeting.came at)) (shl 1 token)))
-  (wake (place-of (meeting.came at)) -1)
-  (loop again
-    (let ([came (i32.atomic.load (place-of (meeting.came at)))])
-      (when (< (i32.popcnt came) 2)
-        (when (!= (memory.atomic.wait32 (place-of (meeting.came at)) came
-                                        10000000000)
-                  2)
-          (br again))))))
+  (let ([at ((@ meeting) at)])
+    (when (= token 0)
+      (set! token (+ 1 (i32.atomic.rmw.add (place-of (meeting.tokens at))
+                                           1))))
+    (drop (i32.atomic.rmw.or (place-of (meeting.came at)) (shl 1 token)))
+    (wake (place-of (meeting.came at)) -1)
+    (loop again
+      (let ([came (i32.atomic.load (place-of (meeting.came at)))])
+        (when (< (i32.popcnt came) 2)
+          (when (!= (memory.atomic.wait32 (place-of (meeting.came at)) came
+                                          10000000000)
+                    2)
+            (br again)))))))
 
 (test work-is-done-by-several
-  (parallel-for (function range-body meet) 0 8 met)
+  (parallel-for (function range-body meet) 0 8 (i32 met))
   (check (>= (i32.popcnt (meeting.came met)) 2)))
 
 (test the-pool-stops
   (pool-stop!)
   (check (= (pool-threads) 0))
   (i64.store squares 0)
-  (parallel-for (function range-body add-squares) 0 1000 squares)
+  (parallel-for (function range-body add-squares) 0 1000 (i32 squares))
   (check (= (i64.load squares) 332833500)))
 
 ;; A pool that is stopped may be started again at once, with another
@@ -292,9 +299,9 @@
   (check (= (pool-threads) 5))
   (for (round 0 3)
     (i64.store squares 0)
-    (parallel-for (function range-body add-squares) 0 1000000 squares)
+    (parallel-for (function range-body add-squares) 0 1000000 (i32 squares))
     (check (= (i64.atomic.load squares) 333332833333500000)))
   (i32.store (place-of (meeting.came met)) 0)
-  (parallel-for (function range-body meet) 0 8 met)
+  (parallel-for (function range-body meet) 0 8 (i32 met))
   (check (>= (i32.popcnt (meeting.came met)) 2))
   (pool-stop!))

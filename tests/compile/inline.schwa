@@ -4,6 +4,7 @@
 ;;; in schwa to build as the compiler that Chez runs does.
 
 (module (tests compile inline)
+  (strict)
   (import (tests compile lib small)))
 
 (signature (unary [x i32]) -> i32)
@@ -32,7 +33,7 @@
   (give-up-if (< by 0))
   (bumps-so-far))
 
-(func (bytes [p i32]) -> i32
+(func (bytes [p (@ u8)]) -> i32
   (+ (first-byte p) (first-byte (+ p 1)) (half? 0.5)))
 
 ;; an inline function is a function still, where its value is taken or
