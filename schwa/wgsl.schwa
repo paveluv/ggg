@@ -257,7 +257,9 @@
     (cond
       [into (say (str into) " = ")]
       [count (say "let " (str name) " = ")])
-    (say "f" (int number) "(")
+    ;; a function is f_7, and not f7: the thirty-third would be f32,
+    ;; which is WGSL's own word
+    (say "f_" (int number) "(")
     (for (k 0 n)
       (when k (say ", "))
       (say (str (i32.load (+ args (shl k 2))))))
@@ -838,7 +840,7 @@
                      (str (wgsl-type (i32.load (+ types (shl k 2)))))
                      ",\n"))
       (write-parts code "}\n"))
-    (write-parts code "fn f" (int number) "(")
+    (write-parts code "fn f_" (int number) "(")
     (for (k 0 (fn.params f))
       (when k (write-parts code ", "))
       (write-parts code "p" (int k) ": " (str (wgsl-type (local-type k)))))
@@ -1005,7 +1007,7 @@
            (text-str! all "  if at.x >= grid[0] || at.y >= grid[1]")
            (when (= ways 3) (text-str! all " || at.z >= grid[2]"))
            (text-str! all " { return; }\n"))
-         (text-str! all "  f0(i32(at.x), i32(at.y)")
+         (text-str! all "  f_0(i32(at.x), i32(at.y)")
          (when (= ways 3) (text-str! all ", i32(at.z)"))
          (when (takes-a-run? first)
            (text-str! all (str+ ", vec4f(given[0], given[1], given[2], "
@@ -1053,7 +1055,7 @@
              (text-str! all "  b_vertex_index = corner;\n"))
            (when (str=? name "instance_index")
              (text-str! all "  b_instance_index = which;\n"))))
-       (text-str! all "  let r = f0(i32(corner), i32(which)")
+       (text-str! all "  let r = f_0(i32(corner), i32(which)")
        (for (k 2 (fn.params first))
          (write-parts all ", a" (int k)))
        (text-str! all ");\n")
@@ -1101,7 +1103,9 @@
                               ") -> Drawn {\n"
                               ") -> @location(0) vec4f {\n"))
            (text-bytes! all (text-start keeps) (text-size keeps))
-           (text-str! all (if (> colors 1) "  let r = f1(" "  return f1("))
+           (text-str! all (if (> colors 1)
+                              "  let r = f_1("
+                              "  return f_1("))
            (for (k 0 handed)
              (when k (text-str! all ", "))
              (write-parts all "px.v" (int k)))

@@ -1,5 +1,5 @@
 // tools/wgsl.mjs - prints the shaders that a built module has beside
-// its code, in WGSL: node tools/wgsl.mjs out/boids.wasm
+// its code, in WGSL: node tools/wgsl.mjs out/starlings.wasm
 import { readFileSync } from 'node:fs';
 
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));

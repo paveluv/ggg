@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shader times</title>
+<!-- tests/shade-time.html - how long a browser is at each shader of a
+     built module: at reading its text, and at making its pipeline, in
+     milliseconds, with the text's size; and what GPU the browser has.
+     Not a test: a measure, for whoever makes a shader shorter to
+     compile (SCHWA.md, "Shaders").
+       node --experimental-websocket tools/shot.mjs x --ms 15000 \
+         --page "tests/shade-time.html?out/starlings.wasm" -->
+<pre id="said"></pre>
+<script type="module">
+const said = (line) => {
+  document.getElementById('said').textContent += `${line}\n`;
+};
+const adapter = await navigator.gpu?.requestAdapter();
+const device = await adapter?.requestDevice({
+  requiredFeatures: [...adapter.features],
+});
+const info = adapter?.info ?? {};
+said(`GPU: ${info.vendor} ${info.architecture} ${info.device} `
+  + `${info.description}; fallback ${adapter?.isFallbackAdapter}`);
+const file = location.search.slice(1);
+const bytes = await (await fetch(`../${file}`)).arrayBuffer();
+const module = await WebAssembly.compile(bytes);
+const [section] = WebAssembly.Module.customSections(module, 'wgsl');
+const parts = new TextDecoder().decode(section)
+  .split(/^(?=\/\/! shader )/m).filter((part) => part.trim());
+let all = 0;
+for (const code of parts) {
+  const [, name, does] = code.match(/^\/\/! shader \d+ (\S+) (\S+)$/m);
+  const t0 = performance.now();
+  const shader = device.createShaderModule({ code });
+  await shader.getCompilationInfo();
+  const t1 = performance.now();
+  try {
+    if (does === 'draws') {
+      await device.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: shader },
+        fragment: {
+          module: shader,
+          targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }],
+        },
+      });
+    } else {
+      await device.createComputePipelineAsync({
+        layout: 'auto', compute: { module: shader },
+      });
+    }
+  } catch (e) {
+    said(`  ${name}: ${e.message.slice(0, 120)}`);
+  }
+  const t2 = performance.now();
+  all += t2 - t0;
+  const size = String(Math.round(code.length / 1024)).padStart(4);
+  said(`${name.padEnd(14)} ${size}`
+    + ` KB  read ${Math.round(t1 - t0).toString().padStart(5)} ms`
+    + `  pipeline ${Math.round(t2 - t1).toString().padStart(6)} ms`);
+}
+said(`in all ${Math.round(all)} ms, ${parts.length} shaders`);
+said('done');
+</script>

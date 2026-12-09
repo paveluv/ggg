@@ -62,6 +62,10 @@
     (set! (node.type n) type)
     (set! (node.first n) first)
     (set! (node.last n) last)
+    ;; its memory may have held another node: a number is whole only
+    ;; when it is said to be (node-whole)
+    (set! (node.whole n) 0)
+    (set! (node.value n) 0)
     ;; a vector's lanes are kept with the instruction that leaves it:
     ;; WebAssembly doesn't say them, and a shader must (shade.schwa)
     (when (and last (lanes-type? type))

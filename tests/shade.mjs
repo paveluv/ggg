@@ -469,6 +469,29 @@ for (const [what, words, source, has] of cases) {
     fail(`${what}: ${made.status === 0 ? 'it was taken' : made.said}`);
   }
 }
+// A shader of many functions: none of them is given a name that is
+// WGSL's own word. The thirty-third was f32 once, and a browser took
+// it for a function that returns itself.
+writeFileSync('out/shade-many.schwa',
+              `(module (out shade-many) (import (ggg base)))
+               (func (one) -> i32 1)
+               (expose "one" one)
+               (func (step0 [x f32]) -> f32 (+ x 1.0))
+               ${Array.from({ length: 36 }, (_, k) =>
+                 `(func (step${k + 1} [x f32]) -> f32 (+ (step${k} x) 1.0))`)
+                 .join('\n')}
+               (func (shade) -> f32 (step36 0.5))${stages}\n`);
+made = build('out/shade-many.schwa', 'out/shade-many.wasm', 'wgsl');
+if (made.status !== 0) fail(`a shader of many functions: ${made.said}`);
+{
+  const many = shaderOf('out/shade-many.wasm').text;
+  const names = [...many.matchAll(/^fn (\w+)\(/gm)].map((m) => m[1]);
+  if (names.length < 38) fail(`a shader of many functions has ${names.length}`);
+  const own = names.filter((n) => /^(f16|f32|i32|u32|bool|vs|fs|cs)$/.test(n)
+                                  && !/^(vs|fs|cs)$/.test(n));
+  if (own.length) fail(`a function is named ${own[0]}, which is WGSL's word`);
+}
+
 console.log(`a module's shaders are written of its functions, which run `
             + `on the CPU too; and ${cases.length} things that a GPU can't `
             + `do, or can, are told apart`);

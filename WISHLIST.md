@@ -37,7 +37,7 @@ Where, as of 2026-12-03:
   `reflect2/3`, `mix2/3/4`). But for `dot`, the definitions of a name
   differ in the type alone.
 - They are called 69 times: 10 by each other, 5 by `ggg/matrix.schwa`,
-  43 by the apps (Boids 31, Sand 12), 11 by `tests/twin.schwa`. Of
+  43 by the apps (Starlings 31, Sand 12), 11 by `tests/twin.schwa`. Of
   the 48 calls outside the library and its test, 47 are of three
   lanes: `dot3` 36, `unit3` 7, `mix3` 3, `reflect3` 1; and one is
   `length2`. Eight of the 16 are called by nothing but the test.
@@ -46,8 +46,8 @@ Where, as of 2026-12-03:
 
 Beside those, and no want of the language: `ggg/gfx.schwa:523` writes
 `dot2` and `length2` again (it does not import `(ggg shader)`), and
-Boids has a `unit3` of its own that differs on purpose
-(`apps/boids/model.schwa:138`).
+Starlings has a `unit3` of its own that differs on purpose
+(`apps/starlings/model.schwa:213`).
 
 What it costs today: a new function of vectors is written two or
 three times. A call says its width, which its writer knows, and a
@@ -171,7 +171,7 @@ SPIR-V, of 47,000 instructions, and as many again in WGSL.
 `spirv-opt` took out 250 of them, where the
 address was a number written out or the two shifts were plainly a
 pair. `ggg/gfx.schwa` (a record's fields, in `rec-pixel` and what it
-calls), `apps/boids.schwa` (a bird's floats, the cells' lists),
+calls), `apps/starlings.schwa` (a bird's floats, the cells' lists),
 `apps/sand.schwa` (a cell, its neighbours).
 
 What it costs today: an instruction for each word that a shader goes

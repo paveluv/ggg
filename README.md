@@ -255,71 +255,167 @@ that is isolated from other sites, which a server says with two
 headers; where it doesn't, as this one and GitHub Pages don't, the page
 has a service worker add them, and loads itself again (`host/web/isolate.js`).
 
-`?app=boids` is starlings over a lake at dusk, four thousand of them
-and up to sixty-five thousand, every bird steered and drawn by the GPU:
-the CPU never has the birds. Whoever watches sits on the shore, and the
-flocks go about over the water: near and far, across, up and down,
-parting and meeting. Drag to look round and turn the wheel to look
-closer; the up and down arrows make the birds twice or half as many;
-and a click sends a falcon, in red, at what was clicked, which stays
-and hunts: it goes after a bird, climbs, and stoops again, at the
-flocks near it, and as many as eight of them do, until Space sends
-them off. A flock opens before a falcon, draws together, and may
-split. How a bird flies among
-the others is `apps/boids/model.schwa`, which says where each of its
-rules is from: Reynolds' three, with what was measured of starlings
-since, and the models that were held to that. Its functions are of
+`?app=starlings` is a murmuration: starlings over a lake at dusk, sixteen
+thousand of them and up to 1,048,576, every bird steered and drawn by the
+GPU: the CPU never has the birds. Whoever watches sits on the shore,
+among the reeds, and looks to the roost: where the eye looks from then
+on is the watcher's to say, as the flock is the watcher's to follow.
+The flock goes about over the reed bed that it roosts in, a bar out on
+the lake, as one body: near and far, up, and down to the reeds, a part
+of it plunging now and then and the birds about that part after it,
+as flocks do before they go to roost. It is seen through where its
+sheet is face on,
+dark where it is edge on or folded, and black for a moment as its
+birds bank across the way one looks. The lake is the one of the film
+that the flock was measured from, as nearly as its pictures give it: a
+pale blue dusk, woods in the haze on the far shores, a wooded point of
+bare trees, and water that has all of it again upside down, the flock
+too: glass in still air, ruffled in patches by light air, and under
+waves in a breeze. The eye goes about the lake as a player's does in
+a game seen through his eyes: the mouse turns it, with no button down;
+W takes it ahead the way it looks, and S back; A and D to its left and
+its right, level; E and Q up and down, as with a jet on one's back;
+and the wheel closer to what it looks at, and away: to the reed bed
+and among its reeds, into the flock, over it. It begins with a key
+and stops with it. M or Escape gives the mouse back, and then a drag
+turns the eye. The up arrow brings
+a flock as
+large from across the lake, which joins; the down arrow sends half
+the birds to roost, down into the reeds. The left and right arrows
+make the wind weaker or stronger: gusts, and with them air that moves
+across the lake, faster the higher, which carries the flock off its
+roost, sways the reeds and ruffles the lake. And a click sends a falcon,
+in red, where the eye looks, which stays and hunts: it goes after a
+bird, climbs, and stoops again, and as many as eight of them do, until
+Space sends them off. A flock opens round a falcon, is drawn into
+lobes with a neck between, and may part; the birds in a falcon's way
+roll out of it, which the others take up. B shows one starling again
+near, to be looked at as it flies. F turns the eye to the flock, once.
+The app begins at the dusk of the film that the lake was measured
+from; N has a low sun for it, in mist that lies on the lake and glows
+toward the sun, with a film's picture, and the dusk again. The other
+button of the mouse puts the
+sun where the eye looks, anywhere from under the horizon to overhead,
+and the sky, the mist, the lake, the shores, the reeds and the birds
+are in its light; the comma and the full stop are less mist, and more.
+The reed bed is reeds, which stand about the eye that goes to it, with
+the wind going through them in waves; lily pads lie on the water
+before the bank and about the bed; and two bare trees stand in the
+water by the bank. A sheet of small clouds lies high over the lake,
+lit by the sun from the side (the square brackets are fewer of them,
+and more); and the lake gives all of it back, the sky and its clouds,
+and each tree and reed as itself, upside down. All of it is drawn as
+light on a picture of its own, and the screen's is developed of that as
+a film is: what is very bright glows about itself, the sun and its path
+in the lake most. What stands shades what is behind it from the sun:
+the reed bed is dark under its lit tops, and the sun is not in the
+lake where the bed is between them. X has the shadows off, and on
+again. The lake lies in land that is solid from wherever the eye
+flies: a shore with marsh before it, woods with sides and tops, a
+wooded spit, a reed bed with an edge of its own, and a horizon that
+is the sky's.
+
+How a bird flies among the others is `apps/starlings/model.schwa`. It was
+made as an experiment is: what flocks do was written down first, from
+the field work and from three films measured frame by frame, and a
+rule was kept only if a flock flown with it was nearer to those
+numbers than one flown without. [The record](apps/starlings/model.md) has
+the measurements, the trials that failed, what the model still does
+not do, and the papers. `apps/starlings/bench.c` is the model again in C,
+which flies 16,384 birds for three minutes in half a minute and says
+of them what was measured of the film. The model's functions are of
 numbers alone, so the same ones run in a shader for the birds on the
-screen and on the CPU for a test, `tests/flock.mjs`, which measures a
-flock of 512 birds. After a minute, 289 are in the largest component
-connected by gaps under 3 m. The first six measurements describe that
-component. Turn rate uses all 512 birds over the last 40 seconds.
-The alarm wave comes from a separate falcon pass.
+screen and on the CPU for a test, `tests/flock.mjs`:
 
-| | the model | field comparison |
+| | the model | starlings |
 | --- | --- | --- |
-| mean nearest-neighbour distance | 0.96 m | 0.68 to 1.51 m |
-| mean number of visible partners selected | 7.0 | 6 to 7 inferred |
-| polarization | 0.998 | 0.89 to 0.998 |
-| standard deviation of speeds | 0.93 m/s | about 2 m/s |
-| width and length to thickness | 2.1, 6.6 (axis extents) | 2.8, 5.6 |
-| vertical fraction of flock velocity | 0.061 | 0.13 |
-| individual turn rate | 9.1 degrees a second | 9 in pigeon flocks |
-| alarm wave speed | 10.6 m/s (roll onset) | 13 m/s (optical wave) |
+| of the flock that is one body | 1.00, at the least | one formation |
+| nearest neighbour | 1.25 m | 0.68 to 1.51 m |
+| headings alike | 0.997 | 0.96 +- 0.03 |
+| speed | 9.9 m/s | 9 to 12 m/s |
+| thick : wide : long | 1 : 1.7 : 3.1 | 1 : 2.8 : 5.6 |
+| the thin way to gravity | 0.96 | 0.93 |
+| a turn goes through the flock at | 21.4 m/s | 20 to 40 m/s |
+| and is taken up, in full, by | every bird | every bird |
+| the outline the same 1, 4, 12 s on | 0.88, 0.74, 0.64 | 0.86, 0.73, 0.64 |
+| and what is dark inside it | 0.84, 0.59, 0.39 | 0.79, 0.51, 0.32 |
 
-Each bird avoids the closest body in any direction and steers with up to
-seven visible neighbours within 3 m. It rolls into turns with finite
-lift and roll rate. When a falcon approaches, some birds make level turns
-and others dive. Birds can copy a visible neighbour's escape and have
-time to recover. The app advances at 60 physics steps per simulated second.
+The last two lines are of 16,384 birds in the bench for ten minutes,
+as the app begins, as a watcher on the shore sees them, beside the
+second film; the others are the test's flock of 1,024 in still air,
+beside the field work. So many birds part now and then, and join
+again: all but 2 in a thousand of them are in the largest part over
+those ten minutes, and 0.88 at the least, where the film has 0.90.
 
-In the controlled turn test, five adjacent birds at a tip start a turn.
-Each follower's radial acceleration is compared with its own unforced
-flight. Across two tips in each of three flock sizes, the fraction
-matching the initiating pulse improved at three tips and fell at three.
-Neither version qualified for a flock-wide propagation speed. The
-[model review](apps/boids/model-review.md) records the paired results.
+The rules, each with the paper it is from in the model's file:
 
-To repeat the comparison, keep a copy of the old CPU flock module and
-run the following from the root. This tests 256, 512 and 768 birds.
+- Flight is a bird's: lift by the square of its speed, along its own
+  up. It turns by rolling, so a banked bird sinks.
+- Apart from the one nearest bird; toward the seven nearest, the more
+  the more they are to one side; and the way they go.
+- The flock is a sheet: a bird moves along its own up to where the
+  flock is thickest as far as it sees, by a count of the birds in
+  cells of 12 m. A bird with few about it goes up that count's slope,
+  which is what keeps a flock one body.
+- A manoeuvre is a roll held for a time, and is passed on: a bird that
+  sees one begun near it begins the same 0.08 s later. A turn back to
+  the roost is one; turns are numbered, and a bird takes up none but
+  one newer than its last, so that none goes round a flock twice and
+  of two begun at once the later is every bird's. A quick roll out of
+  a falcon's way is another, which fades from bird to bird.
+- A bird far from the flock makes for where it will be, and hurries:
+  a part that the wind or a falcon has taken off comes back.
+- What is outside the flock drives it. The roost is a place, a reed
+  bed, and the air about it as far as a flock of so many needs: a
+  turn back at its edge is skewed by another amount each time, so no
+  two crossings are alike. A descent to the reeds is begun by a few
+  birds over them and passed on as a turn is, less full from bird to
+  bird: a part of the flock plunges, and rises again. And the air
+  moves, slower near the water and faster over it, and carries the
+  birds: a flock is swept across the lake and beats back. Each bird
+  keeps clear of the water from a height of its own, and none is set
+  down on a floor: a low flock's underside is ragged, not a line.
+- A starling is drawn as large as it is measured to be (21.5 cm long,
+  38.6 across, wings of 82 square centimetres) and as much of it as is
+  seen, a wing by how flat it lies to the eye: so a flock's darkness
+  is its birds' sizes to the eye, added up. Its wings beat 10.7 times
+  a second and fold as they come up, in bouts with glides between, as
+  starlings' do. A bird that is near is drawn feather by feather: a
+  round body with a winter starling's pale spots and its gloss, green
+  and purple; wings and a tail of feathers edged buff; and its wings
+  blurred over the time that a camera's shutter is open.
+- Under a sun, light is counted. The sky is the air's: what it
+  scatters of sunlight, once and again, added up along each way a
+  step at a time into three tables that the shaders read; the same
+  sums made on the CPU agree with them made in C to 0.7%. A camera's
+  exposure is taken, so that noon and dusk are both seen. The lake
+  gives that sky back, and the sun as a path of light; and a bird
+  gives back 3.5 hundredths of the light on it and a gloss besides,
+  from the sun, the sun in the lake, and the sky, less what the flock
+  between it and the sun takes. So a flock is a shadow against the
+  sun, and brown and a quarter less dark with the sun behind the eye.
+- The lake is a face that leans: waves of fourteen lengths, a swell
+  in still air and the wind's own on it, as steep as water is found to
+  be in that much wind. Each pixel's look is thrown back off the face
+  where it meets it: to the sky, to the shores as they stand from
+  there, and to the birds, the trees and the reeds, which are drawn
+  again upside down, in their colors, in textures that the lake's
+  shader reads.
+  Water gives back by Fresnel's law, less the more steeply it is
+  looked into, and shows its own color for the rest; light air
+  ruffles it in patches and leaves glass between, which is the dark
+  band far out on the film's lake.
+- The shores are rings of woods about the watcher's place on the
+  bank, so many metres high and so many off, the paler the farther: a
+  look from wherever the eye has gone meets them where they stand,
+  and from the air sees over them. The trees of the near point, the
+  reeds by the bank and the reeds of the reed bed are strokes, each
+  where it is by its number alone, and the reeds go with the wind.
 
-```sh
-node tools/run.mjs out/schwac.wasm tests/flock.schwa out/flock.wasm
-node tests/flock.mjs out/flock.wasm --compare old-flock.wasm
-```
-
-Nothing holds the birds to one flock. Many birds begin as several
-flocks, of seven hundred or so, each with its own place, height and
-way. They part where a turn is not taken up by all, and meet again.
-The same repulsion curve applies at every flock size.
-
-What makes a flock turn, wander and sway is partly the papers' and
-partly this app's: a few birds at an edge begin a turn now and then,
-as in the field, by a chance that is the app's; each bird's speed and
-place drift by a push that changes every half second; the air has an
-unrest of its own, which carries the parts of a flock apart and
-together; and the height that birds keep to is another from place to
-place and from one minute to the next.
+A tick of the flock takes the GPU 0.31 thousandths of a second for
+16,384 birds, 0.47 for 65,536 and 1.06 for 131,072, where the app
+before took 1.23 and 4.10: its first shader went through every bird in
+one thread, each tick, for what a falcon needs once.
 
 `?app=beeps` is sounds made of numbers: 1 to 8 are a coin, a laser, an
 explosion and five more, 9 is eight loud ones at once, the mouse's
@@ -431,7 +527,7 @@ node tools/bench.mjs out/fireflies.wasm
   any, in the folder of its name: Fireflies, a game, and Tailwind, a
   plane that shoots its way through three zones, whose looks, ground
   and sounds are libraries of its folder; Galaxy, which is
-  there to work the processors; Boids, a flock on the GPU, with its
+  there to work the processors; Starlings, a flock on the GPU, with its
   model beside it; Sand, a box to pour sand, water, leaves and fire
   into, all of it cells on the GPU, from 16 each way to 512, which is
   a test to make by hand as well: it shows what to do and what is then
@@ -1553,7 +1649,7 @@ rest of the language, briefly.
   another shader, which only reads it, it is a memory like any other.
   So the flock's birds are listed by the cells they are in, many at a
   time: a cell's count is added to, and the count before is the bird's
-  place in the cell's list (`apps/boids.schwa`).
+  place in the cell's list (`apps/starlings.schwa`).
 - **Memories that are kept otherwise.** `(shader-memory name (own
   64))` is 64 words that each run of a shader's function has to
   itself, all 0 as it begins: room to work in, which no buffer is.

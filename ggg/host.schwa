@@ -53,9 +53,11 @@
 ;; run does nothing.
 (host-func (host-open [app i32]) "host" "open")
 
-;; Shows the pointer over the app, or hides it: a host that has a
-;; pointer draws it, and an app that draws its own thing where the
-;; pointer is wants none over that.
+;; Shows the pointer over the app (1), or hides it (0): a host that has
+;; a pointer draws it, and an app that draws its own thing where the
+;; pointer is wants none over that. Or holds it for the app (2): it is
+;; not seen and does not stop at the app's edge (ggg/shell.schwa,
+;; hold-pointer).
 (host-func (host-pointer [shown i32]) "host" "pointer")
 
 ;; Says what a copy would take now, a string, which the host keeps: it

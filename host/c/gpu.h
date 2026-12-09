@@ -132,6 +132,11 @@ void gpu_resize(uint32_t w, uint32_t h);
 void gpu_left(void);
 void gpu_end(void);
 void gpu_pump(void);
+// Waits until the screen has room for a frame, where a GPU's frames
+// wait for the screen in a queue: the window asks the keys and the
+// mouse what they did after this, so that it is as new in the frame as
+// it can be. Returns whether there is room.
+bool gpu_ready(void);
 uint32_t gpu_most_words(void);
 void gpu_fail(const char *why, const char *what);
 const char *gpu_failed(void);

@@ -27,7 +27,7 @@
 #
 # A module's shaders are written in the languages that it is built
 # for, each in a section of its own: WGSL here, for a browser, unless
-# FOR says others, as FOR=wgsl+spirv ./build boids does.
+# FOR says others, as FOR=wgsl+spirv ./build starlings does.
 #
 # The compiler is schwa's own (schwa/), a program that Node runs. Chez
 # builds it the first time, and again when its sources change; the

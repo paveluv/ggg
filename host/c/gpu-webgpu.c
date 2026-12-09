@@ -113,6 +113,11 @@ static void on_lost(WGPUDevice const *device, WGPUDeviceLostReason reason,
           message.data);
 }
 
+// The library has the screen's queue, and says nothing of its room.
+bool gpu_ready(void) {
+  return true;
+}
+
 // Has the library call back what it has answers for.
 void gpu_pump(void) {
   wgpuInstanceProcessEvents(gpu_instance);

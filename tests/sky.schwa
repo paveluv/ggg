@@ -1,0 +1,54 @@
+;;; tests/sky.schwa — the sky of apps/starlings, on the CPU: the functions
+;;; of apps/starlings/sky.schwa, which a shader runs with tables, run
+;;; here the long way, so that a test can hold them to the same sums
+;;; made in C with twice the digits (tests/sky.mjs,
+;;; apps/starlings/sky.c).
+
+(module (tests sky)
+  (import (ggg base) (ggg math) (apps starlings sky)))
+
+;; What a function of three colors gave, for the test to read: three
+;; numbers here, and their place is returned.
+(buffer said 16)
+
+(func (say [c f32x3]) -> i32
+  (f32.store said (lane c 0))
+  (f32.store (+ said 4) (lane c 1))
+  (f32.store (+ said 8) (lane c 2))
+  said)
+
+(func (say2 [c f32x2]) -> i32
+  (f32.store said (lane c 0))
+  (f32.store (+ said 4) (lane c 1))
+  said)
+
+(func (sky-takes [h f32]) -> i32 (say (takes h)))
+(func (sky-scatters [h f32]) -> i32
+  (let ([s (scatters h)])
+    (f32.store (+ said 12) (lane s 3))
+    (say (lanes s 0 1 2))))
+(func (sky-thins [h f32] [mu f32]) -> i32 (say (thins h mu)))
+(func (sky-place [h f32] [mu f32]) -> i32 (say2 (thin-place h mu)))
+(func (sky-of [x f32] [y f32]) -> i32 (say2 (thin-of x y)))
+(func (sky-sunlight [h f32] [mus f32]) -> i32 (say (sunlight h mus)))
+(func (sky-again [h f32] [mus f32]) -> i32 (say (scatters-again h mus)))
+(func (sky-light [h f32] [mu f32] [mus f32] [nu f32]) -> i32
+  (say (sky-from h mu mus nu)))
+(func (sky-look [dx f32] [dy f32] [dz f32] [sx f32] [sy f32] [sz f32]) -> i32
+  (say (sky-seen (f32x3 dx dy dz) (f32x3 sx sy sz))))
+
+(expose "takes" sky-takes)
+(expose "scatters" sky-scatters)
+(expose "top" to-top)
+(expose "ground" to-ground)
+(expose "height" height-at)
+(expose "sun" sun-at)
+(expose "thins" sky-thins)
+(expose "place" sky-place)
+(expose "of" sky-of)
+(expose "sunlight" sky-sunlight)
+(expose "air" phase-air)
+(expose "dust" phase-dust)
+(expose "again" sky-again)
+(expose "light" sky-light)
+(expose "look" sky-look)

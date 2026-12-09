@@ -301,7 +301,9 @@
 ;; What the draws after it in the pass are drawn with: the part of what
 ;; is drawn on that they fill, in its pixels; the part outside which
 ;; nothing is drawn; the number that a stencil compares with and
-;; replaces by; and the color that a blend's `constant` is.
+;; replaces by; and the color that a blend's `constant` is. Both parts
+;; are to be within what is drawn on: a GPU by WebGPU refuses the whole
+;; pass for one that is not, where one by Vulkan draws it.
 (host-func (gpu-pass-view [x f32] [y f32] [w f32] [h f32])
   "gpu" "pass-view")
 (host-func (gpu-pass-clip [x i32] [y i32] [w i32] [h i32])

@@ -246,14 +246,19 @@ node tests/shade.mjs
 # and in SPIR-V; the languages that a module is built for
 node tests/spirv.mjs
 
-# the flock of apps/boids, on the CPU: its model's own functions, held
+# the flock of apps/starlings, on the CPU: its model's own functions, held
 # to what was measured of starlings in the field
 node tools/run.mjs out/schwac.wasm tests/flock.schwa out/flock.wasm \
   > /dev/null
 node tests/flock.mjs out/flock.wasm
-node tools/run.mjs out/schwac.wasm apps/boids.schwa out/boids.wasm wgsl \
+# and its sky under a sun: the functions that its shaders run with
+# tables, run the long way, held to the same sums made in C
+node tools/run.mjs out/schwac.wasm tests/sky.schwa out/sky.wasm \
   > /dev/null
-node tests/flock-clock.mjs out/boids.wasm
+node tests/sky.mjs out/sky.wasm
+node tools/run.mjs out/schwac.wasm apps/starlings.schwa \
+  out/starlings.wasm wgsl > /dev/null
+node tests/flock-clock.mjs out/starlings.wasm
 
 # Fireflies as it is heard: the game played on a clock of its own, with
 # what it says is to be heard read as it goes by, and made into frames
@@ -294,12 +299,14 @@ if command -v chromium > /dev/null; then
     > /dev/null
   node tools/run.mjs out/schwac.wasm tests/gpu.schwa out/gpu.wasm wgsl \
     > /dev/null
-  said="$(node --experimental-websocket tools/shot.mjs x --ms 5000 \
+  # the starlings' shaders are long: a browser with no GPU of its own
+  # is three or four seconds at them, and six at them all
+  said="$(node --experimental-websocket tools/shot.mjs x --ms 10000 \
     --page "tests/shade.html?out/shade.wasm,out/shade-game.wasm,\
-out/twin.wasm,out/gpu.wasm,out/boids.wasm" 2>&1)"
+out/twin.wasm,out/gpu.wasm,out/starlings.wasm" 2>&1)"
   if ! echo "$said" | grep -q "^out/shade.wasm: ok, 4 shaders, 3 run" ||
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok" ||
-     ! echo "$said" | grep -q "^out/boids.wasm: ok, 7 shaders, 1 run" ||
+     ! echo "$said" | grep -q "^out/starlings.wasm: ok, 23 shaders, 1 run" ||
      ! echo "$said" | grep -q "^out/twin.wasm: ok, 1 shaders, 1 run" ||
      ! echo "$said" | grep -q "^out/gpu.wasm: ok, 12 shaders, [0-9]* run"; then
     echo "FAIL a browser doesn't take the shaders, or its GPU computes \
@@ -444,6 +451,37 @@ and draws as it did when the GPU refuses one"
     exit 1
   fi
   echo "an app is pasted a text that its memory grows for, and goes on"
+  # a key that is held while Shift goes down or comes up types another
+  # character by the time it comes up: the app is told of it as up by
+  # the code that it was told of it as down by (tests/keys.js)
+  said="$(node --experimental-websocket tools/shot.mjs demos out/keys.png \
+    --ms 1500 --eval "$(cat tests/keys.js)" 2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] keys: ok"; then
+    echo "FAIL a key that came up was not told as up, in a browser:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "a key that is held is told as up by the code it went down by, \
+whatever it types by then"
+  # an app that has the page hold the pointer for it, as the starlings'
+  # eye does to be turned by the mouse: a pointer that is held is told
+  # on past the app's edge, by how far the mouse went; and the app is
+  # told when a browser refuses it or takes it back (tests/pointer.js,
+  # where the browser's part is played)
+  node tools/run.mjs out/schwac.wasm apps/starlings.schwa \
+    out/starlings.wasm wgsl > /dev/null
+  # (no picture is taken: the browser that the suite has draws by the
+  # processor, and is minutes at the first frame of the starlings'
+  # scene, which this does not look at)
+  said="$(node --experimental-websocket tools/shot.mjs starlings \
+    --no-picture --ms 3000 --eval "$(cat tests/pointer.js)" 2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] pointer: ok"; then
+    echo "FAIL a pointer held for an app, in a browser:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "a page holds the pointer for an app: told on past the edge, and \
+the app told when it is refused or taken back"
   # an app that is heard (apps/beeps.schwa), by nobody: no device until
   # a key goes down; then the key's sound, made in the device's thread
   # of the record that the page sent there; and eight loud voices that
@@ -580,7 +618,7 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   ./build host-vulkan > /dev/null
   mkdir -p out/spirv
   for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
-    tests/solid tests/pictures tests/back; do
+    tests/solid tests/pictures tests/back apps/starlings; do
     node tools/run.mjs out/schwac.wasm "$top.schwa" \
       "out/spirv/$(basename "$top").wasm" spirv > /dev/null
   done
@@ -612,6 +650,56 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     exit 1
   fi
   vulkaned sand --ms 1500
+  # an app that has the host hold the pointer for it, the starlings'
+  # eye, which the mouse turns: the mouse gone 300 pixels to the right
+  # with the pointer where it was, as SDL tells one that is held, turns
+  # the eye off the reed bed, which is dark at this place of the
+  # picture, to the lake, which is blue at the dusk that the app begins
+  # at
+  vulkaned starlings --size 1280x800 --scale 1 --ms 2500 --pixel 800:502 \
+    --shot out/vulkan-held.png \
+    --do mouse:1:0,mouse:300:0,wait:300
+  if ! echo "$said" |
+    awk '/^pixel/ { blue = $4 > 120 } END { exit !blue }'; then
+    echo "FAIL the host on Vulkan: a pointer held for an app was to turn \
+the starlings' eye off the reed bed: $said"
+    exit 1
+  fi
+  # a key is told as it comes, and once: N puts a low sun in the
+  # starlings' sky, which is the dusk's blue at this place and the
+  # sun's yellow under it (157 of blue for 249); told twice, as a key
+  # and then as its text, N would take the sun out again
+  vulkaned starlings --size 1280x800 --scale 1 --ms 2500 --pixel 1100:330 \
+    --shot out/vulkan-keys.png --do key:n,up:n,wait:600
+  if ! echo "$said" |
+    awk '/^pixel/ { sun = $4 < 200 } END { exit !sun }'; then
+    echo "FAIL the host on Vulkan: a key was to be told once, and N to \
+put a sun in the starlings' sky: $said"
+    exit 1
+  fi
+  # and a repeat of a key that is not down is of no key: one that came
+  # after its key came up would leave the key down for good. N, so: the
+  # sky stays the dusk's
+  vulkaned starlings --size 1280x800 --scale 1 --ms 2500 --pixel 1100:330 \
+    --shot out/vulkan-again.png --do again:n,wait:600
+  if ! echo "$said" |
+    awk '/^pixel/ { dusk = $4 > 220 } END { exit !dusk }'; then
+    echo "FAIL the host on Vulkan: a repeat of a key that was not down \
+was told as the key: $said"
+    exit 1
+  fi
+  # and a key that the app has as down and the keyboard has as up is
+  # told up, whatever became of the word that it came up: W, down at
+  # its own place with no keyboard under it
+  export GGG_TRACE=out/vulkan-held.trace
+  vulkaned starlings --ms 500 --do held:w,wait:300
+  unset GGG_TRACE
+  if ! grep -q "key let go 119" out/vulkan-held.trace; then
+    echo "FAIL the host on Vulkan: a key that the keyboard has up was \
+left down for the app:"
+    grep "key " out/vulkan-held.trace | head -4
+    exit 1
+  fi
   vulkaned meshes --ms 3000
   for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
     "counted 128" "image 4 4" "texel -16744193" "timed 1 1"; do
@@ -683,7 +771,8 @@ pane, with shaders that it wrote in SPIR-V:"
   echo "the same host on Vulkan itself, with no compiler of a shading \
 language in it, runs the apps of the SPIR-V that the compiler writes: it \
 draws a frame as the host by Dawn does, to the byte, and as it does of \
-another compiler's SPIR-V; and the console's session draws there, by \
+another compiler's SPIR-V; it holds the pointer for an app, and tells \
+a key once, as it comes; and the console's session draws there, by \
 shaders written in SPIR-V as it runs"
 else
   echo "the host on Vulkan was not tried: Vulkan's headers or a screen \

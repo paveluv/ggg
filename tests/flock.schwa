@@ -1,66 +1,96 @@
-;;; tests/flock.schwa — the flock of apps/boids, on the CPU: the model's
-;;; own functions (apps/boids/model.schwa), which a shader runs for
+;;; tests/flock.schwa — the flock of apps/starlings, on the CPU: the model's
+;;; own functions (apps/starlings/model.schwa), which a shader runs for
 ;;; every bird of the app's flock, run here for a small one, so that a
 ;;; test can read the birds and measure them (tests/flock.mjs). Every
 ;;; bird is met with every other here, where the app looks through a
-;;; grid of cells: a bird's reach is no more than a cell either way.
+;;; grid of cells; the count of birds in wide cells, and its slope, are
+;;; made as the app's shaders make them.
 
 (module (tests flock)
   (import (ggg base) (ggg math) (only (ggg shader) dot3 cross3)
-          (apps boids model)))
+          (apps starlings model)))
 
-(const most 1024)
+(const most 2048)
 
-(layout bird [at f32x4] [going f32x4] [spin f32x4] [more f32x4])
+(layout bird [at f32x4] [going f32x4] [turn f32x4] [more f32x4])
+(layout wide [slope f32x4])
 
 (buffer one (* most (size-of bird)))
 (buffer other (* most (size-of bird)))
-(buffer partners (* most 8 4))          ; closest body, then seven social IDs
-(func (neighbours) -> i32 partners)
-(expose "neighbours" neighbours)
+(buffer counted (* field-cells 4))
+(buffer slopes (* field-cells (size-of wide)))
 
 (var birds i32 0)
 (var from i32 0)                        ; the birds as they are
 (var to i32 0)                          ; and as they will be
 (var steps i32 0)
-(var time f32 0.0)
-(var hawk f32x4 (f32x4 0.0))           ; the falcon, and how long it flies
+(var roost f32 0.0)                     ; the roost's radius, if not the
+                                        ; app's own for so many birds
+(var wind f32 0.0)                      ; how hard the wind gusts, N
+(var stays i32 0)                       ; the birds that stay: those
+                                        ; from this one on go to roost
+(var seeding i32 1)                     ; whether descents begin of
+                                        ; themselves, as in the app
+(var hawk f32x4 (f32x4 0.0))            ; the falcon, and how long it flies
 (var hawk-going f32x4 (f32x4 0.0))
 
-;; Sets out a flock of n birds.
+;; Sets out a flock of n birds, as the app does.
 (func (flock-begin [n i32])
   (set! birds (min n most))
   (set! from one)
   (set! to other)
   (set! steps 0)
-  (set! time 0.0)
+  (set! roost 0.0)
+  (set! wind 0.0)
+  (set! stays birds)
+  (set! seeding 1)
   (set! hawk (f32x4 0.0))
   (for (i 0 birds)
-    (let ([(at going spin more) (hatched i birds)]
+    (let ([(at going turn more) (hatched i birds)]
           [r (+ from (* i (size-of bird)))])
       (set! (bird.at r) at)
       (set! (bird.going r) going)
-      (set! (bird.spin r) spin)
+      (set! (bird.turn r) turn)
       (set! (bird.more r) more))))
 
 ;; Where the birds are, for whoever reads them: sixteen floats each.
 (func (flock-birds) -> i32
   from)
 
-(func (test-flight [lateral f32] [upright f32] [dt f32])
-  (let ([v (lanes (bird.going from) 0 1 2)]
-        [s (sqrt (dot3 v v))]
-        [e (/ v s)]
-        [side (level-right e)]
-        [over (cross3 side e)]
-        [(going bank) (banked-flight e side over s (lane (bird.at from) 3)
-                                     (+ (* side lateral) (* over upright))
-                                     0.0 dt)])
-    (set! (bird.at from) (f32x4 (+ (lanes (bird.at from) 0 1 2)
-                                    (* going dt)) bank))
-    (set! (bird.going from) (f32x4 going 0.0))))
+;; A bird put where a test wants it, going as it wants, with nothing
+;; else of it left.
+(func (flock-put [i i32] [x f32] [y f32] [z f32]
+                 [vx f32] [vy f32] [vz f32])
+  (let ([r (+ from (* i (size-of bird)))])
+    (set! (bird.at r) (f32x4 x y z 0.0))
+    (set! (bird.going r) (f32x4 vx vy vz 0.0))
+    (set! (bird.turn r) (f32x4 0.0))
+    (set! (bird.more r) (f32x4 0.0))))
 
-(expose "flight" test-flight)
+;; A bird begins a turn to a heading, rolled so far, which is newer
+;; than any; or a quick roll.
+(func (flock-turn [i i32] [to-x f32] [to-z f32] [roll f32])
+  (let ([r (+ from (* i (size-of bird)))]
+        [more (bird.more r)])
+    (set! (bird.at r) (f32x4 (lanes (bird.at r) 0 1 2) 1.0e-4))
+    (set! (bird.turn r) (f32x4 to-x to-z roll 12.0))
+    (set! (bird.more r) (f32x4 (lane more 0) (lane more 1) 1.0e6
+                               (lane more 3)))))
+
+;; A bird begins a descent to the reeds, a full one.
+(func (flock-dip [i i32])
+  (let ([r (+ from (* i (size-of bird)))]
+        [more (bird.more r)])
+    (set! (bird.more r) (f32x4 (lane more 0) 1.0e-4 (lane more 2) 1.0))))
+
+(func (flock-roll [i i32] [roll f32])
+  (let ([r (+ from (* i (size-of bird)))])
+    (set! (bird.at r) (f32x4 (lanes (bird.at r) 0 1 2) 1.0e-4))
+    (set! (bird.turn r) (f32x4 0.0 0.0 roll 0.55))))
+
+;; The roost's radius from here on; 0 is the app's own.
+(func (flock-roost [r f32])
+  (set! roost r))
 
 ;; Sends a falcon from a place, going a way, for so many seconds.
 (func (flock-hawk [x f32] [y f32] [z f32] [vx f32] [vy f32] [vz f32]
@@ -68,73 +98,149 @@
   (set! hawk (f32x4 x y z seconds))
   (set! hawk-going (f32x4 vx vy vz 0.0)))
 
+;; A wide cell's count, or none for a cell that there isn't.
+(func (count-at [x i32] [y i32] [z i32]) -> i32
+  (if (and (>= x 0) (< x field-wide) (>= y 0) (< y field-high)
+           (>= z 0) (< z field-wide))
+      (i32.load (+ counted
+                   (shl (+ x (* field-wide (+ y (* field-high z)))) 2)))
+      0))
+
+;; The flock's middle, and the way it goes: every bird's, added up.
+(func (flock-middle) -> (f32x3 f32x3)
+  (let ([sum (f32x3 0.0 0.0 0.0)]
+        [ways (f32x3 0.0 0.0 0.0)])
+    (for (i 0 birds)
+      (let ([r (+ from (* i (size-of bird)))])
+        (set! sum (+ sum (lanes (bird.at r) 0 1 2)))
+        (set! ways (+ ways (unit3 (lanes (bird.going r) 0 1 2))))))
+    (values (* sum (/ 1.0 (f32 (max 1 birds))))
+            (* ways (/ 1.0 (f32 (max 1 birds)))))))
+
+;; The birds from this one on go to roost from here on.
+(func (flock-stays [n i32])
+  (set! stays n))
+
+;; How hard the wind gusts from here on, in newtons.
+(func (flock-wind [gusts f32])
+  (set! wind gusts))
+
 ;; Moves every bird dt seconds on.
 (func (flock-step [dt f32])
+  ;; the birds counted in the wide cells, and the count's slope
+  (memory.fill counted 0 (* field-cells 4))
+  (for (i 0 birds)
+    (let ([c (field-of (lanes (bird.at (+ from (* i (size-of bird)))) 0 1 2))])
+      (when (>= c 0)
+        (let ([a (+ counted (shl c 2))])
+          (i32.store a (+ (i32.load a) 1))))))
+  (for (z 0 field-wide)
+    (for (y 0 field-high)
+      (for (x 0 field-wide)
+        (set! (wide.slope
+               (+ slopes
+                  (shl (+ x (* field-wide (+ y (* field-high z)))) 4)))
+              (field-slope (count-at x y z)
+                           (count-at (- x 1) y z) (count-at (+ x 1) y z)
+                           (count-at x (- y 1) z) (count-at x (+ y 1) z)
+                           (count-at x y (- z 1)) (count-at x y (+ z 1)))))))
+  (let ([(middle way) (flock-middle)])
   (for (i 0 birds)
     (let ([r (+ from (* i (size-of bird)))]
           [at (bird.at r)]
-          [going (bird.going r)]
-          [more (bird.more r)]
           [p (lanes at 0 1 2)]
-          [e (unit3 (lanes going 0 1 2))]
-          [body (missing)] [n1 (missing)] [n2 (missing)] [n3 (missing)]
-          [n4 (missing)] [n5 (missing)] [n6 (missing)] [n7 (missing)]
-          [cx (cell-of (lane p 0))] [cy (cell-of (lane p 1))]
-          [cz (cell-of (lane p 2))]
-          [crowd 0.0]
-          [counts (f32x3 0.0)]
+          [n1 (missing)] [n2 (missing)] [n3 (missing)] [n4 (missing)]
+          [n5 (missing)] [n6 (missing)] [n7 (missing)]
           [near (f32x4 0.0 0.0 0.0 1.0e9)]
-          [toward (f32x4 0.0)]
+          [toward (f32x3 0.0 0.0 0.0)]
+          [heads (f32x4 0.0)]
           [around (f32x4 0.0)]
-          [turn (f32x4 0.0)])
+          [field (f32x4 0.0)]
+          [seen-turn (f32x4 0.0)]
+          [seen-roll (f32x2 0.0 0.0)]
+          [seen-dip 0.0])
       (for (j 0 birds)
-        (let ([other (bird.at (+ from (* j (size-of bird))))]
+        (let ([q (+ from (* j (size-of bird)))]
+              [other (bird.at q)]
               [delta (- (lanes other 0 1 2) p)]
               [far2 (dot3 delta delta)])
-          (when (and (<= (abs (- (cell-of (lane other 0)) cx)) 1)
-                     (<= (abs (- (cell-of (lane other 1)) cy)) 1)
-                     (<= (abs (- (cell-of (lane other 2)) cz)) 1))
-            (set! crowd (+ crowd 1.0)))
           (when (and (!= i j) (< far2 (* reach-most reach-most)))
-            (set! (values body n1 n2 n3 n4 n5 n6 n7)
-                  (consider delta far2 e j body n1 n2 n3 n4 n5 n6 n7)))))
-      (let ([j (i32 (lane body 1))])
-        (i32.store (+ partners (* i 32)) j)
+            (set! around
+                  (+ around
+                     (f32x4 (* delta (/ 1.0 (sqrt (max 1.0e-12 far2))))
+                            1.0)))
+            (set! (values n1 n2 n3 n4 n5 n6 n7)
+                  (consider far2 j n1 n2 n3 n4 n5 n6 n7))
+            (when (begun? (lane other 3))
+              (set! (values seen-turn seen-roll)
+                    (notice (bird.turn q) (lane (bird.more q) 2)
+                            seen-turn seen-roll)))
+            (when (begun? (lane (bird.more q) 1))
+              (set! seen-dip (max seen-dip (lane (bird.more q) 3)))))))
+      (let ([j (ranked 0 n1 n2 n3 n4 n5 n6 n7)])
         (when (>= j 0)
-          (let ([q (+ from (* j (size-of bird)))])
-            (set! near (avoidance (- (lanes (bird.at q) 0 1 2) p) i j)))))
+          (set! near
+                (avoidance (- (lanes (bird.at (+ from (* j (size-of bird))))
+                                     0 1 2)
+                              p)
+                           i j))))
       (for (slot 0 7)
         (let ([j (ranked slot n1 n2 n3 n4 n5 n6 n7)])
-          (i32.store (+ partners (* i 32) (* (+ slot 1) 4)) j)
           (when (>= j 0)
             (let ([q (+ from (* j (size-of bird)))])
-              (set! (values counts toward around turn)
-                    (meet p e (bird.at q) (bird.going q)
-                          (lane (bird.spin q) 3) (lane (bird.more q) 0)
-                          (lane (bird.more q) 2)
-                          counts toward around turn))))))
-      (let ([(at-now going-now spin-now more-now)
-             (advance at going (bird.spin r) more
-                      counts near toward around turn
-                      crowd hawk (lanes hawk-going 0 1 2)
-                      dt i time
-                      ;; the roost, as the app has it: some way beyond
-                      ;; the birds as they begin
-                      (+ 40.0 (* 1.2 (sqrt (* 0.5 (/ (f32 birds) pi))))))]
+              (set! (values toward heads)
+                    (meet p (bird.at q) (bird.going q) toward heads))))))
+      (let ([(first between) (field-about p)])
+        (when (>= first 0)
+          (for (k 0 8)
+            (set! field
+                  (+ field
+                     (* (wide.slope
+                         (+ slopes (shl (+ first (field-step k)) 4)))
+                        (field-weight between k)))))
+          (set! field (- field (field-own between)))))
+      (let ([(at-now going-now turn-now more-now)
+             (advance at (bird.going r) (bird.turn r) (bird.more r)
+                      near toward heads around field seen-turn seen-roll
+                      seen-dip middle way wind
+                      hawk (lanes hawk-going 0 1 2)
+                      dt i steps birds seeding stays
+                      (if (> roost 0.0) roost (roost-of birds)))]
             [w (+ to (* i (size-of bird)))])
         (set! (bird.at w) at-now)
         (set! (bird.going w) going-now)
-        (set! (bird.spin w) spin-now)
-        (set! (bird.more w) more-now))))
+        (set! (bird.turn w) turn-now)
+        (set! (bird.more w) more-now)))))
   (set! hawk (f32x4 (+ (lanes hawk 0 1 2) (* (lanes hawk-going 0 1 2) dt))
                     (max 0.0 (- (lane hawk 3) dt))))
   (let ([was from])
     (set! from to)
     (set! to was))
-  (set! time (+ time dt))
   (inc! steps))
 
+;; How many birds there are from here on, for a flock that a test sets
+;; out bird by bird: in still air, and none of them begins a descent
+;; of its own.
+(func (flock-count [n i32])
+  (set! birds (min n most))
+  (set! from one)
+  (set! to other)
+  (set! steps 0)
+  (set! roost 0.0)
+  (set! wind 0.0)
+  (set! stays birds)
+  (set! seeding 0)
+  (set! hawk (f32x4 0.0)))
+
 (expose "begin" flock-begin)
+(expose "count" flock-count)
 (expose "birds" flock-birds)
+(expose "put" flock-put)
+(expose "turn" flock-turn)
+(expose "roll" flock-roll)
+(expose "dip" flock-dip)
+(expose "roost" flock-roost)
 (expose "hawk" flock-hawk)
+(expose "wind" flock-wind)
+(expose "stays" flock-stays)
 (expose "step" flock-step)

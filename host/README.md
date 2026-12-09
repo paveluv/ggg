@@ -236,6 +236,11 @@ What is known of it, and what is not:
 - What is heard is made in the window's own thread, which keeps
   SDL's queue some 45 milliseconds full: a frame that is long in the
   making is heard as a gap.
+- What a key types it learns from SDL's text input still, as the
+  host in C did and does no more: the package that it has SDL by
+  says what a key is named, and not what it types with Shift, so a
+  bracket would be a 9 without the text. Where a desktop has an
+  input method its keys may lag for it, as that host's did.
 - A window that was shown was read back from the screen, and was the
   frame. The keys and the mouse were tried by events that a test
   makes as SDL would, and not yet by a hand; nor has anyone listened
@@ -332,6 +337,52 @@ What is known of it, and what is not:
 - The window is X11's, which under Wayland is XWayland's. A surface
   of Wayland's own is written and was not tried; one of a Mac's is
   not written.
+- **A key that stays down.** Whoever flew Starlings had D go on after
+  it was let go, until it was pressed again; it was not had again by
+  trying. A host tells a key up by the place that it went down at, in
+  the page and in the window, and tells all keys up when the window
+  is left. Read through, two ways were left. A repeat of a key may
+  come after the key came up: a browser makes repeats by a clock of
+  its own, and when it is busy one is late; taken for the key going
+  down, it left the key down, with nothing after it to say it up. So
+  a repeat of a key that is not down is of no key, in the page and
+  in the window (`again:NAME` plays one, for the test). And a key may
+  come up with no place said, as some input methods have it: the
+  page then knows it by what it types. It was in the window that it
+  happened. There the app is told of a key as SDL tells it, an event
+  at a time, and SDL has room for 65,535 events and drops what comes
+  when it is full: slow frames and a mouse that tells of itself
+  thousands of times a second fill it. SDL still keeps what the
+  keyboard has, so after its events the window asks, and a key that
+  the keyboard has up and the app has down is told up (`let_go`;
+  `held:NAME` plays such a key, and `GGG_TRACE` writes "key let go"
+  when it happens). Whether that was what happened is not known
+  either: it was not had again by trying.
+- **How long a key takes.** The host asks the desktop for no text. It
+  did, to learn what a key types: SDL's text input was on, and while
+  a window has that on, SDL on X11 asks the desktop's input method of
+  every key, down and up: ibus, on a desktop of GNOME's. Whoever
+  tried Starlings by hand found its keys to lag, and its mouse not.
+  Now a key is told as it comes, by what the keyboard's layout has
+  it type with what is held with it (`typed`, `window.c`): a capital
+  with Shift, the sign over a digit, the keypad's digits with Num
+  Lock. What takes more keys than one is not typed in this host: a
+  letter with an accent that a key before puts on it, and what an
+  input method makes of many keys, as for Chinese; a paste brings
+  those. A browser's page was so all along. And on Vulkan a frame
+  waited longer for the screen than it had to: four images were made
+  of the screen's where it asks for three, each a turn of the screen
+  in the queue; and the keys were asked before the wait for the
+  screen's room, not after it. With three, and the keys asked after
+  the wait (`gpu_ready`), a frame is given to the screen 1 to 2 ms
+  after its key is read, where it was 16 to 17 ms, and waits behind
+  one frame, not two: measured in a window that is never shown, 1280
+  by 800, on one machine. With both changes whoever had found the
+  keys to lag found them not to; which of the two did most was not
+  told apart. `GGG_TRACE=FILE` writes there how long each key took,
+  from the keyboard to the window as SDL stamps it, from there to the
+  app, and until the next frame was given to the screen. What the
+  screen and the desktop add after that is not measured.
 - The keys and the mouse were tried by events that a test makes as
   SDL would, and not yet by a hand; nor has anyone listened to it.
 
@@ -452,27 +503,30 @@ bytes, with the same packed (gzip) in brackets:
 | fireflies | 26 (15) | 18 (5) | 29 (9) | 149 (43) |
 | tailwind | 74 (35) | 18 (5) | 29 (9) | 247 (67) |
 | beeps | 19 (11) | 18 (5) | 29 (9) | 126 (37) |
-| boids | 7 (6) | 105 (25) | 165 (52) | 160 (46) |
+| starlings | 16 (9) | 668 (137) | 1,020 (321) | 390 (105) |
 | sand | 19 (12) | 101 (20) | 158 (46) | 161 (46) |
 | galaxy | 9 (6) | 18 (5) | 29 (9) | 100 (30) |
 
 An app's sources are its own file and every library that it reaches,
-whole, with their comments; the seven's, each file once, are 454
-(125). The compiler of a session, with no writer, is 349 (136);
+whole, with their comments; the seven's, each file once, are 684
+(184). The compiler of a session, with no writer, is 349 (136);
 WGSL's writer adds about 76 (30) to it, and SPIR-V's about 35 (16).
 
 - **One app, one language: its shaders made ahead.** Tailwind is 92
   (40) for a browser; its sources and a compiler are 672 (233). The
-  seven for a browser are 458 (161) made ahead, and 879 (291) as
+  seven for a browser are 1,030 (276) made ahead, and 1,109 (350) as
   sources with a compiler.
 - **A shader is long beside the code that it is made of.** The box of
   sand's 13 shaders are 101 as WGSL and 158 as SPIR-V, of sources of
   161 for the whole app. The 2D shader, 18 and 29, is in every app
   that draws: five copies above.
-- **Several apps, for several languages, come out even.** The seven
-  made ahead for both languages are 926 (304). Their sources and one
-  compiler with both writers are 914 (307). A third language tips it
-  to the sources; one app, or one language, to what is made ahead.
+- **Several apps, for several languages, are smaller as sources.**
+  The seven made ahead for both languages are 2,353 (688). Their
+  sources and one compiler with both writers are 1,144 (366), half
+  of that: the shaders of one app, Starlings, are
+  1,688 (458)
+  of it. A third language tips it further to the sources; one app, or
+  one language, to what is made ahead.
 - **Building takes a moment**: 30 to 40 thousandths of a second for
   an app here, of which 14 are Node starting; the console, which has
   the compiler in it, half a second.
@@ -532,8 +586,15 @@ to run at. What a place is asked is said where `boot` is, in that
 file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
 
 - `ggg/host.schwa`: a log, the time, leaving for another app, the
-  pointer shown or hidden, what a copy takes, arguments, files,
-  threads.
+  pointer shown, hidden or held for the app, what a copy takes,
+  arguments, files, threads. A pointer that is
+  held is not seen and
+  does not stop at the app's edge: the host tells it on from where it
+  was held, by how far the mouse went, and tells the app when it
+  holds it no longer (`pointer` with 3). A browser holds one only
+  when a key or a button has just gone down, and lets go at Escape;
+  the host in C holds it at once (SDL's relative mouse); the window
+  under Node can't, and says so.
 - `ggg/gpu.schwa`: frames by records, buffers, textures, passes,
   shaders that compute, fonts. The shaders are in the module, in a
   section named "wgsl".

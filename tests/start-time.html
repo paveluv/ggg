@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>start, timed</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #times {
+    position: fixed; right: 8px; bottom: 8px; margin: 0; padding: 8px;
+    max-height: 90vh; overflow: auto; color: #fff;
+    background: rgba(0, 0, 0, 0.8); font: 12px/1.35 monospace;
+    user-select: text;
+  }
+</style>
+<canvas id="screen"></canvas>
+<pre id="times"></pre>
+<script type="module">
+  // tests/start-time.html - runs an app as the host's page does,
+  // ?app=name, and says when each thing of its start happened, in
+  // milliseconds from when this script began: each shader's text given
+  // to the GPU, each pipeline asked of it and for what it draws on,
+  // when the app had begun, and when the GPU had done with each of the
+  // first frames, which is when the first picture is there. A measure,
+  // for whoever makes an app begin sooner; not a test. In a browser
+  // with no GPU of its own the last lines may never come: its GPU is
+  // never done.
+  //   http://localhost:8417/tests/start-time.html?app=starlings
+  const began = performance.now();
+  const lines = [];
+  const say = (what) => {
+    const line = `${String(Math.round(performance.now() - began))
+      .padStart(6)} ms  ${what}`;
+    lines.push(line);
+    document.getElementById('times').textContent = lines.join('\n');
+    console.log(line);
+  };
+  const names = new WeakMap();
+  let device = null;
+  const proto = GPUDevice.prototype;
+  const shaderOf = proto.createShaderModule;
+  proto.createShaderModule = function (as) {
+    device = this;
+    const module = shaderOf.call(this, as);
+    const name = as.code.match(/^\/\/! shader \d+ (\S+)/m)?.[1] ?? 'a host\'s';
+    names.set(module, `${name} (${Math.round(as.code.length / 1024)} KB)`);
+    say(`shader ${names.get(module)}`);
+    return module;
+  };
+  for (const kind of ['createRenderPipeline', 'createComputePipeline',
+                      'createRenderPipelineAsync',
+                      'createComputePipelineAsync']) {
+    const was = proto[kind];
+    proto[kind] = function (as) {
+      const module = (as.vertex ?? as.compute).module;
+      const on = as.fragment?.targets?.map((t) => t.format).join(' ') ?? '';
+      const at = performance.now();
+      const made = was.call(this, as);
+      say(`${kind.replace('create', '')} of ${names.get(module)}`
+        + (on ? `, on ${on}` : '')
+        + (as.multisample?.count > 1 ? ' x4' : '')
+        + `: the call took ${Math.round(performance.now() - at)} ms`);
+      return made;
+    };
+  }
+
+  import('../host/js/ggg.js').then(async ({ boot }) => {
+    const { page } = await import('../host/web/page.js');
+    const query = new URLSearchParams(location.search);
+    const app = query.get('app') ?? 'demos';
+    say(`boot of ${app} begins`);
+    window.ggg = await boot(page(document.getElementById('screen')),
+                            `../out/${app}.wasm`,
+                            { stopped: (why) => say(`stopped: ${why}`),
+                              files: '..' });
+    say('the app has begun');
+    let seen = 0;
+    const watch = () => {
+      if (ggg.frames > seen && seen < 6) {
+        seen = ggg.frames;
+        const frame = seen;
+        say(`frame ${frame} was asked of the GPU`);
+        device.queue.onSubmittedWorkDone().then(
+          () => say(`the GPU has done with frame ${frame}`));
+      }
+      if (seen < 6) requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
+  });
+</script>
