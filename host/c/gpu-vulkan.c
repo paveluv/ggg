@@ -22,6 +22,9 @@
 #include <string.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
 #include "gpu-vulkan.h"
 
 VkDevice vk_device;
@@ -66,8 +69,27 @@ const char *gpu_section(void) {
   return "spirv";
 }
 
+// What a window is to be made with for this GPU. SDL loads Vulkan's
+// library itself as it makes the window, by a name that a Mac finds no
+// file by where brew keeps it: so SDL is told the file that this
+// program is linked with.
 uint64_t gpu_window(void) {
+#ifdef __APPLE__
+  Dl_info linked;
+  if (dladdr((void *)vkCreateInstance, &linked) && linked.dli_fname) {
+    SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, linked.dli_fname);
+  }
+#endif
   return SDL_WINDOW_VULKAN;
+}
+
+// Whether `name` is among `count` extensions.
+static bool extends(const VkExtensionProperties *has, uint32_t count,
+                    const char *name) {
+  for (uint32_t k = 0; k < count; k++) {
+    if (!strcmp(has[k].extensionName, name)) return true;
+  }
+  return false;
 }
 
 const char *gpu_layer_name(const Layer *of) {
@@ -473,6 +495,20 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
     .enabledLayerCount = getenv("GGG_VALIDATE") ? 1 : 0,
     .ppEnabledLayerNames = &layer,
   };
+  // A driver that is Vulkan by way of another GPU's own, as MoltenVK is
+  // of Metal on a Mac, is told of only to who asks for such: so it is
+  // asked for, where Vulkan knows the asking
+  static VkExtensionProperties known[256];
+  uint32_t nknown = 256;
+  vkEnumerateInstanceExtensionProperties(NULL, &nknown, known);
+  const char *asked[64];
+  if (count < 63 && extends(known, nknown, "VK_KHR_portability_enumeration")) {
+    memcpy(asked, wanted, count * sizeof *asked);
+    asked[count] = "VK_KHR_portability_enumeration";
+    at.enabledExtensionCount = count + 1;
+    at.ppEnabledExtensionNames = asked;
+    at.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
   if (vkCreateInstance(&at, NULL, &instance) != VK_SUCCESS) {
     at.enabledLayerCount = 0;
     if (vkCreateInstance(&at, NULL, &instance) != VK_SUCCESS) return false;
@@ -545,11 +581,18 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
     .queueFamilyIndex = family, .queueCount = 1,
     .pQueuePriorities = &first_in_line,
   };
-  const char *shows = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+  // such a driver says that it is not all of Vulkan by an extension,
+  // which is to be asked for where it is
+  static VkExtensionProperties its[512];
+  uint32_t nits = 512;
+  vkEnumerateDeviceExtensionProperties(vk_physical, NULL, &nits, its);
+  const char *shows[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+                           "VK_KHR_portability_subset" };
   VkDeviceCreateInfo of = {
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &all,
     .queueCreateInfoCount = 1, .pQueueCreateInfos = &one,
-    .enabledExtensionCount = 1, .ppEnabledExtensionNames = &shows,
+    .enabledExtensionCount = extends(its, nits, shows[1]) ? 2 : 1,
+    .ppEnabledExtensionNames = shows,
   };
   if (vkCreateDevice(vk_physical, &of, NULL, &vk_device) != VK_SUCCESS) {
     return false;

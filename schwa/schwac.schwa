@@ -24,7 +24,8 @@
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
           (ggg program) (ggg atoms)
           (schwa fail) (schwa defs) (schwa encode) (schwa build)
-          (schwa expand) (schwa shade) (schwa wgsl) (schwa spirv)))
+          (schwa expand) (schwa shade) (schwa wgsl) (schwa spirv)
+          (schwa msl)))
 
 ;; Returns a file's name without the directories it is in and without
 ;; what follows its last dot: games/fireflies.schwa is fireflies.
@@ -68,6 +69,7 @@
   (try
     (wgsl-target!)
     (spirv-target!)
+    (msl-target!)
     (unless (>= (arg-count) 2)
       (fail (string-of "schwac takes a file to build and a file to write, "
                        "and may be told the languages of its shaders")))

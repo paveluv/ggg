@@ -74,8 +74,8 @@ if (made.status !== 0 || section('out/spirv-test/none.wasm', 'wgsl')
 // those that it writes
 made = build('tests/shade.schwa', 'out/spirv-test/no.wasm', 'wgsl+glsl');
 if (made.status === 0
-    || !made.said.includes('schwac writes a shader in wgsl, spirv, and '
-                           + 'not in glsl')) {
+    || !made.said.includes('schwac writes a shader in wgsl, spirv, msl, '
+                           + 'and not in glsl')) {
   fail(`a language that is not written is refused by name: ${made.said}`);
 }
 
@@ -125,7 +125,9 @@ const MODELS = { vs: 0, fs: 4, cs: 5 };
 const tint = process.env.TINT
   ?? new URL('../host/c/unpacked/dawn/bin/tint', import.meta.url).pathname;
 const validates = has('spirv-val');
-const measures = existsSync(tint);
+// tint as Dawn is built for a Mac writes Metal's language, and no SPIR-V
+const measures = existsSync(tint)
+  && !/invalid value/.test(run(tint, ['--format', 'spirv']).stderr);
 const work = mkdtempSync(join(tmpdir(), 'ggg-spirv-test-'));
 let shaders = 0, bytesSpirv = 0, bytesWgsl = 0, bytesTint = 0;
 try {

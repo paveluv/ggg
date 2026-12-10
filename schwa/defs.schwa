@@ -57,7 +57,8 @@
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
-   shading shading! shading-wgsl shading-spirv shader-count shader-at
+   shading shading! shading-wgsl shading-spirv shading-msl
+   shader-count shader-at
    names-kept names-kept!
    shader!
    shader-more
@@ -1671,6 +1672,7 @@
 ;; not.
 (const shading-wgsl 1)
 (const shading-spirv 2)
+(const shading-msl 4)
 
 (var shading i32 0)
 

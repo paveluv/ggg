@@ -24,6 +24,11 @@
 #   ./build spirv        the apps and the games with their shaders in
 #                        SPIR-V, in out/spirv/, for a host that has no
 #                        compiler of WGSL in it
+#   ./build host-metal   the same host on Metal itself, out/ggg-metal,
+#                        on a Mac: it runs the modules that ./build
+#                        msl makes, and has Metal compile their shaders
+#   ./build msl          the apps and the games with their shaders in
+#                        MSL, Metal's language, in out/msl/
 #   ./build host-vulkan-ahead   that host of an engine that only runs
 #                        what was compiled ahead, out/ggg-vulkan-ahead:
 #                        `out/ggg-vulkan --ahead NAME` compiles a module
@@ -31,6 +36,8 @@
 #   ./build native sand  one app as a program with no engine in it,
 #                        out/sand-native: its module made into C, and
 #                        compiled with the host on Vulkan
+#   ./build native-metal sand   the same with the host on Metal,
+#                        out/sand-metal
 #   ./build measure      builds the apps and the games both ways, and
 #                        says what a change to the language is weighed
 #                        by: the compiler's bytes and the time it takes
@@ -44,7 +51,8 @@
 #
 # A module's shaders are written in the languages that it is built
 # for, each in a section of its own: WGSL here, for a browser, unless
-# FOR says others, as FOR=wgsl+spirv ./build starlings does.
+# FOR says others, as FOR=wgsl+spirv ./build starlings does: wgsl,
+# spirv and msl are the three.
 #
 # A module says its functions' names, which an error's trace is read
 # by, and not its variables', which only a debugger reads: they were
@@ -57,6 +65,33 @@
 set -e
 cd "$(dirname "$0")"
 
+# Chez is `scheme` where apt has it and `chez` where brew has: the tree
+# says scheme, so where there is only the other, it is given that name
+# for this build and for what the build runs.
+if ! command -v scheme > /dev/null && command -v chez > /dev/null; then
+  mkdir -p out/bin
+  ln -sf "$(command -v chez)" out/bin/scheme
+  PATH="$PWD/out/bin:$PATH"
+  export PATH
+fi
+
+# And the browser that the tests run pages in is `chromium`: on a Mac,
+# where there is none by that name, Chrome or Chromium as an app is
+# given it the same way.
+if ! command -v chromium > /dev/null; then
+  for app in "/Applications/Chromium.app/Contents/MacOS/Chromium" \
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; do
+    if [ -x "$app" ]; then
+      mkdir -p out/bin
+      printf '#!/bin/sh\nexec "%s" "$@"\n' "$app" > out/bin/chromium
+      chmod +x out/bin/chromium
+      PATH="$PWD/out/bin:$PATH"
+      export PATH
+      break
+    fi
+  done
+fi
+
 # Sees that the compiler is built, and of the sources as they are: its
 # own, the libraries', and those of the compiler that builds it.
 compiler() {
@@ -65,6 +100,21 @@ compiler() {
       | head -1)" ]; then
     scheme --script meta/build.ss schwa/schwac.schwa > /dev/null
   fi
+}
+
+# Where the wabt of a wasm2c that is on the path is: /usr where apt has
+# it, and brew's own place on a Mac. Its headers and the files that its
+# C runs with are found from there.
+wabt_of() {
+  at="$(command -v "$1")"
+  while [ -L "$at" ]; do
+    to="$(readlink "$at")"
+    case "$to" in
+      /*) at="$to" ;;
+      *) at="$(dirname "$at")/$to" ;;
+    esac
+  done
+  (cd "$(dirname "$at")/.." && pwd)
 }
 
 # Says what ./build schwac-native lacks, and how to have what it needs.
@@ -86,6 +136,8 @@ Or else unpack a release of wabt for this machine from
 https://github.com/WebAssembly/wabt/releases, and say where it is:
 
   WABT=/path/to/wabt-1.0.42 ./build schwac-native
+
+On a Mac: brew install wabt
 EOF
   exit 1
 }
@@ -151,10 +203,30 @@ The host in C is made of host/c/*.c with:
     https://github.com/google/dawn/releases
 
 WASMTIME and DAWN say where those two are, if not there. host/README.md
-has the commands.
+has the commands. On a Mac the first are brew's, with pkgconf, the two
+files are those named for macos, and the host on Vulkan wants
+molten-vk, vulkan-loader and vulkan-headers besides.
 EOF
   exit 1
 }
+
+# What the hosts in C are compiled and linked with, by the machine. A
+# Mac's gcc is clang, which has no warning of gcc's by that name; its
+# linker has no -ldl to want; and Dawn there is Metal's, by these
+# frameworks, built for a newer system than the linker may take itself
+# to be on, which it would say of each of Dawn's thousand files.
+case "$(uname)" in
+  Darwin)
+    quiet="-Wno-unknown-warning-option"
+    system="-lpthread -lm"
+    dawn_needs="-framework Metal -framework QuartzCore -framework IOKit \
+-framework IOSurface -framework Foundation -framework CoreGraphics \
+-framework Cocoa -Wl,-w" ;;
+  *)
+    quiet="-Wno-format-truncation"
+    system="-lpthread -ldl -lm"
+    dawn_needs="" ;;
+esac
 
 # Builds a module from its top file, into out/, with its shaders written
 # for the host that the tree has, a browser, whose GPU takes WGSL; or
@@ -234,9 +306,10 @@ case "${1:-all}" in
     # WABT, if set, is where a release of wabt is unpacked; if not, the
     # tool is the system's
     wasm2c="${WABT:+$WABT/bin/}wasm2c"
-    runtime="${WABT:-/usr}/share/wabt/wasm2c"
     command -v "$wasm2c" > /dev/null ||
       native_needs "wasm2c, and there is no $wasm2c"
+    [ -n "$WABT" ] || WABT="$(wabt_of "$wasm2c")"
+    runtime="$WABT/share/wabt/wasm2c"
     version="$("$wasm2c" --version)"
     case "$version" in
       0.*|1.0.[0-9]|1.0.[12][0-9]|1.0.3[0-6])
@@ -250,10 +323,11 @@ $runtime has none"
     compiler
     mkdir -p out/native
     "$wasm2c" out/schwac.wasm -n program -o out/native/program.c
-    cc -O2 -s ${WABT:+"-I$WABT/include"} "-I$runtime" -Iout/native \
+    cc -O2 "-I$WABT/include" "-I$runtime" -Iout/native \
       out/native/program.c host/c/program.c "$runtime/wasm-rt-impl.c" \
       "$runtime/wasm-rt-exceptions-impl.c" "$runtime/wasm-rt-mem-impl.c" \
       -lm -o out/schwac-native
+    strip out/schwac-native
     # it is the compiler if it builds the compiler as the compiler does
     out/schwac-native schwa/schwac.schwa out/native/schwac.wasm > /dev/null
     if ! cmp -s out/schwac.wasm out/native/schwac.wasm; then
@@ -284,7 +358,7 @@ finds not all of them"
     awk -f host/c/names.awk "$dawn/include/dawn/webgpu.h" > out/host/names.h
     for file in host/c/gpu-webgpu.c host/c/own-webgpu.c host/c/font.c \
       host/c/sound.c host/c/session.c host/c/window.c; do
-      gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation -Iout/host \
+      gcc -std=gnu11 -O2 -Wall -Wextra $quiet -Iout/host \
         "-I$dawn/include" "-I$wasmtime/include" \
         $(pkg-config --cflags $packages) \
         -c "$file" -o "out/host/$(basename "$file" .c).o"
@@ -295,7 +369,7 @@ finds not all of them"
       out/host/sound.o out/host/session.o out/host/window.o "$dawn_lib" \
       "-L$wasmtime/lib" -lwasmtime \
       "-Wl,-rpath,$(cd "$wasmtime/lib" && pwd)" \
-      $(pkg-config --libs $packages) -lpthread -ldl -lm -o out/ggg
+      $(pkg-config --libs $packages) $dawn_needs $system -o out/ggg
     echo "out/ggg: $(wc -c < out/ggg) bytes" ;;
   host-vulkan)
     wasmtime="${WASMTIME:-host/c/unpacked/wasmtime}"
@@ -308,14 +382,39 @@ finds not all of them"
     mkdir -p out/host-vulkan
     for file in host/c/gpu-vulkan.c host/c/own-vulkan.c host/c/font.c \
       host/c/sound.c host/c/session.c host/c/window.c; do
-      gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation \
+      gcc -std=gnu11 -O2 -Wall -Wextra $quiet \
         "-I$wasmtime/include" $(pkg-config --cflags $packages) \
         -c "$file" -o "out/host-vulkan/$(basename "$file" .c).o"
     done
     gcc out/host-vulkan/*.o "-L$wasmtime/lib" -lwasmtime \
       "-Wl,-rpath,$(cd "$wasmtime/lib" && pwd)" \
-      $(pkg-config --libs $packages) -lpthread -ldl -lm -o out/ggg-vulkan
+      $(pkg-config --libs $packages) $system -o out/ggg-vulkan
     echo "out/ggg-vulkan: $(wc -c < out/ggg-vulkan) bytes" ;;
+  host-metal)
+    # the host on Metal itself, which a Mac has: two files of it are
+    # Objective-C, which Metal is said in
+    [ "$(uname)" = Darwin ] ||
+      host_needs "a Mac for the host on Metal, and this is none"
+    wasmtime="${WASMTIME:-host/c/unpacked/wasmtime}"
+    [ -e "$wasmtime/include/wasmtime.h" ] ||
+      host_needs "wasmtime's library for C, and there is none at $wasmtime"
+    packages="sdl3 freetype2 fontconfig libpng"
+    pkg-config --exists $packages ||
+      host_needs "SDL3, FreeType, fontconfig and libpng, and pkg-config \
+finds not all of them"
+    mkdir -p out/host-metal
+    for file in host/c/gpu-metal.m host/c/own-metal.m host/c/font.c \
+      host/c/sound.c host/c/session.c host/c/window.c; do
+      name="$(basename "$file")"
+      cc -std=gnu11 -O2 -Wall -Wextra $quiet -fno-objc-arc \
+        "-I$wasmtime/include" $(pkg-config --cflags $packages) \
+        -c "$file" -o "out/host-metal/${name%.*}.o"
+    done
+    cc out/host-metal/*.o "-L$wasmtime/lib" -lwasmtime \
+      "-Wl,-rpath,$(cd "$wasmtime/lib" && pwd)" \
+      $(pkg-config --libs $packages) -framework Metal -framework QuartzCore \
+      -framework Foundation -framework CoreGraphics $system -o out/ggg-metal
+    echo "out/ggg-metal: $(wc -c < out/ggg-metal) bytes" ;;
   host-vulkan-ahead)
     # the same program, of the engine that only runs what was compiled
     # ahead (wasmtime's `min`), which is linked into it
@@ -330,18 +429,39 @@ $wasmtime/min"
     mkdir -p out/host-ahead
     for file in host/c/gpu-vulkan.c host/c/own-vulkan.c host/c/font.c \
       host/c/sound.c host/c/session.c host/c/window.c; do
-      gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation \
+      gcc -std=gnu11 -O2 -Wall -Wextra $quiet \
         "-I$wasmtime/min/include" $(pkg-config --cflags $packages) \
         -c "$file" -o "out/host-ahead/$(basename "$file" .c).o"
     done
     gcc out/host-ahead/*.o "$wasmtime/min/lib/libwasmtime.a" \
-      $(pkg-config --libs $packages) -lpthread -ldl -lm \
+      $(pkg-config --libs $packages) $system \
       -o out/ggg-vulkan-ahead
     echo "out/ggg-vulkan-ahead: $(wc -c < out/ggg-vulkan-ahead) bytes" ;;
-  native)
+  native|native-metal)
     # WABT and SIMDE are where a release of each is unpacked: here, if
     # they say nothing and it is; or else the tools are the system's
-    [ -n "$2" ] || { echo "build: it is ./build native NAME" >&2; exit 1; }
+    [ -n "$2" ] || { echo "build: it is ./build $1 NAME" >&2; exit 1; }
+    # on Vulkan, with the module's shaders in SPIR-V; or on Metal, with
+    # them in its language
+    if [ "$1" = native-metal ]; then
+      [ "$(uname)" = Darwin ] ||
+        host_needs "a Mac for the host on Metal, and this is none"
+      gpu="host/c/gpu-metal.m host/c/own-metal.m"
+      shaded=msl
+      packages="sdl3 freetype2 fontconfig libpng"
+      links="-framework Metal -framework QuartzCore -framework Foundation \
+-framework CoreGraphics"
+      objects=out/native/host-metal
+      program="out/$2-metal"
+      quiet="$quiet -fno-objc-arc"
+    else
+      gpu="host/c/gpu-vulkan.c host/c/own-vulkan.c"
+      shaded=spirv
+      packages="sdl3 freetype2 fontconfig libpng vulkan"
+      links=""
+      objects=out/native/host
+      program="out/$2-native"
+    fi
     top=""
     for at in "apps/$2.schwa" "games/$2.schwa" "tests/$2.schwa"; do
       [ -e "$at" ] && top="$at"
@@ -360,47 +480,47 @@ $wasmtime/min"
     [ -e "${SIMDE:-/usr/include}/simde/wasm/simd128.h" ] ||
       app_needs "simde's headers, and there is no \
 ${SIMDE:-/usr/include}/simde/wasm/simd128.h"
-    packages="sdl3 freetype2 fontconfig libpng vulkan"
     pkg-config --exists $packages ||
-      host_needs "SDL3, FreeType, fontconfig, libpng and Vulkan's headers \
-(libvulkan-dev), and pkg-config finds not all of them"
+      host_needs "SDL3, FreeType, fontconfig, libpng and for Vulkan its \
+headers (libvulkan-dev), and pkg-config finds not all of them"
     compiler
-    mkdir -p out/spirv "out/native/$2" out/native/host
-    node tools/run.mjs out/schwac.wasm "$top" "out/spirv/$2.wasm" spirv \
-      > /dev/null
+    made="out/native/$2-$shaded"
+    mkdir -p "out/$shaded" "$made" "$objects"
+    node tools/run.mjs out/schwac.wasm "$top" "out/$shaded/$2.wasm" \
+      "$shaded" > /dev/null
     # the module as C, and what stands between that and the host
-    "$wasm2c" --enable-threads "out/spirv/$2.wasm" -n app \
-      -o "out/native/$2/app.c" || {
+    "$wasm2c" --enable-threads "out/$shaded/$2.wasm" -n app \
+      -o "$made/app.c" || {
       echo "build: wasm2c makes no C of $2. As it is released it has \
 none of a thread's waiting for another: ./build wasm2c makes one that \
 has" >&2
       exit 1
     }
-    node tools/native.mjs "$2" "out/spirv/$2.wasm" "out/native/$2/app.h" \
-      > "out/native/$2/glue.c"
+    node tools/native.mjs "$2" "out/$shaded/$2.wasm" "$made/app.h" \
+      > "$made/glue.c"
     with="${WABT:+-I$WABT/include} -I$runtime ${SIMDE:+-I$SIMDE} \
 -DWASM_RT_ENABLE_SIMD"
     # the host, with what stands in for an engine where wasmtime's
     # header would be found; and wasm2c's own files
-    for file in host/c/gpu-vulkan.c host/c/own-vulkan.c host/c/font.c \
-      host/c/sound.c host/c/session.c host/c/window.c \
-      host/c/native/native.c; do
-      gcc -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation \
+    for file in $gpu host/c/font.c host/c/sound.c host/c/session.c \
+      host/c/window.c host/c/native/native.c; do
+      name="$(basename "$file")"
+      gcc -std=gnu11 -O2 -Wall -Wextra $quiet \
         -Ihost/c/native $with $(pkg-config --cflags $packages) \
-        -c "$file" -o "out/native/host/$(basename "$file" .c).o"
+        -c "$file" -o "$objects/${name%.*}.o"
     done
     for file in wasm-rt-impl wasm-rt-mem-impl wasm-rt-exceptions-impl; do
       gcc -std=gnu11 -O2 -w $with -c "$runtime/$file.c" \
-        -o "out/native/host/$file.o"
+        -o "$objects/$file.o"
     done
     gcc -std=gnu11 -O2 -w $with -include host/c/native/vectors.h \
-      "-Iout/native/$2" -c "out/native/$2/app.c" -o "out/native/$2/app.o"
+      "-I$made" -c "$made/app.c" -o "$made/app.o"
     gcc -std=gnu11 -O2 -Wall -Ihost/c/native $with \
-      -include host/c/native/vectors.h "-Iout/native/$2" \
-      -c "out/native/$2/glue.c" -o "out/native/$2/glue.o"
-    gcc "out/native/$2/app.o" "out/native/$2/glue.o" out/native/host/*.o \
-      $(pkg-config --libs $packages) -lpthread -ldl -lm -o "out/$2-native"
-    echo "out/$2-native: $(wc -c < "out/$2-native") bytes" ;;
+      -include host/c/native/vectors.h "-I$made" \
+      -c "$made/glue.c" -o "$made/glue.o"
+    gcc "$made/app.o" "$made/glue.o" "$objects"/*.o \
+      $(pkg-config --libs $packages) $links $system -o "$program"
+    echo "$program: $(wc -c < "$program") bytes" ;;
   wasm2c)
     source="${WABT_SOURCE:-host/c/unpacked/wabt-source}"
     to="${WABT:-host/c/unpacked/wabt}"
@@ -415,7 +535,8 @@ has" >&2
       patch -s -d "$source" -p1 < host/c/native/wabt.patch
     cmake -S "$source" -B "$source/build" -DBUILD_TESTS=OFF \
       -DBUILD_LIBWASM=OFF -DCMAKE_BUILD_TYPE=Release > /dev/null
-    cmake --build "$source/build" --target wasm2c -j "$(nproc)" > /dev/null
+    cmake --build "$source/build" --target wasm2c \
+      -j "$(getconf _NPROCESSORS_ONLN)" > /dev/null
     # in the place of the release's tool, which is kept beside it: the
     # files that its C is run by are the release's, as they are
     [ -e "$to/bin/wasm2c-released" ] ||
@@ -433,6 +554,13 @@ has" >&2
     for top in $(tops); do
       node tools/run.mjs out/schwac.wasm "$top" \
         "out/spirv/$(basename "$top" .schwa).wasm" spirv
+    done ;;
+  msl)
+    compiler
+    mkdir -p out/msl
+    for top in $(tops); do
+      node tools/run.mjs out/schwac.wasm "$top" \
+        "out/msl/$(basename "$top" .schwa).wasm" msl
     done ;;
   wat)
     for top in "apps/$2.schwa" "games/$2.schwa"; do

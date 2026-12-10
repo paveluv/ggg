@@ -47,7 +47,7 @@
 
 static wasm_engine_t *engine;
 static SDL_Window *window;
-static float zoom = 1;          // SDL's units to one of the desktop's
+static float zoom = 1;          // SDL's units to one of the app's
 
 typedef struct {
   Made made;                    // its instance, and the memory it has
@@ -1775,8 +1775,10 @@ int main(int argc, char **argv) {
 #else
   const char *name = argc > 1 ? argv[1] : "demos";
 #endif
-  // the modules that a host of SPIR-V runs are made beside the others
+  // the modules that a host of SPIR-V runs are made beside the others,
+  // and so are those that a host of Metal's language runs
   if (gpu_shading() == 2) snprintf(modules, sizeof modules, "out/spirv");
+  if (gpu_shading() == 4) snprintf(modules, sizeof modules, "out/msl");
 #ifdef WASMTIME_FEATURE_COMPILER
   // --ahead NAME...: compiles each module for the program whose engine
   // has no compiler, and writes its code beside it, NAME.cwasm
@@ -1801,17 +1803,30 @@ int main(int argc, char **argv) {
   int w = 960, h = 600;
   if (size) sscanf(size, "%dx%d", &w, &h);
 
+#ifdef __linux__
   // the window is X11's: Dawn is given its display and its number
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+#endif
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
     fprintf(stderr, "ggg: no window here: %s\n", SDL_GetError());
     return 1;
   }
-  // an app is as large in the window as in a page: the desktop says how
-  // many of the screen's pixels it has to one of its own units, and SDL
-  // how many it counts a window's size in
-  float content = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-  zoom = scale ? strtof(scale, NULL) : content > 0 ? content : 1;
+  // an app is as large in the window as in a page, by how many of the
+  // screen's pixels the desktop has to one of its own units. SDL says
+  // that two ways: as the display's scale where it counts a window in
+  // pixels (X11), and as its density where it counts one in the
+  // desktop's units (a Mac, whose scale it says is 1); the greater is
+  // it. --scale says it in the desktop's place. A window's size is
+  // asked in SDL's units, of which there are `zoom` to one of the
+  // app's
+  SDL_DisplayID screen = SDL_GetPrimaryDisplay();
+  const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(screen);
+  float dense = mode && mode->pixel_density > 0 ? mode->pixel_density : 1;
+  float content = SDL_GetDisplayContentScale(screen);
+  float pixels = scale ? strtof(scale, NULL)
+    : content > dense ? content : dense;
+  if (!(pixels > 0)) pixels = 1;
+  zoom = pixels / dense;
   window = SDL_CreateWindow(
     name, (int)(w * zoom), (int)(h * zoom),
     SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | gpu_window()
@@ -1821,8 +1836,12 @@ int main(int argc, char **argv) {
     fprintf(stderr, "ggg: no window here: %s\n", SDL_GetError());
     return 1;
   }
+  // and by the window's own density, where that is another
   float density = SDL_GetWindowPixelDensity(window);
-  if (!scale && density > 0) zoom = zoom / density;
+  if (density > 0 && density != dense) {
+    zoom = pixels / density;
+    SDL_SetWindowSize(window, (int)(w * zoom), (int)(h * zoom));
+  }
   screened();
   int pw, ph;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);

@@ -45,6 +45,10 @@
 #   is built for the languages that its command line says
 #   (tests/spirv.mjs); where the host on Vulkan is built they are run
 #   on its GPU, for what the same say and draw by WGSL;
+# - and in MSL, Metal's language, which Metal takes every one of and
+#   runs the tests' own in, where there is a Mac (tests/msl.mjs); where
+#   the host on Metal is built there, the apps are run on it for the
+#   same;
 # - a game is played for what it says is to be heard: its meadow, a
 #   catch, a level, the moths, a crack, the jar's breaking, each in its
 #   turn and within 1; the module is two instances there, the game and
@@ -76,6 +80,20 @@
 #   test's own shaders say, and a frame held to the first's.
 set -e
 cd "$(dirname "$0")/.."
+
+# Whether there is a screen to open a window on: X11's or Wayland's
+# says so; a Mac's is taken to be there.
+screen() {
+  [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ "$(uname)" = Darwin ]
+}
+
+# Whether tint is here and writes SPIR-V: Dawn's as it is built for a
+# Mac writes Metal's language and not that.
+tint_spirv() {
+  [ -x host/c/unpacked/dawn/bin/tint ] &&
+    ! host/c/unpacked/dawn/bin/tint --format spirv 2>&1 |
+      grep -q "invalid value"
+}
 
 scheme --script meta/build.ss tests/args.schwa
 status=0
@@ -271,6 +289,9 @@ node tests/shade.mjs
 
 # and in SPIR-V; the languages that a module is built for
 node tests/spirv.mjs
+
+# and in MSL, which Metal is asked of where there is a Mac
+node tests/msl.mjs
 
 # the flock of apps/starlings, on the CPU: its model's own functions, held
 # to what was measured of starlings in the field
@@ -534,7 +555,7 @@ fi
 # installed and there is a screen to open one on: never shown, and with
 # nothing heard
 if [ -d host/node-sdl/node_modules/@kmamal/sdl ] \
-  && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  && screen; then
   # the apps it runs, each with its shaders: the tests above built some
   # of them for no host
   for app in apps/demos games/tailwind apps/galaxy; do
@@ -559,7 +580,7 @@ fi
 # window; here one that is never shown, with nothing heard
 if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   && [ -e host/c/unpacked/dawn/include/webgpu/webgpu.h ] \
-  && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  && screen; then
   ./build host > /dev/null
   for app in apps/demos games/tailwind apps/galaxy apps/sand \
     apps/starlings; do
@@ -669,7 +690,7 @@ fi
 # as the compiler in schwa writes them
 if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   && pkg-config --exists vulkan sdl3 \
-  && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  && screen; then
   ./build host-vulkan > /dev/null
   mkdir -p out/spirv
   for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
@@ -793,7 +814,7 @@ Dawn: out/solid-vulkan.png, out/solid-dawn.png"
   fi
   # and the one that it draws of another compiler's SPIR-V of the same
   # shaders, tint's of their WGSL, where tint is
-  if [ -x host/c/unpacked/dawn/bin/tint ]; then
+  if tint_spirv; then
     node tools/run.mjs out/schwac.wasm tests/solid.schwa out/solid.wasm \
       wgsl > /dev/null
     node tools/spirv.mjs out/solid.wasm out/tint/solid.wasm > /dev/null
@@ -948,4 +969,155 @@ simde is not unpacked"
 else
   echo "the host on Vulkan was not tried: Vulkan's headers or a screen \
 is missing"
+fi
+
+# the same host on Metal itself (host/c/gpu-metal.m), on a Mac: a
+# program with nothing between it and the GPU, which runs the modules
+# with their shaders in MSL, as the compiler in schwa writes them, and
+# has Metal compile them
+if [ "$(uname)" = Darwin ] \
+  && [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
+  && pkg-config --exists sdl3 && screen; then
+  ./build host-metal > /dev/null
+  mkdir -p out/msl
+  for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
+    tests/solid tests/pictures tests/back apps/starlings; do
+    node tools/run.mjs out/schwac.wasm "$top.schwa" \
+      "out/msl/$(basename "$top").wasm" msl > /dev/null
+  done
+  node tools/run.mjs out/schwac.wasm apps/console.schwa \
+    out/msl/console-shaded.wasm msl > /dev/null
+  # Runs an app in it, and says what it said; fails if it stopped, or a
+  # shader of it was not taken.
+  metaled() {
+    said="$(out/ggg-metal "$@" --hidden --mute 2>&1)" || {
+      echo "FAIL the host on Metal, at $1:"
+      echo "$said" | head -8
+      exit 1
+    }
+    if echo "$said" | grep -q "^ggg: the shader .* is not used"; then
+      echo "FAIL the host on Metal, at $1: Metal refused a shader:"
+      echo "$said" | head -8
+      exit 1
+    fi
+  }
+  metaled demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
+  if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
+    echo "FAIL the host on Metal: a game that is left for is not heard: $said"
+    exit 1
+  fi
+  metaled galaxy --ms 2000
+  if ! echo "$said" | grep -q "^galaxy: [0-9]* threads"; then
+    echo "FAIL the host on Metal: an app's threads: $said"
+    exit 1
+  fi
+  metaled sand --ms 1500 --turn 1000
+  if ! echo "$said" | grep -q '"waits":true'; then
+    echo "FAIL the host on Metal: frames made in time don't wait for the \
+screen: $said"
+    exit 1
+  fi
+  # the starlings' eye, which the mouse turns off the reed bed to the
+  # lake; and N, which puts a low sun in their sky, told once: as of
+  # the host on Vulkan above
+  metaled starlings --size 1280x800 --scale 1 --ms 2500 --pixel 800:502 \
+    --shot out/metal-held.png \
+    --do mouse:1:0,mouse:300:0,wait:300
+  if ! echo "$said" |
+    awk '/^pixel/ { blue = $4 > 120 } END { exit !blue }'; then
+    echo "FAIL the host on Metal: a pointer held for an app was to turn \
+the starlings' eye off the reed bed: $said"
+    exit 1
+  fi
+  metaled starlings --size 1280x800 --scale 1 --ms 2500 --pixel 1100:330 \
+    --shot out/metal-keys.png --do key:n,up:n,wait:600
+  if ! echo "$said" |
+    awk '/^pixel/ { sun = $4 < 200 } END { exit !sun }'; then
+    echo "FAIL the host on Metal: a key was to be told once, and N to \
+put a sun in the starlings' sky: $said"
+    exit 1
+  fi
+  metaled meshes --ms 3000
+  for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+    "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
+    "made 1"; do
+    if ! echo "$said" | grep -q "^$line\$"; then
+      echo "FAIL the host on Metal: meshes was to say: $line"
+      echo "$said" | head -10
+      exit 1
+    fi
+  done
+  # a scene with depths and four samples to a pixel, which stands still:
+  # the frame is the one that the host by Dawn draws, where that host
+  # is, to the byte
+  metaled solid --ms 1200 --shot out/solid-metal.png
+  if [ -x out/ggg ]; then
+    node tools/run.mjs out/schwac.wasm tests/solid.schwa out/solid.wasm \
+      wgsl > /dev/null
+    out/ggg solid --hidden --mute --ms 1200 --shot out/solid-dawn.png \
+      > /dev/null 2>&1
+    if ! cmp -s out/solid-metal.png out/solid-dawn.png; then
+      echo "FAIL the host on Metal draws another frame than the host by \
+Dawn: out/solid-metal.png, out/solid-dawn.png"
+      exit 1
+    fi
+  fi
+  metaled back --ms 1500
+  if ! echo "$said" | grep -q "read back 1 8 16 2680"; then
+    echo "FAIL the host on Metal: back was to be given its words: $said"
+    exit 1
+  fi
+  metaled pictures --ms 2000
+  if ! echo "$said" | grep -q \
+    "pictures 0 60 120 180 90 90 30 90 344 60 0 180 159 96 51 153 250"
+  then
+    echo "FAIL the host on Metal: pictures' textures are not as they \
+should be:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  # the console, whose session writes its shaders as it goes, in the
+  # language that this host takes: what it draws is on the screen
+  metaled console-shaded --scale 1 --ms 2500 --pixel 720:180 \
+    --shot out/metal-console.png --do "type:(var turns i32 0),key:return,\
+wait:900,type:(func (spin) (loop again (inc! turns) (br again))),key:return,\
+wait:900,type:(spin),key:return,wait:1200,key:escape,wait:1000,\
+type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #xff0000))),\
+key:return,wait:2500"
+  if ! echo "$said" | grep -q "^pixel 255 0 0\$"; then
+    echo "FAIL the host on Metal: the console's session was to paint its \
+pane, with shaders that it wrote in MSL:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  natively=""
+  # and with no engine: the module made into C by wasm2c, and compiled
+  # with this host into one program
+  if { [ -e host/c/unpacked/wabt/bin/wasm2c ] ||
+       command -v wasm2c > /dev/null; } &&
+     { [ -e host/c/unpacked/simde/simde/wasm/simd128.h ] ||
+       [ -e /usr/include/simde/wasm/simd128.h ]; }; then
+    ./build native-metal solid > /dev/null
+    out/solid-metal --hidden --mute --ms 1200 \
+      --shot out/solid-metal-native.png > /dev/null 2>&1 || {
+      echo "FAIL an app as a program with no engine, on Metal: solid"
+      exit 1
+    }
+    if ! cmp -s out/solid-metal.png out/solid-metal-native.png; then
+      echo "FAIL an app with no engine draws another frame on Metal than \
+the engine's: out/solid-metal.png, out/solid-metal-native.png"
+      exit 1
+    fi
+    natively="; and an app is a program with no engine in it there too, \
+which draws the same"
+  fi
+  echo "the same host on Metal itself, with nothing between it and a \
+Mac's GPU, runs the apps of the MSL that the compiler writes: it draws a \
+frame as the host by Dawn does, to the byte; it holds the pointer for an \
+app, and tells a key once; and the console's session draws there, by \
+shaders written in MSL as it runs$natively"
+else
+  echo "the host on Metal was not tried: this is no Mac, or its \
+libraries or a screen are missing"
 fi

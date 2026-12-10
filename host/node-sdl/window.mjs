@@ -93,11 +93,20 @@ export async function opened({
 } = {}) {
   // SDL's units, in which it says a window's size and where the mouse
   // is, to one of the desktop's
-  const zoom = scale ?? desktopScale();
+  let zoom = scale ?? desktopScale();
   const window = sdl.video.createWindow({
     title, width: Math.round(width * zoom), height: Math.round(height * zoom),
     resizable: true, webgpu: true, visible: !hidden, fullscreen,
   });
+  // On a Mac SDL's units are the desktop's already, of which a screen
+  // of many pixels has `dense` to one: a scale that was asked for is
+  // so many pixels to one of the app's units there too, and not that
+  // many times the desktop's.
+  const dense = window.pixelWidth / window.width;
+  if (scale && dense > 1) {
+    zoom = scale / dense;
+    window.setSize(Math.round(width * zoom), Math.round(height * zoom));
+  }
   // this Dawn makes no view of a texture but with a feature that it
   // keeps among those it calls unsafe: so they are let in, and the
   // host asks for all that the GPU has, that one too (ggg.js)

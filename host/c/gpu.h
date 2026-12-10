@@ -2,10 +2,11 @@
 // that is by: a module's shaders, the frame that is drawn of its
 // records, and what a module does with buffers and textures of its
 // own, with passes onto them and with shaders that compute
-// (ggg/gpu.schwa). Two say it: gpu-webgpu.c and own-webgpu.c, to a
-// library that is WebGPU, which takes a module's shaders in WGSL; and
+// (ggg/gpu.schwa). Three say it: gpu-webgpu.c and own-webgpu.c, to a
+// library that is WebGPU, which takes a module's shaders in WGSL;
 // gpu-vulkan.c and own-vulkan.c, to Vulkan itself, which takes them in
-// SPIR-V. A program has one of the two.
+// SPIR-V; and gpu-metal.m and own-metal.m, to Metal itself, on a Mac,
+// which takes them in MSL. A program has one of the three.
 //
 // A frame is drawn in layers, one over another: an app's own frame is
 // one, and what an app shows of something else is another. Each layer
@@ -161,7 +162,8 @@ static inline bool session_sheet(Sheet *sheet) { (void)sheet; return false; }
 #endif
 
 // The language that this GPU takes a shader in, as a module that has a
-// compiler in it is told (ggg/host.schwa): 1 is WGSL, 2 SPIR-V. And the
+// compiler in it is told (ggg/host.schwa): 1 is WGSL, 2 SPIR-V, 4 MSL.
+// And the
 // name of the section of a module that has its shaders so.
 int gpu_shading(void);
 const char *gpu_section(void);

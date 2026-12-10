@@ -141,8 +141,13 @@
       [(32) (+ (v128.any_true (>= (lanes pa 0 1) (lanes pb 0 1)))
                (* 2 (i32x4.all_true (!= (lanes pa 0 1 2) (lanes pb 0 1 2))))
                (* 4 (i32x4.bitmask (< (lanes pa 1 2 3) (lanes pb 1 2 3)))))]
-      [(33) (sum4 (i32x4 (* pa 100.0)))]
-      [(34) (sum3 (i32x3 (* (lanes pa 0 1 2) 10.0)))]
+      ;; the floats are hundredths, so a hundred of one is as near a
+      ;; whole number as its last bits have it, on either side: a GPU
+      ;; that multiplies otherwise than in the order written (Metal's)
+      ;; is on the other side of some. Each is moved off the whole
+      ;; numbers first, and is cut to the same one by both
+      [(33) (sum4 (i32x4 (+ (* pa 100.0) 0.5)))]
+      [(34) (sum3 (i32x3 (+ (* (lanes pa 0 1 2) 10.0) 0.25)))]
       [(35) (sum4 (i32x4 (v128.bitselect pa pb (<= pa pb))))]
       [(36) (sum4 (i32x4 (f32x4 (lanes pa 2 3) (lanes pb 0 1))))]
       [(37) (i32 (lane (f32x4 fa (lanes pb 1 2) fb) 2))]

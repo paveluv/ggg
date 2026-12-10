@@ -37,22 +37,68 @@ A folder for each host, and folders for what several share:
 ## The ways, at a glance
 
 - **A browser** (`web/`): works. Everything the stack has.
-- **Node, with a window** (`node-sdl/`): works on Linux; not tried on
-  a Mac. Everything a browser runs, in a window of the desktop's.
+- **Node, with a window** (`node-sdl/`): works on Linux and on a Mac.
+  Everything a browser runs, in a window of the desktop's.
 - **Node, with no screen** (`node/`): works. Tests, tools, programs.
 - **A binary with no engine in it** (`c/`): works, for programs of
   the command line.
-- **A program of Linux's own, with no JavaScript** (`c/`): works on
-  Linux. Everything a browser runs. Not written for a Mac.
+- **A program of the machine's own, with no JavaScript** (`c/`): works
+  on Linux and on a Mac. Everything a browser runs.
 - **The same program with no compiler of a shading language in
-  it**, on Vulkan itself (`c/`): works on Linux. Everything a browser
-  runs.
+  it**, on Vulkan itself (`c/`): works on Linux, and on a Mac by
+  MoltenVK. Everything a browser runs.
+- **The same program on Metal itself** (`c/`): works on a Mac, with
+  nothing between it and the GPU. Everything a browser runs; and an
+  app as one program with no engine in it.
 - **That program with its app's code compiled ahead of time**
   (`c/`), two ways: by an engine that then only runs it, a twentieth
   of the size; and with no engine, the app one program of a third of
   a megabyte. Works on Linux, but for the console; an app with threads
-  runs the second way, by a tool that is patched.
+  runs the second way, by a tool that is patched. On a Mac both work,
+  the first with the engine that only runs built of its sources, which
+  is not among what is released for one.
 - **An iPhone's app, an Android's**: planned.
+
+## On a Mac
+
+Every way below was tried on a Mac on 2026-12-09, and one more that
+only a Mac has, the host on Metal itself: one machine, an arm64
+MacBook with macOS 27.2, its own GPU
+and its own screen, two pixels to one of the desktop's units.
+`./build test` passes there, each host run unseen and unheard as on
+Linux. What a Mac needs is said under each way; all of it at once:
+
+```bash
+brew install chezscheme node wabt cmake pkgconf sdl3 freetype \
+  fontconfig libpng molten-vk vulkan-loader vulkan-headers
+```
+
+What is other there:
+
+- Chez is `chez` as brew has it, and the tree says `scheme`: `./build`
+  gives it that name for itself and for what it runs (`out/bin/`). A
+  test that is run by hand wants `out/bin` on the path, or a `scheme`
+  of one's own.
+- The tests' browser is `chromium`: `./build` gives that name to
+  Chromium or Chrome where it is an app in `/Applications`, the same
+  way. It is run with no window, in its sandbox, with a profile of its
+  own that is thrown away.
+- Dawn as it is built for a Mac writes Metal's shading language and no
+  SPIR-V, and so does its `tint`: the compiler's SPIR-V is not measured
+  against tint's there, nor a frame of tint's held to the compiler's.
+- A Mac's GPU multiplies floats otherwise than in the order that a
+  shader has them (Metal's compiler is let to), so a float may differ
+  from the CPU's in its last bits by more ways than on other cards. Two
+  checks of `tests/twin.schwa` cut such floats to whole numbers where
+  they were as near one as could be, and came out one apart in a
+  browser there; they now cut them away from a whole number.
+- The host on Metal has no fast way with floats (it asks Metal for
+  none), and there the same functions give the CPU's numbers in every
+  check of that test as it was (`tests/msl.mjs`).
+- What was not done: nobody looked at a window that was shown, nor
+  listened. The windows were shown, clicked in and made another size,
+  and ran at the screen's 120 frames a second; their frames were read
+  back from the GPU, not from the screen.
 
 ## A browser
 
@@ -152,7 +198,9 @@ It needs wabt 1.0.37 or later (the first whose `wasm2c` has
   which is too old: unpack a release from
   github.com/WebAssembly/wabt/releases and say where it is,
   `WABT=/path/to/wabt-1.0.42 ./build schwac-native`.
-- A Mac: `brew install wabt`.
+- A Mac: `brew install wabt`. The build finds wabt's headers and the
+  files that its C runs with from where `wasm2c` is. The binary is 715
+  kilobytes there.
 
 ```bash
 ./build schwac-native
@@ -165,7 +213,7 @@ below).
 ## Node, with a window
 
 *Works on Linux, where it was tried: Debian 13, X11 by way of Wayland's
-XWayland, an NVIDIA card. Not tried on a Mac. `host/node-sdl/`, with
+XWayland, an NVIDIA card; and on a Mac (above). `host/node-sdl/`, with
 `host/js/`.*
 
 What it runs: everything that a browser does, in a window of the
@@ -224,7 +272,9 @@ pixels has fewer than pixels, and the app is told how many pixels
 there are to one. On X11 the desktop says that by a resource of the
 screen's, `Xft.dpi`, which `xrdb` reads (`apt install
 x11-xserver-utils`, where a desktop has not brought it); `--scale 2`
-says it in the desktop's place.
+says it in the desktop's place. On a Mac SDL counts a window in the
+desktop's units itself, and says how many pixels it has; `--scale` is
+there too the screen's pixels to one of an app's units.
 
 In the window:
 
@@ -272,11 +322,11 @@ What is known of it, and what is not:
   makes as SDL would, and not yet by a hand; nor has anyone listened
   to it.
 
-## A program of Linux's own, with no JavaScript
+## A program of the machine's own, with no JavaScript
 
 *Works on Linux, where it was tried: Debian 13, X11 by way of Wayland's
-XWayland, an NVIDIA card. All the demos run. Not written for a Mac yet.
-`host/c/`.*
+XWayland, an NVIDIA card; and on a Mac (above), where Dawn draws by
+Metal. All the demos run. `host/c/`.*
 
 What it runs: a module in a window, by a program of the machine's own,
 `out/ggg`, with no JavaScript anywhere: apps and games, their shaders,
@@ -296,10 +346,14 @@ does, and:
 - Debian and Ubuntu: `sudo apt install gcc g++ pkg-config libsdl3-dev
   libfreetype-dev libfontconfig-dev libpng-dev`. SDL3 is apt's on
   Debian 13.
-- wasmtime's library for C and Dawn, which are not apt's: a file of
-  each project's releases, 16 and 26 megabytes, unpacked into
+- A Mac: `brew install pkgconf sdl3 freetype fontconfig libpng`, and
+  the compiler that Xcode's tools bring.
+- wasmtime's library for C and Dawn, which are not apt's nor brew's: a
+  file of each project's releases, 16 and 26 megabytes, unpacked into
   `host/c/unpacked/`, where they are 100 and 90. These are the two that
-  were tried:
+  were tried; on a Mac, the same two releases' files for it,
+  `wasmtime-v51.0.1-aarch64-macos-c-api.tar.xz` and Dawn's
+  `...-macos-latest-Release.tar.gz`:
 
 ```bash
 mkdir -p host/c/unpacked/wasmtime host/c/unpacked/dawn
@@ -328,8 +382,8 @@ Then, from the tree's root:
 out/ggg
 ```
 
-`./build host` makes `out/ggg`, of 18 megabytes, and says what it
-lacks if it can't; `WASMTIME` and `DAWN` say where the two libraries
+`./build host` makes `out/ggg`, of 18 megabytes (10 on a Mac), and says
+what it lacks if it can't; `WASMTIME` and `DAWN` say where the two libraries
 are, if not there. `out/ggg` opens the demos' window, and a module's
 name or its path opens that one, as `out/ggg tailwind`. The options
 and the keys are the window under Node's: `--size`, `--scale`,
@@ -391,8 +445,8 @@ What is known of it, and what is not:
   above is the one that was tried. `out/ggg` finds wasmtime's library
   where it was when the program was built.
 - The window is X11's, which under Wayland is XWayland's. A surface
-  of Wayland's own is written and was not tried; one of a Mac's is
-  not written.
+  of Wayland's own is written and was not tried. A Mac's is the layer
+  of Metal's that SDL gives a window (`gpu_begin`, `gpu-webgpu.c`).
 - **A key that stays down.** Whoever flew Starlings had D go on after
   it was let go, until it was pressed again; it was not had again by
   trying. A host tells a key up by the place that it went down at, in
@@ -450,8 +504,9 @@ What is known of it, and what is not:
 
 ## The same program, with no compiler of WGSL in it
 
-*Works on Linux, where it was tried: the same machine. All the demos
-run, the console and what its session draws among them. `host/c/`.*
+*Works on Linux, where it was tried: the same machine; and on a Mac
+(above), by MoltenVK, which is Vulkan on Metal. All the demos run, the
+console and what its session draws among them. `host/c/`.*
 
 Almost all of `out/ggg` is Dawn, and most of Dawn is its compiler of
 WGSL with what checks that compiler's work: some 9 of the program's 18
@@ -473,6 +528,17 @@ is used; and Vulkan's headers:
 
 - Debian and Ubuntu: `sudo apt install libvulkan-dev`, besides what
   is said above.
+- A Mac: `brew install molten-vk vulkan-loader vulkan-headers`. A Mac
+  has no Vulkan of its own: MoltenVK makes Metal's shaders of SPIR-V
+  as the program runs, so the compiler of a shading language that this
+  program has none of is in that library there. Vulkan tells of such a
+  driver only to who asks for it, and the host asks
+  (`VK_KHR_portability_enumeration`); SDL is told the file of Vulkan's
+  library that the program is linked with, which it would not find by
+  its name where brew keeps it. MoltenVK 1.4.2 was tried: it has
+  Vulkan 1.3, and all that the suite asks of it. A frame is the one
+  that the host by Dawn draws there, to the byte. The program is 162
+  kilobytes.
 
 ```bash
 ./build spirv
@@ -550,11 +616,101 @@ What is known of it, and what is not:
 - The lines of a shader that say something to its host are read
   twice over, once in each pair of files: that is to be one file.
 
+## The same program, on Metal itself
+
+*Works on a Mac, where it was tried on 2026-12-09: the machine above,
+unseen and unheard. All the demos run, the console and what its
+session draws among them. `host/c/`.*
+
+A Mac's GPU is Metal's, and each host above comes to it through a
+library: Dawn, which is 10 megabytes of the program, or MoltenVK, a
+library of 20 beside it. `out/ggg-metal` is the same host with neither:
+165 kilobytes, and what it is linked with is the system's. Two of its
+files are other, `gpu-metal.m` and `own-metal.m`, which are
+Objective-C, as Metal is said in; the window, the keys, the fonts, the
+sound, threads and the session are the same files.
+
+Metal takes a shader in its own language, MSL, and the compiler in
+schwa writes that as it writes the other two (`schwa/msl.schwa`): a
+module built for `msl` has its shaders so, in a section named "msl",
+and this host reads that and has Metal compile each as the module
+begins. A module built for `wgsl+msl` runs in a browser too.
+
+It needs what the program above needs, but for Dawn and for Vulkan:
+`brew install sdl3 freetype fontconfig libpng pkgconf`, wasmtime's
+library for C unpacked, and the compiler that a Mac's command line
+tools have.
+
+```bash
+./build msl
+```
+
+```bash
+./build host-metal
+```
+
+```bash
+out/ggg-metal
+```
+
+`./build msl` makes each app in `out/msl/`, and `out/ggg-metal` runs
+the modules there, with the options and the keys that `out/ggg` has.
+And an app is one program with no engine in it, its module made into
+C (below), on this host as on Vulkan's: `./build native-metal sand`
+makes `out/sand-metal`, 304 kilobytes, and an app with threads,
+`out/galaxy-metal`, 203.
+
+What was measured there:
+
+- Every shader that `tests/msl.mjs` builds, 70, is one that Metal
+  takes; and it runs the tests' own that compute, with no window, for
+  what the page's say in a browser (`tests/shade.html`): the same
+  functions on the CPU and on the GPU, the GPU's own functions,
+  memories of every kind, groups that wait, subgroups.
+- MSL is longer than WGSL: 1.35 times its bytes over those shaders.
+  A whole number wraps there by being read as one without a sign and
+  back, which is said at each sum.
+- A frame of a scene that stands still, with depths and four samples
+  to a pixel, is the one that the host by Dawn draws, to the byte; so
+  is the one of the same app as a program with no engine.
+- Sand's frame is made in 4.8 thousandths of a second, and the
+  starlings' in 10 to 12, in a window of 1280 by 800 that is never
+  shown.
+
+What is other in it than in the hosts above:
+
+- **Nothing is bound and kept.** Metal has a pass told each buffer and
+  texture as it draws: the memory of number k is the buffer or the
+  texture k, and a sampler is by its place among the shader's
+  samplers, of which Metal has 16. The buffers that corners are read
+  from are the last of a shader's, 29 and down, so a shader goes to
+  26 memories at the most here.
+- **What Metal tells no shader, the host does**: how many words a
+  memory is, and how many groups a run is of, in a buffer of the
+  host's own words, number 30 (`schwa/msl.schwa` says which word is
+  which). Of a run whose groups a buffer says, the host reads the
+  buffer as it is when the run is given, and not as the GPU has made
+  it by then.
+- **A buffer's bytes are the host's to write** at any time, and Metal
+  does what it was given in order: so the host waits for what was
+  given before it writes a buffer, which read it as it was. A
+  texture's texels are written by the GPU itself, in that order.
+- **A texture's smaller levels are made by Metal** (`shader-mips`),
+  and not by a shader of the host's that draws each: of a format that
+  Metal can draw on and sample between.
+- **A shader's run is timed with what it was given with**: Metal says
+  when the GPU began and ended a set of commands, and a run or a pass
+  is given alone.
+- A texture of a row of texels is none here, nor a depth of 24 bits:
+  that one is of 32.
+- Nobody looked at its window, as of the others on a Mac.
+
 ## That program, with its app's code compiled ahead of time
 
 *Works on Linux, where it was tried on 2026-12-04, unseen and unheard,
 for every app but the console; one with threads, the second way alone.
-`host/c/`, `host/c/native/`, `tools/native.mjs`.*
+On a Mac (above) the second way works, threads too, and the first was
+not tried. `host/c/`, `host/c/native/`, `tools/native.mjs`.*
 
 The program above compiles a module as it begins, by wasmtime, whose
 library is 30 megabytes. A module's code may be compiled before that,
@@ -563,8 +719,13 @@ other, both of the host on Vulkan and its own files as they are.
 
 **By the engine, for an engine that only runs.** wasmtime is built
 small too, with no compiler in it (`min`, in the same archive): a
-megabyte, linked into the program. The program with the compiler
-writes a module's code for it:
+megabyte, linked into the program. That is in wasmtime's archive for
+Linux and not in the one for a Mac, where it is built of wasmtime's
+sources, 51.0.1, by Rust 1.97 or later and cmake, as its release
+builds it (`ci/build-release-artifacts.sh`) but with Rust's own
+library as it comes, and put at `host/c/unpacked/wasmtime/min`: the
+program is 1.4 megabytes there. The program with the compiler writes a
+module's code for it:
 
 ```bash
 ./build host-vulkan-ahead
@@ -610,8 +771,9 @@ its waking another (`memory.atomic.wait32`, `notify`), with nothing
 said; and of a memory that is shared it has no `memory.fill`, `copy`
 nor `init`, and no load nor store of a vector. `host/c/native/wabt.patch`
 adds those, 250 lines to four of its files, and `./build wasm2c` makes
-the tool of wabt's sources with it (cmake, g++), in the place of the
-release's. What a sleep and a waking do is `native.c`'s: the kernel's
+the tool of wabt's sources with it (cmake, g++; on a Mac, cmake and
+Xcode's compiler), in the place of the release's. What a sleep and a
+waking do is `native.c`'s: the kernel's
 own on Linux (futex), which wakes all who sleep on a place at once,
 each on its own core; elsewhere those that sleep are in a row, and
 begin one after another.
@@ -622,6 +784,9 @@ by: unpacked in `host/c/unpacked/wabt` and
 and github.com/simd-everywhere/simde, the one named "amalgamated").
 wabt 1.0.42 and simde 0.8.2 were used. Debian 13 has both as packages
 (`wabt`, `libsimde-dev`), its wabt being 1.0.36, which was not tried.
+On a Mac the same two were unpacked, wabt's release for it being
+`wabt-1.0.42-macos-arm64.tar.gz`, and Galaxy's 12 threads ran with no
+engine: a program of 200 kilobytes.
 
 What was measured, on 2026-12-04, of six apps (demos, fireflies,
 tailwind, beeps, boids, which is Starlings now, and sand):
@@ -671,7 +836,8 @@ What does not run:
   and can go to none of them.
 
 Not done: a program of several apps; the same for the host by Dawn,
-which nothing stands in the way of; a Mac.
+which nothing stands in the way of; the engine that only runs, on a
+Mac.
 
 ## What to ship: shaders made ahead, or the compiler
 
@@ -736,16 +902,15 @@ Two ways for each, and the first is little work:
 - **A program of the phone's own.** On an iPhone no app may make
   machine code as it runs, outside a web view: so no engine that
   compiles, and the module is made into C ahead of time (`wasm2c`),
-  with wgpu-native on Metal: the Mac's host again. On Android, the
-  C host through the NDK, with wasmtime or `wasm2c`, wgpu-native on
-  Vulkan, and SDL3, which runs there.
+  with a WebGPU library on Metal, as the Mac's host has Dawn. On
+  Android, the C host through the NDK, with wasmtime or `wasm2c`,
+  wgpu-native on Vulkan, and SDL3, which runs there.
 
 ## What is not done, and why
 
-- **SDL's own GPU, or Metal by hand.** Metal takes another shader
-  language, MSL, which the compiler would have to write as it now
-  writes SPIR-V for Vulkan: a file beside the two
-  (`schwa/shade.schwa` says how a language is added).
+- **SDL's own GPU.** It would be one host for Vulkan, Metal and
+  Direct3D, and takes a shader in each one's own language: the two
+  that the compiler writes, and a third for Windows that it does not.
 - **A web view on a desktop.** It is a browser again; and Linux's
   (WebKitGTK) has no WebGPU.
 - **Dawn's own package for Node (`webgpu`).** It draws to no window:

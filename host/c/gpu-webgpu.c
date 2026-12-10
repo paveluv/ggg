@@ -243,8 +243,14 @@ const char *gpu_section(void) {
   return "wgsl";
 }
 
+// What a window is to be made with for this GPU: on a Mac, a view that
+// Metal draws on.
 uint64_t gpu_window(void) {
+#ifdef __APPLE__
+  return SDL_WINDOW_METAL;
+#else
   return 0;
+#endif
 }
 
 const char *gpu_layer_name(const Layer *of) {
@@ -253,8 +259,14 @@ const char *gpu_layer_name(const Layer *of) {
 
 // Begins: a device with everything that the GPU has of what WebGPU
 // names, and the window's surface, of so many pixels: X11's, or
-// Wayland's. Returns whether there is a GPU to draw with.
+// Wayland's, or on a Mac the layer of Metal's that SDL gives the
+// window. Returns whether there is a GPU to draw with.
 bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
+#ifdef __APPLE__
+  SDL_MetalView view = SDL_Metal_CreateView(shown);
+  void *layer = view ? SDL_Metal_GetLayer(view) : NULL;
+  if (!layer) return false;
+#else
   SDL_PropertiesID its = SDL_GetWindowProperties(shown);
   void *display = SDL_GetPointerProperty(
     its, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
@@ -268,6 +280,7 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
       its, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
   }
   if (!display) return false;
+#endif
   // an instance that can wait for the GPU, if the library has one
   WGPUInstanceDescriptor at = { 0 };
   WGPUInstanceFeatureName waits = WGPUInstanceFeatureName_TimedWaitAny;
@@ -281,6 +294,13 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
     WGPUInstanceDescriptor plain = { 0 };
     gpu_instance = wgpuCreateInstance(&plain);
   }
+  WGPUSurfaceDescriptor on = { 0 };
+#ifdef __APPLE__
+  WGPUSurfaceSourceMetalLayer metal = { 0 };
+  metal.chain.sType = WGPUSType_SurfaceSourceMetalLayer;
+  metal.layer = layer;
+  on.nextInChain = &metal.chain;
+#else
   WGPUSurfaceSourceXlibWindow x11 = { 0 };
   x11.chain.sType = WGPUSType_SurfaceSourceXlibWindow;
   x11.display = display;
@@ -289,8 +309,8 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
   wl.chain.sType = WGPUSType_SurfaceSourceWaylandSurface;
   wl.display = display;
   wl.surface = wayland;
-  WGPUSurfaceDescriptor on = { 0 };
   on.nextInChain = wayland ? &wl.chain : &x11.chain;
+#endif
   surface = wgpuInstanceCreateSurface(gpu_instance, &on);
 
   WGPURequestAdapterOptions wanted = { 0 };

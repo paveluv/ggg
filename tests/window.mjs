@@ -79,8 +79,10 @@ state.app.resize = (...size) => {
   sizes.push(size.join(' '));
   resize(...size);
 };
-window.setSize(1600, 1040);
-await until(() => window.width === 1600, 'the window is no other size');
+// SDL's units are pixels on X11, and the desktop's own on a Mac
+const units = shown.zoom;
+window.setSize(800 * units, 520 * units);
+await until(() => window.width === 800 * units, 'the window is no other size');
 await wait(200);
 frame = await state.read();
 if (frame.width !== window.pixelWidth || frame.height !== window.pixelHeight) {
@@ -90,8 +92,8 @@ if (sizes.at(-1) !== '800 520 2') {
   fail(`an app was told its size as ${sizes.at(-1)}`);
 }
 if (state.stopped) fail(`a window resized: ${state.stopped}`);
-window.setSize(1920, 1200);
-await until(() => window.width === 1920, 'the window is not as it was');
+window.setSize(960 * units, 600 * units);
+await until(() => window.width === 960 * units, 'the window is not as it was');
 await wait(200);
 state.app.resize = resize;
 

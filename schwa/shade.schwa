@@ -13,7 +13,8 @@
 ;;; written it asks the language in hand, a target: a record of
 ;;; functions, one for each thing that a shader's code comes to. A
 ;;; language is a library above this one that fills such a record
-;;; (schwa/wgsl.schwa is WGSL's, schwa/spirv.schwa SPIR-V's), and a
+;;; (schwa/wgsl.schwa is WGSL's, schwa/spirv.schwa SPIR-V's,
+;;; schwa/msl.schwa MSL's, which is Metal's), and a
 ;;; compiler writes the languages whose libraries it was built with. So
 ;;; what a shader means is said once, here, and a new language says only
 ;;; how it writes each thing.
@@ -253,7 +254,7 @@
   none)
 
 ;; The names of the languages that this compiler writes, as a string:
-;; "wgsl, spirv".
+;; "wgsl, spirv, msl".
 (func (shade-targets) -> (@ str)
   (let ([all (text-of none)])
     (for (k 0 target-count)

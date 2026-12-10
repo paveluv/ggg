@@ -5300,7 +5300,7 @@
     (schwa-error "built-for?: it is (built-for? name), of a target"))
   (case (id-name (cadr form))
     [(wasm) (make-node 1 'lit)]
-    [(wgsl spirv) (make-node 0 'lit)]
+    [(wgsl spirv msl) (make-node 0 'lit)]
     [else
      (schwa-error "built-for?: ~a is no target that schwa knows"
                   (id-name (cadr form)))]))

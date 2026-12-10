@@ -30,7 +30,7 @@
 
 (module (apps console)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gpu) (ggg gfx)
-          (ggg shell) (schwa session) (schwa wgsl) (schwa spirv)
+          (ggg shell) (schwa session) (schwa wgsl) (schwa spirv) (schwa msl)
           (only (schwa defs) def)))
 
 (interruptible)
@@ -482,6 +482,7 @@
   ;; languages that it was itself built for, and no others
   (when (built-for? wgsl) (wgsl-target!))
   (when (built-for? spirv) (spirv-target!))
+  (when (built-for? msl) (msl-target!))
   (session-shading! (gpu-shading))
   (do! (session-begin compiler
                       (string-of "(interruptible) (shared-memory 16384) "

@@ -142,6 +142,16 @@ console and what its session draws among them:
 out/ggg-vulkan tailwind
 ```
 
+And on a Mac, on Metal itself, with nothing between the program and
+the GPU: the compiler writes the shaders in Metal's language, and
+Metal compiles them as the module begins.
+
+```bash
+./build msl
+./build host-metal
+out/ggg-metal tailwind
+```
+
 ### The demos
 
 What follows says `?app=name`, as a page is asked for a module; a
@@ -1676,10 +1686,11 @@ rest of the language, briefly.
   its place in the module's table, a number in a buffer. A call
   through a value is a choice in a shader, among the functions whose
   value something took, since a GPU has no table.
-- **The language is the host's.** A browser's GPU takes WGSL, and
-  Vulkan takes SPIR-V: the compiler writes the shaders in the ones
+- **The language is the host's.** A browser's GPU takes WGSL,
+  Vulkan takes SPIR-V, and Metal takes MSL: the compiler writes the
+  shaders in the ones
   that it is told, `schwac file.schwa out.wasm wgsl`, as `./build`
-  tells it, or `spirv`, or `wgsl+spirv` for both, and puts them beside
+  tells it, or `spirv`, or `msl`, or `wgsl+spirv` for two, and puts them beside
   the module's code, each language's in a section named for it. A host
   looks for the section it takes before it makes an instance, and
   turns away a module that draws and has none. Built for no host, a
@@ -1694,8 +1705,11 @@ rest of the language, briefly.
   comes to it asks the language in hand, a record of functions:
   `schwa/wgsl.schwa` writes text, plain and long, every value a `let`
   of its own in the order it is worked out; `schwa/spirv.schwa` writes
-  SPIR-V's words, a number for each value, with no name in it. Another
-  language is another such file. In both, a name that is given one
+  SPIR-V's words, a number for each value, with no name in it;
+  `schwa/msl.schwa` writes MSL, a text again, whose functions are
+  those of one struct, since that language has no variable outside a
+  function. Another language is another such file. In all, a name
+  that is given one
   value, as a `let`'s is, is that value, and one that is set again is
   a variable: the compiler counts the instructions that set each
   where it makes them. A block that nothing can jump to is its code
@@ -2091,8 +2105,8 @@ changes, so that schwa can keep up.
 
 - Text is ASCII only, and from the browser's fonts.
 - No clips, turns or images yet; one shader variant draws everything.
-- A shader is written in WGSL, for a browser, and in SPIR-V, for
-  Vulkan; there is no MSL yet, for a Mac. In SPIR-V each instruction
+- A shader is written in WGSL, for a browser, in SPIR-V, for
+  Vulkan, and in MSL, for a Mac. In SPIR-V each instruction
   alone is not yet tried on a GPU, as it is in WGSL: only what the
   apps and four of the tests use. A buffer and a texture
   are the module's to give back. A paint and a run have four numbers

@@ -104,12 +104,16 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const profile = mkdtempSync(join(tmpdir(), 'ggg-shot-'));
 // GGG_CHROMIUM_FLAGS replaces the flags that choose how Chromium draws.
 const drawing = process.env.GGG_CHROMIUM_FLAGS?.split(' ').filter(Boolean)
-  ?? ['--enable-unsafe-webgpu', '--enable-features=Vulkan'];
+  ?? (process.platform === 'darwin' ? ['--enable-unsafe-webgpu']
+    : ['--enable-unsafe-webgpu', '--enable-features=Vulkan']);
+// A Mac's Chromium draws by Metal, and runs in its sandbox as it is;
+// Linux's, in a container or as root, starts only without one.
+const unboxed = process.platform === 'darwin' ? [] : ['--no-sandbox'];
 // It is muted: an app that is heard is run here with nobody to hear, and
 // a browser with no screen still has the machine's speakers. Its sound
 // is made all the same, and a test asks the host what was.
 const chromium = spawn('chromium', [
-  '--headless=new', '--no-sandbox', '--hide-scrollbars', '--mute-audio',
+  '--headless=new', ...unboxed, '--hide-scrollbars', '--mute-audio',
   ...drawing, '--remote-debugging-port=0', `--user-data-dir=${profile}`,
   'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });

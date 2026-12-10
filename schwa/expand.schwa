@@ -7192,6 +7192,8 @@
                     shading-wgsl]
                    [(str=? (form-name (sure c-forms) name) "spirv")
                     shading-spirv]
+                   [(str=? (form-name (sure c-forms) name) "msl")
+                    shading-msl]
                    [else
                     (oops (string-of "built-for?: "
                                      (str (form-name (sure c-forms) name))

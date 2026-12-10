@@ -5,14 +5,14 @@ the reason. It is kept as `WEBASSEMBLY.md` is, for the same use: when a
 shading language or a host gains something, this file says what that
 changes here, and what is owed.
 
-It is held to two languages, each with its kind of host: WGSL and
-WebGPU, as their specifications were on 2026-11-28, and SPIR-V and
-Vulkan, since 2026-12-04. The compiler writes both of one reading of a
-shader's code (`schwa/shade.schwa`), each by a file of its own
-(`schwa/wgsl.schwa`, `schwa/spirv.schwa`): what "In schwa" says below
-is so in both, but where "In SPIR-V" says otherwise. What SPIR-V has
-and WGSL has not is a list of its own, after that. MSL is another
-column when there is one.
+It is held to three languages, each with its kind of host: WGSL and
+WebGPU, as their specifications were on 2026-11-28; SPIR-V and
+Vulkan, since 2026-12-04; and MSL and Metal, a Mac's, since
+2026-12-09. The compiler writes all of one reading of a shader's code
+(`schwa/shade.schwa`), each by a file of its own (`schwa/wgsl.schwa`,
+`schwa/spirv.schwa`, `schwa/msl.schwa`): what "In schwa" says below is
+so in all, but where "In SPIR-V" and "In MSL" say otherwise. What
+SPIR-V has and WGSL has not is a list of its own, after that.
 
 ## The rule
 
@@ -56,6 +56,12 @@ column when there is one.
   53, written in SPIR-V: each a module that `spirv-val` takes for
   Vulkan, with the lines for its host that its WGSL has, and smaller
   than tint's of its WGSL.
+
+- `tests/msl.mjs`: the same, 70 with the apps', written in MSL: each
+  one that Metal takes, with the lines for its host that its WGSL has;
+  and the first two files' shaders that compute are run by Metal
+  there, with no window (`tests/metal.m`), for what a browser's page
+  holds them to.
 
 `tests/shade.html` runs the first two in a browser, and
 `tests/programs.sh` all of them.
@@ -318,6 +324,44 @@ way is another than WGSL's:
   texture of `bgra8unorm` that shaders write; and how many texels
   aside a sample is taken, unless those are numbers written out.
 
+## In MSL
+
+All of the above is written in MSL too, Metal's language, the same
+shaders (`schwa/msl.schwa`). It is a text, as WGSL is, a value a line;
+where its way is another:
+
+- **A shader is one struct.** MSL is C++ and has no variable outside
+  a function: a shader's memories, its textures and what a stage is
+  given are the fields of a struct, S, its functions are that
+  struct's, and the function of a stage makes an S of what it is
+  handed. A memory that a run has to itself is an array in it; one
+  that a group shares is the stage's own, which each cell clears its
+  share of before all of them wait.
+- **What C++ leaves unsaid is said.** A whole number wraps by being
+  read as one without a sign and back; one divided by 0 is itself,
+  and what is left of that is 0; a float too large for a whole number
+  is the largest that there is. WGSL says the same of each.
+- **A float is the CPU's.** The host asks Metal for no quicker
+  arithmetic that is near (`MTLMathModeSafe`): every check of
+  `tests/twin.schwa` agrees there.
+- **How long a memory is, and how many groups are run**, Metal tells
+  no shader: the host does, in a buffer of its own words (number 30),
+  which a shader that asks either is handed.
+- **A texture's functions are the texture's own**, and each of WGSL's
+  is written as the one that does the same. A texel past a texture's
+  edge is whatever Metal reads there, where WGSL says which it is.
+  Which of a texel's four numbers are gathered is one that is written
+  out. A texture of a row of texels is sampled at its one level.
+- **Subgroups** are Metal's (`simd_sum` and the rest), and a quad's
+  swaps are its shuffles.
+- **A shader that draws points** says that each is one pixel, which
+  Metal has every corner say.
+- **Not seen to give the right numbers**, though written and taken by
+  Metal: what the apps and the tests' shaders that compute don't
+  use, as of SPIR-V below: most of the texture functions but sampling
+  and reading a texel, packing but for one, and clip planes and two
+  colors for one target, which are drawn by no test on a host in C.
+
 ## What SPIR-V has, and WGSL has not
 
 None of these is in schwa yet: each is a gap of its own, with how
@@ -424,8 +468,9 @@ sooner.
 - **In SPIR-V**: what "In SPIR-V" says is not written yet; and
   Vulkan's own check of a module as it is used (its validation
   layers), which this machine has none of.
-- **MSL**, Metal's language: a third file beside the two, for a host
-  on a Mac.
+- **In MSL, run on a GPU**: what "In MSL" says is not seen to give
+  the right numbers. A runner of the tests' shaders that draw, which
+  `tests/metal.m` is for those that compute, would see to most of it.
 
 ## Left out on purpose
 
