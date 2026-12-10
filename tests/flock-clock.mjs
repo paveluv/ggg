@@ -74,15 +74,18 @@ function clock(sun = false) {
 // strokes of the trees, 255 of each of the point's twelve and the two
 // by the bank; then, in a pass of their own, the strokes of the reeds,
 // eighteen of each: 2,048 by the bank, and 18,432 of the reed bed's
-// more where the eye is by the bed. And the picture, as light: the
-// lake, the shores and the sky, a rectangle; the point's trees; the
+// more where the eye is by the bed. Then what is behind the flock,
+// in a pass of its own, on a texture a texel to a unit of the desktop:
+// the lake, the shores and the sky, a rectangle. And the picture, as
+// light: that texture laid under the rest, a rectangle; the point's
+// trees; the
 // birds, with the reeds after them for an eye that is low and before
 // them for one that is over them; the bank's trees; and one bird near
 // if B asked for it, after the two rectangles that leave of the scene,
 // in the bird's square, what is behind it.
 function scene(flock, { reeds = 2048, near = false, over = false } = {}) {
   const birds = flock + 8, stalks = reeds * 18;
-  return [[birds, (12 + 56 + 2) * 255], [stalks],
+  return [[birds, (12 + 56 + 2) * 255], [stalks], [1],
           [1, (12 + 56) * 255,
            ...(over ? [stalks, birds] : [birds, stalks]), 2 * 255,
            ...(near ? [2, 1] : [])]];
@@ -443,13 +446,13 @@ assert.equal(pointed(), 1);
 // a little up, and is 7 m before the bed and 13 m over its reeds
 home();
 hold(119, 655);
-assert.deepEqual(passes().slice(-3),
+assert.deepEqual(passes().slice(-4),
                  scene(65536, { reeds: 2048 + 18432, over: true }));
 
 // H: on the bank again, as at first
 home();
 fly(1);
-assert.deepEqual(passes().slice(-3), scene(65536));
+assert.deepEqual(passes().slice(-4), scene(65536));
 assert.deepEqual(gone(), [0, 0, 0]);
 assert.deepEqual([look(), lens()], first);
 console.log('Starlings issues the same flight ticks at 30, 60 and 120 Hz; '

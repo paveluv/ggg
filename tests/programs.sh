@@ -353,7 +353,7 @@ if command -v chromium > /dev/null; then
 out/twin.wasm,out/gpu.wasm,out/starlings.wasm" 2>&1)"
   if ! echo "$said" | grep -q "^out/shade.wasm: ok, 4 shaders, 3 run" ||
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok" ||
-     ! echo "$said" | grep -q "^out/starlings.wasm: ok, 23 shaders, 1 run" ||
+     ! echo "$said" | grep -q "^out/starlings.wasm: ok, 24 shaders, 1 run" ||
      ! echo "$said" | grep -q "^out/twin.wasm: ok, 1 shaders, 1 run" ||
      ! echo "$said" | grep -q "^out/gpu.wasm: ok, 13 shaders, [0-9]* run"; then
     echo "FAIL a browser doesn't take the shaders, or its GPU computes \

@@ -2225,11 +2225,15 @@
         [t-first (max in (min t-tops t-water) 0.05)]
         [hx (+ (lane from 0) (* t-first cd))]
         [hz (+ (lane from 2) (* t-first sd))]
-        [hb (* 2.2 (+ 0.74 (* 0.30 (cloud (+ 200.0 (* 0.13 hx))
-                                          (+ 200.0 (* 0.13 hz)) 30000))
-                      (* 0.10 (cloud (* 0.7 hx) (* 0.7 hz) 30000))
-                      (* 0.10 (cloud (* 3.1 hx) (* 3.1 hz) 30000))
-                      (* 0.08 (cloud (* 9.7 hx) (* 9.7 hz) 30000))))]
+        ;; (asked only of a look that goes through where the bed is:
+        ;; any other has none of the reeds, however high they are)
+        [hb (if (> out (max in 0.05))
+                (* 2.2 (+ 0.74 (* 0.30 (cloud (+ 200.0 (* 0.13 hx))
+                                              (+ 200.0 (* 0.13 hz)) 30000))
+                          (* 0.10 (cloud (* 0.7 hx) (* 0.7 hz) 30000))
+                          (* 0.10 (cloud (* 3.1 hx) (* 3.1 hz) 30000))
+                          (* 0.08 (cloud (* 9.7 hx) (* 9.7 hz) 30000))))
+                1.0)]
         [t-top (/ (- hb drop) slope)]
         [t0 (max in (min t-top t-water) 0.05)]
         [t1 (min out (max t-top t-water))]
@@ -2247,12 +2251,14 @@
         [tx (+ (lane from 0) (* tb cd))]
         [tz (+ (lane from 2) (* tb sd))]
         ;; tufts, and stands of them some metres across that are
-        ;; lighter and darker
-        [tuft (* (+ 0.62 (* 0.22 (cloud (* 0.5 tx) (* 0.5 tz) 30000))
-                    (* 0.28 (cloud (* 2.3 tx) (* 2.3 tz) 30000))
-                    (* 0.26 (cloud (* 7.9 tx) (* 7.9 tz) 30000)))
-                 (+ 0.8 (* 0.4 (cloud (+ 300.0 (* 0.13 tx))
-                                      (+ 300.0 (* 0.13 tz)) 30000))))]
+        ;; lighter and darker, where there are any reeds to the look
+        [tuft (if (> ab 0.001)
+                  (* (+ 0.62 (* 0.22 (cloud (* 0.5 tx) (* 0.5 tz) 30000))
+                        (* 0.28 (cloud (* 2.3 tx) (* 2.3 tz) 30000))
+                        (* 0.26 (cloud (* 7.9 tx) (* 7.9 tz) 30000)))
+                     (+ 0.8 (* 0.4 (cloud (+ 300.0 (* 0.13 tx))
+                                          (+ 300.0 (* 0.13 tz)) 30000))))
+                  0.0)]
         ;; the wooded point
         [spit-is (spit ox oz drop cd sd rise)]
         [as (lane spit-is 0)]
@@ -2264,8 +2270,9 @@
                   (max (lane spit-is 2) (clamp01 (* -2.0 rise))))]
         ;; the lights, for a look that meets anything
         [sunny (and (sun-there?) (or (> ab 0.001) (> as 0.001)))]
-        ;; the horizon's color at dusk, which what is far has
-        [sky (if (sun-there?)
+        ;; the horizon's color at dusk, which what is far has: for a
+        ;; look that meets anything
+        [sky (if (or (sun-there?) (and (<= ab 0.001) (<= as 0.001)))
                  (f32x3 0.0 0.0 0.0)
                  (air round 0.0 (rule.time rules)))]
         ;; under a sun a thing of the land is lit by the sun as it
@@ -2830,34 +2837,6 @@
                   (+ blown-from (- j swells))]
                  [else (+ blown-from (- j swells (- waves blown-from)))])]
             [long (* wave-long (shader-exp (* wave-less (f32 i))))]
-            [k (/ tau long)]
-            [speed (sqrt (+ (/ 9.81 k) (* 7.4e-5 k)))]
-            ;; a wave of the swell goes any way, and one that the wind
-            ;; raises to one side of the wind, by a tenth of a right
-            ;; angle to a half of one
-            [(sa ca) (sin-cos (cond
-                                [(< j swells)
-                                 (* tau (chance (+ (* j 37) 11)))]
-                                [(< j (+ swells (- waves blown-from)))
-                                 (+ 0.15 (* 0.6 (chance (+ (* j 37) 11))))]
-                                [else
-                                 (- -0.15
-                                    (* 0.6 (chance (+ (* j 37) 11))))]))]
-            [dx (- (* wx ca) (* wz sa))]
-            [dz (+ (* wx sa) (* wz ca))]
-            ;; pixels from crest to crest, up the screen and across it;
-            ;; and no crest is longer than a few of its waves: one that
-            ;; lies along the look is so many pixels long, up the screen
-            [with (max 1.0e-3 (abs (+ (* dx tx) (* dz tz))))]
-            [athwart (max 1.0e-3 (abs (- (* dx tz) (* dz tx))))]
-            [seen (min (/ (* long focal high) (* off off with))
-                       (min (/ (* long focal) (* off athwart))
-                            (/ (* 2.5 long focal high)
-                               (* off off athwart))))]
-            [w (smoother (clamp01 (* 0.2 (- seen 3.0))))]
-            [lean (* w (cos (+ (* k (- (+ (* dx at-x) (* dz at-z))
-                                       (* speed time)))
-                               (* tau (chance (+ (* j 37) 12))))))]
             [still (if (< j swells) swell 0.0)]
             ;; the wind raises a wave no longer than four fifths of a
             ;; metre for each metre a second that it goes; each of the
@@ -2865,14 +2844,49 @@
             [blown (if (< j swells)
                        0.0
                        (* risen 0.7071
-                          (clamp01 (- (/ (* 0.8 fast) long) 1.0))))]
-            [hid (* 0.5 (- 1.0 (* w w)))])
-        (set! sx (+ sx (* dx still lean)))
-        (set! sz (+ sz (* dz still lean)))
-        (set! fine (+ fine (* still still hid)))
-        (set! bx (+ bx (* dx blown lean)))
-        (set! bz (+ bz (* dz blown lean)))
-        (set! rough (+ rough (* blown blown hid)))))
+                          (clamp01 (- (/ (* 0.8 fast) long) 1.0))))])
+        ;; a length that this wind raises no wave of is nothing of the
+        ;; face, and is not worked out
+        (when (or (< j swells) (> blown 0.0))
+          (let ([k (/ tau long)]
+                [speed (sqrt (+ (/ 9.81 k) (* 7.4e-5 k)))]
+                ;; a wave of the swell goes any way, and one that the
+                ;; wind raises to one side of the wind, by a tenth of a
+                ;; right angle to a half of one
+                [(sa ca)
+                 (sin-cos (cond
+                            [(< j swells)
+                             (* tau (chance (+ (* j 37) 11)))]
+                            [(< j (+ swells (- waves blown-from)))
+                             (+ 0.15 (* 0.6 (chance (+ (* j 37) 11))))]
+                            [else
+                             (- -0.15 (* 0.6 (chance (+ (* j 37) 11))))]))]
+                [dx (- (* wx ca) (* wz sa))]
+                [dz (+ (* wx sa) (* wz ca))]
+                ;; pixels from crest to crest, up the screen and across
+                ;; it; and no crest is longer than a few of its waves:
+                ;; one that lies along the look is so many pixels long,
+                ;; up the screen
+                [with (max 1.0e-3 (abs (+ (* dx tx) (* dz tz))))]
+                [athwart (max 1.0e-3 (abs (- (* dx tz) (* dz tx))))]
+                [seen (min (/ (* long focal high) (* off off with))
+                           (min (/ (* long focal) (* off athwart))
+                                (/ (* 2.5 long focal high)
+                                   (* off off athwart))))]
+                [w (smoother (clamp01 (* 0.2 (- seen 3.0))))]
+                ;; where it is too fine to be seen it leans nothing
+                [lean (if (> w 0.0)
+                          (* w (cos (+ (* k (- (+ (* dx at-x) (* dz at-z))
+                                               (* speed time)))
+                                       (* tau (chance (+ (* j 37) 12))))))
+                          0.0)]
+                [hid (* 0.5 (- 1.0 (* w w)))])
+            (set! sx (+ sx (* dx still lean)))
+            (set! sz (+ sz (* dz still lean)))
+            (set! fine (+ fine (* still still hid)))
+            (set! bx (+ bx (* dx blown lean)))
+            (set! bz (+ bz (* dz blown lean)))
+            (set! rough (+ rough (* blown blown hid)))))))
     (values (f32x3 sx sz fine)
             (f32x3 (+ sx bx) (+ sz bz) (+ fine rough)))))
 
@@ -3080,8 +3094,10 @@
         [bank (* (clamp01 (/ (- out 5.0) 2.0)) (clamp01 (/ (- 24.0 out) 8.0)))]
         [edge (- 0.0 (bed-in x z))]
         [bed (* (clamp01 (/ (- edge 0.3) 1.0)) (clamp01 (/ (- 9.0 edge) 5.0)))])
-    (* (max bank bed)
-       (clamp01 (- (* 2.6 (cloud (* 0.21 x) (* 0.21 z) 30000)) 0.75)))))
+    (if (> (max bank bed) 0.0)
+        (* (max bank bed)
+           (clamp01 (- (* 2.6 (cloud (* 0.21 x) (* 0.21 z) 30000)) 0.75)))
+        0.0)))
 
 ;; The lily pad at a place of the water, where a pixel is `blur` metres
 ;; wide: how much of the place it covers, and how light it is among the
@@ -3274,7 +3290,7 @@
 ;; scene itself is not worked out: the square is drawn over it.
 (func (vista-pixel [at f32x4] [near f32]) -> f32x4
   (let ([screen (rule.screen rules)]
-        [inside (- (* 0.25 (rule.near rules)) 1.0)])
+        [inside (- (* 0.25 (rule.near rules)) 2.0)])
     (if (and (< near 0.5)
              (< (abs (- (lane at 0) (lane screen 2))) inside)
              (< (abs (- (lane at 1) (lane screen 3))) inside))
@@ -3294,6 +3310,20 @@
 
 (shader vista vista-corner vista-pixel
   (flat near))
+
+;;; The flock is what is looked at, and the lake, the shores and the
+;;; sky are behind it: they are worked out a texel to each of the
+;;; desktop's units and no finer, on a texture of their own (`backed`),
+;;; where a screen has two pixels or more to a unit, and laid under
+;;; the birds, the trees and the reeds, which are drawn a pixel to a
+;;; pixel. Their shader is told a screen of that size (`told-back`),
+;;; and so is as soft at its edges as a texel of it is wide.
+(shader-texture backed linear clamp)
+
+(func (backdrop-pixel [at f32x4] [uv f32x2]) -> f32x4
+  (shader-sample-level backed uv 0.0))
+
+(shader backdrop whole backdrop-pixel)
 
 (shader-texture pictured mips)          ; the scene as light, with its
                                         ; smaller levels, each half the
@@ -3911,6 +3941,8 @@
 (var here i32 0)                        ; the buffer that has the birds
 (var there i32 0)                       ; and the one they are moved into
 (var told i32 0)                        ; the rules' buffer
+(var told-back i32 0)                   ; and the same for what is behind
+                                        ; the flock, of its texture's size
 (var step i32 0)
 (var sent i32 0)                        ; falcons, so far
 (var left i32 0)                        ; and times they were sent off
@@ -4001,6 +4033,9 @@
 (var shade-in i32 0)                    ; the texture that it is
 (var lamp-in i32 0)                     ; what its shaders are told of it
 (var lamps-in i32 0)                    ; and what asks of it is
+(var back-in i32 0)                     ; the texture that has what is
+(var back-w i32 0)                      ; behind the flock, and its size
+(var back-h i32 0)
 (var picture-in i32 0)                  ; the texture that has the scene
                                         ; as light, to be developed;
 (var mirror-near-in i32 0)              ; the texture that has the reeds
@@ -4148,6 +4183,7 @@
   (set! here (gpu-buffer-of bird most))
   (set! there (gpu-buffer-of bird most))
   (set! told (gpu-buffer-of rule 1))
+  (set! told-back (gpu-buffer-of rule 1))
   (gpu-bind rules told)
   (set! scene-in (gpu-buffer-of view 1))
   (gpu-bind scene scene-in)
@@ -4191,7 +4227,15 @@
       (when mirror-in
         (gpu-free mirror-in)
         (gpu-free mirror-near-in)
-        (gpu-free picture-in))
+        (gpu-free picture-in)
+        (gpu-free back-in))
+      ;; what is behind the flock: a texel to a unit of the desktop,
+      ;; where that is more pixels than one
+      (let ([by (max 1.0 gfx-scale)])
+        (set! back-w (max 1 (i32 (ceil (/ (f32 mw) by)))))
+        (set! back-h (max 1 (i32 (ceil (/ (f32 mh) by))))))
+      (set! back-in (gpu-texture "rgba16float" back-w back-h))
+      (gpu-bind backed back-in)
       (set! mirror-in (gpu-texture "rgba16float" mw mh))
       (set! mirror-near-in (gpu-texture "rgba16float" mw mh))
       ;; the picture has its smaller levels, down to a few texels: each
@@ -4386,6 +4430,22 @@
     (gpu-write-of told rule rule-here 1)
     (gpu-bind flock here)
     (sun!)
+    (mirror-size! w h)
+    ;; the same, for the shader of what is behind the flock: a screen
+    ;; of its texture's size, and everything that is in pixels by that
+    (let ([was-focal (rule.focal rule-here)]
+          [was-screen (rule.screen rule-here)]
+          [was-near (rule.near rule-here)]
+          [kx (/ (f32 back-w) (f32 mirror-w))]
+          [ky (/ (f32 back-h) (f32 mirror-h))])
+      (set! (rule.focal rule-here) (* was-focal ky))
+      (set! (rule.screen rule-here)
+            (* was-screen (f32x4 kx ky kx ky)))
+      (set! (rule.near rule-here) (* was-near ky))
+      (gpu-write-of told-back rule rule-here 1)
+      (set! (rule.focal rule-here) was-focal)
+      (set! (rule.screen rule-here) was-screen)
+      (set! (rule.near rule-here) was-near))
     ;; the sun's own picture, of how far what stands is from it
     (lamp! ahead)
     ;; what is over the lake again, which the lake reads: the birds,
@@ -4401,10 +4461,17 @@
     (gpu-pass mirror-near-in 0 0)
     (gpu-pass-draw reeds-again (reed-strokes-now))
     (gpu-pass-end)
-    ;; the scene, as light, on the picture's texture: the lake, the
+    ;; what is behind the flock, on its own texture: the lake, the
     ;; shores and the sky
-    (gpu-pass picture-in 0 0)
+    (gpu-bind rules told-back)
+    (gpu-pass back-in 0 0)
     (gpu-pass-draw vista 1)
+    (gpu-pass-end)
+    (gpu-bind rules told)
+    ;; the scene, as light, on the picture's texture: that, laid under
+    ;; all the rest
+    (gpu-pass picture-in 0 0)
+    (gpu-pass-draw backdrop 1)
     ;; the bare trees of the wooded point
     (gpu-pass-draw trees (* (+ trees-most bushes) tree-strokes))
     ;; the reeds are before the birds for an eye among them or on the
