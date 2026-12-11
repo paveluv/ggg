@@ -13,11 +13,14 @@
 # load or store, and so where a call that is written out was given the
 # record (tests/fields.mjs); and a buffer's thing by a count must be read
 # and written by the count's bytes, with the buffer's address in the
-# offset (tests/offsets.mjs). Every program of the tree must be the same
-# built by both, too: the apps, the games and the tests, each a
-# module's top file. Then it builds itself: that must be the module
-# that Chez's made of it, and built by itself it must build itself the
-# same again.
+# offset (tests/offsets.mjs); and an operator of two constants of a type
+# must be the constant that the engine would work out, and a number
+# given to a function that is written out a constant there, where the
+# body never sets it (tests/known.mjs). Every program of the tree must
+# be the same built by both, too: the apps, the games and the tests,
+# each a module's top file. Then it builds itself: that must be the
+# module that Chez's made of it, and built by itself it must build
+# itself the same again.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -60,6 +63,9 @@ node tests/fields.mjs out/compile-fields.wasm
 # and of one more, a buffer's thing by a count: its address in the
 # offset of one load or store
 node tests/offsets.mjs out/compile-offsets.wasm
+
+# and of one more, constants of a type: worked out as the engine would
+node tests/known.mjs out/compile-known.wasm
 
 # and every program of the tree: the apps, the games and the tests,
 # which are the files there that begin a module. One that is

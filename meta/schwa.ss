@@ -1711,6 +1711,21 @@
                   (schwa-error "~s doesn't fit a lane of ~a" v t)]))
              numbers))))
 
+;; Returns a node that is a whole number known as the module is built,
+;; one instruction of a type (known?), as the number that it is, which
+;; has a sign; and any other as it is. A read of a number given to the
+;; function being written out is such a number only if `given?`.
+(define (untyped n given?)
+  (let ([forms (if (or (lit? n) (str? n)) '() (seq-forms n))])
+    (if (and (= (length forms) 1) (pair? (car forms))
+             (memq (car (car forms)) '(i32.const i64.const))
+             (known? (car forms))
+             (or given? (not (number-name (car forms)))))
+        (make-node (signed (cadr (car forms))
+                           (if (eq? (car (car forms)) 'i32.const) 32 64))
+                   'lit)
+        n)))
+
 ;; Returns n with a type, if it is a literal: hint's, or its default.
 (define (materialize n hint)
   (cond
@@ -1814,7 +1829,8 @@
                 (cadr w)
                 w)])
     (when (and (pair? w)
-               (memq (car w) '(local.get global.get i32.const i64.const)))
+               (memq (car w) '(local.get global.get i32.const i64.const
+                                         f32.const f64.const v128.const)))
       (hashtable-set! *stays* w #t)))
   n)
 
@@ -1927,6 +1943,9 @@
 (define *last-set* (make-eq-hashtable))  ; the function's: WAT name -> when
 
 (define (set-of! w)
+  (when (fixed-number? w)
+    (schwa-error "the compiler took a parameter for one that its body \
+                  never sets, and it is set"))
   (set! *set-clock* (+ *set-clock* 1))
   (hashtable-set! *last-set* w *set-clock*)
   (borrowed-set! w)
@@ -2574,20 +2593,23 @@
 ;; What is borrowed by a name that is no variable's, in the function
 ;; being expanded: a number that a parameter has, or the variable that
 ;; a let's variable has. The name, to what a read of it is and how many
-;; reads there were, a vector; and each form that is a read of it, to
-;; the name.
+;; reads there are, a vector, which are counted once the body is written
+;; out (reads-in); and each form that is a read of it, to the name.
 (define *numbers* (make-eq-hashtable))
 (define *number-names* (make-eq-hashtable))
 
 (define (number-named name) (hashtable-ref *numbers* name #f))
 (define (number-name w) (hashtable-ref *number-names* w #f))
 
+;; The numbers that are known in the body that they are given to, which
+;; never sets the parameter (borrows?).
+(define *fixed-numbers* (make-eq-hashtable))
+
+(define (fixed-number? name) (hashtable-ref *fixed-numbers* name #f))
+
 ;; What reads it: a form of its own each time, known for whose it is.
 (define (number-read name)
-  (let* ([number (number-named name)]
-         [read (list (car (vector-ref number 0))
-                     (cadr (vector-ref number 0)))])
-    (vector-set! number 1 (+ (vector-ref number 1) 1))
+  (let ([read (list-copy (vector-ref (number-named name) 0))])
     (hashtable-set! *number-names* read name)
     read))
 
@@ -2651,6 +2673,7 @@
   (case (car w)
     [(f32.const) 5]
     [(f64.const) 9]
+    [(v128.const) 18]
     [else
      (let* ([bits (if (eq? (car w) 'i32.const) 32 64)]
             [v (cadr w)])
@@ -2679,8 +2702,10 @@
 ;; variable's: the parameter is known as that is, unless something has
 ;; set that since then too, or the variable under it. And 0 if a
 ;; parameter before has what this one would: `before` is what was
-;; borrowed so far.
-(define (borrows? x since before t)
+;; borrowed so far. A number, or a read of a number that is known, is a
+;; number of the parameter's own, known in the body where the body never
+;; sets it, `fixed`; and a vector is borrowed only then.
+(define (borrows? x since before t fixed)
   (let-values
       ([(how name)
         (cond
@@ -2691,24 +2716,34 @@
              (values 4 name))]
           [(not (and (pair? x)
                      (memq (car x) '(local.get i32.const i64.const
-                                               f32.const f64.const))))
+                                               f32.const f64.const
+                                               v128.const))))
            (values 0 #f)]
-          [(number-name x)
-           => (lambda (name)
-                (values (if (or (set-since? name since)
-                                (and (eq? (car x) 'local.get)
-                                     (set-since? (cadr x) since)))
-                            0
-                            1)
-                        name))]
+          ;; a read of a known number is a number, though a call left it
+          ;; (stays!)
+          [(and (number-name x)
+                (or (eq? (car x) 'local.get)
+                    (not (fixed-number? (number-name x)))))
+           (let ([name (number-name x)])
+             (values (if (or (set-since? name since)
+                             (and (eq? (car x) 'local.get)
+                                  (set-since? (cadr x) since)))
+                         0
+                         1)
+                     name))]
           [(eq? (car x) 'local.get)
            (values (if (set-since? (cadr x) since) 0 1) (cadr x))]
-          [else
+          [(or fixed (not (eq? (car x) 'v128.const)))
            (let ([name (gensym "number")]
-                 [read (list (car x) (cadr x))])
+                 [read (list-copy x)])
+             (hashtable-delete! *number-names* x)
              (hashtable-set! *numbers* name (vector read 0))
              (hashtable-set! *number-names* read name)
-             (values 3 name))])])
+             (when fixed (hashtable-set! *fixed-numbers* name #t))
+             (values 3 name))]
+          [else
+           (hashtable-delete! *number-names* x)
+           (values 0 #f)])])
     (if (memq name before)
         (values 0 #f)
         (values how name))))
@@ -2747,6 +2782,85 @@
 (define (inline? f) (hashtable-ref *inline-fns* f #f))
 (define (written-out? f) (hashtable-ref *written-out* f #f))
 
+;; Whether the operands of a call have a number among them, or a read
+;; that is known as one is.
+(define (row-numbers? given)
+  (exists (lambda (x)
+            (and (pair? x)
+                 (memq (car x) '(i32.const i64.const f32.const f64.const
+                                           v128.const))
+                 (or (not (number-name x))
+                     (fixed-number? (number-name x)))))
+          given))
+
+;; Which of a function's parameters its body may set, a bit each: one
+;; that it names in a set!, a local.tee or a jump back to a loop, with
+;; its macros written out; and all of them where it names itself, as a
+;; call that goes round does (ex-again). A parameter it never sets that
+;; is given a number has that number in the body, known as the module
+;; is built: to its operators, and to an if or a case of it. Not where
+;; the module must know a number (untyped): a function that is written
+;; out is checked alone too by the compiler in schwa, where it is given
+;; none.
+(define (params-set f)
+  (fluid-let ([*code-lib* (fn-body-lib f)]
+              [*own-forms* (or *own-forms* *cur-forms*)])
+    (sets-in (fn-body f) f)))
+
+(define (sets-in form f)
+  (cond
+    [(id? form) (if (eq? (id-name form) (fn-name f)) -1 0)]
+    [(not (pair? form)) 0]
+    [(and (id? (car form))
+          (not (hashtable-ref *special* (id-name (car form)) #f))
+          (let ([d (lookup (car form))]) (and (macro? d) d)))
+     => (lambda (m)
+          (macro-in! m 1000)
+          (fluid-let ([*macro-deep* (+ *macro-deep* 1)])
+            (sets-in (macro-expand m form) f)))]
+    [else
+     (let loop ([p form]
+                [set (if (and (id? (car form)) (pair? (cdr form)))
+                         (case (id-name (car form))
+                           [(set! local.tee) (named-in (cadr form) f)]
+                           [(br) (if (pair? (cddr form))
+                                     (named-in (caddr form) f)
+                                     0)]
+                           [else 0])
+                         0)])
+       (if (pair? p)
+           (loop (cdr p) (bitwise-ior set (sets-in (car p) f)))
+           set))]))
+
+;; Which of f's parameters a form names, a bit each, where it is a name
+;; or (values name ...).
+(define (named-in form f)
+  (cond
+    [(id? form)
+     (let loop ([ps (fn-params f)] [k 0])
+       (cond
+         [(or (null? ps) (= k 31)) 0]
+         [(eq? (id-name form) (id-name (caar ps)))
+          (bitwise-arithmetic-shift-left 1 k)]
+         [else (loop (cdr ps) (+ k 1))]))]
+    [(and (pair? form) (named? (car form) 'values))
+     (fold-left (lambda (set x) (bitwise-ior set (named-in x f))) 0
+                (cdr form))]
+    [else 0]))
+
+;; How many forms of WAT w read what a name that is no variable's
+;; borrowed, however deep: what is left of the reads that the body
+;; made, after the ones of constants that were worked out.
+(define (reads-in w name)
+  (cond
+    [(not (pair? w)) 0]
+    [(eq? (number-name w) name) 1]
+    [else
+     (let loop ([w w] [n 0])
+       (if (pair? w)
+           (loop (cdr w) (+ n (reads-in (car w) name)))
+           n))]))
+
 (define (ex-inline f args vars)
   (hashtable-set! *written-out* f #t)
   (if (null? (fn-anys f))
@@ -2774,6 +2888,9 @@
   (let ([name (fn-name f)])
     (let* ([each? (= (length given) (length params))]
            [borrowed (make-vector (length params) 0)]
+           ;; the parameters that the body may set, where a number is
+           ;; given
+           [set (if (and each? (row-numbers? given)) (params-set f) -1)]
            ;; in the order written, which map doesn't promise; and an
            ;; operand that reads a variable makes none, or that is a
            ;; number, where the parameter can be that
@@ -2785,8 +2902,11 @@
                         '()
                         (let-values ([(how theirs)
                                       (if each?
-                                          (borrows? (car given) since before
-                                                    (cdar ps))
+                                          (borrows?
+                                           (car given) since before (cdar ps)
+                                           (and (< k 31)
+                                                (not (bitwise-bit-set? set
+                                                                       k))))
                                           (values 0 #f))])
                           (vector-set! borrowed k how)
                           (let ([w (if (> how 0)
@@ -2875,7 +2995,11 @@
            (let ([n (make-node `(%seq ,@sets ,@forms) type)])
              (if (null? params) n (stays! n)))]
           [(or (= (vector-ref borrowed k) 2)
-               (and (= (vector-ref borrowed k) 3) (dearer? (car names))))
+               (and (= (vector-ref borrowed k) 3)
+                    (begin
+                      (vector-set! (number-named (car names)) 1
+                                   (reads-in forms (car names)))
+                      (dearer? (car names)))))
            (let* ([from (car names)]
                   [to (new-local! (caar ps) (cdar ps))]
                   [forms (mend forms from to)])
@@ -3360,7 +3484,8 @@
 (define-special (if form vars hint)
   (unless (and (list? form) (<= 3 (length form) 4))
     (schwa-error "it is (if test branch), or (if test branch branch)"))
-  (let* ([test (ex (cadr form) vars 'i32)]
+  ;; a constant of a type is known too
+  (let* ([test (untyped (ex (cadr form) vars 'i32) #t)]
          [rest (cddr form)])
     (cond
       [(lit? test)
@@ -3725,6 +3850,8 @@
 ;; the else, if there is one. A case-is gives each clause a name of its
 ;; own.
 (define (case-of index keys clauses other hint)
+  ;; a constant of a type is known too
+  (let ([index (untyped index #t)])
     (if (lit? index)
         (let ([v (case-key (lit-value index) "the index")])
           (let pick ([clauses clauses] [keys keys])
@@ -3751,7 +3878,7 @@
            (if (and (>= count 4) (<= (- high low -1) (* 4 count)))
                (case-table index keys bodies other t low high)
                (case-tests index keys bodies other t))
-           t))))
+           t)))))
 
 ;; Returns one of a form's parts, as a case's clause is, as the forms
 ;; that leave the type of the whole.
@@ -5201,16 +5328,7 @@
          [(str? n) (node-wat n)]
          ;; a whole number that (i32 x) or (i64 x) gave a type is known
          ;; too, and is the number here
-         [(and (pair? (node-wat n))
-               (memq (car (node-wat n)) '(i32.const i64.const))
-               ;; but for a parameter's (number-read), and what a call
-               ;; left
-               (not (number-name (node-wat n)))
-               (not (stays? (node-wat n))))
-          (let ([v (cadr (node-wat n))]
-                [bits (if (eq? (car (node-wat n)) 'i32.const) 32 64)])
-            ;; the bits, as the number with a sign that they are
-            (if (>= v (expt 2 (- bits 1))) (- v (expt 2 bits)) v))]
+         [(lit? (untyped n #f)) (lit-value (untyped n #f))]
          [else
           (schwa-error
            "~a must be known as the module is built, and ~a isn't"
@@ -7607,6 +7725,7 @@
               [*last-set* (make-eq-hashtable)]
               [*numbers* (make-eq-hashtable)]
               [*number-names* (make-eq-hashtable)]
+              [*fixed-numbers* (make-eq-hashtable)]
               [*borrowings* '()]
               [*stays* (make-eq-hashtable)]
               [*own-forms* #f]

@@ -1059,10 +1059,21 @@
     (check (= (i32x4.extract_lane 1 (shr n 1)) -1))
     (check (= (i32x4.extract_lane 0 (bit-and n 1)) 1))
     (check (= (i32x4.extract_lane 1 (bit-xor n -1)) 1))
+    ;; of vectors written out: worked out as the module is built, where
+    ;; the lanes are of 32 or 64 bits
     (check (= (i64x2.extract_lane 1 (+ (i64x2 5) (i64x2 1 2))) 7))
     (check (= (f64x2.extract_lane 0 (* (f64x2 1.5) 2.0)) 3.0))
     (check (= (i8x16.extract_lane_u 5 (+ (i8x16 250) 10)) 4))
     (check (= (i16x8.extract_lane_s 0 (- (i16x8 5) 9)) -4))
+    ;; and the same by the lanes' instructions
+    (let ([fives (i64x2 5)]
+          [halves (f64x2 1.5)]
+          [bytes (i8x16 250)]
+          [shorts (i16x8 5)])
+      (check (= (i64x2.extract_lane 1 (+ fives (i64x2 1 2))) 7))
+      (check (= (f64x2.extract_lane 0 (* halves 2.0)) 3.0))
+      (check (= (i8x16.extract_lane_u 5 (+ bytes 10)) 4))
+      (check (= (i16x8.extract_lane_s 0 (- shorts 9)) -4)))
     ;; a compare leaves a mask: all ones in the lanes where it holds
     (let ([over (> a 2.5)])
       (check (= (i32x4.bitmask over) 12))

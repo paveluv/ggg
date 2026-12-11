@@ -49,12 +49,14 @@
   (- (+ a (shl b 16)) (* a 2)))
 
 ;; a float is five bytes: read twice it is written twice, and read three
-;; times it is in a variable, which is fewer
+;; times it is in a variable, which is fewer. The reads are those left
+;; once what is of the number alone is worked out: (* k k) is one
+;; constant (tests/compile/known.schwa)
 (func inline (twice-in [x f32] [k f32]) -> f32
   (+ (* x k) k))
 
 (func inline (thrice-in [x f32] [k f32]) -> f32
-  (+ (* x k) (* k k)))
+  (+ (* x k) (* (+ x k) k)))
 
 (func (two-reads [a f32]) -> f32
   (twice-in a 1.5))
@@ -67,7 +69,7 @@
 
 (func (three-reads-by-hand [a f32]) -> f32
   (let ([k 1.5])
-    (+ (* a k) (* k k))))
+    (+ (* a k) (* (+ a k) k))))
 
 ;; one variable for two parameters: the second has its own
 (func (end-of-itself [a i32]) -> i32

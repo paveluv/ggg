@@ -597,6 +597,9 @@
     ;; number or a let's variable that has another's; when it was set
     ;; is kept with the instruction that it is (number-read)
     [(< local 0)
+     (when (= (instr.other ((@ instr) (- 0 local))) 1)
+       (oops "the compiler took a parameter for one that its body never \
+sets, and it is set"))
      (inc! set-clock)
      (set! (instr.b ((@ instr) (- 0 local))) (i64 set-clock))
      (borrowed-set! local)]
@@ -768,6 +771,162 @@
       (fold-whole who how (node.value a) (node.value b))
       (fold-floats who how (lit-float a) (lit-float b))))
 
+;;; A constant of a type, one instruction that leaves a number or a
+;;; vector, is known as the module is built too: an operator of two is
+;;; worked out here as its instruction would work them out, and an if
+;;; whose test is one is the branch that it takes. Not what a call left
+;;; (stays!), nor a borrower's read, unless that is of a number given to
+;;; a function that is written out, whose body never sets the parameter
+;;; (number-read, params-set). Not where the instruction would trap, nor
+;;; where it leaves a NaN, whose bits WebAssembly doesn't say; and not in
+;;; a shader's code, whose floats are the GPU's.
+
+;; Whether an instruction is a constant of a type, known as the module
+;; is built.
+(func (known? [i (@ instr)]) -> i32
+  (and (one-of (instr.op i) op-i32.const op-i64.const op-f32.const
+               op-f64.const op-v128.const)
+       (= (instr.next i) none) (= (instr.count i) 0)
+       (or (= (instr.other i) 0)
+           (and (< (instr.other i) 0)
+                (= (instr.other ((@ instr) (- 0 (instr.other i)))) 1)))))
+
+;; What an operator, `how`, leaves of whole numbers of `bits` bits, x and
+;; y with their sign, as its instruction would: 0 in `ok` where that
+;; would trap.
+(func (fold-bits [how i32] [bits i64] [x i64] [y i64]) -> (i32 i64)
+  (let ([ux (if (= bits 32) (bit-and x #xffffffff) x)]
+        [uy (if (= bits 32) (bit-and y #xffffffff) y)]
+        [by (bit-and y (- bits 1))])
+    (when (and (one-of how fold-div fold-divu fold-rem fold-remu)
+               (or (= y 0)
+                   (and (= how fold-div) (= y -1)
+                        (= x (shl -1 (- bits 1))))))
+      (return (values 0 (i64 0))))
+    (values 1
+            (case how
+              [(fold-add) (+ x y)]
+              [(fold-sub) (- x y)]
+              [(fold-mul) (* x y)]
+              [(fold-div) (/ x y)]
+              [(fold-divu) (/u ux uy)]
+              [(fold-rem) (rem x y)]
+              [(fold-remu) (rem-u ux uy)]
+              [(fold-and) (bit-and x y)]
+              [(fold-or) (bit-or x y)]
+              [(fold-xor) (bit-xor x y)]
+              [(fold-shl) (shl x by)]
+              [(fold-shr) (shr x by)]
+              [(fold-shru) (shr-u ux by)]
+              [(fold-eq) (i64 (= x y))]
+              [(fold-ne) (i64 (!= x y))]
+              [(fold-lt) (i64 (< x y))]
+              [(fold-le) (i64 (<= x y))]
+              [(fold-gt) (i64 (> x y))]
+              [(fold-ge) (i64 (>= x y))]
+              [(fold-ltu) (i64 (<u ux uy))]
+              [(fold-leu) (i64 (<=u ux uy))]
+              [(fold-gtu) (i64 (>u ux uy))]
+              [(fold-geu) (i64 (>=u ux uy))]
+              [(fold-min) (min x y)]
+              [(fold-max) (max x y)]
+              [(fold-minu) (if (<u ux uy) x y)]
+              [else (if (>u ux uy) x y)]))))
+
+;; The number that a constant of a float leaves, as an f64: an f32's is
+;; that exactly.
+(func (real-of [i (@ instr)]) -> f64
+  (if (= (instr.op i) op-f32.const)
+      (f64 (f32.reinterpret_i32 (i32 (instr.a i))))
+      (f64.reinterpret_i64 (instr.a i))))
+
+;; The constant of type t that an operator, `how`, leaves of two, a and
+;; b, as its instruction would; or none. An f32's is worked out as an
+;; f64 and then made an f32, which for + - * / is what the f32's own
+;; instruction gives. A vector's, lane by lane, is of + - * / of lanes
+;; of 32 or 64 bits, and of the operators on bits.
+(func (fold-typed [how i32] [t i32] [a (@ instr)] [b (@ instr)]) -> (@? instr)
+  (case t
+    [(t-i32 t-i64)
+     (let ([(ok v) (fold-bits how (if (= t t-i32) 32 64) (instr.a a)
+                              (instr.a b))])
+       (cond
+         [(not ok) none]
+         [(and (>= how fold-eq) (<= how fold-geu))
+          (instr-with op-i32.const v)]
+         [(= t t-i32) (instr-with op-i32.const (i64 (i32 v)))]
+         [else (instr-with op-i64.const v)]))]
+    [(t-f32 t-f64)
+     (let ([x (real-of a)]
+           [y (real-of b)]
+           [r f64 0.0])
+       (when (or (!= x x) (!= y y)) (return none))
+       (case how
+         [(fold-add) (set! r (+ x y))]
+         [(fold-sub) (set! r (- x y))]
+         [(fold-mul) (set! r (* x y))]
+         [(fold-div) (set! r (/ x y))]
+         [(fold-min) (set! r (min x y))]
+         [(fold-max) (set! r (max x y))]
+         [(fold-copysign) (set! r (copysign x y))]
+         [(fold-eq) (return (instr-with op-i32.const (i64 (= x y))))]
+         [(fold-ne) (return (instr-with op-i32.const (i64 (!= x y))))]
+         [(fold-lt) (return (instr-with op-i32.const (i64 (< x y))))]
+         [(fold-le) (return (instr-with op-i32.const (i64 (<= x y))))]
+         [(fold-gt) (return (instr-with op-i32.const (i64 (> x y))))]
+         [(fold-ge) (return (instr-with op-i32.const (i64 (>= x y))))]
+         [else (return none)])
+       (cond
+         [(!= r r) none]
+         [(= t t-f32)
+          (instr-with op-f32.const (i64-u (i32.reinterpret_f32 (f32 r))))]
+         [else (instr-with op-f64.const (i64.reinterpret_f64 r))]))]
+    [else
+     ;; a's lanes, b's, and what they leave
+     (let ([bytes ((@ u8) (mem-alloc c-who 48))]
+           [size (lane-bytes t)]
+           [lane (lane-type t)]
+           [op (case (lane-type t)
+                 [(t-f32) op-f32.const]
+                 [(t-f64) op-f64.const]
+                 [(t-i64) op-i64.const]
+                 [else op-i32.const])]
+           [i (instr-new c-who op-v128.const)])
+       (i64.store ((@ i64) bytes) (instr.a a))
+       (i64.store offset=8 ((@ i64) bytes) (instr.b a))
+       (i64.store offset=16 ((@ i64) bytes) (instr.a b))
+       (i64.store offset=24 ((@ i64) bytes) (instr.b b))
+       (cond
+         [(one-of how fold-and fold-or fold-xor)
+          (for (at 0 16 8)
+            (let ([p ((@ i64) (+ bytes at))]
+                  [x (i64.load p)]
+                  [y (i64.load offset=16 p)])
+              (i64.store offset=32 p (case how
+                                       [(fold-and) (bit-and x y)]
+                                       [(fold-or) (bit-or x y)]
+                                       [else (bit-xor x y)]))))]
+         [(and (one-of how fold-add fold-sub fold-mul fold-div)
+               (one-of size 4 8))
+          (for (at 0 16 size)
+            (let ([p (+ bytes at)]
+                  [x (instr-with op (if (= size 4)
+                                        (i64 (i32.load ((@ i32) p)))
+                                        (i64.load ((@ i64) p))))]
+                  [y (instr-with op (if (= size 4)
+                                        (i64 (i32.load offset=16 ((@ i32) p)))
+                                        (i64.load offset=16 ((@ i64) p))))])
+              (if-some (r (fold-typed how lane x y))
+                (then (if (= size 4)
+                          (i32.store offset=32 ((@ i32) p) (i32 (instr.a r)))
+                          (i64.store offset=32 ((@ i64) p) (instr.a r))))
+                (else (return none)))))]
+         [else (return none)])
+       (set! (instr.a i) (i64.load offset=32 ((@ i64) bytes)))
+       (set! (instr.b i) (i64.load offset=40 ((@ i64) bytes)))
+       (set! (instr.type i) t)
+       i)]))
+
 ;;; ---------------------------------------------------------------- operators
 ;;; schwa's operators, which every library can name: the ones that
 ;;; choose an instruction by their operands' types, and the conversions.
@@ -886,8 +1045,9 @@
           (oops (string-of (str who)
                            ": WebAssembly has no instruction for it on "
                            (str (type-name t)))))
-        (return (node-of (if (word binary-results row) (mask-lanes t) t)
-                         (op-on op (co a t who) (co b t who))))))
+        (return (typed-node (word binary-hows row) op t
+                            (if (word binary-results row) (mask-lanes t) t)
+                            (co a t who) (co b t who)))))
     (if (= t t-lit)
         (fold who (word binary-hows row) a b)
         (let ([op (word (case t
@@ -901,8 +1061,20 @@
             (oops (string-of (str who) ": not for " (str (type-name t)))))
           (sign-fits! who (word binary-hows row) a t)
           (sign-fits! who (word binary-hows row) b t)
-          (node-of (if result result t)
-                   (op-on op (co a t who) (co b t who)))))))
+          (typed-node (word binary-hows row) op t (if result result t)
+                      (co a t who) (co b t who))))))
+
+;; The node of an operator's instruction, op, of two operands of type t,
+;; which leaves a `result`: the constant that it leaves, of two
+;; constants, where that is worked out here (fold-typed); or the
+;; instruction.
+(func (typed-node [how i32] [op i32] [t i32] [result i32] [a (@ instr)]
+                  [b (@ instr)])
+  -> (@ node)
+  (when (and (known? a) (known? b) (= shading-now 0))
+    (when-some (r (fold-typed how t a b))
+      (return (node-of result r))))
+  (node-of result (op-on op a b)))
 
 (func (add2 [a (@ node)] [b (@ node)]) -> (@ node)
   (cond
@@ -952,7 +1124,8 @@
     (when-some (i i)
       (when (and (= i (node.last n))
                  (one-of (instr.op i) op-local.get op-global.get
-                         op-i32.const op-i64.const))
+                         op-i32.const op-i64.const op-f32.const op-f64.const
+                         op-v128.const))
         (set! (instr.count i) 1))))
   n)
 
@@ -1056,30 +1229,41 @@
     (when (one-of op-word w-min w-max)
       (sign-fits! who fold-min a t)
       (sign-fits! who fold-min b t))
-    ;; the first is read after the second is worked out: if that is
-    ;; more than a read, and may have changed it, it is kept
     (let ([wa (co a t who)]
-          [wb (co b t who)]
-          [(set-a get-a)
-           (kept-once wa t who
-                      (and (simple? wa)
-                           (not (waits? wa op-since (simple? wb)))))]
-          [(set-b get-b) (kept-once wb t who 0)]
-          [compare (case op-word
-                     [(w-min) (int-op t lt_s)]
-                     [(w-max) (int-op t gt_s)]
-                     [(w-min-u) (int-op t lt_u)]
-                     [else (int-op t gt_u)])]
-          [select (instr-new c-who op-select)]
-          [first set-a]
-          [last set-a])
-      (set! (instr.next get-a) get-b)
-      (set! (instr.next get-b) (op-on compare (again get-a) (again get-b)))
-      (set! (instr.args select) get-a)
-      (when-some (set-b set-b)
-        (set! (values first last) (row-add! first last set-b)))
-      (set! (values first last) (row-add! first last select))
-      (node-new t first last))))
+          [wb (co b t who)])
+      ;; of two constants, the one
+      (when (and (known? wa) (known? wb) (= shading-now 0))
+        (let ([(ok v) (fold-bits (case op-word
+                                   [(w-min) fold-min]
+                                   [(w-max) fold-max]
+                                   [(w-min-u) fold-minu]
+                                   [else fold-maxu])
+                                 (if (= t t-i32) 32 64)
+                                 (instr.a wa) (instr.a wb))])
+          (return (node-of t (instr-with (instr.op wa) v)))))
+      ;; the first is read after the second is worked out: if that is
+      ;; more than a read, and may have changed it, it is kept
+      (let ([(set-a get-a)
+             (kept-once wa t who
+                        (and (simple? wa)
+                             (not (waits? wa op-since (simple? wb)))))]
+            [(set-b get-b) (kept-once wb t who 0)]
+            [compare (case op-word
+                       [(w-min) (int-op t lt_s)]
+                       [(w-max) (int-op t gt_s)]
+                       [(w-min-u) (int-op t lt_u)]
+                       [else (int-op t gt_u)])]
+            [select (instr-new c-who op-select)]
+            [first set-a]
+            [last set-a])
+        (set! (instr.next get-a) get-b)
+        (set! (instr.next get-b)
+              (op-on compare (again get-a) (again get-b)))
+        (set! (instr.args select) get-a)
+        (when-some (set-b set-b)
+          (set! (values first last) (row-add! first last set-b)))
+        (set! (values first last) (row-add! first last select))
+        (node-new t first last)))))
 
 ;; abs of a float is an instruction; of a whole number, a choice between
 ;; it and what it is taken from 0, the number being worked out once.
@@ -2205,15 +2389,17 @@
 
 ;; A whole number that (i32 x) or (i64 x) gave a type is known as the
 ;; module is built too: returns it as the number, and any other node as
-;; it is.
-(func (untyped [n (@ node)]) -> (@ node)
+;; it is. A read of a number given to the function being written out
+;; is such a number only if `given` (params-set).
+(func (untyped [n (@ node)] [given i32]) -> (@ node)
   (if (and (not (lit? n)) (not (str? n)) (node.first n)
            (= (node.first n) (node.last n))
            (one-of (instr.op (sure (node.first n))) op-i32.const op-i64.const)
-           ;; but for a parameter's (number-read), and what a call left
-           ;; (stays!)
-           (= (instr.other (sure (node.first n))) 0)
-           (= (instr.count (sure (node.first n))) 0))
+           ;; but for what a call left (stays!), and a parameter's read
+           ;; that is not known (number-read); and a read of a number
+           ;; given to the function being written out, unless `given`
+           (known? (sure (node.first n)))
+           (or given (= (instr.other (sure (node.first n))) 0)))
       (node-whole (instr.a (sure (node.first n))))
       n))
 
@@ -2223,7 +2409,7 @@
 ;; and 0 of a number or a string.
 (func (const-typed [form (@? form)]) -> ((@ node) i32)
   (let ([made (ex form none 0)]
-        [n (untyped made)])
+        [n (untyped made 0)])
     (unless (or (lit? n) (str? n))
       (oops (string-of (str (short-form form))
                        " must be known as the module is built")))
@@ -2238,7 +2424,7 @@
 ;; is the variables in scope where the form is, none of which it can be
 ;; made of.
 (func (const-node-in [form (@? form)] [vars (@? binding)]) -> (@ node)
-  (let ([n (untyped (ex form vars 0))])
+  (let ([n (untyped (ex form vars 0) 0)])
     (unless (or (lit? n) (str? n))
       (oops (string-of (str (short-form form))
                        " must be known as the module is built")))
@@ -2249,7 +2435,7 @@
 
 ;; Returns the whole number that a form is as the module is built.
 (func (const-whole-in [form (@? form)] [vars (@? binding)] [who (@ str)]) -> i64
-  (let ([n (untyped (ex form vars 0))])
+  (let ([n (untyped (ex form vars 0) 0)])
     (unless (and (lit? n) (node.whole n))
       (oops (string-of (str who)
                        (str (if (or (lit? n) (str? n))
@@ -3803,6 +3989,9 @@
   (let ([test (ex (form-car (form-cdr form)) vars t-i32)]
         [rest (form-cdr (form-cdr form))]
         [other (form-cdr rest)])
+    ;; a constant of a type is known too, but in a shader's code
+    (unless shading-now
+      (set! test (untyped test 1)))
     (when (lit? test)
       (unless (node.whole test) (oops "if: a float is not a truth"))
       (return
@@ -4930,6 +5119,9 @@
                [keys (@ (vec i32))] [ends (@ i32)] [seen (@? (@? binding))]
                [vars (@? binding)] [hint i32])
   -> (@ node)
+    ;; a constant of a type is known too, but in a shader's code
+    (unless shading-now
+      (set! index (untyped index 1)))
     (when (lit? index)
       (unless (node.whole index) (oops "case: the index is not an i32"))
       ;; the clause that it picks, and no other is looked at
@@ -6854,7 +7046,9 @@
                 (sure (instr.args number))
                 number)]
         [i (instr-with (instr.op at) (instr.a at))])
-    (set! (instr.count number) (+ (instr.count number) 1))
+    (when (= (instr.op at) op-v128.const)
+      (set! (instr.b i) (instr.b at))
+      (set! (instr.type i) (instr.type at)))
     (set! (instr.other i) name)
     i))
 
@@ -6886,6 +7080,7 @@
   (case (instr.op i)
     [(op-f32.const) 5]
     [(op-f64.const) 9]
+    [(op-v128.const) 18]
     [else
      (let ([v (if (= (instr.op i) op-i32.const)
                   (i64 (i32 (instr.a i)))
@@ -6898,7 +7093,8 @@
 
 ;; Whether a number that was borrowed is more bytes written at every
 ;; read of it than kept in a variable: there it is written once and set,
-;; and a read is two bytes.
+;; and a read is two bytes. The reads are in its count, which is counted
+;; once the body is written out (reads-in).
 (func (dearer? [number (@ instr)]) -> i32
   (let ([each (number-bytes number)]
         [reads (instr.count number)])
@@ -6913,9 +7109,13 @@
 ;; parameter is known as that is, unless something has set that since
 ;; then too, or the variable under it. And 0 if a parameter before `k`
 ;; has what this one would. And 4 of a record in a record of a
-;; variable's, where the parameter is of `type` (part-borrows?).
+;; variable's, where the parameter is of `type` (part-borrows?). A
+;; number, or a read of a number that is known, is a number of
+;; the parameter's own, known in the body where the body never sets it,
+;; `fixed`; and a vector is borrowed only then, its other half being
+;; where a set's clock would be kept.
 (func (borrows? [i (@ instr)] [since i32] [locals (@ i32)] [borrowed (@ i32)]
-                 [k i32] [type i32])
+                 [k i32] [type i32] [fixed i32])
   -> (i32 i32)
   (let ([how 0]
         [name 0]
@@ -6925,9 +7125,13 @@
       (set! (instr.count i) 0)
       (return (values 4 (- 0 (i32 i)))))
     (when (one-of op op-local.get op-i32.const op-i64.const op-f32.const
-                  op-f64.const)
+                  op-f64.const op-v128.const)
       (cond
-        [(instr.other i)
+        ;; a read of a known number is a number, though a call left it
+        ;; (stays!)
+        [(and (instr.other i)
+              (or (= op op-local.get)
+                  (!= (instr.other ((@ instr) (- 0 (instr.other i)))) 1)))
          (set! name (instr.other i))
          (set! how (if (or (>u (i32 (instr.b ((@ instr) (- 0 name)))) since)
                            (and (= op op-local.get)
@@ -6939,10 +7143,12 @@
          (set! how (if (and (counted? name) (not (set-since? name since)))
                        1
                        0))]
-        [else
+        [(or fixed (!= op op-v128.const))
          (set! (instr.count i) 0)
+         (set! (instr.other i) fixed)
          (set! name (- 0 (i32 i)))
-         (set! how 3)]))
+         (set! how 3)]
+        [else (set! (instr.other i) 0)]))
     (for (j 0 k)
       (when (and (word borrowed j) (= (word locals j) name))
         (set! how 0)))
@@ -6988,6 +7194,99 @@
          (mend-row! (instr.body at) from to)
          (mend-row! ((@? instr) (instr.other at)) from to)]
         [else (nop)]))))
+
+;; Whether a row of operands has a number among them, or a read that is
+;; known as one is.
+(func (row-numbers? [i (@? instr)]) -> i32
+  (while-some (at i (instr.next at))
+    (when (and (one-of (instr.op at) op-i32.const op-i64.const op-f32.const
+                       op-f64.const op-v128.const)
+               (or (= (instr.other at) 0)
+                   (= (instr.other ((@ instr) (- 0 (instr.other at)))) 1)))
+      (return 1)))
+  0)
+
+;; Which of a function's parameters its body may set, a bit each: one
+;; that it names in a set!, a local.tee or a jump back to a loop, with
+;; its macros written out; and all of them where it names itself, as a
+;; call that goes round does (ex-again). A parameter it never sets that
+;; is given a number has that number in the body, known as the module
+;; is built: to its operators, and to an if or a case of it. Not where
+;; the module must know a number (untyped): a function that is written
+;; out is checked alone too (check-rest!), where it is given none.
+(func (params-set [f (@ fn)]) -> i32
+  (let ([was code-lib]
+        [lent (forms-lent!)])
+    (in-code! (fn.body-lib f))
+    (let ([set (sets-in ((@? form) (fn.body f)) f)])
+      (in-code! was)
+      (forms-own! lent)
+      set)))
+
+(func (sets-in [form (@? form)] [f (@ fn)]) -> i32
+  (unless (= (form-kind form) kind-pair)
+    (return (if (and (form-id? form) (= (form-atom form) (fn.atom f)))
+                -1
+                0)))
+  (let ([head (form-car form)]
+        [rest (form-cdr form)]
+        [set 0])
+    (when (form-id? head)
+      (let ([word (form-atom head)])
+        (unless (own-word? word)
+          (let ([d (lookup head)])
+            (when (is? macro-def d)
+              (macro-in! (sure d) 1000)
+              (set! set (sets-in (macro-expand (sure-is macro-def d) form) f))
+              (macro-out!)
+              (return set))))
+        (when rest
+          (case word
+            [(w-set! w-local.tee) (set! set (named-in (form-car rest) f))]
+            [(w-br)
+             (when-some (more (form-cdr rest))
+               (set! set (named-in (form-car more) f)))]
+            [else (nop)]))))
+    (let ([p form])
+      (while p
+        (set! set (bit-or set (sets-in (form-car p) f)))
+        (set! p (form-cdr p))))
+    set))
+
+;; Which of f's parameters a form names, a bit each, where it is a name
+;; or (values name ...).
+(func (named-in [form (@? form)] [f (@ fn)]) -> i32
+  (cond
+    [(form-id? form)
+     (for (k 0 (min (fn.params f) 31))
+       (when (= (form-atom form)
+                (form-atom ((@? form) (word-of (fn.param-names f) k))))
+         (return (shl 1 k))))
+     0]
+    [(headed? form w-values)
+     (let ([set 0]
+           [p (form-cdr form)])
+       (while p
+         (set! set (bit-or set (named-in (form-car p) f)))
+         (set! p (form-cdr p)))
+       set)]
+    [else 0]))
+
+;; How many instructions of a row read what something known by less
+;; than 0, `name`, borrowed, however deep: what is left of the reads
+;; that the body made, after the ones of constants that were worked out.
+(func (reads-in [i (@? instr)] [name i32]) -> i32
+  (let ([n 0])
+    (while-some (at i (instr.next at))
+      (when (= (instr.other at) name) (inc! n))
+      (inc! n (reads-in (instr.args at) name))
+      (case (instr-shape (instr.op at))
+        [(shape-block shape-try) (inc! n (reads-in (instr.body at) name))]
+        [(shape-if)
+         (inc! n (reads-in (instr.body at) name))
+         (inc! n (reads-in ((@? instr) (instr.other at)) name))]
+        [else (nop)]))
+    n))
 
 (func (ex-inline [f (@ fn)] [args (@? form)] [vars (@? binding)]) -> (@ node)
   (written-out f args vars none none 0))
@@ -7048,15 +7347,21 @@
         ;; variable is not, or that is a number, where the parameter can
         ;; be that
         [(= forms params)
-         (let ([i row])
+         (let ([i row]
+               ;; the parameters that the body may set, where a number
+               ;; is given
+               [set (if (row-numbers? row) (params-set f) -1)])
            (for (k 0 params)
              (let ([next (instr.next (sure i))]
                    [name ((@? form) (word-of (fn.param-names f) k))]
                    [type (word types k)]
                    [(how theirs)
-                    (borrows? (sure i) since locals borrowed k type)]
+                    (begin
+                      (set! (instr.next (sure i)) none)
+                      (borrows? (sure i) since locals borrowed k type
+                                (and (< k 31)
+                                     (= (bit-and set (shl 1 k)) 0))))]
                    [local (if how theirs (new-local! name type))])
-               (set! (instr.next (sure i)) none)
                (set! (word locals k) local)
                (set! (word borrowed k) how)
                (set! inner (bind inner name local type))
@@ -7145,9 +7450,11 @@
           ;; that is fewer bytes in a variable: the parameter has its
           ;; own, in all that the body does
           (for (k 0 params)
-            (when (and (= (word borrowed k) 3)
-                       (dearer? ((@ instr) (- 0 (word locals k)))))
-              (set! (word borrowed k) 2))
+            (when (= (word borrowed k) 3)
+              (let ([number ((@ instr) (- 0 (word locals k)))])
+                (set! (instr.count number) (reads-in a (word locals k)))
+                (when (dearer? number)
+                  (set! (word borrowed k) 2))))
             (when (= (word borrowed k) 2)
               (let ([from (word locals k)]
                     [to (new-local! ((@? form) (word-of (fn.param-names f) k))

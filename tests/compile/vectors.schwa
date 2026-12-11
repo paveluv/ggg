@@ -79,6 +79,15 @@
                               (v128.const i32x4 1 -1 #x7fffffff 0)))))
 
 (func (written-more) -> i64x2
+  (i64x2.add
+   (i64x2.add
+    (i64x2.add (v128.const i64x2 1 -1)
+               (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 255))
+    (v128.const i16x8 1 2 3 4 5 6 7 -8))
+   (v128.const f64x2 0.5 -0.5)))
+
+;; and the same worked out as the module is built
+(func (written-summed) -> i64x2
   (+ (v128.const i64x2 1 -1)
      (i64x2 (v128 (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14
                               255)))
@@ -115,9 +124,11 @@
 
 (func (run-wide [w i64]) -> f64
   (let ([d (others (i64x2 w) (f64x2 2.25) (i16x8 3) (i8x16 4))]
-        [e (written-more)])
+        [e (written-more)]
+        [s (written-summed)])
     (+ (f64x2.extract_lane 0 d) (f64x2.extract_lane 1 d)
-       (f64 (i64x2.extract_lane 0 e)) (f64 (i64x2.extract_lane 1 e)))))
+       (f64 (i64x2.extract_lane 0 e)) (f64 (i64x2.extract_lane 1 e))
+       (f64 (i64x2.extract_lane 0 s)) (f64 (i64x2.extract_lane 1 s)))))
 
 (expose "run" run)
 (expose "run-wide" run-wide)

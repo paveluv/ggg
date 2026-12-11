@@ -235,6 +235,20 @@ Anything made of numbers alone is worked out as the module is built:
 `br_if` whose test is known is the branch it takes, and the other is
 not even checked: that is how code is chosen at build time.
 
+So is an operator of two constants of a type, `(+ (i32 2) (i32 3))` or
+`(* (f32x4 1.0 2.0 3.0 4.0) (f32x4 0.5))`: it is the constant that its
+instruction would leave, an f32's as an f32 does, a vector's lane by
+lane (`+ - * /` of lanes of 32 or 64 bits, and the operators on bits).
+Not where the instruction would trap, `(/ (i32 1) (i32 0))`, nor where
+a NaN is in it: those are left to the engine. And a number given to an
+inline function is such a constant in its body, where the body never
+sets that parameter: `(smooth x 0.25 0.75)` has `(- high low)` as 0.5,
+and an `if` or `case` of the parameter is the branch that it takes.
+Not where the module must know a number (`unroll`, `static-assert`, a
+case's keys): an inline function's body is checked alone too, where
+it is given none. Nor what a call leaves: `(+ (f 2) 1)` is an add
+though `f` returns its parameter.
+
 ```scheme
 (static-assert (= (size-of rec) 32) "a record is 32 bytes")
 (if (shared-memory?) (lock! at) (nop))  ; also (interruptible?), (shading?)
@@ -1082,14 +1096,17 @@ found, each time in V8, the least of 15 or 21 runs:
   0, by `(i32.popcnt (i8x16.bitmask (= (i8x16.load v) zero)))` for
   sixteen: 85.8 ms against 44.4, which is gcc's, whose vectorizer does
   that of itself.
-- **Work out by hand what is of the constants given to an inline
-  function.** It keeps a vector it is given in a variable, and what a
-  call leaves is not known as the module is built: `(- e1 e0)` in its
-  body, given `(f32x4 0.25)` and `(f32x4 0.75)`, is an `f32x4.sub` of
-  two variables, which V8 does at every turn. Smoothstep four at a
-  time by `pmin` and `pmax`: 36.1 ms against 30.7 with the width
-  `(f32x4 0.5)` given in its stead. An operator on two vectors that
-  are written out is not folded either; no code has one.
+- **Give an inline function its constants, and don't set them.** A
+  number or vector that it is given, where its body never sets that
+  parameter, is a constant in the body, and an operator of it and
+  another constant is worked out as the module is built (section 5):
+  `(- e1 e0)` in its body, given `(f32x4 0.25)` and `(f32x4 0.75)`, is
+  `(f32x4 0.5)`. It was an `f32x4.sub` of two variables, which V8 did
+  at every turn: smoothstep four at a time by `pmin` and `pmax` was
+  36.1 ms, and 30.7 with the width worked out by hand, as the
+  compiler now does itself (2026-12-11). A body that sets the
+  parameter, even once, has a variable of it, and nothing of it is
+  worked out; nor of what a call leaves.
 - **On a core that another thread shares, an instruction counts.**
   `(f32x4.load (+ ((@ f32x4) xs) j))` added the buffer's address to
   the count shifted at each load, until the address went into the
@@ -1154,10 +1171,14 @@ found, each time in V8, the least of 15 or 21 runs:
   (`tests/compile/borrowed.schwa` holds calls to that, by
   `tests/borrowed.mjs`). A number is written wherever the body reads the
   parameter, unless it would be fewer bytes in a variable: a float read
-  three times is. The caller's variable is as it was after the call,
-  whatever the body does: an operand is copied still where the body sets
-  its parameter, where a later operand of the call sets the variable,
-  and where a parameter before it has borrowed the same one. A record in
+  three times is, counted after the body's operators of constants are
+  worked out. Where the body never sets the parameter, the number is
+  known there, and an operator of it and another constant is one
+  constant (`tests/compile/known.schwa`, by `tests/known.mjs`). The
+  caller's variable is as it was after the call, whatever the body
+  does: an operand is copied still where the body sets its parameter,
+  where a later operand of the call sets the variable, and where a
+  parameter before it has borrowed the same one. A record in
   a record of a variable's, `(game.shots g)`, is borrowed too: where the
   body reads a field of it, that is one load by `g`, so `(vec-count
   (game.shots g))` is the 7 bytes of `(vec.count (game.shots g))`, and

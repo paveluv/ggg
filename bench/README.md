@@ -96,6 +96,9 @@ fixes, on the 10th after 21:29; these on the 11th at 00:37.
 gcc's mat4 is 9.86 or 10.6 from one run of the bench to the next, the
 15 runs of a bench all one or all the other; against 9.86, V8's is 0.94.
 
+These are after fixes 1 to 3. Fix 4 changed smooth4 and smooth-inline
+(their constants are worked out now), which are not timed again yet.
+
 The two other columns:
 
 | | native | Liftoff | Liftoff / gcc | Liftoff before |
@@ -194,23 +197,55 @@ as Chez builds it, and the same again (`tests/compile.sh`).
 
 The compiler is 339,523 bytes before and 339,801 after, 278 more.
 
-4. **Folding vectors of constants: not made, since it would change no
-   code.** An operator on two vectors written out is in two places of
-   the tree, both tests of the engine's instruction itself
-   (`tests/compile/vectors.schwa`, line 82; `tests/units.schwa`, line
-   1062), which a fold would take away. smooth4's `(- e1 e0)` is not
-   of two constants when the compiler sees it: the inline call keeps
-   each vector it is given in a variable of its own, and what a call
-   leaves is not known as the module is built
-   (by design, since the inline borrowing of 2026-12-05: `stays!` in
-   `schwa/expand.schwa`). The fix that smooth4 wants is there: a
-   constant given to an inline function stays known in its body, so
-   that an operator on it folds. That changes the borrowing's rules,
-   and it is the user's to decide. What it would gain was measured
-   with `pmin` and `pmax`: 15%, the width folded by hand
-   (`why/smooth4-folded.schwa` against `why/smooth4-pmin.schwa`); and
-   it would fold the scalar `(f32.sub 0.75 0.25)` of smooth-inline,
-   which TurboFan folds and Liftoff does not.
+4. **A constant of a type is known as the module is built, and so is
+   a number given to an inline function whose body never sets the
+   parameter** (made on the user's word, in both compilers). An
+   operator of two constants, one instruction each that leaves a
+   number or a vector, is the constant that its instruction would
+   leave (`fold-typed` in `schwa/expand.schwa` and in `meta/ops.ss`):
+   an f32's worked out as an f64 and made an f32, which for `+ - * /`
+   is what the f32's instruction gives; a vector's lane by lane, of
+   `+ - * /` of lanes of 32 or 64 bits and of the operators on bits;
+   not where the instruction would trap, nor where a NaN is in it. And
+   before the body of an inline call is written out, the compiler reads
+   it, its macros written out, for a `set!`, a `local.tee` or a jump
+   back to a loop that names a parameter, or for the function's own
+   name, which goes round (`params-set`): a number given to a parameter
+   that none of those names is known in the body, and so an operator of
+   it and another constant is one constant, and an `if` or a `case` of
+   it is the branch that it takes. Should the compiler set one that it
+   took for unset, it stops, and says so. Not in what must be known
+   (`unroll`, `static-assert`): the compiler in schwa expands every
+   inline function alone as well, to find its mistakes, and there it
+   is given no number. Not what a call leaves, still (`stays!`).
+
+   smooth4's width `(- e1 e0)` is the vector `(f32x4 0.5)` now, and
+   smooth-inline's `(f32.sub 0.75 0.25)` is 0.5. `why/smooth4-pmin` is
+   now, to the byte, the module that `why/smooth4-folded` is, which
+   folded the width by hand: that was 15% less, 30.7 ms against 36.1,
+   idle, before this fix. Not timed again yet: another's jobs filled
+   33 of the 48 threads all the while, and V8 gave one module 101 ms
+   and 202 by turns. A number is counted where it is read after the
+   body's constants are worked out, to say whether a variable would be
+   fewer bytes: one that two reads folded into one is written out
+   once.
+
+   The code is 3,219 bytes of the compiler, and saves 7,046 of its own:
+   the compiler is 335,974 bytes, 3,827 less. The tree's modules are
+   less too: the sound tests 750 bytes, beeps 308, tailwind 306,
+   fireflies 84, galaxy, sand and the shader tests 12 each, starlings
+   6; the console, which carries the compiler, 268 more (built
+   interruptible, the code is 3,582 there, and saves 3,314). The two
+   tests of the engine's instructions on two vectors written out
+   (`tests/compile/vectors.schwa`, `tests/units.schwa`) keep them by
+   named instructions and variables, beside the same folded. Tested by
+   `tests/compile/known.schwa`, 14 functions held to the bytes of the
+   same by hand, and `tests/known.mjs`, which holds 3,614 operators of
+   two constants, of each type and some vectors, at the edges and at
+   random, to what the engine's instructions leave of the same numbers
+   in variables: 3,409 are worked out as one constant and 21, which
+   trap or meet a NaN, are left to the engine. Broken on purpose
+   (`shr-u` taken with a sign), it fails at once.
 
 ## Why each loses, and the variants that showed it
 
@@ -237,7 +272,8 @@ the variant changes, as the compiler now builds it. *A load came back
 as smooth4-folded ran, so it was timed again on CPU 11 alone, under
 that load, where all took 7% longer: there "the program" is
 smooth4-pmin's time. Before the fixes, idle, it was 30.7 against
-smooth4-pmin's 36.1, the same 0.85.
+smooth4-pmin's 36.1, the same 0.85. Fix 4, after these, makes
+smooth4-pmin the bytes of smooth4-folded.
 
 ### mat4, 1.61 before, 0.87 now: the compiler's output (fixed)
 
@@ -307,21 +343,19 @@ on the table:
   `f32x4.pmin` and `f32x4.pmax` are what C's `?:` is, one `minps` or
   `maxps` each: 76.5 becomes 36.2 ms (`why/smooth4-pmin.schwa`),
   0.46 of gcc's.
-- **The compiler's output**: the width of the step, `(- e1 e0)`, is
-  of the two constant vectors given to the inline function, which it
-  keeps in variables of its own (fix 4, above): so `f32x4.sub` of two
-  variables. V8 folds no vectors either, so it subtracts and divides at
-  every turn. With the width a constant by hand, 15% less
-  (`why/smooth4-folded.schwa`). The fix is in how an inline call keeps
-  a constant, and is the user's to decide.
+- **The compiler's output (fixed, fix 4)**: the width of the step,
+  `(- e1 e0)`, was of the two constant vectors given to the inline
+  function, which it kept in variables of its own: so `f32x4.sub` of
+  two variables, which V8, folding no vectors, did at every turn. With
+  the width a constant by hand it was 15% less
+  (`why/smooth4-folded.schwa`), and the compiler now writes it so.
 - **The engine**: V8 builds each constant vector again at every turn,
   three instructions each, and does not make a division by 0.5 a
   multiply. wasm2c's gcc does both: 18.6 ms for the same module.
 
-The scalar case shows the same, less: schwa writes `(f32.sub 0.75
-0.25)` in the inline call (its numbers are not "known as the module
-is built", by design: `stays!` in `schwa/expand.schwa`), and TurboFan
-folds it, but Liftoff does not.
+The scalar case showed the same, less: schwa wrote `(f32.sub 0.75
+0.25)` in the inline call, which TurboFan folds and Liftoff does not;
+it is 0.5 now (fix 4).
 
 ### nbody, 1.03, and sort, 1.07: the engine
 
@@ -393,10 +427,9 @@ own, where gcc's multiply reads memory itself.
 - "Work four at a time": smooth4 against smooth-inline, 1.19 times as
   fast with `min` and `max`, 2.5 with `pmin` and `pmax`; and bytes
   sixteen at a time, the sieve.
-- "Constants are free": of numbers. An operator on two vectors that
-  are written out is not folded, but no code has one but tests of the
-  instruction; and what an inline function is given is not known in
-  its body, above.
+- "Constants are free": of numbers, and since fix 4 of constants of a
+  type and vectors too, and of a number given to an inline function
+  whose body never sets the parameter. Not of what a call leaves.
 - "A layout's field is a load with an offset", "a field of a record in
   a record is one load": so they are, in xxh and nbody; and since fix
   3 a buffer's thing by a count is one too.

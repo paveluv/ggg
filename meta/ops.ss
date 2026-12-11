@@ -80,6 +80,217 @@
         (make-node `(,(sym t ".splat") ,(co n (lane-type t) who)) t)
         n)))
 
+;;; A constant of a type, one instruction that leaves a number or a
+;;; vector, is known as the module is built too: an operator of two is
+;;; worked out here as its instruction would work them out, and an if
+;;; whose test is one is the branch that it takes. Not what a call left
+;;; (stays!), nor a borrower's read, unless that is of a number given to
+;;; a function that is written out, whose body never sets the parameter
+;;; (number-read, params-set). Not where the instruction would trap, nor
+;;; where it leaves a NaN, whose bits WebAssembly doesn't say.
+
+;; Whether WAT form w is a constant of a type, known as the module is
+;; built.
+(define (known? w)
+  (and (pair? w)
+       (memq (car w) '(i32.const i64.const f32.const f64.const v128.const))
+       (not (stays? w))
+       (let ([name (number-name w)])
+         (or (not name) (fixed-number? name)))))
+
+;; A whole number's bits, as the number with a sign that they are.
+(define (signed v bits)
+  (let ([v (mod v (expt 2 bits))])
+    (if (>= v (expt 2 (- bits 1))) (- v (expt 2 bits)) v)))
+
+;; A float as an f32 has it.
+(define (single x)
+  (let ([bv (make-bytevector 4)])
+    (bytevector-ieee-single-set! bv 0 x 'little)
+    (bytevector-ieee-single-ref bv 0 'little)))
+
+;; What an operator, `how`, leaves of whole numbers of `bits` bits, x and
+;; y with their sign, as its instruction would: #f where that would
+;; trap.
+(define (fold-bits how bits x y)
+  (let ([ux (mod x (expt 2 bits))]
+        [uy (mod y (expt 2 bits))]
+        [by (bitwise-and y (- bits 1))])
+    (and (not (and (memq how '(/ /u rem rem-u))
+                   (or (zero? y)
+                       (and (eq? how '/) (= y -1)
+                            (= x (- (expt 2 (- bits 1))))))))
+         (case how
+           [(+) (+ x y)]
+           [(-) (- x y)]
+           [(*) (* x y)]
+           [(/) (quotient x y)]
+           [(/u) (quotient ux uy)]
+           [(rem) (remainder x y)]
+           [(rem-u) (remainder ux uy)]
+           [(bit-and) (bitwise-and x y)]
+           [(bit-or) (bitwise-ior x y)]
+           [(bit-xor) (bitwise-xor x y)]
+           [(shl) (bitwise-arithmetic-shift-left x by)]
+           [(shr) (bitwise-arithmetic-shift-right x by)]
+           [(shr-u) (bitwise-arithmetic-shift-right ux by)]
+           [(=) (truth (= x y))]
+           [(!=) (truth (not (= x y)))]
+           [(<) (truth (< x y))]
+           [(<=) (truth (<= x y))]
+           [(>) (truth (> x y))]
+           [(>=) (truth (>= x y))]
+           [(<u) (truth (< ux uy))]
+           [(<=u) (truth (<= ux uy))]
+           [(>u) (truth (> ux uy))]
+           [(>=u) (truth (>= ux uy))]
+           [(min) (min x y)]
+           [(max) (max x y)]
+           [(min-u) (if (< ux uy) x y)]
+           [else (if (> ux uy) x y)]))))
+
+;; The number that a constant of a float leaves: an f32's is that
+;; exactly. Or #f, of one that is written as no number.
+(define (real-of w)
+  (let ([v (cadr w)])
+    (and (real? v)
+         (if (eq? (car w) 'f32.const) (single (inexact v)) (inexact v)))))
+
+;; Whether a float's sign is -.
+(define (minus? x) (or (fl< x 0.0) (eqv? x -0.0)))
+
+;; The sixteen bytes of a vector written out, or #f.
+(define (vector-bytes w)
+  (let ([shape (and (pair? (cdr w)) (assq (cadr w) simd-shapes))])
+    (and shape (= (length (cddr w)) (cadr shape))
+         (let ([size (caddr shape)]
+               [float? (cadddr shape)]
+               [bv (make-bytevector 16 0)])
+           (let loop ([xs (cddr w)] [at 0])
+             (cond
+               [(null? xs) bv]
+               [(and float? (real? (car xs)))
+                (if (= size 4)
+                    (bytevector-ieee-single-set! bv at (inexact (car xs))
+                                                 'little)
+                    (bytevector-ieee-double-set! bv at (inexact (car xs))
+                                                 'little))
+                (loop (cdr xs) (+ at size))]
+               [(and (not float?) (exact? (car xs)) (integer? (car xs)))
+                (bytevector-uint-set! bv at
+                                      (mod (car xs) (expt 2 (* 8 size)))
+                                      'little size)
+                (loop (cdr xs) (+ at size))]
+               [else #f]))))))
+
+;; The constant of type t that an operator, `how`, leaves of two, a and
+;; b, as its instruction would; or #f. An f32's is worked out as an f64
+;; and then made an f32, which for + - * / is what the f32's own
+;; instruction gives. A vector's, lane by lane, is of + - * / of lanes
+;; of 32 or 64 bits, and of the operators on bits.
+(define (fold-typed how t a b)
+  (case t
+    [(i32 i64)
+     (let* ([bits (if (eq? t 'i32) 32 64)]
+            [v (fold-bits how bits (signed (cadr a) bits)
+                          (signed (cadr b) bits))])
+       (cond
+         [(not v) #f]
+         [(memq how '(= != < <= > >= <u <=u >u >=u)) `(i32.const ,v)]
+         [else `(,(car a) ,(signed v bits))]))]
+    [(f32 f64)
+     (let ([x (real-of a)]
+           [y (real-of b)])
+       (and x y (not (nan? x)) (not (nan? y))
+            (let ([r (case how
+                       [(+) (fl+ x y)]
+                       [(-) (fl- x y)]
+                       [(*) (fl* x y)]
+                       [(/) (fl/ x y)]
+                       ;; of 0 and -0, min is -0 and max 0
+                       [(min) (cond [(fl< x y) x]
+                                    [(fl< y x) y]
+                                    [(minus? x) x]
+                                    [else y])]
+                       [(max) (cond [(fl> x y) x]
+                                    [(fl> y x) y]
+                                    [(minus? x) y]
+                                    [else x])]
+                       [(copysign) (if (eq? (minus? x) (minus? y))
+                                       x
+                                       (fl* -1.0 x))]
+                       [(=) (truth (fl= x y))]
+                       [(!=) (truth (not (fl= x y)))]
+                       [(<) (truth (fl< x y))]
+                       [(<=) (truth (fl<= x y))]
+                       [(>) (truth (fl> x y))]
+                       [(>=) (truth (fl>= x y))]
+                       [else #f])])
+              (cond
+                [(not r) #f]
+                [(exact? r) `(i32.const ,r)]
+                [(nan? r) #f]
+                [(eq? t 'f32) `(f32.const ,(single r))]
+                [else `(f64.const ,r)]))))]
+    [else
+     ;; a's lanes, b's, and what they leave
+     (let ([x (vector-bytes a)]
+           [y (vector-bytes b)]
+           [size (caddr (assq t simd-shapes))]
+           [lane (lane-type t)]
+           [r (make-bytevector 16 0)])
+       (and
+        x y
+        (cond
+          [(memq how '(bit-and bit-or bit-xor))
+           (do ([at 0 (+ at 1)]) ((= at 16) #t)
+             (bytevector-u8-set!
+              r at
+              ((case how
+                 [(bit-and) bitwise-and]
+                 [(bit-or) bitwise-ior]
+                 [else bitwise-xor])
+               (bytevector-u8-ref x at) (bytevector-u8-ref y at))))]
+          [(and (memq how '(+ - * /)) (memv size '(4 8)))
+           (let loop ([at 0])
+             (or (= at 16)
+                 (let* ([of (lambda (bv)
+                              (case lane
+                                [(f32) `(f32.const
+                                         ,(bytevector-ieee-single-ref
+                                           bv at 'little))]
+                                [(f64) `(f64.const
+                                         ,(bytevector-ieee-double-ref
+                                           bv at 'little))]
+                                [else `(,(sym lane ".const")
+                                        ,(bytevector-sint-ref bv at 'little
+                                                              size))]))]
+                        [v (fold-typed how lane (of x) (of y))])
+                   (and v
+                        (begin
+                          (case lane
+                            [(f32) (bytevector-ieee-single-set!
+                                    r at (cadr v) 'little)]
+                            [(f64) (bytevector-ieee-double-set!
+                                    r at (cadr v) 'little)]
+                            [else (bytevector-uint-set!
+                                   r at (mod (cadr v) (expt 2 (* 8 size)))
+                                   'little size)])
+                          (loop (+ at size)))))))]
+          [else #f])
+        `(v128.const i64x2 ,(bytevector-s64-ref r 0 'little)
+                     ,(bytevector-s64-ref r 8 'little))))]))
+
+;; The node of an operator's instruction over two operands, n, of type
+;; t: the constant that it leaves, of two constants, where that is
+;; worked out here (fold-typed); or n.
+(define (typed-node how t n)
+  (let ([w (node-wat n)])
+    (or (and (= (length w) 3) (known? (cadr w)) (known? (caddr w))
+             (let ([r (fold-typed how t (cadr w) (caddr w))])
+               (and r (make-node r (node-type n)))))
+        n)))
+
 ;; Returns the instruction over a and b that their type calls for:
 ;; int-op or float-op, either of which may be #f. Two literals are worked
 ;; out here, by fold.
@@ -99,16 +310,19 @@
                         v)
                     'lit))]
       [(lanes-type? t)
-       (lanes-instr who t (lanes-names t int-op float-op) result
-                    (list a b))]
+       (typed-node who t
+                   (lanes-instr who t (lanes-names t int-op float-op) result
+                                (list a b)))]
       [else
        (let ([name (if (int-type? t) int-op float-op)])
          (unless name (schwa-error "~a: not for ~a" who t))
          (when (memq name '(div_s rem_s lt_s le_s gt_s ge_s shr_s))
            (sign-fits! who a t)
            (sign-fits! who b t))
-         (make-node `(,(sym t "." name) ,(co a t who) ,(co b t who))
-                    (or result t)))])))
+         (typed-node who t
+                     (make-node `(,(sym t "." name) ,(co a t who)
+                                  ,(co b t who))
+                                (or result t))))])))
 
 ;; A number from 2^31 up fits an i32 as its bits, and those are a
 ;; negative number to an operator that takes a sign: beside an i32 that
@@ -200,13 +414,25 @@
                   `(local.get ,name)))))
   (let* ([wa (co a t who)]
          [wb (co b t who)])
-    (let*-values ([(set-a a)
-                   (once wa (and (simple? wa)
-                                 (not (waits? wa *op-since* (simple? wb)))))]
-                  [(set-b b) (once wb #f)])
-      (make-node `(%seq ,@set-a ,@set-b
-                        (select ,a ,b (,(sym t "." compare) ,a ,b)))
-                 t))))
+    ;; of two constants, the one
+    (if (and (known? wa) (known? wb))
+        (let ([bits (if (eq? t 'i32) 32 64)])
+          (make-node `(,(car wa)
+                       ,(fold-bits (cdr (assq compare
+                                              '((lt_s . min) (gt_s . max)
+                                                (lt_u . min-u)
+                                                (gt_u . max-u))))
+                                   bits (signed (cadr wa) bits)
+                                   (signed (cadr wb) bits)))
+                     t))
+        (let*-values ([(set-a a)
+                       (once wa (and (simple? wa)
+                                     (not (waits? wa *op-since*
+                                                  (simple? wb)))))]
+                      [(set-b b) (once wb #f)])
+          (make-node `(%seq ,@set-a ,@set-b
+                            (select ,a ,b (,(sym t "." compare) ,a ,b)))
+                     t)))))
 
 ;; min and max of floats are instructions; of whole numbers, a choice.
 ;; Of vectors they are instructions, which for whole numbers say whether
