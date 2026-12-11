@@ -438,7 +438,8 @@ static void gpu_shading_(const wasmtime_val_t *a, wasmtime_val_t *r) {
 static void gpu_submit_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
   GuestMemory memory = import_memory();
-  const uint8_t *records = import_span(memory, U(1), (uint64_t)U(2) * RECORD_BYTES);
+  const uint8_t *records =
+      import_span(memory, U(1), (uint64_t)U(2) * RECORD_BYTES);
   const uint8_t *extras = import_span(memory, U(3), (uint64_t)U(4) * 4);
   if (!records || !extras) return;
   if (side) {

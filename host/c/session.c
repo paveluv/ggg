@@ -218,7 +218,8 @@ static bool make(const char *library, const char *hex, char *why,
         valid = valid && !*end;
       }
       if (!valid) {
-        snprintf(why, room, "a piece of %s has invalid memory metadata", library);
+        snprintf(why, room, "a piece of %s has invalid memory metadata",
+                 library);
         wasmtime_module_delete(module);
         free(bytes);
         return false;
@@ -786,7 +787,8 @@ void session_given(const Given *one) {
 // its own, until the app's next frame is drawn with it.
 void session_fresh(uint32_t shader, const uint8_t *records, uint32_t count,
                    const uint8_t *extras, uint32_t words) {
-  if ((uint64_t)count * RECORD_BYTES > SIZE_MAX || (uint64_t)words * 4 > SIZE_MAX) {
+  if ((uint64_t)count * RECORD_BYTES > SIZE_MAX
+      || (uint64_t)words * 4 > SIZE_MAX) {
     host_import_fail("session frame is too large");
     return;
   }

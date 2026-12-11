@@ -113,7 +113,8 @@ static void fill(int wanted) {
         && to) {
       uint8_t *out = guest_span(host_memory(&side), to, taken[k].size);
       if (out) memcpy(out, taken[k].bytes, taken[k].size);
-      else stop("sound-room", "the sound export returned an invalid memory range");
+      else stop("sound-room",
+                "the sound export returned an invalid memory range");
     }
     free(taken[k].bytes);
   }
