@@ -1472,3 +1472,37 @@
 (const second (+ spots 4))
 (func (f [k i32]) -> i32
   (+ k second))
+;;; a place made of one buffer, read where the next one begins
+(layout tree [header i32] [value i32])
+(buffer first tree 2)
+(buffer next tree 1)
+(func (f) -> i32
+  (set! (tree.header next) 22)
+  (tree.header (+ first 2)))
+;;; the same through a part of the record, and a constant
+(layout leaf [value i32])
+(layout tree [header i32] [part leaf])
+(buffer first tree 2)
+(buffer next tree 1)
+(const after-first (+ first 2))
+(func (f [n i32])
+  (set! (tree.header first) 11)
+  (set! (tree.header next) 22)
+  (set! (leaf.value (tree.part after-first)) n))
+;;; the same through sure-is
+(layout leaf [value i32])
+(layout family [header i32] [word i32])
+(layout tree [header i32] [part leaf])
+(sum-layout (family r) (family.header r) [1 tree])
+(buffer first family 2)
+(buffer next family 1)
+(const after-first ((@? family) (+ first 2)))
+(func (f) -> i32
+  (set! (family.header first) 1)
+  (set! (family.header next) 1)
+  (leaf.value (tree.part (sure-is tree (sure after-first)))))
+;;; a record read where a buffer has too few bytes for it
+(layout shot [x f32] [y f32])
+(buffer room u8 6)
+(func (f) -> f32
+  (shot.y ((@ shot) room)))

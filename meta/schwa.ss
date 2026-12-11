@@ -1513,7 +1513,19 @@
 (define *held* '())                     ; (#(start bytes type name) ...)
 
 (define (held-note! start bytes type name)
-  (set! *held* (append *held* (list (vector start bytes type name)))))
+  (let ([range (vector start bytes type name)])
+    (set! *held* (append *held* (list range)))
+    range))
+
+;; A constant place can be just past one buffer and at another's first
+;; address. Keep the buffer it came from along with the number.
+(define *held-origins* (make-weak-eq-hashtable))
+
+(define (held-origin n) (hashtable-ref *held-origins* n #f))
+
+(define (with-held-origin n range)
+  (when range (hashtable-set! *held-origins* n range))
+  n)
 
 ;; Returns the buffer or data of things of a place's type that an
 ;; address is in, or failing that the one that it is just past the
@@ -1549,9 +1561,10 @@
 ;; Holds a place that is written out to the buffer that the place it
 ;; was made of is in, where that says what it holds: within it, or the
 ;; place after its last.
-(define (within-held! who from to t)
+(define (within-held! who at from to t)
   (let ([m (place-memory t)]
-        [r (and (not (place-memory t)) (held-of from t))])
+        [r (or (held-origin at)
+               (and (not (place-memory t)) (held-of from t)))])
     ;; in a memory that says how many it holds: from its first on
     (when (and m (memory-end m t))
       (when (or (< to 0) (> to (memory-end m t)))
@@ -1578,7 +1591,8 @@
                    who (memdef-name m)
                    (cdr (hashtable-ref *memory-holds* m #f))))
     (when (and (not m) (lit? n))
-      (let ([r (held-of (lit-value n) (node-type at))])
+      (let ([r (or (held-origin at)
+                   (held-of (lit-value n) (node-type at)))])
         (when (and r (= (lit-value n)
                         (+ (vector-ref r 0) (vector-ref r 1))))
           (schwa-error "~a: this is the place after the last of ~a, and \
@@ -1588,10 +1602,12 @@
 ;; The constants that are places, each with the place's type: a buffer
 ;; or data that says what it holds, or what is made of one.
 (define *konst-types* (make-eq-hashtable))
+(define *konst-held* (make-weak-eq-hashtable))
 
-;; The type of the place that the constant last worked out is, the
-;; symbol none of none, or #f.
+;; The type and buffer of the place that the constant last worked out
+;; is. The type is the symbol none of none, or #f of a number.
 (define *const-type* #f)
+(define *const-held* #f)
 
 ;; Holds a variable to its type in its first value, which
 ;; was just worked out: a place of its thing where it is a place, and
@@ -2034,7 +2050,9 @@
               [t (hashtable-ref *konst-types* what #f)])
          (cond
            [(eq? t 'none) (node-none)]
-           [(and t (number? v)) (make-node `(i32.const ,v) t)]
+           [(and t (number? v))
+            (with-held-origin (make-node `(i32.const ,v) t)
+                              (hashtable-ref *konst-held* what #f))]
            [else (make-node v (if (string? v) 'str 'lit))]))]
       [(gvar? what)
        (ref! what)
@@ -2058,7 +2076,9 @@
 
 ;; A node as a node of another type: a place as its address, or an
 ;; address as a place.
-(define (retyped n t) (make-node (node-wat n) t))
+(define (retyped n t)
+  (with-held-origin (make-node (node-wat n) t)
+                    (and (place? t) (held-origin n))))
 
 ;; Returns a node as the truth that a test takes it for: a place that
 ;; may be none is true if it is one. One that can't be is no test.
@@ -2213,8 +2233,10 @@
       [else
        (let ([forms (tail-forms (if (place? nt) (retyped n word) n) word
                                 (type-label t))])
-         (make-node (if (null? (cdr forms)) (car forms) `(%seq ,@forms))
-                    t))])))
+         (with-held-origin
+          (make-node (if (null? (cdr forms)) (car forms) `(%seq ,@forms))
+                     t)
+          (held-origin n)))])))
 
 (define (ex-named form vars hint)
   (let ([head (car form)])
@@ -5077,6 +5099,7 @@
                             [(place? (node-type n)) (node-type n)]
                             [(none? n) 'none]
                             [else #f]))
+       (set! *const-held* (held-origin n))
        (cond
          [(lit? n) (lit-value n)]
          [(str? n) (node-wat n)]
@@ -5497,9 +5520,9 @@
   (unless (= (length args) 2)
     (schwa-error "it is (sure-is kind place)"))
   (let* ([kind (kind-named (car args) "sure-is")]
-         [n (asked-of "sure-is" (family-of kind) kind
-                      (materialize (ex (cadr args) vars #f) #f))])
-    (retyped n (at-type kind #f))))
+         [at (materialize (ex (cadr args) vars #f) #f)]
+         [n (asked-of "sure-is" (family-of kind) kind at)])
+    (with-held-origin (retyped n (at-type kind #f)) (held-origin at))))
 
 ;; (case-is place [(name kind) form ...] ... [else form ...]) is a case
 ;; of the number that tells what a place of a family is. A clause is of
@@ -5727,14 +5750,16 @@
                      [of (hashtable-ref *field-places* what #f)]
                      [gives (part-gives at (car of) (cdr of))]
                      [m (place-memory-of at)])
-                (if m
-                    ;; of a record in another memory, a place there
-                    (begin (record-at at (car of) (op-name what))
-                           (place-in at m offset gives))
-                    (place-at (make-node (record-at at (car of)
-                                                    (op-name what))
-                                         'i32)
-                              offset gives))))]
+                (with-held-origin
+                 (if m
+                     ;; of a record in another memory, a place there
+                     (begin (record-at at (car of) (op-name what))
+                            (place-in at m offset gives))
+                     (place-at (make-node (record-at at (car of)
+                                                     (op-name what))
+                                          'i32)
+                               offset gives))
+                 (held-origin at))))]
         ;; a load, plain or atomic: its address, and its offset if it
         ;; has one
         [(and (not what)
@@ -6450,7 +6475,9 @@
          ;; what is made of a place is a place: of a buffer or data
          [typed! (lambda ()
                    (when *const-type*
-                     (hashtable-set! *konst-types* k *const-type*)))]
+                     (hashtable-set! *konst-types* k *const-type*))
+                   (when *const-held*
+                     (hashtable-set! *konst-held* k *const-held*)))]
          [v (const-value-or-later (caddr form) "a constant")])
     (konst-value-set! k (if (procedure? v)
                             (lambda ()
@@ -6512,12 +6539,13 @@
       (schwa-error "a buffer holds none or more, and no more than \
                     memory has room for: this is ~a"
                    n))
-    (let ([k (make-konst (cadr form)
-                         (lambda ()
-                           (let ([at (static-alloc! (* n each) 16)])
-                             (held-note! at (* n each) type (cadr form))
-                             at))
-                         *lib*)])
+    (let ([k (make-konst (cadr form) #f *lib*)])
+      (konst-value-set!
+       k (lambda ()
+           (let* ([at (static-alloc! (* n each) 16)]
+                  [range (held-note! at (* n each) type (cadr form))])
+             (hashtable-set! *konst-held* k range)
+             at)))
       (hashtable-set! *konst-types* k type)
       (def! (cadr form) k))))
 
@@ -6785,30 +6813,33 @@
          [lib *lib*]
          [where *cur-where*]
          [type (data-place (caddr form))]
+         [k (make-konst (cadr form) #f *lib*)]
          ;; data that says what it holds is noted where it is placed
          [noted (lambda (at bv)
                   (when type
-                    (held-note! at (bytevector-length bv) type (cadr form)))
+                    (let ([range (held-note! at (bytevector-length bv)
+                                             type (cadr form))])
+                      (hashtable-set! *konst-held* k range)))
                   at)])
-    (def-const! (cadr form)
-                (if bv
-                    (lambda () (noted (static-data! bv 16) bv))
-                    (lambda ()
-                      (let ([bv (fluid-let ([*lib* lib]
-                                            [*cur-fn* #f]
-                                            [*code-lib* #f]
-                                            [*cur-where* where]
-                                            [*cur-forms* '()]
-                                            [*own-forms* #f]
-                                            [*local-names* #f])
-                                  (data-bytes form #t))])
-                        (noted (static-data! bv 16) bv)))))
-    (hashtable-set! *data-sizes* (lookup (cadr form))
+    (konst-value-set!
+     k (if bv
+           (lambda () (noted (static-data! bv 16) bv))
+           (lambda ()
+             (let ([bv (fluid-let ([*lib* lib]
+                                   [*cur-fn* #f]
+                                   [*code-lib* #f]
+                                   [*cur-where* where]
+                                   [*cur-forms* '()]
+                                   [*own-forms* #f]
+                                   [*local-names* #f])
+                         (data-bytes form #t))])
+               (noted (static-data! bv 16) bv)))))
+    (def! (cadr form) k)
+    (hashtable-set! *data-sizes* k
                     (* (cadr (data-kind (caddr form)))
                        (length (cdddr form))))
     ;; its name is the place of the first of them
-    (when type
-      (hashtable-set! *konst-types* (lookup (cadr form)) type))))
+    (when type (hashtable-set! *konst-types* k type))))
 
 ;; (data-aside name type value ...) is the same values kept aside: in no
 ;; memory until (memory.init name to from n) puts them there, as often
@@ -6970,6 +7001,20 @@
        [else (add2 from (whole at))])
      gives)))
 
+;; Returns what a field of `size` bytes, `offset` into the record, is
+;; read or written by: the memory, the offset and the record's address.
+;; A field of a record that is known as the module is built is held to
+;; the buffer that the record's place was made of, all its bytes.
+(define (record-field-args p self who offset size)
+  (let ([memory (memory-operand p)]
+        [address (record-at p self who)])
+    (when (held-origin p)
+      (let ([start (as-address p)])
+        (when (lit? start)
+          (within-held! who p (lit-value start)
+                        (+ (lit-value start) offset size) (node-type p)))))
+    `(,@memory ,@(memarg-offset offset) ,address)))
+
 ;; Returns the node of where a part of a record is, `at` bytes into it:
 ;; a record in it, bytes, or several of a thing. Of a record in another
 ;; memory it is a place in that memory, and of one in the module's own
@@ -6979,19 +7024,22 @@
          [t (node-type p)]
          [m (place-memory-of p)]
          [address (record-at p self who)])
-    (if m
-        (place-in p m at gives)
-        (let ([from (if (place? t) (as-address p) p)])
-          (if (lit? from)
-              ;; of a record whose place is known as the module is
-              ;; built, a buffer's name, the part's place is known too:
-              ;; one number
-              (let ([sum (add2 from (make-node at 'lit))])
-                (as-place sum gives))
-              (make-node (if (zero? at)
-                             address
-                             `(i32.add ,address (i32.const ,at)))
-                         gives))))))
+    (with-held-origin
+     (if m
+         (place-in p m at gives)
+         (let ([from (if (place? t) (as-address p) p)])
+           (if (lit? from)
+               ;; of a record whose place is known as the module is
+               ;; built, a buffer's name, the part's place is known too:
+               ;; one number
+               (let ([sum (add2 from (make-node at 'lit))])
+                 (as-place sum gives))
+               (make-node (if (zero? at)
+                              address
+                              `(i32.add ,address (i32.const ,at)))
+                          gives))))
+     ;; the buffer that the record's place was made of
+     (held-origin p))))
 
 ;; (layout name [field type] ...) describes a record in memory:
 ;; (name.field place) reads a field and is a place for set!, and
@@ -7157,16 +7205,13 @@
                  (make-op
                   who
                   (lambda (p)
-                    (make-node `(i32.load ,@(memory-operand p)
-                                          ,@(memarg-offset at)
-                                          ,(record-at p self who))
+                    (make-node `(i32.load
+                                 ,@(record-field-args p self who at 4))
                                (field-gives p self place)))
                   (lambda (p v)
-                    (make-node `(i32.store ,@(memory-operand p)
-                                           ,@(memarg-offset at)
-                                           ,(record-at p self who)
-                                           ,(co v (field-gives p self place)
-                                                who))
+                    (make-node `(i32.store
+                                 ,@(record-field-args p self who at 4)
+                                 ,(co v (field-gives p self place) who))
                                'void))
                   *lib*)))
               (loop (cdr fields) (+ at 4) (max most 4) (cons who names)))]
@@ -7209,9 +7254,9 @@
                   (make-op
                            who
                            (lambda (p)
-                             (make-node `(,load ,@(memory-operand p)
-                                                ,@(memarg-offset at)
-                                                ,(record-at p self who))
+                             (make-node `(,load
+                                          ,@(record-field-args
+                                            p self who at size))
                                         vt))
                            (lambda (p v)
                              ;; a number written out that is past a
@@ -7227,10 +7272,10 @@
                                (schwa-error "~a doesn't fit ~a, a field \
                                              of ~a bits"
                                             (lit-value v) who (* 8 size)))
-                             (make-node `(,store ,@(memory-operand p)
-                                                 ,@(memarg-offset at)
-                                                 ,(record-at p self who)
-                                                 ,(co v vt who))
+                             (make-node `(,store
+                                          ,@(record-field-args
+                                            p self who at size)
+                                          ,(co v vt who))
                                         'void))
                            *lib*)))
                 (loop (cdr fields) (+ at size) (max most size)

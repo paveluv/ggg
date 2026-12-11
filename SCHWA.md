@@ -533,8 +533,11 @@ none                                 ; no place
   to its buffer, where that says what it holds: of `(buffer shots
   shot 128)`, `(+ shots 128)` is the place after the last and is
   taken, `(+ shots 129)` is refused, and so is `(shot.x (+ shots
-  128))`. A place that is worked out as the code runs is not looked
-  at.
+  128))`. It is held to the buffer that it was made of even where
+  another begins just after that one, and through a cast, a part of
+  a record and `sure-is`: a field is read only where all of its bytes
+  are in that buffer. A place that is worked out as the code runs is
+  not looked at.
 - `(@ node)` inside `node` is of the layout being defined; and a
   field may be a place of a layout that its library defines further
   on, so two layouts can name each other. (A field of several of one

@@ -69,7 +69,10 @@
 (layout node
   [type i32]
   [first (@? instr)] [last (@? instr)]
-  [whole i32] [value i64])
+  [whole i32] [value i64]
+  [held (@? held-range)])                ; of a place known as the module
+                                        ; is built, the buffer or data
+                                        ; that it was made of
 
 (func (node-new [type i32] [first (@? instr)] [last (@? instr)])
   -> (@ node)
@@ -81,6 +84,7 @@
     ;; when it is said to be (node-whole)
     (set! (node.whole n) 0)
     (set! (node.value n) 0)
+    (set! (node.held n) none)
     ;; a vector's lanes are kept with the instruction that leaves it:
     ;; WebAssembly doesn't say them, and a shader must (shade.schwa)
     (when-some (last last)
@@ -1398,7 +1402,10 @@
 ;; A node's row as a node of another type: a place as its number, or a
 ;; number as a place.
 (func (retyped [n (@ node)] [t i32]) -> (@ node)
-  (node-new t (node.first n) (node.last n)))
+  (let ([made (node-new t (node.first n) (node.last n))])
+    (when (at-type? t)
+      (set! (node.held made) (node.held n)))
+    made))
 
 ;; Whether a node is a whole number that a place is moved by.
 (func (moves? [n (@ node)]) -> i32
@@ -1687,7 +1694,7 @@
 ;; was made of is in, where that says what it holds: within it, or the
 ;; place after its last. `from` is where it was made from, and `to`
 ;; where it is.
-(func (within-held! [who (@ str)] [from i64] [to i64] [t i32])
+(func (within-held! [who (@ str)] [at (@ node)] [from i64] [to i64] [t i32])
   ;; in a memory that says how many it holds: from its first on
   (let ([m (at-memdef t)])
     (when-some (m m)
@@ -1699,7 +1706,7 @@
                            (str (atom-str (sure c-atoms) (def.atom m)))
                            ", which holds " (int (memdef.count m))))))
       (return)))
-  (let ([r (held-of (i32 from) t)])
+  (let ([r (some-or (node.held at) (held-of (i32 from) t))])
     (when-some (r r)
       (when (< to (i64-u (held-range.start r)))
         (oops (string-of (str who) ": this is before the first of "
@@ -1724,7 +1731,8 @@
                            ", and nothing is there")))
         (return)))
     (when (lit? n)
-      (let ([r (held-of (i32 (node.value n)) (node.type at))])
+      (let ([r (some-or (node.held at)
+                        (held-of (i32 (node.value n)) (node.type at)))])
         (when-some (r r)
           (when (= (i32 (node.value n))
                    (+ (held-range.start r)
@@ -1814,9 +1822,11 @@
                                   (add2 from by)
                                   (sub2 from by))])
                       (when (and (lit? from) (lit? to))
-                        (within-held! who (node.value from) (node.value to)
-                                      at))
-                      (as-place to at))]
+                        (within-held! who a (node.value from)
+                                      (node.value to) at))
+                      (let ([made (as-place to at)])
+                        (when (lit? to) (set! (node.held made) (node.held a)))
+                        made))]
                    [(and (= op-word w-+) (at-type? bt)
                          (or (moves? a) (= at (at-word bt))))
                     (let ([from (as-address b)]
@@ -1824,9 +1834,11 @@
                                                   (step-of who bt))
                                     from)])
                       (when (and (lit? from) (lit? to))
-                        (within-held! who (node.value from) (node.value to)
-                                      bt))
-                      (as-place to bt))]
+                        (within-held! who b (node.value from)
+                                      (node.value to) bt))
+                      (let ([made (as-place to bt)])
+                        (when (lit? to) (set! (node.held made) (node.held b)))
+                        made))]
                    [(and (= op-word w--) (at-type? at) (= at bt))
                     (let ([size (step-of who at)]
                           [apart (binary w-- (as-address a)
@@ -1923,7 +1935,9 @@
                                      (if (or (at-type? nt) (= nt word))
                                          ""
                                          (type-name t)))])
-         (node-new t first last))])))
+         (let ([made (node-new t first last)])
+           (set! (node.held made) (node.held n))
+           made))])))
 
 ;; An operator: its operands are expanded, in the order written, and
 ;; then it is. Where its operands are all of one type, the type of one
@@ -2069,8 +2083,9 @@
           [(konst-buffer)
            (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))
            (when (konst.type k)
-             (held-note! (i32 (konst.value k)) (konst.size k)
-                         (konst.type k) (def.atom k)))]
+             (set! (konst.held k)
+                   (held-note! (i32 (konst.value k)) (konst.size k)
+                               (konst.type k) (def.atom k))))]
           [(konst-data)
            ;; data whose bytes waited for memory is worked out now
            (when (konst.pending k)
@@ -2082,11 +2097,13 @@
            (set! (konst.value k)
                  (i64 (static-data! (konst.form k) (konst.size k) 16)))
            (when (konst.type k)
-             (held-note! (i32 (konst.value k)) (konst.size k)
-                         (konst.type k) (def.atom k)))]
+             (set! (konst.held k)
+                   (held-note! (i32 (konst.value k)) (konst.size k)
+                               (konst.type k) (def.atom k))))]
           [else
            (let ([(n type) (const-typed ((@? form) (konst.form k)))])
              (set! (konst.type k) type)
+             (set! (konst.held k) (node.held n))
              (set! (konst.what k) (node-what n))
              (set! (konst.value k) (node.value n)))])
         ;; a mistake in it leaves it as it was, to say again
@@ -2112,7 +2129,9 @@
   (konst-ready! k)
   (when (= (konst.type k) -1) (return (node-none)))
   (when (konst.type k)
-    (return (as-place (node-whole (konst.value k)) (konst.type k))))
+    (let ([n (as-place (node-whole (konst.value k)) (konst.type k))])
+      (set! (node.held n) (konst.held k))
+      (return n)))
   (case (konst.what k)
     [(what-whole) (node-whole (konst.value k))]
     [(what-float)
@@ -2145,6 +2164,7 @@
     (unless (or (lit? n) (str? n))
       (oops (string-of (str (short-form form))
                        " must be known as the module is built")))
+    (set! (node.held n) (node.held made))
     (values n (cond
                 [(at-type? (node.type made)) (node.type made)]
                 [(none? n) -1]
@@ -3078,31 +3098,48 @@
           ;; of a layout that takes types, with those of the record
           [type (field-given f (node.type at) (field.type f) 1)]
           [gives (field-given f (node.type at) (field.gives f) 0)])
+      ;; a field of a record that is known as the module is built is held
+      ;; to the buffer that the record's place was made of, all its bytes
+      (when (and (!= (field.load f) -1) (node.held at))
+        (let ([from (as-address at)])
+          (when (lit? from)
+            (within-held! who at (node.value from)
+                          (+ (node.value from) (i64-u (field.offset f))
+                             (i64 (shl 1 (instr-align (field.load f)))))
+                          (node.type at)))))
       (cond
         [(= (field.load f) -1)
          (when value
            (oops (string-of (str who) " is bytes, and not a place")))
-         (cond
-           ;; of a record in another memory, a place in that memory
-           [(and m (at-type? (node.type at)))
-            (place-in at (sure m) (field.offset f) gives)]
-           ;; of a record whose place is known as the module is built,
-           ;; a buffer's name, the part's place is known too: one number
-           [(and (= m none)
-                 (lit? (if (at-type? (node.type at)) (as-address at) at)))
-            (let ([sum (add2 (if (at-type? (node.type at))
-                                 (as-address at)
-                                 at)
-                             (node-whole (i64 (field.offset f))))])
-              (as-place sum gives))]
-           ;; where the bytes are, or the record: a place
-           [else
-            (node-of (if (= m none) gives t-i32)
-                     (if (= (field.offset f) 0)
-                         p
-                         (op-on op-i32.add p
-                                (instr-with op-i32.const
-                                            (i64 (field.offset f))))))])]
+         (let ([made
+                (cond
+                  ;; of a record in another memory, a place in that memory
+                  [(and m (at-type? (node.type at)))
+                   (place-in at (sure m) (field.offset f) gives)]
+                  ;; of a record whose place is known as the module is
+                  ;; built, a buffer's name, the part's place is known
+                  ;; too: one number
+                  [(and (= m none)
+                        (lit? (if (at-type? (node.type at))
+                                  (as-address at)
+                                  at)))
+                   (let ([sum (add2 (if (at-type? (node.type at))
+                                        (as-address at)
+                                        at)
+                                    (node-whole (i64 (field.offset f))))])
+                     (as-place sum gives))]
+                  ;; where the bytes are, or the record: a place
+                  [else
+                   (node-of (if (= m none) gives t-i32)
+                            (if (= (field.offset f) 0)
+                                p
+                                (op-on op-i32.add p
+                                       (instr-with
+                                        op-i32.const
+                                        (i64 (field.offset f))))))])])
+           ;; the buffer that the record's place was made of
+           (set! (node.held made) (node.held at))
+           made)]
         [value
          (let ([v (ex value vars type)]
                [bits (case (field.store f)
@@ -3867,10 +3904,11 @@
   (unless (= (form-length args) 2)
     (oops "it is (sure-is kind place)"))
   (let ([kind (kind-said (form-car args) "sure-is")]
-        [place (asked-of "sure-is" (sure (layout-def.family kind)) kind
-                         (materialize (ex (form-car (form-cdr args)) vars 0)
-                                      0))])
-    (node-of (at-of (i32 kind) 0 0 0 0) place)))
+        [at (materialize (ex (form-car (form-cdr args)) vars 0) 0)]
+        [place (asked-of "sure-is" (sure (layout-def.family kind)) kind at)]
+        [n (node-of (at-of (i32 kind) 0 0 0 0) place)])
+    (set! (node.held n) (node.held at))
+    n))
 
 ;; (if-is (name kind place) (then form ...) (else form ...)): the first
 ;; branch if the place is of the kind, with `name` for it there, a
@@ -6006,7 +6044,10 @@
               (if-some (m m)
                 ;; of a record in another memory, a place there
                 (then (place-in at m (field.offset f) gives))
-                (else (place-at address (i64 (field.offset f)) gives)))))]
+                (else
+                 (let ([made (place-at address (i64 (field.offset f)) gives)])
+                   (set! (node.held made) (node.held at))
+                   made)))))]
           ;; a load: its address, and its offset if it has one
           [(and (= d none) (>= op 0) (= (instr-shape op) shape-memarg))
            (while (and args (form-id? (form-car args))

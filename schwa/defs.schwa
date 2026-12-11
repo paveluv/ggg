@@ -812,7 +812,7 @@
   (set! any-names none)
   (set! any-env none)
   (set! c-promised (vec-of who i32))
-  (set! c-held (vec-of who held-range))
+  (set! c-held (vec-of who (@ held-range)))
   (set! c-sigrefs (vec-of who i32))
   (set! shared-pages 0)
   (set! interruptible 0)
@@ -1103,6 +1103,8 @@
                                         ; says what it is once it is
                                         ; ready: a buffer, data, or a
                                         ; number or a string
+  [held (@? held-range)]                ; of a place, the buffer or data
+                                        ; that it was made of
   [type i32])                           ; of a place that code has it
                                         ; for, the place's type: a
                                         ; buffer or data that says what
@@ -1152,17 +1154,23 @@
 ;; The buffers and the data that say what they hold, once each is
 ;; placed: where it begins, how many bytes it is, the type of a place
 ;; of what it holds, and its name. A place that is written out, of one
-;; of them, is held to being within it.
+;; of them, is held to being within it. Each is kept where it was made,
+;; so that a place that is known as the module is built can say which
+;; it was made of (node.held), where two lie side by side.
 (layout held-range [start i32] [bytes i32] [type i32] [atom i32])
 
-(var c-held (@? (vec held-range)) none) ; a vector of them
+(var c-held (@? (vec (@ held-range))) none) ; a vector of them
 
+;; Notes one, and returns it.
 (func (held-note! [start i32] [bytes i32] [type i32] [atom i32])
-  (let ([r (vec-push! (sure c-held))])
+  -> (@ held-range)
+  (let ([r (mem-new c-who held-range)])
     (set! (held-range.start r) start)
     (set! (held-range.bytes r) bytes)
     (set! (held-range.type r) type)
-    (set! (held-range.atom r) atom)))
+    (set! (held-range.atom r) atom)
+    (vec-add! (sure c-held) r)
+    r))
 
 ;; Returns the buffer or data of things of a place's type that an
 ;; address is in, or failing that the one that it is just past the
@@ -1170,7 +1178,7 @@
 (func (held-of [address i32] [type i32]) -> (@? held-range)
   (let ([past (@? held-range) none])
     (for (i 0 (vec-count (sure c-held)))
-      (let ([r (vec-at (sure c-held) i)]
+      (let ([r (vec-ref (sure c-held) i)]
             [end (+ (held-range.start r) (held-range.bytes r))])
         (when (same-at? (held-range.type r) type)
           (when (and (>=u address (held-range.start r)) (<u address end))

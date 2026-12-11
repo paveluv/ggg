@@ -984,3 +984,20 @@ line 4: far is made of itself
   in (+ room far)
 > data and a constant that are made of each other
 line 4: second is made of itself
+> a place made of one buffer, read where the next one begins
+line 8: f: tree.header: this is the place after the last of first, which holds
+2, and nothing is there
+  in (tree.header (+ first 2))
+> the same through a part of the record, and a constant
+line 11: f: tree.part: this is the place after the last of first, which holds
+2, and nothing is there
+  in (tree.part after-first)
+  in (set! (leaf.value (tree.part after-first)) n)
+> the same through sure-is
+line 13: f: tree.part: this is the place after the last of first, which holds
+2, and nothing is there
+  in (tree.part (sure-is tree (sure after-first)))
+  in (leaf.value (tree.part (sure-is tree (sure after-first))))
+> a record read where a buffer has too few bytes for it
+line 6: f: shot.y: this is past the end of room, which holds 6
+  in (shot.y ((@ shot) room))

@@ -633,18 +633,22 @@
                (let* ([by (things-bytes (wide-by b at) (step-of who at))]
                       [from (as-address a)]
                       [to (if (eq? who '+) (add2 from by) (sub2 from by))])
-                 (when (and (lit? from) (lit? to))
-                   (within-held! who (lit-value from) (lit-value to) at))
-                 (as-place to at))]
+                 (let ([place (as-place to at)])
+                   (when (and (lit? from) (lit? to))
+                     (within-held! who a (lit-value from) (lit-value to) at)
+                     (with-held-origin place (held-origin a)))
+                   place))]
               [(and (eq? who '+) (place? bt)
                     (or (moves? a) (eq? at (place-word bt))))
                (let* ([from (as-address b)]
                       [to (add2 (things-bytes (wide-by a bt)
                                               (step-of who bt))
                                 from)])
-                 (when (and (lit? from) (lit? to))
-                   (within-held! who (lit-value from) (lit-value to) bt))
-                 (as-place to bt))]
+                 (let ([place (as-place to bt)])
+                   (when (and (lit? from) (lit? to))
+                     (within-held! who b (lit-value from) (lit-value to) bt)
+                     (with-held-origin place (held-origin b)))
+                   place))]
               [(and (eq? who '-) (place? at) (eq? at bt))
                (let ([size (step-of who at)]
                      [apart (binary '- - 'sub 'sub #f (as-address a)

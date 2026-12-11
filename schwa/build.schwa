@@ -1114,6 +1114,7 @@
     (try
       (let ([(n type) (const-typed value)])
         (set! (konst.type k) type)
+        (set! (konst.held k) (node.held n))
         (set! (konst.value k) (node.value n))
         (set! (konst.what k)
               (cond [(not (lit? n)) what-string]
