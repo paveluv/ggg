@@ -1,0 +1,67 @@
+;;; tests/compile/offsets.schwa — a buffer's thing by a count that is
+;;; worked out as the code runs is read and written by the count's
+;;; bytes alone, with the buffer's address in the offset of the load or
+;;; the store: by ^, by an instruction's name, plain or atomic, and by a
+;;; field. A place that is not the buffer's first keeps its sum.
+;;; tests/offsets.mjs holds the bytes to that, and what each function
+;;; does.
+
+(module (tests compile offsets))
+
+(layout pair [first i32] [second i32])
+(buffer words i32 8)
+(buffer pairs pair 4)
+(buffer vectors f32x4 2)
+
+;; the count's bytes, and the buffer's address in the offset
+(func (read-word [i i32]) -> i32
+  (^ (+ words i)))
+
+(func (write-word [i i32] [x i32])
+  (set! (^ (+ words i)) x))
+
+;; the count first
+(func (read-word-after [i i32]) -> i32
+  (^ (+ i words)))
+
+;; by an instruction's name, and with an offset of its own
+(func (load-word [i i32]) -> i32
+  (i32.load (+ words i)))
+
+(func (store-word [i i32] [x i32])
+  (set! (i32.load (+ words i)) x))
+
+(func (load-next [i i32]) -> i32
+  (i32.load offset=4 (+ words i)))
+
+;; atomic
+(func (add-word [i i32] [x i32]) -> i32
+  (i32.atomic.rmw.add (+ words i) x))
+
+;; a field of a record: its distance too
+(func (read-second [i i32]) -> i32
+  (pair.second (+ pairs i)))
+
+(func (write-second [i i32] [x i32])
+  (set! (pair.second (+ pairs i)) x))
+
+;; a vector
+(func (load-vector [i i32]) -> f32
+  (f32x4.extract_lane 1 (f32x4.load (+ vectors i))))
+
+;; not the buffer's first: the sum stays, as it was, and a count below
+;; 0 reads what is before
+(func (read-from-third [i i32]) -> i32
+  (^ (+ (+ words 2) i)))
+
+(expose "read-word" read-word)
+(expose "write-word" write-word)
+(expose "read-word-after" read-word-after)
+(expose "load-word" load-word)
+(expose "store-word" store-word)
+(expose "load-next" load-next)
+(expose "add-word" add-word)
+(expose "read-second" read-second)
+(expose "write-second" write-second)
+(expose "load-vector" load-vector)
+(expose "read-from-third" read-from-third)

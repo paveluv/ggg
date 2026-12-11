@@ -1,7 +1,8 @@
 ;;; bench/why/sieve-while.schwa - bench/sieve.schwa with the multiples
 ;;; marked by a while, where it has a for whose step is a variable: such
-;;; a for asks at every turn whether the step is below 0, to know which
-;;; way it goes (meta/prelude.schwa, for-as).
+;;; a for asked at every turn whether the step is below 0, to know which
+;;; way it goes (meta/prelude.schwa, for-as). Since 2026-12-11 it asks
+;;; once, and is a loop each way.
 
 (module (bench why sieve-while))
 

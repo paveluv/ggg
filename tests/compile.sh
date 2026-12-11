@@ -11,7 +11,9 @@
 # that is placed side by side must be one piece of the module's
 # (tests/joined.mjs); and a field of a record in a record must be one
 # load or store, and so where a call that is written out was given the
-# record (tests/fields.mjs). Every program of the tree must be the same
+# record (tests/fields.mjs); and a buffer's thing by a count must be read
+# and written by the count's bytes, with the buffer's address in the
+# offset (tests/offsets.mjs). Every program of the tree must be the same
 # built by both, too: the apps, the games and the tests, each a
 # module's top file. Then it builds itself: that must be the module
 # that Chez's made of it, and built by itself it must build itself the
@@ -54,6 +56,10 @@ node tests/joined.mjs out/compile-joined.wasm out/compile-shared.wasm
 
 # and of one more, a field of a record in a record: one load or store
 node tests/fields.mjs out/compile-fields.wasm
+
+# and of one more, a buffer's thing by a count: its address in the
+# offset of one load or store
+node tests/offsets.mjs out/compile-offsets.wasm
 
 # and every program of the tree: the apps, the games and the tests,
 # which are the files there that begin a module. One that is

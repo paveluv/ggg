@@ -271,6 +271,8 @@ case "${1:-all}" in
     node tools/test.mjs out/given.wasm
     compile tests/matrix.schwa
     node tools/test.mjs out/matrix.wasm
+    compile tests/lanes.schwa
+    node tools/test.mjs out/lanes.wasm
     compile tests/sound.schwa
     node tools/test.mjs out/sound.wasm
     tests/programs.sh

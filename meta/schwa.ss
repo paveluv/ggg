@@ -3080,6 +3080,7 @@
           (loop (cdr args) (cons (id-name (car args)) memargs))
           (let* ([type (vector-ref row 1)]
                  [store? (vector-ref row 3)]
+                 [far 0]
                  ;; the memory is the one that the place is in
                  [operands
                   (ex-args name args
@@ -3087,10 +3088,24 @@
                            vars
                            (lambda (n)
                              (set! m (memory-of n name))
-                             (memory-at n name (vector-ref row 2) m)))])
+                             (by-offset n name (vector-ref row 2) m
+                                        (reverse memargs)
+                                        (lambda (f) (set! far f)))))])
             (make-node
-             `(,name ,@(if m (list m) '()) ,@(reverse memargs) ,@operands)
+             `(,name ,@(if m (list m) '())
+                     ,@(offset-more (reverse memargs) far) ,@operands)
              (if store? 'void type)))))))
+
+;; The address that an instruction which goes to memory m is given, of
+;; a node, as memory-at says; but of a buffer's thing by a count, the
+;; count's bytes, with the buffer's address told to `far!`, which the
+;; offset is to have more.
+(define (by-offset n name align m memargs far!)
+  (let ([address (memory-at n name align m)]
+        [part (offset-base n m (memargs-offset memargs))])
+    (if part
+        (begin (far! (cdr part)) (make-node (car part) 'i32))
+        address)))
 
 ;; An atomic instruction: the same, with the operands that it has.
 (define (ex-atomic name row args vars)
@@ -3101,12 +3116,16 @@
     (let loop ([args args] [memargs '()])
       (if (and (pair? args) (memarg? (car args)))
           (loop (cdr args) (cons (id-name (car args)) memargs))
-          (let ([operands
-                 (ex-args name args (cons at (cdr (vector-ref row 1))) vars
-                          (lambda (n)
-                            (set! m (memory-of n name))
-                            (memory-at n name (vector-ref row 3) m)))])
-            (make-node `(,name ,@(if m (list m) '()) ,@(reverse memargs)
+          (let* ([far 0]
+                 [operands
+                  (ex-args name args (cons at (cdr (vector-ref row 1))) vars
+                           (lambda (n)
+                             (set! m (memory-of n name))
+                             (by-offset n name (vector-ref row 3) m
+                                        (reverse memargs)
+                                        (lambda (f) (set! far f)))))])
+            (make-node `(,name ,@(if m (list m) '())
+                               ,@(offset-more (reverse memargs) far)
                                ,@operands)
                        (vector-ref row 2)))))))
 
@@ -5770,11 +5789,16 @@
            [load (if kind (cadddr kind) 'i32.load)]
            [store (if kind (car (cddddr kind)) 'i32.store)]
            [in (memory-operand at)]
-           [p (place-address at '^)])
+           [p (place-address at '^)]
+           ;; a buffer's thing by a count: the count's bytes, and the
+           ;; buffer's address in the offset
+           [part (offset-base at (and (pair? in) (car in)) 0)]
+           [p (if part (car part) p)]
+           [offset (if part (memarg-offset (cdr part)) '())])
       (if value
           (let ([v (ex value vars type)])
-            (make-node `(,store ,@in ,p ,(co v type '^)) 'void))
-          (make-node `(,load ,@in ,p) type)))))
+            (make-node `(,store ,@in ,@offset ,p ,(co v type '^)) 'void))
+          (make-node `(,load ,@in ,@offset ,p) type)))))
 
 ;; Returns the node of what is `offset` bytes on from an address: the
 ;; address of a place in memory, a place of type
@@ -7085,6 +7109,57 @@
 ;;; it is; but not in a shader's memory. What else takes the node takes
 ;;; its own WAT, which works the address out.
 (define *parts* (make-weak-eq-hashtable))
+
+;; A place of a buffer's or data's thing by a count that is worked out
+;; as the code runs, `place`, of the place `a` that is known as the
+;; module is built, its address `from`: `to` adds that and the count's
+;; bytes, the operand that is not the number (`first?` says whether the
+;; number is the first). Where `a` is the buffer's first, what reads or
+;; writes there goes by the count's bytes alone, with the address in its
+;; offset (offset-base, and a field's *parts*): an instruction less, in
+;; a byte or three less. Memory adds those two without going round 32
+;; bits, as a sum does: so a count below 0, which is before the buffer,
+;; is past what memory has and stops the module. Not in another memory.
+;; (by-offset! in schwa/expand.schwa)
+(define (by-offset! place to from a first?)
+  (let ([w (node-wat to)]
+        [held (and (lit? from) (not (lit? to))
+                   (or (held-origin a)
+                       (held-of (lit-value from) (node-type a))))])
+    (when (and held (pair? w) (eq? (car w) 'i32.add) (= (length w) 3)
+               (not (place-memory (node-type place)))
+               (= (lit-value from) (vector-ref held 0)))
+      (let ([number (if first? (cadr w) (caddr w))])
+        (when (and (pair? number) (eq? (car number) 'i32.const)
+                   (= (mod (cadr number) (expt 2 32)) (lit-value from)))
+          (hashtable-set! *parts* place
+                          (cons (if first? (caddr w) (cadr w))
+                                (lit-value from))))))))
+
+;; Of a place that an instruction which goes to memory m reads or writes
+;; by, with `offset` in its offset already: the WAT that the instruction
+;; is to go by and how far, of a place that by-offset! made; or #f, of
+;; any other, or where the offset would be 2^32 or more.
+(define (offset-base at m offset)
+  (let ([part (hashtable-ref *parts* at #f)])
+    (and part (not m) (< (+ offset (cdr part)) (expt 2 32)) part)))
+
+;; The number of an offset=n.
+(define (offset-value x)
+  (let ([s (symbol->string x)])
+    (string->number (substring s 7 (string-length s)))))
+
+;; The offset that memargs, as written, say: the last offset=n's.
+(define (memargs-offset memargs)
+  (fold-left (lambda (o x) (if (offset? x) (offset-value x) o)) 0 memargs))
+
+;; Memargs as written, with `far` more in the offset: as they are where
+;; far is 0.
+(define (offset-more memargs far)
+  (if (zero? far)
+      memargs
+      (append (memarg-offset (+ (memargs-offset memargs) far))
+              (filter (lambda (x) (not (offset? x))) memargs))))
 
 ;; Returns what a field of `size` bytes, `offset` into the record, is
 ;; read or written by: the memory, the offset and the record's address.

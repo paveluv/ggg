@@ -136,10 +136,19 @@ gives('gap', sum('first'), 0);
 gives('gap', -1, 1);
 gives('gap', sum('third'), 2);
 // read by its type, a table is read as the numbers were: the same
-// bytes, but for the table's address
+// bytes, but for the table's address, which is the load's offset
+const unsigned = (n) => {
+  const out = [];
+  do {
+    const byte = n & 127;
+    n >>>= 7;
+    out.push(n ? byte | 128 : byte);
+  } while (n);
+  return out;
+};
 const byType = hex(bodies[exposed.get('typed-at')]);
 const byHand = hex(bodies[exposed.get('plain-at')])
-  .replace(`41 ${hex(signed(plain))}`, `41 ${hex(signed(typed))}`);
+  .replace(`28 02 ${hex(unsigned(plain))}`, `28 02 ${hex(unsigned(typed))}`);
 if (byType !== byHand)
   fail(`typed-at is ${byType}, and by a load and a cast ${byHand}`);
 

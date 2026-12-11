@@ -1,9 +1,9 @@
 ;;; bench/why/dot4-offset.schwa - bench/dot4.schwa with each buffer's
 ;;; address in its load's offset, where (+ ((@ f32x4) xs) j) is an add of
 ;;; the address to the count shifted: one shift for both loads, and no
-;;; add. It is what the compiler could write of a buffer's place and a
-;;; count, as it writes a field's distance in an offset; here it is
-;;; written by hand, of the two addresses, which the asserts hold.
+;;; add. It is what the compiler writes of a buffer's place and a count
+;;; since 2026-12-11, as it writes a field's distance in an offset; here
+;;; it is written by hand, of the two addresses, which the asserts hold.
 
 (module (bench why dot4-offset))
 

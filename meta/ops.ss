@@ -637,6 +637,7 @@
                    (when (and (lit? from) (lit? to))
                      (within-held! who a (lit-value from) (lit-value to) at)
                      (with-held-origin place (held-origin a)))
+                   (when (eq? who '+) (by-offset! place to from a #t))
                    place))]
               [(and (eq? who '+) (place? bt)
                     (or (moves? a) (eq? at (place-word bt))))
@@ -648,6 +649,7 @@
                    (when (and (lit? from) (lit? to))
                      (within-held! who b (lit-value from) (lit-value to) bt)
                      (with-held-origin place (held-origin b)))
+                   (by-offset! place to from b #f)
                    place))]
               [(and (eq? who '-) (place? at) (eq? at bt))
                (let ([size (step-of who at)]

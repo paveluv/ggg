@@ -1,6 +1,8 @@
 ;;; bench/why/mat4-shuffle.schwa - bench/mat4.schwa with each lane made
-;;; four by i8x16.shuffle, where (lanes b k k k k) writes a swizzle by a
-;;; vector of constants: what the swizzle costs in V8.
+;;; four by i8x16.shuffle, where (lanes b k k k k) wrote a swizzle by a
+;;; vector of constants: what the swizzle cost in V8. Since 2026-12-11
+;;; the compiler writes the shuffle of itself, and the two are the same
+;;; module but for their names.
 
 (module (bench why mat4-shuffle))
 

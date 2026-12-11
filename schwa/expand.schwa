@@ -75,7 +75,11 @@
                                         ; that it was made of
   [part-base (@? instr)]                ; of a record in a record, what
   [part-offset i64])                    ; leaves the outermost one's
-                                        ; address, and how far in it is
+                                        ; address, and how far in it is;
+                                        ; of a buffer's thing by a
+                                        ; count, the count's bytes and
+                                        ; the buffer's address
+                                        ; (by-offset!)
 
 (func (node-new [type i32] [first (@? instr)] [last (@? instr)])
   -> (@ node)
@@ -1629,16 +1633,24 @@
                [(and m (memdef.gpu (sure m))) (at-address at none "^")]
                [else
                 (holds-there! "held" at)
-                (co (retyped at (at-word t)) (at-word t) "^")])])
+                (co (retyped at (at-word t)) (at-word t) "^")])]
+          ;; a buffer's thing by a count: the count's bytes, and the
+          ;; buffer's address in the offset
+          [base (offset-base at m 0)]
+          [offset (if base (node.part-offset at) 0)])
+      (when-some (base base)
+        (set! p base))
       (cond
         [value
          (let ([v (ex value vars type)]
                [i (op-on (store-of load) p (co v type "^"))])
+           (set! (instr.a i) offset)
            (set! (instr.b i) (i64 (instr-align (store-of load))))
            (in-memory! i m)
            (node-of t-void i))]
         [else
          (let ([i (op-on load p)])
+           (set! (instr.a i) offset)
            (set! (instr.b i) (i64 (instr-align load)))
            (in-memory! i m)
            (node-of type i))]))))
@@ -1782,6 +1794,50 @@
                                "its size: there is no next")))))))
     step))
 
+;; A place of a buffer's or data's thing by a count that is worked out
+;; as the code runs, `made`, of the place `a` that is known as the
+;; module is built, its address `from`: `to` adds that and the count's
+;; bytes, the operand that is not the number (`first` says whether the
+;; number is the first). Where `a` is the buffer's first, what reads or
+;; writes there goes by the count's bytes alone, with the address in its
+;; offset (ex-memory, ex-held, ex-field): an instruction less, in a byte
+;; or three less. Memory adds those two without going round 32 bits, as
+;; a sum does: so a count below 0, which is before the buffer, is past
+;; what memory has and stops the module. Not in another memory, nor in
+;; a shader's code.
+(func (by-offset! [made (@ node)] [to (@ node)] [from (@ node)] [a (@ node)]
+                  [first i32])
+  (when (and (lit? from) (not (lit? to)) (= shading-now 0)
+             (= (at-memdef (node.type made)) none))
+    (when-some (r (some-or (node.held a)
+                           (held-of (i32 (node.value from)) (node.type a))))
+      (when-some (sum (node.first to))
+        (when (and (= sum (node.last to)) (= (instr.op sum) op-i32.add)
+                   (= (node.value from) (i64-u (held-range.start r))))
+          (let ([number (if first
+                            (instr.args sum)
+                            (instr.next (sure (instr.args sum))))])
+            (when-some (number number)
+              (when (and (= (instr.op number) op-i32.const)
+                         (= (bit-and (instr.a number) #xffffffff)
+                            (node.value from)))
+                (set! (node.part-base made)
+                      (if first (instr.next number) (instr.args sum)))
+                (set! (node.part-offset made) (node.value from))))))))))
+
+;; Of a place that an instruction which goes to memory reads or writes
+;; by, what its instruction is to go by, as the offset says: of a place
+;; by-offset! made, the count's bytes, which the offset adds the
+;; buffer's address to; and none of any other, or where the offset
+;; would be 2^32 or more.
+(func (offset-base [at (@ node)] [m (@? memdef)] [offset i64]) -> (@? instr)
+  (when-some (base (node.part-base at))
+    (when (and (= m none)
+               (<u (+ offset (node.part-offset at)) #x100000000))
+      (set! (instr.next base) none)
+      (return base)))
+  none)
+
 ;; An operator of which an operand is a place. What is made of places
 ;; that are known as the module is built is known too.
 (func (at-op [op-word i32] [nodes (@ (@ node))] [count i32]) -> (@ node)
@@ -1831,6 +1887,7 @@
                                       (node.value to) at))
                       (let ([made (as-place to at)])
                         (when (lit? to) (set! (node.held made) (node.held a)))
+                        (when (= op-word w-+) (by-offset! made to from a 1))
                         made))]
                    [(and (= op-word w-+) (at-type? bt)
                          (or (moves? a) (= at (at-word bt))))
@@ -1843,6 +1900,7 @@
                                       (node.value to) bt))
                       (let ([made (as-place to bt)])
                         (when (lit? to) (set! (node.held made) (node.held b)))
+                        (by-offset! made to from b 0)
                         made))]
                    [(and (= op-word w--) (at-type? at) (= at bt))
                     (let ([size (step-of who at)]
@@ -2747,17 +2805,26 @@
         (when (and reported (= m none) (not (counts? (node.type at))))
           (note-place! (form-car args) none (reads-says op))))
       (when at
-        (set! at
-              (if (and m (memdef.gpu (sure m)) (at-type? (node.type (sure at))))
-                  ;; a place in a shader's memory, of what is read
-                  (let ([t (node.type (sure at))])
-                    (unless (reads? op t)
-                      (oops (string-of (str (instr-name op)) " takes "
-                                       (str (reads-says op))
-                                       ", and is given "
-                                       (str (type-name t)))))
-                    (node-of t-i32 (at-address (sure at) none (instr-name op))))
-                  (memory-at (sure at) op m))))
+        ;; of a buffer's thing by a count: the count's bytes, and the
+        ;; buffer's address in the offset
+        (let ([base (offset-base (sure at) m (instr.a i))]
+              [far (node.part-offset (sure at))])
+          (set! at
+                (if (and m (memdef.gpu (sure m))
+                         (at-type? (node.type (sure at))))
+                    ;; a place in a shader's memory, of what is read
+                    (let ([t (node.type (sure at))])
+                      (unless (reads? op t)
+                        (oops (string-of (str (instr-name op)) " takes "
+                                         (str (reads-says op))
+                                         ", and is given "
+                                         (str (type-name t)))))
+                      (node-of t-i32
+                               (at-address (sure at) none (instr-name op))))
+                    (memory-at (sure at) op m)))
+          (when-some (base base)
+            (set! (instr.a i) (+ (instr.a i) far))
+            (set! at (node-of t-i32 base)))))
       (let ([(first end) (ex-args-after (instr-name op) at
                                         (if at (form-cdr args) args)
                                         types count vars)])
@@ -2974,7 +3041,14 @@
 
 ;; (lanes v k ...) is a vector of the lanes of v that are numbered, in
 ;; that order: two, three or four of them, of a vector of floats or of
-;; whole numbers of 32 bits.
+;; whole numbers of 32 bits. Four are an i8x16.shuffle of v and itself,
+;; whose lanes are in the instruction: V8 makes it one instruction,
+;; where a swizzle by a vector written out is four in a loop, the vector
+;; being made again at each use. That is the same bytes where v is a
+;; variable or a number, and two more where v is kept in one. Fewer
+;; than four are a swizzle, whose lanes past them are 0; against a
+;; vector of zeros, a shuffle is four instructions too. A shader's code
+;; has the swizzle, which it reads as the lanes asked (shade.schwa).
 (func (ex-lanes-of [form (@? form)] [vars (@? binding)]) -> (@ node)
   (let ([n (- (form-length form) 2)]
         [bytes ((@ i32) (mem-alloc c-who 16))])
@@ -3004,6 +3078,20 @@
           (set! (word bytes i)
                 (+ (* (shl (i32 k) 2) #x01010101) #x03020100)))
         (set! rest (form-cdr rest)))
+      (when (and (= n 4) (= shading-now 0))
+        (let ([w (co v t "lanes")]
+              [mix (instr-new c-who op-i8x16.shuffle)])
+          (set! (instr.a mix) (i64.load ((@ i64) bytes)))
+          (set! (instr.b mix) (i64.load offset=8 ((@ i64) bytes)))
+          (if (simple? w)
+              (then (set! (instr.next w) (again w))
+                    (set! (instr.args mix) w))
+              (else
+               (let ([local (local-named! "lanes" t)])
+                 (set! (instr.args mix) (tee-of local w))
+                 (set! (instr.next (sure (instr.args mix)))
+                       (instr-with op-local.get (i64 local))))))
+          (return (node-of to mix))))
       (let ([which (instr-new c-who op-v128.const)])
         (set! (instr.a which) (i64.load ((@ i64) bytes)))
         (set! (instr.b which) (i64.load offset=8 ((@ i64) bytes)))

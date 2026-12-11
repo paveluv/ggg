@@ -537,7 +537,10 @@ none                                 ; no place
   another begins just after that one, and through a cast, a part of
   a record and `sure-is`: a field is read only where all of its bytes
   are in that buffer. A place that is worked out as the code runs is
-  not looked at.
+  not looked at; but one of a buffer's first place by a count below 0,
+  `(^ (+ words i))` where `i` is -1, is past what memory has and stops
+  the module, since the buffer's address is the load's offset
+  (section 11).
 - `(@ node)` inside `node` is of the layout being defined; and a
   field may be a place of a layout that its library defines further
   on, so two layouts can name each other. (A field of several of one
@@ -1050,50 +1053,56 @@ GPU. Each trick below says whether it was measured.
   `--liftoff-only` (`node tools/bench-sound.mjs`).
 
 Against C, by `./build bench` (`bench/README.md` has the table and the
-causes): of thirteen small programs, seven are within 6% of `gcc -O3`
-in V8, two faster, and four slower, by 1.23 to 2.15 times. What these
-found, each time in V8, the least of 21 runs:
+causes): of thirteen small programs, seven are within 7% of `gcc -O3`
+in V8, three faster, and three slower, by 1.15 to 1.93 times: a sieve,
+Fibonacci by calls, and smoothstep by `min` and `max`. What these
+found, each time in V8, the least of 15 or 21 runs:
 
 - **`min` and `max` of floats jump, and so does `select` of floats.**
   WebAssembly's `f32.min` and `f32.max` give NaN for a NaN and tell -0
   from +0, and V8 writes each as compares and three or four jumps;
   `select` of floats is a compare and one jump. Smoothstep of random
-  floats: 96.7 ms by `min` and `max`, 79.3 by `select` of a compare,
-  `(select 0.0 t (< t 0.0))`, which is gcc's time for C's `?:`.
+  floats: 90.8 ms by `min` and `max`, 75.0 by `select` of a compare,
+  `(select 0.0 t (< t 0.0))`, where gcc's for C's `?:` is 78.8.
   `abs` is a mask, with no jump.
 - **`f32x4.pmin` and `f32x4.pmax` where a NaN and -0 don't matter.**
   `min` and `max` of vectors are seven and eight instructions in V8;
   `pmin` and `pmax` are one each, and are what C's `?:` is: smoothstep
-  four at a time, 76.7 ms by `min` and `max`, 36.1 by these.
-- **A lane made four by `i8x16.shuffle`.** `(lanes v k k k k)` is an
-  `i8x16.swizzle` by a constant, which V8 builds again at every use,
-  in the loop: four instructions where a shuffle is one. Lane 2 of
-  `v` four times:
-  `(f32x4 (v128 (i8x16.shuffle 8 9 10 11 8 9 10 11 8 9 10 11 8 9 10 11
-  v v)))`, the lane's four bytes four times. 1024 products of 4x4
-  matrices: 15.9 ms by `lanes`, 9.36 by the shuffle (gcc's is 9.86).
-- **A `for` whose step is a variable asks the step's sign at every
-  turn**, to know which way it goes: write a `while` where the step is
-  known to be more than 0. A sieve's marking, 95.9 ms against 87.7.
+  four at a time, 76.5 ms by `min` and `max`, 36.2 by these.
+- **Four lanes of a vector are one instruction**: `(lanes v k k k k)`
+  is an `i8x16.shuffle` of `v` and itself, which V8 makes one
+  `vpshufd`. It was a swizzle by a constant until 2026-12-11, which V8
+  builds again at every use: 1024 products of 4x4 matrices, 15.9 ms
+  then and 9.23 now (gcc's is 9.86 to 10.6). Fewer lanes are still a
+  swizzle, the lanes past them 0: four instructions in a loop.
+- **A `for` whose step is a variable asks the step's sign once**, and
+  is a loop each way (since 2026-12-11; it asked at every turn, which
+  was 9% slower). A sieve's marking: 85.8 ms, and 88.2 by a `while`.
 - **Bytes sixteen at a time.** A sieve's count of the bytes that are
   0, by `(i32.popcnt (i8x16.bitmask (= (i8x16.load v) zero)))` for
-  sixteen: 87.7 ms against 45.0, which is gcc's, whose vectorizer does
+  sixteen: 85.8 ms against 44.4, which is gcc's, whose vectorizer does
   that of itself.
-- **Work out vectors of constants by hand.** `(- (f32x4 0.75) (f32x4
-  0.25))` is an `f32x4.sub` of two constants, and V8 does it at every
-  turn: 36.1 ms against 30.7 with `(f32x4 0.5)` written in its stead.
-  Numbers are folded; vectors aren't yet.
-- **On a core that another thread shares, walk rows by places.**
-  `(f32x4.load (+ ((@ f32x4) xs) j))` adds the buffer's address to the
-  count shifted at each load. Idle, a dot product four at a time is
-  gcc's time either way; with the core's other thread busy, it is 28.6
-  ms against gcc's 24.3, and 24.7 by `each` over the rows, a place
-  that steps.
+- **Work out by hand what is of the constants given to an inline
+  function.** It keeps a vector it is given in a variable, and what a
+  call leaves is not known as the module is built: `(- e1 e0)` in its
+  body, given `(f32x4 0.25)` and `(f32x4 0.75)`, is an `f32x4.sub` of
+  two variables, which V8 does at every turn. Smoothstep four at a
+  time by `pmin` and `pmax`: 36.1 ms against 30.7 with the width
+  `(f32x4 0.5)` given in its stead. An operator on two vectors that
+  are written out is not folded either; no code has one.
+- **On a core that another thread shares, an instruction counts.**
+  `(f32x4.load (+ ((@ f32x4) xs) j))` added the buffer's address to
+  the count shifted at each load, until the address went into the
+  offset (2026-12-11): with the core's other thread busy, a dot
+  product four at a time was 28.2 ms against gcc's 24.3, and is 24.9.
+  It is so where the buffer is named as it is used: of a `let` that
+  names the buffer's place first, the address is a variable, and added.
 
 ### On the CPU, by what the compiler writes (not measured)
 
 - **Constants are free.** Anything of numbers alone is folded (not of
-  vectors: above), and a known `if` leaves one branch: choose with
+  vectors, nor in an inline function of what it is given: above), and
+  a known `if` leaves one branch: choose with
   `(shared-memory?)`, `(type-is? ...)` and constants, not with a
   variable.
 - **`return_call`** for a loop written as a function: no stack, and
@@ -1115,6 +1124,15 @@ found, each time in V8, the least of 21 runs:
   (`tests/compile/fields.schwa`). Not in a shader's memory, nor where
   a `begin` or what an inline function gives stands between the two:
   no code has wanted those yet.
+- **A buffer's thing by a count is a load by the count's bytes**, with
+  the buffer's address in its offset: `(^ (+ words i))` is `(i32.load
+  offset=16 (shl i 2))`, and so is a field of it, `(shot.x (+ shots
+  i))`, and `(f32x4.load (+ ((@ f32x4) xs) j))`. One instruction and a
+  byte or three less, and two loads by one count share the shift. Of
+  the buffer's first place only, by `+` (`(+ (+ words 2) i)` adds as
+  written), not in another memory nor a shader's code
+  (`tests/compile/offsets.schwa`). Memory adds the offset without going
+  round 32 bits, so a count below 0 stops the module.
 - **Memory**: static first, then the frame's (a pointer's bump), then
   an arena, then the heap, which has one lock for all threads.
 - **A string costs its bytes and four**, and `data` its bytes: what is
@@ -1262,7 +1280,9 @@ out. What it took, and what that says to whoever writes a shader:
 - **Several forms where one value is wanted cost nothing**: a
   `begin`, a `let`, a function written out with no `return` in it are
   their code alone, in both languages (756 of the tree's 806 blocks).
-  A `for` or a `while` is one loop.
+  A `for` or a `while` is one loop; a `for` whose step is a variable
+  is two, one each way, its body written in each: give a long body
+  a step that is written out, or call a function from it.
 - **A loop that asks first is an `if` in a `loop`**: `(loop top (if
   test (then ... (br top))))`, as `while` and `for` are written. A
   block around the loop, left by `(br_if out (not test))`, is three

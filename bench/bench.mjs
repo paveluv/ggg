@@ -69,6 +69,7 @@ const WHY = [
   ['nbody-unrolled', 'nbody', 2000000, 200000, 'nbody, loops unrolled'],
   ['sieve-while', 'sieve', 8, 1, 'sieve, multiples by a while'],
   ['sieve-split', 'sieve', 8, 1, 'sieve-while, the count by sixteens'],
+  ['sieve-xor', 'sieve', 8, 1, 'sieve, a loop either way, by xor'],
   ['smooth-select', 'smooth_inline', 8000, 800, 'smooth-inline, select'],
   ['smooth4-pmin', 'smooth_inline', 8000, 800, 'smooth4, pmin and pmax'],
   ['smooth4-folded', 'smooth_inline', 8000, 800,
