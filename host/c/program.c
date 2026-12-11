@@ -20,20 +20,29 @@ static w2c_program program;
 static int given_count;
 static char** given;
 
-/* Where an address of the program's memory is in this one's. */
-static u8* address(u32 at) {
-  return w2c_program_memory(&program)->data + at;
+/* Check the complete range before accessing the program's memory. */
+static u8* address(u64 at, u64 bytes) {
+  wasm_rt_memory_t* memory = w2c_program_memory(&program);
+  if (!memory->data || at > memory->size || bytes > memory->size - at) {
+    wasm_rt_trap(WASM_RT_TRAP_OOB);
+  }
+  return memory->data + (size_t)at;
+}
+
+static const u8* string_bytes(u32 at, u32* length) {
+  memcpy(length, address(at, sizeof *length), sizeof *length);
+  return address((u64)at + sizeof *length, *length);
 }
 
 /* A string in the program's memory is its length, then its bytes. This
  * returns one as a C string, which the caller frees. */
 static char* string_at(u32 at) {
   u32 length;
-  char* s;
-  memcpy(&length, address(at), 4);
-  s = malloc((size_t)length + 1);
+  const u8* bytes = string_bytes(at, &length);
+  if ((u64)length + 1 > SIZE_MAX) wasm_rt_trap(WASM_RT_TRAP_OOB);
+  char* s = malloc((size_t)length + 1);
   if (!s) abort();
-  memcpy(s, address(at + 4), length);
+  memcpy(s, bytes, length);
   s[length] = 0;
   return s;
 }
@@ -43,8 +52,8 @@ static char* string_at(u32 at) {
 void w2c_host_log(struct w2c_host* host, u32 s) {
   u32 length;
   (void)host;
-  memcpy(&length, address(s), 4);
-  fwrite(address(s + 4), 1, length, stdout);
+  const u8* bytes = string_bytes(s, &length);
+  fwrite(bytes, 1, length, stdout);
   fputc('\n', stdout);
 }
 
@@ -70,7 +79,8 @@ u32 w2c_args_size(struct w2c_args* args, u32 i) {
 void w2c_args_read(struct w2c_args* args, u32 i, u32 at) {
   (void)args;
   if (i < (u32)given_count) {
-    memcpy(address(at), given[i], strlen(given[i]));
+    size_t length = strlen(given[i]);
+    memcpy(address(at, length), given[i], length);
   }
 }
 
@@ -89,25 +99,27 @@ u32 w2c_file_size(struct w2c_file* file, u32 path) {
 }
 
 u32 w2c_file_read(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
+  u8* to = address(at, bytes);
   char* name = string_at(path);
   FILE* f = fopen(name, "rb");
   u32 n;
   (void)file;
   free(name);
   if (!f) return (u32)-1;
-  n = (u32)fread(address(at), 1, bytes, f);
+  n = (u32)fread(to, 1, bytes, f);
   fclose(f);
   return n;
 }
 
 u32 w2c_file_write(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
+  const u8* from = address(at, bytes);
   char* name = string_at(path);
   FILE* f = fopen(name, "wb");
   size_t n;
   (void)file;
   free(name);
   if (!f) return (u32)-1;
-  n = fwrite(address(at), 1, bytes, f);
+  n = fwrite(from, 1, bytes, f);
   return (fclose(f) == 0 && n == bytes) ? 0 : (u32)-1;
 }
 

@@ -12,6 +12,7 @@
 // window's thread, as many as the time that has passed, and nobody
 // hears them, which is how a test has it.
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,13 +36,18 @@ static Uint64 turned;           // when frames were last made, muted
 // the sound side's own log
 static void logged(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
-  uint8_t *memory = host_memory(&side);
-  uint32_t at = (uint32_t)a[0].of.i32, length;
-  memcpy(&length, memory + at, 4);
-  printf("%.*s\n", (int)length, memory + at + 4);
+  uint32_t length;
+  const uint8_t *text = host_import_string((uint32_t)a[0].of.i32, &length);
+  if (text) printf("%.*s\n", length > INT_MAX ? INT_MAX : (int)length,
+                   (const char *)text);
 }
 
-static const Hosted HOSTS[] = { { "host", "log", logged } };
+static const Hosted HOSTS[] = { { "host", "log", logged, "i", "" } };
+
+static void stop(const char *name, const char *why) {
+  fprintf(stderr, "ggg: its sound: %s: %s\n", name, why);
+  stopped = true;
+}
 
 // Calls a function of the sound side's that takes two numbers, or one,
 // and gives an address. If it stops, by a trap or by what it throws,
@@ -51,6 +57,10 @@ static bool asked(const char *name, int32_t first, float second, int count,
   wasmtime_extern_t item;
   if (!wasmtime_instance_export_get(side.context, &side.instance, name,
                                     strlen(name), &item)) return false;
+  if (item.kind != WASMTIME_EXTERN_FUNC) {
+    stop(name, "the sound export is not a function");
+    return false;
+  }
   wasmtime_val_t args[2], result;
   args[0].kind = WASMTIME_I32;
   args[0].of.i32 = first;
@@ -60,6 +70,10 @@ static bool asked(const char *name, int32_t first, float second, int count,
   wasmtime_error_t *error = wasmtime_func_call(
     side.context, &item.of.func, args, count, &result, 1, &trap);
   if (!error && !trap) {
+    if (result.kind != WASMTIME_I32) {
+      stop(name, "the sound export did not return a memory address");
+      return false;
+    }
     *at = (uint32_t)result.of.i32;
     return true;
   }
@@ -68,6 +82,8 @@ static bool asked(const char *name, int32_t first, float second, int count,
   else wasmtime_error_message(error, &why);
   fprintf(stderr, "ggg: its sound: %.*s\n", (int)why.size, why.data);
   wasm_byte_vec_delete(&why);
+  if (trap) wasm_trap_delete(trap);
+  if (error) wasmtime_error_delete(error);
   stopped = true;
   return false;
 }
@@ -95,14 +111,22 @@ static void fill(int wanted) {
     uint32_t to = 0;
     if (!stopped && asked("sound-room", (int32_t)taken[k].size, 0, 1, &to)
         && to) {
-      memcpy(host_memory(&side) + to, taken[k].bytes, taken[k].size);
+      uint8_t *out = guest_span(host_memory(&side), to, taken[k].size);
+      if (out) memcpy(out, taken[k].bytes, taken[k].size);
+      else stop("sound-room", "the sound export returned an invalid memory range");
     }
     free(taken[k].bytes);
   }
   for (; wanted > 0 && !stopped; wanted -= BLOCK) {
     uint32_t at = 0;
     if (!asked("sound-fill", BLOCK, RATE, 2, &at)) return;
-    const float *samples = (const float *)(host_memory(&side) + at);
+    size_t size = BLOCK * 2 * sizeof(float);
+    const uint8_t *data = guest_span(host_memory(&side), at, size);
+    if (!data || at % _Alignof(float)) {
+      stop("sound-fill", "the sound export returned an invalid memory range");
+      return;
+    }
+    const float *samples = (const float *)data;
     float most = loudest;
     for (int k = 0; k < BLOCK * 2; k++) {
       float size = samples[k] < 0 ? -samples[k] : samples[k];
@@ -110,7 +134,7 @@ static void fill(int wanted) {
     }
     loudest = most;
     frames += BLOCK;
-    if (stream) SDL_PutAudioStreamData(stream, samples, BLOCK * 8);
+    if (stream) SDL_PutAudioStreamData(stream, samples, (int)size);
   }
 }
 
@@ -147,6 +171,7 @@ void sound_begin(wasmtime_module_t *of, bool mute) {
 void sound_say(const uint8_t *records, uint32_t bytes) {
   if (!module || stopped || !bytes) return;
   uint8_t *copy = malloc(bytes);
+  if (!copy) return;
   memcpy(copy, records, bytes);
   SDL_LockMutex(lock);
   if (nsaid < 256) {

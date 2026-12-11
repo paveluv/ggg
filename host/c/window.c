@@ -68,8 +68,83 @@ static App app;
 // the frame and glyphs of its own.
 static _Thread_local int side;
 
-static uint8_t *memory(void) {
-  return side ? session_memory() : host_memory(&app.made);
+typedef struct {
+  Made *made;
+  wasmtime_caller_t *caller;
+  const char *failure;
+} ImportCall;
+
+static _Thread_local ImportCall *active_import;
+
+uint8_t *guest_span(GuestMemory memory, uint64_t at, uint64_t bytes) {
+  if (!memory.data || at > memory.size || bytes > memory.size - at) {
+    return NULL;
+  }
+  return memory.data + (size_t)at;
+}
+
+int32_t *guest_word(GuestMemory memory, const uint8_t *digits, size_t length) {
+  if (!length || length > 10) return NULL;
+  uint64_t at = 0;
+  for (size_t k = 0; k < length; k++) {
+    if (digits[k] < '0' || digits[k] > '9') return NULL;
+    at = at * 10 + (digits[k] - '0');
+  }
+  if (at > UINT32_MAX || at % _Alignof(int32_t)) return NULL;
+  return (int32_t *)guest_span(memory, at, sizeof(int32_t));
+}
+
+static GuestMemory unshared_memory(wasmtime_context_t *context,
+                                   const wasmtime_memory_t *memory) {
+  return (GuestMemory){ wasmtime_memory_data(context, memory),
+                        wasmtime_memory_data_size(context, memory) };
+}
+
+static GuestMemory import_memory(void) {
+  Made *made = active_import->made;
+  if (!made) return session_memory();
+  // Instantiation can call imports before the instance's memory export
+  // has been recorded in Made. Ask the actual caller for that memory.
+  wasmtime_extern_t item;
+  if (active_import->caller &&
+      wasmtime_caller_export_get(active_import->caller, "memory", 6, &item)) {
+    if (item.kind == WASMTIME_EXTERN_MEMORY) {
+      return unshared_memory(made->context, &item.of.memory);
+    }
+#if defined(WASMTIME_FEATURE_THREADS) && !defined(WASMTIME_MODULE_WITHIN)
+    if (item.kind == WASMTIME_EXTERN_SHAREDMEMORY) {
+      GuestMemory memory = {
+        wasmtime_sharedmemory_data(item.of.sharedmemory),
+        wasmtime_sharedmemory_data_size(item.of.sharedmemory)
+      };
+      wasmtime_extern_delete(&item);
+      return memory;
+    }
+#endif
+  }
+  return host_memory(made);
+}
+
+static uint8_t *import_span(GuestMemory memory, uint64_t at, uint64_t bytes) {
+  uint8_t *data = guest_span(memory, at, bytes);
+  if (!data) host_import_fail("guest memory access out of bounds");
+  return data;
+}
+
+void host_import_fail(const char *reason) {
+  active_import->failure = reason;
+}
+
+uint8_t *host_import_span(uint64_t at, uint64_t bytes) {
+  return import_span(import_memory(), at, bytes);
+}
+
+const uint8_t *host_import_string(uint32_t at, uint32_t *length) {
+  GuestMemory memory = import_memory();
+  const uint8_t *header = import_span(memory, at, sizeof *length);
+  if (!header) return NULL;
+  memcpy(length, header, sizeof *length);
+  return import_span(memory, (uint64_t)at + sizeof *length, *length);
 }
 
 // An app that is interruptible runs in a thread of its own, where it
@@ -116,11 +191,19 @@ static const size_t THREAD_HOSTS_COUNT;
 // A string in the module's memory: its length, then its UTF-8. The
 // bytes are copied out, and are the caller's to free.
 static char *string(uint32_t at) {
-  uint8_t *m = memory();
   uint32_t length;
-  memcpy(&length, m + at, 4);
+  const uint8_t *bytes = host_import_string(at, &length);
+  if (!bytes) return NULL;
+  if ((uint64_t)length + 1 > SIZE_MAX) {
+    host_import_fail("guest string is too large");
+    return NULL;
+  }
   char *text = malloc((size_t)length + 1);
-  memcpy(text, m + at + 4, length);
+  if (!text) {
+    host_import_fail("could not allocate guest string");
+    return NULL;
+  }
+  memcpy(text, bytes, length);
   text[length] = 0;
   return text;
 }
@@ -151,10 +234,9 @@ static bool called(const char *name, int count, const double *numbers) {
   wasm_functype_t *type = wasmtime_func_type(app.context, &item.of.func);
   const wasm_valtype_vec_t *takes = wasm_functype_params(type);
   wasmtime_val_t args[8], results[4];
-  for (int k = 0; k < count && k < 8; k++) {
-    double number = numbers[k];
-    wasm_valkind_t kind = (size_t)k < takes->size
-      ? wasm_valtype_kind(takes->data[k]) : WASM_I32;
+  for (size_t k = 0; k < takes->size && k < 8; k++) {
+    double number = (int)k < count ? numbers[k] : 0;
+    wasm_valkind_t kind = wasm_valtype_kind(takes->data[k]);
     if (kind == WASM_F64) {
       args[k].kind = WASMTIME_F64;
       args[k].of.f64 = number;
@@ -248,10 +330,18 @@ static bool call(const char *name, int count, ...) {
 // Gives the app a text: writes it where the module has room for it.
 static bool give(const char *text, size_t length) {
   if (app.stopped[0] || !app.store) return false;
+  if (length > INT32_MAX) {
+    stop("it was given too much text");
+    return false;
+  }
   if (apart && SDL_GetCurrentThreadID() != apart_id) {
     // it goes with the call that is sent next
     free(giving);
     giving = malloc(length + 1);
+    if (!giving) {
+      stop("could not copy text for it");
+      return false;
+    }
     memcpy(giving, text, length);
     giving_length = length;
     return true;
@@ -260,18 +350,27 @@ static bool give(const char *text, size_t length) {
   if (!wasmtime_instance_export_get(app.context, &app.instance, "room", 4,
                                     &item)
       || item.kind != WASMTIME_EXTERN_FUNC) return false;
-  wasmtime_val_t arg, result;
+  wasmtime_val_t arg, result = { .kind = UINT8_MAX };
   arg.kind = WASMTIME_I32;
   arg.of.i32 = (int32_t)length;
   wasm_trap_t *trap = NULL;
   wasmtime_error_t *error = wasmtime_func_call(
     app.context, &item.of.func, &arg, 1, &result, 1, &trap);
   if (error || trap) {
+    if (error) wasmtime_error_delete(error);
+    if (trap) wasm_trap_delete(trap);
     stop("it had no room for a text");
     return false;
   }
   // the room first: the module's memory may grow to give it
-  memcpy(memory() + (uint32_t)result.of.i32, text, length);
+  uint8_t *to = result.kind == WASMTIME_I32
+    ? guest_span(host_memory(&app.made), (uint32_t)result.of.i32, length)
+    : NULL;
+  if (!to) {
+    stop("it gave an invalid range for text");
+    return false;
+  }
+  memcpy(to, text, length);
   return true;
 }
 
@@ -287,6 +386,7 @@ static bool give(const char *text, size_t length) {
 static void host_log(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
   char *text = string(U(0));
+  if (!text) return;
   printf("%s\n", text);
   fflush(stdout);
   free(text);
@@ -315,6 +415,7 @@ static int nbefore;
 static void host_open(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
   char *name = string(U(0));
+  if (!name) return;
   snprintf(next, sizeof next, "%s", name);
   if (nbefore < 32) snprintf(before[nbefore++], 200, "%s", app.name);
   free(name);
@@ -336,18 +437,21 @@ static void gpu_shading_(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // session's is kept until then.
 static void gpu_submit_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
-  uint8_t *m = memory();
+  GuestMemory memory = import_memory();
+  const uint8_t *records = import_span(memory, U(1), (uint64_t)U(2) * RECORD_BYTES);
+  const uint8_t *extras = import_span(memory, U(3), (uint64_t)U(4) * 4);
+  if (!records || !extras) return;
   if (side) {
-    session_fresh(U(0), m + U(1), U(2), m + U(3), U(4));
+    session_fresh(U(0), records, U(2), extras, U(4));
     return;
   }
   Sheet sheets[2];
   memset(sheets, 0, sizeof sheets);
   sheets[0].of = gpu_layer("app");
   sheets[0].shader = U(0);
-  sheets[0].records = m + U(1);
+  sheets[0].records = records;
   sheets[0].count = U(2);
-  sheets[0].extras = m + U(3);
+  sheets[0].extras = extras;
   sheets[0].words = U(4);
   sheets[0].fresh = true;
   sheets[0].coverage = font_drawn(0, &sheets[0].from, &sheets[0].rows);
@@ -402,15 +506,22 @@ static const char *filed(const char *path) {
 }
 
 OWN(gpu_buffer_, GIVES_I32(own_buffer(APP, U(0))))
-OWN(gpu_write_, own_write(APP, U(0), U(1), memory() + U(2), U(3)))
+static void gpu_write_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  const uint8_t *words = host_import_span(U(2), (uint64_t)U(3) * 4);
+  if (words) own_write(APP, U(0), U(1), words, U(3));
+}
 OWN(gpu_read_, own_read(APP, U(0), U(1), U(2)))
 OWN(gpu_read_texture, own_read_texture(APP, U(0), U(1), U(2)))
 OWN(gpu_free_, own_free(APP, U(0)))
 OWN(gpu_time, own_time(APP, U(0)))
 OWN(gpu_mips, own_mips(APP, U(0)))
 OWN(gpu_keep, own_keep(APP, U(0), I(1), I(2)))
-OWN(gpu_paint, own_paint(APP, U(0), U(1), U(2), memory() + U(3), U(4), U(5),
-                         U(6)))
+static void gpu_paint(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  const uint8_t *bytes = host_import_span(U(3), U(4));
+  if (bytes) own_paint(APP, U(0), U(1), U(2), bytes, U(4), U(5), U(6));
+}
 OWN(gpu_pass, own_pass(APP, U(0), U(1), U(2), U(3), I(4)))
 OWN(gpu_pass_also, own_pass_also(APP, U(0), U(1), U(2)))
 OWN(gpu_pass_resolve, own_pass_resolve(APP, U(0)))
@@ -419,18 +530,21 @@ OWN(gpu_pass_end, own_pass_end(APP))
 static void gpu_bind_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
   char *name = string(U(0));
+  if (!name) return;
   own_bind(APP, name, U(1));
   free(name);
 }
 
 static void gpu_texture(const wasmtime_val_t *a, wasmtime_val_t *r) {
   char *kind = string(U(0));
+  if (!kind) return;
   GIVES_I32(own_texture(APP, kind, U(1), U(2), U(3), U(4), U(5), I(6) != 0));
   free(kind);
 }
 
 static void gpu_image(const wasmtime_val_t *a, wasmtime_val_t *r) {
   char *path = string(U(0));
+  if (!path) return;
   GIVES_I32(own_image(APP, filed(path)));
   free(path);
 }
@@ -479,10 +593,13 @@ SAYS(gpu_pass_constant, own_pass_said, (d.what = CONSTANT, d.number = U(0)))
 
 static void font_load_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
-  char *family = string(U(0));
   float table[2 + 7 * 95];
+  uint8_t *to = host_import_span(U(3), sizeof table);
+  if (!to) return;
+  char *family = string(U(0));
+  if (!family) return;
   font_load(side, family, F(1), I(2), table);
-  memcpy(memory() + U(3), table, sizeof table);
+  memcpy(to, table, sizeof table);
   free(family);
 }
 
@@ -495,6 +612,7 @@ static void font_reset_(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // libraries: its size, or -1 if there is none; and its bytes.
 static void file_size(const wasmtime_val_t *a, wasmtime_val_t *r) {
   char *path = string(U(0));
+  if (!path) return;
   FILE *file = fopen(filed(path), "rb");
   long size = -1;
   if (file && !fseek(file, 0, SEEK_END)) size = ftell(file);
@@ -504,11 +622,14 @@ static void file_size(const wasmtime_val_t *a, wasmtime_val_t *r) {
 }
 
 static void file_read(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  uint8_t *to = host_import_span(U(1), U(2));
+  if (!to) return;
   char *path = string(U(0));
+  if (!path) return;
   FILE *file = fopen(filed(path), "rb");
   long got = -1;
   if (file) {
-    got = (long)fread(memory() + U(1), 1, U(2), file);
+    got = (long)fread(to, 1, U(2), file);
     fclose(file);
   }
   free(path);
@@ -522,6 +643,7 @@ static double app_scale = 1;    // the screen's pixels to one of the app's
 static void session_do_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
   char *answer = string(U(0));
+  if (!answer) return;
   session_do(answer);
   free(answer);
 }
@@ -548,8 +670,10 @@ static void session_point_(const wasmtime_val_t *a, wasmtime_val_t *r) {
 
 static void clip_offer(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
+  char *text = string(U(0));
+  if (!text) return;
   free(app.offered);
-  app.offered = string(U(0));
+  app.offered = text;
 }
 
 // ---- threads (ggg/thread.schwa)
@@ -647,61 +771,62 @@ static void thread_cores(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // what is to be heard goes to the module's sound side (sound.c)
 static void sound_send(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
-  sound_say(memory() + U(0), U(1));
+  const uint8_t *records = host_import_span(U(0), U(1));
+  if (records) sound_say(records, U(1));
 }
 
 static const Hosted HOSTS[] = {
-  { "host", "log", host_log },
-  { "host", "now", host_now },
-  { "host", "attention", host_attention },
-  { "host", "pointer", host_pointer },
-  { "host", "open", host_open },
-  { "gpu", "shading", gpu_shading_ },
-  { "gpu", "submit", gpu_submit_ },
-  { "gpu", "most-words", gpu_most },
-  { "gpu", "took", gpu_took_ },
-  { "gpu", "frame", gpu_frame_ },
-  { "gpu", "frame-keep", gpu_keep },
-  { "gpu", "buffer", gpu_buffer_ },
-  { "gpu", "write", gpu_write_ },
-  { "gpu", "read", gpu_read_ },
-  { "gpu", "read-texture", gpu_read_texture },
-  { "gpu", "free", gpu_free_ },
-  { "gpu", "bind", gpu_bind_ },
-  { "gpu", "time", gpu_time },
-  { "gpu", "compute", gpu_compute },
-  { "gpu", "compute-deep", gpu_compute_deep },
-  { "gpu", "compute-by", gpu_compute_by },
-  { "gpu", "draw", gpu_draw },
-  { "gpu", "draw-by", gpu_draw_by },
-  { "gpu", "draw-from", gpu_draw_from },
-  { "gpu", "texture", gpu_texture },
-  { "gpu", "paint", gpu_paint },
-  { "gpu", "mips", gpu_mips },
-  { "gpu", "image", gpu_image },
-  { "gpu", "pass", gpu_pass },
-  { "gpu", "pass-also", gpu_pass_also },
-  { "gpu", "pass-resolve", gpu_pass_resolve },
-  { "gpu", "pass-draw", gpu_pass_draw },
-  { "gpu", "pass-draw-by", gpu_pass_draw_by },
-  { "gpu", "pass-draw-from", gpu_pass_draw_from },
-  { "gpu", "pass-view", gpu_pass_view },
-  { "gpu", "pass-clip", gpu_pass_clip },
-  { "gpu", "pass-stencil", gpu_pass_stencil },
-  { "gpu", "pass-constant", gpu_pass_constant },
-  { "gpu", "pass-end", gpu_pass_end },
-  { "font", "load", font_load_ },
-  { "font", "reset", font_reset_ },
-  { "clip", "offer", clip_offer },
-  { "sound", "send", sound_send },
-  { "thread", "start", thread_start },
-  { "thread", "cores", thread_cores },
-  { "file", "size", file_size },
-  { "file", "read", file_read },
-  { "session", "do", session_do_ },
-  { "session", "stop", session_stop_ },
-  { "session", "pane", session_pane_ },
-  { "session", "point", session_point_ },
+  { "host", "log", host_log, "i", "" },
+  { "host", "now", host_now, "", "F" },
+  { "host", "attention", host_attention, "i", "i" },
+  { "host", "pointer", host_pointer, "i", "" },
+  { "host", "open", host_open, "i", "" },
+  { "gpu", "shading", gpu_shading_, "", "i" },
+  { "gpu", "submit", gpu_submit_, "iiiiii", "" },
+  { "gpu", "most-words", gpu_most, "", "i" },
+  { "gpu", "took", gpu_took_, "", "f" },
+  { "gpu", "frame", gpu_frame_, "ii", "" },
+  { "gpu", "frame-keep", gpu_keep, "iii", "" },
+  { "gpu", "buffer", gpu_buffer_, "i", "i" },
+  { "gpu", "write", gpu_write_, "iiii", "" },
+  { "gpu", "read", gpu_read_, "iii", "" },
+  { "gpu", "read-texture", gpu_read_texture, "iii", "" },
+  { "gpu", "free", gpu_free_, "i", "" },
+  { "gpu", "bind", gpu_bind_, "ii", "" },
+  { "gpu", "time", gpu_time, "i", "" },
+  { "gpu", "compute", gpu_compute, "iiiffff", "" },
+  { "gpu", "compute-deep", gpu_compute_deep, "iiiiffff", "" },
+  { "gpu", "compute-by", gpu_compute_by, "iiiffff", "" },
+  { "gpu", "draw", gpu_draw, "iii", "" },
+  { "gpu", "draw-by", gpu_draw_by, "iiiiii", "" },
+  { "gpu", "draw-from", gpu_draw_from, "iiiii", "" },
+  { "gpu", "texture", gpu_texture, "iiiiiii", "i" },
+  { "gpu", "paint", gpu_paint, "iiiiiii", "" },
+  { "gpu", "mips", gpu_mips, "i", "" },
+  { "gpu", "image", gpu_image, "i", "i" },
+  { "gpu", "pass", gpu_pass, "iiiii", "" },
+  { "gpu", "pass-also", gpu_pass_also, "iii", "" },
+  { "gpu", "pass-resolve", gpu_pass_resolve, "i", "" },
+  { "gpu", "pass-draw", gpu_pass_draw, "ii", "" },
+  { "gpu", "pass-draw-by", gpu_pass_draw_by, "iiiii", "" },
+  { "gpu", "pass-draw-from", gpu_pass_draw_from, "iiii", "" },
+  { "gpu", "pass-view", gpu_pass_view, "ffff", "" },
+  { "gpu", "pass-clip", gpu_pass_clip, "iiii", "" },
+  { "gpu", "pass-stencil", gpu_pass_stencil, "i", "" },
+  { "gpu", "pass-constant", gpu_pass_constant, "i", "" },
+  { "gpu", "pass-end", gpu_pass_end, "", "" },
+  { "font", "load", font_load_, "ifii", "" },
+  { "font", "reset", font_reset_, "", "" },
+  { "clip", "offer", clip_offer, "i", "" },
+  { "sound", "send", sound_send, "ii", "" },
+  { "thread", "start", thread_start, "ii", "" },
+  { "thread", "cores", thread_cores, "", "i" },
+  { "file", "size", file_size, "i", "i" },
+  { "file", "read", file_read, "iii", "i" },
+  { "session", "do", session_do_, "i", "" },
+  { "session", "stop", session_stop_, "", "" },
+  { "session", "pane", session_pane_, "ffffF", "" },
+  { "session", "point", session_point_, "iffi", "" },
 };
 static const size_t HOSTS_COUNT = sizeof HOSTS / sizeof HOSTS[0];
 
@@ -718,11 +843,11 @@ void host_ran(void) {
 
 #ifdef WASMTIME_FEATURE_THREADS
 static const Hosted THREAD_HOSTED[] = {
-  { "host", "log", host_log },
-  { "host", "now", host_now },
-  { "host", "attention", host_attention },
-  { "thread", "start", thread_start },
-  { "thread", "cores", thread_cores },
+  { "host", "log", host_log, "i", "" },
+  { "host", "now", host_now, "", "F" },
+  { "host", "attention", host_attention, "i", "i" },
+  { "thread", "start", thread_start, "ii", "" },
+  { "thread", "cores", thread_cores, "", "i" },
 };
 static const Hosted *const THREAD_HOSTS = THREAD_HOSTED;
 static const size_t THREAD_HOSTS_COUNT =
@@ -734,6 +859,7 @@ static const size_t THREAD_HOSTS_COUNT =
 // are 0 unless the host's own says.
 typedef struct {
   Host *does;
+  Made *made;
   int side;                     // whose code imports it: 0, or 1
   wasm_valkind_t kinds[4];
 } Import;
@@ -748,7 +874,7 @@ static uint64_t own_sum, own_count;     // the module's own, all told, and
 static wasm_trap_t *imported(void *env, wasmtime_caller_t *caller,
                              const wasmtime_val_t *args, size_t nargs,
                              wasmtime_val_t *results, size_t nresults) {
-  (void)caller; (void)nargs;
+  (void)nargs;
   Import *import = env;
   for (size_t k = 0; k < nresults && k < 4; k++) {
     memset(&results[k], 0, sizeof results[k]);
@@ -759,13 +885,18 @@ static wasm_trap_t *imported(void *env, wasmtime_caller_t *caller,
   // the host's function reads the memory of whoever calls it, and draws
   // in its layer; how long it is at it is no time of the module's own
   int whose = side;
+  ImportCall call = { .made = import->made, .caller = caller };
+  ImportCall *previous = active_import;
   side = import->side;
+  active_import = &call;
   uint64_t began = SDL_GetTicksNS();
   if (import->does) import->does(args, results);
   hosting += SDL_GetTicksNS() - began;
+  active_import = previous;
   side = whose;
   // what the module asked of the GPU that can't be done stops it
-  const char *failed = gpu_failed();
+  const char *gpu = gpu_failed();
+  const char *failed = call.failure ? call.failure : gpu;
   return failed ? wasmtime_trap_new(failed, strlen(failed)) : NULL;
 }
 
@@ -782,44 +913,85 @@ static void complain(const char *name, wasmtime_error_t *error,
   if (error) wasmtime_error_delete(error);
 }
 
-// Makes the function that stands behind what a module imports by a
-// group and a name: the first table's of that name, if it has one, or
-// the host's own, or one that does nothing and returns 0. `whose` is
-// the side that the module is of.
-void host_function(wasmtime_context_t *context, const wasm_functype_t *does,
+static const Hosted *find_host(const Hosted *hosts, size_t count,
+                               const wasm_name_t *group,
+                               const wasm_name_t *what) {
+  for (size_t k = 0; k < count; k++) {
+    const Hosted *host = &hosts[k];
+    if (strlen(host->group) == group->size
+        && memcmp(host->group, group->data, group->size) == 0
+        && strlen(host->name) == what->size
+        && memcmp(host->name, what->data, what->size) == 0) return host;
+  }
+  return NULL;
+}
+
+static char kind_letter(wasm_valkind_t kind) {
+  switch (kind) {
+    case WASM_I32: return 'i';
+    case WASM_I64: return 'I';
+    case WASM_F32: return 'f';
+    case WASM_F64: return 'F';
+    default: return 0;
+  }
+}
+
+static bool same_kinds(const wasm_valtype_vec_t *types, const char *letters) {
+  if (types->size != strlen(letters)) return false;
+  for (size_t k = 0; k < types->size; k++) {
+    if (kind_letter(wasm_valtype_kind(types->data[k])) != letters[k])
+      return false;
+  }
+  return true;
+}
+
+// Validate the import's declaration before binding a C callback, whose
+// arguments and results follow the host's signature.
+static bool bind_host(wasmtime_context_t *context, const wasm_functype_t *type,
+                      const Hosted *host, int whose, Made *made,
+                      wasmtime_func_t *function) {
+  const wasm_valtype_vec_t *gives = wasm_functype_results(type);
+  if (host && (!same_kinds(wasm_functype_params(type), host->takes)
+               || !same_kinds(gives, host->gives))) return false;
+  Import binding = { .does = host ? host->does : NULL, .side = whose,
+                     .made = made };
+  if (gives->size > sizeof binding.kinds / sizeof binding.kinds[0])
+    return false;
+  for (size_t k = 0; k < gives->size; k++) {
+    binding.kinds[k] = wasm_valtype_kind(gives->data[k]);
+    if (!kind_letter(binding.kinds[k])) return false;
+  }
+  Import *import = malloc(sizeof *import);
+  if (!import) return false;
+  *import = binding;
+  wasmtime_func_new(context, type, imported, import, free, function);
+  return true;
+}
+
+// Session-specific functions take precedence over the app's functions.
+// A name absent from both tables is bound to a stub.
+bool host_function(wasmtime_context_t *context, const wasm_functype_t *does,
                    const wasm_name_t *group, const wasm_name_t *what,
                    int whose, const Hosted *first, size_t nfirst,
                    wasmtime_func_t *made) {
-  Import *import = calloc(1, sizeof *import);
-  import->side = whose;
-  const wasm_valtype_vec_t *gives = wasm_functype_results(does);
-  for (size_t g = 0; g < gives->size && g < 4; g++) {
-    import->kinds[g] = wasm_valtype_kind(gives->data[g]);
-  }
-  for (int table = 0; table < 2 && !import->does; table++) {
-    const Hosted *hosts = table ? HOSTS : first;
-    size_t count = table ? HOSTS_COUNT : nfirst;
-    for (size_t h = 0; h < count; h++) {
-      if (strlen(hosts[h].group) == group->size
-          && !memcmp(hosts[h].group, group->data, group->size)
-          && strlen(hosts[h].name) == what->size
-          && !memcmp(hosts[h].name, what->data, what->size)) {
-        import->does = hosts[h].does;
-      }
-    }
-  }
-  wasmtime_func_new(context, does, imported, import, free, made);
+  const Hosted *host = find_host(first, nfirst, group, what);
+  if (!host) host = find_host(HOSTS, HOSTS_COUNT, group, what);
+  return bind_host(context, does, host, whose, NULL, made);
 }
 
 wasm_engine_t *host_engine(void) {
   return engine;
 }
 
-uint8_t *host_memory(Made *made) {
+GuestMemory host_memory(Made *made) {
 #ifdef WASMTIME_FEATURE_THREADS
-  if (made->shared) return wasmtime_sharedmemory_data(made->shared);
+  if (made->shared) {
+    return (GuestMemory){ wasmtime_sharedmemory_data(made->shared),
+                          wasmtime_sharedmemory_data_size(made->shared) };
+  }
 #endif
-  return wasmtime_memory_data(made->context, &made->memory);
+  if (made->has_memory) return unshared_memory(made->context, &made->memory);
+  return (GuestMemory){ 0 };
 }
 
 // Makes an instance of a module, in a store of its own, with the
@@ -837,7 +1009,8 @@ bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
   wasmtime_module_imports(module, &wanted);
   wasmtime_extern_t *given = calloc(wanted.size + 1, sizeof *given);
   wasmtime_error_t *error = NULL;
-  for (size_t k = 0; k < wanted.size && !error; k++) {
+  bool ok = true;
+  for (size_t k = 0; k < wanted.size && ok && !error; k++) {
     const wasm_name_t *group = wasm_importtype_module(wanted.data[k]);
     const wasm_name_t *what = wasm_importtype_name(wanted.data[k]);
     const wasm_externtype_t *type = wasm_importtype_type(wanted.data[k]);
@@ -856,10 +1029,11 @@ bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
         (void)shared;
         fprintf(stderr, "ggg: %s can't run here: its threads share its "
                 "memory, and this program's engine has no threads\n", name);
-        return false;
+        ok = false;
 #endif
       } else {
         error = wasmtime_memory_new(made->context, of, &made->memory);
+        made->has_memory = !error;
         given[k].kind = WASMTIME_EXTERN_MEMORY;
         given[k].of.memory = made->memory;
       }
@@ -869,44 +1043,45 @@ bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
       fprintf(stderr, "ggg: %s can't run here: it imports %.*s.%.*s, which "
               "this host has none of\n", name, (int)group->size, group->data,
               (int)what->size, what->data);
-      return false;
+      ok = false;
+      break;
     }
     const wasm_functype_t *does = wasm_externtype_as_functype_const(type);
     // of the table that was given, and of no other: a thread has less
     // than its app has
-    Import *import = calloc(1, sizeof *import);
-    const wasm_valtype_vec_t *gives = wasm_functype_results(does);
-    for (size_t g = 0; g < gives->size && g < 4; g++) {
-      import->kinds[g] = wasm_valtype_kind(gives->data[g]);
-    }
-    for (size_t h = 0; h < nhosts; h++) {
-      if (strlen(hosts[h].group) == group->size
-          && !memcmp(hosts[h].group, group->data, group->size)
-          && strlen(hosts[h].name) == what->size
-          && !memcmp(hosts[h].name, what->data, what->size)) {
-        import->does = hosts[h].does;
-      }
-    }
+    const Hosted *host = find_host(hosts, nhosts, group, what);
     given[k].kind = WASMTIME_EXTERN_FUNC;
-    wasmtime_func_new(made->context, does, imported, import, free,
-                      &given[k].of.func);
+    ok = bind_host(made->context, does, host, 0, made, &given[k].of.func);
+    if (!ok) {
+      fprintf(stderr, "ggg: %s can't run here: import %.*s.%.*s has an "
+              "incompatible signature\n", name, (int)group->size, group->data,
+              (int)what->size, what->data);
+    }
   }
   wasm_trap_t *trap = NULL;
-  if (!error) {
+  if (ok && !error) {
     error = wasmtime_instance_new(made->context, module, given, wanted.size,
                                   &made->instance, &trap);
   }
   wasm_importtype_vec_delete(&wanted);
   free(given);
-  if (error || trap) {
-    complain(name, error, trap);
+  if (!ok || error || trap) {
+    if (error || trap) complain(name, error, trap);
+#if defined(WASMTIME_FEATURE_THREADS) && !defined(WASMTIME_MODULE_WITHIN)
+    if (made->shared) wasmtime_sharedmemory_delete(made->shared);
+#endif
+    wasmtime_store_delete(made->store);
+    memset(made, 0, sizeof *made);
     return false;
   }
   if (!made->shared) {
     wasmtime_extern_t item;
     if (wasmtime_instance_export_get(made->context, &made->instance,
                                      "memory", 6, &item)
-        && item.kind == WASMTIME_EXTERN_MEMORY) made->memory = item.of.memory;
+        && item.kind == WASMTIME_EXTERN_MEMORY) {
+      made->memory = item.of.memory;
+      made->has_memory = true;
+    }
   }
   return true;
 }

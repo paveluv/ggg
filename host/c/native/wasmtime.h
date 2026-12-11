@@ -211,18 +211,24 @@ wasmtime_error_t *wasmtime_func_call(wasmtime_context_t *context,
                                      const wasmtime_val_t *args, size_t nargs,
                                      wasmtime_val_t *results, size_t nresults,
                                      wasm_trap_t **trap);
+bool wasmtime_caller_export_get(wasmtime_caller_t *caller,
+                                const char *name, size_t length,
+                                wasmtime_extern_t *item);
 
 wasmtime_error_t *wasmtime_memory_new(wasmtime_context_t *context,
                                       const wasm_memorytype_t *of,
                                       wasmtime_memory_t *made);
 uint8_t *wasmtime_memory_data(const wasmtime_context_t *context,
                               const wasmtime_memory_t *memory);
+size_t wasmtime_memory_data_size(const wasmtime_context_t *context,
+                                 const wasmtime_memory_t *memory);
 wasmtime_error_t *wasmtime_sharedmemory_new(const wasm_engine_t *engine,
                                             const wasm_memorytype_t *of,
                                             wasmtime_sharedmemory_t **made);
 wasmtime_sharedmemory_t *
 wasmtime_sharedmemory_clone(const wasmtime_sharedmemory_t *of);
 uint8_t *wasmtime_sharedmemory_data(const wasmtime_sharedmemory_t *of);
+size_t wasmtime_sharedmemory_data_size(const wasmtime_sharedmemory_t *of);
 
 wasmtime_error_t *wasmtime_instance_new(wasmtime_context_t *context,
                                         const wasmtime_module_t *module,

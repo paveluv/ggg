@@ -18,7 +18,12 @@
 // A function of the host's that a module imports, by its group and its
 // name: it is given what the module passed, and says what it returns.
 typedef void Host(const wasmtime_val_t *a, wasmtime_val_t *r);
-typedef struct { const char *group, *name; Host *does; } Hosted;
+typedef struct {
+  const char *group, *name;
+  Host *does;
+  // One letter per parameter or result: i (i32), I (i64), f (f32), F (f64).
+  const char *takes, *gives;
+} Hosted;
 
 // The engine may be one that only runs what was compiled ahead of time:
 // wasmtime built with no compiler in it, a twenty-fifth of the size,
@@ -38,17 +43,29 @@ typedef struct {
   wasmtime_context_t *context;
   wasmtime_instance_t instance;
   wasmtime_memory_t memory;
+  bool has_memory;
   Shared *shared;
 } Made;
+
+typedef struct {
+  uint8_t *data;
+  size_t size;
+} GuestMemory;
 
 // window.c
 bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
                Shared *shared, Made *made, const char *name);
-uint8_t *host_memory(Made *made);
+GuestMemory host_memory(Made *made);
+uint8_t *guest_span(GuestMemory memory, uint64_t at, uint64_t bytes);
+int32_t *guest_word(GuestMemory memory, const uint8_t *digits, size_t length);
+// These mark the current import as trapped if the guest range is invalid.
+uint8_t *host_import_span(uint64_t at, uint64_t bytes);
+const uint8_t *host_import_string(uint32_t at, uint32_t *length);
+void host_import_fail(const char *reason);
 wasm_engine_t *host_engine(void);
 const uint8_t *host_section(const uint8_t *bytes, size_t size,
                             const char *name, size_t *length);
-void host_function(wasmtime_context_t *context, const wasm_functype_t *does,
+bool host_function(wasmtime_context_t *context, const wasm_functype_t *does,
                    const wasm_name_t *group, const wasm_name_t *what,
                    int whose, const Hosted *first, size_t nfirst,
                    wasmtime_func_t *made);

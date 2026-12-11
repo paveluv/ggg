@@ -124,7 +124,7 @@ void own_compute(Layer *of, uint32_t by, uint32_t across, uint32_t down,
 #ifdef WASMTIME_FEATURE_COMPILER
 void session_begin(wasmtime_context_t *in);
 void session_left(void);
-uint8_t *session_memory(void);
+GuestMemory session_memory(void);
 int32_t *session_word(void);
 void session_turn(void);
 void session_do(const char *answer);
@@ -139,7 +139,7 @@ bool session_sheet(Sheet *sheet);
 #else
 static inline void session_begin(wasmtime_context_t *in) { (void)in; }
 static inline void session_left(void) {}
-static inline uint8_t *session_memory(void) { return NULL; }
+static inline GuestMemory session_memory(void) { return (GuestMemory){ 0 }; }
 static inline int32_t *session_word(void) { return NULL; }
 static inline void session_turn(void) {}
 static inline void session_do(const char *answer) { (void)answer; }

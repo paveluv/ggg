@@ -78,9 +78,19 @@ static struct {
   uint8_t *records, *extras;
 } fresh;
 
-uint8_t *session_memory(void) {
-  return shared ? wasmtime_sharedmemory_data(shared)
-    : wasmtime_memory_data(context, &memory);
+GuestMemory session_memory(void) {
+  if (!has_memory) return (GuestMemory){ 0 };
+  if (shared) return (GuestMemory){ wasmtime_sharedmemory_data(shared),
+                                    wasmtime_sharedmemory_data_size(shared) };
+  return (GuestMemory){ wasmtime_memory_data(context, &memory),
+                        wasmtime_memory_data_size(context, &memory) };
+}
+
+static void forget_memory(void) {
+  if (shared) wasmtime_sharedmemory_delete(shared);
+  shared = NULL;
+  word = NULL;
+  has_memory = false;
 }
 
 // The word that the window's thread raises to stop what runs, or NULL.
@@ -102,10 +112,22 @@ static Kept *found(const char *library, size_t llen, const char *name,
 
 static void logged(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
-  uint8_t *m = session_memory();
-  uint32_t at = (uint32_t)a[0].of.i32, length;
-  memcpy(&length, m + at, 4);
-  host_said(LOGGED, (const char *)m + at + 4, length);
+  uint32_t length;
+  const uint8_t *text = host_import_string((uint32_t)a[0].of.i32, &length);
+  if (!text) return;
+  if (length > INT32_MAX) {
+    host_import_fail("session log is too long");
+    return;
+  }
+  // Sending a line can call guest exports and move unshared memory.
+  char *copy = malloc(length ? length : 1);
+  if (!copy) {
+    host_import_fail("could not allocate session log");
+    return;
+  }
+  memcpy(copy, text, length);
+  host_said(LOGGED, copy, length);
+  free(copy);
 }
 
 // What the session's code asks when its word was raised: whether to
@@ -121,8 +143,8 @@ static void attention(const wasmtime_val_t *a, wasmtime_val_t *r) {
 }
 
 static const Hosted OWN[] = {
-  { "host", "log", logged },
-  { "host", "attention", attention },
+  { "host", "log", logged, "i", "" },
+  { "host", "attention", attention, "i", "i" },
 };
 
 // ---- pieces
@@ -169,39 +191,69 @@ static bool make(const char *library, const char *hex, char *why,
   }
   size_t length = 0;
   const uint8_t *mark = host_section(bytes, size, "interruptible", &length);
-  char marked[24] = "";
-  if (mark) snprintf(marked, sizeof marked, "%.*s", (int)length, mark);
-  size_t sized = 0;
-  const uint8_t *pages = host_section(bytes, size, "memory", &sized);
-  char paged[48] = "256";
-  if (pages) snprintf(paged, sizeof paged, "%.*s", (int)sized, pages);
-  free(bytes);
-  if (!has_memory) {
+  bool marked = mark != NULL;
+  bool first_piece = !has_memory;
+  if (first_piece) {
     // the first piece says what memory the session is to have, if it
     // is one that threads share
+    size_t sized = 0;
+    const uint8_t *pages = host_section(bytes, size, "memory", &sized);
     unsigned long first = 256, most = 0;
-    int said = sscanf(paged, "%lu %lu", &first, &most);
+    bool shared_memory = false;
+    if (pages) {
+      char paged[48];
+      bool valid = sized && sized < sizeof paged && !memchr(pages, 0, sized);
+      if (valid) {
+        memcpy(paged, pages, sized);
+        paged[sized] = 0;
+        char *end;
+        first = strtoul(paged, &end, 10);
+        valid = end > paged && first <= 65536;
+        if (valid && *end == ' ') {
+          char *maximum = end + 1;
+          most = strtoul(maximum, &end, 10);
+          valid = end > maximum && most <= 65536;
+          shared_memory = true;
+        }
+        valid = valid && !*end;
+      }
+      if (!valid) {
+        snprintf(why, room, "a piece of %s has invalid memory metadata", library);
+        wasmtime_module_delete(module);
+        free(bytes);
+        return false;
+      }
+    }
     wasm_memorytype_t *of = NULL;
-    error = wasmtime_memorytype_new(first, said > 1, most, false, said > 1,
-                                    16, &of);
+    error = wasmtime_memorytype_new(first, shared_memory, most, false,
+                                    shared_memory, 16, &of);
     if (!error) {
-      if (said > 1) error = wasmtime_sharedmemory_new(host_engine(), of,
-                                                      &shared);
+      if (shared_memory) error = wasmtime_sharedmemory_new(host_engine(), of,
+                                                            &shared);
       else error = wasmtime_memory_new(context, of, &memory);
     }
     if (of) wasm_memorytype_delete(of);
     if (error) {
       told(why, room, error, NULL);
       wasmtime_module_delete(module);
+      free(bytes);
       return false;
     }
     has_memory = true;
     if (mark && shared) {
-      word = (int32_t *)(session_memory() + strtoul(marked, NULL, 10));
+      word = guest_word(session_memory(), mark, length);
+      if (!word) {
+        snprintf(why, room, "a piece of %s has an invalid stop word", library);
+        forget_memory();
+        wasmtime_module_delete(module);
+        free(bytes);
+        return false;
+      }
     }
   }
+  free(bytes);
   // a session that can be stopped takes no piece that can't be
-  if (word && !mark) {
+  if (word && !marked) {
     snprintf(why, room, "a piece of %s is not interruptible", library);
     wasmtime_module_delete(module);
     return false;
@@ -234,9 +286,12 @@ static bool make(const char *library, const char *hex, char *why,
         given[k].of.memory = memory;
       }
     } else if (kind == WASM_EXTERN_FUNC) {
-      host_function(context, wasm_externtype_as_functype_const(type), from,
-                    name, 1, OWN, sizeof OWN / sizeof OWN[0],
-                    &given[k].of.func);
+      ok = host_function(context, wasm_externtype_as_functype_const(type), from,
+                         name, 1, OWN, sizeof OWN / sizeof OWN[0],
+                         &given[k].of.func);
+      if (!ok)
+        snprintf(why, room, "import %.*s.%.*s has an incompatible signature",
+                 (int)from->size, from->data, (int)name->size, name->data);
       given[k].kind = WASMTIME_EXTERN_FUNC;
     } else if (kind == WASM_EXTERN_TABLE) {
       // the one table that every piece's functions are in
@@ -290,7 +345,13 @@ static bool make(const char *library, const char *hex, char *why,
   wasm_importtype_vec_delete(&wanted);
   free(given);
   wasmtime_module_delete(module);
-  if (!ok) return false;
+  if (!ok) {
+    if (first_piece) {
+      forget_memory();
+      has_table = has_tag = false;
+    }
+    return false;
+  }
   // what it exports is its library's, from here on
   char *name;
   size_t named;
@@ -567,21 +628,34 @@ static void act(char *lines) {
   host_ran();
 }
 
-// Does a thing of the pane's: calls a function of the session's shell.
-// If it stops there, the app is told, and no more is asked of what the
-// session draws until the next statement is entered.
-static bool showing(const char *name, int count, const double *numbers,
-                    wasmtime_val_t *results) {
-  if (shown.halted) return false;
-  char why[300];
-  size_t gave;
-  if (called("(ggg shell)", name, count, numbers, results, &gave, why,
-             sizeof why)) return true;
+static void halt_pane(const char *why) {
   shown.halted = true;
   char told_as[360];
   snprintf(told_as, sizeof told_as, "what the session draws: %s", why);
   host_said(STOPPED, told_as, strlen(told_as));
-  return false;
+}
+
+// Calls a function of the session's shell. If it stops, the app is told.
+// An address from the shell must be a single i32 result.
+static bool showing(const char *name, int count, const double *numbers,
+                    uint32_t *address) {
+  if (shown.halted) return false;
+  char why[300];
+  wasmtime_val_t results[8];
+  size_t gave;
+  if (!called("(ggg shell)", name, count, numbers, address ? results : NULL,
+              &gave, why, sizeof why)) {
+    halt_pane(why);
+    return false;
+  }
+  if (address) {
+    if (gave != 1 || results[0].kind != WASMTIME_I32) {
+      halt_pane("the shell did not return a memory address");
+      return false;
+    }
+    *address = (uint32_t)results[0].of.i32;
+  }
+  return true;
 }
 
 // Sees to what the app asked, in turn. The app is not in a call of its
@@ -611,11 +685,14 @@ void session_turn(void) {
     } else if (task.what == READ) {
       // written where its shell has room, as a text is
       double much = (double)task.size;
-      wasmtime_val_t to;
+      uint32_t to;
       if (showing("shell-room", 1, &much, &to)) {
-        memcpy(session_memory() + (uint32_t)to.of.i32, task.bytes, task.size);
-        double what[3] = { task.id, task.at, (double)(task.size / 4) };
-        showing("shell-read", 3, what, NULL);
+        uint8_t *out = guest_span(session_memory(), to, task.size);
+        if (out) {
+          memcpy(out, task.bytes, task.size);
+          double what[3] = { task.id, task.at, (double)(task.size / 4) };
+          showing("shell-read", 3, what, NULL);
+        } else halt_pane("the shell returned an invalid memory range");
       }
     } else if (task.what == TIMED) {
       double what[2] = { task.id, task.n[0] };
@@ -688,6 +765,7 @@ void session_point(double what, double x, double y, double button) {
 // words of a buffer, or how long a shader's run took.
 void session_given(const Given *one) {
   if (!shown.begun || shown.halted) return;
+  if (!one->timed && one->size > INT32_MAX) return;
   Task *task = asked(one->timed ? TIMED : READ);
   if (!task) return;
   task->id = one->id;
@@ -696,6 +774,10 @@ void session_given(const Given *one) {
   if (!one->timed) {
     task->size = one->size;
     task->bytes = malloc(one->size ? one->size : 1);
+    if (!task->bytes) {
+      ntasks--;
+      return;
+    }
     memcpy(task->bytes, one->bytes, one->size);
   }
 }
@@ -704,16 +786,30 @@ void session_given(const Given *one) {
 // its own, until the app's next frame is drawn with it.
 void session_fresh(uint32_t shader, const uint8_t *records, uint32_t count,
                    const uint8_t *extras, uint32_t words) {
+  if ((uint64_t)count * RECORD_BYTES > SIZE_MAX || (uint64_t)words * 4 > SIZE_MAX) {
+    host_import_fail("session frame is too large");
+    return;
+  }
+  size_t record_bytes = (size_t)count * RECORD_BYTES;
+  size_t extra_bytes = (size_t)words * 4;
+  uint8_t *new_records = malloc(record_bytes ? record_bytes : 1);
+  uint8_t *new_extras = malloc(extra_bytes ? extra_bytes : 1);
+  if (!new_records || !new_extras) {
+    free(new_records);
+    free(new_extras);
+    host_import_fail("could not copy session frame");
+    return;
+  }
+  memcpy(new_records, records, record_bytes);
+  memcpy(new_extras, extras, extra_bytes);
   free(fresh.records);
   free(fresh.extras);
   fresh.is = true;
   fresh.shader = shader;
   fresh.count = count;
   fresh.words = words;
-  fresh.records = malloc((size_t)count * RECORD_BYTES + 1);
-  fresh.extras = malloc((size_t)words * 4 + 1);
-  memcpy(fresh.records, records, (size_t)count * RECORD_BYTES);
-  memcpy(fresh.extras, extras, (size_t)words * 4);
+  fresh.records = new_records;
+  fresh.extras = new_extras;
 }
 
 // The pane's layer of the app's frame, if the pane is shown: the
@@ -752,10 +848,8 @@ void session_left(void) {
     free(tasks[k].bytes);
   }
   ntasks = 0;
-  if (shared) wasmtime_sharedmemory_delete(shared);
-  shared = NULL;
-  word = NULL;
-  has_memory = has_table = has_tag = false;
+  forget_memory();
+  has_table = has_tag = false;
   running = stopping = stopped = false;
   memset(&shown, 0, sizeof shown);
   pane.is = false;

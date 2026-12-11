@@ -54,6 +54,8 @@ typedef struct {
   void *code;                   // wasm2c's own of the instance
 } Instance;
 
+struct wasmtime_caller { Instance *instance; };
+
 struct wasmtime_sharedmemory { wasm_rt_shared_memory_t memory; };
 
 // ---- words
@@ -138,13 +140,20 @@ static wasm_valtype_t KINDS[4] = {
   { WASM_I32 }, { WASM_I64 }, { WASM_F32 }, { WASM_F64 },
 };
 
+static wasm_valkind_t kind_of(char letter) {
+  switch (letter) {
+    case 'I': return WASM_I64;
+    case 'f': return WASM_F32;
+    case 'F': return WASM_F64;
+    default: return WASM_I32;
+  }
+}
+
 static void kinds_of(const char *letters, wasm_valtype_vec_t *out) {
   out->size = strlen(letters);
   out->data = calloc(out->size + 1, sizeof *out->data);
   for (size_t k = 0; k < out->size; k++) {
-    out->data[k] = &KINDS[letters[k] == 'I' ? WASM_I64
-                          : letters[k] == 'f' ? WASM_F32
-                          : letters[k] == 'F' ? WASM_F64 : WASM_I32];
+    out->data[k] = &KINDS[kind_of(letters[k])];
   }
 }
 
@@ -312,7 +321,8 @@ void native_imported(void *given, uint32_t import, const wasmtime_val_t *a,
   const wasmtime_extern_t *item = &in->given[import];
   if (item->kind != WASMTIME_EXTERN_FUNC) return;
   Hosted *of = item->of.func.of;
-  wasm_trap_t *trap = of->callback(of->env, NULL, a, na, r, nr);
+  wasmtime_caller_t caller = { in };
+  wasm_trap_t *trap = of->callback(of->env, &caller, a, na, r, nr);
   if (trap) {
     raised = trap;
     wasm_rt_trap(WASM_RT_TRAP_UNREACHABLE);
@@ -353,6 +363,15 @@ wasmtime_error_t *wasmtime_func_call(wasmtime_context_t *context,
   }
   Instance *in = func->of;
   const NativeItem *item = &in->module->exports[func->at];
+  if (nargs != strlen(item->takes) || nresults != strlen(item->gives)) {
+    return mistake("the app called an export with another signature");
+  }
+  for (size_t k = 0; k < nargs; k++) {
+    // The shim uses the same kind numbers in valtypes and values.
+    if (args[k].kind != kind_of(item->takes[k])) {
+      return mistake("the app called an export with another signature");
+    }
+  }
   here();
   volatile wasm_rt_trap_t code = WASM_RT_TRAP_NONE;
   GUARDED(code, item->call(in->code, args, results));
@@ -384,6 +403,12 @@ uint8_t *wasmtime_memory_data(const wasmtime_context_t *context,
   return memory->of ? ((wasm_rt_memory_t *)memory->of)->data : NULL;
 }
 
+size_t wasmtime_memory_data_size(const wasmtime_context_t *context,
+                                 const wasmtime_memory_t *memory) {
+  (void)context;
+  return memory->of ? ((wasm_rt_memory_t *)memory->of)->size : 0;
+}
+
 // A memory that threads share is theirs for as long as the program
 // runs: nothing counts who has it.
 wasmtime_error_t *wasmtime_sharedmemory_new(const wasm_engine_t *engine,
@@ -404,6 +429,21 @@ wasmtime_sharedmemory_clone(const wasmtime_sharedmemory_t *of) {
 
 uint8_t *wasmtime_sharedmemory_data(const wasmtime_sharedmemory_t *of) {
   return (uint8_t *)of->memory.data;
+}
+
+size_t wasmtime_sharedmemory_data_size(const wasmtime_sharedmemory_t *of) {
+  // Use wasm2c's growth lock when reading the current shared size.
+  wasm_rt_shared_memory_t *memory = (wasm_rt_shared_memory_t *)&of->memory;
+#if WASM_RT_USE_CRITICALSECTION
+  EnterCriticalSection(&memory->mem_lock);
+  size_t size = memory->size;
+  LeaveCriticalSection(&memory->mem_lock);
+#else
+  if (pthread_mutex_lock(&memory->mem_lock) != 0) abort();
+  size_t size = memory->size;
+  if (pthread_mutex_unlock(&memory->mem_lock) != 0) abort();
+#endif
+  return size;
 }
 
 // ---- a thread's sleep on a place in memory, and its waking
@@ -604,4 +644,11 @@ bool wasmtime_instance_export_get(wasmtime_context_t *context,
     return false;
   }
   return false;
+}
+
+bool wasmtime_caller_export_get(wasmtime_caller_t *caller,
+                                const char *name, size_t length,
+                                wasmtime_extern_t *item) {
+  wasmtime_instance_t instance = { .of = caller->instance };
+  return wasmtime_instance_export_get(NULL, &instance, name, length, item);
 }
