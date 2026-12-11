@@ -44,6 +44,11 @@
 #                        to build itself, every module's bytes and its
 #                        shaders' (tools/measure.mjs has the options,
 #                        as ./build measure --keep before)
+#   ./build bench        small programs written twice, in C and in
+#                        schwa, each built and timed every way it can
+#                        be run, and checked to give what C gives
+#                        (bench/README.md; bench/bench.mjs has the
+#                        options, as ./build bench fnv --why)
 #   ./build wasm2c       the tool that makes a module into C, of wabt's
 #                        sources and a patch (host/c/native/wabt.patch):
 #                        as it is released it makes none of a module
@@ -543,6 +548,10 @@ has" >&2
       cp "$to/bin/wasm2c" "$to/bin/wasm2c-released"
     cp "$source/build/wasm2c" "$to/bin/wasm2c"
     echo "$to/bin/wasm2c: $(wc -c < "$to/bin/wasm2c") bytes" ;;
+  bench)
+    compiler
+    shift
+    node bench/bench.mjs "$@" ;;
   measure)
     "$0" > /dev/null
     "$0" spirv > /dev/null

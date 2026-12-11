@@ -1,0 +1,42 @@
+;;; bench/why/smooth4-folded.schwa - bench/smooth4-pmin.schwa with the
+;;; width of the step, (- e1 e0), worked out by hand: the inline call
+;;; makes the two constant vectors its variables, and V8 subtracts them,
+;;; and divides by what that gives, at every turn.
+
+(module (bench why smooth4-folded))
+
+(const count 16384)
+(buffer xs f32 count)
+(buffer ys f32 count)
+
+(func inline (next [x i32]) -> i32
+  (+ (* x 1664525) 1013904223))
+
+(func inline (unit [x i32]) -> f32
+  (* (f32 (shr-u x 8)) (/ 1.0 16777216.0)))
+
+(func (setup)
+  (let ([x 1])
+    (for (i 0 count)
+      (set! x (next x))
+      (set! (^ (+ xs i)) (unit x)))))
+
+(func inline (smooth4 [e0 f32x4] [e1 f32x4] [x f32x4]) -> f32x4
+  (let ([t (f32x4.pmin (f32x4 1.0)
+                       (f32x4.pmax (f32x4 0.0) (/ (- x e0) (f32x4 0.5))))])
+    (* t t (- (f32x4 3.0) (* (f32x4 2.0) t)))))
+
+(func (run [n i32]) -> f64
+  (let ([x4 ((@ f32x4) xs)]
+        [y4 ((@ f32x4) ys)])
+    (for (r 0 n)
+      (for (j 0 (/ count 4))
+        (set! (f32x4.load (+ y4 j))
+              (smooth4 (f32x4 0.25) (f32x4 0.75) (f32x4.load (+ x4 j)))))))
+  (let ([total f64 0.0])
+    (for (i 0 count)
+      (set! total (+ total (f64 (^ (+ ys i))))))
+    total))
+
+(expose "setup" setup)
+(expose "run" run)

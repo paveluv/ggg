@@ -1,0 +1,17 @@
+;;; bench/fib.schwa - Fibonacci's numbers by the definition, two calls
+;;; for each (bench/c/fib.c): a call and a return, and little else.
+
+(module (bench fib))
+
+(func (setup) (nop))
+
+(func (fib [n i32]) -> i32
+  (if (< n 2)
+      n
+      (+ (fib (- n 1)) (fib (- n 2)))))
+
+(func (run [n i32]) -> f64
+  (f64 (fib n)))
+
+(expose "setup" setup)
+(expose "run" run)

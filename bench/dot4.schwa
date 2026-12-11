@@ -1,0 +1,39 @@
+;;; bench/dot4.schwa - the dot product of two rows of 16384 floats, four
+;;; at a time (SCHWA.md, "Fast code"): four sums in the lanes of a
+;;; vector, added together at the end (bench/c/dot4.c).
+
+(module (bench dot4))
+
+(const count 16384)
+(buffer xs f32 count)
+(buffer ys f32 count)
+
+(func inline (next [x i32]) -> i32
+  (+ (* x 1664525) 1013904223))
+
+(func inline (unit [x i32]) -> f32
+  (* (f32 (shr-u x 8)) (/ 1.0 16777216.0)))
+
+(func (setup)
+  (let ([x 1])
+    (for (i 0 count)
+      (set! x (next x))
+      (set! (^ (+ xs i)) (unit x))
+      (set! x (next x))
+      (set! (^ (+ ys i)) (unit x)))))
+
+(func (dot4) -> f32
+  (let ([s (f32x4 0.0)])
+    (for (j 0 (/ count 4))
+      (set! s (+ s (* (f32x4.load (+ ((@ f32x4) xs) j))
+                      (f32x4.load (+ ((@ f32x4) ys) j))))))
+    (+ (+ (lane s 0) (lane s 1)) (+ (lane s 2) (lane s 3)))))
+
+(func (run [n i32]) -> f64
+  (let ([total f64 0.0])
+    (for (r 0 n)
+      (set! total (+ total (f64 (dot4)))))
+    total))
+
+(expose "setup" setup)
+(expose "run" run)

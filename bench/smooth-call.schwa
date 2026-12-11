@@ -1,0 +1,37 @@
+;;; bench/smooth-call.schwa - smoothstep of 16384 floats, a function of
+;;; a few floats each, called for each, as a function is
+;;; (bench/c/smooth_call.c).
+
+(module (bench smooth-call))
+
+(const count 16384)
+(buffer xs f32 count)
+(buffer ys f32 count)
+
+(func inline (next [x i32]) -> i32
+  (+ (* x 1664525) 1013904223))
+
+(func inline (unit [x i32]) -> f32
+  (* (f32 (shr-u x 8)) (/ 1.0 16777216.0)))
+
+(func (setup)
+  (let ([x 1])
+    (for (i 0 count)
+      (set! x (next x))
+      (set! (^ (+ xs i)) (unit x)))))
+
+(func (smooth [e0 f32] [e1 f32] [x f32]) -> f32
+  (let ([t (min 1.0 (max 0.0 (/ (- x e0) (- e1 e0))))])
+    (* t t (- 3.0 (* 2.0 t)))))
+
+(func (run [n i32]) -> f64
+  (for (r 0 n)
+    (for (i 0 count)
+      (set! (^ (+ ys i)) (smooth 0.25 0.75 (^ (+ xs i))))))
+  (let ([total f64 0.0])
+    (for (i 0 count)
+      (set! total (+ total (f64 (^ (+ ys i))))))
+    total))
+
+(expose "setup" setup)
+(expose "run" run)

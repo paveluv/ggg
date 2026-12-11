@@ -1049,18 +1049,62 @@ GPU. Each trick below says whether it was measured.
   block of 128 frames, of the 2667 that the block lasts; 45 to 56 with
   `--liftoff-only` (`node tools/bench-sound.mjs`).
 
+Against C, by `./build bench` (`bench/README.md` has the table and the
+causes): of thirteen small programs, seven are within 6% of `gcc -O3`
+in V8, two faster, and four slower, by 1.23 to 2.15 times. What these
+found, each time in V8, the least of 21 runs:
+
+- **`min` and `max` of floats jump, and so does `select` of floats.**
+  WebAssembly's `f32.min` and `f32.max` give NaN for a NaN and tell -0
+  from +0, and V8 writes each as compares and three or four jumps;
+  `select` of floats is a compare and one jump. Smoothstep of random
+  floats: 96.7 ms by `min` and `max`, 79.3 by `select` of a compare,
+  `(select 0.0 t (< t 0.0))`, which is gcc's time for C's `?:`.
+  `abs` is a mask, with no jump.
+- **`f32x4.pmin` and `f32x4.pmax` where a NaN and -0 don't matter.**
+  `min` and `max` of vectors are seven and eight instructions in V8;
+  `pmin` and `pmax` are one each, and are what C's `?:` is: smoothstep
+  four at a time, 76.7 ms by `min` and `max`, 36.1 by these.
+- **A lane made four by `i8x16.shuffle`.** `(lanes v k k k k)` is an
+  `i8x16.swizzle` by a constant, which V8 builds again at every use,
+  in the loop: four instructions where a shuffle is one. Lane 2 of
+  `v` four times:
+  `(f32x4 (v128 (i8x16.shuffle 8 9 10 11 8 9 10 11 8 9 10 11 8 9 10 11
+  v v)))`, the lane's four bytes four times. 1024 products of 4x4
+  matrices: 15.9 ms by `lanes`, 9.36 by the shuffle (gcc's is 9.86).
+- **A `for` whose step is a variable asks the step's sign at every
+  turn**, to know which way it goes: write a `while` where the step is
+  known to be more than 0. A sieve's marking, 95.9 ms against 87.7.
+- **Bytes sixteen at a time.** A sieve's count of the bytes that are
+  0, by `(i32.popcnt (i8x16.bitmask (= (i8x16.load v) zero)))` for
+  sixteen: 87.7 ms against 45.0, which is gcc's, whose vectorizer does
+  that of itself.
+- **Work out vectors of constants by hand.** `(- (f32x4 0.75) (f32x4
+  0.25))` is an `f32x4.sub` of two constants, and V8 does it at every
+  turn: 36.1 ms against 30.7 with `(f32x4 0.5)` written in its stead.
+  Numbers are folded; vectors aren't yet.
+- **On a core that another thread shares, walk rows by places.**
+  `(f32x4.load (+ ((@ f32x4) xs) j))` adds the buffer's address to the
+  count shifted at each load. Idle, a dot product four at a time is
+  gcc's time either way; with the core's other thread busy, it is 28.6
+  ms against gcc's 24.3, and 24.7 by `each` over the rows, a place
+  that steps.
+
 ### On the CPU, by what the compiler writes (not measured)
 
-- **Constants are free.** Anything of numbers alone is folded, and a
-  known `if` leaves one branch: choose with `(shared-memory?)`,
-  `(type-is? ...)` and constants, not with a variable.
+- **Constants are free.** Anything of numbers alone is folded (not of
+  vectors: above), and a known `if` leaves one branch: choose with
+  `(shared-memory?)`, `(type-is? ...)` and constants, not with a
+  variable.
 - **`return_call`** for a loop written as a function: no stack, and
   where the function is `inline` it is a loop in the caller.
 - **A `case` of keys that are close is one jump** (four keys or more,
   spread over at most four times their number); keys that are far
   apart are a test each. Number kinds from 0, with `consts`.
-- **`select`, `min`, `max`, `abs` have no jump.** An `if` between two
-  cheap values can be `(select a b test)`, which works both out.
+- **`select`, `min`, `max`, `abs` are no jump in WebAssembly**, and
+  of whole numbers none is in V8: an `if` between two cheap values can
+  be `(select a b test)`, which works both out. Of floats V8 jumps for
+  all but `abs` (measured, above).
 - **A number beside a vector costs an instruction** (a splat) unless
   it is a constant: make it a vector once, outside the loop.
 - **A layout's field is a load with an offset**, nothing more. Index

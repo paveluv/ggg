@@ -1,0 +1,71 @@
+;;; bench/tree.schwa - a binary tree of 524,288 random keys, made by
+;;; inserting each, and then each key found again, the depth that it is
+;;; at added up (bench/c/tree.c): a walk through records by the places
+;;; in them, a test and a jump at each. A node is 12 bytes, its two
+;;; places 4 each, where C's are 24, of pointers of 8.
+
+(module (bench tree))
+
+(const count 524288)
+(layout node [key i32] [left (@? node)] [right (@? node)])
+(buffer nodes node count)
+(var used i32 0)
+
+(func inline (next [x i32]) -> i32
+  (+ (* x 1664525) 1013904223))
+
+(func (setup) (nop))
+
+(func inline (fresh [key i32]) -> (@ node)
+  (let ([n (+ nodes used)])
+    (set! used (+ used 1))
+    (set! (node.key n) key)
+    (set! (node.left n) none)
+    (set! (node.right n) none)
+    n))
+
+(func (insert [at (@ node)] [key i32])
+  (forever
+    (cond
+      [(< key (node.key at))
+       (if-some (l (node.left at))
+         (then (set! at l))
+         (else (set! (node.left at) (fresh key))
+               (return)))]
+      [(> key (node.key at))
+       (if-some (r (node.right at))
+         (then (set! at r))
+         (else (set! (node.right at) (fresh key))
+               (return)))]
+      [else (return)])))
+
+;; how deep key is under root, the root 1; or 0 if it is not there
+(func (depth-of [root (@? node)] [key i32]) -> i32
+  (let ([d 1])
+    (while-some (at root (if (< key (node.key at))
+                             (node.left at)
+                             (node.right at)))
+      (when (= key (node.key at))
+        (return d))
+      (inc! d))
+    0))
+
+(func (run [n i32]) -> f64
+  (let ([total f64 0.0])
+    (for (r 0 n)
+      (set! used 0)
+      (let ([x (next r)]
+            [root (fresh x)]
+            [depths 0])
+        (for (i 1 count)
+          (set! x (next x))
+          (insert root x))
+        (set! x (next r))
+        (for (i 0 count)
+          (set! depths (+ depths (depth-of root x)))
+          (set! x (next x)))
+        (set! total (+ total (f64 depths)))))
+    total))
+
+(expose "setup" setup)
+(expose "run" run)

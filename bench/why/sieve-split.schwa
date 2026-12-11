@@ -1,0 +1,43 @@
+;;; bench/why/sieve-split.schwa - bench/why/sieve-while.schwa with its loop
+;;; split where gcc splits it: below the root, each byte is tested and
+;;; marks its multiples; from there on nothing is marked, and what is
+;;; left is to count the bytes that are 0, which is done sixteen at a
+;;; time, a compare, a mask of bits and a count of them (SCHWA.md, "Fast
+;;; code": work four at a time). gcc makes bench/c/sieve.c so of itself.
+
+(module (bench why sieve-split))
+
+(const size 8000000)
+(const root 2829)                       ; the least whose square is size
+(buffer marks u8 size)                  ; or more
+(static-assert (= (rem size 16) 0) "the bytes come in sixteens")
+
+(func (setup) (nop))
+
+(func (sieve) -> i32
+  (memory.fill marks 0 size)
+  (let ([found 0]
+        [from (* 16 (+ (i32 (/ root 16)) 1))])  ; the sixteen after root
+    (for (i 2 root)
+      (when (= 0 (i32.load8_u (+ marks i)))
+        (inc! found)
+        (let ([j (* i i)])
+          (while (< j size)
+            (i32.store8 (+ marks j) 1)
+            (set! j (+ j i))))))
+    (for (i root from)
+      (set! found (+ found (= 0 (i32.load8_u (+ marks i))))))
+    (let ([zero (i8x16 0)])
+      (each (v ((@ i8x16) (+ marks from)) (/ (- size from) 16))
+        (set! found (+ found (i32.popcnt (i8x16.bitmask
+                                           (= (i8x16.load v) zero)))))))
+    found))
+
+(func (run [n i32]) -> f64
+  (let ([found 0])
+    (for (r 0 n)
+      (set! found (+ found (sieve))))
+    (f64 found)))
+
+(expose "setup" setup)
+(expose "run" run)

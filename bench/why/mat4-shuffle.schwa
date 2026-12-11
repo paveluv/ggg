@@ -1,0 +1,60 @@
+;;; bench/why/mat4-shuffle.schwa - bench/mat4.schwa with each lane made
+;;; four by i8x16.shuffle, where (lanes b k k k k) writes a swizzle by a
+;;; vector of constants: what the swizzle costs in V8.
+
+(module (bench why mat4-shuffle))
+
+(const count 1024)
+(layout mat [c0 f32x4] [c1 f32x4] [c2 f32x4] [c3 f32x4])
+(buffer as mat count)
+(buffer bs mat count)
+(buffer cs mat count)
+
+(func inline (next [x i32]) -> i32
+  (+ (* x 1664525) 1013904223))
+
+(func inline (unit [x i32]) -> f32
+  (* (f32 (shr-u x 8)) (/ 1.0 16777216.0)))
+
+;; the floats of the matrices in order, column by column, as C's are
+(func (setup)
+  (let ([a ((@ f32) as)]
+        [b ((@ f32) bs)]
+        [x 1])
+    (for (k 0 (* 16 count))
+      (set! x (next x))
+      (set! (^ (+ a k)) (unit x))
+      (set! x (next x))
+      (set! (^ (+ b k)) (unit x)))))
+
+(macro (every-lane b k)
+  (f32x4 (v128 (i8x16.shuffle (* 4 k) (+ (* 4 k) 1) (+ (* 4 k) 2) (+ (* 4 k) 3)
+                               (* 4 k) (+ (* 4 k) 1) (+ (* 4 k) 2) (+ (* 4 k) 3)
+                               (* 4 k) (+ (* 4 k) 1) (+ (* 4 k) 2) (+ (* 4 k) 3)
+                               (* 4 k) (+ (* 4 k) 1) (+ (* 4 k) 2) (+ (* 4 k) 3)
+                               b b))))
+
+(func inline (column [a (@ mat)] [b f32x4]) -> f32x4
+  (+ (* (mat.c0 a) (every-lane b 0))
+     (* (mat.c1 a) (every-lane b 1))
+     (* (mat.c2 a) (every-lane b 2))
+     (* (mat.c3 a) (every-lane b 3))))
+
+(func inline (mul [c (@ mat)] [a (@ mat)] [b (@ mat)])
+  (set! (mat.c0 c) (column a (mat.c0 b)))
+  (set! (mat.c1 c) (column a (mat.c1 b)))
+  (set! (mat.c2 c) (column a (mat.c2 b)))
+  (set! (mat.c3 c) (column a (mat.c3 b))))
+
+(func (run [n i32]) -> f64
+  (for (k 0 n)
+    (for (i 0 count)
+      (mul (+ cs i) (+ as i) (+ bs i))))
+  (let ([c ((@ f32) cs)]
+        [total f64 0.0])
+    (for (k 0 (* 16 count))
+      (set! total (+ total (f64 (^ (+ c k))))))
+    total))
+
+(expose "setup" setup)
+(expose "run" run)

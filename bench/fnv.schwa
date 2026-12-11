@@ -1,0 +1,32 @@
+;;; bench/fnv.schwa - FNV-1a, 32 bits, over 256 KiB, again and again: a
+;;; byte read, an xor and a multiply, each on the one before
+;;; (bench/c/fnv.c).
+
+(module (bench fnv))
+
+(const size 262144)
+(buffer bytes u8 size)
+
+;; the next of a sequence of numbers that look random, as in C
+(func inline (next [x i32]) -> i32
+  (+ (* x 1664525) 1013904223))
+
+(func (setup)
+  (let ([x 1])
+    (for (i 0 size)
+      (set! x (next x))
+      (i32.store8 (+ bytes i) (shr-u x 24)))))
+
+(func (hash [h i32]) -> i32
+  (for (i 0 size)
+    (set! h (* (bit-xor h (i32.load8_u (+ bytes i))) 16777619)))
+  h)
+
+(func (run [n i32]) -> f64
+  (let ([h i32 #x811c9dc5])
+    (for (r 0 n)
+      (set! h (hash h)))
+    (f64.convert_i32_u h)))
+
+(expose "setup" setup)
+(expose "run" run)

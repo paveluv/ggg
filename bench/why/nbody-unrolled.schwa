@@ -1,0 +1,113 @@
+;;; bench/why/nbody-unrolled.schwa - bench/nbody.schwa with its loops
+;;; over the bodies written out by `unroll`, as gcc writes them out of
+;;; itself: every body's place is then a number known as the module is
+;;; built.
+
+(module (bench why nbody-unrolled))
+
+(layout v3 [x f64] [y f64] [z f64])
+(layout body [pos v3] [vel v3] [mass f64])
+(buffer bodies body 5)
+
+;; read as the program runs, so that both languages work out the same
+;; products in the same doubles: numbers alone would be worked out
+;; exactly as the module is built
+(var pi f64 3.141592653589793)
+(var days f64 365.24)
+
+;; where each body is, how it goes, and its mass, of the sun's
+(data start f64
+  0.0 0.0 0.0 0.0 0.0 0.0 1.0
+  4.84143144246472090e+00 -1.16032004402742839e+00
+  -1.03622044471123109e-01 1.66007664274403694e-03
+  7.69901118419740425e-03 -6.90460016972063023e-05
+  9.54791938424326609e-04
+  8.34336671824457987e+00 4.12479856412430479e+00
+  -4.03523417114321381e-01 -2.76742510726862411e-03
+  4.99852801234917238e-03 2.30417297573763929e-05
+  2.85885980666130812e-04
+  1.28943695621391310e+01 -1.51111514016986312e+01
+  -2.23307578892655734e-01 2.96460137564761618e-03
+  2.37847173959480950e-03 -2.96589568540237556e-05
+  4.36624404335156298e-05
+  1.53796971148509165e+01 -2.59193146099879641e+01
+  1.79258772950371181e-01 2.68067772490389322e-03
+  1.62824170038242295e-03 -9.51592254519715870e-05
+  5.15138902046611451e-05)
+
+(func (setup) (nop))
+
+(func (place-bodies)
+  (let ([solar (* 4.0 pi pi)]
+        [d days]
+        [px f64 0.0]
+        [py f64 0.0]
+        [pz f64 0.0])
+    (for (i 0 5)
+      (let ([b (+ bodies i)]
+            [s (+ start (* i 7))])
+        (set! (v3.x (body.pos b)) (^ s))
+        (set! (v3.y (body.pos b)) (^ (+ s 1)))
+        (set! (v3.z (body.pos b)) (^ (+ s 2)))
+        (set! (v3.x (body.vel b)) (* (^ (+ s 3)) d))
+        (set! (v3.y (body.vel b)) (* (^ (+ s 4)) d))
+        (set! (v3.z (body.vel b)) (* (^ (+ s 5)) d))
+        (set! (body.mass b) (* (^ (+ s 6)) solar))
+        (set! px (+ px (* (v3.x (body.vel b)) (body.mass b))))
+        (set! py (+ py (* (v3.y (body.vel b)) (body.mass b))))
+        (set! pz (+ pz (* (v3.z (body.vel b)) (body.mass b))))))
+    (set! (v3.x (body.vel bodies)) (/ (- px) solar))
+    (set! (v3.y (body.vel bodies)) (/ (- py) solar))
+    (set! (v3.z (body.vel bodies)) (/ (- pz) solar))))
+
+(func inline (advance [dt f64])
+  (unroll (i 0 5)
+    (let ([a (+ bodies i)])
+      (unroll (j (+ i 1) 5)
+        (let ([b (+ bodies j)]
+              [dx (- (v3.x (body.pos a)) (v3.x (body.pos b)))]
+              [dy (- (v3.y (body.pos a)) (v3.y (body.pos b)))]
+              [dz (- (v3.z (body.pos a)) (v3.z (body.pos b)))]
+              [d2 (+ (* dx dx) (* dy dy) (* dz dz))]
+              [mag (/ dt (* d2 (sqrt d2)))]
+              [mb (* (body.mass b) mag)]
+              [ma (* (body.mass a) mag)])
+          (set! (v3.x (body.vel a)) (- (v3.x (body.vel a)) (* dx mb)))
+          (set! (v3.y (body.vel a)) (- (v3.y (body.vel a)) (* dy mb)))
+          (set! (v3.z (body.vel a)) (- (v3.z (body.vel a)) (* dz mb)))
+          (set! (v3.x (body.vel b)) (+ (v3.x (body.vel b)) (* dx ma)))
+          (set! (v3.y (body.vel b)) (+ (v3.y (body.vel b)) (* dy ma)))
+          (set! (v3.z (body.vel b)) (+ (v3.z (body.vel b)) (* dz ma)))))))
+  (unroll (i 0 5)
+    (let ([b (+ bodies i)]
+          [p (body.pos b)]
+          [v (body.vel b)])
+      (set! (v3.x p) (+ (v3.x p) (* dt (v3.x v))))
+      (set! (v3.y p) (+ (v3.y p) (* dt (v3.y v))))
+      (set! (v3.z p) (+ (v3.z p) (* dt (v3.z v)))))))
+
+(func (energy) -> f64
+  (let ([e f64 0.0])
+    (for (i 0 5)
+      (let ([a (+ bodies i)]
+            [v (body.vel a)])
+        (set! e (+ e (* 0.5 (body.mass a)
+                        (+ (* (v3.x v) (v3.x v)) (* (v3.y v) (v3.y v))
+                           (* (v3.z v) (v3.z v))))))
+        (for (j (+ i 1) 5)
+          (let ([b (+ bodies j)]
+                [dx (- (v3.x (body.pos a)) (v3.x (body.pos b)))]
+                [dy (- (v3.y (body.pos a)) (v3.y (body.pos b)))]
+                [dz (- (v3.z (body.pos a)) (v3.z (body.pos b)))])
+            (set! e (- e (/ (* (body.mass a) (body.mass b))
+                            (sqrt (+ (* dx dx) (* dy dy) (* dz dz))))))))))
+    e))
+
+(func (run [n i32]) -> f64
+  (place-bodies)
+  (for (k 0 n)
+    (advance 0.01))
+  (energy))
+
+(expose "setup" setup)
+(expose "run" run)
