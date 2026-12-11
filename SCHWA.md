@@ -1082,7 +1082,7 @@ found, each time in V8, the least of 15 or 21 runs:
 - **`f32x4.pmin` and `f32x4.pmax` where a NaN and -0 don't matter.**
   `min` and `max` of vectors are seven and eight instructions in V8;
   `pmin` and `pmax` are one each, and are what C's `?:` is: smoothstep
-  four at a time, 76.5 ms by `min` and `max`, 36.2 by these.
+  four at a time, 75.8 ms by `min` and `max`, 30.6 by these.
 - **Four lanes of a vector are one instruction**: `(lanes v k k k k)`
   is an `i8x16.shuffle` of `v` and itself, which V8 makes one
   `vpshufd`. It was a swizzle by a constant until 2026-12-11, which V8
@@ -1103,8 +1103,9 @@ found, each time in V8, the least of 15 or 21 runs:
   `(- e1 e0)` in its body, given `(f32x4 0.25)` and `(f32x4 0.75)`, is
   `(f32x4 0.5)`. It was an `f32x4.sub` of two variables, which V8 did
   at every turn: smoothstep four at a time by `pmin` and `pmax` was
-  36.1 ms, and 30.7 with the width worked out by hand, as the
-  compiler now does itself (2026-12-11). A body that sets the
+  38.7 ms, and is 32.9 now that the compiler works it out (2026-12-11,
+  the two timed against each other on one CPU), the time of the width
+  worked out by hand. A body that sets the
   parameter, even once, has a variable of it, and nothing of it is
   worked out; nor of what a call leaves.
 - **On a core that another thread shares, an instruction counts.**

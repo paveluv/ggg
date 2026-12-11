@@ -90,14 +90,15 @@ fixes, on the 10th after 21:29; these on the 11th at 00:37.
 | tree | 240 / 245 | 215 / 217 | 0.90 | 219 | 219 / 225 |
 | **fib** | 4.80 / 4.84 | 8.53 / 9.23 | **1.78** | 8.53 | 3.79 / 4.01 |
 | smooth-call | 115 / 116 | 90.7 / 91.2 | 0.79 | 96.7 | 121 / 121 |
-| **smooth-inline** | 78.7 / 78.8 | 90.8 / 91.1 | **1.15** | 96.7 | 121 / 121 |
-| smooth4 | 78.8 / 78.9 | 76.5 / 76.8 | 0.97 | 76.7 | 56.1 / 56.3 |
+| **smooth-inline** | 79.1 / 79.3 | 91.7 / 91.9 | **1.16** | 96.7 | 122 / 122 |
+| smooth4 | 79.0 / 79.3 | 75.8 / 76.0 | 0.96 | 76.7 | 56.2 / 56.4 |
 
 gcc's mat4 is 9.86 or 10.6 from one run of the bench to the next, the
 15 runs of a bench all one or all the other; against 9.86, V8's is 0.94.
 
-These are after fixes 1 to 3. Fix 4 changed smooth4 and smooth-inline
-(their constants are worked out now), which are not timed again yet.
+These are after fixes 1 to 3, but for smooth-inline and smooth4, which
+fix 4 changed (their constants are worked out now): those two are from
+a run after it, on the 11th at 15:39, the load at 2.
 
 The two other columns:
 
@@ -114,14 +115,14 @@ The two other columns:
 | tree | 241 / 245 | 241 / 245 | 1.00 | 244 |
 | fib | 4.32 / 4.51 | 34.3 / 34.8 | 7.1 | 34.5 |
 | smooth-call | 103 / 108 | 790 / 809 | 6.9 | 779 |
-| smooth-inline | 63.9 / 64.0 | 179 / 184 | 2.3 | 192 |
-| smooth4 | 63.9 / 64.0 | 81.0 / 82.1 | 1.03 | 80.7 |
+| smooth-inline | 64.0 / 64.3 | 176 / 180 | 2.2 | 192 |
+| smooth4 | 64.1 / 64.3 | 77.1 / 77.5 | 0.98 | 80.7 |
 
 So, in V8 once it is warm: seven of the thirteen are within 7% of
 gcc's time, smoothstep four at a time a little under it; three are
 faster than gcc: the tree by 10%, smoothstep with a call by 21% (V8
 writes the call out, and gcc was told not to), and the matrices by 6
-to 13%; and three lose, by 1.15 to 1.93 times: the sieve, fib and
+to 13%; and three lose, by 1.16 to 1.93 times: the sieve, fib and
 smoothstep written out. Before the fixes four lost, by 1.23 to 2.15,
 and two were faster. Liftoff is from gcc's time to 7.1 times it: it
 keeps every variable in memory, and is the price of the first moments.
@@ -222,10 +223,14 @@ The compiler is 339,523 bytes before and 339,801 after, 278 more.
    smooth4's width `(- e1 e0)` is the vector `(f32x4 0.5)` now, and
    smooth-inline's `(f32.sub 0.75 0.25)` is 0.5. `why/smooth4-pmin` is
    now, to the byte, the module that `why/smooth4-folded` is, which
-   folded the width by hand: that was 15% less, 30.7 ms against 36.1,
-   idle, before this fix. Not timed again yet: another's jobs filled
-   33 of the 48 threads all the while, and V8 gave one module 101 ms
-   and 202 by turns. A number is counted where it is read after the
+   folded the width by hand. Timed idle, the module before against the
+   module after, run by run on one CPU, 40 runs each: smooth4-pmin
+   38.7 ms became 32.9, the time of the width folded by hand; smooth4,
+   whose `min` and `max` are the most of its time, 82.2 became 81.3;
+   smooth-inline is the same in TurboFan, which folded the subtraction
+   itself, and 3% less in Liftoff (189 became 184), and smooth4 4% (86.3
+   became 82.7). In the tables, smooth4-pmin is 30.6 ms, 0.39 of gcc's.
+   A number is counted where it is read after the
    body's constants are worked out, to say whether a variable would be
    fewer bytes: one that two reads folded into one is written out
    once.
@@ -259,8 +264,8 @@ it changes, and gives the same answer.
 | sieve-xor | one loop either way, by xor | 86.8 | 85.8 | 44.5 |
 | sieve-split | and the count by sixteens | 44.4 | 85.8 | 44.5 |
 | smooth-select | `select` for min and max | 75.0 | 90.8 | 78.8 |
-| smooth4-pmin | `f32x4.pmin`, `f32x4.pmax` | 36.2 | 76.5 | 78.9 |
-| smooth4-folded | and the width a constant | 33.0* | 38.8* | 84.6* |
+| smooth4-pmin | `f32x4.pmin`, `f32x4.pmax` | 30.6* | 75.8* | 78.7* |
+| smooth4-folded | and the width a constant | 30.8* | 30.6* | 78.9* |
 | nbody-unrolled | both loops by `unroll` | 71.5 | 71.7 | 69.4 |
 | dot4-walk | rows walked by places | 24.1 | 24.1 | 23.9 |
 | dot4-offset | addresses in the offsets | 24.2 | 24.1 | 23.9 |
@@ -268,12 +273,10 @@ it changes, and gives the same answer.
 | tree-huge | the C's in 2 MiB pages | 216 | 215 | 234 |
 
 The least of 15 runs each, after the fixes; "the program" is the one
-the variant changes, as the compiler now builds it. *A load came back
-as smooth4-folded ran, so it was timed again on CPU 11 alone, under
-that load, where all took 7% longer: there "the program" is
-smooth4-pmin's time. Before the fixes, idle, it was 30.7 against
-smooth4-pmin's 36.1, the same 0.85. Fix 4, after these, makes
-smooth4-pmin the bytes of smooth4-folded.
+the variant changes, as the compiler now builds it. *After fix 4, which
+makes smooth4-pmin the bytes of smooth4-folded, on the 11th at 15:39:
+there "the program" is smooth4-pmin's time. Before it, smooth4-folded
+was 30.7 and smooth4-pmin 36.1, idle, 0.85; and smooth4 76.5.
 
 ### mat4, 1.61 before, 0.87 now: the compiler's output (fixed)
 
@@ -334,24 +337,26 @@ each loop's two buffers are by offsets now (96.7 became 90.8).
 
 ### smooth4: faster than gcc, and could be faster still
 
-Four at a time, schwa in V8 is gcc's time (76.5 against 78.8; gcc
+Four at a time, schwa in V8 is gcc's time (75.8 against 79.0; gcc
 makes no vectors of `smooth_inline.c`, whose `?:` jumps). What is left
 on the table:
 
 - **WebAssembly**: `f32x4.min` and `f32x4.max` keep NaN and -0 as the
   scalar ones do, seven and eight instructions each in V8.
   `f32x4.pmin` and `f32x4.pmax` are what C's `?:` is, one `minps` or
-  `maxps` each: 76.5 becomes 36.2 ms (`why/smooth4-pmin.schwa`),
-  0.46 of gcc's.
+  `maxps` each: 75.8 becomes 30.6 ms (`why/smooth4-pmin.schwa`),
+  0.39 of gcc's; it was 36.2 before fix 4, below.
 - **The compiler's output (fixed, fix 4)**: the width of the step,
   `(- e1 e0)`, was of the two constant vectors given to the inline
   function, which it kept in variables of its own: so `f32x4.sub` of
   two variables, which V8, folding no vectors, did at every turn. With
   the width a constant by hand it was 15% less
-  (`why/smooth4-folded.schwa`), and the compiler now writes it so.
+  (`why/smooth4-folded.schwa`), and the compiler now writes it so:
+  `why/smooth4-pmin.schwa` went from 38.7 ms to 32.9, timed against
+  each other on one CPU.
 - **The engine**: V8 builds each constant vector again at every turn,
   three instructions each, and does not make a division by 0.5 a
-  multiply. wasm2c's gcc does both: 18.6 ms for the same module.
+  multiply. wasm2c's gcc does both: 18.5 ms for the same module.
 
 The scalar case showed the same, less: schwa wrote `(f32.sub 0.75
 0.25)` in the inline call, which TurboFan folds and Liftoff does not;
@@ -424,8 +429,8 @@ own, where gcc's multiply reads memory itself.
 - "V8 writes small functions out itself": so it does; smooth-call is
   the time of smooth-inline in V8, and faster than gcc's C with the
   call kept (0.79).
-- "Work four at a time": smooth4 against smooth-inline, 1.19 times as
-  fast with `min` and `max`, 2.5 with `pmin` and `pmax`; and bytes
+- "Work four at a time": smooth4 against smooth-inline, 1.21 times as
+  fast with `min` and `max`, 3.0 with `pmin` and `pmax`; and bytes
   sixteen at a time, the sieve.
 - "Constants are free": of numbers, and since fix 4 of constants of a
   type and vectors too, and of a number given to an inline function
