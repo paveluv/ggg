@@ -1523,7 +1523,14 @@
                                        (at-of 0 (form-atom type) size 0 0))
                             line)
                (inc! at size)
-               (set! most (max most size)))])))
+               (set! most (max most size)))])
+          ;; each field fits, and so must all of them: a field of a
+          ;; record in a record is then at an offset that a load says
+          (when (>u at #x7fffffff)
+            (fail-at c-path line
+                     (string-of "a record is no bigger than memory has "
+                                "room for, and this one is bigger at "
+                                (str (atom-str (sure c-atoms) who)))))))
       (set! fields (form-cdr fields)))
     (layout-in-hand! 0)
     (any-names! none)

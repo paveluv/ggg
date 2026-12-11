@@ -536,6 +536,9 @@ taken
 > a field of fewer than none
 line 4: a field holds none or more, and no more than memory has room for: this
 is -2
+> fields that each fit memory, and the record that holds them doesn't
+line 4: a record is no bigger than memory has room for, and this one is bigger
+at tree.more
 > a field of records of its own layout
 line 3: a record has no room for records of its own
 > a field of several of nothing that is defined

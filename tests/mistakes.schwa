@@ -720,6 +720,9 @@
 ;;; a field of fewer than none
 (layout hawk [at f32])
 (layout scene [hawks hawk -2])
+;;; fields that each fit memory, and the record that holds them doesn't
+(layout leaf [value i32])
+(layout tree [room u8 2147483647] [more u8 2147483647] [part leaf])
 ;;; a field of records of its own layout
 (layout scene [more scene 2])
 ;;; a field of several of nothing that is defined

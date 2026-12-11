@@ -7131,6 +7131,12 @@
 
 (define (layout-fields! name self fields from align before)
   (let loop ([fields fields] [at from] [most align] [names before])
+    ;; each field fits, and so must all of them: a field of a record in
+    ;; a record is then at an offset that a load says
+    (when (> at #x7fffffff)
+      (schwa-error "a record is no bigger than memory has room for, and \
+                    this one is bigger at ~a"
+                   (car names)))
     (if (null? fields)
         (begin
           (layout-def-names-set! self (reverse names))
