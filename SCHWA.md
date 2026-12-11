@@ -1064,7 +1064,13 @@ GPU. Each trick below says whether it was measured.
 - **A number beside a vector costs an instruction** (a splat) unless
   it is a constant: make it a vector once, outside the loop.
 - **A layout's field is a load with an offset**, nothing more. Index
-  records of a power of two bytes with `shl`.
+  records of a power of two bytes with `shl`. So is a field of a
+  record in a record: `(leaf.value (branch.part (tree.part p)))` is
+  one load, by `p`, with the three distances in its offset, and so is
+  a record in a record by itself, `p` and one sum
+  (`tests/compile/fields.schwa`). Not in a shader's memory, nor where
+  a `begin` or what an inline function gives stands between the two:
+  no code has wanted those yet.
 - **Memory**: static first, then the frame's (a pointer's bump), then
   an arena, then the heap, which has one lock for all threads.
 - **A string costs its bytes and four**, and `data` its bytes: what is
@@ -1080,19 +1086,22 @@ GPU. Each trick below says whether it was measured.
 - **An operand is worked out wherever a macro names it** (`inc!` names
   its place twice); an inline function works each out once.
 - **An inline function's call costs what its body does, where its
-  operands are variables or numbers written out.** The parameter
-  borrows the variable that its operand reads: nothing is copied, no
-  variable is made, and the call is the bytes of its body written by
-  hand (`tests/compile/borrowed.schwa` holds calls to that, by
-  `tests/borrowed.mjs`). A number is written wherever the body reads
-  the parameter, unless it would be fewer bytes in a variable: a float
-  read three times is. The caller's variable is as it was after the
-  call, whatever the body does: an operand is copied still where the
-  body sets its parameter, where a later operand of the call sets the
-  variable, and where a parameter before it has borrowed the same
-  one. Any other operand, `(+ x 1)` or a global, is worked out into a
-  variable of the call's, as it was: against a macro whose body names
-  it once that is four bytes and a variable, and a block where one
+  operands are variables or numbers written out.** The parameter borrows
+  the variable that its operand reads: nothing is copied, no variable is
+  made, and the call is the bytes of its body written by hand
+  (`tests/compile/borrowed.schwa` holds calls to that, by
+  `tests/borrowed.mjs`). A number is written wherever the body reads the
+  parameter, unless it would be fewer bytes in a variable: a float read
+  three times is. The caller's variable is as it was after the call,
+  whatever the body does: an operand is copied still where the body sets
+  its parameter, where a later operand of the call sets the variable,
+  and where a parameter before it has borrowed the same one. A record in
+  a record of a variable's, `(game.shots g)`, is borrowed too: where the
+  body reads a field of it, that is one load by `g`, so `(vec-count
+  (game.shots g))` is the 7 bytes of `(vec.count (game.shots g))`, and
+  was 16. Any other operand, `(+ x 1)` or a global, is worked out into a
+  variable of the call's, as it was: against a macro whose body names it
+  once that is four bytes and a variable, and a block where one
   instruction is wanted: `text-of` was such a call, of the compiler's
   arena, 7 bytes at each use, until it was made a macro.
 - **A new name for a variable in a `let` costs nothing**, `(let ([b

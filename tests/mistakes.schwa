@@ -213,6 +213,17 @@
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])
 (func (f [s (@ shot)]) -> i32 (foe.hp s))
+;;; the same, given a record in a record
+(layout leaf [value i32])
+(layout other [value i32])
+(layout tree [header i32] [part leaf])
+(func (f [p (@ tree)]) -> i32 (other.value (tree.part p)))
+;;; the same, halfway to a field of a record in a record in a record
+(layout leaf [value i32])
+(layout branch [header i32] [part leaf])
+(layout tree [header i32] [part leaf])
+(func (f [p (@ tree)] [n i32])
+  (set! (leaf.value (branch.part (tree.part p))) n))
 ;;; a place given where a place of another thing is wanted
 (layout shot [on i32] [x f32])
 (layout foe [hp i32])

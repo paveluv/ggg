@@ -16,6 +16,12 @@
 // every other name bound to (+ v 0). Both are built, and every function
 // of the two must return the same, whatever it is given.
 //
+// And then programs of records in records, the same two ways: calls
+// that are written out given a record in a record of a variable's,
+// whose bodies read and write its fields, walk on from it in loops and
+// set it, and whose operands set the variable. There what the
+// functions leave in memory must be the same as well.
+//
 // The programs are the same each time: they are drawn from a count,
 // not from the clock. A few are built by the compiler that Chez runs
 // as well, and must be the same bytes.
@@ -218,6 +224,148 @@ function written(seed) {
   return out.join('\n');
 }
 
+// Writes a program of records in records: functions that are written
+// out, given two leaves, l and m, or two branches, b and c, and a
+// number, n; and functions that give them the leaves and the branches
+// of trees p and q. A tree is 32 bytes, a branch 28 and a leaf 8.
+function writtenParts(seed) {
+  const r = drawn(seed);
+  const helpers = [];
+  const number = () => String(r.one([0, 1, 2, 3, 7, 64, -1, -70]));
+  const names = { leaf: ['l', 'm'], branch: ['b', 'c'] };
+  const field = () => r.one(['first', 'value']);
+
+  // a leaf of the parameters: one of them, or one in one
+  function leafOf(kind) {
+    const x = r.one(names[kind]);
+    return kind === 'leaf' ? x : `(branch.${r.one(['part', 'more'])} ${x})`;
+  }
+
+  // what a helper of `kind` gives one that is given what `to` names
+  function given(kind, to) {
+    const x = to === 'leaf' ? leafOf(kind) : r.one(names.branch);
+    return r.next() < 0.8 ? x : `(+ ${x} 1)`;
+  }
+
+  function value(kind, d) {
+    const k = r.next();
+    if (d <= 0 || k < 0.20) return r.next() < 0.5 ? 'n' : number();
+    if (k < 0.40) {
+      return kind === 'branch' && r.next() < 0.3
+        ? `(branch.flags ${r.one(names.branch)})`
+        : `(leaf.${field()} ${leafOf(kind)})`;
+    }
+    if (k < 0.55) {
+      return `(${r.one(['+', '-', 'bit-xor'])} ${value(kind, d - 1)} ` +
+             `${value(kind, d - 1)})`;
+    }
+    const callable = helpers.filter(h => kind === 'branch' || h[1] === 'leaf');
+    if (k < 0.75 && callable.length) {
+      const [f, to] = r.one(callable);
+      return `(${f} ${given(kind, to)} ${given(kind, to)} ` +
+             `${value(kind, d - 1)})`;
+    }
+    if (k < 0.88) {
+      // a leaf kept while what it is in is set, or walks on
+      return `(let ([e ${leafOf(kind)}]) ${stmt(kind, d - 1)} ` +
+             `(+ (leaf.value e) ${value(kind, d - 1)}))`;
+    }
+    return `(if (bit-and ${value(kind, d - 1)} 1) ${value(kind, d - 1)} ` +
+           `${value(kind, d - 1)})`;
+  }
+
+  function stmt(kind, d) {
+    const one = () => r.one(names[kind]);
+    const k = r.next();
+    if (k < 0.25) {
+      return kind === 'branch' && r.next() < 0.3
+        ? `(set! (branch.flags ${one()}) ${value(kind, d - 1)})`
+        : `(set! (leaf.${field()} ${leafOf(kind)}) ${value(kind, d - 1)})`;
+    }
+    if (k < 0.40) return `(set! ${one()} ${one()})`;
+    if (k < 0.55) return `(set! ${one()} (+ ${one()} 1))`;
+    if (k < 0.65) return `(set! n ${value(kind, d - 1)})`;
+    if (k < 0.85 && d > 0) {
+      // a walk on, as many as n says
+      return `(for (i${d} 0 (bit-and n 3)) ${stmt(kind, d - 1)} ` +
+             `(set! ${one()} (+ ${one()} 1)))`;
+    }
+    return `(when (bit-and ${value(kind, d - 1)} 1) ${stmt(kind, d - 1)})`;
+  }
+
+  // a branch or a leaf of tree p or q: one after it, or that after
+  // setting p, or by another name
+  function of(to, d) {
+    const t = r.one(['p', 'q']);
+    const branch = `(tree.part ${t})`;
+    const x = to === 'leaf'
+      ? `(branch.${r.one(['part', 'more'])} ${branch})`
+      : branch;
+    const k = r.next();
+    if (k < 0.65) return x;
+    if (k < 0.75) return `(+ ${x} 1)`;
+    if (k < 0.85) return `(begin (set! ${t} ${t === 'p' ? 'q' : 'p'}) ${x})`;
+    if (k < 0.92) {
+      const named = x.replace(`(tree.part ${t})`, '(tree.part s)');
+      return `(let ([s ${t}]) ${named})`;
+    }
+    return d > 0 ? of(to, d - 1) : x;
+  }
+
+  // a number, which may read a leaf of p, or set p
+  function amount(d) {
+    const k = r.next();
+    if (k < 0.40) return r.one(['a', number()]);
+    if (k < 0.60) return '(leaf.value (branch.part (tree.part p)))';
+    if (k < 0.75) return '(begin (set! p q) a)';
+    return call(d - 1);
+  }
+
+  function call(d) {
+    if (d <= 0 || !helpers.length) return 'a';
+    const [f, to] = r.one(helpers);
+    return `(${f} ${of(to, d)} ${of(to, d)} ${amount(d)})`;
+  }
+
+  function step(d) {
+    const k = r.next();
+    if (k < 0.55) return `(set! acc (bit-xor (* acc 31) ${call(2)}))`;
+    if (k < 0.70) return r.next() < 0.5 ? '(set! p q)' : '(set! q p)';
+    if (k < 0.85) {
+      const t = r.one(['p', 'q']);
+      return `(set! (leaf.value (branch.part (tree.part ${t}))) ` +
+             `${amount(1)})`;
+    }
+    if (d > 0) return `(for (j 0 (bit-and a 3)) ${step(d - 1)})`;
+    return `(set! acc (+ acc ${call(1)}))`;
+  }
+
+  const out = ['(layout leaf [first i32] [value i32])\n' +
+               '(layout branch [flags i32] [part leaf] [more leaf 2])\n' +
+               '(layout tree [header i32] [part branch])\n' +
+               '(buffer trees tree 64)\n' +
+               '(func (where) -> i32 (i32 trees))\n' +
+               '(expose "where" where)\n'];
+  for (let j = 0, most = 2 + r.below(4); j < most; j++) {
+    const kind = j && r.next() < 0.5 ? 'branch' : 'leaf';
+    const [x, y] = names[kind];
+    const body = [];
+    for (let left = r.below(4); left > 0; left--) body.push(stmt(kind, 2));
+    out.push(`(func inline (g${j} [${x} (@ ${kind})] [${y} (@ ${kind})] ` +
+             `[n i32]) -> i32\n  ${body.join('\n  ')}\n  ` +
+             `${value(kind, 2)})\n`);
+    helpers.push([`g${j}`, kind]);
+  }
+  for (let k = 0; k < 4; k++) {
+    const body = [];
+    for (let left = 1 + r.below(3); left > 0; left--) body.push(step(1));
+    out.push(`(func (m${k} [p (@ tree)] [q (@ tree)] [a i32]) -> i32\n` +
+             `  (let ([acc 0])\n    ${body.join('\n    ')}\n    acc))\n` +
+             `(expose "m${k}" m${k})\n`);
+  }
+  return out.join('\n');
+}
+
 // Builds a file with the compiler, and returns the module's bytes.
 function built(path, text) {
   writeFileSync(path, text);
@@ -276,6 +424,66 @@ for (let seed = 1; seed <= programs; seed++) {
     byChez++;
   }
 }
-console.log(`${programs} programs written at random return what they do ` +
-            `with nothing borrowed, in ${calls} calls; and ${byChez} of ` +
-            `them are the same bytes by both compilers`);
+
+// The programs of records in records, each called on trees 0 to 3 of
+// its buffer, which is filled the same before every call.
+const parts = Math.ceil(programs / 3);
+let partCalls = 0;
+for (let seed = 1; seed <= parts; seed++) {
+  const text = writtenParts(seed);
+  const head = (way) => `(module (out borrowing ${way}${seed}))\n\n`;
+  const borrowed = built(`out/borrowing/pb${seed}.schwa`, head('pb') + text);
+  const copied = built(`out/borrowing/pc${seed}.schwa`,
+                       head('pc') + text.replace(/\(func inline /g, '(func '));
+  const [b, c] = [borrowed, copied].map(bytes =>
+    new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports);
+  const room = (of) => new Int32Array(of.memory.buffer, of.where(), 512);
+  const fill = (of) => room(of).forEach((_, i, all) => {
+    all[i] = Math.imul(i + seed, 0x9e3779b1) >> 7;
+  });
+  for (let k = 0; k < 4; k++) {
+    for (let x = 0; x < 4; x++) {
+      for (let y = 0; y < 4; y++) {
+        for (const a of [0, 1, 2, 3, 5, -1]) {
+          partCalls++;
+          const [had, wanted] = [b, c].map(of => {
+            fill(of);
+            return of[`m${k}`](of.where() + 32 * x, of.where() + 32 * y, a);
+          });
+          const call = `(m${k} tree${x} tree${y} ${a})`;
+          if (had !== wanted) {
+            fail(`out/borrowing/pb${seed}.schwa: ${call} is ${had}, and ` +
+                 `${wanted} with nothing borrowed ` +
+                 `(out/borrowing/pc${seed}.schwa)`);
+          }
+          const [left, right] = [b, c].map(room);
+          const at = left.findIndex((word, i) => word !== right[i]);
+          if (at >= 0) {
+            fail(`out/borrowing/pb${seed}.schwa: ${call} leaves ` +
+                 `${left[at]} at byte ${4 * at} of the trees, and ` +
+                 `${right[at]} with nothing borrowed ` +
+                 `(out/borrowing/pc${seed}.schwa)`);
+          }
+        }
+      }
+    }
+  }
+  if (seed % 25 === 0 && compiler === 'out/schwac.wasm') {
+    const ran = spawnSync('scheme', ['--script', 'meta/build.ss',
+                                     `out/borrowing/pb${seed}.schwa`,
+                                     'borrowing-chez'],
+                          { encoding: 'utf8' });
+    if (ran.status !== 0) {
+      fail(`Chez's doesn't build out/borrowing/pb${seed}.schwa:\n` +
+           (ran.stdout + ran.stderr).trim());
+    }
+    if (!readFileSync('out/borrowing-chez.wasm').equals(borrowed)) {
+      fail(`the compilers build out/borrowing/pb${seed}.schwa differently`);
+    }
+    byChez++;
+  }
+}
+console.log(`${programs} programs written at random, and ${parts} of ` +
+            `records in records, return what they do with nothing ` +
+            `borrowed, in ${calls} and ${partCalls} calls; and ${byChez} ` +
+            `of them are the same bytes by both compilers`);

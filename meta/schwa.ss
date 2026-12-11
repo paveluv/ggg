@@ -2039,10 +2039,9 @@
   (let-values ([(what lib) (resolve id vars)])
     (cond
       [(pair? what)
-       (make-node (if (number-named (cadr what))
-                      (number-read (cadr what))
-                      `(local.get ,(cadr what)))
-                  (cddr what))]
+       (if (number-named (cadr what))
+           (borrowed-node (cadr what) (cddr what))
+           (make-node `(local.get ,(cadr what)) (cddr what)))]
       [(konst? what)
        ;; a place, of one that is a buffer or data which says what it
        ;; holds, or is made of one
@@ -2529,8 +2528,9 @@
                                         ; parameter: 1 of one that is a
                                         ; variable of the caller's, 3
                                         ; of one that is a number
-                                        ; written out, and 2 once the
-                                        ; body has set either
+                                        ; written out, 4 of a record in
+                                        ; a record of a variable's, and
+                                        ; 2 once the body has set it
 
 ;; The lets' variables that have borrowed, the innermost first: each a
 ;; vector of what it is known by, the variable that it borrowed, whether
@@ -2591,6 +2591,61 @@
     (hashtable-set! *number-names* read name)
     read))
 
+;; Of a name that is no variable's, how far into the variable's record
+;; the record in it is that a parameter borrowed (part-borrows?); or #f,
+;; of a number or of a let's variable.
+(define (borrowed-distance name)
+  (let ([number (number-named name)])
+    (and number (= (vector-length number) 3) (vector-ref number 2))))
+
+;; A node that reads what a name that is no variable's borrowed. Of a
+;; record in a record it is the variable's read with the distance added,
+;; and a field of it is read by the variable alone (*parts*).
+(define (borrowed-node name t)
+  (let ([far (borrowed-distance name)]
+        [read (number-read name)])
+    (if far
+        (let ([n (make-node `(i32.add ,read (i32.const ,far)) t)])
+          (hashtable-set! *parts* n (cons read far))
+          n)
+        (make-node read t))))
+
+;; Whether an operand is a record in a record of a variable's, which a
+;; parameter of type t borrows: a read of the variable that a let's
+;; variable could borrow, and that nothing has set since the clock said
+;; `since`, with a distance added to it. The parameter is then known by
+;; a name that is no variable's, as one is that has a number; and where
+;; the body reads it, the two are worked out again: a field of it is
+;; read by the variable alone, with the distance in the field's offset.
+;; If the body sets it, it has a variable after all, and its reads are
+;; that variable (mend).
+(define (part-borrows? x t since)
+  (and (pair? x) (eq? (car x) 'i32.add) (= (length x) 3)
+       (place? t) (thing-layout (place-of t)) (not (place-memory t))
+       (let ([v (cadr x)] [far (caddr x)])
+         (and (pair? far) (eq? (car far) 'i32.const) (> (cadr far) 0)
+              (let-borrows? v)
+              (not (set-since? (cadr v) since))))))
+
+;; Whether x is the offset=n of a load or a store.
+(define (offset? x)
+  (and (symbol? x)
+       (let ([s (symbol->string x)])
+         (and (> (string-length s) 7)
+              (string=? (substring s 0 7) "offset=")))))
+
+;; A load's or a store's operands with `far` less in their offset.
+(define (offset-less w far)
+  (cond
+    [(null? w) '()]
+    [(offset? (car w))
+     (let ([s (symbol->string (car w))])
+       (append (memarg-offset (- (string->number
+                                  (substring s 7 (string-length s)))
+                                 far))
+               (cdr w)))]
+    [else (cons (car w) (offset-less (cdr w) far))]))
+
 ;; How many bytes the instruction that leaves a number is.
 (define (number-bytes w)
   (case (car w)
@@ -2625,10 +2680,15 @@
 ;; set that since then too, or the variable under it. And 0 if a
 ;; parameter before has what this one would: `before` is what was
 ;; borrowed so far.
-(define (borrows? x since before)
+(define (borrows? x since before t)
   (let-values
       ([(how name)
         (cond
+          [(part-borrows? x t since)
+           (let ([name (gensym "part")])
+             (hashtable-set! *numbers* name
+                             (vector (cadr x) 0 (cadr (caddr x))))
+             (values 4 name))]
           [(not (and (pair? x)
                      (memq (car x) '(local.get i32.const i64.const
                                                f32.const f64.const))))
@@ -2657,18 +2717,32 @@
 ;; variable's name, a number that was borrowed or a let's variable:
 ;; every instruction in it that reads the one or sets it, however deep.
 (define (mend w from to)
-  (let walk ([w w])
-    (let ([whose (and (pair? w) (number-name w))])
-      (cond
-        [(not (pair? w)) w]
-        [(eq? whose from) `(local.get ,to)]
-        ;; another's read stays the form that it is known by: what
-        ;; goes by a variable leaves a let's variable's reads be
-        [whose w]
-        [(and (memq (car w) '(local.get local.set local.tee))
-              (pair? (cdr w)) (eq? (cadr w) from))
-         (cons* (car w) to (walk (cddr w)))]
-        [else (cons (walk (car w)) (walk (cdr w)))]))))
+  (let ([far (borrowed-distance from)])
+    (let walk ([w w])
+      (let ([whose (and (pair? w) (number-name w))])
+        (cond
+          [(not (pair? w)) w]
+          [(eq? whose from) `(local.get ,to)]
+          ;; another's read stays the form that it is known by: what
+          ;; goes by a variable leaves a let's variable's reads be
+          [whose w]
+          ;; of a record in a record: the variable is its address now,
+          ;; so the distance is taken from what is added to the read, in
+          ;; a sum or in the offset of a field's load or store
+          [(and far (eq? (car w) 'i32.add) (pair? (cdr w))
+                (eq? (number-name (cadr w)) from))
+           (let ([beyond (- (cadr (caddr w)) far)])
+             (if (zero? beyond)
+                 `(local.get ,to)
+                 ;; of a record in it: what is beyond the distance
+                 `(i32.add (local.get ,to) (i32.const ,beyond))))]
+          [(and far (exists offset? (cdr w))
+                (exists (lambda (x) (eq? (number-name x) from)) (cdr w)))
+           (cons (car w) (walk (offset-less (cdr w) far)))]
+          [(and (memq (car w) '(local.get local.set local.tee))
+                (pair? (cdr w)) (eq? (cadr w) from))
+           (cons* (car w) to (walk (cddr w)))]
+          [else (cons (walk (car w)) (walk (cdr w)))])))))
 
 (define (inline? f) (hashtable-ref *inline-fns* f #f))
 (define (written-out? f) (hashtable-ref *written-out* f #f))
@@ -2711,7 +2785,8 @@
                         '()
                         (let-values ([(how theirs)
                                       (if each?
-                                          (borrows? (car given) since before)
+                                          (borrows? (car given) since before
+                                                    (cdar ps))
                                           (values 0 #f))])
                           (vector-set! borrowed k how)
                           (let ([w (if (> how 0)
@@ -2808,7 +2883,9 @@
                    (append sets
                            `((local.set ,(set-of! to)
                                         ,(if (number-named from)
-                                             (number-read from)
+                                             (node-wat
+                                              (borrowed-node from
+                                                             (cdar ps)))
                                              `(local.get ,from)))))
                    forms))]
           [else (loop (+ k 1) (cdr ps) (cdr names) sets forms)])))))
@@ -7001,19 +7078,30 @@
        [else (add2 from (whole at))])
      gives)))
 
+;;; A field of a record in a record is read by the outermost record's
+;;; address, with the distances of the records in it in the field's
+;;; offset: one load or store. Each record in a record has here, by its
+;;; node, the WAT that leaves the outermost one's address and how far in
+;;; it is; but not in a shader's memory. What else takes the node takes
+;;; its own WAT, which works the address out.
+(define *parts* (make-weak-eq-hashtable))
+
 ;; Returns what a field of `size` bytes, `offset` into the record, is
 ;; read or written by: the memory, the offset and the record's address.
 ;; A field of a record that is known as the module is built is held to
 ;; the buffer that the record's place was made of, all its bytes.
 (define (record-field-args p self who offset size)
-  (let ([memory (memory-operand p)]
-        [address (record-at p self who)])
+  (let* ([memory (memory-operand p)]
+         [address (record-at p self who)]
+         [part (hashtable-ref *parts* p #f)])
     (when (held-origin p)
       (let ([start (as-address p)])
         (when (lit? start)
           (within-held! who p (lit-value start)
                         (+ (lit-value start) offset size) (node-type p)))))
-    `(,@memory ,@(memarg-offset offset) ,address)))
+    (if part
+        `(,@memory ,@(memarg-offset (+ (cdr part) offset)) ,(car part))
+        `(,@memory ,@(memarg-offset offset) ,address))))
 
 ;; Returns the node of where a part of a record is, `at` bytes into it:
 ;; a record in it, bytes, or several of a thing. Of a record in another
@@ -7023,23 +7111,34 @@
   (let* ([p (placed p)]
          [t (node-type p)]
          [m (place-memory-of p)]
-         [address (record-at p self who)])
-    (with-held-origin
-     (if m
-         (place-in p m at gives)
-         (let ([from (if (place? t) (as-address p) p)])
-           (if (lit? from)
-               ;; of a record whose place is known as the module is
-               ;; built, a buffer's name, the part's place is known too:
-               ;; one number
-               (let ([sum (add2 from (make-node at 'lit))])
-                 (as-place sum gives))
-               (make-node (if (zero? at)
-                              address
-                              `(i32.add ,address (i32.const ,at)))
-                          gives))))
-     ;; the buffer that the record's place was made of
-     (held-origin p))))
+         [address (record-at p self who)]
+         [outer (hashtable-ref *parts* p #f)]
+         [part
+          (if m
+              (place-in p m at gives)
+              (let ([from (if (place? t) (as-address p) p)])
+                (if (lit? from)
+                    ;; of a record whose place is known as the module is
+                    ;; built, a buffer's name, the part's place is known
+                    ;; too: one number
+                    (let ([sum (add2 from (make-node at 'lit))])
+                      (as-place sum gives))
+                    ;; the outermost record's address, and the distance
+                    (let ([address (if outer (car outer) address)]
+                          [at (if outer (+ (cdr outer) at) at)])
+                      (make-node (if (zero? at)
+                                     address
+                                     `(i32.add ,address (i32.const ,at)))
+                                 gives)))))])
+    ;; a record in a record, which a field of it is read through
+    (when (and (thing-layout (place-of gives))
+               (not (and m (hashtable-ref *shader-memories* m #f))))
+      (hashtable-set! *parts* part
+                      (if outer
+                          (cons (car outer) (+ (cdr outer) at))
+                          (cons address at))))
+    ;; the buffer that the record's place was made of
+    (with-held-origin part (held-origin p))))
 
 ;; (layout name [field type] ...) describes a record in memory:
 ;; (name.field place) reads a field and is a place for set!, and

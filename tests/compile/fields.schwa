@@ -1,0 +1,117 @@
+;;; tests/compile/fields.schwa — a field of a record in a record is one
+;;; load or store, by the outermost record's address, with the parts'
+;;; distances in its offset; and so it is where a call that is written
+;;; out was given the record in the record. tests/fields.mjs holds the
+;;; bytes to that, and what each function does.
+
+(module (tests compile fields))
+
+(layout leaf [first i32] [value i32])
+(layout branch [flags i32] [part leaf])
+(layout tree [header i64] [part branch])
+(layout separate [link (@ leaf)])
+(layout row [count i32] [leaves leaf 3])
+(memory far i64 1)
+
+;; value is 16 bytes into a tree: 8 to the branch, 4 to the leaf, 4
+(func (read-field [p (@ tree)]) -> i32
+  (leaf.value (branch.part (tree.part p))))
+
+(func (write-field [p (@ tree)] [x i32])
+  (set! (leaf.value (branch.part (tree.part p))) x))
+
+;; in a memory of its own, whose addresses are i64s
+(func (read-far [p (@ tree far)]) -> i32
+  (leaf.value (branch.part (tree.part p))))
+
+(func (write-far [p (@ tree far)] [x i32])
+  (set! (leaf.value (branch.part (tree.part p))) x))
+
+;; the record in the record by itself is its address
+(func (leaf-place [p (@ tree)]) -> (@ leaf)
+  (branch.part (tree.part p)))
+
+;; a place kept in a field is read first, and then its field
+(func (read-link [p (@ separate)]) -> i32
+  (leaf.value (separate.link p)))
+
+(var visits i32 0)
+
+(func (visit [p (@ tree)]) -> (@ tree)
+  (set! visits (+ visits 1))
+  p)
+
+;; the record's place is worked out once, before the value written
+(func (write-after-visit [p (@ tree)]) -> i32
+  (set! visits 0)
+  (set! (leaf.value (branch.part (tree.part (visit p)))) visits)
+  (+ (* 10 visits) (read-field p)))
+
+;; given to a call that is written out, the record in the record is
+;; worked out where the body reads it, and a field of it is one load
+(func inline (value-of [l (@ leaf)]) -> i32
+  (leaf.value l))
+
+(func (read-inline [p (@ tree)]) -> i32
+  (value-of (branch.part (tree.part p))))
+
+;; read as a place, it is the sum
+(func (leaf-at [l (@ leaf)]) -> (@ leaf)
+  l)
+
+(func inline (given-on [l (@ leaf)]) -> (@ leaf)
+  (leaf-at l))
+
+(func (place-inline [p (@ tree)]) -> (@ leaf)
+  (given-on (branch.part (tree.part p))))
+
+;; a body that sets its parameter has a variable for it after all, and
+;; what it reads before the set and after is the same as with a call
+(func inline (then-other [l (@ leaf)] [m (@ leaf)]) -> i32
+  (let ([a (leaf.value l)])
+    (set! l m)
+    (+ (* 1000 a) (leaf.value l))))
+
+(func (set-inline [p (@ tree)] [q (@ tree)]) -> i32
+  (then-other (branch.part (tree.part p)) (branch.part (tree.part q))))
+
+;; and a record in it is what it was where the body kept it
+(func inline (kept [b (@ branch)] [c (@ branch)]) -> i32
+  (let ([l (branch.part b)])
+    (set! b c)
+    (+ (* 100 (leaf.value l)) (leaf.value (branch.part b)))))
+
+(func (keep-inline [p (@ tree)] [q (@ tree)]) -> i32
+  (kept (tree.part p) (tree.part q)))
+
+;; and so in a loop, where it is read before it is set
+(func inline (sum-of [l (@ leaf)] [n i32]) -> i32
+  (let ([sum 0])
+    (for (i 0 n)
+      (set! sum (+ (* 10 sum) (leaf.value l)))
+      (set! l (+ l 1)))
+    sum))
+
+(func (sum-row [r (@ row)]) -> i32
+  (sum-of (row.leaves r) (row.count r)))
+
+;; a variable that an operand after it sets is not borrowed
+(func inline (plus [l (@ leaf)] [n i32]) -> i32
+  (+ (leaf.value l) n))
+
+(func (set-after [p (@ tree)] [q (@ tree)]) -> i32
+  (plus (branch.part (tree.part p)) (begin (set! p q) 0)))
+
+(expose "read-field" read-field)
+(expose "write-field" write-field)
+(expose "read-far" read-far)
+(expose "write-far" write-far)
+(expose "leaf-place" leaf-place)
+(expose "read-link" read-link)
+(expose "write-after-visit" write-after-visit)
+(expose "read-inline" read-inline)
+(expose "place-inline" place-inline)
+(expose "set-inline" set-inline)
+(expose "keep-inline" keep-inline)
+(expose "sum-row" sum-row)
+(expose "set-after" set-after)

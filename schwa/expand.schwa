@@ -70,9 +70,12 @@
   [type i32]
   [first (@? instr)] [last (@? instr)]
   [whole i32] [value i64]
-  [held (@? held-range)])                ; of a place known as the module
+  [held (@? held-range)]                ; of a place known as the module
                                         ; is built, the buffer or data
                                         ; that it was made of
+  [part-base (@? instr)]                ; of a record in a record, what
+  [part-offset i64])                    ; leaves the outermost one's
+                                        ; address, and how far in it is
 
 (func (node-new [type i32] [first (@? instr)] [last (@? instr)])
   -> (@ node)
@@ -85,6 +88,8 @@
     (set! (node.whole n) 0)
     (set! (node.value n) 0)
     (set! (node.held n) none)
+    (set! (node.part-base n) none)
+    (set! (node.part-offset n) 0)
     ;; a vector's lanes are kept with the instruction that leaves it:
     ;; WebAssembly doesn't say them, and a shader must (shade.schwa)
     (when-some (last last)
@@ -3097,7 +3102,11 @@
                 (record-at at f m who)])]
           ;; of a layout that takes types, with those of the record
           [type (field-given f (node.type at) (field.type f) 1)]
-          [gives (field-given f (node.type at) (field.gives f) 0)])
+          [gives (field-given f (node.type at) (field.gives f) 0)]
+          ;; how far into the outermost record of a record in a record:
+          ;; a field of it is one load or store, by that one's address
+          [offset (+ (node.part-offset at) (i64-u (field.offset f)))]
+          [base (node.part-base at)])
       ;; a field of a record that is known as the module is built is held
       ;; to the buffer that the record's place was made of, all its bytes
       (when (and (!= (field.load f) -1) (node.held at))
@@ -3107,6 +3116,14 @@
                           (+ (node.value from) (i64-u (field.offset f))
                              (i64 (shl 1 (instr-align (field.load f)))))
                           (node.type at)))))
+      ;; by the outermost record's address, but not a record in a
+      ;; record in another memory, which is made of the record's place
+      ;; there (place-in)
+      (when-some (base base)
+        (unless (and m (= (field.load f) -1))
+          ;; what came after it added the distance, which is in offset
+          (set! p base)
+          (set! (instr.next p) none)))
       (cond
         [(= (field.load f) -1)
          (when value
@@ -3128,17 +3145,23 @@
                                         at)
                                     (node-whole (i64 (field.offset f))))])
                      (as-place sum gives))]
-                  ;; where the bytes are, or the record: a place
+                  ;; where the bytes are, or the record: a place, the
+                  ;; outermost record's address and the distance
                   [else
                    (node-of (if (= m none) gives t-i32)
-                            (if (= (field.offset f) 0)
+                            (if (= offset 0)
                                 p
                                 (op-on op-i32.add p
-                                       (instr-with
-                                        op-i32.const
-                                        (i64 (field.offset f))))))])])
+                                       (instr-with op-i32.const
+                                                   offset))))])])
            ;; the buffer that the record's place was made of
            (set! (node.held made) (node.held at))
+           ;; a record in a record, which a field of it is read through,
+           ;; but not in a shader's memory
+           (when (and (layout-of (node.type made))
+                      (or (= m none) (not (memdef.gpu (sure m)))))
+             (set! (node.part-base made) (some-or base p))
+             (set! (node.part-offset made) offset))
            made)]
         [value
          (let ([v (ex value vars type)]
@@ -3155,13 +3178,13 @@
                        (string-of (str who) ", a field of " (int bits)
                                   " bits")))
            (let ([i (op-on (field.store f) p (co v type who))])
-             (set! (instr.a i) (i64 (field.offset f)))
+             (set! (instr.a i) offset)
              (set! (instr.b i) (i64 (instr-align (field.store f))))
              (in-memory! i m)
              (node-of t-void i)))]
         [else
          (let ([i (op-on (field.load f) p)])
-           (set! (instr.a i) (i64 (field.offset f)))
+           (set! (instr.a i) offset)
            (set! (instr.b i) (i64 (instr-align (field.load f))))
            (in-memory! i m)
            (node-of type i))]))))
@@ -6665,6 +6688,25 @@
           (return 0)))))
   1)
 
+;; Whether an operand is a record in a record of a variable's, which a
+;; parameter of `type` borrows: a read of the variable that a let's
+;; variable could borrow, and that nothing has set since the clock said
+;; `since`, with a distance added to it. The parameter is then known by
+;; the instruction that adds them, as one is by a number (number-read),
+;; and where the body reads it the two are worked out again: a field of
+;; it is read by the variable alone, with the distance in the field's
+;; offset (ex-field). If the body sets it, it has a variable after all,
+;; and its reads are that variable (mend-row!).
+(func (part-borrows? [i (@ instr)] [type i32] [since i32]) -> i32
+  (when-some (v (instr.args i))
+    (when-some (far (instr.next v))
+      (return (and (= (instr.op i) op-i32.add) (at-type? type)
+                   (layout-of type) (= (at-memdef type) none)
+                   (= (instr.op far) op-i32.const) (> (i32 (instr.a far)) 0)
+                   (let-borrows? v)
+                   (not (set-since? (i32 (instr.a v)) since))))))
+  0)
+
 ;; A function that is being written out; they are a list, the innermost
 ;; first. It has the variables that its parameters are, a word each, and
 ;; the loop that it is, if it calls itself last: 0 until it does.
@@ -6714,14 +6756,42 @@
 
 ;; An instruction that reads what was borrowed by something known by
 ;; less than 0, `name`: a number that a parameter has, or the variable
-;; that a let's variable has. It is the instruction that `name` is of,
-;; again, and says whose it is.
+;; that a let's variable has, or that a parameter has a record in a
+;; record of (part-borrows?). It is the instruction that `name` is of,
+;; again, or the read of the variable that it adds a distance to; and
+;; it says whose it is.
 (func (number-read [name i32]) -> (@ instr)
   (let ([number ((@ instr) (- 0 name))]
-        [i (instr-with (instr.op number) (instr.a number))])
+        [at (if (= (instr.op number) op-i32.add)
+                (sure (instr.args number))
+                number)]
+        [i (instr-with (instr.op at) (instr.a at))])
     (set! (instr.count number) (+ (instr.count number) 1))
     (set! (instr.other i) name)
     i))
+
+;; Of what a parameter is known by, less than 0, how far into the
+;; variable's record the record in it is that the parameter borrowed;
+;; or 0, of a number or of a let's variable.
+(func (borrowed-distance [name i32]) -> i64
+  (let ([what ((@ instr) (- 0 name))])
+    (if (= (instr.op what) op-i32.add)
+        (instr.a (sure (instr.next (sure (instr.args what)))))
+        0)))
+
+;; A node that reads what something known by less than 0 borrowed. Of a
+;; record in a record it is the variable's read with the distance
+;; added, and a field of it is read by the variable alone (ex-field).
+(func (borrowed-node [name i32] [type i32]) -> (@ node)
+  (let ([far (borrowed-distance name)]
+        [read (number-read name)])
+    (if (!= far 0)
+        (let ([n (node-of type (op-on op-i32.add read
+                                      (instr-with op-i32.const far)))])
+          (set! (node.part-base n) read)
+          (set! (node.part-offset n) far)
+          n)
+        (node-of type read))))
 
 ;; How many bytes the instruction that leaves a number is.
 (func (number-bytes [i (@ instr)]) -> i32
@@ -6754,14 +6824,18 @@
 ;; a parameter of the caller's borrowed or a let's variable's: the
 ;; parameter is known as that is, unless something has set that since
 ;; then too, or the variable under it. And 0 if a parameter before `k`
-;; has what this one would.
+;; has what this one would. And 4 of a record in a record of a
+;; variable's, where the parameter is of `type` (part-borrows?).
 (func (borrows? [i (@ instr)] [since i32] [locals (@ i32)] [borrowed (@ i32)]
-                 [k i32])
+                 [k i32] [type i32])
   -> (i32 i32)
   (let ([how 0]
         [name 0]
         [op (instr.op i)])
     (when shading-now (return (values 0 0)))
+    (when (part-borrows? i type since)
+      (set! (instr.count i) 0)
+      (return (values 4 (- 0 (i32 i)))))
     (when (one-of op op-local.get op-i32.const op-i64.const op-f32.const
                   op-f64.const)
       (cond
@@ -6787,28 +6861,45 @@
     (values how name)))
 
 ;; Gives a row of code one variable for another, or for what is known
-;; by less than 0, a number that was borrowed or a let's variable: every
-;; instruction in it that reads the one or sets it, however deep.
+;; by less than 0, a number that was borrowed or a let's variable, or a
+;; record in a record: every instruction in it that reads the one or
+;; sets it, however deep.
 (func (mend-row! [i (@? instr)] [from i32] [to i32])
-  (while-some (at i (instr.next at))
-    (cond
-      ;; but for a read that says whose it is: a let's variable's
-      [(and (one-of (instr.op at) op-local.get op-local.set
-                    op-local.tee)
-            (= (i32 (instr.a at)) from) (= (instr.other at) 0))
-       (set! (instr.a at) (i64 to))]
-      ;; a read that says so: nothing else has less than 0 there
-      [(and (< from 0) (= (instr.other at) from))
-       (set! (instr.op at) op-local.get)
-       (set! (instr.a at) (i64 to))
-       (set! (instr.other at) 0)])
-    (mend-row! (instr.args at) from to)
-    (case (instr-shape (instr.op at))
-      [(shape-block shape-try) (mend-row! (instr.body at) from to)]
-      [(shape-if)
-       (mend-row! (instr.body at) from to)
-       (mend-row! ((@? instr) (instr.other at)) from to)]
-      [else (nop)])))
+  (let ([far (if (< from 0) (borrowed-distance from) 0)])
+    (while-some (at i (instr.next at))
+      (cond
+        ;; but for a read that says whose it is: a let's variable's
+        [(and (one-of (instr.op at) op-local.get op-local.set
+                      op-local.tee)
+              (= (i32 (instr.a at)) from) (= (instr.other at) 0))
+         (set! (instr.a at) (i64 to))]
+        ;; a read that says so: nothing else has less than 0 there
+        [(and (< from 0) (= (instr.other at) from))
+         (set! (instr.op at) op-local.get)
+         (set! (instr.a at) (i64 to))
+         (set! (instr.other at) 0)]
+        ;; of a record in a record: the variable is its address now, so
+        ;; the distance is taken from what is added to the read, in a
+        ;; sum or in the offset of a field's load or store
+        [(and (!= far 0) (instr.args at)
+              (= (instr.other (sure (instr.args at))) from))
+         (if (= (instr.op at) op-i32.add)
+             (let ([k (sure (instr.next (sure (instr.args at))))])
+               (if (= (instr.a k) far)
+                   (begin
+                     (set! (instr.op at) op-local.get)
+                     (set! (instr.a at) (i64 to))
+                     (set! (instr.args at) none))
+                   ;; of a record in it: what is beyond the distance
+                   (set! (instr.a k) (- (instr.a k) far))))
+             (set! (instr.a at) (- (instr.a at) far)))])
+      (mend-row! (instr.args at) from to)
+      (case (instr-shape (instr.op at))
+        [(shape-block shape-try) (mend-row! (instr.body at) from to)]
+        [(shape-if)
+         (mend-row! (instr.body at) from to)
+         (mend-row! ((@? instr) (instr.other at)) from to)]
+        [else (nop)]))))
 
 (func (ex-inline [f (@ fn)] [args (@? form)] [vars (@? binding)]) -> (@ node)
   (written-out f args vars none none 0))
@@ -6874,7 +6965,8 @@
              (let ([next (instr.next (sure i))]
                    [name ((@? form) (word-of (fn.param-names f) k))]
                    [type (word types k)]
-                   [(how theirs) (borrows? (sure i) since locals borrowed k)]
+                   [(how theirs)
+                    (borrows? (sure i) since locals borrowed k type)]
                    [local (if how theirs (new-local! name type))])
                (set! (instr.next (sure i)) none)
                (set! (word locals k) local)
@@ -6975,10 +7067,14 @@
                 (mend-row! a from to)
                 (set! (values first last)
                       (row-add! first last
-                                (set-of to (if (< from 0)
-                                               (number-read from)
-                                               (instr-with op-local.get
-                                                           (i64 from))))))
+                                (set-of to
+                                        (if (< from 0)
+                                            (sure
+                                             (node.first
+                                              (borrowed-node
+                                               from (word types k))))
+                                            (instr-with op-local.get
+                                                        (i64 from))))))
                 (set-later! to))))
           (set! (values first last) (row-join first last a b))
           (let ([n (node-new (if result result t-void) first last)])
@@ -7348,9 +7444,9 @@
            [op (word-instr (form-atom form))])
        (cond
          [b
-          (node-of (binding.type (sure b))
-                   (if (< (binding.local (sure b)) 0)
-                       (number-read (binding.local (sure b)))
+          (if (< (binding.local (sure b)) 0)
+              (borrowed-node (binding.local (sure b)) (binding.type (sure b)))
+              (node-of (binding.type (sure b))
                        (instr-with op-local.get
                                    (i64 (binding.local (sure b))))))]
          [(is? konst d)

@@ -182,6 +182,13 @@ be, or of a place
 > a field given a place of another layout's record
 line 5: f: foe.hp is of a record of foe, and is given (@ shot)
   in (foe.hp s)
+> the same, given a record in a record
+line 6: f: other.value is of a record of other, and is given (@ leaf)
+  in (other.value (tree.part p))
+> the same, halfway to a field of a record in a record in a record
+line 7: f: branch.part is of a record of branch, and is given (@ leaf)
+  in (branch.part (tree.part p))
+  in (set! (leaf.value (branch.part (tree.part p))) n)
 > a place given where a place of another thing is wanted
 line 6: f: g wants (@ foe), has (@ shot)
   in (g s)
