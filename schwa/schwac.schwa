@@ -5,6 +5,7 @@
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm wgsl
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm places
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm names
+;;;   node tools/run.mjs schwac.wasm --lib ../ggg file.schwa file.wasm
 ;;;
 ;;; The second is for a host whose GPU takes WGSL: the module's shader
 ;;; is written in that, beside its code. With no language named, a
@@ -15,13 +16,17 @@
 ;;; in it, for a debugger: a module says its functions' names always,
 ;;; and its variables' only when it is built so, since nothing that
 ;;; runs reads them, and they were more than a fifth of this compiler.
+;;; The last builds a project of another folder, whose libraries are
+;;; looked for in the working folder and then in ../ggg, where schwa's
+;;; own (meta prelude) is, and the stack's: --lib FOLDER, anywhere and
+;;; as often as wanted, says a folder to look in after those before it.
 ;;;
 ;;; It says what it wrote: the module's bytes, and how much memory the
 ;;; module lays out for its data, its buffers and its strings. A mistake
 ;;; in the file is said, with its file and line, and the status is 1.
 
 (module (schwa schwac)
-  (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg file)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg file)
           (ggg program) (ggg atoms)
           (schwa fail) (schwa defs) (schwa encode) (schwa build)
           (schwa expand) (schwa shade) (schwa wgsl) (schwa spirv)
@@ -65,28 +70,46 @@
                               (writer.bit (sure (shade-target-named name)))))))
         (set! from (+ i 1))))))
 
+;; The file to build, and the file to write.
+(var file (@? str) none)
+(var written (@? str) none)
+
 (impl (main) -> i32
   (try
     (wgsl-target!)
     (spirv-target!)
     (msl-target!)
-    (unless (>= (arg-count) 2)
-      (fail (string-of "schwac takes a file to build and a file to write, "
-                       "and may be told the languages of its shaders")))
-    (for (k 2 (arg-count))
-      (targets! (arg none k)))
+    ;; the folders, and what is said besides them
+    (let ([said (vec-of none i32)]
+          [k 0])
+      (while (< k (arg-count))
+        (if (and (str=? (arg none k) "--lib") (< (+ k 1) (arg-count)))
+            (begin (library-folder! (arg none (+ k 1)))
+                   (set! k (+ k 2)))
+            (begin (vec-push-i32! said (i32 (arg none k)))
+                   (inc! k))))
+      (unless (>= (vec-count said) 2)
+        (fail (string-of "schwac takes a file to build and a file to "
+                         "write, and may be told the languages of its "
+                         "shaders, and with --lib FOLDER a folder to look "
+                         "for libraries in")))
+      (for (k 2 (vec-count said))
+        (targets! ((@ str) (vec-i32 said k))))
+      (set! file ((@ str) (vec-i32 said 0)))
+      (set! written ((@ str) (vec-i32 said 1))))
     (let ([a (arena-new)]
           [out (text-of none)])
-      (wasm-encode-linked (build-file a (arg none 0)) out)
+      (wasm-encode-linked (build-file a (sure file)) out)
       ;; the module's memory is what was laid out up to here: what is
       ;; checked next is not in it
       (let ([laid static-top])
         ;; a mistake in what nothing calls is a mistake still
         (drop (check-rest!))
-        (unless (file-save (arg none 1) (text->str none out))
+        (unless (file-save (sure written) (text->str none out))
           (fail "the module can't be written"))
-        (host-log (string-of (str (arg none 1)) ": " (int (text-size out))
-                             " bytes; " (str (name-of-file (arg none 0))) ": "
+        (host-log (string-of (str (sure written)) ": "
+                             (int (text-size out)) " bytes; "
+                             (str (name-of-file (sure file))) ": "
                              (int laid) " bytes of memory laid out"))
         ;; and what was used as a place, if that was asked
         (when (places-reported)

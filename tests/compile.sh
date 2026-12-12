@@ -105,3 +105,30 @@ if ! cmp -s out/schwac-self.wasm out/schwac-self2.wasm; then
   exit 1
 fi
 echo "and it builds itself as Chez builds it; built by itself, the same again"
+
+# and a project in a folder of its own, built from there: a library is
+# looked for in the working folder, and then in each that --lib says,
+# in order; where none has it, the compiler says where it looked
+cd tests/fixtures/elsewhere
+said="$(node ../../../tools/run.mjs ../../../out/schwac.wasm --lib ../.. \
+  film/main.schwa ../../../out/elsewhere.wasm)" || true
+want="there is no library (meta prelude), schwa's own macros, which every \
+build loads: no file meta/prelude.schwa here, nor in ../../; --lib FOLDER \
+says where schwa's own files are"
+if [ "$said" != "$want" ]; then
+  echo "FAIL with no stack in the folders, the compiler says: $said"
+  exit 1
+fi
+said="$(node ../../../tools/run.mjs ../../../out/schwac.wasm --lib ../../.. \
+  film/main.schwa ../../../out/elsewhere.wasm)" || {
+  echo "FAIL a project elsewhere doesn't build: $said"
+  exit 1
+}
+status=0
+node ../../../tools/run.mjs ../../../out/elsewhere.wasm || status=$?
+cd ../../..
+if [ "$status" != 34 ]; then
+  echo "FAIL a project elsewhere, built, returns $status and not 34"
+  exit 1
+fi
+echo "and a project elsewhere, of its own files and the stack's (--lib)"

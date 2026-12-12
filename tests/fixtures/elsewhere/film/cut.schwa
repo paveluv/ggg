@@ -1,0 +1,11 @@
+;;; tests/fixtures/elsewhere/film/cut.schwa — the library of a project
+;;; elsewhere (main.schwa beside it): found in the working folder.
+
+(library (film cut)
+  (layer 60)
+  (import (ggg base))
+  (export frames))
+
+;; The frame that is `at` frames into the stretch `stretch`.
+(func (frames [stretch i32] [at i32]) -> i32
+  (+ (* stretch 10) at))

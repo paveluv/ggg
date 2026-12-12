@@ -283,9 +283,11 @@
              name))
           lib)]
     [else
+     ;; said as the compiler in schwa says it, which may look in other
+     ;; folders too (its --lib); this one looks in the tree's root alone
      (let ([path (library-path name)])
        (unless (file-exists? path)
-         (schwa-error "there is no library ~s: no file ~a" name path))
+         (schwa-error "there is no library ~s: no file ~a here" name path))
        (load-library-forms! name path (read-forms path)))]))
 
 ;; Loads schwa's own macros, the ones written in schwa (prelude.schwa),

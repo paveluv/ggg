@@ -86,6 +86,22 @@ of the module named for it, and a host takes the one that its GPU
 does; with none said, no shader is written. `(built-for? spirv)` is
 known as a module is built (section 5).
 
+**A project in a folder of its own.** `(film cut)` is the file
+`film/cut.schwa` in the folder that schwac is run in, or else in the
+first folder that `--lib FOLDER` names: any number of them, anywhere
+among its arguments, looked in in order. Every build loads `(meta
+prelude)`, schwa's own macros, and so the folder of schwa's sources is
+one of them; a missing library is said with every folder looked in:
+
+```bash
+cd ~/film               # film/main.schwa begins (module (film main) ...)
+node ~/ggg/tools/run.mjs ~/ggg/out/schwac.wasm --lib ~/ggg \
+  film/main.schwa out/main.wasm
+```
+
+A file's header says where it is, in one of those folders. The compiler
+that Chez runs has no `--lib`: it builds the tree, from its root.
+
 **To debug a module, build it with `names`.** A module says its
 functions' names always, so an error's trace reads as the source
 does. It leaves out its variables' names, which nothing that runs
@@ -96,6 +112,21 @@ for keeps them, `FOR=wgsl+names ./build starlings` or `names` after
 the two files of `tools/run.mjs`; and `names` after the module's name
 does the same of the compiler that Chez runs (`scheme --script
 meta/build.ss apps/starlings.schwa starlings names`).
+
+**To profile, Node's own profiler.** Its functions' names are what a
+module says, so a profile reads as the source does:
+
+```bash
+node --cpu-prof --cpu-prof-dir=out/prof tools/run.mjs out/f.wasm
+node tools/profile.mjs out/prof/*.cpuprofile    # the time by function
+```
+
+A run shorter than a second wants `--cpu-prof-interval 100`, a sample
+every 100 µs, not every 1000. A script of yours that calls what a
+module exposes is profiled the same way, and Chrome's DevTools open
+the file too. A function written out where it is called, by schwa
+(`inline`) or by V8, is its caller's time; there are no lines. `./build
+bench` times programs against C.
 
 Node 26 is needed, and Chez Scheme to build the compiler the first
 time. Every source line is at most 80 columns: comments, tests, scripts
@@ -353,9 +384,11 @@ place holds, C's `*p`: read by the instruction that its type says.
 
 ((@ shot) a)                         ; the place that an address is
 (i32 p)                              ; its address
-(+ p n) (- p n)                      ; n shots on, or back
+(+ p n) (- p n)                      ; n shots on, or back; of an i32
+                                     ; address, n bytes: keep a place
 (- p q)                              ; how many shots from q to p
-(= p q) (< p q)                      ; of two places of one thing
+(= p q) (< p q)                      ; of two places of one thing; <
+                                     ; is unsigned, right past 2 GB
 (shot.x p) (set! (shot.x p) 1.5)     ; a field, of a place of its layout
 (i32.load p) (f32.store p x)         ; of a place of what is read there
 (^ p) (set! (^ p) x)                 ; what a place holds, by its type
@@ -593,11 +626,42 @@ said). `v128` is a vector whose lanes aren't said, and fits any.
 ```
 
 Operators work on vectors as on numbers (`+ - * / min max abs sqrt
-floor`, compares, `bit-and`, `shl` by one count). Every SIMD
-instruction is there by name. `(f32x4.load p)` / `(set! (f32x4.load p)
-v)` read and write four floats; `(rows body 6000 x y vx)` of
-`ggg/base.schwa` lays floats out in rows, with `(body-x i)` for one and
-`(body-x4 j)` for four.
+floor`, compares, `bit-and`, `shl` by one count). `(f32x4.load p)` /
+`(set! (f32x4.load p) v)` read and write four floats; `(rows body 6000
+x y vx)` of `ggg/base.schwa` lays floats out in rows, with `(body-x i)`
+for one and `(body-x4 j)` for four.
+
+Every SIMD instruction is there by its own name, a lane's number first
+where it takes one, and an offset before that where it reads memory:
+`(i32x4.extract_lane 2 v)`, `(v128.load32_lane offset=8 0 p v)`. Its
+operands take any vector, as its bits are. What it leaves has the
+lanes that its name begins with: `(i16x8.add_sat_s a b)` an `i16x8`,
+`(f64x2.convert_low_i32x4_s v)` an `f64x2`; a compare of floats its
+mask, `f32x4.lt` an `i32x4`. Of the `v128.` ones, `and or xor not
+andnot bitselect` keep their first operand's lanes, the loads leave a
+`v128`, `any_true` an `i32`. What the operators don't say, by what it
+does:
+
+| Does | Instructions (`_s` and `_u` where both are) |
+|---|---|
+| ints to floats | `f32x4.convert_i32x4`, `f64x2.convert_low_i32x4` |
+| floats to ints | `i32x4.trunc_sat_f32x4`, `i32x4.trunc_sat_f64x2_*_zero` |
+| floats | `f64x2.promote_low_f32x4`, `f32x4.demote_f64x2_zero`, |
+| | `ceil floor trunc nearest`, `pmin pmax` |
+| wider | `extend_low_* extend_high_*`, `extmul_low_* extmul_high_*`, |
+| | `extadd_pairwise_*`, `i32x4.dot_i16x8_s` |
+| narrower | `i8x16.narrow_i16x8`, `i16x8.narrow_i32x4`: by saturating |
+| saturating | `add_sat sub_sat` of i8x16 and i16x8, `i16x8.q15mulr_sat_s` |
+| ints | `avgr_u`, `min_u max_u`, `i8x16.popcnt` |
+| lanes | `i8x16.swizzle` by a vector, `i8x16.shuffle` by 16 constants |
+| masks | `all_true`, `bitmask` (each lane's top bit), `v128.any_true` |
+| memory | `v128.load8x8 load16x4 load32x2` (widening), `load8_splat` |
+| | `.. load64_splat`, `load32_zero load64_zero`, `load8_lane` .. |
+| | `load64_lane`, `store8_lane .. store64_lane` |
+
+`_low` is of lanes 0 and 1 of four: lanes 2 and 3 as doubles are
+`(f64x2.convert_low_i32x4_s (lanes v 2 3 2 3))`, one shuffle more.
+`relaxed_` ones are there too, and aren't in Safari.
 
 ## 8. The rest of WebAssembly
 
@@ -609,8 +673,12 @@ v)` read and write four floats; `(rows body 6000 x y vx)` of
   `ref.test`, `ref.cast`. The stack's own libraries use none of it.
 - **More memories**: `(memory scratch 1 16)`, then a place says its
   memory: `((@ i32 scratch) a)` is a place of an i32 there, which
-  `(i32.load p)` reads, and `(rec.x p)` of an `(@ rec scratch)`. Not
-  in Safari: keep them out of `ggg/` and the demos.
+  `(i32.load p)` reads, and `(rec.x p)` of an `(@ rec scratch)`.
+  `(memory film i64 1 262144)` has i64 addresses, and so room past 4
+  GB: grown to 5 GB in Node 26, a store at 4.5 GB read back. The
+  heap, the frame and the buffers stay in the first memory, and
+  `memory.copy` moves bytes from one to another. Not in Safari: keep
+  them out of `ggg/` and the demos.
 - **The host**: `host-func`, `host-var`, `host-table`, `host-memory`,
   `host-tag`; `(start f)`; `(expose "name" thing)`.
 - **Stopping from outside**: `(interruptible)` in a top file makes the

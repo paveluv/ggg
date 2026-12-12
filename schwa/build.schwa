@@ -16,8 +16,12 @@
 ;;;     (import (ggg base) (ggg math))
 ;;;     (export fill-box draw-text ...))
 ;;;
-;;; The library (ggg gfx) is the file ggg/gfx.schwa, from where the
-;;; compiler is run. A build begins from a module's top file, which
+;;; The library (ggg gfx) is the file ggg/gfx.schwa in the folder that
+;;; the compiler is run in, or else in the first of the folders that it
+;;; was told of that has it (schwac's --lib, library-folder!), so that a
+;;; project elsewhere is built of its own files and the stack's. A file
+;;; is where its header says, in one of those. A build begins from a
+;;; module's top file, which
 ;;; begins (module name ...), has no layer and exports nothing, and
 ;;; loads what it imports, each library once. Before any of them schwa's
 ;;; own macros are loaded, (meta prelude), whose names every library has
@@ -31,6 +35,7 @@
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa link) (schwa shade))
   (export build-file check-rest! compiler-begin! session-lib import!
+          library-folder!
           define-form! definition-begins!
           module-shader shader-span))
 
@@ -1993,6 +1998,53 @@
     (text-str! out ".schwa")
     (text->str c-who out)))
 
+;; The folders that a library is looked for in after the working one,
+;; in the order that the compiler was told of them, each a string that
+;; ends with /. They are the program's, and outlast a build.
+(var lib-folders (@? (vec i32)) none)
+
+;; Says one folder more to look for libraries in.
+(func (library-folder! [folder (@ str)])
+  (let ([out (text-of none)])
+    (text-str! out folder)
+    (unless (and (str-len folder)
+                 (= (str-byte folder (- (str-len folder) 1)) #\/))
+      (text-byte! out #\/))
+    (when (= lib-folders none)
+      (set! lib-folders (vec-of none i32)))
+    (vec-push-i32! (sure lib-folders) (i32 (text->str none out)))))
+
+(func (folder-count) -> i32
+  (if lib-folders (vec-count (sure lib-folders)) 0))
+
+;; Returns where the file that a library's name says is in a folder:
+;; the kth that the compiler was told of, or the working one at -1.
+(func (in-folder [k i32] [named (@ str)]) -> (@ str)
+  (when (< k 0) (return named))
+  (let ([out (text-of c-who)])
+    (text-str! out ((@ str) (vec-i32 (sure lib-folders) k)))
+    (text-str! out named)
+    (text->str c-who out)))
+
+;; What is said of a library in no file: where it was looked for; and
+;; of schwa's own macros, that every build loads them unasked.
+(func (no-library [name (@? form)] [named (@ str)]) -> (@ str)
+  (let ([out (text-of c-who)]
+        [prelude (str=? named "meta/prelude.schwa")])
+    (text-str! out "there is no library ")
+    (text-str! out (form-said name))
+    (when prelude
+      (text-str! out ", schwa's own macros, which every build loads"))
+    (text-str! out ": no file ")
+    (text-str! out named)
+    (text-str! out " here")
+    (for (k 0 (folder-count))
+      (text-str! out ", nor in ")
+      (text-str! out ((@ str) (vec-i32 (sure lib-folders) k))))
+    (when prelude
+      (text-str! out "; --lib FOLDER says where schwa's own files are"))
+    (text->str c-who out)))
+
 ;; A form written out, for a message.
 (func (form-said [form (@? form)]) -> (@ str)
   (let ([out (text-of c-who)])
@@ -2237,7 +2289,7 @@
     (let ([name (form-car (form-cdr header))]
           [clauses (form-cdr (form-cdr header))]
           [named (library-path name)])
-      (unless (and named (str=? (sure named) path))
+      (unless (and named (in-a-folder? (sure named) path))
         (fail-at path line
                  (string-of "the file's header names " (str (form-said name))
                             ", which is not where the file is")))
@@ -2275,27 +2327,36 @@
         (in-lib! was)
         l))))
 
+;; Says whether a file at `path` is where a library's name says: in the
+;; working folder, or in one that the compiler was told of.
+(func (in-a-folder? [named (@ str)] [path (@ str)]) -> i32
+  (for (k -1 (folder-count))
+    (when (str=? (in-folder k named) path)
+      (return 1)))
+  0)
+
 ;; Returns the library that a name names, loading its file if it isn't
-;; loaded yet.
+;; loaded yet: the first there is of the folders, the working one first.
 (func (load-library! [name (@? form)] [line i32]) -> (@ lib)
-  (let ([path (library-path name)])
-    (unless path
+  (let ([named (library-path name)])
+    (unless named
       (fail-at c-path line
                (string-of (str (form-said name)) " names no library")))
-    (for (i 0 (vec-count (sure c-libs)))
-      (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
-        (when (str=? (lib.path l) (sure path))
-          (unless (lib.ready l)
-            (fail-at c-path line
-                     (string-of (str (form-said name)) " is imported while "
-                                "it loads: the imports go in a circle")))
-          (return l))))
-    (let ([source (file-string c-who (sure path))])
-      (when (= source none)
-        (fail-at c-path line
-                 (string-of "there is no library " (str (form-said name))
-                            ": no file " (str (sure path)))))
-      (load-source! (sure path) (sure source)))))
+    (for (k -1 (folder-count))
+      (let ([path (in-folder k (sure named))])
+        (for (i 0 (vec-count (sure c-libs)))
+          (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
+            (when (str=? (lib.path l) path)
+              (unless (lib.ready l)
+                (fail-at c-path line
+                         (string-of (str (form-said name))
+                                    " is imported while "
+                                    "it loads: the imports go in a circle")))
+              (return l))))
+        (let ([source (file-string c-who path)])
+          (when source
+            (return (load-source! path (sure source)))))))
+    (fail-at c-path line (no-library name (sure named)))))
 
 ;; Loads schwa's own macros, the ones that are written in schwa, and
 ;; gives their names to every library.

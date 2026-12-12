@@ -183,8 +183,18 @@ ask nothing. A build in which they look first is made of a constant,
 the compiler's source (`tests/checked.mjs`): the word that would
 build it is that copy.
 
+Where, as of 2026-12-11: a project of films kept apart from the tree,
+whose agent was asked what schwa lacked. A store past the end of a
+`buffer` ran off the end of memory and trapped; had it stayed inside
+memory, it would have written over what was next, unseen. It asked for
+a build that catches a load or a store outside its `buffer`.
+
 Considered: a word in a module that builds it with the checks, as
 `(interruptible)` builds its own in, at no cost where it is not said.
+A place made of a buffer is held to that buffer as the module is built
+(`node.held`, `*held-origins*`): where its index is not known until
+the code runs, such a build could look at each load and store through
+it against the buffer's two ends.
 
 ## A record made with every field
 

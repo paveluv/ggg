@@ -1,0 +1,10 @@
+;;; tests/fixtures/elsewhere/film/main.schwa — a program of a project
+;;; that keeps its files apart from the stack's (tests/compile.sh): it
+;;; is built from tests/fixtures/elsewhere, of its own library there and
+;;; of the stack's, which --lib says where to find. It returns 34.
+
+(module (film main)
+  (import (ggg base) (ggg program) (film cut)))
+
+(impl (main) -> i32
+  (frames 3 4))
