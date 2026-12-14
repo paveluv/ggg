@@ -2348,20 +2348,22 @@
   (gfx-begin))
 
 ;; A gradient is a row in the extras, and a paint that points at it; a
-;; polygon's points go there too.
+;; polygon's points go there too. The extras begin with the frame's
+;; clip, a row of four floats.
 (test extras
   (gfx-begin)
+  (check (= extra-top 4))
   (let ([g (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000) (rgb #xffffff)
                             (rgb #xff0000))])
-    (check (= g (shl 1 32)))
-    (check (= extra-top 9))
-    (check (= (i32.load extras) gradient-linear))
-    (check (= (f32.load offset=16 ((@ f32) (i32 extras))) 8.0))
-    (check (= (i32.load offset=20 extras) 3))
-    (check (= (i32.load offset=32 extras) #xffff0000))
+    (check (= g (bit-or (shl 1 32) 4)))
+    (check (= extra-top 13))
+    (check (= (i32.load offset=16 extras) gradient-linear))
+    (check (= (f32.load offset=32 ((@ f32) (i32 extras))) 8.0))
+    (check (= (i32.load offset=36 extras) 3))
+    (check (= (i32.load offset=48 extras) #xffff0000))
     (fill-box 0.0 0.0 4.0 4.0 g)
     (check (= (rec.head recs) (bit-or kind-box (shl paint-gradient 4))))
-    (check (= (rec.paint recs) 0)))
+    (check (= (rec.paint recs) 4)))
   (poly-begin)
   (poly-point 1.0 2.0)
   (poly-point 5.0 2.0)
@@ -2371,8 +2373,43 @@
     (check (= (rec.head r) kind-polygon))
     (check (= (rec.x0 r) 1.0))
     (check (= (rec.y1 r) 9.0))
-    (check (= (rec.a r) 9.0))
+    (check (= (rec.a r) 13.0))
+    (check (= (rec.b r) 3.0)))
+  ;; a gradient made for the fill, after the points, is not one of them
+  (poly-begin)
+  (poly-point 1.0 2.0)
+  (poly-point 5.0 2.0)
+  (poly-point 3.0 9.0)
+  (poly-fill (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000)
+                              (rgb #xffffff)))
+  (let ([r (+ recs 2)])
+    (check (= (rec.a r) 19.0))
     (check (= (rec.b r) 3.0))))
+
+;; A clip is a row in the extras that a record's head points at, from
+;; bit 8: within the one before it, and put back as it was.
+(test clips
+  (gfx-begin)
+  (fill-box 0.0 0.0 4.0 4.0 (rgb #xffffff))
+  (check (= (shr-u (rec.head recs) 8) 0))
+  (with-clip (10.0 20.0 100.0 50.0)
+    (with-clip (50.0 0.0 200.0 40.0)
+      (fill-box 0.0 0.0 4.0 4.0 (rgb #xffffff)))
+    (fill-box 0.0 0.0 4.0 4.0 (rgb #xffffff)))
+  (fill-box 0.0 0.0 4.0 4.0 (rgb #xffffff))
+  (let ([inner (shr-u (rec.head (+ recs 1)) 8)]
+        [outer (shr-u (rec.head (+ recs 2)) 8)])
+    (check (= outer 4))
+    (check (= inner 8))
+    ;; the inner one is where the two meet
+    (check (= (extra-f32 outer) 10.0))
+    (check (= (extra-f32 (+ outer 3)) 70.0))
+    (check (= (extra-f32 inner) 50.0))
+    (check (= (extra-f32 (+ inner 1)) 20.0))
+    (check (= (extra-f32 (+ inner 2)) 110.0))
+    (check (= (extra-f32 (+ inner 3)) 40.0)))
+  (check (= (shr-u (rec.head (+ recs 3)) 8) 0))
+  (gfx-begin))
 
 ;; A file's text is a string of the module's, made as the module is
 ;; built; and so is a string that is made of strings and numbers there.

@@ -1,0 +1,652 @@
+;;; ggg/ui/controls.schwa — the controls: buttons, a check box, a switch,
+;;; radio buttons, a slider, a stepper, choices side by side, tabs, a
+;;; dropdown and a menu, a progress bar, a spinner, labels. Each is a
+;;; call that draws it in its box and returns what the person made of
+;;; it: whether a button was pressed, the value a control has now.
+;;;
+;;;   (when (ui-button ok x y w h "OK" ui-primary) (save!))
+;;;   (set! volume (ui-slider volume-id x y w h volume 0.0 100.0))
+
+(library (ggg ui controls)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg ui kit))
+  (export ui-button ui-button-w with-glyph ui-checkbox ui-switch ui-radio
+          ui-slider ui-stepper ui-segmented ui-tabs ui-dropdown
+          ui-menu-open! ui-menu ui-progress ui-spinner ui-label ui-card
+          ui-separator ui-ground label-plain label-dim label-faint
+          label-strong label-heading label-small label-mono label-accent
+          label-center label-right list-popup widest ui-scrollbar
+          ui-wrap ui-wrap-h label-font label-paint ui-dialog-begin
+          ui-dialog-end))
+
+;;; ---------------------------------------------------------------- labels
+
+(consts 0 label-plain label-dim label-faint label-strong label-heading
+  label-small label-mono label-accent)
+(const label-center #x100)
+(const label-right #x200)
+
+;; A style's font, and its color.
+(func (label-font [style i32]) -> (@ font)
+  (ui-font (case (bit-and style 255)
+             [(label-strong) font-strong]
+             [(label-heading) font-heading]
+             [(label-small) font-small]
+             [(label-mono) font-mono]
+             [else font-text])))
+
+(func (label-paint [style i32]) -> paint
+  (let ([t ui-theme])
+    (if (ui-disabled?)
+        (theme.ink-faint t)
+        (case (bit-and style 255)
+          [(label-dim label-small) (theme.ink-dim t)]
+          [(label-faint) (theme.ink-faint t)]
+          [(label-accent) (theme.accent t)]
+          [else (theme.ink t)]))))
+
+;; Draws a string in the box, its line in the box's middle, in a style:
+;; (ui-label x y w h "Volume" (bit-or label-dim label-right)).
+(func (ui-label [x f32] [y f32] [w f32] [h f32] [s (@ str)] [style i32])
+  (ui-text-in x y w h s (label-paint style) (label-font style)
+              (cond
+                [(bit-and style label-center) align-center]
+                [(bit-and style label-right) align-right]
+                [else align-left])))
+
+;; Where the line of the n bytes at `bytes` that begins at `from` ends,
+;; to fit in w, and where the next begins: lines break between words,
+;; or in a word too long for a line, and at a newline.
+(func (wrap-line [bytes (@ u8)] [from i32] [n i32] [w f32] [f (@ font)])
+  -> (i32 i32)
+  (let ([i from]
+        [at 0.0]
+        [space -1])
+    (while (< i n)
+      (let ([b (^ (+ bytes i))]
+            [j (+ i 1)])
+        (when (= b 10)
+          (return i (+ i 1)))
+        (while (and (< j n) (= (bit-and (^ (+ bytes j)) #xc0) #x80))
+          (inc! j))
+        (let ([cw (chars-width (+ bytes i) (- j i) f)])
+          (when (and (> (+ at cw) w) (> i from))
+            (cond
+              [(= b 32) (return i (+ i 1))]
+              [(> space from) (return space (+ space 1))]
+              [else (return i i)]))
+          (when (= b 32)
+            (set! space i))
+          (inc! at cw)
+          (set! i j))))
+    (values n n)))
+
+;; Draws a string in a style in lines that fit in w, from y, and returns
+;; how high they are; ui-wrap-h only measures.
+(func (wrapped [x f32] [y f32] [w f32] [s (@ str)] [style i32] [draw i32])
+  -> f32
+  (let ([(bytes n) (str-span s)]
+        [f (label-font style)]
+        [p (label-paint style)]
+        [lh (nearest (* 1.4 (font-height f)))]
+        [lead (nearest (* 0.2 (font-height f)))]
+        [from 0]
+        [lines 0])
+    (while (< from n)
+      (let ([(to next) (wrap-line bytes from n w f)])
+        (when draw
+          (drop (draw-chars x (+ y lead (* (f32 lines) lh)) (+ bytes from)
+                            (- to from) p f)))
+        (inc! lines)
+        (set! from next)))
+    (* (f32 lines) lh)))
+
+(func (ui-wrap [x f32] [y f32] [w f32] [s (@ str)] [style i32]) -> f32
+  (wrapped x y w s style 1))
+
+(func (ui-wrap-h [w f32] [s (@ str)] [style i32]) -> f32
+  (wrapped 0.0 0.0 w s style 0))
+
+;; The page's ground, under everything.
+(func (ui-ground [x f32] [y f32] [w f32] [h f32])
+  (ui-part part-ground x y w h 0 0.0))
+
+;; A card: a surface that widgets sit on.
+(func (ui-card [x f32] [y f32] [w f32] [h f32])
+  (ui-part part-card x y w h 0 0.0))
+
+(func (ui-separator [x f32] [y f32] [w f32])
+  (fill-box x y w (ui-line) (theme.edge ui-theme)))
+
+;;; ---------------------------------------------------------------- buttons
+
+;; A button's kind may have a glyph in it, drawn before its label, or
+;; alone where it has none: (bit-or ui-primary (with-glyph glyph-plus)).
+(func inline (with-glyph [g i32]) -> i32
+  (shl (+ g 1) 16))
+
+(func inline (glyph-of [kind i32]) -> i32
+  (- (shr-u kind 16) 1))
+
+;; How wide a button is for its label and glyph.
+(func (ui-button-w [label (@? str)] [kind i32]) -> f32
+  (let ([g (if (>= (glyph-of kind) 0) (ui-glyph-size) 0.0)]
+        [p (ui-pad)])
+    (if-some (s label)
+      (then (+ p p (text-width s (ui-font font-strong))
+               (if (> g 0.0) (+ g (* 0.4 p)) 0.0)))
+      (else (ui-control-h)))))
+
+;; Draws a button, and returns 1 if it was pressed: let go over, or
+;; Space or Return while it has the keys. kind is 0 or ui-primary,
+;; ui-danger, ui-quiet, ui-round, ui-chosen (a button that stays in),
+;; and a glyph.
+(func (ui-button [id i32] [x f32] [y f32] [w f32] [h f32]
+                 [label (@? str)] [kind i32]) -> i32
+  (focusable! id wants-press)
+  (let ([s (ui-interact id x y w h)]
+        [hit (bit-and s ui-clicked)])
+    (when (bit-and s ui-focused)
+      (each-key (i key mods)
+        (when (one-of key key-space key-return)
+          (key-take! i)
+          (set! hit 1))))
+    (let ([flags (bit-or (bit-and s ui-states)
+                         (bit-and kind (bit-or ui-primary ui-danger ui-quiet
+                                               ui-round ui-chosen)))]
+          [ink (ui-ink-for flags)]
+          [g (glyph-of kind)]
+          [gs (ui-glyph-size)]
+          [f (ui-font font-strong)])
+      (ui-part part-button x y w h flags 0.0)
+      (if-some (text label)
+        (then
+         (let ([tw (text-width text f)]
+               [all (if (>= g 0) (+ tw gs (* 0.4 (ui-pad))) tw)]
+               [left (nearest (+ x (* 0.5 (- w all))))])
+           (when (>= g 0)
+             (glyph g left (+ y (* 0.5 (- h gs))) gs ink))
+           (ui-text-in (- (+ left all) tw) y tw h text ink f align-left)))
+        (else
+         (when (>= g 0)
+           (glyph g (+ x (* 0.5 (- w gs))) (+ y (* 0.5 (- h gs))) gs ink))))
+      (when (bit-and s ui-focused)
+        (ui-part part-ring x y w h flags 0.0)))
+    (if hit 1 0)))
+
+;;; ---------------------------------------------------------------- checks
+
+;; Whether a widget that toggles was toggled: clicked, or Space while it
+;; has the keys.
+(func (toggled? [s i32]) -> i32
+  (let ([hit (bit-and s ui-clicked)])
+    (when (bit-and s ui-focused)
+      (each-key (i key mods)
+        (when (= key key-space)
+          (key-take! i)
+          (set! hit 1))))
+    hit))
+
+;; The side of a check box or a radio button, for the text.
+(func inline (box-side [h f32]) -> f32
+  (min h (nearest (* 1.25 (ui-text-h)))))
+
+;; Draws the label of a check, a switch or a radio button after its
+;; mark.
+(func (mark-label [x f32] [y f32] [w f32] [h f32] [label (@? str)]
+                  [flags i32])
+  (when-some (s label)
+    (ui-text-in x y (max 0.0 w) h s
+                (if (bit-and flags ui-off) (theme.ink-faint ui-theme)
+                    (theme.ink ui-theme))
+                (ui-font font-text) align-left)))
+
+;; Draws a check box with its label, and returns whether it is checked
+;; now. `checked` is 0, 1, or 2 for neither (it shows a dash).
+(func (ui-checkbox [id i32] [x f32] [y f32] [w f32] [h f32]
+                   [label (@? str)] [checked i32]) -> i32
+  (focusable! id wants-press)
+  (let ([s (ui-interact id x y w h)]
+        [now (if (toggled? s) (= checked 0) checked)]
+        [b (box-side h)]
+        [by (nearest (+ y (* 0.5 (- h b))))]
+        [flags (bit-or (bit-and s ui-states) (if (= now 2) ui-mixed 0))])
+    (ui-part part-check x by b b flags (f32 (= now 1)))
+    (when (bit-and s ui-focused)
+      (ui-part part-ring x by b b flags 0.0))
+    (mark-label (+ x b (* 0.6 (ui-pad))) y (- w b (* 0.6 (ui-pad))) h label
+                flags)
+    now))
+
+;; Draws a switch with its label, and returns whether it is on now. Its
+;; knob slides from one end to the other.
+(func (ui-switch [id i32] [x f32] [y f32] [w f32] [h f32]
+                 [label (@? str)] [on i32]) -> i32
+  (focusable! id wants-press)
+  (let ([s (ui-interact id x y w h)]
+        [now (if (toggled? s) (not on) on)]
+        [sh (box-side h)]
+        [sw (nearest (* 1.75 sh))]
+        [sy (nearest (+ y (* 0.5 (- h sh))))]
+        [at (ease (ui-id id 1) (f32 now) 6.0)])
+    (ui-part part-switch x sy sw sh (bit-and s ui-states) at)
+    (when (bit-and s ui-focused)
+      (ui-part part-ring x sy sw sh (bit-or s ui-round) 0.0))
+    (mark-label (+ x sw (* 0.6 (ui-pad))) y (- w sw (* 0.6 (ui-pad))) h
+                label s)
+    now))
+
+;; Draws a radio button, one of several, for `value`: returns `value`
+;; if it was chosen, and else `current`, as it was.
+(func (ui-radio [id i32] [x f32] [y f32] [w f32] [h f32]
+                [label (@? str)] [value i32] [current i32]) -> i32
+  (focusable! id wants-press)
+  (let ([s (ui-interact id x y w h)]
+        [now (if (toggled? s) value current)]
+        [b (box-side h)]
+        [by (nearest (+ y (* 0.5 (- h b))))])
+    (ui-part part-radio x by b b (bit-and s ui-states) (f32 (= now value)))
+    (when (bit-and s ui-focused)
+      (ui-part part-ring x by b b (bit-or s ui-round) 0.0))
+    (mark-label (+ x b (* 0.6 (ui-pad))) y (- w b (* 0.6 (ui-pad))) h label
+                s)
+    now))
+
+;;; ---------------------------------------------------------------- values
+
+;; Draws a slider, and returns its value now: dragged, or moved by the
+;; arrows (a twentieth of the way), Home and End.
+(func (ui-slider [id i32] [x f32] [y f32] [w f32] [h f32] [value f32]
+                 [lo f32] [hi f32]) -> f32
+  (focusable! id wants-arrows)
+  (let ([s (ui-interact id x y w h)]
+        [k (* 0.5 (theme.knob ui-theme))]
+        [tx (+ x k)]
+        [tw (max 1.0 (- w k k))]
+        [span (- hi lo)]
+        [v value])
+    (when (bit-and s ui-held)
+      (set! v (+ lo (* span (clamp01 (/ (- pointer-x tx) tw))))))
+    (when (bit-and s ui-focused)
+      (each-key (i key mods)
+        (case key
+          [(key-left key-down) (set! v (- v (* 0.05 span))) (key-take! i)]
+          [(key-right key-up) (set! v (+ v (* 0.05 span))) (key-take! i)]
+          [(key-home) (set! v lo) (key-take! i)]
+          [(key-end) (set! v hi) (key-take! i)])))
+    (let ([v (clamp v (min lo hi) (max lo hi))]
+          [at (if (= span 0.0) 0.0 (/ (- v lo) span))]
+          [flags (bit-and s ui-states)]
+          [kx (- (+ tx (* at tw)) k)]
+          [ky (nearest (+ y (* 0.5 h) (- k)))])
+      (ui-part part-slider tx y tw h flags at)
+      (ui-part part-knob kx ky (+ k k) (+ k k) flags at)
+      (when (bit-and s ui-focused)
+        (ui-part part-ring kx ky (+ k k) (+ k k) (bit-or flags ui-round)
+                 0.0))
+      v)))
+
+;; Draws a whole number between lo and hi with a button on each side
+;; that takes one off or adds one, and returns it now. Up and Down do
+;; the same.
+(func (ui-stepper [id i32] [x f32] [y f32] [w f32] [h f32] [value i32]
+                  [lo i32] [hi i32]) -> i32
+  (focusable! id wants-arrows)
+  (let ([s (ui-group-state id x y w h)]
+        [v value]
+        [bw h]
+        [flags (bit-and s ui-states)])
+    (ui-part part-field x y w h flags 0.0)
+    (when (bit-and s ui-focused)
+      (each-key (i key mods)
+        (case key
+          [(key-down key-left) (dec! v) (key-take! i)]
+          [(key-up key-right) (inc! v) (key-take! i)]
+          [(key-home) (set! v lo) (key-take! i)]
+          [(key-end) (set! v hi) (key-take! i)])))
+    (when (ui-button (ui-id id 1) x y bw h none
+                     (bit-or ui-quiet (with-glyph glyph-minus)))
+      (dec! v))
+    (when (ui-button (ui-id id 2) (- (+ x w) bw) y bw h none
+                     (bit-or ui-quiet (with-glyph glyph-plus)))
+      (inc! v))
+    (let ([v (max lo (min hi v))])
+      (ui-text-in (+ x bw) y (- w bw bw) h (string-of (int v))
+                  (ui-ink-for flags) (ui-font font-strong) align-center)
+      (when (bit-and s ui-focused)
+        (ui-part part-ring x y w h flags 0.0))
+      v)))
+
+;;; ---------------------------------------------------------------- choices
+
+;; The widest of n strings in font f.
+(func (widest [items (@ (@ str))] [n i32] [f (@ font)]) -> f32
+  (let ([w 0.0])
+    (for (k 0 n)
+      (set! w (max w (text-width (^ (+ items k)) f))))
+    w))
+
+;; Whether the keys moved a choice of n, from `current`: Left and Right.
+(func (choice-keys [s i32] [current i32] [n i32]) -> i32
+  (let ([now current])
+    (when (bit-and s ui-focused)
+      (each-key (i key mods)
+        (case key
+          [(key-left) (set! now (max 0 (- now 1))) (key-take! i)]
+          [(key-right) (set! now (min (- n 1) (+ now 1))) (key-take! i)])))
+    now))
+
+;; Draws n choices side by side, in equal parts of the box, one of
+;; which is chosen: returns which is now.
+(func (ui-segmented [id i32] [x f32] [y f32] [w f32] [h f32]
+                    [items (@ (@ str))] [n i32] [current i32]) -> i32
+  (focusable! id wants-arrows)
+  (let ([s (ui-group-state id x y w h)]
+        [now (choice-keys s current n)]
+        [part (/ w (f32 (max 1 n)))]
+        [f (ui-font font-strong)])
+    (ui-part part-choice x y w h (bit-and s ui-states) -1.0)
+    (for (k 0 n)
+      (let ([cx (nearest (+ x (* (f32 k) part)))]
+            [cw (- (nearest (+ x (* (f32 (+ k 1)) part))) cx)]
+            [cs (ui-interact (ui-id id (+ k 1)) cx y cw h)]
+            [flags (bit-or (bit-and cs ui-states)
+                           (if (= k 0) ui-first 0)
+                           (if (= k (- n 1)) ui-last 0)
+                           (if (= k now) ui-chosen 0))])
+        (when (bit-and cs ui-clicked)
+          (set! now k))
+        (ui-part part-choice cx y cw h
+                 (bit-or flags (if (= k now) ui-chosen 0)) (f32 k))
+        (ui-text-in cx y cw h (^ (+ items k)) (choice-ink flags) f
+                    align-center)))
+    (when (bit-and s ui-focused)
+      (ui-part part-ring x y w h (bit-and s ui-states) 0.0))
+    now))
+
+;; The color of a choice's text: the chosen one's as the theme says, one
+;; under the pointer the ink, and the rest dimmer.
+(func (choice-ink [flags i32]) -> paint
+  (cond
+    [(bit-and flags (bit-or ui-chosen ui-off)) (ui-ink-for flags)]
+    [(bit-and flags ui-hover) (theme.ink ui-theme)]
+    [else (theme.ink-dim ui-theme)]))
+
+;; Draws n tabs from x, each as wide as its name, over a strip w wide,
+;; and returns the one chosen now.
+(func (ui-tabs [id i32] [x f32] [y f32] [w f32] [h f32]
+               [items (@ (@ str))] [n i32] [current i32]) -> i32
+  (focusable! id wants-arrows)
+  (let ([s (ui-group-state id x y w h)]
+        [now (choice-keys s current n)]
+        [f (ui-font font-strong)]
+        [p (ui-pad)]
+        [at x])
+    (ui-part part-tab x y w h (bit-and s ui-states) -1.0)
+    (for (k 0 n)
+      (let ([text (^ (+ items k))]
+            [tw (+ p p (text-width text f))]
+            [cs (ui-interact (ui-id id (+ k 1)) at y tw h)])
+        (when (bit-and cs ui-clicked)
+          (set! now k))
+        (let ([flags (bit-or (bit-and cs ui-states)
+                             (if (= k now) ui-chosen 0))])
+          (ui-part part-tab at y tw h flags (f32 k))
+          (ui-text-in at y tw h text (choice-ink flags) f align-center)
+          (when (and (= k now) (bit-and s ui-focused))
+            (ui-part part-ring at y tw h flags 0.0)))
+        (inc! at tw)))
+    now))
+
+;;; ---------------------------------------------------------------- popups
+
+;; Draws the open popup as a list of its rows under what opened it, or
+;; over that where there is no room below, and takes its input: a row
+;; pressed, or chosen by Up and Down and taken by Return. A row that is
+;; an empty string is a line between groups.
+(func (list-popup)
+  (let ([owner (ui-popup)]
+        [items (sure popup-items)]
+        [n popup-count]
+        [rh (ui-row-h)]
+        [p (ui-pad)]
+        [f (ui-font font-text)]
+        [(ax ay aw ah) (popup-anchor)]
+        [w (max aw (+ (widest items n f) p p p))]
+        ;; as many rows as the screen has room for, and the rest scroll
+        [most (max 1 (i32 (/ (- ui-screen-h 8.0 p) rh)))]
+        [shown (min n most)]
+        [h (+ (* (f32 shown) rh) p)]
+        [x (clamp ax 4.0 (max 4.0 (- ui-screen-w w 4.0)))]
+        [y (cond
+             [(<= (+ ay ah h 4.0) ui-screen-h) (+ ay ah 4.0)]
+             [(>= (- ay h 4.0) 0.0) (- ay h 4.0)]
+             [else (max 4.0 (- ui-screen-h h 4.0))])]
+        [hot popup-hot]
+        [was hot]
+        [top (- n shown)]
+        [first (popup-scroll)])
+    (popup-place! x y w h)
+    (ui-part part-panel x y w h 0 0.0)
+    (each-key (i key mods)
+      (case key
+        [(key-down) (set! hot (min (- n 1) (+ hot 1))) (key-take! i)]
+        [(key-up) (set! hot (max 0 (- hot 1))) (key-take! i)]
+        [(key-home) (set! hot 0) (key-take! i)]
+        [(key-end) (set! hot (- n 1)) (key-take! i)]
+        [(key-page-down) (set! hot (min (- n 1) (+ hot shown))) (key-take! i)]
+        [(key-page-up) (set! hot (max 0 (- hot shown))) (key-take! i)]
+        [(key-return key-space)
+         (key-take! i)
+         (when (>= hot 0)
+           (popup-close! hot))]))
+    ;; the wheel scrolls it; the first time, and when the keys move the
+    ;; light, the light is shown
+    (when (ui-over? x y w h)
+      (ui-wheel-here! (ui-id owner -1)))
+    (let ([(wx wy) (ui-wheel-take (ui-id owner -1))])
+      (set! first (+ first (/ wy rh))))
+    (when (< first 0.0)
+      (set! first (f32 (- (max 0 hot) (shr shown 1)))))
+    (when (and (!= hot was) (>= hot 0))
+      (set! first (min (f32 hot) (max first (f32 (+ (- hot shown) 1))))))
+    (set! first (clamp first 0.0 (f32 top)))
+    (popup-scroll! first)
+    (with-ui-clip (x (+ y (* 0.5 p)) w (- h p))
+      (let ([from (i32 (floor first))]
+            [shift (* (- first (f32 from)) rh)])
+        (for (k from (min n (+ from shown 1)))
+          (let ([text (^ (+ items k))]
+                [ry (- (+ y (* 0.5 p) (* (f32 (- k from)) rh)) shift)]
+                [rx (+ x (* 0.25 p))]
+                [rw (- w (* 0.5 p))])
+            (if (= (str-len text) 0)
+                (ui-separator (+ rx (* 0.5 p)) (nearest (+ ry (* 0.5 rh)))
+                              (- rw p))
+                (let ([cs (ui-interact (ui-id owner (+ k 1)) rx ry rw rh)])
+                  (when (and (bit-and cs ui-hover)
+                             (or (!= pointer-x down-x) (!= pointer-y down-y)
+                                 (bit-and cs ui-pressed)))
+                    (set! hot k))
+                  (when (bit-and cs ui-clicked)
+                    (popup-close! k))
+                  (let ([flags (bit-or (if (= k hot) ui-hover 0)
+                                       (if (= k popup-value) ui-chosen 0))])
+                    (ui-part part-row rx ry rw rh flags 0.0)
+                    (ui-text-in (+ x p) ry (- w p p) rh text
+                                (ui-ink-for flags) f align-left))))))))
+    (when (> n shown)
+      (let ([bw (* 0.6 (theme.bar-w ui-theme))]
+            [len (- h p)]
+            [thumb (* len (/ (f32 shown) (f32 n)))]
+            [at (* (- len thumb) (/ first (f32 (max 1 top))))])
+        (ui-part part-scrollbar (- (+ x w) bw 2.0) (+ y (* 0.5 p) at) bw thumb
+                 0 0.0)))
+    (popup-hot! hot)))
+
+;; Draws a dropdown: the choice that is chosen, in a box that opens a
+;; list of all n of them. Returns the one chosen now.
+(func (ui-dropdown [id i32] [x f32] [y f32] [w f32] [h f32]
+                   [items (@ (@ str))] [n i32] [current i32]) -> i32
+  (focusable! id wants-press)
+  (let ([s (ui-interact id x y w h)]
+        [chosen (popup-item id)]
+        [now (if (>= chosen 0) chosen current)]
+        [open (popup-of? id)]
+        [flags (bit-or (bit-and s ui-states) (if open ui-open 0))]
+        [gs (ui-glyph-size)]
+        [p (ui-pad)])
+    (when (or (bit-and s ui-clicked)
+              (and (bit-and s ui-focused) (toggled? s)))
+      (popup-open! id (function popup-draw list-popup) x y w h items n now))
+    (ui-part part-button x y w h flags 0.0)
+    (when (and (>= now 0) (< now n))
+      (ui-text-in (+ x p) y (- w p p gs) h (^ (+ items now)) (ui-ink-for flags)
+                  (ui-font font-text) align-left))
+    (glyph glyph-down (- (+ x w) p gs -4.0) (+ y (* 0.5 (- h gs))) gs
+           (theme.ink-dim ui-theme))
+    (when (bit-and s ui-focused)
+      (ui-part part-ring x y w h flags 0.0))
+    now))
+
+;; Opens a menu of n rows at x, y, for widget id (a button, a row): its
+;; choice comes from (ui-menu id).
+(func (ui-menu-open! [id i32] [x f32] [y f32] [items (@ (@ str))]
+                     [n i32])
+  (popup-open! id (function popup-draw list-popup) x y 0.0 0.0 items n -1))
+
+;; The row chosen in widget id's menu since the last frame, or -1.
+(func (ui-menu [id i32]) -> i32
+  (popup-item id))
+
+;;; ---------------------------------------------------------------- busy
+
+;; Draws how much is done, 0 to 1; or, below 0, that something is being
+;; done, as a stretch that runs along.
+(func (ui-progress [x f32] [y f32] [w f32] [h f32] [done f32])
+  (ui-part part-progress x y w h (if (ui-disabled?) ui-off 0)
+           (if (< done 0.0) (- 0.0 ui-time) done)))
+
+;; Draws a spinner of side `size`: dots in a ring, the brightest going
+;; round.
+(func (ui-spinner [x f32] [y f32] [size f32])
+  (let ([r (* 0.5 size)]
+        [cx (+ x r)]
+        [cy (+ y r)]
+        [dot (* 0.1 size)]
+        [turn ui-time]
+        [lead (- (* 8.0 turn) (* 8.0 (floor turn)))])
+    (for (k 0 8)
+      (let ([(sn cs) (sin-cos (- (* (f32 k) 0.7853982) 1.5707963))]
+            [behind (- lead (f32 k))]
+            [behind (if (< behind 0.0) (+ behind 8.0) behind)])
+        (fill-circle (+ cx (* cs (- r dot))) (+ cy (* sn (- r dot))) dot
+                     (alpha (theme.accent ui-theme)
+                            (max 0.15 (- 1.0 (* 0.12 behind)))))))))
+
+;;; ---------------------------------------------------------------- scroll bars
+
+(layout grabbing [from f32])
+
+;; A scroll bar in its box, upright where the box is taller than wide:
+;; what is scrolled is `total` long, `seen` of it shows, and it is
+;; scrolled by `at`. Its thumb is dragged, and a press on its track
+;; moves it a page. Returns how far it is scrolled now; where all of it
+;; shows, it draws nothing and returns 0.
+(func (ui-scrollbar [id i32] [x f32] [y f32] [w f32] [h f32] [at f32]
+                    [total f32] [seen f32]) -> f32
+  (let ([most (- total seen)])
+    (when (<= most 0.5)
+      (return 0.0))
+    (let ([upright (> h w)]
+          [len (if upright h w)]
+          [thumb (min len (max (* 2.5 (if upright w h))
+                               (* len (/ seen total))))]
+          [room (max 1.0 (- len thumb))]
+          [start (if upright y x)]
+          [s (ui-interact id x y w h)]
+          [g (memo-of id grabbing)]
+          [at (clamp at 0.0 most)])
+      (when (bit-and s ui-went-down)
+        (let ([off (- (if upright down-y down-x) start (* room (/ at most)))])
+          (if (and (>= off 0.0) (< off thumb))
+              (set! (grabbing.from g) off)
+              (else (set! (grabbing.from g) -1.0)
+                    (set! at (clamp (+ at (if (< off 0.0) (- 0.0 seen) seen))
+                                    0.0 most))))))
+      (when (and (bit-and s ui-held) (>= (grabbing.from g) 0.0))
+        (set! at (clamp (* most (/ (- (if upright pointer-y pointer-x) start
+                                      (grabbing.from g))
+                                   room))
+                        0.0 most)))
+      (let ([flags (bit-and s ui-states)]
+            [t0 (nearest (* room (/ at most)))])
+        (ui-part part-scrollbar x y w h flags 1.0)
+        (if upright
+            (ui-part part-scrollbar x (+ y t0) w thumb flags 0.0)
+            (ui-part part-scrollbar (+ x t0) y thumb h flags 0.0)))
+      at)))
+
+;;; ---------------------------------------------------------------- dialogs
+;;; A dialog is drawn by the app over everything, last before ui-end,
+;;; for as long as it is open: a panel in the screen's middle, dimming
+;;; what is under it, which takes no input while it is open. Its body
+;;; is the app's, and its buttons at its foot the kit's:
+;;;
+;;;   (let ([(bx by bw bh) (ui-dialog-begin id 420.0 220.0 "Delete?")])
+;;;     (ui-wrap bx by bw "It can't be undone." label-dim))
+;;;   (case (ui-dialog-end buttons 2)
+;;;     [(0) (set! asking 0)]
+;;;     [(1) (delete!) (set! asking 0)])
+
+(var dialog-id i32 0)
+(var dialog-x f32 0.0)
+(var dialog-y f32 0.0)
+(var dialog-w f32 0.0)
+(var dialog-h f32 0.0)
+
+;; Begins dialog id, w by h, with a title: returns the box of its body.
+(func (ui-dialog-begin [id i32] [w f32] [h f32] [title (@ str)])
+  -> (f32 f32 f32 f32)
+  (let ([x (nearest (* 0.5 (- ui-screen-w w)))]
+        [y (nearest (* 0.5 (- ui-screen-h h)))]
+        [p (ui-pad)]
+        [th (font-height (ui-font font-heading))]
+        [fh (+ (ui-control-h) p)])
+    (set! dialog-id id)
+    (set! dialog-x x)
+    (set! dialog-y y)
+    (set! dialog-w w)
+    (set! dialog-h h)
+    (fill-box 0.0 0.0 ui-screen-w ui-screen-h (theme.scrim ui-theme))
+    (ui-modal-begin id)
+    (ui-part part-panel x y w h 0 1.0)
+    (ui-text (+ x p) (+ y p) title (theme.ink ui-theme)
+             (ui-font font-heading))
+    (values (+ x p) (+ y p th (ui-gap)) (- w p p)
+            (- h p th (ui-gap) fh p))))
+
+;; Ends the dialog with n buttons at its foot, the last the one Return
+;; presses, and the first the one Escape does: returns the one pressed,
+;; or -1.
+(func (ui-dialog-end [labels (@ (@ str))] [n i32]) -> i32
+  (let ([p (ui-pad)]
+        [h (ui-control-h)]
+        [by (- (+ dialog-y dialog-h) p h)]
+        [bx (- (+ dialog-x dialog-w) p)]
+        [pressed -1])
+    (for (k (- n 1) -1 -1)
+      (let ([label (^ (+ labels k))]
+            [kind (if (= k (- n 1)) ui-primary 0)]
+            [w (max (* 3.0 h) (ui-button-w label kind))])
+        (set! bx (- bx w))
+        (when (ui-button (ui-id dialog-id (+ k 1)) bx by w h label kind)
+          (set! pressed k))
+        (set! bx (- bx (ui-gap)))))
+    (when (= (ui-modal) dialog-id)
+      (each-key (i key mods)
+        (case key
+          [(key-escape) (key-take! i) (set! pressed 0)]
+          [(key-return) (key-take! i) (set! pressed (- n 1))])))
+    (ui-modal-end)
+    pressed))

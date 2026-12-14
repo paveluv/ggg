@@ -1,0 +1,1032 @@
+;;; apps/widgets.schwa — every widget of the kit (ggg/ui), page by page,
+;;; in any of its themes, which change as it runs; and checks to make
+;;; by hand, one at a time in the band at the foot: what to do, and
+;;; what is then to be seen.
+;;;
+;;; The pages are chosen at the left. Over the page: the theme, an
+;;; accent over the theme's own, the text's size, and a switch that
+;;; disables the page's widgets. Keys that no widget takes: T the next
+;;; theme, D disables or enables, Return the next check, Backspace the
+;;; one before.
+
+(module (apps widgets)
+  (import (ggg base) (ggg math) (ggg vec) (ggg text) (ggg gfx) (ggg shell)
+          (ggg ui kit) (ggg ui themes) (ggg ui controls) (ggg ui edit)
+          (ggg ui lists) (ggg ui dates) (ggg ui charts)))
+
+;;; ---------------------------------------------------------------- ids
+;;; Every widget's id: a number of its own, the same each frame.
+
+(consts 1
+  ;; the frame
+  id-nav id-theme id-accent id-size id-off id-prev id-next
+  ;; buttons and choices
+  id-save id-cancel id-delete id-new id-gear id-quiet id-more id-pin
+  id-range id-view id-tabs id-fruit id-city-drop
+  ;; toggles and values
+  id-all id-apples id-pears id-plums id-wifi id-blue id-small id-medium
+  id-large id-volume id-balance id-copies
+  ;; text
+  id-name id-notes id-filters id-tags id-city id-due id-calendar
+  ;; lists
+  id-table id-tree id-scroll id-nav-sample
+  ;; layout
+  id-r-sync id-r-mail id-r-name id-r-lang id-r-reset id-first id-last
+  id-email id-country id-split id-split-2 id-tool-new id-tool-find
+  id-tool-cut id-tool-copy id-tool-gear id-tool-star
+  ;; overlays
+  id-help id-tip-save id-tip-star id-context id-ask id-rename id-dialog
+  id-rename-dialog id-rename-field id-scroll-page)
+
+;;; ---------------------------------------------------------------- the frame
+
+(data page-names (@ str) "Buttons and choices" "Toggles and values" "Text"
+  "Lists" "Layout" "Popups and dialogs" "Charts" "Every state")
+(data page-glyphs i32 glyph-plus glyph-check glyph-file glyph-menu
+  glyph-folder glyph-star glyph-up glyph-gear)
+(const pages 8)
+
+(data accent-names (@ str) "The theme's" "Coral" "Mint" "Sky" "Gold" "Rose")
+(data accent-colors i64 0 #xffff7a59 #xff3ddc97 #xff4aa8ff #xffffc43d
+  #xffff5c9a)
+(data size-names (@ str) "Small" "Normal" "Large" "Huge")
+(data size-px f32 12.0 0.0 17.0 20.0)
+
+(var page i32 0)
+(var theme-k i32 0)
+(var accent-k i32 0)
+(var size-k i32 1)
+(var all-off i32 0)
+
+;; What was done last, as the page says at its top.
+(var status (@? (vec u8)) none)
+
+(func (say! [s (@ str)])
+  (text-is! (sure status) s))
+
+(func (say-number! [s (@ str)] [n i32])
+  (let ([t (sure status)])
+    (text-is! t s)
+    (text-int! t (i64 n))))
+
+(func (theme-k! [k i32])
+  (set! theme-k (rem (+ k themes-count) themes-count))
+  (theme-use! (themes theme-k)))
+
+;;; ---------------------------------------------------------------- the checks
+;;; Each check is on a page, which is shown when it is: what to do, and
+;;; what is then to be seen.
+
+(const checks 32)
+
+(data check-page i32
+  0 0 0 0 0 0
+  1 1 1 1 1
+  2 2 2 2 2 2
+  3 3 3 3
+  4 4 4
+  5 5 5
+  6 7
+  0 0 0 0)
+
+(data check-do (@ str)
+  "Rest the pointer on Save, then hold the left button down on it, and let go."
+  "Press Tab a few times, then Shift+Tab, then Space."
+  "Click Week, and then press Left and Right."
+  "Click each of the tabs."
+  "Click the Fruit box, press Down twice, then Return."
+  "Click the button with three lines, then click outside the menu; open it \
+   again and click Rename."
+  "Click All three times, then click Pears."
+  "Click Wi-Fi, then press Space while it has the ring."
+  "Drag the Volume knob past the slider's right end; then press Left."
+  "Click + until it stops, then - until it stops."
+  "Look at the two bars and the dots under Busy."
+  "Click in Name and type a few words; press Home, then Shift+End."
+  "Double-click a word in Notes; press Control+X; click at another place in \
+   Notes; press Control+V."
+  "In Notes, press Return until the text is longer than the box; use the wheel \
+   over it, then drag its bar."
+  "In Tags, type a word and a comma; then press Backspace twice."
+  "In City, type b, then e; press Down, then Return."
+  "Click the date; click a day; open it again and press Page Down, then Escape."
+  "Click a row of the table; press Down a few times; click the Size title \
+   twice."
+  "Drag the short line between Name and Kind in the table's header."
+  "Click the mark before a folder of the tree; choose a folder, press Left, \
+   then Right."
+  "Over the long list, use the wheel; then drag its bars."
+  "Click anywhere on the row Sync, away from its switch."
+  "Drag the upright line between the panes, then the level one."
+  "Click the tools on the toolbar."
+  "Rest the pointer on Help and keep it still."
+  "Click in the box Right-click me with the right button."
+  "Click Delete..., then press Escape; click it again and press Return."
+  "Look at the charts; then press T."
+  "Look at the grid of parts."
+  "Press T four times."
+  "Choose an accent in the second box over the page; then choose The theme's."
+  "Choose Huge for the text, then Small, then Normal; then press D, try the \
+   page, and press D again.")
+
+(data check-see (@ str)
+  "Save lightens under the pointer and darkens while held; as you let go, the \
+   line at the top says Pressed Save. Letting go off it presses nothing."
+  "A ring goes from control to control in the order drawn, and back; Space \
+   presses the one with the ring, and the top line says so."
+  "The chosen part slides to Week; with the ring on it, the arrows move it, \
+   and stop at the ends."
+  "The tab clicked is marked, and the line under the tabs says which it is."
+  "A list opens under the box, its choice marked; Down moves the light, and \
+   Return closes it with the box showing that fruit."
+  "A menu opens under the button; a click outside closes it and does nothing \
+   else, even to what is under it; Rename closes it, and the top line says \
+   Rename."
+  "All goes from - to checked to clear, and so do the three under it; with \
+   Pears alone clear, All shows a dash."
+  "The knob slides across in about a sixth of a second and the track fills; \
+   Space turns it back."
+  "The knob stops at the end and the number says 100; Left takes it to 95."
+  "The number stops at 10, and at 1; the top line says each."
+  "The first bar is as full as Volume; the second runs along, again and again; \
+   the dots go round once a second."
+  "The caret blinks, and stays lit while you type; Home puts it first; \
+   Shift+End chooses the line, shaded under it."
+  "The word is chosen, then cut; the paste puts it where the caret is. (A copy \
+   goes to the computer's clipboard as it is chosen.)"
+  "The box keeps the caret in view as it grows, a bar shows at its right, and \
+   the wheel and the bar scroll it."
+  "The word becomes a chip with a cross, and the place to type is empty; the \
+   first Backspace takes the last chip, the second the one before."
+  "A list under City shows the cities with b in them, then those with be; Down \
+   lights Berlin; Return puts it in the field and closes the list."
+  "A calendar opens under it, the date in the accent and today ringed; a day \
+   closes it and is the date; Page Down shows the next month; Escape shuts it."
+  "The row is chosen and the list has the ring; Down moves it, and the list \
+   scrolls to keep it in view; Size sorts the rows up, then down, an arrow \
+   beside it."
+  "The line lights; Name grows and shrinks, and the last column takes what is \
+   left."
+  "The folder opens and closes, its rows under it and further in; Left closes \
+   the one chosen, Right opens it."
+  "It scrolls down and up; it holds more than it shows both ways, so there are \
+   two bars, and each can be dragged."
+  "The switch turns, as if it were clicked itself; Space does the same while \
+   the row has the ring."
+  "Each line lights under the pointer and follows it, stopping short of the \
+   edges; the panes and what is in them follow."
+  "Each says what it is on the top line; the star stays chosen until clicked \
+   again."
+  "After about half a second a tip shows under it, and it goes as the pointer \
+   leaves."
+  "A menu opens at the pointer; choosing in it says so on the top line."
+  "The page dims under a dialog that takes all the input; Escape shuts it and \
+   says Kept; Return says Deleted."
+  "The lines and the legend are in the theme's colors, the grid numbered at \
+   its left; T draws them in the next theme's."
+  "Each row is a part in each state: at rest, under the pointer, held, with \
+   the ring, chosen, disabled; each state can be told apart."
+  "Each press draws all of it in the next theme at once (Dusk, Paper, Glass, \
+   Line, Dusk again), and nothing on the page loses its value."
+  "Everything in the accent takes the color chosen; The theme's gives each \
+   theme its own back."
+  "All the text and the controls grow and shrink together, and everything \
+   still fits; with D, every widget of the page is grey and does nothing.")
+
+(var shown i32 0)                       ; the check shown in the band
+
+(func (show-check! [k i32])
+  (set! shown (max 0 (min (- checks 1) k)))
+  (set! page (^ (+ check-page shown))))
+
+;;; ---------------------------------------------------------- the page's values
+
+(var pinned i32 0)
+(var range i32 1)
+(var view i32 0)
+(var tab i32 0)
+(var fruit i32 1)
+(var city-k i32 3)
+(var fruits-bits i32 5)                 ; apples, pears, plums: a bit each
+(var wifi i32 1)
+(var bluetooth i32 0)
+(var size-choice i32 1)
+(var volume f32 60.0)
+(var balance f32 0.0)
+(var copies i32 2)
+(var filters i32 3)
+(var due i32 0)
+(var day i32 0)
+(var table-chosen i32 -1)
+(var tree-chosen i32 0)
+(var tree-open i32 3)                   ; the rows open, a bit each
+(var sync i32 1)
+(var mail i32 0)
+(var lang i32 0)
+(var country i32 2)
+(var split-a f32 0.0)
+(var split-b f32 0.0)
+(var star i32 0)
+(var asking i32 0)
+(var renaming i32 0)
+
+(var name (@? (vec u8)) none)
+(var notes (@? (vec u8)) none)
+(var tags (@? (vec u8)) none)
+(var city (@? (vec u8)) none)
+(var setting-name (@? (vec u8)) none)
+(var first-name (@? (vec u8)) none)
+(var last-name (@? (vec u8)) none)
+(var email (@? (vec u8)) none)
+(var new-name (@? (vec u8)) none)
+
+(data fruits (@ str) "Apple" "Pear" "Plum" "Quince" "Fig" "Cherry")
+(data ranges (@ str) "Day" "Week" "Month" "Year")
+(data views (@ str) "List" "Grid")
+(data tab-names (@ str) "Overview" "Activity" "Settings")
+(data tab-texts (@ str) "Overview: the tab chosen first."
+  "Activity: the second tab." "Settings: the third tab.")
+(data cities (@ str) "Amsterdam" "Athens" "Barcelona" "Belgrade" "Berlin"
+  "Bern" "Bratislava" "Brussels" "Bucharest" "Budapest" "Copenhagen"
+  "Dublin" "Helsinki" "Lisbon" "Ljubljana" "London" "Madrid" "Oslo" "Paris"
+  "Prague" "Riga" "Rome" "Sofia" "Stockholm" "Tallinn" "Vienna" "Vilnius"
+  "Warsaw" "Zagreb")
+(const city-count 29)
+(data menu-items (@ str) "Rename" "Duplicate" "" "Delete")
+(data filter-names (@ str) "Open" "Mine" "Urgent" "Done" "Later")
+(data languages (@ str) "English" "Deutsch" "Francais" "Espanol")
+(data countries (@ str) "Austria" "Belgium" "Czechia" "Denmark" "Estonia")
+(data dialog-buttons (@ str) "Keep" "Delete")
+(data rename-buttons (@ str) "Cancel" "Rename")
+
+;;; ---------------------------------------------------------------- the cards
+;;; A page is cards in a flow, as many side by side as fit. A card is as
+;;; high as its rows of controls, each a control's height and a gap.
+
+(var card-w f32 0.0)
+
+(func (step) -> f32
+  (+ (ui-control-h) (ui-gap)))
+
+(func (inner) -> f32
+  (- card-w (* 2.0 (ui-pad))))
+
+;; Places a card of `rows` rows with a title, and returns where its first
+;; row is.
+(func (card [title (@ str)] [rows f32]) -> (f32 f32)
+  (let ([p (ui-pad)]
+        [f (ui-font font-strong)]
+        [th (+ (font-height f) (ui-gap))]
+        [h (+ p th (* rows (step)) (- p (ui-gap)))]
+        [(x y) (ui-flow-place card-w h)])
+    (ui-card x y card-w h)
+    (ui-text (+ x p) (+ y p) title (theme.ink ui-theme) f)
+    (values (+ x p) (+ y p th))))
+
+;; Row k of a card from y.
+(func inline (row [y f32] [k f32]) -> f32
+  (+ y (* k (step))))
+
+(func (note [x f32] [y f32] [w f32] [s (@ str)])
+  (ui-label x y w (ui-control-h) s label-dim))
+
+;;; -------------------------------------------------------- buttons and choices
+
+(func (page-buttons)
+  (let ([ch (ui-control-h)])
+    (let ([(x y) (card "Buttons" 3.0)])
+      (ui-flow-begin x y (inner) (ui-gap))
+      (when (ui-flow-button id-save "Save" ui-primary)
+        (say! "Pressed Save"))
+      (when (ui-flow-button id-cancel "Cancel" 0)
+        (say! "Pressed Cancel"))
+      (when (ui-flow-button id-delete "Delete" ui-danger)
+        (say! "Pressed Delete"))
+      (when (ui-flow-button id-new "New" (with-glyph glyph-plus))
+        (say! "Pressed New"))
+      (when (ui-flow-button id-gear none (bit-or ui-round
+                                                (with-glyph glyph-gear)))
+        (say! "Pressed the gear"))
+      (when (ui-flow-button id-quiet "Quiet" ui-quiet)
+        (say! "Pressed Quiet"))
+      (when (ui-flow-button id-pin (if pinned "Pinned" "Pin")
+                            (bit-or (if pinned ui-chosen 0)
+                                    (with-glyph glyph-star)))
+        (set! pinned (not pinned))
+        (say! (if pinned "Pinned" "Not pinned")))
+      (let ([(mx my) (ui-flow-place ch ch)])
+        (when (ui-button id-more mx my ch ch none
+                         (bit-or ui-quiet (with-glyph glyph-menu)))
+          (ui-menu-open! id-more mx (+ my ch 4.0) menu-items 4)))
+      (drop (ui-flow-end))
+      (let ([k (ui-menu id-more)])
+        (when (>= k 0)
+          (say! (^ (+ menu-items k))))))
+    (let ([(x y) (card "Side by side" 3.0)]
+          [w (inner)])
+      (let ([now (ui-segmented id-range x y w ch ranges 4 range)])
+        (when (!= now range)
+          (set! range now)
+          (say! (^ (+ ranges now)))))
+      (note x (row y 1.0) w "One of four, or of two:")
+      (set! view (ui-segmented id-view x (row y 2.0) (* 0.5 w) ch views 2
+                               view)))
+    (let ([(x y) (card "Tabs" 3.0)]
+          [w (inner)])
+      (set! tab (ui-tabs id-tabs x y w ch tab-names 3 tab))
+      (note x (row y 1.0) w (^ (+ tab-texts tab))))
+    (let ([(x y) (card "Dropdowns and menus" 3.0)]
+          [w (inner)])
+      (note x y (* 0.3 w) "Fruit")
+      (let ([now (ui-dropdown id-fruit (+ x (* 0.3 w)) y (* 0.7 w) ch fruits 6
+                              fruit)])
+        (when (!= now fruit)
+          (set! fruit now)
+          (say! (^ (+ fruits now)))))
+      (note x (row y 1.0) (* 0.3 w) "City")
+      (set! city-k (ui-dropdown id-city-drop (+ x (* 0.3 w)) (row y 1.0)
+                                (* 0.7 w) ch cities city-count city-k))
+      (note x (row y 2.0) w "A long list opens where it fits."))))
+
+;;; --------------------------------------------------------- toggles and values
+
+(func (page-toggles)
+  (let ([ch (ui-control-h)])
+    (let ([(x y) (card "Check boxes" 4.0)]
+          [w (inner)]
+          [in (ui-control-h)]
+          [all (case fruits-bits [(0) 0] [(7) 1] [else 2])]
+          [now (ui-checkbox id-all x y w ch "All" all)])
+      (when (!= now all)
+        (set! fruits-bits (if (= now 1) 7 0)))
+      (set! fruits-bits
+            (bit-or (ui-checkbox id-apples (+ x in) (row y 1.0) (- w in) ch
+                                 "Apples" (bit-and fruits-bits 1))
+                    (shl (ui-checkbox id-pears (+ x in) (row y 2.0) (- w in) ch
+                                      "Pears"
+                                      (bit-and (shr-u fruits-bits 1) 1))
+                         1)
+                    (shl (ui-checkbox id-plums (+ x in) (row y 3.0) (- w in) ch
+                                      "Plums"
+                                      (bit-and (shr-u fruits-bits 2) 1))
+                         2))))
+    (let ([(x y) (card "Switches and radio buttons" 4.0)]
+          [w (inner)])
+      (let ([now (ui-switch id-wifi x y w ch "Wi-Fi" wifi)])
+        (when (!= now wifi)
+          (set! wifi now)
+          (say! (if now "Wi-Fi on" "Wi-Fi off"))))
+      (set! bluetooth (ui-switch id-blue x (row y 1.0) w ch "Bluetooth"
+                                 bluetooth))
+      (note x (row y 2.0) w "Size, one of three:")
+      (let ([third (* 0.333 w)])
+        (set! size-choice (ui-radio id-small x (row y 3.0) third ch "Small" 0
+                                    size-choice))
+        (set! size-choice (ui-radio id-medium (+ x third) (row y 3.0) third ch
+                                    "Medium" 1 size-choice))
+        (set! size-choice (ui-radio id-large (+ x third third) (row y 3.0)
+                                    third ch "Large" 2 size-choice))))
+    (let ([(x y) (card "Sliders and a stepper" 3.0)]
+          [w (inner)]
+          [lw (* 0.25 w)]
+          [sw (- w lw lw)])
+      (note x y lw "Volume")
+      (set! volume (ui-slider id-volume (+ x lw) y sw ch volume 0.0 100.0))
+      (ui-label (+ x lw sw) y lw ch (string-of (int (i32 (nearest volume))))
+                (bit-or label-mono label-right))
+      (note x (row y 1.0) lw "Balance")
+      (set! balance (ui-slider id-balance (+ x lw) (row y 1.0) sw ch balance
+                               -1.0 1.0))
+      (ui-label (+ x lw sw) (row y 1.0) lw ch
+                (string-of (int (i32 (nearest (* 100.0 balance)))) "%")
+                (bit-or label-mono label-right))
+      (note x (row y 2.0) lw "Copies")
+      (let ([now (ui-stepper id-copies (+ x lw) (row y 2.0) (* 4.0 ch) ch
+                             copies 1 10)])
+        (when (!= now copies)
+          (set! copies now)
+          (say-number! "Copies: " now))))
+    (let ([(x y) (card "Busy" 3.0)]
+          [w (inner)]
+          [bh (nearest (* 0.25 ch))])
+      (ui-progress x (+ y (* 0.5 (- ch bh))) w bh (* 0.01 volume))
+      (ui-progress x (+ (row y 1.0) (* 0.5 (- ch bh))) w bh -1.0)
+      (ui-spinner x (row y 2.0) ch)
+      (note (+ x ch (ui-gap)) (row y 2.0) w "Working..."))))
+
+;;; ---------------------------------------------------------------- text
+
+(func (page-text)
+  (let ([ch (ui-control-h)])
+    (let ([(x y) (card "Fields" 5.0)]
+          [w (inner)])
+      (when (bit-and (ui-text-field id-name x y w ch (sure name) "Your name")
+                     edit-entered)
+        (say! "Return in Name"))
+      (drop (ui-text-area id-notes x (row y 1.0) w (- (* 4.0 (step)) (ui-gap))
+                          (sure notes) "Notes")))
+    (let ([th (ui-chip-input-h (inner) (sure tags))]
+          [fh (ui-chips-h (inner) filter-names 5 0)]
+          [rows (/ (+ fh th (ui-gap) (ui-gap) (ui-control-h)) (step))]
+          [(x y) (card "Chips" rows)]
+          [w (inner)])
+      (let ([k (ui-chips id-filters x y w filter-names 5 filters 0)])
+        (when (>= k 0)
+          (set! filters (bit-xor filters (shl 1 k)))
+          (say! (^ (+ filter-names k)))))
+      (note x (+ y fh (ui-gap)) w "Tags: Return or a comma makes one")
+      (when (ui-chip-input id-tags x (+ y fh (ui-gap) ch) w (sure tags)
+                           "Tags")
+        (say! "Tags changed")))
+    (let ([(x y) (card "Suggestions" 2.0)]
+          [w (inner)])
+      (when (bit-and (ui-suggest id-city x y w ch (sure city) "City" cities
+                                 city-count)
+                     edit-entered)
+        (say! "City entered"))
+      (note x (row y 1.0) w "Type a part of a city's name."))
+    (let ([(x y) (card "Dates" (/ (+ (ui-calendar-h) ch (ui-gap)) (step)))]
+          [w (inner)])
+      (let ([now (ui-date-field id-due x y (min w (* 6.0 ch)) ch due)])
+        (when (!= now due)
+          (set! due now)
+          (say! (date-string now))))
+      (set! day (ui-calendar id-calendar x (row y 1.0) day)))))
+
+;;; ---------------------------------------------------------------- lists
+
+(data file-names (@ str) "apps" "build" "demo" "ggg" "host" "meta" "schwa"
+  "tests" "tools" "README.md" "SCHWA.md" "UI.md" "SHADERS.md" "PLACES.md"
+  "WISHLIST.md" "LICENSE" "sand.schwa" "beeps.schwa" "galaxy.schwa"
+  "widgets.schwa" "fireflies.schwa" "tailwind.schwa" "kit.schwa"
+  "parts.schwa")
+(const file-count 24)
+(data file-kb i32 0 4 0 0 0 0 0 0 0 9 61 14 33 41 18 1 38 22 17 30 26 44
+  49 21)
+;; How many days ago each was changed.
+(data file-ago i32 6 2 56 0 5 35 0 1 7 16 0 0 11 4 3 336 26 24 136 0 46 21
+  0 0)
+(data column-titles (@ str) "Name" "Kind" "Size" "Changed")
+(data column-widths f32 150.0 70.0 70.0 100.0)
+(data column-flags i32 2 2 3 2)
+
+(buffer order i32 file-count)
+
+;; Whether file a goes before file b, by column `by` (from 1, below 0
+;; going down).
+(func (before? [a i32] [b i32] [by i32]) -> i32
+  (let ([col (abs by)]
+        [less (case col
+                [(1 2) (< (str-compare (^ (+ file-names a))
+                                       (^ (+ file-names b)))
+                          0)]
+                [(3) (< (^ (+ file-kb a)) (^ (+ file-kb b)))]
+                [else (> (^ (+ file-ago a)) (^ (+ file-ago b)))])]
+        [more (case col
+                [(1 2) (> (str-compare (^ (+ file-names a))
+                                       (^ (+ file-names b)))
+                          0)]
+                [(3) (> (^ (+ file-kb a)) (^ (+ file-kb b)))]
+                [else (< (^ (+ file-ago a)) (^ (+ file-ago b)))])])
+    (if (< by 0) more less)))
+
+;; Compares two strings by their bytes.
+(func (str-compare [a (@ str)] [b (@ str)]) -> i32
+  (let ([(ab an) (str-span a)]
+        [(bb bn) (str-span b)])
+    (for (i 0 (min an bn))
+      (let ([x (^ (+ ab i))]
+            [y (^ (+ bb i))])
+        (when (!= x y)
+          (return (- x y)))))
+    (- an bn)))
+
+;; The files in the order the table sorts them by: one at a time into
+;; place, which is quick enough for a few dozen.
+(func (sort-files! [by i32])
+  (for (i 0 file-count)
+    (set! (^ (+ order i)) i))
+  (when by
+    (for (i 1 file-count)
+      (let ([f (^ (+ order i))]
+            [j i])
+        (while (and (> j 0) (before? f (^ (+ order (- j 1))) by))
+          (set! (^ (+ order j)) (^ (+ order (- j 1))))
+          (dec! j))
+        (set! (^ (+ order j)) f)))))
+
+;; A tree, as rows with their depth: whether a row has rows under it is
+;; whether the next is deeper.
+(data tree-names (@ str) "ggg" "ui" "kit.schwa" "parts.schwa" "themes.schwa"
+  "gfx.schwa" "apps" "widgets.schwa" "sand.schwa" "tests" "ui.schwa"
+  "README.md")
+(data tree-depths i32 0 1 2 2 2 1 0 1 1 0 1 0)
+(const tree-count 12)
+(buffer tree-rows i32 tree-count)       ; the rows shown, by their number
+
+(func (tree-kids? [k i32]) -> i32
+  (and (< (+ k 1) tree-count)
+       (> (^ (+ tree-depths (+ k 1))) (^ (+ tree-depths k)))))
+
+;; The rows that show: under a closed one, none. Returns how many.
+(func (tree-shown) -> i32
+  (let ([n 0]
+        [hide-below 1000])
+    (for (k 0 tree-count)
+      (let ([d (^ (+ tree-depths k))])
+        (when (<= d hide-below)
+          (set! hide-below 1000)
+          (set! (^ (+ tree-rows n)) k)
+          (inc! n)
+          (when (and (tree-kids? k)
+                     (not (bit-and (shr-u tree-open (min k 31)) 1)))
+            (set! hide-below d)))))
+    n))
+
+(data nav-names (@ str) "Inbox" "Starred" "Files" "Settings")
+(data nav-glyphs i32 glyph-file glyph-star glyph-folder glyph-gear)
+(var nav-k i32 0)
+
+(func (page-lists)
+  (let ([ch (ui-control-h)]
+        [rh (ui-row-h)])
+    (let ([(x y) (card "A table" 8.0)]
+          [w (inner)]
+          [h (- (* 8.0 (step)) (ui-gap))])
+      (sort-files! (ui-table-sorted id-table))
+      (ui-table-begin id-table x y w h column-titles column-widths
+                      column-flags 4 file-count table-chosen)
+      (for (r 0 file-count)
+        (when (ui-list-row r)
+          (let ([f (^ (+ order r))])
+            (ui-table-text 0 (^ (+ file-names f)))
+            (ui-table-text 1 (if (or (= (^ (+ file-kb f)) 0)
+                                     (= f 2))
+                                 "folder" "file"))
+            (ui-table-text 2 (if (= (^ (+ file-kb f)) 0) "-"
+                                 (string-of (int (^ (+ file-kb f))) " KB")))
+            (ui-table-text 3 (date-string (- (date-today)
+                                             (^ (+ file-ago f))))))))
+      (let ([now (ui-table-end)])
+        (when (!= now table-chosen)
+          (set! table-chosen now)
+          (say! (^ (+ file-names (^ (+ order now))))))))
+    (let ([(x y) (card "A tree" 8.0)]
+          [w (inner)]
+          [h (- (* 8.0 (step)) (ui-gap))]
+          [n (tree-shown)])
+      (ui-list-begin id-tree x y w h n tree-chosen)
+      (for (r 0 n)
+        (when (ui-list-row r)
+          (let ([k (^ (+ tree-rows r))]
+                [kids (tree-kids? k)]
+                [open (bit-and (shr-u tree-open k) 1)])
+            (when (ui-tree-item (^ (+ tree-depths k)) (^ (+ tree-names k))
+                                (if kids glyph-folder glyph-file) kids open)
+              (set! tree-open (bit-xor tree-open (shl 1 k)))))))
+      (set! tree-chosen (ui-list-end)))
+    (let ([(x y) (card "A view that scrolls" 6.0)]
+          [w (inner)]
+          [h (- (* 6.0 (step)) (ui-gap))]
+          [cw (* 2.5 w)])
+      (ui-part part-field x y w h 0 0.0)
+      (let ([(cx cy) (ui-scroll-begin id-scroll x y w h)])
+        (for (k 0 40)
+          (let ([ly (+ cy (* (f32 k) rh))])
+            (when (and (> (+ ly rh) y) (< ly (+ y h)))
+              (ui-label (+ cx (ui-pad)) ly (- cw (ui-pad))
+                        rh
+                        (string-of "Line " (int (+ k 1))
+                                   " of forty, and it goes on to the right, "
+                                   "further than the view is wide")
+                        (if (= (rem k 5) 0) label-strong label-plain)))))
+        (ui-scroll-end cw (* 40.0 rh))))
+    (let ([(x y) (card "A nav list" 4.0)]
+          [w (inner)])
+      (let ([now (ui-nav id-nav-sample x y w nav-names nav-glyphs 4 nav-k)])
+        (when (!= now nav-k)
+          (set! nav-k now)
+          (say! (^ (+ nav-names now))))))))
+
+;;; ---------------------------------------------------------------- layout
+
+(func (page-layout)
+  (let ([ch (ui-control-h)])
+    (let ([rows-h (ui-rows-h 6)]
+          [(x y) (card "Settings in rows" (/ (+ rows-h (ui-gap)) (step)))]
+          [w (inner)])
+      (ui-rows-begin x y w 6)
+      (let ([now (ui-switch-row id-r-sync 0 "Sync" "Keep this computer's copy"
+                                sync)])
+        (when (!= now sync)
+          (set! sync now)
+          (say! (if now "Sync on" "Sync off"))))
+      (set! mail (ui-check-row id-r-mail 1 "Mail me" none mail))
+      (drop (ui-entry-row id-r-name 2 "Name" (sure setting-name) "Who"))
+      (set! lang (ui-choice-row id-r-lang 3 "Language" none languages 4 lang))
+      (ui-value-row 4 "Version" "A note under it" "1.0.3")
+      (when (ui-button-row id-r-reset 5 "Reset" "All settings as they were"
+                           "Reset" ui-danger)
+        (say! "Reset")))
+    (let ([(x y) (card "A form" 4.0)]
+          [w (inner)])
+      (ui-form-begin x y w (* 0.32 w))
+      (let ([(fx fy fw fh) (ui-form-row "First name" ch)])
+        (drop (ui-text-field id-first fx fy fw fh (sure first-name) none)))
+      (let ([(fx fy fw fh) (ui-form-row "Last name" ch)])
+        (drop (ui-text-field id-last fx fy fw fh (sure last-name) none)))
+      (let ([(fx fy fw fh) (ui-form-row "Email" ch)])
+        (drop (ui-text-field id-email fx fy fw fh (sure email)
+                             "name@example.org")))
+      (let ([(fx fy fw fh) (ui-form-row "Country" ch)])
+        (set! country (ui-dropdown id-country fx fy fw fh countries 5
+                                   country))))
+    (let ([(x y) (card "Splits" 6.0)]
+          [w (inner)]
+          [h (- (* 6.0 (step)) (ui-gap))])
+      (when (= split-a 0.0)
+        (set! split-a (* 0.4 w))
+        (set! split-b (* 0.5 h)))
+      (ui-part part-field x y w h 0 0.0)
+      (set! split-a (ui-split id-split x y w h split-a (* 2.0 ch)
+                              (- w (* 2.0 ch)) 1))
+      (let ([rx (+ x split-a)]
+            [rw (- w split-a)])
+        (set! split-b (ui-split id-split-2 rx y rw h split-b ch (- h ch) 0))
+        (ui-label (+ x (ui-pad)) y (- split-a (ui-pad)) ch "Left" label-dim)
+        (ui-label (+ rx (ui-pad)) y (- rw (ui-pad)) ch "Top" label-dim)
+        (ui-label (+ rx (ui-pad)) (+ y split-b) (- rw (ui-pad)) ch "Bottom"
+                  label-dim)))
+    (let ([(x y) (card "A toolbar" 3.0)]
+          [w (inner)])
+      (ui-toolbar-begin x y w)
+      (when (ui-tool id-tool-new "New" (with-glyph glyph-plus))
+        (say! "Tool: New"))
+      (when (ui-tool id-tool-find none (with-glyph glyph-search))
+        (say! "Tool: Find"))
+      (ui-tool-separator)
+      (when (ui-tool id-tool-cut "Cut" 0)
+        (say! "Tool: Cut"))
+      (when (ui-tool id-tool-copy "Copy" 0)
+        (say! "Tool: Copy"))
+      (ui-tool-separator)
+      (when (ui-tool id-tool-star none (bit-or (if star ui-chosen 0)
+                                               (with-glyph glyph-star)))
+        (set! star (not star))
+        (say! (if star "Tool: Star on" "Tool: Star off")))
+      (when (ui-tool id-tool-gear none (with-glyph glyph-gear))
+        (say! "Tool: Settings"))
+      (let ([th (ui-toolbar-end)])
+        (ui-separator x (+ y th (ui-gap)) w)
+        (note x (+ y th (ui-gap) (ui-gap)) w "A line apart, under the bar.")))))
+
+;;; --------------------------------------------------------- popups and dialogs
+
+(func (page-popups)
+  (let ([ch (ui-control-h)])
+    (let ([(x y) (card "Tips" 2.0)]
+          [w (inner)])
+      (ui-flow-begin x y w (ui-gap))
+      (when (ui-flow-button id-help "Help" 0)
+        (say! "Pressed Help"))
+      (ui-tip "Says how to use the page")
+      (drop (ui-flow-button id-tip-save "Save" ui-primary))
+      (ui-tip "Saves the file, Control+S")
+      (drop (ui-flow-button id-tip-star none
+                            (bit-or ui-round (with-glyph glyph-star))))
+      (ui-tip "Stars it")
+      (drop (ui-flow-end))
+      (note x (row y 1.0) w "A tip shows after half a second."))
+    (let ([(x y) (card "A menu where you click" 3.0)]
+          [w (inner)]
+          [h (- (* 3.0 (step)) (ui-gap))]
+          [s (ui-interact id-context x y w h)])
+      (ui-part part-field x y w h (bit-and s ui-hover) 0.0)
+      (ui-label x y w h "Right-click me" (bit-or label-dim label-center))
+      (when (bit-and s ui-context)
+        (ui-menu-open! id-context pointer-x pointer-y menu-items 4))
+      (let ([k (ui-menu id-context)])
+        (when (>= k 0)
+          (say! (^ (+ menu-items k))))))
+    (let ([(x y) (card "Dialogs" 2.0)]
+          [w (inner)])
+      (ui-flow-begin x y w (ui-gap))
+      (when (ui-flow-button id-ask "Delete..." ui-danger)
+        (set! asking 1))
+      (when (ui-flow-button id-rename "Rename..." 0)
+        (text-is! (sure new-name) "widgets.schwa")
+        (set! renaming 1))
+      (drop (ui-flow-end))
+      (note x (row y 1.0) w "Escape and Return answer them."))))
+
+;; The dialogs, over everything, while they are open.
+(func (dialogs)
+  (when asking
+    (let ([(bx by bw bh) (ui-dialog-begin id-dialog
+                                          (min (- ui-screen-w 40.0)
+                                               (* 14.0 (ui-control-h)))
+                                          (* 6.0 (ui-control-h))
+                                          "Delete the file?")])
+      (drop (ui-wrap bx by bw
+                     "It goes for good: there is no bin to take it back from."
+                     label-dim)))
+    (case (ui-dialog-end dialog-buttons 2)
+      [(0) (set! asking 0) (say! "Kept")]
+      [(1) (set! asking 0) (say! "Deleted")]))
+  (when renaming
+    (let ([(bx by bw bh) (ui-dialog-begin id-rename-dialog
+                                          (min (- ui-screen-w 40.0)
+                                               (* 14.0 (ui-control-h)))
+                                          (* 6.0 (ui-control-h))
+                                          "Rename")])
+      (ui-label bx by bw (ui-control-h) "The new name:" label-dim)
+      (when (bit-and (ui-text-field id-rename-field bx (+ by (ui-control-h))
+                                    bw (ui-control-h) (sure new-name) none)
+                     edit-entered)
+        (set! renaming 0)
+        (say! "Renamed")))
+    (case (ui-dialog-end rename-buttons 2)
+      [(0) (set! renaming 0) (say! "Not renamed")]
+      [(1) (set! renaming 0) (say! "Renamed")])))
+
+;;; ---------------------------------------------------------------- charts
+
+(data visits f32 12.0 15.0 14.0 19.0 23.0 21.0 26.0 31.0 29.0 34.0 38.0
+  41.0)
+(data sales f32 8.0 9.0 13.0 12.0 15.0 19.0 18.0 22.0 21.0 25.0 24.0 30.0)
+(data returns f32 2.0 3.0 2.0 4.0 3.0 6.0 4.0 5.0 7.0 5.0 6.0 8.0)
+(data series-names (@ str) "Visits" "Sales" "Returns")
+
+(func (page-charts)
+  (let ([ch (ui-control-h)])
+    (let ([(x y) (card "Sparklines" 3.0)]
+          [w (inner)]
+          [lw (* 0.3 w)]
+          [vw (* 0.2 w)]
+          [sw (- w lw vw)])
+      (for (k 0 3)
+        (let ([ry (row y (f32 k))]
+              [values (+ visits (* k 12))])
+          (note x ry lw (^ (+ series-names k)))
+          (ui-sparkline (+ x lw) (+ ry 4.0) (- sw (ui-gap)) (- ch 8.0) values
+                        12 k)
+          (ui-label (+ x lw sw) ry vw ch
+                    (string-of (int (i32 (^ (+ values 11)))))
+                    (bit-or label-strong label-right)))))
+    (let ([(x y) (card "A line chart" 7.0)]
+          [w (inner)]
+          [lh (ui-legend-h w series-names 3)]
+          [h (- (* 7.0 (step)) (ui-gap) lh (ui-gap))])
+      (ui-line-chart x y w h visits 12 3)
+      (drop (ui-legend x (+ y h (ui-gap)) w series-names 3)))))
+
+;;; ---------------------------------------------------------------- every state
+;;; Each part drawn in each state, from made-up flags: a part reads
+;;; nothing but its box, its flags and its number.
+
+(data state-names (@ str) "At rest" "Pointer" "Held" "Ring" "Chosen"
+  "Disabled")
+(data state-flags i32 0 1 3 4 8 16)
+(data part-names (@ str) "Button" "Primary" "Quiet" "Field" "Check" "Radio"
+  "Switch" "Slider" "Choice" "Tab" "Row" "Chip" "Day")
+(const part-rows 13)
+
+(func (state-cell [k i32] [flags i32] [x f32] [y f32] [w f32] [h f32])
+  (let ([b (nearest (* 0.62 h))]
+        [by (nearest (+ y (* 0.5 (- h b))))]
+        [cx (+ x (* 0.5 (- w b)))]
+        [ring (bit-and flags ui-focused)]
+        [ink (ui-ink-for flags)]
+        [f (ui-font font-text)])
+    (case k
+      [(0 1 2)
+       (let ([fl (bit-or flags (case k [(1) ui-primary] [(2) ui-quiet]
+                                 [else 0]))])
+         (ui-part part-button x y w h fl 0.0)
+         (ui-text-in x y w h "Button" (ui-ink-for fl) f align-center)
+         (when ring (ui-part part-ring x y w h fl 0.0)))]
+      [(3)
+       (ui-part part-field x y w h flags 0.0)
+       (ui-text-in (+ x 8.0) y (- w 8.0) h "Text" ink f align-left)]
+      [(4)
+       (ui-part part-check cx by b b flags (f32 (bit-and flags ui-chosen)))
+       (when ring (ui-part part-ring cx by b b flags 0.0))]
+      [(5)
+       (ui-part part-radio cx by b b flags (f32 (bit-and flags ui-chosen)))
+       (when ring (ui-part part-ring cx by b b (bit-or flags ui-round) 0.0))]
+      [(6)
+       (let ([sw (nearest (* 1.75 b))])
+         (ui-part part-switch (+ x (* 0.5 (- w sw))) by sw b flags
+                  (if (bit-and flags ui-chosen) 1.0 0.0))
+         (when ring
+           (ui-part part-ring (+ x (* 0.5 (- w sw))) by sw b
+                    (bit-or flags ui-round) 0.0)))]
+      [(7)
+       (let ([kn (theme.knob ui-theme)])
+         (ui-part part-slider (+ x 4.0) y (- w 8.0) h flags 0.6)
+         (ui-part part-knob (+ x 4.0 (* 0.6 (- w 8.0)) (* -0.5 kn))
+                  (+ y (* 0.5 (- h kn))) kn kn flags 0.0))]
+      [(8)
+       (ui-part part-choice x y w h 0 -1.0)
+       (ui-part part-choice x y w h (bit-or flags ui-first ui-last) 0.0)
+       (ui-text-in x y w h "Choice" ink f align-center)]
+      [(9)
+       (ui-part part-tab x y w h 0 -1.0)
+       (ui-part part-tab x y w h flags 0.0)
+       (ui-text-in x y w h "Tab" ink f align-center)]
+      [(10)
+       (ui-part part-row x y w h flags 0.0)
+       (ui-text-in (+ x 8.0) y (- w 8.0) h "Row" ink f align-left)]
+      [(11)
+       (let ([chh (ui-chip-h)])
+         (ui-part part-chip (+ x 8.0) (+ y (* 0.5 (- h chh))) (- w 16.0) chh
+                  flags 0.0)
+         (ui-text-in x y w h "Chip" ink (ui-font font-small) align-center))]
+      [(12)
+       (let ([s (min w h)])
+         (ui-part part-day (+ x (* 0.5 (- w s))) y s s flags 0.0)
+         (ui-text-in x y w h "14"
+                     (if (bit-and flags ui-chosen) (theme.on-accent ui-theme)
+                         ink)
+                     f align-center))])))
+
+(func (page-states)
+  (let ([ch (ui-control-h)]
+        [g (ui-gap)]
+        [rows (+ part-rows 1)]
+        [(x y) (card "Every part in every state"
+                     (/ (* (f32 rows) (+ ch g)) (step)))]
+        [w (inner)]
+        [nw (* 0.16 w)]
+        [cw (/ (- w nw) 6.0)])
+    (for (c 0 6)
+      (ui-label (+ x nw (* (f32 c) cw)) y cw ch (^ (+ state-names c))
+                (bit-or label-small label-center)))
+    (for (k 0 part-rows)
+      (let ([ry (+ y (* (f32 (+ k 1)) (+ ch g)))])
+        (ui-label x ry nw ch (^ (+ part-names k)) label-dim)
+        (for (c 0 6)
+          (state-cell k (^ (+ state-flags c))
+                      (+ x nw (* (f32 c) cw) (* 0.5 g)) ry (- cw g) ch))))))
+
+;;; ---------------------------------------------------------------- the screen
+
+(impl (app-init)
+  (set! status (text-of none))
+  (set! name (text-of none))
+  (set! notes (text-of none))
+  (set! tags (text-of none))
+  (set! city (text-of none))
+  (set! setting-name (text-of none))
+  (set! first-name (text-of none))
+  (set! last-name (text-of none))
+  (set! email (text-of none))
+  (set! new-name (text-of none))
+  (text-is! (sure notes) "Notes of many lines.\nType, choose, cut, paste.")
+  (text-is! (sure tags) "ggg\nschwa\nwidgets")
+  (set! day (date-today))
+  (set! due (+ (date-today) 14))
+  (say! "Nothing done yet")
+  (theme-k! 0))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (ui-pointer what x y button))
+
+(impl (app-wheel [dx f32] [dy f32])
+  (ui-wheel dx dy))
+
+(impl (app-paste [s (@ str)])
+  (ui-paste s))
+
+(impl (app-key [key i32] [mods i32])
+  (unless (or (ui-key key mods) (command? mods))
+    (case key
+      [(#\t #\T) (theme-k! (+ theme-k 1))]
+      [(#\d #\D) (set! all-off (not all-off))]
+      [(key-return) (show-check! (+ shown 1))]
+      [(key-backspace) (show-check! (- shown 1))])))
+
+;; The band at the foot: the check shown, what to do and what to see.
+(func (check-band [x f32] [y f32] [w f32] [h f32])
+  (let ([p (ui-pad)]
+        [ch (ui-control-h)]
+        [bw (* 1.2 ch)]
+        [tw (- w p p bw bw (ui-gap))]
+        [f (ui-font font-strong)])
+    (ui-card x y w h)
+    (ui-text (+ x p) (+ y p)
+             (string-of "Check " (int (+ shown 1)) " of " (int checks) ", "
+                        (str (^ (+ page-names page)))
+                        "   (Return: next, Backspace: back)")
+             (theme.ink-dim ui-theme) f)
+    (let ([ty (+ y p (font-height f) (* 0.5 (ui-gap)))]
+          [dh (ui-wrap (+ x p) ty tw
+                       (string-of "Do: " (str (^ (+ check-do shown))))
+                       label-strong)])
+      (drop (ui-wrap (+ x p) (+ ty dh) tw
+                     (string-of "See: " (str (^ (+ check-see shown))))
+                     label-plain)))
+    (when (ui-button id-prev (- (+ x w) p bw bw (ui-gap)) (+ y p) bw ch none
+                     (with-glyph glyph-left))
+      (show-check! (- shown 1)))
+    (ui-tip "The check before (Backspace)")
+    (when (ui-button id-next (- (+ x w) p bw) (+ y p) bw ch none
+                     (bit-or ui-primary (with-glyph glyph-right)))
+      (show-check! (+ shown 1)))
+    (ui-tip "The next check (Return)")))
+
+;; The bar over the page: its name, what was done last, and the theme's
+;; boxes.
+(func (top-bar [x f32] [y f32] [w f32])
+  (let ([ch (ui-control-h)]
+        [g (ui-gap)]
+        [hf (ui-font font-heading)]
+        [tw (min (* 0.4 w) (+ (text-width (^ (+ page-names page)) hf) g))]
+        [st (sure status)])
+    (ui-text x (+ y (* 0.5 (- ch (font-height hf)))) (^ (+ page-names page))
+             (theme.ink ui-theme) hf)
+    (ui-chars-in (+ x tw g) y (- w tw g) ch (bytes-of-text st)
+                 (vec-count st) (theme.ink-dim ui-theme) (ui-font font-text)
+                 align-left)
+    (let ([y (+ y ch g)])
+      (ui-flow-begin x y w g)
+      (let ([(dx dy) (ui-flow-place (* 4.0 ch) ch)]
+            [now (ui-dropdown id-theme dx dy (* 4.0 ch) ch theme-names
+                              themes-count theme-k)])
+        (when (!= now theme-k)
+          (theme-k! now)))
+      (ui-tip "The theme (T)")
+      (let ([(dx dy) (ui-flow-place (* 4.6 ch) ch)]
+            [now (ui-dropdown id-accent dx dy (* 4.6 ch) ch accent-names 6
+                              accent-k)])
+        (when (!= now accent-k)
+          (set! accent-k now)
+          (theme-accent! (^ (+ accent-colors now)))))
+      (ui-tip "An accent over the theme's")
+      (let ([sw (* 9.0 ch)]
+            [(sx sy) (ui-flow-place sw ch)]
+            [now (ui-segmented id-size sx sy sw ch size-names 4 size-k)])
+        (when (!= now size-k)
+          (set! size-k now)
+          (theme-text-px! (^ (+ size-px now)))))
+      (ui-tip "The text's size")
+      (let ([(ox oy) (ui-flow-place (* 4.4 ch) ch)])
+        (set! all-off (ui-switch id-off ox oy (* 4.4 ch) ch "Disabled"
+                                 all-off)))
+      (ui-tip "Disables the page's widgets (D)")
+      (drop (ui-flow-end)))))
+
+(func inline (bytes-of-text [t (@ (vec u8))]) -> (@ u8)
+  ((@ u8) (i32 (vec.data t))))
+
+;; How high the bar over the page is, in width w.
+(func (top-bar-h [w f32]) -> f32
+  (let ([ch (ui-control-h)]
+        [g (ui-gap)]
+        [row (+ (* 4.0 ch) (* 4.6 ch) (* 9.0 ch) (* 4.4 ch) (* 3.0 g))])
+    (+ ch g (if (> row w) (+ ch g ch) ch))))
+
+(impl (app-draw [w f32] [h f32])
+  (ui-begin w h)
+  (ui-ground 0.0 0.0 w h)
+  (let ([m (ui-gap)]
+        [side (min 240.0 (max 170.0 (* 0.2 w)))]
+        [p (ui-pad)]
+        [band-h (+ p p (* 4.0 (font-height (ui-font font-text))) (* 3.0 p))]
+        [mx (+ side m m)]
+        [mw (- w mx m)])
+    ;; the pages, at the left
+    (ui-card m m side (- h m m))
+    (ui-text (+ m p) (+ m p) "Widgets" (theme.ink ui-theme)
+             (ui-font font-heading))
+    (let ([top (+ m p (font-height (ui-font font-heading)) p)])
+      (set! page (ui-nav id-nav (+ m (* 0.5 p)) top (- side p) page-names
+                         page-glyphs pages page)))
+    (ui-label (+ m p) (- h m p (ui-control-h)) (- side p p) (ui-control-h)
+              (string-of "Theme: " (str (^ (+ theme-names theme-k))))
+              label-faint)
+    ;; the bar over the page, the page, and the band of checks
+    (let ([th (top-bar-h mw)]
+          [py (+ m th m)]
+          [ph (- h py band-h m m)])
+      (top-bar mx m mw)
+      (let ([cols (max 1 (min 3 (i32 (/ mw (* 13.0 (ui-control-h))))))]
+            [(cx cy) (ui-scroll-begin id-scroll-page mx py mw ph)])
+        (set! card-w (- (/ (- mw (* (f32 (- cols 1)) m)) (f32 cols)) 0.5))
+        (when (= page 7)
+          (set! card-w (min mw (* 26.0 (ui-control-h)))))
+        (ui-flow-begin cx cy mw m)
+        (with-disabled all-off
+          (case page
+            [(0) (page-buttons)]
+            [(1) (page-toggles)]
+            [(2) (page-text)]
+            [(3) (page-lists)]
+            [(4) (page-layout)]
+            [(5) (page-popups)]
+            [(6) (page-charts)]
+            [else (page-states)]))
+        (ui-scroll-end mw (ui-flow-end)))
+      (check-band mx (- h m band-h) mw band-h)))
+  (dialogs)
+  (ui-end))

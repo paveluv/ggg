@@ -683,6 +683,29 @@
 ;;; its lanes forgotten, which any lanes can then be said of: that is how
 ;;; the same bits are read as other lanes, (i32x4 (v128 x)).
 
+;; (lane v k) is lane k of a vector, a number: the first is 0, and k is
+;; known as the module is built. Two floats or three, and two whole
+;; numbers or three, are four to WebAssembly, as the compiler in schwa
+;; has them.
+(define-op (lane v k)
+  (let* ([t (node-type v)]
+         [four (case t [(f32x2 f32x3) 'f32x4] [(i32x2 i32x3) 'i32x4]
+                 [else t])]
+         [n (case t [(f32x2 i32x2) 2] [(f32x3 i32x3) 3]
+              [else (and (lanes-type? t) (lanes-count t))])])
+    (unless n
+      (schwa-error "lane: ~a has no lanes" (type-label t)))
+    (unless (and (lit? k) (exact? (lit-value k)) (integer? (lit-value k))
+                 (<= 0 (lit-value k)) (< (lit-value k) n))
+      (schwa-error "lane: ~a has ~a lanes, and which is a number known \
+                    as the module is built"
+                   t n))
+    (make-node `(,(sym four (if (memq four '(i8x16 i16x8))
+                                ".extract_lane_s"
+                                ".extract_lane"))
+                 ,(lit-value k) ,(co v t 'lane))
+               (lane-type four))))
+
 ;; A vector of lanes `to` from one for each lane: those that are known
 ;; as the module is built are written out, and the others put in.
 (define (lanes-of to nodes)

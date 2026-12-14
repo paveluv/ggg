@@ -1,0 +1,656 @@
+;;; ggg/ui/lists.schwa — what holds other things: a scroll view, a list
+;;; of rows with one chosen, a table, a tree's rows, a nav list, boxed
+;;; rows of settings, a form, a split, and a flow (a toolbar).
+;;;
+;;; What scrolls is drawn between a begin and an end, from where the
+;;; begin says, and the end is told how big it was:
+;;;
+;;;   (let ([(cx cy) (ui-scroll-begin id x y w h)])
+;;;     ... drawn from (cx, cy) ...
+;;;     (ui-scroll-end content-w content-h))
+;;;
+;;; A list's rows are drawn by the app, each where ui-list-row says it
+;;; shows; a table is a list with a header of columns.
+
+(library (ggg ui lists)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg vec) (ggg gfx) (ggg shell) (ggg ui kit)
+          (ggg ui controls) (ggg ui edit))
+  (export ui-scroll-begin ui-scroll-end ui-scroll-reveal ui-scroll-to!
+          ui-list-begin ui-list-row ui-list-end ui-list-opened ui-row-box
+          ui-row-flags
+          column-right column-sorts ui-table-begin ui-table-cell
+          ui-table-text ui-table-end ui-table-sorted
+          ui-tree-item ui-nav
+          ui-rows-begin ui-rows-h ui-rows-row-h ui-row-title ui-switch-row
+          ui-check-row ui-entry-row ui-button-row ui-value-row
+          ui-choice-row
+          ui-form-begin ui-form-row ui-form-y
+          ui-split
+          ui-flow-begin ui-flow-place ui-flow-end ui-flow-break ui-tool
+          ui-flow-button
+          ui-tool-separator ui-toolbar-begin ui-toolbar-end))
+
+;;; --------------------------------------------------------------- scroll views
+;;; A view scrolls by the wheel over it and by its bars, which show
+;;; where what is in it is bigger than it. Views may be in views.
+
+(layout scrolled [x f32] [y f32] [cw f32] [ch f32])
+
+(layout view [id i32] [x f32] [y f32] [w f32] [h f32] [was i32])
+(const views-most 8)
+(buffer views view views-most)
+(var view-depth i32 0)
+
+;; Begins a view of widget id in the box: what is in it is drawn from
+;; the place returned, and taken in by its clip.
+(func (ui-scroll-begin [id i32] [x f32] [y f32] [w f32] [h f32])
+  -> (f32 f32)
+  (let ([m (memo-of id scrolled)]
+        [v (+ views (min view-depth (- views-most 1)))]
+        [bw (theme.bar-w ui-theme)])
+    (when (ui-over? x y w h)
+      (ui-wheel-here! id))
+    (let ([(wx wy) (ui-wheel-take id)])
+      (set! (scrolled.x m) (clamp (+ (scrolled.x m) wx) 0.0
+                                  (max 0.0 (- (scrolled.cw m) w))))
+      (set! (scrolled.y m) (clamp (+ (scrolled.y m) wy) 0.0
+                                  (max 0.0 (- (scrolled.ch m) h)))))
+    (set! (view.id v) id)
+    (set! (view.x v) x)
+    (set! (view.y v) y)
+    (set! (view.w v) w)
+    (set! (view.h v) h)
+    (set! (view.was v) (ui-clip-push x y w h))
+    ;; what is under the bars leaves the pointer to them
+    (ui-hit-only x y (if (> (scrolled.ch m) h) (- w bw) w)
+                 (if (> (scrolled.cw m) w) (- h bw) h))
+    (inc! view-depth)
+    (values (- x (scrolled.x m)) (- y (scrolled.y m)))))
+
+;; Ends the view begun last, which held what was cw by ch.
+(func (ui-scroll-end [cw f32] [ch f32])
+  (dec! view-depth)
+  (let ([v (+ views (min view-depth (- views-most 1)))]
+        [id (view.id v)]
+        [m (memo-of id scrolled)]
+        [x (view.x v)]
+        [y (view.y v)]
+        [w (view.w v)]
+        [h (view.h v)]
+        [bw (theme.bar-w ui-theme)]
+        [both (and (> ch h) (> cw w))])
+    (ui-clip-pop (view.was v))
+    (set! (scrolled.cw m) cw)
+    (set! (scrolled.ch m) ch)
+    (set! (scrolled.y m)
+          (ui-scrollbar (ui-id id 1) (- (+ x w) bw) y bw
+                        (if both (- h bw) h) (scrolled.y m) ch h))
+    (set! (scrolled.x m)
+          (ui-scrollbar (ui-id id 2) x (- (+ y h) bw) (if both (- w bw) w) bw
+                        (scrolled.x m) cw w))))
+
+;; Scrolls the view being drawn so that the stretch from y, h high (as
+;; it is drawn now) shows, from the next frame on.
+(func (ui-scroll-reveal [y f32] [h f32])
+  (when (> view-depth 0)
+    (let ([v (+ views (min (- view-depth 1) (- views-most 1)))]
+          [m (memo-of (view.id v) scrolled)]
+          [top (view.y v)]
+          [bottom (+ (view.y v) (view.h v))])
+      (cond
+        [(< y top) (set! (scrolled.y m) (- (scrolled.y m) (- top y)))]
+        [(> (+ y h) bottom)
+         (set! (scrolled.y m) (+ (scrolled.y m) (- (+ y h) bottom)))]))))
+
+;; Scrolls view id to (x, y) of what it holds.
+(func (ui-scroll-to! [id i32] [x f32] [y f32])
+  (let ([m (memo-of id scrolled)])
+    (set! (scrolled.x m) x)
+    (set! (scrolled.y m) y)))
+
+;;; ---------------------------------------------------------------- lists
+;;; A list: rows of one height, in a view, one of them chosen. A press
+;;; chooses a row, and gives the list the keys, which move the choice;
+;;; a double click, or Return, opens it.
+;;;
+;;;   (ui-list-begin id x y w h count chosen)
+;;;   (for (r 0 count)
+;;;     (when (ui-list-row r)
+;;;       (let ([(rx ry rw rh) (ui-row-box)]) ...)))
+;;;   (set! chosen (ui-list-end))
+
+(var list-id i32 0)
+(var list-x f32 0.0)
+(var list-y f32 0.0)
+(var list-w f32 0.0)
+(var list-h f32 0.0)
+(var list-oy f32 0.0)
+(var list-rows i32 0)
+(var list-rh f32 0.0)
+(var list-chosen i32 -1)
+(var list-opened i32 -1)
+(var list-state i32 0)
+(var row-r i32 0)
+(var row-x f32 0.0)
+(var row-y f32 0.0)
+(var row-w f32 0.0)
+(var row-flags i32 0)
+
+(func (ui-list-begin [id i32] [x f32] [y f32] [w f32] [h f32] [rows i32]
+                     [chosen i32])
+  (focusable! id wants-arrows)
+  (set! list-id id)
+  (set! list-x x)
+  (set! list-y y)
+  (set! list-w w)
+  (set! list-h h)
+  (set! list-rows rows)
+  (set! list-rh (ui-row-h))
+  (set! list-chosen chosen)
+  (set! list-opened -1)
+  (set! list-state (ui-group-state id x y w h))
+  (let ([(ox oy) (ui-scroll-begin (ui-id id 0) x y w h)]
+        [page (max 1 (- (i32 (/ h list-rh)) 1))])
+    (set! list-oy oy)
+    (when (bit-and list-state ui-focused)
+      (each-key (i key mods)
+        (let ([was list-chosen])
+          (case key
+            [(key-down) (set! list-chosen (+ list-chosen 1))]
+            [(key-up) (set! list-chosen (if (< list-chosen 0) 0
+                                            (- list-chosen 1)))]
+            [(key-home) (set! list-chosen 0)]
+            [(key-end) (set! list-chosen (- rows 1))]
+            [(key-page-down) (set! list-chosen (+ list-chosen page))]
+            [(key-page-up) (set! list-chosen (- list-chosen page))]
+            [(key-return) (set! list-opened list-chosen)])
+          (set! list-chosen (max 0 (min list-chosen (- rows 1))))
+          (unless (and (= was list-chosen) (!= key key-return))
+            (key-take! i)
+            (ui-scroll-reveal (+ oy (* (f32 list-chosen) list-rh))
+                              list-rh)))))))
+
+;; Whether row r shows: if it does, it is drawn as chosen or under the
+;; pointer, and its box is (ui-row-box), its flags (ui-row-flags).
+(func (ui-list-row [r i32]) -> i32
+  (let ([ry (+ list-oy (* (f32 r) list-rh))])
+    (when (or (> ry (+ list-y list-h)) (< (+ ry list-rh) list-y))
+      (return 0))
+    (let ([s (ui-interact (ui-id list-id (+ r 1)) list-x ry list-w list-rh)])
+      (when (bit-and s ui-went-down)
+        (set! list-chosen r)
+        (ui-focus! list-id))
+      (when (bit-and s ui-double)
+        (set! list-opened r))
+      (set! row-r r)
+      (set! row-x list-x)
+      (set! row-y ry)
+      (set! row-w list-w)
+      (set! row-flags (bit-or (bit-and s (bit-or ui-hover ui-off))
+                              (if (= r list-chosen) ui-chosen 0)
+                              (bit-and list-state ui-focused)))
+      (ui-part part-row list-x ry list-w list-rh row-flags 0.0)
+      1)))
+
+(func (ui-row-box) -> (f32 f32 f32 f32)
+  (values row-x row-y row-w list-rh))
+
+(func (ui-row-flags) -> i32 row-flags)
+
+;; Ends the list: returns the row chosen now, or -1.
+(func (ui-list-end) -> i32
+  (ui-scroll-end list-w (* (f32 list-rows) list-rh))
+  (when (bit-and list-state ui-focused)
+    (ui-part part-ring list-x list-y list-w list-h list-state 0.0))
+  list-chosen)
+
+;; The row opened this frame, by a double click or Return, or -1.
+(func (ui-list-opened) -> i32 list-opened)
+
+;;; ---------------------------------------------------------------- tables
+;;; A table is a list under a header of columns. The columns are the
+;;; app's, as data: their titles, their widths, and flags for each.
+;;; Their widths as they are dragged, and which one the rows are sorted
+;;; by, as its title is pressed, are the table's.
+;;;
+;;;   (data titles (@ str) "Name" "Size")
+;;;   (data widths f32 160.0 80.0)
+;;;   (data flags i32 column-sorts (bit-or column-sorts column-right))
+
+(const column-right 1)                  ; its cells are drawn to the right
+(const column-sorts 2)                  ; a press on its title sorts by it
+
+(const columns-most 16)
+(layout table-memo [sort i32] [ready i32] [widths f32 columns-most])
+
+(var table-flags (@? i32) none)
+(var table-count i32 0)
+(var table-widths (@? f32) none)
+
+;; The x of column c, and its width: the last takes what is left.
+(func (column-span [c i32]) -> (f32 f32)
+  (let ([widths (sure table-widths)]
+        [x row-x])
+    (for (k 0 c)
+      (inc! x (^ (+ widths k))))
+    (values x (if (= c (- table-count 1))
+                  (max 0.0 (- (+ list-x list-w) x))
+                  (^ (+ widths c))))))
+
+;; Begins a table of n columns, with rows of which one is chosen.
+(func (ui-table-begin [id i32] [x f32] [y f32] [w f32] [h f32]
+                      [titles (@ (@ str))] [widths (@ f32)] [flags (@ i32)]
+                      [n i32] [rows i32] [chosen i32])
+  (let ([m (memo-of id table-memo)]
+        [hh (ui-row-h)]
+        [p (* 0.6 (ui-pad))]
+        [n (min n columns-most)]
+        [head (ui-id id -1)])
+    (unless (table-memo.ready m)
+      (for (c 0 n)
+        (set! (^ (+ (table-memo.widths m) c)) (^ (+ widths c))))
+      (set! (table-memo.ready m) 1))
+    (set! table-flags flags)
+    (set! table-count n)
+    (set! table-widths (table-memo.widths m))
+    (set! row-x x)
+    (set! list-x x)
+    (set! list-w w)
+    (ui-part part-header x y w hh 0 0.0)
+    (for (c 0 n)
+      (let ([(cx cw) (column-span c)]
+            [cf (^ (+ flags c))]
+            [sorts (bit-and cf column-sorts)]
+            [s (if sorts (ui-interact (ui-id head c) cx y cw hh) 0)]
+            [sort (table-memo.sort m)]
+            [by (= (abs sort) (+ c 1))]
+            [gs (* 0.8 (ui-glyph-size))]
+            [right (bit-and cf column-right)]
+            [f (ui-font font-strong)]
+            [ink (if (or by (bit-and s ui-hover)) (theme.ink ui-theme)
+                     (theme.ink-dim ui-theme))])
+        (when (bit-and s ui-clicked)
+          (set! (table-memo.sort m) (if (and by (> sort 0)) (- 0 (+ c 1))
+                                        (+ c 1))))
+        (ui-text-in (+ cx p (if (and right by) gs 0.0)) y
+                    (- cw p p (if by gs 0.0)) hh (^ (+ titles c)) ink f
+                    (if right align-right align-left))
+        (when by
+          (glyph (if (> sort 0) glyph-up glyph-down)
+                 (if right (+ cx p) (- (+ cx cw) p gs))
+                 (+ y (* 0.5 (- hh gs))) gs (theme.accent ui-theme)))
+        ;; a column's right edge is dragged to make it wider
+        (when (< c (- n 1))
+          (let ([grip (ui-id head (+ c 100))]
+                [gx (- (+ cx cw) 4.0)]
+                [gs (ui-interact grip gx y 8.0 hh)]
+                [line (if (bit-and gs (bit-or ui-hover ui-pressed))
+                          (theme.accent ui-theme)
+                          (theme.edge ui-theme))])
+            (when (bit-and gs ui-held)
+              (set! (^ (+ (table-memo.widths m) c))
+                    (max (* 2.0 (ui-control-h)) (- pointer-x cx))))
+            (fill-box (- (+ cx cw) 0.5) (+ y (* 0.25 hh)) (ui-line)
+                      (* 0.5 hh) line)))))
+    (ui-list-begin id x (+ y hh) w (- h hh) rows chosen)))
+
+;; The box of column c in the row being drawn.
+(func (ui-table-cell [c i32]) -> (f32 f32 f32 f32)
+  (let ([(cx cw) (column-span c)])
+    (values cx row-y cw list-rh)))
+
+;; Draws a string in column c of the row being drawn.
+(func (ui-table-text [c i32] [s (@ str)])
+  (let ([(cx cw) (column-span c)]
+        [p (* 0.6 (ui-pad))]
+        [cf (^ (+ (sure table-flags) c))])
+    (ui-text-in (+ cx p) row-y (- cw p p) list-rh s (ui-ink-for row-flags)
+                (ui-font font-text)
+                (if (bit-and cf column-right) align-right
+                    align-left))))
+
+(func (ui-table-end) -> i32
+  (ui-list-end))
+
+;; The column that table id's rows are to be sorted by, from 1, and
+;; below 0 where they go down; or 0.
+(func (ui-table-sorted [id i32]) -> i32
+  (table-memo.sort (memo-of id table-memo)))
+
+;;; ---------------------------------------------------------------- trees
+;;; A tree is a list whose rows are drawn by ui-tree-item: each at its
+;;; depth, with a mark that opens and closes it where it has rows under
+;;; it. Which are open is the app's; the item says when to change it.
+
+;; Draws the row being drawn as an item of a tree: returns 1 where it
+;; is to be opened or closed, by a press on its mark, or Right or Left
+;; while it is chosen.
+(func (ui-tree-item [depth i32] [label (@ str)] [g i32] [kids i32]
+                    [open i32]) -> i32
+  (let ([gs (ui-glyph-size)]
+        [step (nearest (* 1.2 gs))]
+        [x (+ row-x (* 0.4 (ui-pad)) (* (f32 depth) step))]
+        [gy (+ row-y (* 0.5 (- list-rh gs)))]
+        [ink (ui-ink-for row-flags)]
+        [toggled 0])
+    (when kids
+      (let ([s (ui-interact (ui-id list-id (- -2 row-r)) x row-y step
+                            list-rh)])
+        (when (bit-and s ui-went-down)
+          (set! toggled 1))
+        (glyph (if open glyph-down glyph-right) x gy gs
+               (if (bit-and s ui-hover) (theme.ink ui-theme)
+                   (theme.ink-dim ui-theme)))))
+    (when (and (bit-and row-flags ui-chosen) (bit-and row-flags ui-focused)
+               kids)
+      (each-key (i key mods)
+        (when (if open (= key key-left) (= key key-right))
+          (key-take! i)
+          (set! toggled 1))))
+    (let ([tx (+ x step)])
+      (when (>= g 0)
+        (glyph g tx gy gs (if (bit-and row-flags ui-chosen) ink
+                              (theme.ink-dim ui-theme)))
+        (set! tx (+ tx gs (* 0.4 (ui-pad)))))
+      (ui-text-in tx row-y (- (+ row-x row-w) tx (* 0.5 (ui-pad))) list-rh
+                  label ink (ui-font font-text) align-left))
+    toggled))
+
+;;; ---------------------------------------------------------------- nav
+;;; A nav list: pages to go to, one a row, each with a glyph, one of them
+;;; the page shown.
+
+;; Draws n rows of names, with glyphs where `glyphs` is not none, from
+;; (x, y) in width w: returns the row chosen now.
+(func (ui-nav [id i32] [x f32] [y f32] [w f32] [items (@ (@ str))]
+              [glyphs (@? i32)] [n i32] [current i32]) -> i32
+  (focusable! id wants-arrows)
+  (let ([rh (nearest (* 1.15 (ui-row-h)))]
+        [s (ui-group-state id x y w (* (f32 n) rh))]
+        [gs (ui-glyph-size)]
+        [p (* 0.7 (ui-pad))]
+        [now current])
+    (when (bit-and s ui-focused)
+      (set! now (max 0 (min (choice-step now) (- n 1)))))
+    (for (k 0 n)
+      (let ([ry (+ y (* (f32 k) rh))]
+            [rs (ui-interact (ui-id id (+ k 1)) x ry w rh)]
+            [flags (bit-or (bit-and rs (bit-or ui-hover ui-pressed ui-off))
+                           (if (= k now) ui-chosen 0))]
+            [ink (ui-ink-for flags)]
+            [tx (+ x p)])
+        (when (bit-and rs ui-went-down)
+          (set! now k)
+          (ui-focus! id))
+        (ui-part part-row x ry w rh flags 0.0)
+        (when (and (= k now) (bit-and s ui-focused))
+          (ui-part part-ring x ry w rh flags 0.0))
+        (when-some (gl glyphs)
+          (glyph (^ (+ gl k)) tx (+ ry (* 0.5 (- rh gs))) gs
+                 (if (= k now) (theme.accent ui-theme)
+                     (theme.ink-dim ui-theme)))
+          (set! tx (+ tx gs p)))
+        (ui-text-in tx ry (- (+ x w) tx p) rh (^ (+ items k)) ink
+                    (ui-font (if (= k now) font-strong font-text))
+                    align-left)))
+    now))
+
+;; Up and Down for a list of choices that has the keys.
+(func (choice-step [now i32]) -> i32
+  (each-key (i key mods)
+    (case key
+      [(key-down) (inc! now) (key-take! i)]
+      [(key-up) (dec! now) (key-take! i)]))
+  now)
+
+;;; ---------------------------------------------------------------- boxed rows
+;;; Settings as rows in a box: each a title, a note under it maybe, and
+;;; a control at its right. (ui-rows-begin x y w n) draws the box of n
+;;; rows; then each row is drawn by number.
+
+(var rows-x f32 0.0)
+(var rows-y f32 0.0)
+(var rows-w f32 0.0)
+
+(func (ui-rows-row-h) -> f32
+  (nearest (* 1.6 (ui-row-h))))
+
+(func (ui-rows-h [n i32]) -> f32
+  (* (f32 n) (ui-rows-row-h)))
+
+(func (ui-rows-begin [x f32] [y f32] [w f32] [n i32])
+  (set! rows-x x)
+  (set! rows-y y)
+  (set! rows-w w)
+  (ui-card x y w (ui-rows-h n))
+  (for (k 1 n)
+    (ui-separator (+ x (ui-pad)) (+ y (* (f32 k) (ui-rows-row-h)))
+                  (- w (ui-pad)))))
+
+;; Draws row k's title, and its note under it where there is one: returns
+;; the box at the row's right for its control, as wide as `cw`.
+(func (ui-row-title [k i32] [title (@ str)] [note (@? str)] [cw f32])
+  -> (f32 f32 f32 f32)
+  (let ([rh (ui-rows-row-h)]
+        [ry (+ rows-y (* (f32 k) rh))]
+        [p (ui-pad)]
+        [tw (- rows-w p p cw p)]
+        [tf (ui-font font-text)]
+        [nf (ui-font font-small)])
+    (if-some (s note)
+      (then
+        (let ([th (+ (font-height tf) (font-height nf) 2.0)]
+              [ty (nearest (+ ry (* 0.5 (- rh th))))])
+          (ui-text-in (+ rows-x p) ty tw (font-height tf) title
+                      (label-paint label-plain) tf align-left)
+          (ui-text-in (+ rows-x p) (+ ty (font-height tf) 2.0) tw
+                      (font-height nf) s (label-paint label-dim) nf
+                      align-left)))
+      (else (ui-text-in (+ rows-x p) ry tw rh title (label-paint label-plain)
+                        tf align-left)))
+    (values (- (+ rows-x rows-w) p cw) (+ ry (* 0.5 (- rh (ui-control-h))))
+            cw (ui-control-h))))
+
+;; A row with a switch: a press anywhere on it turns it.
+(func (ui-switch-row [id i32] [k i32] [title (@ str)] [note (@? str)]
+                     [on i32]) -> i32
+  (focusable! id wants-press)
+  (let ([rh (ui-rows-row-h)]
+        [ry (+ rows-y (* (f32 k) rh))]
+        [s (ui-interact id rows-x ry rows-w rh)]
+        [now (if (toggled-row? s) (not on) on)]
+        [sh (nearest (* 0.62 (ui-control-h)))]
+        [sw (nearest (* 1.75 sh))]
+        [(cx cy cw ch) (ui-row-title k title note sw)]
+        [sy (nearest (+ ry (* 0.5 (- rh sh))))]
+        [at (ease (ui-id id 1) (f32 now) 6.0)])
+    (ui-part part-switch cx sy sw sh (bit-and s ui-states) at)
+    (when (bit-and s ui-focused)
+      (ui-part part-ring cx sy sw sh (bit-or (bit-and s ui-states) ui-round)
+               0.0))
+    now))
+
+;; Whether a row that is pressed as a whole was: let go over, or Space or
+;; Return while it has the keys.
+(func (toggled-row? [s i32]) -> i32
+  (or (bit-and s ui-clicked)
+      (and (bit-and s ui-focused)
+           (let ([yes 0])
+             (each-key (i key mods)
+               (when (one-of key key-space key-return)
+                 (key-take! i)
+                 (set! yes 1)))
+             yes))))
+
+;; A row with a check box at its right.
+(func (ui-check-row [id i32] [k i32] [title (@ str)] [note (@? str)]
+                    [checked i32]) -> i32
+  (focusable! id wants-press)
+  (let ([rh (ui-rows-row-h)]
+        [ry (+ rows-y (* (f32 k) rh))]
+        [s (ui-interact id rows-x ry rows-w rh)]
+        [now (if (toggled-row? s) (= checked 0) checked)]
+        [b (nearest (* 0.6 (ui-control-h)))]
+        [(cx cy cw ch) (ui-row-title k title note b)]
+        [by (nearest (+ ry (* 0.5 (- rh b))))])
+    (ui-part part-check cx by b b (bit-and s ui-states) (f32 now))
+    (when (bit-and s ui-focused)
+      (ui-part part-ring cx by b b (bit-and s ui-states) 0.0))
+    now))
+
+;; A row with a field of one line at its right, half the row wide.
+(func (ui-entry-row [id i32] [k i32] [title (@ str)] [t (@ (vec u8))]
+                    [placeholder (@? str)]) -> i32
+  (let ([(cx cy cw ch) (ui-row-title k title none (nearest (* 0.5 rows-w)))])
+    (ui-text-field id cx cy cw ch t placeholder)))
+
+;; A row with a button at its right.
+(func (ui-button-row [id i32] [k i32] [title (@ str)] [note (@? str)]
+                     [label (@ str)] [kind i32]) -> i32
+  (let ([(cx cy cw ch) (ui-row-title k title note (ui-button-w label kind))])
+    (ui-button id cx cy cw ch label kind)))
+
+;; A row with a dropdown at its right.
+(func (ui-choice-row [id i32] [k i32] [title (@ str)] [note (@? str)]
+                     [items (@ (@ str))] [n i32] [current i32]) -> i32
+  (let ([w (+ (widest items n (ui-font font-text)) (* 2.0 (ui-pad))
+             (ui-glyph-size) 4.0)]
+        [(cx cy cw ch) (ui-row-title k title note w)])
+    (ui-dropdown id cx cy cw ch items n current)))
+
+;; A row that shows a value at its right.
+(func (ui-value-row [k i32] [title (@ str)] [note (@? str)] [value (@ str)])
+  (let ([w (text-width value (ui-font font-text))]
+        [(cx cy cw ch) (ui-row-title k title note w)])
+    (ui-text-in cx cy cw ch value (label-paint label-dim) (ui-font font-text)
+                align-right)))
+
+;;; ---------------------------------------------------------------- forms
+;;; A form: labels in a column at the left, each before its field.
+
+(var form-x f32 0.0)
+(var form-y f32 0.0)
+(var form-w f32 0.0)
+(var form-label-w f32 0.0)
+
+(func (ui-form-begin [x f32] [y f32] [w f32] [label-w f32])
+  (set! form-x x)
+  (set! form-y y)
+  (set! form-w w)
+  (set! form-label-w label-w))
+
+;; Draws a label, and returns the box of its field, h high, beside it.
+(func (ui-form-row [label (@ str)] [h f32]) -> (f32 f32 f32 f32)
+  (let ([y form-y]
+        [g (ui-gap)])
+    (ui-label form-x y (- form-label-w g) (min h (ui-control-h)) label
+              (bit-or label-dim label-right))
+    (set! form-y (+ form-y h g))
+    (values (+ form-x form-label-w) y (- form-w form-label-w) h)))
+
+;; Where the next row of the form goes.
+(func (ui-form-y) -> f32 form-y)
+
+;;; ---------------------------------------------------------------- splits
+
+;; A line between two panes that is dragged: side by side where `side`
+;; is, the line upright at x + at, and else one over the other, at
+;; y + at. Returns where it is now, between lo and hi.
+(func (ui-split [id i32] [x f32] [y f32] [w f32] [h f32] [at f32] [lo f32]
+                [hi f32] [side i32]) -> f32
+  (let ([grip 8.0]
+        [s (if side
+               (ui-interact id (- (+ x at) (* 0.5 grip)) y grip h)
+               (ui-interact id x (- (+ y at) (* 0.5 grip)) w grip))]
+        [at (if (bit-and s ui-held)
+                (if side (- pointer-x x) (- pointer-y y))
+                at)]
+        [at (nearest (clamp at lo hi))]
+        [lit (bit-and s (bit-or ui-hover ui-pressed))]
+        [lw (if lit (* 3.0 (ui-line)) (ui-line))]
+        [p (if lit (theme.accent ui-theme) (theme.edge ui-theme))])
+    (if side
+        (fill-box (- (+ x at) (* 0.5 lw)) y lw h p)
+        (fill-box x (- (+ y at) (* 0.5 lw)) w lw p))
+    at))
+
+;;; ---------------------------------------------------------------- flows
+;;; A flow puts things side by side, from left to right, and goes on to
+;;; a new line where one doesn't fit: ui-flow-place says where each goes.
+;;; Flows may be in flows: a card's buttons, in a page of cards. A
+;;; toolbar is a flow of quiet buttons on a bar.
+
+(layout flowing [x0 f32] [y0 f32] [x f32] [y f32] [w f32] [line f32]
+  [gap f32])
+(const flows-most 4)
+(buffer flows flowing flows-most)
+(var flow-depth i32 0)
+
+;; The flow begun last.
+(func inline (flow) -> (@ flowing)
+  (+ flows (max 0 (min (- flow-depth 1) (- flows-most 1)))))
+
+(func (ui-flow-begin [x f32] [y f32] [w f32] [gap f32])
+  (inc! flow-depth)
+  (let ([f (flow)])
+    (set! (flowing.x0 f) x)
+    (set! (flowing.y0 f) y)
+    (set! (flowing.x f) x)
+    (set! (flowing.y f) y)
+    (set! (flowing.w f) w)
+    (set! (flowing.line f) 0.0)
+    (set! (flowing.gap f) gap)))
+
+;; Where a thing w by h goes.
+(func (ui-flow-place [w f32] [h f32]) -> (f32 f32)
+  (let ([f (flow)])
+    (when (and (> (+ (flowing.x f) w) (+ (flowing.x0 f) (flowing.w f)))
+               (> (flowing.x f) (flowing.x0 f)))
+      (ui-flow-break))
+    (let ([x (flowing.x f)])
+      (set! (flowing.x f) (+ x w (flowing.gap f)))
+      (set! (flowing.line f) (max (flowing.line f) h))
+      (values x (flowing.y f)))))
+
+;; Goes on to a new line.
+(func (ui-flow-break)
+  (let ([f (flow)])
+    (set! (flowing.x f) (flowing.x0 f))
+    (set! (flowing.y f) (+ (flowing.y f) (flowing.line f) (flowing.gap f)))
+    (set! (flowing.line f) 0.0)))
+
+;; Ends the flow, and returns how high it was.
+(func (ui-flow-end) -> f32
+  (let ([f (flow)]
+        [h (- (+ (flowing.y f) (flowing.line f)) (flowing.y0 f))])
+    (set! flow-depth (max 0 (- flow-depth 1)))
+    h))
+
+;; A button of the flow, of a label or a glyph or both.
+(func (ui-flow-button [id i32] [label (@? str)] [kind i32]) -> i32
+  (let ([w (ui-button-w label kind)]
+        [h (ui-control-h)]
+        [(x y) (ui-flow-place w h)])
+    (ui-button id x y w h label kind)))
+
+;; A quiet one, for a toolbar.
+(func (ui-tool [id i32] [label (@? str)] [kind i32]) -> i32
+  (ui-flow-button id label (bit-or ui-quiet kind)))
+
+;; A short upright line between tools.
+(func (ui-tool-separator)
+  (let ([h (ui-control-h)]
+        [(x y) (ui-flow-place (ui-line) h)])
+    (fill-box x (+ y (* 0.2 h)) (ui-line) (* 0.6 h) (theme.edge ui-theme))))
+
+;; A bar across the box's top, w wide, with a flow of tools on it.
+(func (ui-toolbar-begin [x f32] [y f32] [w f32])
+  (let ([p (nearest (* 0.3 (ui-pad)))])
+    (ui-part part-header x y w (+ (ui-control-h) p p) 0 0.0)
+    (ui-flow-begin (+ x p) (+ y p) (- w p p) (nearest (* 0.3 (ui-gap))))))
+
+;; Ends the toolbar, and returns how high it is.
+(func (ui-toolbar-end) -> f32
+  (drop (ui-flow-end))
+  (+ (ui-control-h) (* 2.0 (nearest (* 0.3 (ui-pad))))))

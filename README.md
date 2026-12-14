@@ -435,6 +435,14 @@ is recorded. It draws each sound as well, and it is a test to make by
 ear: a check at a time says what to do, what is then to be heard, and
 what to be seen. See [Sound](#sound).
 
+`?app=widgets` is the widget kit (`ggg/ui/`, `UI.md`): every widget
+it has, page by page, in any of its four themes, Dusk, Paper, Glass
+and Line, which T or the dropdown at the top changes as it runs, with
+an accent and a text size over any of them, and a switch that
+disables the page. It is a test to make by hand, as Beeps is: a check
+at a time, in the band at the foot, says what to do and what should
+then be seen.
+
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
@@ -683,6 +691,9 @@ leave room between them.
   take, and the host hands that over when one is asked for. `program`
   (`ggg/program.schwa`): the same for a program with no screen, a
   `main` and its arguments.
+- **60**: the widget kit, `ggg/ui/` (`UI.md`): its core
+  (`(ggg ui kit)`), its themes, controls, text that is typed, lists
+  and tables, dates and charts, each a library of its own.
 - **100 and up**: kits, the libraries for apps to build on.
 - **none**: the top files of modules: apps, games and tests.
 

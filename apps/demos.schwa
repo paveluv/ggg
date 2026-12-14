@@ -40,6 +40,10 @@
   "Sounds made of numbers, with nothing recorded, and checks to make"
   "sound, worked out as it is heard"
 
+  "widgets" "Widgets"
+  "Every widget of the kit, in four themes, and checks to make"
+  "ggg/ui, themes that change as it runs"
+
   "console" "Console"
   "Schwa typed a statement at a time, built and run as you go"
   "the compiler, a session")

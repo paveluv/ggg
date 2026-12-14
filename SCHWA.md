@@ -21,6 +21,8 @@ drawn as many as a buffer says, shadows, and input by keys and mouse.
 in `games/tailwind/`: rows of things in buffers, keys held and let go,
 drawing by `gfx`, sound, and kinds of things as rows of a table, each
 with a function's value for how it looks (`kinds.schwa`).
+`UI.md` is the widget kit's guide (`ggg/ui/`, section 12), and
+`apps/widgets.schwa` an app made of it.
 
 ## 1. What it is
 
@@ -1432,3 +1434,40 @@ out. What it took, and what that says to whoever writes a shader:
   a GPU's refusal is in the browser's log. Its SPIR-V is read with
   `spirv-dis`, and asked of with `spirv-val` (`tests/spirv.mjs` takes
   a module's section apart).
+
+## 12. Widgets
+
+The kit (`ggg/ui/`, guided by `UI.md`) is immediate: a widget is a
+call, made where the app draws, that draws it and returns what the
+person did. The app keeps its own values, and the kit only what lasts
+between frames, by the id the app gives each widget.
+
+```scheme
+(impl (app-key [key i32] [mods i32])
+  (unless (ui-key key mods) ...))       ; and so the pointer, wheel, paste
+(impl (app-draw [w f32] [h f32])
+  (ui-begin w h)
+  (when (ui-button id-ok x y 90.0 (ui-control-h) "OK" ui-primary) ...)
+  (set! volume (ui-slider id-volume x y2 200.0 (ui-control-h) volume
+                          0.0 100.0))
+  (ui-end))                             ; popups and tips over all
+(theme-use! (function maker paper))     ; any time: the next frame shows it
+```
+
+- **Ids** are `consts`, one a widget; `(ui-id id k)` for a list's rows.
+- **Sizes are the theme's** (`ui-control-h`, `ui-row-h`, `ui-gap`,
+  `ui-pad`), and change with it and with the text size: read them each
+  frame, never keep them.
+- **A field's text is a text** of `ggg/text` that the app made and
+  keeps: `string-of` lasts a frame.
+- **Data of records is refused**, so a table's columns are given as
+  data side by side: titles, widths and flags, each its own `data`.
+- **A widget of your own** is `focusable!`, `ui-interact` (state and
+  what happened, as flags), `each-key`, `memo-of` (a record of its own
+  between frames), and `ui-part` to draw it by the theme.
+- **A theme is a maker**, a function that writes the record `theme`:
+  colors, fonts, sizes and a part for each kind of thing drawn.
+  `(part! t part-button f)` puts one of your own over another
+  theme's.
+- `(alpha p a)` leaves a gradient or a shaded paint as it is: fade its
+  colors before it is made.

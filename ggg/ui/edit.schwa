@@ -1,0 +1,742 @@
+;;; ggg/ui/edit.schwa — text that is typed: a field of one line, an area
+;;; of many, chips (words in pills), a field that makes chips, and a
+;;; field with suggestions under it. The text is the app's: a text of
+;;; ggg/text (a vector of bytes, UTF-8), which a widget edits in place.
+;;;
+;;; A press puts the caret, a drag chooses, a double click chooses a
+;;; word. The arrows move the caret, by words with Control or Alt, and
+;;; choose with Shift; Home and End go to the line's ends; Control+A
+;;; chooses all. What is chosen is offered to the host for a copy as it
+;;; is chosen, Control+X cuts it, and a paste comes to the field that
+;;; has the keys.
+;;;
+;;;   (let ([did (ui-text-field name-id x y w h name "Your name")])
+;;;     (when (bit-and did edit-entered) (greet!)))
+
+(library (ggg ui edit)
+  (layer 60)
+  (import (ggg heap) (ggg base) (ggg math) (ggg vec) (ggg gfx) (ggg shell)
+          (ggg ui kit) (ggg ui controls))
+  (export ui-text-field ui-text-area ui-chips ui-chips-h ui-chip-input
+          ui-chip-input-h ui-suggest edit-changed edit-entered text-is!
+          ui-chip-h))
+
+;; What a field returns: bits, 0 where nothing happened.
+(const edit-changed 1)                  ; its text changed
+(const edit-entered 2)                  ; Return was pressed in it
+
+;;; ---------------------------------------------------------------- bytes
+
+(func inline (bytes-of [t (@ (vec u8))]) -> (@ u8)
+  ((@ u8) (i32 (vec.data t))))
+
+(func inline (byte-at [t (@ (vec u8))] [i i32]) -> i32
+  (^ (+ (bytes-of t) i)))
+
+;; Whether a byte is one of a character's after its first.
+(func inline (more? [b i32]) -> i32
+  (= (bit-and b #xc0) #x80))
+
+;; Where the character before i begins, and where the one at i ends.
+(func (char-before [t (@ (vec u8))] [i i32]) -> i32
+  (let ([j (max 0 (- i 1))])
+    (while (and (> j 0) (more? (byte-at t j)))
+      (dec! j))
+    j))
+
+(func (char-after [t (@ (vec u8))] [i i32]) -> i32
+  (let ([n (vec-count t)]
+        [j (min n (+ i 1))])
+    (while (and (< j n) (more? (byte-at t j)))
+      (inc! j))
+    j))
+
+;; Whether a byte is of a word: a letter, a digit, _, or any byte of a
+;; character past ASCII.
+(func (word-byte? [b i32]) -> i32
+  (or (and (>= b #\0) (<= b #\9)) (and (>= b #\a) (<= b #\z))
+      (and (>= b #\A) (<= b #\Z)) (= b #\_) (>= b 128)))
+
+(func (word-before [t (@ (vec u8))] [i i32]) -> i32
+  (let ([j i])
+    (while (and (> j 0) (not (word-byte? (byte-at t (- j 1)))))
+      (dec! j))
+    (while (and (> j 0) (word-byte? (byte-at t (- j 1))))
+      (dec! j))
+    j))
+
+(func (word-after [t (@ (vec u8))] [i i32]) -> i32
+  (let ([n (vec-count t)]
+        [j i])
+    (while (and (< j n) (not (word-byte? (byte-at t j))))
+      (inc! j))
+    (while (and (< j n) (word-byte? (byte-at t j)))
+      (inc! j))
+    j))
+
+;; Where the line that i is on begins, and where it ends: at its
+;; newline, or the text's end.
+(func (line-start [t (@ (vec u8))] [i i32]) -> i32
+  (let ([j i])
+    (while (and (> j 0) (!= (byte-at t (- j 1)) 10))
+      (dec! j))
+    j))
+
+(func (line-end [t (@ (vec u8))] [i i32]) -> i32
+  (let ([n (vec-count t)]
+        [j i])
+    (while (and (< j n) (!= (byte-at t j) 10))
+      (inc! j))
+    j))
+
+;; How many newlines there are before i.
+(func (lines-before [t (@ (vec u8))] [i i32]) -> i32
+  (let ([k 0])
+    (for (j 0 i)
+      (when (= (byte-at t j) 10)
+        (inc! k)))
+    k))
+
+;; Puts the n bytes at `from` into the text at i.
+(func (insert! [t (@ (vec u8))] [at i32] [from (@ u8)] [n i32])
+  (vec-reserve! t n)
+  (let ([b (bytes-of t)])
+    (memory.copy (+ b at n) (+ b at) (- (vec-count t) at))
+    (memory.copy (+ b at) from n)
+    (vec-added! t n)))
+
+;; Takes the bytes from a up to b out of the text.
+(func (delete! [t (@ (vec u8))] [a i32] [b i32])
+  (when (< a b)
+    (let ([s (bytes-of t)]
+          [n (vec-count t)])
+      (memory.copy (+ s a) (+ s b) (- n b))
+      (vec-shorten! t (- n (- b a))))))
+
+;; Makes a text a string's bytes: for an app that sets a field.
+(func (text-is! [t (@ (vec u8))] [s (@ str)])
+  (vec-clear! t)
+  (let ([(bytes n) (str-span s)])
+    (vec-append! t bytes n)))
+
+;; A character's code as UTF-8, at `out`; returns how many bytes.
+(func (utf8! [c i32] [out (@ u8)]) -> i32
+  (cond
+    [(< c #x80) (set! (^ out) c) 1]
+    [(< c #x800)
+     (set! (^ out) (bit-or #xc0 (shr-u c 6)))
+     (set! (^ (+ out 1)) (bit-or #x80 (bit-and c 63)))
+     2]
+    [(< c #x10000)
+     (set! (^ out) (bit-or #xe0 (shr-u c 12)))
+     (set! (^ (+ out 1)) (bit-or #x80 (bit-and (shr-u c 6) 63)))
+     (set! (^ (+ out 2)) (bit-or #x80 (bit-and c 63)))
+     3]
+    [else
+     (set! (^ out) (bit-or #xf0 (shr-u c 18)))
+     (set! (^ (+ out 1)) (bit-or #x80 (bit-and (shr-u c 12) 63)))
+     (set! (^ (+ out 2)) (bit-or #x80 (bit-and (shr-u c 6) 63)))
+     (set! (^ (+ out 3)) (bit-or #x80 (bit-and c 63)))
+     4]))
+
+(buffer one-char u8 4)
+
+;; A string of the n bytes at `from`, for the frame.
+(func (string-of-bytes [from (@ u8)] [n i32]) -> (@ str)
+  (sb-begin)
+  (for (i 0 n)
+    (sb-byte (^ (+ from i))))
+  (sb-end))
+
+;;; ---------------------------------------------------------------- editing
+;;; What a field remembers: its caret and the other end of what is
+;;; chosen (the same where nothing is), how far it is scrolled, the
+;;; column that Up and Down keep, when it was last typed in, and what
+;;; was last offered for a copy.
+
+(layout editing
+  [caret i32] [anchor i32]
+  [scroll-x f32] [scroll-y f32]
+  [want-x f32]
+  [typed-at f64]
+  [offered-a i32] [offered-b i32])
+
+;; How far into its line, from `from`, place i is, in font f.
+(func inline (x-of [t (@ (vec u8))] [from i32] [i i32] [f (@ font)]) -> f32
+  (chars-width (+ (bytes-of t) from) (- i from) f))
+
+;; The place in the line from `from` to `to` that is nearest x.
+(func (index-at [t (@ (vec u8))] [from i32] [to i32] [x f32] [f (@ font)])
+  -> i32
+  (let ([at 0.0]
+        [i from])
+    (while (< i to)
+      (let ([j (char-after t i)]
+            [cw (chars-width (+ (bytes-of t) i) (- j i) f)])
+        (when (> (+ at (* 0.5 cw)) x)
+          (return i))
+        (inc! at cw)
+        (set! i j)))
+    to))
+
+;; The place nearest (px, py), in a text drawn from (left, top) with
+;; lines lh apart.
+(func (place-at [t (@ (vec u8))] [px f32] [py f32] [left f32] [top f32]
+                [lh f32] [f (@ font)]) -> i32
+  (let ([from 0]
+        [line (i32 (floor (/ (- py top) lh)))])
+    (while (and (> line 0) (< (line-end t from) (vec-count t)))
+      (set! from (+ (line-end t from) 1))
+      (dec! line))
+    (index-at t from (line-end t from) (- px left) f)))
+
+;; Puts the caret at i, and the other end there too but where Shift
+;; chooses.
+(func (caret! [e (@ editing)] [i i32] [choosing i32])
+  (set! (editing.caret e) i)
+  (unless choosing
+    (set! (editing.anchor e) i)))
+
+(func inline (chosen-from [e (@ editing)]) -> i32
+  (min (editing.caret e) (editing.anchor e)))
+
+(func inline (chosen-to [e (@ editing)]) -> i32
+  (max (editing.caret e) (editing.anchor e)))
+
+;; Takes out what is chosen; returns whether anything was.
+(func (cut-chosen! [t (@ (vec u8))] [e (@ editing)]) -> i32
+  (let ([a (chosen-from e)]
+        [b (chosen-to e)])
+    (delete! t a b)
+    (caret! e a 0)
+    (< a b)))
+
+;; Puts bytes in place of what is chosen; a field of one line takes a
+;; newline or a tab as a space.
+(func (type! [t (@ (vec u8))] [e (@ editing)] [from (@ u8)] [n i32]
+             [multi i32])
+  (drop (cut-chosen! t e))
+  (let ([at (editing.caret e)])
+    (insert! t at from n)
+    (unless multi
+      (for (i at (+ at n))
+        (when (< (byte-at t i) 32)
+          (set! (^ (+ (bytes-of t) i)) 32))))
+    (caret! e (+ at n) 0)))
+
+;; Moves the caret `by` lines up or down, keeping its column.
+(func (caret-lines! [t (@ (vec u8))] [e (@ editing)] [by i32] [choosing i32]
+                    [f (@ font)])
+  (let ([c (editing.caret e)]
+        [from (line-start t c)]
+        [want (if (> (editing.want-x e) 0.0)
+                  (editing.want-x e)
+                  (+ 0.01 (x-of t from c f)))]
+        [to from])
+    (for (k 0 (abs by))
+      (if (< by 0)
+          (when (> to 0)
+            (set! to (line-start t (- to 1))))
+          (let ([end (line-end t to)])
+            (when (< end (vec-count t))
+              (set! to (+ end 1))))))
+    (caret! e (index-at t to (line-end t to) want f) choosing)
+    (set! (editing.want-x e) want)))
+
+;; Does what the frame's keys ask of a text that has them, and returns
+;; what changed. While suggestions are open under a field, Up, Down and
+;; Return are theirs.
+(func (edit-keys [id i32] [t (@ (vec u8))] [e (@ editing)] [multi i32]
+                 [f (@ font)] [rows i32]) -> i32
+  (let ([result 0]
+        [listing (popup-of? id)])
+    (each-key (i key mods)
+      (let ([shift (bit-and mods mod-shift)]
+            [words (bit-and mods (bit-or mod-ctrl mod-alt))]
+            [cmd (command? mods)]
+            [c (editing.caret e)]
+            [took 1]
+            [keep-x 0])
+        (cond
+          [(and cmd (= key #\a))
+           (set! (editing.anchor e) 0)
+           (set! (editing.caret e) (vec-count t))]
+          [(and cmd (= key #\x))
+           (when (cut-chosen! t e)
+             (set! result (bit-or result edit-changed)))]
+          [(and cmd (one-of key #\c #\v))]
+          [(and cmd (>= key 32)) (set! took 0)]
+          [(= key key-left)
+           (if (and (not shift) (!= c (editing.anchor e)))
+               (caret! e (chosen-from e) 0)
+               (caret! e (if words (word-before t c) (char-before t c))
+                       shift))]
+          [(= key key-right)
+           (if (and (not shift) (!= c (editing.anchor e)))
+               (caret! e (chosen-to e) 0)
+               (caret! e (if words (word-after t c) (char-after t c))
+                       shift))]
+          [(= key key-home)
+           (caret! e (if (and multi cmd) 0 (line-start t c)) shift)]
+          [(= key key-end)
+           (caret! e (if (and multi cmd) (vec-count t) (line-end t c))
+                   shift)]
+          [(and multi (one-of key key-up key-down))
+           (caret-lines! t e (if (= key key-up) -1 1) shift f)
+           (set! keep-x 1)]
+          [(and multi (one-of key key-page-up key-page-down))
+           (caret-lines! t e (if (= key key-page-up) (- 1 rows) (- rows 1))
+                         shift f)
+           (set! keep-x 1)]
+          [(= key key-backspace)
+           (unless (cut-chosen! t e)
+             (let ([a (if words (word-before t c) (char-before t c))])
+               (delete! t a c)
+               (caret! e a 0)))
+           (set! result (bit-or result edit-changed))]
+          [(= key key-delete)
+           (unless (cut-chosen! t e)
+             (delete! t c (if words (word-after t c) (char-after t c))))
+           (set! result (bit-or result edit-changed))]
+          [(and (= key key-return) (not (and listing (>= popup-hot 0))))
+           (if multi
+               (then (set! (^ one-char) 10)
+                     (type! t e one-char 1 1)
+                     (set! result (bit-or result edit-changed)))
+               (set! result (bit-or result edit-entered)))]
+          [(>= key 32)
+           (type! t e one-char (utf8! key one-char) multi)
+           (set! result (bit-or result edit-changed))]
+          [else (set! took 0)])
+        (when took
+          (key-take! i)
+          (set! (editing.typed-at e) ui-now)
+          (unless keep-x
+            (set! (editing.want-x e) 0.0)))))
+    (when-some (p (pasted-text))
+      (type! t e (bytes-of p) (vec-count p) multi)
+      (paste-taken!)
+      (set! (editing.typed-at e) ui-now)
+      (set! result (bit-or result edit-changed)))
+    result))
+
+;; Offers what is chosen for a copy, whenever it changes.
+(func (offer! [t (@ (vec u8))] [e (@ editing)])
+  (let ([a (chosen-from e)]
+        [b (chosen-to e)])
+    (when (and (< a b)
+               (or (!= a (editing.offered-a e)) (!= b (editing.offered-b e))))
+      (offer-copy (string-of-bytes (+ (bytes-of t) a) (- b a))))
+    (set! (editing.offered-a e) a)
+    (set! (editing.offered-b e) b)))
+
+;; Chooses the word that i is in, or the character at i between words.
+(func (choose-word! [t (@ (vec u8))] [e (@ editing)] [i i32])
+  (let ([n (vec-count t)]
+        [a i]
+        [b i])
+    (while (and (> a 0) (word-byte? (byte-at t (- a 1))))
+      (dec! a))
+    (while (and (< b n) (word-byte? (byte-at t b)))
+      (inc! b))
+    (when (= a b)
+      (set! b (char-after t i)))
+    (set! (editing.anchor e) a)
+    (set! (editing.caret e) b)))
+
+;; Draws the lines of a text from (ox, oy), those that show between y0
+;; and y1, with what is chosen under them, and the caret.
+(func (draw-lines [t (@ (vec u8))] [e (@ editing)] [ox f32] [oy f32]
+                  [y0 f32] [y1 f32] [lh f32] [f (@ font)] [ink paint]
+                  [focused i32])
+  (let ([a (chosen-from e)]
+        [b (chosen-to e)]
+        [c (editing.caret e)]
+        [n (vec-count t)]
+        [from 0]
+        [line 0]
+        [dy (nearest (* 0.5 (- lh (font-height f))))]
+        [since (f32 (- ui-now (editing.typed-at e)))]
+        [beat (- since (* 1060.0 (floor (/ since 1060.0))))]
+        [lit (and focused (or (< since 500.0) (< beat 600.0)))])
+    (block done
+      (forever
+        (let ([to (line-end t from)]
+              [ly (+ oy (* (f32 line) lh))])
+          (br_if done (>= ly y1))
+          (when (> (+ ly lh) y0)
+            (when (and focused (< a b) (<= a to) (> b from))
+              (let ([xa (+ ox (x-of t from (max a from) f))]
+                    [xb (+ ox (x-of t from (min b to) f)
+                           (if (> b to) (* 0.3 lh) 0.0))])
+                (fill-box xa ly (- xb xa) lh (theme.chosen ui-theme))))
+            (drop (draw-chars ox (+ ly dy) (+ (bytes-of t) from) (- to from)
+                              ink f))
+            (when (and lit (>= c from) (<= c to))
+              (fill-box (nearest (+ ox (x-of t from c f))) (+ ly 2.0) 1.5
+                        (- lh 4.0) (theme.accent ui-theme))))
+          (br_if done (>= to n))
+          (set! from (+ to 1))
+          (inc! line))))))
+
+;; A text's box: a field or an area, framed or bare. Returns what
+;; changed.
+(func (edit-box [id i32] [x f32] [y f32] [w f32] [h f32]
+                [t (@ (vec u8))] [placeholder (@? str)] [multi i32]
+                [framed i32]) -> i32
+  (focusable! id wants-typing)
+  (let ([s (ui-interact id x y w h)]
+        [e (memo-of id editing)]
+        [f (ui-font font-text)]
+        [lh (nearest (* (if multi 1.35 1.0) (font-height f)))]
+        [px (if framed (nearest (* 0.7 (ui-pad))) 0.0)]
+        [py (if framed (nearest (* 0.35 (ui-pad))) 0.0)]
+        [bar (if multi (theme.bar-w ui-theme) 0.0)]
+        [left (+ x px)]
+        [room (- w px px bar)]
+        [seen (- h py py)]
+        [top (if multi (+ y py) (nearest (+ y (* 0.5 (- h lh)))))]
+        [rows (max 1 (i32 (/ seen lh)))]
+        [n (vec-count t)]
+        [was (editing.caret e)]
+        [result 0])
+    ;; the app may have changed the text since
+    (set! (editing.caret e) (min n (editing.caret e)))
+    (set! (editing.anchor e) (min n (editing.anchor e)))
+    (when (bit-and s ui-went-down)
+      (ui-focus! id)
+      (set! s (bit-or s ui-focused))
+      (set! (editing.typed-at e) ui-now)
+      (let ([i (place-at t (+ down-x (editing.scroll-x e))
+                         (+ down-y (editing.scroll-y e)) left top lh f)])
+        (if (bit-and s ui-double)
+            (choose-word! t e i)
+            (caret! e i 0))))
+    (when (and (bit-and s ui-held) (not (bit-and s ui-went-down)))
+      (caret! e (place-at t (+ pointer-x (editing.scroll-x e))
+                          (+ pointer-y (editing.scroll-y e)) left top lh f)
+              1))
+    (when (bit-and s ui-focused)
+      (set! result (edit-keys id t e multi f rows))
+      (offer! t e))
+    ;; the caret is kept in view where it moved
+    (let ([c (editing.caret e)]
+          [from (line-start t c)]
+          [cx (x-of t from c f)]
+          [sx (editing.scroll-x e)])
+      (set! (editing.scroll-x e)
+            (max 0.0 (cond
+                       [(< cx sx) cx]
+                       [(> cx (- (+ sx room) 2.0)) (- (+ cx 2.0) room)]
+                       [else sx])))
+      (when (and multi (or result (!= c was)))
+        (let ([cy (* (f32 (lines-before t from)) lh)]
+              [sy (editing.scroll-y e)])
+          (set! (editing.scroll-y e)
+                (cond
+                  [(< cy sy) cy]
+                  [(> (+ cy lh) (+ sy seen)) (- (+ cy lh) seen)]
+                  [else sy])))))
+    (when multi
+      (when (ui-over? x y w h)
+        (ui-wheel-here! id))
+      (let ([(wx wy) (ui-wheel-take id)]
+            [total (+ (* (f32 (+ 1 (lines-before t (vec-count t)))) lh)
+                      (* 0.5 lh))])
+        (set! (editing.scroll-y e)
+              (ui-scrollbar (ui-id id 1) (- (+ x w) bar 2.0) (+ y 2.0) bar
+                            (- h 4.0) (+ (editing.scroll-y e) wy) total
+                            seen))))
+    (when (bit-and result edit-changed)
+      (set! (editing.offered-b e) -1))
+    ;; drawing
+    (let ([flags (bit-and s ui-states)]
+          [ink (if (ui-disabled?) (theme.ink-faint ui-theme)
+                   (theme.ink ui-theme))]
+          [focused (bit-and s ui-focused)])
+      (when framed
+        (ui-part part-field x y w h flags 0.0))
+      (with-ui-clip (left y room h)
+        (if (and (= (vec-count t) 0) (not focused))
+            (when-some (ph placeholder)
+              (ui-text left (nearest (+ top (* 0.5 (- lh (font-height f)))))
+                       ph (theme.ink-faint ui-theme) f))
+            (draw-lines t e (- left (editing.scroll-x e))
+                        (- top (editing.scroll-y e)) y (+ y h) lh f ink
+                        focused))))
+    result))
+
+;; A field of one line, editing text t: returns edit-changed where the
+;; text changed, and edit-entered where Return was pressed in it. The
+;; placeholder shows while it is empty and has not the keys.
+(func (ui-text-field [id i32] [x f32] [y f32] [w f32] [h f32]
+                     [t (@ (vec u8))] [placeholder (@? str)]) -> i32
+  (edit-box id x y w h t placeholder 0 1))
+
+;; An area of many lines, which scrolls: Return types a newline.
+(func (ui-text-area [id i32] [x f32] [y f32] [w f32] [h f32]
+                    [t (@ (vec u8))] [placeholder (@? str)]) -> i32
+  (edit-box id x y w h t placeholder 1 1))
+
+;;; ---------------------------------------------------------------- chips
+;;; A chip is a word in a pill: one to choose (a filter), or one with a
+;;; cross that takes it away (a tag).
+
+(func (ui-chip-h) -> f32
+  (nearest (* 0.78 (ui-control-h))))
+
+(func (chip-w [bytes (@ u8)] [n i32] [removable i32]) -> f32
+  (ceil (+ 1.0 (* 1.5 (ui-pad)) (chars-width bytes n (ui-font font-small))
+           (if removable (* 0.75 (ui-glyph-size)) 0.0))))
+
+;; Draws a chip of width w, and returns its state; where it is
+;; removable, ui-clicked is of its cross.
+(func (chip [id i32] [x f32] [y f32] [w f32] [bytes (@ u8)] [n i32]
+            [removable i32] [chosen i32]) -> i32
+  (unless removable
+    (focusable! id wants-press))
+  (let ([h (ui-chip-h)]
+        [f (ui-font font-small)]
+        [p (* 0.75 (ui-pad))]
+        [gs (* 0.75 (ui-glyph-size))]
+        [s (if removable (ui-group-state id x y w h) (ui-interact id x y w h))]
+        [flags (bit-or (bit-and s ui-states) (if chosen ui-chosen 0))])
+    (ui-part part-chip x y w h flags 0.0)
+    (ui-chars-in (+ x p) y (- w p p (if removable (- gs (* 0.3 p)) 0.0)) h
+                 bytes n (ui-ink-for flags) f align-left)
+    (if removable
+        (let ([gx (- (+ x w) gs (* 0.45 p))]
+              [gy (nearest (+ y (* 0.5 (- h gs))))]
+              [cs (ui-interact id gx gy gs gs)])
+          (glyph glyph-cross gx gy gs
+                 (if (bit-and cs ui-hover) (theme.danger ui-theme)
+                     (theme.ink-dim ui-theme)))
+          cs)
+        (else
+          (when (bit-and s ui-focused)
+            (each-key (i key mods)
+              (when (one-of key key-space key-return)
+                (key-take! i)
+                (set! s (bit-or s ui-clicked))))
+            (ui-part part-ring x y w h (bit-or flags ui-round) 0.0))
+          s))))
+
+;; Lays out, and draws where `draw` is, chips of n strings flowing in
+;; width w from (x, y): returns how high they are, and the one pressed
+;; (or whose cross was), or -1.
+(func (chips-flow [id i32] [x f32] [y f32] [w f32] [items (@ (@ str))]
+                  [n i32] [chosen i32] [removable i32] [draw i32])
+  -> (f32 i32)
+  (let ([h (ui-chip-h)]
+        [g (nearest (* 0.6 (ui-gap)))]
+        [cx x]
+        [cy y]
+        [pressed -1])
+    (for (k 0 n)
+      (let ([(bytes len) (str-span (^ (+ items k)))]
+            [cw (min w (chip-w bytes len removable))])
+        (when (and (> (+ cx cw) (+ x w)) (> cx x))
+          (set! cx x)
+          (inc! cy (+ h g)))
+        (when (and draw
+                   (bit-and (chip (ui-id id k) cx cy cw bytes len removable
+                                  (bit-and (shr-u chosen k) 1))
+                            ui-clicked))
+          (set! pressed k))
+        (inc! cx (+ cw g))))
+    (values (if (> n 0) (- (+ cy h) y) 0.0) pressed)))
+
+;; Draws chips of n strings, flowing in width w: those whose bits are
+;; set in `chosen` are drawn chosen. Returns the one pressed, or -1;
+;; where they are removable, the one whose cross was pressed.
+(func (ui-chips [id i32] [x f32] [y f32] [w f32] [items (@ (@ str))]
+                [n i32] [chosen i32] [removable i32]) -> i32
+  (let ([(h pressed) (chips-flow id x y w items n chosen removable 1)])
+    pressed))
+
+;; How high chips of n strings are in width w.
+(func (ui-chips-h [w f32] [items (@ (@ str))] [n i32] [removable i32])
+  -> f32
+  (let ([(h pressed) (chips-flow 0 0.0 0.0 w items n 0 removable 0)])
+    h))
+
+;;; ---------------------------------------------------------------- tags
+;;; Tags are kept in a text, one a line. Their field draws them as chips
+;;; with a place to type after them: Return or a comma makes what was
+;;; typed a tag, a chip's cross takes it away, and so does Backspace
+;;; where nothing is typed.
+
+(layout chip-entry [text (@? (vec u8))])
+
+;; Where the tag that is line k begins, and ends.
+(func (tag-span [tags (@ (vec u8))] [k i32]) -> (i32 i32)
+  (let ([from 0])
+    (for (j 0 k)
+      (set! from (min (vec-count tags) (+ (line-end tags from) 1))))
+    (values from (line-end tags from))))
+
+(func (tag-remove! [tags (@ (vec u8))] [k i32])
+  (let ([(a b) (tag-span tags k)])
+    (if (< b (vec-count tags))
+        (delete! tags a (+ b 1))
+        (delete! tags (max 0 (- a 1)) b))))
+
+;; Makes the n bytes at `from`, without spaces at their ends, a tag.
+(func (tag-add! [tags (@ (vec u8))] [from (@ u8)] [n i32])
+  (while (and (> n 0) (<= (^ from) 32))
+    (set! from (+ from 1))
+    (dec! n))
+  (while (and (> n 0) (<= (^ (+ from (- n 1))) 32))
+    (dec! n))
+  (when (> n 0)
+    (when (> (vec-count tags) 0)
+      (vec-push-byte! tags 10))
+    (vec-append! tags from n)))
+
+;; How far a field of tags keeps its chips from its edges.
+(func inline (tags-pad) -> f32
+  (nearest (* 0.5 (- (ui-control-h) (ui-chip-h)))))
+
+;; Lays out, and draws where `draw` is, the tags' chips in their field:
+;; returns where the place to type goes, and the tag whose cross was
+;; pressed, or -1.
+(func (tags-flow [id i32] [x f32] [y f32] [w f32] [tags (@ (vec u8))]
+                 [draw i32]) -> (f32 f32 i32)
+  (let ([ch (ui-chip-h)]
+        [pv (tags-pad)]
+        [g (nearest (* 0.5 (ui-gap)))]
+        [left (+ x pv)]
+        [right (- (+ x w) pv)]
+        [cx left]
+        [cy (+ y pv)]
+        [from 0]
+        [k 0]
+        [n (vec-count tags)]
+        [removed -1])
+    (while (< from n)
+      (let ([to (line-end tags from)]
+            [bytes (+ (bytes-of tags) from)]
+            [cw (min (- right left) (chip-w bytes (- to from) 1))])
+        (when (and (> (+ cx cw) right) (> cx left))
+          (set! cx left)
+          (inc! cy (+ ch g)))
+        (when (and draw
+                   (bit-and (chip (ui-id id (+ k 2)) cx cy cw bytes (- to from)
+                                  1 0)
+                            ui-clicked))
+          (set! removed k))
+        (inc! cx (+ cw g))
+        (set! from (+ to 1))
+        (inc! k)))
+    (when (> (+ cx (* 6.0 theme-text-px)) right)
+      (set! cx left)
+      (inc! cy (+ ch g)))
+    (values cx cy removed)))
+
+;; How high a field of tags is, in width w.
+(func (ui-chip-input-h [w f32] [tags (@ (vec u8))]) -> f32
+  (let ([(ex ey removed) (tags-flow 0 0.0 0.0 w tags 0)])
+    (+ ey (ui-chip-h) (tags-pad))))
+
+;; Draws a field of tags, the lines of text `tags`, in width w (and as
+;; high as ui-chip-input-h says): returns edit-changed where the tags
+;; changed.
+(func (ui-chip-input [id i32] [x f32] [y f32] [w f32] [tags (@ (vec u8))]
+                     [placeholder (@? str)]) -> i32
+  (let ([m (memo-of id chip-entry)]
+        [entry-id (ui-id id 1)]
+        [h (ui-chip-input-h w tags)]
+        [result 0])
+    (when (= (chip-entry.text m) none)
+      (set! (chip-entry.text m) (vec-of none u8)))
+    (let ([entry (sure (chip-entry.text m))]
+          [focused (= (ui-focus) entry-id)])
+      ;; Backspace where nothing is typed takes the last tag
+      (when (and focused (= (vec-count entry) 0) (> (vec-count tags) 0))
+        (each-key (i key mods)
+          (when (= key key-backspace)
+            (key-take! i)
+            (tag-remove! tags (lines-before tags (vec-count tags)))
+            (set! result edit-changed))))
+      (ui-part part-field x y w h
+               (bit-or (ui-group-state id x y w h) (if focused ui-focused 0))
+               0.0)
+      (let ([(ex ey removed) (tags-flow id x y w tags 1)]
+            [right (- (+ x w) (tags-pad))]
+            [did (edit-box entry-id ex ey (- right ex) (ui-chip-h) entry
+                           (if (> (vec-count tags) 0) none placeholder) 0 0)]
+            [comma -1])
+        (when (>= removed 0)
+          (tag-remove! tags removed)
+          (set! result edit-changed))
+        ;; Return, or a comma, makes a tag of what was typed
+        (for (i 0 (vec-count entry))
+          (when (and (< comma 0) (= (byte-at entry i) #\,))
+            (set! comma i)))
+        (when (or (>= comma 0) (bit-and did edit-entered))
+          (tag-add! tags (bytes-of entry)
+                    (if (>= comma 0) comma (vec-count entry)))
+          (delete! entry 0 (if (>= comma 0) (+ comma 1) (vec-count entry)))
+          (set! result edit-changed)))
+      ;; a press on the field but on no chip gives the keys to its entry
+      (when (bit-and (ui-interact id x y w h) ui-went-down)
+        (ui-focus! entry-id)))
+    result))
+
+;;; ---------------------------------------------------------------- suggestions
+;;; A field with a list under it of those of n strings that hold what is
+;;; typed, as it is typed: Up and Down go through the list, and Return
+;;; or a press takes one into the field.
+
+(const shown-most 8)
+(buffer shown (@ str) shown-most)
+
+;; A byte as a small letter, where it is a big one.
+(func inline (small [b i32]) -> i32
+  (if (and (>= b #\A) (<= b #\Z)) (+ b 32) b))
+
+;; Whether the n bytes at `what` are in string s, big letters and small
+;; alike.
+(func (holds? [s (@ str)] [what (@ u8)] [n i32]) -> i32
+  (let ([(bytes len) (str-span s)])
+    (for (at 0 (+ 1 (- len n)))
+      (let ([k 0])
+        (while (and (< k n) (= (small (^ (+ bytes at k)))
+                               (small (^ (+ what k)))))
+          (inc! k))
+        (when (= k n)
+          (return 1))))
+    0))
+
+;; Draws the field, editing text t, with suggestions from n strings:
+;; returns what ui-text-field does; where a suggestion was taken, the
+;; text is it, and both edit-changed and edit-entered are set.
+(func (ui-suggest [id i32] [x f32] [y f32] [w f32] [h f32]
+                  [t (@ (vec u8))] [placeholder (@? str)]
+                  [items (@ (@ str))] [n i32]) -> i32
+  (let ([taken (popup-item id)]
+        [result 0])
+    (when (and (>= taken 0) (< taken shown-most))
+      (text-is! t (^ (+ shown taken)))
+      (caret! (memo-of id editing) (vec-count t) 0)
+      (set! result (bit-or edit-changed edit-entered)))
+    (let ([did (edit-box id x y w h t placeholder 0 1)]
+          [count 0])
+      (set! result (bit-or result did))
+      (when (or (bit-and did edit-changed) (popup-of? id))
+        (when (> (vec-count t) 0)
+          (for (k 0 n)
+            (when (and (< count shown-most)
+                       (holds? (^ (+ items k)) (bytes-of t) (vec-count t)))
+              (set! (^ (+ shown count)) (^ (+ items k)))
+              (inc! count))))
+        (cond
+          [(or (= count 0) (!= (ui-focus) id) (bit-and result edit-entered))
+           (when (popup-of? id)
+             (popup-close! -1))]
+          [(popup-of? id) (popup-items! shown count)]
+          [else
+           (popup-open! id (function popup-draw list-popup) x y w h shown
+                        count -1)
+           (popup-loose!)])))
+    result))

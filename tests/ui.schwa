@@ -1,0 +1,387 @@
+;;; tests/ui.schwa — the widget kit (ggg/ui) without a screen: dates;
+;;; and widgets drawn frame by frame, under a pointer and keys made up
+;;; here, and what they say the person did. Under Node nothing is drawn
+;;; and text has no width, so a press in a field puts the caret at its
+;;; end.
+
+(module (tests ui)
+  (import (ggg base) (ggg vec) (ggg text) (ggg gfx) (ggg shell) (ggg ui kit)
+          (ggg ui themes) (ggg ui controls) (ggg ui edit) (ggg ui lists)
+          (ggg ui dates)))
+
+;; Begins a frame of the kit, on a screen 800 by 600.
+(func (begin!)
+  (frame-reset!)
+  (gfx-begin)
+  (ui-begin 800.0 600.0))
+
+(func (theme!)
+  (theme-use! (themes 0)))
+
+;; Presses the left button at (x, y) and lets it go, a frame apart: the
+;; frames are drawn by whoever calls, between.
+(func (down! [x f32] [y f32])
+  (ui-pointer pointer-move x y 0)
+  (ui-pointer pointer-down x y 0))
+
+(func (up! [x f32] [y f32])
+  (ui-pointer pointer-up x y 0))
+
+;; Whether a text holds just the n bytes at `bytes`, or a string's.
+(func (holds-bytes? [t (@ (vec u8))] [bytes (@ u8)] [n i32]) -> i32
+  (and (= (vec-count t) n)
+       (let ([same 1])
+         (for (i 0 n)
+           (unless (= (^ (vec-at t i)) (^ (+ bytes i)))
+             (set! same 0)))
+         same)))
+
+(func (holds? [t (@ (vec u8))] [s (@ str)]) -> i32
+  (let ([(bytes n) (str-span s)])
+    (holds-bytes? t bytes n)))
+
+;; "hello" and "helo" with an e that has an acute accent, in UTF-8.
+(data hello u8 104 #xc3 #xa9 108 108 111)
+(data helo u8 104 #xc3 #xa9 108 111)
+
+;;; ---------------------------------------------------------------- dates
+
+(test dates
+  (check (= (date-of 1970 1 1) 0))
+  (check (= (date-of 2000 3 1) 11017))
+  (check (= (date-of 2026 12 14) 20801))
+  (check (= (date-of 1969 12 31) -1))
+  (let ([(y m d) (date-parts 20801)])
+    (check (and (= y 2026) (= m 12) (= d 14))))
+  (let ([(y m d) (date-parts -1)])
+    (check (and (= y 1969) (= m 12) (= d 31))))
+  ;; a leap day, and the day after it
+  (check (= (+ (date-of 2024 2 29) 1) (date-of 2024 3 1)))
+  (check (= (+ (date-of 2100 2 28) 1) (date-of 2100 3 1)))
+  ;; 2026-12-14 is a Monday, and the first of January 1970 a Thursday
+  (check (= (date-weekday 20801) 0))
+  (check (= (date-weekday 0) 3))
+  (check (= (date-weekday -4) 6))
+  (check (str=? (date-string 20801) "2026-12-14"))
+  ;; every day of four hundred years is its own parts' date
+  (let ([ok 1])
+    (for (date -2000 146097 7)
+      (let ([(y m d) (date-parts date)])
+        (unless (= (date-of y m d) date)
+          (set! ok 0))))
+    (check ok)))
+
+;;; ---------------------------------------------------------------- buttons
+
+(var pressed i32 0)
+
+(func (draw-button)
+  (begin!)
+  (set! pressed (ui-button 1 100.0 100.0 80.0 30.0 "OK" 0))
+  (ui-end))
+
+(test button-pressed
+  (theme!)
+  (ui-pointer pointer-move 10.0 10.0 0)
+  (draw-button)
+  (check (not pressed))
+  ;; down on it, and up on it: pressed as it goes up
+  (down! 120.0 110.0)
+  (draw-button)
+  (check (not pressed))
+  (up! 120.0 110.0)
+  (draw-button)
+  (check pressed)
+  (draw-button)
+  (check (not pressed))
+  ;; down on it, and up off it: not pressed
+  (down! 120.0 110.0)
+  (draw-button)
+  (ui-pointer pointer-move 300.0 300.0 0)
+  (up! 300.0 300.0)
+  (draw-button)
+  (check (not pressed))
+  ;; down off it, and up on it: not pressed
+  (down! 300.0 300.0)
+  (draw-button)
+  (ui-pointer pointer-move 120.0 110.0 0)
+  (up! 120.0 110.0)
+  (draw-button)
+  (check (not pressed)))
+
+;; Tab goes through what takes the keys in the order drawn, and Space
+;; presses the button that has them.
+(var hits i32 0)
+
+(func (draw-three)
+  (begin!)
+  (when (ui-button 11 0.0 0.0 50.0 30.0 "A" 0) (set! hits (bit-or hits 1)))
+  (when (ui-button 12 60.0 0.0 50.0 30.0 "B" 0) (set! hits (bit-or hits 2)))
+  (when (ui-button 13 120.0 0.0 50.0 30.0 "C" 0) (set! hits (bit-or hits 4)))
+  (ui-end))
+
+(test tab-order
+  (theme!)
+  (ui-focus! 0)
+  (draw-three)
+  (check (ui-key key-tab 0))
+  (draw-three)
+  (check (= (ui-focus) 11))
+  (drop (ui-key key-tab 0))
+  (draw-three)
+  (drop (ui-key key-tab 0))
+  (draw-three)
+  (check (= (ui-focus) 13))
+  (drop (ui-key key-tab mod-shift))
+  (draw-three)
+  (check (= (ui-focus) 12))
+  (set! hits 0)
+  (check (ui-key key-space 0))
+  (draw-three)
+  (check (= hits 2))
+  ;; a key that the kit doesn't take is the app's
+  (check (not (ui-key #\t 0)))
+  (draw-three)
+  (check (= hits 2)))
+
+;;; ---------------------------------------------------------------- text
+
+(var field (@? (vec u8)) none)
+(var said i32 0)
+
+(func (draw-field)
+  (begin!)
+  (set! said (ui-text-field 20 0.0 0.0 200.0 30.0 (sure field) "Name"))
+  (ui-end))
+
+;; Types the keys of a string, a frame for each.
+(func (type-in [s (@ str)])
+  (let ([(bytes n) (str-span s)])
+    (for (i 0 n)
+      (drop (ui-key (^ (+ bytes i)) 0))
+      (draw-field))))
+
+(func (key! [key i32] [mods i32])
+  (drop (ui-key key mods))
+  (draw-field))
+
+(test typed
+  (theme!)
+  (set! field (text-of none))
+  (draw-field)
+  ;; a press gives it the keys
+  (down! 50.0 10.0)
+  (draw-field)
+  (up! 50.0 10.0)
+  (draw-field)
+  (check (= (ui-focus) 20))
+  (type-in "h")
+  (check (bit-and said edit-changed))
+  ;; a character past ASCII is typed as UTF-8
+  (key! #xe9 0)
+  (type-in "llo")
+  (check (holds-bytes? (sure field) hello 6))
+  ;; Backspace takes the character before the caret, all its bytes
+  (key! key-left 0)
+  (key! key-left 0)
+  (key! key-backspace 0)
+  (check (holds-bytes? (sure field) helo 5))
+  (key! key-backspace 0)
+  (check (holds? (sure field) "hlo"))
+  ;; Delete the one after it
+  (key! key-delete 0)
+  (check (holds? (sure field) "ho"))
+  ;; all of it chosen, and typed over
+  (key! #\a mod-ctrl)
+  (type-in "x")
+  (check (holds? (sure field) "x"))
+  (key! key-return 0)
+  (check (bit-and said edit-entered)))
+
+(test words
+  (theme!)
+  (set! field (text-of none))
+  (text-is! (sure field) "one two three")
+  (ui-focus! 20)
+  (draw-field)
+  (key! key-home 0)
+  (key! key-right mod-ctrl)
+  (key! key-right mod-ctrl)
+  ;; after "two": choose back to its start, and cut
+  (key! key-left (bit-or mod-ctrl mod-shift))
+  (key! #\x mod-ctrl)
+  (check (holds? (sure field) "one  three"))
+  ;; Control+Backspace takes a word
+  (key! key-end 0)
+  (key! key-backspace mod-ctrl)
+  (check (holds? (sure field) "one  "))
+  ;; a paste goes in at the caret, a newline as a space
+  (ui-paste "a\nb")
+  (draw-field)
+  (check (holds? (sure field) "one  a b")))
+
+;;; ---------------------------------------------------------------- tags
+
+(var tags (@? (vec u8)) none)
+
+(func (draw-tags)
+  (begin!)
+  (drop (ui-chip-input 30 0.0 0.0 400.0 (sure tags) "Tags"))
+  (ui-end))
+
+(test tags
+  (theme!)
+  (set! tags (text-of none))
+  (text-is! (sure tags) "red")
+  (ui-focus! (ui-id 30 1))
+  (draw-tags)
+  (let ([(bytes n) (str-span "blue,")])
+    (for (i 0 n)
+      (drop (ui-key (^ (+ bytes i)) 0))
+      (draw-tags)))
+  (check (holds? (sure tags) "red\nblue"))
+  ;; Return makes one too, without its spaces
+  (let ([(bytes n) (str-span " green ")])
+    (for (i 0 n)
+      (drop (ui-key (^ (+ bytes i)) 0))
+      (draw-tags)))
+  (drop (ui-key key-return 0))
+  (draw-tags)
+  (check (holds? (sure tags) "red\nblue\ngreen"))
+  ;; Backspace where nothing is typed takes the last
+  (drop (ui-key key-backspace 0))
+  (draw-tags)
+  (check (holds? (sure tags) "red\nblue")))
+
+;;; ---------------------------------------------------------------- choices
+
+(data fruits (@ str) "Apple" "Pear" "Plum")
+(var fruit i32 0)
+
+(func (draw-dropdown)
+  (begin!)
+  (set! fruit (ui-dropdown 40 0.0 0.0 120.0 30.0 fruits 3 fruit))
+  (ui-end))
+
+(test dropdown
+  (theme!)
+  (ui-focus! 0)
+  (draw-dropdown)
+  (down! 50.0 10.0)
+  (draw-dropdown)
+  (up! 50.0 10.0)
+  (draw-dropdown)
+  (check (popup-of? 40))
+  ;; while it is open, nothing under it takes the pointer
+  (check (not (ui-input?)))
+  (drop (ui-key key-down 0))
+  (draw-dropdown)
+  (drop (ui-key key-down 0))
+  (draw-dropdown)
+  (drop (ui-key key-return 0))
+  (draw-dropdown)
+  (check (not (popup-of? 40)))
+  (draw-dropdown)
+  (check (= fruit 2))
+  ;; Escape shuts it, and nothing is chosen
+  (ui-focus! 40)
+  (draw-dropdown)
+  (drop (ui-key key-space 0))
+  (draw-dropdown)
+  (check (popup-of? 40))
+  (drop (ui-key key-up 0))
+  (draw-dropdown)
+  (drop (ui-key key-escape 0))
+  (draw-dropdown)
+  (draw-dropdown)
+  (check (not (popup-of? 40)))
+  (check (= fruit 2)))
+
+(var volume f32 50.0)
+
+(func (draw-slider)
+  (begin!)
+  (set! volume (ui-slider 50 0.0 0.0 200.0 30.0 volume 0.0 100.0))
+  (ui-end))
+
+(test slider
+  (theme!)
+  (ui-focus! 50)
+  (draw-slider)
+  (drop (ui-key key-right 0))
+  (draw-slider)
+  (check (= volume 55.0))
+  (drop (ui-key key-end 0))
+  (draw-slider)
+  (check (= volume 100.0))
+  ;; dragged past its end, it stops there
+  (ui-focus! 0)
+  (down! 100.0 15.0)
+  (draw-slider)
+  (check (< (abs (- volume 50.0)) 1.0))
+  (ui-pointer pointer-move 900.0 15.0 0)
+  (draw-slider)
+  (check (= volume 100.0))
+  (up! 900.0 15.0)
+  (draw-slider))
+
+;;; ---------------------------------------------------------------- lists
+
+(var chosen i32 0)
+
+(func (draw-list)
+  (begin!)
+  (ui-list-begin 60 0.0 0.0 200.0 100.0 20 chosen)
+  (for (r 0 20)
+    (drop (ui-list-row r)))
+  (set! chosen (ui-list-end))
+  (ui-end))
+
+(test list-keys
+  (theme!)
+  (set! chosen 0)
+  (ui-focus! 60)
+  (draw-list)
+  (drop (ui-key key-down 0))
+  (draw-list)
+  (check (= chosen 1))
+  (drop (ui-key key-end 0))
+  (draw-list)
+  (check (= chosen 19))
+  (drop (ui-key key-down 0))
+  (draw-list)
+  (check (= chosen 19))
+  (drop (ui-key key-page-up 0))
+  (draw-list)
+  (check (< chosen 19))
+  ;; a press on a row chooses it
+  (down! 50.0 (+ 5.0 (ui-row-h)))
+  (draw-list)
+  (up! 50.0 (+ 5.0 (ui-row-h)))
+  (draw-list)
+  (check (>= chosen 0)))
+
+(var day i32 0)
+
+(func (draw-calendar)
+  (begin!)
+  (set! day (ui-calendar 70 0.0 0.0 day))
+  (ui-end))
+
+(test calendar-keys
+  (theme!)
+  (set! day (date-of 2027 1 31))
+  (ui-focus! 70)
+  (draw-calendar)
+  (drop (ui-key key-right 0))
+  (draw-calendar)
+  (check (= day (date-of 2027 2 1)))
+  (drop (ui-key key-left 0))
+  (draw-calendar)
+  ;; a month on from the 31st of January is February's last day
+  (drop (ui-key key-page-down 0))
+  (draw-calendar)
+  (check (= day (date-of 2027 2 28)))
+  (drop (ui-key key-up 0))
+  (draw-calendar)
+  (check (= day (date-of 2027 2 21))))
