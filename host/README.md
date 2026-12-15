@@ -489,7 +489,14 @@ What is known of it, and what is not:
   one frame, not two: measured in a window that is never shown, 1280
   by 800, on one machine. With both changes whoever had found the
   keys to lag found them not to; which of the two did most was not
-  told apart. `GGG_TRACE=FILE` writes there how long each key took,
+  told apart. On Dawn (`out/ggg`) a frame waited for the screen as it
+  took the screen's texture, after the keys and the mouse were asked:
+  whoever tried the Widgets app there found a list's row, lit under
+  the pointer, to trail it. The texture is taken first now
+  (`gpu_ready`, `gpu-webgpu.c`), and a frame is given to the screen
+  0.8 ms after its key is read, where it was 16.6, measured as above
+  in a window 1000 by 480; how many images Dawn makes of the screen,
+  it does not say. `GGG_TRACE=FILE` writes there how long each key took,
   from the keyboard to the window as SDL stamps it, from there to the
   app, and until the next frame was given to the screen. What the
   screen and the desktop add after that is not measured.

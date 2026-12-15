@@ -113,8 +113,32 @@ static void on_lost(WGPUDevice const *device, WGPUDeviceLostReason reason,
           message.data);
 }
 
-// The library has the screen's queue, and says nothing of its room.
+// The texture that the next frame is drawn on, taken from the screen
+// ahead of the frame (gpu_ready), where `taken` is.
+static WGPUSurfaceTexture ahead;
+static bool taken;
+
+static void configure(void);
+
+// Waits until the screen's queue has room for a frame, and takes the
+// texture that the frame is to be drawn on: the library waits for the
+// screen as the texture is asked for. A window that asks its keys and
+// its mouse after this, and not before, has what they did in the frame
+// a turn of the screen sooner.
 bool gpu_ready(void) {
+  if (taken) return true;
+  if (!surface) return false;
+  ahead = (WGPUSurfaceTexture){ 0 };
+  wgpuSurfaceGetCurrentTexture(surface, &ahead);
+  if (ahead.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
+      && ahead.status
+         != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+    // the window is another size, or was away: the next frame is drawn
+    if (ahead.texture) wgpuTextureRelease(ahead.texture);
+    configure();
+    return false;
+  }
+  taken = true;
   return true;
 }
 
@@ -157,6 +181,11 @@ static WGPUPresentMode presenting = WGPUPresentMode_Fifo;
 static bool timed_waits;
 
 static void configure(void) {
+  // a texture taken under the old configuration is not drawn on
+  if (taken) {
+    wgpuTextureRelease(ahead.texture);
+    taken = false;
+  }
   WGPUSurfaceConfiguration to = { 0 };
   to.device = gpu_device;
   to.format = gpu_format;
@@ -1166,21 +1195,16 @@ double gpu_took = -1;
 // Draws a frame: its layers, the first under the rest, over a screen
 // cleared to a color. Returns whether it was put on the screen.
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
-  // what the turn has given the GPU so far is done before the screen
-  // is asked for a texture, which is where a frame waits for the screen
+  // what the turn has given the GPU so far is done before the frame is
+  // drawn: so long it took, from when the turn began. The wait for the
+  // screen is not in it: the texture was taken before the turn
+  // (window.c asks gpu_ready before the keys), or is taken here
   finished();
   double made = (double)(SDL_GetTicksNS() - gpu_since) / 1e6;
-  WGPUSurfaceTexture got = { 0 };
-  wgpuSurfaceGetCurrentTexture(surface, &got);
+  if (!gpu_ready()) return false;
   uint64_t from = SDL_GetTicksNS();
-  if (got.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
-      && got.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
-    // the window is another size, or was away: the next frame is drawn
-    if (got.texture) wgpuTextureRelease(got.texture);
-    configure();
-    return false;
-  }
-  WGPUTexture target = got.texture;
+  WGPUTexture target = ahead.texture;
+  taken = false;
   uint32_t tw = wgpuTextureGetWidth(target), th = wgpuTextureGetHeight(target);
   beside_of(tw, th);
   WGPUTextureView on = wgpuTextureCreateView(target, NULL);
