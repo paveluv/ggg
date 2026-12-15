@@ -21,7 +21,7 @@
           ui-row-flags
           column-right column-sorts ui-table-begin ui-table-cell
           ui-table-text ui-table-end ui-table-sorted
-          ui-tree-item ui-nav
+          ui-tree-item ui-nav ui-nav-h
           ui-rows-begin ui-rows-h ui-rows-row-h ui-row-title ui-switch-row
           ui-check-row ui-entry-row ui-button-row ui-value-row
           ui-choice-row
@@ -361,18 +361,29 @@
 ;;; A nav list: pages to go to, one a row, each with a glyph, one of them
 ;;; the page shown.
 
+;; How high a row of a nav list is.
+(func inline (nav-row-h) -> f32
+  (nearest (* 1.15 (ui-row-h))))
+
+;; How high a nav list of n rows is.
+(func (ui-nav-h [n i32]) -> f32
+  (* (f32 n) (nav-row-h)))
+
 ;; Draws n rows of names, with glyphs where `glyphs` is not none, from
-;; (x, y) in width w: returns the row chosen now.
+;; (x, y) in width w: returns the row chosen now. In a scroll view, the
+;; row that the keys choose is scrolled to.
 (func (ui-nav [id i32] [x f32] [y f32] [w f32] [items (@ (@ str))]
               [glyphs (@? i32)] [n i32] [current i32]) -> i32
   (focusable! id wants-arrows)
-  (let ([rh (nearest (* 1.15 (ui-row-h)))]
+  (let ([rh (nav-row-h)]
         [s (ui-group-state id x y w (* (f32 n) rh))]
         [gs (ui-glyph-size)]
         [p (* 0.7 (ui-pad))]
         [now current])
     (when (bit-and s ui-focused)
-      (set! now (max 0 (min (choice-step now) (- n 1)))))
+      (set! now (max 0 (min (choice-step now) (- n 1))))
+      (when (!= now current)
+        (ui-scroll-reveal (+ y (* (f32 now) rh)) rh)))
     (for (k 0 n)
       (let ([ry (+ y (* (f32 k) rh))]
             [rs (ui-interact (ui-id id (+ k 1)) x ry w rh)]

@@ -2311,7 +2311,9 @@
   (check (= gfx-ox 0.0))
   (set! gfx-scale 1.0))
 
-;; A gradient's alpha is its colors' own, and a font is noted once.
+;; A gradient's alpha is its colors' own, and a font is noted once. A
+;; font made otherwise leaves old glyphs, which the next frame clears
+;; away; made again as it was, it is not drawn again.
 (buffer one-font font 1)
 
 (test paints-and-fonts
@@ -2319,10 +2321,17 @@
   (let ([g (linear-gradient 0.0 0.0 0.0 8.0 (rgb #x000000) (rgb #xffffff))])
     (check (= (alpha g 0.5) g))
     (check (= (alpha (rgb #x102030) 0.0) #x102030)))
-  (let ([had font-count])
-    (font-init! one-font "serif" 12.0 400)
-    (font-init! one-font "serif" 14.0 400)
-    (check (= font-count (+ had 1))))
+  (let ([had font-count] [face "serif"])
+    (font-init! one-font face 12.0 400)
+    (font-init! one-font face 14.0 400)
+    (check (= font-count (+ had 1)))
+    (check fonts-stale)
+    (gfx-begin)
+    (check (not fonts-stale))
+    (font-init! one-font face 14.0 400)
+    (check (not fonts-stale))
+    (font-init! one-font face 14.0 700)
+    (check fonts-stale))
   (gfx-begin))
 
 ;; A gradient that the extras have no room for is no color, and writes

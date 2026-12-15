@@ -138,7 +138,11 @@ makes it the screen's; `(theme-accent! paint)` puts an accent over any
 theme's (0 for the theme's own), and `(theme-text-px! px)` a text size
 (0 for its own), every size growing or shrinking with the text. Each
 makes the record again, at once, and the next frame is drawn by it:
-nothing else is lost, not what is typed, chosen or scrolled.
+nothing else is lost, not what is typed, chosen or scrolled. A font
+that is made again as it was costs nothing, and one made otherwise has
+its new glyphs at once; the old ones are cleared from the atlas as the
+next frame begins (`font-init!`, gfx.schwa), so that themes switched
+again and again never fill it.
 
 A part draws one kind of thing (a button, a field, a check, a row, a
 day of a calendar: `part-button` and the rest) from its box, its state

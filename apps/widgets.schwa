@@ -36,7 +36,7 @@
   id-tool-cut id-tool-copy id-tool-gear id-tool-star
   ;; overlays
   id-help id-tip-save id-tip-star id-context id-ask id-rename id-dialog
-  id-rename-dialog id-rename-field id-scroll-page)
+  id-rename-dialog id-rename-field id-scroll-page id-scroll-nav)
 
 ;;; ---------------------------------------------------------------- the frame
 
@@ -906,26 +906,45 @@
       [(key-return) (show-check! (+ shown 1))]
       [(key-backspace) (show-check! (- shown 1))])))
 
+;; How wide the band's text is, in a band w wide: what the two buttons
+;; at its right leave.
+(func (band-text-w [w f32]) -> f32
+  (- w (* 2.0 (ui-pad)) (* 2.4 (ui-control-h)) (ui-gap)))
+
+(func (check-do-text) -> (@ str)
+  (string-of "Do: " (str (^ (+ check-do shown)))))
+
+(func (check-see-text) -> (@ str)
+  (string-of "See: " (str (^ (+ check-see shown)))))
+
+;; How high the band is, w wide in a window h high: four lines, or as
+;; many as the check takes, but no more than half the window.
+(func (check-band-h [w f32] [h f32]) -> f32
+  (let ([p (ui-pad)]
+        [tw (band-text-w w)]
+        [says (+ p (font-height (ui-font font-strong)) (* 0.5 (ui-gap))
+                 (ui-wrap-h tw (check-do-text) label-strong)
+                 (ui-wrap-h tw (check-see-text) label-plain) p)]
+        [least (+ p p (* 4.0 (font-height (ui-font font-text))) (* 3.0 p))])
+    (min (* 0.5 h) (max says least))))
+
 ;; The band at the foot: the check shown, what to do and what to see.
 (func (check-band [x f32] [y f32] [w f32] [h f32])
   (let ([p (ui-pad)]
         [ch (ui-control-h)]
         [bw (* 1.2 ch)]
-        [tw (- w p p bw bw (ui-gap))]
+        [tw (band-text-w w)]
         [f (ui-font font-strong)])
     (ui-card x y w h)
-    (ui-text (+ x p) (+ y p)
-             (string-of "Check " (int (+ shown 1)) " of " (int checks) ", "
-                        (str (^ (+ page-names page)))
-                        "   (Return: next, Backspace: back)")
-             (theme.ink-dim ui-theme) f)
-    (let ([ty (+ y p (font-height f) (* 0.5 (ui-gap)))]
-          [dh (ui-wrap (+ x p) ty tw
-                       (string-of "Do: " (str (^ (+ check-do shown))))
-                       label-strong)])
-      (drop (ui-wrap (+ x p) (+ ty dh) tw
-                     (string-of "See: " (str (^ (+ check-see shown))))
-                     label-plain)))
+    (with-ui-clip (x y w h)
+      (ui-text-in (+ x p) (+ y p) tw (font-height f)
+                  (string-of "Check " (int (+ shown 1)) " of " (int checks)
+                             ", " (str (^ (+ page-names page)))
+                             "   (Return: next, Backspace: back)")
+                  (theme.ink-dim ui-theme) f align-left)
+      (let ([ty (+ y p (font-height f) (* 0.5 (ui-gap)))]
+            [dh (ui-wrap (+ x p) ty tw (check-do-text) label-strong)])
+        (drop (ui-wrap (+ x p) (+ ty dh) tw (check-see-text) label-plain))))
     (when (ui-button id-prev (- (+ x w) p bw bw (ui-gap)) (+ y p) bw ch none
                      (with-glyph glyph-left))
       (show-check! (- shown 1)))
@@ -943,8 +962,8 @@
         [hf (ui-font font-heading)]
         [tw (min (* 0.4 w) (+ (text-width (^ (+ page-names page)) hf) g))]
         [st (sure status)])
-    (ui-text x (+ y (* 0.5 (- ch (font-height hf)))) (^ (+ page-names page))
-             (theme.ink ui-theme) hf)
+    (ui-text-in x y (- tw g) ch (^ (+ page-names page)) (theme.ink ui-theme)
+                hf align-left)
     (ui-chars-in (+ x tw g) y (- w tw g) ch (bytes-of-text st)
                  (vec-count st) (theme.ink-dim ui-theme) (ui-font font-text)
                  align-left)
@@ -992,16 +1011,21 @@
   (let ([m (ui-gap)]
         [side (min 240.0 (max 170.0 (* 0.2 w)))]
         [p (ui-pad)]
-        [band-h (+ p p (* 4.0 (font-height (ui-font font-text))) (* 3.0 p))]
         [mx (+ side m m)]
-        [mw (- w mx m)])
+        [mw (- w mx m)]
+        [band-h (check-band-h mw h)])
     ;; the pages, at the left
     (ui-card m m side (- h m m))
     (ui-text (+ m p) (+ m p) "Widgets" (theme.ink ui-theme)
              (ui-font font-heading))
-    (let ([top (+ m p (font-height (ui-font font-heading)) p)])
-      (set! page (ui-nav id-nav (+ m (* 0.5 p)) top (- side p) page-names
-                         page-glyphs pages page)))
+    ;; in a view of its own, which scrolls where the window is too low
+    (let ([top (+ m p (font-height (ui-font font-heading)) p)]
+          [foot (- h m p (ui-control-h))]
+          [nw (- side p)]
+          [(nx ny) (ui-scroll-begin id-scroll-nav (+ m (* 0.5 p)) top nw
+                                    (- foot top))])
+      (set! page (ui-nav id-nav nx ny nw page-names page-glyphs pages page))
+      (ui-scroll-end nw (ui-nav-h pages)))
     (ui-label (+ m p) (- h m p (ui-control-h)) (- side p p) (ui-control-h)
               (string-of "Theme: " (str (^ (+ theme-names theme-k))))
               label-faint)
