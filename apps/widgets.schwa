@@ -1034,8 +1034,13 @@
           [py (+ m th m)]
           [ph (- h py band-h m m)])
       (top-bar mx m mw)
+      ;; the view takes in the gaps at the page's sides, where the cards'
+      ;; shadows and the view's scroll bar are, and clips past them; it
+      ;; holds a gap under the last card, for its shadow
       (let ([cols (max 1 (min 3 (i32 (/ mw (* 13.0 (ui-control-h))))))]
-            [(cx cy) (ui-scroll-begin id-scroll-page mx py mw ph)])
+            [(vx cy) (ui-scroll-begin id-scroll-page (- mx m) py (+ mw m m)
+                                      ph)]
+            [cx (+ vx m)])
         (set! card-w (- (/ (- mw (* (f32 (- cols 1)) m)) (f32 cols)) 0.5))
         (when (= page 7)
           (set! card-w (min mw (* 26.0 (ui-control-h)))))
@@ -1050,7 +1055,7 @@
             [(5) (page-popups)]
             [(6) (page-charts)]
             [else (page-states)]))
-        (ui-scroll-end mw (ui-flow-end)))
+        (ui-scroll-end (+ mw m m) (+ (ui-flow-end) m)))
       (check-band mx (- h m band-h) mw band-h)))
   (dialogs)
   (ui-end))

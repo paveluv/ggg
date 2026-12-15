@@ -395,8 +395,12 @@
           (set! now k)
           (ui-focus! id))
         (ui-part part-row x ry w rh flags 0.0)
+        ;; the ring is inside the row, which a view that holds the list
+        ;; clips at its edges
         (when (and (= k now) (bit-and s ui-focused))
-          (ui-part part-ring x ry w rh flags 0.0))
+          (let ([o (ui-ring-out)])
+            (ui-part part-ring (+ x o) (+ ry o) (- w o o) (- rh o o) flags
+                     0.0)))
         (when-some (gl glyphs)
           (glyph (^ (+ gl k)) tx (+ ry (* 0.5 (- rh gs))) gs
                  (if (= k now) (theme.accent ui-theme)

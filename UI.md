@@ -103,7 +103,11 @@ field's caret).
 - **Sizes** are the theme's: `(ui-control-h)`, `(ui-row-h)`,
   `(ui-gap)`, `(ui-pad)`, `(ui-text-h)`, and fonts by `(ui-font
   font-text)` and its kin. They change with the theme and with the
-  text size, so a layout reads them each frame.
+  text size, so a layout reads them each frame. `(ui-ring-out)` is
+  how far the ring that marks what has the keys reaches out of its
+  box: a view clips it where the box is at the view's edge, so a nav
+  list draws its ring inside the row, and the Widgets app's page is a
+  view that takes in the gaps at its sides.
 - **Keys.** `ui-key` returns whether the kit took the key. Tab and
   Shift+Tab move the keys from widget to widget in the order drawn;
   Space or Return presses what has them; arrows move a choice, a

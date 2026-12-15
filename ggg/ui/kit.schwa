@@ -30,7 +30,7 @@
    part-tip part-knob parts-count
    ui-font font-text font-strong font-small font-heading font-mono
    ui-control-h ui-row-h ui-gap ui-pad ui-radius ui-line ui-text-h
-   ui-glyph-size
+   ui-glyph-size ui-ring-out
    ;; states, as flags, and what happened, above them
    ui-hover ui-pressed ui-focused ui-chosen ui-off ui-primary ui-danger
    ui-quiet ui-round ui-first ui-last ui-mixed ui-open ui-states
@@ -111,6 +111,7 @@
   [radius-big f32]                      ; a card's, a panel's
   [line f32]                            ; a line's width
   [ring-w f32]
+  [ring-out f32]                        ; how far a ring reaches out
   [bar-w f32]                           ; a scroll bar
   [knob f32]                            ; a slider's knob
   [parts i32 parts-count])
@@ -190,6 +191,11 @@
 (func inline (ui-pad) -> f32 (theme.pad ui-theme))
 (func inline (ui-radius) -> f32 (theme.radius ui-theme))
 (func inline (ui-line) -> f32 (theme.line ui-theme))
+
+;; How far the ring that marks what has the keys reaches out of the
+;; box it is drawn around: what a view that holds the box clips, where
+;; the box is at its edge.
+(func inline (ui-ring-out) -> f32 (theme.ring-out ui-theme))
 
 ;; How high a line of the text is.
 (func inline (ui-text-h) -> f32 (font-height (ui-font font-text)))
