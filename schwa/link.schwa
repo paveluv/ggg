@@ -18,7 +18,7 @@
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa shade) (schwa fits))
-  (export link piece late? runs? sort-by-seq!))
+  (export link piece late? runs? sort-by-seq! calls?))
 
 ;;; ---------------------------------------------------------------- linking
 

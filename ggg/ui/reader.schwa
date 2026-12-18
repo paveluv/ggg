@@ -1,0 +1,414 @@
+;;; ggg/ui/reader.schwa — a text to read: headings, paragraphs filled to
+;;; the width, items of lists, quotes, rules, and lines in letters of one
+;;; width as they stand (code, tables), shown in a scroll view; and a
+;;; reader of plain Markdown into them.
+;;;
+;;;   (doc-new)                    an empty text, an (@ doc)
+;;;   (doc-markdown! d bytes n)    Markdown, read into blocks after what
+;;;                                the text has
+;;;   (doc-lines! d bytes n)       lines as they stand, in letters of one
+;;;                                width
+;;;   (doc-add! d kind depth s)    one block: a doc-title, doc-heading,
+;;;                                doc-subheading, doc-text, doc-item
+;;;                                (depth deep), doc-quote, doc-mono or
+;;;                                doc-rule
+;;;   (doc-clear! d)  (doc-free! d)
+;;;   (doc-count d)                how many blocks it has; block i's kind,
+;;;   (doc-kind d i) (doc-words d i) (doc-depth d i) (doc-mark d i)
+;;;                                words, depth and number (or none)
+;;;   (ui-reader id d x y w h)     draws it, in a scroll view of its own
+;;;
+;;; The text keeps a copy of every word it is given. It is laid out when
+;;; it is first drawn, and again only when its width, the theme, the
+;;; size of text or the blocks change; a frame draws only the blocks in
+;;; sight. Its lines are no longer than are easy to read, about forty
+;;; times the text's height.
+;;;
+;;; Of Markdown it reads: headings (# and ##, and words underlined with
+;;; = or -), paragraphs, items with -, *, + or a number, deeper by two
+;;; spaces, quotes (>), rules (---), code fenced with ``` or indented by
+;;; four spaces, and tables as they stand. In a line, ** and __ and `
+;;; are left out, a link [words](where) is its words, and \ keeps the
+;;; letter after it.
+
+(library (ggg ui reader)
+  (layer 60)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gfx)
+          (ggg ui kit) (ggg ui controls) (ggg ui lists))
+  (export doc doc-new doc-free! doc-clear! doc-add! doc-markdown!
+          doc-lines! doc-count doc-kind doc-words doc-depth doc-mark
+          ui-reader
+          doc-title doc-heading doc-subheading doc-text doc-item doc-quote
+          doc-mono doc-rule))
+
+(consts 0
+  doc-title doc-heading doc-subheading doc-text doc-item doc-quote
+  doc-mono doc-rule)
+
+;; A block of the text: its kind, how deep an item is (and for a line of
+;; one width, 1 where it begins a run of them), its words, the number an
+;; item has (none for a dot), and where it was laid out.
+(layout passage
+  [kind i32] [depth i32] [s (@? str)] [mark (@? str)]
+  [y f32] [h f32])
+
+(layout doc
+  [blocks (@ (vec passage))]
+  [words (@ arena)]                     ; the copies of the words
+  [gathered (@ (vec u8))]               ; a paragraph as it is read
+  [kind i32] [depth i32] [mark (@? str)] ; what is gathered is of
+  [fresh i32]                           ; a line of one width begins a run
+  [laid-w f32]                          ; what it was laid out for
+  [laid-px f32]
+  [laid-maker i32]
+  [laid-count i32]
+  [tall f32]                            ; how high it was then
+  [wide f32])                           ; and its widest line
+
+(func (doc-new) -> (@ doc)
+  (let ([d ((@ doc) (mem-alloc none (size-of doc)))])
+    (set! (doc.blocks d) (vec-of none passage))
+    (set! (doc.words d) (arena-new))
+    (set! (doc.gathered d) (text-of none))
+    (set! (doc.laid-count d) -1)
+    (set! (doc.kind d) doc-text)
+    (set! (doc.mark d) none)
+    (set! (doc.fresh d) 1)
+    d))
+
+(func (doc-free! [d (@ doc)])
+  (vec-free! (doc.blocks d))
+  (arena-free! (doc.words d))
+  (text-free! (doc.gathered d))
+  (mem-free none (i32 d) (size-of doc)))
+
+(func (doc-clear! [d (@ doc)])
+  (vec-clear! (doc.blocks d))
+  (arena-reset! (doc.words d))
+  (text-clear! (doc.gathered d))
+  (set! (doc.mark d) none)
+  (set! (doc.fresh d) 1)
+  (set! (doc.laid-count d) -1))
+
+;; How many blocks it has.
+(func (doc-count [d (@ doc)]) -> i32
+  (vec-count (doc.blocks d)))
+
+(func (doc-kind [d (@ doc)] [i i32]) -> i32
+  (passage.kind (vec-at (doc.blocks d) i)))
+
+;; Block i's words, as one line: "" for a rule.
+(func (doc-words [d (@ doc)] [i i32]) -> (@ str)
+  (block-str (vec-at (doc.blocks d) i)))
+
+(func (doc-depth [d (@ doc)] [i i32]) -> i32
+  (passage.depth (vec-at (doc.blocks d) i)))
+
+;; An item's number as it was written, "12.", or none for a dot.
+(func (doc-mark [d (@ doc)] [i i32]) -> (@? str)
+  (passage.mark (vec-at (doc.blocks d) i)))
+
+(func (block! [d (@ doc)] [kind i32] [depth i32] [bytes (@ u8)] [n i32]
+              [mark (@? str)])
+  (let ([b (vec-push! (doc.blocks d))])
+    (set! (passage.kind b) kind)
+    (set! (passage.depth b) (if (= kind doc-mono) (doc.fresh d) depth))
+    (set! (doc.fresh d) (!= kind doc-mono))
+    (set! (passage.s b) (if (> n 0) (str-make (doc.words d) bytes n) none))
+    (set! (passage.mark b) mark)
+    (set! (doc.laid-count d) -1)))
+
+(func (doc-add! [d (@ doc)] [kind i32] [depth i32] [s (@ str)])
+  (let ([(bytes n) (str-span s)])
+    (block! d kind depth bytes n none)))
+
+;;; ---------------------------------------------------------------- reading
+
+;; What was gathered of a paragraph becomes a block of the kind it was
+;; begun as.
+(func (paragraph! [d (@ doc)])
+  (let ([g (doc.gathered d)])
+    (when (> (text-size g) 0)
+      (block! d (doc.kind d) (doc.depth d) (text-start g) (text-size g)
+              (doc.mark d))
+      (text-clear! g)))
+  (set! (doc.kind d) doc-text)
+  (set! (doc.depth d) 0)
+  (set! (doc.mark d) none))
+
+(func inline (byte [p (@ u8)] [i i32]) -> i32
+  (^ (+ p i)))
+
+;; Where the line from `at` ends, before its newline (and a return
+;; before that), or at n.
+(func (line-end [p (@ u8)] [at i32] [n i32]) -> i32
+  (let ([i at])
+    (while (and (< i n) (!= (byte p i) 10))
+      (inc! i))
+    i))
+
+(func (blanks-end [p (@ u8)] [at i32] [to i32]) -> i32
+  (let ([i at])
+    (while (and (< i to) (one-of (byte p i) 32 9))
+      (inc! i))
+    i))
+
+;; The words of a line from `at` to `to` gathered after what is, with a
+;; space between: the marks of bold and of code left out, and a link
+;; said as its words.
+(func (gather! [d (@ doc)] [p (@ u8)] [at i32] [to i32])
+  (let ([g (doc.gathered d)]
+        [i at]
+        [skip-at -1]                    ; where a link's "](where)" is
+        [skip-to -1])
+    (while (and (> to at) (one-of (byte p (- to 1)) 32 9 13))
+      (dec! to))
+    (when (and (> (text-size g) 0) (< at to))
+      (text-byte! g 32))
+    (while (< i to)
+      (let ([c (byte p i)]
+            [next (if (< (+ i 1) to) (byte p (+ i 1)) 0)])
+        (cond
+          [(= i skip-at) (set! i skip-to)]
+          [(and (= c 92) (> next 32) (< next 127))
+           (text-byte! g next)
+           (inc! i 2)]
+          [(= c 96) (inc! i)]
+          [(and (one-of c 42 95) (= next c)) (inc! i 2)]
+          [(and (= c 33) (= next 91)) (inc! i)]
+          [(= c 91)
+           ;; a link, if a "](" and a ")" follow in the line
+           (let ([j (+ i 1)])
+             (while (and (< (+ j 1) to)
+                         (not (and (= (byte p j) 93)
+                                   (= (byte p (+ j 1)) 40))))
+               (inc! j))
+             (let ([k (+ j 2)])
+               (while (and (< k to) (!= (byte p k) 41))
+                 (inc! k))
+               (if (and (< (+ j 1) to) (< k to))
+                   (begin (set! skip-at j)
+                          (set! skip-to (+ k 1)))
+                   (text-byte! g c))))
+           (inc! i)]
+          [else (text-byte! g c) (inc! i)])))))
+
+;; Whether the line from `at` to `to` is only one of -, * or _, three
+;; or more of it, with spaces between.
+(func (rule? [p (@ u8)] [at i32] [to i32] [c i32]) -> i32
+  (let ([n 0])
+    (for (i at to)
+      (let ([b (byte p i)])
+        (cond
+          [(= b c) (inc! n)]
+          [(not (one-of b 32 9 13)) (return 0)])))
+    (>= n 3)))
+
+;; How many #s begin a heading at `at`, or 0.
+(func (heading-depth [p (@ u8)] [at i32] [to i32]) -> i32
+  (let ([n 0])
+    (while (and (< (+ at n) to) (= (byte p (+ at n)) 35) (< n 6))
+      (inc! n))
+    (if (and (> n 0) (or (= (+ at n) to) (= (byte p (+ at n)) 32))) n 0)))
+
+;; Where an item's words begin, after its mark, or -1 if the line from
+;; q is no item.
+(func (item-words [p (@ u8)] [q i32] [to i32]) -> i32
+  (let ([c (if (< q to) (byte p q) 0)])
+    (if (and (one-of c 42 43 45) (or (= (+ q 1) to)
+                                     (= (byte p (+ q 1)) 32)))
+        (+ q 1)
+        (let ([i q])
+          (while (and (< i to) (< (- i q) 9) (>= (byte p i) 48)
+                      (<= (byte p i) 57))
+            (inc! i))
+          (if (and (> i q) (< i to) (one-of (byte p i) 46 41)
+                   (or (= (+ i 1) to) (= (byte p (+ i 1)) 32)))
+              (+ i 1)
+              -1)))))
+
+;; Reads n bytes of Markdown into blocks after those the text has.
+(func (doc-markdown! [d (@ doc)] [p (@ u8)] [n i32])
+  (let ([at 0]
+        [code 0])
+    (while (< at n)
+      (let ([e (line-end p at n)]
+            [q (blanks-end p at e)]
+            [indent (- q at)]
+            [deep (heading-depth p q e)]
+            [g (doc.gathered d)]
+            [words (item-words p q e)])
+        (cond
+          [(and (<= (+ q 3) e) (one-of (byte p q) 96 126)
+                (= (byte p (+ q 1)) (byte p q))
+                (= (byte p (+ q 2)) (byte p q)))
+           (paragraph! d)
+           (set! (doc.fresh d) 1)
+           (set! code (not code))]
+          [code
+           (block! d doc-mono 0 (+ p at) (- (line-end-cr p at e) at) none)]
+          [(>= q e)
+           (paragraph! d)
+           (set! (doc.fresh d) 1)]
+          [(and (>= indent 4) (= (text-size g) 0)
+                (= (doc.kind d) doc-text))
+           (block! d doc-mono 0 (+ p at 4) (- (line-end-cr p at e) at 4)
+                   none)]
+          [(= (byte p q) 124)
+           (paragraph! d)
+           (block! d doc-mono 0 (+ p q) (- (line-end-cr p at e) q) none)]
+          [(> deep 0)
+           (paragraph! d)
+           (set! (doc.kind d)
+                 (case deep
+                   [(1) doc-title]
+                   [(2) doc-heading]
+                   [else doc-subheading]))
+           (gather! d p (blanks-end p (+ q deep) e) e)
+           (paragraph! d)]
+          [(and (> (text-size g) 0) (= (doc.kind d) doc-text)
+                (or (rule? p q e 61) (rule? p q e 45)))
+           ;; the words over it are a heading
+           (set! (doc.kind d) (if (= (byte p q) 61) doc-title doc-heading))
+           (paragraph! d)]
+          [(or (rule? p q e 45) (rule? p q e 42) (rule? p q e 95))
+           (paragraph! d)
+           (block! d doc-rule 0 p 0 none)]
+          [(= (byte p q) 62)
+           (unless (= (doc.kind d) doc-quote)
+             (paragraph! d)
+             (set! (doc.kind d) doc-quote))
+           (gather! d p (blanks-end p (+ q 1) e) e)]
+          [(>= words 0)
+           (paragraph! d)
+           (set! (doc.kind d) doc-item)
+           (set! (doc.depth d) (min 3 (/ indent 2)))
+           (set! (doc.mark d)
+                 (if (one-of (byte p q) 42 43 45)
+                     none
+                     (str-make (doc.words d) (+ p q) (- words q))))
+           (gather! d p (blanks-end p words e) e)]
+          [else (gather! d p q e)])
+        (set! at (+ e 1))))
+    (paragraph! d)))
+
+;; Where a line ends, without a return at its end.
+(func (line-end-cr [p (@ u8)] [at i32] [e i32]) -> i32
+  (if (and (> e at) (= (byte p (- e 1)) 13)) (- e 1) e))
+
+;; Reads n bytes as lines that stand as they are.
+(func (doc-lines! [d (@ doc)] [p (@ u8)] [n i32])
+  (paragraph! d)
+  (set! (doc.fresh d) 1)
+  (let ([at 0])
+    (while (< at n)
+      (let ([e (line-end p at n)])
+        (block! d doc-mono 0 (+ p at) (- (line-end-cr p at e) at) none)
+        (set! at (+ e 1))))))
+
+;;; ---------------------------------------------------------------- showing
+
+(func (style-of [kind i32]) -> i32
+  (case kind
+    [(doc-title) label-heading]
+    [(doc-heading doc-subheading) label-strong]
+    [(doc-quote) label-dim]
+    [else label-plain]))
+
+;; How far an item's words are in from the text's left.
+(func (indent-of [b (@ passage)]) -> f32
+  (case (passage.kind b)
+    [(doc-item) (* (ui-text-h) (+ 1.4 (* 1.4 (f32 (passage.depth b)))))]
+    [(doc-quote) (* 1.1 (ui-text-h))]
+    [else 0.0]))
+
+;; How much room is above a block, after the one before it.
+(func (room-over [b (@ passage)] [before i32]) -> f32
+  (let ([th (ui-text-h)]
+        [kind (passage.kind b)])
+    (cond
+      [(< before 0) 0.0]
+      [(and (= kind doc-mono) (= before doc-mono))
+       (if (passage.depth b) (* 0.7 th) 0.0)]
+      [(and (= kind doc-item) (= before doc-item)) (* 0.3 th)]
+      [(one-of before doc-title doc-heading doc-subheading) (* 0.4 th)]
+      [(= kind doc-title) (* 1.2 th)]
+      [(one-of kind doc-heading doc-subheading) (* 1.0 th)]
+      [else (* 0.7 th)])))
+
+(func (block-str [b (@ passage)]) -> (@ str)
+  (if-some (s (passage.s b)) (then s) (else "")))
+
+(func (lay-out! [d (@ doc)] [w f32])
+  (let ([v (doc.blocks d)]
+        [y 0.0]
+        [wide w]
+        [before -1])
+    (for (i 0 (vec-count v))
+      (let ([b (vec-at v i)]
+            [kind (passage.kind b)]
+            [s (block-str b)]
+            [h (case kind
+                 [(doc-mono) (nearest (* 1.25 (font-height
+                                                (ui-font font-mono))))]
+                 [(doc-rule) (ui-text-h)]
+                 [else (ui-wrap-h (max 1.0 (- w (indent-of b))) s
+                                  (style-of kind))])])
+        (inc! y (room-over b before))
+        (set! (passage.y b) (nearest y))
+        (set! (passage.h b) h)
+        (inc! y h)
+        (when (= kind doc-mono)
+          (set! wide (max wide (text-width s (ui-font font-mono)))))
+        (set! before kind)))
+    (set! (doc.wide d) wide)
+    (set! (doc.laid-w d) w)
+    (set! (doc.laid-px d) theme-text-px)
+    (set! (doc.laid-maker d) theme-maker)
+    (set! (doc.laid-count d) (vec-count v))
+    (set! (doc.tall d) (+ y (ui-text-h)))))
+
+(func (block-draw [b (@ passage)] [x f32] [y f32] [w f32])
+  (let ([t ui-theme]
+        [kind (passage.kind b)]
+        [s (block-str b)]
+        [in (indent-of b)]
+        [th (ui-text-h)])
+    (case kind
+      [(doc-mono)
+       (drop (draw-text x (+ y (nearest (* 0.12 (passage.h b)))) s
+                        (theme.ink t) (ui-font font-mono)))]
+      [(doc-rule)
+       (fill-box x (nearest (+ y (* 0.5 th))) w (ui-line) (theme.edge t))]
+      [else
+       (when (= kind doc-item)
+         (let ([f (ui-font font-text)]
+               [lead (nearest (* 0.2 (font-height f)))])
+           (if-some (m (passage.mark b))
+             (then (ui-text-in (+ x (- in (* 1.4 th))) (+ y lead)
+                               (* 1.1 th) (font-height f) m
+                               (theme.ink-dim t) f align-right))
+             (else (fill-circle (+ x (- in (* 0.6 th)))
+                                (+ y lead (* 0.55 (font-height f)))
+                                (* 0.15 th) (theme.ink-dim t))))))
+       (when (= kind doc-quote)
+         (fill-box (+ x (* 0.3 th)) y (max 2.0 (* 0.18 th)) (passage.h b)
+                   (theme.accent t)))
+       (drop (ui-wrap (+ x in) y (max 1.0 (- w in)) s (style-of kind)))])))
+
+;; Draws the text in the box, in a scroll view that is the widget id's.
+(func (ui-reader [id i32] [d (@ doc)] [x f32] [y f32] [w f32] [h f32])
+  (let ([th (ui-text-h)]
+        [tw (nearest (min (- w (ui-pad)) (* 40.0 th)))]
+        [v (doc.blocks d)])
+    (unless (and (= (doc.laid-w d) tw) (= (doc.laid-px d) theme-text-px)
+                 (= (doc.laid-maker d) theme-maker)
+                 (= (doc.laid-count d) (vec-count v)))
+      (lay-out! d tw))
+    (let ([(ox oy) (ui-scroll-begin id x y w h)])
+      (for (i 0 (vec-count v))
+        (let ([b (vec-at v i)]
+              [by (+ oy (passage.y b))])
+          (when (and (> (+ by (passage.h b)) y) (< by (+ y h)))
+            (block-draw b ox by tw))))
+      (ui-scroll-end (doc.wide d) (doc.tall d)))))

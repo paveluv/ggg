@@ -6794,10 +6794,10 @@
             (bytevector-u64-set! bv i (mod v (expt 2 64)) 'little)))
    (cons* 'f32 4
           (lambda (bv i v)
-            (bytevector-ieee-single-set! bv i (inexact v) 'little)))
+            (bytevector-ieee-single-set! bv i (float-out v) 'little)))
    (cons* 'f64 8
           (lambda (bv i v)
-            (bytevector-ieee-double-set! bv i (inexact v) 'little)))))
+            (bytevector-ieee-double-set! bv i (float-out v) 'little)))))
 
 ;; (struct name [field type] ...) defines a struct that the collector
 ;; keeps: a type, which a variable of it is a reference to one of, or

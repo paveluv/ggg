@@ -7,7 +7,8 @@
 (module (tests ui)
   (import (ggg base) (ggg vec) (ggg text) (ggg gfx) (ggg shell) (ggg ui kit)
           (ggg ui themes) (ggg ui controls) (ggg ui edit) (ggg ui lists)
-          (ggg ui dates)))
+          (ggg ui dates) (ggg ui charts) (ggg ui reader) (ggg ui plot)
+          (only (ggg math) pow-f64)))
 
 ;; Begins a frame of the kit, on a screen 800 by 600.
 (func (begin!)
@@ -385,3 +386,141 @@
   (drop (ui-key key-up 0))
   (draw-calendar)
   (check (= day (date-of 2027 2 21))))
+
+;;; ---------------------------------------------------------------- small parts
+
+(data three-names (@ str) "Harmonics" "Marks" "Octaves")
+
+;; A glyph of the test's own, which says that it was drawn, and where.
+(var drawn-at f32 -1.0)
+(func (bell [x f32] [y f32] [s f32] [p paint])
+  (set! drawn-at (+ x s)))
+
+(test small-parts
+  (theme!)
+  (begin!)
+  ;; text has no width here: a segmented choice wants a pad on both
+  ;; sides of each name
+  (check (= (ui-segmented-w three-names 3) (* 6.0 (ui-pad))))
+  ;; a titled card holds what is under its title, a pad in
+  (let ([(x y w h) (ui-titled-card 10.0 20.0 300.0 200.0 "Spectrum")]
+        [p (ui-pad)])
+    (check (= x (+ 10.0 p)))
+    (check (= y (+ 20.0 (ui-card-title-h))))
+    (check (= w (- 300.0 p p)))
+    (check (= h (- 200.0 (ui-card-title-h) p))))
+  (check (= (ui-badge 0.0 0.0 30.0 "measured" (theme.accent ui-theme))
+            (ui-badge-w "measured")))
+  (check (> (ui-legend-key 5.0 0.0 "ours" (series-paint 0)) 5.0))
+  ;; an app's glyph is drawn by its function, from a button too
+  (glyph (own-glyph (function glyph-drawing bell)) 3.0 4.0 16.0
+         (theme.ink ui-theme))
+  (check (= drawn-at 19.0))
+  (set! drawn-at -1.0)
+  (drop (ui-button 31 100.0 0.0 40.0 30.0 none
+                   (with-glyph (own-glyph (function glyph-drawing bell)))))
+  (check (> drawn-at 0.0))
+  ;; a readout said in a frame is drawn as it ends, and is gone after
+  (ui-pointer pointer-move 790.0 590.0 0)
+  (ui-readout "beat 144")
+  (ui-readout-key "violins 0.82" (series-paint 0))
+  (ui-end))
+
+;;; ---------------------------------------------------------------- a plot
+
+(buffer plot-xs f64 4)
+(buffer plot-ys f64 4)
+
+;; Whether two numbers are within a part in `by` of the larger.
+(func (near? [a f64] [b f64] [by f64]) -> i32
+  (<= (abs (- a b)) (* by (max 1.0 (max (abs a) (abs b))))))
+
+(test plot
+  (theme!)
+  (begin!)
+  ;; across in octaves, 20 to 20000: the ends at the box's sides, and
+  ;; 632.5, as many octaves from each, in its middle
+  (plot-begin! 10.0 20.0 400.0 300.0 20.0 20000.0 1 -24.0 12.0)
+  (let ([(x y w h) (plot-box)])
+    (check (> w 300.0))
+    (check (= (plot-x 20.0) x))
+    (check (= (plot-x 20000.0) (+ x w)))
+    (check (< (abs (- (plot-x 632.455532) (+ x (* 0.5 w)))) 0.01))
+    (check (near? (plot-x-at (plot-x 1000.0)) 1000.0 1e-5))
+    (check (near? (plot-x-at (+ x (* 0.5 w))) 632.455532 1e-5))
+    ;; up, -24 at the foot and 12 at the top
+    (check (= (plot-y 12.0) y))
+    (check (= (plot-y -24.0) (+ y h)))
+    (check (near? (plot-y-at (plot-y -3.0)) -3.0 1e-5))
+    ;; the pointer over it, and not beside it
+    (ui-pointer pointer-move (+ x 5.0) (+ y 5.0) 0)
+    (check (plot-over?))
+    (ui-pointer pointer-move (- x 5.0) (+ y 5.0) 0)
+    (check (not (plot-over?))))
+  ;; what a caller draws, out of the box too, draws and traps nothing
+  (for (i 0 4)
+    (set! (^ (+ plot-xs i)) (* 10.0 (pow-f64 10.0 (f64 i))))
+    (set! (^ (+ plot-ys i)) (- (* 20.0 (f64 i)) 30.0)))
+  (plot-across! 0.0 -1)
+  (plot-up! 0.0 -1)
+  (plot-area plot-xs plot-ys 4 (series-paint 1))
+  (plot-line plot-xs plot-ys 4 (series-paint 0) 2.0)
+  (plot-bar (plot-x 100.0) 8.0 -30.0 40.0 (series-paint 2))
+  (plot-dot 1000.0 0.0 3.0 (series-paint 0))
+  (plot-level! -3.0 (theme.danger ui-theme))
+  (plot-cross! 500.0)
+  (plot-title-x "Hz")
+  (plot-title-y "dB")
+  ;; in even steps; and octaves from 0 are refused, and even steps used
+  (plot-begin! 0.0 0.0 200.0 100.0 -5.0 5.0 0 0.0 1.0)
+  (let ([(x y w h) (plot-box)])
+    (check (= (plot-x 0.0) (+ x (* 0.5 w))))
+    (check (near? (plot-x-at (+ x (* 0.25 w))) -2.5 1e-6)))
+  (plot-begin! 0.0 0.0 200.0 100.0 0.0 10.0 1 0.0 1.0)
+  (let ([(x y w h) (plot-box)])
+    (check (= (plot-x 5.0) (+ x (* 0.5 w)))))
+  (plot-across! 0.0 -1)
+  (ui-end))
+
+;;; ---------------------------------------------------------------- a text
+
+(func (markdown) -> (@ str)
+  "# Title\nSome words with **bold** and `code`,\nover two lines.\n\n\
+   ## A heading\n- one\n- two\n  - deeper\n12. twelfth\n> a quote\n\
+   > going on\n\n---\n```\n  (let ([x 1]))\n```\n| a | b |\n\n\
+   A [link](http://x) and \\*stars\\*\n\nUnder\n=====\n\n    four in\n")
+
+(func (block-is? [d (@ doc)] [i i32] [kind i32] [s (@ str)]) -> i32
+  (and (= (doc-kind d i) kind) (str=? (doc-words d i) s)))
+
+(test markdown
+  (theme!)
+  (let ([d (doc-new)]
+        [(bytes n) (str-span (markdown))])
+    (doc-markdown! d bytes n)
+    (check (= (doc-count d) 14))
+    (check (block-is? d 0 doc-title "Title"))
+    (check (block-is? d 1 doc-text
+                      "Some words with bold and code, over two lines."))
+    (check (block-is? d 2 doc-heading "A heading"))
+    (check (block-is? d 3 doc-item "one"))
+    (check (= (doc-mark d 3) none))
+    (check (block-is? d 4 doc-item "two"))
+    (check (block-is? d 5 doc-item "deeper"))
+    (check (= (doc-depth d 5) 1))
+    (check (block-is? d 6 doc-item "twelfth"))
+    (check (str=? (sure (doc-mark d 6)) "12."))
+    (check (block-is? d 7 doc-quote "a quote going on"))
+    (check (block-is? d 8 doc-rule ""))
+    (check (block-is? d 9 doc-mono "  (let ([x 1]))"))
+    (check (block-is? d 10 doc-mono "| a | b |"))
+    (check (block-is? d 11 doc-text "A link and *stars*"))
+    (check (block-is? d 12 doc-title "Under"))
+    (check (block-is? d 13 doc-mono "four in"))
+    ;; it is laid out, and drawn, in a frame
+    (begin!)
+    (ui-reader 40 d 0.0 0.0 400.0 300.0)
+    (ui-end)
+    (doc-clear! d)
+    (check (= (doc-count d) 0))
+    (doc-free! d)))

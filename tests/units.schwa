@@ -18,7 +18,7 @@
           (ggg host)
           (ggg lock)
           (ggg pool)
-          (ggg file)
+          (internals (ggg file))
           (schwa fail)
           (schwa forms)
           (internals (schwa reader))
@@ -303,6 +303,64 @@
         [s (sure (file-string a "tests/units.schwa"))])
     (check (>u (str-len s) 1000))
     (check (str-is? ";;; tests/units.schwa" (str-bytes s) 21))
+    (arena-free! a)))
+
+;; A folder's list, as the host gives it and in order: the names of a
+;; folder of the tests', its folder's with a slash, the files' sizes.
+(test folders
+  (let ([f (sure (folder-list none "tests/fixtures/folder"))])
+    (check (= (folder.count f) 3))
+    (let ([e (folder-at f 0)])
+      (check (str=? (listed.name e) "B.txt"))
+      (check (= (listed.size e) 4))
+      (check (not (listed-folder? e)))
+      (check (> (listed.time e) 1500000000000.0)))
+    (check (str=? (listed.name (folder-at f 1)) "a.txt"))
+    (check (= (listed.size (folder-at f 1)) 2))
+    (let ([e (folder-at f 2)])
+      (check (str=? (listed.name e) "inner/"))
+      (check (= (listed.size e) -1))
+      (check (listed-folder? e))
+      (check (> (listed.time e) 1500000000000.0))
+      (let ([inner (path-join none "tests/fixtures/folder" (listed.name e))]
+            [g (sure (folder-list none inner))])
+        (check (str=? inner "tests/fixtures/folder/inner/"))
+        (check (= (folder.count g) 1))
+        (check (str=? (listed.name (folder-at g 0)) "c.txt"))
+        (folder-free! none g)
+        (heap-free (i32 inner) (str-room (str-len inner)))))
+    (folder-free! none f))
+  ;; a path that is no folder is none, a file's too
+  (check (= (folder-list none "tests/no-such-folder") none))
+  (check (= (folder-list none "tests/units.schwa") none))
+  (check (str=? (path-join none "" "x") "x"))
+  (check (str=? (path-join none "a/" "x") "a/x"))
+  ;; the host writes nothing where there is no room for all, and says
+  ;; how much there is
+  (let ([room ((@ u8) (heap-alloc 256))]
+        [n (file-list "tests/fixtures/folder" room 16)])
+    (check (= n (+ 8 (* 3 24) 12 12 12)))
+    (set! (^ room) 7)
+    (check (= (file-list "tests/fixtures/folder" room 8) n))
+    (check (= (^ room) 7))
+    (check (= (file-list "tests/fixtures/folder" room n) n))
+    (check (= (i32.load ((@ i32) room)) 3))
+    (heap-free (i32 room) 256))
+  ;; and a folder of many, in order, which says of each what the file
+  ;; does
+  (let ([a (arena-new)]
+        [f (sure (folder-list a "tests"))]
+        [found 0])
+    (check (> (folder.count f) 50))
+    (for (k 1 (folder.count f))
+      (check (str-before? (listed.name (folder-at f (- k 1)))
+                          (listed.name (folder-at f k)))))
+    (each (e (folder-at f 0) (folder.count f))
+      (when (str=? (listed.name e) "units.schwa")
+        (check (= (listed.size e) (i64 (file-size "tests/units.schwa"))))
+        (inc! found))
+      (when (str=? (listed.name e) "fixtures/") (inc! found)))
+    (check (= found 2))
     (arena-free! a)))
 
 ;;; ---------------------------------------------------------------- schwa
@@ -1111,8 +1169,10 @@
     (check (= (pool-threads) 0))
     (parallel-for (function range-body add-range) 0 101 (i32 sum))
     (check (= (i32.load sum) 5050))
+    (parallel-each (function range-body add-range) 0 101 (i32 sum))
+    (check (= (i32.load sum) 10100))
     (lock! sum)
-    (check (= (i32.load sum) 5050))
+    (check (= (i32.load sum) 10100))
     (unlock! sum)
     (check (if (shared-memory?) 0 1))))
 
@@ -2123,6 +2183,22 @@
   (check (= (f32.load test-floats) 0.5))
   (check (= (f32.load offset=4 test-floats) 1.5))
   (check (= (f32.load offset=8 test-floats) 4.0)))
+
+;; A float worked out as the module is built is the same of either
+;; compiler, to the bit: what is no number has its sign clear, whatever
+;; the machine gave it, and the sign of -0 is a sign.
+(const no-number (/ 0.0 0.0))
+(data test-no-numbers f64 (/ 0.0 0.0) (- (/ 0.0 0.0)))
+(data test-no-number f32 (/ 0.0 0.0))
+
+(test floats-worked-out
+  (check (= (i64.reinterpret_f64 no-number) #x7ff8000000000000))
+  (check (= (i64.load ((@ i64) (i32 test-no-numbers))) #x7ff8000000000000))
+  (check (= (i64.load offset=8 ((@ i64) (i32 test-no-numbers)))
+            #x7ff8000000000000))
+  (check (= (i32.load ((@ i32) (i32 test-no-number))) #x7fc00000))
+  (check (= (copysign 2.0 -0.0) -2.0))
+  (check (= (copysign -2.0 0.0) 2.0)))
 
 ;; A macro's own variable is not its user's, whatever each is called.
 (macro (add-ten x)

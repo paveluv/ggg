@@ -279,7 +279,7 @@
   (tone! wave-is-square 220.0 2.0)
   ;; one voice that is within 1 goes by as it is
   (drop (arcade-play tone))
-  (sound-source! ((@ frame) (i32 one)) 4800 rate)
+  (sound-source! ((@ sound-frame) (i32 one)) 4800 rate)
   (sound-reset!)
   (drop (arcade-play tone))
   (listen! other 4800 128)
@@ -289,7 +289,7 @@
   (sound-reset!)
   (unroll (k 0 8)
     (drop (arcade-play-at tone 1.0 0.0 (+ 1.0 (* 0.01 k)))))
-  (sound-source! ((@ frame) (i32 one)) 9600 rate)
+  (sound-source! ((@ sound-frame) (i32 one)) 9600 rate)
   (check (> (loudest one 19200 1) 3.0))
   (sound-reset!)
   (unroll (k 0 8)

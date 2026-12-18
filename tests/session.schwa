@@ -90,9 +90,15 @@ count
 (text-int! (sure t) 12345678901234)
 (text-size (sure t))
 
-;; a library's hook is filled, and filled again
+;; a library's hook is filled by a library imported after it was built,
+;; and then by the session, and filled again; and the library that
+;; filled it first takes the value of a function that is shader-only,
+;; and doesn't call it, which is no reason to leave it out
 (import (tests fixtures caller))
 (call-twice 3)
+(import (tests fixtures filler))
+(call-twice 3)
+(> (glow-slot) 0)
 (impl (on-call [n i32]) -> i32 (* n 10))
 (call-twice 3)
 (impl (on-call [n i32]) -> i32 (+ n 1))

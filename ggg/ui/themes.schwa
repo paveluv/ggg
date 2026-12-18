@@ -235,8 +235,11 @@
   (pane x y w h (theme.radius-big ui-theme) (rgb #x1c1640)
         (if (> value 0.5) 30.0 16.0)))
 
+;; A pill for a line, and for more lines no rounder than a card, so that
+;; their text stays inside.
 (func (glass-tip [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
-  (pane x y w h (* 0.5 h) (rgb #x241c4c) 6.0))
+  (pane x y w h (min (* 0.5 h) (theme.radius-big ui-theme)) (rgb #x241c4c)
+        6.0))
 
 ;; The accent as light going across a box, from cyan to violet.
 (func (glass-glow [x f32] [w f32]) -> paint

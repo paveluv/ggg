@@ -604,9 +604,32 @@ none                                 ; no place
   `-some`, `each`. PLACES.md is the design, and says what is built.
 
 Threads: `(shared-memory pages)` in the app; `(parallel-for (function
-range-body f) from to arg)` shares a range among a pool;
+range-body f) from to arg)` shares a range among a pool, a stretch to
+a thread, and `parallel-each` the same a piece at a time, each thread
+taking the next as it is done, for pieces whose work is unlike;
 `(i32.atomic.rmw.add at 1)` and the other atomic instructions; `lock!`
 / `unlock!`. A `var` is each thread's own; what is shared is in memory.
+
+Files (`ggg/file.schwa`), by a path as the host has it: a file is read
+whole, and a folder's names are listed at once, in memory from `who`:
+
+```scheme
+(file-string who "notes/a.txt")      ; an (@? str); none: not read
+(file-save "out/b.txt" s)            ; whether it was written
+(when-some (f (folder-list who "notes"))    ; none: no folder there,
+  (each (e (folder-at f 0) (folder.count f))  ; or a host that lists
+    (listed.name e) (listed.size e) (listed.time e))   ; none
+  (folder-free! who f))
+(path-join who "notes" "a.txt")      ; "notes/a.txt"; "notes/" too
+```
+
+The names are in the order of their bytes, the same on every host. A
+folder's ends in "/" (`listed-folder?`), and its size, an i64, is -1,
+as is any that the host can't tell. The time is when it last changed,
+as `host-now` says a time (thousandths of a second since 1970), or -1.
+The host is asked once, with room for some dozens of names, and again
+with room for all if there are more. A browser lists none, nor does a
+thread that a module starts in a window's host.
 
 ## 7. Vectors
 
@@ -901,7 +924,8 @@ functions. Values: `shader-position`, `shader-front-facing`,
 `shader-local-id`, `shader-local-index`, `shader-workgroup-id`.
 `shader-discard`, `shader-workgroup-barrier`. On both CPU and GPU:
 `dot2/3/4`, `cross3`, `length2/3/4`, `unit2/3/4`, `distance2/3`,
-`reflect2/3`, `mix2/3/4`, and `sin`, `cos`, `atan2` of `ggg/math`.
+`reflect2/3`, `mix2/3/4`, and `sin`, `cos`, `atan2`, `ln`, `log2`,
+`log10`, `exp`, `pow` of `ggg/math`.
 Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 
 **Textures.**
@@ -967,6 +991,30 @@ one that a pass has drawn on in the same frame among them. A pass
 takes several draws, each of its own shader (`apps/starlings.schwa`:
 the birds, the trees and the reeds are drawn upside down on two
 textures, which the lake's shader reads for what it gives back).
+
+**Images** (`ggg/image.schwa`): pixels of the module's own, stretched
+over a box by the frame's own shader, so drawn in order among the
+frame's shapes and cut by `with-clip`. An image is a paint, and goes on
+any shape. Pixels are written in the module's memory, and what was
+said to have changed is sent once, as the frame goes to the screen.
+
+```scheme
+(let ([img (image-new 64 32)])          ; its number; 0: no room
+  (set! (^ (image-pixels img)) #xffff0000)  ; w * h colors, row by row
+  (image-changed! img)                  ; or (image-rows-changed! img
+  (draw-image img x y w h image-smooth) ;  row rows); or image-sharp
+  (fill-circle cx cy r (image-paint img x y w h image-sharp))
+  (image-free! img))
+(let ([heat (heat-new 256 64)])         ; numbers, not colors
+  (set! (^ (heat-numbers heat)) 0.5)    ; (@ f32)
+  (heat-ramp! heat 0.0 1.0 well accent ink)  ; low, high, 3 paints
+  (draw-image heat x y w h image-smooth))
+```
+
+A heat picture's ramp is the GPU's: it is smooth in the numbers, and
+new colors are 9 words sent. All images are one buffer of the GPU's,
+made again bigger when one doesn't fit; 256 at most. A module that
+never draws one has none of it in its shader, and pays a call a frame.
 
 **A picture that is developed.** For what a lens does to light (a
 glow about what is very bright), no shader takes the screen's curve
@@ -1036,8 +1084,8 @@ shift by in place of multiplying and dividing.
 
 ## 10. Sound
 
-A sound is worked out, never recorded (`ggg/sound.schwa`). By numbers,
-with the instrument of `ggg/arcade.schwa`:
+A sound is worked out (`ggg/sound.schwa`), or a recording (below). By
+numbers, with the instrument of `ggg/arcade.schwa`:
 
 ```scheme
 (buffer zap arcade 1)                   ; 96 bytes; what is 0 does nothing
@@ -1103,6 +1151,40 @@ calls:
 `(sound-sample! by numbers pitch out frames rate)` makes a voice's
 samples where it is called, for a picture or a test; a test of sound
 counts them (`tests/sound.schwa`).
+
+### Recordings
+
+A clip is frames in the game's memory (`ggg/clip.schwa`). As it plays,
+it is sent across a piece at a time, half a second ahead, into a ring
+on the sound side, one of `clip-decks` (4); there it is made to the
+device's rate and added to the voices. Nothing it does is a click:
+what was heard dies away under what begins, over a hundredth of a
+second, and so does a change of how loud.
+
+```scheme
+(clip-new who frames rate sides kind)   ; silent, to be written in: kind
+                                        ; clip-whole (i16) or clip-floats
+(clip-init! c at frames rate sides kind)   ; of frames that are the app's
+(clip-play c)                           ; from where it stands; 0 if four
+                                        ; are heard already
+(clip-stop c)                           ; it stands where it was heard
+(clip-seek c seconds)                   ; and is heard from there, if it is
+(clip-loud c 0.5)                       ; as it plays; 1 as recorded
+(clip-now c)                            ; seconds: where it is heard now
+(clip-on? c) (clip-seconds c) (clip-free! who c)
+(impl (app-frame [t f64]) (clips-feed!))   ; once a frame, or nothing more
+                                           ; is sent
+(wav-load who path) (wav-read who at bytes)   ; a clip, or none
+(wav-save who path c) (wav-size c) (wav-write! c at)
+```
+
+A WAV is what a clip keeps, 16-bit or float, one side or two, so it is
+read and written as it is. The game side is never told what the sound
+side heard: where a clip is, is the clock's, and one whose frames ran
+out there (a long frame, a hidden page) goes on where they did.
+`(sound-hush)` leaves clips alone. A module that imports `ggg/clip` has
+its sound side fill `sound-room` and `sound-fill`, hooks of
+`ggg/sound`; one that doesn't pays nothing for it.
 
 ## 11. Fast code
 
@@ -1471,3 +1553,67 @@ between frames, by the id the app gives each widget.
   theme's.
 - `(alpha p a)` leaves a gradient or a shaded paint as it is: fade its
   colors before it is made.
+- **Data is placed where it is first used**, so two `data` are never
+  one run: numbers read as one run (a chart's series, one after
+  another) are one `data`.
+- **A chart of the app's own** is `(ggg ui plot)`: `(plot-begin! x y w
+  h x0 x1 log y0 y1)` with f64 axes (across in octaves where `log`
+  is), then `plot-across!` and `plot-up!` for the numbered grid, and
+  marks by their numbers (`plot-line`, `plot-area`, `plot-bar`,
+  `plot-dot`, `plot-level!`); `plot-x-at` and `plot-y-at` are the
+  pointer's numbers. What it is over is said with `(ui-readout s)` and
+  `(ui-readout-key s paint)`, lines drawn at the pointer as the frame
+  ends.
+- **A text to read** is `(ggg ui reader)`: `(doc-markdown! d bytes n)`
+  reads plain Markdown into blocks, and `(ui-reader id d x y w h)`
+  shows them in a scroll view, laid out again only when the width, the
+  theme or the text size changes.
+- **Pictures** are `(ggg ui pictures)`: `(ui-image img x y w h how)`
+  draws an image of `ggg/image` in a box the theme rounds and edges,
+  and `(ui-heat img x y w h low high)` a heat picture through the
+  theme's well, accent and ink. A plot's `plot-title-x` and
+  `plot-title-y` come after its marks, on a patch of the card's color.
+- **A glyph of the app's own** is a `glyph-drawing` function: `(own-glyph
+  (function glyph-drawing bell))` is its number, for `with-glyph` and
+  a nav list, beside the kit's (`glyph-play`, `glyph-pause`,
+  `glyph-stop`, `glyph-sound` and the rest).
+- **Room for names**: `(ui-segmented-w names n)` is how wide a
+  segmented choice wants to be, as `ui-button-w` is for a button; a
+  name too long for its part is cut short inside it, as a button's
+  label is.
+
+## 13. Numbers
+
+`ggg/decimal` writes numbers as text and reads them back, and
+`ggg/math` has logarithms, powers, sines and cosines of f64s. Neither
+costs an app a byte until it calls them.
+
+```scheme
+(text-fixed! t 9.96 1)                  ; "10.0": decimals, 0 to 17
+(text-figures! t 0.00125 2)             ; "0.0013": digits that count
+(text-clock! t 187.4 1)                 ; "3:07.4"; from an hour 1:02:05
+(string-of (str (fixed-string db 1)) " dB")   ; strings of the frame
+(let ([(x end) (read-number at limit)]) ...)  ; end = at: no number
+```
+
+- **Written as rounded exactly**, from the double's own value: a half
+  goes away from 0, 0.125 to "0.13", and 1.005, a little less, to
+  "1.00". What rounds to 0 has no sign; `nan`, `inf`, `-inf`. From
+  10^19 up, and with figures below a millionth, with an exponent:
+  `1.5e21`, `2.5e-9`. JavaScript's `toFixed` and `toPrecision` round
+  the same, and `tests/numbers.mjs` holds the writers to them.
+- **Read** is a sign, digits with a point, an exponent (`-2.5e3`,
+  `.5`, `1E+21`), to the nearest f64 and a half to the even one, of
+  however many digits, as `Number` reads: 17 figures written are read
+  back the same. `read-int` reads an i64. `skip-blanks` and `word-end`
+  walk a line. Each returns where it stopped.
+- **Of f64s**, the type in the name: `ln-f64`, `log2-f64`,
+  `log10-f64`, `exp-f64`, within 5e-16 of `Math`'s; `pow-f64`, exact
+  of a whole power up to 64 where the result fits, else within 2e-13
+  (y ln x near ±700); `sin-f64` and `cos-f64` within 2e-16 up to
+  2.1e8, within an ulp of x beyond that, and no number from 2^53. Of
+  f32s, `ln`, `log2`, `log10`, `exp`, `pow` are the f64's rounded, and
+  a GPU's own in a shader.
+- **What it costs**, in bytes of a module: a writer some 2.2 KB (the
+  three 2.7 KB), `read-number` 2.1 KB, `read-int` 0.3 KB, an f64
+  logarithm or `exp` 0.5 KB, `pow-f64` 1.3 KB, the seven 2.0 KB.

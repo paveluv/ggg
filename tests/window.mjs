@@ -10,7 +10,8 @@
 // types and up by what it went down as; that an app leaves for
 // another, and Alt and the left arrow goes back; that a game is heard,
 // by a sound side that makes its frames; that an app's threads run,
-// and are ended with it; and that an app in a thread of its own, the
+// and are ended with it; that an app lists a folder of the tree's
+// (tests/folders.schwa); and that an app in a thread of its own, the
 // console, builds and runs what is typed to it. SDL's events are made
 // here and handed to the window, as SDL hands them. The modules are
 // out/'s, built with their shaders (tests/programs.sh).
@@ -156,6 +157,23 @@ await shown.run('galaxy');
 state = await running('galaxy');
 await until(() => state.records > 1000, 'galaxy draws no bodies');
 
+// an app that lists a folder of the tree's, and says by its log what
+// it found, which is kept here as it is printed
+const logged = [];
+const { log } = console;
+console.log = (...line) => {
+  logged.push(line.join(' '));
+  log(...line);
+};
+await shown.run('folders');
+state = await running('folders');
+console.log = log;
+const listed = 'listed: B.txt 4 a.txt 2 inner/ -1; inner: c.txt 4; '
+  + 'a file: none; nothing: none; times 1';
+if (!logged.includes(listed)) {
+  fail(`a folder's list was said as: ${logged.join(' | ')}`);
+}
+
 // and the console, in a thread of its own: what is typed is built and
 // run, and what it draws is in the pane, where the session draws
 await shown.run('console-shaded');
@@ -187,6 +205,6 @@ if (state.stopped) fail(`the console stopped: ${state.stopped}`);
 console.log('a window with no browser runs the apps: frames at its size, \
 in the desktop\'s units, keys as a browser tells them, an app left for \
 another and gone back to, \
-a game heard, threads, and the console with its compiler');
+a game heard, threads, a folder listed, and the console with its compiler');
 // Node ends once the window is closed
 shown.close();

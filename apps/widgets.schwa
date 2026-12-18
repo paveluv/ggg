@@ -12,7 +12,9 @@
 (module (apps widgets)
   (import (ggg base) (ggg math) (ggg vec) (ggg text) (ggg gfx) (ggg shell)
           (ggg ui kit) (ggg ui themes) (ggg ui controls) (ggg ui edit)
-          (ggg ui lists) (ggg ui dates) (ggg ui charts)))
+          (ggg ui lists) (ggg ui dates) (ggg ui charts) (ggg ui reader)
+          (ggg image) (ggg ui pictures) (ggg file) (ggg ui plot)
+          (ggg decimal)))
 
 ;;; ---------------------------------------------------------------- ids
 ;;; Every widget's id: a number of its own, the same each frame.
@@ -22,29 +24,34 @@
   id-nav id-theme id-accent id-size id-off id-prev id-next
   ;; buttons and choices
   id-save id-cancel id-delete id-new id-gear id-quiet id-more id-pin
-  id-range id-view id-tabs id-fruit id-city-drop
+  id-range id-view id-tabs id-fruit id-city-drop id-play id-stop id-loud
+  id-bell id-fit id-narrow
   ;; toggles and values
   id-all id-apples id-pears id-plums id-wifi id-blue id-small id-medium
   id-large id-volume id-balance id-copies
   ;; text
   id-name id-notes id-filters id-tags id-city id-due id-calendar
   ;; lists
-  id-table id-tree id-scroll id-nav-sample
+  id-table id-tree id-scroll id-nav-sample id-folder id-again
   ;; layout
   id-r-sync id-r-mail id-r-name id-r-lang id-r-reset id-first id-last
   id-email id-country id-split id-split-2 id-tool-new id-tool-find
   id-tool-cut id-tool-copy id-tool-gear id-tool-star
   ;; overlays
   id-help id-tip-save id-tip-star id-context id-ask id-rename id-dialog
-  id-rename-dialog id-rename-field id-scroll-page id-scroll-nav)
+  id-rename-dialog id-rename-field id-scroll-page id-scroll-nav
+  ;; reading
+  id-reader)
 
 ;;; ---------------------------------------------------------------- the frame
 
 (data page-names (@ str) "Buttons and choices" "Toggles and values" "Text"
-  "Lists" "Layout" "Popups and dialogs" "Charts" "Every state")
+  "Lists" "Layout" "Popups and dialogs" "Charts" "Reading" "Every state")
 (data page-glyphs i32 glyph-plus glyph-check glyph-file glyph-menu
-  glyph-folder glyph-star glyph-up glyph-gear)
-(const pages 8)
+  glyph-folder glyph-star glyph-up 0 glyph-gear)
+(const pages 9)
+(const page-reading 7)
+(const page-every 8)
 
 (data accent-names (@ str) "The theme's" "Coral" "Mint" "Sky" "Gold" "Rose")
 (data accent-colors i64 0 #xffff7a59 #xff3ddc97 #xff4aa8ff #xffffc43d
@@ -77,16 +84,16 @@
 ;;; Each check is on a page, which is shown when it is: what to do, and
 ;;; what is then to be seen.
 
-(const checks 32)
+(const checks 41)
 
 (data check-page i32
-  0 0 0 0 0 0
+  0 0 0 0 0 0 0 0 0
   1 1 1 1 1
   2 2 2 2 2 2
-  3 3 3 3
+  3 3 3 3 3
   4 4 4
   5 5 5
-  6 7
+  6 6 6 6 7 7 8
   0 0 0 0)
 
 (data check-do (@ str)
@@ -97,6 +104,11 @@
   "Click the Fruit box, press Down twice, then Return."
   "Click the button with three lines, then click outside the menu; open it \
    again and click Rename."
+  "In Sized to the names, click Marks, then Octaves, in each box; press T \
+   to see each theme."
+  "Click the round play button, then again, then the square one; then Loud \
+   and Ring; then look at Reading in the list of pages."
+  "Look at the badges, and rest the pointer on one."
   "Click All three times, then click Pears."
   "Click Wi-Fi, then press Space while it has the ring."
   "Drag the Volume knob past the slider's right end; then press Left."
@@ -116,6 +128,7 @@
   "Click the mark before a folder of the tree; choose a folder, press Left, \
    then Right."
   "Over the long list, use the wheel; then drag its bars."
+  "Scroll to the card A folder, at the foot of the page, and press Again."
   "Click anywhere on the row Sync, away from its switch."
   "Drag the upright line between the panes, then the level one."
   "Click the tools on the toolbar."
@@ -123,6 +136,11 @@
   "Click in the box Right-click me with the right button."
   "Click Delete..., then press Escape; click it again and press Return."
   "Look at the charts; then press T."
+  "Move the pointer slowly across the plot of two filters."
+  "Look at Bars and dots, and at the legends of the app's own colors."
+  "Look at Pictures; then press T, and T again."
+  "Use the wheel over the text to its end and back."
+  "Choose Huge for the text, then Normal; press T twice."
   "Look at the grid of parts."
   "Press T four times."
   "Choose an accent in the second box over the page; then choose The theme's."
@@ -142,6 +160,15 @@
   "A menu opens under the button; a click outside closes it and does nothing \
    else, even to what is under it; Rename closes it, and the top line says \
    Rename."
+  "The upper box is as wide as its names want, each whole inside its part; \
+   in the narrow one each name ends in ... inside its part, and no letter \
+   reaches past the ends of the one chosen, in any theme."
+  "Play becomes pause and back, and the square stops it; the top line says \
+   Playing, Paused, Stopped, Pressed Loud, and that the bell is a glyph of \
+   the app's own. It is drawn in the button's ink as the kit's are, and so \
+   is the open book before Reading."
+  "Each is a word in a small pill tinted with its color, a dot of the color \
+   before it, the word whole; nothing changes under the pointer."
   "All goes from - to checked to clear, and so do the three under it; with \
    Pears alone clear, All shows a dash."
   "The knob slides across in about a sixth of a second and the track fills; \
@@ -171,6 +198,9 @@
    the one chosen, Right opens it."
   "It scrolls down and up; it holds more than it shows both ways, so there are \
    two bars, and each can be dragged."
+  "Where there are files, the names where the app began, a folder's with the \
+   folder glyph and a file's with its size at the right; the top line says \
+   Listed the folder. In a browser the card says there are no folders."
   "The switch turns, as if it were clicked itself; Space does the same while \
    the row has the ring."
   "Each line lights under the pointer and follows it, stopping short of the \
@@ -184,6 +214,21 @@
    says Kept; Return says Deleted."
   "The lines and the legend are in the theme's colors, the grid numbered at \
    its left; T draws them in the next theme's."
+  "A line follows the pointer with a dot on each curve, cut at the box; a box \
+   beside the pointer says the hertz and each curve's dB, a square of its \
+   color before each. Across is numbered 20 50 100 200 ... 10k 20k."
+  "Twelve bars with a dot over each, a line across at the bars' mean, the \
+   months numbered under them. The legends' keys are orange, green and \
+   purple in every theme."
+  "Waves that go from the color of the theme's fields through its accent to \
+   its ink, and change with the theme; under them a picture of squares, \
+   sharp, and the same smooth."
+  "A title, headings, paragraphs filled to the width, items with dots and \
+   with numbers (the deeper one further in, a long one's second line under \
+   its first word), a quote with a bar in the accent, code and a table in \
+   letters of one width with room between them, and a rule; it scrolls."
+  "It is laid out again each time: lines filled to the width and no wider \
+   than about forty times the text's height, and nothing overlaps."
   "Each row is a part in each state: at rest, under the pointer, held, with \
    the ring, chosen, disabled; each state can be told apart."
   "Each press draws all of it in the next theme at once (Dusk, Paper, Glass, \
@@ -274,14 +319,10 @@
 ;; Places a card of `rows` rows with a title, and returns where its first
 ;; row is.
 (func (card [title (@ str)] [rows f32]) -> (f32 f32)
-  (let ([p (ui-pad)]
-        [f (ui-font font-strong)]
-        [th (+ (font-height f) (ui-gap))]
-        [h (+ p th (* rows (step)) (- p (ui-gap)))]
-        [(x y) (ui-flow-place card-w h)])
-    (ui-card x y card-w h)
-    (ui-text (+ x p) (+ y p) title (theme.ink ui-theme) f)
-    (values (+ x p) (+ y p th))))
+  (let ([h (+ (ui-card-title-h) (* rows (step)) (- (ui-pad) (ui-gap)))]
+        [(x y) (ui-flow-place card-w h)]
+        [(ix iy iw ih) (ui-titled-card x y card-w h title)])
+    (values ix iy)))
 
 ;; Row k of a card from y.
 (func inline (row [y f32] [k f32]) -> f32
@@ -346,7 +387,84 @@
       (note x (row y 1.0) (* 0.3 w) "City")
       (set! city-k (ui-dropdown id-city-drop (+ x (* 0.3 w)) (row y 1.0)
                                 (* 0.7 w) ch cities city-count city-k))
-      (note x (row y 2.0) w "A long list opens where it fits."))))
+      (note x (row y 2.0) w "A long list opens where it fits."))
+    (let ([(x y) (card "Sized to the names" 3.0)]
+          [w (inner)]
+          [fit (ui-segmented-w parts-names 3)])
+      (set! part-k (ui-segmented id-fit x y (min w fit) ch parts-names 3
+                                 part-k))
+      (note x (row y 1.0) w "Too narrow, each is cut inside:")
+      (set! part-k (ui-segmented id-narrow x (row y 2.0) (* 0.6 (min w fit))
+                                 ch parts-names 3 part-k)))
+    (let ([(x y) (card "Media, and badges" 3.0)]
+          [w (inner)])
+      (ui-flow-begin x y w (ui-gap))
+      (let ([(bx by) (ui-flow-place ch ch)])
+        (when (ui-button id-play bx by ch ch none
+                         (bit-or ui-round ui-primary
+                                 (with-glyph (if playing glyph-pause
+                                                 glyph-play))))
+          (set! playing (not playing))
+          (say! (if playing "Playing" "Paused"))))
+      (let ([(bx by) (ui-flow-place ch ch)])
+        (when (ui-button id-stop bx by ch ch none
+                         (bit-or ui-round (with-glyph glyph-stop)))
+          (set! playing 0)
+          (say! "Stopped")))
+      (when (ui-flow-button id-loud "Loud" (with-glyph glyph-sound))
+        (say! "Pressed Loud"))
+      (when (ui-flow-button id-bell "Ring"
+                            (with-glyph (own-glyph (function glyph-drawing
+                                                             bell))))
+        (say! "Rang the bell, a glyph of the app's own"))
+      (drop (ui-flow-end))
+      (let ([by (row y 1.0)]
+            [bx x])
+        (for (k 0 4)
+          (inc! bx (+ (ui-badge bx by ch (^ (+ badge-names k))
+                                (badge-paint k))
+                      (* 0.5 (ui-gap))))))
+      (note x (row y 2.0) w "A badge says what a thing is: no press."))))
+
+(data parts-names (@ str) "Harmonics" "Marks" "Octaves")
+(var part-k i32 0)
+(var playing i32 0)
+(data badge-names (@ str) "published" "measured" "fitted" "a guess")
+
+(func (badge-paint [k i32]) -> paint
+  (if (= k 3) (theme.danger ui-theme) (series-paint k)))
+
+;; Glyphs of the app's own, drawn as the kit's are, in a square of side
+;; s: a bell, and an open book. A button and the nav list take them as
+;; they take the kit's (own-glyph).
+(func (bell [x f32] [y f32] [s f32] [p paint])
+  (let ([cx (+ x (* 0.5 s))]
+        [top (+ y (* 0.36 s))])
+    (poly-begin)
+    ;; over the top from the left, then down the right side and back
+    (for (i 0 9)
+      (let ([(sn cs) (sin-cos (+ 3.1415927 (* (f32 i) 0.3926991)))])
+        (poly-point (+ cx (* 0.17 s cs)) (+ top (* 0.17 s sn)))))
+    (poly-point (+ cx (* 0.22 s)) (+ y (* 0.6 s)))
+    (poly-point (+ cx (* 0.34 s)) (+ y (* 0.7 s)))
+    (poly-point (- cx (* 0.34 s)) (+ y (* 0.7 s)))
+    (poly-point (- cx (* 0.22 s)) (+ y (* 0.6 s)))
+    (poly-fill p)
+    (fill-circle cx (+ y (* 0.8 s)) (* 0.08 s) p)))
+
+(func (book [x f32] [y f32] [s f32] [p paint])
+  (let ([w (glyph-line s)]
+        [cx (+ x (* 0.5 s))]
+        [top (+ y (* 0.26 s))]
+        [foot (+ y (* 0.76 s))])
+    (pen-to cx foot)
+    (line-to (- cx (* 0.36 s)) (- foot (* 0.06 s)) p w)
+    (line-to (- cx (* 0.36 s)) (- top (* 0.06 s)) p w)
+    (line-to cx top p w)
+    (line-to (+ cx (* 0.36 s)) (- top (* 0.06 s)) p w)
+    (line-to (+ cx (* 0.36 s)) (- foot (* 0.06 s)) p w)
+    (line-to cx foot p w)
+    (draw-line cx top cx foot p w)))
 
 ;;; --------------------------------------------------------- toggles and values
 
@@ -606,7 +724,64 @@
       (let ([now (ui-nav id-nav-sample x y w nav-names nav-glyphs 4 nav-k)])
         (when (!= now nav-k)
           (set! nav-k now)
-          (say! (^ (+ nav-names now))))))))
+          (say! (^ (+ nav-names now))))))
+    (page-folder)))
+
+;; The folder that the app began in, as the host lists it: each name with
+;; a glyph and its size, in a list that scrolls. It is listed the first
+;; time it is shown, and again when Again is pressed.
+(var listing (@? folder) none)
+(var listed-once i32 0)
+(var folder-chosen i32 -1)
+
+(func (page-folder)
+  (let ([ch (ui-control-h)]
+        [(x y) (card "A folder" 8.0)]
+        [w (inner)]
+        [bw (ui-button-w "Again" 0)])
+    (when (or (not listed-once)
+              (ui-button id-again (- (+ x w) bw) y bw ch "Again" 0))
+      (when-some (f listing)
+        (folder-free! none f))
+      (set! listing (folder-list none "."))
+      (set! listed-once 1)
+      (say! (if listing "Listed the folder" "No folder was listed")))
+    (if-some (f listing)
+      (then
+       (note x y (- w bw) (string-of (int (folder.count f))
+                                     " names where the app began:"))
+       (let ([gs (ui-glyph-size)]
+             [p (ui-pad)]
+             [sf (ui-font font-small)])
+         (ui-list-begin id-folder x (row y 1.0) w (- (* 7.0 (step)) (ui-gap))
+                        (folder.count f) folder-chosen)
+         (for (r 0 (folder.count f))
+           (when (ui-list-row r)
+             (let ([e (folder-at f r)]
+                   [(rx ry rw rh) (ui-row-box)]
+                   [ink (ui-ink-for (ui-row-flags))]
+                   [sw (* 6.0 ch)])
+               (glyph (if (listed-folder? e) glyph-folder glyph-file)
+                      (+ rx p) (+ ry (* 0.5 (- rh gs))) gs ink)
+               (ui-text-in (+ rx p gs p) ry (- rw p gs p sw) rh
+                           (listed.name e) ink (ui-font font-text)
+                           align-left)
+               (when (>= (listed.size e) 0)
+                 (ui-text-in (- (+ rx rw) sw p) ry sw rh
+                             (size-words (listed.size e))
+                             (theme.ink-dim ui-theme) sf align-right)))))
+         (set! folder-chosen (ui-list-end))))
+      (else
+       (note x y (- w bw) "This host lists no folders.")
+       (note x (row y 1.0) w
+             "A browser lists none; the hosts with files do.")))))
+
+;; A size as a person says it: bytes, or whole kilobytes or megabytes.
+(func (size-words [n i64]) -> (@ str)
+  (cond
+    [(< n 1024) (string-of (int (i32 n)) " bytes")]
+    [(< n 1048576) (string-of (int (i32 (/ n 1024))) " KB")]
+    [else (string-of (int (i32 (/ n 1048576))) " MB")]))
 
 ;;; ---------------------------------------------------------------- layout
 
@@ -751,10 +926,12 @@
 
 ;;; ---------------------------------------------------------------- charts
 
-(data visits f32 12.0 15.0 14.0 19.0 23.0 21.0 26.0 31.0 29.0 34.0 38.0
-  41.0)
-(data sales f32 8.0 9.0 13.0 12.0 15.0 19.0 18.0 22.0 21.0 25.0 24.0 30.0)
-(data returns f32 2.0 3.0 2.0 4.0 3.0 6.0 4.0 5.0 7.0 5.0 6.0 8.0)
+;; Three series of twelve, one after another in one table: visits, sales
+;; and returns. (Tables of their own need not be side by side.)
+(data visits f32
+  12.0 15.0 14.0 19.0 23.0 21.0 26.0 31.0 29.0 34.0 38.0 41.0
+  8.0 9.0 13.0 12.0 15.0 19.0 18.0 22.0 21.0 25.0 24.0 30.0
+  2.0 3.0 2.0 4.0 3.0 6.0 4.0 5.0 7.0 5.0 6.0 8.0)
 (data series-names (@ str) "Visits" "Sales" "Returns")
 
 (func (page-charts)
@@ -778,7 +955,191 @@
           [lh (ui-legend-h w series-names 3)]
           [h (- (* 7.0 (step)) (ui-gap) lh (ui-gap))])
       (ui-line-chart x y w h visits 12 3)
-      (drop (ui-legend x (+ y h (ui-gap)) w series-names 3)))))
+      (drop (ui-legend x (+ y h (ui-gap)) w series-names 3)))
+    (let ([(x y) (card "Colors of the app's own" 3.0)]
+          [w (inner)])
+      (drop (ui-legend-paints x y w own-names own-paints 3))
+      (let ([kx x])
+        (for (k 0 3)
+          (set! kx (ui-legend-key kx (row y 1.0) (^ (+ own-names k))
+                                  (^ (+ own-paints k))))))
+      (note x (row y 2.0) w "The same, a key at a time."))
+    (let ([(x y) (card "Pictures" 6.0)]
+          [w (inner)]
+          [g (ui-gap)]
+          [side (- (* 3.0 (step)) g)])
+      (pictures-made!)
+      (if heat
+          (ui-heat heat x y w side 0.0 1.0)
+          (note x y w "There is no room for a picture here."))
+      (let ([py (row y 3.0)])
+        (when picture
+          (ui-image picture x py side side image-sharp)
+          (ui-image picture (+ x side g) py side side image-smooth))
+        (note (+ x side side g g) py (max 0.0 (- w side side g g))
+              "Sharp, and smooth"))))
+  (page-plots))
+
+(data own-names (@ str) "Ours" "Recorded" "Guessed")
+
+;; Two filters over what is heard, in dB at 64 places from 20 Hz to 20
+;; kHz, as far apart in octaves: one that lets the low through, and a
+;; bell about 400 Hz. Worked out the first time they are drawn.
+(const plot-n 64)
+(buffer hertz f64 plot-n)
+(buffer low-pass f64 plot-n)
+(buffer bell-curve f64 plot-n)
+(var plotted i32 0)
+(data curve-names (@ str) "Low pass" "Bell")
+
+(func (plot-made!)
+  (unless plotted
+    (set! plotted 1)
+    (for (i 0 plot-n)
+      (let ([f (* 20.0 (pow-f64 1000.0 (/ (f64 i) (f64 (- plot-n 1)))))]
+            [r (/ f 2000.0)]
+            [o (/ (ln-f64 (/ f 400.0)) (ln-f64 2.0))])
+        (set! (^ (+ hertz i)) f)
+        (set! (^ (+ low-pass i)) (* -10.0 (log10-f64 (+ 1.0 (* r r r r)))))
+        (set! (^ (+ bell-curve i))
+              (- (* 8.0 (exp-f64 (- 0.0 (* o o)))) 10.0))))))
+
+(func (page-plots)
+  (plot-made!)
+  (let ([(x y) (card "A plot of the app's own" 8.0)]
+        [w (inner)]
+        [lh (ui-legend-paints-h w curve-names own-paints 2)]
+        [h (- (* 8.0 (step)) (ui-gap) lh (ui-gap))]
+        [a (^ own-paints)]
+        [b (^ (+ own-paints 1))])
+    (plot-begin! x y w h 20.0 20000.0 1 -24.0 12.0)
+    (plot-across! 0.0 -1)
+    (plot-up! 6.0 0)
+    (plot-level! -3.0 (alpha (theme.danger ui-theme) 0.6))
+    (plot-area hertz bell-curve plot-n (alpha b 0.14))
+    (plot-line hertz low-pass plot-n a 2.0)
+    (plot-line hertz bell-curve plot-n b 2.0)
+    (plot-title-x "Hz")
+    (plot-title-y "dB")
+    (when (plot-over?)
+      (let ([at (plot-x-at pointer-x)]
+            [k (max 0 (min (- plot-n 1)
+                           (i32 (nearest (* (f64 (- plot-n 1))
+                                            (/ (ln-f64 (/ at 20.0))
+                                               (ln-f64 1000.0)))))))]
+            [f (^ (+ hertz k))])
+        (plot-cross! f)
+        (plot-dot f (^ (+ low-pass k)) 4.0 a)
+        (plot-dot f (^ (+ bell-curve k)) 4.0 b)
+        (ui-readout (string-of (str (figures-string f 3)) " Hz"))
+        (ui-readout-key (string-of "Low pass "
+                                   (str (fixed-string (^ (+ low-pass k)) 1))
+                                   " dB")
+                        a)
+        (ui-readout-key (string-of "Bell "
+                                   (str (fixed-string (^ (+ bell-curve k)) 1))
+                                   " dB")
+                        b)))
+    (drop (ui-legend-paints x (+ y h (ui-gap)) w curve-names own-paints 2)))
+  (let ([(x y) (card "Bars and dots, in even steps" 6.0)]
+        [w (inner)]
+        [h (- (* 6.0 (step)) (ui-gap))]
+        [mean (f64 0)])
+    (plot-begin! x y w h 0.5 12.5 0 0.0 45.0)
+    (plot-across! 1.0 0)
+    (plot-up! 0.0 -1)
+    (let ([bw (* 0.55 (- (plot-x 2.0) (plot-x 1.0)))])
+      (for (k 0 12)
+        (let ([v (f64 (^ (+ visits k)))])
+          (set! mean (+ mean (/ v 12.0)))
+          (plot-bar (plot-x (f64 (+ k 1))) bw 0.0 v
+                    (alpha (series-paint 0) 0.8))
+          (plot-dot (f64 (+ k 1)) (f64 (^ (+ visits (+ 12 k)))) 3.5
+                    (series-paint 1)))))
+    (plot-level! mean (theme.danger ui-theme))
+    (plot-title-x "Month")))
+(data own-paints i64 #xffe8a23a #xff5fb7a8 #xffa87fd6)
+
+;; The pictures, made the first time they are drawn: a heat picture of
+;; waves, its numbers from 0 to 1, and an image of colors with a checker
+;; over them.
+(var heat i32 0)
+(var picture i32 0)
+
+(func (pictures-made!)
+  (when (= heat 0)
+    (set! heat (heat-new 96 40))
+    (when heat
+      (let ([to (heat-numbers heat)])
+        (for (j 0 40)
+          (for (i 0 96)
+            (let ([x (f32 i)]
+                  [y (f32 j)])
+              (set! (^ (+ to (+ (* j 96) i)))
+                    (+ 0.5 (* 0.25 (+ (sin (+ (* 0.12 x)
+                                              (* 1.5 (sin (* 0.21 y)))))
+                                      (cos (- (* 0.17 y) (* 0.05 x))))))))))
+        (image-changed! heat))))
+  (when (= picture 0)
+    (set! picture (image-new 16 16))
+    (when picture
+      (let ([to (image-pixels picture)])
+        (for (j 0 16)
+          (for (i 0 16)
+            (let ([dark (if (bit-and (+ i j) 1) 0 48)])
+              (set! (^ (+ to (+ (* j 16) i)))
+                    (bit-or (shl 255 24)
+                            (shl (max 0 (- (* 17 i) dark)) 16)
+                            (shl (max 0 (- (* 17 j) dark)) 8)
+                            (max 0 (- 255 (* 17 i) dark)))))))
+        (image-changed! picture)))))
+
+;;; ---------------------------------------------------------------- reading
+;;; A text of the kit's reader, read from Markdown as the app begins.
+
+(var reading (@? doc) none)
+(var page-view-h f32 0.0)               ; how high the page's view is
+
+(func (reading-text) -> (@ str)
+  "# A text to read\n\
+   The kit's reader shows a text of blocks: headings, paragraphs filled \
+   to the width, items of lists, quotes, rules, and lines in letters of \
+   one width. It reads them from **plain Markdown**, as this was \
+   read, and lays them out again only when the width, the theme or the \
+   size of the text changes.\n\n\
+   ## Lists\n\
+   - An item with a dot.\n\
+   - An item long enough to be filled over more than one line, so \
+   that its lines begin under its first word and not under its dot.\n  \
+   - A deeper one, further in.\n\
+   1. A numbered one.\n\
+   2. And the next, with `code` and a [link](https://example.org) in \
+   it, said as words.\n\n\
+   ## Quotes and code\n\
+   > A quote is set off by a bar in the accent, its words dimmer than \
+   the text around it.\n\n\
+   ```\n\
+   (doc-markdown! d bytes n)    ; Markdown into blocks\n\
+   (ui-reader id d x y w h)     ; shown in a scroll view\n\
+   ```\n\n\
+   | kind     | drawn as                  |\n\
+   | -------- | ------------------------- |\n\
+   | heading  | the theme's heading font  |\n\
+   | item     | a dot or its number       |\n\n\
+   ---\n\n\
+   Lines are no longer than is easy to read: about forty times the \
+   height of the text. A line of code wider than the view scrolls \
+   across, as the view scrolls down where the text is longer than it. \
+   The rest of this page is here to be scrolled: it says the same once \
+   more. The kit's reader shows a text of blocks: headings, paragraphs \
+   filled to the width, items of lists, quotes, rules, and lines in \
+   letters of one width.\n")
+
+(func (page-read)
+  (let ([h (max (* 10.0 (step)) page-view-h)]
+        [(x y) (ui-flow-place card-w h)]
+        [(ix iy iw ih) (ui-titled-card x y card-w h "Reading")])
+    (ui-reader id-reader (sure reading) ix iy iw ih)))
 
 ;;; ---------------------------------------------------------------- every state
 ;;; Each part drawn in each state, from made-up flags: a part reads
@@ -887,6 +1248,12 @@
   (set! day (date-today))
   (set! due (+ (date-today) 14))
   (say! "Nothing done yet")
+  ;; the reading page's glyph is one of the app's own
+  (set! (^ (+ page-glyphs page-reading))
+        (own-glyph (function glyph-drawing book)))
+  (set! reading (doc-new))
+  (let ([(bytes n) (str-span (reading-text))])
+    (doc-markdown! (sure reading) bytes n))
   (theme-k! 0))
 
 (impl (app-pointer [what i32] [x f32] [y f32] [button i32])
@@ -1042,8 +1409,11 @@
                                       ph)]
             [cx (+ vx m)])
         (set! card-w (- (/ (- mw (* (f32 (- cols 1)) m)) (f32 cols)) 0.5))
-        (when (= page 7)
+        (when (= page page-every)
           (set! card-w (min mw (* 26.0 (ui-control-h)))))
+        (when (= page page-reading)
+          (set! card-w mw)
+          (set! page-view-h (- ph m)))
         (ui-flow-begin cx cy mw m)
         (with-disabled all-off
           (case page
@@ -1054,6 +1424,7 @@
             [(4) (page-layout)]
             [(5) (page-popups)]
             [(6) (page-charts)]
+            [(page-reading) (page-read)]
             [else (page-states)]))
         (ui-scroll-end (+ mw m m) (+ (ui-flow-end) m)))
       (check-band mx (- h m band-h) mw band-h)))

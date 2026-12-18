@@ -16,7 +16,10 @@ const module = await WebAssembly.compile(readFileSync(path));
 const table = new WebAssembly.Table({ element: 'anyfunc', initial: 4,
                                       maximum: 8 });
 const lent = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+// the clock, which a test may set, and is the host's until it does
+let clock = null;
 const exports = nodeInstance(module, [], undefined, {
+  host: { now: () => clock ?? performance.timeOrigin + performance.now() },
   // what a module says is to be heard comes to its own sound side: here
   // one instance is both (ggg/sound.schwa)
   sound: {
@@ -49,6 +52,8 @@ const exports = nodeInstance(module, [], undefined, {
     shared: new WebAssembly.Global({ value: 'i32', mutable: true }, 7),
     // what the module's own global is, read from outside
     counted: () => exports.counted.value,
+    // the clock says this from now on, in milliseconds
+    clock(ms) { clock = ms; },
   },
 });
 let failed = 0, ran = 0;

@@ -9,7 +9,8 @@
 //
 // A module that reads files, as a compiler does its libraries, reads
 // them from the tree that the page came from, each fetched once; under
-// Node, from the tree on the disk. One
+// Node, from the tree on the disk, where it lists a folder too
+// (ggg-file.js). One
 // that has a session in it (ggg-session.js) is given the group
 // "session", and exports what the session tells it by: "said", with a
 // kind of line, after the line was written where "room" said, and
@@ -22,6 +23,7 @@
 // says.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
+import { files } from './ggg-file.js';
 import { fonts } from './ggg-font.js';
 import { session, waits } from './ggg-session.js';
 
@@ -170,44 +172,6 @@ function give(text) {
   new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
 }
 
-// The files of the tree at `base`, read as they are asked for, and once.
-// A browser's worker may wait for a file that it asks its server for;
-// Node reads the disk.
-const disk = globalThis.process?.getBuiltinModule?.('node:fs');
-function files(base, string) {
-  const read = new Map();
-  function file(path) {
-    if (!read.has(path)) {
-      let bytes = null;
-      try {
-        if (disk) {
-          bytes = new Uint8Array(disk.readFileSync(new URL(path, base)));
-        } else {
-          const request = new XMLHttpRequest();
-          request.open('GET', new URL(path, base), false);
-          request.responseType = 'arraybuffer';
-          request.send();
-          if (request.status === 200) bytes = new Uint8Array(request.response);
-        }
-      } catch {
-        // there is none to read
-      }
-      read.set(path, bytes);
-    }
-    return read.get(path);
-  }
-  return {
-    size: (path) => file(string(path))?.length ?? -1,
-    read(path, at, bytes) {
-      const data = file(string(path))?.subarray(0, bytes);
-      if (!data) return -1;
-      new Uint8Array(memory.buffer, at, data.length).set(data);
-      return data.length;
-    },
-    write: () => -1,
-  };
-}
-
 async function begin({
   module, memory: given, files: base, stepped, mostWords: most,
 }) {
@@ -252,7 +216,7 @@ async function begin({
         postMessage({ sound: copy }, [copy.buffer]);
       },
     },
-    file: files(base, string),
+    file: files(base, string, () => memory),
     session: session({
       string,
       said(kind, text) {
@@ -277,6 +241,7 @@ async function begin({
             },
           },
           font: { load: pane.glyphs.load, reset: pane.glyphs.reset },
+          file: files(base, text, () => shared),
         }, shared);
       },
       // the session's shaders, as its compiler writes them, those that

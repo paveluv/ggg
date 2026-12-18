@@ -304,3 +304,51 @@
   (parallel-for (function range-body meet) 0 8 (i32 met))
   (check (>= (i32.popcnt (meeting.came met)) 2))
   (pool-stop!))
+
+;; Work taken a piece at a time: each piece by one thread, once, however
+;; long each takes, and the frame's memory that a piece takes is given
+;; back after it.
+(buffer pieces i32 1000)
+
+;; Counts the pieces from `from` to `to` in the counts at `at`, after
+;; work as long as the piece's number is large.
+(func (count-pieces [from i32] [to i32] [at i32])
+  (for (i from to)
+    (let ([scratch ((@ i32) (frame-alloc 64))]
+          [sum 0])
+      (for (j 0 (* i 100))
+        (inc! sum j))
+      (i32.store scratch sum)
+      (drop (i32.atomic.rmw.add ((@ i32) (+ at (* 4 i))) 1)))))
+
+;; Counts each piece of a hundred, from the piece's number times 100, a
+;; piece at a time again: work within work.
+(func (count-hundreds [from i32] [to i32] [at i32])
+  (for (i from to)
+    (parallel-each (function range-body count-pieces) (* i 100)
+                   (* (+ i 1) 100) at)))
+
+(func (pieces-counted [times i32]) -> i32
+  (let ([right 1])
+    (for (i 0 1000)
+      (unless (= (i32.load ((@ i32) (+ (i32 pieces) (* 4 i)))) times)
+        (set! right 0)))
+    right))
+
+(test work-taken-a-piece-at-a-time
+  (let ([mark (frame-mark)])
+    (memory.fill pieces 0 4000)
+    ;; with no pool, whoever asks takes every piece
+    (parallel-each (function range-body count-pieces) 0 1000 (i32 pieces))
+    (check (pieces-counted 1))
+    (check (= (frame-mark) mark))
+    (pool-start! 4)
+    (for (round 0 3)
+      (parallel-each (function range-body count-pieces) 0 1000
+                     (i32 pieces)))
+    (check (pieces-counted 4))
+    (parallel-each (function range-body count-pieces) 10 10 (i32 pieces))
+    (parallel-each (function range-body count-hundreds) 0 10 (i32 pieces))
+    (check (pieces-counted 5))
+    (check (= (frame-mark) mark))
+    (pool-stop!)))

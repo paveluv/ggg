@@ -1,16 +1,23 @@
 ;;; ggg/math.schwa — the math that WebAssembly leaves out: sines and
-;;; arctangents, and random numbers. Angles and results are f32, the
-;;; stack's float; the work in between is done in f64, which makes a few
-;;; terms of a series exact enough for an f32.
+;;; arctangents, logarithms and powers, and random numbers. Angles and
+;;; results are f32, the stack's float; the work in between is done in
+;;; f64, which makes a few terms of a series exact enough for an f32.
 ;;;
 ;;; sin4 and cos4 are of four angles at once, an f32x4 in and one out,
 ;;; for what has many to work out: their work is in f32, all four lanes
 ;;; by each instruction.
+;;;
+;;; The names that end in -f64 are of f64s, for what needs more than an
+;;; f32's seven digits: a fit, a sum of many, a sound's phase after an
+;;; hour. Each is within a few units of an f64's last place, but for
+;;; pow-f64 of large powers.
 
 (library (ggg math)
   (layer 30)
   (export pi tau ln-2 clamp clamp01 fmod distance
           sin cos sin-cos atan2 sin4 cos4 lanes-sum exp2
+          ln log2 log10 exp pow
+          ln-f64 log2-f64 log10-f64 exp-f64 pow-f64 sin-f64 cos-f64
           rng-seed! random random-in))
 
 (const pi 3.141592653589793)
@@ -208,6 +215,186 @@
     (* (f32 (poly u 1 1 (/ 1 2) (/ 1 6) (/ 1 24) (/ 1 120) (/ 1 720)
                   (/ 1 5040)))
        (f32.reinterpret_i32 (shl (+ (i32 n) 127) 23)))))
+
+;;; ---------------------------------------------------------------- in f64
+
+;; The largest f64: what is above it is endless.
+(const f64-most 1.7976931348623157e308)
+
+;; ln 2 in two parts: the first of so few bits that a whole number up
+;; to 2^21 times it is exact, and what is left. log10 2 the same, to
+;; 2^13.
+(const ln-2-high 6.93147180369123816490e-01)
+(const ln-2-low 1.90821492927058770002e-10)
+(const log10-2-high 3.01029995663611771306e-01)
+(const log10-2-low 3.69423907715893078616e-13)
+
+;; Whether x is above 0 and not endless: what has a logarithm.
+(func inline (has-log? [x f64]) -> i32
+  (and (> x 0.0) (<= x f64-most)))
+
+;; Returns e and ln m of x as 2^e m, for an x that has a logarithm, with
+;; m from √½ up to √2. ln m is 2 atanh z of z = (m - 1) / (m + 1),
+;; which is within 0.172 of 0, where the series of odd powers is within
+;; 1e-20 by z^23.
+(func (log-parts [x f64]) -> (i32 f64)
+  (let ([bits (i64.reinterpret_f64 x)]
+        [laid (i32 (shr-u bits 52))])
+    ;; an x below 2^-1022 is laid out otherwise: made 2^54 times bigger
+    (when (= laid 0)
+      (let ([(e lm) (log-parts (* x 18014398509481984.0))])
+        (return (values (- e 54) lm))))
+    (let ([m (f64.reinterpret_i64 (bit-or (bit-and bits #xfffffffffffff)
+                                          #x3ff0000000000000))]
+          [over (> m 1.4142135623730951)]
+          [m (if over (* m 0.5) m)]
+          [z (/ (- m 1.0) (+ m 1.0))])
+      (values (+ laid -1023 over)
+              (* 2.0 z (poly (* z z) 1 (/ 1 3) (/ 1 5) (/ 1 7) (/ 1 9)
+                             (/ 1 11) (/ 1 13) (/ 1 15) (/ 1 17) (/ 1 19)
+                             (/ 1 21) (/ 1 23)))))))
+
+;; The natural logarithm: of 0 minus endless, of endless endless, and of
+;; what is below 0 no number, as its root is none.
+(func (ln-f64 [x f64]) -> f64
+  (if (has-log? x)
+      (let ([(e lm) (log-parts x)])
+        (+ (* (f64 e) ln-2-high) (+ (* (f64 e) ln-2-low) lm)))
+      (if (= x 0.0) (/ -1.0 0.0) (+ x (sqrt x)))))
+
+;; The logarithm in base 2, exact of a power of two.
+(func (log2-f64 [x f64]) -> f64
+  (if (has-log? x)
+      (let ([(e lm) (log-parts x)])
+        (+ (f64 e) (* lm 1.4426950408889634)))
+      (ln-f64 x)))
+
+;; The logarithm in base 10, exact of a power of ten from 10^-22 to
+;; 10^22.
+(func (log10-f64 [x f64]) -> f64
+  (if (has-log? x)
+      (let ([(e lm) (log-parts x)])
+        (+ (+ (* (f64 e) log10-2-low) (* lm 0.4342944819032518))
+           (* (f64 e) log10-2-high)))
+      (ln-f64 x)))
+
+;; 2^k, for a k from -1022 to 1023: an f64's bits.
+(func inline (two-to [k i32]) -> f64
+  (f64.reinterpret_i64 (shl (i64 (+ k 1023)) 52)))
+
+;; e to the x: 2 to the nearest whole number n of x / ln 2, times e to
+;; what is left, r, which is within 0.35 of 0, where the series to r^13
+;; is within 5e-18. Past what an f64 holds it is endless, or 0.
+(func (exp-f64 [x f64]) -> f64
+  (when (> x 709.782712893384) (return (* x 1e308)))
+  (when (< x -746.0) (return 0.0))
+  (let ([n (nearest (* x 1.4426950408889634))]
+        [r (- (- x (* n ln-2-high)) (* n ln-2-low))]
+        [s (poly r 1 1 (/ 1 2) (/ 1 6) (/ 1 24) (/ 1 120) (/ 1 720)
+                 (/ 1 5040) (/ 1 40320) (/ 1 362880) (/ 1 3628800)
+                 (/ 1 39916800) (/ 1 479001600) (/ 1 6227020800))]
+        [k (i32 n)])
+    ;; 2^k in two steps where it is past an f64's own, rounded once
+    (cond
+      [(> k 1000) (* (* s (two-to (- k 1000))) (two-to 1000))]
+      [(< k -1000) (* (* s (two-to (+ k 1000))) (two-to -1000))]
+      [else (* s (two-to k))])))
+
+;; x to the power y. A y that is a whole number up to 64 either way is
+;; x multiplied by itself, which is exact where the power is an f64's:
+;; (pow-f64 10.0 3.0) is 1000. Any other is e to the y ln x, within
+;; 2e-13 of the power where y ln x is near ±700, as an f64 of that is
+;; within 1e-13 of it, and closer nearer 0. A power of -x by a y that
+;; is no whole number is no number; by an odd one, the power of x with
+;; its sign. Of 0, endless and no number it is what Math.pow gives.
+(func (pow-f64 [x f64] [y f64]) -> f64
+  (let ([a (abs x)]
+        [whole (= (floor y) y)]
+        [half (* y 0.5)]
+        [odd (and whole (!= (floor half) half))])
+    (cond
+      [(= y 0.0) 1.0]
+      [(and (< x 0.0) (not whole) (<= a f64-most)) (/ 0.0 0.0)]
+      [else
+       ;; a whole power up to 64 by squaring, where what it is of is not
+       ;; too large or too small for an f64 to hold all of its bits
+       (let ([v f64 0.0])
+         (when (and whole (<= (abs y) 64.0))
+           (let ([k (i32 (abs y))]
+                 [p a])
+             (set! v 1.0)
+             (loop more
+               (when (bit-and k 1) (set! v (* v p)))
+               (set! k (shr-u k 1))
+               (when k
+                 (set! p (* p p))
+                 (br more)))))
+         (set! v (if (and (>= v 2.2250738585072014e-308) (<= v f64-most))
+                     (if (< y 0.0) (/ 1.0 v) v)
+                     (exp-f64 (* y (ln-f64 a)))))
+         ;; an odd power of what is below 0, -0 among it, is below 0
+         (if (and odd (< (copysign 1.0 x) 0.0)) (- v) v))])))
+
+;; π/2 in three parts, the first two of 26 bits, so that a whole number
+;; up to 2^27 times either is exact, and what is left.
+(const half-pi-high 1.5707963407039642)
+(const half-pi-mid -1.3909067675399456e-08)
+(const half-pi-low 6.123233995736766e-17)
+
+;; Returns sin (x + turns π/2), as sin-turned does of an f32: x less
+;; the nearest multiple k of π/2, r, is within π/4 of 0, where the
+;; series to r^17 and to r^16 are within 1e-19, and which of them, with
+;; which sign, goes by k. Within 2e-16 for x up to 2^27 π/2 either way,
+;; some 2.1e8, where k π/2 is taken away exactly. Beyond that within an
+;; ulp of x, which is how far x may be from the angle it was worked out
+;; to be: 1e-7 at 1e9. From 2^53 on, where f64s are whole numbers two or
+;; more apart and the sines of two neighbours are anything, it is no
+;; number.
+(func (sin-turned-f64 [x f64] [turns i32]) -> f64
+  (unless (< (abs x) 9007199254740992.0)
+    (return (/ 0.0 0.0)))
+  (let ([k (nearest (* x (/ 2 pi)))]
+        ;; and -0 is left as it is
+        [r (if (= k 0.0)
+               x
+               (- (- (- x (* k half-pi-high)) (* k half-pi-mid))
+                  (* k half-pi-low)))]
+        [quarter (+ (i32 (i64 k)) turns)]
+        [r2 (* r r)]
+        [s (if (bit-and quarter 1)
+               (poly r2 1 (/ -1 2) (/ 1 24) (/ -1 720) (/ 1 40320)
+                     (/ -1 3628800) (/ 1 479001600) (/ -1 87178291200)
+                     (/ 1 20922789888000))
+               (* r (poly r2 1 (/ -1 6) (/ 1 120) (/ -1 5040)
+                          (/ 1 362880) (/ -1 39916800) (/ 1 6227020800)
+                          (/ -1 1307674368000) (/ 1 355687428096000))))])
+    (if (bit-and quarter 2) (- s) s)))
+
+(func inline (sin-f64 [x f64]) -> f64 (sin-turned-f64 x 0))
+(func inline (cos-f64 [x f64]) -> f64 (sin-turned-f64 x 1))
+
+;; The same five of an f32: the f64's, and in a shader the GPU's own.
+(shader-func (shader-log [x f32]) -> f32 "log")
+(shader-func (shader-log2 [x f32]) -> f32 "log2")
+(shader-func (shader-exp [x f32]) -> f32 "exp")
+(shader-func (shader-pow [x f32] [y f32]) -> f32 "pow")
+
+(func inline (ln [x f32]) -> f32
+  (if (shading?) (shader-log x) (f32 (ln-f64 (f64 x)))))
+
+(func inline (log2 [x f32]) -> f32
+  (if (shading?) (shader-log2 x) (f32 (log2-f64 (f64 x)))))
+
+(func inline (log10 [x f32]) -> f32
+  (if (shading?)
+      (* (shader-log2 x) log10-2-high)
+      (f32 (log10-f64 (f64 x)))))
+
+(func inline (exp [x f32]) -> f32
+  (if (shading?) (shader-exp x) (f32 (exp-f64 (f64 x)))))
+
+(func inline (pow [x f32] [y f32]) -> f32
+  (if (shading?) (shader-pow x y) (f32 (pow-f64 (f64 x) (f64 y)))))
 
 ;;; ---------------------------------------------------------------- random
 ;;; Park and Miller's generator: a seed plays the same numbers again.

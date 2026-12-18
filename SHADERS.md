@@ -43,6 +43,9 @@ SPIR-V has and WGSL has not is a list of its own, after that.
   buffer says, a stencil, a texture and an image read back, the same
   way.
 - `tests/back.schwa`: a buffer read back.
+- `tests/images.schwa`: images and heat pictures drawn among a frame's
+  shapes by the frame's own shader, which reads them from a buffer of
+  the module's, sharp and smooth, cut and moved; the frame read back.
 - `tests/solid.schwa`: a scene of three ways on the screen's frame,
   with depths and samples, read back by `tests/solid.js`; and
   `tests/matrix.schwa`, the matrices on the CPU.
@@ -53,11 +56,11 @@ SPIR-V has and WGSL has not is a list of its own, after that.
   name.
 
 - `tests/spirv.mjs`: the shaders of the tests above and of three apps,
-  53, written in SPIR-V: each a module that `spirv-val` takes for
+  72, written in SPIR-V: each a module that `spirv-val` takes for
   Vulkan, with the lines for its host that its WGSL has, and smaller
   than tint's of its WGSL.
 
-- `tests/msl.mjs`: the same, 70 with the apps', written in MSL: each
+- `tests/msl.mjs`: the same, 72 with the apps', written in MSL: each
   one that Metal takes, with the lines for its host that its WGSL has;
   and the first two files' shaders that compute are run by Metal
   there, with no window (`tests/metal.m`), for what a browser's page
@@ -68,12 +71,12 @@ SPIR-V has and WGSL has not is a list of its own, after that.
 
 In SPIR-V the same are run on a GPU by the host on Vulkan, where that
 host is built (`tests/programs.sh`): the apps, `tests/meshes.schwa`,
-`tests/pictures.schwa`, `tests/back.schwa`, `tests/solid.schwa`, whose
-frame is to the byte the host by Dawn's and the one drawn of tint's
-SPIR-V, and the console, whose session writes SPIR-V as it runs. The
-first two of the list are not: a browser's page runs them, and in
-SPIR-V their shaders are held to being valid, and no more (owed,
-below).
+`tests/pictures.schwa`, `tests/back.schwa`, `tests/images.schwa`,
+`tests/solid.schwa`, whose frame is to the byte the host by Dawn's and
+the one drawn of tint's SPIR-V, and the console, whose session writes
+SPIR-V as it runs. The first two of the list are not: a browser's
+page runs them, and in SPIR-V their shaders are held to being valid,
+and no more (owed, below).
 
 And by hand, on a GPU of one's own: `apps/sand.schwa` (`?app=sand`) is
 a box of sand that uses most of what is below, and shows checks to

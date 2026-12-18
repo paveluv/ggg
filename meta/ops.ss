@@ -159,6 +159,13 @@
 ;; Whether a float's sign is -.
 (define (minus? x) (or (fl< x 0.0) (eqv? x -0.0)))
 
+;; A float as it is written into the module: what is no number is the
+;; one whose sign is clear, whichever sign the machine gave it, as schwac
+;; writes it.
+(define (float-out x)
+  (let ([x (inexact x)])
+    (if (nan? x) +nan.0 x)))
+
 ;; The sixteen bytes of a vector written out, or #f.
 (define (vector-bytes w)
   (let ([shape (and (pair? (cdr w)) (assq (cadr w) simd-shapes))])
@@ -171,9 +178,9 @@
                [(null? xs) bv]
                [(and float? (real? (car xs)))
                 (if (= size 4)
-                    (bytevector-ieee-single-set! bv at (inexact (car xs))
+                    (bytevector-ieee-single-set! bv at (float-out (car xs))
                                                  'little)
-                    (bytevector-ieee-double-set! bv at (inexact (car xs))
+                    (bytevector-ieee-double-set! bv at (float-out (car xs))
                                                  'little))
                 (loop (cdr xs) (+ at size))]
                [(and (not float?) (exact? (car xs)) (integer? (car xs)))
@@ -270,9 +277,9 @@
                         (begin
                           (case lane
                             [(f32) (bytevector-ieee-single-set!
-                                    r at (cadr v) 'little)]
+                                    r at (float-out (cadr v)) 'little)]
                             [(f64) (bytevector-ieee-double-set!
-                                    r at (cadr v) 'little)]
+                                    r at (float-out (cadr v)) 'little)]
                             [else (bytevector-uint-set!
                                    r at (mod (cadr v) (expt 2 (* 8 size)))
                                    'little size)])
@@ -482,7 +489,8 @@
                (pick 'max-u (unsigned 'max-u max) #f 'gt_u a b))
              a more))
 (define-op (copysign a b)
-  (binary 'copysign (lambda (a b) (if (< b 0) (- (abs a)) (abs a)))
+  (binary 'copysign (lambda (a b)
+                      (if (minus? (inexact b)) (- (abs a)) (abs a)))
           #f 'copysign #f a b))
 
 ;; abs of a float or of a vector is an instruction; of a whole number,

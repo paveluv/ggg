@@ -3,10 +3,11 @@
 // until a key goes down; the key's own sound is then made, in the
 // device's thread, of the record that the page sent there; eight
 // voices that are each as loud as a wave can be come out within 1; and
-// when they are over there is silence. What the sounds are like is
-// checked by ear, by the checks that the app shows. Run in the page by
-// tools/shot.mjs as its --eval, which presses the keys after it: 1,
-// and when that is over 9.
+// when they are over there is silence. A tune that the app records is
+// heard as a recording is, sent across as it plays, as loud as it was
+// written. What the sounds are like is checked by ear, by the checks
+// that the app shows. Run in the page by tools/shot.mjs as its --eval,
+// which presses the keys after it: 1, when that is over 9, and then R.
 (async () => {
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   const told = () => ggg.sound.told();
@@ -38,6 +39,11 @@
     const eight = await heard('eight voices');
     if (!(eight > 0.9 && eight <= 1)) {
       throw new Error(`eight loud voices came out at ${eight}`);
+    }
+    // its loudest frames are 13000 in 32768, as the app wrote them
+    const tune = await heard('a tune');
+    if (Math.abs(tune - 13000 / 32768) > 0.005) {
+      throw new Error(`a tune's loudest sample was ${tune}`);
     }
     if (ggg.sound.rate < 8000) throw new Error(`a rate of ${ggg.sound.rate}`);
     console.log(`beeps: ok at ${ggg.sound.rate}`);

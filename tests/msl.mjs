@@ -85,8 +85,8 @@ let count = 0, bytesMsl = 0, bytesWgsl = 0;
 const files = [];
 for (const file of ['tests/shade.schwa', 'tests/gpu.schwa',
   'tests/twin.schwa', 'tests/pictures.schwa', 'tests/meshes.schwa',
-  'tests/solid.schwa', 'tests/back.schwa', 'apps/starlings.schwa',
-  'apps/sand.schwa', 'apps/demos.schwa']) {
+  'tests/solid.schwa', 'tests/back.schwa', 'tests/images.schwa',
+  'apps/starlings.schwa', 'apps/sand.schwa', 'apps/demos.schwa']) {
   const name = file.replace(/.*\/|\.schwa$/g, '');
   const out = `out/msl-test/${name}.wasm`;
   made = build(file, out, 'wgsl+msl');

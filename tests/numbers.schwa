@@ -1,0 +1,303 @@
+;;; tests/numbers.schwa — numbers in decimal, written and read
+;;; (ggg/decimal.schwa), and the logarithms, powers and sines of
+;;; ggg/math.schwa: each held here to what it must give, to the byte and
+;;; to the bit. tests/numbers.mjs holds the same functions, which this
+;;; module shows the host, to JavaScript's own over many numbers: Math,
+;;; toFixed, toPrecision and Number. ./build test runs both.
+
+(module (tests numbers)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg decimal)
+          (ggg math)))
+
+(var out (@? (vec u8)) none)
+
+;; The text written to, empty.
+(func (blank) -> (@ (vec u8))
+  (if-some (t out)
+    (then (text-clear! t) t)
+    (else (let ([t (text-of none)])
+            (set! out t)
+            t))))
+
+;; Whether a text holds what a string does.
+(func (holds? [t (@ (vec u8))] [s (@ str)]) -> i32
+  (str-is? s (text-start t) (text-size t)))
+
+(func (fixed? [x f64] [decimals i32] [s (@ str)]) -> i32
+  (let ([t (blank)])
+    (text-fixed! t x decimals)
+    (holds? t s)))
+
+(func (figures? [x f64] [count i32] [s (@ str)]) -> i32
+  (let ([t (blank)])
+    (text-figures! t x count)
+    (holds? t s)))
+
+(func (clock? [x f64] [decimals i32] [s (@ str)]) -> i32
+  (let ([t (blank)])
+    (text-clock! t x decimals)
+    (holds? t s)))
+
+(const nan (/ 0.0 0.0))
+(const endless (/ 1.0 0.0))
+
+;;; ---------------------------------------------------------------- writing
+
+(test fixed
+  (check (fixed? 3.14159 2 "3.14"))
+  (check (fixed? 7.0 0 "7"))
+  (check (fixed? 0.05 3 "0.050"))
+  ;; what rounds up carries into the whole part
+  (check (fixed? 9.96 1 "10.0"))
+  (check (fixed? 0.999 2 "1.00"))
+  (check (fixed? 99.999 0 "100"))
+  (check (fixed? -9.96 1 "-10.0"))
+  ;; a half goes away from 0, and a double is what it is: 9.95 is a
+  ;; little less, and 1.005 too
+  (check (fixed? 0.125 2 "0.13"))
+  (check (fixed? -0.125 2 "-0.13"))
+  (check (fixed? 2.5 0 "3"))
+  (check (fixed? -2.5 0 "-3"))
+  (check (fixed? 9.95 1 "9.9"))
+  (check (fixed? 1.005 2 "1.00"))
+  (check (fixed? -0.005 2 "-0.01"))
+  ;; what rounds to 0 has no sign
+  (check (fixed? -0.001 2 "0.00"))
+  (check (fixed? -0.0 1 "0.0"))
+  (check (fixed? -0.4 0 "0"))
+  ;; the decimals are 0 to 17, and those of a double are exact
+  (check (fixed? 123.456 17 "123.45600000000000307"))
+  (check (fixed? 0.1 20 "0.10000000000000001"))
+  (check (fixed? 2.5 -3 "3"))
+  (check (fixed? 5e-324 17 "0.00000000000000000"))
+  ;; up to 10^19 as it is, past that with an exponent
+  (check (fixed? 1e18 2 "1000000000000000000.00"))
+  (check (fixed? 9999999999999997952.0 0 "9999999999999997952"))
+  (check (fixed? 1.5e19 2 "1.5e19"))
+  (check (fixed? -1e300 2 "-1e300"))
+  (check (fixed? nan 2 "nan"))
+  (check (fixed? endless 2 "inf"))
+  (check (fixed? (- endless) 2 "-inf")))
+
+(test figures
+  (check (figures? 0.192 4 "0.192"))
+  (check (figures? 3958.0 4 "3958"))
+  (check (figures? -16.52 3 "-16.5"))
+  (check (figures? 123456.0 3 "123456"))
+  (check (figures? 3.14159 3 "3.14"))
+  (check (figures? 1.0 1 "1"))
+  (check (figures? 0.5 1 "0.5"))
+  (check (figures? 0.0 3 "0"))
+  (check (figures? -0.0 3 "0"))
+  ;; the zeros that end the decimals are left out, and a bare point
+  (check (figures? 2.5 4 "2.5"))
+  (check (figures? 9.996 3 "10"))
+  (check (figures? 0.0999 2 "0.1"))
+  (check (figures? 99.5 2 "100"))
+  (check (figures? 0.00125 2 "0.0013"))
+  (check (figures? 0.000123456 3 "0.000123"))
+  (check (figures? 0.1 17 "0.10000000000000001"))
+  ;; from a millionth up as it is, once rounded, and below that and
+  ;; from 10^19 with an exponent
+  (check (figures? 0.0000015 2 "0.0000015"))
+  (check (figures? 1e-6 3 "0.000001"))
+  (check (figures? 9.9999e-7 3 "0.000001"))
+  (check (figures? 9.9e-7 3 "9.9e-7"))
+  (check (figures? 2.5e-9 2 "2.5e-9"))
+  (check (figures? -2.5e-9 2 "-2.5e-9"))
+  (check (figures? 1.5e21 3 "1.5e21"))
+  (check (figures? 1e300 15 "1e300"))
+  (check (figures? 1e300 17 "1.0000000000000001e300"))
+  (check (figures? 5e-324 3 "4.94e-324"))
+  (check (figures? 1.7976931348623157e308 17 "1.7976931348623157e308"))
+  (check (figures? nan 3 "nan"))
+  (check (figures? (- endless) 3 "-inf")))
+
+(test clocks
+  (check (clock? 187.4 1 "3:07.4"))
+  (check (clock? 187.4 0 "3:07"))
+  (check (clock? 59.96 1 "1:00.0"))
+  (check (clock? 0.04 1 "0:00.0"))
+  (check (clock? 3725.0 0 "1:02:05"))
+  (check (clock? 3599.5 0 "1:00:00"))
+  (check (clock? 36000.25 2 "10:00:00.25"))
+  (check (clock? -5.0 0 "-0:05"))
+  (check (clock? -0.04 1 "0:00.0"))
+  (check (clock? nan 1 "nan")))
+
+;; A string of the frame takes no more of it than its bytes.
+(test strings-of-the-frame
+  (frame-reset!)
+  (let ([s (fixed-string 2.25 1)])
+    (check (str=? s "2.3"))
+    (check (= (frame-mark) (+ (str-bytes s) 3))))
+  (check (str=? (figures-string 1234.5 2) "1235"))
+  (check (str=? (clock-string 61.0 0) "1:01"))
+  (check (str=? (string-of "gain " (str (fixed-string -3.04 1)) " dB")
+                "gain -3.0 dB")))
+
+;;; ---------------------------------------------------------------- reading
+
+;; Reads a number from a string: whether it is x and ends after n bytes.
+(func (reads? [s (@ str)] [x f64] [n i32]) -> i32
+  (let ([(y p) (read-number (str-bytes s) (+ (str-bytes s) (str-len s)))])
+    (and (or (= y x) (and (!= x x) (!= y y)))
+         (= p (+ (str-bytes s) n)))))
+
+(func (reads-int? [s (@ str)] [x i64] [n i32]) -> i32
+  (let ([(y p) (read-int (str-bytes s) (+ (str-bytes s) (str-len s)))])
+    (and (= y x) (= p (+ (str-bytes s) n)))))
+
+(test numbers-read
+  (check (reads? "3.25" 3.25 4))
+  (check (reads? "-2.5e3x" -2500.0 6))
+  (check (reads? "+.5" 0.5 3))
+  (check (reads? "5." 5.0 2))
+  (check (reads? "0.1" 0.1 3))
+  (check (reads? "2.5e-9" 2.5e-9 6))
+  (check (reads? "1E+21" 1e21 5))
+  (check (reads? "0.000001" 1e-6 8))
+  (check (reads? "123456789012345678901" 1.2345678901234568e20 21))
+  (check (reads? "9999999999999997952" 9999999999999997952.0 19))
+  (check (reads? "-7983611471969620992" -7983611471969620992.0 20))
+  (check (reads? "0.30000000000000004" 0.30000000000000004 19))
+  (check (reads? "1e400" endless 5))
+  (check (reads? "-1e-400" -0.0 7))
+  ;; an e with no digits after it is no exponent
+  (check (reads? "1e" 1.0 1))
+  (check (reads? "1e+ 2" 1.0 1))
+  (check (reads? "7 8" 7.0 1))
+  ;; no digits, no number: it ends where it began, and is 0
+  (check (reads? "" 0.0 0))
+  (check (reads? "-" 0.0 0))
+  (check (reads? "." 0.0 0))
+  (check (reads? "-.e5" 0.0 0))
+  (check (reads? " 1" 0.0 0))
+  (check (reads? "nan" 0.0 0)))
+
+(test whole-numbers-read
+  (check (reads-int? "-42 " -42 3))
+  (check (reads-int? "+7" 7 2))
+  (check (reads-int? "0012" 12 4))
+  (check (reads-int? "9223372036854775807" 9223372036854775807 19))
+  (check (reads-int? "-9223372036854775808" -9223372036854775808 20))
+  (check (reads-int? "3.5" 3 1))
+  (check (reads-int? "x" 0 0))
+  (check (reads-int? "-" 0 0)))
+
+;; What is written with 17 digits that count is read back as it was,
+;; and is where the text ends.
+(test written-and-read-back
+  (let ([t (blank)]
+        [x f64 1.0]
+        [wrong 0])
+    (for (i 0 5000)
+      ;; numbers of every size, of both signs, with any digits
+      (set! x (* (+ 1.0 (/ (* 9.0 (f64 (rem (* i 7919) 10007))) 10007.0))
+                 (ten-power (- (rem (* i 13) 45) 22))
+                 (ten-power (- (rem (* i 7) 29) 14))
+                 (ten-power (- (rem (* i 3) 31) 15))
+                 (if (bit-and i 1) -1.0 1.0)))
+      (text-clear! t)
+      (text-figures! t x 17)
+      (let ([(y p) (read-number (text-start t)
+                                (+ (text-start t) (text-size t)))])
+        (unless (and (= y x) (= p (+ (text-start t) (text-size t))))
+          (inc! wrong))))
+    (check (= wrong 0))))
+
+;; 10^k for a k from -22 to 22, near enough.
+(func (ten-power [k i32]) -> f64
+  (let ([x f64 1.0])
+    (for (i 0 (abs k))
+      (set! x (* x 10.0)))
+    (if (< k 0) (/ 1.0 x) x)))
+
+(test blanks-and-words
+  (let ([s " \t x\ny"]
+        [at (str-bytes s)]
+        [end (+ (str-bytes s) (str-len s))])
+    (check (= (skip-blanks at end) (+ at 3)))
+    (check (= (skip-blanks (+ at 3) end) (+ at 3)))
+    (check (= (word-end (+ at 3) end) (+ at 4)))
+    (check (= (word-end (+ at 5) end) end))
+    (check (= (skip-blanks end end) end))))
+
+;;; ---------------------------------------------------------------- math
+
+;; What is exact is so to the bit; the rest tests/numbers.mjs holds to
+;; Math.
+(test logarithms-and-powers
+  (check (= (ln-f64 1.0) 0.0))
+  (check (= (ln-f64 0.0) (- endless)))
+  (check (!= (ln-f64 -1.0) (ln-f64 -1.0)))
+  (check (= (log2-f64 1024.0) 10.0))
+  (check (= (log2-f64 5e-324) -1074.0))
+  (check (= (log10-f64 1e22) 22.0))
+  (check (= (log10-f64 0.001) -3.0))
+  (check (= (exp-f64 0.0) 1.0))
+  (check (= (exp-f64 -800.0) 0.0))
+  (check (= (exp-f64 710.0) endless))
+  (check (= (pow-f64 10.0 3.0) 1000.0))
+  (check (= (pow-f64 2.0 -2.0) 0.25))
+  (check (= (pow-f64 -2.0 3.0) -8.0))
+  (check (= (pow-f64 nan 0.0) 1.0))
+  (check (!= (pow-f64 -2.0 0.5) (pow-f64 -2.0 0.5)))
+  (check (= (pow-f64 0.0 -1.0) endless))
+  (check (= (pow-f64 -0.0 -1.0) (- endless)))
+  (check (= (sin-f64 0.0) 0.0))
+  (check (= (cos-f64 0.0) 1.0))
+  (check (!= (sin-f64 1e17) (sin-f64 1e17))))
+
+;; Of an f32 the same, by the f64's.
+(test logarithms-and-powers-of-f32
+  (check (= (ln 1.0) 0.0))
+  (check (= (log2 8.0) 3.0))
+  (check (= (log10 1000.0) 3.0))
+  (check (= (exp 0.0) 1.0))
+  (check (= (exp 100.0) (f32 endless)))
+  (check (= (pow 2.0 10.0) 1024.0))
+  (check (= (pow 9.0 0.5) 3.0))
+  (check-near (ln 10.0) 2.3025851 1e-6)
+  (check-near (exp 1.0) 2.7182817 1e-6))
+
+;;; ------------------------------------------------- for tests/numbers.mjs
+
+(expose "ln" ln-f64)
+(expose "log2" log2-f64)
+(expose "log10" log10-f64)
+(expose "exp" exp-f64)
+(expose "pow" pow-f64)
+(expose "sin" sin-f64)
+(expose "cos" cos-f64)
+
+;; x written with so many decimals, or figures: a string's place, in
+;; the frame's memory.
+(func (fixed-of [x f64] [decimals i32]) -> (@ str)
+  (frame-reset!)
+  (fixed-string x decimals))
+
+(func (figures-of [x f64] [count i32]) -> (@ str)
+  (frame-reset!)
+  (figures-string x count))
+
+(expose "fixed" fixed-of)
+(expose "figures" figures-of)
+
+;; Reads the number in a string: what it is.
+(func (number-of [s (@ str)]) -> f64
+  (let ([(x p) (read-number (str-bytes s) (+ (str-bytes s) (str-len s)))])
+    x))
+
+(expose "number" number-of)
+
+;; Room for a string that the host writes, and its place.
+(buffer given u8 64)
+(func (given-place) -> (@ u8) given)
+(expose "given" given-place)
+
+(func (clock-of [seconds f64] [decimals i32]) -> (@ str)
+  (frame-reset!)
+  (clock-string seconds decimals))
+
+(expose "clock" clock-of)

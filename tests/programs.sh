@@ -4,6 +4,9 @@
 #
 # - tests/args.schwa is run with arguments, and must write them to a file
 #   and return how many there were;
+# - tests/folders.schwa lists a folder of the tests', which must be its
+#   names in order, a folder's with a slash, and the files' sizes; so
+#   must the host with a window and no browser, and the host in C;
 # - tests/read-forms.schwa reads every file of schwa in the tree with the
 #   compiler's own reader, and what it reads must be what Chez's reader
 #   reads of the same file (tests/forms.ss), to the bit; and of a file
@@ -59,7 +62,8 @@
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
-#   the frames of what the page sends it (tests/beeps.js);
+#   the frames of what the page sends it, a recording's too
+#   (tests/beeps.js);
 # - and where the host with a window and no browser has its packages
 #   (host/node-sdl/) and there is a screen, the apps are run there, in
 #   a window that is never shown and with nothing heard
@@ -67,9 +71,9 @@
 # - and where the host in C has its libraries unpacked (host/c/) and
 #   there is a screen, it is built, and runs the apps so too: a frame of
 #   the directory, a game heard, an app left for another and gone back
-#   to, threads, a test's own shaders, for what they say of the GPU,
-#   and the console: statements typed to it, one that never ends
-#   stopped, and what its session draws;
+#   to, a recording heard, threads, a test's own shaders, for what they
+#   say of the GPU, and the console: statements typed to it, one that
+#   never ends stopped, and what its session draws;
 # - and where Vulkan's headers are too, the same host on Vulkan itself,
 #   with no compiler of WGSL in it: the apps made again with their
 #   shaders in SPIR-V, and run so; and a frame of it held to the other
@@ -104,6 +108,17 @@ two words" ]; then
   exit 1
 fi
 echo "a program takes its arguments, writes a file and returns a status"
+
+# a folder's list, in a program built by the compiler that Chez runs
+scheme --script meta/build.ss tests/folders.schwa > /dev/null
+folders="listed: B.txt 4 a.txt 2 inner/ -1; inner: c.txt 4; a file: none; \
+nothing: none; times 1"
+said="$(node tools/run.mjs out/folders.wasm)"
+if [ "$said" != "$folders" ]; then
+  echo "FAIL folders: it said: $said"
+  exit 1
+fi
+echo "a program lists a folder: its names in order, a folder's, sizes"
 
 scheme --script meta/build.ss tests/read-forms.schwa
 files=0
@@ -436,6 +451,24 @@ by a shader, and drawn on with depths, two at once"
       fi
     done
   done
+  # images (tests/images.schwa): stretched sharp and smooth, cut by a
+  # clip, over and under boxes, made, changed, given back and moved in
+  # a pool made again, and heat pictures by ramps; the module reads its
+  # frame back and says what it found. A frame is drawn here only when
+  # it is read, so it is read until the module has its
+  node tools/run.mjs out/schwac.wasm tests/images.schwa out/images.wasm \
+    wgsl > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs images \
+    out/images.png --size 480x200 --ms 1500 --eval \
+    '(async () => { for (let i = 0; i < 30; i++) await ggg.read(); })()' \
+    2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] images: ok"; then
+    echo "FAIL images, drawn among the frame's shapes:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "images are drawn among the frame's shapes, sharp and smooth, and \
+heat pictures by ramps of three colors"
   # a scene of three ways on the screen's own frame, with a depth for
   # each pixel and four samples to one (tests/solid.schwa): the frame
   # is read back, for the near thing in front and an edge that is smooth
@@ -532,21 +565,24 @@ whatever it types by then"
 the app told when it is refused or taken back"
   # an app that is heard (apps/beeps.schwa), by nobody: no device until
   # a key goes down; then the key's sound, made in the device's thread
-  # of the record that the page sent there; and eight loud voices that
-  # come out within 1. What the sounds are like is checked by ear, by
-  # the checks that the app shows
+  # of the record that the page sent there; eight loud voices that come
+  # out within 1; and a tune that it records, heard as it was written.
+  # What the sounds are like is checked by ear, by the checks that the
+  # app shows
   node tools/run.mjs out/schwac.wasm apps/beeps.schwa out/beeps.wasm wgsl \
     > /dev/null
   said="$(node --experimental-websocket tools/shot.mjs beeps out/beeps.png \
     --ms 500 --eval "$(cat tests/beeps.js)" \
-    --do "wait:900,key:1,wait:1200,key:9,wait:4500" 2>&1)" || true
+    --do "wait:900,key:1,wait:1200,key:9,wait:4500,key:r,wait:5500" \
+    2>&1)" || true
   if ! echo "$said" | grep -q "^\[log\] beeps: ok"; then
     echo "FAIL an app that is heard, in a browser:"
     echo "$said" | grep -v "^\[debug" | head -8
     exit 1
   fi
   echo "an app is heard once a key is pressed: its sound side makes the \
-frames in the device's thread, of what the page sends it, within 1"
+frames in the device's thread, of what the page sends it, within 1; and \
+a recording, as it was written"
 else
   echo "no browser here: the shaders were not given to one's compiler"
 fi
@@ -558,7 +594,7 @@ if [ -d host/node-sdl/node_modules/@kmamal/sdl ] \
   && screen; then
   # the apps it runs, each with its shaders: the tests above built some
   # of them for no host
-  for app in apps/demos games/tailwind apps/galaxy; do
+  for app in apps/demos games/tailwind apps/galaxy tests/folders; do
     node tools/run.mjs out/schwac.wasm "$app.schwa" \
       "out/$(basename "$app").wasm" wgsl > /dev/null
   done
@@ -583,11 +619,13 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   && screen; then
   ./build host > /dev/null
   for app in apps/demos games/tailwind apps/galaxy apps/sand \
-    apps/starlings; do
+    apps/starlings tests/folders; do
     node tools/run.mjs out/schwac.wasm "$app.schwa" \
       "out/$(basename "$app").wasm" wgsl > /dev/null
   done
   node tools/run.mjs out/schwac.wasm tests/meshes.schwa out/meshes.wasm \
+    wgsl > /dev/null
+  node tools/run.mjs out/schwac.wasm tests/images.schwa out/images.wasm \
     wgsl > /dev/null
   node tools/run.mjs out/schwac.wasm apps/console.schwa \
     out/console-shaded.wasm wgsl > /dev/null
@@ -613,6 +651,24 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   hosted demos --ms 500 --do click:480:218,wait:900,back,wait:700
   if echo "$said" | grep -q '"sound"'; then
     echo "FAIL the host in C: nothing was gone back to: $said"
+    exit 1
+  fi
+  # an app that lists a folder, and says what it found
+  hosted folders --ms 300
+  if ! echo "$said" | grep -qxF "$folders"; then
+    echo "FAIL the host in C: a folder's list: $said"
+    exit 1
+  fi
+  # a tune that an app records, heard as a recording is, sent across as
+  # it plays to the device's thread: its loudest frames are 13000 in
+  # 32768, as it wrote them
+  node tools/run.mjs out/schwac.wasm apps/beeps.schwa out/beeps.wasm wgsl \
+    > /dev/null
+  hosted beeps --ms 500 --do key:r,wait:1500
+  loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
+  if ! awk "BEGIN { l = \"$loudest\" + 0; exit !(l > 0.392 && l < 0.402) }"
+  then
+    echo "FAIL the host in C: a recording is heard at $loudest: $said"
     exit 1
   fi
   # an app with threads, which says how many it runs
@@ -660,6 +716,13 @@ screen: $said"
       exit 1
     fi
   done
+  # images, which read their frame back (tests/images.schwa)
+  hosted images --scale 1 --size 480x200 --ms 1500
+  if ! echo "$said" | grep -q "^images: ok"; then
+    echo "FAIL the host in C: images were not drawn as they should be:"
+    echo "$said" | grep -v "^Warning: max" | head -6
+    exit 1
+  fi
   # the console, an app in a thread of its own with the compiler in it:
   # statements typed to it are built and run; one that never ends is
   # stopped by Escape, or the next would never be seen to; and what the
@@ -676,9 +739,9 @@ key:return,wait:2500"
     exit 1
   fi
   echo "the host in C runs the apps, with no JavaScript: a game heard, an \
-app left for another and gone back to, threads, what a GPU does with \
-buffers, textures and passes, and the console, whose session is stopped \
-and draws"
+app left for another and gone back to, a folder listed, threads, what a \
+GPU does with buffers, textures and passes, and the console, whose \
+session is stopped and draws"
 else
   echo "the host in C was not tried: its libraries are not unpacked, or \
 there is no screen"
@@ -694,7 +757,7 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   ./build host-vulkan > /dev/null
   mkdir -p out/spirv
   for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
-    tests/solid tests/pictures tests/back apps/starlings; do
+    tests/solid tests/pictures tests/back tests/images apps/starlings; do
     node tools/run.mjs out/schwac.wasm "$top.schwa" \
       "out/spirv/$(basename "$top").wasm" spirv > /dev/null
   done
@@ -797,6 +860,12 @@ left down for the app:"
       exit 1
     fi
   done
+  vulkaned images --scale 1 --size 480x200 --ms 1500
+  if ! echo "$said" | grep -q "^images: ok"; then
+    echo "FAIL the host on Vulkan: images were not drawn as they should be:"
+    echo "$said" | head -6
+    exit 1
+  fi
   # a scene with depths and four samples to a pixel, which stands still:
   # the frame is the one that the host by Dawn draws, where that host
   # is, to the byte

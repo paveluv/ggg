@@ -1,11 +1,14 @@
 ;;; ggg/ui/charts.schwa — small charts: a sparkline, a line chart of
 ;;; several series over a grid, and a legend. Their colors are the
-;;; theme's series, by number.
+;;; theme's series, by number, or the app's own where a legend is given
+;;; them (ui-legend-paints, ui-legend-key).
 
 (library (ggg ui charts)
   (layer 60)
   (import (ggg base) (ggg math) (ggg gfx) (ggg ui kit) (ggg ui controls))
-  (export ui-sparkline ui-line-chart ui-legend ui-legend-h series-paint))
+  (export ui-sparkline ui-line-chart ui-legend ui-legend-h series-paint
+          ui-legend-paints ui-legend-paints-h ui-legend-key
+          ui-legend-key-w))
 
 ;; The color of series k.
 (func (series-paint [k i32]) -> paint
@@ -110,10 +113,11 @@
       (plot gx top gw gh (+ values (* s n)) n lo hi (series-paint s) lw
             (= count 1)))))
 
-;; Lays out, and draws where `draw` is, a legend of n names in width w:
-;; returns how high it is.
-(func (legend [x f32] [y f32] [w f32] [names (@ (@ str))] [n i32]
-              [draw i32]) -> f32
+;; Lays out, and draws where `draw` is, a legend of n names in width w,
+;; in the paints given or else the theme's series: returns how high it
+;; is.
+(func (legend [x f32] [y f32] [w f32] [names (@ (@ str))]
+              [paints (@? paint)] [n i32] [draw i32]) -> f32
   (let ([f (ui-font font-small)]
         [h (nearest (* 1.5 (font-height f)))]
         [sw (nearest (* 0.7 theme-text-px))]
@@ -128,7 +132,10 @@
           (inc! cy h))
         (when draw
           (fill-round-box cx (nearest (+ cy (* 0.5 (- h sw)))) sw sw
-                          (series-paint k) (* 0.3 sw))
+                          (if-some (ps paints)
+                            (then (^ (+ ps k)))
+                            (else (series-paint k)))
+                          (* 0.3 sw))
           (ui-text-in (+ cx sw (* 0.5 g)) cy (text-width name f) h name
                       (theme.ink-dim ui-theme) f align-left))
         (inc! cx (+ iw g g))))
@@ -136,7 +143,33 @@
 
 (func (ui-legend [x f32] [y f32] [w f32] [names (@ (@ str))] [n i32])
   -> f32
-  (legend x y w names n 1))
+  (legend x y w names none n 1))
 
 (func (ui-legend-h [w f32] [names (@ (@ str))] [n i32]) -> f32
-  (legend 0.0 0.0 w names n 0))
+  (legend 0.0 0.0 w names none n 0))
+
+;; A legend whose colors are the app's own, which mean things of its own
+;; (what is ours, what was recorded): name k is in paint k.
+(func (ui-legend-paints [x f32] [y f32] [w f32] [names (@ (@ str))]
+                        [paints (@ paint)] [n i32]) -> f32
+  (legend x y w names paints n 1))
+
+(func (ui-legend-paints-h [w f32] [names (@ (@ str))] [paints (@ paint)]
+                          [n i32]) -> f32
+  (legend 0.0 0.0 w names paints n 0))
+
+;; How wide a legend's one key is: its mark and its name.
+(func (ui-legend-key-w [name (@ str)]) -> f32
+  (+ (nearest (* 0.7 theme-text-px)) (* 0.5 (ui-gap))
+     (text-width name (ui-font font-small))))
+
+;; Draws one key of a legend, a mark of a color and a name, from x in the
+;; line at y, and returns where the next one goes.
+(func (ui-legend-key [x f32] [y f32] [name (@ str)] [p paint]) -> f32
+  (let ([f (ui-font font-small)]
+        [h (nearest (* 1.5 (font-height f)))]
+        [sw (nearest (* 0.7 theme-text-px))])
+    (fill-round-box x (nearest (+ y (* 0.5 (- h sw)))) sw sw p (* 0.3 sw))
+    (ui-text-in (+ x sw (* 0.5 (ui-gap))) y (text-width name f) h name
+                (theme.ink-dim ui-theme) f align-left)
+    (+ x (ui-legend-key-w name) (* 2.0 (ui-gap)))))

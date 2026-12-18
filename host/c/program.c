@@ -4,8 +4,8 @@
  * file into one binary. ./build schwac-native makes the compiler so.
  *
  * It provides what host/node/node.mjs does of the groups "host", "args" and
- * "file" of ggg/host.schwa, as far as the compiler asks: a log, the
- * arguments, a file's size, and reading and writing one. The program's
+ * "file" of ggg/host.schwa: a log, the arguments, a file's size, reading
+ * and writing one, and the list of a folder (folder.h). The program's
  * "main" is called once, and what it returns is the status. A trap is
  * a failure, said with status 70, as tools/run.mjs has it. */
 #include <stdio.h>
@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "folder.h"
 #include "program.h"
 #include "wasm-rt-impl.h"
 
@@ -121,6 +122,21 @@ u32 w2c_file_write(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
   if (!f) return (u32)-1;
   n = fwrite(from, 1, bytes, f);
   return (fclose(f) == 0 && n == bytes) ? 0 : (u32)-1;
+}
+
+/* The list of a folder, if it fits in `bytes` at `at`: how many bytes it
+ * is, or -1 if there is no folder at the path. A program that lists none
+ * does not import this, and it is not called. */
+u32 w2c_file_list(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
+  char* name = string_at(path);
+  size_t size = 0;
+  u8* list = folder_listing(name, &size);
+  u32 said = list && size <= 0x7fffffff ? (u32)size : (u32)-1;
+  (void)file;
+  free(name);
+  if (list && size <= bytes) memcpy(address(at, size), list, size);
+  free(list);
+  return said;
 }
 
 int main(int argc, char** argv) {

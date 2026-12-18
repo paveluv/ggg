@@ -40,6 +40,7 @@
 #include <time.h>
 #include <SDL3/SDL.h>
 #include <wasmtime.h>
+#include "folder.h"
 #include "gpu.h"
 #include "host.h"
 
@@ -494,14 +495,11 @@ static void gpu_frame_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   }
 
 static char modules[400];
-// A file of the tree's, by its path there: where it is from here.
+// A file or a folder of the tree's, by its path there: where it is from
+// here.
 static const char *filed(const char *path) {
   static char found[900];
-  FILE *there = fopen(path, "rb");
-  if (there) {
-    fclose(there);
-    return path;
-  }
+  if (SDL_GetPathInfo(path, NULL)) return path;
   snprintf(found, sizeof found, "%s/../%s", modules, path);
   return found;
 }
@@ -635,6 +633,23 @@ static void file_read(const wasmtime_val_t *a, wasmtime_val_t *r) {
   }
   free(path);
   GIVES_I32(got);
+}
+
+// What a folder of the tree's holds (folder.h), written where the
+// module said if it fits: how many bytes it is, or -1.
+static void file_list(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  char *path = string(U(0));
+  if (!path) return;
+  size_t size = 0;
+  uint8_t *list = folder_listing(filed(path), &size);
+  free(path);
+  int64_t said = list && size <= INT32_MAX ? (int64_t)size : -1;
+  if (said > 0 && size <= U(2)) {
+    uint8_t *to = host_import_span(U(1), size);
+    if (to) memcpy(to, list, size);
+  }
+  free(list);
+  GIVES_I32(said);
 }
 
 // What an app with a session in it asks of the session's host
@@ -824,6 +839,7 @@ static const Hosted HOSTS[] = {
   { "thread", "cores", thread_cores, "", "i" },
   { "file", "size", file_size, "i", "i" },
   { "file", "read", file_read, "iii", "i" },
+  { "file", "list", file_list, "iii", "i" },
   { "session", "do", session_do_, "i", "" },
   { "session", "stop", session_stop_, "", "" },
   { "session", "pane", session_pane_, "ffffF", "" },

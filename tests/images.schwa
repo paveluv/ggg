@@ -1,0 +1,220 @@
+;;; tests/images.schwa — images drawn among the frame's other shapes
+;;; (ggg/image.schwa): stretched sharp and smooth, cut by a clip, drawn
+;;; over and under boxes and on a circle, clear in part, one changed in
+;;; every frame and one in a row of it, one given back and another made
+;;; in its room, one so big that the pool is made again under the
+;;; others, and heat pictures through ramps of three colors. A frame is
+;;; kept in a texture and read back, and its pixels are held to what
+;;; each should be. The module says what it found, by the host's log,
+;;; where tests/programs.sh looks: "images: ok", or the first pixel that
+;;; is wrong. A host that draws a frame only when it is read, as a
+;;; browser does with no page to show, is read until a frame is kept.
+
+(module (tests images)
+  (import (ggg base) (ggg host) (ggg gpu) (ggg gfx) (ggg image)
+          (ggg shell)))
+
+(const ground #xff203040)               ; what all is drawn over
+
+;; An image of four by four, row after row: the third row's first is
+;; half clear, and its second all clear.
+(data a-colors i32
+  #xff000000 #xffffffff #xffff0000 #xff00ff00
+  #xff0000ff #xffffff00 #xff00ffff #xffff00ff
+  #x80ff0000 #x00000000 #xff808080 #xff404040
+  #xff123456 #xff654321 #xffabcdef #xfffedcba)
+
+;; The pixels looked at, in logical pixels, each with the color it
+;; should be and how far each of its numbers may be from that.
+(data probe-x i32
+  4
+  24 40 56 72 24 40 56 72 24 40 56 72 24 40 56 72
+  112 104 184 216 260 277 304 377 384
+  32 64 96 160 248 264 304 344 372 372)
+(data probe-y i32
+  4
+  8 8 8 8 24 24 24 24 40 40 40 40 56 56 56 56
+  8 8 8 8 8 8 8 1 12
+  88 88 88 88 80 80 88 80 76 84)
+(data probe-want i32
+  #xffff0000
+  ;; the image, sharp: a texel for each block of 16 pixels; the half
+  ;; clear one over the ground, and the clear one the ground
+  #xff000000 #xffffffff #xffff0000 #xff00ff00
+  #xff0000ff #xffffff00 #xff00ffff #xffff00ff
+  #xff901820 #xff203040 #xff808080 #xff404040
+  #xff123456 #xff654321 #xffabcdef #xfffedcba
+  ;; smooth: between black and white, and near black; within a clip,
+  ;; and past it; over a red box, under a green one, and the box; and
+  ;; on a circle, past it and in it
+  #xff878787 #xff080808 #xff000000 #xff203040 #xff000000 #xff00ff00
+  #xffff0000 #xff203040 #xffffff00
+  ;; heat, sharp: blue, red and white at 0, 5 and 10; smooth, between
+  ;; the first two; clear at 0 and yellow at 10; the big image, the one
+  ;; in another's room, and the two rows of one, the second changed
+  #xff0000ff #xffff0000 #xffffffff #xff83007c #xff203040 #xffffff00
+  #xffff8000 #xff00ff80 #xff0000ff #xffff0000)
+(data probe-near i32
+  0
+  1 1 1 1 1 1 1 1 4 0 1 1 1 1 1 1
+  12 12 1 0 1 0 0 0 1
+  2 2 2 12 0 2 1 1 1 1)
+
+(const probes 36)
+
+(var frames i32 0)
+(var a i32 0)                           ; four by four, of a-colors
+(var b i32 0)                           ; one pixel, changed each frame
+(var c i32 0)                           ; given back
+(var d i32 0)                           ; made in c's room
+(var e i32 0)                           ; big: the pool made again
+(var f i32 0)                           ; two by two, a row changed
+(var heat i32 0)                        ; 0, 5, 10: blue, red, white
+(var heat-2 i32 0)                      ; 0, 10: clear, yellow
+(var kept i32 0)                        ; the texture a frame is kept in
+(var asked i32 0)                       ; the frame that was kept, or 0
+(var want-b i32 0)                      ; b's color in that frame
+(var tries i32 0)
+
+(func (fill! [image i32] [color i32])
+  (let ([pixels (image-pixels image)])
+    (for (k 0 (* (image-w image) (image-h image)))
+      (set! (^ (+ pixels k)) color)))
+  (image-changed! image))
+
+(func (make!)
+  (set! a (image-new 4 4))
+  (memory.copy (image-pixels a) a-colors 64)
+  (image-changed! a)
+  (set! b (image-new 1 1))
+  (set! c (image-new 8 8))
+  (fill! c #xff800080)
+  (set! f (image-new 2 2))
+  (fill! f #xff0000ff)
+  (set! heat (heat-new 3 1))
+  (let ([numbers (heat-numbers heat)])
+    (set! (^ numbers) 0.0)
+    (set! (^ (+ numbers 1)) 5.0)
+    (set! (^ (+ numbers 2)) 10.0))
+  (image-changed! heat)
+  (heat-ramp! heat 0.0 10.0 (rgb #x0000ff) (rgb #xff0000) (rgb #xffffff))
+  (set! heat-2 (heat-new 2 1))
+  (set! (^ (+ (heat-numbers heat-2) 1)) 10.0)
+  (image-changed! heat-2)
+  (heat-ramp! heat-2 0.0 10.0 0 #x80ffff00 (rgb #xffff00)))
+
+(impl (app-draw [w f32] [h f32])
+  (inc! frames)
+  (case frames
+    [(1) (make!)]
+    ;; one so big that the pool is made again, after the others were
+    ;; sent to it; and one given back, whose room is then free
+    [(2) (set! e (image-new 300 300))
+         (fill! e #xffff8000)
+         (image-free! c)]
+    [(3) (set! d (image-new 8 8))
+         (fill! d #xff00ff80)]
+    [(4) (let ([pixels (image-pixels f)])
+           (set! (^ (+ pixels 2)) #xffff0000)
+           (set! (^ (+ pixels 3)) #xffff0000))
+         (image-rows-changed! f 1 1)]
+    [else (nop)])
+  (let ([color (bit-or #xff000080 (shl (bit-and (* frames 29) 255) 16))])
+    (set! (^ (image-pixels b)) color)
+    (image-changed! b)
+    (fill-box 0.0 0.0 w h (rgb #x203040))
+    (fill-box 0.0 0.0 8.0 8.0 (rgb #xff0000))
+    (draw-image a 16.0 0.0 64.0 64.0 image-sharp)
+    (draw-image a 96.0 0.0 64.0 64.0 image-smooth)
+    (with-clip (176.0 0.0 32.0 64.0)
+      (draw-image a 176.0 0.0 64.0 64.0 image-sharp))
+    (fill-box 256.0 0.0 64.0 64.0 (rgb #xff0000))
+    (draw-image a 256.0 0.0 32.0 64.0 image-sharp)
+    (fill-box 276.0 0.0 4.0 64.0 (rgb #x00ff00))
+    (draw-image b 336.0 0.0 16.0 16.0 image-sharp)
+    (fill-circle 392.0 16.0 16.0
+                 (image-paint a 376.0 0.0 32.0 32.0 image-sharp))
+    (draw-image heat 16.0 72.0 96.0 32.0 image-sharp)
+    (draw-image heat 128.0 72.0 96.0 32.0 image-smooth)
+    (draw-image heat-2 240.0 72.0 32.0 16.0 image-sharp)
+    (draw-image e 288.0 72.0 32.0 32.0 image-sharp)
+    (draw-image d 336.0 72.0 16.0 16.0 image-sharp)
+    (draw-image f 368.0 72.0 16.0 16.0 image-sharp)
+    ;; a frame kept, and read back in the next
+    (cond
+      [(and (> frames 6) (not asked) (< tries 50))
+       (unless kept
+         (set! kept (gpu-texture "screen" (i32 (* 480.0 gfx-scale))
+                                 (i32 (* 112.0 gfx-scale)))))
+       (gpu-frame-keep kept 0 0)
+       (set! want-b color)
+       (set! asked frames)
+       (inc! tries)]
+      [(and asked (= frames (+ asked 1)))
+       (gpu-read-texture kept 0 0)]
+      [else (nop)])))
+
+;; The pixel at logical (x, y) of the frame that was kept, as a color
+;; word, #xAARRGGBB; with red and blue swapped if `swap`.
+(func (pixel-at [from (@ i32)] [x i32] [y i32] [swap i32]) -> i32
+  (let ([across (i32 (* 480.0 gfx-scale))]
+        [word (^ (+ from (+ (i32 (* (f32 x) gfx-scale))
+                            (* across (i32 (* (f32 y) gfx-scale))))))])
+    (if swap
+        (bit-or (bit-and word #xff00ff00) (bit-and (shr-u word 16) 255)
+                (shl (bit-and word 255) 16))
+        word)))
+
+;; Whether each of a color's three numbers is within `near` of another's.
+(func (near? [got i32] [want i32] [near i32]) -> i32
+  (for (k 0 3)
+    (let ([shift (* 8 k)])
+      (when (> (abs (- (bit-and (shr-u got shift) 255)
+                       (bit-and (shr-u want shift) 255)))
+               near)
+        (return 0))))
+  1)
+
+(func (say-color [color i32])
+  (for (k 2 -1 -1)
+    (sb-str " ")
+    (sb-int (bit-and (shr-u color (* 8 k)) 255))))
+
+(func (wrong [x i32] [y i32] [got i32] [want i32])
+  (sb-begin)
+  (sb-str "images: at ")
+  (sb-int x)
+  (sb-str " ")
+  (sb-int y)
+  (sb-str " it is")
+  (say-color got)
+  (sb-str ", and should be")
+  (say-color want)
+  (log (sb-end)))
+
+(impl (app-read [id i32] [at i32] [from (@ i32)] [words i32])
+  (when (= id kept)
+    ;; the screen's texels are blue first, or red first: the red box
+    ;; says which, and is not there in a frame that was not drawn
+    (let ([red (pixel-at from 4 4 0)])
+      (if (or (= red #xffff0000) (= red #xff0000ff))
+          (let ([swap (= red #xff0000ff)]
+                [checks 0])
+            (block out
+              (for (k 0 probes)
+                (let ([x (^ (+ probe-x k))]
+                      [y (^ (+ probe-y k))]
+                      [got (pixel-at from x y swap)]
+                      [want (^ (+ probe-want k))])
+                  (unless (near? got want (^ (+ probe-near k)))
+                    (wrong x y got want)
+                    (br out))
+                  (inc! checks)))
+              (let ([got (pixel-at from 344 8 swap)])
+                (unless (near? got want-b 0)
+                  (wrong 344 8 got want-b)
+                  (br out)))
+              (log (string-of "images: ok, " (int (+ checks 1))
+                              " pixels"))))
+          ;; no frame was kept: keep another
+          (set! asked 0)))))

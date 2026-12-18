@@ -8,6 +8,7 @@
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
+import { listInto } from '../js/ggg-file.js';
 
 // Returns the memory that a module asks to be given, or undefined if the
 // module makes its own. Such a module says the memory's pages in a
@@ -99,6 +100,8 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
           return -1;
         }
       },
+      // the names in a folder, as the host in JavaScript lists them
+      list: (path, at, bytes) => listInto(memory(), string(path), at, bytes),
     },
     thread: {
       cores: () => availableParallelism(),

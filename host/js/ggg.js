@@ -33,6 +33,7 @@
 // sends that one what the module says is to be heard.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
+import { files as filesOf } from './ggg-file.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
 
 const RECORD_BYTES = 32;
@@ -659,7 +660,8 @@ export async function boot(place, from, options = {}) {
       : /^(rgba8|bgra8|rg16|r32|rgb10a2|rg11b10|depth32float$)/.test(kind) ? 4
         : /^(rg8|r16|depth16)/.test(kind) ? 2 : /^r8/.test(kind) ? 1 : 0);
 
-  // Where the tree's files are, for an image that a module names.
+  // Where the tree's files are, for an image that a module names, and
+  // a file that it reads or a folder that it lists.
   const files = new URL(options.files ?? '../..', import.meta.url).href;
 
   // The formats of textures that shaders may write texels of.
@@ -1478,6 +1480,7 @@ export async function boot(place, from, options = {}) {
       },
       font: { load: glyphs.load, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
+      file: filesOf(files, string, () => memory),
       sound: {
         // a copy: the bytes are the module's to write over
         send: (at, n) => sound?.say(

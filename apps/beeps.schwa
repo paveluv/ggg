@@ -1,8 +1,10 @@
 ;;; apps/beeps.schwa — Beeps: sounds made of numbers, and checks to make
-;;; by ear. Nothing here is recorded: each sound is a few numbers that
-;;; an instrument works out as it is heard (ggg/arcade.schwa), and the
-;;; picture of a sound is the same instrument asked for the same
-;;; samples, with nobody to hear.
+;;; by ear. Nothing here is recorded but what it records itself: each
+;;; sound is a few numbers that an instrument works out as it is heard
+;;; (ggg/arcade.schwa), and the picture of a sound is the same instrument
+;;; asked for the same samples, with nobody to hear. A tune is such
+;;; samples too, kept in a clip and heard as a recording is
+;;; (ggg/clip.schwa).
 ;;;
 ;;; It is a test to make by hand as well: a check at a time is on the
 ;;; screen, what to do, what is then to be heard, and what to be seen.
@@ -14,11 +16,15 @@
 ;;;                 the left ear to the right, up is higher
 ;;;   E             an engine, on and off; the arrows left and right
 ;;;                 lower and raise it
+;;;   R             a tune, recorded and played from its beginning
+;;;   T             the tune stopped, or played on from where it stands
+;;;   , and .       a second back in it, and on
+;;;   up and down   the tune louder and softer
 ;;;   Space         everything dies away
 
 (module (apps beeps)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg sound)
-          (ggg arcade)))
+          (ggg arcade) (ggg clip)))
 
 ;;; ---------------------------------------------------------------- the sounds
 
@@ -123,11 +129,60 @@
       (f32.store (+ lows c) low)
       (f32.store (+ highs c) high))))
 
+;;; ---------------------------------------------------------------- the tune
+;;; A scale up and down again, an instrument's samples written into a
+;;; clip at a rate that is not the device's: from the left ear to the
+;;; right, and back.
+
+(const tune-rate 32000)
+(const notes 16)
+(const note-frames 8000)                ; a quarter of a second
+(buffer bell arcade 1)
+(buffer note f32 note-frames)
+(data scale i32 0 2 4 5 7 9 11 12)      ; half tones above the first
+(var tune (@? clip) none)
+(var tune-loud f32 1.0)
+
+;; The tune, recorded the first time it is asked for.
+(func (tune-get) -> (@ clip)
+  (when-some (c tune) (return c))
+  (let ([c (clip-new none (* notes note-frames) tune-rate 2 clip-whole)]
+        [to ((@ i16) (clip.at c))])
+    (arcade! bell [wave wave-is-triangle] [pitch 523.25] [hold 0.12]
+             [release 0.12])
+    (for (k 0 notes)
+      (let ([up (min k (- (- notes 1) k))])
+        (sound-sample! (function instrument arcade-voice) ((@ f32) bell)
+                       (exp2 (/ (f32 (^ (+ scale up))) 12.0))
+                       note note-frames (f32 tune-rate)))
+      (let ([right (/ (f32 (min k (- (- notes 1) k))) 7.0)]
+            [l (* 13000.0 (- 1.0 (* 0.8 right)))]
+            [r (* 13000.0 (+ 0.2 (* 0.8 right)))])
+        (for (i 0 note-frames)
+          (let ([x (^ (+ note i))]
+                [at (+ to (shl (+ (* k note-frames) i) 1))])
+            (set! (^ at) (i32 (nearest (* l x))))
+            (set! (^ (+ at 1)) (i32 (nearest (* r x))))))))
+    (set! tune c)
+    c))
+
+;; What is done to the tune, if there is one.
+(func (tune-seek! [by f64])
+  (when-some (c tune) (clip-seek c (+ (clip-now c) by))))
+
+(func (tune-louder! [by f32])
+  (set! tune-loud (max 0.0 (min 2.0 (+ tune-loud by))))
+  (when-some (c tune) (clip-loud c tune-loud)))
+
+;; So many seconds, in tenths of one.
+(func (tenths [seconds f64]) -> i32
+  (i32 (nearest (* 10.0 seconds))))
+
 ;;; ---------------------------------------------------------------- the checks
 ;;; To be made by hand: what to do, what is then to be heard, and what
 ;;; to be seen.
 
-(const checks 15)
+(const checks 20)
 
 (data check-do (@ str)
   "Press 1."
@@ -144,6 +199,11 @@
   "Press 9."
   "Press 8, and Space while it sounds."
   "Press 3 and 8 and 1 together, and anything else you like."
+  "Press R."
+  "Press R, then T while it plays; and T again a moment later."
+  "Press R; then, while it plays, the period, and the comma."
+  "Press R; while it plays, the up arrow twice, then the down arrow 4 times."
+  "Press R and 9 together, and E; then Space."
   "That is all of the checks.")
 
 (data check-hear (@ str)
@@ -161,6 +221,11 @@
   "Eight loud notes at once: harsh, but steady. No crackle, no rattle."
   "The alarm is cut short: it dies away as Space is pressed."
   "Each is heard as it is alone, over the others."
+  "A scale up and down, from your left ear to your right and back."
+  "It stops with no click, and goes on from where it stopped."
+  "Four notes on, and then four back: with no click."
+  "Twice as loud; then softer, a step at a time, to nothing. No click."
+  "The tune is heard as it is, with the saws and the engine; then quiet."
   "")
 
 (data check-see (@ str)
@@ -178,6 +243,11 @@
   "It is no louder than one of them alone: the sum is kept within 1."
   "Nothing changes on the screen."
   "The picture is of the last that was pressed."
+  "The fourth line says the tune's place, to 4.0 seconds, and its bar."
+  "While it is stopped, the place stands still."
+  "The place goes a second on, and a second back."
+  "The fourth line says how loud the tune is: from 200% down to 0%."
+  "The fourth line says that the tune stands where Space stopped it."
   "")
 
 ;;; ---------------------------------------------------------------- drawing
@@ -251,8 +321,25 @@
                                     (int (/ (* long 1000) 48000))
                                     " thousandths of a second long")
                          "1 to 8: a sound each. 9: eight at once. The \
-button: a whistle. E: an engine. Space: quiet.")
+button: a whistle. E: an engine. R: a tune. Space: quiet.")
                      dim text))
+    (when-some (c tune)
+      (let ([at (tenths (clip-now c))]
+            [long (tenths (clip-seconds c))]
+            [end (draw-text left 124.0
+                            (string-of "The tune: " (int (/ at 10)) "."
+                                       (int (rem at 10)) " of "
+                                       (int (/ long 10)) "."
+                                       (int (rem long 10)) " seconds, "
+                                       (str (if (clip-on? c)
+                                                "playing"
+                                                "standing"))
+                                       ", at " (int (i32 (* 100.0 tune-loud)))
+                                       "% of its loudness")
+                            dim text)])
+        (fill-box (+ end 16.0) 131.0 200.0 4.0 (alpha dim 0.3))
+        (fill-box (+ end 16.0) 131.0 (/ (* 200.0 (f32 at)) (f32 long)) 4.0
+                  lit)))
     (draw-whole left top each tall)
     (draw-beginning (+ left each gap) top each tall)
     (when whistling
@@ -279,6 +366,9 @@ button: a whistle. E: an engine. Space: quiet.")
   (font-init! text face 16.0 500)
   (font-init! small face 13.0 500)
   (sounds-make!))
+
+(impl (app-frame [t f64])
+  (clips-feed!))
 
 (impl (app-pointer [what i32] [x f32] [y f32] [button i32])
   (set! at-x x)
@@ -322,8 +412,22 @@ button: a whistle. E: an engine. Space: quiet.")
                (set! engine (arcade-play-at hum 0.6 0.0 1.0))))]
     [(= key key-right) (engine-move! 2)]
     [(= key key-left) (engine-move! -2)]
+    [(or (= key #\r) (= key #\R))
+     (let ([c (tune-get)])
+       (clip-seek c 0.0)
+       (drop (clip-play c)))]
+    [(or (= key #\t) (= key #\T))
+     (when-some (c tune)
+       (if (clip-on? c)
+           (clip-stop c)
+           (drop (clip-play c))))]
+    [(= key #\,) (tune-seek! -1.0)]
+    [(= key #\.) (tune-seek! 1.0)]
+    [(= key key-up) (tune-louder! 0.5)]
+    [(= key key-down) (tune-louder! -0.5)]
     [(= key key-space)
      (sound-hush)
+     (when-some (c tune) (clip-stop c))
      (set! engine 0)
      (set! whistling 0)]
     [(= key key-return) (set! shown (min (- checks 1) (+ shown 1)))]

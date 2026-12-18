@@ -1,0 +1,60 @@
+;;; tests/folders.schwa — a folder's list, as a host gives it: the names
+;;; of tests/fixtures/folder in order, a folder's with a slash and no
+;;; size, the files' sizes, and times of this century; the folder in it,
+;;; by its path joined; and none of a file, nor of what is not there. It
+;;; says what it found in a line, by the host's log, where a test looks:
+;;; as a program that Node runs (tests/programs.sh), and as an app in a
+;;; window (tests/window.mjs, and the host in C).
+
+(module (tests folders)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg file)
+          (ggg program) (ggg shell)))
+
+(const fixture "tests/fixtures/folder")
+
+;; Writes each name of a folder and its size, or that there is none.
+(func (said-of! [out (@ (vec u8))] [path (@ str)])
+  (if-some (f (folder-list none path))
+    (then
+      (each (e (folder-at f 0) (folder.count f))
+        (text-byte! out 32)
+        (text-str! out (listed.name e))
+        (text-byte! out 32)
+        (text-int! out (listed.size e)))
+      (folder-free! none f))
+    (else (text-str! out " none"))))
+
+;; Whether every name of a folder was last changed in this century, and
+;; not a day after now.
+(func (timely? [path (@ str)]) -> i32
+  (let ([now (host-now)]
+        [all 0])
+    (when-some (f (folder-list none path))
+      (set! all 1)
+      (each (e (folder-at f 0) (folder.count f))
+        (unless (and (> (listed.time e) 946684800000.0)
+                     (< (listed.time e) (+ now 86400000.0)))
+          (set! all 0)))
+      (folder-free! none f))
+    all))
+
+(func (say-folders)
+  (let ([out (text-of none)])
+    (text-str! out "listed:")
+    (said-of! out fixture)
+    (text-str! out "; inner:")
+    (said-of! out (path-join none fixture "inner/"))
+    (text-str! out "; a file:")
+    (said-of! out (path-join none fixture "a.txt"))
+    (text-str! out "; nothing:")
+    (said-of! out "tests/fixtures/no-such-folder")
+    (text-str! out "; times ")
+    (text-int! out (i64 (timely? fixture)))
+    (host-log (text->str none out))))
+
+(impl (main) -> i32
+  (say-folders)
+  0)
+
+(impl (app-init)
+  (say-folders))

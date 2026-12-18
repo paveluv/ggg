@@ -1,0 +1,292 @@
+;;; ggg/ui/plot.schwa — a chart that the caller draws: a box with two
+;;; axes of numbers that the caller gives, the one across in even steps
+;;; or in octaves (a logarithm); a number to its pixel and back, which
+;;; is what the pointer is over; grid lines numbered along both axes;
+;;; and marks drawn by their numbers, cut off at the box. One chart is
+;;; drawn at a time: plot-begin! says where and of what, and what
+;;; follows draws in it, until the next.
+;;;
+;;;   (plot-begin! x y w h  x0 x1 log  y0 y1)
+;;;                         the box, room for the numbers inside it
+;;;   (plot-across! step decimals)  (plot-up! step decimals)
+;;;                         grid lines, numbered; a step of 0 is chosen,
+;;;                         and decimals under 0 are as the step wants;
+;;;                         in octaves, a line at 1, 2 and 5 of each ten
+;;;   (plot-title-x s)  (plot-title-y s)    what the axes are of, in the
+;;;                         box's right corners: after the marks, since
+;;;                         they are drawn over them, on the card's color
+;;;   (plot-x v)  (plot-y v)    a number's pixel, across and up
+;;;   (plot-x-at px)  (plot-y-at py)        a pixel's number
+;;;   (plot-over?)  (plot-box)  whether the pointer is over the box; the
+;;;                         box inside the axes
+;;;   (plot-line xs ys n paint width)  (plot-area xs ys n paint)
+;;;   (with-plot-clip (plot-pen! x y) (plot-to! x y paint width) ...)
+;;;                         a line a point at a time, from numbers that
+;;;                         are anywhere
+;;;   (plot-bar px w from to paint)    an upright bar about a pixel
+;;;   (plot-dot x y r paint)  (plot-level! y paint)  (plot-cross! x)
+;;;
+;;; The numbers are f64, as measured; what the pointer is over is said
+;;; with the kit's readout (ui-readout).
+
+(library (ggg ui plot)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg text) (ggg decimal) (ggg gfx)
+          (ggg ui kit) (ggg ui controls))
+  (export plot-begin! plot-x plot-y plot-x-at plot-y-at plot-over? plot-box
+          plot-across! plot-up! plot-title-x plot-title-y plot-line
+          plot-area plot-pen! plot-to! plot-clip-push plot-clip-pop
+          with-plot-clip plot-bar plot-dot plot-level! plot-cross!))
+
+(layout chart
+  [x f32] [y f32] [w f32] [h f32]       ; the box inside the axes
+  [x0 f64] [x1 f64] [y0 f64] [y1 f64]
+  [log i32])
+(buffer it chart 1)
+
+(func inline (grid-ink) -> paint (alpha (theme.edge ui-theme) 0.7))
+(func inline (number-ink) -> paint (theme.ink-faint ui-theme))
+
+;;; ---------------------------------------------------------------- axes
+
+;; Where a number is across, from 0 at the left to 1 at the right.
+(func (across-of [v f64]) -> f64
+  (if (chart.log it)
+      (/ (ln-f64 (/ (max v 1e-300) (chart.x0 it)))
+         (ln-f64 (/ (chart.x1 it) (chart.x0 it))))
+      (/ (- v (chart.x0 it)) (- (chart.x1 it) (chart.x0 it)))))
+
+(func (plot-x [v f64]) -> f32
+  (+ (chart.x it) (* (chart.w it) (f32 (across-of v)))))
+
+(func (plot-y [v f64]) -> f32
+  (- (+ (chart.y it) (chart.h it))
+     (* (chart.h it)
+        (f32 (/ (- v (chart.y0 it)) (- (chart.y1 it) (chart.y0 it)))))))
+
+(func (plot-x-at [px f32]) -> f64
+  (let ([t (f64 (/ (- px (chart.x it)) (chart.w it)))])
+    (if (chart.log it)
+        (* (chart.x0 it)
+           (exp-f64 (* t (ln-f64 (/ (chart.x1 it) (chart.x0 it))))))
+        (+ (chart.x0 it) (* t (- (chart.x1 it) (chart.x0 it)))))))
+
+(func (plot-y-at [py f32]) -> f64
+  (let ([t (f64 (/ (- (+ (chart.y it) (chart.h it)) py) (chart.h it)))])
+    (+ (chart.y0 it) (* t (- (chart.y1 it) (chart.y0 it))))))
+
+(func (plot-over?) -> i32
+  (ui-over? (chart.x it) (chart.y it) (chart.w it) (chart.h it)))
+
+(func (plot-box) -> (f32 f32 f32 f32)
+  (values (chart.x it) (chart.y it) (chart.w it) (chart.h it)))
+
+;; A chart in the box x, y, w, h: its numbers' room is taken off at the
+;; left and the foot, and half a line at the top for the highest number.
+;; Across goes from x0 to x1, in octaves where `log` is (x0 then above
+;; 0); up from y0 to y1.
+(func (plot-begin! [x f32] [y f32] [w f32] [h f32] [x0 f64] [x1 f64]
+                   [log i32] [y0 f64] [y1 f64])
+  (let ([f (ui-font font-small)]
+        [left (+ (text-width "-0000" f) (* 0.5 (ui-pad)))]
+        [foot (+ (font-height f) (* 0.4 (ui-pad)))]
+        [top (* 0.5 (font-height f))])
+    (set! (chart.x it) (nearest (+ x left)))
+    (set! (chart.y it) (nearest (+ y top)))
+    (set! (chart.w it) (nearest (max 10.0 (- w left (* 0.5 (text-width "00"
+                                                                    f))))))
+    (set! (chart.h it) (nearest (max 10.0 (- h foot top))))
+    (set! (chart.x0 it) x0)
+    (set! (chart.x1 it) (if (= x1 x0) (+ x0 1.0) x1))
+    (set! (chart.y0 it) y0)
+    (set! (chart.y1 it) (if (= y1 y0) (+ y0 1.0) y1))
+    (set! (chart.log it) (and log (> x0 0.0) (> x1 x0)))))
+
+;; A step for grid lines over a span, about a fifth of it, at 1, 2 or 5
+;; of a power of ten; and how many decimals its numbers want.
+(func (nice-step [span f64]) -> (f64 i32)
+  (let ([raw (/ (max span 1e-300) 5.0)]
+        [ten (f64 1)]
+        [k 0])
+    (while (>= raw (* 10.0 ten))
+      (set! ten (* 10.0 ten))
+      (inc! k))
+    (while (< raw ten)
+      (set! ten (* 0.1 ten))
+      (dec! k))
+    (let ([f (/ raw ten)])
+      (values (* ten (cond [(< f 1.5) 1.0] [(< f 3.5) 2.0] [(< f 7.5) 5.0]
+                           [else 10.0]))
+              (max 0 (- 0 k))))))
+
+;; A number as the grid says it: so many decimals, and none for 0.
+(func (grid-word [v f64] [decimals i32]) -> (@ str)
+  (fixed-string v decimals))
+
+;; An upright line at v, its number under the box.
+(func (mark-across [v f64] [s (@ str)] [strong i32])
+  (let ([f (ui-font font-small)]
+        [px (nearest (plot-x v))]
+        [tw (text-width s f)])
+    (when (and (>= px (- (chart.x it) 1.0))
+               (<= px (+ (chart.x it) (chart.w it) 1.0)))
+      (fill-box px (chart.y it) 1.0 (chart.h it)
+                (alpha (grid-ink) (if strong 0.9 0.5)))
+      (drop (draw-text (nearest (- px (* 0.5 tw)))
+                       (+ (chart.y it) (chart.h it) (* 0.3 (ui-pad))) s
+                       (number-ink) f)))))
+
+;; Upright lines every `step` across, numbered; in octaves, at 1, 2 and
+;; 5 of each power of ten, said as 20, 500, 1k, 20k, 0.5.
+(func (plot-across! [step f64] [decimals i32])
+  (if (chart.log it)
+      (let ([ten (pow-f64 10.0 (floor (log10-f64 (chart.x0 it))))])
+        (while (<= ten (chart.x1 it))
+          (for (m 0 3)
+            (let ([v (case m [(0) ten] [(1) (* 2.0 ten)] [else (* 5.0 ten)])])
+              (when (and (>= v (* 0.999 (chart.x0 it)))
+                         (<= v (* 1.001 (chart.x1 it))))
+                (mark-across v (short-word v) (= m 0)))))
+          (set! ten (* 10.0 ten))))
+      (let ([(auto d) (nice-step (- (chart.x1 it) (chart.x0 it)))]
+            [s (if (> step 0.0) step auto)]
+            [d (if (>= decimals 0) decimals d)]
+            [v (* s (ceil (- (/ (chart.x0 it) s) 1e-9)))])
+        (while (<= v (+ (chart.x1 it) (* 1e-9 s)))
+          (let ([zero (< (abs v) (* 1e-9 s))])
+            (mark-across v (grid-word (if zero (f64 0) v) d) zero))
+          (set! v (+ v s))))))
+
+;; A number of a logarithmic axis, short: 20, 500, 1k, 20k, 2M, 0.5.
+(func (short-word [v f64]) -> (@ str)
+  (cond
+    [(>= v 999999.0) (string-of (int (i32 (nearest (/ v 1e6)))) "M")]
+    [(>= v 999.0) (string-of (int (i32 (nearest (/ v 1e3)))) "k")]
+    [(>= v 0.999) (string-of (int (i32 (nearest v))))]
+    [else (fixed-string v (i32 (ceil (- 0.0 (log10-f64 (* v 1.0001))))))]))
+
+;; Level lines every `step` up, numbered at the left; the one at 0
+;; stronger.
+(func (plot-up! [step f64] [decimals i32])
+  (let ([f (ui-font font-small)]
+        [fh (font-height f)]
+        [(auto d) (nice-step (- (chart.y1 it) (chart.y0 it)))]
+        [s (if (> step 0.0) step auto)]
+        [d (if (>= decimals 0) decimals d)]
+        [v (* s (ceil (- (/ (chart.y0 it) s) 1e-9)))])
+    (while (<= v (+ (chart.y1 it) (* 1e-9 s)))
+      (let ([py (nearest (plot-y v))]
+            [zero (< (abs v) (* 1e-9 s))])
+        (fill-box (chart.x it) py (chart.w it) 1.0
+                  (if zero (alpha (number-ink) 0.9) (alpha (grid-ink) 0.6)))
+        (ui-text-in (- (chart.x it) 200.0) (- py (* 0.5 fh))
+                    (- 200.0 (* 0.4 (ui-pad))) fh
+                    (grid-word (if zero (f64 0) v) d) (number-ink) f
+                    align-right))
+      (set! v (+ v s)))))
+
+;; What an axis is of, at the right of the box, at y: on a patch of the
+;; card's color, so that it is read over what was drawn there.
+(func (axis-title [s (@ str)] [y f32])
+  (let ([f (ui-font font-small)]
+        [fh (font-height f)]
+        [p (* 0.3 (ui-pad))]
+        [w (min (text-width s f) (- (chart.w it) (* 4.0 p)))]
+        [right (- (+ (chart.x it) (chart.w it)) p)])
+    (fill-round-box (- right w p p) y (+ w p p) fh
+                    (alpha (theme.surface ui-theme) 0.85) (* 0.5 fh))
+    (ui-text-in (- right w p) y w fh s (number-ink) f align-left)))
+
+;; What the axes are of, in the box's corners: across at its foot on the
+;; right, up at its top on the right.
+(func (plot-title-x [s (@ str)])
+  (axis-title s (- (+ (chart.y it) (chart.h it))
+                   (font-height (ui-font font-small)) (* 0.3 (ui-pad)))))
+
+(func (plot-title-y [s (@ str)])
+  (axis-title s (+ (chart.y it) (* 0.3 (ui-pad)))))
+
+;;; ---------------------------------------------------------------- marks
+
+;; The box as a clip, a pixel more up and down for a line's width.
+(func (plot-clip-push) -> i32
+  (clip-push (chart.x it) (- (chart.y it) 1.0) (chart.w it)
+             (+ (chart.h it) 2.0)))
+
+(func (plot-clip-pop [was i32])
+  (clip-pop was))
+
+(macro (with-plot-clip body ...)
+  (let ([was (plot-clip-push)])
+    body ...
+    (plot-clip-pop was)))
+
+;; Where a line goes next, and the first point of it. A point far out
+;; of the box is brought nearer it, where it is still out of sight, so
+;; that a line to it goes the same way.
+(func (bounded-y [v f64]) -> f32
+  (max (- (chart.y it) 4000.0)
+       (min (+ (chart.y it) (chart.h it) 4000.0) (plot-y v))))
+
+(func (plot-pen! [x f64] [y f64])
+  (pen-to (plot-x x) (bounded-y y)))
+
+(func (plot-to! [x f64] [y f64] [p paint] [width f32])
+  (line-to (plot-x x) (bounded-y y) p width))
+
+;; n points as a line, cut off at the box.
+(func (plot-line [xs (@ f64)] [ys (@ f64)] [n i32] [p paint] [width f32])
+  (with-plot-clip
+    (for (i 0 n)
+      (if (= i 0)
+          (plot-pen! (^ xs) (^ ys))
+          (plot-to! (^ (+ xs i)) (^ (+ ys i)) p width)))))
+
+;; n points as a line with the ground under it filled, down to the box's
+;; foot.
+(func (plot-area [xs (@ f64)] [ys (@ f64)] [n i32] [p paint])
+  (when (> n 1)
+    (with-plot-clip
+      (let ([foot (+ (chart.y it) (chart.h it))])
+        (poly-begin)
+        (poly-point (plot-x (^ xs)) foot)
+        (for (i 0 n)
+          (poly-point (plot-x (^ (+ xs i))) (bounded-y (^ (+ ys i)))))
+        (poly-point (plot-x (^ (+ xs (- n 1)))) foot)
+        (poly-fill p)))))
+
+;; An upright bar `w` pixels wide about the pixel px across, from one
+;; number up to another, its ends a little round; cut at the box.
+(func (plot-bar [px f32] [w f32] [from f64] [to f64] [p paint])
+  (let ([a (plot-y (max (min from (chart.y1 it)) (chart.y0 it)))]
+        [b (plot-y (max (min to (chart.y1 it)) (chart.y0 it)))]
+        [top (min a b)]
+        [h (max 1.0 (abs (- a b)))])
+    (fill-round-box (- px (* 0.5 w)) top w h p
+                    (min (* 0.5 (ui-radius)) (* 0.5 (min w h))))))
+
+;; A dot of radius r at a point, ringed in the card's color so that dots
+;; over one another are told apart; none where it is out of the box.
+(func (plot-dot [x f64] [y f64] [r f32] [p paint])
+  (let ([px (plot-x x)]
+        [py (plot-y y)])
+    (when (and (>= px (- (chart.x it) 1.0))
+               (<= px (+ (chart.x it) (chart.w it) 1.0))
+               (>= py (- (chart.y it) 1.0))
+               (<= py (+ (chart.y it) (chart.h it) 1.0)))
+      (fill-circle px py (+ r 1.5) (theme.surface ui-theme))
+      (fill-circle px py r p))))
+
+;; A line across at the number y.
+(func (plot-level! [y f64] [p paint])
+  (let ([py (nearest (plot-y y))])
+    (when (and (>= py (chart.y it)) (<= py (+ (chart.y it) (chart.h it))))
+      (fill-box (chart.x it) py (chart.w it) (ui-line) p))))
+
+;; An upright line at the number x across, in the ink: where the pointer
+;; is, most often.
+(func (plot-cross! [x f64])
+  (let ([px (nearest (plot-x x))])
+    (when (and (>= px (chart.x it)) (<= px (+ (chart.x it) (chart.w it))))
+      (fill-box px (chart.y it) (ui-line) (chart.h it)
+                (alpha (theme.ink ui-theme) 0.5)))))

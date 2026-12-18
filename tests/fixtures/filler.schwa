@@ -1,0 +1,24 @@
+;;; tests/fixtures/filler.schwa — a library that fills a hook of
+;;; another's, which a session had built before this was imported; and
+;;; that takes the value of a function that is shader-only, defined
+;;; after it, as a paint does (tests/session.schwa).
+
+(library (tests fixtures filler)
+  (layer 101)
+  (import (tests fixtures caller))
+  (export glow-slot))
+
+(impl (on-call [n i32]) -> i32
+  (* n 2))
+
+(signature (glow-of [x f32]) -> f32)
+
+;; Where the shader finds glow: a number, for the shader that is given
+;; it. The function that says so is none of the shader's.
+(func (glow-slot) -> i32
+  (function glow-of glow))
+
+(shader-memory glows f32)
+
+(func (glow [x f32]) -> f32
+  (+ x (^ glows)))

@@ -26,7 +26,9 @@
    draw-text-centered draw-chars font-height font-ascent
    ;; frames, for the shell; and the screen's scale, for an app that
    ;; has a thing for each device pixel, as a grid that a shader fills
-   gfx-scale gfx-scale! gfx-begin gfx-present
+   gfx-scale gfx-scale! gfx-begin gfx-present dev-x dev-y
+   ;; for a library above that keeps memories of the frame's shader
+   gfx-presenting
    ;; a shader of the app's own, among what is drawn
    draw-with draw-with-by draw-with-from))
 
@@ -567,8 +569,16 @@
 (func (draw-with-from [shader i32] [indices i32] [counts i32] [at i32])
   (gpu-draw-from shader indices counts at (gfx-record-count)))
 
+;; The frame is about to go to the screen. A library above that has
+;; memories of its own in the frame's shader, as (ggg image) has, gives
+;; this its body: it binds them, and sends what changed, here. The
+;; frame's shader asks for them from the first frame on, whether it
+;; draws by them or not.
+(hook (gfx-presenting) (nop))
+
 ;; Sends the frame to the screen, over a screen cleared to a color.
 (func (gfx-present [clear paint])
+  (gfx-presenting)
   (gpu-submit rec-shader (i32 recs) (gfx-record-count) (i32 extras)
               extra-top
               (i32 clear)))

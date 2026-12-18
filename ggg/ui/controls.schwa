@@ -11,8 +11,9 @@
   (layer 60)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg ui kit))
   (export ui-button ui-button-w with-glyph ui-checkbox ui-switch ui-radio
-          ui-slider ui-stepper ui-segmented ui-tabs ui-dropdown
+          ui-slider ui-stepper ui-segmented ui-segmented-w ui-tabs ui-dropdown
           ui-menu-open! ui-menu ui-progress ui-spinner ui-label ui-card
+          ui-titled-card ui-card-title-h ui-badge ui-badge-w
           ui-separator ui-ground label-plain label-dim label-faint
           label-strong label-heading label-small label-mono label-accent
           label-center label-right list-popup widest ui-scrollbar
@@ -115,6 +116,50 @@
 (func (ui-card [x f32] [y f32] [w f32] [h f32])
   (ui-part part-card x y w h 0 0.0))
 
+;; How high a card's title is, with the gap under it: a titled card is
+;; as high as this, what it holds, and a pad.
+(func (ui-card-title-h) -> f32
+  (+ (ui-pad) (font-height (ui-font font-strong)) (ui-gap)))
+
+;; Draws a card with a title, and returns the box that it holds under
+;; the title: a pad in from its sides and its foot.
+(func (ui-titled-card [x f32] [y f32] [w f32] [h f32] [title (@ str)])
+  -> (f32 f32 f32 f32)
+  (let ([p (ui-pad)]
+        [f (ui-font font-strong)]
+        [top (ui-card-title-h)]
+        [iw (max 0.0 (- w p p))])
+    (ui-card x y w h)
+    (ui-text-in (+ x p) (+ y p) iw (font-height f) title (theme.ink ui-theme)
+                f align-left)
+    (values (+ x p) (+ y top) iw (max 0.0 (- h top p)))))
+
+;;; ---------------------------------------------------------------- badges
+;;; A badge is a word in a small pill tinted with a color, a dot of the
+;;; color before it: what a thing is, or where a number is from. Nothing
+;;; about it is pressed, as a chip is.
+
+(func (badge-h) -> f32
+  (nearest (* 1.3 (font-height (ui-font font-small)))))
+
+;; How wide a badge of a word is.
+(func (ui-badge-w [word (@ str)]) -> f32
+  (nearest (+ (text-width word (ui-font font-small)) (* 1.5 (badge-h)))))
+
+;; Draws a badge from x, in the middle of the line at y that is h high,
+;; and returns how wide it is.
+(func (ui-badge [x f32] [y f32] [h f32] [word (@ str)] [p paint]) -> f32
+  (let ([f (ui-font font-small)]
+        [bh (badge-h)]
+        [w (ui-badge-w word)]
+        [by (nearest (+ y (* 0.5 (- h bh))))]
+        [r (* 0.5 bh)])
+    (fill-round-box x by w bh (alpha p 0.16) (min r (ui-radius)))
+    (fill-circle (+ x r) (+ by r) (* 0.16 bh) p)
+    (ui-text-in (+ x bh) by (- w bh) bh word (theme.ink ui-theme) f
+                align-left)
+    w))
+
 (func (ui-separator [x f32] [y f32] [w f32])
   (fill-box x y w (ui-line) (theme.edge ui-theme)))
 
@@ -161,8 +206,11 @@
       (ui-part part-button x y w h flags 0.0)
       (if-some (text label)
         (then
-         (let ([tw (text-width text f)]
-               [all (if (>= g 0) (+ tw gs (* 0.4 (ui-pad))) tw)]
+         ;; half a pad is kept clear on each side, and a label too long
+         ;; for what is left is cut short there
+         (let ([gw (if (>= g 0) (+ gs (* 0.4 (ui-pad))) 0.0)]
+               [tw (min (text-width text f) (max 0.0 (- w (ui-pad) gw)))]
+               [all (+ tw gw)]
                [left (nearest (+ x (* 0.5 (- w all))))])
            (when (>= g 0)
              (glyph g left (+ y (* 0.5 (- h gs))) gs ink))
@@ -336,15 +384,27 @@
           [(key-right) (set! now (min (- n 1) (+ now 1))) (key-take! i)])))
     now))
 
+;; How wide n choices side by side want to be: each part as wide as the
+;; widest name and a pad on both sides, as a button is for its label.
+(func (ui-segmented-w [items (@ (@ str))] [n i32]) -> f32
+  (let ([f (ui-font font-strong)]
+        [most 0.0])
+    (for (k 0 n)
+      (set! most (max most (text-width (^ (+ items k)) f))))
+    (* (f32 n) (+ most (* 2.0 (ui-pad))))))
+
 ;; Draws n choices side by side, in equal parts of the box, one of
-;; which is chosen: returns which is now.
+;; which is chosen: returns which is now. Each name keeps half a pad
+;; clear of its part's sides, where a theme may round the chosen one's
+;; ends, and is cut short where the rest is too narrow for it.
 (func (ui-segmented [id i32] [x f32] [y f32] [w f32] [h f32]
                     [items (@ (@ str))] [n i32] [current i32]) -> i32
   (focusable! id wants-arrows)
   (let ([s (ui-group-state id x y w h)]
         [now (choice-keys s current n)]
         [part (/ w (f32 (max 1 n)))]
-        [f (ui-font font-strong)])
+        [f (ui-font font-strong)]
+        [hp (* 0.5 (ui-pad))])
     (ui-part part-choice x y w h (bit-and s ui-states) -1.0)
     (for (k 0 n)
       (let ([cx (nearest (+ x (* (f32 k) part)))]
@@ -358,8 +418,8 @@
           (set! now k))
         (ui-part part-choice cx y cw h
                  (bit-or flags (if (= k now) ui-chosen 0)) (f32 k))
-        (ui-text-in cx y cw h (^ (+ items k)) (choice-ink flags) f
-                    align-center)))
+        (ui-text-in (+ cx hp) y (max 0.0 (- cw hp hp)) h (^ (+ items k))
+                    (choice-ink flags) f align-center)))
     (when (bit-and s ui-focused)
       (ui-part part-ring x y w h (bit-and s ui-states) 0.0))
     now))

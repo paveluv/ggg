@@ -145,8 +145,14 @@ defined t
 imported (tests fixtures caller)
 > (call-twice 3)
 3
+> (import (tests fixtures filler))
+imported (tests fixtures filler)
+> (call-twice 3)
+12
+> (> (glow-slot) 0)
+1
 > (impl (on-call [n i32]) -> i32 (* n 10))
-implemented on-call
+reimplemented on-call
 > (call-twice 3)
 300
 > (impl (on-call [n i32]) -> i32 (+ n 1))

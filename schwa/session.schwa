@@ -138,7 +138,9 @@
 
 ;; Builds a library's piece: all of its functions that build in a
 ;; session, and what else of it runs. A function that doesn't build is
-;; left out, with why, and so is one that calls it.
+;; left out, with why, and so is one that calls it. One that takes the
+;; value of a shader-only function, and doesn't call it, is not: that
+;; is a number for a shader, as it is in a module.
 (func (library-piece! [l (@? lib)])
   (let ([fns (library-fns l)]
         [own (vec-of c-who i32)]
@@ -160,7 +162,9 @@
             (for (k 0 (vec-count (fn.refs f)))
               (let ([d ((@ def) (vec-i32 (fn.refs f) k))])
                 (when (and (= (fn.unusable f) none) (= (def.kind d) def-fn)
-                           (fn.unusable (sure-is fn d)))
+                           (fn.unusable (sure-is fn d))
+                           (or (= (fn.alone (sure-is fn d)) 0)
+                               (calls? ((@? instr) (fn.code f)) d)))
                   (set! (fn.unusable f)
                         (str-make c-who
                                   (str-span

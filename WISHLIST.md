@@ -43,6 +43,12 @@ Where, as of 2026-12-03:
   `length2`. Eight of the 16 are called by nothing but the test.
 - `vec-push-i32!` (`ggg/vec.schwa:130`) and `extra-f32!`
   (`ggg/gfx.schwa:91`): a type in a name, one of each so far.
+- `ggg/math.schwa`, 2026-12-17: `ln`, `log2`, `log10`, `exp`, `pow`
+  of an f32 and `ln-f64` ... `pow-f64`, `sin-f64` and `cos-f64` of an
+  f64, five names twice and two once more (`sin` and `cos` are of an
+  f32). The f32's are the f64's rounded; in a shader they are the
+  GPU's own, which has no f64. An app that writes `(ln x)` of an f64
+  is refused for the type and writes `-f64`.
 
 Beside those, and no want of the language: `ggg/gfx.schwa:523` writes
 `dot2` and `length2` again (it does not import `(ggg shader)`), and

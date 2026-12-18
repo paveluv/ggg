@@ -1,0 +1,553 @@
+;;; tests/clip.schwa — recorded sound (ggg/clip.schwa, ggg/wav.schwa),
+;;; with no device and nobody to hear: frames are numbers, and a test
+;;; holds them to the clip's. A clip of whole numbers at the device's
+;;; rate is heard as it is, each side of a frame its number over 32768,
+;;; once its first hundredth of a second has come up from silence.
+;;;
+;;; One instance is both sides here, as in tests/sound.schwa; and the
+;;; clock is the test's, which moves on as the frames are asked for.
+
+(module (tests clip)
+  (import (ggg base) (ggg math) (ggg heap) (internals (ggg sound))
+          (ggg arcade) (internals (ggg clip)) (ggg wav)))
+
+(host-func (clock-set! [ms f64]) "test" "clock")
+
+(const second 48000)
+(const fade 481)                        ; frames until a take is as loud
+                                        ; as it is to be, at 48000
+
+(buffer got f32 (* 2 3 second))         ; three seconds, left and right
+(buffer also f32 (* 2 3 second))
+(buffer tone arcade 1)
+
+(var device f32 48000.0)                ; the device's rate
+(var asked i32 0)                       ; frames asked for since begin!
+(var clock f64 0.0)                     ; and when that is, in ms
+(var fed f64 0.0)                       ; when the clips were last fed
+
+;; Both sides as they began, at the device's rate.
+(func (begin! [rate f32])
+  (sound-reset!)
+  (clips-reset!)
+  (set! device rate)
+  (set! asked 0)
+  (set! clock 1000.0)
+  (set! fed clock)
+  (clock-set! clock))
+
+;; Asks for `frames` frames, `step` at a time, into `to`: the clock
+;; moves on with them, and the clips are fed every `every` ms, as a game
+;; does at each of its frames.
+(func (run! [to (@ f32)] [frames i32] [step i32] [every f64])
+  (let ([done 0])
+    (while (< done frames)
+      (when (>= (- clock fed) every)
+        (set! fed clock)
+        (clips-feed!))
+      (let ([n (min step (- frames done))])
+        (memory.copy (+ to (shl done 1)) (sound-fill n device) (shl n 3))
+        (set! done (+ done n))
+        (set! asked (+ asked n))
+        (set! clock (+ 1000.0 (/ (* (f64 asked) 1000.0) (f64 device))))
+        (clock-set! clock)))))
+
+;; And at a game's 60 frames a second, 128 frames at a time.
+(func (listen! [to (@ f32)] [frames i32])
+  (run! to frames 128 16.0))
+
+;; Writes a clip of whole numbers with every number a side has, each
+;; side of each frame its own.
+(func (pattern! [c (@ clip)])
+  (let ([at ((@ i16) (clip.at c))])
+    (for (i 0 (* (clip.frames c) (clip.sides c)))
+      (set! (^ (+ at i)) (- (bit-and (* i 7919) #xffff) 32768)))))
+
+;; And one that is the same number at every side of every frame.
+(func (level! [c (@ clip)] [x i32])
+  (let ([at ((@ i16) (clip.at c))])
+    (for (i 0 (* (clip.frames c) (clip.sides c)))
+      (set! (^ (+ at i)) x))))
+
+;; A side of a frame of a clip of whole numbers, as it is heard.
+(func (clip-side [c (@ clip)] [i i32] [side i32]) -> f32
+  (let ([sides (clip.sides c)])
+    (* (f32 (^ (+ ((@ i16) (clip.at c))
+                  (+ (* i sides) (min side (- sides 1))))))
+       (/ 1.0 32768.0))))
+
+;; How many of `n` frames heard from `first` on are not, to the bit, a
+;; clip's frames from `from` on.
+(func (unlike [c (@ clip)] [was (@ f32)] [first i32] [from i32] [n i32])
+  -> i32
+  (let ([bad 0])
+    (for (i 0 n)
+      (for (side 0 2)
+        (unless (= (^ (+ was (+ (shl (+ first i) 1) side)))
+                   (clip-side c (+ from i) side))
+          (inc! bad))))
+    bad))
+
+;; The loudest of so many floats from `at`, and the biggest step from
+;; one to the next of a side.
+(func (loudest [at (@ f32)] [floats i32]) -> f32
+  (let ([most 0.0])
+    (for (i 0 floats)
+      (set! most (max most (abs (^ (+ at i))))))
+    most))
+
+(func (steepest [at (@ f32)] [frames i32]) -> f32
+  (let ([most 0.0])
+    (for (i 1 frames)
+      (for (side 0 2)
+        (set! most (max most (abs (- (^ (+ at (+ (shl i 1) side)))
+                                     (^ (+ at (+ (shl i 1) (- side 2))))))))))
+    most))
+
+;; How many times the left side rises through 0 over so many frames.
+(func (rises [at (@ f32)] [frames i32]) -> i32
+  (let ([n 0]
+        [was (^ at)])
+    (for (i 1 frames)
+      (let ([x (^ (+ at (shl i 1)))])
+        (when (and (< was 0.0) (>= x 0.0)) (inc! n))
+        (set! was x)))
+    n))
+
+(test played-as-it-is
+  (begin! 48000.0)
+  (let ([c (clip-new none second 48000 2 clip-whole)])
+    (pattern! c)
+    (check (clip-play c))
+    (check (clip-on? c))
+    (listen! got (+ second 4800))
+    ;; it comes up from silence, never louder than it is, and is then
+    ;; as it is, to its end; and then silence
+    (for (i 0 fade)
+      (check (<= (abs (^ (+ got (shl i 1)))) (abs (clip-side c i 0)))))
+    (check (= (unlike c got fade fade (- second fade)) 0))
+    (check (= (loudest (+ got (* 2 second)) 9600) 0.0))
+    ;; it is over, its deck is free, and it stands at its beginning
+    (check (not (clip-on? c)))
+    (check (= (clip-now c) 0.0))
+    (check (not (head.on (deck.now decks))))
+    (check (= (^ playing) none))
+    (clip-free! none c)))
+
+(test of-one-side-and-of-floats
+  ;; one side is heard on both
+  (begin! 48000.0)
+  (let ([c (clip-new none 9600 48000 1 clip-whole)])
+    (pattern! c)
+    (drop (clip-play c))
+    (listen! got 9600)
+    (check (= (unlike c got fade fade (- 9600 fade)) 0))
+    (clip-free! none c))
+  ;; floats are heard as whole numbers of 16 bits are, 32767 being 1,
+  ;; and what is past 1 as 1
+  (begin! 48000.0)
+  (let ([c (clip-new none 9600 48000 2 clip-floats)]
+        [f ((@ f32) (clip.at c))]
+        [bad 0])
+    (for (i 0 19200)
+      (set! (^ (+ f i)) (* 1.5 (sin (* 0.01 (f32 i))))))
+    (drop (clip-play c))
+    (listen! got 9600)
+    (for (i (* 2 fade) 19200)
+      (let ([x (max -1.0 (min 1.0 (^ (+ f i))))])
+        (unless (= (^ (+ got i))
+                   (* (f32 (i32 (nearest (* 32767.0 x)))) (/ 1.0 32768.0)))
+          (inc! bad))))
+    (check (= bad 0))
+    (check (= (loudest got 19200) (/ 32767.0 32768.0)))
+    (clip-free! none c)))
+
+(test with-no-step
+  (begin! 48000.0)
+  (let ([c (clip-new none (* 3 second) 48000 2 clip-whole)])
+    (level! c 16384)
+    (drop (clip-play c))
+    (listen! got 24000)
+    ;; it comes up over a hundredth of a second, a 480th at a step
+    (check (< (steepest got 24000) 0.0011))
+    (check (= (^ (+ got 47999)) 0.5))
+    ;; put elsewhere, it is heard from there as what was dies away: as
+    ;; loud all the while
+    (clip-seek c 1.0)
+    (listen! got 24000)
+    (for (i 0 48000)
+      (check-near (^ (+ got i)) 0.5 1e-5))
+    ;; softer, and no step on the way
+    (clip-loud c 0.25)
+    (listen! got 24000)
+    (check (< (steepest got 24000) 0.0011))
+    (check (= (^ (+ got 47999)) 0.125))
+    ;; silent, it goes on, and is heard again where it is then
+    (clip-loud c 0.0)
+    (listen! got 4800)
+    (check (= (loudest (+ got 960) 8640) 0.0))
+    (check (head.on (deck.now decks)))
+    (clip-loud c 0.25)
+    (listen! got 4800)
+    (check (= (^ (+ got 9599)) 0.125))
+    ;; and stopped: it dies away, and is then nothing
+    (clip-stop c)
+    (listen! got 24000)
+    (check (< (steepest got 24000) 0.0011))
+    (check (> (^ (+ got 20)) 0.0))
+    (check (= (loudest (+ got 400) 47600) 0.0))
+    (check (not (head.on (deck.now decks))))
+    (check (not (head.on (deck.then decks))))
+    (clip-free! none c)))
+
+(test put-elsewhere
+  (begin! 48000.0)
+  (let ([c (clip-new none (* 2 second) 48000 2 clip-whole)])
+    (pattern! c)
+    (drop (clip-play c))
+    (listen! got 24000)
+    (check (= (clip-now c) 0.5))
+    ;; a second from its beginning: from there on, as it is
+    (clip-seek c 1.0)
+    (check (= (clip-now c) 1.0))
+    (listen! got 24000)
+    (check (= (unlike c got fade (+ second fade) (- 24000 fade)) 0))
+    (check-near (clip-now c) 1.5 1e-9)
+    ;; one that is not heard is put there, and played from there
+    (clip-stop c)
+    (clip-seek c 0.25)
+    (check (= (clip-now c) 0.25))
+    (listen! got 4800)
+    (check (= (clip-now c) 0.25))
+    (drop (clip-play c))
+    (listen! got 24000)
+    (check (= (unlike c got fade (+ 12000 fade) (- 24000 fade)) 0))
+    ;; put at its end, it stops
+    (clip-seek c 9.0)
+    (check (not (clip-on? c)))
+    (check (= (clip-now c) 2.0))
+    (clip-free! none c)))
+
+(test stopped-and-played-on
+  (begin! 48000.0)
+  (let ([c (clip-new none (* 2 second) 48000 2 clip-whole)])
+    (pattern! c)
+    (drop (clip-play c))
+    (listen! got 24000)
+    (clip-stop c)
+    ;; it stands where it was heard, while the clock goes on
+    (check (= (clip-now c) 0.5))
+    (listen! got 9600)
+    (check (= (clip-now c) 0.5))
+    ;; and goes on from there
+    (check (clip-play c))
+    (listen! got 24000)
+    (check (= (unlike c got fade (+ 24000 fade) (- 24000 fade)) 0))
+    (check-near (clip-now c) 1.0 1e-9)
+    ;; played while it is heard, it goes on as it was
+    (check (clip-play c))
+    (listen! also 4800)
+    (check (= (unlike c also 0 48000 4800) 0))
+    (clip-free! none c)))
+
+(test ran-out
+  ;; the game side is held up for a second, as by a long frame: the
+  ;; sound side hears what it was sent, and then nothing
+  (begin! 48000.0)
+  (let ([c (clip-new none (* 3 second) 48000 2 clip-whole)])
+    (pattern! c)
+    (drop (clip-play c))
+    (listen! got 9600)
+    (let ([sent (+ (clip.from c) (clip.sent c))])
+      (check (> sent 24000))
+      (run! got 48000 128 1e9)
+      (check (= (unlike c got 0 9600 (- sent 9602)) 0))
+      (check (= (loudest (+ got (shl (- sent 9600) 1))
+                         (shl (- 48000 (- sent 9600)) 1))
+                0.0))
+      ;; and then the clock says it ran out: it goes on where it did
+      (listen! got 24000)
+      (check (= (clip.from c) sent))
+      (check (= (unlike c got fade (+ sent fade) (- 24000 fade)) 0))
+      (check-near (clip-now c) (+ (/ (f64 sent) 48000.0) 0.5) 1e-9))
+    (clip-free! none c)))
+
+(test at-another-rate
+  ;; a thousand turns a second, made at one rate and heard at another
+  (unroll (k 0 3)
+    (let ([made (case k [(0) 24000] [(1) 48000] [else 22050])]
+          [heard (case k [(0) 48000.0] [(1) 44100.0] [else 48000.0])]
+          [c (clip-new none (* 2 made) made 1 clip-floats)]
+          [f ((@ f32) (clip.at c))])
+      (begin! heard)
+      (for (i 0 (* 2 made))
+        (let ([p (/ (* 1000.0 (f32 i)) (f32 made))])
+          (set! (^ (+ f i)) (* 0.5 (sin (* tau (- p (floor p))))))))
+      (drop (clip-play c))
+      (run! got (i32 heard) 128 16.0)
+      ;; half a second of it, after its first thousand frames
+      (check (<= (abs (- (rises (+ got 2000) (i32 (* 0.5 heard))) 500)) 1))
+      (check-near (loudest got (* 2 (i32 heard))) 0.5 0.005)
+      (clip-free! none c))))
+
+(test with-voices
+  (memory.fill tone 0 (size-of arcade))
+  (arcade! tone [wave wave-is-sine] [pitch 440.0] [hold 2.0])
+  ;; a voice alone, a clip alone, and the two: the sum of them
+  (begin! 48000.0)
+  (drop (arcade-play-at tone 0.5 -0.3 1.0))
+  (listen! got 9600)
+  (let ([c (clip-new none second 48000 2 clip-whole)]
+        [bad 0])
+    (pattern! c)
+    (begin! 48000.0)
+    (drop (clip-play c))
+    (clip-loud c 0.5)
+    (listen! also 9600)
+    (begin! 48000.0)
+    (drop (clip-play c))
+    (clip-loud c 0.5)
+    (drop (arcade-play-at tone 0.5 -0.3 1.0))
+    (listen! (+ got 19200) 9600)
+    (for (i 0 19200)
+      (unless (= (^ (+ got (+ 19200 i))) (+ (^ (+ got i)) (^ (+ also i))))
+        (inc! bad)))
+    (check (= bad 0))
+    (check (> (loudest got 19200) 0.3))
+    (clip-free! none c)))
+
+(test several-at-once
+  (begin! 48000.0)
+  (let ([a (clip-new none second 48000 2 clip-whole)]
+        [b (clip-new none second 48000 1 clip-whole)]
+        [c (clip-new none second 48000 2 clip-whole)]
+        [d (clip-new none second 48000 2 clip-whole)]
+        [e (clip-new none second 48000 2 clip-whole)])
+    (level! a 1000)
+    (level! b 2000)
+    (level! c -4000)
+    (level! d 8000)
+    (level! e 3)
+    (check (clip-play a))
+    (check (clip-play b))
+    (check (clip-play c))
+    (check (clip-play d))
+    ;; a fifth is not played while four are
+    (check (not (clip-play e)))
+    (listen! got 4800)
+    (check (= (^ (+ got 9598)) (/ 7000.0 32768.0)))
+    (check (= (^ (+ got 9599)) (/ 7000.0 32768.0)))
+    ;; one stopped, it is
+    (clip-stop b)
+    (check (clip-play e))
+    (listen! got 4800)
+    (check (= (^ (+ got 9598)) (/ 5003.0 32768.0)))
+    (clip-free! none a)
+    (clip-free! none b)
+    (clip-free! none c)
+    (clip-free! none d)
+    (clip-free! none e)))
+
+(macro (bits p) (i32.load ((@ i32) (i32 p))))
+
+(test however-it-is-asked-for
+  ;; the same frames, however many the sound side is asked for at once
+  ;; and however often the game side feeds it, at a rate that is not
+  ;; the device's
+  (let ([c (clip-new none second 22050 2 clip-whole)]
+        [bad 0])
+    (pattern! c)
+    (begin! 48000.0)
+    (drop (clip-play c))
+    (clip-loud c 0.8)
+    (run! got 48000 128 16.0)
+    (begin! 48000.0)
+    (drop (clip-play c))
+    (clip-loud c 0.8)
+    (run! also 48000 37 7.0)
+    (for (i 0 96000)
+      (unless (= (bits (+ got i)) (bits (+ also i))) (inc! bad)))
+    (begin! 48000.0)
+    (drop (clip-play c))
+    (clip-loud c 0.8)
+    (run! also 48000 1024 50.0)
+    (for (i 0 96000)
+      (unless (= (bits (+ got i)) (bits (+ also i))) (inc! bad)))
+    (check (= bad 0))
+    (check (> (loudest got 96000) 0.5))
+    (clip-free! none c)))
+
+(test many-records-at-once
+  ;; four clips at twice the device's rate begin together, and a voice
+  ;; with them: some hundreds of thousands of bytes in one frame, past
+  ;; any room the sound side has, and all of it is heard
+  (memory.fill tone 0 (size-of arcade))
+  (arcade! tone [wave wave-is-sine] [pitch 440.0] [hold 2.0])
+  (begin! 48000.0)
+  (drop (arcade-play-at tone 0.5 0.0 1.0))
+  (listen! also 24000)
+  (begin! 48000.0)
+  (let ([bad 0]
+        [n (* 2 second)]
+        [a (clip-new none n 96000 2 clip-whole)]
+        [b (clip-new none n 96000 2 clip-whole)]
+        [c (clip-new none n 96000 2 clip-whole)]
+        [d (clip-new none n 96000 2 clip-whole)])
+    (pattern! a)
+    (pattern! b)
+    (pattern! c)
+    (pattern! d)
+    (clip-loud a 0.125)
+    (clip-loud b 0.125)
+    (clip-loud c 0.125)
+    (clip-loud d 0.125)
+    (drop (clip-play a))
+    (drop (clip-play b))
+    (drop (clip-play c))
+    (drop (clip-play d))
+    (drop (arcade-play-at tone 0.5 0.0 1.0))
+    (listen! got 24000)
+    ;; the voice, and every other frame of each, added in turn
+    (for (i fade 24000)
+      (for (side 0 2)
+        (let ([k (+ (shl i 1) side)]
+              [x (* (clip-side a (* 2 i) side) 0.125)]
+              [sum (+ (^ (+ also k)) x)]
+              [sum (+ sum x)]
+              [sum (+ sum x)]
+              [sum (+ sum x)])
+          (unless (= (^ (+ got k)) sum)
+            (inc! bad)))))
+    (check (= bad 0))
+    (check (> (loudest got 48000) 0.5))
+    (clip-free! none a)
+    (clip-free! none b)
+    (clip-free! none c)
+    (clip-free! none d)))
+
+(test room-for-records
+  (begin! 48000.0)
+  (check (= (sound-room -1) none))
+  (check (= (sound-room (+ intake-most 1)) none))
+  (check (= (sound-room intake-most) intake))
+  ;; a record that says no size is nothing, and ends what came
+  (memory.fill intake 0 intake-most)
+  (drop (sound-fill 64 48000.0))
+  (check (= intake-bytes 0)))
+
+;;; ---------------------------------------------------------------- WAV
+
+(buffer file u8 65536)
+
+;; Whether the `n` bytes at `a` and at `b` are the same.
+(func (same-bytes? [a (@ u8)] [b (@ u8)] [n i32]) -> i32
+  (for (i 0 n)
+    (unless (= (^ (+ a i)) (^ (+ b i))) (return 0)))
+  1)
+
+;; Whether two clips are the same, but for where their frames are.
+(func (same-clip? [a (@ clip)] [b (@ clip)]) -> i32
+  (and (= (clip.frames a) (clip.frames b))
+       (= (clip.rate a) (clip.rate b))
+       (= (clip.sides a) (clip.sides b))
+       (= (clip.kind a) (clip.kind b))
+       (same-bytes? (clip.at a) (clip.at b)
+                    (* (clip.frames a)
+                       (clip-frame-bytes (clip.sides a) (clip.kind a))))))
+
+(func (word-at [k i32]) -> i32 (i32.load ((@ i32) (+ file k))))
+(func (half-at [k i32]) -> i32 (i32.load16_u ((@ u16) (+ file k))))
+
+(test wav-and-back
+  (unroll (k 0 4)
+    (let ([sides (+ 1 (bit-and k 1))]
+          [kind (shr k 1)]
+          [c (clip-new none 1001 44100 sides kind)]
+          [at ((@ u8) (clip.at c))])
+      ;; every bit of every frame: a float's too, whatever it says
+      (for (i 0 (* 1001 (clip-frame-bytes sides kind)))
+        (set! (^ (+ at i)) (bit-and (* i 37) #xff)))
+      (let ([n (wav-size c)])
+        (check (= n (+ (if kind 58 44)
+                       (* 1001 (clip-frame-bytes sides kind)))))
+        (wav-write! c file)
+        ;; what any reader of WAV looks for
+        (check (= (word-at 0) #x46464952))
+        (check (= (word-at 4) (- n 8)))
+        (check (= (word-at 8) #x45564157))
+        (check (= (half-at 20) (if kind 3 1)))
+        (check (= (half-at 22) sides))
+        (check (= (word-at 24) 44100))
+        (check (= (word-at 28) (* 44100 (clip-frame-bytes sides kind))))
+        (check (= (half-at 32) (clip-frame-bytes sides kind)))
+        (check (= (half-at 34) (if kind 32 16)))
+        (check (= (word-at (- (if kind 58 44) 4))
+                  (* 1001 (clip-frame-bytes sides kind))))
+        (let ([back (wav-read none file n)])
+          (check (!= back none))
+          (when-some (b back)
+            (check (same-clip? c b))
+            (clip-free! none b))))
+      ;; and as a file
+      (check (wav-save none "out/clip-test.wav" c))
+      (let ([back (wav-load none "out/clip-test.wav")])
+        (check (!= back none))
+        (when-some (b back)
+          (check (same-clip? c b))
+          (clip-free! none b)))
+      (clip-free! none c))))
+
+;; Writes a word, and a half, of a file being made by hand.
+(func (word! [k i32] [x i32]) (i32.store ((@ i32) (+ file k)) x))
+(func (half! [k i32] [x i32]) (i32.store16 ((@ u16) (+ file k)) x))
+
+;; A file of floats, two sides, three frames, its format said the long
+;; way, after a chunk of an odd size that is read past; and its data
+;; says it is longer than the file is.
+(func (long-form!) -> i32
+  (word! 0 #x46464952)
+  (word! 8 #x45564157)
+  (word! 12 #x20746d66) (word! 16 40)
+  (half! 20 #xfffe) (half! 22 2) (word! 24 48000) (word! 28 384000)
+  (half! 32 8) (half! 34 32) (half! 36 22) (half! 38 32) (word! 40 3)
+  (word! 44 3) (word! 48 #x00100000) (word! 52 #xaa000080)
+  (word! 56 #x719b3800)
+  (word! 60 #x5453494c) (word! 64 5) (word! 68 0) (word! 72 0)
+  (word! 74 #x61746164) (word! 78 1000)
+  (for (i 0 6)
+    (f32.store ((@ f32) (+ file (+ 82 (* 4 i)))) (* 0.25 (f32 i))))
+  (word! 4 (- 106 8))
+  106)
+
+(test wav-of-other-kinds
+  (let ([n (long-form!)]
+        [back (wav-read none file n)])
+    (check (!= back none))
+    (when-some (b back)
+      (check (= (clip.kind b) clip-floats))
+      (check (= (clip.sides b) 2))
+      (check (= (clip.rate b) 48000))
+      (check (= (clip.frames b) 3))
+      (check (= (^ (+ ((@ f32) (clip.at b)) 5)) 1.25))
+      (clip-free! none b))
+    ;; what is read as none: bytes of 8 bits, of 24, three sides, floats
+    ;; of 64 bits, a size of a frame that is not its sides', and what is
+    ;; no WAV
+    (half! 34 8) (half! 32 2)
+    (check (= (wav-read none file n) none))
+    (half! 34 24) (half! 32 6)
+    (check (= (wav-read none file n) none))
+    (half! 34 32) (half! 22 3) (half! 32 12)
+    (check (= (wav-read none file n) none))
+    (half! 22 2) (half! 32 16) (half! 34 64)
+    (check (= (wav-read none file n) none))
+    (half! 32 4) (half! 34 32)
+    (check (= (wav-read none file n) none))
+    (half! 32 8)
+    (let ([again (wav-read none file n)])
+      (check (!= again none))
+      (when-some (b again) (clip-free! none b)))
+    (word! 8 #x45564158)
+    (check (= (wav-read none file n) none))
+    (check (= (wav-read none file 11) none))
+    (check (= (wav-load none "out/no-such.wav") none))))

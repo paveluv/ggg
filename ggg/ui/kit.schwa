@@ -46,7 +46,7 @@
    ui-clip-push ui-clip-pop with-ui-clip ui-hit-only
    memo memo-of ui-forget! ease ui-id
    ui-disabled! with-disabled ui-disabled?
-   ui-tip
+   ui-tip ui-readout ui-readout-key
    ui-wheel-take ui-wheel-here!
    ;; popups and dialogs
    popup-draw popup-fn popup-open! popup-close! popup-of? popup-place! popup-box
@@ -59,7 +59,9 @@
    align-right ui-ink-for glyph glyph-check glyph-cross glyph-plus
    glyph-minus glyph-down glyph-up glyph-left glyph-right glyph-dot
    glyph-search glyph-menu glyph-gear glyph-calendar glyph-star
-   glyph-folder glyph-file glyph-sun glyph-moon glyphs-count))
+   glyph-folder glyph-file glyph-sun glyph-moon glyph-play glyph-pause
+   glyph-stop glyph-sound glyphs-count glyph-drawing own-glyph
+   glyph-line))
 
 ;;; ---------------------------------------------------------------- the theme
 ;;; A theme's record: colors, as paints of one color each (an i64, as a
@@ -403,6 +405,7 @@
   (set! active-seen 0)
   (set! modal-next 0)
   (set! tip-claimed 0)
+  (set! readout-lines 0)
   (set! wheel-next 0)
   (set! disabled 0)
   (each-key (i key mods)
@@ -429,6 +432,7 @@
     (set! in-popup 0)
     (inc! popup-age))
   (tip-draw)
+  (readout-draw)
   (unless focus-seen
     (set! focus 0))
   ;; an Escape that nothing took takes the keys away
@@ -737,6 +741,91 @@
         (drop (draw-text (+ x p) (+ y p) s (theme.ink ui-theme) f)))))
   (set! tip-text none))
 
+;;; ---------------------------------------------------------------- readout
+;;; A readout is what a chart says of the place under the pointer, at
+;;; once and anew in every frame: lines said while the frame is drawn,
+;;; (ui-readout "beat 144"), the first of them its heading, and drawn
+;;; over everything as the frame ends, beside the pointer, whole on the
+;;; screen. (ui-readout-key "violins 0.82" paint) is a line with a mark
+;;; of a series' color before it.
+
+(const readout-most 1024)               ; bytes of every line together
+(const readout-lines-most 16)
+(buffer readout-bytes u8 readout-most)
+(buffer readout-ends i32 readout-lines-most)
+(buffer readout-paints paint readout-lines-most)
+(var readout-lines i32 0)
+(var readout-keyed i32 0)               ; a bit for each line with a mark
+
+(func (ui-readout [s (@ str)])
+  (when (< readout-lines readout-lines-most)
+    (let ([from (if readout-lines
+                    (^ (+ readout-ends (- readout-lines 1)))
+                    0)]
+          [n (min (str-len s) (- readout-most from))])
+      (memory.copy (+ readout-bytes from) (str-bytes s) n)
+      (set! (^ (+ readout-ends readout-lines)) (+ from n))
+      (set! readout-keyed
+            (bit-and readout-keyed (bit-xor -1 (shl 1 readout-lines))))
+      (inc! readout-lines))))
+
+(func (ui-readout-key [s (@ str)] [p paint])
+  (when (< readout-lines readout-lines-most)
+    (set! (^ (+ readout-paints readout-lines)) p)
+    (ui-readout s)
+    (set! readout-keyed
+          (bit-or readout-keyed (shl 1 (- readout-lines 1))))))
+
+;; Draws the lines said this frame on the theme's tip. Its text keeps
+;; clear of the box's corners however round a theme makes them: a
+;; corner of radius r is out of the text's way where the text is 0.3 r
+;; from both edges.
+(func (readout-draw)
+  (when readout-lines
+    (let ([t ui-theme]
+          [head (ui-font font-strong)]
+          [f (ui-font font-small)]
+          [first (font-height head)]
+          [lh (+ (font-height f) 2.0)]
+          [mark (nearest (* 0.6 (font-height f)))]
+          [p (nearest (max (* 0.6 (ui-pad)) (* 0.3 (theme.radius-big t))))]
+          [w 0.0]
+          [from 0])
+      (for (i 0 readout-lines)
+        (let ([to (^ (+ readout-ends i))]
+              [mw (if (bit-and readout-keyed (shl 1 i)) (* 1.6 mark) 0.0)])
+          (set! w (max w (+ mw (chars-width (+ readout-bytes from)
+                                            (- to from)
+                                            (if (= i 0) head f)))))
+          (set! from to)))
+      (let ([bw (nearest (+ w p p))]
+            [bh (nearest (+ p first (* lh (f32 (- readout-lines 1))) p))]
+            [right (+ pointer-x 16.0)]
+            [x (nearest (max 4.0 (if (> (+ right bw) (- ui-screen-w 4.0))
+                                     (- pointer-x 12.0 bw)
+                                     right)))]
+            [y (nearest (max 4.0 (min (- pointer-y (* 0.5 bh))
+                                      (- ui-screen-h bh 4.0))))]
+            [from 0])
+        (ui-part part-tip x y bw bh 0 0.0)
+        (for (i 0 readout-lines)
+          (let ([to (^ (+ readout-ends i))]
+                [top (if (= i 0)
+                         (+ y p)
+                         (+ y p first (* lh (f32 (- i 1)))))]
+                [tx (+ x p)])
+            (when (bit-and readout-keyed (shl 1 i))
+              (fill-round-box tx (nearest (+ top (* 0.5 (- (font-height f)
+                                                            mark))))
+                              mark mark (^ (+ readout-paints i))
+                              (* 0.3 mark))
+              (set! tx (+ tx (* 1.6 mark))))
+            (drop (draw-chars tx top (+ readout-bytes from) (- to from)
+                              (if (= i 0) (theme.ink t) (theme.ink-dim t))
+                              (if (= i 0) head f)))
+            (set! from to)))))
+    (set! readout-lines 0)))
+
 ;;; ---------------------------------------------------------------- popups
 ;;; A popup is drawn over everything, at the frame's end: a dropdown's
 ;;; list, a menu, a calendar, suggestions. One is open at a time, and
@@ -920,15 +1009,35 @@
 ;;; ---------------------------------------------------------------- glyphs
 ;;; Small drawings beside text, in lines of the text's weight: (glyph k
 ;;; x y size paint) draws glyph k in the square at x, y.
+;;;
+;;; An app may draw glyphs of its own: a function of the kind
+;;; glyph-drawing draws in the square as the kit's do, and
+;;; (own-glyph (function glyph-drawing bell)) is its number, which a
+;;; button (with-glyph) and a nav list take as they take the kit's.
 
 (consts 0
   glyph-check glyph-cross glyph-plus glyph-minus glyph-down glyph-up
   glyph-left glyph-right glyph-dot glyph-search glyph-menu glyph-gear
   glyph-calendar glyph-star glyph-folder glyph-file glyph-sun glyph-moon
+  glyph-play glyph-pause glyph-stop glyph-sound
   glyphs-count)
 
+;; A glyph of the app's own: it draws in the square at x, y of side s,
+;; in paint p.
+(signature (glyph-drawing [x f32] [y f32] [s f32] [p paint]))
+
+;; The number of the app's glyph that the function f draws: the kit's
+;; are under 256, and a function's value is a small number.
+(const glyph-own 256)
+(func inline (own-glyph [f i32]) -> i32
+  (+ glyph-own f))
+
+;; How thick a glyph's lines are at side s.
+(func inline (glyph-line [s f32]) -> f32
+  (max 1.25 (* 0.11 s)))
+
 (func (glyph [k i32] [x f32] [y f32] [s f32] [p paint])
-  (let ([w (max 1.25 (* 0.11 s))]
+  (let ([w (glyph-line s)]
         [c (* 0.5 s)]
         [cx (+ x c)]
         [cy (+ y c)]
@@ -1022,4 +1131,37 @@
          (let ([(sn cs) (sin-cos (- 2.3561945 (* (f32 i) 0.2617994)))])
            (poly-point (+ cx (* 0.12 s) (* cs 0.24 s))
                        (- cy (* 0.08 s) (* sn 0.24 s)))))
-       (poly-fill p)])))
+       (poly-fill p)]
+      [(glyph-play)
+       ;; a little right of the middle, where the eye puts a triangle's
+       (poly-begin)
+       (poly-point (- cx (* 0.2 s)) (- cy (* 0.3 s)))
+       (poly-point (+ cx (* 0.32 s)) cy)
+       (poly-point (- cx (* 0.2 s)) (+ cy (* 0.3 s)))
+       (poly-fill p)]
+      [(glyph-pause)
+       (fill-box (- cx (* 0.24 s)) (- cy (* 0.28 s)) (* 0.16 s) (* 0.56 s) p)
+       (fill-box (+ cx (* 0.08 s)) (- cy (* 0.28 s)) (* 0.16 s) (* 0.56 s) p)]
+      [(glyph-stop)
+       (fill-round-box (- cx (* 0.25 s)) (- cy (* 0.25 s)) (* 0.5 s)
+                       (* 0.5 s) p (* 0.06 s))]
+      [(glyph-sound)
+       ;; a loudspeaker, and two waves going out of it
+       (poly-begin)
+       (poly-point (- cx (* 0.36 s)) (- cy (* 0.1 s)))
+       (poly-point (- cx (* 0.2 s)) (- cy (* 0.1 s)))
+       (poly-point (- cx (* 0.02 s)) (- cy (* 0.28 s)))
+       (poly-point (- cx (* 0.02 s)) (+ cy (* 0.28 s)))
+       (poly-point (- cx (* 0.2 s)) (+ cy (* 0.1 s)))
+       (poly-point (- cx (* 0.36 s)) (+ cy (* 0.1 s)))
+       (poly-fill p)
+       (for (k 1 3)
+         (let ([r (* (f32 k) 0.15 s)])
+           (for (i 0 7)
+             (let ([(sn cs) (sin-cos (- (* (f32 i) 0.2181662) 0.6544985))]
+                   [px (+ cx (* 0.04 s) (* cs r))]
+                   [py (+ cy (* sn r))])
+               (if (= i 0) (pen-to px py) (line-to px py p w))))))]
+      [else
+       (when (>= k glyph-own)
+         (glyph-drawing (- k glyph-own) x y s p))])))

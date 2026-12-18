@@ -952,6 +952,14 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   when a key or a button has just gone down, and lets go at Escape;
   the host in C holds it at once (SDL's relative mouse); the window
   under Node can't, and says so.
+- A folder's names (`file` `list`) are one answer, as `ggg/host.schwa`
+  lays it out: each name with its size and time, a folder's with a
+  slash, in the order that the disk has them. The host writes it only
+  where all of it fits, and says how big it is either way, so that the
+  module can ask again with that much room; the module puts the names
+  in order. `js/ggg-file.js` makes it for a host in JavaScript, and
+  `c/folder.h` for one in C. Node's host, the window under Node and the
+  programs in C list a folder; a browser says -1, which is none.
 - `ggg/gpu.schwa`: frames by records, buffers, textures, passes,
   shaders that compute, fonts. The shaders are in the module, in a
   section named "wgsl". How long a frame took to make (`took`) is the
@@ -961,6 +969,8 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
 - `ggg/shell.schwa`: what the host calls: `resize`, `init`, `frame`,
   `pointer`, `key`, `key-up`, `wheel`, `room` and `paste`.
 - `ggg/sound.schwa`: a second instance of the module, in the thread
-  that the sound device calls: `sound-room` for records, `sound-fill`
-  for frames.
+  that the sound device calls: `sound-room` for records, a record at
+  a time, as the game sent each; `sound-fill` for frames. A module
+  that plays recordings has `ggg/clip.schwa` fill both, which is
+  nothing to a host.
 - `ggg/thread.schwa`: an instance for each thread, on one memory.

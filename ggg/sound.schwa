@@ -39,6 +39,12 @@
 ;;; full at 1 and -1, at the rate it is told. Whoever has the device
 ;;; adds the sources up and keeps the sum within 1 (the guard below); a
 ;;; module that is alone is that one itself.
+;;;
+;;; The two functions that a host calls on the sound side, sound-room
+;;; and sound-fill, are hooks: a library above that is heard too fills
+;;; them, and makes the same of the pieces here with its own added
+;;; (ggg/clip.schwa, recordings). A module that has no such library has
+;;; these as they are.
 
 (library (ggg sound)
   (layer 30)
@@ -54,7 +60,10 @@
    wave-sine wave-triangle wave-saw wave-square noise!
    filter filter-tune! filter-low filter-high
    ;; a voice's samples with no device: for a picture, or a test
-   sound-sample!))
+   sound-sample!
+   ;; for a library above that fills the host's two hooks
+   sound-room sound-fill heard-room sound-source! guard! sound-frame
+   sound-frames sound-most-frames host-sound-send))
 
 ;;; ---------------------------------------------------------------- a voice
 
@@ -280,14 +289,20 @@
 (buffer heard u8 heard-most)
 (var heard-bytes i32 0)
 
-;; Returns where the host may write `bytes` bytes of records, or none
-;; if there is no room: those are lost.
-(func (sound-room [bytes i32]) -> (@? u8)
-  (when (or (< bytes 0) (> bytes (- heard-most heard-bytes)))
-    (return none))
-  (let ([at (+ heard heard-bytes)])
-    (set! heard-bytes (+ heard-bytes bytes))
-    at))
+;; Returns where `bytes` bytes of records may be written, to be heard
+;; as the next frames are made, or none if there is no room: those are
+;; lost.
+(func inline (heard-room [bytes i32]) -> (@? u8)
+  (if (or (< bytes 0) (> bytes (- heard-most heard-bytes)))
+      none
+      (let ([at (+ heard heard-bytes)])
+        (set! heard-bytes (+ heard-bytes bytes))
+        at)))
+
+;; Where the host may write them: a hook, which a library above may
+;; fill with records of its own.
+(hook (sound-room [bytes i32]) -> (@? u8)
+  (heard-room bytes))
 
 (func (hear-all! [rate f32])
   (let ([at 0])
@@ -310,12 +325,12 @@
 (buffer mono f32 sound-chunk)
 
 ;; A frame: what a device makes at once, to each side.
-(layout frame [left f32] [right f32])
+(layout sound-frame [left f32] [right f32])
 
 ;; Writes the module's sound at `out`: its next `frames` frames, every
 ;; voice added. This is the module as one source; nothing here keeps
 ;; the sum within 1.
-(func (sound-source! [out (@ frame)] [frames i32] [rate f32])
+(func (sound-source! [out (@ sound-frame)] [frames i32] [rate f32])
   (hear-all! rate)
   (let ([done 0])
     (while (< done frames)
@@ -337,9 +352,10 @@
                     (for (i wait n)
                       (let ([x (^ (+ mono i))]
                             [at (+ to i)])
-                        (set! (frame.left at) (+ (frame.left at) (* x left)))
-                        (set! (frame.right at)
-                              (+ (frame.right at) (* x right)))))
+                        (set! (sound-frame.left at)
+                              (+ (sound-frame.left at) (* x left)))
+                        (set! (sound-frame.right at)
+                              (+ (sound-frame.right at) (* x right)))))
                     (set! (voice.age v) (+ (voice.age v) (- n wait)))
                     (unless on (set! (voice.id v) 0))))))))
         (set! done (+ done n))))))
@@ -351,31 +367,33 @@
 ;; number is silence.
 (var guard-peak f32 0.0)
 
-(func (guard! [at (@ frame)] [frames i32] [rate f32])
+(func (guard! [at (@ sound-frame)] [frames i32] [rate f32])
   (let ([peak guard-peak]
         [fall (- 1.0 (/ 5.0 rate))])
     (for (i 0 frames)
       (let ([p (+ at i)]
-            [l (frame.left p)]
-            [r (frame.right p)]
+            [l (sound-frame.left p)]
+            [r (sound-frame.right p)]
             [l (if (= l l) l 0.0)]
             [r (if (= r r) r 0.0)])
         (set! peak (max (abs l) (abs r) (* peak fall)))
         (if (> peak 1.0)
-            (then (set! (frame.left p) (/ l peak))
-                  (set! (frame.right p) (/ r peak)))
-            (else (set! (frame.left p) l)
-                  (set! (frame.right p) r)))))
+            (then (set! (sound-frame.left p) (/ l peak))
+                  (set! (sound-frame.right p) (/ r peak)))
+            (else (set! (sound-frame.left p) l)
+                  (set! (sound-frame.right p) r)))))
     (set! guard-peak peak)))
 
 ;; What a host's device is given: the frames, most of them 1024 to a
 ;; call, and guarded.
 (const sound-most-frames 1024)
-(buffer sound-frames frame sound-most-frames)
+(buffer sound-frames sound-frame sound-most-frames)
 
 ;; Makes the next `frames` frames of the module's sound for a device,
-;; and returns where they are: two floats a frame, left and right.
-(func (sound-fill [frames i32] [rate f32]) -> (@ frame)
+;; and returns where they are: two floats a frame, left and right. A
+;; hook, which a library above may fill with more of its own, added
+;; before the guard.
+(hook (sound-fill [frames i32] [rate f32]) -> (@ sound-frame)
   (let ([n (max 0 (min frames sound-most-frames))])
     (sound-source! sound-frames n rate)
     (guard! sound-frames n rate)

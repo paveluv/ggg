@@ -657,7 +657,7 @@ leave room between them.
 - **10**: `host` (`ggg/host.schwa`): what any module asks of its host,
   a log, the time, its arguments, files and threads. `file`
   (`ggg/file.schwa`): a file read as a string, a string written as a
-  file.
+  file, and a folder's names, with their sizes and times.
 - **20**: the compiler (`schwa/`). It is just above the libraries that
   it imports, which are those of the two layers below and no others;
   everything else is above it, and it knows none of it.

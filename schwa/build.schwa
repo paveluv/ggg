@@ -242,7 +242,14 @@
        (set! (fn.seq (sure-is fn old)) (next-seq!))
        (set! (fn.written (sure-is fn old)) (fn.seq (sure-is fn old)))
        (set! (fn.hook (sure-is fn old)) 0)
-       (set! (fn.empty (sure-is fn old)) 0)])))
+       (set! (fn.empty (sure-is fn old)) 0)
+       ;; and it is built of this body, and takes its place in the
+       ;; table again: in a session, the hook's own library may have
+       ;; been built already, with the hook's default
+       (set! (fn.placed (sure-is fn old)) 0)
+       (set! (fn.expanded (sure-is fn old)) 0)
+       (set! (fn.code (sure-is fn old)) 0)
+       (vec-shorten! (fn.locals (sure-is fn old)) 0)])))
 
 ;; Whether the function being defined is one that is written out where
 ;; it is called: it says so before it has its name, since a session

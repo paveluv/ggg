@@ -111,10 +111,15 @@
     (set! (node.value n) v)
     n))
 
+;; A float worked out as the module is built. What is no number is the
+;; one whose sign is clear, whichever sign the machine gave it, so that
+;; every compiler builds the same bytes of it.
 (func (node-float [x f64]) -> (@ node)
   (let ([n (node-new t-lit none none)])
     (set! (node.whole n) 0)
-    (set! (node.value n) (i64.reinterpret_f64 x))
+    (set! (node.value n) (if (= x x)
+                             (i64.reinterpret_f64 x)
+                             #x7ff8000000000000))
     n))
 
 ;; A string that hasn't been placed in memory yet: `value` is where the
@@ -757,7 +762,7 @@ sets, and it is set"))
     [(fold-div) (node-float (/ x y))]
     [(fold-min fold-minu) (node-float (min x y))]
     [(fold-max fold-maxu) (node-float (max x y))]
-    [(fold-copysign) (node-float (if (< y 0.0) (- (abs x)) (abs x)))]
+    [(fold-copysign) (node-float (copysign x y))]
     [(fold-eq) (node-whole (i64 (= x y)))]
     [(fold-ne) (node-whole (i64 (!= x y)))]
     [(fold-lt fold-ltu) (node-whole (i64 (< x y)))]
