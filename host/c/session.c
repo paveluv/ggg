@@ -609,7 +609,11 @@ static void act(char *lines) {
       host_said(SAID, a, strlen(a));
     } else if (!strcmp(line, "shader") && b) {
       // the session's shaders, those that are new or another: the
-      // pane's
+      // pane's. A frame that the session made before them is not
+      // drawn, and the next that is was made by the code that they
+      // were written for: one that draws in place of another draws
+      // from that frame on (gpu_shaders)
+      fresh.is = false;
       size_t size = strlen(b) / 2;
       char *text = malloc(size + 1);
       for (size_t k = 0; k < size; k++) {

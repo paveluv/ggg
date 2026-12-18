@@ -125,6 +125,8 @@ struct Layer {
   struct { char name[48]; uint32_t id; } bound[32];
   int nbound;
   Shader shaders[SHADERS];
+  Shader *waiting[SHADERS];     // those taken that wait to draw in their
+                                // places, by the same numbers
   uint32_t shader;              // the one its records are drawn by
   uint32_t count;               // the records it has
   Draw asked[DRAWS], drawing[DRAWS];
@@ -155,6 +157,7 @@ VkImageView vk_view(VkImage image, VkFormat format, VkImageViewType as,
                     uint32_t layers, VkImageAspectFlags aspects);
 Own *vk_own(Layer *of, uint32_t id);
 void vk_unbound(Layer *of);
+void vk_take_over(Layer *of);
 VkPipeline vk_pipeline(Shader *by, const VkFormat *formats, uint32_t nformats,
                        VkFormat depth, uint32_t samples);
 VkDescriptorSet vk_bound(Layer *of, Shader *by);

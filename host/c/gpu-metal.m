@@ -947,6 +947,26 @@ static void forgotten(Shader *by) {
   [by->fs release];
 }
 
+// What waits for a shader's place, if anything, is forgotten.
+static void unwaited(Layer *of, unsigned at) {
+  if (!of->waiting[at]) return;
+  forgotten(of->waiting[at]);
+  free(of->waiting[at]);
+  of->waiting[at] = NULL;
+}
+
+// The shaders that wait to draw in a layer take the places of those
+// they were given for: its module draws anew, a frame or a pass.
+void gpu_take_over(Layer *of) {
+  for (unsigned at = 0; at < SHADERS; at++) {
+    if (!of->waiting[at]) continue;
+    if (of->shaders[at].there) forgotten(&of->shaders[at]);
+    of->shaders[at] = *of->waiting[at];
+    free(of->waiting[at]);
+    of->waiting[at] = NULL;
+  }
+}
+
 // Has Metal make a shader of its text, and for one that draws the
 // pipeline that it is first wanted by, the screen's. Returns whether
 // it was refused, with why.
@@ -1041,7 +1061,12 @@ static bool has(const char *need) {
 // A shader that is new and that the GPU refuses is there, and nothing
 // is drawn or run by it. One that there was stays as it was if the GPU
 // refuses the new text: so no frame is lost to a text that is no
-// shader.
+// shader. One that draws, taken in place of one that draws, waits
+// until the module draws anew, a frame or a pass of the layer's
+// (gpu_take_over): the frame that the layer has until then was made
+// for the one there was, and is drawn by it again as often as the
+// screen is, while the new one may ask for a memory that the module
+// binds only as it draws anew.
 void gpu_shaders(const char *layer, const char *text, size_t length) {
   @autoreleasepool {
     Layer *of = gpu_layer(layer);
@@ -1102,7 +1127,16 @@ void gpu_shaders(const char *layer, const char *text, size_t length) {
             was->there = was->broken = true;
             was->computes = fresh.computes;
           }
+        } else if (was->there && !was->broken && !was->computes
+                   && !fresh.computes
+                   && (of->waiting[at]
+                       || (of->waiting[at] = calloc(1, sizeof fresh)))) {
+          // one that draws in place of one that draws waits until the
+          // module draws anew (gpu_take_over)
+          if (of->waiting[at]->there) forgotten(of->waiting[at]);
+          *of->waiting[at] = fresh;
         } else {
+          unwaited(of, at);
           if (was->there) forgotten(was);
           *was = fresh;
         }
@@ -1266,6 +1300,7 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
                f->coverage, (size_t)f->rows * ATLAS_SIZE);
       }
       if (!f->fresh) continue;
+      gpu_take_over(of);
       of->records = grown(of, of->records, &of->recordsSize,
                           (uint64_t)f->count * RECORD_BYTES);
       of->extras = grown(of, of->extras, &of->extrasSize,
@@ -1452,6 +1487,7 @@ void gpu_left(void) {
     Layer *of = layers[k];
     for (int s = 0; s < SHADERS; s++) {
       if (of->shaders[s].there) forgotten(&of->shaders[s]);
+      unwaited(of, s);
     }
     for (uint32_t id = 0; id < of->nowns; id++) {
       [of->owns[id].buffer release];

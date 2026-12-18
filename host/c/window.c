@@ -221,6 +221,28 @@ static void stop(const char *reason) {
 static bool calling;            // the app's thread is in a call of the app's
 static bool turning;            // or sees to what the app asked its session
 
+// Writes why a call of the app's stopped, in a line: what a trap says,
+// as a read outside the memory does, or what the host said where it
+// refused the app something. Wasmtime says where the call was first,
+// and then, after "Caused by:", why; what the module threw itself and
+// nothing in it caught has no more to say than its first line.
+static void why_stopped(wasm_trap_t *trap, wasmtime_error_t *error,
+                        char *why, size_t size) {
+  wasm_byte_vec_t said = { 0 };
+  if (trap) wasm_trap_message(trap, &said);
+  else wasmtime_error_message(error, &said);
+  snprintf(why, size, "%.*s", (int)said.size, said.data);
+  wasm_byte_vec_delete(&said);
+  char *cause = strstr(why, "\nCaused by:\n");
+  if (cause) {
+    cause += strlen("\nCaused by:\n");
+    while (*cause == ' ') cause++;
+    memmove(why, cause, strlen(cause) + 1);
+  }
+  char *line = strchr(why, '\n');
+  if (line) *line = 0;
+}
+
 // Calls what the app exports by a name, if it does, with numbers that
 // are made what the function takes, in the thread that has the app.
 // Returns whether it was called and came back; if it stops here, that
@@ -266,18 +288,9 @@ static bool called(const char *name, int count, const double *numbers) {
   side = whose;
   calling = nested;
   if (error || trap) {
-    // a trap says what it is, as a read outside the memory does; what
-    // the module threw itself and nothing in it caught has no more to
-    // say
-    wasm_byte_vec_t said = { 0 };
-    if (trap) wasm_trap_message(trap, &said);
-    else wasmtime_error_message(error, &said);
     char why[300];
-    snprintf(why, sizeof why, "%.*s", (int)said.size, said.data);
-    char *line = strchr(why, '\n');
-    if (line) *line = 0;
+    why_stopped(trap, error, why, sizeof why);
     stop(why);
-    wasm_byte_vec_delete(&said);
     if (trap) wasm_trap_delete(trap);
     if (error) wasmtime_error_delete(error);
     return false;
@@ -735,14 +748,9 @@ static int threaded(void *with) {
       wasmtime_error_t *error = wasmtime_func_call(
         made.context, &item.of.func, args, 2, NULL, 0, &trap);
       if (error || trap) {
-        wasm_byte_vec_t said = { 0 };
-        if (trap) wasm_trap_message(trap, &said);
-        else wasmtime_error_message(error, &said);
-        snprintf(why, sizeof why, "a thread of it: %.*s", (int)said.size,
-                 said.data);
-        char *line = strchr(why, '\n');
-        if (line) *line = 0;
-        wasm_byte_vec_delete(&said);
+        char cause[280];
+        why_stopped(trap, error, cause, sizeof cause);
+        snprintf(why, sizeof why, "a thread of it: %s", cause);
       }
     }
     wasmtime_store_delete(made.store);

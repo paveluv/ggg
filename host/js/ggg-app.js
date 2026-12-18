@@ -245,8 +245,14 @@ async function begin({
         }, shared);
       },
       // the session's shaders, as its compiler writes them, those that
-      // are new or another each time: the pane's
-      shader: (code) => postMessage({ shader: code, layer: 'pane' }),
+      // are new or another each time: the pane's. A frame that the
+      // session made before them is not sent, and the next that is was
+      // made by the code that they were written for: one that draws in
+      // place of another draws from that frame on (ggg.js)
+      shader: (code) => {
+        pane.fresh = null;
+        postMessage({ shader: code, layer: 'pane' });
+      },
       // the page raises the word with all that it sends, and to stop
       // what runs where this thread can't turn to its keys meanwhile
       word: (buffer, at) =>

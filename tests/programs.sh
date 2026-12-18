@@ -726,14 +726,24 @@ screen: $said"
   # the console, an app in a thread of its own with the compiler in it:
   # statements typed to it are built and run; one that never ends is
   # stopped by Escape, or the next would never be seen to; and what the
-  # session draws, all of its pane red, is on the screen
+  # session draws, all of its pane red, is on the screen, and then blue
+  # once (ggg image) is imported, whose paint reads a memory that the
+  # session binds as each frame is presented; and yellow by a statement
+  # that gives a paint that reads a memory and binds it as its next
+  # frame is drawn, which the shader that asks for it waits for
   hosted console-shaded --scale 1 --ms 2500 --pixel 720:180 \
     --shot out/host-console.png --do "type:(var turns i32 0),key:return,\
 wait:900,type:(func (spin) (loop again (inc! turns) (br again))),key:return,\
 wait:900,type:(spin),key:return,wait:1200,key:escape,wait:1000,\
 type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #xff0000))),\
-key:return,wait:2500"
-  if ! echo "$said" | grep -q "^pixel 255 0 0\$"; then
+key:return,wait:1500,type:(import (ggg image)),key:return,wait:900,\
+type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #x0000ff))),\
+key:return,wait:1500,type:(begin (shader-memory tint f32) \
+(var tint-buf i32 0) (func (tinted [p f32x2] [with f32x4]) -> f32x4 \
+(f32x4 1.0 1.0 (^ tint) 1.0)) (impl (app-draw [w f32] [h f32]) \
+(when (= tint-buf 0) (set! tint-buf (gpu-buffer 1)) (gpu-bind tint tint-buf)) \
+(fill-box 0.0 0.0 w h (shaded tinted 0.0 0.0 0.0 0.0)))),key:return,wait:4000"
+  if ! echo "$said" | grep -q "^pixel 255 255 0\$"; then
     echo "FAIL the host in C: the console's session was to paint its pane:"
     echo "$said" | head -6
     exit 1
@@ -912,14 +922,23 @@ should be:"
     exit 1
   fi
   # the console, whose session writes its shaders as it goes, in the
-  # language that this host takes: what it draws is on the screen
+  # language that this host takes: what it draws is on the screen, and
+  # goes on being once a library's paint reads a memory of its own, and
+  # once a statement gives a paint that reads a memory and binds it as
+  # its next frame is drawn: all of the pane yellow at the end
   vulkaned console-shaded --scale 1 --ms 2500 --pixel 720:180 \
     --shot out/vulkan-console.png --do "type:(var turns i32 0),key:return,\
 wait:900,type:(func (spin) (loop again (inc! turns) (br again))),key:return,\
 wait:900,type:(spin),key:return,wait:1200,key:escape,wait:1000,\
 type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #xff0000))),\
-key:return,wait:2500"
-  if ! echo "$said" | grep -q "^pixel 255 0 0\$"; then
+key:return,wait:1500,type:(import (ggg image)),key:return,wait:900,\
+type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #x0000ff))),\
+key:return,wait:1500,type:(begin (shader-memory tint f32) \
+(var tint-buf i32 0) (func (tinted [p f32x2] [with f32x4]) -> f32x4 \
+(f32x4 1.0 1.0 (^ tint) 1.0)) (impl (app-draw [w f32] [h f32]) \
+(when (= tint-buf 0) (set! tint-buf (gpu-buffer 1)) (gpu-bind tint tint-buf)) \
+(fill-box 0.0 0.0 w h (shaded tinted 0.0 0.0 0.0 0.0)))),key:return,wait:4000"
+  if ! echo "$said" | grep -q "^pixel 255 255 0\$"; then
     echo "FAIL the host on Vulkan: the console's session was to paint its \
 pane, with shaders that it wrote in SPIR-V:"
     echo "$said" | head -6
@@ -1147,14 +1166,23 @@ should be:"
     exit 1
   fi
   # the console, whose session writes its shaders as it goes, in the
-  # language that this host takes: what it draws is on the screen
+  # language that this host takes: what it draws is on the screen, and
+  # goes on being once a library's paint reads a memory of its own, and
+  # once a statement gives a paint that reads a memory and binds it as
+  # its next frame is drawn: all of the pane yellow at the end
   metaled console-shaded --scale 1 --ms 2500 --pixel 720:180 \
     --shot out/metal-console.png --do "type:(var turns i32 0),key:return,\
 wait:900,type:(func (spin) (loop again (inc! turns) (br again))),key:return,\
 wait:900,type:(spin),key:return,wait:1200,key:escape,wait:1000,\
 type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #xff0000))),\
-key:return,wait:2500"
-  if ! echo "$said" | grep -q "^pixel 255 0 0\$"; then
+key:return,wait:1500,type:(import (ggg image)),key:return,wait:900,\
+type:(impl (app-draw [w f32] [h f32]) (fill-box 0.0 0.0 w h (rgb #x0000ff))),\
+key:return,wait:1500,type:(begin (shader-memory tint f32) \
+(var tint-buf i32 0) (func (tinted [p f32x2] [with f32x4]) -> f32x4 \
+(f32x4 1.0 1.0 (^ tint) 1.0)) (impl (app-draw [w f32] [h f32]) \
+(when (= tint-buf 0) (set! tint-buf (gpu-buffer 1)) (gpu-bind tint tint-buf)) \
+(fill-box 0.0 0.0 w h (shaded tinted 0.0 0.0 0.0 0.0)))),key:return,wait:4000"
+  if ! echo "$said" | grep -q "^pixel 255 255 0\$"; then
     echo "FAIL the host on Metal: the console's session was to paint its \
 pane, with shaders that it wrote in MSL:"
     echo "$said" | head -6

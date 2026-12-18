@@ -966,6 +966,16 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   host's to measure, and -1 from one that can't: the wait for the
   screen is not in it, so the GPU's work is to be known done apart
   from the frame's being shown.
+- A session gives its layer shaders again as it runs, those that are
+  new or another (the console's pane). One that draws, given in place
+  of one that draws, takes over at the next frame or pass that the
+  module makes of the layer, and not once it is made: the frame that
+  the host has until then was made for the one there was, and is drawn
+  by it as often as the screen is, while the new one may ask for a
+  memory that the module binds only as it draws anew. So a frame that
+  the session made before it gave the shaders is not drawn either.
+  `js/ggg.js` and `js/ggg-app.js`, and `c/session.c` with each GPU's
+  files, do so.
 - `ggg/shell.schwa`: what the host calls: `resize`, `init`, `frame`,
   `pointer`, `key`, `key-up`, `wheel`, `room` and `paste`.
 - `ggg/sound.schwa`: a second instance of the module, in the thread

@@ -1,0 +1,10 @@
+;;; tests/fixtures/beside.schwa — a library that the filler imports and
+;;; nothing else does: so it is loaded with the filler, and its piece is
+;;; made before the filler's, after the filler has filled a hook of a
+;;; library that the session built before (tests/session.schwa).
+
+(library (tests fixtures beside)
+  (layer 99)
+  (export beside-one))
+
+(func (beside-one) -> i32 1)

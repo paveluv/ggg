@@ -208,6 +208,8 @@ export async function boot(place, from, options = {}) {
         drawing: [],                    // and for the frame it has
         shaders: [],                    // by their numbers
         coming: [],                     // the last given for each
+        waiting: [],                    // and those taken that wait to
+                                        // draw (takeOver)
         shader: 0,                      // the one its records are drawn by
         count: 0,                       // the records it has
         pass: null,                     // the pass onto textures that is
@@ -461,6 +463,13 @@ export async function boot(place, from, options = {}) {
   // One that there was draws and computes as it did until the GPU has
   // taken the new text, and stays as it was if the GPU refuses that. So
   // no frame is lost to a text that is no shader.
+  //
+  // One that draws, taken in place of one that draws, waits until the
+  // module draws anew, a frame or a pass of the layer's (takeOver). The
+  // frame that the layer has until then was made for the one there
+  // was, and is drawn by it again as often as the screen is: the new
+  // one may ask for a memory that the module binds only as it draws
+  // anew, as a session's frame does that has just come to (ggg image).
   function shader(name, text) {
     const of = layer(name);
     for (const part of text.split(/^(?=\/\/! shader )/m)) {
@@ -521,10 +530,25 @@ export async function boot(place, from, options = {}) {
             fresh.with = was.with;
             fresh.grid = was.grid;
           }
-          of.shaders[at] = fresh;
+          if (!was.broken && !was.computes && !fresh.computes) {
+            of.waiting[at] = fresh;
+          } else {
+            of.waiting[at] = null;
+            of.shaders[at] = fresh;
+          }
         }
       });
     }
+  }
+
+  // The shaders that wait to draw in a layer take the places of those
+  // they were given for: its module draws anew, a frame or a pass.
+  function takeOver(of) {
+    if (!of.waiting.length) return;
+    of.waiting.forEach((fresh, at) => {
+      if (fresh) of.shaders[at] = fresh;
+    });
+    of.waiting = [];
   }
 
   // Returns the memories that a shader of a layer goes to, each where
@@ -912,6 +936,7 @@ export async function boot(place, from, options = {}) {
       // colors to `clear` and the depths to the farthest, unless
       // `clear` is -1, when it is drawn over as it is.
       pass(color, layer, level, depth, clear) {
+        takeOver(of);
         of.pass = {
           // with 0 for the color it draws on a depth texture alone
           colors: color ? [{ id: color, layer, level }] : [], depth, clear,
@@ -1190,6 +1215,7 @@ export async function boot(place, from, options = {}) {
                                  f.drawn.coverage);
       }
       if (f.bytes) {
+        takeOver(of);
         has.records = grown(of, has.records, f.count * RECORD_BYTES);
         has.extras = grown(of, has.extras, f.words * 4);
         if (f.count) {
@@ -1542,6 +1568,8 @@ export async function boot(place, from, options = {}) {
       for (const word of words) Atomics.or(word, 0, 2);
     };
     const send = (what) => {
+      // an app that stopped is told nothing more
+      if (state.stopped) return;
       raise();
       worker.postMessage(what);
     };
@@ -1575,7 +1603,14 @@ export async function boot(place, from, options = {}) {
           }
         }
         else if (data.frame) {
-          draw(data.frame.layers, data.frame.clear);
+          // a frame that can't be drawn stops the app, as it does one
+          // that runs in the page's own thread; and it is answered, so
+          // that nothing waits for it
+          try {
+            draw(data.frame.layers, data.frame.clear);
+          } catch (e) {
+            stop(why(e));
+          }
           answered();
         } else if (data.idle) answered();
         else if (data.offer !== undefined) offered = data.offer;

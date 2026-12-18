@@ -136,6 +136,8 @@ struct Layer {
   struct { char name[48]; uint32_t id; } bound[32];
   int nbound;
   Shader shaders[SHADERS];
+  Shader *waiting[SHADERS];     // those taken that wait to draw in their
+                                // places, by the same numbers
   uint32_t shader;              // the one its records are drawn by
   uint32_t count;               // the records it has
   Draw asked[DRAWS], drawing[DRAWS];
@@ -155,6 +157,7 @@ uint32_t gpu_named(const Name *names, const char *word, uint32_t otherwise);
 MTLPixelFormat gpu_format_named(const char *word, const char **kind);
 Own *gpu_own(Layer *of, uint32_t id);
 void gpu_unbound(Layer *of);
+void gpu_take_over(Layer *of);
 // What the GPU was given is done in order: a buffer's bytes are written
 // by the host itself, and so once what was given before is done.
 void gpu_settled(void);

@@ -1914,9 +1914,12 @@ of the app is in the four numbers.
 In a session a paint is defined again as any function is. The session
 then rewrites the shaders that have it, and gives its host those and
 no others: so what colors the pixels is changed as it runs, a statement
-at a time. The host draws by a new one once its GPU has taken the text,
-and as it did until then; if the GPU refuses a text, which is a mistake
-of the compiler's, the shader that was there goes on drawing. A
+at a time. The host draws by a new one from the session's next frame
+on, once its GPU has taken the text, and as it did until then: the
+frame on the screen until then was made for the shader that was there,
+and the new one may read a memory that the next frame binds. If the
+GPU refuses a text, which is a mistake of the compiler's, the shader
+that was there goes on drawing. A
 statement that would leave a shader with what a GPU can't do is
 refused, and changes nothing.
 

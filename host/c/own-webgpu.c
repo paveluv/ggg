@@ -548,6 +548,7 @@ uint32_t own_image(Layer *of, const char *path) {
 // texture alone.
 void own_pass(Layer *of, uint32_t color, uint32_t layer, uint32_t level,
               uint32_t depth, int32_t clear) {
+  gpu_take_over(of);
   memset(&of->pass, 0, sizeof of->pass);
   of->passing = true;
   if (color) {

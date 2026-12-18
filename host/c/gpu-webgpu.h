@@ -109,6 +109,8 @@ struct Layer {
   struct { char name[48]; uint32_t id; } bound[32];
   int nbound;
   Shader shaders[SHADERS];
+  Shader *waiting[SHADERS];     // those taken that wait to draw in their
+                                // places, by the same numbers
   uint32_t shader;              // the one its records are drawn by
   uint32_t count;               // the records it has
   Draw asked[DRAWS], drawing[DRAWS];
@@ -131,6 +133,7 @@ const char *gpu_format_name(WGPUTextureFormat format);
 WGPUStringView gpu_text(const char *text);
 Own *gpu_own(Layer *of, uint32_t id);
 void gpu_unbound(Layer *of);
+void gpu_take_over(Layer *of);
 WGPURenderPipeline gpu_pipeline(Shader *by, const WGPUTextureFormat *formats,
                                 size_t nformats, WGPUTextureFormat depth,
                                 uint32_t samples, Pipe **pipe);

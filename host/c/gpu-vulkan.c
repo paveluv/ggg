@@ -1219,6 +1219,44 @@ VkDescriptorSet vk_bound(Layer *of, Shader *by) {
   return by->bound;
 }
 
+static void forgotten(Shader *by);
+
+// A layer's shader of a number is `fresh` from here on, in place of
+// `was`, which is forgotten.
+static void took(Shader *was, Shader *fresh) {
+  if (was->there && was->computes && fresh->computes) {
+    fresh->with = was->with;
+    fresh->grid = was->grid;
+    memset(&was->with, 0, sizeof was->with);
+    memset(&was->grid, 0, sizeof was->grid);
+  }
+  if (was->there) {
+    forgotten(was);
+    vk_buffer_gone(&was->with);
+    vk_buffer_gone(&was->grid);
+  }
+  *was = *fresh;
+}
+
+// What waits for a shader's place, if anything, is forgotten.
+static void unwaited(Layer *of, unsigned at) {
+  if (!of->waiting[at]) return;
+  forgotten(of->waiting[at]);
+  free(of->waiting[at]);
+  of->waiting[at] = NULL;
+}
+
+// The shaders that wait to draw in a layer take the places of those
+// they were given for: its module draws anew, a frame or a pass.
+void vk_take_over(Layer *of) {
+  for (unsigned at = 0; at < SHADERS; at++) {
+    if (!of->waiting[at]) continue;
+    took(&of->shaders[at], of->waiting[at]);
+    free(of->waiting[at]);
+    of->waiting[at] = NULL;
+  }
+}
+
 static void forgotten(Shader *by) {
   unbound(by);
   for (int p = 0; p < by->npipes; p++) {
@@ -1274,7 +1312,12 @@ static uint32_t word_at(const char *bytes) {
 // its number, its name and what it does, and then its stages in
 // SPIR-V. A stage of no bytes is in the module of the stage before it:
 // a vertex function and a fragment function may be in one. The layer's
-// other shaders are left as they are.
+// other shaders are left as they are. One that draws, taken in place
+// of one that draws, waits until the module draws anew, a frame or a
+// pass of the layer's (vk_take_over): the frame that the layer has
+// until then was made for the one there was, and is drawn by it again
+// as often as the screen is, while the new one may ask for a memory
+// that the module binds only as it draws anew.
 void gpu_shaders(const char *layer, const char *bytes, size_t length) {
   Layer *of = gpu_layer(layer);
   if (length > 4 && !strncmp(bytes, "//! ", 4)) {
@@ -1410,18 +1453,15 @@ void gpu_shaders(const char *layer, const char *bytes, size_t length) {
       }
       continue;
     }
-    if (was->there && was->computes && fresh.computes) {
-      fresh.with = was->with;
-      fresh.grid = was->grid;
-      memset(&was->with, 0, sizeof was->with);
-      memset(&was->grid, 0, sizeof was->grid);
+    Shader **waits = &of->waiting[number];
+    if (was->there && !was->broken && !was->computes && !fresh.computes
+        && (*waits || (*waits = calloc(1, sizeof fresh)))) {
+      if ((*waits)->there) forgotten(*waits);
+      **waits = fresh;
+      continue;
     }
-    if (was->there) {
-      forgotten(was);
-      vk_buffer_gone(&was->with);
-      vk_buffer_gone(&was->grid);
-    }
-    *was = fresh;
+    unwaited(of, number);
+    took(was, &fresh);
   }
 }
 
@@ -1623,6 +1663,7 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
              (size_t)f->rows * ATLAS_SIZE);
     }
     if (f->fresh) {
+      vk_take_over(of);
       grown(of, &of->records, (uint64_t)f->count * RECORD_BYTES);
       grown(of, &of->extras, (uint64_t)f->words * 4);
       memcpy(of->records.at, f->records, (size_t)f->count * RECORD_BYTES);
@@ -1847,6 +1888,7 @@ void gpu_left(void) {
     Layer *of = layers[k];
     for (int s = 0; s < SHADERS; s++) {
       Shader *by = &of->shaders[s];
+      unwaited(of, s);
       if (!by->there) continue;
       forgotten(by);
       vk_buffer_gone(&by->with);

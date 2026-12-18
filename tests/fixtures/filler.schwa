@@ -1,11 +1,12 @@
 ;;; tests/fixtures/filler.schwa — a library that fills a hook of
-;;; another's, which a session had built before this was imported; and
-;;; that takes the value of a function that is shader-only, defined
+;;; another's, which a session had built before this was imported, and
+;;; imports one that nothing imported before, whose piece is made first;
+;;; and that takes the value of a function that is shader-only, defined
 ;;; after it, as a paint does (tests/session.schwa).
 
 (library (tests fixtures filler)
   (layer 101)
-  (import (tests fixtures caller))
+  (import (tests fixtures caller) (tests fixtures beside))
   (export glow-slot))
 
 (impl (on-call [n i32]) -> i32

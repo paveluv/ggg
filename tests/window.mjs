@@ -12,7 +12,9 @@
 // by a sound side that makes its frames; that an app's threads run,
 // and are ended with it; that an app lists a folder of the tree's
 // (tests/folders.schwa); and that an app in a thread of its own, the
-// console, builds and runs what is typed to it. SDL's events are made
+// console, builds and runs what is typed to it, and draws on once a
+// library's paint reads a memory that its next frame binds, as
+// (ggg image)'s does. SDL's events are made
 // here and handed to the window, as SDL hands them. The modules are
 // out/'s, built with their shaders (tests/programs.sh).
 
@@ -180,16 +182,23 @@ await shown.run('console-shaded');
 state = await running('the console');
 await until(() => state.made >= 2, 'the session gave its host no shader');
 await wait(300);
-for (const c of '(impl (app-draw [w f32] [h f32]) '
-  + '(fill-box 0.0 0.0 w h (rgb #xff0000)))') {
-  const one = key(c);
-  window.emit('keyDown', one);
-  window.emit('textInput', { text: c });
-  window.emit('keyUp', one);
-}
-window.emit('keyDown', key('return'));
+// a statement typed, and entered
+const enter = (text) => {
+  for (const c of text) {
+    const one = key(c);
+    window.emit('keyDown', one);
+    window.emit('textInput', { text: c });
+    window.emit('keyUp', one);
+  }
+  window.emit('keyDown', key('return'));
+};
+enter('(impl (app-draw [w f32] [h f32]) '
+      + '(fill-box 0.0 0.0 w h (rgb #xff0000)))');
+// the color of the pane, or why no frame comes
 const painted = async () => {
-  const { width, data } = await state.read();
+  const read = await Promise.race([state.read(), wait(2000)]);
+  if (!read) return state.stopped ? `stopped: ${state.stopped}` : 'no frame';
+  const { width, data } = read;
   const at = 4 * (Math.round(0.75 * width)
                   + width * Math.round(0.3 * window.pixelHeight));
   return data.slice(at, at + 3).join(' ');
@@ -201,10 +210,24 @@ for (let tries = 0; tries < 100 && pane !== '255 0 0'; tries++) {
 }
 if (pane !== '255 0 0') fail(`the console's pane is ${pane}, not painted`);
 if (state.stopped) fail(`the console stopped: ${state.stopped}`);
+// a library whose paint reads a memory that the session binds as its
+// next frame is presented: the pane is drawn on, blue
+enter('(import (ggg image))');
+await wait(900);
+enter('(impl (app-draw [w f32] [h f32]) '
+      + '(fill-box 0.0 0.0 w h (rgb #x0000ff)))');
+for (let tries = 0; tries < 100 && pane !== '0 0 255'; tries++) {
+  await wait(100);
+  pane = await painted();
+}
+if (pane !== '0 0 255') {
+  fail(`the console's pane is ${pane} once (ggg image) is imported`);
+}
 
 console.log('a window with no browser runs the apps: frames at its size, \
 in the desktop\'s units, keys as a browser tells them, an app left for \
 another and gone back to, \
-a game heard, threads, a folder listed, and the console with its compiler');
+a game heard, threads, a folder listed, and the console with its compiler, \
+which draws on by a library\'s memory');
 // Node ends once the window is closed
 shown.close();
