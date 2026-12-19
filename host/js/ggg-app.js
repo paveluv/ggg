@@ -48,6 +48,10 @@ let buffers = 0;                // made so far, by any layer
 let mostWords = 0;              // the biggest buffer the GPU has, in words
 let took = -1;                  // how long the last frame took to make,
                                 // as the page says with each it asks for
+// how long what happened took to be seen, as the page says with each
+// frame it asks for (ggg.js): to the present, to the screen, each the
+// sum and how many, since the app last asked
+const lately = [[0, 0], [0, 0]];
 let within = null;              // the session that the app has, if any
 const gpuOf = (layer, memoryOf, text) => ({
   shading: () => 1,             // the page's GPU takes WGSL
@@ -187,6 +191,12 @@ async function begin({
     host: {
       ...own.host,
       pointer: (shown) => postMessage({ pointer: shown }),
+      latency(to) {
+        const of = lately[to ? 1 : 0];
+        const mean = of[1] ? of[0] / of[1] : 0;
+        of[0] = of[1] = 0;
+        return mean;
+      },
     },
     gpu: {
       ...gpuOf('app', () => memory, string),
@@ -313,6 +323,10 @@ self.onmessage = ({ data }) => {
     } else if (data.call === 'frame') {
       if (clock !== null) [clock] = data.args;
       if (data.took !== undefined) took = data.took;
+      data.latency?.forEach(([sum, count], to) => {
+        lately[to][0] += sum;
+        lately[to][1] += count;
+      });
       framed = false;
       call(app.frame, ...data.args);
       if (!framed) postMessage({ idle: true });

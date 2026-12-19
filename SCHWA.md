@@ -188,6 +188,10 @@ check 1`.
   `(hold-pointer 1)` has the host hold it for the app, unseen and with
   no edge to stop at, for a thing that the mouse turns, and
   `app-pointer` is told `pointer-freed` when a host lets it go.
+  `(input-to-screen)` and `(input-to-present)` say how long what the
+  app was told of took to be on the screen, and to be given to it,
+  since they were last asked (host/README.md, From a key to the
+  screen); 0 where a host can't tell, or nothing was.
 - **Globals** are set only by their own library's code.
 
 ## 4. Expressions

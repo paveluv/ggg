@@ -160,6 +160,8 @@ typedef struct {
   double numbers[6];
   char *text;
   size_t length;
+  Uint64 stamp;                 // when what it tells of happened, if it
+                                // is a key, the mouse, the wheel
 } Sent;
 static bool apart;
 static SDL_Thread *apart_thread;
@@ -179,7 +181,9 @@ static float at_x, at_y;        // where the pointer is, as the app is told
 static bool retitle;            // the window's title is to say more
 // GGG_TRACE=FILE writes there how long each key took: from the
 // keyboard to the window, as SDL stamps it; from there to the app; and
-// until the frame that was drawn next had been given to the screen.
+// until the frame that was drawn next had been given to the screen;
+// and of each frame that the GPU saw on the screen, how long what it
+// answered took to be seen, and how the frames are timed to it.
 static FILE *trace;
 static Uint64 told_at;          // when the app was last told of a key
 static Uint64 moves, moves_late;  // the mouse's, since they were said
@@ -306,8 +310,70 @@ static bool called(const char *name, int count, const double *numbers) {
 // Sends the app's thread a call, from the window's; with a text to give
 // the app first, if there is one. One that the app has no time for is
 // dropped: where the pointer is, if the thread is long at something.
+// ---- how long what happens takes to be seen
+//
+// Each thing that happens that the app is told of, a key down or up,
+// the mouse, the wheel, a paste, is timed from when it happened, as SDL
+// stamps it: to when the frame that the app drew next was given to the
+// screen, which this host always knows; and to when that frame was on
+// the screen, where the GPU says (gpu_shown). The app asks for the mean
+// of each since it last asked ("host" "latency"), and a test is told
+// the mean of all of them.
+typedef struct { double sum; uint64_t count; } Mean;
+static Mean lately[2], all_told[2];     // to the present, to the screen
+static _Thread_local Uint64 stamping;   // when what is being told happened
+static uint64_t owing;                  // told of, and in no frame yet;
+static double owing_at;                 // when they were, all told, in ms
+static struct { uint32_t frame; uint64_t count; double at; } owed[8];
+static int nowed;                       // those of frames not yet seen
+
+static void told(Uint64 stamp) {
+  owing++;
+  owing_at += stamp / 1e6;
+}
+
+static void timed(int to, uint64_t count, double at, double now) {
+  double sum = (double)count * now - at;
+  lately[to].sum += sum;
+  lately[to].count += count;
+  all_told[to].sum += sum;
+  all_told[to].count += count;
+}
+
+// The frame of that number was given to the screen: it answers what
+// the app was told of before it.
+static void answered(uint32_t frame) {
+  if (!owing) return;
+  timed(0, owing, owing_at, SDL_GetTicksNS() / 1e6);
+  if (nowed == 8) memmove(owed, owed + 1, --nowed * sizeof owed[0]);
+  owed[nowed].frame = frame;
+  owed[nowed].count = owing;
+  owed[nowed++].at = owing_at;
+  owing = 0;
+  owing_at = 0;
+}
+
+// The frame of that number was on the screen at `at`, by SDL's clock;
+// those before it that were not said to be never will be.
+static void saw(uint32_t frame, uint64_t at) {
+  int k = 0;
+  while (k < nowed && owed[k].frame < frame) k++;
+  if (k < nowed && owed[k].frame == frame) {
+    double was = owed[k].at / (double)owed[k].count;
+    timed(1, owed[k].count, owed[k].at, at / 1e6);
+    if (trace) {
+      fprintf(trace, "%9.1f frame %u on the screen, %.1f ms after what "
+              "it answered (%llu things), at the mean\n", at / 1e6, frame,
+              at / 1e6 - was, (unsigned long long)owed[k].count);
+    }
+    k++;
+  }
+  nowed -= k;
+  memmove(owed, owed + k, nowed * sizeof owed[0]);
+}
+
 static bool send(const char *name, int count, const double *numbers,
-                 char *text, size_t length) {
+                 char *text, size_t length, Uint64 stamp) {
   SDL_LockMutex(sending);
   bool room = nsent < 256 && !(nsent > 200 && !strcmp(name, "pointer")
                                && numbers[0] == 0);
@@ -319,6 +385,7 @@ static bool send(const char *name, int count, const double *numbers,
     memcpy(one->numbers, numbers, sizeof(double) * (count < 6 ? count : 6));
     one->text = text;
     one->length = length;
+    one->stamp = stamp;
   } else free(text);
   SDL_UnlockMutex(sending);
   return room;
@@ -333,12 +400,15 @@ static bool call(const char *name, int count, ...) {
   va_start(given, count);
   for (int k = 0; k < count && k < 8; k++) numbers[k] = va_arg(given, double);
   va_end(given);
+  Uint64 stamp = stamping;
   if (apart && SDL_GetCurrentThreadID() != apart_id) {
     char *text = giving;
     giving = NULL;
-    return send(name, count, numbers, text, giving_length);
+    return send(name, count, numbers, text, giving_length, stamp);
   }
-  return called(name, count, numbers);
+  bool done = called(name, count, numbers);
+  if (stamp) told(stamp);
+  return done;
 }
 
 // Gives the app a text: writes it where the module has room for it.
@@ -411,6 +481,16 @@ static void host_now(const wasmtime_val_t *a, wasmtime_val_t *r) {
   struct timespec now;
   clock_gettime(CLOCK_REALTIME, &now);
   GIVES_F64(now.tv_sec * 1000.0 + now.tv_nsec / 1e6);
+}
+
+// How long what the app was told of took since it last asked, at the
+// mean, in milliseconds: to the screen's having the frame drawn after
+// it (0), or to that frame's being on the screen (1). 0 where nothing
+// was so since.
+static void host_latency(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  Mean *of = &lately[I(0) ? 1 : 0];
+  GIVES_F64(of->count ? of->sum / (double)of->count : 0);
+  *of = (Mean){ 0 };
 }
 
 // What a module that is interruptible asks when the word it looks at
@@ -802,6 +882,7 @@ static void sound_send(const wasmtime_val_t *a, wasmtime_val_t *r) {
 static const Hosted HOSTS[] = {
   { "host", "log", host_log, "i", "" },
   { "host", "now", host_now, "", "F" },
+  { "host", "latency", host_latency, "i", "F" },
   { "host", "attention", host_attention, "i", "i" },
   { "host", "pointer", host_pointer, "i", "" },
   { "host", "open", host_open, "i", "" },
@@ -1384,7 +1465,7 @@ static void sized(void) {
   if (apart && SDL_GetCurrentThreadID() != apart_id) {
     // the thread that has the GPU brings the frame to that size
     double to[5] = { across, down, pw / across, pw, ph };
-    send("resize", 5, to, NULL, 0);
+    send("resize", 5, to, NULL, 0, 0);
     return;
   }
   gpu_resize(pw, ph);
@@ -1396,11 +1477,17 @@ static void sized(void) {
 // is given what it asked of the GPU and has come, bytes written where
 // the module has room and then its hook, with what was asked for. What
 // a session asked goes to the session.
+static void given(uint32_t frame);
+static uint32_t aimed;
+
 static void turn(void) {
   app.drew = false;
   gpu_since = SDL_GetTicksNS();
   hosting = 0;
+  uint32_t drawn = gpu_frames;
   call("frame", 1, gpu_since / 1e6);
+  if (gpu_frames != drawn) given(gpu_frames);
+  else aimed = 0;
   own_sum += SDL_GetTicksNS() - gpu_since - hosting;
   own_count++;
   if (trace && told_at && app.drew) {
@@ -1491,6 +1578,103 @@ static void paced(Uint64 at) {
   }
 }
 
+// ---- frames timed to the screen
+//
+// A frame that waits for the screen's turn would wait in its queue
+// behind others, made a turn or two before it is seen, and what the
+// keys and the mouse did is as old in it. Where the GPU says when a
+// frame was on the screen (gpu_shown), a frame first waits for the one
+// before it to be seen, and then for as long as leaves time to make it
+// before the screen's next turn: so it waits behind none, and begins
+// as late as it can. How long a frame takes is the longest of the last
+// 32 to be made, from the end of the wait until it was given to the
+// screen; and it is given `spare` milliseconds more, a millisecond more
+// each time a frame that took no longer than that came a turn late,
+// and a quarter of one less after 120 that came in time. After a wait
+// that the GPU didn't end, as for a window that is away, the next 120
+// frames wait for no screen; and where frames that waited for nothing
+// but the one before, and took less than half a turn, came a turn late
+// 8 times in a row, as where a desktop wants a frame long before the
+// screen turns, they wait no more. A frame that took longer, as the
+// first ones of an app may, says nothing of the desktop.
+static double spare = 3, works[32];
+static int nworks, in_time, unsure, late_anyway;
+static bool untold;                     // the GPU says nothing of it
+static bool unpaced;                    // or frames are late even so
+static uint32_t given_frame, asked_frame;
+static bool aimed_slept;                // the frame that was timed slept,
+static uint64_t aimed_from;             // to come a turn after this,
+static double aimed_most, aimed_work;   // given so long, and took so long
+static uint64_t frame_began;            // when this frame's wait ended
+
+static void given(uint32_t frame) {
+  answered(frame);
+  given_frame = frame;
+  double work = (SDL_GetTicksNS() - frame_began) / 1e6;
+  works[nworks++ % 32] = work;
+  if (aimed != frame) aimed = 0;
+  aimed_work = work;
+}
+
+// For the trace: how a frame is timed now, and why.
+static void timing(uint64_t at, const char *why) {
+  if (!trace) return;
+  fprintf(trace, "%9.1f frame %u %s: a frame is given %.2f ms to "
+          "spare%s\n", at / 1e6, asked_frame, why, spare,
+          unpaced ? ", and frames are no more timed to the screen" : "");
+}
+
+static void timed_to_screen(void) {
+  if (untold || !given_frame || given_frame == asked_frame) return;
+  asked_frame = given_frame;
+  bool pace = waiting && !unsure && !unpaced;
+  if (unsure) unsure--;
+  uint64_t at = 0;
+  int shown = gpu_shown(asked_frame, pace ? 100000000 : 0, &at);
+  if (shown < 0) untold = true;
+  if (!shown && pace) {
+    unsure = 120;
+    timing(SDL_GetTicksNS(), "was not seen in a tenth of a second, and "
+           "the next 120 are not timed");
+  }
+  if (shown <= 0 || !at) {
+    aimed = 0;
+    return;
+  }
+  saw(asked_frame, at);
+  if (aimed == asked_frame) {
+    bool late = (at - aimed_from) / 1e6 > 1.5 * screen_turn;
+    if (late && aimed_slept && aimed_work <= aimed_most) {
+      spare = fmin(spare + 1, screen_turn);
+      in_time = 0;
+      timing(at, "came a turn late");
+    } else if (late && !aimed_slept && aimed_work < screen_turn / 2) {
+      unpaced = ++late_anyway == 8;
+      if (unpaced) timing(at, "came a turn late for the eighth time");
+    } else if (late) {
+      in_time = 0;
+    } else {
+      late_anyway = 0;
+      if (++in_time == 120) {
+        spare = fmax(spare - 0.25, 0.5);
+        in_time = 0;
+        timing(at, "came in time, as did the 119 before it");
+      }
+    }
+  }
+  aimed = 0;
+  if (!pace) return;
+  double most = 0;
+  for (int k = 0; k < 32 && k < nworks; k++) most = fmax(most, works[k]);
+  double wait = screen_turn - most - spare;
+  Uint64 from = at + (Uint64)(fmax(wait, 0) * 1e6), now = SDL_GetTicksNS();
+  aimed_slept = from > now;
+  if (aimed_slept) SDL_DelayPrecise(from - now);
+  aimed = gpu_frames + 1;
+  aimed_from = at;
+  aimed_most = most;
+}
+
 // What the app's own thread does: the calls that the window's thread
 // sends it, in turn, and a frame after them, over and over.
 static int apart_runs(void *with) {
@@ -1498,6 +1682,11 @@ static int apart_runs(void *with) {
   apart_id = SDL_GetCurrentThreadID();
   while (!apart_over) {
     Uint64 at = SDL_GetTicksNS();
+    // the screen is waited for before what was sent is seen to, as the
+    // window's own thread waits before it asks the keys and the mouse
+    timed_to_screen();
+    gpu_ready();
+    frame_began = SDL_GetTicksNS();
     for (;;) {
       SDL_LockMutex(sending);
       bool some = nsent > 0;
@@ -1517,6 +1706,7 @@ static int apart_runs(void *with) {
         app_scale = one.numbers[2];
         called("resize", 3, one.numbers);
       } else called(one.name, one.count, one.numbers);
+      if (one.stamp) told(one.stamp);
     }
     turn();
     paced(at);
@@ -1652,6 +1842,14 @@ static bool leaving;
 static int held;                // the mouse's buttons that are down
 
 static void happened(const SDL_Event *e) {
+  // what the app is told of a key, the mouse or the wheel is timed from
+  // when it happened, as SDL stamps it; a test's are stamped now
+  Uint32 type = e->type;
+  stamping = type == SDL_EVENT_MOUSE_MOTION
+    || type == SDL_EVENT_MOUSE_BUTTON_DOWN
+    || type == SDL_EVENT_MOUSE_BUTTON_UP || type == SDL_EVENT_MOUSE_WHEEL
+    || type == SDL_EVENT_KEY_DOWN || type == SDL_EVENT_KEY_UP
+    ? (e->common.timestamp ? e->common.timestamp : SDL_GetTicksNS()) : 0;
   switch (e->type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -1775,6 +1973,7 @@ static void happened(const SDL_Event *e) {
     default:
       break;
   }
+  stamping = 0;
 }
 
 // ---- for a test: things done with the keys and the mouse, and a
@@ -2086,9 +2285,15 @@ int main(int argc, char **argv) {
     Uint64 at = SDL_GetTicksNS();
     // the screen's room for a frame is waited for before the keys and
     // the mouse are asked, not after it: what they did is then as new
-    // in the frame as it can be. An app that is apart draws in its own
-    // thread, and waits there
-    if (!apart) gpu_ready();
+    // in the frame as it can be; and where the GPU says when a frame
+    // is on the screen, for the one before to be seen, and then until
+    // it is time to make this one. An app that is apart draws in its
+    // own thread, and waits there
+    if (!apart) {
+      timed_to_screen();
+      gpu_ready();
+      frame_began = SDL_GetTicksNS();
+    }
     SDL_Event e;
     Uint64 asked = SDL_GetTicksNS();
     while (SDL_PollEvent(&e)) happened(&e);
@@ -2141,7 +2346,8 @@ int main(int argc, char **argv) {
       next[0] = 0;
       begin(to);
     }
-    if (apart) SDL_Delay(4);
+    // the app's thread is sent what happens as it happens
+    if (apart) SDL_WaitEventTimeout(NULL, 4);
     else paced(at);
   }
   if (testing) {
@@ -2155,6 +2361,11 @@ int main(int argc, char **argv) {
            took_count ? took_sum / (double)took_count : -1.0,
            own_count ? (double)own_sum / (double)own_count / 1e6 : -1.0,
            waits_only ? "\"only\"" : waiting ? "true" : "false");
+    // and how long what happened took to be given to the screen, and to
+    // be seen, at the mean, or -1
+    printf(",\"latency\":[%.2f,%.2f]",
+           all_told[0].count ? all_told[0].sum / all_told[0].count : -1.0,
+           all_told[1].count ? all_told[1].sum / all_told[1].count : -1.0);
     if (sound_told(&frames, &loudest)) {
       printf(",\"sound\":{\"frames\":%llu,\"loudest\":%g}",
              (unsigned long long)frames, loudest);

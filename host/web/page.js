@@ -87,7 +87,7 @@ export function page(canvas) {
           const box = canvas.getBoundingClientRect();
           at = [e.clientX - box.left, e.clientY - box.top];
         }
-        to.pointer(what, at[0], at[1], e.button);
+        to.pointer(what, at[0], at[1], e.button, e.timeStamp);
       };
       freed = () => to.pointer(3, at[0], at[1], -1);
       if (owed) freed();
@@ -113,7 +113,7 @@ export function page(canvas) {
       canvas.addEventListener('wheel', (e) => {
         // a line of the wheel is some sixteen pixels
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-        to.wheel(e.deltaX * unit, e.deltaY * unit);
+        to.wheel(e.deltaX * unit, e.deltaY * unit, e.timeStamp);
         e.preventDefault();
       }, { passive: false });
 
@@ -140,14 +140,14 @@ export function page(canvas) {
         if ((e.ctrlKey || e.metaKey) && !COMMANDS.has(e.key)) {
           // the browser's, but for what the app is told as it goes by:
           // a copy, a cut and a paste come to it another way as well
-          if ('cxv'.includes(e.key)) to.key(key, mods(e));
+          if ('cxv'.includes(e.key)) to.key(key, mods(e), e.timeStamp);
           return;
         }
         if (e.altKey) return;
         const was = down.get(place(e));
         if (was !== undefined && was !== key) to.keyUp(was, mods(e));
         down.set(place(e), key);
-        to.key(key, mods(e));
+        to.key(key, mods(e), e.timeStamp);
         e.preventDefault();
       });
       window.addEventListener('keyup', (e) => {
@@ -164,7 +164,7 @@ export function page(canvas) {
         const key = down.get(at);
         if (key === undefined) return;
         down.delete(at);
-        to.keyUp(key, mods(e));
+        to.keyUp(key, mods(e), e.timeStamp);
       });
       window.addEventListener('blur', () => {
         for (const key of down.values()) to.keyUp(key, 0);
@@ -183,7 +183,7 @@ export function page(canvas) {
       document.addEventListener('cut', copy);
       document.addEventListener('paste', (e) => {
         const text = e.clipboardData.getData('text/plain');
-        if (text) to.paste(text);
+        if (text) to.paste(text, e.timeStamp);
         e.preventDefault();
       });
     },

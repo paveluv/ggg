@@ -372,9 +372,11 @@ export async function opened({
       // then it comes up to whatever it is over
     }
   };
-  // the pointer is told where it is in the desktop's units
+  // the pointer is told where it is in the desktop's units; and each
+  // thing that happens with when it was seen here, which SDL's package
+  // doesn't say (ggg.js times what happens from then)
   const pointer = (what, e, button) =>
-    to?.pointer(what, e.x / zoom, e.y / zoom, button);
+    to?.pointer(what, e.x / zoom, e.y / zoom, button, performance.now());
   window.on('mouseMove', (e) => pointer(0, e, -1));
   window.on('mouseButtonDown', (e) => {
     to?.woke();
@@ -389,7 +391,7 @@ export async function opened({
   window.on('mouseWheel', (e) => {
     // SDL counts up and away as more, and a browser down and toward
     const way = e.flipped ? -1 : 1;
-    to?.wheel(e.dx * NOTCH * way, -e.dy * NOTCH * way);
+    to?.wheel(e.dx * NOTCH * way, -e.dy * NOTCH * way, performance.now());
   });
 
   // A key is told as a browser tells it: by its own code, if it has
@@ -398,20 +400,21 @@ export async function opened({
   // by the same code: when it comes up, and when the window is left.
   const down = new Map();       // by the key's place on the keyboard
   let typing = null;            // a key whose text is yet to come
-  const press = (e, code) => {
+  const press = (e, code, when) => {
     down.set(e.scancode, code);
-    to?.key(code, mods(e));
+    to?.key(code, mods(e), when);
   };
   // the text never came: the key is told by the character it is named
   // for
   const untyped = () => {
     if (!typing) return;
-    const { e, char } = typing;
+    const { e, char, when } = typing;
     typing = null;
-    press(e, (e.shift ? char.toUpperCase() : char).codePointAt(0));
+    press(e, (e.shift ? char.toUpperCase() : char).codePointAt(0), when);
   };
   const fills = () => window.setFullscreen(!window.fullscreen);
   window.on('keyDown', (e) => {
+    const when = performance.now();
     to?.woke();
     untyped();
     if (e.alt) {
@@ -428,13 +431,13 @@ export async function opened({
     const char = e.key === 'space' ? ' '
       : e.key && [...e.key].length === 1 ? e.key : null;
     if (char && !commanded) {
-      typing = { e, char };
+      typing = { e, char, when };
       setTimeout(untyped, 30);
       return;
     }
     const code = KEYS[e.key] ?? char?.codePointAt(0);
     if (!code) return;
-    press(e, code);
+    press(e, code, when);
     // a copy or a cut takes what the app last offered; a paste is the
     // app's to put where it will
     if (commanded && (char === 'c' || char === 'x')) {
@@ -443,15 +446,15 @@ export async function opened({
     }
     if (commanded && char === 'v') {
       const text = sdl.clipboard.text;
-      if (text) to?.paste(text);
+      if (text) to?.paste(text, when);
     }
   });
   window.on('textInput', ({ text }) => {
     const from = typing;
     typing = null;
     for (const c of text) {
-      if (from) press(from.e, c.codePointAt(0));
-      else to?.key(c.codePointAt(0), 0);
+      if (from) press(from.e, c.codePointAt(0), from.when);
+      else to?.key(c.codePointAt(0), 0, performance.now());
     }
   });
   window.on('keyUp', (e) => {
@@ -459,7 +462,7 @@ export async function opened({
     const code = down.get(e.scancode);
     if (code === undefined) return;
     down.delete(e.scancode);
-    to?.keyUp(code, mods(e));
+    to?.keyUp(code, mods(e), performance.now());
   });
   window.on('blur', () => {
     typing = null;

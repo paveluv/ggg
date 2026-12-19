@@ -55,6 +55,12 @@ static VkSemaphore acquired, rendered;
 // it is taken (gpu_ready), and that `acquired` is raised for.
 static bool taken;
 static uint32_t taken_index;
+// When a frame was on the screen, where the driver says
+// (VK_KHR_present_wait): the last one given to the screen, by the
+// number that it was given there and the one it has of gpu_frames.
+static PFN_vkWaitForPresentKHR wait_for_present;
+static uint64_t present_id;             // 0 for none, on this swapchain
+static uint32_t present_frame;
 static char failed[400];                // what the module asked wrongly
 
 #define STAGES (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT \
@@ -438,7 +444,8 @@ static bool frames(uint32_t w, uint32_t h) {
               : modes[k] == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo-relaxed"
               : "another");
     }
-    fprintf(stderr, "\n");
+    fprintf(stderr, "; it %s when a frame is on the screen\n",
+            wait_for_present ? "says" : "does not say");
   }
   // COPY, so that a frame can be read back and a part of it kept
   copies = (can.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
@@ -465,6 +472,7 @@ static bool frames(uint32_t w, uint32_t h) {
   }
   if (swapchain) vkDestroySwapchainKHR(vk_device, swapchain, NULL);
   swapchain = made;
+  present_id = 0;
   nshown = 16;
   vkGetSwapchainImagesKHR(vk_device, swapchain, &nshown, shown);
   for (uint32_t k = 0; k < nshown; k++) {
@@ -572,30 +580,53 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
   VkPhysicalDeviceFeatures2 all = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &first,
   };
+  // such a driver says that it is not all of Vulkan by an extension,
+  // which is to be asked for where it is; and one may say when a frame
+  // is on the screen, by two
+  static VkExtensionProperties its[512];
+  uint32_t nits = 512;
+  vkEnumerateDeviceExtensionProperties(vk_physical, NULL, &nits, its);
+  VkPhysicalDevicePresentWaitFeaturesKHR waits = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+  };
+  VkPhysicalDevicePresentIdFeaturesKHR ids = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+    .pNext = &waits,
+  };
+  bool says = extends(its, nits, VK_KHR_PRESENT_ID_EXTENSION_NAME)
+    && extends(its, nits, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+  if (says) third.pNext = &ids;
   vkGetPhysicalDeviceFeatures2(vk_physical, &all);
   vk_features = all.features;
   if (!third.dynamicRendering) return false;
+  says = says && ids.presentId && waits.presentWait;
+  if (!says) third.pNext = NULL;
   float first_in_line = 1;
   VkDeviceQueueCreateInfo one = {
     .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
     .queueFamilyIndex = family, .queueCount = 1,
     .pQueuePriorities = &first_in_line,
   };
-  // such a driver says that it is not all of Vulkan by an extension,
-  // which is to be asked for where it is
-  static VkExtensionProperties its[512];
-  uint32_t nits = 512;
-  vkEnumerateDeviceExtensionProperties(vk_physical, NULL, &nits, its);
-  const char *shows[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-                           "VK_KHR_portability_subset" };
+  const char *shows[4] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+  uint32_t nshows = 1;
+  if (extends(its, nits, "VK_KHR_portability_subset")) {
+    shows[nshows++] = "VK_KHR_portability_subset";
+  }
+  if (says) {
+    shows[nshows++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+    shows[nshows++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+  }
   VkDeviceCreateInfo of = {
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &all,
     .queueCreateInfoCount = 1, .pQueueCreateInfos = &one,
-    .enabledExtensionCount = extends(its, nits, shows[1]) ? 2 : 1,
-    .ppEnabledExtensionNames = shows,
+    .enabledExtensionCount = nshows, .ppEnabledExtensionNames = shows,
   };
   if (vkCreateDevice(vk_physical, &of, NULL, &vk_device) != VK_SUCCESS) {
     return false;
+  }
+  if (says) {
+    wait_for_present = (PFN_vkWaitForPresentKHR)
+      vkGetDeviceProcAddr(vk_device, "vkWaitForPresentKHR");
   }
   vkGetDeviceQueue(vk_device, family, 0, &queue);
   VkCommandPoolCreateInfo commands = {
@@ -1636,6 +1667,21 @@ bool gpu_ready(void) {
   return true;
 }
 
+// The driver says when the last frame given to the screen is on it,
+// as it is: where a frame is waited for, when the wait ends is when
+// the frame was seen.
+int gpu_shown(uint32_t frame, uint64_t wait, uint64_t *at) {
+  if (!wait_for_present) return -1;
+  if (!present_id || frame != present_frame) return 0;
+  uint64_t from = SDL_GetTicksNS();
+  VkResult got = wait_for_present(vk_device, swapchain, present_id, wait);
+  if (got != VK_SUCCESS) return 0;
+  uint64_t now = SDL_GetTicksNS();
+  // a wait that ended at once was for a frame seen before it
+  *at = now - from > 100000 ? now : 0;
+  return 1;
+}
+
 // Draws a frame: its layers, the first under the rest, over a screen
 // cleared to a color. Returns whether it was put on the screen.
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
@@ -1866,12 +1912,22 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
     free(pixels);
   }
   vk_buffer_gone(&back);
+  uint64_t id = present_id + 1;
+  VkPresentIdKHR numbered = {
+    .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1,
+    .pPresentIds = &id,
+  };
   VkPresentInfoKHR put = {
-    .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
+    .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+    .pNext = wait_for_present ? &numbered : NULL, .waitSemaphoreCount = 1,
     .pWaitSemaphores = &rendered, .swapchainCount = 1,
     .pSwapchains = &swapchain, .pImageIndices = &index,
   };
   VkResult put_as = vkQueuePresentKHR(queue, &put);
+  if (put_as == VK_SUCCESS || put_as == VK_SUBOPTIMAL_KHR) {
+    present_id = id;
+    present_frame = gpu_frames;
+  }
   if (put_as == VK_ERROR_OUT_OF_DATE_KHR || put_as == VK_SUBOPTIMAL_KHR
       || asked_w != width || asked_h != height) {
     frames(asked_w, asked_h);

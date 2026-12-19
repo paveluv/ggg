@@ -186,6 +186,13 @@ void gpu_pump(void);
 // mouse what they did after this, so that it is as new in the frame as
 // it can be. Returns whether there is room.
 bool gpu_ready(void);
+// Waits until the frame of that number, as gpu_frames counts them, is
+// on the screen, for so many nanoseconds at the most, and says when it
+// was, by SDL's clock; or 0 for when, where it was there before the
+// wait and the GPU can't tell when. Returns 1 if it was seen, 0 if not
+// (yet, or ever: the screen may have shown another in its place, or
+// been away), and -1 for a GPU that never tells (window.c).
+int gpu_shown(uint32_t frame, uint64_t wait, uint64_t *at);
 uint32_t gpu_most_words(void);
 void gpu_fail(const char *why, const char *what);
 const char *gpu_failed(void);

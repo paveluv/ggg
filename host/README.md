@@ -498,8 +498,9 @@ What is known of it, and what is not:
   in a window 1000 by 480; how many images Dawn makes of the screen,
   it does not say. `GGG_TRACE=FILE` writes there how long each key took,
   from the keyboard to the window as SDL stamps it, from there to the
-  app, and until the next frame was given to the screen. What the
-  screen and the desktop add after that is not measured.
+  app, and until the next frame was given to the screen; and where the
+  GPU says when a frame was on the screen, how long until then, below
+  (From a key to the screen).
 - The keys and the mouse were tried by events that a test makes as
   SDL would, and not yet by a hand; nor has anyone listened to it.
 - A shader goes to 32 memories, textures and samplers at the most,
@@ -930,6 +931,75 @@ Two ways for each, and the first is little work:
   written to WebGPU's own header for C, which both keep to, so the
   other is a small change away.
 
+## From a key to the screen
+
+Every host measures how long what is done with the keys and the mouse
+takes to be seen, and an app may show it: `(input-to-screen)` and
+`(input-to-present)` (`ggg/shell.schwa`), which Tailwind shows as ITS
+under its right panel, or at the bottom of the field where the window
+is narrow, beside how many frames it makes a second (FPS). Each thing
+that happens that the app is told of, a key down or up, the pointer,
+the wheel, a paste, is timed from when it happened, as the system
+stamps it, to two moments of the frame that the app drew next: when
+that frame was given to the screen, which every host with a screen
+knows; and when it was on the screen, which a host knows where its
+GPU or its browser says. The first is how long it took at the least;
+the second is what is seen, and what Tailwind shows where it has it.
+
+When a frame is given to the screen is when a browser has it
+submitted, when the window under Node has swapped it, and when the
+program in C has presented it. When it is on the screen:
+
+- in a browser, of a key or a button, by Event Timing: of those that
+  took 16 ms or more, to 8 ms; of the pointer's moves, never;
+- in the window under Node, and in the program in C on Dawn, never:
+  neither says;
+- on Vulkan, each frame, by `VK_KHR_present_wait`, where the driver
+  has it;
+- on Metal, each frame, by its drawable's `presentedTime`.
+
+What each does to keep it short:
+
+- **The program in C**, on any GPU, waits for the screen's room for a
+  frame before it asks the keys and the mouse what they did, not
+  after: so what they did is as new in the frame as it can be.
+- **On Vulkan and on Metal**, a frame that waits for the screen's turn
+  would also wait behind others in the screen's queue. So a frame
+  first waits for the one before it to be seen, and then for as long
+  as leaves just time to make it before the screen's next turn, and
+  only then asks the keys and the mouse (`timed_to_screen`,
+  `c/window.c`): no frame waits behind another, and each begins as
+  late as it can. How long a frame takes is the longest of the last
+  32; it is given 3 ms to spare at first, a millisecond more each time
+  a frame came a turn late, and a quarter of one less after 120 that
+  came in time. A frame that is not seen in a tenth of a second, as
+  of a window that is away, leaves the next 120 untimed; frames that
+  came a turn late 8 times in a row with no wait of their own, as for
+  a desktop that wants a frame long before the screen turns, are
+  timed so no more; and an app whose frames take longer than the
+  screen's turn has them shown as they come, as before.
+- **On Dawn** nothing says when a frame is on the screen, nor keeps
+  the screen's queue short: a frame waits in it behind as many as Dawn
+  keeps there, which it does not say. Of the programs in C, the one on
+  Vulkan is the one to run where it matters.
+- **A browser** has the app draw in the page's own thread, in the
+  frame that the browser asks for, after it has told it what happened
+  since; what the browser does after that is its own. An app that is
+  interruptible, the console, runs in a worker, and the page draws its
+  frame when the worker sends it, after the browser's turn: a frame of
+  the browser's later than an app in the page.
+
+`GGG_TRACE=FILE` has the program in C write there, besides each key,
+each frame that the GPU saw on the screen, how long after what it
+answered, and each change of the time a frame is given to spare.
+
+None of the timing to the screen has been tried on a screen that is
+seen. The tests' windows are never shown, and the GPU says a frame of
+one is on the screen as soon as it is given, so such a window's
+frames are timed as they were before: what is checked there is how
+long they took to be given to the screen, in a browser, under Dawn and
+on Vulkan, and in a browser how long a key took to be on the screen.
+
 ## What a host does
 
 For whoever writes one. A module imports functions by a group and a
@@ -978,6 +1048,12 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   files, do so.
 - `ggg/shell.schwa`: what the host calls: `resize`, `init`, `frame`,
   `pointer`, `key`, `key-up`, `wheel`, `room` and `paste`.
+- How long what the app was told of took to be seen (`host`
+  `latency`), since it last asked, at the mean: to the frame's being
+  given to the screen (0), and to its being on it (1), or 0 where
+  nothing was (From a key to the screen, above). `js/ggg.js` does it
+  for a host in JavaScript, which tells it when each key and pointer
+  happened; `c/window.c` for one in C, with `gpu_shown` of each GPU.
 - `ggg/sound.schwa`: a second instance of the module, in the thread
   that the sound device calls: `sound-room` for records, a record at
   a time, as the game sent each; `sound-fill` for frames. A module

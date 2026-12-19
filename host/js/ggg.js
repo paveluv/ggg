@@ -158,6 +158,49 @@ export async function boot(place, from, options = {}) {
   let turned = 0;               // when the app was last asked for one
   let finished = 0;             // and when the GPU had last done one
   let reader = null;            // who waits for the next frame's pixels
+
+  // How long what happens takes to be seen, as the host in C has it
+  // (host/c/window.c): each thing that the app is told of with when it
+  // happened, a key, the pointer, the wheel, a paste, from then until
+  // the frame that the app drew next was given to the screen (0); and
+  // until that frame was on the screen (1), which a browser says of a
+  // key or a button that took 16 milliseconds or more, to 8 of them
+  // (Event Timing), and of nothing else. The app asks for the mean of
+  // each since it last asked ("host" "latency"): its sum, and how many.
+  let lately = [[0, 0], [0, 0]];
+  const latencies = [[0, 0], [0, 0]];   // of all of them, for a test
+  let owing = 0, owingAt = 0;           // told of, and in no frame yet
+  const timed = (to, count, sum) => {
+    for (const of of [lately[to], latencies[to]]) {
+      of[0] += sum;
+      of[1] += count;
+    }
+  };
+  const told = (when) => {
+    if (when === undefined) return;
+    owing++;
+    owingAt += when;
+  };
+  // the sums since they were last taken, and none from then on
+  const lateness = () => {
+    const were = lately;
+    lately = [[0, 0], [0, 0]];
+    return were;
+  };
+  const latency = (to) => {
+    const [sum, count] = lately[to ? 1 : 0];
+    lately[to ? 1 : 0] = [0, 0];
+    return count ? sum / count : 0;
+  };
+  const SEEN = new Set(['keydown', 'keyup', 'pointerdown', 'pointerup']);
+  if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('event')) {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (SEEN.has(e.name)) timed(1, 1, e.duration);
+      }
+    }).observe({ type: 'event', durationThreshold: 16 });
+  }
+
   const state = {
     exports: null,              // the module's, if it runs here
     frames: 0, records: 0,
@@ -166,6 +209,11 @@ export async function boot(place, from, options = {}) {
     stopped: null,              // why the app stopped, if it has
     // how long the last frame took to make, in milliseconds, or -1
     get took() { return took; },
+    // how long what happened took to be given to the screen, and to be
+    // seen, at the mean of all of it, in milliseconds, or -1
+    get latency() {
+      return latencies.map(([sum, count]) => (count ? sum / count : -1));
+    },
     // Leaves the app, for another or for nothing: no more of it is
     // called. Its threads and its sound are the place's to end.
     end() { state.stopped ??= 'it was left'; },
@@ -1299,7 +1347,10 @@ export async function boot(place, from, options = {}) {
         ]);
       }
     }
-    if (!seen) return;
+    if (!seen) {
+      answered();
+      return;
+    }
     pass.end();
     for (const copy of kept.splice(0)) encoder.copyTextureToTexture(...copy);
     const reading = reader && readBack(encoder, target);
@@ -1318,7 +1369,18 @@ export async function boot(place, from, options = {}) {
       });
     }
     surface?.shown?.();
+    answered();
     reading?.();
+  }
+
+  // The frame that was drawn answers what the app was told of before
+  // it: it was given to the screen, or where nobody sees the frames,
+  // made.
+  function answered() {
+    if (!owing) return;
+    timed(0, owing, owing * performance.now() - owingAt);
+    owing = 0;
+    owingAt = 0;
   }
 
   // Copies the frame on `target` to a buffer as part of the frame's
@@ -1514,6 +1576,7 @@ export async function boot(place, from, options = {}) {
       },
     };
     groups.host.pointer = (how) => place.cursor(how);
+    groups.host.latency = latency;
     // the place goes to another app, as it is otherwise
     groups.host.open = (name) => place.open(string(name));
     const instance = await WebAssembly.instantiate(
@@ -1647,7 +1710,7 @@ export async function boot(place, from, options = {}) {
         }
         asked = true;
         turned = performance.now();
-        send({ call: 'frame', args: [t], took });
+        send({ call: 'frame', args: [t], took, latency: lateness() });
         return new Promise((done) => {
           // and is told so again and again until it has
           const again = setInterval(raise, 4);
@@ -1686,12 +1749,28 @@ export async function boot(place, from, options = {}) {
   // What happens at the place is the app's to be told.
   place.listen({
     resized: () => app.resize(...sized()),
-    pointer: (...what) => app.pointer(...what),
-    key: (key, held) => app.key(key, held),
-    keyUp: (key, held) => app.keyUp(key, held),
-    wheel: (dx, dy) => app.wheel(dx, dy),
+    // each with when it happened, if it is the app's to see
+    pointer(what, x, y, button, when) {
+      app.pointer(what, x, y, button);
+      told(when);
+    },
+    key(key, held, when) {
+      app.key(key, held);
+      told(when);
+    },
+    keyUp(key, held, when) {
+      app.keyUp(key, held);
+      told(when);
+    },
+    wheel(dx, dy, when) {
+      app.wheel(dx, dy);
+      told(when);
+    },
     // a paste is the app's to put where it will
-    paste: (text) => app.paste(text),
+    paste(text, when) {
+      app.paste(text);
+      told(when);
+    },
     // a copy or a cut takes what the app last offered
     offered: () => offered,
     woke: () => sound?.wake(),

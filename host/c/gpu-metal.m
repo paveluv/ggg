@@ -273,6 +273,30 @@ bool gpu_ready(void) {
   return true;
 }
 
+// Metal says of each frame when it was on the screen, once it was (a
+// handler of its drawable's, in another thread): the last frame so
+// told of, and when it was seen, by SDL's clock, or 0 if it never was.
+static SDL_Mutex *seeing;
+static SDL_Condition *told_seen;
+static uint32_t seen_frame;
+static uint64_t seen_at;
+
+int gpu_shown(uint32_t frame, uint64_t wait, uint64_t *at) {
+  if (!seeing) return -1;
+  uint64_t until = SDL_GetTicksNS() + wait;
+  SDL_LockMutex(seeing);
+  while (seen_frame < frame) {
+    uint64_t now = SDL_GetTicksNS();
+    if (now >= until) break;
+    SDL_WaitConditionTimeout(told_seen, seeing,
+                             (Sint32)((until - now + 999999) / 1000000));
+  }
+  bool is = seen_frame == frame && seen_at;
+  if (is) *at = seen_at;
+  SDL_UnlockMutex(seeing);
+  return is ? 1 : 0;
+}
+
 // What was read back comes to the module once the GPU has it.
 void gpu_pump(void) {
   own_pump();
@@ -326,6 +350,8 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
   view = SDL_Metal_CreateView(shown);
   surface = view ? (CAMetalLayer *)SDL_Metal_GetLayer(view) : nil;
   if (!surface) return false;
+  seeing = SDL_CreateMutex();
+  told_seen = SDL_CreateCondition();
   gpu_device = MTLCreateSystemDefaultDevice();
   if (!gpu_device) return false;
   gpu_queue = [gpu_device newCommandQueue];
@@ -1440,6 +1466,24 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
     // long the frame took to make
     gpu_settled();
     gpu_took = made + (double)(SDL_GetTicksNS() - from) / 1e6;
+    // when it is seen, by the clock that CACurrentMediaTime reads, and 0
+    // if it never is (gpu_shown)
+    uint32_t number = gpu_frames;
+    [shown addPresentedHandler:^(id<MTLDrawable> drawable) {
+      CFTimeInterval when = drawable.presentedTime;
+      uint64_t at = 0;
+      if (when > 0) {
+        double off = SDL_GetTicksNS() / 1e9 - CACurrentMediaTime();
+        at = (uint64_t)((when + off) * 1e9);
+      }
+      SDL_LockMutex(seeing);
+      if (number >= seen_frame) {
+        seen_frame = number;
+        seen_at = at;
+      }
+      SDL_BroadcastCondition(told_seen);
+      SDL_UnlockMutex(seeing);
+    }];
     [shown present];
     if (back) {
       // the screen's bytes are blue first

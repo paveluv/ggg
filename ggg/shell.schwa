@@ -13,6 +13,7 @@
   (import (ggg heap) (ggg base) (ggg host) (ggg gfx))
   (export
    screen-w screen-h now log open-app offer-copy given-text
+   input-to-present input-to-screen
    show-pointer hold-pointer
    pointer-move pointer-down pointer-up pointer-freed
    key-left key-right key-up key-down key-return key-escape key-space
@@ -106,6 +107,15 @@
 (func inline (now) -> f64 (host-now))
 
 (func inline (log [s (@ str)]) (host-log s))
+
+;; How long what the app was told of took to be seen, since it last
+;; asked, at the mean, in milliseconds: from when each thing happened,
+;; a key, the pointer, the wheel, a paste, until the frame drawn after
+;; it was given to the screen, which every host with a screen tells;
+;; and until that frame was on the screen, which a host tells where it
+;; learns that (host/README.md). 0 where nothing was so since.
+(func inline (input-to-present) -> f64 (host-latency 0))
+(func inline (input-to-screen) -> f64 (host-latency 1))
 
 ;; Shows the host's pointer over the app, or hides it.
 (func inline (show-pointer [yes i32]) (host-pointer yes))

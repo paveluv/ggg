@@ -544,6 +544,27 @@ and draws as it did when the GPU refuses one"
   fi
   echo "a key that is held is told as up by the code it went down by, \
 whatever it types by then"
+  # Tailwind, flown by the mouse and the keys: how long what was done
+  # took to be given to the screen, and to be on it, which a browser
+  # says of a key or a button (host/js/ggg.js)
+  node tools/run.mjs out/schwac.wasm games/tailwind.schwa out/tailwind.wasm \
+    wgsl > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs tailwind \
+    --no-picture --ms 1500 --eval "setTimeout(() => console.log('latency ' \
+      + JSON.stringify(ggg.latency)), 2000); 0" \
+    --do click:480:320,wait:200,move:500:340,wait:200,key:d,wait:200,\
+click:480:320,wait:1500 2>&1)" || true
+  latency="$(echo "$said" \
+    | sed -n 's/^\[log\] latency \[\([0-9.e-]*\),\([0-9.e-]*\)\]$/\1 \2/p')"
+  if ! awk "BEGIN { split(\"$latency\", l, \" \"); exit !(l[1] > 0 \
+    && l[1] < 100 && l[2] > 0 && l[2] < 500) }"; then
+    echo "FAIL how long what was done took to be seen, in a browser:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "a browser says how long what was done took to be given to the \
+screen, $(echo "$latency" | cut -d' ' -f1 | cut -c1-4) ms, and to be on it"
+
   # an app that has the page hold the pointer for it, as the starlings'
   # eye does to be turned by the mouse: a pointer that is held is told
   # on past the app's edge, by how far the mouse went; and the app is
@@ -651,6 +672,18 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   hosted demos --ms 500 --do click:480:218,wait:900,back,wait:700
   if echo "$said" | grep -q '"sound"'; then
     echo "FAIL the host in C: nothing was gone back to: $said"
+    exit 1
+  fi
+  # Tailwind, flown by the mouse and the keys: how long what was done
+  # took to be given to the screen. Dawn never says when a frame is on
+  # the screen
+  hosted tailwind --ms 500 \
+    --do click:480:300,wait:200,move:500:320,wait:200,key:d,wait:200,up:d
+  latency="$(echo "$said" \
+    | sed -n 's/.*"latency":\[\([0-9.e-]*\),\([0-9.e-]*\)\].*/\1 \2/p')"
+  if ! awk "BEGIN { split(\"$latency\", l, \" \"); exit !(l[1] > 0 \
+    && l[1] < 100 && l[2] == -1) }"; then
+    echo "FAIL the host in C: how long what was done took to be seen: $said"
     exit 1
   fi
   # an app that lists a folder, and says what it found
@@ -791,6 +824,18 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   vulkaned demos --ms 500 --do click:480:218,wait:900,back,wait:700
   if echo "$said" | grep -q '"sound"'; then
     echo "FAIL the host on Vulkan: nothing was gone back to: $said"
+    exit 1
+  fi
+  # how long what was done took to be given to the screen; a window that
+  # is never shown has its frames on no screen
+  vulkaned tailwind --ms 500 \
+    --do click:480:300,wait:200,move:500:320,wait:200,key:d,wait:200,up:d
+  latency="$(echo "$said" \
+    | sed -n 's/.*"latency":\[\([0-9.e-]*\),\([0-9.e-]*\)\].*/\1 \2/p')"
+  if ! awk "BEGIN { split(\"$latency\", l, \" \"); exit !(l[1] > 0 \
+    && l[1] < 100) }"; then
+    echo "FAIL the host on Vulkan: how long what was done took to be seen: \
+$said"
     exit 1
   fi
   vulkaned galaxy --ms 2000

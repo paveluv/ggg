@@ -19,7 +19,8 @@
 
 (library (ggg host)
   (layer 10)
-  (export host-log host-now host-open host-pointer host-error clip-offer
+  (export host-log host-now host-latency host-open host-pointer host-error
+          clip-offer
           args-count args-size args-read
           file-size file-read file-write file-list
           host-thread-start host-thread-cores))
@@ -29,6 +30,14 @@
 
 ;; Returns the time of day, in milliseconds.
 (host-func (host-now) -> f64 "host" "now")
+;; How long what the app was told of took to be seen, since it last
+;; asked, at the mean, in milliseconds: each thing from when it happened
+;; (a key down or up, the pointer, the wheel, a paste) until the frame
+;; drawn after it was given to the screen (`on-screen` 0), which every
+;; host with a screen tells; or until that frame was on the screen (1),
+;; which a host tells where it learns that (host/README.md). 0 where
+;; nothing was so since.
+(host-func (host-latency [on-screen i32]) -> f64 "host" "latency")
 
 ;; A module that is interruptible, which its top file or a library of
 ;; it says with (interruptible), asks one more function of the host:

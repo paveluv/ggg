@@ -1229,6 +1229,14 @@ uint32_t gpu_frames, gpu_records;       // drawn, and of the last frame
 uint64_t gpu_since;
 double gpu_took = -1;
 
+// WebGPU says nothing of when a frame is on the screen.
+int gpu_shown(uint32_t frame, uint64_t wait, uint64_t *at) {
+  (void)frame;
+  (void)wait;
+  (void)at;
+  return -1;
+}
+
 // Draws a frame: its layers, the first under the rest, over a screen
 // cleared to a color. Returns whether it was put on the screen.
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {

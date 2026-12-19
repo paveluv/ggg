@@ -32,7 +32,7 @@
 ;;; as it plays.
 
 (module (games tailwind)
-  (import (ggg base) (ggg math) (ggg gfx) (ggg shell)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg decimal)
           (games tailwind field) (games tailwind shapes)
           (games tailwind sounds) (games tailwind fliers)
           (games tailwind machines) (games tailwind kinds)
@@ -42,6 +42,15 @@
 (var stage i32 at-title)
 (var paused i32 0)
 (var last f64 -1.0)                     ; the last frame's time, or -1
+;; How the frames go, as said beside the field, each half a second:
+;; how many a second, and how long what the mouse and the keys did took
+;; to be on the screen; or where the host can't tell that, to be given
+;; to it, which it is at the least; or 0 before anything was.
+(var counted-from f64 -1.0)
+(var counted i32 0)
+(var per-second f64 0.0)
+(var to-screen f64 0.0)
+(var to-present f64 0.0)
 (var score i32 0)
 (var best i32 0)
 (var extend-at i32 30000)               ; the score that the next life is at
@@ -1813,6 +1822,21 @@
     (fill-box (+ x (* 15.0 (f32 i))) y 11.0 11.0
               (if (< i lit) c (alpha (rgb #xffffff) 0.2)))))
 
+;; How the frames go, beside the field or under it: how many a second
+;; (FPS), and how long what the mouse and the keys did took to be on
+;; the screen (ITS, the input to the screen); where the host can't tell
+;; that, longer than it took to be given to the screen.
+(func (frames-text) -> (@ str)
+  (string-of (int (i32 (+ per-second 0.5)))))
+
+(func (seen-text) -> (@ str)
+  (cond
+    [(> to-screen 0.0)
+     (string-of (str (fixed-string to-screen 1)) " ms")]
+    [(> to-present 0.0)
+     (string-of "over " (str (fixed-string to-present 1)) " ms")]
+    [else (string-of "-")]))
+
 ;; A panel at a side of the field, so wide.
 (func (draw-panel [x f32] [wide f32] [h f32])
   (fill-round-box x 10.0 wide (- h 20.0) (alpha (rgb #x0c2238) 0.9) 12.0)
@@ -1874,7 +1898,11 @@
       (draw-marks 0.0 226.0 (i32.popcnt wings) 2 (rgb #xc88cf4))
       (drop (draw-text 0.0 252.0 "SHIELD" dim small))
       (draw-marks 0.0 270.0 shield 1 (rgb #x5c9cf4))
-      (when (> h 520.0)
+      (drop (draw-text 0.0 (- h 64.0) "FPS" dim small))
+      (drop (draw-text 40.0 (- h 64.0) (frames-text) (rgb #xffffff) small))
+      (drop (draw-text 0.0 (- h 44.0) "ITS" dim small))
+      (drop (draw-text 40.0 (- h 44.0) (seen-text) (rgb #xffffff) small))
+      (when (> h 560.0)
         (drop (draw-text 0.0 316.0 "KEYS" dim small))
         (drop (draw-text 0.0 336.0 "mouse / A S D W" (rgb #xffffff)
                          tiny))
@@ -1902,7 +1930,10 @@
                 [else (rgb #x6ce070)]))
   (for (i 0 bombs)
     (fill-circle (+ 90.0 (* 16.0 (f32 i))) (- fh 14.5) 5.5
-                 (rgb #xf2584c))))
+                 (rgb #xf2584c)))
+  (let ([s (string-of (str (frames-text)) " FPS  ITS " (str (seen-text)))])
+    (drop (draw-text (- fw 12.0 (text-width s tiny)) (- fh 24.0) s
+                     (rgb #x9cc4e8) tiny))))
 
 (impl (app-draw [w f32] [h f32])
   (fill-box 0.0 0.0 w h (rgb #x04101c))
@@ -1938,6 +1969,15 @@
 ;; Runs a frame at t: the game moves on by the time since the last
 ;; frame, at most a twentieth of a second.
 (impl (app-frame [t f64])
+  (inc! counted)
+  (when (< counted-from 0.0) (set! counted-from t))
+  (when (>= (- t counted-from) 500.0)
+    (set! per-second (/ (* 1000.0 (f64 counted)) (- t counted-from)))
+    (set! counted 0)
+    (set! counted-from t)
+    (let ([seen (input-to-screen)] [given (input-to-present)])
+      (when (> seen 0.0) (set! to-screen seen))
+      (when (> given 0.0) (set! to-present given))))
   (field-fit! screen-w screen-h)
   (when (and (>= last 0.0) (not paused))
     (step! (f32 (min 0.05 (max 0.0 (/ (- t last) 1000.0))))))
