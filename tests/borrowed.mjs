@@ -9,7 +9,8 @@
 // Every function that the module exposes as NAME-by-hand says without a
 // call, or without the name, what NAME says with one, and the two must
 // be the same bytes: their variables, and their code. The first pair
-// is held to the bytes themselves besides.
+// is held to the bytes themselves besides, and so is a let where an
+// operand is wanted, which is its body there and no block.
 import { readFileSync } from 'node:fs';
 
 const path = process.argv[2];
@@ -76,13 +77,21 @@ for (const [name, number] of exposed) {
 }
 if (pairs === 0) fail(`${path} has no pair of functions to hold`);
 
+// Holds a function to its bytes.
+function held(name, wanted) {
+  const found = hex(bodies[exposed.get(name)]);
+  if (found !== wanted) fail(`${name} is ${found}, and not ${wanted}`);
+}
 // no variable; then a, b, 16, shl, add, and the end
-const wanted = '00 20 00 20 01 41 10 74 6a 0b';
-const found = hex(bodies[exposed.get('end-of')]);
-if (found !== wanted) fail(`end-of is ${found}, and not ${wanted}`);
+held('end-of', '00 20 00 20 01 41 10 74 6a 0b');
+// one i32; then a, the let's set of b to a * 3, b + b, add, and the end:
+// no block around the let
+held('let-in-sum', '01 01 7f 20 00 20 00 41 03 6c 21 01 20 01 20 01 6a ' +
+     '6a 0b');
 
 console.log(`a call that is written out costs what its body does, where ` +
             `its operands are variables or numbers, and a let's variable ` +
             `that is another's name costs nothing, nor does a walk's ` +
             `with its step in its head: ${pairs} functions are the bytes ` +
-            `of the same by hand, those that must copy among them`);
+            `of the same by hand, those that must copy among them; and a ` +
+            `let where an operand is wanted has no block around it`);

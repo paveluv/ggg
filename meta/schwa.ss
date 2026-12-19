@@ -8163,6 +8163,31 @@
                  (lit->wat (gvar-init g)
                            (if (place? t) (place-word t) t)))])))
 
+;; Returns WAT forms with each block of no name as its body: nothing can
+;; jump to a block that has no name, and its body alone does what it
+;; does, and leaves what it leaves. A form of the body stands among the
+;; operands of the form it is in, which writes it before itself, as the
+;; block was.
+(define (unblocked forms)
+  (fold-right
+   (lambda (x rest)
+     (cond
+       [(not (pair? x)) (cons x rest)]
+       [(and (eq? (car x) 'block)
+             (not (and (pair? (cdr x)) (wat-id? (cadr x)))))
+        ;; an instruction that is a word alone is in parentheses, so
+        ;; that it is not read as an immediate of the form it is in
+        (append (map (lambda (y) (if (pair? y) y (list y)))
+                     (unblocked
+                      (if (and (pair? (cdr x)) (pair? (cadr x))
+                               (eq? (caadr x) 'result))
+                          (cddr x)
+                          (cdr x))))
+                rest)]
+       [else (cons (cons (car x) (unblocked (cdr x))) rest)]))
+   '()
+   forms))
+
 ;; Writes a function that the module makes: its head, as much to a line
 ;; as fits; its variables; and its body, whose last form its own )
 ;; follows.
@@ -8186,7 +8211,7 @@
               (display "    " port)
               (display (wat-flat `(local ,(car l) ,(cdr l))) port))
             (fn-locals f))
-  (let body ([forms (fn-wat f)])
+  (let body ([forms (unblocked (fn-wat f))])
     (unless (null? forms)
       (newline port)
       (display "    " port)

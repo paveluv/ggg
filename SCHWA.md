@@ -1347,9 +1347,9 @@ found, each time in V8, the least of 15 or 21 runs:
   (game.shots g))` is the 7 bytes of `(vec.count (game.shots g))`, and
   was 16. Any other operand, `(+ x 1)` or a global, is worked out into a
   variable of the call's, as it was: against a macro whose body names it
-  once that is four bytes and a variable, and a block where one
-  instruction is wanted: `text-of` was such a call, of the compiler's
-  arena, 7 bytes at each use, until it was made a macro.
+  once that is four bytes and a variable: `text-of` was such a call,
+  of the compiler's arena, 7 bytes at each use with the block that
+  was then around it, until it was made a macro.
 - **A new name for a variable in a `let` costs nothing**, `(let ([b
   a]) ...)`, while neither is set: `b` borrows `a` as a parameter
   does. Where either is set, anywhere in the let, `b` has a variable
@@ -1369,6 +1369,17 @@ found, each time in V8, the least of 15 or 21 runs:
   Tailwind the most (the console, which has the compiler in it, 20%).
   Their shaders are the bytes they were. Not measured: the time of the
   code itself.
+- **Several forms where one value is wanted cost nothing around
+  them**: a `let`, a `begin`, a function written out, a block with no
+  name, are their code alone, among the operands of what takes the
+  value. WebAssembly allows it: the forms before the last leave
+  nothing, so the value is where a block's would be, and nothing can
+  jump to a block that has no name. Both compilers write them so, Chez's
+  in the WAT that it prints (`unblocked`), schwa's as it writes the
+  bytes; a block with a name is a block. Each was a block until
+  2026-12-19, three bytes: 1,521 of them in the compiler, 4.5 KB of its
+  337, and all of the tree's modules 13.7 KB less (`tests/borrowed.mjs`
+  holds a let to its bytes).
 
 ### On the GPU (none measured on a real GPU yet: add the numbers)
 

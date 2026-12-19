@@ -7,7 +7,9 @@
 ;;; the variable, two parameters would have one variable, or the number
 ;;; is fewer bytes in a variable. And [b a] in a let makes no variable
 ;;; while neither is set. Nor does a list's walk with its step in its
-;;; head, whose name is the variable that it walks by.
+;;; head, whose name is the variable that it walks by. A let where an
+;;; operand is wanted, as a call written out with a copy, has no block
+;;; around it.
 ;;;
 ;;; Each function here that calls, or names a variable again, is beside
 ;;; one named for it, -by-hand, which says the same without, and the two
@@ -27,6 +29,12 @@
 
 (func (end-of-by-hand [a i32] [b i32]) -> i32
   (+ a (shl b 16)))
+
+;; a let where an operand is wanted is its body there, and no block
+;; around it: the set of its variable, and what it leaves, among the
+;; operands that come before the operator
+(func (let-in-sum [a i32]) -> i32
+  (+ a (let ([b (* a 3)]) (+ b b))))
 
 ;; a number written out is written where the body reads it
 (func inline (scaled [x i32] [by i32]) -> i32
@@ -391,6 +399,7 @@
     sum))
 
 (expose "end-of" end-of)
+(expose "let-in-sum" let-in-sum)
 (expose "end-of-by-hand" end-of-by-hand)
 (expose "tripled" tripled)
 (expose "tripled-by-hand" tripled-by-hand)

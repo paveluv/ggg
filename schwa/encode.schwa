@@ -16,7 +16,9 @@
 ;;; is its number in the module. A block is named by a record too, a
 ;;; label (expand.schwa), whose first word the encoder sets as it comes
 ;;; to the block, to how many blocks are around it there: a jump is
-;;; written as how many blocks out from itself its block is.
+;;; written as how many blocks out from itself its block is. A block
+;;; with no label is no block in the bytes, but its body: nothing can
+;;; jump to it.
 
 (library (schwa encode)
   (layer 20)
@@ -136,7 +138,12 @@
 (func (put-row! [out (@ (vec u8))] [row (@? instr)])
   (while-some (i row (instr.next i))
     (put-row! out (instr.args i))
-    (put-instr! out i)))
+    ;; a block that the compiler gave no label is one that nothing
+    ;; leaves by: its body alone does what it does, and leaves what it
+    ;; leaves
+    (if (and linked (= (instr.op i) op-block) (= (instr.b i) 0))
+        (put-row! out (instr.body i))
+        (put-instr! out i))))
 
 ;; Writes a row and the end that closes it.
 (func (put-body! [out (@ (vec u8))] [row (@? instr)])

@@ -453,7 +453,8 @@ own servers, which need no internet: `node tools/serve-tls.mjs` runs
 them, on this machine, with certificates of their own that Fetch
 trusts besides the system's (a chain of three, one for another name,
 one that ran out, a body in chunks, redirects, 10 MB, plain http, TLS
-1.2). Any URL may be typed in the field. It is a test to make by hand, as Widgets is. See NETWORK.md.
+1.2). Any URL may be typed in the field. It is a test to make by hand,
+as Widgets is. See NETWORK.md.
 
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
