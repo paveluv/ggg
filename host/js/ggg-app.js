@@ -24,6 +24,7 @@
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
 import { files } from './ggg-file.js';
+import { Net, netGroups } from './ggg-net.js';
 import { fonts } from './ggg-font.js';
 import { session, waits } from './ggg-session.js';
 
@@ -185,11 +186,14 @@ async function begin({
   const string = (at) => stringAt(memory, at);
   const glyphs = fonts(string, () => memory);
   const own = threadGroups(module, () => memory, stop, () => clock);
+  // its connections, which end with this worker
+  const network = netGroups(new Net(), () => memory, string);
   const groups = {
     ...own,
     // the pointer is the page's to show or hide
     host: {
       ...own.host,
+      random: network.random,
       pointer: (shown) => postMessage({ pointer: shown }),
       latency(to) {
         const of = lately[to ? 1 : 0];
@@ -227,6 +231,7 @@ async function begin({
       },
     },
     file: files(base, string, () => memory),
+    net: network.net,
     session: session({
       string,
       said(kind, text) {

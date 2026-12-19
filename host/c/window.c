@@ -43,6 +43,7 @@
 #include "folder.h"
 #include "gpu.h"
 #include "host.h"
+#include "net.h"
 
 // ---- the app: a module, and its instance
 
@@ -372,8 +373,8 @@ static void saw(uint32_t frame, uint64_t at) {
   memmove(owed, owed + k, nowed * sizeof owed[0]);
 }
 
-static bool send(const char *name, int count, const double *numbers,
-                 char *text, size_t length, Uint64 stamp) {
+static bool send_apart(const char *name, int count, const double *numbers,
+                       char *text, size_t length, Uint64 stamp) {
   SDL_LockMutex(sending);
   bool room = nsent < 256 && !(nsent > 200 && !strcmp(name, "pointer")
                                && numbers[0] == 0);
@@ -404,7 +405,7 @@ static bool call(const char *name, int count, ...) {
   if (apart && SDL_GetCurrentThreadID() != apart_id) {
     char *text = giving;
     giving = NULL;
-    return send(name, count, numbers, text, giving_length, stamp);
+    return send_apart(name, count, numbers, text, giving_length, stamp);
   }
   bool done = called(name, count, numbers);
   if (stamp) told(stamp);
@@ -872,6 +873,47 @@ static void thread_cores(const wasmtime_val_t *a, wasmtime_val_t *r) {
   GIVES_I32(SDL_GetNumLogicalCPUCores());
 }
 
+// ---- the network (net.h), and the system's random bytes
+
+static void host_random(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  uint8_t *to = host_import_span(U(0), U(1));
+  if (to) GIVES_I32(net_random(to, U(1)));
+}
+
+static void net_lookup_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  char *name = string(U(0));
+  if (!name) return;
+  GIVES_I32(net_lookup(name));
+  free(name);
+}
+
+static void net_open_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  const uint8_t *address = host_import_span(U(1), 16);
+  if (address) GIVES_I32(net_open(I(0), address, I(2)));
+}
+
+static void net_send_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  const uint8_t *from = host_import_span(U(1), U(2));
+  if (from) GIVES_I32(net_send(I(0), from, U(2)));
+}
+
+static void net_receive_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  uint8_t *to = host_import_span(U(1), U(2));
+  if (to) GIVES_I32(net_receive(I(0), to, U(2)));
+}
+
+static void net_close_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  net_close(I(0));
+}
+
+// A program with a window never sleeps for the network: a frame would
+// wait. It says at once whether there may be news.
+static void net_wait_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_I32(net_wait(0));
+}
+
 // what is to be heard goes to the module's sound side (sound.c)
 static void sound_send(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
@@ -929,6 +971,13 @@ static const Hosted HOSTS[] = {
   { "file", "size", file_size, "i", "i" },
   { "file", "read", file_read, "iii", "i" },
   { "file", "list", file_list, "iii", "i" },
+  { "host", "random", host_random, "ii", "i" },
+  { "net", "lookup", net_lookup_, "i", "i" },
+  { "net", "open", net_open_, "iii", "i" },
+  { "net", "send", net_send_, "iii", "i" },
+  { "net", "receive", net_receive_, "iii", "i" },
+  { "net", "close", net_close_, "i", "" },
+  { "net", "wait", net_wait_, "i", "i" },
   { "session", "do", session_do_, "i", "" },
   { "session", "stop", session_stop_, "", "" },
   { "session", "pane", session_pane_, "ffffF", "" },
@@ -1465,7 +1514,7 @@ static void sized(void) {
   if (apart && SDL_GetCurrentThreadID() != apart_id) {
     // the thread that has the GPU brings the frame to that size
     double to[5] = { across, down, pw / across, pw, ph };
-    send("resize", 5, to, NULL, 0, 0);
+    send_apart("resize", 5, to, NULL, 0, 0);
     return;
   }
   gpu_resize(pw, ph);

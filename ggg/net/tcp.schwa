@@ -1,0 +1,420 @@
+;;; ggg/net/tcp.schwa — a stream over a connection of the host's, opened
+;;; by a name and a port (NETWORK.md, The layers): the name is looked up
+;;; unless it is an address already, and the addresses are tried as
+;;; browsers try them, an IPv6 one and an IPv4 one by turns, the next
+;;; begun when the last has not connected in a quarter of a second or has
+;;; failed, the first to connect kept and the others closed. One that has
+;;; not connected in 10 seconds has failed, and so has a lookup that has
+;;; not been answered in 10 seconds.
+;;;
+;;;   (tcp-open who "example.org" 443)   a stream, an (@ tcp), opening
+;;;   (tcp.address t)                    the 16 bytes of the address that
+;;;                                      it connected to, once it has
+;;;   (address-text! text at)            an address written as people
+;;;                                      read one
+;;;   (address-read! at s)               whether a string is an address,
+;;;                                      and its 16 bytes
+;;;
+;;; An address is 16 bytes, IPv6's, of which an IPv4 address is
+;;; ::ffff:a.b.c.d, as the host has it (ggg/host.schwa).
+
+(library (ggg net tcp)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host)
+          (ggg net stream))
+  (export tcp tcp-open address-text! address-read! address-v4?
+          net-words!))
+
+;; A try at one address: its connection's handle, 0 once it is closed,
+;; and when it was begun.
+(layout attempt
+  [began f64]
+  [handle i32]
+  [spare i32])
+
+(layout tcp (sub stream)
+  [name (@ str)]                        ; as it was given
+  [port i32]
+  [lookup i32]                          ; its handle while it is asked
+  [asked f64]                           ; and when it was asked
+  [addresses (vec u8)]                  ; 16 bytes each, in the order
+                                        ; that they are tried
+  [tries (vec attempt)]                 ; of the first so many of them
+  [failure i32]                         ; what the last try said, below 0
+  [failed-at i32]                       ; and the address it was at
+  [handle i32]                          ; the connection, once one is made
+  [address u8 16])                      ; and its address
+
+;; How long a try may take, and how long before the next is begun beside
+;; it, in milliseconds.
+(const try-most 10000.0)
+(const try-next 250.0)
+
+;; The most that one turn reads, so that a frame is not held up by a
+;; connection that has much to give at once.
+(const turn-most 1048576)
+
+;;; ---------------------------------------------------------------- addresses
+
+;; Whether an address is IPv4's.
+(func (address-v4? [at (@ u8)]) -> i32
+  (and (= (i64.load ((@ i64) at)) (i64 0))
+       (= (i32.load ((@ i32) (+ at 8))) #xffff0000)))
+
+;; Writes an address as people read one: an IPv4 one as 93.184.215.14,
+;; an IPv6 one as RFC 5952 has it, its longest run of groups of 0 as ::.
+(func (address-text! [t (@ (vec u8))] [at (@ u8)])
+  (when (address-v4? at)
+    (for (k 12 16)
+      (when (> k 12) (text-byte! t #\.))
+      (text-int! t (i64 (^ (+ at k)))))
+    (return))
+  ;; the longest run of groups of 0, the first if two are as long
+  (let ([run-at -1] [run 1] [here -1] [length 0])
+    (for (g 0 8)
+      (if (= (group-of at g) 0)
+          (then (when (< here 0) (set! here g))
+                (inc! length)
+                (when (> length run)
+                  (set! run length)
+                  (set! run-at here)))
+          (else (set! here -1) (set! length 0))))
+    (let ([g 0])
+      (while (< g 8)
+        (if (= g run-at)
+            (then (text-str! t (if (= g 0) "::" ":"))
+                  (inc! g run))
+            (else (text-group! t (group-of at g))
+                  (when (< g 7) (text-byte! t #\:))
+                  (inc! g)))))))
+
+(func inline (group-of [at (@ u8)] [g i32]) -> i32
+  (bit-or (shl (^ (+ at (* 2 g))) 8) (^ (+ at (+ (* 2 g) 1)))))
+
+;; A group in hex, with no 0 before it.
+(func (text-group! [t (@ (vec u8))] [g i32])
+  (text-hex! t (i64 g) (cond [(>= g #x1000) 4] [(>= g #x100) 3]
+                             [(>= g #x10) 2] [else 1])))
+
+;; Reads a string that is an address, IPv4's (93.184.215.14) or IPv6's
+;; (2606:2800::1, with no brackets and no zone), into the 16 bytes at
+;; `at`, and returns whether it was one.
+(func (address-read! [at (@ u8)] [s (@ str)]) -> i32
+  (memory.fill at 0 16)
+  (if (four-read! (+ at 12) (str-bytes s) (str-len s))
+      (then (set! (^ (+ at 10)) #xff)
+            (set! (^ (+ at 11)) #xff)
+            1)
+      (else (six-read! at (str-bytes s) (str-len s)))))
+
+;; Reads four numbers of 0 to 255 with dots between, all of n bytes, into
+;; the four bytes at `to`.
+(func (four-read! [to (@ u8)] [from (@ u8)] [n i32]) -> i32
+  (let ([part 0] [digits 0] [value 0])
+    (for (k 0 n)
+      (let ([c (^ (+ from k))])
+        (cond
+          [(and (>= c #\0) (<= c #\9))
+           (set! value (+ (* value 10) (- c #\0)))
+           (inc! digits)
+           (when (or (> value 255) (> digits 3)) (return 0))]
+          [(and (= c #\.) digits (< part 3))
+           (set! (^ (+ to part)) value)
+           (inc! part)
+           (set! digits 0)
+           (set! value 0)]
+          [else (return 0)])))
+    (unless (and digits (= part 3)) (return 0))
+    (set! (^ (+ to 3)) value)
+    1))
+
+;; Reads groups of hex with colons between, and :: once for groups of 0,
+;; and IPv4's four numbers for the last two groups if they are written
+;; so, all of n bytes, into the 16 bytes at `to`.
+(func (six-read! [to (@ u8)] [from (@ u8)] [n i32]) -> i32
+  (let ([groups 0] [gap -1] [k 0] [last-colon -1])
+    (when (< n 2) (return 0))
+    (while (< k n)
+      (when (= groups 8) (return 0))
+      (cond
+        [(and (= (^ (+ from k)) #\:) (< (+ k 1) n)
+              (= (^ (+ from (+ k 1))) #\:))
+         (when (>= gap 0) (return 0))
+         (set! gap groups)
+         (inc! k 2)]
+        [(= (^ (+ from k)) #\:)
+         ;; a colon between groups, not at the start
+         (when (or (= k 0) (= k last-colon)) (return 0))
+         (inc! k)]
+        [else
+         ;; a group, or the IPv4 address that ends it
+         (let ([end k])
+           (while (and (< end n) (!= (^ (+ from end)) #\:))
+             (inc! end))
+           (if (and (= end n) (dotted? (+ from k) (- end k)))
+               (then (when (> groups 6) (return 0))
+                     (unless (four-read! (+ to (* 2 groups)) (+ from k)
+                                         (- end k))
+                       (return 0))
+                     (inc! groups 2))
+               (else
+                (when (or (= end k) (> (- end k) 4)) (return 0))
+                (let ([g 0])
+                  (for (j k end)
+                    (let ([d (hex-digit (^ (+ from j)))])
+                      (when (< d 0) (return 0))
+                      (set! g (bit-or (shl g 4) d))))
+                  (set! (^ (+ to (* 2 groups))) (shr-u g 8))
+                  (set! (^ (+ to (+ (* 2 groups) 1))) (bit-and g #xff))
+                  (inc! groups))))
+           (set! k end)
+           (set! last-colon (+ end 1)))]))
+    ;; the groups after the gap go to the end
+    (cond
+      [(>= gap 0)
+       (let ([after (- groups gap)])
+         (when (= groups 8) (return 0))
+         (memory.copy (+ to (- 16 (* 2 after))) (+ to (* 2 gap))
+                      (* 2 after))
+         (memory.fill (+ to (* 2 gap)) 0 (* 2 (- 8 groups))))
+       1]
+      [else (= groups 8)])))
+
+(func (dotted? [from (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (= (^ (+ from k)) #\.) (return 1)))
+  0)
+
+;; A hex digit's value, or -1.
+(func (hex-digit [c i32]) -> i32
+  (cond [(and (>= c #\0) (<= c #\9)) (- c #\0)]
+        [(and (>= c #\a) (<= c #\f)) (- c 87)]
+        [(and (>= c #\A) (<= c #\F)) (- c 55)]
+        [else -1]))
+
+;;; ---------------------------------------------------------------- words
+
+;; Writes what a failure that the host said (ggg/host.schwa) is, of the
+;; address at `at` and a port: "nothing listens at 127.0.0.1 port 9".
+(func (net-words! [t (@ (vec u8))] [failure i32] [at (@ u8)] [port i32])
+  (case failure
+    [(-2) (text-str! t "nothing listens at ")]
+    [(-3) (text-str! t "there is no way to ")]
+    [(-4) (text-str! t "no answer from ")]
+    [(-5) (text-str! t "the connection was reset by ")]
+    [else (text-str! t "the connection failed, to ")])
+  (address-text! t at)
+  (text-str! t " port ")
+  (text-int! t (i64 port))
+  (when (= failure -4)
+    (text-str! t " in 10 seconds")))
+
+;; Fails the stream with the words that a text holds, and frees it.
+(func (fail-with! [s (@ stream)] [t (@ (vec u8))])
+  (let ([why (text->str none t)])
+    (stream-fail! s why)
+    (mem-free none (i32 why) (str-room (str-len why)))
+    (text-free! t)))
+
+;;; ---------------------------------------------------------------- a stream
+
+;; Opens a stream to a port of a name, or of an address written as one:
+;; it is stream-opening until a connection is made.
+(func (tcp-open [who (@? arena)] [name (@ str)] [port i32]) -> (@ tcp)
+  (let ([t ((@ tcp) (mem-alloc who (size-of tcp)))])
+    (stream-init! t who (size-of tcp) (function stream-turn tcp-turn)
+                  (function stream-ending tcp-ending) none)
+    (set! (tcp.name t) (str-make who (str-span name)))
+    (set! (tcp.port t) port)
+    (set! (tcp.lookup t) 0)
+    (set! (tcp.asked t) (host-now))
+    (vec-init! (tcp.addresses t) who 1)
+    (vec-begin! (tcp.tries t) who)
+    (set! (tcp.failure t) 0)
+    (set! (tcp.failed-at t) 0)
+    (set! (tcp.handle t) 0)
+    (vec-reserve! (tcp.addresses t) 16)
+    (if (address-read! (vec-end (tcp.addresses t)) name)
+        (vec-added! (tcp.addresses t) 16)
+        (let ([h (net-lookup name)])
+          (if (> h 0)
+              (set! (tcp.lookup t) h)
+              (stream-fail! t (if (= h 0) "this host has no network"
+                                  "the host can't look a name up now")))))
+    t))
+
+(func (tcp-ending [s (@ stream)])
+  (let ([t ((@ tcp) (i32 s))])
+    (when (tcp.lookup t) (net-close (tcp.lookup t)))
+    (each (a (sure (vec.data (tcp.tries t)))
+             (vec-count (tcp.tries t)))
+      (when (attempt.handle a) (net-close (attempt.handle a))))
+    (when (tcp.handle t) (net-close (tcp.handle t)))
+    (mem-free (stream.who s) (i32 (tcp.name t))
+              (str-room (str-len (tcp.name t))))
+    (vec-drop! (tcp.addresses t))
+    (vec-drop! (tcp.tries t))))
+
+(func (tcp-turn [s (@ stream)]) -> i32
+  (let ([t ((@ tcp) (i32 s))])
+    (case (stream.state s)
+      [(stream-opening)
+       (bit-or (if (tcp.lookup t) (looked-up! t) 0)
+               (if (tcp.lookup t) 0 (tried! t)))]
+      [(stream-open) (moved! t)]
+      [else 0])))
+
+;; Takes what a lookup has said, and returns whether it said anything.
+;; One that has said nothing in 10 seconds has failed.
+(func (looked-up! [t (@ tcp)]) -> i32
+  (let ([found (tcp.addresses t)] [said 0])
+    (when (> (- (host-now) (tcp.asked t)) try-most)
+      (net-close (tcp.lookup t))
+      (set! (tcp.lookup t) 0)
+      (let ([w (text-of none)])
+        (text-str! w "no answer in 10 seconds to what the address of ")
+        (text-str! w (tcp.name t))
+        (text-str! w " is")
+        (fail-with! t w))
+      (return 1))
+    (forever
+      (let ([n (net-receive (tcp.lookup t) (begin (vec-reserve! found 256)
+                                                  (vec-end found))
+                            256)])
+        (cond
+          [(> n 0) (vec-added! found (bit-and n -16)) (set! said 1)]
+          [(= n 0) (return said)]
+          [else
+           (net-close (tcp.lookup t))
+           (set! (tcp.lookup t) 0)
+           (cond
+             [(and (= n -1) (vec-count found)) (by-turns! found)]
+             [else
+              (let ([w (text-of none)])
+                (text-str! w (if (or (= n -6) (= n -1)) "no such name: "
+                                 "the name could not be looked up: "))
+                (text-str! w (tcp.name t))
+                (fail-with! t w))])
+           (return 1)])))))
+
+;; Puts the addresses in the order they are tried: IPv6's and IPv4's by
+;; turns, the family of the first that the system gave first.
+(func (by-turns! [found (@ (vec u8))])
+  (let ([n (shr-u (vec-count found) 4)]
+        [from (sure (vec.data found))]
+        [order (mem-alloc none (* n 16))]
+        [first-v4 (address-v4? from)]
+        [next-same 0] [next-other 0] [same 1])
+    (for (k 0 n)
+      ;; the next of the family whose turn it is, or of the other if
+      ;; that has none left
+      (while (and (< next-same n)
+                  (!= (address-v4? (+ from (* 16 next-same))) first-v4))
+        (inc! next-same))
+      (while (and (< next-other n)
+                  (= (address-v4? (+ from (* 16 next-other))) first-v4))
+        (inc! next-other))
+      (let ([pick (if (or (and same (< next-same n)) (>= next-other n))
+                      next-same next-other)])
+        (memory.copy ((@ u8) (+ order (* 16 k))) (+ from (* 16 pick)) 16)
+        (if (= pick next-same) (inc! next-same) (inc! next-other))
+        (set! same (not same))))
+    (memory.copy from ((@ u8) order) (* n 16))
+    (mem-free none order (* n 16))))
+
+;; Goes on with the tries: takes the first that has connected, closes
+;; those that failed or took too long, and begins the next where it is
+;; time. Returns whether anything changed.
+(func (tried! [t (@ tcp)]) -> i32
+  (let ([tries (tcp.tries t)]
+        [now (host-now)]
+        [moved 0]
+        [live 0]
+        [last-began f64 -1.0e30])
+    (for (k 0 (vec-count tries))
+      (let ([a (vec-at tries k)]
+            [h (attempt.handle a)])
+        (when h
+          (let ([said (net-send h (tcp.address t) 0)])
+            (cond
+              [(> said 0)
+               ;; this one: the rest are closed
+               (set! (tcp.handle t) h)
+               (set! (attempt.handle a) 0)
+               (memory.copy (tcp.address t)
+                            (+ (sure (vec.data (tcp.addresses t))) (* 16 k))
+                            16)
+               (for (j 0 (vec-count tries))
+                 (let ([other (vec-at tries j)])
+                   (when (attempt.handle other)
+                     (net-close (attempt.handle other))
+                     (set! (attempt.handle other) 0))))
+               (stream-opened! t)
+               (return 1)]
+              [(or (< said 0) (> (- now (attempt.began a)) try-most))
+               (net-close h)
+               (set! (attempt.handle a) 0)
+               (set! (tcp.failure t) (if (< said 0) said -4))
+               (set! (tcp.failed-at t) k)
+               (set! moved 1)]
+              [else
+               (inc! live)
+               (set! last-began (max last-began (attempt.began a)))])))))
+    (let ([next (vec-count tries)]
+          [count (shr-u (vec-count (tcp.addresses t)) 4)])
+      (cond
+        [(and (< next count)
+              (or (= live 0) (>= (- now last-began) try-next)))
+         (let ([h (net-open 0 (+ (sure (vec.data (tcp.addresses t)))
+                                 (* 16 next))
+                            (tcp.port t))]
+               [a (vec-push! tries)])
+           (set! (attempt.began a) now)
+           (set! (attempt.handle a) (max h 0))
+           (when (= h 0)
+             (stream-fail! t "this host has no network"))
+           (when (< h 0)
+             (set! (tcp.failure t) -7)
+             (set! (tcp.failed-at t) next)))
+         1]
+        [(and (= live 0) (= next count))
+         (let ([w (text-of none)])
+           (net-words! w (tcp.failure t)
+                       (+ (sure (vec.data (tcp.addresses t)))
+                          (* 16 (tcp.failed-at t)))
+                       (tcp.port t))
+           (fail-with! t w))
+         1]
+        [else moved]))))
+
+;; Sends what was put, and reads what has come, of a connection that is
+;; made. Returns whether anything moved. What came is read before a
+;; failure to send is taken, as a failure or as the end: the bytes that
+;; the other side sent before it ended are the layer above's.
+(func (moved! [t (@ tcp)]) -> i32
+  (let ([h (tcp.handle t)] [moved 0] [read 0] [unsent 0])
+    (block full
+      (while (stream-going-count t)
+        (let ([n (net-send h (stream-going t) (stream-going-count t))])
+          (when (<= n 0) (set! unsent n) (br full))
+          (stream-gone! t n)
+          (set! moved 1))))
+    (block empty
+      (while (< read turn-most)
+        (let ([n (net-receive h (queue-room! (stream.came t) 16384)
+                              16384)])
+          (when (= n 0) (br empty))
+          (when (< n 0) (lost! t n) (return 1))
+          (queue-added! (stream.came t) n)
+          (inc! read n)
+          (set! moved 1))))
+    (when (< unsent -1) (lost! t unsent) (return 1))
+    moved))
+
+;; The connection failed, after it was made.
+(func (lost! [t (@ tcp)] [failure i32])
+  (if (= failure -1)
+      (stream-end! t)
+      (let ([w (text-of none)])
+        (net-words! w failure (tcp.address t) (tcp.port t))
+        (fail-with! t w))))

@@ -7,6 +7,20 @@
 # - tests/folders.schwa lists a folder of the tests', which must be its
 #   names in order, a folder's with a slash, and the files' sizes; so
 #   must the host with a window and no browser, and the host in C;
+# - tests/echo.schwa opens a stream over a connection to servers of
+#   tests/net.mjs's, on this machine, and sends and reads 3 MB both ways,
+#   by a name and by addresses of both kinds; and says why a connection
+#   was refused, ended or reset; by Node and with no engine;
+# - tests/get.schwa downloads URLs from servers of tests/http.mjs's, over
+#   HTTP/1.1: bodies by their length, in chunks and to the end; a 1xx,
+#   a 204, a 404; redirects; and says what is wrong with an answer that
+#   is wrong, in words; by Node and with no engine;
+# - tests/get.schwa downloads URLs over HTTPS, TLS 1.3 and 1.2 written
+#   in schwa, from servers of tests/tls.mjs's: each cipher of each,
+#   each way of signing, each group, a HelloRetryRequest, a
+#   CertificateRequest, a KeyUpdate, a byte at a time, 10 MB; and says
+#   what is wrong, in words, a downgrade on the way among it; by Node
+#   and with no engine;
 # - tests/read-forms.schwa reads every file of schwa in the tree with the
 #   compiler's own reader, and what it reads must be what Chez's reader
 #   reads of the same file (tests/forms.ss), to the bit; and of a file
@@ -119,6 +133,24 @@ if [ "$said" != "$folders" ]; then
   exit 1
 fi
 echo "a program lists a folder: its names in order, a folder's, sizes"
+
+# a stream over a connection (ggg/net/tcp.schwa), and URLs downloaded
+# over HTTP/1.1 (ggg/net/download.schwa), from servers of this
+# machine's, by Node and, where wasm2c is, with no engine
+node tools/run.mjs out/schwac.wasm tests/echo.schwa out/echo.wasm > /dev/null
+node tools/run.mjs out/schwac.wasm tests/get.schwa out/get.wasm > /dev/null
+if [ -e host/c/unpacked/wabt/bin/wasm2c ] || command -v wasm2c > /dev/null
+then
+  ./build program tests/echo.schwa > /dev/null
+  ./build program tests/get.schwa > /dev/null
+  node tests/net.mjs out/echo.wasm out/echo-program
+  node tests/http.mjs out/get.wasm out/get-program
+  node tests/tls.mjs out/get.wasm out/get-program
+else
+  node tests/net.mjs out/echo.wasm
+  node tests/http.mjs out/get.wasm
+  node tests/tls.mjs out/get.wasm
+fi
 
 scheme --script meta/build.ss tests/read-forms.schwa
 files=0

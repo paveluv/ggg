@@ -1,0 +1,245 @@
+;;; ggg/net/stream.schwa — a stream: bytes both ways, between a layer of
+;;; the network and the layer above it (NETWORK.md, The layers). Bytes
+;;; come up out of a stream, for the layer above to take, and are put
+;;; into it by that layer, to go down. What a stream is carried on is its
+;;; kind's affair: a connection of the host's (ggg/net/tcp), TLS over
+;;; another stream (ggg/net/tls), a protocol of an app's own. A kind is
+;;; two functions: its turn, which moves what it can both ways and
+;;; returns at once, and its ending, which gives back what is its own.
+;;;
+;;;   (stream-put! s from n)    bytes to go down
+;;;   (stream-came s)           where the bytes that came up begin, until
+;;;   (stream-came-count s)     more come, and how many there are
+;;;   (stream-take! s n)        n of them are taken
+;;;   (stream-done! s)          nothing more will be put
+;;;   (stream-turn! s)          moves what it can: whether anything moved
+;;;   (stream-free! s)          gives it back, and what it is carried on
+;;;   (stream.state s)          stream-opening, -open, -ended, -failed
+;;;   (stream-why s)            what failed, in words
+;;;
+;;; A stream that is watched (stream-watch!) is turned by net-turn!, which
+;;; an app calls once a frame, as it calls clips-feed!; a program calls
+;;; net-wait-turn!, which sleeps in the host while nothing moves. Nothing
+;;; else moves a stream: no layer waits, and nothing runs behind the
+;;; app's back. A layer turns what it is carried on as it is turned.
+
+(library (ggg net stream)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg host))
+  (export queue queue-init! queue-drop! queue-count queue-start queue-take!
+          queue-add! queue-room! queue-added! queue-clear!
+          stream stream-turn stream-ending stream-init! stream-free!
+          stream-opening stream-open stream-ended stream-failed
+          stream-put! stream-put-str! stream-came stream-came-count
+          stream-take! stream-done! stream-turn! stream-why
+          stream-fail! stream-end! stream-opened!
+          stream-give! stream-going stream-going-count stream-gone!
+          stream-watch! stream-unwatch! net-turn! net-wait-turn!))
+
+;;; ---------------------------------------------------------------- a queue
+;;; Bytes in a row, added at the end and taken from the front. What was
+;;; taken is room again once all of it is, or once it is half of what is
+;;; held.
+
+(layout queue
+  [bytes (vec u8)]
+  [at i32])                             ; how many of them were taken
+
+(func (queue-init! [q (@ queue)] [who (@? arena)])
+  (vec-init! (queue.bytes q) who 1)
+  (set! (queue.at q) 0))
+
+;; Gives back its bytes: it is empty, and may be used again.
+(func (queue-drop! [q (@ queue)])
+  (vec-drop! (queue.bytes q))
+  (set! (queue.at q) 0))
+
+;; How many bytes it holds that are not taken.
+(func inline (queue-count [q (@ queue)]) -> i32
+  (- (vec.count (queue.bytes q)) (queue.at q)))
+
+;; Where they begin, until more are added.
+(func inline (queue-start [q (@ queue)]) -> (@ u8)
+  (+ (sure (vec.data (queue.bytes q))) (queue.at q)))
+
+;; Takes n of them from the front.
+(func (queue-take! [q (@ queue)] [n i32])
+  (let ([b (queue.bytes q)]
+        [at (+ (queue.at q) n)])
+    (when (>u at (vec.count b)) (unreachable))
+    (if (= at (vec.count b))
+        (then (vec-clear! b) (set! (queue.at q) 0))
+        (else (set! (queue.at q) at)))))
+
+(func (queue-clear! [q (@ queue)])
+  (vec-clear! (queue.bytes q))
+  (set! (queue.at q) 0))
+
+;; Makes room for n more at the end, and returns where it is: what is
+;; written there is counted in by queue-added!.
+(func (queue-room! [q (@ queue)] [n i32]) -> (@ u8)
+  (let ([b (queue.bytes q)]
+        [at (queue.at q)]
+        [left (- (vec.count b) at)])
+    (when (and at (>= at left))
+      (memory.copy (sure (vec.data b)) (+ (sure (vec.data b)) at) left)
+      (vec-shorten! b left)
+      (set! (queue.at q) 0))
+    (vec-reserve! b n)
+    (vec-end b)))
+
+(func inline (queue-added! [q (@ queue)] [n i32])
+  (vec-added! (queue.bytes q) n))
+
+(func (queue-add! [q (@ queue)] [from (@ u8)] [n i32])
+  (memory.copy (queue-room! q n) from n)
+  (queue-added! q n))
+
+;;; ---------------------------------------------------------------- a stream
+
+(consts 0 stream-opening stream-open stream-ended stream-failed)
+
+(layout stream
+  [turn i32]                            ; (function stream-turn ...)
+  [ending i32]                          ; (function stream-ending ...)
+  [bytes i32]                           ; its kind's record's size
+  [below (@? stream)]                   ; what it is carried on, or none
+  [state i32]                           ; stream-opening ... -failed
+  [why (@? str)]                        ; what failed, in words
+  [who (@? arena)]                      ; who gives its memory
+  [done i32]                            ; the layer above puts no more
+  [came queue]                          ; come up, for the layer above
+  [goes queue])                         ; put by it, to go down
+
+;; A kind's turn: moves what it can, both ways, and returns whether
+;; anything moved, bytes or its state.
+(signature (stream-turn [s (@ stream)]) -> i32)
+
+;; A kind's ending: gives back what is its own, a connection or keys,
+;; and not the stream itself.
+(signature (stream-ending [s (@ stream)]))
+
+;; Makes the record at s, which is `bytes` of a kind's, an empty stream
+;; of that kind: its turn and ending, and what it is carried on, which
+;; is its own from now on and is freed with it.
+(func (stream-init! [s (@ stream)] [who (@? arena)] [bytes i32] [turn i32]
+                    [ending i32] [below (@? stream)])
+  (set! (stream.turn s) turn)
+  (set! (stream.ending s) ending)
+  (set! (stream.bytes s) bytes)
+  (set! (stream.below s) below)
+  (set! (stream.state s) stream-opening)
+  (set! (stream.why s) none)
+  (set! (stream.who s) who)
+  (set! (stream.done s) 0)
+  (queue-init! (stream.came s) who)
+  (queue-init! (stream.goes s) who))
+
+;; Gives a stream back, with what it is carried on.
+(func (stream-free! [s (@ stream)])
+  (stream-unwatch! s)
+  (stream-ending (stream.ending s) s)
+  (when-some (below (stream.below s))
+    (stream-free! below))
+  (when-some (why (stream.why s))
+    (mem-free (stream.who s) (i32 why) (str-room (str-len why))))
+  (queue-drop! (stream.came s))
+  (queue-drop! (stream.goes s))
+  (mem-free (stream.who s) (i32 s) (stream.bytes s)))
+
+;;; What the layer above does.
+
+(func (stream-put! [s (@ stream)] [from (@ u8)] [n i32])
+  (queue-add! (stream.goes s) from n))
+
+(func (stream-put-str! [s (@ stream)] [text (@ str)])
+  (stream-put! s (str-span text)))
+
+(func inline (stream-came [s (@ stream)]) -> (@ u8)
+  (queue-start (stream.came s)))
+
+(func inline (stream-came-count [s (@ stream)]) -> i32
+  (queue-count (stream.came s)))
+
+(func inline (stream-take! [s (@ stream)] [n i32])
+  (queue-take! (stream.came s) n))
+
+(func inline (stream-done! [s (@ stream)])
+  (set! (stream.done s) 1))
+
+(func inline (stream-turn! [s (@ stream)]) -> i32
+  (stream-turn (stream.turn s) s))
+
+;; What failed, in words; "" while nothing has.
+(func (stream-why [s (@ stream)]) -> (@ str)
+  (some-or (stream.why s) ""))
+
+;;; What its kind does.
+
+;; What goes down: where it begins, how much there is, and that n of it
+;; went.
+(func inline (stream-going [s (@ stream)]) -> (@ u8)
+  (queue-start (stream.goes s)))
+
+(func inline (stream-going-count [s (@ stream)]) -> i32
+  (queue-count (stream.goes s)))
+
+(func inline (stream-gone! [s (@ stream)] [n i32])
+  (queue-take! (stream.goes s) n))
+
+;; Bytes that came, for the layer above.
+(func inline (stream-give! [s (@ stream)] [from (@ u8)] [n i32])
+  (queue-add! (stream.came s) from n))
+
+(func (stream-opened! [s (@ stream)])
+  (when (= (stream.state s) stream-opening)
+    (set! (stream.state s) stream-open)))
+
+;; Nothing more comes up: what came is still there to take.
+(func (stream-end! [s (@ stream)])
+  (when (< (stream.state s) stream-ended)
+    (set! (stream.state s) stream-ended)))
+
+;; It failed, and says why: the first failure is kept, in words of its
+;; own memory.
+(func (stream-fail! [s (@ stream)] [why (@ str)])
+  (unless (= (stream.state s) stream-failed)
+    (set! (stream.state s) stream-failed)
+    (set! (stream.why s) (str-make (stream.who s) (str-span why)))))
+
+;;; ---------------------------------------------------------------- turning
+
+(var watched (@? (vec (@ stream))) none)
+
+;; Has net-turn! turn a stream, until it is freed or unwatched.
+(func (stream-watch! [s (@ stream)])
+  (unless watched
+    (set! watched (vec-of none (@ stream))))
+  (vec-add! (sure watched) s))
+
+(func (stream-unwatch! [s (@ stream)])
+  (when-some (w watched)
+    (let ([n (vec-count w)])
+      (for (i 0 n)
+        (when (= (vec-ref w i) s)
+          (set! (vec-ref w i) (vec-ref w (- n 1)))
+          (vec-shorten! w (- n 1))
+          (return))))))
+
+;; Turns every stream that is watched, and returns whether anything
+;; moved.
+(func (net-turn!) -> i32
+  (let ([moved 0])
+    (when-some (w watched)
+      (for (i 0 (vec-count w))
+        (set! moved (bit-or moved (stream-turn! (vec-ref w i))))))
+    moved))
+
+;; Turns them, and if nothing moved, sleeps in the host until there is
+;; news or `ms` have gone, and turns them again: for a program, which
+;; has no frames. Returns whether anything moved.
+(func (net-wait-turn! [ms i32]) -> i32
+  (if (net-turn!)
+      1
+      (begin (drop (net-wait ms))
+             (net-turn!))))

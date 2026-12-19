@@ -1,0 +1,168 @@
+;;; tests/urls.schwa — URLs read (ggg/net/url.schwa): their parts, what
+;;; is refused and why, and references read against a URL, by the
+;;; examples of RFC 3986 5.4 (a fragment dropped, and "//g" with its
+;;; path "/"); and addresses read and written (ggg/net/tcp.schwa), as
+;;; RFC 5952 writes them. ./build test runs it.
+
+(module (tests urls)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg net tcp)
+          (ggg net url)))
+
+;; Whether a string reads as a URL whose whole is `text`, and gives it
+;; back.
+(func (reads? [s (@ str)] [text (@ str)]) -> i32
+  (let ([u (url-read none s)]
+        [right (and (not (url.why u)) (str=? (url.text u) text))])
+    (url-free! u)
+    right))
+
+;; Whether a string is refused, for the reason given.
+(func (refused? [s (@ str)] [why (@ str)]) -> i32
+  (let ([u (url-read none s)]
+        [right (str=? (some-or (url.why u) "") why)])
+    (url-free! u)
+    right))
+
+(var base (@? url) none)
+
+;; Whether a reference read against RFC 3986's base is `text`.
+(func (against? [s (@ str)] [text (@ str)]) -> i32
+  (unless base
+    (set! base (url-read none "http://a/b/c/d;p?q")))
+  (let ([u (url-against none (sure base) s)]
+        [right (and (not (url.why u)) (str=? (url.text u) text))])
+    (url-free! u)
+    right))
+
+(test parts
+  (let ([u (url-read none "HTTPS://Example.ORG:8443/a b/%7e?x=1 2#top")])
+    (check (not (url.why u)))
+    (check (url.secure u))
+    (check (str=? (url.host u) "example.org"))
+    (check (= (url.port u) 8443))
+    (check (str=? (url.target u) "/a%20b/%7e?x=1%202"))
+    (check (str=? (url.text u) "https://example.org:8443/a%20b/%7e?x=1%202"))
+    (url-free! u))
+  (let ([u (url-read none "http://[2001:DB8::1]/")])
+    (check (not (url.why u)))
+    (check (not (url.secure u)))
+    (check (str=? (url.host u) "2001:db8::1"))
+    (check (= (url.port u) 80))
+    (check (str=? (url.text u) "http://[2001:db8::1]/"))
+    (url-free! u))
+  (check (reads? "http://example.org" "http://example.org/"))
+  (check (reads? "http://example.org:80/" "http://example.org/"))
+  (check (reads? "https://example.org:443?q" "https://example.org/?q"))
+  (check (reads? "http://example.org:/x" "http://example.org/x"))
+  (check (reads? "http://127.0.0.1:8080/a/./b/../c"
+                 "http://127.0.0.1:8080/a/c"))
+  (check (reads? "http://x/été" "http://x/%C3%A9t%C3%A9"))
+  (check (reads? "http://x/{a}?{b}\"" "http://x/%7Ba%7D?{b}%22"))
+  (check (reads? "http://x/a?b#c?d" "http://x/a?b")))
+
+(test refused
+  (check (refused? "example.org" "a URL begins with http:// or https://"))
+  (check (refused? "ftp://example.org/"
+                   "only http and https URLs are downloaded"))
+  (check (refused? "http:example.org"
+                   "a URL of http or https has a host, after //"))
+  (check (refused? "http://user:pass@example.org/"
+                   "a user and a password in a URL are not sent"))
+  (check (refused? "http://é.org/"
+                   "a name in other letters than ASCII's is to be given \
+in its xn-- form"))
+  (check (refused? "http:///a" "a URL's host is empty"))
+  (check (refused? "http://a b/" "a URL's host has a byte that no name has"))
+  (check (refused? "http://[::1/" "a [ in a URL's host is never closed"))
+  (check (refused? "http://[1.2.3.4]/"
+                   "a URL's host in [ ] is no IPv6 address"))
+  (check (refused? "http://[::1]x/"
+                   "a URL's host in [ ] is followed by what is no port"))
+  (check (refused? "http://a:8x/" "a URL's port is no number"))
+  (check (refused? "http://a:65536/" "a URL's port is above 65535"))
+  (check (refused? "http://a:0/" "a URL's port is 0")))
+
+(test against-normal
+  (check (against? "g" "http://a/b/c/g"))
+  (check (against? "./g" "http://a/b/c/g"))
+  (check (against? "g/" "http://a/b/c/g/"))
+  (check (against? "/g" "http://a/g"))
+  (check (against? "//g" "http://g/"))
+  (check (against? "?y" "http://a/b/c/d;p?y"))
+  (check (against? "g?y" "http://a/b/c/g?y"))
+  (check (against? "#s" "http://a/b/c/d;p?q"))
+  (check (against? "g#s" "http://a/b/c/g"))
+  (check (against? "g?y#s" "http://a/b/c/g?y"))
+  (check (against? ";x" "http://a/b/c/;x"))
+  (check (against? "g;x" "http://a/b/c/g;x"))
+  (check (against? "g;x?y#s" "http://a/b/c/g;x?y"))
+  (check (against? "" "http://a/b/c/d;p?q"))
+  (check (against? "." "http://a/b/c/"))
+  (check (against? "./" "http://a/b/c/"))
+  (check (against? ".." "http://a/b/"))
+  (check (against? "../" "http://a/b/"))
+  (check (against? "../g" "http://a/b/g"))
+  (check (against? "../.." "http://a/"))
+  (check (against? "../../" "http://a/"))
+  (check (against? "../../g" "http://a/g"))
+  (check (against? "https://other/x" "https://other/x")))
+
+(test against-abnormal
+  (check (against? "../../../g" "http://a/g"))
+  (check (against? "../../../../g" "http://a/g"))
+  (check (against? "/./g" "http://a/g"))
+  (check (against? "/../g" "http://a/g"))
+  (check (against? "g." "http://a/b/c/g."))
+  (check (against? ".g" "http://a/b/c/.g"))
+  (check (against? "g.." "http://a/b/c/g.."))
+  (check (against? "..g" "http://a/b/c/..g"))
+  (check (against? "./../g" "http://a/b/g"))
+  (check (against? "./g/." "http://a/b/c/g/"))
+  (check (against? "g/./h" "http://a/b/c/g/h"))
+  (check (against? "g/../h" "http://a/b/c/h"))
+  (check (against? "g;x=1/./y" "http://a/b/c/g;x=1/y"))
+  (check (against? "g;x=1/../y" "http://a/b/c/y"))
+  (check (against? "g?y/./x" "http://a/b/c/g?y/./x"))
+  (check (against? "g?y/../x" "http://a/b/c/g?y/../x"))
+  (check (against? "g#s/./x" "http://a/b/c/g"))
+  (check (against? "g#s/../x" "http://a/b/c/g")))
+
+;;; ---------------------------------------------------------------- addresses
+
+;; Reads a string as an address, and writes it again: whether that is
+;; `written`, or "" where it is to be refused.
+(func (address-as? [s (@ str)] [written (@ str)]) -> i32
+  (let ([at ((@ u8) (mem-alloc none 16))]
+        [t (text-of none)])
+    (when (address-read! at s)
+      (address-text! t at))
+    (let ([right (str-is? written (text-start t) (text-size t))])
+      (text-free! t)
+      (mem-free none (i32 at) 16)
+      right)))
+
+(test addresses
+  (check (address-as? "127.0.0.1" "127.0.0.1"))
+  (check (address-as? "0.0.0.0" "0.0.0.0"))
+  (check (address-as? "255.255.255.255" "255.255.255.255"))
+  (check (address-as? "::1" "::1"))
+  (check (address-as? "::" "::"))
+  (check (address-as? "2001:db8::1" "2001:db8::1"))
+  (check (address-as? "2001:0DB8:0000:0000:0000:0000:0000:0001"
+                      "2001:db8::1"))
+  ;; the first of two runs as long, and no :: for one group of 0
+  (check (address-as? "2001:db8:0:0:1:0:0:1" "2001:db8::1:0:0:1"))
+  (check (address-as? "2001:db8:0:1:1:1:1:1" "2001:db8:0:1:1:1:1:1"))
+  (check (address-as? "fe80::" "fe80::"))
+  (check (address-as? "::ffff:192.0.2.1" "192.0.2.1"))
+  (check (address-as? "1:2:3:4:5:6:7:8" "1:2:3:4:5:6:7:8"))
+  (check (address-as? "::1.2.3.4" "::102:304"))
+  (check (address-as? "256.1.1.1" ""))
+  (check (address-as? "1.2.3" ""))
+  (check (address-as? "1.2.3.4.5" ""))
+  (check (address-as? "1::2::3" ""))
+  (check (address-as? ":1:2:3:4:5:6:7" ""))
+  (check (address-as? "1:2:3:4:5:6:7:8:9" ""))
+  (check (address-as? "12345::" ""))
+  (check (address-as? "example.org" ""))
+  (check (address-as? "1:2:3:4:5:6:7:8::" "")))

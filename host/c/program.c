@@ -3,19 +3,36 @@
  * wasm2c, as the module "program"), and that C is compiled with this
  * file into one binary. ./build schwac-native makes the compiler so.
  *
- * It provides what host/node/node.mjs does of the groups "host", "args" and
- * "file" of ggg/host.schwa: a log, the arguments, a file's size, reading
- * and writing one, and the list of a folder (folder.h). The program's
- * "main" is called once, and what it returns is the status. A trap is
- * a failure, said with status 70, as tools/run.mjs has it. */
+ * It provides what host/node/node.mjs does of the groups "host", "args",
+ * "file" and "net" of ggg/host.schwa: a log, the time, random bytes, the
+ * arguments, a file's size, reading and writing one, the list of a
+ * folder (folder.h), and connections and names looked up (net.h), whose
+ * wait truly sleeps. The program's "main" is called once, and what it
+ * returns is the status. A trap is a failure, said with status 70, as
+ * tools/run.mjs has it.
+ *
+ * wasm2c gives its function that makes an instance a parameter for each
+ * group that the module imports from: the build says how many, as
+ * INSTANTIATE in instantiate.h. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "folder.h"
+#include "net.h"
 #include "program.h"
+#include "instantiate.h"
+#include "wasm-rt-exceptions.h"
 #include "wasm-rt-impl.h"
+
+/* the groups, of which a program imports from some: the functions of
+ * all of them are here all the same */
+struct w2c_host;
+struct w2c_args;
+struct w2c_file;
+struct w2c_net;
 
 static w2c_program program;
 static int given_count;
@@ -63,6 +80,62 @@ void w2c_host_log(struct w2c_host* host, u32 s) {
 u32 w2c_host_attention(struct w2c_host* host, u32 raised) {
   (void)host;
   return raised & 1;
+}
+
+/* The time, in milliseconds since 1970, as JavaScript's Date has it. */
+f64 w2c_host_now(struct w2c_host* host) {
+  struct timespec now;
+  (void)host;
+  clock_gettime(CLOCK_REALTIME, &now);
+  return (f64)now.tv_sec * 1e3 + (f64)now.tv_nsec / 1e6;
+}
+
+/* Writes `bytes` random bytes at `at`, of the system's: how many. */
+u32 w2c_host_random(struct w2c_host* host, u32 at, u32 bytes) {
+  (void)host;
+  return (u32)net_random(address(at, bytes), bytes);
+}
+
+/* "net": connections and names looked up (net.h) */
+
+u32 w2c_net_lookup(struct w2c_net* net, u32 name) {
+  char* text = string_at(name);
+  u32 h = (u32)net_lookup(text);
+  (void)net;
+  free(text);
+  return h;
+}
+
+u32 w2c_net_open(struct w2c_net* net, u32 kind, u32 at, u32 port) {
+  (void)net;
+  return (u32)net_open((int32_t)kind, address(at, 16), (int32_t)port);
+}
+
+u32 w2c_net_send(struct w2c_net* net, u32 h, u32 at, u32 bytes) {
+  (void)net;
+  return (u32)net_send((int32_t)h, address(at, bytes), bytes);
+}
+
+u32 w2c_net_receive(struct w2c_net* net, u32 h, u32 at, u32 room) {
+  (void)net;
+  return (u32)net_receive((int32_t)h, address(at, room), room);
+}
+
+void w2c_net_close(struct w2c_net* net, u32 h) {
+  (void)net;
+  net_close((int32_t)h);
+}
+
+u32 w2c_net_wait(struct w2c_net* net, u32 ms) {
+  (void)net;
+  return (u32)net_wait((int32_t)ms);
+}
+
+/* a browser's own: a program has connections, and none of this */
+u32 w2c_net_fetch(struct w2c_net* net, u32 url) {
+  (void)net;
+  (void)url;
+  return 0;
 }
 
 /* "args": the arguments that the program was run with */
@@ -149,6 +222,6 @@ int main(int argc, char** argv) {
     fprintf(stderr, "%s: %s\n", argv[0], wasm_rt_strerror(trap));
     return 70;
   }
-  wasm2c_program_instantiate(&program, NULL, NULL, NULL);
+  INSTANTIATE(&program);
   return (int)w2c_program_main(&program);
 }

@@ -443,6 +443,18 @@ disables the page. It is a test to make by hand, as Beeps is: a check
 at a time, in the band at the foot, says what to do and what should
 then be seen.
 
+`?app=fetch` downloads a URL as `ggg/net/download.schwa` has it, and
+shows all that is seen on the way: each step and its time, the status,
+the fields, the body as it comes, and over https, TLS 1.3 or 1.2 as
+schwa does it (`ggg/net/tls.schwa`), with the chain of certificates
+up to a root of the system's store. In a browser the browser's own
+fetch does it, which shows no chain. 1 to 8 download from the tree's
+own servers, which need no internet: `node tools/serve-tls.mjs` runs
+them, on this machine, with certificates of their own that Fetch
+trusts besides the system's (a chain of three, one for another name,
+one that ran out, a body in chunks, redirects, 10 MB, plain http, TLS
+1.2). Any URL may be typed in the field. It is a test to make by hand, as Widgets is. See NETWORK.md.
+
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
@@ -676,11 +688,25 @@ leave room between them.
   bring it to a screen as an eye sees it; made on the CPU, and read by
   a shader through the same layout. `sound` (`ggg/sound.schwa`): what
   a module is heard by, voices that its own functions work out, and
-  the shapes that those are made of.
+  the shapes that those are made of. `ggg/crypto/`: SHA-256, SHA-384
+  and SHA-512, HMAC and HKDF, ChaCha20-Poly1305, AES-GCM, X25519, the
+  big numbers of RSA, and the curves P-256 and P-384 for ECDSA and
+  ECDH: what TLS needs, and kept to constant time where a secret is.
+  `ggg/net/` `stream`, `tcp` and `url` (NETWORK.md): streams of bytes
+  that layers go one over another as, a connection over the host's
+  network, and URLs read.
+- **33**: `der` and `x509` (`ggg/net/`): DER read, certificates
+  read, and a chain checked to the system's store for a host's name.
+- **35**: `tls` (`ggg/net/tls.schwa`): a client of TLS 1.3, and of 1.2
+  where a server has no 1.3, a stream over a stream.
 - **40**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
   that draws them, which is functions of the same file. `arcade`
   (`ggg/arcade.schwa`): an instrument that is told what to sound like
-  by numbers.
+  by numbers. `http` (`ggg/net/http.schwa`): HTTP/1.1's GET and HEAD
+  over any stream, bodies with a length, in chunks or to the end.
+- **45**: `download` (`ggg/net/download.schwa`): a URL downloaded,
+  over http or https, its redirects followed; in a browser, by the
+  browser's fetch behind the same functions.
 - **50**: `shell` (`ggg/shell.schwa`): the functions the module exports,
   the frame, and the hooks that an app gives their bodies: to draw,
   and for the pointer, the wheel, a key with what was held as it went
@@ -698,9 +724,10 @@ leave room between them.
 - **none**: the top files of modules: apps, games and tests.
 
 Below them all is the host, `host/js/ggg.js`. It gives the module a log,
-the time, threads, the GPU and fonts, a device to be heard by, and a
-way to leave for another app; and it calls the module's `resize`,
-`init`, `frame`, `pointer` and `key`. The rule is about names, and a
+the time, threads, the GPU and fonts, a device to be heard by,
+connections and names looked up, and a way to leave for another app;
+and it calls the module's `resize`, `init`, `frame`, `pointer` and
+`key`. The rule is about names, and a
 layer still calls up, through a hook: the shell declares `app-draw`,
 with `hook`, an app gives it its body, with `impl`, and the call
 between them is a direct one.

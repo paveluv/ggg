@@ -34,6 +34,7 @@
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
 import { files as filesOf } from './ggg-file.js';
+import { Net, netGroups } from './ggg-net.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
 
 const RECORD_BYTES = 32;
@@ -201,6 +202,7 @@ export async function boot(place, from, options = {}) {
     }).observe({ type: 'event', durationThreshold: 16 });
   }
 
+  const ends = [];              // what is to be done as the app is left
   const state = {
     exports: null,              // the module's, if it runs here
     frames: 0, records: 0,
@@ -215,8 +217,12 @@ export async function boot(place, from, options = {}) {
       return latencies.map(([sum, count]) => (count ? sum / count : -1));
     },
     // Leaves the app, for another or for nothing: no more of it is
-    // called. Its threads and its sound are the place's to end.
-    end() { state.stopped ??= 'it was left'; },
+    // called, and its connections are ended. Its threads and its sound
+    // are the place's to end.
+    end() {
+      state.stopped ??= 'it was left';
+      for (const ending of ends) ending();
+    },
     // Returns the next frame as { width, height, data }, data being its
     // pixels as RGBA bytes, row after row: what the GPU drew, for a test
     // or a picture.
@@ -1503,6 +1509,10 @@ export async function boot(place, from, options = {}) {
       });
     };
     let its = null;             // the module's exports, once it is made
+    // its connections, which end with it (state.end)
+    const handles = new Net();
+    const network = netGroups(handles, () => memory, string);
+    ends.push(() => handles.closeAll());
     const groups = {
       ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
@@ -1569,12 +1579,14 @@ export async function boot(place, from, options = {}) {
       font: { load: glyphs.load, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
       file: filesOf(files, string, () => memory),
+      net: network.net,
       sound: {
         // a copy: the bytes are the module's to write over
         send: (at, n) => sound?.say(
           new Uint8Array(memory.buffer, at, n).slice()),
       },
     };
+    groups.host.random = network.random;
     groups.host.pointer = (how) => place.cursor(how);
     groups.host.latency = latency;
     // the place goes to another app, as it is otherwise

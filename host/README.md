@@ -1060,3 +1060,19 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   that plays recordings has `ggg/clip.schwa` fill both, which is
   nothing to a host.
 - `ggg/thread.schwa`: an instance for each thread, on one memory.
+- The network, `ggg/host.schwa`'s group "net", and `host` `random`
+  (NETWORK.md): a name looked up, a connection begun, bytes handed on
+  and taken as the system has them, a connection ended, a sleep until
+  there is news, and random bytes from the system's source of secrets.
+  Nothing more: which address to try and for how long, TLS, HTTP,
+  redirects and what a certificate is worth are all the module's
+  (`ggg/net/`, `ggg/crypto/`), so a protocol more needs nothing here.
+  No call waits but `net-wait`, and that one only where there is no
+  screen: a frame is never held up by the network. `js/ggg-net.js`
+  does it for a host in JavaScript, by node:net and node:dns; Node's
+  host of a program runs that in a worker (`node/node-net.mjs`), as its
+  module never lets Node's loop turn; `c/net.h` does it for both hosts
+  in C, by sockets that never block and getaddrinfo in a thread. A
+  browser has no connections to give: it has `net-fetch`, a URL asked
+  of the browser's own fetch, whose answer the module reads as HTTP/1.1
+  would have it, so `ggg/net/download.schwa` is the same above it.

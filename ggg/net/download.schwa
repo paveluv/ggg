@@ -1,0 +1,271 @@
+;;; ggg/net/download.schwa — a URL to bytes (NETWORK.md, What an app can
+;;; do): it chooses the streams for the URL, follows redirects, keeps
+;;; what is seen and when each step began, and says a failure in words.
+;;;
+;;;   (download-start who "http://example.org/")   an (@ download), which
+;;;                         net-turn! moves, as an app calls it once a
+;;;                         frame; a program calls (download-wait! d)
+;;;   (download.step d)     download-looking-up, -connecting, -securing,
+;;;                         -asking, -reading, then download-done or
+;;;                         download-failed
+;;;   (download-began d step)   when a step began, as host-now says, or 0
+;;;   (download.got d)      the body's bytes that have come
+;;;   (download.size d)     how many it has, or -1 where it is not said
+;;;   (download.status d)   200, once the response's head has come
+;;;   (download-http d)     the response (ggg/net/http): its fields
+;;;   (download-body d)     the body: a text, an (@ (vec u8))
+;;;   (download-why d)      what failed, in words
+;;;   (download-route-count d), (download-route d i)   the URLs it went
+;;;                         through: the one given, then each redirect's
+;;;   (download.secured-by d)   download-plain, download-by-schwa (TLS
+;;;                         here), download-by-browser
+;;;   (download.tls d)      the TLS stream, where it is TLS here: its
+;;;                         cipher and chain (ggg/net/tls)
+;;;   (download-free! d)
+;;;
+;;; A download is done whatever its status is, 404 too: its body is what
+;;; the server sent with it. 301, 302, 303, 307 and 308 are followed, ten
+;;; at most, each Location read against the URL that sent it; an https
+;;; URL that sends it to an http one is not followed.
+;;;
+;;; In a browser, which has no connections of its own, the host fetches
+;;; the URL and writes the response as HTTP/1.1 would have it (net-fetch,
+;;; ggg/host.schwa): the browser follows the redirects there.
+
+(library (ggg net download)
+  (layer 45)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host)
+          (ggg net stream) (ggg net tcp) (ggg net x509) (ggg net tls)
+          (ggg net url) (ggg net http))
+  (export download download-start download-wait! download-free!
+          download-body download-why download-http download-began
+          download-route-count download-route
+          download-looking-up download-connecting download-securing
+          download-asking download-reading download-done download-failed
+          download-plain download-by-schwa download-by-browser))
+
+(consts 0 download-looking-up download-connecting download-securing
+        download-asking download-reading download-done download-failed)
+
+(consts 0 download-plain download-by-schwa download-by-browser)
+
+(layout download (sub stream)
+  [step i32]
+  [url (@ url)]                         ; where it is now
+  [route (vec (@ str))]                 ; the URLs it went through
+  [tcp (@? tcp)]                        ; the connection, if it is ours
+  [tls (@? tls)]                        ; and TLS over it, for https
+  [secured-by i32]
+  [status i32]
+  [size i64]
+  [got i64]
+  [began f64 7])                        ; when each step began, or 0
+
+;; The most redirects that are followed.
+(const redirects-most 10)
+
+;; Starts downloading a URL.
+(func (download-start [who (@? arena)] [text (@ str)]) -> (@ download)
+  (let ([d ((@ download) (mem-alloc who (size-of download)))])
+    (stream-init! d who (size-of download)
+                  (function stream-turn download-turn)
+                  (function stream-ending download-ending) none)
+    (vec-begin! (download.route d) who)
+    (set! (download.tcp d) none)
+    (set! (download.tls d) none)
+    (set! (download.secured-by d) download-plain)
+    (set! (download.status d) 0)
+    (set! (download.size d) (i64 -1))
+    (set! (download.got d) (i64 0))
+    (memory.fill (download.began d) 0 (* 7 8))
+    (set! (download.step d) -1)
+    (asked! d (url-read who text))
+    (unless (= (download.step d) download-failed)
+      (stepped! d (asking-step d)))
+    (stream-watch! d)
+    d))
+
+(func (download-ending [s (@ stream)])
+  (let ([d ((@ download) (i32 s))]
+        [route (download.route d)])
+    (url-free! (download.url d))
+    (for (i 0 (vec-count route))
+      (let ([s (vec-ref route i)])
+        (mem-free (stream.who d) (i32 s) (str-room (str-len s)))))
+    (vec-drop! route)))
+
+(func (download-free! [d (@ download)])
+  (stream-free! d))
+
+;; Turns it until it is done or has failed, the host sleeping while
+;; nothing comes: for a program.
+(func (download-wait! [d (@ download)])
+  (while (< (download.step d) download-done)
+    (drop (net-wait-turn! 1000))))
+
+;; Everything that has come of the body, unless the app took some
+;; (stream-take!).
+(func (download-body [d (@ download)]) -> (@ (vec u8))
+  (queue.bytes (stream.came d)))
+
+(func (download-why [d (@ download)]) -> (@ str)
+  (stream-why d))
+
+;; The response, once it is asked for.
+(func (download-http [d (@ download)]) -> (@? http)
+  ((@? http) (i32 (stream.below d))))
+
+(func (download-began [d (@ download)] [step i32]) -> f64
+  (^ (+ (download.began d) step)))
+
+(func inline (download-route-count [d (@ download)]) -> i32
+  (vec-count (download.route d)))
+
+(func (download-route [d (@ download)] [i i32]) -> (@ str)
+  (vec-ref (download.route d) i))
+
+;;; ---------------------------------------------------------------- asking
+
+;; Asks for a URL, which is the download's from now on: opens the streams
+;; it is asked on, under the download.
+(func (asked! [d (@ download)] [u (@ url)])
+  (let ([who (stream.who d)])
+    (set! (download.url d) u)
+    (when-some (why (url.why u))
+      (failed! d why)
+      (return))
+    (vec-add! (download.route d) (str-make who (str-span (url.text u))))
+    (let ([handle (net-fetch (url.text u))])
+      (cond
+        [(> handle 0)
+         ;; a browser's
+         (let ([f ((@ fetched) (mem-alloc who (size-of fetched)))])
+           (stream-init! f who (size-of fetched)
+                         (function stream-turn fetched-turn)
+                         (function stream-ending fetched-ending) none)
+           (set! (fetched.handle f) handle)
+           (set! (download.secured-by d)
+                 (if (url.secure u) download-by-browser download-plain))
+           (set! (stream.below d) (http-over who f http-get)))]
+        [(url.secure u)
+         (let ([t (tcp-open who (url.host u) (url.port u))]
+               [s (tls-open who t (url.host u) "http/1.1" (x509-store))])
+           (set! (download.tcp d) t)
+           (set! (download.tls d) s)
+           (set! (download.secured-by d) download-by-schwa)
+           (set! (stream.below d) (http-ask who s http-get u)))]
+        [else
+         (let ([t (tcp-open who (url.host u) (url.port u))])
+           (set! (download.tcp d) t)
+           (set! (stream.below d) (http-ask who t http-get u)))]))))
+
+(func (failed! [d (@ download)] [why (@ str)])
+  (stream-fail! d why)
+  (stepped! d download-failed))
+
+;; Goes on to a step, and says when it began.
+(func (stepped! [d (@ download)] [step i32])
+  (unless (= step (download.step d))
+    (set! (download.step d) step)
+    (set! (^ (+ (download.began d) step)) (host-now))))
+
+;;; ---------------------------------------------------------------- turning
+
+(func (download-turn [s (@ stream)]) -> i32
+  (let ([d ((@ download) (i32 s))])
+    (when (>= (stream.state d) stream-ended) (return 0))
+    (when-some (h (download-http d))
+      (let ([moved (stream-turn! h)])
+        (case (stream.state h)
+          [(stream-failed) (failed! d (stream-why h))]
+          [(stream-opening) (stepped! d (asking-step d))]
+          [else
+           (when (< (download.step d) download-reading)
+             (set! (download.status d) (http.status h))
+             (set! (download.size d) (http.length h))
+             (when (redirect! d h) (return 1))
+             (stream-opened! d)
+             (stepped! d download-reading))
+           ;; the body, as it comes
+           (let ([n (stream-came-count h)])
+             (when n
+               (stream-give! d (stream-came h) n)
+               (stream-take! h n)
+               (inc! (download.got d) (i64 n))
+               (set! moved 1)))
+           (when (= (stream.state h) stream-ended)
+             (stream-end! d)
+             (stepped! d download-done))])
+        (return moved)))
+    0))
+
+;; Which step it is at while the response's head has not come.
+(func (asking-step [d (@ download)]) -> i32
+  (if-some (t (download.tcp d))
+    (then (cond [(tcp.lookup t) download-looking-up]
+                [(= (stream.state t) stream-opening) download-connecting]
+                [(securing? d) download-securing]
+                [else download-asking]))
+    (else download-asking)))
+
+;; Whether TLS's handshake is going on.
+(func (securing? [d (@ download)]) -> i32
+  (if-some (s (download.tls d))
+    (= (stream.state s) stream-opening)
+    0))
+
+;; Follows a redirect, where the response is one: returns whether it is.
+(func (redirect! [d (@ download)] [h (@ http)]) -> i32
+  (let ([status (http.status h)]
+        [i (http-field h "location")])
+    (unless (and (one-of status 301 302 303 307 308) (>= i 0))
+      (return 0))
+    (when (> (download-route-count d) redirects-most)
+      (failed! d "more than 10 redirects")
+      (return 1))
+    (let ([who (stream.who d)]
+          [(at n) (http-field-value h i)]
+          [location (str-make none at n)]
+          [u (url-against who (download.url d) location)]
+          [was (download.url d)])
+      (mem-free none (i32 location) (str-room n))
+      (when (and (url.secure was) (not (url.why u)) (not (url.secure u)))
+        (url-free! u)
+        (failed! d "an https page sent it to http, which is not followed")
+        (return 1))
+      ;; the streams of the last are given back, and new ones opened
+      (stream-free! h)
+      (set! (stream.below d) none)
+      (set! (download.tcp d) none)
+      (set! (download.tls d) none)
+      (set! (download.status d) 0)
+      (set! (download.size d) (i64 -1))
+      (url-free! was)
+      (asked! d u)
+      (unless (= (download.step d) download-failed)
+        (stepped! d (asking-step d)))
+      1)))
+
+;;; ---------------------------------------------------------------- a browser's
+
+;; The response to a URL that a browser fetched, as the host writes it:
+;; a handle whose bytes come and end as a connection's would.
+(layout fetched (sub stream)
+  [handle i32])
+
+(func (fetched-turn [s (@ stream)]) -> i32
+  (let ([f ((@ fetched) (i32 s))]
+        [moved 0])
+    (when (>= (stream.state s) stream-ended) (return 0))
+    (forever
+      (let ([n (net-receive (fetched.handle f)
+                            (queue-room! (stream.came s) 16384) 16384)])
+        (cond
+          [(> n 0) (queue-added! (stream.came s) n) (set! moved 1)]
+          [(= n 0) (return moved)]
+          [(= n -1) (stream-end! s) (return 1)]
+          [else (stream-fail! s "the browser could not fetch it")
+                (return 1)])))))
+
+(func (fetched-ending [s (@ stream)])
+  (net-close (fetched.handle ((@ fetched) (i32 s)))))

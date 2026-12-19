@@ -1,0 +1,821 @@
+;;; ggg/net/x509.schwa — certificates (RFC 5280): read, a chain built
+;;; from a server's up to one the system trusts and each link checked,
+;;; the server's name matched (RFC 9525); and the system's store.
+;;;
+;;;   (cert-read! c at n)           the certificate of n bytes at `at`
+;;;                                 read into the record c, which keeps
+;;;                                 places in those bytes: whether it is
+;;;                                 one that is read here
+;;;   (x509-check given store host now path why)   whether the
+;;;                                 certificates the server gave, its
+;;;                                 own first, make a chain to one of
+;;;                                 the store's for `host`, now: the
+;;;                                 chain's certificates added to path,
+;;;                                 or why not written to the text why
+;;;   (cert-key-signed? c by hash sig sn digest)   whether c's key
+;;;                                 signed the digest, by sig-rsa,
+;;;                                 sig-pss or sig-ecdsa and the hash
+;;;   (x509-store)                  the system's store, read once
+;;;   (store-add! s at n)           the certificates of PEM or DER at
+;;;                                 `at` trusted too: how many
+;;;   (name-part at n which)        a Name's common name (name-common)
+;;;                                 or organization (name-organization)
+;;;   (name-text! t tag at n)       a name of (cert.names c) written: a
+;;;                                 dNSName, tag #x82, or an address
+;;;
+;;; A certificate is read strictly and is the one record a chain is
+;;; made of; a trusted one is its name and its key, whatever its dates
+;;; and its extensions say (RFC 5280 6.1).
+
+(library (ggg net x509)
+  (layer 33)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg file)
+          (ggg crypto hash) (ggg crypto rsa) (ggg crypto ec)
+          (ggg net tcp) (ggg net der))
+  (export cert cert-read! cert-for? cert-key-signed? x509-check
+          store x509-store store-new store-add! store-free!
+          name-part name-common name-organization name-text!
+          sig-rsa sig-pss sig-ecdsa key-rsa key-p256 key-p384
+          usage-sign usage-vouch))
+
+(consts 1 sig-rsa sig-pss sig-ecdsa)
+(consts 1 key-rsa key-p256 key-p384 key-other)
+
+(const usage-sign 1)                    ; keyUsage's digitalSignature
+(const usage-vouch 32)                  ; its keyCertSign
+(const chain-most 10)                   ; certificates above the server's
+(const tries-most 30)                   ; signatures checked for a chain
+
+(layout cert
+  [der (@ u8)] [size i32]               ; the whole of it
+  [tbs (@ u8)] [tbs-size i32]           ; what is signed
+  [version i32]
+  [signed-by i32]                       ; sig-rsa, sig-pss, sig-ecdsa or 0
+  [signed-hash i32]                     ; the hash's kind
+  [signature (@ u8)] [signature-size i32]
+  [issuer (@ u8)] [issuer-size i32]     ; a Name, its tag and all
+  [subject (@ u8)] [subject-size i32]
+  [from i64] [until i64]                ; seconds from 1970
+  [key-kind i32] [key-bits i32]
+  [key (@ u8)] [key-size i32]           ; RSA's n; a curve's point
+  [e (@ u8)] [e-size i32]               ; RSA's e
+  [authority i32]                       ; basicConstraints' cA
+  [path-most i32]                       ; its pathLenConstraint, or -1
+  [usage i32]                           ; keyUsage's bits, or -1
+  [for-server i32]                      ; extKeyUsage allows a server
+  [names (@ u8)] [names-size i32]       ; subjectAltName's GeneralNames
+  [limits (@ u8)] [limits-size i32]     ; nameConstraints, or size 0
+  [unknown i32])                        ; a critical extension not known
+
+;;; ---------------------------------------------------------------- OIDs
+;;; Most OIDs here are one byte after a prefix that many share.
+
+(data pkcs1-oid u8 #x2a #x86 #x48 #x86 #xf7 #x0d #x01 #x01) ; .113549.1.1
+(data ecdsa-oid u8 #x2a #x86 #x48 #xce #x3d #x04 #x03)       ; 1.2.840.10045.4.3
+(data ec-key-oid u8 #x2a #x86 #x48 #xce #x3d #x02)           ; .10045.2
+(data p256-oid u8 #x2a #x86 #x48 #xce #x3d #x03 #x01)        ; .10045.3.1
+(data certicom-oid u8 #x2b #x81 #x04 #x00)                   ; 1.3.132.0
+(data hash-oid u8 #x60 #x86 #x48 #x01 #x65 #x03 #x04 #x02)   ; NIST's
+(data ce-oid u8 #x55 #x1d)                                   ; 2.5.29
+(data eku-oid u8 #x55 #x1d #x25)                             ; 2.5.29.37
+(data kp-oid u8 #x2b #x06 #x01 #x05 #x05 #x07 #x03)          ; id-kp
+(data at-oid u8 #x55 #x04)                                   ; 2.5.4
+
+;; The OID's last byte, where it is the prefix and one byte more; or -1.
+(func (oid-past [body (@ u8)] [end (@ u8)] [prefix (@ u8)] [n i32]) -> i32
+  (if (and (= (- end body) (+ n 1)) (der-same? body n prefix n))
+      (^ (+ body n))
+      -1))
+
+;; (oid-after body end prefix), the prefix a data of its own bytes.
+(macro (oid-after body end prefix)
+  (oid-past body end prefix (size-of prefix)))
+
+;; The kind of a hash's AlgorithmIdentifier, its parameters NULL or
+;; none; or -1.
+(func (hash-kind [at (@ u8)] [end (@ u8)]) -> i32
+  (let ([(tag body body-end) (der-next at end)]
+        [(oid o o-end) (der-next body body-end)]
+        [last (if (= oid der-oid) (oid-after o o-end hash-oid) -1)])
+    (when (or (!= tag der-sequence) (!= body-end end) (< last 1) (> last 3)
+              (not (or (= o-end body-end)
+                       (= (- body-end o-end) 2)))) ; NULL
+      (return -1))
+    (- last 1)))
+
+;; RSASSA-PSS-params: the hash, MGF1 of it, and a salt of its length;
+;; or -1.
+(func (pss-kind [at (@ u8)] [end (@ u8)]) -> i32
+  (let ([(tag body body-end) (der-next at end)]
+        [kind -1] [mgf -1] [salt -1])
+    (when (!= tag der-sequence)
+      (return -1))
+    (while (< body body-end)
+      (let ([(field f f-end) (der-next body body-end)])
+        (case field
+          [(#xa0) (set! kind (hash-kind f f-end))]
+          [(#xa1)
+           ;; SEQUENCE { id-mgf1, the hash's AlgorithmIdentifier }
+           (let ([(t m m-end) (der-next f f-end)]
+                 [(o oid oid-end) (der-next m m-end)])
+             (when (and (= t der-sequence) (= o der-oid)
+                        (= (oid-after oid oid-end pkcs1-oid) 8))
+               (set! mgf (hash-kind oid-end m-end))))]
+          [(#xa2)
+           (let ([(t n n-end) (der-next f f-end)])
+             (when (and (= t der-integer) (= (- n-end n) 1))
+               (set! salt (^ n))))]
+          [else (return -1)])
+        (when (< field 0)
+          (return -1))
+        (set! body f-end)))
+    (if (and (>= kind 0) (= mgf kind) (= salt (hash-size kind))) kind -1)))
+
+;; How a certificate is signed, from its AlgorithmIdentifier's contents:
+;; sig-rsa, sig-pss or sig-ecdsa and the hash; 0 where it is none of
+;; those (as SHA-1 is).
+(func (signed-how [body (@ u8)] [end (@ u8)]) -> (i32 i32)
+  (let ([(tag o o-end) (der-next body end)]
+        [rsa (if (= tag der-oid) (oid-after o o-end pkcs1-oid) -1)]
+        [ec (if (= tag der-oid) (oid-after o o-end ecdsa-oid) -1)]
+        [bare (or (= o-end end)
+                  (and (= (- end o-end) 2) (= (^ o-end) der-null)))])
+    (cond
+      [(and (>= rsa 11) (<= rsa 13) bare) (values sig-rsa (- rsa 11))]
+      [(= rsa 10)
+       (let ([kind (pss-kind o-end end)])
+         (if (>= kind 0) (values sig-pss kind) (values 0 0)))]
+      [(and (>= ec 2) (<= ec 4) (= o-end end)) (values sig-ecdsa (- ec 2))]
+      [else (values 0 0)])))
+
+;;; ---------------------------------------------------------------- reading
+
+;; SubjectPublicKeyInfo's contents: the key.
+(func (key-read! [c (@ cert)] [body (@ u8)] [end (@ u8)]) -> i32
+  (let ([(t alg alg-end) (der-next body end)]
+        [(o oid oid-end) (der-next alg alg-end)]
+        [(b bits bits-end) (der-next alg-end end)])
+    (unless (and (= t der-sequence) (= o der-oid) (= b der-bits)
+                 (= bits-end end) (< bits bits-end) (= (^ bits) 0))
+      (return 0))
+    (inc! bits)
+    (set! (cert.key-kind c) key-other)
+    (cond
+      [(= (oid-after oid oid-end pkcs1-oid) 1)
+       ;; RSAPublicKey: SEQUENCE { n INTEGER, e INTEGER }
+       (let ([(s k k-end) (der-next bits bits-end)]
+             [(i n n-end) (der-next k k-end)]
+             [(j e e-end) (der-next n-end k-end)])
+         (unless (and (= s der-sequence) (= i der-integer) (= j der-integer)
+                      (= e-end k-end) (< n n-end) (< e e-end))
+           (return 0))
+         (while (and (< n (- n-end 1)) (= (^ n) 0))
+           (inc! n))
+         (set! (cert.key-kind c) key-rsa)
+         (set! (cert.key c) n)
+         (set! (cert.key-size c) (- n-end n))
+         (set! (cert.key-bits c)
+               (- (shl (- n-end n) 3) (- (i32.clz (^ n)) 24)))
+         (set! (cert.e c) e)
+         (set! (cert.e-size c) (- e-end e)))]
+      [(= (oid-after oid oid-end ec-key-oid) 1)
+       (let ([(p curve curve-end) (der-next oid-end alg-end)])
+         (when (= p der-oid)
+           (cond
+             [(= (oid-after curve curve-end p256-oid) 7)
+              (set! (cert.key-kind c) key-p256)
+              (set! (cert.key-bits c) 256)]
+             [(= (oid-after curve curve-end certicom-oid) 34)
+              (set! (cert.key-kind c) key-p384)
+              (set! (cert.key-bits c) 384)]
+             [else (nop)]))
+         (set! (cert.key c) bits)
+         (set! (cert.key-size c) (- bits-end bits)))]
+      [else (nop)])
+    1))
+
+;; One extension, by its OID's last byte under 2.5.29, and its value.
+(func (extension! [c (@ cert)] [which i32] [critical i32] [body (@ u8)]
+                  [end (@ u8)]) -> i32
+  (let ([(tag at at-end) (der-next body end)])
+    (when (or (< tag 0) (!= at-end end))
+      (return 0))
+    (case which
+      [(19)                             ; basicConstraints
+       (unless (= tag der-sequence)
+         (return 0))
+       (while (< at at-end)
+         (let ([(t v v-end) (der-next at at-end)])
+           (cond
+             [(and (= t der-boolean) (= (- v-end v) 1))
+              (set! (cert.authority c) (!= (^ v) 0))]
+             [(and (= t der-integer) (= (- v-end v) 1) (< (^ v) 128))
+              (set! (cert.path-most c) (^ v))]
+             [else (return 0)])
+           (set! at v-end)))]
+      [(15)                             ; keyUsage
+       (unless (and (= tag der-bits) (< at at-end))
+         (return 0))
+       (set! (cert.usage c) 0)
+       (for (i 1 (min (- at-end at) 3))
+         (for (j 0 8)
+           (when (bit-and (^ (+ at i)) (shr-u #x80 j))
+             (set! (cert.usage c)
+                   (bit-or (cert.usage c) (shl 1 (+ (* 8 (- i 1)) j)))))))]
+      [(37)                             ; extKeyUsage
+       (unless (= tag der-sequence)
+         (return 0))
+       (set! (cert.for-server c) 0)
+       (while (< at at-end)
+         (let ([(t o o-end) (der-next at at-end)])
+           (unless (= t der-oid)
+             (return 0))
+           (when (or (= (oid-after o o-end kp-oid) 1)
+                     (= (oid-after o o-end eku-oid) 0))
+             (set! (cert.for-server c) 1))
+           (set! at o-end)))]
+      [(17)                             ; subjectAltName
+       (unless (= tag der-sequence)
+         (return 0))
+       (set! (cert.names c) at)
+       (set! (cert.names-size c) (- at-end at))]
+      [(30)                             ; nameConstraints
+       (unless (= tag der-sequence)
+         (return 0))
+       (set! (cert.limits c) at)
+       (set! (cert.limits-size c) (- at-end at))]
+      ;; known, and of nothing that a download is to keep to:
+      ;; the keys' identifiers, policies, where revocations are
+      [(14 35 32 36 54 31) (nop)]
+      [else
+       (when critical
+         (set! (cert.unknown c) 1))])
+    1))
+
+(func (extensions! [c (@ cert)] [at (@ u8)] [end (@ u8)]) -> i32
+  (let ([(tag body body-end) (der-next at end)])
+    (unless (and (= tag der-sequence) (= body-end end))
+      (return 0))
+    (while (< body body-end)
+      (let ([(t e e-end) (der-next body body-end)]
+            [(o oid oid-end) (der-next e e-end)]
+            [(b flag flag-end) (der-next oid-end e-end)]
+            [critical (and (= b der-boolean) (= (- flag-end flag) 1)
+                           (!= (^ flag) 0))]
+            [(v value value-end) (der-next (if (= b der-boolean)
+                                               flag-end
+                                               oid-end)
+                                           e-end)]
+            [which (oid-after oid oid-end ce-oid)])
+        (unless (and (= t der-sequence) (= o der-oid) (= v der-octets)
+                     (= value-end e-end))
+          (return 0))
+        (if (>= which 0)
+            (unless (extension! c which critical value value-end)
+              (return 0))
+            (when critical
+              (set! (cert.unknown c) 1)))
+        (set! body e-end)))
+    1))
+
+(func (cert-read! [c (@ cert)] [at (@ u8)] [n i32]) -> i32
+  (memory.fill c 0 (size-of cert))
+  (set! (cert.der c) at)
+  (set! (cert.size c) n)
+  (set! (cert.path-most c) -1)
+  (set! (cert.usage c) -1)
+  (set! (cert.for-server c) 1)
+  (set! (cert.names c) at)
+  (set! (cert.limits c) at)
+  (let ([end (+ at n)]
+        [(tag body body-end) (der-next at end)]
+        [(t tbs tbs-end) (der-next body body-end)]
+        [(a alg alg-end) (der-next tbs-end body-end)]
+        [(b sig sig-end) (der-next alg-end body-end)])
+    (unless (and (= tag der-sequence) (= body-end end) (= t der-sequence)
+                 (= a der-sequence) (= b der-bits) (= sig-end body-end)
+                 (< sig sig-end) (= (^ sig) 0))
+      (return 0))
+    (set! (cert.tbs c) body)
+    (set! (cert.tbs-size c) (- tbs-end body))
+    (set! (cert.signature c) (+ sig 1))
+    (set! (cert.signature-size c) (- (- sig-end sig) 1))
+    (let ([(how hash) (signed-how alg alg-end)])
+      (set! (cert.signed-by c) how)
+      (set! (cert.signed-hash c) hash))
+    ;; the version, which is 1 where it is not said
+    (let ([at tbs]
+          [(v version version-end) (der-next at tbs-end)])
+      (set! (cert.version c) 1)
+      (when (= v #xa0)
+        (let ([(i number number-end) (der-next version version-end)])
+          (unless (and (= i der-integer) (= (- number-end number) 1)
+                       (= number-end version-end))
+            (return 0))
+          (set! (cert.version c) (+ (^ number) 1))
+          (set! at version-end)))
+      (let ([(s serial serial-end) (der-next at tbs-end)]
+            [(a2 inner inner-end) (der-next serial-end tbs-end)]
+            [(i issuer issuer-end) (der-next inner-end tbs-end)]
+            [(d dates dates-end) (der-next issuer-end tbs-end)]
+            [(f from from-end) (der-next dates dates-end)]
+            [(u until until-end) (der-next from-end dates-end)]
+            [(j subject subject-end) (der-next dates-end tbs-end)]
+            [(k key key-end) (der-next subject-end tbs-end)])
+        ;; the algorithm inside the same as outside
+        (unless (and (= s der-integer) (= a2 der-sequence)
+                     (der-same? inner (- inner-end inner) alg
+                                (- alg-end alg))
+                     (= i der-sequence) (= d der-sequence)
+                     (= until-end dates-end) (= j der-sequence)
+                     (= k der-sequence) (key-read! c key key-end))
+          (return 0))
+        (set! (cert.issuer c) inner-end)
+        (set! (cert.issuer-size c) (- issuer-end inner-end))
+        (set! (cert.subject c) dates-end)
+        (set! (cert.subject-size c) (- subject-end dates-end))
+        (set! (cert.from c) (der-time f from from-end))
+        (set! (cert.until c) (der-time u until until-end))
+        (when (or (< (cert.from c) 0) (< (cert.until c) 0))
+          (return 0))
+        ;; the unique identifiers of version 2, and the extensions
+        (let ([at key-end])
+          (while (< at tbs-end)
+            (let ([(x value value-end) (der-next at tbs-end)])
+              (case x
+                [(#x81 #x82) (nop)]
+                [(#xa3)
+                 (unless (and (= (cert.version c) 3)
+                              (extensions! c value value-end))
+                   (return 0))]
+                [else (return 0)])
+              (set! at value-end))))
+        1))))
+
+;;; ---------------------------------------------------------------- names
+
+(const name-common 3)
+(const name-organization 10)
+
+;; A Name's attribute of 2.5.4 that `which` says, its first: its bytes
+;; and how many, or a count of 0.
+(func (name-part [at (@ u8)] [n i32] [which i32]) -> ((@ u8) i32)
+  (let ([(tag body end) (der-next at (+ at n))])
+    (when (= tag der-sequence)
+      (while (< body end)
+        (let ([(s group group-end) (der-next body end)])
+          (when (< s 0)
+            (return at 0))
+          (while (< group group-end)
+            (let ([(t pair pair-end) (der-next group group-end)]
+                  [(o oid oid-end) (der-next pair pair-end)]
+                  [(v value value-end) (der-next oid-end pair-end)])
+              (when (or (< t 0) (< o 0) (< v 0))
+                (return at 0))
+              (when (= (oid-after oid oid-end at-oid) which)
+                (return value (- value-end value)))
+              (set! group pair-end)))
+          (set! body group-end))))
+    (values at 0)))
+
+(func inline (lower [c i32]) -> i32
+  (if (and (>= c #\A) (<= c #\Z)) (+ c 32) c))
+
+;; Whether n bytes at a and at b are the same but for the case of ASCII
+;; letters.
+(func (same-name? [a (@ u8)] [b (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (!= (lower (^ (+ a k))) (lower (^ (+ b k))))
+      (return 0)))
+  1)
+
+;; Where the first dot is among n bytes, or -1.
+(func (dot-at [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (= (^ (+ at k)) #\.)
+      (return k)))
+  -1)
+
+;; Whether a dNSName of a certificate is for a host: the same, or a star
+;; that is its whole first label, and at least two labels after it.
+(func (name-for? [p (@ u8)] [pn i32] [host (@ u8)] [hn i32]) -> i32
+  (if (and (> pn 2) (= (^ p) #\*) (= (^ (+ p 1)) #\.))
+      (let ([dot (dot-at host hn)]
+            [rest (- pn 1)])
+        (and (> dot 0)
+             (>= (dot-at (+ p 2) (- pn 2)) 0)
+             (= (- hn dot) rest)
+             (same-name? (+ host dot) (+ p 1) rest)))
+      (and (= pn hn) (same-name? p host hn))))
+
+(buffer address u8 16)
+
+;; Whether the certificate is for the host: by one of its names, or by
+;; its address, where the host is one.
+(func (cert-for? [c (@ cert)] [host (@ str)]) -> i32
+  (let ([numbered (address-read! address host)]
+        [at (cert.names c)]
+        [end (+ at (cert.names-size c))])
+    (while (< at end)
+      (let ([(tag name name-end) (der-next at end)]
+            [n (- name-end name)])
+        (when (< tag 0)
+          (return 0))
+        (when (if numbered
+                  (and (= tag #x87)
+                       (or (and (= n 16) (der-same? name 16 address 16))
+                           (and (= n 4) (address-v4? address)
+                                (der-same? name 4 (+ address 12) 4))))
+                  (and (= tag #x82)
+                       (name-for? name n (str-bytes host) (str-len host))))
+          (return 1))
+        (set! at name-end)))
+    0))
+
+;; Whether a dNSName is within a constraint's: the same, or under it,
+;; and where the constraint begins with a dot, only under it.
+(func (name-under? [name (@ u8)] [n i32] [base (@ u8)] [bn i32]) -> i32
+  (cond
+    [(= bn 0) 1]
+    [(= (^ base) #\.)
+     (and (> n bn) (same-name? (+ name (- n bn)) base bn))]
+    [else
+     (or (and (= n bn) (same-name? name base n))
+         (and (> n bn) (= (^ (+ name (- n bn 1))) #\.)
+              (same-name? (+ name (- n bn)) base bn)))]))
+
+;; Whether an address of 4 or 16 bytes is within a constraint's address
+;; and mask.
+(func (address-under? [a (@ u8)] [n i32] [base (@ u8)] [bn i32]) -> i32
+  (when (!= bn (* 2 n))
+    (return 0))
+  (for (k 0 n)
+    (let ([mask (^ (+ base (+ n k)))])
+      (when (!= (bit-and (^ (+ a k)) mask) (bit-and (^ (+ base k)) mask))
+        (return 0))))
+  1)
+
+;; Whether a name of the certificate, a dNSName or an address, is within
+;; one of the subtrees (GeneralSubtrees) of its own kind; and whether
+;; those have any of its kind.
+(func (subtrees [at (@ u8)] [end (@ u8)] [tag i32] [name (@ u8)] [n i32])
+  -> (i32 i32)
+  (let ([any 0])
+    (while (< at end)
+      (let ([(s tree tree-end) (der-next at end)]
+            [(t base base-end) (der-next tree tree-end)])
+        (when (= t tag)
+          (set! any 1)
+          (when (if (= tag #x82)
+                    (name-under? name n base (- base-end base))
+                    (address-under? name n base (- base-end base)))
+            (return 1 1)))
+        (set! at tree-end)))
+    (values 0 any)))
+
+;; Whether the certificate's names keep to the constraints of one that
+;; vouches for it: of names and addresses, for each its kind's permitted
+;; trees, where there are any, and none of the excluded.
+(func (within? [c (@ cert)] [by (@ cert)]) -> i32
+  (let ([limits (cert.limits by)]
+        [limits-end (+ limits (cert.limits-size by))]
+        [at (cert.names c)]
+        [end (+ at (cert.names-size c))])
+    (while (< at end)
+      (let ([(tag name name-end) (der-next at end)])
+        (when (or (= tag #x82) (= tag #x87))
+          (let ([l limits])
+            (while (< l limits-end)
+              (let ([(which trees trees-end) (der-next l limits-end)]
+                    [(inside any) (subtrees trees trees-end tag name
+                                            (- name-end name))])
+                (when (if (= which #xa0) (and any (not inside)) inside)
+                  (return 0))
+                (set! l trees-end)))))
+        (set! at name-end)))
+    1))
+
+;;; ---------------------------------------------------------------- signatures
+
+(buffer digest u8 64)
+
+;; An ECDSA signature, SEQUENCE { r INTEGER, s INTEGER }, checked.
+(func (ecdsa-der? [curve (@ curve)] [key (@ u8)] [kn i32] [sig (@ u8)]
+                  [sn i32] [digest (@ u8)] [dn i32]) -> i32
+  (let ([(tag body body-end) (der-next sig (+ sig sn))]
+        [(i r r-end) (der-next body body-end)]
+        [(j s s-end) (der-next r-end body-end)])
+    (and (= tag der-sequence) (= body-end (+ sig sn)) (= i der-integer)
+         (= j der-integer) (= s-end body-end)
+         (ecdsa? curve key kn r (- r-end r) s (- s-end s) digest dn))))
+
+(func (cert-key-signed? [c (@ cert)] [by i32] [hash i32] [sig (@ u8)]
+                        [sn i32] [digest (@ u8)]) -> i32
+  (let ([kind (cert.key-kind c)]
+        [key (cert.key c)]
+        [kn (cert.key-size c)])
+    (case by
+      [(sig-rsa)
+       (and (= kind key-rsa)
+            (rsa-pkcs1? key kn (cert.e c) (cert.e-size c) sig sn hash digest))]
+      [(sig-pss)
+       (and (= kind key-rsa)
+            (rsa-pss? key kn (cert.e c) (cert.e-size c) sig sn hash digest))]
+      [(sig-ecdsa)
+       (case kind
+         [(key-p256) (ecdsa-der? (curve-p256) key kn sig sn digest
+                                 (hash-size hash))]
+         [(key-p384) (ecdsa-der? (curve-p384) key kn sig sn digest
+                                 (hash-size hash))]
+         [else 0])]
+      [else 0])))
+
+;; Whether c is signed by the key of `by`.
+(func (signed? [c (@ cert)] [by (@ cert)]) -> i32
+  (and (cert.signed-by c)
+       (begin
+         (hash-of (cert.signed-hash c) (cert.tbs c) (cert.tbs-size c) digest)
+         (cert-key-signed? by (cert.signed-by c) (cert.signed-hash c)
+                           (cert.signature c) (cert.signature-size c)
+                           digest))))
+
+;;; ---------------------------------------------------------------- chains
+;;; What fails a chain, from what says the least to what says the most:
+;;; of all the ways tried, the one that came the furthest is said.
+
+(consts 1 fails-no-one fails-signed fails-not-authority fails-path
+        fails-limits fails-critical fails-early fails-late fails-key)
+
+(layout search
+  [given (@ (vec cert))]
+  [store (@ (vec cert))]
+  [path (@ (vec i32))]                  ; the chain so far, its places
+  [now i64]
+  [tries i32]
+  [fails i32]                           ; what failed that says the most
+  [when i64])                           ; its date, where it has one
+
+(func (failed! [s (@ search)] [why i32] [date i64])
+  (when (> why (search.fails s))
+    (set! (search.fails s) why)
+    (set! (search.when s) date)))
+
+;; Whether the chain so far has the certificate in it.
+(func (in-path? [path (@ (vec i32))] [c (@ cert)]) -> i32
+  (for (j 0 (vec-count path))
+    (when (= (vec-i32 path j) (i32 c))
+      (return 1)))
+  0)
+
+(func (issuer? [c (@ cert)] [by (@ cert)]) -> i32
+  (der-same? (cert.issuer c) (cert.issuer-size c)
+             (cert.subject by) (cert.subject-size by)))
+
+;; What keeps a certificate that the server sent from vouching for one
+;; `depth` above its own, or 0.
+(func (unfit [s (@ search)] [by (@ cert)] [depth i32] [leaf (@ cert)])
+  -> i32
+  (cond
+    [(< (search.now s) (cert.from by)) fails-early]
+    [(> (search.now s) (cert.until by)) fails-late]
+    [(cert.unknown by) fails-critical]
+    [(or (!= (cert.version by) 3) (not (cert.authority by))
+         (and (>= (cert.usage by) 0)
+              (not (bit-and (cert.usage by) usage-vouch))))
+     fails-not-authority]
+    [(and (>= (cert.path-most by) 0) (> (- depth 1) (cert.path-most by)))
+     fails-path]
+    [(and (cert.limits-size by) (not (within? leaf by))) fails-limits]
+    [else 0]))
+
+;; Whether a chain goes on from c, `depth` above the server's own: to
+;; one of the store's that signed it, or to another the server sent.
+(func (up? [s (@ search)] [c (@ cert)] [depth i32] [leaf (@ cert)]) -> i32
+  (let ([store (search.store s)]
+        [given (search.given s)]
+        [path (search.path s)])
+    (when (> depth chain-most)
+      (return 0))
+    (for (k 0 (vec-count store))
+      (let ([root (vec-at store k)])
+        (when (and (issuer? c root) (< (search.tries s) tries-most))
+          (inc! (search.tries s))
+          (when (signed? c root)
+            (vec-push-i32! path (i32 root))
+            (return 1)))))
+    (for (k 1 (vec-count given))
+      (let ([by (vec-at given k)])
+        (when (and (not (in-path? path by)) (issuer? c by)
+                   (< (search.tries s) tries-most))
+          (let ([why (unfit s by depth leaf)])
+            (cond
+              [why (failed! s why (if (= why fails-early)
+                                      (cert.from by)
+                                      (cert.until by)))]
+              [(begin (inc! (search.tries s)) (not (signed? c by)))
+               (failed! s fails-signed 0)]
+              [else
+               (vec-push-i32! path (i32 by))
+               (when (up? s by (+ depth 1) leaf)
+                 (return 1))
+               (vec-shorten! path (- (vec-count path) 1))])))))
+    (failed! s fails-no-one 0)
+    0))
+
+;; "the certificate for HOST" and what is said of it; and "a certificate
+;; that vouches for HOST".
+;; Writes a, b and c, one after another: the most of a message.
+(func (three! [why (@ (vec u8))] [a (@ str)] [b (@ str)] [c (@ str)])
+  (text-str! why a)
+  (text-str! why b)
+  (text-str! why c))
+
+;; Writes a name of subjectAltName's, a dNSName (tag #x82) or an
+;; address (#x87, of 4 bytes or of 16), of n bytes at `at`.
+(func (name-text! [t (@ (vec u8))] [tag i32] [at (@ u8)] [n i32])
+  (cond
+    [(= tag #x82) (text-bytes! t at n)]
+    [(= n 4)
+     (memory.fill address 0 10)
+     (set! (^ (+ address 10)) #xff)
+     (set! (^ (+ address 11)) #xff)
+     (memory.copy (+ address 12) at 4)
+     (address-text! t address)]
+    [(= n 16) (address-text! t at)]
+    [else (text-str! t "?")]))
+
+;; The names the certificate is for, the first and how many more.
+(func (names-said! [t (@ (vec u8))] [c (@ cert)])
+  (let ([at (cert.names c)]
+        [end (+ at (cert.names-size c))]
+        [count 0])
+    (while (< at end)
+      (let ([(tag name name-end) (der-next at end)])
+        (when (or (= tag #x82) (= tag #x87))
+          (when (= count 0)
+            (name-text! t tag name (- name-end name)))
+          (inc! count))
+        (set! at name-end)))
+    (cond
+      [(= count 0) (text-str! t "no name")]
+      [(= count 2) (text-str! t " and 1 more")]
+      [(> count 2)
+       (text-str! t " and ")
+       (text-int! t (i64 (- count 1)))
+       (text-str! t " more")]
+      [else (nop)])))
+
+(func (x509-check [given (@ (vec cert))] [store (@ (vec cert))]
+                  [host (@ str)] [now i64] [path (@ (vec i32))]
+                  [why (@ (vec u8))]) -> i32
+  (when (= (vec-count given) 0)
+    (text-str! why "the server sent no certificate")
+    (return 0))
+  (let ([leaf (vec-at given 0)])
+    (vec-push-i32! path (i32 leaf))
+    (cond
+      [(or (!= (cert.version leaf) 3) (cert.unknown leaf))
+       (three! why "the certificate for " host " is not one that is read here")
+       (return 0)]
+      [(not (cert-for? leaf host))
+       (text-str! why "the certificate is for ")
+       (names-said! why leaf)
+       (text-str! why ", not ")
+       (text-str! why host)
+       (return 0)]
+      [(< now (cert.from leaf))
+       (three! why "the certificate for " host " holds from ")
+       (date-text! why (cert.from leaf))
+       (return 0)]
+      [(> now (cert.until leaf))
+       (three! why "the certificate for " host " ran out on ")
+       (date-text! why (cert.until leaf))
+       (return 0)]
+      [(not (cert.for-server leaf))
+       (three! why "the certificate for " host " is not for a server")
+       (return 0)]
+      [(and (>= (cert.usage leaf) 0)
+            (not (bit-and (cert.usage leaf) usage-sign)))
+       (three! why "the certificate for " host " may not sign")
+       (return 0)]
+      [(and (= (cert.key-kind leaf) key-rsa)
+            (< (cert.key-bits leaf) rsa-least))
+       (three! why "the certificate for " host " has an RSA key of ")
+       (text-int! why (i64 (cert.key-bits leaf)))
+       (text-str! why " bits, fewer than 2048")
+       (return 0)]
+      [(not (cert.signed-by leaf))
+       (three! why "the certificate for " host
+               " is signed in a way that is not trusted here")
+       (return 0)]
+      [else (nop)])
+    (let ([s ((@ search) (mem-alloc none (size-of search)))])
+      (memory.fill s 0 (size-of search))
+      (set! (search.given s) given)
+      (set! (search.store s) store)
+      (set! (search.path s) path)
+      (set! (search.now s) now)
+      (let ([found (up? s leaf 1 leaf)]
+            [fails (search.fails s)]
+            [date (search.when s)])
+        (mem-free none (i32 s) (size-of search))
+        (unless found
+          (vec-shorten! path 0)
+          (case fails
+            [(fails-signed)
+             (three! why "a certificate of the chain for " host
+                     " is not signed by the key it names")]
+            [(fails-not-authority)
+             (three! why "a certificate that vouches for " host
+                     " is not one that may")]
+            [(fails-path)
+             (three! why "the chain for " host
+                     " is longer than one of it allows")]
+            [(fails-limits)
+             (three! why "the certificate for " host
+                     " has a name that one that vouches for it may not")]
+            [(fails-critical)
+             (three! why "a certificate that vouches for " host
+                     " is not one that is read here")]
+            [(fails-early)
+             (three! why "a certificate that vouches for " host " holds from ")
+             (date-text! why date)]
+            [(fails-late)
+             (three! why "a certificate that vouches for " host " ran out on ")
+             (date-text! why date)]
+            [else
+             (text-str! why "nothing in the system's store vouches for ")
+             (text-str! why host)]))
+        found))))
+
+;;; ---------------------------------------------------------------- the store
+
+(layout store
+  [certs (vec cert)]
+  [pieces (vec i32)])                   ; the memory each add took: where
+                                        ; and how much, by turns
+
+(func (store-new) -> (@ store)
+  (let ([s ((@ store) (mem-alloc none (size-of store)))])
+    (vec-begin! (store.certs s) none)
+    (vec-begin! (store.pieces s) none)
+    s))
+
+(func (store-free! [s (@ store)])
+  (let ([pieces (store.pieces s)])
+    (for (k 0 (vec-count pieces) 2)
+      (mem-free none (vec-i32 pieces k) (vec-i32 pieces (+ k 1)))))
+  (vec-drop! (store.certs s))
+  (vec-drop! (store.pieces s))
+  (mem-free none (i32 s) (size-of store)))
+
+;; The certificates of PEM at `at`, or of one in DER: those that are
+;; read here are trusted. How many were.
+(func (store-add! [s (@ store)] [at (@ u8)] [n i32]) -> i32
+  (let ([room ((@ u8) (mem-alloc none n))]
+        [used 0]
+        [count 0]
+        [end (+ at n)])
+    (if (and (> n 0) (= (^ at) der-sequence))
+        (then
+         (memory.copy room at n)
+         (let ([c (vec-push! (store.certs s))])
+           (if (cert-read! c room n)
+               (inc! count)
+               (vec-shorten! (store.certs s)
+                             (- (vec-count (store.certs s)) 1))))
+         (set! used n))
+        (block read
+          (forever
+            (let ([(made after) (pem-next at end (+ room used))])
+              (when (= made 0)
+                (br read))
+              (when (> made 0)
+              (let ([c (vec-push! (store.certs s))])
+                (if (cert-read! c (+ room used) made)
+                    (then (inc! count) (inc! used made))
+                    (vec-shorten! (store.certs s)
+                                  (- (vec-count (store.certs s)) 1)))))
+              (set! at after)))))
+    (vec-push-i32! (store.pieces s) (i32 room))
+    (vec-push-i32! (store.pieces s) n)
+    count))
+
+(var system (@? store) none)
+
+;; Where systems keep theirs, as Go looks: Debian's and its kin's,
+;; Fedora's and its kin's, a Mac's and the BSDs'.
+(data store-files (@ str) "/etc/ssl/certs/ca-certificates.crt"
+      "/etc/pki/tls/certs/ca-bundle.crt" "/etc/ssl/cert.pem")
+
+(func (x509-store) -> (@ store)
+  (unless system
+    (let ([s (store-new)])
+      (block read
+        (for (k 0 (/ (size-of store-files) 4))
+          (when-some (text (file-string none (^ (+ store-files k))))
+            (drop (store-add! s (str-bytes text) (str-len text)))
+            (mem-free none (i32 text) (str-room (str-len text)))
+            (br read))))
+      (set! system s)))
+  (sure system))

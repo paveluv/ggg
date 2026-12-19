@@ -1,0 +1,261 @@
+;;; ggg/crypto/big.schwa — whole numbers of many words, modulo an odd
+;;; number that is public: an RSA key's, or a curve's prime or order.
+;;; A number is `limbs` words of 32 bits, the lowest first, below the
+;;; modulus; a product is Montgomery's, of numbers each times R = 2^(32
+;;; limbs), so that no division is ever made.
+;;;
+;;;   (modulus-of bytes n)          the modulus of n bytes, big-endian;
+;;;                                 none if it is even, or 1, or more
+;;;                                 than 8192 bits
+;;;   (big-mul! m out a b)          a b / R, modulo m
+;;;   (big-add! m out a b)  (big-sub! m out a b)
+;;;   (big-to! m out a)             a R: a number made one to multiply
+;;;   (big-from! m out a)           a / R: made a number again
+;;;   (big-pow! m out a e en)       a^e, a and the answer times R, e of
+;;;                                 en words; its time is of e's bits
+;;;   (big-read! m out bytes n)  (big-write! m to a n)
+;;;   (big-below? m a b)  (big-zero? m a)  (big-same? m a b)
+;;;
+;;; Each but the power takes the same time and touches the same memory
+;;; whatever the numbers are, for a secret's sake, and out may be a or
+;;; b. The modulus is public: setting it up asks how long it is.
+
+(library (ggg crypto big)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto bytes))
+  (export modulus modulus-of modulus-free! big-new big-free!
+          big-mul! big-add! big-sub! big-to! big-from! big-pow!
+          big-read! big-write! big-below? big-zero? big-same? big-copy!
+          big-one!))
+
+(const big-most 256)                    ; words: 8192 bits
+
+(layout modulus
+  [limbs i32]                           ; words of a number
+  [bits i32]                            ; of the modulus
+  [inverse i32]                         ; -1/m, modulo 2^32
+  [m (@ i32)]                           ; the modulus
+  [r2 (@ i32)]                          ; R^2, modulo m
+  [one (@ i32)]                         ; R, modulo m: 1, made one
+  [base (@ i32)]                        ; the power's base, kept
+  [t (@ i32)])                          ; a product's work: limbs + 2
+
+(func inline (word [a (@ i32)] [i i32]) -> i64
+  (i64-u (^ (+ a i))))
+
+;; A number of the modulus's words, set to 0; and given back.
+(func (big-new [m (@ modulus)]) -> (@ i32)
+  (let ([a ((@ i32) (mem-alloc none (shl (modulus.limbs m) 2)))])
+    (memory.fill a 0 (shl (modulus.limbs m) 2))
+    a))
+
+(func (big-free! [m (@ modulus)] [a (@ i32)])
+  (wipe! ((@ u8) a) (shl (modulus.limbs m) 2))
+  (mem-free none (i32 a) (shl (modulus.limbs m) 2)))
+
+(func (big-copy! [m (@ modulus)] [out (@ i32)] [a (@ i32)])
+  (memory.copy out a (shl (modulus.limbs m) 2)))
+
+;; out = 1, as a number, not made one.
+(func (big-one! [m (@ modulus)] [out (@ i32)])
+  (memory.fill out 0 (shl (modulus.limbs m) 2))
+  (set! (^ out) 1))
+
+;; Whether a is 0, and whether a is b: in the same time whatever they
+;; are.
+(func (big-zero? [m (@ modulus)] [a (@ i32)]) -> i32
+  (let ([any 0])
+    (for (i 0 (modulus.limbs m))
+      (set! any (bit-or any (^ (+ a i)))))
+    (bit-xor (shr-u (bit-or any (- 0 any)) 31) 1)))
+
+(func (big-same? [m (@ modulus)] [a (@ i32)] [b (@ i32)]) -> i32
+  (same-secret? ((@ u8) a) ((@ u8) b) (shl (modulus.limbs m) 2)))
+
+;; Whether a < b: whether a - b goes below 0.
+(func (big-below? [m (@ modulus)] [a (@ i32)] [b (@ i32)]) -> i32
+  (let ([borrow i64 0])
+    (for (j 0 (modulus.limbs m))
+      (set! borrow (shr-u (- (word a j) (word b j) borrow) 63)))
+    (i32 borrow)))
+
+;; t of limbs + 1 words, top its last, made below m: less m where it is
+;; not below, which a mask chooses. t is below 2m.
+(func (reduced! [m (@ modulus)] [out (@ i32)] [t (@ i32)] [top i32])
+  (let ([s (modulus.limbs m)]
+        [n (modulus.m m)]
+        [borrow i64 0])
+    (for (j 0 s)
+      (let ([x (- (word t j) (word n j) borrow)])
+        (set! (^ (+ out j)) (i32 x))
+        (set! borrow (shr-u x 63))))
+    ;; t itself where it had no top word and less m went below 0
+    (let ([keep (- 0 (bit-and (bit-xor top 1) (i32 borrow)))])
+      (for (j 0 s)
+        (let ([u (^ (+ out j))])
+          (set! (^ (+ out j))
+                (bit-xor u (bit-and (bit-xor u (^ (+ t j))) keep))))))))
+
+;; a b / R modulo m, by words: each word of b adds a times it, then the
+;; multiple of m that clears the lowest word is added and that word
+;; dropped (CIOS, Koç, Acar and Kaliski's).
+(func (big-mul! [m (@ modulus)] [out (@ i32)] [a (@ i32)] [b (@ i32)])
+  (let ([s (modulus.limbs m)]
+        [n (modulus.m m)]
+        [t (modulus.t m)]
+        [inverse (i64-u (modulus.inverse m))])
+    (memory.fill t 0 (shl (+ s 2) 2))
+    (for (i 0 s)
+      (let ([bi (word b i)]
+            [c i64 0])
+        (for (j 0 s)
+          (let ([x (+ (word t j) (* (word a j) bi) c)])
+            (set! (^ (+ t j)) (i32 x))
+            (set! c (shr-u x 32))))
+        (let ([x (+ (word t s) c)])
+          (set! (^ (+ t s)) (i32 x))
+          (set! (^ (+ t (+ s 1))) (i32 (shr-u x 32))))
+        (let ([q (bit-and (* (word t 0) inverse) #xffffffff)]
+              [x (+ (word t 0) (* q (word n 0)))])
+          (set! c (shr-u x 32))
+          (for (j 1 s)
+            (let ([x (+ (word t j) (* q (word n j)) c)])
+              (set! (^ (+ t (- j 1))) (i32 x))
+              (set! c (shr-u x 32))))
+          (let ([x (+ (word t s) c)])
+            (set! (^ (+ t (- s 1))) (i32 x))
+            (set! (^ (+ t s))
+                  (+ (^ (+ t (+ s 1))) (i32 (shr-u x 32))))))))
+    (reduced! m out t (^ (+ t s)))))
+
+(func (big-add! [m (@ modulus)] [out (@ i32)] [a (@ i32)] [b (@ i32)])
+  (let ([s (modulus.limbs m)]
+        [t (modulus.t m)]
+        [c i64 0])
+    (for (j 0 s)
+      (let ([x (+ (word a j) (word b j) c)])
+        (set! (^ (+ t j)) (i32 x))
+        (set! c (shr-u x 32))))
+    (reduced! m out t (i32 c))))
+
+;; a - b, and m added back where that went below 0, by a mask.
+(func (big-sub! [m (@ modulus)] [out (@ i32)] [a (@ i32)] [b (@ i32)])
+  (let ([s (modulus.limbs m)]
+        [n (modulus.m m)]
+        [borrow i64 0])
+    (for (j 0 s)
+      (let ([x (- (word a j) (word b j) borrow)])
+        (set! (^ (+ out j)) (i32 x))
+        (set! borrow (shr-u x 63))))
+    (let ([mask (- 0 borrow)]
+          [c i64 0])
+      (for (j 0 s)
+        (let ([x (+ (word out j) (bit-and (word n j) mask) c)])
+          (set! (^ (+ out j)) (i32 x))
+          (set! c (shr-u x 32)))))))
+
+(func (big-to! [m (@ modulus)] [out (@ i32)] [a (@ i32)])
+  (big-mul! m out a (modulus.r2 m)))
+
+;; a / R: a times 1, which is a number not made one.
+(func (big-from! [m (@ modulus)] [out (@ i32)] [a (@ i32)])
+  (let ([one (modulus.base m)])
+    (big-one! m one)
+    (big-mul! m out a one)))
+
+;; a^e, by squares from e's highest bit, and a product where a bit is
+;; 1: of a public e only.
+(func (big-pow! [m (@ modulus)] [out (@ i32)] [a (@ i32)] [e (@ i32)]
+                [en i32])
+  (let ([base (modulus.base m)]
+        [started 0])
+    (big-copy! m base a)
+    (big-copy! m out (modulus.one m))
+    (for (i (- (shl en 5) 1) -1 -1)
+      (when started
+        (big-mul! m out out out))
+      (when (bit-and (shr-u (^ (+ e (shr-u i 5))) (bit-and i 31)) 1)
+        (big-mul! m out out base)
+        (set! started 1)))))
+
+;; n bytes, big-endian, as a number: those past its words are left out.
+(func (big-read! [m (@ modulus)] [out (@ i32)] [bytes (@ u8)] [n i32])
+  (memory.fill out 0 (shl (modulus.limbs m) 2))
+  (for (k 0 (min n (shl (modulus.limbs m) 2)))
+    (let ([b (^ (+ bytes (- n 1 k)))]
+          [at (+ out (shr-u k 2))])
+      (set! (^ at) (bit-or (^ at) (shl b (shl (bit-and k 3) 3)))))))
+
+;; The lowest n bytes of a, big-endian.
+(func (big-write! [m (@ modulus)] [to (@ u8)] [a (@ i32)] [n i32])
+  (for (k 0 n)
+    (set! (^ (+ to (- n 1 k)))
+          (if (< k (shl (modulus.limbs m) 2))
+              (bit-and (shr-u (^ (+ a (shr-u k 2))) (shl (bit-and k 3) 3))
+                       255)
+              0))))
+
+;;; ---------------------------------------------------------------- the modulus
+
+;; 2a, modulo m, a below m.
+(func (doubled! [m (@ modulus)] [a (@ i32)])
+  (let ([t (modulus.t m)]
+        [c 0])
+    (for (j 0 (modulus.limbs m))
+      (let ([x (^ (+ a j))])
+        (set! (^ (+ t j)) (bit-or (shl x 1) c))
+        (set! c (shr-u x 31))))
+    (reduced! m a t c)))
+
+(func (modulus-of [bytes (@ u8)] [n i32]) -> (@? modulus)
+  ;; its zeros in front left out
+  (while (and (> n 0) (= (^ bytes) 0))
+    (inc! bytes)
+    (dec! n))
+  (when (or (= n 0) (> n (shl big-most 2))
+            (= (bit-and (^ (+ bytes (- n 1))) 1) 0)
+            (and (= n 1) (= (^ bytes) 1)))
+    (return none))
+  (let ([s (shr-u (+ n 3) 2)]
+        [size (+ (size-of modulus) (shl (+ (* 5 s) 2) 2))]
+        [m ((@ modulus) (mem-alloc none size))]
+        [words ((@ i32) (+ (i32 m) (size-of modulus)))])
+    (set! (modulus.limbs m) s)
+    (set! (modulus.m m) words)
+    (set! (modulus.r2 m) (+ words s))
+    (set! (modulus.one m) (+ words (* 2 s)))
+    (set! (modulus.base m) (+ words (* 3 s)))
+    (set! (modulus.t m) (+ words (* 4 s)))
+    (big-read! m words bytes n)
+    (set! (modulus.bits m)
+          (- (shl s 5) (i32.clz (^ (+ words (- s 1))))))
+    ;; -1/m modulo 2^32: m is its own inverse to 3 bits, and Newton's
+    ;; step doubles the bits that are right
+    (let ([m0 (^ words)]
+          [x m0])
+      (for (k 0 4)
+        (set! x (* x (- 2 (* m0 x)))))
+      (set! (modulus.inverse m) (- 0 x)))
+    ;; R modulo m: 2^(bits - 1), which is below m, doubled up to R
+    (let ([one (modulus.one m)]
+          [top (- (modulus.bits m) 1)])
+      (memory.fill one 0 (shl s 2))
+      (set! (^ (+ one (shr-u top 5))) (shl 1 (bit-and top 31)))
+      (for (k top (shl s 5))
+        (doubled! m one)))
+    ;; R^2: 2 made one, 2R, to the power 32 limbs, which is 2^(32 limbs)
+    ;; made one, R R
+    (let ([two (modulus.r2 m)]
+          [power ((@ i32) (mem-alloc none (shl (+ s 1) 2)))]
+          [e (+ power s)])
+      (big-copy! m two (modulus.one m))
+      (doubled! m two)
+      (set! (^ e) (shl s 5))
+      (big-pow! m power two e 1)
+      (big-copy! m two power)
+      (mem-free none (i32 power) (shl (+ s 1) 2)))
+    m))
+
+(func (modulus-free! [m (@ modulus)])
+  (mem-free none (i32 m)
+            (+ (size-of modulus) (shl (+ (* 5 (modulus.limbs m)) 2) 2))))

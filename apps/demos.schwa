@@ -44,6 +44,10 @@
   "Every widget of the kit, in four themes, and checks to make"
   "ggg/ui, themes that change as it runs"
 
+  "fetch" "Fetch"
+  "A URL downloaded, its chain of certificates, fields and body"
+  "TLS 1.3 and HTTP in schwa; checks to make"
+
   "console" "Console"
   "Schwa typed a statement at a time, built and run as you go"
   "the compiler, a session")

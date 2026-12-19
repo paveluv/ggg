@@ -1,0 +1,471 @@
+;;; ggg/net/http.schwa — a request of HTTP/1.1 and its response, over any
+;;; stream (NETWORK.md, HTTP/1.1): it doesn't know whether TLS is under
+;;; it, or what is under that. The response is a stream too, whose bytes
+;;; are the body, as they come, out of its chunks.
+;;;
+;;;   (http-ask who below http-get u)  writes the request for a URL (ggg/
+;;;                         net/url) into a stream, and is its response
+;;;   (http-over who below http-get)   the response alone, of a stream
+;;;                         that someone else asked on, a browser
+;;;   (stream.state h)      opening until the head has come, then open
+;;;                         while the body comes, ended once it has
+;;;   (http.status h)       200, once the head has come
+;;;   (http-reason h)       "OK", the bytes and how many
+;;;   (http-field h "content-type")   which field that is, or -1
+;;;   (http-field-count h), (http-field-name h i), (http-field-value h i)
+;;;   (http.length h)       the body's length, or -1 where it is not said
+;;;   (http.got h)          how much of the body has come
+;;;
+;;; The request asks for the body as it is (Accept-Encoding: identity)
+;;; and closes the connection after it. The response is read as RFC 9112
+;;; has it: a head of 64 KB at most, a 1xx passed over, the body by 6.3
+;;; (none to HEAD, 204 and 304; in chunks; by Content-Length; or to the
+;;; connection's end). It fails when the server sends nothing for 30
+;;; seconds, while it is asked or while the body comes.
+
+(library (ggg net http)
+  (layer 40)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host)
+          (ggg net stream) (ggg net url))
+  (export http http-ask http-over http-get http-head http-reason
+          http-field http-field-count http-field-name http-field-value
+          http-quiet-most))
+
+(consts 0 http-get http-head)
+
+;; How the body's end is known.
+(consts 0 body-none body-length body-chunks body-to-end)
+
+;; Where chunks are read: their size's line, their bytes, the line's end
+;; after those, or the trailer after the last.
+(consts 0 chunk-size chunk-bytes chunk-end chunk-trailer)
+
+;; A field of the head: where its name and its value are in it.
+(layout field
+  [name i32] [name-length i32]
+  [value i32] [value-length i32])
+
+(layout http (sub stream)
+  [method i32]
+  [status i32]
+  [head (vec u8)]                       ; the response's head, as it came
+  [fields (vec field)]
+  [reason i32] [reason-length i32]
+  [length i64]                          ; of the body, or -1
+  [by i32]                              ; body-none ... body-to-end
+  [chunk i32]                           ; chunk-size ... chunk-trailer
+  [left i64]                            ; of the body or a chunk, to come
+  [got i64]                             ; of the body, come
+  [seen i32]                            ; of what came from below, read
+  [heard f64])                          ; when anything last came
+
+;; The most bytes a head may have, and its fields, and a chunk's line.
+(const head-most 65536)
+(const line-most 4096)
+
+;; How long the server may send nothing for, in seconds: a test may
+;; make it shorter.
+(var quiet-most i32 30)
+
+(func (http-quiet-most [seconds i32])
+  (set! quiet-most seconds))
+
+;;; ---------------------------------------------------------------- asking
+
+;; Writes a request for a URL into a stream, and returns its response,
+;; which is turned as it turns the stream.
+(func (http-ask [who (@? arena)] [below (@ stream)] [method i32]
+                [u (@ url)]) -> (@ http)
+  (let ([t (text-of none)]
+        [text (url.text u)]
+        [from (+ 3 (scheme-end text))])
+    (text-str! t (if (= method http-head) "HEAD " "GET "))
+    (text-str! t (url.target u))
+    (text-str! t " HTTP/1.1\r\nHost: ")
+    (text-bytes! t (+ (str-bytes text) from)
+                 (- (str-len text) (+ from (str-len (url.target u)))))
+    (text-str! t "\r\nUser-Agent: ggg\r\nAccept: */*\r\n\
+Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
+    (stream-put! below (text-start t) (text-size t))
+    (text-free! t)
+    (http-over who below method)))
+
+(func (scheme-end [s (@ str)]) -> i32
+  (let ([k 0])
+    (while (!= (str-byte s k) #\:) (inc! k))
+    k))
+
+;; The response that comes up out of a stream, which is asked already.
+(func (http-over [who (@? arena)] [below (@ stream)] [method i32])
+  -> (@ http)
+  (let ([h ((@ http) (mem-alloc who (size-of http)))])
+    (stream-init! h who (size-of http) (function stream-turn http-turn)
+                  (function stream-ending http-ending) below)
+    (set! (http.method h) method)
+    (set! (http.status h) 0)
+    (vec-init! (http.head h) who 1)
+    (vec-begin! (http.fields h) who)
+    (set! (http.length h) (i64 -1))
+    (set! (http.by h) body-none)
+    (set! (http.got h) (i64 0))
+    (set! (http.seen h) 0)
+    (set! (http.heard h) (host-now))
+    h))
+
+(func (http-ending [s (@ stream)])
+  (let ([h ((@ http) (i32 s))])
+    (vec-drop! (http.head h))
+    (vec-drop! (http.fields h))))
+
+;;; ---------------------------------------------------------------- the head
+
+;; The server's word for its status: the bytes, and how many.
+(func (http-reason [h (@ http)]) -> ((@ u8) i32)
+  (values (head-at h (http.reason h)) (http.reason-length h)))
+
+(func (head-at [h (@ http)] [k i32]) -> (@ u8)
+  (+ (sure (vec.data (http.head h))) k))
+
+(func inline (http-field-count [h (@ http)]) -> i32
+  (vec-count (http.fields h)))
+
+(func (http-field-name [h (@ http)] [i i32]) -> ((@ u8) i32)
+  (let ([f (vec-at (http.fields h) i)])
+    (values (head-at h (field.name f)) (field.name-length f))))
+
+(func (http-field-value [h (@ http)] [i i32]) -> ((@ u8) i32)
+  (let ([f (vec-at (http.fields h) i)])
+    (values (head-at h (field.value f)) (field.value-length f))))
+
+;; Which field has a name, given in lower case, from the first after
+;; `after`; or -1.
+(func (field-after [h (@ http)] [name (@ str)] [after i32]) -> i32
+  (for (i (+ after 1) (vec-count (http.fields h)))
+    (let ([f (vec-at (http.fields h) i)])
+      (when (lower-is? (head-at h (field.name f)) (field.name-length f)
+                       name)
+        (return i))))
+  -1)
+
+(func (http-field [h (@ http)] [name (@ str)]) -> i32
+  (field-after h name -1))
+
+;; Whether n bytes are a word, given in lower case, of any case.
+(func (lower-is? [at (@ u8)] [n i32] [word (@ str)]) -> i32
+  (unless (= n (str-len word)) (return 0))
+  (for (k 0 n)
+    (let ([c (^ (+ at k))])
+      (unless (= (if (<u (- c #\A) 26) (bit-or c 32) c) (str-byte word k))
+        (return 0))))
+  1)
+
+;; Where the head ends among n bytes, after the empty line that ends it;
+;; or 0 while it has not come whole.
+(func (head-end [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (= (^ (+ at k)) 10)
+      (cond
+        [(and (< (+ k 1) n) (= (^ (+ at (+ k 1))) 10)) (return (+ k 2))]
+        [(and (< (+ k 2) n) (= (^ (+ at (+ k 1))) 13)
+              (= (^ (+ at (+ k 2))) 10))
+         (return (+ k 3))])))
+  0)
+
+;; Reads a head that has come whole, of n bytes: its status line and its
+;; fields. Returns none, or what is wrong with it.
+(func (head-read! [h (@ http)] [from (@ u8)] [n i32]) -> (@? str)
+  (let ([head (http.head h)])
+    (vec-clear! head)
+    (vec-clear! (http.fields h))
+    (vec-append! head from n)
+    ;; a field's value that goes on in a line that begins with a space
+    ;; is one line, the line's end made spaces (RFC 9112 5.2)
+    (let ([at (sure (vec.data head))])
+      (for (k 0 (- n 1))
+        (when (and (= (^ (+ at k)) 10) (one-of (^ (+ at (+ k 1))) 32 9))
+          (set! (^ (+ at k)) 32)
+          (when (and k (= (^ (+ at (- k 1))) 13))
+            (set! (^ (+ at (- k 1))) 32)))))
+    ;; the status line: HTTP/1.x, three digits, and a word for them
+    (let ([at (sure (vec.data head))]
+          [line (line-length at n)])
+      (unless (and (>= line 12) (str-is? "HTTP/1." at 7)
+                   (digit? (^ (+ at 7))) (= (^ (+ at 8)) 32)
+                   (digit? (^ (+ at 9))) (digit? (^ (+ at 10)))
+                   (digit? (^ (+ at 11)))
+                   (or (= line 12) (= (^ (+ at 12)) 32)))
+        (return "the server's answer is not HTTP/1.1"))
+      (set! (http.status h) (+ (* 100 (- (^ (+ at 9)) #\0))
+                               (* 10 (- (^ (+ at 10)) #\0))
+                               (- (^ (+ at 11)) #\0)))
+      (set! (http.reason h) (min line 13))
+      (set! (http.reason-length h) (- line (min line 13)))
+      ;; the fields, a line each, up to the empty one
+      (let ([k (next-line at n 0)])
+        (forever
+          (let ([length (line-length (+ at k) (- n k))])
+            (when (= length 0) (return none))
+            (let ([colon (colon-at (+ at k) length)])
+              (when (<= colon 0)
+                (return "the server's answer has a field that is none"))
+              (let ([f (vec-push! (http.fields h))]
+                    [value (+ colon 1)]
+                    [end length])
+                (while (and (< value end)
+                            (one-of (^ (+ at (+ k value))) 32 9))
+                  (inc! value))
+                (while (and (> end value)
+                            (one-of (^ (+ at (+ k (- end 1)))) 32 9))
+                  (dec! end))
+                (set! (field.name f) k)
+                (set! (field.name-length f) colon)
+                (set! (field.value f) (+ k value))
+                (set! (field.value-length f) (- end value))))
+            (set! k (next-line at n k))))))))
+
+(func inline (digit? [c i32]) -> i32
+  (<u (- c #\0) 10))
+
+;; How long the line is that begins at `at`, without its end, CR LF or
+;; LF; of n bytes at most.
+(func (line-length [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (= (^ (+ at k)) 10)
+      (return (if (and k (= (^ (+ at (- k 1))) 13)) (- k 1) k))))
+  n)
+
+;; Where the line after the one at k begins.
+(func (next-line [at (@ u8)] [n i32] [k i32]) -> i32
+  (while (and (< k n) (!= (^ (+ at k)) 10))
+    (inc! k))
+  (+ k 1))
+
+;; Where a field's colon is, after a name of the letters that a token
+;; has (RFC 9110 5.6.2); or -1 where it is none such.
+(func (colon-at [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (let ([c (^ (+ at k))])
+      (when (= c #\:) (return k))
+      (when (or (<=u c 32) (>=u c 127) (one-of c #\" #\( #\) #\, #\/ #\;
+                                              #\< #\= #\> #\? #\@ #\[
+                                              #\\ #\] #\{ #\}))
+        (return -1))))
+  -1)
+
+;; How the body is read, by what the head says (RFC 9112 6.3); none, or
+;; what is wrong with it.
+(func (body-known! [h (@ http)]) -> (@? str)
+  (let ([status (http.status h)]
+        [coding (http-field h "transfer-encoding")])
+    (cond
+      [(or (= (http.method h) http-head) (= status 204) (= status 304))
+       (set! (http.by h) body-none)]
+      [(>= coding 0)
+       ;; chunked, which must be the last and the only coding
+       (let ([chunked 0] [i coding])
+         (while (>= i 0)
+           (let ([(at n) (http-field-value h i)]
+                 [k 0])
+             (while (< k n)
+               (let ([end (+ k (comma-at (+ at k) (- n k)))]
+                     [(word length) (trimmed (+ at k) (- end k))])
+                 (cond
+                   [(= length 0) (nop)]
+                   [(and (lower-is? word length "chunked") (not chunked))
+                    (set! chunked 1)]
+                   [else
+                    (return "the body comes in a coding that is not read \
+here")])
+                 (set! k (+ end 1)))))
+           (set! i (field-after h "transfer-encoding" i)))
+         (set! (http.by h) (if chunked body-chunks body-to-end))
+         (set! (http.chunk h) chunk-size))]
+      [else
+       (let ([length (i64 -1)] [i (http-field h "content-length")])
+         (while (>= i 0)
+           ;; a list of lengths, all the same (RFC 9110 8.6)
+           (let ([(at n) (http-field-value h i)]
+                 [k 0])
+             (while (< k n)
+               (let ([end (+ k (comma-at (+ at k) (- n k)))]
+                     [(word count) (trimmed (+ at k) (- end k))]
+                     [value (i64 0)])
+                 (when (or (= count 0) (> count 15))
+                   (return "the server's Content-Length is no length"))
+                 (for (j 0 count)
+                   (let ([c (^ (+ word j))])
+                     (unless (digit? c)
+                       (return "the server's Content-Length is no length"))
+                     (set! value (+ (* value (i64 10)) (i64 (- c #\0))))))
+                 (when (and (>= length (i64 0)) (!= value length))
+                   (return "the server said two lengths of the body"))
+                 (set! length value)
+                 (set! k (+ end 1)))))
+           (set! i (field-after h "content-length" i)))
+         (set! (http.length h) length)
+         (set! (http.left h) length)
+         (set! (http.by h) (cond [(< length (i64 0)) body-to-end]
+                                 [(= length (i64 0)) body-none]
+                                 [else body-length])))])
+    none))
+
+(func (comma-at [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (= (^ (+ at k)) #\,) (return k)))
+  n)
+
+;; n bytes without the spaces and tabs at either end.
+(func (trimmed [at (@ u8)] [n i32]) -> ((@ u8) i32)
+  (while (and n (one-of (^ at) 32 9))
+    (inc! at)
+    (dec! n))
+  (while (and n (one-of (^ (+ at (- n 1))) 32 9))
+    (dec! n))
+  (values at n))
+
+;;; ---------------------------------------------------------------- turning
+
+(func (http-turn [s (@ stream)]) -> i32
+  (let ([h ((@ http) (i32 s))]
+        [below (sure (stream.below s))]
+        [moved (stream-turn! below)]
+        [now (host-now)])
+    (when (>= (stream.state s) stream-ended) (return moved))
+    ;; what came is read first: a body that came whole is whole, though
+    ;; the stream failed after it
+    (unless (= (stream-came-count below) (http.seen h))
+      (set! (http.heard h) now))
+    (when-some (why (read! h below))
+      (stream-fail! s why)
+      (return 1))
+    (set! (http.seen h) (stream-came-count below))
+    (cond
+      [(>= (stream.state s) stream-ended) 1]
+      [(= (stream.state below) stream-failed)
+       (stream-fail! s (stream-why below))
+       1]
+      [(= (stream.state below) stream-ended)
+       (cond
+         [(= (stream.state s) stream-opening)
+          (stream-fail! s "the server ended the connection before it \
+answered")]
+         [(= (http.by h) body-to-end) (stream-end! s)]
+         [else
+          (stream-fail! s "the server ended the connection while it was \
+sending the body")])
+       1]
+      [(> (- now (http.heard h)) (* (f64 quiet-most) 1000.0))
+       (let ([t (text-of none)])
+         (text-str! t "the server sent nothing for ")
+         (text-int! t (i64 quiet-most))
+         (text-str! t (if (= quiet-most 1) " second" " seconds"))
+         (let ([why (text->str none t)])
+           (stream-fail! s why)
+           (mem-free none (i32 why) (str-room (str-len why)))
+           (text-free! t)))
+       1]
+      [else (bit-or moved (= (stream.state s) stream-opening))])))
+
+;; Reads what has come up out of the stream below, as far as it goes:
+;; the head, and as much of the body as there is. Returns none, or what
+;; is wrong.
+(func (read! [h (@ http)] [below (@ stream)]) -> (@? str)
+  (loop more
+    (let ([at (stream-came below)]
+          [n (stream-came-count below)])
+      (when (= (stream.state h) stream-opening)
+        (let ([end (head-end at (min n (+ head-most 1)))])
+          (when (= end 0)
+            (when (> n head-most)
+              (return "the server's answer has a head of more than 64 KB"))
+            (return none))
+          (when-some (why (head-read! h at end))
+            (return why))
+          (stream-take! below end)
+          ;; a 1xx is passed over, and another head waited for
+          (cond
+            [(= (http.status h) 101)
+             (return "the server switched to another protocol")]
+            [(< (http.status h) 200) (nop)]
+            [else
+             (when-some (why (body-known! h)) (return why))
+             (stream-opened! h)
+             (when (= (http.by h) body-none)
+               (stream-end! h)
+               (return none))]))
+        (br more))
+      (when (= n 0) (return none))
+      (case (http.by h)
+        [(body-length)
+         (let ([part (i32 (min (i64 n) (http.left h)))])
+           (body! h below at part)
+           (dec! (http.left h) (i64 part))
+           (when (= (http.left h) (i64 0)) (stream-end! h))
+           (return none))]
+        [(body-to-end) (body! h below at n) (return none)]
+        [else
+         (case (http.chunk h)
+           [(chunk-size)
+            (let ([line (line-end at n)])
+              (when (= line 0)
+                (return (if (> n line-most)
+                            "the chunks of the body are not as HTTP has them"
+                            none)))
+              (let ([size (i64 0)] [k 0])
+                (while (and (< k line) (>= (hex-digit (^ (+ at k))) 0))
+                  (set! size (bit-or (shl size (i64 4))
+                                     (i64 (hex-digit (^ (+ at k))))))
+                  (inc! k))
+                (when (or (= k 0) (> k 15))
+                  (return "the chunks of the body are not as HTTP has them"))
+                (stream-take! below line)
+                (set! (http.left h) size)
+                (set! (http.chunk h)
+                      (if (= size (i64 0)) chunk-trailer chunk-bytes))))]
+           [(chunk-bytes)
+            (let ([part (i32 (min (i64 n) (http.left h)))])
+              (body! h below at part)
+              (dec! (http.left h) (i64 part))
+              (when (= (http.left h) (i64 0))
+                (set! (http.chunk h) chunk-end)))]
+           [(chunk-end)
+            (let ([line (line-end at n)])
+              (when (= line 0)
+                (return (if (>= n 2)
+                            "the chunks of the body are not as HTTP has them"
+                            none)))
+              (unless (= (line-length at line) 0)
+                (return "the chunks of the body are not as HTTP has them"))
+              (stream-take! below line)
+              (set! (http.chunk h) chunk-size))]
+           [else
+            ;; the trailer's fields, passed over, to an empty line
+            (let ([line (line-end at n)])
+              (when (= line 0)
+                (return (if (> n head-most)
+                            "the server's answer has a trailer of more \
+than 64 KB"
+                            none)))
+              (stream-take! below line)
+              (when (= (line-length at line) 0)
+                (stream-end! h)
+                (return none)))])])
+      (br more))))
+
+;; Where the first line ends among n bytes, after its LF; or 0 where it
+;; has not come whole.
+(func (line-end [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (= (^ (+ at k)) 10) (return (+ k 1))))
+  0)
+
+(func (hex-digit [c i32]) -> i32
+  (cond [(digit? c) (- c #\0)]
+        [(<u (- (bit-or c 32) #\a) 6) (- (bit-or c 32) 87)]
+        [else -1]))
+
+;; n bytes of the body, given to the layer above.
+(func (body! [h (@ http)] [below (@ stream)] [at (@ u8)] [n i32])
+  (stream-give! h at n)
+  (stream-take! below n)
+  (inc! (http.got h) (i64 n)))

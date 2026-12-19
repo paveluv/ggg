@@ -1,0 +1,282 @@
+;;; ggg/net/url.schwa — a URL of http or https, read into its parts, and
+;;; one URL read against another, as a redirect's Location is (RFC 3986;
+;;; NETWORK.md, URLs).
+;;;
+;;;   (url-read who "https://example.org/a b?c#d")   an (@ url): its
+;;;   (url.why u)        none, or what it is not, in words; if none:
+;;;   (url.secure u)     1 for https
+;;;   (url.host u)       "example.org", as it is looked up: lower case,
+;;;                      an IPv6 address without its brackets
+;;;   (url.port u)       443
+;;;   (url.target u)     "/a%20b?c", what a request asks for
+;;;   (url.text u)       "https://example.org/a%20b?c", the whole
+;;;   (url-against who u "../x")   a URL read against u
+;;;   (url-free! u)
+;;;
+;;; The path's . and .. are taken out, and a space, a control and any
+;;; byte past ASCII are written %XX as browsers write them; a %XX that
+;;; is written stays as it is. A fragment is dropped. A user and a
+;;; password in a URL are refused, and so is a name in other letters
+;;; than ASCII's, which is to be given in its xn-- form.
+
+(library (ggg net url)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg net tcp))
+  (export url url-read url-against url-free!))
+
+(layout url
+  [why (@? str)]                        ; none, if it is one
+  [secure i32]
+  [port i32]
+  [host (@ str)]
+  [target (@ str)]
+  [text (@ str)]
+  [who (@? arena)])
+
+;; Reads a string as a URL.
+(func (url-read [who (@? arena)] [s (@ str)]) -> (@ url)
+  (let ([u ((@ url) (mem-alloc who (size-of url)))])
+    (set! (url.who u) who)
+    (set! (url.why u) (read-into! u (str-bytes s) (str-len s)))
+    u))
+
+(func (url-free! [u (@ url)])
+  (unless (url.why u)
+    (strings-free! u))
+  (mem-free (url.who u) (i32 u) (size-of url)))
+
+(func (strings-free! [u (@ url)])
+  (str-free! (url.who u) (url.host u))
+  (str-free! (url.who u) (url.target u))
+  (str-free! (url.who u) (url.text u)))
+
+(func inline (str-free! [who (@? arena)] [s (@ str)])
+  (mem-free who (i32 s) (str-room (str-len s))))
+
+;; Whether a byte is a letter of ASCII's, and a digit.
+(func inline (letter? [c i32]) -> i32
+  (<u (- (bit-or c 32) #\a) 26))
+
+(func inline (digit? [c i32]) -> i32
+  (<u (- c #\0) 10))
+
+;; Where the first of some bytes is among n at `at`, or n: the end of a
+;; part, before one that begins the next.
+(func (part-end [at (@ u8)] [n i32] [stops (@ str)]) -> i32
+  (for (k 0 n)
+    (for (j 0 (str-len stops))
+      (when (= (^ (+ at k)) (str-byte stops j)) (return k))))
+  n)
+
+;; How long its scheme is, with the colon, or 0 where it has none: a
+;; letter, then letters, digits, + - and ., then a colon.
+(func (scheme-length [at (@ u8)] [n i32]) -> i32
+  (unless (and n (letter? (^ at))) (return 0))
+  (for (k 1 n)
+    (let ([c (^ (+ at k))])
+      (when (= c #\:) (return (+ k 1)))
+      (unless (or (letter? c) (digit? c) (one-of c #\+ #\- #\.))
+        (return 0))))
+  0)
+
+;; Whether the n bytes at `at` are `word`, of any case.
+(func (word-is? [at (@ u8)] [n i32] [word (@ str)]) -> i32
+  (unless (= n (str-len word)) (return 0))
+  (for (k 0 n)
+    (unless (= (bit-or (^ (+ at k)) 32) (str-byte word k)) (return 0)))
+  1)
+
+;; Reads the n bytes at `at` into u, and returns none, or why they are
+;; no URL that is downloaded.
+(func (read-into! [u (@ url)] [at (@ u8)] [n i32]) -> (@? str)
+  (let ([colon (scheme-length at n)])
+    (cond
+      [(word-is? at colon "https:") (set! (url.secure u) 1)]
+      [(word-is? at colon "http:") (set! (url.secure u) 0)]
+      [(= colon 0) (return "a URL begins with http:// or https://")]
+      [else (return "only http and https URLs are downloaded")])
+    (inc! at colon)
+    (dec! n colon)
+    (unless (and (>= n 2) (= (^ at) #\/) (= (^ (+ at 1)) #\/))
+      (return "a URL of http or https has a host, after //"))
+    (inc! at 2)
+    (dec! n 2)
+    ;; the host and port, up to the path, query or fragment
+    (let ([end (part-end at n "/?#")]
+          [host (text-of (url.who u))]
+          [why (host-read! u host at end)])
+      (when-some (no why)
+        (text-free! host)
+        (return no))
+      (set! (url.host u) (text->str (url.who u) host))
+      (text-free! host)
+      (inc! at end)
+      (dec! n end))
+    ;; the path and query, up to a fragment, which is dropped
+    (let ([end (part-end at n "#")]
+          [query (part-end at end "?")]
+          [t (text-of (url.who u))])
+      (if (= query 0)
+          (text-byte! t #\/)
+          (path-written! t at query))
+      (when (< query end)
+        (escaped! t (+ at query) (- end query) 0))
+      (set! (url.target u) (text->str (url.who u) t))
+      ;; and the whole
+      (text-clear! t)
+      (text-str! t (if (url.secure u) "https://" "http://"))
+      (let ([six (part-end (str-bytes (url.host u)) (str-len (url.host u))
+                           ":")])
+        (when (< six (str-len (url.host u))) (text-byte! t #\[))
+        (text-str! t (url.host u))
+        (when (< six (str-len (url.host u))) (text-byte! t #\])))
+      (unless (= (url.port u) (if (url.secure u) 443 80))
+        (text-byte! t #\:)
+        (text-int! t (i64 (url.port u))))
+      (text-str! t (url.target u))
+      (set! (url.text u) (text->str (url.who u) t))
+      (text-free! t))
+    none))
+
+;; Reads the host and the port of the n bytes at `at`, the host into a
+;; text, lower case; and returns none, or why they are none.
+(func (host-read! [u (@ url)] [t (@ (vec u8))] [at (@ u8)] [n i32])
+  -> (@? str)
+  (when (< (part-end at n "@") n)
+    (return "a user and a password in a URL are not sent"))
+  (let ([end n])
+    (cond
+      [(and n (= (^ at) #\[))
+       ;; an IPv6 address, in brackets
+       (let ([close (part-end at n "]")])
+         (when (= close n) (return "a [ in a URL's host is never closed"))
+         (text-bytes! t (+ at 1) (- close 1))
+         (let ([s (text->str none t)]
+               [address ((@ u8) (mem-alloc none 16))]
+               [six (and (< (part-end at close ":") close)
+                         (address-read! address s))])
+           (text-clear! t)
+           (when six (address-text! t address))
+           (str-free! none s)
+           (mem-free none (i32 address) 16)
+           (unless six (return "a URL's host in [ ] is no IPv6 address")))
+         (set! end (+ close 1))
+         (unless (or (= end n) (= (^ (+ at end)) #\:))
+           (return "a URL's host in [ ] is followed by what is no port")))]
+      [else
+       (set! end (part-end at n ":"))
+       (for (k 0 end)
+         (let ([c (^ (+ at k))])
+           (cond
+             [(>=u c 128)
+              (return "a name in other letters than ASCII's is to be given \
+in its xn-- form")]
+             [(or (letter? c) (digit? c) (one-of c #\- #\. #\_))
+              (text-byte! t (if (letter? c) (bit-or c 32) c))]
+             [else (return "a URL's host has a byte that no name has")])))
+       (when (= end 0) (return "a URL's host is empty"))])
+    ;; the port
+    (set! (url.port u) (if (url.secure u) 443 80))
+    (when (< (+ end 1) n)
+      (let ([port 0])
+        (for (k (+ end 1) n)
+          (let ([c (^ (+ at k))])
+            (unless (digit? c) (return "a URL's port is no number"))
+            (set! port (+ (* port 10) (- c #\0)))
+            (when (> port 65535) (return "a URL's port is above 65535"))))
+        (when (= port 0) (return "a URL's port is 0"))
+        (set! (url.port u) port)))
+    none))
+
+;; Writes a path with its . and .. segments taken out (RFC 3986 5.2.4),
+;; and the bytes that are no part of one escaped.
+(func (path-written! [t (@ (vec u8))] [at (@ u8)] [n i32])
+  (let ([start (vec-count t)]
+        [i 0])
+    (while (< i n)
+      (let ([rest (- n i)]
+            [p (+ at i)])
+        (cond
+          [(begins? p rest "../") (inc! i 3)]
+          [(begins? p rest "./") (inc! i 2)]
+          [(begins? p rest "/./") (inc! i 2)]
+          [(is? p rest "/.") (text-byte! t #\/) (set! i n)]
+          [(begins? p rest "/../") (segment-off! t start) (inc! i 3)]
+          [(is? p rest "/..")
+           (segment-off! t start)
+           (text-byte! t #\/)
+           (set! i n)]
+          [(or (is? p rest ".") (is? p rest "..")) (set! i n)]
+          [else
+           ;; the first segment, with the / before it
+           (let ([end (+ 1 (part-end (+ p 1) (- rest 1) "/"))])
+             (escaped! t p end 1)
+             (inc! i end))])))
+    (when (= (vec-count t) start) (text-byte! t #\/))))
+
+(func (begins? [at (@ u8)] [n i32] [s (@ str)]) -> i32
+  (and (>= n (str-len s)) (str-is? s at (str-len s))))
+
+(func (is? [at (@ u8)] [n i32] [s (@ str)]) -> i32
+  (str-is? s at n))
+
+;; Takes the last segment of a path that is written from `start` off,
+;; with the / before it.
+(func (segment-off! [t (@ (vec u8))] [start i32])
+  (let ([k (vec-count t)])
+    (while (and (> k start) (!= (^ (vec-at t (- k 1))) #\/))
+      (dec! k))
+    (vec-shorten! t (max start (- k 1)))))
+
+;; Writes the n bytes at `at`, a space, a control, a byte past ASCII and
+;; " < > ` as %XX, and of a path { } too.
+(func (escaped! [t (@ (vec u8))] [at (@ u8)] [n i32] [path i32])
+  (for (k 0 n)
+    (let ([c (^ (+ at k))])
+      (if (or (<=u c 32) (>=u c 127) (one-of c #\" #\< #\> #\`)
+              (and path (one-of c #\{ #\})))
+          (begin (text-byte! t #\%)
+                 (text-byte! t (hex-upper (shr-u c 4)))
+                 (text-byte! t (hex-upper (bit-and c 15))))
+          (text-byte! t c)))))
+
+;; A hex digit, of upper case, as RFC 3986 2.1 would have it written.
+(func inline (hex-upper [d i32]) -> i32
+  (+ d (if (< d 10) #\0 55)))
+
+;; Reads a reference against a URL that is one (RFC 3986 5.2): it is
+;; written whole, of its parts and the URL's, and read so.
+(func (url-against [who (@? arena)] [base (@ url)] [s (@ str)]) -> (@ url)
+  (let ([at (str-bytes s)]
+        [n (str-len s)])
+    (when (scheme-length at n) (return (url-read who s)))
+    (let ([t (text-of none)]
+          [text (url.text base)]
+          [target (url.target base)]
+          [whole (+ 3 (part-end (str-bytes text) (str-len text) ":"))]
+          [authority (- (str-len text) (str-len target))])
+      (cond
+        [(begins? at n "//")
+         (text-bytes! t (str-bytes text) (- whole 2))]
+        [else
+         (text-bytes! t (str-bytes text) authority)
+         (cond
+           [(begins? at n "/") (nop)]
+           [(or (= n 0) (= (^ at) #\#)) (text-str! t target)]
+           [(= (^ at) #\?)
+            (text-bytes! t (str-bytes target)
+                         (part-end (str-bytes target) (str-len target)
+                                   "?"))]
+           [else
+            ;; the target's path up to its last /, and the reference
+            (let ([path (part-end (str-bytes target) (str-len target) "?")]
+                  [k path])
+              (while (and k (!= (str-byte target (- k 1)) #\/))
+                (dec! k))
+              (text-bytes! t (str-bytes target) k))])])
+      (text-bytes! t at n)
+      (let ([whole-text (text->str none t)]
+            [u (url-read who whole-text)])
+        (str-free! none whole-text)
+        (text-free! t)
+        u))))

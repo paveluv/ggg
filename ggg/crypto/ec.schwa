@@ -1,0 +1,326 @@
+;;; ggg/crypto/ec.schwa — the curves P-256 and P-384 (FIPS 186-5, SEC
+;;; 2): ECDSA's signatures checked, by which most certificates of the
+;;; web are signed that are not RSA's, and P-256's exchange of keys,
+;;; which a server may ask for in X25519's stead.
+;;;
+;;;   (curve-p256)  (curve-p384)    the curve, made when first asked for
+;;;   (ec-public c to key)          the public key of a private one of
+;;;                                 (curve.size c) bytes, as 04 X Y; 0
+;;;                                 where the key is 0 or not below the
+;;;                                 order, to be drawn again
+;;;   (ec-shared c to key peer pn)  the x of key times the peer's point,
+;;;                                 (curve.size c) bytes; 0 where the
+;;;                                 peer's is not a point of the curve
+;;;   (ecdsa? c key kn r rn s sn digest dn)   whether (r, s) is digest's
+;;;                                 signature by the public key, 04 X Y
+;;;
+;;; A point is three numbers, X Y Z, made one modulo p, standing for
+;;; (X/Z, Y/Z): Z is 0 at the point at infinity. A sum is of Renes,
+;;; Costello and Batina's formulas, which are the same for a double and
+;;; for the point at infinity, so that a key times a point is the same
+;;; work at every bit, and the bit chooses by a mask what is kept.
+
+(library (ggg crypto ec)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto bytes) (ggg crypto big))
+  (export curve curve-p256 curve-p384 ec-public ec-shared ecdsa?))
+
+(layout curve
+  [size i32]                            ; bytes of a number
+  [p (@ modulus)]                       ; the field's prime
+  [n (@ modulus)]                       ; the order of the base point
+  [b (@ i32)]                           ; y^2 = x^3 - 3x + b; made one
+  [g (@ i32)]                           ; the base point
+  [p2 (@ i32)] [n2 (@ i32)]             ; p - 2 and n - 2: 1/x is x^those
+  [t (@ i32)])                          ; a sum's work: 8 numbers
+
+;; p, n, b and the base point's x and y, big-endian (SEC 2, 2.4.2 and
+;; 2.5.1).
+(data p256-numbers u8
+  #xff #xff #xff #xff #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00
+  #x00 #x00 #x00 #x00 #x00 #x00 #xff #xff #xff #xff #xff #xff #xff #xff
+  #xff #xff #xff #xff
+  #xff #xff #xff #xff #x00 #x00 #x00 #x00 #xff #xff #xff #xff #xff #xff
+  #xff #xff #xbc #xe6 #xfa #xad #xa7 #x17 #x9e #x84 #xf3 #xb9 #xca #xc2
+  #xfc #x63 #x25 #x51
+  #x5a #xc6 #x35 #xd8 #xaa #x3a #x93 #xe7 #xb3 #xeb #xbd #x55 #x76 #x98
+  #x86 #xbc #x65 #x1d #x06 #xb0 #xcc #x53 #xb0 #xf6 #x3b #xce #x3c #x3e
+  #x27 #xd2 #x60 #x4b
+  #x6b #x17 #xd1 #xf2 #xe1 #x2c #x42 #x47 #xf8 #xbc #xe6 #xe5 #x63 #xa4
+  #x40 #xf2 #x77 #x03 #x7d #x81 #x2d #xeb #x33 #xa0 #xf4 #xa1 #x39 #x45
+  #xd8 #x98 #xc2 #x96
+  #x4f #xe3 #x42 #xe2 #xfe #x1a #x7f #x9b #x8e #xe7 #xeb #x4a #x7c #x0f
+  #x9e #x16 #x2b #xce #x33 #x57 #x6b #x31 #x5e #xce #xcb #xb6 #x40 #x68
+  #x37 #xbf #x51 #xf5)
+
+(data p384-numbers u8
+  #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff
+  #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff
+  #xff #xff #xff #xfe #xff #xff #xff #xff #x00 #x00 #x00 #x00 #x00 #x00
+  #x00 #x00 #xff #xff #xff #xff
+  #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff
+  #xff #xff #xff #xff #xff #xff #xff #xff #xff #xff #xc7 #x63 #x4d #x81
+  #xf4 #x37 #x2d #xdf #x58 #x1a #x0d #xb2 #x48 #xb0 #xa7 #x7a #xec #xec
+  #x19 #x6a #xcc #xc5 #x29 #x73
+  #xb3 #x31 #x2f #xa7 #xe2 #x3e #xe7 #xe4 #x98 #x8e #x05 #x6b #xe3 #xf8
+  #x2d #x19 #x18 #x1d #x9c #x6e #xfe #x81 #x41 #x12 #x03 #x14 #x08 #x8f
+  #x50 #x13 #x87 #x5a #xc6 #x56 #x39 #x8d #x8a #x2e #xd1 #x9d #x2a #x85
+  #xc8 #xed #xd3 #xec #x2a #xef
+  #xaa #x87 #xca #x22 #xbe #x8b #x05 #x37 #x8e #xb1 #xc7 #x1e #xf3 #x20
+  #xad #x74 #x6e #x1d #x3b #x62 #x8b #xa7 #x9b #x98 #x59 #xf7 #x41 #xe0
+  #x82 #x54 #x2a #x38 #x55 #x02 #xf2 #x5d #xbf #x55 #x29 #x6c #x3a #x54
+  #x5e #x38 #x72 #x76 #x0a #xb7
+  #x36 #x17 #xde #x4a #x96 #x26 #x2c #x6f #x5d #x9e #x98 #xbf #x92 #x92
+  #xdc #x29 #xf8 #xf4 #x1d #xbd #x28 #x9a #x14 #x7c #xe9 #xda #x31 #x13
+  #xb5 #xf0 #xb8 #xc0 #x0a #x60 #xb1 #xce #x1d #x7e #x81 #x9d #x7a #x43
+  #x1d #x7c #x90 #xea #x0e #x5f)
+
+(var p256 (@? curve) none)
+(var p384 (@? curve) none)
+
+;; m - 2.
+(func (less-two! [m (@ modulus)] [out (@ i32)])
+  (big-copy! m out (modulus.m m))
+  (let ([borrow i64 2])
+    (for (j 0 (modulus.limbs m))
+      (let ([x (- (i64-u (^ (+ out j))) borrow)])
+        (set! (^ (+ out j)) (i32 x))
+        (set! borrow (shr-u x 63))))))
+
+(func (made-curve [numbers (@ u8)] [size i32]) -> (@ curve)
+  (let ([p (sure (modulus-of numbers size))]
+        [n (sure (modulus-of (+ numbers size) size))]
+        [s (modulus.limbs p)]
+        [c ((@ curve) (mem-alloc none (+ (size-of curve) (shl (* 14 s) 2))))]
+        [words ((@ i32) (+ (i32 c) (size-of curve)))]
+        [g (+ words s)])
+    (set! (curve.size c) size)
+    (set! (curve.p c) p)
+    (set! (curve.n c) n)
+    (set! (curve.b c) words)
+    (set! (curve.g c) g)
+    (set! (curve.p2 c) (+ words (* 4 s)))
+    (set! (curve.n2 c) (+ words (* 5 s)))
+    (set! (curve.t c) (+ words (* 6 s)))
+    (big-read! p words (+ numbers (* 2 size)) size)
+    (big-to! p words words)
+    (big-read! p g (+ numbers (* 3 size)) size)
+    (big-to! p g g)
+    (big-read! p (+ g s) (+ numbers (* 4 size)) size)
+    (big-to! p (+ g s) (+ g s))
+    (big-copy! p (+ g (* 2 s)) (modulus.one p))
+    (less-two! p (curve.p2 c))
+    (less-two! n (curve.n2 c))
+    c))
+
+(func (curve-p256) -> (@ curve)
+  (unless p256
+    (set! p256 (made-curve p256-numbers 32)))
+  (sure p256))
+
+(func (curve-p384) -> (@ curve)
+  (unless p384
+    (set! p384 (made-curve p384-numbers 48)))
+  (sure p384))
+
+(func (point-new [c (@ curve)]) -> (@ i32)
+  ((@ i32) (mem-alloc none (* 12 (modulus.limbs (curve.p c))))))
+
+(func (point-free! [c (@ curve)] [pt (@ i32)])
+  (wipe! ((@ u8) pt) (* 12 (modulus.limbs (curve.p c))))
+  (mem-free none (i32 pt) (* 12 (modulus.limbs (curve.p c)))))
+
+;; out = a + q, any of them the same (Renes, Costello and Batina,
+;; "Complete addition formulas for prime order elliptic curves", 2015,
+;; algorithm 4, of a curve whose a is -3).
+(func (added! [c (@ curve)] [out (@ i32)] [a (@ i32)] [q (@ i32)])
+  (let ([p (curve.p c)] [s (modulus.limbs p)] [w (curve.t c)]
+        [b (curve.b c)]
+        [x1 a] [y1 (+ a s)] [z1 (+ a (* 2 s))]
+        [x2 q] [y2 (+ q s)] [z2 (+ q (* 2 s))]
+        [t0 w] [t1 (+ w s)] [t2 (+ w (* 2 s))] [t3 (+ w (* 3 s))]
+        [t4 (+ w (* 4 s))]
+        [x3 (+ w (* 5 s))] [y3 (+ w (* 6 s))] [z3 (+ w (* 7 s))])
+    (big-mul! p t0 x1 x2) (big-mul! p t1 y1 y2) (big-mul! p t2 z1 z2)
+    (big-add! p t3 x1 y1) (big-add! p t4 x2 y2) (big-mul! p t3 t3 t4)
+    (big-add! p t4 t0 t1) (big-sub! p t3 t3 t4) (big-add! p t4 y1 z1)
+    (big-add! p x3 y2 z2) (big-mul! p t4 t4 x3) (big-add! p x3 t1 t2)
+    (big-sub! p t4 t4 x3) (big-add! p x3 x1 z1) (big-add! p y3 x2 z2)
+    (big-mul! p x3 x3 y3) (big-add! p y3 t0 t2) (big-sub! p y3 x3 y3)
+    (big-mul! p z3 b t2) (big-sub! p x3 y3 z3) (big-add! p z3 x3 x3)
+    (big-add! p x3 x3 z3) (big-sub! p z3 t1 x3) (big-add! p x3 t1 x3)
+    (big-mul! p y3 b y3) (big-add! p t1 t2 t2) (big-add! p t2 t1 t2)
+    (big-sub! p y3 y3 t2) (big-sub! p y3 y3 t0) (big-add! p t1 y3 y3)
+    (big-add! p y3 t1 y3) (big-add! p t1 t0 t0) (big-add! p t0 t1 t0)
+    (big-sub! p t0 t0 t2) (big-mul! p t1 t4 y3) (big-mul! p t2 t0 y3)
+    (big-mul! p y3 x3 z3) (big-add! p y3 y3 t2) (big-mul! p x3 t3 x3)
+    (big-sub! p x3 x3 t1) (big-mul! p z3 t4 z3) (big-mul! p t1 t3 t0)
+    (big-add! p z3 z3 t1)
+    (memory.copy out x3 (* 12 s))))
+
+;; The point at infinity, (0 : 1 : 0).
+(func (infinity! [c (@ curve)] [out (@ i32)])
+  (let ([p (curve.p c)] [s (modulus.limbs p)])
+    (memory.fill out 0 (* 12 s))
+    (big-copy! p (+ out s) (modulus.one p))))
+
+(func inline (bit [k (@ i32)] [i i32]) -> i32
+  (bit-and (shr-u (^ (+ k (shr-u i 5))) (bit-and i 31)) 1))
+
+;; out = k pt, out not pt: at each of the order's bits the point so far
+;; doubled, and pt added to it, and which of the two is kept chosen by
+;; a mask of the bit.
+(func (times! [c (@ curve)] [out (@ i32)] [k (@ i32)] [pt (@ i32)])
+  (let ([s (modulus.limbs (curve.p c))]
+        [sum (point-new c)])
+    (infinity! c out)
+    (for (i (- (modulus.bits (curve.n c)) 1) -1 -1)
+      (added! c out out out)
+      (added! c sum out pt)
+      (let ([mask (- 0 (bit k i))])
+        (for (j 0 (* 3 s))
+          (let ([x (^ (+ out j))])
+            (set! (^ (+ out j))
+                  (bit-xor x (bit-and (bit-xor x (^ (+ sum j))) mask)))))))
+    (point-free! c sum)))
+
+;; pt's x and y, numbers again, where it is not the point at infinity,
+;; which it says.
+(func (affine! [c (@ curve)] [x (@ i32)] [y (@ i32)] [pt (@ i32)]) -> i32
+  (let ([p (curve.p c)] [s (modulus.limbs p)]
+        [z (big-new p)])
+    (big-pow! p z (+ pt (* 2 s)) (curve.p2 c) s)
+    (big-mul! p x pt z)
+    (big-from! p x x)
+    (big-mul! p y (+ pt s) z)
+    (big-from! p y y)
+    (let ([finite (bit-xor (big-zero? p (+ pt (* 2 s))) 1)])
+      (big-free! p z)
+      finite)))
+
+;; A point given as 04 X Y, made one, where it is a point of the curve,
+;; which it says.
+(func (point-read! [c (@ curve)] [out (@ i32)] [bytes (@ u8)] [n i32])
+  -> i32
+  (let ([p (curve.p c)] [s (modulus.limbs p)] [size (curve.size c)]
+        [x out] [y (+ out s)] [z (+ out (* 2 s))]
+        [left (big-new p)] [right (big-new p)])
+    (block read
+      (unless (and (= n (+ 1 (* 2 size))) (= (^ bytes) 4))
+        (br read))
+      (big-read! p x (+ bytes 1) size)
+      (big-read! p y (+ bytes (+ 1 size)) size)
+      (unless (and (big-below? p x (modulus.m p))
+                   (big-below? p y (modulus.m p)))
+        (br read))
+      (big-to! p x x)
+      (big-to! p y y)
+      (big-copy! p z (modulus.one p))
+      ;; y^2 and x^3 - 3x + b
+      (big-mul! p left y y)
+      (big-mul! p right x x)
+      (big-mul! p right right x)
+      (big-sub! p right right x)
+      (big-sub! p right right x)
+      (big-sub! p right right x)
+      (big-add! p right right (curve.b c))
+      (let ([on (big-same? p left right)])
+        (big-free! p left)
+        (big-free! p right)
+        (return on)))
+    (big-free! p left)
+    (big-free! p right)
+    0))
+
+;; Whether k is from 1 to n - 1.
+(func (in-order? [c (@ curve)] [k (@ i32)]) -> i32
+  (let ([n (curve.n c)])
+    (bit-and (big-below? n k (modulus.m n)) (bit-xor (big-zero? n k) 1))))
+
+;; A key of `size` bytes as a number, and whether it is from 1 to n - 1.
+(func (key-read! [c (@ curve)] [k (@ i32)] [key (@ u8)]) -> i32
+  (big-read! (curve.n c) k key (curve.size c))
+  (in-order? c k))
+
+(func (ec-public [c (@ curve)] [to (@ u8)] [key (@ u8)]) -> i32
+  (let ([p (curve.p c)] [s (modulus.limbs p)] [size (curve.size c)]
+        [k (big-new p)] [pt (point-new c)]
+        [fine (key-read! c k key)])
+    (times! c pt k (curve.g c))
+    (set! (^ to) 4)
+    (drop (affine! c pt (+ pt s) pt))
+    (big-write! p (+ to 1) pt size)
+    (big-write! p (+ to (+ 1 size)) (+ pt s) size)
+    (big-free! p k)
+    (point-free! c pt)
+    fine))
+
+(func (ec-shared [c (@ curve)] [to (@ u8)] [key (@ u8)] [peer (@ u8)]
+                 [pn i32]) -> i32
+  (let ([p (curve.p c)] [s (modulus.limbs p)]
+        [k (big-new p)] [q (point-new c)] [pt (point-new c)]
+        [fine (bit-and (key-read! c k key) (point-read! c q peer pn))])
+    (times! c pt k q)
+    (set! fine (bit-and fine (affine! c pt (+ pt s) pt)))
+    (big-write! p to pt (curve.size c))
+    (big-free! p k)
+    (point-free! c q)
+    (point-free! c pt)
+    fine))
+
+;; r or s, big-endian, its zeros in front left out, as a number: whether
+;; it is from 1 to n - 1.
+(func (scalar-read! [c (@ curve)] [k (@ i32)] [bytes (@ u8)] [n i32])
+  -> i32
+  (while (and (> n 0) (= (^ bytes) 0))
+    (inc! bytes)
+    (dec! n))
+  (big-read! (curve.n c) k bytes n)
+  (and (<= n (curve.size c)) (in-order? c k)))
+
+;; u1 G + u2 q, each bit of u1 and u2 adding G, q or G + q: of public
+;; numbers only.
+(func (both-times! [c (@ curve)] [out (@ i32)] [u1 (@ i32)] [u2 (@ i32)]
+                   [q (@ i32)])
+  (let ([gq (point-new c)])
+    (added! c gq (curve.g c) q)
+    (infinity! c out)
+    (for (i (- (modulus.bits (curve.n c)) 1) -1 -1)
+      (added! c out out out)
+      (case (+ (bit u1 i) (shl (bit u2 i) 1))
+        [(1) (added! c out out (curve.g c))]
+        [(2) (added! c out out q)]
+        [(3) (added! c out out gq)]
+        [else (nop)]))
+    (point-free! c gq)))
+
+(func (ecdsa? [c (@ curve)] [key (@ u8)] [kn i32] [r (@ u8)] [rn i32]
+              [s (@ u8)] [sn i32] [digest (@ u8)] [dn i32]) -> i32
+  (let ([p (curve.p c)] [n (curve.n c)] [size (curve.size c)]
+        [limbs (modulus.limbs p)]
+        [q (point-new c)] [pt (point-new c)]
+        [rr (big-new n)] [ss (big-new n)] [e (big-new n)] [zero (big-new n)]
+        [right 0])
+    (when (and (point-read! c q key kn)
+               (scalar-read! c rr r rn)
+               (scalar-read! c ss s sn))
+      ;; e: the digest's first bits, as many as n has, and below n
+      (big-read! n e digest (min dn size))
+      (big-add! n e e zero)
+      ;; 1/s, made one, and u1 = e/s and u2 = r/s, not made one
+      (big-to! n ss ss)
+      (big-pow! n ss ss (curve.n2 c) limbs)
+      (big-mul! n e e ss)
+      (big-mul! n ss rr ss)
+      (both-times! c pt e ss q)
+      ;; x, below n, is r
+      (when (affine! c e ss pt)
+        (big-add! n e e zero)
+        (set! right (big-same? n e rr))))
+    (point-free! c q)
+    (point-free! c pt)
+    (big-free! n rr)
+    (big-free! n ss)
+    (big-free! n e)
+    (big-free! n zero)
+    right))

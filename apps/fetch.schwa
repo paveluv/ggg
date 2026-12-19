@@ -1,0 +1,536 @@
+;;; apps/fetch.schwa — Fetch: a URL downloaded as ggg/net/download has
+;;; it, and all that is seen on the way: each step and its time, the
+;;; status and the fields, how it was secured and by which chain of
+;;; certificates, and the body as it comes. Over https by TLS 1.3 written
+;;; in schwa (ggg/net/tls.schwa); in a browser, by the browser's fetch,
+;;; which shows no chain.
+;;;
+;;; It is a test to make by hand as well: a check at a time is in the
+;;; band at the foot, what to do and what is then to be seen. Most need
+;;; the tree's own servers beside it, which need no internet:
+;;;
+;;;   node tools/serve-tls.mjs
+;;;
+;;; Their certificates are made into out/serve-tls/, and the root of
+;;; them, out/serve-tls/root.pem, is trusted here besides the system's
+;;; store, once it is there.
+;;;
+;;;   1 to 8        a download of those servers', each a check's
+;;;   the field     any URL, fetched by Return in it or by the button
+;;;   Return        the next check, where the field has not the keys
+;;;   Backspace     the check before
+;;;   T             the next theme
+
+(module (apps fetch)
+  (import (ggg heap) (ggg base) (ggg math) (ggg vec) (ggg text) (ggg gfx)
+          (ggg shell) (ggg host) (ggg file) (ggg ui kit) (ggg ui themes)
+          (ggg ui controls) (ggg ui edit) (ggg ui lists) (ggg net stream)
+          (ggg net der) (ggg net x509) (ggg net tls) (ggg net http)
+          (ggg net download)))
+
+(consts 1 id-url id-fetch id-prev id-next id-download id-chain id-fields
+        id-body id-preset)
+
+;;; ---------------------------------------------------------------- downloads
+
+(data preset-urls (@ str)
+  "https://localhost:8443/hello" "https://localhost:8443/chunks"
+  "https://localhost:8443/redirect/3" "https://localhost:8444/"
+  "https://localhost:8445/" "https://localhost:8443/big"
+  "http://localhost:8080/hello" "https://localhost:8446/hello")
+(data preset-names (@ str)
+  "1  Hello" "2  Chunks" "3  Redirects" "4  Other name" "5  Ran out"
+  "6  10 MB" "7  Plain" "8  TLS 1.2")
+(const presets 8)
+
+(var url (@? (vec u8)) none)            ; the field's text
+(var fetching (@? download) none)
+(var trusted i32 0)                     ; the tree's root was found
+
+(func (root-trusted!)
+  (unless trusted
+    (when-some (pem (file-string none "out/serve-tls/root.pem"))
+      (set! trusted (store-add! (x509-store) (str-bytes pem) (str-len pem)))
+      (mem-free none (i32 pem) (str-room (str-len pem))))))
+
+;; Downloads what the field says.
+(func (fetch!)
+  (root-trusted!)
+  (when-some (d fetching)
+    (download-free! d))
+  (let ([t (sure url)]
+        [s (str-make none (text-start t) (text-size t))])
+    (set! fetching (download-start none s))
+    (mem-free none (i32 s) (str-room (str-len s)))))
+
+(func (preset! [k i32])
+  (text-is! (sure url) (^ (+ preset-urls k)))
+  (fetch!))
+
+;;; ---------------------------------------------------------------- the checks
+
+(const checks 11)
+
+(data check-do (@ str)
+  "In a terminal, at the tree's root: node tools/serve-tls.mjs. Then press 1."
+  "Press 2."
+  "Press 3."
+  "Press 4."
+  "Press 5."
+  "Press 6."
+  "Press 7."
+  "Press 8."
+  "End the servers (Control+C in their terminal), and press 1."
+  "Only if you choose to reach the internet: type https://example.org/ in \
+the field, and press Return."
+  "That is all of the checks.")
+
+(data check-see (@ str)
+  "The steps down to done, each with its time: a frame or two, as the \
+network is turned once a frame; status 200 OK; TLS 1.3, \
+TLS_AES_256_GCM_SHA384, x25519; the chain localhost < ggg test middle \
+< ggg test root, the root marked as trusted, the leaf's names \
+localhost, 127.0.0.1 and ::1, its key EC P-256 and the middle's EC \
+P-384; the field x-ggg: hello; the body, \"Hello from the tree's own \
+server.\" At the foot of the Download card, that the tree's root is \
+trusted. (In a browser: by the browser, which shows no chain, and \
+fails unless it trusts the tree's root itself.)"
+  "The body's size is not known as it comes: for some two seconds the \
+bar runs to and fro, and twenty lines come one by one, 'chunk 00' to \
+'chunk 19', the last of them at the foot of the body; then done, 1280 \
+(1 KB), its size not said till the end; the field Transfer-Encoding: \
+chunked."
+  "The route: four URLs, /redirect/3, /redirect/2, /redirect/1, then \
+/hello, and what check 1 showed."
+  "Failed, in red: the certificate is for other.test, not localhost; \
+the chain not trusted, other.test's certificate the one checked. No \
+status, no fields."
+  "Failed: the certificate for localhost ran out on 2025-06-01, its \
+dates 2025-01-01 to 2025-06-01 in the chain, which is not trusted."
+  "The bar fills, and 10485760 of 10485760 bytes; the body's lines are \
+letters that slant to the right."
+  "Status 200 OK, the body of check 1, and: not secured, plain HTTP. No \
+chain."
+  "TLS 1.2, TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, x25519; the chain, \
+the fields and the body of check 1."
+  "Failed, in red: nothing listens at 127.0.0.1 port 8443 (or ::1, as \
+localhost was looked up); TLS 1.3, no cipher chosen; no chain."
+  "The chain of example.org up to a root of the system's store, its \
+dates and keys; status 200 OK, and a page of HTML in the body."
+  "Return and Backspace go through them again.")
+
+(var shown i32 0)
+
+(func (show-check! [k i32])
+  (set! shown (max 0 (min (- checks 1) k))))
+
+;;; ---------------------------------------------------------------- writing
+
+(var said (@? (vec u8)) none)
+
+;; The line, empty, to be written and drawn.
+(func (fresh) -> (@ (vec u8))
+  (let ([t (sure said)])
+    (text-clear! t)
+    t))
+
+(func inline (row-h) -> f32
+  (* 1.35 (font-height (ui-font font-text))))
+
+;; Draws the line in a row of the box, in a label's style.
+(func (drawn! [t (@ (vec u8))] [x f32] [y f32] [w f32] [style i32])
+  (ui-chars-in x y w (row-h) (text-start t) (text-size t)
+               (label-paint style) (label-font style) align-left))
+
+(data step-names (@ str) "looking up" "connecting" "securing" "asking"
+      "reading" "done" "failed")
+
+(func (hash-name [kind i32]) -> (@ str)
+  (case kind [(0) "SHA-256"] [(1) "SHA-384"] [else "SHA-512"]))
+
+;; A count of bytes, and as KB or MB where it is many.
+(func (bytes-text! [t (@ (vec u8))] [n i64])
+  (text-int! t n)
+  (cond
+    [(>= n 1048576)
+     (text-str! t " (")
+     (text-int! t (/ n 1048576))
+     (text-str! t " MB)")]
+    [(>= n 1024)
+     (text-str! t " (")
+     (text-int! t (/ n 1024))
+     (text-str! t " KB)")]
+    [else (nop)]))
+
+;;; ---------------------------------------------------------------- the cards
+
+;; The download: its steps and their times, the status, the bar, how it
+;; was secured, or why it failed.
+(func (download-card [x f32] [y f32] [w f32] [h f32])
+  (let ([(bx by bw bh) (ui-titled-card x y w h "Download")]
+        [(cx cy) (ui-scroll-begin id-download bx by bw bh)]
+        [cw bw]
+        [top cy]
+        [r (row-h)])
+    (if-some (d fetching)
+      (let ([step (download.step d)]
+            [clock (host-now)])
+        ;; each step that it reached, and how long it took, on a line;
+        ;; then the step it is at
+        (let ([t (fresh)])
+          (for (k 0 5)
+            (let ([began (download-began d k)])
+              (when (> began 0.0)
+                (let ([next clock])
+                  (for (j (+ k 1) 7)
+                    (let ([b (download-began d j)])
+                      (when (and (> b 0.0) (< b next) (>= b began))
+                        (set! next b))))
+                  (when (text-size t)
+                    (text-str! t ", "))
+                  (text-str! t (^ (+ step-names k)))
+                  (text-byte! t 32)
+                  (text-int! t (i64 (- next began)))
+                  (text-str! t " ms")))))
+          (drawn! t cx cy cw label-plain)
+          (set! cy (+ cy r)))
+        (let ([t (fresh)])
+          (text-str! t (^ (+ step-names (max 0 step))))
+          (when (download.status d)
+            (text-str! t ": status ")
+            (text-int! t (i64 (download.status d)))
+            (when-some (h (download-http d))
+              (let ([(at n) (http-reason h)])
+                (text-byte! t 32)
+                (text-bytes! t at n))))
+          (drawn! t cx cy cw label-strong)
+          (set! cy (+ cy r)))
+        (cond
+          [(= step download-failed)
+           (let ([t (fresh)])
+             (text-str! t (download-why d))
+             (ui-chars-in cx cy cw r (text-start t) (text-size t)
+                          (theme.danger ui-theme) (ui-font font-strong)
+                          align-left)
+             (set! cy (+ cy r)))]
+          [else
+           (let ([size (download.size d)]
+                 [got (download.got d)])
+             (ui-progress cx (+ cy (* 0.25 r)) cw (* 0.5 r)
+                          (cond
+                            [(= step download-done) 1.0]
+                            [(> size (i64 0))
+                             (f32 (/ (f64 got) (f64 size)))]
+                            [(>= step download-reading) -1.0]
+                            [else 0.0]))
+             (set! cy (+ cy r))
+             (let ([t (fresh)])
+               (bytes-text! t got)
+               (cond
+                 [(>= size (i64 0))
+                  (text-str! t " of ")
+                  (bytes-text! t size)]
+                 [(= step download-done)
+                  (text-str! t ", its size not said till the end")]
+                 [else (text-str! t " of a size not said")])
+               (drawn! t cx cy cw label-plain)
+               (set! cy (+ cy r))))])
+        ;; how it was secured
+        (let ([t (fresh)])
+          (case (download.secured-by d)
+            [(download-by-schwa)
+             (when-some (s (download.tls d))
+               (text-str! t (if (= (tls.version s) #x0303) "TLS 1.2, "
+                                "TLS 1.3, "))
+               (cond
+                 [(tls.suite s)
+                  (text-str! t (tls-suite-name (tls.suite s)))
+                  (text-str! t ", ")
+                  (text-str! t (tls-group-name (tls.group s)))]
+                 [(= (stream.state s) stream-opening)
+                  (text-str! t "its handshake going on")]
+                 [else (text-str! t "no cipher chosen")]))]
+            [(download-by-browser)
+             (text-str! t "by the browser, which shows no chain")]
+            [else (text-str! t "not secured: plain HTTP")])
+          (drawn! t cx cy cw label-plain)
+          (set! cy (+ cy r)))
+        ;; the route, if it went further than it was sent
+        (when (> (download-route-count d) 1)
+          (for (k 0 (download-route-count d))
+            (let ([t (fresh)])
+              (text-str! t (if (= k 0) "route: " "  then "))
+              (text-str! t (download-route d k))
+              (drawn! t cx cy cw label-dim)
+              (set! cy (+ cy r))))))
+      (let ([t (fresh)])
+        (text-str! t "Nothing fetched yet: press 1, or type a URL.")
+        (drawn! t cx cy cw label-dim)
+        (set! cy (+ cy r))))
+    (when (if-some (d fetching)
+            (!= (download.secured-by d) download-by-browser)
+            1)
+      (let ([t (fresh)])
+        (text-str! t (if trusted
+                       "Trusted besides the system's store: the tree's root, \
+out/serve-tls/root.pem."
+                       "The tree's root is not found yet: \
+out/serve-tls/root.pem."))
+        (drawn! t cx cy cw label-faint)
+        (set! cy (+ cy r))))
+    (ui-scroll-end cw (- cy top))))
+
+;; A certificate of the chain, as rows: whom it names and its
+;; organization, its dates, its key and signature, the server's names.
+;; Returns how high that was.
+(func (cert-rows [c (@ cert)] [x f32] [y f32] [w f32] [k i32] [last i32])
+  -> f32
+  (let ([r (row-h)]
+        [y0 y])
+    (let ([t (fresh)]
+          [(at n) (name-part (cert.subject c) (cert.subject-size c)
+                             name-common)])
+      (text-int! t (i64 (+ k 1)))
+      (text-str! t ". ")
+      (text-bytes! t at n)
+      (let ([(o on) (name-part (cert.subject c) (cert.subject-size c)
+                               name-organization)])
+        (when on
+          (text-str! t ", of ")
+          (text-bytes! t o on)))
+      (when (= last 1)
+        (text-str! t "  (trusted)"))
+      (drawn! t x y w label-strong)
+      (set! y (+ y r)))
+    (let ([t (fresh)])
+      (date-text! t (cert.from c))
+      (text-str! t " to ")
+      (date-text! t (cert.until c))
+      (text-str! t ", key ")
+      (case (cert.key-kind c)
+        [(key-rsa) (text-str! t "RSA ")
+                   (text-int! t (i64 (cert.key-bits c)))]
+        [(key-p256) (text-str! t "EC P-256")]
+        [(key-p384) (text-str! t "EC P-384")]
+        [else (text-str! t "of another kind")])
+      (unless (= last 1)
+        (text-str! t ", signed by ")
+        (case (cert.signed-by c)
+          [(sig-rsa) (text-str! t "RSA, ")]
+          [(sig-pss) (text-str! t "RSA-PSS, ")]
+          [else (text-str! t "ECDSA, ")])
+        (text-str! t (hash-name (cert.signed-hash c))))
+      (drawn! t x y w label-plain)
+      (set! y (+ y r)))
+    (when (= k 0)
+      (let ([t (fresh)]
+            [at (cert.names c)]
+            [end (+ at (cert.names-size c))]
+            [count 0])
+        (text-str! t "for ")
+        (while (< at end)
+          (let ([(tag name name-end) (der-next at end)])
+            (when (or (= tag #x82) (= tag #x87))
+              (when count
+                (text-str! t ", "))
+              (name-text! t tag name (- name-end name))
+              (inc! count))
+            (set! at name-end)))
+        (drawn! t x y w label-dim)
+        (set! y (+ y r))))
+    (- (+ y (* 0.4 r)) y0)))
+
+;; The chain as far as it was checked: up to a certificate of the store,
+;; marked as trusted, once the server's certificates were taken; if they
+;; were not, as far as the check went.
+(func (chain-card [x f32] [y f32] [w f32] [h f32])
+  (let ([(cx cy cw ch) (ui-titled-card x y w h "Chain")]
+        [r (row-h)])
+    (if-some (s (if-some (d fetching) (download.tls d) none))
+      (let ([p (tls.path s)]
+            [n (vec-count p)]
+            [taken (tls-trusted? s)]
+            [(vx vy) (ui-scroll-begin id-chain cx cy cw ch)]
+            [at vy])
+        (unless taken
+          (let ([t (fresh)])
+            (text-str! t (if n "Not trusted; as far as it was checked:"
+                           "None yet."))
+            (drawn! t vx at cw label-dim)
+            (set! at (+ at r))))
+        (for (k 0 n)
+          (set! at (+ at (cert-rows ((@ cert) (vec-i32 p k)) vx at cw k
+                                    (and taken (= k (- n 1)))))))
+        (ui-scroll-end cw (- at vy)))
+      (let ([t (fresh)])
+        (text-str! t "No chain: none yet, or not TLS here.")
+        (drawn! t cx cy cw label-dim)))))
+
+(func (fields-card [x f32] [y f32] [w f32] [h f32])
+  (let ([(cx cy cw ch) (ui-titled-card x y w h "Fields")]
+        [r (row-h)])
+    (when-some (d fetching)
+      (when-some (hp (download-http d))
+        (when (download.status d)
+          (let ([(vx vy) (ui-scroll-begin id-fields cx cy cw ch)]
+                [n (http-field-count hp)])
+            (for (k 0 n)
+              (let ([t (fresh)]
+                    [(a an) (http-field-name hp k)]
+                    [(v vn) (http-field-value hp k)])
+                (text-bytes! t a an)
+                (text-str! t ": ")
+                (text-bytes! t v vn)
+                (drawn! t vx (+ vy (* (f32 k) r)) cw label-plain)))
+            (ui-scroll-end cw (* (f32 n) r))))))))
+
+;; The body's last lines that fit, as text, a row at most 160 bytes: a
+;; byte that is no letter as a dot. As it comes, the last that came.
+(func (body-card [x f32] [y f32] [w f32] [h f32])
+  (let ([(cx cy cw ch) (ui-titled-card x y w h "Body, its last lines")]
+        [r (row-h)]
+        [f (ui-font font-mono)])
+    (when-some (d fetching)
+      (let ([b (download-body d)]
+            [n (vec-count b)]
+            [at (text-start b)]
+            [rows (i32 (/ ch r))]
+            [least (max 0 (- n (* rows 160)))]
+            [k n]
+            [lines 0]
+            [y cy])
+        ;; back to the start of the last lines
+        (when (and (> k least) (= (^ (+ at (- k 1))) 10))
+          (dec! k))
+        (while (and (> k least) (< lines rows))
+          (dec! k)
+          (when (= (^ (+ at k)) 10)
+            (inc! lines)))
+        (when (= lines rows)
+          (inc! k))
+        (while (and (< k n) (> rows 0))
+          (let ([t (fresh)]
+                [ends (+ k 160)])
+            (while (and (< k n) (< k ends) (!= (^ (+ at k)) 10))
+              (let ([c (^ (+ at k))])
+                (text-byte! t (if (and (>= c 32) (< c 127)) c 46)))
+              (inc! k))
+            (when (and (< k n) (= (^ (+ at k)) 10))
+              (inc! k))
+            (ui-chars-in cx y cw r (text-start t) (text-size t)
+                         (label-paint label-plain) f align-left)
+            (set! y (+ y r))
+            (dec! rows)))))))
+
+;;; ---------------------------------------------------------------- the band
+
+(func (band-text-w [w f32]) -> f32
+  (- w (* 2.0 (ui-pad)) (* 2.4 (ui-control-h)) (ui-gap)))
+
+(func (check-do-text) -> (@ str)
+  (string-of "Do: " (str (^ (+ check-do shown)))))
+
+(func (check-see-text) -> (@ str)
+  (string-of "See: " (str (^ (+ check-see shown)))))
+
+(func (check-band-h [w f32] [h f32]) -> f32
+  (let ([p (ui-pad)]
+        [tw (band-text-w w)])
+    (min (* 0.4 h)
+         (+ p (font-height (ui-font font-strong)) (* 0.5 (ui-gap))
+            (ui-wrap-h tw (check-do-text) label-strong)
+            (ui-wrap-h tw (check-see-text) label-plain) p))))
+
+(func (check-band [x f32] [y f32] [w f32] [h f32])
+  (let ([p (ui-pad)]
+        [ch (ui-control-h)]
+        [bw (* 1.2 ch)]
+        [tw (band-text-w w)]
+        [f (ui-font font-strong)])
+    (ui-card x y w h)
+    (with-ui-clip (x y w h)
+      (ui-text-in (+ x p) (+ y p) tw (font-height f)
+                  (string-of "Check " (int (+ shown 1)) " of " (int checks)
+                             "   (Return: next, Backspace: back)")
+                  (theme.ink-dim ui-theme) f align-left)
+      (let ([ty (+ y p (font-height f) (* 0.5 (ui-gap)))]
+            [dh (ui-wrap (+ x p) ty tw (check-do-text) label-strong)])
+        (drop (ui-wrap (+ x p) (+ ty dh) tw (check-see-text) label-plain))))
+    (when (ui-button id-prev (- (+ x w) p bw bw (ui-gap)) (+ y p) bw ch none
+                     (with-glyph glyph-left))
+      (show-check! (- shown 1)))
+    (ui-tip "The check before (Backspace)")
+    (when (ui-button id-next (- (+ x w) p bw) (+ y p) bw ch none
+                     (bit-or ui-primary (with-glyph glyph-right)))
+      (show-check! (+ shown 1)))
+    (ui-tip "The next check (Return)")))
+
+;;; ---------------------------------------------------------------- the screen
+
+(var theme-k i32 0)
+
+(func (theme-k! [k i32])
+  (set! theme-k (rem (+ k themes-count) themes-count))
+  (theme-use! (themes theme-k)))
+
+(impl (app-init)
+  (set! url (text-of none))
+  (set! said (text-of none))
+  (text-is! (sure url) (^ preset-urls))
+  (theme-k! 0))
+
+(impl (app-frame [t f64])
+  (drop (net-turn!)))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (ui-pointer what x y button))
+
+(impl (app-wheel [dx f32] [dy f32])
+  (ui-wheel dx dy))
+
+(impl (app-paste [s (@ str)])
+  (ui-paste s))
+
+(impl (app-key [key i32] [mods i32])
+  (unless (or (ui-key key mods) (command? mods))
+    (cond
+      [(and (>= key #\1) (< key (+ #\1 presets))) (preset! (- key #\1))]
+      [(= key key-return) (show-check! (+ shown 1))]
+      [(= key key-backspace) (show-check! (- shown 1))]
+      [(or (= key #\t) (= key #\T)) (theme-k! (+ theme-k 1))]
+      [else (nop)])))
+
+(impl (app-draw [w f32] [h f32])
+  (ui-begin w h)
+  (ui-ground 0.0 0.0 w h)
+  (let ([m (ui-gap)]
+        [p (ui-pad)]
+        [ch (ui-control-h)]
+        [iw (- w m m)]
+        [band-h (check-band-h iw h)]
+        [bw (ui-button-w "Fetch" ui-primary)])
+    ;; the URL, and the servers' downloads under it
+    (when (bit-and (ui-text-field id-url m m (- iw bw m) ch (sure url)
+                                  "A URL, http or https")
+                   edit-entered)
+      (fetch!))
+    (when (ui-button id-fetch (- (+ m iw) bw) m bw ch "Fetch" ui-primary)
+      (fetch!))
+    (ui-flow-begin m (+ m ch m) iw m)
+    (for (k 0 presets)
+      (let ([name (^ (+ preset-names k))]
+            [pw (ui-button-w name 0)]
+            [(px py) (ui-flow-place pw ch)])
+        (when (ui-button (ui-id id-preset k) px py pw ch name 0)
+          (preset! k))))
+    (let ([top (+ m ch m (ui-flow-end) m)]
+          [below (- h m band-h m)]
+          [half (* 0.5 (- iw m))]
+          [rh (- below top)]
+          [up (* 0.6 rh)])
+      (download-card m top half (- up m))
+      (chain-card (+ m half m) top half (- up m))
+      (fields-card m (+ top up) half (- rh up))
+      (body-card (+ m half m) (+ top up) half (- rh up)))
+    (check-band m (- h m band-h) iw band-h))
+  (ui-end))

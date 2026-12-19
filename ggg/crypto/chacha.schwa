@@ -1,0 +1,294 @@
+;;; ggg/crypto/chacha.schwa — ChaCha20, Poly1305, and the two together as
+;;; one cipher that also says whether what it deciphers was changed: the
+;;; AEAD of RFC 8439, the first of TLS 1.3's ciphers here.
+;;;
+;;;   (chacha-key! c key nonce)       c an (@ chacha): a key of 32 bytes
+;;;                                   and a nonce of 12
+;;;   (chacha-xor! c count at n)      n bytes enciphered or deciphered
+;;;                                   where they are, the stream begun at
+;;;                                   its block `count`
+;;;   (chacha-seal! c aad an at n tag)   n bytes enciphered where they
+;;;                                   are, and the 16 bytes of their tag,
+;;;                                   of them and of an bytes at `aad`
+;;;   (chacha-open! c aad an at n tag)   whether the tag is theirs: if
+;;;                                   so they are deciphered, and if not
+;;;                                   they are left as they are
+;;;   (poly1305-init! p key), (poly1305-add! p at n), (poly1305-end! p tag)
+;;;
+;;; Their time is of how many bytes there are, and of nothing else: no
+;;; jump, no address and no count is of the key, of what is enciphered or
+;;; of a tag, and a tag is compared whole (ggg/crypto/bytes.schwa).
+
+(library (ggg crypto chacha)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto bytes))
+  (export chacha chacha-key! chacha-xor! chacha-seal! chacha-open!
+          poly1305 poly1305-init! poly1305-add! poly1305-end!))
+
+;;; ---------------------------------------------------------------- Poly1305
+;;; Numbers below 2^130 - 5 in five limbs of 26 bits, as poly1305-donna
+;;; keeps them: a limb times a limb is below 2^52, and five such sums,
+;;; with the 5 that 2^130 is worth, below 2^64.
+
+(layout poly1305
+  [r i32 5]                             ; the key's first half, clamped
+  [h i32 5]                             ; the sum so far
+  [pad i32 4]                           ; the key's second half
+  [block u8 16]                         ; what is added, to a block
+  [filled i32])
+
+(const limb #x3ffffff)
+
+(func inline (le32 [at (@ u8)]) -> i32
+  (i32.load ((@ i32) at)))
+
+(func (poly1305-init! [p (@ poly1305)] [key (@ u8)])
+  (let ([r (poly1305.r p)])
+    (set! (^ r) (bit-and (le32 key) #x3ffffff))
+    (set! (^ (+ r 1)) (bit-and (shr-u (le32 (+ key 3)) 2) #x3ffff03))
+    (set! (^ (+ r 2)) (bit-and (shr-u (le32 (+ key 6)) 4) #x3ffc0ff))
+    (set! (^ (+ r 3)) (bit-and (shr-u (le32 (+ key 9)) 6) #x3f03fff))
+    (set! (^ (+ r 4)) (bit-and (shr-u (le32 (+ key 12)) 8) #x00fffff)))
+  (memory.fill ((@ u8) (poly1305.h p)) 0 20)
+  (memory.copy ((@ u8) (poly1305.pad p)) (+ key 16) 16)
+  (set! (poly1305.filled p) 0))
+
+(func inline (wide [x i32]) -> i64
+  (i64-u x))
+
+;; Adds the n bytes at `at`, whole blocks of 16, each with a 1 above its
+;; bits, or with `top` 0 a block that brought its own.
+(func (blocks! [p (@ poly1305)] [at (@ u8)] [n i32] [top i32])
+  (let ([r (poly1305.r p)]
+        [h (poly1305.h p)]
+        [r0 (wide (^ r))] [r1 (wide (^ (+ r 1)))] [r2 (wide (^ (+ r 2)))]
+        [r3 (wide (^ (+ r 3)))] [r4 (wide (^ (+ r 4)))]
+        [s1 (* r1 5)] [s2 (* r2 5)] [s3 (* r3 5)]
+        [s4 (* r4 5)]
+        [h0 (^ h)] [h1 (^ (+ h 1))] [h2 (^ (+ h 2))] [h3 (^ (+ h 3))]
+        [h4 (^ (+ h 4))])
+    (while (>= n 16)
+      (inc! h0 (bit-and (le32 at) limb))
+      (inc! h1 (bit-and (shr-u (le32 (+ at 3)) 2) limb))
+      (inc! h2 (bit-and (shr-u (le32 (+ at 6)) 4) limb))
+      (inc! h3 (bit-and (shr-u (le32 (+ at 9)) 6) limb))
+      (inc! h4 (bit-or (shr-u (le32 (+ at 12)) 8) top))
+      (let ([d0 (+ (* (wide h0) r0) (* (wide h1) s4) (* (wide h2) s3)
+                   (* (wide h3) s2) (* (wide h4) s1))]
+            [d1 (+ (* (wide h0) r1) (* (wide h1) r0) (* (wide h2) s4)
+                   (* (wide h3) s3) (* (wide h4) s2))]
+            [d2 (+ (* (wide h0) r2) (* (wide h1) r1) (* (wide h2) r0)
+                   (* (wide h3) s4) (* (wide h4) s3))]
+            [d3 (+ (* (wide h0) r3) (* (wide h1) r2) (* (wide h2) r1)
+                   (* (wide h3) r0) (* (wide h4) s4))]
+            [d4 (+ (* (wide h0) r4) (* (wide h1) r3) (* (wide h2) r2)
+                   (* (wide h3) r1) (* (wide h4) r0))])
+        (inc! d1 (shr-u d0 26))
+        (inc! d2 (shr-u d1 26))
+        (inc! d3 (shr-u d2 26))
+        (inc! d4 (shr-u d3 26))
+        (set! h0 (+ (bit-and (i32 d0) limb)
+                    (* (i32 (shr-u d4 26)) 5)))
+        (set! h1 (bit-and (i32 d1) limb))
+        (set! h2 (bit-and (i32 d2) limb))
+        (set! h3 (bit-and (i32 d3) limb))
+        (set! h4 (bit-and (i32 d4) limb))
+        (inc! h1 (shr-u h0 26))
+        (set! h0 (bit-and h0 limb)))
+      (inc! at 16)
+      (dec! n 16))
+    (set! (^ h) h0)
+    (set! (^ (+ h 1)) h1)
+    (set! (^ (+ h 2)) h2)
+    (set! (^ (+ h 3)) h3)
+    (set! (^ (+ h 4)) h4)))
+
+(func (poly1305-add! [p (@ poly1305)] [at (@ u8)] [n i32])
+  (let ([filled (poly1305.filled p)]
+        [block (poly1305.block p)])
+    (when filled
+      (let ([part (min n (- 16 filled))])
+        (memory.copy (+ block filled) at part)
+        (inc! at part)
+        (dec! n part)
+        (inc! filled part)
+        (when (< filled 16)
+          (set! (poly1305.filled p) filled)
+          (return))
+        (blocks! p block 16 (shl 1 24))))
+    (let ([whole (bit-and n -16)])
+      (blocks! p at whole (shl 1 24))
+      (memory.copy block (+ at whole) (- n whole))
+      (set! (poly1305.filled p) (- n whole)))))
+
+;; Fills the block that was begun with 0s, as the AEAD does after each
+;; of its two parts.
+(func (poly1305-pad! [p (@ poly1305)])
+  (let ([filled (poly1305.filled p)])
+    (when filled
+      (memory.fill (+ (poly1305.block p) filled) 0 (- 16 filled))
+      (blocks! p (poly1305.block p) 16 (shl 1 24))
+      (set! (poly1305.filled p) 0))))
+
+;; b's bits where the mask has them, and a's elsewhere: a choice made in
+;; the same time whichever it is.
+(func inline (chosen [a i32] [b i32] [mask i32]) -> i32
+  (bit-xor a (bit-and (bit-xor a b) mask)))
+
+(func (poly1305-end! [p (@ poly1305)] [tag (@ u8)])
+  (let ([filled (poly1305.filled p)]
+        [block (poly1305.block p)])
+    ;; the last bytes, with their own 1 after them
+    (when filled
+      (set! (^ (+ block filled)) 1)
+      (memory.fill (+ block (+ filled 1)) 0 (- 15 filled))
+      (blocks! p block 16 0)))
+  (let ([h (poly1305.h p)]
+        [h0 (^ h)] [h1 (^ (+ h 1))] [h2 (^ (+ h 2))] [h3 (^ (+ h 3))]
+        [h4 (^ (+ h 4))])
+    ;; carried all the way
+    (inc! h2 (shr-u h1 26)) (set! h1 (bit-and h1 limb))
+    (inc! h3 (shr-u h2 26)) (set! h2 (bit-and h2 limb))
+    (inc! h4 (shr-u h3 26)) (set! h3 (bit-and h3 limb))
+    (inc! h0 (* (shr-u h4 26) 5)) (set! h4 (bit-and h4 limb))
+    (inc! h1 (shr-u h0 26)) (set! h0 (bit-and h0 limb))
+    ;; h - (2^130 - 5) where that is not below 0, by a mask
+    (let ([g0 (+ h0 5)]
+          [g1 (+ h1 (shr-u g0 26))]
+          [g2 (+ h2 (shr-u g1 26))]
+          [g3 (+ h3 (shr-u g2 26))]
+          [g4 (- (+ h4 (shr-u g3 26)) (shl 1 26))]
+          [keep (- (shr-u g4 31) 1)])
+      (set! h0 (chosen h0 (bit-and g0 limb) keep))
+      (set! h1 (chosen h1 (bit-and g1 limb) keep))
+      (set! h2 (chosen h2 (bit-and g2 limb) keep))
+      (set! h3 (chosen h3 (bit-and g3 limb) keep))
+      (set! h4 (chosen h4 g4 keep)))
+    ;; as four words, and the key's second half added
+    (let ([pad (poly1305.pad p)]
+          [f (+ (wide (bit-or h0 (shl h1 26))) (wide (^ pad)))])
+      (i32.store ((@ i32) tag) (i32 f))
+      (set! f (+ (wide (bit-or (shr-u h1 6) (shl h2 20)))
+                 (wide (^ (+ pad 1))) (shr-u f 32)))
+      (i32.store ((@ i32) (+ tag 4)) (i32 f))
+      (set! f (+ (wide (bit-or (shr-u h2 12) (shl h3 14)))
+                 (wide (^ (+ pad 2))) (shr-u f 32)))
+      (i32.store ((@ i32) (+ tag 8)) (i32 f))
+      (set! f (+ (wide (bit-or (shr-u h3 18) (shl h4 8)))
+                 (wide (^ (+ pad 3))) (shr-u f 32)))
+      (i32.store ((@ i32) (+ tag 12)) (i32 f))))
+  (wipe! ((@ u8) p) (size-of poly1305)))
+
+;;; ---------------------------------------------------------------- ChaCha20
+
+(layout chacha
+  [state i32 16]                        ; the words, the count 0
+  [stream u8 64]                        ; a block of the key stream
+  [poly poly1305])
+
+(func (chacha-key! [c (@ chacha)] [key (@ u8)] [nonce (@ u8)])
+  (let ([s (chacha.state c)])
+    ;; "expand 32-byte k"
+    (set! (^ s) #x61707865)
+    (set! (^ (+ s 1)) #x3320646e)
+    (set! (^ (+ s 2)) #x79622d32)
+    (set! (^ (+ s 3)) #x6b206574)
+    (memory.copy ((@ u8) (+ s 4)) key 32)
+    (set! (^ (+ s 12)) 0)
+    (memory.copy ((@ u8) (+ s 13)) nonce 12)))
+
+;; A quarter round, of four variables of the caller's, which it sets.
+(macro (quarter! a b c d)
+  (begin
+    (set! a (+ a b)) (set! d (i32.rotl (bit-xor d a) 16))
+    (set! c (+ c d)) (set! b (i32.rotl (bit-xor b c) 12))
+    (set! a (+ a b)) (set! d (i32.rotl (bit-xor d a) 8))
+    (set! c (+ c d)) (set! b (i32.rotl (bit-xor b c) 7))))
+
+;; Writes the block `count` of the key stream.
+(func (stream-block! [c (@ chacha)] [count i32])
+  (let ([s (chacha.state c)]
+        [x0 (^ s)] [x1 (^ (+ s 1))] [x2 (^ (+ s 2))] [x3 (^ (+ s 3))]
+        [x4 (^ (+ s 4))] [x5 (^ (+ s 5))] [x6 (^ (+ s 6))]
+        [x7 (^ (+ s 7))] [x8 (^ (+ s 8))] [x9 (^ (+ s 9))]
+        [x10 (^ (+ s 10))] [x11 (^ (+ s 11))] [x12 count]
+        [x13 (^ (+ s 13))] [x14 (^ (+ s 14))] [x15 (^ (+ s 15))])
+    (for (round 0 10)
+      (quarter! x0 x4 x8 x12)
+      (quarter! x1 x5 x9 x13)
+      (quarter! x2 x6 x10 x14)
+      (quarter! x3 x7 x11 x15)
+      (quarter! x0 x5 x10 x15)
+      (quarter! x1 x6 x11 x12)
+      (quarter! x2 x7 x8 x13)
+      (quarter! x3 x4 x9 x14))
+    (let ([out ((@ i32) (chacha.stream c))])
+      (set! (^ out) (+ x0 (^ s)))
+      (set! (^ (+ out 1)) (+ x1 (^ (+ s 1))))
+      (set! (^ (+ out 2)) (+ x2 (^ (+ s 2))))
+      (set! (^ (+ out 3)) (+ x3 (^ (+ s 3))))
+      (set! (^ (+ out 4)) (+ x4 (^ (+ s 4))))
+      (set! (^ (+ out 5)) (+ x5 (^ (+ s 5))))
+      (set! (^ (+ out 6)) (+ x6 (^ (+ s 6))))
+      (set! (^ (+ out 7)) (+ x7 (^ (+ s 7))))
+      (set! (^ (+ out 8)) (+ x8 (^ (+ s 8))))
+      (set! (^ (+ out 9)) (+ x9 (^ (+ s 9))))
+      (set! (^ (+ out 10)) (+ x10 (^ (+ s 10))))
+      (set! (^ (+ out 11)) (+ x11 (^ (+ s 11))))
+      (set! (^ (+ out 12)) (+ x12 count))
+      (set! (^ (+ out 13)) (+ x13 (^ (+ s 13))))
+      (set! (^ (+ out 14)) (+ x14 (^ (+ s 14))))
+      (set! (^ (+ out 15)) (+ x15 (^ (+ s 15)))))))
+
+(func (chacha-xor! [c (@ chacha)] [count i32] [at (@ u8)] [n i32])
+  (let ([stream (chacha.stream c)])
+    (while (> n 0)
+      (stream-block! c count)
+      (inc! count)
+      (if (>= n 64)
+          (begin
+            (for (k 0 64 4)
+              (i32.store ((@ i32) (+ at k))
+                         (bit-xor (le32 (+ at k)) (le32 (+ stream k)))))
+            (inc! at 64)
+            (dec! n 64))
+          (begin
+            (for (k 0 n)
+              (set! (^ (+ at k)) (bit-xor (^ (+ at k)) (^ (+ stream k)))))
+            (set! n 0))))
+    (wipe! stream 64)))
+
+;;; ---------------------------------------------------------------- the AEAD
+
+;; The tag of the AEAD (RFC 8439 2.8), of what is enciphered: Poly1305
+;; keyed by the stream's block 0, of the aad, the enciphered bytes, each
+;; filled to 16 with 0s, and the two lengths.
+(func (tag-of! [c (@ chacha)] [aad (@ u8)] [an i32] [at (@ u8)] [n i32]
+               [tag (@ u8)])
+  (let ([p (chacha.poly c)]
+        [stream (chacha.stream c)])
+    (stream-block! c 0)
+    (poly1305-init! p stream)
+    (wipe! stream 64)
+    (poly1305-add! p aad an)
+    (poly1305-pad! p)
+    (poly1305-add! p at n)
+    (poly1305-pad! p)
+    (i64.store ((@ i64) stream) (wide an))
+    (i64.store ((@ i64) (+ stream 8)) (wide n))
+    (poly1305-add! p stream 16)
+    (poly1305-end! p tag)))
+
+(func (chacha-seal! [c (@ chacha)] [aad (@ u8)] [an i32] [at (@ u8)]
+                    [n i32] [tag (@ u8)])
+  (chacha-xor! c 1 at n)
+  (tag-of! c aad an at n tag))
+
+(func (chacha-open! [c (@ chacha)] [aad (@ u8)] [an i32] [at (@ u8)]
+                    [n i32] [tag (@ u8)]) -> i32
+  (let ([mine (+ (chacha.stream c) 48)])
+    (tag-of! c aad an at n mine)
+    (let ([right (same-secret? mine tag 16)])
+      (wipe! mine 16)
+      (when right (chacha-xor! c 1 at n))
+      right)))

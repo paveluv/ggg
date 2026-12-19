@@ -1,0 +1,125 @@
+;;; tests/get.schwa — a URL downloaded (ggg/net/download.schwa), by a
+;;; program of the command line, run by tests/http.mjs:
+;;;
+;;;   node tools/run.mjs out/get.wasm URL [FILE [QUIET [TRUST]]]
+;;;
+;;; It says each step as it is gone on to, then the status, the fields,
+;;; the URLs it went through, how it was secured and by which chain, and
+;;; how many bytes came of how many; and writes the body to the file, if
+;;; one is given and is not "-". QUIET is how many seconds the server
+;;; may send nothing for, if not 30 ("-" for 30). TRUST is a file of
+;;; certificates, PEM, trusted besides the system's.
+;;; Returns 0 if the download was done, whatever its status, and 1 if
+;;; it failed, after it says why.
+
+(module (tests get)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg host) (ggg program)
+          (ggg text) (ggg file) (ggg decimal) (ggg net stream)
+          (ggg net x509) (ggg net tls) (ggg net http) (ggg net download)))
+
+(var said (@? (vec u8)) none)
+
+;; A text to write a line in, empty.
+(func (line) -> (@ (vec u8))
+  (if-some (t said)
+    (then (text-clear! t) t)
+    (else (let ([t (text-of none)])
+            (set! said t)
+            t))))
+
+(func (say! [t (@ (vec u8))])
+  (let ([s (text->str none t)])
+    (host-log s)
+    (mem-free none (i32 s) (str-room (str-len s)))))
+
+(func (step-name [step i32]) -> (@ str)
+  (case step
+    [(download-looking-up) "looking up"]
+    [(download-connecting) "connecting"]
+    [(download-securing) "securing"]
+    [(download-asking) "asking"]
+    [(download-reading) "reading"]
+    [(download-done) "done"]
+    [else "failed"]))
+
+;; How it was secured, and the chain's common names, the server's first.
+(func (secured! [d (@ download)])
+  (when-some (s (download.tls d))
+    (let ([t (line)])
+      (text-str! t (if (= (tls.version s) #x0303) "secured: TLS 1.2 "
+                       "secured: TLS 1.3 "))
+      (text-str! t (tls-suite-name (tls.suite s)))
+      (text-byte! t 32)
+      (text-str! t (tls-group-name (tls.group s)))
+      (say! t))
+    (let ([t (line)]
+          [path (tls.path s)])
+      (text-str! t "chain:")
+      (for (k 0 (vec-count path))
+        (let ([c ((@ cert) (vec-i32 path k))]
+              [(at n) (name-part (cert.subject c) (cert.subject-size c)
+                                 name-common)])
+          (text-str! t (if (= k 0) " " " < "))
+          (text-bytes! t at n)))
+      (say! t))))
+
+(impl (main) -> i32
+  (when (> (arg-count) 3)
+    (when-some (pem (file-string none (arg none 3)))
+      (drop (store-add! (x509-store) (str-bytes pem) (str-len pem)))
+      (mem-free none (i32 pem) (str-room (str-len pem)))))
+  (when (and (> (arg-count) 2) (not (str=? (arg none 2) "-")))
+    (let ([s (arg none 2)]
+          [(seconds after) (read-int (str-bytes s)
+                                     (+ (str-bytes s) (str-len s)))])
+      (http-quiet-most (i32 seconds))))
+  (let ([d (download-start none (arg none 0))]
+        [step -1])
+    (while (< step download-done)
+      (unless (= step (download.step d))
+        (set! step (download.step d))
+        (let ([t (line)])
+          (text-str! t "step: ")
+          (text-str! t (step-name step))
+          (say! t)))
+      (when (< step download-done)
+        (drop (net-wait-turn! 1000))))
+    (when (= step download-failed)
+      (let ([t (line)])
+        (text-str! t "why: ")
+        (text-str! t (download-why d))
+        (say! t))
+      (download-free! d)
+      (return 1))
+    (let ([t (line)])
+      (text-str! t "status: ")
+      (text-int! t (i64 (download.status d)))
+      (text-byte! t 32)
+      (when-some (h (download-http d))
+        (text-bytes! t (http-reason h)))
+      (say! t))
+    (when-some (h (download-http d))
+      (for (i 0 (http-field-count h))
+        (let ([t (line)])
+          (text-str! t "field: ")
+          (text-bytes! t (http-field-name h i))
+          (text-str! t ": ")
+          (text-bytes! t (http-field-value h i))
+          (say! t))))
+    (for (i 0 (download-route-count d))
+      (let ([t (line)])
+        (text-str! t "route: ")
+        (text-str! t (download-route d i))
+        (say! t)))
+    (secured! d)
+    (let ([t (line)])
+      (text-str! t "body: ")
+      (text-int! t (download.got d))
+      (text-str! t " of ")
+      (text-int! t (download.size d))
+      (say! t))
+    (when (and (> (arg-count) 1) (not (str=? (arg none 1) "-")))
+      (let ([b (download-body d)])
+        (drop (file-write (arg none 1) (text-start b) (text-size b)))))
+    (download-free! d)
+    0))

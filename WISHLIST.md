@@ -245,7 +245,126 @@ A constant is known from its line on: `(const a (+ b 1))` above
 `(const b 2)` is refused, "b is not defined". A function may be
 called above its definition.
 
-Where: none written down yet.
+Where, as of 2026-12-18: the same of a signature and a layout. The
+signature of a stream's turn, `(signature (stream-turn [s (@ stream)])
+-> i32)`, is refused above `(layout stream ...)`, "(@ stream): a place
+is of a layout's record ...", and so it stands after the layout whose
+fields hold such functions (`ggg/net/stream.schwa`).
+
+## Leaving a loop, and going round again
+
+`while`, `for` and `forever` name their loops, and the names are their
+own: a body leaves its loop by a `(block name ...)` written around it
+and a `(br name)`, and goes round again from its middle only by a
+`(loop name ...)` written in the macro's place.
+
+Where, as of 2026-12-18: a loop left by a block around it,
+`ggg/clip.schwa:411`, `ggg/heap.schwa:93`, `ggg/ui/edit.schwa:362`,
+`schwa/link.schwa:256`, `schwa/session.schwa:821`, and `moved!` of
+`ggg/net/tcp.schwa` twice (it stops sending where the system takes no
+more, and reading where nothing more has come). A loop gone round
+again from its middle: `read!` of `ggg/net/http.schwa`, which reads
+another head after a 1xx, a `(loop more ...)` where `forever` was
+meant.
+
+What it costs today: no byte, a block being what a `break` would be
+built as; a name and a level of indentation at each.
+
+Considered, and nothing chosen:
+
+- `(break)` and `(again)`, which `while`, `for` and `forever` would
+  make mean their own loop for the forms in them, the block written
+  only where a body says `(break)`.
+- A name given to the loop, `(while more (< k n) ...)`, which a `br`
+  would go round by, and a block around it named too.
+
+## A kind's own record, from its family's
+
+A family of layouts that other libraries add to, a layout and the
+layouts that are `(sub ...)` of it, has no checked way down. A
+sum-layout's `sure-is` knows its layouts, all said in one place; a
+kind that another library adds is of no sum. So `ggg/net/stream.schwa`
+has a stream, and each kind of stream is a layout of its own library
+whose turn is given an `(@ stream)` and takes it for its own by
+`((@ tcp) (i32 s))`, which the compiler takes on the writer's word. A
+function of one kind, stored by mistake in a stream of another, reads
+that one's record as its own.
+
+Where, as of 2026-12-18: each kind's turn and ending, in
+`ggg/net/tcp.schwa` (`tcp-turn`, `tcp-ending`), `ggg/net/http.schwa`
+(`http-turn`, `http-ending`), `ggg/net/download.schwa`
+(`download-turn`, `download-ending`, `fetched-turn`,
+`fetched-ending`, and `download-http`, of the stream below); before,
+`schwa/forms.schwa:218` and `schwa/link.schwa:402`. TLS will add its
+two, and every protocol that is written on streams two more.
+
+What it costs today: no byte; the cast is free, and unchecked.
+
+Considered, and nothing chosen:
+
+- An open sum: the family's first layout has a tag that each kind
+  sets, and `sure-is` compares it and traps: an i32 a record, and a
+  compare at each cast.
+- The tag being a function that the family has already, its turn:
+  `(sure-is tcp s)` compares `(stream.turn s)` with tcp's own, and the
+  record needs no field more.
+- A function value of a signature taken of a function whose parameter
+  is a sub layout of the signature's, `(function stream-turn tcp-turn)`
+  where `tcp-turn` takes an `(@ tcp)`: nothing ties the value to the
+  record it is called with, and so it checks nothing.
+
+## Every bit turned
+
+There is no `bit-not`. A word with every bit turned is written
+`(bit-xor x -1)`, which is what WebAssembly is given for it in any case,
+having no `not` of its own; and what of a word is not in a mask,
+`(bit-and x (bit-xor m -1))`. The -1 is read as a not at each.
+
+Where, as of 2026-12-18: `ggg/ui/kit.schwa:276` and `:769` (a bit taken
+out of a set), `apps/starlings.schwa:4703` (the same), and
+`tests/units.schwa:1119` (of lanes). Four of the S-box's gates in
+`ggg/crypto/aes.schwa`, at 101 to 107, are an xor and a not, written
+`(bit-xor a b -1)`, which reads well enough. The choice by a mask of
+Poly1305's end, in `ggg/crypto/chacha.schwa`, was written with five
+nots, and is now `(chosen a b mask)`, a xor of a and of what of a xor b
+is in the mask, which needs none.
+
+What it costs today: no byte.
+
+Considered, and nothing chosen: `(bit-not x)`, of any whole type and of
+lanes; `(bit-and-not x m)`, which lanes have as `v128.andnot` and a
+whole number as nothing; a macro of the tree's, which would be as many
+bytes as the xor.
+
+## The bytes after a record
+
+A record whose numbers follow it in the same block is found, and its
+numbers after it, by `(+ (i32 m) (size-of modulus))`: an address, a
+count of bytes, and a cast back. Written `(+ m (size-of modulus))`, of
+the place, it moves by that many records, as `+` of a place does, and
+the numbers are laid out a kilobyte away, over other blocks of the
+heap. So they were in `ggg/crypto/big.schwa` and `ggg/crypto/ec.schwa`
+(2026-12-18): the tests of the primitives passed, nothing else being
+there, and the certificates' failed, a curve's prime written over by an
+RSA key's, three tests later. A block has no bounds to trap at.
+
+Where, as of 2026-12-18: written right, `ggg/clip.schwa:87` and
+`ggg/heap.schwa:243`; written wrong and mended, `ggg/crypto/big.schwa:222`
+and `ggg/crypto/ec.schwa:95`.
+
+What it costs today: no byte; a mistake that nothing finds until the
+memory it was laid over is used.
+
+Considered, and nothing chosen:
+
+- `(+ p (size-of T))` of an `(@ T)` refused, as what it means is never
+  meant: one check of the compiler's, of a form whose operand is the
+  size of the place's own layout.
+- A layout's last field of none, `[words i32 0]`, read as where the
+  record ends, as C's flexible array member is: `(modulus.words m)`
+  the numbers' place, with no cast and no size written.
+- A heap that checks, in a build for tests: a guard after each block,
+  looked at when the block is given back.
 
 ## Two libraries with one name
 

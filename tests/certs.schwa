@@ -1,0 +1,76 @@
+;;; tests/certs.schwa — certificates read and chains checked (ggg/net/der
+;;; and ggg/net/x509), for tests/certs.mjs, which makes the certificates
+;;; with OpenSSL and says what each check should answer.
+;;;
+;;;   (check chain cn roots rn host hn now)   the chain of PEM at `chain`,
+;;;     the server's own first, checked for the host against the roots
+;;;     of PEM, at a time in seconds from 1970: what is written at
+;;;     output, "ok: " and the chain's common names, the server's first,
+;;;     or "no: " and why, and its length returned
+;;;   (store-count)                 how many certificates of the system's
+;;;                                 store are read here
+;;;   (date seconds)                YYYY-MM-DD at output, its length
+
+(module (tests certs)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg net der)
+          (ggg net x509)))
+
+(buffer input u8 262144)
+(buffer output u8 4096)
+
+(func (input-place) -> (@ u8) input)
+(func (output-place) -> (@ u8) output)
+(expose "input" input-place)
+(expose "output" output-place)
+
+;; Writes a text at output, and gives it back: its length.
+(func (said [t (@ (vec u8))]) -> i32
+  (let ([n (min (text-size t) 4096)])
+    (memory.copy output (text-start t) n)
+    (text-free! t)
+    n))
+
+(func (checked [chain (@ u8)] [cn i32] [roots (@ u8)] [rn i32]
+               [host (@ u8)] [hn i32] [now f64]) -> i32
+  (let ([given (store-new)]
+        [trusted (store-new)]
+        [name (str-make none host hn)]
+        [path (vec-of none i32)]
+        [t (text-of none)])
+    (drop (store-add! given chain cn))
+    (drop (store-add! trusted roots rn))
+    (if (x509-check (store.certs given) (store.certs trusted) name
+                    (i64 now) path t)
+        (then
+         (text-str! t "ok:")
+         (for (k 0 (vec-count path))
+           (let ([c ((@ cert) (vec-i32 path k))]
+                 [(at n) (name-part (cert.subject c) (cert.subject-size c)
+                                    name-common)])
+             (text-str! t (if (= k 0) " " " < "))
+             (text-bytes! t at n))))
+        (else
+         (let ([why (text->str none t)])
+           (text-clear! t)
+           (text-str! t "no: ")
+           (text-str! t why)
+           (mem-free none (i32 why) (str-room (str-len why))))))
+    (store-free! given)
+    (store-free! trusted)
+    (vec-free! path)
+    (mem-free none (i32 name) (str-room hn))
+    (said t)))
+
+(expose "check" checked)
+
+(func (store-count) -> i32
+  (vec-count (store.certs (x509-store))))
+
+(expose "store-count" store-count)
+
+(func (date [seconds f64]) -> i32
+  (let ([t (text-of none)])
+    (date-text! t (i64 seconds))
+    (said t)))
+
+(expose "date" date)

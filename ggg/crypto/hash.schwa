@@ -1,0 +1,59 @@
+;;; ggg/crypto/hash.schwa — a hash of SHA-2 that is chosen as the code
+;;; runs, as TLS chooses one by the cipher that the server took: SHA-256,
+;;; SHA-384 or SHA-512, behind one record and its four functions.
+;;;
+;;;   (hash-init! c hash-sha256)    c an (@ hash)
+;;;   (hash-add! c at n), (hash-end! c to)
+;;;   (hash-copy! to from)          the hash so far, to go on from twice,
+;;;                                 as TLS hashes its messages
+;;;   (hash-size kind)              32, 48 or 64 bytes
+;;;   (hash-block kind)             64, 128 or 128: HMAC's
+;;;   (hash-of kind at n to)
+
+(library (ggg crypto hash)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto sha256) (ggg crypto sha512))
+  (export hash hash-sha256 hash-sha384 hash-sha512 hash-init! hash-add!
+          hash-end! hash-copy! hash-size hash-block hash-of hash-most))
+
+(consts 0 hash-sha256 hash-sha384 hash-sha512)
+
+;; The most bytes that a hash of these has.
+(const hash-most 64)
+
+(layout hash
+  [kind i32]
+  [short sha256]
+  [long sha512])
+
+(func (hash-size [kind i32]) -> i32
+  (case kind [(hash-sha256) 32] [(hash-sha384) 48] [else 64]))
+
+(func (hash-block [kind i32]) -> i32
+  (if (= kind hash-sha256) 64 128))
+
+(func (hash-init! [c (@ hash)] [kind i32])
+  (set! (hash.kind c) kind)
+  (case kind
+    [(hash-sha256) (sha256-init! (hash.short c))]
+    [(hash-sha384) (sha384-init! (hash.long c))]
+    [else (sha512-init! (hash.long c))]))
+
+(func (hash-add! [c (@ hash)] [at (@ u8)] [n i32])
+  (if (= (hash.kind c) hash-sha256)
+      (sha256-add! (hash.short c) at n)
+      (sha512-add! (hash.long c) at n)))
+
+(func (hash-end! [c (@ hash)] [to (@ u8)])
+  (if (= (hash.kind c) hash-sha256)
+      (sha256-end! (hash.short c) to)
+      (sha512-end! (hash.long c) to)))
+
+(func (hash-copy! [to (@ hash)] [from (@ hash)])
+  (memory.copy to from (size-of hash)))
+
+(func (hash-of [kind i32] [at (@ u8)] [n i32] [to (@ u8)])
+  (case kind
+    [(hash-sha256) (sha256-of at n to)]
+    [(hash-sha384) (sha384-of at n to)]
+    [else (sha512-of at n to)]))

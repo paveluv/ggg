@@ -1,6 +1,7 @@
 // host/node/node.mjs - Node's host for a module of the stack: what a module
 // can be given where there is no screen. It provides the groups "host"
-// (a log, the time), "args", "file" and "thread" of ggg/host.schwa, and
+// (a log, the time, random bytes), "args", "file", "thread" and "net"
+// (host/node/node-net.mjs) of ggg/host.schwa, and
 // stands in for any other function a module imports with one that does
 // nothing, so that a module that draws can still be run for what it
 // computes.
@@ -9,6 +10,7 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { listInto } from '../js/ggg-file.js';
+import { netBridge } from './node-net.mjs';
 
 // Returns the memory that a module asks to be given, or undefined if the
 // module makes its own. Such a module says the memory's pages in a
@@ -54,9 +56,11 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       new Uint8Array(memory().buffer, at + 4, length).slice());
   }
 
+  const net = netBridge(memory, string);
   const groups = {
     host: {
       log: (s) => console.log(string(s)),
+      random: net.random,
       now: () => performance.timeOrigin + performance.now(),
       // the tag of what JavaScript throws
       error: WebAssembly.JSTag,
@@ -103,6 +107,7 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       // the names in a folder, as the host in JavaScript lists them
       list: (path, at, bytes) => listInto(memory(), string(path), at, bytes),
     },
+    net: net.net,
     thread: {
       cores: () => availableParallelism(),
       // a thread is a worker with an instance of its own, made of the

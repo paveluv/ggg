@@ -1,0 +1,61 @@
+;;; tests/echo.schwa — a stream over a connection of the host's (ggg/net/
+;;; tcp.schwa), against a server that sends back what it is sent, run by
+;;; tests/net.mjs:
+;;;
+;;;   node tools/run.mjs out/echo.wasm NAME PORT
+;;;
+;;; It opens a stream to the port of the name, sends 3 MB of random
+;;; bytes, more than the system holds at once both ways, and reads them
+;;; back as they come; it says how many came back and from which
+;;; address, or why it stopped. Returns 0 if all came back.
+
+(module (tests echo)
+  (import (ggg heap) (ggg base) (ggg host) (ggg program) (ggg text)
+          (ggg decimal) (ggg net stream) (ggg net tcp)))
+
+(const sent-bytes 3145728)
+
+;; Whether the n bytes at a are those at b.
+(func (same? [a (@ u8)] [b (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (unless (= (^ (+ a k)) (^ (+ b k))) (return 0)))
+  1)
+
+(impl (main) -> i32
+  (let ([given (arg none 1)]
+        [(port after) (read-int (str-bytes given)
+                                (+ (str-bytes given) (str-len given)))]
+        [t (tcp-open none (arg none 0) (i32 port))]
+        [out (mem-alloc none sent-bytes)]
+        [back 0])
+    (unless (= (host-random ((@ u8) out) sent-bytes) sent-bytes)
+      (host-log "the host gave no random bytes")
+      (return 1))
+    (stream-put! t ((@ u8) out) sent-bytes)
+    (stream-watch! t)
+    (while (and (< (stream.state t) stream-ended) (< back sent-bytes))
+      (drop (net-wait-turn! 1000))
+      (let ([n (min (stream-came-count t) (- sent-bytes back))])
+        (unless (same? (stream-came t) ((@ u8) (+ out back)) n)
+          (host-log "what came back is not what was sent")
+          (return 1))
+        (stream-take! t n)
+        (inc! back n)))
+    (let ([w (text-of none)])
+      (cond
+        [(= back sent-bytes)
+         (text-str! w "echoed ")
+         (text-int! w (i64 back))
+         (text-str! w " bytes from ")
+         (address-text! w (tcp.address t))]
+        [(= (stream.state t) stream-failed)
+         (text-str! w (stream-why t))]
+        [else
+         (text-str! w "the connection ended after ")
+         (text-int! w (i64 back))
+         (text-str! w " bytes")])
+      (host-log (text->str none w)))
+    (let ([all (= back sent-bytes)])
+      (stream-free! t)
+      (mem-free none out sent-bytes)
+      (if all 0 1))))

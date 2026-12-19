@@ -1,0 +1,155 @@
+;;; ggg/crypto/rsa.schwa — RSA signatures checked (RFC 8017): what a
+;;; certificate is signed with most, and what a server signs its
+;;; handshake with where its key is RSA's. Nothing secret is here: the
+;;; key is public and so is what is checked.
+;;;
+;;;   (rsa-pkcs1? n nn e en sig sn kind digest)    whether sig is digest's
+;;;                         signature by the key (n, e) as PKCS #1 v1.5
+;;;                         makes one, digest being of the hash `kind`
+;;;   (rsa-pss? n nn e en sig sn kind digest)      the same as PSS makes
+;;;                         one, by MGF1 of that hash, with a salt of its
+;;;                         length, as TLS 1.3 has it
+;;;
+;;; n and e are big-endian, as a certificate has them. A key of fewer
+;;; than 2048 bits, or of an e of more than 64 bits, is refused, as
+;;; browsers and OpenSSL refuse them.
+
+(library (ggg crypto rsa)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto bytes) (ggg crypto hash)
+          (ggg crypto big))
+  (export rsa-pkcs1? rsa-pss? rsa-least))
+
+(const rsa-least 2048)                  ; bits of a key
+(const e-most 8)                        ; bytes of an e
+
+;; sig^e modulo n, written big-endian in as many bytes as n has, and
+;; that count and n's bits; or none, where the key or the signature is
+;; none: sig must be as long as n, and below it.
+(func (opened [n (@ u8)] [nn i32] [e (@ u8)] [en i32] [sig (@ u8)]
+              [sn i32]) -> ((@? u8) i32 i32)
+  (while (and (> en 0) (= (^ e) 0))
+    (inc! e)
+    (dec! en))
+  (when (or (= en 0) (> en e-most)
+            (= (bit-and (^ (+ e (- en 1))) 1) 0)
+            (and (= en 1) (= (^ e) 1)))
+    (return none 0 0))
+  (if-some (m (modulus-of n nn))
+    (let ([bits (modulus.bits m)]
+          [k (shr-u (+ bits 7) 3)]
+          [s (big-new m)]
+          [power (big-new m)]
+          [em (if (and (>= bits rsa-least) (= sn k)) (mem-alloc none k) 0)])
+      (big-read! m s sig sn)
+      (let ([fine (and em (big-below? m s (modulus.m m)))])
+        (when fine
+          (big-read! m power e en)
+          (big-to! m s s)
+          (big-pow! m s s power (shr-u (+ en 3) 2))
+          (big-from! m s s)
+          (big-write! m ((@ u8) em) s k))
+        (big-free! m s)
+        (big-free! m power)
+        (modulus-free! m)
+        (cond
+          [fine (values ((@ u8) em) k bits)]
+          [else
+           (when em
+             (mem-free none em k))
+           (values none 0 0)])))
+    (values none 0 0)))
+
+;; DigestInfo of SHA-256, before the hash: of SHA-384 and SHA-512 the
+;; same but for three bytes, the lengths and the hash's number.
+(data digest-info u8 #x30 #x31 #x30 #x0d #x06 #x09 #x60 #x86 #x48 #x01
+      #x65 #x03 #x04 #x02 #x01 #x05 #x00 #x04 #x20)
+
+(const info-size (size-of digest-info))
+
+(func (rsa-pkcs1? [n (@ u8)] [nn i32] [e (@ u8)] [en i32] [sig (@ u8)]
+                  [sn i32] [kind i32] [digest (@ u8)]) -> i32
+  (let ([(given k bits) (opened n nn e en sig sn)])
+    (if-some (em given)
+      (let ([h (hash-size kind)]
+            [tail (+ info-size h)]
+            [want ((@ u8) (mem-alloc none k))]
+            [right 0])
+        ;; 00 01, ff to the DigestInfo, 00, the DigestInfo and the hash
+        (when (>= k (+ tail 11))
+          (set! (^ want) 0)
+          (set! (^ (+ want 1)) 1)
+          (memory.fill (+ want 2) #xff (- k tail 3))
+          (let ([info (+ want (- k tail))])
+            (set! (^ (- info 1)) 0)
+            (memory.copy info digest-info info-size)
+            (set! (^ (+ info 1)) (+ #x31 (shl kind 4)))
+            (set! (^ (+ info 14)) (+ 1 kind))
+            (set! (^ (+ info 18)) h)
+            (memory.copy (+ info info-size) digest h))
+          (set! right (same-secret? want em k)))
+        (mem-free none (i32 want) k)
+        (mem-free none (i32 em) k)
+        right)
+      0)))
+
+;; MGF1: the hash of seed and a count of 4 bytes, the count from 0, as
+;; many times as n bytes need, xored onto them.
+(func (masked! [c (@ hash)] [kind i32] [seed (@ u8)] [sn i32]
+               [at (@ u8)] [n i32])
+  (let ([out ((@ u8) (mem-alloc none (+ hash-most 4)))]
+        [count (+ out hash-most)]
+        [h (hash-size kind)])
+    (for (k 0 (/u (+ n (- h 1)) h))
+      (hash-init! c kind)
+      (hash-add! c seed sn)
+      (be32! count k)
+      (hash-add! c count 4)
+      (hash-end! c out)
+      (for (j 0 (min h (- n (* k h))))
+        (let ([to (+ at (+ (* k h) j))])
+          (set! (^ to) (bit-xor (^ to) (^ (+ out j)))))))
+    (mem-free none (i32 out) (+ hash-most 4))))
+
+(func (rsa-pss? [n (@ u8)] [nn i32] [e (@ u8)] [en i32] [sig (@ u8)]
+                [sn i32] [kind i32] [digest (@ u8)]) -> i32
+  (let ([(given k bits) (opened n nn e en sig sn)])
+    (if-some (whole given)
+      ;; EM has bits - 1 bits: where those are a whole of bytes, its
+      ;; first byte is 0, and not of EM
+      (let ([em-bits (- bits 1)]
+            [em-len (shr-u (+ em-bits 7) 3)]
+            [em (+ whole (- k em-len))]
+            [h (hash-size kind)]
+            [db-len (- em-len h 1)]
+            [top (- (shl em-len 3) em-bits)]
+            [c ((@ hash) (mem-alloc none (size-of hash)))]
+            [mine ((@ u8) (mem-alloc none (+ hash-most 8)))]
+            [right 0])
+        (block checked
+          (when (or (and (< em-len k) (!= (^ whole) 0))
+                    (< em-len (+ h h 2))
+                    (!= (^ (+ em (- em-len 1))) #xbc)
+                    (bit-and (^ em) (bit-xor (shr-u #xff top) #xff)))
+            (br checked))
+          (masked! c kind (+ em db-len) h em db-len)
+          (set! (^ em) (bit-and (^ em) (shr-u #xff top)))
+          ;; zeros, a 1, and the salt
+          (for (j 0 (- db-len h 1))
+            (when (^ (+ em j))
+              (br checked)))
+          (unless (= (^ (+ em (- db-len h 1))) 1)
+            (br checked))
+          ;; the hash of 8 zeros, the digest and the salt
+          (memory.fill mine 0 8)
+          (hash-init! c kind)
+          (hash-add! c mine 8)
+          (hash-add! c digest h)
+          (hash-add! c (+ em (- db-len h)) h)
+          (hash-end! c mine)
+          (set! right (same-secret? mine (+ em db-len) h)))
+        (mem-free none (i32 mine) (+ hash-most 8))
+        (mem-free none (i32 c) (size-of hash))
+        (mem-free none (i32 whole) k)
+        right)
+      0)))

@@ -1,0 +1,96 @@
+;;; ggg/crypto/hmac.schwa — HMAC (RFC 2104) of a hash of ggg/crypto/hash,
+;;; and HKDF of it (RFC 5869), from which TLS makes its keys.
+;;;
+;;;   (hmac-init! m kind key n)     m an (@ hmac), keyed
+;;;   (hmac-add! m at n), (hmac-end! m to)   the hash's size, at `to`
+;;;   (hmac-of kind key kn at n to)
+;;;   (hkdf-extract kind salt sn ikm in to)  a key of the hash's size
+;;;   (hkdf-expand kind key kn info in to n) n bytes of a key, made of it
+;;;
+;;; Its time is of how many bytes there are, and not of what they are.
+
+(library (ggg crypto hmac)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto bytes) (ggg crypto hash))
+  (export hmac hmac-init! hmac-add! hmac-end! hmac-of hkdf-extract
+          hkdf-expand))
+
+(layout hmac
+  [inner hash]
+  [outer hash]
+  [pad u8 128])
+
+(func (hmac-init! [m (@ hmac)] [kind i32] [key (@ u8)] [n i32])
+  (let ([block (hash-block kind)]
+        [pad (hmac.pad m)])
+    (memory.fill pad 0 block)
+    (if (> n block)
+        (hash-of kind key n pad)
+        (memory.copy pad key n))
+    (for (k 0 block)
+      (set! (^ (+ pad k)) (bit-xor (^ (+ pad k)) #x36)))
+    (hash-init! (hmac.inner m) kind)
+    (hash-add! (hmac.inner m) pad block)
+    (for (k 0 block)
+      (set! (^ (+ pad k)) (bit-xor (^ (+ pad k)) (bit-xor #x36 #x5c))))
+    (hash-init! (hmac.outer m) kind)
+    (hash-add! (hmac.outer m) pad block)
+    (wipe! pad block)))
+
+(func inline (hmac-add! [m (@ hmac)] [at (@ u8)] [n i32])
+  (hash-add! (hmac.inner m) at n))
+
+(func (hmac-end! [m (@ hmac)] [to (@ u8)])
+  (let ([pad (hmac.pad m)]
+        [size (hash-size (hash.kind (hmac.inner m)))])
+    (hash-end! (hmac.inner m) pad)
+    (hash-add! (hmac.outer m) pad size)
+    (hash-end! (hmac.outer m) to)
+    (wipe! pad size)))
+
+(func (hmac-of [kind i32] [key (@ u8)] [kn i32] [at (@ u8)] [n i32]
+               [to (@ u8)])
+  (let ([m ((@ hmac) (mem-alloc none (size-of hmac)))])
+    (hmac-init! m kind key kn)
+    (hmac-add! m at n)
+    (hmac-end! m to)
+    (wipe! (u8-of m) (size-of hmac))
+    (mem-free none (i32 m) (size-of hmac))))
+
+(func inline (u8-of [m (@ hmac)]) -> (@ u8)
+  ((@ u8) m))
+
+;; HKDF-Extract: a key of the hash's size, made of what is given and a
+;; salt; where there is no salt, a salt of 0s that long.
+(func (hkdf-extract [kind i32] [salt (@ u8)] [sn i32] [ikm (@ u8)]
+                    [in i32] [to (@ u8)])
+  (if (= sn 0)
+      (let ([zeros ((@ u8) (mem-alloc none hash-most))])
+        (memory.fill zeros 0 hash-most)
+        (hmac-of kind zeros (hash-size kind) ikm in to)
+        (mem-free none (i32 zeros) hash-most))
+      (hmac-of kind salt sn ikm in to)))
+
+;; HKDF-Expand: n bytes, at most 255 of the hash's size, made of a key
+;; and what they are for.
+(func (hkdf-expand [kind i32] [key (@ u8)] [kn i32] [info (@ u8)]
+                   [in i32] [to (@ u8)] [n i32])
+  (let ([m ((@ hmac) (mem-alloc none (size-of hmac)))]
+        [t ((@ u8) (mem-alloc none (+ hash-most 1)))]
+        [size (hash-size kind)]
+        [made 0]
+        [count 1])
+    (while (< made n)
+      (hmac-init! m kind key kn)
+      (when (> made 0) (hmac-add! m t size))
+      (hmac-add! m info in)
+      (set! (^ (+ t hash-most)) count)
+      (hmac-add! m (+ t hash-most) 1)
+      (hmac-end! m t)
+      (memory.copy (+ to made) t (min size (- n made)))
+      (inc! made size)
+      (inc! count))
+    (wipe! t (+ hash-most 1))
+    (wipe! (u8-of m) (size-of hmac))
+    (mem-free none (i32 t) (+ hash-most 1))
+    (mem-free none (i32 m) (size-of hmac))))

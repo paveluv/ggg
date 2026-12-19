@@ -1,0 +1,185 @@
+;;; tests/crypto.schwa — the primitives of ggg/crypto, shown to the host
+;;; for tests/crypto.mjs, which holds them to the examples of their
+;;; standards and to node:crypto, over many inputs drawn by chance. The
+;;; host writes what a function is given into `input` and reads what it
+;;; made out of `output`.
+
+(module (tests crypto)
+  (import (ggg heap) (ggg base) (ggg crypto bytes) (ggg crypto hash)
+          (ggg crypto hmac) (ggg crypto chacha) (ggg crypto x25519)
+          (ggg crypto aes) (ggg crypto big) (ggg crypto rsa)
+          (ggg crypto ec)))
+
+(buffer input u8 1048576)
+(buffer output u8 1024)
+
+(func (input-place) -> (@ u8) input)
+(func (output-place) -> (@ u8) output)
+(expose "input" input-place)
+(expose "output" output-place)
+
+;; The hash of n bytes at `at`, given in pieces of `piece` bytes, or at
+;; once where it is 0.
+(func (hash-pieces [kind i32] [at (@ u8)] [n i32] [piece i32])
+  (if (= piece 0)
+      (hash-of kind at n output)
+      (let ([c ((@ hash) (mem-alloc none (size-of hash)))])
+        (hash-init! c kind)
+        (while (> n 0)
+          (let ([part (min piece n)])
+            (hash-add! c at part)
+            (inc! at part)
+            (dec! n part)))
+        (hash-end! c output)
+        (mem-free none (i32 c) (size-of hash)))))
+
+(expose "hash" hash-pieces)
+
+(func (hmac-made [kind i32] [key (@ u8)] [kn i32] [at (@ u8)] [n i32])
+  (hmac-of kind key kn at n output))
+
+(expose "hmac" hmac-made)
+
+;; HKDF's key at `output`, and n bytes made of it after 64.
+(func (hkdf-made [kind i32] [salt (@ u8)] [sn i32] [ikm (@ u8)] [in i32]
+                 [info (@ u8)] [infon i32] [n i32])
+  (hkdf-extract kind salt sn ikm in output)
+  (hkdf-expand kind output (hash-size kind) info infon (+ output 64) n))
+
+(expose "hkdf" hkdf-made)
+
+(func (same [a (@ u8)] [b (@ u8)] [n i32]) -> i32
+  (same-secret? a b n))
+
+(expose "same" same)
+
+;;; ChaCha20 and Poly1305, and the two together: the tag of what is
+;;; sealed is written after it.
+
+(buffer ciphers chacha 1)
+
+(func (chacha-made [key (@ u8)] [nonce (@ u8)] [count i32] [at (@ u8)]
+                   [n i32])
+  (chacha-key! ciphers key nonce)
+  (chacha-xor! ciphers count at n))
+
+(expose "chacha" chacha-made)
+
+(func (poly1305-made [key (@ u8)] [at (@ u8)] [n i32] [piece i32])
+  (let ([p (chacha.poly ciphers)])
+    (poly1305-init! p key)
+    (while (> n 0)
+      (let ([part (if piece (min piece n) n)])
+        (poly1305-add! p at part)
+        (inc! at part)
+        (dec! n part)))
+    (poly1305-end! p output)))
+
+(expose "poly1305" poly1305-made)
+
+(func (sealed [key (@ u8)] [nonce (@ u8)] [aad (@ u8)] [an i32]
+              [at (@ u8)] [n i32])
+  (chacha-key! ciphers key nonce)
+  (chacha-seal! ciphers aad an at n (+ at n)))
+
+(expose "seal" sealed)
+
+(func (opened [key (@ u8)] [nonce (@ u8)] [aad (@ u8)] [an i32]
+              [at (@ u8)] [n i32]) -> i32
+  (chacha-key! ciphers key nonce)
+  (chacha-open! ciphers aad an at n (+ at n)))
+
+(expose "open" opened)
+
+;;; X25519: scalar times point, and times the curve's 9.
+
+(func (x25519-made [scalar (@ u8)] [point (@ u8)])
+  (x25519 output scalar point))
+
+(expose "x25519" x25519-made)
+
+(func (x25519-public [scalar (@ u8)])
+  (x25519-base output scalar))
+
+(expose "x25519-base" x25519-public)
+
+;;; AES, four blocks at a time, and GCM: the tag after what is sealed.
+
+(buffer aes-work gcm 1)
+
+(func (aes-made [key (@ u8)] [kn i32] [at (@ u8)])
+  (gcm-key! aes-work key kn)
+  (aes-blocks! aes-work at))
+
+(expose "aes" aes-made)
+
+(func (gcm-sealed [key (@ u8)] [kn i32] [nonce (@ u8)] [aad (@ u8)]
+                  [an i32] [at (@ u8)] [n i32])
+  (gcm-key! aes-work key kn)
+  (gcm-seal! aes-work nonce aad an at n (+ at n)))
+
+(expose "gcm-seal" gcm-sealed)
+
+(func (gcm-opened [key (@ u8)] [kn i32] [nonce (@ u8)] [aad (@ u8)]
+                  [an i32] [at (@ u8)] [n i32]) -> i32
+  (gcm-key! aes-work key kn)
+  (gcm-open! aes-work nonce aad an at n (+ at n)))
+
+(expose "gcm-open" gcm-opened)
+
+;;; Big numbers: a^e modulo m, all big-endian, as many bytes as m has
+;;; at output; 0 where m is no modulus.
+
+(func (power-made [m (@ u8)] [mn i32] [a (@ u8)] [an i32] [e (@ u8)]
+                  [en i32]) -> i32
+  (if-some (modulus (modulus-of m mn))
+    (let ([x (big-new modulus)]
+          [y (big-new modulus)])
+      (big-read! modulus x a an)
+      (big-read! modulus y e en)
+      (big-to! modulus x x)
+      (big-pow! modulus x x y (shr-u (+ en 3) 2))
+      (big-from! modulus x x)
+      (big-write! modulus output x mn)
+      (big-free! modulus x)
+      (big-free! modulus y)
+      (modulus-free! modulus)
+      1)
+    0))
+
+(expose "power" power-made)
+
+;;; RSA's signatures, checked.
+
+(func (pkcs1-checked [n (@ u8)] [nn i32] [e (@ u8)] [en i32] [sig (@ u8)]
+                     [sn i32] [kind i32] [digest (@ u8)]) -> i32
+  (rsa-pkcs1? n nn e en sig sn kind digest))
+
+(expose "rsa-pkcs1" pkcs1-checked)
+
+(func (pss-checked [n (@ u8)] [nn i32] [e (@ u8)] [en i32] [sig (@ u8)]
+                   [sn i32] [kind i32] [digest (@ u8)]) -> i32
+  (rsa-pss? n nn e en sig sn kind digest))
+
+(expose "rsa-pss" pss-checked)
+
+;;; The curves: 0 is P-256 and 1 P-384.
+
+(func (curve-of [which i32]) -> (@ curve)
+  (if which (curve-p384) (curve-p256)))
+
+(func (public-made [which i32] [key (@ u8)]) -> i32
+  (ec-public (curve-of which) output key))
+
+(expose "ec-public" public-made)
+
+(func (shared-made [which i32] [key (@ u8)] [peer (@ u8)] [pn i32]) -> i32
+  (ec-shared (curve-of which) output key peer pn))
+
+(expose "ec-shared" shared-made)
+
+(func (ecdsa-checked [which i32] [key (@ u8)] [kn i32] [r (@ u8)] [rn i32]
+                     [s (@ u8)] [sn i32] [digest (@ u8)] [dn i32]) -> i32
+  (ecdsa? (curve-of which) key kn r rn s sn digest dn))
+
+(expose "ecdsa" ecdsa-checked)

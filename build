@@ -15,6 +15,8 @@
 #   ./build schwac-native   the compiler as a binary of this machine's,
 #                        out/schwac-native, which needs no engine to
 #                        run; nothing here uses it
+#   ./build program tests/get.schwa   a program of the command line
+#                        the same way, out/get-program
 #   ./build host         the host in C, out/ggg: a program that runs a
 #                        module in a window, with no JavaScript in it
 #                        (host/README.md says what it needs)
@@ -120,6 +122,33 @@ wabt_of() {
     esac
   done
   (cd "$(dirname "$at")/.." && pwd)
+}
+
+# wasm2c's function that makes an instance of a program takes a
+# parameter for each group of the host's that the module imports from:
+# INSTANTIATE, in instantiate.h beside the program's C, gives each its
+# NULL (host/c/program.c).
+instantiating() {
+  groups="$(grep -o 'wasm2c_program_instantiate([^)]*)' "$1/program.h" \
+    | tr -cd ',' | wc -c)"
+  nulls=""
+  for _ in $(seq "$groups"); do nulls="$nulls, NULL"; done
+  printf '#define INSTANTIATE(p) wasm2c_program_instantiate(p%s)\n' \
+    "$nulls" > "$1/instantiate.h"
+}
+
+# Makes a program's module ($1) a binary with no engine in it ($3), its
+# C written in a folder ($2) by wasm2c, of the wabt that $wasm2c and
+# $runtime say, with the host of a program of the command line.
+binary() {
+  mkdir -p "$2"
+  "$wasm2c" "$1" -n program -o "$2/program.c"
+  instantiating "$2"
+  cc -O2 "-I$WABT/include" "-I$runtime" "-I$2" \
+    "$2/program.c" host/c/program.c "$runtime/wasm-rt-impl.c" \
+    "$runtime/wasm-rt-exceptions-impl.c" "$runtime/wasm-rt-mem-impl.c" \
+    -lm -lpthread -o "$3"
+  strip "$3"
 }
 
 # Says what ./build schwac-native lacks, and how to have what it needs.
@@ -282,6 +311,12 @@ case "${1:-all}" in
     compile tests/numbers.schwa
     node tools/test.mjs out/numbers.wasm
     node tests/numbers.mjs
+    compile tests/urls.schwa
+    node tools/test.mjs out/urls.wasm
+    compile tests/crypto.schwa
+    node tests/crypto.mjs out/crypto.wasm
+    compile tests/certs.schwa
+    node tests/certs.mjs out/certs.wasm
     tests/programs.sh
     tests/compile.sh
     node tests/checked.mjs
@@ -341,13 +376,7 @@ $runtime has none"
     command -v cc > /dev/null ||
       native_needs "a C compiler, and there is no cc"
     compiler
-    mkdir -p out/native
-    "$wasm2c" out/schwac.wasm -n program -o out/native/program.c
-    cc -O2 "-I$WABT/include" "-I$runtime" -Iout/native \
-      out/native/program.c host/c/program.c "$runtime/wasm-rt-impl.c" \
-      "$runtime/wasm-rt-exceptions-impl.c" "$runtime/wasm-rt-mem-impl.c" \
-      -lm -o out/schwac-native
-    strip out/schwac-native
+    binary out/schwac.wasm out/native out/schwac-native
     # it is the compiler if it builds the compiler as the compiler does
     out/schwac-native schwa/schwac.schwa out/native/schwac.wasm > /dev/null
     if ! cmp -s out/schwac.wasm out/native/schwac.wasm; then
@@ -357,6 +386,25 @@ out/schwac.wasm does" >&2
     fi
     echo "out/schwac-native: $(wc -c < out/schwac-native) bytes; \
 it builds the compiler as the compiler builds itself" ;;
+  program)
+    # a program of the command line as a binary with no engine in it:
+    # ./build program tests/get.schwa makes out/get-program
+    [ -n "$2" ] || { echo "build: it is ./build program FILE" >&2; exit 1; }
+    [ -z "$WABT" ] && [ -e host/c/unpacked/wabt/bin/wasm2c ] &&
+      WABT=host/c/unpacked/wabt
+    wasm2c="${WABT:+$WABT/bin/}wasm2c"
+    command -v "$wasm2c" > /dev/null ||
+      native_needs "wasm2c, and there is no $wasm2c"
+    [ -n "$WABT" ] || WABT="$(wabt_of "$wasm2c")"
+    runtime="$WABT/share/wabt/wasm2c"
+    [ -e "$runtime/wasm-rt-impl.c" ] ||
+      native_needs "the files that wasm2c's C runs with, and \
+$runtime has none"
+    compiler
+    name="$(basename "$2" .schwa)"
+    node tools/run.mjs out/schwac.wasm "$2" "out/$name.wasm" > /dev/null
+    binary "out/$name.wasm" "out/native/$name" "out/$name-program"
+    echo "out/$name-program: $(wc -c < "out/$name-program") bytes" ;;
   host)
     wasmtime="${WASMTIME:-host/c/unpacked/wasmtime}"
     dawn="${DAWN:-host/c/unpacked/dawn}"

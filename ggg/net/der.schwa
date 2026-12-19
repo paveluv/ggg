@@ -1,0 +1,182 @@
+;;; ggg/net/der.schwa — DER read (X.690), as certificates and TLS's
+;;; signatures are written; PEM's base64 read, as a system's store is
+;;; written; and the times of a certificate, as seconds from 1970.
+;;;
+;;;   (der-next at end)             the tag at `at`, and where what it
+;;;                                 holds begins and ends: tag -1 where
+;;;                                 it is no DER, or goes past `end`,
+;;;                                 and `end` for both, so that a walk
+;;;                                 over what is none ends
+;;;   (der-same? at n bytes m)      whether two pieces are the same bytes
+;;;   (pem-next at end to)          the next "BEGIN CERTIFICATE" at or
+;;;                                 after `at`, its bytes written at
+;;;                                 `to`: how many, and where it ended;
+;;;                                 0 where there is none, -1 where its
+;;;                                 base64 is none
+;;;   (der-time tag body body-end)  a UTCTime's or GeneralizedTime's
+;;;                                 seconds from 1970, or -1
+;;;   (date-text! t seconds)        YYYY-MM-DD, added to a text
+;;;
+;;; DER as certificates need it: tags of one byte, lengths of four bytes
+;;; at most and written in the fewest, and never of no end.
+
+(library (ggg net der)
+  (layer 33)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text))
+  (export der-next der-same? pem-next der-time date-text!
+          der-sequence der-integer der-bits der-octets der-oid der-null
+          der-boolean der-utc der-general der-set))
+
+(const der-boolean #x01)
+(const der-integer #x02)
+(const der-bits #x03)
+(const der-octets #x04)
+(const der-null #x05)
+(const der-oid #x06)
+(const der-utc #x17)
+(const der-general #x18)
+(const der-sequence #x30)
+(const der-set #x31)
+
+(func (der-next [at (@ u8)] [end (@ u8)]) -> (i32 (@ u8) (@ u8))
+  (block none
+    (when (or (< (- end at) 2) (= (bit-and (^ at) 31) 31))
+      (br none))
+    (let ([tag (^ at)]
+          [first (^ (+ at 1))]
+          [body (+ at 2)]
+          [n first])
+      (when (>= first #x80)
+        (let ([count (bit-and first 127)])
+          (when (or (= count 0) (> count 4) (< (- end body) count)
+                    (= (^ body) 0))
+            (br none))
+          (set! n 0)
+          (for (k 0 count)
+            (set! n (bit-or (shl n 8) (^ (+ body k)))))
+          (inc! body count)
+          (when (<u n #x80)
+            (br none))))
+      (when (>u n (- end body))
+        (br none))
+      (return tag body (+ body n))))
+  (values -1 end end))
+
+(func (der-same? [at (@ u8)] [n i32] [bytes (@ u8)] [m i32]) -> i32
+  (when (!= n m)
+    (return 0))
+  (for (k 0 n)
+    (when (!= (^ (+ at k)) (^ (+ bytes k)))
+      (return 0)))
+  1)
+
+;;; ---------------------------------------------------------------- PEM
+
+;; Where `word` is first found from `at`, before `end`, or none.
+(func (found [at (@ u8)] [end (@ u8)] [word (@ str)]) -> (@? u8)
+  (let ([n (str-len word)]
+        [w (str-bytes word)])
+    (for (k 0 (- (- end at) n -1))
+      (when (der-same? (+ at k) n w n)
+        (return (+ at k))))
+    none))
+
+;; A base64 letter's six bits, -1 for what is passed over (blanks), and
+;; -2 for what is none.
+(func (sextet [c i32]) -> i32
+  (cond
+    [(and (>= c #\A) (<= c #\Z)) (- c #\A)]
+    [(and (>= c #\a) (<= c #\z)) (+ (- c #\a) 26)]
+    [(and (>= c #\0) (<= c #\9)) (+ (- c #\0) 52)]
+    [(= c #\+) 62]
+    [(= c #\/) 63]
+    [(or (= c 32) (= c 9) (= c 10) (= c 13)) -1]
+    [else -2]))
+
+(func (pem-next [at (@ u8)] [end (@ u8)] [to (@ u8)]) -> (i32 (@ u8))
+  (when-some (begun (found at end "-----BEGIN CERTIFICATE-----"))
+    (let ([from (+ begun 27)])
+      (if-some (ended (found from end "-----END CERTIFICATE-----"))
+        (let ([n 0] [bits 0] [held 0] [pads 0])
+          (for (k 0 (- ended from))
+            (let ([c (^ (+ from k))]
+                  [six (sextet c)])
+              (cond
+                [(= c #\=) (inc! pads)]
+                [(= six -1) (nop)]
+                [(or (= six -2) pads) (return -1 ended)]
+                [else
+                 (set! held (bit-or (shl held 6) six))
+                 (inc! bits 6)
+                 (when (>= bits 8)
+                   (dec! bits 8)
+                   (set! (^ (+ to n)) (bit-and (shr-u held bits) 255))
+                   (inc! n))])))
+          (return n (+ ended 25)))
+        (return -1 end))))
+  (values 0 end))
+
+;;; ---------------------------------------------------------------- times
+
+;; The number that `count` digits at `at` write, or -1.
+(func (digits [at (@ u8)] [count i32]) -> i32
+  (let ([n 0])
+    (for (k 0 count)
+      (let ([d (- (^ (+ at k)) #\0)])
+        (when (>u d 9)
+          (return -1))
+        (set! n (+ (* n 10) d))))
+    n))
+
+;; Days from 1970-01-01 to a date (Hinnant's days_from_civil).
+(func (days-of [y i32] [m i32] [d i32]) -> i32
+  (let ([y (- y (<= m 2))]
+        [era (/ y 400)]
+        [yoe (- y (* era 400))]
+        [doy (+ (/ (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5) (- d 1))]
+        [doe (+ (* yoe 365) (/ yoe 4) (- 0 (/ yoe 100)) doy)])
+    (+ (* era 146097) doe -719468)))
+
+;; YYMMDDHHMMSSZ, the year of 1950 to 2049; or YYYYMMDDHHMMSSZ.
+(func (der-time [tag i32] [body (@ u8)] [body-end (@ u8)]) -> i64
+  (let ([wide (= tag der-general)]
+        [n (- body-end body)])
+    (unless (or (and (= tag der-utc) (= n 13)) (and wide (= n 15)))
+      (return -1))
+    (when (!= (^ (- body-end 1)) #\Z)
+      (return -1))
+    (let ([yy (digits body (if wide 4 2))]
+          [year (cond [(or wide (< yy 0)) yy]
+                      [(< yy 50) (+ yy 2000)]
+                      [else (+ yy 1900)])]
+          [at (+ body (if wide 4 2))]
+          [month (digits at 2)]
+          [day (digits (+ at 2) 2)]
+          [hour (digits (+ at 4) 2)]
+          [minute (digits (+ at 6) 2)]
+          [second (digits (+ at 8) 2)])
+      (when (or (< year 0) (< month 1) (> month 12) (< day 1) (> day 31)
+                (<u 23 hour) (<u 59 minute) (<u 60 second))
+        (return -1))
+      (+ (* (i64 (days-of year month day)) 86400)
+         (i64 (+ (* hour 3600) (* minute 60) second))))))
+
+;; YYYY-MM-DD of a time (Hinnant's civil_from_days).
+(func (date-text! [t (@ (vec u8))] [seconds i64])
+  (let ([z (+ (i32 (/ (- seconds (rem seconds 86400)) 86400)) 719468)]
+        [era (/ z 146097)]
+        [doe (- z (* era 146097))]
+        [yoe (/ (- doe (/ doe 1460) (- 0 (/ doe 36524)) (/ doe 146096))
+                365)]
+        [doy (- doe (- (+ (* 365 yoe) (/ yoe 4)) (/ yoe 100)))]
+        [mp (/ (+ (* 5 doy) 2) 153)]
+        [d (+ (- doy (/ (+ (* 153 mp) 2) 5)) 1)]
+        [m (if (< mp 10) (+ mp 3) (- mp 9))]
+        [y (+ yoe (* era 400) (<= m 2))])
+    (text-int! t (i64 y))
+    (text-byte! t #\-)
+    (when (< m 10) (text-byte! t #\0))
+    (text-int! t (i64 m))
+    (text-byte! t #\-)
+    (when (< d 10) (text-byte! t #\0))
+    (text-int! t (i64 d))))

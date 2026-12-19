@@ -7,7 +7,7 @@
 ;;; A string is passed as its address (base.schwa), and bytes as their
 ;;; place, which is the same number to a host. The functions come in
 ;;; groups, by the module they are imported from ("host", "args", "file",
-;;; "thread"), and a host provides the groups it can: a module that
+;;; "thread", "net"), and a host provides the groups it can: a module that
 ;;; names none of a group's functions runs on a host without that group.
 ;;; What a host's GPU and its fonts give is asked for apart, a layer
 ;;; above (gpu.schwa): this library is all that a program with no screen
@@ -20,10 +20,12 @@
 (library (ggg host)
   (layer 10)
   (export host-log host-now host-latency host-open host-pointer host-error
-          clip-offer
+          host-random clip-offer
           args-count args-size args-read
           file-size file-read file-write file-list
-          host-thread-start host-thread-cores))
+          host-thread-start host-thread-cores
+          net-lookup net-open net-send net-receive net-close net-wait
+          net-fetch))
 
 ;; Writes a string to the host's log.
 (host-func (host-log [s (@ str)]) "host" "log")
@@ -122,3 +124,64 @@
 ;; The names are in any order, and "." and ".." are not among them.
 (host-func (file-list [path (@ str)] [at (@ u8)] [bytes i32]) -> i32
   "file" "list")
+
+;; Writes `bytes` random bytes at `at`, from the system's own source of
+;; secrets, and returns how many it wrote: all of them, or 0 where the
+;; host has no such source. A key is made of these, and nothing that a
+;; module could work out for itself, its clock or a seed, will do.
+(host-func (host-random [at (@ u8)] [bytes i32]) -> i32 "host" "random")
+
+;;; The network (NETWORK.md): connections, and names looked up, each by a
+;;; handle, a number from 1. A handle of 0 is a host with no network, as
+;;; any host returns of a function it has none of, and -1 a host that
+;;; can't now. No function of these waits but net-wait: a lookup and a
+;;; connection are begun, and go on in the host; bytes are taken as the
+;;; system has room for them, and given as they have come.
+;;;
+;;; What net-send and net-receive return below 0, and say again until the
+;;; handle is closed: -1 the end, in order (the other side closed, or a
+;;; lookup's answer is all read); -2 refused, nothing listens there; -3
+;;; unreachable; -4 timed out, by the system's clock; -5 reset; -6 no
+;;; such name; -7 any other failure.
+
+;; Begins to look a name up, and returns its handle. The answer comes as
+;; bytes do (net-receive): 16 bytes an address, IPv6's, of which an IPv4
+;; address is ::ffff:a.b.c.d, in the order that the system gives them;
+;; and then the end. Or -6, no such name.
+(host-func (net-lookup [name (@ str)]) -> i32 "net" "lookup")
+
+;; Begins to connect to the address of 16 bytes at `address`, at a port,
+;; and returns its handle. `kind` is 0, a stream of bytes (TCP); 1 is
+;; kept for datagrams, which no host has yet.
+(host-func (net-open [kind i32] [address (@ u8)] [port i32]) -> i32
+  "net" "open")
+
+;; Hands the system up to `bytes` bytes at `at`, and returns how many it
+;; took: 0 where it can take none now, as while connecting. Of 0 bytes
+;; it hands nothing, and says whether the connection is made: 1 once it
+;; is, and would take bytes, 0 while it is being made, or a failure. So
+;; a module that tries several addresses at once knows which connected
+;; without a byte sent to any.
+(host-func (net-send [h i32] [at (@ u8)] [bytes i32]) -> i32
+  "net" "send")
+
+;; Writes up to `room` bytes that have come at `at`, and returns how
+;; many: 0 where none have yet.
+(host-func (net-receive [h i32] [at (@ u8)] [room i32]) -> i32
+  "net" "receive")
+
+;; Ends a connection or a lookup, and gives its handle back.
+(host-func (net-close [h i32]) "net" "close")
+
+;; Sleeps until there is news, or `ms` have gone, and returns 1 if there
+;; may be: a handle that last said 0 to net-receive or net-send has more
+;; or has room, a handle ended or failed, a lookup was answered. A host
+;; with a screen, and a browser, return at once: a frame is never held
+;; up by the network.
+(host-func (net-wait [ms i32]) -> i32 "net" "wait")
+
+;; A browser's own, which has no connections to give: begins to ask the
+;; browser for a URL, and returns its handle, whose bytes are the
+;; response written as HTTP/1.1 would have it, its body as it comes; or
+;; 0 where the host has connections, and none of this.
+(host-func (net-fetch [url (@ str)]) -> i32 "net" "fetch")
