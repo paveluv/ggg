@@ -1,0 +1,237 @@
+;;; ggg/ui/dates.schwa — dates, a calendar of a month, and a field of a
+;;; date that opens one. A date is a whole number: days since the first
+;;; of January 1970, which may be below 0. Weeks begin on Monday.
+;;;
+;;;   (set! due (ui-date-field due-id x y w h due))
+
+(library (ggg ui dates)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg ui kit)
+          (ggg ui controls))
+  (export date-of date-year date-month date-day date-parts date-weekday
+          date-today date-string month-name ui-calendar ui-calendar-w
+          ui-calendar-h ui-date-field))
+
+;;; ---------------------------------------------------------------- dates
+;;; Worked out as in Howard Hinnant's "chrono-Compatible Low-Level Date
+;;; Algorithms": the year is taken to begin in March, so that February's
+;;; length is at its end.
+
+;; Whole division and the rest that round down, not toward 0.
+(func inline (div-down [a i32] [b i32]) -> i32
+  (/ (if (>= a 0) a (- a (- b 1))) b))
+
+;; The date of day d of month m (1 to 12) of year y.
+(func (date-of [y i32] [m i32] [d i32]) -> i32
+  (let ([y (if (<= m 2) (- y 1) y)]
+        [era (div-down y 400)]
+        [yoe (- y (* era 400))]
+        [doy (+ (/ (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5) (- d 1))]
+        [doe (+ (* yoe 365) (/ yoe 4) (- 0 (/ yoe 100)) doy)])
+    (+ (* era 146097) doe -719468)))
+
+;; The year, month (1 to 12) and day of a date.
+(func (date-parts [date i32]) -> (i32 i32 i32)
+  (let ([z (+ date 719468)]
+        [era (div-down z 146097)]
+        [doe (- z (* era 146097))]
+        [yoe (/ (- (+ (- doe (/ doe 1460)) (/ doe 36524)) (/ doe 146096))
+                365)]
+        [doy (- doe (+ (* 365 yoe) (/ yoe 4) (- 0 (/ yoe 100))))]
+        [mp (/ (+ (* 5 doy) 2) 153)]
+        [d (+ (- doy (/ (+ (* 153 mp) 2) 5)) 1)]
+        [m (if (< mp 10) (+ mp 3) (- mp 9))])
+    (values (+ yoe (* era 400) (if (<= m 2) 1 0)) m d)))
+
+(func (date-year [date i32]) -> i32
+  (let ([(y m d) (date-parts date)]) y))
+
+(func (date-month [date i32]) -> i32
+  (let ([(y m d) (date-parts date)]) m))
+
+(func (date-day [date i32]) -> i32
+  (let ([(y m d) (date-parts date)]) d))
+
+;; The day of the week, 0 for Monday to 6 for Sunday: the first of
+;; January 1970 was a Thursday.
+(func (date-weekday [date i32]) -> i32
+  (- (+ date 3) (* 7 (div-down (+ date 3) 7))))
+
+;; Today, as the host's clock has it, in Greenwich.
+(func (date-today) -> i32
+  (i32 (floor (/ (now) 86400000.0))))
+
+(data month-names (@ str) "January" "February" "March" "April" "May" "June"
+  "July" "August" "September" "October" "November" "December")
+(data day-names (@ str) "Mo" "Tu" "We" "Th" "Fr" "Sa" "Su")
+
+(func (month-name [m i32]) -> (@ str)
+  (^ (+ month-names (- (max 1 (min m 12)) 1))))
+
+;; A date as 2026-12-14, for the frame.
+(func (date-string [date i32]) -> (@ str)
+  (let ([(y m d) (date-parts date)])
+    (string-of (int y) (if (< m 10) "-0" "-") (int m) (if (< d 10) "-0" "-")
+               (int d))))
+
+;;; ---------------------------------------------------------------- calendars
+;;; A calendar shows a month: its name and year, with buttons to the one
+;;; before and after, and its days in weeks. A press on a day chooses
+;;; it; while it has the keys, the arrows move the date by a day and a
+;;; week, and Page Up and Page Down by a month.
+
+;; The month shown, as y*12+m-1, and the date it was shown for.
+(layout calendar-memo [month i32] [date i32] [ready i32])
+
+(func inline (cell) -> f32
+  (nearest (* 1.05 (ui-control-h))))
+
+(func (ui-calendar-w) -> f32
+  (* 7.0 (cell)))
+
+(func (ui-calendar-h) -> f32
+  (+ (ui-control-h) (ui-row-h) (* 6.0 (cell))))
+
+;; The same day of a month k months away, or that month's last.
+(func (months-on [date i32] [k i32]) -> i32
+  (let ([(y m d) (date-parts date)]
+        [n (+ (* y 12) (- m 1) k)]
+        [ny (div-down n 12)]
+        [nm (+ (- n (* ny 12)) 1)]
+        [last (- (date-of (if (= nm 12) (+ ny 1) ny) (if (= nm 12) 1 (+ nm 1))
+                          1)
+                 1)])
+    (min (date-of ny nm d) last)))
+
+;; Draws a calendar at (x, y), ui-calendar-w by ui-calendar-h, with
+;; `date` chosen: returns the date chosen now.
+(func (ui-calendar [id i32] [x f32] [y f32] [date i32]) -> i32
+  (focusable! id wants-arrows)
+  (let ([m (memo-of id calendar-memo)]
+        [c (cell)]
+        [w (ui-calendar-w)]
+        [hh (ui-control-h)]
+        [wh (ui-row-h)]
+        [s (ui-group-state id x y w (ui-calendar-h))]
+        [now date])
+    (when (bit-and s ui-focused)
+      (each-key (i key mods)
+        (let ([was now])
+          (case key
+            [(key-left) (dec! now)]
+            [(key-right) (inc! now)]
+            [(key-up) (dec! now 7)]
+            [(key-down) (inc! now 7)]
+            [(key-page-up) (set! now (months-on now -1))]
+            [(key-page-down) (set! now (months-on now 1))])
+          (when (!= was now)
+            (key-take! i)))))
+    (let ([(dy dm dd) (date-parts now)])
+      (when (or (not (calendar-memo.ready m)) (!= now (calendar-memo.date m)))
+        (set! (calendar-memo.month m) (+ (* dy 12) (- dm 1)))
+        (set! (calendar-memo.date m) now)
+        (set! (calendar-memo.ready m) 1)))
+    ;; the month's name, and the buttons to the months beside it
+    (let ([shown (calendar-memo.month m)]
+          [sy (div-down shown 12)]
+          [sm (+ (- shown (* sy 12)) 1)]
+          [bw hh])
+      (ui-label (+ x (* 0.3 (ui-pad))) y (- w bw bw) hh
+                (string-of (str (month-name sm)) " " (int sy)) label-strong)
+      (when (ui-button (ui-id id 1) (- (+ x w) bw bw) y bw hh none
+                       (bit-or ui-quiet ui-round (with-glyph glyph-left)))
+        (dec! (calendar-memo.month m)))
+      (when (ui-button (ui-id id 2) (- (+ x w) bw) y bw hh none
+                       (bit-or ui-quiet ui-round (with-glyph glyph-right)))
+        (inc! (calendar-memo.month m)))
+      (for (k 0 7)
+        (ui-label (+ x (* (f32 k) c)) (+ y hh) c wh (^ (+ day-names k))
+                  (bit-or label-small label-center)))
+      ;; six weeks, from the Monday on or before the month's first
+      (let ([first (date-of sy sm 1)]
+            [start (- first (date-weekday first))]
+            [today (date-today)]
+            [top (+ y hh wh)]
+            [f (ui-font font-text)])
+        (for (k 0 42)
+          (let ([day (+ start k)]
+                [cx (+ x (* (f32 (rem k 7)) c))]
+                [cy (+ top (* (f32 (/ k 7)) c))]
+                [ds (ui-interact (ui-id id (+ 3 k)) cx cy c c)]
+                [(y2 m2 d2) (date-parts day)]
+                [flags (bit-or (bit-and ds (bit-or ui-hover ui-pressed))
+                               (if (= day now) ui-chosen 0)
+                               (if (= day today) ui-mixed 0)
+                               (if (and (= day now) (bit-and s ui-focused))
+                                   ui-focused 0))])
+            (when (bit-and ds ui-clicked)
+              (set! now day))
+            (ui-part part-day (+ cx 2.0) (+ cy 2.0) (- c 4.0) (- c 4.0) flags
+                     0.0)
+            (ui-text-in cx cy c c (string-of (int d2))
+                        (cond
+                          [(= day now) (theme.on-accent ui-theme)]
+                          [(!= m2 sm) (theme.ink-faint ui-theme)]
+                          [else (theme.ink ui-theme)])
+                        f align-center)))))
+    now))
+
+;;; ---------------------------------------------------------------- date fields
+
+;; The calendar in a date field's popup: a day chosen closes it.
+(func (calendar-popup)
+  (let ([owner (ui-popup)]
+        [(ax ay aw ah) (popup-anchor)]
+        [p (* 0.6 (ui-pad))]
+        [w (+ (ui-calendar-w) p p)]
+        [h (+ (ui-calendar-h) p p)]
+        [x (clamp ax 4.0 (max 4.0 (- ui-screen-w w 4.0)))]
+        [y (if (> (+ ay ah h 4.0) ui-screen-h)
+               (max 4.0 (- ay h 4.0))
+               (+ ay ah 4.0))]
+        [id (ui-id owner 1)])
+    (popup-place! x y w h)
+    (ui-part part-panel x y w h 0 0.0)
+    (when (= popup-age 0)
+      (ui-focus! id))
+    (let ([was popup-value]
+          [now (ui-calendar id (+ x p) (+ y p) was)])
+      (when (!= now was)
+        (popup-close! now))
+      (each-key (i key mods)
+        (when (= key key-return)
+          (key-take! i)
+          (popup-close! was))))))
+
+;; Draws a field of a date, which opens a calendar: returns the date
+;; chosen now.
+(func (ui-date-field [id i32] [x f32] [y f32] [w f32] [h f32] [date i32])
+  -> i32
+  (focusable! id wants-press)
+  (let ([s (ui-interact id x y w h)]
+        [chose (popup-chose? id)]
+        [chosen (popup-item id)]
+        [now (if chose chosen date)]
+        [open (popup-of? id)]
+        [flags (bit-or (bit-and s ui-states) (if open ui-open 0))]
+        [gs (ui-glyph-size)]
+        [p (ui-pad)])
+    (when (or (bit-and s ui-clicked)
+              (and (bit-and s ui-focused)
+                   (let ([yes 0])
+                     (each-key (i key mods)
+                       (when (one-of key key-space key-return key-down)
+                         (key-take! i)
+                         (set! yes 1)))
+                     yes)))
+      (popup-open! id (function popup-draw calendar-popup) x y w h none 0
+                   now))
+    (ui-part part-field x y w h flags 0.0)
+    (ui-text-in (+ x (* 0.7 p)) y (- w p gs) h (date-string now)
+                (ui-ink-for (bit-and flags ui-off)) (ui-font font-text)
+                align-left)
+    (glyph glyph-calendar (- (+ x w) (* 0.6 p) gs) (+ y (* 0.5 (- h gs))) gs
+           (if open (theme.accent ui-theme) (theme.ink-dim ui-theme)))
+    (when (bit-and s ui-focused)
+      (ui-part part-ring x y w h flags 0.0))
+    now))

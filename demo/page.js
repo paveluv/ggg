@@ -30,6 +30,29 @@ const COMMANDS = new Set([
 
 // Returns the page as a place, with frames drawn on `canvas`.
 export function page(canvas) {
+  // The pointer that an app has the page hold (cursor(2)) is what a
+  // browser calls a locked one: it is not seen, and the browser says
+  // how far the mouse went, not where the pointer is; so where the app
+  // is told that it is goes on from where it was held, past the app's
+  // edge. A browser gives it only when a key or a button has just gone
+  // down, and takes it back at Escape, by a rule of its own: the app is
+  // told when it is refused and when it is taken back (`freed`), and
+  // asks again when it will.
+  let wanted = false;
+  let at = [0, 0];
+  let freed = null;             // tells the app, once it listens
+  let owed = false;             // the app is to be told when it does
+  const held = () => document.pointerLockElement === canvas;
+  const lost = () => {
+    if (!wanted || held()) return;
+    wanted = false;
+    canvas.style.cursor = '';
+    if (freed) freed();
+    else owed = true;
+  };
+  document.addEventListener('pointerlockchange', lost);
+  document.addEventListener('pointerlockerror', lost);
+
   return {
     gpu: navigator.gpu,
 
@@ -59,9 +82,16 @@ export function page(canvas) {
                                 () => to.hidden(document.hidden));
 
       const pointer = (what) => (e) => {
-        const box = canvas.getBoundingClientRect();
-        to.pointer(what, e.clientX - box.left, e.clientY - box.top, e.button);
+        if (held()) at = [at[0] + e.movementX, at[1] + e.movementY];
+        else {
+          const box = canvas.getBoundingClientRect();
+          at = [e.clientX - box.left, e.clientY - box.top];
+        }
+        to.pointer(what, at[0], at[1], e.button, e.timeStamp);
       };
+      freed = () => to.pointer(3, at[0], at[1], -1);
+      if (owed) freed();
+      owed = false;
       canvas.addEventListener('pointermove', pointer(0));
       // a button or a key that goes down is when a page may first be
       // heard; and of a finger, when it is lifted
@@ -83,36 +113,61 @@ export function page(canvas) {
       canvas.addEventListener('wheel', (e) => {
         // a line of the wheel is some sixteen pixels
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-        to.wheel(e.deltaX * unit, e.deltaY * unit);
+        to.wheel(e.deltaX * unit, e.deltaY * unit, e.timeStamp);
         e.preventDefault();
       }, { passive: false });
 
       const coded = (e) =>
         KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
-      // A key that the app was told of as down is told as up: when it
-      // comes up, and when the window is left, since it may come up
-      // unseen.
-      const down = new Set();
+      // A key that the app was told of as down is told as up, by the
+      // code that it was told as down by: when it comes up, and when
+      // the window is left, since it may come up unseen. What a key
+      // types may change while it is held, w to W as Shift goes down:
+      // so a key is known by where it is on the keyboard, and when it
+      // types another character the first is told as up.
+      const down = new Map();
+      const place = (e) => e.code || e.key;
+      const small = (key) => (key >= 65 && key <= 90 ? key + 32 : key);
       window.addEventListener('keydown', (e) => {
         const key = coded(e);
         if (!key) return;
+        // a key that repeats is one that is down. A browser makes the
+        // repeats by a clock of its own, and when it is busy one may
+        // come after the key came up: taken for the key going down, it
+        // would leave the key down for good, with nothing after it to
+        // say it up
+        if (e.repeat && !down.has(place(e))) return;
         if ((e.ctrlKey || e.metaKey) && !COMMANDS.has(e.key)) {
           // the browser's, but for what the app is told as it goes by:
           // a copy, a cut and a paste come to it another way as well
-          if ('cxv'.includes(e.key)) to.key(key, mods(e));
+          if ('cxv'.includes(e.key)) to.key(key, mods(e), e.timeStamp);
           return;
         }
         if (e.altKey) return;
-        down.add(key);
-        to.key(key, mods(e));
+        const was = down.get(place(e));
+        if (was !== undefined && was !== key) to.keyUp(was, mods(e));
+        down.set(place(e), key);
+        to.key(key, mods(e), e.timeStamp);
         e.preventDefault();
       });
       window.addEventListener('keyup', (e) => {
-        const key = coded(e);
-        if (down.delete(key)) to.keyUp(key, mods(e));
+        let at = place(e);
+        if (!down.has(at)) {
+          // it came up by another name than it went down by (with no
+          // place said, as some input methods have it): then it is the
+          // key that is down and types the same
+          const types = small(coded(e));
+          for (const [where, key] of down) {
+            if (types && small(key) === types) at = where;
+          }
+        }
+        const key = down.get(at);
+        if (key === undefined) return;
+        down.delete(at);
+        to.keyUp(key, mods(e), e.timeStamp);
       });
       window.addEventListener('blur', () => {
-        for (const key of down) to.keyUp(key, 0);
+        for (const key of down.values()) to.keyUp(key, 0);
         down.clear();
       });
 
@@ -128,13 +183,22 @@ export function page(canvas) {
       document.addEventListener('cut', copy);
       document.addEventListener('paste', (e) => {
         const text = e.clipboardData.getData('text/plain');
-        if (text) to.paste(text);
+        if (text) to.paste(text, e.timeStamp);
         e.preventDefault();
       });
     },
 
-    cursor(shown) {
-      canvas.style.cursor = shown ? '' : 'none';
+    cursor(how) {
+      canvas.style.cursor = how === 1 ? '' : 'none';
+      wanted = how === 2;
+      if (wanted && !held()) {
+        // an older browser answers with an event alone
+        try {
+          canvas.requestPointerLock()?.catch?.(lost);
+        } catch {
+          lost();
+        }
+      } else if (!wanted && held()) document.exitPointerLock();
     },
 
     // the page goes to another app, as it is otherwise

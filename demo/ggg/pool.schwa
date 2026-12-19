@@ -9,6 +9,15 @@
 ;;; what the pieces add up to goes through an atomic instruction or a
 ;;; lock. f must return, and not throw.
 ;;;
+;;;   (parallel-each (function range-body f) from to arg)
+;;;
+;;; does the same a number at a time: f is called as (f i (+ i 1) arg),
+;;; and a thread takes the next number only when it is done with the
+;;; one before. That is for pieces that are few and unlike, some ten
+;;; times as long as others, where a stretch of long ones would keep
+;;; one thread while the others wait. What a piece takes of its thread's
+;;; frame memory is taken back after it.
+;;;
 ;;;   (pool-start! threads)     starts the pool's threads, if it has none
 ;;;   (pool-stop!)              ends them; a pool may be started again,
 ;;;                             with another number of them
@@ -29,7 +38,8 @@
 (library (ggg pool)
   (layer 30)
   (import (ggg lock) (ggg base) (ggg thread))
-  (export range-body parallel-for pool-start! pool-stop! pool-threads))
+  (export range-body parallel-for parallel-each pool-start! pool-stop!
+          pool-threads))
 
 (signature (range-body [from i32] [to i32] [arg i32]))
 
@@ -47,13 +57,13 @@
   [round i32])                          ; counts the pools started and
                                         ; stopped: a thread is of one
 
-(buffer the-pool (size-of pool))
+(buffer the-pool pool 1)
 
-;; A field of the pool that threads read and write at once: its address,
+;; A field of the pool that threads read and write at once: its place,
 ;; (pool-job) and the like, for the atomic instructions.
 (macro (pool-places field ...)
-  (func inline (pool-<field>) -> i32
-    (address-of (pool.<field> the-pool)))
+  (func inline (pool-<field>) -> (@ i32)
+    (place-of (pool.<field> the-pool)))
   ...)
 
 (pool-places job open active next round lock)
@@ -131,6 +141,41 @@
     (if (and (shared-memory?) (not at-work) (pool.threads the-pool))
         (share-out body from to arg)
         (range-body body from to arg))))
+
+;;; A number at a time: as many calls as there are threads to make
+;;; them are shared out by parallel-for, and each takes the job's next
+;;; number, until none is left.
+
+(layout each-job
+  [next i32]                            ; the first number not yet taken
+  [end i32]
+  [body i32]
+  [arg i32])
+
+;; Takes the numbers of the job at `arg`, a number at a time.
+(func (take-each [from i32] [to i32] [arg i32])
+  (let ([job ((@ each-job) arg)]
+        [end (each-job.end job)]
+        [mark (frame-mark)])
+    (loop more
+      (let ([i (i32.atomic.rmw.add (place-of (each-job.next job)) 1)])
+        (when (< i end)
+          (range-body (each-job.body job) i (+ i 1) (each-job.arg job))
+          (frame-back! mark)
+          (br more))))))
+
+;; The job is in the frame memory of whoever shares it out, which the
+;; pool's threads read, and given back as it ends.
+(func (parallel-each [body range-body] [from i32] [to i32] [arg i32])
+  (let ([mark (frame-mark)]
+        [job (frame-new each-job)])
+    (set! (each-job.next job) from)
+    (set! (each-job.end job) to)
+    (set! (each-job.body job) body)
+    (set! (each-job.arg job) arg)
+    (parallel-for (function range-body take-each) 0
+                  (min (- to from) (+ (pool.threads the-pool) 1)) (i32 job))
+    (frame-back! mark)))
 
 ;; Returns how many threads the pool has.
 (func (pool-threads) -> i32

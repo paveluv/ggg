@@ -2,7 +2,7 @@
 ;;; that grows as it is written to, in memory of the vector's own. What
 ;;; is written is UTF-8, as strings are.
 ;;;
-;;;   (text-new who)           an empty text
+;;;   (text-of who)            an empty text, an (@ (vec u8))
 ;;;   (text-byte! t b)         writes a byte
 ;;;   (text-str! t s)          a string
 ;;;   (text-bytes! t from n)   n bytes
@@ -13,39 +13,43 @@
 
 (library (ggg text)
   (layer 0)
-  (import (ggg base) (ggg vec))
-  (export text-new text-free! text-byte! text-str! text-bytes! text-int!
-          text-hex! text->str text-clear! text-size text-start))
+  (import (ggg heap) (ggg base) (ggg vec))
+  (export text-of text-free! text-byte! text-str! text-bytes!
+          text-int! text-hex! text->str text-clear! text-size text-start))
 
-(func inline (text-new [who i32]) -> i32
-  (vec-new who 1))
+;;; A text is a vector of bytes, an (@ (vec u8)).
 
-(func inline (text-free! [t i32])
+;; (text-of who) is a new text: its place, an (@ (vec u8)).
+(macro (text-of who) (vec-of who u8))
+
+(func inline (text-free! [t (@ (vec u8))])
   (vec-free! t))
 
-(func inline (text-byte! [t i32] [b i32])
+(func inline (text-byte! [t (@ (vec u8))] [b i32])
   (vec-push-byte! t b))
 
-(func inline (text-clear! [t i32])
+(func inline (text-clear! [t (@ (vec u8))])
   (vec-clear! t))
 
 ;; How many bytes are written.
-(func inline (text-size [t i32]) -> i32
+(func inline (text-size [t (@ (vec u8))]) -> i32
   (vec-count t))
 
-;; Returns where the written bytes are, until more are written.
-(func (text-start [t i32]) -> i32
-  (if (vec-count t) (vec-at t 0) 0))
+;; Returns where the written bytes are, until more are written. Of a
+;; text with nothing written it is no place, and none of it is read:
+;; whoever takes it takes text-size bytes there.
+(func (text-start [t (@ (vec u8))]) -> (@ u8)
+  (sure (if (vec-count t) (vec-at t 0) none)))
 
-(func inline (text-bytes! [t i32] [from i32] [n i32])
+(func inline (text-bytes! [t (@ (vec u8))] [from (@ u8)] [n i32])
   (vec-append! t from n))
 
-(func inline (text-str! [t i32] [s i32])
+(func inline (text-str! [t (@ (vec u8))] [s (@ str)])
   (vec-append! t (str-span s)))
 
 ;; The digits are written where the text ends, in room made for the most
 ;; that an i64 has.
-(func (text-int! [t i32] [n i64])
+(func (text-int! [t (@ (vec u8))] [n i64])
   (when (< n 0)
     (text-byte! t 45)
     (set! n (- 0 n)))
@@ -53,11 +57,11 @@
   (vec-added! t (digits-at n (vec-end t))))
 
 ;; Writes the low `digits` hex digits of x, the highest first.
-(func (text-hex! [t i32] [x i64] [digits i32])
+(func (text-hex! [t (@ (vec u8))] [x i64] [digits i32])
   (for (shift (* 4 (- digits 1)) -1 -4)
     (let ([d (i32 (bit-and (shr-u x (i64 shift)) 15))])
       (text-byte! t (+ d (if (< d 10) 48 87))))))
 
 ;; Returns what was written as a string, in memory that `who` gives.
-(func (text->str [who i32] [t i32]) -> i32
+(func (text->str [who (@? arena)] [t (@ (vec u8))]) -> (@ str)
   (str-make who (text-start t) (text-size t)))

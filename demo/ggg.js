@@ -33,6 +33,7 @@
 // sends that one what the module says is to be heard.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
+import { files as filesOf } from './ggg-file.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
 
 const RECORD_BYTES = 32;
@@ -53,6 +54,8 @@ export const SHADING_WGSL = 1;
 //                      `texture()` for the next frame, and `shown()`,
 //                      if a frame that was drawn is yet to be put on
 //                      the screen
+//   late               true where the GPU's answers come late, not as
+//                      they are ready: no frame is timed there
 //   size()             what the app is told of its size: across, down,
 //                      and the screen's pixels to one of those; what
 //                      frames are drawn on is brought to that size
@@ -66,7 +69,11 @@ export const SHADING_WGSL = 1;
 //                      button goes down; to.hidden(is), when the place
 //                      is no longer seen, or is again. And asks
 //                      to.offered() for what a copy takes
-//   cursor(shown)      shows the pointer over the app, or hides it
+//   cursor(how)        shows the pointer over the app (1), hides it
+//                      (0), or holds it for the app (2): unseen, and
+//                      told on past the app's edge by how far the mouse
+//                      went; to.pointer(3, x, y, -1) says that it is
+//                      held no longer, or can't be
 //   open(name)         leaves for another app
 //   sound(bytes, { stopped, log })
 //                      the sound side of a module that is heard, made
@@ -144,13 +151,69 @@ export async function boot(place, from, options = {}) {
 
   let memory;                   // the module's, if it runs here
   let clock = null;             // the time, where frames are stepped
+  // how long the last frame took to make, in milliseconds: from when
+  // the app was asked for it until the GPU had done what it was given,
+  // not the wait for the screen; -1 until one was drawn
+  let took = -1;
+  let turned = 0;               // when the app was last asked for one
+  let finished = 0;             // and when the GPU had last done one
   let reader = null;            // who waits for the next frame's pixels
+
+  // How long what happens takes to be seen, as the host in C has it
+  // (host/c/window.c): each thing that the app is told of with when it
+  // happened, a key, the pointer, the wheel, a paste, from then until
+  // the frame that the app drew next was given to the screen (0); and
+  // until that frame was on the screen (1), which a browser says of a
+  // key or a button that took 16 milliseconds or more, to 8 of them
+  // (Event Timing), and of nothing else. The app asks for the mean of
+  // each since it last asked ("host" "latency"): its sum, and how many.
+  let lately = [[0, 0], [0, 0]];
+  const latencies = [[0, 0], [0, 0]];   // of all of them, for a test
+  let owing = 0, owingAt = 0;           // told of, and in no frame yet
+  const timed = (to, count, sum) => {
+    for (const of of [lately[to], latencies[to]]) {
+      of[0] += sum;
+      of[1] += count;
+    }
+  };
+  const told = (when) => {
+    if (when === undefined) return;
+    owing++;
+    owingAt += when;
+  };
+  // the sums since they were last taken, and none from then on
+  const lateness = () => {
+    const were = lately;
+    lately = [[0, 0], [0, 0]];
+    return were;
+  };
+  const latency = (to) => {
+    const [sum, count] = lately[to ? 1 : 0];
+    lately[to ? 1 : 0] = [0, 0];
+    return count ? sum / count : 0;
+  };
+  const SEEN = new Set(['keydown', 'keyup', 'pointerdown', 'pointerup']);
+  if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('event')) {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (SEEN.has(e.name)) timed(1, 1, e.duration);
+      }
+    }).observe({ type: 'event', durationThreshold: 16 });
+  }
+
   const state = {
     exports: null,              // the module's, if it runs here
     frames: 0, records: 0,
     made: 0, refused: 0,        // shaders that the GPU was given, and
                                 // those of them that it refused
     stopped: null,              // why the app stopped, if it has
+    // how long the last frame took to make, in milliseconds, or -1
+    get took() { return took; },
+    // how long what happened took to be given to the screen, and to be
+    // seen, at the mean of all of it, in milliseconds, or -1
+    get latency() {
+      return latencies.map(([sum, count]) => (count ? sum / count : -1));
+    },
     // Leaves the app, for another or for nothing: no more of it is
     // called. Its threads and its sound are the place's to end.
     end() { state.stopped ??= 'it was left'; },
@@ -193,6 +256,8 @@ export async function boot(place, from, options = {}) {
         drawing: [],                    // and for the frame it has
         shaders: [],                    // by their numbers
         coming: [],                     // the last given for each
+        waiting: [],                    // and those taken that wait to
+                                        // draw (takeOver)
         shader: 0,                      // the one its records are drawn by
         count: 0,                       // the records it has
         pass: null,                     // the pass onto textures that is
@@ -446,6 +511,13 @@ export async function boot(place, from, options = {}) {
   // One that there was draws and computes as it did until the GPU has
   // taken the new text, and stays as it was if the GPU refuses that. So
   // no frame is lost to a text that is no shader.
+  //
+  // One that draws, taken in place of one that draws, waits until the
+  // module draws anew, a frame or a pass of the layer's (takeOver). The
+  // frame that the layer has until then was made for the one there
+  // was, and is drawn by it again as often as the screen is: the new
+  // one may ask for a memory that the module binds only as it draws
+  // anew, as a session's frame does that has just come to (ggg image).
   function shader(name, text) {
     const of = layer(name);
     for (const part of text.split(/^(?=\/\/! shader )/m)) {
@@ -506,10 +578,25 @@ export async function boot(place, from, options = {}) {
             fresh.with = was.with;
             fresh.grid = was.grid;
           }
-          of.shaders[at] = fresh;
+          if (!was.broken && !was.computes && !fresh.computes) {
+            of.waiting[at] = fresh;
+          } else {
+            of.waiting[at] = null;
+            of.shaders[at] = fresh;
+          }
         }
       });
     }
+  }
+
+  // The shaders that wait to draw in a layer take the places of those
+  // they were given for: its module draws anew, a frame or a pass.
+  function takeOver(of) {
+    if (!of.waiting.length) return;
+    of.waiting.forEach((fresh, at) => {
+      if (fresh) of.shaders[at] = fresh;
+    });
+    of.waiting = [];
   }
 
   // Returns the memories that a shader of a layer goes to, each where
@@ -645,7 +732,8 @@ export async function boot(place, from, options = {}) {
       : /^(rgba8|bgra8|rg16|r32|rgb10a2|rg11b10|depth32float$)/.test(kind) ? 4
         : /^(rg8|r16|depth16)/.test(kind) ? 2 : /^r8/.test(kind) ? 1 : 0);
 
-  // Where the tree's files are, for an image that a module names.
+  // Where the tree's files are, for an image that a module names, and
+  // a file that it reads or a folder that it lists.
   const files = new URL(options.files ?? '../..', import.meta.url).href;
 
   // The formats of textures that shaders may write texels of.
@@ -896,6 +984,7 @@ export async function boot(place, from, options = {}) {
       // colors to `clear` and the depths to the farthest, unless
       // `clear` is -1, when it is drawn over as it is.
       pass(color, layer, level, depth, clear) {
+        takeOver(of);
         of.pass = {
           // with 0 for the color it draws on a depth texture alone
           colors: color ? [{ id: color, layer, level }] : [], depth, clear,
@@ -1174,6 +1263,7 @@ export async function boot(place, from, options = {}) {
                                  f.drawn.coverage);
       }
       if (f.bytes) {
+        takeOver(of);
         has.records = grown(of, has.records, f.count * RECORD_BYTES);
         has.extras = grown(of, has.extras, f.words * 4);
         if (f.count) {
@@ -1257,13 +1347,40 @@ export async function boot(place, from, options = {}) {
         ]);
       }
     }
-    if (!seen) return;
+    if (!seen) {
+      answered();
+      return;
+    }
     pass.end();
     for (const copy of kept.splice(0)) encoder.copyTextureToTexture(...copy);
     const reading = reader && readBack(encoder, target);
     device.queue.submit([encoder.finish()]);
+    // How long the frame took to make: until the GPU has done what it
+    // was given, as near as it says when. Where the GPU has a frame
+    // waiting behind the one it is at, that is no longer than from
+    // the one's being done to the next's. A place where the GPU's
+    // answers come late has no such time.
+    const since = turned;
+    if (!place.late) {
+      device.queue.onSubmittedWorkDone().then(() => {
+        const now = performance.now();
+        took = Math.min(now - since, finished ? now - finished : Infinity);
+        finished = now;
+      });
+    }
     surface?.shown?.();
+    answered();
     reading?.();
+  }
+
+  // The frame that was drawn answers what the app was told of before
+  // it: it was given to the screen, or where nobody sees the frames,
+  // made.
+  function answered() {
+    if (!owing) return;
+    timed(0, owing, owing * performance.now() - owingAt);
+    owing = 0;
+    owingAt = 0;
   }
 
   // Copies the frame on `target` to a buffer as part of the frame's
@@ -1417,6 +1534,7 @@ export async function boot(place, from, options = {}) {
         frame: (samples, depth) => gpuOf('app').frame(samples, depth),
         'frame-keep': (id, x, y) => gpuOf('app').frameKeep(id, x, y),
         'most-words': () => mostWords,
+        took: () => took,
         free: (id) => gpuOf('app').free(id),
         bind: (name, id) => gpuOf('app').bind(string(name), id),
         compute: (by, across, down, a, b, c, d) =>
@@ -1450,13 +1568,15 @@ export async function boot(place, from, options = {}) {
       },
       font: { load: glyphs.load, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
+      file: filesOf(files, string, () => memory),
       sound: {
         // a copy: the bytes are the module's to write over
         send: (at, n) => sound?.say(
           new Uint8Array(memory.buffer, at, n).slice()),
       },
     };
-    groups.host.pointer = (shown) => place.cursor(!!shown);
+    groups.host.pointer = (how) => place.cursor(how);
+    groups.host.latency = latency;
     // the place goes to another app, as it is otherwise
     groups.host.open = (name) => place.open(string(name));
     const instance = await WebAssembly.instantiate(
@@ -1511,6 +1631,8 @@ export async function boot(place, from, options = {}) {
       for (const word of words) Atomics.or(word, 0, 2);
     };
     const send = (what) => {
+      // an app that stopped is told nothing more
+      if (state.stopped) return;
       raise();
       worker.postMessage(what);
     };
@@ -1544,12 +1666,19 @@ export async function boot(place, from, options = {}) {
           }
         }
         else if (data.frame) {
-          draw(data.frame.layers, data.frame.clear);
+          // a frame that can't be drawn stops the app, as it does one
+          // that runs in the page's own thread; and it is answered, so
+          // that nothing waits for it
+          try {
+            draw(data.frame.layers, data.frame.clear);
+          } catch (e) {
+            stop(why(e));
+          }
           answered();
         } else if (data.idle) answered();
         else if (data.offer !== undefined) offered = data.offer;
         else if (data.sound) sound?.say(data.sound);
-        else if (data.pointer !== undefined) place.cursor(!!data.pointer);
+        else if (data.pointer !== undefined) place.cursor(data.pointer);
         else if (data.word) {
           words.push(new Int32Array(data.word.buffer, data.word.at, 1));
           stops ||= data.word.stops;
@@ -1580,7 +1709,8 @@ export async function boot(place, from, options = {}) {
           return undefined;
         }
         asked = true;
-        send({ call: 'frame', args: [t] });
+        turned = performance.now();
+        send({ call: 'frame', args: [t], took, latency: lateness() });
         return new Promise((done) => {
           // and is told so again and again until it has
           const again = setInterval(raise, 4);
@@ -1619,12 +1749,28 @@ export async function boot(place, from, options = {}) {
   // What happens at the place is the app's to be told.
   place.listen({
     resized: () => app.resize(...sized()),
-    pointer: (...what) => app.pointer(...what),
-    key: (key, held) => app.key(key, held),
-    keyUp: (key, held) => app.keyUp(key, held),
-    wheel: (dx, dy) => app.wheel(dx, dy),
+    // each with when it happened, if it is the app's to see
+    pointer(what, x, y, button, when) {
+      app.pointer(what, x, y, button);
+      told(when);
+    },
+    key(key, held, when) {
+      app.key(key, held);
+      told(when);
+    },
+    keyUp(key, held, when) {
+      app.keyUp(key, held);
+      told(when);
+    },
+    wheel(dx, dy, when) {
+      app.wheel(dx, dy);
+      told(when);
+    },
     // a paste is the app's to put where it will
-    paste: (text) => app.paste(text),
+    paste(text, when) {
+      app.paste(text);
+      told(when);
+    },
     // a copy or a cut takes what the app last offered
     offered: () => offered,
     woke: () => sound?.wake(),
@@ -1634,11 +1780,13 @@ export async function boot(place, from, options = {}) {
   if (options.stepped) {
     state.step = async (t) => {
       clock = t;
+      turned = performance.now();
       await app.frame(t);
     };
   } else {
     const frame = (t) => {
       if (state.stopped) return;
+      turned = performance.now();
       app.frame(t);
       if (state.stopped) return;
       // with no screen to show a frame on, nothing holds the next one
@@ -1646,7 +1794,11 @@ export async function boot(place, from, options = {}) {
       // for, or what an app asks of the GPU each frame would pile up,
       // and what it asks to read would never come
       if (options.headless) {
-        device.queue.onSubmittedWorkDone().then(() => place.frame(frame));
+        device.queue.onSubmittedWorkDone().then(() => {
+          // and so long the frame took to make
+          took = performance.now() - turned;
+          place.frame(frame);
+        });
       } else place.frame(frame);
     };
     place.frame(frame);

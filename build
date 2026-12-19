@@ -296,7 +296,12 @@ case "${1:-all}" in
     "$0" all > /dev/null ;;
   demo)
     "$0" all
+    # demo/ is what this makes, and nothing that a build before made is
+    # left in it: a module of an app that is gone or renamed, a library
+    # or a file of the host's that is no more
     mkdir -p demo
+    rm -f demo/*.wasm demo/*.js
+    rm -rf demo/ggg demo/meta
     cp host/js/*.js host/web/*.js demo/
     # the demo's page finds the host's files and the modules beside it,
     # and the files that the console's compiler reads: the libraries
@@ -305,8 +310,9 @@ case "${1:-all}" in
       -e "s|const modules = '../../out';|const modules = '.';|" \
       -e "s|const files = '../..';|const files = '.';|" \
       host/web/index.html > demo/index.html
-    mkdir -p demo/ggg demo/meta
+    mkdir -p demo/ggg/ui demo/meta
     cp ggg/*.schwa demo/ggg/
+    cp ggg/ui/*.schwa demo/ggg/ui/
     cp meta/prelude.schwa demo/meta/
     for top in $(tops); do
       name="$(basename "$top" .schwa)"

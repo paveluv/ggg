@@ -1,0 +1,502 @@
+;;; ggg/clip.schwa — recorded sound: a clip is frames in the game side's
+;;; memory, a recording that was read (ggg/wav.schwa) or what the module
+;;; made itself, and it is heard as it is sent across to the sound side.
+;;;
+;;;   (clip-new who frames rate sides kind)   silent, to be written in
+;;;   (clip-play c)         from where it stands: its beginning, or where
+;;;                         clip-stop left it or clip-seek put it
+;;;   (clip-stop c)         and (clip-seek c seconds)
+;;;   (clip-loud c 0.5)     as it plays
+;;;   (clip-now c)          where it is heard now, in seconds
+;;;   (clips-feed!)         once a frame, while any is heard
+;;;
+;;; ggg/sound.schwa works out every sample on the sound side, from a few
+;;; numbers. A recording is too long to be there, and the sound side has
+;;; no heap: so the game side sends a clip that is heard a piece at a
+;;; time, about half a second before it is heard, and the sound side
+;;; keeps what came in a ring, one of clip-decks, and adds it to the
+;;; voices before the guard, at the device's rate. Nothing that begins,
+;;; stops or moves is a step: what was heard dies away under what begins,
+;;; over a hundredth of a second, and so does a change of how loud.
+;;;
+;;; Where a clip is heard is told by the clock, from when it began; the
+;;; game side never hears back. Where the clock says the frames ran out
+;;; on the sound side before more came, as when the game side was held
+;;; up for longer than they last or a hidden page was shown again, the
+;;; clip begins again where they ran out, and the clock is right again.
+;;;
+;;; This library is the sound side's too: it fills the two hooks that a
+;;; host calls there (sound-room, sound-fill), hears its own records and
+;;; hands the voices' to ggg/sound.schwa. A module that doesn't import
+;;; it has none of it.
+
+(library (ggg clip)
+  (layer 40)
+  (import (ggg base) (ggg heap) (ggg host) (ggg sound))
+  (export clip clip-whole clip-floats clip-frame-bytes clip-new clip-init!
+          clip-free! clip-seconds clip-play clip-stop clip-seek clip-loud
+          clip-now clip-on? clips-feed! clip-decks))
+
+;;; ---------------------------------------------------------------- a clip
+
+;; How each side of a frame is kept: a whole number of 16 bits, 32767
+;; being 1; or a float.
+(consts 0 clip-whole clip-floats)
+
+(layout clip
+  [frames i32]                          ; how many it has
+  [rate i32]                            ; frames to a second
+  [sides i32]                           ; 1, or 2: left and right by turns
+  [kind i32]                            ; clip-whole or clip-floats
+  [at (@ u8)]                           ; its first frame
+  [room i32]                            ; the bytes that it was given in,
+                                        ; or 0 where they are the app's
+  ;; the game side's own, as it is heard
+  [deck i32]                            ; its deck + 1, or 0: not heard
+  [from i32]                            ; where its frames that are sent
+                                        ; begin; or where it stands
+  [sent i32]                            ; how many are sent from there
+  [loud f32]                            ; 1: as it was recorded
+  [began f64])                          ; when the first of them was due,
+                                        ; by the clock, in ms
+
+;; The bytes of a frame.
+(func inline (clip-frame-bytes [sides i32] [kind i32]) -> i32
+  (shl sides (+ kind 1)))
+
+;; Makes `c` a clip of the frames at `at`, which are the app's: so many
+;; of them, at a rate, of one side or two, kept as `kind` says.
+(func (clip-init! [c (@ clip)] [at (@ u8)] [frames i32] [rate i32]
+                  [sides i32] [kind i32])
+  (memory.fill c 0 (size-of clip))
+  (set! (clip.frames c) frames)
+  (set! (clip.rate c) rate)
+  (set! (clip.sides c) sides)
+  (set! (clip.kind c) kind)
+  (set! (clip.at c) at)
+  (set! (clip.loud c) 1.0))
+
+;; Returns a clip of so many frames, all silent, in one block of memory
+;; that `who` gives (ggg/heap.schwa): the record, and its frames after.
+(func (clip-new [who (@? arena)] [frames i32] [rate i32] [sides i32]
+                [kind i32])
+  -> (@ clip)
+  (let ([bytes (+ (size-of clip) (* frames (clip-frame-bytes sides kind)))]
+        [c ((@ clip) (mem-alloc who bytes))])
+    (memory.fill c 0 bytes)
+    (clip-init! c ((@ u8) (+ (i32 c) (size-of clip))) frames rate sides
+                kind)
+    (set! (clip.room c) bytes)
+    c))
+
+;; Gives back the memory that a clip was given in, if any, as `who`
+;; gave it; the clip is heard no more.
+(func (clip-free! [who (@? arena)] [c (@ clip)])
+  (clip-stop c)
+  (when (clip.room c)
+    (mem-free who (i32 c) (clip.room c))))
+
+;; How long a clip is, in seconds.
+(func (clip-seconds [c (@ clip)]) -> f64
+  (/ (f64 (clip.frames c)) (f64 (max 1 (clip.rate c)))))
+
+;;; ---------------------------------------------------------------- records
+;;; What the game side says of a deck. Each record is this, and frames
+;;; come after the one that says said-frames. What a record says is
+;;; numbered after ggg/sound.schwa's own, which it hears.
+
+(consts 16 said-take said-frames said-loud said-halt)
+
+(layout deck-said
+  [bytes i32]
+  [kind i32]
+  [deck i32]
+  [rate i32]                            ; a take's frames to a second
+  [loud f32]                            ; a take's, or a loudness's
+  [count i32]                           ; frames that come after this,
+  [sides i32]                           ; of one side or two, 16 bits each
+  [last i32])                           ; and the take has no more
+
+;; The sound side keeps a deck's frames in a ring of so many; the game
+;; side sends no more ahead than a third of them, so that what a take
+;; that dies away has left and what a new one sends ahead have room.
+(const ring-frames 65536)
+(const ahead-most (i32 (/ ring-frames 3)))
+
+;;; ---------------------------------------------------------------- the game's
+
+(const clip-decks 4)                    ; clips heard at once, at most
+(buffer playing (@? clip) clip-decks)   ; the clip that each deck has
+
+;; A clip is sent half a second ahead of where it is heard, or as much
+;; as a ring has room for, whichever is less; a quarter of a second at
+;; a time, so that one that begins has some at once, and the rest comes
+;; over the next frames.
+(const ahead-seconds 0.5)
+(const burst-seconds 0.25)
+(const piece 2048)                      ; frames to a record, at most
+
+(buffer telling u8 (+ (size-of deck-said) (* 4 piece)))
+
+;; Tells the sound side `kind` of a clip's deck, with `count` frames,
+;; which are written after the record already.
+(func (tell! [kind i32] [c (@ clip)] [count i32] [last i32])
+  (let ([r ((@ deck-said) telling)]
+        [bytes (+ (size-of deck-said) (* count (shl (clip.sides c) 1)))])
+    (set! (deck-said.bytes r) bytes)
+    (set! (deck-said.kind r) kind)
+    (set! (deck-said.deck r) (- (clip.deck c) 1))
+    (set! (deck-said.rate r) (clip.rate c))
+    (set! (deck-said.loud r) (clip.loud c))
+    (set! (deck-said.count r) count)
+    (set! (deck-said.sides r) (clip.sides c))
+    (set! (deck-said.last r) last)
+    (host-sound-send telling bytes)))
+
+;; Sends a clip's frames from those sent up to `to`, counted from where
+;; they begin, a piece to a record; floats as whole numbers.
+(func (send-frames! [c (@ clip)] [to i32])
+  (let ([sides (clip.sides c)]
+        [into ((@ i16) (+ telling (size-of deck-said)))])
+    (while (< (clip.sent c) to)
+      (let ([n (min piece (- to (clip.sent c)))]
+            [first (+ (clip.from c) (clip.sent c))])
+        (if (= (clip.kind c) clip-whole)
+            (memory.copy into (+ (clip.at c) (* first (shl sides 1)))
+                         (* n (shl sides 1)))
+            (let ([from ((@ f32) (+ (clip.at c) (* first (shl sides 2))))])
+              (for (i 0 (* n sides))
+                (set! (^ (+ into i))
+                      (i32 (nearest (* 32767.0
+                                       (max -1.0
+                                            (min 1.0 (^ (+ from i)))))))))))
+        (set! (clip.sent c) (+ (clip.sent c) n))
+        (tell! said-frames c n (>= (+ first n) (clip.frames c)))))))
+
+;; A clip that has a deck begins a take: what was heard of it dies away,
+;; and it is heard from `from` on, now.
+(func (take-begin! [c (@ clip)] [now f64])
+  (set! (clip.sent c) 0)
+  (set! (clip.began c) now)
+  (tell! said-take c 0 0))
+
+;; A clip was heard to its end: its deck is another's to have, and it
+;; stands at its beginning again.
+(func (clip-over! [c (@ clip)])
+  (set! (^ (+ playing (- (clip.deck c) 1))) none)
+  (set! (clip.deck c) 0)
+  (set! (clip.from c) 0)
+  (set! (clip.sent c) 0))
+
+;; Sends what is to be heard next of a clip that is heard. One that the
+;; clock says is past what was sent is over, if that was all of it, or
+;; else ran out on the sound side and begins again there.
+(func (clip-send! [c (@ clip)] [now f64])
+  (let ([rate (f64 (clip.rate c))]
+        [due (* (- now (clip.began c)) rate 0.001)])
+    (when (> due (f64 (clip.sent c)))
+      (set! (clip.from c) (+ (clip.from c) (clip.sent c)))
+      (when (>= (clip.from c) (clip.frames c))
+        (clip-over! c)
+        (return))
+      (take-begin! c now)
+      (set! due 0.0))
+    (send-frames! c (min (i32 (+ due (min (* ahead-seconds rate)
+                                          (f64 ahead-most))))
+                         (+ (clip.sent c) (i32 (* burst-seconds rate)))
+                         (- (clip.frames c) (clip.from c))))))
+
+;; Plays a clip from where it stands, and returns whether it is heard:
+;; one is not where clip-decks are already. One that is heard goes on
+;; as it was, and one that stands at its end plays from its beginning.
+(func (clip-play [c (@ clip)]) -> i32
+  (when (clip.deck c) (return 1))
+  (for (k 0 clip-decks)
+    (unless (^ (+ playing k))
+      (set! (^ (+ playing k)) c)
+      (set! (clip.deck c) (+ k 1))
+      (when (>= (clip.from c) (clip.frames c))
+        (set! (clip.from c) 0))
+      (let ([now (host-now)])
+        (take-begin! c now)
+        (clip-send! c now))
+      (return 1)))
+  0)
+
+;; Where a clip is heard by the clock `now`: a frame and a part of one.
+(func (heard-at [c (@ clip)] [now f64]) -> f64
+  (if (clip.deck c)
+      (+ (f64 (clip.from c))
+         (min (f64 (clip.sent c))
+              (max 0.0 (* (- now (clip.began c)) (f64 (clip.rate c))
+                          0.001))))
+      (f64 (clip.from c))))
+
+;; Stops a clip, which dies away; it stands where it was heard.
+(func (clip-stop [c (@ clip)])
+  (when (clip.deck c)
+    (set! (clip.from c) (i32 (heard-at c (host-now))))
+    (tell! said-halt c 0 0)
+    (set! (^ (+ playing (- (clip.deck c) 1))) none)
+    (set! (clip.deck c) 0)
+    (set! (clip.sent c) 0)))
+
+;; Puts a clip `seconds` from its beginning: one that is heard is heard
+;; from there on, and one put at its end stops.
+(func (clip-seek [c (@ clip)] [seconds f64])
+  (let ([at (i32 (max 0.0 (min (f64 (clip.frames c))
+                               (* seconds (f64 (clip.rate c))))))])
+    (when (and (clip.deck c) (>= at (clip.frames c)))
+      (clip-stop c))
+    (set! (clip.from c) at)
+    (when (clip.deck c)
+      (let ([now (host-now)])
+        (take-begin! c now)
+        (clip-send! c now)))))
+
+;; How loud a clip is, as it plays: 1 is as it was recorded.
+(func (clip-loud [c (@ clip)] [loud f32])
+  (set! (clip.loud c) loud)
+  (when (clip.deck c)
+    (tell! said-loud c 0 0)))
+
+;; Where a clip is heard now, in seconds from its beginning.
+(func (clip-now [c (@ clip)]) -> f64
+  (/ (heard-at c (host-now)) (f64 (max 1 (clip.rate c)))))
+
+;; Whether a clip is heard.
+(func inline (clip-on? [c (@ clip)]) -> i32
+  (!= (clip.deck c) 0))
+
+;; Sends every clip that is heard what it is to have next: once a
+;; frame, while any is.
+(func (clips-feed!)
+  (let ([now (host-now)])
+    (for (k 0 clip-decks)
+      (when-some (c (^ (+ playing k)))
+        (clip-send! c now)))))
+
+;;; ---------------------------------------------------------------- the sound's
+;;; No heap, no clock, no game: rings, and the frames it is asked for.
+
+(buffer rings i16 (* 2 ring-frames clip-decks))
+
+;; A deck's frames in its ring: left and right, by turns.
+(func inline (ring-of [k i32]) -> (@ i16)
+  (+ rings (* k (* 2 ring-frames))))
+
+;; What comes and goes over a hundredth of a second: a take, a stop,
+;; and a change of how loud, by steps of this much of 1 a second.
+(const fade-seconds 0.01)
+
+;; What a deck is heard by: where it is among the frames that came to
+;; the deck, counted from the first that ever did.
+(layout head
+  [at f64]                              ; the frame heard next, and how
+                                        ; far towards the one after
+  [till i32]                            ; the frame after its last
+  [ends i32]                            ; and no more comes after that
+  [rate f32]                            ; its clip's frames to a second
+  [loud f32]                            ; how loud it is now
+  [toward f32]                          ; and is to be
+  [on i32])
+
+;; A deck: what is heard, what was and is dying away, and how many
+;; frames came.
+(layout deck [now head] [then head] [written i32] [spare i32])
+(buffer decks deck clip-decks)
+
+;; What a deck has heard dies away: no more of its frames come after
+;; those it has.
+(func (deck-fade! [d (@ deck)])
+  (let ([h (deck.now d)]
+        [t (deck.then d)])
+    (when (head.on h)
+      (memory.copy t h (size-of head))
+      (set! (head.ends t) 1)
+      (set! (head.toward t) 0.0)
+      (set! (head.on h) 0))))
+
+;; Writes `n` frames of `sides` sides after what a deck has. A head that
+;; they would be written over, whose frames came long before and were
+;; not heard, as where the device stood still, goes on from the first
+;; that is left.
+(const rebase (shl 1 29))
+
+(func (deck-write! [d (@ deck)] [ring (@ i16)] [from (@ i16)] [n i32]
+                   [sides i32])
+  (let ([w (deck.written d)]
+        [end (+ w n)]
+        [left (+ (- end ring-frames) 2)]
+        [h (deck.now d)]
+        [t (deck.then d)])
+    (when (< (- (i32 (floor (head.at h))) 1) left)
+      (set! (head.at h) (f64 left))
+      (set! (head.loud h) 0.0))
+    (when (< (- (i32 (floor (head.at t))) 1) left)
+      (set! (head.on t) 0))
+    (for (i 0 n)
+      (let ([q (+ ring (shl (bit-and (+ w i) (- ring-frames 1)) 1))]
+            [s (+ from (* i sides))])
+        (set! (^ q) (^ s))
+        (set! (^ (+ q 1)) (^ (+ s (- sides 1))))))
+    (set! (head.till h) end)
+    ;; the count is kept far from what an i32 has: a multiple of the
+    ;; ring taken off all of it is the same place in the ring
+    (when (> end (+ rebase rebase))
+      (set! end (- end rebase))
+      (set! (head.at h) (- (head.at h) (f64 rebase)))
+      (set! (head.till h) (- (head.till h) rebase))
+      (set! (head.at t) (- (head.at t) (f64 rebase)))
+      (set! (head.till t) (- (head.till t) rebase)))
+    (set! (deck.written d) end)))
+
+;; Does what a record of a deck says, `bytes` long.
+(func (deck-hear! [r (@ deck-said)] [bytes i32])
+  (let ([k (deck-said.deck r)])
+    (when (>=u k clip-decks) (return))
+    (let ([d (+ decks k)]
+          [h (deck.now (+ decks k))])
+      (case (deck-said.kind r)
+        [(said-take)
+         (deck-fade! d)
+         (set! (head.at h) (f64 (deck.written d)))
+         (set! (head.till h) (deck.written d))
+         (set! (head.ends h) 0)
+         (set! (head.rate h) (f32 (deck-said.rate r)))
+         (set! (head.loud h) 0.0)
+         (set! (head.toward h) (deck-said.loud r))
+         (set! (head.on h) 1)]
+        [(said-frames)
+         (let ([n (deck-said.count r)]
+               [sides (deck-said.sides r)])
+           (when (and (head.on h) (one-of sides 1 2) (>= n 0) (<= n bytes)
+                      (<= (+ (size-of deck-said) (* n (shl sides 1)))
+                          bytes))
+             (deck-write! d (ring-of k)
+                          ((@ i16) (+ r 1)) n sides)
+             (when (deck-said.last r)
+               (set! (head.ends h) 1))))]
+        [(said-loud) (set! (head.toward h) (deck-said.loud r))]
+        [(said-halt) (deck-fade! d)]))))
+
+;; The curve through b and c that a and d bend, at t from b to c: of
+;; four frames, the sound between the middle two (Catmull and Rom's).
+(func inline (between [a f32] [b f32] [c f32] [d f32] [t f32]) -> f32
+  (+ b (* 0.5 t (+ (- c a)
+                   (* t (+ (- (+ a a (* 4.0 c)) (+ (* 5.0 b) d))
+                           (* t (+ (* 3.0 (- b c)) (- d a)))))))))
+
+;; A frame of a ring, left and right; silence from `till` on.
+(func inline (tap [ring (@ i16)] [q i32] [till i32]) -> (f32 f32)
+  (if (< q till)
+      (let ([s (+ ring (shl (bit-and q (- ring-frames 1)) 1))])
+        (values (f32 (^ s)) (f32 (^ (+ s 1)))))
+      (values 0.0 0.0)))
+
+;; Adds what a head has to the `frames` frames at `out`, two floats
+;; each, at the device's rate, and moves it on. One whose next frames
+;; have not come yet waits, and is heard again from silence; one whose
+;; frames are all heard is off.
+(func (head-add! [h (@ head)] [ring (@ i16)] [out (@ f32)] [frames i32]
+                 [rate f32])
+  (let ([step (f64 (/ (head.rate h) rate))]
+        [slew (/ 1.0 (* fade-seconds rate))]
+        [at (head.at h)]
+        [till (head.till h)]
+        [ends (head.ends h)]
+        [loud (head.loud h)]
+        [toward (head.toward h)]
+        [i 0])
+    (block done
+      (while (< i frames)
+        (let ([p (i32 (floor at))])
+          (when (if ends (>= p till) (>= (+ p 2) till))
+            (if ends
+                (set! (head.on h) 0)
+                (set! loud 0.0))
+            (br done))
+          (let ([t (f32 (- at (f64 p)))]
+                [(la ra) (tap ring (- p 1) till)]
+                [(lb rb) (tap ring p till)]
+                [(lc rc) (tap ring (+ p 1) till)]
+                [(ld rd) (tap ring (+ p 2) till)]
+                [o (+ out (shl i 1))])
+            (set! loud (if (< loud toward)
+                           (min toward (+ loud slew))
+                           (max toward (- loud slew))))
+            (let ([g (* loud (/ 1.0 32768.0))])
+              (set! (^ o) (+ (^ o) (* g (between la lb lc ld t))))
+              (set! (^ (+ o 1))
+                    (+ (^ (+ o 1)) (* g (between ra rb rc rd t)))))
+            (set! at (+ at step))
+            (inc! i)))))
+    (set! (head.at h) at)
+    (set! (head.loud h) loud)))
+
+;; Adds every deck to the `frames` frames at `out`. What dies away is
+;; off once it is silent; what is heard goes on at no loudness too.
+(func (decks-add! [out (@ f32)] [frames i32] [rate f32])
+  (for (k 0 clip-decks)
+    (let ([d (+ decks k)]
+          [t (deck.then d)]
+          [ring (ring-of k)])
+      (when (head.on t)
+        (head-add! t ring out frames rate)
+        (when (= (head.loud t) 0.0)
+          (set! (head.on t) 0)))
+      (when (head.on (deck.now d))
+        (head-add! (deck.now d) ring out frames rate)))))
+
+;; Where the host writes a record: one at a time, which is taken as the
+;; next comes or the next frames are made, so that a clip may send any
+;; number of them between two.
+(const intake-most 16384)
+(buffer intake u8 intake-most)
+(var intake-bytes i32 0)
+
+;; Takes the records that came: a deck's are heard at once, and the
+;; voices' are handed to ggg/sound.schwa, which hears them as the next
+;; frames are made.
+(func (intake-take!)
+  (let ([at 0])
+    (while (<= (+ at 8) intake-bytes)
+      (let ([r ((@ deck-said) (+ intake at))]
+            [bytes (deck-said.bytes r)]
+            [kind (deck-said.kind r)])
+        (if (or (< bytes 8) (> bytes (- intake-bytes at)))
+            (set! at intake-bytes)
+            (else
+             (cond
+               [(< kind said-take)
+                (when-some (to (heard-room bytes))
+                  (memory.copy to (+ intake at) bytes))]
+               [(and (<= kind said-halt) (>= bytes (size-of deck-said)))
+                (deck-hear! r bytes)])
+             (set! at (+ at bytes)))))))
+  (set! intake-bytes 0))
+
+(impl (sound-room [bytes i32]) -> (@? u8)
+  (intake-take!)
+  (when (or (< bytes 0) (> bytes intake-most))
+    (return none))
+  (set! intake-bytes bytes)
+  intake)
+
+(impl (sound-fill [frames i32] [rate f32]) -> (@ sound-frame)
+  (intake-take!)
+  (let ([n (max 0 (min frames sound-most-frames))])
+    (sound-source! sound-frames n rate)
+    (decks-add! ((@ f32) sound-frames) n rate)
+    (guard! sound-frames n rate)
+    sound-frames))
+
+;; Both sides as they began, for a test: no clip heard, and no deck.
+(func (clips-reset!)
+  (for (k 0 clip-decks)
+    (when-some (c (^ (+ playing k)))
+      (set! (clip.deck c) 0)
+      (set! (clip.sent c) 0)))
+  (memory.fill playing 0 (* clip-decks 4))
+  (memory.fill decks 0 (* clip-decks (size-of deck)))
+  (set! intake-bytes 0))

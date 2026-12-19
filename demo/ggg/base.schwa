@@ -14,7 +14,7 @@
 (library (ggg base)
   (layer 0)
   (import (ggg heap))
-  (export frame-reset! frame-alloc frame-memory! frame-bytes rows
+  (export frame-reset! frame-alloc frame-new frame-memory! frame-bytes rows
           frame-mark frame-back!
           str-len str-byte str-bytes str-room str-span str=? str-is?
           str-make bytes-hash digits-at digits-most
@@ -23,19 +23,19 @@
 ;;; ---------------------------------------------------------------- the frame
 
 (const frame-bytes 65536)
-(buffer frame-arena frame-bytes)
+(buffer frame-arena u8 frame-bytes)
 
 ;; A thread's frame memory is its own: where it begins and ends, and
 ;; where the next bytes come from. The first thread's is the buffer. A
 ;; thread that is started is given another (frame-memory!), since its
 ;; variables begin as the module says, and would have it use the first
 ;; thread's.
-(var frame-from i32 frame-arena)
-(var frame-end i32 (+ frame-arena frame-bytes))
-(var frame-top i32 frame-arena)
+(var frame-from (@ u8) frame-arena)
+(var frame-end (@ u8) (+ frame-arena frame-bytes))
+(var frame-top (@ u8) frame-arena)
 
 ;; Makes the `bytes` bytes at `at` this thread's frame memory.
-(func (frame-memory! [at i32] [bytes i32])
+(func (frame-memory! [at (@ u8)] [bytes i32])
   (set! frame-from at)
   (set! frame-end (+ at bytes))
   (set! frame-top at))
@@ -47,20 +47,30 @@
 ;; Returns where the frame's memory is taken up to, and takes back what
 ;; was handed out since such a mark: for what runs with no frames, or
 ;; many times in one, and would use the frame up.
-(func (frame-mark) -> i32
+(func (frame-mark) -> (@ u8)
   frame-top)
 
-(func (frame-back! [mark i32])
+(func (frame-back! [mark (@ u8)])
   (set! frame-top mark))
 
 ;; Returns the address of n bytes that last until the next frame, at a
-;; multiple of 8. Asking for more than a frame has is a mistake in the
-;; program, and traps.
+;; multiple of 8: an address, and no place until its taker says what is
+;; there. Asking for more than a frame has is a mistake in the program,
+;; and traps.
 (func (frame-alloc [n i32]) -> i32
-  (let ([at (bit-and (+ frame-top 7) -8)])
-    (when (>u (+ at n) frame-end) (unreachable))
-    (set! frame-top (+ at n))
+  (let ([at (bit-and (+ (i32 frame-top) 7) -8)])
+    (when (>u (+ at n) (i32 frame-end)) (unreachable))
+    (set! frame-top ((@ u8) (+ at n)))
     at))
+
+;; (frame-new type) takes the frame's memory for one of a type, and is
+;; its place, an (@ type); (frame-new type count) is the place of the
+;; first of so many.
+(macro frame-new
+  [(frame-new type)
+   ((@ type) (frame-alloc (size-of type)))]
+  [(frame-new type count)
+   ((@ type) (frame-alloc (* count (size-of type))))])
 
 ;;; ---------------------------------------------------------------- rows
 ;;; What there is a great deal of, and is worked on a field at a time, is
@@ -74,27 +84,29 @@
 (macro (rows name count field ...)
   (static-assert (= (rem count 4) 0) "a row's floats come in fours")
   (begin
-    (buffer <name>-<field>s (* 4 count))
+    (buffer <name>-<field>s f32 count)
     (macro (<name>-<field> i)
-      (f32.load (+ <name>-<field>s (shl i 2))))
+      (f32.load (+ ((@ f32) <name>-<field>s) i)))
     (macro (<name>-<field>4 j)
-      (f32x4.load (+ <name>-<field>s (shl j 4)))))
+      (f32x4.load (+ ((@ f32x4) <name>-<field>s) j))))
   ...)
 
 ;;; ---------------------------------------------------------------- strings
-;;; A string is an address: its length in bytes there, as a u32, and its
-;;; UTF-8 after it. A string written in the code is one, placed by the
-;;; meta layer.
+;;; A string is a place of the prelude's `str`, an (@ str): its length
+;;; in bytes there, as a u32, and its UTF-8 after it. A string written
+;;; in the code is one, placed by the meta layer. Its bytes are a place
+;;; of bytes, an (@ u8), and so is what any function here takes as bytes
+;;; and how many.
 
 ;; A string's length: a place, which set! sets too.
-(macro (str-len s) (i32.load s))
+(macro (str-len s) (str.length s))
 
-(func inline (str-byte [s i32] [i i32]) -> i32
-  (i32.load8_u offset=4 (+ s i)))
+(func inline (str-byte [s (@ str)] [i i32]) -> i32
+  (i32.load8_u offset=4 (+ ((@ u8) s) i)))
 
-;; Where a string's bytes are.
-(func inline (str-bytes [s i32]) -> i32
-  (+ s 4))
+;; Where a string's bytes are: after its length.
+(func inline (str-bytes [s (@ str)]) -> (@ u8)
+  ((@ u8) (+ s 1)))
 
 ;; How much memory a string of n bytes takes.
 (func inline (str-room [n i32]) -> i32
@@ -103,33 +115,33 @@
 ;; Returns where a string's bytes are, and how many: what a function that
 ;; takes bytes and their number is given of a string, as in
 ;; (bytes-hash (str-span s)).
-(func inline (str-span [s i32]) -> (i32 i32)
+(func inline (str-span [s (@ str)]) -> ((@ u8) i32)
   (values (str-bytes s) (str-len s)))
 
 ;; Whether string s is the n bytes at `bytes`.
-(func (str-is? [s i32] [bytes i32] [n i32]) -> i32
+(func (str-is? [s (@ str)] [bytes (@ u8)] [n i32]) -> i32
   (unless (= n (str-len s)) (return 0))
   (for (i 0 n)
-    (unless (= (str-byte s i) (i32.load8_u (+ bytes i))) (return 0)))
+    (unless (= (str-byte s i) (^ (+ bytes i))) (return 0)))
   1)
 
-(func (str=? [a i32] [b i32]) -> i32
+(func (str=? [a (@ str)] [b (@ str)]) -> i32
   (str-is? a (str-span b)))
 
 ;; Returns a string of the n bytes at `bytes`, in memory that `who` gives
 ;; (heap.schwa): 0 for the heap, or an arena.
-(func (str-make [who i32] [bytes i32] [n i32]) -> i32
-  (let ([s (mem-alloc who (str-room n))])
+(func (str-make [who (@? arena)] [bytes (@ u8)] [n i32]) -> (@ str)
+  (let ([s ((@ str) (mem-alloc who (str-room n)))])
     (set! (str-len s) n)
     (memory.copy (str-bytes s) bytes n)
     s))
 
 ;; Returns a number that the n bytes at `bytes` always give, and other
 ;; bytes seldom do, for a table to find them by (FNV-1a).
-(func (bytes-hash [bytes i32] [n i32]) -> i32
+(func (bytes-hash [bytes (@ u8)] [n i32]) -> i32
   (let ([h i32 #x811c9dc5])
     (for (i 0 n)
-      (set! h (* (bit-xor h (i32.load8_u (+ bytes i))) 16777619)))
+      (set! h (* (bit-xor h (^ (+ bytes i))) 16777619)))
     h))
 
 ;;; A string is built at the frame's top, and so lasts the frame. Between
@@ -142,13 +154,13 @@
   (set! sb-at (frame-alloc 4)))
 
 (func (sb-byte [b i32])
-  (when (>=u frame-top frame-end) (unreachable))
+  (when (>= frame-top frame-end) (unreachable))
   (i32.store8 frame-top b)
   (inc! frame-top))
 
-(func (sb-str [s i32])
+(func (sb-str [s (@ str)])
   (let ([n (str-len s)])
-    (when (>u (+ frame-top n) frame-end) (unreachable))
+    (when (> (+ frame-top n) frame-end) (unreachable))
     (memory.copy frame-top (str-bytes s) n)
     (inc! frame-top n)))
 
@@ -161,7 +173,7 @@
 ;; the digits are worked out from the last back, at the room's end, and
 ;; then moved to its start. A number that fits an i32 is divided as one,
 ;; which is the quicker.
-(func (digits-at [n i64] [at i32]) -> i32
+(func (digits-at [n i64] [at (@ u8)]) -> i32
   (let ([end (+ at digits-most)]
         [p end])
     (while (>u n #xffffffff)
@@ -184,13 +196,13 @@
   (when (< n 0)
     (sb-byte 45)
     (set! n (- 0 n)))
-  (when (>u (+ frame-top digits-most) frame-end) (unreachable))
+  (when (> (+ frame-top digits-most) frame-end) (unreachable))
   (inc! frame-top (digits-at (i64-u n) frame-top)))
 
 ;; Returns the string built since sb-begin.
-(func (sb-end) -> i32
-  (i32.store sb-at (- frame-top sb-at 4))
-  sb-at)
+(func (sb-end) -> (@ str)
+  (i32.store ((@ i32) sb-at) (- (i32 frame-top) sb-at 4))
+  ((@ str) sb-at))
 
 ;; (string-of part ...) returns a string that lasts the frame, made of
 ;; its parts: "text" as it is, (int n) a whole number in decimal, and

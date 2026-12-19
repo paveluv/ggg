@@ -4,7 +4,8 @@
 ;;; functions that the shell exports; that is the whole of what passes
 ;;; between them, with the module's memory, which the host reads.
 ;;;
-;;; A string is passed as its address (base.schwa). The functions come in
+;;; A string is passed as its address (base.schwa), and bytes as their
+;;; place, which is the same number to a host. The functions come in
 ;;; groups, by the module they are imported from ("host", "args", "file",
 ;;; "thread"), and a host provides the groups it can: a module that
 ;;; names none of a group's functions runs on a host without that group.
@@ -18,16 +19,25 @@
 
 (library (ggg host)
   (layer 10)
-  (export host-log host-now host-open host-pointer host-error clip-offer
+  (export host-log host-now host-latency host-open host-pointer host-error
+          clip-offer
           args-count args-size args-read
-          file-size file-read file-write
+          file-size file-read file-write file-list
           host-thread-start host-thread-cores))
 
 ;; Writes a string to the host's log.
-(host-func (host-log [s i32]) "host" "log")
+(host-func (host-log [s (@ str)]) "host" "log")
 
 ;; Returns the time of day, in milliseconds.
 (host-func (host-now) -> f64 "host" "now")
+;; How long what the app was told of took to be seen, since it last
+;; asked, at the mean, in milliseconds: each thing from when it happened
+;; (a key down or up, the pointer, the wheel, a paste) until the frame
+;; drawn after it was given to the screen (`on-screen` 0), which every
+;; host with a screen tells; or until that frame was on the screen (1),
+;; which a host tells where it learns that (host/README.md). 0 where
+;; nothing was so since.
+(host-func (host-latency [on-screen i32]) -> f64 "host" "latency")
 
 ;; A module that is interruptible, which its top file or a library of
 ;; it says with (interruptible), asks one more function of the host:
@@ -51,16 +61,18 @@
 ;; Leaves this app for another that the host can run, by its module's
 ;; name: in a browser, the page goes to it. A host that has one app to
 ;; run does nothing.
-(host-func (host-open [app i32]) "host" "open")
+(host-func (host-open [app (@ str)]) "host" "open")
 
-;; Shows the pointer over the app, or hides it: a host that has a
-;; pointer draws it, and an app that draws its own thing where the
-;; pointer is wants none over that.
+;; Shows the pointer over the app (1), or hides it (0): a host that has
+;; a pointer draws it, and an app that draws its own thing where the
+;; pointer is wants none over that. Or holds it for the app (2): it is
+;; not seen and does not stop at the app's edge (ggg/shell.schwa,
+;; hold-pointer).
 (host-func (host-pointer [shown i32]) "host" "pointer")
 
 ;; Says what a copy would take now, a string, which the host keeps: it
 ;; hands that to the system when whoever is at the keys copies or cuts.
-(host-func (clip-offer [s i32]) "clip" "offer")
+(host-func (clip-offer [s (@ str)]) "clip" "offer")
 
 ;; Returns how many arguments the program was run with.
 (host-func (args-count) -> i32 "args" "count")
@@ -69,7 +81,7 @@
 (host-func (args-size [i i32]) -> i32 "args" "size")
 
 ;; Writes argument i's bytes at `at`.
-(host-func (args-read [i i32] [at i32]) "args" "read")
+(host-func (args-read [i i32] [at (@ u8)]) "args" "read")
 
 ;; Starts a thread: the host makes another instance of the module, with
 ;; the same memory, and calls what that instance exports as "thread"
@@ -81,13 +93,32 @@
 
 ;; Returns the size in bytes of the file at a path, or -1 if there is
 ;; none to read.
-(host-func (file-size [path i32]) -> i32 "file" "size")
+(host-func (file-size [path (@ str)]) -> i32 "file" "size")
 
 ;; Reads the file at a path into the `bytes` bytes at `at`, from the
 ;; file's start, and returns how many bytes it read, or -1.
-(host-func (file-read [path i32] [at i32] [bytes i32]) -> i32 "file" "read")
+(host-func (file-read [path (@ str)] [at (@ u8)] [bytes i32]) -> i32
+  "file" "read")
 
 ;; Writes the `bytes` bytes at `at` as the file at a path, in place of
 ;; what it held, and returns 0, or -1 if it couldn't.
-(host-func (file-write [path i32] [at i32] [bytes i32]) -> i32
+(host-func (file-write [path (@ str)] [at (@ u8)] [bytes i32]) -> i32
   "file" "write")
+
+;; Writes what the folder at a path holds at `at`, if it all fits in the
+;; `bytes` bytes there, and returns how many bytes it is; or -1 if there
+;; is no folder at the path to list. A host that lists no folders
+;; returns 0, as it does of any function that it has none of. What it
+;; writes is a folder's list as ggg/file.schwa reads it, little-endian:
+;;
+;;   how many names, a u32, and a u32 of 0;
+;;   for each name, 24 bytes: its size, an i64, which is -1 for a folder
+;;   and for what the host can't tell; when it was last changed, an f64,
+;;   as host-now says a time, or -1; where its string is, a u32, in
+;;   bytes from `at`; and a u32 of 0;
+;;   the strings, each at a multiple of 4 from `at`: its length, a u32,
+;;   and its UTF-8. The name of a folder ends in "/".
+;;
+;; The names are in any order, and "." and ".." are not among them.
+(host-func (file-list [path (@ str)] [at (@ u8)] [bytes i32]) -> i32
+  "file" "list")

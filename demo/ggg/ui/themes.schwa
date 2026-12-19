@@ -1,0 +1,661 @@
+;;; ggg/ui/themes.schwa — the kit's themes, each a maker (kit.schwa):
+;;; (theme-use! (function maker dusk)). Each writes every color and
+;;; size, and puts its own parts over the plain ones (parts.schwa).
+;;;
+;;;   dusk    dark and calm, indigo to violet, a lime accent
+;;;   paper   warm and light, cards lifted by soft shadows, serif
+;;;           headings, a terracotta accent
+;;;   glass   a vivid ground seen through panes of frosted glass, round
+;;;           controls, cyan going to violet
+;;;   line    white, black lines and hard shadows, square corners, type
+;;;           of one width, and yellow
+
+(library (ggg ui themes)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg ui kit) (ggg ui parts))
+  (export dusk paper glass line themes theme-names themes-count))
+
+(data theme-names (@ str) "Dusk" "Paper" "Glass" "Line")
+(const themes-count 4)
+
+;; The makers, by number, for an app that goes through them.
+(func (themes [k i32]) -> i32
+  (case k
+    [(1) (function maker paper)]
+    [(2) (function maker glass)]
+    [(3) (function maker line)]
+    [else (function maker dusk)]))
+
+;; (series! t a b c d e f): the six colors of a chart's lines.
+(macro (series! t a b c d e f)
+  (let ([s (theme.series t)])
+    (set! (^ s) a)
+    (set! (^ (+ s 1)) b)
+    (set! (^ (+ s 2)) c)
+    (set! (^ (+ s 3)) d)
+    (set! (^ (+ s 4)) e)
+    (set! (^ (+ s 5)) f)))
+
+;; The sizes, which most themes share.
+(func (sizes! [t (@ theme)] [text f32] [control f32] [radius f32]
+              [radius-big f32])
+  (set! (theme.text-px t) text)
+  (set! (theme.weight t) 400)
+  (set! (theme.strong t) 600)
+  (set! (theme.heading-px t) (nearest (* 1.6 text)))
+  (set! (theme.control-h t) control)
+  (set! (theme.row-h t) (- control 2.0))
+  (set! (theme.gap t) (nearest (* 0.3 control)))
+  (set! (theme.pad t) (nearest (* 0.44 control)))
+  (set! (theme.radius t) radius)
+  (set! (theme.radius-big t) radius-big)
+  (set! (theme.line t) 1.0)
+  (set! (theme.ring-w t) 2.0)
+  ;; plain-ring's: its line, and 1 between it and the box
+  (set! (theme.ring-out t) 3.0)
+  (set! (theme.bar-w t) 10.0)
+  (set! (theme.knob t) (nearest (* 0.56 control)))
+  (set! (theme.face-name t) "sans-serif")
+  (set! (theme.heading-name t) "sans-serif")
+  (set! (theme.mono-name t) "monospace"))
+
+;;; ---------------------------------------------------------------- dusk
+;;; Dark and calm: indigo going to violet, controls a shade lighter than
+;;; their ground, and a lime accent that is the brightest thing there.
+
+(func (dusk [t (@ theme)])
+  (parts-default! t)
+  (sizes! t 14.0 32.0 8.0 14.0)
+  (set! (theme.ground t) (rgb #x0c0f22))
+  (set! (theme.ground-2 t) (rgb #x171236))
+  (set! (theme.surface t) (rgb #x151935))
+  (set! (theme.face t) (rgb #x232848))
+  (set! (theme.well t) (rgb #x0d1027))
+  (set! (theme.edge t) (rgb #x2e3460))
+  (set! (theme.ink t) (rgb #xeceefe))
+  (set! (theme.ink-dim t) (rgb #xa4a9d1))
+  (set! (theme.ink-faint t) (rgb #x646a96))
+  (set! (theme.accent t) (rgb #xc9f36a))
+  (set! (theme.on-accent t) (rgb #x11140c))
+  (set! (theme.danger t) (rgb #xff6b81))
+  (set! (theme.on-danger t) (rgb #x1b0a0e))
+  (set! (theme.chosen t) (alpha (rgb #xc9f36a) 0.16))
+  (set! (theme.on-chosen t) (rgb #xf4ffd9))
+  (set! (theme.ring t) (alpha (rgb #xc9f36a) 0.7))
+  (set! (theme.shade t) (rgb #x000000))
+  (set! (theme.scrim t) (alpha (rgb #x05060f) 0.6))
+  (series! t (rgb #xc9f36a) (rgb #x8f7bff) (rgb #x5ad8ff) (rgb #xff8a6b)
+           (rgb #xffd166) (rgb #xff6bd5)))
+
+;;; ---------------------------------------------------------------- paper
+;;; Warm and light: a cream page, cards of paper lifted off it by soft
+;;; shadows and drawn with no lines, fields underlined, headings in a
+;;; serif, and terracotta.
+
+(func (paper-card [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (theme.radius-big t)])
+    (shadow x y w h r 10.0 0.10)
+    (shadow x y w h r 1.0 0.06)
+    (fill-round-box x y w h (theme.surface t) r)))
+
+(func (paper-panel [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (theme.radius-big t)])
+    (shadow x y w h r (if (> value 0.5) 28.0 14.0) 0.2)
+    (fill-round-box x y w h (theme.surface t) r)))
+
+(func (paper-button [x f32] [y f32] [w f32] [h f32] [flags i32]
+                    [value f32])
+  (let ([t ui-theme]
+        [r (if (bit-and flags ui-round) (* 0.5 (min w h)) (theme.radius t))]
+        [quiet (bit-and flags ui-quiet)]
+        [lit (bit-and flags (bit-or ui-hover ui-pressed))]
+        [fill (cond
+                [(bit-and flags ui-primary) (theme.accent t)]
+                [(bit-and flags ui-danger) (theme.danger t)]
+                [(bit-and flags ui-chosen) (theme.chosen t)]
+                [quiet (if lit (theme.face t) (alpha (theme.face t) 0.0))]
+                [else (theme.surface t)])]
+        [fill (if (bit-and flags ui-off) (alpha fill 0.5) fill)])
+    (unless (or quiet (bit-and flags (bit-or ui-pressed ui-off)))
+      (shadow x y w h r (if (bit-and flags ui-hover) 5.0 2.5) 0.16))
+    (fill-round-box x y w h
+                    (if (bit-and flags ui-pressed) (darker fill 0.06) fill) r)
+    (unless (or quiet (bit-and flags (bit-or ui-primary ui-danger)))
+      (stroke-box x y w h (alpha (theme.edge t) 0.6) (theme.line t) r))))
+
+(func (paper-field [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [focused (bit-and flags ui-focused)]
+        [lw (if focused 2.0 1.0)])
+    (fill-round-box x y w h (if focused (theme.surface t) (theme.well t))
+                    (* 0.5 (theme.radius t)))
+    (fill-box x (- (+ y h) lw) w lw
+              (cond
+                [focused (theme.accent t)]
+                [(bit-and flags ui-hover) (theme.ink-dim t)]
+                [else (theme.edge t)]))))
+
+(func (paper-tab [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 (- h 8.0))])
+    (when (>= value 0.0)
+      (cond
+        [(bit-and flags ui-chosen)
+         (fill-round-box (+ x 2.0) (+ y 4.0) (- w 4.0) (- h 8.0)
+                         (theme.chosen t) r)]
+        [(bit-and flags ui-hover)
+         (fill-round-box (+ x 2.0) (+ y 4.0) (- w 4.0) (- h 8.0)
+                         (theme.face t) r)]))))
+
+(func (paper-ground [x f32] [y f32] [w f32] [h f32] [flags i32]
+                    [value f32])
+  (let ([t ui-theme])
+    (fill-box x y w h (linear-gradient x y x (+ y h) (theme.ground t)
+                                       (theme.ground-2 t)))
+    (fill-box x y w h (radial-gradient (+ x (* 0.15 w)) y (* 0.9 (max w h))
+                                       (alpha (rgb #xffffff) 0.55)
+                                       (alpha (rgb #xffffff) 0.0)))))
+
+(func (paper [t (@ theme)])
+  (parts-default! t)
+  (part! t part-ground paper-ground)
+  (part! t part-card paper-card)
+  (part! t part-panel paper-panel)
+  (part! t part-tip paper-panel)
+  (part! t part-button paper-button)
+  (part! t part-field paper-field)
+  (part! t part-tab paper-tab)
+  (sizes! t 15.0 36.0 10.0 18.0)
+  (set! (theme.heading-px t) 27.0)
+  (set! (theme.heading-name t) "serif")
+  (set! (theme.strong t) 650)
+  (set! (theme.ground t) (rgb #xf4eee3))
+  (set! (theme.ground-2 t) (rgb #xebe1d1))
+  (set! (theme.surface t) (rgb #xfffcf6))
+  (set! (theme.face t) (rgb #xf1e9dc))
+  (set! (theme.well t) (rgb #xf5efe5))
+  (set! (theme.edge t) (rgb #xd9ccb8))
+  (set! (theme.ink t) (rgb #x2a211b))
+  (set! (theme.ink-dim t) (rgb #x6e6156))
+  (set! (theme.ink-faint t) (rgb #xa89a8c))
+  (set! (theme.accent t) (rgb #xc65a3a))
+  (set! (theme.on-accent t) (rgb #xfffaf3))
+  (set! (theme.danger t) (rgb #xb3263b))
+  (set! (theme.on-danger t) (rgb #xfff5f5))
+  (set! (theme.chosen t) (alpha (rgb #xc65a3a) 0.13))
+  (set! (theme.on-chosen t) (rgb #x7a2c17))
+  (set! (theme.ring t) (alpha (rgb #xc65a3a) 0.55))
+  (set! (theme.shade t) (rgb #x3a2a1a))
+  (set! (theme.scrim t) (alpha (rgb #x3a2a1a) 0.3))
+  (series! t (rgb #xc65a3a) (rgb #x3f7d6e) (rgb #xd9a23b) (rgb #x5a6fb0)
+           (rgb #x9b4f8d) (rgb #x7f8f3a)))
+
+;;; ---------------------------------------------------------------- glass
+;;; A vivid ground, deep blue lit by violet, magenta and teal, seen
+;;; through panes of frosted glass: their edges catch the light, and
+;;; controls are round, their accent going from cyan to violet.
+
+(func (glass-light [x f32] [y f32] [r f32] [c paint] [a f32])
+  (fill-box (- x r) (- y r) (+ r r) (+ r r)
+            (radial-gradient x y r (alpha c a) (alpha c 0.0))))
+
+(func (glass-ground [x f32] [y f32] [w f32] [h f32] [flags i32]
+                    [value f32])
+  (let ([t ui-theme]
+        [s (max w h)])
+    (fill-box x y w h (linear-gradient x y (+ x w) (+ y h) (theme.ground t)
+                                       (theme.ground-2 t)))
+    (with-clip (x y w h)
+      (glass-light (+ x (* 0.1 w)) (+ y (* 0.05 h)) (* 0.55 s)
+                   (rgb #x7b3cff) 0.55)
+      (glass-light (+ x (* 0.95 w)) (+ y (* 0.3 h)) (* 0.5 s)
+                   (rgb #xff3c9d) 0.35)
+      (glass-light (+ x (* 0.55 w)) (+ y (* 1.05 h)) (* 0.6 s)
+                   (rgb #x00c2c7) 0.4))))
+
+;; A pane: light through it, an edge that catches the light at its top,
+;; and a shadow under it.
+(func (pane [x f32] [y f32] [w f32] [h f32] [r f32] [fill paint]
+            [depth f32])
+  (let ([t ui-theme])
+    (shadow x y w h r depth 0.3)
+    (fill-round-box x y w h fill r)
+    (stroke-box x y w h (linear-gradient x y x (+ y h)
+                                         (alpha (rgb #xffffff) 0.35)
+                                         (alpha (rgb #xffffff) 0.06))
+                (theme.line t) r)))
+
+(func (glass-card [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (pane x y w h (theme.radius-big ui-theme) (theme.surface ui-theme) 12.0))
+
+(func (glass-panel [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (pane x y w h (theme.radius-big ui-theme) (rgb #x1c1640)
+        (if (> value 0.5) 30.0 16.0)))
+
+;; A pill for a line, and for more lines no rounder than a card, so that
+;; their text stays inside.
+(func (glass-tip [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (pane x y w h (min (* 0.5 h) (theme.radius-big ui-theme)) (rgb #x241c4c)
+        6.0))
+
+;; The accent as light going across a box, from cyan to violet.
+(func (glass-glow [x f32] [w f32]) -> paint
+  (linear-gradient x 0.0 (+ x w) 0.0 (theme.accent ui-theme)
+                   (rgb #xa26bff)))
+
+(func (glass-button [x f32] [y f32] [w f32] [h f32] [flags i32]
+                    [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 h)]
+        [lit (bit-and flags (bit-or ui-hover ui-pressed))]
+        [white (rgb #xffffff)])
+    (cond
+      [(bit-and flags ui-primary)
+       (shadow x y w h r (if lit 10.0 6.0) 0.35)
+       (fill-round-box x y w h (glass-glow x w) r)
+       (when lit
+         (fill-round-box x y w h (alpha white (if (bit-and flags ui-pressed)
+                                                  0.0 0.14))
+                         r))]
+      [(bit-and flags ui-danger)
+       (fill-round-box x y w h (ease-paint (theme.danger t) flags) r)]
+      [(bit-and flags ui-quiet)
+       (when lit
+         (fill-round-box x y w h (alpha white 0.1) r))]
+      [else
+       (fill-round-box x y w h
+                       (alpha white (cond
+                                      [(bit-and flags ui-pressed) 0.06]
+                                      [(bit-and flags ui-hover) 0.16]
+                                      [(bit-and flags ui-chosen) 0.2]
+                                      [else 0.1]))
+                       r)
+       (stroke-box x y w h (alpha white 0.2) (theme.line t) r)])
+    (when (bit-and flags ui-off)
+      (fill-round-box x y w h (alpha (theme.ground t) 0.4) r))))
+
+(func (glass-field [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (min (* 0.5 h) (theme.radius t))]
+        [focused (bit-and flags ui-focused)])
+    (when focused
+      (stroke-box (- x 2.0) (- y 2.0) (+ w 4.0) (+ h 4.0)
+                  (alpha (theme.accent t) 0.25) 4.0 (+ r 2.0)))
+    (fill-round-box x y w h (theme.well t) r)
+    (stroke-box x y w h
+                (cond
+                  [focused (theme.accent t)]
+                  [(bit-and flags ui-hover) (alpha (rgb #xffffff) 0.35)]
+                  [else (alpha (rgb #xffffff) 0.16)])
+                (theme.line t) r)))
+
+(func (glass-switch [x f32] [y f32] [w f32] [h f32] [flags i32]
+                    [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 h)]
+        [k (- r 3.0)])
+    (fill-round-box x y w h (theme.well t) r)
+    (when (> value 0.0)
+      (fill-round-box x y (+ h (* value (- w h))) h (glass-glow x w) r))
+    (stroke-box x y w h (alpha (rgb #xffffff) 0.18) (theme.line t) r)
+    (let ([cx (+ x r (* value (- w h)))]
+          [cy (+ y r)])
+      (shadow (- cx k) (- cy k) (* 2.0 k) (* 2.0 k) k 2.0 0.35)
+      (fill-circle cx cy k (ease-paint (rgb #xffffff) flags)))))
+
+(func (glass-slider [x f32] [y f32] [w f32] [h f32] [flags i32]
+                    [value f32])
+  (let ([t ui-theme]
+        [th (max 4.0 (nearest (* 0.16 h)))]
+        [ty (+ y (* 0.5 (- h th)))])
+    (fill-round-box x ty w th (theme.well t) (* 0.5 th))
+    (fill-round-box x ty (max th (* (clamp01 value) w)) th (glass-glow x w)
+                    (* 0.5 th))))
+
+(func (glass-progress [x f32] [y f32] [w f32] [h f32] [flags i32]
+                      [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 h)])
+    (fill-round-box x y w h (theme.well t) r)
+    (if (< value 0.0)
+        (let ([phase (- (* 0.8 (- 0.0 value)) (floor (* 0.8 (- 0.0 value))))]
+              [len (* 0.35 w)]
+              [from (- (* phase (+ w len)) len)]
+              [a (max x (+ x from))]
+              [b (min (+ x w) (+ x from len))])
+          (when (> b a)
+            (fill-round-box a y (- b a) h (glass-glow (+ x from) len) r)))
+        (when (> value 0.0)
+          (fill-round-box x y (max h (* (clamp01 value) w)) h
+                          (glass-glow x w) r)))))
+
+(func (glass-choice [x f32] [y f32] [w f32] [h f32] [flags i32]
+                    [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 h)])
+    (cond
+      [(< value 0.0)
+       (fill-round-box x y w h (theme.well t) r)
+       (stroke-box x y w h (alpha (rgb #xffffff) 0.14) (theme.line t) r)]
+      [(bit-and flags ui-chosen)
+       (fill-round-box (+ x 3.0) (+ y 3.0) (- w 6.0) (- h 6.0)
+                       (alpha (rgb #xffffff) 0.2) (- r 3.0))]
+      [(bit-and flags (bit-or ui-hover ui-pressed))
+       (fill-round-box (+ x 3.0) (+ y 3.0) (- w 6.0) (- h 6.0)
+                       (alpha (rgb #xffffff) 0.08) (- r 3.0))])))
+
+(func (glass-tab [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (cond
+      [(< value 0.0)
+       (fill-box x (- (+ y h) 1.0) w 1.0 (alpha (rgb #xffffff) 0.12))]
+      [(bit-and flags ui-chosen)
+       (fill-round-box (+ x 6.0) (- (+ y h) 3.0) (- w 12.0) 3.0
+                       (glass-glow (+ x 6.0) (- w 12.0)) 1.5)]
+      [(bit-and flags ui-hover)
+       (fill-round-box (+ x 6.0) (- (+ y h) 2.0) (- w 12.0) 2.0
+                       (alpha (rgb #xffffff) 0.25) 1.0)])))
+
+(func (glass-row [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([r (* 0.5 h)])
+    (cond
+      [(bit-and flags ui-chosen)
+       (fill-round-box x y w h (theme.chosen ui-theme) r)]
+      [(bit-and flags (bit-or ui-hover ui-focused))
+       (fill-round-box x y w h (alpha (rgb #xffffff) 0.07) r)])))
+
+(func (glass-ring [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (if (bit-and flags ui-round) (* 0.5 (min w h))
+               (min (* 0.5 h) (theme.radius t)))])
+    (stroke-box (- x 3.0) (- y 3.0) (+ w 6.0) (+ h 6.0)
+                (alpha (theme.accent t) 0.25) 5.0 (+ r 3.0))
+    (stroke-box (- x 2.0) (- y 2.0) (+ w 4.0) (+ h 4.0) (theme.ring t) 1.5
+                (+ r 2.0))))
+
+(func (glass-day [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 (min w h))]
+        [cx (+ x (* 0.5 w))]
+        [cy (+ y (* 0.5 h))])
+    (cond
+      [(bit-and flags ui-chosen)
+       (fill-circle cx cy r (glass-glow (- cx r) (+ r r)))]
+      [(bit-and flags ui-hover)
+       (fill-circle cx cy r (alpha (rgb #xffffff) 0.12))])
+    (when (bit-and flags ui-mixed)
+      (stroke-circle cx cy r (theme.accent t) 1.5))))
+
+(func (glass [t (@ theme)])
+  (parts-default! t)
+  (part! t part-ground glass-ground)
+  (part! t part-card glass-card)
+  (part! t part-panel glass-panel)
+  (part! t part-tip glass-tip)
+  (part! t part-button glass-button)
+  (part! t part-field glass-field)
+  (part! t part-switch glass-switch)
+  (part! t part-slider glass-slider)
+  (part! t part-progress glass-progress)
+  (part! t part-choice glass-choice)
+  (part! t part-tab glass-tab)
+  (part! t part-row glass-row)
+  (part! t part-ring glass-ring)
+  (part! t part-day glass-day)
+  (sizes! t 14.0 34.0 12.0 22.0)
+  (set! (theme.ring-out t) 3.0)
+  (set! (theme.weight t) 400)
+  (set! (theme.strong t) 700)
+  (set! (theme.heading-px t) 24.0)
+  (set! (theme.ground t) (rgb #x0b0b2a))
+  (set! (theme.ground-2 t) (rgb #x150a33))
+  (set! (theme.surface t) (alpha (rgb #xffffff) 0.07))
+  (set! (theme.face t) (alpha (rgb #xffffff) 0.12))
+  (set! (theme.well t) (alpha (rgb #x02000f) 0.35))
+  (set! (theme.edge t) (alpha (rgb #xffffff) 0.16))
+  (set! (theme.ink t) (rgb #xf7f5ff))
+  (set! (theme.ink-dim t) (rgb #xbdb6e6))
+  (set! (theme.ink-faint t) (rgb #x7f78aa))
+  (set! (theme.accent t) (rgb #x4ce8f5))
+  (set! (theme.on-accent t) (rgb #x08061c))
+  (set! (theme.danger t) (rgb #xff5c8a))
+  (set! (theme.on-danger t) (rgb #x1a0010))
+  (set! (theme.chosen t) (alpha (rgb #x4ce8f5) 0.18))
+  (set! (theme.on-chosen t) (rgb #xe6fdff))
+  (set! (theme.ring t) (alpha (rgb #x4ce8f5) 0.9))
+  (set! (theme.shade t) (rgb #x000000))
+  (set! (theme.scrim t) (alpha (rgb #x05021a) 0.55))
+  (series! t (rgb #x4ce8f5) (rgb #xa26bff) (rgb #xff5cc8) (rgb #xffc85c)
+           (rgb #x6bff9e) (rgb #xff7b5c)))
+
+;;; ---------------------------------------------------------------- line
+;;; White, and black lines: square corners, shadows that are hard and
+;;; fall to the right and down, type of one width, a chosen row black
+;;; with its text white, and one color, yellow.
+
+;; A hard shadow, d to the right and down.
+(func (hard-shadow [x f32] [y f32] [w f32] [h f32] [d f32])
+  (fill-box (+ x d) (+ y d) w h (theme.shade ui-theme)))
+
+;; A box drawn in a black line.
+(func (lined [x f32] [y f32] [w f32] [h f32] [fill paint])
+  (let ([t ui-theme])
+    (fill-box x y w h fill)
+    (stroke-box x y w h (theme.edge t) (* 1.5 (theme.line t)) 0.0)))
+
+(func (line-card [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (hard-shadow x y w h 5.0)
+  (lined x y w h (theme.surface ui-theme)))
+
+(func (line-panel [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (hard-shadow x y w h (if (> value 0.5) 9.0 5.0))
+  (lined x y w h (theme.surface ui-theme)))
+
+(func (line-tip [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (hard-shadow x y w h 3.0)
+  (lined x y w h (theme.accent ui-theme)))
+
+(func (line-button [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [down (if (bit-and flags ui-pressed) 2.0 0.0)]
+        [x (+ x down)]
+        [y (+ y down)]
+        [fill (cond
+                [(bit-and flags ui-primary) (theme.accent t)]
+                [(bit-and flags ui-danger) (theme.danger t)]
+                [(bit-and flags ui-chosen) (theme.chosen t)]
+                [(bit-and flags ui-hover) (theme.face t)]
+                [else (theme.surface t)])])
+    (if (bit-and flags ui-quiet)
+        (when (bit-and flags (bit-or ui-hover ui-pressed))
+          (fill-box x y w h (theme.face t)))
+        (else
+          (unless (bit-and flags (bit-or ui-pressed ui-off))
+            (hard-shadow x y w h 3.0))
+          (lined x y w h (if (bit-and flags ui-off) (theme.well t) fill))))))
+
+(func (line-field [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (when (bit-and flags ui-focused)
+      (hard-shadow x y w h 3.0))
+    (fill-box x y w h (theme.surface t))
+    (stroke-box x y w h (theme.edge t)
+                (if (bit-and flags (bit-or ui-focused ui-hover)) 2.0 1.5)
+                0.0)))
+
+(func (line-check [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [on (or (> value 0.5) (bit-and flags ui-mixed))])
+    (lined x y w h (cond
+                     [on (theme.chosen t)]
+                     [(bit-and flags ui-hover) (theme.face t)]
+                     [else (theme.surface t)]))
+    (when on
+      (glyph (if (bit-and flags ui-mixed) glyph-minus glyph-check) x y w
+             (theme.on-chosen t)))))
+
+(func (line-radio [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [c (* 0.5 w)])
+    (fill-circle (+ x c) (+ y c) c (if (bit-and flags ui-hover) (theme.face t)
+                                       (theme.surface t)))
+    (stroke-circle (+ x c) (+ y c) c (theme.edge t) 1.5)
+    (when (> value 0.5)
+      (fill-circle (+ x c) (+ y c) (* 0.45 c) (theme.edge t)))))
+
+(func (line-switch [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme]
+        [k (- h 6.0)]
+        [kx (+ x 3.0 (* value (- w h)))])
+    (lined x y w h (mix (theme.surface t) (theme.accent t) value))
+    (fill-box kx (+ y 3.0) k k (theme.edge t))))
+
+(func (line-slider [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme]
+        [th 8.0]
+        [ty (nearest (+ y (* 0.5 (- h th))))])
+    (lined x ty w th (theme.surface t))
+    (fill-box x ty (* (clamp01 value) w) th (theme.accent t))
+    (stroke-box x ty w th (theme.edge t) 1.5 0.0)))
+
+(func (line-knob [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [s (* 0.8 w)]
+        [x (+ x (* 0.1 w))]
+        [y (+ y (* 0.1 w))])
+    (unless (bit-and flags ui-pressed)
+      (hard-shadow x y s s 2.0))
+    (lined x y s s (if (bit-and flags ui-hover) (theme.accent t)
+                       (theme.surface t)))))
+
+(func (line-progress [x f32] [y f32] [w f32] [h f32] [flags i32]
+                     [value f32])
+  (let ([t ui-theme])
+    (fill-box x y w h (theme.surface t))
+    (if (< value 0.0)
+        (let ([phase (- (* 0.8 (- 0.0 value)) (floor (* 0.8 (- 0.0 value))))]
+              [len (* 0.3 w)]
+              [from (- (* phase (+ w len)) len)]
+              [a (max x (+ x from))]
+              [b (min (+ x w) (+ x from len))])
+          (when (> b a)
+            (fill-box a y (- b a) h (theme.accent t))))
+        (fill-box x y (* (clamp01 value) w) h (theme.accent t)))
+    (stroke-box x y w h (theme.edge t) 1.5 0.0)))
+
+(func (line-choice [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme])
+    (cond
+      [(< value 0.0) (lined x y w h (theme.surface t))]
+      [(bit-and flags ui-chosen) (fill-box x y w h (theme.chosen t))]
+      [(bit-and flags (bit-or ui-hover ui-pressed))
+       (fill-box x y w h (theme.face t))])
+    (when (and (>= value 0.0) (not (bit-and flags ui-first)))
+      (fill-box x y 1.5 h (theme.edge t)))))
+
+(func (line-tab [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (cond
+      [(< value 0.0) (fill-box x (- (+ y h) 1.5) w 1.5 (theme.edge t))]
+      [(bit-and flags ui-chosen) (fill-box x y w h (theme.chosen t))]
+      [(bit-and flags ui-hover) (fill-box x y w h (theme.face t))])))
+
+(func (line-row [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (cond
+      [(bit-and flags ui-chosen) (fill-box x y w h (theme.chosen t))]
+      [(bit-and flags (bit-or ui-hover ui-focused))
+       (fill-box x y w h (theme.face t))])))
+
+(func (line-ring [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (stroke-box (- x 4.0) (- y 4.0) (+ w 8.0) (+ h 8.0) (theme.ring ui-theme)
+              2.0 0.0))
+
+(func (line-chip [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (lined x y w h (cond
+                     [(bit-and flags ui-chosen) (theme.accent t)]
+                     [(bit-and flags ui-hover) (theme.face t)]
+                     [else (theme.surface t)]))))
+
+(func (line-day [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (cond
+      [(bit-and flags ui-chosen) (lined x y w h (theme.accent t))]
+      [(bit-and flags ui-hover) (fill-box x y w h (theme.face t))])
+    (when (bit-and flags ui-mixed)
+      (fill-box (+ x 4.0) (- (+ y h) 5.0) (- w 8.0) 2.0 (theme.edge t)))))
+
+(func (line-scrollbar [x f32] [y f32] [w f32] [h f32] [flags i32]
+                      [value f32])
+  (when (< value 0.5)
+    (fill-box (+ x 2.0) (+ y 2.0) (- w 4.0) (- h 4.0)
+              (if (bit-and flags (bit-or ui-hover ui-pressed))
+                  (theme.edge ui-theme)
+                  (alpha (theme.edge ui-theme) 0.5)))))
+
+(func (line-header [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme])
+    (fill-box x y w h (theme.face t))
+    (fill-box x (- (+ y h) 1.5) w 1.5 (theme.edge t))))
+
+(func (line-ground [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (fill-box x y w h (theme.ground ui-theme)))
+
+(func (line [t (@ theme)])
+  (parts-default! t)
+  (part! t part-ground line-ground)
+  (part! t part-card line-card)
+  (part! t part-panel line-panel)
+  (part! t part-tip line-tip)
+  (part! t part-button line-button)
+  (part! t part-field line-field)
+  (part! t part-check line-check)
+  (part! t part-radio line-radio)
+  (part! t part-switch line-switch)
+  (part! t part-slider line-slider)
+  (part! t part-knob line-knob)
+  (part! t part-progress line-progress)
+  (part! t part-choice line-choice)
+  (part! t part-tab line-tab)
+  (part! t part-row line-row)
+  (part! t part-ring line-ring)
+  (part! t part-chip line-chip)
+  (part! t part-day line-day)
+  (part! t part-scrollbar line-scrollbar)
+  (part! t part-header line-header)
+  (sizes! t 13.0 32.0 0.0 0.0)
+  (set! (theme.ring-out t) 4.0)
+  (set! (theme.face-name t) "monospace")
+  (set! (theme.heading-name t) "monospace")
+  (set! (theme.strong t) 700)
+  (set! (theme.heading-px t) 22.0)
+  (set! (theme.line t) 1.5)
+  (set! (theme.ground t) (rgb #xf2f1ec))
+  (set! (theme.ground-2 t) (rgb #xf2f1ec))
+  (set! (theme.surface t) (rgb #xffffff))
+  (set! (theme.face t) (rgb #xeceae2))
+  (set! (theme.well t) (rgb #xe4e2da))
+  (set! (theme.edge t) (rgb #x111111))
+  (set! (theme.ink t) (rgb #x111111))
+  (set! (theme.ink-dim t) (rgb #x55534c))
+  (set! (theme.ink-faint t) (rgb #x9a978d))
+  (set! (theme.accent t) (rgb #xffd60a))
+  (set! (theme.on-accent t) (rgb #x111111))
+  (set! (theme.danger t) (rgb #xff4d3d))
+  (set! (theme.on-danger t) (rgb #x111111))
+  (set! (theme.chosen t) (rgb #x111111))
+  (set! (theme.on-chosen t) (rgb #xffffff))
+  (set! (theme.ring t) (rgb #x2f5bff))
+  (set! (theme.shade t) (rgb #x111111))
+  (set! (theme.scrim t) (alpha (rgb #xf2f1ec) 0.75))
+  (series! t (rgb #x111111) (rgb #xff4d3d) (rgb #x2f5bff) (rgb #x00a86b)
+           (rgb #xffb000) (rgb #x9b5de5)))

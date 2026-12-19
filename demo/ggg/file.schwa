@@ -1,24 +1,144 @@
 ;;; ggg/file.schwa — files, whole: a file is read as one string, and a
-;;; string written as one file. A path is a string, as the host has it;
-;;; from the browser's host there are no files yet.
+;;; string written as one file; and a folder's names are listed at once,
+;;; each with its size and when it was last changed. A path is a string,
+;;; as the host has it. In a browser an app in a thread of its own reads
+;;; what the page's server has, and none lists a folder.
 
 (library (ggg file)
   (layer 10)
   (import (ggg heap) (ggg base) (ggg host))
-  (export file-string file-save))
+  (export file-string file-save
+          folder listed folder-list folder-at folder-free! listed-folder?
+          path-join))
 
 ;; Returns what the file at a path holds, as a string in memory that
-;; `who` gives (heap.schwa), or 0 if it can't be read.
-(func (file-string [who i32] [path i32]) -> i32
+;; `who` gives (heap.schwa), or none if it can't be read.
+(func (file-string [who (@? arena)] [path (@ str)]) -> (@? str)
   (let ([n (file-size path)])
-    (when (< n 0) (return 0))
-    (let ([s (mem-alloc who (str-room n))])
+    (when (< n 0) (return none))
+    (let ([s ((@ str) (mem-alloc who (str-room n)))])
       (when (!= (file-read path (str-bytes s) n) n)
-        (mem-free who s (str-room n))
-        (return 0))
+        (mem-free who (i32 s) (str-room n))
+        (return none))
       (set! (str-len s) n)
       s)))
 
 ;; Writes a string as the file at a path, and returns whether it could.
-(func (file-save [path i32] [s i32]) -> i32
+(func (file-save [path (@ str)] [s (@ str)]) -> i32
   (= (file-write path (str-span s)) 0))
+
+;;; ---------------------------------------------------------------- folders
+;;; What a folder holds is the host's answer to one question, written in
+;;; the module's memory as it is here (file-list, ggg/host.schwa): a
+;;; folder, then a `listed` for each name, then the names. The names are
+;;; put in order here, by their bytes, so that a folder's list is the
+;;; same on every host.
+
+;; A folder's list: how many names, and then a `listed` of each.
+(layout folder
+  [count i32]                           ; how many names
+  [room i32])                           ; the bytes that it all takes
+
+;; A name of a folder's list, and what the host says of it.
+(layout listed
+  [size i64]                            ; a file's bytes; -1 of a folder,
+                                        ; and of what the host can't tell
+  [time f64]                            ; when it was last changed, as
+                                        ; host-now says a time, or -1
+  [name (@ str)]                        ; a folder's ends in "/"
+  [spare i32])                          ; 0
+
+;; The place of name k of a folder's list, from 0, in their order: so
+;; (each (e (folder-at f 0) (folder.count f)) ...) goes through them.
+(func inline (folder-at [f (@ folder)] [k i32]) -> (@ listed)
+  (+ ((@ listed) (+ f 1)) k))
+
+;; Whether a name of a folder's list is of a folder.
+(func inline (listed-folder? [e (@ listed)]) -> i32
+  (let ([s (listed.name e)])
+    (= (str-byte s (- (str-len s) 1)) #\/)))
+
+;; Returns what the folder at a path holds, in memory that `who` gives,
+;; with its names in order; or none if there is no folder there, or the
+;; host lists none. The host is asked with room for a folder of some
+;; dozens of names, and again with room for all if they are more.
+(func (folder-list [who (@? arena)] [path (@ str)]) -> (@? folder)
+  (let ([room 4096])
+    (forever
+      (let ([at (mem-alloc who room)]
+            [n (file-list path ((@ u8) at) room)])
+        (when (<= n room)
+          ;; -1 is no folder, and 0 a host that has no lists
+          (when (< n (size-of folder))
+            (mem-free who at room)
+            (return none))
+          (let ([f ((@ folder) at)])
+            (set! (folder.room f) room)
+            (each (e (folder-at f 0) (folder.count f))
+              (set! (listed.name e) ((@ str) (+ at (i32 (listed.name e))))))
+            (listed-sort! (folder-at f 0) (folder.count f))
+            (return f)))
+        (mem-free who at room)
+        (set! room n)))))
+
+;; Gives back the memory of a folder's list, which `who` gave.
+(func (folder-free! [who (@? arena)] [f (@ folder)])
+  (mem-free who (i32 f) (folder.room f)))
+
+;; Returns the path of a name in a folder, in memory that `who` gives: a
+;; slash between the two, unless the folder's path ends in one or is "".
+(func (path-join [who (@? arena)] [folder (@ str)] [name (@ str)])
+  -> (@ str)
+  (let ([n (str-len folder)]
+        [slash (and (> n 0) (!= (str-byte folder (- n 1)) #\/))]
+        [m (+ n slash (str-len name))]
+        [s ((@ str) (mem-alloc who (str-room m)))]
+        [to (str-bytes s)])
+    (set! (str-len s) m)
+    (memory.copy to (str-bytes folder) n)
+    (when slash (set! (^ (+ to n)) #\/))
+    (memory.copy (+ to (+ n slash)) (str-bytes name) (str-len name))
+    s))
+
+;; Whether string a goes before string b, by their bytes: one that the
+;; other begins with goes first.
+(func (str-before? [a (@ str)] [b (@ str)]) -> i32
+  (for (i 0 (min (str-len a) (str-len b)))
+    (let ([x (str-byte a i)]
+          [y (str-byte b i)])
+      (when (!= x y) (return (< x y)))))
+  (< (str-len a) (str-len b)))
+
+;; Swaps two names of a list, with what is said of each.
+(func (listed-swap! [a (@ listed)] [b (@ listed)])
+  (let ([size (listed.size a)]
+        [time (listed.time a)]
+        [name (listed.name a)])
+    (set! (listed.size a) (listed.size b))
+    (set! (listed.time a) (listed.time b))
+    (set! (listed.name a) (listed.name b))
+    (set! (listed.size b) size)
+    (set! (listed.time b) time)
+    (set! (listed.name b) name)))
+
+;; Moves name `at` of the n from `first` down a heap of them, to where
+;; neither under it goes after it.
+(func (listed-sift! [first (@ listed)] [at i32] [n i32])
+  (forever
+    (let ([big at])
+      (for (under (+ (shl at 1) 1) (min (+ (shl at 1) 3) n))
+        (when (str-before? (listed.name (+ first big))
+                           (listed.name (+ first under)))
+          (set! big under)))
+      (when (= big at) (return))
+      (listed-swap! (+ first at) (+ first big))
+      (set! at big))))
+
+;; Puts the n names from `first` in order, by a heap: as quick for a
+;; folder of many names as it can be without more memory.
+(func (listed-sort! [first (@ listed)] [n i32])
+  (for (i (- (shr n 1) 1) -1 -1)
+    (listed-sift! first i n))
+  (for (end (- n 1) 0 -1)
+    (listed-swap! first (+ first end))
+    (listed-sift! first 0 end)))

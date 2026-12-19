@@ -53,7 +53,7 @@
 (func (thread-run [body thread-body] [arg i32])
   (when (shared-memory?)
     (let ([frame (heap-alloc frame-bytes)])
-      (frame-memory! frame frame-bytes)
+      (frame-memory! ((@ u8) frame) frame-bytes)
       (thread-body body arg)
       (heap-free frame frame-bytes))))
 

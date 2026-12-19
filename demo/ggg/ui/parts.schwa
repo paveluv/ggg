@@ -1,0 +1,350 @@
+;;; ggg/ui/parts.schwa — the parts every theme begins with: how each kind
+;;; of thing is drawn, from its box, the flags of its state (kit.schwa)
+;;; and a number. A theme's maker begins with (parts-default! t) and
+;;; puts its own over what it draws otherwise. A part reads nothing but
+;;; what it is given and the theme's colors and sizes, so any state can
+;;; be drawn from made-up flags.
+;;;
+;;; What each part's number is:
+;;;   ground, card, button, field, row, chip, header, tip, ring   nothing
+;;;   check     0, or 1 for checked
+;;;   radio     0, or 1 for chosen
+;;;   switch    where its knob is, 0 (off) to 1 (on), as it slides
+;;;   slider    how far along its value is, 0 to 1; the box is its track
+;;;   knob      nothing: a slider's knob, in its box
+;;;   progress  how much is done, 0 to 1; below 0, busy, and how long
+;;;             it has been, in seconds, is minus the number
+;;;   choice    below 0, the well that the choices sit in; else one of
+;;;             them, ui-first and ui-last at the ends
+;;;   tab       below 0, the strip under the tabs; else one tab
+;;;   panel     0 for a popup or a menu, 1 for a dialog
+;;;   scrollbar 0 for the thumb, 1 for the track
+;;;   day       a day of a calendar: ui-chosen the date, ui-mixed today
+
+(library (ggg ui parts)
+  (layer 60)
+  (import (ggg base) (ggg math) (ggg gfx) (ggg ui kit))
+  (export parts-default! part! shadow ease-paint lighter darker
+          box-shadow))
+
+;; (part! t kind f) makes function f theme t's part for a kind.
+(macro (part! t kind f)
+  (set! (^ (+ (theme.parts t) kind)) (function part f)))
+
+;;; ---------------------------------------------------------------- colors
+
+(func inline (lighter [p paint] [t f32]) -> paint
+  (mix p (rgb #xffffff) t))
+
+(func inline (darker [p paint] [t f32]) -> paint
+  (mix p (rgb #x000000) t))
+
+;; A color toward the ink as the pointer comes over it and holds it.
+(func (ease-paint [p paint] [flags i32]) -> paint
+  (let ([ink (theme.ink ui-theme)])
+    (cond
+      [(bit-and flags ui-pressed) (mix p ink 0.16)]
+      [(bit-and flags ui-hover) (mix p ink 0.08)]
+      [else p])))
+
+;;; ---------------------------------------------------------------- shadows
+;;; A shadow is a paint of the GPU's: how far each pixel is from a box
+;;; with round corners, blurred. Its four numbers are the box's half
+;;; width and half height, its corners' radius, and the blur, a whole
+;;; number of pixels, with half the shadow's darkness as its fraction (a
+;;; shaded paint has four numbers, and alpha leaves it as it is); the
+;;; paint is made with the origin at the box's middle.
+
+(func (box-shadow [p f32x2] [with f32x4]) -> f32x4
+  ;; of floats one by one, and not of pairs: the compiler in Chez,
+  ;; which builds every app as a check, makes no f32x2
+  (let ([r (lane with 2)]
+        [whole (floor (lane with 3))]
+        [dark (* 2.0 (- (lane with 3) whole))]
+        [blur (max 0.5 whole)]
+        [qx (+ (- (abs (lane p 0)) (lane with 0)) r)]
+        [qy (+ (- (abs (lane p 1)) (lane with 1)) r)]
+        [ox (max qx 0.0)]
+        [oy (max qy 0.0)]
+        [d (- (+ (sqrt (+ (* ox ox) (* oy oy))) (min (max qx qy) 0.0)) r)]
+        [t (clamp01 (/ (+ d blur) (* 2.0 blur)))]
+        [a (- 1.0 (* t t (- 3.0 (* 2.0 t))))])
+    (f32x4 0.0 0.0 0.0 (* a dark))))
+
+;; Draws a shadow under a box: `depth` how far it falls below, and its
+;; darkness, 0 to 1.
+(func (shadow [x f32] [y f32] [w f32] [h f32] [r f32] [depth f32]
+              [dark f32])
+  (when (> dark 0.0)
+    (let ([blur (floor (+ 1.5 depth))]
+          [hw (* 0.5 w)]
+          [hh (* 0.5 h)])
+      (with-translation ((+ x hw) (+ y hh (* 0.5 depth)))
+        (fill-box (- 0.0 hw blur blur) (- 0.0 hh blur blur)
+                  (+ w blur blur blur blur) (+ h blur blur blur blur)
+                  (shaded box-shadow hw hh r
+                          (+ blur (* 0.5 (min dark 0.998)))))))))
+
+;;; ---------------------------------------------------------------- the parts
+
+(func (plain-ground [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (fill-box x y w h (linear-gradient x y x (+ y h) (theme.ground t)
+                                       (theme.ground-2 t)))))
+
+(func (plain-card [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (theme.radius-big t)])
+    (fill-round-box x y w h (theme.surface t) r)
+    (stroke-box x y w h (theme.edge t) (theme.line t) r)))
+
+(func (plain-button [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme]
+        [r (if (bit-and flags ui-round) (* 0.5 (min w h)) (theme.radius t))]
+        [base (cond
+                [(bit-and flags ui-primary) (theme.accent t)]
+                [(bit-and flags ui-danger) (theme.danger t)]
+                [(bit-and flags ui-chosen) (mix (theme.face t) (theme.accent t)
+                                                0.3)]
+                [(bit-and flags ui-quiet) (alpha (theme.face t) 0.0)]
+                [else (theme.face t)])]
+        [fill (if (and (bit-and flags ui-quiet)
+                       (bit-and flags (bit-or ui-hover ui-pressed)))
+                  (theme.face t)
+                  base)]
+        [fill (if (bit-and flags ui-off) (alpha fill 0.5) fill)])
+    (fill-round-box x y w h (ease-paint fill (bit-and flags
+                                                      (bit-or ui-hover
+                                                              ui-pressed)))
+                    r)
+    (unless (bit-and flags (bit-or ui-quiet ui-primary ui-danger))
+      (stroke-box x y w h (theme.edge t) (theme.line t) r))))
+
+(func (plain-field [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (theme.radius t)])
+    (fill-round-box x y w h (theme.well t) r)
+    (stroke-box x y w h
+                (cond
+                  [(bit-and flags ui-focused) (theme.accent t)]
+                  [(bit-and flags ui-hover) (mix (theme.edge t) (theme.ink t)
+                                                 0.25)]
+                  [else (theme.edge t)])
+                (if (bit-and flags ui-focused)
+                    (* 1.5 (theme.line t))
+                    (theme.line t))
+                r)))
+
+(func (plain-check [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (* 0.25 w)]
+        [on (or (> value 0.5) (bit-and flags ui-mixed))]
+        [fill (if on (theme.accent t) (theme.well t))]
+        [fill (if (bit-and flags ui-off) (alpha fill 0.5) fill)])
+    (fill-round-box x y w h (ease-paint fill flags) r)
+    (if on
+        (glyph (if (bit-and flags ui-mixed) glyph-minus glyph-check) x y w
+               (theme.on-accent t))
+        (stroke-box x y w h (mix (theme.edge t) (theme.ink t) 0.2)
+                    (* 1.25 (theme.line t)) r))))
+
+(func (plain-radio [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [c (* 0.5 w)]
+        [on (> value 0.5)]
+        [fill (if on (theme.accent t) (theme.well t))])
+    (fill-circle (+ x c) (+ y c) c (ease-paint fill flags))
+    (if on
+        (fill-circle (+ x c) (+ y c) (* 0.36 c) (theme.on-accent t))
+        (stroke-circle (+ x c) (+ y c) c (mix (theme.edge t) (theme.ink t)
+                                              0.2)
+                       (* 1.25 (theme.line t))))))
+
+(func (plain-switch [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 h)]
+        [k (- r 2.0)]
+        [track (mix (theme.well t) (theme.accent t) value)]
+        [track (if (bit-and flags ui-off) (alpha track 0.5) track)])
+    (fill-round-box x y w h (ease-paint track flags) r)
+    (when (< value 0.5)
+      (stroke-box x y w h (theme.edge t) (theme.line t) r))
+    (let ([cx (+ x r (* value (- w h)))]
+          [cy (+ y r)])
+      (shadow (- cx k) (- cy k) (* 2.0 k) (* 2.0 k) k 1.5 0.25)
+      (fill-circle cx cy k (mix (theme.ink t) (theme.on-accent t) value)))))
+
+(func (plain-slider [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme]
+        [th (max 4.0 (nearest (* 0.14 h)))]
+        [ty (+ y (* 0.5 (- h th)))]
+        [at (* (clamp01 value) w)]
+        [fill (if (bit-and flags ui-off) (theme.ink-faint t)
+                  (theme.accent t))])
+    (fill-round-box x ty w th (theme.well t) (* 0.5 th))
+    (fill-round-box x ty (max th at) th fill (* 0.5 th))))
+
+(func (plain-knob [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 w)])
+    (shadow x y w h r 2.0 0.3)
+    (fill-circle (+ x r) (+ y r) r
+                 (ease-paint (if (bit-and flags ui-off) (theme.face t)
+                                 (lighter (theme.face t) 0.85))
+                             flags))
+    (when (bit-and flags (bit-or ui-hover ui-pressed))
+      (stroke-circle (+ x r) (+ y r) (+ r 3.0)
+                     (alpha (theme.accent t) 0.35) 3.0))))
+
+(func (plain-progress [x f32] [y f32] [w f32] [h f32] [flags i32]
+                     [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 h)])
+    (fill-round-box x y w h (theme.well t) r)
+    (if (< value 0.0)
+        ;; busy: a stretch that runs along the track, again and again
+        (let ([phase (- (* 0.8 (- 0.0 value)) (floor (* 0.8 (- 0.0 value))))]
+              [len (* 0.3 w)]
+              [from (- (* phase (+ w len)) len)]
+              [a (max x (+ x from))]
+              [b (min (+ x w) (+ x from len))])
+          (when (> b a)
+            (fill-round-box a y (- b a) h (theme.accent t) r)))
+        (when (> value 0.0)
+          (fill-round-box x y (max h (* (clamp01 value) w)) h
+                          (theme.accent t) r)))))
+
+(func (plain-choice [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme]
+        [r (theme.radius t)])
+    (if (< value 0.0)
+        (fill-round-box x y w h (theme.well t) r)
+        (cond
+          [(bit-and flags ui-chosen)
+           (shadow (+ x 2.0) (+ y 2.0) (- w 4.0) (- h 4.0) (- r 2.0) 1.5
+                   0.25)
+           (fill-round-box (+ x 2.0) (+ y 2.0) (- w 4.0) (- h 4.0)
+                           (theme.face t) (- r 2.0))]
+          [(bit-and flags (bit-or ui-hover ui-pressed))
+           (fill-round-box (+ x 2.0) (+ y 2.0) (- w 4.0) (- h 4.0)
+                           (alpha (theme.face t) 0.5) (- r 2.0))]))))
+
+(func (plain-tab [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme])
+    (if (< value 0.0)
+        (fill-box x (- (+ y h) (theme.line t)) w (theme.line t) (theme.edge t))
+        (cond
+          [(bit-and flags ui-chosen)
+           (fill-round-box (+ x 4.0) (- (+ y h) 3.0) (- w 8.0) 3.0
+                           (theme.accent t) 1.5)]
+          [(bit-and flags ui-hover)
+           (fill-round-box (+ x 4.0) (- (+ y h) 2.0) (- w 8.0) 2.0
+                           (theme.edge t) 1.0)]))))
+
+(func (plain-panel [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (theme.radius-big t)])
+    (shadow x y w h r (if (> value 0.5) 18.0 8.0) 0.45)
+    (fill-round-box x y w h (theme.surface t) r)
+    (stroke-box x y w h (theme.edge t) (theme.line t) r)))
+
+(func (plain-row [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (min (theme.radius t) (* 0.3 h))])
+    (cond
+      [(bit-and flags ui-chosen)
+       (fill-round-box x y w h (theme.chosen t) r)]
+      [(bit-and flags (bit-or ui-hover ui-focused))
+       (fill-round-box x y w h (alpha (theme.face t) 0.7) r)])))
+
+(func (plain-scrollbar [x f32] [y f32] [w f32] [h f32] [flags i32]
+                      [value f32])
+  (let ([t ui-theme])
+    (when (< value 0.5)
+      (let ([thin (if (bit-and flags (bit-or ui-hover ui-pressed))
+                      w
+                      (* 0.6 w))]
+            [vertical (> h w)]
+            [bx (if vertical (- (+ x w) thin) x)]
+            [by (if vertical y (- (+ y h) thin))]
+            [bw (if vertical thin w)]
+            [bh (if vertical h thin)])
+        (fill-round-box (+ bx 1.0) (+ by 1.0) (- bw 2.0) (- bh 2.0)
+                        (alpha (theme.ink t)
+                               (if (bit-and flags (bit-or ui-hover
+                                                          ui-pressed))
+                                   0.45
+                                   0.25))
+                        (* 0.5 (- (min bw bh) 2.0)))))))
+
+(func (plain-ring [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [g (+ 1.0 (theme.ring-w t))]
+        [r (if (bit-and flags ui-round) (+ (* 0.5 (min w h)) g)
+               (+ (theme.radius t) g))])
+    (stroke-box (- x g) (- y g) (+ w g g) (+ h g g) (theme.ring t)
+                (theme.ring-w t) r)))
+
+(func (plain-chip [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [chosen (bit-and flags ui-chosen)])
+    (fill-round-box x y w h
+                    (ease-paint (if chosen (theme.chosen t) (theme.face t))
+                                flags)
+                    (* 0.5 h))
+    (stroke-box x y w h (if chosen (alpha (theme.accent t) 0.7) (theme.edge t))
+                (theme.line t) (* 0.5 h))))
+
+(func (plain-day [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (* 0.5 (min w h))]
+        [cx (+ x (* 0.5 w))]
+        [cy (+ y (* 0.5 h))])
+    (cond
+      [(bit-and flags ui-chosen)
+       (fill-circle cx cy r (theme.accent t))]
+      [(bit-and flags ui-hover)
+       (fill-circle cx cy r (theme.face t))])
+    (when (bit-and flags ui-mixed)
+      (stroke-circle cx cy r (theme.accent t) (* 1.5 (theme.line t))))))
+
+(func (plain-header [x f32] [y f32] [w f32] [h f32] [flags i32]
+                   [value f32])
+  (let ([t ui-theme])
+    (when (bit-and flags (bit-or ui-hover ui-pressed))
+      (fill-box x y w h (alpha (theme.face t) 0.5)))
+    (fill-box x (- (+ y h) (theme.line t)) w (theme.line t) (theme.edge t))))
+
+(func (plain-tip [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32])
+  (let ([t ui-theme]
+        [r (* 0.6 (theme.radius t))])
+    (shadow x y w h r 4.0 0.35)
+    (fill-round-box x y w h (theme.face t) r)
+    (stroke-box x y w h (theme.edge t) (theme.line t) r)))
+
+;; Makes every part of theme t the one here.
+(func (parts-default! [t (@ theme)])
+  (part! t part-ground plain-ground)
+  (part! t part-card plain-card)
+  (part! t part-button plain-button)
+  (part! t part-field plain-field)
+  (part! t part-check plain-check)
+  (part! t part-radio plain-radio)
+  (part! t part-switch plain-switch)
+  (part! t part-slider plain-slider)
+  (part! t part-knob plain-knob)
+  (part! t part-progress plain-progress)
+  (part! t part-choice plain-choice)
+  (part! t part-tab plain-tab)
+  (part! t part-panel plain-panel)
+  (part! t part-row plain-row)
+  (part! t part-scrollbar plain-scrollbar)
+  (part! t part-ring plain-ring)
+  (part! t part-chip plain-chip)
+  (part! t part-day plain-day)
+  (part! t part-header plain-header)
+  (part! t part-tip plain-tip))

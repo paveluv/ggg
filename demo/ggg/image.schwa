@@ -1,0 +1,437 @@
+;;; ggg/image.schwa — images: pixels of the module's own, so many
+;;; across and down, kept in its memory, which gfx draws stretched over
+;;; a box. An image is a paint, and so it is drawn in its order among
+;;; the frame's other shapes, cut by their clips, and on any shape: a
+;;; box, a round box, a circle, a polygon.
+;;;
+;;;   (image-new w h)            an image of w by h pixels, all clear
+;;;   (image-pixels img)         where they are: w by h words, row after
+;;;                              row, each a color as gfx has one
+;;;   (image-changed! img)       they were written: send them
+;;;   (draw-image img x y w h image-smooth)
+;;;   (image-free! img)
+;;;
+;;; What changed goes to the GPU as the frame goes to the screen, once,
+;;; however often it was said; an image that is not changed stays there
+;;; for as many frames as it is drawn in.
+;;;
+;;; A heat picture is an image of numbers in place of colors, shown
+;;; through a ramp of three colors that its maker gives (heat-new,
+;;; heat-numbers, heat-ramp!). The GPU works the ramp out for each pixel:
+;;; so new colors are a few words to send, and not the picture again; and
+;;; a picture stretched smooth is smooth in its numbers, and not between
+;;; colors, which would pass through grey from blue to yellow.
+;;;
+;;; On the GPU all images are one buffer, the pool: a head for each image
+;;; that there can be, which says where its pixels are and what they are,
+;;; and then their pixels, a word each. The pool is made again bigger when
+;;; an image does not fit, and every image is sent to it again from the
+;;; module's memory. The frame's shader asks for the pool from the first
+;;; frame on, in a module that can draw an image, and so the pool is made
+;;; then, of the heads alone. A module that never draws one has none of
+;;; this in its shader, and nothing in its code but gfx's call of a hook.
+
+(library (ggg image)
+  (layer 45)
+  (import (ggg base) (ggg heap) (ggg gpu) (ggg gfx)
+          (only (ggg math) clamp01)
+          (only (ggg shader) shader-unpack4x8unorm))
+  (export image-new image-pixels image-w image-h image-changed!
+          image-rows-changed! image-free! image-paint draw-image
+          image-smooth image-sharp
+          heat-new heat-numbers heat-ramp!))
+
+;; How an image is stretched over its box: smooth, each pixel of the
+;; screen a mix of the four of the image's that are nearest; or sharp,
+;; each the one of the image's that it is in.
+(consts 0 image-smooth image-sharp)
+
+;; What an image's words are: colors, or numbers to be shown by a ramp.
+(consts 0 image-colors image-numbers)
+
+;; What a shader reads of an image: where its pixels are in the pool, in
+;; words; how many across and down; what they are; and of numbers, how
+;; far one is along the ramp, (n - low) * by from 0 to 1, and the ramp's
+;; three colors, at 0, the middle and 1.
+(layout image-head
+  [at i32] [w i32] [h i32] [kind i32]
+  [low f32] [by f32] [c0 i32] [c1 i32] [c2 i32])
+
+(const head-words (/ (size-of image-head) 4))
+
+;; An image as the module keeps it: its head, as the pool is to have it;
+;; its pixels, in the heap, or none where there is no image; the rows
+;; that changed since the pool was sent them, from `from` up to `to`,
+;; none if `from` is not below `to`; and whether its head changed.
+(layout image-kept
+  [head image-head]
+  [pixels (@? i32)]
+  [from i32] [to i32] [head-changed i32])
+
+;; An image's number is one more than its place here: 0 is no image.
+(const image-most 256)
+(buffer images image-kept image-most)
+
+(const heads-words (* image-most head-words))
+(const none-from #x7fffffff)            ; `from` where no row changed
+
+(shader-memory image-pool i32)          ; the GPU's: the heads, then pixels
+(var pool i32 0)                        ; its buffer, once there is one
+(var pool-words i32 0)                  ; how many words it is
+(var changed i32 0)                     ; whether anything is to be sent
+
+;;; ---------------------------------------------------------------- the pool
+
+;; Returns the image of number n, or none if there is no such image.
+(func (image-of [n i32]) -> (@? image-kept)
+  (when (>=u (- n 1) image-most) (return none))
+  (let ([i (+ images (- n 1))])
+    (when (image-kept.pixels i) (return i))
+    none))
+
+(func inline (image-words [i (@ image-kept)]) -> i32
+  (* (image-head.w (image-kept.head i)) (image-head.h (image-kept.head i))))
+
+;; Has all of an image sent to the pool with the frame.
+(func (all-changed! [i (@ image-kept)])
+  (set! (image-kept.from i) 0)
+  (set! (image-kept.to i) (image-head.h (image-kept.head i)))
+  (set! (image-kept.head-changed i) 1)
+  (set! changed 1))
+
+;; Whether the words of the pool from `at` up to `end` are no image's.
+(func (pool-free? [at i32] [end i32]) -> i32
+  (for (k 0 image-most)
+    (let ([i (+ images k)])
+      (when (image-kept.pixels i)
+        (let ([from (image-head.at (image-kept.head i))])
+          (when (and (< at (+ from (image-words i))) (< from end))
+            (return 0))))))
+  1)
+
+;; Returns where n words can go in the pool as it is: the first place,
+;; after the heads or after an image, that has room for them; or -1.
+(func (pool-place [n i32]) -> i32
+  (let ([best -1])
+    (for (k -1 image-most)
+      (let ([at (if (< k 0)
+                    heads-words
+                    (let ([i (+ images k)])
+                      (if (image-kept.pixels i)
+                          (+ (image-head.at (image-kept.head i))
+                             (image-words i))
+                          -1)))])
+        (when (and (>= at 0) (<= n (- pool-words at))
+                   (or (< best 0) (< at best))
+                   (pool-free? at (+ at n)))
+          (set! best at))))
+    best))
+
+;; Makes the pool again, big enough for every image and n words more,
+;; and twice as big as it was if the GPU has that: the images side by
+;; side after the heads, each to be sent again. Returns where the n
+;; words go, or -1 if the GPU has no buffer so big.
+(func (pool-grow! [n i32]) -> i32
+  (let ([most (gpu-most-words)]
+        [need (+ heads-words n)])
+    (for (k 0 image-most)
+      (let ([i (+ images k)])
+        (when (image-kept.pixels i)
+          (inc! need (image-words i)))))
+    (when (>u need most) (return -1))
+    (let ([size (max need (min-u most (* 2 pool-words)))]
+          [at heads-words]
+          [made 0])
+      (for (k 0 image-most)
+        (let ([i (+ images k)])
+          (when (image-kept.pixels i)
+            (set! (image-head.at (image-kept.head i)) at)
+            (inc! at (image-words i))
+            (all-changed! i))))
+      ;; the new one bound before the old is given back, which leaves
+      ;; the name with no buffer
+      (set! made (gpu-buffer size))
+      (gpu-bind image-pool made)
+      (when pool (gpu-free pool))
+      (set! pool made)
+      (set! pool-words size)
+      at)))
+
+;; Sends the pool what changed, as the frame goes to the screen; and
+;; makes it, as the first frame does.
+(impl (gfx-presenting)
+  (unless pool (drop (pool-grow! 0)))
+  (when changed
+    (set! changed 0)
+    (for (k 0 image-most)
+      (let ([i (+ images k)])
+        (when-some (pixels (image-kept.pixels i))
+          (let ([head (image-kept.head i)]
+                [w (image-head.w head)]
+                [from (image-kept.from i)]
+                [to (image-kept.to i)])
+            (when (image-kept.head-changed i)
+              (gpu-write pool (* k head-words) (i32 head) head-words)
+              (set! (image-kept.head-changed i) 0))
+            (when (< from to)
+              (gpu-write pool (+ (image-head.at head) (* from w))
+                         (i32 (+ pixels (* from w))) (* (- to from) w))
+              (set! (image-kept.from i) none-from)
+              (set! (image-kept.to i) 0))))))))
+
+;;; ---------------------------------------------------------------- images
+
+;; Makes an image of w by h words of a kind, all 0, and returns its
+;; number; or 0 if the images are as many as there can be, or the GPU
+;; has no room for it.
+(func (image-make [w i32] [h i32] [kind i32]) -> i32
+  (when (or (< w 1) (< h 1)
+            (> (* (i64 w) (i64 h)) (i64 (- (gpu-most-words) heads-words))))
+    (return 0))
+  (let ([n (* w h)]
+        [slot -1])
+    (for (k 0 image-most)
+      (when (and (< slot 0) (not (image-kept.pixels (+ images k))))
+        (set! slot k)))
+    (when (< slot 0) (return 0))
+    (let ([at (pool-place n)])
+      (when (< at 0) (set! at (pool-grow! n)))
+      (when (< at 0) (return 0))
+      (let ([i (+ images slot)]
+            [head (image-kept.head i)]
+            [pixels ((@ i32) (heap-alloc (* 4 n)))])
+        (memory.fill pixels 0 (* 4 n))
+        (set! (image-kept.pixels i) pixels)
+        (set! (image-head.at head) at)
+        (set! (image-head.w head) w)
+        (set! (image-head.h head) h)
+        (set! (image-head.kind head) kind)
+        ;; a heat picture's, until it is given its own: from clear,
+        ;; through grey, to white, as its numbers go from 0 to 1
+        (set! (image-head.low head) 0.0)
+        (set! (image-head.by head) 1.0)
+        (set! (image-head.c0 head) 0)
+        (set! (image-head.c1 head) #xff808080)
+        (set! (image-head.c2 head) #xffffffff)
+        (all-changed! i)
+        (+ slot 1)))))
+
+;; Makes an image of w by h pixels, all clear, and returns its number;
+;; or 0 if there are as many as there can be, 256, or the GPU has no
+;; room for it.
+(func (image-new [w i32] [h i32]) -> i32
+  (image-make w h image-colors))
+
+;; Returns where an image's pixels are: w by h words, row after row,
+;; from its top left, each a color as gfx has one, #xAARRGGBB, which is
+;; not premultiplied. They are the image's for as long as it is, to
+;; write and read; and they are as they were, though the pool is made
+;; again. Of a number that is no image's, it traps.
+(func (image-pixels [n i32]) -> (@ i32)
+  (if-some (i (image-of n))
+    (then (sure (image-kept.pixels i)))
+    (else (unreachable))))
+
+;; How many pixels an image is across, and down; 0 of no image.
+(func (image-w [n i32]) -> i32
+  (if-some (i (image-of n))
+    (then (image-head.w (image-kept.head i)))
+    (else 0)))
+
+(func (image-h [n i32]) -> i32
+  (if-some (i (image-of n))
+    (then (image-head.h (image-kept.head i)))
+    (else 0)))
+
+;; Says that rows of an image were written, `rows` of them from `row`
+;; down: they are sent as the frame goes to the screen, before it is
+;; drawn, with any others that were said.
+(func (image-rows-changed! [n i32] [row i32] [rows i32])
+  (when-some (i (image-of n))
+    (let ([h (image-head.h (image-kept.head i))]
+          [from (max row 0)]
+          [to (min h (+ row (max rows 0)))])
+      (when (< from to)
+        (set! (image-kept.from i) (min (image-kept.from i) from))
+        (set! (image-kept.to i) (max (image-kept.to i) to))
+        (set! changed 1)))))
+
+;; Says that all of an image was written.
+(func (image-changed! [n i32])
+  (image-rows-changed! n 0 (image-h n)))
+
+;; Gives an image back. Its number is then no image's, until another is
+;; made with it.
+(func (image-free! [n i32])
+  (when-some (i (image-of n))
+    (heap-free (i32 (sure (image-kept.pixels i))) (* 4 (image-words i)))
+    (set! (image-kept.pixels i) none)
+    (set! (image-kept.from i) none-from)
+    (set! (image-kept.to i) 0)
+    (set! (image-kept.head-changed i) 0)))
+
+;;; ---------------------------------------------------------------- heat
+
+;; Makes a heat picture of w by h numbers, all 0, and returns its
+;; number, as image-new does.
+(func (heat-new [w i32] [h i32]) -> i32
+  (image-make w h image-numbers))
+
+;; Returns where a heat picture's numbers are, w by h of them, row after
+;; row, as image-pixels has an image's colors.
+(func (heat-numbers [n i32]) -> (@ f32)
+  ((@ f32) (i32 (image-pixels n))))
+
+;; Says how a heat picture's numbers are shown: from `low` to `high`
+;; they go from the color c0 through c1, at the middle, to c2, and those
+;; below and above are the ends'. Each is a paint that is a color, as
+;; (rgb ...) is, or a theme's; it may be clear in part, and what is
+;; under the picture then shows. Said again as it was, it sends nothing.
+(func (heat-ramp! [n i32] [low f32] [high f32] [c0 paint] [c1 paint]
+                  [c2 paint])
+  (when-some (i (image-of n))
+    (let ([head (image-kept.head i)]
+          [by (if (= high low) 0.0 (/ 1.0 (- high low)))])
+      (unless (and (= (image-head.low head) low) (= (image-head.by head) by)
+                   (= (image-head.c0 head) (i32 c0))
+                   (= (image-head.c1 head) (i32 c1))
+                   (= (image-head.c2 head) (i32 c2)))
+        (set! (image-head.low head) low)
+        (set! (image-head.by head) by)
+        (set! (image-head.c0 head) (i32 c0))
+        (set! (image-head.c1 head) (i32 c1))
+        (set! (image-head.c2 head) (i32 c2))
+        (set! (image-kept.head-changed i) 1)
+        (set! changed 1)))))
+
+;;; ---------------------------------------------------------------- drawing
+
+;; Returns a paint that is an image stretched over the box x, y, w, h,
+;; smooth or sharp: it goes wherever a color can, and what it covers of
+;; the box is drawn. The box's edges are put on whole device pixels, as
+;; fill-box puts them; past them the image's edge goes on. Of a number
+;; that is no image's, it is no color at all.
+(func (image-paint [n i32] [x f32] [y f32] [w f32] [h f32] [how i32])
+  -> paint
+  (unless (image-of n) (return 0))
+  (let ([x0 (nearest (dev-x x))]
+        [y0 (nearest (dev-y y))]
+        [x1 (nearest (dev-x (+ x w)))]
+        [y1 (nearest (dev-y (+ y h)))]
+        [p paint 0])
+    ;; the paint's origin at the box's corner, as a pixel has it
+    (with-translation ((+ x (/ (- x0 (dev-x x)) gfx-scale))
+                       (+ y (/ (- y0 (dev-y y)) gfx-scale)))
+      (set! p (shaded image-at (f32 (- n 1)) (/ (- x1 x0) gfx-scale)
+                      (/ (- y1 y0) gfx-scale) (f32 how))))
+    p))
+
+;; Draws an image stretched over the box x, y, w, h, smooth or sharp.
+(func (draw-image [n i32] [x f32] [y f32] [w f32] [h f32] [how i32])
+  (fill-box x y w h (image-paint n x y w h how)))
+
+;;; ---------------------------------------------------------------- shader
+;;; What the frame's shader does for a pixel of an image: a paint's
+;;; function, which gfx's shader calls by its value. It goes by floats
+;;; one at a time, and makes no pair of them: the compiler in Chez,
+;;; which builds every app as a check, has none. What it reads it reads
+;;; from the pool in a shader, and the long way from the module's own
+;;; images on the CPU, where they are laid out the same: so it is no
+;;; shader's alone, and both compilers build the same module of it.
+
+;; The words of an image's head, in the order that image-head has them.
+(consts 0 head-at head-w head-h head-kind head-low head-by
+        head-c0 head-c1 head-c2)
+
+;; Where the head of the image in place k is, in words: in the pool,
+;; and on the CPU among the module's own, where an image's head is the
+;; first of what is kept of it.
+(func inline (head-of [k i32]) -> i32
+  (* k (if (shading?) head-words (/ (size-of image-kept) 4))))
+
+;; Word i of the head that is at `head`.
+(func inline (head-word [head i32] [i i32]) -> i32
+  (if (shading?)
+      (^ (+ image-pool (+ head i)))
+      (^ (+ ((@ i32) images) (+ head i)))))
+
+;; Pixel i of the image in place k, which the pool has from `at` on.
+(func inline (pixel-word [k i32] [at i32] [i i32]) -> i32
+  (if (shading?)
+      (^ (+ image-pool (+ at i)))
+      (^ (+ (sure (image-kept.pixels (+ images k))) i))))
+
+;; A color word, #xAARRGGBB, as red, green, blue and alpha, the first
+;; three by the alpha: colors so are mixed as they are to be seen.
+(func (texel [word i32]) -> f32x4
+  (let ([c (if (shading?)
+               (shader-unpack4x8unorm word)     ; blue, green, red, alpha
+               (/ (f32x4 (f32 (bit-and word 255))
+                         (f32 (bit-and (shr-u word 8) 255))
+                         (f32 (bit-and (shr-u word 16) 255))
+                         (f32 (shr-u word 24)))
+                  255.0))]
+        [a (lane c 3)])
+    (f32x4 (* (lane c 2) a) (* (lane c 1) a) (* (lane c 0) a) a)))
+
+(func inline (between [a f32x4] [b f32x4] [t f32]) -> f32x4
+  (+ a (* (- b a) t)))
+
+(func inline (number-between [a f32] [b f32] [t f32]) -> f32
+  (+ a (* (- b a) t)))
+
+;; The color of an image at p, a pixel's place in logical pixels from
+;; its box's corner. `with` is the image's place among the heads, the
+;; box's width and height, and how it is stretched. A pixel is read as
+;; a mix of the four nearest, which are the one it is in where it is
+;; sharp; past the image's edge, those at its edge.
+(func (image-at [p f32x2] [with f32x4]) -> f32x4
+  (let ([k (i32 (lane with 0))]
+        [head (head-of k)]
+        [at (head-word head head-at)]
+        [w (head-word head head-w)]
+        [h (head-word head head-h)]
+        ;; where p is, in the image's pixels, from a pixel's middle if
+        ;; it is smooth and from its corner if it is sharp
+        [qx (/ (* (lane p 0) (f32 w)) (lane with 1))]
+        [qy (/ (* (lane p 1) (f32 h)) (lane with 2))]
+        [sharp (> (lane with 3) 0.5)]
+        [tx (select (floor qx) (- qx 0.5) sharp)]
+        [ty (select (floor qy) (- qy 0.5) sharp)]
+        [lx (floor tx)]
+        [ly (floor ty)]
+        [fx (- tx lx)]
+        [fy (- ty ly)]
+        [ix (i32 lx)]
+        [iy (i32 ly)]
+        [x0 (min (max ix 0) (- w 1))]
+        [x1 (min (max (+ ix 1) 0) (- w 1))]
+        [row0 (* (min (max iy 0) (- h 1)) w)]
+        [row1 (* (min (max (+ iy 1) 0) (- h 1)) w)]
+        [a (pixel-word k at (+ row0 x0))]
+        [b (pixel-word k at (+ row0 x1))]
+        [c (pixel-word k at (+ row1 x0))]
+        [d (pixel-word k at (+ row1 x1))]
+        [color
+         (if (= (head-word head head-kind) image-numbers)
+             ;; the number there, and then its color on the ramp
+             (let ([n (number-between
+                       (number-between (f32.reinterpret_i32 a)
+                                       (f32.reinterpret_i32 b) fx)
+                       (number-between (f32.reinterpret_i32 c)
+                                       (f32.reinterpret_i32 d) fx)
+                       fy)]
+                   [low (f32.reinterpret_i32 (head-word head head-low))]
+                   [by (f32.reinterpret_i32 (head-word head head-by))]
+                   [u (* 2.0 (clamp01 (* (- n low) by)))]
+                   [c0 (texel (head-word head head-c0))]
+                   [c1 (texel (head-word head head-c1))]
+                   [c2 (texel (head-word head head-c2))])
+               (+ c0 (* (- c1 c0) (min u 1.0))
+                  (* (- c2 c1) (max (- u 1.0) 0.0))))
+             (between (between (texel a) (texel b) fx)
+                      (between (texel c) (texel d) fx)
+                      fy))]
+        [alpha (max (lane color 3) 1.0e-6)])
+    ;; a paint's color is not by its alpha: gfx's shader makes it so
+    (/ color (f32x4 alpha alpha alpha 1.0))))

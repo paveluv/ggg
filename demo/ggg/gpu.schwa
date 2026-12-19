@@ -11,9 +11,9 @@
   (layer 30)
   (export gpu-shading gpu-submit font-load font-reset
           gpu-buffer gpu-most-words gpu-write gpu-read gpu-free gpu-bind
-          gpu-bind-to
+          gpu-bind-to gpu-buffer-of gpu-write-of
           gpu-compute gpu-compute-deep gpu-compute-by gpu-draw gpu-draw-by
-          gpu-draw-from gpu-time gpu-frame gpu-frame-keep
+          gpu-draw-from gpu-time gpu-took gpu-frame gpu-frame-keep
           gpu-texture gpu-texture-of gpu-paint gpu-mips gpu-read-texture
           gpu-image
           gpu-pass gpu-pass-on gpu-pass-also gpu-pass-also-on
@@ -21,11 +21,12 @@
           gpu-pass-draw-by gpu-pass-draw-from gpu-pass-view gpu-pass-clip
           gpu-pass-stencil gpu-pass-constant gpu-pass-end))
 
-;; The language that the host's GPU takes a shader in: 1 for WGSL, and 0
-;; if it takes none. A module that has a compiler in it asks, and has
-;; the shader of what it compiles written in that (schwa/shade.schwa).
-;; A module that is built has its own shader beside its code already,
-;; in the language of the host that it was built for.
+;; The language that the host's GPU takes a shader in: 1 for WGSL, 2 for
+;; SPIR-V, 4 for MSL, and 0 if it takes none. A module that has a compiler in it
+;; asks, and has the shader of what it compiles written in that
+;; (schwa/shade.schwa). A module that is built has its own shader
+;; beside its code already, in the language of the host that it was
+;; built for.
 (host-func (gpu-shading) -> i32 "gpu" "shading")
 
 ;; Draws a frame with a shader of the module's, by its number: `count`
@@ -42,7 +43,7 @@
 ;; Draws a font's glyphs into the atlas, px device pixels high, and
 ;; writes its metrics at `out` (gfx.schwa, font-metrics): family is a
 ;; string, and weight is CSS's, 400 for regular and 700 for bold.
-(host-func (font-load [family i32] [px f32] [weight i32] [out i32])
+(host-func (font-load [family (@ str)] [px f32] [weight i32] [out i32])
   "font" "load")
 
 ;; Empties the atlas, ahead of loading every font again at a new scale.
@@ -76,11 +77,22 @@
 ;; Gives a buffer back.
 (host-func (gpu-free [buffer i32]) "gpu" "free")
 
+;; A buffer is words to the host, and a shader's memory holds things:
+;; (gpu-buffer-of bird most) makes a buffer of so many of a type, a
+;; layout's records or what a field can be, and (gpu-write-of buffer
+;; bird from n) writes n of them from `from` to the buffer's first on.
+;; The words are worked out of the type, and not by hand.
+(macro (gpu-buffer-of type count)
+  (gpu-buffer (* count (/ (size-of type) 4))))
+
+(macro (gpu-write-of buffer type from count)
+  (gpu-write buffer 0 (i32 from) (* count (/ (size-of type) 4))))
+
 ;; Says which buffer the shaders have as the memory of a name, a
 ;; string, from here on: those that compute as they are run, and those
 ;; that draw with the frame. (gpu-bind counts buffer) says it of a
 ;; shader's memory by the memory's own name.
-(host-func (gpu-bind-to [name i32] [buffer i32]) "gpu" "bind")
+(host-func (gpu-bind-to [name (@ str)] [buffer i32]) "gpu" "bind")
 
 (macro (gpu-bind name buffer)
   (gpu-bind-to "<name>" buffer))
@@ -152,6 +164,14 @@
 ;; in milliseconds, or -1 where the GPU tells no time.
 (host-func (gpu-time [shader i32]) "gpu" "time")
 
+;; How long the last frame that was drawn took to make, in
+;; milliseconds, by the host's clock: from when the app was asked for
+;; it until the GPU had done all that the app gave it. The wait for the
+;; screen is not in it, so it tells apart two frames that are both made
+;; within the screen's turn and are shown at the same rate. It is -1
+;; until a frame was drawn.
+(host-func (gpu-took) -> f32 "gpu" "took")
+
 ;;; ---------------------------------------------------------------- textures
 ;;; A texture is texels in rows, which a shader samples between, reads
 ;;; and writes by the GPU's own functions (ggg/shader.schwa), and which
@@ -165,13 +185,13 @@
 ;; texels across and down; `deep` layers of them, six for a cube, or
 ;; slices if `volume` is not 0; `levels` levels, each half the one
 ;; before it across and down; and `samples` samples to a pixel, 1 or 4.
-(host-func (gpu-texture-of [format i32] [w i32] [h i32] [deep i32]
+(host-func (gpu-texture-of [format (@ str)] [w i32] [h i32] [deep i32]
                            [levels i32] [samples i32] [volume i32])
   -> i32
   "gpu" "texture")
 
 ;; One plane of texels, with one level and one sample to a pixel.
-(func inline (gpu-texture [format i32] [w i32] [h i32]) -> i32
+(func inline (gpu-texture [format (@ str)] [w i32] [h i32]) -> i32
   (gpu-texture-of format w h 1 1 1 0))
 
 ;; Writes a level of a layer of a texture from the module's memory:
@@ -195,7 +215,7 @@
 ;; texel of nothing until the file is read; then (app-read texture 0
 ;; from 2) is given two words, how many texels it is across and down,
 ;; or two of 0 if there is no such image.
-(host-func (gpu-image [path i32]) -> i32 "gpu" "image")
+(host-func (gpu-image [path (@ str)]) -> i32 "gpu" "image")
 
 ;;; A pass draws on textures in place of the screen, by shaders that
 ;;; draw, ahead of the frame that is being made: so that the frame's
@@ -300,7 +320,9 @@
 ;; What the draws after it in the pass are drawn with: the part of what
 ;; is drawn on that they fill, in its pixels; the part outside which
 ;; nothing is drawn; the number that a stencil compares with and
-;; replaces by; and the color that a blend's `constant` is.
+;; replaces by; and the color that a blend's `constant` is. Both parts
+;; are to be within what is drawn on: a GPU by WebGPU refuses the whole
+;; pass for one that is not, where one by Vulkan draws it.
 (host-func (gpu-pass-view [x f32] [y f32] [w f32] [h f32])
   "gpu" "pass-view")
 (host-func (gpu-pass-clip [x i32] [y i32] [w i32] [h i32])

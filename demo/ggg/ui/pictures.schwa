@@ -1,0 +1,29 @@
+;;; ggg/ui/pictures.schwa — pictures in the kit: an image of the app's
+;;; own (ggg image) in a box that the theme rounds and edges as it does a
+;;; field; and a heat picture, numbers shown through the theme's ramp,
+;;; from its well through its accent to its ink, which follows the theme
+;;; as it changes and costs a few words to send when it does.
+;;;
+;;;   (ui-image img x y w h how)       how: image-smooth or image-sharp
+;;;   (ui-heat img x y w h low high)   smooth; low and high are the
+;;;                                    numbers at the ramp's two ends
+;;;
+;;; The images are the app's: it makes them (image-new, heat-new), fills
+;;; them, says when they changed, and frees them. A library of its own,
+;;; so that an app that shows no pictures has none of their shader.
+
+(library (ggg ui pictures)
+  (layer 60)
+  (import (ggg base) (ggg gfx) (ggg image) (ggg ui kit))
+  (export ui-image ui-heat))
+
+(func (ui-image [img i32] [x f32] [y f32] [w f32] [h f32] [how i32])
+  (let ([r (ui-radius)])
+    (fill-round-box x y w h (image-paint img x y w h how) r)
+    (stroke-box x y w h (theme.edge ui-theme) (ui-line) r)))
+
+(func (ui-heat [img i32] [x f32] [y f32] [w f32] [h f32] [low f32]
+               [high f32])
+  (let ([t ui-theme])
+    (heat-ramp! img low high (theme.well t) (theme.accent t) (theme.ink t))
+    (ui-image img x y w h image-smooth)))

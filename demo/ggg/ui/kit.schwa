@@ -1,0 +1,1167 @@
+;;; ggg/ui/kit.schwa — the widget kit's core: the theme, what the kit
+;;; remembers between frames, and the input. The kit is immediate: a
+;;; widget is a call, made where the app draws, that draws it and says
+;;; what the person did to it, and there is no tree of widgets. The app
+;;; keeps its values; the kit keeps only what the pointer is over and
+;;; holds, which widget has the keys, and a little memory for each
+;;; widget that wants one (a scroll view's place, a field's caret).
+;;;
+;;; A widget is known by its id, a number the app gives, the same each
+;;; frame and different from every other widget's on the screen.
+;;;
+;;; How a widget looks is the theme's: its colors, its sizes and fonts,
+;;; and its parts, a function for each kind of thing drawn, which draws
+;;; it from its box, its state as flags, and a number. A theme is made
+;;; by a function, its maker, that writes all of that into a record;
+;;; choosing another, or another accent or text size, makes the record
+;;; again, and the next frame is drawn by it.
+
+(library (ggg ui kit)
+  (layer 60)
+  (import (ggg heap) (ggg base) (ggg math) (ggg map) (ggg vec) (ggg gfx)
+          (ggg shell))
+  (export
+   ;; the theme
+   theme maker part ui-theme theme-use! theme-accent! theme-text-px!
+   theme-maker theme-text-px ui-part
+   part-ground part-card part-button part-field part-check part-radio
+   part-switch part-slider part-progress part-choice part-tab part-panel
+   part-row part-scrollbar part-ring part-chip part-day part-header
+   part-tip part-knob parts-count
+   ui-font font-text font-strong font-small font-heading font-mono
+   ui-control-h ui-row-h ui-gap ui-pad ui-radius ui-line ui-text-h
+   ui-glyph-size ui-ring-out
+   ;; states, as flags, and what happened, above them
+   ui-hover ui-pressed ui-focused ui-chosen ui-off ui-primary ui-danger
+   ui-quiet ui-round ui-first ui-last ui-mixed ui-open ui-states
+   ui-clicked ui-went-down ui-double ui-context ui-held ui-group-state
+   ;; a frame, and the input
+   ui-begin ui-end ui-pointer ui-key ui-wheel ui-paste
+   ui-now ui-dt ui-time ui-screen-w ui-screen-h
+   pointer-x pointer-y down-x down-y held
+   ;; what a widget is made of
+   ui-interact ui-over? ui-inside? ui-input? focusable! ui-focus!
+   ui-focus wants-press wants-arrows wants-typing
+   each-key key-take! pasted-text paste-taken!
+   ui-clip-push ui-clip-pop with-ui-clip ui-hit-only
+   memo memo-of ui-forget! ease ui-id
+   ui-disabled! with-disabled ui-disabled?
+   ui-tip ui-readout ui-readout-key
+   ui-wheel-take ui-wheel-here!
+   ;; popups and dialogs
+   popup-draw popup-fn popup-open! popup-close! popup-of? popup-place! popup-box
+   popup-anchor popup-result popup-item popup-hot popup-hot! popup-items
+   popup-count popup-value popup-age ui-popup ui-modal-begin ui-modal-end
+   ui-modal popup-loose! popup-items! popup-chose? popup-scroll
+   popup-scroll!
+   ;; drawing words
+   ui-text ui-text-in ui-text-fit ui-chars-in align-left align-center
+   align-right ui-ink-for glyph glyph-check glyph-cross glyph-plus
+   glyph-minus glyph-down glyph-up glyph-left glyph-right glyph-dot
+   glyph-search glyph-menu glyph-gear glyph-calendar glyph-star
+   glyph-folder glyph-file glyph-sun glyph-moon glyph-play glyph-pause
+   glyph-stop glyph-sound glyphs-count glyph-drawing own-glyph
+   glyph-line))
+
+;;; ---------------------------------------------------------------- the theme
+;;; A theme's record: colors, as paints of one color each (an i64, as a
+;;; paint is); the fonts;
+;;; sizes in logical pixels, at the theme's own text size; and a part
+;;; for each kind of thing drawn, a function's value.
+
+;; The kinds of things a theme draws, each by its part. What each part
+;; is given is said where the parts are (parts.schwa).
+(consts 0
+  part-ground part-card part-button part-field part-check part-radio
+  part-switch part-slider part-progress part-choice part-tab part-panel
+  part-row part-scrollbar part-ring part-chip part-day part-header
+  part-tip part-knob
+  parts-count)
+
+(layout theme
+  [ground i64]                        ; the page
+  [ground-2 i64]                      ; where the page fades to
+  [surface i64]                       ; a card, a list, the nav
+  [face i64]                          ; a control
+  [well i64]                          ; a field, a track
+  [edge i64]                          ; borders and lines
+  [ink i64]                           ; text
+  [ink-dim i64]
+  [ink-faint i64]
+  [accent i64]
+  [on-accent i64]                     ; what is drawn on the accent
+  [danger i64]
+  [on-danger i64]
+  [chosen i64]                        ; a chosen row, under its text
+  [on-chosen i64]                     ; that text
+  [ring i64]                          ; the ring of the keys' focus
+  [shade i64]                         ; shadows
+  [scrim i64]                         ; over a page, under a dialog
+  [series i64 6]                      ; a chart's lines
+  [face-name (@ str)]                   ; the fonts' families, by CSS
+  [heading-name (@ str)]
+  [mono-name (@ str)]
+  [text-px f32]                         ; the text's size
+  [weight i32]                          ; its weight, and a strong one's
+  [strong i32]
+  [heading-px f32]
+  [control-h f32]                       ; a button, a field
+  [row-h f32]                           ; a row of a list or a table
+  [gap f32]                             ; between controls
+  [pad f32]                             ; inside a box
+  [radius f32]                          ; a control's corners
+  [radius-big f32]                      ; a card's, a panel's
+  [line f32]                            ; a line's width
+  [ring-w f32]
+  [ring-out f32]                        ; how far a ring reaches out
+  [bar-w f32]                           ; a scroll bar
+  [knob f32]                            ; a slider's knob
+  [parts i32 parts-count])
+
+;; A part: a box, the flags of its state, and a number of its own.
+(signature (part [x f32] [y f32] [w f32] [h f32] [flags i32] [value f32]))
+
+;; A theme's maker writes all of the record.
+(signature (maker [t (@ theme)]))
+
+(buffer ui-theme theme 1)               ; the theme the screen is drawn in
+(var theme-maker i32 0)                 ; its maker, a function's value
+(var accent-over paint 0)               ; an accent over any theme's, or 0
+(var text-px-over f32 0.0)              ; a text size, or 0
+(var theme-text-px f32 0.0)             ; the size as it is
+
+;; Draws a thing by the theme's part for its kind.
+(func (ui-part [kind i32] [x f32] [y f32] [w f32] [h f32] [flags i32]
+               [value f32])
+  (part (^ (+ (theme.parts ui-theme) kind)) x y w h flags value))
+
+;;; The fonts, made again whenever the theme is.
+
+(consts 0 font-text font-strong font-small font-heading font-mono
+  fonts-count)
+(buffer ui-fonts font fonts-count)
+
+(func inline (ui-font [k i32]) -> (@ font)
+  (+ ui-fonts k))
+
+;; Makes the theme's record again: its maker's, with the accent and the
+;; text size over it, and every size grown or shrunk with the text.
+(func (theme-build!)
+  (let ([t ui-theme])
+    (maker theme-maker t)
+    (when (!= accent-over 0)
+      (set! (theme.accent t) accent-over))
+    (let ([px (if (> text-px-over 0.0) text-px-over (theme.text-px t))]
+          [k (/ px (theme.text-px t))])
+      (set! theme-text-px px)
+      (set! (theme.heading-px t) (nearest (* k (theme.heading-px t))))
+      (set! (theme.control-h t) (nearest (* k (theme.control-h t))))
+      (set! (theme.row-h t) (nearest (* k (theme.row-h t))))
+      (set! (theme.gap t) (nearest (* k (theme.gap t))))
+      (set! (theme.pad t) (nearest (* k (theme.pad t))))
+      (set! (theme.knob t) (nearest (* k (theme.knob t))))
+      (font-init! (ui-font font-text) (theme.face-name t) px (theme.weight t))
+      (font-init! (ui-font font-strong) (theme.face-name t) px
+                  (theme.strong t))
+      (font-init! (ui-font font-small) (theme.face-name t)
+                  (nearest (* 0.85 px)) (theme.weight t))
+      (font-init! (ui-font font-heading) (theme.heading-name t)
+                  (theme.heading-px t) (theme.strong t))
+      (font-init! (ui-font font-mono) (theme.mono-name t) px 400))))
+
+;; Draws the screen in the theme that a maker makes, from the next frame
+;; on: (theme-use! (function maker dusk)).
+(func (theme-use! [m i32])
+  (set! theme-maker m)
+  (theme-build!))
+
+;; An accent over the theme's, or 0 for the theme's own.
+(func (theme-accent! [p paint])
+  (set! accent-over p)
+  (theme-build!))
+
+;; A text size over the theme's, in logical pixels, or 0 for its own.
+(func (theme-text-px! [px f32])
+  (set! text-px-over px)
+  (theme-build!))
+
+;; The sizes that a layout is made of: never pixels written out, so that
+;; it is right in any theme and at any text size.
+(func inline (ui-control-h) -> f32 (theme.control-h ui-theme))
+(func inline (ui-row-h) -> f32 (theme.row-h ui-theme))
+(func inline (ui-gap) -> f32 (theme.gap ui-theme))
+(func inline (ui-pad) -> f32 (theme.pad ui-theme))
+(func inline (ui-radius) -> f32 (theme.radius ui-theme))
+(func inline (ui-line) -> f32 (theme.line ui-theme))
+
+;; How far the ring that marks what has the keys reaches out of the
+;; box it is drawn around: what a view that holds the box clips, where
+;; the box is at its edge.
+(func inline (ui-ring-out) -> f32 (theme.ring-out ui-theme))
+
+;; How high a line of the text is.
+(func inline (ui-text-h) -> f32 (font-height (ui-font font-text)))
+
+;; How big a glyph is beside the text.
+(func inline (ui-glyph-size) -> f32
+  (nearest (* 1.15 theme-text-px)))
+
+;;; ---------------------------------------------------------------- states
+;;; A widget's state, as the flags a part is given; and above them what
+;;; the person did to it this frame, which a widget's call returns.
+
+(const ui-hover 1)                      ; the pointer is over it
+(const ui-pressed 2)                    ; and holds it down
+(const ui-focused 4)                    ; it has the keys
+(const ui-chosen 8)                     ; checked, on, the one chosen
+(const ui-off 16)                       ; it can't be used now
+(const ui-primary 32)                   ; a button's kinds
+(const ui-danger 64)
+(const ui-quiet 128)
+(const ui-round 256)
+(const ui-first 512)                    ; of things side by side
+(const ui-last 1024)
+(const ui-mixed 2048)                   ; neither checked nor not; today
+(const ui-open 4096)                    ; its popup is open
+(const ui-states #xffff)
+
+(const ui-clicked #x10000)              ; let go over it, or Space
+(const ui-went-down #x20000)            ; the left button went down on it
+(const ui-double #x40000)               ; the second of a double click
+(const ui-context #x80000)              ; the right button went down on it
+(const ui-held #x100000)                ; the left is held since it went
+                                        ; down on it, over it or not
+
+;;; ---------------------------------------------------------------- input
+;;; What the host told the app since the last frame, as the app hands it
+;;; on: (ui-pointer what x y button) from app-pointer, and so the keys,
+;;; the wheel and a paste. A widget looks at it as it is drawn.
+
+(var pointer-x f32 -1.0e6)
+(var pointer-y f32 -1.0e6)
+(var held i32 0)                        ; buttons down, a bit each
+(var went-down i32 0)                   ; buttons that went down
+(var went-up i32 0)                     ; and up
+(var down-x f32 0.0)                    ; where the last went down
+(var down-y f32 0.0)
+(var down-at f64 0.0)                   ; and when
+(var down-again i32 0)                  ; it was a double click
+(var wheel-x f32 0.0)
+(var wheel-y f32 0.0)
+
+;; The keys, each its code and what was held over it, in order.
+(const keys-most 32)
+(buffer keys i32 keys-most)
+(var key-count i32 0)
+
+;; A text pasted since the last frame.
+(var pasted (@? (vec u8)) none)
+
+(func (ui-pointer [what i32] [x f32] [y f32] [button i32])
+  (set! pointer-x x)
+  (set! pointer-y y)
+  (let ([bit (shl 1 (bit-and button 7))])
+    (cond
+      [(= what pointer-down)
+       (set! down-again
+             (and (= bit 1) (< (- (now) down-at) 400.0)
+                  (< (abs (- x down-x)) 4.0) (< (abs (- y down-y)) 4.0)
+                  (not down-again)))
+       (set! held (bit-or held bit))
+       (set! went-down (bit-or went-down bit))
+       (set! down-x x)
+       (set! down-y y)
+       (set! down-at (now))]
+      [(= what pointer-up)
+       (set! held (bit-and held (bit-xor bit -1)))
+       (set! went-up (bit-or went-up bit))])))
+
+(func (ui-wheel [dx f32] [dy f32])
+  (inc! wheel-x dx)
+  (inc! wheel-y dy))
+
+;; What the widget that has the keys wants of them, as it said last
+;; frame.
+(const wants-press 1)                   ; Space and Return
+(const wants-arrows 2)                  ; and the arrows, Home, End, pages
+(const wants-typing 3)                  ; every key that types or edits
+
+(var focus i32 0)                       ; the widget that has the keys
+(var focus-wants i32 0)
+
+;; Whether a popup or a dialog has the input.
+(var popup i32 0)                       ; the widget whose popup is open
+(var modal i32 0)                       ; the dialog that was drawn last
+
+;; Hands the kit a key, and returns whether the kit takes it: the app
+;; does nothing more of a key the kit takes, and is free to take any
+;; other as its own.
+(func (ui-key [key i32] [mods i32]) -> i32
+  (when (< key-count keys-most)
+    (set! (^ (+ keys key-count)) (bit-or (bit-and key #xffffff)
+                                         (shl mods 24)))
+    (inc! key-count))
+  (let ([command (command? mods)])
+    (cond
+      [(= key key-tab) 1]
+      [(or popup modal) 1]
+      [(= focus 0) 0]
+      [(= key key-escape) 1]
+      [(= focus-wants wants-typing)
+       (or (not command) (< key 32) (one-of key #\a #\c #\x #\v))]
+      [command 0]
+      [(one-of key key-space key-return) 1]
+      [(= focus-wants wants-arrows)
+       (one-of key key-left key-right key-up key-down key-home key-end
+               key-page-up key-page-down)]
+      [else 0])))
+
+;; Hands the kit a pasted text, which the widget that has the keys takes.
+(func (ui-paste [s (@ str)])
+  (when (= pasted none)
+    (set! pasted (vec-of none u8)))
+  (when-some (p pasted)
+    (vec-clear! p)
+    (vec-append! p (str-span s))))
+
+;; The text pasted since the last frame, or none.
+(func (pasted-text) -> (@? (vec u8))
+  (if-some (p pasted)
+    (then (if (vec-count p) p none))
+    (else none)))
+
+(func (paste-taken!)
+  (when-some (p pasted) (vec-clear! p)))
+
+;; (each-key (i key mods) form ...) goes through the keys of the frame
+;; that nothing has taken: i is where each is, for key-take!.
+(macro (each-key (i key mods) body ...)
+  (user i key mods)
+  (for (i 0 key-count)
+    (let ([word (^ (+ keys i))])
+      (unless (= word 0)
+        (let ([key (bit-and word #xffffff)]
+              [mods (shr-u word 24)])
+          body ...)))))
+
+;; Takes the key at i: nothing after looks at it.
+(func (key-take! [i i32])
+  (set! (^ (+ keys i)) 0))
+
+;;; ---------------------------------------------------------------- a frame
+
+(var ui-now f64 0.0)                    ; the frame's time, in ms
+(var ui-dt f32 0.0)                     ; and seconds since the last
+(var ui-began f64 0.0)                  ; the first frame's time
+(var ui-time f32 0.0)                   ; seconds since, for animations
+(var ui-screen-w f32 0.0)
+(var ui-screen-h f32 0.0)
+
+(var active i32 0)                      ; the widget the pointer went
+                                        ; down on, while it is held
+(var active-seen i32 0)                 ; it was drawn this frame
+(var disabled i32 0)                    ; what is drawn now can't be used
+(var in-modal i32 0)                    ; drawing the dialog now
+(var modal-next i32 0)
+(var in-popup i32 0)                    ; drawing the popup now
+
+;; Tab and Shift+Tab: the widgets that take the keys, around the one
+;; that has them, in the order they were drawn.
+(var tab-first i32 0)
+(var tab-last i32 0)
+(var tab-before i32 0)
+(var tab-after i32 0)
+(var tab-passed i32 0)
+(var tab-move i32 0)
+(var focus-seen i32 0)
+(var focus-wants-next i32 0)
+
+;; Begins a frame of the kit, on a screen w by h: in app-draw, before
+;; any widget.
+(func (ui-begin [w f32] [h f32])
+  (let ([t (now)])
+    (set! ui-dt (if (> ui-now 0.0)
+                    (clamp (f32 (/ (- t ui-now) 1000.0)) 0.0 0.1)
+                    0.0))
+    (when (= ui-began 0.0)
+      (set! ui-began t))
+    (set! ui-time (f32 (/ (- t ui-began) 1000.0)))
+    (set! ui-now t))
+  (set! ui-screen-w w)
+  (set! ui-screen-h h)
+  (set! hit-depth 0)
+  (set! hit-x0 0.0)
+  (set! hit-y0 0.0)
+  (set! hit-x1 w)
+  (set! hit-y1 h)
+  (set! tab-first 0)
+  (set! tab-last 0)
+  (set! tab-before 0)
+  (set! tab-after 0)
+  (set! tab-passed 0)
+  (set! tab-move 0)
+  (set! focus-seen 0)
+  (set! focus-wants-next 0)
+  (set! active-seen 0)
+  (set! modal-next 0)
+  (set! tip-claimed 0)
+  (set! readout-lines 0)
+  (set! wheel-next 0)
+  (set! disabled 0)
+  (each-key (i key mods)
+    (cond
+      [(= key key-tab)
+       (set! tab-move (if (bit-and mods mod-shift) -1 1))
+       (key-take! i)]
+      [(and popup (= key key-escape))
+       (set! popup 0)
+       (key-take! i)]))
+  ;; a press outside an open popup closes it, and is spent
+  (when (and popup (bit-and went-down 1)
+             (not (inside? down-x down-y popup-x popup-y popup-w popup-h)))
+    (set! popup 0)
+    (unless popup-loose
+      (set! went-down (bit-and went-down -2)))))
+
+;; Ends a frame of the kit: draws the popup and the tip over everything,
+;; and moves the keys' focus as Tab asked.
+(func (ui-end)
+  (when popup
+    (set! in-popup 1)
+    (popup-draw popup-fn)
+    (set! in-popup 0)
+    (inc! popup-age))
+  (tip-draw)
+  (readout-draw)
+  (unless focus-seen
+    (set! focus 0))
+  ;; an Escape that nothing took takes the keys away
+  (each-key (i key mods)
+    (when (= key key-escape)
+      (set! focus 0)))
+  (cond
+    [(> tab-move 0)
+     (set! focus (if (and focus tab-after) tab-after tab-first))]
+    [(< tab-move 0)
+     (set! focus (if (and focus tab-before) tab-before tab-last))])
+  (set! focus-wants (if (and focus-seen (= tab-move 0))
+                        focus-wants-next
+                        wants-press))
+  (when (or (bit-and went-up 1) (not (bit-and held 1)) (not active-seen))
+    (set! active 0))
+  (set! modal modal-next)
+  (set! wheel-target wheel-next)
+  (set! went-down 0)
+  (set! went-up 0)
+  (set! wheel-x 0.0)
+  (set! wheel-y 0.0)
+  (set! key-count 0)
+  (paste-taken!))
+
+;;; ---------------------------------------------------------------- where
+;;; A widget takes the pointer only within the clip it is drawn in: a
+;;; scroll view's, which keeps what is scrolled away from being pressed.
+
+(const hit-most 16)
+(buffer hit-clips f32x4 hit-most)
+(var hit-depth i32 0)
+(var hit-x0 f32 0.0)
+(var hit-y0 f32 0.0)
+(var hit-x1 f32 0.0)
+(var hit-y1 f32 0.0)
+
+(func inline (inside? [px f32] [py f32] [x f32] [y f32] [w f32] [h f32])
+  -> i32
+  (and (>= px x) (< px (+ x w)) (>= py y) (< py (+ y h))))
+
+;; Whether (px, py) is in the box, and in the clip, and not under the
+;; popup but in it.
+(func (ui-inside? [px f32] [py f32] [x f32] [y f32] [w f32] [h f32]) -> i32
+  (and (inside? px py x y w h)
+       (>= px hit-x0) (< px hit-x1) (>= py hit-y0) (< py hit-y1)
+       (or in-popup (= popup 0)
+           (not (inside? px py popup-x popup-y popup-w popup-h)))))
+
+;; Whether the pointer is over the box, in the clip.
+(func inline (ui-over? [x f32] [y f32] [w f32] [h f32]) -> i32
+  (ui-inside? pointer-x pointer-y x y w h))
+
+;; Draws, and takes the pointer, within the box and the clip there was:
+;; returns what clip-pop takes back.
+(func (ui-clip-push [x f32] [y f32] [w f32] [h f32]) -> i32
+  (when (< hit-depth hit-most)
+    (set! (^ (+ hit-clips hit-depth)) (f32x4 hit-x0 hit-y0 hit-x1 hit-y1))
+    (inc! hit-depth)
+    (set! hit-x0 (max hit-x0 x))
+    (set! hit-y0 (max hit-y0 y))
+    (set! hit-x1 (max hit-x0 (min hit-x1 (+ x w))))
+    (set! hit-y1 (max hit-y0 (min hit-y1 (+ y h)))))
+  (clip-push x y w h))
+
+(func (ui-clip-pop [was i32])
+  (when (> hit-depth 0)
+    (dec! hit-depth)
+    (let ([c (^ (+ hit-clips hit-depth))])
+      (set! hit-x0 (lane c 0))
+      (set! hit-y0 (lane c 1))
+      (set! hit-x1 (lane c 2))
+      (set! hit-y1 (lane c 3))))
+  (clip-pop was))
+
+;; Takes the pointer, but draws no less, only within the box too, until
+;; the clip pushed last is popped: what is under a scroll bar leaves
+;; the pointer to the bar.
+(func (ui-hit-only [x f32] [y f32] [w f32] [h f32])
+  (set! hit-x0 (max hit-x0 x))
+  (set! hit-y0 (max hit-y0 y))
+  (set! hit-x1 (max hit-x0 (min hit-x1 (+ x w))))
+  (set! hit-y1 (max hit-y0 (min hit-y1 (+ y h)))))
+
+(macro (with-ui-clip (x y w h) body ...)
+  (let ([was (ui-clip-push x y w h)])
+    body ...
+    (ui-clip-pop was)))
+
+;;; ---------------------------------------------------------------- input
+;;; Whether a widget drawn now takes input: none while it is disabled,
+;;; and none beneath a popup or a dialog but what is in it.
+
+(func (ui-input?) -> i32
+  (and (not disabled)
+       (or in-popup
+           (and (or (= popup 0) popup-loose) (or (= modal 0) in-modal)))))
+
+(func (ui-disabled?) -> i32 disabled)
+
+;; Draws what follows as disabled, or not: returns what it was, to give
+;; back.
+(func (ui-disabled! [yes i32]) -> i32
+  (let ([was disabled])
+    (set! disabled (or yes was))
+    was))
+
+;; (with-disabled test form ...) draws the forms disabled where test is.
+(macro (with-disabled test body ...)
+  (let ([was (ui-disabled! test)])
+    body ...
+    (set-disabled! was)))
+
+(func (set-disabled! [was i32])
+  (set! disabled was))
+
+;; Says that widget id takes the keys, and what of them it wants, so that
+;; Tab comes to it in its turn.
+(func (focusable! [id i32] [wants i32])
+  (unless disabled
+    (when (= tab-first 0)
+      (set! tab-first id))
+    (when (and tab-passed (= tab-after 0))
+      (set! tab-after id))
+    (when (= id focus)
+      (set! tab-passed 1)
+      (set! tab-before tab-last)
+      (set! focus-seen 1)
+      (set! focus-wants-next wants))
+    (set! tab-last id)))
+
+(func (ui-focus) -> i32 focus)
+
+;; Gives widget id the keys, or takes them from all with 0. Until it
+;; says what it wants of them, in the next frame, it has all that type.
+(func (ui-focus! [id i32])
+  (set! focus id)
+  (set! focus-seen 1)
+  (set! focus-wants-next wants-typing))
+
+;; The last widget drawn, for a tip.
+(var last-id i32 0)
+(var last-state i32 0)
+(var last-x f32 0.0)
+(var last-y f32 0.0)
+(var last-w f32 0.0)
+(var last-h f32 0.0)
+
+;; What the pointer did to widget id in its box, this frame: its state's
+;; flags, with ui-clicked and the rest above them. A widget that takes
+;; the keys says so first, by focusable!.
+(func (ui-interact [id i32] [x f32] [y f32] [w f32] [h f32]) -> i32
+  (let ([state (if disabled ui-off 0)])
+    (when (and (= focus id) (not disabled))
+      (set! state (bit-or state ui-focused)))
+    (when (ui-input?)
+      (let ([over (ui-over? x y w h)])
+        (when (and over (or (= active 0) (= active id)))
+          (set! state (bit-or state ui-hover)))
+        (when (and (bit-and went-down 1) (= active 0)
+                   (ui-inside? down-x down-y x y w h))
+          (set! went-down (bit-and went-down -2))
+          (set! active id)
+          (set! state (bit-or state ui-went-down
+                              (if down-again ui-double 0)))
+          (when (and focus (not (= focus id)))
+            (set! focus 0)))
+        (when (and (bit-and went-down 4) (ui-inside? down-x down-y x y w h))
+          (set! went-down (bit-and went-down -5))
+          (set! state (bit-or state ui-context)))
+        (when (= active id)
+          (set! active-seen 1)
+          (when (bit-and held 1)
+            (set! state (bit-or state (if over (bit-or ui-pressed ui-held)
+                                          ui-held))))
+          (when (and (bit-and went-up 1) over)
+            (set! state (bit-or state ui-clicked))))))
+    (set! last-id id)
+    (set! last-state state)
+    (set! last-x x)
+    (set! last-y y)
+    (set! last-w w)
+    (set! last-h h)
+    state))
+
+;; The state of a widget made of others, which take the pointer
+;; themselves: whether it has the keys, the pointer is over it, or it
+;; is disabled.
+(func (ui-group-state [id i32] [x f32] [y f32] [w f32] [h f32]) -> i32
+  (bit-or (if disabled ui-off 0)
+          (if (and (= focus id) (not disabled)) ui-focused 0)
+          (if (and (ui-input?) (ui-over? x y w h)) ui-hover 0)))
+
+;;; ---------------------------------------------------------------- the wheel
+;;; The wheel moves the innermost scroll view under the pointer, as the
+;;; last frame found it.
+
+(var wheel-target i32 0)
+(var wheel-next i32 0)
+
+;; Says that widget id is under the pointer and takes the wheel: the
+;; last to say so in a frame has it in the next.
+(func (ui-wheel-here! [id i32])
+  (set! wheel-next id))
+
+;; The wheel's turn since the last frame, if widget id has it, or 0s.
+(func (ui-wheel-take [id i32]) -> (f32 f32)
+  (if (and (= id wheel-target) (ui-input?))
+      (values wheel-x wheel-y)
+      (values 0.0 0.0)))
+
+;;; ---------------------------------------------------------------- memory
+;;; A widget's own memory, kept between frames: bytes that are 0 when it
+;;; is first asked for, by the widget's id. The kit gives it back by
+;;; ui-forget!.
+
+(var memos (@? (map i32)) none)
+
+(func (memo [id i32] [bytes i32]) -> i32
+  (when (= memos none)
+    (set! memos (map-of none i32)))
+  (let ([m (sure memos)]
+        [at (map-get m id 0)])
+    (when (= at 0)
+      (set! at (heap-alloc (+ bytes 4)))
+      (memory.fill ((@ u8) at) 0 (+ bytes 4))
+      (i32.store ((@ i32) at) bytes)
+      (map-put! m id at))
+    (+ at 4)))
+
+;; (memo-of id type) is the place of widget id's memory, of a type.
+(macro (memo-of id type)
+  ((@ type) (memo id (size-of type))))
+
+;; Forgets widget id's memory.
+(func (ui-forget! [id i32])
+  (when-some (m memos)
+    (let ([at (map-get m id 0)])
+      (when at
+        (heap-free at (+ (i32.load ((@ i32) at)) 4))
+        (map-remove! m id)))))
+
+;; An id made of another and a number: for a widget's parts, or for the
+;; rows of a list, (ui-id list-id k).
+(func (ui-id [id i32] [k i32]) -> i32
+  (let ([h (* (bit-xor id #x45d9f3b) #x9e3779b1)])
+    (bit-xor h (+ k (shr-u h 15)))))
+
+;; A number that goes toward `to` at `rate` a second, kept by id: what
+;; an animation is drawn by.
+(layout eased [at f32] [begun i32])
+
+(func (ease [id i32] [to f32] [rate f32]) -> f32
+  (let ([e (memo-of id eased)])
+    (if (eased.begun e)
+        (let ([at (eased.at e)]
+              [step (* rate ui-dt)])
+          (set! (eased.at e)
+                (if (> to at) (min to (+ at step)) (max to (- at step)))))
+        (else (set! (eased.at e) to)
+              (set! (eased.begun e) 1)))
+    (eased.at e)))
+
+;;; ---------------------------------------------------------------- tips
+;;; A tip is said after the widget it is for: (ui-tip "what it does").
+;;; It shows when the pointer has rested on the widget a while.
+
+(var tip-id i32 0)
+(var tip-since f64 0.0)
+(var tip-claimed i32 0)
+(var tip-text (@? str) none)
+(var tip-x f32 0.0)
+(var tip-y f32 0.0)
+(var tip-w f32 0.0)
+(var tip-h f32 0.0)
+
+(func (ui-tip [s (@ str)])
+  (when (and (bit-and last-state ui-hover) (not held))
+    (set! tip-claimed 1)
+    (unless (= tip-id last-id)
+      (set! tip-id last-id)
+      (set! tip-since ui-now))
+    (when (> (- ui-now tip-since) 600.0)
+      (set! tip-text s)
+      (set! tip-x last-x)
+      (set! tip-y last-y)
+      (set! tip-w last-w)
+      (set! tip-h last-h))))
+
+;; Draws the tip that was said this frame, under its widget, or over it
+;; where there is no room below.
+(func (tip-draw)
+  (unless tip-claimed
+    (set! tip-id 0))
+  (when-some (s tip-text)
+    (when tip-claimed
+      (let ([f (ui-font font-small)]
+            [p (* 0.6 (ui-pad))]
+            [w (+ (text-width s f) p p)]
+            [h (+ (font-height f) p p)]
+            [x (clamp (- (+ tip-x (* 0.5 tip-w)) (* 0.5 w)) 4.0
+                      (max 4.0 (- ui-screen-w w 4.0)))]
+            [below (+ tip-y tip-h 6.0)]
+            [y (if (> (+ below h) ui-screen-h) (- tip-y h 6.0) below)])
+        (ui-part part-tip x y w h 0 0.0)
+        (drop (draw-text (+ x p) (+ y p) s (theme.ink ui-theme) f)))))
+  (set! tip-text none))
+
+;;; ---------------------------------------------------------------- readout
+;;; A readout is what a chart says of the place under the pointer, at
+;;; once and anew in every frame: lines said while the frame is drawn,
+;;; (ui-readout "beat 144"), the first of them its heading, and drawn
+;;; over everything as the frame ends, beside the pointer, whole on the
+;;; screen. (ui-readout-key "violins 0.82" paint) is a line with a mark
+;;; of a series' color before it.
+
+(const readout-most 1024)               ; bytes of every line together
+(const readout-lines-most 16)
+(buffer readout-bytes u8 readout-most)
+(buffer readout-ends i32 readout-lines-most)
+(buffer readout-paints paint readout-lines-most)
+(var readout-lines i32 0)
+(var readout-keyed i32 0)               ; a bit for each line with a mark
+
+(func (ui-readout [s (@ str)])
+  (when (< readout-lines readout-lines-most)
+    (let ([from (if readout-lines
+                    (^ (+ readout-ends (- readout-lines 1)))
+                    0)]
+          [n (min (str-len s) (- readout-most from))])
+      (memory.copy (+ readout-bytes from) (str-bytes s) n)
+      (set! (^ (+ readout-ends readout-lines)) (+ from n))
+      (set! readout-keyed
+            (bit-and readout-keyed (bit-xor -1 (shl 1 readout-lines))))
+      (inc! readout-lines))))
+
+(func (ui-readout-key [s (@ str)] [p paint])
+  (when (< readout-lines readout-lines-most)
+    (set! (^ (+ readout-paints readout-lines)) p)
+    (ui-readout s)
+    (set! readout-keyed
+          (bit-or readout-keyed (shl 1 (- readout-lines 1))))))
+
+;; Draws the lines said this frame on the theme's tip. Its text keeps
+;; clear of the box's corners however round a theme makes them: a
+;; corner of radius r is out of the text's way where the text is 0.3 r
+;; from both edges.
+(func (readout-draw)
+  (when readout-lines
+    (let ([t ui-theme]
+          [head (ui-font font-strong)]
+          [f (ui-font font-small)]
+          [first (font-height head)]
+          [lh (+ (font-height f) 2.0)]
+          [mark (nearest (* 0.6 (font-height f)))]
+          [p (nearest (max (* 0.6 (ui-pad)) (* 0.3 (theme.radius-big t))))]
+          [w 0.0]
+          [from 0])
+      (for (i 0 readout-lines)
+        (let ([to (^ (+ readout-ends i))]
+              [mw (if (bit-and readout-keyed (shl 1 i)) (* 1.6 mark) 0.0)])
+          (set! w (max w (+ mw (chars-width (+ readout-bytes from)
+                                            (- to from)
+                                            (if (= i 0) head f)))))
+          (set! from to)))
+      (let ([bw (nearest (+ w p p))]
+            [bh (nearest (+ p first (* lh (f32 (- readout-lines 1))) p))]
+            [right (+ pointer-x 16.0)]
+            [x (nearest (max 4.0 (if (> (+ right bw) (- ui-screen-w 4.0))
+                                     (- pointer-x 12.0 bw)
+                                     right)))]
+            [y (nearest (max 4.0 (min (- pointer-y (* 0.5 bh))
+                                      (- ui-screen-h bh 4.0))))]
+            [from 0])
+        (ui-part part-tip x y bw bh 0 0.0)
+        (for (i 0 readout-lines)
+          (let ([to (^ (+ readout-ends i))]
+                [top (if (= i 0)
+                         (+ y p)
+                         (+ y p first (* lh (f32 (- i 1)))))]
+                [tx (+ x p)])
+            (when (bit-and readout-keyed (shl 1 i))
+              (fill-round-box tx (nearest (+ top (* 0.5 (- (font-height f)
+                                                            mark))))
+                              mark mark (^ (+ readout-paints i))
+                              (* 0.3 mark))
+              (set! tx (+ tx (* 1.6 mark))))
+            (drop (draw-chars tx top (+ readout-bytes from) (- to from)
+                              (if (= i 0) (theme.ink t) (theme.ink-dim t))
+                              (if (= i 0) head f)))
+            (set! from to)))))
+    (set! readout-lines 0)))
+
+;;; ---------------------------------------------------------------- popups
+;;; A popup is drawn over everything, at the frame's end: a dropdown's
+;;; list, a menu, a calendar, suggestions. One is open at a time, and
+;;; belongs to the widget that opened it, which hears what was chosen in
+;;; it the next frame. While it is open nothing beneath it takes input;
+;;; a press outside it closes it, as Escape does.
+
+;; What draws a popup, and takes its input: a function of the widget
+;; that opened it, which reads the popup's state here.
+(signature (popup-draw))
+
+(var popup-fn i32 0)
+(var popup-age i32 0)                   ; frames it has been open
+(var popup-x f32 0.0)                   ; its box, as last drawn
+(var popup-y f32 0.0)
+(var popup-w f32 0.0)
+(var popup-h f32 0.0)
+(var popup-ax f32 0.0)                  ; the box of what opened it
+(var popup-ay f32 0.0)
+(var popup-aw f32 0.0)
+(var popup-ah f32 0.0)
+(var popup-items (@? (@ str)) none)     ; its rows, strings
+(var popup-count i32 0)
+(var popup-hot i32 -1)                  ; the row the keys or pointer chose
+(var popup-value i32 0)                 ; a number of the opener's
+(var popup-result i32 -1)               ; what was chosen, for the opener
+(var popup-result-of i32 0)
+(var popup-loose i32 0)                 ; what is beneath takes input
+(var scrolled-to f32 0.0)               ; how far its rows are scrolled
+
+;; Opens a popup for widget id, by the function f, under the box x y w h
+;; of what opened it, with rows of strings and a number of its own.
+(func (popup-open! [id i32] [f i32] [x f32] [y f32] [w f32] [h f32]
+                   [items (@? (@ str))] [count i32] [value i32])
+  (set! popup id)
+  (set! popup-fn f)
+  (set! popup-age 0)
+  (set! popup-ax x)
+  (set! popup-ay y)
+  (set! popup-aw w)
+  (set! popup-ah h)
+  (set! popup-x x)
+  (set! popup-y (+ y h))
+  (set! popup-w 0.0)
+  (set! popup-h 0.0)
+  (set! popup-items items)
+  (set! popup-count count)
+  (set! popup-hot value)
+  (set! popup-value value)
+  (set! popup-result-of 0)
+  (set! popup-loose 0)
+  (set! scrolled-to -1.0))
+
+;; Leaves what is beneath the popup just opened its input, but where the
+;; popup is: a list of suggestions under a field that is typed in. A
+;; press outside it closes it, and is not spent.
+(func (popup-loose!)
+  (set! popup-loose 1))
+
+;; Gives the open popup other rows.
+(func (popup-items! [items (@? (@ str))] [count i32])
+  (set! popup-items items)
+  (set! popup-count count)
+  (set! popup-hot (min popup-hot (- count 1))))
+
+;; Closes the popup, and says to its opener what was chosen: a number,
+;; or -1 for nothing.
+(func (popup-close! [result i32])
+  (set! popup-result-of popup)
+  (set! popup-result result)
+  (set! popup 0))
+
+;; Whether widget id has the popup open.
+(func inline (popup-of? [id i32]) -> i32 (= popup id))
+
+(func (ui-popup) -> i32 popup)
+
+;; What was chosen in widget id's popup since it was last asked, or -1.
+(func (popup-item [id i32]) -> i32
+  (if (= popup-result-of id)
+      (then (set! popup-result-of 0) popup-result)
+      (else -1)))
+
+;; Whether widget id's popup was closed with a choice since popup-item
+;; was asked: for a popup whose choices may be any number.
+(func (popup-chose? [id i32]) -> i32
+  (= popup-result-of id))
+
+;; How far the popup's rows are scrolled, in rows: below 0 until its
+;; function first says.
+(func (popup-scroll) -> f32 scrolled-to)
+
+(func (popup-scroll! [rows f32])
+  (set! scrolled-to rows))
+
+;; Says where the popup is drawn, which a press outside closes it by.
+(func (popup-place! [x f32] [y f32] [w f32] [h f32])
+  (set! popup-x x)
+  (set! popup-y y)
+  (set! popup-w w)
+  (set! popup-h h))
+
+(func (popup-box) -> (f32 f32 f32 f32)
+  (values popup-x popup-y popup-w popup-h))
+
+(func (popup-anchor) -> (f32 f32 f32 f32)
+  (values popup-ax popup-ay popup-aw popup-ah))
+
+(func (popup-hot! [k i32])
+  (set! popup-hot k))
+
+;;; A dialog is drawn by the app, last, between ui-modal-begin and
+;;; ui-modal-end: while one is drawn, nothing else takes input.
+
+(func (ui-modal-begin [id i32])
+  (set! modal-next id)
+  (set! in-modal (= modal id)))
+
+(func (ui-modal-end)
+  (set! in-modal 0))
+
+(func (ui-modal) -> i32 modal)
+
+;;; ---------------------------------------------------------------- text
+
+(const align-left 0)
+(const align-center 1)
+(const align-right 2)
+
+;; Draws a string from x, its line's top at y.
+(func inline (ui-text [x f32] [y f32] [s (@ str)] [p paint] [f (@ font)])
+  (drop (draw-text x y s p f)))
+
+;; How many of the n bytes at `bytes` fit in w, in font f, with "..."
+;; after them where they don't all fit; -1 where they all do.
+(func (fit-count [bytes (@ u8)] [n i32] [w f32] [f (@ font)]) -> i32
+  (when (<= (chars-width bytes n f) w)
+    (return -1))
+  (let ([room (- w (text-width "..." f))]
+        [k n])
+    (while (and (> k 0) (> (chars-width bytes k f) room))
+      (dec! k))
+    k))
+
+;; Draws the n bytes at `bytes` in the box, its line in the box's
+;; middle, cut short with "..." where they don't fit.
+(func (ui-chars-in [x f32] [y f32] [w f32] [h f32] [bytes (@ u8)] [n i32]
+                   [p paint] [f (@ font)] [align i32])
+  (let ([top (nearest (+ y (* 0.5 (- h (font-height f)))))]
+        [k (fit-count bytes n w f)])
+    (if (>= k 0)
+        (drop (draw-text (draw-chars x top bytes k p f) top "..." p f))
+        (let ([tw (chars-width bytes n f)]
+              [left (case align
+                      [(align-center) (+ x (* 0.5 (- w tw)))]
+                      [(align-right) (- (+ x w) tw)]
+                      [else x])])
+          (drop (draw-chars (nearest left) top bytes n p f))))))
+
+;; Draws a string in the box, as ui-chars-in draws bytes.
+(func (ui-text-in [x f32] [y f32] [w f32] [h f32] [s (@ str)] [p paint]
+                  [f (@ font)] [align i32])
+  (ui-chars-in x y w h (str-span s) p f align))
+
+;; Draws a string at x in the box's middle, and returns its width.
+(func (ui-text-fit [x f32] [y f32] [h f32] [s (@ str)] [p paint]
+                   [f (@ font)]) -> f32
+  (drop (draw-text x (nearest (+ y (* 0.5 (- h (font-height f))))) s p f))
+  (text-width s f))
+
+;; The color of a widget's text, by its state.
+(func (ui-ink-for [flags i32]) -> paint
+  (let ([t ui-theme])
+    (cond
+      [(bit-and flags ui-off) (theme.ink-faint t)]
+      [(bit-and flags ui-primary) (theme.on-accent t)]
+      [(bit-and flags ui-danger) (theme.on-danger t)]
+      [(bit-and flags ui-chosen) (theme.on-chosen t)]
+      [else (theme.ink t)])))
+
+;;; ---------------------------------------------------------------- glyphs
+;;; Small drawings beside text, in lines of the text's weight: (glyph k
+;;; x y size paint) draws glyph k in the square at x, y.
+;;;
+;;; An app may draw glyphs of its own: a function of the kind
+;;; glyph-drawing draws in the square as the kit's do, and
+;;; (own-glyph (function glyph-drawing bell)) is its number, which a
+;;; button (with-glyph) and a nav list take as they take the kit's.
+
+(consts 0
+  glyph-check glyph-cross glyph-plus glyph-minus glyph-down glyph-up
+  glyph-left glyph-right glyph-dot glyph-search glyph-menu glyph-gear
+  glyph-calendar glyph-star glyph-folder glyph-file glyph-sun glyph-moon
+  glyph-play glyph-pause glyph-stop glyph-sound
+  glyphs-count)
+
+;; A glyph of the app's own: it draws in the square at x, y of side s,
+;; in paint p.
+(signature (glyph-drawing [x f32] [y f32] [s f32] [p paint]))
+
+;; The number of the app's glyph that the function f draws: the kit's
+;; are under 256, and a function's value is a small number.
+(const glyph-own 256)
+(func inline (own-glyph [f i32]) -> i32
+  (+ glyph-own f))
+
+;; How thick a glyph's lines are at side s.
+(func inline (glyph-line [s f32]) -> f32
+  (max 1.25 (* 0.11 s)))
+
+(func (glyph [k i32] [x f32] [y f32] [s f32] [p paint])
+  (let ([w (glyph-line s)]
+        [c (* 0.5 s)]
+        [cx (+ x c)]
+        [cy (+ y c)]
+        [a (* 0.28 s)]
+        [b (* 0.16 s)])
+    (case k
+      [(glyph-check)
+       (pen-to (- cx a) cy)
+       (line-to (- cx (* 0.08 s)) (+ cy (* 0.22 s)) p w)
+       (line-to (+ cx (* 0.3 s)) (- cy (* 0.24 s)) p w)]
+      [(glyph-cross)
+       (draw-line (- cx b b) (- cy b b) (+ cx b b) (+ cy b b) p w)
+       (draw-line (+ cx b b) (- cy b b) (- cx b b) (+ cy b b) p w)]
+      [(glyph-plus)
+       (draw-line (- cx a) cy (+ cx a) cy p w)
+       (draw-line cx (- cy a) cx (+ cy a) p w)]
+      [(glyph-minus)
+       (draw-line (- cx a) cy (+ cx a) cy p w)]
+      [(glyph-down)
+       (pen-to (- cx a) (- cy (* 0.5 b)))
+       (line-to cx (+ cy b) p w)
+       (line-to (+ cx a) (- cy (* 0.5 b)) p w)]
+      [(glyph-up)
+       (pen-to (- cx a) (+ cy (* 0.5 b)))
+       (line-to cx (- cy b) p w)
+       (line-to (+ cx a) (+ cy (* 0.5 b)) p w)]
+      [(glyph-left)
+       (pen-to (+ cx (* 0.5 b)) (- cy a))
+       (line-to (- cx b) cy p w)
+       (line-to (+ cx (* 0.5 b)) (+ cy a) p w)]
+      [(glyph-right)
+       (pen-to (- cx (* 0.5 b)) (- cy a))
+       (line-to (+ cx b) cy p w)
+       (line-to (- cx (* 0.5 b)) (+ cy a) p w)]
+      [(glyph-dot)
+       (fill-circle cx cy (* 0.18 s) p)]
+      [(glyph-search)
+       (stroke-circle (- cx (* 0.06 s)) (- cy (* 0.06 s)) (* 0.24 s) p w)
+       (draw-line (+ cx (* 0.12 s)) (+ cy (* 0.12 s)) (+ cx a) (+ cy a) p w)]
+      [(glyph-menu)
+       (draw-line (- cx a) (- cy b) (+ cx a) (- cy b) p w)
+       (draw-line (- cx a) cy (+ cx a) cy p w)
+       (draw-line (- cx a) (+ cy b) (+ cx a) (+ cy b) p w)]
+      [(glyph-gear)
+       (stroke-circle cx cy (* 0.22 s) p w)
+       (for (i 0 8)
+         (let ([(sn cs) (sin-cos (* (f32 i) 0.7853982))])
+           (draw-line (+ cx (* cs 0.24 s)) (+ cy (* sn 0.24 s))
+                      (+ cx (* cs 0.36 s)) (+ cy (* sn 0.36 s)) p
+                      (* 1.4 w))))]
+      [(glyph-calendar)
+       (stroke-box (- cx (* 0.32 s)) (- cy (* 0.26 s)) (* 0.64 s) (* 0.6 s)
+                   p w (* 0.06 s))
+       (draw-line (- cx (* 0.32 s)) (- cy (* 0.08 s)) (+ cx (* 0.32 s))
+                  (- cy (* 0.08 s)) p w)
+       (draw-line (- cx b) (- cy (* 0.36 s)) (- cx b) (- cy (* 0.18 s)) p w)
+       (draw-line (+ cx b) (- cy (* 0.36 s)) (+ cx b) (- cy (* 0.18 s)) p w)]
+      [(glyph-star)
+       (poly-begin)
+       (for (i 0 10)
+         (let ([r (if (bit-and i 1) (* 0.17 s) (* 0.38 s))]
+               [(sn cs) (sin-cos (- (* (f32 i) 0.6283185) 1.5707963))])
+           (poly-point (+ cx (* cs r)) (+ cy (* 0.08 s) (* sn r)))))
+       (poly-fill p)]
+      [(glyph-folder)
+       (stroke-box (- cx (* 0.34 s)) (- cy (* 0.2 s)) (* 0.68 s) (* 0.5 s)
+                   p w (* 0.06 s))
+       (pen-to (- cx (* 0.34 s)) (- cy (* 0.2 s)))
+       (line-to (- cx (* 0.3 s)) (- cy (* 0.3 s)) p w)
+       (line-to (- cx (* 0.06 s)) (- cy (* 0.3 s)) p w)
+       (line-to (- cx 0.0) (- cy (* 0.2 s)) p w)]
+      [(glyph-file)
+       (pen-to (- cx (* 0.24 s)) (- cy (* 0.34 s)))
+       (line-to (+ cx (* 0.08 s)) (- cy (* 0.34 s)) p w)
+       (line-to (+ cx (* 0.24 s)) (- cy (* 0.18 s)) p w)
+       (line-to (+ cx (* 0.24 s)) (+ cy (* 0.34 s)) p w)
+       (line-to (- cx (* 0.24 s)) (+ cy (* 0.34 s)) p w)
+       (line-to (- cx (* 0.24 s)) (- cy (* 0.34 s)) p w)]
+      [(glyph-sun)
+       (stroke-circle cx cy (* 0.15 s) p w)
+       (for (i 0 8)
+         (let ([(sn cs) (sin-cos (* (f32 i) 0.7853982))])
+           (draw-line (+ cx (* cs 0.26 s)) (+ cy (* sn 0.26 s))
+                      (+ cx (* cs 0.36 s)) (+ cy (* sn 0.36 s)) p w)))]
+      [(glyph-moon)
+       (poly-begin)
+       (for (i 0 13)
+         (let ([(sn cs) (sin-cos (- (* (f32 i) 0.3926991) 2.3561945))])
+           (poly-point (+ cx (* cs 0.32 s)) (+ cy (* sn 0.32 s)))))
+       (for (i 0 13)
+         (let ([(sn cs) (sin-cos (- 2.3561945 (* (f32 i) 0.2617994)))])
+           (poly-point (+ cx (* 0.12 s) (* cs 0.24 s))
+                       (- cy (* 0.08 s) (* sn 0.24 s)))))
+       (poly-fill p)]
+      [(glyph-play)
+       ;; a little right of the middle, where the eye puts a triangle's
+       (poly-begin)
+       (poly-point (- cx (* 0.2 s)) (- cy (* 0.3 s)))
+       (poly-point (+ cx (* 0.32 s)) cy)
+       (poly-point (- cx (* 0.2 s)) (+ cy (* 0.3 s)))
+       (poly-fill p)]
+      [(glyph-pause)
+       (fill-box (- cx (* 0.24 s)) (- cy (* 0.28 s)) (* 0.16 s) (* 0.56 s) p)
+       (fill-box (+ cx (* 0.08 s)) (- cy (* 0.28 s)) (* 0.16 s) (* 0.56 s) p)]
+      [(glyph-stop)
+       (fill-round-box (- cx (* 0.25 s)) (- cy (* 0.25 s)) (* 0.5 s)
+                       (* 0.5 s) p (* 0.06 s))]
+      [(glyph-sound)
+       ;; a loudspeaker, and two waves going out of it
+       (poly-begin)
+       (poly-point (- cx (* 0.36 s)) (- cy (* 0.1 s)))
+       (poly-point (- cx (* 0.2 s)) (- cy (* 0.1 s)))
+       (poly-point (- cx (* 0.02 s)) (- cy (* 0.28 s)))
+       (poly-point (- cx (* 0.02 s)) (+ cy (* 0.28 s)))
+       (poly-point (- cx (* 0.2 s)) (+ cy (* 0.1 s)))
+       (poly-point (- cx (* 0.36 s)) (+ cy (* 0.1 s)))
+       (poly-fill p)
+       (for (k 1 3)
+         (let ([r (* (f32 k) 0.15 s)])
+           (for (i 0 7)
+             (let ([(sn cs) (sin-cos (- (* (f32 i) 0.2181662) 0.6544985))]
+                   [px (+ cx (* 0.04 s) (* cs r))]
+                   [py (+ cy (* sn r))])
+               (if (= i 0) (pen-to px py) (line-to px py p w))))))]
+      [else
+       (when (>= k glyph-own)
+         (glyph-drawing (- k glyph-own) x y s p))])))
