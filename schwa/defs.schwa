@@ -37,19 +37,19 @@
    any-bound-of any-missed any-missed! subst-any any-in? names-any?
    any-not-known
    ;; the compiler
-   compiler-new! c-who c-atoms c-forms c-path str-type next-seq!
+   compiler-new! c-who c-atoms c-forms c-path str-type c-seq next-seq!
    next-serial!
    c-exports export-entry c-loaded lib-loaded!
    session-def c-session-defs session-defs! same-def? rerun! lib-forget!
    uses-into! use! hold! wrote! cur-uses
-   form-in! forms-out! forms-none! short-form
+   form-in! forms-out! forms-none! short-form cur-forms
    cur-fn cur-line in-fn! at-line! oops forms-lent! forms-own! macro-in!
    macro-out! macros-none! for-another checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    schwas?
    layout-in-hand layout-in-hand!
-   promise-layout! promised-layout layout-promised?
+   promise-layout! promised-layout layout-promised? promised-since!
    held-range held-note! held-of
    base-lib
    ;; the table of functions
@@ -904,6 +904,9 @@
                                         ; said to export, forms
   [internals (vec i32)]                 ; the libraries it sees the
                                         ; inside of
+  [imports (vec i32)]                   ; its imports with no prefix,
+                                        ; two words each: what was
+                                        ; said, a form, and the library
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
   [pieced i32])                         ; in a session, it has its piece
@@ -923,6 +926,7 @@
     (set! (lib.exports l) (map-of c-who i32))
     (vec-init! (lib.more l) c-who (size-of i32))
     (vec-init! (lib.internals l) c-who (size-of i32))
+    (vec-init! (lib.imports l) c-who (size-of i32))
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.pieced l) 0)
@@ -1232,6 +1236,14 @@
           (when take (set! (vec-i32 (sure c-promised) i) 0))
           (return l)))))
   none)
+
+;; Takes back what definitions after the `seq`th promised: a mistake
+;; left them out.
+(func (promised-since! [seq i32])
+  (for (i 0 (vec-count (sure c-promised)))
+    (let ([l ((@? layout-def) (vec-i32 (sure c-promised) i))])
+      (when (and l (> (def.seq (sure l)) seq))
+        (set! (vec-i32 (sure c-promised) i) 0)))))
 
 ;; Whether a layout is promised still, and has no fields.
 (func (layout-promised? [l (@ layout-def)]) -> i32
@@ -2118,6 +2130,36 @@
 (func (implementing! [yes i32])
   (set! implementing yes))
 
+;; Says that a name which a library imports can't be defined, and how
+;; the import that brought it leaves it out.
+(func (imported-said [atom i32] [old (@ def)]) -> (@ str)
+  (let ([name (atom-str (sure c-atoms) atom)]
+        [imports (lib.imports (sure c-lib))])
+    (for (i 0 (vec-count imports) 2)
+      (let ([spec ((@? form) (vec-i32 imports i))]
+            [from ((@ lib) (vec-i32 imports (+ i 1)))]
+            [said (string-of (str name) " is imported from "
+                             (str (lib-label from))
+                             ", and can't be defined: ")]
+            [kind (if (form-id? (form-car spec)) (form-atom (form-car spec))
+                      0)])
+        (when (= (map-get (lib.exports from) atom 0) (i32 old))
+          (case kind
+            [(w-only)
+             (return (string-of (str said) "(only " (str (lib-label from))
+                                " ...) names it"))]
+            [(w-except)
+             (return (string-of (str said) "name it in (except "
+                                (str (lib-label from)) " ...)"))]
+            [(w-internals) (nop)]
+            [else
+             (return (string-of (str said) "import (except "
+                                (str (lib-label from)) " " (str name)
+                                "), or (only " (str (lib-label from))
+                                " name ...)"))]))))
+    (string-of (str name) " is imported from "
+               (str (lib-label (def.lib old))) ", and can't be defined")))
+
 ;; Whether a name is one of schwa's own: a word, or the prelude's.
 (func (schwas? [atom i32]) -> i32
   (or (own-word? atom) (map-has? (sure c-prelude) atom)))
@@ -2143,10 +2185,7 @@
                             "body"))))
     (when-some (old old)
       (when (!= (def.lib old) c-lib)
-        (fail-at c-path line
-                 (string-of (str name) " is imported from "
-                            (str (lib-label (def.lib old)))
-                            ", and can't be defined"))))
+        (fail-at c-path line (imported-said atom old))))
     (when (and old (= c-session-defs none))
       (fail-at c-path line (string-of (str name) " is defined twice")))
     (when c-session-defs

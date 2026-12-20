@@ -1079,3 +1079,6 @@ line 5: f: str-len is not defined
 line 1: (ggg base) doesn't export nothing-here
 > two prefixes, of names that are two
 taken
+> a name that an import gives
+line 3: str-len is imported from (ggg base), and can't be defined: import
+(except (ggg base) str-len), or (only (ggg base) name ...)

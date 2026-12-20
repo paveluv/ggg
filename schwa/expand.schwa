@@ -37,7 +37,7 @@
   (export expand-fn! expand-new! const-node const-whole data-bytes
           data-size node lit? str? struct-slots array-elem ref-fns
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
-          form-type
+          form-type writing-out
           label type-of-name konst-instr attention-word
           attend-entry! at-thing at-kept data-place const-typed
           report-places! places-reported applied-form?
@@ -7187,6 +7187,13 @@ sets, and it is set"))
   [borrowed (@ i32)])
 
 (var inlining (@? written) none)        ; the ones being written out
+
+;; Returns the function whose body is being written out where it is
+;; called, the innermost; or none.
+(func (writing-out) -> (@? fn)
+  (if-some (w inlining)
+    (then (written.fn w))
+    (else none)))
 (var exit-label (@? label) none)        ; where a return in one goes
 (var exit-fn (@? fn) none)              ; and which function it leaves
 

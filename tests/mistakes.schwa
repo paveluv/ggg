@@ -1583,3 +1583,5 @@
 (import (prefix (ggg base) b:) (prefix (ggg base) c:))
 (func (f) -> i32
   (+ (b:str-len "two") (c:str-len "three")))
+;;; a name that an import gives
+(func (str-len [s i32]) -> i32 s)

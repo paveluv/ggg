@@ -7,7 +7,9 @@
 ;;;   (build-file who path)   the module that the file at `path` is, in
 ;;;                           memory that `who` gives, an arena
 ;;;
-;;; A mistake in a file is thrown (fail.schwa).
+;;; A mistake in a file is thrown (fail.schwa); or, in a build that is
+;;; asked to say more than one (mistakes-said!), it is kept, and the
+;;; build goes on to the next definition and stops after them all.
 ;;;
 ;;; A file begins with its header, and the rest of it is definitions:
 ;;;
@@ -35,7 +37,7 @@
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa link) (schwa shade))
   (export build-file check-rest! compiler-begin! session-lib import!
-          library-folder!
+          library-folder! mistakes-said! mistakes-text stopped
           define-form! definition-begins!
           module-shader shader-span))
 
@@ -2177,6 +2179,8 @@
                 (map-get table (form-atom name) 0)
                 0))])
     (unless d
+      (when (and (form-id? name) (refused? (form-atom name)))
+        (return))
       (fail-at c-path line
                (string-of (str (lib-label from)) " doesn't export "
                           (str (form-said name)))))
@@ -2275,6 +2279,11 @@
         (fail-at c-path line "only a test is given a library's internals"))
       (when (= kind w-internals)
         (vec-push-i32! (lib.internals l) (i32 from)))
+      ;; and an import with no prefix, which gives a name as it is, is
+      ;; noted for what it gives
+      (unless prefix
+        (vec-push-i32! (lib.imports l) (i32 spec))
+        (vec-push-i32! (lib.imports l) (i32 from)))
       ;; all of the names or none: a name that the library's code has
       ;; already, as something else, is said before any is given, and
       ;; of several the first by its letters, whatever order the table
@@ -2325,6 +2334,9 @@
                 (map-get (lib.scope l) (form-atom name) 0)
                 0))])
     (unless d
+      ;; one that a mistake left out is not there to export
+      (when (and (form-id? name) (refused? (form-atom name)))
+        (return))
       (fail-at c-path line
                (string-of (str (lib-label l)) " exports "
                           (str (form-said name))
@@ -2388,10 +2400,13 @@
         (let ([(form at) (read-form r)])
           (while (!= form read-end)
             (definition-begins!)
-            (define-form! ((@? form) form) at)
+            (defined-or-said! l ((@? form) form) at)
             (set! (values form at) (read-form r))))
         ;; a layout that a field named a place of, and nothing defined
-        (let ([p (promised-layout 0 0)])
+        ;; but a definition that a mistake left out
+        (let ([p (promised-layout 0 1)])
+          (while (and p (refused? (def.atom (sure p))))
+            (set! p (promised-layout 0 1)))
           (when-some (p p)
             (fail-at path (def.line p)
                      (string-of
@@ -2458,6 +2473,173 @@
     ;; they are no library of a program's, and none of a session's
     (vec-shorten! (sure c-loaded) 0)))
 
+;;; ---------------------------------------------------------------- mistakes
+;;; A build that is asked to may go on after a mistake, and say more
+;;; than one (schwac does; a session doesn't). A mistake in a form of a
+;;; file leaves that definition out, with all it had defined so far,
+;;; whose names are then refused; a mistake in a function's body leaves
+;;; the body. Either way the build goes on with the next. A mistake
+;;; that only follows from one said before is not said: one in a
+;;; definition that names what a mistake left out, or in the body of an
+;;; inline function that was said of already where another function
+;;; has it written out. After a mistake nothing is linked: every
+;;; function is checked, and the build stops.
+
+;; How many mistakes a build says: 0 says the first, which is thrown.
+(var said-most i32 0)
+;; The mistakes kept so far, two words each: where it is among the
+;; definitions, twice the number of one and 1 more if it is between
+;; them, and what is said of it, a string.
+(var said (@? (vec i32)) none)
+;; The names that a mistake left undefined, atoms.
+(var refused (@? (vec i32)) none)
+;; The functions that a mistake was said of in their bodies: an inline
+;; one's is not said again where another has it written out.
+(var said-in (@? (vec i32)) none)
+
+;; Thrown where a build stops after mistakes that it kept: mistakes-text
+;; says them.
+(tag (stopped))
+
+;; Asks a build to go on after a mistake, and say up to `most`.
+(func (mistakes-said! [most i32])
+  (set! said-most most))
+
+;; Whether a name is one that a mistake left undefined, or a name of
+;; what it would have defined, as point.x is of the layout point.
+(func (refused? [atom i32]) -> i32
+  (let ([s (atom-str (sure c-atoms) atom)])
+    (for (i 0 (vec-count (sure refused)))
+      (let ([r (atom-str (sure c-atoms) (vec-i32 (sure refused) i))])
+        (when (or (= (vec-i32 (sure refused) i) atom)
+                  (and (> (str-len s) (str-len r))
+                       (= (str-byte s (str-len r)) #\.)
+                       (str-is? r (str-bytes s) (str-len r))))
+          (return 1)))))
+  0)
+
+;; Whether a form names anything that a mistake left undefined.
+(func (names-refused? [x (@? form)]) -> i32
+  (while (= (form-kind x) kind-pair)
+    (when (names-refused? (form-car x)) (return 1))
+    (set! x (form-cdr x)))
+  (and (form-id? x) (refused? (form-atom x))))
+
+;; Keeps a mistake, in a build that goes on, unless it follows from one
+;; kept before; and a build that doesn't go on throws it on. `form` is
+;; what it is in: a form of a file, or the body of `f`, a function, or
+;; none; `at` is where that is among the definitions. A build that has
+;; kept as many as it says stops.
+(func (said! [form (@? form)] [f (@? fn)] [at i32] [message (@ str)]
+             [path (@? str)] [line i32])
+  (unless said-most (throw mistake message path line))
+  (let ([follows (names-refused? form)]
+        [w (if (writing-out) (writing-out) f)])
+    ;; and what was being expanded, which may be what a macro wrote, or
+    ;; an inline function's body
+    (for (i 0 (vec-count (sure cur-forms)))
+      (when (names-refused? ((@? form) (vec-i32 (sure cur-forms) i)))
+        (set! follows 1)))
+    (when-some (w w)
+      (for (i 0 (vec-count (sure said-in)))
+        (when (= (vec-i32 (sure said-in) i) (i32 w)) (set! follows 1)))
+      (vec-push-i32! (sure said-in) (i32 w)))
+    (unless follows
+      (vec-push-i32! (sure said) at)
+      (vec-push-i32! (sure said) (i32 (mistake-text message path line)))
+      (when (>= (vec-count (sure said)) (* said-most 2))
+        (throw stopped)))))
+
+;; The same, of a function that was being expanded: the innermost there
+;; was, or else `f`, or none; and puts the expander at rest.
+(func (said-in-fn! [f (@? fn)] [message (@ str)] [path (@? str)]
+                   [line i32])
+  (let ([g (if cur-fn cur-fn f)])
+    (if-some (g g)
+      (then (said! ((@? form) (fn.body g)) g (* (def.seq g) 2) message
+                   path line))
+      (else (said! none none (+ (* c-seq 2) 1) message path line))))
+  (ex-rest!))
+
+;; Defines what a form of a file is; or keeps the mistake in it, and
+;; takes away what it had defined so far: what was defined after the
+;; `seq`th definition, whose names are refused from here on, with the
+;; one that the form defines.
+(func (defined-or-said! [l (@ lib)] [form (@? form)] [line i32])
+  (let ([seq c-seq])
+    (try
+      (define-form! form line)
+      (catch (mistake message path at)
+        (said! form none (+ (* seq 2) 1) message path at)
+        (let ([defs (lib.defs l)]
+              [from (vec-count (sure refused))]
+              [i (map-next defs 0)])
+          (while (>= i 0)
+            (when (> (def.seq ((@ def) (map-value-at defs i))) seq)
+              (vec-push-i32! (sure refused) (map-key-at defs i)))
+            (set! i (map-next defs (+ i 1))))
+          (for (k from (vec-count (sure refused)))
+            (map-remove! defs (vec-i32 (sure refused) k))
+            (map-remove! (lib.scope l) (vec-i32 (sure refused) k))))
+        (let ([name (name-defined form)])
+          (when (>= name 0) (vec-push-i32! (sure refused) name)))
+        (promised-since! seq)
+        (ex-rest!)
+        (in-lib! l)))))
+
+;; Returns the atom of the name that a form of a file defines, or -1:
+;; the name after its head, or the first of the list after it, as
+;; (func (name ...) ...) has it. An impl defines none: the hook is
+;; declared, and called as it was.
+(func (name-defined [form (@? form)]) -> i32
+  (unless (and (= (form-kind form) kind-pair)
+               (form-id? (form-car form))
+               (= (form-kind (form-cdr form)) kind-pair))
+    (return -1))
+  (let ([head (form-atom (form-car form))]
+        [x (form-car (form-cdr form))])
+    (when (and (form-id? x) (= (form-atom x) w-inline)
+               (= (form-kind (form-cdr (form-cdr form))) kind-pair))
+      (set! x (form-car (form-cdr (form-cdr form)))))
+    (cond
+      [(and (= (form-kind x) kind-pair) (form-id? (form-car x))
+            (one-of head w-func w-hook w-host-func w-shader-func w-macro))
+       (form-atom (form-car x))]
+      [(and (form-id? x)
+            (not (one-of head w-start w-expose w-export w-elem
+                         w-elem-aside w-data-aside)))
+       (form-atom x)]
+      [else -1])))
+
+;; Returns what a build says of its mistakes, a line or more each: the
+;; ones it kept, in the order of the definitions they are in; and last,
+;; if `message` is a string, the one that stopped it.
+(func (mistakes-text [message (@? str)] [path (@? str)] [line i32])
+  -> (@ str)
+  (let ([out (text-of none)]
+        [kept (if said (vec-count (sure said)) 0)])
+    (for (i 2 kept 2)
+      (let ([j i]
+            [at (vec-i32 (sure said) i)]
+            [text (vec-i32 (sure said) (+ i 1))])
+        (while (and (> j 0) (> (vec-i32 (sure said) (- j 2)) at))
+          (set! (vec-i32 (sure said) j) (vec-i32 (sure said) (- j 2)))
+          (set! (vec-i32 (sure said) (+ j 1)) (vec-i32 (sure said) (- j 1)))
+          (set! j (- j 2)))
+        (set! (vec-i32 (sure said) j) at)
+        (set! (vec-i32 (sure said) (+ j 1)) text)))
+    (for (i 0 kept 2)
+      (when i (text-byte! out 10))
+      (text-str! out ((@ str) (vec-i32 (sure said) (+ i 1)))))
+    (when-some (message message)
+      (when kept (text-byte! out 10))
+      (text-str! out (mistake-text message path line)))
+    (when (and kept (>= kept (* said-most 2)))
+      (text-byte! out 10)
+      (text-str! out (string-of "the build stops at " (int said-most)
+                                " mistakes: there may be more")))
+    (text->str none out)))
+
 ;;; ---------------------------------------------------------------- building
 
 (func (build-file [who (@? arena)] [path (@ str)]) -> (@ wasm-module)
@@ -2468,7 +2650,13 @@
     (unless (lib.module (load-source! path (sure source)))
       (fail (string-of (str path) " is a library: a build begins from a "
                        "module's top file, (module name ...)")))
-    (let ([m (link)])
+    ;; after a mistake nothing is linked: the functions are checked
+    (when (vec-count (sure said)) (stop!))
+    (let ([m (try
+               (link)
+               (catch (mistake message path at)
+                 (said-in-fn! none message path at)
+                 (stop!)))])
       ;; the shaders are beside the module's code, in a section for
       ;; each language that the module is built for, named for the
       ;; language: a host looks for the one it takes before it makes an
@@ -2520,9 +2708,18 @@
       ;; one that says it is for another kind of module is left
       (try
         (expand-fn! ((@ fn) (vec-i32 rest i)))
-        (catch (for-another) (nop))))
+        (catch (for-another) (nop))
+        (catch (mistake message path at)
+          (said-in-fn! ((@ fn) (vec-i32 rest i)) message path at))))
     (checking-rest! 0)
+    (when (vec-count (sure said)) (throw stopped))
     (vec-count rest)))
+
+;; Checks the functions that are not yet, in a build that has kept a
+;; mistake, and stops it.
+(func (stop!) -> never
+  (drop (check-rest!))
+  (throw stopped))
 
 ;; Begins a compiler, which makes what it makes in memory that `who`
 ;; gives: its names, its forms, and schwa's own macros.
@@ -2531,6 +2728,9 @@
         [fs (forms-new who atoms)])
     (words-intern! atoms)
     (compiler-new! who atoms fs)
+    (set! said (vec-of who i32))
+    (set! refused (vec-of who i32))
+    (set! said-in (vec-of who i32))
     (expand-new!)
     (load-prelude!)))
 

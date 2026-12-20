@@ -144,3 +144,46 @@ if [ "$status" != 34 ]; then
   exit 1
 fi
 echo "and a project elsewhere, of its own files and the stack's (--lib)"
+
+# and a file of several mistakes: the compiler in schwa goes on after
+# each, to the next definition, and says them all in the order of the
+# file, but none that only follows from one it said; and it writes no
+# module, and fails (tests/fixtures/several.schwa and cascade.schwa)
+folded() { printf '%s\n' "$1" | fold -s -w 80 | sed 's/ *$//'; }
+for name in several cascade; do
+  status=0
+  said="$(node tools/run.mjs out/schwac.wasm "tests/fixtures/$name.schwa" \
+    "out/$name.wasm")" || status=$?
+  if [ "$status" != 1 ] || [ -e "out/$name.wasm" ]; then
+    echo "FAIL tests/fixtures/$name.schwa is built, or fails with $status"
+    exit 1
+  fi
+  if ! folded "$said" | cmp -s - "tests/fixtures/$name.txt"; then
+    echo "FAIL of tests/fixtures/$name.schwa the compiler says otherwise:"
+    folded "$said" | diff - "tests/fixtures/$name.txt" | head -6
+    exit 1
+  fi
+done
+# and of more than 20 it says the first 20 that it finds, in the order
+# of the file: here the third is found first, by what the host is given
+{
+  echo '(module (out many)'
+  echo '  (import (ggg base)))'
+  for i in $(seq 1 25); do echo "(func (f$i [x i32]) -> i32 (+ x 0.5))"; done
+  echo '(func (main) -> i32 (f3 1))'
+  echo '(expose "main" main)'
+} > out/many.schwa
+want="$(for i in $(seq 1 20); do
+  echo "out/many.schwa:$((i + 2)): f$i: 0.5 is not a whole number, for an i32"
+  echo "  in (+ x 0.5)"
+done
+echo "the build stops at 20 mistakes: there may be more")"
+said="$(node tools/run.mjs out/schwac.wasm out/many.schwa out/many.wasm)" ||
+  true
+if [ "$said" != "$want" ]; then
+  echo "FAIL of 25 mistakes, the compiler says:"
+  printf '%s\n' "$said" | head -6
+  exit 1
+fi
+echo "and of a file of several mistakes it says each, up to 20, and none \
+that follows from one"

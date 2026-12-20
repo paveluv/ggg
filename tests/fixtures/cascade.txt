@@ -1,0 +1,7 @@
+tests/fixtures/refused.schwa:10: whole is not a type
+tests/fixtures/cascade.schwa:14: real is not a type
+tests/fixtures/cascade.schwa:25: fuzzy is not a field's type
+tests/fixtures/cascade.schwa:33: wrong: 1.5 is not a whole number, for an i32
+  in (+ x 1.5)
+tests/fixtures/cascade.schwa:41: str-len is imported from (ggg base), and can't
+be defined: import (except (ggg base) str-len), or (only (ggg base) name ...)

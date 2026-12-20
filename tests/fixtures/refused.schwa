@@ -1,0 +1,11 @@
+;;; tests/fixtures/refused.schwa — a library with a mistake in what it
+;;; exports, which tests/fixtures/cascade.schwa imports and uses: what
+;;; is said is this mistake, and nothing of the export or of the uses.
+
+(library (tests fixtures refused)
+  (layer 100)
+  (import (ggg base))
+  (export lent))
+
+(func (lent [n whole]) -> i32
+  n)

@@ -1,0 +1,11 @@
+tests/fixtures/several.schwa:11: half: 0.5 is not a whole number, for an i32
+  in (+ x 0.5)
+tests/fixtures/several.schwa:14: nothing is not a type
+tests/fixtures/several.schwa:19: thrice: undefined is not defined
+  in (undefined x)
+tests/fixtures/several.schwa:22: wrong is not a field's type
+tests/fixtures/several.schwa:25: frob is not defined
+  in (+ 1 frob)
+tests/fixtures/several.schwa:28: str-len is imported from (ggg base), and can't
+be defined: import (except (ggg base) str-len), or (only (ggg base) name ...)
+tests/fixtures/several.schwa:31: unused: 3.5 is not a whole number, for an i32

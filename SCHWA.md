@@ -56,12 +56,14 @@ writes them for the GPU as well (section 9).
 ```
 
 - A name is its library's own unless exported. A library may export
-  what it imports. Two meanings for one name in one file is refused.
-  Where a library's name is one that the file has already, import the
-  library with a prefix: each of its names is then written with the
-  prefix before it, and is nothing without (fields, macros and hooks
-  too: `sh:frame.w`, `(impl (sh:app-init) ...)`). A prefix may be put
-  on an `only` or an `except`.
+  what it imports. Two meanings for one name in one file is refused:
+  a name that an import gives can't be defined, and the mistake says
+  how that import leaves it out, `(except (ggg base) rows)` or `(only
+  (ggg base) name ...)`. Where a library's name is one that the file
+  has already, import the library with a prefix: each of its names is
+  then written with the prefix before it, and is nothing without
+  (fields, macros and hooks too: `sh:frame.w`, `(impl (sh:app-init)
+  ...)`). A prefix may be put on an `only` or an `except`.
 - A build starts from one top file and takes every library it reaches,
   each once, and only the definitions that are used. Every function of
   those libraries is checked all the same: a mistake in one that
@@ -70,6 +72,16 @@ writes them for the GPU as well (section 9).
   something calls it.)
 - A mistake is said with its file, the line of the form it is in, and
   the two forms around it. Both compilers say it in the same words.
+- The compiler in schwa goes on after a mistake, and says up to 20,
+  in the order they are in: a library's before those of the files that
+  import it. A definition with a mistake is left out (of
+  a function with one in its body, the body), and the next is built.
+  A mistake that only follows from one said is not said: one in a
+  definition that names what was left out (a call of a function whose
+  head was wrong, a layout's field), or an inline function's again
+  where another function has it written out. It writes no module
+  then, and its status is 1. The compiler that Chez runs stops at the
+  first.
 
 ```bash
 ./build                 # apps and games into out/, shaders in WGSL
