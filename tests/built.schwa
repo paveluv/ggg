@@ -1,0 +1,31 @@
+;;; tests/built.schwa — what a program says of how it was built, and
+;;; numbers that a binary must give as WebAssembly does, for the test of
+;;; programs (tests/programs.sh): the commit that the host says it was
+;;; built at, "" under Node; a sum by vectors, which a binary has by
+;;; simde; and a product and a sum that stay two roundings, as a
+;;; processor that has an instruction for both at once would not have
+;;; them unless told: (1 + 2^-30)^2 - (1 + 2^-29) is 0 so, and 2^-60
+;;; fused.
+
+(module (tests built)
+  (import (ggg heap) (ggg base) (ggg host) (ggg program)))
+
+(buffer numbers f64 2)
+
+(impl (main) -> i32
+  ;; of the arguments, so that nothing is known as the C is compiled
+  (let ([n (f64 (+ (arg-count) 1))])
+    (set! (^ numbers) (+ 1.0 (* n 4.656612873077393e-10)))
+    (set! (^ (+ numbers 1)) (- -1.0 (* n 9.313225746154785e-10))))
+  (let ([x (^ numbers)]
+        [v (f32x4 (f32 (arg-count)) 2.0 3.0 4.0)])
+    (let ([built (program-built none)])
+      (host-log (string-of "built: "
+                           (str (if (str-len built) built "nothing")))))
+    (host-log (string-of "vectors: "
+                         (int (i32 (+ (+ (lane (* v v) 0) (lane (* v v) 1))
+                                      (+ (lane (* v v) 2)
+                                         (lane (* v v) 3)))))))
+    (host-log (string-of "fused: " (if (= (+ (* x x) (^ (+ numbers 1))) 0.0)
+                                       "no" "yes")))
+    0))

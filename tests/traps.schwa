@@ -1,0 +1,67 @@
+;;; tests/traps.schwa — a program that traps, for the test of programs
+;;; (tests/programs.sh): each host is to say what the trap was, and in
+;;; which of the module's functions, by their names, the innermost
+;;; first. Its argument says how:
+;;;
+;;;   unreachable   at an `unreachable`, three calls down
+;;;   beyond        a load past the memory's end, three calls down
+;;;   deep          calls that never return, until there is no room
+;;;   far           5,000 calls deep, which return: no trap, status 0
+;;;   thread        at an `unreachable` in a thread that it started
+
+(module (tests traps)
+  (import (ggg heap) (ggg base) (ggg thread) (ggg program)))
+
+(shared-memory 64)
+
+;; A number that each function adds to, so that none is only a call of
+;; the one under it.
+(var count i32 0)
+
+(func (innermost [how i32]) -> i32
+  (inc! count)
+  (when (= how 1) (unreachable))
+  (when (= how 2)
+    (return (i32.load (+ ((@ i32) (* (memory.size) 65536)) count))))
+  count)
+
+(func (between [how i32]) -> i32
+  (inc! count)
+  (let ([n (innermost how)])
+    (inc! count)
+    (+ n count)))
+
+(func (outermost [how i32]) -> i32
+  (inc! count)
+  (let ([n (between how)])
+    (inc! count)
+    (+ n count)))
+
+(func (deeper [n i32]) -> i32
+  (inc! count)
+  (+ (deeper (+ n 1)) count))
+
+;; Calls itself until it is `n` deep, and returns how deep that was.
+(func (far [n i32]) -> i32
+  (inc! count)
+  (if (= n 5000)
+      n
+      (let ([deepest (far (+ n 1))])
+        (inc! count)
+        deepest)))
+
+(func (in-thread [arg i32])
+  (drop (outermost arg)))
+
+(impl (main) -> i32
+  (let ([how (arg none 0)])
+    (cond
+      [(str=? how "unreachable") (outermost 1)]
+      [(str=? how "beyond") (outermost 2)]
+      [(str=? how "deep") (deeper 0)]
+      [(str=? how "far") (if (= (far 0) 5000) 0 1)]
+      [(str=? how "thread")
+       (thread-start (function thread-body in-thread) 1)
+       ;; the first thread waits, for the other's trap to end it
+       (forever (drop (memory.atomic.wait32 ((@ i32) 1024) 0 -1)))]
+      [else 64])))

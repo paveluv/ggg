@@ -7,8 +7,9 @@
 ;;; A string is passed as its address (base.schwa), and bytes as their
 ;;; place, which is the same number to a host. The functions come in
 ;;; groups, by the module they are imported from ("host", "args", "file",
-;;; "thread", "net"), and a host provides the groups it can: a module that
-;;; names none of a group's functions runs on a host without that group.
+;;; "thread", "net"), and a host provides the groups it can: a module
+;;; that names none of a group's functions runs on a host without that
+;;; group.
 ;;; What a host's GPU and its fonts give is asked for apart, a layer
 ;;; above (gpu.schwa): this library is all that a program with no screen
 ;;; asks of its host, a compiler among them.
@@ -21,8 +22,10 @@
   (layer 10)
   (export host-log host-now host-latency host-open host-pointer host-error
           host-random clip-offer
+          host-built
           args-count args-size args-read
           file-size file-read file-write file-remove file-list
+          file-error file-error-code file-open file-take file-put file-close
           host-thread-start host-thread-cores
           net-lookup net-open net-send net-receive net-close net-wait
           net-fetch))
@@ -94,7 +97,8 @@
 (host-func (host-thread-cores) -> i32 "thread" "cores")
 
 ;; Returns the size in bytes of the file at a path, or -1 if there is
-;; none to read.
+;; none to read. Each function of a file's below returns -1 where it
+;; fails, and file-error says why.
 (host-func (file-size [path (@ str)]) -> i32 "file" "size")
 
 ;; Reads the file at a path into the `bytes` bytes at `at`, from the
@@ -113,6 +117,53 @@
 ;; that fails leaves none that was made before.
 (host-func (file-remove [path (@ str)]) -> i32 "file" "remove")
 
+;; Why the last function of the files' that failed in this thread
+;; failed, as every host says it (ggg/file.schwa names each): 1 for what
+;; none of these is, 2 no such file or folder, 3 no permission, 4 it is
+;; a folder, 5 a part of the path is no folder, 6 no room, 7 too many
+;; files open, 8 a pipe whose reader is gone, 9 no such open file, or
+;; not one to be read or written so, 10 too long a name, 11 busy, 12 the
+;; device failed. 0 where nothing has failed. What succeeds after does
+;; not change it.
+(host-func (file-error) -> i32 "file" "error")
+
+;; The system's own number for that failure, as its C has it in errno
+;; (and Node in an error's errno, but for the sign), or 0 where it has
+;; none: a file that is no file to read, as a pipe is to file-size.
+(host-func (file-error-code) -> i32 "file" "error-code")
+
+;;; Files open, read and written as bytes come, by a handle, a number
+;;; from 1. Three are open from the start: 1 the program's standard
+;;; input, 2 its standard output, 3 its standard error. A file opened is
+;;; another. A handle is the same in every thread. A host that has none
+;;; of these returns 0 of every function, which reads as the end of
+;;; input, and as a write of nothing. Where one fails, it returns -1,
+;;; and file-error says why.
+
+;; Opens the file at a path, and returns its handle: `how` is 0 to read
+;; it, 1 to write it, made if it is not there and emptied if it is, and
+;; 2 to write after what it holds, made if it is not there.
+(host-func (file-open [path (@ str)] [how i32]) -> i32 "file" "open")
+
+;; Reads up to `bytes` bytes of an open file at `at`, and returns how
+;; many: it sleeps until some have come, and returns 0 only at the end.
+;; Of standard input, the end is where the pipe or the file ends, or ^D
+;; at a terminal.
+(host-func (file-take [h i32] [at (@ u8)] [bytes i32]) -> i32
+  "file" "take")
+
+;; Writes the `bytes` bytes at `at` to an open file, and returns how many
+;; it wrote: all of them, since the host goes on until all are, or -1.
+;; Nothing is added to them, as host-log adds the end of a line, and
+;; what a program logs and writes to its standard output comes in the
+;; order it was given.
+(host-func (file-put [h i32] [at (@ u8)] [bytes i32]) -> i32
+  "file" "put")
+
+;; Closes a file that was opened, and gives its handle back. Of the
+;; three that were open from the start, it does nothing.
+(host-func (file-close [h i32]) -> i32 "file" "close")
+
 ;; Writes what the folder at a path holds at `at`, if it all fits in the
 ;; `bytes` bytes there, and returns how many bytes it is; or -1 if there
 ;; is no folder at the path to list. A host that lists no folders
@@ -130,6 +181,15 @@
 ;; The names are in any order, and "." and ".." are not among them.
 (host-func (file-list [path (@ str)] [at (@ u8)] [bytes i32]) -> i32
   "file" "list")
+
+;; Writes what the host says it was built of at `at`, if it fits in the
+;; `bytes` bytes there, and returns how long that is: a program made
+;; one binary with its host (host/c/program.c) says the commit that it
+;; was built at, as `git describe --always --dirty` has it, so that one
+;; that is older than its sources is seen to be. A host that says
+;; nothing returns 0, as Node's does, whose modules are built again as
+;; their sources change.
+(host-func (host-built [at (@ u8)] [bytes i32]) -> i32 "host" "built")
 
 ;; Writes `bytes` random bytes at `at`, from the system's own source of
 ;; secrets, and returns how many it wrote: all of them, or 0 where the

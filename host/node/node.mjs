@@ -6,9 +6,9 @@
 // nothing, so that a module that draws can still be run for what it
 // computes.
 
-import { readFileSync, statSync, unlinkSync, writeFileSync }
-  from 'node:fs';
-import { availableParallelism } from 'node:os';
+import { closeSync, openSync, readFileSync, readSync, statSync, unlinkSync,
+  writeFileSync, writeSync } from 'node:fs';
+import { availableParallelism, constants } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { listInto } from '../js/ggg-file.js';
 import { netBridge } from './node-net.mjs';
@@ -24,6 +24,34 @@ export function nodeMemory(module) {
     new TextDecoder().decode(section).split(' ').map(Number);
   return new WebAssembly.Memory(
     maximum === undefined ? { initial } : { initial, maximum, shared: true });
+}
+
+// Why a call of the files' failed, by the code that Node gives its
+// error: the kinds of ggg/host.schwa's file-error, of which 1 is any
+// other.
+const KINDS = {
+  ENOENT: 2, EACCES: 3, EPERM: 3, EROFS: 3, EISDIR: 4, ENOTDIR: 5,
+  ENOSPC: 6, EDQUOT: 6, EFBIG: 6, EMFILE: 7, ENFILE: 7, EPIPE: 8,
+  EBADF: 9, ENAMETOOLONG: 10, EBUSY: 11, ETXTBSY: 11, EIO: 12,
+};
+
+// Sleeps for a thousandth of a second: a file that is left not to
+// block, as Node may leave a pipe, says that it can take or give
+// nothing now, and is asked again.
+const nap = new Int32Array(new SharedArrayBuffer(4));
+const later = (e) => e.code === 'EAGAIN' && Atomics.wait(nap, 0, 0, 1);
+
+// Writes all of the bytes to a descriptor, at once: so what is written
+// is there before the next thing, in the order it was written, and
+// none of it waits in Node to be lost when the program exits.
+function writeAll(fd, bytes) {
+  for (let at = 0; at < bytes.length;) {
+    try {
+      at += writeSync(fd, bytes, at, bytes.length - at);
+    } catch (e) {
+      if (!later(e)) throw e;
+    }
+  }
 }
 
 // Makes an instance of a compiled module on this host, and returns what
@@ -57,10 +85,35 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       new Uint8Array(memory().buffer, at + 4, length).slice());
   }
 
+  // why the last call of the files' that failed failed, in this
+  // thread: its kind and the system's number
+  let failure = 0, code = 0;
+  function failed(e) {
+    failure = KINDS[e.code] ?? 1;
+    code = Math.abs(e.errno ?? 0);
+    return -1;
+  }
+  const bytes = (at, n) => new Uint8Array(memory().buffer, at, n);
+  const EBADF = { code: 'EBADF', errno: constants.errno.EBADF };
+  const EINVAL = { code: 'EINVAL', errno: constants.errno.EINVAL };
+
+  // A module that writes to open files has its log written the same
+  // way, at once, so that the two keep their order.
+  const puts = WebAssembly.Module.imports(module)
+    .some(({ module: m, name }) => m === 'file' && name === 'put');
+  function log(at) {
+    if (!puts) return console.log(string(at));
+    const length = new Uint32Array(memory().buffer, at, 1)[0];
+    const line = new Uint8Array(length + 1);
+    line.set(bytes(at + 4, length));
+    line[length] = 10;
+    writeAll(1, line);
+  }
+
   const net = netBridge(memory, string);
   const groups = {
     host: {
-      log: (s) => console.log(string(s)),
+      log,
       random: net.random,
       now: () => performance.timeOrigin + performance.now(),
       // the tag of what JavaScript throws
@@ -81,28 +134,32 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       size(path) {
         try {
           const stat = statSync(string(path));
-          return stat.isFile() ? stat.size : -1;
-        } catch {
+          if (stat.isFile()) return stat.size;
+          // what is there is no file to read: of which the system has
+          // nothing to say
+          failure = stat.isDirectory() ? 4 : 1;
+          code = 0;
           return -1;
+        } catch (e) {
+          return failed(e);
         }
       },
-      read(path, at, bytes) {
+      read(path, at, n) {
         try {
-          const data = readFileSync(string(path)).subarray(0, bytes);
-          new Uint8Array(memory().buffer, at, data.length).set(data);
+          const data = readFileSync(string(path)).subarray(0, n);
+          bytes(at, data.length).set(data);
           return data.length;
-        } catch {
-          return -1;
+        } catch (e) {
+          return failed(e);
         }
       },
-      write(path, at, bytes) {
+      write(path, at, n) {
         try {
           // a copy: the memory's own bytes may move while Node writes
-          const data = new Uint8Array(memory().buffer, at, bytes).slice();
-          writeFileSync(string(path), data);
+          writeFileSync(string(path), bytes(at, n).slice());
           return 0;
-        } catch {
-          return -1;
+        } catch (e) {
+          return failed(e);
         }
       },
       // a file that isn't there is no failure: what was asked is so
@@ -111,11 +168,56 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
           unlinkSync(string(path));
           return 0;
         } catch (e) {
-          return e.code === 'ENOENT' ? 0 : -1;
+          return e.code === 'ENOENT' ? 0 : failed(e);
         }
       },
       // the names in a folder, as the host in JavaScript lists them
       list: (path, at, bytes) => listInto(memory(), string(path), at, bytes),
+      error: () => failure,
+      'error-code': () => code,
+      // An open file's handle is its descriptor and 1, which every
+      // worker shares: 1, 2 and 3 are the standard input, output and
+      // error.
+      open(path, how) {
+        const flags = ['r', 'w', 'a'][how];
+        if (!flags) return failed(EINVAL);
+        try {
+          return openSync(string(path), flags) + 1;
+        } catch (e) {
+          return failed(e);
+        }
+      },
+      take(h, at, n) {
+        if (h < 1) return failed(EBADF);
+        for (;;) {
+          try {
+            return readSync(h - 1, bytes(at, n), 0, n, null);
+          } catch (e) {
+            // a pipe's end, as Windows says it
+            if (e.code === 'EOF') return 0;
+            if (!later(e)) return failed(e);
+          }
+        }
+      },
+      put(h, at, n) {
+        if (h < 1) return failed(EBADF);
+        try {
+          writeAll(h - 1, bytes(at, n));
+          return n;
+        } catch (e) {
+          return failed(e);
+        }
+      },
+      close(h) {
+        if (h >= 1 && h <= 3) return 0;
+        if (h < 1) return failed(EBADF);
+        try {
+          closeSync(h - 1);
+          return 0;
+        } catch (e) {
+          return failed(e);
+        }
+      },
     },
     net: net.net,
     thread: {

@@ -6,7 +6,7 @@
 (library (ggg program)
   (layer 50)
   (import (ggg heap) (ggg base) (ggg host) (ggg args))
-  (export main arg-count arg))
+  (export main arg-count arg program-built))
 
 ;; What the program does: a library above defines it, and returns the
 ;; program's status.
@@ -15,3 +15,15 @@
 (expose "main" main)
 
 ;; What it was run with: arg-count and arg (ggg/args.schwa).
+
+;; What the host says the program was built of, as a string in memory
+;; that `who` gives: a binary of the machine's says the commit that it
+;; was built at (host/c/program.c), so that one that is older than its
+;; sources is seen to be; Node says "", since what it runs is built
+;; again as its sources change.
+(func (program-built [who (@? arena)]) -> (@ str)
+  (let ([n (host-built (str-bytes "") 0)]
+        [s ((@ str) (mem-alloc who (str-room n)))])
+    (set! (str-len s) n)
+    (drop (host-built (str-bytes s) n))
+    s))
