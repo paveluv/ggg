@@ -1,8 +1,10 @@
 // tests/numbers.mjs - the logarithms, powers and sines of ggg/math.schwa
 // held to JavaScript's Math, within two ulps (tests/elementary.schwa
 // holds them to values exact), and the numbers ggg/decimal.schwa writes
-// and reads held to JavaScript's own: toFixed and toPrecision, which
-// round exactly as it does, and Number, which reads exactly. Over many
+// held to the same worked out exactly here, a half to the even one, and
+// written shortest to String; the way they are worked out here is held
+// to toFixed and toPrecision, which round a half away from 0; and what
+// it reads held to Number, which reads exactly. Over many
 // numbers, of every size, and those at the edges; it says the worst
 // error it found of each. ./build test runs this, from the root, once
 // it has built out/numbers.wasm of tests/numbers.schwa.
@@ -167,87 +169,9 @@ const figuresOf = (x, n) => {
 const fixedOf = (x, d) =>
   (Math.abs(x) < 1e19 ? unsigned(x.toFixed(d)) : figuresOf(x, 15));
 
-const sizes = () => {
-  const x = anyOf(-80, 66);
-  return random() < 0.1 ? Math.round(x * 1000) / 1000 : x;
-};
-const halves = () => (Math.round(between(-1e6, 1e6)) + 0.5) /
-  2 ** Math.floor(between(0, 12));
-const numbers = [...specials, ...many(20000, sizes), ...many(5000, halves),
-                 9.95, 9.96, 0.125, -0.125, 1.005, 99.995, -0.0049, 0.5,
-                 999999.5, 1e19, 9999999999999998976, 1e-6, 9.9999e-7];
-let written = 0;
-for (const x of numbers) {
-  const d = Math.floor(between(0, 18));
-  const n = Math.floor(between(1, 18));
-  const fixed = string(m.fixed(x, d));
-  if (fixed !== fixedOf(x, d))
-    fail(`${x} to ${d} decimals is ${fixed}, not ${fixedOf(x, d)}`);
-  const figures = string(m.figures(x, n));
-  if (figures !== figuresOf(x, n))
-    fail(`${x} in ${n} figures is ${figures}, not ${figuresOf(x, n)}`);
-  written += 2;
-}
-
-// a clock: the seconds rounded first, then shared out
-const clockOf = (s, d) => {
-  if (!(Math.abs(s) < 1e19)) return fixedOf(s, d);
-  const [whole, part] = Math.abs(s).toFixed(d).split('.');
-  const w = BigInt(whole);
-  const two = (n) => String(n % 60n).padStart(2, '0');
-  const text = (w >= 3600n ? `${w / 3600n}:${two(w / 60n)}` : `${w / 60n}`) +
-    `:${two(w)}` + (part ? `.${part}` : '');
-  return unsigned((s < 0 ? '-' : '') + text);
-};
-for (const s of [...specials, ...many(5000, () => between(-1e5, 1e5)),
-                 ...many(1000, () => anyOf(-20, 70)), 59.95, 3599.5]) {
-  const d = Math.floor(between(0, 4));
-  const clock = string(m.clock(s, d));
-  if (clock !== clockOf(s, d))
-    fail(`${s} s with ${d} decimals is ${clock}, not ${clockOf(s, d)}`);
-  written++;
-}
-console.log(`${written} numbers written as JavaScript writes them`);
-
-// The shortest that reads back: as String writes it, but -0, and the
-// plus of an exponent; and read back by the module as it was.
-const shortestOf = (x) => {
-  if (x !== x) return 'nan';
-  if (!Number.isFinite(x)) return x < 0 ? '-inf' : 'inf';
-  return Object.is(x, -0) ? '-0' : String(x).replace('e+', 'e');
-};
-const ofBits = (lo, hi) => {
-  const b = new BigInt64Array(1);
-  b[0] = BigInt(Math.floor(between(lo, hi))) << 52n |
-    BigInt(Math.floor(random() * 2 ** 32)) << 20n |
-    BigInt(Math.floor(random() * 2 ** 20));
-  return new Float64Array(b.buffer)[0];
-};
-const shortests = [
-  ...specials, -0, ...numbers,
-  ...many(20000, () => anyOf(-1074, 1024)),
-  // where the quick way ends, e from -86 to -1, and either side
-  ...many(5000, () => ofBits(1023 - 34, 1023 + 54)),
-  ...many(3000, () => ofBits(0, 2047)),
-  ...many(2000, () => Math.round(between(-1e9, 1e9)) /
-                      10 ** Math.floor(between(0, 12))),
-  ...many(2099, (_, i) => 2 ** (i - 1075)),
-  ...many(633, (_, i) => Number(`1e${i - 324}`)),
-  ...many(500, (_, i) => Number(`9.${'9'.repeat(i % 17)}e${i - 250}`)),
-];
-let shortest = 0;
-for (const x of shortests) {
-  const s = string(m.shortest(x));
-  if (s !== shortestOf(x)) fail(`${x} shortest is ${s}, not ${shortestOf(x)}`);
-  else if (Number.isFinite(x) && !same(m.number(given(s)), x))
-    fail(`${s} reads back otherwise`);
-  shortest++;
-}
-console.log(`${shortest} numbers written shortest as String writes them`);
-
-// A half to the even one, held to the number worked out exactly; and
-// the same done a half away from 0, held to toFixed and toPrecision,
-// which holds the way it is worked out here.
+// The same worked out exactly, a half to the even one or away from 0:
+// away, it is what toFixed and toPrecision write, which holds the way
+// it is worked out here; even, what the module must write.
 const exactOf = (x) => {
   const bits = new BigInt64Array(new Float64Array([Math.abs(x)]).buffer)[0];
   const laid = Number(bits >> 52n);
@@ -299,26 +223,92 @@ const figuresExact = (x, n, even) => {
   }
   return (x < 0 && q !== 0n ? '-' : '') + text;
 };
-let even = 0;
-for (const x of [...numbers, ...many(5000, halves),
-                 ...many(3000, () => Math.round(between(-1e6, 1e6)) / 2 **
-                                     Math.floor(between(1, 40)))]) {
+const sizes = () => {
+  const x = anyOf(-80, 66);
+  return random() < 0.1 ? Math.round(x * 1000) / 1000 : x;
+};
+const halves = () => (Math.round(between(-1e6, 1e6)) + 0.5) /
+  2 ** Math.floor(between(0, 12));
+const numbers = [...specials, ...many(20000, sizes), ...many(5000, halves),
+                 ...many(3000, () => Math.round(between(-1e6, 1e6)) /
+                                     2 ** Math.floor(between(1, 40))),
+                 9.95, 9.96, 0.125, -0.125, 1.005, 99.995, -0.0049, 0.5,
+                 999999.5, 1e19, 9999999999999998976, 1e-6, 9.9999e-7];
+let written = 0;
+for (const x of numbers) {
   const d = Math.floor(between(0, 18));
   const n = Math.floor(between(1, 18));
   for (const [got, want, what] of [
-    [string(m['fixed-even'](x, d)), fixedExact(x, d, true),
-     `${d} decimals`],
-    [string(m['figures-even'](x, n)), figuresExact(x, n, true),
-     `${n} figures`],
-    [fixedOf(x, d), fixedExact(x, d, false), `${d} decimals away`],
-    [figuresOf(x, n), figuresExact(x, n, false), `${n} figures away`],
+    [string(m.fixed(x, d)), fixedExact(x, d, true), `${d} decimals`],
+    [string(m.figures(x, n)), figuresExact(x, n, true), `${n} figures`],
+    [fixedOf(x, d), fixedExact(x, d, false), `${d} decimals by toFixed`],
+    [figuresOf(x, n), figuresExact(x, n, false),
+     `${n} figures by toPrecision`],
   ]) {
-    if (got !== want) fail(`${x} to ${what}, a half even, is ${got}, ` +
-                           `not ${want}`);
+    if (got !== want) fail(`${x} to ${what} is ${got}, not ${want}`);
   }
-  even += 2;
+  written += 2;
 }
-console.log(`${even} numbers written a half to the even one`);
+
+// a clock: the seconds rounded first, then shared out
+const clockOf = (s, d) => {
+  if (!(Math.abs(s) < 1e19)) return fixedOf(s, d);
+  const [whole, part] = fixedExact(Math.abs(s), d, true).split('.');
+  const w = BigInt(whole);
+  const two = (n) => String(n % 60n).padStart(2, '0');
+  const text = (w >= 3600n ? `${w / 3600n}:${two(w / 60n)}` : `${w / 60n}`) +
+    `:${two(w)}` + (part ? `.${part}` : '');
+  return unsigned((s < 0 ? '-' : '') + text);
+};
+for (const s of [...specials, ...many(5000, () => between(-1e5, 1e5)),
+                 ...many(1000, () => anyOf(-20, 70)),
+                 ...many(1000, () => Math.round(between(-1e5, 1e5)) / 4),
+                 59.95, 3599.5, 62.5, 63.5]) {
+  const d = Math.floor(between(0, 4));
+  const clock = string(m.clock(s, d));
+  if (clock !== clockOf(s, d))
+    fail(`${s} s with ${d} decimals is ${clock}, not ${clockOf(s, d)}`);
+  written++;
+}
+console.log(`${written} numbers written as rounded exactly, a half to the ` +
+            'even one, which away from 0 is as JavaScript writes them');
+
+// The shortest that reads back: as String writes it, but -0, and the
+// plus of an exponent; and read back by the module as it was.
+const shortestOf = (x) => {
+  if (x !== x) return 'nan';
+  if (!Number.isFinite(x)) return x < 0 ? '-inf' : 'inf';
+  return Object.is(x, -0) ? '-0' : String(x).replace('e+', 'e');
+};
+const ofBits = (lo, hi) => {
+  const b = new BigInt64Array(1);
+  b[0] = BigInt(Math.floor(between(lo, hi))) << 52n |
+    BigInt(Math.floor(random() * 2 ** 32)) << 20n |
+    BigInt(Math.floor(random() * 2 ** 20));
+  return new Float64Array(b.buffer)[0];
+};
+const shortests = [
+  ...specials, -0, ...numbers,
+  ...many(20000, () => anyOf(-1074, 1024)),
+  // where the quick way ends, e from -86 to -1, and either side
+  ...many(5000, () => ofBits(1023 - 34, 1023 + 54)),
+  ...many(3000, () => ofBits(0, 2047)),
+  ...many(2000, () => Math.round(between(-1e9, 1e9)) /
+                      10 ** Math.floor(between(0, 12))),
+  ...many(2099, (_, i) => 2 ** (i - 1075)),
+  ...many(633, (_, i) => Number(`1e${i - 324}`)),
+  ...many(500, (_, i) => Number(`9.${'9'.repeat(i % 17)}e${i - 250}`)),
+];
+let shortest = 0;
+for (const x of shortests) {
+  const s = string(m.shortest(x));
+  if (s !== shortestOf(x)) fail(`${x} shortest is ${s}, not ${shortestOf(x)}`);
+  else if (Number.isFinite(x) && !same(m.number(given(s)), x))
+    fail(`${s} reads back otherwise`);
+  shortest++;
+}
+console.log(`${shortest} numbers written shortest as String writes them`);
+
 
 // ---------------------------------------------------------------- reading
 

@@ -7,8 +7,6 @@
 ;;;                                17, and all of its whole part, the
 ;;;                                zeros that end its decimals left out:
 ;;;                                0.00125, 3958, -16.5, 2.5e-9
-;;;   (text-fixed-even! t x decimals)   the same, a half to the even
-;;;   (text-figures-even! t x count)    digit: 0.125 to 0.12, 2.5 to 2
 ;;;   (text-shortest! t x)         the fewest digits that are read back
 ;;;                                as x: 0.1, 1e21, 5e-324
 ;;;   (text-clock! t seconds decimals)   a time as a clock shows it, with
@@ -16,8 +14,8 @@
 ;;;                                and from an hour 1:02:07
 ;;;   (fixed-string x decimals)    the same as a string that lasts the
 ;;;   (figures-string x count)     frame, for string-of: (string-of (str
-;;;   (clock-string s decimals)    (fixed-string db 1)) " dB"); and
-;;;   (shortest-string x)          fixed-even-string, figures-even-string
+;;;   (clock-string s decimals)    (fixed-string db 1)) " dB")
+;;;   (shortest-string x)
 ;;;
 ;;;   (read-number at end)         the number written at `at`, before
 ;;;                                `end`: -2.5, .5, 1e-3; returns it, an
@@ -29,14 +27,15 @@
 ;;;                                space, a tab, a line's end or `end`
 ;;;
 ;;; A number is rounded from its own value, to the nearest, and one that
-;;; is halfway goes away from 0: 0.125 to two decimals is 0.13, and
-;;; -0.125 is -0.13; with -even, to the even digit, 0.12 and -0.12. A
-;;; double is seldom what was written: 1.005 is a little less, and to
-;;; two decimals it is 1.00 either way. What rounds to 0 is written with
-;;; no sign. What is no number is nan, and what is endless inf or -inf.
-;;; From 10^19 up, and below a millionth with figures, a number is
-;;; written with an exponent, 1.5e21 or 2.5e-9: with figures so many
-;;; digits, and with decimals 15.
+;;; is halfway to the even digit, as C's printf and a read do: 0.125 to
+;;; two decimals is 0.12, 0.375 is 0.38, and 2.5 to none is 2. A double
+;;; is seldom what was written: 1.005 is a little less, and to two
+;;; decimals it is 1.00; only what is exactly a half, as 2.5 and 0.125
+;;; are, is a half. What rounds to 0 is written with no sign. What is
+;;; no number is nan, and what is endless inf or -inf. From 10^19 up,
+;;; and below a millionth with figures, a number is written with an
+;;; exponent, 1.5e21 or 2.5e-9: with figures so many digits, and with
+;;; decimals 15.
 ;;;
 ;;; The shortest is of those that read back as x the one of fewest
 ;;; digits, and of those the nearest x, a half to the even one, as
@@ -53,8 +52,7 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg text)
           (only (ggg math) mul-high-u64))
   (export text-fixed! text-figures! text-clock! text-shortest!
-          text-fixed-even! text-figures-even! fixed-string figures-string
-          clock-string shortest-string fixed-even-string figures-even-string
+          fixed-string figures-string clock-string shortest-string
           read-number read-int skip-blanks word-end digit? hex-digit))
 
 ;; The most bytes that a number is written in here, and the room that
@@ -172,19 +170,18 @@
 
 ;;; --------------------------------------------------------------- rounding
 
-;; Rounds the c digits at d to their first k, a half up, or with `even`
-;; to the even one: the digit at k says which way, and a 5 that is the
-;; last is a half, as the digits are all of a number's. Returns how many
-;; digits there are then, the zeros after the last left out, and 1
-;; where the first moved one place further, as 9.96 to two digits is
-;; 10: or else 0.
-(func (round-digits [d (@ u8)] [c i32] [k i32] [even i32]) -> (i32 i32)
+;; Rounds the c digits at d to their first k, a half to the even one:
+;; the digit at k says which way, and a 5 that is the last is a half,
+;; as the digits are all of a number's. Returns how many digits there
+;; are then, the zeros after the last left out, and 1 where the first
+;; moved one place further, as 9.96 to two digits is 10: or else 0.
+(func (round-digits [d (@ u8)] [c i32] [k i32]) -> (i32 i32)
   (cond
     [(>= k c) (values c 0)]
-    ;; a digit before the first is 0, and so is all that is kept
+    ;; a digit before the first is 0, and so is all that is kept; and a
+    ;; half after an even digit or none
     [(or (< k 0) (< (^ (+ d k)) 53)
-         ;; a half, after an even digit or none
-         (and even (= k (- c 1)) (= (^ (+ d k)) 53)
+         (and (= k (- c 1)) (= (^ (+ d k)) 53)
               (or (= k 0) (= (bit-and (^ (+ d (- k 1))) 1) 0))))
      (values (max k 0) 0)]
     [else
@@ -257,19 +254,17 @@
 ;; Writes x, which is no word: with `figures` 0, with n decimals; else
 ;; with n digits that count, and all of its whole part, without the
 ;; zeros that end its decimals. Below 10^19 as it is, and with figures
-;; from a millionth up, once rounded, a half as round-digits says with
-;; `even`. Else as a number from 1 up to 10 and its exponent: of n
-;; digits that count with figures, and with decimals of 15, as many as
-;; are read back as they were written.
-(func (number-at [x f64] [n i32] [figures i32] [even i32] [at (@ u8)])
-      -> i32
+;; from a millionth up, once rounded. Else as a number from 1 up to 10
+;; and its exponent: of n digits that count with figures, and with
+;; decimals of 15, as many as are read back as they were written.
+(func (number-at [x f64] [n i32] [figures i32] [at (@ u8)]) -> i32
   (let ([mark (frame-mark)]
         [(d c point) (digits-of (abs x))]
         [far (> point 19)]
         [k (cond [far (if figures n 15)]
                  [figures (max n point)]
                  [else (+ point n)])]
-        [(c up) (round-digits d c k even)]
+        [(c up) (round-digits d c k)]
         [point (+ point up)]
         [minus (sign-at x c at)]
         [p (+ at minus)]
@@ -293,13 +288,13 @@
     (set! (^ (+ at w 1)) 45)
     (+ w 1 down (digits-at (i64 (abs power)) (+ at w 1 down)))))
 
-(func (fixed-at [x f64] [decimals i32] [even i32] [at (@ u8)]) -> i32
+(func (fixed-at [x f64] [decimals i32] [at (@ u8)]) -> i32
   (let ([words (word-at x at)])
-    (if words words (number-at x (max 0 (min decimals 17)) 0 even at))))
+    (if words words (number-at x (max 0 (min decimals 17)) 0 at))))
 
-(func (figures-at [x f64] [count i32] [even i32] [at (@ u8)]) -> i32
+(func (figures-at [x f64] [count i32] [at (@ u8)]) -> i32
   (let ([words (word-at x at)])
-    (if words words (number-at x (max 1 (min count 17)) 1 even at))))
+    (if words words (number-at x (max 1 (min count 17)) 1 at))))
 
 ;; Writes ":" and two digits, of n's seconds past its minute, or of its
 ;; minutes past its hour, at n's place k: returns the place after them.
@@ -318,10 +313,10 @@
 (func (clock-at [seconds f64] [decimals i32] [at (@ u8)]) -> i32
   (let ([d (max 0 (min decimals 17))])
     (unless (< (abs seconds) 1e19)
-      (return (fixed-at seconds d 0 at)))
+      (return (fixed-at seconds d at)))
     (let ([mark (frame-mark)]
           [(digits c point) (digits-of (abs seconds))]
-          [(c up) (round-digits digits c (+ point d) 0)]
+          [(c up) (round-digits digits c (+ point d))]
           [point (+ point up)]
           [whole i64 0]
           [minus (sign-at seconds c at)])
@@ -548,19 +543,11 @@
 
 (func (text-fixed! [t (@ (vec u8))] [x f64] [decimals i32])
   (vec-reserve! t decimal-most)
-  (vec-added! t (fixed-at x decimals 0 (vec-end t))))
+  (vec-added! t (fixed-at x decimals (vec-end t))))
 
 (func (text-figures! [t (@ (vec u8))] [x f64] [count i32])
   (vec-reserve! t decimal-most)
-  (vec-added! t (figures-at x count 0 (vec-end t))))
-
-(func (text-fixed-even! [t (@ (vec u8))] [x f64] [decimals i32])
-  (vec-reserve! t decimal-most)
-  (vec-added! t (fixed-at x decimals 1 (vec-end t))))
-
-(func (text-figures-even! [t (@ (vec u8))] [x f64] [count i32])
-  (vec-reserve! t decimal-most)
-  (vec-added! t (figures-at x count 1 (vec-end t))))
+  (vec-added! t (figures-at x count (vec-end t))))
 
 (func (text-shortest! [t (@ (vec u8))] [x f64])
   (vec-reserve! t decimal-most)
@@ -583,19 +570,11 @@
 
 (func (fixed-string [x f64] [decimals i32]) -> (@ str)
   (let ([s (frame-room)])
-    (frame-string s (fixed-at x decimals 0 (str-bytes s)))))
+    (frame-string s (fixed-at x decimals (str-bytes s)))))
 
 (func (figures-string [x f64] [count i32]) -> (@ str)
   (let ([s (frame-room)])
-    (frame-string s (figures-at x count 0 (str-bytes s)))))
-
-(func (fixed-even-string [x f64] [decimals i32]) -> (@ str)
-  (let ([s (frame-room)])
-    (frame-string s (fixed-at x decimals 1 (str-bytes s)))))
-
-(func (figures-even-string [x f64] [count i32]) -> (@ str)
-  (let ([s (frame-room)])
-    (frame-string s (figures-at x count 1 (str-bytes s)))))
+    (frame-string s (figures-at x count (str-bytes s)))))
 
 (func (shortest-string [x f64]) -> (@ str)
   (let ([s (frame-room)])

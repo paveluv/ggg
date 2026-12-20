@@ -2,8 +2,9 @@
 ;;; (ggg/decimal.schwa), and the logarithms, powers and sines of
 ;;; ggg/math.schwa: each held here to what it must give, to the byte and
 ;;; to the bit. tests/numbers.mjs holds the same functions, which this
-;;; module shows the host, to JavaScript's own over many numbers: Math,
-;;; toFixed, toPrecision and Number. ./build test runs both.
+;;; module shows the host, over many numbers: to JavaScript's Math, the
+;;; writers to the number rounded exactly, String and Number. ./build
+;;; test runs both.
 
 (module (tests numbers)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg decimal)
@@ -33,16 +34,6 @@
     (text-figures! t x count)
     (holds? t s)))
 
-(func (fixed-even? [x f64] [decimals i32] [s (@ str)]) -> i32
-  (let ([t (blank)])
-    (text-fixed-even! t x decimals)
-    (holds? t s)))
-
-(func (figures-even? [x f64] [count i32] [s (@ str)]) -> i32
-  (let ([t (blank)])
-    (text-figures-even! t x count)
-    (holds? t s)))
-
 (func (shortest? [x f64] [s (@ str)]) -> i32
   (let ([t (blank)])
     (text-shortest! t x)
@@ -67,14 +58,24 @@
   (check (fixed? 0.999 2 "1.00"))
   (check (fixed? 99.999 0 "100"))
   (check (fixed? -9.96 1 "-10.0"))
-  ;; a half goes away from 0, and a double is what it is: 9.95 is a
-  ;; little less, and 1.005 too
-  (check (fixed? 0.125 2 "0.13"))
-  (check (fixed? -0.125 2 "-0.13"))
-  (check (fixed? 2.5 0 "3"))
-  (check (fixed? -2.5 0 "-3"))
+  ;; a half goes to the even digit, and only what is exactly a half
+  (check (fixed? 0.125 2 "0.12"))
+  (check (fixed? 0.375 2 "0.38"))
+  (check (fixed? -0.125 2 "-0.12"))
+  (check (fixed? 2.5 0 "2"))
+  (check (fixed? 3.5 0 "4"))
+  (check (fixed? -2.5 0 "-2"))
+  (check (fixed? 0.5 0 "0"))
+  (check (fixed? -0.5 0 "0"))
+  (check (fixed? 1.5 0 "2"))
+  (check (fixed? 9.5 0 "10"))
+  (check (fixed? 1.0625 3 "1.062"))
+  ;; a double is what it is: 9.95 is a little less, and 1.005 and 2.675
+  ;; too, and -0.005 a little more
   (check (fixed? 9.95 1 "9.9"))
   (check (fixed? 1.005 2 "1.00"))
+  (check (fixed? 2.675 2 "2.67"))
+  (check (fixed? 0.0625000001 3 "0.063"))
   (check (fixed? -0.005 2 "-0.01"))
   ;; what rounds to 0 has no sign
   (check (fixed? -0.001 2 "0.00"))
@@ -83,7 +84,7 @@
   ;; the decimals are 0 to 17, and those of a double are exact
   (check (fixed? 123.456 17 "123.45600000000000307"))
   (check (fixed? 0.1 20 "0.10000000000000001"))
-  (check (fixed? 2.5 -3 "3"))
+  (check (fixed? 2.5 -3 "2"))
   (check (fixed? 5e-324 17 "0.00000000000000000"))
   ;; up to 10^19 as it is, past that with an exponent
   (check (fixed? 1e18 2 "1000000000000000000.00"))
@@ -109,6 +110,11 @@
   (check (figures? 9.996 3 "10"))
   (check (figures? 0.0999 2 "0.1"))
   (check (figures? 99.5 2 "100"))
+  (check (figures? 98.5 2 "98"))
+  (check (figures? 0.125 2 "0.12"))
+  (check (figures? 2.5 1 "2"))
+  (check (figures? 1.0625 4 "1.062"))
+  (check (figures? 9.5367431640625e-7 13 "9.536743164062e-7"))
   (check (figures? 0.00125 2 "0.0013"))
   (check (figures? 0.000123456 3 "0.000123"))
   (check (figures? 0.1 17 "0.10000000000000001"))
@@ -127,32 +133,6 @@
   (check (figures? 1.7976931348623157e308 17 "1.7976931348623157e308"))
   (check (figures? nan 3 "nan"))
   (check (figures? (- endless) 3 "-inf")))
-
-;; A half to the even one: only what is exactly a half is otherwise.
-(test even
-  (check (fixed-even? 0.125 2 "0.12"))
-  (check (fixed-even? 0.375 2 "0.38"))
-  (check (fixed-even? -0.125 2 "-0.12"))
-  (check (fixed-even? 2.5 0 "2"))
-  (check (fixed-even? 3.5 0 "4"))
-  (check (fixed-even? -2.5 0 "-2"))
-  (check (fixed-even? 0.5 0 "0"))
-  (check (fixed-even? -0.5 0 "0"))
-  (check (fixed-even? 1.5 0 "2"))
-  (check (fixed-even? 9.5 0 "10"))
-  ;; a little more or less than a half is no half
-  (check (fixed-even? 1.005 2 "1.00"))
-  (check (fixed-even? 0.0625000001 3 "0.063"))
-  (check (fixed-even? 2.675 2 "2.67"))
-  (check (fixed-even? 1.0625 3 "1.062"))
-  (check (fixed-even? 1e300 2 "1e300"))
-  (check (fixed-even? nan 2 "nan"))
-  (check (figures-even? 0.125 2 "0.12"))
-  (check (figures-even? 2.5 1 "2"))
-  (check (figures-even? 99.5 2 "100"))
-  (check (figures-even? 98.5 2 "98"))
-  (check (figures-even? 9.5367431640625e-7 13 "9.536743164062e-7"))
-  (check (figures-even? 1.0625 4 "1.062")))
 
 ;; The fewest digits that are read back as the number: as JavaScript
 ;; writes it, but -0, and an exponent's plus.
@@ -191,6 +171,8 @@
   (check (clock? 0.04 1 "0:00.0"))
   (check (clock? 3725.0 0 "1:02:05"))
   (check (clock? 3599.5 0 "1:00:00"))
+  (check (clock? 62.5 0 "1:02"))
+  (check (clock? 63.5 0 "1:04"))
   (check (clock? 36000.25 2 "10:00:00.25"))
   (check (clock? -5.0 0 "-0:05"))
   (check (clock? -0.04 1 "0:00.0"))
@@ -200,13 +182,11 @@
 (test strings-of-the-frame
   (frame-reset!)
   (let ([s (fixed-string 2.25 1)])
-    (check (str=? s "2.3"))
+    (check (str=? s "2.2"))
     (check (= (frame-mark) (+ (str-bytes s) 3))))
-  (check (str=? (figures-string 1234.5 2) "1235"))
+  (check (str=? (figures-string 1234.5 2) "1234"))
   (check (str=? (clock-string 61.0 0) "1:01"))
   (check (str=? (shortest-string 0.1) "0.1"))
-  (check (str=? (fixed-even-string 0.125 2) "0.12"))
-  (check (str=? (figures-even-string 2.5 1) "2"))
   (check (str=? (string-of "gain " (str (fixed-string -3.04 1)) " dB")
                 "gain -3.0 dB")))
 
@@ -358,21 +338,11 @@
 (expose "fixed" fixed-of)
 (expose "figures" figures-of)
 
-;; The same, a half to the even one; and the shortest that reads back.
-(func (fixed-even-of [x f64] [decimals i32]) -> (@ str)
-  (frame-reset!)
-  (fixed-even-string x decimals))
-
-(func (figures-even-of [x f64] [count i32]) -> (@ str)
-  (frame-reset!)
-  (figures-even-string x count))
-
+;; The shortest that reads back.
 (func (shortest-of [x f64]) -> (@ str)
   (frame-reset!)
   (shortest-string x))
 
-(expose "fixed-even" fixed-even-of)
-(expose "figures-even" figures-even-of)
 (expose "shortest" shortest-of)
 
 ;; Reads the number in a string: what it is.
