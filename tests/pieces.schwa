@@ -131,6 +131,8 @@ wide
 (two 3)
 (func (stop) -> never (unreachable))
 (nowhere 1)
+;; what is read as schwa reads it: a dot is a name, and makes no pair
+(two . 3)
 (func (bad) -> i32 1.5)
 (func (bad [x i32]) -> i32 (+ x "a string" 2.5 #\a))
 (sum home 1.0)

@@ -39,8 +39,28 @@
 ;; same words as the compiler in schwa says (tests/mistakes.schwa).
 (print-extended-identifiers #t)
 
+;; Even so, Chez writes a few names other than as they were read: a dot
+;; alone, one with | ` , { } or \ in it, or one that is a number of
+;; Scheme's, 1/2 or +i; the dot as \x2E;. In a mistake, such a name is
+;; written as its text, as a name-text.
+(define-record-type name-text (fields text))
+
+(record-writer (record-type-descriptor name-text)
+  (lambda (x port write) (display (name-text-text x) port)))
+
+;; x, with each name in it that Chez would write other than as it was
+;; read put as its text.
+(define (as-read x)
+  (cond
+    [(pair? x) (cons (as-read (car x)) (as-read (cdr x)))]
+    [(and (symbol? x)
+          (not (gensym? x))
+          (not (string=? (format "~s" x) (symbol->string x))))
+     (make-name-text (symbol->string x))]
+    [else x]))
+
 (define (short-form x)
-  (let ([s (format "~s" (as-held (form->datum x)))])
+  (let ([s (format "~s" (as-read (as-held (form->datum x))))])
     (if (> (string-length s) 160)
         (string-append (substring s 0 157) "...")
         s)))
@@ -123,7 +143,8 @@
         [around (if (and (pair? *cur-forms*) (pair? (cdr *cur-forms*)))
                     (format "~%  in ~a" (short-form (cadr *cur-forms*)))
                     "")])
-    (errorf 'schwa "~a~a~a~a" where (apply format fmt args) in around)))
+    (errorf 'schwa "~a~a~a~a" where (apply format fmt (map as-read args)) in
+            around)))
 
 (define (schwa-error? c)
   (and (who-condition? c) (eq? (condition-who c) 'schwa)))
@@ -807,7 +828,7 @@
       (hashtable-ref *prelude* name #f)))
 
 (define (lib-label lib)
-  (if lib (format "~s" (lib-name lib)) "schwa"))
+  (if lib (format "~s" (as-read (lib-name lib))) "schwa"))
 
 ;;; ---------------------------------------------------------------- definitions
 
@@ -3767,7 +3788,7 @@
         `(,@head (result ,@(result-types carried)) ,@extra
                  ,@(tail-forms body carried
                                (format "the end of the block ~s"
-                                       (id-name key))))
+                                       (as-read (id-name key)))))
         carried)]
       [(and carried (valued? t))
        (schwa-error "the block ~s ends with ~a, and a jump to it carries \
@@ -8085,7 +8106,7 @@
             [else (expand-fn! d)
                   (for-each reach! (fn-refs d))]))))
     (when (null? *exports*)
-      (schwa-error "nothing is exported to the host: the module is empty"))
+      (schwa-error "nothing is exposed to the host: the module is empty"))
     (for-each (lambda (e) (reach! (cdr e))) *exports*)
     (when *start* (reach! *start*))
     ;; a function in the table is in the module, whoever took its

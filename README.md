@@ -35,12 +35,12 @@ This repository holds two projects, with two names.
   works out constants itself.
 
 Schwa doesn't depend on ggg: you can write any WebAssembly module in
-it, with or without ggg's libraries, and it may move to a repository of
-its own. Today schwac, as a schwa program, is written with a few of
-ggg's lowest libraries (`heap`, `base`, `vec`, `text` and some others),
-and runs on one of ggg's hosts: `tools/run.mjs` under Node, or
-`host/c/program.c` in `out/schwac-native`. A separate repository would
-need those too.
+it, with or without ggg's libraries, and one day it may move to a
+repository of its own. Today schwac, as a schwa program, is written
+with a few of ggg's lowest libraries (`heap`, `base`, `vec`, `text`
+and some others), and runs on one of ggg's hosts: `tools/run.mjs`
+under Node, or `host/c/program.c` in `out/schwac-native`. A separate
+repository would need those too.
 
 ## Running
 
@@ -1986,22 +1986,29 @@ text (`./build wat fireflies`).
 
 What the two say of a mistake is held to one text,
 `tests/mistakes.txt`: the same words, and the line that the mistake is
-on, for each program of `tests/mistakes.schwa`. schwac goes on after a
-mistake: it leaves out the definition that has it (of a function with
-a mistake in its body, the body), and builds the next. It says up to
-20 mistakes, in the order of the definitions, a library's before those
-of the files that import it, and none that only follows from one it
-said. It then writes no module, and its status is 1. The Chez
+on, for each program of `tests/mistakes.schwa`. A mistake in a file's
+header is held the same way: `tests/headers.mjs` builds each file of
+`tests/fixtures/headers.schwa` with both, and what they say is held
+to `tests/fixtures/headers.txt`. schwac goes on after a mistake:
+it leaves out the definition that has it (of a function with a
+mistake in its body, the body), and builds the next. It says up to
+20 mistakes, in the order of the definitions, a library's before
+those of the files that import it, and none that only follows from
+one it said. It then writes no module, and its status is 1. The Chez
 compiler, and a session, stop at the first. schwac alone also checks
-the functions that a module did not take, once the module's bytes are
-made: a mistake in a function that nothing calls is said too.
+the functions that a module did not take, once the module's bytes
+are made: a mistake in a function that nothing calls is said too.
 
 Each part is held to the Chez one it replaces (`tests/programs.sh`):
 
 - The reader reads every file of schwa in the tree, its own among
-  them, into what Chez's reader makes of the same file. It reads over
-  four thousand floats too, the ones that rounding gets wrong among
-  them, each to the bit.
+  them, into what the Chez compiler's reader makes of the same file.
+  It reads over four thousand floats too, the ones that rounding gets
+  wrong among them, each to the bit. The Chez compiler's reader
+  (`meta/reader.ss`) is schwac's reader written again in Scheme. It
+  isn't Chez's own reader, which reads Scheme, where a dot makes a
+  pair and `#;` starts a comment. So the two say a mistake in reading
+  in the same words, on the same line.
 - The decoder reads every module that the tests build, the one with
   every instruction among them, and the encoder writes each back as the
   bytes it was. So the encoder writes what Chez's assembler writes.
@@ -2852,6 +2859,8 @@ that changes, so that schwa can keep up.
 - What schwa leaves out of WebAssembly is in `WEBASSEMBLY.md` (see
   "Where a module runs"). What writing schwa has been found to want,
   and the language doesn't have yet, is in `WISHLIST.md`.
-- Schwa's numbers, strings and comments are written as Scheme's: its
-  first reader was Chez's, and the reader in schwa reads what that one
-  does.
+- Schwa's numbers, strings and comments are written as Scheme's,
+  because its first reader was Chez's. Both compilers now read only
+  that part of Scheme that schwa uses (see `schwa/reader.schwa`):
+  there are no `#|` or `#;` comments, no fractions such as `1/2`, and
+  no dotted pairs.

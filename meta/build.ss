@@ -30,8 +30,8 @@
     (let ([lib (load-library! (path->library-name top))])
       (unless (lib-module? lib)
         (schwa-error "~a is a library: a build begins from a module's \
-                      top file, (module ...)"
-                     top)))
+                      top file, (module ~s ...)"
+                     top (lib-name lib))))
     (unless (file-directory? "out") (mkdir "out"))
     (when (file-exists? wat) (delete-file wat))
     (call-with-output-file wat print-module)

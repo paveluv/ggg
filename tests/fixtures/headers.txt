@@ -1,0 +1,57 @@
+> a file with nothing in it
+top.schwa:1: the file is empty
+> nor what has comments alone
+top.schwa:1: the file is empty
+> a file that begins with a definition
+top.schwa:1: the file doesn't begin (library name ...), nor (module name ...)
+> a header with no name
+top.schwa:1: the file doesn't begin (library name ...), nor (module name ...)
+> a header that is neither
+top.schwa:1: the file doesn't begin (library name ...), nor (module name ...)
+> a header that names another file
+top.schwa:1: the file's header names (out other), which is not where the file is
+> on the header's own line
+top.schwa:2: the file's header names (out other), which is not where the file is
+> a name that is no list
+top.schwa:1: the file's header names other, which is not where the file is
+> a library imported, whose file names another
+lib.schwa:1: the file's header names (out other), which is not where the file is
+> and one whose file has nothing in it
+lib.schwa:1: the file is empty
+> a layer that is no whole number
+lib.schwa:1: a layer is a whole number from 0 up, said once
+> nor one below 0
+lib.schwa:1: a layer is a whole number from 0 up, said once
+> a layer said twice
+lib.schwa:1: a layer is a whole number from 0 up, said once
+> and in two clauses
+lib.schwa:1: a layer is a whole number from 0 up, said once
+> a library with no layer
+lib.schwa:1: a library says its layer, (layer n): what has none is a module's
+top file, (module LIB ...)
+> a clause that is no part of a header
+lib.schwa:1: (strict) is no part of a library's header
+> a dot, which is a name as any other is, and makes no pair
+top.schwa:1: . is no part of a module's header
+> the clauses in their order: the first mistake is said
+lib.schwa:1: a layer is a whole number from 0 up, said once
+> and so the other way round
+lib.schwa:1: (strict) is no part of a library's header
+> an export of a name that is not defined
+lib.schwa:1: LIB exports g, which it neither defines nor imports
+> a module with a layer
+top.schwa:1: a module's top file has no layer: it is above them all
+> even one that is no number
+top.schwa:1: a module's top file has no layer: it is above them all
+> and before an export
+top.schwa:1: a module's top file has no layer: it is above them all
+> a module that exports
+top.schwa:1: a module's top file exports nothing: no library imports it, and
+what the host is given, expose gives
+> a module that is its header alone
+nothing is exposed to the host: the module is empty
+> a top file that is a library
+top.schwa is a library: a build begins from a module's top file, (module NAME
+...)
+> and a header that is right
+taken

@@ -154,7 +154,8 @@
                               (fn-refs f))])
                (when bad
                  (hashtable-set! *unusable* f
-                                 (format "it calls ~s" (fn-name bad)))
+                                 (format "it calls ~s"
+                                         (as-read (fn-name bad))))
                  (set! more #t)))))
          fns)
         (when more (again))))
@@ -464,7 +465,7 @@
        (for-each (lambda (spec) (import! session spec)) (cdr form))
        (piece-libraries!)
        (answer! "say\timported "
-                (one-line (format "~{~s~^ ~}" (cdr form))))]
+                (one-line (format "~{~s~^ ~}" (as-read (cdr form)))))]
       [(and (defines? form) (same-var? form))
        (run-statement! `(set! ,(cadr form) ,(cadddr form)))]
       [(defines? form) (define-statement! form)]
@@ -487,19 +488,15 @@
       (let ([line (read-line in)])
         (when line
           (let* ([n (or (string->number line) 0)]
-                 [text (if (> n 0)
-                           (utf8->string (get-bytevector-n in n))
-                           "")]
-                 [port (open-string-input-port text)])
-            ;; each form of the text is a statement of its own; after a
-            ;; mistake, the rest of the text is left
+                 [text (if (> n 0) (get-bytevector-n in n) (bytevector))])
+            ;; each form of the text is a statement of its own, read
+            ;; before any is built, as schwa/session.schwa reads them; a
+            ;; mistake is said with no place, and the rest of the text is
+            ;; left
             (guard (c [#t (set! *answers* '())
                           (answer! "error\t" (one-line (condition-text c)))])
-              (let each ()
-                (let ([form (read port)])
-                  (unless (eof-object? form)
-                    (statement! form)
-                    (each)))))
+              (for-each (lambda (form) (statement! (form-datum form)))
+                        (read-source text #f)))
             (send-answers!)
             (loop)))))))
 
@@ -509,8 +506,11 @@
               (display "done\n")
               (flush-output-port)
               (exit 1)])
-  (let ([imports (map (lambda (s) (read (open-string-input-port s)))
-                      (command-line-arguments))])
+  (let ([imports (map form-datum
+                      (apply append
+                             (map (lambda (s)
+                                    (read-source (string->utf8 s) #f))
+                                  (command-line-arguments))))])
     (set! session
           (load-library-forms! '(repl) "the session"
                                `((module (repl) (import ,@imports)))))

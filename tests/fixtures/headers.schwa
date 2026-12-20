@@ -1,0 +1,117 @@
+;;; tests/fixtures/headers.schwa — files whose headers are mistaken, and
+;;; what both compilers say of them (tests/headers.mjs): headers.txt is
+;;; what must be said, in the same words by both, with the line that
+;;; the mistake is on. Each part begins ";;; " and its name, and is the
+;;; top file of a build, out/headers/hN/top.schwa, whose library is
+;;; written NAME. After a line ";; lib.schwa:", the rest of the part is
+;;; out/headers/hN/lib.schwa, a library written LIB, which the top file
+;;; may import. What the compilers say is written with the same names,
+;;; and each file by its own name alone.
+
+;;; a file with nothing in it
+;;; nor what has comments alone
+;; a comment
+;;; a file that begins with a definition
+(func (f) -> i32 1)
+;;; a header with no name
+(module)
+;;; a header that is neither
+(modul NAME)
+;;; a header that names another file
+(module (out other))
+(func (f) -> i32 1)
+(expose "f" f)
+;;; on the header's own line
+;; after a comment
+(library (out other) (layer 1))
+;;; a name that is no list
+(module other)
+;;; a library imported, whose file names another
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library (out other) (layer 1))
+;;; and one whose file has nothing in it
+(module NAME
+  (import LIB))
+;; lib.schwa:
+;;; a layer that is no whole number
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (layer x))
+;;; nor one below 0
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (layer -1))
+;;; a layer said twice
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (layer 1 2))
+;;; and in two clauses
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (layer 1) (layer 2))
+;;; a library with no layer
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (export f))
+(func (f) -> i32 1)
+;;; a clause that is no part of a header
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB
+  (strict)
+  (layer 1))
+;;; a dot, which is a name as any other is, and makes no pair
+(module NAME . 3)
+;;; the clauses in their order: the first mistake is said
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (layer x) (strict))
+;;; and so the other way round
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (strict) (layer x))
+;;; an export of a name that is not defined
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB
+  (layer 1)
+  (export g))
+(func (f) -> i32 1)
+;;; a module with a layer
+(module NAME (layer 1))
+(func (f) -> i32 1)
+(expose "f" f)
+;;; even one that is no number
+(module NAME (layer x))
+;;; and before an export
+(module NAME (export f) (layer 1))
+;;; a module that exports
+(module NAME (export f))
+(func (f) -> i32 1)
+(expose "f" f)
+;;; a module that is its header alone
+(module NAME)
+;;; a top file that is a library
+(library NAME (layer 1))
+(func (f) -> i32 1)
+;;; and a header that is right
+(module NAME
+  (import LIB))
+(func (f) -> i32 (g))
+(expose "f" f)
+;; lib.schwa:
+(library LIB
+  (layer 1)
+  (export g))
+(func (g) -> i32 1)
