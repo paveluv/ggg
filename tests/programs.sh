@@ -7,6 +7,21 @@
 # - tests/folders.schwa lists a folder of the tests', which must be its
 #   names in order, a folder's with a slash, and the files' sizes; so
 #   must the host with a window and no browser, and the host in C;
+# - tests/streams.schwa reads its standard input as it comes, through a
+#   pipe, from a file and from nothing, 3 MB of it to a reader that is
+#   slow; writes to its standard output and error with nothing added,
+#   in the order it logs; writes a file a frame at a time, adds to it
+#   and reads it back; says why each of some calls failed, its kind and
+#   the system's number; and is told that the reader of its pipe is
+#   gone; tests/rows.schwa makes a picture with four threads and alone,
+#   which must be the same; tests/traps.schwa traps four ways, and must
+#   say in which functions; tests/built.schwa says the commit it was
+#   built at, and numbers by vectors and by products and sums that
+#   stay apart; each by Node and with no engine, the same, and with no
+#   engine built each way that ./build program can: for this machine's
+#   processor, static, with its bounds checked under a limit of 800 MB
+#   of addresses, without its names, with every function's frame;
+#   and relaxed SIMD, which wasm2c makes no C of, is said so;
 # - tests/echo.schwa opens a stream over a connection to servers of
 #   tests/net.mjs's, on this machine, and sends and reads 3 MB both ways,
 #   by a name and by addresses of both kinds; and says why a connection
@@ -147,13 +162,249 @@ if [ "$said" != "$folders" ]; then
 fi
 echo "a program lists a folder: its names in order, a folder's, sizes"
 
+# Whether a program can be made a binary with no engine in it here.
+wasm2c_here() {
+  [ -e host/c/unpacked/wabt/bin/wasm2c ] || command -v wasm2c > /dev/null
+}
+
+# A program's open files (tests/streams.schwa), run by the command that
+# the arguments say: what it must say, and write, each way.
+streams() {
+  mkdir -p out/streams
+  rm -f out/streams/locked
+  echo secret > out/streams/locked
+  chmod 000 out/streams/locked
+  printf 'one\ntwo' > out/streams/want
+  printf 'one\ntwo' | "$@" cat > out/streams/got 2> out/streams/err
+  if ! cmp -s out/streams/got out/streams/want ||
+     [ "$(cat out/streams/err)" != "read 7 bytes" ]; then
+    echo "FAIL $*: its input to its output: $(cat out/streams/got) \
+($(cat out/streams/err))"
+    exit 1
+  fi
+  said="$("$@" cat < /dev/null 2>&1)"
+  if [ "$said" != "read 0 bytes" ]; then
+    echo "FAIL $*: an input of nothing: $said"
+    exit 1
+  fi
+  head -c 3000000 /dev/urandom > out/streams/big
+  cat out/streams/big | "$@" cat 2> /dev/null > out/streams/got
+  "$@" cat < out/streams/big 2> /dev/null | (sleep 0.3; cat) \
+    > out/streams/slow
+  if ! cmp -s out/streams/got out/streams/big ||
+     ! cmp -s out/streams/slow out/streams/big; then
+    echo "FAIL $*: 3 MB through a pipe, and to a reader that is slow"
+    exit 1
+  fi
+  said="$(printf 'a\nb\nc\n' | "$@" all)"
+  if [ "$said" != "6 bytes, 3 lines" ]; then
+    echo "FAIL $*: its input whole: $said"
+    exit 1
+  fi
+  frames="frame 0
+frame 1
+frame 2
+frame 3
+frame 4
+frame 5
+frame 6
+frame 7
+frame 8
+frame 9"
+  said="$("$@" frames out/streams/frames.txt)"
+  if [ "$said" != "$frames
+12 pieces" ] || [ "$(cat out/streams/frames.txt)" != "$frames" ]; then
+    echo "FAIL $*: a file a frame at a time: $said"
+    exit 1
+  fi
+  printf 'one\ntwo, and the rest of two\nthree\nfour' > out/streams/want
+  "$@" log > out/streams/got
+  if ! cmp -s out/streams/got out/streams/want; then
+    echo "FAIL $*: what it logs and writes, out of order: \
+$(cat out/streams/got)"
+    exit 1
+  fi
+  why="fresh: 0 0 nothing failed
+open a file that is not there: 2 2 no such file or folder
+the size of a file that is not there: 2 2 no such file or folder
+open a folder to write it: 4 21 it is a folder
+open a path through a file: 5 20 a part of the path is no folder
+open a file that nobody may read: 3 13 no permission
+read a file that is not open: 9 9 no such open file, or not one to use so
+read a file opened to write: 9 9 no such open file, or not one to use so
+read a folder: 4 21 it is a folder
+read a folder whole: 4 21 it is a folder
+write a file in a folder that is not there: 2 2 no such file or folder
+still so after a call that succeeds: 2"
+  said="$("$@" why)"
+  # whoever may read anything reads the file that nobody may
+  if [ "$(id -u)" = 0 ]; then
+    why="$(echo "$why" | grep -v 'nobody may')"
+    said="$(echo "$said" | grep -v 'nobody may')"
+  fi
+  if [ "$said" != "$why" ]; then
+    echo "FAIL $*: why calls failed:"
+    echo "$said"
+    exit 1
+  fi
+  "$@" yes 2> out/streams/err | head -c 10 > /dev/null
+  if [ "$(cat out/streams/err)" != "stopped: the pipe's reader is gone" ]
+  then
+    echo "FAIL $*: a pipe whose reader is gone: $(cat out/streams/err)"
+    exit 1
+  fi
+}
+
+# What a program says where it traps (tests/traps.schwa), run by the
+# command that the first argument says: the functions that it is to
+# name, the innermost first, of each of three traps; and calls 5,000
+# deep, which are not too deep.
+traps() {
+  runner="$1"
+  shift
+  for how in unreachable beyond deep; do
+    want="$1"
+    shift
+    said="$($runner "$how" 2>&1)" && status=0 || status=$?
+    if [ "$status" != 70 ] || ! echo "$said" | grep -qx "  in $want"; then
+      echo "FAIL $runner: a trap, $how: status $status:"
+      echo "$said"
+      exit 1
+    fi
+  done
+  said="$($runner far 2>&1)" && status=0 || status=$?
+  if [ "$status" != 0 ]; then
+    echo "FAIL $runner: calls 5,000 deep: status $status: $said"
+    exit 1
+  fi
+}
+
+node tools/run.mjs out/schwac.wasm tests/streams.schwa out/streams.wasm \
+  > /dev/null
+node tools/run.mjs out/schwac.wasm tests/rows.schwa out/rows.wasm > /dev/null
+node tools/run.mjs out/schwac.wasm tests/traps.schwa out/traps.wasm \
+  > /dev/null
+node tools/run.mjs out/schwac.wasm tests/built.schwa out/built.wasm \
+  > /dev/null
+rows="rows: the same with four threads as alone; more than one took part"
+streams node tools/run.mjs out/streams.wasm
+said="$(node tools/run.mjs out/rows.wasm)"
+if [ "$said" != "$rows" ]; then
+  echo "FAIL rows of a picture by threads, under Node: $said"
+  exit 1
+fi
+named="innermost < between < outermost < main"
+traps "node tools/run.mjs out/traps.wasm" "$named" "$named" deeper
+said="$(node tools/run.mjs out/built.wasm)"
+if [ "$said" != "built: nothing
+vectors: 29
+fused: no" ] ||
+   [ "$(node tools/run.mjs out/schwac.wasm --version)" != schwac ]; then
+  echo "FAIL what a program says of how it was built, under Node: $said"
+  exit 1
+fi
+if wasm2c_here; then
+  ./build program tests/streams.schwa > /dev/null
+  streams out/streams-program
+  ./build program tests/rows.schwa > /dev/null
+  said="$(out/rows-program)"
+  if [ "$said" != "$rows" ]; then
+    echo "FAIL rows of a picture by threads, with no engine: $said"
+    exit 1
+  fi
+  # the C compiler writes a small function out in the one that calls it,
+  # which is named; and every function, built so
+  ./build program tests/traps.schwa > /dev/null
+  traps out/traps-program main main deeper
+  said="$(out/traps-program thread 2>&1)" && status=0 || status=$?
+  if [ "$status" != 70 ] ||
+     ! echo "$said" | grep -qx "  in in-thread < thread"; then
+    echo "FAIL a trap in a thread, with no engine: status $status: $said"
+    exit 1
+  fi
+  ./build program tests/traps.schwa --debug > /dev/null
+  traps out/traps-program "$named" "$named" deeper
+  ./build program tests/traps.schwa --strip > /dev/null
+  if out/traps-program unreachable 2>&1 | grep -q "  in "; then
+    echo "FAIL a program built --strip names the functions of a trap"
+    exit 1
+  fi
+  # for this machine's processor, which may have a multiply and add in
+  # one instruction
+  ./build program tests/built.schwa --native > /dev/null
+  said="$(out/built-program)"
+  commit="$(git describe --always --dirty 2> /dev/null || true)"
+  if [ "$said" != "built: ${commit:-nothing}
+vectors: 29
+fused: no" ]; then
+    echo "FAIL what a program says of how it was built, with no engine: \
+$said"
+    exit 1
+  fi
+  # under a limit of 800 MB of addresses: wasm2c's way keeps 8 GB, and
+  # says so; with its bounds checked, it runs, threads and all, and its
+  # calls are counted
+  ./build program tests/streams.schwa > /dev/null
+  said="$(ulimit -v 819200; out/streams-program cat < /dev/null 2>&1)" &&
+    status=0 || status=$?
+  if [ "$status" != 70 ] || ! echo "$said" | grep -q -- "--bounds"; then
+    echo "FAIL a program with too few addresses: status $status: $said"
+    exit 1
+  fi
+  ./build program tests/streams.schwa --bounds > /dev/null
+  ./build program tests/rows.schwa --bounds > /dev/null
+  said="$(ulimit -v 819200; out/streams-program cat < /dev/null 2>&1;
+          out/rows-program)"
+  if [ "$said" != "read 0 bytes
+$rows" ]; then
+    echo "FAIL a program built --bounds, with 800 MB of addresses: $said"
+    exit 1
+  fi
+  ./build program tests/traps.schwa --bounds --debug > /dev/null
+  (ulimit -v 819200; traps out/traps-program "$named" "$named" deeper) \
+    || exit 1
+  # static, by musl: threads, and the names of a trap
+  if command -v musl-gcc > /dev/null; then
+    ./build program tests/streams.schwa --static > /dev/null
+    streams out/streams-program
+    ./build program tests/rows.schwa --static > /dev/null
+    ./build program tests/traps.schwa --static > /dev/null
+    if [ "$(out/rows-program)" != "$rows" ]; then
+      echo "FAIL a program built --static: rows by threads"
+      exit 1
+    fi
+    traps out/traps-program main main deeper
+    built=", static,"
+  else
+    built=", not static (there is no musl-gcc),"
+  fi
+  # relaxed SIMD, which wasm2c makes no C of: said so, in words
+  printf '%s\n' "(module (out relaxed)" "  (import (ggg base) (ggg program)))" \
+    "" "(impl (main) -> i32" "  (let ([a (f64x2 1.0 2.0)])" \
+    "    (i32 (lane (f64x2.relaxed_madd a a a) 0))))" > out/relaxed.schwa
+  said="$(./build program out/relaxed.schwa 2>&1)" && status=0 || status=$?
+  if [ "$status" = 0 ] || ! echo "$said" | grep -q "relaxed SIMD"; then
+    echo "FAIL relaxed SIMD made a binary: status $status: $said"
+    exit 1
+  fi
+  echo "a program reads its input as it comes and writes its output and \
+files a piece at a time, says why what failed failed, makes a picture by \
+threads, says where it trapped and the commit it was built at, by Node \
+and with no engine: built for this processor$built with its bounds \
+checked, without names and with every frame"
+else
+  echo "a program reads its input as it comes and writes its output and \
+files a piece at a time, says why what failed failed, makes a picture by \
+threads and says where it trapped, by Node; with no engine it was not \
+tried: there is no wasm2c"
+fi
+
 # a stream over a connection (ggg/net/tcp.schwa), and URLs downloaded
 # over HTTP/1.1 (ggg/net/download.schwa), from servers of this
 # machine's, by Node and, where wasm2c is, with no engine
 node tools/run.mjs out/schwac.wasm tests/echo.schwa out/echo.wasm > /dev/null
 node tools/run.mjs out/schwac.wasm tests/get.schwa out/get.wasm > /dev/null
-if [ -e host/c/unpacked/wabt/bin/wasm2c ] || command -v wasm2c > /dev/null
-then
+if wasm2c_here; then
   ./build program tests/echo.schwa > /dev/null
   ./build program tests/get.schwa > /dev/null
   node tests/net.mjs out/echo.wasm out/echo-program

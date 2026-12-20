@@ -41,7 +41,7 @@ A folder for each host, and folders for what several share:
   Everything a browser runs, in a window of the desktop's.
 - **Node, with no screen** (`node/`): works. Tests, tools, programs.
 - **A binary with no engine in it** (`c/`): works, for programs of
-  the command line.
+  the command line, threads and all.
 - **A program of the machine's own, with no JavaScript** (`c/`): works
   on Linux and on a Mac. Everything a browser runs.
 - **The same program with no compiler of a shading language in
@@ -156,6 +156,15 @@ terminal (`tools/repl.mjs`), a game played by nobody for what it says
 (`tests/tailwind.mjs`). What would draw does nothing; what would be
 heard is made as numbers, and nobody hears it.
 
+A program reads its standard input as it comes, writes its standard
+output and error and files a piece at a time, and is told why what
+failed failed (`ggg/file.schwa`). One that writes so has its log
+written at once as well, so that the two come in the order they were
+given; any other logs by `console.log`, which a test may silence. A
+trap says what it was and the functions it was in, by their names, the
+innermost first, and so does a stack that has no room left, a function
+that called itself said once; the program ends with 70.
+
 It needs Node 26: the modules use exceptions as WebAssembly now has
 them (`try_table`), which Node 20 does not have.
 
@@ -191,8 +200,11 @@ node tools/run.mjs out/args.wasm one two
 
 What it runs: one module, made into C ahead of time by wabt's `wasm2c`
 and compiled with its host into one binary, which needs no engine to
-run. `./build schwac-native` makes the compiler so: a third of a
-megabyte, and three times as fast to build a module as under Node.
+run. It has what a program has under Node: its arguments, files whole
+and open, its standard input as it comes, why what failed failed,
+threads (`ggg/thread.schwa`, `ggg/pool.schwa`), connections. `./build
+schwac-native` makes the compiler so: 763 kilobytes, and three times
+as fast to build a module as under Node.
 
 It needs wabt 1.0.37 or later (the first whose `wasm2c` has
 `try_table`) and a C compiler.
@@ -208,6 +220,70 @@ It needs wabt 1.0.37 or later (the first whose `wasm2c` has
 ```bash
 ./build schwac-native
 ```
+
+```bash
+./build program tests/rows.schwa --native --static
+```
+
+`./build program FILE` makes any program so, `out/NAME-program`, and
+what comes after the file says how:
+
+- `--native`: for this machine's processor and no other
+  (`-march=native`).
+- `--static`: a binary that needs no library where it runs. It is
+  linked with musl where there is `musl-gcc` (Debian: `apt install
+  musl-tools`) and `CC` names no other compiler; else with glibc,
+  whose way of looking up a name still wants glibc's libraries where
+  it runs.
+- `--bounds`: the memory's bounds checked by the code, for a machine
+  that gives a program few addresses (below).
+- `--strip`: without the names of its functions, which a trap says:
+  56 kilobytes of the compiler's 763.
+- `--debug`: every function a frame of its own, none written out in
+  the one that calls it, so that a trap names each.
+
+`CC` and `CFLAGS` say another C compiler and more flags. What a module
+needs is seen in its C. Vectors take simde's headers, found as
+`./build native` finds them. Threads take the `wasm2c` that `./build
+wasm2c` makes (below), since wabt's own stops at a thread's sleep and
+says nothing: the build says it. Relaxed SIMD, of which wasm2c makes
+no C either, is said so, and the build stops. Numbers are
+WebAssembly's to the bit: gcc never makes a multiply and an add one
+instruction (`-ffp-contract=off`), as it would for a processor that
+has one.
+
+**Its memory.** wasm2c keeps 8 GB of addresses for a module's memory,
+of which only what is used is memory, and finds the memory's bounds by
+pages that nobody may touch. Where a program may have fewer addresses
+than that and 256 MB more (`ulimit -v`, the system's RLIMIT_AS), it
+says so as it begins, and ends with 70. Built `--bounds`, it checks
+the bounds in its code and keeps only what it uses; of a memory that
+threads share, as much as that may grow to, since it may not move.
+The tests run so under a limit of 800 MB, threads and all. That costs
+what the module reads and writes of memory: the compiler takes 1.7
+times as long to build itself (0.070 seconds to 0.042, the best of
+seven), and a picture that threads make (`tests/rows.schwa`) no
+longer. Its calls are counted then, and stop at 8,000 deep, which an
+8 MB stack holds of the compiler's biggest frames; a program's stack
+is the system's (`ulimit -s`, 8 MB as it comes) and each thread's 8
+MB. Under Node calls stop at some 15,000 of a small function, and in
+a binary built the other way at some 260,000.
+
+**A trap** says what it was and the functions it was in, by their
+names, the innermost first, as under Node, and the program ends with
+70. The names are the binary's table of symbols, which `--strip`
+leaves out. gcc writes many of a module's functions out in the ones
+that call them, and a trap names the one it was written in then:
+`--debug` names every one. A trap in a thread names that thread's
+functions, `in in-thread < thread`, and ends the program. (On a Mac
+the names are found by `dladdr`, which was not tried.)
+
+**Which it is.** `out/schwac-native --version` says the commit that it
+was built at, as `git describe --always --dirty` says it, and `./build
+schwac-native` says the same as it ends; so a binary older than its
+sources is seen to be. Any program has it, by `program-built`
+(`ggg/program.schwa`); under Node, which builds a module again as its
+sources change, it is nothing.
 
 It has no window, no GPU and no sound: an app is made a binary so
 with those too, by `./build native` (code compiled ahead of time,
@@ -824,7 +900,7 @@ nor `init`, and no load nor store of a vector. `host/c/native/wabt.patch`
 adds those, 250 lines to four of its files, and `./build wasm2c` makes
 the tool of wabt's sources with it (cmake, g++; on a Mac, cmake and
 Xcode's compiler), in the place of the release's. What a sleep and a
-waking do is `native.c`'s: the kernel's
+waking do is `native/waits.c`'s: the kernel's
 own on Linux (futex), which wakes all who sleep on a place at once,
 each on its own core; elsewhere those that sleep are in a row, and
 begin one after another.
@@ -1057,7 +1133,8 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
 
 - `ggg/host.schwa`: a log, the time, leaving for another app, the
   pointer shown, hidden or held for the app, what a copy takes,
-  arguments, files, threads. A pointer that is
+  arguments, files, threads, what the host was built of (`host`
+  `built`: the commit, of a binary with no engine). A pointer that is
   held is not seen and
   does not stop at the app's edge: the host tells it on from where it
   was held, by how far the mouse went, and tells the app when it
@@ -1073,6 +1150,17 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   in order. `js/ggg-file.js` makes it for a host in JavaScript, and
   `c/folder.h` for one in C. Node's host, the window under Node and the
   programs in C list a folder; a browser says -1, which is none.
+- Files open, by a handle (`file` `open`, `take`, `put`, `close`): the
+  system's number of the file and 1, so that 1, 2 and 3 are a
+  program's standard input, output and error, and every thread has the
+  same; 0 is what a host that has none of these gives. A read takes
+  what has come, up to the room it is given, and sleeps until some
+  has: 0 is the end. A write goes on until all of it is written. Each
+  function of the files' that fails returns -1, and the host keeps why
+  for the thread, until another fails: `file` `error`, a kind that
+  `ggg/host.schwa` names, the same on every host, and `error-code`,
+  the system's own number. Node's host of a program and the program in
+  C have them; the hosts with a window not yet.
 - `ggg/gpu.schwa`: frames by records, buffers, textures, passes,
   shaders that compute, fonts. The shaders are in the module, in a
   section named "wgsl". A font's glyphs are drawn a character at a
@@ -1113,7 +1201,9 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   a time, as the game sent each; `sound-fill` for frames. A module
   that plays recordings has `ggg/clip.schwa` fill both, which is
   nothing to a host.
-- `ggg/thread.schwa`: an instance for each thread, on one memory.
+- `ggg/thread.schwa`: an instance for each thread, on one memory. The
+  program in C runs each in a thread of the system's, with a stack of
+  8 MB.
 - The network, `ggg/host.schwa`'s group "net", and `host` `random`
   (NETWORK.md): a name looked up, a connection begun, bytes handed on
   and taken as the system has them, a connection ended, a sleep until

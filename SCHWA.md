@@ -96,6 +96,7 @@ node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl+spirv
 node tools/wgsl.mjs out/starlings.wasm      # the shaders it was given
 node tools/bench.mjs out/fireflies.wasm # frame times, seven runs
 node tools/repl.mjs                     # a session at the terminal
+./build program f.schwa --native        # out/f-program, no engine in it
 node --experimental-websocket tools/shot.mjs starlings out/b.png --ms 3000
 ```
 
@@ -121,6 +122,19 @@ node ~/ggg/tools/run.mjs ~/ggg/out/schwac.wasm --lib ~/ggg \
 
 A file's header says where it is, in one of those folders. The compiler
 that Chez runs has no `--lib`: it builds the tree, from its root.
+
+**A program, made a binary.** `./build program f.schwa` makes
+`out/f-program`: the module written as C by wabt's `wasm2c`, and
+compiled with `host/c/program.c` into a binary with no engine in it,
+threads and all. After the file, `--native` builds it for this
+machine's processor, `--static` needs no library where it runs,
+`--bounds` checks the memory's bounds in its code, for a machine that
+gives a program fewer than 8 GB of addresses, `--strip` leaves the
+functions' names out, and `--debug` writes no function out in another,
+so that a trap names every one. A trap says what it was and the
+functions it was in, the innermost first, here as under Node, and the
+program ends with 70. `out/schwac-native --version` says the commit
+that the compiler was built at. host/README.md says the rest.
 
 **To debug a module, build it with `names`.** A module says its
 functions' names always, so an error's trace reads as the source
@@ -679,6 +693,36 @@ as `host-now` says a time (thousandths of a second since 1970), or -1.
 The host is asked once, with room for some dozens of names, and again
 with room for all if there are more. A browser lists none, nor does a
 thread that a module starts in a window's host.
+
+A program's files open, read and written a piece at a time, are a
+handle each: `std-in`, `std-out` and `std-err` from the start, and
+what `file-open` gives, the same in every thread.
+
+```scheme
+(let ([h (file-open "out/log.txt" open-append)])   ; or open-read,
+  (when (> h 0)                          ; open-write; -1, or 0: none
+    (drop (file-put-str h "a line\n"))   ; whether all of it went
+    (drop (file-close h))))
+(file-take std-in at room)   ; bytes that came, up to room; 0: the end
+(file-put std-out at bytes)  ; all of them, or -1: nothing is added
+(file-rest who std-in)       ; the rest, an (@? str); none: not read
+(file-error-text (file-error))         ; "no such file or folder"
+```
+
+A read sleeps until something has come, of a pipe or a terminal. What
+`host-log` says and what goes to `std-out` come in the order they were
+given. Each function of the files' that fails returns -1 (`file-rest`
+and `file-string` none), and `(file-error)` says why the last that
+failed in the thread did: `no-such-file`, `no-permission`,
+`is-a-folder`, `not-a-folder`, `no-room`, `too-many-open`,
+`broken-pipe` (the reader of a pipe is gone: a program that writes
+until it is told so stops there), `bad-handle`, `name-too-long`,
+`file-busy`, `device-failed`, or `failed-otherwise`; 0 where none has
+failed. `(file-error-code)` is the system's own number, errno. The
+programs' hosts have these, Node's and the one in C; a host with none,
+a browser's or a window's, returns 0 of each, which reads as the end.
+`(program-built who)` (`ggg/program.schwa`) says the commit that a
+binary was built at, and is "" under Node.
 
 ## 7. Vectors
 

@@ -21,6 +21,10 @@
 ;;; own (meta prelude) is, and the stack's: --lib FOLDER, anywhere and
 ;;; as often as wanted, says a folder to look in after those before it.
 ;;;
+;;; `schwac --version` says "schwac", and the commit that it was built at
+;;; where it is a binary of the machine's (./build schwac-native), which
+;;; is then known to be as old as that.
+;;;
 ;;; It says what it wrote: the module's bytes, and how much memory the
 ;;; module lays out for its data, its buffers and its strings. A mistake
 ;;; in the file is said, with its file and line, and the status is 1:
@@ -78,6 +82,11 @@
 (var written (@? str) none)
 
 (impl (main) -> i32
+  (when (and (= (arg-count) 1) (str=? (arg none 0) "--version"))
+    (let ([built (program-built none)])
+      (host-log (if (str-len built) (string-of "schwac " (str built))
+                    "schwac"))
+      (return 0)))
   (try
     (wgsl-target!)
     (spirv-target!)

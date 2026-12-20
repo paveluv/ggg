@@ -1,0 +1,152 @@
+;;; tests/streams.schwa — a program's standard input, output and error,
+;;; and files written a piece at a time, for the test of programs
+;;; (tests/programs.sh), which runs it under Node and as a binary with no
+;;; engine, and must see each do the same. Its first argument says what:
+;;;
+;;;   cat      its standard input to its standard output, through 1000
+;;;            bytes at a time, and how many it read to its error
+;;;   all      its standard input read whole, and its bytes and lines
+;;;   frames   a file written a frame at a time, then added to, then
+;;;            read back 7 bytes at a time: the file is its second
+;;;   log      lines logged and written to its output, in that order
+;;;   why      why each of some calls that fail failed: the kind and the
+;;;            system's number; out/streams/locked is to be a file that
+;;;            nobody may read
+;;;   yes      "y" and the end of a line until a write fails, and then
+;;;            why it failed, to its error
+;;;
+;;; It returns 0, or 2 where a call failed that should not have.
+
+(module (tests streams)
+  (import (ggg heap) (ggg base) (ggg host) (ggg file) (ggg program)))
+
+(buffer chunk u8 1000)
+
+;; Says to the standard error why what was done failed, and returns 2.
+(func (failed [what (@ str)]) -> i32
+  (drop (file-put-str std-err (string-of what ": "
+                                       (str (file-error-text (file-error)))
+                                       "\n")))
+  2)
+
+(func (cat) -> i32
+  (let ([total 0])
+    (forever
+      (let ([n (file-take std-in chunk 1000)])
+        (when (< n 0) (return (failed "read")))
+        (when (= n 0)
+          (drop (file-put-str std-err
+                            (string-of "read " (int total) " bytes\n")))
+          (return 0))
+        (unless (= (file-put std-out chunk n) n)
+          (return (failed "write")))
+        (set! total (+ total n))))))
+
+(func (all) -> i32
+  (if-some (s (file-rest none std-in))
+    (then
+      (let ([lines 0])
+        (for (i 0 (str-len s))
+          (when (= (str-byte s i) 10) (inc! lines)))
+        (drop (file-put-str std-out (string-of (int (str-len s)) " bytes, "
+                                             (int lines) " lines\n")))
+        0))
+    (else (failed "read"))))
+
+;; Writes frames from `from` up to `to` to an open file, a write each.
+(func (frames! [h i32] [from i32] [to i32]) -> i32
+  (for (k from to)
+    (unless (file-put-str h (string-of "frame " (int k) "\n"))
+      (return 0)))
+  1)
+
+(func (frames [path (@ str)]) -> i32
+  (let ([h (file-open path open-write)])
+    (when (< h 4) (return (failed "open to write")))
+    (unless (frames! h 0 5) (return (failed "write")))
+    (unless (= (file-close h) 0) (return (failed "close"))))
+  (let ([h (file-open path open-append)])
+    (when (< h 4) (return (failed "open to add")))
+    (unless (frames! h 5 10) (return (failed "add")))
+    (unless (= (file-close h) 0) (return (failed "close"))))
+  (let ([h (file-open path open-read)]
+        [pieces 0])
+    (when (< h 4) (return (failed "open to read")))
+    (block done
+      (forever
+        (let ([n (file-take h chunk 7)])
+          (when (< n 0) (return (failed "read back")))
+          (br_if done (= n 0))
+          (inc! pieces)
+          (drop (file-put std-out chunk n)))))
+    (drop (file-close h))
+    (drop (file-put-str std-out (string-of (int pieces) " pieces\n"))))
+  0)
+
+(func (log) -> i32
+  (host-log "one")
+  (drop (file-put-str std-out "two, "))
+  (drop (file-put-str std-out "and the rest of two\n"))
+  (host-log "three")
+  (drop (file-put-str std-out "four"))
+  0)
+
+;; Says why the last call failed, after what it was: its kind, in
+;; words, and the system's number.
+(func (why! [what (@ str)])
+  (drop (file-put-str std-out (string-of what ": " (int (file-error)) " "
+                                       (int (file-error-code)) " "
+                                       (str (file-error-text (file-error)))
+                                       "\n"))))
+
+(func (why) -> i32
+  (why! "fresh")
+  (drop (file-open "out/streams/none/x" open-read))
+  (why! "open a file that is not there")
+  (drop (file-size "out/streams/none"))
+  (why! "the size of a file that is not there")
+  (drop (file-open "tests" open-write))
+  (why! "open a folder to write it")
+  (drop (file-open "tests/args.schwa/x" open-read))
+  (why! "open a path through a file")
+  (drop (file-open "out/streams/locked" open-read))
+  (why! "open a file that nobody may read")
+  (drop (file-take 4000 chunk 10))
+  (why! "read a file that is not open")
+  (let ([h (file-open "out/streams/written" open-write)])
+    (drop (file-take h chunk 10))
+    (why! "read a file opened to write")
+    (drop (file-close h)))
+  (let ([h (file-open "tests" open-read)])
+    (drop (file-take h chunk 10))
+    (why! "read a folder")
+    (drop (file-close h)))
+  (drop (file-read "tests" chunk 10))
+  (why! "read a folder whole")
+  (drop (file-write "out/streams/none/x" chunk 10))
+  (why! "write a file in a folder that is not there")
+  (drop (file-put-str std-out "still so after a call that succeeds: "))
+  (drop (file-close std-in))
+  (drop (file-close std-out))
+  (drop (file-put-str std-out (string-of (int (file-error)) "\n")))
+  0)
+
+(func (yes) -> i32
+  (while (file-put-str std-out "y\n"))
+  (drop (file-put-str std-err (string-of "stopped: "
+                                       (str (file-error-text (file-error)))
+                                       "\n")))
+  0)
+
+(impl (main) -> i32
+  (let ([what (arg none 0)])
+    (cond
+      [(str=? what "cat") (cat)]
+      [(str=? what "all") (all)]
+      [(str=? what "frames") (frames (arg none 1))]
+      [(str=? what "log") (log)]
+      [(str=? what "why") (why)]
+      [(str=? what "yes") (yes)]
+      [else (drop (file-put-str std-err "streams: cat, all, frames FILE, \
+log, why or yes\n"))
+            64])))

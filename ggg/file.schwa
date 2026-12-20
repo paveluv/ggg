@@ -3,13 +3,22 @@
 ;;; each with its size and when it was last changed. A path is a string,
 ;;; as the host has it. In a browser an app in a thread of its own reads
 ;;; what the page's server has, and none lists a folder.
+;;;
+;;; And files open, a program's (ggg/host.schwa): its standard input
+;;; read as it comes, a string written to its standard output or error,
+;;; a file written a piece at a time; and why what failed failed.
 
 (library (ggg file)
   (layer 10)
   (import (ggg heap) (ggg base) (ggg host))
   (export file-string file-save
           folder listed folder-list folder-at folder-free! listed-folder?
-          path-join))
+          path-join
+          std-in std-out std-err open-read open-write open-append
+          file-put-str file-rest file-error-text
+          failed-otherwise no-such-file no-permission is-a-folder
+          not-a-folder no-room too-many-open broken-pipe bad-handle
+          name-too-long file-busy device-failed))
 
 ;; Returns what the file at a path holds, as a string in memory that
 ;; `who` gives (heap.schwa), or none if it can't be read.
@@ -26,6 +35,79 @@
 ;; Writes a string as the file at a path, and returns whether it could.
 (func (file-save [path (@ str)] [s (@ str)]) -> i32
   (= (file-write path (str-span s)) 0))
+
+;;; ---------------------------------------------------------------- open
+;;; A file open is a handle (ggg/host.schwa): file-open, file-take,
+;;; file-put and file-close are the host's own, and these the names that
+;;; go with them.
+
+;; The three that a program has from the start.
+(const std-in 1)
+(const std-out 2)
+(const std-err 3)
+
+;; How file-open opens a file: to read it; to write it, emptied or
+;; made; to write after what it holds, or made.
+(const open-read 0)
+(const open-write 1)
+(const open-append 2)
+
+;; Writes a string to an open file, and returns whether all of it went.
+(func (file-put-str [h i32] [s (@ str)]) -> i32
+  (= (file-put h (str-span s)) (str-len s)))
+
+;; Reads what is left of an open file, to its end, and returns it as a
+;; string in memory that `who` gives; or none if a read failed. It reads
+;; into room that doubles as it fills.
+(func (file-rest [who (@? arena)] [h i32]) -> (@? str)
+  (let ([room 4096]
+        [s ((@ str) (mem-alloc who (str-room room)))]
+        [n 0])
+    (forever
+      (when (= n room)
+        (set! s ((@ str) (mem-resize who (i32 s) (str-room room)
+                                     (str-room (* room 2)))))
+        (set! room (* room 2)))
+      (let ([got (file-take h (+ (str-bytes s) n) (- room n))])
+        (when (< got 0)
+          (mem-free who (i32 s) (str-room room))
+          (return none))
+        (when (= got 0)
+          (set! (str-len s) n)
+          (return s))
+        (set! n (+ n got))))))
+
+;; Why a function of the files' failed, as file-error says it.
+(const failed-otherwise 1)
+(const no-such-file 2)
+(const no-permission 3)
+(const is-a-folder 4)
+(const not-a-folder 5)
+(const no-room 6)
+(const too-many-open 7)
+(const broken-pipe 8)
+(const bad-handle 9)
+(const name-too-long 10)
+(const file-busy 11)
+(const device-failed 12)
+
+;; The words for why a function of the files' failed, as file-error
+;; says it.
+(func (file-error-text [why i32]) -> (@ str)
+  (case why
+    [(0) "nothing failed"]
+    [(no-such-file) "no such file or folder"]
+    [(no-permission) "no permission"]
+    [(is-a-folder) "it is a folder"]
+    [(not-a-folder) "a part of the path is no folder"]
+    [(no-room) "no room left"]
+    [(too-many-open) "too many files open"]
+    [(broken-pipe) "the pipe's reader is gone"]
+    [(bad-handle) "no such open file, or not one to use so"]
+    [(name-too-long) "too long a name"]
+    [(file-busy) "busy"]
+    [(device-failed) "the device failed"]
+    [else "it failed"]))
 
 ;;; ---------------------------------------------------------------- folders
 ;;; What a folder holds is the host's answer to one question, written in
