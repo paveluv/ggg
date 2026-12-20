@@ -1032,10 +1032,19 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   programs in C list a folder; a browser says -1, which is none.
 - `ggg/gpu.schwa`: frames by records, buffers, textures, passes,
   shaders that compute, fonts. The shaders are in the module, in a
-  section named "wgsl". How long a frame took to make (`took`) is the
-  host's to measure, and -1 from one that can't: the wait for the
-  screen is not in it, so the GPU's work is to be known done apart
-  from the frame's being shown.
+  section named "wgsl". A font's glyphs are drawn a character at a
+  time, as the module asks (`font` `glyph`, by a code of Unicode's),
+  into an atlas of a byte of cover for each pixel, 2048 across, in
+  rows, with a pixel to spare around each; the module decides which
+  characters there are, and what any other is drawn as. A character
+  that the font has not is drawn as some glyph that shows: a browser
+  takes another font's, the host in C its face's U+FFFD. Emptied
+  (`font` `reset`), the atlas sends nothing again: the rows drawn on
+  after are sent, and the glyphs asked for after are all in them.
+  `js/ggg-font.js` and `c/font.c` do so. How long a frame took to
+  make (`took`) is the host's to measure, and -1 from one that can't:
+  the wait for the screen is not in it, so the GPU's work is to be
+  known done apart from the frame's being shown.
 - A session gives its layer shaders again as it runs, those that are
   new or another (the console's pane). One that draws, given in place
   of one that draws, takes over at the next frame or pass that the

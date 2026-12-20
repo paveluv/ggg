@@ -43,12 +43,11 @@ function give(text) {
 const font = (of) => ({
   reset() {},
   load(family, px, weight, out) {
-    const table = new Float32Array(of.buffer, out, 2 + 7 * 95);
-    table[0] = 12;
-    table[1] = 4;
-    for (let i = 0; i < 95; i++) {
-      table.set([0, 0, 8, 16, 0, 12, 8], 2 + 7 * i);
-    }
+    new Float32Array(of.buffer, out, 2).set([12, 4]);
+  },
+  glyph(family, px, weight, code, out) {
+    new Float32Array(of.buffer, out, 7).set([0, 0, 8, 16, 0, 12, 8]);
+    return 0;
   },
 });
 const groups = {

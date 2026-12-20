@@ -1595,7 +1595,20 @@ instanced call. The shader makes a rectangle for each record, covers
 its pixels by the distance to the record's shape, and colors them by
 its paint, a color or a gradient. What doesn't fit a record (a
 gradient's stops, a polygon's points) goes to a second buffer, the
-extras. Glyphs come from an atlas that the host draws once per font.
+extras.
+
+Text is UTF-8, and a glyph is a record too, covered from an atlas: the
+host draws a glyph into it as the app first draws or measures that
+character, so the atlas holds what is shown and no more. A font has
+ASCII's printing characters, Latin-1 Supplement, Latin Extended-A,
+General Punctuation up to the single guillemets (spaces, dashes,
+quotes, the ellipsis) and the euro sign: German, French, Polish, Czech,
+Hungarian and their kin. Any other character, and bytes that are no
+UTF-8, are drawn as one stand-in each, the font's U+FFFD. A
+character's advance and the box of its ink are `char-advance` and
+`char-box`; a line's are `font-ascent`, `font-descent` and
+`font-height`; and `char-at` (`ggg/base`) reads a character of UTF-8
+and says how many bytes it is.
 
 ### Shaders
 
@@ -2145,7 +2158,19 @@ changes, so that schwa can keep up.
 
 ## Known gaps
 
-- Text is ASCII only, and from the browser's fonts.
+- Text is of the repertoire above: other scripts, and a letter written
+  as its base and a combining mark, are the stand-in. A font is of one
+  size: text that grows is a font made again each time, as there are
+  no glyphs that scale (by distances, say). Text is drawn in the frame
+  only, and not into a pass's texture. The host in C draws a
+  character that its face has not as the face's U+FFFD, where a
+  browser draws it in another font. A frame whose glyphs don't all fit
+  the atlas (2048 pixels square: the whole repertoire in five fonts of
+  20 pixels fits up to a scale of 3) draws those that do, and every
+  frame like it draws them all again. The console places a line's
+  colored pieces, its caret and what it lights by bytes: past a
+  character beyond ASCII they stand a column further on for each of
+  its bytes after the first.
 - No clips, turns or images yet; one shader variant draws everything.
 - A shader is written in WGSL, for a browser, in SPIR-V, for
   Vulkan, and in MSL, for a Mac. In SPIR-V each instruction

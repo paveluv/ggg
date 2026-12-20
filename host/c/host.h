@@ -81,8 +81,9 @@ bool sound_told(uint64_t *frames, float *loudest);
 void sound_end(void);
 
 void font_reset(int which);
-void font_load(int which, const char *family, float px, int weight,
-               float *out);
+void font_load(const char *family, float px, int weight, float out[2]);
+int font_glyph(int which, const char *family, float px, int weight,
+               int code, float out[7]);
 const uint8_t *font_drawn(int which, uint32_t *from, uint32_t *rows);
 
 #endif

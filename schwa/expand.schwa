@@ -6370,8 +6370,15 @@ sets, and it is set"))
   (let ([fs (sure c-forms)]
         [line (form-line form)]
         [test-form (form-car (form-cdr form))]
-        [said (string-of (str (if line (string-of "line " (int line) ": ") ""))
-                         (str (short-form test-form)))]
+        ;; kept in the compiler's memory, as the form is: a module's checks
+        ;; are many more than a frame's memory holds
+        [said (let ([out (text-of c-who)])
+                (when line
+                  (text-str! out "line ")
+                  (text-int! out (i64 line))
+                  (text-str! out ": "))
+                (text-str! out (short-form test-form))
+                (text->str c-who out))]
         [body (form-cons fs
                          (list2 (form-symbol fs w-return)
                                 (list2 (form-symbol fs w-i32)

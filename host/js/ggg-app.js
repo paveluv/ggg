@@ -221,7 +221,7 @@ async function begin({
         framed = true;
       },
     },
-    font: { load: glyphs.load, reset: glyphs.reset },
+    font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
     clip: { offer: (s) => postMessage({ offer: string(s) }) },
     // what is to be heard goes by way of the page (ggg-sound.js)
     sound: {
@@ -255,7 +255,10 @@ async function begin({
               };
             },
           },
-          font: { load: pane.glyphs.load, reset: pane.glyphs.reset },
+          font: {
+            load: pane.glyphs.load, glyph: pane.glyphs.glyph,
+            reset: pane.glyphs.reset,
+          },
           file: files(base, text, () => shared),
         }, shared);
       },

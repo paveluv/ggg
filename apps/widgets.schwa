@@ -30,7 +30,7 @@
   id-all id-apples id-pears id-plums id-wifi id-blue id-small id-medium
   id-large id-volume id-balance id-copies
   ;; text
-  id-name id-notes id-filters id-tags id-city id-due id-calendar
+  id-name id-notes id-filters id-tags id-city id-due id-calendar id-greeting
   ;; lists
   id-table id-tree id-scroll id-nav-sample id-folder id-again
   ;; layout
@@ -84,12 +84,12 @@
 ;;; Each check is on a page, which is shown when it is: what to do, and
 ;;; what is then to be seen.
 
-(const checks 41)
+(const checks 43)
 
 (data check-page i32
   0 0 0 0 0 0 0 0 0
   1 1 1 1 1
-  2 2 2 2 2 2
+  2 2 2 2 2 2 2 2
   3 3 3 3 3
   4 4 4
   5 5 5
@@ -122,6 +122,9 @@
   "In Tags, type a word and a comma; then press Backspace twice."
   "In City, type b, then e; press Down, then Return."
   "Click the date; click a day; open it again and press Page Down, then Escape."
+  "Look at the card Beyond ASCII."
+  "Click after the last letter of Grüße aus Köln; press Left three times, \
+   then Delete, and type o; then press End, and Control+Backspace twice."
   "Click a row of the table; press Down a few times; click the Size title \
    twice."
   "Drag the short line between Name and Kind in the table's header."
@@ -161,7 +164,7 @@
    else, even to what is under it; Rename closes it, and the top line says \
    Rename."
   "The upper box is as wide as its names want, each whole inside its part; \
-   in the narrow one each name ends in ... inside its part, and no letter \
+   in the narrow one each name ends in … inside its part, and no letter \
    reaches past the ends of the one chosen, in any theme."
   "Play becomes pause and back, and the square stops it; the top line says \
    Playing, Paused, Stopped, Pressed Loud, and that the bell is a glyph of \
@@ -189,6 +192,14 @@
    lights Berlin; Return puts it in the field and closes the list."
   "A calendar opens under it, the date in the accent and today ringed; a day \
    closes it and is the date; Page Down shows the next month; Escape shuts it."
+  "The first line has dots on ä ö ü Ä Ö Ü, the ß, quotes low and high, a \
+   dash, an ellipsis and guillemets, and the line under it ends where the \
+   text ends. The second has letters of Latin Extended-A, each with its \
+   mark. The third ends in three stand-ins, all the same mark, one for each \
+   character that no font here has."
+  "The caret goes a letter at a time and stands before ö after three Lefts; \
+   Delete takes the ö whole, leaving nothing in its place, and o goes there; \
+   Control+Backspace takes Koln, then aus, and leaves Grüße."
   "The row is chosen and the list has the ring; Down moves it, and the list \
    scrolls to keep it in view; Size sorts the rows up, then down, an arrow \
    beside it."
@@ -284,6 +295,7 @@
 (var last-name (@? (vec u8)) none)
 (var email (@? (vec u8)) none)
 (var new-name (@? (vec u8)) none)
+(var greeting (@? (vec u8)) none)
 
 (data fruits (@ str) "Apple" "Pear" "Plum" "Quince" "Fig" "Cherry")
 (data ranges (@ str) "Day" "Week" "Month" "Year")
@@ -293,13 +305,13 @@
   "Activity: the second tab." "Settings: the third tab.")
 (data cities (@ str) "Amsterdam" "Athens" "Barcelona" "Belgrade" "Berlin"
   "Bern" "Bratislava" "Brussels" "Bucharest" "Budapest" "Copenhagen"
-  "Dublin" "Helsinki" "Lisbon" "Ljubljana" "London" "Madrid" "Oslo" "Paris"
-  "Prague" "Riga" "Rome" "Sofia" "Stockholm" "Tallinn" "Vienna" "Vilnius"
-  "Warsaw" "Zagreb")
-(const city-count 29)
+  "Dublin" "Helsinki" "Kraków" "Lisbon" "Ljubljana" "London" "Łódź" "Madrid"
+  "München" "Oslo" "Paris" "Prague" "Riga" "Rome" "Sofia" "Stockholm"
+  "Tallinn" "Vienna" "Vilnius" "Warsaw" "Zagreb" "Zürich")
+(const city-count 33)
 (data menu-items (@ str) "Rename" "Duplicate" "" "Delete")
 (data filter-names (@ str) "Open" "Mine" "Urgent" "Done" "Later")
-(data languages (@ str) "English" "Deutsch" "Francais" "Espanol")
+(data languages (@ str) "English" "Deutsch" "Français" "Español")
 (data countries (@ str) "Austria" "Belgium" "Czechia" "Denmark" "Estonia")
 (data dialog-buttons (@ str) "Keep" "Delete")
 (data rename-buttons (@ str) "Cancel" "Rename")
@@ -563,6 +575,7 @@
                      edit-entered)
         (say! "City entered"))
       (note x (row y 1.0) w "Type a part of a city's name."))
+    (beyond-ascii)
     (let ([(x y) (card "Dates" (/ (+ (ui-calendar-h) ch (ui-gap)) (step)))]
           [w (inner)])
       (let ([now (ui-date-field id-due x y (min w (* 6.0 ch)) ch due)])
@@ -570,6 +583,28 @@
           (set! due now)
           (say! (date-string now))))
       (set! day (ui-calendar id-calendar x (row y 1.0) day)))))
+
+;; Text past ASCII: German, with its quotes, a dash, an ellipsis and
+;; guillemets, under a line as wide as text-width says it is; letters
+;; of Latin Extended-A; characters that no font here has, each drawn as
+;; the stand-in; and a field to edit German in.
+(func (beyond-ascii)
+  (let ([(x y) (card "Beyond ASCII" 4.0)]
+        [w (inner)]
+        [ch (ui-control-h)]
+        [f (ui-font font-text)]
+        [ink (if (ui-disabled?) (theme.ink-faint ui-theme)
+                 (theme.ink ui-theme))]
+        [german "„Grüße“ – Äpfel, Öl, Übermut, Straße … »fertig«"]
+        [top (nearest (+ y (* 0.5 (- ch (font-height f)))))])
+    (with-ui-clip (x y w (* 3.0 (step)))
+      (drop (draw-text x top german ink f))
+      (fill-box x (+ top (font-height f)) (text-width german f) 1.0
+                (theme.accent ui-theme)))
+    (note x (row y 1.0) w "Łódź, Kraków, Český Krumlov, Győr, Ærø, Œuvre")
+    (note x (row y 2.0) w "Not in any font here: 中 ☃ 🙂")
+    (drop (ui-text-field id-greeting x (row y 3.0) w ch (sure greeting)
+                         "A greeting"))))
 
 ;;; ---------------------------------------------------------------- lists
 
@@ -1245,6 +1280,8 @@
   (set! new-name (text-of none))
   (text-is! (sure notes) "Notes of many lines.\nType, choose, cut, paste.")
   (text-is! (sure tags) "ggg\nschwa\nwidgets")
+  (set! greeting (text-of none))
+  (text-is! (sure greeting) "Grüße aus Köln")
   (set! day (date-today))
   (set! due (+ (date-today) 14))
   (say! "Nothing done yet")

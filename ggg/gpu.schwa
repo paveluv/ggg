@@ -9,7 +9,7 @@
 
 (library (ggg gpu)
   (layer 30)
-  (export gpu-shading gpu-submit font-load font-reset
+  (export gpu-shading gpu-submit font-load font-glyph font-reset
           gpu-buffer gpu-most-words gpu-write gpu-read gpu-free gpu-bind
           gpu-bind-to gpu-buffer-of gpu-write-of
           gpu-compute gpu-compute-deep gpu-compute-by gpu-draw gpu-draw-by
@@ -40,13 +40,30 @@
                        [words i32] [clear i32])
   "gpu" "submit")
 
-;; Draws a font's glyphs into the atlas, px device pixels high, and
-;; writes its metrics at `out` (gfx.schwa, font-metrics): family is a
-;; string, and weight is CSS's, 400 for regular and 700 for bold.
+;; Writes at `out` how far a font's letters rise above the baseline and
+;; how far they fall below it, two floats (gfx.schwa, font-line): the
+;; font is a family, a string as CSS says it; px device pixels high;
+;; and of a weight, CSS's, 400 for regular and 700 for bold.
 (host-func (font-load [family (@ str)] [px f32] [weight i32] [out i32])
   "font" "load")
 
-;; Empties the atlas, ahead of loading every font again at a new scale.
+;; Draws the glyph of character `code` (a code of Unicode's) of a font
+;; into the atlas, and writes its metrics at `out`, seven floats
+;; (gfx.schwa, glyph), in device pixels: its box in the atlas, u v w h,
+;; with a pixel to spare on each side of its ink; where the box's left
+;; edge is from the pen, and how far its top is above the baseline; and
+;; how far the pen moves. A character with no ink has a box of no size.
+;; A character that the font has no glyph for is drawn as some glyph
+;; that shows: another font's, or the font's U+FFFD, or its glyph for
+;; what it has not. Returns 1 where the atlas had no room for it: it is
+;; then measured, with a box of no size; and 0 where all is well.
+(host-func (font-glyph [family (@ str)] [px f32] [weight i32] [code i32]
+                       [out i32]) -> i32
+  "font" "glyph")
+
+;; Empties the atlas, ahead of drawing glyphs again as they are asked
+;; for. What was in it is not sent to the GPU again: the glyphs drawn
+;; after are, row by row.
 (host-func (font-reset) "font" "reset")
 
 ;;; A module's own buffers on the GPU, and the shaders that compute. A

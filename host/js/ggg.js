@@ -1576,7 +1576,7 @@ export async function boot(place, from, options = {}) {
         'pass-draw': (by, count) => gpuOf('app').passDraw(by, count),
         'pass-end': () => gpuOf('app').passEnd(),
       },
-      font: { load: glyphs.load, reset: glyphs.reset },
+      font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
       file: filesOf(files, string, () => memory),
       net: network.net,

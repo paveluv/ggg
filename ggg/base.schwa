@@ -17,7 +17,7 @@
   (export frame-reset! frame-alloc frame-new frame-memory! frame-bytes rows
           frame-mark frame-back!
           str-len str-byte str-bytes str-room str-span str=? str-is?
-          str-make bytes-hash digits-at digits-most
+          str-make char-at bytes-hash digits-at digits-most
           sb-begin sb-byte sb-str sb-int sb-end string-of))
 
 ;;; ---------------------------------------------------------------- the frame
@@ -135,6 +135,29 @@
     (set! (str-len s) n)
     (memory.copy (str-bytes s) bytes n)
     s))
+
+;; Returns the character that the n bytes at p begin with (n is 1 or
+;; more): its code, and how many of the bytes are it. Bytes that are no
+;; character of UTF-8 are U+FFFD, the replacement character: those
+;; that begin one and go no further, or a byte that begins none, as a
+;; browser reads them.
+(func (char-at [p (@ u8)] [n i32]) -> (i32 i32)
+  (let ([b (^ p)]
+        [len (cond [(< b #xc2) 1] [(< b #xe0) 2] [(< b #xf0) 3]
+                   [(< b #xf5) 4] [else 1])]
+        [c (bit-and b (shr-u #x7f len))]
+        [lo (case b [(#xe0) #xa0] [(#xf0) #x90] [else #x80])]
+        [hi (case b [(#xed) #x9f] [(#xf4) #x8f] [else #xbf])])
+    (when (= len 1)
+      (return (values (if (< b #x80) b #xfffd) 1)))
+    (for (i 1 len)
+      (let ([k (if (< i n) (^ (+ p i)) 0)])
+        (when (>u (- k lo) (- hi lo))
+          (return (values #xfffd i)))
+        (set! c (bit-or (shl c 6) (bit-and k #x3f)))
+        (set! lo #x80)
+        (set! hi #xbf)))
+    (values c len)))
 
 ;; Returns a number that the n bytes at `bytes` always give, and other
 ;; bytes seldom do, for a table to find them by (FNV-1a).
