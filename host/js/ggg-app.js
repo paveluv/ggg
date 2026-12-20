@@ -23,7 +23,7 @@
 // says.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
-import { files } from './ggg-file.js';
+import { args, files } from './ggg-file.js';
 import { Net, netGroups } from './ggg-net.js';
 import { fonts } from './ggg-font.js';
 import { session, waits } from './ggg-session.js';
@@ -114,8 +114,7 @@ const gpuOf = (layer, memoryOf, text) => ({
     postMessage({ gpu: { layer, op: 'frameKeep', args } }),
   'most-words': () => mostWords,
   took: () => took,
-  draw: (by, count, after) =>
-    postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
+  draw: (...args) => postMessage({ gpu: { layer, op: 'draw', args } }),
   // textures, and passes that draw on them
   texture(kind, ...what) {
     buffers++;
@@ -179,6 +178,7 @@ function give(text) {
 
 async function begin({
   module, memory: given, files: base, stepped, mostWords: most,
+  args: told = [],
 }) {
   if (stepped) clock = 0;
   mostWords = most;
@@ -231,6 +231,7 @@ async function begin({
       },
     },
     file: files(base, string, () => memory),
+    args: args(told, () => memory),
     net: network.net,
     session: session({
       string,

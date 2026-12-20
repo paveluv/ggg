@@ -90,7 +90,7 @@
           [square (gpu-buffer 8)]
           [numbers (gpu-buffer 6)]
           [corners (gpu-buffer 6)]
-          [things (gpu-buffer 6)]
+          [things (gpu-buffer 9)]
           [counts (gpu-buffer 8)])
       ;; the square's corners, and the numbers of its two triangles'
       (floats! 0 -1.0 -1.0)
@@ -112,12 +112,14 @@
       (floats! 16 -1.0 3.0)
       (gpu-write-of corners i32 room 6)
       (gpu-bind-to "corners" corners)
-      ;; two things: green where it is, and white
+      ;; three things: green where it is, white, and red
       (floats! 0 0.0 0.0)
       (i32.store (+ room 2) #xff00ff00)
       (floats! 12 0.0 0.0)
       (i32.store (+ room 5) #xffffffff)
-      (gpu-write-of things i32 room 6)
+      (floats! 24 0.0 0.0)
+      (i32.store (+ room 8) #xff0000ff)
+      (gpu-write-of things i32 room 9)
       (gpu-bind-to "things" things)
       ;; what a buffer says to draw: three corners, one thing, from the
       ;; first corner, the second thing; and three groups to run
@@ -132,7 +134,9 @@
       (gpu-pass canvas stencil #xff000000)
       (gpu-pass-stencil 1)
       (gpu-pass-draw-by squares numbers 0 6 1)
-      (gpu-pass-draw meshes 1)
+      ;; the third thing alone: what each thing has is read from its
+      ;; own place, from the first that the draw says on
+      (gpu-pass-draw-range meshes 2 1)
       (gpu-pass-clip 0 4 8 4)
       (gpu-pass-draw-from blues 0 counts 0)
       (gpu-pass-end)

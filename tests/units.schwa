@@ -29,6 +29,7 @@
           (ggg math)
           (internals (ggg gfx))
           (internals (ggg shell))
+          (ggg json)
           (tests fixtures kit)))
 
 ;; The module is an app as far as the shell can tell.
@@ -2345,11 +2346,48 @@
     (let ([a (/ (f32 i) 100.0)])
       (check-near (atan2 (sin a) (cos a)) a 4e-6))))
 
+;; An angle comes back from its sine by asin, and from its cosine by
+;; acos, where an f32 of the sine says the angle closely: near a
+;; quarter turn the sine's last bit alone is an angle of 1e-4. There
+;; the sine comes back from the angle instead; and the ends are exact.
+(test arcsines
+  (for (i -140 141)
+    (let ([a (/ (f32 i) 100.0)])
+      (check-near (asin (sin a)) a 4e-6)))
+  (for (i 17 298)
+    (let ([a (/ (f32 i) 100.0)])
+      (check-near (acos (cos a)) a 4e-6)))
+  (for (i -1000 1001)
+    (let ([x (/ (f32 i) 1000.0)])
+      (check-near (sin (asin x)) x 2e-7)
+      (check-near (cos (acos x)) x 2e-7)))
+  (check (= (asin 0.0) 0.0))
+  (check-near (asin 1.0) (/ pi 2) 1e-7)
+  (check-near (asin -1.0) (/ pi -2) 1e-7)
+  (check (= (acos 1.0) 0.0))
+  (check-near (acos -1.0) pi 1e-7)
+  (check-near (acos 0.5) (/ pi 3) 1e-7)
+  (check (!= (asin 1.5) (asin 1.5)))
+  (check (!= (acos -2.0) (acos -2.0))))
+
 (test floats
   (check-near (fmod 7.5 2.0) 1.5 1e-6)
   (check-near (fmod -0.5 2.0) 1.5 1e-6)
   (check (= (clamp01 1.5) 1.0))
   (check (= (clamp 5.0 0.0 2.0) 2.0))
+  (check (= (clamp -1.0 0.0 2.0) 0.0))
+  ;; of whole numbers, of f64s, and of a vector lane by lane
+  (check (= (clamp 30 2 26) 26))
+  (check (= (clamp -4 2 26) 2))
+  (check (= (clamp (i64 9) (i64 0) (i64 5)) (i64 5)))
+  (check (= (clamp 0.25 (f64 0.5) (f64 1.0)) 0.5))
+  (let ([v (clamp (v128.const f32x4 -1.0 0.5 2.0 1.0) 0.0 1.0)])
+    (check (= (f32x4.extract_lane 0 v) 0.0))
+    (check (= (f32x4.extract_lane 1 v) 0.5))
+    (check (= (f32x4.extract_lane 2 v) 1.0))
+    (check (= (f32x4.extract_lane 3 v) 1.0)))
+  ;; of a lo above hi, hi, as a GPU's clamp gives
+  (check (= (clamp 5 9 3) 3))
   (check-near (distance 0.0 0.0 3.0 4.0) 5.0 1e-6))
 
 ;; A seed plays the same numbers again, and they stay in their range.
@@ -3129,3 +3167,70 @@
         (inc! seen))
       (check (= seen 3))
       (check (is? long m)))))
+
+;;; ---------------------------------------------------------------- json
+
+(test json-reading
+  (json-in! (str-bytes "") 0)
+  (check (= (json-top) none))
+  (let ([doc "{\"name\": \"Ada\", \"n\": -12.5e1,
+               \"list\": [1, 2, {\"x\": true}, \"a\\\"b\"],
+               \"esc\\u0041\": \"\\u00e9\\ud83d\\ude00\\n\",
+               \"lone\": \"\\ud800!\", \"empty\": [ ], \"obj\": {},
+               \"big\": 3e10, \"nil\": null}"])
+    (json-in! (str-span doc))
+    (let ([top (json-top)]
+          [list (json-key top "list")])
+      (check (= (json-kind top) json-object))
+      (check (= (json-count top) 9))
+      (check (json-is? (json-key top "name") "Ada"))
+      (check (json-is? (json-first top) "name"))
+      (check (json-is? (json-next (json-first top)) "n"))
+      (check (json-is? (json-value (json-first top)) "Ada"))
+      (let ([(at n) (json-text (json-key top "name"))])
+        (check (str-is? "Ada" at n)))
+      (check (= (json-f64 (json-key top "n") 0.0) -125.0))
+      (check (= (json-i32 (json-key top "n") 0) -125))
+      (check (= (json-count list) 4))
+      (check (= (json-i32 (json-item list 1) 0) 2))
+      (check (= (json-kind (json-key (json-item list 2) "x")) json-true))
+      (check (str=? (json-str none (json-item list 3)) "a\"b"))
+      (check (= (json-item list 4) none))
+      (check (= (json-item list -1) none))
+      ;; a name with an escape in it is what it says
+      (check (str=? (json-str none (json-key top "escA")) "é😀\n"))
+      (check (json-is? (json-key top "escA") "é😀\n"))
+      (check (str=? (json-str none (json-key top "lone")) "�!"))
+      (check (= (json-kind (json-key top "empty")) json-array))
+      (check (= (json-count (json-key top "empty")) 0))
+      (check (= (json-first (json-key top "empty")) none))
+      (check (= (json-count (json-key top "obj")) 0))
+      (check (= (json-i32 (json-key top "big") -7) -7))
+      (check (= (json-f64 (json-key top "big") 0.0) 3e10))
+      (check (= (json-kind (json-key top "nil")) json-null))
+      (check (= (json-key top "nope") none))
+      (check (= (json-kind (json-key top "nope")) json-none))
+      (check (= (json-i32 (json-key top "name") 5) 5))
+      (check (= (json-key list "x") none))))
+  ;; nothing is read past the text's end
+  (json-in! (str-bytes "{\"a\": \"abcdef\", \"b\": [1, 2, 3]}") 10)
+  (check (str=? (json-str none (json-key (json-top) "a")) "abc"))
+  (check (= (json-count (json-top)) 1))
+  (json-in! (str-bytes "[1, 2, 3]") 5)
+  (check (= (json-count (json-top)) 2)))
+
+(test json-writing
+  (let ([t (text-of none)])
+    (json-quote! t "say \"hi\" \\")
+    (check (str=? (text->str none t) "\"say \\\"hi\\\" \\\\\""))
+    (text-clear! t)
+    (sb-begin)
+    (sb-byte 1)
+    (sb-byte 10)
+    (sb-str "é")
+    (let ([s (sb-end)])
+      (json-quote! t s)
+      (check (str=? (text->str none t) "\"\\u0001\\né\""))
+      ;; and what is written is read back as it was
+      (json-in! (text-start t) (text-size t))
+      (check (str=? (json-str none (json-top)) s)))))

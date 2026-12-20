@@ -635,8 +635,10 @@ with a header, and the rest of the file is its definitions:
   libraries may each have a `helper`; where both end up in one module,
   the WAT calls them `$games/chess:helper` and `$kits/ui:helper`.
 - `(import (only library name ...))` and `(except library name ...)`
-  choose among a library's exports. Two imports may not give one name
-  two meanings.
+  choose among a library's exports, and `(prefix import p:)` gives what
+  an import gives with `p:` before each name, which is nothing without
+  it: `(prefix (ggg shell) sh:)` has `sh:now`, and leaves `now` to the
+  file. Two imports may not give one name two meanings.
 - A name means one thing where it is written. Defining one that is
   imported, or that is defined already, is refused; so are two
   parameters of one name, two parts of a macro's pattern, two of the
@@ -677,7 +679,9 @@ leave room between them.
 - **10**: `host` (`ggg/host.schwa`): what any module asks of its host,
   a log, the time, its arguments, files and threads. `file`
   (`ggg/file.schwa`): a file read as a string, a string written as a
-  file, and a folder's names, with their sizes and times.
+  file, and a folder's names, with their sizes and times. `args`
+  (`ggg/args.schwa`): the arguments that a program or an app is run
+  with.
 - **20**: the compiler (`schwa/`). It is just above the libraries that
   it imports, which are those of the two layers below and no others;
   everything else is above it, and it knows none of it.
@@ -702,7 +706,10 @@ leave room between them.
   ECDH: what TLS needs, and kept to constant time where a secret is.
   `ggg/net/` `stream`, `tcp` and `url` (NETWORK.md): streams of bytes
   that layers go one over another as, a connection over the host's
-  network, and URLs read.
+  network, and URLs read. `decimal` (`ggg/decimal.schwa`): numbers
+  written as text and read back. `json` (`ggg/json.schwa`): JSON read
+  where it lies, with nothing built of it, and strings written as JSON
+  writes them.
 - **33**: `der` and `x509` (`ggg/net/`): DER read, certificates
   read, and a chain checked to the system's store for a host's name.
 - **35**: `tls` (`ggg/net/tls.schwa`): a client of TLS 1.3, and of 1.2

@@ -734,7 +734,8 @@ static bool pipeline(Shader *by, const MTLPixelFormat *formats,
   if (depths) of.depthAttachmentPixelFormat = depth;
   if (stencils) of.stencilAttachmentPixelFormat = depth;
   of.rasterSampleCount = samples;
-  of.alphaToCoverageEnabled = said->coverage;
+  // of a pixel's samples, and so with one, none, as WebGPU has it
+  of.alphaToCoverageEnabled = said->coverage && samples > 1;
   NSError *error = nil;
   Pipe *made = &by->pipes[by->npipes++];
   memset(made, 0, sizeof *made);
@@ -1213,14 +1214,17 @@ void gpu_drawn(id<MTLRenderCommandEncoder> pass, Layer *of, Shader *own,
                       indexType:MTLIndexTypeUInt32
                     indexBuffer:indices
               indexBufferOffset:(NSUInteger)d->from * 4
-                  instanceCount:d->count];
+                  instanceCount:d->count
+                     baseVertex:0
+                   baseInstance:d->first];
   } else {
     uint32_t corners = d->hasCorners ? d->corners : own->said.corners;
     if (!corners) return;
     [pass drawPrimitives:shape
              vertexStart:0
              vertexCount:corners
-           instanceCount:d->count];
+           instanceCount:d->count
+            baseInstance:d->first];
   }
 }
 

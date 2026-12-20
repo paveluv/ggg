@@ -30,7 +30,8 @@
    ;; for a library above that keeps memories of the frame's shader
    gfx-presenting
    ;; a shader of the app's own, among what is drawn
-   draw-with draw-with-by draw-with-from))
+   draw-with draw-with-by draw-with-from draw-with-range
+   draw-with-by-range))
 
 ;;; ---------------------------------------------------------------- records
 ;;; What the shader shares with the rest of this file is given here
@@ -558,12 +559,23 @@
 (func (draw-with [shader i32] [count i32])
   (gpu-draw shader count (gfx-record-count)))
 
+;; The same of the things numbered from `first` on, as the shader's
+;; corner function is told them: one buffer's things may be drawn by
+;; several draws in the frame, each of its own part.
+(func (draw-with-range [shader i32] [first i32] [count i32])
+  (gpu-draw-range shader first count (gfx-record-count)))
+
 ;; The same of things that have `corners` corners each, numbered by the
 ;; words of a buffer of the GPU's, from its word `from` on; or counted
 ;; from 0, if the buffer is 0.
 (func (draw-with-by [shader i32] [indices i32] [from i32] [corners i32]
                     [count i32])
   (gpu-draw-by shader indices from corners count (gfx-record-count)))
+
+(func (draw-with-by-range [shader i32] [indices i32] [from i32]
+                          [corners i32] [first i32] [count i32])
+  (gpu-draw-by-range shader indices from corners first count
+                     (gfx-record-count)))
 
 ;; And of as many as a buffer says, at its word `at`.
 (func (draw-with-from [shader i32] [indices i32] [counts i32] [at i32])

@@ -27,5 +27,16 @@
     if (r > 0 && r < 255 && g > 0 && g < 255) both++;
   }
   if (both === 0) throw new Error('no pixel of an edge is of both sides');
+  // the disc that a square's alpha cuts out, as coverage: blue at its
+  // middle, and at the square's corner what is behind
+  const disc = [width * 0.15, height * 0.85];
+  if (!(at(...disc)[2] === 255 && at(...disc)[0] === 0)) {
+    throw new Error(`the disc's middle is ${at(...disc)}, and not blue`);
+  }
+  const corner = [width * 0.15 - width * 0.095, height * 0.85 + height * 0.095];
+  if (at(...corner)[2] !== 0) {
+    throw new Error(`the square's corner is ${at(...corner)}, where alpha \
+was 0`);
+  }
   console.log(`solid: ok, ${both} of an edge`);
 })()

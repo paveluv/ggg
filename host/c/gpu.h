@@ -34,7 +34,7 @@ typedef struct Layer Layer;
 // draws after it are drawn with.
 typedef struct {
   enum { DRAW, VIEW, CLIP, REFERENCE, CONSTANT } what;
-  uint32_t by, count, after;
+  uint32_t by, first, count, after;      // the things first..first+count
   uint32_t indices, from, corners, counts, at;
   bool hasCorners;
   float box[4];
@@ -109,7 +109,8 @@ uint32_t own_image(Layer *of, const char *path);
 void own_pass(Layer *of, uint32_t color, uint32_t layer, uint32_t level,
               uint32_t depth, int32_t clear);
 void own_pass_also(Layer *of, uint32_t color, uint32_t layer, uint32_t level);
-void own_pass_resolve(Layer *of, uint32_t color);
+void own_pass_resolve(Layer *of, uint32_t color, uint32_t layer,
+                      uint32_t level);
 void own_pass_said(Layer *of, Draw what);
 void own_pass_end(Layer *of);
 void own_draw(Layer *of, Draw what);

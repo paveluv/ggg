@@ -447,9 +447,14 @@ void own_pass_also(Layer *of, uint32_t color, uint32_t layer,
   of->pass.colors[of->pass.ncolors++].level = level;
 }
 
-// Where the samples of the pass's pixels are made one.
-void own_pass_resolve(Layer *of, uint32_t color) {
-  if (of->passing) of->pass.resolve = color;
+// Where the samples of the pass's pixels are made one: a level of a
+// layer of a texture of one sample, as a pass draws on one.
+void own_pass_resolve(Layer *of, uint32_t color, uint32_t layer,
+                      uint32_t level) {
+  if (!of->passing) return;
+  of->pass.resolve.id = color;
+  of->pass.resolve.layer = layer;
+  of->pass.resolve.level = level;
 }
 
 // A draw of the pass's, or what the draws after it are drawn with.
@@ -506,12 +511,13 @@ void own_pass_end(Layer *of) {
       said->colors[k].level, 1, said->colors[k].layer, 1,
       VK_IMAGE_ASPECT_COLOR_BIT);
     on[k].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    Own *resolved = k == 0 && said->resolve
-      ? vk_own(of, said->resolve) : NULL;
+    Own *resolved = k == 0 && said->resolve.id
+      ? vk_own(of, said->resolve.id) : NULL;
     if (resolved && resolved->image) {
       on[k].resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
       on[k].resolveImageView = views[nviews++] = vk_view(
-        resolved->image, resolved->format, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1,
+        resolved->image, resolved->format, VK_IMAGE_VIEW_TYPE_2D,
+        said->resolve.level, 1, said->resolve.layer, 1,
         VK_IMAGE_ASPECT_COLOR_BIT);
       on[k].resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
     }

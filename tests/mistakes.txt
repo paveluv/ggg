@@ -500,12 +500,14 @@ line 7: f: n wants (@? node), has (@ shot)
   in (br top n s)
   in (if-some (at n) (then (set! sum (+ sum (node.value at))) (br top n s)))
 > a walk with a step, of what is no variable
-line 6: f: br: to a loop it is (br loop v value), v from before it
+line 6: f: while-some: (node.next n) is no variable from before the loop: a
+jump back to a loop sets one, (br loop v value)
   in (br top (node.next n) (node.next at))
   in (if-some (at (node.next n)) (then (set! sum (+ sum (node.value at))) (br
 top (node.next n) (node.next at))))
 > a walk with a step, of a variable of the module's
-line 7: f: br: to a loop it is (br loop v value), v from before it
+line 7: f: while-some: first is no variable from before the loop: a jump back
+to a loop sets one, (br loop v value)
   in (br top first (node.next at))
   in (if-some (at first) (then (set! sum (+ sum (node.value at))) (br top first
 (node.next at))))
@@ -525,7 +527,8 @@ line 4: f: br: to a loop it is (br loop v value), v from before it
   in (br top 1)
   in (loop top (br top 1))
 > a jump back to a loop that sets a variable from inside it
-line 6: f: br: to a loop it is (br loop v value), v from before it
+line 6: f: br: i is no variable from before the loop: a jump back to a loop
+sets one, (br loop v value)
   in (br top i (+ i 1))
   in (let ((i 0)) (br top i (+ i 1)))
 > a jump back to a loop that sets two variables
@@ -537,7 +540,8 @@ line 4: f: x wants f32, has i64
   in (br top x n)
   in (loop top (br top x n))
 > a jump back to a loop that sets a constant
-line 5: f: br: to a loop it is (br loop v value), v from before it
+line 5: f: br: nine is no variable from before the loop: a jump back to a loop
+sets one, (br loop v value)
   in (br top nine 1)
   in (loop top (br top nine 1))
 > br_if back to a loop sets nothing
@@ -1051,3 +1055,27 @@ meta/prelude.schwa say its words
 > a name that is one of schwa's own macros
 line 3: when is schwa's own, and can't be defined: schwa/words.schwa and
 meta/prelude.schwa say its words
+> a loop that nothing jumps back to, which runs once
+line 4: f: a loop that nothing jumps back to runs once, as a block does: (while
+test ...) and (forever ...) repeat
+  in (loop again (set! n (+ n 1)))
+> and one with no name, which nothing can jump back to
+line 4: f: a loop that nothing jumps back to runs once, as a block does: (while
+test ...) and (forever ...) repeat
+  in (loop (set! n (+ n 1)))
+> a walk of a list from what is no variable
+line 6: f: while-some: (start) is no variable from before the loop: a jump back
+to a loop sets one, (br loop v value)
+  in (br top (start) (start))
+  in (if-some (p (start)) (then (inc! n) (br top (start) (start))))
+> an import with a prefix, and none said
+line 1: an import with a prefix is (prefix import p:)
+> a name that an import with a prefix brings, defined again
+line 4: b:str-len is imported from (ggg base), and can't be defined
+> and the name that it has without the prefix, which it does not bring
+line 5: f: str-len is not defined
+  in (str-len "two")
+> a prefix on an only, of a name that the library does not export
+line 1: (ggg base) doesn't export nothing-here
+> two prefixes, of names that are two
+taken

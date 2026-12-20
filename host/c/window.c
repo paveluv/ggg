@@ -617,7 +617,7 @@ static void gpu_paint(const wasmtime_val_t *a, wasmtime_val_t *r) {
 }
 OWN(gpu_pass, own_pass(APP, U(0), U(1), U(2), U(3), I(4)))
 OWN(gpu_pass_also, own_pass_also(APP, U(0), U(1), U(2)))
-OWN(gpu_pass_resolve, own_pass_resolve(APP, U(0)))
+OWN(gpu_pass_resolve, own_pass_resolve(APP, U(0), U(1), U(2)))
 OWN(gpu_pass_end, own_pass_end(APP))
 
 static void gpu_bind_(const wasmtime_val_t *a, wasmtime_val_t *r) {
@@ -661,17 +661,19 @@ static void gpu_compute_by(const wasmtime_val_t *a, wasmtime_val_t *r) {
               U(2));
 }
 
-SAYS(gpu_draw, own_draw, (d.by = U(0), d.count = U(1), d.after = U(2)))
+SAYS(gpu_draw, own_draw,
+      (d.by = U(0), d.first = U(1), d.count = U(2), d.after = U(3)))
 SAYS(gpu_draw_by, own_draw,
       (d.by = U(0), d.indices = U(1), d.from = U(2), d.corners = U(3),
-       d.hasCorners = true, d.count = U(4), d.after = U(5)))
+       d.hasCorners = true, d.first = U(4), d.count = U(5), d.after = U(6)))
 SAYS(gpu_draw_from, own_draw,
       (d.by = U(0), d.indices = U(1), d.counts = U(2), d.at = U(3),
        d.count = 1, d.after = U(4)))
-SAYS(gpu_pass_draw, own_pass_said, (d.by = U(0), d.count = U(1)))
+SAYS(gpu_pass_draw, own_pass_said,
+      (d.by = U(0), d.first = U(1), d.count = U(2)))
 SAYS(gpu_pass_draw_by, own_pass_said,
       (d.by = U(0), d.indices = U(1), d.from = U(2), d.corners = U(3),
-       d.hasCorners = true, d.count = U(4)))
+       d.hasCorners = true, d.first = U(4), d.count = U(5)))
 SAYS(gpu_pass_draw_from, own_pass_said,
       (d.by = U(0), d.indices = U(1), d.counts = U(2), d.at = U(3),
        d.count = 1))
@@ -727,6 +729,30 @@ static void file_read(const wasmtime_val_t *a, wasmtime_val_t *r) {
   }
   free(path);
   GIVES_I32(got);
+}
+
+// The arguments that the app is run with: what follows `--` on the
+// program's command line (main), as ggg/program.schwa reads a program's.
+static int app_argc;
+static char **app_argv;
+
+static void args_count(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_I32(app_argc);
+}
+
+static void args_size(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  int i = I(0);
+  GIVES_I32(i >= 0 && i < app_argc ? strlen(app_argv[i]) : 0);
+}
+
+static void args_read(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)r;
+  int i = I(0);
+  if (i < 0 || i >= app_argc) return;
+  size_t n = strlen(app_argv[i]);
+  uint8_t *to = host_import_span(U(1), (uint32_t)n);
+  if (to) memcpy(to, app_argv[i], n);
 }
 
 // What a folder of the tree's holds (folder.h), written where the
@@ -944,8 +970,8 @@ static const Hosted HOSTS[] = {
   { "gpu", "compute", gpu_compute, "iiiffff", "" },
   { "gpu", "compute-deep", gpu_compute_deep, "iiiiffff", "" },
   { "gpu", "compute-by", gpu_compute_by, "iiiffff", "" },
-  { "gpu", "draw", gpu_draw, "iii", "" },
-  { "gpu", "draw-by", gpu_draw_by, "iiiiii", "" },
+  { "gpu", "draw", gpu_draw, "iiii", "" },
+  { "gpu", "draw-by", gpu_draw_by, "iiiiiii", "" },
   { "gpu", "draw-from", gpu_draw_from, "iiiii", "" },
   { "gpu", "texture", gpu_texture, "iiiiiii", "i" },
   { "gpu", "paint", gpu_paint, "iiiiiii", "" },
@@ -953,9 +979,9 @@ static const Hosted HOSTS[] = {
   { "gpu", "image", gpu_image, "i", "i" },
   { "gpu", "pass", gpu_pass, "iiiii", "" },
   { "gpu", "pass-also", gpu_pass_also, "iii", "" },
-  { "gpu", "pass-resolve", gpu_pass_resolve, "i", "" },
-  { "gpu", "pass-draw", gpu_pass_draw, "ii", "" },
-  { "gpu", "pass-draw-by", gpu_pass_draw_by, "iiiii", "" },
+  { "gpu", "pass-resolve", gpu_pass_resolve, "iii", "" },
+  { "gpu", "pass-draw", gpu_pass_draw, "iii", "" },
+  { "gpu", "pass-draw-by", gpu_pass_draw_by, "iiiiii", "" },
   { "gpu", "pass-draw-from", gpu_pass_draw_from, "iiii", "" },
   { "gpu", "pass-view", gpu_pass_view, "ffff", "" },
   { "gpu", "pass-clip", gpu_pass_clip, "iiii", "" },
@@ -968,6 +994,9 @@ static const Hosted HOSTS[] = {
   { "sound", "send", sound_send, "ii", "" },
   { "thread", "start", thread_start, "ii", "" },
   { "thread", "cores", thread_cores, "", "i" },
+  { "args", "count", args_count, "", "i" },
+  { "args", "size", args_size, "i", "i" },
+  { "args", "read", args_read, "ii", "" },
   { "file", "size", file_size, "i", "i" },
   { "file", "read", file_read, "iii", "i" },
   { "file", "list", file_list, "iii", "i" },
@@ -2187,6 +2216,58 @@ static void pictured(uint32_t w, uint32_t h, const uint8_t *pixels) {
 
 // ---- the program
 
+// What `--help` says.
+static const char usage[] =
+  "out/ggg [APP] [options] [-- ARGS...]\n"
+  "\n"
+  "Runs APP, a module built into out/ (./build makes them), or the path\n"
+  "of one; the directory of the demos if none is named. What follows\n"
+  "-- is the app's own: it reads it as a program reads its arguments\n"
+  "(ggg/program.schwa, arg-count and arg).\n"
+  "\n"
+  "  --size WxH      the window, in the desktop's units (960x600)\n"
+  "  --scale N       the screen's pixels to one of those\n"
+  "  --fullscreen    fills the screen\n"
+  "  --mute          nothing is heard\n"
+  "  --hidden        the window is never shown: for a test, with --ms\n"
+  "  --ms N          runs so many milliseconds after the steps, and\n"
+  "                  says what was done (below), for a test\n"
+  "  --do STEPS      does the steps, one after another, as the keys and\n"
+  "                  the mouse would; places are the window's own\n"
+  "  --shot FILE     a picture of the last frame, a PNG\n"
+  "  --pixel X:Y     says the color of a pixel of the last frame\n"
+  "  --turn MS       takes the screen's turn to be so long\n"
+  "\n"
+  "Steps, separated by commas:\n"
+  "  wait:MS         waits so long before the next\n"
+  "  move:X:Y        the mouse goes to a place\n"
+  "  click:X:Y       goes there, and the left button goes down and up\n"
+  "  right:X:Y       the same, of the right button\n"
+  "  mouse:DX:DY     moves by so much, as a held pointer is told\n"
+  "  wheel:N         the wheel turns, N up, -N down\n"
+  "  key:NAME        a key goes down: a character, or left, right, up,\n"
+  "                  down, return, escape, space, home, tab, backspace\n"
+  "  up:NAME         it comes up\n"
+  "  held:NAME       goes down, as one that the keyboard never says\n"
+  "                  came up\n"
+  "  again:NAME      repeats, as a key that is held does\n"
+  "  type:TEXT       each character goes down and up\n"
+  "  back            Alt and left: back to the app left from\n"
+  "  resize:W:H      the window becomes so big\n"
+  "\n"
+  "With --ms, it says at the end, in a line of JSON: frames, how many\n"
+  "were drawn; records, how many records the last of them had; took, how\n"
+  "many ms the last took to make, the app's code and the GPU's work, the\n"
+  "wait for the screen not in it; mean, the same at the mean, of all;\n"
+  "own, the ms of the app's own code in a frame at the mean, the host's\n"
+  "functions that it called not in it; waits, whether frames wait for\n"
+  "the screen (\"only\" where the GPU has no other way); latency, how\n"
+  "many ms what was done with the keys and the mouse took to be given to\n"
+  "the screen, and to be on it, at the mean, -1 where nothing was or it\n"
+  "is not known; sound, if anything was heard: how many frames of it,\n"
+  "and the loudest, of 1, heard or not. Its status is 1 where the app\n"
+  "stopped or a shader was refused.\n";
+
 static const char *option(int *argc, char **argv, const char *name,
                           bool valued) {
   for (int k = 1; k < *argc; k++) {
@@ -2201,6 +2282,19 @@ static const char *option(int *argc, char **argv, const char *name,
 }
 
 int main(int argc, char **argv) {
+  // what follows -- is the app's own, and none of the options below
+  for (int k = 1; k < argc; k++) {
+    if (strcmp(argv[k], "--")) continue;
+    app_argv = argv + k + 1;
+    app_argc = argc - k - 1;
+    argc = k;
+    break;
+  }
+  if (option(&argc, argv, "--help", false)
+      || option(&argc, argv, "-h", false)) {
+    fputs(usage, stdout);
+    return 0;
+  }
   const char *size = option(&argc, argv, "--size", true);
   const char *scale = option(&argc, argv, "--scale", true);
   const char *ms = option(&argc, argv, "--ms", true);
@@ -2217,6 +2311,14 @@ int main(int argc, char **argv) {
   bool hidden = option(&argc, argv, "--hidden", false);
   unseen = hidden;
   muted = option(&argc, argv, "--mute", false);
+  // an option that is none of those is said to be, and not taken for
+  // the name of an app
+  for (int k = 1; k < argc; k++) {
+    if (argv[k][0] != '-' || !strcmp(argv[k], "--ahead")) continue;
+    fprintf(stderr, "ggg: %s is no option of this program's: --help says "
+            "what they are\n", argv[k]);
+    return 2;
+  }
 #ifdef WASMTIME_MODULE_WITHIN
   // a program that is one app runs that one
   const char *name = argc > 1 ? argv[1] : wasmtime_module_named();

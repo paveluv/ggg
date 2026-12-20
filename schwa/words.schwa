@@ -29,7 +29,7 @@
 
 (words
   ;; a file's header
-  module library layer import export only except internals
+  module library layer import export only except internals prefix
   ;; definitions, from func to array
   func expose const buffer data layout sum-layout macro var hook impl
   signature consts

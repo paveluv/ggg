@@ -782,7 +782,10 @@ WGPURenderPipeline gpu_pipeline(Shader *by, const WGPUTextureFormat *formats,
     && wgpuDeviceHasFeature(gpu_device, WGPUFeatureName_DepthClipControl);
   of.multisample.count = samples;
   of.multisample.mask = 0xffffffff;
-  of.multisample.alphaToCoverageEnabled = said->coverage;
+  // alpha as coverage is of a pixel's samples: with one there is
+  // nothing to cover, and WebGPU refuses it; so does every host, and the
+  // shader is tried so as it is made
+  of.multisample.alphaToCoverageEnabled = said->coverage && samples > 1;
   // with no color to draw on, no pixel is colored: the depths are the
   // corners' own
   if (nformats) of.fragment = &fragment;
@@ -1132,10 +1135,11 @@ void gpu_drawn(WGPURenderPassEncoder pass, Layer *of, Shader *own,
     }
   } else if (indices) {
     wgpuRenderPassEncoderDrawIndexed(pass, d->corners, d->count, d->from, 0,
-                                     0);
+                                     d->first);
   } else {
     wgpuRenderPassEncoderDraw(
-      pass, d->hasCorners ? d->corners : own->said.corners, d->count, 0, 0);
+      pass, d->hasCorners ? d->corners : own->said.corners, d->count, 0,
+      d->first);
   }
 }
 

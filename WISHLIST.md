@@ -374,9 +374,9 @@ Considered, and nothing chosen:
 
 ## Two libraries with one name
 
-`(only ...)` and `(except ...)` leave one of the two out. To have
-both, one would be given another name where it is imported: `rename`
-and `prefix`, put off on 2026-12-01.
+`(only ...)` and `(except ...)` leave one of the two out, and
+`(prefix ...)` (2026-12-19) names all of a library's with a prefix.
+To give one name of a library another, `rename`, is still put off.
 
 Where: `mix` of `ggg/gfx.schwa` and `distance` of `ggg/math.schwa`
 are why the vectors' functions above could not be `mix` and

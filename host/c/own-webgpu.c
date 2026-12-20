@@ -571,9 +571,14 @@ void own_pass_also(Layer *of, uint32_t color, uint32_t layer,
   of->pass.colors[of->pass.ncolors++].level = level;
 }
 
-// Where the samples of the pass's pixels are made one.
-void own_pass_resolve(Layer *of, uint32_t color) {
-  if (of->passing) of->pass.resolve = color;
+// Where the samples of the pass's pixels are made one: a level of a
+// layer of a texture of one sample, as a pass draws on one.
+void own_pass_resolve(Layer *of, uint32_t color, uint32_t layer,
+                      uint32_t level) {
+  if (!of->passing) return;
+  of->pass.resolve.id = color;
+  of->pass.resolve.layer = layer;
+  of->pass.resolve.level = level;
 }
 
 // A draw of the pass's, or what the draws after it are drawn with.
@@ -648,11 +653,16 @@ void own_pass_end(Layer *of) {
     on[k].view = views[nviews++] =
       wgpuTextureCreateView(colors[k]->texture, &one);
     on[k].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
-    Own *resolved = k == 0 && said->resolve
-      ? gpu_own(of, said->resolve) : NULL;
+    Own *resolved = k == 0 && said->resolve.id
+      ? gpu_own(of, said->resolve.id) : NULL;
     if (resolved && resolved->texture) {
+      // one level of one layer, as WebGPU will have it, of a texture
+      // that may have more
+      WGPUTextureViewDescriptor at = one;
+      at.baseMipLevel = said->resolve.level;
+      at.baseArrayLayer = said->resolve.layer;
       on[k].resolveTarget = views[nviews++] =
-        wgpuTextureCreateView(resolved->texture, NULL);
+        wgpuTextureCreateView(resolved->texture, &at);
     }
     on[k].clearValue = color_of((uint32_t)said->clear);
     on[k].loadOp = load;

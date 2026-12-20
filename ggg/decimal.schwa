@@ -42,7 +42,7 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg text))
   (export text-fixed! text-figures! text-clock! fixed-string
           figures-string clock-string read-number read-int skip-blanks
-          word-end))
+          word-end digit? hex-digit))
 
 ;; The most bytes that a number is written in here, and the room that
 ;; one is written into: its digits, a sign, a point and an exponent,
@@ -359,6 +359,12 @@
 
 (func inline (digit? [c i32]) -> i32
   (<u (- c 48) 10))
+
+;; What a hex digit, 0-9, a-f or A-F, is worth, or -1 if c is none.
+(func (hex-digit [c i32]) -> i32
+  (cond [(digit? c) (- c #\0)]
+        [(<u (- (bit-or c 32) #\a) 6) (- (bit-or c 32) 87)]
+        [else -1]))
 
 ;; Where the spaces and tabs at `at` end: at another byte, or at `end`.
 (func (skip-blanks [at (@ u8)] [end (@ u8)]) -> (@ u8)

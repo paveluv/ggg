@@ -2207,14 +2207,42 @@
                            (str (lib-label (def.lib (sure d))))))]
       [else (map-put! (lib.scope (sure l)) atom (i32 d))])))
 
+;; The name that an import gives a library's name: with the import's
+;; prefix before it, where it has one.
+(func (prefixed [prefix (@? str)] [atom i32]) -> i32
+  (if-some (p prefix)
+    (then
+     (let ([mark (frame-mark)]
+           [s (string-of (str p) (str (atom-str (sure c-atoms) atom)))]
+           [named (atom! (sure c-atoms) (str-span s))])
+       (frame-back! mark)
+       named))
+    (else atom)))
+
 ;; An import: a library's name gives its exports; (only library name
 ;; ...) gives those names, and (except library name ...) the others;
 ;; and (internals library), which only a test may say, gives all that
-;; the library defines, exported or not.
+;; the library defines, exported or not. (prefix import p:) gives what
+;; the import does, each name with p: before it.
 (func (import! [l (@ lib)] [spec (@? form)] [line i32])
   (let ([kind 0]
+        [prefix (@? str) none]
         [name spec]
         [names (@? form) none])
+    (when (and (= (form-kind spec) kind-pair)
+               (= (form-kind (form-car spec)) kind-symbol)
+               (= (form-atom (form-car spec)) w-prefix))
+      (let ([rest (form-cdr spec)])
+        (unless (and (= (form-kind rest) kind-pair)
+                     (= (form-kind (form-cdr rest)) kind-pair)
+                     (= (form-kind (form-car (form-cdr rest))) kind-symbol)
+                     (not (form-cdr (form-cdr rest))))
+          (fail-at c-path line
+                   "an import with a prefix is (prefix import p:)"))
+        (set! prefix (atom-str (sure c-atoms)
+                               (form-atom (form-car (form-cdr rest)))))
+        (set! spec (form-car rest))
+        (set! name spec)))
     (when (and (= (form-kind spec) kind-pair)
                (= (form-kind (form-car spec)) kind-symbol)
                (one-of (form-atom (form-car spec)) w-only w-except
@@ -2255,7 +2283,7 @@
             [clash -1])
         (while (>= i 0)
           (let ([atom (map-key-at table i)]
-                [old (lib-ref l (map-key-at table i))])
+                [old (lib-ref l (prefixed prefix (map-key-at table i)))])
             (when (and (wanted? kind listed atom)
                        old (!= old ((@? def) (map-value-at table i)))
                        (or (< clash 0)
@@ -2263,12 +2291,12 @@
               (set! clash i)))
           (set! i (map-next table (+ i 1))))
         (when (>= clash 0)
-          (import-name! l (map-key-at table clash)
+          (import-name! l (prefixed prefix (map-key-at table clash))
                         ((@? def) (map-value-at table clash)) line)))
       (let ([i (map-next table 0)])
         (while (>= i 0)
           (when (wanted? kind listed (map-key-at table i))
-            (import-name! l (map-key-at table i)
+            (import-name! l (prefixed prefix (map-key-at table i))
                         ((@? def) (map-value-at table i)) line))
           (set! i (map-next table (+ i 1))))))))
 

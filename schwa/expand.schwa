@@ -4725,7 +4725,8 @@ sets, and it is set"))
   [type i32]                            ; what a jump to it carries:
                                         ; t-void, or a type; 0 while
                                         ; nothing jumps to it
-  [vars (@? binding)])                  ; the variables where it begins
+  [vars (@? binding)]                   ; the variables where it begins
+  [jumped i32])                         ; whether a jump names it
 
 (var labels (@? label) none)            ; the innermost first
 
@@ -4738,6 +4739,7 @@ sets, and it is set"))
     (set! (label.hint l) hint)
     (set! (label.type l) (if loop t-void 0))
     (set! (label.vars l) none)
+    (set! (label.jumped l) 0)
     l))
 
 ;; Returns the block that a name names, the innermost of that name, or
@@ -4760,6 +4762,7 @@ sets, and it is set"))
     (unless l
       (oops (string-of (str who) ": there is no block " (str (name-of id))
                        " around this")))
+    (set! (label.jumped (sure l)) 1)
     (sure l)))
 
 ;; Word i of a row of words.
@@ -4829,6 +4832,12 @@ sets, and it is set"))
                                [else op-block])
                              type-none)])
       (set! labels was)
+      ;; a loop that nothing goes back to is a block, and is written as
+      ;; one where it is meant: else it is a loop that was to go on
+      (when (and loop (not (and l (label.jumped (sure l)))))
+        (oops (string-of "a loop that nothing jumps back to runs once, as a"
+                         " block does: (while test ...) and (forever ...)"
+                         " repeat")))
       (set! (instr.b block) (i64-u (i32 l)))
       (set! (instr.count block) count)
       (set! (instr.other block) catches)
@@ -4981,9 +4990,20 @@ sets, and it is set"))
     (cond
       [(and (label.loop l) rest)
        (let ([name (form-car rest)]
-             [b (find-var (label.vars l) name)])
-         (unless (and (= (form-length rest) 2) b)
-           (oops "br: to a loop it is (br loop v value), v from before it"))
+             [b (find-var (label.vars l) name)]
+             [key (label.key l)]
+             ;; a jump that a macro wrote is said to be the macro's
+             [who (if (= (form-kind key) kind-ident)
+                      (ident-macro key)
+                      "br")])
+         (unless (= (form-length rest) 2)
+           (oops (string-of (str who) ": to a loop it is (br loop v value),"
+                            " v from before it")))
+         (unless b
+           (oops (string-of (str who) ": " (str (short-form name))
+                            " is no variable from before the loop: a"
+                            " jump back to a loop sets one, (br loop v"
+                            " value)")))
          (let ([t (binding.type (sure b))]
                [set (set-of (binding.local (sure b))
                             (co (ex (form-car (form-cdr rest)) vars t) t
@@ -6390,8 +6410,17 @@ sets, and it is set"))
   (let ([fs (sure c-forms)]
         [line (form-line form)]
         [test-form (form-car (form-cdr form))]
-        [said (string-of (str (if line (string-of "line " (int line) ": ") ""))
-                         (str (short-form test-form)))]
+        ;; what a failed check says, kept where the forms are: the frame
+        ;; lasts the whole build of a compiler on the command line, and
+        ;; a test of a thousand checks would use it up
+        [said (let ([mark (frame-mark)]
+                    [s (string-of (str (if line
+                                           (string-of "line " (int line) ": ")
+                                           ""))
+                                  (str (short-form test-form)))]
+                    [kept (str-make (forms-who fs) (str-span s))])
+                (frame-back! mark)
+                kept)]
         [body (form-cons fs
                          (list2 (form-symbol fs w-return)
                                 (list2 (form-symbol fs w-i32)

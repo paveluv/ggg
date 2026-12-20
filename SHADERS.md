@@ -38,7 +38,9 @@ SPIR-V has and WGSL has not is a list of its own, after that.
 - `tests/gpu.schwa`: what only a GPU does, thirteen shaders, each held
   to what it is to write. One that needs what the GPU has none of is
   passed over, and the test says how many were.
-- `tests/pictures.schwa`: textures, through the host as an app has it.
+- `tests/pictures.schwa`: textures, through the host as an app has it:
+  samples made one on a texture's second level, and three layers
+  drawn on one by one and read by their number.
 - `tests/meshes.schwa`: corners from buffers, draws and runs that a
   buffer says, a stencil, a texture and an image read back, the same
   way.
@@ -47,7 +49,8 @@ SPIR-V has and WGSL has not is a list of its own, after that.
   shapes by the frame's own shader, which reads them from a buffer of
   the module's, sharp and smooth, cut and moved; the frame read back.
 - `tests/solid.schwa`: a scene of three ways on the screen's frame,
-  with depths and samples, read back by `tests/solid.js`; and
+  with depths and samples, draws of a range of things, and alpha as
+  coverage, read back by `tests/solid.js`; and
   `tests/matrix.schwa`, the matrices on the CPU.
 - `tests/sand.js`: `apps/sand.schwa` as it begins, read back; a part
   of a frame that was kept, against that frame, pixel for pixel; and
@@ -242,7 +245,14 @@ Two names bound to one texture sample it two ways.
   alone (`(gpu-pass 0 depth clear)`, for shadows), samples made one,
   each at a level of a layer: `gpu-pass`, `gpu-pass-on`,
   `gpu-pass-also`, `gpu-pass-also-on`, `gpu-pass-resolve`,
-  `gpu-pass-draw`, `gpu-pass-end`
+  `gpu-pass-resolve-on` (onto a level of a layer of a texture of one
+  sample, of the pass's format and of its size at that level, which
+  may have other levels), `gpu-pass-draw`, `gpu-pass-end`
+- a draw from a first thing (`firstInstance`, Metal's `baseInstance`):
+  `gpu-pass-draw-range`, `gpu-pass-draw-by-range`, `gpu-draw-range`,
+  `gpu-draw-by-range`, and `draw-with-range`, `draw-with-by-range` of
+  `gfx`; the `(instances ...)` are read from there and
+  `shader-instance` counts from it
 - an index buffer: `gpu-draw-by`, `gpu-pass-draw-by`, which draw
   corners by the numbers in a buffer's words
 - vertex buffers: `(vertices name stride parameter format place ...)`
@@ -259,7 +269,8 @@ Two names bound to one texture sample it two ways.
 - a stencil: `(stencil how pass fail behind)`, `(stencil-back ...)`,
   `(stencil-masks read write)`, `gpu-pass-stencil`
 - which of a color's numbers are written; alpha as coverage: `(write
-  rgb)`, `(coverage)`
+  rgb)`, `(coverage)`, which a pass of one sample leaves out (no GPU
+  takes it there): it cuts only where there are samples to cut
 - culling, and which way is front: `(cull side)`, `(front way)`
 - a part of what is drawn on: `gpu-pass-view`, `gpu-pass-clip`
 - depths that are not cut away, where the GPU has it: `(unclipped)`
@@ -416,7 +427,10 @@ needs what its GPU lacks.
 - **Rays**, asked of the GPU's own tree of what is in a scene. In
   WGSL: a tree in a buffer, walked by the shader's code.
 - **Many textures, one picked by a number.** In WGSL: the layers of
-  one texture, or one texture of many pictures.
+  one texture, or one texture of many pictures. Layers are drawn on
+  by a pass each, `(gpu-pass-on t layer 0 clear)` in a `for`, and read
+  by `shader-texel-layer` and `shader-sample-layer`, the layer a
+  number worked out as the shader runs (`tests/pictures.schwa`).
 - **A texel of a texture gone to atomically** (`OpImageTexelPointer`),
   and textures of more formats that shaders write, or of any format
   read. In WGSL: a buffer of words in the texture's place.
