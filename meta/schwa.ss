@@ -987,8 +987,7 @@
                            it its body"
                           name (lib-label (def-lib old)) name)]
             [(not (eq? (def-lib old) *lib*))
-             (schwa-error "~s is imported from ~a, and can't be defined"
-                          name (lib-label (def-lib old)))]
+             (schwa-error "~a" (imported-said name old))]
             [*session-defs*
              (set! *session-defs* (cons (list name old d) *session-defs*))
              (hashtable-set! (lib-defs *lib*) name d)

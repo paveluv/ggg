@@ -106,6 +106,30 @@
   (let ([old (lib-ref lib name)])
     (and old (not (eq? old d)))))
 
+;; Each library's imports, in order: what was said, and the library.
+(define *imports* (make-eq-hashtable))
+
+;; Says that a name which the library being loaded imports can't be
+;; defined, and how the import that brought it leaves it out.
+(define (imported-said name old)
+  (let loop ([imports (hashtable-ref *imports* *lib* '())])
+    (if (null? imports)
+        (format "~s is imported from ~a, and can't be defined"
+                name (lib-label (def-lib old)))
+        (let* ([spec (caar imports)]
+               [from (lib-label (cdar imports))]
+               [said (format "~s is imported from ~a, and can't be defined: "
+                             name from)])
+          (if (eq? (hashtable-ref (lib-exports (cdar imports)) name #f) old)
+              (case (car spec)
+                [(only) (format "~a(only ~a ...) names it" said from)]
+                [(except) (format "~aname it in (except ~a ...)" said from)]
+                [(internals) (loop (cdr imports))]
+                [else (format "~aimport (except ~a ~s), or (only ~a name \
+                               ...)"
+                              said from name from)])
+              (loop (cdr imports)))))))
+
 ;; Gives a library's code a name that an import brings.
 (define (import-name! lib name d)
   (let ([old (lib-ref lib name)])
@@ -136,6 +160,9 @@
         (unless (eq? (car (lib-name lib)) 'tests)
           (schwa-error "only a test is given a library's internals"))
         (lib-internals-set! lib (cons from (lib-internals lib))))
+      (hashtable-update! *imports* lib
+                         (lambda (was) (append was (list (cons spec from))))
+                         '())
       (let-values ([(keys defs) (hashtable-entries table)])
         (define (wanted? n)
           (case kind

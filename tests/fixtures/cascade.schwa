@@ -1,0 +1,48 @@
+;;; tests/fixtures/cascade.schwa — a few mistakes, and many forms that
+;;; are wrong only because of them. The compiler in schwa says the few,
+;;; as tests/fixtures/cascade.txt has them, and none of the rest
+;;; (tests/compile.sh).
+
+(module (tests fixtures cascade)
+  (import (ggg base) (tests fixtures refused)))
+
+;; a library's export that a mistake left out
+(func (borrowed) -> i32
+  (lent 3))
+
+;; a function that a mistake left out: what calls it
+(func (scale [x real]) -> f32
+  x)
+(func (scaled) -> f32
+  (scale 2.0))
+;; and a variable made of it, and what uses that
+(var big f32 (scale 10.0))
+(func (bigger) -> f32
+  (+ big 1.0))
+
+;; a layout that a mistake left out: a function of its type, and its
+;; fields
+(layout box [w f32] [h fuzzy])
+(func (area [b (@ box)]) -> f32
+  (* (box.w b) (box.h b)))
+(func (width [p i32]) -> f32
+  (box.w ((@ box) p)))
+
+;; an inline function's body, which two functions have written out
+(func inline (wrong [x i32]) -> i32
+  (+ x 1.5))
+(func (one) -> i32
+  (wrong 1))
+(func (two) -> i32
+  (wrong 2))
+
+;; a name that an import gives: the import's is what is called, as the
+;; definition would not have it be
+(func (str-len [s i32] [t i32]) -> i32
+  s)
+(func (length) -> i32
+  (str-len 1 2))
+
+(func (main) -> i32
+  (+ (borrowed) (one) (two) (length)))
+(expose "main" main)

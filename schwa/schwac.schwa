@@ -23,7 +23,10 @@
 ;;;
 ;;; It says what it wrote: the module's bytes, and how much memory the
 ;;; module lays out for its data, its buffers and its strings. A mistake
-;;; in the file is said, with its file and line, and the status is 1.
+;;; in the file is said, with its file and line, and the status is 1:
+;;; the build goes on after one, to the next definition, and says up to
+;;; 20, but none that only follows from one it said (build.schwa). It
+;;; writes no module then.
 
 (module (schwa schwac)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg file)
@@ -104,6 +107,7 @@
                          "to be written again"))))
     (let ([a (arena-new)]
           [out (text-of none)])
+      (mistakes-said! 20)
       (wasm-encode-linked (build-file a (sure file)) out)
       ;; the module's memory is what was laid out up to here: what is
       ;; checked next is not in it
@@ -122,5 +126,8 @@
             (host-log (atom-str (sure (places-reported)) i))))))
     0
     (catch (mistake message path line)
-      (host-log (mistake-text message path line))
+      (host-log (mistakes-text message path line))
+      1)
+    (catch (stopped)
+      (host-log (mistakes-text none none 0))
       1)))

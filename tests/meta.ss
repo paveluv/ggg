@@ -154,6 +154,17 @@
 (check-user "an imported name can't be defined again" "is imported from"
   (list kit)
   '(func (shown) -> i32 0))
+(check-user "and the import that gave it, a kit's, can leave it out"
+  "from (tests meta kit), and can't be defined: import (except \
+   (tests meta kit) handed), or (only (tests meta kit) name ...)"
+  (list kit)
+  '(func (handed) -> i32 0))
+(check-user "or doesn't name it" "(only (tests meta kit) ...) names it"
+  `((only ,kit shown))
+  '(func (shown) -> i32 0))
+(check-user "or names it too" "name it in (except (tests meta kit) ...)"
+  `((except ,kit also))
+  '(func (shown) -> i32 0))
 (check-user "schwa's own words can't be defined" "schwa's own"
   '()
   '(func (when) -> i32 0))
