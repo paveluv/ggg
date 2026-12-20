@@ -8,10 +8,12 @@
 // and so is an exception that nothing in the module caught: either
 // exits with 70, as does a stack that has no room left. A trap says
 // which functions it was in, the innermost first, by the names that the
-// module has for them, a function that called itself once. It exits once
-// what was written has gone: to a pipe, Node may still hold some of it.
-import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node/node.mjs';
+// module has for them, a function that called itself once. So does one
+// in any thread, and the program ends at once, waiting or not. Else it
+// exits once what was written has gone: to a pipe, Node may still hold
+// some of it.
+import { closeSync, readFileSync } from 'node:fs';
+import { failure, nodeInstance, writeAll } from '../host/node/node.mjs';
 
 const [path, ...args] = process.argv.slice(2);
 if (!path) {
@@ -28,25 +30,31 @@ function exit(status) {
   process.stderr.write('', gone);
 }
 
+// Says what failed, after the module's name.
+function say(said) {
+  const [first, ...rest] = said;
+  writeAll(2, new TextEncoder().encode(
+    [`${path}: ${first}`, ...rest].map((line) => `${line}\n`).join('')));
+}
+
+// What a thread that failed tells this one, by the inspector, while it
+// runs or waits in the module (host/node/node-thread.mjs). Node, as it
+// ends, says that it waits for the debugger to disconnect, which is
+// that session, still open: the standard error is closed first. This
+// one waits in the module, and a write's callback would never come: it
+// ends at once.
+globalThis[Symbol.for('ggg thread failed')] = (said) => {
+  say(said);
+  closeSync(2);
+  process.exit(70);
+};
+
 const module = await WebAssembly.compile(readFileSync(path));
 try {
   exit(nodeInstance(module, args).main());
 } catch (e) {
-  if (e instanceof WebAssembly.Exception) {
-    console.error(`${path}: it threw, and nothing caught it`);
-  } else if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) {
-    console.error(`${path}: ${e.message}`);
-    // the stack's frames that are the module's: "at name (wasm://...)"
-    const frames = (e.stack || '').split('\n')
-      .map(line => /^\s*at (\S+) \(wasm:/.exec(line))
-      .filter(Boolean)
-      .map(found => found[1].replace(/^.*\.wasm\./, ''))
-      .filter((name, i, all) => name !== all[i - 1]);
-    if (frames.length) {
-      console.error(`  in ${frames.slice(0, 12).join(' < ')}`);
-    }
-  } else {
-    throw e;
-  }
+  const said = failure(e);
+  if (!said) throw e;
+  say(said);
   exit(70);
 }

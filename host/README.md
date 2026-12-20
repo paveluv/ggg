@@ -166,7 +166,15 @@ written at once as well, so that the two come in the order they were
 given; any other logs by `console.log`, which a test may silence. A
 trap says what it was and the functions it was in, by their names, the
 innermost first, and so does a stack that has no room left, a function
-that called itself said once; the program ends with 70.
+that called itself said once; the program ends with 70. A trap in a
+thread names that thread's functions, `... < in-thread < thread-run`,
+and ends the program at once, though the first thread waits in the
+module for nothing else. No message from a worker reaches a thread
+that waits so: the worker tells Node's own thread by the inspector, a
+session of its own there, which V8 interrupts that thread for
+(`host/node/node-thread.mjs`). `tools/run.mjs` says how the program
+ends then; under a runner that does not, the thread's error goes where
+any worker's goes.
 
 It needs Node 26: the modules use exceptions as WebAssembly now has
 them (`try_table`), which Node 20 does not have.
