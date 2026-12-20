@@ -219,12 +219,23 @@ u32 w2c_host_attention(struct w2c_host* host, u32 raised) {
   return raised & 1;
 }
 
-/* The time, in milliseconds since 1970, as JavaScript's Date has it. */
+/* The time, in milliseconds since 1970, as JavaScript's Date has it:
+   the system's clock when it was first asked, and how long since then
+   by a clock that is never set, as performance.timeOrigin +
+   performance.now() is in JavaScript. So the time between two is what
+   passed, whatever the system's clock was set to meanwhile. */
 f64 w2c_host_now(struct w2c_host* host) {
+  static f64 origin = -1;
   struct timespec now;
   (void)host;
-  clock_gettime(CLOCK_REALTIME, &now);
-  return (f64)now.tv_sec * 1e3 + (f64)now.tv_nsec / 1e6;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  f64 since = (f64)now.tv_sec * 1e3 + (f64)now.tv_nsec / 1e6;
+  if (origin < 0) {
+    struct timespec wall;
+    clock_gettime(CLOCK_REALTIME, &wall);
+    origin = (f64)wall.tv_sec * 1e3 + (f64)wall.tv_nsec / 1e6 - since;
+  }
+  return origin + since;
 }
 
 /* Writes `bytes` random bytes at `at`, of the system's: how many. */

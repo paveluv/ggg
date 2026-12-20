@@ -4,6 +4,8 @@
 #
 # - tests/args.schwa is run with arguments, and must write them to a file
 #   and return how many there were;
+# - tests/long-log.schwa writes 150 KB to its log, which must all come
+#   to a reader of a pipe that is slow to read it;
 # - tests/folders.schwa lists a folder of the tests', which must be its
 #   names in order, a folder's with a slash, and the files' sizes; so
 #   must the host with a window and no browser, and the host in C;
@@ -150,6 +152,16 @@ two words" ]; then
   exit 1
 fi
 echo "a program takes its arguments, writes a file and returns a status"
+
+# what a program logs comes whole to a pipe that is read slowly
+node tools/run.mjs out/schwac.wasm tests/long-log.schwa out/long-log.wasm \
+  > /dev/null
+bytes="$(node tools/run.mjs out/long-log.wasm | (sleep 0.3; cat) | wc -c)"
+if [ "$bytes" -ne 150005 ]; then
+  echo "FAIL a log of 150005 bytes came to a slow pipe as $bytes"
+  exit 1
+fi
+echo "a log of 150 KB comes whole to a pipe that is read slowly"
 
 # a folder's list, in a program built by the compiler that Chez runs
 scheme --script meta/build.ss tests/folders.schwa > /dev/null

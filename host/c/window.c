@@ -477,11 +477,28 @@ static void host_log(const wasmtime_val_t *a, wasmtime_val_t *r) {
   free(text);
 }
 
+// The time, in milliseconds since 1970: the system's clock when the
+// host began, and how long since by a clock that is never set, as
+// performance.timeOrigin + performance.now() is in a browser. So the
+// time between two is what passed, whatever the system's clock was set
+// to meanwhile.
+static double now_origin;
+
+static double now_since(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1000.0 + now.tv_nsec / 1e6;
+}
+
+static void now_begin(void) {
+  struct timespec wall;
+  clock_gettime(CLOCK_REALTIME, &wall);
+  now_origin = wall.tv_sec * 1000.0 + wall.tv_nsec / 1e6 - now_since();
+}
+
 static void host_now(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)a;
-  struct timespec now;
-  clock_gettime(CLOCK_REALTIME, &now);
-  GIVES_F64(now.tv_sec * 1000.0 + now.tv_nsec / 1e6);
+  GIVES_F64(now_origin + now_since());
 }
 
 // How long what the app was told of took since it last asked, at the
@@ -2295,6 +2312,7 @@ static const char *option(int *argc, char **argv, const char *name,
 }
 
 int main(int argc, char **argv) {
+  now_begin();
   // what follows -- is the app's own, and none of the options below
   for (int k = 1; k < argc; k++) {
     if (strcmp(argv[k], "--")) continue;

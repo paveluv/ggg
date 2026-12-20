@@ -1,0 +1,16 @@
+;;; tests/long-log.schwa — a command-line program that writes 150,000
+;;; bytes to its log at once, and then a line more, for the test of
+;;; programs: piped to a reader that is slow, all of it must come
+;;; (./build test).
+
+(module (tests long-log)
+  (import (ggg heap) (ggg base) (ggg host) (ggg program)))
+
+(impl (main) -> i32
+  (let ([n 150000]
+        [s ((@ str) (mem-alloc none (str-room n)))])
+    (set! (str-len s) n)
+    (memory.fill (str-bytes s) #\x n)
+    (host-log s)
+    (host-log "end")
+    0))

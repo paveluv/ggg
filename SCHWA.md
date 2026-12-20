@@ -248,10 +248,13 @@ traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
 - Operands are worked out in the order written, each once: `(min a
   (local.tee a 9))` is of `a` as it was.
 - A choice between literals takes the type of the operand before it:
-  `(>= n64 (if far 32 64))`. Nothing else is guessed: `(i64 ...)` says.
+  `(>= n64 (if far 32 64))`; and so an if's second branch takes the
+  first's, `(if sun (f64 1) (if area 2 4))`, and a cond's clauses the
+  first's. Nothing else is guessed: `(i64 ...)` says.
 - Numbers alone are worked out exactly: `(/ 7 2)` is 3.5, and no whole
-  number, so an `i32` place refuses it. `(i32 (/ 7 2))` is 3, as `(i32
-  x)` of a float is.
+  number, so an `i32` place refuses it, and so does a place moved by
+  it. `(i32 (/ 7 2))` is 3, as `(i32 x)` of a float is, and as `/` of
+  two `i32`s is as the code runs: toward 0.
 - A number from 2^31 up fits an `i32` as its bits, a mask or a color.
   An operator that takes a sign (`< <= > >= / rem shr min max`) refuses
   it beside an `i32`, where it would be a negative number: `<u`, `/u`,
@@ -472,6 +475,8 @@ none                                 ; no place
 (if-some (s m) (then ...) (else ...))
 (while-some (at n (node.next at)) ...)   ; a list's walk: at is n,
                                      ; set to the step on the way back
+(while-some (e (^ at) (edge.next e)) ...)  ; a walk from what is no
+                                     ; variable: from one of its own
 (while-some (job (next-job)) ...)    ; any other place, read each time
 (some-or m other)                    ; m if it is one, and else other
 (sure m)                             ; said to be one: nothing looked at
@@ -521,7 +526,9 @@ none                                 ; no place
   either name, which nothing there sets to what may be none; and the
   step, which may be, is what `n` is set to on the way back to the
   test. It is the bytes of `(while n ... (set! n (node.next (sure
-  n))))`. The variable is the function's, from before the walk. With
+  n))))`. The variable is the function's, from before the walk; a
+  walk from anything else, `(while-some (e (^ at) (edge.next e))
+  ...)`, is from a variable of its own that it is put in first. With
   no step, `(while-some (at place) ...)`, the place is read each time
   round and the name is a variable of its own, two bytes more, and
   four where the function has no other: for a place that is no
@@ -679,6 +686,7 @@ whole, and a folder's names are listed at once, in memory from `who`:
 ```scheme
 (file-string who "notes/a.txt")      ; an (@? str); none: not read
 (file-save "out/b.txt" s)            ; whether it was written
+(file-write "out/c.png" bytes n)     ; n bytes, ggg/host: 0 if written
 (when-some (f (folder-list who "notes"))    ; none: no folder there,
   (each (e (folder-at f 0) (folder.count f))  ; or a host that lists
     (listed.name e) (listed.size e) (listed.time e))   ; none
@@ -690,6 +698,10 @@ The names are in the order of their bytes, the same on every host. A
 folder's ends in "/" (`listed-folder?`), and its size, an i64, is -1,
 as is any that the host can't tell. The time is when it last changed,
 as `host-now` says a time (thousandths of a second since 1970), or -1.
+That time goes by a clock that is never set back, on every host: from
+when the host began by the system's clock, as `performance.timeOrigin
++ performance.now()` in JavaScript, so the time between two calls is
+what passed.
 The host is asked once, with room for some dozens of names, and again
 with room for all if there are more. A browser lists none, nor does a
 thread that a module starts in a window's host.
@@ -738,6 +750,7 @@ said). `v128` is a vector whose lanes aren't said, and fits any.
       [m (< p (f32x3 2.0))])            ; a mask, i32x3: all ones or 0
   (lane p 1)                            ; a number
   (lanes q 2 0 1)                       ; a vector of those lanes
+  (lanes (f64x2 a b) 1 0)               ; both of two lanes: swapped
   (v128.bitselect p (f32x3 0.0) m)      ; p where m, else 0: no jump
   (v128.any_true m) (i32x4.all_true m) (i32x4.bitmask m)
   (i32x4 (v128 p)))                     ; the same bits, other lanes

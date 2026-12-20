@@ -2027,6 +2027,15 @@ sets, and it is set"))
      (binary w-shl n (node-whole (i64 (i32.ctz size))))]
     [else (binary w-* n (node-whole (i64 size)))]))
 
+;; A count that a place is moved by, refused where it is a number with
+;; a fraction: (+ p (/ 7 2)) is no place.
+(func (whole-count [who (@ str)] [n (@ node)]) -> (@ node)
+  (when (and (lit? n) (not (node.whole n)))
+    (oops (string-of (str who) ": a place moves by a whole number of "
+                     "things, and this number has a fraction: (i32 ...) "
+                     "drops it")))
+  n)
+
 ;; So many things as a place of type t is moved by: an i64 in a
 ;; memory of 64-bit addresses, where an i32 that is worked out is made
 ;; one.
@@ -2137,7 +2146,7 @@ sets, and it is set"))
                  (cond
                    [(and (at-type? at)
                          (or (moves? b) (= bt (at-word at))))
-                    (let ([by (things-bytes (wide-by b at)
+                    (let ([by (things-bytes (wide-by (whole-count who b) at)
                                             (step-of who at))]
                           [from (as-address a)]
                           [to (if (= op-word w-+)
@@ -2153,8 +2162,9 @@ sets, and it is set"))
                    [(and (= op-word w-+) (at-type? bt)
                          (or (moves? a) (= at (at-word bt))))
                     (let ([from (as-address b)]
-                          [to (add2 (things-bytes (wide-by a bt)
-                                                  (step-of who bt))
+                          [to (add2 (things-bytes
+                                     (wide-by (whole-count who a) bt)
+                                     (step-of who bt))
                                     from)])
                       (when (and (lit? from) (lit? to))
                         (within-held! who b (node.value from)
@@ -2770,9 +2780,15 @@ sets, and it is set"))
     (while (or ready args)
       (when (= at count) (miscount who count 1))
       (let ([type (word types at)]
+            ;; the last, where more are wanted, is to give them all:
+            ;; it is told their types, (return (values n none))
+            [wanted (if (and (= ready none) args (= (form-cdr args) none)
+                             (> (- count at) 1))
+                        (several-of (+ types at) (- count at))
+                        type)]
             [n (if-some (ready ready)
                  (then ready)
-                 (else (ex (form-car args) vars type)))]
+                 (else (ex (form-car args) vars wanted)))]
             [nt (node.type n)])
         ;; of a function for any type: the operand says what the names
         ;; in its parameter's type stand for
@@ -3326,7 +3342,9 @@ sets, and it is set"))
 
 ;; (lanes v k ...) is a vector of the lanes of v that are numbered, in
 ;; that order: two, three or four of them, of a vector of floats or of
-;; whole numbers of 32 bits. Four are an i8x16.shuffle of v and itself,
+;; whole numbers of 32 bits; or both of a vector of two lanes of 64
+;; bits, f64x2 or i64x2, (lanes v 1 0) its two swapped. Four, or two of
+;; 64 bits, are an i8x16.shuffle of v and itself,
 ;; whose lanes are in the instruction: V8 makes it one instruction,
 ;; where a swizzle by a vector written out is four in a loop, the vector
 ;; being made again at each use. That is the same bytes where v is a
@@ -3344,13 +3362,20 @@ sets, and it is set"))
           [rest (form-cdr (form-cdr form))]
           [whole (and (lanes-type? (node.type v))
                       (= (lanes-as (node.type v)) t-i32x4))]
-          [to (case n
-                [(2) (if whole t-i32x2 t-f32x2)]
-                [(3) (if whole t-i32x3 t-f32x3)]
+          [wide (one-of t t-f64x2 t-i64x2)]
+          [to (cond
+                [wide t]
+                [(= n 2) (if whole t-i32x2 t-f32x2)]
+                [(= n 3) (if whole t-i32x3 t-f32x3)]
                 [else (if whole t-i32x4 t-f32x4)])])
-      (unless (and (lanes-type? t) (one-of (lanes-as t) t-f32x4 t-i32x4))
+      (unless (or wide (and (lanes-type? t)
+                            (one-of (lanes-as t) t-f32x4 t-i32x4)))
         (oops (string-of "lanes: " (str (type-name t))
-                         " is no vector of floats, nor of i32s")))
+                         " is no vector of lanes of 32 or 64 bits:"
+                         " i8x16.shuffle takes any")))
+      (when (and wide (!= n 2))
+        (oops (string-of "lanes: " (str (type-name t))
+                         " is two lanes, and takes both: (lanes v 1 0)")))
       ;; a lane's four bytes for each that is asked, and nothing for the
       ;; rest: a place past the vector reads as 0
       (memory.fill bytes 255 16)
@@ -3360,10 +3385,15 @@ sets, and it is set"))
           (unless (and (>= k 0) (< k (i64 (lanes-count t))))
             (oops (string-of "lanes: " (str (type-name t)) " has "
                              (int (lanes-count t)) " lanes")))
-          (set! (word bytes i)
-                (+ (* (shl (i32 k) 2) #x01010101) #x03020100)))
+          (if wide
+              (for (half 0 2)
+                (set! (word bytes (+ (shl i 1) half))
+                      (+ (* (+ (shl (i32 k) 3) (shl half 2)) #x01010101)
+                         #x03020100)))
+              (set! (word bytes i)
+                    (+ (* (shl (i32 k) 2) #x01010101) #x03020100))))
         (set! rest (form-cdr rest)))
-      (when (and (= n 4) (= shading-now 0))
+      (when (and (or (= n 4) wide) (= shading-now 0))
         (let ([w (co v t "lanes")]
               [mix (instr-new c-who op-i8x16.shuffle)])
           (set! (instr.a mix) (i64.load ((@ i64) bytes)))
@@ -4069,6 +4099,18 @@ sets, and it is set"))
       [floats t-f32]
       [else t-i32])))
 
+;; What an if's second branch is told is wanted of it: where nothing
+;; says, the first branch's type, if that is a number's or a vector's,
+;; so that a choice between numbers in the second takes it, as an
+;; operand after another does: (if far (f64 1) (if near 2 3)), and a
+;; cond that is made of such ifs.
+(func (branch-hint [a (@ node)] [hint i32]) -> i32
+  (let ([t (node.type a)])
+    (if (and (= hint 0) (not (lit? a))
+             (or (one-of t t-i32 t-i64 t-f32 t-f64) (lanes-type? t)))
+        t
+        hint)))
+
 ;; Returns the type that an if's two branches have between them.
 (func (branch-type [a (@ node)] [b (@ node)] [hint i32]) -> i32
   (let ([both (mem-alloc c-who 8)])
@@ -4121,7 +4163,7 @@ sets, and it is set"))
        (node-of t-void if)]
       [else
        (let ([a (ex-branch (form-car rest) 0 yes hint)]
-             [b (ex-branch (form-car other) 1 vars hint)]
+             [b (ex-branch (form-car other) 1 vars (branch-hint a hint))]
              [t (branch-type a b hint)])
          (set! (instr.count if) 1)
          (cond

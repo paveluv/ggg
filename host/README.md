@@ -129,7 +129,10 @@ reads its own (`(ggg args)`: `arg-count`, `arg`).
 
 An app that runs threads needs a page that is isolated from other
 sites. Where the server does not say so, the page has a worker add the
-headers (`web/isolate.js`) and loads itself again. A page is heard
+headers (`web/isolate.js`) and loads itself again. Such a page also
+has a finer clock: `performance.now()`, and so `host-now`, step by
+5 µs in Chromium, where a page that is not isolated has 100. A page is
+heard
 only once a key or a button has gone down: that is the browser's rule.
 
 **To step through a module in the browser's debugger**, build it with
@@ -361,7 +364,10 @@ In the window:
 - Alt and the left arrow goes back to the app that was left for this
   one, as in a browser.
 - F11, or Alt and Enter, has the window fill the screen, or not.
-- Control or Command with C, X and V copies, cuts and pastes.
+- Control or Command with C, X and V copies, cuts and pastes. The key
+  reaches the app too, before the paste does (`app-key`, then
+  `app-paste`), in a browser as well: an app that does something at
+  every key leaves Control and Command V to the paste.
 - An app is heard from the start: no key has to go down first, as in
   a browser.
 

@@ -3327,3 +3327,48 @@
       ;; and what is written is read back as it was
       (json-in! (text-start t) (text-size t))
       (check (str=? (json-str none (json-top)) s)))))
+
+;;; What a program that ported a geometry engine found (gggbob's
+;;; PAIN.md): forms that were refused, or took a type that was not
+;;; meant, and are taken now.
+
+(layout walked [next (@? walked)] [value i32])
+(buffer walk walked 3)
+(buffer walk-from (@? walked) 1)
+
+;; a choice between numbers in an if's second branch takes the first
+;; branch's type, as an operand after another does
+(func (chosen-f64 [sun i32] [area i32]) -> f64
+  (let ([x (if sun (f64 1) (if area (* 2 pi) (* 4 pi)))])
+    x))
+
+;; none among several values takes the type of its place
+(func (found [n i32]) -> (i32 (@? walked))
+  (when (> n 0) (return (values n walk)))
+  (return (values n none)))
+
+(test gggbob-pains
+  ;; both branches are f64: 2π to an f64's last bit, not an f32's
+  (check (= (chosen-f64 0 1) (* 2 (f64 pi))))
+  (check (= (chosen-f64 1 0) 1.0))
+  (let ([(n p) (found 0)])
+    (check (= n 0))
+    (check (= p none)))
+  (let ([(n p) (found 2)])
+    (check (= p walk)))
+  ;; the two lanes of 64 bits of a vector, swapped
+  (let ([v (lanes (f64x2 1.5 -2.0) 1 0)]
+        [w (lanes (i64x2 7 9) 1 0)])
+    (check (= (lane v 0) -2.0))
+    (check (= (lane v 1) 1.5))
+    (check (= (lane w 0) 9))
+    (check (= (lane w 1) 7)))
+  ;; a walk from what is no variable: a list of three, from a buffer
+  (for (i 0 3)
+    (set! (walked.value (+ walk i)) (+ i 1))
+    (set! (walked.next (+ walk i)) (if (< i 2) (+ walk (+ i 1)) none)))
+  (set! (^ walk-from) walk)
+  (let ([sum 0])
+    (while-some (e (^ walk-from) (walked.next e))
+      (set! sum (+ (* sum 10) (walked.value e))))
+    (check (= sum 123))))

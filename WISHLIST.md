@@ -522,6 +522,49 @@ an `impl` by its names alone was built and taken back: what a
 definition takes is to be on the page where it is read. It is here so
 that it is not proposed again without a case that is new.
 
+## A case of strings
+
+`case` chooses by numbers known as the module is built. A choice by a
+string's bytes is a `cond` of `str=?`, the string named again in each
+clause: `[(str=? name "position") 15]`.
+
+Where, as of 2026-12-20: the compiler's writers of shaders, 276
+clauses, `schwa/spirv.schwa` 171 (builtins, a function's name to its
+instruction), `schwa/msl.schwa` 86, `schwa/shade.schwa` 17,
+`schwa/wgsl.schwa` 2. Asked for, 2026-12-20, by gggbob's PAIN.md (a port
+of a geometry engine): the command and keyword names of its language,
+dozens, by a `one-name?` of its own and chains of `str=?`.
+
+What it costs today: no byte, the `cond` being what a case of strings
+would be built as; the name again in every clause.
+
+Considered, and nothing chosen: a macro of `ggg/base`, `(case-str name
+[("position") 15] [("front_facing" "facing") 17] [else 0])`, the name
+worked out once, which would be the same bytes as the `cond`.
+
+## Undone on every way out
+
+What is set for a while and must be set back, the frame's top or a
+library's current arena, is set back by hand at each way out: after
+the body, before each `return`, and in a `catch_all` that throws on.
+
+Where, as of 2026-12-20: `(frame-mark)` and `(frame-back! mark)` in
+`ggg/decimal.schwa` (3), `ggg/pool.schwa` (2), `schwa/session.schwa`
+(2), `schwa/build.schwa` and `ex-check` of `schwa/expand.schwa`. Asked
+for, 2026-12-20, by gggbob's PAIN.md: `scratch-triangles` of its
+`bob/ray-grid.schwa` puts a scratch arena in the scene's stead and puts
+the scene's back on a normal return and in a `catch_all`; and many
+short-lived vectors of three, each a record in the frame, that a
+function with early returns gives back.
+
+What it costs today: the setting back at each way out, and a way out
+that forgets it, which nothing checks.
+
+Considered, and nothing chosen: `(with-frame body ...)`, the frame set
+back after the body, at a `return` in it, and as an exception goes
+through; and its general form, `(undo-after (set-back form) body
+...)`.
+
 ## Recordings of Ogg and Opus
 
 Not the language's: a library's, kept here as the next format that a

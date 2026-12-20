@@ -845,6 +845,14 @@
 
 (define (power-of-two? n) (and (> n 0) (= (bitwise-bit-count n) 1)))
 
+;; A count that a place is moved by, refused where it is a number with
+;; a fraction: (+ p (/ 7 2)) is no place.
+(define (whole-count who n)
+  (when (and (lit? n) (not (integer? (lit-value n))))
+    (schwa-error "~a: a place moves by a whole number of things, and this \
+                  number has a fraction: (i32 ...) drops it" who))
+  n)
+
 ;; So many things as the bytes that they are, each of `size`.
 (define (things-bytes n size)
   (cond
@@ -910,7 +918,8 @@
             (when (maybe-node? b) (not-for-place who bt))
             (cond
               [(and (place? at) (or (moves? b) (eq? bt (place-word at))))
-               (let* ([by (things-bytes (wide-by b at) (step-of who at))]
+               (let* ([by (things-bytes (wide-by (whole-count who b) at)
+                                        (step-of who at))]
                       [from (as-address a)]
                       [to (if (eq? who '+) (add2 from by) (sub2 from by))])
                  (let ([place (as-place to at)])
@@ -922,7 +931,8 @@
               [(and (eq? who '+) (place? bt)
                     (or (moves? a) (eq? at (place-word bt))))
                (let* ([from (as-address b)]
-                      [to (add2 (things-bytes (wide-by a bt)
+                      [to (add2 (things-bytes (wide-by (whole-count who a)
+                                                        bt)
                                               (step-of who bt))
                                 from)])
                  (let ([place (as-place to bt)])

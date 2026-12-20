@@ -499,12 +499,8 @@ line 8: f: n wants (@ node), has (@? node)
 line 7: f: n wants (@? node), has (@ shot)
   in (br top n s)
   in (if-some (at n) (then (set! sum (+ sum (node.value at))) (br top n s)))
-> a walk with a step, of what is no variable
-line 6: f: while-some: (node.next n) is no variable from before the loop: a
-jump back to a loop sets one, (br loop v value)
-  in (br top (node.next n) (node.next at))
-  in (if-some (at (node.next n)) (then (set! sum (+ sum (node.value at))) (br
-top (node.next n) (node.next at))))
+> a walk with a step, from a field, is taken
+taken
 > a walk with a step, of a variable of the module's
 line 7: f: while-some: first is no variable from before the loop: a jump back
 to a loop sets one, (br loop v value)
@@ -1063,11 +1059,8 @@ test ...) and (forever ...) repeat
 line 4: f: a loop that nothing jumps back to runs once, as a block does: (while
 test ...) and (forever ...) repeat
   in (loop (set! n (+ n 1)))
-> a walk of a list from what is no variable
-line 6: f: while-some: (start) is no variable from before the loop: a jump back
-to a loop sets one, (br loop v value)
-  in (br top (start) (start))
-  in (if-some (p (start)) (then (inc! n) (br top (start) (start))))
+> a walk of a list from a call is taken
+taken
 > an import with a prefix, and none said
 line 1: an import with a prefix is (prefix import p:)
 > a name that an import with a prefix brings, defined again
@@ -1082,3 +1075,15 @@ taken
 > a name that an import gives
 line 3: str-len is imported from (ggg base), and can't be defined: import
 (except (ggg base) str-len), or (only (ggg base) name ...)
+> a place moved by a number with a fraction
+line 5: f: +: a place moves by a whole number of things, and this number has a
+fraction: (i32 ...) drops it
+  in (+ times (/ runs 2))
+  in (^ (+ times (/ runs 2)))
+> the lanes of a vector of two, three of them
+line 3: f: lanes: f64x2 is two lanes, and takes both: (lanes v 1 0)
+  in (lanes v 1 0 1)
+> the lanes of a vector of lanes of 16 bits
+line 3: f: lanes: i16x8 is no vector of lanes of 32 or 64 bits: i8x16.shuffle
+takes any
+  in (lanes v 1 0 3 2)

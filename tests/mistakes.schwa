@@ -656,7 +656,7 @@
     (while-some (at n s)
       (set! sum (+ sum (node.value at))))
     sum))
-;;; a walk with a step, of what is no variable
+;;; a walk with a step, from a field, is taken
 (layout node [value i32] [next (@? node)])
 (func (f [n (@ node)]) -> i32
   (let ([sum 0])
@@ -1561,7 +1561,7 @@
 (func (f [n i32]) -> i32
   (loop (set! n (+ n 1)))
   n)
-;;; a walk of a list from what is no variable
+;;; a walk of a list from a call is taken
 (func (start) -> (@? u8) none)
 (func (f) -> i32
   (let ([n 0])
@@ -1585,3 +1585,11 @@
   (+ (b:str-len "two") (c:str-len "three")))
 ;;; a name that an import gives
 (func (str-len [s i32]) -> i32 s)
+;;; a place moved by a number with a fraction
+(const runs 7)
+(buffer times f64 runs)
+(func (f) -> f64 (^ (+ times (/ runs 2))))
+;;; the lanes of a vector of two, three of them
+(func (f [v f64x2]) -> f64x2 (lanes v 1 0 1))
+;;; the lanes of a vector of lanes of 16 bits
+(func (f [v i16x8]) -> i16x8 (lanes v 1 0 3 2))

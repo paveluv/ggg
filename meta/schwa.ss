@@ -2396,7 +2396,12 @@
       [else
        ;; `first`, if it is given, is what the first operand's node is
        ;; made by before it is coerced: an address, of a place.
-       (let* ([given (ex (car args) vars (car left))]
+       ;; the last, where more are wanted, is to give them all: it is
+       ;; told their types, (return (values n none))
+       (let* ([given (ex (car args) vars
+                         (if (and (null? (cdr args)) (pair? (cdr left)))
+                             left
+                             (car left)))]
               [first? (and (pair? first) (null? forms)
                            (= (length left) (length types)))]
               [n (if first? ((car first) given) given)]
@@ -3558,6 +3563,16 @@
       (ex-body (cdr b) vars hint)
       (ex b vars hint)))
 
+;; What an if's second branch is told is wanted of it: where nothing
+;; says, the first branch's type, if that is a number's or a vector's,
+;; so that a choice between numbers in the second takes it, as an
+;; operand after another does: (if far (f64 1) (if near 2 3)).
+(define (branch-hint a hint)
+  (let ([t (node-type a)])
+    (if (and (not hint) (or (memq t '(i32 i64 f32 f64)) (lanes-type? t)))
+        t
+        hint)))
+
 ;; An if of a test that is made already, and of its branches, one or
 ;; two. `yes` is what the first branch has in scope: more than the
 ;; second by a name, where the test gave one (if-some).
@@ -3568,7 +3583,7 @@
                                           "if")))
                  'void)
       (let* ([a (if-branch (car rest) #f yes hint)]
-             [b (if-branch (cadr rest) #t vars hint)]
+             [b (if-branch (cadr rest) #t vars (branch-hint a hint))]
              [t (branch-type a b hint)])
         (if (valued? t)
             (make-node `(if (result ,@(result-types t)) ,test
@@ -5375,7 +5390,8 @@
                  'i8x16))))
 
 ;; (lanes v k k k k) is a vector of four lanes of v, in that order, of
-;; a vector of floats or of i32s: an i8x16.shuffle of v and itself, as
+;; a vector of floats or of i32s, or (lanes v k k) of both of an f64x2
+;; or an i64x2: an i8x16.shuffle of v and itself, as
 ;; the compiler in schwa writes it, v kept in a variable where it is no
 ;; name or number. Two or three lanes are a vector that only the
 ;; compiler in schwa has.
@@ -5386,22 +5402,30 @@
                     to four"))
     (let* ([v (materialize (ex (cadr form) vars #f) #f)]
            [t (node-type v)])
-      (unless (memq t '(f32x4 i32x4))
-        (schwa-error "lanes: ~a is no vector of floats, nor of i32s" t))
-      (unless (= n 4)
-        (schwa-error "lanes: ~a of them are a vector that only the \
-                      compiler in schwa builds" n))
-      (let* ([ks (map-in-order
+      (unless (memq t '(f32x4 i32x4 f64x2 i64x2))
+        (schwa-error "lanes: ~a is no vector of lanes of 32 or 64 bits: \
+                      i8x16.shuffle takes any" t))
+      (let ([wide (memq t '(f64x2 i64x2))])
+        (when (and wide (not (= n 2)))
+          (schwa-error "lanes: ~a is two lanes, and takes both: \
+                        (lanes v 1 0)" t))
+        (unless (or wide (= n 4))
+          (schwa-error "lanes: ~a of them are a vector that only the \
+                        compiler in schwa builds" n)))
+      (let* ([size (if (memq t '(f64x2 i64x2)) 8 4)]
+             [ks (map-in-order
                   (lambda (f)
                     (let ([k (const-number f "the number of a lane" vars)])
-                      (unless (and (exact? k) (integer? k) (<= 0 k 3))
-                        (schwa-error "lanes: ~a has 4 lanes" t))
+                      (unless (and (exact? k) (integer? k)
+                                   (<= 0 k (- (quotient 16 size) 1)))
+                        (schwa-error "lanes: ~a has ~a lanes" t
+                                     (quotient 16 size)))
                       k))
                   (cddr form))]
              [bytes (apply append
                            (map (lambda (k)
-                                  (map (lambda (b) (+ (* 4 k) b))
-                                       '(0 1 2 3)))
+                                  (map (lambda (b) (+ (* size k) b))
+                                       (iota size)))
                                 ks))]
              [w (co v t "lanes")])
         (make-node
