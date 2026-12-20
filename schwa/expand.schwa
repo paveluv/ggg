@@ -2537,7 +2537,8 @@ sets, and it is set"))
 (func (data-unit [kind (@? form)]) -> i32
   (if (form-id? kind)
       (case (form-atom kind)
-        [(w-u8) 1]
+        [(w-u8 w-i8) 1]
+        [(w-u16 w-i16) 2]
         [(w-i32 w-f32) 4]
         [(w-i64 w-f64) 8]
         [else 0])
@@ -2577,7 +2578,8 @@ sets, and it is set"))
         [count (form-length values)]
         [bytes (mem-alloc c-who (max 8 (* size count)))])
     (when (= size 0)
-      (oops "data is of u8, i32, i64, f32 or f64, or of (@ type)"))
+      (oops (str+ "data is of u8, i8, u16, i16, i32, i64, f32 or f64, or "
+                  "of (@ type)")))
     (if held
         (begin
           (for (i 0 count)
@@ -2603,6 +2605,24 @@ sets, and it is set"))
                                (<= (node.value n) 255))
                     (wont-fit (node.value n) "a u8"))
                   (i32.store8 ((@ u8) at) (i32 (node.value n)))]
+                 [(w-i8 w-u16 w-i16)
+                  (let ([word (form-atom kind)]
+                        [name (case word
+                                [(w-i8) "an i8"] [(w-u16) "a u16"]
+                                [else "an i16"])]
+                        [least i64 (case word
+                                     [(w-i8) -128] [(w-i16) -32768] [else 0])]
+                        [most i64 (case word
+                                    [(w-i8) 127] [(w-i16) 32767]
+                                    [else 65535])])
+                    (unless (node.whole n)
+                      (oops (string-of (str name) " is a whole number")))
+                    (unless (and (>= (node.value n) least)
+                                 (<= (node.value n) most))
+                      (wont-fit (node.value n) name))
+                    (if (= word w-i8)
+                        (i32.store8 ((@ u8) at) (i32 (node.value n)))
+                        (i32.store16 ((@ u16) at) (i32 (node.value n)))))]
                  [(w-i32)
                   (unless (node.whole n) (oops "an i32 is a whole number"))
                   (unless (and (>= (node.value n) -2147483648)

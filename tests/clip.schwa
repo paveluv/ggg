@@ -1,4 +1,5 @@
-;;; tests/clip.schwa — recorded sound (ggg/clip.schwa, ggg/wav.schwa),
+;;; tests/clip.schwa — recorded sound (ggg/clip.schwa, ggg/wav.schwa,
+;;; ggg/mp3.schwa),
 ;;; with no device and nobody to hear: frames are numbers, and a test
 ;;; holds them to the clip's. A clip of whole numbers at the device's
 ;;; rate is heard as it is, each side of a frame its number over 32768,
@@ -9,7 +10,7 @@
 
 (module (tests clip)
   (import (ggg base) (ggg math) (ggg heap) (internals (ggg sound))
-          (ggg arcade) (internals (ggg clip)) (ggg wav)))
+          (ggg arcade) (internals (ggg clip)) (ggg wav) (ggg mp3)))
 
 (host-func (clock-set! [ms f64]) "test" "clock")
 
@@ -551,3 +552,27 @@
     (check (= (wav-read none file n) none))
     (check (= (wav-read none file 11) none))
     (check (= (wav-load none "out/no-such.wav") none))))
+
+;; Beeps' MP3 (apps/beeps/recording.mp3) is a clip as a WAV is: three
+;; seconds and a fifth to the frame, as LAME's frame of no sound says,
+;; and the first bell in the left ear. tests/mp3.mjs holds the samples
+;; of MP3s to ffmpeg's.
+(test an-mp3
+  (let ([back (mp3-load none "apps/beeps/recording.mp3")])
+    (check (!= back none))
+    (when-some (c back)
+      (check (= (clip.rate c) 44100))
+      (check (= (clip.sides c) 2))
+      (check (= (clip.kind c) clip-whole))
+      (check (= (clip.frames c) 141120))
+      (let ([at ((@ i16) (clip.at c))]
+            [left 0]
+            [right 0])
+        (for (i 0 17640)
+          (set! left (+ left (abs (^ (+ at (shl i 1))))))
+          (set! right (+ right (abs (^ (+ at (+ (shl i 1) 1)))))))
+        (check (> left (* 4 right)))
+        (check (> right 0)))
+      (clip-free! none c)))
+  (check (= (mp3-load none "tests/clip.schwa") none))
+  (check (= (mp3-load none "out/no-such.mp3") none)))

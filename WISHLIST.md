@@ -522,6 +522,17 @@ an `impl` by its names alone was built and taken back: what a
 definition takes is to be on the page where it is read. It is here so
 that it is not proposed again without a case that is new.
 
+## Recordings of Ogg and Opus
+
+Not the language's: a library's, kept here as the next format that a
+clip may be read of, if one is wanted. MP3 is decoded in schwa since
+2026-12-19 (`ggg/mp3.schwa`): the picture book that asked
+(LETTER-TO-GGG.md of the German project, item 11) asked for MP3 or
+Ogg/Opus, and its narration comes as MP3. Opus is smaller for speech
+at the same quality, and is two coders in one, SILK's for speech and
+CELT's, with a coder of ranges under both, in Ogg's pages: a decoder
+several times the size of MP3's.
+
 ## Mistakes that are known to be taken
 
 Not wishes: each is to be refused, with a part of

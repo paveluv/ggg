@@ -1,0 +1,20 @@
+;;; tests/mp3.schwa — ggg/mp3 shown to the host for tests/mp3.mjs, which
+;;; holds what it decodes to what ffmpeg does. The host writes a file's
+;;; bytes into `input`, and reads the clip that `decode` made.
+
+(module (tests mp3)
+  (import (ggg heap) (ggg base) (ggg clip) (ggg mp3)))
+
+(buffer input u8 4194304)
+
+(func (input-place) -> (@ u8) input)
+(expose "input" input-place)
+
+;; The clip of the n bytes in `input`, or 0.
+(func (decode [n i32]) -> i32
+  (i32 (mp3-read none input n)))
+(expose "decode" decode)
+
+(func (clip-gone [c i32])
+  (clip-free! none ((@ clip) c)))
+(expose "free" clip-gone)

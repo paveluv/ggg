@@ -65,6 +65,12 @@
 (data d u8 1 2 300)
 ;;; data past an i32
 (data d i32 1 4294967296)
+;;; data past a u16
+(data d u16 1 65536)
+;;; data past an i16
+(data d i16 -32769)
+;;; data of i8 given a fraction
+(data d i8 1 2.5)
 ;;; a narrow field given what doesn't fit it
 (layout rec [x f32] [n u8] [m i16])
 (func (f [p (@ rec)]) (set! (rec.n p) 300))

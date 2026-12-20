@@ -317,6 +317,8 @@ case "${1:-all}" in
     node tests/crypto.mjs out/crypto.wasm
     compile tests/certs.schwa
     node tests/certs.mjs out/certs.wasm
+    compile tests/mp3.schwa
+    node tests/mp3.mjs out/mp3.wasm
     tests/programs.sh
     tests/compile.sh
     node tests/checked.mjs

@@ -40,6 +40,12 @@ line 3: a field's type is a type, and n bytes are [name u8 n]
 line 3: 300 doesn't fit a u8
 > data past an i32
 line 3: 4294967296 doesn't fit an i32
+> data past a u16
+line 3: 65536 doesn't fit a u16
+> data past an i16
+line 3: -32769 doesn't fit an i16
+> data of i8 given a fraction
+line 3: an i8 is a whole number
 > a narrow field given what doesn't fit it
 line 4: f: 300 doesn't fit rec.n, a field of 8 bits
   in (set! (rec.n p) 300)
@@ -972,9 +978,9 @@ nothing is there
   in (^ (+ names 2))
   in (str.length (^ (+ names 2)))
 > data of a layout
-line 4: data is of u8, i32, i64, f32 or f64, or of (@ type)
+line 4: data is of u8, i8, u16, i16, i32, i64, f32 or f64, or of (@ type)
 > data of places in another memory
-line 4: data is of u8, i32, i64, f32 or f64, or of (@ type)
+line 4: data is of u8, i8, u16, i16, i32, i64, f32 or f64, or of (@ type)
 > a string in data of bytes
 line 3: a string in data is its address, an i32
 > data kept aside of strings

@@ -164,7 +164,8 @@ column is named, as the place where it should probably have ended.
 (consts 0 kind-box kind-line kind-text) ; 0, 1, 2
 (var count i32 0)                       ; a global; each thread's own
 (buffer recs rec most)                  ; static: room for so many recs
-(data primes i32 2 3 5 7)               ; static, with values
+(data primes i32 2 3 5 7)               ; static, with values: of u8,
+                                        ; i8, u16, i16, i32, i64, f32, f64
 (data names (@ str) "one" "two")        ; of places: (^ (+ names 1))
 (layout rec [kind i32] [x f32] [y f32] [name u8 16] [flag u8])
 (func (area [w f32] [h f32]) -> f32 (* w h))
@@ -1199,6 +1200,7 @@ second, and so does a change of how loud.
                                            ; is sent
 (wav-load who path) (wav-read who at bytes)   ; a clip, or none
 (wav-save who path c) (wav-size c) (wav-write! c at)
+(mp3-load who path) (mp3-read who at bytes)   ; a clip of 16-bit frames
 ```
 
 A WAV is what a clip keeps, 16-bit or float, one side or two, so it is
@@ -1208,6 +1210,18 @@ out there (a long frame, a hidden page) goes on where they did.
 `(sound-hush)` leaves clips alone. A module that imports `ggg/clip` has
 its sound side fill `sound-room` and `sound-fill`, hooks of
 `ggg/sound`; one that doesn't pays nothing for it.
+
+An MP3 is decoded here, whole, as it is read (`ggg/mp3.schwa`): MPEG-1,
+2 and 2.5 of layer III, one side or two, at any rate of bits or of
+samples, its ID3 tags passed over. A file of LAME's or of ffmpeg's is
+as long as what was encoded, to the sample: what the encoder added
+before and after, which its first frame says, is left out. Every
+sample is within 1 of ffmpeg's (`tests/mp3.mjs`). Decoding is some
+2,000 times as fast as the sound plays: 98 seconds of narration, an
+MP3 of 1.6 MB, in 50 thousandths of a second (1,100 times with V8's
+first compiler alone). It adds 19 KB to a module, and 47 KB of memory
+for its tables, which the first file makes; a file is decoded in 30 KB
+of memory that `who` gives for that while.
 
 ## 11. Fast code
 

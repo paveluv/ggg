@@ -2169,6 +2169,9 @@
 (data test-bytes u8 1 2 255 (+ 248 six))
 (data test-words i32 -1 (* six 1000) #xffffffff)
 (data test-floats f32 half (/ six 4) (sqrt 16))
+(data test-halves u16 1 65535 (* six 1000))
+(data test-signed-halves i16 -32768 32767 (- six))
+(data test-signed-bytes i8 -128 127 (- six))
 
 (test constants
   (check (= six 6))
@@ -2182,7 +2185,16 @@
   (check (= (i32.load offset=8 test-words) -1))
   (check (= (f32.load test-floats) 0.5))
   (check (= (f32.load offset=4 test-floats) 1.5))
-  (check (= (f32.load offset=8 test-floats) 4.0)))
+  (check (= (f32.load offset=8 test-floats) 4.0))
+  (check (= (^ test-halves) 1))
+  (check (= (^ (+ test-halves 1)) 65535))
+  (check (= (^ (+ test-halves 2)) 6000))
+  (check (= (^ test-signed-halves) -32768))
+  (check (= (^ (+ test-signed-halves 1)) 32767))
+  (check (= (^ (+ test-signed-halves 2)) -6))
+  (check (= (^ test-signed-bytes) -128))
+  (check (= (^ (+ test-signed-bytes 1)) 127))
+  (check (= (^ (+ test-signed-bytes 2)) -6)))
 
 ;; A float worked out as the module is built is the same of either
 ;; compiler, to the bit: what is no number has its sign clear, whatever

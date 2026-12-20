@@ -5358,6 +5358,44 @@
                               '(v128 v128) vars))
                  'i8x16))))
 
+;; (lanes v k k k k) is a vector of four lanes of v, in that order, of
+;; a vector of floats or of i32s: an i8x16.shuffle of v and itself, as
+;; the compiler in schwa writes it, v kept in a variable where it is no
+;; name or number. Two or three lanes are a vector that only the
+;; compiler in schwa has.
+(define-special (lanes form vars hint)
+  (let ([n (- (length form) 2)])
+    (unless (<= 2 n 4)
+      (schwa-error "lanes: it is (lanes vector number number ...), two \
+                    to four"))
+    (let* ([v (materialize (ex (cadr form) vars #f) #f)]
+           [t (node-type v)])
+      (unless (memq t '(f32x4 i32x4))
+        (schwa-error "lanes: ~a is no vector of floats, nor of i32s" t))
+      (unless (= n 4)
+        (schwa-error "lanes: ~a of them are a vector that only the \
+                      compiler in schwa builds" n))
+      (let* ([ks (map-in-order
+                  (lambda (f)
+                    (let ([k (const-number f "the number of a lane" vars)])
+                      (unless (and (exact? k) (integer? k) (<= 0 k 3))
+                        (schwa-error "lanes: ~a has 4 lanes" t))
+                      k))
+                  (cddr form))]
+             [bytes (apply append
+                           (map (lambda (k)
+                                  (map (lambda (b) (+ (* 4 k) b))
+                                       '(0 1 2 3)))
+                                ks))]
+             [w (co v t "lanes")])
+        (make-node
+         (if (simple? w)
+             `(i8x16.shuffle ,@bytes ,w ,w)
+             (let ([keep (new-local! 'lanes t)])
+               `(i8x16.shuffle ,@bytes (local.tee ,(set-of! keep) ,w)
+                               (local.get ,keep))))
+         t)))))
+
 ;; Returns what a form is, as the module is built: a number, or a
 ;; string. The form is a definition's own, or one among a function's
 ;; variables.
@@ -6876,6 +6914,18 @@
           (lambda (bv i v)
             (data-fits! v "a byte" "a u8" 0 255)
             (bytevector-u8-set! bv i v)))
+   (cons* 'i8 1
+          (lambda (bv i v)
+            (data-fits! v "an i8" "an i8" -128 127)
+            (bytevector-s8-set! bv i v)))
+   (cons* 'u16 2
+          (lambda (bv i v)
+            (data-fits! v "a u16" "a u16" 0 65535)
+            (bytevector-u16-set! bv i v 'little)))
+   (cons* 'i16 2
+          (lambda (bv i v)
+            (data-fits! v "an i16" "an i16" -32768 32767)
+            (bytevector-s16-set! bv i v 'little)))
    (cons* 'i32 4
           (lambda (bv i v)
             (data-fits! v "an i32" "an i32" -2147483648 4294967295)
@@ -7051,7 +7101,8 @@
 (define (data-kind type)
   (or (and (data-held type) (assq 'i32 data-kinds))
       (and (symbol? type) (assq type data-kinds))
-      (schwa-error "data is of u8, i32, i64, f32 or f64, or of (@ type)")))
+      (schwa-error "data is of u8, i8, u16, i16, i32, i64, f32 or f64, or \
+                    of (@ type)")))
 
 ;; A value of data that holds places of a type, as the address that it
 ;; is: a string, none, or a place that is known as the module is built.
@@ -7109,7 +7160,8 @@
           [else #f])))
 
 ;; (data name type value ...) places the values in memory, one after
-;; another, each as its type (u8, i32, i64, f32 or f64) has it; name is
+;; another, each as its type (u8, i8, u16, i16, i32, i64, f32 or f64)
+;; has it; name is
 ;; their address. Data of a place's type, (data names (@ str) "one"
 ;; "two"), is the addresses of what its values are: strings, none where
 ;; the type may be, and places that are known as the module is built.

@@ -4,7 +4,8 @@
 ;;; (ggg/arcade.schwa), and the picture of a sound is the same instrument
 ;;; asked for the same samples, with nobody to hear. A tune is such
 ;;; samples too, kept in a clip and heard as a recording is
-;;; (ggg/clip.schwa).
+;;; (ggg/clip.schwa). And one recording is of the tree's, an MP3, which
+;;; is decoded here (ggg/mp3.schwa).
 ;;;
 ;;; It is a test to make by hand as well: a check at a time is on the
 ;;; screen, what to do, what is then to be heard, and what to be seen.
@@ -20,11 +21,12 @@
 ;;;   T             the tune stopped, or played on from where it stands
 ;;;   , and .       a second back in it, and on
 ;;;   up and down   the tune louder and softer
+;;;   M             the recording, played from its beginning
 ;;;   Space         everything dies away
 
 (module (apps beeps)
   (import (ggg base) (ggg math) (ggg gfx) (ggg shell) (ggg sound)
-          (ggg arcade) (ggg clip)))
+          (ggg arcade) (ggg clip) (ggg mp3)))
 
 ;;; ---------------------------------------------------------------- the sounds
 
@@ -178,11 +180,45 @@
 (func (tenths [seconds f64]) -> i32
   (i32 (nearest (* 10.0 seconds))))
 
+;;; ---------------------------------------------------------------- an MP3
+;;; An MP3 of the tree's, apps/beeps/recording.mp3, which
+;;; apps/beeps/recording.mjs makes: read and decoded the first time it is
+;;; asked for. A page's own thread reads no file, so in a browser there
+;;; is none; in a window there is.
+
+(var recording (@? clip) none)
+(var recording-tried i32 0)
+(var recording-took f64 0.0)            ; thousandths of a second
+
+(func (recording-get) -> (@? clip)
+  (unless recording-tried
+    (set! recording-tried 1)
+    (let ([began (now)])
+      (set! recording (mp3-load none "apps/beeps/recording.mp3"))
+      (set! recording-took (- (now) began))))
+  recording)
+
+;; What is said of the recording.
+(func (recording-said) -> (@ str)
+  (when-some (c recording)
+    (let ([at (tenths (clip-now c))]
+          [long (tenths (clip-seconds c))])
+      (return (string-of "The recording: " (int (/ at 10)) "."
+                         (int (rem at 10)) " of " (int (/ long 10)) "."
+                         (int (rem long 10)) " seconds, "
+                         (int (clip.rate c)) " a second, "
+                         (str (if (= (clip.sides c) 2) "two sides" "one"))
+                         ", decoded in "
+                         (int (i32 (ceil recording-took)))
+                         " thousandths of a second"))))
+  "The recording: no file is read here, as in a browser's page: run \
+Beeps in a window.")
+
 ;;; ---------------------------------------------------------------- the checks
 ;;; To be made by hand: what to do, what is then to be heard, and what
 ;;; to be seen.
 
-(const checks 20)
+(const checks 21)
 
 (data check-do (@ str)
   "Press 1."
@@ -204,6 +240,7 @@
   "Press R; then, while it plays, the period, and the comma."
   "Press R; while it plays, the up arrow twice, then the down arrow 4 times."
   "Press R and 9 together, and E; then Space."
+  "Press M; and M again before it ends."
   "That is all of the checks.")
 
 (data check-hear (@ str)
@@ -226,6 +263,7 @@
   "Four notes on, and then four back: with no click."
   "Twice as loud; then softer, a step at a time, to nothing. No click."
   "The tune is heard as it is, with the saws and the engine; then quiet."
+  "Three bells rise, left ear to right; a low chord. M begins it again."
   "")
 
 (data check-see (@ str)
@@ -248,6 +286,7 @@
   "The place goes a second on, and a second back."
   "The fourth line says how loud the tune is: from 200% down to 0%."
   "The fourth line says that the tune stands where Space stopped it."
+  "The fifth line says its place, to 3.2 seconds; 44100 a second, two sides."
   "")
 
 ;;; ---------------------------------------------------------------- drawing
@@ -298,8 +337,8 @@
 (impl (app-draw [w f32] [h f32])
   (let ([left 28.0]
         [wide (- w 56.0)]
-        [top 150.0]
-        [tall (max 120.0 (- h 330.0))]
+        [top 174.0]
+        [tall (max 120.0 (- h 354.0))]
         [gap 16.0]
         [each (/ (- (- w 56.0) 16.0) 2.0)]
         [under (- h 150.0)])
@@ -321,7 +360,7 @@
                                     (int (/ (* long 1000) 48000))
                                     " thousandths of a second long")
                          "1 to 8: a sound each. 9: eight at once. The \
-button: a whistle. E: an engine. R: a tune. Space: quiet.")
+button: a whistle. E: an engine. R: a tune. M: an MP3. Space: quiet.")
                      dim text))
     (when-some (c tune)
       (let ([at (tenths (clip-now c))]
@@ -340,6 +379,8 @@ button: a whistle. E: an engine. R: a tune. Space: quiet.")
         (fill-box (+ end 16.0) 131.0 200.0 4.0 (alpha dim 0.3))
         (fill-box (+ end 16.0) 131.0 (/ (* 200.0 (f32 at)) (f32 long)) 4.0
                   lit)))
+    (when recording-tried
+      (drop (draw-text left 148.0 (recording-said) dim text)))
     (draw-whole left top each tall)
     (draw-beginning (+ left each gap) top each tall)
     (when whistling
@@ -423,11 +464,16 @@ button: a whistle. E: an engine. R: a tune. Space: quiet.")
            (drop (clip-play c))))]
     [(= key #\,) (tune-seek! -1.0)]
     [(= key #\.) (tune-seek! 1.0)]
+    [(or (= key #\m) (= key #\M))
+     (when-some (c (recording-get))
+       (clip-seek c 0.0)
+       (drop (clip-play c)))]
     [(= key key-up) (tune-louder! 0.5)]
     [(= key key-down) (tune-louder! -0.5)]
     [(= key key-space)
      (sound-hush)
      (when-some (c tune) (clip-stop c))
+     (when-some (c recording) (clip-stop c))
      (set! engine 0)
      (set! whistling 0)]
     [(= key key-return) (set! shown (min (- checks 1) (+ shown 1)))]

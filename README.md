@@ -430,10 +430,12 @@ one thread, each tick, for what a falcon needs once.
 `?app=beeps` is sounds made of numbers: 1 to 8 are a coin, a laser, an
 explosion and five more, 9 is eight loud ones at once, the mouse's
 button is a whistle that goes from one ear to the other as the pointer
-does, and E is an engine that the arrows raise and lower. Nothing in it
-is recorded. It draws each sound as well, and it is a test to make by
-ear: a check at a time says what to do, what is then to be heard, and
-what to be seen. See [Sound](#sound).
+does, and E is an engine that the arrows raise and lower. R is a tune
+that it records itself, and M an MP3 of the tree's, decoded as it is
+read; in a window, since a browser's page reads no files. It draws
+each sound as well, and it is a test to make by ear: a check at a time
+says what to do, what is then to be heard, and what to be seen. See
+[Sound](#sound).
 
 `?app=widgets` is the widget kit (`ggg/ui/`, `UI.md`): every widget
 it has, page by page, in any of its four themes, Dusk, Paper, Glass
@@ -459,6 +461,11 @@ as Widgets is. See NETWORK.md.
 ```bash
 ./build test                 # the sources' rules, schwa's, and the stack
 ```
+
+Some tests make what they read with the machine's tools:
+`tests/certs.mjs` its certificates by OpenSSL, and `tests/mp3.mjs` its
+MP3s by ffmpeg, with LAME (`sudo apt install ffmpeg`, or `brew install
+ffmpeg`).
 
 A test is a function of a module of tests, written in schwa and run
 under Node: `(test name ...)` with its `(check ...)`s, or `(test-trap
@@ -703,8 +710,12 @@ leave room between them.
 - **40**: `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader
   that draws them, which is functions of the same file. `arcade`
   (`ggg/arcade.schwa`): an instrument that is told what to sound like
-  by numbers. `http` (`ggg/net/http.schwa`): HTTP/1.1's GET and HEAD
-  over any stream, bodies with a length, in chunks or to the end.
+  by numbers. `clip` (`ggg/clip.schwa`): recordings, frames in memory
+  that are heard as they are sent to the sound side; `wav` and `mp3`
+  (`ggg/wav.schwa`, `ggg/mp3.schwa`): a WAV read and written, and an
+  MP3 decoded, as a clip. `http` (`ggg/net/http.schwa`): HTTP/1.1's
+  GET and HEAD over any stream, bodies with a length, in chunks or to
+  the end.
 - **45**: `download` (`ggg/net/download.schwa`): a URL downloaded,
   over http or https, its redirects followed; in a browser, by the
   browser's fetch behind the same functions.
@@ -2058,6 +2069,17 @@ side, and drops a bomb now and then, through games that end and begin
 again; and, in copies of the game that begin in each of its zones
 with the zone's great machine first, under the machine until one is
 shot down.
+
+**Recordings** are clips (`ggg/clip.schwa`): frames in the game's
+memory, sent to the sound side a piece at a time as they are heard,
+and added there to the voices. A clip is made by the module, or read
+from a WAV (`ggg/wav.schwa`), or from an MP3, which is decoded in
+schwa as it is read (`ggg/mp3.schwa`): MPEG-1, 2 and 2.5 of layer III,
+some 2,000 times as fast as it plays, every sample within 1 of
+ffmpeg's (`tests/mp3.mjs`). The 98 seconds of narration of a picture
+book, an MP3 of 1.6 MB, are decoded in 50 thousandths of a second,
+where the same as a WAV would be 8.7 MB to read. SCHWA.md has the
+functions.
 
 Making the frames is cheap. A block of 128 lasts 2667 millionths of a
 second, and 32 voices take 24 to 35 of those in Node (45 to 56 in the
