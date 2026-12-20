@@ -40,15 +40,18 @@
    compiler-new! c-who c-atoms c-forms c-path str-type c-seq next-seq!
    next-serial!
    c-exports export-entry c-loaded lib-loaded!
-   session-def c-session-defs session-defs! same-def? rerun! lib-forget!
+   session-def c-session-defs session-defs! same-def? rerun! c-rerun
+   session-note!
+   lib-forget!
+   unit def-path in-file!
    uses-into! use! hold! wrote! cur-uses
    form-in! forms-out! forms-none! short-form cur-forms
    cur-fn cur-line in-fn! at-line! oops forms-lent! forms-own! macro-in!
    macro-out! macros-none! for-another checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
-   schwas? lib-below? below-has below-said
-   loads-kept loads-keep loads-back!
+   schwas? lib-below? below-has below-said lib-live? lib-session open-now
+   open-of loads-kept loads-keep loads-back!
    layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised? promised-since!
    held-range held-note! held-of
@@ -913,8 +916,10 @@
   [pieced i32]                          ; in a session, it has its piece
   [session i32]                         ; it is a session's own, and the
                                         ; session is open
-  [above (@? lib)])                     ; a session's: the session's
+  [above (@? lib)]                      ; a session's: the session's
                                         ; above it, whose names it has
+  [owner (@? lib)])                     ; a library loaded open: the
+                                        ; session whose own it is
 
 (var c-lib (@? lib) none)               ; the library being loaded
 (var c-libs (@? (vec i32)) none)        ; all of them, a vector
@@ -937,6 +942,7 @@
     (set! (lib.pieced l) 0)
     (set! (lib.session l) 0)
     (set! (lib.above l) none)
+    (set! (lib.owner l) none)
     (vec-push-i32! (sure c-libs) (i32 l))
     l))
 
@@ -951,6 +957,11 @@
   (set! c-path (if-some (l l)
                  (then (lib.path l))
                  (else none))))
+
+;; Says which file is being read, where it is not the library's: a
+;; file that a session loaded as its own.
+(func (in-file! [path (@ str)])
+  (set! c-path path))
 
 ;; Returns a library as a message says it: its name, or schwa for none.
 (func (lib-label [l (@? lib)]) -> (@ str)
@@ -1994,7 +2005,7 @@
                      (> (form-line form) first))
             (set! line (form-line form)))))
       (if cur-fn
-          (fail-at (lib.path (sure (fn.body-lib (sure cur-fn)))) line
+          (fail-at (def-path (sure cur-fn)) line
                    (text->str c-who out))
           (fail-at (if code-lib (lib.path (sure code-lib)) c-path) line
                    (text->str c-who out))))))
@@ -2054,7 +2065,47 @@
     (while-some (in at)
       (set! d (map-get (lib.scope in) atom 0))
       (set! at (if d none (lib.above in))))
-    ((@? def) (if d d (map-get (sure c-prelude) atom 0)))))
+    (if d
+        (open-now ((@ def) d))
+        ((@? def) (map-get (sure c-prelude) atom 0)))))
+
+;; What a definition is now: one of a library that a session loaded
+;; open is what that library has of its name since, which may be
+;; another, or none; the rest are as they were. So a name that is
+;; imported of a library loaded open follows it as it is defined again.
+(func (open-now [d (@ def)]) -> (@? def)
+  (let ([l (def.lib d)])
+    (if (and l (lib.owner (sure l)))
+        ((@? def) (map-get (lib.defs (sure l)) (def.atom d) 0))
+        d)))
+
+;; Whether a library's definitions are defined again as a session goes:
+;; an open session's own, or one that a session loaded open.
+(func (lib-live? [l (@ lib)]) -> i32
+  (or (lib.session l) (!= (lib.owner l) none)))
+
+;; The session that a library's code is of: a session's own library, or
+;; the one that loaded a library open; or none.
+(func (lib-session [l (@? lib)]) -> (@? lib)
+  (if-some (l l)
+    (then (cond
+            [(lib.owner l) (lib.owner l)]
+            [(lib.session l) l]
+            [else none]))
+    (else none)))
+
+;; Returns the library of a file that a session loaded open, or none: of
+;; the session `s`, or if `above`, of the first of it and the sessions
+;; above it that has one.
+(func (open-of [s (@? lib)] [path (@ str)] [above i32]) -> (@? lib)
+  (let ([at s])
+    (while-some (in at)
+      (for (i 0 (vec-count (sure c-libs)))
+        (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
+          (when (and (= (lib.owner l) in) (str=? (lib.path l) path))
+            (return l))))
+      (set! at (if above (lib.above in) none))))
+  none)
 
 ;; Whether a library is an open session below another.
 (func (lib-below? [l (@ lib)] [above (@ lib)]) -> i32
@@ -2072,9 +2123,31 @@
   (for (i 0 (vec-count (sure c-libs)))
     (let ([b ((@ lib) (vec-i32 (sure c-libs) i))]
           [there (map-get (lib.scope b) atom 0)])
-      (when (and there (!= there (i32 d)) (lib-below? b l))
+      (when (and there (!= (i32 (open-now ((@ def) there))) (i32 d))
+                 (lib-below? b l))
         (return b))))
   none)
+
+;; A unit: a form that a session defined, kept so that what it made can
+;; be made again when what that was made of changes. `order` is when it
+;; was built, a number that grows: units are built again in the order
+;; they were built in, so that one is built after what it is made of. A
+;; (begin ...) of a statement is no unit: each form in it is one. `lib`
+;; is the library whose it is, and `path` the file it was read from, or
+;; none for one that was typed. `hook` is, of an impl, the unit that
+;; declared the hook that it gives a body, if a session's did.
+(layout unit [form (@? form)] [order i32] [lib (@? lib)] [path (@? str)]
+  [hook (@? unit)])
+
+;; The file that a definition was written in: its unit's, where a
+;; session loaded it from one, or its library's.
+(func (def-path [d (@ def)]) -> (@ str)
+  (when-some (u ((@? unit) (def.unit d)))
+    (when-some (path (unit.path u))
+      (return path)))
+  (if-is (f fn d)
+    (then (lib.path (sure (fn.body-lib f))))
+    (else (lib.path (sure (def.lib d))))))
 
 ;; What a session has defined in the statement it is at, a vector of
 ;; these, the oldest first: a name; what it was before, or 0 if it is
@@ -2098,8 +2171,10 @@
 ;; holds as the session runs; 2 if it takes the old one's place and
 ;; those that use it see no change, as with a function whose body alone
 ;; is new; 3 if besides it is a function written as the old one was, so
-;; that those that have it written out see no change either. A session
-;; says which (session.schwa).
+;; that those that have it written out see no change either; 4 if it is
+;; written as the old one was, but that was made of what has changed
+;; since: the old one stays, and is built again as what is made of what
+;; changed is. A session says which (session.schwa).
 (hook (same-def? [old i32] [new i32]) -> i32
   0)
 
@@ -2128,6 +2203,13 @@
     (set! (session-def.was-unit e) (if-some (old old)
                                      (then (def.unit old))
                                      (else 0)))))
+
+;; Whether a definition is one that the statement being built made.
+(func (made-now? [d (@ def)]) -> i32
+  (for (i 0 (vec-count (sure c-session-defs)))
+    (when (= (session-def.new (vec-at (sure c-session-defs) i)) d)
+      (return 1)))
+  0)
 
 ;; Takes a name out of a session's library, if it has it: a field of a
 ;; layout that no longer has the field, or what a form made that it no
@@ -2185,6 +2267,11 @@
 (func (imported-said [atom i32] [old (@ def)]) -> (@ str)
   (let ([name (atom-str (sure c-atoms) atom)]
         [imports (lib.imports (sure c-lib))])
+    (when (lib.owner (sure (def.lib old)))
+      (return (string-of (str name) " is "
+                         (str (lib-label (def.lib old)))
+                         "'s, loaded open:\nits file, loaded again, "
+                         "defines it again")))
     (for (i 0 (vec-count imports) 2)
       (let ([spec ((@? form) (vec-i32 imports i))]
             [from ((@ lib) (vec-i32 imports (+ i 1)))]
@@ -2243,7 +2330,11 @@
     (when-some (old old)
       (when (!= (def.lib old) c-lib)
         (fail-at c-path line (imported-said atom old))))
-    (when (and old (= c-session-defs none))
+    (when (and old (or (= c-session-defs none)
+                       ;; a statement defines a name once, as a file
+                       ;; does, but for a unit that is built again
+                       (and (= c-rerun 0) (not implementing)
+                            (made-now? (sure old)))))
       (fail-at c-path line (string-of (str name) " is defined twice")))
     ;; a session's name has one meaning in all the sessions below it,
     ;; whichever of them has it first
@@ -2266,6 +2357,9 @@
         [(1)
          (session-note! atom old old)
          (set! (def.built (sure old)) (def.built d))
+         (return)]
+        [(4)
+         (session-note! atom old old)
          (return)]
         [(2)
          (session-note! atom old d)

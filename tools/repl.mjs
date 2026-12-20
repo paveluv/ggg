@@ -19,6 +19,11 @@
 //                        besides; what is typed is for it then
 //   :use 1               what is typed is for session 1
 //   :end 1               session 1 ends, and those below it
+//   :load (games tailwind)   the file of that name is loaded as the
+//                        session's own: a module's top file and the
+//                        libraries it imports whose names begin with its
+//                        name, which can be defined again; loaded again,
+//                        what changed in the files is defined again
 //
 // The prompt says which session what is typed is for, if not the first.
 //
@@ -85,6 +90,7 @@ let text = '';
 function command(line) {
   const [, word, rest] = /^:(\w+)\s*(.*)$/s.exec(line.trim()) ?? [];
   if (word === 'child') return { child: rest.trim() };
+  if (word === 'load') return { load: rest.trim() };
   if (/^\d+$/.test(rest.trim())) {
     if (word === 'use') return { use: Number(rest) };
     if (word === 'end') return { endSession: Number(rest) };
@@ -127,7 +133,10 @@ for await (const line of typed) {
     if (!terminal) console.log(`> ${line.trim()}`);
     const asked = command(line);
     if (asked) await ask(asked);
-    else console.log('a colon begins :child (library ...), :use n or :end n');
+    else {
+      console.log('a colon begins :child (library ...), :use n, :end n or '
+                  + ':load (file)');
+    }
     if (terminal) prompt();
     continue;
   }

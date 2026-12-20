@@ -992,7 +992,7 @@ sets, and it is set"))
   (if-some (d (lookup (form-car form)))
     (if (and (= (def.kind d) def-fn) (= (fn.result (sure-is fn d)) 0))
         (string-of ": " (str (atom-str (sure c-atoms) (def.atom d)))
-                   " (" (str (lib.path (sure (def.lib d)))) ":"
+                   " (" (str (def-path d)) ":"
                    (int (def.line d)) ") has no result, which -> and its "
                    "type after its parameters would say")
         "")
@@ -1810,7 +1810,7 @@ sets, and it is set"))
                 (and (= (form-kind form) kind-pair)
                      (form-id? (form-car form))))
         (text-clear! out)
-        (text-str! out (lib.path (sure (fn.body-lib f))))
+        (text-str! out (def-path f))
         (text-str! out ": ")
         (text-str! out (atom-str (sure c-atoms) (fn.atom f)))
         (text-str! out ": ")

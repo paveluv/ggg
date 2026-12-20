@@ -196,7 +196,10 @@ and none of a sibling's; `:use 1` types for session 1, `:end 1` ends
 it. What a session defines again reaches those below it, and is
 refused if what they made of it no longer builds. A name means one
 thing in every session below the one that has it: none below defines
-it again (README.md, A session; `tests/tree.schwa`).
+it again (README.md, A session; `tests/tree.schwa`). `:load (games
+tailwind)` takes a program's files as the session's own, its libraries
+of the same name open, and loaded again, defines again what changed
+and keeps the state of what didn't (`tests/load.mjs`).
 
 A bracket that is wrong is said with its column and the bracket that
 it closes: `a ] at column 8 closes the ( at column 4`. Of a list that

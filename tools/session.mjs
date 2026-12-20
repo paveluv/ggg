@@ -82,6 +82,9 @@ export function schwaSession(libraries, path = 'out/repl.wasm') {
     use: async (n) => lines(repl.use(n)),
     // session n ends, and those below it
     endSession: async (n) => lines(repl.end(n)),
+    // the file that a text names, loaded by the session that statements
+    // are for as its own
+    load: async (text) => ask('load', text),
     end() {},
   };
 }
@@ -110,6 +113,7 @@ export function chezSession(libraries) {
     child: alone,
     use: alone,
     endSession: alone,
+    load: async () => ['error\tthe compiler that Chez runs loads no file'],
     statement(text) {
       const reply = answer();
       compiler.stdin.write(`${Buffer.byteLength(text)}\n${text}`);

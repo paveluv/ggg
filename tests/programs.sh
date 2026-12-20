@@ -57,9 +57,11 @@
 #   imported as it goes, a library's hook filled. So is
 #   tests/depends.schwa, with tests/depends.txt: what is built again
 #   when something changes, which is what was made of it and no more;
-#   and tests/tree.schwa, with tests/tree.txt: sessions below a session,
+#   tests/tree.schwa, with tests/tree.txt: sessions below a session,
 #   each with a memory of its own, which have its names and what it
-#   defines again, and none of each other's.
+#   defines again, and none of each other's; and tests/load.mjs, with
+#   tests/load.txt: files loaded into a session as its own, and loaded
+#   again as they change.
 #   The session's compiler is the one in schwa, and the one that Chez
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
@@ -105,7 +107,9 @@
 #   its sound side, as in a browser (tests/fireflies.mjs);
 # - another game is flown by a hand that sees nothing, through games
 #   that end and begin again, and under each of its three great
-#   machines until one is shot down (tests/tailwind.mjs);
+#   machines until one is shot down (tests/tailwind.mjs); and loaded
+#   into a session as its own, its files and libraries, it draws the
+#   frames that its module draws, to the byte (tests/open.mjs);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -612,6 +616,10 @@ if ! cmp -s out/tree.txt tests/tree.txt; then
 fi
 echo "and sessions below it, each with its own memory, have its names and \
 what it defines again, in $(grep -c '^> ' tests/tree.txt) statements"
+if ! node tests/load.mjs out/load.txt; then
+  diff out/load.txt tests/load.txt | head -6 | cut -c1-200
+  exit 1
+fi
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
 # and imports that are refused, of which nothing is left
 node tools/sessions.mjs tests/imports.schwa "(ggg base)"
@@ -810,6 +818,7 @@ for zone in 0 1 2; do
 done
 node tests/tailwind.mjs out/tailwind-flown.wasm out/tailwind-zone0.wasm \
   out/tailwind-zone1.wasm out/tailwind-zone2.wasm
+node tests/open.mjs out/tailwind-flown.wasm
 if command -v chromium > /dev/null; then
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null

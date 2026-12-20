@@ -1498,6 +1498,55 @@ terminal those are `:child (ggg text)`, `:use 1` and `:end 1`
   every session below the one that gives it; a session below another
   gives a body to its own hooks, and no others yet.
 
+A session may take a program's files as its own: `session-load`, at
+the terminal `:load (games tailwind)`, loads a module's top file into
+the session that statements are for, as one statement. Its imports and
+definitions are the session's, as if they had been typed, and the
+libraries that it imports whose names begin with its own, `(games
+tailwind field)` and the like, are loaded open: each keeps its names,
+its imports and what it exports, as its file says, but its functions
+are called through the table, and what it defines is defined again as
+a session's is. Other libraries, ggg's, are loaded once for all as
+ever. A library's file may be loaded so by itself, and is imported
+then (`tests/load.mjs`, with `tests/load.txt`).
+
+- Loaded again, the files are defined again form by form, as a
+  statement's forms are: what is written as it was is "unchanged" and
+  keeps what it holds, a global its value and a hook the body that it
+  was given; what is not is "redefined", and what was made of it
+  "recompiled". A load that doesn't build is refused whole, and says
+  the file and line. A name that a file no longer defines stays.
+- The forms of a load, and of a `(begin ...)`, are all defined before
+  any is built, so a function may call one that is defined after it,
+  as in a file.
+- What is said is a line for each file, "loaded (games tailwind
+  field): 35 defined", and then by name what was defined again.
+- What an open library doesn't export is its own, and is not the
+  session's to name. What it exports is defined again where it is, by
+  its file: a statement that defines it is refused.
+- Another program loaded into the same session is the session's too,
+  in the same names: one that defines a name of the first again, as
+  something that the first's code can't use, is refused, and says
+  where: "games/tailwind.schwa:150 defines bonus again: then show no
+  longer builds". A program of its own goes in a session of its own.
+- A program that gives a library's hooks their bodies, as a game gives
+  the shell's, is loaded into the first session: one below gives a
+  body to its own hooks only, as yet.
+- An open library is the session's that loaded it. One below has its
+  names and its state, and can't load it again; a sibling loads one of
+  its own, with state of its own.
+- What a top file says of the module that is the session's,
+  `(interruptible)` and `(shared-memory n)`, was said as the session
+  began: a file that says otherwise is refused.
+- Tailwind loaded so draws the frames that its module draws, to the
+  byte (`tests/open.mjs`). Its nine files load in 18 ms and are 90 KB
+  of pieces, made in 10 ms more; loaded again unchanged, in 3 ms, with
+  no piece. A frame of its game takes 10.7 µs of the CPU, against 9.2
+  µs as its module, a call through the table costing that much more
+  (Node, the median of 3,000 frames).
+- A library that is loaded sealed, as ggg's are, isn't loaded again
+  from its file yet: `:load (ggg base)` is refused.
+
 The compiler lays memory out and gives places in the table for all the
 sessions at once, and never gives an address or a place to another
 afterwards: what one session placed is room that the others don't use.

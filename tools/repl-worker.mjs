@@ -21,9 +21,10 @@
 // one that statements are for runs, and only then.
 //
 // It is sent { begin } and then { statement: text }, { child: text },
-// { use: n } or { endSession: n }, one at a time, and answers each with
-// { say: line } for every line to write, and then { done, at }, where
-// `at` is the number of the session that statements are for.
+// { use: n }, { endSession: n } or { load: text }, one at a time, and
+// answers each with { say: line } for every line to write, and then
+// { done, at }, where `at` is the number of the session that statements
+// are for.
 import { parentPort, workerData } from 'node:worker_threads';
 import { nodeImports, nodeMemory } from '../host/node/node.mjs';
 import { chezSession, schwaSession } from './session.mjs';
@@ -208,7 +209,8 @@ parentPort.on('message', async (asked) => {
     act(answer);
   } else if (asked.endSession !== undefined) {
     act(await compiler.endSession(asked.endSession));
-  } else act(await compiler.statement(asked.statement));
+  } else if (asked.load !== undefined) act(await compiler.load(asked.load));
+  else act(await compiler.statement(asked.statement));
   tell();
   parentPort.postMessage({ done: true, at });
 });

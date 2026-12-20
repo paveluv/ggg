@@ -13,6 +13,8 @@
 ;;;                 are for the new one then
 ;;;   (use n)       statements are for session n
 ;;;   (end n)       session n ends, and those below it
+;;;   (load)        the text names a file, as "(games tailwind)", which
+;;;                 the session that statements are for loads as its own
 ;;;
 ;;; Each returns the address of what the session answers, a string: its
 ;;; length, and then lines, as session.schwa says them.
@@ -45,9 +47,13 @@
 (func (end [n i32]) -> (@ str)
   (session-end n))
 
+(func (load) -> (@ str)
+  (session-load (sure sent)))
+
 (expose "room" room)
 (expose "begin" begin-session)
 (expose "statement" statement)
 (expose "child" child)
 (expose "use" use)
 (expose "end" end)
+(expose "load" load)

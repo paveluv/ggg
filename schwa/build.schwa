@@ -37,6 +37,8 @@
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa link) (schwa shade))
   (export build-file check-rest! compiler-begin! session-lib import!
+          import-named library-file header-layer! export! load-library!
+          form-said clause? library-path
           library-folder! mistakes-said! mistakes-text stopped
           define-form! definition-begins!
           module-shader shader-span))
@@ -2224,8 +2226,10 @@
 
 ;; Gives a library's code a name that an import brings. Two imports may
 ;; not give one name two meanings.
-(func (import-name! [l (@? lib)] [atom i32] [d (@? def)] [line i32])
-  (let ([old (lib-ref l atom)])
+(func (import-name! [l (@? lib)] [atom i32] [given (@? def)] [line i32])
+  (let ([old (lib-ref l atom)]
+        ;; what a library loaded open has under the name now
+        [d (if-some (g given) (then (open-now g)) (else none))])
     (cond
       [(= old d) (nop)]
       [old
@@ -2281,6 +2285,18 @@
         (import-name! l (prefixed prefix (map-key-at table i))
                     ((@? def) (map-value-at table i)) line))
       (set! i (map-next table (+ i 1))))))
+;; The name of the library that an import names.
+(func (import-named [spec (@? form)]) -> (@? form)
+  (when (and (= (form-kind spec) kind-pair)
+             (= (form-kind (form-car spec)) kind-symbol)
+             (= (form-kind (form-cdr spec)) kind-pair))
+    (let ([word (form-atom (form-car spec))])
+      (when (= word w-prefix)
+        (return (import-named (form-car (form-cdr spec)))))
+      (when (and (one-of word w-only w-except w-internals)
+                 (= (form-kind (form-car (form-cdr spec))) kind-pair))
+        (return (form-car (form-cdr spec))))))
+  spec)
 
 ;; An import: a library's name gives its exports; (only library name
 ;; ...) gives those names, and (except library name ...) the others;
@@ -2474,6 +2490,8 @@
 
 ;; Returns the library that a name names, loading its file if it isn't
 ;; loaded yet: the first there is of the folders, the working one first.
+;; A session's code, and a library's that a session loaded open, has
+;; what the session or one above it loaded open, before any other.
 (func (load-library! [name (@? form)] [line i32]) -> (@ lib)
   (let ([named (library-path name)])
     (unless named
@@ -2481,9 +2499,16 @@
                (string-of (str (form-said name)) " names no library")))
     (for (k -1 (folder-count))
       (let ([path (in-folder k (sure named))])
+        (when-some (l (open-of (lib-session c-lib) path 1))
+          (unless (lib.ready l)
+            (fail-at c-path line
+                     (string-of (str (form-said name))
+                                " is imported while it loads: the imports "
+                                "go in a circle")))
+          (return l))
         (for (i 0 (vec-count (sure c-libs)))
           (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
-            (when (str=? (lib.path l) path)
+            (when (and (str=? (lib.path l) path) (= (lib.owner l) none))
               (unless (lib.ready l)
                 (fail-at c-path line
                          (string-of (str (form-said name))
@@ -2493,6 +2518,20 @@
         (let ([source (file-string c-who path)])
           (when source
             (return (load-source! path (sure source)))))))
+    (fail-at c-path line (no-library name (sure named)))))
+
+;; Returns where the file of the library or the module that a name
+;; names is, and its text: the first there is of the folders, the
+;; working one first.
+(func (library-file [name (@? form)] [line i32]) -> ((@ str) (@ str))
+  (let ([named (library-path name)])
+    (unless named
+      (fail-at c-path line
+               (string-of (str (form-said name)) " names no library")))
+    (for (k -1 (folder-count))
+      (let ([path (in-folder k (sure named))])
+        (when-some (source (file-string c-who path))
+          (return (values path source)))))
     (fail-at c-path line (no-library name (sure named)))))
 
 ;; Loads schwa's own macros, the ones that are written in schwa, and

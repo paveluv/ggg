@@ -1,0 +1,107 @@
+> :load (out load app)
+loaded (out load app shades): 6 defined
+loaded (out load app sums): 3 defined
+loaded (out load app): 6 defined
+implemented tint
+> (show)
+1140
+> (sum-shade)
+14
+> (tinted)
+29
+> (name-length)
+5
+> white
+white is not defined
+> (helper)
+helper is not defined
+  in (helper)
+> (func (shade-count) -> i32 0)
+shade-count is (out load app shades)'s, loaded open:
+its file, loaded again, defines it again
+> (func (later [n i32]) -> i32 (* n 1000))
+redefined later
+> (show)
+2040
+> (count!)
+1
+> (count!)
+2
+> :load (out load app)
+loaded (out load app shades): 1 redefined, 5 unchanged
+loaded (out load app sums): 3 unchanged
+loaded (out load app): 1 redefined, 5 unchanged
+redefined in (out load app shades): helper
+redefined: later
+> (show)
+1160
+> (count!)
+3
+> (tinted)
+29
+> :load (out load app)
+loaded (out load app shades): 1 redefined, 5 unchanged
+loaded (out load app sums): 3 unchanged
+loaded (out load app): 6 unchanged
+redefined in (out load app shades): shade
+recompiled in (out load app sums): sum-shade
+recompiled: tint
+> (sum-shade)
+42
+> (tinted)
+85
+> :load (out load app)
+out/load/app/sums.schwa:9: broken: nowhere is not defined
+> (show)
+1160
+> (sum-shade)
+42
+> :load (out load app)
+out/load/app/sums.schwa:9: white is defined twice
+> :load (out load nothing)
+there is no library (out load nothing): no file out/load/nothing.schwa here
+> :load (ggg base)
+(ggg base) is loaded sealed, for every session:
+its file is not loaded again
+> :load (out load clash)
+out/load/clash.schwa:4 defines later again:
+then show no longer builds:
+show: later is not a function
+  in (later 1)
+  in (+ (later 1) (shade-count) (sum3 1 2 3))
+> (show)
+1160
+> :child
+> (show)
+1160
+> :load (out load app)
+out/load/app.schwa:1: (out load app shades) is loaded open by (repl),
+a session above this one
+> :end 1
+> (show)
+1160
+> :child
+> :load (out load other)
+loaded (out load other tally): 2 defined
+loaded (out load other): 1 defined
+> (tick)
+1
+> (tick)
+2
+> :use 0
+> :child
+> :load (out load other)
+loaded (out load other tally): 2 defined
+loaded (out load other): 1 defined
+> (tick)
+1
+> :use 2
+> (tick)
+3
+> :load (out load lone)
+loaded (out load lone): 2 defined
+> (lone)
+42
+> (twice 4)
+twice is not defined
+  in (twice 4)
