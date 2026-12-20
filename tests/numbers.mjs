@@ -1,5 +1,6 @@
 // tests/numbers.mjs - the logarithms, powers and sines of ggg/math.schwa
-// held to JavaScript's Math, and the numbers ggg/decimal.schwa writes
+// held to JavaScript's Math, within two ulps (tests/elementary.schwa
+// holds them to values exact), and the numbers ggg/decimal.schwa writes
 // and reads held to JavaScript's own: toFixed and toPrecision, which
 // round exactly as it does, and Number, which reads exactly. Over many
 // numbers, of every size, and those at the edges; it says the worst
@@ -79,9 +80,11 @@ const logs = [
   ...many(2098, (_, i) => [2 ** (i - 1074)]),
   ...many(45, (_, i) => [Number(`1e${i - 22}`)]),
 ];
-hold('ln', m.ln, Math.log, logs, 1e-15);
-hold('log2', m.log2, Math.log2, logs, 1e-15);
-hold('log10', m.log10, Math.log10, logs, 1e-15);
+// two ulps of what is from 1 to 2, of all
+const ulps2 = 4.45e-16;
+hold('ln', m.ln, Math.log, logs, ulps2);
+hold('log2', m.log2, Math.log2, logs, ulps2);
+hold('log10', m.log10, Math.log10, logs, ulps2);
 // the powers of 2 and 10 are exact
 for (let i = -1074; i < 1024; i++)
   if (m.log2(2 ** i) !== i) fail(`log2(2^${i}) is ${m.log2(2 ** i)}`);
@@ -95,10 +98,13 @@ hold('exp', m.exp, Math.exp, [
   ...many(20000, () => [between(-745, 709.78)]),
   ...many(5000, () => [between(-1, 1)]),
   ...many(2000, () => [anyOf(-1074, -1)]),
-], 1e-15);
+], ulps2);
 
-// a power is off by as much more as y ln x is large
-hold('pow', m.pow, Math.pow, [
+// as C says, where JavaScript says NaN: 1 to any power, and -1 to an
+// endless one, is 1
+const powOfC = (x, y) =>
+  x === 1 || (x === -1 && Math.abs(y) === Infinity) ? 1 : Math.pow(x, y);
+hold('pow', m.pow, powOfC, [
   ...specials.flatMap((x) => specials.map((y) => [x, y])),
   ...[0, -0, -1, -2, -0.5, 3, 1e10].flatMap((x) =>
     [0.5, -0.5, 1, -1, 2, -2, 3, -3, 1e300, -1e300, 64, 65, -64, -65,
@@ -110,7 +116,7 @@ hold('pow', m.pow, Math.pow, [
   ...many(10000, () => [between(0, 10), between(-20, 20)]),
   ...many(5000, () => [anyOf(-30, 30), Math.round(between(-200, 200))]),
   ...many(2000, () => [between(0.999, 1.001), between(-1e5, 1e5)]),
-], 2e-13);
+], ulps2);
 // a whole number to a whole power is exact where the power is an f64's
 for (let x = -30; x <= 30; x++)
   for (let y = 0; y <= 64; y++) {
@@ -119,36 +125,24 @@ for (let x = -30; x <= 30; x++)
       fail(`pow(${x}, ${y}) is ${m.pow(x, y)}`);
   }
 
-// a sine near 0 is held to its difference from Math's: the angle that
-// it is of is off by as much, an ulp of the x it is of
+// a sine is of the angle as exact as x is, however far: near a whole
+// multiple of pi, and as far as an f64 goes
 const turns = [
   ...ones(specials),
   ...ones([Math.PI, -Math.PI, Math.PI / 2, 3 * Math.PI / 2, 1e5 * Math.PI,
-           2 ** 27 * Math.PI / 2, -(2 ** 27) * Math.PI / 2]),
+           2 ** 27 * Math.PI / 2, -(2 ** 27) * Math.PI / 2, 2 ** 53, 1e22,
+           -1e300]),
   ...many(20000, () => [between(-10, 10)]),
   ...many(20000, () => [between(-2.1e8, 2.1e8)]),
+  ...many(20000, () => [anyOf(27, 1024)]),
   ...many(2000, () => [anyOf(-1074, 0)]),
 ];
-hold('sin', m.sin, Math.sin, turns, 2.3e-16, true);
-hold('cos', m.cos, Math.cos, turns, 2.3e-16, true);
-// further out, within an ulp of x, which is how near x is to the
-// angle it was worked out to be; and from 2^53 on it is no number
-let ulps = 0;
-for (const x of [...many(5000, () => anyOf(27, 52)), 2 ** 53 - 1]) {
-  const ulp = 2 ** (Math.floor(Math.log2(Math.abs(x))) - 52);
-  ulps = Math.max(ulps, Math.abs(m.sin(x) - Math.sin(x)) / ulp,
-                  Math.abs(m.cos(x) - Math.cos(x)) / ulp);
-}
-if (ulps > 1) fail(`sin and cos far out are ${ulps} ulps of x off`);
-for (const x of [2 ** 53, -(2 ** 53), 1e300])
-  if (m.sin(x) === m.sin(x) || m.cos(x) === m.cos(x))
-    fail(`sin and cos of ${x} are numbers`);
+hold('sin', m.sin, Math.sin, turns, ulps2);
+hold('cos', m.cos, Math.cos, turns, ulps2);
 
 for (const name in worst)
   console.log(`${name}: worst ${worst[name].error.toPrecision(3)}` +
               ` at ${worst[name].at}`);
-console.log(`sin and cos from 2^27 to 2^53: worst ${ulps.toPrecision(3)}` +
-            ' of an ulp of x');
 
 // ---------------------------------------------------------------- writing
 
@@ -214,6 +208,117 @@ for (const s of [...specials, ...many(5000, () => between(-1e5, 1e5)),
   written++;
 }
 console.log(`${written} numbers written as JavaScript writes them`);
+
+// The shortest that reads back: as String writes it, but -0, and the
+// plus of an exponent; and read back by the module as it was.
+const shortestOf = (x) => {
+  if (x !== x) return 'nan';
+  if (!Number.isFinite(x)) return x < 0 ? '-inf' : 'inf';
+  return Object.is(x, -0) ? '-0' : String(x).replace('e+', 'e');
+};
+const ofBits = (lo, hi) => {
+  const b = new BigInt64Array(1);
+  b[0] = BigInt(Math.floor(between(lo, hi))) << 52n |
+    BigInt(Math.floor(random() * 2 ** 32)) << 20n |
+    BigInt(Math.floor(random() * 2 ** 20));
+  return new Float64Array(b.buffer)[0];
+};
+const shortests = [
+  ...specials, -0, ...numbers,
+  ...many(20000, () => anyOf(-1074, 1024)),
+  // where the quick way ends, e from -86 to -1, and either side
+  ...many(5000, () => ofBits(1023 - 34, 1023 + 54)),
+  ...many(3000, () => ofBits(0, 2047)),
+  ...many(2000, () => Math.round(between(-1e9, 1e9)) /
+                      10 ** Math.floor(between(0, 12))),
+  ...many(2099, (_, i) => 2 ** (i - 1075)),
+  ...many(633, (_, i) => Number(`1e${i - 324}`)),
+  ...many(500, (_, i) => Number(`9.${'9'.repeat(i % 17)}e${i - 250}`)),
+];
+let shortest = 0;
+for (const x of shortests) {
+  const s = string(m.shortest(x));
+  if (s !== shortestOf(x)) fail(`${x} shortest is ${s}, not ${shortestOf(x)}`);
+  else if (Number.isFinite(x) && !same(m.number(given(s)), x))
+    fail(`${s} reads back otherwise`);
+  shortest++;
+}
+console.log(`${shortest} numbers written shortest as String writes them`);
+
+// A half to the even one, held to the number worked out exactly; and
+// the same done a half away from 0, held to toFixed and toPrecision,
+// which holds the way it is worked out here.
+const exactOf = (x) => {
+  const bits = new BigInt64Array(new Float64Array([Math.abs(x)]).buffer)[0];
+  const laid = Number(bits >> 52n);
+  const n = (bits & 0xfffffffffffffn) | (laid ? 1n << 52n : 0n);
+  const e = Math.max(laid, 1) - 1075;
+  return e >= 0 ? [n << BigInt(e), 1n] : [n, 1n << BigInt(-e)];
+};
+// num / den rounded to a whole number, a half to the even one or away
+const rounded = (num, den, even) => {
+  const q = num / den, r2 = 2n * (num % den);
+  return r2 > den || (r2 === den && (!even || q % 2n === 1n)) ? q + 1n : q;
+};
+const tensOf = (k) => 10n ** BigInt(k);
+const fixedExact = (x, d, even) => {
+  if (!(Math.abs(x) < 1e19)) return figuresExact(x, 15, even);
+  const [num, den] = exactOf(x);
+  const q = rounded(num * tensOf(d), den, even);
+  const s = q.toString().padStart(d + 1, '0');
+  const text = d ? `${s.slice(0, -d)}.${s.slice(-d)}` : s;
+  return (x < 0 && q !== 0n ? '-' : '') + text;
+};
+const figuresExact = (x, n, even) => {
+  if (x !== x || !Number.isFinite(x)) return figuresOf(x, n);
+  if (x === 0) return '0';
+  const [num, den] = exactOf(x);
+  // point: how many digits before the point, 10^(point - 1) <= |x|
+  let point = Math.floor(Math.log10(Math.abs(x))) + 1;
+  const below = (p) => p >= 0 ? num < den * tensOf(p)
+                              : num * tensOf(-p) < den;
+  while (!below(point)) point++;
+  while (below(point - 1)) point--;
+  const far = point > 19;
+  const k = far ? n : Math.max(n, point);
+  let q = k >= point ? rounded(num * tensOf(k - point), den, even)
+                     : rounded(num, den * tensOf(point - k), even);
+  let digits = q.toString();
+  if (digits.length > k) { point++; digits = digits.slice(0, k); }
+  const trim = (s) => s.replace(/0+$/, '');
+  let text;
+  if (!far && point >= -5) {
+    const whole = point > 0 ? digits.slice(0, point).padEnd(point, '0')
+                            : '0';
+    const part = trim(point > 0 ? digits.slice(point)
+                                : '0'.repeat(-point) + digits);
+    text = part ? `${whole}.${part}` : whole;
+  } else {
+    const part = trim(digits.slice(1));
+    text = `${digits[0]}${part ? '.' + part : ''}e${point - 1}`;
+  }
+  return (x < 0 && q !== 0n ? '-' : '') + text;
+};
+let even = 0;
+for (const x of [...numbers, ...many(5000, halves),
+                 ...many(3000, () => Math.round(between(-1e6, 1e6)) / 2 **
+                                     Math.floor(between(1, 40)))]) {
+  const d = Math.floor(between(0, 18));
+  const n = Math.floor(between(1, 18));
+  for (const [got, want, what] of [
+    [string(m['fixed-even'](x, d)), fixedExact(x, d, true),
+     `${d} decimals`],
+    [string(m['figures-even'](x, n)), figuresExact(x, n, true),
+     `${n} figures`],
+    [fixedOf(x, d), fixedExact(x, d, false), `${d} decimals away`],
+    [figuresOf(x, n), figuresExact(x, n, false), `${n} figures away`],
+  ]) {
+    if (got !== want) fail(`${x} to ${what}, a half even, is ${got}, ` +
+                           `not ${want}`);
+  }
+  even += 2;
+}
+console.log(`${even} numbers written a half to the even one`);
 
 // ---------------------------------------------------------------- reading
 

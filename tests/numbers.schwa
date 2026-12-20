@@ -33,6 +33,21 @@
     (text-figures! t x count)
     (holds? t s)))
 
+(func (fixed-even? [x f64] [decimals i32] [s (@ str)]) -> i32
+  (let ([t (blank)])
+    (text-fixed-even! t x decimals)
+    (holds? t s)))
+
+(func (figures-even? [x f64] [count i32] [s (@ str)]) -> i32
+  (let ([t (blank)])
+    (text-figures-even! t x count)
+    (holds? t s)))
+
+(func (shortest? [x f64] [s (@ str)]) -> i32
+  (let ([t (blank)])
+    (text-shortest! t x)
+    (holds? t s)))
+
 (func (clock? [x f64] [decimals i32] [s (@ str)]) -> i32
   (let ([t (blank)])
     (text-clock! t x decimals)
@@ -113,6 +128,62 @@
   (check (figures? nan 3 "nan"))
   (check (figures? (- endless) 3 "-inf")))
 
+;; A half to the even one: only what is exactly a half is otherwise.
+(test even
+  (check (fixed-even? 0.125 2 "0.12"))
+  (check (fixed-even? 0.375 2 "0.38"))
+  (check (fixed-even? -0.125 2 "-0.12"))
+  (check (fixed-even? 2.5 0 "2"))
+  (check (fixed-even? 3.5 0 "4"))
+  (check (fixed-even? -2.5 0 "-2"))
+  (check (fixed-even? 0.5 0 "0"))
+  (check (fixed-even? -0.5 0 "0"))
+  (check (fixed-even? 1.5 0 "2"))
+  (check (fixed-even? 9.5 0 "10"))
+  ;; a little more or less than a half is no half
+  (check (fixed-even? 1.005 2 "1.00"))
+  (check (fixed-even? 0.0625000001 3 "0.063"))
+  (check (fixed-even? 2.675 2 "2.67"))
+  (check (fixed-even? 1.0625 3 "1.062"))
+  (check (fixed-even? 1e300 2 "1e300"))
+  (check (fixed-even? nan 2 "nan"))
+  (check (figures-even? 0.125 2 "0.12"))
+  (check (figures-even? 2.5 1 "2"))
+  (check (figures-even? 99.5 2 "100"))
+  (check (figures-even? 98.5 2 "98"))
+  (check (figures-even? 9.5367431640625e-7 13 "9.536743164062e-7"))
+  (check (figures-even? 1.0625 4 "1.062")))
+
+;; The fewest digits that are read back as the number: as JavaScript
+;; writes it, but -0, and an exponent's plus.
+(test shortest
+  (check (shortest? 0.1 "0.1"))
+  (check (shortest? -1.5 "-1.5"))
+  (check (shortest? 0.0 "0"))
+  (check (shortest? -0.0 "-0"))
+  (check (shortest? 100.0 "100"))
+  (check (shortest? 123.456 "123.456"))
+  (check (shortest? (+ 0.1 0.2) "0.30000000000000004"))
+  (check (shortest? 1e21 "1e21"))
+  (check (shortest? 1e20 "100000000000000000000"))
+  (check (shortest? 123456789012345680000.0 "123456789012345680000"))
+  (check (shortest? 1e-7 "1e-7"))
+  (check (shortest? 1.5e-7 "1.5e-7"))
+  (check (shortest? 0.000001 "0.000001"))
+  (check (shortest? 5e-324 "5e-324"))
+  (check (shortest? -5e-324 "-5e-324"))
+  (check (shortest? 2.2250738585072014e-308 "2.2250738585072014e-308"))
+  (check (shortest? 1.7976931348623157e308 "1.7976931348623157e308"))
+  (check (shortest? 9007199254740993.0 "9007199254740992"))
+  (check (shortest? 4.35 "4.35"))
+  (check (shortest? 0.3 "0.3"))
+  (check (shortest? 2e-34 "2e-34"))
+  (check (shortest? 5.8e-11 "5.8e-11"))
+  (check (shortest? 1e23 "1e23"))
+  (check (shortest? 9.5e-5 "0.000095"))
+  (check (shortest? nan "nan"))
+  (check (shortest? (- endless) "-inf")))
+
 (test clocks
   (check (clock? 187.4 1 "3:07.4"))
   (check (clock? 187.4 0 "3:07"))
@@ -133,6 +204,9 @@
     (check (= (frame-mark) (+ (str-bytes s) 3))))
   (check (str=? (figures-string 1234.5 2) "1235"))
   (check (str=? (clock-string 61.0 0) "1:01"))
+  (check (str=? (shortest-string 0.1) "0.1"))
+  (check (str=? (fixed-even-string 0.125 2) "0.12"))
+  (check (str=? (figures-even-string 2.5 1) "2"))
   (check (str=? (string-of "gain " (str (fixed-string -3.04 1)) " dB")
                 "gain -3.0 dB")))
 
@@ -247,7 +321,7 @@
   (check (= (pow-f64 -0.0 -1.0) (- endless)))
   (check (= (sin-f64 0.0) 0.0))
   (check (= (cos-f64 0.0) 1.0))
-  (check (!= (sin-f64 1e17) (sin-f64 1e17))))
+  (check (= (sin-f64 1e22) -0.8522008497671888)))
 
 ;; Of an f32 the same, by the f64's.
 (test logarithms-and-powers-of-f32
@@ -283,6 +357,23 @@
 
 (expose "fixed" fixed-of)
 (expose "figures" figures-of)
+
+;; The same, a half to the even one; and the shortest that reads back.
+(func (fixed-even-of [x f64] [decimals i32]) -> (@ str)
+  (frame-reset!)
+  (fixed-even-string x decimals))
+
+(func (figures-even-of [x f64] [count i32]) -> (@ str)
+  (frame-reset!)
+  (figures-even-string x count))
+
+(func (shortest-of [x f64]) -> (@ str)
+  (frame-reset!)
+  (shortest-string x))
+
+(expose "fixed-even" fixed-even-of)
+(expose "figures-even" figures-even-of)
+(expose "shortest" shortest-of)
 
 ;; Reads the number in a string: what it is.
 (func (number-of [s (@ str)]) -> f64
