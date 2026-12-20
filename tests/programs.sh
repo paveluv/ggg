@@ -15,7 +15,8 @@
 #   the system's number; and is told that the reader of its pipe is
 #   gone; tests/rows.schwa makes a picture with four threads and alone,
 #   which must be the same; tests/traps.schwa traps four ways, and must
-#   say in which functions; tests/built.schwa says the commit it was
+#   say in which functions, and one in a thread must end the program
+#   that waits for it; tests/built.schwa says the commit it was
 #   built at, and numbers by vectors and by products and sums that
 #   stay apart; each by Node and with no engine, the same, and with no
 #   engine built each way that ./build program can: for this machine's
@@ -295,6 +296,15 @@ if [ "$said" != "$rows" ]; then
 fi
 named="innermost < between < outermost < main"
 traps "node tools/run.mjs out/traps.wasm" "$named" "$named" deeper
+# a trap in a thread, which ends the program, whose first thread waits
+# in the module
+said="$(node tools/run.mjs out/traps.wasm thread 2>&1)" && status=0 ||
+  status=$?
+if [ "$status" != 70 ] || [ "$said" != "out/traps.wasm: unreachable
+  in innermost < between < outermost < in-thread < thread-run" ]; then
+  echo "FAIL a trap in a thread, under Node: status $status: $said"
+  exit 1
+fi
 said="$(node tools/run.mjs out/built.wasm)"
 if [ "$said" != "built: nothing
 vectors: 29

@@ -44,7 +44,7 @@ const later = (e) => e.code === 'EAGAIN' && Atomics.wait(nap, 0, 0, 1);
 // Writes all of the bytes to a descriptor, at once: so what is written
 // is there before the next thing, in the order it was written, and
 // none of it waits in Node to be lost when the program exits.
-function writeAll(fd, bytes) {
+export function writeAll(fd, bytes) {
   for (let at = 0; at < bytes.length;) {
     try {
       at += writeSync(fd, bytes, at, bytes.length - at);
@@ -52,6 +52,29 @@ function writeAll(fd, bytes) {
       if (!later(e)) throw e;
     }
   }
+}
+
+// What a failure of the module's says, in lines: a trap, a stack that
+// has no room left, or an exception that nothing in the module caught.
+// A trap says which functions it was in, the innermost first, by the
+// names that the module has for them, a function that called itself
+// once. Any other error is none of the module's, and says nothing here.
+export function failure(e) {
+  if (e instanceof WebAssembly.Exception) {
+    return ['it threw, and nothing caught it'];
+  }
+  if (!(e instanceof WebAssembly.RuntimeError || e instanceof RangeError)) {
+    return undefined;
+  }
+  // the stack's frames that are the module's: "at name (wasm://...)"
+  const frames = (e.stack || '').split('\n')
+    .map(line => /^\s*at (\S+) \(wasm:/.exec(line))
+    .filter(Boolean)
+    .map(found => found[1].replace(/^.*\.wasm\./, ''))
+    .filter((name, i, all) => name !== all[i - 1]);
+  return frames.length
+    ? [e.message, `  in ${frames.slice(0, 12).join(' < ')}`]
+    : [e.message];
 }
 
 // Makes an instance of a compiled module on this host, and returns what
