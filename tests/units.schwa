@@ -2652,9 +2652,10 @@
     (check (= where line))))
 
 (test reader-mistakes
-  (check-mistake "(a (b)" 1 "a list that begins here never ends")
-  (check-mistake "\n(a]" 2 "a bracket is closed by one of the other kind")
-  (check-mistake ")" 1 "a bracket closes what was never opened")
+  (check-mistake "(a (b)" 1
+                 "a list that begins here, at column 1, never ends")
+  (check-mistake "\n(a]" 2 "a ] at column 3 closes the ( at column 1")
+  (check-mistake ")" 1 "a ) at column 1 closes what was never opened")
   (check-mistake "\n\n \"abc" 3 "a string that begins here never ends")
   (check-mistake "\"\\q\"" 1 "a \\ in a string escapes nothing it knows")
   ;; a whole number is an i64, or refused

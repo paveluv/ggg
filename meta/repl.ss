@@ -401,7 +401,7 @@
   (let ([f (make-fn* '%run '() #f '() #f #f)])
     (fluid-let ([*cur-fn* f] [*cur-forms* '()] [*lazy-ok* #t] [*locals* '()]
                 [*local-names* (make-eq-hashtable)] [*labels* '()]
-                [*rethrow* #f] [*refs* '()] [*checks* 0] [*code-lib* #f]
+                [*rethrow* #f] [*refs* '()] [*code-lib* #f]
                 [*inlining* '()] [*inline-exit* #f])
       (let* ([n (ex form '() #f)] [t (node-type n)])
         (cond [(eq? t 'lit) (default-type (lit-value n))]

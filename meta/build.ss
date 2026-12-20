@@ -21,6 +21,9 @@
                    (path-root (path-last top)))]
          [wat (format "out/~a.wat" name)]
          [wasm (format "out/~a.wasm" name)])
+    ;; a module made before is no more: a build that fails leaves none,
+    ;; and so nothing runs what it was
+    (when (file-exists? wasm) (delete-file wasm))
     (load "meta/load.ss")
     (when (and (pair? (cdr args)) (member "names" (cddr args)))
       (set! *variable-names* #t))

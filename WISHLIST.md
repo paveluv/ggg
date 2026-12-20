@@ -255,8 +255,10 @@ fields hold such functions (`ggg/net/stream.schwa`).
 
 `while`, `for` and `forever` name their loops, and the names are their
 own: a body leaves its loop by a `(block name ...)` written around it
-and a `(br name)`, and goes round again from its middle only by a
-`(loop name ...)` written in the macro's place.
+and a `(br name)`, and goes round again from its middle by a block
+written around the body, which a `(br name)` leaves for the loop's
+next turn. A `break` or `continue` that is not defined is said with
+the block that does it, by both compilers.
 
 Where, as of 2026-12-18: a loop left by a block around it,
 `ggg/clip.schwa:411`, `ggg/heap.schwa:93`, `ggg/ui/edit.schwa:362`,
@@ -266,6 +268,10 @@ more, and reading where nothing more has come). A loop gone round
 again from its middle: `read!` of `ggg/net/http.schwa`, which reads
 another head after a 1xx, a `(loop more ...)` where `forever` was
 meant.
+
+Asked for, 2026-12-19: the notes of the orchestra project, which is
+written in schwa (its SCHWA-PAIN.md), tell of two of its writers who
+reached for `break`, each on their own, and found it not defined.
 
 What it costs today: no byte, a block being what a `break` would be
 built as; a name and a level of indentation at each.

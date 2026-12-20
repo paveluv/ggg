@@ -47,6 +47,7 @@
    macro-out! macros-none! for-another checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
+   schwas?
    layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised?
    held-range held-note! held-of
@@ -2117,12 +2118,18 @@
 (func (implementing! [yes i32])
   (set! implementing yes))
 
+;; Whether a name is one of schwa's own: a word, or the prelude's.
+(func (schwas? [atom i32]) -> i32
+  (or (own-word? atom) (map-has? (sure c-prelude) atom)))
+
 (func (lib-define! [atom i32] [d (@ def)] [line i32])
   (let ([old ((@? def) (map-get (lib.scope (sure c-lib)) atom 0))]
         [name (atom-str (sure c-atoms) atom)])
-    (when (or (own-word? atom) (map-has? (sure c-prelude) atom))
+    (when (schwas? atom)
       (fail-at c-path line
-               (string-of (str name) " is schwa's own, and can't be defined")))
+               (string-of (str name) " is schwa's own, and can't be "
+                          "defined: schwa/words.schwa and "
+                          "meta/prelude.schwa say its words")))
     ;; a function of a hook's name, which is not the hook said again:
     ;; it would take the hook's place unasked, or be thought to
     (when-is (old fn old)

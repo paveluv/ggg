@@ -96,7 +96,12 @@
       (for (k 2 (vec-count said))
         (targets! ((@ str) (vec-i32 said k))))
       (set! file ((@ str) (vec-i32 said 0)))
-      (set! written ((@ str) (vec-i32 said 1))))
+      (set! written ((@ str) (vec-i32 said 1)))
+      ;; a module made before is no more: a build that fails leaves
+      ;; none, and so nothing runs what it was
+      (unless (= (file-remove (sure written)) 0)
+        (fail (string-of (str (sure written)) " can't be taken away, "
+                         "to be written again"))))
     (let ([a (arena-new)]
           [out (text-of none)])
       (wasm-encode-linked (build-file a (sure file)) out)

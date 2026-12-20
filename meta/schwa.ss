@@ -40,10 +40,20 @@
 (print-extended-identifiers #t)
 
 (define (short-form x)
-  (let ([s (format "~s" (form->datum x))])
+  (let ([s (format "~s" (as-held (form->datum x)))])
     (if (> (string-length s) 160)
         (string-append (substring s 0 157) "...")
         s)))
+
+;; A form with its whole numbers as the compiler holds them: one written
+;; from 2^63 up is the i64 that its bits are, as schwac says it.
+(define (as-held x)
+  (cond
+    [(pair? x) (cons (as-held (car x)) (as-held (cdr x)))]
+    [(and (integer? x) (exact? x) (> x 9223372036854775807)
+          (< x 18446744073709551616))
+     (- x 18446744073709551616)]
+    [else x]))
 
 ;; Where each form that was read is in its file: a list, as the
 ;; reader made it, to what the reader knows of its place. A mistake's
@@ -957,13 +967,10 @@
 (define (def! name d)
   (cond
     [(not (symbol? name)) (schwa-error "~s is not a name" name)]
-    [(or (hashtable-ref *special* name #f)
-         (hashtable-ref *instrs* name #f)
-         (hashtable-ref *memory-instrs* name #f)
-         (hashtable-ref *lane-instrs* name #f)
-         (hashtable-ref *atomic-instrs* name #f)
-         (and *lib* (hashtable-ref *prelude* name #f)))
-     (schwa-error "~s is schwa's own, and can't be defined" name)]
+    [(or (own-word? name) (and *lib* (hashtable-ref *prelude* name #f)))
+     (schwa-error "~s is schwa's own, and can't be defined: \
+                   schwa/words.schwa and meta/prelude.schwa say its words"
+                  name)]
     [(not *lib*)
      (when (hashtable-ref *prelude* name #f)
        (schwa-error "~s is defined twice" name))
@@ -1609,15 +1616,15 @@
 (define *const-type* #f)
 (define *const-held* #f)
 
-;; Holds a variable to its type in its first value, which
+;; Holds a variable to its type in its first value, v, which
 ;; was just worked out: a place of its thing where it is a place, and
 ;; no place where it is a number.
-(define (first-value-fits! name type)
+(define (first-value-fits! name type v)
   (cond
     [(eq? *const-type* 'none)
      (lit-node->wat (node-none) type)]
     [(and (place? type) (not *const-type*))
-     (lit->wat 0 type)]
+     (lit->wat (if (eqv? v 0) 0 1) type)]
     [(and (or (place? type) *const-type*)
           (not (type-fits? (or *const-type* 'i32) type)))
      (schwa-error "~a wants ~a, has ~a" name (type-label type)
@@ -1669,8 +1676,12 @@
   ;; a place is made of no number written out
   (when (place? t)
     (schwa-error "a number written out is no place: (~a n) is the place \
-                  that n is"
-                 (type-label t)))
+                  that n is~a"
+                 (type-label t)
+                 (if (and (eqv? v 0) (not (place-memory t)))
+                     (format "; of 0, none is meant, which a ~a may be"
+                             (type-label (place-or-none t)))
+                     "")))
   (case (if (place? t) 'i32 t)
     [(i32 i64)
      (let ([bits (if (eq? t 'i64) 64 32)])
@@ -1922,7 +1933,6 @@
 (define *locals* '())                    ; ((wat-name . type) ...), newest first
 (define *local-names* #f)                ; the WAT names taken
 (define *refs* '())                      ; the definitions it names
-(define *checks* 0)                      ; a test's checks so far
 
 (define (ref! d)
   (unless (memq d *refs*) (set! *refs* (cons d *refs*))))
@@ -2294,7 +2304,9 @@
                ;; a place has few operators, and they are its own
                [(exists (lambda (n) (place? (node-type n))) operands)
                 (apply-meta place-op (list name operands))]
-               [else (apply-meta (op-proc what) operands)]))]
+               [else
+                (fluid-let ([*tee* (eq? form *tee-form*)])
+                  (apply-meta (op-proc what) operands))]))]
           [(fn? what) (ex-call what (cdr form) vars)]
           [(sigdef? what) (ex-call-through what (cdr form) vars #f)]
           ;; a place's type by a name that a library gave it
@@ -2320,7 +2332,42 @@
            => (lambda (row) (ex-atomic name row (cdr form) vars))]
           [(assq head vars)
            (schwa-error "~s is a variable, not a function" name)]
-          [else (schwa-error "~s is not defined" name)])))))
+          [else (schwa-error "~s is not defined~a" name
+                             (undefined-text name))])))))
+
+;; What is said after "x is not defined" of a call's head: of break and
+;; continue, how a loop is left or gone round again; and of a name that
+;; is one of schwa's own with -s after it, the two that schwa has.
+(define (undefined-text name)
+  (let* ([s (symbol->string name)]
+         [n (string-length s)]
+         [stem (and (> n 2) (string=? (substring s (- n 2) n) "-s")
+                    (substring s 0 (- n 2)))])
+    (cond
+      [(eq? name 'break)
+       ": a loop is left by a (br done) to a (block done ...) written \
+        around it"]
+      [(eq? name 'continue)
+       ": the rest of a loop's turn is left by a (br next) to a (block \
+        next ...) written around its body"]
+      [(and stem (schwas? (string->symbol stem))
+            (schwas? (string->symbol (string-append stem "-u"))))
+       (format ": ~a takes a sign, and ~a-u none" stem stem)]
+      [else ""])))
+
+;; Whether a name is one of schwa's own: a word, or the prelude's.
+(define (schwas? name)
+  (or (own-word? name) (and (hashtable-ref *prelude* name #f) #t)))
+
+;; What is said after "x is given no value", of a call to a function
+;; that its head says no result of: the function, and where it is.
+(define (no-result-text form)
+  (let ([d (and (pair? form) (id? (car form)) (lookup (car form)))])
+    (if (and d (fn? d) (not (fn-result d)) (fn-where d))
+        (format ": ~a (~a) has no result, which -> and its type after its \
+                 parameters would say"
+                (fn-name d) (fn-where d))
+        "")))
 
 ;; Expands forms in a row: all but the last are statements.
 (define (ex-body forms vars hint)
@@ -3366,7 +3413,10 @@
                (schwa-error "~s is not a variable's name"
                             (form->datum name)))
              (unless (value-type? type)
-               (schwa-error "~s is given no value" (id-name name)))
+               (schwa-error "~s is given no value~a" (id-name name)
+                            (if (or typed? bare?)
+                                ""
+                                (no-result-text (cadr b)))))
              (when (and (nonnull? type) (not init))
                (schwa-error "~s can't be none, and is given no first \
                              value"
@@ -5386,7 +5436,6 @@
   (let* ([t (resolve-type (caddr form))]
          [n (fluid-let ([*locals* *locals*]
                         [*refs* *refs*]
-                        [*checks* *checks*]
                         [*local-names* (and *local-names*
                                             (hashtable-copy *local-names*
                                                             #t))])
@@ -6006,16 +6055,60 @@
              [else (bad)]))]
         [else (bad)]))))
 
-;; (check test), in a test: leaves the test with the number of this
-;; check, counted from 1 and no further than 4095, and above those 12
-;; bits the line that the check is on, or 0 where it has none; unless
-;; the test holds.
+;; The comparison that a check is of, while its test is worked out: the
+;; call of its operator says so to binary (*tee*), which keeps what it
+;; compares in two variables, and says here which, and their type.
+(define *tee-form* #f)
+(define *tee* #f)
+(define *teed* #f)                      ; (type first second)
+
+;; (check test), in a test: unless the test holds, the test returns
+;; what the check says, a string, "line 12: (= n 3)" or with no line
+;; the form alone. Of a comparison of two numbers it leaves them too,
+;; as the test's module has them to give (check-globals!): their bits
+;; as i64s in check:a and check:b, an f32 made an f64 first, and in
+;; check:type which type they are, 1 to 4 for i32, i64, f32 and f64. A
+;; test that passes returns 0.
 (define-special (check form vars hint)
-  (set! *checks* (+ *checks* 1))
-  (ex `(if (not ,(cadr form))
-           (then (return ,(+ (* 4096 (or (inner-line *cur-forms*) 0))
-                             (min *checks* 4095)))))
-      vars hint))
+  (let* ([line (or (inner-line *cur-forms*) 0)]
+         [test-form (cadr form)]
+         [said (string-append (if (zero? line) "" (format "line ~a: " line))
+                              (short-form test-form))]
+         [test (fluid-let ([*tee-form* test-form] [*teed* #f])
+                 (let ([test (untyped (ex `(not ,test-form) vars 'i32) #t)])
+                   (cons test *teed*)))]
+         [teed (and (cdr test) (lookup 'check:type) (cdr test))]
+         [test (car test)]
+         [yes (if teed
+                  (cons* (cons* 'checked.1 (caddr teed) (car teed))
+                         (cons* 'checked (cadr teed) (car teed))
+                         vars)
+                  vars)]
+         [rest `((then ,@(if teed
+                             (map (lambda (global x)
+                                    `(set! ,global
+                                           ,(case (car teed)
+                                              [(i32) `(i64 ,x)]
+                                              [(i64) x]
+                                              [(f32) `(i64.reinterpret_f64
+                                                       (f64 ,x))]
+                                              [else `(i64.reinterpret_f64
+                                                      ,x)])))
+                                  '(check:a check:b) '(checked checked.1))
+                             '())
+                       ,@(if teed
+                             `((set! check:type
+                                     ,(cadr (assq (car teed)
+                                                  '((i32 1) (i64 2) (f32 3)
+                                                    (f64 4))))))
+                             '())
+                       (return (i32 ,said))))])
+    (if (lit? test)
+        (if (zero? (lit-value test))
+            (make-node '(%seq) 'void)
+            (if-branch (car rest) #f vars hint))
+        (if-of (co (as-truth test "if") 'i32 "if's test") rest yes vars
+               hint))))
 
 ;;; ---------------------------------------------------------------- defining
 ;;; The forms a library is made of. Each defines a name in the library
@@ -6611,10 +6704,10 @@
                      (let ([v (v)])
                        (fluid-let ([*lib* lib] [*cur-fn* #f] [*code-lib* #f]
                                    [*cur-where* where] [*cur-forms* '()])
-                         (first-value-fits! name type))
+                         (first-value-fits! name type v))
                        v))]
                   [else
-                   (unless (pair? v) (first-value-fits! name type))
+                   (unless (pair? v) (first-value-fits! name type v))
                    v]))])
            #t *lib* (next-seq!) #f #f))))
 
@@ -7130,8 +7223,11 @@
 ;; the module's own memory, which every module gives.
 (define (expose! string name)
   (let ([d (lookup name)])
-    (unless (and d (or (fn? d) (tagdef? d) (memdef? d) (gvar? d)
-                       (tabledef? d)))
+    (unless d
+      (schwa-error "the export ~s names ~a, which is not defined here: is \
+                    the library that defines it imported?"
+                   string (id-name name)))
+    (unless (or (fn? d) (tagdef? d) (memdef? d) (gvar? d) (tabledef? d))
       (schwa-error "the export ~s names nothing that the host can be \
                     given: a function, a global, a table, a memory or a \
                     tag"
@@ -7148,11 +7244,21 @@
   (want-parts form 2 2 "(expose \"name\" function)")
   (expose! (cadr form) (caddr form)))
 
+;; The globals that a failed check leaves the numbers it compared in,
+;; as the module has them to give from its first test on (check).
+(define (check-globals!)
+  (unless (assoc "check:type" *exports*)
+    (for-each (lambda (name type)
+                ((hashtable-ref *definers* 'var #f) `(var ,name ,type 0))
+                (expose! (symbol->string name) name))
+              '(check:a check:b check:type) '(i64 i64 i32))))
+
 ;; (test name form ...) defines a function that the module exports as
-;; "test:name". It returns 0 if every check in it holds, or else the
-;; number of the first check that doesn't, counting from 1.
+;; "test:name". It returns 0 if every check in it holds, or else what
+;; the first that doesn't says (check).
 (define-definer (test form)
   (want-parts form 1 #f "(test name form ...)")
+  (check-globals!)
   (let ([f (sym "test:" (cadr form))])
     (def-func! f '() (append '(-> i32) (cddr form) '(0)))
     (expose! (symbol->string f) f)))
@@ -7738,7 +7844,6 @@
               [*labels* '()]
               [*rethrow* #f]
               [*refs* '()]
-              [*checks* 0]
               [*any-names* (fn-anys f)]
               [*any-env* '()]
               [*any-binding* #f])

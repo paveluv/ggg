@@ -144,8 +144,17 @@ Tests are definitions in a module, run by `tools/test.mjs`:
 ```
 
 A test may `(import (internals library))` for names that aren't
-exported. A check that fails says its line: `FAIL strings: line 76,
-check 1`.
+exported. Its host is Node's: files are real, so a test may read its
+data from one, and what it logs is seen. A check that fails says its
+line and form, and of a comparison of two numbers what they were:
+`FAIL strings: line 141: (= (str-len "jar") 4) does not hold of 3 and
+4`. They are left in three globals of a module that has tests,
+`check:a`, `check:b` and `check:type`, which `tools/test.mjs` reads.
+
+A bracket that is wrong is said with its column and the bracket that
+it closes: `a ] at column 8 closes the ( at column 4`. Of a list that
+never ends, the first line after it that begins at or left of its
+column is named, as the place where it should probably have ended.
 
 ## 3. Definitions
 
@@ -233,6 +242,8 @@ traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
 (case kind [(0 1) ...] [(2) ...] [else ...])   ; keys are constants
 (while test ...) (forever ...)
 (for (i 0 n) ...) (for (i n 0 -1) ...)         ; i32, or i64 if an end is
+(block done (for (i 0 n) ... (br done)))       ; break: a block around it
+(for (i 0 n) (block next ... (br next) ...))   ; continue: one in it
 (block out ... (br out) ... (br_if out test))  ; WAT's, labels checked
 (loop top ... (br top i (+ i 1)))              ; back, with i set so
 (return x) (return_call f x)                   ; a tail call
@@ -415,6 +426,8 @@ place holds, C's `*p`: read by the instruction that its type says.
   (row.data r))
 
 none                                 ; no place
+(var raster (@? u8) none)            ; a place to be given later: never
+                                     ; 0, which is no place either
 (when-some (s (find i)) ...)         ; s is an (@ shot) in the body
 (if-some (s m) (then ...) (else ...))
 (while-some (at n (node.next at)) ...)   ; a list's walk: at is n,

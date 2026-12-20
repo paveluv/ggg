@@ -146,8 +146,8 @@ line 3: f: size-of is of a layout or of data, and nothing is neither
 > a function with no head
 line 3: (func visitor (v1 node) (+ node 1)) has no (name [parameter type] ...)
 > the host given what is not defined
-line 4: the export "g" names nothing that the host can be given: a function, a
-global, a table, a memory or a tag
+line 4: the export "g" names gg, which is not defined here: is the library that
+defines it imported?
 > an if whose second branch is said then
 line 4: f: an if's first branch is (then ...), and its second (else ...)
   in (if x 1 (then 2))
@@ -370,7 +370,7 @@ line 4: f: none is no place, and no number: i32 is wanted
   in (g none)
 > a number written out where a place that may be none is wanted
 line 5: f: a number written out is no place: ((@? shot) n) is the place that n
-is
+is; of 0, none is meant, which a (@? shot) may be
   in (g 0)
 > one of a place and none may be none
 line 5: f: shot.on: (@? shot) may be none: it is compared by = and !=, and a
@@ -1011,3 +1011,37 @@ line 13: f: tree.part: this is the place after the last of first, which holds
 > a record read where a buffer has too few bytes for it
 line 6: f: shot.y: this is past the end of room, which holds 6
   in (shot.y ((@ shot) room))
+> a call to a function of no result, where a value is wanted
+line 4: f: m is given no value: collect! (line 3) has no result, which -> and
+its type after its parameters would say
+  in (let ((m (collect!))) m)
+> break, where a loop is to be left
+line 4: f: break is not defined: a loop is left by a (br done) to a (block done
+...) written around it
+  in (break)
+  in (if (< i end) (then (break) (set! i (+ i 1)) (br top)))
+> continue, where a loop is to go round again
+line 4: f: continue is not defined: the rest of a loop's turn is left by a (br
+next) to a (block next ...) written around its body
+  in (continue)
+  in (if (< i end) (then (continue) (set! i (+ i 1)) (br top)))
+> a shift with a sign as WebAssembly spells it
+line 3: f: shr-s is not defined: shr takes a sign, and shr-u none
+  in (shr-s x 2)
+> a place of 0
+line 3: a number written out is no place: ((@ u8) n) is the place that n is; of
+0, none is meant, which a (@? u8) may be
+> an f32 of a let, where an f64 is meant
+line 5: f: +: f32 and f64 don't mix: a number written out is an f32 where
+nothing says its type, as a let's [x 0.5] is; [x f64 0.5] says f64
+  in (+ bias x)
+  in (let ((bias (if p 0.5 1.0))) (+ bias x))
+> an export of a name that is not defined
+line 3: the export "example" names example!, which is not defined here: is the
+library that defines it imported?
+> a name that is one of schwa's own words
+line 3: lane is schwa's own, and can't be defined: schwa/words.schwa and
+meta/prelude.schwa say its words
+> a name that is one of schwa's own macros
+line 3: when is schwa's own, and can't be defined: schwa/words.schwa and
+meta/prelude.schwa say its words

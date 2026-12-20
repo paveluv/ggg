@@ -179,16 +179,29 @@ if ! cmp -s out/forms-schwa.txt out/forms-chez.txt; then
 fi
 echo "and on $(wc -l < out/floats.schwa) floats, each read to the nearest"
 
-printf '(a\n  (b c\n' > out/mistake.txt
-status=0
-said="$(node tools/run.mjs out/read-forms.wasm out/mistake.txt \
-  out/forms-schwa.txt)" || status=$?
-wanted="out/mistake.txt:2: a list that begins here never ends"
-if [ "$status" != 1 ] || [ "$said" != "$wanted" ]; then
-  echo "FAIL a mistake: status $status, and it said: $said"
-  exit 1
-fi
-echo "a mistake in what is read is said, with its file and line"
+# a mistake in what is read: the text, and what must be said of it
+misread() {
+  printf "$1" > out/mistake.txt
+  status=0
+  said="$(node tools/run.mjs out/read-forms.wasm out/mistake.txt \
+    out/forms-schwa.txt)" || status=$?
+  if [ "$status" != 1 ] || [ "$said" != "out/mistake.txt:$2" ]; then
+    echo "FAIL a mistake: status $status, and it said: $said"
+    exit 1
+  fi
+}
+misread '(a\n  (b c\n' \
+  '2: a list that begins here, at column 3, never ends'
+# the list that a line begins left of, as if it had ended before it
+misread '(f\n  (let ([v 0]\n    (g v)))\n(h)\n' \
+  "1: a list that begins here, at column 1, never ends; line 3 begins \
+at or left of the ( of line 2, column 8, as if that list had ended before it"
+misread '(f (g x]))\n' '1: a ] at column 8 closes the ( at column 4'
+misread '(f\n  (g x)\n  (h y]))\n' \
+  '3: a ] at column 7 closes the ( at column 3'
+misread '(f (g x)))\n' '1: a ) at column 10 closes what was never opened'
+echo "a mistake in what is read is said, with its file, line and column, \
+and the bracket that it closes"
 
 scheme --script meta/build.ss tests/recode.schwa
 files=0

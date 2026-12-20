@@ -1520,3 +1520,28 @@
 (buffer room u8 6)
 (func (f) -> f32
   (shot.y ((@ shot) room)))
+;;; a call to a function of no result, where a value is wanted
+(func (collect!) (drop 0))
+(func (f) -> i32 (let ([m (collect!)]) m))
+;;; break, where a loop is to be left
+(func (f [n i32]) -> i32
+  (for (i 0 n) (break))
+  n)
+;;; continue, where a loop is to go round again
+(func (f [n i32]) -> i32
+  (for (i 0 n) (continue))
+  n)
+;;; a shift with a sign as WebAssembly spells it
+(func (f [x i32]) -> i32 (shr-s x 2))
+;;; a place of 0
+(var raster (@ u8) 0)
+;;; an f32 of a let, where an f64 is meant
+(func (f [x f64] [p i32]) -> f64
+  (let ([bias (if p 0.5 1.0)])
+    (+ bias x)))
+;;; an export of a name that is not defined
+(expose "example" example!)
+;;; a name that is one of schwa's own words
+(func (lane [i i32]) -> i32 i)
+;;; a name that is one of schwa's own macros
+(func (when [i i32]) -> i32 i)

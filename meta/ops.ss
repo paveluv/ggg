@@ -46,7 +46,21 @@
             (schwa-error "~a: a reference is not a number" who)]
            [(eq? t 'lit) (loop (cdr nodes) nt)]
            [(unify-types t nt) => (lambda (t) (loop (cdr nodes) t))]
-           [else (schwa-error "~a: ~a and ~a don't mix" who t nt)]))])))
+           [else (schwa-error "~a: ~a and ~a don't mix~a" who t nt
+                              (unsaid-type-text t nt))]))])))
+
+;; What is said after a mistake of two types of one kind and two
+;; widths, of which the narrower is what a number written out is where
+;; nothing says its type: an i32, or an f32 with a point.
+(define (unsaid-type-text a b)
+  (cond
+    [(and (memq a '(f32 f64)) (memq b '(f32 f64)) (not (eq? a b)))
+     ": a number written out is an f32 where nothing says its type, as a \
+      let's [x 0.5] is; [x f64 0.5] says f64"]
+    [(and (memq a '(i32 i64)) (memq b '(i32 i64)) (not (eq? a b)))
+     ": a number written out is an i32 where nothing says its type, as a \
+      let's [x 0] is; [x i64 0] says i64"]
+    [else ""]))
 
 ;; Returns the instruction of lanes t that an operator stands for, over
 ;; its operands: the one named by the first of `names` that WebAssembly
@@ -302,7 +316,8 @@
 ;; int-op or float-op, either of which may be #f. Two literals are worked
 ;; out here, by fold.
 (define (binary who fold int-op float-op result a b)
-  (let* ([a (spread a b who)]
+  (let* ([tee (let ([tee *tee*]) (set! *tee* #f) tee)]
+         [a (spread a b who)]
          [b (spread b a who)]
          [t (common-type who (list a b))])
     (cond
@@ -326,10 +341,18 @@
          (when (memq name '(div_s rem_s lt_s le_s gt_s ge_s shr_s))
            (sign-fits! who a t)
            (sign-fits! who b t))
-         (typed-node who t
-                     (make-node `(,(sym t "." name) ,(co a t who)
-                                  ,(co b t who))
-                                (or result t))))])))
+         (let* ([ca (co a t who)]
+                [cb (co b t who)]
+                ;; a check's comparison keeps what it compares (check)
+                [tee (and tee result (not (and (known? ca) (known? cb))))]
+                [xa (and tee (new-local! 'checked t))]
+                [ca (if tee `(local.tee ,(set-of! xa) ,ca) ca)]
+                [xb (and tee (new-local! 'checked t))]
+                [cb (if tee `(local.tee ,(set-of! xb) ,cb) cb)])
+           (when tee (set! *teed* (list t xa xb)))
+           (typed-node who t
+                       (make-node `(,(sym t "." name) ,ca ,cb)
+                                  (or result t)))))])))
 
 ;; A number from 2^31 up fits an i32 as its bits, and those are a
 ;; negative number to an operator that takes a sign: beside an i32 that

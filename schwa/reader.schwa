@@ -22,6 +22,13 @@
 ;;;
 ;;; A float is read as the one nearest to what is written, whatever its
 ;;; digits (float.schwa).
+;;;
+;;; A bracket that is wrong is said with its column, and the bracket it
+;;; closes with its own: `a ] at column 21 closes the ( at column 14`.
+;;; A list that never ends, or is closed by the other kind, is said
+;;; with the first line of its form that begins at or left of a list
+;;; still open there, as if that list had ended before it: where a
+;;; bracket is most likely missing, in code indented as schwa's is.
 
 (library (schwa reader)
   (layer 20)
@@ -38,13 +45,20 @@
   [at (@ u8)]                           ; the next byte
   [end (@ u8)]                          ; past the last one
   [line i32]                            ; the line `at` is on
-  [scratch (@ (vec u8))])               ; a text, for a string being read
+  [scratch (@ (vec u8))]                ; a text, for a string being read
+  [start (@ u8)]                        ; the text's first byte
+  ;; the first line of the form being read that begins at or left of a
+  ;; list still open there, or 0; and that list's bracket and its line
+  [astray i32]
+  [astray-bracket (@? u8)]
+  [astray-line i32])
 
 (func (reader-new [fs (@ forms)] [text (@ str)] [path (@ str)]) -> (@ reader)
   (let ([r (mem-new (forms-who fs) reader)])
     (set! (reader.fs r) fs)
     (set! (reader.path r) path)
     (set! (reader.at r) (str-bytes text))
+    (set! (reader.start r) (str-bytes text))
     (set! (reader.end r) (+ (str-bytes text) (str-len text)))
     (set! (reader.line r) 1)
     (set! (reader.scratch r) (text-of (forms-who fs)))
@@ -55,6 +69,40 @@
 
 (func (reader-fail [r (@ reader)] [message (@ str)]) -> never
   (reader-fail-at r (reader.line r) message))
+
+;; The column of the byte at p, from 1, in characters: a byte that goes
+;; on a character of UTF-8 counts for none.
+(func (column-of [r (@ reader)] [p (@ u8)]) -> i32
+  (let ([n 1])
+    (while (and (< (reader.start r) p) (!= (^ (- p 1)) 10))
+      (dec! p)
+      (unless (= (bit-and (^ p) #xc0) #x80) (inc! n)))
+    n))
+
+;; Whether only spaces are before p on its line.
+(func (first-on-line? [r (@ reader)] [p (@ u8)]) -> i32
+  (while (and (< (reader.start r) p) (one-of (^ (- p 1)) 32 9 13))
+    (dec! p))
+  (or (= p (reader.start r)) (= (^ (- p 1)) 10)))
+
+;; A bracket and where it is: `the ( at column 14`, or `the ( of line 2,
+;; column 14` where it is on a line other than `line`.
+(func (bracket-text [r (@ reader)] [p (@ u8)] [at i32] [line i32])
+  -> (@ str)
+  (let ([b (if (= (^ p) #\() "(" "[")])
+    (if (= at line)
+        (string-of "the " b " at column " (int (column-of r p)))
+        (string-of "the " b " of line " (int at) ", column "
+                   (int (column-of r p))))))
+
+;; What is said after a mistake in a list: the first line of the form
+;; that begins at or left of a list still open there, if there is one.
+(func (astray-text [r (@ reader)]) -> (@ str)
+  (if-some (b (reader.astray-bracket r))
+    (string-of "; line " (int (reader.astray r)) " begins at or left of "
+               (str (bracket-text r b (reader.astray-line r) 0))
+               ", as if that list had ended before it")
+    ""))
 
 ;; Returns the next byte, or -1 at the text's end.
 (func inline (reader-byte [r (@ reader)]) -> i32
@@ -277,6 +325,8 @@
 (func (read-list [r (@ reader)] [close i32]) -> (@? form-pair)
   (let ([fs (reader.fs r)]
         [line (reader.line r)]
+        [open (- (reader.at r) 1)]
+        [seen line]                     ; the line of the last form read
         [first (@? form-pair) none]
         [last (@? form-pair) none])
     (loop next
@@ -284,11 +334,31 @@
       (let ([c (reader-byte r)])
         (cond
           [(= c -1)
-           (reader-fail-at r line "a list that begins here never ends")]
+           (reader-fail-at r line
+                           (string-of "a list that begins here, at column "
+                                      (int (column-of r open))
+                                      ", never ends" (str (astray-text r))))]
           [(= c close) (reader-step r)]
           [(one-of c #\) #\])
-           (reader-fail r "a bracket is closed by one of the other kind")]
+           (reader-fail r (string-of "a " (if (= c #\)) ")" "]")
+                                     " at column "
+                                     (int (column-of r (reader.at r)))
+                                     " closes "
+                                     (str (bracket-text r open line
+                                                        (reader.line r)))
+                                     (str (astray-text r))))]
           [else
+           ;; a form that begins its line at or left of this list's
+           ;; bracket is where the list may have been meant to end:
+           ;; the first of the form being read is kept, for a mistake
+           (when (and (!= (reader.line r) seen)
+                      (= (reader.astray r) 0)
+                      (first-on-line? r (reader.at r))
+                      (<= (column-of r (reader.at r)) (column-of r open)))
+             (set! (reader.astray r) (reader.line r))
+             (set! (reader.astray-bracket r) open)
+             (set! (reader.astray-line r) line))
+           (set! seen (reader.line r))
            (let ([at-line (reader.line r)]
                  [pair (form-cons fs (read-any r) none at-line)])
              (if last
@@ -311,7 +381,10 @@
        (reader-step r)
        (read-list r #\])]
       [(#\) #\])
-       (reader-fail r "a bracket closes what was never opened")]
+       (reader-fail r (string-of "a " (if (= (reader-byte r) #\)) ")" "]")
+                                 " at column "
+                                 (int (column-of r (reader.at r)))
+                                 " closes what was never opened"))]
       [(#\")
        (reader-step r)
        (read-string r)]
@@ -327,6 +400,8 @@
 ;; it begins on.
 (func (read-form [r (@ reader)]) -> (i32 i32)
   (reader-skip r)
+  (set! (reader.astray r) 0)
+  (set! (reader.astray-bracket r) none)
   (let ([line (reader.line r)])
     (values (if (= (reader-byte r) -1) read-end (i32 (read-any r)))
             line)))

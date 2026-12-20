@@ -6,7 +6,8 @@
 // nothing, so that a module that draws can still be run for what it
 // computes.
 
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, unlinkSync, writeFileSync }
+  from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { listInto } from '../js/ggg-file.js';
@@ -102,6 +103,15 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
           return 0;
         } catch {
           return -1;
+        }
+      },
+      // a file that isn't there is no failure: what was asked is so
+      remove(path) {
+        try {
+          unlinkSync(string(path));
+          return 0;
+        } catch (e) {
+          return e.code === 'ENOENT' ? 0 : -1;
         }
       },
       // the names in a folder, as the host in JavaScript lists them

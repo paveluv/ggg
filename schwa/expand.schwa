@@ -255,7 +255,15 @@
         (when (or (at-memdef t) (not (none? n)))
           (oops (string-of "a number written out is no place: ("
                            (str (type-name t)) " n) is the place that n "
-                           "is")))
+                           "is"
+                           (str (if (and (node.whole n)
+                                         (= (node.value n) 0)
+                                         (not (at-memdef t)))
+                                    (string-of
+                                     "; of 0, none is meant, which a "
+                                     (str (type-name (at-or-none t)))
+                                     " may be")
+                                    "")))))
         (instr-with op-i32.const (i64 (i32 (node.value n))))]
        [else (oops "a number is wanted where no value is")])]))
 
@@ -932,6 +940,59 @@ sets, and it is set"))
        (set! (instr.type i) t)
        i)]))
 
+;; What is said after a mistake of two types of one kind and two
+;; widths, of which the narrower is what a number written out is where
+;; nothing says its type: an i32, or an f32 with a point.
+(func (unsaid-type-text [a i32] [b i32]) -> (@ str)
+  (cond
+    [(or (and (= a t-f32) (= b t-f64)) (and (= a t-f64) (= b t-f32)))
+     (string-of ": a number written out is an f32 where nothing says "
+                "its type, as a let's [x 0.5] is; [x f64 0.5] says f64")]
+    [(or (and (= a t-i32) (= b t-i64)) (and (= a t-i64) (= b t-i32)))
+     (string-of ": a number written out is an i32 where nothing says "
+                "its type, as a let's [x 0] is; [x i64 0] says i64")]
+    [else ""]))
+
+;; What is said after "x is not defined" of a call's head: of break and
+;; continue, how a loop is left or gone round again; and of a name that
+;; is one of schwa's own with -s after it, the two that schwa has.
+(func (undefined-text [atom i32]) -> (@ str)
+  (let ([name (atom-str (sure c-atoms) atom)]
+        [n (str-len name)])
+    (cond
+      [(str=? name "break")
+       (string-of ": a loop is left by a (br done) to a (block done ...) "
+                  "written around it")]
+      [(str=? name "continue")
+       (string-of ": the rest of a loop's turn is left by a (br next) to "
+                  "a (block next ...) written around its body")]
+      [(and (> n 2) (= (str-byte name (- n 2)) #\-)
+            (= (str-byte name (- n 1)) #\s))
+       (let ([stem (atom! (sure c-atoms) (str-bytes name) (- n 2))]
+             [stem-text (atom-str (sure c-atoms) stem)])
+         (if (and (schwas? stem)
+                  (schwas? (atom! (sure c-atoms)
+                                  (str-span (string-of (str stem-text)
+                                                       "-u")))))
+             (string-of ": " (str stem-text) " takes a sign, and "
+                        (str stem-text) "-u none")
+             ""))]
+      [else ""])))
+
+;; What is said after "x is given no value", of a call to a function
+;; that its head says no result of: the function, and where it is.
+(func (no-result-text [form (@? form)]) -> (@ str)
+  (unless (and (= (form-kind form) kind-pair) (form-id? (form-car form)))
+    (return ""))
+  (if-some (d (lookup (form-car form)))
+    (if (and (= (def.kind d) def-fn) (= (fn.result (sure-is fn d)) 0))
+        (string-of ": " (str (atom-str (sure c-atoms) (def.atom d)))
+                   " (" (str (lib.path (sure (def.lib d)))) ":"
+                   (int (def.line d)) ") has no result, which -> and its "
+                   "type after its parameters would say")
+        "")
+    ""))
+
 ;;; ---------------------------------------------------------------- operators
 ;;; schwa's operators, which every library can name: the ones that
 ;;; choose an instruction by their operands' types, and the conversions.
@@ -955,7 +1016,8 @@ sets, and it is set"))
           (let ([both (if (= t t-lit) nt (unify-types t nt))])
             (unless both
               (oops (string-of (str who) ": " (str (type-name t)) " and "
-                               (str (type-name nt)) " don't mix")))
+                               (str (type-name nt)) " don't mix"
+                               (str (unsaid-type-text t nt)))))
             (set! t both)))))
     (when (= t t-v128)
       (oops (string-of (str who) ": nothing says the lanes of its vector: "
@@ -1018,7 +1080,9 @@ sets, and it is set"))
 (func (binary [op-word i32] [a (@ node)] [b (@ node)]) -> (@ node)
   (let ([who (atom-str (sure c-atoms) op-word)]
         [row 0]
-        [t 0])
+        [t 0]
+        [tee tee-now])
+    (set! tee-now 0)
     (set! a (spread a b who))
     (set! b (spread b a who))
     (set! t (common-type who a b))
@@ -1066,8 +1130,16 @@ sets, and it is set"))
             (oops (string-of (str who) ": not for " (str (type-name t)))))
           (sign-fits! who (word binary-hows row) a t)
           (sign-fits! who (word binary-hows row) b t)
-          (typed-node (word binary-hows row) op t (if result result t)
-                      (co a t who) (co b t who))))))
+          (let ([ca (co a t who)]
+                [cb (co b t who)])
+            ;; a check's comparison keeps what it compares (ex-check)
+            (when (and tee result (not (and (known? ca) (known? cb))))
+              (set! teed (local-named! "checked" t))
+              (set! teed-type t)
+              (set! ca (tee-of teed ca))
+              (set! cb (tee-of (local-named! "checked" t) cb)))
+            (typed-node (word binary-hows row) op t (if result result t)
+                        ca cb))))))
 
 ;; The node of an operator's instruction, op, of two operands of type t,
 ;; which leaves a `result`: the constant that it leaves, of two
@@ -2206,8 +2278,9 @@ sets, and it is set"))
                        w-<u w-<=u w->u w->=u w-bit-and w-bit-or w-bit-xor
                        w-shl w-shr w-shr-u w-copysign)]
         [hint 0]
-        [strings 0])                    ; operands that are strings
+        [strings 0]                     ; operands that are strings
                                         ; written out
+        [checked (and tee-operands (= operands tee-operands))]) ; ex-check
     (for (i 0 count)
       (let ([n (ex (form-car operands) vars hint)])
         (set! (word nodes i) n)
@@ -2299,6 +2372,7 @@ sets, and it is set"))
         [else
          (unless (= count 2)
            (oops (string-of (str who) " takes two")))
+         (set! tee-now checked)
          (binary op-word a (word nodes 1))]))))
 
 ;;; ---------------------------------------------------------------- constants
@@ -3819,7 +3893,10 @@ sets, and it is set"))
        (set! type (node.type (sure init)))]
       [else (oops "a variable is [name value] or [name type value]")])
     (unless (value-type? type)
-      (oops (string-of (str (name-of name)) " is given no value")))
+      (oops (string-of (str (name-of name)) " is given no value"
+                       (str (if (= count 1)
+                                (no-result-text (form-car rest))
+                                "")))))
     (when (and (nonnull? type) (= init none))
       (oops (string-of (str (name-of name))
                        " can't be none, and is given no first value")))
@@ -6261,36 +6338,98 @@ sets, and it is set"))
 
 ;;; ---------------------------------------------------------------- checks
 
-;; How many checks the function being expanded has so far.
-(var checks i32 0)
+;; The operands of the comparison that a check is of, while its test is
+;; worked out: ex-op says so to binary, which keeps them in two
+;; variables as it compares them, and says here the first of the two,
+;; or -1, and their type.
+(var tee-operands (@? form) none)
+(var tee-now i32 0)
+(var teed i32 -1)
+(var teed-type i32 0)
 
 ;; Returns a list of two forms.
 (func (list2 [a (@? form)] [b (@? form)] [line i32]) -> (@ form-pair)
   (form-cons (sure c-forms) a (form-cons (sure c-forms) b none line) line))
 
+;; (set! name value)
+(func (set-form [name (@ str)] [value (@? form)] [line i32])
+  -> (@ form-pair)
+  (form-cons (sure c-forms) (form-symbol (sure c-forms) w-set!)
+             (list2 (form-symbol-named (sure c-forms) name) value line)
+             line))
+
 ;; (check form), in a test: unless the form holds, the test returns
-;; which of its checks this is, counting from 1 and no further than
-;; 4095, and above those 12 bits the line that the check is on, or 0
-;; where it has none. A test that passes returns 0.
+;; what the check says, a string, "line 12: (= n 3)" or with no line
+;; the form alone. Of a comparison of two numbers it leaves them too,
+;; as the test's module has them to give (define-test!): their bits as
+;; i64s in check:a and check:b, an f32 made an f64 first, and in
+;; check:type which type they are, 1 to 4 for i32, i64, f32 and f64. A
+;; test that passes returns 0.
 (func (ex-check [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (unless (form-cdr form) (oops "it is (check form)"))
-  (inc! checks)
-  (let ([line (form-line form)])
-    (ex (form-cons
-         (sure c-forms) (form-symbol (sure c-forms) w-if)
-         (list2
-          (list2 (form-symbol (sure c-forms) w-not) (form-car (form-cdr form))
-                 line)
-                (list2 (form-symbol (sure c-forms) w-then)
-                       (list2 (form-symbol (sure c-forms) w-return)
-                              (form-int (sure c-forms)
-                                        (i64 (bit-or (shl line 12)
-                                                     (min checks 4095))))
-                              line)
-                       line)
-                line)
-         line)
-        vars hint)))
+  (let ([fs (sure c-forms)]
+        [line (form-line form)]
+        [test-form (form-car (form-cdr form))]
+        [said (string-of (str (if line (string-of "line " (int line) ": ") ""))
+                         (str (short-form test-form)))]
+        [body (form-cons fs
+                         (list2 (form-symbol fs w-return)
+                                (list2 (form-symbol fs w-i32)
+                                       (form-string fs said) line)
+                                line)
+                         none line)]
+        [yes vars])
+    ;; the test, as an if's, of a comparison whose operands are kept
+    (set! tee-operands (if (= (form-kind test-form) kind-pair)
+                           (form-cdr test-form)
+                           none))
+    (set! teed -1)
+    (let ([test (ex (list2 (form-symbol fs w-not) test-form line) vars
+                    t-i32)])
+      (set! tee-operands none)
+      (unless shading-now
+        (set! test (untyped test 1)))
+      (when (and (>= teed 0) (lookup (form-symbol-named fs "check:type")))
+        ;; what the comparison was of, before the test returns
+        (let ([a (form-symbol-named fs "checked")]
+              [b (form-symbol-named fs "checked.1")]
+              [bits (form-symbol-named fs "i64.reinterpret_f64")])
+          (set! yes (bind (bind vars a teed teed-type) b (+ teed 1)
+                          teed-type))
+          (set! body (form-cons fs (set-form "check:type"
+                                             (form-int fs (case teed-type
+                                                            [(t-i32) 1]
+                                                            [(t-i64) 2]
+                                                            [(t-f32) 3]
+                                                            [else 4]))
+                                             line)
+                                body line))
+          (for (k 0 2)
+            (let ([x (if k a b)])
+              (set! body
+                    (form-cons
+                     fs
+                     (set-form (if k "check:a" "check:b")
+                               (case teed-type
+                                 [(t-i32) (list2 (form-symbol fs w-i64) x
+                                                 line)]
+                                 [(t-i64) x]
+                                 [(t-f32)
+                                  (list2 bits (list2 (form-symbol fs w-f64)
+                                                     x line)
+                                         line)]
+                                 [else (list2 bits x line)])
+                               line)
+                     body line))))))
+      (let ([rest (form-cons fs (form-cons fs (form-symbol fs w-then) body
+                                           line)
+                             none line)])
+        (if (lit? test)
+            (if (!= (node.value test) 0)
+                (ex-branch (form-car rest) 0 vars hint)
+                (node-new t-void none none))
+            (if-of (co (as-truth test "if") t-i32 "if's test") rest yes vars
+                   hint))))))
 
 ;;; ---------------------------------------------------------------- choosing
 
@@ -6456,11 +6595,9 @@ sets, and it is set"))
                   (else 0))]
         [refs (if-some (f f)
                 (then (vec-count (fn.refs f)))
-                (else 0))]
-        [counted checks])
+                (else 0))])
     (unless t (oops "type-is?: a type is wanted"))
     (let ([n (ex (form-car (form-cdr form)) vars 0)])
-      (set! checks counted)
       (when-some (f f)
         (vec-shorten! (fn.locals f) locals)
         (vec-shorten! (fn.refs f) refs))
@@ -6786,7 +6923,6 @@ sets, and it is set"))
   (set! kept-uses (uses-into! none))
   (drop (uses-into! kept-uses))
   (set! kept-lazy lazy-ok)
-  (set! kept-checks checks)
   (set! kept-labels labels)
   (set! kept-inlining inlining)
   (set! kept-borrowings borrowings)
@@ -6799,7 +6935,6 @@ sets, and it is set"))
 (func (ex-back!)
   (drop (uses-into! kept-uses))
   (lazy-ok! kept-lazy)
-  (set! checks kept-checks)
   (set! labels kept-labels)
   (set! inlining kept-inlining)
   (set! borrowings kept-borrowings)
@@ -6816,7 +6951,7 @@ sets, and it is set"))
   (forms-none!)
   (drop (uses-into! none))
   (lazy-ok! 0)
-  (set! checks 0)
+  (set! tee-operands none)
   (set! labels none)
   (set! inlining none)
   (set! borrowings none)
@@ -7017,7 +7152,6 @@ sets, and it is set"))
 (var kept-fn (@? fn) none)
 (var kept-line i32 0)
 (var kept-lazy i32 0)
-(var kept-checks i32 0)
 (var kept-uses (@? (vec i32)) none)
 
 ;; Notes that a variable is set which a parameter of the function
@@ -7824,7 +7958,8 @@ sets, and it is set"))
               (oops (string-of "(any T ...) is first in the body of a "
                                "function that func defines"))]
              [(< op 0)
-              (oops (string-of (str (name-of head)) " is not defined"))]
+              (oops (string-of (str (name-of head)) " is not defined"
+                               (str (undefined-text (form-atom head)))))]
              [(= (instr-shape op) shape-memarg)
               (ex-memory op (form-cdr form) none vars)]
              [(one-of (instr-shape op) shape-lane shape-memarg-lane)
@@ -8058,7 +8193,6 @@ sets, and it is set"))
           [was-label exit-label]
           [was-exit exit-fn]
           [was-code code-lib]
-          [was-checks checks]
           [was-uses (uses-into! ((@? (vec i32)) (def.uses f)))]
           [was-names any-names]
           [was-env any-env]
@@ -8070,7 +8204,6 @@ sets, and it is set"))
       (set! any-binding none)
       (set! (fn.param-sets f) (mem-alloc c-who (max 4 (shl (fn.params f) 2))))
       (memory.fill ((@ u8) (fn.param-sets f)) 0 (shl (fn.params f) 2))
-      (set! checks 0)
       (set! labels none)
       (set! inlining none)
       (set! borrowings none)
@@ -8106,7 +8239,6 @@ sets, and it is set"))
       (set! exit-label was-label)
       (set! exit-fn was-exit)
       (in-code! was-code)
-      (set! checks was-checks)
       (any-names! was-names)
       (any-env! was-env)
       (set! any-binding was-binding)

@@ -1,9 +1,12 @@
 // Runs a module's tests under Node: every export named "test:..." is a
-// function that returns 0, or its first check that failed (which one it
-// is, counted from 1, and above those 12 bits the line it is on),
-// and every one named "trap:..." is a function that must trap. The host
-// is Node's (host/node/node.mjs): files and a log are real, and what would
-// draw does nothing.
+// function that returns 0, or what its first check that failed says, a
+// string: "line 12: (= n 3)". A check of a comparison of two numbers
+// leaves them too, in the module's globals check:a and check:b, as bits
+// of an i64, and check:type says which type they were: 1 to 4 for i32,
+// i64, f32 and f64 (an f32 is made an f64 first). Every export named
+// "trap:..." is a function that must trap. The host is Node's
+// (host/node/node.mjs): files and a log are real, and what would draw
+// does nothing.
 import { readFileSync } from 'node:fs';
 import { nodeInstance } from '../host/node/node.mjs';
 
@@ -56,6 +59,22 @@ const exports = nodeInstance(module, [], undefined, {
     clock(ms) { clock = ms; },
   },
 });
+// What a check that failed says, and the numbers it compared.
+function said(at) {
+  const memory = exports.memory.buffer;
+  const length = new Uint32Array(memory, at, 1)[0];
+  let text = new TextDecoder().decode(new Uint8Array(memory, at + 4, length));
+  const type = exports['check:type']?.value ?? 0;
+  if (type) {
+    const [a, b] = [exports['check:a'].value, exports['check:b'].value]
+      .map(bits => type === 1 ? BigInt.asIntN(32, bits)
+           : type === 2 ? bits
+           : new Float64Array(new BigInt64Array([bits]).buffer)[0]);
+    text += ` does not hold of ${a} and ${b}`;
+  }
+  return text;
+}
+
 let failed = 0, ran = 0;
 for (const [name, f] of Object.entries(exports)) {
   const trap = name.startsWith('trap:');
@@ -65,6 +84,7 @@ for (const [name, f] of Object.entries(exports)) {
   // what a test that must trap says as it stops is no news
   const log = console.log;
   if (trap) console.log = () => {};
+  if (exports['check:type']) exports['check:type'].value = 0;
   try {
     result = f();
     if (trap) result = 'it returned, and should have trapped';
@@ -78,11 +98,8 @@ for (const [name, f] of Object.entries(exports)) {
   console.log = log;
   if (result !== 0) {
     failed++;
-    const line = typeof result === 'number' && result >>> 12;
     console.log(`FAIL ${name.slice(5)}: ` +
-                (typeof result !== 'number' ? result
-                 : (line ? `line ${line}, ` : '') +
-                   `check ${result & 4095}`));
+                (typeof result === 'number' ? said(result) : result));
   }
 }
 console.log(`${ran - failed} of ${ran} tests pass (${path})`);

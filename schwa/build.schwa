@@ -695,12 +695,14 @@
 
 ;; (test name form ...) defines a test: a function that the host is
 ;; given as test:name, which returns 0 if every check in it holds, and
-;; else which check didn't. (test-trap name form ...) is one that must
-;; trap: the host is given it as trap:name, and it returns nothing.
+;; else what the first that didn't says (ex-check). (test-trap name
+;; form ...) is one that must trap: the host is given it as trap:name,
+;; and it returns nothing.
 (func (define-test! [form (@? form)] [line i32] [traps i32])
   (unless (and (>= (form-length form) 2)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
     (fail-at c-path line "it is (test name form ...)"))
+  (check-globals! line)
   (let ([full (text-of c-who)]
         [body (@? form-pair) none]
         [last (@? form) none]
@@ -726,6 +728,38 @@
       (lib-define! atom f line)
       (set! (export-entry.name e) name)
       (set! (export-entry.def e) (i32 f)))))
+
+;; The globals that a failed check leaves the numbers it compared in,
+;; as the module has them to give from its first test on: (var check:a
+;; i64 0), check:b the same, (var check:type i32 0), and each exposed by
+;; its name (ex-check).
+(func (check-globals! [line i32])
+  (for (i 0 (vec-count (sure c-exports)))
+    (when (str=? (export-entry.name (vec-at (sure c-exports) i))
+                 "check:type")
+      (return)))
+  (let ([fs (sure c-forms)])
+    (for (k 0 3)
+      (let ([name (case k [(0) "check:a"] [(1) "check:b"] [else "check:type"])]
+            [rest (form-cons fs (form-int fs 0) none line)])
+        (define-var!
+          (form-cons fs (form-symbol fs w-var)
+                     (form-cons fs (form-symbol-named fs name)
+                                (form-cons fs (form-symbol fs (if (= k 2)
+                                                                  w-i32
+                                                                  w-i64))
+                                           rest line)
+                                line)
+                     line)
+          line)
+        (define-expose!
+          (form-cons fs (form-symbol fs w-expose)
+                     (form-cons fs (form-string fs name)
+                                (form-cons fs (form-symbol-named fs name)
+                                           none line)
+                                line)
+                     line)
+          line)))))
 
 ;; Reads (word name type size most) of a table, or with i64 before the
 ;; type, of one whose places are numbered by i64s; `rest` is what
@@ -1805,9 +1839,18 @@
   (let ([d (lib-ref (sure c-lib)
                     (form-atom (form-car (form-cdr (form-cdr form)))))]
         [name (form-str (form-car (form-cdr form)))])
+    (unless d
+      (fail-at c-path line
+               (string-of "the export \"" (str name) "\" names "
+                          (str (atom-str (sure c-atoms)
+                                         (form-atom (form-car (form-cdr
+                                                               (form-cdr
+                                                                form))))))
+                          ", which is not defined here: is the library "
+                          "that defines it imported?")))
     (unless
-      (and d (one-of (def.kind (sure d)) def-fn def-global def-tag def-table
-                     def-memory))
+      (one-of (def.kind (sure d)) def-fn def-global def-tag def-table
+              def-memory)
       (fail-at c-path line
                (string-of "the export \"" (str name) "\" names nothing "
                           "that the host can be given: a function, a "

@@ -106,6 +106,7 @@ export function files(base, string, memory) {
       return data.length;
     },
     write: () => -1,
+    remove: () => -1,
     list: (path, at, bytes) => (disk ? listInto(
       memory(), url.fileURLToPath(new URL(string(path), base)), at, bytes)
       : -1),

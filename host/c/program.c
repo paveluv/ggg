@@ -17,8 +17,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "folder.h"
 #include "net.h"
@@ -195,6 +197,15 @@ u32 w2c_file_write(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
   if (!f) return (u32)-1;
   n = fwrite(from, 1, bytes, f);
   return (fclose(f) == 0 && n == bytes) ? 0 : (u32)-1;
+}
+
+/* Removes a file: one that isn't there is no failure. */
+u32 w2c_file_remove(struct w2c_file* file, u32 path) {
+  char* name = string_at(path);
+  int failed = unlink(name) != 0 && errno != ENOENT;
+  (void)file;
+  free(name);
+  return failed ? (u32)-1 : 0;
 }
 
 /* The list of a folder, if it fits in `bytes` at `at`: how many bytes it
