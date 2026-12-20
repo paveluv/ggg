@@ -39,13 +39,14 @@
   shader-texture
   struct array
   ;; forms and operators, from let to i64-u: these are schwa's own words
-  ;; wherever they are written
+  ;; wherever they are written. any is one, for (any T ...) first in a
+  ;; function's body, and it is a kind of reference too, (ref any)
   let if set! begin size-of
   block loop br br_if br_table case return drop type-is? unroll
   function select place-of static-assert values throw try rethrow
   try_table throw_ref
   shared-memory? interruptible? shading? built-for? v128.const
-  i8x16.shuffle check
+  i8x16.shuffle check any
   table.get table.set table.size table.grow table.fill table.copy
   table.init elem.drop call_indirect return_call_indirect return_call
   call inline local.tee ref.null ref.is_null
@@ -70,7 +71,7 @@
   quote ... _ user
   catch catch_all catch_ref catch_all_ref mut
   funcref externref exnref extern exn
-  ref null sub any eq i31 none nofunc noextern
+  ref null sub eq i31 none nofunc noextern
   anyref eqref i31ref structref arrayref nullref nullfuncref
   nullexternref
   ;; and in a shader's form, a shader's memory's, and a texture's
