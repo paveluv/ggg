@@ -227,6 +227,9 @@ export class Net {
   // that the browser followed) as a header of the host's own, ggg-url;
   // its body as it comes, which the browser has already taken out of
   // its chunks and inflated, so that it ends where the response does.
+  // Its length is said only where it is the body's: not where it came
+  // compressed, nor from another site, whose Content-Encoding a page is
+  // not shown unless that site exposes it, as GitHub's API does not.
   fetch(url) {
     if (sockets || typeof fetch !== 'function') return 0;
     let room = null;            // what the reader waits on while full
@@ -242,13 +245,14 @@ export class Net {
     const encoder = new TextEncoder();
     (async () => {
       const response = await fetch(url, { signal: stop.signal });
-      const encoded = response.headers.has('content-encoding');
+      const unsure = response.headers.has('content-encoding')
+        || response.type === 'cors';
       let head = `HTTP/1.1 ${response.status} ${response.statusText}\r\n`
         + `ggg-url: ${response.url}\r\n`;
       for (const [name, value] of response.headers) {
         if (['transfer-encoding', 'connection', 'keep-alive',
           'content-encoding'].includes(name)) continue;
-        if (name === 'content-length' && encoded) continue;
+        if (name === 'content-length' && unsure) continue;
         head += `${name}: ${value}\r\n`;
       }
       this.came(handle, encoder.encode(`${head}\r\n`));

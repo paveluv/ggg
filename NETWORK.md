@@ -103,7 +103,10 @@ and the host is not changed for it.
   word (`(download.secured-by d)`).
 - **A browser has no sockets**, and so TLS in schwa can't run in one: a
   page can't open a connection to a server, only ask the browser for a
-  URL. Decision 1 is what it does instead.
+  URL. Decision 1 is what it does instead. A site reads there only if
+  it lets pages of other sites read it (CORS), and then its body's size
+  is not known till its end: the browser inflates a compressed body,
+  and does not show a page that it came compressed.
 - **A host with no network** (a test's that brings none, a thread of a
   module, a module's sound side) fails a download at once, with `this
   host has no network`.
@@ -716,6 +719,42 @@ said here.
   MB, a byte at a time with a CertificateRequest, and the three
   failures, the third a server of 1.1 alone. Fetch has a check of 1.2,
   and `tools/serve-tls.mjs` a server of it on 8446.
+- **9. One real download**, with your yes, on 2026-12-19. The program
+  (`tests/get.schwa`), by Node and with no engine, downloaded nine
+  sites, each by TLS 1.3 and x25519, ChaCha20 chosen by every one as
+  the first offered: example.org (a chain of four, Cloudflare's to
+  SSL.com's root), www.wikipedia.org and wikipedia.org (a redirect),
+  http://github.com (to https), www.google.com, www.apple.com (RSA, to
+  DigiCert's root), letsencrypt.org, www.debian.org (RSA, to ISRG Root
+  X1) and www.kernel.org: bodies of 577 bytes to 533 KB, by length
+  and by chunks, in 50 to 350 ms each, as many bytes by both but
+  Google's, whose page is made anew. Copies of the client changed
+  outside the tree had the same servers choose the rest, each done:
+  AES-128-GCM and AES-256-GCM in 1.3; 1.2 alone, the sentinel not
+  checked, with ECDSA and RSA, each AEAD, and each group (Wikipedia
+  chooses P-384 itself); a first share of P-256 or P-384 in 1.3, which
+  five took and example.org and Google answered with a
+  HelloRetryRequest for x25519. badssl.com's servers speak 1.2 without
+  the extended master secret, and are refused at the hello, as
+  decision 3 has it, so their faults of certificates are not reached;
+  1.0 alone, RSA's exchange alone and DHE alone end in the server's
+  alert handshake_failure. The demo, by the host in C, downloaded
+  example.org typed into it, its chain with the root marked trusted.
+  In a browser (headless Chromium, by `tools/shot.mjs`), example.org
+  is refused by CORS; api.github.com/zen, which any page may read,
+  failed, "the server ended the connection while it was sending the
+  body": the browser hands a page a body inflated and the length of
+  the gzip, and shows a page of another site Content-Encoding only if
+  the site exposes it, which GitHub does not. So `host/js/ggg-net.js`
+  now says no length of another site's response, whose body then runs
+  to its end; `tools/serve-tls.mjs` gzips /hello where it is asked so,
+  and exposes x-ggg alone, as a site does, and Fetch's check 1 in a
+  browser goes that way (it failed so before). The browser's failure
+  says why it most often is ("the site lets no page of another site
+  read it (CORS)"), and Fetch draws a failure in as many lines as it
+  takes (`label-danger`, a style more of `ggg/ui`). Found on the way:
+  serve-tls's /big had bytes past its line 94,000 that were not
+  letters, a remainder of a number below 0.
 
 Measured, of a program that does the least with each (`out/probe`,
 not in the tree), against one of `(ggg text)` alone:

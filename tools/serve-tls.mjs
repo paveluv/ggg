@@ -7,7 +7,9 @@
 // and the root of them is out/serve-tls/root.pem, which Fetch trusts
 // besides the system's store. Control+C ends it.
 //
-//   https://localhost:8443/hello         a small body, a field x-ggg
+//   https://localhost:8443/hello         a small body, a field x-ggg;
+//                                        gzipped where it is asked so,
+//                                        as by a browser
 //   https://localhost:8443/chunks        20 lines in chunks, over 2
 //                                        seconds, their size not said
 //   https://localhost:8443/redirect/3    three redirects, then /hello
@@ -20,6 +22,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import zlib from 'node:zlib';
 
 const dir = 'out/serve-tls';
 fs.rmSync(dir, { recursive: true, force: true });
@@ -82,13 +85,15 @@ const chain = (name) => ({
 const big = Buffer.alloc(10 * 1024 * 1024);
 for (let k = 0; k < big.length; k++) {
   const line = k >> 6;
-  big[k] = (k & 63) === 63 ? 10 : 33 + ((k & 63) + 94 * 1000 - line) % 94;
+  big[k] = (k & 63) === 63 ? 10 : 33 + (((k & 63) - line) % 94 + 94) % 94;
 }
 
 function answer(q, a) {
-  // a page of another origin may read it all, as Fetch in a browser does
+  // a page of another origin may read it, as Fetch in a browser does,
+  // and is shown x-ggg, but not Content-Encoding: as a site of the
+  // internet exposes a list of its fields, if any
   a.setHeader('access-control-allow-origin', '*');
-  a.setHeader('access-control-expose-headers', '*');
+  a.setHeader('access-control-expose-headers', 'x-ggg');
   const redirect = /^\/redirect\/(\d+)$/.exec(q.url);
   if (redirect) {
     const n = Number(redirect[1]);
@@ -108,10 +113,14 @@ function answer(q, a) {
                        'content-length': big.length });
     a.end(big);
   } else {
-    const b = 'Hello from the tree\'s own server.\n';
+    // its length is of the bytes sent, which a browser inflates for a
+    // page: of another site, with no word that it did
+    const plain = 'Hello from the tree\'s own server.\n';
+    const gzip = /\bgzip\b/.test(q.headers['accept-encoding'] ?? '');
+    const b = gzip ? zlib.gzipSync(plain) : plain;
     a.writeHead(q.url === '/hello' ? 200 : 404, {
       'content-type': 'text/plain', 'content-length': b.length,
-      'x-ggg': 'hello' });
+      ...(gzip ? { 'content-encoding': 'gzip' } : {}), 'x-ggg': 'hello' });
     a.end(b);
   }
 }

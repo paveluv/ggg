@@ -264,7 +264,9 @@
           [(> n 0) (queue-added! (stream.came s) n) (set! moved 1)]
           [(= n 0) (return moved)]
           [(= n -1) (stream-end! s) (return 1)]
-          [else (stream-fail! s "the browser could not fetch it")
+          ;; the browser says why in its console alone
+          [else (stream-fail! s "the browser could not fetch it: most \
+often, the site lets no page of another site read it (CORS)")
                 (return 1)])))))
 
 (func (fetched-ending [s (@ stream)])

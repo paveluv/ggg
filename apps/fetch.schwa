@@ -108,7 +108,9 @@ status, no fields."
   "Failed: the certificate for localhost ran out on 2025-06-01, its \
 dates 2025-01-01 to 2025-06-01 in the chain, which is not trusted."
   "The bar fills, and 10485760 of 10485760 bytes; the body's lines are \
-letters that slant to the right."
+letters that slant to the right. (In a browser: 10485760, its size not \
+said till the end, as a page is not shown whether another site's body \
+came compressed.)"
   "Status 200 OK, the body of check 1, and: not secured, plain HTTP. No \
 chain."
   "TLS 1.2, TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, x25519; the chain, \
@@ -116,7 +118,9 @@ the fields and the body of check 1."
   "Failed, in red: nothing listens at 127.0.0.1 port 8443 (or ::1, as \
 localhost was looked up); TLS 1.3, no cipher chosen; no chain."
   "The chain of example.org up to a root of the system's store, its \
-dates and keys; status 200 OK, and a page of HTML in the body."
+dates and keys; status 200 OK, and a page of HTML in the body. (In a \
+browser: the browser could not fetch it, as example.org lets no page of \
+another site read it; https://api.github.com/zen it lets read.)"
   "Return and Backspace go through them again.")
 
 (var shown i32 0)
@@ -207,12 +211,9 @@ dates and keys; status 200 OK, and a page of HTML in the body."
           (set! cy (+ cy r)))
         (cond
           [(= step download-failed)
-           (let ([t (fresh)])
-             (text-str! t (download-why d))
-             (ui-chars-in cx cy cw r (text-start t) (text-size t)
-                          (theme.danger ui-theme) (ui-font font-strong)
-                          align-left)
-             (set! cy (+ cy r)))]
+           ;; in as many lines as it takes
+           (set! cy (+ cy (ui-wrap cx cy cw (download-why d)
+                                   label-danger)))]
           [else
            (let ([size (download.size d)]
                  [got (download.got d)])
