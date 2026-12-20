@@ -121,7 +121,8 @@ typedef struct {
 typedef struct {
   struct { uint32_t id, layer, level; } colors[8];
   int ncolors;
-  uint32_t depth, resolve;
+  uint32_t depth;
+  struct { uint32_t id, layer, level; } resolve;  // where samples are made one
   int32_t clear;
   Draw draws[256];
   int ndraws;

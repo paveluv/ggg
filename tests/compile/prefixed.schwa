@@ -1,0 +1,55 @@
+;;; tests/compile/prefixed.schwa — imports with a prefix: each name that
+;;; one brings is named with the prefix before it, and is nothing by
+;;; its own name, so that the module may have one of that name. A
+;;; layout, its fields and its size, a constant, a macro, a variable, a
+;;; hook given its body, a kind of function; and a prefix on an only.
+;;; For the compiler in schwa to build as the compiler that Chez runs
+;;; does.
+
+(module (tests compile prefixed)
+  (import (prefix (tests compile lib shapes) s:)
+          (prefix (only (tests compile lib low) events event! on-event
+                        describe binary apply-binary)
+                  low/)))
+
+;; the module's own, which the libraries have names of too
+(layout spot [a i32])
+(const corners 3)
+(func (spot-area [n i32]) -> i32
+  (* n corners))
+(var events i32 40)
+
+(buffer here s:spot 1)
+
+;; of 3 and 4: 12, twice that, 4 corners, the module's 6, x 5 and the
+;; spot's 16 bytes, 67
+(func (area [w i32] [h i32]) -> i32
+  (s:spot-set! here w h)
+  (set! (s:spot.x here) 5)
+  (+ (s:spot-area here) (s:twice-area here) s:corners (spot-area 2)
+     (s:spot.x here) (size-of s:spot)))
+
+;; of -3: the library's least, 1
+(func (low [n i32]) -> i32
+  (s:clamp-low! n)
+  n)
+
+(impl (low/on-event [x i32]) -> i32
+  (* x 2))
+
+(impl (low/describe) -> (@ str)
+  "prefixed")
+
+(func (add [a i32] [b i32]) -> i32
+  (+ a b))
+
+;; the hook's 6, the library's 1 event, the module's 40 of its own, and
+;; 3 and 7 by a function given as a value: 57
+(func (counted) -> i32
+  (+ (low/event! 3) low/events events
+     (low/apply-binary (function low/binary add) 1 2)
+     (low/binary (function low/binary add) 3 4)))
+
+(expose "area" area)
+(expose "low" low)
+(expose "counted" counted)

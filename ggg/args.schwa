@@ -1,0 +1,22 @@
+;;; ggg/args.schwa — the arguments that a module is run with, each a
+;;; string: a program's on the command line (ggg/program.schwa), and an
+;;; app's, which the host in C is given after `--`, and a browser's page
+;;; as &arg=, one for each. A host that has none gives none.
+
+(library (ggg args)
+  (layer 10)
+  (import (ggg heap) (ggg base) (ggg host))
+  (export arg-count arg))
+
+;; Returns how many arguments the module was run with.
+(func (arg-count) -> i32
+  (args-count))
+
+;; Returns argument i, from 0, as a string in memory that `who` gives
+;; (heap.schwa).
+(func (arg [who (@? arena)] [i i32]) -> (@ str)
+  (let ([n (args-size i)]
+        [s ((@ str) (mem-alloc who (str-room n)))])
+    (set! (str-len s) n)
+    (args-read i (str-bytes s))
+    s))

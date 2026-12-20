@@ -1007,7 +1007,8 @@ VkPipeline vk_pipeline(Shader *by, const VkFormat *formats, uint32_t nformats,
   VkPipelineMultisampleStateCreateInfo sampled = {
     .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
     .rasterizationSamples = samples,
-    .alphaToCoverageEnable = said->coverage,
+    // of a pixel's samples, and so with one, none, as WebGPU has it
+    .alphaToCoverageEnable = said->coverage && samples > 1,
   };
   VkImageAspectFlags has = depth ? vk_aspects(depth) : 0;
   VkStencilOpState keep = {
@@ -1527,10 +1528,10 @@ void vk_drawn(VkCommandBuffer commands, Layer *of, Shader *own,
       vkCmdDrawIndirect(commands, counts, (uint64_t)d->at * 4, 1, 16);
     }
   } else if (indices) {
-    vkCmdDrawIndexed(commands, d->corners, d->count, d->from, 0, 0);
+    vkCmdDrawIndexed(commands, d->corners, d->count, d->from, 0, d->first);
   } else {
     vkCmdDraw(commands, d->hasCorners ? d->corners : own->said.corners,
-              d->count, 0, 0);
+              d->count, 0, d->first);
   }
 }
 

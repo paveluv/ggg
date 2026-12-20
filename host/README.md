@@ -119,7 +119,10 @@ python3 -m http.server 8417
 ```
 
 Then open `http://localhost:8417/host/web/`: the demos' page. `?app=`
-and a module's name opens that one, as `?app=tailwind`.
+and a module's name opens that one, as `?app=tailwind`; `&arg=` is an
+argument that it is run with, one for each, in their order
+(`?app=tailwind&arg=easy&arg=two%20words`), which it reads as a program
+reads its own (`(ggg args)`: `arg-count`, `arg`).
 
 `demo/` is a copy of this host with the built modules beside it
 (`./build demo`), to be served as it is; GitHub Pages serves it.
@@ -264,7 +267,8 @@ node host/node-sdl/run.mjs tailwind
 ```
 
 `--size 1280x800` says the window's size, `--fullscreen` has it fill
-the screen, and `--mute` has nothing heard.
+the screen, and `--mute` has nothing heard. What follows `--` is the
+app's own, the arguments it is run with (`(ggg args)`).
 
 An app is as large in the window as in a browser's page: the window's
 size is counted in the desktop's units, of which a screen of many
@@ -388,17 +392,56 @@ are, if not there. `out/ggg` opens the demos' window, and a module's
 name or its path opens that one, as `out/ggg tailwind`. The options
 and the keys are the window under Node's: `--size`, `--scale`,
 `--fullscreen`, `--mute`; Alt and the left arrow to go back, F11 to
-fill the screen, Control with C, X and V. An app is as large as in a
-page, by the desktop's scale, which SDL3 knows; and it is heard from
-the start.
+fill the screen, Control with C, X and V. What follows `--` is the
+app's own, the arguments it is run with, as a program reads its own
+(`(ggg args)`: `arg-count`, `arg`): `out/ggg tailwind -- easy`, and
+none of the host's options after it is the host's. `out/ggg --help`
+says the options, the steps of `--do` and what the end says, as below;
+an option that is none of them is said to be, and nothing is run. An
+app is as large as in a page, by the desktop's scale, which SDL3
+knows; and it is heard from the start.
 
 `./build test` builds it and tries it, where the libraries are
 unpacked and there is a screen: in a window that is never shown, with
 nothing heard (`--hidden`, and `--do`, `--ms` and `--shot`, which are
-as `host/node-sdl/shot.mjs` has them). A program that was run so says
-as it ends how many frames it drew, how long the last took to make
-(`took`, in milliseconds), and whether frames wait for the screen
-(`waits`).
+as `host/node-sdl/shot.mjs` has them). The steps of `--do` are
+separated by commas, and each is done 40 ms after the one before:
+
+- `wait:MS`: so long more before the next
+- `move:X:Y`: the mouse goes there, in the window's units
+- `click:X:Y`, `right:X:Y`: goes there, and the button goes down and up
+- `mouse:DX:DY`: moves by so much, as a held pointer is told
+- `wheel:N`: the wheel turns, N up, -N down
+- `key:NAME`, `up:NAME`: a key goes down, or up: a character, or
+  `left`, `right`, `up`, `down`, `return`, `escape`, `space`, `home`,
+  `tab`, `backspace`
+- `held:NAME`: goes down, as one whose coming up the keyboard never
+  says
+- `again:NAME`: repeats, as a key that is held does
+- `type:TEXT`: each character goes down and up
+- `back`: Alt and the left arrow, back to the app left from
+- `resize:W:H`: the window becomes so big
+
+A program that was run with `--ms` says as it ends, in a line of JSON:
+
+- `frames`: how many frames were drawn
+- `records`: how many records the last of them had
+- `took`: how many ms the last took to make: the app's code and the
+  GPU's work, not the wait for the screen
+- `mean`: the same, at the mean of all
+- `own`: the ms of the app's own code in a frame, at the mean, the
+  host's functions that it called not in it
+- `waits`: whether frames wait for the screen; `"only"` where the GPU
+  has no other way
+- `latency`: how many ms what was done with the keys and the mouse
+  took to be given to the screen, and to be on it, at the mean; -1
+  where nothing was or it is not known (below, "From a key to the
+  screen")
+- `sound`: if anything was heard, how many frames of it, and the
+  loudest, of 1, heard or not
+
+And then `stopped:` and why, where the app stopped; its status is 1
+then, and where a shader was refused.
 
 What is known of it, and what is not:
 

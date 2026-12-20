@@ -19,7 +19,8 @@
 <div id="note"></div>
 <script type="module">
   // Runs a module of the stack full-window: ?app=name picks which, the
-  // directory of them if none is asked for, &headless draws its frames
+  // directory of them if none is asked for, &arg= is an argument that it
+  // is run with, one for each, in their order, &headless draws its frames
   // where only a test reads them, and &stepped makes a frame only when
   // it is asked for one, at the time it is told (a film is made so).
   import { boot } from '../js/ggg.js';
@@ -62,6 +63,7 @@
     window.ggg = await boot(page(document.getElementById('screen')),
                             `${modules}/${app}.wasm`,
                             { headless: query.has('headless'), stopped,
+                              args: query.getAll('arg'),
                               stepped: query.has('stepped'), files });
     sessionStorage.removeItem('isolating');
   } catch (e) {

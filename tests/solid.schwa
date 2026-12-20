@@ -3,8 +3,10 @@
 ;;; samples to one (gpu-frame): two squares as an eye sees them, the
 ;;; near one drawn first and the far one after it, which the depths
 ;;; keep behind; by a matrix that the CPU makes and the vertex function
-;;; takes the corners through (ggg/matrix.schwa). tests/solid.js reads
-;;; the frame back and looks.
+;;; takes the corners through (ggg/matrix.schwa). And a blue disc at the
+;;; bottom left, cut out of a square by its alpha, which is how many of
+;;; a pixel's samples it has (coverage): a shader that a frame of one
+;;; sample would refuse. tests/solid.js reads the frame back and looks.
 
 (module (tests solid)
   (import (ggg base) (ggg math) (ggg gpu) (ggg shader) (ggg matrix)
@@ -29,6 +31,22 @@
 
 (shader slabs slab-corner slab-pixel (flat color) (blend none) (depth less))
 
+;; A square at the bottom left, nearer than both, and where on it a
+;; pixel is, from -1 to 1 either way; it is a disc where its alpha is
+;; 1, and nothing where it is 0.
+(func (cut-corner [corner i32] [which i32]) -> (f32x4 f32x4)
+  (let ([x (if (one-of corner 1 4 5) 1.0 -1.0)]
+        [y (if (one-of corner 2 3 4) 1.0 -1.0)])
+    (values (f32x4 (- (* 0.2 x) 0.7) (- (* 0.2 y) 0.7) 0.0 1.0)
+            (f32x4 x y 0.0 0.0))))
+
+(func (cut-pixel [at f32x4] [on f32x4]) -> f32x4
+  (let ([x (f32x4.extract_lane 0 on)]
+        [y (f32x4.extract_lane 1 on)])
+    (f32x4 0.0 0.0 1.0 (if (< (+ (* x x) (* y y)) 0.81) 1.0 0.0))))
+
+(shader cut cut-corner cut-pixel (blend none) (depth less) (coverage))
+
 (buffer matrices matrix 3)
 (var seen i32 0)
 
@@ -45,4 +63,8 @@
                    (f32x3 0.0 1.0 0.0))
   (matrix-times! (+ matrices 2) matrices (+ matrices 1))
   (gpu-write-of seen matrix (+ matrices 2) 1)
-  (draw-with slabs 2))
+  ;; the far one, which is the second, and then the near one: each a
+  ;; draw of its own, which the corner function is told the number of
+  (draw-with-range slabs 1 1)
+  (draw-with-range slabs 0 1)
+  (draw-with cut 1))

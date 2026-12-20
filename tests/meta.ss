@@ -710,7 +710,8 @@
   '(loop top (br_if top 1 n)))
 (check-body "a jump back to a loop sets a variable from before it" #f #f
   '(loop top (when n (br top n (- n 1)))))
-(check-body "and no variable from inside it" "to a loop it is" #f
+(check-body "and no variable from inside it"
+  "is no variable from before the loop" #f
   '(loop top (let ([i n]) (br top i 0))))
 (check-body "what it sets takes the variable's type" "x wants f32" #f
   '(loop top (br top x n)))

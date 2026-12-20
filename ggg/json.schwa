@@ -1,0 +1,363 @@
+;;; ggg/json.schwa — reading JSON where it lies: a value is found in the
+;;; text and read there, and nothing is built of it. A file of a million
+;;; bytes that is asked for forty numbers is walked, and left as it was.
+;;; And writing a string as JSON does, for a text that is sent.
+;;;
+;;; A value is the place in the text where it begins, an (@? u8): none
+;;; for no value.
+;;;
+;;;   (json-in! bytes n)        the text that is read from now on
+;;;   (json-top)                its value
+;;;   (json-kind v)             json-object, json-array, json-string,
+;;;                             json-number, json-true, json-false,
+;;;                             json-null; json-none for none
+;;;   (json-key v "name")       the value of an object's under a name
+;;;   (json-first v)            an array's first item, or an object's
+;;;                             first name
+;;;   (json-next item)          the item after one, or the name after
+;;;                             one; none after the last
+;;;   (json-value name)         the value that follows a name
+;;;   (json-item v i)           an array's item i, from 0
+;;;   (json-count v)            how many items an array has, or names an
+;;;                             object
+;;;   (json-after v)            where a value ends
+;;;   (json-f64 v absent)       a number, or `absent` if v is no number
+;;;   (json-i32 v absent)       a number, its fraction dropped; `absent`
+;;;                             if v is no number or one past an i32's
+;;;   (json-is? v "text")       whether a string says that
+;;;   (json-str who v)          what a string says, as a string
+;;;   (json-text v)             a string's bytes as they are written
+;;;                             between its marks, escapes and all:
+;;;                             where, and how many
+;;;   (json-quote! t s)         writes s to a text (text.schwa) as JSON
+;;;                             writes a string
+;;;
+;;; What a string says is what its escapes mean: \n a new line, é
+;;; an é in UTF-8, and 😀 one character, as a pair of them
+;;; is; half of a pair alone is U+FFFD. What is written wrongly is not
+;;; complained of: a walk that meets what it does not know ends, and
+;;; gives none. Nothing is read past the text's end. An item is found by
+;;; walking the items before it, and a name by walking the names: a
+;;; program that comes back to them many times notes where they are.
+;;;
+;;; First written for a picture book's tools, which read a model's
+;;; bones and animations from the JSON of a .glb with it.
+
+(library (ggg json)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg decimal))
+  (export json-none json-object json-array json-string json-number
+          json-true json-false json-null
+          json-in! json-top json-kind json-key json-first json-next
+          json-value json-item json-count json-after json-f64 json-i32
+          json-is? json-str json-text json-quote!))
+
+(consts 0
+  json-none json-object json-array json-string json-number
+  json-true json-false json-null)
+
+(var text-from i32 0)                   ; where the text is read, and
+(var text-stop i32 0)                   ; where it ends
+
+(func (json-in! [bytes (@ u8)] [n i32])
+  (set! text-from (i32 bytes))
+  (set! text-stop (+ (i32 bytes) (max n 0))))
+
+;; Where the text ends: nothing at or past it is read.
+(func inline (ends) -> (@ u8)
+  ((@ u8) text-stop))
+
+(func inline (at [p (@ u8)]) -> i32
+  (i32 (^ p)))
+
+;; Where the blanks at p end.
+(func (blanks [p (@ u8)]) -> (@ u8)
+  (while (and (< p (ends)) (one-of (at p) 32 9 10 13))
+    (set! p (+ p 1)))
+  p)
+
+(func (json-top) -> (@? u8)
+  (let ([p (blanks ((@ u8) text-from))])
+    (if (< p (ends)) p none)))
+
+(func (kind-at [p (@ u8)]) -> i32
+  (unless (and (>= p ((@ u8) text-from)) (< p (ends)))
+    (return json-none))
+  (let ([c (at p)])
+    (cond
+      [(= c #\{) json-object]
+      [(= c #\[) json-array]
+      [(= c #\") json-string]
+      [(= c #\t) json-true]
+      [(= c #\f) json-false]
+      [(= c #\n) json-null]
+      [(or (= c #\-) (digit? c)) json-number]
+      [else json-none])))
+
+(func (json-kind [v (@? u8)]) -> i32
+  (if-some (p v)
+    (then (kind-at p))
+    (else json-none)))
+
+;; Where the closing mark is of the string that begins at p: the text's
+;; end if it has none.
+(func (closing [p (@ u8)]) -> (@ u8)
+  (let ([q (+ p 1)])
+    (while (and (< q (ends)) (!= (at q) #\"))
+      (set! q (+ q (if (= (at q) #\\) 2 1))))
+    (if (< q (ends)) q (ends))))
+
+;; Where a value that begins at p ends. What is in an object or an array
+;; is gone over without being read: only its strings and its brackets
+;; count.
+(func (after [p (@ u8)]) -> (@ u8)
+  (when (= (kind-at p) json-none)
+    (return (ends)))
+  (let ([c (at p)]
+        [q p])
+    (cond
+      [(= c #\")
+       (let ([mark (closing p)])
+         (if (< mark (ends)) (+ mark 1) mark))]
+      [(one-of c #\{ #\[)
+       (let ([deep 0])
+         (while (< q (ends))
+           (let ([d (at q)])
+             (if (= d #\")
+                 (set! q (after q))
+                 (begin
+                   (set! q (+ q 1))
+                   (cond
+                     [(one-of d #\{ #\[) (inc! deep)]
+                     [(one-of d #\} #\])
+                      (dec! deep)
+                      (when (= deep 0) (return q))])))))
+         q)]
+      [else
+       (while (and (< q (ends))
+                   (not (one-of (at q) #\, #\} #\] #\: 32 9 10 13)))
+         (set! q (+ q 1)))
+       q])))
+
+(func (json-after [v (@? u8)]) -> (@ u8)
+  (if-some (p v)
+    (then (after p))
+    (else (ends))))
+
+;; Where a string's bytes are, between its marks: where they begin, and
+;; where they end. Of what is no string, none: the text's end, twice.
+(func (inside [v (@? u8)]) -> ((@ u8) (@ u8))
+  (if-some (p v)
+    (then (if (= (kind-at p) json-string)
+              (values (+ p 1) (closing p))
+              (values (ends) (ends))))
+    (else (values (ends) (ends)))))
+
+(func (json-text [v (@? u8)]) -> ((@ u8) i32)
+  (let ([(from stop) (inside v)])
+    (values from (- stop from))))
+
+(func (json-first [v (@? u8)]) -> (@? u8)
+  (let ([k (json-kind v)])
+    (when (one-of k json-array json-object)
+      (let ([q (blanks (+ (sure v) 1))])
+        (when (and (< q (ends))
+                   (if (= k json-array)
+                       (!= (at q) #\])
+                       (= (at q) #\")))
+          (return q)))))
+  none)
+
+;; The item after one in an array, or the name after one in an object:
+;; after a name come a colon, its value, and a comma.
+(func (json-next [item (@? u8)]) -> (@? u8)
+  (when-some (p item)
+    (let ([q (blanks (after p))])
+      (when (and (< q (ends)) (= (at q) #\:))
+        (set! q (blanks (after (blanks (+ q 1))))))
+      (when (and (< q (ends)) (= (at q) #\,))
+        (let ([r (blanks (+ q 1))])
+          (when (and (< r (ends)) (not (one-of (at r) #\] #\})))
+            (return r))))))
+  none)
+
+(func (json-value [name (@? u8)]) -> (@? u8)
+  (when (= (json-kind name) json-string)
+    (let ([colon (blanks (after (sure name)))])
+      (when (and (< colon (ends)) (= (at colon) #\:))
+        (let ([q (blanks (+ colon 1))])
+          (when (< q (ends))
+            (return q))))))
+  none)
+
+(func (json-key [v (@? u8)] [name (@ str)]) -> (@? u8)
+  (let ([q (json-first v)])
+    (while-some (n q (json-next n))
+      (when (json-is? n name)
+        (return (json-value n)))))
+  none)
+
+(func (json-item [v (@? u8)] [i i32]) -> (@? u8)
+  (let ([q (if (= (json-kind v) json-array) (json-first v) none)])
+    (while-some (item q (json-next item))
+      (when (= i 0)
+        (return item))
+      (dec! i)))
+  none)
+
+(func (json-count [v (@? u8)]) -> i32
+  (let ([n 0]
+        [q (json-first v)])
+    (while-some (item q (json-next item))
+      (inc! n))
+    n))
+
+(func (json-f64 [v (@? u8)] [absent f64]) -> f64
+  (if (= (json-kind v) json-number)
+      (let ([(x end) (read-number (sure v) (ends))])
+        x)
+      absent))
+
+(func (json-i32 [v (@? u8)] [absent i32]) -> i32
+  (if (= (json-kind v) json-number)
+      (let ([x (json-f64 v 0.0)])
+        (if (and (> x -2147483649.0) (< x 2147483648.0)) (i32 x) absent))
+      absent))
+
+;; ---------------------------------------------------------------- escapes
+
+;; The four hex digits at p, before `stop`, as a number; -1 if they are
+;; not.
+(func (hex4 [p (@ u8)] [stop (@ u8)]) -> i32
+  (when (> (+ p 4) stop)
+    (return -1))
+  (let ([u 0])
+    (for (k 0 4)
+      (let ([d (hex-digit (at (+ p k)))])
+        (when (< d 0)
+          (return -1))
+        (set! u (bit-or (shl u 4) d))))
+    u))
+
+;; Writes byte b at `to`, n on: with no `to`, nothing, as when what is
+;; written is only counted.
+(func inline (put! [to (@? u8)] [n i32] [b i32])
+  (when-some (t to)
+    (set! (^ (+ t n)) b)))
+
+;; Writes character u in UTF-8 at `to`, n on, and returns how many bytes
+;; that is.
+(func (utf8! [to (@? u8)] [n i32] [u i32]) -> i32
+  (cond
+    [(< u #x80)
+     (put! to n u)
+     1]
+    [(< u #x800)
+     (put! to n (bit-or #xc0 (shr-u u 6)))
+     (put! to (+ n 1) (bit-or #x80 (bit-and u 63)))
+     2]
+    [(< u #x10000)
+     (put! to n (bit-or #xe0 (shr-u u 12)))
+     (put! to (+ n 1) (bit-or #x80 (bit-and (shr-u u 6) 63)))
+     (put! to (+ n 2) (bit-or #x80 (bit-and u 63)))
+     3]
+    [else
+     (put! to n (bit-or #xf0 (shr-u u 18)))
+     (put! to (+ n 1) (bit-or #x80 (bit-and (shr-u u 12) 63)))
+     (put! to (+ n 2) (bit-or #x80 (bit-and (shr-u u 6) 63)))
+     (put! to (+ n 3) (bit-or #x80 (bit-and u 63)))
+     4]))
+
+;; Writes what a string's bytes from `from` to `stop` say at `to`, and
+;; returns how many bytes that is; with no `to`, only counts them. An
+;; escape that is none of JSON's is the character after the \.
+(func (unescape [from (@ u8)] [stop (@ u8)] [to (@? u8)]) -> i32
+  (let ([n 0]
+        [p from])
+    (while (< p stop)
+      (let ([c (at p)])
+        (if (or (!= c #\\) (>= (+ p 1) stop))
+            (begin
+              (put! to n c)
+              (inc! n)
+              (set! p (+ p 1)))
+            (let ([e (at (+ p 1))])
+              (if (= e #\u)
+                  (let ([u (hex4 (+ p 2) stop)]
+                        [low (if (<u (- u #xd800) #x400)
+                                 (if (and (< (+ p 7) stop)
+                                          (= (at (+ p 6)) #\\)
+                                          (= (at (+ p 7)) #\u))
+                                     (hex4 (+ p 8) stop)
+                                     -1)
+                                 -1)])
+                    (cond
+                      [(<u (- low #xdc00) #x400)
+                       (inc! n (utf8! to n (+ #x10000
+                                              (shl (- u #xd800) 10)
+                                              (- low #xdc00))))
+                       (set! p (+ p 12))]
+                      [(< u 0)
+                       (inc! n (utf8! to n #xfffd))
+                       (set! p (+ p 2))]
+                      [else
+                       (inc! n (utf8! to n (if (<u (- u #xd800) #x800)
+                                               #xfffd
+                                               u)))
+                       (set! p (+ p 6))]))
+                  (begin
+                    (put! to n (case e
+                                 [(#\b) 8]
+                                 [(#\f) 12]
+                                 [(#\n) 10]
+                                 [(#\r) 13]
+                                 [(#\t) 9]
+                                 [else e]))
+                    (inc! n)
+                    (set! p (+ p 2))))))))
+    n))
+
+(func (json-str [who (@? arena)] [v (@? u8)]) -> (@ str)
+  (let ([(from stop) (inside v)]
+        [n (unescape from stop none)]
+        [s ((@ str) (mem-alloc who (str-room n)))])
+    (set! (str-len s) n)
+    (drop (unescape from stop (str-bytes s)))
+    s))
+
+(func (json-is? [v (@? u8)] [s (@ str)]) -> i32
+  (unless (= (json-kind v) json-string)
+    (return 0))
+  (let ([(from stop) (inside v)]
+        [n (unescape from stop none)])
+    (cond
+      [(!= n (str-len s)) 0]
+      ;; with no escapes, what it says is where it is written
+      [(= n (- stop from)) (str-is? s from n)]
+      [else
+       (let ([mark (frame-mark)]
+             [said ((@ u8) (frame-alloc n))])
+         (drop (unescape from stop said))
+         (let ([same (str-is? s said n)])
+           (frame-back! mark)
+           same))])))
+
+;; Writes s to text t as JSON writes a string: between marks, with a \
+;; before a mark and a \, and a byte below a space as \n, \r, \t or
+;; \u00XX. Its other bytes are written as they are, as UTF-8 may be.
+(func (json-quote! [t (@ (vec u8))] [s (@ str)])
+  (text-byte! t #\")
+  (for (i 0 (str-len s))
+    (let ([c (str-byte s i)])
+      (cond
+        [(one-of c #\" #\\)
+         (text-byte! t #\\)
+         (text-byte! t c)]
+        [(one-of c 10 13 9)
+         (text-byte! t #\\)
+         (text-byte! t (case c [(10) #\n] [(13) #\r] [else #\t]))]
+        [(< c 32)
+         (text-str! t "\\u00")
+         (text-hex! t (i64 c) 2)]
+        [else (text-byte! t c)])))
+  (text-byte! t #\"))

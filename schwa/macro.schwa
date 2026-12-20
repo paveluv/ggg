@@ -37,7 +37,8 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa defs))
-  (export macro-expand use-site-id ident-lib not-taken! pattern-vars!))
+  (export macro-expand use-site-id ident-lib ident-macro not-taken!
+          pattern-vars!))
 
 ;;; ---------------------------------------------------------------- uses
 
@@ -87,6 +88,10 @@
 
 (func (ident-lib [id (@? form)]) -> (@? lib)
   (expn.lib (expn-of id)))
+
+;; The name of the macro whose template wrote an identifier.
+(func (ident-macro [id (@? form)]) -> (@ str)
+  (macro-name (expn-of id)))
 
 (func (use-site-id [id (@? form)]) -> (@ form-sym)
   (let ([outer (expn.outer (expn-of id))])

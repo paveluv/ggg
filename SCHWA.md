@@ -47,7 +47,8 @@ writes them for the GPU as well (section 9).
 ```scheme
 (library (kits ui button)          ; kits/ui/button.schwa
   (layer 60)                       ; imports only layers <= its own
-  (import (ggg base) (only (ggg math) clamp) (except (ggg gfx) mix))
+  (import (ggg base) (only (ggg math) clamp) (except (ggg gfx) mix)
+          (prefix (ggg shell) sh:))   ; (sh:now), not (now)
   (export button-draw button-hit?))
 
 (module (apps starlings)           ; a top file: no layer, no exports
@@ -56,6 +57,11 @@ writes them for the GPU as well (section 9).
 
 - A name is its library's own unless exported. A library may export
   what it imports. Two meanings for one name in one file is refused.
+  Where a library's name is one that the file has already, import the
+  library with a prefix: each of its names is then written with the
+  prefix before it, and is nothing without (fields, macros and hooks
+  too: `sh:frame.w`, `(impl (sh:app-init) ...)`). A prefix may be put
+  on an `only` or an `except`.
 - A build starts from one top file and takes every library it reaches,
   each once, and only the definitions that are used. Every function of
   those libraries is checked all the same: a mistake in one that
@@ -245,7 +251,9 @@ traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
 (block done (for (i 0 n) ... (br done)))       ; break: a block around it
 (for (i 0 n) (block next ... (br next) ...))   ; continue: one in it
 (block out ... (br out) ... (br_if out test))  ; WAT's, labels checked
-(loop top ... (br top i (+ i 1)))              ; back, with i set so
+(loop top ... (br top i (+ i 1)))              ; back, with i set so;
+                                               ; a loop that nothing
+                                               ; jumps back to is refused
 (return x) (return_call f x)                   ; a tail call
 (one-of x 1 4 5)                               ; x worked out once
 (select a b test)                              ; both worked out, no jump
@@ -339,7 +347,12 @@ No collector. Three kinds, cheapest first:
   is placed as it is first used: a string at a multiple of 4, its
   length as a u32 and then its bytes; the others at a multiple of 16.
 - **A frame's**: `(frame-alloc n)`: a bump of a pointer, all taken back
-  when the next frame begins (`string-of` uses it).
+  when the next frame begins (`string-of` uses it). A program of the
+  command line has one frame for all it does: what it builds there in
+  a loop it takes back, `(let ([mark (frame-mark)]) ... (frame-back!
+  mark))`, keeping what lasts elsewhere. A frame used up traps in
+  `frame-used-up`, and a heap that can't grow in `memory-used-up`, so
+  that the trace says which.
 - **The heap** (`ggg/heap.schwa`): `(heap-alloc n)`, `(heap-free p n)`:
   the size is said again on freeing, no header. `(arena-new)`,
   `(arena-alloc a n)`, `(arena-reset! a)` for many blocks given back at
@@ -674,7 +687,10 @@ said). `v128` is a vector whose lanes aren't said, and fits any.
 ```
 
 Operators work on vectors as on numbers (`+ - * / min max abs sqrt
-floor`, compares, `bit-and`, `shl` by one count). `(f32x4.load p)` /
+floor`, compares, `bit-and`, `shl` by one count), and so does `clamp`
+of `ggg/math`, `(min (max x lo) hi)` of any type that those two take:
+`(clamp c 0.0 1.0)` of an `f32x3` too; a `lo` above `hi` gives `hi`,
+as a GPU's clamp does. `(f32x4.load p)` /
 `(set! (f32x4.load p) v)` read and write four floats; `(rows body 6000
 x y vx)` of `ggg/base.schwa` lays floats out in rows, with `(body-x i)`
 for one and `(body-x4 j)` for four.
@@ -947,8 +963,8 @@ functions. Values: `shader-position`, `shader-front-facing`,
 `shader-local-id`, `shader-local-index`, `shader-workgroup-id`.
 `shader-discard`, `shader-workgroup-barrier`. On both CPU and GPU:
 `dot2/3/4`, `cross3`, `length2/3/4`, `unit2/3/4`, `distance2/3`,
-`reflect2/3`, `mix2/3/4`, and `sin`, `cos`, `atan2`, `ln`, `log2`,
-`log10`, `exp`, `pow` of `ggg/math`.
+`reflect2/3`, `mix2/3/4`, and `sin`, `cos`, `asin`, `acos`, `atan2`,
+`ln`, `log2`, `log10`, `exp`, `pow` of `ggg/math`.
 Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 
 **Textures.**
@@ -988,11 +1004,16 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
                                         ; a clip within what is drawn
                                         ; on, or the pass is refused
 (gpu-pass-draw drawing count)
+(gpu-pass-draw-range drawing first count)  ; things first to first+count
 (gpu-pass-draw-by drawing indices from corners count)  ; corners by a
 (gpu-pass-draw-from drawing indices counts at)         ; buffer's words;
 (gpu-pass-end)                                         ; counts by one
+(gpu-pass t 0 #xff000000) (gpu-pass-resolve-on mipped 0 1)  ; samples
+                                        ; made one on level 1, layer 0
+(gpu-pass-on layered k 0 0 clear)       ; draws on layer k, level 0
 (gpu-pass 0 depth 0)                    ; depths alone: what a light sees
 (draw-with drawing count)               ; in the frame, on the screen
+(draw-with-range drawing first count)   ; (instances ...) from `first`
 (draw-with-by drawing indices from corners count)
 (draw-with-from drawing indices counts at)  ; as many as a buffer says
 (gpu-frame 4 1)                         ; the screen's frame: 4 samples
@@ -1007,7 +1028,16 @@ Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
 ```
 
 A compute run, a pass and a write happen in the order they are said,
-ahead of the frame being drawn. Swap two buffers by binding them the
+ahead of the frame being drawn. A draw's `first` is its first thing:
+the `(instances ...)` of a vertex buffer are read from there, and
+`shader-instance` counts from it, so one buffer holds the things of
+several draws. A pass's samples are made one on a level of a layer of
+a texture of one sample (`gpu-pass-resolve-on`, of the pass's format
+and of its size at that level), which may have levels of its own. A
+texture of layers (`gpu-texture-of format w h layers levels samples
+0`) is drawn on a layer at a time, by a pass each, and read by
+`shader-texel-layer` and `shader-sample-layer`; `(coverage)` asks
+nothing where a pass has one sample. Swap two buffers by binding them the
 other way round. A paint (`shaded`) is a shader's function like any
 other: it reads the module's shader memories and samples its textures,
 one that a pass has drawn on in the same frame among them. A pass
@@ -1737,3 +1767,44 @@ protocol more is a library more, and no host's change.
   (tests/get.schwa). A handshake with an RSA chain takes 1.2 ms, with
   a P-256 one 2.4 ms; 10 MB came over TLS from this machine's own
   server in 160 ms.
+
+## 15. JSON and arguments
+
+`ggg/json` reads JSON where it lies: a value is the place in the text
+where it begins, an `(@? u8)`, none for no value, and nothing is built
+of it. A file of a million bytes asked for forty numbers is walked,
+and left as it was.
+
+```scheme
+(json-in! bytes n)                      ; the text read from now on
+(let ([top (json-top)]                  ; its value
+      [list (json-key top "list")])     ; an object's, by name, or none
+  (json-kind list)                      ; json-array; json-none of none
+  (json-count list) (json-item list 2)  ; an item by number, from 0
+  (json-first list) (json-next item)    ; a walk: an array's items, or
+                                        ; an object's names, then none
+  (json-value name)                     ; the value after a name
+  (json-f64 v 0.0) (json-i32 v -1)      ; a number, or what is given
+  (json-is? v "Ada")                    ; what a string says, compared
+  (json-str who v)                      ; it, as a string: é is é
+  (json-text v))                        ; its bytes as written: where,
+                                        ; how many
+(json-quote! t s)                       ; s written as JSON, to a text
+```
+
+- A string says what its escapes mean: `\n` a new line, `é` an é
+  in UTF-8, a pair of `\u`s one character, and half of a pair alone
+  U+FFFD. A name is compared by what it says.
+- Nothing is read past the text's end, and what is written wrongly is
+  not complained of: a walk that meets what it does not know ends, and
+  gives none.
+- An item is found by walking those before it, a name by walking the
+  names: where a program comes back to them many times, it notes where
+  they are, as `(json-first ...)` and `(json-next ...)` find them.
+
+`(ggg args)` has the arguments that a module is run with, each a
+string: `(arg-count)`, and `(arg who i)` from 0. A program's are what
+follows its module on the command line; an app's what follows `--` in
+the host in C and under Node (`out/ggg app -- a b`), and `&arg=` in a
+browser's page, one for each (host/README.md). `(ggg program)` hands
+them on.

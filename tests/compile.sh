@@ -67,6 +67,18 @@ node tests/offsets.mjs out/compile-offsets.wasm
 # and of one more, constants of a type: worked out as the engine would
 node tests/known.mjs out/compile-known.wasm
 
+# and of one more, imports with a prefix: what they bring does what it
+# does under its own name, and the module's names of the same are its
+# own (tests/compile/prefixed.schwa says why these numbers)
+said="$(node -e "
+  const bytes = require('fs').readFileSync('out/compile-prefixed.wasm');
+  WebAssembly.instantiate(bytes, {}).then(({ instance: { exports: e } }) =>
+    console.log(e.area(3, 4), e.low(-3), e.counted()));")"
+if [ "$said" != "67 1 57" ]; then
+  echo "FAIL imports with a prefix: $said, not 67 1 57"
+  exit 1
+fi
+
 # and every program of the tree: the apps, the games and the tests,
 # which are the files there that begin a module. One that is
 # interruptible is the compiler in schwa's alone to build, and so is one

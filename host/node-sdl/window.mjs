@@ -89,7 +89,7 @@ function desktopScale() {
 // has both.
 export async function opened({
   modules, files, title = 'ggg', width = 960, height = 600, scale,
-  hidden = false, mute = false, fullscreen = false, left,
+  hidden = false, mute = false, fullscreen = false, left, args = [],
 } = {}) {
   // SDL's units, in which it says a window's size and where the mouse
   // is, to one of the desktop's
@@ -323,7 +323,7 @@ export async function opened({
     try {
       const bytes = await readFile(new URL(`${next}.wasm`, modules));
       const made = await boot(place(), bytes, {
-        files,
+        files, args,
         // an app that stops as it runs is said to have, where a window
         // has room to say it
         stopped: (reason) => window.setTitle(`${next} stopped: ${reason}`),

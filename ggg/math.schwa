@@ -15,7 +15,7 @@
 (library (ggg math)
   (layer 30)
   (export pi tau ln-2 clamp clamp01 fmod distance
-          sin cos sin-cos atan2 sin4 cos4 lanes-sum exp2
+          sin cos sin-cos atan2 asin acos sin4 cos4 lanes-sum exp2
           ln log2 log10 exp pow
           ln-f64 log2-f64 log10-f64 exp-f64 pow-f64 sin-f64 cos-f64
           rng-seed! random random-in))
@@ -24,8 +24,12 @@
 (const tau (* 2 pi))
 (const ln-2 0.6931471805599453)         ; the natural logarithm of 2
 
-(func inline (clamp [x f32] [lo f32] [hi f32]) -> f32
-  (max lo (min hi x)))
+;; x, but no less than lo and no more than hi, of whatever type min and
+;; max take: floats, whole numbers, vectors, lane by lane, and a vector
+;; with numbers either side of it. Each is worked out once, x first; a
+;; lo above hi gives hi, as a GPU's clamp does.
+(macro (clamp x lo hi)
+  (min (max x lo) hi))
 
 (func inline (clamp01 [x f32]) -> f32
   (max 0.0 (min 1.0 x)))
@@ -112,6 +116,8 @@
 (shader-func (shader-sin [x f32]) -> f32 "sin")
 (shader-func (shader-cos [x f32]) -> f32 "cos")
 (shader-func (shader-atan2 [y f32] [x f32]) -> f32 "atan2")
+(shader-func (shader-asin [x f32]) -> f32 "asin")
+(shader-func (shader-acos [x f32]) -> f32 "acos")
 
 (func inline (sin [x f32]) -> f32
   (if (shading?) (shader-sin x) (sin-turned x 0)))
@@ -201,6 +207,20 @@
           [a (if (> ay ax) (- (/ pi 2) a) a)]
           [a (if (< x 0.0) (- pi a) a)])
       (f32 (if (< y 0.0) (- a) a)))))
+
+;; Returns the angle whose sine is x, from -π/2 to π/2, and the one
+;; whose cosine is x, from 0 to π; NaN of an x past 1 either way. Each
+;; is the angle of a point on the circle, whose other side is worked out
+;; as (1 - x)(1 + x), which keeps its digits near the ends.
+(func inline (asin [x f32]) -> f32
+  (if (shading?) (shader-asin x) (atan2-series x (across x))))
+
+(func inline (acos [x f32]) -> f32
+  (if (shading?) (shader-acos x) (atan2-series (across x) x)))
+
+(func (across [x f32]) -> f32
+  (let ([x (f64 x)])
+    (f32 (sqrt (* (- 1.0 x) (+ 1.0 x))))))
 
 ;;; ---------------------------------------------------------------- powers
 

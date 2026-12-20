@@ -22,9 +22,17 @@ for (const line of readFileSync('tests/mistakes.schwa', 'utf8')
 let said = '';
 parts.forEach((part, i) => {
   const path = `out/mistakes/m${i}.schwa`;
+  // a part whose first line is an import imports that, in the header,
+  // and its line there is left empty, so that the lines are the same
+  const forms = [...part.forms];
+  let imports = '(import (ggg base))';
+  if (forms[0]?.startsWith('(import ')) {
+    imports = forms[0];
+    forms[0] = '';
+  }
   writeFileSync(path, `(module (out mistakes m${i})\n` +
-                `  (import (ggg base)))\n` +
-                `${part.forms.join('\n')}\n` +
+                `  ${imports})\n` +
+                `${forms.join('\n')}\n` +
                 // a module gives its host something
                 `(func (given) -> i32 0)\n(expose "m${i}" given)\n`);
   const ran = spawnSync(process.execPath,

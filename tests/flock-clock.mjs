@@ -33,9 +33,9 @@ function clock(sun = false) {
     // written over it. And in passes of their own, each with its
     // draws: the sky's tables, what the lake is to give back, and the
     // picture itself, as light.
-    draw(shader, count) { drawn.push(count); },
+    draw(shader, first, count) { drawn.push(count); },
     pass() { passes.push([]); },
-    'pass-draw'(shader, count) { passes.at(-1).push(count); },
+    'pass-draw'(shader, first, count) { passes.at(-1).push(count); },
     // and the part of a pass's picture that its next draws are kept to
     'pass-clip'(x, y, w, h) { clips.push([x, y, w, h]); },
   } });

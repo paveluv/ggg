@@ -2987,7 +2987,7 @@
                               (make-expn name (fn-body-lib f) #f *serial*
                                          (make-eq-hashtable) '() '())))]
            [want (and (valued? result) result)]
-           [l (make-label key (label-id key) #f want #f '())]
+           [l (make-label key (label-id key) #f want #f '() #f)]
            [again (vector names #f borrowed)]
            [body (fluid-let ([*inlining* (cons f *inlining*)]
                              [*own-forms* (or *own-forms* *cur-forms*)]
@@ -3094,7 +3094,7 @@
                              (make-expn name (fn-body-lib f) #f *serial*
                                         (make-eq-hashtable) '() '()))])
         (vector-set! again 1
-                     (make-label key (label-id key) #t #f 'void '()))))
+                     (make-label key (label-id key) #t #f 'void '() #f))))
     (make-node
      ;; the last operand is the first to be taken off
      `(%seq ,@given
@@ -3628,7 +3628,8 @@
           hint                  ; the type that the block's place wants
           (mutable type)        ; what a jump to it carries: void, or a
                                 ; type, or #f while nothing jumps to it
-          vars))                ; the variables where it begins
+          vars                  ; the variables where it begins
+          (mutable jumped)))    ; whether a jump names it
 
 (define *labels* '())                   ; innermost first
 
@@ -3648,9 +3649,11 @@
 (define (find-label id who)
   (unless (id? id)
     (schwa-error "~a: ~a is not a block's name" who (short-form id)))
-  (or (label-named id)
-      (schwa-error "~a: there is no block ~s around this" who
-                   (id-name id))))
+  (let ([l (or (label-named id)
+               (schwa-error "~a: there is no block ~s around this" who
+                            (id-name id)))])
+    (label-jumped-set! l #t)
+    l))
 
 ;; Expands forms whose values are wanted together: one form's own, or
 ;; several's in a row.
@@ -3733,12 +3736,17 @@
   (let* ([loop? (eq? kind 'loop)]
          [l (and key
                  (make-label key (label-id key) loop? hint
-                             (and loop? 'void) vars))]
+                             (and loop? 'void) vars #f))]
          [head (if l (list kind (label-wat l)) (list kind))]
          [body (fluid-let ([*labels* (if l (cons l *labels*) *labels*)])
                  (materialize (ex-body forms vars hint) hint))]
          [t (node-type body)]
          [carried (and l (not loop?) (label-type l))])
+    ;; a loop that nothing goes back to is a block, and is written as
+    ;; one where it is meant: else it is a loop that was to go on
+    (when (and loop? (not (and l (label-jumped l))))
+      (schwa-error "a loop that nothing jumps back to runs once, as a \
+                    block does: (while test ...) and (forever ...) repeat"))
     (cond
       [(valued? carried)
        (make-node
@@ -3776,10 +3784,19 @@
         [rest (cddr form)])
     (if (and (label-loop? l) (pair? rest))
         (let* ([name (car rest)]
-               [b (and (id? name) (assq name (label-vars l)))])
-          (unless (and (= (length rest) 2) b)
+               [b (and (id? name) (assq name (label-vars l)))]
+               ;; a jump that a macro wrote is said to be the macro's
+               [who (if (ident? (label-key l))
+                        (expn-macro (ident-expn (label-key l)))
+                        'br)])
+          (unless (= (length rest) 2)
             (schwa-error
-             "br: to a loop it is (br loop v value), v from before it"))
+             "~a: to a loop it is (br loop v value), v from before it"
+             who))
+          (unless b
+            (schwa-error "~a: ~a is no variable from before the loop: a \
+                          jump back to a loop sets one, (br loop v value)"
+                         who (short-form name)))
           (make-node
            `(%seq (local.set ,(set-of! (cadr b))
                              ,(co (ex (cadr rest) vars (cddr b)) (cddr b)

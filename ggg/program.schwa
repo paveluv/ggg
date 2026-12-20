@@ -5,7 +5,7 @@
 
 (library (ggg program)
   (layer 50)
-  (import (ggg heap) (ggg base) (ggg host))
+  (import (ggg heap) (ggg base) (ggg host) (ggg args))
   (export main arg-count arg))
 
 ;; What the program does: a library above defines it, and returns the
@@ -14,15 +14,4 @@
 
 (expose "main" main)
 
-;; Returns how many arguments the program was run with.
-(func (arg-count) -> i32
-  (args-count))
-
-;; Returns argument i, from 0, as a string in memory that `who` gives
-;; (heap.schwa).
-(func (arg [who (@? arena)] [i i32]) -> (@ str)
-  (let ([n (args-size i)]
-        [s ((@ str) (mem-alloc who (str-room n)))])
-    (set! (str-len s) n)
-    (args-read i (str-bytes s))
-    s))
+;; What it was run with: arg-count and arg (ggg/args.schwa).

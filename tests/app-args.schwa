@@ -1,0 +1,20 @@
+;;; tests/app-args.schwa — an app that says what it was run with, by the
+;;; host's log: "args:" and each argument between bars. The host in C
+;;; is given them after `--`, and a browser's page as &arg=.
+
+(module (tests app-args)
+  (import (ggg heap) (ggg base) (ggg host) (ggg args) (ggg gfx)
+          (ggg shell)))
+
+(impl (app-init)
+  (sb-begin)
+  (sb-str "args: ")
+  (sb-int (arg-count))
+  (for (i 0 (arg-count))
+    (sb-str " |")
+    (sb-str (arg none i))
+    (sb-str "|"))
+  (host-log (sb-end)))
+
+(impl (app-draw [w f32] [h f32])
+  (fill-box 0.0 0.0 w h (rgb #x102030)))

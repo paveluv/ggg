@@ -83,12 +83,20 @@
 ;;; ---------------------------------------------------------------- importing
 
 ;; Splits an import: the library's name, how much of it is wanted (all,
-;; only, except or internals), and the names listed.
+;; only, except or internals), the names listed, and the prefix that the
+;; names are given, or #f.
 (define (import-spec spec)
-  (if (and (pair? spec) (memq (car spec) '(only except internals))
-           (pair? (cdr spec)) (pair? (cadr spec)))
-      (values (cadr spec) (car spec) (cddr spec))
-      (values spec 'all '())))
+  (cond
+    [(and (pair? spec) (eq? (car spec) 'prefix))
+     (unless (and (pair? (cdr spec)) (pair? (cddr spec))
+                  (symbol? (caddr spec)) (null? (cdddr spec)))
+       (schwa-error "an import with a prefix is (prefix import p:)"))
+     (let-values ([(name kind names prefix) (import-spec (cadr spec))])
+       (values name kind names (caddr spec)))]
+    [(and (pair? spec) (memq (car spec) '(only except internals))
+          (pair? (cdr spec)) (pair? (cadr spec)))
+     (values (cadr spec) (car spec) (cddr spec) #f)]
+    [else (values spec 'all '() #f)]))
 
 ;; Returns the names that a listed name stands for among the definitions
 ;; in table: itself, and with a layout's name the names it defines.
@@ -116,7 +124,7 @@
       [else (hashtable-set! (lib-scope lib) name d)])))
 
 (define (import! lib spec)
-  (let-values ([(name kind names) (import-spec spec)])
+  (let-values ([(name kind names prefix) (import-spec spec)])
     (let* ([from (load-library! name)]
            [_ (when (lib-module? from)
                 (schwa-error "~a is a module's top file, which nothing \
@@ -142,6 +150,12 @@
             [(only) (memq n listed)]
             [(except) (not (memq n listed))]
             [else #t]))
+        ;; the name that the import gives a library's name
+        (define (as n)
+          (if prefix
+              (string->symbol (string-append (symbol->string prefix)
+                                             (symbol->string n)))
+              n))
         ;; all of the names or none: a name that the library's code has
         ;; already, as something else, is said before any is given, and
         ;; of several the first by its letters, whatever order the
@@ -149,15 +163,15 @@
         (let ([clash #f])
           (vector-for-each
            (lambda (n d)
-             (when (and (wanted? n) (import-clash? lib n d)
+             (when (and (wanted? n) (import-clash? lib (as n) d)
                         (or (not clash)
                             (string<? (symbol->string n)
                                       (symbol->string (car clash)))))
                (set! clash (cons n d))))
            keys defs)
-          (when clash (import-name! lib (car clash) (cdr clash))))
+          (when clash (import-name! lib (as (car clash)) (cdr clash))))
         (vector-for-each
-         (lambda (n d) (when (wanted? n) (import-name! lib n d)))
+         (lambda (n d) (when (wanted? n) (import-name! lib (as n) d)))
          keys defs)))))
 
 (define (export! lib name)
@@ -254,7 +268,12 @@
              (schwa-error "a layer is a whole number from 0 up, not ~s"
                           (if (null? (cdr layers)) (car layers) layers))]
             [else (lib-layer-set! lib (car layers))]))
-        (for-each (lambda (spec) (import! lib spec)) (clause 'import))
+        ;; a mistake in an import is said to be on the header's line
+        (fluid-let ([*cur-where* (let ([line (form-line (car forms))])
+                                   (if line
+                                       (format "~a:~a" path line)
+                                       path))])
+          (for-each (lambda (spec) (import! lib spec)) (clause 'import)))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
         ;; a layout that a field named a place of, and nothing defined
         (let ([p (find (lambda (p) (eq? (layout-def-lib (car p)) lib))

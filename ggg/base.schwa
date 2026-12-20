@@ -53,13 +53,20 @@
 (func (frame-back! [mark (@ u8)])
   (set! frame-top mark))
 
+;; Traps, as asking for more of the frame than it has does: a mistake in
+;; the program, and a trap of its own, so that what the host says of it
+;; names it. A program with no frames, as one of the command line, has
+;; one frame for all it does, and takes back what it is done with
+;; (frame-mark, frame-back!) or keeps what lasts elsewhere.
+(func (frame-used-up) -> never
+  (unreachable))
+
 ;; Returns the address of n bytes that last until the next frame, at a
 ;; multiple of 8: an address, and no place until its taker says what is
-;; there. Asking for more than a frame has is a mistake in the program,
-;; and traps.
+;; there. Asking for more than a frame has traps (frame-used-up).
 (func (frame-alloc [n i32]) -> i32
   (let ([at (bit-and (+ (i32 frame-top) 7) -8)])
-    (when (>u (+ at n) (i32 frame-end)) (unreachable))
+    (when (>u (+ at n) (i32 frame-end)) (frame-used-up))
     (set! frame-top ((@ u8) (+ at n)))
     at))
 
@@ -154,13 +161,13 @@
   (set! sb-at (frame-alloc 4)))
 
 (func (sb-byte [b i32])
-  (when (>= frame-top frame-end) (unreachable))
+  (when (>= frame-top frame-end) (frame-used-up))
   (i32.store8 frame-top b)
   (inc! frame-top))
 
 (func (sb-str [s (@ str)])
   (let ([n (str-len s)])
-    (when (> (+ frame-top n) frame-end) (unreachable))
+    (when (> (+ frame-top n) frame-end) (frame-used-up))
     (memory.copy frame-top (str-bytes s) n)
     (inc! frame-top n)))
 
@@ -196,7 +203,7 @@
   (when (< n 0)
     (sb-byte 45)
     (set! n (- 0 n)))
-  (when (> (+ frame-top digits-most) frame-end) (unreachable))
+  (when (> (+ frame-top digits-most) frame-end) (frame-used-up))
   (inc! frame-top (digits-at (i64-u n) frame-top)))
 
 ;; Returns the string built since sb-begin.

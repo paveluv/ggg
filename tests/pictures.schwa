@@ -1,7 +1,11 @@
 ;;; tests/pictures.schwa — textures: one that the module paints, with
 ;;; smaller levels made of it, sampled between its texels and at them;
-;;; one that a shader writes; and two that a pass draws on at once,
-;;; with a depth for each pixel that decides what is drawn. A shader
+;;; one that a shader writes; two that a pass draws on at once, with a
+;;; depth for each pixel that decides what is drawn; and one of four
+;;; samples to a pixel, which are made one on a level of a texture that
+;;; has two (gpu-pass-resolve-on), where WebGPU took one of a single
+;;; level; and three planes that are the layers of one texture, each
+;;; drawn on by a pass of its own and read by its number. A shader
 ;;; that computes reads all of them into a buffer, which the module
 ;;; asks for and says, by the host's log, where tests/programs.sh
 ;;; looks.
@@ -23,6 +27,10 @@
 (shader-texture first)
 (shader-texture second)
 (shader-texture far depth)
+;; and where a pass's samples were made one: its second level
+(shader-texture resolved)
+;; and planes, as many as a texture has layers, one picked by a number
+(shader-texture planes layers)
 
 (func inline (byte-of [x f32]) -> i32
   (i32 (nearest (* 255.0 x))))
@@ -48,6 +56,15 @@
 
 (shader layering layer-corner layer-pixel
   (flat color) (corners 3) (blend none) (depth less))
+
+;; A triangle over all of a texture of four samples to a pixel.
+(func (cover-corner [corner i32] [which i32]) -> f32x4
+  (f32x4 (if (= corner 1) 3.0 -1.0) (if (= corner 2) 3.0 -1.0) 0.5 1.0))
+
+(func (cover-pixel [at f32x4]) -> f32x4
+  (f32x4 0.2 0.8 0.4 1.0))
+
+(shader covering cover-corner cover-pixel (corners 3) (blend none))
 
 ;; Reads all of it, by the one cell that is run.
 (func (probe-cell [x i32] [y i32])
@@ -88,7 +105,13 @@
                (byte-of (lane (shader-texel second (i32x2 2 2) 0) 1)))
     (i32.store (+ out 16)
                (i32 (nearest (* 1000.0
-                                (shader-texel-depth far (i32x2 1 2) 0)))))))
+                                (shader-texel-depth far (i32x2 1 2) 0)))))
+    (i32.store (+ out 17)
+               (byte-of (lane (shader-texel resolved (i32x2 1 1) 1) 1)))
+    (for (k 0 (shader-texture-layers planes))
+      (i32.store (+ out (+ 18 k))
+                 (byte-of (lane (shader-texel-layer planes (i32x2 1 1) k 0)
+                                0))))))
 
 (shader probing probe-cell)
 
@@ -121,7 +144,10 @@
           [b (gpu-texture "rgba8unorm" 8 8)]
           [one (gpu-texture "rgba8unorm" 4 4)]
           [two (gpu-texture "rgba8unorm" 4 4)]
-          [depths (gpu-texture "depth32float" 4 4)])
+          [depths (gpu-texture "depth32float" 4 4)]
+          [sampled (gpu-texture-of "rgba8unorm" 4 4 1 1 4 0)]
+          [levels (gpu-texture-of "rgba8unorm" 8 8 1 2 1 0)]
+          [layered (gpu-texture-of "rgba8unorm" 4 4 3 1 1 0)])
       (gpu-paint p 0 0 (i32 texels) 64 4 4)
       (gpu-mips p)
       (gpu-bind picture p)
@@ -132,13 +158,24 @@
       (gpu-bind first one)
       (gpu-bind second two)
       (gpu-bind far depths)
+      (gpu-bind resolved levels)
+      (gpu-bind planes layered)
       (gpu-compute stamping 8 8 0.0 0.0 0.0 0.0)
       (gpu-pass one depths #xff000000)
       (gpu-pass-also two)
       (gpu-pass-draw layering 2)
-      (gpu-pass-end))
+      (gpu-pass-end)
+      (gpu-pass sampled 0 #xff000000)
+      (gpu-pass-resolve-on levels 0 1)
+      (gpu-pass-draw covering 1)
+      (gpu-pass-end)
+      ;; each plane by a pass of its own, on its layer: here only
+      ;; cleared, to a red of 40, 120 and 200
+      (for (k 0 3)
+        (gpu-pass-on layered k 0 0 (bit-or #xff000000 (shl (+ 40 (* 80 k)) 16)))
+        (gpu-pass-end)))
     (gpu-compute probing 1 1 0.0 0.0 0.0 0.0)
-    (gpu-read results 0 17))
+    (gpu-read results 0 21))
   (draw-with showing 1))
 
 (impl (app-read [id i32] [at i32] [from (@ i32)] [words i32])

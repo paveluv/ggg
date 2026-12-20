@@ -98,6 +98,9 @@
 #   test's own shaders say, and a frame held to the first's.
 set -e
 cd "$(dirname "$0")/.."
+# what tests/pictures.schwa says on every host that draws it
+pictures_said="pictures 0 60 120 180 90 90 30 90 344 60 0 180 159 96 51 153"
+pictures_said="$pictures_said 250 204 40 120 200"
 
 # Whether there is a screen to open a window on: X11's or Wayland's
 # says so; a Mac's is taken to be there.
@@ -344,6 +347,32 @@ if ! cmp -s out/schwac.wasm out/schwac-again.wasm; then
 fi
 echo "the compiler, built interruptible, builds the compiler as it is"
 
+# a test of more checks than the frame's memory would hold the words of:
+# the compiler keeps what each says where the forms are, and takes the
+# frame back, since a program of the command line has one frame for all
+{
+  echo "(module (out checks)"
+  echo "  (import (ggg base)))"
+  echo "(var one i32 1)                         ; a number not known as built"
+  echo "(test many"
+  i=0
+  while [ $i -lt 4000 ]; do
+    echo "  (check (= (+ one $i) $((i + 1))))"
+    i=$((i + 1))
+  done
+  echo "  (check (= 1 1)))"
+} > out/checks.schwa
+node tools/run.mjs out/schwac.wasm out/checks.schwa out/checks.wasm \
+  > /dev/null || {
+  echo "FAIL a test of 4000 checks is not built"
+  exit 1
+}
+node tools/test.mjs out/checks.wasm > /dev/null || {
+  echo "FAIL a test of 4000 checks fails"
+  exit 1
+}
+echo "a test of 4000 checks is built, and the frame is not used up"
+
 # a module's shader, of its functions
 node tests/shade.mjs
 
@@ -462,7 +491,7 @@ in the page's thread and in its own"
     said="$(node --experimental-websocket tools/shot.mjs "$app" \
       "out/$app.png" --ms 3000 2>&1)" || true
     if ! echo "$said" | grep -q \
-      "pictures 0 60 120 180 90 90 30 90 344 60 0 180 159 96 51 153 250"
+      "$pictures_said"
     then
       echo "FAIL $app: its textures are not as they should be:"
       echo "$said" | grep -v "^\[debug" | head -8
@@ -486,7 +515,7 @@ by a shader, and drawn on with depths, two at once"
   for app in meshes meshes-apart; do
     said="$(node --experimental-websocket tools/shot.mjs "$app" \
       "out/$app.png" --ms 3500 2>&1)" || true
-    for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+    for line in "drawn -16776961 -16777216 -65281 -65536" "marked 64" \
       "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
       "made 1"; do
       if ! echo "$said" | grep -q "$line\$"; then
@@ -589,6 +618,17 @@ and draws as it did when the GPU refuses one"
   fi
   echo "a key that is held is told as up by the code it went down by, \
 whatever it types by then"
+  # an app run with arguments, which the page is given as &arg=
+  node tools/run.mjs out/schwac.wasm tests/app-args.schwa out/app-args.wasm \
+    wgsl > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs app-args --no-picture \
+    --ms 300 --page "host/web/index.html?app=app-args&headless&arg=one\
+&arg=two%20words" 2>&1)" || true
+  if ! echo "$said" | grep -qxF "[log] args: 2 |one| |two words|"; then
+    echo "FAIL an app's arguments, in a browser:"
+    echo "$said" | grep -v "^\[debug" | head -6
+    exit 1
+  fi
   # Tailwind, flown by the mouse and the keys: how long what was done
   # took to be given to the screen, and to be on it, which a browser
   # says of a key or a button (host/js/ggg.js)
@@ -731,6 +771,24 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     echo "FAIL the host in C: how long what was done took to be seen: $said"
     exit 1
   fi
+  # an app run with arguments, which are what follows --, options of
+  # the host's among them; and --help, which says what the host takes
+  node tools/run.mjs out/schwac.wasm tests/app-args.schwa out/app-args.wasm \
+    wgsl > /dev/null
+  said="$(out/ggg app-args --hidden --mute --ms 100 -- one "two words" \
+    --size 2>&1)"
+  if ! echo "$said" | grep -qxF "args: 3 |one| |two words| |--size|"; then
+    echo "FAIL the host in C: an app's arguments: $said"
+    exit 1
+  fi
+  if ! out/ggg --help | grep -q "^  click:X:Y"; then
+    echo "FAIL the host in C: --help does not say the steps"
+    exit 1
+  fi
+  if out/ggg --hiden > /dev/null 2>&1; then
+    echo "FAIL the host in C: an option that is none is taken"
+    exit 1
+  fi
   # an app that lists a folder, and says what it found
   hosted folders --ms 300
   if ! echo "$said" | grep -qxF "$folders"; then
@@ -785,7 +843,7 @@ screen: $said"
   fi
   # and a test's own shaders, for what they say (tests/meshes.schwa)
   hosted meshes --ms 3000
-  for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+  for line in "drawn -16776961 -16777216 -65281 -65536" "marked 64" \
     "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
     "made 1"; do
     if ! echo "$said" | grep -q "^$line\$"; then
@@ -799,6 +857,19 @@ screen: $said"
   if ! echo "$said" | grep -q "^images: ok"; then
     echo "FAIL the host in C: images were not drawn as they should be:"
     echo "$said" | grep -v "^Warning: max" | head -6
+    exit 1
+  fi
+  # textures (tests/pictures.schwa), as in a browser: among them, a
+  # pass's samples made one on a level of a texture that has two, which
+  # Dawn refused while the whole texture was its target
+  node tools/run.mjs out/schwac.wasm tests/pictures.schwa \
+    out/pictures.wasm wgsl > /dev/null
+  hosted pictures --ms 2000
+  if ! echo "$said" | grep -q \
+    "^$pictures_said"
+  then
+    echo "FAIL the host in C: pictures' textures are not as they should be:"
+    echo "$said" | head -6
     exit 1
   fi
   # the console, an app in a thread of its own with the compiler in it:
@@ -951,7 +1022,7 @@ left down for the app:"
     exit 1
   fi
   vulkaned meshes --ms 3000
-  for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+  for line in "drawn -16776961 -16777216 -65281 -65536" "marked 64" \
     "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
     "made 1"; do
     if ! echo "$said" | grep -q "^$line\$"; then
@@ -1004,7 +1075,7 @@ compiler's SPIR-V than of tint's: out/solid-vulkan.png, out/solid-tint.png"
   fi
   vulkaned pictures --ms 2000
   if ! echo "$said" | grep -q \
-    "pictures 0 60 120 180 90 90 30 90 344 60 0 180 159 96 51 153 250"
+    "$pictures_said"
   then
     echo "FAIL the host on Vulkan: pictures' textures are not as they \
 should be:"
@@ -1056,7 +1127,7 @@ shaders written in SPIR-V as it runs"
     }
     aheaded sand --ms 1000
     aheaded meshes --ms 3000
-    for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+    for line in "drawn -16776961 -16777216 -65281 -65536" "marked 64" \
       "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
       "made 1"; do
       if ! echo "$said" | grep -q "^$line\$"; then
@@ -1108,7 +1179,7 @@ small library is not unpacked"
     }
     alone sand --ms 1000
     alone meshes --ms 3000
-    for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+    for line in "drawn -16776961 -16777216 -65281 -65536" "marked 64" \
       "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
       "made 1"; do
       if ! echo "$said" | grep -q "^$line\$"; then
@@ -1217,7 +1288,7 @@ put a sun in the starlings' sky: $said"
     exit 1
   fi
   metaled meshes --ms 3000
-  for line in "drawn -16711936 -16777216 -256 -65536" "marked 64" \
+  for line in "drawn -16776961 -16777216 -65281 -65536" "marked 64" \
     "counted 128" "image 4 4" "texel -16744193" "timed 1 1" \
     "made 1"; do
     if ! echo "$said" | grep -q "^$line\$"; then
@@ -1248,7 +1319,7 @@ Dawn: out/solid-metal.png, out/solid-dawn.png"
   fi
   metaled pictures --ms 2000
   if ! echo "$said" | grep -q \
-    "pictures 0 60 120 180 90 90 30 90 344 60 0 180 159 96 51 153 250"
+    "$pictures_said"
   then
     echo "FAIL the host on Metal: pictures' textures are not as they \
 should be:"
