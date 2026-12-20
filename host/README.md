@@ -1074,5 +1074,7 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   module never lets Node's loop turn; `c/net.h` does it for both hosts
   in C, by sockets that never block and getaddrinfo in a thread. A
   browser has no connections to give: it has `net-fetch`, a URL asked
-  of the browser's own fetch, whose answer the module reads as HTTP/1.1
-  would have it, so `ggg/net/download.schwa` is the same above it.
+  of the browser's own fetch, by a request whose head (its first line
+  and the app's fields) and body the module wrote, whose answer the
+  module reads as HTTP/1.1 would have it, so `ggg/net/download.schwa`
+  is the same above it.

@@ -14,6 +14,10 @@
 //                                        seconds, their size not said
 //   https://localhost:8443/redirect/3    three redirects, then /hello
 //   https://localhost:8443/big           10 MB, its size said
+//   https://localhost:8443/echo          what a POST sent: its method,
+//                                        Content-Type, x-ggg-key and
+//                                        body; and a browser's asking
+//                                        first (OPTIONS) is let through
 //   https://localhost:8444/              a certificate for other.test
 //   https://localhost:8445/              one that ran out on 2025-06-01
 //   https://localhost:8446/hello         /hello, by TLS 1.2 alone
@@ -95,7 +99,24 @@ function answer(q, a) {
   a.setHeader('access-control-allow-origin', '*');
   a.setHeader('access-control-expose-headers', 'x-ggg');
   const redirect = /^\/redirect\/(\d+)$/.exec(q.url);
-  if (redirect) {
+  if (q.method === 'OPTIONS') {
+    // a browser asks first whether a page of another site may send a
+    // POST of JSON and a field of its own
+    a.writeHead(204, {
+      'access-control-allow-methods': 'POST',
+      'access-control-allow-headers': 'content-type, x-ggg-key' });
+    a.end();
+  } else if (q.url === '/echo') {
+    const parts = [];
+    q.on('data', (b) => parts.push(b));
+    q.on('end', () => {
+      const b = Buffer.concat(parts);
+      a.writeHead(200, { 'content-type': 'text/plain' });
+      a.end(`${q.method}, Content-Type ${q.headers['content-type'] ?? '-'}` +
+            `, x-ggg-key ${q.headers['x-ggg-key'] ?? '-'}, ` +
+            `${b.length} bytes\n${b}`);
+    });
+  } else if (redirect) {
     const n = Number(redirect[1]);
     a.writeHead(302, { location: n > 1 ? `/redirect/${n - 1}` : '/hello' });
     a.end();

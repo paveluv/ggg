@@ -1683,6 +1683,12 @@ protocol more is a library more, and no host's change.
 ;; (download-why d), (download.tls d) and its (tls.path t)
 
 ;; a program: (download-wait! d) sleeps in the host until it is done
+
+;; a request of its own, which the download frees at its end
+(let ([r (request-new none "POST")])
+  (request-field! r "Content-Type" "application/json")
+  (text-str! (request.body r) "{}")     ; its body, a text
+  (set! d (download-send none "https://example.org/" r)))
 ```
 
 - **Nothing waits.** A stream is turned, moves what it can both ways,
@@ -1704,6 +1710,18 @@ protocol more is a library more, and no host's change.
 - **A failure is said in words**, for a person: "the certificate for
   localhost ran out on 2025-06-01", "nothing listens at 127.0.0.1 port
   8443". Write the reason where it is known, with what it was about.
+  A thing built of many calls, as a request is of its fields, keeps the
+  first that was wrong (`request.why`), and what it is given to fails
+  with it, unsent: no call of it needs checking.
+- **What a program may never use, it carries as function values**: a
+  function is in a module only where something calls it or takes its
+  value, so a choice that some programs never make goes in a function
+  that what makes the choice sets, as `request-new` sets a request's
+  `(function request-writes written!)`, and the download calls it
+  through the request. What is asked of it on every path is kept as
+  numbers, worked out as it is made (`request.kind`), not asked by a
+  call. A program that only GETs then has none of a request's code:
+  0.42 KB where calls of it had cost 1.37 (NETWORK.md, ring 10).
 - **Secrets** (`ggg/crypto/bytes.schwa`): a branch or an index of
   memory never depends on a secret; tags and MACs are compared by
   `same-secret?`, whose time is the length's alone; a key, a share, a

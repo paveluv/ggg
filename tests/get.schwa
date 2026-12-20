@@ -1,14 +1,18 @@
 ;;; tests/get.schwa — a URL downloaded (ggg/net/download.schwa), by a
 ;;; program of the command line, run by tests/http.mjs:
 ;;;
-;;;   node tools/run.mjs out/get.wasm URL [FILE [QUIET [TRUST]]]
+;;;   node tools/run.mjs out/get.wasm URL [FILE [QUIET [TRUST [METHOD
+;;;                                    [BODY [FIELD ...]]]]]]
 ;;;
 ;;; It says each step as it is gone on to, then the status, the fields,
 ;;; the URLs it went through, how it was secured and by which chain, and
 ;;; how many bytes came of how many; and writes the body to the file, if
 ;;; one is given and is not "-". QUIET is how many seconds the server
 ;;; may send nothing for, if not 30 ("-" for 30). TRUST is a file of
-;;; certificates, PEM, trusted besides the system's.
+;;; certificates, PEM, trusted besides the system's. METHOD, as POST,
+;;; asks by a request of its own (download-send), with the bytes of the
+;;; file BODY, if it is not "-", and each FIELD, "Name: value", as a
+;;; field. Any of them may be "-", for none.
 ;;; Returns 0 if the download was done, whatever its status, and 1 if
 ;;; it failed, after it says why.
 
@@ -63,6 +67,26 @@
           (text-bytes! t at n)))
       (say! t))))
 
+;; The request that the arguments after TRUST say.
+(func (asked) -> (@ request)
+  (let ([r (request-new none (arg none 4))])
+    (when (and (> (arg-count) 5) (not (str=? (arg none 5) "-")))
+      (when-some (b (file-string none (arg none 5)))
+        (text-bytes! (request.body r) (str-span b))
+        (mem-free none (i32 b) (str-room (str-len b)))))
+    (for (k 6 (arg-count))
+      (let ([s (arg none k)]
+            [(at n) (str-span s)]
+            [colon 0])
+        (while (and (< colon n) (!= (^ (+ at colon)) #\:))
+          (inc! colon))
+        (let ([from (min n (+ colon 1))])
+          (while (and (< from n) (= (^ (+ at from)) 32))
+            (inc! from))
+          (request-field! r (str-make none at colon)
+                          (str-make none (+ at from) (- n from))))))
+    r))
+
 (impl (main) -> i32
   (when (> (arg-count) 3)
     (when-some (pem (file-string none (arg none 3)))
@@ -73,7 +97,9 @@
           [(seconds after) (read-int (str-bytes s)
                                      (+ (str-bytes s) (str-len s)))])
       (http-quiet-most (i32 seconds))))
-  (let ([d (download-start none (arg none 0))]
+  (let ([d (if (and (> (arg-count) 4) (not (str=? (arg none 4) "-")))
+               (download-send none (arg none 0) (asked))
+               (download-start none (arg none 0)))]
         [step -1])
     (while (< step download-done)
       (unless (= step (download.step d))

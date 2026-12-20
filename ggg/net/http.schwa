@@ -3,10 +3,30 @@
 ;;; it, or what is under that. The response is a stream too, whose bytes
 ;;; are the body, as they come, out of its chunks.
 ;;;
-;;;   (http-ask who below http-get u)  writes the request for a URL (ggg/
-;;;                         net/url) into a stream, and is its response
-;;;   (http-over who below http-get)   the response alone, of a stream
-;;;                         that someone else asked on, a browser
+;;;   (http-ask who below u r)  writes a request for a URL (ggg/net/url)
+;;;                         into a stream, and is its response: r is a
+;;;                         request of the app's own, or none for GET
+;;;   (http-over who below head?)   the response alone, of a stream that
+;;;                         someone else asked on, a browser; head? says
+;;;                         that it was asked by HEAD, and has no body
+;;;   (http-request-head! t u r own)   the request's head, written in a
+;;;                         text: with the fields of ggg's own if own is
+;;;                         1, or the app's alone, for a browser to add
+;;;                         its own to
+;;;
+;;; A request of the app's own, a method with fields and a body:
+;;;
+;;;   (request-new who "POST")   an (@ request), with no fields and an
+;;;                         empty body
+;;;   (request-field! r "Content-Type" "application/json")   a field
+;;;   (request.body r)      its body, a text (ggg/text) to write in
+;;;   (request.why r)       none, or the first thing wrong with what it
+;;;                         was given: a method not in capitals, a
+;;;                         field's name that is no name or is one
+;;;                         written here, a value with a line's end
+;;;   (request-wrong r)     that, or a body to GET or HEAD: what a
+;;;                         download of it fails with, unsent
+;;;   (request-free! r)     where no download has it
 ;;;   (stream.state h)      opening until the head has come, then open
 ;;;                         while the body comes, ended once it has
 ;;;   (http.status h)       200, once the head has come
@@ -17,21 +37,23 @@
 ;;;   (http.got h)          how much of the body has come
 ;;;
 ;;; The request asks for the body as it is (Accept-Encoding: identity)
-;;; and closes the connection after it. The response is read as RFC 9112
-;;; has it: a head of 64 KB at most, a 1xx passed over, the body by 6.3
-;;; (none to HEAD, 204 and 304; in chunks; by Content-Length; or to the
-;;; connection's end). It fails when the server sends nothing for 30
-;;; seconds, while it is asked or while the body comes.
+;;; and closes the connection after it; User-Agent and Accept are ggg's
+;;; and */* where the app gives none, and Content-Length is written of
+;;; any body, or of none but to GET and HEAD. The response is read as
+;;; RFC 9112 has it: a head of 64 KB at most, a 1xx passed over, the body
+;;; by 6.3 (none to HEAD, 204 and 304; in chunks; by Content-Length; or
+;;; to the connection's end). It fails when the server sends nothing for
+;;; 30 seconds, while it is asked or while the body comes.
 
 (library (ggg net http)
   (layer 40)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host)
           (ggg net stream) (ggg net url))
-  (export http http-ask http-over http-get http-head http-reason
+  (export http http-ask http-over http-request-head! http-reason
           http-field http-field-count http-field-name http-field-value
-          http-quiet-most))
-
-(consts 0 http-get http-head)
+          http-quiet-most request request-new request-field!
+          request-free! request-wrong request-head? request-again
+          request-ending))
 
 ;; How the body's end is known.
 (consts 0 body-none body-length body-chunks body-to-end)
@@ -46,7 +68,7 @@
   [value i32] [value-length i32])
 
 (layout http (sub stream)
-  [method i32]
+  [head-only i32]                       ; asked by HEAD: no body
   [status i32]
   [head (vec u8)]                       ; the response's head, as it came
   [fields (vec field)]
@@ -70,38 +92,241 @@
 (func (http-quiet-most [seconds i32])
   (set! quiet-most seconds))
 
+;;; ---------------------------------------------------------------- requests
+
+;; A request of an app's own: its method, its fields and its body, and
+;; the first thing wrong with it, if any. What it does in a download it
+;; carries, as a stream carries its turn: a program that makes no
+;; request has none of that code.
+(layout request
+  [writes i32]                          ; (function request-writes ...)
+  [again i32]                           ; (function request-again ...)
+  [ending i32]                          ; (function request-ending ...)
+  [method (@ str)]
+  [kind i32]                            ; request-other ... request-post
+  [given i32]                           ; request-agent, request-accept
+  [fields (vec u8)]                     ; "Name: value\r\n", each
+  [body (vec u8)]                       ; a text, the app's to write
+  [why (@? str)]
+  [who (@? arena)])
+
+(consts 0 request-other request-get request-head request-post)
+
+;; What every request of ggg's own asks: the body as it is, and the
+;; connection closed after it.
+(const closing "Accept-Encoding: identity\r\nConnection: close\r\n")
+(const request-agent 1)                 ; the app gave a User-Agent
+(const request-accept 2)                ; and an Accept
+
+;; Writes the app's part of a request's head into a text: its fields,
+;; and, where the head is ggg's own, its body's length.
+(signature (request-writes [r (@ request)] [t (@ (vec u8))] [own i32]))
+
+;; Makes a request what it is asked again as, after a redirect of a
+;; status from one URL to another.
+(signature (request-again [r (@ request)] [status i32] [was (@ url)]
+                          [to (@ url)]))
+
+;; Gives a request back.
+(signature (request-ending [r (@ request)]))
+
+;; A request of a method, as "POST": no fields, and an empty body.
+(func (request-new [who (@? arena)] [method (@ str)]) -> (@ request)
+  (let ([r ((@ request) (mem-alloc who (size-of request)))]
+        [(at n) (str-span method)])
+    (set! (request.writes r) (function request-writes written!))
+    (set! (request.again r) (function request-again again!))
+    (set! (request.ending r) (function request-ending request-free!))
+    (set! (request.who r) who)
+    (set! (request.method r) (str-make who at n))
+    (set! (request.kind r) request-other)
+    (when (str=? method "GET") (set! (request.kind r) request-get))
+    (when (str=? method "HEAD") (set! (request.kind r) request-head))
+    (when (str=? method "POST") (set! (request.kind r) request-post))
+    (set! (request.given r) 0)
+    (vec-init! (request.fields r) who 1)
+    (vec-init! (request.body r) who 1)
+    (set! (request.why r) none)
+    (unless n
+      (wrong! r "a request's method is a word in capitals, as POST is"))
+    (for (k 0 n)
+      (unless (<u (- (^ (+ at k)) #\A) 26)
+        (wrong! r "a request's method is a word in capitals, as POST is")))
+    r))
+
+(func (request-free! [r (@ request)])
+  (let ([who (request.who r)]
+        [m (request.method r)])
+    (mem-free who (i32 m) (str-room (str-len m)))
+    (vec-drop! (request.fields r))
+    (vec-drop! (request.body r))
+    (mem-free who (i32 r) (size-of request))))
+
+;; Keeps the first thing that is wrong.
+(func (wrong! [r (@ request)] [why (@ str)])
+  (unless (request.why r)
+    (set! (request.why r) why)))
+
+;; A field more, after those given before it. One whose name is no name
+;; or is a field that is written here, or whose value has a line's end
+;; in it, is not written, and is what is wrong with the request.
+(func (request-field! [r (@ request)] [name (@ str)] [value (@ str)])
+  (let ([(at n) (str-span name)]
+        [(v m) (str-span value)])
+    (cond
+      [(not (token? at n))
+       (wrong! r "a field's name has what no name has: a space, a colon, \
+a line's end, or one of \"(),/;<=>?@[\\]{}")]
+      [(or (lower-is? at n "host") (lower-is? at n "content-length")
+           (lower-is? at n "transfer-encoding")
+           (lower-is? at n "connection")
+           (lower-is? at n "accept-encoding"))
+       (wrong! r "Host, Content-Length, Transfer-Encoding, Connection and \
+Accept-Encoding are fields that the download writes itself")]
+      [(line-end? v m)
+       (wrong! r "a field's value has a line's end in it")]
+      [else
+       (let ([t (request.fields r)])
+         (when (lower-is? at n "user-agent")
+           (set! (request.given r) (bit-or (request.given r) request-agent)))
+         (when (lower-is? at n "accept")
+           (set! (request.given r) (bit-or (request.given r) request-accept)))
+         (text-bytes! t at n)
+         (text-str! t ": ")
+         (text-bytes! t v m)
+         (text-str! t "\r\n"))])))
+
+(func (line-end? [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (when (one-of (^ (+ at k)) 0 10 13) (return 1)))
+  0)
+
+;; What a download of a request fails with, unsent: the first thing that
+;; was wrong with what it was given, or a body to GET or HEAD; or none.
+(func (request-wrong [r (@ request)]) -> (@? str)
+  (when-some (why (request.why r))
+    (return why))
+  (when (and (text-size (request.body r))
+             (one-of (request.kind r) request-get request-head))
+    (return "a GET or a HEAD has no body"))
+  none)
+
+;; Whether a request is of HEAD, which has no body to read; none is a GET.
+(func (request-head? [r (@? request)]) -> i32
+  (if-some (r r)
+    (then (= (request.kind r) request-head))
+    (else 0)))
+
+;; The fields of a request's head after Host (request-writes): where the
+;; head is ggg's own, User-Agent and Accept unless the app gave them, the
+;; body as it is, and the connection closed after it; the app's own; and
+;; then, where it is ggg's, Content-Length, of any body or of none but
+;; to GET and HEAD.
+(func (written! [r (@ request)] [t (@ (vec u8))] [own i32])
+  (let ([f (request.fields r)]
+        [n (text-size (request.body r))])
+    (when own
+      (unless (bit-and (request.given r) request-agent)
+        (text-str! t "User-Agent: ggg\r\n"))
+      (unless (bit-and (request.given r) request-accept)
+        (text-str! t "Accept: */*\r\n"))
+      (text-str! t closing))
+    (text-bytes! t (text-start f) (text-size f))
+    (when (and own (or n (not (one-of (request.kind r) request-get
+                                      request-head))))
+      (text-str! t "Content-Length: ")
+      (text-int! t (i64 n))
+      (text-str! t "\r\n"))))
+
+;; A request as it is asked again (request-again): by GET after a 303,
+;; and after a 301 or a 302 of a POST, with no body and without the
+;; fields that told of it, Content-*; and without the app's fields at
+;; all if it goes to another site, a scheme, a host or a port that is
+;; another.
+(func (again! [r (@ request)] [status i32] [was (@ url)] [to (@ url)])
+  (when (and (or (= status 303)
+                 (and (one-of status 301 302)
+                      (= (request.kind r) request-post)))
+             (!= (request.kind r) request-head))
+    (let ([who (request.who r)]
+          [m (request.method r)]
+          [t (request.fields r)]
+          [n (text-size t)]
+          [k 0]
+          [kept 0])
+      (mem-free who (i32 m) (str-room (str-len m)))
+      (set! (request.method r) (str-make who (str-span "GET")))
+      (set! (request.kind r) request-get)
+      (vec-clear! (request.body r))
+      (while (< k n)
+        (let ([at (text-start t)]
+              [next (next-line at n k)])
+          (unless (and (>= (- next k) 8) (lower-is? (+ at k) 8 "content-"))
+            (memory.copy (+ at kept) (+ at k) (- next k))
+            (set! kept (+ kept (- next k))))
+          (set! k next)))
+      (vec-shorten! t kept)))
+  (unless (and (not (url.why to)) (= (url.secure was) (url.secure to))
+               (= (url.port was) (url.port to))
+               (str=? (url.host was) (url.host to)))
+    (vec-clear! (request.fields r))
+    (set! (request.given r) 0)))
+
 ;;; ---------------------------------------------------------------- asking
 
 ;; Writes a request for a URL into a stream, and returns its response,
-;; which is turned as it turns the stream.
-(func (http-ask [who (@? arena)] [below (@ stream)] [method i32]
-                [u (@ url)]) -> (@ http)
-  (let ([t (text-of none)]
-        [text (url.text u)]
-        [from (+ 3 (scheme-end text))])
-    (text-str! t (if (= method http-head) "HEAD " "GET "))
-    (text-str! t (url.target u))
-    (text-str! t " HTTP/1.1\r\nHost: ")
-    (text-bytes! t (+ (str-bytes text) from)
-                 (- (str-len text) (+ from (str-len (url.target u)))))
-    (text-str! t "\r\nUser-Agent: ggg\r\nAccept: */*\r\n\
-Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
+;; which is turned as it turns the stream. A request that is none is a
+;; GET.
+(func (http-ask [who (@? arena)] [below (@ stream)] [u (@ url)]
+                [r (@? request)]) -> (@ http)
+  (let ([t (text-of none)])
+    (http-request-head! t u r 1)
     (stream-put! below (text-start t) (text-size t))
     (text-free! t)
-    (http-over who below method)))
+    (when-some (r r)
+      (let ([b (request.body r)])
+        (when (text-size b)
+          (stream-put! below (text-start b) (text-size b)))))
+    (http-over who below (request-head? r))))
+
+;; Writes the head of a request for a URL in a text, up to the empty line
+;; that ends it, after which its body goes: with the fields that ggg
+;; writes, where it is `own`, or the app's alone, for a browser, which
+;; writes its own and would ask a site first whether a page may send
+;; ggg's (CORS).
+(func (http-request-head! [t (@ (vec u8))] [u (@ url)] [r (@? request)]
+                          [own i32])
+  (let ([text (url.text u)]
+        [from (+ 3 (scheme-end text))])
+    (text-str! t (if-some (r r) (then (request.method r)) (else "GET")))
+    (text-byte! t 32)
+    (text-str! t (url.target u))
+    (text-str! t " HTTP/1.1\r\n")
+    (when own
+      (text-str! t "Host: ")
+      (text-bytes! t (+ (str-bytes text) from)
+                   (- (str-len text) (+ from (str-len (url.target u)))))
+      (text-str! t "\r\n"))
+    (if-some (r r)
+      (then (request-writes (request.writes r) r t own))
+      (else (when own
+              (text-str! t "User-Agent: ggg\r\nAccept: */*\r\n")
+              (text-str! t closing))))
+    (text-str! t "\r\n")))
 
 (func (scheme-end [s (@ str)]) -> i32
   (let ([k 0])
     (while (!= (str-byte s k) #\:) (inc! k))
     k))
 
-;; The response that comes up out of a stream, which is asked already.
-(func (http-over [who (@? arena)] [below (@ stream)] [method i32])
+;; The response that comes up out of a stream, which is asked already: of
+;; HEAD, it has no body.
+(func (http-over [who (@? arena)] [below (@ stream)] [head-only i32])
   -> (@ http)
   (let ([h ((@ http) (mem-alloc who (size-of http)))])
     (stream-init! h who (size-of http) (function stream-turn http-turn)
                   (function stream-ending http-ending) below)
-    (set! (http.method h) method)
+    (set! (http.head-only h) head-only)
     (set! (http.status h) 0)
     (vec-init! (http.head h) who 1)
     (vec-begin! (http.fields h) who)
@@ -246,11 +471,21 @@ Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
   (for (k 0 n)
     (let ([c (^ (+ at k))])
       (when (= c #\:) (return k))
-      (when (or (<=u c 32) (>=u c 127) (one-of c #\" #\( #\) #\, #\/ #\;
-                                              #\< #\= #\> #\? #\@ #\[
-                                              #\\ #\] #\{ #\}))
+      (unless (token-letter? c)
         (return -1))))
   -1)
+
+(func (token-letter? [c i32]) -> i32
+  (not (or (<=u c 32) (>=u c 127) (one-of c #\" #\( #\) #\, #\/ #\; #\<
+                                          #\= #\> #\? #\@ #\[ #\\ #\]
+                                          #\{ #\}))))
+
+;; Whether n bytes are a name of a field, a token: no fewer than one.
+(func (token? [at (@ u8)] [n i32]) -> i32
+  (for (k 0 n)
+    (unless (token-letter? (^ (+ at k)))
+      (return 0)))
+  (> n 0))
 
 ;; How the body is read, by what the head says (RFC 9112 6.3); none, or
 ;; what is wrong with it.
@@ -258,7 +493,7 @@ Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
   (let ([status (http.status h)]
         [coding (http-field h "transfer-encoding")])
     (cond
-      [(or (= (http.method h) http-head) (= status 204) (= status 304))
+      [(or (http.head-only h) (= status 204) (= status 304))
        (set! (http.by h) body-none)]
       [(>= coding 0)
        ;; chunked, which must be the last and the only coding

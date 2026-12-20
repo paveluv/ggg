@@ -222,15 +222,18 @@ export class Net {
     handle.cancel?.();
   }
 
-  // A browser's: the response to a URL, written as HTTP/1.1 would have
-  // it, with the URL that it came from at last (after the redirects
-  // that the browser followed) as a header of the host's own, ggg-url;
-  // its body as it comes, which the browser has already taken out of
-  // its chunks and inflated, so that it ends where the response does.
-  // Its length is said only where it is the body's: not where it came
-  // compressed, nor from another site, whose Content-Encoding a page is
-  // not shown unless that site exposes it, as GitHub's API does not.
-  fetch(url) {
+  // A browser's: a request for a URL, its head written as HTTP/1.1 has
+  // it (its first line, and the app's own fields) and its body, which
+  // the browser's own fetch is given as a method, fields and a body; and
+  // the response, written as HTTP/1.1
+  // would have it, with the URL that it came from at last (after the
+  // redirects that the browser followed) as a header of the host's own,
+  // ggg-url; its body as it comes, which the browser has already taken
+  // out of its chunks and inflated, so that it ends where the response
+  // does. Its length is said only where it is the body's: not where it
+  // came compressed, nor from another site, whose Content-Encoding a page
+  // is not shown unless that site exposes it, as GitHub's API does not.
+  fetch(url, asked, body) {
     if (sockets || typeof fetch !== 'function') return 0;
     let room = null;            // what the reader waits on while full
     const stop = new AbortController();
@@ -244,7 +247,21 @@ export class Net {
     });
     const encoder = new TextEncoder();
     (async () => {
-      const response = await fetch(url, { signal: stop.signal });
+      // the head's bytes as they are, which is what a field's value is
+      let text = '';
+      for (const b of asked) text += String.fromCharCode(b);
+      const [line, ...fields] = text.split('\r\n');
+      const headers = new Headers();
+      for (const field of fields) {
+        const colon = field.indexOf(':');
+        if (colon > 0) {
+          headers.append(field.slice(0, colon), field.slice(colon + 1).trim());
+        }
+      }
+      const response = await fetch(url, {
+        method: line.slice(0, line.indexOf(' ')), headers,
+        body: body.length ? body : undefined, signal: stop.signal,
+      });
       const unsure = response.headers.has('content-encoding')
         || response.type === 'cors';
       let head = `HTTP/1.1 ${response.status} ${response.statusText}\r\n`
@@ -313,7 +330,9 @@ export function netGroups(net, memory, string) {
       receive: (h, at, room) => net.receive(h, bytes(at, room)),
       close: (h) => net.close(h),
       wait: () => net.polled(),
-      fetch: (url) => net.fetch(string(url)),
+      fetch: (url, head, headSize, body, bodySize) => net.fetch(
+        string(url), bytes(head, headSize).slice(),
+        bytes(body, bodySize).slice()),
     },
   };
 }

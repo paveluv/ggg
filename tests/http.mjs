@@ -12,6 +12,11 @@
 //   to the connection's end, with a field folded over two lines; 5 MB
 //   each way, which must come as they were sent;
 // - a 103 passed over, a 204 with no body, a 404 that is done;
+// - a request of the app's own, to the byte: a method, fields and a
+//   body, its Accept and User-Agent in ggg's place, a PUT of no body;
+//   5 MB sent and echoed; a 303, a 302 of a POST and of a PUT, a 307,
+//   and a 307 to another site, which none of the app's fields go to;
+//   and a request that is wrong, refused in words;
 // - redirects, a Location read against the URL that sent it, and more
 //   than ten of them;
 // - what is wrong with a response, each said in words: a body cut short,
@@ -20,7 +25,7 @@
 //   sends nothing; and a URL that is not one.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 
@@ -49,11 +54,17 @@ const hosts = binary ? ['node', 'binary'] : ['node'];
 
 // Downloads a URL on every host: what it says must have every line of
 // `lines`, in their order, among its own, and its status must be
-// `status`; and the body, if one is given, must be those bytes.
-async function expect(what, url, lines, status = 0, bytes, quiet) {
+// `status`; and the body, if one is given, must be those bytes. A
+// request of its own is `asking`: a method, a file of its body or '-',
+// and its fields.
+async function expect(what, url, lines, status = 0, bytes, quiet,
+                      asking = []) {
   for (const how of hosts) {
     rmSync(body, { force: true });
-    const args = [url, bytes ? body : '-', ...(quiet ? [String(quiet)] : [])];
+    const args = [url, bytes ? body : '-',
+                  ...(quiet || asking.length ? [quiet ? String(quiet) : '-']
+                    : []),
+                  ...(asking.length ? ['-', ...asking] : [])];
     const { said, status: was } = await run(how, args);
     let at = 0;
     for (const line of said) if (line === lines[at]) at++;
@@ -144,6 +155,112 @@ const request = `GET /a%20b/d?q=1 HTTP/1.1\r\nHost: 127.0.0.1:` +
   'Accept-Encoding: identity\r\nConnection: close\r\n\r\n';
 if (asked !== request) fail(`the request was:\n${asked}`);
 
+// a request of the app's own, as it is sent: whole, its body too
+let sent = Buffer.alloc(0);
+const taker = await raw((c, first) => {
+  sent = first;
+  const whole = () => {
+    const end = sent.indexOf('\r\n\r\n');
+    const length = /content-length: (\d+)/i.exec(sent.toString('latin1'));
+    if (end >= 0 && sent.length >= end + 4 + Number(length?.[1] ?? 0)) {
+      c.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+      return true;
+    }
+    return false;
+  };
+  if (!whole()) {
+    c.on('data', (b) => { sent = Buffer.concat([sent, b]); whole(); });
+  }
+});
+const json = 'out/http-post.json';
+writeFileSync(json, '{"text": "Hallo"}');
+const taken = `http://127.0.0.1:${taker.address().port}`;
+const head = (method, ...fields) => `${method} /p HTTP/1.1\r\nHost: ` +
+  `127.0.0.1:${taker.address().port}\r\n` + fields.join('');
+const ours = 'User-Agent: ggg\r\nAccept: */*\r\n';
+const closing = 'Accept-Encoding: identity\r\nConnection: close\r\n';
+for (const [what, asking, request] of [
+  ['a POST with fields and a body',
+   ['POST', json, 'Content-Type: application/json', 'xi-api-key: test-key'],
+   head('POST', ours, closing, 'Content-Type: application/json\r\n',
+        'xi-api-key: test-key\r\nContent-Length: 17\r\n\r\n',
+        '{"text": "Hallo"}')],
+  ["the app's Accept and User-Agent in ggg's place",
+   ['GET', '-', 'Accept: audio/mpeg', 'User-Agent: book/1'],
+   head('GET', closing, 'Accept: audio/mpeg\r\nUser-Agent: book/1\r\n',
+        '\r\n')],
+  ['a PUT of no body', ['PUT', '-'],
+   head('PUT', ours, closing, 'Content-Length: 0\r\n\r\n')],
+]) {
+  await expect(what, `${taken}/p`, ['body: 2 of 2'], 0, undefined, 0,
+               asking);
+  if (sent.toString('latin1') !== request) {
+    fail(`${what}: the request was:\n${sent.toString('latin1')}`);
+  }
+}
+taker.close();
+
+// 5 MB sent, and echoed; and what a request is when it is asked again
+const told = (q, r) => {
+  const parts = [];
+  q.on('data', (b) => parts.push(b));
+  q.on('end', () => {
+    const b = Buffer.concat(parts);
+    if (q.url === '/echo') return r.end(b);
+    const go = { '/see-other': 303, '/found': 302, '/keep': 307 }[q.url];
+    if (go) return r.writeHead(go, { location: '/show' }).end();
+    if (q.url === '/away') {
+      return r.writeHead(307, {
+        location: `http://localhost:${r.socket.localPort}/show` }).end();
+    }
+    return r.end(`${q.method} ${q.headers['content-type'] ?? '-'} ` +
+                 `${q.headers['xi-api-key'] ?? '-'} ${b.length}`);
+  });
+};
+const teller = await listening(http.createServer(told));
+const tell = (path) => `http://127.0.0.1:${teller.address().port}${path}`;
+const bigFile = 'out/http-post.bin';
+writeFileSync(bigFile, big);
+await expect('5 MB sent, and echoed', tell('/echo'),
+             [`body: ${big.length} of ${big.length}`], 0, big, 0,
+             ['POST', bigFile, 'Content-Type: application/octet-stream']);
+const keyed = (method) => [method, json, 'Content-Type: application/json',
+                           'xi-api-key: test-key'];
+for (const [what, path, method, answer] of [
+  ['a 303 asks again by GET', '/see-other', 'POST', 'GET - test-key 0'],
+  ['a 302 of a POST asks again by GET', '/found', 'POST', 'GET - test-key 0'],
+  ['a 302 of a PUT asks again by PUT', '/found', 'PUT',
+   'PUT application/json test-key 17'],
+  ['a 307 asks again as it was', '/keep', 'POST',
+   'POST application/json test-key 17'],
+  ["a 307 to another site, with none of the app's fields", '/away', 'POST',
+   'POST - - 17'],
+]) {
+  await expect(what, tell(path), ['status: 200 OK'], 0, Buffer.from(answer),
+               0, keyed(method));
+}
+teller.close();
+rmSync(bigFile, { force: true });
+
+// a request that is wrong, which is not sent
+for (const [what, asking, why] of [
+  ['a method not in capitals', ['post', '-'],
+   "a request's method is a word in capitals, as POST is"],
+  ['a field that the download writes', ['POST', '-', 'Host: elsewhere'],
+   'Host, Content-Length, Transfer-Encoding, Connection and ' +
+   'Accept-Encoding are fields that the download writes itself'],
+  ['a name that is no name', ['POST', '-', 'Bad Name: x'],
+   "a field's name has what no name has: a space, a colon, a line's " +
+   'end, or one of "(),/;<=>?@[\\]{}'],
+  ["a value with a line's end", ['POST', '-', 'X-A: a\r\nX-B: b'],
+   "a field's value has a line's end in it"],
+  ['a GET with a body', ['GET', json], 'a GET or a HEAD has no body'],
+]) {
+  await expect(what, at('/length'), ['step: failed', `why: ${why}`], 1,
+               undefined, 0, asking);
+}
+rmSync(json, { force: true });
+
 // answers written to the byte
 const answers = [
   ['chunks with an extension and a trailer',
@@ -205,6 +322,8 @@ echo.close();
 rmSync(body, { force: true });
 console.log('a program downloads over HTTP/1.1: a body by its length, in ' +
             'chunks and to the end, 5 MB each way; a 1xx passed over, a ' +
-            '204, a 404; redirects, ten at most; and it says in words ' +
-            'what is wrong with an answer; by Node' +
-            (binary ? ' and with no engine' : ''));
+            '204, a 404; redirects, ten at most; a request of its own, ' +
+            'a method, fields and a body, 5 MB sent, asked again by a ' +
+            'redirect as HTTP has it, its fields to no other site; and ' +
+            'it says in words what is wrong with an answer or a request; ' +
+            'by Node' + (binary ? ' and with no engine' : ''));

@@ -15,7 +15,8 @@
 ;;; them, out/serve-tls/root.pem, is trusted here besides the system's
 ;;; store, once it is there.
 ;;;
-;;;   1 to 8        a download of those servers', each a check's
+;;;   1 to 9        a download of those servers', each a check's; 9 is
+;;;                 a POST, with a body and fields of its own
 ;;;   the field     any URL, fetched by Return in it or by the button
 ;;;   Return        the next check, where the field has not the keys
 ;;;   Backspace     the check before
@@ -37,11 +38,13 @@
   "https://localhost:8443/hello" "https://localhost:8443/chunks"
   "https://localhost:8443/redirect/3" "https://localhost:8444/"
   "https://localhost:8445/" "https://localhost:8443/big"
-  "http://localhost:8080/hello" "https://localhost:8446/hello")
+  "http://localhost:8080/hello" "https://localhost:8446/hello"
+  "https://localhost:8443/echo")
 (data preset-names (@ str)
   "1  Hello" "2  Chunks" "3  Redirects" "4  Other name" "5  Ran out"
-  "6  10 MB" "7  Plain" "8  TLS 1.2")
-(const presets 8)
+  "6  10 MB" "7  Plain" "8  TLS 1.2" "9  POST")
+(const presets 9)
+(const preset-post 8)
 
 (var url (@? (vec u8)) none)            ; the field's text
 (var fetching (@? download) none)
@@ -53,23 +56,33 @@
       (set! trusted (store-add! (x509-store) (str-bytes pem) (str-len pem)))
       (mem-free none (i32 pem) (str-room (str-len pem))))))
 
-;; Downloads what the field says.
-(func (fetch!)
+;; Downloads what the field says; or sends it a POST, with a body and
+;; fields of its own, which the server says back.
+(func (fetch! [posting i32])
   (root-trusted!)
   (when-some (d fetching)
     (download-free! d))
   (let ([t (sure url)]
         [s (str-make none (text-start t) (text-size t))])
-    (set! fetching (download-start none s))
+    (set! fetching (if posting
+                       (download-send none s (posted))
+                       (download-start none s)))
     (mem-free none (i32 s) (str-room (str-len s)))))
+
+(func (posted) -> (@ request)
+  (let ([r (request-new none "POST")])
+    (request-field! r "Content-Type" "application/json")
+    (request-field! r "x-ggg-key" "test-key")
+    (text-str! (request.body r) "{\"hello\": \"ggg\"}")
+    r))
 
 (func (preset! [k i32])
   (text-is! (sure url) (^ (+ preset-urls k)))
-  (fetch!))
+  (fetch! (= k preset-post)))
 
 ;;; ---------------------------------------------------------------- the checks
 
-(const checks 11)
+(const checks 12)
 
 (data check-do (@ str)
   "In a terminal, at the tree's root: node tools/serve-tls.mjs. Then press 1."
@@ -80,6 +93,7 @@
   "Press 6."
   "Press 7."
   "Press 8."
+  "Press 9."
   "End the servers (Control+C in their terminal), and press 1."
   "Only if you choose to reach the internet: type https://example.org/ in \
 the field, and press Return."
@@ -115,6 +129,10 @@ came compressed.)"
 chain."
   "TLS 1.2, TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, x25519; the chain, \
 the fields and the body of check 1."
+  "Status 200 OK, and the body, what the server was sent: 'POST, \
+Content-Type application/json, x-ggg-key test-key, 16 bytes', and under \
+it {\"hello\": \"ggg\"}. (In a browser: the same, the browser having \
+asked the server first whether a page of another site may send it so.)"
   "Failed, in red: nothing listens at 127.0.0.1 port 8443 (or ::1, as \
 localhost was looked up); TLS 1.3, no cipher chosen; no chain."
   "The chain of example.org up to a root of the system's store, its \
@@ -514,9 +532,9 @@ out/serve-tls/root.pem."))
     (when (bit-and (ui-text-field id-url m m (- iw bw m) ch (sure url)
                                   "A URL, http or https")
                    edit-entered)
-      (fetch!))
+      (fetch! 0))
     (when (ui-button id-fetch (- (+ m iw) bw) m bw ch "Fetch" ui-primary)
-      (fetch!))
+      (fetch! 0))
     (ui-flow-begin m (+ m ch m) iw m)
     (for (k 0 presets)
       (let ([name (^ (+ preset-names k))]
