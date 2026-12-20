@@ -63,8 +63,9 @@
                    (f32x3 0.0 1.0 0.0))
   (matrix-times! (+ matrices 2) matrices (+ matrices 1))
   (gpu-write-of seen matrix (+ matrices 2) 1)
-  ;; the far one, which is the second, and then the near one: each a
-  ;; draw of its own, which the corner function is told the number of
-  (draw-with-range slabs 1 1)
+  ;; the near one, which is the first, and then the far one, which only
+  ;; the depths keep behind: each a draw of its own, which the corner
+  ;; function is told the number of
   (draw-with-range slabs 0 1)
+  (draw-with-range slabs 1 1)
   (draw-with cut 1))

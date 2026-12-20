@@ -213,7 +213,7 @@ column is named, as the place where it should probably have ended.
 (hook (app-draw [w f32] [h f32]) (nop)) ; a library calls up
 (impl (app-draw [w f32] [h f32]) ...)   ; the app gives the body
 (expose "frame" shell-frame)            ; a name for the host
-(tag (mistake [message i32] [line i32]))
+(tag (mistake [message (@ str)] [line i32]))
 (macro (twice x) (* 2 x))
 ```
 
@@ -828,16 +828,17 @@ A shader is functions of schwa, named by a form. Nothing in a
 function's definition says GPU: it runs there when a shader's function
 calls it, and a function of numbers alone runs on both.
 
-The compiler writes a shader in WGSL, for WebGPU, and in SPIR-V, for
-Vulkan: whichever the module is built for (section 2). It reads a
-shader's code once, in `schwa/shade.schwa`, which knows what a shader
-may have and writes nothing; a language is a file beside it that
-writes what it is asked (`schwa/wgsl.schwa`, `schwa/spirv.schwa`). A
-compiler has the languages that its top file imports and says
-(`(wgsl-target!)`): `schwa/schwac.schwa` has both, and an app with a
-session in it has those that it is itself built for
-(`apps/console.schwa`). What differs between the two languages is in
-`SHADERS.md`, "In SPIR-V".
+The compiler writes a shader in WGSL, for WebGPU; in SPIR-V, for
+Vulkan; and in MSL, for Metal: whichever the module is built for
+(section 2). It reads a shader's code once, in `schwa/shade.schwa`,
+which knows what a shader may have and writes nothing; a language is a
+file beside it that writes what it is asked (`schwa/wgsl.schwa`,
+`schwa/spirv.schwa`, `schwa/msl.schwa`). A compiler has the languages
+that its top file imports and says (`(wgsl-target!)`):
+`schwa/schwac.schwa` has all three, and an app with a session in it
+has those that it is itself built for (`apps/console.schwa`). What
+differs between the languages is in `SHADERS.md`, "In SPIR-V" and "In
+MSL".
 
 ```scheme
 (shader-memory cells i32)                   ; a buffer of the GPU's

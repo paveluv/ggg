@@ -7,12 +7,13 @@ guide to every way there is of running one, and to those that are
 planned. It is kept as the hosts are: a host that is added, or a way
 that is tried and given up, changes this file in the same commit.
 
-One thing holds for all of them: **a shader is WGSL.** The compiler
-writes a module's shaders in WGSL and in nothing else, so that it
-stays small, and a host is one whose GPU takes WGSL: a browser's, or a
-library that is WebGPU outside a browser (Dawn, wgpu). A way that
-would want the compiler to write another shader language is at the
-end, under what is not done.
+One thing holds for all of them: **the compiler writes a module's
+shaders in the language that the host's GPU takes.** That is WGSL for
+a browser, or for a WebGPU library outside one (Dawn, wgpu); SPIR-V for
+the host on Vulkan; and MSL for the host on Metal. You name it when you
+compile, by a word after the output file: `wgsl`, `spirv` or `msl`,
+or several joined by `+`. `./build` writes WGSL; `./build spirv` and
+`./build msl` write the others.
 
 ## The folders
 
@@ -652,8 +653,8 @@ console and what its session draws among them. `host/c/`.*
 Almost all of `out/ggg` is Dawn, and most of Dawn is its compiler of
 WGSL with what checks that compiler's work: some 9 of the program's 18
 megabytes, where the host's own code is a tenth of one. `out/ggg-vulkan`
-is the same host on Vulkan itself, with none of Dawn in it: 159
-kilobytes. Two of its files are other, `gpu-vulkan.c` and
+is the same host on Vulkan itself, with none of Dawn in it: about
+200 kilobytes. Two of its files are other, `gpu-vulkan.c` and
 `own-vulkan.c`, in place of the two that speak to a WebGPU library;
 the window, the keys, the fonts, the sound, threads and the session
 are the same files.

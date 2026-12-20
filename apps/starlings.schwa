@@ -4008,8 +4008,8 @@
 (const look-least 10.0)                ; how far it looks, at the least
 (const look-most 600.0)                ; and at the most, m
 (const notch 0.0012)                    ; the wheel: an eighth of that
-;; The app begins under a low sun, in mist: N has the film's dusk for
-;; it, as the app began before, and the sun again.
+;; The app begins at dusk (sunny is 0); N has a low sun, in mist and
+;; clouds, and the dusk again.
 (var sunny i32 0)                       ; whether there is a sun
 (var sun-round f32 -0.2)                ; where it is: round from the
 (var sun-high f32 0.05)                 ; roost's way, and up, radians

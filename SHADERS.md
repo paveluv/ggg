@@ -252,7 +252,7 @@ Two names bound to one texture sample it two ways.
   `gpu-pass-draw-range`, `gpu-pass-draw-by-range`, `gpu-draw-range`,
   `gpu-draw-by-range`, and `draw-with-range`, `draw-with-by-range` of
   `gfx`; the `(instances ...)` are read from there and
-  `shader-instance` counts from it
+  `shader-instance-index` counts from it
 - an index buffer: `gpu-draw-by`, `gpu-pass-draw-by`, which draw
   corners by the numbers in a buffer's words
 - vertex buffers: `(vertices name stride parameter format place ...)`

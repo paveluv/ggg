@@ -448,7 +448,10 @@ case "${1:-all}" in
     compile schwa/repl.schwa ;;
   schwac-native)
     # WABT, if set, is where a release of wabt is unpacked; if not, the
-    # tool is the system's
+    # one unpacked in host/c/unpacked/wabt, as ./build program takes it,
+    # or the system's
+    [ -z "$WABT" ] && [ -e host/c/unpacked/wabt/bin/wasm2c ] &&
+      WABT=host/c/unpacked/wabt
     wasm2c="${WABT:+$WABT/bin/}wasm2c"
     command -v "$wasm2c" > /dev/null ||
       native_needs "wasm2c, and there is no $wasm2c"
