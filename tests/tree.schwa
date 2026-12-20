@@ -1,0 +1,157 @@
+;;; tests/tree.schwa — sessions below a session, and tests/tree.txt what
+;;; they must answer (tools/repl.mjs). A line that begins with a colon
+;;; makes a session below the one typed for (:child), says which one is
+;;; typed for (:use), or ends one (:end). Each session has a memory and
+;;; a table of its own; it has its own names and those of the sessions
+;;; above it, and no other's.
+
+;; the first session, and one below it, which has its names
+(func (twice [x i32]) -> i32 (* 2 x))
+(var count i32 0)
+(const step 10)
+(signature (un [n i32]) -> i32)
+:child
+(func (four [x i32]) -> i32 (twice (twice x)))
+(func (stepped [x i32]) -> i32 (+ x step))
+(four 3)
+(stepped 1)
+
+;; a variable of the session above is the child's own: it begins as
+;; the first value, and what one session sets the other doesn't see
+(set! count 5)
+count
+:use 0
+count
+(set! count 7)
+:use 1
+count
+
+;; the first session doesn't have the child's names
+:use 0
+(four 3)
+
+;; what is defined again above is what is called below from then on,
+;; and what was made of it there is made again
+(func (twice [x i32]) -> i32 (* 3 x))
+(const step 20)
+:use 1
+(four 3)
+(stepped 1)
+
+;; a name means one thing in all the sessions below the one that has
+;; it: a child can't define it again, and a session can't define, or
+;; import, a name that a session below it has
+(func (twice [x i32]) -> i32 x)
+(func (count [x i32]) -> i32 x)
+(func (row-of [n i32]) -> i32 n)
+:use 0
+(func (row-of [n i32]) -> i32 n)
+(import (ggg heap) (ggg vec))
+
+;; what no longer builds below is said, with which session, and the
+;; statement is refused: the sessions are as they were
+(func (twice [x i32] [y i32]) -> i32 x)
+(twice 4)
+:use 1
+(four 3)
+
+;; a sibling has the names above it, and none of the other's
+:use 0
+;; one that is refused, for a mistake inside a file, leaves nothing of
+;; what it loaded: it is refused again for the same, and no other session
+;; has the first library's names
+:child (tests fixtures beside) (tests fixtures mistaken)
+(beside-one)
+:child (tests fixtures mistaken)
+
+:child (tests fixtures caller)
+(four 3)
+(func (four [x i32]) -> i32 (+ x 4))
+(four 3)
+(call-twice 3)
+:use 1
+(call-twice 3)
+
+;; data and the places of functions are laid out for all the sessions
+;; at once: a string that one has first, and a library's function whose
+;; value one takes first, are the others' as they come to them
+:use 2
+(func (words) -> i32 (str-len "words of a session's"))
+(words)
+(func (via [f un] [n i32]) -> i32 (un f n))
+(via (function un call-twice) 5)
+:use 1
+(import (tests fixtures caller))
+(func (also) -> i32 (str-len "words of a session's"))
+(also)
+(un (function un call-twice) 6)
+
+;; a hook's body is one in all the sessions below the one that gives
+;; it: the first session's reaches those below, and a session below
+;; another gives its own hooks a body, and none of a library's yet
+(impl (on-call [n i32]) -> i32 (* n 10))
+(hook (on-step [n i32]) -> i32)
+(impl (on-step [n i32]) -> i32 (+ n 1))
+(on-step 1)
+:use 0
+(import (tests fixtures caller))
+(impl (on-call [n i32]) -> i32 (+ n 1))
+(call-twice 3)
+:use 2
+(call-twice 3)
+(via (function un call-twice) 5)
+
+;; a session below a session below: it has the names of both, and is
+;; built again with what changes in either
+:use 1
+:child
+(func (eight [x i32]) -> i32 (four (four x)))
+(eight 1)
+:use 0
+(func (twice [x i32]) -> i32 (+ x x))
+:use 3
+(eight 1)
+:use 1
+(func (four [x i32]) -> i32 (* x 5))
+:use 3
+(eight 1)
+
+;; what is written out where it is called is written again below
+:use 0
+(func inline (sq [x i32]) -> i32 (* x x))
+:use 1
+(func (sq4 [x i32]) -> i32 (sq (four x)))
+(sq4 1)
+:use 0
+(func inline (sq [x i32]) -> i32 (* x x x))
+:use 1
+(sq4 1)
+
+;; a statement that builds again in one session below and not in
+;; another is refused in both: the one that built is as it was too
+:use 0
+(const n 3)
+:use 1
+(const m (+ n n))
+m
+:use 2
+(func (n2) -> i32 (* n 1))
+(n2)
+:use 0
+(const n 1.5)
+:use 1
+m
+(func (m2) -> i32 (+ m 1))
+(m2)
+
+;; a session ends with those below it; statements are then for the one
+;; above, and the ended are none
+:end 1
+(twice 5)
+:use 3
+:use 2
+(four 3)
+:end 0
+:end 9
+:use 9
+:what

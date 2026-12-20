@@ -188,6 +188,16 @@ what they were:
 4`. They are left in three globals of a module that has tests,
 `check:a`, `check:b` and `check:type`, which `tools/test.mjs` reads.
 
+**A session at the terminal** (`node tools/repl.mjs`) builds what is
+typed a statement at a time; a function defined again is what all
+calls from then on. `:child (ggg text)` begins a session below the
+one typed for, with a memory of its own, which has the names above it
+and none of a sibling's; `:use 1` types for session 1, `:end 1` ends
+it. What a session defines again reaches those below it, and is
+refused if what they made of it no longer builds. A name means one
+thing in every session below the one that has it: none below defines
+it again (README.md, A session; `tests/tree.schwa`).
+
 A bracket that is wrong is said with its column and the bracket that
 it closes: `a ] at column 8 closes the ( at column 4`. Of a list that
 never ends, the first line after it that begins at or left of its
@@ -240,7 +250,9 @@ column is named, as the place where it should probably have ended.
   app was told of took to be on the screen, and to be given to it,
   since they were last asked (host/README.md, From a key to the
   screen); 0 where a host can't tell, or nothing was.
-- **Globals** are set only by their own library's code.
+- **Globals** are set only by their own library's code, and by a
+  session's below the session whose global it is: there it is the one
+  below's own (README.md, A session).
 
 ## 4. Expressions
 

@@ -47,7 +47,7 @@
    macro-out! macros-none! for-another checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
-   schwas?
+   schwas? lib-below? below-has below-said
    loads-kept loads-keep loads-back!
    layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised? promised-since!
@@ -910,7 +910,11 @@
                                         ; said, a form, and the library
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
-  [pieced i32])                         ; in a session, it has its piece
+  [pieced i32]                          ; in a session, it has its piece
+  [session i32]                         ; it is a session's own, and the
+                                        ; session is open
+  [above (@? lib)])                     ; a session's: the session's
+                                        ; above it, whose names it has
 
 (var c-lib (@? lib) none)               ; the library being loaded
 (var c-libs (@? (vec i32)) none)        ; all of them, a vector
@@ -931,6 +935,8 @@
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.pieced l) 0)
+    (set! (lib.session l) 0)
+    (set! (lib.above l) none)
     (vec-push-i32! (sure c-libs) (i32 l))
     l))
 
@@ -2040,12 +2046,35 @@
     (else (text-int! (sure joining) (i64 n))))
   (text->str c-who (sure joining)))
 
-;; Returns what a name means in a library's code, or 0.
+;; Returns what a name means in a library's code, or 0. A session's
+;; code has the names of the sessions above it too.
 (func (lib-ref [l (@? lib)] [atom i32]) -> (@? def)
-  (let ([d (if-some (l l)
-             (then (map-get (lib.scope l) atom 0))
-             (else 0))])
+  (let ([d 0]
+        [at l])
+    (while-some (in at)
+      (set! d (map-get (lib.scope in) atom 0))
+      (set! at (if d none (lib.above in))))
     ((@? def) (if d d (map-get (sure c-prelude) atom 0)))))
+
+;; Whether a library is an open session below another.
+(func (lib-below? [l (@ lib)] [above (@ lib)]) -> i32
+  (unless (lib.session l) (return 0))
+  (let ([at (lib.above l)])
+    (while-some (in at)
+      (when (= in above) (return 1))
+      (set! at (lib.above in))))
+  0)
+
+;; Returns the first open session below a session's library whose code
+;; names `atom` as something else than `d`, or none: a name has one
+;; meaning in the sessions below the one that has it.
+(func (below-has [l (@ lib)] [atom i32] [d (@? def)]) -> (@? lib)
+  (for (i 0 (vec-count (sure c-libs)))
+    (let ([b ((@ lib) (vec-i32 (sure c-libs) i))]
+          [there (map-get (lib.scope b) atom 0)])
+      (when (and there (!= there (i32 d)) (lib-below? b l))
+        (return b))))
+  none)
 
 ;; What a session has defined in the statement it is at, a vector of
 ;; these, the oldest first: a name; what it was before, or 0 if it is
@@ -2056,7 +2085,8 @@
 ;; a statement that is undone.
 (layout session-def
   [atom i32] [old (@? def)] [new (@? def)]
-  [was-built i32] [was-uses i32] [was-unit i32])
+  [was-built i32] [was-uses i32] [was-unit i32]
+  [lib (@? lib)])                       ; the session whose name it is
 
 (var c-session-defs (@? (vec session-def)) none)
 
@@ -2086,6 +2116,7 @@
 (func (session-note! [atom i32] [old (@? def)] [new (@? def)])
   (let ([e (vec-push! (sure c-session-defs))])
     (set! (session-def.atom e) atom)
+    (set! (session-def.lib e) c-lib)
     (set! (session-def.old e) old)
     (set! (session-def.new e) new)
     (set! (session-def.was-built e) (if-some (old old)
@@ -2179,6 +2210,13 @@
     (string-of (str name) " is imported from "
                (str (lib-label (def.lib old))) ", and can't be defined")))
 
+;; Says that a name can't be had by a session, since a session below it
+;; has it already.
+(func (below-said [name (@ str)] [below (@ lib)]) -> (@ str)
+  (string-of (str name) " is " (str (lib-label below))
+             "'s already, a session below this one:\na name means one "
+             "thing in every session below the one that has it"))
+
 ;; Whether a name is one of schwa's own: a word, or the prelude's.
 (func (schwas? [atom i32]) -> i32
   (or (own-word? atom) (map-has? (sure c-prelude) atom)))
@@ -2207,6 +2245,19 @@
         (fail-at c-path line (imported-said atom old))))
     (when (and old (= c-session-defs none))
       (fail-at c-path line (string-of (str name) " is defined twice")))
+    ;; a session's name has one meaning in all the sessions below it,
+    ;; whichever of them has it first
+    (when (and (= old none) (lib.session (sure c-lib)))
+      (when-some (above (lib-ref (lib.above (sure c-lib)) atom))
+        (unless (= (map-get (sure c-prelude) atom 0) (i32 above))
+          (fail-at c-path line
+                   (string-of (str name) " is "
+                              (str (lib-label (def.lib above)))
+                              "'s, a session above this one:\na name means"
+                              " one thing in every session below the one"
+                              " that has it"))))
+      (when-some (below (below-has (sure c-lib) atom d))
+        (fail-at c-path line (below-said name below))))
     (when c-session-defs
       ;; a unit that is built again leaves a name that is another's now
       (when (and c-rerun old (!= (def.unit (sure old)) c-rerun)) (return))

@@ -566,7 +566,8 @@ begins with a header, and the rest of the file is its definitions:
   have where the user wrote them. An inline function works the same
   way: its body is its own library's code, wherever it is written out.
 - Only a library's own code sets its globals. A file that imports one
-  can only read it.
+  can only read it. A session below another may set a global of the one
+  above: it sets its own copy, in its own memory (see "A session").
 
 A test may import `(internals library)`. That gives it everything the
 library exports or defines, and lets it set the globals that the library
@@ -1468,9 +1469,57 @@ statements) runs about six times as fast as under the Chez compiler.
 - A session is a module's top file being written. Its statements, put
   in a file, build as any module does, with every call direct.
 
+A session may have sessions below it, as a desktop has its apps: each
+with a memory and a table of its own, and its own state, which has the
+names of the sessions above it and names of its own, and none of a
+sibling's. `session-child` begins one below the session that
+statements are for, with libraries of its own besides, and statements
+are for it then; `session-use` says which session they are for, by its
+number, and `session-end` ends one, with those below it. At the
+terminal those are `:child (ggg text)`, `:use 1` and `:end 1`
+(`tests/tree.schwa`, with `tests/tree.txt`).
+
+- What a session defines again is what the sessions below it call
+  from then on, and what they made of it is built again in the same
+  statement, each in its own session. If one of them no longer builds,
+  the statement is refused, and says which session's it was: "then
+  four of (repl 1) no longer builds". Every session is then as it was.
+- A name means one thing in every session below the one that has it:
+  a session below can't define it again, and a session can't define,
+  or import, a name that a session below it has already. Siblings may
+  each have a name of their own that is the same.
+- State is each session's own. One below begins with the definitions
+  above it and their first values, and not with what the session above
+  has set them to since; a global of the session above is set below as
+  the one below's own.
+- A library is loaded once, for all the sessions, and every session's
+  memory has every library's piece, though only those that import it,
+  or are below one that does, can name it. A hook's body is one in
+  every session below the one that gives it; a session below another
+  gives a body to its own hooks, and no others yet.
+
+The compiler lays memory out and gives places in the table for all the
+sessions at once, and never gives an address or a place to another
+afterwards: what one session placed is room that the others don't use.
+So the data that a statement placed, and the places of a library's
+functions whose value it took, go to every session, in a piece before
+the statement's own, and a session's own pieces go to it and to those
+below it. A lone session's answer is as it was; once there is a
+session below, each piece comes after a line that says which sessions
+it is for, `to` and their numbers, and a new session is said with
+`session`, its number, the name its pieces go by, and the number of
+the session above it: a host gives the new one a memory, a table, and
+every piece that the one above was given, in order.
+
 Not there yet: threads, since every thread would have to be given
 every piece; a statement that runs while another does; keys, the wheel
-and pasting for what a session draws; and saving a session as a file.
+and pasting for what a session draws; and saving a session as a file. Of
+sessions below a session: a body of their own for a library's hook; a
+shader of each session's own, where all the sessions' shaders are
+written as one; a host besides the terminal's that has more than one
+session; and the compiler's memory of a session that ended, which is not
+given back.
+
 A library's function that doesn't build in the session is left out,
 and naming it says why: `thread-start` in a session begun without
 `(shared-memory pages)`, for one.

@@ -56,7 +56,10 @@
 #   that are defined again, mistakes that change nothing, libraries
 #   imported as it goes, a library's hook filled. So is
 #   tests/depends.schwa, with tests/depends.txt: what is built again
-#   when something changes, which is what was made of it and no more.
+#   when something changes, which is what was made of it and no more;
+#   and tests/tree.schwa, with tests/tree.txt: sessions below a session,
+#   each with a memory of its own, which have its names and what it
+#   defines again, and none of each other's.
 #   The session's compiler is the one in schwa, and the one that Chez
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
@@ -601,6 +604,14 @@ if ! cmp -s out/depends.txt tests/depends.txt; then
 fi
 echo "and builds again what was made of what changed, and no more, in \
 $(grep -c '^> ' tests/depends.txt) statements"
+node tools/repl.mjs < tests/tree.schwa > out/tree.txt 2>&1
+if ! cmp -s out/tree.txt tests/tree.txt; then
+  echo "FAIL sessions below a session answer otherwise than tests/tree.txt:"
+  diff out/tree.txt tests/tree.txt | head -6 | cut -c1-200
+  exit 1
+fi
+echo "and sessions below it, each with its own memory, have its names and \
+what it defines again, in $(grep -c '^> ' tests/tree.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
 # and imports that are refused, of which nothing is left
 node tools/sessions.mjs tests/imports.schwa "(ggg base)"

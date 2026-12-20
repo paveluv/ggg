@@ -231,6 +231,16 @@
          (implementing! 1)
          (lib-define! atom f line)
          (implementing! 0))]
+      ;; a hook's body is one in all the sessions below the one that
+      ;; gives it, as yet: a session below another gives its own hooks
+      ;; theirs, and no others
+      [(and c-lib (lib.above (sure c-lib)))
+       (fail-at c-path line
+                (string-of (str (form-name (sure c-forms) name))
+                           " is a hook of "
+                           (str (lib-label (fn.lib (sure-is fn old))))
+                           ":\na session below another gives a body to "
+                           "its own hooks, and no others yet"))]
       [(= (fn.hook (sure-is fn old)) 0)
        (fail-at c-path line
                 (string-of "the hook " (str (form-name (sure c-forms) name))
@@ -2224,7 +2234,13 @@
                            " comes from both "
                            (str (lib-label (def.lib (sure old)))) " and "
                            (str (lib-label (def.lib (sure d))))))]
-      [else (map-put! (lib.scope (sure l)) atom (i32 d))])))
+      [else
+       ;; and a name that a session below one has is none for the one
+       (when (lib.session (sure l))
+         (when-some (below (below-has (sure l) atom d))
+           (fail-at c-path line
+                    (below-said (atom-str (sure c-atoms) atom) below))))
+       (map-put! (lib.scope (sure l)) atom (i32 d))])))
 
 ;; The name that an import gives a library's name: with the import's
 ;; prefix before it, where it has one.
@@ -2765,22 +2781,35 @@
 ;; begins with, a list of names; among them may be what a module's top
 ;; file says of the whole module, (interruptible) and (shared-memory
 ;; pages), which are then so of the session and of all its pieces.
-(func (session-lib [imports (@? form)]) -> (@ lib)
-  (let
-    ([l (lib-new (i32 (form-cons (sure c-forms) (form-symbol-named
-                                                 (sure c-forms) "repl") none 0))
-                 "the session" 1)])
+;; `name` is its name, a list, as (repl); `above` the session whose
+;; names it has besides, or none.
+(func (session-lib [name (@? form)] [above (@? lib)] [imports (@? form)])
+  -> (@ lib)
+  (let ([l (lib-new (i32 name) "the session" 1)])
+    (set! (lib.session l) 1)
+    (set! (lib.above l) above)
     (in-lib! l)
     (in-fn! none)
     (at-line! 0)
-    (while imports
-      (let ([form (form-car imports)])
-        (cond
-          [(headed? form w-interruptible) (define-interruptible! form 0)]
-          [(headed? form w-shared-memory) (define-shared-memory! form 0)]
-          [else (import! l form 0)]))
-      ;; a library that was loaded for it left its own file here
-      (in-lib! l)
-      (set! imports (form-cdr imports)))
+    (try
+      (while imports
+        (let ([form (form-car imports)])
+          (cond
+            [(and (or (headed? form w-interruptible)
+                      (headed? form w-shared-memory))
+                  above)
+             (fail (string-of "a session below another is as the first is: "
+                              (str (short-form form))
+                              " is said of the first"))]
+            [(headed? form w-interruptible) (define-interruptible! form 0)]
+            [(headed? form w-shared-memory) (define-shared-memory! form 0)]
+            [else (import! l form 0)]))
+        ;; a library that was loaded for it left its own file here
+        (in-lib! l)
+        (set! imports (form-cdr imports)))
+      ;; one that didn't begin is none
+      (catch (mistake message path line)
+        (set! (lib.session l) 0)
+        (throw mistake message path line)))
     (set! (lib.ready l) 1)
     l))

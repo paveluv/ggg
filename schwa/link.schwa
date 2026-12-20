@@ -18,7 +18,8 @@
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa shade) (schwa fits))
-  (export link piece late? runs? sort-by-seq! calls?))
+  (export link piece late? runs? sort-by-seq! calls? piece-apart!
+          piece-owed?))
 
 ;;; ---------------------------------------------------------------- linking
 
@@ -1464,6 +1465,31 @@
 (var segments-sent i32 0)               ; how many of the pieces of data
                                         ; that were placed have gone out
 
+;; Where the piece being made goes, of a tree of sessions, each with a
+;; memory and a table of its own (session.schwa): 0, to all of them, or
+;; to the one session there is; 1, to all, as what all must have before
+;; a piece that goes to some: the data placed since the last piece, and
+;; the places of a library's functions whose value was taken since; or
+;; 2, to some, and then it carries no data, and puts in the table only
+;; what is late. Memory and places are laid out for all the sessions at
+;; once, and never again for another, so what one session placed is
+;; nothing to the others but room that they don't use.
+(var piece-apart i32 0)
+
+(func (piece-apart! [where i32])
+  (set! piece-apart where))
+
+;; Whether the sessions all have something to be given before a piece
+;; that goes to some of them: data, or a library's function in its
+;; place.
+(func (piece-owed?) -> i32
+  (when (< segments-sent (vec-count (sure c-segments))) (return 1))
+  (for (i 0 (vec-count (sure c-table-fns)))
+    (let ([f ((@ fn) (vec-i32 (sure c-table-fns) i))])
+      (when (and (not (fn.placed f)) (def.home f) (not (late? f)))
+        (return 1))))
+  0)
+
 ;; Whether a function is called through its place in the table: the
 ;; session's own, and the hooks.
 (func (late? [f (@ fn)]) -> i32
@@ -1716,7 +1742,12 @@
     (for (i 0 (vec-count (sure c-table-fns)))
       (let ([f ((@ fn) (vec-i32 (sure c-table-fns) i))])
         (when (and (not (fn.placed f))
-                   (or (among? own count (i32 f)) (def.home f)))
+                   (or (among? own count (i32 f))
+                       (and (def.home f)
+                            (case piece-apart
+                              [(1) (not (late? f))]
+                              [(2) (late? f)]
+                              [else 1]))))
           (vec-push-i32! to-place (i32 f))
           (unless (or (among? own count (i32 f)) (seen? others f))
             (vec-push-i32! others (i32 f))))))
@@ -1925,7 +1956,9 @@
         (set! (wasm-data.offset d) none)
         (set! (wasm-data.size d) (asidedef.size a))
         (set! (wasm-data.bytes d) ((@ u8) (asidedef.bytes a)))))
-    (join-segments! segments-sent)
+    (join-segments! (if (= piece-apart 2)
+                        (vec-count (sure c-segments))
+                        segments-sent))
     (for (i 0 (vec-count (sure joined)))
       (let ([s (vec-at (sure joined) i)]
             [d (vec-push! (wasm-module.datas m))]
@@ -1974,5 +2007,6 @@
       (set! (def.home ((@ def) (i32.load ((@ i32) (+ own (shl i 2)))))) label))
     (for (i 0 (vec-count to-place))
       (set! (fn.placed ((@ fn) (vec-i32 to-place i))) 1))
-    (set! segments-sent (vec-count (sure c-segments)))
+    (unless (= piece-apart 2)
+      (set! segments-sent (vec-count (sure c-segments))))
     m))

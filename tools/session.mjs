@@ -63,7 +63,10 @@ export function schwaSession(libraries, path = 'out/repl.wasm') {
     const bytes = new TextEncoder().encode(text);
     const room = repl.room(bytes.length);     // which may grow its memory
     new Uint8Array(repl.memory.buffer, room, bytes.length).set(bytes);
-    const at = repl[what]();
+    return lines(repl[what]());
+  }
+  // The lines of an answer, a string at an address.
+  function lines(at) {
     const length = new Uint32Array(repl.memory.buffer, at, 1)[0];
     return new TextDecoder()
       .decode(new Uint8Array(repl.memory.buffer, at + 4, length))
@@ -72,6 +75,13 @@ export function schwaSession(libraries, path = 'out/repl.wasm') {
   return {
     begun: Promise.resolve(ask('begin', libraries.join(' '))),
     statement: async (text) => ask('statement', text),
+    // a session below the one that statements are for, with the
+    // libraries of a text; statements are for it then
+    child: async (text) => ask('child', text),
+    // statements are for session n
+    use: async (n) => lines(repl.use(n)),
+    // session n ends, and those below it
+    endSession: async (n) => lines(repl.end(n)),
     end() {},
   };
 }
@@ -93,8 +103,13 @@ export function chezSession(libraries) {
     waiting.shift()?.(whole);
   });
   const answer = () => new Promise((resolve) => waiting.push(resolve));
+  const alone = async () =>
+    ['error\tthe compiler that Chez runs has one session'];
   return {
     begun: answer(),
+    child: alone,
+    use: alone,
+    endSession: alone,
     statement(text) {
       const reply = answer();
       compiler.stdin.write(`${Buffer.byteLength(text)}\n${text}`);

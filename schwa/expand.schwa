@@ -4646,10 +4646,14 @@ sets, and it is set"))
         [else (oops (string-of (str (name-of head)) " is not a place"))]))))
 
 ;; Whether code of a library may set a global: its own library's code
-;; may, and code that was given the library's internals.
+;; may, and code that was given the library's internals; and a
+;; session's below the session whose it is, which has a global of its
+;; own by the name, as it has a memory of its own.
 (func (may-set? [g (@ gvar)] [whose (@? lib)]) -> i32
   (when (= whose none) (return 0))
   (when (= whose (gvar.lib g)) (return 1))
+  (when (and (gvar.lib g) (lib-below? (sure whose) (sure (gvar.lib g))))
+    (return 1))
   (let ([seen (lib.internals (sure whose))])
     (for (i 0 (vec-count seen))
       (when (= (vec-i32 seen i) (i32 (gvar.lib g))) (return 1))))
