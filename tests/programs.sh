@@ -22,9 +22,10 @@
 #   what is wrong, in words, a downgrade on the way among it; by Node
 #   and with no engine;
 # - tests/read-forms.schwa reads every file of schwa in the tree with the
-#   compiler's own reader, and what it reads must be what Chez's reader
-#   reads of the same file (tests/forms.ss), to the bit; and of a file
-#   with a mistake in it, it must say the mistake and return 1;
+#   compiler's own reader, and what it reads must be what the reader of
+#   the compiler that Chez runs reads of the same file (tests/forms.ss),
+#   to the bit; and of a file with a mistake in it, each must say the
+#   mistake in the same words and return 1;
 # - tests/recode.schwa reads every module that is in out/ by then into
 #   a tree with the compiler's own decoder, and writes the tree with its
 #   encoder: what it writes must be the bytes it read, which the
@@ -38,7 +39,8 @@
 #   The session's compiler is the one in schwa, and the one that Chez
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
-#   piece to the byte (tools/sessions.mjs);
+#   piece to the byte (tools/sessions.mjs), and a mistake in what is
+#   read in the same words;
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -195,16 +197,25 @@ if ! cmp -s out/forms-schwa.txt out/forms-chez.txt; then
 fi
 echo "and on $(wc -l < out/floats.schwa) floats, each read to the nearest"
 
-# a mistake in what is read: the text, and what must be said of it
+# a mistake in what is read: the text, and what must be said of it, by
+# the compiler's own reader and by the one of the compiler that Chez runs
 misread() {
   printf "$1" > out/mistake.txt
-  status=0
-  said="$(node tools/run.mjs out/read-forms.wasm out/mistake.txt \
-    out/forms-schwa.txt)" || status=$?
-  if [ "$status" != 1 ] || [ "$said" != "out/mistake.txt:$2" ]; then
-    echo "FAIL a mistake: status $status, and it said: $said"
-    exit 1
-  fi
+  for reader in schwa chez; do
+    status=0
+    if [ $reader = schwa ]; then
+      said="$(node tools/run.mjs out/read-forms.wasm out/mistake.txt \
+        out/forms-schwa.txt)" || status=$?
+    else
+      said="$(scheme --script tests/forms.ss out/mistake.txt \
+        out/forms-chez.txt)" || status=$?
+    fi
+    if [ "$status" != 1 ] || [ "$said" != "out/mistake.txt:$2" ]; then
+      echo "FAIL a mistake, read by $reader's reader: status $status, \
+and it said: $said"
+      exit 1
+    fi
+  done
 }
 misread '(a\n  (b c\n' \
   '2: a list that begins here, at column 3, never ends'
@@ -216,8 +227,26 @@ misread '(f (g x]))\n' '1: a ] at column 8 closes the ( at column 4'
 misread '(f\n  (g x)\n  (h y]))\n' \
   '3: a ] at column 7 closes the ( at column 3'
 misread '(f (g x)))\n' '1: a ) at column 10 closes what was never opened'
-echo "a mistake in what is read is said, with its file, line and column, \
-and the bracket that it closes"
+misread '(f "one\ntwo)\n' '1: a string that begins here never ends'
+misread '(f\n  "a\\q")\n' '2: a \ in a string escapes nothing it knows'
+misread '(f #;(g))\n' '1: a # begins nothing that is read'
+misread '(f #\\x41)\n' '1: #\ is followed by no character it knows'
+misread '(f 18446744073709551616)\n' '1: a number has too many digits'
+misread "(f '" '1: the text ends where a form should be'
+echo "a mistake in what is read is said by both readers alike, with its \
+file, line and column, and the bracket that it closes"
+
+# what Chez's own reader reads otherwise, as Scheme: a dot, which makes
+# a pair there and is a name in schwa, and a quote, a bar, a rational
+printf '(a . b)\n(`c ,d |e {f} 1/2 +nan.0)\n' > out/odd.schwa
+node tools/run.mjs out/read-forms.wasm out/odd.schwa out/forms-schwa.txt
+scheme --script tests/forms.ss out/odd.schwa out/forms-chez.txt
+if ! cmp -s out/forms-schwa.txt out/forms-chez.txt; then
+  echo "FAIL the readers differ on what Scheme reads otherwise:"
+  diff out/forms-schwa.txt out/forms-chez.txt | head -4 | cut -c1-200
+  exit 1
+fi
+echo "and they read a dot as a name, which is no pair, as schwa has it"
 
 scheme --script meta/build.ss tests/recode.schwa
 files=0
@@ -264,6 +293,12 @@ fi
 echo "and builds again what was made of what changed, and no more, in \
 $(grep -c '^> ' tests/depends.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
+# and a mistake in what is read, which no file of the tree can have:
+# said with no place, and nothing of the text is built; and a name that
+# Scheme would write otherwise, written as it was read
+printf '(func (one) -> i32 1)\n(one #(1))\n#| a |#\n(one) (one 1/2)\n' \
+  > out/misread.schwa
+node tools/sessions.mjs out/misread.schwa "(ggg base)"
 
 # mistakes, a program each (tests/mistakes.schwa): what both compilers
 # say of each, in the same words and with the line that it is on

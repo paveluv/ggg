@@ -4,11 +4,12 @@
 ;;; as #f and its bits in hex, and then = and the float as Scheme writes
 ;;; it, which schwa's own writer of floats must write the same; a
 ;;; character and a truth as the numbers they are, and a whole number as
-;;; the i64 it is.
+;;; the i64 it is. A mistake in what is read is said as the compiler in
+;;; schwa says it, and the status is 1, as tests/read-forms.schwa's.
 ;;;
 ;;;   scheme --script tests/forms.ss file.schwa out/file.forms
 
-(load "meta/library.ss")                ; for read-forms and form-line
+(load "meta/reader.ss")
 
 (define (dump-string s out)
   (write-char #\" out)
@@ -56,15 +57,22 @@
 
 (let ([args (command-line-arguments)])
   (when (file-exists? (cadr args)) (delete-file (cadr args)))
-  (call-with-port
-      (open-file-output-port (cadr args) (file-options)
-                             (buffer-mode block)
-                             (make-transcoder (utf-8-codec)))
-    (lambda (out)
-      (for-each
-       (lambda (x)
-         (display (form-line x) out)
-         (display ": " out)
-         (dump (form-datum x) out)
-         (newline out))
-       (read-forms (car args))))))
+  (let ([forms (guard (c [(and (who-condition? c)
+                               (eq? (condition-who c) 'schwa))
+                          (display (apply format (condition-message c)
+                                          (condition-irritants c)))
+                          (newline)
+                          (exit 1)])
+                 (read-forms (car args)))])
+    (call-with-port
+        (open-file-output-port (cadr args) (file-options)
+                               (buffer-mode block)
+                               (make-transcoder (utf-8-codec)))
+      (lambda (out)
+        (for-each
+         (lambda (x)
+           (display (form-line x) out)
+           (display ": " out)
+           (dump (form-datum x) out)
+           (newline out))
+         forms)))))

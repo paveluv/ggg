@@ -53,33 +53,6 @@
                (cons (string->symbol (substring stem from i)) parts))]
         [else (loop (+ i 1) from parts)]))))
 
-;;; ---------------------------------------------------------------- reading
-;;; A file's forms are read with where they are, so that an error can say
-;;; which line it is about.
-
-(define (read-forms path)
-  (let* ([bytes (open-file-input-port path)]
-         [file (make-source-file-descriptor path bytes #t)]
-         [text (transcoded-port bytes (make-transcoder (utf-8-codec)))])
-    (let loop ([at 0] [forms '()])
-      (let-values ([(x at) (get-datum/annotations text file at)])
-        (if (eof-object? x)
-            (begin (close-port text) (reverse forms))
-            (loop at (cons x forms)))))))
-
-(define (form-datum x)
-  (if (annotation? x) (annotation-stripped x) x))
-
-;; Returns the line a form read by read-forms starts on, or #f.
-(define (form-line x)
-  (and (annotation? x)
-       (call-with-values
-           (lambda ()
-             (locate-source-object-source (annotation-source x) #t #t))
-         (case-lambda
-           [() #f]
-           [(path line char) line]))))
-
 ;;; ---------------------------------------------------------------- importing
 
 ;; Splits an import: the library's name, how much of it is wanted (all,
@@ -124,11 +97,11 @@
   (let loop ([imports (hashtable-ref *imports* *lib* '())])
     (if (null? imports)
         (format "~s is imported from ~a, and can't be defined"
-                name (lib-label (def-lib old)))
+                (as-read name) (lib-label (def-lib old)))
         (let* ([spec (caar imports)]
                [from (lib-label (cdar imports))]
                [said (format "~s is imported from ~a, and can't be defined: "
-                             name from)])
+                             (as-read name) from)])
           (if (eq? (hashtable-ref (lib-exports (cdar imports)) name #f) old)
               (case (car spec)
                 [(only) (format "~a(only ~a ...) names it" said from)]
@@ -136,7 +109,7 @@
                 [(internals) (loop (cdr imports))]
                 [else (format "~aimport (except ~a ~s), or (only ~a name \
                                ...)"
-                              said from name from)])
+                              said from (as-read name) from)])
               (loop (cdr imports)))))))
 
 ;; Gives a library's code a name that an import brings.

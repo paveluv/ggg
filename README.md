@@ -1580,11 +1580,15 @@ the first time, and it can build itself.
 
 Each piece is held to the Chez one it replaces (`tests/programs.sh`).
 The reader reads every file of schwa in the tree, its own among them,
-into what Chez's reader makes of the same file; it reads four thousand
-floats, the ones that rounding goes wrong on among them, to the bit of
-each. The decoder reads every module that the tests build, the one
-with every instruction among them, and the encoder writes each back as
-the bytes it was: so the encoder writes what Chez's assembler writes.
+into what the Chez compiler's reader makes of the same file; it reads
+four thousand floats, the ones that rounding goes wrong on among them,
+to the bit of each. The Chez compiler's reader (`meta/reader.ss`) is
+the same reader written in Scheme, not Chez's own reader: that one
+reads Scheme, where a dot makes a pair and `#;` is a comment. So a
+mistake in what is read is said by both in the same words. The
+decoder reads every module that the tests build, the one with every
+instruction among them, and the encoder writes each back as the bytes
+it was: so the encoder writes what Chez's assembler writes.
 A module made as a tree in a test, by hand, is written, and the engine
 runs it. The table of instructions is held to Chez's (`tests/meta.ss`).
 And the two compilers build every file of `tests/compile/`, which must

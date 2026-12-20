@@ -68,6 +68,8 @@
 (library LIB
   (strict)
   (layer 1))
+;;; a dot, which is a name as any other is, and makes no pair
+(module NAME . 3)
 ;;; the clauses in their order: the first mistake is said
 (module NAME
   (import LIB))

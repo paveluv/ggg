@@ -31,6 +31,8 @@ lib.schwa:1: a library says its layer, (layer n): what has none is a module's
 top file, (module LIB ...)
 > a clause that is no part of a header
 lib.schwa:1: (strict) is no part of a library's header
+> a dot, which is a name as any other is, and makes no pair
+top.schwa:1: . is no part of a module's header
 > the clauses in their order: the first mistake is said
 lib.schwa:1: a layer is a whole number from 0 up, said once
 > and so the other way round
