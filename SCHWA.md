@@ -1756,24 +1756,25 @@ bits on every engine. Neither costs an app a byte until it calls them.
 ```scheme
 (text-fixed! t 9.96 1)                  ; "10.0": decimals, 0 to 17
 (text-figures! t 0.00125 2)             ; "0.0013": digits that count
-(text-fixed-even! t 0.125 2)            ; "0.12": a half to the even one
-(text-figures-even! t 2.5 1)            ; "2"
+(text-fixed! t 0.125 2)                 ; "0.12": a half to the even one
 (text-shortest! t 0.1)                  ; "0.1": the fewest that read back
 (text-clock! t 187.4 1)                 ; "3:07.4"; from an hour 1:02:05
 (string-of (str (fixed-string db 1)) " dB")   ; strings of the frame
-(shortest-string x)                     ; also fixed-even-string ...
+(shortest-string x)                     ; also figures-, clock-string
 (let ([(x end) (read-number at limit)]) ...)  ; end = at: no number
 ```
 
-- **Written as rounded exactly**, from the double's own value: a half
-  goes away from 0, 0.125 to "0.13", and 1.005, a little less, to
-  "1.00"; with `-even`, a half goes to the even digit, 0.125 to "0.12"
-  and 2.5 to "2", and only what is exactly a half is rounded
-  otherwise. What rounds to 0 has no sign; `nan`, `inf`, `-inf`. From
-  10^19 up, and with figures below a millionth, with an exponent:
-  `1.5e21`, `2.5e-9`. JavaScript's `toFixed` and `toPrecision` round
-  the same, and `tests/numbers.mjs` holds the writers to them, and
-  the `-even` ones to the number worked out exactly.
+- **Written as rounded exactly**, from the double's own value, a half
+  to the even digit, as C's `printf`, Python and `read-number` do:
+  0.125 to "0.12", 0.375 to "0.38", 2.5 to "2", and a clock's 62.5 s
+  to "1:02". Only what is exactly a half is a half: 1.005, a little
+  less, is "1.00", and 2.675 "2.67". JavaScript's `toFixed` and
+  `toPrecision` differ only there: they round a half away from 0.
+  What rounds to 0 has no sign; `nan`, `inf`, `-inf`. From 10^19 up,
+  and with figures below a millionth, with an exponent: `1.5e21`,
+  `2.5e-9`. `tests/numbers.mjs` holds the writers to the number
+  worked out exactly, and that working out, a half away, to
+  `toFixed` and `toPrecision`.
 - **Shortest**: the fewest digits that `read-number` (or `Number`)
   reads back as the same f64, and of those the nearest, a half to the
   even one: as JavaScript's `String` writes a number, plain from 1e-7
