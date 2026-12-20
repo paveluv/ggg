@@ -1751,20 +1751,30 @@ character is a code of Unicode's, an i32.
 - **What a font has**: ASCII's printing characters, Latin-1
   Supplement, Latin Extended-A, General Punctuation up to U+203A
   (spaces, dashes, quotes, the ellipsis, per mille, primes, ‹ ›) and
-  €. Any other character, and bytes that are no UTF-8 (each run that
-  begins a character and goes no further, as a browser reads them), is
-  drawn as one stand-in, the font's U+FFFD, and as wide. The list is
-  `glyph-index` in gfx.schwa: a run more is a line there and 28 bytes
-  a font for each character.
+  €. Bytes that are no UTF-8 (each run that begins a character and
+  goes no further, as a browser reads them) are drawn as one stand-in,
+  the font's U+FFFD, and as wide. The list is `glyph-index` in
+  gfx.schwa: a run more is a line there and 28 bytes a font for each
+  character.
+- **Any other character is the stand-in, unless the module imports
+  `ggg/unicode`**: then it is drawn as itself, in the font or in
+  another that has it, a glyph for each character, left to right (no
+  joining, reordering or marks on letters). Nothing else is asked of
+  the app. Its slots are 40 bytes for each character of each font, as
+  characters are first met; a module that doesn't import it has none
+  of its code, as gfx's hook `glyph-past` has the stand-in for its
+  body until a library above gives it another. `(unicode-glyphs)` says
+  how many slots there are.
 - **A glyph is drawn as it is first asked for**, drawn or measured: the
   host draws it into the atlas then, so the atlas holds what is shown.
-  A font made otherwise, a new scale, or an atlas with no room, has
-  every glyph drawn again, as asked, from the next frame on.
+  A font made otherwise, a new scale, or an atlas seven eighths full,
+  has every glyph drawn again, as asked, from the next frame on.
 - **What it costs**, in V8: printing ASCII whose glyphs are drawn is
   read by a loop with no call (section 11, "No call in a hot loop"),
   0.5 ns a character to measure and 1.5 to draw; a character past it
   is a call to `char-at` and one to `glyph-of`, some 3 ns more. German
-  text is measured at 1.2 ns a character.
+  text is measured at 1.2 ns a character, and Chinese, with
+  `ggg/unicode`, at 8.4: its slot is found by a hash.
 - **Measure with the accessors**, never the font's record, whose
   layout is gfx's own. `char-box` is in logical pixels and on whole
   device pixels; a character with no ink, a space, has a box of no

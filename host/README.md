@@ -1037,8 +1037,10 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   into an atlas of a byte of cover for each pixel, 2048 across, in
   rows, with a pixel to spare around each; the module decides which
   characters there are, and what any other is drawn as. A character
-  that the font has not is drawn as some glyph that shows: a browser
-  takes another font's, the host in C its face's U+FFFD. Emptied
+  that the font has not is drawn in a font that has it, as a browser
+  does: the host in C asks fontconfig for the fonts it would choose for
+  the family, in order, and takes the first that has it. One that no
+  font has is some glyph that shows: the face's U+FFFD in C. Emptied
   (`font` `reset`), the atlas sends nothing again: the rows drawn on
   after are sent, and the glyphs asked for after are all in them.
   `js/ggg-font.js` and `c/font.c` do so. How long a frame took to

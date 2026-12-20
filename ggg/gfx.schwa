@@ -25,6 +25,8 @@
    font font-bytes font-init! text-width chars-width draw-text
    draw-text-centered draw-chars font-height font-ascent font-descent
    char-advance char-box
+   ;; for a library above that draws characters past the repertoire
+   glyph-bytes glyph-past glyph-draw! font-era
    ;; frames, for the shell; and the screen's scale, for an app that
    ;; has a thing for each device pixel, as a grid that a shader fills
    gfx-scale gfx-scale! gfx-begin gfx-present dev-x dev-y
@@ -399,8 +401,10 @@
 ;;; the screen's scale, the first time it is drawn or measured, and
 ;;; writes the metrics of here. Text is then a record for each glyph,
 ;;; which the shader covers from the atlas. A character that is not in
-;;; the repertoire, and bytes that are no UTF-8, are drawn as the
-;;; stand-in: the font's U+FFFD, the replacement character.
+;;; the repertoire is drawn as the stand-in, the font's U+FFFD, the
+;;; replacement character, unless a library gives it a glyph of its own
+;;; (glyph-past, below; ggg/unicode does); bytes that are no UTF-8 are
+;;; always the stand-in.
 
 ;; The repertoire, as runs of characters, and where each run's glyphs
 ;; are in a font's table: ASCII's printing characters; Latin-1
@@ -432,6 +436,7 @@
 ;; no number.
 (layout glyph
   [u f32] [v f32] [w f32] [h f32] [left f32] [top f32] [advance f32])
+(const glyph-bytes (size-of glyph))
 
 ;; What the host writes of a font's lines (gpu.schwa, font-load).
 (layout font-line [ascent f32] [descent f32])
@@ -440,6 +445,7 @@
 ;; keeps one in a static buffer, (buffer big font 1).
 (layout font
   [family (@ str)] [px f32] [weight i32]
+  [era i32]                             ; how often it was made ready
   [line font-line]
   [glyphs glyph glyph-count])
 
@@ -454,8 +460,16 @@
 ;; Whether the atlas is to be emptied as the next frame begins, and
 ;; every font's glyphs drawn again as they are asked for: since a font
 ;; was made again otherwise than it was, whose old glyphs are still in
-;; the atlas, or since the atlas had no room for a glyph.
+;; the atlas, or since the atlas is near full.
 (var fonts-stale i32 0)
+
+;; The atlas, a byte for each pixel, as many rows as it is across; and
+;; the row past which it is near full. Emptied as the next frame begins,
+;; it holds the glyphs that frame shows: those that were shown before
+;; and are no more are gone. A frame finds room for an eighth of the
+;; atlas, all but always, before the next empties it.
+(const atlas-across 2048)
+(const atlas-near-full (- atlas-across (shr-u atlas-across 3)))
 
 (func (font-known? [f (@ font)]) -> i32
   (for (i 0 font-count)
@@ -463,11 +477,18 @@
   0)
 
 ;; Asks the host for font f's lines, at the screen's scale, and forgets
-;; its glyphs: each is drawn again as it is next asked for.
+;; its glyphs: each is drawn again as it is next asked for. A library's
+;; glyphs of the font are of the era it was made ready in: those of
+;; another are to be drawn again.
 (func (font-ready! [f (@ font)])
   (font-load (font.family f) (dev (font.px f)) (font.weight f)
              (i32 (font.line f)))
-  (memory.fill (font.glyphs f) #xff (* glyph-count (size-of glyph))))
+  (memory.fill (font.glyphs f) #xff (* glyph-count (size-of glyph)))
+  (inc! (font.era f)))
+
+;; Returns the era of font f: how often it was made ready (font-ready!).
+(func inline (font-era [f (@ font)]) -> i32
+  (font.era f))
 
 ;; Empties the atlas, and makes every font ready again.
 (func (fonts-ready!)
@@ -498,19 +519,40 @@
   (font-ready! f))
 
 ;; Returns the glyph of character c in font f, which the host draws the
-;; first time it is asked for. Where the atlas has no room for it, it
-;; is measured and not drawn, and the next frame begins with the atlas
-;; empty; a host with no fonts writes nothing, and it is nothing.
+;; first time it is asked for.
 (func (glyph-of [f (@ font)] [c i32]) -> (@ glyph)
-  (let ([k (glyph-index c)]
-        [g (+ (font.glyphs f) k)])
-    (unless (>= (glyph.advance g) 0.0)
-      (when (font-glyph (font.family f) (dev (font.px f)) (font.weight f)
-                        (if (= k glyph-stand-in) #xfffd c) (i32 g))
-        (set! fonts-stale 1))
+  (let ([k (glyph-index c)])
+    ;; past the repertoire, short of what Unicode has, and not U+FFFD
+    (when (and (= k glyph-stand-in) (<u (- c #xa0) (- #x110000 #xa0))
+               (!= c #xfffd))
+      (return ((@ glyph) (glyph-past f c))))
+    (let ([g (+ (font.glyphs f) k)])
       (unless (>= (glyph.advance g) 0.0)
-        (memory.fill g 0 (size-of glyph))))
-    g))
+        (glyph-draw! f (if (= k glyph-stand-in) #xfffd c) (i32 g)))
+      g)))
+
+;; Returns where the glyph of character c in font f is, a character past
+;; the repertoire: the stand-in, unless a library above gives this hook
+;; a body, as ggg/unicode does. Such a glyph is glyph-bytes that the
+;; library keeps, and has drawn by glyph-draw! as it is first asked for
+;; and again in each era of the font (font-era).
+(hook (glyph-past [f (@ font)] [c i32]) -> i32
+  (i32 (glyph-of f #xfffd)))
+
+;; Has the host draw character c of font f, and writes its glyph at `at`.
+;; Where the atlas has no room for it, it is measured and not drawn, and
+;; the next frame begins with the atlas empty, as it does once the atlas
+;; is near full; a host with no fonts writes nothing, and it is nothing.
+(func (glyph-draw! [f (@ font)] [c i32] [at i32])
+  (let ([g ((@ glyph) at)])
+    (memory.fill g #xff (size-of glyph))
+    (when (font-glyph (font.family f) (dev (font.px f)) (font.weight f) c
+                      at)
+      (set! fonts-stale 1))
+    (if (>= (glyph.advance g) 0.0)
+        (when (> (+ (glyph.v g) (glyph.h g)) (f32 atlas-near-full))
+          (set! fonts-stale 1))
+        (memory.fill g 0 (size-of glyph)))))
 
 ;; How far the pen moves past character c (a code of Unicode's) in font
 ;; f.
@@ -687,15 +729,14 @@
 ;; frame's records and its extras, as this file wrote them; the screen's
 ;; size and then its corner in what is drawn on, four floats; and the
 ;; glyphs' atlas, a byte of cover for each pixel, row after row. The
-;; names are between this file and a host, and so is the atlas's size.
+;; names are between this file and a host, and so is the atlas's size
+;; (atlas-across, above).
 (layout on-screen [w f32] [h f32] [left f32] [top f32])
 
 (shader-memory gpu-recs rec "records")
 (shader-memory gpu-extras i32 "extras")
 (shader-memory gpu-screen on-screen 1 "screen")
 (shader-memory gpu-atlas u8 "atlas")
-
-(const atlas-across 2048)
 
 ;; Each memory says what it holds, and its name is the place of the
 ;; first: a record of number n is n on from the records, a word of the

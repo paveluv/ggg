@@ -1,10 +1,11 @@
 // host/c/font.c - a module's fonts, in the host in C: glyphs drawn by
 // FreeType into an atlas, a byte of cover for each pixel, in rows, each
 // as the module first asks for it; and what the module is told of
-// them. fontconfig finds the file of a family, as "sans-serif" is one.
-// The shader reads glyphs from the atlas: the rows that were drawn on
-// since they were last asked for go up to the GPU before the next
-// frame.
+// them. fontconfig finds the file of a family, as "sans-serif" is one,
+// and for a character that its face has not, a face that has it, as a
+// browser does. The shader reads glyphs from the atlas: the rows that
+// were drawn on since they were last asked for go up to the GPU before
+// the next frame.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,15 +27,26 @@ typedef struct {
 } Glyphs;
 static Glyphs sheets[2];
 
-// The faces that were asked for, each read once.
+// The faces that were asked for, each read once; and those found for
+// the characters that one of them has not, its fallbacks, in the order
+// they were found.
+#define FACES 64
+#define FALLBACKS 8
 static struct {
-  char family[120];
+  char family[120];             // as it was asked for; a fallback's is ""
   int weight;
   FT_Face face;
   bool embolden;
   float px;                     // the size it was last set to
-} faces[16];
+  FcCharSet *has;               // a fallback's characters
+  int fallbacks[FALLBACKS], nfallbacks;
+} faces[FACES];
 static int nfaces;
+
+// Characters that no face has, the last NONE of them: fontconfig is slow
+// to look through every font, and is asked once for each.
+#define NONE 256
+static int none_has[NONE], nnone;
 
 void font_reset(int which) {
   Glyphs *g = &sheets[which];
@@ -45,16 +57,10 @@ void font_reset(int which) {
   g->rowX = g->rowY = g->rowHeight = 0;
 }
 
-// Returns the face of a family at a weight, as CSS says both: families
-// between commas, the first that there is; a weight from 100 to 900.
-static int face_of(const char *family, int weight) {
-  for (int k = 0; k < nfaces; k++) {
-    if (faces[k].weight == weight && !strcmp(faces[k].family, family)) {
-      return k;
-    }
-  }
-  if (nfaces == 16) return 0;
-  if (!library) FT_Init_FreeType(&library);
+// Returns what fontconfig is to look for, of a family at a weight, as
+// CSS says both: families between commas, the first that there is; a
+// weight from 100 to 900.
+static FcPattern *wanted_of(const char *family, int weight) {
   FcPattern *wanted = FcPatternCreate();
   char names[120];
   snprintf(names, sizeof names, "%s", family);
@@ -68,46 +74,120 @@ static int face_of(const char *family, int weight) {
   FcPatternAddInteger(wanted, FC_WEIGHT, FcWeightFromOpenType(weight));
   FcConfigSubstitute(NULL, wanted, FcMatchPattern);
   FcDefaultSubstitute(wanted);
-  FcResult result;
-  FcPattern *found = FcFontMatch(NULL, wanted, &result);
+  return wanted;
+}
+
+// Reads the face of a font that fontconfig found, and notes it among the
+// faces; returns where, or -1 if it can't be read.
+static int face_read(FcPattern *found, const char *family, int weight) {
   FcChar8 *file = NULL;
   int index = 0;
   FcBool embolden = FcFalse;
   FT_Face face = NULL;
-  if (found && FcPatternGetString(found, FC_FILE, 0, &file) == FcResultMatch) {
+  if (!library) FT_Init_FreeType(&library);
+  if (FcPatternGetString(found, FC_FILE, 0, &file) == FcResultMatch) {
     FcPatternGetInteger(found, FC_INDEX, 0, &index);
     FcPatternGetBool(found, FC_EMBOLDEN, 0, &embolden);
     FT_New_Face(library, (const char *)file, index, &face);
   }
-  if (!face) fprintf(stderr, "ggg: no font for %s\n", family);
-  snprintf(faces[nfaces].family, sizeof faces[0].family, "%s", family);
-  faces[nfaces].weight = weight;
-  faces[nfaces].face = face;
-  faces[nfaces].embolden = embolden;
-  faces[nfaces].px = 0;
-  if (found) FcPatternDestroy(found);
-  FcPatternDestroy(wanted);
-  return nfaces++;
+  if (!face) return -1;
+  int k = nfaces++;
+  memset(&faces[k], 0, sizeof faces[k]);
+  snprintf(faces[k].family, sizeof faces[k].family, "%s", family);
+  faces[k].weight = weight;
+  faces[k].face = face;
+  faces[k].embolden = embolden;
+  return k;
 }
 
-// Returns the face of a family at a weight, px pixels high; or NULL if
-// there is none.
-static FT_Face face_at(const char *family, float px, int weight,
-                       bool *embolden) {
-  int which = face_of(family, weight);
-  FT_Face face = faces[which].face;
-  if (face && faces[which].px != px) {
-    FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px * 64 + 0.5f), 72, 72);
-    faces[which].px = px;
+// Returns the face of a family at a weight.
+static int face_of(const char *family, int weight) {
+  for (int k = 0; k < nfaces; k++) {
+    if (faces[k].weight == weight && !strcmp(faces[k].family, family)) {
+      return k;
+    }
   }
-  *embolden = faces[which].embolden;
-  return face;
+  if (nfaces == FACES) return 0;
+  FcPattern *wanted = wanted_of(family, weight);
+  FcResult result;
+  FcPattern *found = FcFontMatch(NULL, wanted, &result);
+  int k = found ? face_read(found, family, weight) : -1;
+  if (k < 0) {
+    fprintf(stderr, "ggg: no font for %s\n", family);
+    k = nfaces++;
+    memset(&faces[k], 0, sizeof faces[k]);
+    snprintf(faces[k].family, sizeof faces[k].family, "%s", family);
+    faces[k].weight = weight;
+  }
+  if (found) FcPatternDestroy(found);
+  FcPatternDestroy(wanted);
+  return k;
+}
+
+// Returns the fallback of face `base` that has character `code`: one of
+// those found before, or the first that fontconfig has, of the fonts it
+// would choose for the family, in its order; or -1 where none has it.
+static int fallback_of(int base, int code) {
+  for (int i = 0; i < faces[base].nfallbacks; i++) {
+    int k = faces[base].fallbacks[i];
+    if (FcCharSetHasChar(faces[k].has, (FcChar32)code)) return k;
+  }
+  for (int i = 0; i < NONE && i < nnone; i++) {
+    if (none_has[i] == code) return -1;
+  }
+  if (faces[base].nfallbacks == FALLBACKS || nfaces == FACES) return -1;
+  FcPattern *wanted = wanted_of(faces[base].family, faces[base].weight);
+  FcResult result;
+  FcFontSet *sorted = FcFontSort(NULL, wanted, FcTrue, NULL, &result);
+  int found = -1;
+  for (int i = 0; sorted && found < 0 && i < sorted->nfont; i++) {
+    FcCharSet *has;
+    if (FcPatternGetCharSet(sorted->fonts[i], FC_CHARSET, 0, &has)
+            != FcResultMatch
+        || !FcCharSetHasChar(has, (FcChar32)code)) {
+      continue;
+    }
+    FcPattern *ready = FcFontRenderPrepare(NULL, wanted, sorted->fonts[i]);
+    if (!ready) continue;
+    found = face_read(ready, "", faces[base].weight);
+    if (found >= 0) {
+      faces[found].has = FcCharSetCopy(has);
+      faces[base].fallbacks[faces[base].nfallbacks++] = found;
+    }
+    FcPatternDestroy(ready);
+  }
+  if (sorted) FcFontSetDestroy(sorted);
+  FcPatternDestroy(wanted);
+  if (found < 0) none_has[nnone++ % NONE] = code;
+  return found;
+}
+
+// Sets face k to px pixels high, if it is not.
+static void face_sized(int k, float px) {
+  if (faces[k].face && faces[k].px != px) {
+    FT_Set_Char_Size(faces[k].face, 0, (FT_F26Dot6)(px * 64 + 0.5f), 72, 72);
+    faces[k].px = px;
+  }
+}
+
+// Returns the glyph of character `code` in face `base`, or in one of its
+// fallbacks, and which face it is in; or 0, where none has it.
+static FT_UInt glyph_in(int base, int code, int *in) {
+  *in = base;
+  if (!faces[base].face) return 0;
+  FT_UInt index = FT_Get_Char_Index(faces[base].face, (FT_ULong)code);
+  if (index) return index;
+  int k = fallback_of(base, code);
+  if (k < 0) return 0;
+  *in = k;
+  return FT_Get_Char_Index(faces[k].face, (FT_ULong)code);
 }
 
 // Writes at `out` the font's ascent and descent.
 void font_load(const char *family, float px, int weight, float out[2]) {
-  bool embolden;
-  FT_Face face = face_at(family, px, weight, &embolden);
+  int k = face_of(family, weight);
+  face_sized(k, px);
+  FT_Face face = faces[k].face;
   out[0] = face ? face->size->metrics.ascender / 64.0f : 0;
   out[1] = face ? -face->size->metrics.descender / 64.0f : 0;
 }
@@ -116,23 +196,26 @@ void font_load(const char *family, float px, int weight, float out[2]) {
 // `out` its box there (u v w h), where the box's left edge is from the
 // pen, how far its top is above the baseline, and its advance. Returns
 // 1 where the atlas had no room for it, and 0 where all is well. A
-// character that the face has not is drawn as its U+FFFD, or where it
-// has not that either, as its glyph for what it has not.
+// character that the face has not is drawn in a fallback that has it; one
+// that no face has, as U+FFFD, or where there is none of that either, as
+// the face's glyph for what it has not.
 int font_glyph(int sheet, const char *family, float px, int weight,
                int code, float out[7]) {
   Glyphs *g = &sheets[sheet];
   if (!g->atlas) font_reset(sheet);
   memset(out, 0, 7 * sizeof *out);
-  bool embolden;
-  FT_Face face = face_at(family, px, weight, &embolden);
-  if (!face) return 0;
-  FT_UInt index = FT_Get_Char_Index(face, (FT_ULong)code);
-  if (!index) index = FT_Get_Char_Index(face, 0xfffd);
+  int base = face_of(family, weight), k;
+  if (!faces[base].face) return 0;
+  FT_UInt index = glyph_in(base, code, &k);
+  if (!index) index = glyph_in(base, 0xfffd, &k);
+  if (!index) k = base;
+  face_sized(k, px);
+  FT_Face face = faces[k].face;
   // as a browser on Linux draws text: hinted lightly, up and down
   // only, and each glyph as wide as its outline says
   if (FT_Load_Glyph(face, index, FT_LOAD_TARGET_LIGHT)) return 0;
   FT_GlyphSlot slot = face->glyph;
-  if (embolden) FT_GlyphSlot_Embolden(slot);
+  if (faces[k].embolden) FT_GlyphSlot_Embolden(slot);
   out[6] = slot->linearHoriAdvance / 65536.0f;
   if (FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL)) return 0;
   const FT_Bitmap *drawn = &slot->bitmap;

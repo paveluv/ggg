@@ -308,6 +308,8 @@ case "${1:-all}" in
     node tools/test.mjs out/clip.wasm
     compile tests/ui.schwa
     node tools/test.mjs out/ui.wasm
+    compile tests/unicode.schwa
+    node tools/test.mjs out/unicode.wasm
     compile tests/numbers.schwa
     node tools/test.mjs out/numbers.wasm
     node tests/numbers.mjs

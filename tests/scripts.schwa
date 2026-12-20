@@ -1,0 +1,218 @@
+;;; tests/scripts.schwa — characters past gfx's repertoire, drawn as
+;;; themselves (ggg/unicode) and read back: Greek, Cyrillic, Chinese,
+;;; Japanese, Korean, arrows, signs of mathematics and others, each in a
+;;; cell of its own, in a family that has only some of them, so that the
+;;; host finds fonts for the rest. What each cell has is held to what
+;;; gfx says of the character: ink, all of it in the character's box,
+;;; and none of it the stand-in's. The widths are held to the
+;;; characters' advances. Then the atlas is filled to near full, by
+;;; glyphs that are measured and none of them lost, and the next frame
+;;; begins with it empty. The module says what it found, by the host's
+;;; log, where tests/programs.sh looks: "scripts: ok", or the first thing
+;;; that is wrong.
+
+(module (tests scripts)
+  (import (ggg base) (ggg host) (ggg gpu) (internals (ggg gfx))
+          (ggg unicode) (ggg shell)))
+
+(const across 480)                      ; the part of the frame read
+(const down 160)
+(const cell-w 38)                       ; a character's cell
+(const cell-h 40)
+
+(buffer letters font 1)
+(buffer big font 1)
+
+;; What is drawn in cells, twelve to a row, and last the stand-in.
+(data probe-texts (@ str)
+  "α" "Ω" "ж" "Я" "中" "文" "あ" "カ" "가" "→" "∞" "≠"
+  "─" "☃" "√" "∑" "ŋ" "ǎ" "ə" "ё" "ά" "Ж" "ק" "ก"
+  "�")
+(const probes 24)
+(const stand-in-cell 24)
+
+(var frames i32 0)
+(var kept i32 0)                        ; the texture a frame is kept in
+(var asked i32 0)                       ; the frame that was kept, or 0
+(var tries i32 0)
+(var checks i32 0)
+(var stage i32 0)                       ; 1: read; 2: the atlas filled
+
+;; The first character of a string, by its code.
+(func (code-of [s (@ str)]) -> i32
+  (let ([(c len) (char-at (str-span s))])
+    c))
+
+;; The corner of cell k, in logical pixels.
+(func (cell-x [k i32]) -> f32 (f32 (+ 8 (* cell-w (rem k 12)))))
+(func (cell-y [k i32]) -> f32 (f32 (* cell-h (/ k 12))))
+
+(var wrong i32 0)                       ; whether a check failed
+
+;; Counts a check, or says the first that failed.
+(func (held! [ok i32] [what (@ str)] [k i32])
+  (cond
+    [wrong (nop)]
+    [ok (inc! checks)]
+    [else (log (string-of "scripts: " what ", at " (int k)))
+          (set! wrong 1)]))
+
+(func (said!)
+  (unless wrong
+    (log (string-of "scripts: ok, " (int checks) " checks"))))
+
+;; Fills the atlas past near full with glyphs of the big font, measured,
+;; and holds each to having been drawn: past near full, the next frame
+;; begins with the atlas empty, and nothing is lost before.
+(func (fill-atlas!)
+  (font-init! big "sans-serif" 96.0 400)
+  (held! (not fonts-stale) "the atlas was to be emptied already" 0)
+  (let ([c #x4e00]
+        [lost 0])
+    (while (and (not fonts-stale) (< c #x5400))
+      (let ([g ((@ glyph) (glyph-past big c))])
+        (when (<= (glyph.w g) 0.0) (inc! lost))
+        (when fonts-stale
+          (held! (> (+ (glyph.v g) (glyph.h g)) (f32 atlas-near-full))
+                 "the atlas was emptied short of near full" c)))
+      (inc! c))
+    (held! fonts-stale "the atlas was never near full" c)
+    (held! (= lost 0) "glyphs were lost" lost)))
+
+;; The next frame began with the atlas empty: a glyph is drawn at its
+;; top.
+(func (atlas-emptied!)
+  (held! (not fonts-stale) "the atlas is still to be emptied" 0)
+  (let ([g ((@ glyph) (glyph-past big #x9f00))])
+    (held! (< (glyph.v g) 300.0) "the atlas was not emptied"
+           (i32 (glyph.v g)))))
+
+(impl (app-draw [w f32] [h f32])
+  (inc! frames)
+  (font-init! letters "sans-serif" 24.0 400)
+  (fill-box 0.0 0.0 w h (rgb #x000000))
+  (fill-box 0.0 0.0 4.0 4.0 (rgb #xff0000))
+  (case stage
+    [(1)
+     (fill-atlas!)
+     (set! stage 2)]
+    [(2)
+     (atlas-emptied!)
+     (said!)
+     (set! stage 3)]
+    [else (nop)])
+  (unless (> stage 0)
+    (let ([ink (rgb #xffffff)])
+      (for (k 0 (+ probes 1))
+        (drop (draw-text (cell-x k) (+ (cell-y k) 4.0)
+                         (^ (+ probe-texts k)) ink letters)))
+      (drop (draw-text 8.0 124.0 "Ελλάδα · Россия · 中文 · かな → ∞"
+                       ink letters))))
+  ;; a frame kept, and read back in the next
+  (cond
+    [(and (> frames 3) (not asked) (< tries 50) (= stage 0))
+     (unless kept
+       (set! kept (gpu-texture "screen" (i32 (* (f32 across) gfx-scale))
+                               (i32 (* (f32 down) gfx-scale)))))
+     (gpu-frame-keep kept 0 0)
+     (set! asked frames)
+     (inc! tries)]
+    [(and asked (= frames (+ asked 1)) (= stage 0))
+     (gpu-read-texture kept 0 0)]
+    [else (nop)]))
+
+;;; ---------------------------------------------------------------- reading
+
+(var pixels (@? i32) none)
+(var device-across i32 0)
+
+;; Whether the device pixel (x, y) has ink: white over black.
+(func (inked? [x i32] [y i32]) -> i32
+  (> (bit-and (^ (+ (sure pixels) (+ x (* y device-across)))) 255) 60))
+
+;; A logical length in device pixels, rounded down.
+(func (device [v f32]) -> i32 (i32 (floor (* v gfx-scale))))
+
+;; The box of a cell's ink, in device pixels: the topmost, lowest,
+;; leftmost and rightmost rows and columns that have any, and how many
+;; pixels have it.
+(func (ink-of [k i32]) -> (i32 i32 i32 i32 i32)
+  (let ([x0 (device (- (cell-x k) 4.0))]
+        [y0 (device (cell-y k))]
+        [w (device (f32 cell-w))]
+        [h (device (f32 cell-h))]
+        [top 1000000] [bottom -1] [left 1000000] [right -1] [count 0])
+    (for (y y0 (+ y0 h))
+      (for (x x0 (+ x0 w))
+        (when (inked? x y)
+          (set! top (min top y))
+          (set! bottom (max bottom y))
+          (set! left (min left x))
+          (set! right (max right x))
+          (inc! count))))
+    (values top bottom left right count)))
+
+;; Where the box of character c's ink is in cell k, in device pixels.
+(func (box-of [k i32] [c i32]) -> (i32 i32 i32 i32)
+  (let ([(bl bt bw bh) (char-box c letters)]
+        [base (+ (cell-y k) 4.0 (font-ascent letters))]
+        [x (+ (cell-x k) bl)]
+        [y (- base bt)])
+    (values (device y) (device (+ y bh)) (device x) (device (+ x bw)))))
+
+;; Holds the ink of cell k, where c is drawn, to c's box: there is
+;; some, and none is further than a pixel and a half from the box.
+(func (check-cell! [k i32] [c i32])
+  (let ([(top bottom left right count) (ink-of k)]
+        [(bt bb bl br) (box-of k c)])
+    (held! (> count 8) "no ink" c)
+    (held! (and (>= top (- bt 2)) (<= bottom (+ bb 1)) (>= left (- bl 2))
+                 (<= right (+ br 1)))
+            "ink out of the character's box" c)))
+
+;; Whether cells j and k have the same pixels, from their corners.
+(func (same-cells? [j i32] [k i32]) -> i32
+  (let ([w (device (f32 cell-w))]
+        [h (device (f32 cell-h))])
+    (for (y 0 h)
+      (for (x 0 w)
+        (unless (= (inked? (+ (device (- (cell-x j) 4.0)) x)
+                           (+ (device (cell-y j)) y))
+                   (inked? (+ (device (- (cell-x k) 4.0)) x)
+                           (+ (device (cell-y k)) y)))
+          (return 0))))
+    1))
+
+(func (near? [a f32] [b f32]) -> i32
+  (< (abs (- a b)) 0.01))
+
+(func (check-widths!)
+  (let ([sum (+ (char-advance #x3b1 letters) (char-advance #x436 letters)
+                (char-advance #x4e2d letters) (char-advance #x2192 letters))])
+    (for (k 0 probes)
+      (held! (> (char-advance (code-of (^ (+ probe-texts k))) letters) 0.0)
+             "no width" (code-of (^ (+ probe-texts k)))))
+    (held! (not (near? (char-advance #x4e2d letters)
+                       (char-advance #x3b1 letters)))
+           "中 is as wide as α" #x4e2d)
+    (held! (near? (text-width "αж中→" letters) sum)
+           "αж中→ is not as wide as its characters" 0)
+    (held! (near? (draw-text 10.0 0.0 "αж中→" 0 letters) (+ 10.0 sum))
+           "αж中→ does not end where its width says" 0)))
+
+(impl (app-read [id i32] [at i32] [from (@ i32)] [words i32])
+  (when (= id kept)
+    (set! pixels from)
+    (set! device-across (i32 (* (f32 across) gfx-scale)))
+    ;; the red corner, not there in a frame that was not drawn
+    (if (not (or (= (^ from) #xffff0000) (= (^ from) #xff0000ff)))
+        (set! asked 0)
+        (begin
+          (for (k 0 probes)
+            (let ([c (code-of (^ (+ probe-texts k)))])
+              (check-cell! k c)
+              (held! (not (same-cells? stand-in-cell k))
+                     "drawn as the stand-in" c)))
+          (check-cell! stand-in-cell #xfffd)
+          (check-widths!)
+          (set! stage 1)))))

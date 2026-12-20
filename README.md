@@ -1603,12 +1603,17 @@ character, so the atlas holds what is shown and no more. A font has
 ASCII's printing characters, Latin-1 Supplement, Latin Extended-A,
 General Punctuation up to the single guillemets (spaces, dashes,
 quotes, the ellipsis) and the euro sign: German, French, Polish, Czech,
-Hungarian and their kin. Any other character, and bytes that are no
-UTF-8, are drawn as one stand-in each, the font's U+FFFD. A
-character's advance and the box of its ink are `char-advance` and
-`char-box`; a line's are `font-ascent`, `font-descent` and
-`font-height`; and `char-at` (`ggg/base`) reads a character of UTF-8
-and says how many bytes it is.
+Hungarian and their kin. Any other character is drawn as one stand-in,
+the font's U+FFFD, unless the module imports `ggg/unicode`: then each
+is drawn as itself, Greek, Cyrillic, Chinese, Japanese and Korean,
+arrows and signs, in the font or in another that has it, one glyph
+after another from left to right. Its memory is 40 bytes for each
+character of each font, as they are first drawn; a module that does
+not import it has none of its code. Bytes that are no UTF-8 are the
+stand-in always. A character's advance and the box of its ink are
+`char-advance` and `char-box`; a line's are `font-ascent`,
+`font-descent` and `font-height`; and `char-at` (`ggg/base`) reads a
+character of UTF-8 and says how many bytes it is.
 
 ### Shaders
 
@@ -2158,16 +2163,24 @@ changes, so that schwa can keep up.
 
 ## Known gaps
 
-- Text is of the repertoire above: other scripts, and a letter written
-  as its base and a combining mark, are the stand-in. A font is of one
-  size: text that grows is a font made again each time, as there are
-  no glyphs that scale (by distances, say). Text is drawn in the frame
-  only, and not into a pass's texture. The host in C draws a
-  character that its face has not as the face's U+FFFD, where a
-  browser draws it in another font. A frame whose glyphs don't all fit
-  the atlas (2048 pixels square: the whole repertoire in five fonts of
-  20 pixels fits up to a scale of 3) draws those that do, and every
-  frame like it draws them all again. The console places a line's
+- Text past the repertoire above (`ggg/unicode`) is a glyph for each
+  character, left to right: scripts whose letters join or reorder
+  (Arabic, Hebrew's order, the scripts of India), a letter written as
+  its base and a combining mark, and emoji of several characters are
+  not shaped, and emoji are drawn in one color. Without `ggg/unicode`,
+  every other character is the stand-in. A font is of one size: text
+  that grows is a font made again each time, as there are no glyphs
+  that scale (by distances, say). Text is drawn in the frame only, and
+  not into a pass's texture. The atlas is 2048 pixels square, and is
+  emptied as a frame begins once it is seven eighths full, so that it
+  holds what the frame shows; the glyphs shown are then drawn again,
+  in that frame. A frame that shows more than fits (the whole
+  repertoire in five fonts of 20 pixels fits up to a scale of 3;
+  Chinese characters of 16 pixels, 13,251 at a scale of 1, 4,040 at 2
+  and 1,917 at 3) draws those that do, and every frame like it draws
+  them all again. A character
+  that no font has is drawn as the host draws such a one: the font's
+  U+FFFD in C, a box in a browser. The console places a line's
   colored pieces, its caret and what it lights by bytes: past a
   character beyond ASCII they stand a column further on for each of
   its bytes after the first.

@@ -148,7 +148,8 @@ field's caret).
   and past ASCII any character but Latin-1's signs and those from
   U+2000 to U+2BFF, so a word ends at „quotes“, a dash or an ellipsis
   as it does at a space. Text cut short to fit ends in an ellipsis,
-  …, after the last character that fits.
+  …, after the last character that fits. An app that imports
+  `ggg/unicode` has fields that show any character, as text does.
   `string-of` lasts a frame only, so text that is kept is a text. A
   number in it is written by `ggg/decimal`: `(string-of (str
   (fixed-string db 1)) " dB")`, `figures-string`, `clock-string`.

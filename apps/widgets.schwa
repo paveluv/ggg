@@ -14,7 +14,7 @@
           (ggg ui kit) (ggg ui themes) (ggg ui controls) (ggg ui edit)
           (ggg ui lists) (ggg ui dates) (ggg ui charts) (ggg ui reader)
           (ggg image) (ggg ui pictures) (ggg file) (ggg ui plot)
-          (ggg decimal)))
+          (ggg decimal) (ggg unicode)))
 
 ;;; ---------------------------------------------------------------- ids
 ;;; Every widget's id: a number of its own, the same each frame.
@@ -195,8 +195,8 @@
   "The first line has dots on ä ö ü Ä Ö Ü, the ß, quotes low and high, a \
    dash, an ellipsis and guillemets, and the line under it ends where the \
    text ends. The second has letters of Latin Extended-A, each with its \
-   mark. The third ends in three stand-ins, all the same mark, one for each \
-   character that no font here has."
+   mark. The third has Greek, Russian, Chinese and Japanese, arrows and \
+   signs, each as itself: none is a box, or a mark in a diamond."
   "The caret goes a letter at a time and stands before ö after three Lefts; \
    Delete takes the ö whole, leaving nothing in its place, and o goes there; \
    Control+Backspace takes Koln, then aus, and leaves Grüße."
@@ -586,8 +586,9 @@
 
 ;; Text past ASCII: German, with its quotes, a dash, an ellipsis and
 ;; guillemets, under a line as wide as text-width says it is; letters
-;; of Latin Extended-A; characters that no font here has, each drawn as
-;; the stand-in; and a field to edit German in.
+;; of Latin Extended-A; other scripts, and signs, which ggg/unicode
+;; draws as themselves, in fonts that have them; and a field to edit
+;; German in.
 (func (beyond-ascii)
   (let ([(x y) (card "Beyond ASCII" 4.0)]
         [w (inner)]
@@ -602,7 +603,7 @@
       (fill-box x (+ top (font-height f)) (text-width german f) 1.0
                 (theme.accent ui-theme)))
     (note x (row y 1.0) w "Łódź, Kraków, Český Krumlov, Győr, Ærø, Œuvre")
-    (note x (row y 2.0) w "Not in any font here: 中 ☃ 🙂")
+    (note x (row y 2.0) w "Ελληνικά, Русский, 中文, ひらがな → ∞ ≠ √ ☃")
     (drop (ui-text-field id-greeting x (row y 3.0) w ch (sure greeting)
                          "A greeting"))))
 

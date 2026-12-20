@@ -83,6 +83,11 @@
 #   guillemets, each within the box that gfx says it has, and the
 #   stand-in for a character that no font has and for bytes that are
 #   no UTF-8, with the widths that the characters' advances add up to;
+#   and, where a module imports ggg/unicode, any other character as
+#   itself (tests/scripts.schwa): Greek, Cyrillic, Chinese, Japanese,
+#   Korean, arrows and signs of mathematics, each within its box and in
+#   a font that has it, and the atlas emptied once it is near full,
+#   with no glyph lost;
 # - and where the host with a window and no browser has its packages
 #   (host/node-sdl/) and there is a screen, the apps are run there, in
 #   a window that is never shown and with nothing heard
@@ -554,6 +559,23 @@ heat pictures by ramps of three colors"
   echo "text past ASCII is drawn: German, Latin Extended-A, quotes, \
 dashes and guillemets, each within its box, and one stand-in for each \
 character that no font has, and for bytes that are no UTF-8"
+  # any character, where the module imports ggg/unicode
+  # (tests/scripts.schwa), and the atlas emptied as it is near full
+  node tools/run.mjs out/schwac.wasm tests/scripts.schwa \
+    out/scripts.wasm wgsl > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs scripts \
+    out/scripts.png --size 480x160 --ms 1500 --eval \
+    '(async () => { for (let i = 0; i < 30; i++) await ggg.read(); })()' \
+    2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] scripts: ok"; then
+    echo "FAIL characters past the repertoire, in a browser:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "and a module that imports ggg/unicode draws any character as \
+itself: Greek, Cyrillic, Chinese, kana, Hangul, arrows, signs of \
+mathematics, in fonts that have them; the atlas is emptied once it is \
+near full, and no glyph is lost"
   # a scene of three ways on the screen's own frame, with a depth for
   # each pixel and four samples to one (tests/solid.schwa): the frame
   # is read back, for the near thing in front and an edge that is smooth
@@ -721,7 +743,16 @@ if [ -d host/node-sdl/node_modules/@kmamal/sdl ] \
     echo "$said" | grep -v "^Warning: max" | head -6
     exit 1
   fi
-  echo "and draws text past ASCII"
+  node tools/run.mjs out/schwac.wasm tests/scripts.schwa \
+    out/scripts.wasm wgsl > /dev/null
+  said="$(node host/node-sdl/shot.mjs scripts out/scripts-window.png \
+    --size 480x160 --ms 2500 2>&1)" || true
+  if ! echo "$said" | grep -q "^scripts: ok"; then
+    echo "FAIL a window with no browser: characters past the repertoire:"
+    echo "$said" | grep -v "^Warning: max" | head -6
+    exit 1
+  fi
+  echo "and draws text past ASCII, and any character where it is asked"
 else
   echo "no window was tried: host/node-sdl has no packages installed, \
 or there is no screen"
@@ -745,6 +776,8 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     wgsl > /dev/null
   node tools/run.mjs out/schwac.wasm tests/letters.schwa \
     out/letters.wasm wgsl > /dev/null
+  node tools/run.mjs out/schwac.wasm tests/scripts.schwa \
+    out/scripts.wasm wgsl > /dev/null
   node tools/run.mjs out/schwac.wasm apps/console.schwa \
     out/console-shaded.wasm wgsl > /dev/null
   # Runs an app in the host, and says what it said; fails if it stopped,
@@ -861,6 +894,15 @@ screen: $said"
       echo "$said" | head -6
       exit 1
     fi
+    # any character, in a font that fontconfig finds where the family's
+    # has it not
+    hosted scripts --scale $scale --size 480x160 --ms 1500
+    if ! echo "$said" | grep -q "^scripts: ok"; then
+      echo "FAIL the host in C: characters past the repertoire, at a \
+scale of $scale:"
+      echo "$said" | head -6
+      exit 1
+    fi
   done
   # the console, an app in a thread of its own with the compiler in it:
   # statements typed to it are built and run; one that never ends is
@@ -907,7 +949,7 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   mkdir -p out/spirv
   for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
     tests/solid tests/pictures tests/back tests/images tests/letters \
-    apps/starlings; do
+    tests/scripts apps/starlings; do
     node tools/run.mjs out/schwac.wasm "$top.schwa" \
       "out/spirv/$(basename "$top").wasm" spirv > /dev/null
   done
@@ -1031,6 +1073,12 @@ left down for the app:"
   vulkaned letters --scale 1 --size 480x160 --ms 1500
   if ! echo "$said" | grep -q "^letters: ok"; then
     echo "FAIL the host on Vulkan: text past ASCII:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  vulkaned scripts --scale 1 --size 480x160 --ms 1500
+  if ! echo "$said" | grep -q "^scripts: ok"; then
+    echo "FAIL the host on Vulkan: characters past the repertoire:"
     echo "$said" | head -6
     exit 1
   fi
@@ -1227,7 +1275,8 @@ if [ "$(uname)" = Darwin ] \
   ./build host-metal > /dev/null
   mkdir -p out/msl
   for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
-    tests/solid tests/pictures tests/back tests/letters apps/starlings; do
+    tests/solid tests/pictures tests/back tests/letters tests/scripts \
+    apps/starlings; do
     node tools/run.mjs out/schwac.wasm "$top.schwa" \
       "out/msl/$(basename "$top").wasm" msl > /dev/null
   done
@@ -1300,6 +1349,12 @@ put a sun in the starlings' sky: $said"
   metaled letters --scale 1 --size 480x160 --ms 1500
   if ! echo "$said" | grep -q "^letters: ok"; then
     echo "FAIL the host on Metal: text past ASCII:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  metaled scripts --scale 1 --size 480x160 --ms 1500
+  if ! echo "$said" | grep -q "^scripts: ok"; then
+    echo "FAIL the host on Metal: characters past the repertoire:"
     echo "$said" | head -6
     exit 1
   fi
