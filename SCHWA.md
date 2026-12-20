@@ -63,7 +63,11 @@ writes them for the GPU as well (section 9).
   has already, import the library with a prefix: each of its names is
   then written with the prefix before it, and is nothing without
   (fields, macros and hooks too: `sh:frame.w`, `(impl (sh:app-init)
-  ...)`). A prefix may be put on an `only` or an `except`.
+  ...)`). A prefix may be put on an `only` or an `except`. Nor can a
+  name of schwa's own be defined: a form, an operator or an
+  instruction's name (`any`, `lane`, `i32.add`), or a macro of the
+  prelude (`when`). A word that means something only inside a form,
+  `then` or `eq`, may be a name.
 - A build starts from one top file and takes every library it reaches,
   each once, and only the definitions that are used. Every function of
   those libraries is checked all the same: a mistake in one that
