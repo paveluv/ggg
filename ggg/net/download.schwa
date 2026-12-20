@@ -5,6 +5,10 @@
 ;;;   (download-start who "http://example.org/")   an (@ download), which
 ;;;                         net-turn! moves, as an app calls it once a
 ;;;                         frame; a program calls (download-wait! d)
+;;;   (download-send who "https://example.org/a" r)   the same, of a
+;;;                         request of the app's own (ggg/net/http): a
+;;;                         method, fields and a body, which the download
+;;;                         has from then on, and gives back with itself
 ;;;   (download.step d)     download-looking-up, -connecting, -securing,
 ;;;                         -asking, -reading, then download-done or
 ;;;                         download-failed
@@ -26,18 +30,24 @@
 ;;; A download is done whatever its status is, 404 too: its body is what
 ;;; the server sent with it. 301, 302, 303, 307 and 308 are followed, ten
 ;;; at most, each Location read against the URL that sent it; an https
-;;; URL that sends it to an http one is not followed.
+;;; URL that sends it to an http one is not followed. A request is asked
+;;; again by GET after a 303, and after a 301 or a 302 of a POST, with no
+;;; body and no Content-* fields; else as it was, its body too. To
+;;; another site, a scheme, a host or a port that is another, none of
+;;; the app's fields go: a key in one goes only where it was sent.
 ;;;
-;;; In a browser, which has no connections of its own, the host fetches
-;;; the URL and writes the response as HTTP/1.1 would have it (net-fetch,
-;;; ggg/host.schwa): the browser follows the redirects there.
+;;; In a browser, which has no connections of its own, the host is given
+;;; the request as HTTP/1.1 would have it, fetches it, and writes the
+;;; response so (net-fetch, ggg/host.schwa): the browser follows the
+;;; redirects there, and leaves out the fields that a page may not set.
 
 (library (ggg net download)
   (layer 45)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host)
           (ggg net stream) (ggg net tcp) (ggg net x509) (ggg net tls)
           (ggg net url) (ggg net http))
-  (export download download-start download-wait! download-free!
+  (export download download-start download-send download-wait!
+          download-free!
           download-body download-why download-http download-began
           download-route-count download-route
           download-looking-up download-connecting download-securing
@@ -55,6 +65,7 @@
   [route (vec (@ str))]                 ; the URLs it went through
   [tcp (@? tcp)]                        ; the connection, if it is ours
   [tls (@? tls)]                        ; and TLS over it, for https
+  [request (@? request)]                ; the app's, or none: a GET
   [secured-by i32]
   [status i32]
   [size i64]
@@ -66,6 +77,18 @@
 
 ;; Starts downloading a URL.
 (func (download-start [who (@? arena)] [text (@ str)]) -> (@ download)
+  (download-of who text none))
+
+;; Starts sending a request of the app's own to a URL, and downloading
+;; what it is answered: the download has the request from now on. One
+;; that is wrong fails, unsent.
+(func (download-send [who (@? arena)] [text (@ str)] [r (@ request)])
+  -> (@ download)
+  (set! (request.why r) (request-wrong r))
+  (download-of who text r))
+
+(func (download-of [who (@? arena)] [text (@ str)] [r (@? request)])
+  -> (@ download)
   (let ([d ((@ download) (mem-alloc who (size-of download)))])
     (stream-init! d who (size-of download)
                   (function stream-turn download-turn)
@@ -73,6 +96,7 @@
     (vec-begin! (download.route d) who)
     (set! (download.tcp d) none)
     (set! (download.tls d) none)
+    (set! (download.request d) r)
     (set! (download.secured-by d) download-plain)
     (set! (download.status d) 0)
     (set! (download.size d) (i64 -1))
@@ -89,6 +113,8 @@
   (let ([d ((@ download) (i32 s))]
         [route (download.route d)])
     (url-free! (download.url d))
+    (when-some (r (download.request d))
+      (request-ending (request.ending r) r))
     (for (i 0 (vec-count route))
       (let ([s (vec-ref route i)])
         (mem-free (stream.who d) (i32 s) (str-room (str-len s)))))
@@ -129,35 +155,53 @@
 ;; Asks for a URL, which is the download's from now on: opens the streams
 ;; it is asked on, under the download.
 (func (asked! [d (@ download)] [u (@ url)])
-  (let ([who (stream.who d)])
+  (let ([who (stream.who d)]
+        [r (download.request d)])
     (set! (download.url d) u)
     (when-some (why (url.why u))
       (failed! d why)
       (return))
+    (when-some (r r)
+      (when-some (why (request.why r))
+        (failed! d why)
+        (return)))
     (vec-add! (download.route d) (str-make who (str-span (url.text u))))
-    (let ([handle (net-fetch (url.text u))])
-      (cond
-        [(> handle 0)
-         ;; a browser's
-         (let ([f ((@ fetched) (mem-alloc who (size-of fetched)))])
-           (stream-init! f who (size-of fetched)
-                         (function stream-turn fetched-turn)
-                         (function stream-ending fetched-ending) none)
-           (set! (fetched.handle f) handle)
-           (set! (download.secured-by d)
-                 (if (url.secure u) download-by-browser download-plain))
-           (set! (stream.below d) (http-over who f http-get)))]
-        [(url.secure u)
-         (let ([t (tcp-open who (url.host u) (url.port u))]
-               [s (tls-open who t (url.host u) "http/1.1" (x509-store))])
-           (set! (download.tcp d) t)
-           (set! (download.tls d) s)
-           (set! (download.secured-by d) download-by-schwa)
-           (set! (stream.below d) (http-ask who s http-get u)))]
-        [else
-         (let ([t (tcp-open who (url.host u) (url.port u))])
-           (set! (download.tcp d) t)
-           (set! (stream.below d) (http-ask who t http-get u)))]))))
+    ;; a browser is given the request, the app's part of it, and asks it
+    ;; itself
+    (let ([head (text-of none)]
+          [(body n) (body-of r)])
+      (http-request-head! head u r 0)
+      (let ([handle (net-fetch (url.text u) (text-start head)
+                               (text-size head) body n)])
+        (text-free! head)
+        (cond
+          [(> handle 0)
+           (let ([f ((@ fetched) (mem-alloc who (size-of fetched)))])
+             (stream-init! f who (size-of fetched)
+                           (function stream-turn fetched-turn)
+                           (function stream-ending fetched-ending) none)
+             (set! (fetched.handle f) handle)
+             (set! (download.secured-by d)
+                   (if (url.secure u) download-by-browser download-plain))
+             (set! (stream.below d) (http-over who f (request-head? r))))]
+          [(url.secure u)
+           (let ([t (tcp-open who (url.host u) (url.port u))]
+                 [s (tls-open who t (url.host u) "http/1.1" (x509-store))])
+             (set! (download.tcp d) t)
+             (set! (download.tls d) s)
+             (set! (download.secured-by d) download-by-schwa)
+             (set! (stream.below d) (http-ask who s u r)))]
+          [else
+           (let ([t (tcp-open who (url.host u) (url.port u))])
+             (set! (download.tcp d) t)
+             (set! (stream.below d) (http-ask who t u r)))])))))
+
+;; A request's body, or no bytes.
+(func inline (body-of [r (@? request)]) -> ((@ u8) i32)
+  (if-some (r r)
+    (then (let ([b (request.body r)])
+            (values (text-start b) (text-size b))))
+    (else (values ((@ u8) 0) 0))))
 
 (func (failed! [d (@ download)] [why (@ str)])
   (stream-fail! d why)
@@ -233,6 +277,9 @@
         (url-free! u)
         (failed! d "an https page sent it to http, which is not followed")
         (return 1))
+      ;; the request as it is asked again
+      (when-some (r (download.request d))
+        (request-again (request.again r) r status was u))
       ;; the streams of the last are given back, and new ones opened
       (stream-free! h)
       (set! (stream.below d) none)

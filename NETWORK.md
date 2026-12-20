@@ -49,6 +49,25 @@ A program waits for it, and the host sleeps while nothing comes:
         (else (log (download-why d)) 1))))
 ```
 
+An app may ask by a request of its own, as a service's API wants: a
+method, fields and a body.
+
+```scheme
+(let ([r (request-new none "POST")])
+  (request-field! r "Content-Type" "application/json")
+  (request-field! r "xi-api-key" key)
+  (text-str! (request.body r) json)        ; a text of bytes
+  (set! job (download-send none url r)))   ; which frees it at its end
+```
+
+A request that is wrong is not sent, and the download fails saying
+what: a method not in capitals, a name that is no field's, a value
+with a line's end in it, a body to `GET` or `HEAD`, or a field that the
+download writes itself (`Host`, `Content-Length`, `Transfer-Encoding`,
+`Connection`, `Accept-Encoding`). The app's `Accept` and `User-Agent`
+stand in ggg's. A redirect asks again as HTTP has it (HTTP/1.1, below),
+and none of the app's fields go to another site.
+
 What it can see, at any frame:
 
 - **What it is doing**: looking the name up, connecting, securing (the
@@ -106,7 +125,9 @@ and the host is not changed for it.
   URL. Decision 1 is what it does instead. A site reads there only if
   it lets pages of other sites read it (CORS), and then its body's size
   is not known till its end: the browser inflates a compressed body,
-  and does not show a page that it came compressed.
+  and does not show a page that it came compressed. A request of the
+  app's own with a body of JSON or a field of its own is asked of the
+  site first (`OPTIONS`), and sent only if the site allows it.
 - **A host with no network** (a test's that brings none, a thread of a
   module, a module's sound side) fails a download at once, with `this
   host has no network`.
@@ -211,7 +232,12 @@ How each host does them (lines are guesses, to be counted when built):
   is a real sleep. The worker is made at a module's first call of the
   group. Some 100 lines.
 - **A browser**: no sockets, so `net-lookup` and `net-open` return 0;
-  `host-random` is `crypto.getRandomValues`; and what decision 1 says.
+  `host-random` is `crypto.getRandomValues`; and what decision 1 says,
+  `net-fetch`: the request's first line and the app's own fields,
+  written as HTTP/1.1 has them, and its body, which the browser's
+  `fetch` is given as a method, `Headers` and a body. ggg's own fields
+  are left to the browser, which writes its own: a page that sent a
+  `User-Agent` would have a site asked first (CORS) for every `GET`.
 
 ## The layers
 
@@ -442,9 +468,11 @@ as a group, RFC 8422 5.1.)
 
 ### HTTP/1.1
 
-- **The request**: `GET` (decision 4), the path and query, `Host`,
-  `User-Agent: ggg`, `Accept: */*`, `Accept-Encoding: identity`,
-  `Connection: close`.
+- **The request**: `GET` (decision 4), or the app's own method, the
+  path and query, `Host`, `User-Agent: ggg` and `Accept: */*` where
+  the app's fields have none, `Accept-Encoding: identity`, `Connection:
+  close`, the app's fields as it gave them, and `Content-Length` of a
+  body, or of none but to `GET` and `HEAD`.
 - **The response** (RFC 9112): the status line, headers of 64 KB at
   most, a `1xx` passed over. The body by RFC 9112 6.3: none to `HEAD`,
   `204` and `304`; in chunks where `Transfer-Encoding` ends in
@@ -454,8 +482,11 @@ as a group, RFC 8422 5.1.)
   maybe cut short.
 - **Redirects**: `301`, `302`, `303`, `307` and `308`, ten at most,
   `Location` read against the URL that sent it. `303`, and `301` and
-  `302` of a `POST`, ask with `GET`. I propose that an `https` URL
-  sending it to an `http` one is refused, said as such.
+  `302` of a `POST`, ask with `GET`, with no body and no fields of
+  `Content-`; the rest ask again as they were asked, the body too
+  (RFC 9110 15.4). The app's fields go to the same site alone, by
+  scheme, name and port. I propose that an `https` URL sending it to an
+  `http` one is refused, said as such.
 - **Times** (I propose): a name 10 s, a connection 10 s an address,
   the handshake 10 s, then 30 s with nothing come at any point of
   the response.
@@ -545,7 +576,9 @@ The suite never touches the internet.
   the server's own key log (`keylog`), secret for secret; a server of
   TLS 1.2 only; bodies by length, in chunks and to the end; redirects,
   relative, too many, to `http`; a server that stops in the middle;
-  one that never answers. The client is the program
+  one that never answers; a request of the app's own, to the byte, its
+  body echoed, asked again by each redirect as HTTP has it, and what
+  is wrong with one refused. The client is the program
   `tests/get.schwa`, run by `tools/run.mjs` in a process of its own,
   and by the binary with no engine; the window hosts run the demo
   with `--hidden --mute` for a download from the same server.
@@ -578,6 +611,8 @@ Each a commit that the suite passes.
 9. **One real download** from the internet, by the demo and by the
    program, when you say so; and the browser's way (decision 1)
    tried in a browser.
+10. **A request of the app's own**, a method, fields and a body, when
+    an app asks (decision 4).
 
 **The demo**, `apps/fetch.schwa`, a test made by hand: it shows a
 check at a time, what to do and what is then to be seen. A server of
@@ -755,6 +790,42 @@ said here.
   takes (`label-danger`, a style more of `ggg/ui`). Found on the way:
   serve-tls's /big had bytes past its line 94,000 that were not
   letters, a remainder of a number below 0.
+- **10. A request of the app's own**, asked for by an app on
+  2026-12-19 (a POST of JSON with a key in a field, to a service of
+  voices): `request-new`, `request-field!`, `(request.body r)` and
+  `download-send` in `ggg/net/http` and `ggg/net/download`, as What an
+  app can do has it. The head is written by `http-request-head!`, for a
+  connection of schwa's with ggg's fields and for a browser with the
+  app's alone; `net-fetch` takes the head and the body (What a host
+  does), the program in C's stub too. `tests/get.schwa` takes a method,
+  a file of the body and fields after its other arguments, and
+  `tests/http.mjs` checks, by Node and with no engine: three requests
+  to the byte as a raw server takes them (a POST of JSON and a key; a
+  GET whose Accept and User-Agent are the app's; a PUT of no body, with
+  `Content-Length: 0`); 5 MB sent and echoed; a 303 and a 302 of a
+  POST asked again by GET, with no body and no Content-Type, a 302 of a
+  PUT and a 307 asked again as they were, and a 307 to another port
+  with none of the app's fields; and the five refusals, each in its
+  words. `tests/tls.mjs` sends 10 MB by a POST, echoed, by 1.3 and by
+  1.2. Fetch has a check 9, a POST of JSON with a field `x-ggg-key`
+  that `tools/serve-tls.mjs` says back at `/echo`, letting a browser's
+  question first (`OPTIONS`) through: done by the host in C, by our TLS
+  1.3, and in headless Chromium, which asked the server first and was
+  given the method, the two fields and 16 bytes, and for a `GET` no
+  field at all. What a request does in a download, it carries as
+  function values that `request-new` sets, as a stream carries its turn
+  (its fields and Content-Length written, its redirect's rules, its
+  ending), and what the head needs of it are numbers worked out as it
+  is made, its method's kind and whether the app gave User-Agent or
+  Accept: so a program that only GETs has none of its code. Written
+  first as calls of the request, which such a program had all of, it
+  was 1.37 KB larger (66,474 bytes, from 65,108); so 0.42 KB (65,524):
+  the head written by a function of its own, for a browser too, 142
+  bytes; the browser given the head and the body 99; the three calls
+  through the request 72; names 67. One that asks by a request of its
+  own is 2.2 KB more: the request made and checked 0.7 KB, its fields
+  and its redirect's rules 0.5, 0.6 KB of text, the refusals in words
+  most of it, and 0.1 of names.
 
 Measured, of a program that does the least with each (`out/probe`,
 not in the tree), against one of `(ggg text)` alone:
@@ -813,9 +884,10 @@ without a change to any host but the one said:
 
 - a server, a connection that is listened for (a host's call more);
 - datagrams (the host's one change foreseen, above);
-- HTTP/2 and HTTP/3; methods but `GET` (and what decision 4 adds);
-  compression; a connection kept for another request; cookies, and
-  passwords;
+- HTTP/2 and HTTP/3; compression; a connection kept for another
+  request; cookies, and passwords; a body sent as it is made, or from
+  a file as it is read: a request's body is whole in memory;
+  `multipart/form-data` written for the app, which writes it itself;
 - proxies, and the system's word for one;
 - resuming a TLS session, early data, a client's certificate, keys
   shared by ML-KEM against the computers that may come (X25519MLKEM768,

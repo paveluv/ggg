@@ -134,9 +134,14 @@ u32 w2c_net_wait(struct w2c_net* net, u32 ms) {
 }
 
 /* a browser's own: a program has connections, and none of this */
-u32 w2c_net_fetch(struct w2c_net* net, u32 url) {
+u32 w2c_net_fetch(struct w2c_net* net, u32 url, u32 head, u32 head_size,
+                  u32 body, u32 body_size) {
   (void)net;
   (void)url;
+  (void)head;
+  (void)head_size;
+  (void)body;
+  (void)body_size;
   return 0;
 }
 

@@ -187,7 +187,11 @@
 (host-func (net-wait [ms i32]) -> i32 "net" "wait")
 
 ;; A browser's own, which has no connections to give: begins to ask the
-;; browser for a URL, and returns its handle, whose bytes are the
-;; response written as HTTP/1.1 would have it, its body as it comes; or
-;; 0 where the host has connections, and none of this.
-(host-func (net-fetch [url (@ str)]) -> i32 "net" "fetch")
+;; browser for a URL, by a request whose head is written as HTTP/1.1 has
+;; it, `head-size` bytes at `head` (its first line and the fields of the
+;; app's own, to which the browser adds its own), and whose body is
+;; `body-size` bytes at `body`; and returns its handle, whose bytes are
+;; the response written as HTTP/1.1 would have it, its body as it comes.
+;; Or 0 where the host has connections, and none of this.
+(host-func (net-fetch [url (@ str)] [head (@ u8)] [head-size i32]
+                      [body (@ u8)] [body-size i32]) -> i32 "net" "fetch")

@@ -15,7 +15,8 @@
 //   P-384;
 // - a CertificateRequest, answered with no certificate;
 // - the server's bytes given a byte at a time; a body of 10 MB, which
-//   must come as it was sent;
+//   must come as it was sent; 10 MB sent by a POST, and echoed, by 1.3
+//   and by 1.2;
 // - a body to the connection's end, which close_notify ends, and the
 //   same with close_notify taken away on the way, which fails;
 // - a KeyUpdate that asks for ours, by `openssl s_server`, where it is;
@@ -134,10 +135,11 @@ let checks = 0;
 // its own, and its status must be `status`; and the body, if one is
 // given, must be those bytes.
 async function expect(what, url, lines,
-                      { status = 0, bytes, alone = false } = {}) {
+                      { status = 0, bytes, alone = false, asking } = {}) {
   for (const how of hosts) {
     fs.rmSync(body, { force: true });
-    const args = [url, bytes ? body : '-', '-', ...(alone ? [] : [trust])];
+    const args = [url, bytes ? body : '-', '-', alone ? '-' : trust,
+                  ...(asking ?? [])];
     const { said, status: was } = await run(how, args);
     let at = 0;
     for (const line of said) if (line === lines[at]) at++;
@@ -161,12 +163,19 @@ const small = Buffer.from('hello over TLS\n');
 const big = randomBytes(10 * 1024 * 1024);
 
 // A server of node:https with these options, which answers /big with
-// 10 MB and anything else with `small`, each by its length.
+// 10 MB, /echo with what it was sent, and anything else with `small`,
+// each by its length.
 const web = (options) => listening(https.createServer(options, (q, a) => {
-  const b = q.url === '/big' ? big : small;
-  a.writeHead(200, { 'content-length': b.length });
-  a.end(b);
+  const parts = [];
+  q.on('data', (b) => parts.push(b));
+  q.on('end', () => {
+    const b = q.url === '/echo' ? Buffer.concat(parts)
+      : q.url === '/big' ? big : small;
+    a.writeHead(200, { 'content-length': b.length });
+    a.end(b);
+  });
 }));
+const sending = `${dir}/sent.bin`;
 
 const ok = (suite, group, chain, n = small.length, version = '1.3') => [
   'status: 200 OK', `secured: TLS ${version} ${suite} ${group}`,
@@ -203,6 +212,11 @@ for (const suite of [chacha, aes128, aes256]) {
   await expect('10 MB', `https://localhost:${port(s)}/big`,
                ok(aes256, 'x25519', 'Leaf P-256 < Middle T < Root T',
                   big.length), { bytes: big });
+  fs.writeFileSync(sending, big);
+  await expect('10 MB sent by a POST, and echoed',
+               `https://localhost:${port(s)}/echo`,
+               ok(aes256, 'x25519', 'Leaf P-256 < Middle T < Root T',
+                  big.length), { bytes: big, asking: ['POST', sending] });
   s.close();
 }
 
@@ -335,6 +349,11 @@ const rsa12 = ecdhe('RSA', 'AES_128_GCM_SHA256');
   await expect('TLS 1.2, 10 MB', `https://localhost:${port(s)}/big`,
                ok12(rsa12, 'P-256', 'Leaf RSA < Root T', big.length),
                { bytes: big });
+  await expect('TLS 1.2, 10 MB sent by a POST, and echoed',
+               `https://localhost:${port(s)}/echo`,
+               ok12(rsa12, 'P-256', 'Leaf RSA < Root T', big.length),
+               { bytes: big, asking: ['POST', sending] });
+  fs.rmSync(sending, { force: true });
   s.close();
 }
 
