@@ -959,25 +959,28 @@
 (func inline (ui-text [x f32] [y f32] [s (@ str)] [p paint] [f (@ font)])
   (drop (draw-text x y s p f)))
 
-;; How many of the n bytes at `bytes` fit in w, in font f, with "..."
-;; after them where they don't all fit; -1 where they all do.
+;; How many of the n bytes at `bytes` fit in w, in font f, with an
+;; ellipsis after them where they don't all fit; -1 where they all do.
+;; They end where a character does.
 (func (fit-count [bytes (@ u8)] [n i32] [w f32] [f (@ font)]) -> i32
   (when (<= (chars-width bytes n f) w)
     (return -1))
-  (let ([room (- w (text-width "..." f))]
+  (let ([room (- w (text-width "…" f))]
         [k n])
     (while (and (> k 0) (> (chars-width bytes k f) room))
-      (dec! k))
+      (dec! k)
+      (while (and (> k 0) (= (bit-and (^ (+ bytes k)) #xc0) #x80))
+        (dec! k)))
     k))
 
 ;; Draws the n bytes at `bytes` in the box, its line in the box's
-;; middle, cut short with "..." where they don't fit.
+;; middle, cut short with an ellipsis where they don't fit.
 (func (ui-chars-in [x f32] [y f32] [w f32] [h f32] [bytes (@ u8)] [n i32]
                    [p paint] [f (@ font)] [align i32])
   (let ([top (nearest (+ y (* 0.5 (- h (font-height f)))))]
         [k (fit-count bytes n w f)])
     (if (>= k 0)
-        (drop (draw-text (draw-chars x top bytes k p f) top "..." p f))
+        (drop (draw-text (draw-chars x top bytes k p f) top "…" p f))
         (let ([tw (chars-width bytes n f)]
               [left (case align
                       [(align-center) (+ x (* 0.5 (- w tw)))]

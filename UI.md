@@ -143,6 +143,13 @@ field's caret).
   was. A list and a table scroll so, and draw only the rows that show.
 - **Text** that a field edits is a text of `ggg/text` (a vector of
   bytes, UTF-8) that the app made; `text-is!` sets it from a string.
+  The caret goes a character at a time, and Backspace and Delete take
+  one whole; a word, for Control and Alt, is letters, digits and `_`,
+  and past ASCII any character but Latin-1's signs and those from
+  U+2000 to U+2BFF, so a word ends at „quotes“, a dash or an ellipsis
+  as it does at a space. Text cut short to fit ends in an ellipsis,
+  …, after the last character that fits. An app that imports
+  `ggg/unicode` has fields that show any character, as text does.
   `string-of` lasts a frame only, so text that is kept is a text. A
   number in it is written by `ggg/decimal`: `(string-of (str
   (fixed-string db 1)) " dB")`, `figures-string`, `clock-string`.
@@ -294,7 +301,8 @@ What the kit needed of `ggg/gfx.schwa`:
 
 `tests/ui.schwa`, in `./build test`, runs the kit under Node with no
 screen: dates and weekdays over four hundred years, a button pressed
-and not pressed, Tab's order, typing in UTF-8, words chosen and cut, a
+and not pressed, Tab's order, typing in UTF-8, German edited a
+character and a word at a time, words chosen and cut, a
 paste, tags made and taken, a dropdown chosen by keys and shut by
 Escape, a slider by keys and dragged past its end, a list's keys and a
 calendar's, the small parts (a titled card, a badge, a key, a glyph of

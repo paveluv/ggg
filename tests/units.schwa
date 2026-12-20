@@ -68,6 +68,37 @@
 (func (labelled [n i32]) -> (@ str)
   (string-of "<" (int n) ">"))
 
+;; Bytes of UTF-8, and what each run of them is read as: where it
+;; begins, how many bytes there are from there, the code, and how many
+;; of the bytes are it. A run that is no character is U+FFFD, as long
+;; as the bytes that begin one and go no further.
+(data utf8-bytes u8
+  #x41 #xc3 #xa4 #xe2 #x82 #xac #xf0 #x9f #x98 #x80
+  #x80 #xc0 #x80 #xc3 #x41 #xe2 #x82 #x41 #xe0 #x80 #x80
+  #xed #xa0 #x80 #xf4 #x90 #x80 #x80 #xf5 #xe2 #x82)
+(data utf8-reads i32
+  0 1 #x41 1                            ; A
+  1 2 #xe4 2                            ; ä
+  3 3 #x20ac 3                          ; €
+  6 4 #x1f600 4                         ; a face, past the first plane
+  10 1 #xfffd 1                         ; a byte that goes on one, alone
+  11 2 #xfffd 1                         ; C0, which begins none
+  13 2 #xfffd 1                         ; a beginning, and A
+  15 3 #xfffd 2                         ; € cut short by A
+  18 3 #xfffd 1                         ; a small code written long
+  21 3 #xfffd 1                         ; a surrogate
+  24 4 #xfffd 1                         ; past U+10FFFF
+  28 1 #xfffd 1                         ; F5, which begins none
+  29 2 #xfffd 2)                        ; cut short where the bytes end
+(const utf8-runs 13)
+
+(test utf8-read
+  (for (k 0 utf8-runs)
+    (let ([row (+ utf8-reads (* 4 k))]
+          [(c len) (char-at (+ utf8-bytes (^ row)) (^ (+ row 1)))])
+      (check (= c (^ (+ row 2))))
+      (check (= len (^ (+ row 3)))))))
+
 (func (frame-count) -> i32
   (i32.store (frame-new i32) 3)
   3)
@@ -2458,6 +2489,68 @@
     (check (not fonts-stale))
     (font-init! one-font face 14.0 700)
     (check fonts-stale))
+  (gfx-begin))
+
+;; Text is UTF-8. Each character is measured by its glyph, which is
+;; asked of the host once (here each glyph's advance is its place in
+;; the font's table, its box 3 by 5, to tell them apart); a character
+;; past the repertoire, and bytes that are no UTF-8, are the stand-in,
+;; once for each run; a character's box is its glyph's without the
+;; pixel spared around it; and each glyph is a record, none of them
+;; bytes.
+(data strasse u8 #x53 #x74 #x72 #x61 #xc3 #x9f #x65)
+(data not-text u8 #xe4 #xb8 #xad #xff #xe2 #x82 #x41)
+
+(test text-of-utf8
+  (gfx-begin)
+  (font-init! one-font "serif" 10.0 400)
+  (let ([at (font.glyphs one-font)])
+    (for (k 0 glyph-count)
+      (let ([g (+ at k)])
+        (set! (glyph.advance g) (f32 k))
+        (set! (glyph.left g) -2.0)
+        (set! (glyph.top g) 9.0)
+        (set! (glyph.w g) 3.0)
+        (set! (glyph.h g) 5.0)))
+    (set! (glyph.w (+ at 0)) 0.0))
+  ;; where each run of the repertoire is, and what is past it
+  (check (= (char-advance #x20 one-font) 0.0))
+  (check (= (char-advance #x7e one-font) 94.0))
+  (check (= (char-advance #xa0 one-font) 95.0))
+  (check (= (char-advance #xe4 one-font) 163.0))
+  (check (= (char-advance #x17f one-font) 318.0))
+  (check (= (char-advance #x2000 one-font) 319.0))
+  (check (= (char-advance #x201e one-font) 349.0))
+  (check (= (char-advance #x203a one-font) 377.0))
+  (check (= (char-advance #x20ac one-font) 378.0))
+  (let ([stand-in (f32 glyph-stand-in)])
+    (for (k 0 7)
+      (check (= (char-advance (case k [(0) #x1f] [(1) #x7f] [(2) #x9f]
+                                [(3) #x180] [(4) #x203b] [(5) #x4e2d]
+                                [else #x1f600])
+                              one-font)
+                stand-in)))
+    ;; S t r a ß e; and 中, a byte that begins none, € cut short, A
+    (check (= (chars-width strasse 7 one-font)
+              (f32 (+ 51 84 82 65 (+ 95 (- #xdf #xa0)) 69))))
+    (check (= (chars-width not-text 7 one-font) (+ (* 3.0 stand-in) 33.0)))
+    (check (= (text-width "Straße" one-font) (chars-width strasse 7 one-font)))
+    ;; one record for each character
+    (let ([from (gfx-record-count)])
+      (check (= (draw-chars 10.0 0.0 not-text 7 (rgb #xffffff) one-font)
+                (+ 10.0 (* 3.0 stand-in) 33.0)))
+      (check (= (gfx-record-count) (+ from 4)))))
+  (let ([(left top w h) (char-box #xdf one-font)])
+    (check (= left -1.0))
+    (check (= top 8.0))
+    (check (= w 1.0))
+    (check (= h 3.0)))
+  (let ([(left top w h) (char-box #x20 one-font)])
+    (check (= w 0.0))
+    (check (= h 0.0)))
+  ;; drawn again as they are asked for, once the font is made again
+  (font-init! one-font "serif" 12.0 400)
+  (check (= (char-advance #xe4 one-font) 0.0))
   (gfx-begin))
 
 ;; A gradient that the extras have no room for is no color, and writes

@@ -1613,7 +1613,25 @@ instanced call. The shader makes a rectangle for each record, covers
 its pixels by the distance to the record's shape, and colors them by
 its paint, a color or a gradient. What doesn't fit a record (a
 gradient's stops, a polygon's points) goes to a second buffer, the
-extras. Glyphs come from an atlas that the host draws once per font.
+extras.
+
+Text is UTF-8, and a glyph is a record too, covered from an atlas: the
+host draws a glyph into it as the app first draws or measures that
+character, so the atlas holds what is shown and no more. A font has
+ASCII's printing characters, Latin-1 Supplement, Latin Extended-A,
+General Punctuation up to the single guillemets (spaces, dashes,
+quotes, the ellipsis) and the euro sign: German, French, Polish, Czech,
+Hungarian and their kin. Any other character is drawn as one stand-in,
+the font's U+FFFD, unless the module imports `ggg/unicode`: then each
+is drawn as itself, Greek, Cyrillic, Chinese, Japanese and Korean,
+arrows and signs, in the font or in another that has it, one glyph
+after another from left to right. Its memory is 40 bytes for each
+character of each font, as they are first drawn; a module that does
+not import it has none of its code. Bytes that are no UTF-8 are the
+stand-in always. A character's advance and the box of its ink are
+`char-advance` and `char-box`; a line's are `font-ascent`,
+`font-descent` and `font-height`; and `char-at` (`ggg/base`) reads a
+character of UTF-8 and says how many bytes it is.
 
 ### Shaders
 
@@ -2174,7 +2192,27 @@ changes, so that schwa can keep up.
 
 ## Known gaps
 
-- Text is ASCII only, and from the browser's fonts.
+- Text past the repertoire above (`ggg/unicode`) is a glyph for each
+  character, left to right: scripts whose letters join or reorder
+  (Arabic, Hebrew's order, the scripts of India), a letter written as
+  its base and a combining mark, and emoji of several characters are
+  not shaped, and emoji are drawn in one color. Without `ggg/unicode`,
+  every other character is the stand-in. A font is of one size: text
+  that grows is a font made again each time, as there are no glyphs
+  that scale (by distances, say). Text is drawn in the frame only, and
+  not into a pass's texture. The atlas is 2048 pixels square, and is
+  emptied as a frame begins once it is seven eighths full, so that it
+  holds what the frame shows; the glyphs shown are then drawn again,
+  in that frame. A frame that shows more than fits (the whole
+  repertoire in five fonts of 20 pixels fits up to a scale of 3;
+  Chinese characters of 16 pixels, 13,251 at a scale of 1, 4,040 at 2
+  and 1,917 at 3) draws those that do, and every frame like it draws
+  them all again. A character
+  that no font has is drawn as the host draws such a one: the font's
+  U+FFFD in C, a box in a browser. The console places a line's
+  colored pieces, its caret and what it lights by bytes: past a
+  character beyond ASCII they stand a column further on for each of
+  its bytes after the first.
 - No clips, turns or images yet; one shader variant draws everything.
 - A shader is written in WGSL, for a browser, in SPIR-V, for
   Vulkan, and in MSL, for a Mac. In SPIR-V each instruction

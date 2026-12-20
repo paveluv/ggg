@@ -1,0 +1,88 @@
+;;; tests/unicode.schwa — characters past gfx's repertoire, each a glyph
+;;; of its own (ggg/unicode), without a screen. Under Node the host draws
+;;; nothing, and writes nothing of a glyph: what a glyph measures is
+;;; written here, by hand.
+
+(module (tests unicode)
+  (import (ggg base) (internals (ggg gfx)) (internals (ggg unicode))))
+
+(buffer one-font font 1)
+(buffer two-font font 1)
+
+;; Gives character c of font f an advance of a, in its glyph.
+(func (advance! [f (@ font)] [c i32] [a f32])
+  (set! (glyph.advance (glyph-of f c)) a))
+
+(func (fonts!)
+  (gfx-begin)
+  (font-init! one-font "serif" 10.0 400)
+  (font-init! two-font "serif" 20.0 400))
+
+;; A character past the repertoire has a glyph of its own, in each font;
+;; what is no character is the stand-in still.
+(test glyphs-of-their-own
+  (fonts!)
+  (let ([stand-in (glyph-of one-font #xfffd)]
+        [alpha (glyph-of one-font #x3b1)])
+    (check (!= alpha stand-in))
+    (check (= (glyph-of one-font #x3b1) alpha))
+    (check (!= (glyph-of one-font #x3b2) alpha))
+    (check (!= (glyph-of two-font #x3b1) alpha))
+    (check (!= (glyph-of one-font #x10fffd) stand-in))
+    ;; the repertoire's are gfx's, as they were
+    (check (= (glyph-of one-font #xe4)
+              (+ (font.glyphs one-font) (+ glyph-latin (- #xe4 #xa0)))))
+    ;; C1's controls, and what is past Unicode or below it, are not
+    (check (= (glyph-of one-font #x85) stand-in))
+    (check (= (glyph-of one-font #x1f) stand-in))
+    (check (= (glyph-of one-font #x110000) stand-in))
+    (check (= (glyph-of one-font -5) stand-in))))
+
+;; Text is measured by its glyphs, past the repertoire and in it.
+(data mixed u8
+  #xce #xb1                             ; α
+  #xff                                  ; no UTF-8: the stand-in
+  #xe4 #xb8 #xad                        ; 中
+  #x41)                                 ; A
+
+(test widths
+  (fonts!)
+  (advance! one-font #x3b1 7.0)
+  (advance! one-font #x4e2d 16.0)
+  (advance! one-font #xfffd 5.0)
+  (advance! one-font #x41 3.0)
+  (check (= (char-advance #x4e2d one-font) 16.0))
+  (check (= (chars-width mixed 7 one-font) 31.0))
+  (check (= (text-width "αα中" one-font) 30.0))
+  (check (= (draw-chars 2.0 0.0 mixed 7 (rgb #xffffff) one-font) 33.0)))
+
+;; The table grows as characters come, and loses none.
+(test many
+  (fonts!)
+  (let ([from (unicode-glyphs)])
+    (for (i 0 3000)
+      (advance! one-font (+ #x5000 i) (f32 (bit-and i 15))))
+    (check (= (unicode-glyphs) (+ from 3000)))
+    (let ([wrong 0])
+      (for (i 0 3000)
+        (unless (= (char-advance (+ #x5000 i) one-font)
+                   (f32 (bit-and i 15)))
+          (inc! wrong)))
+      (check (= wrong 0)))
+    ;; asked again, a character takes no slot more
+    (drop (glyph-of one-font #x5000))
+    (check (= (unicode-glyphs) (+ from 3000)))))
+
+;; A font made again otherwise has its glyphs drawn again, as the host
+;; is asked for them; another font's are as they were.
+(test drawn-again
+  (fonts!)
+  (advance! one-font #x3b1 7.0)
+  (advance! two-font #x3b1 9.0)
+  (check (= (char-advance #x3b1 one-font) 7.0))
+  (font-init! one-font "serif" 11.0 400)
+  (check (= (char-advance #x3b1 one-font) 0.0))
+  (check (= (char-advance #x3b1 two-font) 9.0))
+  ;; and as the next frame begins, every font's are
+  (gfx-begin)
+  (check (= (char-advance #x3b1 two-font) 0.0)))

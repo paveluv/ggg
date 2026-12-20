@@ -221,6 +221,38 @@
   (draw-field)
   (check (holds? (sure field) "one  a b")))
 
+;; German: the caret goes a character at a time, Delete takes one whole,
+;; and a word ends at quotes and dashes as it does at a space.
+(test german
+  (theme!)
+  (set! field (text-of none))
+  (text-is! (sure field) "„Grüße aus Köln“ – fertig")
+  (ui-focus! 20)
+  (draw-field)
+  (key! key-home 0)
+  (key! key-right 0)
+  (key! key-right 0)
+  (key! key-right 0)
+  (key! key-delete 0)
+  (check (holds? (sure field) "„Grße aus Köln“ – fertig"))
+  (type-in "u")
+  (check (holds? (sure field) "„Gruße aus Köln“ – fertig"))
+  ;; over the words, and not the quote after the third
+  (key! key-home 0)
+  (key! key-right mod-ctrl)
+  (key! key-right mod-ctrl)
+  (key! key-right mod-ctrl)
+  (key! key-backspace mod-ctrl)
+  (check (holds? (sure field) "„Gruße aus “ – fertig"))
+  (key! key-end 0)
+  (key! key-backspace mod-ctrl)
+  (check (holds? (sure field) "„Gruße aus “ – "))
+  (key! key-backspace mod-ctrl)
+  (check (holds? (sure field) "„Gruße "))
+  (key! key-backspace 0)
+  (key! key-backspace 0)
+  (check (holds? (sure field) "„Gruß")))
+
 ;;; ---------------------------------------------------------------- tags
 
 (var tags (@? (vec u8)) none)

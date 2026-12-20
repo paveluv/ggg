@@ -1283,6 +1283,15 @@ GPU. Each trick below says whether it was measured.
   before, and 15% faster in the engines that write nothing out
   (`tools/bench.mjs`). `(inline f x)` and `(call f x)` decide at one
   call.
+- **No call in a hot loop, not even one never made.** V8 stores what
+  the loop carries (a sum, say) and loads it again at every turn where
+  the loop has a call in it anywhere, on a path taken or not. A loop
+  of what is quick, left by a `br` for the rare case, which a loop
+  around it does with its calls and comes back, keeps it in a register:
+  `chars-width` (`ggg/gfx.schwa`) went from 2.2 to 0.5 ns a character
+  with `--no-liftoff`, and from 3.9 to 2.2 with `--liftoff-only`.
+  Branch hints, which schwa has not (`WEBASSEMBLY.md`), are the other
+  way to say which path is rare.
 - **Work four at a time.** `sin4`, four sines as one vector, is 2.4
   times as fast a sine as `sin`. Lay floats in rows (`rows`), load
   with `f32x4.load`, and use masks and `v128.bitselect` for `if`.
@@ -1834,3 +1843,59 @@ follows its module on the command line; an app's what follows `--` in
 the host in C and under Node (`out/ggg app -- a b`), and `&arg=` in a
 browser's page, one for each (host/README.md). `(ggg program)` hands
 them on.
+
+## 16. Text
+
+Text is UTF-8: a string, a `text` of `ggg/text`, and what `draw-text`,
+`draw-chars`, `text-width` and `chars-width` (`ggg/gfx`) take. A
+character is a code of Unicode's, an i32.
+
+```scheme
+(buffer big font 1)                     ; a font is a static buffer
+(font-init! big "sans-serif" 24.0 700)  ; again as it was: costs nothing
+(draw-text x y "„Grüße“ – Straße …" ink big) ; returns where it ends
+(text-width "Öl" big)                   ; logical pixels
+(char-advance #xdf big)                 ; how far ß moves the pen
+(char-box #xe4 big)                     ; ä's ink: left of the pen, top
+                                        ; above the baseline, w, h
+(font-ascent big) (font-descent big) (font-height big)
+(char-at bytes n)                       ; ggg/base: a character's code,
+                                        ; and how many of the n bytes
+```
+
+- **What a font has**: ASCII's printing characters, Latin-1
+  Supplement, Latin Extended-A, General Punctuation up to U+203A
+  (spaces, dashes, quotes, the ellipsis, per mille, primes, ‹ ›) and
+  €. Bytes that are no UTF-8 (each run that begins a character and
+  goes no further, as a browser reads them) are drawn as one stand-in,
+  the font's U+FFFD, and as wide. The list is `glyph-index` in
+  gfx.schwa: a run more is a line there and 28 bytes a font for each
+  character.
+- **Any other character is the stand-in, unless the module imports
+  `ggg/unicode`**: then it is drawn as itself, in the font or in
+  another that has it, a glyph for each character, left to right (no
+  joining, reordering or marks on letters). Nothing else is asked of
+  the app. Its slots are 40 bytes for each character of each font, as
+  characters are first met; a module that doesn't import it has none
+  of its code, as gfx's hook `glyph-past` has the stand-in for its
+  body until a library above gives it another. `(unicode-glyphs)` says
+  how many slots there are.
+- **A glyph is drawn as it is first asked for**, drawn or measured: the
+  host draws it into the atlas then, so the atlas holds what is shown.
+  A font made otherwise, a new scale, or an atlas seven eighths full,
+  has every glyph drawn again, as asked, from the next frame on.
+- **What it costs**, in V8: printing ASCII whose glyphs are drawn is
+  read by a loop with no call (section 11, "No call in a hot loop"),
+  0.5 ns a character to measure and 1.5 to draw; a character past it
+  is a call to `char-at` and one to `glyph-of`, some 3 ns more. German
+  text is measured at 1.2 ns a character, and Chinese, with
+  `ggg/unicode`, at 8.4: its slot is found by a hash.
+- **Measure with the accessors**, never the font's record, whose
+  layout is gfx's own. `char-box` is in logical pixels and on whole
+  device pixels; a character with no ink, a space, has a box of no
+  size.
+- **Walk text by characters**: `(char-at p n)` is the character at p
+  of n bytes, and how many it takes; a byte `(bit-and b #xc0)` = #x80
+  goes on a character, and is never where one is cut.
+- Text is drawn in the frame only. A font is of one size: text that
+  grows is a font made again each frame, which draws its glyphs again.

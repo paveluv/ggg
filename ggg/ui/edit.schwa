@@ -51,27 +51,40 @@
       (inc! j))
     j))
 
-;; Whether a byte is of a word: a letter, a digit, _, or any byte of a
-;; character past ASCII.
-(func (word-byte? [b i32]) -> i32
-  (or (and (>= b #\0) (<= b #\9)) (and (>= b #\a) (<= b #\z))
-      (and (>= b #\A) (<= b #\Z)) (= b #\_) (>= b 128)))
+;; Whether a character is of a word: a letter, a digit or _; and past
+;; ASCII any but Latin-1's signs and those from U+2000 to U+2BFF
+;; (spaces, dashes, quotes, the ellipsis, arrows, shapes).
+(func (word-char? [c i32]) -> i32
+  (cond
+    [(< c #x80) (or (and (>= c #\0) (<= c #\9)) (and (>= c #\a) (<= c #\z))
+                    (and (>= c #\A) (<= c #\Z)) (= c #\_))]
+    [(< c #xc0) (one-of c #xaa #xb5 #xba)]
+    [(one-of c #xd7 #xf7) 0]
+    [else (or (< c #x2000) (>= c #x2c00))]))
+
+;; Whether the character at i, and the one before i, are of a word.
+(func (word-at? [t (@ (vec u8))] [i i32]) -> i32
+  (let ([(c len) (char-at (+ (bytes-of t) i) (- (vec-count t) i))])
+    (word-char? c)))
+
+(func inline (word-before? [t (@ (vec u8))] [i i32]) -> i32
+  (word-at? t (char-before t i)))
 
 (func (word-before [t (@ (vec u8))] [i i32]) -> i32
   (let ([j i])
-    (while (and (> j 0) (not (word-byte? (byte-at t (- j 1)))))
-      (dec! j))
-    (while (and (> j 0) (word-byte? (byte-at t (- j 1))))
-      (dec! j))
+    (while (and (> j 0) (not (word-before? t j)))
+      (set! j (char-before t j)))
+    (while (and (> j 0) (word-before? t j))
+      (set! j (char-before t j)))
     j))
 
 (func (word-after [t (@ (vec u8))] [i i32]) -> i32
   (let ([n (vec-count t)]
         [j i])
-    (while (and (< j n) (not (word-byte? (byte-at t j))))
-      (inc! j))
-    (while (and (< j n) (word-byte? (byte-at t j)))
-      (inc! j))
+    (while (and (< j n) (not (word-at? t j)))
+      (set! j (char-after t j)))
+    (while (and (< j n) (word-at? t j))
+      (set! j (char-after t j)))
     j))
 
 ;; Where the line that i is on begins, and where it ends: at its
@@ -335,10 +348,10 @@
   (let ([n (vec-count t)]
         [a i]
         [b i])
-    (while (and (> a 0) (word-byte? (byte-at t (- a 1))))
-      (dec! a))
-    (while (and (< b n) (word-byte? (byte-at t b)))
-      (inc! b))
+    (while (and (> a 0) (word-before? t a))
+      (set! a (char-before t a)))
+    (while (and (< b n) (word-at? t b))
+      (set! b (char-after t b)))
     (when (= a b)
       (set! b (char-after t i)))
     (set! (editing.anchor e) a)

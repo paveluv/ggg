@@ -688,13 +688,25 @@ SAYS(gpu_pass_constant, own_pass_said, (d.what = CONSTANT, d.number = U(0)))
 
 static void font_load_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
-  float table[2 + 7 * 95];
-  uint8_t *to = host_import_span(U(3), sizeof table);
+  float line[2];
+  uint8_t *to = host_import_span(U(3), sizeof line);
   if (!to) return;
   char *family = string(U(0));
   if (!family) return;
-  font_load(side, family, F(1), I(2), table);
-  memcpy(to, table, sizeof table);
+  font_load(family, F(1), I(2), line);
+  memcpy(to, line, sizeof line);
+  free(family);
+}
+
+static void font_glyph_(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  float glyph[7];
+  GIVES_I32(0);
+  uint8_t *to = host_import_span(U(4), sizeof glyph);
+  if (!to) return;
+  char *family = string(U(0));
+  if (!family) return;
+  GIVES_I32(font_glyph(side, family, F(1), I(2), I(3), glyph));
+  memcpy(to, glyph, sizeof glyph);
   free(family);
 }
 
@@ -989,6 +1001,7 @@ static const Hosted HOSTS[] = {
   { "gpu", "pass-constant", gpu_pass_constant, "i", "" },
   { "gpu", "pass-end", gpu_pass_end, "", "" },
   { "font", "load", font_load_, "ifii", "" },
+  { "font", "glyph", font_glyph_, "ifiii", "i" },
   { "font", "reset", font_reset_, "", "" },
   { "clip", "offer", clip_offer, "i", "" },
   { "sound", "send", sound_send, "ii", "" },

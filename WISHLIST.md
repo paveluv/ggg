@@ -533,6 +533,23 @@ at the same quality, and is two coders in one, SILK's for speech and
 CELT's, with a coder of ranges under both, in Ogg's pages: a decoder
 several times the size of MP3's.
 
+## Which way a branch mostly goes
+
+A loop with a call in it anywhere, even on a path that is never taken,
+has V8 store what the loop carries and load it again at each turn
+(SCHWA.md, "No call in a hot loop"). Today such a loop is written as
+two: a loop of what is quick with no call, left by a `br` for the rare
+case, inside a loop that does that case and goes back. A branch hint
+(`branchHinting`, in Chrome, Safari and Node 26 by default, Firefox
+behind a flag) says the same with no second loop.
+
+Where, as of 2026-12-19: `chars-width` and `draw-chars` of
+`ggg/gfx.schwa`, text whose glyphs are drawn against a glyph not drawn
+yet, or a character past ASCII.
+
+Considered: nothing yet; it is not measured whether V8's hint does
+what the second loop does.
+
 ## Mistakes that are known to be taken
 
 Not wishes: each is to be refused, with a part of
