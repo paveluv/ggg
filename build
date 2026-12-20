@@ -144,7 +144,9 @@ binary() {
   mkdir -p "$2"
   "$wasm2c" "$1" -n program -o "$2/program.c"
   instantiating "$2"
-  cc -O2 "-I$WABT/include" "-I$runtime" "-I$2" \
+  # a multiply and an add each rounded, as WebAssembly says: gcc would
+  # fuse them, where the machine has FMA, into what rounds once
+  cc -O2 -ffp-contract=off "-I$WABT/include" "-I$runtime" "-I$2" \
     "$2/program.c" host/c/program.c "$runtime/wasm-rt-impl.c" \
     "$runtime/wasm-rt-exceptions-impl.c" "$runtime/wasm-rt-mem-impl.c" \
     -lm -lpthread -o "$3"
@@ -313,6 +315,8 @@ case "${1:-all}" in
     compile tests/numbers.schwa
     node tools/test.mjs out/numbers.wasm
     node tests/numbers.mjs
+    compile tests/elementary.schwa
+    node tools/test.mjs out/elementary.wasm
     compile tests/urls.schwa
     node tools/test.mjs out/urls.wasm
     compile tests/crypto.schwa
@@ -585,8 +589,10 @@ has" >&2
       gcc -std=gnu11 -O2 -w $with -c "$runtime/$file.c" \
         -o "$objects/$file.o"
     done
-    gcc -std=gnu11 -O2 -w $with -include host/c/native/vectors.h \
-      "-I$made" -c "$made/app.c" -o "$made/app.o"
+    # no multiply and add fused into one rounding, as binary() says
+    gcc -std=gnu11 -O2 -ffp-contract=off -w $with \
+      -include host/c/native/vectors.h "-I$made" -c "$made/app.c" \
+      -o "$made/app.o"
     gcc -std=gnu11 -O2 -Wall -Ihost/c/native $with \
       -include host/c/native/vectors.h "-I$made" \
       -c "$made/glue.c" -o "$made/glue.o"

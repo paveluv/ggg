@@ -1295,6 +1295,11 @@ GPU. Each trick below says whether it was measured.
 - **Work four at a time.** `sin4`, four sines as one vector, is 2.4
   times as fast a sine as `sin`. Lay floats in rows (`rows`), load
   with `f32x4.load`, and use masks and `v128.bitselect` for `if`.
+- **f64s two at a time, and a sine with its cosine.** `exp-f64x2` is
+  1.7 times as fast an exp as `exp-f64`, and `sin-cos-f64x2` 1.4 times
+  as fast as `sin-cos-f64`, which is 1.4 times as fast as `sin-f64`
+  and `cos-f64` of one angle; each gives the bits of the one alone
+  (section 13).
 - **Threads for what is wide.** `parallel-for` over forty million
   sines: 117 ms on one thread, 16 ms on eight.
 - **`(interruptible)` costs** 8% on the tightest loop there is (a byte
@@ -1684,38 +1689,86 @@ between frames, by the id the app gives each widget.
 ## 13. Numbers
 
 `ggg/decimal` writes numbers as text and reads them back, and
-`ggg/math` has logarithms, powers, sines and cosines of f64s. Neither
-costs an app a byte until it calls them.
+`ggg/math` has the elementary functions of f64s, which give the same
+bits on every engine. Neither costs an app a byte until it calls them.
 
 ```scheme
 (text-fixed! t 9.96 1)                  ; "10.0": decimals, 0 to 17
 (text-figures! t 0.00125 2)             ; "0.0013": digits that count
+(text-fixed-even! t 0.125 2)            ; "0.12": a half to the even one
+(text-figures-even! t 2.5 1)            ; "2"
+(text-shortest! t 0.1)                  ; "0.1": the fewest that read back
 (text-clock! t 187.4 1)                 ; "3:07.4"; from an hour 1:02:05
 (string-of (str (fixed-string db 1)) " dB")   ; strings of the frame
+(shortest-string x)                     ; also fixed-even-string ...
 (let ([(x end) (read-number at limit)]) ...)  ; end = at: no number
 ```
 
 - **Written as rounded exactly**, from the double's own value: a half
   goes away from 0, 0.125 to "0.13", and 1.005, a little less, to
-  "1.00". What rounds to 0 has no sign; `nan`, `inf`, `-inf`. From
+  "1.00"; with `-even`, a half goes to the even digit, 0.125 to "0.12"
+  and 2.5 to "2", and only what is exactly a half is rounded
+  otherwise. What rounds to 0 has no sign; `nan`, `inf`, `-inf`. From
   10^19 up, and with figures below a millionth, with an exponent:
   `1.5e21`, `2.5e-9`. JavaScript's `toFixed` and `toPrecision` round
-  the same, and `tests/numbers.mjs` holds the writers to them.
+  the same, and `tests/numbers.mjs` holds the writers to them, and
+  the `-even` ones to the number worked out exactly.
+- **Shortest**: the fewest digits that `read-number` (or `Number`)
+  reads back as the same f64, and of those the nearest, a half to the
+  even one: as JavaScript's `String` writes a number, plain from 1e-7
+  to below 1e21 and with an exponent past that (`1e21`, `5e-324`, no
+  plus), and -0 as `-0`. Exact: in whole numbers of 128 bits (the high
+  half of a product by `mul-high-u64`) where x is m 2^e of e from -86
+  to -1, some 60 ns; else in limbs, Burger and Dybvig's way, up to
+  1 µs at the ends of the f64s. 58,000 numbers in `tests/numbers.mjs`
+  are written as `String` writes them and read back.
 - **Read** is a sign, digits with a point, an exponent (`-2.5e3`,
   `.5`, `1E+21`), to the nearest f64 and a half to the even one, of
   however many digits, as `Number` reads: 17 figures written are read
   back the same. `read-int` reads an i64. `skip-blanks` and `word-end`
   walk a line. Each returns where it stopped.
-- **Of f64s**, the type in the name: `ln-f64`, `log2-f64`,
-  `log10-f64`, `exp-f64`, within 5e-16 of `Math`'s; `pow-f64`, exact
-  of a whole power up to 64 where the result fits, else within 2e-13
-  (y ln x near ±700); `sin-f64` and `cos-f64` within 2e-16 up to
-  2.1e8, within an ulp of x beyond that, and no number from 2^53. Of
-  f32s, `ln`, `log2`, `log10`, `exp`, `pow` are the f64's rounded, and
-  a GPU's own in a shader.
-- **What it costs**, in bytes of a module: a writer some 2.2 KB (the
-  three 2.7 KB), `read-number` 2.1 KB, `read-int` 0.3 KB, an f64
-  logarithm or `exp` 0.5 KB, `pow-f64` 1.3 KB, the seven 2.0 KB.
+- **Of f64s**, the type in the name: `sin-f64`, `cos-f64`,
+  `sin-cos-f64` (both, the bits of each alone, for 70% of the time of
+  the two), `tan-f64`, `asin-f64`, `acos-f64`, `atan-f64`,
+  `atan2-f64`, `exp-f64`, `ln-f64`, `log2-f64`, `log10-f64`,
+  `pow-f64`. Of adds, multiplies, divides, square roots and bits only,
+  each rounded as WebAssembly says, so every engine gives the same
+  bits, and so does a native build (`-ffp-contract=off`;
+  `tests/same-bits.schwa`). fdlibm's ways, as Java's `StrictMath` and
+  V8's `Math`; an angle of any size brought near 0 exactly (Payne and
+  Hanek's, by whole numbers), not a number from 2^53 as before. Within
+  an ulp of the exact value: the worst `tools/ulps.mjs` found over
+  20,000 to 40,000 numbers each, against values worked out exactly
+  (`tests/elementary.ss`), is sin 0.76, cos 0.74, tan 0.77, asin 0.79,
+  acos 0.89, atan 0.62, atan2 0.65 (V8's 1.38), exp 0.81, ln, log2
+  and log10 0.50 (V8's log10 1.55), pow 0.78 (V8's 0.50); 90 to 99.98%
+  rounded right. `tests/elementary.schwa` holds each to its bound
+  (0.8, 0.7, 0.9, 0.85, 0.51) at values kept in
+  `tests/elementary-values.schwa`. C's edges: 1 to any power is 1, and
+  so is -1 to an endless one, where JavaScript says NaN. Of f32s,
+  `ln`, `log2`, `log10`, `exp`, `pow` are the f64's rounded, and a
+  GPU's own in a shader.
+- **Two lanes**: `exp-f64x2` and `sin-cos-f64x2`, each lane as the
+  f64 one gives it, to the bit, by the same polynomial; a lane that
+  needs the rare way (a far angle, exp near the ends) has both done
+  one at a time. `exp-f64x2` is 2.1 ns a value against 3.6;
+  `sin-cos-f64x2` 5.6 a pair against 8.0.
+- **`fma-f64`**: a b + c rounded once, as an FMA instruction: in
+  WebAssembly there is none of f64s, and `relaxed_madd` may round
+  twice. Dekker's product and Knuth's sum where they are exact (a b
+  from 2^-960 to 2^960, c no more), 4.2 ns against 0.6 for `(+ (* a b)
+  c)`, 3.5 as `(inline fma-f64 a b c)`; else whole numbers, 27 ns.
+  `fma-f64x2` is 6.4 ns a pair. A native build could have the
+  machine's own: C's `fma()` rounds once too, so the bits are the
+  same. `mul-high-u64` is the high 64 bits of a product of u64s, 128
+  bits, as wide arithmetic would give it (`WEBASSEMBLY.md`).
+- **What it costs**, in bytes of a module: a writer some 2.3 KB (the
+  three 2.9 KB), shortest 3.5 KB alone and 2.3 KB more with another,
+  `read-number` 2.1 KB, `read-int` 0.3 KB; `sin-f64` 1.4 KB (0.5
+  before, of the right reduction of a far angle; `sin-cos-f64` 1.5),
+  `tan-f64` 1.7, `atan2-f64` 1.3, `asin-f64`, `acos-f64`, `atan-f64`,
+  a logarithm or `exp` 0.5 to 0.7, `pow-f64` 2.3 (1.3 before),
+  `fma-f64` 1.7, all thirteen 10.7.
 
 ## 14. The network
 

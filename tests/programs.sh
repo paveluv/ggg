@@ -21,6 +21,9 @@
 #   CertificateRequest, a KeyUpdate, a byte at a time, 10 MB; and says
 #   what is wrong, in words, a downgrade on the way among it; by Node
 #   and with no engine;
+# - tests/same-bits.schwa works out the functions of f64s of
+#   ggg/math.schwa at many numbers, and the hash of their bits must be
+#   the one written here, by Node and with no engine;
 # - tests/read-forms.schwa reads every file of schwa in the tree with the
 #   compiler's own reader, and what it reads must be what Chez's reader
 #   reads of the same file (tests/forms.ss), to the bit; and of a file
@@ -163,6 +166,29 @@ else
   node tests/net.mjs out/echo.wasm
   node tests/http.mjs out/get.wasm
   node tests/tls.mjs out/get.wasm
+fi
+
+# the functions of f64s, the same bits by Node and, where wasm2c is,
+# with no engine: a change to any of them changes the hash here too
+bits=9149803791545289642
+node tools/run.mjs out/schwac.wasm tests/same-bits.schwa out/same-bits.wasm \
+  > /dev/null
+said="$(node tools/run.mjs out/same-bits.wasm)"
+if [ "$said" != "$bits" ]; then
+  echo "FAIL same-bits: by Node the hash is $said, not $bits"
+  exit 1
+fi
+if [ -e host/c/unpacked/wabt/bin/wasm2c ] || command -v wasm2c > /dev/null
+then
+  ./build program tests/same-bits.schwa > /dev/null
+  said="$(out/same-bits-program)"
+  if [ "$said" != "$bits" ]; then
+    echo "FAIL same-bits: with no engine the hash is $said, not $bits"
+    exit 1
+  fi
+  echo "the functions of f64s give the same bits by Node and with no engine"
+else
+  echo "the functions of f64s give the bits they gave"
 fi
 
 scheme --script meta/build.ss tests/read-forms.schwa

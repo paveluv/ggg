@@ -1,0 +1,44 @@
+;;; tests/same-bits.schwa — a program that works out the functions of
+;;; f64s of ggg/math.schwa at 200,000 numbers each and says a hash of
+;;; all their bits: tests/programs.sh holds it to the one hash, by Node
+;;; and, where wasm2c is, with no engine. A C compiler that fused a
+;;; multiply and an add into one rounding, where the machine has FMA,
+;;; would give other bits (./build says -ffp-contract=off).
+
+(module (tests same-bits)
+  (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg program)
+          (ggg math)))
+
+;; FNV-1a of 64 bits, of whole f64s
+(var hash i64 #xcbf29ce484222325)
+(func (mix! [x f64])
+  (set! hash (* (bit-xor hash (i64.reinterpret_f64 x)) #x100000001b3)))
+
+(var state i64 #x9E3779B97F4A7C15)
+(func (draw) -> i64
+  (set! state (bit-xor state (shl state 13)))
+  (set! state (bit-xor state (shr-u state 7)))
+  (set! state (bit-xor state (shl state 17)))
+  state)
+
+;; Any finite f64 of either sign, of any size; or one from -10 to 10.
+(func (anywhere) -> f64
+  (f64.reinterpret_i64 (bit-and (draw) #xbfefffffffffffff)))
+(func (near) -> f64
+  (* (f64 (- (i32 (shr-u (draw) 40)) 8388608)) 1.1920928955078125e-6))
+
+(impl (main) -> i32
+  (for (i 0 200000)
+    (let ([x (if (bit-and i 1) (anywhere) (near))]
+          [y (near)])
+      (mix! (sin-f64 x)) (mix! (cos-f64 x)) (mix! (tan-f64 x))
+      (mix! (atan-f64 x)) (mix! (atan2-f64 y x)) (mix! (asin-f64 y))
+      (mix! (acos-f64 y)) (mix! (exp-f64 y)) (mix! (exp-f64 (* 70.0 y)))
+      (mix! (ln-f64 (abs x))) (mix! (log2-f64 (abs x)))
+      (mix! (log10-f64 (abs x))) (mix! (pow-f64 (abs y) x))
+      (mix! (pow-f64 (abs x) y)) (mix! (fma-f64 x y (near)))
+      (mix! (fma-f64 y y (- (* y y))))))
+  (let ([t (text-of none)])
+    (text-int! t hash)
+    (host-log (text->str none t)))
+  0)

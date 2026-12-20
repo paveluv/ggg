@@ -254,6 +254,9 @@ it, and `tests/portable.sh` keeps them out of the demos.
   the rest.
 - **Runs in:** Chrome 114, Firefox 145, Node 21.0, Wasmtime 15. **Not
   Safari**, where it is behind a flag.
+- **Not the same bits everywhere:** an engine may round `relaxed_madd`
+  once or twice. `fma-f64` and `fma-f64x2` (`ggg/math.schwa`) are
+  rounded once, in every engine, Safari's too.
 
 ## Not the language's
 
@@ -302,7 +305,10 @@ is delivered. Schwa writes nothing for them; a host may use them.
   and Wasmtime behind flags. It changes no behaviour, so it waits for
   the rest.
 - **Wide arithmetic** (`wideArithmetic`), phase 4: 128-bit adds and
-  multiplies. Behind a flag in every engine.
+  multiplies. Behind a flag in every engine. Until it ships,
+  `mul-high-u64` (`ggg/math.schwa`) is the high half of a product of
+  u64s by four products of halves, as `i64.mul_wide_u` would give it;
+  the shortest decimal and a far angle's reduction are of it.
 - **Compact import section** (`compactImportSection`), phase 4: Chrome
   behind a flag, and nowhere else.
 - **Stack switching** (`stackSwitching`), phase 3: Chrome behind a
