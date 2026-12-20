@@ -41,7 +41,10 @@
 #   piece to the byte (tools/sessions.mjs);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
-#   has, in the same words, with the line that the mistake is on;
+#   has, in the same words, with the line that the mistake is on; and so
+#   are files whose headers are mistaken (tests/fixtures/headers.schwa,
+#   tests/headers.mjs), which must be said as tests/fixtures/headers.txt
+#   has them;
 # - a module that is interruptible (tests/stops.schwa) is stopped in
 #   every kind of code that goes round, made to wait, and left to
 #   finish (tests/stops.mjs); a session's statement is stopped as
@@ -327,6 +330,20 @@ case "$by_schwa" in *"$said"*) ;; *)
   echo "FAIL the compiler in schwa takes (strict): $by_schwa"; exit 1 ;;
 esac
 echo "no header says (strict): all code is"
+
+# files whose headers are mistaken (tests/fixtures/headers.schwa): what
+# both compilers say of each, in the same words and with its line
+node tests/headers.mjs
+fold -s -w 80 out/headers.txt | sed 's/ *$//' > out/headers-folded.txt
+if ! cmp -s out/headers-folded.txt tests/fixtures/headers.txt; then
+  echo "FAIL a header's mistake is said otherwise than \
+tests/fixtures/headers.txt has it:"
+  diff out/headers-folded.txt tests/fixtures/headers.txt | head -6 |
+    cut -c1-200
+  exit 1
+fi
+echo "of $(cat out/headers/count) files, each with a header mistaken or \
+none, both compilers say the same: the mistake, and its line"
 
 # what is interruptible: a module, whose every kind of code that goes
 # round is stopped; a session, as ctrl-C stops what it runs; and the

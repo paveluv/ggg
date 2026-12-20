@@ -8061,7 +8061,7 @@
             [else (expand-fn! d)
                   (for-each reach! (fn-refs d))]))))
     (when (null? *exports*)
-      (schwa-error "nothing is exported to the host: the module is empty"))
+      (schwa-error "nothing is exposed to the host: the module is empty"))
     (for-each (lambda (e) (reach! (cdr e))) *exports*)
     (when *start* (reach! *start*))
     ;; a function in the table is in the module, whoever took its

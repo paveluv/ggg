@@ -2128,7 +2128,9 @@
 
 ;; Reads what a header says of its library's layer, and checks what it
 ;; holds: a library says its layer once, and a module's top file has
-;; none and exports nothing.
+;; none and exports nothing. The clauses are checked in their order,
+;; and the compiler that Chez runs checks them so too: the first
+;; mistake that each says is the same.
 (func (header-layer! [l (@ lib)] [clauses (@? form)] [line i32])
   (let ([said 0]
         [exports 0])
@@ -2139,8 +2141,11 @@
            (let ([n (form-cdr c)])
              (while n
                (inc! said)
-               (unless (and (= said 1) (= (form-kind (form-car n)) kind-int)
-                            (>= (form-int-value (form-car n)) 0))
+               ;; a module has none, which is said when every clause is read
+               (unless (or (lib.module l)
+                           (and (= said 1)
+                                (= (form-kind (form-car n)) kind-int)
+                                (>= (form-int-value (form-car n)) 0)))
                  (fail-at c-path line
                           "a layer is a whole number from 0 up, said once"))
                (set! (lib.layer l) (i32 (form-int-value (form-car n))))
@@ -2166,8 +2171,8 @@
       [(= said 0)
        (fail-at c-path line
                 (string-of "a library says its layer, (layer n): what has "
-                           "none is a module's top file, (module name "
-                           "...)"))])))
+                           "none is a module's top file, (module "
+                           (str (lib-label l)) " ...)"))])))
 
 ;; Adds to a vector the names that a listed name stands for among the
 ;; definitions in a table: itself, and with a layout's name the names
@@ -2647,9 +2652,11 @@
     (when (= source none)
       (fail (string-of (str path) " can't be read")))
     (compiler-begin! who)
-    (unless (lib.module (load-source! path (sure source)))
-      (fail (string-of (str path) " is a library: a build begins from a "
-                       "module's top file, (module name ...)")))
+    (let ([top (load-source! path (sure source))])
+      (unless (lib.module top)
+        (fail (string-of (str path) " is a library: a build begins from a "
+                         "module's top file, (module " (str (lib-label top))
+                         " ...)"))))
     ;; after a mistake nothing is linked: the functions are checked
     (when (vec-count (sure said)) (stop!))
     (let ([m (try

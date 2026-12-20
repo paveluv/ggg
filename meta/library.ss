@@ -249,62 +249,85 @@
 ;; it is the top file of a module, an app's or a game's or a test's,
 ;; which has no layer, exports nothing and is imported by nothing: it
 ;; is what a build begins from.
+;;
+;; A mistake in the header is said on the header's line, and so is one
+;; in what it imports or exports. The header is checked as the compiler
+;; in schwa checks it (load-source! and header-layer!, build.schwa): its
+;; clauses in their order, so that the first mistake that each says is
+;; the same, in the same words.
 (define (load-library-forms! name path forms)
   (let* ([header (and (pair? forms) (form-datum (car forms)))]
-         [clauses (if (and (pair? header)
-                           (memq (car header) '(library module))
-                           (pair? (cdr header)) (equal? (cadr header) name))
-                      (cddr header)
-                      (fluid-let ([*cur-where* path])
-                        (schwa-error "the file doesn't begin (library ~s \
-                                      ...), nor (module ~s ...)"
-                                     name name)))]
+         [where (let ([line (and (pair? forms) (form-line (car forms)))])
+                  (if line (format "~a:~a" path line) path))]
+         [clauses
+          (fluid-let ([*cur-where* where])
+            (cond
+              [(null? forms)
+               (fluid-let ([*cur-where* (format "~a:1" path)])
+                 (schwa-error "the file is empty"))]
+              [(not (and (pair? header)
+                         (memq (car header) '(library module))
+                         (pair? (cdr header))))
+               (schwa-error "the file doesn't begin (library name ...), \
+                             nor (module name ...)")]
+              ;; this compiler looks for a library in the tree's root
+              ;; alone, so the name that it was loaded by says where the file is
+              [(not (equal? (cadr header) name))
+               (schwa-error "the file's header names ~s, which is not \
+                             where the file is"
+                            (cadr header))]
+              [else (cddr header)]))]
          [module? (eq? (car header) 'module)]
          [lib (make-lib name path #f (make-eq-hashtable)
                         (make-eq-hashtable) (make-eq-hashtable) '() #f
                         module?)])
-    ;; what the clauses of a kind hold, all together
+    ;; whether a clause is of a kind; and what those of a kind hold, all
+    ;; together
+    (define (clause? c kind) (and (pair? c) (eq? (car c) kind)))
     (define (clause kind)
       (apply append
-             (map cdr (filter (lambda (c) (eq? (car c) kind)) clauses))))
+             (map cdr (filter (lambda (c) (clause? c kind)) clauses))))
     (hashtable-set! *libs* name lib)
     (guard (c [#t (hashtable-delete! *libs* name) (raise c)])
       (fluid-let ([*lib* lib]
                   [*more-exports* '()]
                   [*cur-fn* #f]
                   [*cur-forms* '()]
-                  [*cur-where* path])
-        (for-each
-         (lambda (c)
-           (unless (and (pair? c)
-                        (memq (car c) '(layer import export)))
-             (schwa-error "~s is no part of a ~a's header" c
-                          (if module? 'module 'library))))
-         clauses)
-        (let ([layers (clause 'layer)])
+                  [*cur-where* where])
+        (let ([said 0] [exports? #f])
+          (for-each
+           (lambda (c)
+             (cond
+               [(clause? c 'layer)
+                (for-each
+                 (lambda (n)
+                   (set! said (+ said 1))
+                   ;; a module has none, which is said when every clause is read
+                   (unless (or module? (and (= said 1) (layer? n)))
+                     (schwa-error "a layer is a whole number from 0 up, \
+                                   said once"))
+                   (lib-layer-set! lib n))
+                 (cdr c))]
+               [(clause? c 'export) (when (pair? (cdr c)) (set! exports? #t))]
+               [(clause? c 'import) (void)]
+               [else
+                (schwa-error "~s is no part of a ~a's header" c
+                             (if module? 'module 'library))]))
+           clauses)
           (cond
             [module?
-             (when (pair? layers)
+             (when (> said 0)
                (schwa-error "a module's top file has no layer: it is \
                              above them all"))
-             (when (pair? (clause 'export))
+             (when exports?
                (schwa-error "a module's top file exports nothing: no \
                              library imports it, and what the host is \
                              given, expose gives"))]
-            [(null? layers)
+            [(= said 0)
              (schwa-error "a library says its layer, (layer n): what has \
                            none is a module's top file, (module ~s ...)"
-                          name)]
-            [(not (and (null? (cdr layers)) (layer? (car layers))))
-             (schwa-error "a layer is a whole number from 0 up, not ~s"
-                          (if (null? (cdr layers)) (car layers) layers))]
-            [else (lib-layer-set! lib (car layers))]))
-        ;; a mistake in an import is said to be on the header's line
-        (fluid-let ([*cur-where* (let ([line (form-line (car forms))])
-                                   (if line
-                                       (format "~a:~a" path line)
-                                       path))])
-          (for-each (lambda (spec) (import! lib spec)) (clause 'import)))
+                          name)]))
+        (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
         ;; a layout that a field named a place of, and nothing defined
         (let ([p (find (lambda (p) (eq? (layout-def-lib (car p)) lib))
