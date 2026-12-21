@@ -175,7 +175,10 @@ An app that runs threads needs a page that is cross-origin isolated.
 A server makes it so with two headers (COOP and COEP). Where the
 server doesn't send them, as `python3 -m http.server` and GitHub Pages
 don't, the page has a service worker add them, and reloads itself
-(`host/isolate.js`).
+(`host/isolate.js`). The same worker asks the server about each file on
+every load, so a page never runs one of today's files with another kept
+from yesterday. A plain server doesn't say how long a file may be kept,
+so the browser guesses, and may keep it for hours.
 
 `host/web/desktop.html` is a desktop: apps opened in windows side by
 side, each compiled from its source as it opens (A desktop, below). It
@@ -376,7 +379,9 @@ opens on the directory. `./build demo` makes it again from the sources.
 
 `tools/shot.mjs` runs a module in headless Chromium and saves a frame
 as the GPU drew it. Its header lists what it can do first (wait, move
-the mouse, press keys, run JavaScript):
+the mouse, press keys, run JavaScript). The JavaScript may click and
+type too, with the browser's own mouse and keys, as a person does
+(`await shot('click:X:Y')`):
 
 ```bash
 node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
@@ -460,11 +465,13 @@ shaders (`tools/measure.mjs`).
     in. `ggg-thread.js` runs a thread of a module, and `ggg-app.js` a
     module that runs in a thread of its own. `ggg-font.js` draws the
     glyphs, `ggg-session.js` hosts a session, `ggg-file.js` gives
-    files, and `ggg-net.js` the network.
-  - `web/`: a browser's page as that place (`page.js`). `ggg-sound.js`
-    is a module's sound, in the thread that the browser's sound device
-    calls. `isolate.js` makes the page cross-origin isolated, which a
-    page must be to share memory between threads.
+    files, and `ggg-net.js` the network. `ggg-core.js` runs a desktop's
+    core, and `ggg-window.js` each of its windows.
+  - `web/`: a browser's page as that place (`page.js`), and the desktop
+    (`desktop.html`). `ggg-sound.js` is the sound of a module or a
+    session, in the thread that the browser's sound device calls.
+  - `isolate.js` makes a page cross-origin isolated, which a page must
+    be to share memory between threads.
   - `node-sdl/`: a window under Node as that place, with no browser:
     `node host/node-sdl/run.mjs tailwind`.
   - `node/`: Node's host, for what needs no screen: tests, tools and
@@ -1351,6 +1358,16 @@ changed. `tools/repl.mjs` is that host, under Node. One compiler lays
 out the memory of every piece, so an address means the same in all of
 them. A piece imports what its code names from the pieces before it.
 
+The session's table of functions is as long as the places that its
+pieces fill and call, and grows as they come. Each piece says how long
+it needs the table to be: on its import of the table, and again in a
+section of its own, "table", because a browser can't read an import's
+size. A host makes the table longer before it makes the piece. Places
+are given out one after another for every session, so a session's table
+is as long as the last place given when its last piece was made. The
+desktop's sessions need 20 to 255 places. Before, each had a table of
+65,536 places, which took 1.1 MiB in Chromium.
+
 At the terminal, the session runs in a thread of its own
 (`tools/repl-worker.mjs`), and the terminal's thread keeps the keys.
 The session is interruptible, on a memory that the two threads share:
@@ -1629,6 +1646,40 @@ loaded into a session below the desktop's, in a window of its own.
   draws, a session in a module's place (`boot`, `options.session`).
   Once its app has given the shell's hooks their bodies, it is asked
   for frames and told what happens, as a module is.
+- A window's shaders are made by its own GPU device, and each of their
+  pipelines apart from all else that the GPU is given, by another of
+  its threads: what the session asks of the GPU that needs a pipeline
+  still being made waits for it, as its code can be made to wait, and
+  nothing else of the session's runs meanwhile. So an app that opens
+  with many long shaders holds up no other window. With Starlings
+  opening beside Fireflies, Fireflies waited 278 ms at most between two
+  frames, where it waited 3.6 s when every pipeline was made at once
+  (headless Chromium, a GPU in software). A page's module makes its
+  pipelines at once, as ever: its code can't wait.
+- A window's canvas is as big as the window, or bigger, in steps of 256
+  pixels: a window made bigger or smaller keeps its canvas, and each
+  frame is drawn in the canvas's top left corner, as big as the window
+  is. So while the next frame is being drawn, the window shows the
+  last as it was, a part of it, or with room beside it, and not
+  stretched to its new size; a canvas is made anew only when the window
+  grows past it.
+- A window whose session says something is to be heard
+  (`ggg/sound.schwa`) is heard as a module is, by a sound side of its
+  own (`host/web/ggg-sound.js`): the session's pieces, made again in
+  the thread that the browser has for a sound device, with a memory
+  and a table of their own. The compiled code is the same in both: the
+  sound side costs only its own memory and its instances, about 4 MiB
+  in Chromium here (most of it two of the 2 MiB pages that Linux gives
+  memory in, for what is written in them). Every session has the
+  sound's library, so the sound side is made when the session first
+  says something is to be heard, and a window that says nothing has
+  none: the desktop's own session, or Starlings. The page has one
+  device for all the windows, made for the first that is heard, once
+  a key or a button has been pressed, as a browser lets a page be
+  heard then; what a window says before that is not heard. The
+  window's worker holds what it says until its sound side is made,
+  sends that every piece in order, and then what is to be heard,
+  straight there.
 - An app's window begins once the app is loaded: until then its
   session has the bodies that the desktop gave the shell's hooks, and
   would begin as the desktop does. An app that can't be loaded is
@@ -1646,14 +1697,21 @@ loaded into a session below the desktop's, in a window of its own.
   `?open=games/tailwind,apps/sand` opens apps as the page begins, and
   `?desktop=` leaves the desktop out.
 - Two windows told the pointer and the keys apart, one closed and one
-  stopped, are a test (`tests/desktop.js`), and so are the ground and
-  two games that each draw (`tests/desktop-apps.js`), each in headless
-  Chromium by `tools/shot.mjs`.
+  stopped by their buttons, and one made smaller, are a test
+  (`tests/desktop.js`); and so are the ground and two games that each
+  draw (`tests/desktop-apps.js`), and Beeps in a window, heard as a
+  coin as loud as its module's is, made a sound side by its first
+  coin, which the desktop's own session never is
+  (`tests/desktop-sound.js`). Each is
+  run in headless Chromium by `tools/shot.mjs`, which clicks and types
+  for it as a person would, with the browser's own mouse and keys.
 
 Not there yet: the desktop's own say in where windows go, and which
 window has the keys (ring 4 of the plan); a console of the core's
-own, and one for each app; threads and sound in a window; the desktop
-redefined as it runs, reaching the apps; and the host in C.
+own, and one for each app; threads in a window; the desktop redefined
+as it runs, reaching the apps; and the host in C. Opening Starlings
+still holds the other windows up a little: what is left is likely its
+shaders being read, which the GPU does in one thread for all.
 
 ### schwac, the compiler in schwa
 

@@ -1690,7 +1690,8 @@
         [tables-given 0]
         [memories-given 0]
         [declared 0]
-        [declared-count 0])
+        [declared-count 0]
+        [slots 0])
     (inc! piece-serial)
     (set! named (vec-of c-who i32))
     ;; the late functions of this piece have their places now, so that
@@ -1700,6 +1701,9 @@
         (when (= (def.kind d) def-fn)
           (when (late? (sure-is fn d)) (drop (fn-slot! (sure-is fn d))))
           (bind-late! (sure-is fn d) ((@? instr) (fn.code (sure-is fn d)))))))
+    ;; so the session's table is to be as long as the places given out:
+    ;; the piece fills and calls none past them
+    (set! slots (+ 1 (vec-count (sure c-table-fns))))
     ;; and those that calls may come back round to look as they are
     ;; come into
     (when (and interruptible count)
@@ -1826,7 +1830,7 @@
       (set! (wasm-import.name w) "table")
       (set! (wasm-import.kind w) kind-table)
       (set! (wasm-import.type w) #x70)
-      (set! (wasm-import.least w) 1))
+      (set! (wasm-import.least w) (i64 slots)))
     (for (i tables-given (vec-count (sure reached-tables)))
       (let ([t ((@ tabledef) (vec-i32 (sure reached-tables) i))]
             [w (vec-push! (wasm-module.tables m))])
@@ -2005,6 +2009,14 @@
         (set! (wasm-custom.size c) (str-len says))
         (set! (wasm-custom.bytes c)
               (str-bytes (str-make c-who (str-span says))))))
+    ;; and says so in a section, for a host that can't read the import's
+    ;; least, as a browser can't: it makes the table longer first
+    (let ([c (vec-push! (wasm-module.customs m))]
+          [says (string-of (int slots))])
+      (set! (wasm-custom.name c) "table")
+      (set! (wasm-custom.size c) (str-len says))
+      (set! (wasm-custom.bytes c)
+            (str-bytes (str-make c-who (str-span says)))))
     (say-interruptible! m)
     (put-names! m given 0)
     (set! piece-defs none)

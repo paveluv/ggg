@@ -116,7 +116,8 @@
 #   modules, and none of the other's (tests/side.mjs); and where there
 #   is a browser, on a desktop each in a window, a thread and a GPU
 #   device of its own, told the pointer and the keys apart, closed and
-#   stopped (tests/desktop.js, tests/desktop-apps.js);
+#   stopped by their buttons, made smaller, and heard (tests/desktop.js,
+#   tests/desktop-apps.js, tests/desktop-sound.js);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -839,9 +840,12 @@ if command -v chromium > /dev/null; then
   # the desktop in a browser (host/web/desktop.html): sessions of the
   # core's tree in windows, each with a thread, a GPU device and a canvas
   # of its own; the pointer goes to the window it is over, the keys to
-  # the one clicked, a window closed ends its session, and what runs in
-  # one is stopped (tests/desktop.js); and the desktop's ground and two
-  # apps opened below it each draw (tests/desktop-apps.js)
+  # the one clicked, a window closed by its button ends its session,
+  # what runs in one is stopped by its button, and one made smaller
+  # draws at its new size in the same canvas (tests/desktop.js); the
+  # desktop's ground and two apps opened below it each draw
+  # (tests/desktop-apps.js); and an app in a window is heard, by a sound
+  # side made of its session's pieces (tests/desktop-sound.js)
   said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
     --size 1000x700 --no-picture \
     --page "host/web/desktop.html?desktop=&headless" \
@@ -860,10 +864,20 @@ if command -v chromium > /dev/null; then
     echo "$said" | grep "desktop:\|failed" | head -6
     exit 1
   fi
+  said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
+    --size 1300x800 --no-picture \
+    --page "host/web/desktop.html?desktop=&open=apps/beeps&headless" \
+    --eval "$(cat tests/desktop-sound.js)" 2>&1)"
+  if ! echo "$said" | grep -q "^\[log\] desktop: sound ok"; then
+    echo "FAIL an app in a window of the desktop, heard:"
+    echo "$said" | grep "desktop:\|sound\|failed" | head -6
+    exit 1
+  fi
   echo "a desktop in a browser has sessions in windows, each its own \
 thread and GPU device: the pointer and the keys go each to its window, \
-one closed ends, and one stopped goes on; and its ground and two games \
-opened below it each draw"
+one closed ends, one stopped goes on, one made smaller draws as big as \
+it is; its ground and two games opened below it each draw; and an app \
+in a window is heard, a coin as loud as it is in a module"
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
   # the same functions on the CPU and on the GPU (tests/twin.schwa),

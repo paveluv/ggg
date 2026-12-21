@@ -127,18 +127,22 @@ function button(text, does) {
 // its own, with the port to the core that the core made for it.
 function open({ number, label: called, port }) {
   const canvas = document.createElement('canvas');
+  // what the window shows of its canvas, which may be bigger (size)
+  const pane = document.createElement('div');
+  pane.className = 'pane';
+  pane.append(canvas);
   const label = next?.title ?? called;
   if (next?.ground) ground = number;
   const as = next;
   next = null;
   let element = null;
   if (number === ground) {
-    canvas.className = 'ground';
-    desk.append(canvas);
+    pane.classList.add('ground');
+    desk.append(pane);
   } else if (number === 0) {
     // the core's own, which a console will show
-    canvas.className = 'hidden';
-    desk.append(canvas);
+    pane.classList.add('hidden');
+    desk.append(pane);
   } else {
     element = document.createElement('div');
     element.className = 'window';
@@ -153,10 +157,16 @@ function open({ number, label: called, port }) {
     name.textContent = label;
     bar.append(name, button('stop', () => stopIn(one)),
                button('close', () => ask({ ask: 'end', n: number })));
-    element.append(bar, canvas);
+    element.append(bar, pane);
     desk.append(element);
-    // a window is moved by its bar, and comes to the top
+    // a window is moved by its bar, and comes to the top; a button of
+    // the bar's is pressed as it is, since a pointer that the bar took
+    // would be clicked on the bar and not the button
     bar.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) {
+        giveKeys(one);
+        return;
+      }
       bar.setPointerCapture(e.pointerId);
       giveKeys(one);
       const from = [e.clientX - element.offsetLeft,
@@ -174,13 +184,29 @@ function open({ number, label: called, port }) {
   const worker = new Worker(new URL('../js/ggg-window.js', import.meta.url),
                             { type: 'module' });
   const one = {
-    number, label, worker, element, canvas, word: null,
-    frames: 0, records: 0, reading: [], down: new Map(),
+    number, label, worker, element, pane, canvas, word: null,
+    frames: 0, records: 0, longest: 0, reading: [], down: new Map(),
+    heard: false, sound: null, told: [],
   };
   windows.set(number, one);
-  const size = () => [Math.max(1, canvas.clientWidth),
-                      Math.max(1, canvas.clientHeight),
-                      window.devicePixelRatio || 1];
+  // The window's size, and its canvas's, as big or bigger, in steps: so
+  // as a window is made bigger or smaller, its canvas is made anew only
+  // now and then, and a frame drawn for its old size is shown as it
+  // was, a part of it or with room beside it, while the next is being
+  // drawn, and not stretched to the new size. The worker draws each
+  // frame in the canvas's top left corner, as big as the window.
+  let room = [0, 0];
+  const size = () => {
+    const w = Math.max(1, pane.clientWidth);
+    const h = Math.max(1, pane.clientHeight);
+    const step = (n, had) => Math.max(had, Math.ceil(n / 256) * 256);
+    if (step(w, room[0]) !== room[0] || step(h, room[1]) !== room[1]) {
+      room = [step(w, room[0]), step(h, room[1])];
+      canvas.style.width = `${room[0]}px`;
+      canvas.style.height = `${room[1]}px`;
+    }
+    return [w, h, window.devicePixelRatio || 1, ...room];
+  };
   // A window that an app is loaded into begins once it has the app's
   // code: until then its session has the bodies of the shell's hooks
   // that the session above it gave, the desktop's, and would begin as
@@ -195,7 +221,7 @@ function open({ number, label: called, port }) {
   if (as?.loading) as.loading(one);
   else one.begin();
   new ResizeObserver(() => worker.postMessage({ size: size() }))
-    .observe(canvas);
+    .observe(pane);
   worker.onmessage = ({ data }) => {
     if (data.said) {
       const { kind, text } = data.said;
@@ -208,8 +234,14 @@ function open({ number, label: called, port }) {
       canvas.style.cursor = data.cursor === 1 ? '' : 'none';
     } else if (data.open !== undefined) {
       openFile(data.open);
+    } else if (data.heard) {
+      one.heard = true;
+      if (pressed) hear(one);
+      else worker.postMessage({ unheard: true });
     } else if (data.counts) {
       ({ frames: one.frames, records: one.records } = data.counts);
+      // the longest wait between two of its frames since it was asked
+      one.longest = Math.max(one.longest, data.counts.longest);
     } else if (data.pixels) one.reading.shift()?.(data.pixels);
     else if (data.stopped) say(`${label} stopped: ${data.stopped}`, 'mistake');
     else if (data.failed) say(`${label} can't run: ${data.failed}`, 'mistake');
@@ -224,9 +256,70 @@ function close(n) {
   const one = windows.get(n);
   if (!one) return;
   one.worker.terminate();
-  (one.element ?? one.canvas).remove();
+  if (one.sound?.port) {
+    one.sound.port.postMessage({ end: true });
+    one.sound.disconnect();
+  }
+  (one.element ?? one.pane).remove();
   windows.delete(n);
   if (keys === one) keys = null;
+}
+
+// One sound device for the desktop, made when a window's session first
+// says something is to be heard, once someone has pressed a key or a
+// button, as a browser lets a page be heard then and not before. Each
+// window that is heard has a node of its own on it: its session's sound
+// side (ggg-sound.js), made of the session's pieces, which its worker
+// sends it, and then what is to be heard. A window whose session says
+// nothing has none. Nothing is heard of a page that isn't seen.
+let audio = null;
+let soundThread = null;                 // the device thread's file, added
+let pressed = false;                    // a key or a button, ever
+
+function wake() {
+  pressed = true;
+  if (audio?.state === 'suspended' && !document.hidden) audio.resume();
+  for (const one of windows.values()) {
+    if (one.heard && !one.sound) hear(one);
+  }
+}
+window.addEventListener('pointerdown', wake, true);
+window.addEventListener('keydown', wake, true);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) audio?.suspend();
+  else audio?.resume();
+});
+
+async function hear(one) {
+  one.sound = 'coming';
+  try {
+    audio ??= new AudioContext({ latencyHint: 'interactive' });
+    if (audio.state === 'suspended' && !document.hidden) audio.resume();
+    soundThread ??= audio.audioWorklet.addModule(
+      new URL('ggg-sound.js', import.meta.url));
+    await soundThread;
+  } catch (e) {
+    say(`${one.label} can't be heard: ${e.message}`, 'mistake');
+    one.worker.postMessage({ unheard: true });
+    return;
+  }
+  if (windows.get(one.number) !== one) return;
+  const node = new AudioWorkletNode(audio, 'ggg-sound', {
+    numberOfInputs: 0, outputChannelCount: [2],
+    processorOptions: { session: true },
+  });
+  const { port1, port2 } = new MessageChannel();
+  node.port.postMessage({ side: port1 }, [port1]);
+  one.worker.postMessage({ sound: port2 }, [port2]);
+  node.port.onmessage = ({ data }) => {
+    if (data.stopped) {
+      say(`${one.label}: its sound: ${data.stopped}`, 'mistake');
+    } else if (data.log) {
+      say(`${one.label}: ${new TextDecoder().decode(data.log)}`);
+    } else if (data.told) one.told.shift()?.(data.told);
+  };
+  node.connect(audio.destination);
+  one.sound = node;
 }
 
 // The window that has the keys is the one on top.
@@ -370,11 +463,23 @@ window.ggg = {
   stopped: null,
   windows,
   heard,
+  open: openFile,
+  // how many frames a window's sound device has been given, and the
+  // loudest sample since this was last asked
+  told: (one) => new Promise((tell) => {
+    if (!one.sound?.port) return tell({ frames: 0, loudest: 0 });
+    one.told.push(tell);
+    one.sound.port.postMessage({ ask: true });
+  }),
   get ground() {
     return ground;
   },
   get keys() {
     return keys;
+  },
+  // the sound device's state, or null if there is none yet
+  get audio() {
+    return audio?.state ?? null;
   },
   get frames() {
     return [...windows.values()].reduce((sum, one) => sum + one.frames, 0);
@@ -396,7 +501,7 @@ window.ggg = {
     const z = (one) => Number(one.element?.style.zIndex ?? 0);
     const stack = [...windows.values()].sort((a, b) => z(a) - z(b));
     for (const one of stack) {
-      if (one.canvas.className === 'hidden') continue;
+      if (one.pane.classList.contains('hidden')) continue;
       if (one.element) {
         const at = one.element.getBoundingClientRect();
         pen.fillStyle = '#1c1e26';
@@ -408,7 +513,7 @@ window.ggg = {
       }
       const got = await readOf(one);
       if (!got) continue;
-      const box = one.canvas.getBoundingClientRect();
+      const box = one.pane.getBoundingClientRect();
       pen.putImageData(new ImageData(got.data, got.width, got.height),
                        Math.round(box.left * scale),
                        Math.round(box.top * scale));

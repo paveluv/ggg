@@ -51,7 +51,8 @@ const host = {
 // word that is raised to stop what runs, once there is one; `given`
 // the pieces it was given, a library's name and a module each.
 function sessionNew(label, above) {
-  const table = new WebAssembly.Table({ element: 'anyfunc', initial: 65536 });
+  // as long as the pieces say, which is made longer as they come
+  const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1 });
   return { label, above, memory: undefined, table, word: undefined,
            kept: { session: { table }, host }, given: [] };
 }
@@ -82,6 +83,10 @@ function make(s, library, module) {
   if (s.word && !mark) {
     throw new Error(`a piece of ${library} is not interruptible`);
   }
+  // the places that the piece fills and calls are in the table
+  const [said] = WebAssembly.Module.customSections(module, 'table');
+  const slots = said ? Number(new TextDecoder().decode(said)) : 1;
+  if (s.table.length < slots) s.table.grow(slots - s.table.length);
   const memory = s.memory;
   const imports = nodeImports(module, () => memory, [], memory, s.kept);
   const { exports } = new WebAssembly.Instance(module, imports);

@@ -18,6 +18,19 @@
 // frames, and told the size of its window, the keys and the pointer, as
 // a module is.
 //
+// A session that says something is to be heard (ggg/sound.schwa) is
+// heard as a module is, by a sound side of its own: an instance of its
+// pieces, made again in the thread that the browser has for a sound
+// device, with a memory of its own (host/web/ggg-sound.js). A session
+// that says nothing has none. The first thing it says asks the page for
+// one, and is held here until the page answers. Once someone has
+// pressed a key or a button, as a browser lets a page be heard then, the
+// page makes it and gives this thread a port to it: the session's
+// pieces go there, those so far and those to come, and then what the
+// session says, straight from here. Before then the page answers that
+// there is none yet, and what was said is not heard; it makes the sound
+// side at the next press.
+//
 // The page sends it, in this order:
 //   { begin: { canvas, size, headless, number } }  its canvas, as an
 //                                OffscreenCanvas, and its size: across,
@@ -25,13 +38,17 @@
 //   { port }                     the port to the core
 // and from then on what happens: { size }, { pointer }, { key },
 // { keyUp }, { wheel }, { paste }, { hidden }, each with what a place
-// tells ggg.js of it; and { read: true } for its next frame's pixels.
+// tells ggg.js of it; { read: true } for its next frame's pixels; and
+// { sound } a port to the sound side, once there is one, or
+// { unheard } if there is none yet.
 // It sends the page what the session says: { said: { kind, text } } a
 // line of the kinds that ggg-session.js has, { ran } when a statement
 // is done, { word } the word that what runs looks at, which the page
 // raises to stop it, { cursor }, { open } an app to open in a window of
-// its own, { stopped }, { failed }, { counts } of frames now and then,
-// and { pixels } as asked.
+// its own, { stopped }, { failed }, { counts } of frames now and then
+// (and the longest wait between two since the last, in ms), { pixels }
+// as asked, and { heard } once the session says something is to be
+// heard.
 
 import { boot } from './ggg.js';
 import { session } from './ggg-session.js';
@@ -44,6 +61,31 @@ let had = null;                         // the session's host, once boot
                                         // has made it
 const early = [];                       // what the core sent before it
 let state = null;
+let lastFrame = 0;                      // when the last frame was asked for
+let longest = 0;                        // and the longest between two, in
+                                        // ms, since the page was told
+
+// The session's sound side, once the page has made it: its pieces so
+// far, which go there in order, and the port to it; whether the page
+// was asked for one, and what is said meanwhile, until it answers.
+const heard = { pieces: [], port: null, asked: false, held: null };
+
+// A piece that the session made: its sound side is to have it too.
+function made(library, module) {
+  heard.pieces.push([library, module]);
+  heard.port?.postMessage({ piece: [library, module] });
+}
+
+// Records that the session says are to be heard: to its sound side.
+function say(records) {
+  if (heard.port) heard.port.postMessage({ records }, [records.buffer]);
+  else if (heard.held) heard.held.push(records);
+  else if (!heard.asked) {
+    heard.asked = true;
+    heard.held = [records];
+    postMessage({ heard: true });
+  }
+}
 
 // The window as the place of an app (ggg.js): what a page is, but that
 // the canvas is in this thread, and what happens comes as messages.
@@ -55,20 +97,38 @@ const place = {
     context.configure({ device, format, alphaMode: 'opaque', usage });
     return { format, texture: () => context.getCurrentTexture() };
   },
+  // the window's size, and its canvas's, which the page may make bigger
+  // than the window: a canvas is made anew whenever it is given another
+  // size, and so only now and then, and the frame is drawn in its top
+  // left corner (ggg.js)
   size() {
-    const [w, h, scale] = size;
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    return [w, h, canvas.width / w];
+    const [w, h, scale, across = w, down = h] = size;
+    const width = Math.max(1, Math.round(across * scale));
+    const height = Math.max(1, Math.round(down * scale));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    return [w, h, scale];
   },
-  // a worker that has a canvas is given frames as a page is
-  frame: (f) => (self.requestAnimationFrame
-    ? requestAnimationFrame(f)
-    : setTimeout(() => f(performance.now()), 16)),
+  // a worker that has a canvas is given frames as a page is, and the
+  // longest wait between two is kept, for the page to know
+  frame(f) {
+    const timed = (t) => {
+      const now = performance.now();
+      if (lastFrame) longest = Math.max(longest, now - lastFrame);
+      lastFrame = now;
+      f(t);
+    };
+    return self.requestAnimationFrame
+      ? requestAnimationFrame(timed)
+      : setTimeout(() => timed(performance.now()), 16);
+  },
   listen(given) {
     to = given;
   },
   cursor: (how) => postMessage({ cursor: how }),
+  // what the session says is to be heard goes to its sound side: the
+  // page sees to the device, and to its waking
+  sound: () => ({ say, wake() {}, hide() {} }),
   // what a page leaves for, a desktop opens in another window
   open: (name) => postMessage({ open: name }),
   async picture(url) {
@@ -97,6 +157,7 @@ function app(host) {
     imports: host.imports,
     shader: host.shader,
     word: (buffer, at) => postMessage({ word: { buffer, at } }),
+    made,
   });
   for (const lines of early.splice(0)) had.lines(lines);
   let [w, h, scale] = size;
@@ -132,9 +193,12 @@ self.onmessage = async ({ data }) => {
         stopped: (reason) => postMessage({ stopped: reason }),
       });
       // and the page is told how many frames it drew, now and then
-      setInterval(() => postMessage({
-        counts: { frames: state.frames, records: state.records },
-      }), 500);
+      setInterval(() => {
+        postMessage({
+          counts: { frames: state.frames, records: state.records, longest },
+        });
+        longest = 0;
+      }, 500);
     } catch (e) {
       postMessage({ failed: e.message });
     }
@@ -149,6 +213,14 @@ self.onmessage = async ({ data }) => {
   else if (data.wheel) to?.wheel(...data.wheel);
   else if (data.paste !== undefined) to?.paste(data.paste);
   else if (data.hidden !== undefined) to?.hidden(data.hidden);
+  else if (data.sound) {
+    heard.port = data.sound;
+    for (const piece of heard.pieces) {
+      heard.port.postMessage({ piece });
+    }
+    for (const records of heard.held ?? []) say(records);
+    heard.held = null;
+  } else if (data.unheard) heard.held = null;
   else if (data.read) {
     const { width, height, data: pixels } = await state.read();
     postMessage({ pixels: { width, height, data: pixels } },

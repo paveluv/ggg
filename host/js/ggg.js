@@ -62,7 +62,10 @@ export const SHADING_WGSL = 1;
 //                      they are ready: no frame is timed there
 //   size()             what the app is told of its size: across, down,
 //                      and the screen's pixels to one of those; what
-//                      frames are drawn on is brought to that size
+//                      frames are drawn on is at least that size (a
+//                      place may give a bigger surface, so as not to
+//                      make it anew with every change of size), and a
+//                      frame is drawn in its top left corner
 //   frame(f)           calls f once, with the time, when the next frame
 //                      is due
 //   listen(to)         has what happens told from here on: to.resized();
@@ -81,7 +84,9 @@ export const SHADING_WGSL = 1;
 //   open(name)         leaves for another app
 //   sound(bytes, { stopped, log })
 //                      the sound side of a module that is heard, made
-//                      of its bytes: say(records), wake(), hide(is)
+//                      of its bytes: say(records), wake(), hide(is);
+//                      or of a session, with bytes null: the place
+//                      makes it of the session's pieces itself
 //   picture(url)       an image file: its width and height, and
 //                      onto(device, texture), which puts its pixels on
 //                      a texture of that size, premultiplied
@@ -115,6 +120,12 @@ export const SHADING_WGSL = 1;
 // for a module with the pieces' own in them; host.shader(text) gives
 // it shaders that are new or another.
 export async function boot(place, from, options = {}) {
+  // A session's code can be made to wait, where the engine lets it (as
+  // ggg-session.js calls it): so its pipelines are made apart, and what
+  // it asks of the GPU that needs one waits until it is made
+  // (pipelineOf).
+  const waitsForGpu = !!options.session
+    && typeof WebAssembly.Suspending === 'function';
   const adapter = await place.gpu?.requestAdapter();
   if (!adapter) throw new Error('There is no WebGPU adapter here.');
   // with everything that the GPU has besides what every GPU has: a
@@ -424,11 +435,17 @@ export async function boot(place, from, options = {}) {
   // Returns a shader's pipeline for what it is drawn on: the formats of
   // the colors, the depth's or nothing, and the samples of a pixel.
   // One that computes has one pipeline.
+  //
+  // Where what the app does can wait (waitsForGpu), a pipeline is made
+  // apart from all else that the GPU is given, by another of its
+  // threads: so the GPU of every other app goes on meanwhile. Until it
+  // is made, this returns null, and by.making has the promise of it;
+  // whatever needs it waits for that first (waitFor).
   function pipelineOf(by, formats, depth, samples) {
     const key = `${formats.join(' ')}/${depth ?? ''}/${samples}`;
     if (!by.pipelines.has(key)) {
       const { module, said } = by;
-      by.pipelines.set(key, device.createRenderPipeline({
+      const described = {
         layout: 'auto',
         vertex: {
           module, entryPoint: 'vs',
@@ -482,9 +499,37 @@ export async function boot(place, from, options = {}) {
         multisample: {
           count: samples, alphaToCoverageEnabled: said.coverage && samples > 1,
         },
-      }));
+      };
+      if (waitsForGpu) {
+        by.pipelines.set(key, null);
+        by.making.set(key, device.createRenderPipelineAsync(described).then(
+          (made) => by.pipelines.set(key, made),
+          (e) => refused(by, e)).finally(() => by.making.delete(key)));
+      } else by.pipelines.set(key, device.createRenderPipeline(described));
     }
     return by.pipelines.get(key);
+  }
+
+  // A pipeline that the GPU would not make: its shader draws and
+  // computes nothing from then on.
+  function refused(by, e) {
+    by.broken = true;
+    state.refused++;
+    console.error(`ggg: the shader ${by.called}: ${e.message}`);
+  }
+
+  // Waits until every pipeline is made that the GPU is to be given work
+  // by: a list of [shader] of one that computes, and [shader, formats,
+  // depth, samples] of one that draws. Returns a promise, or null if
+  // there is nothing to wait for.
+  function waitFor(needs) {
+    const making = [];
+    for (const [by, ...on] of needs) {
+      if (!by || by.broken) continue;
+      if (!by.computes) pipelineOf(by, ...on);
+      for (const m of by.making.values()) making.push(m);
+    }
+    return making.length ? Promise.all(making) : null;
   }
 
   // Has the GPU make a shader of its text, and returns it. Its `taken`
@@ -494,18 +539,30 @@ export async function boot(place, from, options = {}) {
     device.pushErrorScope('validation');
     const module = device.createShaderModule({ code: text });
     const by = {
-      module, pipelines: new Map(), said: does === 'draws' && drawnOf(text),
+      module, pipelines: new Map(), making: new Map(),
+      said: does === 'draws' && drawnOf(text), called: `${called} of ${name}`,
+      computes: does !== 'draws',
     };
-    // the one that it is first wanted by: for the screen, if it draws
-    const pipeline = does !== 'draws'
-      ? device.createComputePipeline({
-        layout: 'auto', compute: { module, entryPoint: 'cs' },
-      })
-      : by.said.targets === 1 ? pipelineOf(by, [format], null, 1) : null;
-    const taken = Promise.all(
-      [module.getCompilationInfo(), device.popErrorScope()],
-    ).then(([info, refused]) => {
-      let wrong = !!refused;
+    // the one that it is first wanted by: for the screen, if it draws,
+    // as the frame is drawn now where the app can wait for it
+    const computing = { layout: 'auto', compute: { module, entryPoint: 'cs' } };
+    let pipeline = null;
+    if (does !== 'draws' && waitsForGpu) {
+      by.making.set('', device.createComputePipelineAsync(computing).then(
+        (made) => { by.pipeline = made; },
+        (e) => refused(by, e)).finally(() => by.making.delete('')));
+    } else if (does !== 'draws') {
+      pipeline = device.createComputePipeline(computing);
+    } else if (by.said.targets === 1) {
+      pipeline = waitsForGpu ? pipelineOf(by, [format], framing.depth
+        ? FRAME_DEPTH : null, framing.samples)
+        : pipelineOf(by, [format], null, 1);
+    }
+    const taken = Promise.all([
+      module.getCompilationInfo(), device.popErrorScope(),
+      ...by.making.values(),
+    ]).then(([info, refused]) => {
+      let wrong = !!refused || by.broken;
       for (const m of info.messages) {
         wrong ||= m.type === 'error';
         console[m.type === 'error' ? 'error' : 'warn'](
@@ -523,10 +580,9 @@ export async function boot(place, from, options = {}) {
     // that draws is run for the six corners of a rectangle, once for
     // each record, and reads the record itself
     return Object.assign(by, {
-      memories, pipeline, taken, bindGroups: new Map(),
-      givenGroups: new Map(),
-      computes: does !== 'draws', with: null, grid: null,
-      broken: false,                    // the GPU refused its text
+      memories, pipeline: by.pipeline ?? pipeline, taken,
+      bindGroups: new Map(), givenGroups: new Map(), with: null, grid: null,
+      broken: by.broken ?? false,       // the GPU refused its text
     });
   }
 
@@ -628,6 +684,7 @@ export async function boot(place, from, options = {}) {
         });
       });
     }
+    return of.making ? new Promise((go) => inTurn(of, go)) : null;
   }
 
   // Does what a layer's module asked of the GPU, or takes what a frame
@@ -639,7 +696,9 @@ export async function boot(place, from, options = {}) {
   // when it comes.
   //
   // It is for a module in a thread of its own. One in this thread gives
-  // shaders only as it is loaded, which are new, and nothing waits.
+  // shaders only as it is loaded, which are new, and nothing waits; and
+  // a session's host waits itself, by the promise that shader returns,
+  // before it does the next thing of the session's.
   function inTurn(of, does) {
     of.held.push(does);
     goOn(of);
@@ -1135,91 +1194,20 @@ export async function boot(place, from, options = {}) {
         device.queue.writeBuffer(of.memories.atlas, from * ATLAS_SIZE,
                                  coverage);
       },
-      // Runs the pass, ahead of the frame that is being drawn.
+      // Runs the pass, ahead of the frame that is being drawn: where the
+      // app can wait, once the pipelines that it draws by are made.
       passEnd() {
         const said = of.pass;
         of.pass = null;
         if (!said) return;
-        const colors = said.colors.map((c) => of.buffers.get(c.id));
-        const depth = of.buffers.get(said.depth);
-        if (colors.some((c) => !c?.texture)) {
-          throw new Error('a pass draws on what is no texture');
-        }
-        const channel = (shift) => ((said.clear >>> shift) & 255) / 255;
-        const load = said.clear === -1 ? 'load' : 'clear';
-        // the pass is timed for the first of its shaders that asked
-        const asked = said.draws.find((d) => of.shaders[d.by]?.timed);
-        const clock = asked && timing(of.shaders[asked.by], asked.by);
-        const view = (has, c) => has.texture.createView({
-          dimension: '2d', baseMipLevel: c.level, mipLevelCount: 1,
-          baseArrayLayer: c.layer, arrayLayerCount: 1,
-        });
-        const encoder = device.createCommandEncoder();
-        const drawing = encoder.beginRenderPass({
-          colorAttachments: colors.map((has, k) => ({
-            view: view(has, said.colors[k]),
-            ...(k === 0 && said.resolve ? {
-              resolveTarget:
-                view(of.buffers.get(said.resolve.id), said.resolve),
-            } : {}),
-            clearValue: {
-              r: channel(16), g: channel(8), b: channel(0), a: channel(24),
-            },
-            loadOp: load, storeOp: 'store',
-          })),
-          ...(depth?.texture ? {
-            depthStencilAttachment: {
-              view: depth.texture.createView(),
-              ...(/depth/.test(depth.format) ? {
-                depthClearValue: 1, depthLoadOp: load, depthStoreOp: 'store',
-              } : {}),
-              ...(/stencil/.test(depth.format) ? {
-                stencilClearValue: 0, stencilLoadOp: load,
-                stencilStoreOp: 'store',
-              } : {}),
-            },
-          } : {}),
-          ...(clock ? { timestampWrites: clock.writes } : {}),
-        });
-        // what it draws onto, each a level of a layer
-        const onto = said.colors.map(({ level, layer }, k) => ({
-          has: colors[k], level, layer,
-        }));
-        if (said.resolve) {
-          onto.push({ ...said.resolve, has: of.buffers.get(said.resolve.id) });
-        }
-        if (depth?.texture) onto.push({ has: depth, level: 0, layer: 0 });
-        for (const d of said.draws) {
-          if (d.view) drawing.setViewport(...d.view);
-          if (d.clip) drawing.setScissorRect(...d.clip);
-          if (d.reference !== undefined) {
-            drawing.setStencilReference(d.reference);
-          }
-          if (d.constant !== undefined) {
-            const part = (shift) => ((d.constant >>> shift) & 255) / 255;
-            drawing.setBlendConstant(
-              [part(16), part(8), part(0), part(24)]);
-          }
-          if (d.by === undefined) continue;
-          const own = of.shaders[d.by];
-          if (!own || own.computes || own.broken || d.count < 1) continue;
-          // where there is no color to give, a shader's are not asked
-          if (colors.length && own.said.targets !== colors.length) {
-            throw new Error(`a shader gives ${own.said.targets} colors, and `
-                            + `its pass draws on ${colors.length} textures`);
-          }
-          const pipeline = pipelineOf(
-            own, colors.map((c) => c.format), depth?.format,
-            (colors[0] ?? depth).samples);
-          drawing.setPipeline(pipeline);
-          drawing.setBindGroup(
-            0, bound(of, own, pipeline, of.given, onto));
-          drawn(drawing, of, own, d);
-        }
-        drawing.end();
-        clock?.after(encoder);
-        device.queue.submit([encoder.finish()]);
-        clock?.then((ms) => of.told?.(clock.by, ms));
+        const waiting = waitsForGpu && waitFor(said.draws
+          .filter((d) => d.by !== undefined).map((d) => {
+            const colors = said.colors.map((c) => of.buffers.get(c.id));
+            const depth = of.buffers.get(said.depth);
+            return [of.shaders[d.by], colors.map((c) => c?.format),
+                    depth?.format, (colors[0] ?? depth)?.samples];
+          }));
+        return waiting ? waiting.then(() => passRun(said)) : passRun(said);
       },
       // a buffer, or a texture: whichever the number is of
       bind(memory, id) {
@@ -1262,42 +1250,131 @@ export async function boot(place, from, options = {}) {
       // `deep` is 1 of a grid of two ways. With `counts`, a buffer,
       // the groups to run are the three words at its word `at`, and
       // every cell of them is run.
-      compute(by, across, down, deep, numbers, counts, at) {
+      compute(by, ...run) {
         const s = of.shaders[by];
         if (!s?.computes) throw new Error(`no shader ${by} computes`);
-        if (s.broken) return;
-        s.with ??= device.createBuffer({
-          size: 16,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-        });
-        s.grid ??= device.createBuffer({
-          size: 16,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-        });
-        device.queue.writeBuffer(s.with, 0, new Float32Array(numbers));
-        device.queue.writeBuffer(
-          s.grid, 0, new Uint32Array([across, down, deep, 0]));
-        const clock = timing(s, by);
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginComputePass(
-          clock ? { timestampWrites: clock.writes } : undefined);
-        pass.setPipeline(s.pipeline);
-        pass.setBindGroup(0, bound(of, s));
-        if (counts) {
-          pass.dispatchWorkgroupsIndirect(of.buffers.get(counts), at * 4);
-        } else {
-          // in groups of cells, as the shader says they are
-          pass.dispatchWorkgroups(
-            Math.max(1, Math.ceil(across / s.group[0])),
-            Math.max(1, Math.ceil(down / s.group[1])),
-            Math.max(1, Math.ceil(deep / s.group[2])));
-        }
-        pass.end();
-        clock?.after(encoder);
-        device.queue.submit([encoder.finish()]);
-        clock?.then((ms) => of.told?.(by, ms));
+        const waiting = waitsForGpu && waitFor([[s]]);
+        return waiting ? waiting.then(() => computeNow(by, ...run))
+          : computeNow(by, ...run);
       },
     };
+    function passRun(said) {
+    const colors = said.colors.map((c) => of.buffers.get(c.id));
+    const depth = of.buffers.get(said.depth);
+    if (colors.some((c) => !c?.texture)) {
+      throw new Error('a pass draws on what is no texture');
+    }
+    const channel = (shift) => ((said.clear >>> shift) & 255) / 255;
+    const load = said.clear === -1 ? 'load' : 'clear';
+    // the pass is timed for the first of its shaders that asked
+    const asked = said.draws.find((d) => of.shaders[d.by]?.timed);
+    const clock = asked && timing(of.shaders[asked.by], asked.by);
+    const view = (has, c) => has.texture.createView({
+      dimension: '2d', baseMipLevel: c.level, mipLevelCount: 1,
+      baseArrayLayer: c.layer, arrayLayerCount: 1,
+    });
+    const encoder = device.createCommandEncoder();
+    const drawing = encoder.beginRenderPass({
+      colorAttachments: colors.map((has, k) => ({
+        view: view(has, said.colors[k]),
+        ...(k === 0 && said.resolve ? {
+          resolveTarget:
+            view(of.buffers.get(said.resolve.id), said.resolve),
+        } : {}),
+        clearValue: {
+          r: channel(16), g: channel(8), b: channel(0), a: channel(24),
+        },
+        loadOp: load, storeOp: 'store',
+      })),
+      ...(depth?.texture ? {
+        depthStencilAttachment: {
+          view: depth.texture.createView(),
+          ...(/depth/.test(depth.format) ? {
+            depthClearValue: 1, depthLoadOp: load, depthStoreOp: 'store',
+          } : {}),
+          ...(/stencil/.test(depth.format) ? {
+            stencilClearValue: 0, stencilLoadOp: load,
+            stencilStoreOp: 'store',
+          } : {}),
+        },
+      } : {}),
+      ...(clock ? { timestampWrites: clock.writes } : {}),
+    });
+    // what it draws onto, each a level of a layer
+    const onto = said.colors.map(({ level, layer }, k) => ({
+      has: colors[k], level, layer,
+    }));
+    if (said.resolve) {
+      onto.push({ ...said.resolve, has: of.buffers.get(said.resolve.id) });
+    }
+    if (depth?.texture) onto.push({ has: depth, level: 0, layer: 0 });
+    for (const d of said.draws) {
+      if (d.view) drawing.setViewport(...d.view);
+      if (d.clip) drawing.setScissorRect(...d.clip);
+      if (d.reference !== undefined) {
+        drawing.setStencilReference(d.reference);
+      }
+      if (d.constant !== undefined) {
+        const part = (shift) => ((d.constant >>> shift) & 255) / 255;
+        drawing.setBlendConstant(
+          [part(16), part(8), part(0), part(24)]);
+      }
+      if (d.by === undefined) continue;
+      const own = of.shaders[d.by];
+      if (!own || own.computes || own.broken || d.count < 1) continue;
+      // where there is no color to give, a shader's are not asked
+      if (colors.length && own.said.targets !== colors.length) {
+        throw new Error(`a shader gives ${own.said.targets} colors, and `
+                        + `its pass draws on ${colors.length} textures`);
+      }
+      const pipeline = pipelineOf(
+        own, colors.map((c) => c.format), depth?.format,
+        (colors[0] ?? depth).samples);
+      if (!pipeline) continue;
+      drawing.setPipeline(pipeline);
+      drawing.setBindGroup(
+        0, bound(of, own, pipeline, of.given, onto));
+      drawn(drawing, of, own, d);
+    }
+    drawing.end();
+    clock?.after(encoder);
+    device.queue.submit([encoder.finish()]);
+    clock?.then((ms) => of.told?.(clock.by, ms));
+    }
+    function computeNow(by, across, down, deep, numbers, counts, at) {
+    const s = of.shaders[by];
+    if (!s?.computes || s.broken || !s.pipeline) return;
+    s.with ??= device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    s.grid ??= device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(s.with, 0, new Float32Array(numbers));
+    device.queue.writeBuffer(
+      s.grid, 0, new Uint32Array([across, down, deep, 0]));
+    const clock = timing(s, by);
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass(
+      clock ? { timestampWrites: clock.writes } : undefined);
+    pass.setPipeline(s.pipeline);
+    pass.setBindGroup(0, bound(of, s));
+    if (counts) {
+      pass.dispatchWorkgroupsIndirect(of.buffers.get(counts), at * 4);
+    } else {
+      // in groups of cells, as the shader says they are
+      pass.dispatchWorkgroups(
+        Math.max(1, Math.ceil(across / s.group[0])),
+        Math.max(1, Math.ceil(down / s.group[1])),
+        Math.max(1, Math.ceil(deep / s.group[2])));
+    }
+    pass.end();
+    clock?.after(encoder);
+    device.queue.submit([encoder.finish()]);
+    clock?.then((ms) => of.told?.(by, ms));
+    }
   };
 
   // How the frame on the screen is drawn, as its app says (gpu-frame):
@@ -1368,9 +1445,33 @@ export async function boot(place, from, options = {}) {
   // in, as [x, y, w, h] in device pixels, or nothing for the whole of
   // it.
   const kept = [];              // the copies that a frame ends with
+  // What a frame waits for before it is drawn, where the app can wait:
+  // the pipelines of the shaders that it is drawn by, as frames are
+  // drawn now (waitFor).
+  function frameWaits(frame) {
+    const needs = [];
+    const on = [[format], framing.depth ? FRAME_DEPTH : null, framing.samples];
+    for (const f of frame) {
+      const of = layer(f.name);
+      // a shader that waits to take another's place does so as it draws
+      const at = (k) => (f.bytes && of.waiting[k]) || of.shaders[k];
+      const drawing = f.bytes ? of.asked : of.drawing;
+      for (const by of [at(f.bytes ? f.shader ?? 0 : of.shader),
+                        ...drawing.map((d) => at(d.by))]) {
+        if (by && !by.computes && by.said.targets === 1) {
+          needs.push([by, ...on]);
+        }
+      }
+    }
+    return waitFor(needs);
+  }
+
   function draw(frame, clear) {
     const channel = (shift) => ((clear >>> shift) & 255) / 255;
     const target = frameTarget();
+    // the frame, in the top left corner of what it is drawn on
+    const across = Math.min(target.width, pixels[0]);
+    const down = Math.min(target.height, pixels[1]);
     // a frame that nobody will see, where frames are only read back and
     // nobody is reading, is not drawn: its layers are kept as they come,
     // for the next that is
@@ -1409,10 +1510,10 @@ export async function boot(place, from, options = {}) {
       if (!by || by.computes || by.broken || !has.records) continue;
       // its part of the screen, kept within the screen
       const within = (at, most) => Math.max(0, Math.min(most, Math.round(at)));
-      const x = f.view ? within(f.view[0], target.width) : 0;
-      const y = f.view ? within(f.view[1], target.height) : 0;
-      const w = f.view ? within(f.view[2], target.width - x) : target.width;
-      const h = f.view ? within(f.view[3], target.height - y) : target.height;
+      const x = f.view ? within(f.view[0], across) : 0;
+      const y = f.view ? within(f.view[1], down) : 0;
+      const w = f.view ? within(f.view[2], across - x) : across;
+      const h = f.view ? within(f.view[3], down - y) : down;
       if (w < 1 || h < 1) continue;
       // the shader is told the part's size as its screen's, and where
       // the part's corner is: a pixel's place comes to it from the
@@ -1425,8 +1526,8 @@ export async function boot(place, from, options = {}) {
       // the records in order, and between them what the module draws
       // by shaders of its own, each where it was asked
       const records = (from, to) => {
-        if (to <= from) return;
         const pipeline = framed(by);
+        if (to <= from || !pipeline) return;
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, bound(of, by, pipeline));
         pass.draw(6, to - from, 0, from);
@@ -1444,6 +1545,7 @@ export async function boot(place, from, options = {}) {
           continue;
         }
         const pipeline = framed(own);
+        if (!pipeline) continue;
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, bound(of, own, pipeline));
         drawn(pass, of, own, d);
@@ -1462,12 +1564,12 @@ export async function boot(place, from, options = {}) {
                         + 'the format "screen", of one sample to a pixel');
           continue;
         }
-        const w = Math.min(to.texture.width, target.width);
-        const h = Math.min(to.texture.height, target.height);
+        const w = Math.min(to.texture.width, across);
+        const h = Math.min(to.texture.height, down);
         const within = (at, most) => Math.max(0, Math.min(most, at | 0));
         kept.push([
           { texture: target, origin: [
-            within(k.x, target.width - w), within(k.y, target.height - h),
+            within(k.x, across - w), within(k.y, down - h),
           ] },
           { texture: to.texture }, [w, h],
         ]);
@@ -1479,7 +1581,7 @@ export async function boot(place, from, options = {}) {
     }
     pass.end();
     for (const copy of kept.splice(0)) encoder.copyTextureToTexture(...copy);
-    const reading = reader && readBack(encoder, target);
+    const reading = reader && readBack(encoder, target, across, down);
     device.queue.submit([encoder.finish()]);
     // How long the frame took to make: until the GPU has done what it
     // was given, as near as it says when. Where the GPU has a frame
@@ -1512,10 +1614,9 @@ export async function boot(place, from, options = {}) {
   // Copies the frame on `target` to a buffer as part of the frame's
   // commands, and returns what to call once they are submitted: it hands
   // the pixels to whoever asked.
-  function readBack(encoder, target) {
+  function readBack(encoder, target, width, height) {
     const done = reader;
     reader = null;
-    const { width, height } = target;
     const stride = Math.ceil(width * 4 / 256) * 256;
     const buffer = device.createBuffer({
       size: stride * height,
@@ -1585,7 +1686,7 @@ export async function boot(place, from, options = {}) {
   // there. A place may have nothing heard until a key or a button is
   // pressed, as a page does, and nothing of what is not seen. If the
   // sound stops, the app goes on without it.
-  const sound = bytes && place.sound?.(bytes, {
+  const sound = (bytes || options.session) && place.sound?.(bytes, {
     stopped: (reason) => console.error(`ggg: ${reason}`),
     log: (text) => console.log(new TextDecoder().decode(text)),
   });
@@ -1644,10 +1745,15 @@ export async function boot(place, from, options = {}) {
       ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
         shading: () => SHADING_WGSL,
-        submit: (by, recordsAt, count, extrasAt, words, clear) => draw([{
-          name: 'app', shader: by, bytes: memory.buffer, recordsAt, count,
-          extrasAt, words, drawn: glyphs.drawn(),
-        }], clear),
+        submit(by, recordsAt, count, extrasAt, words, clear) {
+          const frame = [{
+            name: 'app', shader: by, bytes: memory.buffer, recordsAt, count,
+            extrasAt, words, drawn: glyphs.drawn(),
+          }];
+          const waiting = waitsForGpu && frameWaits(frame);
+          return waiting ? waiting.then(() => draw(frame, clear))
+            : draw(frame, clear);
+        },
         buffer(words) {
           gpuOf('app').buffer(++buffers, words);
           return buffers;
@@ -1704,7 +1810,7 @@ export async function boot(place, from, options = {}) {
         'pass-end': () => {
           const fresh = glyphs.drawn();
           if (fresh) gpuOf('app').glyphs(fresh);
-          gpuOf('app').passEnd();
+          return gpuOf('app').passEnd();
         },
       },
       font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
@@ -1727,11 +1833,22 @@ export async function boot(place, from, options = {}) {
       // a session's pieces, each made with these groups and with what
       // the pieces before it export, the session's own group "host" in
       // place of some of this one's; and its memory is the app's
+      // what it asks of the GPU that may need a pipeline still being
+      // made waits for it, and nothing else of the session's runs
+      // meanwhile (pipelineOf)
+      const gpuWaits = { ...groups.gpu };
+      if (waitsForGpu) {
+        for (const name of ['submit', 'compute', 'compute-deep',
+                            'compute-by', 'pass-end']) {
+          gpuWaits[name] = new WebAssembly.Suspending(groups.gpu[name]);
+        }
+      }
       session = options.session({
         imports(piece, shared, kept) {
           memory = shared;
           return importsOf(piece, {
             ...groups, ...kept, host: { ...groups.host, ...kept.host },
+            gpu: gpuWaits,
           }, shared);
         },
         shader: (text) => shader('app', text),

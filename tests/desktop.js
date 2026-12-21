@@ -6,6 +6,8 @@
 // keys to the one last clicked; a window that is closed is to end its
 // session and its worker, and leave the other drawing; and what runs
 // in a window is to be stopped by its "stop", and the session to go on.
+// A window made smaller keeps its canvas, and draws its next frame at
+// its new size, in the canvas's corner.
 // It logs "desktop: ok", or what went otherwise.
 (async () => {
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -51,23 +53,20 @@
     if (wrong) fail(wrong[1]);
     return ggg.windows.get(number);
   }
-  // A click where (x, y) is on the page, on what is there, as a browser
-  // gives it; and a key, to the page.
-  function click(x, y) {
+  // A click where (x, y) is on the page, by the browser's own mouse
+  // (tools/shot.mjs), and what was there; a key, by its keyboard; and a
+  // click on a button of a window's bar.
+  async function click(x, y) {
     const under = document.elementFromPoint(x, y);
-    for (const type of ['pointerdown', 'pointerup']) {
-      under.dispatchEvent(new PointerEvent(type, {
-        clientX: x, clientY: y, button: 0, pointerId: 1, bubbles: true,
-      }));
-    }
+    await shot(`click:${Math.round(x)}:${Math.round(y)}`);
     return under;
   }
-  function key(name) {
-    for (const type of ['keydown', 'keyup']) {
-      window.dispatchEvent(new KeyboardEvent(type, {
-        key: name, code: `Key${name.toUpperCase()}`,
-      }));
-    }
+  const key = (name) => shot(`key:${name}`);
+  function press(one, text) {
+    const button = [...one.element.querySelectorAll('.bar button')]
+      .find((b) => b.textContent === text);
+    const box = button.getBoundingClientRect();
+    return click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
   }
   const frames = async (one) => {
     const was = one.frames;
@@ -84,13 +83,13 @@
     b.element.style.top = `${a.element.offsetTop + 60}px`;
     await sleep(1500);
     // b is over a where they meet: a click there is b's
-    const boxA = a.canvas.getBoundingClientRect();
-    const boxB = b.canvas.getBoundingClientRect();
+    const boxA = a.pane.getBoundingClientRect();
+    const boxB = b.pane.getBoundingClientRect();
     if (boxB.left >= boxA.right) fail('the windows do not meet');
-    if (click(boxA.left + 40, boxA.top + 40) !== a.canvas) {
+    if (await click(boxA.left + 40, boxA.top + 40) !== a.canvas) {
       fail('a click on the first window is not on its canvas');
     }
-    key('a');
+    await key('a');
     if (await value(a.number, 'seen-key') !== '97'
         || await value(a.number, 'seen-x') !== '40') {
       fail('the first window was not told of the click, and the key');
@@ -100,16 +99,16 @@
     }
     // where they meet, the one clicked last is on top: a, and then b
     const meet = [boxB.left + 10, boxB.top + 30];
-    if (click(...meet) !== a.canvas) {
+    if (await click(...meet) !== a.canvas) {
       fail('the window clicked last is not on top');
     }
-    if (click(boxB.right - 10, boxB.top + 100) !== b.canvas) {
+    if (await click(boxB.right - 10, boxB.top + 100) !== b.canvas) {
       fail('a click on the second window is not on its canvas');
     }
-    if (click(...meet) !== b.canvas) {
+    if (await click(...meet) !== b.canvas) {
       fail('the window clicked last is not on top');
     }
-    key('b');
+    await key('b');
     if (await value(b.number, 'seen-key') !== '98'
         || await value(b.number, 'seen-x') !== '10'
         || await value(a.number, 'seen-key') !== '97'
@@ -128,8 +127,22 @@
         || !near(at(...meet), 0x993366)) {
       fail('the windows do not draw their colors where they are');
     }
+    // made smaller, a window keeps its canvas, which is not stretched,
+    // and draws its next frame as big as it is now
+    const canvasWas = b.canvas.style.width;
+    b.element.style.width = `${b.element.offsetWidth - 40}px`;
+    await sleep(300);
+    const smaller = await ggg.readOf(b);
+    if (b.canvas.style.width !== canvasWas) {
+      fail('a window made smaller is given another canvas');
+    }
+    const scale = window.devicePixelRatio || 1;
+    if (smaller?.width !== Math.round(b.pane.clientWidth * scale)) {
+      fail(`a window made smaller draws ${smaller?.width} across, and not `
+           + `${Math.round(b.pane.clientWidth * scale)}`);
+    }
     // closed, a window's session ends, and its worker
-    a.element.querySelector('.bar button:last-child').click();
+    await press(a, 'close');
     for (let t = 0; t < 100 && ggg.windows.has(a.number); t++) await sleep(25);
     if (ggg.windows.has(a.number) || a.element.isConnected) {
       fail('the window that was closed is still there');
@@ -141,7 +154,7 @@
     await ggg.ask({ ask: 'statement', text: '(while 1 (nop))' });
     await sleep(500);
     if (await frames(b) > 2) fail('frames are drawn while a statement runs');
-    b.element.querySelector('.bar button').click();
+    await press(b, 'stop');
     const why = await said(b.number, since);
     if (!/stopped/.test(why)) fail(`the stop: ${why}`);
     if (await value(b.number, 'seen-key') !== '98') {

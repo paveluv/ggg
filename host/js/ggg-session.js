@@ -51,9 +51,14 @@ export const waits = typeof WebAssembly.promising === 'function';
 //   shader(code)               is given the session's shaders that
 //                              are new or another now, in the language
 //                              that the app said its host takes
+//   made(library, module)      if it is there, is told of each piece
+//                              made, in order, as a host is that makes
+//                              them again elsewhere: a sound side of
+//                              the session's
 export function session(host) {
   let memory;                           // the session's
-  const table = new WebAssembly.Table({ element: 'anyfunc', initial: 65536 });
+  // as long as the pieces say, which is made longer as they come
+  const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1 });
   // a library's name -> what its pieces export
   const kept = { session: { table } };
   let word;                             // what the session's code looks at
@@ -123,11 +128,15 @@ export function session(host) {
     if (word && !mark) {
       throw new Error(`a piece of ${library} is not interruptible`);
     }
+    // the places that the piece fills and calls are in the table
+    const slots = Number(section('table') ?? 1);
+    if (table.length < slots) table.grow(slots - table.length);
     const { exports } = new WebAssembly.Instance(
       module, host.imports(module, memory, kept));
     Object.assign(kept[library] ??= {}, exports);
     // what a statement runs is its piece's, of whichever session
     if (exports['%run']) toRun = exports['%run'];
+    host.made?.(library, module);
   }
   let toRun = null;
 
@@ -212,7 +221,9 @@ export function session(host) {
         else if (what === 'run') await run(a ? a.split(' ') : []);
         else if (what === 'say') host.said(SAID, plain(a));
         else if (what === 'shader') {
-          host.shader?.(typeof b === 'string'
+          // what runs next is drawn and computed by it, if the host
+          // can tell when the GPU has taken it
+          await host.shader?.(typeof b === 'string'
             ? new TextDecoder().decode(Uint8Array.from(
               b.match(/../g) ?? [], (pair) => parseInt(pair, 16)))
             : b.text);

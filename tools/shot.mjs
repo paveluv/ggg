@@ -10,7 +10,10 @@
 //     --eval JS     JavaScript to run in the page before the steps, where
 //                   ggg.exports is the module's exports, and ggg.app
 //                   what an app is sent: ggg.app.key(code, mods). What
-//                   it returns is waited for, if it is a promise
+//                   it returns is waited for, if it is a promise. It
+//                   may do a step itself, as a person would, with the
+//                   mouse and the keys that the browser has, and not
+//                   events of its own: await shot('click:X:Y')
 //     --film FILE   films the app while --eval's JavaScript runs, in
 //                   place of the picture: an MP4, or whatever else
 //                   FILE's name says, which ffmpeg makes of the frames
@@ -150,6 +153,13 @@ socket.addEventListener('message', (event) => {
     console.log(`[exception] ${d.exception?.description ?? d.text}`);
   } else if (message.method === 'Log.entryAdded') {
     console.log(`[${p.entry.level}] ${p.entry.text}`);
+  } else if (message.method === 'Runtime.bindingCalled'
+             && p.name === 'shotStep') {
+    // a step that the page's script asked for, and then the page is
+    // told that it is done
+    step(p.payload).then(
+      () => send('Runtime.evaluate', { expression: 'shotStepped(true)' }),
+      () => send('Runtime.evaluate', { expression: 'shotStepped(false)' }));
   }
 });
 
@@ -177,8 +187,10 @@ async function step(text) {
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
   } else if (what === 'key') {
-    const [key, code] = keys[a] ?? [a, a.toUpperCase().charCodeAt(0)];
-    const event = { key, windowsVirtualKeyCode: code };
+    const [key, number] = keys[a] ?? [a, a.toUpperCase().charCodeAt(0)];
+    const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}`
+      : /^[0-9]$/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : key;
+    const event = { key, code, windowsVirtualKeyCode: number };
     await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
   } else {
@@ -344,6 +356,14 @@ try {
   await send('Runtime.enable');
   await send('Log.enable');
   await send('Page.enable');
+  await send('Runtime.addBinding', { name: 'shotStep' });
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.shot = (step) => new Promise((done, fail) => {
+      window.shotStepped = (ok) =>
+        ok ? done() : fail(new Error(step + ' is not a step'));
+      shotStep(step);
+    });`,
+  });
   await send('Emulation.setDeviceMetricsOverride',
              { width, height, deviceScaleFactor: scale, mobile: false });
   await send('Page.navigate',
