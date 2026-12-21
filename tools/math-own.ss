@@ -25,12 +25,17 @@
 ;;;   few bits that its product with any multiple the code takes is
 ;;;   exact, and each part after it is what is left, rounded to 53 bits.
 ;;; - A table's entry is a double nearest its value, and where the code
-;;;   needs more, an f32 nearest what is left: some 77 bits in all.
-;;; - Each polynomial is written as a macro that works it out in pairs,
-;;;   (c0 + c1 x) + x^2 ((c2 + c3 x) + ...): half the steps one after
-;;;   another of Horner's way, which is what bounds these functions'
-;;;   time (measured natively: ln 4.56 ns by Horner's, 4.29 by pairs,
-;;;   log2 6.22 and 5.72, tan 10.7 and 9.4).
+;;;   needs more, a double nearest what is left. An f32 was enough for
+;;;   that, but natively (wasm2c's) an f32 read as an f64 is tested for
+;;;   NaN first, a compare and a jump, and was slower.
+;;; - Each polynomial is written as a macro that works it out by Estrin's
+;;;   scheme, (c0 + c1 x) + x^2 (c2 + c3 x) + x^4 ((c4 + c5 x) + ...),
+;;;   x^2 and x^4 worked out beside the pairs: of 6 or 7 terms, three
+;;;   steps of a multiply and an add that wait on each other, where
+;;;   Horner's way has five or six, and such waits are what bounds these
+;;;   functions' time. pairs, (c0 + c1 x) + x^2 ((c2 + c3 x) + ...), is
+;;;   written too, as it multiplies less: tan's tail, which the answer
+;;;   waits for no more than for the rest, was 1.5% faster so natively.
 ;;;
 ;;; exp's table and the logarithms' are as small as keeps every function
 ;;; within about 0.5 of an ulp: 32 values of 2^(j/32), 64 parts of
@@ -378,9 +383,9 @@
 ;; from 0.70 up to 1.40, in 2^log-bits parts by the bits after the
 ;; exponent's; 1 is in the middle of part j1, 19/32 of the way. Of each,
 ;; inv is 1 over its middle, rounded to 10 bits, so that m inv is exact
-;; of an m of 43; and -ln inv as a double and the rest as an f32 (some
-;; 77 bits in all). r = m inv - 1 is from -log-most up to it, and ln (1
-;; + r) = r - r^2/2 + r^3 Q(r) there.
+;; of an m of 43; and -ln inv as a double and the rest as another. r =
+;; m inv - 1 is from -log-most up to it, and ln (1 + r) = r - r^2/2 +
+;; r^3 Q(r) there.
 (define log-count (expt 2 log-bits))
 (define log-shift (- 52 log-bits))
 (define j1 (quotient (* 19 log-count) 32))
@@ -393,7 +398,7 @@
                 [inv (if (= j j1) 1 (round-bits (/ 2 (+ lo hi)) 10))]
                 [t (- (ln-real inv))]
                 [t-hi (dbl (exact-of t))]
-                [t-lo (round-bits (- (exact-of t) t-hi) 24)]
+                [t-lo (dbl (- (exact-of t) t-hi))]
                 [most (max (abs (- (* lo inv) 1)) (abs (- (* hi inv) 1)))])
            (list inv t-hi t-lo most)))
        (iota log-count)))
@@ -405,21 +410,21 @@
        (- log-most) log-most (powers 3 1 n)))
 
 ;; 2^(j/n), n = 2^exp-bits, j from 0 to n - 1, as a double and the rest
-;; as an f32.
+;; as another.
 (define exp-count (expt 2 exp-bits))
 (define exp-table
   (map (lambda (j)
          (let* ([v (exact-of (exp-real (quotient (* j ln-2) exp-count)))]
                 [hi (dbl v)])
-           (list hi (round-bits (- v hi) 24))))
+           (list hi (dbl (- v hi)))))
        (iota exp-count)))
 
-;; atan (j/32), j from 0 to 32, as a double and the rest as an f32.
+;; atan (j/32), j from 0 to 32, as a double and the rest as another.
 (define atan-table
   (map (lambda (j)
          (let* ([v (exact-of (atan-real (fx (/ j 32))))]
                 [hi (dbl v)])
-           (list hi (round-bits (- v hi) 24))))
+           (list hi (dbl (- v hi)))))
        (iota 33)))
 
 ;;; ---------------------------------------------------------------- splits
@@ -451,13 +456,62 @@
   (named! name)
   (printf "(const ~a ~a)\n" name (written q)))
 
+;; c0 + c1 x + ... of the names cs by Estrin's scheme, as a list: the
+;; first 2^k terms, 2^k the largest power below their count, plus x^(2^k)
+;; (r2, r4 or r8) times the rest, each worked out so.
+(define (estrin cs)
+  (let ([n (length cs)])
+    (cond
+      [(= n 1) (car cs)]
+      [(= n 2) `(+ ,(car cs) (* r ,(cadr cs)))]
+      [else
+       (let* ([k (let loop ([k 1]) (if (< (* 2 k) n) (loop (* 2 k)) k))]
+              [power (string->symbol (format "r~a" k))])
+         `(+ ,(estrin (list-head cs k))
+             (* ,power ,(estrin (list-tail cs k)))))])))
+
+;; The powers of r that Estrin's scheme of n terms takes, as let's binds.
+(define (estrin-powers n)
+  (let loop ([k 2] [from 'r])
+    (if (< k n)
+        (cons (format "[r~a (* ~a ~a)]" k from from)
+              (loop (* 2 k) (string->symbol (format "r~a" k))))
+        '())))
+
+;; Prints a list as schwa, broken at 79 columns where an operand starts.
+(define (form-write x column indent)
+  (let ([flat (format "~s" x)])
+    (if (or (not (pair? x)) (<= (+ column (string-length flat)) 79))
+        (begin (display flat) (+ column (string-length flat)))
+        (begin
+          (printf "(~a " (car x))
+          (let ([inner (+ column 2 (string-length (symbol->string (car x))))])
+            (let loop ([xs (cdr x)] [at inner] [first #t])
+              (if (null? xs)
+                  (begin (display ")") (+ at 1))
+                  (let ([at (if first
+                                at
+                                (begin (printf "\n~a" (make-string inner
+                                                                    #\space))
+                                       inner))])
+                    (loop (cdr xs) (form-write (car xs) at inner) #f)))))))))
+
 ;; A macro, (name r), of the polynomial of the coefficients prefix-0 ...
 (define (poly name prefix count)
   (named! name)
-  (printf "(macro (~a r)\n  (let ([r2 (* r r)])\n    (pairs r r2" name)
-  (column-write (map (lambda (k) (format "~a-~a" prefix k)) (iota count))
-                15 6)
-  (printf ")))\n"))
+  (printf "(macro (~a r)\n  (let (" name)
+  (let ([binds (estrin-powers count)])
+    (if (null? binds)
+        (printf ")\n    ")
+        (begin
+          (display (car binds))
+          (for-each (lambda (b) (printf "\n        ~a" b)) (cdr binds))
+          (printf ")\n    "))))
+  (form-write (estrin (map (lambda (k)
+                             (string->symbol (format "~a-~a" prefix k)))
+                           (iota count)))
+              4 4)
+  (printf "))\n"))
 
 ;; A whole number as a constant
 (define (whole name n)
@@ -552,7 +606,13 @@
   (call-with-values (lambda () (sin-fit sin-terms))
     (lambda (cs most)
       (fit-comment "sin r = r + r^3 S(r^2), |r| <= pi/4" cs most)
-      (coefficients "sin" cs)))
+      (coefficients "sin" cs)
+      (printf ";; sin-0 as a first part of 21 bits, whose product with a \
+double cut\n;; in two, 21 bits and 32, is two products that are exact, \
+and the rest\n")
+      (let ([parts (split (car cs) 21 2)])
+        (const "sin-0-hi" (car parts))
+        (const "sin-0-lo" (cadr parts)))))
   (call-with-values (lambda () (cos-fit cos-terms))
     (lambda (cs most)
       (fit-comment "cos r = 1 - r^2/2 + r^4 C(r^2), |r| <= pi/4" cs most)
@@ -609,15 +669,15 @@
   (printf "\n;; 2^(j/~a) as hi + lo, j from 0 to ~a\n" exp-count
           (- exp-count 1))
   (data "exp-hi" "f64" (map car exp-table))
-  (data "exp-lo" "f32" (map cadr exp-table))
+  (data "exp-lo" "f64" (map cadr exp-table))
   (printf "\n;; atan (j/32) as hi + lo, j from 0 to 32\n")
   (data "atan-hi" "f64" (map car atan-table))
-  (data "atan-lo" "f32" (map cadr atan-table))
-  (printf "\n;; Of each of the ~a parts of logarithms: inv, 10 bits, as an f32,
+  (data "atan-lo" "f64" (map cadr atan-table))
+  (printf "\n;; Of each of the ~a parts of logarithms: inv, 10 bits,
 ;; and -ln inv as hi + lo\n" log-count)
-  (data "log-inv" "f32" (map car log-parts))
+  (data "log-inv" "f64" (map car log-parts))
   (data "log-hi" "f64" (map cadr log-parts))
-  (data "log-lo" "f32" (map caddr log-parts)))
+  (data "log-lo" "f64" (map caddr log-parts)))
 
 (define (all)
   (let ([text (with-output-to-string body)])

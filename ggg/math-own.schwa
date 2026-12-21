@@ -25,8 +25,8 @@
 ;;;   by asin x = pi/2 - 2 asin sqrt ((1 - x)/2), the root's rounding
 ;;;   made good by its remainder.
 ;;; - exp: x = (n e + j) ln 2/n + r, e^x = 2^e 2^(j/n) e^r, n = 32, of a
-;;;   table of 2^(j/n), a double and an f32 each, and a polynomial of
-;;;   e^r (Tang's).
+;;;   table of 2^(j/n), two doubles each, and a polynomial of e^r
+;;;   (Tang's).
 ;;; - ln, log2, log10: x = 2^e m, m from 0.70 to 1.40 in 64 parts; of a
 ;;;   part, inv near 1/m of 10 bits, so that r = m inv - 1 is exact in
 ;;;   two doubles, and ln x = e ln 2 - ln inv + ln (1 + r), of a table
@@ -35,10 +35,26 @@
 ;;;   doubles, times y exactly in two (Dekker's product), and e to the
 ;;;   two by exp's way.
 ;;;
-;;; Each polynomial is worked out in pairs, (c0 + c1 x) + x^2 (...),
-;;; which was measured faster than Horner's way (tools/math-own.ss).
-;;; A select in atan's stead of its if gave the same bits and was slower:
-;;; 8.6 ns a call by Node against 7.1, 6.3 natively against 5.2.
+;;; How they are made fast, each way measured by Node and natively
+;;; (wasm2c and gcc), on numbers in order and on a million random ones,
+;;; which no branch predictor learns:
+;;;
+;;; - Each polynomial is worked out by Estrin's scheme (tools/math-own.ss
+;;;   says why), and its term is added last, as it is the last ready.
+;;; - A jump on bits that random numbers make random, such as the sign
+;;;   of a quarter of a turn, is guessed wrong half the time, and each
+;;;   wrong guess costs more than sin does: a sign is a product by 1 or
+;;;   -1 instead. sin of a million random angles up to 1000 took 6.4 ns
+;;;   a call natively so, 8.7 with a jump.
+;;; - Where both of two answers are worked out anyway, as of sin-cos-f64,
+;;;   the one wanted is taken by a select of whole numbers (V8 jumps for
+;;;   a select of floats, and not for one of whole numbers). tan works
+;;;   out both too, but its four selects were slower by Node than a jump
+;;;   (9.8 ns against 8.5 of small angles), and so it jumps. Where only
+;;;   one is worked out, as of sin-f64, asin, acos and atan, working out
+;;;   both and selecting was slower: 1.3 to 1.7 times of numbers in
+;;;   order, and of random ones little better natively, where gcc turns
+;;;   the select back into a jump.
 ;;;
 ;;; The names are ggg/math.schwa's, so that a module imports one or the
 ;;; other: one that has both imports this with a prefix.
@@ -100,13 +116,13 @@
 ;; Up to here k is of 20 bits at most, and k pi/2 by parts is exact.
 (const medium-most 1647099.0)
 
-;; sin (hi + lo) of |hi| up to pi/4, lo under an ulp of it: hi + lo cos hi
-;; + hi u S(u), u = hi^2, and cos hi is 1 - u/2 to what lo needs. Of f64s
-;; or of f64x2s.
+;; sin (hi + lo) of |hi| up to pi/4, lo under an ulp of it: hi + (lo -
+;; lo u/2) + u hi S(u), u = hi^2, as cos hi is 1 - u/2 to what lo
+;; needs; the polynomial's term added last, as it is the last worked
+;; out. Of f64s or of f64x2s.
 (macro (sin-near hi lo)
   (let ([u (* hi hi)])
-    (+ hi (+ lo (* u (- (* hi (sin-poly u))
-                        (* 0.5 lo)))))))
+    (+ hi (+ (- lo (* (* 0.5 u) lo)) (* (* u hi) (sin-poly u))))))
 
 ;; cos (hi + lo): 1 - u/2 + u^2 C(u) - hi lo, with what 1 - u/2 rounds
 ;; off added back.
@@ -114,9 +130,17 @@
   (let ([u (* hi hi)]
         [half (* 0.5 u)]
         [w (- 1.0 half)])
-    (+ w (+ (- (- 1.0 w) half)
-            (- (* (* u u) (cos-poly u))
-               (* hi lo))))))
+    (+ w (+ (- (- (- 1.0 w) half) (* hi lo)) (* (* u u) (cos-poly u))))))
+
+;; v, or -v where bit 1 of q is: times 1 or -1, as a jump on bits that
+;; no branch predictor guesses would cost more.
+(macro (turned v q)
+  (* v (float-of (bit-or (shl (i64 (bit-and q 2)) 62) #x3ff0000000000000))))
+
+;; a where test, else b, of f64s by their bits: a whole number's select,
+;; which no engine jumps for, where it may for floats.
+(macro (pick test a b)
+  (float-of (select (bits-of a) (bits-of b) test)))
 
 ;; 2/pi's bits, 64 to a word, the first word's 0: the bits from 2^-i
 ;; on, for an i from -63 up, begin at bit i + 63 of the row.
@@ -201,44 +225,45 @@
         (values (i32.wrap_i64 (bits-of t)) hi lo)
         (far-quarters x))))
 
+;; sin x: of a quarter turn q, sin or cos of what is left, chosen by a
+;; jump, which numbers in order make cheap, as working out both costs
+;; more than guessing wrong half the time; and less where bit 1 of q is.
 (func (sin-f64 [x f64]) -> f64
   (let ([ax (abs x)])
     (cond
       [(< ax tiny-angle) x]
+      [(<= ax quarter-pi) (sin-near x (f64 0))]
       [(<= ax f64-most)
-       (let ([(q hi lo) (if (<= ax quarter-pi)
-                            (values 0 x (f64 0))
-                            (quarters x))]
-             [v (if (bit-and q 1) (cos-near hi lo) (sin-near hi lo))])
-         (if (bit-and q 2) (- v) v))]
+       (let ([(q hi lo) (quarters x)])
+         (turned (if (bit-and q 1) (cos-near hi lo) (sin-near hi lo)) q))]
       [else (- x x)])))
 
 (func (cos-f64 [x f64]) -> f64
   (let ([ax (abs x)])
-    (if (<= ax f64-most)
-        (let ([(q hi lo) (if (<= ax quarter-pi)
-                             (values 0 x (f64 0))
-                             (quarters x))]
-              [v (if (bit-and q 1) (sin-near hi lo) (cos-near hi lo))])
-          (if (bit-and (+ q 1) 2) (- v) v))
-        (- x x))))
+    (cond
+      [(<= ax quarter-pi) (cos-near x (f64 0))]
+      [(<= ax f64-most)
+       (let ([(q hi lo) (quarters x)])
+         (turned (if (bit-and q 1) (sin-near hi lo) (cos-near hi lo))
+                 (+ q 1)))]
+      [else (- x x)])))
 
 ;; The sine and the cosine of one angle, each to the bit as sin-f64 and
-;; cos-f64 give it.
+;; cos-f64 give it: both are worked out, and which is which is taken by
+;; selects, no jump.
 (func (sin-cos-f64 [x f64]) -> (f64 f64)
   (let ([ax (abs x)])
-    (if (<= ax f64-most)
-        (let ([(q hi lo) (if (<= ax quarter-pi)
-                             (values 0 x (f64 0))
-                             (quarters x))]
-              [s (sin-near hi lo)]
-              [c (cos-near hi lo)]
-              [sine (if (bit-and q 1) c s)]
-              [cosine (if (bit-and q 1) s c)]
-              [sine (if (bit-and q 2) (- sine) sine)])
-          (values (if (< ax tiny-angle) x sine)
-                  (if (bit-and (+ q 1) 2) (- cosine) cosine)))
-        (let ([n (- x x)]) (values n n)))))
+    (cond
+      [(<= ax quarter-pi)
+       (values (if (< ax tiny-angle) x (sin-near x (f64 0)))
+               (cos-near x (f64 0)))]
+      [(<= ax f64-most)
+       (let ([(q hi lo) (quarters x)]
+             [s (sin-near hi lo)]
+             [c (cos-near hi lo)]
+             [odd (bit-and q 1)])
+         (values (turned (pick odd c s) q) (turned (pick odd s c) (+ q 1))))]
+      [else (let ([n (- x x)]) (values n n))])))
 
 ;; Of two angles, each lane as sin-cos-f64 gives it, to the bit: where
 ;; both are reduced by parts, by the same steps on both lanes; else one
@@ -272,41 +297,45 @@
 ;; tan (hi + lo + q pi/2): of an even q, sin over cos; of an odd one,
 ;; -cos over sin. Each is a double and what it rounded off. Near pi/4,
 ;; sin's x^3 term is a tenth of it, so that every rounding of the term
-;; would cost 0.06 of an ulp: here it is exact, hi^3 = hi u, u = hi^2,
-;; each by Dekker's product, times the polynomial, itself a double and
-;; what it rounded off. The quotient of the doubles is rounded, and
+;; would cost 0.06 of an ulp: hi^3 = hi u, u = hi^2, is worked out
+;; exactly by Dekker's product, and its product with sin-0, the first
+;; coefficient, cut in two, is two products that are exact; only what
+;; is left of S, which is small, is rounded, and is added last, as it
+;; is the last worked out. The quotient of the doubles is rounded, and
 ;; what that left, the remainder over the divisor, is added: the
 ;; remainder of the high parts exactly, by Dekker's product.
 (func inline (tan-near [hi f64] [lo f64] [q i32]) -> f64
   (let ([(u u-lo) (product hi hi)]
         [u2 (* u u)]
-        [up (* u (pairs u u2 sin-1 sin-2 sin-3 sin-4 sin-5))]
-        [pp (+ sin-0 up)]
-        [pp-lo (+ (- sin-0 pp) up)]
         [(hu hu-lo) (product hi u)]
-        [(m m-lo) (product hu pp)]
+        [huh (low-zeroed hu)]
+        [p1 (* huh sin-0-hi)]
+        [p2 (* (- hu huh) sin-0-hi)]
+        [tail (+ p2 (* hu (+ sin-0-lo
+                             (* u (pairs u u2 sin-1 sin-2 sin-3 sin-4
+                                         sin-5)))))]
+        [m (+ p1 tail)]
         [sh (+ hi m)]
         [sl (+ (+ (- hi sh) m)
-               (+ (+ m-lo (+ (* (+ hu-lo (* hi u-lo)) pp) (* hu pp-lo)))
-                  (- lo (* 0.5 (* u lo)))))]
+               (+ (+ (- p1 m) tail)
+                  (+ (* (+ hu-lo (* hi u-lo)) sin-0)
+                     (- lo (* 0.5 (* u lo))))))]
         [half (* 0.5 u)]
         [w (- 1.0 half)]
-        [c-lo (+ (- (- 1.0 w) half)
-                 (- (* (* u u) (cos-poly u))
-                    (+ (* hi lo) (* 0.5 u-lo))))]
+        [c-lo (+ (- (- (- 1.0 w) half) (+ (* hi lo) (* 0.5 u-lo)))
+                 (* u2 (cos-poly u)))]
         [ch (+ w c-lo)]
         [cl (+ (- w ch) c-lo)]
         [odd (bit-and q 1)]
-        [nh (if odd ch sh)]
-        [nl (if odd cl sl)]
+        [nh (if odd (- ch) sh)]
+        [nl (if odd (- cl) sl)]
         [dh (if odd sh ch)]
         [dl (if odd sl cl)]
         [inv (/ 1.0 dh)]
-        [q0 (* nh inv)]
+        [q0 (/ nh dh)]
         [(p e) (product q0 dh)]
-        [rest (+ (- (- nh p) e) (- nl (* q0 dl)))]
-        [v (+ q0 (* rest inv))])
-    (if odd (- v) v)))
+        [rest (+ (- (- nh p) e) (- nl (* q0 dl)))])
+    (+ q0 (* rest inv))))
 
 (func (tan-f64 [x f64]) -> f64
   (let ([ax (abs x)])
@@ -323,23 +352,32 @@
 
 ;; atan (a/b) as h + l, of 0 <= a <= b, and b from 2^-900 up to 2^900:
 ;; atan c + atan t, c = j/32 nearest z and t = (a - c b)/(b + c a); of
-;; a/b below 7/64, c is 0 and t is a/b. z is a/b, or up to 1/8 more:
-;; t is then under 0.06, and A was fitted to 0.11. a - c b is exact but
-;; for its last subtraction: c b is two products that are exact, b cut
-;; so that c of 6 bits times each is. 32 z rounded is in the bits of k,
-;; and is k less the shift, so that j and c are worked out apart.
+;; a/b below 7/64, c is 0 and t is a/b. z is a/b, or up to 1/8 more,
+;; and at most 1, so that j is at most 32: t is then under 0.06, and A
+;; was fitted to 0.11. a - c b is exact but for its last subtraction: c
+;; b is two products that are exact, b cut so that c of 6 bits times
+;; each is. 32 z rounded is in the bits of 32 z + 1.5 2^52.
 (func inline (atan-ratio [a f64] [b f64] [z f64]) -> (f64 f64)
-  (let ([k (+ (* z 32.0) whole-shift)]
-        [near (< (* 32.0 a) (* 3.5 b))]
-        [j (select 0 (min (i32.wrap_i64 (bits-of k)) 32) near)]
-        [c (* (select 0.0 (min (- k whole-shift) 32.0) near) 0.03125)]
+  (let ([j (select 0 (i32.wrap_i64 (bits-of (+ (* z 32.0) whole-shift)))
+                   (< (* 32.0 a) (* 3.5 b)))]
+        [c (* (f64 j) 0.03125)]
         [bh (float-of (bit-and (bits-of b) #xffffffffffffffc0))]
         [bl (- b bh)]
         [t (/ (- (- a (* c bh)) (* c bl)) (+ b (* c a)))]
         [u (* t t)])
     (values (^ (+ atan-hi j))
-            (+ (f64 (^ (+ atan-lo j)))
-               (+ t (* t (* u (atan-poly u))))))))
+            (+ (^ (+ atan-lo j)) (+ t (* t (* u (atan-poly u))))))))
+
+;; atan x of x from 0 to 1, as atan-ratio gives it of x over 1: x - c
+;; is exact.
+(func inline (atan-unit [x f64]) -> (f64 f64)
+  (let ([j (select 0 (i32.wrap_i64 (bits-of (+ (* x 32.0) whole-shift)))
+                   (< x 0.109375))]
+        [c (* (f64 j) 0.03125)]
+        [t (/ (- x c) (+ 1.0 (* c x)))]
+        [u (* t t)])
+    (values (^ (+ atan-hi j))
+            (+ (^ (+ atan-lo j)) (+ t (* t (* u (atan-poly u))))))))
 
 (func (atan-f64 [x f64]) -> f64
   (let ([ax (abs x)])
@@ -347,7 +385,7 @@
      (cond
        [(< ax tiny-angle) ax]
        [(<= ax 1.0)
-        (let ([(h l) (atan-ratio ax 1.0 ax)])
+        (let ([(h l) (atan-unit ax)])
           (+ h l))]
        [(<= ax f64-most)
         ;; pi/2 - atan (1/x), the difference's rounding kept (Fast2Sum);
@@ -360,6 +398,12 @@
        [(= ax ax) (f64 half-pi-hi)]
        [else ax])
      x)))
+
+;; What atan2 adds to atan of the less of |x| and |y| over the greater,
+;; of y's sign, as two doubles: by 2 if |y| is the greater, and 1 if x
+;; is below 0.
+(data quadrant-hi f64 0.0 pi-hi half-pi-hi half-pi-hi)
+(data quadrant-lo f64 0.0 pi-lo half-pi-lo half-pi-lo)
 
 ;; The angle of (x, y), from -pi to pi: atan of the less of |x| and |y|
 ;; over the greater, and then pi/2 or pi less it or more, by which was
@@ -390,12 +434,17 @@
                     z
                     (let ([(p e) (product z b)])
                       (+ z (+ (/ (- (- a p) e) b) poly)))))
+              ;; k + h + l, h and l of the sign that swap and x's say,
+              ;; and k of the quadrant, from a table: no jump
               (let ([(h l) (atan-ratio a b z)]
-                    [minus (if swap (not minus-x) minus-x)]
-                    [h (if minus (- h) h)]
-                    [l (if minus (- l) l)]
-                    [kh f64 (if swap half-pi-hi (if minus-x pi-hi 0.0))]
-                    [kl f64 (if swap half-pi-lo (if minus-x pi-lo 0.0))]
+                    [sign (float-of (bit-or (shl (i64 (bit-xor swap minus-x))
+                                                 63)
+                                            #x3ff0000000000000))]
+                    [h (* sign h)]
+                    [l (* sign l)]
+                    [quadrant (+ (* 2 swap) minus-x)]
+                    [kh (^ (+ quadrant-hi quadrant))]
+                    [kl (^ (+ quadrant-lo quadrant))]
                     [s (+ kh h)])
                 (+ s (+ (+ (- kh s) h) (+ kl l)))))
           y))]
@@ -428,15 +477,17 @@
 
 ;; Of |x| past 1/2: s + s-lo = sqrt z, z = (1 - |x|)/2, and asin of it
 ;; less s, s-lo + s z B(z); NaN of |x| past 1. z - s^2 is exact by
-;; halves of s.
+;; halves of s, and s-lo is it times 1/2s, which is worked out as soon
+;; as s is; s is 0 or from 2^-27 up, and 2^-600 added keeps 1/2s
+;; finite of 0 and changes no other.
 (func inline (asin-far [ax f64]) -> (f64 f64)
   (let ([z (* 0.5 (- 1.0 ax))]
         [s (sqrt z)]
         [sh (low-zeroed s)]
         [sl (- s sh)]
-        [d (- (- (- z (* sh sh)) (* (+ sh sh) sl)) (* sl sl))]
-        [s-lo (select (/ d (+ s s)) 0.0 (> s 0.0))])
-    (values s (+ s-lo (asin-tail s z)))))
+        [d (- (- (- z (* sh sh)) (* (+ sh sh) sl)) (* sl sl))])
+    (values s (+ (* d (/ 0.5 (+ s 2.409919865102884e-181)))
+                 (asin-tail s z)))))
 
 (func (asin-f64 [x f64]) -> f64
   (let ([ax (abs x)])
@@ -473,20 +524,26 @@
 
 ;;; ---------------------------------------------------------------- powers
 
-;; e^(x + dx) as y and e, e^(x + dx) = y 2^e, y from 0.99 to 2, of |x| up
-;; to 746 and dx of 2^-40 of it at most: k = n e + j nearest x n/ln 2, n
-;; the table's size, r = x - k ln 2/n + dx, and y = 2^(j/n) (1 + p), p =
-;; e^r - 1. The bits of t are those of k, which shifted up by exp-shift
-;; are e by an f64's exponent and j cut off. Of f64s, the exponent an
-;; i64; of f64x2s, by lanes, the tables read for each.
-(macro (exp-parts x dx)
+;; t and r of x, of |x| up to 746: k = n e + j nearest x n/ln 2, n the
+;; table's size, the bits of t those of k; and r = x - k ln 2/n, by
+;; parts, k times the first exact. Of f64s or f64x2s.
+(macro (exp-reduce x)
   (let ([t (+ (* x exp-scale) whole-shift)]
-        [k (- t whole-shift)]
-        [r (+ (- (- x (* k exp-step-1)) (* k exp-step-2)) dx)]
-        [n (bits-of t)]
-        [p (+ r (* (* r r) (+ 0.5 (* r (exp-poly r)))))]
+        [k (- t whole-shift)])
+    (values t (- (- x (* k exp-step-1)) (* k exp-step-2)))))
+
+;; y and e of t and r as exp-reduce gives them, and r up to 2^-40 of x
+;; more: e^x = y 2^e, y from 0.99 to 2, y = 2^(j/n) e^r = th + (tl + th
+;; p), th + tl 2^(j/n) and p = r + r^2 (1/2 + r E(r)). The bits of t
+;; shifted up by exp-shift are e by an f64's exponent, and j cut off.
+;; Of f64s, the exponent an i64; of f64x2s, by lanes, the tables read
+;; for each. As th r + th (r^2/2 + r^3 E(r)), the polynomial's term
+;; last, it was slower: 4.4 ns against 3.5 natively of two lanes.
+(macro (exp-from t r)
+  (let ([n (bits-of t)]
         [th (exp-table exp-hi n)]
-        [tl (exp-table exp-lo n)])
+        [tl (exp-table exp-lo n)]
+        [p (+ r (* (* r r) (+ 0.5 (* r (exp-poly r)))))])
     (values (+ th (+ tl (* th p)))
             (bit-and (shl n exp-shift)
                      (if (type-is? n i64) #xfff0000000000000
@@ -494,7 +551,7 @@
 
 (macro (exp-table table n)
   (if (type-is? n i64)
-      (f64 (^ (+ table (bit-and (i32.wrap_i64 n) exp-mask))))
+      (^ (+ table (bit-and (i32.wrap_i64 n) exp-mask)))
       (f64x2 (exp-table table (lane n 0)) (exp-table table (lane n 1)))))
 
 ;; y 2^e of e far from 0, rounded once: past the f64s endless, and below
@@ -517,7 +574,8 @@
 ;; y 2^e is worked out of any x, no trap: of |x| from 708 up, a product
 ;; is exact no more, or isn't a number, and is left to exp-far.
 (func (exp-f64 [x f64]) -> f64
-  (let ([(y e) (exp-parts x 0.0)])
+  (let ([(t r) (exp-reduce x)]
+        [(y e) (exp-from t r)])
     (if (< (abs x) 708.0)
         (float-of (+ (bits-of y) e))
         (exp-far x y e))))
@@ -525,115 +583,124 @@
 ;; Of two lanes, each as exp-f64 gives it, to the bit.
 (func (exp-f64x2 [x f64x2]) -> f64x2
   (if (i64x2.all_true (< (abs x) 708.0))
-      (let ([(y e) (exp-parts x 0.0)])
+      (let ([(t r) (exp-reduce x)]
+            [(y e) (exp-from t r)])
         (float-of (+ (bits-of y) e)))
       (f64x2 (exp-f64 (lane x 0)) (exp-f64 (lane x 1)))))
 
-;; Of a positive normal x's bits: e, m's part j, r = m inv - 1 exactly
-;; as rh + rl, and -ln inv as th + tl. m is cut in two, its 43 bits and
-;; the 10 after, and inv is of 10 bits, so that m inv - 1 is two products
-;; that are exact and a sum, whose rounding is kept (Fast2Sum).
+;; Of the bits of a positive normal x, or of a positive subnormal's as
+;; log-of makes them: e, m's part j, r = m inv - 1 exactly as rh + rl,
+;; and -ln inv as th + tl. m is cut in two, its 43 bits and the 10 after,
+;; and inv is of 10 bits, so that m inv - 1 is two products that are
+;; exact and a sum, whose rounding is kept (Fast2Sum).
 (func inline (log-parts [bits i64]) -> (f64 f64 f64 f64 f64)
   (let ([d (- bits log-offset)]
         [j (bit-and (i32.wrap_i64 (shr-u d log-shift)) log-mask)]
         [m (float-of (- bits (bit-and d #xfff0000000000000)))]
-        [inv (f64 (^ (+ log-inv j)))]
+        [inv (^ (+ log-inv j))]
         [mh (float-of (bit-and (bits-of m) #xfffffffffffffc00))]
         [a (- (* mh inv) 1.0)]
         [b (* (- m mh) inv)]
         [rh (+ a b)])
     (values (f64 (i32.wrap_i64 (shr d 52))) rh (+ (- a rh) b)
-            (^ (+ log-hi j)) (f64 (^ (+ log-lo j))))))
+            (^ (+ log-hi j)) (^ (+ log-lo j)))))
 
-;; ln (1 + r) - r of |r| up to 2^-7.8: r^2 (-1/2 + r Q(r)).
-(macro (log-tail r)
-  (* (* r r) (+ -0.5 (* r (log-poly r)))))
+;; ln (1 + r) - r + r^2/2 of |r| up to 2^-7: r^3 Q(r).
+(macro (log-cubic r)
+  (* (* (* r r) r) (log-poly r)))
 
-;; ln of a positive normal x's bits, and ln 2 times what it is to be
-;; scaled by besides, e0, as hi + lo: e ln 2 + th + rh, each sum's
-;; rounding kept (Fast2Sum: e ln 2 is the greater, or 0; th is greater
-;; than rh, or 0), and the small parts.
-(func inline (ln-parts [bits i64] [e0 f64]) -> (f64 f64)
+;; ln, log2 or log10 of x by value, of the bits of a positive normal x;
+;; of a positive subnormal, those of x 2^52 less 52 at the exponent,
+;; which log-parts reads as of a number 2^52 times less again; 0, what
+;; is below 0, the endless and NaN are as C says.
+(macro (log-of x value)
+  (let ([bits (bits-of x)])
+    (unless (<u (- bits #x0010000000000000) #x7fe0000000000000)
+      (cond
+        [(<u (- bits 1) #x000fffffffffffff)
+         (set! bits (- (bits-of (* x 4503599627370496.0))
+                       #x0340000000000000))]
+        [(= x 0.0) (return (/ -1.0 0.0))]
+        [(< bits 0) (return (/ (- x x) 0.0))]
+        [else (return (+ x x))]))
+    (value bits)))
+
+;; e ln 2 + th + rh, each sum's rounding kept (Fast2Sum: e ln 2 is the
+;; greater, or 0; th is greater than rh, or 0), and the small parts,
+;; the polynomial's term last.
+(func inline (ln-value [bits i64]) -> f64
   (let ([(e rh rl th tl) (log-parts bits)]
-        [e (+ e e0)]
         [big (* e ln-2-hi)]
         [s1 (+ big th)]
         [s2 (+ s1 rh)])
-    (values s2 (+ (+ (+ (- big s1) th) (+ (- s1 s2) rh))
-                  (+ (+ tl (* e ln-2-lo)) (+ rl (log-tail rh)))))))
-
-;; ln, log2 or log10 of x by value, of a positive normal x's bits and
-;; e0: a positive subnormal is 2^52 times larger first, and its e0 is
-;; -52; 0, what is below 0, the endless and NaN are as C says.
-(macro (log-of x value)
-  (let ([bits (bits-of x)]
-        [small (<u (- bits 1) #x000fffffffffffff)]
-        [bits (if small (bits-of (* x 4503599627370496.0)) bits)]
-        [e0 f64 (select -52.0 0.0 small)])
-    (cond
-      [(<u (- bits #x0010000000000000) #x7fe0000000000000) (value bits e0)]
-      [(= x 0.0) (/ -1.0 0.0)]
-      [(< bits 0) (/ (- x x) 0.0)]
-      [else (+ x x)])))
-
-(func inline (ln-value [bits i64] [e0 f64]) -> f64
-  (let ([(h l) (ln-parts bits e0)]) (+ h l)))
+    (+ s2 (+ (+ (+ (+ (- big s1) th) (+ (- s1 s2) rh))
+                (+ (+ tl (* e ln-2-lo)) (- rl (* 0.5 (* rh rh)))))
+             (log-cubic rh)))))
 
 (func (ln-f64 [x f64]) -> f64
   (log-of x ln-value))
 
-;; e times eh + el and ln m times kh + kl, of a positive normal x's
-;; bits: ln m as s + lo, s cut in two, whose products with kh are exact
-;; (kh is of 21 bits), each sum's rounding kept, the greater first.
-(func inline (log-scaled [bits i64] [e0 f64] [eh f64] [el f64] [kh f64]
-                         [kl f64]) -> f64
+;; e and ln m times 1/ln 2 = kh + kl: ln m as s + lo, s cut in two, whose
+;; products with kh are exact (kh is of 21 bits), each sum's rounding
+;; kept, the greater first, and the polynomial's term last.
+(func inline (log2-value [bits i64]) -> f64
   (let ([(e rh rl th tl) (log-parts bits)]
-        [e (+ e e0)]
         [s (+ th rh)]
-        [lo (+ (+ (- th s) rh) (+ tl (+ rl (log-tail rh))))]
+        [lo (+ (+ (- th s) rh) (+ tl (- rl (* 0.5 (* rh rh)))))]
         [sh (low-zeroed s)]
-        [p1 (* sh kh)]
-        [p2 (* (- s sh) kh)]
-        [big (* e eh)]
-        [s1 (+ big p1)]
-        [s2 (+ s1 p2)])
-    (+ s2 (+ (+ (+ (- big s1) p1) (+ (- s1 s2) p2))
-             (+ (* e el) (+ (* s kl) (* lo (+ kh kl))))))))
-
-(func inline (log2-value [bits i64] [e0 f64]) -> f64
-  (log-scaled bits e0 1.0 0.0 inv-ln-2-hi inv-ln-2-lo))
+        [p1 (* sh inv-ln-2-hi)]
+        [p2 (* (- s sh) inv-ln-2-hi)]
+        [s1 (+ e p1)]
+        [s2 (+ s1 p2)]
+        [k f64 (+ inv-ln-2-hi inv-ln-2-lo)])
+    (+ s2 (+ (+ (+ (+ (- e s1) p1) (+ (- s1 s2) p2))
+                (+ (* s inv-ln-2-lo) (* lo k)))
+             (* (log-cubic rh) k)))))
 
 (func (log2-f64 [x f64]) -> f64
   (log-of x log2-value))
 
-(func inline (log10-value [bits i64] [e0 f64]) -> f64
-  (log-scaled bits e0 log10-2-hi log10-2-lo inv-ln-10-hi inv-ln-10-lo))
+;; e log10 2 and ln m / ln 10 so, e times log10 2's first part exact.
+(func inline (log10-value [bits i64]) -> f64
+  (let ([(e rh rl th tl) (log-parts bits)]
+        [s (+ th rh)]
+        [lo (+ (+ (- th s) rh) (+ tl (- rl (* 0.5 (* rh rh)))))]
+        [sh (low-zeroed s)]
+        [p1 (* sh inv-ln-10-hi)]
+        [p2 (* (- s sh) inv-ln-10-hi)]
+        [big (* e log10-2-hi)]
+        [s1 (+ big p1)]
+        [s2 (+ s1 p2)]
+        [k f64 (+ inv-ln-10-hi inv-ln-10-lo)])
+    (+ s2 (+ (+ (+ (+ (- big s1) p1) (+ (- s1 s2) p2))
+                (+ (* e log10-2-lo) (+ (* s inv-ln-10-lo) (* lo k))))
+             (* (log-cubic rh) k)))))
 
 (func (log10-f64 [x f64]) -> f64
   (log-of x log10-value))
 
-;; x^y of a positive finite x's bits, e0 its e's correction, and a finite
+;; x^y of a positive finite x's bits, as log-of makes them, and a finite
 ;; y: ln x to some 70 bits as lh + ll, of e ln 2 + th + rh - rh^2/2 and
 ;; the small parts, rh^2 exact (Dekker's) and each sum's rounding kept;
 ;; y ln x as zh + zl, y lh exactly; and e to that by exp's way.
-(func (pow-positive [bits i64] [e0 f64] [y f64]) -> f64
+(func (pow-positive [bits i64] [y f64]) -> f64
   (let ([(e rh rl th tl) (log-parts bits)]
-        [e (+ e e0)]
         [(sq sq-lo) (product rh rh)]
         [half (* -0.5 sq)]
         [big (* e ln-2-hi)]
         [s1 (+ big th)]
         [s2 (+ s1 rh)]
         [s3 (+ s2 half)]
-        [lo (+ (+ (+ (- big s1) th) (+ (- s1 s2) rh))
-               (+ (+ (- s2 s3) half)
-                  (+ (+ tl (* e ln-2-lo))
-                     (+ (- (- rl (* 0.5 sq-lo)) (* rh rl))
-                        (* (* sq rh) (log-poly rh))))))]
+        [lo (+ (+ (+ (+ (- big s1) th) (+ (- s1 s2) rh))
+                  (+ (+ (- s2 s3) half)
+                     (+ (+ tl (* e ln-2-lo))
+                        (- (- rl (* 0.5 sq-lo)) (* rh rl)))))
+               (* (* sq rh) (log-poly rh)))]
         [lh (+ s3 lo)]
         [ll (+ (- s3 lh) lo)]
         [(zh e) (product y lh)]
-        [(v n) (exp-parts zh (+ e (* y ll)))])
+        [(t r) (exp-reduce zh)]
+        [(v n) (exp-from t (+ r (+ e (* y ll))))])
     (cond
       [(< (abs zh) 708.0) (float-of (+ (bits-of v) n))]
       [(> zh 709.8) (/ 1.0 0.0)]
@@ -654,7 +721,7 @@
   (let ([bits (bits-of x)])
     (if (and (<u (- bits #x0010000000000000) #x7fe0000000000000)
              (<= (abs y) f64-most))
-        (pow-positive bits 0.0 y)
+        (pow-positive bits y)
         (pow-edge x y))))
 
 (func (pow-edge [x f64] [y f64]) -> f64
@@ -680,9 +747,10 @@
            [(and minus (= (whole-kind y) 0)) (/ (- x x) 0.0)]
            [else
             (let ([bits (i64.reinterpret_f64 ax)]
-                  [v (if (<u bits #x0010000000000000)
-                         (pow-positive (i64.reinterpret_f64
-                                        (* ax 4503599627370496.0))
-                                       -52.0 y)
-                         (pow-positive bits 0.0 y))])
+                  [v (pow-positive (if (<u bits #x0010000000000000)
+                                       (- (i64.reinterpret_f64
+                                           (* ax 4503599627370496.0))
+                                          #x0340000000000000)
+                                       bits)
+                                   y)])
               (if (and minus odd) (- v) v))]))])))

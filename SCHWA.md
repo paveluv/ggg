@@ -1373,6 +1373,33 @@ GPU. Each trick below says whether it was measured.
   block of 128 frames, of the 2667 that the block lasts; 45 to 56 with
   `--liftoff-only` (`node tools/bench-sound.mjs`).
 
+What `ggg/math-own.schwa` found (`tools/math-own.ss` and its header
+say more), by Node and natively (`./build program`):
+
+- **Time random numbers by a million, each once.** 16,384 random
+  angles 64 times over, a branch predictor learns much of: sin of
+  angles up to 1000 took 5.6 ns natively so, and 9.3 of a million
+  once each.
+- **A sign that random bits say is a product, not a jump.** `(* v
+  (f64.reinterpret_i64 (bit-or (shl (i64 (bit-and q 2)) 62)
+  #x3ff0000000000000)))` is v or -v by bit 1 of q, with no jump: sin of
+  a million random angles, 6.4 ns natively and 7.9 by Node, against
+  8.7 and 10.3 by an `if`.
+- **Choose between floats by a select of their bits** where both are
+  worked out anyway, as V8 jumps for a select of floats and not for one
+  of whole numbers: `sin-cos-f64` of a million random angles, 6.4 ns
+  by Node against 10.8 by `if`s. Not where only one is needed: both
+  worked out were 1.3 to 1.7 times slower of numbers in order, and gcc
+  makes the select a jump again natively, each value worked out on its
+  own path.
+- **Estrin's scheme for a polynomial**, `(c0 + c1 x) + x^2 (c2 + c3 x)
+  + x^4 (...)`: of 6 or 7 terms, three steps that wait on each other
+  where Horner's way has five or six. Add its term last, as it is the
+  last ready.
+- **A table read as f64s, not as f32s, natively**: wasm2c makes an
+  f32 an f64 by way of a test for NaN, a compare and a jump. exp with
+  its table's low parts as doubles, 2.24 ns against 2.41.
+
 Against C, by `./build bench` (`bench/README.md` has the table and the
 causes): of thirteen small programs, seven are within 7% of `gcc -O3`
 in V8, three faster, and three slower, by 1.15 to 1.93 times: a sieve,
