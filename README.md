@@ -1696,15 +1696,30 @@ loaded into a session below the desktop's, in a window of its own.
   session, and `:open (games tailwind)` opens one in a new window.
   `?open=games/tailwind,apps/sand` opens apps as the page begins, and
   `?desktop=` leaves the desktop out.
+- A window's bar says how it draws, of the last two seconds: frames a
+  second; the screen's frames that it missed, a frame that comes two
+  refreshes after its last having missed one, and so on; and how long
+  from a key or the pointer until the frame that answers it is given
+  to the GPU, at the mean: "60 fps · 0% missed · input 8.1 ms" for
+  Fireflies in headless Chromium. A window that has drawn nothing for
+  a second, as while a long statement runs in it, says "no frame for
+  3 s". The screen's refresh is what the page's own frames wait,
+  mostly. When a window's frame is on the screen, no browser says, of
+  a canvas drawn by a worker: the only measure a browser has (Event
+  Timing) is the page's, and ends at the page's own next frame. The
+  page tells a window when a key went down by its own clock, and the
+  window's thread has one of its own, which began when the thread was
+  made: the window counts from the page's, so what an app says of it
+  ("host" "latency", Tailwind's ITS) is right in a window too.
 - Two windows told the pointer and the keys apart, one closed and one
-  stopped by their buttons, and one made smaller, are a test
-  (`tests/desktop.js`); and so are the ground and two games that each
-  draw (`tests/desktop-apps.js`), and Beeps in a window, heard as a
-  coin as loud as its module's is, made a sound side by its first
-  coin, which the desktop's own session never is
-  (`tests/desktop-sound.js`). Each is
-  run in headless Chromium by `tools/shot.mjs`, which clicks and types
-  for it as a person would, with the browser's own mouse and keys.
+  stopped by their buttons, and one made smaller, each saying on its
+  bar how it draws, are a test (`tests/desktop.js`); and so are the
+  ground and two games that each draw (`tests/desktop-apps.js`), and
+  Beeps in a window, heard as a coin as loud as its module's is, made
+  a sound side by its first coin, which the desktop's own session
+  never is (`tests/desktop-sound.js`). Each is run in headless
+  Chromium by `tools/shot.mjs`, which clicks and types for it as a
+  person would, with the browser's own mouse and keys.
 
 Not there yet: the desktop's own say in where windows go, and which
 window has the keys (ring 4 of the plan); a console of the core's

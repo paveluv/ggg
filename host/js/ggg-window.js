@@ -32,23 +32,27 @@
 // side at the next press.
 //
 // The page sends it, in this order:
-//   { begin: { canvas, size, headless, number } }  its canvas, as an
-//                                OffscreenCanvas, and its size: across,
-//                                down, and pixels to one of those
+//   { begin: { canvas, size, headless, number, origin } }  its canvas,
+//                                as an OffscreenCanvas, and its size:
+//                                across, down, and pixels to one of
+//                                those; and when the page's clock began
 //   { port }                     the port to the core
 // and from then on what happens: { size }, { pointer }, { key },
 // { keyUp }, { wheel }, { paste }, { hidden }, each with what a place
-// tells ggg.js of it; { read: true } for its next frame's pixels; and
+// tells ggg.js of it, and when it happened by the page's clock;
+// { read: true } for its next frame's pixels; and
 // { sound } a port to the sound side, once there is one, or
 // { unheard } if there is none yet.
 // It sends the page what the session says: { said: { kind, text } } a
 // line of the kinds that ggg-session.js has, { ran } when a statement
 // is done, { word } the word that what runs looks at, which the page
 // raises to stop it, { cursor }, { open } an app to open in a window of
-// its own, { stopped }, { failed }, { counts } of frames now and then
-// (and the longest wait between two since the last, in ms), { pixels }
-// as asked, and { heard } once the session says something is to be
-// heard.
+// its own, { stopped }, { failed }, { counts } twice a second: of
+// frames, and since the last, when each frame was begun by the page's
+// clock, and how long from what the session was told of until the
+// frame that answered it was given to the GPU, as a sum and how many;
+// { pixels } as asked, and { heard } once the session says something is
+// to be heard.
 
 import { boot } from './ggg.js';
 import { session } from './ggg-session.js';
@@ -61,9 +65,18 @@ let had = null;                         // the session's host, once boot
                                         // has made it
 const early = [];                       // what the core sent before it
 let state = null;
-let lastFrame = 0;                      // when the last frame was asked for
-let longest = 0;                        // and the longest between two, in
-                                        // ms, since the page was told
+let times = [];                         // when each frame was begun since
+                                        // the page was told, by its clock
+let given = [0, 0];                     // how long what happened took to
+                                        // be answered, until then
+// How much later this thread's clock began than the page's: a worker
+// counts time from when it was made. What happens, the page tells with
+// when by its own clock, and that is told to the app by this one's.
+let apart = 0;
+const here = (told, at) => {
+  if (told[at] !== undefined) told[at] -= apart;
+  return told;
+};
 
 // The session's sound side, once the page has made it: its pieces so
 // far, which go there in order, and the port to it; whether the page
@@ -109,13 +122,11 @@ const place = {
     if (canvas.height !== height) canvas.height = height;
     return [w, h, scale];
   },
-  // a worker that has a canvas is given frames as a page is, and the
-  // longest wait between two is kept, for the page to know
+  // a worker that has a canvas is given frames as a page is, and when
+  // each was begun is kept, for the page to count those it missed
   frame(f) {
     const timed = (t) => {
-      const now = performance.now();
-      if (lastFrame) longest = Math.max(longest, now - lastFrame);
-      lastFrame = now;
+      times.push(t + apart);
       f(t);
     };
     return self.requestAnimationFrame
@@ -187,17 +198,23 @@ function fromCore({ data }) {
 self.onmessage = async ({ data }) => {
   if (data.begin) {
     ({ canvas, size } = data.begin);
+    apart = performance.timeOrigin - data.begin.origin;
     try {
       state = await boot(place, null, {
         session: app, headless: data.begin.headless,
         stopped: (reason) => postMessage({ stopped: reason }),
       });
-      // and the page is told how many frames it drew, now and then
+      // and the page is told of its frames, twice a second
       setInterval(() => {
+        const [all] = state.latencies;
         postMessage({
-          counts: { frames: state.frames, records: state.records, longest },
+          counts: {
+            frames: state.frames, records: state.records, times,
+            given: [all[0] - given[0], all[1] - given[1]],
+          },
         });
-        longest = 0;
+        times = [];
+        given = all;
       }, 500);
     } catch (e) {
       postMessage({ failed: e.message });
@@ -207,10 +224,10 @@ self.onmessage = async ({ data }) => {
   } else if (data.size) {
     size = data.size;
     to?.resized();
-  } else if (data.pointer) to?.pointer(...data.pointer);
-  else if (data.key) to?.key(...data.key);
-  else if (data.keyUp) to?.keyUp(...data.keyUp);
-  else if (data.wheel) to?.wheel(...data.wheel);
+  } else if (data.pointer) to?.pointer(...here(data.pointer, 4));
+  else if (data.key) to?.key(...here(data.key, 2));
+  else if (data.keyUp) to?.keyUp(...here(data.keyUp, 2));
+  else if (data.wheel) to?.wheel(...here(data.wheel, 2));
   else if (data.paste !== undefined) to?.paste(data.paste);
   else if (data.hidden !== undefined) to?.hidden(data.hidden);
   else if (data.sound) {

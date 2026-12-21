@@ -13,7 +13,10 @@
 // clicked, the one with a blue edge. A window's "stop" button, or
 // Control-G, stops what runs in it, at its next look; "close" ends its
 // session, and those below it, and their workers are ended, their
-// memories given back.
+// memories given back. A window's bar says how it draws: frames a
+// second, those of the screen's that it missed, and how long from a key
+// or the pointer until the frame that answers it is given to the GPU
+// (show).
 //
 // The line at the foot takes a statement for the window that has the
 // keys, or for the ground if none has; ":load (games tailwind)" loads a
@@ -136,6 +139,7 @@ function open({ number, label: called, port }) {
   const as = next;
   next = null;
   let element = null;
+  let stats = null;
   if (number === ground) {
     pane.classList.add('ground');
     desk.append(pane);
@@ -155,7 +159,10 @@ function open({ number, label: called, port }) {
     bar.className = 'bar';
     const name = document.createElement('span');
     name.textContent = label;
-    bar.append(name, button('stop', () => stopIn(one)),
+    stats = document.createElement('span');
+    stats.className = 'stats';
+    stats.title = STATS;
+    bar.append(name, stats, button('stop', () => stopIn(one)),
                button('close', () => ask({ ask: 'end', n: number })));
     element.append(bar, pane);
     desk.append(element);
@@ -187,6 +194,10 @@ function open({ number, label: called, port }) {
     number, label, worker, element, pane, canvas, word: null,
     frames: 0, records: 0, longest: 0, reading: [], down: new Map(),
     heard: false, sound: null, told: [],
+    // how it draws, for its bar (show): when its last frame was begun,
+    // what it said of the last two seconds, and the last mean of how
+    // long what happened took to be answered
+    stats, lastAt: 0, spans: [], given: -1,
   };
   windows.set(number, one);
   // The window's size, and its canvas's, as big or bigger, in steps: so
@@ -214,8 +225,10 @@ function open({ number, label: called, port }) {
   one.begin = () => {
     one.begin = null;
     const offscreen = canvas.transferControlToOffscreen();
-    worker.postMessage({ begin: { canvas: offscreen, size: size(),
-                                  headless, number } }, [offscreen]);
+    worker.postMessage({
+      begin: { canvas: offscreen, size: size(), headless, number,
+               origin: performance.timeOrigin },
+    }, [offscreen]);
   };
   worker.postMessage({ port }, [port]);
   if (as?.loading) as.loading(one);
@@ -240,8 +253,7 @@ function open({ number, label: called, port }) {
       else worker.postMessage({ unheard: true });
     } else if (data.counts) {
       ({ frames: one.frames, records: one.records } = data.counts);
-      // the longest wait between two of its frames since it was asked
-      one.longest = Math.max(one.longest, data.counts.longest);
+      tally(one, data.counts);
     } else if (data.pixels) one.reading.shift()?.(data.pixels);
     else if (data.stopped) say(`${label} stopped: ${data.stopped}`, 'mistake');
     else if (data.failed) say(`${label} can't run: ${data.failed}`, 'mistake');
@@ -288,7 +300,90 @@ window.addEventListener('keydown', wake, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) audio?.suspend();
   else audio?.resume();
+  if (document.hidden) hiddenAt = performance.now();
+  else shownAt = performance.now();
 });
+
+// How a window draws, as its bar says it: of the last two seconds, the
+// frames it drew a second; of the screen's frames, those that it missed,
+// a frame that comes two of the screen's refreshes after its last having
+// missed one, and so on, but none for a wait in which the page was
+// hidden; and how long from a key or the pointer until the frame that
+// answers it is given to the GPU, at the mean. When that frame is on the
+// screen, no browser says. A window that has drawn nothing for a second
+// says for how long.
+const STATS = 'Of the last two seconds: frames drawn a second; frames '
+  + 'missed of those that the screen could have shown; and from a key '
+  + 'or the pointer until the frame that answers it is given to the '
+  + 'GPU, at the mean (when it is on the screen, no browser says)';
+const SPANS = 4;                        // of half a second each
+let refresh = 1000 / 60;                // the screen's, in ms
+let hiddenAt = -1;                      // when the page was last hidden,
+let shownAt = 0;                        // and shown again
+
+// The screen's refresh: the middle of the last 32 waits between the
+// page's own frames, each as long as a refresh or, now and then, longer.
+{
+  const waits = [];
+  let last = 0;
+  const frame = (t) => {
+    if (last && t > last) {
+      waits.push(t - last);
+      if (waits.length > 32) waits.shift();
+    }
+    last = t;
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+  setInterval(() => {
+    if (waits.length >= 8) {
+      refresh = waits.toSorted((a, b) => a - b)[waits.length >> 1];
+    }
+    for (const one of windows.values()) show(one);
+  }, 500);
+}
+
+// What a window's worker said of the last half second: when each of its
+// frames was begun, and how long what happened took to be answered.
+function tally(one, { times, given }) {
+  let drawn = 0, missed = 0, spent = 0;
+  for (const at of times) {
+    const wait = at - one.lastAt;
+    if (one.lastAt && wait > 0
+        && !(one.lastAt < hiddenAt && hiddenAt < at)) {
+      drawn++;
+      spent += wait;
+      missed += Math.max(0, Math.round(wait / refresh) - 1);
+      // the longest wait between two of its frames, for a test
+      one.longest = Math.max(one.longest, wait);
+    }
+    one.lastAt = at;
+  }
+  one.spans.push([drawn, missed, spent, ...given]);
+  if (one.spans.length > SPANS) one.spans.shift();
+  show(one);
+}
+
+function show(one) {
+  if (!one.stats || !one.lastAt) return;
+  const waited = performance.now() - Math.max(one.lastAt, shownAt);
+  if (waited > 1000) {
+    one.stats.textContent = `no frame for ${Math.floor(waited / 1000)} s`;
+    return;
+  }
+  const [drawn, missed, spent, sum, count] = one.spans.reduce(
+    (all, span) => all.map((n, k) => n + span[k]));
+  if (count) one.given = sum / count;
+  const some = (n) => (n === 0 ? '0' : n < 10 ? n.toFixed(1)
+                                              : String(Math.round(n)));
+  const says = [];
+  if (drawn) {
+    says.push(`${Math.round(drawn * 1000 / spent)} fps`,
+              `${some(100 * missed / (drawn + missed))}% missed`);
+  }
+  if (one.given >= 0) says.push(`input ${some(one.given)} ms`);
+  one.stats.textContent = says.join(' \u00b7 ');
+}
 
 async function hear(one) {
   one.sound = 'coming';
@@ -399,7 +494,8 @@ window.addEventListener('keyup', (e) => {
 });
 window.addEventListener('blur', () => {
   for (const [one, key] of down.values()) {
-    one.worker.postMessage({ keyUp: [key, 0, 0] });
+    // let go when nobody pressed anything: so with no time
+    one.worker.postMessage({ keyUp: [key, 0] });
   }
   down.clear();
 });
@@ -510,6 +606,10 @@ window.ggg = {
         pen.fillStyle = '#ccd';
         pen.font = `${12 * scale}px sans-serif`;
         pen.fillText(one.label, (at.left + 6) * scale, (at.top + 16) * scale);
+        const stats = one.stats.getBoundingClientRect();
+        pen.fillStyle = '#889';
+        pen.fillText(one.stats.textContent, stats.left * scale,
+                     (at.top + 16) * scale);
       }
       const got = await readOf(one);
       if (!got) continue;

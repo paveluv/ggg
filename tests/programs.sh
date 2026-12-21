@@ -116,8 +116,9 @@
 #   modules, and none of the other's (tests/side.mjs); and where there
 #   is a browser, on a desktop each in a window, a thread and a GPU
 #   device of its own, told the pointer and the keys apart, closed and
-#   stopped by their buttons, made smaller, and heard (tests/desktop.js,
-#   tests/desktop-apps.js, tests/desktop-sound.js);
+#   stopped by their buttons, made smaller, saying on their bars how
+#   they draw, and heard (tests/desktop.js, tests/desktop-apps.js,
+#   tests/desktop-sound.js);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes

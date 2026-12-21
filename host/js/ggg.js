@@ -239,6 +239,11 @@ export async function boot(place, from, options = {}) {
     get latency() {
       return latencies.map(([sum, count]) => (count ? sum / count : -1));
     },
+    // and each as its sum and how many, for a place that tells the
+    // means of its own spans (ggg-window.js)
+    get latencies() {
+      return latencies.map(([sum, count]) => [sum, count]);
+    },
     // Leaves the app, for another or for nothing: no more of it is
     // called, and its connections are ended. Its threads and its sound
     // are the place's to end.

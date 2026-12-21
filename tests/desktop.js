@@ -7,7 +7,11 @@
 // session and its worker, and leave the other drawing; and what runs
 // in a window is to be stopped by its "stop", and the session to go on.
 // A window made smaller keeps its canvas, and draws its next frame at
-// its new size, in the canvas's corner.
+// its new size, in the canvas's corner. A window's bar says how it
+// draws: frames a second and those missed, and how long the keys and
+// the pointer took to be answered, which is more than none and less
+// than a second; that it has drawn no frame while a statement runs; and
+// once it draws again, that it missed frames.
 // It logs "desktop: ok", or what went otherwise.
 (async () => {
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -68,6 +72,17 @@
     const box = button.getBoundingClientRect();
     return click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
   }
+  // What a window's bar says of how it draws, once it is like `like`,
+  // in two seconds at most.
+  async function bar(one, like) {
+    for (let t = 0; t < 80; t++) {
+      const got = like.exec(one.stats.textContent);
+      if (got) return got;
+      await sleep(25);
+    }
+    return fail(`window ${one.number}'s bar says `
+                + `"${one.stats.textContent}"`);
+  }
   const frames = async (one) => {
     const was = one.frames;
     await sleep(1600);
@@ -115,6 +130,12 @@
         || await value(a.number, 'seen-x') !== String(meet[0] - boxA.left)) {
       fail('a click where the windows meet was not the top one\'s alone');
     }
+    // its bar: frames, and the keys and clicks answered in good time
+    await bar(b, /^\d+ fps \u00b7 [\d.]+% missed \u00b7 input [\d.]+ ms$/);
+    const [, given] = await bar(b, /input ([\d.]+) ms/);
+    if (!(given > 0 && given < 1000)) {
+      fail(`the keys and the pointer were answered in ${given} ms`);
+    }
     // the picture: both, each its color, b over a
     const shot = await ggg.read();
     const at = (x, y) => {
@@ -154,15 +175,19 @@
     await ggg.ask({ ask: 'statement', text: '(while 1 (nop))' });
     await sleep(500);
     if (await frames(b) > 2) fail('frames are drawn while a statement runs');
+    await bar(b, /^no frame for [1-9]\d* s$/);
     await press(b, 'stop');
     const why = await said(b.number, since);
     if (!/stopped/.test(why)) fail(`the stop: ${why}`);
     if (await value(b.number, 'seen-key') !== '98') {
       fail('the session does not go on after a stop');
     }
+    const [, missed] = await bar(b, /([\d.]+)% missed/);
+    if (!(missed > 20)) fail(`${missed}% missed, while a statement ran`);
     if (await frames(b) < 10) fail('the window does not draw after a stop');
     console.log('desktop: ok, two windows told the pointer and the keys '
-                + 'apart, one closed and one stopped');
+                + `apart, one closed and one stopped; input ${given} ms, `
+                + `${missed}% missed after a statement`);
   } catch (e) {
     console.log(`desktop: FAIL ${e.message}`);
   }

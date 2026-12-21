@@ -30,6 +30,10 @@
     font: 12px/24px sans-serif; user-select: none;
   }
   .bar span { flex: 1; overflow: hidden; white-space: nowrap; }
+  /* how the window draws, beside its buttons */
+  .bar span.stats { flex: 0 1 auto; color: #889; font-size: 11px;
+                    text-overflow: ellipsis;
+                    font-variant-numeric: tabular-nums; }
   .bar button {
     font: 11px sans-serif; color: #ccd; background: #2a2d38;
     border: 0; border-radius: 3px; padding: 2px 6px;
