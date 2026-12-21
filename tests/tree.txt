@@ -108,8 +108,9 @@ cpu-only: also (goes to the module's own memory)
 > (un (function un call-twice) 6)
 6
 > (impl (on-call [n i32]) -> i32 (* n 10))
-on-call is a hook of (tests fixtures caller):
-a session below another gives a body to its own hooks, and no others yet
+implemented on-call
+> (call-twice 3)
+300
 > (hook (on-step [n i32]) -> i32)
 defined on-step
 > (impl (on-step [n i32]) -> i32 (+ n 1))
@@ -129,6 +130,27 @@ implemented on-call
 > (via (function un call-twice) 5)
 7
 > :use 1
+> (call-twice 3)
+300
+> (impl (on-call [n i32]) -> i32 (* n 100))
+reimplemented on-call
+> (call-twice 3)
+30000
+> (on-call 5)
+500
+> (impl (on-call [n i32]) -> i32 (* n 100))
+unchanged: on-call
+> :use 2
+> (impl (on-call [n i32]) -> i32 (nothing n))
+on-call: nothing is not defined
+  in (nothing n)
+> (impl (on-call [n i64]) -> i32 1)
+on-call doesn't have its hook's signature
+> (on-call 2)
+3
+> (call-twice 3)
+5
+> :use 1
 > :child
 > (func (eight [x i32]) -> i32 (four (four x)))
 defined eight
@@ -146,6 +168,36 @@ redefined four
 > :use 3
 > (eight 1)
 25
+> (call-twice 3)
+30000
+> (impl (on-call [n i32]) -> i32 (- n 1))
+implemented on-call
+> (call-twice 3)
+1
+> :use 1
+> (call-twice 3)
+30000
+> (impl (on-call [n i32]) -> i32 (* n 2))
+reimplemented on-call
+> (call-twice 3)
+12
+> :use 3
+> (call-twice 3)
+1
+> :use 0
+> (impl (on-call [n i32]) -> i32 (+ n 2))
+reimplemented on-call
+> (call-twice 3)
+7
+> :use 2
+> (call-twice 3)
+7
+> :use 1
+> (call-twice 3)
+12
+> :use 3
+> (call-twice 3)
+1
 > :use 0
 > (func inline (sq [x i32]) -> i32 (* x x))
 defined sq

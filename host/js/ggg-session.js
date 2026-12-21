@@ -89,11 +89,12 @@ export function session(host) {
   };
 
   // Makes a piece: a module of the bytes, with what it imports found
-  // among the host's own and what the pieces before it export.
+  // among the host's own and what the pieces before it export. A piece
+  // that another thread made a module of comes as that module.
   function make(library, hex) {
-    const bytes = Uint8Array.from(hex.match(/../g) ?? [],
-                                  (pair) => parseInt(pair, 16));
-    const module = new WebAssembly.Module(bytes);
+    const module = hex instanceof WebAssembly.Module ? hex
+      : new WebAssembly.Module(Uint8Array.from(
+        hex.match(/../g) ?? [], (pair) => parseInt(pair, 16)));
     for (const { module: from, name, kind } of
          WebAssembly.Module.imports(module)) {
       if (from.startsWith('(') && kept[from]?.[name] === undefined) {
@@ -125,7 +126,10 @@ export function session(host) {
     const { exports } = new WebAssembly.Instance(
       module, host.imports(module, memory, kept));
     Object.assign(kept[library] ??= {}, exports);
+    // what a statement runs is its piece's, of whichever session
+    if (exports['%run']) toRun = exports['%run'];
   }
+  let toRun = null;
 
   // A float as the shortest number that is that float.
   function shortest(x, float32) {
@@ -169,7 +173,7 @@ export function session(host) {
   async function run(types) {
     let result;
     try {
-      result = await called(kept['(repl)']['%run']);
+      result = await called(toRun);
     } catch (e) {
       host.said(STOPPED, why(e));
       return;
@@ -198,19 +202,20 @@ export function session(host) {
     }
   }
 
-  // Does what the compiler answered, a line at a time. With a new
-  // statement, what the session draws has another go.
+  // Does what the compiler answered, a line at a time, each its words.
+  // With a new statement, what the session draws has another go.
   async function act(lines) {
     shown.halted = false;
-    for (const line of lines) {
-      const [what, a, b] = line.split('\t');
+    for (const [what, a, b] of lines) {
       try {
         if (what === 'piece') make(a, b);
         else if (what === 'run') await run(a ? a.split(' ') : []);
         else if (what === 'say') host.said(SAID, plain(a));
         else if (what === 'shader') {
-          host.shader?.(new TextDecoder().decode(Uint8Array.from(
-            b.match(/../g) ?? [], (pair) => parseInt(pair, 16))));
+          host.shader?.(typeof b === 'string'
+            ? new TextDecoder().decode(Uint8Array.from(
+              b.match(/../g) ?? [], (pair) => parseInt(pair, 16)))
+            : b.text);
         }
         else if (what === 'error') {
           host.said(MISTAKE, plain(a).replace(/Exception in schwa: /g, '')
@@ -223,11 +228,27 @@ export function session(host) {
     host.ran();
   }
 
+  // Tells the session's shell of what happens, as shell-<what>.
+  function tell(what, ...args) {
+    if (!shown.begun || shown.halted) return;
+    turn = turn.then(() => showing(async (shell) => {
+      if (shell[`shell-${what}`]) {
+        await called(shell[`shell-${what}`], ...args);
+      }
+    }));
+  }
+
   return {
     // Takes what the compiler answered, a string of the app's, and sees
     // to it once the answers before it are done.
     do(answer) {
       const lines = host.string(answer).split('\n').filter(Boolean);
+      turn = turn.then(() => act(lines.map((line) => line.split('\t'))));
+    },
+    // The same, of lines that another thread had answered, each its
+    // words: a piece's may be a module made of its bytes, and a
+    // shader's { text }.
+    lines(lines) {
       turn = turn.then(() => act(lines));
     },
     // Stops what runs, at its next look.
@@ -278,10 +299,25 @@ export function session(host) {
         (shell) => called(shell['shell-timed'], by, ms)));
     },
     // Tells the session's app of the pointer, at a place in the pane.
-    point(what, x, y, button) {
+    // (The app imports this, and calls it as a function of its own.)
+    point: (what, x, y, button) => tell('pointer', what, x, y, button),
+    // And of a key, or the wheel: what the shell exports as shell-key,
+    // shell-key-up and shell-wheel, if it does.
+    tell,
+    // And a text that is pasted, written where its shell has room.
+    paste(text) {
       if (!shown.begun || shown.halted) return;
-      turn = turn.then(() => showing(
-        (shell) => called(shell['shell-pointer'], what, x, y, button)));
+      const bytes = new TextEncoder().encode(text);
+      turn = turn.then(() => showing(async (shell) => {
+        if (!shell['shell-paste']) return;
+        const to = await called(shell['shell-room'], bytes.length);
+        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+        await called(shell['shell-paste']);
+      }));
+    },
+    // Whether the session's shell has begun, and still draws.
+    get drawing() {
+      return shown.begun && !shown.halted;
     },
   };
 }

@@ -35,7 +35,7 @@
       return false;
     }
     sessionStorage.setItem('isolating', '1');
-    await navigator.serviceWorker.register('isolate.js');
+    await navigator.serviceWorker.register('../isolate.js');
     await navigator.serviceWorker.ready;
     location.reload();
     return true;

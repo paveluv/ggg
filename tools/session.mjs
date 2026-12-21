@@ -51,12 +51,16 @@ export function statementsOf(text) {
 }
 
 // The compiler in schwa (schwa/repl.schwa), which ./build repl makes.
-// `begun` is what it answers as it begins: the libraries' pieces.
-export function schwaSession(libraries, path = 'out/repl.wasm') {
+// `begun` is what it answers as it begins: the libraries' pieces. The
+// desktop's core (desktop/core.schwa, ./build core) is one too, which
+// writes each session's shaders in the language that `shading` says,
+// as ggg/gpu.schwa numbers them, if it is given.
+export function schwaSession(libraries, path = 'out/repl.wasm', shading) {
   if (!existsSync(path)) {
     throw new Error(`there is no ${path}: ./build repl makes it`);
   }
   const repl = nodeInstance(new WebAssembly.Module(readFileSync(path)), []);
+  if (shading) repl.shading(shading);
   // Writes a text where the compiler has room for it, has it do `what`
   // with the text, and returns the lines of its answer.
   function ask(what, text) {

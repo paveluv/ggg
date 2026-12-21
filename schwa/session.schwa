@@ -83,14 +83,14 @@
 ;; is for some has what all must have before it: data, which goes to
 ;; all.
 (func (answer-piece! [label (@ str)] [own i32] [count i32] [to (@? lib)]
-                     [below i32])
+                     [below i32] [but (@? def)])
   (when count
     (when tree
       (when (and to (piece-owed?))
-        (answer-to! none 0)
+        (answer-to! none 0 none)
         (piece-apart! 1)
         (answer-module! "(shared)" 0 0))
-      (answer-to! to below)
+      (answer-to! to below but)
       (piece-apart! (if to 2 0)))
     (answer-module! label own count)
     (piece-apart! 0)))
@@ -107,15 +107,20 @@
     (text-byte! (sure answers) 10)))
 
 ;; Says which sessions the next piece is for: `l`, and the open sessions
-;; below it if `below`; or all that are open, where `l` is none.
-(func (answer-to! [l (@? lib)] [below i32])
+;; below it if `below`; or all that are open, where `l` is none. If
+;; `but` is a hook's body, not those below that have a body of their
+;; own for the hook.
+(func (answer-to! [l (@? lib)] [below i32] [but (@? def)])
   (let ([n 0])
     (text-str! (sure answers) "to\t")
     (for (i 0 (vec-count (sure sessions)))
       (let ([s ((@ lib) (vec-i32 (sure sessions) i))])
         (when (and (lib.session s)
                    (or (= l none) (= s l)
-                       (and below (lib-below? s (sure l)))))
+                       (and below (lib-below? s (sure l))
+                            (not (and but
+                                      (own-body-over? s (sure l)
+                                                      (sure but)))))))
           (when n (text-byte! (sure answers) 32))
           (text-int! (sure answers) (i64 i))
           (inc! n))))
@@ -254,7 +259,7 @@
         (vec-push-i32! own (vec-i32 fns i))))
     (when (vec-count own)
       (answer-piece! (lib-label l) (i32 (vec-at own 0)) (vec-count own) none
-                     0))))
+                     0 none))))
 
 ;; Gives every library that is loaded and has none its piece: each
 ;; after the ones it imports.
@@ -332,7 +337,11 @@
     (drop (noted-hook! f))
     (set! (fn.hook f) 1)))
 
-;; The hook of a library's that a form fills, an impl, or none.
+;; The hook of a library's that a form fills, an impl, or none: one
+;; that is given its body in itself, as a module gives it, by the first
+;; session, or by the session that loaded its library open. A session
+;; below another gives the rest a body of its own (build.schwa,
+;; define-impl!).
 (func (hook-filled [form (@? form)]) -> (@? fn)
   (when (and (headed? form w-impl) (form-cdr form)
              (= (form-kind (form-car (form-cdr form))) kind-pair)
@@ -341,9 +350,34 @@
                       (form-atom (form-car (form-car (form-cdr form)))))])
       (when-is (f fn f)
         (when (and (fn.hooked f)
-                   (!= (fn.lib f) session))
+                   (!= (fn.lib f) session)
+                   (or (= (lib.above (sure session)) none)
+                       (= (lib-session (fn.lib f)) session)))
           (return f)))))
   none)
+
+;; Whether a definition of a session's is a body of its own that it
+;; gave a hook of what is above it: the name means the hook there, which
+;; has the same place in the table.
+(func (own-body? [s (@ lib)] [d (@? def)]) -> i32
+  (when-is (f fn d)
+    (when (fn.hooked f)
+      (when-is (h fn (lib-ref s (def.atom f)))
+        (return (and (!= h f) (fn.hooked h) (= (fn.slot h) (fn.slot f)))))))
+  0)
+
+;; Whether a session `s`, below `l`, has a body of its own for the hook
+;; that `d` is a body of in `l`, or a session between them has, which
+;; `s` has then: a piece of `l`'s with `d` in it is not for `s`.
+(func (own-body-over? [s (@ lib)] [l (@ lib)] [d (@ def)]) -> i32
+  (let ([at ((@? lib) s)])
+    (while-some (t at)
+      (when (= t l) (return 0))
+      (let ([own ((@? def) (map-get (lib.defs t) (def.atom d) 0))])
+        (when (and own (!= own d) (own-body? t own))
+          (return 1)))
+      (set! at (lib.above t))))
+  0)
 
 ;; Notes a hook among those that the statement filled, with what it is.
 (func (noted-hook! [f (@ fn)]) -> (@ filled-hook)
@@ -606,9 +640,15 @@
 ;; come to call it, and the session's own code has no use of it. One
 ;; that is cpu-only is noted. One that could run nowhere is a mistake,
 ;; and so is a hook's body that would be shader-only, since the code
-;; that declared the hook calls it.
+;; that declared the hook calls it. One that goes to what only a shader
+;; has is made as a shader makes it, where (shading?) is so: then what
+;; it calls is the shader's of each, sin and the like, as in a module,
+;; whose shaders alone make such a function.
 (func (shader-only? [f (@ fn)]) -> i32
   (expand-fn! f)
+  (when (= (fit-of f) fit-neither)
+    (expand-shading! f)
+    (drop (fit-shading-of f)))
   (case (fit-of f)
     [(fit-shader)
      (when (and (fn.hooked f) (!= (fn.lib f) session))
@@ -631,6 +671,26 @@
      (when noting (vec-push-i32! (sure cpu-alone) (i32 f)))
      0]
     [else 0]))
+
+;; Expands a function again as a shader has it, where (shading?) is so,
+;; and no host's attention is looked for.
+(func (expand-shading! [f (@ fn)])
+  (let ([was interruptible])
+    (set! (fn.expanded f) 0)
+    (set! (fn.code f) 0)
+    (set! (fn.fit f) 0)
+    (vec-init! (fn.locals f) c-who (size-of fn-local))
+    (vec-init! (fn.refs f) c-who (size-of i32))
+    (interruptible! 0)
+    (shading-now! 1)
+    (try
+      (expand-fn! f)
+      (catch (mistake message path line)
+        (shading-now! 0)
+        (interruptible! was)
+        (throw mistake message path line)))
+    (shading-now! 0)
+    (interruptible! was)))
 
 ;;; -- what is as it was
 ;;; A definition that a statement makes again, or that is made again
@@ -761,7 +821,9 @@
           ;; being built again for that, and a hook's body, which is
           ;; said as it is given
           (cond
-            [(or (fn.hooked new) (and c-rerun (stale? old))) 3]
+            [(or (and (fn.hooked new) (not own-body))
+                 (and c-rerun (stale? old)))
+             3]
             [(stale? old) 4]
             [else 1])]
          [else 2])]
@@ -953,13 +1015,18 @@
 (func (undo! [table i32] [count i32] [filled (@? (vec i32))])
   (for (i (- (vec-count (sure c-session-defs)) 1) -1 -1)
     (let ([e (vec-at (sure c-session-defs) i)]
-          [old (session-def.old (vec-at (sure c-session-defs) i))])
+          [old (session-def.old (vec-at (sure c-session-defs) i))]
+          [scope (lib.scope (sure (session-def.lib e)))]
+          ;; a body of the session's own for a hook above is in no
+          ;; scope, which has the hook
+          [scoped (= (map-get scope (session-def.atom e) 0)
+                     (i32 (session-def.new e)))])
       (cond
         [old
          (map-put! (lib.defs (sure (session-def.lib e))) (session-def.atom e)
                    (i32 old))
-         (map-put! (lib.scope (sure (session-def.lib e))) (session-def.atom e)
-                   (i32 old))
+         (when scoped
+           (map-put! scope (session-def.atom e) (i32 old)))
          (set! (def.built (sure old)) (session-def.was-built e))
          (set! (def.uses (sure old)) (session-def.was-uses e))
          (set! (def.unit (sure old)) (session-def.was-unit e))
@@ -968,8 +1035,8 @@
         [else
          (map-remove! (lib.defs (sure (session-def.lib e)))
                       (session-def.atom e))
-         (map-remove! (lib.scope (sure (session-def.lib e)))
-                      (session-def.atom e))])))
+         (when scoped
+           (map-remove! scope (session-def.atom e)))])))
   (for (i (- (vec-count (sure hooks-filled)) 1) -1 -1)
     (let ([h (vec-at (sure hooks-filled) i)]
           [f ((@ fn) (filled-hook.fn (vec-at (sure hooks-filled) i)))])
@@ -1092,7 +1159,7 @@
                   (for (k 0 (vec-count made))
                     (vec-push-i32! own (vec-i32 made k)))))))))
       (in-lib! session)
-      (set! reshaded (reshade! (shader-touched?)))
+      (set! reshaded (reshade! shade-touched))
       (answer-pieces! own)
       ;; what it defined, in the order it did: the names that are new,
       ;; those that had a definition and have another now, and those
@@ -1159,9 +1226,34 @@
                           l)
                        (not (seen? mine (i32 d))))
               (vec-push-i32! mine (i32 d)))))
-        (answer-piece! (piece-label l)
-                       (if (vec-count mine) (i32 (vec-at mine 0)) 0)
-                       (vec-count mine) (lib-session l) 1)))))
+        ;; a hook's body that a session below has a body of its own
+        ;; for goes in a piece apart, which that one is not given
+        (let ([apart (vec-of c-who i32)]
+              [rest (vec-of c-who i32)])
+          (for (i 0 (vec-count mine))
+            (let ([d ((@ def) (vec-i32 mine i))])
+              (vec-push-i32! (if (owned-below? (sure (lib-session l)) d)
+                                 apart
+                                 rest)
+                             (i32 d))))
+          (answer-piece! (piece-label l)
+                         (if (vec-count rest) (i32 (vec-at rest 0)) 0)
+                         (vec-count rest) (lib-session l) 1 none)
+          (for (i 0 (vec-count apart))
+            (answer-piece! (piece-label l) (i32 (vec-at apart i)) 1
+                           (lib-session l) 1
+                           ((@ def) (vec-i32 apart i)))))))))
+
+;; Whether a hook's body of a session's is one that a session below it
+;; has a body of its own in place of.
+(func (owned-below? [l (@ lib)] [d (@ def)]) -> i32
+  (when-is (f fn d)
+    (when (fn.hooked f)
+      (for (i 0 (vec-count (sure sessions)))
+        (let ([s ((@ lib) (vec-i32 (sure sessions) i))])
+          (when (and (lib.session s) (lib-below? s l) (own-body-over? s l d))
+            (return 1))))))
+  0)
 
 ;; Returns the libraries that what a statement does may change: those
 ;; of the session it is for and of each open below it, by their
@@ -1223,11 +1315,14 @@
         (when (and
                (= (session-def.lib e) lib)
                (case which
-                [(0) (and (!= new none) (= old none))]
+                [(0) (and (!= new none) (= old none)
+                          (not (own-body? lib new)))]
                 [(3) (and (!= new none) (!= old none) (!= new old)
                           (not (body-of-hook? old new)))]
                 [(4) (and (!= new none) (= new old))]
-                [(5) (and (body-of-hook? old new) (fn.hook (sure-is fn old)))]
+                [(5) (or (and (body-of-hook? old new)
+                              (fn.hook (sure-is fn old)))
+                         (and (= old none) (own-body? lib new)))]
                 [(6)
                  (and (body-of-hook? old new) (= (fn.hook (sure-is fn old)) 0))]
                 [(1) (and (!= new none) (!= new old))]
@@ -1297,8 +1392,8 @@
         (fail (text->str c-who said))))
     (check-usable! f)
     (i32.store ((@ i32) own) (i32 f))
-    (let ([reshaded (reshade! (shader-called?))])
-      (answer-piece! (session-label) own 1 session 0)
+    (let ([reshaded (reshade! shade-called)])
+      (answer-piece! (session-label) own 1 session 0 none)
       (when reshaded (say-shaded!)))
     (text-str! (sure answers) "run\t")
     (for (i 0 n)
@@ -1379,17 +1474,7 @@
            (form-dump! (sure c-forms) (sure answers) (form-car specs))
            (set! specs (form-cdr specs))))
        (text-byte! (sure answers) 10)
-       ;; what is imported may have shaders of its own, paints that it
-       ;; takes the values of, and bodies for a shader's hooks. It is
-       ;; the session's by now, and stays though a GPU can't do one of
-       ;; its paints: that is said, and the shaders are without it
-       (try
-         (when (reshade! 1) (say-shaded!))
-         (catch (mistake message path line)
-           (values-back! taken)
-           (text-str! (sure answers)
-                      "say\tthe shaders are left as they were, because ")
-           (one-line! message))))]
+       (when (reshade-loaded! taken) (say-shaded!)))]
     [(and (defines? form) (same-var? form))
      ;; (set! name init)
      (let ([rest (form-cdr (form-cdr (form-cdr form)))])
@@ -1459,19 +1544,82 @@
 ;; their value taken as they were written, or since with no change to
 ;; them: a shader that calls through a function's value is another when
 ;; one more has that it may call.
-(var shader-said (@? str) none) 
+(var shader-said (@? str) none)
 (var shader-names (@? (vec i32)) none)
 (var shader-table i32 0)
+
+;; How many libraries the session reached as they were written, in a
+;; tree (defs.schwa, shade-for!): what one more has is the session's
+;; now, its shaders and its paints, which another session loaded.
+(var shader-reached i32 0)
+
+;; The shaders of each session of a tree, as its host has them: what is
+;; said above of those in hand is kept here for every other session,
+;; while another's are written. `hand` is the session whose shaders are
+;; in hand.
+(layout shading-kept
+  [lib i32] [named i32] [texts i32] [pairs i32] [changed i32] [said i32]
+  [names i32] [table i32] [had i32] [had-sigs i32] [reached i32])
+
+(var shadings (@? (vec shading-kept)) none)
+(var hand (@? lib) none)
+
+;; Returns where a session's shaders are kept, with none written yet if
+;; it has had none.
+(func (shading-of [s (@ lib)]) -> (@ shading-kept)
+  (for (i 0 (vec-count (sure shadings)))
+    (when (= (shading-kept.lib (vec-at (sure shadings) i)) (i32 s))
+      (return (vec-at (sure shadings) i))))
+  (let ([k (vec-push! (sure shadings))])
+    (memory.fill k 0 (size-of shading-kept))
+    (set! (shading-kept.lib k) (i32 s))
+    (set! (shading-kept.texts k) (i32 (vec-of c-who i32)))
+    (set! (shading-kept.changed k) (i32 (vec-of c-who i32)))
+    k))
+
+;; Puts the shaders in hand where they are kept.
+(func (shading-keep!)
+  (when-some (h hand)
+    (let ([k (shading-of h)])
+      (set! (shading-kept.named k) shader-named)
+      (set! (shading-kept.texts k) (i32 shader-texts))
+      (set! (shading-kept.pairs k) (i32 shader-pairs))
+      (set! (shading-kept.changed k) (i32 shader-changed))
+      (set! (shading-kept.said k) (i32 shader-said))
+      (set! (shading-kept.names k) (i32 shader-names))
+      (set! (shading-kept.table k) shader-table)
+      (let ([(had sigs) (shades-had)])
+        (set! (shading-kept.had k) (i32 had))
+        (set! (shading-kept.had-sigs k) (i32 sigs)))
+      (set! (shading-kept.reached k) shader-reached))))
+
+;; Takes a session's shaders in hand.
+(func (shading-to! [s (@ lib)])
+  (unless (= hand s)
+    (shading-keep!)
+    (let ([k (shading-of s)])
+      (set! shader-named (shading-kept.named k))
+      (set! shader-texts ((@? (vec i32)) (shading-kept.texts k)))
+      (set! shader-pairs ((@? (vec i32)) (shading-kept.pairs k)))
+      (set! shader-changed ((@? (vec i32)) (shading-kept.changed k)))
+      (set! shader-said ((@? str) (shading-kept.said k)))
+      (set! shader-names ((@? (vec i32)) (shading-kept.names k)))
+      (set! shader-table (shading-kept.table k))
+      (shades-had! ((@? (vec i32)) (shading-kept.had k))
+                   ((@? (vec i32)) (shading-kept.had-sigs k)))
+      (set! shader-reached (shading-kept.reached k)))
+    (set! hand s)))
 
 ;; Writes the shader again, and keeps what it is made of.
 (func (shader-now) -> (@? str)
   (let ([code (module-shader (shade-target shading))]
-        [defs (lib.defs (sure session))]
+        [defs (lib.defs (sure hand))]
         [own (vec-of c-who i32)]
         [i 0])
     (when code
       (set! shader-table values-taken)
       (set! shader-named (shader-count))
+      (set! shader-reached (reached))
       ;; of the session's own, and of the hooks that it filled: no
       ;; other function of a shader's can be another
       (set! shader-names (vec-of c-who i32))
@@ -1503,25 +1651,32 @@
 ;; Answers the shaders that are not as the host has them, and returns
 ;; whether there were any: a host is given what is new or another, and
 ;; has the rest as they are. Which they were is kept, to be said.
-(func (answer-shader!) -> i32
+(func (answer-shader! [s (@ lib)]) -> i32
   (let ([code (some-or (shader-now) (return 0))]
         [any 0])
     (set! shader-changed (vec-of c-who i32))
+    ;; a copy, so that what was kept is as it was if the statement is
+    ;; refused after
+    (set! shader-texts (copy-of (sure shader-texts)))
     (for (k 0 (shader-count))
       (let ([(from to) (shader-span k)]
             [part (str-make c-who (+ (str-bytes code) from) (- to from))]
             [was (if (< k (vec-count (sure shader-texts)))
                      ((@? str) (vec-i32 (sure shader-texts) k))
                      none)])
-        (unless (and was (str=? (sure was) part))
-          (vec-push-i32! (sure shader-changed) k)
-          (vec-push-i32! (sure shader-changed) (if was 1 0))
-          (set! any 1))
-        (while (<= (vec-count (sure shader-texts)) k)
-          (vec-push-i32! (sure shader-texts) 0))
-        (set! (vec-i32 (sure shader-texts) k) (i32 part))))
+        ;; of the session's, in a tree: what it can name
+        (when (shader-seen? k)
+          (unless (and was (str=? (sure was) part))
+            (vec-push-i32! (sure shader-changed) k)
+            (vec-push-i32! (sure shader-changed) (if was 1 0))
+            (set! any 1))
+          (while (<= (vec-count (sure shader-texts)) k)
+            (vec-push-i32! (sure shader-texts) 0))
+          (set! (vec-i32 (sure shader-texts) k) (i32 part)))))
     (when any
       (set! shader-said code)
+      ;; in a tree, for the session whose they are
+      (when tree (answer-to! s 0 none))
       (text-str! (sure answers) "shader\t")
       (text-str! (sure answers) (writer.name (sure (shade-target shading))))
       (text-str! (sure answers) "\t")
@@ -1592,7 +1747,8 @@
   (when (and shader-said (!= values-taken shader-table))
     (for (i 0 (vec-count (sure c-table-fns)))
       (let ([f ((@ fn) (vec-i32 (sure c-table-fns) i))])
-        (when (and (> (fn.valued f) shader-table) (shader-calls? f))
+        (when (and (> (fn.valued f) shader-table) (shade-sees? (def.lib f))
+                   (shader-calls? f))
           (return 1))))
     (set! shader-table values-taken))
   0)
@@ -1602,6 +1758,7 @@
 ;; then the shader is another.
 (func (shader-touched?) -> i32
   (when (!= (shader-count) shader-named) (return 1))
+  (when (!= (reached) shader-reached) (return 1))
   (when (= shader-said none) (return 0))
   (when (shader-called?) (return 1))
   (for (i 0 (vec-count (sure c-session-defs)))
@@ -1615,18 +1772,88 @@
       (return 1)))
   0)
 
+;; What a statement did that the shaders may be others for: it ran, and
+;; may have taken a function's value; it defined something; or it brought
+;; libraries, and they are written again whatever those have.
+(consts 0
+  shade-called shade-touched shade-all)
+
 ;; Writes the session's shader again after a statement that changed
-;; what it is made of, which is `touched`, and answers it. A statement
-;; that leaves it with what a GPU can't do is refused, as one is that
-;; leaves a function unbuilt.
-(func (reshade! [touched i32]) -> i32
-  (unless touched (return 0))
+;; what it is made of, `how`, and answers it; and in a tree, those of
+;; each session below it first, each for that session. Returns whether
+;; the session's own were answered. A statement that leaves one with
+;; what a GPU can't do is refused, as one is that leaves a function
+;; unbuilt, and what was kept of every session's shaders is as it was.
+(func (reshade! [how i32]) -> i32
+  (let ([mine (sure session)]
+        [kept (vec-of c-who i32)])
+    (try
+      (when tree
+        (for (i 0 (vec-count (sure sessions)))
+          (let ([s ((@ lib) (vec-i32 (sure sessions) i))])
+            (when (and (lib.session s) (lib-below? s mine))
+              (drop (reshade-of! s how kept))))))
+      (return (reshade-of! mine how kept))
+      (catch (mistake message path line)
+        (shade-for! none)
+        (for (i 0 (vec-count kept))
+          (let ([was ((@ shading-kept) (vec-i32 kept i))])
+            (memory.copy (shading-of ((@ lib) (shading-kept.lib was))) was
+                         (size-of shading-kept))))
+        (set! hand none)
+        (shading-to! mine)
+        (throw mistake message path line)))))
+
+;; Writes the shaders again once libraries are the session's, which may
+;; have shaders of their own, paints that they take the values of, and
+;; bodies for a shader's hooks; returns whether any were answered. The
+;; libraries stay though a GPU can't do one of their paints: that is
+;; said, the shaders are without it, and no function has its value taken
+;; that had not before, when `taken` had.
+(func (reshade-loaded! [taken i32]) -> i32
   (try
-    (return (answer-shader!))
+    (return (reshade! shade-all))
     (catch (mistake message path line)
+      (values-back! taken)
+      (text-str! (sure answers)
+                 "say\tthe shaders are left as they were, because ")
+      (one-line! message)))
+  0)
+
+;; How many libraries the session whose shaders are written reaches.
+(func (reached) -> i32
+  (if-some (r shade-reach)
+    (then (if shade-for (vec-count r) 0))
+    (else 0)))
+
+;; Writes a session's shaders again if what the statement did, `how`,
+;; changed what they are made of, and answers those that are another.
+;; What was kept of them before goes in `kept`.
+(func (reshade-of! [s (@ lib)] [how i32] [kept (@ (vec i32))]) -> i32
+  (shading-to! s)
+  (shading-keep!)
+  (let ([copy (mem-new c-who shading-kept)])
+    (memory.copy copy (shading-of s) (size-of shading-kept))
+    (vec-push-i32! kept (i32 copy)))
+  (shade-for! (if tree s none))
+  (unless (case how
+            [(shade-called) (shader-called?)]
+            [(shade-touched) (shader-touched?)]
+            [else 1])
+    (shade-for! none)
+    (return 0))
+  (try
+    (let ([did (answer-shader! s)])
+      (shade-for! none)
+      did)
+    (catch (mistake message path line)
+      (shade-for! none)
       (let ([said (text-of c-who)])
         (text-str! said "then the shader ")
         (text-str! said (shader-in-hand))
+        (when (!= s session)
+          (text-str! said " of ")
+          (text-str! said (lib-label s)))
         (text-str! said " no longer builds:")
         (text-byte! said 10)
         (text-str! said message)
@@ -1657,8 +1884,10 @@
                                   none 0)
                        none (forms-of text)))
     (vec-push-i32! (sure sessions) (i32 (sure session)))
+    (set! shadings (vec-of who shading-kept))
+    (set! hand session)
     (piece-libraries!)
-    (drop (answer-shader!))
+    (drop (answer-shader! (sure session)))
     (return (text->str who (sure answers)))
     (catch (mistake message path line)
       (when (= (sure answers) none) (set! answers (text-of who)))
@@ -1708,7 +1937,8 @@
 (func (child-answer [text (@ str)]) -> (@ str)
   (answer-begins!)
   (let ([above (sure session)]
-        [kept (loads-keep (sure session))])
+        [kept (loads-keep (sure session))]
+        [taken values-taken])
     (try
       (let ([n (vec-count (sure sessions))]
             [name (form-cons (sure c-forms)
@@ -1729,6 +1959,8 @@
         (text-int! (sure answers) (i64 (session-number above)))
         (text-byte! (sure answers) 10)
         (piece-libraries!)
+        ;; and its shaders, of what it can name
+        (drop (reshade-loaded! taken))
         (return (text->str c-who (sure answers))))
       (catch (mistake message path line)
         ;; one that didn't begin leaves nothing of what it loaded
@@ -1865,7 +2097,7 @@
 ;; to export, so many of each.
 (layout saved-lib
   [lib (@ lib)] [scope (@ (map i32))] [exports (@ (map i32))]
-  [imports i32] [more (@ (vec i32))])
+  [imports i32] [uses i32] [more (@ (vec i32))])
 
 (func (map-copy [m (@ (map i32))]) -> (@ (map i32))
   (let ([out (map-of c-who i32)]
@@ -1881,6 +2113,7 @@
     (set! (saved-lib.scope k) (map-copy (lib.scope l)))
     (set! (saved-lib.exports k) (map-copy (lib.exports l)))
     (set! (saved-lib.imports k) (vec-count (lib.imports l)))
+    (set! (saved-lib.uses k) (vec-count (lib.uses l)))
     (set! (saved-lib.more k) (copy-of (lib.more l)))
     (vec-push-i32! saved (i32 k))))
 
@@ -1891,6 +2124,7 @@
       (set! (lib.scope l) (saved-lib.scope k))
       (set! (lib.exports l) (saved-lib.exports k))
       (vec-shorten! (lib.imports l) (saved-lib.imports k))
+      (vec-shorten! (lib.uses l) (saved-lib.uses k))
       (vec-shorten! (lib.more l) 0)
       (for (j 0 (vec-count (saved-lib.more k)))
         (vec-push-i32! (lib.more l) (vec-i32 (saved-lib.more k) j))))))

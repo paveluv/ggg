@@ -1,0 +1,156 @@
+// tests/desktop.js - what tools/shot.mjs runs in host/web/desktop.html,
+// with no desktop of its own (&desktop=), headless: two windows, each a
+// session below the first, each an app typed as statements that keeps
+// what it was last told, and draws a color of its own. The pointer is
+// to go to the window it is over, the top one where two are, and the
+// keys to the one last clicked; a window that is closed is to end its
+// session and its worker, and leave the other drawing; and what runs
+// in a window is to be stopped by its "stop", and the session to go on.
+// It logs "desktop: ok", or what went otherwise.
+(async () => {
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const fail = (why) => {
+    throw new Error(why);
+  };
+  // Waits for what a window says after `since`, of a kind (2 a value, 4
+  // that it stopped), and returns it.
+  async function said(number, since, kinds = [2, 4]) {
+    for (let t = 0; t < 400; t++) {
+      const got = ggg.heard.slice(since).find(
+        (h) => h.number === number && kinds.includes(h.kind));
+      if (got) return got.text;
+      await sleep(25);
+    }
+    return fail(`window ${number} said nothing`);
+  }
+  // A statement for a window, and what it said of it.
+  async function value(number, text) {
+    const since = ggg.heard.length;
+    await ggg.ask({ ask: 'use', n: number });
+    const answer = await ggg.ask({ ask: 'statement', text });
+    const wrong = answer.find(([what]) => what === 'error');
+    if (wrong) fail(`${text}: ${wrong[1]}`);
+    return said(number, since);
+  }
+  const app = (color) => `
+    (import (ggg gfx) (ggg shell))
+    (var seen-key i32 0)
+    (var seen-x f32 -1.0)
+    (impl (app-key [key i32] [mods i32]) (set! seen-key key))
+    (impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+      (when (= what pointer-down) (set! seen-x x)))
+    (impl (app-draw [w f32] [h f32])
+      (fill-box 0.0 0.0 w h (rgb ${color})))`;
+  // a window below the first, with the app in it
+  async function window_(color) {
+    await ggg.ask({ ask: 'use', n: 0 });
+    const made = await ggg.ask({ ask: 'child', text: '' });
+    const number = Math.max(...ggg.windows.keys());
+    const answer = await ggg.ask({ ask: 'statement', text: app(color) });
+    const wrong = [...made, ...answer].find(([what]) => what === 'error');
+    if (wrong) fail(wrong[1]);
+    return ggg.windows.get(number);
+  }
+  // A click where (x, y) is on the page, on what is there, as a browser
+  // gives it; and a key, to the page.
+  function click(x, y) {
+    const under = document.elementFromPoint(x, y);
+    for (const type of ['pointerdown', 'pointerup']) {
+      under.dispatchEvent(new PointerEvent(type, {
+        clientX: x, clientY: y, button: 0, pointerId: 1, bubbles: true,
+      }));
+    }
+    return under;
+  }
+  function key(name) {
+    for (const type of ['keydown', 'keyup']) {
+      window.dispatchEvent(new KeyboardEvent(type, {
+        key: name, code: `Key${name.toUpperCase()}`,
+      }));
+    }
+  }
+  const frames = async (one) => {
+    const was = one.frames;
+    await sleep(1600);
+    return one.frames - was;
+  };
+
+  try {
+    await sleep(500);
+    const a = await window_('#x336699');
+    const b = await window_('#x993366');
+    // b moved over a part of a
+    b.element.style.left = `${a.element.offsetLeft + 120}px`;
+    b.element.style.top = `${a.element.offsetTop + 60}px`;
+    await sleep(1500);
+    // b is over a where they meet: a click there is b's
+    const boxA = a.canvas.getBoundingClientRect();
+    const boxB = b.canvas.getBoundingClientRect();
+    if (boxB.left >= boxA.right) fail('the windows do not meet');
+    if (click(boxA.left + 40, boxA.top + 40) !== a.canvas) {
+      fail('a click on the first window is not on its canvas');
+    }
+    key('a');
+    if (await value(a.number, 'seen-key') !== '97'
+        || await value(a.number, 'seen-x') !== '40') {
+      fail('the first window was not told of the click, and the key');
+    }
+    if (await value(b.number, 'seen-key') !== '0') {
+      fail('the key went to the window that was not clicked');
+    }
+    // where they meet, the one clicked last is on top: a, and then b
+    const meet = [boxB.left + 10, boxB.top + 30];
+    if (click(...meet) !== a.canvas) {
+      fail('the window clicked last is not on top');
+    }
+    if (click(boxB.right - 10, boxB.top + 100) !== b.canvas) {
+      fail('a click on the second window is not on its canvas');
+    }
+    if (click(...meet) !== b.canvas) {
+      fail('the window clicked last is not on top');
+    }
+    key('b');
+    if (await value(b.number, 'seen-key') !== '98'
+        || await value(b.number, 'seen-x') !== '10'
+        || await value(a.number, 'seen-key') !== '97'
+        || await value(a.number, 'seen-x') !== String(meet[0] - boxA.left)) {
+      fail('a click where the windows meet was not the top one\'s alone');
+    }
+    // the picture: both, each its color, b over a
+    const shot = await ggg.read();
+    const at = (x, y) => {
+      const i = 4 * (Math.round(y) * shot.width + Math.round(x));
+      return [...shot.data.slice(i, i + 3)];
+    };
+    const near = (c, hex) => c.every((v, k) =>
+      Math.abs(v - ((hex >> (16 - 8 * k)) & 255)) < 8);
+    if (!near(at(boxA.left + 20, boxA.top + 20), 0x336699)
+        || !near(at(...meet), 0x993366)) {
+      fail('the windows do not draw their colors where they are');
+    }
+    // closed, a window's session ends, and its worker
+    a.element.querySelector('.bar button:last-child').click();
+    for (let t = 0; t < 100 && ggg.windows.has(a.number); t++) await sleep(25);
+    if (ggg.windows.has(a.number) || a.element.isConnected) {
+      fail('the window that was closed is still there');
+    }
+    if (await frames(b) < 10) fail('the window left does not draw');
+    // what runs, stopped
+    const since = ggg.heard.length;
+    await ggg.ask({ ask: 'use', n: b.number });
+    await ggg.ask({ ask: 'statement', text: '(while 1 (nop))' });
+    await sleep(500);
+    if (await frames(b) > 2) fail('frames are drawn while a statement runs');
+    b.element.querySelector('.bar button').click();
+    const why = await said(b.number, since);
+    if (!/stopped/.test(why)) fail(`the stop: ${why}`);
+    if (await value(b.number, 'seen-key') !== '98') {
+      fail('the session does not go on after a stop');
+    }
+    if (await frames(b) < 10) fail('the window does not draw after a stop');
+    console.log('desktop: ok, two windows told the pointer and the keys '
+                + 'apart, one closed and one stopped');
+  } catch (e) {
+    console.log(`desktop: FAIL ${e.message}`);
+  }
+})()

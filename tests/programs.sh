@@ -109,7 +109,14 @@
 #   that end and begin again, and under each of its three great
 #   machines until one is shot down (tests/tailwind.mjs); and loaded
 #   into a session as its own, its files and libraries, it draws the
-#   frames that its module draws, to the byte (tests/open.mjs);
+#   frames that its module draws, to the byte; and so it does beside
+#   Fireflies, each in a session of its own below another, with bodies
+#   of its own for the shell's hooks (tests/open.mjs); and apps side by
+#   side so, below a desktop's core, are each given the shaders of their
+#   modules, and none of the other's (tests/side.mjs); and where there
+#   is a browser, on a desktop each in a window, a thread and a GPU
+#   device of its own, told the pointer and the keys apart, closed and
+#   stopped (tests/desktop.js, tests/desktop-apps.js);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -818,8 +825,45 @@ for zone in 0 1 2; do
 done
 node tests/tailwind.mjs out/tailwind-flown.wasm out/tailwind-zone0.wasm \
   out/tailwind-zone1.wasm out/tailwind-zone2.wasm
-node tests/open.mjs out/tailwind-flown.wasm
+node tests/open.mjs out/tailwind-flown.wasm out/fireflies-heard.wasm
+# and apps side by side below a desktop's core each have their modules'
+# shaders, and none of the other's
+node tools/run.mjs out/schwac.wasm desktop/core.schwa out/core.wasm \
+  > /dev/null
+for app in apps/sand apps/widgets games/tailwind; do
+  node tools/run.mjs out/schwac.wasm "$app.schwa" "out/${app#*/}.wasm" wgsl \
+    > /dev/null
+done
+node tests/side.mjs out/core.wasm
 if command -v chromium > /dev/null; then
+  # the desktop in a browser (host/web/desktop.html): sessions of the
+  # core's tree in windows, each with a thread, a GPU device and a canvas
+  # of its own; the pointer goes to the window it is over, the keys to
+  # the one clicked, a window closed ends its session, and what runs in
+  # one is stopped (tests/desktop.js); and the desktop's ground and two
+  # apps opened below it each draw (tests/desktop-apps.js)
+  said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
+    --size 1000x700 --no-picture \
+    --page "host/web/desktop.html?desktop=&headless" \
+    --eval "$(cat tests/desktop.js)" 2>&1)"
+  if ! echo "$said" | grep -q "^\[log\] desktop: ok"; then
+    echo "FAIL the desktop's windows:"
+    echo "$said" | grep "desktop:\|failed" | head -6
+    exit 1
+  fi
+  said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
+    --size 1300x800 --no-picture \
+    --page "host/web/desktop.html?open=games/fireflies,games/tailwind\
+&headless" --eval "$(cat tests/desktop-apps.js)" 2>&1)"
+  if ! echo "$said" | grep -q "^\[log\] desktop: apps ok"; then
+    echo "FAIL the desktop's apps:"
+    echo "$said" | grep "desktop:\|failed" | head -6
+    exit 1
+  fi
+  echo "a desktop in a browser has sessions in windows, each its own \
+thread and GPU device: the pointer and the keys go each to its window, \
+one closed ends, and one stopped goes on; and its ground and two games \
+opened below it each draw"
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
   # the same functions on the CPU and on the GPU (tests/twin.schwa),

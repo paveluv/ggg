@@ -41,7 +41,7 @@
           form-said clause? library-path
           library-folder! mistakes-said! mistakes-text stopped
           define-form! definition-begins!
-          module-shader shader-span))
+          module-shader shader-span shader-seen?))
 
 ;;; ---------------------------------------------------------------- definitions
 
@@ -233,16 +233,28 @@
          (implementing! 1)
          (lib-define! atom f line)
          (implementing! 0))]
-      ;; a hook's body is one in all the sessions below the one that
-      ;; gives it, as yet: a session below another gives its own hooks
-      ;; theirs, and no others
-      [(and c-lib (lib.above (sure c-lib)))
-       (fail-at c-path line
-                (string-of (str (form-name (sure c-forms) name))
-                           " is a hook of "
-                           (str (lib-label (fn.lib (sure-is fn old))))
-                           ":\na session below another gives a body to "
-                           "its own hooks, and no others yet"))]
+      ;; a session below another gives a hook of what is above it a
+      ;; body of its own: a function of the session's, in the hook's
+      ;; place in its table, which the sessions below it have too, but
+      ;; those that give one of their own. The hook stays as it is for
+      ;; the rest. A body that a library gave is the hook's in all.
+      [(and c-lib (lib.above (sure c-lib))
+            (!= (lib-session (fn.lib (sure-is fn old))) c-lib))
+       (when (and (= (fn.hook (sure-is fn old)) 0)
+                  (= (lib-session (fn.body-lib (sure-is fn old))) none))
+         (fail-at c-path line
+                  (string-of "the hook " (str (form-name (sure c-forms) name))
+                             " has its body already, from "
+                             (str (lib-label
+                                   (fn.body-lib (sure-is fn old)))))))
+       (let ([f (fn-new atom line params names types result (i32 rest))])
+         (set! (fn.hooked f) 1)
+         (set! (fn.slot f) (fn-slot! (sure-is fn old)))
+         (implementing! 1)
+         (own-body! 1)
+         (lib-define! atom f line)
+         (own-body! 0)
+         (implementing! 0))]
       [(= (fn.hook (sure-is fn old)) 0)
        (fail-at c-path line
                 (string-of "the hook " (str (form-name (sure c-forms) name))
@@ -676,20 +688,29 @@
             [lib ((@? lib) lib-number)]
             [f (lib-ref lib first)]
             [g (if second (lib-ref lib second) none)])
-        (unless (and (is? fn f)
-                     (or (= second 0) (is? fn g)))
-          (fail (string-of "shader " (str (atom-str (sure c-atoms) name))
-                           ": what it names are to be functions of "
-                           (str (lib-label lib)))))
         (vec-push-i32! (sure spans) (text-size all))
-        (let ([(options across down deep) (shader-more k)])
-          (shade-into! (sure target) (i32 all) k (atom-str (sure c-atoms) name)
-                       (sure-is fn f) ((@? fn) (i32 g))
-                     ((@? form) options)
-                       across down deep))
+        ;; a session's shaders are those of what it can name
+        (when (shader-seen? k)
+          (unless (and (is? fn f)
+                       (or (= second 0) (is? fn g)))
+            (fail (string-of "shader " (str (atom-str (sure c-atoms) name))
+                             ": what it names are to be functions of "
+                             (str (lib-label lib)))))
+          (let ([(options across down deep) (shader-more k)])
+            (shade-into! (sure target) (i32 all) k
+                         (atom-str (sure c-atoms) name)
+                         (sure-is fn f) ((@? fn) (i32 g))
+                         ((@? form) options)
+                         across down deep)))
         (vec-push-i32! (sure spans) (text-size all))))
     (shades-done!)
     (text->str c-who all)))
+
+;; Whether the shader of a number is one of the session's whose shaders
+;; are written, if any is (defs.schwa, shade-for).
+(func (shader-seen? [k i32]) -> i32
+  (let ([(lib name first second) (shader-at k)])
+    (shade-sees? ((@? lib) lib))))
 
 ;; (start function) names the function that runs as an instance of the
 ;; module is made: one that takes nothing and returns nothing.
@@ -1984,6 +2005,7 @@
   (unless written-by-macro (forms-none!))
   (set! making-inline 0)
   (implementing! 0)
+  (own-body! 0)
   ;; no layout is being defined: a mistake in one may have left it so
   (layout-in-hand! 0)
   (case (form-atom (form-car form))
@@ -2354,6 +2376,8 @@
         (fail-at c-path line "only a test is given a library's internals"))
       (when (= kind w-internals)
         (vec-push-i32! (lib.internals l) (i32 from)))
+      (unless (vec-has? (lib.uses l) (i32 from))
+        (vec-push-i32! (lib.uses l) (i32 from)))
       ;; and an import with no prefix, which gives a name as it is, is
       ;; noted for what it gives
       (unless prefix

@@ -88,8 +88,9 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa float)
           (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
-  (export shades-begin! shades-done! shade-into! shader-has? shader-fn-in?
-          shader-calls? shader-in-hand shader-writes?
+  (export shades-begin! shades-done! shades-had shades-had! shade-into!
+          shader-has? shader-fn-in? shader-calls?
+          shader-in-hand shader-writes?
           ;; a target, and the targets that the compiler has
           writer does does-1 does-2 does-3 does-6 gives gives-1 gives-2
           gives-3 gives-4 gives-5 gives-6 gives-7
@@ -1044,6 +1045,16 @@
   (set! had having)
   (set! had-sigs having-sigs))
 
+;; What the shaders last written are made of, their functions and then
+;; their signatures, and the same put back: a session keeps what its own
+;; shaders are made of while another's are written (session.schwa).
+(func (shades-had) -> ((@? (vec i32)) (@? (vec i32)))
+  (values had had-sigs))
+
+(func (shades-had! [fns (@? (vec i32))] [sigs (@? (vec i32))])
+  (set! had fns)
+  (set! had-sigs sigs))
+
 (func (shader-in-hand) -> (@ str)
   (sure in-hand))
 
@@ -1481,8 +1492,9 @@
 (func (shader-fn [number i32]) -> (@ fn)
   (fn-at number))
 
-(func (call! [f (@ fn)] [i (@ instr)])
-  (let ([n (fn.params f)]
+(func (call! [g (@ fn)] [i (@ instr)])
+  (let ([f (shade-body g)]
+        [n (fn.params g)]
         [args (mem-alloc c-who (max 8 (shl (fn.params f) 2)))]
         [arg-types (mem-alloc c-who (max 8 (shl (fn.params f) 2)))]
         [(count types) (results-of f)])
@@ -1546,7 +1558,9 @@
     (does-1 (writer.switch (sure w)) place)
     (for (k 0 (vec-count (sure c-table-fns)))
       (let ([f ((@ fn) (vec-i32 (sure c-table-fns) k))])
-        (when (and (fn.valued f) (chosen-by? s f))
+        ;; of what the session whose shaders these are can name, if
+        ;; they are a session's
+        (when (and (fn.valued f) (shade-sees? (def.lib f)) (chosen-by? s f))
           (let ([number (fn-number! f)])
             (vec-push-i32! (sure calls) (fn-number! (sure cur)))
             (vec-push-i32! (sure calls) number)

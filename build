@@ -12,6 +12,9 @@
 #                        by the compiler that Chez runs
 #   ./build repl         the compiler of a session, out/repl.wasm, which
 #                        node tools/repl.mjs then runs at the terminal
+#   ./build core         the desktop's core, out/core.wasm: the compiler
+#                        of a tree of sessions, which writes each one's
+#                        shaders in WGSL (desktop/core.schwa)
 #   ./build schwac-native   the compiler as a binary of this machine's,
 #                        out/schwac-native, which needs no engine to
 #                        run; nothing here uses it
@@ -426,11 +429,12 @@ case "${1:-all}" in
     mkdir -p demo
     rm -f demo/*.wasm demo/*.js
     rm -rf demo/ggg demo/meta
-    cp host/js/*.js host/web/*.js demo/
+    cp host/isolate.js host/js/*.js host/web/*.js demo/
     # the demo's page finds the host's files and the modules beside it,
     # and the files that the console's compiler reads: the libraries
     # and schwa's own macros
     sed -e "s|from '../js/ggg.js';|from './ggg.js';|" \
+      -e "s|register('../isolate.js')|register('isolate.js')|" \
       -e "s|const modules = '../../out';|const modules = '.';|" \
       -e "s|const files = '../..';|const files = '.';|" \
       host/web/index.html > demo/index.html
@@ -450,6 +454,9 @@ case "${1:-all}" in
   repl)
     compiler
     compile schwa/repl.schwa ;;
+  core)
+    compiler
+    compile desktop/core.schwa ;;
   schwac-native)
     # WABT, if set, is where a release of wabt is unpacked; if not, the
     # one unpacked in host/c/unpacked/wabt, as ./build program takes it,

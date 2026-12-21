@@ -10,20 +10,20 @@ import { soundOf } from './ggg-sound.js';
 
 // The keys that have a code of their own (ggg/shell.schwa); any other key
 // that types one character is that character.
-const KEYS = {
+export const KEYS = {
   ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4,
   Home: 5, End: 6, Backspace: 8, Tab: 9, PageUp: 11, PageDown: 12,
   Enter: 13, Escape: 27, ' ': 32, Delete: 127,
 };
 
 // What a key went down with, a bit each (ggg/shell.schwa).
-const mods = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0)
+export const mods = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0)
   | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
 
 // The keys that an app has though Control or Command is held: the rest
 // of those are the browser's, as a new tab is, or come by another way,
 // as a paste does.
-const COMMANDS = new Set([
+export const COMMANDS = new Set([
   'a', 'g', 'z', 'y', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
   'Home', 'End', 'Backspace', 'Delete', 'Enter',
 ]);

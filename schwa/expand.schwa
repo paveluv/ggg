@@ -8348,6 +8348,7 @@ sets, and it is set"))
     ;; what its code is fit for is found again of the new code
     (set! (fn.fit f) 0)
     (set! (fn.why f) 0)
+    (set! (fn.shade-fit f) 0)
     (set! (fn.alone f) 0)
     (forms-none!)
     (macros-none!)

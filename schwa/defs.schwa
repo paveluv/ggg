@@ -52,6 +52,7 @@
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    schwas? lib-below? below-has below-said lib-live? lib-session open-now
    open-of loads-kept loads-keep loads-back!
+   shade-for shade-for! shade-reach shade-sees? shade-body vec-has?
    layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised? promised-since!
    held-range held-note! held-of
@@ -61,7 +62,7 @@
    values-taken values-back! place-back!
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
-   interruptible interruptible! implementing!
+   interruptible interruptible! implementing! own-body own-body!
    shading shading! shading-wgsl shading-spirv shading-msl
    shader-count shader-at
    names-kept names-kept!
@@ -911,6 +912,8 @@
   [imports (vec i32)]                   ; its imports with no prefix,
                                         ; two words each: what was
                                         ; said, a form, and the library
+  [uses (vec i32)]                      ; every library it imports, with
+                                        ; a prefix or not
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
   [pieced i32]                          ; in a session, it has its piece
@@ -937,6 +940,7 @@
     (vec-init! (lib.more l) c-who (size-of i32))
     (vec-init! (lib.internals l) c-who (size-of i32))
     (vec-init! (lib.imports l) c-who (size-of i32))
+    (vec-init! (lib.uses l) c-who (size-of i32))
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.pieced l) 0)
@@ -1072,6 +1076,8 @@
   [fit i32]                             ; what its code is fit for, and
   [why i32]                             ; why, once it is read
                                         ; (fits.schwa); 0 until then
+  [shade-fit i32]                       ; and its code as a shader has
+                                        ; it, (shading?) being so
   [alone i32]                           ; it is shader-only: it goes
                                         ; to what only a shader has, and
                                         ; no code of the module's has it
@@ -2094,6 +2100,56 @@
             [else none]))
     (else none)))
 
+;; The session whose shaders are being written, or none for a module's,
+;; or a lone session's: a session's shaders have what it can reach, and
+;; nothing of a sibling's (session.schwa). What it reaches is it, those
+;; above it, what they loaded open, and what each of those imports, and
+;; so on: of the libraries that the stack has, sealed, only those.
+(var shade-for (@? lib) none)
+(var shade-reach (@? (vec i32)) none)
+
+(func (shade-for! [s (@? lib)])
+  (set! shade-for s)
+  (when-some (s s)
+    (let ([reach (vec-of c-who i32)]
+          [i 0])
+      (for (k 0 (vec-count (sure c-libs)))
+        (let ([l ((@ lib) (vec-i32 (sure c-libs) k))])
+          (when-some (of (lib-session l))
+            (when (or (= of s) (lib-below? s of))
+              (vec-push-i32! reach (i32 l))))))
+      (while (< i (vec-count reach))
+        (let ([uses (lib.uses ((@ lib) (vec-i32 reach i)))])
+          (for (k 0 (vec-count uses))
+            (unless (vec-has? reach (vec-i32 uses k))
+              (vec-push-i32! reach (vec-i32 uses k)))))
+        (inc! i))
+      (set! shade-reach reach))))
+
+(func (vec-has? [v (@ (vec i32))] [x i32]) -> i32
+  (for (k 0 (vec-count v))
+    (when (= (vec-i32 v k) x) (return 1)))
+  0)
+
+;; Whether what a library has is the shaders' of the session whose they
+;; are being written: of a library that the session reaches.
+(func (shade-sees? [l (@? lib)]) -> i32
+  (or (= shade-for none) (= l none)
+      (vec-has? (sure shade-reach) (i32 l))))
+
+;; What a hook is in the shaders being written: the body of their
+;; session's own, or of the nearest above it that gave it one, which has
+;; the hook's place in the table (build.schwa, define-impl!); or itself.
+(func (shade-body [f (@ fn)]) -> (@ fn)
+  (when (fn.hooked f)
+    (let ([at shade-for])
+      (while-some (t at)
+        (when-is (own fn ((@? def) (map-get (lib.defs t) (def.atom f) 0)))
+          (when (and (!= own f) (fn.hooked own) (= (fn.slot own) (fn.slot f)))
+            (return own)))
+        (set! at (lib.above t)))))
+  f)
+
 ;; Returns the library of a file that a session loaded open, or none: of
 ;; the session `s`, or if `above`, of the first of it and the sessions
 ;; above it that has one.
@@ -2262,6 +2318,14 @@
 (func (implementing! [yes i32])
   (set! implementing yes))
 
+;; Whether it is a body of a session's own for a hook of what is above
+;; it (build.schwa, define-impl!): it is one of the session's
+;; definitions, and no name in its scope, which keeps the hook.
+(var own-body i32 0)
+
+(func (own-body! [yes i32])
+  (set! own-body yes))
+
 ;; Says that a name which a library imports can't be defined, and how
 ;; the import that brought it leaves it out.
 (func (imported-said [atom i32] [old (@ def)]) -> (@ str)
@@ -2309,7 +2373,10 @@
   (or (own-word? atom) (map-has? (sure c-prelude) atom)))
 
 (func (lib-define! [atom i32] [d (@ def)] [line i32])
-  (let ([old ((@? def) (map-get (lib.scope (sure c-lib)) atom 0))]
+  (let ([old ((@? def) (map-get (if own-body
+                                    (lib.defs (sure c-lib))
+                                    (lib.scope (sure c-lib)))
+                                atom 0))]
         [name (atom-str (sure c-atoms) atom)])
     (when (schwas? atom)
       (fail-at c-path line
@@ -2337,8 +2404,9 @@
                             (made-now? (sure old)))))
       (fail-at c-path line (string-of (str name) " is defined twice")))
     ;; a session's name has one meaning in all the sessions below it,
-    ;; whichever of them has it first
-    (when (and (= old none) (lib.session (sure c-lib)))
+    ;; whichever of them has it first: the hook's, which a body of a
+    ;; session's own leaves as it is
+    (when (and (= old none) (lib.session (sure c-lib)) (not own-body))
       (when-some (above (lib-ref (lib.above (sure c-lib)) atom))
         (unless (= (map-get (sure c-prelude) atom 0) (i32 above))
           (fail-at c-path line
@@ -2371,7 +2439,8 @@
          (set! (fn.written (sure-is fn d)) (fn.written (sure-is fn old)))]
         [else (session-note! atom old d)]))
     (map-put! (lib.defs (sure c-lib)) atom (i32 d))
-    (map-put! (lib.scope (sure c-lib)) atom (i32 d))))
+    (unless own-body
+      (map-put! (lib.scope (sure c-lib)) atom (i32 d)))))
 
 ;;; ---------------------------------------------------------------- an
 ;;; import that is refused
@@ -2389,7 +2458,7 @@
 ;; were of its imports, and of the module's libraries, promised layouts,
 ;; shaders and exports; what was said of the whole module; and the hooks.
 (layout loads-kept
-  [scope (@ (map i32))] [imports i32]
+  [scope (@ (map i32))] [imports i32] [uses i32]
   [libs i32] [loaded i32] [promised i32] [shaders i32] [exports i32]
   [shared-pages i32] [start-fn (@? fn)] [interruptible i32]
   [own-memory-given i32]
@@ -2406,6 +2475,7 @@
       (set! i (map-next (lib.scope l) (+ i 1))))
     (set! (loads-kept.scope k) scope)
     (set! (loads-kept.imports k) (vec-count (lib.imports l)))
+    (set! (loads-kept.uses k) (vec-count (lib.uses l)))
     (set! (loads-kept.libs k) (vec-count (sure c-libs)))
     (set! (loads-kept.loaded k) (vec-count (sure c-loaded)))
     (set! (loads-kept.promised k) (vec-count (sure c-promised)))
@@ -2434,6 +2504,7 @@
 (func (loads-back! [l (@ lib)] [k (@ loads-kept)])
   (set! (lib.scope l) (loads-kept.scope k))
   (vec-shorten! (lib.imports l) (loads-kept.imports k))
+  (vec-shorten! (lib.uses l) (loads-kept.uses k))
   (vec-shorten! (sure c-libs) (loads-kept.libs k))
   (vec-shorten! (sure c-loaded) (loads-kept.loaded k))
   (vec-shorten! (sure c-promised) (loads-kept.promised k))

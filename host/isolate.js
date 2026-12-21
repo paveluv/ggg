@@ -1,9 +1,12 @@
-// host/web/isolate.js - a service worker that serves its site's own pages as
+// host/isolate.js - a service worker that serves its site's own pages as
 // isolated from other sites, which a page must be before it may share
 // memory between threads. A server says so with two headers; where the
 // server can't be told to, as GitHub Pages can't, this worker adds them
 // to what the server sends. The page asks for it and loads again
-// (index.html), and only an app that runs threads needs it.
+// (web/index.html, web/desktop.html), and only an app that runs threads
+// needs it. It reaches no further than the folder that it is in, and a
+// thread's own file is its to answer too, so it is here, above both the
+// pages and the threads' files (js/).
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));

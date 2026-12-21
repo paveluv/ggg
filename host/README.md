@@ -130,10 +130,11 @@ reads its own (`(ggg args)`: `arg-count`, `arg`).
 
 An app that runs threads needs a page that is isolated from other
 sites. Where the server does not say so, the page has a worker add the
-headers (`web/isolate.js`) and loads itself again. Such a page also
-has a finer clock: `performance.now()`, and so `host-now`, step by
-5 µs in Chromium, where a page that is not isolated has 100. A page is
-heard
+headers (`isolate.js`, above both the pages and the threads' files, as
+it reaches no further than its folder) and loads itself again. Such a
+page also has a finer clock: `performance.now()`, and so `host-now`,
+steps by 5 µs in Chromium, where a page that is not isolated has 100. A
+page is heard
 only once a key or a button has gone down: that is the browser's rule.
 
 **To step through a module in the browser's debugger**, build it with

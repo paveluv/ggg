@@ -175,7 +175,13 @@ An app that runs threads needs a page that is cross-origin isolated.
 A server makes it so with two headers (COOP and COEP). Where the
 server doesn't send them, as `python3 -m http.server` and GitHub Pages
 don't, the page has a service worker add them, and reloads itself
-(`host/web/isolate.js`).
+(`host/isolate.js`).
+
+`host/web/desktop.html` is a desktop: apps opened in windows side by
+side, each compiled from its source as it opens (A desktop, below). It
+needs `./build core` first, and Chromium: it is tried in no other
+browser yet: `http://localhost:8417/host/web/desktop.html`, served as
+above.
 
 ### To run in a window, with no browser
 
@@ -1494,9 +1500,26 @@ terminal those are `:child (ggg text)`, `:use 1` and `:end 1`
   the one below's own.
 - A library is loaded once, for all the sessions, and every session's
   memory has every library's piece, though only those that import it,
-  or are below one that does, can name it. A hook's body is one in
-  every session below the one that gives it; a session below another
-  gives a body to its own hooks, and no others yet.
+  or are below one that does, can name it.
+- A hook's body is the nearest one up the tree. A session below
+  another may give a hook of a library's, or of a session above it, a
+  body of its own, as an app gives the shell's hooks theirs: that
+  session and those below it call it, and nothing else does. A body
+  that the first session gives the hook reaches every session that
+  gave none of its own, and not the others. A body that a library
+  gave is the hook's in every session, and can't be given another.
+- Each session's shaders are its own, written for it as its pieces
+  are: of the libraries that it reaches, by its imports and those of
+  the sessions above it, and with a hook's body the one that it calls.
+  A paint of a sibling's is in none of them, nor a paint of a library
+  that only a sibling imports, though every session's memory has that
+  library's piece. A line `shader` comes after a `to` that says whose
+  it is, and a session is given the shaders that a statement made
+  another of its own, and no others. Sand and Starlings, Widgets and
+  Tailwind, each loaded into a session below the first beside the
+  other, are each given the shaders of their modules, but for the
+  numbers of the shaders and of a paint's place in the table
+  (`tests/side.mjs`).
 
 A session may take a program's files as its own: `session-load`, at
 the terminal `:load (games tailwind)`, loads a module's top file into
@@ -1529,21 +1552,27 @@ then (`tests/load.mjs`, with `tests/load.txt`).
   something that the first's code can't use, is refused, and says
   where: "games/tailwind.schwa:150 defines bonus again: then show no
   longer builds". A program of its own goes in a session of its own.
-- A program that gives a library's hooks their bodies, as a game gives
-  the shell's, is loaded into the first session: one below gives a
-  body to its own hooks only, as yet.
+- Programs side by side go in sessions side by side, each giving the
+  shell's hooks bodies of its own: Fireflies and Tailwind, each loaded
+  into a session below the first, are played a frame of one and then a
+  frame of the other, and each draws the frames of its own module.
 - An open library is the session's that loaded it. One below has its
   names and its state, and can't load it again; a sibling loads one of
   its own, with state of its own.
 - What a top file says of the module that is the session's,
   `(interruptible)` and `(shared-memory n)`, was said as the session
   began: a file that says otherwise is refused.
+- A function that goes to a shader's memory is read as a shader makes
+  it, with `(shading?)` so, and so is what it calls: `sin` is then the
+  GPU's, and a `case` no table in memory. So such a function is
+  shader-only, as a module's shaders have it, and not "could run
+  nowhere" by its CPU form; Sand and Starlings load so.
 - Tailwind loaded so draws the frames that its module draws, to the
-  byte (`tests/open.mjs`). Its nine files load in 18 ms and are 90 KB
-  of pieces, made in 10 ms more; loaded again unchanged, in 3 ms, with
-  no piece. A frame of its game takes 10.7 µs of the CPU, against 9.2
-  µs as its module, a call through the table costing that much more
-  (Node, the median of 3,000 frames).
+  byte, alone and beside Fireflies (`tests/open.mjs`). Its nine files
+  load in 18 ms and are 90 KB of pieces, made in 10 ms more; loaded
+  again unchanged, in 3 ms, with no piece. A frame of its game takes
+  10.7 µs of the CPU, against 9.2 µs as its module, a call through the
+  table costing that much more (Node, the median of 3,000 frames).
 - A library that is loaded sealed, as ggg's are, isn't loaded again
   from its file yet: `:load (ggg base)` is refused.
 
@@ -1563,11 +1592,8 @@ every piece that the one above was given, in order.
 Not there yet: threads, since every thread would have to be given
 every piece; a statement that runs while another does; keys, the wheel
 and pasting for what a session draws; and saving a session as a file. Of
-sessions below a session: a body of their own for a library's hook; a
-shader of each session's own, where all the sessions' shaders are
-written as one; a host besides the terminal's that has more than one
-session; and the compiler's memory of a session that ended, which is not
-given back.
+sessions below a session: the compiler's memory of a session that ended,
+which is not given back.
 
 A library's function that doesn't build in the session is left out,
 and naming it says why: `thread-start` in a session begun without
@@ -1577,6 +1603,57 @@ Garbage-collected types are written in groups, each group the types
 that refer to one another. To the engine a type is its group. So a
 struct is the same type in every piece that has it only if each of
 those pieces has just what the struct needs with it.
+
+### A desktop
+
+`host/web/desktop.html` is a desktop in a browser: a tree of sessions,
+a window for each. Its first statement begins the tree; the desktop
+(`desktop/desktop.schwa`) is loaded into a session below the first,
+from its source, and draws the ground under the windows, a list of
+apps on it. A click on one opens the app, as a page opens another
+(`open-app`): the desktop says which, by its file, and the page has it
+loaded into a session below the desktop's, in a window of its own.
+
+- The compiler of the tree is the core, a module of its own
+  (`desktop/core.schwa`, `./build core`): the session's compiler, with
+  each session's shaders written in WGSL. It runs in a worker
+  (`host/js/ggg-core.js`), and reads the tree's files from the server.
+  It makes a module of each piece once, and sends it to each session
+  that it is for, by a port of the session's own.
+- Each session is run by a worker of its own (`host/js/ggg-window.js`),
+  which is handed its window's canvas: it has its own memory and
+  table, its own GPU device and its own shaders, and draws its frames
+  on the canvas itself as the screen is ready for each, with no thread
+  between it and the screen. The session's host makes its pieces and
+  runs them (`host/js/ggg-session.js`), and `ggg.js` draws what it
+  draws, a session in a module's place (`boot`, `options.session`).
+  Once its app has given the shell's hooks their bodies, it is asked
+  for frames and told what happens, as a module is.
+- An app's window begins once the app is loaded: until then its
+  session has the bodies that the desktop gave the shell's hooks, and
+  would begin as the desktop does. An app that can't be loaded is
+  said, and its window goes.
+- The page places and stacks the windows: a window is moved by its
+  bar, made bigger or smaller at its corner, and comes to the top when
+  it is clicked. The pointer goes to the window it is over, the keys
+  to the one clicked last. A window's "stop", or Control-G, stops what
+  runs in it at its next look: every session is interruptible, on a
+  memory that its threads share. "close" ends its session and those
+  below it: their workers are ended, and their memories with them.
+- The line at the foot of the page takes a statement for the window
+  that has the keys: `:load (games tailwind)` loads a file into its
+  session, and `:open (games tailwind)` opens one in a new window.
+  `?open=games/tailwind,apps/sand` opens apps as the page begins, and
+  `?desktop=` leaves the desktop out.
+- Two windows told the pointer and the keys apart, one closed and one
+  stopped, are a test (`tests/desktop.js`), and so are the ground and
+  two games that each draw (`tests/desktop-apps.js`), each in headless
+  Chromium by `tools/shot.mjs`.
+
+Not there yet: the desktop's own say in where windows go, and which
+window has the keys (ring 4 of the plan); a console of the core's
+own, and one for each app; threads and sound in a window; the desktop
+redefined as it runs, reaching the apps; and the host in C.
 
 ### schwac, the compiler in schwa
 

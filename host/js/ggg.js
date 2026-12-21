@@ -105,6 +105,15 @@ export const SHADING_WGSL = 1;
 // memory or by what it throws and doesn't catch, is not called again:
 // what it was at is half done. options.stopped is told why, for the
 // page to say, and state.stopped is the reason.
+//
+// With options.session, what runs is no module but a session of a tree
+// of them, whose pieces come a statement at a time (ggg-window.js), and
+// `from` is nothing. options.session(host) is called once, and returns
+// the app as this thread calls it, as here() below does a module's, and
+// read(id, at, bytes) and timed({ by, ms }) besides. It makes each piece
+// with host.imports(piece, memory, kept), the groups that this host has
+// for a module with the pieces' own in them; host.shader(text) gives
+// it shaders that are new or another.
 export async function boot(place, from, options = {}) {
   const adapter = await place.gpu?.requestAdapter();
   if (!adapter) throw new Error('There is no WebGPU adapter here.');
@@ -1536,16 +1545,19 @@ export async function boot(place, from, options = {}) {
   // ---- the module
 
   // the module's bytes are kept if it is to be heard: its sound side
-  // is made of them, in the device's thread
-  let bytes = typeof from === 'string' || from instanceof URL
-    ? await (await fetch(from)).arrayBuffer() : from;
-  const module = await WebAssembly.compile(bytes);
-  if (!WebAssembly.Module.exports(module)
+  // is made of them, in the device's thread. A session has none
+  let bytes = options.session ? null
+    : typeof from === 'string' || from instanceof URL
+      ? await (await fetch(from)).arrayBuffer() : from;
+  const module = bytes && await WebAssembly.compile(bytes);
+  const section = (name) => (module
+    ? WebAssembly.Module.customSections(module, name) : []);
+  if (module && !WebAssembly.Module.exports(module)
     .some((e) => e.name === 'sound-fill')) bytes = null;
   // a module that asks to be given its memory says the memory's pages
   // in a section named "memory": at first and at most, if its threads
   // share the memory, or only at first
-  const [wanted] = WebAssembly.Module.customSections(module, 'memory');
+  const [wanted] = section('memory');
   if (wanted) {
     const [initial, maximum] =
       new TextDecoder().decode(wanted).split(' ').map(Number);
@@ -1579,9 +1591,9 @@ export async function boot(place, from, options = {}) {
   });
 
   // the module's shader, in the language that this host's GPU takes
-  const [shaded] = WebAssembly.Module.customSections(module, 'wgsl');
+  const [shaded] = section('wgsl');
   if (shaded) shader('app', new TextDecoder().decode(shaded));
-  else if (WebAssembly.Module.imports(module)
+  else if (module && WebAssembly.Module.imports(module)
     .some((i) => i.module === 'gpu' && i.name === 'submit')) {
     throw new Error('it draws, and has no shader in WGSL, which this '
                     + 'host takes: it was built for another host, or for '
@@ -1590,8 +1602,7 @@ export async function boot(place, from, options = {}) {
 
   // The app is what this thread calls of the module, wherever it runs:
   // resize, init, frame, pointer, key, wheel, and paste with a text.
-  const [interruptible] =
-    WebAssembly.Module.customSections(module, 'interruptible');
+  const [interruptible] = section('interruptible');
   const app = interruptible ? await apart() : await here();
 
   // The module in this thread.
@@ -1608,11 +1619,16 @@ export async function boot(place, from, options = {}) {
     }
     const glyphs = fonts(string, () => memory);
     let buffers = 0;                    // on the GPU, made so far
+    let session = null;                 // the app, if it is a session
     // Gives the app what it asked of the GPU, once that has come: bytes
     // written where the module has room, and then its hook, with what
     // was asked for.
     const given = (id, at) => (bytes) => {
       if (!bytes) return;
+      if (session) {
+        session.read(id, at, bytes);
+        return;
+      }
       call(() => {
         const to = its.room(bytes.length);
         new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
@@ -1707,6 +1723,22 @@ export async function boot(place, from, options = {}) {
     groups.host.latency = latency;
     // the place goes to another app, as it is otherwise
     groups.host.open = (name) => place.open(string(name));
+    if (options.session) {
+      // a session's pieces, each made with these groups and with what
+      // the pieces before it export, the session's own group "host" in
+      // place of some of this one's; and its memory is the app's
+      session = options.session({
+        imports(piece, shared, kept) {
+          memory = shared;
+          return importsOf(piece, {
+            ...groups, ...kept, host: { ...groups.host, ...kept.host },
+          }, shared);
+        },
+        shader: (text) => shader('app', text),
+      });
+      layer('app').told = (by, ms) => session.timed({ by, ms });
+      return session;
+    }
     const instance = await WebAssembly.instantiate(
       module, importsOf(module, groups, memory));
     const made = instance.exports;

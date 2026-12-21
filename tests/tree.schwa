@@ -86,10 +86,12 @@ count
 (also)
 (un (function un call-twice) 6)
 
-;; a hook's body is one in all the sessions below the one that gives
-;; it: the first session's reaches those below, and a session below
-;; another gives its own hooks a body, and none of a library's yet
+;; a hook's body is the nearest one up the tree: a session below
+;; another gives a library's hook a body of its own, which the sessions
+;; below it have too; the first session's reaches the sessions that
+;; gave none, and not those that gave one
 (impl (on-call [n i32]) -> i32 (* n 10))
+(call-twice 3)
 (hook (on-step [n i32]) -> i32)
 (impl (on-step [n i32]) -> i32 (+ n 1))
 (on-step 1)
@@ -100,6 +102,19 @@ count
 :use 2
 (call-twice 3)
 (via (function un call-twice) 5)
+:use 1
+(call-twice 3)
+(impl (on-call [n i32]) -> i32 (* n 100))
+(call-twice 3)
+(on-call 5)
+(impl (on-call [n i32]) -> i32 (* n 100))
+
+;; a body that is refused leaves the hook as it was in the session
+:use 2
+(impl (on-call [n i32]) -> i32 (nothing n))
+(impl (on-call [n i64]) -> i32 1)
+(on-call 2)
+(call-twice 3)
 
 ;; a session below a session below: it has the names of both, and is
 ;; built again with what changes in either
@@ -115,6 +130,27 @@ count
 (func (four [x i32]) -> i32 (* x 5))
 :use 3
 (eight 1)
+
+;; and has the body of the session above it, or one of its own, which
+;; the one above doesn't reach
+(call-twice 3)
+(impl (on-call [n i32]) -> i32 (- n 1))
+(call-twice 3)
+:use 1
+(call-twice 3)
+(impl (on-call [n i32]) -> i32 (* n 2))
+(call-twice 3)
+:use 3
+(call-twice 3)
+:use 0
+(impl (on-call [n i32]) -> i32 (+ n 2))
+(call-twice 3)
+:use 2
+(call-twice 3)
+:use 1
+(call-twice 3)
+:use 3
+(call-twice 3)
 
 ;; what is written out where it is called is written again below
 :use 0

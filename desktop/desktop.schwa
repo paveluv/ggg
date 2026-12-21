@@ -1,0 +1,112 @@
+;;; desktop/desktop.schwa — the first desktop: the ground under the
+;;; windows, and on it a list of apps. A click on one has it opened in a
+;;; window of its own: compiled from its source by the core, in a session
+;;; below this one, and run by a thread of its own, which draws in the
+;;; window itself (host/web/desktop.js). What it opens is the host's to
+;;; do, as a page leaves for another app (open-app): the desktop says
+;;; which, by its file.
+;;;
+;;; The apps below it see its names, and one that defined a name of it
+;;; again would be refused: so each name of the desktop's own begins
+;;; with desk-.
+
+(module (desktop desktop)
+  (import (ggg base) (ggg gfx) (ggg shell)))
+
+;;; ---------------------------------------------------------------- the apps
+;;; An app is a row here: its file, as the core loads it; its name; and
+;;; a line about it.
+
+(layout desk-app [file (@ str)] [name (@ str)] [about (@ str)])
+
+(data desk-apps i32
+  "(games fireflies)" "Fireflies" "Catch the lit fireflies in a jar"
+  "(games tailwind)" "Tailwind" "A silver plane over a sea of islands"
+  "(apps sand)" "Sand" "Sand, water, leaves and fire in a box"
+  "(apps starlings)" "Starlings" "Starlings over a lake at dusk"
+  "(apps widgets)" "Widgets" "Every widget of the kit, in four themes")
+
+(const desk-count (/ (size-of desk-apps) (size-of desk-app)))
+
+(func inline (desk-app-at [i i32]) -> (@ desk-app)
+  (+ ((@ desk-app) desk-apps) i))
+
+;;; ---------------------------------------------------------------- the list
+;;; The apps are cards one under another down the left of the ground,
+;;; under the desktop's name; the windows go to the right of them.
+
+(const desk-left 16.0)
+(const desk-top 84.0)
+(const desk-card-w 248.0)
+(const desk-card-h 62.0)
+(const desk-card-gap 10.0)
+
+(func inline (desk-card-top [i i32]) -> f32
+  (+ desk-top (* (f32 i) (+ desk-card-h desk-card-gap))))
+
+;; Returns the app whose card (x, y) is on, or -1.
+(func (desk-card-at [x f32] [y f32]) -> i32
+  (when (or (< x desk-left) (> x (+ desk-left desk-card-w)))
+    (return -1))
+  (for (i 0 desk-count)
+    (let ([top (desk-card-top i)])
+      (when (and (>= y top) (< y (+ top desk-card-h)))
+        (return i))))
+  -1)
+
+(var desk-over i32 -1)                  ; the card the pointer is over
+(var desk-opened i32 -1)                ; the app last opened, or -1
+
+(buffer desk-big font 1)
+(buffer desk-names font 1)
+(buffer desk-small font 1)
+
+;;; ---------------------------------------------------------------- drawing
+
+(func (desk-card [i i32])
+  (let ([y (desk-card-top i)]
+        [a (desk-app-at i)]
+        [lit (if (= i desk-over) 1.0 0.0)])
+    (fill-round-box desk-left y desk-card-w desk-card-h
+                    (mix (alpha (rgb #x151936) 0.85)
+                         (alpha (rgb #x272d60) 0.95) lit)
+                    12.0)
+    (stroke-box desk-left y desk-card-w desk-card-h
+                (mix (alpha (rgb #x8f95b8) 0.25) (alpha (rgb #xeaff9a) 0.9)
+                     lit)
+                1.5 12.0)
+    (drop (draw-text (+ desk-left 16.0) (+ y 10.0) (desk-app.name a)
+                     (rgb #xf4f0ff) desk-names))
+    (drop (draw-text (+ desk-left 16.0) (+ y 36.0) (desk-app.about a)
+                     (rgb #xb8bcd8) desk-small))))
+
+(impl (app-draw [w f32] [h f32])
+  (fill-box 0.0 0.0 w h
+            (linear-gradient 0.0 0.0 w h (rgb #x0b1230) (rgb #x1d1030)))
+  (fill-circle (* 0.7 w) (* 0.45 h) (* 0.6 (max w h))
+               (radial-gradient (* 0.7 w) (* 0.45 h) (* 0.6 (max w h))
+                                (alpha (rgb #x7a6cff) 0.16)
+                                (alpha (rgb #x7a6cff) 0.0)))
+  (drop (draw-text desk-left 22.0 "ggg" (rgb #xf4f0ff) desk-big))
+  (for (i 0 desk-count)
+    (desk-card i))
+  (drop (draw-text desk-left (+ (desk-card-top desk-count) 6.0)
+                   (if (>= desk-opened 0)
+                       (string-of "Opening "
+                                  (str (desk-app.name
+                                        (desk-app-at desk-opened))))
+                       "A click opens an app in a window")
+                   (rgb #x8f95b8) desk-small)))
+
+;;; ---------------------------------------------------------------- the app
+
+(impl (app-init)
+  (font-init! desk-big "sans-serif" 34.0 700)
+  (font-init! desk-names "sans-serif" 18.0 700)
+  (font-init! desk-small "sans-serif" 13.0 500))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (set! desk-over (desk-card-at x y))
+  (when (and (= what pointer-down) (>= desk-over 0))
+    (set! desk-opened desk-over)
+    (open-app (desk-app.file (desk-app-at desk-over)))))

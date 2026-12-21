@@ -1751,6 +1751,13 @@
           (vec-push-i32! to-place (i32 f))
           (unless (or (among? own count (i32 f)) (seen? others f))
             (vec-push-i32! others (i32 f))))))
+    ;; and a body that a session gave a hook of what is above it has the
+    ;; hook's place, which the table has the hook in
+    (for (i 0 count)
+      (when-is (f fn ((@ def) (i32.load ((@ i32) (+ own (shl i 2))))))
+        (when (and (fn.slot f) (not (fn.placed f))
+                   (!= (vec-i32 (sure c-table-fns) (- (fn.slot f) 1)) (i32 f)))
+          (vec-push-i32! to-place (i32 f)))))
     (when (> (/u (+ static-top 65535) 65536) session-pages)
       (fail (string-of "the session lays out "
                        (int (/u (+ static-top 65535) 65536))
