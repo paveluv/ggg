@@ -120,7 +120,9 @@
 ;; for it, and the variable is then set to the step, which names what
 ;; comes after. `name` is the variable, as when-some's is, so the walk
 ;; costs what its test and its step do. The step rides the jump back,
-;; which is where the variable may be none again.
+;; which is where the variable may be none again. A walk from anything
+;; else, (while-some (e (^ at) (incident.next e)) ...), is from a
+;; variable of its own that it is put in first.
 ;;
 ;; (while-some (name place) form ...) is for any other place, worked
 ;; out each time round, and for a walk that steps in its middle: a form
@@ -134,6 +136,9 @@
      (if-some (name (begin place))
        (then body ...
              (br top))))]
+  [(while-some (name (start part ...) step) body ...)
+   (let ([from (start part ...)])
+     (while-some (name from step) body ...))]
   [(while-some (name var step) body ...)
    (loop top
      (if-some (name var)

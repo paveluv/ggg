@@ -1,0 +1,250 @@
+;;; ggg/crypto/x25519.schwa — X25519 (RFC 7748): the exchange of keys on
+;;; Curve25519 that TLS 1.3 offers first. A private key is 32 random
+;;; bytes; its public key is it times the curve's point 9; and the secret
+;;; two sides share is one's private key times the other's public key.
+;;;
+;;;   (x25519 to scalar point)      32 bytes at `to`: scalar times point
+;;;   (x25519-base to scalar)       the public key of a private one
+;;;
+;;; Its time and the memory it touches are the same whatever the scalar
+;;; and the point are: the ladder's 255 steps each do the same work, its
+;;; two pairs swapped by a mask, and no jump, count or address is of a
+;;; secret.
+
+(library (ggg crypto x25519)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto bytes))
+  (export x25519 x25519-base))
+
+;;; A number modulo p = 2^255 - 19 is ten limbs, of 26 bits and 25 by
+;;; turns: limb i stands for its value times 2^ceil(25.5 i). They are
+;;; kept at or above 0, a subtraction adding 2p first, and each sum and
+;;; difference is carried, so that no limb is much above its bits and a
+;;; product's sums of ten stay below 2^61.
+
+(layout fe [v i64 10])
+
+;; The work of one ladder: its numbers, and the scalar.
+(layout ladder
+  [x1 fe] [x2 fe] [z2 fe] [x3 fe] [z3 fe]
+  [a fe] [aa fe] [b fe] [bb fe] [e fe] [c fe] [d fe] [da fe] [cb fe]
+  [t0 fe] [t1 fe] [t2 fe] [t3 fe]
+  [g fe] [g19 fe]                       ; a product's other, and 19 times
+  [h fe]                                ; a product, as it is summed
+  [k u8 32]                             ; the scalar, clamped
+  [bytes u8 40])                        ; a number's bytes, read
+
+(func inline (limb [f (@ fe)] [i i32]) -> (@ i64)
+  (+ (fe.v f) i))
+
+;; How many bits limb i has, and its mask.
+(func inline (bits-of [i i32]) -> i64
+  (i64 (- 26 (bit-and i 1))))
+
+;; Carries every limb into the next, the last into the first times 19,
+;; twice: each limb is then within its bits, but for a little.
+(func (carry! [f (@ fe)])
+  (for (pass 0 2)
+    (for (i 0 10)
+      (let ([at (limb f i)]
+            [bits (bits-of i)]
+            [over (shr-u (^ at) bits)])
+        (set! (^ at) (bit-and (^ at) (- (shl 1 bits) 1)))
+        (if (= i 9)
+            (set! (^ (limb f 0)) (+ (^ (limb f 0)) (* over 19)))
+            (set! (^ (limb f (+ i 1))) (+ (^ (limb f (+ i 1))) over)))))))
+
+(func (fe-add! [h (@ fe)] [f (@ fe)] [g (@ fe)])
+  (for (i 0 10)
+    (set! (^ (limb h i)) (+ (^ (limb f i)) (^ (limb g i)))))
+  (carry! h))
+
+;; f - g, as f + 2p - g, whose limbs are 2^27 - 38, then 2^26 - 2 and
+;; 2^27 - 2 by turns.
+(func (fe-sub! [h (@ fe)] [f (@ fe)] [g (@ fe)])
+  (for (i 0 10)
+    (let ([twice-p i64 (cond [(= i 0) #x7ffffda]
+                             [(bit-and i 1) #x3fffffe]
+                             [else #x7fffffe])])
+      (set! (^ (limb h i)) (- (+ (^ (limb f i)) twice-p) (^ (limb g i))))))
+  (carry! h))
+
+;; h = f g. A limb i and a limb j make a part of limb i + j, twice as
+;; much where both are odd, and of limb i + j - 10 times 19 where that
+;; is 10 or more, 2^255 being 19. h may be f or g.
+(func (fe-mul! [l (@ ladder)] [h (@ fe)] [f (@ fe)] [g (@ fe)])
+  (let ([gg (ladder.g l)]
+        [g19 (ladder.g19 l)]
+        [sum (ladder.h l)])
+    (for (j 0 10)
+      (set! (^ (limb gg j)) (^ (limb g j)))
+      (set! (^ (limb g19 j)) (* (^ (limb g j)) 19))
+      (set! (^ (limb sum j)) 0))
+    (for (i 0 10)
+      (let ([fi (^ (limb f i))]
+            [fi2 (if (bit-and i 1) (shl fi 1) fi)])
+        (for (j 0 10)
+          (let ([k (+ i j)]
+                [by (if (bit-and j 1) fi2 fi)])
+            (if (< k 10)
+                (set! (^ (limb sum k)) (+ (^ (limb sum k))
+                                          (* by (^ (limb gg j)))))
+                (set! (^ (limb sum (- k 10)))
+                      (+ (^ (limb sum (- k 10)))
+                         (* by (^ (limb g19 j))))))))))
+    (memory.copy h sum (size-of fe))
+    (carry! h)))
+
+(func inline (fe-square! [l (@ ladder)] [h (@ fe)] [f (@ fe)])
+  (fe-mul! l h f f))
+
+;; h = f times a number below 2^20.
+(func (fe-small! [h (@ fe)] [f (@ fe)] [n i32])
+  (for (i 0 10)
+    (set! (^ (limb h i)) (* (^ (limb f i)) (i64 n))))
+  (carry! h))
+
+;; Reads 32 bytes as a number, the last bit left out (RFC 7748 5).
+(func (fe-read! [l (@ ladder)] [h (@ fe)] [from (@ u8)])
+  (let ([bytes (ladder.bytes l)]
+        [at 0])
+    (memory.copy bytes from 32)
+    (memory.fill (+ bytes 32) 0 8)
+    (set! (^ (+ bytes 31)) (bit-and (^ (+ bytes 31)) 127))
+    (for (i 0 10)
+      (let ([bits (bits-of i)])
+        (set! (^ (limb h i))
+              (bit-and (shr-u (i64.load ((@ i64) (+ bytes (shr-u at 3))))
+                              (i64 (bit-and at 7)))
+                       (- (shl 1 bits) 1)))
+        (inc! at (i32 bits))))))
+
+;; Writes a number as 32 bytes, made the least it is modulo p: carried,
+;; and less p where it is not less, which q says (it is 0 or 1).
+(func (fe-write! [to (@ u8)] [f (@ fe)])
+  (carry! f)
+  (let ([q (shr-u (+ (* 19 (^ (limb f 9))) (shl 1 24))
+                  25)])
+    (for (i 0 10)
+      (set! q (shr-u (+ (^ (limb f i)) q) (bits-of i))))
+    ;; f + 19 q, and 2^255 q left out at the top
+    (set! (^ (limb f 0)) (+ (^ (limb f 0)) (* 19 q)))
+    (for (i 0 10)
+      (let ([at (limb f i)]
+            [bits (bits-of i)])
+        (when (< i 9)
+          (set! (^ (limb f (+ i 1)))
+                (+ (^ (limb f (+ i 1))) (shr-u (^ at) bits))))
+        (set! (^ at) (bit-and (^ at) (- (shl 1 bits) 1)))))
+    ;; the limbs' bits, one after another
+    (let ([held i64 0] [count 0] [out 0])
+      (for (i 0 10)
+        (set! held (bit-or held (shl (^ (limb f i)) (i64 count))))
+        (inc! count (i32 (bits-of i)))
+        (while (>= count 8)
+          (set! (^ (+ to out)) (i32 held))
+          (inc! out)
+          (set! held (shr-u held 8))
+          (dec! count 8)))
+      (set! (^ (+ to 31)) (i32 held)))))
+
+;; Swaps f and g where `swap` is 1, and swaps nothing where it is 0, in
+;; the same time and by the same loads and stores.
+(func (fe-swap! [f (@ fe)] [g (@ fe)] [swap i32])
+  (let ([mask (- 0 (i64-u swap))])
+    (for (i 0 10)
+      (let ([x (bit-and (bit-xor (^ (limb f i)) (^ (limb g i))) mask)])
+        (set! (^ (limb f i)) (bit-xor (^ (limb f i)) x))
+        (set! (^ (limb g i)) (bit-xor (^ (limb g i)) x))))))
+
+;; h = f^(2^n), squared n times.
+(func (squares! [l (@ ladder)] [h (@ fe)] [f (@ fe)] [n i32])
+  (fe-square! l h f)
+  (for (k 1 n)
+    (fe-square! l h h)))
+
+;; h = 1 / f, as f^(p - 2), by a chain of squares and products.
+(func (fe-invert! [l (@ ladder)] [h (@ fe)] [f (@ fe)])
+  (let ([t0 (ladder.t0 l)] [t1 (ladder.t1 l)] [t2 (ladder.t2 l)]
+        [t3 (ladder.t3 l)])
+    (fe-square! l t0 f)                 ; 2
+    (squares! l t1 t0 2)                ; 8
+    (fe-mul! l t1 f t1)                 ; 9
+    (fe-mul! l t0 t0 t1)                ; 11
+    (fe-square! l t2 t0)                ; 22
+    (fe-mul! l t1 t1 t2)                ; 2^5 - 1
+    (squares! l t2 t1 5)
+    (fe-mul! l t1 t2 t1)                ; 2^10 - 1
+    (squares! l t2 t1 10)
+    (fe-mul! l t2 t2 t1)                ; 2^20 - 1
+    (squares! l t3 t2 20)
+    (fe-mul! l t2 t3 t2)                ; 2^40 - 1
+    (squares! l t2 t2 10)
+    (fe-mul! l t1 t2 t1)                ; 2^50 - 1
+    (squares! l t2 t1 50)
+    (fe-mul! l t2 t2 t1)                ; 2^100 - 1
+    (squares! l t3 t2 100)
+    (fe-mul! l t2 t3 t2)                ; 2^200 - 1
+    (squares! l t2 t2 50)
+    (fe-mul! l t1 t2 t1)                ; 2^250 - 1
+    (squares! l t1 t1 5)                ; 2^255 - 32
+    (fe-mul! l h t1 t0)))               ; 2^255 - 21, p - 2
+
+;;; ---------------------------------------------------------------- the ladder
+
+(func (x25519 [to (@ u8)] [scalar (@ u8)] [point (@ u8)])
+  (let ([l ((@ ladder) (mem-alloc none (size-of ladder)))]
+        [k (ladder.k l)]
+        [x1 (ladder.x1 l)] [x2 (ladder.x2 l)] [z2 (ladder.z2 l)]
+        [x3 (ladder.x3 l)] [z3 (ladder.z3 l)]
+        [a (ladder.a l)] [aa (ladder.aa l)] [b (ladder.b l)]
+        [bb (ladder.bb l)] [e (ladder.e l)] [c (ladder.c l)]
+        [d (ladder.d l)] [da (ladder.da l)] [cb (ladder.cb l)]
+        [swap 0])
+    ;; the scalar clamped: a multiple of 8, below 2^255, with 2^254
+    (memory.copy k scalar 32)
+    (set! (^ k) (bit-and (^ k) 248))
+    (set! (^ (+ k 31)) (bit-or (bit-and (^ (+ k 31)) 127) 64))
+    (fe-read! l x1 point)
+    (memory.fill x2 0 (size-of fe))
+    (set! (^ (limb x2 0)) 1)
+    (memory.fill z2 0 (size-of fe))
+    (memory.copy x3 x1 (size-of fe))
+    (memory.fill z3 0 (size-of fe))
+    (set! (^ (limb z3 0)) 1)
+    (for (t 254 -1 -1)
+      (let ([bit (bit-and (shr-u (^ (+ k (shr-u t 3))) (bit-and t 7)) 1)])
+        (set! swap (bit-xor swap bit))
+        (fe-swap! x2 x3 swap)
+        (fe-swap! z2 z3 swap)
+        (set! swap bit))
+      (fe-add! a x2 z2)
+      (fe-square! l aa a)
+      (fe-sub! b x2 z2)
+      (fe-square! l bb b)
+      (fe-sub! e aa bb)
+      (fe-add! c x3 z3)
+      (fe-sub! d x3 z3)
+      (fe-mul! l da d a)
+      (fe-mul! l cb c b)
+      (fe-add! x3 da cb)
+      (fe-square! l x3 x3)
+      (fe-sub! z3 da cb)
+      (fe-square! l z3 z3)
+      (fe-mul! l z3 x1 z3)
+      (fe-mul! l x2 aa bb)
+      (fe-small! z2 e 121665)
+      (fe-add! z2 aa z2)
+      (fe-mul! l z2 e z2))
+    (fe-swap! x2 x3 swap)
+    (fe-swap! z2 z3 swap)
+    (fe-invert! l z2 z2)
+    (fe-mul! l x2 x2 z2)
+    (fe-write! to x2)
+    (wipe! ((@ u8) l) (size-of ladder))
+    (mem-free none (i32 l) (size-of ladder))))
+
+(data nine u8 9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+
+(func (x25519-base [to (@ u8)] [scalar (@ u8)])
+  (x25519 to scalar nine))

@@ -1,0 +1,87 @@
+;;; ggg/unicode.schwa — text in any of Unicode's characters. A font of
+;;; gfx has glyphs for Latin, General Punctuation and the euro sign, and
+;;; draws any other character as its stand-in, U+FFFD. A module that
+;;; imports this library draws each such character as itself: the host
+;;; draws its glyph, in the font or in one that has it where the font
+;;; has not, the first time it is drawn or measured, as it does gfx's.
+;;;
+;;;   (import ... (ggg gfx) (ggg unicode) ...)    and that is all
+;;;
+;;; Each character is a glyph by itself, one after another from left to
+;;; right: Greek, Cyrillic, Chinese, Japanese and Korean, arrows, signs
+;;; of mathematics and the like are drawn as they are written. Scripts
+;;; whose letters join or change places (Arabic, Hebrew, the scripts of
+;;; India) and marks that sit on a letter are not shaped: their
+;;; characters are drawn one after another. A character that no font has
+;;; is drawn as the host draws such a one: the font's U+FFFD by the host
+;;; in C, as a page does in a browser.
+;;;
+;;; A module that doesn't import this has none of it. One that does has
+;;; its memory as characters are met: a slot of 40 bytes for each
+;;; character of each font, in a table that is made at the first, and
+;;; twice as big when it is three quarters full.
+
+(library (ggg unicode)
+  (layer 45)
+  (import (ggg heap) (ggg gfx))
+  (export unicode-glyphs))
+
+;; A glyph of a character past gfx's repertoire: the font's address, the
+;; character, the font's era it was drawn in (font-era), and the glyph
+;; that gfx reads, glyph-bytes of it. A slot with no character is free.
+(layout past [font i32] [code i32] [era i32] [glyph u8 glyph-bytes])
+
+(var pasts (@? past) none)              ; the slots, from the first met
+(var past-room i32 0)                   ; how many, a power of two
+(var past-count i32 0)                  ; how many have a character
+
+;; Returns how many characters have slots: for a test, and for an app
+;; that would know what its text costs.
+(func (unicode-glyphs) -> i32
+  past-count)
+
+;; Returns the slot of character c of the font at f, or the free one
+;; where it would go: keys that differ little are spread far apart.
+(func (past-find [f i32] [c i32]) -> (@ past)
+  (let ([slots (sure pasts)]
+        [mask (- past-room 1)]
+        [h (* (bit-xor c f) #x9e3779b1)]
+        [i (bit-and (bit-xor h (shr-u h 15)) mask)])
+    (forever
+      (let ([s (+ slots i)])
+        (when (or (= (past.code s) 0)
+                  (and (= (past.code s) c) (= (past.font s) f)))
+          (return s)))
+      (set! i (bit-and (+ i 1) mask)))))
+
+;; Makes the table twice as big, or makes the first.
+(func (pasts-grow!)
+  (let ([old pasts]
+        [old-room past-room])
+    (set! past-room (if old-room (shl old-room 1) 64))
+    (let ([slots ((@ past) (heap-alloc (* past-room (size-of past))))])
+      (memory.fill slots 0 (* past-room (size-of past)))
+      (set! pasts slots))
+    (when-some (o old)
+      (for (i 0 old-room)
+        (let ([from (+ o i)])
+          (when (past.code from)
+            (memory.copy (past-find (past.font from) (past.code from)) from
+                         (size-of past)))))
+      (heap-free (i32 o) (* old-room (size-of past))))))
+
+;; The glyph of character c in font f: drawn by the host the first time
+;; it is asked for, and again in each new era of the font.
+(impl (glyph-past [f (@ font)] [c i32]) -> i32
+  (when (> (* 4 (+ past-count 1)) (* 3 past-room))
+    (pasts-grow!))
+  (let ([s (past-find (i32 f) c)])
+    (when (= (past.code s) 0)
+      (set! (past.font s) (i32 f))
+      (set! (past.code s) c)
+      (inc! past-count))
+    ;; a new slot is of era 0, and a font made is of 1 or more
+    (unless (= (past.era s) (font-era f))
+      (glyph-draw! f c (i32 (past.glyph s)))
+      (set! (past.era s) (font-era f)))
+    (i32 (past.glyph s))))

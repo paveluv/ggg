@@ -16,14 +16,14 @@
           ui-titled-card ui-card-title-h ui-badge ui-badge-w
           ui-separator ui-ground label-plain label-dim label-faint
           label-strong label-heading label-small label-mono label-accent
-          label-center label-right list-popup widest ui-scrollbar
+          label-danger label-center label-right list-popup widest ui-scrollbar
           ui-wrap ui-wrap-h label-font label-paint ui-dialog-begin
           ui-dialog-end))
 
 ;;; ---------------------------------------------------------------- labels
 
 (consts 0 label-plain label-dim label-faint label-strong label-heading
-  label-small label-mono label-accent)
+  label-small label-mono label-accent label-danger)
 (const label-center #x100)
 (const label-right #x200)
 
@@ -44,6 +44,7 @@
           [(label-dim label-small) (theme.ink-dim t)]
           [(label-faint) (theme.ink-faint t)]
           [(label-accent) (theme.accent t)]
+          [(label-danger) (theme.danger t)]
           [else (theme.ink t)]))))
 
 ;; Draws a string in the box, its line in the box's middle, in a style:

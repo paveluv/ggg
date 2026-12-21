@@ -1,0 +1,1327 @@
+;;; ggg/mp3.schwa — an MP3 as a clip (ggg/clip.schwa): MPEG audio of
+;;; layer III, MPEG-1, 2 and 2.5, of one side or two, at any of their
+;;; rates and of any rate of bits, decoded here into frames of 16-bit
+;;; whole numbers, as a WAV of them is read (ggg/wav.schwa).
+;;;
+;;;   (mp3-load who path)         a clip, or none
+;;;   (mp3-read who at n)         of a file's bytes in memory
+;;;
+;;; A file is frames, after any ID3 tags of version 2, which are passed
+;;; over, and before any of version 1, where the frames end. A frame is
+;;; four bytes that say what it is, then side information, which says
+;;; how its granules are coded, and then their main data: scale factors
+;;; and Huffman codes. A granule is 576 samples of each side: MPEG-1's
+;;; frames have two, MPEG-2's and 2.5's one. Main data may begin in the
+;;; frames before its own (the reservoir), so each is kept a while.
+;;;
+;;; A granule's codes are values of 576 lines of frequency, made sound
+;;; by the standard's steps: the values to the 4/3, by a gain of each
+;;; band; the sides from middle and side, or by intensity; 18 lines of
+;;; each of 32 subbands by an IMDCT into 36 samples, half added to the
+;;; half that the granule before left; and the 32 subbands into the
+;;; samples heard by the synthesis filter. ISO/IEC 11172-3 and 13818-3
+;;; say each; their tables are here as data, or made as the first file
+;;; is read.
+;;;
+;;; A file of LAME's, or of ffmpeg's, begins with a frame of no sound
+;;; (Xing or Info) that says how many samples the encoder added before
+;;; and after the sound: those are left out, so a clip is as long as
+;;; what was encoded, to the sample. A frame whose main data began in
+;;; frames that are not there is silence; one that is damaged is what
+;;; its bits say, and never read past.
+
+(library (ggg mp3)
+  (layer 40)
+  (import (ggg base) (ggg heap) (ggg host) (ggg clip) (ggg math))
+  (export mp3-read mp3-load))
+
+;;; ---------------------------------------------------------------- bits
+
+;; The four bytes at `at` as the word that they are read as, the first
+;; the highest.
+(func inline (be32 [at (@ u8)]) -> i32
+  (let ([w (i32.load ((@ i32) at))])
+    (i32.rotl (bit-or (bit-and (shr-u w 8) #x00ff00ff)
+                      (shl (bit-and w #x00ff00ff) 8))
+              16)))
+
+;; The same, by a call, where it is read now and then.
+(func (word-at [at (@ u8)] [k i32]) -> i32
+  (be32 (+ at k)))
+
+;; The n bits, 0 to 25, from bit p of the bytes at `at`, as a number.
+(func inline (bits-at [at (@ u8)] [p i32] [n i32]) -> i32
+  (shr-u (shr-u (shl (be32 (+ at (shr-u p 3))) (bit-and p 7)) 1)
+         (- 31 n)))
+
+;; Takes n bits from bit p, and moves p past them: in the loops of
+;; codes, where the reading is written out; and elsewhere, by a call.
+(macro (take! at p n)
+  (let ([v (bits-at at p n)])
+    (set! p (+ p n))
+    v))
+
+(func (bits-called [at (@ u8)] [p i32] [n i32]) -> i32
+  (bits-at at p n))
+
+(macro (read! at p n)
+  (let ([v (bits-called at p n)])
+    (set! p (+ p n))
+    v))
+
+;;; ---------------------------------------------------------------- frames
+
+(data kbps u16                          ; layer III's rates of bits: of
+  0 32 40 48 56 64 80 96 112 128 160 192 224 256 320    ; MPEG-1, and of
+  0 8 16 24 32 40 48 56 64 80 96 112 128 144 160)       ; MPEG-2 and 2.5
+(data rates u16 44100 48000 32000)      ; MPEG-1's; 2's half, 2.5's a 4th
+
+;; Whether a word is the head of a frame that is read here: its sync,
+;; an MPEG that there is, layer III, a rate of bits that is neither free
+;; nor bad, and a rate of samples.
+(func (head? [w i32]) -> i32
+  (let ([bits (bit-and (shr-u w 12) 15)])
+    (and (= (bit-and w #xffe60000) #xffe20000)
+         (!= (bit-and (shr-u w 19) 3) 1)
+         (!= bits 0) (!= bits 15)
+         (!= (bit-and (shr-u w 10) 3) 3))))
+
+;; Of the head of a frame: whether it is of MPEG-2 or 2.5, whose frames
+;; have one granule; its rate, and sides.
+(func inline (head-lsf [w i32]) -> i32
+  (!= (bit-and (shr-u w 19) 3) 3))
+
+(func inline (head-rate [w i32]) -> i32
+  (shr-u (^ (+ rates (bit-and (shr-u w 10) 3)))
+         (+ (head-lsf w) (= (bit-and (shr-u w 19) 3) 0))))
+
+(func inline (head-sides [w i32]) -> i32
+  (if (= (bit-and (shr-u w 6) 3) 3) 1 2))
+
+;; How many bytes a frame is, its head among them.
+(func (head-bytes [w i32]) -> i32
+  (let ([lsf (head-lsf w)])
+    (+ (/ (* (if lsf 72000 144000)
+             (^ (+ kbps (+ (* 15 lsf) (bit-and (shr-u w 12) 15)))))
+          (head-rate w))
+       (bit-and (shr-u w 9) 1))))
+
+;; Whether two heads are of one stream: the same MPEG and layer, rate,
+;; and sides.
+(func inline (same-stream? [w i32] [like i32]) -> i32
+  (and (= (bit-and w #xfffe0c00) (bit-and like #xfffe0c00))
+       (= (head-sides w) (head-sides like))))
+
+;; How many bytes the frame at p of the n bytes at `at` is: one of the
+;; stream that `like` is the head of, or of any where it is 0, all of it
+;; there. 0 if there is none.
+(func (frame-at [at (@ u8)] [p i32] [n i32] [like i32]) -> i32
+  (if (> (+ p 4) n)
+      0
+      (let ([w (word-at at p)])
+        (if (and (head? w) (or (= like 0) (same-stream? w like)))
+            (let ([b (head-bytes w)])
+              (if (<= (+ p b) n) b 0))
+            0))))
+
+;; Where the first frame from p on is whose next is one of its stream
+;; too, or ends the bytes: so that a sync in what is no frame is passed
+;; over. n if there is none.
+(func (frame-find [at (@ u8)] [p i32] [n i32] [like i32]) -> i32
+  (while (< p n)
+    (let ([b (frame-at at p n like)])
+      (when (and b (or (= (+ p b) n)
+                       (frame-at at (+ p b) n (word-at at p))))
+        (return p)))
+    (inc! p))
+  n)
+
+;; Where the frame at p is, if there is one; or else the next found.
+(func (frame-here [at (@ u8)] [p i32] [n i32] [like i32]) -> i32
+  (if (frame-at at p n like) p (frame-find at (+ p 1) n like)))
+
+;; Where what a file has before its frames ends: ID3 tags of version 2,
+;; one after another, each ten bytes and as many as its size says, and
+;; ten more where it says it has a footer.
+(func (after-tags [at (@ u8)] [n i32]) -> i32
+  (let ([p 0])
+    (while (and (<= (+ p 10) n)
+                (= (bit-and (word-at at p) #xffffff00) #x49443300))
+      (let ([size (bit-or (shl (bit-and (^ (+ at (+ p 6))) 127) 21)
+                          (shl (bit-and (^ (+ at (+ p 7))) 127) 14)
+                          (shl (bit-and (^ (+ at (+ p 8))) 127) 7)
+                          (bit-and (^ (+ at (+ p 9))) 127))])
+        (set! p (+ p 10 size
+                   (if (bit-and (^ (+ at (+ p 5))) #x10) 10 0)))))
+    p))
+
+;; Of the frame at p whose head is w: where its side information
+;; begins, after the head and any check of it, and how many bytes it is.
+(func inline (side-at [p i32] [w i32]) -> i32
+  (+ p (if (bit-and w #x10000) 4 6)))
+
+(func inline (side-bytes [w i32]) -> i32
+  (if (head-lsf w)
+      (if (= (head-sides w) 1) 9 17)
+      (if (= (head-sides w) 1) 17 32)))
+
+;; Of the first frame, at p, of b bytes, whose head is w: whether it is
+;; the Xing, Info or VBRI frame that an encoder writes, of no sound; how
+;; many samples of a side to leave out before the sound, and where it
+;; ends, as LAME's tag in it says: what the encoder added, and the 529
+;; that the filters delay all by. 0 and -1 where it says nothing.
+(func (info-of [at (@ u8)] [p i32] [b i32] [w i32]) -> (i32 i32 i32)
+  (let ([x (+ (side-at p w) (side-bytes w))]
+        [end (+ p b)]
+        [tag (if (<= (+ x 8) end) (word-at at x) 0)])
+    (when (and (<= (+ p 40) end) (= (word-at at (+ p 36)) #x56425249))
+      (return (values 1 0 -1)))
+    (unless (or (= tag #x58696e67) (= tag #x496e666f))
+      (return (values 0 0 -1)))
+    ;; flags say which of the frames, the bytes, a table and a quality
+    ;; there are; the tag of LAME, or of ffmpeg's libraries, is after
+    (let ([flags (word-at at (+ x 4))]
+          [frames (if (and (bit-and flags 1) (<= (+ x 12) end))
+                      (word-at at (+ x 8))
+                      0)]
+          [lame (+ x 8 (* 4 (bit-and flags 1)) (* 2 (bit-and flags 2))
+                   (* 25 (bit-and flags 4)) (shr-u (bit-and flags 8) 1))]
+          [name (if (<= (+ lame 24) end) (word-at at lame) 0)])
+      (if (or (= name #x4c414d45) (= name #x4c617666) (= name #x4c617663))
+          (let ([pads (bit-and (word-at at (+ lame 20)) #xffffff)])
+            (values 1 (+ (shr-u pads 12) 529)
+                    (if (and frames (< frames #x100000))
+                        (- (+ (* frames (if (head-lsf w) 576 1152)) 529)
+                           (bit-and pads 4095))
+                        -1)))
+          (values 1 0 -1)))))
+
+;;; ---------------------------------------------------------------- the decoder
+
+;; What side information says of a granule of a side.
+(layout granule
+  [part23 i32]                          ; bits of scale factors and codes
+  [big i32]                             ; pairs of big values
+  [gain i32]                            ; the global gain
+  [sfc i32]                             ; how its scale factors are coded
+  [kind i32]                            ; block type: 0 long, 1 a start,
+                                        ; 2 short, 3 a stop
+  [mixed i32]                           ; short, but its lowest bands long
+  [tables i32 3]                        ; the Huffman table of each region
+  [subgain i32 3]                       ; each short window's, by 8ths
+  [region1 i32]                         ; the line where region 1 begins
+  [region2 i32]                         ; and region 2
+  [preflag i32]
+  [scale i32]                           ; scale factors by 2, not by √2
+  [quads i32])                          ; quadruples by table B, not A
+
+(layout mp3
+  [res u8 2048]                         ; the reservoir: main data of the
+                                        ; frames before, then this one's
+  [lines f32 1152]                      ; a granule's lines, of each side
+  [vals i32 576]                        ; a side's values, then scratch
+  [over f32 1152]                       ; what each side's IMDCT left
+  [slots f32 576]                       ; a side's 32 subbands, 18 times
+  [ring f32 2048]                       ; each side's 16 times of 64 of
+                                        ; the synthesis
+  [pcm f32 1152]                        ; a granule's samples, by sides
+  [temp f32 48]
+  [scf u8 128]                          ; each side's scale factors: long
+                                        ; 0 to 21, short from 22, by 3s
+  [illegal u8 128]                      ; of MPEG-2's: those that say no
+                                        ; intensity
+  [side u8 40]                          ; the frame's side information
+  [grans granule 4]                     ; of each granule and side
+  [scfsi i32 2]                         ; MPEG-1: which bands granule 1
+                                        ; has of granule 0
+  [ring-at i32 2]                       ; where each ring's newest is
+  [used i32 2]                          ; subbands not 0 in each, before
+  [have i32]                            ; bytes of main data in res
+  [main-begin i32]                      ; this frame's, that many back
+  [sides i32]
+  [lsf i32]
+  [long (@ u16)]                        ; where the bands begin, long
+  [short (@ u8)]                        ; and short
+  [file (@ u8)]                         ; the file's bytes
+  [done i32]                            ; samples of a side decoded
+  [skip i32]                            ; those left out before the sound
+  [keep i32]                            ; and where it ends
+  [out (@ clip)])
+
+;;; ---------------------------------------------------------------- tables
+
+;; Where the bands begin, of long blocks and of short, at each rate.
+(data long-bands u16
+  0 4 8 12 16 20 24 30 36 44 52 62 74 90 110 134 162 196 238 288 342 418 576
+  0 4 8 12 16 20 24 30 36 42 50 60 72 88 106 128 156 190 230 276 330 384 576
+  0 4 8 12 16 20 24 30 36 44 54 66 82 102 126 156 194 240 296 364 448 550 576
+  0 6 12 18 24 30 36 44 54 66 80 96 116 140 168 200 238 284 336 396 464 522 576
+  0 6 12 18 24 30 36 44 54 66 80 96 114 136 162 194 232 278 332 394 464 540 576
+  0 12 24 36 48 60 72 88 108 132 160 192 232 280 336 400 476 566 568 570 572
+  574 576)
+
+(data short-bands u8
+  0 4 8 12 16 22 30 40 52 66 84 106 136 192
+  0 4 8 12 16 22 28 38 50 64 80 100 126 192
+  0 4 8 12 16 22 30 42 58 78 104 138 180 192
+  0 4 8 12 18 24 32 42 56 74 100 132 174 192
+  0 4 8 12 18 26 36 48 62 80 104 136 180 192
+  0 4 8 12 18 26 36 48 62 80 104 134 174 192
+  0 8 16 24 36 52 72 96 124 160 162 164 166 192)
+
+;; Which row of each the rates have: 44.1, 48 and 32 kHz, then their
+;; halves and quarters.
+(data band-rows u8
+  0 1 2 3 4 3 3 3 5
+  0 1 2 3 4 5 5 5 6)
+
+;; How long the scale factors of MPEG-1 are, by how they are coded.
+(data slen1 u8 0 0 0 0 3 1 1 1 2 2 2 3 3 3 4 4)
+(data slen2 u8 0 1 2 3 0 1 2 3 1 2 3 1 2 3 2 3)
+(data scfsi-bands u8 0 6 11 16 21)      ; the four that scfsi says of
+
+;; Of MPEG-2: how many scale factors each of four parts has, by how they
+;; are coded, and of long blocks, short, and mixed.
+(data lsf-counts u8
+  6 5 5 5 9 9 9 9 6 9 9 9
+  6 5 7 3 9 9 12 6 6 9 12 6
+  11 10 0 0 18 18 0 0 15 18 0 0
+  7 7 7 0 12 12 12 0 6 15 12 0
+  6 6 6 3 12 9 9 6 6 12 9 6
+  8 8 5 0 15 12 9 0 6 18 9 0)
+
+(data pretab u8 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 2 2 3 3 3 2 0)
+
+(data quarters f32 1.0 1.189207115002721 1.414213562373095
+  1.681792830507429)
+
+;; The bits of a value past 15, of each Huffman table.
+(data linbits u8
+  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 2 3 4 6 8 10 13 4 5 6 7 8 9 11 13)
+
+;; What the butterflies between subbands are made of.
+(data alias-c f32 -0.6 -0.535 -0.33 -0.185 -0.095 -0.041 -0.0142 -0.0037)
+
+;; Made as the first file is read: a value to the 4/3, the IMDCT's
+;; cosines and windows, the synthesis' cosines and window, the
+;; butterflies, and intensity's shares of MPEG-1.
+(buffer pow43 f32 8208)
+(buffer imdct-long f32 360)             ; 18 lines by 20 of 36 samples
+(buffer imdct-short f32 72)             ; 6 by 12, windowed
+(buffer windows f32 144)                ; of each long block's type, 36
+(buffer synth-cos f32 1024)             ; 32 subbands by 32
+(buffer synth-window f32 512)
+(buffer alias f32 16)                   ; 8 of cs, then 8 of ca
+(buffer is-shares f32 14)               ; of the left side, then right
+(var made i32 0)
+
+(func inline (cos-of [x f64]) -> f32 (f32 (cos-f64 x)))
+(func inline (sin-of [x f64]) -> f32 (f32 (sin-f64 x)))
+
+(func (tables-make!)
+  ;; i to the 4/3, as i by its cube root, found by Newton's steps from
+  ;; the one before
+  (let ([y f64 1.0])
+    (for (i 1 8208)
+      (let ([x (f64 i)])
+        (for (k 0 6)
+          (set! y (/ (+ y y (/ x (* y y))) 3.0)))
+        (set! (^ (+ pow43 i)) (f32 (* x y))))))
+  ;; a long block's 36 samples have 18 to work out: x[17 - i] is -x[i]
+  ;; and x[53 - i] is x[i]; columns 0 to 8 are x[0..8], 9 to 17 are
+  ;; x[18..26], and two more of 0 make five fours
+  (for (k 0 18)
+    (for (c 0 18)
+      (set! (^ (+ imdct-long (+ (* k 20) c)))
+            (cos-of (* (/ pi 72) (f64 (* (+ (* 2 (if (< c 9) c (+ c 9)))
+                                            19)
+                                         (+ (* 2 k) 1))))))))
+  ;; a short window's 12, each by its window
+  (for (k 0 6)
+    (for (i 0 12)
+      (set! (^ (+ imdct-short (+ (* k 12) i)))
+            (* (cos-of (* (/ pi 24) (f64 (* (+ (* 2 i) 7) (+ (* 2 k) 1)))))
+               (sin-of (* (/ pi 12) (+ (f64 i) 0.5)))))))
+  (for (i 0 36)
+    (let ([long (sin-of (* (/ pi 36) (+ (f64 i) 0.5)))])
+      (set! (^ (+ windows i)) long)
+      (set! (^ (+ windows (+ 36 i)))
+            (cond [(< i 18) long]
+                  [(< i 24) 1.0]
+                  [(< i 30) (sin-of (* (/ pi 12) (- (f64 i) 17.5)))]
+                  [else 0.0]))
+      (set! (^ (+ windows (+ 108 i)))
+            (cond [(< i 6) 0.0]
+                  [(< i 12) (sin-of (* (/ pi 12) (- (f64 i) 5.5)))]
+                  [(< i 18) 1.0]
+                  [else long]))))
+  (for (k 0 32)
+    (for (j 0 32)
+      (set! (^ (+ synth-cos (+ (* k 32) j)))
+            (cos-of (* (/ pi 64) (f64 (* j (+ (* 2 k) 1))))))))
+  ;; the window is the standard's, in 65536ths: D[i] past the middle is
+  ;; D[512 - i], turned over where one is of an odd 64 and the other not
+  (for (i 0 512)
+    (let ([j (- 512 i)]
+          [d (cond [(<= i 256) (^ (+ window i))]
+                   [(bit-and (bit-xor (shr-u i 6) (shr-u j 6)) 1)
+                    (- (^ (+ window j)))]
+                   [else (^ (+ window j))])])
+      (set! (^ (+ synth-window i)) (/ (f32 d) 65536.0))))
+  (for (i 0 8)
+    (let ([c (f64 (^ (+ alias-c i)))]
+          [r (sqrt (+ 1.0 (* c c)))])
+      (set! (^ (+ alias i)) (f32 (/ 1.0 r)))
+      (set! (^ (+ alias (+ 8 i))) (f32 (/ c r)))))
+  ;; intensity at position k of 6 is tan(k π/12) of the right to the
+  ;; left: the left has sin / (sin + cos), the right cos / (sin + cos)
+  (for (k 0 6)
+    (let ([a (* (/ pi 12) (f64 k))]
+          [s (sin-f64 a)]
+          [c (cos-f64 a)])
+      (set! (^ (+ is-shares k)) (f32 (/ s (+ s c))))
+      (set! (^ (+ is-shares (+ 7 k))) (f32 (/ c (+ s c))))))
+  (set! (^ (+ is-shares 6)) 1.0)
+  (set! (^ (+ is-shares 13)) 0.0)
+  (set! made 1))
+
+;; 2 to the q/4.
+(func inline (pow2q [q i32]) -> f32
+  (* (f32.reinterpret_i32 (shl (+ (shr q 2) 127) 23))
+     (^ (+ quarters (bit-and q 3)))))
+
+;;; ---------------------------------------------------------------- sides
+
+;; Reads the frame's side information, from `side`, into the decoder.
+(func (side-read! [m (@ mp3)])
+  (let ([at (mp3.side m)]
+        [lsf (mp3.lsf m)]
+        [sides (mp3.sides m)]
+        [p 0])
+    (set! (mp3.main-begin m) (read! at p (if lsf 8 9)))
+    (set! p (+ p (if lsf sides (if (= sides 1) 5 3))))
+    (unless lsf
+      (for (ch 0 sides)
+        (set! (^ (+ (mp3.scfsi m) ch)) (read! at p 4))))
+    (for (gr 0 (if lsf 1 2))
+      (for (ch 0 sides)
+        (let ([g (+ (mp3.grans m) (+ (* 2 gr) ch))]
+              [tables (granule.tables g)])
+          (set! (granule.part23 g) (read! at p 12))
+          (set! (granule.big g) (min 288 (read! at p 9)))
+          (set! (granule.gain g) (read! at p 8))
+          (set! (granule.sfc g) (read! at p (if lsf 9 4)))
+          (if (read! at p 1)
+              (then
+               ;; of a block that is not long, or long to or from short,
+               ;; region 1 is past the first bands: three of short, or
+               ;; eight of long; there is no region 2
+               (let ([kind (read! at p 2)])
+                 (set! (granule.kind g) kind)
+                 (set! (granule.mixed g) (read! at p 1))
+                 (set! (^ tables) (read! at p 5))
+                 (set! (^ (+ tables 1)) (read! at p 5))
+                 (set! (^ (+ tables 2)) 0)
+                 (for (w 0 3)
+                   (set! (^ (+ (granule.subgain g) w)) (read! at p 3)))
+                 (set! (granule.region1 g)
+                       (if (= kind 2)
+                           (* 3 (^ (+ (mp3.short m) 3)))
+                           (^ (+ (mp3.long m) 8))))
+                 (set! (granule.region2 g) 576)))
+              (else
+               (set! (granule.kind g) 0)
+               (set! (granule.mixed g) 0)
+               (for (r 0 3)
+                 (set! (^ (+ tables r)) (read! at p 5)))
+               (let ([r0 (read! at p 4)]
+                     [r1 (read! at p 3)]
+                     [long (mp3.long m)])
+                 (set! (granule.region1 g) (^ (+ long (min 22 (+ r0 1)))))
+                 (set! (granule.region2 g)
+                       (^ (+ long (min 22 (+ r0 r1 2))))))))
+          (set! (granule.preflag g) (if lsf 0 (read! at p 1)))
+          (set! (granule.scale g) (read! at p 1))
+          (set! (granule.quads g) (read! at p 1)))))))
+
+;;; ---------------------------------------------------------------- scales
+
+;; Reads MPEG-1's scale factors of a granule of a side from bit p of
+;; `at`, into `s`; returns the bit after them. Granule 1 has those of
+;; granule 0 in the bands that scfsi says.
+(func (scales-read! [g (@ granule)] [gr i32] [scfsi i32] [s (@ u8)]
+                    [at (@ u8)] [p i32])
+  -> i32
+  (let ([s1 (^ (+ slen1 (granule.sfc g)))]
+        [s2 (^ (+ slen2 (granule.sfc g)))])
+    (if (= (granule.kind g) 2)
+        (let ([from 22])
+          (when (granule.mixed g)
+            (for (sfb 0 8)
+              (set! (^ (+ s sfb)) (read! at p s1)))
+            (set! from 31))
+          (for (k from 58)
+            (set! (^ (+ s k)) (read! at p (if (< k 40) s1 s2)))))
+        (for (part 0 4)
+          (unless (and gr (bit-and scfsi (shr-u 8 part)))
+            (for (sfb (^ (+ scfsi-bands part))
+                      (^ (+ scfsi-bands (+ part 1))))
+              (set! (^ (+ s sfb)) (read! at p (if (< part 2) s1 s2)))))))
+    p))
+
+;; Reads MPEG-2's, as `scales-read!` does. Of the right side where it
+;; may be of intensity they are coded otherwise; and the highest each
+;; may be says no intensity, which `illegal` keeps.
+(func (lsf-scales-read! [g (@ granule)] [right i32] [s (@ u8)]
+                        [illegal (@ u8)] [at (@ u8)] [p i32])
+  -> i32
+  (let ([sc (granule.sfc g)]
+        [how 0]
+        [lens 0])                       ; four lengths, a byte each
+    (if right
+        (let ([i (shr-u sc 1)])
+          (cond
+            [(< i 180)
+             (set! how 3)
+             (set! lens (bit-or (/ i 36) (shl (/ (rem i 36) 6) 8)
+                                (shl (rem i 6) 16)))]
+            [(< i 244)
+             (set! how 4)
+             (set! i (- i 180))
+             (set! lens (bit-or (shr-u i 4) (shl (bit-and (shr-u i 2) 3) 8)
+                                (shl (bit-and i 3) 16)))]
+            [else
+             (set! how 5)
+             (set! i (- i 244))
+             (set! lens (bit-or (/ i 3) (shl (rem i 3) 8)))]))
+        (cond
+          [(< sc 400)
+           (set! lens (bit-or (/ (shr-u sc 4) 5)
+                              (shl (rem (shr-u sc 4) 5) 8)
+                              (shl (bit-and (shr-u sc 2) 3) 16)
+                              (shl (bit-and sc 3) 24)))]
+          [(< sc 500)
+           (set! how 1)
+           (set! sc (- sc 400))
+           (set! lens (bit-or (/ (shr-u sc 2) 5)
+                              (shl (rem (shr-u sc 2) 5) 8)
+                              (shl (bit-and sc 3) 16)))]
+          [else
+           (set! how 2)
+           (set! sc (- sc 500))
+           (set! lens (bit-or (/ sc 3) (shl (rem sc 3) 8)))
+           (set! (granule.preflag g) 1)]))
+    ;; in order: the long bands; or each short band's three windows;
+    ;; or of mixed, six long and short from band 3
+    (memory.fill s 0 64)
+    (memory.fill illegal 255 64)
+    (let ([kind (if (= (granule.kind g) 2) (if (granule.mixed g) 2 1) 0)]
+          [counts (+ lsf-counts (+ (* 12 how) (* 4 kind)))]
+          [k 0])
+      (for (part 0 4)
+        (let ([len (bit-and (shr-u lens (* 8 part)) 255)])
+          (for (j 0 (^ (+ counts part)))
+            (let ([slot (case kind
+                          [(0) k]
+                          [(1) (+ 22 k)]
+                          [else (if (< k 6) k (+ 25 k))])])
+              (set! (^ (+ s slot)) (read! at p len))
+              (set! (^ (+ illegal slot)) (- (shl 1 len) 1))
+              (inc! k))))))
+    p))
+
+;;; ---------------------------------------------------------------- codes
+
+;; The leaf of a table's codes whose first clump is `head`, at bit p:
+;; the leaf, and the bit after its code. An entry is a leaf, #x8000 and
+;; how many bits of its clump the code ends in, and the values; or how
+;; wide the clump after it is, and where.
+(func inline (leaf-at [at (@ u8)] [p i32] [head i32]) -> (i32 i32)
+  (let ([e head]
+        [w 0])
+    (while (< e #x8000)
+      (set! p (+ p w))
+      (set! w (shr-u e 12))
+      (set! e (^ (+ huff (+ (bit-and e #xfff) (bits-at at p w))))))
+    (values e (+ p (bit-and (shr-u e 8) 15)))))
+
+;; One of a pair, past its leaf: 15 and more where the table has more
+;; bits, and its sign.
+(macro (big-value! x at p lin)
+  (begin
+    (when (and lin (= x 15))
+      (set! x (+ x (take! at p lin))))
+    (when (and x (take! at p 1))
+      (set! x (- x)))))
+
+;; Decodes a granule's values of a side, from bit p up to bit `end`, into
+;; `to`; returns how many lines may not be 0. A code past `end` is not
+;; had, nor is anything after it.
+(func (values-read! [g (@ granule)] [to (@ i32)] [at (@ u8)] [p i32]
+                    [end i32])
+  -> i32
+  (let ([big (shl (granule.big g) 1)]
+        [i 0])
+    (block bad
+      (for (r 0 3)
+        (let ([t (^ (+ (granule.tables g) r))]
+              [head (^ (+ huff-tables t))]
+              [lin (^ (+ linbits t))]
+              [stop (min big (case r
+                               [(0) (granule.region1 g)]
+                               [(1) (granule.region2 g)]
+                               [else 576]))])
+          (while (< i stop)
+            (let ([x 0]
+                  [y 0])
+              (when head
+                (let ([(e q) (leaf-at at p head)])
+                  (set! p q)
+                  (set! x (bit-and e 15))
+                  (set! y (bit-and (shr-u e 4) 15))
+                  (big-value! x at p lin)
+                  (big-value! y at p lin)
+                  (when (> p end) (br bad))))
+              (set! (^ (+ to i)) x)
+              (set! (^ (+ to (+ i 1))) y)
+              (set! i (+ i 2))))))
+      ;; then fours of 0, 1 and -1 until the bits end
+      (let ([head (^ huff-quad)]
+            [b (granule.quads g)])
+        (while (and (<= i 572) (< p end))
+          (let ([v (if b
+                       (- 15 (take! at p 4))
+                       (let ([(e q) (leaf-at at p head)])
+                         (set! p q)
+                         (bit-and e 15)))])
+            (for (k 0 4)
+              (let ([x (bit-and (shr-u v (- 3 k)) 1)])
+                (when (and x (take! at p 1))
+                  (set! x -1))
+                (set! (^ (+ to (+ i k))) x)))
+            (when (> p end) (br bad))
+            (set! i (+ i 4))))))
+    (memory.fill (+ to i) 0 (* 4 (- 576 i)))
+    i))
+
+;;; ---------------------------------------------------------------- lines
+
+;; A value to the 4/3, by f.
+(func inline (requantized [v i32] [f f32]) -> f32
+  (* f (copysign (^ (+ pow43 (abs v))) (f32 v))))
+
+;; Makes the values of a side's granule its lines: each to the 4/3, by
+;; 2 to a quarter of the gain of its band. Values from n on are 0.
+(func (lines-make! [m (@ mp3)] [g (@ granule)] [s (@ u8)] [from (@ i32)]
+                   [to (@ f32)] [n i32])
+  (let ([long (mp3.long m)]
+        [short (mp3.short m)]
+        [gain (- (granule.gain g) 210)]
+        [shift (+ 1 (granule.scale g))]
+        [pre (granule.preflag g)]
+        [short? (= (granule.kind g) 2)]
+        [long-end (min n (cond [(not short?) 576]
+                               [(granule.mixed g)
+                                (^ (+ long (if (mp3.lsf m) 6 8)))]
+                               [else 0]))])
+    (for (sfb 0 22)
+      (let ([a (^ (+ long sfb))])
+        (when (< a long-end)
+          (let ([f (pow2q (- gain (shl (+ (^ (+ s sfb))
+                                          (* pre (^ (+ pretab sfb))))
+                                       shift)))])
+            (for (j a (min long-end (^ (+ long (+ sfb 1)))))
+              (set! (^ (+ to j)) (requantized (^ (+ from j)) f)))))))
+    (when short?
+      (for (sfb (if (granule.mixed g) 3 0) 13)
+        (let ([a (^ (+ short sfb))]
+              [width (- (^ (+ short (+ sfb 1))) a)])
+          (for (w 0 3)
+            (let ([first (+ (* 3 a) (* w width))])
+              (when (< first n)
+                (let ([f (pow2q (- gain
+                                   (shl (^ (+ (granule.subgain g) w)) 3)
+                                   (shl (^ (+ s (+ 22 (* 3 sfb) w)))
+                                        shift)))])
+                  (for (j first (min n (+ first width)))
+                    (set! (^ (+ to j))
+                          (requantized (^ (+ from j)) f))))))))))
+    (memory.fill (+ to n) 0 (* 4 (- 576 n)))))
+
+;;; ---------------------------------------------------------------- stereo
+
+(const half-root 0.7071067811865476)
+
+;; Of lines a to b, middle and side made left and right.
+(func (ms-lines! [l (@ f32)] [a i32] [b i32])
+  (let ([r (+ l 576)])
+    (for (i a b)
+      (let ([m (^ (+ l i))]
+            [s (^ (+ r i))])
+        (set! (^ (+ l i)) (* (+ m s) half-root))
+        (set! (^ (+ r i)) (* (- m s) half-root))))))
+
+;; What of the left side's lines each side has at intensity position
+;; `pos`, of a granule whose right side `g` is.
+(func (shares [m (@ mp3)] [g (@ granule)] [pos i32]) -> (f32 f32)
+  (if (mp3.lsf m)
+      (let ([f (pow2q (- (* (shr-u (+ pos 1) 1)
+                            (+ 1 (bit-and (granule.sfc g) 1)))))])
+        (if (bit-and pos 1) (values f 1.0) (values 1.0 f)))
+      (values (^ (+ is-shares pos)) (^ (+ is-shares (+ 7 pos))))))
+
+;; Lines a to b of the left side, shared between both by intensity
+;; position `pos`; or, where that is one that says none, left as they
+;; are, or made from middle and side.
+(func (intensity-lines! [m (@ mp3)] [g (@ granule)] [a i32] [b i32]
+                        [pos i32] [illegal i32] [ms i32])
+  (let ([l (mp3.lines m)])
+    (if (if (mp3.lsf m) (= pos illegal) (>= pos 7))
+        (when ms (ms-lines! l a b))
+        (let ([(kl kr) (shares m g pos)]
+              [r (+ l 576)])
+          (for (i a b)
+            (let ([x (^ (+ l i))])
+              (set! (^ (+ l i)) (* x kl))
+              (set! (^ (+ r i)) (* x kr))))))))
+
+;; Where the last line of n at x that is not 0 is, and 1; 0 if none.
+(func (lines-end [x (@ f32)] [n i32]) -> i32
+  (while (and (> n 0) (= (^ (+ x (- n 1))) 0.0))
+    (dec! n))
+  n)
+
+;; Makes a granule's lines of two sides left and right, from middle and
+;; side, or by intensity in the bands where the right side's are 0
+;; from there up: `g` is the right side's, and lines from n on are 0.
+(func (stereo! [m (@ mp3)] [g (@ granule)] [ms i32] [is i32] [n i32])
+  (let ([l (mp3.lines m)]
+        [r (+ l 576)]
+        [long (mp3.long m)]
+        [short (mp3.short m)]
+        [pos (+ (mp3.scf m) 64)]
+        [bad (+ (mp3.illegal m) 64)])
+    (cond
+      [(not is) (ms-lines! l 0 n)]
+      [(!= (granule.kind g) 2)
+       (let ([last (lines-end r 576)]
+             [from 0])
+         (while (and (< from 22) (< (^ (+ long from)) last))
+           (inc! from))
+         (when ms (ms-lines! l 0 (^ (+ long from))))
+         ;; the last band has the position of the one before
+         (for (b from 22)
+           (let ([k (min b 20)])
+             (intensity-lines! m g (^ (+ long b)) (^ (+ long (+ b 1)))
+                               (^ (+ pos k)) (^ (+ bad k)) ms))))]
+      [else
+       (let ([first (if (granule.mixed g) 3 0)])
+         (for (w 0 3)
+           ;; each window by itself: up to its last band whose lines of
+           ;; the right side are not all 0
+           (let ([from first])
+             (for (b first 13)
+               (let ([width (- (^ (+ short (+ b 1))) (^ (+ short b)))])
+                 (when (lines-end (+ r (+ (* 3 (^ (+ short b)))
+                                          (* w width)))
+                                  width)
+                   (set! from (+ b 1)))))
+             (for (b first 13)
+               (let ([width (- (^ (+ short (+ b 1))) (^ (+ short b)))]
+                     [a (+ (* 3 (^ (+ short b))) (* w width))]
+                     [k (+ 22 (* 3 (min b 11)) w)])
+                 (if (< b from)
+                     (when ms (ms-lines! l a (+ a width)))
+                     (intensity-lines! m g a (+ a width) (^ (+ pos k))
+                                       (^ (+ bad k)) ms))))))
+         (when (and ms (granule.mixed g))
+           (ms-lines! l 0 (^ (+ long (if (mp3.lsf m) 6 8))))))])))
+
+;;; ---------------------------------------------------------------- subbands
+
+;; Where the short band that line n - 1 is in ends: no line from there
+;; on is moved below it as the windows are put in order.
+(func (short-end [short (@ u8)] [n i32]) -> i32
+  (let ([b 0])
+    (while (< (* 3 (^ (+ short b))) n)
+      (inc! b))
+    (* 3 (^ (+ short b)))))
+
+;; A short block's lines are each window's of a band in turn: makes
+;; them the three windows' by turns, as the IMDCT takes them.
+(func (reorder! [m (@ mp3)] [g (@ granule)] [x (@ f32)])
+  (let ([short (mp3.short m)]
+        [t ((@ f32) (mp3.vals m))])
+    (memory.copy t x (* 4 576))
+    (for (sfb (if (granule.mixed g) 3 0) 13)
+      (let ([a (* 3 (^ (+ short sfb)))]
+            [width (- (^ (+ short (+ sfb 1))) (^ (+ short sfb)))])
+        (for (w 0 3)
+          (for (j 0 width)
+            (set! (^ (+ x (+ a (* 3 j) w)))
+                  (^ (+ t (+ a (* w width) j))))))))))
+
+;; The butterflies between each subband and the next, of long blocks;
+;; of mixed, only between the two long ones. Lines from n on are 0.
+(func (antialias! [g (@ granule)] [x (@ f32)] [n i32])
+  (let ([short? (= (granule.kind g) 2)])
+    (unless (and short? (not (granule.mixed g)))
+      (for (sb 1 (if short? 2 (min 32 (+ 1 (/ (+ n 7) 18)))))
+        (for (i 0 8)
+          (let ([lo (+ x (- (* 18 sb) 1 i))]
+                [hi (+ x (+ (* 18 sb) i))]
+                [a (^ lo)]
+                [b (^ hi)]
+                [cs (^ (+ alias i))]
+                [ca (^ (+ alias (+ 8 i)))])
+            (set! (^ lo) (- (* a cs) (* b ca)))
+            (set! (^ hi) (+ (* b cs) (* a ca)))))))))
+
+;; A subband's 18 lines of a long block made 36 samples, windowed by its
+;; kind: the first 18 added to what `over` has, to `to` by 32s, and the
+;; others left in `over`.
+(func (imdct-long! [m (@ mp3)] [x (@ f32)] [over (@ f32)] [to (@ f32)]
+                   [kind i32])
+  (let ([y (mp3.temp m)]
+        [row ((@ f32x4) imdct-long)]
+        [a0 (f32x4 0.0)] [a1 (f32x4 0.0)] [a2 (f32x4 0.0)]
+        [a3 (f32x4 0.0)] [a4 (f32x4 0.0)])
+    (for (k 0 18)
+      (let ([v (f32x4 (^ (+ x k)))])
+        (set! a0 (+ a0 (* v (f32x4.load row))))
+        (set! a1 (+ a1 (* v (f32x4.load (+ row 1)))))
+        (set! a2 (+ a2 (* v (f32x4.load (+ row 2)))))
+        (set! a3 (+ a3 (* v (f32x4.load (+ row 3)))))
+        (set! a4 (+ a4 (* v (f32x4.load (+ row 4)))))
+        (set! row (+ row 5))))
+    (let ([yv ((@ f32x4) y)])
+      (set! (f32x4.load yv) a0)
+      (set! (f32x4.load (+ yv 1)) a1)
+      (set! (f32x4.load (+ yv 2)) a2)
+      (set! (f32x4.load (+ yv 3)) a3)
+      (set! (f32x4.load (+ yv 4)) a4))
+    (let ([w (+ windows (* 36 kind))])
+      (for (i 0 9)
+        (let ([a (^ (+ y i))]
+              [b (^ (+ y (+ 9 i)))]
+              [j (- 17 i)])
+          (set! (^ (+ to (* 32 i))) (+ (* a (^ (+ w i))) (^ (+ over i))))
+          (set! (^ (+ to (* 32 j))) (- (^ (+ over j)) (* a (^ (+ w j)))))
+          (set! (^ (+ over i)) (* b (^ (+ w (+ 18 i)))))
+          (set! (^ (+ over j)) (* b (^ (+ w (+ 18 j))))))))))
+
+;; As `imdct-long!` does, of a short block's subband: three windows of
+;; 12 samples, from 6 on, each 6 after the one before.
+(func (imdct-short! [m (@ mp3)] [x (@ f32)] [over (@ f32)] [to (@ f32)])
+  (let ([z (mp3.temp m)])
+    (memory.fill z 0 144)
+    (for (w 0 3)
+      (for (k 0 6)
+        (let ([v (^ (+ x (+ (* 3 k) w)))]
+              [row (+ imdct-short (* 12 k))]
+              [zw (+ z (+ 6 (* 6 w)))])
+          (for (i 0 12)
+            (set! (^ (+ zw i)) (+ (^ (+ zw i)) (* v (^ (+ row i)))))))))
+    (for (i 0 18)
+      (set! (^ (+ to (* 32 i))) (+ (^ (+ z i)) (^ (+ over i))))
+      (set! (^ (+ over i)) (^ (+ z (+ 18 i)))))))
+
+;; A side's lines made 18 times of 32 subbands, in `slots`; subbands
+;; from `used` on are of lines of 0, and have what `over` had.
+(func (imdct! [m (@ mp3)] [g (@ granule)] [x (@ f32)] [over (@ f32)]
+              [used i32])
+  (let ([kind (granule.kind g)]
+        [mixed (granule.mixed g)])
+    (for (sb 0 32)
+      (let ([o (+ over (* 18 sb))]
+            [to (+ (mp3.slots m) sb)]
+            [k (if (and mixed (< sb 2)) 0 kind)])
+        (cond
+          [(>= sb used)
+           (for (i 0 18)
+             (set! (^ (+ to (* 32 i))) (^ (+ o i)))
+             (set! (^ (+ o i)) 0.0))]
+          [(= k 2) (imdct-short! m (+ x (* 18 sb)) o to)]
+          [else (imdct-long! m (+ x (* 18 sb)) o to k)])
+        ;; every other sample of every other subband is turned over
+        (when (bit-and sb 1)
+          (for (i 0 9)
+            (let ([p (+ to (+ 32 (* 64 i)))])
+              (set! (^ p) (- (^ p))))))))))
+
+;;; ---------------------------------------------------------------- synthesis
+
+;; One of the eight fours of a time's cosines, by the subband's value.
+(macro (cos-add! a v c k)
+  (set! a (+ a (* v (f32x4.load (+ c k))))))
+
+;; Makes a side's 18 times of 32 subbands its 576 samples, at `to`, by
+;; the synthesis filter. Subbands from `used` on are 0.
+(func (synthesize! [m (@ mp3)] [side i32] [to (@ f32)] [used i32])
+  (let ([ring (+ (mp3.ring m) (* 1024 side))]
+        [x (mp3.temp m)]
+        [at (^ (+ (mp3.ring-at m) side))])
+    (set! (^ (+ x 32)) 0.0)
+    (for (t 0 18)
+      (set! at (bit-and (- at 64) 1023))
+      ;; X[j], of the 32 values s[k]: s[k] cos(j (2k + 1) π/64), added
+      (let ([s (+ (mp3.slots m) (* 32 t))]
+            [c ((@ f32x4) synth-cos)]
+            [x0 (f32x4 0.0)] [x1 (f32x4 0.0)] [x2 (f32x4 0.0)]
+            [x3 (f32x4 0.0)] [x4 (f32x4 0.0)] [x5 (f32x4 0.0)]
+            [x6 (f32x4 0.0)] [x7 (f32x4 0.0)])
+        (for (k 0 used)
+          (let ([v (f32x4 (^ (+ s k)))])
+            (cos-add! x0 v c 0) (cos-add! x1 v c 1)
+            (cos-add! x2 v c 2) (cos-add! x3 v c 3)
+            (cos-add! x4 v c 4) (cos-add! x5 v c 5)
+            (cos-add! x6 v c 6) (cos-add! x7 v c 7)
+            (set! c (+ c 8))))
+        ;; the ring's newest 64: X[16..31], 0, -X[31..1], -X[0..15]
+        (let ([v ((@ f32x4) (+ ring at))]
+              [xv ((@ f32x4) x)])
+          (set! (f32x4.load v) x4)
+          (set! (f32x4.load (+ v 1)) x5)
+          (set! (f32x4.load (+ v 2)) x6)
+          (set! (f32x4.load (+ v 3)) x7)
+          (set! (f32x4.load (+ v 12)) (- x0))
+          (set! (f32x4.load (+ v 13)) (- x1))
+          (set! (f32x4.load (+ v 14)) (- x2))
+          (set! (f32x4.load (+ v 15)) (- x3))
+          (set! (f32x4.load xv) x0)
+          (set! (f32x4.load (+ xv 1)) x1)
+          (set! (f32x4.load (+ xv 2)) x2)
+          (set! (f32x4.load (+ xv 3)) x3)
+          (set! (f32x4.load (+ xv 4)) x4)
+          (set! (f32x4.load (+ xv 5)) x5)
+          (set! (f32x4.load (+ xv 6)) x6)
+          (set! (f32x4.load (+ xv 7)) x7)
+          (for (r 0 8)
+            (set! (f32x4.load (+ v (+ 4 r)))
+                  (- (lanes (f32x4.load ((@ f32x4) (+ x (- 29 (* 4 r)))))
+                            3 2 1 0)))))
+        ;; each sample: of the ring's 16 times, 32 of each, by the window
+        (let ([out ((@ f32x4) (+ to (* 32 t)))]
+              [d ((@ f32x4) synth-window)])
+          (for (j 0 8)
+            (let ([sum (f32x4 0.0)])
+              (unroll (i 0 8)
+                (set! sum
+                      (+ sum
+                         (* (f32x4.load
+                             (+ ((@ f32x4)
+                                 (+ ring (bit-and (+ at (* 128 i)) 1023)))
+                                j))
+                            (f32x4.load (+ d (+ (* 16 i) j))))
+                         (* (f32x4.load
+                             (+ ((@ f32x4)
+                                 (+ ring (+ 32 (bit-and (+ at (* 128 i) 64)
+                                                        1023))))
+                                j))
+                            (f32x4.load (+ d (+ (* 16 i) 8 j)))))))
+              (set! (f32x4.load (+ out j)) sum))))))
+    (set! (^ (+ (mp3.ring-at m) side)) at)))
+
+;;; ---------------------------------------------------------------- granules
+
+;; Puts a granule's samples into the clip, as whole numbers: those of
+;; the sound, not of what the encoder added.
+(func (granule-out! [m (@ mp3)])
+  (let ([sides (mp3.sides m)]
+        [done (mp3.done m)]
+        [from (max 0 (- (mp3.skip m) done))]
+        [till (min 576 (- (mp3.keep m) done))]
+        [pcm (mp3.pcm m)]
+        [to (+ ((@ i16) (clip.at (mp3.out m)))
+               (* sides (- (+ done from) (mp3.skip m))))])
+    (for (i from till)
+      (for (ch 0 sides)
+        (let ([v (i32 (nearest (* (^ (+ pcm (+ (* 576 ch) i))) 32768.0)))])
+          (set! (^ to) (max -32768 (min 32767 v)))
+          (set! to (+ to 1)))))
+    (set! (mp3.done m) (+ done 576))))
+
+;; Decodes a granule of each side, whose main data begins at bit p of
+;; the reservoir, `bits` of it there; returns where the next begins.
+(func (granule-decode! [m (@ mp3)] [gr i32] [p i32] [bits i32] [ms i32]
+                       [is i32] [ext i32])
+  -> i32
+  (let ([sides (mp3.sides m)]
+        [res (mp3.res m)]
+        [n 0])
+    (for (ch 0 sides)
+      (let ([g (+ (mp3.grans m) (+ (* 2 gr) ch))]
+            [x (+ (mp3.lines m) (* 576 ch))]
+            [next (+ p (granule.part23 g))]
+            [s (+ (mp3.scf m) (* 64 ch))])
+        (if (and (>= p 0) (< p bits))
+            (then
+             (let ([q (if (mp3.lsf m)
+                          (lsf-scales-read! g (and (= ch 1) (bit-and ext 1))
+                                            s (+ (mp3.illegal m) (* 64 ch))
+                                            res p)
+                          (scales-read! g gr (^ (+ (mp3.scfsi m) ch)) s
+                                        res p))]
+                   [k (values-read! g (mp3.vals m) res q (min next bits))])
+               (lines-make! m g s (mp3.vals m) x k)
+               (set! n (max n k))))
+            (else
+             ;; silence, as long blocks
+             (memory.fill x 0 (* 4 576))
+             (set! (granule.kind g) 0)
+             (set! (granule.mixed g) 0)))
+        (set! p next)))
+    (when (and (= sides 2) (or ms is))
+      (stereo! m (+ (mp3.grans m) (+ (* 2 gr) 1)) ms is n))
+    (for (ch 0 sides)
+      (let ([g (+ (mp3.grans m) (+ (* 2 gr) ch))]
+            [x (+ (mp3.lines m) (* 576 ch))]
+            [k n])
+        (when (= (granule.kind g) 2)
+          (set! k (short-end (mp3.short m) k))
+          (reorder! m g x))
+        (antialias! g x k)
+        (let ([used (min 32 (+ 1 (/ (+ k 7) 18)))]
+              [last (+ (mp3.used m) ch)])
+          (imdct! m g x (+ (mp3.over m) (* 576 ch)) used)
+          (synthesize! m ch (+ (mp3.pcm m) (* 576 ch)) (max used (^ last)))
+          (set! (^ last) used))))
+    (granule-out! m)
+    p))
+
+;; Decodes the frame at p, of b bytes, into the clip.
+(func (frame-decode! [m (@ mp3)] [p i32] [b i32])
+  (let ([file (mp3.file m)]
+        [w (word-at file p)]
+        [s (side-at p w)]
+        [d (+ s (side-bytes w))]
+        [res (mp3.res m)]
+        [have (mp3.have m)])
+    (memory.fill (mp3.side m) 0 40)
+    (memory.copy (mp3.side m) (+ file s) (min 32 (- (+ p b) s)))
+    (side-read! m)
+    ;; of the main data before, what a frame may begin in is kept
+    (when (> have 511)
+      (memory.copy res (+ res (- have 511)) 511)
+      (set! have 511))
+    (let ([start (- have (mp3.main-begin m))]
+          [main (max 0 (- (+ p b) d))])
+      (memory.copy (+ res have) (+ file d) main)
+      (set! have (+ have main))
+      (memory.fill (+ res have) 0 32)
+      (set! (mp3.have m) have)
+      (let ([joint (= (bit-and (shr-u w 6) 3) 1)]
+            [ext (bit-and (shr-u w 4) 3)]
+            [q (* 8 start)])
+        (for (gr 0 (if (mp3.lsf m) 1 2))
+          (set! q (granule-decode! m gr q (* 8 have)
+                                   (and joint (bit-and ext 2))
+                                   (and joint (bit-and ext 1)) ext)))))))
+
+;;; ---------------------------------------------------------------- reading
+
+;; Returns a clip of the MP3 that the `n` bytes at `at` are, its frames
+;; in memory that `who` gives; or none.
+(func (mp3-read [who (@? arena)] [at (@ u8)] [n i32]) -> (@? clip)
+  (unless made (tables-make!))
+  (let ([p (frame-find at (after-tags at n) n 0)])
+    (when (>= p n) (return none))
+    (let ([w (word-at at p)]
+          [(info skip keep) (info-of at p (head-bytes w) w)]
+          [first (if info (frame-here at (+ p (head-bytes w)) n w) p)]
+          [total 0])
+      (let ([q first])
+        (while (< q n)
+          (set! total (+ total (if (head-lsf w) 576 1152)))
+          (set! q (frame-here at (+ q (frame-at at q n w)) n w))))
+      (let ([keep (if (< keep 0) total (min keep total))]
+            [c (clip-new who (max 0 (- keep skip)) (head-rate w)
+                         (head-sides w) clip-whole)]
+            [m ((@ mp3) (mem-alloc who (size-of mp3)))]
+            [rate (+ (* 3 (+ (head-lsf w) (= (bit-and (shr-u w 19) 3) 0)))
+                     (bit-and (shr-u w 10) 3))])
+        (memory.fill m 0 (size-of mp3))
+        (set! (mp3.sides m) (head-sides w))
+        (set! (mp3.lsf m) (head-lsf w))
+        (set! (mp3.long m) (+ long-bands (* 23 (^ (+ band-rows rate)))))
+        (set! (mp3.short m)
+              (+ short-bands (* 14 (^ (+ band-rows (+ 9 rate))))))
+        (set! (mp3.file m) at)
+        (set! (mp3.skip m) skip)
+        (set! (mp3.keep m) keep)
+        (set! (mp3.out m) c)
+        (let ([q first])
+          (while (< q n)
+            (let ([b (frame-at at q n w)])
+              (frame-decode! m q b)
+              (set! q (frame-here at (+ q b) n w)))))
+        (mem-free who (i32 m) (size-of mp3))
+        c))))
+
+;; Returns a clip of the MP3 file at a path, or none: the file is read
+;; into memory that `who` gives for a while.
+(func (mp3-load [who (@? arena)] [path (@ str)]) -> (@? clip)
+  (let ([n (file-size path)])
+    (when (< n 0) (return none))
+    (let ([at ((@ u8) (mem-alloc who n))]
+          [c (if (= (file-read path at n) n) (mp3-read who at n) none)])
+      (mem-free who (i32 at) n)
+      c)))
+
+;;; ---------------------------------------------------------------- data
+
+;; The standard window of the synthesis, D[0] to D[256], in 65536ths.
+(data window i32
+  0 -1 -1 -1 -1 -1 -1 -2 -2 -2 -2 -3 -3 -4 -4 -5 -5 -6 -7 -7 -8 -9 -10 -11
+  -13 -14 -16 -17 -19 -21 -24 -26 -29 -31 -35 -38 -41 -45 -49 -53 -58 -63 -68
+  -73 -79 -85 -91 -97 -104 -111 -117 -125 -132 -139 -147 -154 -161 -169 -176
+  -183 -190 -196 -202 -208 213 218 222 225 227 228 228 227 224 221 215 208
+  200 189 177 163 146 127 106 83 57 29 -2 -36 -72 -111 -153 -197 -244 -294
+  -347 -401 -459 -519 -581 -645 -711 -779 -848 -919 -991 -1064 -1137 -1210
+  -1283 -1356 -1428 -1498 -1567 -1634 -1698 -1759 -1817 -1870 -1919 -1962
+  -2001 -2032 -2057 -2075 -2085 -2087 -2080 -2063 2037 2000 1952 1893 1822
+  1739 1644 1535 1414 1280 1131 970 794 605 402 185 -45 -288 -545 -814 -1095
+  -1388 -1692 -2006 -2330 -2663 -3004 -3351 -3705 -4063 -4425 -4788 -5153
+  -5517 -5879 -6237 -6589 -6935 -7271 -7597 -7910 -8209 -8491 -8755 -8998
+  -9219 -9416 -9585 -9727 -9838 -9916 -9959 -9966 -9935 -9863 -9750 -9592
+  -9389 -9139 -8840 -8492 -8092 -7640 -7134 6574 5959 5288 4561 3776 2935
+  2037 1082 70 -998 -2122 -3300 -4533 -5818 -7154 -8540 -9975 -11455 -12980
+  -14548 -16155 -17799 -19478 -21189 -22929 -24694 -26482 -28289 -30112
+  -31947 -33791 -35640 -37489 -39336 -41176 -43006 -44821 -46617 -48390
+  -50137 -51853 -53534 -55178 -56778 -58333 -59838 -61289 -62684 -64019
+  -65290 -66494 -67629 -68692 -69679 -70590 -71420 -72169 -72835 -73415
+  -73908 -74313 -74630 -74856 -74992 75038)
+
+;; The Huffman codes of each table, in clumps of bits (see leaf-at): where
+;; the first of each table is, 0 where it has none; of quadruples; all.
+(data huff-tables u16
+  #x0 #x3000 #x4008 #x401e #x0 #x4034 #x4058 #x4074 #x40b4 #x40f6 #x412c
+  #x4192 #x41fa #x425a #x0 #x43e8 #x4564 #x4564 #x4564 #x4564 #x4564 #x4564
+  #x4564 #x4564 #x46f6 #x46f6 #x46f6 #x46f6 #x46f6 #x46f6 #x46f6 #x46f6)
+(data huff-quad u16
+  #x6878)
+(data huff u16
+  #x8311 #x8310 #x8201 #x8201 #x8100 #x8100 #x8100 #x8100 #x2018 #x101c
+  #x8311 #x8311 #x8310 #x8310 #x8301 #x8301 #x8100 #x8100 #x8100 #x8100
+  #x8100 #x8100 #x8100 #x8100 #x8222 #x8220 #x8121 #x8121 #x8112 #x8102
+  #x202e #x1032 #x8301 #x8301 #x8211 #x8211 #x8211 #x8211 #x8210 #x8210
+  #x8210 #x8210 #x8200 #x8200 #x8200 #x8200 #x8222 #x8220 #x8121 #x8121
+  #x8112 #x8102 #x4048 #x2044 #x8311 #x8311 #x8310 #x8310 #x8301 #x8301
+  #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8221 #x8212
+  #x8220 #x8202 #x8433 #x8432 #x8323 #x8323 #x8213 #x8213 #x8213 #x8213
+  #x8331 #x8331 #x8330 #x8330 #x8303 #x8303 #x8322 #x8322 #x306a #x1072
+  #x1068 #x8421 #x8412 #x8402 #x8310 #x8310 #x8211 #x8211 #x8211 #x8211
+  #x8301 #x8301 #x8300 #x8300 #x8122 #x8120 #x8333 #x8330 #x8232 #x8232
+  #x8223 #x8223 #x8203 #x8203 #x8131 #x8113 #x4098 #x4088 #x2084 #x8411
+  #x8310 #x8310 #x8301 #x8301 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100
+  #x8100 #x8100 #x8112 #x8112 #x8220 #x8202 #x8440 #x8432 #x8423 #x8430
+  #x8331 #x8331 #x8313 #x8313 #x8303 #x8303 #x8322 #x8322 #x8221 #x8221
+  #x8221 #x8221 #x20b0 #x10ae #x10aa #x8451 #x8415 #x10a8 #x8405 #x10ac
+  #x8442 #x8424 #x8341 #x8341 #x8314 #x8314 #x8304 #x8304 #x8150 #x8143
+  #x8152 #x8125 #x8134 #x8133 #x8153 #x8144 #x8255 #x8254 #x8245 #x8235
+  #x40d4 #x40c4 #x8421 #x8412 #x8211 #x8211 #x8211 #x8211 #x8310 #x8310
+  #x8301 #x8301 #x8200 #x8200 #x8200 #x8200 #x8431 #x8413 #x8430 #x8403
+  #x8222 #x8222 #x8222 #x8222 #x8220 #x8220 #x8220 #x8220 #x8202 #x8202
+  #x8202 #x8202 #x30ee #x20e6 #x10e4 #x8451 #x8415 #x10ec #x10ea #x8442
+  #x8424 #x8441 #x8314 #x8314 #x8440 #x8404 #x8432 #x8423 #x8125 #x8150
+  #x8253 #x8244 #x8152 #x8152 #x8105 #x8133 #x8143 #x8134 #x8355 #x8345
+  #x8254 #x8254 #x8135 #x8135 #x8135 #x8135 #x410c #x3124 #x2120 #x2108
+  #x1106 #x8421 #x8412 #x8402 #x8311 #x8311 #x8310 #x8310 #x8301 #x8301
+  #x8300 #x8300 #x8122 #x8120 #x8113 #x8113 #x8230 #x8203 #x111e #x8453
+  #x8435 #x111c #x8444 #x8452 #x8425 #x8451 #x8315 #x8315 #x8343 #x8343
+  #x8334 #x8334 #x8405 #x8440 #x8145 #x8150 #x8155 #x8154 #x8232 #x8223
+  #x8131 #x8131 #x8342 #x8324 #x8333 #x8304 #x8241 #x8241 #x8214 #x8214
+  #x4154 #x4140 #x213c #x8411 #x8310 #x8310 #x8301 #x8301 #x8100 #x8100
+  #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8221 #x8212 #x8220 #x8202
+  #x1152 #x1150 #x8441 #x8414 #x8404 #x8432 #x8423 #x8430 #x8331 #x8331
+  #x8313 #x8313 #x8303 #x8303 #x8322 #x8322 #x8133 #x8140 #x8142 #x8124
+  #x318a #x217e #x3182 #x1174 #x216a #x217a #x2166 #x8471 #x8417 #x1172
+  #x216e #x2176 #x8461 #x8416 #x8406 #x1164 #x8150 #x8105 #x8160 #x8160
+  #x8235 #x8244 #x8246 #x8270 #x8107 #x8107 #x8252 #x8225 #x8151 #x8151
+  #x8163 #x8162 #x8172 #x8127 #x8115 #x8115 #x8243 #x8234 #x8126 #x8126
+  #x8254 #x8253 #x8247 #x8265 #x8256 #x8273 #x8237 #x8237 #x8264 #x8264
+  #x8355 #x8345 #x8236 #x8236 #x8377 #x8376 #x8367 #x8375 #x8357 #x8366
+  #x8274 #x8274 #x41d0 #x41bc #x41ac #x31a4 #x8421 #x11a2 #x8311 #x8311
+  #x8310 #x8310 #x8301 #x8301 #x8200 #x8200 #x8200 #x8200 #x8120 #x8102
+  #x8330 #x8303 #x8222 #x8222 #x8112 #x8112 #x8112 #x8112 #x8441 #x8414
+  #x8440 #x8404 #x8332 #x8332 #x8323 #x8323 #x8231 #x8231 #x8231 #x8231
+  #x8213 #x8213 #x8213 #x8213 #x11cc #x8451 #x8326 #x8326 #x8462 #x8460
+  #x8361 #x8361 #x8316 #x8316 #x8415 #x8443 #x8405 #x11ce #x8442 #x8424
+  #x8125 #x8150 #x8134 #x8133 #x21f6 #x31ee #x21e8 #x11ec #x21e4 #x8472
+  #x8427 #x11e0 #x8317 #x8317 #x8471 #x8407 #x8463 #x8436 #x8406 #x11e2
+  #x8146 #x8170 #x8144 #x8152 #x8254 #x8245 #x8253 #x8235 #x8265 #x8256
+  #x8173 #x8173 #x8137 #x8164 #x8266 #x8266 #x8274 #x8274 #x8247 #x8247
+  #x8375 #x8355 #x8277 #x8276 #x8267 #x8257 #x4236 #x4224 #x4214 #x2256
+  #x320c #x1254 #x8421 #x8412 #x120a #x8400 #x8311 #x8311 #x8310 #x8310
+  #x8301 #x8301 #x8120 #x8102 #x8304 #x8330 #x8203 #x8203 #x8131 #x8131
+  #x8131 #x8131 #x8351 #x8351 #x8315 #x8315 #x8343 #x8343 #x8334 #x8334
+  #x8405 #x8440 #x8342 #x8342 #x8324 #x8324 #x8341 #x8341 #x8454 #x8445
+  #x8444 #x1234 #x8362 #x8362 #x8326 #x8326 #x8316 #x8316 #x8461 #x8406
+  #x8453 #x8435 #x8452 #x8425 #x8160 #x8150 #x2250 #x124c #x1248 #x124e
+  #x8465 #x8473 #x124a #x8472 #x8427 #x8464 #x8446 #x8471 #x8417 #x1246
+  #x8463 #x8436 #x8170 #x8107 #x8166 #x8174 #x8137 #x8155 #x8175 #x8157
+  #x8147 #x8156 #x8277 #x8276 #x8167 #x8167 #x8113 #x8122 #x8233 #x8214
+  #x8232 #x8223 #x42b0 #x427e #x426e #x226a #x8411 #x8410 #x8301 #x8301
+  #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8221 #x8212
+  #x8220 #x8202 #x8314 #x8314 #x8440 #x8404 #x8432 #x8423 #x8331 #x8331
+  #x8313 #x8313 #x8330 #x8330 #x8303 #x8303 #x8322 #x8322 #x229a #x2292
+  #x22ac #x22a4 #x8418 #x1296 #x1298 #x1290 #x22a0 #x128e #x8451 #x8415
+  #x12aa #x129e #x12a8 #x8441 #x8125 #x8150 #x8160 #x8106 #x8117 #x8117
+  #x8255 #x8270 #x8180 #x8108 #x8161 #x8116 #x8273 #x8272 #x8171 #x8171
+  #x8105 #x8142 #x8235 #x8244 #x8152 #x8152 #x8245 #x8262 #x8226 #x8253
+  #x8124 #x8133 #x8143 #x8134 #x8207 #x8263 #x8236 #x8254 #x4320 #x42fc
+  #x42e4 #x43a0 #x42d4 #x43c8 #x32cc #x33c0 #x32c4 #x33d8 #x33b8 #x33e0
+  #x139e #x22c0 #x33b0 #x139c #x8290 #x8209 #x8284 #x8248 #x82a1 #x82a1
+  #x821a #x821a #x83a0 #x8386 #x820a #x820a #x82b1 #x82b1 #x821b #x821b
+  #x83b0 #x830b #x8369 #x83a4 #x831c #x831c #x8489 #x84c0 #x830c #x830c
+  #x844b #x84a6 #x846a #x8497 #x83b3 #x83b3 #x833b #x833b #x8488 #x84a5
+  #x12f8 #x84d2 #x842d #x84d1 #x847b #x12f4 #x12f6 #x843c #x12fa #x84b4
+  #x831d #x831d #x84d0 #x840d #x84a8 #x848a #x81c5 #x815c #x8199 #x81a7
+  #x813d #x81b7 #x817a #x8179 #x840f #x131e #x131a #x1314 #x842e #x130c
+  #x84e1 #x841e #x1310 #x1316 #x130e #x1318 #x131c #x1312 #x846c #x84d3
+  #x81e2 #x81e0 #x817c #x81d4 #x810e #x81d5 #x819a #x81c6 #x81d6 #x813e
+  #x815d #x81c7 #x81b8 #x818b #x814e #x81c8 #x814d #x81a9 #x81ab #x815e
+  #x4382 #x436e #x435a #x3352 #x234e #x237e #x3342 #x233a #x1334 #x2330
+  #x234a #x233e #x2336 #x236a #x84f1 #x841f #x82e6 #x82c9 #x81f0 #x81f0
+  #x81f2 #x812f #x828c #x826d #x81e3 #x81e3 #x81f3 #x81f3 #x82d8 #x828d
+  #x82d7 #x827d #x81e4 #x81e4 #x82f4 #x82f4 #x824f #x824f #x83ac #x836e
+  #x823f #x823f #x829c #x82e5 #x81ba #x81ba #x828e #x82f5 #x82d9 #x829d
+  #x82ad #x82ad #x83da #x83cb #x83bc #x836f #x82f6 #x82f6 #x83f8 #x83f8
+  #x838f #x838f #x83cc #x83cc #x84ea #x84e9 #x83e8 #x83e8 #x84f7 #x84e7
+  #x827f #x827f #x827f #x827f #x819b #x819b #x82b9 #x82aa #x84af #x84dc
+  #x83eb #x83eb #x83be #x83be #x83f9 #x83f9 #x839f #x839f #x83ae #x83ae
+  #x83db #x83db #x83bd #x83bd #x825f #x827e #x82ca #x82bb #x3394 #x84ff
+  #x84fe #x84fd #x84ee #x84fc #x84ed #x84fb #x84bf #x84ec #x84cd #x1392
+  #x83ce #x83ce #x83dd #x83dd #x81fa #x819e #x83ef #x83cf #x82df #x82df
+  #x81de #x81de #x81de #x81de #x8128 #x8181 #x8191 #x8119 #x84c4 #x844c
+  #x84b6 #x846b #x83c3 #x83c3 #x83c2 #x83c2 #x832c #x832c #x83b5 #x83b5
+  #x845b #x8498 #x83c1 #x83c1 #x8227 #x8227 #x8364 #x8346 #x8182 #x8182
+  #x8182 #x8182 #x8292 #x8292 #x8229 #x8229 #x8375 #x8357 #x8283 #x8283
+  #x83a3 #x833a #x8395 #x8359 #x82a2 #x82a2 #x822a #x822a #x83b2 #x83b2
+  #x845a #x8496 #x834a #x834a #x8487 #x8478 #x8349 #x8349 #x8477 #x8467
+  #x822b #x822b #x822b #x822b #x8368 #x8394 #x8239 #x8239 #x8393 #x8385
+  #x8358 #x8376 #x8238 #x8238 #x8366 #x8374 #x8347 #x8365 #x8356 #x8337
+  #x4498 #x4454 #x442e #x441a #x440a #x3402 #x33fa #x2560 #x155e #x13f8
+  #x8311 #x8311 #x8410 #x8401 #x8300 #x8300 #x8120 #x8102 #x8232 #x8232
+  #x8223 #x8223 #x8304 #x8330 #x8231 #x8231 #x8334 #x8342 #x8324 #x8333
+  #x8214 #x8214 #x8341 #x8340 #x8316 #x8316 #x8435 #x8444 #x8352 #x8352
+  #x8325 #x8325 #x8351 #x8351 #x8315 #x8315 #x8450 #x8405 #x8343 #x8343
+  #x8472 #x8427 #x8446 #x8471 #x8455 #x8417 #x142c #x8463 #x8436 #x8454
+  #x8445 #x8462 #x8426 #x8461 #x142a #x8453 #x8160 #x8106 #x8170 #x8107
+  #x1442 #x1452 #x8419 #x1440 #x144c #x1450 #x1446 #x144a #x8482 #x8428
+  #x8481 #x8418 #x143e #x144e #x1444 #x1448 #x8147 #x8180 #x8191 #x8109
+  #x8192 #x8176 #x8156 #x8173 #x8183 #x8138 #x8137 #x8164 #x8166 #x8174
+  #x8184 #x8148 #x8108 #x8165 #x8175 #x8157 #x8167 #x8129 #x2472 #x248c
+  #x2482 #x2478 #x246e #x2494 #x2488 #x247e #x1492 #x1476 #x146c #x2468
+  #x1486 #x147c #x2464 #x1490 #x8139 #x8139 #x8277 #x8290 #x82a0 #x820a
+  #x8186 #x8186 #x81a1 #x811a #x812b #x812b #x825a #x82b1 #x825b #x82c1
+  #x8298 #x8289 #x81a2 #x812a #x8279 #x8288 #x82b2 #x82a5 #x8149 #x8193
+  #x8278 #x82a3 #x813a #x813a #x82b3 #x8297 #x813b #x813b #x8168 #x8194
+  #x8269 #x82a4 #x824a #x8287 #x821c #x82b4 #x824b #x82a6 #x8185 #x8158
+  #x8195 #x8159 #x811b #x811b #x820b #x8296 #x4542 #x44d0 #x4532 #x4506
+  #x44e2 #x3522 #x34fe #x44c0 #x351a #x34f6 #x34b8 #x352a #x2516 #x34b0
+  #x34a8 #x24f2 #x82a7 #x82a7 #x827a #x827a #x826a #x826a #x830c #x83b0
+  #x826b #x826b #x8399 #x83c0 #x82c3 #x82c3 #x823c #x823c #x83d2 #x83d0
+  #x82d1 #x82d1 #x82b7 #x82b7 #x827b #x827b #x83e2 #x83e2 #x83aa #x83aa
+  #x832e #x832e #x83e1 #x83e1 #x831e #x831e #x84e0 #x840e #x83d5 #x83d5
+  #x835d #x835d #x849f #x84ae #x84db #x84bd #x84f8 #x848f #x84cc #x84e9
+  #x849e #x84f7 #x847f #x84da #x84ad #x84cb #x84f6 #x14e0 #x81ea #x81f0
+  #x836e #x836e #x83f2 #x83f2 #x832f #x832f #x84e6 #x840f #x83f1 #x83f1
+  #x831f #x831f #x83c9 #x83c9 #x839c #x839c #x812c #x812c #x82c2 #x82b5
+  #x839a #x83c6 #x836c #x83d3 #x823d #x823d #x822d #x822d #x83c8 #x838c
+  #x83e3 #x83d6 #x836d #x833e #x83b9 #x839b #x83ac #x83ac #x83bb #x83bb
+  #x849d #x84d8 #x83f4 #x83f4 #x834f #x834f #x83f3 #x83f3 #x833f #x833f
+  #x838d #x838d #x828a #x82c4 #x824c #x82b6 #x83c7 #x837c #x83d4 #x83b8
+  #x824d #x824d #x838b #x83a9 #x83e5 #x83ba #x83ab #x835e #x83d7 #x837d
+  #x83e4 #x834e #x821d #x821d #x83c5 #x830d #x825c #x825c #x82a8 #x82a8
+  #x83bc #x83bc #x836f #x836f #x84e8 #x848e #x84f5 #x84d9 #x835f #x835f
+  #x83e7 #x83e7 #x837e #x837e #x83ca #x83ca #x155c #x155a #x84ee #x1556
+  #x1558 #x1552 #x84bf #x1554 #x84dd #x84fa #x84af #x84eb #x84be #x84dc
+  #x84cd #x84f9 #x81de #x81fb #x81ec #x81ce #x81df #x81fc #x81cf #x81ed
+  #x81ef #x81fd #x81ff #x81fe #x8121 #x8112 #x8213 #x8203 #x8122 #x8122
+  #x45fe #x4590 #x4578 #x2574 #x8411 #x8410 #x8301 #x8301 #x8100 #x8100
+  #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8221 #x8212 #x8220 #x8202
+  #x158e #x158a #x158c #x8441 #x8414 #x1588 #x8432 #x8423 #x8331 #x8331
+  #x8313 #x8313 #x8430 #x8403 #x8322 #x8322 #x8140 #x8104 #x8105 #x8142
+  #x8124 #x8133 #x8143 #x8134 #x45ee #x35be #x35b6 #x35e6 #x35c8 #x35ae
+  #x35d6 #x35a6 #x25e2 #x25d2 #x15c6 #x25a2 #x25de #x15d0 #x8415 #x15a0
+  #x8151 #x8150 #x8116 #x8116 #x8260 #x8206 #x8346 #x8355 #x8270 #x8270
+  #x8171 #x8171 #x8171 #x8171 #x8218 #x8218 #x8208 #x8208 #x8380 #x8365
+  #x8273 #x8273 #x8292 #x8292 #x8229 #x8229 #x8367 #x8390 #x8291 #x8291
+  #x82a1 #x82a1 #x83a0 #x830a #x8393 #x8339 #x8385 #x8358 #x8126 #x8161
+  #x8366 #x8382 #x8228 #x8228 #x8374 #x8347 #x8281 #x8281 #x8152 #x8125
+  #x8236 #x8254 #x8245 #x8262 #x8237 #x8237 #x8356 #x8364 #x8272 #x8272
+  #x8227 #x8227 #x8135 #x8135 #x8253 #x8244 #x8117 #x8117 #x8207 #x8263
+  #x8219 #x8219 #x8309 #x8384 #x8348 #x8357 #x8383 #x8338 #x8459 #x8486
+  #x831a #x831a #x8468 #x8477 #x8349 #x8349 #x8494 #x8475 #x8376 #x8376
+  #x822a #x822a #x822a #x822a #x36ec #x36e4 #x26e0 #x84ff #x26dc #x16f4
+  #x46a2 #x842f #x168e #x84f1 #x841f #x464e #x462e #x4690 #x461e #x460e
+  #x831b #x831b #x84b0 #x840b #x8496 #x8469 #x84a4 #x844a #x8487 #x8478
+  #x833a #x833a #x84a3 #x8495 #x83a2 #x83a2 #x841c #x84c0 #x84b4 #x844b
+  #x84a6 #x846a #x833b #x833b #x84a5 #x845a #x83b2 #x83b2 #x832b #x832b
+  #x83b1 #x83b1 #x1646 #x163e #x1644 #x84d0 #x164c #x1640 #x164a #x84c3
+  #x1642 #x84c1 #x840c #x1648 #x832e #x832e #x84e2 #x84e1 #x816c #x81d3
+  #x8199 #x81c4 #x81b5 #x8198 #x81c5 #x815c #x81a9 #x81c6 #x8189 #x8197
+  #x816b #x81a7 #x81a8 #x818a #x267e #x2678 #x266e #x167c #x268a #x2664
+  #x1660 #x266a #x2686 #x2682 #x2672 #x843e #x165e #x1668 #x1676 #x1662
+  #x81e0 #x810e #x818c #x81e3 #x81d4 #x81b8 #x81e4 #x81e4 #x824e #x82c8
+  #x81d5 #x815d #x81d6 #x81d6 #x826d #x82b9 #x82bb #x82d8 #x828d #x82e6
+  #x81b7 #x81b7 #x827b #x820d #x81c7 #x817c #x82e8 #x828e #x82d9 #x827e
+  #x816e #x81c9 #x81e9 #x81e9 #x82cb #x82bc #x814d #x814d #x828b #x829a
+  #x829b #x82aa #x811e #x811e #x82ba #x82ab #x825e #x827d #x81f2 #x81f0
+  #x843d #x84d2 #x842d #x841d #x84b3 #x16a0 #x83d1 #x83d1 #x844c #x84b6
+  #x843c #x847a #x83c2 #x83c2 #x842c #x845b #x8179 #x8188 #x810f #x810f
+  #x810f #x810f #x810f #x810f #x810f #x810f #x82f3 #x82f3 #x82f3 #x82f3
+  #x46ca #x36c2 #x36ba #x36b2 #x839c #x83d7 #x82e5 #x82e5 #x81db #x81db
+  #x81db #x81db #x82cc #x82cc #x83da #x83ad #x83e7 #x83ca #x82ac #x82ac
+  #x82eb #x82eb #x82dc #x82dc #x83cd #x83bd #x82ea #x82ea #x84ec #x16da
+  #x83ed #x83ed #x839e #x839e #x84ae #x849d #x82ee #x82ee #x82ee #x82ee
+  #x83de #x83de #x83be #x83be #x81ce #x81dd #x82f5 #x825f #x81f4 #x81f4
+  #x82f7 #x827f #x82f6 #x826f #x82fa #x82fa #x83af #x83f9 #x839f #x838f
+  #x82f8 #x82f8 #x83fe #x83ef #x83fd #x83df #x83fc #x83cf #x83fb #x83bf
+  #x814f #x813f #x4868 #x4858 #x4828 #x84ff #x47bc #x4776 #x4746 #x4734
+  #x4722 #x4712 #x370a #x2706 #x8411 #x8410 #x8401 #x8400 #x8112 #x8112
+  #x8220 #x8202 #x8330 #x8303 #x8222 #x8222 #x8121 #x8121 #x8121 #x8121
+  #x8314 #x8314 #x8440 #x8404 #x8332 #x8332 #x8323 #x8323 #x8231 #x8231
+  #x8231 #x8231 #x8213 #x8213 #x8213 #x8213 #x8452 #x8425 #x8451 #x1732
+  #x8315 #x8315 #x8443 #x8434 #x8342 #x8342 #x8324 #x8324 #x8333 #x8333
+  #x8341 #x8341 #x8150 #x8105 #x8464 #x8446 #x8455 #x8417 #x8463 #x8436
+  #x8454 #x8445 #x8462 #x8426 #x8461 #x8416 #x1744 #x8453 #x8435 #x8444
+  #x8160 #x8106 #x1772 #x1766 #x1774 #x1760 #x176c #x1770 #x1768 #x1764
+  #x175e #x176a #x275a #x176e #x2756 #x8437 #x1762 #x8427 #x8171 #x8171
+  #x8270 #x8207 #x8118 #x8118 #x8280 #x8208 #x8128 #x8181 #x8191 #x8119
+  #x8173 #x8172 #x8166 #x8182 #x8192 #x8176 #x8183 #x8138 #x8174 #x8147
+  #x8184 #x8148 #x8165 #x8156 #x8175 #x8157 #x8185 #x8158 #x8167 #x8129
+  #x27aa #x378e #x27b2 #x3786 #x17b8 #x279c #x2796 #x17ba #x27a6 #x17a2
+  #x17ae #x179a #x17b0 #x17b6 #x17a4 #x17a0 #x8297 #x8297 #x8279 #x8279
+  #x830a #x8390 #x8209 #x8209 #x830c #x83b0 #x82b3 #x82b3 #x830b #x83a0
+  #x82a1 #x82a1 #x825a #x82b1 #x821b #x8296 #x81a2 #x812a #x82b2 #x82a5
+  #x812b #x812b #x8193 #x8139 #x81a3 #x813a #x8194 #x8149 #x82a4 #x8287
+  #x8178 #x8178 #x8298 #x8289 #x821c #x82b4 #x8195 #x8159 #x811a #x8186
+  #x814b #x814b #x82a6 #x826a #x8168 #x8177 #x813b #x8188 #x8169 #x814a
+  #x47d4 #x3810 #x3820 #x37f8 #x281c #x27ec #x280c #x2804 #x2818 #x27f4
+  #x27e8 #x2808 #x2800 #x37cc #x27f0 #x27e4 #x82b6 #x82b6 #x826b #x826b
+  #x830d #x83c0 #x82c3 #x82c3 #x83ac #x83ac #x83bb #x83bb #x83d8 #x83d8
+  #x838d #x838d #x84e0 #x840e #x83d0 #x83d0 #x826e #x826e #x826e #x826e
+  #x822c #x82b5 #x825b #x82c1 #x822d #x82d1 #x82b7 #x827b #x829b #x82aa
+  #x822e #x82e1 #x823c #x82a7 #x827a #x82c2 #x826c #x82d3 #x823d #x82d2
+  #x82c8 #x82c8 #x828c #x828c #x83e4 #x83e2 #x82e3 #x82e3 #x828a #x8299
+  #x82c4 #x824c #x827c #x82d4 #x82b8 #x828b #x821d #x82c5 #x825c #x82a8
+  #x821e #x82d5 #x825d #x82c7 #x83e6 #x83c9 #x829c #x829c #x82e5 #x82e5
+  #x82ab #x82ab #x824d #x82a9 #x829a #x82c6 #x82d6 #x826d #x823e #x82b9
+  #x825e #x825e #x83ba #x83d7 #x827d #x827d #x824e #x824e #x83f3 #x83f3
+  #x833f #x833f #x83f2 #x83f2 #x832f #x832f #x831f #x831f #x84f1 #x840f
+  #x3838 #x3850 #x3848 #x3840 #x81f0 #x81f0 #x81f0 #x81f0 #x83ee #x83ed
+  #x83de #x83ec #x83bc #x83e8 #x838e #x83d9 #x839d #x83e7 #x837e #x83ca
+  #x83db #x83bd #x83cc #x83e9 #x839e #x83da #x83ad #x83cb #x83ce #x83dd
+  #x83eb #x83be #x83dc #x83cd #x83ea #x83ae #x84f8 #x84f7 #x837f #x837f
+  #x83f6 #x83f6 #x836f #x836f #x83f5 #x83f5 #x835f #x835f #x83f4 #x83f4
+  #x834f #x834f #x84fe #x84ef #x84fd #x84df #x84fc #x84cf #x84fb #x84bf
+  #x83af #x83af #x84fa #x84f9 #x839f #x839f #x838f #x838f #x860b #x860f
+  #x860d #x860e #x8607 #x8605 #x8509 #x8509 #x8506 #x8506 #x8503 #x8503
+  #x850a #x850a #x850c #x850c #x8402 #x8402 #x8402 #x8402 #x8401 #x8401
+  #x8401 #x8401 #x8404 #x8404 #x8404 #x8404 #x8408 #x8408 #x8408 #x8408
+  #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100
+  #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100
+  #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100 #x8100
+  #x8100 #x8100)

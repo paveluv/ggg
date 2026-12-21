@@ -1,0 +1,486 @@
+;;; ggg/crypto/aes.schwa — AES-128 and AES-256 (FIPS 197) and GCM (SP
+;;; 800-38D): TLS 1.3's other two ciphers. AES only enciphers here, as
+;;; GCM needs no more: four blocks at a time, a counter's.
+;;;
+;;;   (gcm-key! g key n)            g an (@ gcm): a key of 16 or 32 bytes
+;;;   (gcm-seal! g nonce aad an at n tag)   n bytes enciphered where they
+;;;                                 are, by a nonce of 12, and the 16
+;;;                                 bytes of their tag
+;;;   (gcm-open! g nonce aad an at n tag)   whether the tag is theirs: if
+;;;                                 so they are deciphered, and if not
+;;;                                 left as they are
+;;;   (aes-blocks! g at)            the four blocks at `at` enciphered,
+;;;                                 where they are
+;;;
+;;; No table is read: a table read by a secret's address is the classic
+;;; leak of AES in software. Four blocks are eight words of 64 bits, a
+;;; word a bit of every byte, and the S-box is a circuit of ands and
+;;; xors over them (Boyar and Peralta's), its 64 bytes at once. GHASH
+;;; multiplies without a carry-less multiply, which WebAssembly has none
+;;; of: by whole-number multiplies of words whose bits have holes
+;;; between them, wide enough that no carry reaches a bit that is kept.
+;;; So their time is of how many bytes there are, and of nothing else.
+
+(library (ggg crypto aes)
+  (layer 30)
+  (import (ggg heap) (ggg base) (ggg crypto bytes))
+  (export gcm gcm-key! gcm-seal! gcm-open! aes-blocks!))
+
+(layout gcm
+  [q i64 8]                             ; four blocks, a bit a word
+  [t i64 8]                             ; MixColumns' work
+  [r i64 8]
+  [keys i64 120]                        ; each round's key, the same way
+  [rounds i32]                          ; 10 or 14
+  [h0 i64] [h1 i64]                     ; GHASH's key, and its halves
+  [h0r i64] [h1r i64]                   ; with their bits the other way
+  [y0 i64] [y1 i64]                     ; GHASH so far
+  [blocks u8 64]                        ; counters, then their stream
+  [first u8 16]                         ; the stream of the counter 1
+  [tail u8 16])                         ; a last piece, made a block
+
+;;; ---------------------------------------------------------------- the S-box
+;;; Boyar and Peralta's circuit, of 113 gates; x0 is the highest bit,
+;;; the word of bit 7, and s0 the same.
+
+(func (s-box! [q (@ i64)])
+  (let ([x0 (^ (+ q 7))] [x1 (^ (+ q 6))] [x2 (^ (+ q 5))] [x3 (^ (+ q 4))]
+        [x4 (^ (+ q 3))] [x5 (^ (+ q 2))] [x6 (^ (+ q 1))] [x7 (^ q)]
+        ;; the linear part above
+        [y14 (bit-xor x3 x5)] [y13 (bit-xor x0 x6)] [y9 (bit-xor x0 x3)]
+        [y8 (bit-xor x0 x5)] [t0 (bit-xor x1 x2)] [y1 (bit-xor t0 x7)]
+        [y4 (bit-xor y1 x3)] [y12 (bit-xor y13 y14)] [y2 (bit-xor y1 x0)]
+        [y5 (bit-xor y1 x6)] [y3 (bit-xor y5 y8)] [t1 (bit-xor x4 y12)]
+        [y15 (bit-xor t1 x5)] [y20 (bit-xor t1 x1)] [y6 (bit-xor y15 x7)]
+        [y10 (bit-xor y15 t0)] [y11 (bit-xor y20 y9)] [y7 (bit-xor x7 y11)]
+        [y17 (bit-xor y10 y11)] [y19 (bit-xor y10 y8)]
+        [y16 (bit-xor t0 y11)] [y21 (bit-xor y13 y16)]
+        [y18 (bit-xor x0 y16)]
+        ;; the part that is not linear
+        [t2 (bit-and y12 y15)] [t3 (bit-and y3 y6)] [t4 (bit-xor t3 t2)]
+        [t5 (bit-and y4 x7)] [t6 (bit-xor t5 t2)] [t7 (bit-and y13 y16)]
+        [t8 (bit-and y5 y1)] [t9 (bit-xor t8 t7)] [t10 (bit-and y2 y7)]
+        [t11 (bit-xor t10 t7)] [t12 (bit-and y9 y11)]
+        [t13 (bit-and y14 y17)] [t14 (bit-xor t13 t12)]
+        [t15 (bit-and y8 y10)] [t16 (bit-xor t15 t12)]
+        [t17 (bit-xor t4 t14)] [t18 (bit-xor t6 t16)]
+        [t19 (bit-xor t9 t14)] [t20 (bit-xor t11 t16)]
+        [t21 (bit-xor t17 y20)] [t22 (bit-xor t18 y19)]
+        [t23 (bit-xor t19 y21)] [t24 (bit-xor t20 y18)]
+        [t25 (bit-xor t21 t22)] [t26 (bit-and t21 t23)]
+        [t27 (bit-xor t24 t26)] [t28 (bit-and t25 t27)]
+        [t29 (bit-xor t28 t22)] [t30 (bit-xor t23 t24)]
+        [t31 (bit-xor t22 t26)] [t32 (bit-and t31 t30)]
+        [t33 (bit-xor t32 t24)] [t34 (bit-xor t23 t33)]
+        [t35 (bit-xor t27 t33)] [t36 (bit-and t24 t35)]
+        [t37 (bit-xor t36 t34)] [t38 (bit-xor t27 t36)]
+        [t39 (bit-and t29 t38)] [t40 (bit-xor t25 t39)]
+        [t41 (bit-xor t40 t37)] [t42 (bit-xor t29 t33)]
+        [t43 (bit-xor t29 t40)] [t44 (bit-xor t33 t37)]
+        [t45 (bit-xor t42 t41)]
+        [z0 (bit-and t44 y15)] [z1 (bit-and t37 y6)] [z2 (bit-and t33 x7)]
+        [z3 (bit-and t43 y16)] [z4 (bit-and t40 y1)] [z5 (bit-and t29 y7)]
+        [z6 (bit-and t42 y11)] [z7 (bit-and t45 y17)]
+        [z8 (bit-and t41 y10)] [z9 (bit-and t44 y12)]
+        [z10 (bit-and t37 y3)] [z11 (bit-and t33 y4)]
+        [z12 (bit-and t43 y13)] [z13 (bit-and t40 y5)]
+        [z14 (bit-and t29 y2)] [z15 (bit-and t42 y9)]
+        [z16 (bit-and t45 y14)] [z17 (bit-and t41 y8)]
+        ;; the linear part below
+        [t46 (bit-xor z15 z16)] [t47 (bit-xor z10 z11)]
+        [t48 (bit-xor z5 z13)] [t49 (bit-xor z9 z10)]
+        [t50 (bit-xor z2 z12)] [t51 (bit-xor z2 z5)] [t52 (bit-xor z7 z8)]
+        [t53 (bit-xor z0 z3)] [t54 (bit-xor z6 z7)] [t55 (bit-xor z16 z17)]
+        [t56 (bit-xor z12 t48)] [t57 (bit-xor t50 t53)]
+        [t58 (bit-xor z4 t46)] [t59 (bit-xor z3 t54)]
+        [t60 (bit-xor t46 t57)] [t61 (bit-xor z14 t57)]
+        [t62 (bit-xor t52 t58)] [t63 (bit-xor t49 t58)]
+        [t64 (bit-xor z4 t59)] [t65 (bit-xor t61 t62)]
+        [t66 (bit-xor z1 t63)]
+        [s0 (bit-xor t59 t63)]
+        [s6 (bit-xor t56 t62 -1)]
+        [s7 (bit-xor t48 t60 -1)]
+        [t67 (bit-xor t64 t65)]
+        [s3 (bit-xor t53 t66)] [s4 (bit-xor t51 t66)]
+        [s5 (bit-xor t47 t65)]
+        [s1 (bit-xor t64 s3 -1)]
+        [s2 (bit-xor t55 t67 -1)])
+    (set! (^ (+ q 7)) s0) (set! (^ (+ q 6)) s1) (set! (^ (+ q 5)) s2)
+    (set! (^ (+ q 4)) s3) (set! (^ (+ q 3)) s4) (set! (^ (+ q 2)) s5)
+    (set! (^ (+ q 1)) s6) (set! (^ q) s7)))
+
+;;; ---------------------------------------------------------------- the rounds
+;;; In a word, bit 4p + j is of byte p of block j: a byte of the state is
+;;; a nibble of its four blocks, and a row of the state is the nibble r of
+;;; each 16 bits, its column c being which 16.
+
+;; ShiftRows: row r turns by r columns, each word.
+(func (shift-rows! [q (@ i64)])
+  (for (b 0 8)
+    (let ([x (^ (+ q b))])
+      (set! (^ (+ q b))
+            (bit-or (bit-and x #x000f000f000f000f)
+                    (i64.rotr (bit-and x #x00f000f000f000f0) 16)
+                    (i64.rotr (bit-and x #x0f000f000f000f00) 32)
+                    (i64.rotr (bit-and x #xf000f000f000f000)
+                              48))))))
+
+;; Each row of a column to the row above, the first to the last; and by
+;; two rows.
+(func inline (row-up [x i64]) -> i64
+  (bit-or (bit-and (shr-u x 4) #x0fff0fff0fff0fff)
+          (bit-and (shl x 12) #xf000f000f000f000)))
+
+(func inline (rows-two [x i64]) -> i64
+  (bit-or (bit-and (shr-u x 8) #x00ff00ff00ff00ff)
+          (bit-and (shl x 8) #xff00ff00ff00ff00)))
+
+;; MixColumns: a row is 2 a_r + 3 a_r+1 + a_r+2 + a_r+3, which is
+;; 2 t + a_r+1 + (t two rows on), t being a_r + a_r+1; and 2 t, of its
+;; words of bits, is a shift of them, with 1b where its top bit was.
+(func (mix-columns! [g (@ gcm)])
+  (let ([q (gcm.q g)] [t (gcm.t g)] [r (gcm.r g)])
+    (for (b 0 8)
+      (let ([up (row-up (^ (+ q b)))])
+        (set! (^ (+ r b)) up)
+        (set! (^ (+ t b)) (bit-xor (^ (+ q b)) up))))
+    (let ([top (^ (+ t 7))])
+      (for (b 0 8)
+        (let ([twice (bit-xor (if (= b 0) 0 (^ (+ t (- b 1))))
+                              (if (one-of b 0 1 3 4) top 0))])
+          (set! (^ (+ q b))
+                (bit-xor twice (^ (+ r b)) (rows-two (^ (+ t b))))))))))
+
+(func (round-key! [g (@ gcm)] [round i32])
+  (let ([q (gcm.q g)] [k (+ (gcm.keys g) (shl round 3))])
+    (for (b 0 8)
+      (set! (^ (+ q b)) (bit-xor (^ (+ q b)) (^ (+ k b)))))))
+
+;;; ---------------------------------------------------------------- bytes
+;;; Bytes are made words of bits by putting each block's even bytes in
+;;; one word and its odd ones in another, then the eight words are turned
+;;; on their side, as a matrix of bits is, a byte of each at a time.
+
+;; Bits of a and of b swapped: those of a above `s` by those of b where
+;; `mask` has them.
+(macro (swap-move! a b s mask)
+  (let ([x (bit-and (bit-xor (shr-u a (i64 s)) b) (i64 mask))])
+    (set! b (bit-xor b x))
+    (set! a (bit-xor a (shl x (i64 s))))))
+
+;; The eight words at w, a byte of each turned on its side: bit k of
+;; byte i of word w is then bit w of byte i of word k. Its own undoing.
+(func (sideways! [w (@ i64)])
+  (let ([w0 (^ w)] [w1 (^ (+ w 1))] [w2 (^ (+ w 2))] [w3 (^ (+ w 3))]
+        [w4 (^ (+ w 4))] [w5 (^ (+ w 5))] [w6 (^ (+ w 6))] [w7 (^ (+ w 7))])
+    (swap-move! w0 w1 1 #x5555555555555555)
+    (swap-move! w2 w3 1 #x5555555555555555)
+    (swap-move! w4 w5 1 #x5555555555555555)
+    (swap-move! w6 w7 1 #x5555555555555555)
+    (swap-move! w0 w2 2 #x3333333333333333)
+    (swap-move! w1 w3 2 #x3333333333333333)
+    (swap-move! w4 w6 2 #x3333333333333333)
+    (swap-move! w5 w7 2 #x3333333333333333)
+    (swap-move! w0 w4 4 #x0f0f0f0f0f0f0f0f)
+    (swap-move! w1 w5 4 #x0f0f0f0f0f0f0f0f)
+    (swap-move! w2 w6 4 #x0f0f0f0f0f0f0f0f)
+    (swap-move! w3 w7 4 #x0f0f0f0f0f0f0f0f)
+    (set! (^ w) w0) (set! (^ (+ w 1)) w1) (set! (^ (+ w 2)) w2)
+    (set! (^ (+ w 3)) w3) (set! (^ (+ w 4)) w4) (set! (^ (+ w 5)) w5)
+    (set! (^ (+ w 6)) w6) (set! (^ (+ w 7)) w7)))
+
+;; A word's even bytes put in its low half, and its odd ones in its high
+;; half; and the other way, which is the same steps backwards.
+(func inline (unzip [x i64]) -> i64
+  (let ([a (bit-and (bit-xor (shr-u x 8) x) #x0000ff000000ff00)]
+        [y (bit-xor x a (shl a 8))]
+        [b (bit-and (bit-xor (shr-u y 16) y) #x00000000ffff0000)])
+    (bit-xor y b (shl b 16))))
+
+(func inline (zip [x i64]) -> i64
+  (let ([b (bit-and (bit-xor (shr-u x 16) x) #x00000000ffff0000)]
+        [y (bit-xor x b (shl b 16))]
+        [a (bit-and (bit-xor (shr-u y 8) y) #x0000ff000000ff00)])
+    (bit-xor y a (shl a 8))))
+
+(const low-half #x00000000ffffffff)
+(const high-half #xffffffff00000000)
+
+;; The four blocks at `at` as words of bits.
+(func (bits-in! [g (@ gcm)] [at (@ u8)])
+  (let ([q (gcm.q g)])
+    (for (j 0 4)
+      (let ([lo (unzip (i64.load ((@ i64) (+ at (shl j 4)))))]
+            [hi (unzip (i64.load ((@ i64) (+ at (+ (shl j 4) 8)))))])
+        (set! (^ (+ q j)) (bit-or (bit-and lo (i64 low-half))
+                                  (shl hi 32)))
+        (set! (^ (+ q (+ j 4))) (bit-or (shr-u lo 32)
+                                        (bit-and hi (i64 high-half))))))
+    (sideways! q)))
+
+;; And back, as four blocks at `at`.
+(func (bits-out! [g (@ gcm)] [at (@ u8)])
+  (let ([q (gcm.q g)])
+    (sideways! q)
+    (for (j 0 4)
+      (let ([even (^ (+ q j))]
+            [odd (^ (+ q (+ j 4)))])
+        (i64.store ((@ i64) (+ at (shl j 4)))
+                   (zip (bit-or (bit-and even (i64 low-half))
+                                (shl odd 32))))
+        (i64.store ((@ i64) (+ at (+ (shl j 4) 8)))
+                   (zip (bit-or (shr-u even 32)
+                                (bit-and odd (i64 high-half)))))))))
+
+;; Enciphers the four blocks at `at`, where they are.
+(func (aes-blocks! [g (@ gcm)] [at (@ u8)])
+  (let ([q (gcm.q g)]
+        [rounds (gcm.rounds g)])
+    (bits-in! g at)
+    (round-key! g 0)
+    (for (round 1 rounds)
+      (s-box! q)
+      (shift-rows! q)
+      (mix-columns! g)
+      (round-key! g round))
+    (s-box! q)
+    (shift-rows! q)
+    (round-key! g rounds)
+    (bits-out! g at)))
+
+;;; ---------------------------------------------------------------- the key
+
+;; The S-box of four bytes at `at`, where they are: the circuit of four
+;; bytes in the low bits of its words.
+(func (sub-word! [g (@ gcm)] [at (@ u8)])
+  (let ([q (gcm.q g)])
+    (for (b 0 8)
+      (let ([w i64 0])
+        (for (k 0 4)
+          (set! w (bit-or w (shl (i64 (bit-and (shr-u (^ (+ at k)) b) 1))
+                                 (i64 k)))))
+        (set! (^ (+ q b)) w)))
+    (s-box! q)
+    (for (k 0 4)
+      (let ([byte 0])
+        (for (b 0 8)
+          (set! byte (bit-or byte
+                             (shl (bit-and (i32 (shr-u (^ (+ q b))
+                                                                (i64 k)))
+                                           1)
+                                  b))))
+        (set! (^ (+ at k)) byte)))))
+
+(data round-constants u8 #x01 #x02 #x04 #x08 #x10 #x20 #x40 #x80 #x1b #x36)
+
+;; The key of n bytes made each round's (FIPS 197 5.2), and each of those
+;; made words of bits: a key's byte p is the nibble p of each word,
+;; the same in all four blocks.
+(func (expand! [g (@ gcm)] [key (@ u8)] [n i32])
+  (let ([nk (shr-u n 2)]
+        [rounds (+ nk 6)]
+        [words (* 4 (+ rounds 1))]
+        [w ((@ u8) (mem-alloc none (* 4 words)))]
+        [temp (gcm.tail g)])
+    (set! (gcm.rounds g) rounds)
+    (memory.copy w key n)
+    (for (i nk words)
+      (memory.copy temp (+ w (shl (- i 1) 2)) 4)
+      (cond
+        [(= (rem-u i nk) 0)
+         (let ([first (^ temp)])
+           (memory.copy temp (+ temp 1) 3)
+           (set! (^ (+ temp 3)) first))
+         (sub-word! g temp)
+         (set! (^ temp) (bit-xor (^ temp)
+                                 (^ (+ round-constants (- (/u i nk) 1)))))]
+        [(and (> nk 6) (= (rem-u i nk) 4)) (sub-word! g temp)]
+        [else (nop)])
+      (for (k 0 4)
+        (set! (^ (+ w (+ (shl i 2) k)))
+              (bit-xor (^ (+ w (+ (shl (- i nk) 2) k))) (^ (+ temp k))))))
+    ;; each round's key as words of bits
+    (for (round 0 (+ rounds 1))
+      (for (b 0 8)
+        (let ([x i64 0])
+          (for (p 0 16)
+            (let ([bit (bit-and (shr-u (^ (+ w (+ (shl round 4) p))) b) 1)])
+              (set! x (bit-or x (shl (i64 (* bit 15)) (i64 (shl p 2)))))))
+          (set! (^ (+ (gcm.keys g) (+ (shl round 3) b))) x))))
+    (wipe! w (* 4 words))
+    (wipe! temp 16)
+    (mem-free none (i32 w) (* 4 words))))
+
+;;; ---------------------------------------------------------------- GHASH
+;;; A number of GF(2^128) is two words, the first bytes the high word,
+;;; and its bits taken from the highest as the first, as GCM writes it.
+
+;; The low 64 bits of the product of x and y without carries: four
+;; products of words with three holes between their bits, each sum of
+;; which has 16 terms at most and so stays in its 4 bits but the top,
+;; whose carry falls off the word.
+(func (clmul-low [x i64] [y i64]) -> i64
+  (let ([x0 (bit-and x #x1111111111111111)]
+        [x1 (bit-and x #x2222222222222222)]
+        [x2 (bit-and x #x4444444444444444)]
+        [x3 (bit-and x #x8888888888888888)]
+        [y0 (bit-and y #x1111111111111111)]
+        [y1 (bit-and y #x2222222222222222)]
+        [y2 (bit-and y #x4444444444444444)]
+        [y3 (bit-and y #x8888888888888888)])
+    (bit-or
+     (bit-and (bit-xor (* x0 y0) (* x1 y3) (* x2 y2) (* x3 y1))
+              #x1111111111111111)
+     (bit-and (bit-xor (* x0 y1) (* x1 y0) (* x2 y3) (* x3 y2))
+              #x2222222222222222)
+     (bit-and (bit-xor (* x0 y2) (* x1 y1) (* x2 y0) (* x3 y3))
+              #x4444444444444444)
+     (bit-and (bit-xor (* x0 y3) (* x1 y2) (* x2 y1) (* x3 y0))
+              #x8888888888888888))))
+
+;; A word's bits the other way round.
+(func (reversed [x i64]) -> i64
+  (let ([a (bit-or (shl (bit-and x #x5555555555555555) 1)
+                   (bit-and (shr-u x 1) #x5555555555555555))]
+        [b (bit-or (shl (bit-and a #x3333333333333333) 2)
+                   (bit-and (shr-u a 2) #x3333333333333333))]
+        [c (bit-or (shl (bit-and b #x0f0f0f0f0f0f0f0f) 4)
+                   (bit-and (shr-u b 4) #x0f0f0f0f0f0f0f0f))]
+        [d (bit-or (shl (bit-and c #x00ff00ff00ff00ff) 8)
+                   (bit-and (shr-u c 8) #x00ff00ff00ff00ff))]
+        [e (bit-or (shl (bit-and d #x0000ffff0000ffff) 16)
+                   (bit-and (shr-u d 16) #x0000ffff0000ffff))])
+    (i64.rotl e 32)))
+
+;; GHASH so far times H, after the 16 bytes at `at` are added to it.
+(func (ghash-block! [g (@ gcm)] [at (@ u8)])
+  (let ([y1 (bit-xor (gcm.y1 g) (be64 at))]
+        [y0 (bit-xor (gcm.y0 g) (be64 (+ at 8)))]
+        [h0 (gcm.h0 g)] [h1 (gcm.h1 g)]
+        [h0r (gcm.h0r g)] [h1r (gcm.h1r g)]
+        [y0r (reversed y0)] [y1r (reversed y1)]
+        [z0 (clmul-low y0 h0)]
+        [z1 (clmul-low y1 h1)]
+        [z2 (bit-xor (clmul-low (bit-xor y0 y1) (bit-xor h0 h1)) z0 z1)]
+        [z0h (clmul-low y0r h0r)]
+        [z1h (clmul-low y1r h1r)]
+        [z2h (bit-xor (clmul-low (bit-xor y0r y1r) (bit-xor h0r h1r))
+                      z0h z1h)]
+        [w0 z0]
+        [w1 (bit-xor (shr-u (reversed z0h) 1) z2)]
+        [w2 (bit-xor z1 (shr-u (reversed z2h) 1))]
+        [w3 (shr-u (reversed z1h) 1)]
+        ;; the 256-bit product shifted by 1, as GCM's bits stand
+        [v3 (bit-or (shl w3 1) (shr-u w2 63))]
+        [v2 (bit-or (shl w2 1) (shr-u w1 63))]
+        [v1 (bit-or (shl w1 1) (shr-u w0 63))]
+        [v0 (shl w0 1)]
+        ;; and reduced by x^128 + x^7 + x^2 + x + 1
+        [r2 (bit-xor v2 v0 (shr-u v0 1) (shr-u v0 2)
+                     (shr-u v0 7))]
+        [r1 (bit-xor v1 (shl v0 63) (shl v0 62)
+                     (shl v0 57))]
+        [r3 (bit-xor v3 r1 (shr-u r1 1) (shr-u r1 2)
+                     (shr-u r1 7))]
+        [r2b (bit-xor r2 (shl r1 63) (shl r1 62)
+                      (shl r1 57))])
+    (set! (gcm.y0 g) r2b)
+    (set! (gcm.y1 g) r3)))
+
+;; GHASH of n bytes, the last of them made a block with 0s.
+(func (ghash! [g (@ gcm)] [at (@ u8)] [n i32])
+  (while (>= n 16)
+    (ghash-block! g at)
+    (inc! at 16)
+    (dec! n 16))
+  (when n
+    (memory.fill (gcm.tail g) 0 16)
+    (memory.copy (gcm.tail g) at n)
+    (ghash-block! g (gcm.tail g))))
+
+;;; ---------------------------------------------------------------- GCM
+
+(func (gcm-key! [g (@ gcm)] [key (@ u8)] [n i32])
+  (expand! g key n)
+  ;; H, the cipher of 0s
+  (let ([blocks (gcm.blocks g)])
+    (memory.fill blocks 0 64)
+    (aes-blocks! g blocks)
+    (set! (gcm.h1 g) (be64 blocks))
+    (set! (gcm.h0 g) (be64 (+ blocks 8)))
+    (set! (gcm.h1r g) (reversed (gcm.h1 g)))
+    (set! (gcm.h0r g) (reversed (gcm.h0 g)))
+    (wipe! blocks 64)))
+
+;; The four counters from `count` on, of a nonce, enciphered: 64 bytes
+;; of the stream.
+(func (stream! [g (@ gcm)] [nonce (@ u8)] [count i32])
+  (let ([blocks (gcm.blocks g)])
+    (for (j 0 4)
+      (memory.copy (+ blocks (shl j 4)) nonce 12)
+      (be32! (+ blocks (+ (shl j 4) 12)) (+ count j)))
+    (aes-blocks! g blocks)))
+
+;; The stream from the counter 2 on, xored with n bytes where they are;
+;; and the counter 1's, kept for the tag.
+(func (counted! [g (@ gcm)] [nonce (@ u8)] [at (@ u8)] [n i32])
+  (let ([blocks (gcm.blocks g)]
+        [count 1]
+        [left n]
+        [first 1])
+    (forever
+      (stream! g nonce count)
+      (let ([from (if first 16 0)])
+        (when first
+          (memory.copy (gcm.first g) blocks 16)
+          (set! first 0))
+        (let ([part (min left (- 64 from))])
+          (for (k 0 part)
+            (set! (^ (+ at k))
+                  (bit-xor (^ (+ at k)) (^ (+ blocks (+ from k))))))
+          (inc! at part)
+          (dec! left part)))
+      (inc! count 4)
+      (when (<= left 0)
+        (wipe! blocks 64)
+        (return)))))
+
+;; The tag: GHASH of the aad and of what is enciphered, each made whole
+;; blocks with 0s, and of their lengths in bits; xored with the stream
+;; of the counter 1.
+(func (tag-of! [g (@ gcm)] [aad (@ u8)] [an i32] [at (@ u8)] [n i32]
+               [tag (@ u8)])
+  (set! (gcm.y0 g) 0)
+  (set! (gcm.y1 g) 0)
+  (ghash! g aad an)
+  (ghash! g at n)
+  (let ([lengths (gcm.tail g)])
+    (be64! lengths (shl (i64-u an) 3))
+    (be64! (+ lengths 8) (shl (i64-u n) 3))
+    (ghash-block! g lengths))
+  (be64! tag (gcm.y1 g))
+  (be64! (+ tag 8) (gcm.y0 g))
+  (for (k 0 16)
+    (set! (^ (+ tag k)) (bit-xor (^ (+ tag k)) (^ (+ (gcm.first g) k)))))
+  (wipe! (gcm.first g) 16)
+  (set! (gcm.y0 g) 0)
+  (set! (gcm.y1 g) 0))
+
+(func (gcm-seal! [g (@ gcm)] [nonce (@ u8)] [aad (@ u8)] [an i32]
+                 [at (@ u8)] [n i32] [tag (@ u8)])
+  (counted! g nonce at n)
+  (tag-of! g aad an at n tag))
+
+(func (gcm-open! [g (@ gcm)] [nonce (@ u8)] [aad (@ u8)] [an i32]
+                 [at (@ u8)] [n i32] [tag (@ u8)]) -> i32
+  ;; the counter 1's stream first, for the tag, which is of what is
+  ;; enciphered, before any of it is deciphered
+  (stream! g nonce 1)
+  (memory.copy (gcm.first g) (gcm.blocks g) 16)
+  (wipe! (gcm.blocks g) 64)
+  (let ([mine (+ (gcm.blocks g) 48)])
+    (tag-of! g aad an at n mine)
+    (let ([right (same-secret? mine tag 16)])
+      (wipe! mine 16)
+      (when right (counted! g nonce at n))
+      right)))

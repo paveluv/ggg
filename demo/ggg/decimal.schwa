@@ -7,12 +7,15 @@
 ;;;                                17, and all of its whole part, the
 ;;;                                zeros that end its decimals left out:
 ;;;                                0.00125, 3958, -16.5, 2.5e-9
+;;;   (text-shortest! t x)         the fewest digits that are read back
+;;;                                as x: 0.1, 1e21, 5e-324
 ;;;   (text-clock! t seconds decimals)   a time as a clock shows it, with
 ;;;                                so many decimals of a second: 3:07.4,
 ;;;                                and from an hour 1:02:07
 ;;;   (fixed-string x decimals)    the same as a string that lasts the
 ;;;   (figures-string x count)     frame, for string-of: (string-of (str
 ;;;   (clock-string s decimals)    (fixed-string db 1)) " dB")
+;;;   (shortest-string x)
 ;;;
 ;;;   (read-number at end)         the number written at `at`, before
 ;;;                                `end`: -2.5, .5, 1e-3; returns it, an
@@ -24,13 +27,20 @@
 ;;;                                space, a tab, a line's end or `end`
 ;;;
 ;;; A number is rounded from its own value, to the nearest, and one that
-;;; is halfway goes away from 0: 0.125 to two decimals is 0.13, and
-;;; -0.125 is -0.13. A double is seldom what was written: 1.005 is a
-;;; little less, and to two decimals it is 1.00. What rounds to 0 is
-;;; written with no sign. What is no number is nan, and what is endless
-;;; inf or -inf. From 10^19 up, and below a millionth with figures, a
-;;; number is written with an exponent, 1.5e21 or 2.5e-9: with figures
-;;; so many digits, and with decimals 15.
+;;; is halfway to the even digit, as C's printf and a read do: 0.125 to
+;;; two decimals is 0.12, 0.375 is 0.38, and 2.5 to none is 2. A double
+;;; is seldom what was written: 1.005 is a little less, and to two
+;;; decimals it is 1.00; only what is exactly a half, as 2.5 and 0.125
+;;; are, is a half. What rounds to 0 is written with no sign. What is
+;;; no number is nan, and what is endless inf or -inf. From 10^19 up,
+;;; and below a millionth with figures, a number is written with an
+;;; exponent, 1.5e21 or 2.5e-9: with figures so many digits, and with
+;;; decimals 15.
+;;;
+;;; The shortest is of those that read back as x the one of fewest
+;;; digits, and of those the nearest x, a half to the even one, as
+;;; JavaScript's String writes a number: as it is from 10^-7 to below
+;;; 10^21, else with an exponent, 1e21 and 5e-324, and -0 as -0.
 ;;;
 ;;; Reading is of the bytes at a place, up to an end: a file's, a
 ;;; text's, a string's. A number is read as the f64 nearest it, and one
@@ -39,10 +49,11 @@
 
 (library (ggg decimal)
   (layer 30)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg text))
-  (export text-fixed! text-figures! text-clock! fixed-string
-          figures-string clock-string read-number read-int skip-blanks
-          word-end))
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text)
+          (only (ggg math) mul-high-u64))
+  (export text-fixed! text-figures! text-clock! text-shortest!
+          fixed-string figures-string clock-string shortest-string
+          read-number read-int skip-blanks word-end digit? hex-digit))
 
 ;; The most bytes that a number is written in here, and the room that
 ;; one is written into: its digits, a sign, a point and an exponent,
@@ -126,9 +137,10 @@
   0)
 
 ;; Returns a's digits, for an a from 0 up that is not endless, in the
-;; frame's memory: where they are, the first not 0, how many, and how
-;; many of them come before the point, which is 0 or less below 1. Of
-;; 0 there are none. There are up to 767, in 86 times nine bytes.
+;; frame's memory: where they are, the first not 0, how many, the last
+;; not 0 either, and how many come before the point, which is 0 or less
+;; below 1, and may be more than there are digits. Of 0 there are none.
+;; There are up to 767, in 86 times nine bytes.
 (const digits-room 776)
 
 (func (digits-of [a f64]) -> ((@ u8) i32 i32)
@@ -151,19 +163,27 @@
     (while (and (< at end) (= (^ at) 48))
       (inc! at))
     ;; 0 is said as it is before the point
-    (values at (- end at) (if (= at end) 0 (- (- end at) after)))))
+    (let ([point (if (= at end) 0 (- (- end at) after))])
+      (while (and (< at end) (= (^ (- end 1)) 48))
+        (dec! end))
+      (values at (- end at) point))))
 
 ;;; --------------------------------------------------------------- rounding
 
-;; Rounds the c digits at d to their first k, a half up: the digit at k
-;; says which way. Returns how many digits there are then, the zeros
-;; after the last left out, and 1 where the first moved one place
-;; further, as 9.96 to two digits is 10: or else 0.
+;; Rounds the c digits at d to their first k, a half to the even one:
+;; the digit at k says which way, and a 5 that is the last is a half,
+;; as the digits are all of a number's. Returns how many digits there
+;; are then, the zeros after the last left out, and 1 where the first
+;; moved one place further, as 9.96 to two digits is 10: or else 0.
 (func (round-digits [d (@ u8)] [c i32] [k i32]) -> (i32 i32)
   (cond
     [(>= k c) (values c 0)]
-    ;; a digit before the first is 0, and so is all that is kept
-    [(or (< k 0) (< (^ (+ d k)) 53)) (values (max k 0) 0)]
+    ;; a digit before the first is 0, and so is all that is kept; and a
+    ;; half after an even digit or none
+    [(or (< k 0) (< (^ (+ d k)) 53)
+         (and (= k (- c 1)) (= (^ (+ d k)) 53)
+              (or (= k 0) (= (bit-and (^ (+ d (- k 1))) 1) 0))))
+     (values (max k 0) 0)]
     [else
      ;; the 9s before it go, and the digit before them is one more
      (let ([i k])
@@ -253,17 +273,20 @@
             (if (and (not far) (or (not figures) (>= point -5)))
                 (plain-at d c point (if figures (max 0 (- k point)) n)
                           figures p)
-                ;; with an exponent, its minus written and then the
-                ;; digits over it where there is none
-                (let ([w (plain-at d c 1 (- c 1) 1 p)]
-                      [power (- point 1)]
-                      [down (< power 0)])
-                  (set! (^ (+ p w)) 101)
-                  (set! (^ (+ p w 1)) 45)
-                  (+ w 1 down (digits-at (i64 (abs power))
-                                         (+ p w 1 down))))))])
+                (powered-at d c point p)))])
     (frame-back! mark)
     written))
+
+;; Writes the c digits at d, whose first `point` are the whole part, as
+;; a number from 1 up to 10 and its exponent: 1.5e21, 2.5e-9.
+(func (powered-at [d (@ u8)] [c i32] [point i32] [at (@ u8)]) -> i32
+  ;; its minus written, and then the digits over it where there is none
+  (let ([w (plain-at d c 1 (- c 1) 1 at)]
+        [power (- point 1)]
+        [down (< power 0)])
+    (set! (^ (+ at w)) 101)
+    (set! (^ (+ at w 1)) 45)
+    (+ w 1 down (digits-at (i64 (abs power)) (+ at w 1 down)))))
 
 (func (fixed-at [x f64] [decimals i32] [at (@ u8)]) -> i32
   (let ([words (word-at x at)])
@@ -310,6 +333,212 @@
         (frame-back! mark)
         n))))
 
+;;; ---------------------------------------------------------------- shortest
+;;; The shortest decimal that is read back as x: of those that are read
+;;; as x, the one of fewest digits that count, and of those the nearest
+;;; x, a half to the even one. x is m 2^e, and the f64s either side are
+;;; 2^e from it, but for the one below a power of 2, which is 2^(e - 1)
+;;; from it. What is read as x is from halfway to the one below to
+;;; halfway to the one above, and halfway too where m is even, as a
+;;; half is read as the even one: in units of 2^(e - 2), from 4m - 2,
+;;; or 4m - 1 below a power of 2, to 4m + 2.
+
+;; 5^k, for a k from 0 to 26: each below 2^61.
+(data fives i64
+  1 5 25 125 625 3125 15625 78125 390625 1953125 9765625 48828125
+  244140625 1220703125 6103515625 30517578125 152587890625 762939453125
+  3814697265625 19073486328125 95367431640625 476837158203125
+  2384185791015625 11920928955078125 59604644775390625 298023223876953125
+  1490116119384765625)
+
+;; The 128 bits (hi lo) shifted right by s, from 1 to 63, and what goes.
+(func inline (shifted [hi i64] [lo i64] [s i64]) -> (i64 i64)
+  (values (bit-or (shl hi (- 64 s)) (shr-u lo s))
+          (bit-and lo (- (shl (i64 1) s) 1))))
+
+;; The shortest digits of m 2^e, of an e from -86 to -1, or from -83
+;; where `below` is 1, under a power of 2: as a whole number, and the
+;; power of ten of its last digit. At p = ceil(-e log10 2) decimals
+;; (-e 1233/4096 is near enough this far), one more below a power of
+;; 2, 10^p is at least 2^-e and some whole number of 10^-p is read as
+;; x; 10^p (4m + j) 2^(e - 2) is (4m + j) 5^p 2^-s, s = 2 - e - p, of up
+;; to 116 bits: each worked out exactly, in two i64s. Then a digit at a
+;; time goes, while what is read as x has a whole number of the next
+;; power of ten, and what is left is the nearest x of those it has.
+(func (shortest-quick [m i64] [e i32] [below i32]) -> (i64 i32)
+  (let ([p (+ (shr (+ (* (- 0 e) 1233) 4095) 12) below)]
+        [s (i64 (- (- 2 e) p))]
+        [five (^ (+ fives p))]
+        [m4 (shl m 2)]
+        [nl (* m4 five)]
+        [nh (mul-high-u64 m4 five)]
+        [closed (= (bit-and m 1) 0)]
+        ;; halfway below, 4m 5^p less (2 - below) 5^p, and above
+        [gap (* five (i64 (- 2 below)))]
+        [ll (- nl gap)]
+        [(a a-rest) (shifted (- nh (i64 (<u nl gap))) ll s)]
+        [ul (+ nl (shl five 1))]
+        [(b b-rest) (shifted (+ nh (i64 (<u ul nl))) ul s)]
+        [(q q-rest) (shifted nh nl s)]
+        ;; the least and the most whole numbers read as x
+        [a (+ a (i64 (or (not closed) (!= a-rest 0))))]
+        [b (- b (i64 (and (not closed) (= b-rest 0))))]
+        [ten i64 1]
+        [j 0])
+    (loop fewer
+      (let ([a10 (/u (+ a 9) 10)]
+            [b10 (/u b 10)])
+        (when (<=u a10 b10)
+          (set! a a10)
+          (set! b b10)
+          (set! ten (* ten 10))
+          (inc! j)
+          (br fewer))))
+    ;; x in units of the last digit is n + rest / ten + q-rest 2^-s / ten
+    (let ([n (/u q ten)]
+          [rest (- q (* n ten))]
+          [half (shr-u ten 1)]
+          [half-s (shl (i64 1) (- s 1))]
+          [more (if (= j 0)
+                    (+ (i32 (>u q-rest half-s))
+                       (bit-and (= q-rest half-s) (i32 (bit-and n 1))))
+                    (or (>u rest half)
+                        (and (= rest half)
+                             (or (!= q-rest 0) (i32 (bit-and n 1))))))]
+          [n (+ n (i64 more))])
+      (values (if (<u n a) a (if (>u n b) b n)) (- j p)))))
+
+;; a less b, of na and nb limbs, b no more than a: in a's limbs.
+;; Returns how many there are then, the zeros at the top left out.
+(func (limbs-less! [a (@ i32)] [na i32] [b (@ i32)] [nb i32]) -> i32
+  (let ([borrow i64 0])
+    (for (i 0 na)
+      (let ([x (- (i64-u (^ (+ a i)))
+                  (if (< i nb) (i64-u (^ (+ b i))) (i64 0))
+                  borrow)])
+        (set! (^ (+ a i)) (i32 x))
+        (set! borrow (shr-u x 63))))
+    (while (and na (= (^ (+ a (- na 1))) 0))
+      (dec! na))
+    na))
+
+;; a + b into c's limbs, which may be a's. Returns how many there are.
+(func (limbs-sum! [c (@ i32)] [a (@ i32)] [na i32] [b (@ i32)] [nb i32])
+      -> i32
+  (let ([n (max na nb)]
+        [carry i64 0])
+    (for (i 0 n)
+      (let ([x (+ (if (< i na) (i64-u (^ (+ a i))) (i64 0))
+                  (if (< i nb) (i64-u (^ (+ b i))) (i64 0))
+                  carry)])
+        (set! (^ (+ c i)) (i32 x))
+        (set! carry (shr-u x 32))))
+    (when (!= carry 0)
+      (set! (^ (+ c n)) 1)
+      (inc! n))
+    n))
+
+;; The shortest digits of m 2^e, any, `below` 1 under a power of 2, at
+;; d: how many, and how many come before the point. Burger and
+;; Dybvig's, in limbs: x is r/s, and what is read as x is from (r -
+;; lo)/s to (r + hi)/s. With all brought below 1 by a power of ten, a
+;; digit is the whole part of 10r/s, and r what is left; the digits stop
+;; where those so far, or with the last one more, are read as x: of the
+;; two the nearer, a half to the even digit.
+(func (shortest-limbs [m i64] [e i32] [below i32] [d (@ u8)]) -> (i32 i32)
+  (let ([closed (= (bit-and m 1) 0)]
+        [up (max e 0)]
+        [r (limbs-of m)]
+        [nr (limbs-scaled! r 2 0 (+ up 1 below))]
+        [s (limbs-of 1)]
+        [ns (limbs-scaled! s 1 0 (+ (max (- 0 e) 0) 1 below))]
+        [lo (limbs-of 1)]
+        [nlo (limbs-scaled! lo 1 0 up)]
+        [hi (if below (limbs-of 1) lo)]
+        [nhi (if below (limbs-scaled! hi 1 0 (+ up 1)) nlo)]
+        [t (limbs-of 0)]
+        ;; the power of ten of the first digit, or one less
+        [k (i32 (ceil (- (* (f64 (+ e (- 63 (i32 (i64.clz m)))))
+                            0.30102999566398114)
+                         1e-10)))])
+    (if (>= k 0)
+        (set! ns (limbs-scaled! s ns k k))
+        (let ([tens (- 0 k)])
+          (set! nr (limbs-scaled! r nr tens tens))
+          (set! nlo (limbs-scaled! lo nlo tens tens))
+          (if below
+              (set! nhi (limbs-scaled! hi nhi tens tens))
+              (set! nhi nlo))))
+    ;; one less where r + hi is s or more: then 10s
+    (when (>= (limbs-compared t (limbs-sum! t r nr hi nhi) s ns)
+              (- 1 closed))
+      (set! ns (limbs-times! s ns 10 0))
+      (inc! k))
+    (let ([c 0])
+      (loop next
+        (set! nr (limbs-times! r nr 10 0))
+        (set! nlo (limbs-times! lo nlo 10 0))
+        (if below
+            (set! nhi (limbs-times! hi nhi 10 0))
+            (set! nhi nlo))
+        (let ([digit 48])
+          (while (>= (limbs-compared r nr s ns) 0)
+            (set! nr (limbs-less! r nr s ns))
+            (inc! digit))
+          (let ([low (<= (limbs-compared r nr lo nlo) (- closed 1))]
+                [high (>= (limbs-compared t (limbs-sum! t r nr hi nhi) s ns)
+                          (- 1 closed))])
+            (set! (^ (+ d c)) digit)
+            (inc! c)
+            (when (or low high)
+              ;; the digit one more where only it is read as x, or where
+              ;; 2r is past s, or is s after an odd digit
+              (let ([twice (limbs-compared t (limbs-sum! t r nr r nr) s ns)])
+                (when (or (not low)
+                          (and high
+                               (or (> twice 0)
+                                   (and (= twice 0) (bit-and digit 1)))))
+                  (set! (^ (+ d (- c 1))) (+ digit 1))))
+              (return (values c k))))
+          (br next))))))
+
+;; The shortest digits of an x above 0, not endless, at d, which has
+;; room for 24: how many, and how many come before the point.
+(func (shortest-digits [x f64] [d (@ u8)]) -> (i32 i32)
+  (let ([(m e) (f64-parts x)]
+        [below (and (= m #x10000000000000) (> e -1074))])
+    (if (and (>= e (if below -83 -86)) (< e 0))
+        (let ([(n tens) (shortest-quick m e below)]
+              [c (digits-at n d)])
+          (values c (+ c tens)))
+        (shortest-limbs m e below d))))
+
+;; Writes the shortest decimal that is read back as x: as it is from
+;; 10^-7 to below 10^21, else with an exponent, as JavaScript writes a
+;; number; -0 as -0.
+(func (shortest-at [x f64] [at (@ u8)]) -> i32
+  (let ([words (word-at x at)])
+    (when words
+      (return words))
+    (set! (^ at) 45)
+    (let ([minus (< (i64.reinterpret_f64 x) 0)]
+          [p (+ at minus)])
+      (if (= x 0.0)
+          (then (set! (^ p) 48)
+                (+ minus 1))
+          (else
+           (let ([mark (frame-mark)]
+                 [d ((@ u8) (frame-alloc 24))]
+                 [(c point) (shortest-digits (abs x) d)])
+             ;; what was worked out with zeros at its end has them still
+             (while (= (^ (+ d (- c 1))) 48)
+               (dec! c))
+             (let ([n (if (and (>= point -5) (<= point 21))
+                          (plain-at d c point (max 0 (- c point)) 0 p)
+                          (powered-at d c point p))])
+               (frame-back! mark)
+               (+ minus n))))))))
+
 ;;; ------------------------------------------------- into texts and strings
 
 (func (text-fixed! [t (@ (vec u8))] [x f64] [decimals i32])
@@ -319,6 +548,10 @@
 (func (text-figures! [t (@ (vec u8))] [x f64] [count i32])
   (vec-reserve! t decimal-most)
   (vec-added! t (figures-at x count (vec-end t))))
+
+(func (text-shortest! [t (@ (vec u8))] [x f64])
+  (vec-reserve! t decimal-most)
+  (vec-added! t (shortest-at x (vec-end t))))
 
 (func (text-clock! [t (@ (vec u8))] [seconds f64] [decimals i32])
   (vec-reserve! t decimal-most)
@@ -343,6 +576,10 @@
   (let ([s (frame-room)])
     (frame-string s (figures-at x count (str-bytes s)))))
 
+(func (shortest-string [x f64]) -> (@ str)
+  (let ([s (frame-room)])
+    (frame-string s (shortest-at x (str-bytes s)))))
+
 (func (clock-string [seconds f64] [decimals i32]) -> (@ str)
   (let ([s (frame-room)])
     (frame-string s (clock-at seconds decimals (str-bytes s)))))
@@ -359,6 +596,12 @@
 
 (func inline (digit? [c i32]) -> i32
   (<u (- c 48) 10))
+
+;; What a hex digit, 0-9, a-f or A-F, is worth, or -1 if c is none.
+(func (hex-digit [c i32]) -> i32
+  (cond [(digit? c) (- c #\0)]
+        [(<u (- (bit-or c 32) #\a) 6) (- (bit-or c 32) 87)]
+        [else -1]))
 
 ;; Where the spaces and tabs at `at` end: at another byte, or at `end`.
 (func (skip-blanks [at (@ u8)] [end (@ u8)]) -> (@ u8)

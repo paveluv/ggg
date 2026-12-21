@@ -1,0 +1,1347 @@
+;;; ggg/net/tls.schwa — a client of TLS 1.3 (RFC 8446), and of 1.2 (RFC
+;;; 5246) where a server has no 1.3, as a stream over a stream
+;;; (NETWORK.md, TLS 1.3, TLS 1.2): what is put into it goes down
+;;; enciphered, and what comes up out of it is what the server sent,
+;;; deciphered, once the handshake is done and the server's chain of
+;;; certificates is checked for the host (ggg/net/x509).
+;;;
+;;;   (tls-open who below host alpn store)   a stream, an (@ tls), over
+;;;                         `below`, which is its own from now on: for
+;;;                         `host`, the protocol `alpn` asked for ("" for
+;;;                         none), the chain checked against the
+;;;                         certificates of `store` ((x509-store), the
+;;;                         system's)
+;;;   (tls.version t)       #x0304, TLS 1.3, or #x0303, TLS 1.2, once
+;;;                         the server has said which
+;;;   (tls.suite t)         the suite the server chose, its number as
+;;;                         IANA has it: tls-aes128, tls-aes256 or
+;;;                         tls-chacha of 1.3, or one of 1.2's
+;;;   (tls-suite-name n)    its name, as IANA has it
+;;;   (tls.group t)         tls-x25519, tls-p256 or tls-p384: the group
+;;;                         of the keys exchanged; (tls-group-name g)
+;;;   (tls.path t)          the chain as checked: places of certificates,
+;;;                         (@ cert), the server's first
+;;;   (tls-trusted? t)      whether that chain was taken: it ends in a
+;;;                         certificate of the store. Until then, or if
+;;;                         it fails, the path is as far as it was checked
+;;;
+;;; The ClientHello offers the three ciphers, ChaCha20-Poly1305 first,
+;;; and a key share of X25519; a server that asks for P-256 or P-384
+;;; instead (a HelloRetryRequest) is given one. A CertificateRequest is
+;;; answered with no certificate; a KeyUpdate is met, and answered where
+;;; it asks; a NewSessionTicket is passed over. A failure is said in
+;;; words, and to the server by its alert. The stream ends at the
+;;; server's close_notify, and fails at an end without one, which may be
+;;; a body cut short. Not done: resuming, early data, a client's
+;;; certificate.
+;;;
+;;; TLS 1.2 is the same three ciphers, each by ECDHE with a key signed by
+;;; RSA or ECDSA, and by nothing else: no key exchange by RSA, no CBC, no
+;;; compression, no renegotiation. Its master secret is of the whole
+;;; handshake (RFC 7627), and a server that can't do that is refused, as
+;;; is a server of 1.3 that says in its random that it was made to speak
+;;; 1.2 on the way.
+
+(library (ggg net tls)
+  (layer 35)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host)
+          (ggg crypto bytes) (ggg crypto hash) (ggg crypto hmac)
+          (ggg crypto chacha) (ggg crypto aes) (ggg crypto x25519)
+          (ggg crypto ec) (ggg net stream) (ggg net tcp) (ggg net x509))
+  (export tls tls-open tls-trusted? tls-suite-name tls-group-name
+          tls-aes128 tls-aes256 tls-chacha tls-x25519 tls-p256 tls-p384))
+
+(const tls-aes128 #x1301)
+(const tls-aes256 #x1302)
+(const tls-chacha #x1303)
+(const tls-x25519 #x1d)
+(const tls-p256 #x17)
+(const tls-p384 #x18)
+
+;; Where the handshake is: what is waited for.
+;; TLS 1.2's own: tls-done, after the key exchange, before the
+;; ServerHelloDone.
+(consts 0 tls-waiting tls-hello tls-extensions tls-certificate tls-verify
+        tls-done tls-finished tls-talking)
+
+;; The alerts that are sent.
+(const alert-unexpected 10)
+(const alert-bad-mac 20)
+(const alert-overflow 22)
+(const alert-handshake 40)
+(const alert-bad-certificate 42)
+(const alert-illegal 47)
+(const alert-decode 50)
+(const alert-decrypt 51)
+(const alert-version 70)
+(const alert-unsupported 110)
+
+(const record-most 16640)               ; 2^14 and a cipher's 256
+(const message-most 131072)             ; a handshake message's bytes
+(const handshake-most 10000.0)          ; its milliseconds
+
+;; One way of the connection's: its keys and how many records went.
+(layout way
+  [seq i64]
+  [on i32]                              ; whether it is enciphered
+  [spare i32]
+  [secret u8 48]                        ; the traffic secret
+  [key u8 32]
+  [iv u8 12]
+  [spare-too u8 4]
+  [gcm gcm])
+
+(layout tls (sub stream)
+  [host (@ str)]
+  [alpn (@ str)]
+  [store (@ store)]
+  [phase i32]                           ; tls-waiting ... tls-talking
+  [retried i32]                         ; a HelloRetryRequest came
+  [asked i32]                           ; a CertificateRequest came
+  [closing i32]                         ; our close_notify went
+  [version i32]                         ; #x0304 or #x0303, or 0
+  [suite i32]
+  [cipher i32]                          ; tls-aes128, -aes256, -chacha
+  [group i32]
+  [share-size i32]                      ; of TLS 1.2's share, ours
+  [kind i32]                            ; the suite's hash
+  [size i32]                            ; and its bytes
+  [began f64]                           ; when the hello went
+  [hello (vec u8)]                      ; ours, until the hash is known
+  [hs queue]                            ; handshake bytes come, not yet
+                                        ; a whole message
+  [certs (vec u8)]                      ; the Certificate message, which
+  [chain (vec cert)]                    ; these keep places in
+  [path (vec i32)]
+  [transcript hash]
+  [session u8 32]
+  [theirs u8 32]                        ; TLS 1.2's server random
+  [share u8 100]                        ; and our share of its group
+  [mine u8 48]                          ; our private key
+  [secret u8 48]                        ; the handshake's, then master
+  [read way]
+  [write way]
+  [chacha chacha])
+
+;;; ---------------------------------------------------------------- reading
+;;; A cursor over bytes: what reads past its end makes it bad, and takes
+;;; nothing, so that a message is read whole and then looked at once.
+
+(layout cursor
+  [at (@ u8)]
+  [end (@ u8)]
+  [bad i32])
+
+(buffer outer cursor 1)
+(buffer list cursor 1)
+(buffer item cursor 1)
+
+(func (cursor-at! [c (@ cursor)] [at (@ u8)] [n i32])
+  (set! (cursor.at c) at)
+  (set! (cursor.end c) (+ at n))
+  (set! (cursor.bad c) 0))
+
+(func inline (more? [c (@ cursor)]) -> i32
+  (< (cursor.at c) (cursor.end c)))
+
+;; Whether it was read to its end, and no further.
+(func inline (whole? [c (@ cursor)]) -> i32
+  (and (not (cursor.bad c)) (= (cursor.at c) (cursor.end c))))
+
+;; Where the next n bytes are, which are taken.
+(func (bytes! [c (@ cursor)] [n i32]) -> (@ u8)
+  (let ([at (cursor.at c)])
+    (when (>u n (- (cursor.end c) at))
+      (set! (cursor.bad c) 1)
+      (set! (cursor.at c) (cursor.end c))
+      (return at))
+    (set! (cursor.at c) (+ at n))
+    at))
+
+;; A number of n bytes, big-endian; 0 past the end.
+(func (number! [c (@ cursor)] [n i32]) -> i32
+  (let ([at (bytes! c n)] [x 0])
+    (unless (cursor.bad c)
+      (for (k 0 n)
+        (set! x (bit-or (shl x 8) (^ (+ at k))))))
+    x))
+
+;; A length of `size` bytes and the bytes it counts, as a cursor of
+;; their own.
+(func (inner! [c (@ cursor)] [size i32] [to (@ cursor)])
+  (let ([n (number! c size)]
+        [at (bytes! c n)])
+    (set! (cursor.at to) at)
+    (set! (cursor.end to) (if (cursor.bad c) at (+ at n)))
+    (set! (cursor.bad to) (cursor.bad c))))
+
+(func inline (be16 [at (@ u8)]) -> i32
+  (bit-or (shl (^ at) 8) (^ (+ at 1))))
+
+;;; ---------------------------------------------------------------- keys
+
+(buffer zeros u8 48)
+(buffer hashed u8 64)                   ; a hash of the transcript
+(buffer early u8 48)                    ; secrets on their way
+(buffer later u8 48)
+(buffer finishing u8 48)                ; a Finished's key
+(buffer note u8 104)                     ; our Finished, or 1.2's
+                                        ; ClientKeyExchange
+(buffer info u8 160)
+(buffer copy hash 1)
+(buffer signed u8 168)                  ; what a signature is of
+(buffer digest u8 64)
+
+;; The transcript's hash so far, at `to`.
+(func (transcript! [t (@ tls)] [to (@ u8)])
+  (hash-copy! copy (tls.transcript t))
+  (hash-end! copy to))
+
+(func inline (heard! [t (@ tls)] [at (@ u8)] [whole i32])
+  (hash-add! (tls.transcript t) at whole))
+
+;; HKDF-Expand-Label: n bytes at `to`, of the secret, a label (with its
+;; "tls13 ") and a context. `to` is never the secret.
+(func (label! [t (@ tls)] [secret (@ u8)] [label (@ str)] [context (@ u8)]
+              [cn i32] [to (@ u8)] [n i32])
+  (let ([ln (str-len label)])
+    (set! (^ info) (shr-u n 8))
+    (set! (^ (+ info 1)) n)
+    (set! (^ (+ info 2)) ln)
+    (memory.copy (+ info 3) (str-bytes label) ln)
+    (set! (^ (+ info (+ 3 ln))) cn)
+    (memory.copy (+ info (+ 4 ln)) context cn)
+    (hkdf-expand (tls.kind t) secret (tls.size t) info (+ 4 ln cn) to n)))
+
+;; Derive-Secret: of the transcript so far, or of no messages.
+(func (derive! [t (@ tls)] [secret (@ u8)] [label (@ str)] [now i32]
+               [to (@ u8)])
+  (if now
+      (transcript! t hashed)
+      (hash-of (tls.kind t) hashed 0 hashed))
+  (label! t secret label hashed (tls.size t) to (tls.size t)))
+
+;; How many bytes the cipher's key is.
+(func inline (key-bytes [t (@ tls)]) -> i32
+  (if (= (tls.cipher t) tls-aes128) 16 32))
+
+;; A way whose key is there, made ready: its count from 0.
+(func (keyed! [t (@ tls)] [w (@ way)])
+  (set! (way.seq w) 0)
+  (unless (= (tls.cipher t) tls-chacha)
+    (gcm-key! (way.gcm w) (way.key w) (key-bytes t))))
+
+;; A way's keys, of a traffic secret.
+(func (keys! [t (@ tls)] [w (@ way)] [secret (@ u8)])
+  (memory.copy (way.secret w) secret (tls.size t))
+  (label! t secret "tls13 key" hashed 0 (way.key w) (key-bytes t))
+  (label! t secret "tls13 iv" hashed 0 (way.iv w) 12)
+  (keyed! t w)
+  (set! (way.on w) 1))
+
+;; A way's next secret, for a KeyUpdate.
+(func (updated! [t (@ tls)] [w (@ way)])
+  (label! t (way.secret w) "tls13 traffic upd" hashed 0 early (tls.size t))
+  (keys! t w early))
+
+;; The secrets of the handshake, of the secret shared: its keys both
+;; ways, and the master secret, kept.
+(func (secrets! [t (@ tls)] [shared (@ u8)] [n i32])
+  (let ([kind (tls.kind t)]
+        [size (tls.size t)]
+        [s (tls.secret t)])
+    (hkdf-extract kind zeros 0 zeros size early)
+    (derive! t early "tls13 derived" 0 later)
+    (hkdf-extract kind later size shared n s)
+    (derive! t s "tls13 c hs traffic" 1 early)
+    (keys! t (tls.write t) early)
+    (derive! t s "tls13 s hs traffic" 1 early)
+    (keys! t (tls.read t) early)
+    (derive! t s "tls13 derived" 0 later)
+    (hkdf-extract kind later size zeros size s)
+    (wipe! early 48)
+    (wipe! later 48)))
+
+;; A Finished's verify_data, by the secret of its side, of the
+;; transcript so far.
+(func (finished-of! [t (@ tls)] [secret (@ u8)] [to (@ u8)])
+  (let ([size (tls.size t)])
+    (label! t secret "tls13 finished" hashed 0 finishing size)
+    (transcript! t hashed)
+    (hmac-of (tls.kind t) finishing size hashed size to)))
+
+;; The suite the server chose: its cipher, and its hash.
+(func (chosen! [t (@ tls)] [suite i32])
+  (let ([cipher (case suite
+                  [(tls-aes128 #xc02b #xc02f) tls-aes128]
+                  [(tls-aes256 #xc02c #xc030) tls-aes256]
+                  [else tls-chacha])]
+        [kind (if (= cipher tls-aes256) hash-sha384 hash-sha256)])
+    (set! (tls.suite t) suite)
+    (set! (tls.cipher t) cipher)
+    (set! (tls.kind t) kind)
+    (set! (tls.size t) (hash-size kind))
+    (hash-init! (tls.transcript t) kind)))
+
+;; TLS 1.2's PRF (RFC 5246 5), of the suite's hash: n bytes at `to`, of
+;; the secret, a label and a seed. `to` is neither of them; the seed may
+;; be `hashed`, which is read first.
+(func (prf! [t (@ tls)] [secret (@ u8)] [sn i32] [label (@ str)]
+            [seed (@ u8)] [en i32] [to (@ u8)] [n i32])
+  (let ([kind (tls.kind t)]
+        [size (tls.size t)]
+        [ln (str-len label)]
+        [tail (+ info size)]                ; A(i), then the label and seed
+        [ls (+ ln en)]
+        [done 0])
+    (memory.copy tail (str-bytes label) ln)
+    (memory.copy (+ tail ln) seed en)
+    (hmac-of kind secret sn tail ls info)
+    (while (< done n)
+      (hmac-of kind secret sn info (+ size ls) hashed)
+      (memory.copy (+ to done) hashed (min size (- n done)))
+      (set! done (+ done size))
+      (hmac-of kind secret sn info size hashed)
+      (memory.copy info hashed size))
+    (wipe! info 160)
+    (wipe! hashed 64)))
+
+;; TLS 1.2's keys, of the master secret and the randoms (6.3): both
+;; ways', which are on once each side's change_cipher_spec has gone.
+(func (keys12! [t (@ tls)])
+  (let ([n (key-bytes t)]
+        [v (if (= (tls.cipher t) tls-chacha) 12 4)]
+        [w (tls.write t)]
+        [r (tls.read t)])
+    (memory.copy digest (tls.theirs t) 32)
+    (memory.copy (+ digest 32) (+ (sure (vec.data (tls.hello t))) 6) 32)
+    (prf! t (tls.secret t) 48 "key expansion" digest 64 signed
+          (+ n n v v))
+    (memory.copy (way.key w) signed n)
+    (memory.copy (way.key r) (+ signed n) n)
+    (memory.copy (way.iv w) (+ signed (+ n n)) v)
+    (memory.copy (way.iv r) (+ signed (+ n n v)) v)
+    (wipe! signed 168)
+    (keyed! t w)
+    (keyed! t r)))
+
+;; TLS 1.2's verify_data of a side, by its label, of the transcript.
+(func (finished12! [t (@ tls)] [label (@ str)] [to (@ u8)])
+  (transcript! t hashed)
+  (prf! t (tls.secret t) 48 label hashed (tls.size t) to 12))
+
+;;; ---------------------------------------------------------------- records
+
+(buffer nonce u8 12)
+(buffer two u8 2)
+(data change u8 1)
+
+;; The next record's nonce: the way's iv, its count xored on.
+(func (nonce! [w (@ way)]) -> (@ u8)
+  (memory.fill nonce 0 4)
+  (be64! (+ nonce 4) (way.seq w))
+  (for (k 0 12)
+    (let ([at (+ nonce k)])
+      (set! (^ at) (bit-xor (^ at) (^ (+ (way.iv w) k))))))
+  (set! (way.seq w) (+ (way.seq w) 1))
+  nonce)
+
+(func (header! [at (@ u8)] [type i32] [n i32])
+  (set! (^ at) type)
+  (set! (^ (+ at 1)) 3)
+  (set! (^ (+ at 2)) 3)
+  (set! (^ (+ at 3)) (shr-u n 8))
+  (set! (^ (+ at 4)) n))
+
+(buffer aad u8 13)
+
+;; TLS 1.2's additional data of a record: its count, type, version and
+;; the length of what it holds.
+(func (aad! [w (@ way)] [type i32] [n i32])
+  (be64! aad (way.seq w))
+  (header! (+ aad 8) type n))
+
+;; TLS 1.2's nonce of AES-GCM: the way's 4 bytes, then the count, which
+;; the record carries as well.
+(func (nonce12! [w (@ way)]) -> (@ u8)
+  (memory.copy nonce (way.iv w) 4)
+  (be64! (+ nonce 4) (way.seq w))
+  (set! (way.seq w) (+ (way.seq w) 1))
+  nonce)
+
+;; A record of TLS 1.2, enciphered: AES-GCM's carries its count before
+;; what it holds; ChaCha20's nonce is made as 1.3's is.
+(func (sealed12! [t (@ tls)] [q (@ queue)] [type i32] [from (@ u8)]
+                 [n i32])
+  (let ([w (tls.write t)]
+        [gcm (!= (tls.cipher t) tls-chacha)]
+        [e (if gcm 8 0)]
+        [at (queue-room! q (+ n e 21))]
+        [body (+ at (+ 5 e))]
+        [tag (+ body n)])
+    (header! at type (+ n e 16))
+    (memory.copy body from n)
+    (aad! w type n)
+    (if gcm
+        (let ([v (nonce12! w)])
+          (memory.copy (+ at 5) (+ v 4) 8)
+          (gcm-seal! (way.gcm w) v aad 13 body n tag))
+        (let ([c (tls.chacha t)])
+          (chacha-key! c (way.key w) (nonce! w))
+          (chacha-seal! c aad 13 body n tag)))
+    (queue-added! q (+ n e 21))))
+
+;; A record of the type, of n bytes at `from`, put to go down:
+;; enciphered once there are keys.
+(func (sealed! [t (@ tls)] [type i32] [from (@ u8)] [n i32])
+  (let ([q (stream.goes (sure (stream.below t)))]
+        [w (tls.write t)])
+    (cond
+      [(not (way.on w))
+       (let ([at (queue-room! q (+ n 5))])
+         (header! at type n)
+         (memory.copy (+ at 5) from n)
+         (queue-added! q (+ n 5)))]
+      [(= (tls.version t) #x0303) (sealed12! t q type from n)]
+      [else
+        (let ([at (queue-room! q (+ n 22))]
+              [body (+ at 5)]
+              [tag (+ body (+ n 1))])
+          (header! at 23 (+ n 17))
+          (memory.copy body from n)
+          (set! (^ (+ body n)) type)
+          (if (= (tls.cipher t) tls-chacha)
+              (let ([c (tls.chacha t)])
+                (chacha-key! c (way.key w) (nonce! w))
+                (chacha-seal! c at 5 body (+ n 1) tag))
+              (gcm-seal! (way.gcm w) (nonce! w) at 5 body (+ n 1) tag))
+          (queue-added! q (+ n 22)))])))
+
+;; Deciphers the record of n bytes after the header at `at`, where it
+;; is: its type within, and how many bytes it holds; type 0 if it was
+;; changed on the way.
+(func (opened! [t (@ tls)] [at (@ u8)] [n i32]) -> (i32 i32)
+  (let ([w (tls.read t)]
+        [body (+ at 5)]
+        [m (- n 16)]
+        [tag (+ body m)])
+    (when (< m 1)
+      (return 0 0))
+    (unless (if (= (tls.cipher t) tls-chacha)
+                (let ([c (tls.chacha t)])
+                  (chacha-key! c (way.key w) (nonce! w))
+                  (chacha-open! c at 5 body m tag))
+                (gcm-open! (way.gcm w) (nonce! w) at 5 body m tag))
+      (return 0 0))
+    ;; the type is the last byte that is not 0
+    (while (and (> m 0) (= (^ (+ body (- m 1))) 0))
+      (dec! m))
+    (if (> m 0)
+        (values (^ (+ body (- m 1))) (- m 1))
+        (values 0 0))))
+
+;; Deciphers a record of TLS 1.2, of the type and n bytes after the
+;; header at `at`, where it is: where what it held is, and how many
+;; bytes; -1 if it was changed on the way.
+(func (opened12! [t (@ tls)] [type i32] [at (@ u8)] [n i32])
+  -> ((@ u8) i32)
+  (let ([w (tls.read t)]
+        [gcm (!= (tls.cipher t) tls-chacha)]
+        [e (if gcm 8 0)]
+        [body (+ at (+ 5 e))]
+        [m (- n e 16)]
+        [tag (+ body m)])
+    (when (< m 0)
+      (return at -1))
+    (aad! w type m)
+    (unless (if gcm
+                (let ([v (nonce12! w)])
+                  ;; the count that the record carries, in our count's
+                  ;; place: the additional data has ours
+                  (memory.copy (+ v 4) (+ at 5) 8)
+                  (gcm-open! (way.gcm w) v aad 13 body m tag))
+                (let ([c (tls.chacha t)])
+                  (chacha-key! c (way.key w) (nonce! w))
+                  (chacha-open! c aad 13 body m tag)))
+      (return at -1))
+    (values body m)))
+
+;; An alert, to the server.
+(func (alert-send! [t (@ tls)] [level i32] [code i32])
+  (set! (^ two) level)
+  (set! (^ (+ two 1)) code)
+  (sealed! t 21 two 2))
+
+;; It failed: says why, and tells the server by the alert of `code`.
+(func (fail! [t (@ tls)] [code i32] [why (@ str)])
+  (when (< (stream.state t) stream-ended)
+    (stream-fail! t why)
+    (alert-send! t 2 code)))
+
+;;; ---------------------------------------------------------------- the hello
+
+(buffer numbers u8 16)
+
+;; The ciphers, 1.3's and then 1.2's, by ECDHE and an AEAD alone, the
+;; same three; and no compression.
+(data hello-ciphers u8 #x00 #x12 #x13 #x03 #x13 #x01 #x13 #x02
+      #xcc #xa9 #xcc #xa8 #xc0 #x2b #xc0 #x2f #xc0 #x2c #xc0 #x30 #x01 #x00)
+
+;; The groups, X25519, P-256 and P-384; the ways of signing that are checked
+;; here, ECDSA's, PSS's, and PKCS #1's for certificates and TLS 1.2
+;; alone; TLS 1.2's points uncompressed, its master secret of the whole
+;; handshake (RFC 7627), and no renegotiation (RFC 5746); and the
+;; versions, 1.3 and 1.2.
+(data hello-extensions u8
+      #x00 #x0a #x00 #x08 #x00 #x06 #x00 #x1d #x00 #x17 #x00 #x18
+      #x00 #x0d #x00 #x12 #x00 #x10 #x04 #x03 #x05 #x03 #x08 #x04
+      #x08 #x05 #x08 #x06 #x04 #x01 #x05 #x01 #x06 #x01
+      #x00 #x0b #x00 #x02 #x01 #x00
+      #x00 #x17 #x00 #x00
+      #xff #x01 #x00 #x01 #x00
+      #x00 #x2b #x00 #x05 #x04 #x03 #x04 #x03 #x03)
+
+(func (random! [at (@ u8)] [n i32]) -> i32
+  (= (host-random at n) n))
+
+(func (u16! [m (@ (vec u8))] [x i32])
+  (vec-push-byte! m (shr-u x 8))
+  (vec-push-byte! m (bit-and x 255)))
+
+;; Room for a length of `size` bytes, which length! writes once what it
+;; counts is written: where it is.
+(func (spot! [m (@ (vec u8))] [size i32]) -> i32
+  (let ([at (vec-count m)])
+    (for (k 0 size)
+      (vec-push-byte! m 0))
+    at))
+
+(func (length! [m (@ (vec u8))] [at i32] [size i32])
+  (let ([n (- (vec-count m) at size)]
+        [to (+ (sure (vec.data m)) at)])
+    (for (k 0 size)
+      (set! (^ (+ to k)) (shr-u n (* 8 (- size 1 k)))))))
+
+;; Bytes of a string, after a length of `size` bytes.
+(func (named! [m (@ (vec u8))] [size i32] [s (@ str)])
+  (let ([at (spot! m size)])
+    (vec-append! m (str-bytes s) (str-len s))
+    (length! m at size)))
+
+;; Writes the ClientHello, with a key share of the group and the cookie
+;; of a HelloRetryRequest, and puts it to go down.
+(func (hello-send! [t (@ tls)] [group i32] [cookie (@ u8)] [cn i32])
+  (let ([m (tls.hello t)])
+    (vec-clear! m)
+    (vec-push-byte! m 1)
+    (let ([body (spot! m 3)])
+      (u16! m #x0303)
+      (vec-reserve! m 32)
+      (drop (random! (vec-end m) 32))
+      (vec-added! m 32)
+      (vec-push-byte! m 32)
+      (vec-append! m (tls.session t) 32)
+      (vec-append! m hello-ciphers (size-of hello-ciphers))
+      (let ([all (spot! m 2)])
+        ;; the server's name, unless it is an address
+        (unless (address-read! numbers (tls.host t))
+          (u16! m 0)
+          (let ([a (spot! m 2)]
+                [b (spot! m 2)])
+            (vec-push-byte! m 0)
+            (named! m 2 (tls.host t))
+            (length! m b 2)
+            (length! m a 2)))
+        (vec-append! m hello-extensions (size-of hello-extensions))
+        ;; the key share
+        (u16! m 51)
+        (let ([a (spot! m 2)]
+              [b (spot! m 2)]
+              [n (share-size group)])
+          (u16! m group)
+          (u16! m n)
+          (vec-reserve! m n)
+          (drop (share-made! t group (vec-end m)))
+          (vec-added! m n)
+          (length! m b 2)
+          (length! m a 2))
+        (when (str-len (tls.alpn t))
+          (u16! m 16)
+          (let ([a (spot! m 2)]
+                [b (spot! m 2)])
+            (named! m 1 (tls.alpn t))
+            (length! m b 2)
+            (length! m a 2)))
+        (when cn
+          (u16! m 44)
+          (u16! m (+ cn 2))
+          (u16! m cn)
+          (vec-append! m cookie cn))
+        (length! m all 2))
+      (length! m body 3))
+    (let ([at (sure (vec.data m))]
+          [n (vec-count m)])
+      (sealed! t 22 at n)
+      (when (tls.retried t)
+        (heard! t at n)))))
+
+;;; ------------------------------------------------------------- the server's
+
+;; The random of a HelloRetryRequest: SHA-256 of "HelloRetryRequest".
+(data retry-random u8
+      #xcf #x21 #xad #x74 #xe5 #x9a #x61 #x11 #xbe #x1d #x8c #x02 #x1e #x65
+      #xb8 #x91 #xc2 #xa2 #x11 #x16 #x7a #xbb #x8c #x5e #x07 #x9e #x09 #xe2
+      #xc8 #xa8 #x33 #x9c)
+
+;; The end of the random of a server of 1.3 that was asked for 1.2 alone
+;; (4.1.3): "DOWNGRD" and 1.
+(data downgraded u8 #x44 #x4f #x57 #x4e #x47 #x52 #x44 #x01)
+
+(func (too-old) -> (@ str)
+  "the server speaks no TLS that is spoken here, 1.3 or 1.2")
+
+;; Whether the protocol that the server chose, of the extension at x, is
+;; the one offered.
+(func (alpn-ok? [t (@ tls)] [x (@ cursor)]) -> i32
+  (let ([alpn (tls.alpn t)]
+        [names (number! x 2)]
+        [n (number! x 1)]
+        [name (bytes! x n)])
+    (and (whole? x) (= names (+ n 1)) (> n 0) (= n (str-len alpn))
+         (same-secret? name (str-bytes alpn) n))))
+
+(func (server-hello! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([c outer] [e list] [x item])
+    (cursor-at! c (+ at 4) (- whole 4))
+    (cursor-at! e at 0)
+    (let ([legacy (number! c 2)]
+          [random (bytes! c 32)]
+          [sn (number! c 1)]
+          [session (bytes! c sn)]
+          [suite (number! c 2)]
+          [compression (number! c 1)]
+          [retry (and (not (cursor.bad c))
+                      (same-secret? random retry-random 32))]
+          [version 0]
+          [group 0]
+          [share at]
+          [n 0]
+          [cookie at]
+          [cn 0]
+          [odd 0]                       ; what was not asked for
+          [only13 0]                    ; what 1.3 has alone
+          [only12 0]                    ; and 1.2
+          [ems 0]
+          [alpn 1])
+      (when (more? c)
+        (inner! c 2 e))
+      (while (more? e)
+        (let ([type (number! e 2)])
+          (inner! e 2 x)
+          (case type
+            [(43) (set! version (number! x 2))]
+            [(51)
+             (set! only13 1)
+             (set! group (number! x 2))
+             (unless retry
+               (set! n (number! x 2))
+               (set! share (bytes! x n)))]
+            [(44)
+             (set! only13 1)
+             (set! cn (number! x 2))
+             (set! cookie (bytes! x cn))]
+            [(23) (set! only12 1) (set! ems 1)]
+            [(16) (set! only12 1) (set! alpn (alpn-ok? t x))]
+            ;; that the name was taken, the points' forms, renegotiation
+            [(0 11 #xff01) (set! only12 1)
+                           (set! (cursor.at x) (cursor.end x))]
+            [else (set! (cursor.at x) (cursor.end x))
+                  (set! odd 1)])
+          (unless (whole? x)
+            (set! (cursor.bad e) 1))))
+      (cond
+        [(not (and (whole? c) (whole? e)))
+         (fail! t alert-decode "the server's hello is not as TLS has it")]
+        [(not version)
+         (if (= legacy #x0303)
+             (hello12! t at whole suite random sn compression
+                       (bit-or odd only13) ems alpn)
+             (fail! t alert-version (too-old)))]
+        [(!= version #x0304)
+         (fail! t alert-illegal "the server's hello is not as TLS has it")]
+        [(or odd only12)
+         (fail! t alert-unsupported
+                "the server's hello has what it was not asked for")]
+        [(or (!= legacy #x0303) (!= sn 32) compression
+             (not (same-secret? session (tls.session t) 32)))
+         (fail! t alert-illegal "the server's hello is not as TLS 1.3 has it")]
+        [(or (not (one-of suite tls-aes128 tls-aes256 tls-chacha))
+             (and (tls.suite t) (!= suite (tls.suite t))))
+         (fail! t alert-illegal
+                "the server chose a cipher that it was not offered")]
+        [else
+         (set! (tls.version t) #x0304)
+         (if retry
+             (retried! t at whole suite group cookie cn)
+             (hello-done! t at whole suite group share n))]))))
+
+;; A ServerHello of TLS 1.2: its suite, its random, and that the master
+;; secret is to be of the whole handshake (RFC 7627), which is asked.
+(func (hello12! [t (@ tls)] [at (@ u8)] [whole i32] [suite i32]
+                [random (@ u8)] [sn i32] [compression i32] [odd i32]
+                [ems i32] [alpn i32])
+  (cond
+    [(or (tls.retried t) (> sn 32) compression)
+     (fail! t alert-illegal "the server's hello is not as TLS 1.2 has it")]
+    [(not (one-of suite #xcca9 #xcca8 #xc02b #xc02f #xc02c #xc030))
+     (fail! t alert-illegal
+            "the server chose a cipher that it was not offered")]
+    [(same-secret? (+ random 24) downgraded 8)
+     (fail! t alert-illegal
+            "the server speaks TLS 1.3, and was made to speak 1.2 on the \
+way")]
+    [odd
+     (fail! t alert-unsupported
+            "the server's hello has what it was not asked for")]
+    [(not alpn)
+     (fail! t alert-illegal
+            "the server chose a protocol that it was not offered")]
+    [(not ems)
+     (fail! t alert-handshake
+            "the server's TLS 1.2 has no extended master secret (RFC 7627)")]
+    [else
+     (set! (tls.version t) #x0303)
+     (chosen! t suite)
+     (memory.copy (tls.theirs t) random 32)
+     (heard! t (sure (vec.data (tls.hello t))) (vec-count (tls.hello t)))
+     (heard! t at whole)
+     (wipe! (tls.mine t) 48)
+     (set! (tls.phase t) tls-certificate)]))
+
+;; A HelloRetryRequest: the hello again, with a share of the group it
+;; asks for, P-256 or P-384.
+(func (retried! [t (@ tls)] [at (@ u8)] [whole i32] [suite i32]
+                [group i32] [cookie (@ u8)] [cn i32])
+  (cond
+    [(tls.retried t)
+     (fail! t alert-unexpected "the server asked twice for another hello")]
+    [(not (one-of group tls-p256 tls-p384))
+     (fail! t alert-illegal
+            "the server asked for a group that it was not offered")]
+    [else
+     (chosen! t suite)
+     ;; the first hello, as its hash alone (4.4.1)
+     (let ([m (tls.hello t)]
+           [size (tls.size t)])
+       (memory.fill hashed 0 3)
+       (set! (^ hashed) 254)
+       (set! (^ (+ hashed 3)) size)
+       (heard! t hashed 4)
+       (hash-of (tls.kind t) (sure (vec.data m)) (vec-count m) hashed)
+       (heard! t hashed size))
+     (heard! t at whole)
+     (set! (tls.retried t) 1)
+     (set! (tls.group t) group)
+     (sealed! t 20 change 1)
+     (hello-send! t group cookie cn)]))
+
+;; A share's bytes, of a group.
+(func (share-size [group i32]) -> i32
+  (case group [(tls-x25519) 32] [(tls-p256) 65] [else 97]))
+
+(func (curve-of [group i32]) -> (@ curve)
+  (if (= group tls-p256) (curve-p256) (curve-p384)))
+
+;; The secret of our private key and the server's share of the group, at
+;; `to`: how many bytes it is, or 0 where the share is none. Our key is
+;; wiped.
+(func (agreed! [t (@ tls)] [group i32] [share (@ u8)] [n i32] [to (@ u8)])
+  -> i32
+  (let ([mine (tls.mine t)]
+        [size 32]
+        [any 0])
+    (if (= group tls-x25519)
+        (when (= n 32)
+          (x25519 to mine share)
+          (for (k 0 32)
+            (set! any (bit-or any (^ (+ to k))))))
+        (let ([c (curve-of group)])
+          (set! size (curve.size c))
+          (set! any (ec-shared c to mine share n))))
+    (wipe! mine 48)
+    (unless any
+      (fail! t alert-illegal "the server's key share is not one"))
+    (if any size 0)))
+
+;; Our private key of the group, and its share at `to`: how many bytes.
+(func (share-made! [t (@ tls)] [group i32] [to (@ u8)]) -> i32
+  (let ([mine (tls.mine t)])
+    (if (= group tls-x25519)
+        (begin
+          (drop (random! mine 32))
+          (x25519-base to mine))
+        (let ([c (curve-of group)]
+              [size (curve.size c)])
+          (drop (random! mine size))
+          (while (not (ec-public c to mine))
+            (drop (random! mine size)))))
+    (share-size group)))
+
+;; The ServerHello: the secret shared, and the keys of the handshake.
+(func (hello-done! [t (@ tls)] [at (@ u8)] [whole i32] [suite i32]
+                   [group i32] [share (@ u8)] [n i32])
+  (when (!= group (if (tls.retried t) (tls.group t) tls-x25519))
+    (fail! t alert-illegal
+           "the server chose a group that it was not offered")
+    (return))
+  (let ([size (agreed! t group share n early)])
+    (unless size
+      (return))
+    (set! (tls.group t) group)
+    (unless (tls.retried t)
+      (chosen! t suite)
+      (heard! t (sure (vec.data (tls.hello t))) (vec-count (tls.hello t)))
+      (sealed! t 20 change 1))
+    (heard! t at whole)
+    (memory.copy finishing early size)
+    (secrets! t finishing size)
+    (wipe! finishing 48)
+    (set! (tls.phase t) tls-extensions)))
+
+;; EncryptedExtensions: of them, the protocol chosen is looked at.
+(func (extensions! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([c outer] [e list] [x item])
+    (cursor-at! c (+ at 4) (- whole 4))
+    (inner! c 2 e)
+    (while (more? e)
+      (let ([type (number! e 2)])
+        (inner! e 2 x)
+        (when (and (= type 16) (not (alpn-ok? t x)))
+          (fail! t alert-illegal
+                 "the server chose a protocol that it was not offered")
+          (return))))
+    (unless (and (whole? c) (whole? e))
+      (fail! t alert-decode "the server's extensions are not as TLS has them")
+      (return))
+    (heard! t at whole)
+    (set! (tls.phase t) tls-certificate)))
+
+;; A CertificateRequest, of the handshake: 1.3's context is empty, and
+;; 1.2's kinds of certificate are some.
+(func (request! [t (@ tls)] [at (@ u8)] [whole i32])
+  (unless (and (>= whole 7)
+               (= (= (^ (+ at 4)) 0) (= (tls.version t) #x0304)))
+    (fail! t alert-decode "the server's request is not as TLS has it")
+    (return))
+  (set! (tls.asked t) 1)
+  (heard! t at whole))
+
+;; The server's certificates, read and their chain checked.
+(func (certificate! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([m (tls.certs t)]
+        [chain (tls.chain t)]
+        [c outer] [e list] [x item])
+    (vec-append! m at whole)
+    (cursor-at! c (+ (sure (vec.data m)) 4) (- whole 4))
+    ;; 1.2's has no context, and its certificates no extensions
+    (let ([v13 (= (tls.version t) #x0304)]
+          [context (if v13 (number! c 1) 0)])
+      (inner! c 3 e)
+      (while (more? e)
+        (let ([n (number! e 3)]
+              [der (bytes! e n)])
+          (when v13
+            (inner! e 2 x))
+          (unless (cursor.bad e)
+            (unless (cert-read! (vec-push! chain) der n)
+              (when (= (vec-count chain) 1)
+                (fail! t alert-bad-certificate
+                       "the server's certificate is not one that is read here")
+                (return))
+              (vec-shorten! chain (- (vec-count chain) 1))))))
+      (when (or context (not (whole? c)) (not (whole? e)))
+        (fail! t alert-decode
+               "the server's certificates are not as TLS has them")
+        (return)))
+    (let ([why (text-of none)])
+      (if (x509-check chain (store.certs (tls.store t)) (tls.host t)
+                      (i64 (/ (host-now) 1000.0)) (tls.path t) why)
+          (then (heard! t at whole)
+                (set! (tls.phase t) tls-verify))
+          (else (let ([s (text->str none why)])
+                  (fail! t alert-bad-certificate s)
+                  (mem-free none (i32 s) (str-room (str-len s))))))
+      (text-free! why))))
+
+;; TLS 1.2's ServerKeyExchange: the server's share of a group, signed
+;; with the randoms by its certificate's key (RFC 8422 5.4); our share,
+;; and the secret of the two, kept until the ServerHelloDone.
+(func (key-exchange! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([c outer]
+        [leaf (vec-at (tls.chain t) 0)]
+        [rsa (= (cert.key-kind leaf) key-rsa)])
+    (cursor-at! c (+ at 4) (- whole 4))
+    (let ([params (cursor.at c)]
+          [curve (number! c 1)]
+          [group (number! c 2)]
+          [n (number! c 1)]
+          [point (bytes! c n)]
+          [pn (- (cursor.at c) params)]
+          [scheme (number! c 2)]
+          [sn (number! c 2)]
+          [sig (bytes! c sn)]
+          [by (if rsa sig-rsa 0)]
+          [hash hash-sha256])
+      (case scheme
+        [(#x0401) (nop)]
+        [(#x0501) (set! hash hash-sha384)]
+        [(#x0601) (set! hash hash-sha512)]
+        [(#x0804) (set! by (if rsa sig-pss 0))]
+        [(#x0805) (set! by (if rsa sig-pss 0)) (set! hash hash-sha384)]
+        [(#x0806) (set! by (if rsa sig-pss 0)) (set! hash hash-sha512)]
+        [(#x0403) (set! by (if rsa 0 sig-ecdsa))]
+        [(#x0503) (set! by (if rsa 0 sig-ecdsa)) (set! hash hash-sha384)]
+        [else (set! by 0)])
+      (cond
+        [(not (whole? c))
+         (fail! t alert-decode
+                "the server's key exchange is not as TLS has it")
+         (return)]
+        [(or (!= curve 3) (not (one-of group tls-x25519 tls-p256 tls-p384))
+             (!= n (share-size group)))
+         (fail! t alert-illegal
+                "the server chose a group that it was not offered")
+         (return)]
+        [(not by)
+         (fail! t alert-illegal
+                "the server signed in a way that it was not asked to")
+         (return)]
+        [else (nop)])
+      (memory.copy signed (+ (sure (vec.data (tls.hello t))) 6) 32)
+      (memory.copy (+ signed 32) (tls.theirs t) 32)
+      (memory.copy (+ signed 64) params pn)
+      (hash-of hash signed (+ 64 pn) digest)
+      (unless (cert-key-signed? leaf by hash sig sn digest)
+        (fail! t alert-decrypt
+               "the server's signature of its key share is not its key's")
+        (return))
+      (set! (tls.share-size t) (share-made! t group (tls.share t)))
+      (unless (agreed! t group point n (tls.secret t))
+        (return))
+      (set! (tls.group t) group))
+    (heard! t at whole)
+    (set! (tls.phase t) tls-done)))
+
+;; The empty Certificate of TLS 1.2, which answers its request.
+(data no-certificate12 u8 11 0 0 3 0 0 0)
+
+;; TLS 1.2's ServerHelloDone: our Certificate if it was asked, our share,
+;; the master secret of the handshake so far (RFC 7627), the keys, and
+;; our change_cipher_spec and Finished.
+(func (server-done! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([n (tls.share-size t)]
+        [s (tls.secret t)])
+    (unless (= whole 4)
+      (fail! t alert-decode "the server's ServerHelloDone is not as TLS has it")
+      (return))
+    (heard! t at whole)
+    (when (tls.asked t)
+      (sealed! t 22 no-certificate12 (size-of no-certificate12))
+      (heard! t no-certificate12 (size-of no-certificate12)))
+    (set! (^ note) 16)
+    (set! (^ (+ note 1)) 0)
+    (set! (^ (+ note 2)) 0)
+    (set! (^ (+ note 3)) (+ n 1))
+    (set! (^ (+ note 4)) n)
+    (memory.copy (+ note 5) (tls.share t) n)
+    (sealed! t 22 note (+ n 5))
+    (heard! t note (+ n 5))
+    (memory.copy early s 48)
+    (transcript! t hashed)
+    (prf! t early (if (= (tls.group t) tls-p384) 48 32)
+          "extended master secret" hashed (tls.size t) s 48)
+    (wipe! early 48)
+    (keys12! t)
+    (sealed! t 20 change 1)
+    (set! (way.on (tls.write t)) 1)
+    (set! (^ note) 20)
+    (memory.fill (+ note 1) 0 2)
+    (set! (^ (+ note 3)) 12)
+    (finished12! t "client finished" (+ note 4))
+    (sealed! t 22 note 16)
+    (heard! t note 16)
+    (set! (tls.phase t) tls-finished)))
+
+;; CertificateVerify: the server's key's signature of the transcript.
+(func (verify! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([c outer]
+        [leaf (vec-at (tls.chain t) 0)]
+        [kind (cert.key-kind leaf)]
+        [by sig-pss]
+        [hash hash-sha256])
+    (cursor-at! c (+ at 4) (- whole 4))
+    (let ([scheme (number! c 2)]
+          [n (number! c 2)]
+          [sig (bytes! c n)])
+      (unless (whole? c)
+        (fail! t alert-decode "the server's signature is not as TLS has it")
+        (return))
+      (case scheme
+        [(#x0403) (set! by (if (= kind key-p256) sig-ecdsa 0))]
+        [(#x0503) (set! by (if (= kind key-p384) sig-ecdsa 0))
+                  (set! hash hash-sha384)]
+        [(#x0804) (nop)]
+        [(#x0805) (set! hash hash-sha384)]
+        [(#x0806) (set! hash hash-sha512)]
+        [else (set! by 0)])
+      (unless by
+        (fail! t alert-illegal
+               "the server signed in a way that it was not asked to")
+        (return))
+      (memory.fill signed 32 64)
+      (memory.copy (+ signed 64)
+                   (str-bytes "TLS 1.3, server CertificateVerify") 33)
+      (set! (^ (+ signed 97)) 0)
+      (transcript! t (+ signed 98))
+      (hash-of hash signed (+ 98 (tls.size t)) digest)
+      (unless (cert-key-signed? leaf by hash sig n digest)
+        (fail! t alert-decrypt
+               "the server's signature of the handshake is not its key's")
+        (return)))
+    (heard! t at whole)
+    (set! (tls.phase t) tls-finished)))
+
+;; The empty Certificate that answers a CertificateRequest.
+(data no-certificate u8 11 0 0 4 0 0 0 0)
+
+;; The server's Finished of TLS 1.2: the handshake is done.
+(func (finished12-came! [t (@ tls)] [at (@ u8)] [whole i32])
+  (finished12! t "server finished" (+ note 4))
+  (unless (and (= whole 16) (same-secret? (+ note 4) (+ at 4) 12))
+    (fail! t alert-decrypt "the server's Finished is not the handshake's")
+    (return))
+  (wipe! (tls.secret t) 48)
+  (set! (tls.phase t) tls-talking)
+  (stream-opened! t))
+
+;; The server's Finished; then the keys of what is said after, and ours.
+(func (finished! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([size (tls.size t)]
+        [s (tls.secret t)])
+    (finished-of! t (way.secret (tls.read t)) (+ note 4))
+    (unless (and (= whole (+ 4 size)) (same-secret? (+ note 4) (+ at 4) size))
+      (fail! t alert-decrypt "the server's Finished is not the handshake's")
+      (return))
+    (heard! t at whole)
+    (derive! t s "tls13 c ap traffic" 1 later)
+    (derive! t s "tls13 s ap traffic" 1 early)
+    (keys! t (tls.read t) early)
+    (when (tls.asked t)
+      (sealed! t 22 no-certificate (size-of no-certificate))
+      (heard! t no-certificate (size-of no-certificate)))
+    (finished-of! t (way.secret (tls.write t)) (+ note 4))
+    (set! (^ note) 20)
+    (memory.fill (+ note 1) 0 2)
+    (set! (^ (+ note 3)) size)
+    (sealed! t 22 note (+ 4 size))
+    (keys! t (tls.write t) later)
+    (wipe! s 48)
+    (wipe! early 48)
+    (wipe! later 48)
+    (wipe! finishing 48)
+    (set! (tls.phase t) tls-talking)
+    (stream-opened! t)))
+
+(data key-update u8 24 0 0 1 0)
+
+;; A KeyUpdate: the server's next keys, and ours if it asks.
+(func (key-update! [t (@ tls)] [at (@ u8)] [whole i32])
+  (let ([ask (^ (+ at 4))])
+    (unless (and (= whole 5) (<=u ask 1))
+      (fail! t alert-decode "the server's KeyUpdate is not as TLS has it")
+      (return))
+    (updated! t (tls.read t))
+    (when ask
+      (sealed! t 22 key-update (size-of key-update))
+      (updated! t (tls.write t)))
+    (wipe! early 48)))
+
+;; A whole message of the handshake, and how many bytes come after it
+;; in what has come: none may after one that changes the keys.
+(func (message! [t (@ tls)] [at (@ u8)] [whole i32] [left i32])
+  (let ([type (^ at)]
+        [phase (tls.phase t)]
+        [v12 (= (tls.version t) #x0303)])
+    (cond
+      [(and left (or (= type 20) (= type 24)))
+       (fail! t alert-unexpected
+              "the server sent more of the handshake under the old keys")]
+      [(and (= phase tls-hello) (= type 2))
+       (server-hello! t at whole)
+       ;; 1.3's keys change after its hello
+       (when (and left (= (tls.version t) #x0304))
+         (fail! t alert-unexpected
+                "the server sent more of the handshake under the old keys"))]
+      [(and (= phase tls-extensions) (= type 8)) (extensions! t at whole)]
+      [(and (= phase (if v12 tls-done tls-certificate)) (= type 13)
+            (not (tls.asked t)))
+       (request! t at whole)]
+      [(and (= phase tls-certificate) (= type 11)) (certificate! t at whole)]
+      [(and (= phase tls-verify) (= type (if v12 12 15)))
+       (if v12 (key-exchange! t at whole) (verify! t at whole))]
+      [(and (= phase tls-done) (= type 14)) (server-done! t at whole)]
+      [(and (= phase tls-finished) (= type 20))
+       (if v12 (finished12-came! t at whole) (finished! t at whole))]
+      ;; a ticket of 1.3, and 1.2's HelloRequest: neither is taken up
+      [(and (= phase tls-talking) (= type (if v12 0 4))) (nop)]
+      [(and (= phase tls-talking) (= type 24) (not v12))
+       (key-update! t at whole)]
+      [else
+       (fail! t alert-unexpected
+              "the server sent a message of the handshake out of place")])))
+
+;; Bytes of the handshake: each message, once it has come whole.
+(func (handshake! [t (@ tls)] [at (@ u8)] [n i32])
+  (let ([q (tls.hs t)])
+    (queue-add! q at n)
+    (forever
+      (let ([held (queue-count q)]
+            [start (queue-start q)])
+        (when (< held 4)
+          (return))
+        (let ([whole (+ 4 (bit-or (shl (^ (+ start 1)) 16)
+                                  (be16 (+ start 2))))])
+          (when (> whole message-most)
+            (fail! t alert-overflow
+                   "the server sent a message of the handshake over 128 KB")
+            (return))
+          (when (< held whole)
+            (return))
+          (message! t start whole (- held whole))
+          (when (>= (stream.state t) stream-ended)
+            (return))
+          (queue-take! q whole))))))
+
+;; The alert names, as RFC 8446 has them, of the codes most sent.
+(data alert-codes u8 10 20 22 40 42 43 44 45 46 47 48 49 50 51 70 71 80
+      86 109 110 112 116 120)
+(data alert-names (@ str) "unexpected_message" "bad_record_mac"
+      "record_overflow" "handshake_failure" "bad_certificate"
+      "unsupported_certificate" "certificate_revoked" "certificate_expired"
+      "certificate_unknown" "illegal_parameter" "unknown_ca" "access_denied"
+      "decode_error" "decrypt_error" "protocol_version"
+      "insufficient_security" "internal_error" "inappropriate_fallback"
+      "missing_extension" "unsupported_extension" "unrecognized_name"
+      "certificate_required" "no_application_protocol")
+
+;; An alert from the server: close_notify ends the stream, and the
+;; others but user_canceled fail it.
+(func (alert! [t (@ tls)] [at (@ u8)] [n i32])
+  (let ([code (^ (+ at 1))])
+    (cond
+      [(!= n 2) (fail! t alert-decode "the server sent an alert of no form")]
+      [(= code 0) (stream-end! t)]
+      [(= code 90) (nop)]
+      ;; of a server that can agree on neither version
+      [(and (= code alert-version) (= (tls.phase t) tls-hello))
+       (stream-fail! t (too-old))]
+      [else
+       (let ([w (text-of none)]
+             [named 0])
+         (text-str! w "the server sent the alert ")
+         (for (k 0 (size-of alert-codes))
+           (when (= (^ (+ alert-codes k)) code)
+             (text-str! w (^ (+ alert-names k)))
+             (text-str! w " (")
+             (set! named 1)))
+         (text-int! w (i64 code))
+         (when named
+           (text-byte! w 41))
+         (let ([s (text->str none w)])
+           (stream-fail! t s)
+           (mem-free none (i32 s) (str-room (str-len s))))
+         (text-free! w))])))
+
+;; A record that has come whole: n bytes after the header at `at`.
+;; What a record held, of its type, n bytes at `at`: an alert, the
+;; handshake, data; or 0, what was changed on the way.
+(func (content! [t (@ tls)] [type i32] [at (@ u8)] [n i32])
+  (case type
+    [(0) (fail! t alert-bad-mac
+                "a record from the server was changed on the way")]
+    [(21) (alert! t at n)]
+    [(22) (handshake! t at n)]
+    [(23)
+     (if (= (tls.phase t) tls-talking)
+         (stream-give! t at n)
+         (fail! t alert-unexpected
+                "the server sent data before the handshake's end"))]
+    [else
+     (fail! t alert-unexpected
+            "the server sent a record of a kind TLS has none of")]))
+
+(func (record! [t (@ tls)] [type i32] [at (@ u8)] [n i32])
+  (let ([body (+ at 5)]
+        [phase (tls.phase t)]
+        [r (tls.read t)]
+        [v12 (= (tls.version t) #x0303)])
+    (cond
+      [(= type 20)
+       (cond
+         [(not (and (= n 1) (= (^ body) 1) (< phase tls-talking)))
+          (fail! t alert-unexpected
+                 "the server sent a change_cipher_spec out of place")]
+         ;; 1.2's: what comes after it is enciphered, and comes after a
+         ;; whole message
+         [(not v12) (nop)]
+         [(and (= phase tls-finished) (not (way.on r))
+               (not (queue-count (tls.hs t))))
+          (set! (way.on r) 1)]
+         [else
+          (fail! t alert-unexpected
+                 "the server sent a change_cipher_spec out of place")])]
+      [(and v12 (way.on r))
+       (let ([(b m) (opened12! t type at n)])
+         (content! t (if (< m 0) 0 type) b m))]
+      [(= type 21) (alert! t body n)]
+      [(way.on r)
+       (unless (= type 23)
+         (fail! t alert-unexpected
+                "the server sent a record in the clear after the keys")
+         (return))
+       (let ([(inner m) (opened! t at n)])
+         (content! t inner body m))]
+      [(and (= type 22) (< phase tls-finished)) (handshake! t body n)]
+      [else (fail! t alert-unexpected "the server sent what is not TLS")])))
+
+;; Reads the records that have come whole: whether there were any.
+(func (records! [t (@ tls)] [below (@ stream)]) -> i32
+  (let ([moved 0])
+    (forever
+      (let ([n (stream-came-count below)]
+            [at (stream-came below)])
+        (when (or (< n 5) (>= (stream.state t) stream-ended))
+          (return moved))
+        (let ([length (be16 (+ at 3))])
+          (unless (and (>=u (^ at) 20) (<=u (^ at) 23))
+            (fail! t alert-unexpected "the server sent what is not TLS")
+            (return 1))
+          (when (> length record-most)
+            (fail! t alert-overflow
+                   "the server sent a record longer than TLS allows")
+            (return 1))
+          (when (< n (+ 5 length))
+            (return moved))
+          (record! t (^ at) at length)
+          (stream-take! below (+ 5 length))
+          (set! moved 1))))))
+
+;; Writes what the layer above put, in records, once the handshake is
+;; done; and close_notify once it puts no more.
+(func (written! [t (@ tls)]) -> i32
+  (let ([moved 0])
+    (when (= (tls.phase t) tls-talking)
+      (while (stream-going-count t)
+        (let ([n (min (stream-going-count t) 16384)])
+          (sealed! t 23 (stream-going t) n)
+          (stream-gone! t n)
+          (set! moved 1)))
+      (when (and (stream.done t) (not (tls.closing t)))
+        (set! (tls.closing t) 1)
+        (alert-send! t 1 0)
+        (stream-done! (sure (stream.below t)))
+        (set! moved 1)))
+    moved))
+
+;;; ---------------------------------------------------------------- the stream
+
+(func inline (tls-trusted? [t (@ tls)]) -> i32
+  (> (tls.phase t) tls-certificate))
+
+;; A group's name.
+(func (tls-group-name [group i32]) -> (@ str)
+  (case group
+    [(tls-x25519) "x25519"]
+    [(tls-p256) "P-256"]
+    [(tls-p384) "P-384"]
+    [else "none"]))
+
+;; A suite's name, as IANA has it.
+(func (tls-suite-name [suite i32]) -> (@ str)
+  (case suite
+    [(tls-aes128) "TLS_AES_128_GCM_SHA256"]
+    [(tls-aes256) "TLS_AES_256_GCM_SHA384"]
+    [(tls-chacha) "TLS_CHACHA20_POLY1305_SHA256"]
+    [(#xc02b) "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"]
+    [(#xc02f) "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"]
+    [(#xc02c) "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"]
+    [(#xc030) "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]
+    [(#xcca9) "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"]
+    [(#xcca8) "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"]
+    [else "none"]))
+
+(func (tls-open [who (@? arena)] [below (@ stream)] [host (@ str)]
+                [alpn (@ str)] [store (@ store)]) -> (@ tls)
+  (let ([t ((@ tls) (mem-alloc who (size-of tls)))])
+    (memory.fill t 0 (size-of tls))
+    (stream-init! t who (size-of tls) (function stream-turn tls-turn)
+                  (function stream-ending tls-ending) below)
+    (set! (tls.host t) (str-make who (str-span host)))
+    (set! (tls.alpn t) (str-make who (str-span alpn)))
+    (set! (tls.store t) store)
+    (vec-begin! (tls.hello t) who)
+    (queue-init! (tls.hs t) who)
+    (vec-begin! (tls.certs t) who)
+    (vec-begin! (tls.chain t) who)
+    (vec-begin! (tls.path t) who)
+    (unless (random! (tls.session t) 32)
+      (stream-fail! t "this host gives no random bytes, which TLS needs"))
+    t))
+
+(func (tls-ending [s (@ stream)])
+  (let ([t ((@ tls) (i32 s))]
+        [who (stream.who s)])
+    (mem-free who (i32 (tls.host t)) (str-room (str-len (tls.host t))))
+    (mem-free who (i32 (tls.alpn t)) (str-room (str-len (tls.alpn t))))
+    (vec-drop! (tls.hello t))
+    (queue-drop! (tls.hs t))
+    (vec-drop! (tls.certs t))
+    (vec-drop! (tls.chain t))
+    (vec-drop! (tls.path t))
+    ;; the keys and secrets, from ours to the end
+    (wipe! (tls.mine t) (- (+ (i32 t) (size-of tls)) (i32 (tls.mine t))))))
+
+(func (tls-turn [s (@ stream)]) -> i32
+  (let ([t ((@ tls) (i32 s))]
+        [below (sure (stream.below s))]
+        [moved (stream-turn! below)]
+        [state (stream.state below)])
+    (when (and (< (stream.state t) stream-ended) (!= state stream-opening))
+      (when (= (tls.phase t) tls-waiting)
+        (set! (tls.phase t) tls-hello)
+        (set! (tls.began t) (host-now))
+        (when (= state stream-open)
+          (hello-send! t tls-x25519 hashed 0)))
+      (set! moved (bit-or moved (records! t below) (written! t)))
+      (when (< (stream.state t) stream-ended)
+        (cond
+          [(= state stream-failed)
+           (stream-fail! t (stream-why below))
+           (set! moved 1)]
+          [(= state stream-ended)
+           (stream-fail! t (if (= (tls.phase t) tls-talking)
+                               "the server ended the connection without \
+TLS's close_notify"
+                               "the server ended the connection in TLS's \
+handshake"))
+           (set! moved 1)]
+          [(and (< (tls.phase t) tls-talking)
+                (> (- (host-now) (tls.began t)) handshake-most))
+           (stream-fail! t "the server did not finish TLS's handshake in 10 \
+seconds")
+           (set! moved 1)]
+          [else (nop)])))
+    ;; what was put goes at once
+    (when (stream-going-count below)
+      (set! moved (bit-or moved (stream-turn! below))))
+    moved))

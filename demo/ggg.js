@@ -33,7 +33,8 @@
 // sends that one what the module says is to be heard.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
-import { files as filesOf } from './ggg-file.js';
+import { args as argsOf, files as filesOf } from './ggg-file.js';
+import { Net, netGroups } from './ggg-net.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
 
 const RECORD_BYTES = 32;
@@ -201,6 +202,7 @@ export async function boot(place, from, options = {}) {
     }).observe({ type: 'event', durationThreshold: 16 });
   }
 
+  const ends = [];              // what is to be done as the app is left
   const state = {
     exports: null,              // the module's, if it runs here
     frames: 0, records: 0,
@@ -215,8 +217,12 @@ export async function boot(place, from, options = {}) {
       return latencies.map(([sum, count]) => (count ? sum / count : -1));
     },
     // Leaves the app, for another or for nothing: no more of it is
-    // called. Its threads and its sound are the place's to end.
-    end() { state.stopped ??= 'it was left'; },
+    // called, and its connections are ended. Its threads and its sound
+    // are the place's to end.
+    end() {
+      state.stopped ??= 'it was left';
+      for (const ending of ends) ending();
+    },
     // Returns the next frame as { width, height, data }, data being its
     // pixels as RGBA bytes, row after row: what the GPU drew, for a test
     // or a picture.
@@ -449,8 +455,11 @@ export async function boot(place, from, options = {}) {
             } : {}),
           },
         } : {}),
+        // alpha as coverage is of a pixel's samples: with one, there is
+        // nothing to cover, and WebGPU refuses it (as every host leaves
+        // it out); the shader is tried so as it is made
         multisample: {
-          count: samples, alphaToCoverageEnabled: said.coverage,
+          count: samples, alphaToCoverageEnabled: said.coverage && samples > 1,
         },
       }));
     }
@@ -685,8 +694,9 @@ export async function boot(place, from, options = {}) {
       const counts = of.buffers.get(d.counts);
       if (indices) pass.drawIndexedIndirect(counts, d.at * 4);
       else pass.drawIndirect(counts, d.at * 4);
-    } else if (indices) pass.drawIndexed(d.corners, d.count, d.from);
-    else pass.draw(d.corners ?? own.said.corners, d.count);
+    } else if (indices) {
+      pass.drawIndexed(d.corners, d.count, d.from, 0, d.first ?? 0);
+    } else pass.draw(d.corners ?? own.said.corners, d.count, 0, d.first ?? 0);
   }
 
   // What times a pass for a shader that asked to be timed, where the
@@ -988,7 +998,7 @@ export async function boot(place, from, options = {}) {
         of.pass = {
           // with 0 for the color it draws on a depth texture alone
           colors: color ? [{ id: color, layer, level }] : [], depth, clear,
-          resolve: 0, draws: [],
+          resolve: null, draws: [],
         };
       },
       // One more texture that the pass draws on, at a level of a layer
@@ -997,18 +1007,19 @@ export async function boot(place, from, options = {}) {
         of.pass?.colors.push({ id: color, layer: slice, level });
       },
       // Where the samples of the pass's pixels are made one, for a
-      // texture that has several to a pixel.
-      passResolve(color) {
-        if (of.pass) of.pass.resolve = color;
+      // texture that has several to a pixel: a level of a layer of a
+      // texture of one sample, as a pass draws on one.
+      passResolve(color, layer = 0, level = 0) {
+        if (of.pass) of.pass.resolve = { id: color, layer, level };
       },
-      passDraw(by, count) {
-        of.pass?.draws.push({ by, count });
+      passDraw(by, first, count) {
+        of.pass?.draws.push({ by, first, count });
       },
       // The same, of things whose corners are numbered by the words of
       // a buffer, from its word `from` on, or counted from 0 if
       // `indices` is 0: `corners` of them for each thing.
-      passDrawBy(by, indices, from, corners, count) {
-        of.pass?.draws.push({ by, indices, from, corners, count });
+      passDrawBy(by, indices, from, corners, first, count) {
+        of.pass?.draws.push({ by, indices, from, corners, first, count });
       },
       // And of as many as a buffer says, at its word `at`: how many
       // corners, how many things, and where each begins.
@@ -1056,7 +1067,7 @@ export async function boot(place, from, options = {}) {
             view: view(has, said.colors[k]),
             ...(k === 0 && said.resolve ? {
               resolveTarget:
-                of.buffers.get(said.resolve)?.texture.createView(),
+                view(of.buffers.get(said.resolve.id), said.resolve),
             } : {}),
             clearValue: {
               r: channel(16), g: channel(8), b: channel(0), a: channel(24),
@@ -1128,12 +1139,13 @@ export async function boot(place, from, options = {}) {
       },
       // with the frame that is being drawn, once the first `after` of
       // its records are: `count` rectangles, by a shader that draws
-      draw(by, count, after) {
-        of.asked.push({ by, count, after });
+      // numbered from `first` on
+      draw(by, first, count, after) {
+        of.asked.push({ by, first, count, after });
       },
       // the same, of things whose corners a buffer numbers
-      drawBy(by, indices, from, corners, count, after) {
-        of.asked.push({ by, indices, from, corners, count, after });
+      drawBy(by, indices, from, corners, first, count, after) {
+        of.asked.push({ by, indices, from, corners, first, count, after });
       },
       // and of as many as a buffer says, at its word `at`
       drawFrom(by, indices, counts, at, after) {
@@ -1503,6 +1515,10 @@ export async function boot(place, from, options = {}) {
       });
     };
     let its = null;             // the module's exports, once it is made
+    // its connections, which end with it (state.end)
+    const handles = new Net();
+    const network = netGroups(handles, () => memory, string);
+    ends.push(() => handles.closeAll());
     const groups = {
       ...threadGroups(module, () => memory, stop, () => clock),
       gpu: {
@@ -1543,15 +1559,15 @@ export async function boot(place, from, options = {}) {
           gpuOf('app').compute(by, across, down, deep, [a, b, c, d]),
         'compute-by': (by, counts, at, a, b, c, d) => gpuOf('app').compute(
           by, 0xffffffff, 0xffffffff, 0xffffffff, [a, b, c, d], counts, at),
-        draw: (by, count, after) => gpuOf('app').draw(by, count, after),
+        draw: (...what) => gpuOf('app').draw(...what),
         'draw-by': (...what) => gpuOf('app').drawBy(...what),
         'draw-from': (...what) => gpuOf('app').drawFrom(...what),
         'pass-draw-by': (...what) => gpuOf('app').passDrawBy(...what),
         'pass-draw-from': (...what) => gpuOf('app').passDrawFrom(...what),
         'pass-view': (...what) => gpuOf('app').passView(...what),
         'pass-clip': (...what) => gpuOf('app').passClip(...what),
-        'pass-stencil': (n) => gpuOf('app').passStencil(n),
-        'pass-constant': (color) => gpuOf('app').passConstant(color),
+        'pass-stencil': (...what) => gpuOf('app').passStencil(...what),
+        'pass-constant': (...what) => gpuOf('app').passConstant(...what),
         texture(kind, w, h, deep, levels, samples, volume) {
           gpuOf('app').texture(++buffers, string(kind), w, h, deep, levels,
                                samples, volume);
@@ -1562,19 +1578,22 @@ export async function boot(place, from, options = {}) {
         mips: (id) => gpuOf('app').mips(id),
         pass: (...what) => gpuOf('app').pass(...what),
         'pass-also': (...what) => gpuOf('app').passAlso(...what),
-        'pass-resolve': (color) => gpuOf('app').passResolve(color),
-        'pass-draw': (by, count) => gpuOf('app').passDraw(by, count),
+        'pass-resolve': (...what) => gpuOf('app').passResolve(...what),
+        'pass-draw': (...what) => gpuOf('app').passDraw(...what),
         'pass-end': () => gpuOf('app').passEnd(),
       },
-      font: { load: glyphs.load, reset: glyphs.reset },
+      font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },
       file: filesOf(files, string, () => memory),
+      args: argsOf(options.args ?? [], () => memory),
+      net: network.net,
       sound: {
         // a copy: the bytes are the module's to write over
         send: (at, n) => sound?.say(
           new Uint8Array(memory.buffer, at, n).slice()),
       },
     };
+    groups.host.random = network.random;
     groups.host.pointer = (how) => place.cursor(how);
     groups.host.latency = latency;
     // the place goes to another app, as it is otherwise
@@ -1689,6 +1708,7 @@ export async function boot(place, from, options = {}) {
     });
     worker.postMessage({
       module, memory, stepped: !!options.stepped, mostWords,
+      args: options.args ?? [],
       // where the tree's files are, for a module that reads them
       files: new URL(options.files ?? '../..', import.meta.url).href,
     });

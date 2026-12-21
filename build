@@ -434,9 +434,13 @@ case "${1:-all}" in
       -e "s|const modules = '../../out';|const modules = '.';|" \
       -e "s|const files = '../..';|const files = '.';|" \
       host/web/index.html > demo/index.html
-    mkdir -p demo/ggg/ui demo/meta
-    cp ggg/*.schwa demo/ggg/
-    cp ggg/ui/*.schwa demo/ggg/ui/
+    # every library of ggg/, each in its folder, so that a folder added
+    # to ggg/ is read by the console too
+    for library in $(find ggg -name '*.schwa'); do
+      mkdir -p "demo/${library%/*}"
+      cp "$library" "demo/$library"
+    done
+    mkdir -p demo/meta
     cp meta/prelude.schwa demo/meta/
     for top in $(tops); do
       name="$(basename "$top" .schwa)"

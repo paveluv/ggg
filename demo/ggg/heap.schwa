@@ -67,6 +67,11 @@
 (macro (run-end run n)
   ((@ page-run) (+ ((@ u8) run) (shl n page-shift))))
 
+;; Traps, as memory that can't grow any more does: a trap of its own,
+;; so that what the host says of it names it.
+(func (memory-used-up) -> never
+  (unreachable))
+
 ;; Returns n pages: the end of the first free run that has them, or new
 ;; memory.
 (func (pages-alloc [n i32]) -> (@ page-run)
@@ -83,7 +88,7 @@
           (return (run-end run left))))
       (set! before run)))
   (let ([old (memory.grow n)])
-    (when (= old -1) (unreachable))
+    (when (= old -1) (memory-used-up))
     ((@ page-run) (shl old page-shift))))
 
 ;; Gives back the n pages at `at`.

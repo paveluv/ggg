@@ -74,6 +74,19 @@ export function listInto(memory, folder, at, bytes) {
 // browser's worker may wait for a file that it asks its server for, and
 // a page's own thread may not, so there it reads none. Node reads the
 // disk. A folder is listed as it is each time.
+// The "args" group: the arguments that a module is run with, strings,
+// each written where the module says; `memory` returns its memory.
+export function args(given, memory) {
+  const encoded = given.map((a) => new TextEncoder().encode(String(a)));
+  return {
+    count: () => encoded.length,
+    size: (i) => encoded[i]?.length ?? 0,
+    read(i, at) {
+      if (encoded[i]) new Uint8Array(memory().buffer, at).set(encoded[i]);
+    },
+  };
+}
+
 export function files(base, string, memory) {
   const read = new Map();
   const waits = typeof WorkerGlobalScope !== 'undefined';
@@ -106,6 +119,7 @@ export function files(base, string, memory) {
       return data.length;
     },
     write: () => -1,
+    remove: () => -1,
     list: (path, at, bytes) => (disk ? listInto(
       memory(), url.fileURLToPath(new URL(string(path), base)), at, bytes)
       : -1),

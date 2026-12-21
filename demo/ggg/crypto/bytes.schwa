@@ -1,0 +1,46 @@
+;;; ggg/crypto/bytes.schwa — what every library of ggg/crypto does with
+;;; bytes: words read and written with their highest byte first, as the
+;;; standards write them; secrets compared in a time that says nothing of
+;;; them; and memory wiped of a secret once it is done with.
+;;;
+;;;   (be32 at), (be32! at x)     a u32 at four bytes, highest first
+;;;   (be64 at), (be64! at x)     a u64 at eight
+;;;   (same-secret? a b n)        whether n bytes are the same, in a time
+;;;                               that is n's alone
+;;;   (wipe! at n)                n bytes made 0
+
+(library (ggg crypto bytes)
+  (layer 30)
+  (import (ggg heap) (ggg base))
+  (export be32 be32! be64 be64! byte-swap same-secret? wipe!))
+
+;; A word with its bytes the other way round.
+(func inline (byte-swap [x i32]) -> i32
+  (i32.rotl (bit-or (bit-and (shr-u x 8) #x00ff00ff)
+                    (shl (bit-and x #x00ff00ff) 8))
+            16))
+
+(func inline (be32 [at (@ u8)]) -> i32
+  (byte-swap (i32.load ((@ i32) at))))
+
+(func inline (be32! [at (@ u8)] [x i32])
+  (i32.store ((@ i32) at) (byte-swap x)))
+
+(func inline (be64 [at (@ u8)]) -> i64
+  (bit-or (shl (i64-u (be32 at)) 32)
+          (i64-u (be32 (+ at 4)))))
+
+(func inline (be64! [at (@ u8)] [x i64])
+  (be32! at (i32 (shr-u x 32)))
+  (be32! (+ at 4) (i32 x)))
+
+;; Whether the n bytes at a are those at b: every byte is looked at,
+;; whatever the first that differs, and the answer is made of all.
+(func (same-secret? [a (@ u8)] [b (@ u8)] [n i32]) -> i32
+  (let ([differ 0])
+    (for (k 0 n)
+      (set! differ (bit-or differ (bit-xor (^ (+ a k)) (^ (+ b k))))))
+    (shr-u (- differ 1) 31)))
+
+(func inline (wipe! [at (@ u8)] [n i32])
+  (memory.fill at 0 n))

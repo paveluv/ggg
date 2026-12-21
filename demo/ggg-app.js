@@ -23,7 +23,8 @@
 // says.
 
 import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
-import { files } from './ggg-file.js';
+import { args, files } from './ggg-file.js';
+import { Net, netGroups } from './ggg-net.js';
 import { fonts } from './ggg-font.js';
 import { session, waits } from './ggg-session.js';
 
@@ -113,8 +114,7 @@ const gpuOf = (layer, memoryOf, text) => ({
     postMessage({ gpu: { layer, op: 'frameKeep', args } }),
   'most-words': () => mostWords,
   took: () => took,
-  draw: (by, count, after) =>
-    postMessage({ gpu: { layer, op: 'draw', args: [by, count, after] } }),
+  draw: (...args) => postMessage({ gpu: { layer, op: 'draw', args } }),
   // textures, and passes that draw on them
   texture(kind, ...what) {
     buffers++;
@@ -178,6 +178,7 @@ function give(text) {
 
 async function begin({
   module, memory: given, files: base, stepped, mostWords: most,
+  args: told = [],
 }) {
   if (stepped) clock = 0;
   mostWords = most;
@@ -185,11 +186,14 @@ async function begin({
   const string = (at) => stringAt(memory, at);
   const glyphs = fonts(string, () => memory);
   const own = threadGroups(module, () => memory, stop, () => clock);
+  // its connections, which end with this worker
+  const network = netGroups(new Net(), () => memory, string);
   const groups = {
     ...own,
     // the pointer is the page's to show or hide
     host: {
       ...own.host,
+      random: network.random,
       pointer: (shown) => postMessage({ pointer: shown }),
       latency(to) {
         const of = lately[to ? 1 : 0];
@@ -217,7 +221,7 @@ async function begin({
         framed = true;
       },
     },
-    font: { load: glyphs.load, reset: glyphs.reset },
+    font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
     clip: { offer: (s) => postMessage({ offer: string(s) }) },
     // what is to be heard goes by way of the page (ggg-sound.js)
     sound: {
@@ -227,6 +231,8 @@ async function begin({
       },
     },
     file: files(base, string, () => memory),
+    args: args(told, () => memory),
+    net: network.net,
     session: session({
       string,
       said(kind, text) {
@@ -250,7 +256,10 @@ async function begin({
               };
             },
           },
-          font: { load: pane.glyphs.load, reset: pane.glyphs.reset },
+          font: {
+            load: pane.glyphs.load, glyph: pane.glyphs.glyph,
+            reset: pane.glyphs.reset,
+          },
           file: files(base, text, () => shared),
         }, shared);
       },
