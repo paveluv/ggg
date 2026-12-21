@@ -1,8 +1,9 @@
-;;; tools/math-own.ss — works out every constant and table that
-;;; ggg/math-own.schwa uses, and writes them as ggg/math-own-fits.schwa:
+;;; tools/math-fits.ss — works out every constant and table that the
+;;; functions of f64s of ggg/math.schwa use, and writes them as
+;;; ggg/math-fits.schwa:
 ;;;
-;;;   scheme --script tools/math-own.ss > ggg/math-own-fits.schwa
-;;;   scheme --script tools/math-own.ss survey     how good each degree is
+;;;   scheme --script tools/math-fits.ss > ggg/math-fits.schwa
+;;;   scheme --script tools/math-fits.ss survey     how good each degree is
 ;;;
 ;;; Nothing here is copied from another library. Every number is worked
 ;;; out from its definition:
@@ -681,15 +682,15 @@ and the rest\n")
 
 (define (all)
   (let ([text (with-output-to-string body)])
-    (printf ";;; ggg/math-own-fits.schwa — written by tools/math-own.ss, \
+    (printf ";;; ggg/math-fits.schwa — written by tools/math-fits.ss, \
 which says how
 ;;; each number is worked out: don't change it by hand. The constants and
-;;; tables of ggg/math-own.schwa: parts of pi/2, ln 2 and log10 2 split so
-;;; that a multiple of the first is exact, the coefficients of fitted
-;;; polynomials and the macros that work them out, and tables of powers of
-;;; 2, of logarithms and of arctangents.
+;;; tables of the functions of f64s of ggg/math.schwa: parts of pi/2, ln 2
+;;; and log10 2 split so that a multiple of the first is exact, the
+;;; coefficients of fitted polynomials and the macros that work them out,
+;;; and tables of powers of 2, of logarithms and of arctangents.
 
-(library (ggg math-own-fits)
+(library (ggg math-fits)
   (layer 29)
   (export")
     (column-write (reverse names) 9 10)

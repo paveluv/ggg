@@ -8,7 +8,8 @@
 ;;; measures them, and Math's, over as many numbers as it is given.
 
 (module (tests elementary)
-  (import (ggg base) (internals (ggg math)) (tests elementary-values)))
+  (import (ggg base) (internals (ggg math)) (ggg math-fits)
+          (tests elementary-values)))
 
 (const nan (/ 0.0 0.0))
 (const endless (/ 1.0 0.0))
@@ -54,25 +55,26 @@
 (func (minus-zero? [x f64]) -> i32 (same? x -0.0))
 
 ;;; ---------------------------------------------------------------- ulps
-;;; The bound each function is held to here is the worst over these
-;;; rows, rounded up: over 20,000 numbers or more of each,
-;;; tools/ulps.mjs measured no more (SCHWA.md, Numbers).
+;;; The bound each function is held to here is its worst as
+;;; tools/ulps.mjs measured it, over 20,000 numbers or more of each,
+;;; rounded up; atan and atan2 by more, as numbers whose ratio is near
+;;; 7/64 measured 0.67 (SCHWA.md, Numbers).
 
 (test angles
   (check (< (worst-of-one sin-f64 sin-at sin-rows) 0.8))
-  (check (< (worst-of-one cos-f64 cos-at cos-rows) 0.8))
-  (check (< (worst-of-one tan-f64 tan-at tan-rows) 0.8))
+  (check (< (worst-of-one cos-f64 cos-at cos-rows) 0.75))
+  (check (< (worst-of-one tan-f64 tan-at tan-rows) 0.6))
   (check (< (worst-of-one atan-f64 atan-at atan-rows) 0.7))
   (check (< (worst-of-two atan2-f64 atan2-at atan2-rows) 0.7))
-  (check (< (worst-of-one asin-f64 asin-at asin-rows) 0.9))
-  (check (< (worst-of-one acos-f64 acos-at acos-rows) 0.9)))
+  (check (< (worst-of-one asin-f64 asin-at asin-rows) 0.75))
+  (check (< (worst-of-one acos-f64 acos-at acos-rows) 0.75)))
 
 (test powers
-  (check (< (worst-of-one exp-f64 exp-at exp-rows) 0.85))
+  (check (< (worst-of-one exp-f64 exp-at exp-rows) 0.6))
   (check (< (worst-of-one ln-f64 ln-at ln-rows) 0.51))
   (check (< (worst-of-one log2-f64 log2-at log2-rows) 0.51))
   (check (< (worst-of-one log10-f64 log10-at log10-rows) 0.51))
-  (check (< (worst-of-two pow-f64 pow-at pow-rows) 0.85)))
+  (check (< (worst-of-two pow-f64 pow-at pow-rows) 0.55)))
 
 ;; The fused multiply-add is rounded once: what it gives is the f64
 ;; nearest a b + c, to the bit.
@@ -180,11 +182,11 @@
   (check (!= (tan-f64 nan) (tan-f64 nan)))
   (check (!= (asin-f64 1.0000000000000002) (asin-f64 1.0000000000000002)))
   (check (!= (acos-f64 -2.0) (acos-f64 -2.0)))
-  (check (same? (asin-f64 1.0) pio2-hi))
+  (check (same? (asin-f64 1.0) half-pi-hi))
   (check (same? (acos-f64 1.0) 0.0))
   (check (same? (acos-f64 -1.0) pi))
-  (check (same? (atan-f64 endless) pio2-hi))
-  (check (same? (atan-f64 (- endless)) (- pio2-hi)))
+  (check (same? (atan-f64 endless) half-pi-hi))
+  (check (same? (atan-f64 (- endless)) (- half-pi-hi)))
   ;; far angles are angles: sin 1e22 as it is exact, rounded
   (check (same? (sin-f64 1e22) -0.8522008497671888))
   (check (same? (cos-f64 1.7976931348623157e308) -0.9999876894265599)))
@@ -195,14 +197,14 @@
   (check (same? (atan2-f64 0.0 0.0) 0.0))
   (check (minus-zero? (atan2-f64 -0.0 0.0)))
   (check (minus-zero? (atan2-f64 -0.0 5.0)))
-  (check (same? (atan2-f64 3.0 0.0) pio2-hi))
-  (check (same? (atan2-f64 -3.0 -0.0) (- pio2-hi)))
+  (check (same? (atan2-f64 3.0 0.0) half-pi-hi))
+  (check (same? (atan2-f64 -3.0 -0.0) (- half-pi-hi)))
   (check (same? (atan2-f64 1.0 (- endless)) pi))
   (check (same? (atan2-f64 -1.0 (- endless)) (- pi)))
   (check (minus-zero? (atan2-f64 -1.0 endless)))
   (check (same? (atan2-f64 endless endless) 0.7853981633974483))
   (check (same? (atan2-f64 endless (- endless)) 2.356194490192345))
-  (check (same? (atan2-f64 (- endless) 1.0) (- pio2-hi)))
+  (check (same? (atan2-f64 (- endless) 1.0) (- half-pi-hi)))
   (check (same? (atan2-f64 1.0 1.0) 0.7853981633974483))
   (check (same? (atan2-f64 1e-300 -1.0) pi))
   (check (!= (atan2-f64 nan 1.0) (atan2-f64 nan 1.0)))

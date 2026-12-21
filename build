@@ -398,8 +398,6 @@ case "${1:-all}" in
     node tests/numbers.mjs
     compile tests/elementary.schwa
     node tools/test.mjs out/elementary.wasm
-    compile tests/elementary-own.schwa
-    node tools/test.mjs out/elementary-own.wasm
     compile tests/urls.schwa
     node tools/test.mjs out/urls.wasm
     compile tests/crypto.schwa
