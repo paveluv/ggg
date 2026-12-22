@@ -1,0 +1,385 @@
+;;; apps/monitor.schwa — Monitor: how each app that it can see draws, all
+;;; in one place. Each app is a row of the table: of its last two
+;;; seconds, the frames it drew a second, the screen's frames that it
+;;; missed (and over a minute, and how many since it began), its longest
+;;; wait between two frames, how long it took to answer a key or the
+;;; pointer, to make a frame and the GPU to do it, and its memory. Under
+;;; the table, a chart of each of those over the last two minutes, a
+;;; line for each app in the color of its row; the row chosen is drawn
+;;; over the others.
+;;;
+;;; What it sees is what its host tells (ggg/watch.schwa): in a desktop,
+;;; every window, itself among them; in a browser, besides, the apps of
+;;; the site's other pages that are open, a page that runs an app of its
+;;; own or a desktop in another tab. So an app alone and the same app in
+;;; a desktop are seen side by side; each is to be in sight, as a
+;;; browser draws nothing for a page that is not.
+;;;
+;;;   a click on a row      its lines over the others'
+;;;   T                     the next theme
+
+(module (apps monitor)
+  (import (ggg heap) (ggg base) (ggg math) (ggg gfx) (ggg shell)
+          (ggg decimal) (ggg watch) (ggg ui kit) (ggg ui themes)
+          (ggg ui controls) (ggg ui lists) (ggg ui charts) (ggg ui plot)))
+
+(consts 1 id-table id-charts)
+
+;;; ---------------------------------------------------------------- the host's
+
+(var board-at i32 0)                    ; where the host writes, ours,
+(var room i32 0)                        ; and how big that is
+(var told i32 0)                        ; whether it has written there
+(var asked-at f64 -1.0)                 ; when it was first asked
+
+;; Has the host write what it tells of the apps, where there is room
+;; for it: where there isn't, more is taken, and it is written at the
+;; next frame.
+(func (board-read!)
+  (when (< asked-at 0.0) (set! asked-at (now)))
+  (let ([n (watch-read ((@ watched) board-at) room)])
+    (cond
+      [(= n 0) (nop)]
+      [(<= n room) (set! told 1)]
+      [else
+       (when (> room 0) (heap-free board-at room))
+       (set! room (+ n (* 4 (size-of watched-app))))
+       (set! board-at (heap-alloc room))
+       (set! told 0)])))
+
+(func inline (board) -> (@ watched) ((@ watched) board-at))
+
+;; Whether the host has told, in the shape that this reads.
+(func (board-fits?) -> i32
+  (and told
+       (= (watched.kept (board)) watch-kept)
+       (= (watched.fields (board)) watch-fields)))
+
+(func (apps) -> i32 (if (board-fits?) (watched.count (board)) 0))
+
+(func inline (app-at [k i32]) -> (@ watched-app)
+  (+ (watched.apps (board)) k))
+
+(func inline (span-at [a (@ watched-app)] [k i32]) -> (@ watch-span)
+  (+ (watched-app.spans a) k))
+
+;;; ---------------------------------------------------------------- measures
+;;; What a measure comes to over spans: frames a second; the screen's
+;;; frames missed, as a share of those it could have shown, in %; ms
+;;; from a key or the pointer until the frame that answered it was given
+;;; to the GPU; ms from the ask for a frame until it was given to the
+;;; GPU, and until the GPU had done it; and the memory, in MiB, at the
+;;; last of them.
+
+(consts 0 m-fps m-missed m-input m-make m-gpu m-memory measures)
+
+(data measure-titles (@ str)
+  "Frames a second" "Frames missed, %" "From input to the GPU, ms"
+  "Making a frame, ms" "Until the GPU is done, ms" "Memory, MiB")
+
+;; Measure m over the spans of app a's from `from` to `to`: its value,
+;; and 0 where it has none, as of input where nothing happened.
+(func (measure [a (@ watched-app)] [from i32] [to i32] [m i32])
+  -> (f32 i32)
+  (let ([top 0.0]
+        [bottom 0.0])
+    (for (k (max 0 from) to)
+      (let ([s (span-at a k)])
+        (case m
+          [(m-fps)
+           (inc! top (watch-span.drawn s))
+           (inc! bottom (watch-span.spent s))]
+          [(m-missed)
+           (inc! top (watch-span.missed s))
+           (inc! bottom (+ (watch-span.drawn s) (watch-span.missed s)))]
+          [(m-input)
+           (inc! top (watch-span.given s))
+           (inc! bottom (watch-span.inputs s))]
+          [(m-make)
+           (inc! top (watch-span.made s))
+           (inc! bottom (watch-span.makes s))]
+          [(m-gpu)
+           (inc! top (watch-span.took s))
+           (inc! bottom (watch-span.tooks s))]
+          [else
+           (set! top (watch-span.mib s))
+           (set! bottom 1.0)])))
+    (cond
+      [(<= bottom 0.0) (values 0.0 0)]
+      [(= m m-fps) (values (/ (* 1000.0 top) bottom) 1)]
+      [(= m m-missed) (values (/ (* 100.0 top) bottom) 1)]
+      [else (values (/ top bottom) 1)])))
+
+;;; ---------------------------------------------------------------- the table
+
+(data column-titles (@ str)
+  "App" "fps" "missed" "1 min" "all" "longest" "input" "make" "GPU" "MiB")
+(data column-widths f32
+  100.0 36.0 60.0 52.0 34.0 64.0 46.0 50.0 42.0 40.0)
+(data column-flags i32
+  0 column-right column-right column-right column-right column-right
+  column-right column-right column-right column-right)
+(const columns 10)
+(buffer widths f32 columns)             ; as wide as the table is
+(var widths-for f32 0.0)                ; how wide it was when they were
+
+(var chosen i32 -1)                     ; the row chosen, if any
+
+(const alone
+  "Only this one is seen here: open other apps of this site in tabs of \
+their own beside this one, or Monitor in the desktop beside them.")
+
+(const note
+  "Of the last 2 s, but the screen's frames missed also over a minute, \
+and how many since the app began. In ms: its longest wait between two \
+frames; from a key or the pointer to the GPU; from the ask for a frame \
+to the GPU; and until the GPU has done it (a browser times one frame in \
+30).")
+
+;; Where app a is, as its row says after its name: nothing where it is
+;; where this one is; else its tab, numbered as first heard of, and
+;; whether it is alone there or a window of a desktop.
+(func (where [a (@ watched-app)]) -> (@ str)
+  (let ([flags (watched-app.flags a)]
+        [place (watched-app.place a)]
+        [how (cond
+               [(bit-and flags watch-stopped) "stopped"]
+               [(bit-and flags watch-unseen) "unseen"]
+               [else ""])]
+        [comma (if (= (str-len how) 0) "" ", ")])
+    (cond
+      [(bit-and flags watch-self)
+       (string-of "this one" (str comma) (str how))]
+      [(= place 0) how]
+      [(= (watched-app.kind a) 0)
+       (string-of "tab " (int place) ", a desktop" (str comma) (str how))]
+      [else (string-of "tab " (int place) ", alone" (str comma)
+                       (str how))])))
+
+;; A measure as the table says it: with so many decimals, or "-".
+(func (word [v f32] [has i32] [decimals i32]) -> (@ str)
+  (if has (fixed-string (f64 v) decimals) "-"))
+
+;; Draws a string in column c of the row being drawn, in a paint.
+(func (cell [c i32] [s (@ str)] [p paint])
+  (let ([(cx cy cw ch) (ui-table-cell c)]
+        [pad (* 0.6 (ui-pad))])
+    (ui-text-in (+ cx pad) cy (- cw pad pad) ch s p (ui-font font-text)
+                align-right)))
+
+;; The app's cell: its color, its name, and where it is.
+(func (name-cell [a (@ watched-app)] [k i32] [ink paint])
+  (let ([(cx cy cw ch) (ui-table-cell 0)]
+        [pad (* 0.6 (ui-pad))]
+        [sw (nearest (* 0.7 theme-text-px))]
+        [g (* 0.5 (ui-gap))]
+        [f (ui-font font-text)]
+        [n (watch-name-length a)]
+        [x (+ cx pad sw g)]
+        [left (- (+ cx cw) pad x)]
+        [nw (min left (chars-width (watched-app.name a) n f))]
+        [w (where a)])
+    (fill-round-box (+ cx pad) (nearest (+ cy (* 0.5 (- ch sw)))) sw sw
+                    (series-paint k) (* 0.3 sw))
+    (ui-chars-in x cy left ch (watched-app.name a) n ink f align-left)
+    (when (> (str-len w) 0)
+      (ui-text-in (+ x nw g) cy (- left nw g) ch w
+                  (theme.ink-faint ui-theme) (ui-font font-small)
+                  align-left))))
+
+;; The cells of row k.
+(func (row-cells [k i32])
+  (let ([a (app-at k)]
+        [n (watched-app.count a)]
+        [flags (watched-app.flags a)]
+        [ink (ui-ink-for (ui-row-flags))]
+        [bad (theme.danger ui-theme)]
+        [(fps has-fps) (measure a (- n 4) n m-fps)]
+        [(miss has-miss) (measure a (- n 4) n m-missed)]
+        [(minute has-minute) (measure a (- n 120) n m-missed)]
+        [(input has-input) (measure a (- n 4) n m-input)]
+        [(make has-make) (measure a (- n 4) n m-make)]
+        [(gpu has-gpu) (measure a (- n 4) n m-gpu)]
+        [(mib has-mib) (measure a (- n 1) n m-memory)])
+    (name-cell a k ink)
+    (cell 1 (if (bit-and flags (bit-or watch-stopped watch-unseen)) "-"
+                (word fps has-fps 0))
+          ink)
+    (cell 2 (word miss has-miss 1) (if (> miss 0.0) bad ink))
+    (cell 3 (word minute has-minute 1) (if (> minute 0.0) bad ink))
+    (cell 4 (string-of (int (watched-app.missed a))) ink)
+    (cell 5 (word (watched-app.longest a) (> (watched-app.drawn a) 0) 0)
+          ink)
+    (cell 6 (word input has-input 1) ink)
+    (cell 7 (word make has-make 1) ink)
+    (cell 8 (word gpu has-gpu 1) ink)
+    (cell 9 (word mib has-mib 0) ink)))
+
+(func (table! [x f32] [y f32] [w f32] [h f32])
+  ;; the columns, each as wide as it was made to be at that width of
+  ;; the table, and the table as wide as there is room
+  (when (!= w widths-for)
+    (let ([all 0.0])
+      (for (c 0 columns)
+        (inc! all (^ (+ column-widths c))))
+      (for (c 0 columns)
+        (set! (^ (+ widths c)) (* (/ w all) (^ (+ column-widths c))))))
+    (set! widths-for w)
+    (ui-forget! id-table))
+  (let ([count (apps)])
+    (ui-table-begin id-table x y w h column-titles widths column-flags
+                    columns count chosen)
+    (for (k 0 count)
+      (when (ui-list-row k)
+        (row-cells k)))
+    (set! chosen (ui-table-end))))
+
+;;; ---------------------------------------------------------------- charts
+
+;; A step for a chart's level lines: about a third of `top`, at 1, 2
+;; or 5 of a power of ten.
+(func (step-of [top f32]) -> f64
+  (let ([raw (/ top 3.0)]
+        [ten 1.0])
+    (while (>= raw (* 10.0 ten))
+      (set! ten (* 10.0 ten)))
+    (while (< raw ten)
+      (set! ten (* 0.1 ten)))
+    (let ([f (/ raw ten)])
+      (f64 (* ten (cond [(< f 1.5) 1.0] [(< f 3.5) 2.0] [(< f 7.5) 5.0]
+                        [else 10.0]))))))
+
+;; App k's line of measure m: a point a span, the last at 0 s, and none
+;; where it has no value or was not seen; a dot where a line begins, so
+;; that a point alone is seen.
+(func (line! [m i32] [k i32] [width f32] [seconds f32])
+  (let ([a (app-at k)]
+        [n (watched-app.count a)]
+        [p (series-paint k)]
+        [pen 0])
+    (for (i 0 n)
+      (let ([(v has) (measure a i (+ i 1) m)]
+            [t (f64 (* seconds (f32 (- (+ i 1) n))))])
+        (cond
+          [(or (not has) (> (watch-span.unseen (span-at a i)) 0.0))
+           (set! pen 0)]
+          [pen (plot-to! t (f64 v) p width)]
+          [else
+           (plot-dot t (f64 v) (* 0.9 width) p)
+           (plot-pen! t (f64 v))
+           (set! pen 1)])))))
+
+;; The chart of measure m in the box: every app's last two minutes, the
+;; chosen app's line over the others', and wider.
+(func (chart! [m i32] [x f32] [y f32] [w f32] [h f32])
+  (let ([(cx cy cw ch) (ui-titled-card x y w h (^ (+ measure-titles m)))]
+        [count (apps)]
+        [seconds (/ (watched.span (board)) 1000.0)]
+        [lw (max 1.5 (* 0.12 theme-text-px))]
+        [most (case m
+                [(m-fps) (/ 1000.0 (max 1.0 (watched.refresh (board))))]
+                [(m-missed) 1.0]
+                [else 0.5])])
+    (for (k 0 count)
+      (let ([a (app-at k)])
+        (for (i 0 (watched-app.count a))
+          (let ([(v has) (measure a i (+ i 1) m)])
+            (when has (set! most (max most v)))))))
+    (plot-begin! cx cy cw ch (f64 (* seconds (f32 (- 0 watch-kept))))
+                 (f64 0) 0 (f64 0) (f64 (* 1.1 most)))
+    (plot-across! 30.0 0)
+    (plot-up! (step-of (* 1.1 most)) -1)
+    (with-plot-clip
+      (for (k 0 count)
+        (unless (= k chosen) (line! m k lw seconds)))
+      (when (and (>= chosen 0) (< chosen count))
+        (line! m chosen (* 2.0 lw) seconds)))))
+
+;;; ---------------------------------------------------------------- the screen
+
+(var theme-k i32 0)
+
+(func (theme-k! [k i32])
+  (set! theme-k (rem (+ k themes-count) themes-count))
+  (theme-use! (themes theme-k)))
+
+(impl (app-init)
+  (theme-k! 0)
+  ;; a little smaller than a theme's own: a table of many columns
+  (theme-text-px! 12.0))
+
+(impl (app-frame [t f64])
+  (board-read!))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (ui-pointer what x y button))
+
+(impl (app-wheel [dx f32] [dy f32])
+  (ui-wheel dx dy))
+
+(impl (app-paste [s (@ str)])
+  (ui-paste s))
+
+(impl (app-key [key i32] [mods i32])
+  (unless (or (ui-key key mods) (command? mods))
+    (when (or (= key #\t) (= key #\T))
+      (theme-k! (+ theme-k 1)))))
+
+;; What the head says: the screen, and how many apps there are.
+(func (head-text) -> (@ str)
+  (cond
+    ;; a host that tells of them does so in half a second
+    [(and (not told) (> (- (now) asked-at) 3000.0))
+     "this host tells nothing of the apps it runs"]
+    [(not told) "waiting for the host to tell of the apps"]
+    [(not (board-fits?))
+     "the host tells of the apps in a shape that this does not read"]
+    [else
+     (string-of "the screen at "
+                (int (i32 (nearest (/ 1000.0
+                                      (max 1.0 (watched.refresh
+                                                (board)))))))
+                " Hz; " (int (apps)) (if (= (apps) 1) " app" " apps")
+                "; T for the next theme")]))
+
+(impl (app-draw [w f32] [h f32])
+  (ui-begin w h)
+  (ui-ground 0.0 0.0 w h)
+  (let ([m (ui-gap)]
+        [iw (- w m m)]
+        [ch (ui-control-h)]
+        [strong (ui-font font-strong)]
+        [tw (+ (text-width "Monitor" strong) m)]
+        [count (apps)]
+        [rh (ui-row-h)]
+        [table-h (min (* 0.4 h) (* (f32 (+ (max 1 count) 1)) rh))]
+        [note-h (ui-wrap-h iw note label-small)]
+        [top (+ m ch m)])
+    (ui-text-in m m tw ch "Monitor" (theme.ink ui-theme) strong align-left)
+    (ui-text-in (+ m tw) m (- iw tw) ch (head-text) (theme.ink-dim ui-theme)
+                (ui-font font-text) align-left)
+    (when (and (= count 1)
+               (bit-and (watched-app.flags (app-at 0)) watch-self))
+      (drop (ui-wrap m top iw alone label-dim))
+      (inc! top (+ (ui-wrap-h iw alone label-dim) m)))
+    (when (> count 0)
+      (table! m top iw table-h)
+      (drop (ui-wrap m (+ top table-h (* 0.5 m)) iw note label-small))
+      ;; the charts, two side by side where there is room, as high as
+      ;; fills the window down to so high, and below that in a view
+      ;; that scrolls
+      (let ([y (+ top table-h (* 0.5 m) note-h m)]
+            [vh (max 1.0 (- h y m))]
+            [across (if (>= iw 480.0) 2 1)]
+            [down (/ (+ measures across -1) across)]
+            [gaps (* (f32 (- down 1)) m)]
+            [chh (max (* 11.0 theme-text-px) (/ (- vh gaps) (f32 down)))]
+            [all-h (+ (* (f32 down) chh) gaps)]
+            [vw (if (> all-h vh) (- iw (theme.bar-w ui-theme) m) iw)]
+            [cw (/ (- vw (* (f32 (- across 1)) m)) (f32 across))]
+            [(ox oy) (ui-scroll-begin id-charts m y iw vh)])
+        (for (k 0 measures)
+          (chart! k (+ ox (* (f32 (rem k across)) (+ cw m)))
+                  (+ oy (* (f32 (/ k across)) (+ chh m))) cw chh))
+        (ui-scroll-end vw all-h))))
+  (ui-end))

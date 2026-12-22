@@ -1,0 +1,82 @@
+;;; ggg/watch.schwa — how the apps that a host runs draw, as the host
+;;; tells an app that watches them, as Monitor does (apps/monitor.schwa).
+;;; Of each app, its last two minutes, half a second at a time: the
+;;; frames it drew, those of the screen's that it missed, how long it
+;;; took to answer a key or the pointer, to make a frame and the GPU to
+;;; do it, and its memory; and its counts since it began. In a browser a
+;;; desktop tells of its windows and a page of its own app, and each of
+;;; the apps of the site's other pages that are open
+;;; (host/js/ggg-watch.js). A host that tells nothing of them has no
+;;; group "watch": an app that calls watch-read runs on no such host.
+;;;
+;;; What the host tells is written where the app says, as these layouts
+;;; are: a `watched`, and in it a `watched-app` for each app, in the
+;;; order that the host has them, each with its spans, the oldest first.
+
+(library (ggg watch)
+  (layer 10)
+  (export watched watched-app watch-span watch-read watch-kept
+          watch-fields watch-unseen watch-stopped watch-self
+          watch-name-length))
+
+(const watch-kept 240)                  ; spans kept of each app's
+(const watch-fields 12)                 ; numbers in a span
+
+;; Half a second of an app's, each an f32: the frames it drew, of the
+;; screen's those it missed, and the ms they took, each from the one
+;; before; from a key or the pointer until the frame that answered it
+;; was given to the GPU, as a sum of ms and how many; from when the app
+;; was asked for a frame until it was given to the GPU, so; and until
+;; the GPU had done it, so, of the frames that were timed (a browser
+;; times one in 30); the frames not drawn again, being as the last; its
+;; memory; and 1 where it was not seen as the span ended.
+(layout watch-span
+  [drawn f32] [missed f32] [spent f32]
+  [given f32] [inputs f32]
+  [made f32] [makes f32]
+  [took f32] [tooks f32]
+  [skipped f32]
+  [mib f32]
+  [unseen f32])
+
+;; What an app's flags say.
+(const watch-unseen 1)                  ; it is given no frames now
+(const watch-stopped 2)                 ; it stopped, or never ran
+(const watch-self 4)                    ; it is the app that watches
+
+(layout watched-app
+  [id i32]                              ; its number where it runs
+  [kind i32]                            ; 0 a window of a desktop's, 1
+                                        ; the app of a page of its own
+  [place i32]                           ; 0 where the app that watches
+                                        ; is; others numbered as heard
+  [flags i32]
+  [count i32]                           ; its spans, of watch-kept
+  [drawn i32]                           ; frames since it began
+  [missed i32]                          ; of the screen's, since then
+  [longest f32]                         ; the longest wait between two
+                                        ; of its frames, in ms
+  [age f32]                             ; seconds since it began
+  [name u8 32]                          ; its bytes, and then a 0
+  [spans watch-span 240])
+
+(layout watched
+  [count i32]                           ; how many apps
+  [kept i32]                            ; watch-kept and watch-fields,
+  [fields i32]                          ; as the host has them
+  [span f32]                            ; ms of each span
+  [refresh f32]                         ; the screen's, in ms
+  [apps watched-app 0])
+
+;; Has the host write what it tells of the apps at `at`, if that is new
+;; since it was last written there and fits in `room` bytes. Returns how
+;; many bytes it is, whether it fit or not, or 0 if nothing is new. The
+;; first call has the host begin: what it tells comes later.
+(host-func (watch-read [at (@ watched)] [room i32]) -> i32 "watch" "read")
+
+;; How many bytes an app's name is.
+(func (watch-name-length [a (@ watched-app)]) -> i32
+  (let ([n 0])
+    (while (and (< n 31) (!= (^ (+ (watched-app.name a) n)) 0))
+      (inc! n))
+    n))

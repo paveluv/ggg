@@ -27,6 +27,7 @@ import { args, files } from './ggg-file.js';
 import { Net, netGroups } from './ggg-net.js';
 import { fonts } from './ggg-font.js';
 import { session, waits } from './ggg-session.js';
+import { boardWrite } from './ggg-watch.js';
 
 const RECORD_BYTES = 32;
 
@@ -47,13 +48,23 @@ const pane = { view: null, fresh: null, glyphs: null };
 // has the GPU, and is sent each in turn, ahead of the frame it is for.
 let buffers = 0;                // made so far, by any layer
 let mostWords = 0;              // the biggest buffer the GPU has, in words
-let took = -1;                  // how long the last frame took to make,
-                                // as the page says with each it asks for
+let took = -1;                  // how long the last frame that was timed
+                                // took to make, as the page says with
+                                // each it asks for
+let timed = false;              // the app asked that, and the next frame
+                                // is to be timed (ggg.js)
 // how long what happened took to be seen, as the page says with each
 // frame it asks for (ggg.js): to the present, to the screen, each the
 // sum and how many, since the app last asked
 const lately = [[0, 0], [0, 0]];
 let within = null;              // the session that the app has, if any
+// What the page tells of the apps it runs, and of those it hears of,
+// for an app that watches them (ggg/watch.schwa): the page is asked
+// once, and sends it with a frame whenever it is new; and what the app
+// was last given of it.
+let watching = false;
+let board = null;
+let watched = null;
 const gpuOf = (layer, memoryOf, text, glyphsOf) => ({
   shading: () => 1,             // the page's GPU takes WGSL
   buffer(words) {
@@ -113,7 +124,10 @@ const gpuOf = (layer, memoryOf, text, glyphsOf) => ({
   'frame-keep': (...args) =>
     postMessage({ gpu: { layer, op: 'frameKeep', args } }),
   'most-words': () => mostWords,
-  took: () => took,
+  took() {
+    timed = true;
+    return took;
+  },
   draw: (...args) => postMessage({ gpu: { layer, op: 'draw', args } }),
   // textures, and passes that draw on them
   texture(kind, ...what) {
@@ -211,6 +225,18 @@ async function begin({
         return mean;
       },
     },
+    watch: {
+      read(at, room) {
+        if (!watching) {
+          watching = true;
+          postMessage({ watching: true });
+        }
+        if (!board || board === watched) return 0;
+        const size = boardWrite(board, memory.buffer, at, room);
+        if (size <= room) watched = board;
+        return size;
+      },
+    },
     gpu: {
       ...gpuOf('app', () => memory, string, () => glyphs),
       // the app's frame, and over it the pane: the session's last
@@ -225,9 +251,10 @@ async function begin({
                         drawn: pane.glyphs?.drawn(), ...pane.fresh });
           pane.fresh = null;
         }
-        postMessage({ frame: { layers, clear } }, layers.flatMap(
+        postMessage({ frame: { layers, clear, timed } }, layers.flatMap(
           (l) => [l.bytes?.buffer, l.drawn?.coverage.buffer].filter(Boolean)));
         framed = true;
+        timed = false;
       },
     },
     font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
@@ -341,6 +368,7 @@ self.onmessage = ({ data }) => {
     } else if (data.call === 'frame') {
       if (clock !== null) [clock] = data.args;
       if (data.took !== undefined) took = data.took;
+      if (data.board) ({ board } = data);
       data.latency?.forEach(([sum, count], to) => {
         lately[to][0] += sum;
         lately[to][1] += count;

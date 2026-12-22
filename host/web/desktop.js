@@ -13,10 +13,14 @@
 // clicked, the one with a blue edge. A window's "stop" button, or
 // Control-G, stops what runs in it, at its next look; "close" ends its
 // session, and those below it, and their workers are ended, their
-// memories given back. A window's bar says how it draws: frames a
-// second, those of the screen's that it missed, and how long from a key
-// or the pointer until the frame that answers it is given to the GPU
-// (show).
+// memories given back. A window that isn't seen, while the page is
+// hidden, or the core's own session's, draws nothing. A window's bar
+// says how it draws: frames a second, those of the screen's that it
+// missed, and how long from a key or the pointer until the frame that
+// answers it is given to the GPU (show). An app that watches the others,
+// as Monitor does, is told all that of every window, of their last two
+// minutes, and of the apps of the other pages of this site that run
+// them (ggg-watch.js).
 //
 // The line at the foot takes a statement for the window that has the
 // keys, or for the ground if none has; ":load (games tailwind)" loads a
@@ -36,6 +40,7 @@
 // where the window is; frames and records count those of all windows.
 
 import { KEYS, mods, COMMANDS } from './page.js';
+import { Watch, shownAt } from '../js/ggg-watch.js';
 
 // Every session's memory is shared by its threads, and a page must be
 // isolated from other sites to share memory: where its server didn't
@@ -58,6 +63,7 @@ const said = document.getElementById('said');
 const typed = document.getElementById('typed');
 
 const windows = new Map();              // by the session's number
+const watch = new Watch(0);             // how each draws
 const heard = [];                       // what each has said, for a test
 let keys = null;                        // the window that has the keys
 let stacked = 1;                        // the topmost window's z
@@ -192,12 +198,13 @@ function open({ number, label: called, port }) {
                             { type: 'module' });
   const one = {
     number, label, worker, element, pane, canvas, word: null,
-    frames: 0, records: 0, longest: 0, reading: [], down: new Map(),
+    frames: 0, records: 0, reading: [], down: new Map(),
     heard: false, sound: null, told: [],
-    // how it draws, for its bar (show): when its last frame was begun,
-    // what it said of the last two seconds, and the last mean of how
-    // long what happened took to be answered
-    stats, lastAt: 0, spans: [], given: -1,
+    // how it draws, for its bar (show) and for an app that watches,
+    // and the last mean of how long what happened took to be answered;
+    // and whether it is such an app
+    stats, watched: watch.add(number, number === 0 ? 'core' : label),
+    given: -1, watching: false,
   };
   windows.set(number, one);
   // The window's size, and its canvas's, as big or bigger, in steps: so
@@ -227,7 +234,7 @@ function open({ number, label: called, port }) {
     const offscreen = canvas.transferControlToOffscreen();
     worker.postMessage({
       begin: { canvas: offscreen, size: size(), headless, number,
-               origin: performance.timeOrigin },
+               origin: performance.timeOrigin, hidden: unseen(one) },
     }, [offscreen]);
   };
   worker.postMessage({ port }, [port]);
@@ -253,10 +260,16 @@ function open({ number, label: called, port }) {
       else worker.postMessage({ unheard: true });
     } else if (data.counts) {
       ({ frames: one.frames, records: one.records } = data.counts);
-      tally(one, data.counts);
-    } else if (data.pixels) one.reading.shift()?.(data.pixels);
-    else if (data.stopped) say(`${label} stopped: ${data.stopped}`, 'mistake');
-    else if (data.failed) say(`${label} can't run: ${data.failed}`, 'mistake');
+      one.watched.unseen = unseen(one);
+      one.watched.add(data.counts);
+      show(one);
+    } else if (data.watching) one.watching = true;
+    else if (data.pixels) one.reading.shift()?.(data.pixels);
+    else if (data.stopped || data.failed) {
+      one.watched.stopped = true;
+      say(data.stopped ? `${label} stopped: ${data.stopped}`
+        : `${label} can't run: ${data.failed}`, 'mistake');
+    }
   };
   worker.onerror = (e) => say(`${label} can't run: ${e.message}`, 'mistake');
   listen(one);
@@ -274,6 +287,7 @@ function close(n) {
   }
   (one.element ?? one.pane).remove();
   windows.delete(n);
+  watch.remove(n);
   if (keys === one) keys = null;
 }
 
@@ -300,79 +314,50 @@ window.addEventListener('keydown', wake, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) audio?.suspend();
   else audio?.resume();
-  if (document.hidden) hiddenAt = performance.now();
-  else shownAt = performance.now();
+  for (const one of windows.values()) {
+    one.worker.postMessage({ hidden: unseen(one) });
+  }
 });
 
+// Whether a window is seen: not while the page is hidden, and never the
+// core's own session's. One that isn't is given no frames
+// (ggg-window.js).
+const unseen = (one) => document.hidden
+  || one.pane.classList.contains('hidden');
+
 // How a window draws, as its bar says it: of the last two seconds, the
-// frames it drew a second; of the screen's frames, those that it missed,
-// a frame that comes two of the screen's refreshes after its last having
-// missed one, and so on, but none for a wait in which the page was
-// hidden; and how long from a key or the pointer until the frame that
-// answers it is given to the GPU, at the mean. When that frame is on the
-// screen, no browser says. A window that has drawn nothing for a second
-// says for how long.
+// frames it drew a second; of the screen's frames, those that it missed
+// (ggg-watch.js); and how long from a key or the pointer until the
+// frame that answers it is given to the GPU, at the mean. When that
+// frame is on the screen, no browser says. A window that has drawn
+// nothing for a second says for how long.
 const STATS = 'Of the last two seconds: frames drawn a second; frames '
   + 'missed of those that the screen could have shown; and from a key '
   + 'or the pointer until the frame that answers it is given to the '
   + 'GPU, at the mean (when it is on the screen, no browser says)';
 const SPANS = 4;                        // of half a second each
-let refresh = 1000 / 60;                // the screen's, in ms
-let hiddenAt = -1;                      // when the page was last hidden,
-let shownAt = 0;                        // and shown again
 
-// The screen's refresh: the middle of the last 32 waits between the
-// page's own frames, each as long as a refresh or, now and then, longer.
-{
-  const waits = [];
-  let last = 0;
-  const frame = (t) => {
-    if (last && t > last) {
-      waits.push(t - last);
-      if (waits.length > 32) waits.shift();
+// Twice a second: each window's bar, and what an app that watches is
+// told of them all, and of other pages' apps.
+setInterval(() => {
+  for (const one of windows.values()) show(one);
+  watch.tell();
+  for (const one of windows.values()) {
+    if (one.watching) {
+      one.worker.postMessage({ board: watch.board(one.number) });
     }
-    last = t;
-    requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
-  setInterval(() => {
-    if (waits.length >= 8) {
-      refresh = waits.toSorted((a, b) => a - b)[waits.length >> 1];
-    }
-    for (const one of windows.values()) show(one);
-  }, 500);
-}
-
-// What a window's worker said of the last half second: when each of its
-// frames was begun, and how long what happened took to be answered.
-function tally(one, { times, given }) {
-  let drawn = 0, missed = 0, spent = 0;
-  for (const at of times) {
-    const wait = at - one.lastAt;
-    if (one.lastAt && wait > 0
-        && !(one.lastAt < hiddenAt && hiddenAt < at)) {
-      drawn++;
-      spent += wait;
-      missed += Math.max(0, Math.round(wait / refresh) - 1);
-      // the longest wait between two of its frames, for a test
-      one.longest = Math.max(one.longest, wait);
-    }
-    one.lastAt = at;
   }
-  one.spans.push([drawn, missed, spent, ...given]);
-  if (one.spans.length > SPANS) one.spans.shift();
-  show(one);
-}
+}, 500);
 
 function show(one) {
-  if (!one.stats || !one.lastAt) return;
-  const waited = performance.now() - Math.max(one.lastAt, shownAt);
+  const { lastAt } = one.watched;
+  if (!one.stats || !lastAt) return;
+  const waited = performance.now() - Math.max(lastAt, shownAt());
   if (waited > 1000) {
     one.stats.textContent = `no frame for ${Math.floor(waited / 1000)} s`;
     return;
   }
-  const [drawn, missed, spent, sum, count] = one.spans.reduce(
-    (all, span) => all.map((n, k) => n + span[k]));
+  const [drawn, missed, spent, sum, count] = one.watched.sums(SPANS);
   if (count) one.given = sum / count;
   const some = (n) => (n === 0 ? '0' : n < 10 ? n.toFixed(1)
                                               : String(Math.round(n)));
@@ -559,6 +544,7 @@ window.ggg = {
   stopped: null,
   windows,
   heard,
+  watch,
   open: openFile,
   // how many frames a window's sound device has been given, and the
   // loudest sample since this was last asked

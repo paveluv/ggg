@@ -295,7 +295,7 @@ host/README.md has the details.
 A page opens a demo by its name, `?app=name`. In a window, give the
 name alone: `node host/node-sdl/run.mjs name`. The demos are
 `console`, `fireflies`, `tailwind`, `galaxy`, `starlings`, `sand`,
-`beeps`, `widgets` and `fetch`, and "The tree" below says in a line
+`beeps`, `widgets`, `fetch` and `monitor`, and "The tree" below says in a line
 what each is. [DEMOS.md](DEMOS.md) describes each in full: what it
 does, its keys, and the checks of those that are manual tests.
 
@@ -452,6 +452,7 @@ shaders (`tools/measure.mjs`).
   - Widgets, every widget of the kit in each of its themes, with manual
     checks.
   - Console, a session at a screen, with the compiler in it.
+  - Monitor, which shows how every app that it can see draws.
   - Demos, the directory of the demos, which the page shows first. To
     add a demo, add a row to its table.
 - `host/`: the hosts, in JavaScript and C: the only part of ggg that
@@ -466,7 +467,8 @@ shaders (`tools/measure.mjs`).
     module that runs in a thread of its own. `ggg-font.js` draws the
     glyphs, `ggg-session.js` hosts a session, `ggg-file.js` gives
     files, and `ggg-net.js` the network. `ggg-core.js` runs a desktop's
-    core, and `ggg-window.js` each of its windows.
+    core, and `ggg-window.js` each of its windows. `ggg-watch.js` counts
+    how the apps of a page draw, for a window's bar and for Monitor.
   - `web/`: a browser's page as that place (`page.js`), and the desktop
     (`desktop.html`). `ggg-sound.js` is the sound of a module or a
     session, in the thread that the browser's sound device calls.
@@ -614,6 +616,8 @@ numbers here leave room between them.
     at a time, and learn why an operation failed.
   - `args` (`ggg/args.schwa`): the arguments that a program or an app
     is run with.
+  - `watch` (`ggg/watch.schwa`): how the apps that the host runs draw,
+    for an app that watches them, as Monitor does.
 - **20**: schwac's libraries (`schwa/`). They import only libraries of
   layers 0 and 10. Everything else is above them, and they know none
   of it. The top file of schwac adds `(ggg program)`, so that it runs
@@ -1711,20 +1715,54 @@ loaded into a session below the desktop's, in a window of its own.
   window's thread has one of its own, which began when the thread was
   made: the window counts from the page's, so what an app says of it
   ("host" "latency", Tailwind's ITS) is right in a window too.
+- Each window draws with a GPU device of its own, and Chromium puts
+  every device's work, and the screen's own, through one thread of
+  its GPU process: where one of them waits there for the driver, as
+  one now and then does, every window on the screen misses the
+  refresh. So the windows ask that thread for as little as they can.
+  A window that isn't seen, the core's own session's or any while the
+  page is hidden, is given no frames. A frame the same as the last,
+  when nothing else that is drawn has changed, is not drawn again,
+  and the screen goes on showing the last: the ground, whose picture
+  stands still, costs the GPU nothing. And a frame is timed only if
+  its app asked how long one took (`gpu-took`), and otherwise one in
+  30, as being told when the GPU has done one costs that thread a
+  turn of its own, half again what the frame costs it. Tailwind in a
+  window on the ground, on an NVIDIA GPU at 60 Hz, had that thread
+  take 369 turns a second, and takes 127: as many as alone, 125.
+- Monitor (`apps/monitor.schwa`), in the ground's list, shows every
+  window as a row of a table and a line on each of six charts. The
+  page counts how each window draws, half a second at a time, and
+  keeps each one's last two minutes (`host/js/ggg-watch.js`). An app
+  that calls `watch-read` (`ggg/watch.schwa`) is sent all of that
+  twice a second, and has the host write it into its memory, laid out
+  as the library says. No other window is sent anything, and no other
+  app pays a byte for it. Pages of the site that run apps tell each
+  other of them by the browser's `BroadcastChannel`, while one of them
+  has an app that watches: so Monitor in the desktop sees an app in a
+  page of its own beside it, and Monitor in a page of its own sees a
+  desktop's windows. Monitor's picture changes twice a second; its
+  frames between are the same as the last, and not drawn again. It is
+  55.5 KB.
 - Two windows told the pointer and the keys apart, one closed and one
   stopped by their buttons, and one made smaller, each saying on its
   bar how it draws, are a test (`tests/desktop.js`); and so are the
   ground and two games that each draw (`tests/desktop-apps.js`), and
   Beeps in a window, heard as a coin as loud as its module's is, made
   a sound side by its first coin, which the desktop's own session
-  never is (`tests/desktop-sound.js`). Each is run in headless
+  never is (`tests/desktop-sound.js`); and Monitor, told of every
+  window, itself marked, and of Tailwind alone in a page beside the
+  desktop, and reading what it was told as the host wrote it
+  (`tests/desktop-monitor.js`). Each is run in headless
   Chromium by `tools/shot.mjs`, which clicks and types for it as a
   person would, with the browser's own mouse and keys.
 
 Not there yet: the desktop's own say in where windows go, and which
 window has the keys (ring 4 of the plan); a console of the core's
 own, and one for each app; threads in a window; the desktop redefined
-as it runs, reaching the apps; and the host in C. Opening Starlings
+as it runs, reaching the apps; the host in C; and Monitor told of the
+apps by the host in C and by the window under Node, which tell it
+nothing yet. Opening Starlings
 still holds the other windows up a little: what is left is likely its
 shaders being read, which the GPU does in one thread for all.
 

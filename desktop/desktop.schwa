@@ -24,7 +24,8 @@
   "(games tailwind)" "Tailwind" "A silver plane over a sea of islands"
   "(apps sand)" "Sand" "Sand, water, leaves and fire in a box"
   "(apps starlings)" "Starlings" "Starlings over a lake at dusk"
-  "(apps widgets)" "Widgets" "Every widget of the kit, in four themes")
+  "(apps widgets)" "Widgets" "Every widget of the kit, in four themes"
+  "(apps monitor)" "Monitor" "How every window draws, in charts")
 
 (const desk-count (/ (size-of desk-apps) (size-of desk-app)))
 

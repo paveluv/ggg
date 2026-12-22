@@ -137,6 +137,16 @@ steps by 5 µs in Chromium, where a page that is not isolated has 100. A
 page is heard
 only once a key or a button has gone down: that is the browser's rule.
 
+Chromium puts every page's GPU work, and the screen's own, through one
+thread of its GPU process, where one that waits makes every page on
+the screen miss a frame: so the host asks it for as little as it can.
+A frame the same as the last, when nothing else that is drawn has
+changed, is not drawn again, and the canvas goes on showing the last.
+A frame is timed only if the app asked how long one took
+(`(gpu-took)`), and otherwise one in 30: being told when the GPU has
+done one costs that thread a turn of its own. Tailwind alone, on an
+NVIDIA GPU, takes 125 of its turns a second, where it took 183.
+
 **To step through a module in the browser's debugger**, build it with
 its variables' names, which a module leaves out unless it is asked:
 
@@ -1227,7 +1237,9 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   those names, if it has. How long a frame took to
   make (`took`) is the host's to measure, and -1 from one that can't:
   the wait for the screen is not in it, so the GPU's work is to be
-  known done apart from the frame's being shown.
+  known done apart from the frame's being shown. A host may time only
+  some frames, where that costs; it times the one after each that the
+  app asked in.
 - A session gives its layer shaders again as it runs, those that are
   new or another (the console's pane). One that draws, given in place
   of one that draws, takes over at the next frame or pass that the
@@ -1257,6 +1269,19 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   nothing was (From a key to the screen, above). `js/ggg.js` does it
   for a host in JavaScript, which tells it when each key and pointer
   happened; `c/window.c` for one in C, with `gpu_shown` of each GPU.
+- How the apps that the host runs draw (`ggg/watch.schwa`, the group
+  "watch"), for an app that watches them, as Monitor does: `read`
+  writes all that the host tells at a place of the module's, laid out
+  as the library says, where it fits, and says how big it is either
+  way, or 0 when nothing is new since it last wrote it. The first call
+  has the host begin. Of each app, half a second at a time, for two
+  minutes: when each frame began, and so those the screen's refresh
+  says were missed; how long each frame took to be given to the GPU,
+  and to be done by it, of those timed; the frames not drawn again;
+  the input's latency; and the memory. `js/ggg-watch.js` does it for a
+  browser's pages, a desktop's and one that runs an app alone, which
+  tell each other of their apps by a `BroadcastChannel`. The host in C
+  and the window under Node tell nothing yet: the function returns 0.
 - `ggg/sound.schwa`: a second instance of the module, in the thread
   that the sound device calls: `sound-room` for records, a record at
   a time, as the game sent each; `sound-fill` for frames. A module

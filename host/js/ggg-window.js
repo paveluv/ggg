@@ -31,28 +31,35 @@
 // there is none yet, and what was said is not heard; it makes the sound
 // side at the next press.
 //
+// A window that isn't seen, as the core's own session's isn't, or any
+// while the page is hidden, is given no frames, as a page that isn't
+// seen is not: the GPU draws nothing for it.
+//
 // The page sends it, in this order:
-//   { begin: { canvas, size, headless, number, origin } }  its canvas,
-//                                as an OffscreenCanvas, and its size:
-//                                across, down, and pixels to one of
-//                                those; and when the page's clock began
+//   { begin: { canvas, size, headless, number, origin, hidden } }
+//                                its canvas, as an OffscreenCanvas, and
+//                                its size: across, down, and pixels to
+//                                one of those; when the page's clock
+//                                began; and whether it is hidden
 //   { port }                     the port to the core
 // and from then on what happens: { size }, { pointer }, { key },
 // { keyUp }, { wheel }, { paste }, { hidden }, each with what a place
 // tells ggg.js of it, and when it happened by the page's clock;
-// { read: true } for its next frame's pixels; and
+// { read: true } for its next frame's pixels;
 // { sound } a port to the sound side, once there is one, or
-// { unheard } if there is none yet.
+// { unheard } if there is none yet; and { board }, what the page tells
+// of its windows and of the apps of other pages, twice a second once
+// the session asked for it (ggg/watch.schwa).
 // It sends the page what the session says: { said: { kind, text } } a
 // line of the kinds that ggg-session.js has, { ran } when a statement
 // is done, { word } the word that what runs looks at, which the page
 // raises to stop it, { cursor }, { open } an app to open in a window of
 // its own, { stopped }, { failed }, { counts } twice a second: of
-// frames, and since the last, when each frame was begun by the page's
-// clock, and how long from what the session was told of until the
-// frame that answered it was given to the GPU, as a sum and how many;
-// { pixels } as asked, and { heard } once the session says something is
-// to be heard.
+// frames, and what the session did since the last, as ggg.js tells it
+// (state.span), when each frame was begun by the page's clock;
+// { pixels } as asked, { heard } once the session says something is to
+// be heard, and { watching } once it first asks what the page tells of
+// the apps.
 
 import { boot } from './ggg.js';
 import { session } from './ggg-session.js';
@@ -65,14 +72,14 @@ let had = null;                         // the session's host, once boot
                                         // has made it
 const early = [];                       // what the core sent before it
 let state = null;
-let times = [];                         // when each frame was begun since
-                                        // the page was told, by its clock
-let given = [0, 0];                     // how long what happened took to
-                                        // be answered, until then
+let watching = false;                   // the session asked what the page
+let board = null;                       // tells of the apps, and its last
 // How much later this thread's clock began than the page's: a worker
 // counts time from when it was made. What happens, the page tells with
 // when by its own clock, and that is told to the app by this one's.
 let apart = 0;
+let unseen = false;                     // the window isn't seen; and the
+let held = null;                        // frame that waits until it is
 const here = (told, at) => {
   if (told[at] !== undefined) told[at] -= apart;
   return told;
@@ -122,11 +129,15 @@ const place = {
     if (canvas.height !== height) canvas.height = height;
     return [w, h, scale];
   },
-  // a worker that has a canvas is given frames as a page is, and when
-  // each was begun is kept, for the page to count those it missed
+  // a worker that has a canvas is given frames as a page is (ggg.js
+  // keeps when each was begun, for the page to count those it missed),
+  // but none while it isn't seen
   frame(f) {
     const timed = (t) => {
-      times.push(t + apart);
+      if (unseen) {
+        held = f;
+        return;
+      }
       f(t);
     };
     return self.requestAnimationFrame
@@ -137,6 +148,14 @@ const place = {
     to = given;
   },
   cursor: (how) => postMessage({ cursor: how }),
+  // what the page tells of the apps, which it is asked for once
+  watch() {
+    if (!watching) {
+      watching = true;
+      postMessage({ watching: true });
+    }
+    return board;
+  },
   // what the session says is to be heard goes to its sound side: the
   // page sees to the device, and to its waking
   sound: () => ({ say, wake() {}, hide() {} }),
@@ -198,6 +217,7 @@ function fromCore({ data }) {
 self.onmessage = async ({ data }) => {
   if (data.begin) {
     ({ canvas, size } = data.begin);
+    unseen = !!data.begin.hidden;
     apart = performance.timeOrigin - data.begin.origin;
     try {
       state = await boot(place, null, {
@@ -206,15 +226,11 @@ self.onmessage = async ({ data }) => {
       });
       // and the page is told of its frames, twice a second
       setInterval(() => {
-        const [all] = state.latencies;
+        const span = state.span();
+        span.times = span.times.map((t) => t + apart);
         postMessage({
-          counts: {
-            frames: state.frames, records: state.records, times,
-            given: [all[0] - given[0], all[1] - given[1]],
-          },
+          counts: { frames: state.frames, records: state.records, ...span },
         });
-        times = [];
-        given = all;
       }, 500);
     } catch (e) {
       postMessage({ failed: e.message });
@@ -229,7 +245,16 @@ self.onmessage = async ({ data }) => {
   else if (data.keyUp) to?.keyUp(...here(data.keyUp, 2));
   else if (data.wheel) to?.wheel(...here(data.wheel, 2));
   else if (data.paste !== undefined) to?.paste(data.paste);
-  else if (data.hidden !== undefined) to?.hidden(data.hidden);
+  else if (data.board) ({ board } = data);
+  else if (data.hidden !== undefined) {
+    unseen = data.hidden;
+    to?.hidden(unseen);
+    if (!unseen && held) {
+      const f = held;
+      held = null;
+      place.frame(f);
+    }
+  }
   else if (data.sound) {
     heard.port = data.sound;
     for (const piece of heard.pieces) {
