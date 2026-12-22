@@ -1373,6 +1373,34 @@ GPU. Each trick below says whether it was measured.
   block of 128 frames, of the 2667 that the block lasts; 45 to 56 with
   `--liftoff-only` (`node tools/bench-sound.mjs`).
 
+What the functions of f64s of `ggg/math.schwa` found
+(`tools/math-fits.ss` and the library's section "in f64" say more), by
+Node and natively (`./build program`):
+
+- **Time random numbers by a million, each once.** 16,384 random
+  angles 64 times over, a branch predictor learns much of: sin of
+  angles up to 1000 took 5.6 ns natively so, and 9.3 of a million
+  once each.
+- **A sign that random bits say is a product, not a jump.** `(* v
+  (f64.reinterpret_i64 (bit-or (shl (i64 (bit-and q 2)) 62)
+  #x3ff0000000000000)))` is v or -v by bit 1 of q, with no jump: sin of
+  a million random angles, 6.4 ns natively and 7.9 by Node, against
+  8.7 and 10.3 by an `if`.
+- **Choose between floats by a select of their bits** where both are
+  worked out anyway, as V8 jumps for a select of floats and not for one
+  of whole numbers: `sin-cos-f64` of a million random angles, 6.4 ns
+  by Node against 10.8 by `if`s. Not where only one is needed: both
+  worked out were 1.3 to 1.7 times slower of numbers in order, and gcc
+  makes the select a jump again natively, each value worked out on its
+  own path.
+- **Estrin's scheme for a polynomial**, `(c0 + c1 x) + x^2 (c2 + c3 x)
+  + x^4 (...)`: of 6 or 7 terms, three steps that wait on each other
+  where Horner's way has five or six. Add its term last, as it is the
+  last ready.
+- **A table read as f64s, not as f32s, natively**: wasm2c makes an
+  f32 an f64 by way of a test for NaN, a compare and a jump. exp with
+  its table's low parts as doubles, 2.24 ns against 2.41.
+
 Against C, by `./build bench` (`bench/README.md` has the table and the
 causes): of thirteen small programs, seven are within 7% of `gcc -O3`
 in V8, three faster, and three slower, by 1.15 to 1.93 times: a sieve,
@@ -1791,31 +1819,43 @@ bits on every engine. Neither costs an app a byte until it calls them.
   back the same. `read-int` reads an i64. `skip-blanks` and `word-end`
   walk a line. Each returns where it stopped.
 - **Of f64s**, the type in the name: `sin-f64`, `cos-f64`,
-  `sin-cos-f64` (both, the bits of each alone, for 70% of the time of
-  the two), `tan-f64`, `asin-f64`, `acos-f64`, `atan-f64`,
+  `sin-cos-f64` (both, the bits of each alone, for 40 to 75% of the
+  time of the two), `tan-f64`, `asin-f64`, `acos-f64`, `atan-f64`,
   `atan2-f64`, `exp-f64`, `ln-f64`, `log2-f64`, `log10-f64`,
   `pow-f64`. Of adds, multiplies, divides, square roots and bits only,
   each rounded as WebAssembly says, so every engine gives the same
   bits, and so does a native build (`-ffp-contract=off`;
-  `tests/same-bits.schwa`). fdlibm's ways, as Java's `StrictMath` and
-  V8's `Math`; an angle of any size brought near 0 exactly (Payne and
-  Hanek's, by whole numbers), not a number from 2^53 as before. Within
-  an ulp of the exact value: the worst `tools/ulps.mjs` found over
-  20,000 to 40,000 numbers each, against values worked out exactly
-  (`tests/elementary.ss`), is sin 0.76, cos 0.74, tan 0.77, asin 0.79,
-  acos 0.89, atan 0.62, atan2 0.65 (V8's 1.38), exp 0.81, ln, log2
-  and log10 0.50 (V8's log10 1.55), pow 0.78 (V8's 0.50); 90 to 99.98%
-  rounded right. `tests/elementary.schwa` holds each to its bound
-  (0.8, 0.7, 0.9, 0.85, 0.51) at values kept in
+  `tests/same-bits.schwa`). Written from their definitions, by a
+  textbook's ways (the library's section "in f64" says which), and
+  every constant, polynomial and table worked out by
+  `tools/math-fits.ss`, which writes `ggg/math-fits.schwa`; an angle
+  of any size is brought near 0 exactly (Payne and Hanek's, by whole
+  numbers). Within an ulp of the exact value: the worst
+  `tools/ulps.mjs` found over 20,000 to 40,000 numbers each, against
+  values worked out exactly (`tests/elementary.ss`), is sin 0.77, cos
+  0.72, tan 0.58, asin 0.73, acos 0.70, atan 0.52, atan2 0.55 (V8's
+  1.38), exp 0.57, ln, log2 and log10 0.50 (V8's log10 1.55), pow 0.52
+  (V8's 0.50); 96 to 99.97% rounded right. `tests/elementary.schwa`
+  holds each to its bound (0.51 to 0.8) at values kept in
   `tests/elementary-values.schwa`. C's edges: 1 to any power is 1, and
   so is -1 to an endless one, where JavaScript says NaN. Of f32s,
   `ln`, `log2`, `log10`, `exp`, `pow` are the f64's rounded, and a
   GPU's own in a shader.
+- **How fast**, ns a call of a million random numbers, by Node and
+  natively: sin or cos of angles up to 1000 7.9 and 6.3 (4.6 and 3.6
+  of angles in order), `sin-cos-f64` 6.4 and 6.9, `tan-f64` 11.5 and
+  10.6, `asin-f64` 8.3 and 6.5, `atan2-f64` 11.9 and 8.1, `exp-f64`
+  3.9 and 2.3, `ln-f64` 4.1 and 3.4, `pow-f64` 12.2 and 10.3; of
+  angles past 2^24, 30 and 24. Against fdlibm's ways, which they
+  replaced: `pow-f64` some 3 times as fast, `atan2-f64` 1.6 to 2
+  times, small angles natively 2.2 times; slower only natively, tan of
+  far angles 1.17 times and `acos-f64` 1.05.
 - **Two lanes**: `exp-f64x2` and `sin-cos-f64x2`, each lane as the
   f64 one gives it, to the bit, by the same polynomial; a lane that
   needs the rare way (a far angle, exp near the ends) has both done
-  one at a time. `exp-f64x2` is 2.1 ns a value against 3.6;
-  `sin-cos-f64x2` 5.6 a pair against 8.0.
+  one at a time. `exp-f64x2` is 2.4 ns a value against 3.9 by Node,
+  1.6 against 2.3 natively; `sin-cos-f64x2` 8.5 a pair against 12.8
+  by Node, 7.2 against 13.9 natively.
 - **`fma-f64`**: a b + c rounded once, as an FMA instruction: in
   WebAssembly there is none of f64s, and `relaxed_madd` may round
   twice. Dekker's product and Knuth's sum where they are exact (a b
@@ -1827,11 +1867,11 @@ bits on every engine. Neither costs an app a byte until it calls them.
   bits, as wide arithmetic would give it (`WEBASSEMBLY.md`).
 - **What it costs**, in bytes of a module: a writer some 2.3 KB (the
   three 2.9 KB), shortest 3.5 KB alone and 2.3 KB more with another,
-  `read-number` 2.1 KB, `read-int` 0.3 KB; `sin-f64` 1.4 KB (0.5
-  before, of the right reduction of a far angle; `sin-cos-f64` 1.5),
-  `tan-f64` 1.7, `atan2-f64` 1.3, `asin-f64`, `acos-f64`, `atan-f64`,
-  a logarithm or `exp` 0.5 to 0.7, `pow-f64` 2.3 (1.3 before),
-  `fma-f64` 1.7, all thirteen 10.7.
+  `read-number` 2.1 KB, `read-int` 0.3 KB; `sin-f64` 1.5 KB
+  (`sin-cos-f64` 1.7), `tan-f64` 1.8, `atan2-f64` 1.6, `asin-f64` and
+  `acos-f64` 0.6, `atan-f64` 1.1, `exp-f64` 0.9, a logarithm 2.0 (1.5
+  of it a table that the three and `pow-f64` share), `pow-f64` 3.6,
+  `fma-f64` 1.7, all thirteen 13.0 (fdlibm's ways took 9.2).
 
 ## 14. The network
 

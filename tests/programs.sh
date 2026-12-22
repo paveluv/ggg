@@ -448,7 +448,7 @@ fi
 
 # the functions of f64s, the same bits by Node and, where wasm2c is,
 # with no engine: a change to any of them changes the hash here too
-bits=9149803791545289642
+bits=270567699986551547
 node tools/run.mjs out/schwac.wasm tests/same-bits.schwa out/same-bits.wasm \
   > /dev/null
 said="$(node tools/run.mjs out/same-bits.wasm)"
