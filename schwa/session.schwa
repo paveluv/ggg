@@ -818,20 +818,19 @@
       (set! noting 0)
       (set! names (vec-count (sure c-session-defs)))
       (set! own-fills (vec-count (sure hooks-filled)))
-      (block settled
-        (forever
-          (let ([units (stale-units)])
-            (when (= (vec-count units) 0) (br settled))
-            (inc! rounds)
-            (when (> rounds 100)
-              (fail "the session's definitions don't settle"))
-            (for (i 0 (vec-count units))
-              ;; one that was built before another may be stale no more
-              (let ([d (stale-of (vec-i32 units i))])
-                (when-some (d d)
-                  (let ([made (rebuilt ((@ unit) (vec-i32 units i)) d)])
-                    (for (k 0 (vec-count made))
-                      (vec-push-i32! own (vec-i32 made k))))))))))
+      (forever
+        (let ([units (stale-units)])
+          (when (= (vec-count units) 0) (break))
+          (inc! rounds)
+          (when (> rounds 100)
+            (fail "the session's definitions don't settle"))
+          (for (i 0 (vec-count units))
+            ;; one that was built before another may be stale no more
+            (let ([d (stale-of (vec-i32 units i))])
+              (when-some (d d)
+                (let ([made (rebuilt ((@ unit) (vec-i32 units i)) d)])
+                  (for (k 0 (vec-count made))
+                    (vec-push-i32! own (vec-i32 made k)))))))))
       (set! reshaded (reshade!))
       (answer-piece! session-label (if (vec-count own) (i32 (vec-at own 0)) 0)
                      (vec-count own))

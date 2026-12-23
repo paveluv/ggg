@@ -18,6 +18,7 @@ typedef struct {
   WGPUTexture texture;
   WGPUTextureFormat format;
   uint32_t samples, w, h, deep, levels;
+  WGPUTexture empty;            // one of its kind, if it was wanted
 } Own;
 
 // A memory that a shader goes to, where the shader has it bound: a
@@ -71,6 +72,7 @@ typedef struct {
   char key[200];
   WGPURenderPipeline pipeline;
   WGPUBindGroup group;
+  bool apart;                   // it is for one draw alone (gpu_bound)
 } Pipe;
 
 typedef struct {
@@ -120,12 +122,15 @@ struct Layer {
   int nkeeps;
   Pass pass;
   bool passing;
+  bool ownFirst;                // own_first
+  const Pass *onto;             // the pass that is being drawn
 };
 
 extern WGPUInstance gpu_instance;
 extern WGPUDevice gpu_device;
 extern WGPUQueue gpu_queue;
 extern WGPUTextureFormat gpu_format;    // of the frame on the screen
+extern int own_owed;            // what a module reads back and has not come
 
 // gpu-webgpu.c
 uint32_t gpu_named(const Name *names, const char *word, uint32_t otherwise);

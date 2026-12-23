@@ -2355,21 +2355,14 @@
           [else (schwa-error "~s is not defined~a" name
                              (undefined-text name))])))))
 
-;; What is said after "x is not defined" of a call's head: of break and
-;; continue, how a loop is left or gone round again; and of a name that
-;; is one of schwa's own with -s after it, the two that schwa has.
+;; What is said after "x is not defined" of a call's head: of a name
+;; that is one of schwa's own with -s after it, the two that schwa has.
 (define (undefined-text name)
   (let* ([s (symbol->string name)]
          [n (string-length s)]
          [stem (and (> n 2) (string=? (substring s (- n 2) n) "-s")
                     (substring s 0 (- n 2)))])
     (cond
-      [(eq? name 'break)
-       ": a loop is left by a (br done) to a (block done ...) written \
-        around it"]
-      [(eq? name 'continue)
-       ": the rest of a loop's turn is left by a (br next) to a (block \
-        next ...) written around its body"]
       [(and stem (schwas? (string->symbol stem))
             (schwas? (string->symbol (string-append stem "-u"))))
        (format ": ~a takes a sign, and ~a-u none" stem stem)]
@@ -3599,10 +3592,13 @@
 ;; second by a name, where the test gave one (if-some).
 (define (if-of test rest yes vars hint)
   (if (null? (cdr rest))
-      (make-node `(if ,test
-                      (then ,@(stmt-forms (if-branch (car rest) #f yes hint)
-                                          "if")))
-                 'void)
+      (let ([forms (stmt-forms (if-branch (car rest) #f yes hint) "if")])
+        ;; an if that does nothing but jump is a jump that asks
+        (make-node (if (and (= (length forms) 1) (pair? (car forms))
+                            (eq? (caar forms) 'br) (= (length (car forms)) 2))
+                       `(br_if ,(cadar forms) ,test)
+                       `(if ,test (then ,@forms)))
+                   'void))
       (let* ([a (if-branch (car rest) #f yes hint)]
              [b (if-branch (cadr rest) #t vars (branch-hint a hint))]
              [t (branch-type a b hint)])
@@ -3668,12 +3664,39 @@
 
 (define *labels* '())                   ; innermost first
 
+;; Whether a name is break or continue, whoever wrote it: the two names
+;; of blocks that are nobody's own.
+(define (turn-word? id)
+  (and (id? id) (memq (id-name id) '(break continue)) #t))
+
+;; Returns the block that is named break or continue, the innermost, or
+;; #f. A loop leaves its turn by a jump to continue, which is inside it
+;; or is the loop, and itself by one to break, which is around it. So
+;; one that is met before any continue is a loop with neither, which
+;; jumps by names of its own, and no jump of these goes past it: it
+;; would leave more than who reads it sees.
+(define (turn-label id)
+  (let ([word (id-name id)])
+    (let out ([ls *labels*] [turn? #f])
+      (and (pair? ls)
+           (let* ([l (car ls)] [key (label-key l)])
+             (cond
+               [(and (turn-word? key) (eq? (id-name key) word)) l]
+               [(turn-word? key) (out (cdr ls) #t)]
+               [(and (label-loop? l) (id? key) (not turn?))
+                (schwa-error "~a: the loop ~a around this is no while, for \
+                              or forever: it is gone round, and left, by a \
+                              br to a name"
+                             word (id-name key))]
+               [else (out (cdr ls) turn?)]))))))
+
 ;; Returns the block that an identifier names, the innermost of that
 ;; name, or #f. A name that a macro's template wrote is a block of the
 ;; same use's, or failing that, what the name is where the macro was
 ;; used.
 (define (label-named id)
   (cond
+    [(turn-word? id) (turn-label id)]
     [(find (lambda (l) (eq? (label-key l) id)) *labels*)]
     [(ident? id)
      (let ([l (label-named (use-site-id id))])
@@ -3783,6 +3806,10 @@
       (schwa-error "a loop that nothing jumps back to runs once, as a \
                     block does: (while test ...) and (forever ...) repeat"))
     (cond
+      ;; what a loop has around it to be left by, and its turn, is there
+      ;; where something leaves by it
+      [(and (eq? kind 'block) (turn-word? key) (not (label-jumped l)))
+       body]
       [(valued? carried)
        (make-node
         `(,@head (result ,@(result-types carried)) ,@extra
@@ -3841,6 +3868,22 @@
         (make-node `(br ,(label-wat l)
                         ,@(jump-values (list l) rest vars 'br))
                    'never))))
+
+;; (break) leaves the loop that it is in, a while, a for, a forever or
+;; another of the prelude's; and (continue) leaves the turn, and the
+;; loop goes on as it does when a turn ends: a for counts, a list's walk
+;; steps.
+(define (ex-turn form)
+  (let ([word (id-name (car form))])
+    (unless (null? (cdr form)) (schwa-error "~a takes nothing" word))
+    (let ([l (or (turn-label (car form))
+                 (schwa-error "~a: there is no loop around this" word))])
+      (label-jumped-set! l #t)
+      (label-carry! l 'void word)
+      (make-node `(br ,(label-wat l)) 'never))))
+
+(define-special (break form vars hint) (ex-turn form))
+(define-special (continue form vars hint) (ex-turn form))
 
 ;; (br_if label value ... test) leaves the block if the test holds; if
 ;; it doesn't, the values that it would have carried are left here. A
@@ -7396,6 +7439,12 @@
     (v128 16 v128 v128.load v128.store)
     ,@(map (lambda (t) (list t 16 t 'v128.load 'v128.store)) lanes-types)))
 
+;; Returns the word that a field's type is said by: its own, or the one
+;; that a name a library gave a type stands for.
+(define (field-word type)
+  (let ([d (and (symbol? type) (guard (c [#t #f]) (lookup type)))])
+    (if (and d (talias? d)) (talias-type d) type)))
+
 (define (memarg-offset n)
   (if (zero? n) '() (list (sym "offset=" n))))
 
@@ -7757,7 +7806,8 @@
                 (schwa-error "~a is a type of the layout's head, and a \
                               field holds a place of one: (@ ~a)"
                              type type))
-              (let* ([kind (or (assq type field-kinds)
+              (let* ([word (field-word type)]
+                     [kind (or (assq word field-kinds)
                                (schwa-error "~s is not a field's type"
                                             type))]
                      [size (cadr kind)]
@@ -7766,7 +7816,7 @@
                      [store (car (cddddr kind))]
                      [at (align-up at size)])
                 (field!
-                 who self at (at-type type #f)
+                 who self at (at-type word #f)
                  (lambda (who self)
                   (make-op
                            who

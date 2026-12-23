@@ -73,9 +73,9 @@ void host_said(int kind, const char *text, size_t length);
 void host_ran(void);
 
 // sound.c
-void sound_begin(wasmtime_module_t *module, bool mute);
+void sound_begin(wasmtime_module_t *module, bool mute, uint64_t now);
 void sound_say(const uint8_t *records, uint32_t bytes);
-void sound_turn(void);
+void sound_turn(uint64_t now);
 void sound_hide(bool is);
 bool sound_told(uint64_t *frames, float *loudest);
 void sound_end(void);

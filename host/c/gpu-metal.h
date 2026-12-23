@@ -147,6 +147,7 @@ struct Layer {
   int nkeeps;
   Pass pass;
   bool passing;
+  bool ownFirst;                // own_first
 };
 
 extern id<MTLDevice> gpu_device;

@@ -513,6 +513,35 @@ separated by commas, and each is done 40 ms after the one before:
 - `back`: Alt and the left arrow, back to the app left from
 - `resize:W:H`: the window becomes so big
 
+For frames that are to be the same each time, as of a film, a clock can
+be set in place of the machine's:
+
+- `--frames N` ends after the app's Nth frame, whatever the steps do,
+  and `--shot` and `--pixel` are of that frame. If steps are left over,
+  a warning says how many.
+- `--fps R` gives the app a clock that goes on one second in R frames,
+  however long a frame takes to make. The steps and `--ms` go by it
+  too. Nothing is heard, and no frame waits for the screen. The GPU's
+  times are given to the app as -1, since they differ each time.
+- `--record DIR` writes each of the N frames as a PNG, `DIR/00000.png`
+  and on.
+- `--start S` counts the frames from S seconds on. The app runs until
+  then at the same rate, and nothing is written. So frame i is of the
+  time S + i/R, and is the same picture as in a recording from the
+  beginning.
+
+For example, frames 12 to 15 seconds in, at 24 a second:
+
+```bash
+out/ggg fireflies --hidden --fps 24 --start 12 --frames 72 --record film
+```
+
+`tests/frames.sh` holds the hosts to this: two recordings of an app are
+the same files. That is so of what an app works out for itself. It
+isn't so of an app whose shaders append to a buffer from many cells at
+once, as Sand and Starlings do: the GPU does that in no fixed order, and
+their frames differ a little from one run to the next.
+
 A program that was run with `--ms` says as it ends, in a line of JSON:
 
 - `frames`: how many frames were drawn
@@ -1189,7 +1218,12 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   font has is some glyph that shows: the face's U+FFFD in C. Emptied
   (`font` `reset`), the atlas sends nothing again: the rows drawn on
   after are sent, and the glyphs asked for after are all in them.
-  `js/ggg-font.js` and `c/font.c` do so. How long a frame took to
+  `js/ggg-font.js` and `c/font.c` do so. The rows drawn on since the
+  frame before go to the GPU before a pass is run too, as well as with
+  the frame: a pass may draw text (`ggg/onto.schwa`). And a shader's
+  memories named "records", "extras" and "screen" are the frame's own
+  in the frame, but in a pass they are what the module has bound by
+  those names, if it has. How long a frame took to
   make (`took`) is the host's to measure, and -1 from one that can't:
   the wait for the screen is not in it, so the GPU's work is to be
   known done apart from the frame's being shown.

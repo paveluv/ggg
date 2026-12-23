@@ -605,7 +605,7 @@ sending the body")])
 ;; the head, and as much of the body as there is. Returns none, or what
 ;; is wrong.
 (func (read! [h (@ http)] [below (@ stream)]) -> (@? str)
-  (loop more
+  (forever
     (let ([at (stream-came below)]
           [n (stream-came-count below)])
       (when (= (stream.state h) stream-opening)
@@ -628,7 +628,7 @@ sending the body")])
              (when (= (http.by h) body-none)
                (stream-end! h)
                (return none))]))
-        (br more))
+        (continue))
       (when (= n 0) (return none))
       (case (http.by h)
         [(body-length)
@@ -684,8 +684,7 @@ than 64 KB"
               (stream-take! below line)
               (when (= (line-length at line) 0)
                 (stream-end! h)
-                (return none)))])])
-      (br more))))
+                (return none)))])]))))
 
 ;; Where the first line ends among n bytes, after its LF; or 0 where it
 ;; has not come whole.

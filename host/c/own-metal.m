@@ -82,6 +82,10 @@ static void awaits(Reading r, id<MTLCommandBuffer> commands) {
   awaited[nawaited++] = r;
 }
 
+bool gpu_owes(void) {
+  return nawaited > 0;
+}
+
 // Hands over what the GPU has done of what is awaited, in the order it
 // was asked.
 void own_pump(void) {
@@ -239,6 +243,17 @@ void own_bind(Layer *of, const char *name, uint32_t number) {
   }
   of->bound[k].id = number;
   gpu_unbound(of);
+}
+
+void own_first(Layer *of, bool is) {
+  if (of->ownFirst == is) return;
+  for (int k = 0; k < of->nbound; k++) {
+    if (of->bound[k].id && gpu_frames_own(of->bound[k].name)) {
+      of->ownFirst = is;
+      gpu_unbound(of);
+      return;
+    }
+  }
 }
 
 // ---- timing

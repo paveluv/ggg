@@ -326,42 +326,40 @@
            (while (reaches? sum r above s even)
              (big-mul-add! s 10 0)
              (inc! k))
-           (block scaled
-             (forever
-               (big-copy! sum r)
-               (big-add! sum above)
-               (big-mul-add! sum 10 0)
-               (when (if even (big>=? sum s) (not (big>=? s sum)))
-                 (br scaled))
+           (forever
+             (big-copy! sum r)
+             (big-add! sum above)
+             (big-mul-add! sum 10 0)
+             (when (if even (big>=? sum s) (not (big>=? s sum)))
+               (break))
+             (big-mul-add! r 10 0)
+             (big-mul-add! above 10 0)
+             (big-mul-add! below 10 0)
+             (dec! k))
+           ;; a digit at a time, until what is left is within reach of
+           ;; no other float
+           (forever
+             (let ([d 0])
                (big-mul-add! r 10 0)
                (big-mul-add! above 10 0)
                (big-mul-add! below 10 0)
-               (dec! k)))
-           ;; a digit at a time, until what is left is within reach of
-           ;; no other float
-           (block written
-             (forever
-               (let ([d 0])
-                 (big-mul-add! r 10 0)
-                 (big-mul-add! above 10 0)
-                 (big-mul-add! below 10 0)
-                 (while (big>=? r s)
-                   (big-sub! r s)
+               (while (big>=? r s)
+                 (big-sub! r s)
+                 (inc! d))
+               (let ([low (if even
+                              (big>=? below r)
+                              (not (big>=? r below)))]
+                     [high (reaches? sum r above s even)])
+                 ;; the last digit: up, if that is nearer
+                 (when (and high
+                            (or (not low)
+                                (begin (big-copy! sum r)
+                                       (big-shl! sum 1)
+                                       (big>=? sum s))))
                    (inc! d))
-                 (let ([low (if even
-                                (big>=? below r)
-                                (not (big>=? r below)))]
-                       [high (reaches? sum r above s even)])
-                   ;; the last digit: up, if that is nearer
-                   (when (and high
-                              (or (not low)
-                                  (begin (big-copy! sum r)
-                                         (big-shl! sum 1)
-                                         (big>=? sum s))))
-                     (inc! d))
-                   (set! (^ (+ digits count)) (+ 48 d))
-                   (inc! count)
-                   (when (or low high) (br written)))))))
+                 (set! (^ (+ digits count)) (+ 48 d))
+                 (inc! count)
+                 (when (or low high) (break))))))
          ;; 0.d1d2... x 10^k: written out where the power is small, and
          ;; with the power said where it isn't
          (let ([power (- k 1)])

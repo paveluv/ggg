@@ -30,7 +30,10 @@
 // second, in place of the screen's own word;
 // --shot FILE.png then writes the frame as a picture, --pixel X:Y says
 // the color of a place in it, and the program ends, saying what it
-// counted.
+// counted. --frames N ends it after the app's Nth frame, and the picture
+// is of that one; --fps R has a clock that goes a second in R frames,
+// however long a frame takes to make; and --record FOLDER writes each
+// frame as a picture, from the one at --start S seconds.
 
 #include <math.h>
 #include <png.h>
@@ -484,6 +487,17 @@ static void host_log(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // to meanwhile.
 static double now_origin;
 
+// The time by a clock of the frames' own (--fps): in milliseconds since
+// the app began, and the same all through a frame. It begins at the
+// same moment each time, the first of the year 2000, so that an app
+// that asks what day it is draws the same.
+static double by_fps;           // frames to a second of it, or 0
+static volatile double by_ms;
+
+static double test_ms(void) {
+  return by_fps > 0 ? by_ms : (double)SDL_GetTicksNS() / 1e6;
+}
+
 static double now_since(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
@@ -498,7 +512,7 @@ static void now_begin(void) {
 
 static void host_now(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)a;
-  GIVES_F64(now_origin + now_since());
+  GIVES_F64(by_fps > 0 ? 946684800000.0 + by_ms : now_origin + now_since());
 }
 
 // How long what the app was told of took since it last asked, at the
@@ -507,7 +521,8 @@ static void host_now(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // was so since.
 static void host_latency(const wasmtime_val_t *a, wasmtime_val_t *r) {
   Mean *of = &lately[I(0) ? 1 : 0];
-  GIVES_F64(of->count ? of->sum / (double)of->count : 0);
+  // by a clock of the frames' own nothing takes any time that is known
+  GIVES_F64(of->count && !(by_fps > 0) ? of->sum / (double)of->count : 0);
   *of = (Mean){ 0 };
 }
 
@@ -577,10 +592,12 @@ static void gpu_most(const wasmtime_val_t *a, wasmtime_val_t *r) {
   GIVES_I32(gpu_most_words());
 }
 
-// How long the last frame took to make, in thousandths of a second.
+// How long the last frame took to make, in thousandths of a second; and
+// -1, not known, by a clock of the frames' own: what an app draws by it
+// is then the same each time.
 static void gpu_took_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)a;
-  GIVES_F32(gpu_took);
+  GIVES_F32(by_fps > 0 ? -1 : gpu_took);
 }
 
 static void gpu_frame_(const wasmtime_val_t *a, wasmtime_val_t *r) {
@@ -635,7 +652,20 @@ static void gpu_paint(const wasmtime_val_t *a, wasmtime_val_t *r) {
 OWN(gpu_pass, own_pass(APP, U(0), U(1), U(2), U(3), I(4)))
 OWN(gpu_pass_also, own_pass_also(APP, U(0), U(1), U(2)))
 OWN(gpu_pass_resolve, own_pass_resolve(APP, U(0), U(1), U(2)))
-OWN(gpu_pass_end, own_pass_end(APP))
+
+// A pass may draw text ahead of the frame, so the glyphs that were drawn
+// since the frame before go to the GPU first; and what the module has
+// bound is what the pass has.
+static void pass_ends(Layer *of) {
+  uint32_t from, rows;
+  const uint8_t *coverage = font_drawn(side, &from, &rows);
+  if (coverage) gpu_atlas(of, coverage, from, rows);
+  own_first(of, true);
+  own_pass_end(of);
+  own_first(of, false);
+}
+
+OWN(gpu_pass_end, pass_ends(APP))
 
 static void gpu_bind_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
@@ -1505,7 +1535,9 @@ static bool run(const char *name) {
   session_begin(app.context);
   // a module that is heard has a second instance of itself, its sound
   // side, which makes what the device plays
-  if (names(app.module, NULL, "sound-fill")) sound_begin(app.module, muted);
+  if (names(app.module, NULL, "sound-fill")) {
+    sound_begin(app.module, muted, (uint64_t)(test_ms() * 1e6));
+  }
   // the thread that has the keys is not to sleep
   if (!apart) call("no-sleeping", 0);
   return true;
@@ -1587,13 +1619,15 @@ static void sized(void) {
 // a session asked goes to the session.
 static void given(uint32_t frame);
 static uint32_t aimed;
+static uint32_t frames_wanted;  // --frames: the program ends after so
+                                // many; or 0
 
 static void turn(void) {
   app.drew = false;
   gpu_since = SDL_GetTicksNS();
   hosting = 0;
   uint32_t drawn = gpu_frames;
-  call("frame", 1, gpu_since / 1e6);
+  call("frame", 1, by_fps > 0 ? by_ms : gpu_since / 1e6);
   if (gpu_frames != drawn) given(gpu_frames);
   else aimed = 0;
   own_sum += SDL_GetTicksNS() - gpu_since - hosting;
@@ -1606,12 +1640,23 @@ static void turn(void) {
     told_at = 0;
   }
   gpu_pump();
+  // where frames are counted, what one asked of the GPU comes before the
+  // next one, which is else as it happens: so it comes in the same frame
+  // each time
+  for (int tries = 0; (frames_wanted || by_fps > 0) && gpu_owes()
+       && tries < 100000; tries++) {
+    SDL_DelayNS(20000);
+    gpu_pump();
+  }
   Given one;
   while (own_given(&one)) {
     if (one.of && !strcmp(gpu_layer_name(one.of), "pane")) {
       session_given(&one);
     }
-    else if (one.timed) call("timed", 2, (double)one.id, (double)one.ms);
+    else if (one.timed) {
+      // nor does a shader take any time by a clock of the frames' own
+      call("timed", 2, (double)one.id, by_fps > 0 ? -1.0 : (double)one.ms);
+    }
     else if (give((const char *)one.bytes, one.size)) {
       call("read", 3, (double)one.id, (double)one.at, (double)(one.size / 4));
     }
@@ -1622,7 +1667,7 @@ static void turn(void) {
     session_turn();
     turning = false;
   }
-  sound_turn();
+  sound_turn((uint64_t)(test_ms() * 1e6));
   settle();
 }
 
@@ -1650,7 +1695,7 @@ static void settle(void) {
     took_sum += gpu_took;
     took_count++;
   }
-  if (!app.drew || gpu_took < 0 || waits_only) return;
+  if (!app.drew || gpu_took < 0 || waits_only || by_fps > 0) return;
   if (waiting) {
     late = gpu_took > screen_turn ? late + 1 : 0;
     if (late < 8) return;
@@ -1663,6 +1708,15 @@ static void settle(void) {
     swift = 0;
     gpu_waits(true);
     waiting = true;
+  }
+}
+
+// A frame that is counted is drawn, and so has the screen's room: a
+// window that has just changed its size has none until it is asked
+// again.
+static void roomed(void) {
+  for (int tries = 0; !gpu_ready() && tries < 100; tries++) {
+    SDL_DelayNS(1000000);
   }
 }
 
@@ -1783,16 +1837,22 @@ static void timed_to_screen(void) {
   aimed_most = most;
 }
 
+// Where frames are counted, an app that is apart makes one when the
+// window's thread says so, which then waits until it is made: so what
+// was done with the keys and the mouse is in the same frame each time.
+static SDL_Semaphore *go_ahead, *made_one;
+
 // What the app's own thread does: the calls that the window's thread
 // sends it, in turn, and a frame after them, over and over.
 static int apart_runs(void *with) {
   (void)with;
   apart_id = SDL_GetCurrentThreadID();
   while (!apart_over) {
+    if (go_ahead && !SDL_WaitSemaphoreTimeout(go_ahead, 50)) continue;
     Uint64 at = SDL_GetTicksNS();
     // the screen is waited for before what was sent is seen to, as the
     // window's own thread waits before it asks the keys and the mouse
-    timed_to_screen();
+    if (!(by_fps > 0)) timed_to_screen();
     gpu_ready();
     frame_began = SDL_GetTicksNS();
     for (;;) {
@@ -1816,8 +1876,10 @@ static int apart_runs(void *with) {
       } else called(one.name, one.count, one.numbers);
       if (one.stamp) told(one.stamp);
     }
+    if (go_ahead) roomed();
     turn();
-    paced(at);
+    if (!(by_fps > 0)) paced(at);
+    if (go_ahead) SDL_SignalSemaphore(made_one);
   }
   return 0;
 }
@@ -2090,7 +2152,7 @@ static void happened(const SDL_Event *e) {
 typedef struct { Uint64 after; SDL_Event event; } Step;
 static Step *steps;
 static int nsteps, atstep;
-static Uint64 stepped;          // when the step before was done
+static double stepped;          // when the step before was done
 
 static SDL_Keycode keyed(const char *name) {
   return !strcmp(name, "left") ? SDLK_LEFT : !strcmp(name, "right")
@@ -2206,10 +2268,12 @@ static void planned(char *list) {
 // Does the steps that are due, each as SDL would tell it. Returns
 // whether all are done.
 static bool steps_done(void) {
+  // by a clock of the frames' own each is due at a time of its own, and
+  // done before the first frame that is no sooner
   while (atstep < nsteps
-         && SDL_GetTicks() - stepped >= steps[atstep].after) {
+         && test_ms() - stepped >= (double)steps[atstep].after - 1e-6) {
     Step *s = &steps[atstep++];
-    stepped = SDL_GetTicks();
+    stepped = by_fps > 0 ? stepped + (double)s->after : test_ms();
     if (s->event.type == SDL_EVENT_USER) {
       SDL_SetWindowSize(window, (int)((s->event.user.code >> 16) * zoom),
                         (int)((s->event.user.code & 0xffff) * zoom));
@@ -2222,7 +2286,26 @@ static bool steps_done(void) {
 
 static const char *shot;        // the file a picture is written to
 static bool shot_done;
+static bool unpictured;         // a picture that was asked for is not there
 static float pixel[2] = { -1, -1 };     // a place whose color is said
+
+// Writes a picture, a PNG. One of many, `soon`, is written several times
+// sooner, for a file that is a little longer. Returns whether it is
+// there.
+static bool picture(const char *path, bool soon, uint32_t w, uint32_t h,
+                    const uint8_t *pixels) {
+  png_image image;
+  memset(&image, 0, sizeof image);
+  image.version = PNG_IMAGE_VERSION;
+  image.width = w;
+  image.height = h;
+  image.format = PNG_FORMAT_RGBA;
+  if (soon) image.flags = PNG_IMAGE_FLAG_FAST;
+  if (png_image_write_to_file(&image, path, 0, pixels, 0, NULL)) return true;
+  fprintf(stderr, "ggg: no picture at %s: %s\n", path, image.message);
+  unpictured = true;
+  return false;
+}
 
 static void pictured(uint32_t w, uint32_t h, const uint8_t *pixels) {
   if (pixel[0] >= 0) {
@@ -2232,16 +2315,87 @@ static void pictured(uint32_t w, uint32_t h, const uint8_t *pixels) {
                                       + (x < w ? x : w - 1));
     printf("pixel %u %u %u\n", at[0], at[1], at[2]);
   }
-  png_image image;
-  memset(&image, 0, sizeof image);
-  image.version = PNG_IMAGE_VERSION;
-  image.width = w;
-  image.height = h;
-  image.format = PNG_FORMAT_RGBA;
-  if (!png_image_write_to_file(&image, shot, 0, pixels, 0, NULL)) {
-    fprintf(stderr, "ggg: no picture at %s: %s\n", shot, image.message);
-  }
+  if (shot) picture(shot, false, w, h, pixels);
   shot_done = true;
+}
+
+// ---- frames that are counted
+//
+// A frame is a turn of the app's, whether it draws or leaves the screen
+// as it was: the picture of one that draws nothing is the one before's.
+// By a clock of the frames' own, frame k is k/fps of a second after
+// --start. An app that is wanted from a time on runs until then from its
+// beginning, at the same rate, in frames that are numbered below 0: so
+// one that adds up the time between its frames is where it would be.
+static const char *record;      // the folder that each is written to
+static double by_start;         // the first one's time, in seconds
+static int64_t frame_next;      // which is made next
+static struct { uint8_t *pixels; uint32_t w, h; size_t room; } newest;
+
+static void keep(uint32_t w, uint32_t h, const uint8_t *pixels) {
+  size_t size = (size_t)w * h * 4;
+  if (size > newest.room) {
+    newest.pixels = realloc(newest.pixels, size);
+    newest.room = size;
+  }
+  memcpy(newest.pixels, pixels, size);
+  newest.w = w;
+  newest.h = h;
+}
+
+static double begins_ms(int64_t frame) {
+  return fmax(0, 1000 * (by_start + (double)frame / by_fps));
+}
+
+// A frame was made. Returns whether another is wanted.
+static bool goes_on(void) {
+  int64_t was = frame_next++;
+  if (app.stopped[0]) return false;
+  if (was < 0 || !frames_wanted) return true;
+  bool ends = was + 1 == frames_wanted;
+  bool shown = ends && (shot || pixel[0] >= 0);
+  if ((record || shown) && !newest.pixels) {
+    fprintf(stderr, "ggg: no picture of frame %lld: the app has drawn "
+            "nothing yet, or this screen's frames can't be read\n",
+            (long long)was);
+    unpictured = true;
+    return false;
+  }
+  if (record) {
+    char path[4200];
+    snprintf(path, sizeof path, "%s/%05lld.png", record, (long long)was);
+    if (!picture(path, true, newest.w, newest.h, newest.pixels)) return false;
+  }
+  if (shown) pictured(newest.w, newest.h, newest.pixels);
+  return !ends;
+}
+
+// What a test is told as it ends of what is not as it asked: steps that
+// the last frame came before; and a longer recording's pictures, which
+// would be taken for this one's.
+static void frames_ended(void) {
+  if (atstep < nsteps) {
+    fprintf(stderr, "ggg: the last frame came before %d of the steps\n",
+            nsteps - atstep);
+  }
+  char path[4200];
+  if (record) {
+    snprintf(path, sizeof path, "%s/%05u.png", record, frames_wanted);
+    if (SDL_GetPathInfo(path, NULL)) {
+      fprintf(stderr, "ggg: %s and what follows it are of a recording "
+              "before this one\n", path);
+    }
+  }
+}
+
+// The number that an option of a test's says, which is `least` or more.
+static double said_number(const char *name, const char *said, double least) {
+  char *end;
+  double value = strtod(said, &end);
+  if (end > said && !*end && value >= least && value < 1e9) return value;
+  fprintf(stderr, "ggg: %s %s: it is a number, %g or more\n", name, said,
+          least);
+  exit(2);
 }
 
 // ---- the program
@@ -2267,6 +2421,14 @@ static const char usage[] =
   "  --shot FILE     a picture of the last frame, a PNG\n"
   "  --pixel X:Y     says the color of a pixel of the last frame\n"
   "  --turn MS       takes the screen's turn to be so long\n"
+  "  --frames N      ends after the app's Nth frame, whatever the steps:\n"
+  "                  --shot and --pixel are of that one\n"
+  "  --fps R         a clock that goes a second in R frames, however\n"
+  "                  long one takes to make: the app's, the steps' and\n"
+  "                  --ms's; nothing is heard, or waits for the screen\n"
+  "  --record DIR    writes each of the N frames, DIR/00000.png on\n"
+  "  --start S       counts them from S seconds on: the app runs until\n"
+  "                  then at the same rate, and nothing is written\n"
   "\n"
   "Steps, separated by commas:\n"
   "  wait:MS         waits so long before the next\n"
@@ -2335,13 +2497,26 @@ int main(int argc, char **argv) {
     turn_said = true;
   }
   const char *doing = option(&argc, argv, "--do", true);
+  const char *many = option(&argc, argv, "--frames", true);
+  const char *rate = option(&argc, argv, "--fps", true);
+  const char *from = option(&argc, argv, "--start", true);
+  record = option(&argc, argv, "--record", true);
+  if (many) frames_wanted = (uint32_t)said_number("--frames", many, 1);
+  if (rate) by_fps = said_number("--fps", rate, 0.001);
+  if (from) by_start = said_number("--start", from, 0);
+  if ((record || from) && !(rate && many)) {
+    fprintf(stderr, "ggg: %s wants --fps R and --frames N: how many frames, "
+            "and how many to a second\n", record ? "--record" : "--start");
+    return 2;
+  }
   shot = option(&argc, argv, "--shot", true);
   const char *place = option(&argc, argv, "--pixel", true);
   if (place) sscanf(place, "%f:%f", &pixel[0], &pixel[1]);
   bool fullscreen = option(&argc, argv, "--fullscreen", false);
   bool hidden = option(&argc, argv, "--hidden", false);
   unseen = hidden;
-  muted = option(&argc, argv, "--mute", false);
+  // a clock of the frames' own is not the one that is heard by
+  muted = option(&argc, argv, "--mute", false) || by_fps > 0;
   // an option that is none of those is said to be, and not taken for
   // the name of an app
   for (int k = 1; k < argc; k++) {
@@ -2453,16 +2628,31 @@ int main(int argc, char **argv) {
   telling = SDL_CreateMutex();
   sending = SDL_CreateMutex();
 
+  if (record && !SDL_CreateDirectory(record)) {
+    fprintf(stderr, "ggg: no folder %s: %s\n", record, SDL_GetError());
+    return 1;
+  }
+  if (by_fps > 0) {
+    // the frames before the first that is wanted; none of them waits for
+    // the screen
+    frame_next = -(int64_t)floor(by_start * by_fps + 1e-6);
+    by_ms = begins_ms(frame_next);
+    if (gpu_waits(false)) waiting = false;
+  }
+  if (frames_wanted || by_fps > 0) {
+    go_ahead = SDL_CreateSemaphore(0);
+    made_one = SDL_CreateSemaphore(0);
+  }
   if (!begin(name)) return 1;
 
   if (doing) {
     char *list = strdup(doing);
     planned(list);
   }
-  Uint64 began = SDL_GetTicks();
-  Uint64 lets = ms ? strtoull(ms, NULL, 10) : 1500;
+  double began = by_fps > 0 ? 0 : test_ms();
+  double lets = ms ? strtod(ms, NULL) : frames_wanted ? 0 : 1500;
   stepped = began + lets;         // the steps begin once it has run so long
-  bool testing = shot || doing || ms;
+  bool testing = shot || doing || ms || pixel[0] >= 0 || frames_wanted;
   while (!leaving) {
     Uint64 at = SDL_GetTicksNS();
     // the screen's room for a frame is waited for before the keys and
@@ -2471,8 +2661,9 @@ int main(int argc, char **argv) {
     // is on the screen, for the one before to be seen, and then until
     // it is time to make this one. An app that is apart draws in its
     // own thread, and waits there
+    if (by_fps > 0) by_ms = begins_ms(frame_next);
     if (!apart) {
-      timed_to_screen();
+      if (!(by_fps > 0)) timed_to_screen();
       gpu_ready();
       frame_began = SDL_GetTicksNS();
     }
@@ -2485,12 +2676,22 @@ int main(int argc, char **argv) {
       fprintf(trace, "%9.1f the window was %.1f ms at its events\n",
               SDL_GetTicksNS() / 1e6, (SDL_GetTicksNS() - asked) / 1e6);
     }
-    if (testing && SDL_GetTicks() >= began + lets && steps_done()) {
-      if (!shot || shot_done || app.stopped[0]) break;
+    bool over = testing && test_ms() >= began + lets && steps_done();
+    if (frames_wanted) {
+      if (record || shot || pixel[0] >= 0) gpu_read(keep);
+    } else if (over) {
+      if (!(shot || pixel[0] >= 0) || shot_done || app.stopped[0]) break;
       gpu_read(pictured);
     }
     // an app that is apart has its turns in its own thread
-    if (!apart) turn();
+    if (!apart) {
+      if (go_ahead) roomed();
+      turn();
+    } else if (go_ahead) {
+      SDL_SignalSemaphore(go_ahead);
+      while (!SDL_WaitSemaphoreTimeout(made_one, 4)) SDL_PumpEvents();
+    }
+    if (!goes_on()) break;
     if (trace && SDL_GetTicksNS() - said_at > 1000000000 && moves) {
       fprintf(trace, "%9.1f the mouse: %llu moves, the latest %.1f ms "
               "from the mouse to the window\n", SDL_GetTicksNS() / 1e6,
@@ -2529,9 +2730,10 @@ int main(int argc, char **argv) {
       begin(to);
     }
     // the app's thread is sent what happens as it happens
-    if (apart) SDL_WaitEventTimeout(NULL, 4);
-    else paced(at);
+    if (apart && !go_ahead) SDL_WaitEventTimeout(NULL, 4);
+    else if (!apart && !(by_fps > 0)) paced(at);
   }
+  if (frames_wanted) frames_ended();
   if (testing) {
     uint64_t frames;
     float loudest;
@@ -2555,7 +2757,7 @@ int main(int argc, char **argv) {
     printf("}\n");
     if (app.stopped[0]) printf("stopped: %s\n", app.stopped);
   }
-  int status = app.stopped[0] || gpu_refused ? 1 : 0;
+  int status = app.stopped[0] || gpu_refused || unpictured ? 1 : 0;
   leave();
   gpu_end();
   SDL_DestroyWindow(window);

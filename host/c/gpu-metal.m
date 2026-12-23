@@ -818,17 +818,9 @@ static id<MTLSamplerState> sampler_of(const char *words) {
   return made;
 }
 
-// A memory of a layer's, by the name a shader asks by: a buffer of the
-// host's or one of the module's own.
-static bool memory_of(Layer *of, const char *name, id<MTLBuffer> *buffer,
-                      Own **own) {
-  *buffer = nil;
-  *own = NULL;
-  if (!strcmp(name, "screen")) *buffer = of->screen;
-  else if (!strcmp(name, "atlas")) *buffer = of->atlas;
-  else if (!strcmp(name, "records")) *buffer = of->records;
-  else if (!strcmp(name, "extras")) *buffer = of->extras;
-  if (*buffer) return true;
+// What a layer's module has bound by a name, if anything.
+static bool given_of(Layer *of, const char *name, id<MTLBuffer> *buffer,
+                     Own **own) {
   for (int k = 0; k < of->nbound; k++) {
     if (strcmp(of->bound[k].name, name)) continue;
     Own *has = gpu_own(of, of->bound[k].id);
@@ -838,6 +830,20 @@ static bool memory_of(Layer *of, const char *name, id<MTLBuffer> *buffer,
     return true;
   }
   return false;
+}
+
+// A memory of a layer's, by the name a shader asks by: a buffer of the
+// host's or one of the module's own.
+static bool memory_of(Layer *of, const char *name, id<MTLBuffer> *buffer,
+                      Own **own) {
+  *buffer = nil;
+  *own = NULL;
+  if (of->ownFirst && given_of(of, name, buffer, own)) return true;
+  if (!strcmp(name, "screen")) *buffer = of->screen;
+  else if (!strcmp(name, "atlas")) *buffer = of->atlas;
+  else if (!strcmp(name, "records")) *buffer = of->records;
+  else if (!strcmp(name, "extras")) *buffer = of->extras;
+  return *buffer || given_of(of, name, buffer, own);
 }
 
 // A texture as a shader sees it: as it is, if it is of that shape; and
@@ -1286,6 +1292,15 @@ uint32_t gpu_frames, gpu_records;       // drawn, and of the last frame
 uint64_t gpu_since;
 double gpu_took = -1;
 
+// The GPU has done all that it was given, for the frame before may read
+// what is written over.
+void gpu_atlas(Layer *of, const uint8_t *coverage, uint32_t from,
+               uint32_t rows) {
+  gpu_settled();
+  memcpy((uint8_t *)of->atlas.contents + (size_t)from * ATLAS_SIZE, coverage,
+         (size_t)rows * ATLAS_SIZE);
+}
+
 // Draws a frame: its layers, the first under the rest, over a screen
 // cleared to a color. Returns whether it was put on the screen.
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
@@ -1326,8 +1341,7 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
       Sheet *f = &sheets[s];
       Layer *of = f->of;
       if (f->coverage) {
-        memcpy((uint8_t *)of->atlas.contents + (size_t)f->from * ATLAS_SIZE,
-               f->coverage, (size_t)f->rows * ATLAS_SIZE);
+        gpu_atlas(of, f->coverage, f->from, f->rows);
       }
       if (!f->fresh) continue;
       gpu_take_over(of);

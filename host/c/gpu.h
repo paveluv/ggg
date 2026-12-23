@@ -113,6 +113,10 @@ void own_pass_resolve(Layer *of, uint32_t color, uint32_t layer,
                       uint32_t level);
 void own_pass_said(Layer *of, Draw what);
 void own_pass_end(Layer *of);
+// Whether what the module has bound by the name of one of the frame's own
+// memories is what a shader has by it: in a pass it is, which may draw
+// records that are not the frame's, and in the frame it is not.
+void own_first(Layer *of, bool is);
 void own_draw(Layer *of, Draw what);
 void own_keep(Layer *of, uint32_t id, int32_t x, int32_t y);
 void own_compute(Layer *of, uint32_t by, uint32_t across, uint32_t down,
@@ -182,6 +186,10 @@ bool gpu_waits(bool waits);
 void gpu_left(void);
 void gpu_end(void);
 void gpu_pump(void);
+// Whether the GPU has yet to give what it was asked for: what a module
+// reads back (own_given), and a frame's pixels (gpu_read). gpu_pump is
+// where they come.
+bool gpu_owes(void);
 // Waits until the screen has room for a frame, where a GPU's frames
 // wait for the screen in a queue: the window asks the keys and the
 // mouse what they did after this, so that it is as new in the frame as
@@ -201,6 +209,17 @@ Layer *gpu_layer(const char *name);
 const char *gpu_layer_name(const Layer *of);
 void gpu_shaders(const char *layer, const char *text, size_t length);
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear);
+// Gives the GPU new rows of a layer's glyph atlas, `rows` of them from
+// `from`: with a frame's, and before a pass that may draw text.
+void gpu_atlas(Layer *of, const uint8_t *coverage, uint32_t from,
+               uint32_t rows);
+
+// Whether a memory is one that a frame's shader is handed by its host, by
+// the name.
+static inline bool gpu_frames_own(const char *name) {
+  return !strcmp(name, "screen") || !strcmp(name, "atlas")
+    || !strcmp(name, "records") || !strcmp(name, "extras");
+}
 void gpu_read(void (*to)(uint32_t w, uint32_t h, const uint8_t *pixels));
 
 #endif

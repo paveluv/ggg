@@ -113,8 +113,8 @@ lanes. `(i32x4 (v128 x))` reads a vector's bits as other lanes.
 ### What the code does
 
 - `if`, `loop`, `for`, `while`, `break`, `continue`, `return`: `if`,
-  `when`, `cond`, `block`, `loop`, `for`, `while`, `br`, `br_if`,
-  `return`
+  `when`, `cond`, `block`, `loop`, `for`, `while`, `break`,
+  `continue`, `br`, `br_if`, `return`
 - `switch`: a `case` whose keys are close together, and any `br_table`
 - a call: a call; one written out, `inline`; one through a function's
   value, which is a `switch` among those of the signature

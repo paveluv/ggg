@@ -27,7 +27,9 @@
           (schwa encode)
           (schwa decode)
           (ggg math)
+          (internals (ggg record))
           (internals (ggg gfx))
+          (internals (ggg transform))
           (internals (ggg shell))
           (ggg json)
           (tests fixtures kit)))
@@ -1921,6 +1923,86 @@
     (for (i (i64 #x100000010) (i64 #xfffffff0) wide) (inc! far i))
     (check (= far (+ (* 4 (i64 #x100000000)) 16)))))
 
+;; A break leaves the loop that it is in, and no other; a continue
+;; leaves the turn, and the loop goes on as it does when a turn ends: a
+;; for counts, a walk steps, a while asks its test.
+(layout bead [next (@? bead)] [value i32])
+(buffer beads bead 5)
+
+(test leaving-a-loop
+  (let ([sum 0] [turns 0])
+    (for (i 0 10)
+      (when (= i 7) (break))
+      (when (bit-and i 1) (continue))
+      (inc! sum i))
+    (check (= sum 12))                  ; 0 + 2 + 4 + 6
+    (set! sum 0)
+    (let ([down -2])
+      (for (i 20 0 down)
+        (when (= i 16) (continue))
+        (when (< i 11) (break))
+        (inc! sum i)))
+    (check (= sum 64))                  ; 20 + 18 + 14 + 12
+    (set! sum 0)
+    (while (< sum 100)
+      (inc! turns)
+      (inc! sum 10)
+      (when (< sum 50) (continue))
+      (when (= sum 70) (break))
+      (inc! sum 5))
+    ;; 10 20 30 40, 50 and 5, 65 and 5, 80 and 5, 95 and 5
+    (check (and (= sum 100) (= turns 8)))
+    (set! (values sum turns) (values 0 0))
+    (forever
+      (inc! turns)
+      ;; the loop in it is left, and it is not
+      (for (i 0 turns)
+        (when (= i 3) (break))
+        (inc! sum))
+      (when (< turns 5) (continue))
+      (break))
+    (check (and (= turns 5) (= sum 12)))))
+
+(test leaving-a-walk
+  (for (i 0 5)
+    (set! (bead.value (+ beads i)) i)
+    (set! (bead.next (+ beads i)) (if (= i 4) none (+ beads (+ i 1)))))
+  (let ([sum 0] [at (@? bead) beads])
+    (while-some (b at (bead.next b))
+      (when (= (bead.value b) 1) (continue))
+      (when (= (bead.value b) 4) (break))
+      (inc! sum (bead.value b)))
+    (check (= sum 5))
+    (check (= at (+ beads 4)))
+    (set! (values sum at) (values 0 beads))
+    (while-some (b at)
+      (set! at (bead.next b))
+      (when (= (bead.value b) 3) (continue))
+      (inc! sum (bead.value b)))
+    (check (= sum 7))
+    (set! sum 0)
+    (each (b beads 5)
+      (when (= (bead.value b) 2) (continue))
+      (when (= (bead.value b) 4) (break))
+      (inc! sum (bead.value b)))
+    (check (= sum 4))))
+
+;; A layout's field may be of a name that a library gave a type.
+(alias tint i64)
+(alias share f32)
+(layout pot [full u8] [color tint] [part share] [others tint 2])
+(buffer pots pot 2)
+
+(test fields-of-a-named-type
+  (check (= (size-of pot) 40))
+  (let ([p (+ pots 1)])
+    (set! (pot.color p) (i64 #x100000002))
+    (set! (pot.part p) 0.25)
+    (set! (^ (+ (pot.others p) 1)) (i64 5))
+    (check (= (pot.color p) (i64 #x100000002)))
+    (check (= (pot.part p) 0.25))
+    (check (= (^ (+ ((@ i64) p) 4)) (i64 5)))))
+
 ;; The libraries' own: a sine and a cosine at once; a number's digits,
 ;; of an i32 and past one; rows of floats; a vector's end, written at.
 (rows spot-row 8 x y)
@@ -2523,10 +2605,14 @@
   (check (= (char-advance #x201e one-font) 349.0))
   (check (= (char-advance #x203a one-font) 377.0))
   (check (= (char-advance #x20ac one-font) 378.0))
+  (check (= (char-advance #x2260 one-font) 379.0))
+  (check (= (char-advance #x2264 one-font) 383.0))
+  (check (= (char-advance #x2265 one-font) 384.0))
   (let ([stand-in (f32 glyph-stand-in)])
-    (for (k 0 7)
+    (for (k 0 9)
       (check (= (char-advance (case k [(0) #x1f] [(1) #x7f] [(2) #x9f]
                                 [(3) #x180] [(4) #x203b] [(5) #x4e2d]
+                                [(6) #x225f] [(7) #x2266]
                                 [else #x1f600])
                               one-font)
                 stand-in)))
@@ -2637,6 +2723,107 @@
     (check (= (extra-f32 (+ inner 2)) 110.0))
     (check (= (extra-f32 (+ inner 3)) 40.0)))
   (check (= (shr-u (rec.head (+ recs 3)) 8) 0))
+  (gfx-begin))
+
+;; Where a place of the group that a record is in is on the screen.
+(func (placed [r (@ rec)] [x f32] [y f32]) -> (f32 f32)
+  (let ([m (+ (shr-u (rec.head r) 8) row-place)])
+    (values (+ (* x (extra-f32 m)) (* y (extra-f32 (+ m 2)))
+               (extra-f32 (+ m 4)))
+            (+ (* x (extra-f32 (+ m 1))) (* y (extra-f32 (+ m 3)))
+               (extra-f32 (+ m 5))))))
+
+;; A group is a row that its records point at: one in another is turned,
+;; sized and moved with it, and what is drawn after them is in neither.
+(test groups
+  (gfx-begin)
+  (set! gfx-scale 2.0)
+  (with-translation (10.0 0.0)
+    (with-transform (20.0 30.0 1.5707964 3.0)
+      (fill-box 1.0 2.0 4.0 4.0 (rgb #xffffff))
+      (with-transform (5.0 0.0 0.0 -1.0 1.0)
+        (fill-box 0.0 0.0 1.0 1.0 (rgb #xffffff)))
+      (with-translation (7.0 0.0)
+        (fill-box 0.0 0.0 1.0 1.0 (rgb #xffffff))))
+    (fill-box 0.0 0.0 4.0 4.0 (rgb #xffffff)))
+  (let ([outer recs] [inner (+ recs 1)] [moved (+ recs 2)] [after (+ recs 3)])
+    ;; a record's own places are the group's, in device pixels
+    (check (= (rec.head outer) (bit-or (shl 4 8) rec-grouped kind-box)))
+    (check (= (rec.x0 outer) 2.0))
+    (check (= (rec.y0 outer) 4.0))
+    ;; a quarter turn, clockwise as y goes down, and three times as big
+    (let ([(x y) (placed outer 0.0 0.0)])
+      (check-near x 60.0 0.001)
+      (check-near y 60.0 0.001))
+    (let ([(x y) (placed outer 2.0 4.0)])
+      (check-near x 48.0 0.001)
+      (check-near y 66.0 0.001))
+    ;; the inner one's x goes back along the outer one's
+    (let ([(x y) (placed inner 2.0 4.0)])
+      (check-near x 48.0 0.001)
+      (check-near y 84.0 0.001))
+    ;; a translation in a group makes no row
+    (check (= (rec.head moved) (rec.head outer)))
+    (check (= (rec.x0 moved) 14.0))
+    (check (= (rec.head after) kind-box))
+    (check (= (rec.x0 after) 20.0)))
+  (check (= gfx-ox 0.0))
+  (check (= clip-bits 0))
+  (set! gfx-scale 1.0)
+  (gfx-begin))
+
+;; A group's clips go from the innermost out, each a box of the group
+;; that it was said in; the clip around the first group is its row's own.
+(test clips-of-groups
+  (gfx-begin)
+  (with-clip (0.0 0.0 90.0 80.0)
+    (with-transform (50.0 50.0 0.5 1.0)
+      (with-clip (1.0 2.0 10.0 20.0)
+        (with-transform (0.0 0.0 0.5 1.0)
+          (with-clip (3.0 4.0 5.0 6.0)
+            (fill-box 0.0 0.0 1.0 1.0 (rgb #xffffff)))))
+      (fill-box 0.0 0.0 1.0 1.0 (rgb #xffffff)))
+    (fill-box 0.0 0.0 1.0 1.0 (rgb #xffffff)))
+  (let ([row (shr-u (rec.head recs) 8)]
+        [first (^ (+ extras row row-clip))]
+        [second (^ (+ extras first clip-next))])
+    (check (= (extra-f32 (+ row 2)) 90.0))
+    (check (= (extra-f32 (+ row 3)) 80.0))
+    (check (= (extra-f32 first) 3.0))
+    (check (= (extra-f32 (+ first 3)) 10.0))
+    (check (= (extra-f32 second) 1.0))
+    (check (= (extra-f32 (+ second 2)) 11.0))
+    (check (= (^ (+ extras second clip-next)) 0))
+    ;; each is of its own group
+    (check-near (extra-f32 (+ (^ (+ extras first clip-group)) row-place))
+                (cos 1.0) 0.0001)
+    (check-near (extra-f32 (+ (^ (+ extras second clip-group)) row-place))
+                (cos 0.5) 0.0001))
+  ;; and is over with the forms it is around
+  (check (= (^ (+ extras (shr-u (rec.head (+ recs 1)) 8) row-clip)) 0))
+  (check (= (bit-and (rec.head (+ recs 2)) rec-grouped) 0))
+  (gfx-begin))
+
+;; Where the extras are full a group is only moved, a clip in a group is
+;; none, and nothing is written past them.
+(test groups-with-no-room
+  (gfx-begin)
+  (let ([past ((@ i32) (+ (i32 extras) (* 4 extra-most)))])
+    (let ([after (i32.load past)])
+      (set! extra-top (- extra-most row-words -1))
+      (with-transform (20.0 30.0 0.5 3.0)
+        (fill-box 1.0 0.0 4.0 4.0 (rgb #xffffff)))
+      (check (= (rec.head recs) kind-box))
+      (check (= (rec.x0 recs) 21.0))
+      (set! extra-top (- extra-most row-words))
+      (with-transform (20.0 30.0 0.5 3.0)
+        (let ([had clip-bits])
+          (check (= extra-top extra-most))
+          (with-clip (0.0 0.0 1.0 1.0)
+            (check (= clip-bits had)))))
+      (check (= extra-top extra-most))
+      (check (= (i32.load past) after))
+      (check (= gfx-ox 0.0))))
   (gfx-begin))
 
 ;; A file's text is a string of the module's, made as the module is

@@ -1567,12 +1567,13 @@
                                    " is a type of the layout's head, and a "
                                    "field holds a place of one: (@ "
                                    (str (form-name (sure c-forms) type)) ")")))
-             (let ([(size vt load store) (field-kind type line)])
+             (let ([word (kind-word type)]
+                   [(size vt load store) (field-kind type word line)])
                (set! at (* size (/u (+ at (- size 1)) size)))
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who
                             (field-new who line at load store vt (i32 l)
-                                       (at-of 0 (form-atom type) size 0 0))
+                                       (at-of 0 word size 0 0))
                             line)
                (inc! at size)
                (set! most (max most size)))])
@@ -1803,13 +1804,21 @@
                none)])
     (if (is? layout-def d) d none)))
 
-;; Returns what a field of a type is: its size, the type of its value,
-;; and the instructions that read and write it.
-(func (field-kind [type (@? form)] [line i32]) -> (i32 i32 i32 i32)
+;; Returns the word that a field's type is said by: its own, or the one
+;; that a name a library gave a type stands for.
+(func (kind-word [type (@? form)]) -> i32
+  (unless (= (form-kind type) kind-symbol) (return 0))
+  (let ([(word size) (field-word type (lib-ref c-lib (form-atom type)))])
+    word))
+
+;; Returns what a field of a type is, by the type's word: its size, the
+;; type of its value, and the instructions that read and write it.
+(func (field-kind [type (@? form)] [word i32] [line i32])
+  -> (i32 i32 i32 i32)
   (unless (= (form-kind type) kind-symbol)
     (fail-at c-path line
              "a field's type is a type, and n bytes are [name u8 n]"))
-  (case (form-atom type)
+  (case word
     [(w-i32) (values 4 t-i32 op-i32.load op-i32.store)]
     [(w-i64) (values 8 t-i64 op-i64.load op-i64.store)]
     [(w-f32) (values 4 t-f32 op-f32.load op-f32.store)]
@@ -2228,11 +2237,39 @@
        named))
     (else atom)))
 
+;; Gives a library's code the names of a table that an import brings.
+(func (import-table! [l (@ lib)] [table (@ (map i32))] [kind i32]
+                     [listed (@ (vec i32))] [prefix (@? str)] [line i32])
+  ;; all of the names or none: a name that the library's code has
+  ;; already, as something else, is said before any is given, and
+  ;; of several the first by its letters, whatever order the table
+  ;; has them in
+  (let ([i (map-next table 0)]
+        [clash -1])
+    (while (>= i 0)
+      (let ([atom (map-key-at table i)]
+            [old (lib-ref l (prefixed prefix (map-key-at table i)))])
+        (when (and (wanted? kind listed atom)
+                   old (!= old ((@? def) (map-value-at table i)))
+                   (or (< clash 0)
+                       (name<? atom (map-key-at table clash))))
+          (set! clash i)))
+      (set! i (map-next table (+ i 1))))
+    (when (>= clash 0)
+      (import-name! l (prefixed prefix (map-key-at table clash))
+                    ((@? def) (map-value-at table clash)) line)))
+  (let ([i (map-next table 0)])
+    (while (>= i 0)
+      (when (wanted? kind listed (map-key-at table i))
+        (import-name! l (prefixed prefix (map-key-at table i))
+                    ((@? def) (map-value-at table i)) line))
+      (set! i (map-next table (+ i 1))))))
+
 ;; An import: a library's name gives its exports; (only library name
 ;; ...) gives those names, and (except library name ...) the others;
 ;; and (internals library), which only a test may say, gives all that
-;; the library defines, exported or not. (prefix import p:) gives what
-;; the import does, each name with p: before it.
+;; the library exports or defines. (prefix import p:) gives what the
+;; import does, each name with p: before it.
 (func (import! [l (@ lib)] [spec (@? form)] [line i32])
   (let ([kind 0]
         [prefix (@? str) none]
@@ -2289,30 +2326,11 @@
       (unless prefix
         (vec-push-i32! (lib.imports l) (i32 spec))
         (vec-push-i32! (lib.imports l) (i32 from)))
-      ;; all of the names or none: a name that the library's code has
-      ;; already, as something else, is said before any is given, and
-      ;; of several the first by its letters, whatever order the table
-      ;; has them in
-      (let ([i (map-next table 0)]
-            [clash -1])
-        (while (>= i 0)
-          (let ([atom (map-key-at table i)]
-                [old (lib-ref l (prefixed prefix (map-key-at table i)))])
-            (when (and (wanted? kind listed atom)
-                       old (!= old ((@? def) (map-value-at table i)))
-                       (or (< clash 0)
-                           (name<? atom (map-key-at table clash))))
-              (set! clash i)))
-          (set! i (map-next table (+ i 1))))
-        (when (>= clash 0)
-          (import-name! l (prefixed prefix (map-key-at table clash))
-                        ((@? def) (map-value-at table clash)) line)))
-      (let ([i (map-next table 0)])
-        (while (>= i 0)
-          (when (wanted? kind listed (map-key-at table i))
-            (import-name! l (prefixed prefix (map-key-at table i))
-                        ((@? def) (map-value-at table i)) line))
-          (set! i (map-next table (+ i 1))))))))
+      (import-table! l table kind listed prefix line)
+      ;; what a test sees inside of gives it what it exports too: names
+      ;; of other libraries are among them, that it doesn't define
+      (when (= kind w-internals)
+        (import-table! l (lib.exports from) kind listed prefix line)))))
 
 ;; Whether an import of a kind, all, only or except some names that are
 ;; listed, brings a name.

@@ -41,7 +41,7 @@
           label type-of-name konst-instr attention-word
           attend-entry! at-thing at-kept data-place const-typed
           report-places! places-reported applied-form?
-          only-written-out? wants))
+          only-written-out? wants field-word))
 
 ;;; What the definitions give as numbers, as the places that they are.
 
@@ -552,21 +552,33 @@
       (return 1)))
   0)
 
+;; Returns a number that no variable's name with `base` can be below:
+;; the one after that of the newest variable that was asked for by it.
+;; Each of those was given the least that was free, and a variable that
+;; goes is the newest, so all below are taken still.
+(func (least-free [f (@ fn)] [base (@ str)]) -> i32
+  (for (i (- (vec-count (fn.locals f)) 1) -1 -1)
+    (let ([was (vec-at (fn.locals f) i)])
+      (when (named-so? (fn-local.name was) base (fn-local.nth was))
+        (return (+ (fn-local.nth was) 1)))))
+  0)
+
 ;; Makes a variable of the function's, and returns its number. It is
 ;; called by the name given where that is free, and else by the name
-;; with a number after it.
+;; with the least number after it that is.
 (func (local-named! [base (@ str)] [type i32]) -> i32
   (unless cur-fn
     (oops (string-of (str base) ": a variable needs a function to be in")))
   (let ([f (sure cur-fn)]
-        [n 0])
+        [n (least-free f base)])
     (while (name-taken? f base n)
       (inc! n))
     (let ([at (vec-push! (fn.locals f))])
       (set! (fn-local.name at)
             (if n (dotted base none n) (str-make c-who (str-span base))))
       (set! (fn-local.type at) type)
-      (set! (fn-local.sets at) 0))
+      (set! (fn-local.sets at) 0)
+      (set! (fn-local.nth at) n))
     (ref-type! type)
     (+ (fn.params f) (- (vec-count (fn.locals f)) 1))))
 
@@ -953,19 +965,12 @@ sets, and it is set"))
                 "its type, as a let's [x 0] is; [x i64 0] says i64")]
     [else ""]))
 
-;; What is said after "x is not defined" of a call's head: of break and
-;; continue, how a loop is left or gone round again; and of a name that
-;; is one of schwa's own with -s after it, the two that schwa has.
+;; What is said after "x is not defined" of a call's head: of a name
+;; that is one of schwa's own with -s after it, the two that schwa has.
 (func (undefined-text [atom i32]) -> (@ str)
   (let ([name (atom-str (sure c-atoms) atom)]
         [n (str-len name)])
     (cond
-      [(str=? name "break")
-       (string-of ": a loop is left by a (br done) to a (block done ...) "
-                  "written around it")]
-      [(str=? name "continue")
-       (string-of ": the rest of a loop's turn is left by a (br next) to "
-                  "a (block next ...) written around its body")]
       [(and (> n 2) (= (str-byte name (- n 2)) #\-)
             (= (str-byte name (- n 1)) #\s))
        (let ([stem (atom! (sure c-atoms) (str-bytes name) (- n 2))]
@@ -4159,6 +4164,13 @@ sets, and it is set"))
       [(= other none)
        (let ([(a b) (stmt-row (ex-branch (form-car rest) 0 yes hint)
                               "if")])
+         ;; an if that does nothing but jump is a jump that asks
+         (when-some (jump a)
+           (when (and (= jump b) (= (instr.op jump) op-br)
+                      (= (instr.args jump) none))
+             (set! (instr.op jump) op-br_if)
+             (set! (instr.args jump) test)
+             (return (node-of t-void jump))))
          (set! (instr.body if) a))
        (node-of t-void if)]
       [else
@@ -4784,10 +4796,40 @@ sets, and it is set"))
     (set! (label.jumped l) 0)
     l))
 
+;; Whether a name is break or continue, whoever wrote it: the two names
+;; of blocks that are nobody's own.
+(func (turn-word? [id (@? form)]) -> i32
+  (and (form-id? id) (one-of (form-atom id) w-break w-continue)))
+
+;; Returns the block that is named break or continue, the innermost, or
+;; none. A loop leaves its turn by a jump to continue, which is inside
+;; it or is the loop, and itself by one to break, which is around it. So
+;; one that is met before any continue is a loop with neither, which
+;; jumps by names of its own, and no jump of these goes past it: it
+;; would leave more than who reads it sees.
+(func (turn-label [id (@ form)]) -> (@? label)
+  (let ([word (form-atom id)]
+        [at labels]
+        [turn 0])
+    (while-some (l at (label.next l))
+      (when-some (key (label.key l))
+        (cond
+          [(turn-word? key)
+           (when (= (form-atom key) word) (return l))
+           (set! turn 1)]
+          [(and (label.loop l) (not turn))
+           (oops (string-of
+                  (str (name-of id)) ": the loop " (str (name-of key))
+                  " around this is no while, for or forever: it is gone "
+                  "round, and left, by a br to a name"))]
+          [else (nop)])))
+    none))
+
 ;; Returns the block that a name names, the innermost of that name, or
 ;; 0. A name that a template wrote is a block of the same use's, or
 ;; failing that, what the name is where the macro was used.
 (func (label-named [id (@? form)]) -> (@? label)
+  (when (turn-word? id) (return (turn-label (sure id))))
   (let ([l labels])
     (while-some (at l (label.next at))
       (when (= (label.key at) id) (return l)))
@@ -4874,6 +4916,11 @@ sets, and it is set"))
                                [else op-block])
                              type-none)])
       (set! labels was)
+      ;; what a loop has around it to be left by, and its turn, is there
+      ;; where something leaves by it
+      (when (and (= kind w-block) (turn-word? key)
+                 (not (label.jumped (sure l))))
+        (return body))
       ;; a loop that nothing goes back to is a block, and is written as
       ;; one where it is meant: else it is a loop that was to go on
       (when (and loop (not (and l (label.jumped (sure l)))))
@@ -5057,6 +5104,23 @@ sets, and it is set"))
          (set! (instr.args i) first)
          (node-of t-never i))])))
 
+;; (break) leaves the loop that it is in, a while, a for, a forever or
+;; another of the prelude's; and (continue) leaves the turn, and the
+;; loop goes on as it does when a turn ends: a for counts, a list's walk
+;; steps.
+(func (ex-turn [form (@? form)]) -> (@ node)
+  (let ([word (sure (form-car form))])
+    (when (form-cdr form)
+      (oops (string-of (str (name-of word)) " takes nothing")))
+    (let ([l (turn-label word)])
+      (unless l
+        (oops (string-of (str (name-of word)) ": there is no loop around "
+                         "this")))
+      (set! (label.jumped (sure l)) 1)
+      (label-carry! (sure l) t-void (name-of word))
+      (let ([i (instr-with op-br (i64-u (i32 l)))])
+        (node-of t-never i)))))
+
 ;; (br_if label value ... test) leaves the block if the test holds; if
 ;; it doesn't, the value that it would have carried is left here. A
 ;; test that is known as the module is built is no test: the jump is a
@@ -5098,16 +5162,15 @@ sets, and it is set"))
         [before rest])
     (when (< left 1)
       (oops "br_table: it is (br_table label ... value ... index)"))
-    (block named
-      (forever
-        (let ([l (if (and left (form-id? (form-car before)))
-                     (label-named (form-car before))
-                     none)])
-          (when (= l none) (br named))
-          (set! (word ls count) (sure l))
-          (inc! count)
-          (dec! left)
-          (set! before (form-cdr before)))))
+    (forever
+      (let ([l (if (and left (form-id? (form-car before)))
+                   (label-named (form-car before))
+                   none)])
+        (when (= l none) (break))
+        (set! (word ls count) (sure l))
+        (inc! count)
+        (dec! left)
+        (set! before (form-cdr before))))
     (when (= count 0) (drop (find-label (form-car before) "br_table")))
     (let ([(first last) (jump-values ls count (list-head before left) vars
                                      "br_table")]
@@ -7863,6 +7926,7 @@ sets, and it is set"))
         [(w-br) (ex-br form vars)]
         [(w-br_if) (ex-br-if form vars)]
         [(w-br_table) (ex-br-table form vars)]
+        [(w-break w-continue) (ex-turn form)]
         [(w-case) (ex-case form vars hint)]
         [(w-return) (ex-return form vars)]
         [(w-drop) (ex-drop form vars)]

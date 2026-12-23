@@ -42,7 +42,7 @@ Where, as of 2026-12-03:
   lanes: `dot3` 36, `unit3` 7, `mix3` 3, `reflect3` 1; and one is
   `length2`. Eight of the 16 are called by nothing but the test.
 - `vec-push-i32!` (`ggg/vec.schwa:130`) and `extra-f32!`
-  (`ggg/gfx.schwa:91`): a type in a name, one of each so far.
+  (`ggg/record.schwa:99`): a type in a name, one of each so far.
 - `ggg/math.schwa`, 2026-12-17: `ln`, `log2`, `log10`, `exp`, `pow`
   of an f32 and `ln-f64` ... `pow-f64`, `sin-f64` and `cos-f64` of an
   f64, five names twice and two once more (`sin` and `cos` are of an
@@ -50,7 +50,7 @@ Where, as of 2026-12-03:
   GPU's own, which has no f64. An app that writes `(ln x)` of an f64
   is refused for the type and writes `-f64`.
 
-Beside those, and no want of the language: `ggg/gfx.schwa:523` writes
+Beside those, and no want of the language: `ggg/record.schwa:235` writes
 `dot2` and `length2` again (it does not import `(ggg shader)`), and
 Starlings has a `unit3` of its own that differs on purpose
 (`apps/starlings/model.schwa:213`).
@@ -74,7 +74,7 @@ Considered:
   and of every build.
 - With no change to the language, a macro for each name that picks by
   `(type-is? a f32x2)`. The definitions stay as many. `mix` and
-  `distance` are taken (`ggg/gfx.schwa:123`, of paints;
+  `distance` are taken (`ggg/gfx.schwa:64`, of paints;
   `ggg/math.schwa:29`, of four floats), and `type-is?` works its
   operand out again each time it asks, so calls inside calls multiply
   the work of a build. Not built: on 2026-12-03 the sites were
@@ -113,7 +113,7 @@ tests, Safari having no other. Where to look for the next:
 
 - A function that reads a record where the CPU fills it and where a
   shader reads it: `rec` is in the module's memory as `recs` and in
-  the GPU's as `gpu-recs` (`ggg/gfx.schwa`), and so far the one side
+  the GPU's as `gpu-recs` (`ggg/record.schwa`), and so far the one side
   only writes and the other only reads.
 - A step that is run on birds as they are and on birds as they will
   be: a second pass over `next`.
@@ -250,39 +250,6 @@ signature of a stream's turn, `(signature (stream-turn [s (@ stream)])
 -> i32)`, is refused above `(layout stream ...)`, "(@ stream): a place
 is of a layout's record ...", and so it stands after the layout whose
 fields hold such functions (`ggg/net/stream.schwa`).
-
-## Leaving a loop, and going round again
-
-`while`, `for` and `forever` name their loops, and the names are their
-own: a body leaves its loop by a `(block name ...)` written around it
-and a `(br name)`, and goes round again from its middle by a block
-written around the body, which a `(br name)` leaves for the loop's
-next turn. A `break` or `continue` that is not defined is said with
-the block that does it, by both compilers.
-
-Where, as of 2026-12-18: a loop left by a block around it,
-`ggg/clip.schwa:411`, `ggg/heap.schwa:93`, `ggg/ui/edit.schwa:362`,
-`schwa/link.schwa:256`, `schwa/session.schwa:821`, and `moved!` of
-`ggg/net/tcp.schwa` twice (it stops sending where the system takes no
-more, and reading where nothing more has come). A loop gone round
-again from its middle: `read!` of `ggg/net/http.schwa`, which reads
-another head after a 1xx, a `(loop more ...)` where `forever` was
-meant.
-
-Asked for, 2026-12-19: the notes of the orchestra project, which is
-written in schwa (its SCHWA-PAIN.md), tell of two of its writers who
-reached for `break`, each on their own, and found it not defined.
-
-What it costs today: no byte, a block being what a `break` would be
-built as; a name and a level of indentation at each.
-
-Considered, and nothing chosen:
-
-- `(break)` and `(again)`, which `while`, `for` and `forever` would
-  make mean their own loop for the forms in them, the block written
-  only where a body says `(break)`.
-- A name given to the loop, `(while more (< k n) ...)`, which a `br`
-  would go round by, and a block around it named too.
 
 ## A kind's own record, from its family's
 
@@ -555,7 +522,11 @@ for, 2026-12-20, by gggbob's PAIN.md: `scratch-triangles` of its
 `bob/ray-grid.schwa` puts a scratch arena in the scene's stead and puts
 the scene's back on a normal return and in a `catch_all`; and many
 short-lived vectors of three, each a record in the frame, that a
-function with early returns gives back.
+function with early returns gives back. Beside them, 2026-12-23: gfx's
+`with-clip`, `with-translation` and `with-transform` put back after the
+body alone, and a `(break)`, `(continue)` or `(return)` out of one
+leaves the clip or the group as it is for what is drawn after. No
+drawing here or in the projects read so far leaves one early.
 
 What it costs today: the setting back at each way out, and a way out
 that forgets it, which nothing checks.

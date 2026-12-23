@@ -180,9 +180,10 @@ Tests are definitions in a module, run by `tools/test.mjs`:
 ```
 
 A test may `(import (internals library))` for names that aren't
-exported. Its host is Node's: files are real, so a test may read its
-data from one, and what it logs is seen. A check that fails says its
-line and form, and of a comparison of two numbers what they were:
+exported, besides those that are. Its host is Node's: files are real,
+so a test may read its data from one, and what it logs is seen. A check
+that fails says its line and form, and of a comparison of two numbers
+what they were:
 `FAIL strings: line 141: (= (str-len "jar") 4) does not hold of 3 and
 4`. They are left in three globals of a module that has tests,
 `check:a`, `check:b` and `check:type`, which `tools/test.mjs` reads.
@@ -223,7 +224,8 @@ column is named, as the place where it should probably have ended.
   f64`, `u8 i8 u16 i16`, a vector type, several of one, `[name u8 16]`,
   which reads as where the first is, or a layout defined before, which
   reads as the address of the record in it: `(layout seg [a pt] [b
-  pt])`, `(pt.y (seg.b p))`.
+  pt])`, `(pt.y (seg.b p))`; or a name that `(alias paint i64)` gives
+  to one of these.
   A number written out that doesn't fit a narrow field is refused.
 - **Hooks.** A library below declares `hook`; one library above gives
   `impl`, with the hook's types said again: one that says others is
@@ -282,8 +284,9 @@ traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`, `(i64-u n)`.
 (case kind [(0 1) ...] [(2) ...] [else ...])   ; keys are constants
 (while test ...) (forever ...)
 (for (i 0 n) ...) (for (i n 0 -1) ...)         ; i32, or i64 if an end is
-(block done (for (i 0 n) ... (br done)))       ; break: a block around it
-(for (i 0 n) (block next ... (br next) ...))   ; continue: one in it
+(for (i 0 n) (when (odd? i) (continue)) ...)   ; on to the next turn
+(forever ... (when (done?) (break)) ...)       ; out of the loop
+(block all (for (i 0 n) (for (k 0 n) ... (br all))))  ; out of several
 (block out ... (br out) ... (br_if out test))  ; WAT's, labels checked
 (loop top ... (br top i (+ i 1)))              ; back, with i set so;
                                                ; a loop that nothing
@@ -348,8 +351,8 @@ though `f` returns its parameter.
 ```
 
 ```scheme
-(macro (while test body ...)            ; one rule
-  (loop top (if test (then body ... (br top)))))
+(macro (until test body ...)            ; one rule
+  (while (not test) body ...))
 (macro cond                             ; several: the first that fits
   [(cond) (begin)]
   [(cond ['else body ...]) (begin body ...)]
@@ -538,6 +541,16 @@ none                                 ; no place
   four where the function has no other: for a place that is no
   variable, and for a walk that steps in its middle, `(set! n
   (node.next at)) (free! at)`.
+- **`(break)` and `(continue)` are of the innermost loop** of the
+  prelude's: `while`, `for`, `forever`, `each`, `while-some`,
+  `while-is`. A `continue` goes on to what the loop does as a turn
+  ends: a `for` counts, a walk takes its step. They are jumps, the
+  bytes of a `(block ...)` and a `(br ...)` written by hand, and a
+  loop with neither has no block for them. One that is in no loop is
+  refused, and so is one in a `(loop name ...)` of your own, which is
+  left by its name. A jump out of a form that puts something back
+  after its body (`with-clip`, `with-translation`, `with-transform`)
+  skips that, as a `br` or a `return` does: leave the loop after it.
 - **Ask by the form, not by hand and then `sure`.** Of a function's
   variable each of these is the same bytes as the test written out,
   and the compiler then checks the reads: `(when m ...)` with `(sure
@@ -1297,6 +1310,8 @@ second, and so does a change of how loud.
                                         ; are heard already
 (clip-stop c)                           ; it stands where it was heard
 (clip-seek c seconds)                   ; and is heard from there, if it is
+(clip-range c first end)                ; only these frames, or all: 0
+                                        ; and (clip.frames c)
 (clip-loud c 0.5)                       ; as it plays; 1 as recorded
 (clip-now c)                            ; seconds: where it is heard now
 (clip-on? c) (clip-seconds c) (clip-free! who c)
@@ -1306,6 +1321,14 @@ second, and so does a change of how loud.
 (wav-save who path c) (wav-size c) (wav-write! c at)
 (mp3-load who path) (mp3-read who at bytes)   ; a clip of 16-bit frames
 ```
+
+`(clip-range c first end)` keeps what is heard within the frames from
+`first` up to `end`: an end past the last is the last. The clip's time
+stays the recording's: `clip-seconds` is all of it, and a seek is to a
+place of the whole, brought within the range; a clip that comes to the
+range's end stops there, and played again begins at `first`. It may be
+said as the clip plays, and what was sent already and is past the new
+end is not heard.
 
 A WAV is what a clip keeps, 16-bit or float, one side or two, so it is
 read and written as it is. The game side is never told what the sound
@@ -2021,9 +2044,10 @@ character is a code of Unicode's, an i32.
 
 - **What a font has**: ASCII's printing characters, Latin-1
   Supplement, Latin Extended-A, General Punctuation up to U+203A
-  (spaces, dashes, quotes, the ellipsis, per mille, primes, ‹ ›) and
-  €. Bytes that are no UTF-8 (each run that begins a character and
-  goes no further, as a browser reads them) are drawn as one stand-in,
+  (spaces, dashes, quotes, the ellipsis, per mille, primes, ‹ ›), €,
+  and ≠ ≡ ≢ ≣ ≤ ≥ (U+2260 to U+2265). Bytes that are no UTF-8 (each
+  run that begins a character and goes no further, as a browser reads
+  them) are drawn as one stand-in,
   the font's U+FFFD, and as wide. The list is `glyph-index` in
   gfx.schwa: a run more is a line there and 28 bytes a font for each
   character.
@@ -2053,5 +2077,53 @@ character is a code of Unicode's, an i32.
 - **Walk text by characters**: `(char-at p n)` is the character at p
   of n bytes, and how many it takes; a byte `(bit-and b #xc0)` = #x80
   goes on a character, and is never where one is cut.
-- Text is drawn in the frame only. A font is of one size: text that
-  grows is a font made again each frame, which draws its glyphs again.
+- **A font is of one size.** One made again at another draws its
+  glyphs again, so text that grows or turns is drawn in a group
+  instead (`with-transform`, below), from the glyphs that there are:
+  make the font as big as the word is to be, and begin small.
+
+**Groups** (`ggg/transform.schwa`): what gfx draws, moved, turned and
+sized as one.
+
+```scheme
+(with-transform (x y angle scale) ...)  ; about (x, y): radians, clockwise
+(with-transform (x y angle across down) ...)  ; -1.0 across: mirrored
+(with-transform (elbow-x elbow-y bend 1.0)
+  (forearm)
+  (with-transform (0.0 long twist 1.0)  ; the hand goes with the arm, and
+    (hand)))                            ; turns about its own wrist
+```
+
+- All of gfx is drawn so: shapes, text, images, paints, clips. What is
+  in a group is said in its own lengths. A gradient is made in the
+  group that it paints in. What an app draws by its own shader
+  (`draw-with`) is in no group.
+- A clip in a turned group is a turned box, and holds with those
+  around it.
+- What it costs: 7.8 KB of a module, by the import; of the CPU's time,
+  12 ns a group and 14 more a clip in one, in V8; and of a frame, 11
+  words of the extras a group and 17 a clip. A record in a group is 32
+  bytes as any is. A pixel outside every group asks one thing more: 2
+  to 3% of the GPU's time in a frame of nothing but full screens.
+
+**Gfx onto a texture** (`ggg/onto.schwa`): text on a thing of a scene
+is painted on a texture first, and the scene's shader samples it.
+
+```scheme
+(draw-onto (label w h #x00000000)       ; a texture, its pixels across
+  (drop (draw-text 8.0 4.0 "Étude" ink big)))  ; and down; cleared to a
+                                        ; color, or -1: over what is there
+(gpu-pass canvas 0 #xff000000)          ; or in a pass of the app's own,
+(gpu-pass-draw picture 1)               ; in order with its other draws
+(draw-in-pass (w h) (fill-circle 20.0 20.0 9.0 ink))
+(gpu-pass-end)
+```
+
+It is done at once, ahead of the frame, as any pass is, so a label
+that doesn't change is drawn once. The lengths are logical pixels: the
+texture has `gfx-scale` times as many each way. Its colors are
+premultiplied. The label may be a paint of the frame's (`shaded`, of
+a `shader-texture` that the texture is bound to), and bound as it is
+drawn onto: a paint finds it empty in that pass. An app's own shader
+that has it is refused there, by WebGPU. The import is 0.6 KB of a module, and
+the first use makes 1.3 MB of buffers on the GPU.

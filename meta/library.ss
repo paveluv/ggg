@@ -26,7 +26,7 @@
 ;;;            A layout's name stands for all the names it defines.
 ;;;
 ;;; A test may import (internals library): everything the library
-;;; defines, exported or not, with leave to set its globals. So a library
+;;; exports or defines, with leave to set its globals. So a library
 ;;; exports nothing for a test's sake.
 ;;;
 ;;; A file is read as data: nothing in it is Chez's to evaluate.
@@ -128,8 +128,17 @@
                 (schwa-error "~a is a module's top file, which nothing \
                               imports"
                              (lib-label from)))]
+           ;; what a test sees inside of gives it what it exports too:
+           ;; names of other libraries are among them, that it doesn't
+           ;; define
            [table (if (eq? kind 'internals)
-                      (lib-defs from)
+                      (let ([all (hashtable-copy (lib-exports from) #t)])
+                        (let-values ([(keys defs)
+                                      (hashtable-entries (lib-defs from))])
+                          (vector-for-each
+                           (lambda (n d) (hashtable-set! all n d))
+                           keys defs))
+                        all)
                       (lib-exports from))]
            [listed (apply append
                           (map (lambda (n) (listed-names table n from))

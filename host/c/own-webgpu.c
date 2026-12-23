@@ -94,12 +94,16 @@ typedef struct {
   bool timed;
   WGPUBuffer kept;
   WGPUQuerySet set;
+  bool asked;                   // the GPU was asked for it
 } Reading;
+
+int own_owed;                   // how many of them have not come
 
 static void on_back(WGPUMapAsyncStatus status, WGPUStringView message,
                     void *with, void *u2) {
   (void)message; (void)u2;
   Reading *r = with;
+  if (r->asked) own_owed--;
   if (status == WGPUMapAsyncStatus_Success) {
     const uint8_t *bytes = wgpuBufferGetConstMappedRange(r->back, 0, r->size);
     Given one = { 0 };
@@ -140,6 +144,8 @@ static void awaited(Reading *r) {
   told.mode = WGPUCallbackMode_AllowProcessEvents;
   told.callback = on_back;
   told.userdata1 = r;
+  r->asked = true;
+  own_owed++;
   wgpuBufferMapAsync(r->back, WGPUMapMode_Read, 0, r->size, told);
 }
 
@@ -217,6 +223,7 @@ void own_free(Layer *of, uint32_t id) {
   }
   if (gone->buffer) wgpuBufferDestroy(gone->buffer);
   if (gone->texture) wgpuTextureDestroy(gone->texture);
+  if (gone->empty) wgpuTextureDestroy(gone->empty);
   memset(gone, 0, sizeof *gone);
   gpu_unbound(of);
 }
@@ -233,6 +240,17 @@ void own_bind(Layer *of, const char *name, uint32_t id) {
   }
   of->bound[k].id = id;
   gpu_unbound(of);
+}
+
+void own_first(Layer *of, bool is) {
+  if (of->ownFirst == is) return;
+  for (int k = 0; k < of->nbound; k++) {
+    if (of->bound[k].id && gpu_frames_own(of->bound[k].name)) {
+      of->ownFirst = is;
+      gpu_unbound(of);
+      return;
+    }
+  }
 }
 
 // ---- timing
@@ -693,6 +711,7 @@ void own_pass_end(Layer *of) {
   WGPURenderPassEncoder drawing =
     wgpuCommandEncoderBeginRenderPass(encoder, &as);
   uint32_t samples = said->ncolors ? colors[0]->samples : depth->samples;
+  of->onto = said;
   for (int k = 0; k < said->ndraws; k++) {
     const Draw *d = &said->draws[k];
     if (d->what == VIEW) {
@@ -728,6 +747,7 @@ void own_pass_end(Layer *of) {
     wgpuRenderPassEncoderSetBindGroup(drawing, 0, group, 0, NULL);
     gpu_drawn(drawing, of, own, d);
   }
+  of->onto = NULL;
   wgpuRenderPassEncoderEnd(drawing);
   wgpuRenderPassEncoderRelease(drawing);
   timed(clock, encoder);

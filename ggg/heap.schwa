@@ -95,10 +95,9 @@
 (func (pages-free [at (@ page-run)] [n i32])
   (let ([before (@? page-run) none]
         [after (page-runs)])
-    (block found
-      (while-some (run after (page-run.next run))
-        (when (>= run at) (br found))
-        (set! before run)))
+    (while-some (run after (page-run.next run))
+      (when (>= run at) (break))
+      (set! before run))
     (set! (page-run.next at) after)
     (set! (page-run.pages at) n)
     (if-some (b before)

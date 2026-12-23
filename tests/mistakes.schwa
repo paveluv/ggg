@@ -105,6 +105,17 @@
 (func (f [p (@ seg)]) -> f32 (pt.y (seg.b p)))
 (func (g [p (@ seg)])
   (set! (pt.x (seg.a p)) 1.5) (set! (wide.b (seg.w p)) 7))
+;;; a field of a name that a library gave a type
+(alias paint i64)
+(alias at (@ paint))
+(layout brush [size u8] [color paint] [others paint 3] [next at])
+(static-assert (= (size-of brush) 48) "a brush is 48 bytes")
+(func (f [p (@ brush)]) -> paint
+  (set! (brush.color p) (i64 7))
+  (+ (brush.color p) (^ (brush.others p)) (^ (brush.next p))))
+;;; and of one that no memory keeps
+(alias page (ref null extern))
+(layout book [cover page])
 ;;; a layout in itself
 (layout node [next node] [x f32])
 ;;; an impl says what its hook does
@@ -1530,14 +1541,34 @@
 ;;; a call to a function of no result, where a value is wanted
 (func (collect!) (drop 0))
 (func (f) -> i32 (let ([m (collect!)]) m))
-;;; break, where a loop is to be left
+;;; a break and a continue, each in a loop
 (func (f [n i32]) -> i32
-  (for (i 0 n) (break))
+  (for (i 0 n) (when (= i 5) (break)) (when (= i 2) (continue)) (inc! n))
   n)
-;;; continue, where a loop is to go round again
+;;; a break with no loop around it
 (func (f [n i32]) -> i32
-  (for (i 0 n) (continue))
+  (block out (when n (break)))
   n)
+;;; a continue with none
+(func (f [n i32]) -> i32
+  (when n (continue))
+  n)
+;;; a break that carries a value
+(func (f [n i32]) -> i32
+  (forever (break n)))
+;;; a break in a loop that has a name, which is in one that has none
+(func (f [n i32]) -> i32
+  (while n
+    (loop top
+      (dec! n)
+      (when (= n 7) (break))
+      (when n (br top))))
+  n)
+;;; a loop that a break leaves, where a value is wanted
+(func (f [n i32]) -> i32
+  (forever (when n (break))))
+;;; a function that is named break
+(func (break [n i32]) -> i32 n)
 ;;; a shift with a sign as WebAssembly spells it
 (func (f [x i32]) -> i32 (shr-s x 2))
 ;;; a place of 0

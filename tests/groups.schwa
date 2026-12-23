@@ -1,0 +1,249 @@
+;;; tests/groups.schwa — what gfx draws in groups that are moved, turned
+;;; and sized (ggg/transform.schwa), and onto a texture (ggg/onto.schwa),
+;;; read back. A scene is drawn onto a texture and on the screen, and the
+;;; two are held to each other, a level or two apart at the most; and
+;;; what is in the texture is held to what the scene says: that text in a
+;;; group of its own size is the same text to the byte, and turned over
+;;; the same from right to left; that half as big a word has a quarter of
+;;; the ink; that a box at the end of an arm is where the two turns bring
+;;; it, and nowhere else; that a clip in a turned group is a turned box,
+;;; and one in another's is within it; that a group of no size is not
+;;; there; that a second draw in one pass goes over the first; and that
+;;; text is there whose glyphs are drawn for the first time in the frame
+;;; that its pass is in; and that a paint may read a texture which gfx
+;;; draws onto. The module says what it found by the host's
+;;; log, where tests/programs.sh looks: "groups: ok", or the first thing
+;;; that is wrong. A host that draws a frame only when it is read is
+;;; read until a frame is kept.
+
+(module (tests groups)
+  (import (ggg base) (ggg host) (ggg math) (ggg gpu) (ggg gfx) (ggg shell)
+          (ggg shader) (ggg transform) (ggg onto)))
+
+(const across 480)                      ; what is read of either
+(const down 320)
+
+(buffer letters font 1)
+(buffer big font 1)
+
+(data words (@ str) "Straße ≤ 10")
+
+(shader-texture shown)
+
+;; What the texture has where p is, as many of its pixels to a logical
+;; one as `with` says first.
+(func (as-shown [p f32x2] [with f32x4]) -> f32x4
+  (let ([at (* p (lane with 0))])
+    (shader-texel shown (i32x2 (i32 (lane at 0)) (i32 (lane at 1))) 0)))
+
+;; An arm: turned by `shoulder` about (300, 60), and 60 along it the hand,
+;; turned by `wrist` more and half as big again.
+(const shoulder 0.5)
+(const wrist 0.9)
+
+(func (scene [w f32] [h f32])
+  (let ([ink (rgb #xffffff)])
+    (fill-box 0.0 0.0 w h (rgb #x000000))
+    (drop (draw-text 10.0 4.0 (^ words) ink letters))
+    (with-transform (10.0 34.0 0.0 1.0)
+      (drop (draw-text 0.0 0.0 (^ words) ink letters)))
+    (with-transform (210.0 64.0 0.0 -1.0 1.0)
+      (drop (draw-text 0.0 0.0 (^ words) ink letters)))
+    ;; a word, and the same half as big
+    (drop (draw-text 10.0 100.0 "grow" ink big))
+    (with-transform (150.0 100.0 0.0 0.5)
+      (drop (draw-text 0.0 0.0 "grow" ink big)))
+    ;; the arm: only its fingers are drawn
+    (with-transform (300.0 60.0 shoulder 1.0)
+      (with-transform (60.0 0.0 wrist 1.5)
+        (fill-box 20.0 -4.0 20.0 8.0 ink)))
+    ;; a turned clip, and one more in it, turned back
+    (with-transform (80.0 230.0 0.785398163 1.0)
+      (with-clip (-40.0 -40.0 80.0 80.0)
+        (fill-box -200.0 -200.0 400.0 400.0 (rgb #x606060))
+        (with-transform (0.0 0.0 -0.785398163 1.0)
+          (with-clip (-60.0 -10.0 120.0 20.0)
+            (fill-box -200.0 -200.0 400.0 400.0 ink)))))
+    ;; one of no size
+    (with-transform (240.0 230.0 0.3 0.0)
+      (fill-box -50.0 -50.0 100.0 100.0 ink))
+    ;; the word again, from the texture that it was drawn onto
+    (with-translation (230.0 0.0)
+      (fill-box 10.0 4.0 200.0 28.0 (shaded as-shown gfx-scale 0.0 0.0 0.0)))
+    ;; lengths of a group that is drawn a hundred times as big
+    (with-transform (380.0 200.0 0.0 100.0)
+      (fill-circle 0.4 0.4 0.3
+                   (radial-gradient 0.4 0.4 0.3 ink (rgb #x808080))))))
+
+(var frames i32 0)
+(var sheet i32 0)                       ; the texture drawn onto
+(var early i32 0)                       ; one drawn onto once, at first
+(var kept i32 0)                        ; and what a frame is kept in
+(var checked i32 0)                     ; whether that has been held to it
+
+(func (device-down) -> i32 (i32 (* (f32 down) gfx-scale)))
+(func (device-across) -> i32 (i32 (* (f32 across) gfx-scale)))
+
+(impl (app-draw [w f32] [h f32])
+  (inc! frames)
+  (font-init! letters "sans-serif" 20.0 400)
+  (font-init! big "sans-serif" 48.0 600)
+  (let ([dw (device-across)]
+        [dh (device-down)])
+    (unless sheet
+      (set! sheet (gpu-texture "screen" dw dh))
+      (set! kept (gpu-texture "screen" dw dh))
+      (set! early (gpu-texture "screen" dw dh))
+      (gpu-bind shown early)
+      (draw-onto (early dw dh #xff000000)
+        (drop (draw-text 10.0 4.0 (^ words) (rgb #xffffff) letters))))
+    ;; the last strip of the texture is drawn twice over, in one pass
+    (gpu-pass sheet 0 #xff000000)
+    (draw-in-pass (dw dh)
+      (scene w h)
+      (fill-box 0.0 300.0 480.0 20.0 (rgb #x404040)))
+    (draw-in-pass (dw dh)
+      (with-translation (100.0 0.0)
+        (fill-box 0.0 300.0 100.0 20.0 (rgb #xffffff))))
+    (gpu-pass-end))
+  (scene w h)
+  (fill-box 0.0 300.0 480.0 20.0 (rgb #x404040))
+  (fill-box 100.0 300.0 100.0 20.0 (rgb #xffffff))
+  (when (= frames 4)
+    (gpu-read-texture sheet 0 0)
+    (gpu-read-texture early 0 0))
+  ;; a frame is kept as it is drawn, which may be some frames after it
+  ;; was asked, and a page that nobody looks at draws few of them: so
+  ;; each is asked for, and what was kept last is looked at, until one
+  ;; is there
+  (when (and (> frames 4) (< frames 400) (not checked))
+    (gpu-read-texture kept 0 0)
+    (gpu-frame-keep kept 0 0))
+  (when (and (= frames 400) (not checked))
+    (log "groups: no frame was kept in 400")))
+
+;;; ---------------------------------------------------------------- reading
+
+(const most-pixels (* 4 across down))   ; at a scale of 2
+(buffer drawn i32 most-pixels)          ; the texture's, kept until the
+(var has-drawn i32 0)                   ; screen's come
+(var wrong i32 0)
+(var checks i32 0)
+
+(func (held! [ok i32] [what (@ str)])
+  (cond
+    [wrong (nop)]
+    [ok (inc! checks)]
+    [else (log (string-of "groups: " what))
+          (set! wrong 1)]))
+
+;; How bright a pixel of the texture is, by its green, which has the same
+;; place in either order that a screen's format has the colors in.
+(func (light-of [word i32]) -> i32 (bit-and (shr-u word 8) 255))
+
+(func (at-pixel [x i32] [y i32]) -> i32
+  (light-of (^ (+ drawn (+ x (* y (device-across)))))))
+
+;; The same at a place in logical pixels.
+(func (at-place [x f32] [y f32]) -> i32
+  (at-pixel (i32 (* x gfx-scale)) (i32 (* y gfx-scale))))
+
+;; All the ink in a box, in pixels that are wholly white.
+(func (ink-in [x f32] [y f32] [w f32] [h f32]) -> f32
+  (let ([sum 0]
+        [x0 (i32 (* x gfx-scale))]
+        [y0 (i32 (* y gfx-scale))])
+    (for (j y0 (+ y0 (i32 (* h gfx-scale))))
+      (for (i x0 (+ x0 (i32 (* w gfx-scale))))
+        (inc! sum (at-pixel i j))))
+    (/ (f32 sum) 255.0)))
+
+;; Where a place of the hand is on the screen.
+(func (hand-place [x f32] [y f32]) -> (f32 f32)
+  (let ([(s2 c2) (sin-cos wrist)]
+        [ax (+ 60.0 (* 1.5 (- (* c2 x) (* s2 y))))]
+        [ay (* 1.5 (+ (* s2 x) (* c2 y)))]
+        [(s1 c1) (sin-cos shoulder)])
+    (values (+ 300.0 (- (* c1 ax) (* s1 ay)))
+            (+ 60.0 (+ (* s1 ax) (* c1 ay))))))
+
+(func (hand-light [x f32] [y f32]) -> i32
+  (let ([(px py) (hand-place x y)])
+    (at-place px py)))
+
+(func (check-texture!)
+  (let ([k (i32 gfx-scale)]
+        [same 1] [over 1] [read 1] [some 0])
+    ;; the word plain, in a group of 1, and turned over
+    (for (y 0 (* 28 k))
+      (for (x 0 (* 200 k))
+        (let ([is (at-pixel (+ (* 10 k) x) (+ (* 4 k) y))])
+          (when is (inc! some))
+          (when (!= is (at-pixel (+ (* 10 k) x) (+ (* 34 k) y)))
+            (set! same 0))
+          (when (!= is (at-pixel (- (* 210 k) (+ x 1)) (+ (* 64 k) y)))
+            (set! over 0))
+          (when (!= is (at-pixel (+ (* 240 k) x) (+ (* 4 k) y)))
+            (set! read 0)))))
+    (held! (> some 100) "no word is drawn")
+    (held! same "text in a group of 1 is not the text")
+    (held! over "text turned over is not the text from right to left")
+    (held! read "a paint does not read the texture that was drawn onto"))
+  (let ([whole (ink-in 0.0 98.0 145.0 70.0)]
+        [half (ink-in 146.0 98.0 90.0 40.0)])
+    (held! (< (abs (- half (* 0.25 whole))) (* 0.01 whole))
+           "a word half as big has not a quarter of the ink"))
+  ;; the fingers: inside each end, and outside it
+  (held! (= (hand-light 21.0 0.0) 255) "the hand is not where it is brought")
+  (held! (= (hand-light 39.0 0.0) 255) "the hand is not as long as it is")
+  (held! (= (hand-light 30.0 3.0) 255) "the hand is not as wide as it is")
+  (held! (= (hand-light 18.5 0.0) 0) "the hand begins too soon")
+  (held! (= (hand-light 41.5 0.0) 0) "the hand is too long")
+  (held! (= (hand-light 30.0 5.5) 0) "the hand is too wide")
+  ;; the turned clip: a square on its corner, 56.6 from its middle to each
+  (held! (= (at-place 80.0 180.0) #x60) "the turned clip's corner is cut")
+  (held! (= (at-place 80.0 171.0) 0) "nothing is clipped above")
+  (held! (= (at-place 115.0 200.0) 0) "the turned clip is a box about it")
+  (held! (= (at-place 80.0 230.0) 255) "nothing is in both clips")
+  (held! (= (at-place 80.0 243.0) #x60) "the inner clip is not held to")
+  (held! (= (at-place 130.0 230.0) 255) "the inner clip is not as wide")
+  (held! (= (at-place 133.0 237.0) 0) "the inner clip lets out of the outer")
+  (held! (= (ink-in 180.0 170.0 120.0 120.0) 0.0)
+         "a group of no size is drawn")
+  (held! (> (at-place 420.0 240.0) 250) "a big group's middle is dark")
+  (held! (< (abs (- (at-place 448.0 240.0) 136)) 6)
+         "a big group's gradient is not as wide")
+  (held! (= (at-place 452.0 240.0) 0) "a big group's circle is too big")
+  (held! (= (at-place 50.0 310.0) #x40) "a pass's first draw is gone")
+  (held! (= (at-place 150.0 310.0) 255) "a pass's second draw is not over")
+  (held! (= (at-place 250.0 310.0) #x40) "a pass's second draw is too much"))
+
+(impl (app-read [id i32] [at i32] [from (@ i32)] [words i32])
+  (cond
+    [(= id sheet)
+     (set! has-drawn (<= words most-pixels))
+     (when has-drawn (memory.copy drawn from (* 4 words)))]
+    [(and (= id early) has-drawn)
+     (let ([same 1])
+       (for (y 0 (i32 (* 30.0 gfx-scale)))
+         (for (x 0 (i32 (* 220.0 gfx-scale)))
+           (when (!= (light-of (^ (+ from (+ x (* y (device-across))))))
+                     (at-pixel x y))
+             (set! same 0))))
+       (held! same "glyphs drawn for the first time are not in the pass"))]
+    [(and (= id kept) has-drawn (not checked))
+     ;; the strip that every frame has, not there in one that was not
+     ;; drawn
+     (when (= (light-of (^ (+ from (- words 1)))) #x40)
+       (set! checked 1)
+       (check-texture!)
+       (let ([far 0])
+         (for (k 0 words)
+           (when (> (abs (- (light-of (^ (+ from k)))
+                            (light-of (^ (+ drawn k)))))
+                    2)
+             (inc! far)))
+         (held! (= far 0) "the texture is not what the screen has"))
+       (unless wrong
+         (log (string-of "groups: ok, " (int checks) " checks"))))]
+    [else (nop)]))

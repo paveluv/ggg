@@ -372,25 +372,24 @@
         [since (f32 (- ui-now (editing.typed-at e)))]
         [beat (- since (* 1060.0 (floor (/ since 1060.0))))]
         [lit (and focused (or (< since 500.0) (< beat 600.0)))])
-    (block done
-      (forever
-        (let ([to (line-end t from)]
-              [ly (+ oy (* (f32 line) lh))])
-          (br_if done (>= ly y1))
-          (when (> (+ ly lh) y0)
-            (when (and focused (< a b) (<= a to) (> b from))
-              (let ([xa (+ ox (x-of t from (max a from) f))]
-                    [xb (+ ox (x-of t from (min b to) f)
-                           (if (> b to) (* 0.3 lh) 0.0))])
-                (fill-box xa ly (- xb xa) lh (theme.chosen ui-theme))))
-            (drop (draw-chars ox (+ ly dy) (+ (bytes-of t) from) (- to from)
-                              ink f))
-            (when (and lit (>= c from) (<= c to))
-              (fill-box (nearest (+ ox (x-of t from c f))) (+ ly 2.0) 1.5
-                        (- lh 4.0) (theme.accent ui-theme))))
-          (br_if done (>= to n))
-          (set! from (+ to 1))
-          (inc! line))))))
+    (forever
+      (let ([to (line-end t from)]
+            [ly (+ oy (* (f32 line) lh))])
+        (when (>= ly y1) (break))
+        (when (> (+ ly lh) y0)
+          (when (and focused (< a b) (<= a to) (> b from))
+            (let ([xa (+ ox (x-of t from (max a from) f))]
+                  [xb (+ ox (x-of t from (min b to) f)
+                         (if (> b to) (* 0.3 lh) 0.0))])
+              (fill-box xa ly (- xb xa) lh (theme.chosen ui-theme))))
+          (drop (draw-chars ox (+ ly dy) (+ (bytes-of t) from) (- to from)
+                            ink f))
+          (when (and lit (>= c from) (<= c to))
+            (fill-box (nearest (+ ox (x-of t from c f))) (+ ly 2.0) 1.5
+                      (- lh 4.0) (theme.accent ui-theme))))
+        (when (>= to n) (break))
+        (set! from (+ to 1))
+        (inc! line)))))
 
 ;; A text's box: a field or an area, framed or bare. Returns what
 ;; changed.

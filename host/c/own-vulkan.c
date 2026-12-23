@@ -93,7 +93,19 @@ void own_read(Layer *of, uint32_t id, uint32_t at, uint32_t words) {
   one.at = at;
   one.size = (size_t)words * 4;
   one.bytes = malloc(one.size);
-  memcpy(one.bytes, from->at + (size_t)at * 4, one.size);
+  // the few are read where they are; more of them the GPU copies to
+  // where the CPU reads them fast
+  Buffer back = { 0 };
+  bool copied = one.size > 1024
+    && vk_buffer(&back, one.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  if (copied) {
+    VkBufferCopy part = { (VkDeviceSize)at * 4, 0, one.size };
+    VkCommandBuffer commands = vk_begin();
+    vkCmdCopyBuffer(commands, from->buffer, back.buffer, 1, &part);
+    vk_run(commands);
+  }
+  memcpy(one.bytes, copied ? back.at : from->at + (size_t)at * 4, one.size);
+  vk_buffer_gone(&back);
   comes(one);
 }
 
@@ -160,6 +172,17 @@ void own_bind(Layer *of, const char *name, uint32_t id) {
   }
   of->bound[k].id = id;
   vk_unbound(of);
+}
+
+void own_first(Layer *of, bool is) {
+  if (of->ownFirst == is) return;
+  for (int k = 0; k < of->nbound; k++) {
+    if (of->bound[k].id && gpu_frames_own(of->bound[k].name)) {
+      of->ownFirst = is;
+      vk_unbound(of);
+      return;
+    }
+  }
 }
 
 // ---- timing

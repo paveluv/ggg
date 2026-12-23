@@ -229,6 +229,76 @@
     (check (= (clip-now c) 2.0))
     (clip-free! none c)))
 
+;; A clip of which a part may be heard: a scene that begins within a
+;; recording. Where it is is still told from the recording's beginning.
+(test within-a-range
+  (begin! 48000.0)
+  (let ([c (clip-new none (* 2 second) 48000 2 clip-whole)])
+    (pattern! c)
+    (clip-range c 24000 60000)
+    ;; it stands where the range begins, and the recording is as long
+    (check (= (clip-now c) 0.5))
+    (check (= (clip-seconds c) 2.0))
+    (check (clip-play c))
+    (listen! got 48000)
+    (check (= (unlike c got fade (+ 24000 fade) (- 36000 fade)) 0))
+    ;; not a frame past its end is sent, and none is heard
+    (check (= (loudest (+ got 72000) 24000) 0.0))
+    (check (= (deck.written decks) 36000))
+    ;; and once over it stands at the range's beginning, not its own
+    (check (not (clip-on? c)))
+    (check (= (clip-now c) 0.5))
+    ;; it is put nowhere else
+    (clip-seek c 0.1)
+    (check (= (clip-now c) 0.5))
+    (clip-seek c 1.0)
+    (check (= (clip-now c) 1.0))
+    (clip-seek c 1.9)
+    (check (= (clip-now c) 1.25))
+    ;; from its end it is played again
+    (check (clip-play c))
+    (listen! got 4800)
+    (check (= (unlike c got fade (+ 24000 fade) (- 4800 fade)) 0))
+    (clip-free! none c)))
+
+(test a-range-while-heard
+  (begin! 48000.0)
+  (let ([c (clip-new none (* 2 second) 48000 2 clip-whole)])
+    (pattern! c)
+    (drop (clip-play c))
+    (listen! got 9600)
+    ;; what was sent past the new end is not heard
+    (clip-range c 0 12000)
+    (check (clip-on? c))
+    (check-near (clip-now c) 0.2 1e-4)
+    (listen! got 9600)
+    (check (= (loudest (+ got (* 2 2401)) (* 2 (- 9600 2401))) 0.0))
+    (check (not (clip-on? c)))
+    ;; one that is given more goes on past where it was to end
+    (drop (clip-play c))
+    (listen! got 9600)
+    (clip-range c 0 (* 2 second))
+    (listen! got 24000)
+    (check (= (unlike c got fade (+ 9600 fade) (- 24000 fade)) 0))
+    ;; one that is before the range is put at its beginning, and one that
+    ;; is past it stops at its end
+    (clip-range c 48000 60000)
+    (check (= (clip-now c) 1.0))
+    (check (clip-on? c))
+    (clip-range c 0 24000)
+    (check (not (clip-on? c)))
+    (check (= (clip-now c) 0.5))
+    ;; what is no range is none of the recording, or the part there is
+    (clip-range c 30000 20000)
+    (check (= (clip-now c) 0.625))
+    (check (clip-play c))
+    (listen! got 960)
+    (check (= (loudest got 1920) 0.0))
+    (clip-range c -5 999999)
+    (check (= (clip.first c) 0))
+    (check (= (clip.end c) (* 2 second)))
+    (clip-free! none c)))
+
 (test stopped-and-played-on
   (begin! 48000.0)
   (let ([c (clip-new none (* 2 second) 48000 2 clip-whole)])

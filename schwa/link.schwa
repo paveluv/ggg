@@ -253,15 +253,14 @@
              (i32.load ((@ i32) (+ group-number (shl i 2)))))
       (let ([start grouped-count]
             [top 0])
-        (block done
-          (forever
-            (dec! group-top)
-            (set! top (i32.load ((@ i32) (+ group-stack (shl group-top 2)))))
-            (i32.store8 ((@ u8) (+ group-on top)) 0)
-            (i32.store ((@ i32) (+ grouped (shl grouped-count 2))) top)
-            (i32.store ((@ i32) (+ group-sizes (shl grouped-count 2))) -1)
-            (inc! grouped-count)
-            (when (= top i) (br done))))
+        (forever
+          (dec! group-top)
+          (set! top (i32.load ((@ i32) (+ group-stack (shl group-top 2)))))
+          (i32.store8 ((@ u8) (+ group-on top)) 0)
+          (i32.store ((@ i32) (+ grouped (shl grouped-count 2))) top)
+          (i32.store ((@ i32) (+ group-sizes (shl grouped-count 2))) -1)
+          (inc! grouped-count)
+          (when (= top i) (break)))
         ;; by where each was among the types given
         (for (a (+ start 1) grouped-count)
           (let ([x (i32.load ((@ i32) (+ grouped (shl a 2))))]

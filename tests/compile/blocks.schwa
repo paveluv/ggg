@@ -244,6 +244,58 @@
       (inc! sum (* k k)))
     sum))
 
+;; break and continue: a loop that has neither has no block for them,
+;; and one that has either has the one
+(func (left-early [n i32]) -> i32
+  (let ([sum 0])
+    (for (i 0 n)
+      (when (= i 7) (break))
+      (when (bit-and i 1) (continue))
+      (inc! sum i))
+    (while (< sum 100)
+      (inc! sum 3)
+      (when (= (rem sum 5) 0) (continue))
+      (inc! sum)
+      (when (= (rem sum 7) 0) (break)))
+    (forever
+      (inc! sum)
+      (for (i 0 sum)
+        (when (> (* i i) sum) (break))
+        (inc! sum))
+      (when (> sum 200) (break))
+      (when (> sum 150) (inc! sum 9) (continue))
+      (inc! sum 2))
+    sum))
+
+(func (left-by-step [n i32] [step i32]) -> i32
+  (let ([sum 0])
+    (for (i n 0 step)
+      (case (bit-and i 3)
+        [(0) (continue)]
+        [(1) (when (> sum 50) (break))]
+        [else (nop)])
+      (inc! sum i))
+    sum))
+
+(layout link [next (@? link)] [value i32])
+
+(func (left-lists [from (@? link)] [row (@ link)]) -> i32
+  (let ([sum 0] [rest from])
+    (while-some (at from (link.next at))
+      (when (= (link.value at) 1) (continue))
+      (when (= (link.value at) 9) (break))
+      (inc! sum (link.value at)))
+    (while-some (at rest)
+      (set! rest (link.next at))
+      (when (= (link.value at) 1) (continue))
+      (when (= (link.value at) 9) (break))
+      (inc! sum (link.value at)))
+    (each (at row 4)
+      (when (= (link.value at) 1) (continue))
+      (when (= (link.value at) 9) (break))
+      (inc! sum (link.value at)))
+    sum))
+
 (macro (expose-all name ...)
   (expose "<name>" name) ...)
 
@@ -251,4 +303,5 @@
             table-carry early
             store-once! checked or-spin far far-store! kept near
             near-store! named chosen only-else sum-to sum-for sum-wide
-            grid find-zero leaving halves which-types fill! unrolled-sum)
+            grid find-zero leaving halves which-types fill! unrolled-sum
+            left-early left-by-step left-lists)

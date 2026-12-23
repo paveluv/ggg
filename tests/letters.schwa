@@ -1,6 +1,7 @@
 ;;; tests/letters.schwa — text beyond ASCII, drawn and read back: the
 ;;; letters of German and of Latin Extended-A, typographic quotes,
-;;; dashes, the ellipsis and guillemets, each in a cell of its own; and
+;;; dashes, the ellipsis and guillemets, the signs that compare, each in
+;;; a cell of its own; and
 ;;; the stand-in that a character the font has not, and bytes that are
 ;;; no UTF-8, are drawn as. A frame is kept in a texture and read back,
 ;;; and what each cell has is held to what gfx says of the character:
@@ -32,6 +33,11 @@
 (const probes 24)
 (data under (@ str) "a" "o" "u" "A" "O" "U")
 (const umlauts 6)
+
+;; The signs that compare, after the stand-ins in the third row.
+(data signs (@ str) "≤" "≥" "≠")
+(const signs-most 3)
+(const signs-at 29)                     ; the first one's cell
 
 ;; Stand-ins, in the third row: U+FFFD itself; a character of no
 ;; repertoire's, 中; a snowman, ☃; a byte that begins no character;
@@ -77,6 +83,9 @@
                        ink letters)))
     (for (k 0 stand-ins)
       (draw-stand-in k ink))
+    (for (k 0 signs-most)
+      (drop (draw-text (cell-x (+ signs-at k)) (+ (cell-y signs-at) 4.0)
+                       (^ (+ signs k)) ink letters)))
     (drop (draw-text 8.0 124.0 "Straße – „Grüße“ … »Öl«" ink letters)))
   ;; a frame kept, and read back in the next
   (cond
@@ -194,6 +203,8 @@
         (begin
           (for (k 0 probes)
             (check-cell! k (code-of (^ (+ probe-texts k)))))
+          (for (k 0 signs-most)
+            (check-cell! (+ signs-at k) (code-of (^ (+ signs k)))))
           ;; each umlaut's dots rise over the box of its letter
           (for (k 0 umlauts)
             (let ([(top bottom left right count) (ink-of k)]

@@ -494,6 +494,13 @@
   (lambda ()
     (library! '(tests meta inside) `((import (internals ,kit)))
       '(func (f) -> i32 (set! count 2) (hidden)))))
+(check "and has what the library exports of others'" #f
+  (lambda ()
+    (library! '(tests meta passes) `((layer 100) (import ,kit) (export count))
+      '(func (own) -> i32 1))
+    (library! '(tests meta through)
+              '((import (internals (tests meta passes))))
+      '(func (f) -> i32 (+ count (own))))))
 
 ;;; ---------------------------------------------------------------- hooks
 
@@ -707,7 +714,16 @@
 (check-body "a jump names a block around it" "no block" #f
   '(br nowhere))
 (check-body "a macro's block is not its user's" "no block" #f
-  '(while n (br top)))
+  '(for (i 0 n) (br top)))
+(check-body "a break leaves a loop that is there" "no loop around this" #f
+  '(break))
+(check-body "a loop with a name is left by its name" "is no while" #f
+  '(while n (loop top (when n (break)) (br top))))
+(check-body "a break takes nothing" "takes nothing" #f
+  '(forever (break 1)))
+(check-body "a loop that is left ends, and what is after it is reached"
+  "has no value" 'f32
+  '(forever (when n (break))))
 (check-body "a block's jumps carry the same" "carries nothing" #f
   '(drop (block out (br_if out n) (br out 1))))
 (check-body "a block's end leaves what its jumps carry" "the end of" 'f32
@@ -1495,6 +1511,13 @@
      (set! (wide.b (seg.w p)) 7))
   '(func (h [p (@ seg)]) -> i32
      (- (i32 (place-of (wide.b (seg.w p)))) (i32 p))))
+(check-user "a field may be of a name that a library gave a type" #f '()
+  '(alias paint i64)
+  '(layout brush [size u8] [color paint] [others paint 3])
+  '(static-assert (= (size-of brush) 40) "a brush is 40 bytes")
+  '(func (f [p (@ brush)]) -> paint
+     (set! (brush.color p) (i64 7))
+     (+ (brush.color p) (^ (brush.others p)))))
 (check-user "one defined before it, and not itself"
   "node is not a field's type" '()
   '(layout node [next node] [x f32]))

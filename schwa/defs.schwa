@@ -1011,7 +1011,9 @@
 ;; define: `lib` stays the library that declared it, whose name it is,
 ;; and `body-lib` is the library whose code its body is. A function that
 ;; the host gives has no body, and the two names it is imported by.
-(layout fn-local [name (@ str)] [type i32] [sets i32])
+;; A variable's name is one that it was asked for by, or that and a
+;; number, which `nth` is, or 0 (local-named!).
+(layout fn-local [name (@ str)] [type i32] [sets i32] [nth i32])
 
 (def-record fn
   [params i32] [param-names i32] [param-types i32]

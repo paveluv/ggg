@@ -569,8 +569,8 @@ begins with a header, and the rest of the file is its definitions:
   can only read it.
 
 A test may import `(internals library)`. That gives it everything the
-library defines, exported or not, and lets it set the library's
-globals. So no library has to export a name for a test's sake. Only a
+library exports or defines, and lets it set the globals that the library
+defines. So no library has to export a name for a test's sake. Only a
 test may do this.
 
 ## The layers
@@ -642,9 +642,12 @@ numbers here leave room between them.
 - **35**: `tls` (`ggg/net/tls.schwa`): a TLS 1.3 client, which uses
   TLS 1.2 where a server has no 1.3. It is a stream over another
   stream.
+- **35**: `record` (`ggg/record.schwa`): a frame as the GPU is given
+  it, as records, and the shader that draws them, written as functions
+  in the same file.
 - **40**:
-  - `gfx` (`ggg/gfx.schwa`): drawing, as records, and the shader that
-    draws them, written as functions in the same file.
+  - `gfx` (`ggg/gfx.schwa`): drawing: shapes, text, paints and clips,
+    written as records.
   - `arcade` (`ggg/arcade.schwa`): an instrument that is told by
     numbers what to sound like.
   - `clip` (`ggg/clip.schwa`): recordings: frames in memory that are
@@ -662,9 +665,12 @@ numbers here leave room between them.
   - `image` (`ggg/image.schwa`): images, pixels in the module's memory,
     which gfx draws as a paint, stretched over any shape; and heat
     maps, numbers shown through a ramp of colors.
+  - `transform` (`ggg/transform.schwa`): groups of what gfx draws, each
+    moved, turned and sized as one.
+  - `onto` (`ggg/onto.schwa`): what gfx draws, drawn onto a texture.
   - `unicode` (`ggg/unicode.schwa`): any Unicode character drawn as
-    itself. Without it, gfx draws Latin, General Punctuation and the
-    euro sign, and any other character as U+FFFD.
+    itself. Without it, gfx draws Latin, General Punctuation, the euro
+    sign and the signs ≠ ≤ ≥, and any other character as U+FFFD.
 - **50**:
   - `shell` (`ggg/shell.schwa`): what a module with a screen is to its
     host: the functions it exposes, and the frame. An app gives bodies
@@ -812,6 +818,12 @@ them). A function's body is WAT in folded form:
   anywhere. `(visitor v node)` calls through a value. The build checks
   that `f` is of the kind; calling 0, or a value of another kind,
   traps.
+- **Loops.** `while`, `for`, `forever`, `each` and the walks of lists
+  (`while-some`, `while-is`) are macros over `loop`. `(break)` leaves
+  the innermost one, and `(continue)` goes on to its next turn: a `for`
+  still counts, and a walk still takes its step. A loop that uses
+  neither has no code for them. To leave several loops at once, put a
+  `block` around them and branch to it.
 - **Blocks and branches.** `block`, `loop`, `br`, `br_if` and
   `br_table` are WAT's, and their labels are checked: a branch must
   name a block around it, or the build fails. A branch may carry the
@@ -1306,11 +1318,11 @@ schwa. These two are the prelude's own:
 The prelude's own macros (`meta/prelude.schwa`) are `when`, `unless`,
 `cond` and `while`; `(for (i from to) ...)` and `(for (i from to step)
 ...)`, which counts down if the step is below 0; `(forever ...)`,
-which a `return` or a branch to a block around it leaves; `inc!` and
-`dec!`; `(one-of x a b ...)`, which evaluates `x` once; `when-some`,
-`while-some` and `some-or`, for places that may be none, and
-`when-is` and `while-is`, for sum layouts; `(each (s shots 128) ...)`;
-and `check-near`, for tests. No other definition may take one of their
+which a `(break)` or a `return` leaves; `inc!` and `dec!`; `(one-of x
+a b ...)`, which evaluates `x` once; `when-some`, `while-some` and
+`some-or`, for places that may be none, and `when-is` and `while-is`,
+for sum layouts; `(each (s shots 128) ...)`; and `check-near`, for
+tests. No other definition may take one of their
 names.
 
 A macro can't yet run code of its own at build time. That waits until
@@ -1669,6 +1681,16 @@ pixels from the screen's top-left corner.
   and `shaded`.
 - `with-translation` moves the origin, and `with-clip` keeps what is
   drawn within a box.
+- `with-transform` (`ggg/transform.schwa`) moves, turns, sizes and
+  mirrors everything drawn inside it, as a group. Groups can be inside
+  groups: a hand moves with its forearm and still turns about its own
+  wrist. Text in a group is drawn from the glyphs that the atlas
+  already has, so a word that grows or turns needs no new ones. A
+  module that doesn't import the library has none of its code, on the
+  CPU or the GPU.
+- `draw-onto` (`ggg/onto.schwa`) draws with gfx onto a texture instead
+  of the screen. A shader of the app's own can then use the texture as
+  a label on an object in a 3D scene.
 - An image (`ggg/image.schwa`) is a paint too: pixels in the module's
   memory, stretched over any shape by the same shader, in order among
   the frame's other shapes.
@@ -1680,8 +1702,8 @@ characters that were shown. A font is made with `font-init!`, from a
 CSS family, a size and a CSS weight. Every font has these characters:
 ASCII's printing characters, Latin-1 Supplement, Latin Extended-A,
 General Punctuation up to the single guillemets (spaces, dashes,
-quotes, the ellipsis), and the euro sign. That covers German, French,
-Polish, Czech, Hungarian and similar languages.
+quotes, the ellipsis), the euro sign, and the signs ≠ ≡ ≢ ≣ ≤ ≥. That
+covers German, French, Polish, Czech, Hungarian and similar languages.
 
 Any other character is drawn as one stand-in, the font's U+FFFD, unless
 the module imports `ggg/unicode`. Then each character is drawn as
@@ -1705,19 +1727,27 @@ takes.
 A shader is made of schwa functions. It uses the same language, the
 same constants, layouts and helpers as the code beside it, so there is
 no second file in a second language to keep in step. The shader that
-draws a frame's records is at the end of `gfx.schwa`:
+draws a frame's records is at the end of `ggg/record.schwa`:
 
 ```scheme
 (shader-memory gpu-recs rec "records")          ; a buffer of the GPU's
 
-(func (rec-corner [corner i32] [which i32])     ; a record's corner
+(func (plain-corner [corner i32] [which i32])   ; a record's corner
   -> (f32x4 i32 i32 f32x4 f32x2)
   (let ([r (+ gpu-recs which)]
         [head (rec.head r)]                     ; by the CPU's own layout
         ...
 
+(hook (rec-corner [corner i32] [which i32])     ; what a library above
+  -> (f32x4 i32 i32 f32x4 f32x2)                ; may give another body
+  (plain-corner corner which))
+
 (shader rec-shader rec-corner rec-pixel)
 ```
+
+A hook works in a shader as it does elsewhere: `ggg/transform.schwa`
+gives the two hooks bodies that turn and size a record's group, and a
+module that doesn't import it has the plain shader.
 
 Nothing in a function's definition makes it a shader. A module names
 its shaders, as many as it needs:
@@ -2140,7 +2170,7 @@ the shader rec-shader is rewritten, with rings
     (f32x4 (f32 (i32.load ((@ i32) 64)))))
 then the shader rec-shader no longer builds:
 rings: a shader has no memory but a shader's: (shader-memory name type)
-  it is in rec-shader by way of rec-pixel, shaded-at, rings
+  it is in rec-shader by way of rec-pixel, paint-at, shaded-at, rings
 ```
 
 The console also says, of each function in the session, which shaders
@@ -2256,7 +2286,9 @@ itself, or reads one from a WAV file (`ggg/wav.schwa`) or an MP3
 plays, and every sample is within 1 of ffmpeg's (`tests/mp3.mjs`).
 The 98 seconds of narration of a picture book, an MP3 of 1.6 MB,
 decode in 50 milliseconds; the same sound as a WAV would be 8.7 MB to
-read. SCHWA.md lists the functions.
+read. A clip can be limited to a range of its frames, so that one
+recording holds many lines and each is played by itself. SCHWA.md lists
+the functions.
 
 Making the frames is cheap. A block of 128 frames lasts 2,667
 microseconds. 32 voices take 24 to 35 of those in Node (45 to 56 with
@@ -2390,8 +2422,9 @@ that changes, so that schwa can keep up.
 - The console places a line's colored pieces, its caret and its
   highlights by bytes: after a character beyond ASCII, they sit one
   column further on for each of its bytes after the first.
-- `ggg/gfx.schwa` can't rotate what it draws. It can move it
-  (`with-translation`) and clip it (`with-clip`).
+- In a group that is wider than it is high (`with-transform` with two
+  sizes), the soft edge of a shape is a pixel wide on average: a little
+  more in one direction and a little less in the other.
 - A shader is written in WGSL for a browser, in SPIR-V for Vulkan, and
   in MSL for Metal. Each instruction and each of the GPU's built-in
   functions is tried alone on a GPU in WGSL, in a browser

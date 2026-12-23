@@ -120,6 +120,12 @@ const char *gpu_failed(void) {
 void gpu_pump(void) {
 }
 
+// What is read back is there once the GPU has done what it was given,
+// which own-vulkan.c and a frame both wait for.
+bool gpu_owes(void) {
+  return false;
+}
+
 // ---- names
 
 // A texture's format, by the name that WebGPU has for it and a module
@@ -294,7 +300,10 @@ bool vk_memory(VkMemoryRequirements needs, VkMemoryPropertyFlags how,
 }
 
 // A buffer that the CPU reaches too: what is written to it is there
-// for the GPU, and what the GPU wrote is there to read.
+// for the GPU, and what the GPU wrote is there to read. The card's own
+// memory is written so as fast as any and read a thousand times slower:
+// so a buffer that the GPU only copies to, which is there to be read, is
+// of what the CPU's cache holds.
 bool vk_buffer(Buffer *made, uint64_t size, VkBufferUsageFlags usage) {
   memset(made, 0, sizeof *made);
   VkBufferCreateInfo as = {
@@ -307,8 +316,12 @@ bool vk_buffer(Buffer *made, uint64_t size, VkBufferUsageFlags usage) {
   VkMemoryRequirements needs;
   vkGetBufferMemoryRequirements(vk_device, made->buffer, &needs);
   void *at = NULL;
-  if (!vk_memory(needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                 | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &made->memory)
+  VkMemoryPropertyFlags how = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+    | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  bool read = usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (!((read && vk_memory(needs, how | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                           &made->memory))
+        || vk_memory(needs, how, &made->memory))
       || vkBindBufferMemory(vk_device, made->buffer, made->memory, 0)
       || vkMapMemory(vk_device, made->memory, 0, VK_WHOLE_SIZE, 0, &at)) {
     vkDestroyBuffer(vk_device, made->buffer, NULL);
@@ -1131,17 +1144,9 @@ VkSampler vk_sampler(const char *words) {
   return made;
 }
 
-// A memory of a layer's, by the name a shader asks by: a buffer of the
-// host's or one of the module's own.
-static bool memory_of(Layer *of, const char *name, Buffer **buffer,
-                      Own **own) {
-  *buffer = NULL;
-  *own = NULL;
-  if (!strcmp(name, "screen")) *buffer = &of->screen;
-  else if (!strcmp(name, "atlas")) *buffer = &of->atlas;
-  else if (!strcmp(name, "records")) *buffer = &of->records;
-  else if (!strcmp(name, "extras")) *buffer = &of->extras;
-  if (*buffer) return (*buffer)->buffer != VK_NULL_HANDLE;
+// What a layer's module has bound by a name, if anything.
+static bool given_of(Layer *of, const char *name, Buffer **buffer,
+                     Own **own) {
   for (int k = 0; k < of->nbound; k++) {
     if (strcmp(of->bound[k].name, name)) continue;
     Own *has = vk_own(of, of->bound[k].id);
@@ -1151,6 +1156,21 @@ static bool memory_of(Layer *of, const char *name, Buffer **buffer,
     return true;
   }
   return false;
+}
+
+// A memory of a layer's, by the name a shader asks by: a buffer of the
+// host's or one of the module's own.
+static bool memory_of(Layer *of, const char *name, Buffer **buffer,
+                      Own **own) {
+  *buffer = NULL;
+  *own = NULL;
+  if (of->ownFirst && given_of(of, name, buffer, own)) return true;
+  if (!strcmp(name, "screen")) *buffer = &of->screen;
+  else if (!strcmp(name, "atlas")) *buffer = &of->atlas;
+  else if (!strcmp(name, "records")) *buffer = &of->records;
+  else if (!strcmp(name, "extras")) *buffer = &of->extras;
+  if (*buffer) return (*buffer)->buffer != VK_NULL_HANDLE;
+  return given_of(of, name, buffer, own);
 }
 
 static VkImageViewType view_named(const char *as) {
@@ -1683,6 +1703,15 @@ int gpu_shown(uint32_t frame, uint64_t wait, uint64_t *at) {
   return 1;
 }
 
+// The GPU has done all that it was given, for the frame before may read
+// what is written over.
+void gpu_atlas(Layer *of, const uint8_t *coverage, uint32_t from,
+               uint32_t rows) {
+  vkQueueWaitIdle(queue);
+  memcpy(of->atlas.at + (size_t)from * ATLAS_SIZE, coverage,
+         (size_t)rows * ATLAS_SIZE);
+}
+
 // Draws a frame: its layers, the first under the rest, over a screen
 // cleared to a color. Returns whether it was put on the screen.
 bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
@@ -1706,8 +1735,7 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
     Sheet *f = &sheets[s];
     Layer *of = f->of;
     if (f->coverage) {
-      memcpy(of->atlas.at + (size_t)f->from * ATLAS_SIZE, f->coverage,
-             (size_t)f->rows * ATLAS_SIZE);
+      gpu_atlas(of, f->coverage, f->from, f->rows);
     }
     if (f->fresh) {
       vk_take_over(of);

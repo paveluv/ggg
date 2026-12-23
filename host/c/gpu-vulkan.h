@@ -136,6 +136,7 @@ struct Layer {
   int nkeeps;
   Pass pass;
   bool passing;
+  bool ownFirst;                // own_first
 };
 
 extern VkDevice vk_device;

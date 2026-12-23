@@ -71,6 +71,10 @@ line 3: f: shr-u: i64 has 64 bits, and this is by 64
 taken
 > a layout in a layout
 taken
+> a field of a name that a library gave a type
+taken
+> and of one that no memory keeps
+line 4: page is not a field's type
 > a layout in itself
 line 3: node is not a field's type
 > an impl says what its hook does
@@ -493,27 +497,27 @@ taken
 > the variable of a walk set in its body to what may be none
 line 8: f: n wants (@ node), has (@? node)
   in (set! n (node.next at))
-  in (if-some (at n) (then (set! sum (+ sum (node.value at))) (set! n
-(node.next at)) (br top n (node.next at))))
+  in (block continue (set! sum (+ sum (node.value at))) (set! n (node.next at))
+(begin))
 > a walk's step that is no place of the walk's
 line 7: f: n wants (@? node), has (@ shot)
   in (br top n s)
-  in (if-some (at n) (then (set! sum (+ sum (node.value at))) (br top n s)))
+  in (if-some (at n) (then (block continue (set! sum (+ sum (node.value at)))
+(begin)) (br top n s)))
 > a walk with a step, from a field, is taken
 taken
 > a walk with a step, of a variable of the module's
 line 7: f: while-some: first is no variable from before the loop: a jump back
 to a loop sets one, (br loop v value)
   in (br top first (node.next at))
-  in (if-some (at first) (then (set! sum (+ sum (node.value at))) (br top first
-(node.next at))))
+  in (if-some (at first) (then (block continue (set! sum (+ sum (node.value
+at))) (begin)) (br top first (node.next at))))
 > a walk of a kind with its step in its head is taken
 taken
 > the variable of a walk of a kind set to another in its body
 line 11: f: l wants (@ pair), has (@? form)
   in (set! l (pair.cdr p))
-  in (if-is (p pair l) (then (set! l (pair.cdr p)) (set! n (+ n 1)) (br top l
-(pair.cdr p))))
+  in (block continue (set! l (pair.cdr p)) (set! n (+ n 1)) (begin))
 > a jump back to a loop inside the form that found the place
 line 9: f: n wants (@ node), has (@? node)
   in (br top n (node.next at))
@@ -1021,16 +1025,30 @@ line 6: f: shot.y: this is past the end of room, which holds 6
 line 4: f: m is given no value: collect! (line 3) has no result, which -> and
 its type after its parameters would say
   in (let ((m (collect!))) m)
-> break, where a loop is to be left
-line 4: f: break is not defined: a loop is left by a (br done) to a (block done
-...) written around it
+> a break and a continue, each in a loop
+taken
+> a break with no loop around it
+line 4: f: break: there is no loop around this
   in (break)
-  in (if (< i end) (then (break) (set! i (+ i 1)) (br top)))
-> continue, where a loop is to go round again
-line 4: f: continue is not defined: the rest of a loop's turn is left by a (br
-next) to a (block next ...) written around its body
+  in (if n (then (break)))
+> a continue with none
+line 4: f: continue: there is no loop around this
   in (continue)
-  in (if (< i end) (then (continue) (set! i (+ i 1)) (br top)))
+  in (if n (then (continue)))
+> a break that carries a value
+line 4: f: break takes nothing
+  in (break n)
+  in (loop continue (break n) (br continue))
+> a break in a loop that has a name, which is in one that has none
+line 7: f: break: the loop top around this is no while, for or forever: it is
+gone round, and left, by a br to a name
+  in (break)
+  in (if (= n 7) (then (break)))
+> a loop that a break leaves, where a value is wanted
+line 3: f: the function wants i32, and has no value
+> a function that is named break
+line 3: break is schwa's own, and can't be defined: schwa/words.schwa and
+meta/prelude.schwa say its words
 > a shift with a sign as WebAssembly spells it
 line 3: f: shr-s is not defined: shr takes a sign, and shr-u none
   in (shr-s x 2)

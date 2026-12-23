@@ -54,7 +54,7 @@ let took = -1;                  // how long the last frame took to make,
 // sum and how many, since the app last asked
 const lately = [[0, 0], [0, 0]];
 let within = null;              // the session that the app has, if any
-const gpuOf = (layer, memoryOf, text) => ({
+const gpuOf = (layer, memoryOf, text, glyphsOf) => ({
   shading: () => 1,             // the page's GPU takes WGSL
   buffer(words) {
     buffers++;
@@ -136,7 +136,16 @@ const gpuOf = (layer, memoryOf, text) => ({
     postMessage({ gpu: { layer, op: 'passResolve', args } }),
   'pass-draw': (...args) =>
     postMessage({ gpu: { layer, op: 'passDraw', args } }),
-  'pass-end': () => postMessage({ gpu: { layer, op: 'passEnd', args: [] } }),
+  // the glyphs that were drawn since the frame before go first: the pass
+  // may draw text
+  'pass-end': () => {
+    const fresh = glyphsOf().drawn();
+    if (fresh) {
+      postMessage({ gpu: { layer, op: 'glyphs', args: [fresh] } },
+                  [fresh.coverage.buffer]);
+    }
+    postMessage({ gpu: { layer, op: 'passEnd', args: [] } });
+  },
 });
 
 // Returns the frame's records and then its extras, in bytes of their
@@ -203,7 +212,7 @@ async function begin({
       },
     },
     gpu: {
-      ...gpuOf('app', () => memory, string),
+      ...gpuOf('app', () => memory, string, () => glyphs),
       // the app's frame, and over it the pane: the session's last
       // frame, or only where it is if the page has that frame already
       submit(by, recordsAt, count, extrasAt, words, clear) {
@@ -248,7 +257,7 @@ async function begin({
         return importsOf(piece, {
           ...own, ...kept, host: { ...own.host, ...kept.host },
           gpu: {
-            ...gpuOf('pane', () => shared, text),
+            ...gpuOf('pane', () => shared, text, () => pane.glyphs),
             submit(by, recordsAt, count, extrasAt, words) {
               pane.fresh = {
                 shader: by,

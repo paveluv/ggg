@@ -6,6 +6,7 @@
 ;;;   (clip-play c)         from where it stands: its beginning, or where
 ;;;                         clip-stop left it or clip-seek put it
 ;;;   (clip-stop c)         and (clip-seek c seconds)
+;;;   (clip-range c a b)    of its frames, only those from a up to b
 ;;;   (clip-loud c 0.5)     as it plays
 ;;;   (clip-now c)          where it is heard now, in seconds
 ;;;   (clips-feed!)         once a frame, while any is heard
@@ -34,8 +35,8 @@
   (layer 40)
   (import (ggg base) (ggg heap) (ggg host) (ggg sound))
   (export clip clip-whole clip-floats clip-frame-bytes clip-new clip-init!
-          clip-free! clip-seconds clip-play clip-stop clip-seek clip-loud
-          clip-now clip-on? clips-feed! clip-decks))
+          clip-free! clip-seconds clip-range clip-play clip-stop
+          clip-seek clip-loud clip-now clip-on? clips-feed! clip-decks))
 
 ;;; ---------------------------------------------------------------- a clip
 
@@ -51,6 +52,8 @@
   [at (@ u8)]                           ; its first frame
   [room i32]                            ; the bytes that it was given in,
                                         ; or 0 where they are the app's
+  [first i32]                           ; what of it may be heard: from
+  [end i32]                             ; this frame, up to this one
   ;; the game side's own, as it is heard
   [deck i32]                            ; its deck + 1, or 0: not heard
   [from i32]                            ; where its frames that are sent
@@ -74,6 +77,7 @@
   (set! (clip.sides c) sides)
   (set! (clip.kind c) kind)
   (set! (clip.at c) at)
+  (set! (clip.end c) frames)
   (set! (clip.loud c) 1.0))
 
 ;; Returns a clip of so many frames, all silent, in one block of memory
@@ -96,7 +100,7 @@
   (when (clip.room c)
     (mem-free who (i32 c) (clip.room c))))
 
-;; How long a clip is, in seconds.
+;; How long a clip is, in seconds: all of it, whatever its range.
 (func (clip-seconds [c (@ clip)]) -> f64
   (/ (f64 (clip.frames c)) (f64 (max 1 (clip.rate c)))))
 
@@ -171,7 +175,7 @@
                                        (max -1.0
                                             (min 1.0 (^ (+ from i)))))))))))
         (set! (clip.sent c) (+ (clip.sent c) n))
-        (tell! said-frames c n (>= (+ first n) (clip.frames c)))))))
+        (tell! said-frames c n (>= (+ first n) (clip.end c)))))))
 
 ;; A clip that has a deck begins a take: what was heard of it dies away,
 ;; and it is heard from `from` on, now.
@@ -181,11 +185,11 @@
   (tell! said-take c 0 0))
 
 ;; A clip was heard to its end: its deck is another's to have, and it
-;; stands at its beginning again.
+;; stands where its range begins again.
 (func (clip-over! [c (@ clip)])
   (set! (^ (+ playing (- (clip.deck c) 1))) none)
   (set! (clip.deck c) 0)
-  (set! (clip.from c) 0)
+  (set! (clip.from c) (clip.first c))
   (set! (clip.sent c) 0))
 
 ;; Sends what is to be heard next of a clip that is heard. One that the
@@ -196,7 +200,7 @@
         [due (* (- now (clip.began c)) rate 0.001)])
     (when (> due (f64 (clip.sent c)))
       (set! (clip.from c) (+ (clip.from c) (clip.sent c)))
-      (when (>= (clip.from c) (clip.frames c))
+      (when (>= (clip.from c) (clip.end c))
         (clip-over! c)
         (return))
       (take-begin! c now)
@@ -204,19 +208,20 @@
     (send-frames! c (min (i32 (+ due (min (* ahead-seconds rate)
                                           (f64 ahead-most))))
                          (+ (clip.sent c) (i32 (* burst-seconds rate)))
-                         (- (clip.frames c) (clip.from c))))))
+                         (- (clip.end c) (clip.from c))))))
 
 ;; Plays a clip from where it stands, and returns whether it is heard:
 ;; one is not where clip-decks are already. One that is heard goes on
-;; as it was, and one that stands at its end plays from its beginning.
+;; as it was, and one that stands at the end of its range plays from
+;; where that begins.
 (func (clip-play [c (@ clip)]) -> i32
   (when (clip.deck c) (return 1))
   (for (k 0 clip-decks)
     (unless (^ (+ playing k))
       (set! (^ (+ playing k)) c)
       (set! (clip.deck c) (+ k 1))
-      (when (>= (clip.from c) (clip.frames c))
-        (set! (clip.from c) 0))
+      (when (>= (clip.from c) (clip.end c))
+        (set! (clip.from c) (clip.first c)))
       (let ([now (host-now)])
         (take-begin! c now)
         (clip-send! c now))
@@ -241,18 +246,35 @@
     (set! (clip.deck c) 0)
     (set! (clip.sent c) 0)))
 
-;; Puts a clip `seconds` from its beginning: one that is heard is heard
-;; from there on, and one put at its end stops.
+;; Puts a clip `seconds` from its beginning, or as near to there as its
+;; range has: one that is heard is heard from there on, and one put at
+;; the end stops.
 (func (clip-seek [c (@ clip)] [seconds f64])
-  (let ([at (i32 (max 0.0 (min (f64 (clip.frames c))
-                               (* seconds (f64 (clip.rate c))))))])
-    (when (and (clip.deck c) (>= at (clip.frames c)))
+  (put-at! c (* seconds (f64 (clip.rate c)))))
+
+;; And puts it at a frame.
+(func (put-at! [c (@ clip)] [frame f64])
+  (let ([at (i32 (max (f64 (clip.first c))
+                      (min (f64 (clip.end c)) frame)))])
+    (when (and (clip.deck c) (>= at (clip.end c)))
       (clip-stop c))
     (set! (clip.from c) at)
     (when (clip.deck c)
       (let ([now (host-now)])
         (take-begin! c now)
         (clip-send! c now)))))
+
+;; Says what of a clip may be heard: its frames from `first` up to
+;; `end`, which is the first that is not. It plays, stops at its end and
+;; begins again within them, and is never put outside; where it is, and
+;; is to be, is still said from the recording's own beginning, so what
+;; is known of the recording holds. One that is heard goes on, or stops
+;; where it is at the end of them already.
+(func (clip-range [c (@ clip)] [first i32] [end i32])
+  (let ([at (heard-at c (host-now))])
+    (set! (clip.first c) (max 0 (min first (clip.frames c))))
+    (set! (clip.end c) (max (clip.first c) (min end (clip.frames c))))
+    (put-at! c at)))
 
 ;; How loud a clip is, as it plays: 1 is as it was recorded.
 (func (clip-loud [c (@ clip)] [loud f32])
@@ -408,29 +430,28 @@
         [loud (head.loud h)]
         [toward (head.toward h)]
         [i 0])
-    (block done
-      (while (< i frames)
-        (let ([p (i32 (floor at))])
-          (when (if ends (>= p till) (>= (+ p 2) till))
-            (if ends
-                (set! (head.on h) 0)
-                (set! loud 0.0))
-            (br done))
-          (let ([t (f32 (- at (f64 p)))]
-                [(la ra) (tap ring (- p 1) till)]
-                [(lb rb) (tap ring p till)]
-                [(lc rc) (tap ring (+ p 1) till)]
-                [(ld rd) (tap ring (+ p 2) till)]
-                [o (+ out (shl i 1))])
-            (set! loud (if (< loud toward)
-                           (min toward (+ loud slew))
-                           (max toward (- loud slew))))
-            (let ([g (* loud (/ 1.0 32768.0))])
-              (set! (^ o) (+ (^ o) (* g (between la lb lc ld t))))
-              (set! (^ (+ o 1))
-                    (+ (^ (+ o 1)) (* g (between ra rb rc rd t)))))
-            (set! at (+ at step))
-            (inc! i)))))
+    (while (< i frames)
+      (let ([p (i32 (floor at))])
+        (when (if ends (>= p till) (>= (+ p 2) till))
+          (if ends
+              (set! (head.on h) 0)
+              (set! loud 0.0))
+          (break))
+        (let ([t (f32 (- at (f64 p)))]
+              [(la ra) (tap ring (- p 1) till)]
+              [(lb rb) (tap ring p till)]
+              [(lc rc) (tap ring (+ p 1) till)]
+              [(ld rd) (tap ring (+ p 2) till)]
+              [o (+ out (shl i 1))])
+          (set! loud (if (< loud toward)
+                         (min toward (+ loud slew))
+                         (max toward (- loud slew))))
+          (let ([g (* loud (/ 1.0 32768.0))])
+            (set! (^ o) (+ (^ o) (* g (between la lb lc ld t))))
+            (set! (^ (+ o 1))
+                  (+ (^ (+ o 1)) (* g (between ra rb rc rd t)))))
+          (set! at (+ at step))
+          (inc! i))))
     (set! (head.at h) at)
     (set! (head.loud h) loud)))
 

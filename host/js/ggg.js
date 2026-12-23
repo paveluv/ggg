@@ -39,6 +39,9 @@ import { ATLAS_SIZE, fonts } from './ggg-font.js';
 
 const RECORD_BYTES = 32;
 
+// What a frame's shader is handed by its host, by these names.
+const FRAME_MEMORIES = new Set(['screen', 'atlas', 'records', 'extras']);
+
 // The language that this host's GPU takes a shader in, as a module that
 // has a compiler in it is told (ggg/host.schwa): WGSL.
 export const SHADING_WGSL = 1;
@@ -255,6 +258,9 @@ export async function boot(place, from, options = {}) {
           }),
           records: null, extras: null,  // grown as needed
         },
+        // what the module bound by one of those four names: the frame
+        // has the host's by it all the same, and a pass has these
+        given: {},
         buffers: new Map(),             // the module's own, by number
         asked: [],                      // what it asked drawn by shaders
         keeps: [],                      // and kept of the frame, once drawn
@@ -279,7 +285,10 @@ export async function boot(place, from, options = {}) {
   function grown(of, buffer, bytes) {
     if (buffer && buffer.size >= bytes) return buffer;
     buffer?.destroy();
-    for (const s of of.shaders) s?.bindGroups.clear();
+    for (const s of of.shaders) {
+      s?.bindGroups.clear();
+      s?.givenGroups.clear();
+    }
     let size = 4096;
     while (size < bytes) size *= 2;
     return device.createBuffer({
@@ -503,6 +512,7 @@ export async function boot(place, from, options = {}) {
     // each record, and reads the record itself
     return Object.assign(by, {
       memories, pipeline, taken, bindGroups: new Map(),
+      givenGroups: new Map(),
       computes: does !== 'draws', with: null, grid: null,
       broken: false,                    // the GPU refused its text
     });
@@ -545,6 +555,7 @@ export async function boot(place, from, options = {}) {
         // it is there, and nothing is drawn or run by it
         of.shaders[at] ??= {
           broken: true, computes: does !== 'draws', bindGroups: new Map(),
+          givenGroups: new Map(),
         };
         continue;
       }
@@ -613,9 +624,25 @@ export async function boot(place, from, options = {}) {
   // by its name.
   // A pipeline has its own bindings, though another of the same shader
   // has the same: so they are kept by the pipeline.
-  function bound(of, by, pipeline = by.pipeline) {
-    if (!by.bindGroups.has(pipeline)) {
-      by.bindGroups.set(pipeline, device.createBindGroup({
+  // In a pass, what the module bound by the name of one of the frame's
+  // own is taken in its place (of.given), and is bound apart.
+  // What a pass draws onto can't be bound in it for a shader to read,
+  // read or not. The shader that draws records has every paint of the
+  // app's in it, one that samples the texture among them, whatever the
+  // pass draws: so there it has an empty texture of the same kind in
+  // its place, for the pass alone. In an app's own shader it is a
+  // mistake, and the GPU says so.
+  function bound(of, by, pipeline = by.pipeline, given = null, onto = []) {
+    const drawnOnto = (m, has) => m.view && has?.texture && onto.some(
+      (on) => on.has === has && !(m.view === '2d' && on.layer)
+        && !(m.storage && on.level));
+    const apart = onto.length > 0
+      && by.memories.some((m) => m.memory === 'records')
+      && by.memories.some((m) => drawnOnto(m, of.memories[m.memory]));
+    const groups = apart ? new Map()
+      : given ? by.givenGroups : by.bindGroups;
+    if (!groups.has(pipeline)) {
+      groups.set(pipeline, device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
         entries: by.memories.map((m) => {
           const { binding, memory, size } = m;
@@ -624,7 +651,7 @@ export async function boot(place, from, options = {}) {
           // own
           const has = by.computes && memory === 'with' ? by.with
             : by.computes && memory === 'grid' ? by.grid
-              : of.memories[memory];
+              : given?.[memory] ?? of.memories[memory];
           if (!has) {
             throw new Error(`a shader asks for the memory ${memory}, `
                             + 'which nothing has given it');
@@ -634,9 +661,11 @@ export async function boot(place, from, options = {}) {
               throw new Error(`${memory} is a texture to a shader, and `
                               + 'is given a buffer');
             }
+            const texture = apart && drawnOnto(m, has) ? emptyOf(has)
+              : has.texture;
             return {
               binding,
-              resource: has.texture.createView({
+              resource: texture.createView({
                 dimension: m.view,
                 // one that shaders write is one level of it, the first
                 ...(m.storage ? { mipLevelCount: 1 } : {}),
@@ -649,7 +678,18 @@ export async function boot(place, from, options = {}) {
         }),
       }));
     }
-    return by.bindGroups.get(pipeline);
+    return groups.get(pipeline);
+  }
+
+  // An empty texture of a texture's kind, as small as one can be.
+  function emptyOf(has) {
+    const { format, dimension, depthOrArrayLayers, sampleCount, usage } =
+      has.texture;
+    has.empty ??= device.createTexture({
+      format, dimension, sampleCount, usage,
+      size: [1, 1, depthOrArrayLayers],
+    });
+    return has.empty;
   }
 
   // How a texture is sampled, from the words that its shader says of
@@ -813,7 +853,10 @@ export async function boot(place, from, options = {}) {
   const gpuOf = (name) => {
     const of = layer(name);
     const unbound = () => {
-      for (const s of of.shaders) s?.bindGroups.clear();
+      for (const s of of.shaders) {
+        s?.bindGroups.clear();
+        s?.givenGroups.clear();
+      }
     };
 
     return {
@@ -936,7 +979,11 @@ export async function boot(place, from, options = {}) {
         for (const [memory, buffer] of Object.entries(of.memories)) {
           if (buffer === gone) of.memories[memory] = null;
         }
+        for (const [memory, buffer] of Object.entries(of.given)) {
+          if (buffer === gone) delete of.given[memory];
+        }
         (gone.texture ?? gone).destroy();
+        gone.empty?.destroy();
         of.buffers.delete(id);
         unbound();
       },
@@ -1042,6 +1089,12 @@ export async function boot(place, from, options = {}) {
       passConstant(color) {
         of.pass?.draws.push({ constant: color });
       },
+      // Glyphs that were drawn since the frame before are the GPU's
+      // from here on, for a pass that draws text ahead of the frame.
+      glyphs({ from, coverage }) {
+        device.queue.writeBuffer(of.memories.atlas, from * ATLAS_SIZE,
+                                 coverage);
+      },
       // Runs the pass, ahead of the frame that is being drawn.
       passEnd() {
         const said = of.pass;
@@ -1088,6 +1141,14 @@ export async function boot(place, from, options = {}) {
           } : {}),
           ...(clock ? { timestampWrites: clock.writes } : {}),
         });
+        // what it draws onto, each a level of a layer
+        const onto = said.colors.map(({ level, layer }, k) => ({
+          has: colors[k], level, layer,
+        }));
+        if (said.resolve) {
+          onto.push({ ...said.resolve, has: of.buffers.get(said.resolve.id) });
+        }
+        if (depth?.texture) onto.push({ has: depth, level: 0, layer: 0 });
         for (const d of said.draws) {
           if (d.view) drawing.setViewport(...d.view);
           if (d.clip) drawing.setScissorRect(...d.clip);
@@ -1111,7 +1172,8 @@ export async function boot(place, from, options = {}) {
             own, colors.map((c) => c.format), depth?.format,
             (colors[0] ?? depth).samples);
           drawing.setPipeline(pipeline);
-          drawing.setBindGroup(0, bound(of, own, pipeline));
+          drawing.setBindGroup(
+            0, bound(of, own, pipeline, of.given, onto));
           drawn(drawing, of, own, d);
         }
         drawing.end();
@@ -1121,7 +1183,12 @@ export async function boot(place, from, options = {}) {
       },
       // a buffer, or a texture: whichever the number is of
       bind(memory, id) {
-        of.memories[memory] = of.buffers.get(id) ?? null;
+        if (FRAME_MEMORIES.has(memory)) {
+          if (of.buffers.has(id)) of.given[memory] = of.buffers.get(id);
+          else delete of.given[memory];
+        } else {
+          of.memories[memory] = of.buffers.get(id) ?? null;
+        }
         unbound();
       },
       // How the frame on the screen is drawn from here on: with so
@@ -1580,7 +1647,11 @@ export async function boot(place, from, options = {}) {
         'pass-also': (...what) => gpuOf('app').passAlso(...what),
         'pass-resolve': (...what) => gpuOf('app').passResolve(...what),
         'pass-draw': (...what) => gpuOf('app').passDraw(...what),
-        'pass-end': () => gpuOf('app').passEnd(),
+        'pass-end': () => {
+          const fresh = glyphs.drawn();
+          if (fresh) gpuOf('app').glyphs(fresh);
+          gpuOf('app').passEnd();
+        },
       },
       font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
       clip: { offer: (s) => { offered = string(s); } },

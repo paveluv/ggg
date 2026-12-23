@@ -114,6 +114,10 @@
 #   Korean, arrows and signs of mathematics, each within its box and in
 #   a font that has it, and the atlas emptied once it is near full,
 #   with no glyph lost;
+# - what gfx draws in a group is moved, turned and sized with it, its
+#   text and clips too, and what it draws onto a texture is what it
+#   draws on the screen, on every host there is here
+#   (tests/groups.schwa);
 # - and where the host with a window and no browser has its packages
 #   (host/node-sdl/) and there is a screen, the apps are run there, in
 #   a window that is never shown and with nothing heard
@@ -123,7 +127,9 @@
 #   the directory, a game heard, an app left for another and gone back
 #   to, a recording heard, threads, a test's own shaders, for what they
 #   say of the GPU, and the console: statements typed to it, one that
-#   never ends stopped, and what its session draws;
+#   never ends stopped, and what its session draws; and there and on
+#   Vulkan a game is recorded, each frame a picture, by a clock of the
+#   frames' own (tests/frames.sh);
 # - and where Vulkan's headers are too, the same host on Vulkan itself,
 #   with no compiler of WGSL in it: the apps made again with their
 #   shaders in SPIR-V, and run so; and a frame of it held to the other
@@ -921,6 +927,21 @@ heat pictures by ramps of three colors"
   echo "text past ASCII is drawn: German, Latin Extended-A, quotes, \
 dashes and guillemets, each within its box, and one stand-in for each \
 character that no font has, and for bytes that are no UTF-8"
+  # groups that are moved, turned and sized, and gfx drawn onto a
+  # texture (tests/groups.schwa)
+  node tools/run.mjs out/schwac.wasm tests/groups.schwa \
+    out/groups.wasm wgsl > /dev/null
+  said="$(node --experimental-websocket tools/shot.mjs groups \
+    out/groups.png --size 480x320 --ms 1500 --eval \
+    '(async () => { for (let i = 0; i < 30; i++) await ggg.read(); })()' \
+    2>&1)" || true
+  if ! echo "$said" | grep -q "^\[log\] groups: ok"; then
+    echo "FAIL groups, and what is drawn onto a texture, in a browser:"
+    echo "$said" | grep -v "^\[debug" | head -8
+    exit 1
+  fi
+  echo "what is drawn in a group is moved, turned and sized with it, text \
+and clips too, and a texture that gfx draws onto has what the screen has"
   # any character, where the module imports ggg/unicode
   # (tests/scripts.schwa), and the atlas emptied as it is near full
   node tools/run.mjs out/schwac.wasm tests/scripts.schwa \
@@ -1116,6 +1137,15 @@ if [ -d host/node-sdl/node_modules/@kmamal/sdl ] \
     echo "$said" | grep -v "^Warning: max" | head -6
     exit 1
   fi
+  node tools/run.mjs out/schwac.wasm tests/groups.schwa \
+    out/groups.wasm wgsl > /dev/null
+  said="$(node host/node-sdl/shot.mjs groups out/groups-window.png \
+    --size 480x320 --ms 2000 2>&1)" || true
+  if ! echo "$said" | grep -q "^groups: ok"; then
+    echo "FAIL a window with no browser: groups, and drawing onto a texture:"
+    echo "$said" | grep -v "^Warning: max" | head -6
+    exit 1
+  fi
   node tools/run.mjs out/schwac.wasm tests/scripts.schwa \
     out/scripts.wasm wgsl > /dev/null
   said="$(node host/node-sdl/shot.mjs scripts out/scripts-window.png \
@@ -1149,6 +1179,8 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     wgsl > /dev/null
   node tools/run.mjs out/schwac.wasm tests/letters.schwa \
     out/letters.wasm wgsl > /dev/null
+  node tools/run.mjs out/schwac.wasm tests/groups.schwa \
+    out/groups.wasm wgsl > /dev/null
   node tools/run.mjs out/schwac.wasm tests/scripts.schwa \
     out/scripts.wasm wgsl > /dev/null
   node tools/run.mjs out/schwac.wasm apps/console.schwa \
@@ -1189,6 +1221,7 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     echo "FAIL the host in C: how long what was done took to be seen: $said"
     exit 1
   fi
+  tests/frames.sh ggg
   # an app run with arguments, which are what follows --, options of
   # the host's among them; and --help, which says what the host takes
   node tools/run.mjs out/schwac.wasm tests/app-args.schwa out/app-args.wasm \
@@ -1298,6 +1331,13 @@ screen: $said"
       echo "$said" | head -6
       exit 1
     fi
+    # groups that are turned and sized, and gfx drawn onto a texture
+    hosted groups --scale $scale --size 480x320 --ms 1000
+    if ! echo "$said" | grep -q "^groups: ok"; then
+      echo "FAIL the host in C: groups, at a scale of $scale:"
+      echo "$said" | head -6
+      exit 1
+    fi
     # any character, in a font that fontconfig finds where the family's
     # has it not
     hosted scripts --scale $scale --size 480x160 --ms 1500
@@ -1353,6 +1393,7 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   mkdir -p out/spirv
   for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
     tests/solid tests/pictures tests/back tests/images tests/letters \
+    tests/groups \
     tests/scripts apps/starlings; do
     node tools/run.mjs out/schwac.wasm "$top.schwa" \
       "out/spirv/$(basename "$top").wasm" spirv > /dev/null
@@ -1391,6 +1432,7 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
 $said"
     exit 1
   fi
+  tests/frames.sh ggg-vulkan
   vulkaned galaxy --ms 2000
   if ! echo "$said" | grep -q "^galaxy: [0-9]* threads"; then
     echo "FAIL the host on Vulkan: an app's threads: $said"
@@ -1477,6 +1519,12 @@ left down for the app:"
   vulkaned letters --scale 1 --size 480x160 --ms 1500
   if ! echo "$said" | grep -q "^letters: ok"; then
     echo "FAIL the host on Vulkan: text past ASCII:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  vulkaned groups --scale 1 --size 480x320 --ms 1000
+  if ! echo "$said" | grep -q "^groups: ok"; then
+    echo "FAIL the host on Vulkan: groups, and drawing onto a texture:"
     echo "$said" | head -6
     exit 1
   fi
@@ -1680,6 +1728,7 @@ if [ "$(uname)" = Darwin ] \
   mkdir -p out/msl
   for top in apps/demos games/tailwind apps/galaxy apps/sand tests/meshes \
     tests/solid tests/pictures tests/back tests/letters tests/scripts \
+    tests/groups \
     apps/starlings; do
     node tools/run.mjs out/schwac.wasm "$top.schwa" \
       "out/msl/$(basename "$top").wasm" msl > /dev/null
@@ -1753,6 +1802,12 @@ put a sun in the starlings' sky: $said"
   metaled letters --scale 1 --size 480x160 --ms 1500
   if ! echo "$said" | grep -q "^letters: ok"; then
     echo "FAIL the host on Metal: text past ASCII:"
+    echo "$said" | head -6
+    exit 1
+  fi
+  metaled groups --scale 1 --size 480x320 --ms 1000
+  if ! echo "$said" | grep -q "^groups: ok"; then
+    echo "FAIL the host on Metal: groups, and drawing onto a texture:"
     echo "$said" | head -6
     exit 1
   fi

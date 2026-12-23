@@ -145,15 +145,16 @@ static void wanted(void *with, SDL_AudioStream *to, int more, int total) {
   if (more > 0) fill((more + 7) / 8);
 }
 
-// Begins the sound of a module that has a sound side.
-void sound_begin(wasmtime_module_t *of, bool mute) {
+// Begins the sound of a module that has a sound side. `now` is the
+// time, in billionths of a second, of the clock that sound_turn is told.
+void sound_begin(wasmtime_module_t *of, bool mute, uint64_t now) {
   module = of;
   muted = mute;
   made = stopped = false;
   frames = 0;
   loudest = 0;
   if (!lock) lock = SDL_CreateMutex();
-  turned = SDL_GetTicksNS();
+  turned = now;
   if (mute) return;
   SDL_AudioSpec as = { SDL_AUDIO_F32, 2, RATE };
   stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &as,
@@ -186,9 +187,8 @@ void sound_say(const uint8_t *records, uint32_t bytes) {
 
 // A turn of the window's thread: with no device, the frames of the
 // time that has passed are made here.
-void sound_turn(void) {
+void sound_turn(uint64_t now) {
   if (!module || !muted) return;
-  Uint64 now = SDL_GetTicksNS();
   int owed = (int)((now - turned) * RATE / 1000000000ull);
   if (owed > RATE / 10) owed = RATE / 10;
   owed -= owed % BLOCK;

@@ -18,7 +18,7 @@
 
 (shader-memory results i32)
 
-(const wholes 42)
+(const wholes 43)
 (const floats 24)
 (const samples 16)
 
@@ -86,6 +86,26 @@
                                 [(3) 17]
                                 [else 19])))]
         [else (set! sum (- sum 2))]))
+    sum))
+
+;; Loops that are left, and gone round again from their middle, one in
+;; the other.
+(func (left [a i32]) -> i32
+  (let ([sum 0] [n (bit-and a 15)])
+    (forever
+      (inc! n)
+      (for (i 0 n)
+        (when (= i 9) (break))
+        (when (= (bit-and i 3) 2) (continue))
+        (inc! sum (* i n)))
+      (when (and (= (bit-and sum 3) 1) (< n 18)) (continue))
+      (when (> n 20) (break))
+      (inc! sum 5))
+    (while (< sum 4000)
+      (inc! sum (+ n (bit-and sum 63)))
+      (when (= (bit-and sum 7) 3) (break))
+      (when (bit-and sum 1) (continue))
+      (inc! sum 31))
     sum))
 
 (func (whole [k i32] [y i32]) -> i32
@@ -161,6 +181,7 @@
       [(41) (+ (i32x4.all_true (= (lanes va 0 1) (lanes va 0 1)))
                (* 2 (v128.any_true (!= (lanes va 2 1 0) (lanes va 2 1 0))))
                (* 4 (i32x4.bitmask (lanes vb 0 1 2))))]
+      [(42) (left a)]
       [else 0])))
 
 (func (float [k i32] [y i32]) -> f32

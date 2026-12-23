@@ -459,6 +459,7 @@ Own *gpu_own(Layer *of, uint32_t id) {
 static void released(Pipe *pipe) {
   if (pipe->group) wgpuBindGroupRelease(pipe->group);
   pipe->group = NULL;
+  pipe->apart = false;
 }
 
 // A layer's shaders are bound again when next they draw: what they go
@@ -840,17 +841,9 @@ WGPUSampler gpu_sampler(const char *words) {
   return made;
 }
 
-// A memory of a layer's, by the name a shader asks by: a buffer of the
-// host's or one of the module's own.
-static bool memory_of(Layer *of, const char *name, WGPUBuffer *buffer,
-                      Own **own) {
-  *buffer = NULL;
-  *own = NULL;
-  if (!strcmp(name, "screen")) *buffer = of->screen;
-  else if (!strcmp(name, "atlas")) *buffer = of->atlas;
-  else if (!strcmp(name, "records")) *buffer = of->records;
-  else if (!strcmp(name, "extras")) *buffer = of->extras;
-  if (*buffer) return true;
+// What a layer's module has bound by a name, if anything.
+static bool given_of(Layer *of, const char *name, WGPUBuffer *buffer,
+                     Own **own) {
   for (int k = 0; k < of->nbound; k++) {
     if (strcmp(of->bound[k].name, name)) continue;
     Own *has = gpu_own(of, of->bound[k].id);
@@ -862,7 +855,79 @@ static bool memory_of(Layer *of, const char *name, WGPUBuffer *buffer,
   return false;
 }
 
-static WGPUBindGroup bind(Layer *of, Shader *by, WGPUBindGroupLayout layout) {
+// A memory of a layer's, by the name a shader asks by: a buffer of the
+// host's or one of the module's own.
+static bool memory_of(Layer *of, const char *name, WGPUBuffer *buffer,
+                      Own **own) {
+  *buffer = NULL;
+  *own = NULL;
+  if (of->ownFirst && given_of(of, name, buffer, own)) return true;
+  if (!strcmp(name, "screen")) *buffer = of->screen;
+  else if (!strcmp(name, "atlas")) *buffer = of->atlas;
+  else if (!strcmp(name, "records")) *buffer = of->records;
+  else if (!strcmp(name, "extras")) *buffer = of->extras;
+  return *buffer || given_of(of, name, buffer, own);
+}
+
+// Whether the pass that is being drawn draws onto what a shader has as
+// a memory: a level of a layer of it that the shader could read.
+static bool drawn_onto(Layer *of, const Memory *m, uint32_t id) {
+  const Pass *on = of->onto;
+  if (!m->view[0]) return false;
+  bool first = !strcmp(m->view, "2d");    // the first layer, and no more
+  for (int k = 0; k < on->ncolors; k++) {
+    if (on->colors[k].id == id && !(first && on->colors[k].layer)
+        && !(m->storage && on->colors[k].level)) return true;
+  }
+  return on->depth == id
+    || (on->resolve.id == id && !(first && on->resolve.layer)
+        && !(m->storage && on->resolve.level));
+}
+
+// What the module has bound by a shader's name for a memory, or 0.
+static uint32_t number_of(Layer *of, const char *name) {
+  for (int k = 0; k < of->nbound; k++) {
+    if (!strcmp(of->bound[k].name, name)) return of->bound[k].id;
+  }
+  return 0;
+}
+
+// What a pass draws onto can't be bound in it for a shader to read, read
+// or not. The shader that draws records has every paint of the app's in
+// it, one that samples the texture among them, whatever the pass draws:
+// so there it has an empty texture of the same kind in its place, for
+// the pass alone. In an app's own shader it is a mistake, and the GPU
+// says so.
+static bool is_apart(Layer *of, Shader *by) {
+  bool draws = false, onto = false;
+  if (!of->onto) return false;
+  for (int k = 0; k < by->nmemories; k++) {
+    const Memory *m = &by->memories[k];
+    if (m->sampler) continue;
+    if (!strcmp(m->name, "records")) draws = true;
+    uint32_t id = number_of(of, m->name);
+    if (id && drawn_onto(of, m, id)) onto = true;
+  }
+  return draws && onto;
+}
+
+// An empty texture of a texture's kind, as small as one can be.
+static WGPUTexture empty_of(Own *own) {
+  if (own->empty) return own->empty;
+  WGPUTextureDescriptor as = { 0 };
+  as.usage = wgpuTextureGetUsage(own->texture);
+  as.dimension = wgpuTextureGetDimension(own->texture);
+  as.size.width = as.size.height = 1;
+  as.size.depthOrArrayLayers = wgpuTextureGetDepthOrArrayLayers(own->texture);
+  as.format = own->format;
+  as.mipLevelCount = 1;
+  as.sampleCount = wgpuTextureGetSampleCount(own->texture);
+  own->empty = wgpuDeviceCreateTexture(gpu_device, &as);
+  return own->empty;
+}
+
+static WGPUBindGroup bind(Layer *of, Shader *by, WGPUBindGroupLayout layout,
+                          bool apart) {
   WGPUBindGroupEntry entries[SHADER_MEMORIES];
   WGPUTextureView views[SHADER_MEMORIES];
   int nviews = 0;
@@ -897,8 +962,9 @@ static WGPUBindGroup bind(Layer *of, Shader *by, WGPUBindGroupLayout layout) {
       // one that shaders write is one level of it, the first
       as.mipLevelCount = m->storage ? 1 : WGPU_MIP_LEVEL_COUNT_UNDEFINED;
       as.arrayLayerCount = WGPU_ARRAY_LAYER_COUNT_UNDEFINED;
+      bool empty = apart && drawn_onto(of, m, number_of(of, m->name));
       entry->textureView = views[nviews++] =
-        wgpuTextureCreateView(own->texture, &as);
+        wgpuTextureCreateView(empty ? empty_of(own) : own->texture, &as);
       continue;
     }
     if (!buffer) {
@@ -929,13 +995,18 @@ WGPUBindGroup gpu_bound(Layer *of, Shader *by, Pipe *pipe) {
   if (!pipe) {
     if (!by->computeGroup) {
       by->computeGroup = bind(
-        of, by, wgpuComputePipelineGetBindGroupLayout(by->compute, 0));
+        of, by, wgpuComputePipelineGetBindGroupLayout(by->compute, 0), false);
     }
     return by->computeGroup;
   }
+  // one that is apart is for this draw alone: the next that this
+  // pipeline draws has another
+  bool apart = is_apart(of, by);
+  if (apart || pipe->apart) released(pipe);
   if (!pipe->group) {
     pipe->group = bind(
-      of, by, wgpuRenderPipelineGetBindGroupLayout(pipe->pipeline, 0));
+      of, by, wgpuRenderPipelineGetBindGroupLayout(pipe->pipeline, 0), apart);
+    pipe->apart = apart;
   }
   return pipe->group;
 }
@@ -1195,10 +1266,18 @@ void gpu_read(void (*to)(uint32_t w, uint32_t h, const uint8_t *pixels)) {
   reader = to;
 }
 
+bool gpu_owes(void) {
+  return own_owed > 0 || reading.buffer;
+}
+
 static void on_read(WGPUMapAsyncStatus status, WGPUStringView message,
                     void *u1, void *u2) {
   (void)message; (void)u1; (void)u2;
-  if (status != WGPUMapAsyncStatus_Success) return;
+  if (status != WGPUMapAsyncStatus_Success) {
+    wgpuBufferDestroy(reading.buffer);
+    reading.buffer = NULL;
+    return;
+  }
   const uint8_t *rows = wgpuBufferGetConstMappedRange(
     reading.buffer, 0, (size_t)reading.stride * reading.h);
   uint8_t *pixels = malloc((size_t)reading.w * reading.h * 4);
@@ -1239,6 +1318,12 @@ int gpu_shown(uint32_t frame, uint64_t wait, uint64_t *at) {
   (void)wait;
   (void)at;
   return -1;
+}
+
+void gpu_atlas(Layer *of, const uint8_t *coverage, uint32_t from,
+               uint32_t rows) {
+  wgpuQueueWriteBuffer(gpu_queue, of->atlas, (uint64_t)from * ATLAS_SIZE,
+                       coverage, (size_t)rows * ATLAS_SIZE);
 }
 
 // Draws a frame: its layers, the first under the rest, over a screen
@@ -1290,9 +1375,7 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
     Sheet *f = &sheets[s];
     Layer *of = f->of;
     if (f->coverage) {
-      wgpuQueueWriteBuffer(gpu_queue, of->atlas,
-                           (uint64_t)f->from * ATLAS_SIZE, f->coverage,
-                           (size_t)f->rows * ATLAS_SIZE);
+      gpu_atlas(of, f->coverage, f->from, f->rows);
     }
     if (f->fresh) {
       gpu_take_over(of);
@@ -1474,6 +1557,7 @@ void gpu_left(void) {
     for (uint32_t id = 0; id < of->nowns; id++) {
       if (of->owns[id].buffer) wgpuBufferDestroy(of->owns[id].buffer);
       if (of->owns[id].texture) wgpuTextureDestroy(of->owns[id].texture);
+      if (of->owns[id].empty) wgpuTextureDestroy(of->owns[id].empty);
     }
     WGPUBuffer its[4] = { of->screen, of->atlas, of->records, of->extras };
     for (int b = 0; b < 4; b++) if (its[b]) wgpuBufferDestroy(its[b]);

@@ -411,7 +411,7 @@ key(RETURN);
 await until('1 then the shader rec-shader no longer builds:');
 // with how the shader comes to have the function that it can't
 if (!seen().lines.some((line) => line.includes(
-  'it is in rec-shader by way of rec-pixel, shaded-at, glow'))) {
+  'it is in rec-shader by way of rec-pixel, paint-at, shaded-at, glow'))) {
   fail(`the refusal doesn't say the way:\n${seen().lines.join('\n')}`);
 }
 want('a shader that was refused is not sent', shaded === shadedWas, true);

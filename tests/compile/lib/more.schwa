@@ -7,7 +7,7 @@
   (import (only (tests compile lib kit) define-counter
                 define-shared-counter)
           (except (tests compile lib shapes) corners spot))
-  (export hidden more-area))
+  (export hidden more-area shapes-used))
 
 (define-shared-counter visits)
 (define-counter private)

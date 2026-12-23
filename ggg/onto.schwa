@@ -1,0 +1,104 @@
+;;; ggg/onto.schwa — what gfx draws, drawn onto a texture.
+;;;
+;;;   (draw-onto (texture w h clear) form ...)
+;;;
+;;; draws the forms on a texture w by h of its pixels, cleared first to
+;;; the color `clear`, or drawn over as it is if that is -1. All of gfx
+;;; may be in them: text, shapes, images, clips and groups. A shader of
+;;; the app's then has the texture as any other: a label is painted on a
+;;; thing that stands among others, is hidden by them and is out of focus
+;;; with them. So does a paint (shaded), which finds the texture empty
+;;; if it is painted with in these forms themselves.
+;;;
+;;;   (gpu-pass texture depth clear)
+;;;   ...                                ; draws of the app's own
+;;;   (draw-in-pass (w h) form ...)      ; and gfx's, over them
+;;;   ...
+;;;   (gpu-pass-end)
+;;;
+;;; is the same in a pass of the app's own, in its order among the pass's
+;;; other draws, and over them whatever their depths are. The w and h are
+;;; the texture's whole size, the same each time in one pass.
+;;;
+;;; The origin is the texture's top-left corner, and lengths are logical
+;;; pixels, as on the screen: a texture for what is w by h of them has
+;;; gfx-scale times as many each way. No group and no clip that is around
+;;; the forms holds in them. The texture's format may be any that is
+;;; drawn on; the color of a pixel has its alpha in it (premultiplied),
+;;; as the frame's has.
+;;;
+;;; The forms are drawn as they are said, before the frame is: so this
+;;; may be in app-draw or before it, and the texture is ready for the
+;;; frame that follows. What an app draws there by a shader of its own
+;;; (draw-with) is the frame's still. A module that doesn't import this
+;;; has none of it; one that does has a megabyte and a quarter more on
+;;; the GPU, from the first texture that is drawn on.
+
+(library (ggg onto)
+  (layer 45)
+  (import (ggg base) (ggg gpu) (ggg record) (ggg gfx))
+  (export draw-onto draw-in-pass onto-begin! onto-end!))
+
+;; What the frame's shader reads in a pass, in place of the frame's own:
+;; buffers of the module's, bound by the names that the shader has for
+;; the host's (host/README.md).
+(var onto-recs i32 0)
+(var onto-extras i32 0)
+(var onto-screen i32 0)
+(buffer screen-now on-screen 1)
+
+;; Where the next records go in their buffer: after those that were
+;; written before, which the same pass may draw. It begins again at the
+;; first once the buffer is full: a pass can't have more than it holds.
+(var onto-used i32 0)
+
+;; Begins what is drawn in the pass that is begun, on so many pixels.
+;; Returns where its records begin.
+(func (onto-begin! [w i32] [h i32]) -> (@ rec)
+  (unless onto-recs
+    (set! onto-recs (gpu-buffer-of rec rec-most))
+    (set! onto-extras (gpu-buffer extra-most))
+    (set! onto-screen (gpu-buffer-of on-screen 1))
+    (gpu-bind-to "records" onto-recs)
+    (gpu-bind-to "extras" onto-extras)
+    (gpu-bind-to "screen" onto-screen))
+  (set! (on-screen.w screen-now) (f32 w))
+  (set! (on-screen.h screen-now) (f32 h))
+  (gpu-write-of onto-screen on-screen screen-now 1)
+  (origin-is! 0.0 0.0)
+  ;; what a frame that is full began with is such a clip too
+  (if (<= (+ extra-top 4) extra-most)
+      (clip-none!)
+      (clip-is! 0))
+  rec-top)
+
+;; Ends it: the records from `from` on are the pass's, and none of the
+;; frame's. The extras are: a paint that was made before may be in use
+;; here, and one that was made here after it.
+(func (onto-end! [from (@ rec)] [clip i32] [ox f32] [oy f32])
+  (let ([count (- rec-top from)])
+    (when (> (+ onto-used count) rec-most)
+      (set! onto-used 0))
+    (gfx-presenting)
+    (gpu-write onto-recs (* onto-used (/ (size-of rec) 4)) (i32 from)
+               (* count (/ (size-of rec) 4)))
+    (gpu-write onto-extras 0 (i32 extras) extra-top)
+    (gpu-pass-draw-range rec-shader onto-used count)
+    (inc! onto-used count))
+  (records-back! from)
+  (clip-is! clip)
+  (origin-is! ox oy))
+
+(macro (draw-in-pass (w h) body ...)
+  (let ([clip clip-bits]
+        [ox gfx-ox]
+        [oy gfx-oy]
+        [from (onto-begin! w h)])
+    body ...
+    (onto-end! from clip ox oy)))
+
+(macro (draw-onto (texture w h clear) body ...)
+  (begin
+    (gpu-pass texture 0 clear)
+    (draw-in-pass (w h) body ...)
+    (gpu-pass-end)))

@@ -42,7 +42,8 @@
   ;; wherever they are written. any is one, for (any T ...) first in a
   ;; function's body, and it is a kind of reference too, (ref any)
   let if set! begin size-of
-  block loop br br_if br_table case return drop type-is? unroll
+  block loop br br_if br_table break continue case return drop type-is?
+  unroll
   function select place-of static-assert values throw try rethrow
   try_table throw_ref
   shared-memory? interruptible? shading? built-for? v128.const

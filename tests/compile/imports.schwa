@@ -6,7 +6,7 @@
 (module (tests compile imports)
   (import (tests compile lib kit)
           (only (tests compile lib shapes) spot-grow! shape-name
-                clamp-low! shapes-used)
+                clamp-low!)
           (except (tests compile lib more) more-area)
           (internals (tests compile lib more))))
 
@@ -33,6 +33,7 @@
 (func (visits) -> i32
   (+ (visits-count!) (hidden) (private-count!) (more-area 2 3)))
 
+;; and this is of shapes, by way of more, which hands it on
 (func (used) -> i32
   (shapes-used))
 
