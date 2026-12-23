@@ -8,7 +8,8 @@
 //     --do STEPS    what to do before the picture, separated by commas:
 //                   move:X:Y, click:X:Y, down:X:Y and up:X:Y, the
 //                   button of a drag, key:NAME, or key:alt+NAME and so
-//                   with ctrl and shift, wait:MS
+//                   with ctrl and shift, type:TEXT, a key for each of
+//                   its characters, wait:MS
 //     --eval JS     JavaScript to run in the page before the steps, where
 //                   ggg.exports is the module's exports, and ggg.app
 //                   what an app is sent: ggg.app.key(code, mods). What
@@ -175,6 +176,9 @@ function send(method, params = {}) {
 const keys = {
   left: ['ArrowLeft', 37], right: ['ArrowRight', 39], up: ['ArrowUp', 38],
   down: ['ArrowDown', 40], space: [' ', 32], return: ['Enter', 13],
+  escape: ['Escape', 27], backspace: ['Backspace', 8],
+  home: ['Home', 36], end: ['End', 35],
+  backquote: ['`', 192, 'Backquote'],
 };
 
 let pressed = 0;                        // the mouse's buttons that are down
@@ -202,13 +206,20 @@ async function step(text) {
     const named = held.pop();
     const modifiers = held.reduce(
       (sum, name) => sum | { alt: 1, ctrl: 2, shift: 8 }[name], 0);
-    const [key, number] = keys[named]
+    const [key, number, place] = keys[named]
       ?? [named, named.toUpperCase().charCodeAt(0)];
-    const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}`
+    const code = place ? place
+      : /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}`
       : /^[0-9]$/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : key;
     const event = { key, code, modifiers, windowsVirtualKeyCode: number };
     await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+  } else if (what === 'type') {
+    for (const key of text.slice(5)) {
+      const event = { key, text: key };
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key });
+    }
   } else {
     throw new Error(`${text} is not a step`);
   }

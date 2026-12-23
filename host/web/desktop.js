@@ -31,10 +31,21 @@
 // last two minutes, and of the apps of the other pages of this site
 // that run them (ggg-watch.js).
 //
-// The line at the foot takes a statement for the window that has the
-// keys, or for the ground if none has; ":load (games tailwind)" loads a
-// file as that session's own, and ":open (games tailwind)" a file into
-// a new window below the ground. What the sessions say is written above
+// A console is an app too (desktop/console.schwa), which the desktop
+// opens for a window, or for itself: it joins that one's session
+// (ggg/sessions.schwa), and is told here of all that is said of it,
+// first of the last LINES lines from before, and of what it asks the
+// core, a statement's being done among them. The button "console" of a
+// window's bar is the desktop's to answer.
+//
+// The core's own console is the line at the foot, which needs no
+// desktop: Control-` shows it and puts it away, and it shows itself
+// when something goes wrong that no console is there to say, or with
+// no desktop. It takes a statement for the window that has the keys, or
+// for the ground if none has; ":load (games tailwind)" loads a file as
+// that session's own, ":in (games tailwind field) statement" is for one
+// of its libraries, and ":open (games tailwind)" loads a file into a new
+// window below the ground. All that the sessions say is written above
 // the line, and logged.
 //
 //   desktop.html?open=games/tailwind,games/fireflies   opens each so
@@ -70,6 +81,7 @@ const headless = query.has('headless');
 const desk = document.getElementById('desk');
 const said = document.getElementById('said');
 const typed = document.getElementById('typed');
+const line = document.getElementById('line');
 
 const windows = new Map();              // by the session's number
 const watch = new Watch(0);             // how each draws
@@ -84,38 +96,91 @@ let next = null;                        // what the next session is: its
 
 const core = new Worker(new URL('../js/ggg-core.js', import.meta.url),
                         { type: 'module' });
-const waiting = [];                     // who waits for each answer
+const waiting = [];                     // who waits for each answer, and
+                                        // what was asked
 
 const plain = (text) => text.replace(/\\(.)/g, (_, c) =>
   (c === 'n' ? '\n' : c === 't' ? '\t' : c));
 
-// Writes a line of what was said, above the line that is typed in.
-function say(text, kind) {
-  const line = document.createElement('div');
-  line.textContent = text;
-  if (kind) line.className = kind;
-  said.append(line);
+// The core's own console, shown or put away.
+function foot(shown) {
+  line.classList.toggle('away', !shown);
+  if (!shown) typed.blur();
+}
+foot(!desktop);
+
+// Writes a line of what was said there, above the one that is typed in.
+// A mistake that is said nowhere else has it shown.
+const FOOT = 500;                       // lines, and no more
+function say(text, kind, elsewhere) {
+  const one = document.createElement('div');
+  one.textContent = text;
+  if (kind) one.className = kind;
+  said.append(one);
+  if (said.childElementCount > FOOT) said.firstElementChild.remove();
+  if (kind === 'mistake' && !elsewhere) foot(true);
   said.scrollTop = said.scrollHeight;
   console.log(text);
 }
 
-// Asks the core, and returns its answer, once the answers before it.
+// A line that is said of a session, of a kind that ggg-session.js
+// numbers, or a statement that was entered: kept, told to its consoles,
+// but for the one that it came `from`, which has it, and written at the
+// foot, after `label` if there is one.
+const LINES = 200;
+const [SAID, MISTAKE, VALUE, , STOPPED, STATEMENT] = [0, 1, 2, 3, 4, 5];
+function note(one, kind, text, label = '', from = null) {
+  if (one) {
+    one.lines.push([kind, text]);
+    if (one.lines.length > LINES) one.lines.shift();
+    for (const [by, as] of one.consoles) {
+      if (by !== from) tellConsole(by, 'said', text, as, kind);
+    }
+  }
+  if (kind === STATEMENT) say(`${label}> ${text}`);
+  else {
+    say(label ? `${label}: ${text}` : text,
+        kind === MISTAKE || kind === STOPPED ? 'mistake'
+          : kind === VALUE ? 'value' : '', one?.consoles.size > 0);
+  }
+}
+
+// Asks the core, and returns its answer, once the answers before it:
+// lines, or a text. What it says is of the session that it was asked of,
+// if it is asked of one, `n`.
 function ask(what) {
   core.postMessage(what);
-  return new Promise((done) => waiting.push(done));
+  return new Promise((done) => waiting.push({ done, what }));
 }
 
 core.onmessage = ({ data }) => {
   if (data.session) open(data.session);
-  else if (data.answered) {
-    for (const [what, a] of data.answered) {
-      if (what === 'say') say(plain(a));
-      else if (what === 'error') say(plain(a), 'mistake');
-      else if (what === 'end') {
-        for (const n of a.split(' ').map(Number)) close(n);
+  else if (data.answered !== undefined) {
+    const { done: tell, what: { ask: about, n } = {} }
+      = waiting.shift() ?? {};
+    // each is done once its worker says so
+    for (const k of data.given ?? []) {
+      const one = windows.get(k);
+      if (one) one.given.asked++;
+    }
+    const one = windows.get(n);
+    if (typeof data.answered !== 'string') {
+      for (const [what, a] of data.answered) {
+        if (what === 'say') note(one, SAID, plain(a));
+        else if (what === 'error') {
+          note(one, MISTAKE, plain(a).replace(/^%run: /, ''));
+        }
+        else if (what === 'end') {
+          for (const k of a.split(' ').map(Number)) close(k);
+        }
       }
     }
-    waiting.shift()?.(data.answered);
+    if (one && ['statement', 'load', 'in'].includes(about)) {
+      for (const [by, as] of one.consoles) {
+        tellConsole(by, 'changed', undefined, as);
+      }
+    }
+    tell?.(data.answered);
   }
 };
 core.onerror = (e) => say(`the core can't run: ${e.message}`, 'mistake');
@@ -143,7 +208,7 @@ function button(text, does) {
 
 // The window of a session that began: its canvas, handed to a worker of
 // its own, with the port to the core that the core made for it.
-function open({ number, label: called, port }) {
+function open({ number, label: called, port, given }) {
   const canvas = document.createElement('canvas');
   // what the window shows of its canvas, which may be bigger (size)
   const pane = document.createElement('div');
@@ -160,7 +225,7 @@ function open({ number, label: called, port }) {
     pane.classList.add('ground');
     desk.append(pane);
   } else if (number === 0) {
-    // the core's own, which a console will show
+    // the core's own
     pane.classList.add('hidden');
     desk.append(pane);
   } else {
@@ -179,7 +244,20 @@ function open({ number, label: called, port }) {
     stats.className = 'stats';
     stats.title = STATS;
     stopper = button('stop', () => stopIn(one));
-    bar.append(name, stats, stopper,
+    bar.append(name, stats);
+    if (as?.of === undefined) {
+      bar.append(button('console', () => {
+        const who = manager();
+        if (who) tellDesktop(who, 'console', number);
+        else {
+          raise(one);
+          giveKeys(one);
+          foot(true);
+          typed.focus();
+        }
+      }));
+    }
+    bar.append(stopper,
                button('close', () => ask({ ask: 'end', n: number })));
     element.append(bar, pane);
     desk.append(element);
@@ -223,14 +301,20 @@ function open({ number, label: called, port }) {
     // and the last mean of how long what happened took to be answered;
     // and whether it is such an app
     stats, watched: watch.add(number, number === 0 ? 'core' : label),
-    given: -1, watching: false,
+    answers: -1, watching: false,
+    // the last that was said of its session; the consoles that joined
+    // it, each with the number that it has it by, and if it is one, of
+    // which it is; and how many of the core's messages were for it, how
+    // many it has done, and who waits for one to be
+    lines: [], consoles: new Map(), of: as?.of,
+    given: { asked: given ? 1 : 0, done: 0, waits: [] },
     // whether it is stopped, the button that says so, and the timer of
-    // a stop not yet answered; when its worker last counted its frames,
-    // which it does twice a second unless something keeps it, and
-    // whether its session still draws; and what its app is to be told
-    // as it goes on
-    stopped: false, stopper, stopping: null, countedAt: 0, failed: false,
-    drawing: true, owed: [], sized: null,
+    // a stop not yet answered, and whether it is to rest then; when its
+    // worker last counted its frames, which it does twice a second
+    // unless something keeps it, and whether its session still draws;
+    // and what its app is to be told as it goes on
+    stopped: false, stopper, stopping: null, rests: false, countedAt: 0,
+    failed: false, drawing: true, owed: [], sized: null,
     // what ends as it is closed; the pointer over its canvas, how its
     // app is told of what happens, and what a copy would take of it
     ends, mouse: pointing(canvas, ends.signal), tells: null, offered: '',
@@ -264,7 +348,8 @@ function open({ number, label: called, port }) {
     const offscreen = canvas.transferControlToOffscreen();
     worker.postMessage({
       begin: { canvas: offscreen, size: size(), headless, number,
-               origin: performance.timeOrigin, hidden: unseen(one) },
+               origin: performance.timeOrigin, hidden: unseen(one),
+               args: one.of === undefined ? [] : [String(one.of)] },
     }, [offscreen]);
   };
   worker.postMessage({ port }, [port]);
@@ -279,8 +364,10 @@ function open({ number, label: called, port }) {
     if (data.said) {
       const { kind, text } = data.said;
       heard.push({ number, kind, text });
-      say(`${label}: ${text}`,
-          kind === 1 || kind === 4 ? 'mistake' : kind === 2 ? 'value' : '');
+      note(one, kind, text, label);
+    } else if (data.ran) {
+      one.given.done++;
+      hasDone(one);
     } else if (data.word) {
       one.word = new Int32Array(data.word.buffer, data.word.at, 1);
     } else if (data.cursor !== undefined) {
@@ -291,6 +378,8 @@ function open({ number, label: called, port }) {
       one.offered = data.offered;
     } else if (data.windows) {
       if (number === ground) decided(one, data.windows);
+    } else if (data.sessions) {
+      asked(one, data.sessions);
     } else if (data.open !== undefined) {
       openFile(data.open);
     } else if (data.heard) {
@@ -310,8 +399,8 @@ function open({ number, label: called, port }) {
     else if (data.stopped || data.failed) {
       one.failed = true;
       one.watched.stopped = true;
-      say(data.stopped ? `${label} stopped: ${data.stopped}`
-        : `${label} can't run: ${data.failed}`, 'mistake');
+      note(one, STOPPED, data.stopped ? `stopped: ${data.stopped}`
+        : `can't run: ${data.failed}`, label);
     }
   };
   worker.onerror = (e) => say(`${label} can't run: ${e.message}`, 'mistake');
@@ -341,8 +430,65 @@ function close(n) {
   (one.element ?? one.pane).remove();
   windows.delete(n);
   watch.remove(n);
+  for (const [by, as] of one.consoles) {
+    tellConsole(by, 'ended', undefined, as);
+  }
+  for (const other of windows.values()) other.consoles.delete(one);
+  one.given.done = Infinity;
+  hasDone(one);
   if (keys === one) keys = null;
   inform();
+}
+
+// What a console asks of the session of another window, or of the
+// desktop's own, -1 (ggg/sessions.schwa): to be told of it; a thing of
+// the core, which it is told is answered, a statement or a file loaded
+// once what that ran is done; or to have what runs broken off.
+const ASKS = ['statement', 'load', 'in', 'list', 'about', 'words'];
+// what is typed for each that runs, before its text
+const TYPED = ['', ':load ', ':in '];
+const named = (n) => windows.get(n === -1 ? ground : n);
+const tellConsole = (by, what, text, ...of) =>
+  by.worker.postMessage({ sessions: { what, text, of } });
+
+async function asked(by, { join, ask: as, what, text, stop }) {
+  if (stop !== undefined) {
+    if (named(stop)) stopIn(named(stop), false);
+    return;
+  }
+  const one = named(as ?? join);
+  if (!one) tellConsole(by, 'ended', undefined, as ?? join);
+  else if (join !== undefined) {
+    one.consoles.set(by, join);
+    for (const [kind, said] of one.lines) {
+      tellConsole(by, 'said', said, join, kind);
+    }
+  } else if (ASKS[what]) {
+    const runs = what < TYPED.length;
+    if (runs) {
+      note(one, STATEMENT, TYPED[what] + text, one.label, by);
+    }
+    const answer = await ask({ ask: ASKS[what], n: one.number, text });
+    if (runs) await done(one);
+    if (windows.get(one.number) !== one) return;
+    tellConsole(by, 'answered', typeof answer === 'string' ? answer : '',
+                as, what);
+  }
+}
+
+// Returns once a window's session has done all that the core has given
+// it so far, or is no more.
+function done({ given }) {
+  return new Promise((go) => {
+    if (given.done >= given.asked) go();
+    else given.waits.push({ at: given.asked, go });
+  });
+}
+
+function hasDone({ given }) {
+  while (given.waits.length && given.waits[0].at <= given.done) {
+    given.waits.shift().go();
+  }
 }
 
 // One sound device for the desktop, made when a window's session first
@@ -426,7 +572,7 @@ function show(one) {
     return;
   }
   const [drawn, missed, spent, sum, count] = one.watched.sums(SPANS);
-  if (count) one.given = sum / count;
+  if (count) one.answers = sum / count;
   const some = (n) => (n === 0 ? '0' : n < 10 ? n.toFixed(1)
                                               : String(Math.round(n)));
   const says = [];
@@ -434,7 +580,7 @@ function show(one) {
     says.push(`${Math.round(drawn * 1000 / spent)} fps`,
               `${some(100 * missed / (drawn + missed))}% missed`);
   }
-  if (one.given >= 0) says.push(`input ${some(one.given)} ms`);
+  if (one.answers >= 0) says.push(`input ${some(one.answers)} ms`);
   one.stats.textContent = says.join(' \u00b7 ');
 }
 
@@ -511,13 +657,14 @@ function inform() {
   for (const [n, one] of windows) {
     if (!one.element || known.has(n)) continue;
     known.add(n);
-    tellDesktop(who, 'opened', n);
+    tellDesktop(who, 'opened', n, one.of ?? -2);
   }
 }
 
 // What the desktop has done with the windows (ggg/windows.schwa).
 let kept = [];                          // the keys it keeps
-function decided(who, { show: places, keys: n, keep, close: ends, stop }) {
+function decided(who, { show: places, keys: n, keep, open: file, of,
+                       close: ends, stop }) {
   if (places) {
     who.decides = who.drawing = true;
     if (!who.countedAt) who.countedAt = performance.now();
@@ -533,6 +680,7 @@ function decided(who, { show: places, keys: n, keep, close: ends, stop }) {
     giveKeys(windows.get(n)?.element ? windows.get(n) : who);
     inform();
   } else if (keep) kept = keep;
+  else if (file) openFile(file, of === -2 ? {} : { of });
   else if (windows.get(ends)?.element) ask({ ask: 'end', n: ends });
   else if (windows.get(stop)?.element) stopIn(windows.get(stop));
 }
@@ -600,21 +748,23 @@ function quiet(one, is) {
 // is what runs after it, until there is an answer. In a stopped window
 // that is a statement, and the window stays stopped. The ground, or the
 // core's own session, has no button to go on by: only code that runs on
-// is broken off there.
+// is broken off there; and so it is where a console asks (`rests` is
+// not so), and at once if what runs is a statement.
 const PATIENCE = 500;
-function stopIn(one) {
+function stopIn(one, rests = !!one?.element) {
   if (!one || one.failed || one.stopping) return;
-  const stuck = silent(one);
-  if (one.stopped && !stuck) {
+  const stuck = silent(one) || (!rests && one.given.done < one.given.asked);
+  if (rests && one.stopped && !stuck) {
     goOn(one);
     return;
   }
   const breakOff = () => {
     if (one.word) Atomics.or(one.word, 0, 1);
   };
-  if (one.element) quiet(one, true);
+  if (rests) quiet(one, true);
+  one.rests = rests;
   one.stopping = setInterval(breakOff, PATIENCE);
-  one.worker.postMessage({ stop: !!one.element });
+  one.worker.postMessage({ stop: rests });
   if (stuck) breakOff();
 }
 
@@ -622,7 +772,7 @@ function hasStopped(one, at) {
   clearInterval(one.stopping);
   one.stopping = null;
   if (one.countedAt) one.countedAt = performance.now();
-  if (one.element && !one.stopped) {
+  if (one.rests && !one.stopped) {
     one.stopped = true;
     one.watched.rest(at);
     one.mouse.free();
@@ -684,15 +834,28 @@ function tellsOf(one) {
 
 // The keys that no app has. Control-G is the page's own, whatever the
 // desktop says, and while a statement is typed too, as that may be what
-// is to be stopped. And those that the desktop keeps: while a statement
-// is typed, only with Control, Alt or Meta held.
+// is to be stopped: in a console it is for the window that the console
+// is of. So is Control-`, the core's own console. And those that the
+// desktop keeps: while a statement is typed, only with Control, Alt or
+// Meta held.
 window.addEventListener('keydown', (e) => {
   const mine = () => {
     e.preventDefault();
     e.stopImmediatePropagation();
   };
   if (e.ctrlKey && e.key === 'g') {
-    if (!e.repeat) stopIn(keys ?? windows.get(0));
+    if (!e.repeat) {
+      const of = keys?.of !== undefined && named(keys.of);
+      stopIn(of || (keys ?? windows.get(0)));
+    }
+    mine();
+    return;
+  }
+  if (e.ctrlKey && e.code === 'Backquote') {
+    if (!e.repeat) {
+      foot(line.classList.contains('away'));
+      if (!line.classList.contains('away')) typed.focus();
+    }
     mine();
     return;
   }
@@ -705,7 +868,8 @@ window.addEventListener('keydown', (e) => {
     : held & 4 && /^Key[A-Z]$/.test(e.code) ? e.code.charCodeAt(3) + 32
       : coded(e);
   if (key && kept.some(([k, m]) => k === key && m === held)) {
-    tellDesktop(who, 'key', key, held);
+    // one that is held down is told once: it closes one window
+    if (!e.repeat) tellDesktop(who, 'key', key, held);
     mine();
   }
 }, true);
@@ -715,25 +879,35 @@ window.addEventListener('keydown', (e) => {
 const letGo = keyboard(() =>
   (document.activeElement === typed ? null : keys?.tells));
 
-// A file opened in a window of its own, below the ground. It is named
-// as the core loads it, as (games tailwind), or as a page opens it, by
-// its module's name: then it is a game's, or else an app's.
-async function openFile(name, as = {}) {
+// A file opened in a window of its own, below the ground, once those
+// asked for before are. It is named as the core loads it, as (games
+// tailwind), or as a page opens it, by its module's name: then it is a
+// game's, or else an app's. `as` says its title, whether it is the
+// ground, and the window that it is opened for (`of`).
+let opening = Promise.resolve();
+function openFile(name, as = {}) {
+  opening = opening.then(() => opens(name, as))
+    .catch((e) => say(`${name} can't be opened: ${e.message}`, 'mistake'));
+  return opening;
+}
+
+async function opens(name, as) {
   let file = name;
   if (!name.startsWith('(')) {
     const game = await fetch(new URL(`../../games/${name}.schwa`,
                                      import.meta.url), { method: 'HEAD' });
     file = `(${game.ok ? 'games' : 'apps'} ${name})`;
   }
-  await ask({ ask: 'use', n: Math.max(0, ground) });
+  const last = file.slice(1, -1).split(' ').pop();
   let one = null;
   next = {
-    title: file.slice(1, -1).split(' ').pop(), ...as,
-    loading: (opened) => { one = opened; },
+    title: as.of === undefined ? last
+      : `${last}: ${named(as.of)?.label ?? 'none'}`,
+    ...as, loading: (opened) => { one = opened; },
   };
-  await ask({ ask: 'child', text: '' });
-  const answer = await ask({ ask: 'load', text: file });
+  await ask({ ask: 'child', n: Math.max(0, ground), text: '' });
   if (!one) return;
+  const answer = await ask({ ask: 'load', n: one.number, text: file });
   // one that can't be loaded is no app, and its window goes
   if (answer.some(([what]) => what === 'error')) {
     await ask({ ask: 'end', n: one.number });
@@ -744,16 +918,20 @@ typed.addEventListener('keydown', async (e) => {
   if (e.key !== 'Enter' || !typed.value.trim()) return;
   const text = typed.value.trim();
   typed.value = '';
-  say(`> ${text}`);
   if (text.startsWith(':open ')) {
+    say(`> ${text}`);
     await openFile(text.slice(6));
     return;
   }
-  await ask({ ask: 'use', n: keys?.number ?? 0 });
+  const one = keys ?? windows.get(0);
+  note(one, STATEMENT, text);
   if (text.startsWith(':load ')) {
-    await ask({ ask: 'load', text: text.slice(6) });
-  } else await ask({ ask: 'statement', text });
+    await ask({ ask: 'load', n: one.number, text: text.slice(6) });
+  } else if (text.startsWith(':in ')) {
+    await ask({ ask: 'in', n: one.number, text: text.slice(4) });
+  } else await ask({ ask: 'statement', n: one.number, text });
 });
+document.getElementById('away').addEventListener('click', () => foot(false));
 
 // For a test: the frames of every window, and a picture of them all.
 async function readOf(one) {
@@ -837,9 +1015,9 @@ window.ggg = {
 // be stopped
 await ask({ begin: '(interruptible) (shared-memory 16384) (ggg base)' });
 if (desktop) {
-  await openFile(`(${desktop.replace('/', ' ')})`,
+  await openFile(`(${desktop.replaceAll('/', ' ')})`,
                  { ground: true, title: 'desktop' });
 }
 for (const name of (query.get('open') ?? '').split(',').filter(Boolean)) {
-  await openFile(`(${name.replace('/', ' ')})`);
+  await openFile(`(${name.replaceAll('/', ' ')})`);
 }

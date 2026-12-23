@@ -89,6 +89,9 @@ export function schwaSession(libraries, path = 'out/repl.wasm', shading) {
     // the file that a text names, loaded by the session that statements
     // are for as its own
     load: async (text) => ask('load', text),
+    // statements for a library that it loaded so, which the text names
+    // first
+    in: async (text) => ask('in', text),
     end() {},
   };
 }
@@ -118,6 +121,7 @@ export function chezSession(libraries) {
     use: alone,
     endSession: alone,
     load: async () => ['error\tthe compiler that Chez runs loads no file'],
+    in: async () => ['error\tthe compiler that Chez runs loads no file'],
     statement(text) {
       const reply = answer();
       compiler.stdin.write(`${Buffer.byteLength(text)}\n${text}`);

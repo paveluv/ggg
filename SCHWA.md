@@ -201,10 +201,13 @@ it again, but for a hook, which a session gives a body of its own with
 `tests/tree.schwa`). `:load (games tailwind)` takes a program's files
 as the session's own, its libraries of the same name open, and loaded
 again, defines again what changed and keeps the state of what didn't
-(`tests/load.mjs`); two programs go in two sessions side by side, and
-each session's shaders are its own, of what it reaches by its imports
-(`tests/side.mjs`). The desktop in a browser is such a tree, a window
-for each session (`host/web/desktop.html`; README.md, A desktop).
+(`tests/load.mjs`). `:in (games tailwind field) statement ...` is for
+one of those libraries: it has all the library's names, private ones
+too, and defines there, until the file is loaded again. Two programs
+go in two sessions side by side, and each session's shaders are its
+own, of what it reaches by its imports (`tests/side.mjs`). The desktop
+in a browser is such a tree, a window for each session
+(`host/web/desktop.html`; README.md, A desktop).
 
 A bracket that is wrong is said with its column and the bracket that
 it closes: `a ] at column 8 closes the ( at column 4`. Of a list that

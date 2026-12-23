@@ -59,6 +59,12 @@
     background: rgba(12, 13, 18, 0.92); color: #ccd;
     font: 12px/1.4 ui-monospace, monospace;
   }
+  #line.away { display: none; }
+  #away {
+    position: absolute; right: 6px; top: 4px; font: 11px sans-serif;
+    color: #ccd; background: #2a2d38; border: 0; border-radius: 3px;
+    padding: 2px 6px;
+  }
   #said { max-height: 8.4em; overflow-y: auto; padding: 2px 8px; }
   #said div { white-space: pre-wrap; }
   #said .mistake { color: #f88; }
@@ -70,9 +76,10 @@
 </style>
 <div id="desk"></div>
 <div id="line">
+  <button id="away" title="Control-` shows it again">put away</button>
   <div id="said"></div>
-  <input id="typed" placeholder="a statement for the window that has the keys"
-         spellcheck="false" autocomplete="off">
+  <input id="typed" placeholder="the core's console: a statement for the
+ window that has the keys" spellcheck="false" autocomplete="off">
 </div>
 <script type="module" src="desktop.js"></script>
 </html>

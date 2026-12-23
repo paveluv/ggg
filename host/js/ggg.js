@@ -1990,7 +1990,8 @@ export async function boot(place, from, options = {}) {
       watch: { read: watchRead },
       // what an app that is a desktop has done with the windows of its
       // apps (ggg/windows.schwa), where the place has them: a table of
-      // [window, x, y, w, h], the keys it keeps, or a window's number
+      // [window, x, y, w, h], the keys it keeps, an app to open for a
+      // window, or a window's number
       windows: {
         show: (at, n, keys) => place.windows?.({
           show: Array.from({ length: n }, (_, k) => [
@@ -2003,8 +2004,18 @@ export async function boot(place, from, options = {}) {
           keep: Array.from({ length: n }, (_, k) =>
             [...new Int32Array(memory.buffer, at + 8 * k, 2)]),
         }),
+        open: (file, of) => place.windows?.({ open: string(file), of }),
         close: (window) => place.windows?.({ close: window }),
         stop: (window) => place.windows?.({ stop: window }),
+      },
+      // what a console asks of the session of another window
+      // (ggg/sessions.schwa)
+      sessions: {
+        join: (of) => place.sessions?.({ join: of }),
+        ask: (of, what, text) => place.sessions?.({
+          ask: of, what, text: string(text),
+        }),
+        stop: (of) => place.sessions?.({ stop: of }),
       },
     };
     groups.host.random = network.random;

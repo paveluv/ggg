@@ -98,12 +98,12 @@
     const bar = `click:${small[0] + 30}:${small[1] + 12}`;
     await shot(bar);
     await shot(bar);
-    await at(a, [0, 0, innerWidth, innerHeight - 60], 'two clicks');
+    await at(a, [0, 0, innerWidth, innerHeight], 'two clicks');
     await shot('click:30:12');
     await shot('click:30:12');
     await at(a, small, 'two clicks more');
     await shot('key:alt+return');
-    await at(a, [0, 0, innerWidth, innerHeight - 60], 'Alt+Return');
+    await at(a, [0, 0, innerWidth, innerHeight], 'Alt+Return');
     await shot('key:alt+return');
     await at(a, small, 'Alt+Return again');
     // the keys: held as they become another window's

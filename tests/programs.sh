@@ -61,7 +61,7 @@
 #   each with a memory of its own, which have its names and what it
 #   defines again, and none of each other's; and tests/load.mjs, with
 #   tests/load.txt: files loaded into a session as its own, and loaded
-#   again as they change.
+#   again as they change, and statements for one of their libraries.
 #   The session's compiler is the one in schwa, and the one that Chez
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
@@ -118,9 +118,10 @@
 #   device of its own, told the pointer and the keys apart, closed and
 #   stopped by their buttons, made smaller, saying on their bars how
 #   they draw, and heard; and Monitor told how each draws, and an app
-#   alone in another page (tests/desktop.js, tests/desktop-apps.js,
+#   alone in another page; and a console of an app's, or of the
+#   desktop's own (tests/desktop.js, tests/desktop-apps.js,
 #   tests/desktop-windows.js, tests/desktop-sound.js,
-#   tests/desktop-monitor.js);
+#   tests/desktop-monitor.js, tests/desktop-console.js);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -850,9 +851,11 @@ if command -v chromium > /dev/null; then
   # opened below it each draw (tests/desktop-apps.js); the desktop says
   # where the windows are and which has the keys, and keeps keys of its
   # own (tests/desktop-windows.js); an app in a window is heard, by a
-  # sound side made of its session's pieces (tests/desktop-sound.js); and
+  # sound side made of its session's pieces (tests/desktop-sound.js);
   # Monitor is told how every window draws, and an app in a page of its
-  # own beside the desktop, and reads it (tests/desktop-monitor.js).
+  # own beside the desktop, and reads it (tests/desktop-monitor.js); and
+  # a console, an app in a window, has another window's session change as
+  # it runs, and the desktop's own (tests/desktop-console.js).
   # Each is a browser of its own, and they are run side by side
   desktop() {
     node --experimental-websocket tools/shot.mjs x --ms 1000 \
@@ -864,10 +867,11 @@ if command -v chromium > /dev/null; then
   desktop desktop-windows 1300x800 "open=games/fireflies,apps/sand" &
   desktop desktop-sound 1300x800 "desktop=&open=apps/beeps" &
   desktop desktop-monitor 1400x900 "open=apps/monitor,games/fireflies" &
+  desktop desktop-console 1500x860 "open=games/fireflies" &
   wait
   for one in "desktop:ok" "desktop-apps:apps ok" \
     "desktop-windows:windows ok" "desktop-sound:sound ok" \
-    "desktop-monitor:monitor ok"; do
+    "desktop-monitor:monitor ok" "desktop-console:console ok"; do
     if ! grep -q "^\[log\] desktop: ${one#*:}" "out/${one%%:*}.txt"; then
       echo "FAIL a desktop in a browser (tests/${one%%:*}.js):"
       grep "desktop:\|sound\|failed" "out/${one%%:*}.txt" | head -6
@@ -879,8 +883,9 @@ thread and GPU device: the pointer and the keys go each to its window, \
 one closed ends, one stopped draws nothing until it goes on, one made \
 smaller draws as big as it is; its ground and two games opened below it \
 each draw; it says where the windows are and which has the keys; an app \
-in a window is heard, a coin as loud as it is in a module; and Monitor \
-is told how each window draws, and an app alone in another page"
+in a window is heard, a coin as loud as it is in a module; Monitor \
+is told how each window draws, and an app alone in another page; and a \
+console changes, asks and stops an app that goes on, and mends the desktop"
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
   # the same functions on the CPU and on the GPU (tests/twin.schwa),

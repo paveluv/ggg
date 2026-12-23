@@ -15,11 +15,16 @@
 // What is said, and which sessions ended, go to the page.
 //
 // The page sends { begin: text }, the libraries of the first session,
-// and then { ask, text } or { ask, n }: ask being statement, child,
-// load, use or end, as desktop/core.schwa exposes them. Each is
-// answered with { answered: lines }, the lines that are the page's,
-// each its words; and before that, for a session that began,
-// { session: { number, label, above, port } }.
+// and then { ask, n, text }: ask being statement, child, load, in, use
+// or end, as desktop/core.schwa exposes them, of session n, or of the one
+// that was last named if there is no n. Each is answered with
+// { answered: lines, given }, the lines that are the page's, each its
+// words, and the sessions that were given something to do, each a port's
+// message, which its worker answers with { ran } once it is done; and
+// before that, for a session that began, { session: { number, label,
+// above, port, given } }, `given` being whether it was. What a console
+// asks, list, about or words, is answered with a text in place of the
+// lines (schwa/shown.schwa).
 
 import { files } from './ggg-file.js';
 
@@ -29,8 +34,8 @@ const given = new Map();                // and the pieces it was sent
 let turn = Promise.resolve();           // what is asked, in turn
 
 // What the compiler answers to a text: written where it has room, then
-// `what` called; its lines, each its words.
-function ask(what, text, ...args) {
+// `what` called.
+function told(what, text, ...args) {
   if (text !== undefined) {
     const bytes = new TextEncoder().encode(text);
     const room = core.room(bytes.length);
@@ -39,14 +44,18 @@ function ask(what, text, ...args) {
   const at = core[what](...args);
   const length = new Uint32Array(core.memory.buffer, at, 1)[0];
   return new TextDecoder()
-    .decode(new Uint8Array(core.memory.buffer, at + 4, length))
-    .split('\n').filter(Boolean).map((line) => line.split('\t'));
+    .decode(new Uint8Array(core.memory.buffer, at + 4, length));
 }
+
+// The same as lines, each its words.
+const ask = (...what) => told(...what)
+  .split('\n').filter(Boolean).map((line) => line.split('\t'));
 
 const bytesOf = (hex) => Uint8Array.from(hex.match(/../g) ?? [],
                                          (pair) => parseInt(pair, 16));
 
-// Sends each line where it goes, and returns those that are the page's.
+// Sends each line where it goes, and returns those that are the page's,
+// and the sessions that were sent any.
 function routed(lines) {
   let to = [0];                         // a lone session's lines are its
   const out = new Map();
@@ -75,11 +84,11 @@ function routed(lines) {
       const { port1, port2 } = new MessageChannel();
       ports.set(number, port1);
       given.set(number, [...(given.get(above) ?? [])]);
-      if (given.get(number).length) {
-        port1.postMessage({ lines: given.get(number) });
-      }
-      postMessage({ session: { number, label: b, above, port: port2 } },
-                  [port2]);
+      const some = given.get(number).length > 0;
+      if (some) port1.postMessage({ lines: given.get(number) });
+      postMessage({
+        session: { number, label: b, above, port: port2, given: some },
+      }, [port2]);
     } else {
       if (what === 'end') {
         for (const n of a.split(' ').map(Number)) {
@@ -92,8 +101,19 @@ function routed(lines) {
     }
   }
   for (const [n, sent] of out) ports.get(n)?.postMessage({ lines: sent });
-  return page;
+  return { answered: page, given: [...out.keys()] };
 }
+
+// The files of the tree, as they are now: what is read is kept while
+// one thing is answered, and read again for the next, so that a file
+// that was changed is loaded as it is.
+let tree = null;
+const fresh = {
+  size: (...args) => tree.size(...args),
+  read: (...args) => tree.read(...args),
+};
+
+let renew = null;
 
 async function begin(text) {
   const base = new URL('../../', import.meta.url);
@@ -104,30 +124,40 @@ async function begin(text) {
     return new TextDecoder().decode(
       new Uint8Array(core.memory.buffer, at + 4, length).slice());
   };
-  ({ exports: core } = await WebAssembly.instantiate(module, {
-    file: files(base.href, string, () => core.memory),
-  }));
+  renew = () => { tree = files(base.href, string, () => core.memory); };
+  renew();
+  ({ exports: core } = await WebAssembly.instantiate(module,
+                                                     { file: fresh }));
   core.shading(1);                      // WGSL, as ggg.js's GPU takes
   // the first session is a window's too
   const { port1, port2 } = new MessageChannel();
   ports.set(0, port1);
   given.set(0, []);
   postMessage({ session: { number: 0, label: '(repl)', above: -1,
-                           port: port2 } }, [port2]);
+                           port: port2, given: false } }, [port2]);
   return routed(ask('begin', text));
 }
 
 self.onmessage = ({ data }) => {
   turn = turn.then(async () => {
-    let answered;
+    const { ask: what, n, text } = data;
+    let answer;
     try {
-      if (data.begin !== undefined) answered = await begin(data.begin);
-      else if (data.ask === 'use' || data.ask === 'end') {
-        answered = routed(ask(data.ask, undefined, data.n));
-      } else answered = routed(ask(data.ask, data.text));
+      if (data.begin !== undefined) answer = await begin(data.begin);
+      else if (what === 'use' || what === 'end') {
+        answer = routed(ask(what, undefined, n));
+      } else {
+        renew();
+        // the session that it is for, which may have ended meanwhile
+        const [gone] = n === undefined ? [] : ask('use', undefined, n);
+        if (gone) answer = routed([gone]);
+        else if (['list', 'about', 'words'].includes(what)) {
+          answer = { answered: told(what, text) };
+        } else answer = routed(ask(what, text));
+      }
     } catch (e) {
-      answered = [['error', `the core: ${e.message}`]];
+      answer = { answered: [['error', `the core: ${e.message}`]] };
     }
-    postMessage({ answered });
+    postMessage(answer);
   });
 };

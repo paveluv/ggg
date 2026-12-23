@@ -13,8 +13,9 @@ import { Worker } from 'node:worker_threads';
 
 // The app: a module's top file and two libraries of its own, each with a
 // name of its own that the other has too, as Tailwind's have. A library
-// declares a hook that the top file gives a body; and the top file has
-// data of strings, whose bytes are their addresses.
+// declares a hook that the top file gives a body, which reads a variable
+// of the top file's; and the top file has data of strings, whose bytes
+// are their addresses.
 const app = `(module (out load app)
   (import (ggg base) (out load app shades) (out load app sums)))
 
@@ -22,7 +23,8 @@ const app = `(module (out load app)
 (func (later [n i32]) -> i32 (* n 100))
 (var shown i32 0)
 (func (count!) -> i32 (inc! shown) shown)
-(impl (tint [n i32]) -> i32 (+ (shade n) 1))
+(var deeper i32 1)
+(impl (tint [n i32]) -> i32 (+ (shade n) deeper))
 (data names (@ str) "ONE" "THREE")
 (func (name-length) -> i32 (str-len (^ (+ names 1))))
 `;
@@ -77,6 +79,29 @@ const lone = `(library (out load lone)
 
 (func (lone) -> i32 (twice 21))
 (func (twice [n i32]) -> i32 (* 2 n))
+`;
+
+
+// An app whose library a statement is for (:in): it has a name to
+// itself, a layout that it exports, and a hook that the app's top file
+// gives a body.
+const within = `(module (out load within)
+  (import (ggg base) (out load within spots)))
+
+(impl (noted [n i32]) -> i32 (+ n 1))
+(func (note-twice [n i32]) -> i32 (noted (noted n)))
+`;
+const spots = `(library (out load within spots)
+  (layer 60)
+  (import (ggg base))
+  (export spot spot-at noted spots-most))
+
+(layout spot [x i32])
+(buffer spots spot 4)
+(func (spot-at [i i32]) -> (@ spot) (+ spots i))
+(var hidden i32 3)
+(const spots-most 4)
+(hook (noted [n i32]) -> i32 0)
 `;
 
 const steps = [
@@ -159,12 +184,59 @@ const steps = [
   ':load (out load lone)',
   '(lone)',
   '(twice 4)',
+  // statements for a library that was loaded: it has the names that the
+  // library has to itself, and defines there, which changes what uses it
+  ['out/load/within.schwa', within],
+  ['out/load/within/spots.schwa', spots],
+  ':use 0',
+  ':load (out load within)',
+  ':in (out load within spots) hidden',
+  'hidden',
+  ':in (out load within spots) (var hidden i32 9)',
+  ':in (out load within spots) hidden',
+  ':in (out load within spots)\n(func (hid [n i32]) -> i32\n  (* n hidden))\n'
+    + '(hid 2)',
+  '(hid 2)',
+  // what it exports is what it has now, for a statement and for what
+  // imports it
+  ':in (out load within spots) (const spots-most 5)',
+  'spots-most',
+  '(import (out load within spots))',
+  // a layout's new field too
+  ':in (out load within spots) (layout spot [x i32] [y i32])',
+  '(set! (spot.y (spot-at 1)) 6) (spot.y (spot-at 1))',
+  '(func (second) -> i32 (spot.y (spot-at 1)))',
+  // refused whole, if what uses it no longer builds
+  ':in (out load within spots) (layout spot [x i32])',
+  '(spot.y (spot-at 1))',
+  // a hook's body, written with the library's own names
+  '(note-twice 1)',
+  ':in (out load within spots) (impl (noted [n i32]) -> i32 (* n hidden))',
+  '(note-twice 1)',
+  ':in (out load within spots) (func (hid [n i32]) -> i32\n  (* n nowhere))',
+  // nor by what is refused before anything is built
+  ':in (out load within spots) (import (nowhere at all))',
+  ':in (out load within spots) (consts 0 (a-one)) (nowhere) (const no 1)',
+  ':in (out load within spots) (import (ggg text)) (text-size (text-of none))',
+  '(text-size (text-of none))',
+  // the file, loaded again, has it all as it says
+  '(func (second) -> i32 2)',
+  ':load (out load within)',
+  '(note-twice 1)',
+  'spots-most',
+  // a library that the session didn't load, or no name at all
+  ':in (ggg base) (const x 1)',
+  ':in',
+  ':in (out load within spots)',
+  ':child',
+  ':in (out load within spots) hidden',
 ];
 
 // -- the session, as the terminal has it
 
 mkdirSync('out/load/app', { recursive: true });
 mkdirSync('out/load/other', { recursive: true });
+mkdirSync('out/load/within', { recursive: true });
 const session = new Worker(new URL('../tools/repl-worker.mjs',
                                    import.meta.url),
                            { workerData: { libraries: ['(ggg base)'],
@@ -189,6 +261,7 @@ function command(line) {
   const [, word, rest] = /^:(\w+)\s*(.*)$/s.exec(line) ?? [];
   if (word === 'child') return { child: rest };
   if (word === 'load') return { load: rest };
+  if (word === 'in') return { in: rest };
   if (word === 'use') return { use: Number(rest) };
   if (word === 'end') return { endSession: Number(rest) };
   throw new Error(`no such command: ${line}`);

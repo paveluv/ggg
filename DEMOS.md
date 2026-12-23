@@ -41,8 +41,9 @@ and the statement runs as you enter it. The screen has two halves.
   bracket at the cursor is highlighted with its matching bracket.
 - On the right is what the session draws. Under it are the session's
   definitions, each hook with the library it belongs to. Click a
-  definition to see what it was made of, what was made of it, and the
-  statement that made it.
+  definition to see the statement that made it, what it was made of,
+  and what was made of it. Click that statement to have it typed again,
+  so that you can change it.
 
 Escape or Control-G stops what is running. In a browser with
 JavaScript Promise Integration (JSPI: Chrome 137, Firefox 153, Safari

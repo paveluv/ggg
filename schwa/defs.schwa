@@ -2334,8 +2334,9 @@
     (when (lib.owner (sure (def.lib old)))
       (return (string-of (str name) " is "
                          (str (lib-label (def.lib old)))
-                         "'s, loaded open:\nits file, loaded again, "
-                         "defines it again")))
+                         "'s, loaded open:\n:in "
+                         (str (lib-label (def.lib old)))
+                         " defines it again, or its file, loaded again")))
     (for (i 0 (vec-count imports) 2)
       (let ([spec ((@? form) (vec-i32 imports i))]
             [from ((@ lib) (vec-i32 imports (+ i 1)))]

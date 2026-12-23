@@ -1286,14 +1286,27 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   "windows"), for the app that is the desktop alone. `show` is a table
   of where each is, from the lowest to the top one, and which has the
   keys, and the host does as it says; `keep` is the keys that no app is
-  told of; `close` and `stop` are of one window. The host calls
-  `windows-opened` and `windows-closed`, also for those there were
-  before the desktop first said a table; `windows-pointer`, for a
-  window's bar and edges, and for a button that goes down inside; and
-  `windows-key`. What an app is told goes to it straight, by the last
-  table, so that it waits for no other app. While the desktop can't be
-  told, the host sees to the windows itself. `web/desktop.js` does it;
-  another host has no windows, and the functions do nothing.
+  told of; `open` is an app opened for a window, whose number is its
+  argument; `close` and `stop` are of one window. The host calls
+  `windows-opened`, with the window that it was opened for, and
+  `windows-closed`, also for those there were before the desktop first
+  said a table; `windows-console`, for the button on a window's bar;
+  `windows-pointer`, for a window's bar and edges, and for a button that
+  goes down inside; and `windows-key`. What an app is told goes to it
+  straight, by the last table, so that it waits for no other app. While
+  the desktop can't be told, the host sees to the windows itself.
+  `web/desktop.js` does it; another host has no windows, and the
+  functions do nothing.
+- The sessions of a desktop's windows (`ggg/sessions.schwa`, the group
+  "sessions"), for an app that is a console of one. `join` has the app
+  told of a session, first of the last lines that were said of it;
+  `ask` asks the compiler something of it, a statement or a list of
+  what it has, and is answered later, in order; `stop` breaks off what
+  it runs. The host calls `sessions-said`, `sessions-answered`,
+  `sessions-changed` and `sessions-ended`, each text written where
+  `shell-room` says, as a paste is. A statement is answered once that
+  session has run it. `web/desktop.js` does it;
+  another host has no such sessions, and the functions do nothing.
 - `ggg/sound.schwa`: a second instance of the module, in the thread
   that the sound device calls: `sound-room` for records, a record at
   a time, as the game sent each; `sound-fill` for frames. A module

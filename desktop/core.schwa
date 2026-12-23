@@ -19,16 +19,26 @@
 ;;;   (end n)       session n ends, and those below it
 ;;;   (load)        the text names a file, as "(games tailwind)", which
 ;;;                 the session that statements are for loads as its own
+;;;   (in)          the text is the name of a library that the session
+;;;                 loaded so, as "(games tailwind field)", and then
+;;;                 statements that are for that library
 ;;;
 ;;; Each but the first returns the address of what the sessions answer,
 ;;; a string: its length, and then lines, as schwa/session.schwa says
-;;; them.
+;;; them. And for a console, of the session that statements are for, a
+;;; string that is good until the next of these (schwa/shown.schwa):
+;;;
+;;;   (list)        what the session has
+;;;   (about)       the text is a name, and after a tab which of those
+;;;                 of the name it is, from 0: the rest of what that is
+;;;   (words)       the text is words, a line each: what each is to it
 
 (module (desktop core)
-  (import (ggg heap) (ggg base) (schwa session) (schwa wgsl)))
+  (import (ggg heap) (ggg base) (schwa session) (schwa shown) (schwa wgsl)))
 
 (var made-in (@? arena) none)           ; what the sessions are made in
 (var sent (@? str) none)                ; the text that the host wrote
+(var telling (@? arena) none)           ; what a console was last told
 
 ;; Returns where the host may write n bytes of text.
 (func (room [n i32]) -> i32
@@ -59,6 +69,34 @@
 (func (load) -> (@ str)
   (session-load (sure sent)))
 
+(func (in) -> (@ str)
+  (session-in (sure sent)))
+
+;; Memory for what a console is told, with nothing in it.
+(func (to-tell) -> (@ arena)
+  (let ([a (some-or telling (arena-new))])
+    (set! telling a)
+    (arena-reset! a)
+    a))
+
+(func (list) -> (@ str)
+  (session-list (to-tell)))
+
+(func (about) -> (@ str)
+  (let ([text (sure sent)]
+        [n (- (str-len (sure sent)) 2)]
+        [k 0])
+    ;; a digit is enough: ten libraries with one name
+    (cond
+      [(and (> n 0) (= (str-byte text n) 9))
+       (set! k (- (str-byte text (+ n 1)) 48))]
+      [else (set! n (str-len text))])
+    (let ([a (to-tell)])
+      (session-about a (str-make a (str-bytes text) n) k))))
+
+(func (words) -> (@ str)
+  (session-words (to-tell) (sure sent)))
+
 (expose "room" room)
 (expose "shading" shading)
 (expose "begin" begin-session)
@@ -67,3 +105,7 @@
 (expose "use" use)
 (expose "end" end)
 (expose "load" load)
+(expose "in" in)
+(expose "list" list)
+(expose "about" about)
+(expose "words" words)

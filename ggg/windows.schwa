@@ -22,10 +22,12 @@
 
 (library (ggg windows)
   (layer 10)
+  (import (ggg base))
   (export win-place win-key-kept
           win-inside win-bar win-left win-right win-top win-bottom
-          win-show win-keep win-close win-stop
-          win-opened win-closed win-pointer win-key))
+          win-desktop win-none
+          win-show win-keep win-open win-close win-stop
+          win-opened win-closed win-console win-pointer win-key))
 
 ;; Where a window is on the desktop, in logical pixels, with its bar.
 (layout win-place
@@ -46,6 +48,10 @@
 (const win-top 8)
 (const win-bottom 16)
 
+;; In place of a window's number: the desktop itself, or none.
+(const win-desktop -1)
+(const win-none -2)
+
 ;;; ------------------------------------------------------------ what it asks
 
 ;; Has the host show the windows so: n of them at `at`, from the lowest
@@ -60,6 +66,13 @@
 ;; desktop's line, only those with Control, Alt or Meta are kept.
 (host-func (win-keep [at (@ win-key-kept)] [n i32]) "windows" "keep")
 
+;; Opens an app in a window of its own, by its file, as "(desktop
+;; console)", for window `of`, or for the desktop: the app is run with
+;; that number as its argument (ggg/args.schwa), and the desktop is told
+;; it as the window is opened (win-opened). One that is for no window is
+;; opened as a page leaves for another app (ggg/shell.schwa, open-app).
+(host-func (win-open [file (@ str)] [of i32]) "windows" "open")
+
 ;; Closes a window: its app ends, and then the desktop is told so.
 (host-func (win-close [window i32]) "windows" "close")
 
@@ -70,10 +83,14 @@
 ;;; ---------------------------------------------------------- what it is told
 
 ;; A window was opened, or was there before the desktop first said a
-;; table. It isn't seen until a table has it.
-(hook (win-opened [window i32]) (nop))
+;; table. It isn't seen until a table has it. `of` is the window that it
+;; was opened for (win-open), or win-desktop, or win-none.
+(hook (win-opened [window i32] [of i32]) (nop))
 
 (hook (win-closed [window i32]) (nop))
+
+;; The button "console" of a window's bar was clicked.
+(hook (win-console [window i32]) (nop))
 
 ;; What the pointer did, as app-pointer is told it, on a part of a
 ;; window, at (x, y) on the desktop. Inside, only a button that goes down
@@ -91,11 +108,14 @@
 ;;; where a hook is given another body as it runs, it calls what they
 ;;; are now.
 
-(func (windows-opened [window i32])
-  (win-opened window))
+(func (windows-opened [window i32] [of i32])
+  (win-opened window of))
 
 (func (windows-closed [window i32])
   (win-closed window))
+
+(func (windows-console [window i32])
+  (win-console window))
 
 (func (windows-pointer [window i32] [part i32] [what i32] [x f32] [y f32]
                        [button i32])

@@ -252,4 +252,5 @@ there is no session 9
 > :use 9
 there is no session 9
 > :what
-a colon begins :child (library ...), :use n, :end n or :load (file)
+a colon begins :child (library ...), :use n, :end n, :load (file) or
+:in (library) statement ...

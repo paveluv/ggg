@@ -24,6 +24,12 @@
 //                        libraries it imports whose names begin with its
 //                        name, which can be defined again; loaded again,
 //                        what changed in the files is defined again
+//   :in (games tailwind field) (const field-most 40)
+//                        what comes after the name is for that library,
+//                        one that was loaded so: it has the names that
+//                        the library has to itself, and defines there
+//
+// It goes on, as a statement does, until its brackets are closed.
 //
 // The prompt says which session what is typed is for, if not the first.
 //
@@ -91,6 +97,7 @@ function command(line) {
   const [, word, rest] = /^:(\w+)\s*(.*)$/s.exec(line.trim()) ?? [];
   if (word === 'child') return { child: rest.trim() };
   if (word === 'load') return { load: rest.trim() };
+  if (word === 'in') return { in: rest.trim() };
   if (/^\d+$/.test(rest.trim())) {
     if (word === 'use') return { use: Number(rest) };
     if (word === 'end') return { endSession: Number(rest) };
@@ -129,24 +136,21 @@ if (terminal) {
   prompt();
 }
 for await (const line of typed) {
-  if (text === '' && line.trim().startsWith(':')) {
-    if (!terminal) console.log(`> ${line.trim()}`);
-    const asked = command(line);
-    if (asked) await ask(asked);
-    else {
-      console.log('a colon begins :child (library ...), :use n, :end n or '
-                  + ':load (file)');
-    }
-    if (terminal) prompt();
-    continue;
-  }
   text += line + '\n';
   const { depth, any } = read(text);
   if (depth > 0) {
     if (terminal) process.stdout.write('  ');
     continue;
   }
-  if (any) {
+  if (text.trim().startsWith(':')) {
+    if (!terminal) console.log(`> ${text.trim()}`);
+    const asked = command(text);
+    if (asked) await ask(asked);
+    else {
+      console.log('a colon begins :child (library ...), :use n, :end n, '
+                  + ':load (file) or\n:in (library) statement ...');
+    }
+  } else if (any) {
     // a session that isn't typed says what it was sent, comments aside
     if (!terminal) {
       console.log(`> ${text.replace(/^\s*;.*\n/gm, '').trim()}`);

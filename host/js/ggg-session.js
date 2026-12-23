@@ -249,6 +249,20 @@ export function session(host) {
     }));
   }
 
+  // The same with a text, written where its shell has room, as a string
+  // that the function finds there (given-text of ggg/shell.schwa).
+  function tellText(library, name, text, ...args) {
+    if (!shown.begun || shown.halted) return;
+    const bytes = new TextEncoder().encode(text);
+    turn = turn.then(() => showing(async (shell) => {
+      const f = kept[library]?.[name];
+      if (!f || !shell?.['shell-room']) return;
+      const to = await called(shell['shell-room'], bytes.length);
+      new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+      await called(f, ...args);
+    }));
+  }
+
   // And its shell, as shell-<what>.
   const tell = (what, ...args) =>
     tellTo('(ggg shell)', `shell-${what}`, ...args);
@@ -320,17 +334,9 @@ export function session(host) {
     // shell-key-up and shell-wheel, if it does.
     tell,
     tellTo,
-    // And a text that is pasted, written where its shell has room.
-    paste(text) {
-      if (!shown.begun || shown.halted) return;
-      const bytes = new TextEncoder().encode(text);
-      turn = turn.then(() => showing(async (shell) => {
-        if (!shell['shell-paste']) return;
-        const to = await called(shell['shell-room'], bytes.length);
-        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
-        await called(shell['shell-paste']);
-      }));
-    },
+    tellText,
+    // And a text that is pasted.
+    paste: (text) => tellText('(ggg shell)', 'shell-paste', text),
     // What the session draws has another go, if it had stopped.
     again() {
       shown.halted = false;

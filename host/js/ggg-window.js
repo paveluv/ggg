@@ -38,11 +38,12 @@
 // first, and the session's statements run as ever.
 //
 // The page sends it, in this order:
-//   { begin: { canvas, size, headless, number, origin, hidden } }
+//   { begin: { canvas, size, headless, number, origin, hidden, args } }
 //                                its canvas, as an OffscreenCanvas, and
 //                                its size: across, down, and pixels to
 //                                one of those; when the page's clock
-//                                began; and whether it is hidden
+//                                began; whether it is hidden; and the
+//                                arguments that its app is run with
 //   { port }                     the port to the core
 // and from then on what happens: { size }, { pointer }, { key },
 // { keyUp }, { wheel }, { paste }, { hidden }, each with what a place
@@ -53,22 +54,26 @@
 // of its windows and of the apps of other pages, twice a second once
 // the session asked for it (ggg/watch.schwa); { stop } true to be given
 // no more frames, or false only to be answered; { goOn } to be given
-// frames again; and to the desktop's own session, { windows: [what,
-// ...] }, what it is to be told of the windows (ggg/windows.schwa).
+// frames again; to the desktop's own session, { windows: [what,
+// ...] }, what it is to be told of the windows (ggg/windows.schwa); and
+// to a console's, { sessions: { what, text, of } }, what it is told of
+// another window's session (ggg/sessions.schwa), `of` being numbers.
 // It sends the page what the session says: { said: { kind, text } } a
-// line of the kinds that ggg-session.js has, { ran } when a statement
-// is done, { word } the word that what runs looks at, which the page
-// raises to stop it, { answered } a { stop }, with when by the page's
-// clock, as soon as nothing that runs keeps it from it, { cursor }, {
-// open } an app to open in a window of its own, { stopped }, { failed
-// }, { counts } twice a second: of frames, and what the session did
-// since the last, as ggg.js tells it (state.span), when each frame was
-// begun by the page's clock, and whether it still draws (`drawing`), or
-// has stopped by a trap; { pixels } as asked, { heard } once the
-// session says something is to be heard, { watching } once it first
-// asks what the page tells of the apps, { offered } what a copy would
-// take now, and { windows } what it has done with the windows, which
-// the page hears of the desktop's own session alone.
+// line of the kinds that ggg-session.js has, { ran } when it has done
+// what one message of the core's had it do, a statement's say, { word }
+// the word that what runs looks at, which the page raises to stop it,
+// { answered } a { stop }, with when by the page's clock, as soon as
+// nothing that runs keeps it from it, { cursor }, { open } an app to
+// open in a window of its own, { stopped }, { failed }, { counts } twice
+// a second: of frames, and what the session did since the last, as
+// ggg.js tells it (state.span), when each frame was begun by the page's
+// clock, and whether it still draws (`drawing`), or has stopped by a
+// trap; { pixels } as asked, { heard } once the session says something
+// is to be heard, { watching } once it first asks what the page tells
+// of the apps, { offered } what a copy would take now, { windows } what
+// it has done with the windows, which the page hears of the desktop's
+// own session alone, and { sessions } what a console asks of another
+// window's session.
 
 import { boot } from './ggg.js';
 import { session } from './ggg-session.js';
@@ -168,6 +173,7 @@ const place = {
   cursor: (how) => postMessage({ cursor: how }),
   offered: (text) => postMessage({ offered: text }),
   windows: (what) => postMessage({ windows: what }),
+  sessions: (what) => postMessage({ sessions: what }),
   // what the page tells of the apps, which it is asked for once
   watch() {
     if (!watching) {
@@ -241,7 +247,7 @@ self.onmessage = async ({ data }) => {
     apart = performance.timeOrigin - data.begin.origin;
     try {
       state = await boot(place, null, {
-        session: app, headless: data.begin.headless,
+        session: app, headless: data.begin.headless, args: data.begin.args,
         stopped: (reason) => postMessage({ stopped: reason }),
       });
       // and the page is told of its frames, twice a second
@@ -270,6 +276,11 @@ self.onmessage = async ({ data }) => {
   else if (data.windows) {
     const [what, ...args] = data.windows;
     had?.tellTo('(ggg windows)', `windows-${what}`, ...args);
+  } else if (data.sessions) {
+    const { what, text, of } = data.sessions;
+    const name = `sessions-${what}`;
+    if (text === undefined) had?.tellTo('(ggg sessions)', name, ...of);
+    else had?.tellText('(ggg sessions)', name, text, ...of);
   }
   else if (data.hidden !== undefined) {
     unseen = data.hidden;

@@ -455,6 +455,10 @@ shaders (`tools/measure.mjs`).
   - Monitor, which shows how every app that it can see draws.
   - Demos, the directory of the demos, which the page shows first. To
     add a demo, add a row to its table.
+- `desktop/`: the desktop's own files: its core, which is the compiler
+  of all its windows (`core.schwa`); the ground, the windows and the
+  keys (`desktop.schwa`); and its consoles (`console.schwa`), whose
+  screen the Console demo has too (`console/view.schwa`).
 - `host/`: the hosts, in JavaScript and C: the only part of ggg that
   isn't written in schwa. There is a folder for each host, and folders
   for what several share.
@@ -703,6 +707,8 @@ numbers here leave room between them.
     and the host passes that on when the user copies.
   - `program` (`ggg/program.schwa`): the same for a program with no
     screen: a `main` and its arguments.
+- **55**: `sessions` (`ggg/sessions.schwa`): what a desktop's console
+  asks of the session of another window, and what it is told of it.
 - **60**: the widget kit, `ggg/ui/` (`UI.md`). Each part is a library
   of its own: `kit`, the core; `themes` and `parts`, the themes and
   what they draw; `controls`; `edit`, typed text; `lists`, lists and
@@ -1385,9 +1391,11 @@ and says "it was stopped", and the session keeps all it had.
 
 The console (`apps/console.schwa`) is a session at a screen. It is an
 app with the compiler in it, which calls `session-begin` and
-`session-statement` as its own functions, and reads the compiler's
-records to show the session's definitions. The app is interruptible,
-so the browser's host runs it in a thread of its own
+`session-statement` as its own functions. The compiler tells it about
+the session's definitions as text (`schwa/shown.schwa`). Its screen is a
+library that knows no compiler (`desktop/console/view.schwa`), which the
+desktop's consoles use too (see "A desktop" below). The app is
+interruptible, so the browser's host runs it in a thread of its own
 (`host/js/ggg-app.js`). The page's thread has the GPU and the keys. It
 sends the app what happens, and draws each frame that comes back, the
 records as the app wrote them. The app can't make a module or call
@@ -1568,8 +1576,28 @@ then (`tests/load.mjs`, with `tests/load.txt`).
 - What is said is a line for each file, "loaded (games tailwind
   field): 35 defined", and then by name what was defined again.
 - What an open library doesn't export is its own, and is not the
-  session's to name. What it exports is defined again where it is, by
-  its file: a statement that defines it is refused.
+  session's to name. What it exports is defined again in the library:
+  a statement that defines it is refused, and says where it can be.
+- A statement may be for an open library: `session-in`, at the terminal
+  `:in`, takes the library's name and then the statements, as many as
+  come after it.
+
+  ```
+  :in (games tailwind fliers) (const red (rgb #x30d060))
+  ```
+
+  They have all the names that the library has, those that it doesn't
+  export too, and what they define is defined there: this makes your
+  plane's red nose and wing tips green, and says "redefined in (games
+  tailwind fliers): red" and what was recompiled. A form to run
+  answers its value, so `:in (games tailwind fliers) red` looks at what
+  no other code can name. A new name is private to the library, since
+  only its file says what it exports. A name that it exports is
+  exported as it is now, a layout with its new fields. If something that
+  uses it no longer builds, the statement is refused and everything is
+  as it was. The file itself is not changed: loaded again, it brings
+  back its own version of what it defines. `:in` is not a form of the
+  language, so it can't be written in a file.
 - Another program loaded into the same session is the session's too,
   in the same names: one that defines a name of the first again, as
   something that the first's code can't use, is refused, and says
@@ -1698,14 +1726,48 @@ loaded into a session below the desktop's, in a window of its own.
   bigger or smaller, and two clicks on its bar have it fill the
   desktop, or go back. Alt+N is the next window, Alt+W closes the one
   that has the keys, and Alt+Return has it fill the desktop: keys that
-  the desktop keeps, and no app is told of. It is all defined again as
-  it runs: click the ground, so that what is typed at the foot is the
-  desktop's, and say where the next window is to go:
+  the desktop keeps, and no app is told of.
+- Alt+C, or "console" on a window's bar, opens a console for the
+  window, beside it. What is typed there changes the app as it goes
+  on. Try it with Fireflies: `(const ff-jar-r 60.0)`, and Return, and
+  the jar is bigger. Alt+C goes back to the app, and to its console
+  again; a console closes with its window.
+- A console lists what the app has defined, in the order of its files.
+  A click on a name shows its code as the file has it, comments and
+  all, with what it was made of and what was made of it; a click on the
+  code puts it where you type, to be changed and entered. Code of one
+  of the app's own libraries, as most of Tailwind is, comes with `:in`
+  and the library's name before it, which has it defined there:
+
+  ```
+  :in (games tailwind fliers)
+  (const red (rgb #xd8402c))
+  ```
+
+  The file itself is not changed: to keep a change, make it there too.
+- The console shows all that the app's session says, whoever asked:
+  what it logs, a mistake, a statement typed elsewhere, and the last
+  200 lines from before it was opened. `:load (games fireflies)` loads
+  the file again, as it is on the disk now, and what changed in it is
+  defined again. An app waits while a statement of its session's runs,
+  as the two share its memory; Escape breaks the statement off.
+  Control-G in a console stops the console's app.
+- The desktop has a console too: click the ground, then Alt+C. All of
+  the desktop is defined again as it runs, so this says where the next
+  window goes:
 
   ```
   (func (desk-place! [p (@ win-place)] [k i32])
     (desk-put! p 420.0 90.0 300.0 210.0))
   ```
+
+- A console is an app like any other (`desktop/console.schwa`, 30.4 KB
+  as a module), in a window with a thread of its own, so it goes on
+  while its app doesn't. It has no compiler: what it asks of another
+  window's session (`ggg/sessions.schwa`), a statement built and run,
+  a list of what there is, the page passes to the core, and tells the
+  console the answer. A statement is answered once the window's session
+  has run it.
 
 - What happens in a window goes to its app straight from the page, by
   the table that the desktop last said, and not by way of the desktop:
@@ -1734,9 +1796,14 @@ loaded into a session below the desktop's, in a window of its own.
   broken off.
 - "close" ends a window's session and those below it: their workers are
   ended, and their memories with them.
-- The line at the foot of the page takes a statement for the window
-  that has the keys: `:load (games tailwind)` loads a file into its
-  session, and `:open (games tailwind)` opens one in a new window.
+- The core has a console of its own, which needs no desktop: a line at
+  the foot of the page. Control-` shows it and puts it away. It shows
+  itself when there is no desktop, and when something goes wrong that no
+  open console tells. It takes a statement for the window that has the
+  keys, or for the desktop if none has. `:load (games tailwind)` loads
+  a file into that session, `:in (games tailwind field)` and a statement
+  is for that library of its app's, and `:open (games tailwind)` opens a
+  file in a new window.
   `?open=games/tailwind,apps/sand` opens apps as the page begins, and
   `?desktop=` leaves the desktop out.
 - A window's bar says how it draws, of the last two seconds: frames a
@@ -1796,17 +1863,19 @@ loaded into a session below the desktop's, in a window of its own.
   (`tests/desktop-sound.js`); and Monitor, told of every window, itself
   marked, and of Tailwind alone in a page beside the desktop, and
   reading what it was told as the host wrote it
-  (`tests/desktop-monitor.js`). Each is run in headless Chromium by
-  `tools/shot.mjs`, which clicks and types for it as a person would,
-  with the browser's own mouse and keys.
+  (`tests/desktop-monitor.js`); and a console, which changes Fireflies,
+  shows and edits what it is made of, and stops a statement that never
+  ends, with the desktop's own, which mends the desktop after a
+  statement broke it (`tests/desktop-console.js`). Each is run in
+  headless Chromium by `tools/shot.mjs`, which clicks and types for it
+  as a person would, with the browser's own mouse and keys.
 
 Not there yet: the windows' bars drawn by the desktop, which are the
-page's; a console of the core's own, and one for each app; threads in a
-window; the desktop redefined as it runs, reaching the apps; the host in
-C; and Monitor told of the apps by the host in C and by the window under
-Node, which tell it nothing yet. Opening Starlings still holds the other
-windows up a little: what is left is likely its shaders being read,
-which the GPU does in one thread for all.
+page's; threads in a window; the desktop redefined as it runs, reaching
+the apps; the host in C; and Monitor told of the apps by the host in C
+and by the window under Node, which tell it nothing yet. Opening
+Starlings still holds the other windows up a little: what is left is
+likely its shaders being read, which the GPU does in one thread for all.
 
 ### schwac, the compiler in schwa
 
