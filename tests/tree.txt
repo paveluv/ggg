@@ -237,6 +237,73 @@ n2: 1.5 is not a whole number, for an i32
 defined m2
 > (m2)
 7
+> :use 0
+> (import (only (ggg text) text-size text-of text-byte!))
+imported (only (ggg text) text-size text-of text-byte!)
+> :use 2
+> (func (empty) -> i32 (text-size (text-of none)))
+defined empty
+cpu-only: empty
+  calls vec-made, cpu-only itself
+  goes to the module's own memory
+> (func (emptier) -> i32 (- (empty) 1))
+defined emptier
+cpu-only: emptier (calls empty, cpu-only itself)
+> (empty)
+0
+> (func (text-size [n i32]) -> i32 n)
+then empty no longer builds:
+empty: text-size wants i32, has (@ (vec u8))
+  in (text-size (text-of none))
+> (empty)
+0
+> (import (ggg vec))
+imported (ggg vec)
+> (begin (func (text-size [t (@ (vec u8))]) -> i32 50)
+       (func (text-of [n i32]) -> i32 n)
+       (func (wrong) -> i32 1.5))
+wrong: 1.5 is not a whole number, for an i32
+> (const right 1)
+defined right
+> (empty)
+0
+> (func (text-size [t (@ (vec u8))]) -> i32 50)
+defined text-size
+recompiled: empty
+> (empty)
+50
+> (emptier)
+49
+> :child
+> (func (fuller) -> i32 (+ (text-size (text-of none)) (empty)))
+defined fuller
+cpu-only: fuller
+  calls vec-made, cpu-only itself
+  calls empty, cpu-only itself
+> (fuller)
+100
+> (func (text-size [n i32]) -> i32 n)
+text-size is (repl 2)'s, a session above this one:
+a name means one thing in every session below the one that has it
+> (import (only (ggg text) text-size))
+text-size comes from both (repl 2) and (ggg text)
+> (import (only (ggg text) text-of))
+imported (only (ggg text) text-of)
+> :use 2
+> (func (text-of [a i32]) -> (@? (vec u8)) none)
+text-of is (repl 4)'s already, a session below this one:
+a name means one thing in every session below the one that has it
+> (func (text-byte! [n i32]) -> i32 (+ n 1))
+defined text-byte!
+> (text-byte! 1)
+2
+> :use 0
+> (text-size (text-of none))
+0
+> :use 4
+> (text-byte! 2)
+3
+> :end 4
 > :end 1
 > (twice 5)
 10

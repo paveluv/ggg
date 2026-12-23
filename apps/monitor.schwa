@@ -297,14 +297,8 @@ to the GPU; and until the GPU has done it (a browser times one frame in \
 
 ;;; ---------------------------------------------------------------- the screen
 
-(var theme-k i32 0)
-
-(func (theme-k! [k i32])
-  (set! theme-k (rem (+ k themes-count) themes-count))
-  (theme-use! (themes theme-k)))
-
 (impl (app-init)
-  (theme-k! 0)
+  (themes-begin! 0)
   ;; a little smaller than a theme's own: a table of many columns
   (theme-text-px! 12.0))
 
@@ -323,7 +317,7 @@ to the GPU; and until the GPU has done it (a browser times one frame in \
 (impl (app-key [key i32] [mods i32])
   (unless (or (ui-key key mods) (command? mods))
     (when (or (= key #\t) (= key #\T))
-      (theme-k! (+ theme-k 1)))))
+      (theme-go! (+ (theme-now) 1)))))
 
 ;; What the head says: the screen, and how many apps there are.
 (func (head-text) -> (@ str)

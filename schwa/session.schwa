@@ -280,8 +280,8 @@
       (unless (fn.unusable ((@ fn) (vec-i32 fns i)))
         (vec-push-i32! own (vec-i32 fns i))))
     (when (vec-count own)
-      (answer-piece! (lib-label l) (i32 (vec-at own 0)) (vec-count own) none
-                     0 none))))
+      (answer-piece! (lib-own-label (sure l)) (i32 (vec-at own 0))
+                     (vec-count own) none 0 none))))
 
 ;; Gives every library that is loaded and has none its piece: each
 ;; after the ones it imports.
@@ -297,7 +297,7 @@
 ;; The name that the pieces of the session's own go by, as (repl): the
 ;; first session's, or (repl 1) and so on for those below it.
 (func (session-label) -> (@ str)
-  (lib-label session))
+  (lib-own-label (sure session)))
 
 ;; A unit (defs.schwa) of the session, or of a library it has loaded
 ;; open, of a file that it loaded or typed.
@@ -945,6 +945,8 @@
 ;;; the sessions above it.
 
 (func (stale? [d (@ def)]) -> i32
+  ;; what it was made of was a loan, and is no more (defs.schwa)
+  (when (< (def.built d) 0) (return 1))
   (let ([uses ((@? (vec i32)) (def.uses d))])
     (when (= uses none) (return 0))
     (for (i 0 (vec-count (sure uses)))
@@ -1074,6 +1076,9 @@
       (set! (def.unit f) (filled-hook.unit h))
       (set! (fn.written f) (filled-hook.written h))
       (set! (fn.placed f) 1)))
+  (for (i 0 (vec-count (sure unlent)))
+    (let ([u (vec-at (sure unlent) i)])
+      (set! (def.built (unlent-def.def u)) (unlent-def.built u))))
   ;; the functions that it gave places have none, a library's among
   ;; them: the next that is given one is given the first of theirs
   (for (i count (vec-count (sure c-table-fns)))
@@ -1162,6 +1167,7 @@
     (for (i 0 count)
       (i32.store ((@ i32) (+ table (shl i 2))) (vec-i32 (sure c-table-fns) i)))
     (session-defs! (vec-of c-who session-def))
+    (unlent! (vec-of c-who unlent-def))
     (set! hooks-filled (vec-of c-who filled-hook))
     (set! shaders-alone (vec-of c-who i32))
     (set! cpu-alone (vec-of c-who i32))
@@ -1241,8 +1247,10 @@
         (set! session was)
         (undo! table count filled)
         (session-defs! none)
+        (unlent! none)
         (throw mistake message path line)))
-    (session-defs! none)))
+    (session-defs! none)
+    (unlent! none)))
 
 ;; Answers a statement's pieces: one of each session that it made
 ;; something of, and of each library loaded open, each before those
@@ -1326,11 +1334,11 @@
 (func (piece-label [l (@ lib)]) -> (@ str)
   (if-some (s (lib.owner l))
     (then (let ([out (text-of c-who)])
-            (text-str! out (lib-label s))
+            (text-str! out (lib-own-label s))
             (text-byte! out 32)
-            (text-str! out (lib-label l))
+            (text-str! out (lib-own-label l))
             (text->str c-who out)))
-    (else (lib-label l))))
+    (else (lib-own-label l))))
 
 ;; A library as what a session does says it: a session by its name, and
 ;; a library loaded open by its own, and of which session, if not the
@@ -2011,7 +2019,7 @@
         (text-str! (sure answers) "session\t")
         (text-int! (sure answers) (i64 n))
         (text-byte! (sure answers) 9)
-        (text-str! (sure answers) (lib-label l))
+        (text-str! (sure answers) (lib-own-label l))
         (text-byte! (sure answers) 9)
         (text-int! (sure answers) (i64 (session-number above)))
         (text-byte! (sure answers) 10)
@@ -2314,6 +2322,7 @@
       (piece-libraries!)
       (set! answered (text-size (sure answers)))
       (define-statement! none files s)
+      (when (= (lib.called s) none) (set! (lib.called s) name))
       (catch (mistake message path line)
         (set! unit-path none)
         (in-lib! s)

@@ -2253,20 +2253,17 @@
         ;; what a library loaded open has under the name now
         [d (if-some (g given) (then (open-now g)) (else none))])
     (cond
-      [(= old d) (nop)]
-      [old
+      ;; what a session has on loan, and imports, is its own from then on
+      [(and (= old d) (or (= old none) (not (lent? (sure l) atom (sure old)))))
+       (nop)]
+      [(and old (!= old d) (not (and (lent? (sure l) atom (sure old))
+                                     (unlend! (sure l) (sure old)))))
        (fail-at c-path line
                 (string-of (str (atom-str (sure c-atoms) atom))
                            " comes from both "
                            (str (lib-label (def.lib (sure old)))) " and "
                            (str (lib-label (def.lib (sure d))))))]
-      [else
-       ;; and a name that a session below one has is none for the one
-       (when (lib.session (sure l))
-         (when-some (below (below-has (sure l) atom d))
-           (fail-at c-path line
-                    (below-said (atom-str (sure c-atoms) atom) below))))
-       (map-put! (lib.scope (sure l)) atom (i32 d))])))
+      [else (map-put! (lib.scope (sure l)) atom (i32 d))])))
 
 ;; The name that an import gives a library's name: with the import's
 ;; prefix before it, where it has one.
@@ -2294,6 +2291,7 @@
             [old (lib-ref l (prefixed prefix (map-key-at table i)))])
         (when (and (wanted? kind listed atom)
                    old (!= old ((@? def) (map-value-at table i)))
+                   (not (lent? l (prefixed prefix atom) (sure old)))
                    (or (< clash 0)
                        (name<? atom (map-key-at table clash))))
           (set! clash i)))
@@ -2307,6 +2305,7 @@
         (import-name! l (prefixed prefix (map-key-at table i))
                     ((@? def) (map-value-at table i)) line))
       (set! i (map-next table (+ i 1))))))
+
 ;; The name of the library that an import names.
 (func (import-named [spec (@? form)]) -> (@? form)
   (when (and (= (form-kind spec) kind-pair)

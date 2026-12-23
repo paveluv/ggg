@@ -15,6 +15,11 @@
 ;;; by a function, its maker, that writes all of that into a record;
 ;;; choosing another, or another accent or text size, makes the record
 ;;; again, and the next frame is drawn by it.
+;;;
+;;; An app says which theme it begins in. What is around the app may want
+;;; another, as a desktop does for all the apps in it (theme-wanted!), and
+;;; then the app is drawn in that, and follows it as it changes; until a
+;;; theme is chosen in the app itself, which it keeps.
 
 (library (ggg ui kit)
   (layer 60)
@@ -22,8 +27,9 @@
           (ggg shell))
   (export
    ;; the theme
-   theme maker part ui-theme theme-use! theme-accent! theme-text-px!
-   theme-maker theme-text-px ui-part
+   theme maker part ui-theme theme-begin! theme-use! theme-wanted!
+   theme-follow! theme-around theme-accent! theme-text-px! theme-era
+   theme-text-px ui-part
    part-ground part-card part-button part-field part-check part-radio
    part-switch part-slider part-progress part-choice part-tab part-panel
    part-row part-scrollbar part-ring part-chip part-day part-header
@@ -125,7 +131,10 @@
 (signature (maker [t (@ theme)]))
 
 (buffer ui-theme theme 1)               ; the theme the screen is drawn in
-(var theme-maker i32 0)                 ; its maker, a function's value
+(var theme-era i32 0)                   ; how many times it was made
+(var first-maker i32 0)                 ; the maker of the one that the app
+                                        ; began in, a function's value
+(var chosen-maker i32 0)                ; and of the one chosen since, or 0
 (var accent-over paint 0)               ; an accent over any theme's, or 0
 (var text-px-over f32 0.0)              ; a text size, or 0
 (var theme-text-px f32 0.0)             ; the size as it is
@@ -144,11 +153,41 @@
 (func inline (ui-font [k i32]) -> (@ font)
   (+ ui-fonts k))
 
-;; Makes the theme's record again: its maker's, with the accent and the
-;; text size over it, and every size grown or shrunk with the text.
+;; What is around the app writes the whole of the theme that it wants the
+;; app drawn in, and returns 1; or 0, and wants none. It is asked at
+;; every frame, so that the app follows it as it changes. A desktop gives
+;; this hook a body, for the apps in it; an app does not.
+(hook (theme-wanted! [t (@ theme)]) -> i32 0)
+
+(var theme-around i32 0)                ; whether a theme is wanted, and
+(buffer around theme 1)                 ; that theme
+(buffer asked theme 1)                  ; what was answered last
+
+;; Asks for the theme that is wanted, and returns whether the answer is
+;; another than it was.
+(func (theme-ask!) -> i32
+  (let ([wanted (theme-wanted! asked)]
+        [changed (!= wanted theme-around)])
+    (when wanted
+      (for (i 0 (size-of theme) 4)
+        (when (!= (i32.load ((@ i32) (+ (i32 asked) i)))
+                  (i32.load ((@ i32) (+ (i32 around) i))))
+          (set! changed 1)))
+      (when changed
+        (memory.copy around asked (size-of theme))))
+    (set! theme-around wanted)
+    changed))
+
+;; Makes the theme's record again: the one chosen in the app, or the one
+;; that is wanted, or the one it began in; with the accent and the text
+;; size over it, and every size grown or shrunk with the text.
 (func (theme-build!)
   (let ([t ui-theme])
-    (maker theme-maker t)
+    (inc! theme-era)
+    (cond
+      [chosen-maker (maker chosen-maker t)]
+      [theme-around (memory.copy t around (size-of theme))]
+      [else (maker first-maker t)])
     (when (!= accent-over 0)
       (set! (theme.accent t) accent-over))
     (let ([px (if (> text-px-over 0.0) text-px-over (theme.text-px t))]
@@ -169,10 +208,25 @@
                   (theme.heading-px t) (theme.strong t))
       (font-init! (ui-font font-mono) (theme.mono-name t) px 400))))
 
+;; Has the theme be the one that is wanted, if it is another than it was.
+;; ui-begin does it; an app that draws in the theme's colors, and has
+;; none of the kit's widgets, does it at each frame.
+(func (theme-follow!)
+  (when (theme-ask!)
+    (unless chosen-maker (theme-build!))))
+
+;; Says which theme the app begins in, by its maker, where what is around
+;; it wants none: (theme-begin! (function maker dusk)).
+(func (theme-begin! [m i32])
+  (set! first-maker m)
+  (drop (theme-ask!))
+  (theme-build!))
+
 ;; Draws the screen in the theme that a maker makes, from the next frame
-;; on: (theme-use! (function maker dusk)).
+;; on, whatever is wanted around the app; or with 0, in the one that is
+;; wanted, or that it began in.
 (func (theme-use! [m i32])
-  (set! theme-maker m)
+  (set! chosen-maker m)
   (theme-build!))
 
 ;; An accent over the theme's, or 0 for the theme's own.
@@ -387,6 +441,7 @@
       (set! ui-began t))
     (set! ui-time (f32 (/ (- t ui-began) 1000.0)))
     (set! ui-now t))
+  (theme-follow!)
   (set! ui-screen-w w)
   (set! ui-screen-h h)
   (set! hit-depth 0)

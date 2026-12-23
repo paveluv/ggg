@@ -25,12 +25,46 @@
 ;;;
 ;;; is where the next window goes.
 ;;;
+;;; The desktop is drawn in a theme of the kit's (ggg/ui/themes.schwa),
+;;; and so is every app in it that the kit draws, but for one in which
+;;; another theme was chosen. Alt and T is the next theme; and any other
+;;; is a statement:
+;;;
+;;;   (func (desk-theme! [t (@ theme)])
+;;;     (paper t)
+;;;     (set! (theme.accent t) (rgb #x2a6f97)))
+;;;
 ;;; The apps below it see its names, and one that defined a name of it
 ;;; again would be refused: so each name of the desktop's own begins
-;;; with desk-.
+;;; with desk-. What it only imports is no hindrance to them.
 
 (module (desktop desktop)
-  (import (ggg base) (ggg gfx) (ggg shell) (ggg windows)))
+  (import (ggg base) (ggg gfx) (ggg shell) (ggg windows) (ggg sessions)
+          (ggg ui kit) (ggg ui themes)))
+
+;;; ---------------------------------------------------------------- the theme
+
+;; Writes the theme that the desktop and the apps in it are drawn in,
+;; from the next frame on. It is run by each of them.
+(func (desk-theme! [t (@ theme)])
+  (dusk t))
+
+(impl (theme-wanted! [t (@ theme)]) -> i32
+  (desk-theme! t)
+  1)
+
+;; The next theme of all, by a statement of the desktop's to itself, as
+;; one that is typed in its console: what a session defines is what
+;; reaches the sessions below it, and not what it holds in a variable.
+(var desk-theme-k i32 0)
+
+(data desk-makers (@ str) "dusk" "paper" "glass" "line")
+
+(func (desk-theme-next!)
+  (set! desk-theme-k (rem (+ desk-theme-k 1) themes-count))
+  (ses-ask win-desktop ses-statement
+           (string-of "(func (desk-theme! [t (@ theme)])\n  ("
+                      (str (^ (+ desk-makers desk-theme-k))) " t))")))
 
 ;;; ---------------------------------------------------------------- the apps
 ;;; An app is a row here: its file, as the core loads it; its name; and
@@ -77,9 +111,10 @@
 (var desk-over i32 -1)                  ; the card the pointer is over
 (var desk-opened i32 -1)                ; the app last opened, or -1
 
-(buffer desk-big font 1)
+(buffer desk-big font 1)                ; the desktop's name, and an app's
 (buffer desk-names font 1)
-(buffer desk-small font 1)
+(buffer desk-colors win-colors 1)
+(var desk-era i32 0)                    ; the theme that those are of
 
 ;;; ---------------------------------------------------------------- drawing
 
@@ -88,6 +123,7 @@
   "Alt+C  a console for the window, and back;"
   "for the desktop, if its ground was clicked"
   "Alt+N  the next window"
+  "Alt+T  the next theme, of all the apps"
   "Alt+W  closes the window"
   "Alt+Return, or two clicks on its bar:"
   "the window fills the desktop, and back"
@@ -97,42 +133,59 @@
 (func (desk-card [i i32])
   (let ([y (desk-card-top i)]
         [a (desk-app-at i)]
-        [lit (if (= i desk-over) 1.0 0.0)])
-    (fill-round-box desk-left y desk-card-w desk-card-h
-                    (mix (alpha (rgb #x151936) 0.85)
-                         (alpha (rgb #x272d60) 0.95) lit)
-                    12.0)
-    (stroke-box desk-left y desk-card-w desk-card-h
-                (mix (alpha (rgb #x8f95b8) 0.25) (alpha (rgb #xeaff9a) 0.9)
-                     lit)
-                1.5 12.0)
+        [t ui-theme])
+    (ui-part part-card desk-left y desk-card-w desk-card-h 0 0.0)
+    (when (= i desk-over)
+      (stroke-box desk-left y desk-card-w desk-card-h (theme.accent t)
+                  (* 1.5 (theme.line t)) (theme.radius-big t)))
     (drop (draw-text (+ desk-left 16.0) (+ y 10.0) (desk-app.name a)
-                     (rgb #xf4f0ff) desk-names))
+                     (theme.ink t) desk-names))
     (drop (draw-text (+ desk-left 16.0) (+ y 36.0) (desk-app.about a)
-                     (rgb #xb8bcd8) desk-small))))
+                     (theme.ink-dim t) (ui-font font-small)))))
+
+;; What the theme says of things that are none of the kit's: two sizes
+;; of its fonts, and the colors of the windows' bars and edges, which
+;; the host draws.
+(func (desk-look!)
+  (when (!= desk-era theme-era)
+    (set! desk-era theme-era)
+    (let ([t ui-theme]
+          [c desk-colors])
+      (set! (win-colors.ground c) (i32 (theme.ground t)))
+      (set! (win-colors.bar c) (i32 (theme.surface t)))
+      (set! (win-colors.ink c) (i32 (theme.ink t)))
+      (set! (win-colors.dim c) (i32 (theme.ink-dim t)))
+      (set! (win-colors.button c) (i32 (theme.face t)))
+      (set! (win-colors.edge c) (i32 (theme.edge t)))
+      (set! (win-colors.keys c) (i32 (theme.accent t)))
+      (win-paint c)
+      (font-init! desk-big (theme.heading-name t) 34.0 (theme.strong t))
+      (font-init! desk-names (theme.heading-name t) 18.0
+                  (theme.strong t)))))
 
 (impl (app-draw [w f32] [h f32])
-  (fill-box 0.0 0.0 w h
-            (linear-gradient 0.0 0.0 w h (rgb #x0b1230) (rgb #x1d1030)))
-  (fill-circle (* 0.7 w) (* 0.45 h) (* 0.6 (max w h))
-               (radial-gradient (* 0.7 w) (* 0.45 h) (* 0.6 (max w h))
-                                (alpha (rgb #x7a6cff) 0.16)
-                                (alpha (rgb #x7a6cff) 0.0)))
-  (drop (draw-text desk-left 22.0 "ggg" (rgb #xf4f0ff) desk-big))
-  (for (i 0 desk-count)
-    (desk-card i))
-  (drop (draw-text desk-left (+ (desk-card-top desk-count) 6.0)
-                   (if (>= desk-opened 0)
-                       (string-of "Opening "
-                                  (str (desk-app.name
-                                        (desk-app-at desk-opened))))
-                       "A click opens an app in a window")
-                   (rgb #x8f95b8) desk-small))
-  (for (i 0 (/ (size-of desk-hints) (size-of i32)))
-    (drop (draw-text desk-left
-                     (+ (desk-card-top desk-count) 30.0 (* 20.0 (f32 i)))
-                     (^ (+ ((@ (@ str)) desk-hints) i))
-                     (alpha (rgb #x8f95b8) 0.7) desk-small))))
+  (ui-begin w h)
+  (desk-look!)
+  (let ([t ui-theme]
+        [small (ui-font font-small)])
+    (ui-part part-ground 0.0 0.0 w h 0 0.0)
+    (drop (draw-text desk-left 22.0 "ggg" (theme.ink t) desk-big))
+    (for (i 0 desk-count)
+      (desk-card i))
+    (drop (draw-text desk-left (+ (desk-card-top desk-count) 6.0)
+                     (if (>= desk-opened 0)
+                         (string-of "Opening "
+                                    (str (desk-app.name
+                                          (desk-app-at desk-opened))))
+                         "A click opens an app in a window")
+                     (theme.ink-dim t) small))
+    (for (i 0 (/ (size-of desk-hints) (size-of i32)))
+      (drop (draw-text desk-left
+                       (+ (desk-card-top desk-count) 30.0
+                          (* 20.0 (f32 i)))
+                       (^ (+ ((@ (@ str)) desk-hints) i))
+                       (theme.ink-faint t) small))))
+  (ui-end))
 
 ;;; ------------------------------------------------------------ the windows
 
@@ -417,12 +470,14 @@
 ;;; The keys that the desktop keeps, each with Alt.
 
 (data desk-kept i32
-  #\c mod-alt  #\n mod-alt  #\w mod-alt  key-return mod-alt)
+  #\c mod-alt  #\n mod-alt  #\t mod-alt  #\w mod-alt
+  key-return mod-alt)
 
 (impl (win-key [key i32] [mods i32])
   (case key
     [(#\c) (desk-console-or-back!)]
     [(#\n) (when (> desk-open 0) (desk-raise! 0) (desk-show!))]
+    [(#\t) (desk-theme-next!)]
     [(#\w) (when (>= desk-keys 0) (win-close desk-keys))]
     [(key-return)
      (let ([i (desk-find desk-keys)])
@@ -452,9 +507,7 @@
   (desk-fit!))
 
 (impl (app-init)
-  (font-init! desk-big "sans-serif" 34.0 700)
-  (font-init! desk-names "sans-serif" 18.0 700)
-  (font-init! desk-small "sans-serif" 13.0 500)
+  (themes-begin! 0)
   (win-keep ((@ win-key-kept) desk-kept)
             (/ (size-of desk-kept) (size-of win-key-kept))))
 

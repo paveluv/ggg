@@ -486,17 +486,11 @@ out/serve-tls/root.pem."))
 
 ;;; ---------------------------------------------------------------- the screen
 
-(var theme-k i32 0)
-
-(func (theme-k! [k i32])
-  (set! theme-k (rem (+ k themes-count) themes-count))
-  (theme-use! (themes theme-k)))
-
 (impl (app-init)
   (set! url (text-of none))
   (set! said (text-of none))
   (text-is! (sure url) (^ preset-urls))
-  (theme-k! 0))
+  (themes-begin! 0))
 
 (impl (app-frame [t f64])
   (drop (net-turn!)))
@@ -516,7 +510,7 @@ out/serve-tls/root.pem."))
       [(and (>= key #\1) (< key (+ #\1 presets))) (preset! (- key #\1))]
       [(= key key-return) (show-check! (+ shown 1))]
       [(= key key-backspace) (show-check! (- shown 1))]
-      [(or (= key #\t) (= key #\T)) (theme-k! (+ theme-k 1))]
+      [(or (= key #\t) (= key #\T)) (theme-go! (+ (theme-now) 1))]
       [else (nop)])))
 
 (impl (app-draw [w f32] [h f32])

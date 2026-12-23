@@ -180,6 +180,44 @@ m
 (func (m2) -> i32 (+ m 1))
 (m2)
 
+;; what a session only imports, one below it has on loan: a name of its
+;; own takes its place, for it and those below it, and what was made of
+;; the loan is built again; or the statement is refused, and it is on
+;; loan as before. What it imports itself is no loan
+:use 0
+(import (only (ggg text) text-size text-of text-byte!))
+:use 2
+(func (empty) -> i32 (text-size (text-of none)))
+(func (emptier) -> i32 (- (empty) 1))
+(empty)
+(func (text-size [n i32]) -> i32 n)
+(empty)
+(import (ggg vec))
+;; made of both of these, and as it was after a mistake
+(begin (func (text-size [t (@ (vec u8))]) -> i32 50)
+       (func (text-of [n i32]) -> i32 n)
+       (func (wrong) -> i32 1.5))
+(const right 1)
+(empty)
+(func (text-size [t (@ (vec u8))]) -> i32 50)
+(empty)
+(emptier)
+:child
+(func (fuller) -> i32 (+ (text-size (text-of none)) (empty)))
+(fuller)
+(func (text-size [n i32]) -> i32 n)
+(import (only (ggg text) text-size))
+(import (only (ggg text) text-of))
+:use 2
+(func (text-of [a i32]) -> (@? (vec u8)) none)
+(func (text-byte! [n i32]) -> i32 (+ n 1))
+(text-byte! 1)
+:use 0
+(text-size (text-of none))
+:use 4
+(text-byte! 2)
+:end 4
+
 ;; a session ends with those below it; statements are then for the one
 ;; above, and the ended are none
 :end 1

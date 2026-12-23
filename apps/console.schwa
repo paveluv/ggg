@@ -127,19 +127,20 @@
         [y (+ view-pad 6.0)]
         [line-h (view-line-h)])
     (fill-box panel-x 0.0 panel-w panel-top ground-pane)
-    (fill-box panel-x 0.0 1.0 panel-top view-edge)
+    (fill-box panel-x 0.0 1.0 panel-top (look.edge view-look))
     (unless (session-fills? (str-bytes "app-draw")
                             (str-len "app-draw"))
-      (view-plain x y "What the session draws is shown here. Define" view-dim)
+      (view-plain x y "What the session draws is shown here. Define"
+                  (look.dim view-look))
       (view-plain x (+ y line-h) "app-draw, and then define it again:"
-                  view-dim)
+                  (look.dim view-look))
       (view-plain x (+ y (* 2.5 line-h))
-                  "(impl (app-draw [w f32] [h f32])" view-faint)
+                  "(impl (app-draw [w f32] [h f32])" (look.faint view-look))
       (view-plain x (+ y (* 3.5 line-h))
                   "  (fill-circle (/ w 2.0) (/ h 2.0) 60.0"
-                  view-faint)
+                  (look.faint view-look))
       (view-plain x (+ y (* 4.5 line-h))
-                  "               (rgb #xffc857)))" view-faint))))
+                  "               (rgb #xffc857)))" (look.faint view-look)))))
 
 (impl (app-draw [w f32] [h f32])
   (view-measure!)

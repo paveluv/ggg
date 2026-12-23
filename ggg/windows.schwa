@@ -23,10 +23,10 @@
 (library (ggg windows)
   (layer 10)
   (import (ggg base))
-  (export win-place win-key-kept
+  (export win-place win-key-kept win-colors
           win-inside win-bar win-left win-right win-top win-bottom
           win-desktop win-none
-          win-show win-keep win-open win-close win-stop
+          win-show win-keep win-paint win-open win-close win-stop
           win-opened win-closed win-console win-pointer win-key))
 
 ;; Where a window is on the desktop, in logical pixels, with its bar.
@@ -38,6 +38,18 @@
 ;; what is held with it, no more and no less (ggg/shell.schwa). A letter
 ;; is a small one, whatever Alt makes of it.
 (layout win-key-kept [key i32] [mods i32])
+
+;; The colors of the windows' bars and edges, each #xAARRGGBB.
+(layout win-colors
+  [ground i32]                          ; under a bar, and in a window that
+                                        ; has drawn nothing yet
+  [bar i32]                             ; a bar, over that
+  [ink i32]                             ; its text
+  [dim i32]                             ; and what it says of how the
+                                        ; window draws
+  [button i32]                          ; under a button of it
+  [edge i32]                            ; around a window
+  [keys i32])                           ; and around the one with the keys
 
 ;; What of a window the pointer is on: the app's own picture, the bar, or
 ;; an edge; a corner is two edges, a bit each.
@@ -65,6 +77,9 @@
 ;; them (win-key), and no app is. While a statement is typed on the
 ;; desktop's line, only those with Control, Alt or Meta are kept.
 (host-func (win-keep [at (@ win-key-kept)] [n i32]) "windows" "keep")
+
+;; Colors the windows' bars and edges, from now on.
+(host-func (win-paint [colors (@ win-colors)]) "windows" "paint")
 
 ;; Opens an app in a window of its own, by its file, as "(desktop
 ;; console)", for window `of`, or for the desktop: the app is run with

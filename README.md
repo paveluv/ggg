@@ -1521,10 +1521,18 @@ terminal those are `:child (ggg text)`, `:use 1` and `:end 1`
   statement, each in its own session. If one of them no longer builds,
   the statement is refused, and says which session's it was: "then
   four of (repl 1) no longer builds". Every session is then as it was.
-- A name means one thing in every session below the one that has it:
-  a session below can't define it again, and a session can't define,
-  or import, a name that a session below it has already. Siblings may
-  each have a name of their own that is the same.
+  A session that loaded a file is called by it: "then its of (apps
+  widgets) no longer builds".
+- A name that a session defines means one thing in every session below
+  it: a session below can't define it again, and a session can't
+  define a name that a session below it has already. Siblings may each
+  have a name of their own that is the same.
+- A name that a session only imports is lent to the sessions below it.
+  One of those may define or import something else by that name, for
+  itself and those below it, as if the name were not there: so an app
+  that builds alone also loads below a desktop, whatever the desktop
+  imports. What had been made of the lent name is built again with the
+  new one, in the same statement.
 - State is each session's own. One below begins with the definitions
   above it and their first values, and not with what the session above
   has set them to since; a global of the session above is set below as
@@ -1761,7 +1769,27 @@ loaded into a session below the desktop's, in a window of its own.
     (desk-put! p 420.0 90.0 300.0 210.0))
   ```
 
-- A console is an app like any other (`desktop/console.schwa`, 30.4 KB
+- The desktop, the windows' bars, the consoles and every app drawn by
+  the widget kit share a theme, which one function of the desktop's
+  writes. Alt+T is the next of the kit's four, and any other is typed
+  in the desktop's console:
+
+  ```
+  (func (desk-theme! [t (@ theme)])
+    (paper t)
+    (set! (theme.accent t) (rgb #x2a6f97)))
+  ```
+
+  All of them are drawn in it from their next frame. An app in which a
+  theme was chosen, as T does in Widgets and Monitor, keeps that one,
+  until "Desktop" is chosen there. An app that draws in colors of
+  its own, as the games do, is as it was. A desktop's theme that traps
+  stops every app that is drawn in it; they go on once it is defined
+  again. The kit asks for the theme by a hook, `theme-wanted!`, at each
+  frame (`UI.md`, Themes), and the desktop gives that hook its body:
+  what a session defines is what reaches the apps below it, and not
+  what it sets a variable to.
+- A console is an app like any other (`desktop/console.schwa`, 31.8 KB
   as a module), in a window with a thread of its own, so it goes on
   while its app doesn't. It has no compiler: what it asks of another
   window's session (`ggg/sessions.schwa`), a statement built and run,
@@ -1850,7 +1878,7 @@ loaded into a session below the desktop's, in a window of its own.
   page of its own beside it, and Monitor in a page of its own sees a
   desktop's windows. Monitor's picture changes twice a second; its
   frames between are the same as the last, and not drawn again. It is
-  55.5 KB.
+  55.8 KB.
 - Two windows told the pointer and the keys apart, one closed, one
   stopped and gone on by their buttons, and one made smaller, each
   saying on its bar how it draws, are a test (`tests/desktop.js`); and
@@ -1866,14 +1894,17 @@ loaded into a session below the desktop's, in a window of its own.
   (`tests/desktop-monitor.js`); and a console, which changes Fireflies,
   shows and edits what it is made of, and stops a statement that never
   ends, with the desktop's own, which mends the desktop after a
-  statement broke it (`tests/desktop-console.js`). Each is run in
+  statement broke it (`tests/desktop-console.js`); and a theme that
+  Widgets, Monitor, a console and the bars all follow, that Widgets
+  leaves for one of its own, and that is broken and mended
+  (`tests/desktop-theme.js`). Each is run in
   headless Chromium by `tools/shot.mjs`, which clicks and types for it
   as a person would, with the browser's own mouse and keys.
 
 Not there yet: the windows' bars drawn by the desktop, which are the
-page's; threads in a window; the desktop redefined as it runs, reaching
-the apps; the host in C; and Monitor told of the apps by the host in C
-and by the window under Node, which tell it nothing yet. Opening
+page's; threads in a window; the host in C; and Monitor told of the
+apps by the host in C and by the window under Node, which tell it
+nothing yet. Opening
 Starlings still holds the other windows up a little: what is left is
 likely its shaders being read, which the GPU does in one thread for all.
 

@@ -24,7 +24,7 @@
 
 (module (desktop console)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg atoms)
-          (ggg args) (ggg gfx) (ggg shell) (ggg sessions)
+          (ggg args) (ggg gfx) (ggg shell) (ggg sessions) (ggg ui kit)
           (desktop console view)))
 
 (var con-of i32 -1)                     ; the session it is for
@@ -151,6 +151,39 @@
   (set! con-over 1)
   (view-note! "that window was closed"))
 
+;;; ---------------------------------------------------------------- the look
+;;; It is drawn in the desktop's theme, where the desktop has one, and
+;;; follows it as the apps with widgets do (theme-wanted!).
+
+(var con-era i32 0)                     ; the theme that it is drawn in
+
+;; Whether a color is a light one.
+(func (con-light? [p paint]) -> i32
+  (let ([c (i32 p)])
+    (> (+ (* 2 (bit-and (shr-u c 16) 255)) (* 5 (bit-and (shr-u c 8) 255))
+          (bit-and c 255))
+       1024)))
+
+(func (con-look!)
+  (theme-follow!)
+  (when (= con-era theme-era) (return))
+  (set! con-era theme-era)
+  (let ([t ui-theme]
+        [l view-look])
+    (set! (look.ground l) (theme.ground t))
+    (set! (look.typed l) (theme.surface t))
+    (set! (look.panel l) (alpha (theme.surface t) 0.5))
+    (set! (look.status l) (theme.face t))
+    (set! (look.edge l) (theme.edge t))
+    (set! (look.bar l) (theme.ink-faint t))
+    (set! (look.ink l) (theme.ink t))
+    (set! (look.dim l) (theme.ink-dim t))
+    (set! (look.faint l) (theme.ink-faint t))
+    (set! (look.lit l) (alpha (theme.accent t) 0.3))
+    (set! (look.alone l) (alpha (theme.danger t) 0.45))
+    (set! (look.picked l) (alpha (theme.ink t) 0.08))
+    (view-codes! (con-light? (theme.ground t)))))
+
 ;;; ---------------------------------------------------------------- the app
 
 ;; Reads the argument, a whole number.
@@ -178,6 +211,7 @@
 ;; Beside the lines on a wide screen is what the session has; over them
 ;; on a narrow one, if it is tall enough.
 (impl (app-draw [w f32] [h f32])
+  (con-look!)
   (view-measure!)
   (let ([foot (- h (view-status-h))])
     (cond

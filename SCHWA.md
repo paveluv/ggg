@@ -194,11 +194,12 @@ calls from then on. `:child (ggg text)` begins a session below the
 one typed for, with a memory of its own, which has the names above it
 and none of a sibling's; `:use 1` types for session 1, `:end 1` ends
 it. What a session defines again reaches those below it, and is
-refused if what they made of it no longer builds. A name means one
-thing in every session below the one that has it: none below defines
-it again, but for a hook, which a session gives a body of its own with
-`impl`, for it and those below it (README.md, A session;
-`tests/tree.schwa`). `:load (games tailwind)` takes a program's files
+refused if what they made of it no longer builds. A name that a
+session defines means one thing in every session below it: none below
+defines it again, but for a hook, which a session gives a body of its
+own with `impl`, for it and those below it. A name that it only
+imports, one below may define or import as something else (README.md,
+A session; `tests/tree.schwa`). `:load (games tailwind)` takes a program's files
 as the session's own, its libraries of the same name open, and loaded
 again, defines again what changed and keeps the state of what didn't
 (`tests/load.mjs`). `:in (games tailwind field) statement ...` is for
@@ -1776,7 +1777,10 @@ between frames, by the id the app gives each widget.
   (set! volume (ui-slider id-volume x y2 200.0 (ui-control-h) volume
                           0.0 100.0))
   (ui-end))                             ; popups and tips over all
-(theme-use! (function maker paper))     ; any time: the next frame shows it
+(theme-begin! (function maker paper))   ; in app-init: a desktop's comes
+                                        ; before it, if there is one
+(theme-use! (function maker glass))     ; any time: the next frame shows
+                                        ; it, and it is kept
 ```
 
 - **Ids** are `consts`, one a widget; `(ui-id id k)` for a list's rows.

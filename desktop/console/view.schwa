@@ -33,7 +33,7 @@
    view-list! view-told! view-words-known!
    ;; the screen
    view-init! view-measure! view-status-h view-lay! view-draw
-   view-plain view-dim view-faint view-edge view-pad view-line-h
+   view-plain view-pad view-line-h look view-look view-codes!
    ;; and what happens
    view-frame! view-key view-paste view-wheel view-pointer
    view-text
@@ -80,45 +80,79 @@
 (const rows-most 12)                    ; of the statement, on the screen,
                                         ; or more on a tall one
 
-(const ground #xff0e1019)
-(const ground-typed #xff151826)
-(const ground-panel #xff12141f)
-(const ground-status #xff1b1f31)
-(const edge #xff262b40)
-(const edge-bar #xff444b6b)
-(const ink #xffd9dce6)
-(const ink-dim #xff6f7594)
-(const ink-faint #xff4a4f69)
-(const lit #xff39406a)              ; behind what is chosen
-(const lit-pair #xff4c5a2e)         ; behind a bracket and its other
-(const lit-alone #xff7a2634)        ; behind a bracket that has none
-(const lit-picked #xff1d2135)       ; behind a line that was clicked
+;; The colors that it is all drawn in. The app may write others over
+;; these (view-look) between two frames.
+(layout look
+  [ground i64]                        ; under the lines
+  [typed i64]                         ; under what is typed
+  [panel i64]                         ; under what the session has
+  [status i64]                        ; under the line at the foot
+  [edge i64]                          ; between those
+  [bar i64]                           ; which rows are on the screen
+  [ink i64] [dim i64] [faint i64]
+  [lit i64]                           ; behind what is chosen
+  [pair i64]                          ; behind a bracket and its other
+  [alone i64]                         ; behind a bracket that has none
+  [picked i64]                        ; behind a line that was clicked
+  [codes i64 9]                       ; a statement's, by class
+  [says i64 7])                       ; and a line's, by its kind
+
+(buffer view-look look 1)
+
+(func (class-ink [class i32]) -> paint
+  (^ (+ (look.codes view-look) class)))
+
+(func (line-ink [kind i32]) -> paint
+  (^ (+ (look.says view-look) kind)))
+
+;; Writes n colors.
+(func (inks! [to (@ paint)] [from (@ i32)] [n i32])
+  (for (i 0 n)
+    (set! (^ (+ to i)) (i64-u (bit-or #xff000000 (^ (+ from i)))))))
+
+;; The colors of a statement and of the lines, on a dark ground and on a
+;; light one, but for those that are drawn in the inks.
+(data codes-dark i32
+  0 #x5b6788 #xb5d98a #xf2a272 #x8088a8 #xc79bf2 #x7fb0ff #xffd27a #x79d4c4)
+(data codes-light i32
+  0 #x7c7f8c #x3f7020 #xa94a12 #x74706a #x7c3db4 #x1f59b5 #x865d00 #x176f64)
+(data says-dark i32
+  #x7d9a78 #xf0707c #xf4f0ff #xa9b0cc #xf2a272)
+(data says-light i32
+  #x4d6e48 #xb3263b #x14100c #x55566a #xa94a12)
+
+;; Colors statements and lines for a ground that is light, or dark; the
+;; inks are to be there already.
+(func (view-codes! [light i32])
+  (let ([l view-look])
+    (inks! (look.codes l) (if light codes-light codes-dark) 9)
+    (inks! (look.says l) (if light says-light says-dark) 5)
+    (set! (^ (look.codes l)) (look.ink l))
+    (set! (^ (+ (look.says l) line-statement)) (look.dim l))
+    (set! (^ (+ (look.says l) line-note)) (look.dim l))
+    (set! (look.pair l) (if light (rgb #xc4dda0) (rgb #x4c5a2e)))))
+
+;; The colors that it begins in.
+(func (look-first!)
+  (let ([l view-look])
+    (set! (look.ground l) (rgb #x0e1019))
+    (set! (look.typed l) (rgb #x151826))
+    (set! (look.panel l) (rgb #x12141f))
+    (set! (look.status l) (rgb #x1b1f31))
+    (set! (look.edge l) (rgb #x262b40))
+    (set! (look.bar l) (rgb #x444b6b))
+    (set! (look.ink l) (rgb #xd9dce6))
+    (set! (look.dim l) (rgb #x6f7594))
+    (set! (look.faint l) (rgb #x4a4f69))
+    (set! (look.lit l) (rgb #x39406a))
+    (set! (look.alone l) (rgb #x7a2634))
+    (set! (look.picked l) (rgb #x1d2135))
+    (view-codes! 0)))
 
 ;; What a byte of a statement is, for its color.
 (consts 0
   class-plain class-comment class-string class-number class-bracket
   class-defines class-form class-own class-library)
-
-(func (class-ink [class i32]) -> paint
-  (case class
-    [(class-comment) (rgb #x5b6788)]
-    [(class-string) (rgb #xb5d98a)]
-    [(class-number) (rgb #xf2a272)]
-    [(class-bracket) (rgb #x8088a8)]
-    [(class-defines) (rgb #xc79bf2)]
-    [(class-form) (rgb #x7fb0ff)]
-    [(class-own) (rgb #xffd27a)]
-    [(class-library) (rgb #x79d4c4)]
-    [else ink]))
-
-(func (line-ink [kind i32]) -> paint
-  (case kind
-    [(line-said) (rgb #x7d9a78)]
-    [(line-mistake) (rgb #xf0707c)]
-    [(line-value) (rgb #xf4f0ff)]
-    [(line-logged) (rgb #xa9b0cc)]
-    [(line-stopped) (rgb #xf2a272)]
-    [else ink-dim]))
 
 ;;; ---------------------------------------------------------------- reading
 ;;; A statement is read here only as far as its colors and its brackets
@@ -731,6 +765,7 @@
     found))
 
 (func (view-init!)
+  (look-first!)
   (font-init! mono face type-px 400)
   (vec-begin! lines none)
   (vec-begin! line-rows none)
@@ -815,10 +850,11 @@
           [y (+ lines-top pad (* (f32 k) line-h))]
           [bytes (+ (str-bytes (line.text l)) (row.from r))])
       (when (= (row.of r) picked)
-        (fill-box 0.0 y lines-w line-h lit-picked))
+        (fill-box 0.0 y lines-w line-h (look.picked view-look)))
       (cond
         [(= (line.kind l) line-statement)
-         (view-plain pad y (if (= (row.from r) 0) ">" " ") ink-faint)
+         (view-plain pad y (if (= (row.from r) 0) ">" " ")
+                     (look.faint view-look))
          ;; a statement has its classes (view-say!)
          (draw-code (text-x) y bytes
                     (+ (sure (line.classes l)) (row.from r)) (row.n r))]
@@ -839,19 +875,21 @@
 
 (func (draw-typed)
   (fill-box 0.0 (- typed-top 6.0) lines-w
-            (+ (* (f32 typed-shown) line-h) 12.0) ground-typed)
-  (fill-box 0.0 (- typed-top 6.0) lines-w 1.0 edge)
+            (+ (* (f32 typed-shown) line-h) 12.0) (look.typed view-look))
+  (fill-box 0.0 (- typed-top 6.0) lines-w 1.0 (look.edge view-look))
   (when (chosen?)
-    (light! (min anchor cursor) (max anchor cursor) lit))
+    (light! (min anchor cursor) (max anchor cursor) (look.lit view-look)))
   (when (>= pair-a 0)
-    (light! pair-a (+ pair-a 1) (if (>= pair-b 0) lit-pair lit-alone))
+    (light! pair-a (+ pair-a 1) (if (>= pair-b 0)
+                                    (look.pair view-look)
+                                    (look.alone view-look)))
     (when (>= pair-b 0)
-      (light! pair-b (+ pair-b 1) lit-pair)))
+      (light! pair-b (+ pair-b 1) (look.pair view-look))))
   (for (k 0 typed-shown)
     (let ([r (vec-at typed-rows (+ typed-first k))]
           [y (+ typed-top (* (f32 k) line-h))])
       (view-plain pad y (if (= (row.from r) 0) ">" " ")
-                  (if busy ink-faint ink-dim))
+                  (if busy (look.faint view-look) (look.dim view-look)))
       (draw-code (text-x) y (+ typed (row.from r))
                  (+ typed-classes (row.from r)) (row.n r))))
   ;; the cursor, which is lit most of each second after a key
@@ -860,7 +898,7 @@
           [r (vec-at typed-rows (typed-row-of cursor))])
       (fill-box (+ (text-x) (* (f32 (- cursor (row.from r))) char-w))
                 (+ typed-top (* (f32 (- at typed-first)) line-h))
-                2.0 line-h ink))))
+                2.0 line-h (look.ink view-look)))))
 
 (func (draw-panel)
   (let ([x (+ panel-x pad)]
@@ -874,13 +912,13 @@
                         4)))]
         [told-h (* (f32 told-rows) line-h)]
         [bottom (+ panel-top panel-h)])
-    (fill-box panel-x panel-top panel-w panel-h ground-panel)
+    (fill-box panel-x panel-top panel-w panel-h (look.panel view-look))
     (when (> panel-top 0.0)
-      (fill-box panel-x panel-top panel-w 1.0 edge))
+      (fill-box panel-x panel-top panel-w 1.0 (look.edge view-look)))
     (if (> panel-x 0.0)
-        (fill-box panel-x panel-top 1.0 panel-h edge)
-        (fill-box panel-x (- bottom 1.0) panel-w 1.0 edge))
-    (view-plain x y "the session has" ink-dim)
+        (fill-box panel-x panel-top 1.0 panel-h (look.edge view-look))
+        (fill-box panel-x (- bottom 1.0) panel-w 1.0 (look.edge view-look)))
+    (view-plain x y "the session has" (look.dim view-look))
     (set! showns-top (+ y line-h 6.0))
     (set! showns-rows
           (max 1 (i32 (/ (- bottom showns-top told-h (* 2.0 pad)) line-h))))
@@ -898,14 +936,14 @@
     (set! panel-scroll
           (max 0 (min panel-scroll (- (vec-count showns) showns-rows))))
     (when (= (vec-count showns) 0)
-      (view-plain x showns-top "nothing of its own yet" ink-faint))
+      (view-plain x showns-top "nothing of its own yet" (look.faint view-look)))
     (for (k 0 (min showns-rows (- (vec-count showns) panel-scroll)))
       (let ([s (vec-at showns (+ panel-scroll k))]
             [row-y (+ showns-top (* (f32 k) line-h))]
             [name-x (+ x (* 10.0 char-w))]
             [room (- panel-cols 12 (str-len (shown.name s)))])
         (when (row-chosen? (+ panel-scroll k))
-          (fill-box panel-x row-y panel-w line-h lit-picked))
+          (fill-box panel-x row-y panel-w line-h (look.picked view-look)))
         (view-plain x row-y (shown.kind s) (class-ink class-defines))
         (view-plain name-x row-y (shown.name s) (class-ink class-own))
         (when (> room 3)
@@ -914,12 +952,12 @@
                                   char-w))
                             row-y (str-bytes (shown.says s))
                             (min room (str-len (shown.says s)))
-                            ink-dim mono)))))
+                            (look.dim view-look) mono)))))
     (draw-bar showns-top showns-rows panel-scroll (vec-count showns))
     ;; what is said of the one that was clicked, at the panel's foot
     (when told-rows
       (let ([top tolds-top])
-        (fill-box panel-x (- top 8.0) panel-w 1.0 edge)
+        (fill-box panel-x (- top 8.0) panel-w 1.0 (look.edge view-look))
         (for (k 0 told-rows)
           (let ([t (vec-at tolds (+ told-scroll k))]
                 [row-y (+ top (* (f32 k) line-h))])
@@ -927,10 +965,10 @@
               (then (draw-code x row-y (told.text t) classes (told.n t)))
               (else
                (when-some (head (told.head t))
-                 (view-plain x row-y head ink-dim))
+                 (view-plain x row-y head (look.dim view-look)))
                (drop (draw-chars (+ x (* 10.0 char-w)) row-y (told.text t)
                                  (min (told.n t) (- panel-cols 10))
-                                 ink mono))))))
+                                 (look.ink view-look) mono))))))
         (draw-bar top told-rows told-scroll (vec-count tolds))))))
 
 ;; Says at the panel's right edge which of `all` rows are on the screen,
@@ -939,7 +977,7 @@
   (when (> all shown)
     (let ([row (/ (* (f32 shown) line-h) (f32 all))])
       (fill-box (- (+ panel-x panel-w) 5.0) (+ y (* (f32 first) row))
-                3.0 (max 6.0 (* (f32 shown) row)) edge-bar))))
+                3.0 (max 6.0 (* (f32 shown) row)) (look.bar view-look)))))
 
 ;; Writes how long the oldest answer has been at it, as 12.3 s.
 (func (elapsed! [t (@ (vec u8))])
@@ -957,7 +995,7 @@
                   "a click on its form has it typed here, to be changed"
                   (string-of "Return runs; Shift-Return: a new line; "
                              "Up: the one before"))])
-    (fill-box 0.0 y w status-h ground-status)
+    (fill-box 0.0 y w status-h (look.status view-look))
     (text-clear! status-text)
     (cond
       [(not ready) (text-str! status-text "starting")]
@@ -968,26 +1006,23 @@
       [else (text-str! status-text "ready")])
     (drop (draw-chars pad (+ y 6.0) (text-start status-text)
                       (text-size status-text)
-                      (if busy (rgb #xf2a272) (rgb #x7d9a78)) mono))
+                      (line-ink (if busy line-stopped line-said)) mono))
     (when (> w (+ (* (f32 (+ (text-size status-text) (str-len hint) 4))
                      char-w)
                   (* 2.0 pad)))
       (view-plain (- w pad (* (f32 (str-len hint)) char-w)) (+ y 6.0) hint
-                  ink-faint))))
+                  (look.faint view-look)))))
 
 ;; Draws it all, as it was last laid out, but for what the app has beside
 ;; it.
 (func (view-draw [w f32] [h f32])
-  (fill-box 0.0 0.0 w h ground)
+  (fill-box 0.0 0.0 w h (look.ground view-look))
   (draw-lines)
   (draw-typed)
   (when (> panel-w 0.0) (draw-panel))
   (draw-status w h))
 
 (const view-pad pad)
-(const view-dim ink-dim)
-(const view-faint ink-faint)
-(const view-edge edge)
 
 ;;; ---------------------------------------------------------------- input
 

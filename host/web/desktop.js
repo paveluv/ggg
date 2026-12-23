@@ -663,8 +663,11 @@ function inform() {
 
 // What the desktop has done with the windows (ggg/windows.schwa).
 let kept = [];                          // the keys it keeps
-function decided(who, { show: places, keys: n, keep, open: file, of,
-                       close: ends, stop }) {
+// the colors of the bars and the edges, as win-colors has them, each a
+// variable of the page's style (desktop.html)
+const COLORS = ['ground', 'bar', 'ink', 'dim', 'button', 'edge', 'keys'];
+function decided(who, { show: places, keys: n, keep, paint, open: file,
+                       of, close: ends, stop }) {
   if (places) {
     who.decides = who.drawing = true;
     if (!who.countedAt) who.countedAt = performance.now();
@@ -680,7 +683,13 @@ function decided(who, { show: places, keys: n, keep, open: file, of,
     giveKeys(windows.get(n)?.element ? windows.get(n) : who);
     inform();
   } else if (keep) kept = keep;
-  else if (file) openFile(file, of === -2 ? {} : { of });
+  else if (paint) {
+    const { style } = document.getElementById('desk');
+    paint.forEach((c, k) => {
+      const rgba = (((c << 8) | (c >>> 24)) >>> 0).toString(16);
+      style.setProperty(`--${COLORS[k]}`, `#${rgba.padStart(8, '0')}`);
+    });
+  } else if (file) openFile(file, of === -2 ? {} : { of });
   else if (windows.get(ends)?.element) ask({ ask: 'end', n: ends });
   else if (windows.get(stop)?.element) stopIn(windows.get(stop));
 }
@@ -988,14 +997,18 @@ window.ggg = {
       if (one.pane.classList.contains('hidden')) continue;
       if (one.element) {
         const at = one.element.getBoundingClientRect();
-        pen.fillStyle = '#1c1e26';
-        pen.fillRect(at.left * scale, at.top * scale, at.width * scale,
-                     24 * scale);
-        pen.fillStyle = '#ccd';
+        const bar = getComputedStyle(one.stats.parentElement);
+        for (const color of [getComputedStyle(one.element).backgroundColor,
+                             bar.backgroundColor]) {
+          pen.fillStyle = color;
+          pen.fillRect(at.left * scale, at.top * scale, at.width * scale,
+                       24 * scale);
+        }
+        pen.fillStyle = bar.color;
         pen.font = `${12 * scale}px sans-serif`;
         pen.fillText(one.label, (at.left + 6) * scale, (at.top + 16) * scale);
         const stats = one.stats.getBoundingClientRect();
-        pen.fillStyle = '#889';
+        pen.fillStyle = getComputedStyle(one.stats).color;
         pen.fillText(one.stats.textContent, stats.left * scale,
                      (at.top + 16) * scale);
       }

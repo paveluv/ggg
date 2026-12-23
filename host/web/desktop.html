@@ -13,13 +13,19 @@
   .pane { position: relative; overflow: hidden; }
   .pane > canvas { position: absolute; left: 0; top: 0; }
   .ground { position: absolute; inset: 0; }
+  /* the colors are the desktop's to say (ggg/windows.schwa), and these
+     until it has */
+  #desk {
+    --ground: #111; --bar: #1c1e26; --ink: #ccd; --dim: #889;
+    --button: #2a2d38; --edge: #333; --keys: #7a8cff;
+  }
   .window {
     position: absolute; box-sizing: border-box;
     display: flex; flex-direction: column;
-    background: #111; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
-    border: 1px solid #333;
+    background: var(--ground); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+    border: 1px solid var(--edge);
   }
-  .window.keys { border-color: #7a8cff; }
+  .window.keys { border-color: var(--keys); }
   .window > .pane { flex: 1; min-height: 0; }
   /* a window is made bigger or smaller by its edges, just outside it,
      and its corners, which reach in a little */
@@ -41,17 +47,17 @@
   .hidden { display: none; }
   .bar {
     display: flex; align-items: center; gap: 6px; height: 24px;
-    padding: 0 6px; background: #1c1e26; color: #ccd; cursor: move;
+    padding: 0 6px; background: var(--bar); color: var(--ink); cursor: move;
     touch-action: none; overflow: hidden;
     font: 12px/24px sans-serif; user-select: none;
   }
   .bar span { flex: 1; overflow: hidden; white-space: nowrap; }
   /* how the window draws, beside its buttons */
-  .bar span.stats { flex: 0 1 auto; color: #889; font-size: 11px;
+  .bar span.stats { flex: 0 1 auto; color: var(--dim); font-size: 11px;
                     text-overflow: ellipsis;
                     font-variant-numeric: tabular-nums; }
   .bar button {
-    font: 11px sans-serif; color: #ccd; background: #2a2d38;
+    font: 11px sans-serif; color: var(--ink); background: var(--button);
     border: 0; border-radius: 3px; padding: 2px 6px;
   }
   #line {
