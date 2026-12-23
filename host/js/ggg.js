@@ -267,9 +267,12 @@ export async function boot(place, from, options = {}) {
                                         // of its own, for its next frame
         drawing: [],                    // and for the frame it has
         shaders: [],                    // by their numbers
-        coming: [],                     // the last given for each
-        waiting: [],                    // and those taken that wait to
-                                        // draw (takeOver)
+        waiting: [],                    // those taken that wait to draw
+                                        // (takeOver)
+        making: false,                  // a text was given for a shader
+                                        // it has, and the GPU has yet
+                                        // to take or refuse it
+        held: [],                       // what was asked since (inTurn)
         shader: 0,                      // the one its records are drawn by
         count: 0,                       // the records it has
         pass: null,                     // the pass onto textures that is
@@ -529,7 +532,10 @@ export async function boot(place, from, options = {}) {
   // been loaded runs its shaders, and no more if the GPU refuses it.
   // One that there was draws and computes as it did until the GPU has
   // taken the new text, and stays as it was if the GPU refuses that. So
-  // no frame is lost to a text that is no shader.
+  // no frame is lost to a text that is no shader. What the module asks
+  // after it gave the text is held for that moment (inTurn): a pass or
+  // a run that it asks once is done by the shader that it was written
+  // for.
   //
   // One that draws, taken in place of one that draws, waits until the
   // module draws anew, a frame or a pass of the layer's (takeOver). The
@@ -583,30 +589,55 @@ export async function boot(place, from, options = {}) {
       // the cells of a group, across and down, of one that computes
       fresh.group = (part.match(/^\/\/! group (\d+) (\d+) (\d+)$/m)
         ?? [0, 8, 8, 1]).slice(1).map(Number);
-      if (!of.shaders[at] || of.shaders[at].broken) of.shaders[at] = fresh;
-      of.coming[at] = fresh;
-      fresh.taken.then((taken) => {
-        const was = of.shaders[at];
-        if (taken === false) {
-          fresh.broken = true;
-          state.refused++;
-          console.error(`ggg: the shader ${called} of ${name} is `
-                        + (was === fresh ? 'not used' : 'kept as it was'));
-        } else if (taken && of.coming[at] === fresh && was !== fresh) {
-          // unless another text came for it since
-          if (was.computes && fresh.computes) {
-            fresh.with = was.with;
-            fresh.grid = was.grid;
+      inTurn(of, () => {
+        if (!of.shaders[at] || of.shaders[at].broken) of.shaders[at] = fresh;
+        const replaces = of.shaders[at] !== fresh;
+        of.making = replaces;
+        fresh.taken.then((taken) => {
+          const was = of.shaders[at];
+          if (taken === false) {
+            fresh.broken = true;
+            state.refused++;
+            console.error(`ggg: the shader ${called} of ${name} is `
+                          + (replaces ? 'kept as it was' : 'not used'));
+          } else if (taken && replaces) {
+            if (was.computes && fresh.computes) {
+              fresh.with = was.with;
+              fresh.grid = was.grid;
+            }
+            if (!was.broken && !was.computes && !fresh.computes) {
+              of.waiting[at] = fresh;
+            } else {
+              of.waiting[at] = null;
+              of.shaders[at] = fresh;
+            }
           }
-          if (!was.broken && !was.computes && !fresh.computes) {
-            of.waiting[at] = fresh;
-          } else {
-            of.waiting[at] = null;
-            of.shaders[at] = fresh;
+          if (replaces) {
+            of.making = false;
+            goOn(of);
           }
-        }
+        });
       });
     }
+  }
+
+  // Does what a layer's module asked of the GPU, or takes what a frame
+  // of its brought, in the order that the module did: now, or while a
+  // text is in the making for a shader that the layer has, once the GPU
+  // has taken or refused it. Until then the layer is drawn as it was.
+  // Texts are given in turn too, so each is what draws and computes for
+  // what was asked between it and the next; the GPU is at each from
+  // when it comes.
+  //
+  // It is for a module in a thread of its own. One in this thread gives
+  // shaders only as it is loaded, which are new, and nothing waits.
+  function inTurn(of, does) {
+    of.held.push(does);
+    goOn(of);
+  }
+
+  function goOn(of) {
+    while (of.held.length && !of.making) of.held.shift()();
   }
 
   // The shaders that wait to draw in a layer take the places of those
@@ -1289,6 +1320,33 @@ export async function boot(place, from, options = {}) {
     return framing.kept;
   }
 
+  // Takes what a frame brings to a layer (draw): rows of glyphs, and
+  // the records that it is drawn of from here on, with their extras and
+  // what was asked drawn with them.
+  function brought(of, f) {
+    const has = of.memories;
+    if (f.drawn) {
+      device.queue.writeBuffer(has.atlas, f.drawn.from * ATLAS_SIZE,
+                               f.drawn.coverage);
+    }
+    if (!f.bytes) return;
+    takeOver(of);
+    has.records = grown(of, has.records, f.count * RECORD_BYTES);
+    has.extras = grown(of, has.extras, f.words * 4);
+    if (f.count) {
+      device.queue.writeBuffer(has.records, 0, f.bytes, f.recordsAt,
+                               f.count * RECORD_BYTES);
+    }
+    if (f.words) {
+      device.queue.writeBuffer(has.extras, 0, f.bytes, f.extrasAt,
+                               f.words * 4);
+    }
+    of.count = f.count;
+    of.shader = f.shader ?? 0;
+    of.drawing = of.asked;
+    of.asked = [];
+  }
+
   // Draws a frame: its layers, the first under the rest, over a screen
   // cleared to a color. A layer is
   //   { name, shader, bytes, recordsAt, count, extrasAt, words, drawn,
@@ -1337,27 +1395,7 @@ export async function boot(place, from, options = {}) {
     for (const f of frame) {
       const of = layer(f.name);
       const has = of.memories;
-      if (f.drawn) {
-        device.queue.writeBuffer(has.atlas, f.drawn.from * ATLAS_SIZE,
-                                 f.drawn.coverage);
-      }
-      if (f.bytes) {
-        takeOver(of);
-        has.records = grown(of, has.records, f.count * RECORD_BYTES);
-        has.extras = grown(of, has.extras, f.words * 4);
-        if (f.count) {
-          device.queue.writeBuffer(has.records, 0, f.bytes, f.recordsAt,
-                                   f.count * RECORD_BYTES);
-        }
-        if (f.words) {
-          device.queue.writeBuffer(has.extras, 0, f.bytes, f.extrasAt,
-                                   f.words * 4);
-        }
-        of.count = f.count;
-        of.shader = f.shader ?? 0;
-        of.drawing = of.asked;
-        of.asked = [];
-      }
+      if (f.drawn || f.bytes) inTurn(of, () => brought(of, f));
       const by = of.shaders[of.shader];
       if (!by || by.computes || by.broken || !has.records) continue;
       // its part of the screen, kept within the screen
@@ -1738,22 +1776,24 @@ export async function boot(place, from, options = {}) {
         else if (data.gpu) {
           // what the module does with its buffers and its shaders that
           // compute, in the order it did
-          try {
-            const { layer: of, op, args } = data.gpu;
-            const done = gpuOf(of)[op](...args);
-            // a buffer's words, a texture's or an image's size go back
-            // to the module, when they come
-            if (op === 'read' || op === 'readTexture' || op === 'image') {
-              done.then((bytes) => bytes && send({
-                read: {
-                  layer: of, id: args[0], bytes,
-                  at: op === 'image' ? 0 : args[1],
-                },
-              }));
+          const { layer: of, op, args } = data.gpu;
+          inTurn(layer(of), () => {
+            try {
+              const done = gpuOf(of)[op](...args);
+              // a buffer's words, a texture's or an image's size go back
+              // to the module, when they come
+              if (op === 'read' || op === 'readTexture' || op === 'image') {
+                done.then((bytes) => bytes && send({
+                  read: {
+                    layer: of, id: args[0], bytes,
+                    at: op === 'image' ? 0 : args[1],
+                  },
+                }));
+              }
+            } catch (e) {
+              console.error(`ggg: ${e.message}`);
             }
-          } catch (e) {
-            console.error(`ggg: ${e.message}`);
-          }
+          });
         }
         else if (data.frame) {
           // a frame that can't be drawn stops the app, as it does one

@@ -1235,6 +1235,17 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   by it as often as the screen is, while the new one may ask for a
   memory that the module binds only as it draws anew. So a frame that
   the session made before it gave the shaders is not drawn either.
+  What the session asks of the GPU after it gave a shader is done with
+  that shader, in the order it was asked: a pass or a run that a
+  statement does once is not done again, as a frame is. If the GPU
+  refuses the text, it is done with the shader there was. A host that
+  makes a shader at once, as the hosts in C do, has nothing to do for
+  this. In JavaScript the GPU answers later, so `js/ggg.js` holds what
+  the layer's module asks, and what its frames bring, until the answer
+  comes, and draws the layer as it was meanwhile. In a browser that is
+  about 5 ms for a small shader and 25 ms for the one that draws
+  records. In the window under Node it is up to 0.1 s, since its
+  package asks for the GPU's answers ten times a second.
   `js/ggg.js` and `js/ggg-app.js`, and `c/session.c` with each GPU's
   files, do so.
 - `ggg/shell.schwa`: what the host calls: `resize`, `init`, `frame`,

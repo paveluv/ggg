@@ -81,8 +81,9 @@
 #   the numbers that the same functions give on the CPU
 #   (tests/shade.html); and the console is run there, for what the host
 #   does with the shaders that a session gives it: only those that are
-#   another are made again, and one that the GPU refuses leaves what
-#   was drawing as it drew (tests/rewrite.js);
+#   another are made again, one that the GPU refuses leaves what was
+#   drawing as it drew, and what a statement does once after a shader
+#   was changed is done by the shader as it is then (tests/rewrite.js);
 # - the same shaders are written in SPIR-V, each a module that Vulkan
 #   takes and smaller than another compiler's of its WGSL, and a module
 #   is built for the languages that its command line says
@@ -1006,7 +1007,8 @@ pixels, and a texture and an image are read back"
     exit 1
   fi
   echo "a host is given the shaders that are another and makes those, \
-and draws as it did when the GPU refuses one"
+draws as it did when the GPU refuses one, and does what is asked once \
+with the shader as it was when it was asked"
   # a text pasted to an app that runs in the page's own thread, long
   # enough that the app's memory grows to take it: the host writes the
   # text where the memory is then, and the app goes on

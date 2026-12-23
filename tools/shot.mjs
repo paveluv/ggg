@@ -354,7 +354,11 @@ try {
   } else if (script) {
     const ran = await send('Runtime.evaluate',
                            { expression: script, awaitPromise: true });
-    if (ran.exceptionDetails) throw new Error('--eval threw');
+    const threw = ran.exceptionDetails;
+    if (threw) {
+      throw new Error('--eval threw: '
+                      + (threw.exception?.description ?? threw.text));
+    }
   }
   for (const s of steps) await step(s);
   // an app that stopped draws no more, so there is no frame to wait for:
