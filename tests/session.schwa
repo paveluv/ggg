@@ -123,3 +123,15 @@ count
 (const beyond (+ spare nowhere))
 beyond
 beyond
+
+;; a text of several statements, as a paste is: those before a mistake
+;; are made and run, and it and those after it are not; and a function
+;; that one of them defines again is the one that is called
+(var seven i32 7) (func (more [x i32]) -> i32 (+ x seven)) (nowhere 1)
+(more seven)
+(set! seven 8) seven (more 1) (func (bad) (nowhere 1)) (var late i32 1)
+(more seven)
+bad
+late
+(func (more [x i32]) -> i32 (* x seven)) (nowhere 1)
+(more seven)
