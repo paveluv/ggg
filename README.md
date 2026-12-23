@@ -618,6 +618,8 @@ numbers here leave room between them.
     is run with.
   - `watch` (`ggg/watch.schwa`): how the apps that the host runs draw,
     for an app that watches them, as Monitor does.
+  - `windows` (`ggg/windows.schwa`): what a desktop asks of its host
+    about its apps' windows, and what the host tells it of them.
 - **20**: schwac's libraries (`schwa/`). They import only libraries of
   layers 0 and 10. Everything else is above them, and they know none
   of it. The top file of schwac adds `(ggg program)`, so that it runs
@@ -1688,13 +1690,50 @@ loaded into a session below the desktop's, in a window of its own.
   session has the bodies that the desktop gave the shell's hooks, and
   would begin as the desktop does. An app that can't be loaded is
   said, and its window goes.
-- The page places and stacks the windows: a window is moved by its
-  bar, made bigger or smaller at its corner, and comes to the top when
-  it is clicked. The pointer goes to the window it is over, the keys
-  to the one clicked last. A window's "stop", or Control-G, stops what
-  runs in it at its next look: every session is interruptible, on a
-  memory that its threads share. "close" ends its session and those
-  below it: their workers are ended, and their memories with them.
+- The desktop says where the windows are, which is over which, and
+  which has the keys, as one table (`ggg/windows.schwa`), and the page
+  does as the table says. So all of it is schwa, in
+  `desktop/desktop.schwa`: a window that is clicked comes to the top
+  and has the keys, its bar moves it, its edges and corners make it
+  bigger or smaller, and two clicks on its bar have it fill the
+  desktop, or go back. Alt+N is the next window, Alt+W closes the one
+  that has the keys, and Alt+Return has it fill the desktop: keys that
+  the desktop keeps, and no app is told of. It is all defined again as
+  it runs: click the ground, so that what is typed at the foot is the
+  desktop's, and say where the next window is to go:
+
+  ```
+  (func (desk-place! [p (@ win-place)] [k i32])
+    (desk-put! p 420.0 90.0 300.0 210.0))
+  ```
+
+- What happens in a window goes to its app straight from the page, by
+  the table that the desktop last said, and not by way of the desktop:
+  the pointer and the wheel to the window under them, the keys, a paste
+  and a copy to the one that has the keys. A key or a button that is
+  down is let go in the app that was told of it, though the keys are
+  another's by then, and only the window that has the keys may hold the
+  pointer. From the pointer to the GPU, Tailwind takes 8.2 to 8.6 ms in
+  the desktop, and 8.5 to 9.0 alone in a page (headless Chromium at 60
+  Hz, three rounds of 300 moves): the wait for the next frame.
+- With no desktop, or while it is broken or busy, the page sees to the
+  windows itself, in the same way but for the desktop's own keys, so
+  that a statement can mend it: once it can be told again, it is told
+  what was opened and closed meanwhile.
+- A window's "stop", or Control-G, stops its app: the frame it is
+  making is done, and it is given no more; it is told nothing of the
+  keys and the pointer; and its sound is quiet. The window shows its
+  last frame, and its bar and Monitor say "stopped". Its session is
+  there as before, so a statement can look at what it has, or change
+  it. The button is "go on" then: the app goes on from where it was,
+  and is told of a key that was let go meanwhile. Code that never ends
+  keeps the window from answering, and after half a second is broken
+  off at its next look, as every session is interruptible, on a memory
+  that its threads share. In a stopped window that is a statement: its
+  bar says "no answer for 3 s", and the button is "stop" until it is
+  broken off.
+- "close" ends a window's session and those below it: their workers are
+  ended, and their memories with them.
 - The line at the foot of the page takes a statement for the window
   that has the keys: `:load (games tailwind)` loads a file into its
   session, and `:open (games tailwind)` opens one in a new window.
@@ -1703,18 +1742,19 @@ loaded into a session below the desktop's, in a window of its own.
 - A window's bar says how it draws, of the last two seconds: frames a
   second; the screen's frames that it missed, a frame that comes two
   refreshes after its last having missed one, and so on; and how long
-  from a key or the pointer until the frame that answers it is given
-  to the GPU, at the mean: "60 fps · 0% missed · input 8.1 ms" for
-  Fireflies in headless Chromium. A window that has drawn nothing for
-  a second, as while a long statement runs in it, says "no frame for
-  3 s". The screen's refresh is what the page's own frames wait,
-  mostly. When a window's frame is on the screen, no browser says, of
-  a canvas drawn by a worker: the only measure a browser has (Event
-  Timing) is the page's, and ends at the page's own next frame. The
-  page tells a window when a key went down by its own clock, and the
-  window's thread has one of its own, which began when the thread was
-  made: the window counts from the page's, so what an app says of it
-  ("host" "latency", Tailwind's ITS) is right in a window too.
+  from a key or the pointer until the frame that answers it is given to
+  the GPU, at the mean: "60 fps · 0% missed · input 8.1 ms" for
+  Fireflies in headless Chromium. A window that has drawn nothing for a
+  second, as while a long statement runs in it, says so: "no frame for
+  3 s". The time for which it was stopped is not missed. The screen's
+  refresh is what the page's own frames wait, mostly. When a window's
+  frame is on the screen, no browser says, of a canvas drawn by a
+  worker: the only measure a browser has (Event Timing) is the page's,
+  and ends at the page's own next frame. The page tells a window when a
+  key went down by its own clock, and the window's thread has one of
+  its own, which began when the thread was made: the window counts from
+  the page's, so what an app says of it ("host" "latency", Tailwind's
+  ITS) is right in a window too.
 - Each window draws with a GPU device of its own, and Chromium puts
   every device's work, and the screen's own, through one thread of
   its GPU process: where one of them waits there for the driver, as
@@ -1744,27 +1784,29 @@ loaded into a session below the desktop's, in a window of its own.
   desktop's windows. Monitor's picture changes twice a second; its
   frames between are the same as the last, and not drawn again. It is
   55.5 KB.
-- Two windows told the pointer and the keys apart, one closed and one
-  stopped by their buttons, and one made smaller, each saying on its
-  bar how it draws, are a test (`tests/desktop.js`); and so are the
-  ground and two games that each draw (`tests/desktop-apps.js`), and
-  Beeps in a window, heard as a coin as loud as its module's is, made
-  a sound side by its first coin, which the desktop's own session
-  never is (`tests/desktop-sound.js`); and Monitor, told of every
-  window, itself marked, and of Tailwind alone in a page beside the
-  desktop, and reading what it was told as the host wrote it
-  (`tests/desktop-monitor.js`). Each is run in headless
-  Chromium by `tools/shot.mjs`, which clicks and types for it as a
-  person would, with the browser's own mouse and keys.
+- Two windows told the pointer and the keys apart, one closed, one
+  stopped and gone on by their buttons, and one made smaller, each
+  saying on its bar how it draws, are a test (`tests/desktop.js`); and
+  so are the ground and two games that each draw
+  (`tests/desktop-apps.js`); windows placed, dragged, filled and given
+  the keys by the desktop, one of its functions defined again, and then
+  broken and mended (`tests/desktop-windows.js`); and Beeps in a
+  window, heard as a coin as loud as its module's is, made a sound side
+  by its first coin, which the desktop's own session never is
+  (`tests/desktop-sound.js`); and Monitor, told of every window, itself
+  marked, and of Tailwind alone in a page beside the desktop, and
+  reading what it was told as the host wrote it
+  (`tests/desktop-monitor.js`). Each is run in headless Chromium by
+  `tools/shot.mjs`, which clicks and types for it as a person would,
+  with the browser's own mouse and keys.
 
-Not there yet: the desktop's own say in where windows go, and which
-window has the keys (ring 4 of the plan); a console of the core's
-own, and one for each app; threads in a window; the desktop redefined
-as it runs, reaching the apps; the host in C; and Monitor told of the
-apps by the host in C and by the window under Node, which tell it
-nothing yet. Opening Starlings
-still holds the other windows up a little: what is left is likely its
-shaders being read, which the GPU does in one thread for all.
+Not there yet: the windows' bars drawn by the desktop, which are the
+page's; a console of the core's own, and one for each app; threads in a
+window; the desktop redefined as it runs, reaching the apps; the host in
+C; and Monitor told of the apps by the host in C and by the window under
+Node, which tell it nothing yet. Opening Starlings still holds the other
+windows up a little: what is left is likely its shaders being read,
+which the GPU does in one thread for all.
 
 ### schwac, the compiler in schwa
 

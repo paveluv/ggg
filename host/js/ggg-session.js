@@ -239,15 +239,19 @@ export function session(host) {
     host.ran();
   }
 
-  // Tells the session's shell of what happens, as shell-<what>.
-  function tell(what, ...args) {
+  // Tells the session's app of what happens, by a function of a library
+  // that it has.
+  function tellTo(library, name, ...args) {
     if (!shown.begun || shown.halted) return;
-    turn = turn.then(() => showing(async (shell) => {
-      if (shell[`shell-${what}`]) {
-        await called(shell[`shell-${what}`], ...args);
-      }
+    turn = turn.then(() => showing(async () => {
+      const f = kept[library]?.[name];
+      if (f) await called(f, ...args);
     }));
   }
+
+  // And its shell, as shell-<what>.
+  const tell = (what, ...args) =>
+    tellTo('(ggg shell)', `shell-${what}`, ...args);
 
   return {
     // Takes what the compiler answered, a string of the app's, and sees
@@ -315,6 +319,7 @@ export function session(host) {
     // And of a key, or the wheel: what the shell exports as shell-key,
     // shell-key-up and shell-wheel, if it does.
     tell,
+    tellTo,
     // And a text that is pasted, written where its shell has room.
     paste(text) {
       if (!shown.begun || shown.halted) return;
@@ -325,6 +330,10 @@ export function session(host) {
         new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
         await called(shell['shell-paste']);
       }));
+    },
+    // What the session draws has another go, if it had stopped.
+    again() {
+      shown.halted = false;
     },
     // Whether the session's shell has begun, and still draws.
     get drawing() {

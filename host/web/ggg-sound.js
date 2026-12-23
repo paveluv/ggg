@@ -16,7 +16,9 @@
 // module] }, as it makes it, and the records to be heard. Each piece is
 // made here again, with this side's own memory and table, the pieces
 // before it and a host that does nothing but log; once one has what a
-// device calls, the session is heard.
+// device calls, the session is heard. Sent { quiet: true }, a sound side
+// makes nothing until it is sent false, and then goes on from where it
+// was.
 //
 // A browser lets a page be heard only once whoever is at it has pressed
 // a key or a button. So the device is asked for then (wake): what the
@@ -116,6 +118,7 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
       this.fill = null;                 // what the device calls, once
       this.room = null;                 // there is one
       this.done = false;                // it stopped, or was ended
+      this.quiet = false;               // it is to make nothing now
       this.port.onmessage = ({ data }) => {
         if (data.records) this.take(data.records);
         else if (data.ask) {
@@ -124,6 +127,7 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
           });
           this.loudest = 0;
         } else if (data.side) this.side(data.side);
+        else if (data.quiet !== undefined) this.quiet = data.quiet;
         else if (data.end) this.done = true;
       };
       if (options.processorOptions.session) {
@@ -237,7 +241,7 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
     process(inputs, [[left, right]]) {
       // a session's waits for the piece that has what is called here
       if (this.done) return false;
-      if (!this.fill || !left) return true;
+      if (!this.fill || !left || this.quiet) return true;
       const frames = left.length;
       let at;
       try {

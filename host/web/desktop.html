@@ -14,19 +14,35 @@
   .pane > canvas { position: absolute; left: 0; top: 0; }
   .ground { position: absolute; inset: 0; }
   .window {
-    position: absolute; display: flex; flex-direction: column;
+    position: absolute; box-sizing: border-box;
+    display: flex; flex-direction: column;
     background: #111; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
     border: 1px solid #333;
   }
   .window.keys { border-color: #7a8cff; }
   .window > .pane { flex: 1; min-height: 0; }
-  /* a window is made bigger or smaller at its corner */
-  .window { resize: both; overflow: hidden; min-width: 160px;
-            min-height: 120px; }
+  /* a window is made bigger or smaller by its edges, just outside it,
+     and its corners, which reach in a little */
+  .edge { position: absolute; }
+  .edge.left, .edge.right { top: 0; bottom: 0; width: 6px; }
+  .edge.top, .edge.bottom { left: 0; right: 0; height: 6px; }
+  .edge.left { left: -6px; cursor: ew-resize; }
+  .edge.right { right: -6px; cursor: ew-resize; }
+  .edge.top { top: -6px; cursor: ns-resize; }
+  .edge.bottom { bottom: -6px; cursor: ns-resize; }
+  .edge.corner { left: auto; right: auto; top: auto; bottom: auto;
+                 width: 12px; height: 12px; }
+  .edge.corner.left { left: -6px; }
+  .edge.corner.right { right: -6px; }
+  .edge.corner.top { top: -6px; }
+  .edge.corner.bottom { bottom: -6px; }
+  .edge.top.left, .edge.bottom.right { cursor: nwse-resize; }
+  .edge.top.right, .edge.bottom.left { cursor: nesw-resize; }
   .hidden { display: none; }
   .bar {
     display: flex; align-items: center; gap: 6px; height: 24px;
     padding: 0 6px; background: #1c1e26; color: #ccd; cursor: move;
+    touch-action: none; overflow: hidden;
     font: 12px/24px sans-serif; user-select: none;
   }
   .bar span { flex: 1; overflow: hidden; white-space: nowrap; }

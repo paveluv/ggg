@@ -6,7 +6,9 @@
 //     --size WxH    the window, in CSS pixels (960x640)
 //     --scale N     device pixels per CSS pixel (1)
 //     --do STEPS    what to do before the picture, separated by commas:
-//                   move:X:Y, click:X:Y, key:NAME, wait:MS
+//                   move:X:Y, click:X:Y, down:X:Y and up:X:Y, the
+//                   button of a drag, key:NAME, or key:alt+NAME and so
+//                   with ctrl and shift, wait:MS
 //     --eval JS     JavaScript to run in the page before the steps, where
 //                   ggg.exports is the module's exports, and ggg.app
 //                   what an app is sent: ggg.app.key(code, mods). What
@@ -175,6 +177,8 @@ const keys = {
   down: ['ArrowDown', 40], space: [' ', 32], return: ['Enter', 13],
 };
 
+let pressed = 0;                        // the mouse's buttons that are down
+
 async function step(text) {
   const [what, a, b] = text.split(':');
   const at = { x: Number(a), y: Number(b), button: 'left', clickCount: 1 };
@@ -182,15 +186,27 @@ async function step(text) {
     await sleep(Number(a));
   } else if (what === 'move') {
     await send('Input.dispatchMouseEvent',
-               { type: 'mouseMoved', x: at.x, y: at.y });
+               { type: 'mouseMoved', x: at.x, y: at.y, buttons: pressed,
+                 button: pressed ? 'left' : 'none' });
+  } else if (what === 'down') {
+    pressed = 1;
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
+  } else if (what === 'up') {
+    pressed = 0;
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
   } else if (what === 'click') {
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
   } else if (what === 'key') {
-    const [key, number] = keys[a] ?? [a, a.toUpperCase().charCodeAt(0)];
+    const held = a.split('+');
+    const named = held.pop();
+    const modifiers = held.reduce(
+      (sum, name) => sum | { alt: 1, ctrl: 2, shift: 8 }[name], 0);
+    const [key, number] = keys[named]
+      ?? [named, named.toUpperCase().charCodeAt(0)];
     const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}`
       : /^[0-9]$/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : key;
-    const event = { key, code, windowsVirtualKeyCode: number };
+    const event = { key, code, modifiers, windowsVirtualKeyCode: number };
     await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
   } else {

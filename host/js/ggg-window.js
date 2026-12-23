@@ -33,7 +33,9 @@
 //
 // A window that isn't seen, as the core's own session's isn't, or any
 // while the page is hidden, is given no frames, as a page that isn't
-// seen is not: the GPU draws nothing for it.
+// seen is not: the GPU draws nothing for it. Nor is one that the page
+// stopped, until it is to go on: the frame that was being made is done
+// first, and the session's statements run as ever.
 //
 // The page sends it, in this order:
 //   { begin: { canvas, size, headless, number, origin, hidden } }
@@ -47,19 +49,26 @@
 // tells ggg.js of it, and when it happened by the page's clock;
 // { read: true } for its next frame's pixels;
 // { sound } a port to the sound side, once there is one, or
-// { unheard } if there is none yet; and { board }, what the page tells
+// { unheard } if there is none yet; { board }, what the page tells
 // of its windows and of the apps of other pages, twice a second once
-// the session asked for it (ggg/watch.schwa).
+// the session asked for it (ggg/watch.schwa); { stop } true to be given
+// no more frames, or false only to be answered; { goOn } to be given
+// frames again; and to the desktop's own session, { windows: [what,
+// ...] }, what it is to be told of the windows (ggg/windows.schwa).
 // It sends the page what the session says: { said: { kind, text } } a
 // line of the kinds that ggg-session.js has, { ran } when a statement
 // is done, { word } the word that what runs looks at, which the page
-// raises to stop it, { cursor }, { open } an app to open in a window of
-// its own, { stopped }, { failed }, { counts } twice a second: of
-// frames, and what the session did since the last, as ggg.js tells it
-// (state.span), when each frame was begun by the page's clock;
-// { pixels } as asked, { heard } once the session says something is to
-// be heard, and { watching } once it first asks what the page tells of
-// the apps.
+// raises to stop it, { answered } a { stop }, with when by the page's
+// clock, as soon as nothing that runs keeps it from it, { cursor }, {
+// open } an app to open in a window of its own, { stopped }, { failed
+// }, { counts } twice a second: of frames, and what the session did
+// since the last, as ggg.js tells it (state.span), when each frame was
+// begun by the page's clock, and whether it still draws (`drawing`), or
+// has stopped by a trap; { pixels } as asked, { heard } once the
+// session says something is to be heard, { watching } once it first
+// asks what the page tells of the apps, { offered } what a copy would
+// take now, and { windows } what it has done with the windows, which
+// the page hears of the desktop's own session alone.
 
 import { boot } from './ggg.js';
 import { session } from './ggg-session.js';
@@ -78,12 +87,21 @@ let board = null;                       // tells of the apps, and its last
 // counts time from when it was made. What happens, the page tells with
 // when by its own clock, and that is told to the app by this one's.
 let apart = 0;
-let unseen = false;                     // the window isn't seen; and the
-let held = null;                        // frame that waits until it is
+let unseen = false;                     // the window isn't seen, or it
+let stopped = false;                    // was stopped; and the frame that
+let held = null;                        // waits until neither is so
 const here = (told, at) => {
   if (told[at] !== undefined) told[at] -= apart;
   return told;
 };
+
+// Asks for the frame that waited, if there may be frames again.
+function resume() {
+  if (unseen || stopped || !held) return;
+  const f = held;
+  held = null;
+  place.frame(f);
+}
 
 // The session's sound side, once the page has made it: its pieces so
 // far, which go there in order, and the port to it; whether the page
@@ -131,10 +149,10 @@ const place = {
   },
   // a worker that has a canvas is given frames as a page is (ggg.js
   // keeps when each was begun, for the page to count those it missed),
-  // but none while it isn't seen
+  // but none while it isn't seen or is stopped
   frame(f) {
     const timed = (t) => {
-      if (unseen) {
+      if (unseen || stopped) {
         held = f;
         return;
       }
@@ -148,6 +166,8 @@ const place = {
     to = given;
   },
   cursor: (how) => postMessage({ cursor: how }),
+  offered: (text) => postMessage({ offered: text }),
+  windows: (what) => postMessage({ windows: what }),
   // what the page tells of the apps, which it is asked for once
   watch() {
     if (!watching) {
@@ -229,7 +249,8 @@ self.onmessage = async ({ data }) => {
         const span = state.span();
         span.times = span.times.map((t) => t + apart);
         postMessage({
-          counts: { frames: state.frames, records: state.records, ...span },
+          counts: { frames: state.frames, records: state.records,
+                    drawing: !!had?.drawing, ...span },
         });
       }, 500);
     } catch (e) {
@@ -246,14 +267,22 @@ self.onmessage = async ({ data }) => {
   else if (data.wheel) to?.wheel(...here(data.wheel, 2));
   else if (data.paste !== undefined) to?.paste(data.paste);
   else if (data.board) ({ board } = data);
+  else if (data.windows) {
+    const [what, ...args] = data.windows;
+    had?.tellTo('(ggg windows)', `windows-${what}`, ...args);
+  }
   else if (data.hidden !== undefined) {
     unseen = data.hidden;
     to?.hidden(unseen);
-    if (!unseen && held) {
-      const f = held;
-      held = null;
-      place.frame(f);
-    }
+    resume();
+  } else if (data.stop !== undefined) {
+    if (data.stop) stopped = true;
+    postMessage({ answered: performance.now() + apart });
+  } else if (data.goOn) {
+    stopped = false;
+    // what it draws may have been broken off
+    had?.again();
+    resume();
   }
   else if (data.sound) {
     heard.port = data.sound;

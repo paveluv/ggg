@@ -7,7 +7,9 @@
 // coin at makes one, and the coin is heard whole, half as loud as a wave
 // can be, in the middle (as tests/beeps.js hears it of the module). The
 // desktop's own session and the console's, which say nothing, have no
-// sound side; and closed, the window is heard no more. It logs
+// sound side. An engine that goes on and on is quiet while the window is
+// stopped, and is heard again once it goes on; and closed, the window
+// is heard no more. It logs
 // "desktop: sound ok", or what went otherwise.
 (async () => {
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -53,11 +55,34 @@
     if (Math.abs(coin - 0.5 * Math.SQRT1_2) > 0.01) {
       throw new Error(`a coin's loudest sample was ${coin}`);
     }
-    // closed, by its button, as a person closes it
-    const close = [...beeps.element.querySelectorAll('.bar button')]
-      .find((b) => b.textContent === 'close').getBoundingClientRect();
-    await shot(`click:${Math.round((close.left + close.right) / 2)}:`
-               + `${Math.round((close.top + close.bottom) / 2)}`);
+    // a button of its bar, pressed as a person presses it
+    const press = (text) => {
+      const box = [...beeps.element.querySelectorAll('.bar button')]
+        .find((b) => b.textContent === text).getBoundingClientRect();
+      return shot(`click:${Math.round((box.left + box.right) / 2)}:`
+                  + `${Math.round((box.top + box.bottom) / 2)}`);
+    };
+    // the loudest of the next half second
+    const next = async () => {
+      await ggg.told(beeps);
+      await sleep(500);
+      return (await ggg.told(beeps)).loudest;
+    };
+    await shot('key:e');
+    await sleep(500);
+    const engine = await next();
+    if (!(engine > 0)) throw new Error('the engine is not heard');
+    await press('stop');
+    await sleep(300);
+    if (await next() !== 0) throw new Error('a stopped window is heard');
+    await press('go on');
+    await sleep(300);
+    const after = await next();
+    if (!(after > 0.5 * engine)) {
+      throw new Error(`the engine, as loud as ${engine}, is ${after} once `
+                      + 'the window goes on');
+    }
+    await press('close');
     for (let t = 0; t < 40 && ggg.windows.has(beeps.number); t++) {
       await sleep(50);
     }

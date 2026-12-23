@@ -82,6 +82,10 @@ export const SHADING_WGSL = 1;
 //                      told on past the app's edge by how far the mouse
 //                      went; to.pointer(3, x, y, -1) says that it is
 //                      held no longer, or can't be
+//   offered(text)      what a copy would take now, for a place that
+//                      can't ask to.offered(); if it has this
+//   windows(what)      what a desktop has done with the windows of its
+//                      apps (ggg/windows.schwa); if it has any
 //   open(name)         leaves for another app
 //   sound(bytes, { stopped, log })
 //                      the sound side of a module that is heard, made
@@ -1969,7 +1973,12 @@ export async function boot(place, from, options = {}) {
         },
       },
       font: { load: glyphs.load, glyph: glyphs.glyph, reset: glyphs.reset },
-      clip: { offer: (s) => { offered = string(s); } },
+      clip: {
+        offer: (s) => {
+          offered = string(s);
+          place.offered?.(offered);
+        },
+      },
       file: filesOf(files, string, () => memory),
       args: argsOf(options.args ?? [], () => memory),
       net: network.net,
@@ -1979,6 +1988,24 @@ export async function boot(place, from, options = {}) {
           new Uint8Array(memory.buffer, at, n).slice()),
       },
       watch: { read: watchRead },
+      // what an app that is a desktop has done with the windows of its
+      // apps (ggg/windows.schwa), where the place has them: a table of
+      // [window, x, y, w, h], the keys it keeps, or a window's number
+      windows: {
+        show: (at, n, keys) => place.windows?.({
+          show: Array.from({ length: n }, (_, k) => [
+            new Int32Array(memory.buffer, at + 20 * k, 1)[0],
+            ...new Float32Array(memory.buffer, at + 20 * k + 4, 4),
+          ]),
+          keys,
+        }),
+        keep: (at, n) => place.windows?.({
+          keep: Array.from({ length: n }, (_, k) =>
+            [...new Int32Array(memory.buffer, at + 8 * k, 2)]),
+        }),
+        close: (window) => place.windows?.({ close: window }),
+        stop: (window) => place.windows?.({ stop: window }),
+      },
     };
     groups.host.random = network.random;
     groups.host.pointer = (how) => place.cursor(how);

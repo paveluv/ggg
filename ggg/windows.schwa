@@ -1,0 +1,105 @@
+;;; ggg/windows.schwa — what a desktop asks of its host, and is told by it:
+;;; where its apps' windows are, which is over which, and which has the
+;;; keys. The desktop decides all of it, and says it as one table; the
+;;; host applies the table, and gives each app what is its own straight:
+;;; the pointer over it, the wheel, and the keys if it has them. So what
+;;; an app is told comes by way of no other app, and no later for the
+;;; desktop (host/web/desktop.js).
+;;;
+;;; A window is a number, its app's session's. The host says when one is
+;;; opened and closed, when a button goes down in an app, and all that
+;;; the pointer does on a window's bar and its edges; and of the keys,
+;;; those that the desktop said it keeps (win-keep), whichever window has
+;;; the rest. A desktop gives the hooks their bodies, and says the table
+;;; again (win-show) whenever something in it changed.
+;;;
+;;; Only the app that is the desktop is told, and heard: from any other,
+;;; or on a host with no windows, these functions do nothing. Until the
+;;; desktop has said a table, and while it can't be told, being broken
+;;; or busy, the host sees to the windows itself: a click has one come to
+;;; the top and gives it the keys, its bar moves it, and its edges make
+;;; it bigger or smaller.
+
+(library (ggg windows)
+  (layer 10)
+  (export win-place win-key-kept
+          win-inside win-bar win-left win-right win-top win-bottom
+          win-show win-keep win-close win-stop
+          win-opened win-closed win-pointer win-key))
+
+;; Where a window is on the desktop, in logical pixels, with its bar.
+(layout win-place
+  [window i32]
+  [x f32] [y f32] [w f32] [h f32])
+
+;; A key that the desktop keeps, as an app is told of one: its code and
+;; what is held with it, no more and no less (ggg/shell.schwa). A letter
+;; is a small one, whatever Alt makes of it.
+(layout win-key-kept [key i32] [mods i32])
+
+;; What of a window the pointer is on: the app's own picture, the bar, or
+;; an edge; a corner is two edges, a bit each.
+(const win-inside 0)
+(const win-bar 1)
+(const win-left 2)
+(const win-right 4)
+(const win-top 8)
+(const win-bottom 16)
+
+;;; ------------------------------------------------------------ what it asks
+
+;; Has the host show the windows so: n of them at `at`, from the lowest
+;; to the one over all the others, and the keys going to window `keys`,
+;; or to the desktop itself if that is -1. A window that isn't among
+;; them stays where it is.
+(host-func (win-show [at (@ win-place)] [n i32] [keys i32])
+  "windows" "show")
+
+;; Keeps n keys for the desktop, in place of those it kept: it is told of
+;; them (win-key), and no app is. While a statement is typed on the
+;; desktop's line, only those with Control, Alt or Meta are kept.
+(host-func (win-keep [at (@ win-key-kept)] [n i32]) "windows" "keep")
+
+;; Closes a window: its app ends, and then the desktop is told so.
+(host-func (win-close [window i32]) "windows" "close")
+
+;; Stops a window's app, or has it go on if it is stopped, as the button
+;; of its bar does.
+(host-func (win-stop [window i32]) "windows" "stop")
+
+;;; ---------------------------------------------------------- what it is told
+
+;; A window was opened, or was there before the desktop first said a
+;; table. It isn't seen until a table has it.
+(hook (win-opened [window i32]) (nop))
+
+(hook (win-closed [window i32]) (nop))
+
+;; What the pointer did, as app-pointer is told it, on a part of a
+;; window, at (x, y) on the desktop. Inside, only a button that goes down
+;; is told, which the app is told as well. On the bar and the edges all
+;; is, and where a button goes down on one, the pointer is that one's
+;; until it comes up, wherever it goes.
+(hook (win-pointer [window i32] [part i32] [what i32] [x f32] [y f32]
+                   [button i32])
+  (nop))
+
+;; A key that the desktop keeps went down, or repeats.
+(hook (win-key [key i32] [mods i32]) (nop))
+
+;;; The host calls these, which call the hooks: so that in a session,
+;;; where a hook is given another body as it runs, it calls what they
+;;; are now.
+
+(func (windows-opened [window i32])
+  (win-opened window))
+
+(func (windows-closed [window i32])
+  (win-closed window))
+
+(func (windows-pointer [window i32] [part i32] [what i32] [x f32] [y f32]
+                       [button i32])
+  (win-pointer window part what x y button))
+
+(func (windows-key [key i32] [mods i32])
+  (win-key key mods))

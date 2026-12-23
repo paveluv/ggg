@@ -85,6 +85,20 @@ export class Watched {
     this.begun = performance.now();
     this.unseen = false;        // it is given no frames now
     this.stopped = false;
+    this.restedAt = Infinity;   // when it was last given none, being
+    this.wentOnAt = 0;          // stopped, and when it was to go on
+  }
+
+  // It is given no frames from `at` on, until it is to go on.
+  rest(at) {
+    this.stopped = true;
+    this.restedAt = at;
+    this.wentOnAt = Infinity;
+  }
+
+  goOn() {
+    this.stopped = false;
+    this.wentOnAt = performance.now();
   }
 
   // A span of what its thread said of the last half second, its times
@@ -95,7 +109,17 @@ export class Watched {
     let drawn = 0, missed = 0, spent = 0;
     for (const at of times) {
       const wait = at - this.lastAt;
-      if (this.lastAt && wait > 0
+      if (this.lastAt && this.restedAt < at && this.lastAt < this.wentOnAt) {
+        // the first since it was stopped: what it missed is up to then,
+        // as while what ran was stuck
+        const stuck = Math.max(0, this.restedAt - this.lastAt);
+        const some = Math.floor(stuck / screen);
+        if (some) {
+          missed += some;
+          spent += stuck;
+          this.longest = Math.max(this.longest, stuck);
+        }
+      } else if (this.lastAt && wait > 0
           && !(this.lastAt < page.hiddenAt && page.hiddenAt < at)) {
         drawn++;
         spent += wait;
@@ -107,7 +131,7 @@ export class Watched {
     this.drawn += drawn;
     this.missed += missed;
     this.push([drawn, missed, spent, ...given, ...made, ...took, skipped,
-               memory / 2 ** 20, this.unseen ? 1 : 0]);
+               memory / 2 ** 20, this.unseen || this.stopped ? 1 : 0]);
   }
 
   push(span) {

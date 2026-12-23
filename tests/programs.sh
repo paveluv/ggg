@@ -119,7 +119,8 @@
 #   stopped by their buttons, made smaller, saying on their bars how
 #   they draw, and heard; and Monitor told how each draws, and an app
 #   alone in another page (tests/desktop.js, tests/desktop-apps.js,
-#   tests/desktop-sound.js, tests/desktop-monitor.js);
+#   tests/desktop-windows.js, tests/desktop-sound.js,
+#   tests/desktop-monitor.js);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -842,54 +843,42 @@ if command -v chromium > /dev/null; then
   # the desktop in a browser (host/web/desktop.html): sessions of the
   # core's tree in windows, each with a thread, a GPU device and a canvas
   # of its own; the pointer goes to the window it is over, the keys to
-  # the one clicked, a window closed by its button ends its session,
-  # what runs in one is stopped by its button, and one made smaller
-  # draws at its new size in the same canvas (tests/desktop.js); the
-  # desktop's ground and two apps opened below it each draw
-  # (tests/desktop-apps.js); an app in a window is heard, by a sound
-  # side made of its session's pieces (tests/desktop-sound.js); and
+  # the one clicked, a window closed by its button ends its session, an
+  # app is stopped by its button and goes on by it, code that never ends
+  # is broken off, and a window made smaller draws at its new size in the
+  # same canvas (tests/desktop.js); the desktop's ground and two apps
+  # opened below it each draw (tests/desktop-apps.js); the desktop says
+  # where the windows are and which has the keys, and keeps keys of its
+  # own (tests/desktop-windows.js); an app in a window is heard, by a
+  # sound side made of its session's pieces (tests/desktop-sound.js); and
   # Monitor is told how every window draws, and an app in a page of its
-  # own beside the desktop, and reads it (tests/desktop-monitor.js)
-  said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
-    --size 1000x700 --no-picture \
-    --page "host/web/desktop.html?desktop=&headless" \
-    --eval "$(cat tests/desktop.js)" 2>&1)"
-  if ! echo "$said" | grep -q "^\[log\] desktop: ok"; then
-    echo "FAIL the desktop's windows:"
-    echo "$said" | grep "desktop:\|failed" | head -6
-    exit 1
-  fi
-  said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
-    --size 1300x800 --no-picture \
-    --page "host/web/desktop.html?open=games/fireflies,games/tailwind\
-&headless" --eval "$(cat tests/desktop-apps.js)" 2>&1)"
-  if ! echo "$said" | grep -q "^\[log\] desktop: apps ok"; then
-    echo "FAIL the desktop's apps:"
-    echo "$said" | grep "desktop:\|failed" | head -6
-    exit 1
-  fi
-  said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
-    --size 1300x800 --no-picture \
-    --page "host/web/desktop.html?desktop=&open=apps/beeps&headless" \
-    --eval "$(cat tests/desktop-sound.js)" 2>&1)"
-  if ! echo "$said" | grep -q "^\[log\] desktop: sound ok"; then
-    echo "FAIL an app in a window of the desktop, heard:"
-    echo "$said" | grep "desktop:\|sound\|failed" | head -6
-    exit 1
-  fi
-  said="$(node --experimental-websocket tools/shot.mjs x --ms 3000 \
-    --size 1400x900 --no-picture \
-    --page "host/web/desktop.html?open=apps/monitor,games/fireflies\
-&headless" --eval "$(cat tests/desktop-monitor.js)" 2>&1)"
-  if ! echo "$said" | grep -q "^\[log\] desktop: monitor ok"; then
-    echo "FAIL Monitor in the desktop:"
-    echo "$said" | grep "desktop:\|failed" | head -6
-    exit 1
-  fi
+  # own beside the desktop, and reads it (tests/desktop-monitor.js).
+  # Each is a browser of its own, and they are run side by side
+  desktop() {
+    node --experimental-websocket tools/shot.mjs x --ms 1000 \
+      --size "$2" --no-picture --page "host/web/desktop.html?$3&headless" \
+      --eval "$(cat "tests/$1.js")" > "out/$1.txt" 2>&1 || true
+  }
+  desktop desktop 1000x700 "desktop=" &
+  desktop desktop-apps 1300x800 "open=games/fireflies,games/tailwind" &
+  desktop desktop-windows 1300x800 "open=games/fireflies,apps/sand" &
+  desktop desktop-sound 1300x800 "desktop=&open=apps/beeps" &
+  desktop desktop-monitor 1400x900 "open=apps/monitor,games/fireflies" &
+  wait
+  for one in "desktop:ok" "desktop-apps:apps ok" \
+    "desktop-windows:windows ok" "desktop-sound:sound ok" \
+    "desktop-monitor:monitor ok"; do
+    if ! grep -q "^\[log\] desktop: ${one#*:}" "out/${one%%:*}.txt"; then
+      echo "FAIL a desktop in a browser (tests/${one%%:*}.js):"
+      grep "desktop:\|sound\|failed" "out/${one%%:*}.txt" | head -6
+      exit 1
+    fi
+  done
   echo "a desktop in a browser has sessions in windows, each its own \
 thread and GPU device: the pointer and the keys go each to its window, \
-one closed ends, one stopped goes on, one made smaller draws as big as \
-it is; its ground and two games opened below it each draw; and an app \
+one closed ends, one stopped draws nothing until it goes on, one made \
+smaller draws as big as it is; its ground and two games opened below it \
+each draw; it says where the windows are and which has the keys; an app \
 in a window is heard, a coin as loud as it is in a module; and Monitor \
 is told how each window draws, and an app alone in another page"
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \

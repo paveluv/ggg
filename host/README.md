@@ -1282,6 +1282,18 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   browser's pages, a desktop's and one that runs an app alone, which
   tell each other of their apps by a `BroadcastChannel`. The host in C
   and the window under Node tell nothing yet: the function returns 0.
+- The windows of a desktop's apps (`ggg/windows.schwa`, the group
+  "windows"), for the app that is the desktop alone. `show` is a table
+  of where each is, from the lowest to the top one, and which has the
+  keys, and the host does as it says; `keep` is the keys that no app is
+  told of; `close` and `stop` are of one window. The host calls
+  `windows-opened` and `windows-closed`, also for those there were
+  before the desktop first said a table; `windows-pointer`, for a
+  window's bar and edges, and for a button that goes down inside; and
+  `windows-key`. What an app is told goes to it straight, by the last
+  table, so that it waits for no other app. While the desktop can't be
+  told, the host sees to the windows itself. `web/desktop.js` does it;
+  another host has no windows, and the functions do nothing.
 - `ggg/sound.schwa`: a second instance of the module, in the thread
   that the sound device calls: `sound-room` for records, a record at
   a time, as the game sent each; `sound-fill` for frames. A module

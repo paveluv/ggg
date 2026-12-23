@@ -29,7 +29,8 @@
 ;; was asked for a frame until it was given to the GPU, so; and until
 ;; the GPU had done it, so, of the frames that were timed (a browser
 ;; times one in 30); the frames not drawn again, being as the last; its
-;; memory; and 1 where it was not seen as the span ended.
+;; memory; and 1 where it was given no frames as the span ended, being
+;; not seen, or stopped.
 (layout watch-span
   [drawn f32] [missed f32] [spent f32]
   [given f32] [inputs f32]
@@ -41,7 +42,7 @@
 
 ;; What an app's flags say.
 (const watch-unseen 1)                  ; it is given no frames now
-(const watch-stopped 2)                 ; it stopped, or never ran
+(const watch-stopped 2)                 ; it was stopped, or never ran
 (const watch-self 4)                    ; it is the app that watches
 
 (layout watched-app

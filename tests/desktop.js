@@ -4,8 +4,12 @@
 // what it was last told, and draws a color of its own. The pointer is
 // to go to the window it is over, the top one where two are, and the
 // keys to the one last clicked; a window that is closed is to end its
-// session and its worker, and leave the other drawing; and what runs
-// in a window is to be stopped by its "stop", and the session to go on.
+// session and its worker, and leave the other drawing. A window's
+// "stop" is to stop its app, between two frames or in code that never
+// ends: it draws nothing and is told nothing of the keys, its session
+// runs statements still, and "go on" has it draw again, told then of a
+// key that was let go. A statement that never ends in a stopped window
+// is to be broken off by the button too, and the window to stay stopped.
 // A window made smaller keeps its canvas, and draws its next frame at
 // its new size, in the canvas's corner. A window's bar says how it
 // draws: frames a second and those missed, and how long the keys and
@@ -41,8 +45,10 @@
   const app = (color) => `
     (import (ggg gfx) (ggg shell))
     (var seen-key i32 0)
+    (var seen-up i32 0)
     (var seen-x f32 -1.0)
     (impl (app-key [key i32] [mods i32]) (set! seen-key key))
+    (impl (app-key-up [key i32] [mods i32]) (set! seen-up key))
     (impl (app-pointer [what i32] [x f32] [y f32] [button i32])
       (when (= what pointer-down) (set! seen-x x)))
     (impl (app-draw [w f32] [h f32])
@@ -179,15 +185,60 @@
     await press(b, 'stop');
     const why = await said(b.number, since);
     if (!/stopped/.test(why)) fail(`the stop: ${why}`);
+    await bar(b, /^stopped$/);
     if (await value(b.number, 'seen-key') !== '98') {
       fail('the session does not go on after a stop');
     }
+    await press(b, 'go on');
     const [, missed] = await bar(b, /([\d.]+)% missed/);
     if (!(missed > 20)) fail(`${missed}% missed, while a statement ran`);
     if (await frames(b) < 10) fail('the window does not draw after a stop');
+    // an app that draws, stopped between two of its frames: nothing is
+    // broken off, and a key let go meanwhile is told as it goes on
+    const happens = (what, name, more) => window.dispatchEvent(
+      new KeyboardEvent(what, { key: name, code: `Key${name.toUpperCase()}`,
+                                ...more }));
+    const quietly = ggg.heard.length;
+    const missedWas = b.watched.missed;
+    happens('keydown', 'c');
+    await sleep(100);
+    await press(b, 'stop');
+    await bar(b, /^stopped$/);
+    happens('keyup', 'c');
+    happens('keydown', 'd');
+    happens('keyup', 'd');
+    await sleep(600);
+    if (await frames(b)) fail('a stopped window draws');
+    if (await value(b.number, 'seen-key') !== '99'
+        || await value(b.number, 'seen-up') !== '98') {
+      fail('a stopped window was told of the keys');
+    }
+    // in it, a statement that never ends
+    const again = ggg.heard.length;
+    await ggg.ask({ ask: 'statement', text: '(while 1 (nop))' });
+    await bar(b, /^no answer for [1-9]\d* s$/);
+    await press(b, 'stop');
+    if (!/stopped/.test(await said(b.number, again))) {
+      fail('a statement in a stopped window is not broken off');
+    }
+    await bar(b, /^stopped$/);
+    if (await frames(b)) fail('a stopped window draws after a statement');
+    if (ggg.heard.slice(quietly, again).some((h) => h.kind === 4)) {
+      fail('what a window draws was broken off, and not only stopped');
+    }
+    // Control-G does as the button
+    happens('keydown', 'g', { ctrlKey: true });
+    await bar(b, /fps/);
+    if (await frames(b) < 10) fail('the window does not go on');
+    if (await value(b.number, 'seen-up') !== '99') {
+      fail('a key let go while a window was stopped is not told');
+    }
+    const more = b.watched.missed - missedWas;
+    if (more > 30) fail(`${more} frames missed by being stopped`);
     console.log('desktop: ok, two windows told the pointer and the keys '
-                + `apart, one closed and one stopped; input ${given} ms, `
-                + `${missed}% missed after a statement`);
+                + `apart, one closed, one stopped and gone on; input ${given} `
+                + `ms, ${missed}% missed after a statement, ${more} frames `
+                + 'by being stopped');
   } catch (e) {
     console.log(`desktop: FAIL ${e.message}`);
   }

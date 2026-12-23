@@ -4,23 +4,32 @@
 // its own (ggg-window.js), which draws on the window's canvas itself.
 //
 // The first session is the core's own, and has no window to be seen.
-// Below it, the desktop (desktop/desktop.schwa) is loaded into a session
-// of its own, the ground under the windows; and each app it opens, as a
-// page opens another (open-app), is loaded into a session below the
-// desktop's, in a window. Windows are placed and stacked here: one is
-// moved by its bar, and made bigger or smaller at its corner. The
-// pointer goes to the window it is over, and the keys to the one last
-// clicked, the one with a blue edge. A window's "stop" button, or
-// Control-G, stops what runs in it, at its next look; "close" ends its
+// Below it, the desktop (desktop/desktop.schwa) is loaded into a
+// session of its own, the ground under the windows; and each app it
+// opens, as a page opens another (open-app), is loaded into a session
+// below the desktop's, in a window. Where the windows are, which is
+// over which, and which has the keys, the one with a blue edge, is the
+// desktop's to say (ggg/windows.schwa), as one table, which is applied
+// here (decided). What happens goes to the app it is for straight from
+// here, by that table: the pointer and the wheel to the window it is
+// over, the keys to the one that has them, but for those that the
+// desktop keeps. With no desktop, or while it is broken or busy, a
+// click here has a window come to the top and gives it the keys, its
+// bar moves it, and its edges make it bigger or smaller (byItself). A
+// window's "stop" button, or Control-G, stops its app: it is given no
+// frames, and told nothing of the keys and the pointer, and its sound
+// is quiet, until "go on", as the button then reads. Code that runs on
+// and on is broken off, at its next look. The session is kept
+// meanwhile, and runs the statements that it is given. "close" ends its
 // session, and those below it, and their workers are ended, their
 // memories given back. A window that isn't seen, while the page is
 // hidden, or the core's own session's, draws nothing. A window's bar
 // says how it draws: frames a second, those of the screen's that it
 // missed, and how long from a key or the pointer until the frame that
-// answers it is given to the GPU (show). An app that watches the others,
-// as Monitor does, is told all that of every window, of their last two
-// minutes, and of the apps of the other pages of this site that run
-// them (ggg-watch.js).
+// answers it is given to the GPU (show). An app that watches the
+// others, as Monitor does, is told all that of every window, of their
+// last two minutes, and of the apps of the other pages of this site
+// that run them (ggg-watch.js).
 //
 // The line at the foot takes a statement for the window that has the
 // keys, or for the ground if none has; ":load (games tailwind)" loads a
@@ -39,7 +48,7 @@
 // returns a picture of the whole desktop, each window's last frame
 // where the window is; frames and records count those of all windows.
 
-import { KEYS, mods, COMMANDS } from './page.js';
+import { coded, keyboard, mods, pointing } from './page.js';
 import { Watch, shownAt } from '../js/ggg-watch.js';
 
 // Every session's memory is shared by its threads, and a page must be
@@ -111,8 +120,8 @@ core.onmessage = ({ data }) => {
 };
 core.onerror = (e) => say(`the core can't run: ${e.message}`, 'mistake');
 
-// Where the next window goes: side by side, then a little down and
-// across from those before, to the right of the desktop's list.
+// Where the next window goes, if the desktop doesn't say: side by side,
+// then a little down and across from those before.
 function placed() {
   const k = [...windows.values()].filter((one) => one.element).length;
   const left = desktop ? 290 : 20;
@@ -146,6 +155,7 @@ function open({ number, label: called, port }) {
   next = null;
   let element = null;
   let stats = null;
+  let stopper = null;
   if (number === ground) {
     pane.classList.add('ground');
     desk.append(pane);
@@ -168,34 +178,43 @@ function open({ number, label: called, port }) {
     stats = document.createElement('span');
     stats.className = 'stats';
     stats.title = STATS;
-    bar.append(name, stats, button('stop', () => stopIn(one)),
+    stopper = button('stop', () => stopIn(one));
+    bar.append(name, stats, stopper,
                button('close', () => ask({ ask: 'end', n: number })));
     element.append(bar, pane);
     desk.append(element);
-    // a window is moved by its bar, and comes to the top; a button of
-    // the bar's is pressed as it is, since a pointer that the bar took
-    // would be clicked on the bar and not the button
-    bar.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button')) {
-        giveKeys(one);
-        return;
-      }
-      bar.setPointerCapture(e.pointerId);
-      giveKeys(one);
-      const from = [e.clientX - element.offsetLeft,
-                    e.clientY - element.offsetTop];
-      const move = (m) => {
-        element.style.left = `${m.clientX - from[0]}px`;
-        element.style.top = `${Math.max(0, m.clientY - from[1])}px`;
+    // it is seen once the desktop says where it is, or soon
+    if (desktop) {
+      element.style.visibility = 'hidden';
+      setTimeout(() => { element.style.visibility = ''; }, 1000);
+    }
+    // its bar, and its edges, a bit each (ggg/windows.schwa)
+    const parts = [[bar, 1]];
+    for (const [name, part] of EDGES) {
+      const edge = document.createElement('div');
+      edge.className = `edge ${name}`;
+      element.append(edge);
+      parts.push([edge, part]);
+    }
+    for (const [of, part] of parts) {
+      const does = (what) => (e) => {
+        // a button of the bar's is pressed as it is, since a pointer
+        // that the bar took would be clicked on the bar and not on it
+        if (what === 1 && e.target.closest('button')) {
+          onWindow(one, 0, what, e);
+          return;
+        }
+        if (what === 1) of.setPointerCapture(e.pointerId);
+        onWindow(one, part, what, e);
       };
-      bar.addEventListener('pointermove', move);
-      bar.addEventListener('pointerup', () => {
-        bar.removeEventListener('pointermove', move);
-      }, { once: true });
-    });
+      of.addEventListener('pointermove', does(0));
+      of.addEventListener('pointerdown', does(1));
+      of.addEventListener('pointerup', does(2));
+    }
   }
   const worker = new Worker(new URL('../js/ggg-window.js', import.meta.url),
                             { type: 'module' });
+  const ends = new AbortController();
   const one = {
     number, label, worker, element, pane, canvas, word: null,
     frames: 0, records: 0, reading: [], down: new Map(),
@@ -205,7 +224,18 @@ function open({ number, label: called, port }) {
     // and whether it is such an app
     stats, watched: watch.add(number, number === 0 ? 'core' : label),
     given: -1, watching: false,
+    // whether it is stopped, the button that says so, and the timer of
+    // a stop not yet answered; when its worker last counted its frames,
+    // which it does twice a second unless something keeps it, and
+    // whether its session still draws; and what its app is to be told
+    // as it goes on
+    stopped: false, stopper, stopping: null, countedAt: 0, failed: false,
+    drawing: true, owed: [], sized: null,
+    // what ends as it is closed; the pointer over its canvas, how its
+    // app is told of what happens, and what a copy would take of it
+    ends, mouse: pointing(canvas, ends.signal), tells: null, offered: '',
   };
+  one.tells = tellsOf(one);
   windows.set(number, one);
   // The window's size, and its canvas's, as big or bigger, in steps: so
   // as a window is made bigger or smaller, its canvas is made anew only
@@ -240,8 +270,11 @@ function open({ number, label: called, port }) {
   worker.postMessage({ port }, [port]);
   if (as?.loading) as.loading(one);
   else one.begin();
-  new ResizeObserver(() => worker.postMessage({ size: size() }))
-    .observe(pane);
+  // a stopped window keeps its canvas and its last frame as they are
+  one.sized = () => {
+    if (!one.stopped) worker.postMessage({ size: size() });
+  };
+  new ResizeObserver(one.sized).observe(pane);
   worker.onmessage = ({ data }) => {
     if (data.said) {
       const { kind, text } = data.said;
@@ -251,7 +284,13 @@ function open({ number, label: called, port }) {
     } else if (data.word) {
       one.word = new Int32Array(data.word.buffer, data.word.at, 1);
     } else if (data.cursor !== undefined) {
-      canvas.style.cursor = data.cursor === 1 ? '' : 'none';
+      // only the window that has the keys may hold the pointer
+      if (data.cursor === 2 && keys !== one) one.tells.pointer(3, 0, 0, -1);
+      else one.mouse.cursor(data.cursor);
+    } else if (data.offered !== undefined) {
+      one.offered = data.offered;
+    } else if (data.windows) {
+      if (number === ground) decided(one, data.windows);
     } else if (data.open !== undefined) {
       openFile(data.open);
     } else if (data.heard) {
@@ -260,26 +299,40 @@ function open({ number, label: called, port }) {
       else worker.postMessage({ unheard: true });
     } else if (data.counts) {
       ({ frames: one.frames, records: one.records } = data.counts);
+      one.countedAt = performance.now();
+      one.drawing = data.counts.drawing;
       one.watched.unseen = unseen(one);
       one.watched.add(data.counts);
       show(one);
     } else if (data.watching) one.watching = true;
     else if (data.pixels) one.reading.shift()?.(data.pixels);
+    else if (data.answered) hasStopped(one, data.answered);
     else if (data.stopped || data.failed) {
+      one.failed = true;
       one.watched.stopped = true;
       say(data.stopped ? `${label} stopped: ${data.stopped}`
         : `${label} can't run: ${data.failed}`, 'mistake');
     }
   };
   worker.onerror = (e) => say(`${label} can't run: ${e.message}`, 'mistake');
-  listen(one);
-  if (element) giveKeys(one);
+  one.mouse.listen(one.tells);
+  canvas.addEventListener('pointerdown', (e) => {
+    typed.blur();
+    onWindow(one, 0, 1, e);
+  });
+  if (element && !manager()) {
+    raise(one);
+    giveKeys(one);
+  }
+  inform();
 }
 
 // A session that ended: its worker is ended, and its window gone.
 function close(n) {
   const one = windows.get(n);
   if (!one) return;
+  clearInterval(one.stopping);
+  one.ends.abort();
   one.worker.terminate();
   if (one.sound?.port) {
     one.sound.port.postMessage({ end: true });
@@ -289,6 +342,7 @@ function close(n) {
   windows.delete(n);
   watch.remove(n);
   if (keys === one) keys = null;
+  inform();
 }
 
 // One sound device for the desktop, made when a window's session first
@@ -330,7 +384,8 @@ const unseen = (one) => document.hidden
 // (ggg-watch.js); and how long from a key or the pointer until the
 // frame that answers it is given to the GPU, at the mean. When that
 // frame is on the screen, no browser says. A window that has drawn
-// nothing for a second says for how long.
+// nothing for a second says for how long, and one that is stopped, that
+// it is.
 const STATS = 'Of the last two seconds: frames drawn a second; frames '
   + 'missed of those that the screen could have shown; and from a key '
   + 'or the pointer until the frame that answers it is given to the '
@@ -340,21 +395,34 @@ const SPANS = 4;                        // of half a second each
 // Twice a second: each window's bar, and what an app that watches is
 // told of them all, and of other pages' apps.
 setInterval(() => {
+  inform();
   for (const one of windows.values()) show(one);
   watch.tell();
   for (const one of windows.values()) {
-    if (one.watching) {
+    if (one.watching && !one.stopped) {
       one.worker.postMessage({ board: watch.board(one.number) });
     }
   }
 }, 500);
 
 function show(one) {
-  const { lastAt } = one.watched;
-  if (!one.stats || !lastAt) return;
-  const waited = performance.now() - Math.max(lastAt, shownAt());
+  if (!one.stats) return;
+  const { lastAt, wentOnAt } = one.watched;
+  const stuck = one.stopped && silent(one);
+  one.stopper.textContent = one.stopped && !stuck ? 'go on' : 'stop';
+  if (one.stopped) {
+    one.stats.textContent = stuck ? `no answer for ${stuck} s` : 'stopped';
+    return;
+  }
+  if (!lastAt) return;
+  const waited = performance.now() - Math.max(lastAt, shownAt(), wentOnAt);
   if (waited > 1000) {
     one.stats.textContent = `no frame for ${Math.floor(waited / 1000)} s`;
+    return;
+  }
+  // it has just gone on, and its frames since aren't counted yet
+  if (lastAt < wentOnAt) {
+    one.stats.textContent = '';
     return;
   }
   const [drawn, missed, spent, sum, count] = one.watched.sums(SPANS);
@@ -400,96 +468,252 @@ async function hear(one) {
   };
   node.connect(audio.destination);
   one.sound = node;
+  quiet(one, one.stopped || !!one.stopping);
 }
 
-// The window that has the keys is the one on top.
+// The keys go to a window, or to the ground. What was down is let go by
+// the one that had them, and so is the pointer, if it was held.
 function giveKeys(one) {
-  if (keys?.element) keys.element.classList.remove('keys');
+  if (keys === one) return;
+  letGo();
+  keys?.mouse.free();
+  keys?.element?.classList.remove('keys');
   keys = one;
-  if (one.element) {
-    one.element.classList.add('keys');
-    one.element.style.zIndex = String(++stacked);
+  one?.element?.classList.add('keys');
+}
+
+function raise(one) {
+  if (one.element) one.element.style.zIndex = String(++stacked);
+}
+
+// The ground's window, if its session is a desktop that says where the
+// windows are, and can be told of them now: it has said a table, it
+// isn't broken, and nothing that runs keeps it.
+function manager() {
+  const one = windows.get(ground);
+  return one?.decides && one.drawing && !one.failed && !silent(one)
+    ? one : null;
+}
+const tellDesktop = (who, ...what) =>
+  who.worker.postMessage({ windows: what });
+
+// Tells the desktop of the windows that were opened and closed since it
+// was last told: at once, or once it can be.
+const known = new Set();                // those that it was told of
+function inform() {
+  const who = manager();
+  if (!who) return;
+  for (const n of known) {
+    if (windows.has(n)) continue;
+    known.delete(n);
+    tellDesktop(who, 'closed', n);
+  }
+  for (const [n, one] of windows) {
+    if (!one.element || known.has(n)) continue;
+    known.add(n);
+    tellDesktop(who, 'opened', n);
   }
 }
 
-// Stops what runs in a window at its next look: bit 1 of its word.
-function stopIn(one) {
-  if (one?.word) Atomics.or(one.word, 0, 1);
+// What the desktop has done with the windows (ggg/windows.schwa).
+let kept = [];                          // the keys it keeps
+function decided(who, { show: places, keys: n, keep, close: ends, stop }) {
+  if (places) {
+    who.decides = who.drawing = true;
+    if (!who.countedAt) who.countedAt = performance.now();
+    places.forEach(([number, x, y, w, h], k) => {
+      const one = windows.get(number);
+      if (!one?.element) return;
+      Object.assign(one.element.style, {
+        left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`,
+        zIndex: String(k + 1), visibility: '',
+      });
+    });
+    stacked = Math.max(stacked, places.length);
+    giveKeys(windows.get(n)?.element ? windows.get(n) : who);
+    inform();
+  } else if (keep) kept = keep;
+  else if (windows.get(ends)?.element) ask({ ask: 'end', n: ends });
+  else if (windows.get(stop)?.element) stopIn(windows.get(stop));
 }
 
-// What happens over a window's canvas is its own: where the pointer is
-// in it, and the wheel; a button that goes down gives it the keys.
-function listen(one) {
-  const { canvas, worker } = one;
-  const pointer = (what) => (e) => {
-    const box = canvas.getBoundingClientRect();
-    worker.postMessage({ pointer: [what, e.clientX - box.left,
-                                   e.clientY - box.top, e.button,
-                                   e.timeStamp] });
-  };
-  canvas.addEventListener('pointermove', pointer(0));
-  canvas.addEventListener('pointerdown', (e) => {
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // a pointer that a test made up has nothing to capture
-    }
-    typed.blur();
+// What the pointer does on a window: on its bar or an edge, or a button
+// that goes down in its app (part 0). It is the desktop's to answer.
+const EDGES = [
+  ['left', 2], ['right', 4], ['top', 8], ['bottom', 16],
+  ['corner top left', 10], ['corner top right', 12],
+  ['corner bottom left', 18], ['corner bottom right', 20],
+];
+function onWindow(one, part, what, e) {
+  const who = manager();
+  if (!who) byItself(one, part, what, e);
+  else if (one.element) {
+    tellDesktop(who, 'pointer', one.number, part, what, e.clientX,
+                e.clientY, e.button);
+  }
+}
+
+// And with no desktop to answer: a click raises a window and gives it
+// the keys, and its bar and its edges are dragged.
+let dragged = null;                     // where the pointer was, and the
+                                        // window's place then
+function byItself(one, part, what, e) {
+  if (what === 1) {
+    raise(one);
     giveKeys(one);
+    const { offsetLeft: x, offsetTop: y, offsetWidth: w,
+            offsetHeight: h } = one.element ?? {};
+    dragged = part ? { at: [e.clientX, e.clientY], x, y, w, h } : null;
+  } else if (what === 2) dragged = null;
+  if (what !== 0 || !dragged) return;
+  const dx = e.clientX - dragged.at[0], dy = e.clientY - dragged.at[1];
+  let { x, y, w, h } = dragged;
+  if (part === 1) [x, y] = [x + dx, Math.max(0, y + dy)];
+  if (part & 4) w = Math.max(160, w + dx);
+  if (part & 16) h = Math.max(120, h + dy);
+  if (part & 2) [x, w] = [x + w - Math.max(160, w - dx),
+                          Math.max(160, w - dx)];
+  if (part & 8) [y, h] = [y + h - Math.max(120, h - dy),
+                          Math.max(120, h - dy)];
+  Object.assign(one.element.style, {
+    left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`,
   });
-  canvas.addEventListener('pointerdown', pointer(1));
-  canvas.addEventListener('pointerup', pointer(2));
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  canvas.addEventListener('mousedown', (e) => {
-    if (e.button === 1) e.preventDefault();
-  });
-  canvas.addEventListener('wheel', (e) => {
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-    worker.postMessage({ wheel: [e.deltaX * unit, e.deltaY * unit,
-                                 e.timeStamp] });
-    e.preventDefault();
-  }, { passive: false });
 }
 
-// The keys go to the window that has them, unless a statement is being
-// typed. A key is told as up to the window it was told as down to.
-const coded = (e) =>
-  KEYS[e.key] ?? (e.key.length === 1 ? e.key.codePointAt(0) : 0);
-const down = new Map();                 // a key's place -> [window, code]
-window.addEventListener('keydown', (e) => {
-  if (document.activeElement === typed || !keys) return;
-  if (e.ctrlKey && e.key === 'g') {
-    stopIn(keys);
-    e.preventDefault();
+// For how many seconds a window's worker has said nothing, which counts
+// its frames twice a second: 0 unless something that runs keeps it.
+function silent(one) {
+  const since = Math.max(one.countedAt, shownAt());
+  const waited = one.countedAt ? performance.now() - since : 0;
+  return waited > 1500 ? Math.floor(waited / 1000) : 0;
+}
+
+// Its sound makes nothing for now, or goes on from where it was.
+function quiet(one, is) {
+  one.sound?.port?.postMessage({ quiet: is });
+}
+
+// Stops a window, or has it go on if it is stopped. Its worker answers
+// once the frame that it is making is done, and asks for no more. What
+// keeps it from answering for half a second is code that runs on: that
+// is broken off at its next look (bit 1 of the session's word), and so
+// is what runs after it, until there is an answer. In a stopped window
+// that is a statement, and the window stays stopped. The ground, or the
+// core's own session, has no button to go on by: only code that runs on
+// is broken off there.
+const PATIENCE = 500;
+function stopIn(one) {
+  if (!one || one.failed || one.stopping) return;
+  const stuck = silent(one);
+  if (one.stopped && !stuck) {
+    goOn(one);
     return;
   }
-  const key = coded(e);
-  if (!key || e.altKey) return;
-  if (e.repeat && !down.has(e.code)) return;
-  if ((e.ctrlKey || e.metaKey) && !COMMANDS.has(e.key)) return;
-  down.set(e.code, [keys, key]);
-  keys.worker.postMessage({ key: [key, mods(e), e.timeStamp] });
-  e.preventDefault();
-});
-window.addEventListener('keyup', (e) => {
-  const was = down.get(e.code);
-  if (!was) return;
-  down.delete(e.code);
-  was[0].worker.postMessage({ keyUp: [was[1], mods(e), e.timeStamp] });
-});
-window.addEventListener('blur', () => {
-  for (const [one, key] of down.values()) {
-    // let go when nobody pressed anything: so with no time
-    one.worker.postMessage({ keyUp: [key, 0] });
+  const breakOff = () => {
+    if (one.word) Atomics.or(one.word, 0, 1);
+  };
+  if (one.element) quiet(one, true);
+  one.stopping = setInterval(breakOff, PATIENCE);
+  one.worker.postMessage({ stop: !!one.element });
+  if (stuck) breakOff();
+}
+
+function hasStopped(one, at) {
+  clearInterval(one.stopping);
+  one.stopping = null;
+  if (one.countedAt) one.countedAt = performance.now();
+  if (one.element && !one.stopped) {
+    one.stopped = true;
+    one.watched.rest(at);
+    one.mouse.free();
   }
-  down.clear();
-});
-document.addEventListener('paste', (e) => {
-  if (document.activeElement === typed || !keys) return;
-  const text = e.clipboardData.getData('text/plain');
-  if (text) keys.worker.postMessage({ paste: text });
-  e.preventDefault();
-});
+  show(one);
+}
+
+function goOn(one) {
+  one.stopped = false;
+  one.watched.goOn();
+  one.sized();
+  one.worker.postMessage({ goOn: true });
+  for (const what of one.owed.splice(0)) one.worker.postMessage(what);
+  quiet(one, false);
+  show(one);
+}
+
+// How a window's app is told of what happens, straight to its worker,
+// each with when it happened by the page's clock. A window that is
+// stopped is told nothing; but a button or a key that it was told is
+// down, and that is let go meanwhile, or the pointer that it held, taken
+// back, it is told as it goes on: with no time, since that is not what
+// it answers.
+function tellsOf(one) {
+  const down = new Set();               // what it was told is down
+  const send = (what) => one.worker.postMessage(what);
+  const told = (name, args, when) => {
+    if (one.stopped) one.owed.push({ [name]: args });
+    else send({ [name]: [...args, when] });
+  };
+  return {
+    pointer(what, x, y, button, when) {
+      const args = [what, x, y, button];
+      if (what === 2) {
+        if (down.delete(`button ${button}`)) told('pointer', args, when);
+      } else if (what === 3) told('pointer', args, when);
+      else if (!one.stopped) {
+        if (what === 1) down.add(`button ${button}`);
+        send({ pointer: [...args, when] });
+      }
+    },
+    key(key, held, when) {
+      if (one.stopped) return;
+      down.add(key);
+      send({ key: [key, held, when] });
+    },
+    keyUp(key, held, when) {
+      if (down.delete(key)) told('keyUp', [key, held], when);
+    },
+    wheel(dx, dy, when) {
+      if (!one.stopped) send({ wheel: [dx, dy, when] });
+    },
+    paste(text) {
+      if (!one.stopped) send({ paste: text });
+    },
+    offered: () => one.offered,
+  };
+}
+
+// The keys that no app has. Control-G is the page's own, whatever the
+// desktop says, and while a statement is typed too, as that may be what
+// is to be stopped. And those that the desktop keeps: while a statement
+// is typed, only with Control, Alt or Meta held.
+window.addEventListener('keydown', (e) => {
+  const mine = () => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  if (e.ctrlKey && e.key === 'g') {
+    if (!e.repeat) stopIn(keys ?? windows.get(0));
+    mine();
+    return;
+  }
+  const who = manager();
+  const held = mods(e);
+  if (!who || (document.activeElement === typed && !(held & ~1))) return;
+  // a letter is one by what it types, or, where Alt makes that another
+  // character, by where it is on the keyboard
+  const key = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase().codePointAt(0)
+    : held & 4 && /^Key[A-Z]$/.test(e.code) ? e.code.charCodeAt(3) + 32
+      : coded(e);
+  if (key && kept.some(([k, m]) => k === key && m === held)) {
+    tellDesktop(who, 'key', key, held);
+    mine();
+  }
+}, true);
+
+// The rest go to the window that has them, unless a statement is being
+// typed, and so do a paste and a copy.
+const letGo = keyboard(() =>
+  (document.activeElement === typed ? null : keys?.tells));
 
 // A file opened in a window of its own, below the ground. It is named
 // as the core loads it, as (games tailwind), or as a page opens it, by
