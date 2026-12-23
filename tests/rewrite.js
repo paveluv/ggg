@@ -19,7 +19,10 @@
 //     shader was changed, is done by the shader as it is then, though
 //     the GPU is still at its text; by the one there was, if the GPU
 //     refuses the text; and a frame that comes meanwhile is drawn
-//     after, with the glyphs that came with it.
+//     after, with the glyphs that came with it;
+//   - and a paint that a statement which only runs is the first to use
+//     is in the shader that it draws with, once, and the shader is not
+//     made again for the next that uses it.
 //
 // It is JavaScript for the console's page, which tools/shot.mjs runs
 // there (tests/programs.sh). It throws at what is not so, and logs a
@@ -214,6 +217,29 @@
              '0 0 96, 0 0 96, 255 0 255');
   if (ggg.refused !== refused + 1) {
     throw new Error('the GPU took a text that is no shader');
+  }
+
+  // and with a paint that nothing used before: the statement that draws
+  // with it defines nothing, and has the shader made with it, the first
+  // time and no more
+  made = ggg.made;
+  say('(func (fresh [p f32x2] [with f32x4]) -> f32x4\n'
+      + '  (f32x4 (lane with 0) 1.0 0.0 1.0))');
+  for (const [red, wanted] of [['0.2', '0 255 51'], ['0.4', '0 255 102']]) {
+    say('(draw-onto (sheet 8 8 0)\n'
+        + `  (fill-box 0.0 0.0 8.0 8.0 (shaded fresh ${red} 0.0 0.0 0.0)))`);
+    say('(gpu-read-texture sheet 0 0)');
+    reads++;
+    await until(read, 'the session does not read back what it drew');
+    const [, , found] = await rows();
+    if (found !== wanted) {
+      throw new Error('a statement that only runs draws without its paint: '
+                      + `${found} and not ${wanted}`);
+    }
+    if (ggg.made !== made + 1) {
+      throw new Error(`${ggg.made - made} shaders were made for a paint `
+                      + 'that a statement only ran with');
+    }
   }
 
   // A frame that comes while the GPU is at a text. The page gives texts

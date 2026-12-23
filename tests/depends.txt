@@ -367,3 +367,30 @@ defined summed
 55
 > (call sum-to 10 0)
 55
+> (signature (of-float [x f32]) -> f32)
+defined of-float
+> (func (lost) -> f32 (+ (of-float (function of-float cos) 0.0) (nowhere)))
+lost: nowhere is not defined
+  in (nowhere)
+  in (+ (of-float (function of-float cos) 0.0) (nowhere))
+> (func (nines [x f32]) -> f32 999.0)
+defined nines
+> (of-float (function of-float cos) 0.0)
+1
+> (of-float (function of-float nines) 0.0)
+999
+> (func inline (fifth-of [x (@ T)]) -> f32 (any T) (* 0.2 (f32 (i32 x))))
+defined fifth-of
+> (begin
+  (func (fifth-of [x f32]) -> f32 (* 0.2 x))
+  (func (lost) -> f32 (nowhere)))
+lost: nowhere is not defined
+  in (nowhere)
+> (func (eights [x f32]) -> f32 888.0)
+defined eights
+> (func (fifth-of [x f32]) -> f32 (* 0.2 x))
+redefined fifth-of
+> (of-float (function of-float fifth-of) 15.0)
+3
+> (of-float (function of-float eights) 0.0)
+888

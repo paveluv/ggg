@@ -82,8 +82,10 @@
 #   (tests/shade.html); and the console is run there, for what the host
 #   does with the shaders that a session gives it: only those that are
 #   another are made again, one that the GPU refuses leaves what was
-#   drawing as it drew, and what a statement does once after a shader
-#   was changed is done by the shader as it is then (tests/rewrite.js);
+#   drawing as it drew, what a statement does once after a shader was
+#   changed is done by the shader as it is then, and a paint that a
+#   statement which only runs is the first to use is in the shader that
+#   it draws by (tests/rewrite.js);
 # - the same shaders are written in SPIR-V, each a module that Vulkan
 #   takes and smaller than another compiler's of its WGSL, and a module
 #   is built for the languages that its command line says

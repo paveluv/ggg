@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { nodeImports, nodeMemory } from '../host/node/node.mjs';
-import { session } from '../host/js/ggg-session.js';
+import { LOGGED, session } from '../host/js/ggg-session.js';
 
 const fail = (said) => { console.log(`FAIL ${said}`); process.exit(1); };
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
@@ -29,6 +29,9 @@ let app;
 let frames = 0;
 let offered = '';
 let shaded = '';                // the session's shader, as it was given
+let given = 0;                  // how often it was
+const order = [];               // what came of the session, in order: a
+                                // shader, and what its code logged
 // what the session drew last: how many frames, records, and where the
 // first record's left edge is
 const drew = { frames: 0, records: 0, left: 0 };
@@ -58,6 +61,7 @@ const groups = {
   session: session({
     string,
     said(kind, text) {
+      if (kind === LOGGED) order.push(text);
       give(text);
       app.said(kind);
     },
@@ -78,7 +82,11 @@ const groups = {
         font: font(shared),
       }),
     // the shader of what the session draws, as its compiler wrote it
-    shader(code) { shaded = code; },
+    shader(code) {
+      shaded = code;
+      given++;
+      order.push('a shader');
+    },
     word(buffer, at) {
       page = new Worker(`
         const { workerData: { buffer, at, told } } =
@@ -118,16 +126,19 @@ function seen() {
            about: (about ?? '').split('\n') };
 }
 
-// Waits until the session's lines have one, and returns what is seen.
-async function until(line) {
+// Waits until the session's lines have one, and returns what is seen;
+// or one that has a text in it.
+async function untilOne(is, line) {
   for (let tries = 0; tries < 500; tries++) {
     const now = seen();
-    if (now.lines.includes(line)) return now;
+    if (now.lines.some(is)) return now;
     await turn(10);
   }
   return fail(`the console never said "${line}"; its lines:\n`
               + seen().lines.join('\n'));
 }
+const until = (line) => untilOne((one) => one === line, line);
+const untilSaid = (part) => untilOne((one) => one.includes(part), part);
 
 const want = (what, got, wanted) => {
   if (got !== wanted) fail(`${what}: ${JSON.stringify(got)}, not `
@@ -418,6 +429,103 @@ want('a shader that was refused is not sent', shaded === shadedWas, true);
 type('(lane (glow (f32x2 1.0 2.0) (f32x4 0.0)) 0)');
 key(RETURN);
 await until('2 0.75');
+
+// a statement that only runs may be the first to paint with a function:
+// the host has the shader with it before the statement's code runs, as
+// what that draws may be drawn once
+type('(func (dots [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.5))');
+key(RETURN);
+await until('0 defined dots');
+const wereGiven = given;
+order.length = 0;
+const paint = (by) => `(drop (shaded ${by} 0.0 0.0 0.0 0.0))`;
+type(`(begin (log "it paints") ${paint('dots')} 101)`);
+key(RETURN);
+await until('2 101');
+want('a paint that a statement only runs with is in the shader',
+     given - wereGiven === 1 && shaded.includes('// dots'), true);
+want('the shader is given before what paints by it runs',
+     order.join(', '), 'a shader, it paints');
+await until('0 the shader rec-shader is rewritten, with glow, dots');
+// but not again for one that paints with it again, nor for one that
+// takes the value of a function that is no paint
+type(`(begin ${paint('dots')} 102)`);
+key(RETURN);
+await until('2 102');
+type('(signature (step-of [x i32]) -> i32)');
+key(RETURN);
+await until('0 defined step-of');
+type('(func (next-of [x i32]) -> i32 (+ x 1))');
+key(RETURN);
+await until('0 defined next-of');
+type('(step-of (function step-of next-of) 102)');
+key(RETURN);
+await until('2 103');
+want('a statement with no new paint gives no shader', given - wereGiven, 1);
+// such a function that is defined again as a paint is one by its value
+// too, though nothing takes that anew
+type('(func (next-of [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.25))');
+key(RETURN);
+await until('0 the shader rec-shader is rewritten, with glow, dots, next-of');
+
+// one that paints with what a GPU can't do is refused, and is not run;
+// and the session is as it was: what comes after it is not refused for
+// that paint, whose value nothing has taken
+type('(func (peeks [p f32x2] [with f32x4]) -> f32x4');
+key(RETURN);
+type('(f32x4 (f32 (i32.load ((@ i32) 64)))))');
+key(RETURN);
+await until('0 defined peeks');
+order.length = 0;
+type(`(begin (log "it peeks") ${paint('peeks')} 104)`);
+key(RETURN);
+await untilSaid('by way of rec-pixel, paint-at, shaded-at, peeks');
+type(`(func (peeking) ${paint('peeks')})`);
+key(RETURN);
+type('(+ 100 5)');
+key(RETURN);
+await until('2 105');
+type('(func (paints-on) -> i32 106)');
+key(RETURN);
+await until('0 defined paints-on');
+want('a statement that is refused is not run', order.join(', '), '');
+want('and gives no shader', given - wereGiven, 2);
+
+// a library that is imported gives the shader bodies of its own, and
+// the import itself has the shader rewritten
+type('(import (ggg transform) (ggg record))');
+key(RETURN);
+await until('0 imported (ggg transform) (ggg record)');
+want('an import that fills a hook of the shader\'s gives the shader',
+     given - wereGiven === 3 && shaded.includes('// glyph-cover'), true);
+// one with a paint that a GPU can't do is imported all the same, since
+// an import is not undone: the paint is in no shader, which is said,
+// and what comes after it is not refused for it
+type('(import (tests fixtures peeking))');
+key(RETURN);
+await until('0 imported (tests fixtures peeking)');
+await until('0 the shaders are left as they were, because then the shader '
+            + 'rec-shader no longer builds:');
+type('(seven-of 20)');
+key(RETURN);
+await until('2 140');
+type('(func (paints-yet) -> i32 108)');
+key(RETURN);
+await until('0 defined paints-yet');
+want('its paint gives no shader', given - wereGiven, 3);
+// and so does a hook of it that the session fills, though a shader was
+// refused since the last was written
+type(`(func (peeking) ${paint('peeks')})`);
+key(RETURN);
+type('(func (still-on) -> i32 107)');
+key(RETURN);
+await until('0 defined still-on');
+want('no shader comes of what is refused', given - wereGiven, 3);
+type('(impl (rec-pixel [at f32x4] [head i32] [paint i32] [box f32x4]');
+key(RETURN);
+type('[ab f32x2]) -> f32x4 (if head (dots (f32x2 0.0) box) at))');
+key(RETURN);
+await until('0 the shader rec-shader is rewritten, with dots, rec-pixel');
 
 // where a function can run is said as it is defined, with what makes
 // it so, by name: one that sets a global is the CPU's alone, and one

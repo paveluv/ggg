@@ -54,7 +54,7 @@
    base-lib
    ;; the table of functions
    c-table-fns fn-slot! table-used table-used! value-taken!
-   values-taken
+   values-taken values-back! place-back!
    ;; the module's memory and its start
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
@@ -1797,13 +1797,21 @@
 ;; Notes that a function's value is taken, where a session's has a
 ;; place in the table without: a shader that calls through a value
 ;; chooses among those whose value something took. `values-taken`
-;; counts them as they come to be so.
+;; counts them as they come to be so, and each has its number.
 (var values-taken i32 0)
 
 (func (value-taken! [f (@ fn)])
   (unless (fn.valued f)
-    (set! (fn.valued f) 1)
-    (inc! values-taken)))
+    (inc! values-taken)
+    (set! (fn.valued f) values-taken)))
+
+;; Takes back the notes made since `taken` functions had had their value
+;; taken. No number is given twice, so what was counted up to is told
+;; from what came after.
+(func (values-back! [taken i32])
+  (for (i 0 (vec-count (sure c-table-fns)))
+    (let ([f ((@ fn) (vec-i32 (sure c-table-fns) i))])
+      (when (> (fn.valued f) taken) (set! (fn.valued f) 0)))))
 
 ;; Returns a function's place in the table, giving it one if it has
 ;; none.
@@ -1812,6 +1820,14 @@
     (vec-push-i32! (sure c-table-fns) (i32 f))
     (set! (fn.slot f) (vec-count (sure c-table-fns))))
   (fn.slot f))
+
+;; Takes a function's place back, if it was given one after so many
+;; had theirs.
+(func (place-back! [f (@ fn)] [count i32])
+  (when (> (fn.slot f) count)
+    (set! (fn.slot f) 0)
+    (set! (fn.placed f) 0)
+    (set! (fn.valued f) 0)))
 
 ;; A macro: its rules, a list, each a pattern, (name part ...), and
 ;; then the template that a use which fits the pattern stands for.

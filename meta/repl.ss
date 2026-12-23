@@ -300,6 +300,13 @@
                       (equal? (signature-of old) (signature-of new)))))))
    *session-defs*))
 
+;; Takes a function's place in the table back, if it was given one after
+;; so many had theirs.
+(define (place-back! f count)
+  (when (and (fn-slot f) (> (fn-slot f) count))
+    (fn-slot-set! f #f)
+    (hashtable-delete! *placed* f)))
+
 ;; Puts the session back as it was before a statement that failed.
 (define (undo! table-fns sources)
   (for-each
@@ -322,6 +329,14 @@
        (fn-hook?-set! f (list-ref h 6))
        (hashtable-set! *placed* f #t)))
    *hooks-filled*)
+  ;; the functions that it gave places have none, a library's and one
+  ;; that was to leave its own to another among them
+  (let ([count (length table-fns)])
+    (for-each (lambda (f) (place-back! f count)) *table-fns*)
+    (for-each (lambda (e)
+                (when (and (cadr e) (fn? (cadr e)))
+                  (place-back! (cadr e) count)))
+              *session-defs*))
   (set! *table-fns* table-fns)
   (set! *sources* sources))
 
