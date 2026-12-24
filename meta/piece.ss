@@ -137,7 +137,10 @@
      (when (and (gvar? d) (procedure? (gvar-init d)))
        (gvar-init-set! d ((gvar-init d)))))
    own)
-  (let* ([named (piece-names own)]
+  (let* (;; so the session's table is to be as long as the places given
+         ;; out: the piece fills and calls none past them
+         [slots (+ 1 (length *table-fns*))]
+         [named (piece-names own)]
          [others (filter (lambda (d) (and (runs? d) (not (own? d)))) named)]
          ;; a function of another piece that has a place in the table
          ;; and isn't in it yet is put there by this one
@@ -182,7 +185,10 @@
                         ,@(if (tabledef-most d) (list (tabledef-most d)) '())
                         ,(wasm-type (tabledef-type d)))])))))
      (filter (lambda (d) (not (memdef? d))) others))
-    (field `(import "session" "table" (table ,fn-table 1 funcref)))
+    (field `(import "session" "table" (table ,fn-table ,slots funcref)))
+    ;; and says so in a section, for a host that can't read the import's
+    ;; least, as a browser can't: it makes the table longer first
+    (field `(@custom "table" ,(format "~a" slots)))
     ;; the session's memory is the first, as a module's own is
     (field `(import "host" "memory" (memory 1)))
     (for-each

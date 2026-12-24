@@ -1,0 +1,522 @@
+;;; desktop/desktop.schwa — the first desktop: the ground under the
+;;; windows, and on it a list of apps. A click on one has it opened in a
+;;; window of its own: compiled from its source by the core, in a session
+;;; below this one, and run by a thread of its own, which draws in the
+;;; window itself (host/web/desktop.js). What it opens is the host's to
+;;; do, as a page leaves for another app (open-app): the desktop says
+;;; which, by its file.
+;;;
+;;; Where the windows are, which is over which and which has the keys is
+;;; decided here (ggg/windows.schwa). A window that is clicked comes to
+;;; the top and has the keys. Its bar moves it, and its edges and corners
+;;; make it bigger or smaller; two clicks on the bar have it fill the
+;;; desktop, and two more put it back. Alt and N is the next window, Alt
+;;; and W closes the one that has the keys, and Alt and Return has it
+;;; fill the desktop, or puts it back.
+;;;
+;;; Alt and C opens a console (desktop/console.schwa) for the window that
+;;; has the keys, beside it, as the button on its bar does; or, with the
+;;; ground clicked first, for the desktop itself. In a console it goes
+;;; back to the console's window, and there to the console again. A
+;;; console is closed with its window. All that is here can be defined
+;;; again as it runs, a statement at a time, in the desktop's own:
+;;;
+;;;   (func (desk-place! [p (@ win-place)] [k i32]) ...)
+;;;
+;;; is where the next window goes.
+;;;
+;;; The desktop is drawn in a theme of the kit's (ggg/ui/themes.schwa),
+;;; and so is every app in it that the kit draws, but for one in which
+;;; another theme was chosen. Alt and T is the next theme; and any other
+;;; is a statement:
+;;;
+;;;   (func (desk-theme! [t (@ theme)])
+;;;     (paper t)
+;;;     (set! (theme.accent t) (rgb #x2a6f97)))
+;;;
+;;; The apps below it see its names, and one that defined a name of it
+;;; again would be refused: so each name of the desktop's own begins
+;;; with desk-. What it only imports is no hindrance to them.
+
+(module (desktop desktop)
+  (import (ggg base) (ggg gfx) (ggg shell) (ggg windows) (ggg sessions)
+          (ggg ui kit) (ggg ui themes)))
+
+;;; ---------------------------------------------------------------- the theme
+
+;; Writes the theme that the desktop and the apps in it are drawn in,
+;; from the next frame on. It is run by each of them.
+(func (desk-theme! [t (@ theme)])
+  (dusk t))
+
+(impl (theme-wanted! [t (@ theme)]) -> i32
+  (desk-theme! t)
+  1)
+
+;; The next theme of all, by a statement of the desktop's to itself, as
+;; one that is typed in its console: what a session defines is what
+;; reaches the sessions below it, and not what it holds in a variable.
+(var desk-theme-k i32 0)
+
+(data desk-makers (@ str) "dusk" "paper" "glass" "line")
+
+(func (desk-theme-next!)
+  (set! desk-theme-k (rem (+ desk-theme-k 1) themes-count))
+  (ses-ask win-desktop ses-statement
+           (string-of "(func (desk-theme! [t (@ theme)])\n  ("
+                      (str (^ (+ desk-makers desk-theme-k))) " t))")))
+
+;;; ---------------------------------------------------------------- the apps
+;;; An app is a row here: its file, as the core loads it; its name; and
+;;; a line about it.
+
+(layout desk-app [file (@ str)] [name (@ str)] [about (@ str)])
+
+(data desk-apps i32
+  "(games fireflies)" "Fireflies" "Catch the lit fireflies in a jar"
+  "(games tailwind)" "Tailwind" "A silver plane over a sea of islands"
+  "(apps sand)" "Sand" "Sand, water, leaves and fire in a box"
+  "(apps starlings)" "Starlings" "Starlings over a lake at dusk"
+  "(apps galaxy)" "Galaxy" "6,000 bodies that pull on one another"
+  "(apps widgets)" "Widgets" "Every widget of the kit, in four themes"
+  "(apps monitor)" "Monitor" "How every window draws, in charts")
+
+(const desk-count (/ (size-of desk-apps) (size-of desk-app)))
+
+(func inline (desk-app-at [i i32]) -> (@ desk-app)
+  (+ ((@ desk-app) desk-apps) i))
+
+;;; ---------------------------------------------------------------- the list
+;;; The apps are cards one under another down the left of the ground,
+;;; under the desktop's name; the windows go to the right of them.
+
+(const desk-left 16.0)
+(const desk-top 84.0)
+(const desk-card-w 248.0)
+(const desk-card-h 62.0)
+(const desk-card-gap 10.0)
+
+(func inline (desk-card-top [i i32]) -> f32
+  (+ desk-top (* (f32 i) (+ desk-card-h desk-card-gap))))
+
+;; Returns the app whose card (x, y) is on, or -1.
+(func (desk-card-at [x f32] [y f32]) -> i32
+  (when (or (< x desk-left) (> x (+ desk-left desk-card-w)))
+    (return -1))
+  (for (i 0 desk-count)
+    (let ([top (desk-card-top i)])
+      (when (and (>= y top) (< y (+ top desk-card-h)))
+        (return i))))
+  -1)
+
+(var desk-over i32 -1)                  ; the card the pointer is over
+(var desk-opened i32 -1)                ; the app last opened, or -1
+
+(buffer desk-big font 1)                ; the desktop's name, and an app's
+(buffer desk-names font 1)
+(buffer desk-colors win-colors 1)
+(var desk-era i32 0)                    ; the theme that those are of
+
+;;; ---------------------------------------------------------------- drawing
+
+;; What the windows can be told, under the list.
+(data desk-hints i32
+  "Alt+C  a console for the window, and back;"
+  "for the desktop, if its ground was clicked"
+  "Alt+N  the next window"
+  "Alt+T  the next theme, of all the apps"
+  "Alt+W  closes the window"
+  "Alt+Return, or two clicks on its bar:"
+  "the window fills the desktop, and back"
+  "Control-G  stops its app, and has it go on"
+  "Control-`  the core's own console")
+
+(func (desk-card [i i32])
+  (let ([y (desk-card-top i)]
+        [a (desk-app-at i)]
+        [t ui-theme])
+    (ui-part part-card desk-left y desk-card-w desk-card-h 0 0.0)
+    (when (= i desk-over)
+      (stroke-box desk-left y desk-card-w desk-card-h (theme.accent t)
+                  (* 1.5 (theme.line t)) (theme.radius-big t)))
+    (drop (draw-text (+ desk-left 16.0) (+ y 10.0) (desk-app.name a)
+                     (theme.ink t) desk-names))
+    (drop (draw-text (+ desk-left 16.0) (+ y 36.0) (desk-app.about a)
+                     (theme.ink-dim t) (ui-font font-small)))))
+
+;; What the theme says of things that are none of the kit's: two sizes
+;; of its fonts, and the colors of the windows' bars and edges, which
+;; the host draws.
+(func (desk-look!)
+  (when (!= desk-era theme-era)
+    (set! desk-era theme-era)
+    (let ([t ui-theme]
+          [c desk-colors])
+      (set! (win-colors.ground c) (i32 (theme.ground t)))
+      (set! (win-colors.bar c) (i32 (theme.surface t)))
+      (set! (win-colors.ink c) (i32 (theme.ink t)))
+      (set! (win-colors.dim c) (i32 (theme.ink-dim t)))
+      (set! (win-colors.button c) (i32 (theme.face t)))
+      (set! (win-colors.edge c) (i32 (theme.edge t)))
+      (set! (win-colors.keys c) (i32 (theme.accent t)))
+      (win-paint c)
+      (font-init! desk-big (theme.heading-name t) 34.0 (theme.strong t))
+      (font-init! desk-names (theme.heading-name t) 18.0
+                  (theme.strong t)))))
+
+(impl (app-draw [w f32] [h f32])
+  (ui-begin w h)
+  (desk-look!)
+  (let ([t ui-theme]
+        [small (ui-font font-small)])
+    (ui-part part-ground 0.0 0.0 w h 0 0.0)
+    (drop (draw-text desk-left 22.0 "ggg" (theme.ink t) desk-big))
+    (for (i 0 desk-count)
+      (desk-card i))
+    (drop (draw-text desk-left (+ (desk-card-top desk-count) 6.0)
+                     (if (>= desk-opened 0)
+                         (string-of "Opening "
+                                    (str (desk-app.name
+                                          (desk-app-at desk-opened))))
+                         "A click opens an app in a window")
+                     (theme.ink-dim t) small))
+    (for (i 0 (/ (size-of desk-hints) (size-of i32)))
+      (drop (draw-text desk-left
+                       (+ (desk-card-top desk-count) 30.0
+                          (* 20.0 (f32 i)))
+                       (^ (+ ((@ (@ str)) desk-hints) i))
+                       (theme.ink-faint t) small))))
+  (ui-end))
+
+;;; ------------------------------------------------------------ the windows
+
+(layout desk-win
+  [at win-place]                        ; where it is
+  [was win-place]                       ; and was, before it filled
+  [full i32]                            ; the desktop, if it does
+  [of i32])                             ; the window that it is a console
+                                        ; of, or win-desktop, or win-none
+
+(const desk-most 64)
+(buffer desk-wins desk-win desk-most)   ; from the lowest to the top one
+(buffer desk-table win-place desk-most) ; what the host is told of them
+(buffer desk-spare desk-win 1)
+(var desk-open i32 0)                   ; how many there are
+(var desk-keys i32 win-desktop)         ; the window that has the keys, or
+                                        ; the desktop itself
+
+(const desk-bar-h 24.0)                 ; a window's bar, as the host has it
+(const desk-least-w 160.0)
+(const desk-least-h 120.0)
+
+;; Which of desk-wins a window is, or -1.
+(func (desk-find [window i32]) -> i32
+  (for (i 0 desk-open)
+    (when (= (win-place.window (desk-win.at (+ desk-wins i))) window)
+      (return i)))
+  -1)
+
+(func (desk-show!)
+  (for (i 0 desk-open)
+    (memory.copy (+ desk-table i) (desk-win.at (+ desk-wins i))
+                 (size-of win-place)))
+  (win-show desk-table desk-open desk-keys))
+
+;; Takes the ith window out of the order, into desk-spare.
+(func (desk-take! [i i32])
+  (memory.copy desk-spare (+ desk-wins i) (size-of desk-win))
+  (memory.copy (+ desk-wins i) (+ desk-wins (+ i 1))
+               (* (- desk-open i 1) (size-of desk-win)))
+  (set! desk-open (- desk-open 1)))
+
+;; Has the ith window over all the others, with the keys.
+(func (desk-raise! [i i32])
+  (desk-take! i)
+  (memory.copy (+ desk-wins desk-open) desk-spare (size-of desk-win))
+  (set! desk-open (+ desk-open 1))
+  (set! desk-keys (win-place.window (desk-win.at desk-spare))))
+
+(func (desk-put! [p (@ win-place)] [x f32] [y f32] [w f32] [h f32])
+  (set! (win-place.x p) x)
+  (set! (win-place.y p) y)
+  (set! (win-place.w p) w)
+  (set! (win-place.h p) h))
+
+;; Puts a window at the kth place that a new one goes to: two side by
+;; side, to the right of the list, and then a little down and across.
+(func (desk-place! [p (@ win-place)] [k i32])
+  (let ([left (+ desk-left desk-card-w 26.0)]
+        [w (min 640.0 (max 240.0 (- (* 0.5 (- screen-w left)) 30.0)))]
+        [h (min 680.0 (max 200.0 (- screen-h 200.0)))]
+        [down (* 30.0 (f32 (/ k 2)))])
+    (desk-put! p (+ left (* (f32 (rem k 2)) (+ w 20.0)) down) (+ 20.0 down)
+               w h)))
+
+;; Whether a window has its corner where p has.
+(func (desk-taken? [p (@ win-place)]) -> i32
+  (for (i 0 desk-open)
+    (let ([q (desk-win.at (+ desk-wins i))])
+      (when (and (< (abs (- (win-place.x p) (win-place.x q))) 8.0)
+                 (< (abs (- (win-place.y p) (win-place.y q))) 8.0))
+        (return 1))))
+  0)
+
+;; Puts a console's window beside the window that it is of, on the side
+;; with more room, or if neither has enough, over the lower part of it;
+;; and the desktop's own at the foot of the ground.
+(func (desk-place-console! [p (@ win-place)] [of i32])
+  (let ([i (desk-find of)]
+        [left (+ desk-left desk-card-w 26.0)]
+        [low (max 220.0 (min 420.0 (* 0.44 screen-h)))])
+    (when (< i 0)
+      (desk-put! p left (- screen-h low 12.0)
+                 (max desk-least-w (min 1100.0 (- screen-w left 12.0))) low)
+      (return))
+    (let ([q (desk-win.at (+ desk-wins i))]
+          [end (+ (win-place.x q) (win-place.w q) 8.0)]
+          [after (- screen-w end 12.0)]
+          [before (- (win-place.x q) 20.0)])
+      (cond
+        [(>= (max after before) 420.0)
+         (let ([w (min 760.0 (max after before))])
+           (desk-put! p
+                      (if (>= after before) end (- (win-place.x q) w 8.0))
+                      (win-place.y q) w (max 320.0 (win-place.h q))))]
+        [else
+         (let ([w (min 760.0 (max 420.0 (win-place.w q)))])
+           (desk-put! p (max 12.0 (min (win-place.x q) (- screen-w w 12.0)))
+                      (- screen-h low 12.0) w low))]))))
+
+(func (desk-fill! [p (@ win-place)])
+  (desk-put! p 0.0 0.0 screen-w (max desk-least-h screen-h)))
+
+;; Has the ith window fill the desktop, or puts it back where it was.
+(func (desk-fill-or-back! [i i32])
+  (let ([win (+ desk-wins i)])
+    (if (desk-win.full win)
+        (then (memory.copy (desk-win.at win) (desk-win.was win)
+                           (size-of win-place))
+              (set! (desk-win.full win) 0))
+        (else (memory.copy (desk-win.was win) (desk-win.at win)
+                           (size-of win-place))
+              (desk-fill! (desk-win.at win))
+              (set! (desk-win.full win) 1)))))
+
+;; Moves a window so that its bar can be reached.
+(func (desk-within! [p (@ win-place)])
+  (set! (win-place.x p) (max (- 60.0 (win-place.w p))
+                             (min (win-place.x p) (- screen-w 60.0))))
+  (set! (win-place.y p) (max 0.0 (min (win-place.y p)
+                                      (- screen-h desk-bar-h)))))
+
+(impl (win-opened [window i32] [of i32])
+  (when (and (< (desk-find window) 0) (< desk-open desk-most))
+    (let ([win (+ desk-wins desk-open)]
+          [k 0])
+      (set! (win-place.window (desk-win.at win)) window)
+      (set! (desk-win.full win) 0)
+      (set! (desk-win.of win) of)
+      (when (= of desk-asked) (set! desk-asked win-none))
+      (cond
+        [(= of win-none)
+         (desk-place! (desk-win.at win) 0)
+         (while (and (< k desk-most) (desk-taken? (desk-win.at win)))
+           (inc! k)
+           (desk-place! (desk-win.at win) k))]
+        [else (desk-place-console! (desk-win.at win) of)])
+      (set! desk-open (+ desk-open 1))
+      (set! desk-keys window)
+      (desk-show!))))
+
+(impl (win-closed [window i32])
+  (let ([i (desk-find window)])
+    (when (>= i 0)
+      (desk-take! i)
+      (when (= desk-keys window)
+        (set! desk-keys
+              (if (> desk-open 0)
+                  (win-place.window
+                   (desk-win.at (+ desk-wins (- desk-open 1))))
+                  win-desktop)))
+      ;; its console with it
+      (let ([k (desk-console-of window)])
+        (when (>= k 0)
+          (win-close (win-place.window (desk-win.at (+ desk-wins k))))))
+      (desk-show!))))
+
+;;; -------------------------------------------------------------- consoles
+
+;; Which of desk-wins is the console of a window, or of the desktop; or
+;; -1.
+(func (desk-console-of [window i32]) -> i32
+  (for (i 0 desk-open)
+    (when (= (desk-win.of (+ desk-wins i)) window) (return i)))
+  -1)
+
+;; The console that was asked for last, by its window, and when: it is
+;; open a little later, and isn't asked for again until then, or until
+;; it is plain that it won't be.
+(var desk-asked i32 win-none)
+(var desk-asked-at f64 0.0)
+(const desk-patience 5000.0)            ; milliseconds
+
+;; Goes to the console of a window, or of the desktop, or opens it.
+(func (desk-console! [window i32])
+  (let ([k (desk-console-of window)])
+    (cond
+      [(>= k 0)
+       (desk-raise! k)
+       (desk-show!)]
+      [(and (= desk-asked window)
+            (< (- (now) desk-asked-at) desk-patience))
+       (nop)]
+      [else
+       (set! desk-asked window)
+       (set! desk-asked-at (now))
+       (win-open "(desktop console)" window)])))
+
+(impl (win-console [window i32])
+  (desk-console! window))
+
+;; From a window to its console, or from a console to its window.
+(func (desk-console-or-back!)
+  (let ([i (desk-find desk-keys)]
+        [of (if (>= i 0) (desk-win.of (+ desk-wins i)) win-none)])
+    (cond
+      [(= of win-none) (desk-console! desk-keys)]
+      [else
+       (if (>= (desk-find of) 0)
+           (desk-raise! (desk-find of))
+           (set! desk-keys win-desktop))
+       (desk-show!)])))
+
+;;; A drag: the window whose bar or edge it is, or -1; where the pointer
+;;; was as the button went down, and the window then.
+
+(var desk-drag i32 -1)
+(var desk-from-x f32 0.0)
+(var desk-from-y f32 0.0)
+(buffer desk-began win-place 1)
+(var desk-bar-at f64 -1000.0)           ; when a bar was last clicked, and
+(var desk-bar-of i32 -1)                ; whose
+
+(func (desk-dragged! [part i32] [x f32] [y f32])
+  (let ([win (+ desk-wins (desk-find desk-drag))]
+        [p (desk-win.at win)]
+        [b desk-began]
+        [dx (- x desk-from-x)]
+        [dy (- y desk-from-y)]
+        [w (win-place.w b)]
+        [h (win-place.h b)])
+    (when (desk-win.full win)
+      ;; one that fills the desktop is as it was again, under the pointer
+      (when (< (max (abs dx) (abs dy)) 4.0) (return))
+      (when (= part win-bar)
+        (let ([was (desk-win.was win)])
+          (desk-put! b (- desk-from-x (* (/ desk-from-x w) (win-place.w was)))
+                     0.0 (win-place.w was) (win-place.h was))
+          (set! w (win-place.w b))
+          (set! h (win-place.h b))))
+      (set! (desk-win.full win) 0))
+    (when (bit-and part win-left)
+      (set! w (max desk-least-w (- w dx))))
+    (when (bit-and part win-right)
+      (set! w (max desk-least-w (+ w dx))))
+    (when (bit-and part win-top)
+      ;; its bar stays on the screen
+      (set! h (max desk-least-h (- h (max dy (- 0.0 (win-place.y b)))))))
+    (when (bit-and part win-bottom)
+      (set! h (max desk-least-h (+ h dy))))
+    (desk-put! p
+               (+ (win-place.x b)
+                  (cond [(= part win-bar) dx]
+                        [(bit-and part win-left) (- (win-place.w b) w)]
+                        [else 0.0]))
+               (+ (win-place.y b)
+                  (cond [(= part win-bar) dy]
+                        [(bit-and part win-top) (- (win-place.h b) h)]
+                        [else 0.0]))
+               w h)
+    (when (= part win-bar) (desk-within! p))
+    (desk-show!)))
+
+(impl (win-pointer [window i32] [part i32] [what i32] [x f32] [y f32]
+                   [button i32])
+  (let ([i (desk-find window)])
+    (when (< i 0) (return))
+    (case what
+      [(pointer-down)
+       (desk-raise! i)
+       (set! desk-drag -1)
+       (when (and (!= part win-inside) (= button 0))
+         (let ([twice (and (= part win-bar) (= desk-bar-of window)
+                           (< (- (now) desk-bar-at) 400.0))])
+           (set! desk-bar-of (if (and (= part win-bar) (not twice))
+                                 window -1))
+           (set! desk-bar-at (now))
+           (if twice
+               (then (desk-fill-or-back! (- desk-open 1)))
+               (else
+                (set! desk-drag window)
+                (set! desk-from-x x)
+                (set! desk-from-y y)
+                (memory.copy desk-began
+                             (desk-win.at (+ desk-wins (- desk-open 1)))
+                             (size-of win-place))))))
+       (desk-show!)]
+      [(pointer-move)
+       (when (= desk-drag window) (desk-dragged! part x y))]
+      [(pointer-up) (set! desk-drag -1)])))
+
+;;; The keys that the desktop keeps, each with Alt.
+
+(data desk-kept i32
+  #\c mod-alt  #\n mod-alt  #\t mod-alt  #\w mod-alt
+  key-return mod-alt)
+
+(impl (win-key [key i32] [mods i32])
+  (case key
+    [(#\c) (desk-console-or-back!)]
+    [(#\n) (when (> desk-open 0) (desk-raise! 0) (desk-show!))]
+    [(#\t) (desk-theme-next!)]
+    [(#\w) (when (>= desk-keys 0) (win-close desk-keys))]
+    [(key-return)
+     (let ([i (desk-find desk-keys)])
+       (when (>= i 0)
+         (desk-fill-or-back! i)
+         (desk-show!)))]))
+
+;; With the screen another size: a window that filled it fills it again,
+;; and the bars of the others can be reached.
+(var desk-w f32 0.0)
+(var desk-h f32 0.0)
+
+(func (desk-fit!)
+  (when (and (= desk-w screen-w) (= desk-h screen-h)) (return))
+  (set! desk-w screen-w)
+  (set! desk-h screen-h)
+  (for (i 0 desk-open)
+    (let ([win (+ desk-wins i)])
+      (if (desk-win.full win)
+          (desk-fill! (desk-win.at win))
+          (desk-within! (desk-win.at win)))))
+  (desk-show!))
+
+;;; ---------------------------------------------------------------- the app
+
+(impl (app-frame [t f64])
+  (desk-fit!))
+
+(impl (app-init)
+  (themes-begin! 0)
+  (win-keep ((@ win-key-kept) desk-kept)
+            (/ (size-of desk-kept) (size-of win-key-kept))))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (set! desk-over (desk-card-at x y))
+  (when (= what pointer-down)
+    (set! desk-keys win-desktop)
+    (desk-show!))
+  (when (and (= what pointer-down) (>= desk-over 0))
+    (set! desk-opened desk-over)
+    (open-app (desk-app.file (desk-app-at desk-over)))))

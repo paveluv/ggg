@@ -51,8 +51,8 @@ All are of layer 60, above the shell; an app imports those it uses.
 - `(ggg ui kit)`: the theme, the input, ids, memos, popups, tips, a
   readout at the pointer, text and glyphs (an app's own among them).
 - `(ggg ui parts)`: the plain parts that a theme begins with.
-- `(ggg ui themes)`: `dusk`, `paper`, `glass`, `line`; `(themes k)`
-  and `theme-names`, for an app that goes through them.
+- `(ggg ui themes)`: `dusk`, `paper`, `glass`, `line`; `(themes k)`,
+  `theme-names` and `theme-go!`, for an app that goes through them.
 - `(ggg ui controls)`: buttons, check boxes, switches, radio buttons,
   slider, stepper, segmented choice, tabs, dropdown, menu, progress,
   spinner, labels, wrapped text, card and titled card, badge, scroll
@@ -83,7 +83,7 @@ field's caret).
 ```scheme
 (impl (app-init)
   (set! name (text-of none))            ; a field's text is the app's
-  (theme-use! (function maker dusk)))
+  (theme-begin! (function maker dusk)))
 
 (impl (app-pointer [what i32] [x f32] [y f32] [button i32])
   (ui-pointer what x y button))
@@ -232,8 +232,25 @@ own, and `doc-lines!` a text as lines of code.
 ## Themes
 
 A theme is a record (`theme`, in kit.schwa) of colors, fonts, sizes
-and parts, written by a function, its maker. `(theme-use! maker)`
-makes it the screen's; `(theme-accent! paint)` puts an accent over any
+and parts, written by a function, its maker. An app is drawn in one of
+three, the first of these that there is:
+
+- the one chosen in the app: `(theme-use! maker)`, or 0 for none;
+- the one wanted around the app: what `theme-wanted!` writes, a hook
+  that the kit asks at each frame. In a desktop the desktop answers it,
+  so its apps are drawn in its theme and follow it as it changes. An
+  app alone has nobody to answer, and pays under 500 bytes for it;
+- the one it begins in: `(theme-begin! maker)`, in `app-init`.
+
+`themes-begin!`, `theme-now` and `theme-go!` (`(ggg ui themes)`) do
+that by the four themes' numbers, for an app that goes through them,
+with "Desktop" after the last where there is one. An app that
+draws in the theme's colors and has no widgets calls `(theme-follow!)`
+at each frame, as a desktop's console does; `ui-begin` does it for the
+rest. `theme-era` counts the times the record was made, so that what
+was laid out in one theme can be laid out again in the next.
+
+Over any of them, `(theme-accent! paint)` puts an accent over any
 theme's (0 for the theme's own), and `(theme-text-px! px)` a text size
 (0 for its own), every size growing or shrinking with the text. Each
 makes the record again, at once, and the next frame is drawn by it:
@@ -262,7 +279,7 @@ A theme of an app's own is a maker:
   (set! (theme.accent t) (rgb #x7fb069))
   (part! t part-button moss-button))    ; and a part of its own
 
-(theme-use! (function maker moss))
+(theme-begin! (function maker moss))
 ```
 
 ## What a widget is made of

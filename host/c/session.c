@@ -295,14 +295,15 @@ static bool make(const char *library, const char *hex, char *why,
                  (int)from->size, from->data, (int)name->size, name->data);
       given[k].kind = WASMTIME_EXTERN_FUNC;
     } else if (kind == WASM_EXTERN_TABLE) {
-      // the one table that every piece's functions are in
+      // the one table that every piece's functions are in, made longer
+      // as a piece says: it fills and calls no place past that
+      wasmtime_val_t none;
+      none.kind = WASMTIME_FUNCREF;
+      wasmtime_funcref_set_null(&none.of.funcref);
       if (!has_table) {
-        wasm_limits_t limits = { 65536, wasm_limits_max_default };
+        wasm_limits_t limits = { 1, wasm_limits_max_default };
         wasm_tabletype_t *of =
           wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
-        wasmtime_val_t none;
-        none.kind = WASMTIME_FUNCREF;
-        wasmtime_funcref_set_null(&none.of.funcref);
         error = wasmtime_table_new(context, of, &none, &table);
         wasm_tabletype_delete(of);
         if (error) {
@@ -310,6 +311,17 @@ static bool make(const char *library, const char *hex, char *why,
           ok = false;
         }
         has_table = !error;
+      }
+      uint64_t least =
+        wasmtime_tabletype_minimum(wasm_externtype_as_tabletype_const(type));
+      uint64_t now = has_table ? wasmtime_table_size(context, &table) : least;
+      if (least > now) {
+        uint64_t was;
+        error = wasmtime_table_grow(context, &table, least - now, &none, &was);
+        if (error) {
+          told(why, room, error, NULL);
+          ok = false;
+        }
       }
       given[k].kind = WASMTIME_EXTERN_TABLE;
       given[k].of.table = table;

@@ -1,0 +1,111 @@
+;;; desktop/core.schwa — the core of the desktop: the compiler and the
+;;; tree of sessions, as a module that a host calls, in a thread of its
+;;; own (host/js/ggg-core.js). It is schwa/repl.schwa with the language
+;;; of a GPU besides: each session's shaders are written in WGSL, for
+;;; the session whose they are, of what it can name.
+;;;
+;;; The host writes text in this module's memory, where (room n) says
+;;; there is room for n bytes of it, and then calls one of:
+;;;
+;;;   (shading n)   before the first session begins: the language of
+;;;                 the host's GPU, 1 for WGSL (ggg/gpu.schwa)
+;;;   (begin)       the text is the libraries that the first session
+;;;                 imports, as "(ggg base) (ggg math)"
+;;;   (statement)   the text is statements, each a form
+;;;   (child)       the text is the libraries that a session below the
+;;;                 one that statements are for imports; statements
+;;;                 are for the new one then
+;;;   (use n)       statements are for session n
+;;;   (end n)       session n ends, and those below it
+;;;   (load)        the text names a file, as "(games tailwind)", which
+;;;                 the session that statements are for loads as its own
+;;;   (in)          the text is the name of a library that the session
+;;;                 loaded so, as "(games tailwind field)", and then
+;;;                 statements that are for that library
+;;;
+;;; Each but the first returns the address of what the sessions answer,
+;;; a string: its length, and then lines, as schwa/session.schwa says
+;;; them. And for a console, of the session that statements are for, a
+;;; string that is good until the next of these (schwa/shown.schwa):
+;;;
+;;;   (list)        what the session has
+;;;   (about)       the text is a name, and after a tab which of those
+;;;                 of the name it is, from 0: the rest of what that is
+;;;   (words)       the text is words, a line each: what each is to it
+
+(module (desktop core)
+  (import (ggg heap) (ggg base) (schwa session) (schwa shown) (schwa wgsl)))
+
+(var made-in (@? arena) none)           ; what the sessions are made in
+(var sent (@? str) none)                ; the text that the host wrote
+(var telling (@? arena) none)           ; what a console was last told
+
+;; Returns where the host may write n bytes of text.
+(func (room [n i32]) -> i32
+  (when (= made-in none) (set! made-in (arena-new)))
+  (set! sent ((@ str) (mem-alloc made-in (str-room n))))
+  (set! (str-len (sure sent)) n)
+  (i32 (str-bytes (sure sent))))
+
+(func (shading [language i32])
+  (wgsl-target!)
+  (session-shading! language))
+
+(func (begin-session) -> (@ str)
+  (session-begin made-in (sure sent)))
+
+(func (statement) -> (@ str)
+  (session-statement (sure sent)))
+
+(func (child) -> (@ str)
+  (session-child (sure sent)))
+
+(func (use [n i32]) -> (@ str)
+  (session-use n))
+
+(func (end [n i32]) -> (@ str)
+  (session-end n))
+
+(func (load) -> (@ str)
+  (session-load (sure sent)))
+
+(func (in) -> (@ str)
+  (session-in (sure sent)))
+
+;; Memory for what a console is told, with nothing in it.
+(func (to-tell) -> (@ arena)
+  (let ([a (some-or telling (arena-new))])
+    (set! telling a)
+    (arena-reset! a)
+    a))
+
+(func (list) -> (@ str)
+  (session-list (to-tell)))
+
+(func (about) -> (@ str)
+  (let ([text (sure sent)]
+        [n (- (str-len (sure sent)) 2)]
+        [k 0])
+    ;; a digit is enough: ten libraries with one name
+    (cond
+      [(and (> n 0) (= (str-byte text n) 9))
+       (set! k (- (str-byte text (+ n 1)) 48))]
+      [else (set! n (str-len text))])
+    (let ([a (to-tell)])
+      (session-about a (str-make a (str-bytes text) n) k))))
+
+(func (words) -> (@ str)
+  (session-words (to-tell) (sure sent)))
+
+(expose "room" room)
+(expose "shading" shading)
+(expose "begin" begin-session)
+(expose "statement" statement)
+(expose "child" child)
+(expose "use" use)
+(expose "end" end)
+(expose "load" load)
+(expose "in" in)
+(expose "list" list)
+(expose "about" about)
+(expose "words" words)

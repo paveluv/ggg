@@ -188,6 +188,28 @@ what they were:
 4`. They are left in three globals of a module that has tests,
 `check:a`, `check:b` and `check:type`, which `tools/test.mjs` reads.
 
+**A session at the terminal** (`node tools/repl.mjs`) builds what is
+typed a statement at a time; a function defined again is what all
+calls from then on. `:child (ggg text)` begins a session below the
+one typed for, with a memory of its own, which has the names above it
+and none of a sibling's; `:use 1` types for session 1, `:end 1` ends
+it. What a session defines again reaches those below it, and is
+refused if what they made of it no longer builds. A name that a
+session defines means one thing in every session below it: none below
+defines it again, but for a hook, which a session gives a body of its
+own with `impl`, for it and those below it. A name that it only
+imports, one below may define or import as something else (README.md,
+A session; `tests/tree.schwa`). `:load (games tailwind)` takes a program's files
+as the session's own, its libraries of the same name open, and loaded
+again, defines again what changed and keeps the state of what didn't
+(`tests/load.mjs`). `:in (games tailwind field) statement ...` is for
+one of those libraries: it has all the library's names, private ones
+too, and defines there, until the file is loaded again. Two programs
+go in two sessions side by side, and each session's shaders are its
+own, of what it reaches by its imports (`tests/side.mjs`). The desktop
+in a browser is such a tree, a window for each session
+(`host/web/desktop.html`; README.md, A desktop).
+
 A bracket that is wrong is said with its column and the bracket that
 it closes: `a ] at column 8 closes the ( at column 4`. Of a list that
 never ends, the first line after it that begins at or left of its
@@ -240,7 +262,9 @@ column is named, as the place where it should probably have ended.
   app was told of took to be on the screen, and to be given to it,
   since they were last asked (host/README.md, From a key to the
   screen); 0 where a host can't tell, or nothing was.
-- **Globals** are set only by their own library's code.
+- **Globals** are set only by their own library's code, and by a
+  session's below the session whose global it is: there it is the one
+  below's own (README.md, A session).
 
 ## 4. Expressions
 
@@ -696,6 +720,8 @@ a thread, and `parallel-each` the same a piece at a time, each thread
 taking the next as it is done, for pieces whose work is unlike;
 `(i32.atomic.rmw.add at 1)` and the other atomic instructions; `lock!`
 / `unlock!`. A `var` is each thread's own; what is shared is in memory.
+In a session too: after `(import (ggg pool))` and `(pool-start! 7)`,
+what is defined again is what every thread runs.
 
 Files (`ggg/file.schwa`), by a path as the host has it: a file is read
 whole, and a folder's names are listed at once, in memory from `who`:
@@ -1054,6 +1080,9 @@ functions. Values: `shader-position`, `shader-front-facing`,
 `reflect2/3`, `mix2/3/4`, and `sin`, `cos`, `asin`, `acos`, `atan2`,
 `ln`, `log2`, `log10`, `exp`, `pow` of `ggg/math`.
 Write your own twin with `(if (shading?) (shader-x ...) (cpu ...))`.
+A session reads a function that goes to a shader's memory as a shader
+makes it, `(shading?)` so, and what it calls too: so such a function
+is shader-only there, as in a module, though its CPU form isn't.
 
 **Textures.**
 
@@ -1750,7 +1779,10 @@ between frames, by the id the app gives each widget.
   (set! volume (ui-slider id-volume x y2 200.0 (ui-control-h) volume
                           0.0 100.0))
   (ui-end))                             ; popups and tips over all
-(theme-use! (function maker paper))     ; any time: the next frame shows it
+(theme-begin! (function maker paper))   ; in app-init: a desktop's comes
+                                        ; before it, if there is one
+(theme-use! (function maker glass))     ; any time: the next frame shows
+                                        ; it, and it is kept
 ```
 
 - **Ids** are `consts`, one a widget; `(ui-id id k)` for a list's rows.

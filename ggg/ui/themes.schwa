@@ -1,6 +1,8 @@
 ;;; ggg/ui/themes.schwa — the kit's themes, each a maker (kit.schwa):
 ;;; (theme-use! (function maker dusk)). Each writes every color and
 ;;; size, and puts its own parts over the plain ones (parts.schwa).
+;;; And which of them an app is drawn in, by number, for one that lets
+;;; the person who uses it choose.
 ;;;
 ;;;   dusk    dark and calm, indigo to violet, a lime accent
 ;;;   paper   warm and light, cards lifted by soft shadows, serif
@@ -13,9 +15,10 @@
 (library (ggg ui themes)
   (layer 60)
   (import (ggg base) (ggg math) (ggg gfx) (ggg ui kit) (ggg ui parts))
-  (export dusk paper glass line themes theme-names themes-count))
+  (export dusk paper glass line themes theme-names themes-count
+          themes-begin! themes-shown theme-now theme-go!))
 
-(data theme-names (@ str) "Dusk" "Paper" "Glass" "Line")
+(data theme-names (@ str) "Dusk" "Paper" "Glass" "Line" "Desktop")
 (const themes-count 4)
 
 ;; The makers, by number, for an app that goes through them.
@@ -25,6 +28,33 @@
     [(2) (function maker glass)]
     [(3) (function maker line)]
     [else (function maker dusk)]))
+
+;;; What an app that lets a theme be chosen shows, and does: the themes by
+;;; their numbers, and after them, where what is around the app wants one,
+;;; that one, which is what the app begins in.
+
+(var theme-k i32 themes-count)          ; the one chosen, or that last one
+(var first-k i32 0)                     ; the one that it began in
+
+;; Says which theme the app begins in, by number.
+(func (themes-begin! [k i32])
+  (set! first-k k)
+  (theme-begin! (themes k)))
+
+;; How many there are to choose from: the first of theme-names.
+(func (themes-shown) -> i32
+  (+ themes-count (!= theme-around 0)))
+
+;; The number of the one that the app is drawn in.
+(func (theme-now) -> i32
+  (if (or theme-around (< theme-k themes-count)) theme-k first-k))
+
+;; Draws the app in the theme of a number, which goes round: the one after
+;; (theme-now) is (theme-go! (+ (theme-now) 1)).
+(func (theme-go! [k i32])
+  (let ([n (themes-shown)])
+    (set! theme-k (rem (+ k n) n))
+    (theme-use! (if (= theme-k themes-count) 0 (themes theme-k)))))
 
 ;; (series! t a b c d e f): the six colors of a chart's lines.
 (macro (series! t a b c d e f)

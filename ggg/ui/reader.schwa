@@ -59,8 +59,7 @@
   [kind i32] [depth i32] [mark (@? str)] ; what is gathered is of
   [fresh i32]                           ; a line of one width begins a run
   [laid-w f32]                          ; what it was laid out for
-  [laid-px f32]
-  [laid-maker i32]
+  [laid-era i32]
   [laid-count i32]
   [tall f32]                            ; how high it was then
   [wide f32])                           ; and its widest line
@@ -363,8 +362,7 @@
         (set! before kind)))
     (set! (doc.wide d) wide)
     (set! (doc.laid-w d) w)
-    (set! (doc.laid-px d) theme-text-px)
-    (set! (doc.laid-maker d) theme-maker)
+    (set! (doc.laid-era d) theme-era)
     (set! (doc.laid-count d) (vec-count v))
     (set! (doc.tall d) (+ y (ui-text-h)))))
 
@@ -401,8 +399,7 @@
   (let ([th (ui-text-h)]
         [tw (nearest (min (- w (ui-pad)) (* 40.0 th)))]
         [v (doc.blocks d)])
-    (unless (and (= (doc.laid-w d) tw) (= (doc.laid-px d) theme-text-px)
-                 (= (doc.laid-maker d) theme-maker)
+    (unless (and (= (doc.laid-w d) tw) (= (doc.laid-era d) theme-era)
                  (= (doc.laid-count d) (vec-count v)))
       (lay-out! d tw))
     (let ([(ox oy) (ui-scroll-begin id x y w h)])

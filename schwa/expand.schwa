@@ -992,7 +992,7 @@ sets, and it is set"))
   (if-some (d (lookup (form-car form)))
     (if (and (= (def.kind d) def-fn) (= (fn.result (sure-is fn d)) 0))
         (string-of ": " (str (atom-str (sure c-atoms) (def.atom d)))
-                   " (" (str (lib.path (sure (def.lib d)))) ":"
+                   " (" (str (def-path d)) ":"
                    (int (def.line d)) ") has no result, which -> and its "
                    "type after its parameters would say")
         "")
@@ -1810,7 +1810,7 @@ sets, and it is set"))
                 (and (= (form-kind form) kind-pair)
                      (form-id? (form-car form))))
         (text-clear! out)
-        (text-str! out (lib.path (sure (fn.body-lib f))))
+        (text-str! out (def-path f))
         (text-str! out ": ")
         (text-str! out (atom-str (sure c-atoms) (fn.atom f)))
         (text-str! out ": ")
@@ -4646,10 +4646,14 @@ sets, and it is set"))
         [else (oops (string-of (str (name-of head)) " is not a place"))]))))
 
 ;; Whether code of a library may set a global: its own library's code
-;; may, and code that was given the library's internals.
+;; may, and code that was given the library's internals; and a
+;; session's below the session whose it is, which has a global of its
+;; own by the name, as it has a memory of its own.
 (func (may-set? [g (@ gvar)] [whose (@? lib)]) -> i32
   (when (= whose none) (return 0))
   (when (= whose (gvar.lib g)) (return 1))
+  (when (and (gvar.lib g) (lib-below? (sure whose) (sure (gvar.lib g))))
+    (return 1))
   (let ([seen (lib.internals (sure whose))])
     (for (i 0 (vec-count seen))
       (when (= (vec-i32 seen i) (i32 (gvar.lib g))) (return 1))))
@@ -8344,6 +8348,7 @@ sets, and it is set"))
     ;; what its code is fit for is found again of the new code
     (set! (fn.fit f) 0)
     (set! (fn.why f) 0)
+    (set! (fn.shade-fit f) 0)
     (set! (fn.alone f) 0)
     (forms-none!)
     (macros-none!)

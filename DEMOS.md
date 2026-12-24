@@ -20,6 +20,8 @@ by its name, `?app=name`. In a window, give the name alone:
 - [Beeps](#beeps): sounds made of numbers.
 - [Widgets](#widgets): every widget of the kit, in its four themes.
 - [Fetch](#fetch): downloads a URL and shows every step on the way.
+- [Monitor](#monitor): how every app that it can see draws, as `top`
+  shows processes.
 
 Sand, Beeps, Widgets and Fetch are manual tests too: each shows one
 check at a time, what to do and what you should then see or hear.
@@ -39,8 +41,9 @@ and the statement runs as you enter it. The screen has two halves.
   bracket at the cursor is highlighted with its matching bracket.
 - On the right is what the session draws. Under it are the session's
   definitions, each hook with the library it belongs to. Click a
-  definition to see what it was made of, what was made of it, and the
-  statement that made it.
+  definition to see the statement that made it, what it was made of,
+  and what was made of it. Click that statement to have it typed again,
+  so that you can change it.
 
 Escape or Control-G stops what is running. In a browser with
 JavaScript Promise Integration (JSPI: Chrome 137, Firefox 153, Safari
@@ -436,3 +439,30 @@ has expired, a body in chunks, redirects, 10 MB, plain http, and TLS
 1.2. Key 9 sends a POST with a body and header fields of its own, which
 the server sends back. You can also type any URL in the field, and T
 changes the theme. It is a manual test, as Widgets is. See NETWORK.md.
+
+## Monitor
+
+`?app=monitor` shows how every app that it can see draws. Each app is a
+row of a table:
+
+- its frames a second;
+- the frames of the screen that it missed: over two seconds, over a
+  minute, and how many since it began;
+- its longest wait between two frames;
+- how long it takes to answer a key or the pointer, to make a frame,
+  and to have the GPU do it;
+- its memory.
+
+Under the table are six charts of the last two minutes, with a line in
+each for every app. Click a row, and its lines are drawn thicker.
+
+In a page of its own, Monitor sees the apps of this site's other open
+pages: a page that runs an app alone, as `?app=tailwind` does, or a
+desktop and its windows. In a desktop's window, it sees every window,
+and those pages too. So you can see an app alone and the same app in a
+desktop side by side. A browser draws nothing for a page that isn't
+seen, and on Wayland nothing for a window that is covered, so put the
+pages side by side. See "A desktop" in [README.md](README.md#a-desktop).
+
+Monitor needs a browser. The host in C and the window under Node don't
+tell it anything yet, and it says so after 3 seconds.

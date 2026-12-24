@@ -37,9 +37,11 @@
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa link) (schwa shade))
   (export build-file check-rest! compiler-begin! session-lib import!
+          import-named library-file header-layer! export! load-library!
+          form-said clause? library-path
           library-folder! mistakes-said! mistakes-text stopped
           define-form! definition-begins!
-          module-shader shader-span))
+          module-shader shader-span shader-seen?))
 
 ;;; ---------------------------------------------------------------- definitions
 
@@ -230,6 +232,28 @@
          (set! (fn.hooked f) 1)
          (implementing! 1)
          (lib-define! atom f line)
+         (implementing! 0))]
+      ;; a session below another gives a hook of what is above it a
+      ;; body of its own: a function of the session's, in the hook's
+      ;; place in its table, which the sessions below it have too, but
+      ;; those that give one of their own. The hook stays as it is for
+      ;; the rest. A body that a library gave is the hook's in all.
+      [(and c-lib (lib.above (sure c-lib))
+            (!= (lib-session (fn.lib (sure-is fn old))) c-lib))
+       (when (and (= (fn.hook (sure-is fn old)) 0)
+                  (= (lib-session (fn.body-lib (sure-is fn old))) none))
+         (fail-at c-path line
+                  (string-of "the hook " (str (form-name (sure c-forms) name))
+                             " has its body already, from "
+                             (str (lib-label
+                                   (fn.body-lib (sure-is fn old)))))))
+       (let ([f (fn-new atom line params names types result (i32 rest))])
+         (set! (fn.hooked f) 1)
+         (set! (fn.slot f) (fn-slot! (sure-is fn old)))
+         (implementing! 1)
+         (own-body! 1)
+         (lib-define! atom f line)
+         (own-body! 0)
          (implementing! 0))]
       [(= (fn.hook (sure-is fn old)) 0)
        (fail-at c-path line
@@ -664,20 +688,29 @@
             [lib ((@? lib) lib-number)]
             [f (lib-ref lib first)]
             [g (if second (lib-ref lib second) none)])
-        (unless (and (is? fn f)
-                     (or (= second 0) (is? fn g)))
-          (fail (string-of "shader " (str (atom-str (sure c-atoms) name))
-                           ": what it names are to be functions of "
-                           (str (lib-label lib)))))
         (vec-push-i32! (sure spans) (text-size all))
-        (let ([(options across down deep) (shader-more k)])
-          (shade-into! (sure target) (i32 all) k (atom-str (sure c-atoms) name)
-                       (sure-is fn f) ((@? fn) (i32 g))
-                     ((@? form) options)
-                       across down deep))
+        ;; a session's shaders are those of what it can name
+        (when (shader-seen? k)
+          (unless (and (is? fn f)
+                       (or (= second 0) (is? fn g)))
+            (fail (string-of "shader " (str (atom-str (sure c-atoms) name))
+                             ": what it names are to be functions of "
+                             (str (lib-label lib)))))
+          (let ([(options across down deep) (shader-more k)])
+            (shade-into! (sure target) (i32 all) k
+                         (atom-str (sure c-atoms) name)
+                         (sure-is fn f) ((@? fn) (i32 g))
+                         ((@? form) options)
+                         across down deep)))
         (vec-push-i32! (sure spans) (text-size all))))
     (shades-done!)
     (text->str c-who all)))
+
+;; Whether the shader of a number is one of the session's whose shaders
+;; are written, if any is (defs.schwa, shade-for).
+(func (shader-seen? [k i32]) -> i32
+  (let ([(lib name first second) (shader-at k)])
+    (shade-sees? ((@? lib) lib))))
 
 ;; (start function) names the function that runs as an instance of the
 ;; module is made: one that takes nothing and returns nothing.
@@ -1972,6 +2005,7 @@
   (unless written-by-macro (forms-none!))
   (set! making-inline 0)
   (implementing! 0)
+  (own-body! 0)
   ;; no layout is being defined: a mistake in one may have left it so
   (layout-in-hand! 0)
   (case (form-atom (form-car form))
@@ -2214,11 +2248,16 @@
 
 ;; Gives a library's code a name that an import brings. Two imports may
 ;; not give one name two meanings.
-(func (import-name! [l (@? lib)] [atom i32] [d (@? def)] [line i32])
-  (let ([old (lib-ref l atom)])
+(func (import-name! [l (@? lib)] [atom i32] [given (@? def)] [line i32])
+  (let ([old (lib-ref l atom)]
+        ;; what a library loaded open has under the name now
+        [d (if-some (g given) (then (open-now g)) (else none))])
     (cond
-      [(= old d) (nop)]
-      [old
+      ;; what a session has on loan, and imports, is its own from then on
+      [(and (= old d) (or (= old none) (not (lent? (sure l) atom (sure old)))))
+       (nop)]
+      [(and old (!= old d) (not (and (lent? (sure l) atom (sure old))
+                                     (unlend! (sure l) (sure old)))))
        (fail-at c-path line
                 (string-of (str (atom-str (sure c-atoms) atom))
                            " comes from both "
@@ -2252,6 +2291,7 @@
             [old (lib-ref l (prefixed prefix (map-key-at table i)))])
         (when (and (wanted? kind listed atom)
                    old (!= old ((@? def) (map-value-at table i)))
+                   (not (lent? l (prefixed prefix atom) (sure old)))
                    (or (< clash 0)
                        (name<? atom (map-key-at table clash))))
           (set! clash i)))
@@ -2265,6 +2305,19 @@
         (import-name! l (prefixed prefix (map-key-at table i))
                     ((@? def) (map-value-at table i)) line))
       (set! i (map-next table (+ i 1))))))
+
+;; The name of the library that an import names.
+(func (import-named [spec (@? form)]) -> (@? form)
+  (when (and (= (form-kind spec) kind-pair)
+             (= (form-kind (form-car spec)) kind-symbol)
+             (= (form-kind (form-cdr spec)) kind-pair))
+    (let ([word (form-atom (form-car spec))])
+      (when (= word w-prefix)
+        (return (import-named (form-car (form-cdr spec)))))
+      (when (and (one-of word w-only w-except w-internals)
+                 (= (form-kind (form-car (form-cdr spec))) kind-pair))
+        (return (form-car (form-cdr spec))))))
+  spec)
 
 ;; An import: a library's name gives its exports; (only library name
 ;; ...) gives those names, and (except library name ...) the others;
@@ -2322,6 +2375,8 @@
         (fail-at c-path line "only a test is given a library's internals"))
       (when (= kind w-internals)
         (vec-push-i32! (lib.internals l) (i32 from)))
+      (unless (vec-has? (lib.uses l) (i32 from))
+        (vec-push-i32! (lib.uses l) (i32 from)))
       ;; and an import with no prefix, which gives a name as it is, is
       ;; noted for what it gives
       (unless prefix
@@ -2458,6 +2513,8 @@
 
 ;; Returns the library that a name names, loading its file if it isn't
 ;; loaded yet: the first there is of the folders, the working one first.
+;; A session's code, and a library's that a session loaded open, has
+;; what the session or one above it loaded open, before any other.
 (func (load-library! [name (@? form)] [line i32]) -> (@ lib)
   (let ([named (library-path name)])
     (unless named
@@ -2465,9 +2522,16 @@
                (string-of (str (form-said name)) " names no library")))
     (for (k -1 (folder-count))
       (let ([path (in-folder k (sure named))])
+        (when-some (l (open-of (lib-session c-lib) path 1))
+          (unless (lib.ready l)
+            (fail-at c-path line
+                     (string-of (str (form-said name))
+                                " is imported while it loads: the imports "
+                                "go in a circle")))
+          (return l))
         (for (i 0 (vec-count (sure c-libs)))
           (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
-            (when (str=? (lib.path l) path)
+            (when (and (str=? (lib.path l) path) (= (lib.owner l) none))
               (unless (lib.ready l)
                 (fail-at c-path line
                          (string-of (str (form-said name))
@@ -2477,6 +2541,20 @@
         (let ([source (file-string c-who path)])
           (when source
             (return (load-source! path (sure source)))))))
+    (fail-at c-path line (no-library name (sure named)))))
+
+;; Returns where the file of the library or the module that a name
+;; names is, and its text: the first there is of the folders, the
+;; working one first.
+(func (library-file [name (@? form)] [line i32]) -> ((@ str) (@ str))
+  (let ([named (library-path name)])
+    (unless named
+      (fail-at c-path line
+               (string-of (str (form-said name)) " names no library")))
+    (for (k -1 (folder-count))
+      (let ([path (in-folder k (sure named))])
+        (when-some (source (file-string c-who path))
+          (return (values path source)))))
     (fail-at c-path line (no-library name (sure named)))))
 
 ;; Loads schwa's own macros, the ones that are written in schwa, and
@@ -2765,22 +2843,35 @@
 ;; begins with, a list of names; among them may be what a module's top
 ;; file says of the whole module, (interruptible) and (shared-memory
 ;; pages), which are then so of the session and of all its pieces.
-(func (session-lib [imports (@? form)]) -> (@ lib)
-  (let
-    ([l (lib-new (i32 (form-cons (sure c-forms) (form-symbol-named
-                                                 (sure c-forms) "repl") none 0))
-                 "the session" 1)])
+;; `name` is its name, a list, as (repl); `above` the session whose
+;; names it has besides, or none.
+(func (session-lib [name (@? form)] [above (@? lib)] [imports (@? form)])
+  -> (@ lib)
+  (let ([l (lib-new (i32 name) "the session" 1)])
+    (set! (lib.session l) 1)
+    (set! (lib.above l) above)
     (in-lib! l)
     (in-fn! none)
     (at-line! 0)
-    (while imports
-      (let ([form (form-car imports)])
-        (cond
-          [(headed? form w-interruptible) (define-interruptible! form 0)]
-          [(headed? form w-shared-memory) (define-shared-memory! form 0)]
-          [else (import! l form 0)]))
-      ;; a library that was loaded for it left its own file here
-      (in-lib! l)
-      (set! imports (form-cdr imports)))
+    (try
+      (while imports
+        (let ([form (form-car imports)])
+          (cond
+            [(and (or (headed? form w-interruptible)
+                      (headed? form w-shared-memory))
+                  above)
+             (fail (string-of "a session below another is as the first is: "
+                              (str (short-form form))
+                              " is said of the first"))]
+            [(headed? form w-interruptible) (define-interruptible! form 0)]
+            [(headed? form w-shared-memory) (define-shared-memory! form 0)]
+            [else (import! l form 0)]))
+        ;; a library that was loaded for it left its own file here
+        (in-lib! l)
+        (set! imports (form-cdr imports)))
+      ;; one that didn't begin is none
+      (catch (mistake message path line)
+        (set! (lib.session l) 0)
+        (throw mistake message path line)))
     (set! (lib.ready l) 1)
     l))

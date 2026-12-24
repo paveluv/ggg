@@ -1,0 +1,323 @@
+> (func (twice [x i32]) -> i32 (* 2 x))
+defined twice
+> (var count i32 0)
+defined count
+> (const step 10)
+defined step
+> (signature (un [n i32]) -> i32)
+defined un
+> :child
+> (func (four [x i32]) -> i32 (twice (twice x)))
+defined four
+> (func (stepped [x i32]) -> i32 (+ x step))
+defined stepped
+> (four 3)
+12
+> (stepped 1)
+11
+> (set! count 5)
+> count
+5
+> :use 0
+> count
+0
+> (set! count 7)
+> :use 1
+> count
+5
+> :use 0
+> (four 3)
+four is not defined
+  in (four 3)
+> (func (twice [x i32]) -> i32 (* 3 x))
+redefined twice
+> (const step 20)
+redefined step
+recompiled in (repl 1): stepped
+> :use 1
+> (four 3)
+27
+> (stepped 1)
+21
+> (func (twice [x i32]) -> i32 x)
+twice is (repl)'s, a session above this one:
+a name means one thing in every session below the one that has it
+> (func (count [x i32]) -> i32 x)
+count is (repl)'s, a session above this one:
+a name means one thing in every session below the one that has it
+> (func (row-of [n i32]) -> i32 n)
+defined row-of
+> :use 0
+> (func (row-of [n i32]) -> i32 n)
+row-of is (repl 1)'s already, a session below this one:
+a name means one thing in every session below the one that has it
+> (import (ggg heap) (ggg vec))
+imported (ggg heap) (ggg vec)
+> (func (twice [x i32] [y i32]) -> i32 x)
+then four of (repl 1) no longer builds:
+four: twice takes 2, and is given fewer
+  in (twice x)
+  in (twice (twice x))
+> (twice 4)
+12
+> :use 1
+> (four 3)
+27
+> :use 0
+> :child (tests fixtures beside) (tests fixtures mistaken)
+tests/fixtures/mistaken.schwa:29: nothing-says-this is not defined
+  in (+ 4 nothing-says-this)
+> (beside-one)
+beside-one is not defined
+  in (beside-one)
+> :child (tests fixtures mistaken)
+tests/fixtures/mistaken.schwa:29: nothing-says-this is not defined
+  in (+ 4 nothing-says-this)
+> :child (tests fixtures caller)
+> (four 3)
+four is not defined
+  in (four 3)
+> (func (four [x i32]) -> i32 (+ x 4))
+defined four
+> (four 3)
+7
+> (call-twice 3)
+3
+> :use 1
+> (call-twice 3)
+call-twice is not defined
+  in (call-twice 3)
+> :use 2
+> (func (words) -> i32 (str-len "words of a session's"))
+defined words
+cpu-only: words (goes to the module's own memory)
+> (words)
+20
+> (func (via [f un] [n i32]) -> i32 (un f n))
+defined via
+> (via (function un call-twice) 5)
+5
+> :use 1
+> (import (tests fixtures caller))
+imported (tests fixtures caller)
+> (func (also) -> i32 (str-len "words of a session's"))
+defined also
+cpu-only: also (goes to the module's own memory)
+> (also)
+20
+> (un (function un call-twice) 6)
+6
+> (impl (on-call [n i32]) -> i32 (* n 10))
+implemented on-call
+> (call-twice 3)
+300
+> (hook (on-step [n i32]) -> i32)
+defined on-step
+> (impl (on-step [n i32]) -> i32 (+ n 1))
+implemented on-step
+> (on-step 1)
+2
+> :use 0
+> (import (tests fixtures caller))
+imported (tests fixtures caller)
+> (impl (on-call [n i32]) -> i32 (+ n 1))
+implemented on-call
+> (call-twice 3)
+5
+> :use 2
+> (call-twice 3)
+5
+> (via (function un call-twice) 5)
+7
+> :use 1
+> (call-twice 3)
+300
+> (impl (on-call [n i32]) -> i32 (* n 100))
+reimplemented on-call
+> (call-twice 3)
+30000
+> (on-call 5)
+500
+> (impl (on-call [n i32]) -> i32 (* n 100))
+unchanged: on-call
+> :use 2
+> (impl (on-call [n i32]) -> i32 (nothing n))
+on-call: nothing is not defined
+  in (nothing n)
+> (impl (on-call [n i64]) -> i32 1)
+on-call doesn't have its hook's signature
+> (on-call 2)
+3
+> (call-twice 3)
+5
+> :use 1
+> :child
+> (func (eight [x i32]) -> i32 (four (four x)))
+defined eight
+> (eight 1)
+81
+> :use 0
+> (func (twice [x i32]) -> i32 (+ x x))
+redefined twice
+> :use 3
+> (eight 1)
+16
+> :use 1
+> (func (four [x i32]) -> i32 (* x 5))
+redefined four
+> :use 3
+> (eight 1)
+25
+> (call-twice 3)
+30000
+> (impl (on-call [n i32]) -> i32 (- n 1))
+implemented on-call
+> (call-twice 3)
+1
+> :use 1
+> (call-twice 3)
+30000
+> (impl (on-call [n i32]) -> i32 (* n 2))
+reimplemented on-call
+> (call-twice 3)
+12
+> :use 3
+> (call-twice 3)
+1
+> :use 0
+> (impl (on-call [n i32]) -> i32 (+ n 2))
+reimplemented on-call
+> (call-twice 3)
+7
+> :use 2
+> (call-twice 3)
+7
+> :use 1
+> (call-twice 3)
+12
+> :use 3
+> (call-twice 3)
+1
+> :use 0
+> (func inline (sq [x i32]) -> i32 (* x x))
+defined sq
+> :use 1
+> (func (sq4 [x i32]) -> i32 (sq (four x)))
+defined sq4
+> (sq4 1)
+25
+> :use 0
+> (func inline (sq [x i32]) -> i32 (* x x x))
+redefined sq
+recompiled in (repl 1): sq4
+> :use 1
+> (sq4 1)
+125
+> :use 0
+> (const n 3)
+defined n
+> :use 1
+> (const m (+ n n))
+defined m
+> m
+6
+> :use 2
+> (func (n2) -> i32 (* n 1))
+defined n2
+> (n2)
+3
+> :use 0
+> (const n 1.5)
+then n2 of (repl 2) no longer builds:
+n2: 1.5 is not a whole number, for an i32
+> :use 1
+> m
+6
+> (func (m2) -> i32 (+ m 1))
+defined m2
+> (m2)
+7
+> :use 0
+> (import (only (ggg text) text-size text-of text-byte!))
+imported (only (ggg text) text-size text-of text-byte!)
+> :use 2
+> (func (empty) -> i32 (text-size (text-of none)))
+defined empty
+cpu-only: empty
+  calls vec-made, cpu-only itself
+  goes to the module's own memory
+> (func (emptier) -> i32 (- (empty) 1))
+defined emptier
+cpu-only: emptier (calls empty, cpu-only itself)
+> (empty)
+0
+> (func (text-size [n i32]) -> i32 n)
+then empty no longer builds:
+empty: text-size wants i32, has (@ (vec u8))
+  in (text-size (text-of none))
+> (empty)
+0
+> (import (ggg vec))
+imported (ggg vec)
+> (begin (func (text-size [t (@ (vec u8))]) -> i32 50)
+       (func (text-of [n i32]) -> i32 n)
+       (func (wrong) -> i32 1.5))
+wrong: 1.5 is not a whole number, for an i32
+> (const right 1)
+defined right
+> (empty)
+0
+> (func (text-size [t (@ (vec u8))]) -> i32 50)
+defined text-size
+recompiled: empty
+> (empty)
+50
+> (emptier)
+49
+> :child
+> (func (fuller) -> i32 (+ (text-size (text-of none)) (empty)))
+defined fuller
+cpu-only: fuller
+  calls vec-made, cpu-only itself
+  calls empty, cpu-only itself
+> (fuller)
+100
+> (func (text-size [n i32]) -> i32 n)
+text-size is (repl 2)'s, a session above this one:
+a name means one thing in every session below the one that has it
+> (import (only (ggg text) text-size))
+text-size comes from both (repl 2) and (ggg text)
+> (import (only (ggg text) text-of))
+imported (only (ggg text) text-of)
+> :use 2
+> (func (text-of [a i32]) -> (@? (vec u8)) none)
+text-of is (repl 4)'s already, a session below this one:
+a name means one thing in every session below the one that has it
+> (func (text-byte! [n i32]) -> i32 (+ n 1))
+defined text-byte!
+> (text-byte! 1)
+2
+> :use 0
+> (text-size (text-of none))
+0
+> :use 4
+> (text-byte! 2)
+3
+> :end 4
+> :end 1
+> (twice 5)
+10
+> :use 3
+there is no session 3
+> :use 2
+> (four 3)
+7
+> :end 0
+the first session ends with whoever began it
+> :end 9
+there is no session 9
+> :use 9
+there is no session 9
+> :what
+a colon begins :child (library ...), :use n, :end n, :load (file) or
+:in (library) statement ...

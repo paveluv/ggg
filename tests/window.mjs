@@ -132,7 +132,7 @@ state.app.keyUp = up;
 // arrows above have left the first one chosen again
 window.emit('keyDown', key('home'));
 await wait(100);
-await click(480, 218);
+await click(480, 198);
 await until(() => shown.state && shown.state !== state, 'no app was left for');
 state = await running('the game');
 if (!shown.sound) fail('the game has no sound side');

@@ -9,6 +9,17 @@
 // device's thread runs. It imports nothing: that thread is given one
 // file.
 //
+// A session's sound side (a window's of a desktop, host/js/ggg-window.js)
+// is made of its pieces in place of a module: its node is made with
+// processorOptions { session: true }, and sent { side } a port, by which
+// the session's thread sends it each piece in order, { piece: [library,
+// module] }, as it makes it, and the records to be heard. Each piece is
+// made here again, with this side's own memory and table, the pieces
+// before it and a host that does nothing but log; once one has what a
+// device calls, the session is heard. Sent { quiet: true }, a sound side
+// makes nothing until it is sent false, and then goes on from where it
+// was.
+//
 // A browser lets a page be heard only once whoever is at it has pressed
 // a key or a button. So the device is asked for then (wake): what the
 // module says before that is heard by nobody, and what it says while
@@ -104,6 +115,28 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
       this.frames = 0;
       this.loudest = 0;
       this.floats = null;
+      this.fill = null;                 // what the device calls, once
+      this.room = null;                 // there is one
+      this.done = false;                // it stopped, or was ended
+      this.quiet = false;               // it is to make nothing now
+      this.port.onmessage = ({ data }) => {
+        if (data.records) this.take(data.records);
+        else if (data.ask) {
+          this.port.postMessage({
+            told: { frames: this.frames, loudest: this.loudest },
+          });
+          this.loudest = 0;
+        } else if (data.side) this.side(data.side);
+        else if (data.quiet !== undefined) this.quiet = data.quiet;
+        else if (data.end) this.done = true;
+      };
+      if (options.processorOptions.session) {
+        this.kept = { session: { table: new WebAssembly.Table({
+          element: 'anyfunc', initial: 1,
+        }) } };
+        this.memory = null;
+        return;
+      }
       try {
         const module = new WebAssembly.Module(options.processorOptions.bytes);
         const given = memoryOf(module);
@@ -120,25 +153,64 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
             group[name] = (s) => this.log(s);
           } else group[name] = () => 0;
         }
-        this.its = new WebAssembly.Instance(module, imports).exports;
-        this.memory = given ?? this.its.memory;
+        const its = new WebAssembly.Instance(module, imports).exports;
+        this.memory = given ?? its.memory;
+        this.fill = its['sound-fill'];
+        this.room = its['sound-room'];
       } catch (e) {
         this.stop(e);
       }
-      this.port.onmessage = ({ data }) => {
-        if (data.records) this.take(data.records);
-        else if (data.ask) {
-          this.port.postMessage({
-            told: { frames: this.frames, loudest: this.loudest },
-          });
-          this.loudest = 0;
-        }
+    }
+
+    // A session's: the port by which its pieces come, and the records.
+    side(port) {
+      port.onmessage = ({ data }) => {
+        if (data.piece) this.make(...data.piece);
+        else if (data.records) this.take(data.records);
       };
+      port.onmessageerror = () => this.stop(new Error(
+        'this browser does not hand compiled code to its sound thread'));
+    }
+
+    // A piece of a session's, made here again: what it imports of the
+    // pieces before it is theirs, the memory and the table this side's
+    // own, and the host's functions do nothing, but for the log.
+    make(library, module) {
+      if (this.done) return;
+      try {
+        const imports = {};
+        for (const { module: m, name, kind }
+          of WebAssembly.Module.imports(module)) {
+          const group = (imports[m] ??= {});
+          if (m.startsWith('(') || m === 'session') {
+            group[name] = this.kept[m]?.[name];
+          } else if (kind === 'memory') {
+            group[name] = (this.memory ??= memoryOf(module));
+          } else if (kind === 'tag') group[name] = WebAssembly.JSTag;
+          else if (kind !== 'function') continue;
+          else if (m === 'host' && name === 'log') {
+            group[name] = (s) => this.log(s);
+          } else group[name] = () => 0;
+        }
+        // as long as the piece says: the places it fills and calls
+        const table = this.kept.session.table;
+        const [said] = WebAssembly.Module.customSections(module, 'table');
+        const slots =
+          said ? Number(String.fromCharCode(...new Uint8Array(said))) : 1;
+        if (table.length < slots) table.grow(slots - table.length);
+        const { exports } = new WebAssembly.Instance(module, imports);
+        Object.assign(this.kept[library] ??= {}, exports);
+        this.fill = exports['sound-fill'] ?? this.fill;
+        this.room = exports['sound-room'] ?? this.room;
+      } catch (e) {
+        this.stop(e);
+      }
     }
 
     // The sound side has stopped: it is not called again.
     stop(e) {
-      this.its = null;
+      this.done = true;
+      this.fill = null;
       this.port.postMessage({
         stopped: e instanceof WebAssembly.Exception
           ? 'it threw something that nothing caught' : String(e.message ?? e),
@@ -155,9 +227,9 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
 
     // Records from the game side: written where the module has room.
     take(records) {
-      if (!this.its) return;
+      if (!this.room || this.done) return;
       try {
-        const to = this.its['sound-room'](records.length);
+        const to = this.room(records.length);
         if (to) {
           new Uint8Array(this.memory.buffer, to, records.length).set(records);
         }
@@ -167,11 +239,13 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
     }
 
     process(inputs, [[left, right]]) {
-      if (!this.its || !left) return !!this.its;
+      // a session's waits for the piece that has what is called here
+      if (this.done) return false;
+      if (!this.fill || !left || this.quiet) return true;
       const frames = left.length;
       let at;
       try {
-        at = this.its['sound-fill'](frames, sampleRate) >> 2;
+        at = this.fill(frames, sampleRate) >> 2;
       } catch (e) {
         this.stop(e);
         return false;

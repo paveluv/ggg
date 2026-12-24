@@ -11,6 +11,28 @@
 // written. A function that is defined again is the one that everything
 // calls from then on.
 //
+// A session may have sessions below it, each with its own memory, which
+// have its names and names of their own (schwa/session.schwa). A line
+// that begins with a colon is about them:
+//
+//   :child (ggg text)    a session below this one, which imports those
+//                        besides; what is typed is for it then
+//   :use 1               what is typed is for session 1
+//   :end 1               session 1 ends, and those below it
+//   :load (games tailwind)   the file of that name is loaded as the
+//                        session's own: a module's top file and the
+//                        libraries it imports whose names begin with its
+//                        name, which can be defined again; loaded again,
+//                        what changed in the files is defined again
+//   :in (games tailwind field) (const field-most 40)
+//                        what comes after the name is for that library,
+//                        one that was loaded so: it has the names that
+//                        the library has to itself, and defines there
+//
+// It goes on, as a statement does, until its brackets are closed.
+//
+// The prompt says which session what is typed is for, if not the first.
+//
 // The session is in a thread of its own (tools/repl-worker.mjs): the
 // compiler, what it builds, and what runs. This thread is the terminal.
 // It sends a statement and writes what comes back, and while the
@@ -33,12 +55,14 @@ const session = new Worker(new URL('./repl-worker.mjs', import.meta.url),
                            { workerData: { libraries, chez } });
 let word;                               // what is raised to stop it
 let answered;                           // set while it is at work
+let at = 0;                             // the session typed for
 session.on('message', (m) => {
   if (m.say !== undefined) console.log(m.say);
   else if (m.word) word = new Int32Array(m.word.buffer, m.word.at, 1);
   else if (m.done) {
     const done = answered;
     answered = undefined;
+    at = m.at;
     done();
   }
 });
@@ -62,7 +86,24 @@ const terminal = process.stdin.isTTY;
 const typed = createInterface({ input: process.stdin,
                                 output: terminal ? process.stdout : null,
                                 prompt: '> ' });
+const prompt = () => {
+  typed.setPrompt(at ? `${at}> ` : '> ');
+  typed.prompt();
+};
 let text = '';
+
+// What a line that begins with a colon asks, or undefined.
+function command(line) {
+  const [, word, rest] = /^:(\w+)\s*(.*)$/s.exec(line.trim()) ?? [];
+  if (word === 'child') return { child: rest.trim() };
+  if (word === 'load') return { load: rest.trim() };
+  if (word === 'in') return { in: rest.trim() };
+  if (/^\d+$/.test(rest.trim())) {
+    if (word === 'use') return { use: Number(rest) };
+    if (word === 'end') return { endSession: Number(rest) };
+  }
+  return undefined;
+}
 
 // ctrl-C: what runs is stopped; with nothing running, what was being
 // typed is let go, and a session that isn't typed ends.
@@ -74,7 +115,7 @@ function interrupt() {
   } else if (terminal) {
     text = '';
     process.stdout.write('\n');
-    typed.prompt();
+    prompt();
   } else {
     process.exit(130);
   }
@@ -92,7 +133,7 @@ process.stdin.on('keypress', (_, key) => {
 if (terminal) {
   console.log(`a session with ${libraries.join(' ')}; ctrl-G or Escape `
               + 'stops what runs, ctrl-D ends it');
-  typed.prompt();
+  prompt();
 }
 for await (const line of typed) {
   text += line + '\n';
@@ -101,7 +142,15 @@ for await (const line of typed) {
     if (terminal) process.stdout.write('  ');
     continue;
   }
-  if (any) {
+  if (text.trim().startsWith(':')) {
+    if (!terminal) console.log(`> ${text.trim()}`);
+    const asked = command(text);
+    if (asked) await ask(asked);
+    else {
+      console.log('a colon begins :child (library ...), :use n, :end n, '
+                  + ':load (file) or\n:in (library) statement ...');
+    }
+  } else if (any) {
     // a session that isn't typed says what it was sent, comments aside
     if (!terminal) {
       console.log(`> ${text.replace(/^\s*;.*\n/gm, '').trim()}`);
@@ -109,6 +158,6 @@ for await (const line of typed) {
     await ask({ statement: text });
   }
   text = '';
-  if (terminal) typed.prompt();
+  if (terminal) prompt();
 }
 session.postMessage({ end: true });

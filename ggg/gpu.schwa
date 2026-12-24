@@ -195,12 +195,15 @@
 ;; in milliseconds, or -1 where the GPU tells no time.
 (host-func (gpu-time [shader i32]) "gpu" "time")
 
-;; How long the last frame that was drawn took to make, in
+;; How long the last frame that was timed took to make, in
 ;; milliseconds, by the host's clock: from when the app was asked for
 ;; it until the GPU had done all that the app gave it. The wait for the
 ;; screen is not in it, so it tells apart two frames that are both made
-;; within the screen's turn and are shown at the same rate. It is -1
-;; until a frame was drawn.
+;; within the screen's turn and are shown at the same rate. A host times
+;; the frame drawn next after this is asked, and others as it will (in a
+;; browser, where to be told costs the GPU's thread, one in 30): so an
+;; app that asks in every frame has every frame timed. It is -1 until a
+;; frame was.
 (host-func (gpu-took) -> f32 "gpu" "took")
 
 ;;; ---------------------------------------------------------------- textures

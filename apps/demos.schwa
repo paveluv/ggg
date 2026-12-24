@@ -48,6 +48,10 @@
   "A URL downloaded, its chain of certificates, fields and body"
   "TLS 1.3 and HTTP in schwa; checks to make"
 
+  "monitor" "Monitor"
+  "How every app in sight draws: frames missed, input, memory"
+  "the host's numbers, in charts; best beside other tabs"
+
   "console" "Console"
   "Schwa typed a statement at a time, built and run as you go"
   "the compiler, a session")

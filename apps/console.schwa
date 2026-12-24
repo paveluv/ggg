@@ -9,19 +9,10 @@
 ;;; shell among its libraries, so it is an app being written: what it
 ;;; defines of app-draw, app-frame and the other hooks is called from
 ;;; then on, frame after frame, and what that draws is shown as it is
-;;; changed. Return runs the
-;;; statement if its brackets are all closed, and begins a new line of
-;;; it if not; Shift-Return begins a new line whatever they are, and
-;;; Control-Return runs it so. Up and Down in the statement's first and
-;;; last lines bring back the statements before, and go on doing so
-;;; whatever lines those have. Escape or Control-G
-;;; stops what runs. A statement is colored as it is read: the words
-;;; that define, the forms, the names that the session has, strings,
-;;; numbers, comments; and the bracket at the cursor is lit with its
-;;; other. What is chosen, with Shift and the arrows or the mouse, is
-;;; what a copy takes; a click on a line of the session chooses the
-;;; line. A click on a definition shows what it was made of, what was
-;;; made of it, and the form that made it.
+;;; changed. The lines, the statement and the definitions are a console's
+;;; wherever it is, and desktop/console/view.schwa says how they are
+;;; used; a desktop's console is another app, whose compiler is the
+;;; desktop's (desktop/console.schwa).
 ;;;
 ;;; The module is interruptible, so the host runs it in a thread of its
 ;;; own: the page has the keys and draws, and while a statement runs the
@@ -29,9 +20,9 @@
 ;;; or a frame to see to.
 
 (module (apps console)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gpu) (ggg gfx)
-          (ggg shell) (schwa session) (schwa wgsl) (schwa spirv) (schwa msl)
-          (only (schwa defs) def)))
+  (import (ggg heap) (ggg base) (ggg gpu) (ggg gfx) (ggg shell)
+          (schwa session) (schwa shown) (schwa wgsl) (schwa spirv)
+          (schwa msl) (desktop console view)))
 
 (interruptible)
 (shared-memory 4096)
@@ -59,419 +50,15 @@
 (host-func (host-point [what i32] [x f32] [y f32] [button i32])
   "session" "point")
 
-;; The kinds of line: the first five are the host's to tell
-;; (host/js/ggg-session.js), and the rest this app's own.
-(consts 0
-  line-said               ; by the compiler: "defined twice"
-  line-mistake            ; a statement that was refused, and why
-  line-value              ; what a statement that ran gave
-  line-logged             ; what the code that ran wrote to the log
-  line-stopped            ; why what ran ended early
-  line-statement          ; a statement, as it was entered
-  line-note)              ; of the app's own
-
-;;; ---------------------------------------------------------------- looks
-
-(const face "monospace")
-(const type-px 14.0)
-(buffer mono font 1)
-
-(const pad 14.0)
-(const rows-most 12)                    ; of the statement, on the screen
-
-(const ground #xff0e1019)
-(const ground-typed #xff151826)
-(const ground-panel #xff12141f)
-(const ground-pane #xff07080d)
-(const ground-status #xff1b1f31)
-(const edge #xff262b40)
-(const ink #xffd9dce6)
-(const ink-dim #xff6f7594)
-(const ink-faint #xff4a4f69)
-(const lit #xff39406a)              ; behind what is chosen
-(const lit-pair #xff4c5a2e)         ; behind a bracket and its other
-(const lit-alone #xff7a2634)        ; behind a bracket that has none
-(const lit-picked #xff1d2135)       ; behind a line that was clicked
-
-;; What a byte of a statement is, for its color.
-(consts 0
-  class-plain class-comment class-string class-number class-bracket
-  class-defines class-form class-own class-library)
-
-(func (class-ink [class i32]) -> paint
-  (case class
-    [(class-comment) (rgb #x5b6788)]
-    [(class-string) (rgb #xb5d98a)]
-    [(class-number) (rgb #xf2a272)]
-    [(class-bracket) (rgb #x8088a8)]
-    [(class-defines) (rgb #xc79bf2)]
-    [(class-form) (rgb #x7fb0ff)]
-    [(class-own) (rgb #xffd27a)]
-    [(class-library) (rgb #x79d4c4)]
-    [else ink]))
-
-(func (line-ink [kind i32]) -> paint
-  (case kind
-    [(line-said) (rgb #x7d9a78)]
-    [(line-mistake) (rgb #xf0707c)]
-    [(line-value) (rgb #xf4f0ff)]
-    [(line-logged) (rgb #xa9b0cc)]
-    [(line-stopped) (rgb #xf2a272)]
-    [else ink-dim]))
-
-;;; ---------------------------------------------------------------- reading
-;;; A statement is read here only as far as its colors and its brackets
-;;; need: where its comments, strings, numbers and brackets are, and
-;;; what each other word is to the session.
-
-;; Whether a byte ends a word: space, a bracket, a quote, a semicolon.
-(func (ends-word? [c i32]) -> i32
-  (or (<= c 32) (one-of c 40 41 91 93 34 59)))
-
-(func inline (digit? [c i32]) -> i32
-  (<u (- c 48) 10))
-
-;; Whether a word is a number, a truth or a character as they are
-;; written: 12, -1.5, #x1f, #t, #\a.
-(func (number? [bytes (@ u8)] [n i32]) -> i32
-  (let ([c (i32.load8_u bytes)]
-        [d (if (> n 1) (i32.load8_u offset=1 bytes) 0)])
-    (or (digit? c)
-        (and (one-of c 45 43 46) (digit? d))
-        (and (= c 35) (one-of d 120 98 116 102 92)))))
-
-(func (word-class [bytes (@ u8)] [n i32]) -> i32
-  (if (number? bytes n)
-      class-number
-      (case (word-kind bytes n)
-        [(word-defines) class-defines]
-        [(word-form) class-form]
-        [(word-own) class-own]
-        [(word-library) class-library]
-        [else class-plain])))
-
-;; Writes the class of each of the n bytes at `bytes` to `classes`, and
-;; returns whether the text ends inside a string.
-(func (classify! [bytes (@ u8)] [n i32] [classes (@ u8)]) -> i32
-  (let ([i i32 0])
-    (while (< i n)
-      (let ([c (i32.load8_u (+ bytes i))]
-            [from i])
-        (cond
-          ;; a comment, to the line's end
-          [(= c 59)
-           (while (and (< i n) (!= (i32.load8_u (+ bytes i)) 10))
-             (inc! i))
-           (memory.fill (+ classes from) class-comment (- i from))]
-          ;; a string, in which a backslash keeps the next byte
-          [(= c 34)
-           (inc! i)
-           (while (and (< i n) (!= (i32.load8_u (+ bytes i)) 34))
-             (when (= (i32.load8_u (+ bytes i)) 92) (inc! i))
-             (inc! i))
-           (memory.fill (+ classes from) class-string (- (min i n) from))
-           (when (>= i n) (return 1))
-           (i32.store8 (+ classes i) class-string)
-           (inc! i)]
-          [(one-of c 40 41 91 93)
-           (i32.store8 (+ classes i) class-bracket)
-           (inc! i)]
-          [(<= c 32)
-           (i32.store8 (+ classes i) class-plain)
-           (inc! i)]
-          [else
-           ;; a character, #\( say, is its three bytes whatever they are
-           (when (and (= c 35) (< (+ i 2) n)
-                      (= (i32.load8_u (+ bytes i 1)) 92))
-             (set! i (+ i 3)))
-           (while (and (< i n) (not (ends-word? (i32.load8_u (+ bytes i)))))
-             (inc! i))
-           (memory.fill (+ classes from)
-                        (word-class (+ bytes from) (- i from))
-                        (- i from))])))
-    0))
-
-;;; ---------------------------------------------------------------- rows
-;;; A text is on the screen in rows: its lines, and a line that is
-;;; longer than the screen is wide in as many rows as it takes.
-
-(layout row
-  [of i32]                              ; whose it is: a line's number
-  [from i32] [n i32])                   ; its bytes in that text
-
-;; Adds the rows of the n bytes at `bytes` to a vector of rows. With
-;; `words`, a line that is too long is broken after a comma's space, or
-;; failing that after any space, if there is one in the row's second
-;; half.
-(func (rows-add! [rows (@ (vec row))] [of i32] [bytes (@ u8)] [n i32]
-                 [cols i32] [words i32])
-  (let ([from i32 0])
-    (for (i 0 (+ n 1))
-      (when (or (= i n) (= (i32.load8_u (+ bytes i)) 10))
-        (let ([at from])
-          (loop piece
-            (let ([r (vec-push! rows)]
-                  [len (min cols (- i at))])
-              (when (and words (< (+ at len) i))
-                (let ([k len]
-                      [spaced 0])
-                  (while (and (> k (shr cols 1))
-                              (not (and (= (i32.load8_u (+ bytes at k -1)) 32)
-                                        (= (i32.load8_u (+ bytes at k -2))
-                                           44))))
-                    (when (and (= spaced 0)
-                               (= (i32.load8_u (+ bytes at k -1)) 32))
-                      (set! spaced k))
-                    (dec! k))
-                  (cond [(> k (shr cols 1)) (set! len k)]
-                        [spaced (set! len spaced)]
-                        [else (nop)])))
-              (set! (row.of r) of)
-              (set! (row.from r) at)
-              (set! (row.n r) len)
-              (set! at (+ at len)))
-            (br_if piece (< at i))))
-        (set! from (+ i 1))))))
-
-;;; ---------------------------------------------------------------- the lines
-;;; What the session has said, and been told: each a text, of a kind. A
-;;; statement has its bytes' classes too, as they were when it was
-;;; entered.
-
-(layout line [text (@ str)] [kind i32]
-  [classes (@? u8)])                    ; of a statement's bytes; or none
-
-(buffer lines (vec line) 1)             ; a vector of them
-(buffer line-rows (vec row) 1)          ; their rows, laid out for a width
-(var rows-cols i32 0)                   ; that width, in characters
-(var rows-lines i32 0)                  ; and how many lines are in them
-(var scroll i32 0)                      ; rows that are below the screen
-(var picked i32 -1)                     ; the line that a click chose
-
-(func (say! [kind i32] [bytes (@ u8)] [n i32])
-  (let ([l (vec-push! lines)]
-        [s (str-make none bytes n)])
-    (set! (line.text l) s)
-    (set! (line.kind l) kind)
-    (set! (line.classes l) none)
-    (when (= kind line-statement)
-      (let ([classes (mem-new none u8 (max n 1))])
-        (set! (line.classes l) classes)
-        (drop (classify! (str-bytes s) n classes))))))
-
-(func (note! [s (@ str)])
-  (say! line-note (str-span s)))
-
-;; Lays out the lines that have no rows yet, or all of them if the
-;; screen is another width now. What was scrolled to stays where it is.
-;; A statement is broken where the screen ends, as it was when it was
-;; typed, and what is said of it between words.
-(func (lay-lines! [cols i32])
-  (when (!= cols rows-cols)
-    (vec-clear! line-rows)
-    (set! rows-cols cols)
-    (set! rows-lines 0))
-  (let ([before (vec-count line-rows)])
-    (while (< rows-lines (vec-count lines))
-      (let ([l (vec-at lines rows-lines)])
-        (rows-add! line-rows rows-lines (str-span (line.text l)) cols
-                   (!= (line.kind l) line-statement)))
-      (inc! rows-lines))
-    (when scroll
-      (set! scroll (+ scroll (- (vec-count line-rows) before))))))
-
-;;; ---------------------------------------------------------------- typing
-;;; The statement being typed: its bytes, where the cursor is among
-;;; them, and where what is chosen began, if anything is.
-
-(const typed-most 65536)
-(buffer typed u8 typed-most)
-(buffer typed-classes u8 typed-most)
-(var typed-n i32 0)
-(var cursor i32 0)
-(var anchor i32 -1)
-(buffer typed-rows (vec row) 1)         ; a vector of rows
-(var unclosed i32 0)                    ; brackets still open at its end
-(var in-string i32 0)                   ; it ends inside a string
-(var pair-a i32 -1)                     ; the bracket at the cursor
-(var pair-b i32 -1)                     ; and its other, or -1
-(var offered i32 0)                     ; whether a copy would take a thing
-
-(func inline (typed-at [i i32]) -> i32
-  (i32.load8_u (+ typed i)))
-
-(func (chosen?) -> i32
-  (and (>= anchor 0) (!= anchor cursor)))
-
-(func (bracket? [i i32]) -> i32
-  (and (>= i 0) (< i typed-n)
-       (= (i32.load8_u (+ typed-classes i)) class-bracket)))
-
-(func inline (opens? [c i32]) -> i32
-  (one-of c 40 91))
-
-;; Returns where the other of the bracket at i is, or -1.
-(func (other-of [i i32]) -> i32
-  (let ([opening (opens? (typed-at i))]
-        [step (if (opens? (typed-at i)) 1 -1)]
-        [depth i32 0]
-        [j i])
-    (while (and (>= j 0) (< j typed-n))
-      (when (bracket? j)
-        (if (= (opens? (typed-at j)) opening)
-            (inc! depth)
-            (dec! depth))
-        (when (= depth 0) (return j)))
-      (set! j (+ j step)))
-    -1))
-
-;; How many brackets are open before byte i.
-(func (depth-at [i i32]) -> i32
-  (let ([depth i32 0])
-    (for (j 0 i)
-      (when (bracket? j)
-        (if (opens? (typed-at j)) (inc! depth) (dec! depth))))
-    (max depth 0)))
-
-;; Reads the statement again after it or the cursor has changed: its
-;; colors, its brackets, and what a copy would take.
-(func (typed-changed!)
-  (set! in-string (classify! typed typed-n typed-classes))
-  (set! unclosed 0)
-  (for (j 0 typed-n)
-    (when (bracket? j)
-      (if (opens? (typed-at j)) (inc! unclosed) (dec! unclosed))))
-  (set! pair-a (cond [(bracket? (- cursor 1)) (- cursor 1)]
-                     [(bracket? cursor) cursor]
-                     [else -1]))
-  (set! pair-b (if (>= pair-a 0) (other-of pair-a) -1))
-  (cond
-    [(chosen?)
-     (let ([from (min anchor cursor)]
-           [n (- (max anchor cursor) (min anchor cursor))]
-           [s ((@ str) (frame-alloc (str-room n)))])
-       (set! (str-len s) n)
-       (memory.copy (str-bytes s) (+ typed from) n)
-       (offer-copy s)
-       (set! offered 1))]
-    [(>= picked 0)
-     (offer-copy (line.text (vec-at lines picked)))
-     (set! offered 1)]
-    [offered
-     (offer-copy "")
-     (set! offered 0)]
-    [else (nop)]))
-
-;; Takes the bytes from..to out of the statement.
-(func (cut! [from i32] [to i32])
-  (memory.copy (+ typed from) (+ typed to) (- typed-n to))
-  (set! typed-n (- typed-n (- to from)))
-  (set! cursor from)
-  (set! anchor -1))
-
-;; Takes out what is chosen, and returns whether anything was.
-(func (cut-chosen!) -> i32
-  (let ([was (chosen?)])
-    (when was (cut! (min anchor cursor) (max anchor cursor)))
-    was))
-
-;; Puts n bytes in at the cursor, in place of what is chosen.
-(func (insert! [bytes (@ u8)] [n i32])
-  (drop (cut-chosen!))
-  (set! n (min n (- typed-most typed-n)))
-  (memory.copy (+ typed cursor n) (+ typed cursor) (- typed-n cursor))
-  (memory.copy (+ typed cursor) bytes n)
-  (set! typed-n (+ typed-n n))
-  (set! cursor (+ cursor n))
-  (set! anchor -1)
-  (set! scroll 0))
-
-(buffer one-byte u8 4)
-
-(func (insert-byte! [c i32])
-  (i32.store8 one-byte c)
-  (insert! one-byte 1))
-
-;; Moves the cursor, choosing from where it was if Shift is held.
-(func (move! [to i32] [mods i32])
-  (if (bit-and mods mod-shift)
-      (when (< anchor 0) (set! anchor cursor))
-      (set! anchor -1))
-  (set! cursor to))
-
-;; Where the line that byte i is in begins, and where it ends.
-(func (line-begins [i i32]) -> i32
-  (while (and (> i 0) (!= (typed-at (- i 1)) 10))
-    (dec! i))
-  i)
-
-(func (line-ends [i i32]) -> i32
-  (while (and (< i typed-n) (!= (typed-at i) 10))
-    (inc! i))
-  i)
-
-;; Where the word before byte i begins, and where the one after ends.
-(func (word-before [i i32]) -> i32
-  (while (and (> i 0) (ends-word? (typed-at (- i 1))))
-    (dec! i))
-  (while (and (> i 0) (not (ends-word? (typed-at (- i 1)))))
-    (dec! i))
-  i)
-
-(func (word-after [i i32]) -> i32
-  (while (and (< i typed-n) (ends-word? (typed-at i)))
-    (inc! i))
-  (while (and (< i typed-n) (not (ends-word? (typed-at i))))
-    (inc! i))
-  i)
-
-;; Begins a new line of the statement, as deep in as its brackets are.
-(func (new-line!)
-  (let ([depth (depth-at (if (chosen?) (min anchor cursor) cursor))])
-    (insert-byte! 10)
-    (for (i 0 (* 2 depth))
-      (insert-byte! 32))))
-
-;;; ---------------------------------------------------------------- before
-;;; The statements that were entered, to bring back: Up goes to the one
-;;; before, Down to the one after, and past the last is what was being
-;;; typed.
-
-(buffer entered (vec i32) 1)            ; a vector of strings
-(var entered-at i32 0)                  ; which is shown; the count, none
-(var draft (@? str) none)               ; what was being typed, a string
-(var recalling i32 0)                   ; the last key was Up or Down, and
-                                        ; brought one of them back
-
-(func (typed-is! [s (@ str)])
-  (set! typed-n (min (str-len s) typed-most))
-  (memory.copy typed (str-bytes s) typed-n)
-  (set! cursor typed-n)
-  (set! anchor -1))
-
-(func (entered-go! [to i32])
-  (when (and (>= to 0) (<= to (vec-count entered)))
-    (when (= entered-at (vec-count entered))
-      (when draft
-        (mem-free none (i32 draft) (str-room (str-len (sure draft)))))
-      (set! draft (str-make none typed typed-n)))
-    (set! entered-at to)
-    (typed-is! (if (= to (vec-count entered))
-                   (sure draft)
-                   ((@ str) (vec-i32 entered to))))))
-
 ;;; ---------------------------------------------------------------- the session
 
 (var compiler (@? arena) none)          ; the memory that the compiler has
-(var busy i32 0)                        ; answers that the host is still at
-(var began f64 0.0)                     ; when the oldest of them began
+(var telling (@? arena) none)           ; and that what it tells is in
 (var frame-t f64 0.0)                   ; the frame's time
-(var blink-from f64 0.0)                ; when a key was last pressed
 
 ;; Hands the host what the compiler answered.
 (func (do! [answer (@ str)])
-  (when (= busy 0) (set! began (now)))
-  (inc! busy)
+  (view-began!)
   (host-do answer))
 
 (func (begin!)
@@ -489,662 +76,122 @@
                                  "(ggg base) (ggg math) (ggg gpu) "
                                  "(ggg gfx) (ggg shell)"))))
 
-;; Enters the statement that was typed: it is one of the session's
-;; lines, and the compiler's to build.
-(func (enter!)
-  (let ([n typed-n])
-    (while (and (> n 0) (<= (typed-at (- n 1)) 32))
-      (dec! n))
-    (when (= n 0) (return))
-    (let ([s (str-make none typed n)])
-      (say! line-statement typed n)
-      (vec-push-i32! entered (i32 s))
-      (set! entered-at (vec-count entered))
-      (set! typed-n 0)
-      (set! cursor 0)
-      (set! anchor -1)
-      (set! scroll 0)
-      (set! picked -1)
-      (do! (session-statement s))
-      (made-by! s))))
+;; Memory for what the compiler tells, with nothing in it.
+(func (to-tell) -> (@ arena)
+  (let ([a (some-or telling (arena-new))])
+    (set! telling a)
+    (arena-reset! a)
+    a))
 
-;;; ---------------------------------------------------------------- what it has
-;;; The session's definitions, beside its lines: each with the word it
-;;; is defined by, its name, and what it is. They are read from the
-;;; compiler whenever an answer is done, into memory that is given back
-;;; all at once before the next reading.
+(impl (view-enter! [statement (@ str)])
+  (do! (session-statement statement)))
 
-(layout shown [def (@? def)] [kind (@ str)] [name (@ str)] [says (@ str)])
+(impl (view-stop!)
+  (host-stop))
 
-;; A row of what is said of the definition that was clicked: its text,
-;; and its bytes' classes if it is code.
-(layout told [text (@ u8)] [n i32] [classes (@? u8)] [head (@? str)])
+(impl (view-word [bytes (@ u8)] [n i32]) -> i32
+  (word-kind bytes n))
 
-(var panel (@? arena) none)             ; the memory of what is shown
-(buffer showns (vec shown) 1)           ; a vector of shown
-(buffer tolds (vec told) 1)             ; a vector of told
-(var chosen-name (@? str) none)         ; the clicked definition's name
-(var reveal i32 0)                      ; it is to be brought into view
-(var panel-scroll i32 0)
-(var panel-cols i32 40)
+(impl (view-about! [name (@ str)] [k i32])
+  (view-told! (session-about (to-tell) name k)))
 
-;;; A definition is shown with the statement that made it, as it was
-;;; typed: the compiler keeps the form, and not how it was written.
+;;; ---------------------------------------------------------------- the app
 
-(layout made [unit i32] [text (@ str)])
-
-(buffer mades (vec made) 1)             ; a vector of them
-
-;; Returns the statement that made what a unit stands for, or none.
-(func (made-text [unit i32]) -> (@? str)
-  (for (i 0 (vec-count mades))
-    (when (= (made.unit (vec-at mades i)) unit)
-      (return (made.text (vec-at mades i)))))
-  none)
-
-;; The panel's memory, which is made when it is first wanted.
-(func (panel-memory) -> (@ arena)
-  (some-or panel
-           (let ([made (arena-new)])
-             (set! panel made)
-             made)))
-
-;; The session's definitions, as the compiler lists them: a vector of
-;; them, which the compiler says is a number.
-(func (defs-now) -> (@ (vec i32))
-  (session-defs (panel-memory)))
-
-;; Notes that a statement made the definitions that are new with it.
-(func (made-by! [s (@ str)])
-  (let ([defs (defs-now)])
-    (for (i 0 (vec-count defs))
-      (let ([unit (i32 (def-unit ((@ def) (vec-i32 defs i))))])
-        (when (and unit (= (made-text unit) none))
-          (let ([m (vec-push! mades)])
-            (set! (made.unit m) unit)
-            (set! (made.text m) s)))))))
-
-;; Adds a text to what is told, in rows no wider than the panel.
-(func (tell! [head (@ str)] [t (@ (vec u8))] [code i32])
-  (let ([rows (vec-of panel row)]
-        [s (text->str panel t)]
-        [classes (if code (mem-new panel u8 (max (str-len s) 1)) none)])
-    (when-some (classes classes)
-      (drop (classify! (str-bytes s) (str-len s) classes)))
-    ;; code has the panel's width, and what has a word before it the
-    ;; width after the word
-    (rows-add! rows 0 (str-span s)
-               (max 8 (- panel-cols (if code 2 12))) (not code))
-    (for (i 0 (vec-count rows))
-      (let ([r (vec-at rows i)]
-            [x (vec-push! tolds)])
-        (set! (told.text x) (+ (str-bytes s) (row.from r)))
-        (set! (told.n x) (row.n r))
-        (set! (told.classes x)
-              (if-some (classes classes)
-                (then (+ classes (row.from r)))
-                (else none)))
-        (set! (told.head x) (if (= i 0) head none))))))
-
-;; Writes definitions' names, with a library's name after one of its.
-(func (names! [t (@ (vec u8))] [defs (@ (vec i32))])
-  (when (= (vec-count defs) 0) (text-str! t "nothing"))
-  (for (i 0 (vec-count defs))
-    (let ([d ((@ def) (vec-i32 defs i))])
-      (when i (text-str! t ", "))
-      (text-str! t (def-name d))
-      (unless (session-own? d)
-        (text-byte! t 32)
-        (def-library! t d)))))
-
-(func (panel-read!)
-  (arena-reset! (panel-memory))
-  (vec-begin! showns panel)
-  (vec-begin! tolds panel)
-  (let ([defs (defs-now)]
-        [t (text-of panel)])
-    (for (i 0 (vec-count defs))
-      (let ([d ((@ def) (vec-i32 defs i))]
-            [x (vec-push! showns)])
-        (text-clear! t)
-        (def-says! t d)
-        ;; a hook that the session gave its body is a library's, and
-        ;; which is said after what it is
-        (unless (session-own? d)
-          (text-str! t " of ")
-          (def-library! t d))
-        ;; and one that shaders of the session's have runs on the GPU:
-        ;; in which is said
-        (drop (def-shaders! t d))
-        (set! (shown.def x) d)
-        (set! (shown.kind x) (def-kind-name d))
-        (set! (shown.name x) (def-name d))
-        (set! (shown.says x) (text->str panel t))
-        ;; and of the one that was clicked, the rest
-        (when (and chosen-name (str=? (sure chosen-name) (def-name d)))
-          (unless (session-own? d)
-            (text-clear! t)
-            (def-library! t d)
-            (tell! "a hook of" t 0))
-          (text-clear! t)
-          (names! t (def-made-of panel d))
-          (tell! "made of" t 0)
-          (text-clear! t)
-          (names! t (def-users panel d))
-          (tell! "makes" t 0)
-          (when-some (why (def-unusable d))
-            (text-clear! t)
-            (text-str! t why)
-            (tell! "not built" t 0))
-          (text-clear! t)
-          (if-some (made (made-text (i32 (def-unit d))))
-            (then (text-str! t made))
-            (else (def-source! t d)))
-          (when (text-size t) (tell! "" t 1)))))))
-
-;;; ---------------------------------------------------------------- the screen
-;;; Where everything is, worked out from the screen's size as a frame is
-;;; drawn, and kept for the pointer.
-
-(var char-w f32 8.0)
-(var line-h f32 18.0)
 (var panel-x f32 0.0)                   ; the right half's left edge
 (var panel-w f32 0.0)                   ; 0 on a screen too narrow for it
 (var panel-top f32 0.0)                 ; what the session draws is over
                                         ; this, and what it has under it
-(var cols i32 80)                       ; characters to a row of the lines
-(var typed-top f32 0.0)                 ; the statement's first row
-(var typed-first i32 0)                 ; which of its rows that is
-(var typed-shown i32 1)                 ; how many of them are on screen
-(var lines-rows i32 1)                  ; rows of the lines on screen
-(var lines-first i32 0)                 ; the first of them
-(var status-h f32 28.0)
-(var showns-top f32 0.0)                ; the first definition's row
-(var showns-rows i32 0)                 ; how many of them are on screen
-
-(func inline (text-x) -> f32 (+ pad (* 2.0 char-w)))
-
-;; The row that byte i of the statement is in.
-(func (typed-row-of [i i32]) -> i32
-  (let ([found i32 0])
-    (for (k 0 (vec-count typed-rows))
-      (when (>= i (row.from (vec-at typed-rows k)))
-        (set! found k)))
-    found))
-
-(func (lay! [w f32] [h f32])
-  (set! char-w (text-width "M" mono))
-  (set! line-h (+ (ceil (font-height mono)) 3.0))
-  (set! status-h (+ line-h 12.0))
-  (set! panel-w (if (< w 760.0) 0.0 (floor (* w 0.5))))
-  (set! panel-x (- w panel-w))
-  (set! panel-top (floor (* (- h status-h) 0.64)))
-  (set! panel-cols (i32 (/ (- panel-w (* 2.0 pad)) char-w)))
-  (set! cols (max 20 (i32 (/ (- panel-x (* 2.0 pad) (* 2.0 char-w))
-                             char-w))))
-  ;; the statement, and the rows of it that the cursor is among
-  (vec-clear! typed-rows)
-  (rows-add! typed-rows 0 typed typed-n cols 0)
-  (set! typed-shown (min rows-most (vec-count typed-rows)))
-  (let ([at (typed-row-of cursor)])
-    (set! typed-first
-          (max 0 (min (- (vec-count typed-rows) typed-shown)
-                      (max (- at (- typed-shown 1))
-                           (min typed-first at))))))
-  (set! typed-top (- h status-h (* (f32 typed-shown) line-h) 10.0))
-  ;; and the lines over it
-  (lay-lines! cols)
-  (set! lines-rows (max 1 (i32 (/ (- typed-top pad 12.0) line-h))))
-  (set! scroll (max 0 (min scroll (- (vec-count line-rows) lines-rows))))
-  (set! lines-first (max 0 (- (vec-count line-rows) lines-rows scroll))))
-
-;; Draws n bytes of a statement from column `col` of a row whose top is
-;; y, each in its class's color.
-(func (draw-code [x f32] [y f32] [bytes (@ u8)] [classes (@ u8)]
-                 [n i32])
-  (let ([i i32 0])
-    (while (< i n)
-      (let ([class (i32.load8_u (+ classes i))]
-            [from i])
-        (while (and (< i n) (= (i32.load8_u (+ classes i)) class))
-          (inc! i))
-        (drop (draw-chars (+ x (* (f32 from) char-w)) y (+ bytes from)
-                          (- i from) (class-ink class) mono))))))
-
-(func (draw-plain [x f32] [y f32] [s (@ str)] [p paint])
-  (drop (draw-text x y s p mono)))
-
-(func (draw-lines)
-  (for (k 0 (min lines-rows (- (vec-count line-rows) lines-first)))
-    (let ([r (vec-at line-rows (+ lines-first k))]
-          [l (vec-at lines (row.of r))]
-          [y (+ pad (* (f32 k) line-h))]
-          [bytes (+ (str-bytes (line.text l)) (row.from r))])
-      (when (= (row.of r) picked)
-        (fill-box 0.0 y panel-x line-h lit-picked))
-      (cond
-        [(= (line.kind l) line-statement)
-         (draw-plain pad y (if (= (row.from r) 0) ">" " ") ink-faint)
-         ;; a statement has its classes (say!)
-         (draw-code (text-x) y bytes
-                    (+ (sure (line.classes l)) (row.from r)) (row.n r))]
-        [else
-         (drop (draw-chars (text-x) y bytes (row.n r)
-                           (line-ink (line.kind l)) mono))]))))
-
-;; Lights the bytes from..to of the statement, in the rows on screen.
-(func (light! [from i32] [to i32] [p paint])
-  (for (k 0 typed-shown)
-    (let ([r (vec-at typed-rows (+ typed-first k))]
-          [a (max from (row.from r))]
-          [b (min to (+ (row.from r) (row.n r)))])
-      (when (< a b)
-        (fill-box (+ (text-x) (* (f32 (- a (row.from r))) char-w))
-                  (+ typed-top (* (f32 k) line-h))
-                  (* (f32 (- b a)) char-w) line-h p)))))
-
-(func (draw-typed [w f32])
-  (fill-box 0.0 (- typed-top 6.0) panel-x
-            (+ (* (f32 typed-shown) line-h) 12.0) ground-typed)
-  (fill-box 0.0 (- typed-top 6.0) panel-x 1.0 edge)
-  (when (chosen?)
-    (light! (min anchor cursor) (max anchor cursor) lit))
-  (when (>= pair-a 0)
-    (light! pair-a (+ pair-a 1) (if (>= pair-b 0) lit-pair lit-alone))
-    (when (>= pair-b 0)
-      (light! pair-b (+ pair-b 1) lit-pair)))
-  (for (k 0 typed-shown)
-    (let ([r (vec-at typed-rows (+ typed-first k))]
-          [y (+ typed-top (* (f32 k) line-h))])
-      (draw-plain pad y (if (= (row.from r) 0) ">" " ")
-                  (if busy ink-faint ink-dim))
-      (draw-code (text-x) y (+ typed (row.from r))
-                 (+ typed-classes (row.from r)) (row.n r))))
-  ;; the cursor, which is lit most of each second after a key
-  (when (< (rem (i32 (- frame-t blink-from)) 1000) 600)
-    (let ([at (typed-row-of cursor)]
-          [r (vec-at typed-rows (typed-row-of cursor))])
-      (fill-box (+ (text-x) (* (f32 (- cursor (row.from r))) char-w))
-                (+ typed-top (* (f32 (- at typed-first)) line-h))
-                2.0 line-h ink))))
-
-(func (draw-panel [h f32])
-  (let ([x (+ panel-x pad)]
-        [y (+ panel-top 10.0)]
-        ;; what is told of a definition has what room there is under
-        ;; two rows of the definitions, and no more
-        [told-rows
-         (min (vec-count tolds)
-              (max 0 (- (i32 (/ (- h status-h panel-top 10.0 line-h 6.0
-                                   (* 2.0 pad))
-                                line-h))
-                        2)))]
-        [told-h (* (f32 told-rows) line-h)])
-    (fill-box panel-x panel-top panel-w (- h status-h panel-top)
-              ground-panel)
-    (fill-box panel-x panel-top panel-w 1.0 edge)
-    (fill-box panel-x 0.0 1.0 (- h status-h) edge)
-    (draw-plain x y "the session has" ink-dim)
-    (set! showns-top (+ y line-h 6.0))
-    (set! showns-rows
-          (max 1 (i32 (/ (- h status-h showns-top told-h (* 2.0 pad))
-                         line-h))))
-    ;; the definition that was clicked stays among those on screen
-    (when reveal
-      (set! reveal 0)
-      (for (k 0 (vec-count showns))
-        (when (and chosen-name
-                   (str=? (sure chosen-name)
-                          (shown.name (vec-at showns k))))
-          (set! panel-scroll
-                (max (- k (- showns-rows 1)) (min panel-scroll k))))))
-    (set! panel-scroll
-          (max 0 (min panel-scroll (- (vec-count showns) showns-rows))))
-    (when (= (vec-count showns) 0)
-      (draw-plain x showns-top "nothing of its own yet" ink-faint))
-    (for (k 0 (min showns-rows (- (vec-count showns) panel-scroll)))
-      (let ([s (vec-at showns (+ panel-scroll k))]
-            [row-y (+ showns-top (* (f32 k) line-h))]
-            [name-x (+ x (* 10.0 char-w))]
-            [room (- panel-cols 12 (str-len (shown.name s)))])
-        (when (and chosen-name
-                   (str=? (sure chosen-name) (shown.name s)))
-          (fill-box panel-x row-y panel-w line-h lit-picked))
-        (draw-plain x row-y (shown.kind s) (class-ink class-defines))
-        (draw-plain name-x row-y (shown.name s) (class-ink class-own))
-        (when (> room 3)
-          (drop (draw-chars (+ name-x
-                               (* (f32 (+ 1 (str-len (shown.name s))))
-                                  char-w))
-                            row-y (str-bytes (shown.says s))
-                            (min room (str-len (shown.says s)))
-                            ink-dim mono)))))
-    ;; what is said of the one that was clicked, at the panel's foot
-    (when told-rows
-      (let ([top (- h status-h told-h pad)])
-        (fill-box panel-x (- top 8.0) panel-w 1.0 edge)
-        (for (k 0 told-rows)
-          (let ([t (vec-at tolds k)]
-                [row-y (+ top (* (f32 k) line-h))])
-            (if-some (classes (told.classes t))
-              (then (draw-code x row-y (told.text t) classes (told.n t)))
-              (else
-               (when-some (head (told.head t))
-                 (draw-plain x row-y head ink-dim))
-               (drop (draw-chars (+ x (* 10.0 char-w)) row-y (told.text t)
-                                 (min (told.n t) (- panel-cols 10))
-                                 ink mono))))))))))
-
-;; Writes how long the oldest answer has been at it, as 12.3 s.
-(func (elapsed! [t (@ (vec u8))])
-  (let ([tenths (i64 (/ (- (now) began) 100.0))])
-    (text-int! t (/ tenths 10))
-    (text-byte! t 46)
-    (text-int! t (rem tenths 10))
-    (text-str! t " s")))
-
-(buffer status-text (vec u8) 1)
-(var status-made i32 0)
-
-(func (draw-status [w f32] [h f32])
-  (let ([y (- h status-h)]
-        [hint "Return runs; Shift-Return: a new line; Up: the one before"])
-    (unless status-made
-      (vec-begin! status-text none)
-      (set! status-made 1))
-    (fill-box 0.0 y w status-h ground-status)
-    (text-clear! status-text)
-    (cond
-      [(= compiler none) (text-str! status-text "starting")]
-      [busy
-       (text-str! status-text "running, ")
-       (elapsed! status-text)
-       (text-str! status-text "; Escape or Control-G stops it")]
-      [else (text-str! status-text "ready")])
-    (drop (draw-chars pad (+ y 6.0) (text-start status-text)
-                      (text-size status-text)
-                      (if busy (rgb #xf2a272) (rgb #x7d9a78)) mono))
-    (when (> w (+ (* (f32 (+ (text-size status-text) (str-len hint) 4))
-                     char-w)
-                  (* 2.0 pad)))
-      (draw-plain (- w pad (* (f32 (str-len hint)) char-w)) (+ y 6.0) hint
-                  ink-faint))))
-
-;;; ---------------------------------------------------------------- the app
 
 (impl (app-init)
-  (font-init! mono face type-px 400)
-  (vec-begin! lines none)
-  (vec-begin! line-rows none)
-  (vec-begin! typed-rows none)
-  (vec-begin! entered none)
-  (vec-begin! mades none)
-  (set! draft (str-make none typed 0))
-  (note! "schwa, a statement at a time: a definition, as")
-  (note! "  (func (twice [x i32]) -> i32 (* 2 x))")
-  (note! "or a form to run, as (twice 21), whose value is written.")
-  (note! ""))
+  (view-init!)
+  (view-note! "schwa, a statement at a time: a definition, as")
+  (view-note! "  (func (twice [x i32]) -> i32 (* 2 x))")
+  (view-note! "or a form to run, as (twice 21), whose value is written.")
+  (view-note! ""))
 
 (impl (app-frame [t f64])
   (set! frame-t t)
+  (view-frame! t)
   ;; the session begins once there is a frame on the screen
   (when (and (= compiler none) (> t 0.0))
     (begin!)
-    (panel-read!)))
+    (view-ready!)
+    (view-list! (session-list (to-tell)))))
+
+(const ground-pane #xff07080d)
 
 ;; Draws the ground of what the session draws, which the host draws
 ;; over it; and until the session has defined app-draw, how to.
 (func (draw-pane)
-  (let ([x (+ panel-x pad 4.0)]
-        [y (+ pad 6.0)])
+  (let ([x (+ panel-x view-pad 4.0)]
+        [y (+ view-pad 6.0)]
+        [line-h (view-line-h)])
     (fill-box panel-x 0.0 panel-w panel-top ground-pane)
+    (fill-box panel-x 0.0 1.0 panel-top (look.edge view-look))
     (unless (session-fills? (str-bytes "app-draw")
                             (str-len "app-draw"))
-      (draw-plain x y "What the session draws is shown here. Define" ink-dim)
-      (draw-plain x (+ y line-h) "app-draw, and then define it again:"
-                  ink-dim)
-      (draw-plain x (+ y (* 2.5 line-h))
-                  "(impl (app-draw [w f32] [h f32])" ink-faint)
-      (draw-plain x (+ y (* 3.5 line-h))
+      (view-plain x y "What the session draws is shown here. Define"
+                  (look.dim view-look))
+      (view-plain x (+ y line-h) "app-draw, and then define it again:"
+                  (look.dim view-look))
+      (view-plain x (+ y (* 2.5 line-h))
+                  "(impl (app-draw [w f32] [h f32])" (look.faint view-look))
+      (view-plain x (+ y (* 3.5 line-h))
                   "  (fill-circle (/ w 2.0) (/ h 2.0) 60.0"
-                  ink-faint)
-      (draw-plain x (+ y (* 4.5 line-h))
-                  "               (rgb #xffc857)))" ink-faint))))
+                  (look.faint view-look))
+      (view-plain x (+ y (* 4.5 line-h))
+                  "               (rgb #xffc857)))" (look.faint view-look)))))
 
 (impl (app-draw [w f32] [h f32])
-  (lay! w h)
-  (fill-box 0.0 0.0 w h ground)
-  (draw-lines)
-  (draw-typed w)
-  (when (> panel-w 0.0)
-    (draw-pane)
-    (draw-panel h))
-  (draw-status w h)
+  (view-measure!)
+  (let ([foot (- h (view-status-h))])
+    (set! panel-w (if (< w 760.0) 0.0 (floor (* w 0.5))))
+    (set! panel-x (- w panel-w))
+    (set! panel-top (floor (* foot 0.64)))
+    (view-lay! w h panel-x panel-top panel-w (- foot panel-top) panel-x 0.0))
+  (view-draw w h)
+  (when (> panel-w 0.0) (draw-pane))
   ;; the session's frame, where the pane is
   (if (> panel-w 0.0)
       (host-pane (+ panel-x 1.0) 0.0 (- panel-w 1.0) panel-top frame-t)
       (host-pane 0.0 0.0 0.0 0.0 frame-t)))
 
-;; Whether Return runs the statement: its brackets are closed, and it is
-;; not in the middle of a string.
-(func (whole?) -> i32
-  (and (<= unclosed 0) (not in-string)))
-
 (impl (app-key [key i32] [mods i32])
-  (let ([command (command? mods)]
-        ;; Up in the statement's first line goes to the one before, and
-        ;; Down in its last to the one after. Once one of them has, the
-        ;; next goes on from there wherever the cursor is, in a
-        ;; statement of several lines too, until another key is pressed
-        [first (or (= (line-begins cursor) 0) recalling)]
-        [last (or (= (line-ends cursor) typed-n) recalling)])
-    (set! blink-from frame-t)
-    (set! recalling 0)
-    (cond
-      ;; Escape, or Control-G
-      [(or (= key key-escape) (and command (= key 103)))
-       (host-stop)
-       (set! anchor -1)
-       (set! picked -1)]
-      [(= key key-return)
-       (cond [(bit-and mods mod-shift) (new-line!)]
-             [(or command (whole?)) (enter!)]
-             [else (new-line!)])]
-      [(= key key-left)
-       (move! (cond [command (word-before cursor)]
-                    [(and (chosen?) (= (bit-and mods mod-shift) 0))
-                     (min anchor cursor)]
-                    [else (max 0 (- cursor 1))])
-              mods)]
-      [(= key key-right)
-       (move! (cond [command (word-after cursor)]
-                    [(and (chosen?) (= (bit-and mods mod-shift) 0))
-                     (max anchor cursor)]
-                    [else (min typed-n (+ cursor 1))])
-              mods)]
-      [(= key key-up)
-       (if (and first (= (bit-and mods mod-shift) 0))
-           (begin
-             (entered-go! (- entered-at 1))
-             (set! recalling 1))
-           (let ([from (line-begins cursor)]
-                 [before (line-begins (max 0 (- (line-begins cursor) 1)))])
-             (move! (if first
-                        0
-                        (min (- from 1) (+ before (- cursor from))))
-                    mods)))]
-      [(= key key-down)
-       (if (and last (= (bit-and mods mod-shift) 0))
-           (begin
-             (entered-go! (+ entered-at 1))
-             (set! recalling 1))
-           (let ([from (line-begins cursor)]
-                 [after (+ (line-ends cursor) 1)])
-             (move! (if last
-                        typed-n
-                        (min (line-ends after) (+ after (- cursor from))))
-                    mods)))]
-      [(= key key-home) (move! (if command 0 (line-begins cursor)) mods)]
-      [(= key key-end) (move! (if command typed-n (line-ends cursor)) mods)]
-      [(= key key-backspace)
-       (unless (cut-chosen!)
-         (when (> cursor 0)
-           (cut! (if command (word-before cursor) (- cursor 1)) cursor)))]
-      [(= key key-delete)
-       (unless (cut-chosen!)
-         (when (< cursor typed-n)
-           (cut! cursor (if command (word-after cursor) (+ cursor 1)))))]
-      [(= key key-tab)
-       (insert-byte! 32)
-       (insert-byte! 32)]
-      [(= key key-page-up) (set! scroll (+ scroll (- lines-rows 1)))]
-      [(= key key-page-down) (set! scroll (max 0 (- scroll (- lines-rows 1))))]
-      ;; Control-A chooses it all, and Control-X takes out what a cut
-      ;; has taken; a copy and a paste come by the host
-      [command
-       (case key
-         [(97)
-          (set! anchor 0)
-          (set! cursor typed-n)]
-         [(120) (drop (cut-chosen!))]
-         [else (nop)])]
-      [(and (>= key 32) (< key 127)) (insert-byte! key)]
-      [else (nop)])
-    (typed-changed!)))
+  (view-key key mods))
 
-;; A pasted text goes in at the cursor, as the bytes that a statement
-;; is made of: its lines, with no tabs, and "?" for what is not ASCII.
 (impl (app-paste [text (@ str)])
-  (for (i 0 (str-len text))
-    (let ([c (str-byte text i)])
-      (cond
-        [(= c 9)
-         (insert-byte! 32)
-         (insert-byte! 32)]
-        [(or (= c 10) (and (>= c 32) (< c 127))) (insert-byte! c)]
-        ;; the first byte of a character beyond ASCII; the rest are let go
-        [(>= c 192) (insert-byte! 63)]
-        [else (nop)])))
-  (typed-changed!))
+  (view-paste text))
+
+(var pointer-held i32 0)                ; a button went down on this app's
 
 (impl (app-wheel [dx f32] [dy f32])
-  (let ([rows (i32 (/ dy line-h))]
-        [step (if (= (i32 (/ dy line-h)) 0)
-                  (if (> dy 0.0) 1 -1)
-                  (i32 (/ dy line-h)))])
-    (if (and (> panel-w 0.0) (> pointer-x panel-x))
-        (when (> pointer-y panel-top)
-          (set! panel-scroll (max 0 (+ panel-scroll step))))
-        (set! scroll (max 0 (- scroll step))))))
-
-(var pointer-x f32 0.0)
-(var pointer-y f32 0.0)
-(var pointer-held i32 0)
-
-;; Returns the byte of the statement at a place on the screen.
-(func (typed-byte-at [x f32] [y f32]) -> i32
-  (let ([k (max 0 (min (- typed-shown 1)
-                       (i32 (floor (/ (- y typed-top) line-h)))))]
-        [r (vec-at typed-rows (+ typed-first k))]
-        [col (i32 (nearest (/ (- x (text-x)) char-w)))])
-    (+ (row.from r) (max 0 (min (row.n r) col)))))
+  (view-wheel dx dy))
 
 (impl (app-pointer [what i32] [x f32] [y f32] [button i32])
-  (set! pointer-x x)
-  (set! pointer-y y)
   (cond
     ;; over what the session draws, the pointer is the session's app's
-    [(and (> panel-w 0.0) (> x panel-x) (< y panel-top)
-          (= pointer-held 0))
+    [(and (> panel-w 0.0) (> x panel-x) (< y panel-top) (= pointer-held 0))
      (host-point what (- x panel-x 1.0) y button)]
-    [(= what pointer-up) (set! pointer-held 0)]
-    ;; held and moved over the statement: what is between is chosen
-    [(= what pointer-move)
-     (when pointer-held
-       (set! cursor (typed-byte-at x y))
-       (typed-changed!))]
-    ;; a definition
-    [(and (> panel-w 0.0) (> x panel-x))
-     (let ([k (+ panel-scroll (i32 (floor (/ (- y showns-top) line-h))))])
-       (when (and (>= y showns-top) (>= k 0) (< k (vec-count showns)))
-         (let ([name (shown.name (vec-at showns k))])
-           (set! chosen-name
-                 (if (and chosen-name (str=? (sure chosen-name) name))
-                     none
-                     name))
-           (set! reveal 1)
-           (panel-read!))))]
-    ;; the statement: the cursor goes there
-    [(>= y (- typed-top 6.0))
-     (set! blink-from frame-t)
-     (set! pointer-held 1)
-     (set! cursor (typed-byte-at x y))
-     (set! anchor cursor)
-     (typed-changed!)]
-    ;; a line of the session's
     [else
-     (let ([k (+ lines-first (i32 (floor (/ (- y pad) line-h))))])
-       (set! picked
-             (if (and (>= y pad) (>= k 0) (< k (vec-count line-rows))
-                      (!= (row.of (vec-at line-rows k)) picked))
-                 (row.of (vec-at line-rows k))
-                 -1))
-       (set! anchor -1)
-       (typed-changed!))]))
+     (case what
+       [(pointer-down) (set! pointer-held 1)]
+       [(pointer-up) (set! pointer-held 0)]
+       [else (nop)])
+     (view-pointer what x y button)]))
 
 ;;; ---------------------------------------------------------------- told
 ;;; What the host calls as it does an answer: a line that came of it,
 ;;; written where the shell had room, and then that the answer is done.
 
 (func (said [kind i32])
-  (say! kind (str-span (sure given-text))))
+  (view-say! kind (str-span (sure given-text))))
 
 (func (ran)
-  (dec! busy)
-  (when busy (set! began (now)))
-  (panel-read!))
+  (view-done!)
+  (view-list! (session-list (to-tell))))
 
 (expose "said" said)
 (expose "ran" ran)
 
-;;; For a test, which has no eyes: what is on the screen as a text. The
-;;; session's lines, each after its kind's number; then the statement
-;;; being typed; then what the session has, a definition to a line; and
-;;; what is told of the one that was clicked.
-
-(var seen (@? str) none)
-
-(func (seen-text) -> (@ str)
-  (let ([t (text-of none)])
-    (for (i 0 (vec-count lines))
-      (let ([l (vec-at lines i)])
-        (text-int! t (i64 (line.kind l)))
-        (text-byte! t 32)
-        (text-str! t (line.text l))
-        (text-byte! t 10)))
-    (text-str! t "--\n")
-    (text-bytes! t typed typed-n)
-    (text-str! t "\n--\n")
-    (for (i 0 (vec-count showns))
-      (let ([s (vec-at showns i)])
-        (text-str! t (shown.kind s))
-        (text-byte! t 32)
-        (text-str! t (shown.name s))
-        (text-byte! t 32)
-        (text-str! t (shown.says s))
-        (text-byte! t 10)))
-    (text-str! t "--\n")
-    (for (i 0 (vec-count tolds))
-      (let ([x (vec-at tolds i)])
-        (when-some (head (told.head x))
-          (text-str! t head)
-          (text-byte! t 58))
-        (text-bytes! t (told.text x) (told.n x))
-        (text-byte! t 10)))
-    (when seen
-      (mem-free none (i32 seen) (str-room (str-len (sure seen)))))
-    (set! seen (text->str none t))
-    (text-free! t)
-    (sure seen)))
-
-(expose "seen" seen-text)
+;;; For a test, which has no eyes: what is on the screen as a text.
+(expose "seen" view-text)

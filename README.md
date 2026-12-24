@@ -175,7 +175,16 @@ An app that runs threads needs a page that is cross-origin isolated.
 A server makes it so with two headers (COOP and COEP). Where the
 server doesn't send them, as `python3 -m http.server` and GitHub Pages
 don't, the page has a service worker add them, and reloads itself
-(`host/web/isolate.js`).
+(`host/isolate.js`). The same worker asks the server about each file on
+every load, so a page never runs one of today's files with another kept
+from yesterday. A plain server doesn't say how long a file may be kept,
+so the browser guesses, and may keep it for hours.
+
+`host/web/desktop.html` is a desktop: apps opened in windows side by
+side, each compiled from its source as it opens (A desktop, below). It
+needs `./build core` first, and Chromium: it is tried in no other
+browser yet: `http://localhost:8417/host/web/desktop.html`, served as
+above.
 
 ### To run in a window, with no browser
 
@@ -286,7 +295,7 @@ host/README.md has the details.
 A page opens a demo by its name, `?app=name`. In a window, give the
 name alone: `node host/node-sdl/run.mjs name`. The demos are
 `console`, `fireflies`, `tailwind`, `galaxy`, `starlings`, `sand`,
-`beeps`, `widgets` and `fetch`, and "The tree" below says in a line
+`beeps`, `widgets`, `fetch` and `monitor`, and "The tree" below says in a line
 what each is. [DEMOS.md](DEMOS.md) describes each in full: what it
 does, its keys, and the checks of those that are manual tests.
 
@@ -370,7 +379,9 @@ opens on the directory. `./build demo` makes it again from the sources.
 
 `tools/shot.mjs` runs a module in headless Chromium and saves a frame
 as the GPU drew it. Its header lists what it can do first (wait, move
-the mouse, press keys, run JavaScript):
+the mouse, press keys, run JavaScript). The JavaScript may click and
+type too, with the browser's own mouse and keys, as a person does
+(`await shot('click:X:Y')`):
 
 ```bash
 node --experimental-websocket tools/shot.mjs fireflies out/fireflies.png
@@ -441,8 +452,13 @@ shaders (`tools/measure.mjs`).
   - Widgets, every widget of the kit in each of its themes, with manual
     checks.
   - Console, a session at a screen, with the compiler in it.
+  - Monitor, which shows how every app that it can see draws.
   - Demos, the directory of the demos, which the page shows first. To
     add a demo, add a row to its table.
+- `desktop/`: the desktop's own files: its core, which is the compiler
+  of all its windows (`core.schwa`); the ground, the windows and the
+  keys (`desktop.schwa`); and its consoles (`console.schwa`), whose
+  screen the Console demo has too (`console/view.schwa`).
 - `host/`: the hosts, in JavaScript and C: the only part of ggg that
   isn't written in schwa. There is a folder for each host, and folders
   for what several share.
@@ -451,14 +467,18 @@ shaders (`tools/measure.mjs`).
   planned: an iPhone app and an Android app.
   - `js/`: what any host in JavaScript does, in a browser or under Node
     with a window. `ggg.js` is the host, and is given a place to run
-    in. `ggg-thread.js` runs a thread of a module, and `ggg-app.js` a
-    module that runs in a thread of its own. `ggg-font.js` draws the
-    glyphs, `ggg-session.js` hosts a session, `ggg-file.js` gives
-    files, and `ggg-net.js` the network.
-  - `web/`: a browser's page as that place (`page.js`). `ggg-sound.js`
-    is a module's sound, in the thread that the browser's sound device
-    calls. `isolate.js` makes the page cross-origin isolated, which a
-    page must be to share memory between threads.
+    in. `ggg-thread.js` runs a thread of a module or a session, and
+    `ggg-app.js` a module that runs in a thread of its own.
+    `ggg-font.js` draws the glyphs, `ggg-session.js` hosts a session,
+    `ggg-file.js` gives files, and `ggg-net.js` the network.
+    `ggg-core.js` runs a desktop's core, and `ggg-window.js` each of its
+    windows. `ggg-watch.js` counts how the apps of a page draw, for a
+    window's bar and for Monitor.
+  - `web/`: a browser's page as that place (`page.js`), and the desktop
+    (`desktop.html`). `ggg-sound.js` is the sound of a module or a
+    session, in the thread that the browser's sound device calls.
+  - `isolate.js` makes a page cross-origin isolated, which a page must
+    be to share memory between threads.
   - `node-sdl/`: a window under Node as that place, with no browser:
     `node host/node-sdl/run.mjs tailwind`.
   - `node/`: Node's host, for what needs no screen: tests, tools and
@@ -566,7 +586,8 @@ begins with a header, and the rest of the file is its definitions:
   have where the user wrote them. An inline function works the same
   way: its body is its own library's code, wherever it is written out.
 - Only a library's own code sets its globals. A file that imports one
-  can only read it.
+  can only read it. A session below another may set a global of the one
+  above: it sets its own copy, in its own memory (see "A session").
 
 A test may import `(internals library)`. That gives it everything the
 library exports or defines, and lets it set the globals that the library
@@ -600,6 +621,10 @@ numbers here leave room between them.
     at a time, and learn why an operation failed.
   - `args` (`ggg/args.schwa`): the arguments that a program or an app
     is run with.
+  - `watch` (`ggg/watch.schwa`): how the apps that the host runs draw,
+    for an app that watches them, as Monitor does.
+  - `windows` (`ggg/windows.schwa`): what a desktop asks of its host
+    about its apps' windows, and what the host tells it of them.
 - **20**: schwac's libraries (`schwa/`). They import only libraries of
   layers 0 and 10. Everything else is above them, and they know none
   of it. The top file of schwac adds `(ggg program)`, so that it runs
@@ -683,6 +708,8 @@ numbers here leave room between them.
     and the host passes that on when the user copies.
   - `program` (`ggg/program.schwa`): the same for a program with no
     screen: a `main` and its arguments.
+- **55**: `sessions` (`ggg/sessions.schwa`): what a desktop's console
+  asks of the session of another window, and what it is told of it.
 - **60**: the widget kit, `ggg/ui/` (`UI.md`). Each part is a library
   of its own: `kit`, the core; `themes` and `parts`, the themes and
   what they draw; `controls`; `edit`, typed text; `lists`, lists and
@@ -937,7 +964,8 @@ them). A function's body is WAT in folded form:
   instance; the module gives the size in a custom section. The
   module's data is kept aside and put in memory once, by the first
   instance. So a thread that starts later doesn't write the module's
-  first values over what has changed since.
+  first values over what has changed since. A session has threads too,
+  and they run what you define as it goes (see "A session" below).
 - **Interrupting running code.** Nothing outside a module can stop its
   code, or make it wait, short of ending the thread that it runs in:
   the code has to check. A module whose top file, or one of its
@@ -949,7 +977,8 @@ them). A function's body is WAT in folded form:
   host's `"host" "attention"`. That returns 0 to go on, at once or
   after a wait, or anything else to stop the code there, as a trap.
   The module is left as it was, and can be called again. To ggg's
-  hosts, bit 1 means stop.
+  hosts, bit 1 means stop. Two more bits are for a session: bit 4 is a
+  bell for its threads, and bit 8 says that the session is over.
 
   - The compiler puts the checks in (`schwa/expand.schwa`,
     `schwa/link.schwa`), so you write the code as any other. A
@@ -1344,6 +1373,16 @@ changed. `tools/repl.mjs` is that host, under Node. One compiler lays
 out the memory of every piece, so an address means the same in all of
 them. A piece imports what its code names from the pieces before it.
 
+The session's table of functions is as long as the places that its
+pieces fill and call, and grows as they come. Each piece says how long
+it needs the table to be: on its import of the table, and again in a
+section of its own, "table", because a browser can't read an import's
+size. A host makes the table longer before it makes the piece. Places
+are given out one after another for every session, so a session's table
+is as long as the last place given when its last piece was made. The
+desktop's sessions need 20 to 255 places. Before, each had a table of
+65,536 places, which took 1.1 MiB in Chromium.
+
 At the terminal, the session runs in a thread of its own
 (`tools/repl-worker.mjs`), and the terminal's thread keeps the keys.
 The session is interruptible, on a memory that the two threads share:
@@ -1353,11 +1392,50 @@ that way. While a statement runs, Control-G, Escape or Control-C
 raises the word that the session's code looks at. The statement stops
 and says "it was stopped", and the session keeps all it had.
 
+A session has threads, at the terminal, in a console in a browser and in
+a desktop's window. `(pool-start! 7)` and then `parallel-for` do there
+what they do in a module (`host/js/ggg-thread.js`). Each thread is a
+worker with an instance of every piece, on the session's memory, with a
+table of its own. When you define something again, all of them run the
+new definition from then on:
+
+- A piece that a statement makes is made in every thread before anything
+  after it runs. A thread that is working, or asleep in its code, gets no
+  messages. So the first thread raises a bell in the word that the
+  thread's code checks, and the thread then looks at a shared memory,
+  where the piece's bytes are. The pool's threads are woken for that. A
+  definition of one line takes 0.1 ms with no threads, 0.7 ms with 3
+  threads, and 6 ms with 47 (under Node).
+- The data of a session's piece is put in memory once, as a module's is,
+  and not by every thread that starts. The word at 8 counts how much of
+  it is there.
+- A statement that is stopped, or that traps, may leave a lock held, or
+  a pool working on a job that nobody waits for. The host has the
+  libraries put that right. `lock-broken-off` releases the lock that the
+  thread held, and `pool-broken-off` ends the pool's threads and starts
+  as many again. A thread that doesn't check the word within a quarter
+  of a second, as in a loop of the host's, is ended where it is.
+- A thread that traps stops the statement that waits for it. The
+  statement says "it stopped: a thread of it:" and why, and what the
+  session draws stops too.
+- In a pool with nothing to do, each thread checks fifty times a second:
+  47 of them take 2% of one core.
+- A session that starts no thread does none of this. The compiler is 82
+  bytes bigger for it, and the session's compiler 703.
+
+The host in C has one thread for a session. A pool there has no threads,
+and the code that asks for the work does it. `tests/session-threads.mjs`
+has jobs that end only if every thread works on them at once. They are
+defined again as they run, and stopped and trapped in a lock and in a
+job.
+
 The console (`apps/console.schwa`) is a session at a screen. It is an
 app with the compiler in it, which calls `session-begin` and
-`session-statement` as its own functions, and reads the compiler's
-records to show the session's definitions. The app is interruptible,
-so the browser's host runs it in a thread of its own
+`session-statement` as its own functions. The compiler tells it about
+the session's definitions as text (`schwa/shown.schwa`). Its screen is a
+library that knows no compiler (`desktop/console/view.schwa`), which the
+desktop's consoles use too (see "A desktop" below). The app is
+interruptible, so the browser's host runs it in a thread of its own
 (`host/js/ggg-app.js`). The page's thread has the GPU and the keys. It
 sends the app what happens, and draws each frame that comes back, the
 records as the app wrote them. The app can't make a module or call
@@ -1468,9 +1546,153 @@ statements) runs about six times as fast as under the Chez compiler.
 - A session is a module's top file being written. Its statements, put
   in a file, build as any module does, with every call direct.
 
-Not there yet: threads, since every thread would have to be given
-every piece; a statement that runs while another does; keys, the wheel
-and pasting for what a session draws; and saving a session as a file.
+A session may have sessions below it, as a desktop has its apps: each
+with a memory and a table of its own, and its own state, which has the
+names of the sessions above it and names of its own, and none of a
+sibling's. `session-child` begins one below the session that
+statements are for, with libraries of its own besides, and statements
+are for it then; `session-use` says which session they are for, by its
+number, and `session-end` ends one, with those below it. At the
+terminal those are `:child (ggg text)`, `:use 1` and `:end 1`
+(`tests/tree.schwa`, with `tests/tree.txt`).
+
+- What a session defines again is what the sessions below it call
+  from then on, and what they made of it is built again in the same
+  statement, each in its own session. If one of them no longer builds,
+  the statement is refused, and says which session's it was: "then
+  four of (repl 1) no longer builds". Every session is then as it was.
+  A session that loaded a file is called by it: "then its of (apps
+  widgets) no longer builds".
+- A name that a session defines means one thing in every session below
+  it: a session below can't define it again, and a session can't
+  define a name that a session below it has already. Siblings may each
+  have a name of their own that is the same.
+- A name that a session only imports is lent to the sessions below it.
+  One of those may define or import something else by that name, for
+  itself and those below it, as if the name were not there: so an app
+  that builds alone also loads below a desktop, whatever the desktop
+  imports. What had been made of the lent name is built again with the
+  new one, in the same statement.
+- State is each session's own. One below begins with the definitions
+  above it and their first values, and not with what the session above
+  has set them to since; a global of the session above is set below as
+  the one below's own.
+- A library is loaded once, for all the sessions, and every session's
+  memory has every library's piece, though only those that import it,
+  or are below one that does, can name it.
+- A hook's body is the nearest one up the tree. A session below
+  another may give a hook of a library's, or of a session above it, a
+  body of its own, as an app gives the shell's hooks theirs: that
+  session and those below it call it, and nothing else does. A body
+  that the first session gives the hook reaches every session that
+  gave none of its own, and not the others. A body that a library
+  gave is the hook's in every session, and can't be given another.
+- Each session's shaders are its own, written for it as its pieces
+  are: of the libraries that it reaches, by its imports and those of
+  the sessions above it, and with a hook's body the one that it calls.
+  A paint of a sibling's is in none of them, nor a paint of a library
+  that only a sibling imports, though every session's memory has that
+  library's piece. A line `shader` comes after a `to` that says whose
+  it is, and a session is given the shaders that a statement made
+  another of its own, and no others. Sand and Starlings, Widgets and
+  Tailwind, each loaded into a session below the first beside the
+  other, are each given the shaders of their modules, but for the
+  numbers of the shaders and of a paint's place in the table
+  (`tests/side.mjs`).
+
+A session may take a program's files as its own: `session-load`, at
+the terminal `:load (games tailwind)`, loads a module's top file into
+the session that statements are for, as one statement. Its imports and
+definitions are the session's, as if they had been typed, and the
+libraries that it imports whose names begin with its own, `(games
+tailwind field)` and the like, are loaded open: each keeps its names,
+its imports and what it exports, as its file says, but its functions
+are called through the table, and what it defines is defined again as
+a session's is. Other libraries, ggg's, are loaded once for all as
+ever. A library's file may be loaded so by itself, and is imported
+then (`tests/load.mjs`, with `tests/load.txt`).
+
+- Loaded again, the files are defined again form by form, as a
+  statement's forms are: what is written as it was is "unchanged" and
+  keeps what it holds, a global its value and a hook the body that it
+  was given; what is not is "redefined", and what was made of it
+  "recompiled". A load that doesn't build is refused whole, and says
+  the file and line. A name that a file no longer defines stays.
+- The forms of a load, and of a `(begin ...)`, are all defined before
+  any is built, so a function may call one that is defined after it,
+  as in a file.
+- What is said is a line for each file, "loaded (games tailwind
+  field): 35 defined", and then by name what was defined again.
+- What an open library doesn't export is its own, and is not the
+  session's to name. What it exports is defined again in the library:
+  a statement that defines it is refused, and says where it can be.
+- A statement may be for an open library: `session-in`, at the terminal
+  `:in`, takes the library's name and then the statements, as many as
+  come after it.
+
+  ```
+  :in (games tailwind fliers) (const red (rgb #x30d060))
+  ```
+
+  They have all the names that the library has, those that it doesn't
+  export too, and what they define is defined there: this makes your
+  plane's red nose and wing tips green, and says "redefined in (games
+  tailwind fliers): red" and what was recompiled. A form to run
+  answers its value, so `:in (games tailwind fliers) red` looks at what
+  no other code can name. A new name is private to the library, since
+  only its file says what it exports. A name that it exports is
+  exported as it is now, a layout with its new fields. If something that
+  uses it no longer builds, the statement is refused and everything is
+  as it was. The file itself is not changed: loaded again, it brings
+  back its own version of what it defines. `:in` is not a form of the
+  language, so it can't be written in a file.
+- Another program loaded into the same session is the session's too,
+  in the same names: one that defines a name of the first again, as
+  something that the first's code can't use, is refused, and says
+  where: "games/tailwind.schwa:150 defines bonus again: then show no
+  longer builds". A program of its own goes in a session of its own.
+- Programs side by side go in sessions side by side, each giving the
+  shell's hooks bodies of its own: Fireflies and Tailwind, each loaded
+  into a session below the first, are played a frame of one and then a
+  frame of the other, and each draws the frames of its own module.
+- An open library is the session's that loaded it. One below has its
+  names and its state, and can't load it again; a sibling loads one of
+  its own, with state of its own.
+- What a top file says of the module that is the session's,
+  `(interruptible)` and `(shared-memory n)`, was said as the session
+  began: a file that says otherwise is refused.
+- A function that goes to a shader's memory is read as a shader makes
+  it, with `(shading?)` so, and so is what it calls: `sin` is then the
+  GPU's, and a `case` no table in memory. So such a function is
+  shader-only, as a module's shaders have it, and not "could run
+  nowhere" by its CPU form; Sand and Starlings load so.
+- Tailwind loaded so draws the frames that its module draws, to the
+  byte, alone and beside Fireflies (`tests/open.mjs`). Its nine files
+  load in 18 ms and are 90 KB of pieces, made in 10 ms more; loaded
+  again unchanged, in 3 ms, with no piece. A frame of its game takes
+  10.7 µs of the CPU, against 9.2 µs as its module, a call through the
+  table costing that much more (Node, the median of 3,000 frames).
+- A library that is loaded sealed, as ggg's are, isn't loaded again
+  from its file yet: `:load (ggg base)` is refused.
+
+The compiler lays memory out and gives places in the table for all the
+sessions at once, and never gives an address or a place to another
+afterwards: what one session placed is room that the others don't use.
+So the data that a statement placed, and the places of a library's
+functions whose value it took, go to every session, in a piece before
+the statement's own, and a session's own pieces go to it and to those
+below it. A lone session's answer is as it was; once there is a
+session below, each piece comes after a line that says which sessions
+it is for, `to` and their numbers, and a new session is said with
+`session`, its number, the name its pieces go by, and the number of
+the session above it: a host gives the new one a memory, a table, and
+every piece that the one above was given, in order.
+
+Not there yet: a session's threads in the host in C; a statement that
+runs while another does; keys, the wheel and pasting for what a session
+draws; and saving a session as a file. Of sessions below a session: the
+compiler's memory of a session that ended, which is not given back.
+
 A library's function that doesn't build in the session is left out,
 and naming it says why: `thread-start` in a session begun without
 `(shared-memory pages)`, for one.
@@ -1479,6 +1701,262 @@ Garbage-collected types are written in groups, each group the types
 that refer to one another. To the engine a type is its group. So a
 struct is the same type in every piece that has it only if each of
 those pieces has just what the struct needs with it.
+
+### A desktop
+
+`host/web/desktop.html` is a desktop in a browser: a tree of sessions,
+a window for each. Its first statement begins the tree; the desktop
+(`desktop/desktop.schwa`) is loaded into a session below the first,
+from its source, and draws the ground under the windows, a list of
+apps on it. A click on one opens the app, as a page opens another
+(`open-app`): the desktop says which, by its file, and the page has it
+loaded into a session below the desktop's, in a window of its own.
+
+- The compiler of the tree is the core, a module of its own
+  (`desktop/core.schwa`, `./build core`): the session's compiler, with
+  each session's shaders written in WGSL. It runs in a worker
+  (`host/js/ggg-core.js`), and reads the tree's files from the server.
+  It makes a module of each piece once, and sends it to each session
+  that it is for, by a port of the session's own.
+- Each session is run by a worker of its own (`host/js/ggg-window.js`),
+  which is handed its window's canvas: it has its own memory and
+  table, its own GPU device and its own shaders, and draws its frames
+  on the canvas itself as the screen is ready for each, with no thread
+  between it and the screen. The session's host makes its pieces and
+  runs them (`host/js/ggg-session.js`), and `ggg.js` draws what it
+  draws, a session in a module's place (`boot`, `options.session`).
+  Once its app has given the shell's hooks their bodies, it is asked
+  for frames and told what happens, as a module is.
+- A window's shaders are made by its own GPU device, and each of their
+  pipelines apart from all else that the GPU is given, by another of
+  its threads: what the session asks of the GPU that needs a pipeline
+  still being made waits for it, as its code can be made to wait, and
+  nothing else of the session's runs meanwhile. So an app that opens
+  with many long shaders holds up no other window. With Starlings
+  opening beside Fireflies, Fireflies waited 278 ms at most between two
+  frames, where it waited 3.6 s when every pipeline was made at once
+  (headless Chromium, a GPU in software). A page's module makes its
+  pipelines at once, as ever: its code can't wait.
+- A window's canvas is as big as the window, or bigger, in steps of 256
+  pixels: a window made bigger or smaller keeps its canvas, and each
+  frame is drawn in the canvas's top left corner, as big as the window
+  is. So while the next frame is being drawn, the window shows the
+  last as it was, a part of it, or with room beside it, and not
+  stretched to its new size; a canvas is made anew only when the window
+  grows past it.
+- A window whose session says something is to be heard
+  (`ggg/sound.schwa`) is heard as a module is, by a sound side of its
+  own (`host/web/ggg-sound.js`): the session's pieces, made again in
+  the thread that the browser has for a sound device, with a memory
+  and a table of their own. The compiled code is the same in both: the
+  sound side costs only its own memory and its instances, about 4 MiB
+  in Chromium here (most of it two of the 2 MiB pages that Linux gives
+  memory in, for what is written in them). Every session has the
+  sound's library, so the sound side is made when the session first
+  says something is to be heard, and a window that says nothing has
+  none: the desktop's own session, or Starlings. The page has one
+  device for all the windows, made for the first that is heard, once
+  a key or a button has been pressed, as a browser lets a page be
+  heard then; what a window says before that is not heard. The
+  window's worker holds what it says until its sound side is made,
+  sends that every piece in order, and then what is to be heard,
+  straight there.
+- An app's window begins once the app is loaded: until then its
+  session has the bodies that the desktop gave the shell's hooks, and
+  would begin as the desktop does. An app that can't be loaded is
+  said, and its window goes.
+- The desktop says where the windows are, which is over which, and
+  which has the keys, as one table (`ggg/windows.schwa`), and the page
+  does as the table says. So all of it is schwa, in
+  `desktop/desktop.schwa`: a window that is clicked comes to the top
+  and has the keys, its bar moves it, its edges and corners make it
+  bigger or smaller, and two clicks on its bar have it fill the
+  desktop, or go back. Alt+N is the next window, Alt+W closes the one
+  that has the keys, and Alt+Return has it fill the desktop: keys that
+  the desktop keeps, and no app is told of.
+- Alt+C, or "console" on a window's bar, opens a console for the
+  window, beside it. What is typed there changes the app as it goes
+  on. Try it with Fireflies: `(const ff-jar-r 60.0)`, and Return, and
+  the jar is bigger. Alt+C goes back to the app, and to its console
+  again; a console closes with its window.
+- A console lists what the app has defined, in the order of its files.
+  A click on a name shows its code as the file has it, comments and
+  all, with what it was made of and what was made of it; a click on the
+  code puts it where you type, to be changed and entered. Code of one
+  of the app's own libraries, as most of Tailwind is, comes with `:in`
+  and the library's name before it, which has it defined there:
+
+  ```
+  :in (games tailwind fliers)
+  (const red (rgb #xd8402c))
+  ```
+
+  The file itself is not changed: to keep a change, make it there too.
+- The console shows all that the app's session says, whoever asked:
+  what it logs, a mistake, a statement typed elsewhere, and the last
+  200 lines from before it was opened. `:load (games fireflies)` loads
+  the file again, as it is on the disk now, and what changed in it is
+  defined again. An app waits while a statement of its session's runs,
+  as the two share its memory; Escape breaks the statement off.
+  Control-G in a console stops the console's app.
+- The desktop has a console too: click the ground, then Alt+C. All of
+  the desktop is defined again as it runs, so this says where the next
+  window goes:
+
+  ```
+  (func (desk-place! [p (@ win-place)] [k i32])
+    (desk-put! p 420.0 90.0 300.0 210.0))
+  ```
+
+- The desktop, the windows' bars, the consoles and every app drawn by
+  the widget kit share a theme, which one function of the desktop's
+  writes. Alt+T is the next of the kit's four, and any other is typed
+  in the desktop's console:
+
+  ```
+  (func (desk-theme! [t (@ theme)])
+    (paper t)
+    (set! (theme.accent t) (rgb #x2a6f97)))
+  ```
+
+  All of them are drawn in it from their next frame. An app in which a
+  theme was chosen, as T does in Widgets and Monitor, keeps that one,
+  until "Desktop" is chosen there. An app that draws in colors of
+  its own, as the games do, is as it was. A desktop's theme that traps
+  stops every app that is drawn in it; they go on once it is defined
+  again. The kit asks for the theme by a hook, `theme-wanted!`, at each
+  frame (`UI.md`, Themes), and the desktop gives that hook its body:
+  what a session defines is what reaches the apps below it, and not
+  what it sets a variable to.
+- A console is an app like any other (`desktop/console.schwa`, 31.8 KB
+  as a module), in a window with a thread of its own, so it goes on
+  while its app doesn't. It has no compiler: what it asks of another
+  window's session (`ggg/sessions.schwa`), a statement built and run,
+  a list of what there is, the page passes to the core, and tells the
+  console the answer. A statement is answered once the window's session
+  has run it.
+
+- What happens in a window goes to its app straight from the page, by
+  the table that the desktop last said, and not by way of the desktop:
+  the pointer and the wheel to the window under them, the keys, a paste
+  and a copy to the one that has the keys. A key or a button that is
+  down is let go in the app that was told of it, though the keys are
+  another's by then, and only the window that has the keys may hold the
+  pointer. From the pointer to the GPU, Tailwind takes 8.2 to 8.6 ms in
+  the desktop, and 8.5 to 9.0 alone in a page (headless Chromium at 60
+  Hz, three rounds of 300 moves): the wait for the next frame.
+- With no desktop, or while it is broken or busy, the page sees to the
+  windows itself, in the same way but for the desktop's own keys, so
+  that a statement can mend it: once it can be told again, it is told
+  what was opened and closed meanwhile.
+- A window's "stop", or Control-G, stops its app: the frame it is
+  making is done, and it is given no more; it is told nothing of the
+  keys and the pointer; and its sound is quiet. The window shows its
+  last frame, and its bar and Monitor say "stopped". Its session is
+  there as before, so a statement can look at what it has, or change
+  it. The button is "go on" then: the app goes on from where it was,
+  and is told of a key that was let go meanwhile. Code that never ends
+  keeps the window from answering, and after half a second is broken
+  off at its next look, as every session is interruptible, on a memory
+  that its threads share. In a stopped window that is a statement: its
+  bar says "no answer for 3 s", and the button is "stop" until it is
+  broken off.
+- An app in a window has threads as it has in a page of its own: Galaxy
+  is in the ground's list, and a step of it on the machine's 48 threads
+  takes 1.1 ms there and 1.0 to 1.1 alone. Stopped, its threads wait
+  where they are, but while a statement runs. A thread that traps stops
+  what the app draws, and a statement that mends it has it go on, with
+  as many threads as before.
+- "close" ends a window's session and those below it: their workers are
+  ended, and their memories with them. A browser lets a worker that is
+  at work go on for a while (Chromium for two seconds), so the word of
+  the session is raised as well, and its threads stop at their next
+  look, 5 ms after in a test.
+- The core has a console of its own, which needs no desktop: a line at
+  the foot of the page. Control-` shows it and puts it away. It shows
+  itself when there is no desktop, and when something goes wrong that no
+  open console tells. It takes a statement for the window that has the
+  keys, or for the desktop if none has. `:load (games tailwind)` loads
+  a file into that session, `:in (games tailwind field)` and a statement
+  is for that library of its app's, and `:open (games tailwind)` opens a
+  file in a new window.
+  `?open=games/tailwind,apps/sand` opens apps as the page begins, and
+  `?desktop=` leaves the desktop out.
+- A window's bar says how it draws, of the last two seconds: frames a
+  second; the screen's frames that it missed, a frame that comes two
+  refreshes after its last having missed one, and so on; and how long
+  from a key or the pointer until the frame that answers it is given to
+  the GPU, at the mean: "60 fps · 0% missed · input 8.1 ms" for
+  Fireflies in headless Chromium. A window that has drawn nothing for a
+  second, as while a long statement runs in it, says so: "no frame for
+  3 s". The time for which it was stopped is not missed. The screen's
+  refresh is what the page's own frames wait, mostly. When a window's
+  frame is on the screen, no browser says, of a canvas drawn by a
+  worker: the only measure a browser has (Event Timing) is the page's,
+  and ends at the page's own next frame. The page tells a window when a
+  key went down by its own clock, and the window's thread has one of
+  its own, which began when the thread was made: the window counts from
+  the page's, so what an app says of it ("host" "latency", Tailwind's
+  ITS) is right in a window too.
+- Each window draws with a GPU device of its own, and Chromium puts
+  every device's work, and the screen's own, through one thread of
+  its GPU process: where one of them waits there for the driver, as
+  one now and then does, every window on the screen misses the
+  refresh. So the windows ask that thread for as little as they can.
+  A window that isn't seen, the core's own session's or any while the
+  page is hidden, is given no frames. A frame the same as the last,
+  when nothing else that is drawn has changed, is not drawn again,
+  and the screen goes on showing the last: the ground, whose picture
+  stands still, costs the GPU nothing. And a frame is timed only if
+  its app asked how long one took (`gpu-took`), and otherwise one in
+  30, as being told when the GPU has done one costs that thread a
+  turn of its own, half again what the frame costs it. Tailwind in a
+  window on the ground, on an NVIDIA GPU at 60 Hz, had that thread
+  take 369 turns a second, and takes 127: as many as alone, 125.
+- Monitor (`apps/monitor.schwa`), in the ground's list, shows every
+  window as a row of a table and a line on each of six charts. The
+  page counts how each window draws, half a second at a time, and
+  keeps each one's last two minutes (`host/js/ggg-watch.js`). An app
+  that calls `watch-read` (`ggg/watch.schwa`) is sent all of that
+  twice a second, and has the host write it into its memory, laid out
+  as the library says. No other window is sent anything, and no other
+  app pays a byte for it. Pages of the site that run apps tell each
+  other of them by the browser's `BroadcastChannel`, while one of them
+  has an app that watches: so Monitor in the desktop sees an app in a
+  page of its own beside it, and Monitor in a page of its own sees a
+  desktop's windows. Monitor's picture changes twice a second; its
+  frames between are the same as the last, and not drawn again. It is
+  55.8 KB.
+- Two windows told the pointer and the keys apart, one closed, one
+  stopped and gone on by their buttons, and one made smaller, each
+  saying on its bar how it draws, are a test (`tests/desktop.js`); and
+  so are the ground and two games that each draw
+  (`tests/desktop-apps.js`); windows placed, dragged, filled and given
+  the keys by the desktop, one of its functions defined again, and then
+  broken and mended (`tests/desktop-windows.js`); and Beeps in a
+  window, heard as a coin as loud as its module's is, made a sound side
+  by its first coin, which the desktop's own session never is
+  (`tests/desktop-sound.js`); and Monitor, told of every window, itself
+  marked, and of Tailwind alone in a page beside the desktop, and
+  reading what it was told as the host wrote it
+  (`tests/desktop-monitor.js`); and a console, which changes Fireflies,
+  shows and edits what it is made of, and stops a statement that never
+  ends, with the desktop's own, which mends the desktop after a
+  statement broke it (`tests/desktop-console.js`); and a theme that
+  Widgets, Monitor, a console and the bars all follow, that Widgets
+  leaves for one of its own, and that is broken and mended
+  (`tests/desktop-theme.js`); and Galaxy with every thread of the
+  machine at one job at once, its own job made one that never ends and
+  mended, and a thread that waits while its app is stopped and ends
+  with its window (`tests/desktop-threads.js`). Each is run in
+  headless Chromium by `tools/shot.mjs`, which clicks and types for it
+  as a person would, with the browser's own mouse and keys.
+
+Not there yet: the windows' bars drawn by the desktop, which are the
+page's; the host in C; and Monitor told of the apps by the host in C
+and by the window under Node, which tell it nothing yet. Opening
+Starlings still holds the other windows up a little: what is left is
+likely its shaders being read, which the GPU does in one thread for all.
 
 ### schwac, the compiler in schwa
 
@@ -2503,7 +2981,8 @@ that changes, so that schwa can keep up.
 - A thread that traps, or a piece of shared work that throws
   (`ggg/pool.schwa`), ends a program of the command line with status
   70. In a browser or a window the app is stopped, but a thread that
-  waits for that work may wait for ever.
+  waits for that work may wait for ever. A session's pool is put right,
+  and goes on.
 - The module's own memory has 32-bit addresses, and so do ggg's
   libraries: a memory with 64-bit addresses is another memory, for
   bytes. A memory besides the module's own belongs to one thread, and

@@ -72,7 +72,7 @@ defined use-sq
 > (use-sq 3)
 10
 > (func inline (sq [x i32]) -> i32 (* x x))
-redefined sq
+unchanged: sq
 > (func inline (sq [x i32]) -> i32 (* x x x))
 redefined sq
 recompiled: use-sq
@@ -326,7 +326,7 @@ recompiled: halved
 > (calls-half 16)
 4
 > (func (half [x i32]) -> i32 (/ x 4))
-redefined half
+unchanged: half
 > (func inline (third [x i32]) -> i32 (/ x 3))
 defined third
 > (func (thirded [x i32]) -> i32 (third x))

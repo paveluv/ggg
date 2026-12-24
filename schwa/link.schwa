@@ -18,7 +18,8 @@
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa shade) (schwa fits))
-  (export link piece late? runs? sort-by-seq! calls?))
+  (export link piece late? runs? sort-by-seq! calls? piece-apart!
+          piece-owed?))
 
 ;;; ---------------------------------------------------------------- linking
 
@@ -693,6 +694,12 @@
 ;;; the memory once: the instance that comes to it first does, and the
 ;;; others wait for it. A word of memory says how far that is: 0, not
 ;;; begun; 1, being filled; 2, done.
+;;;
+;;; A session's piece (below) keeps its data aside in the same way, as
+;;; each of the session's threads makes the piece again. There the word
+;;; is how many pieces of data the memory has been given, of all that
+;;; were placed, one after another: the first thread, which makes every
+;;; piece before any other thread does, fills it with what is new.
 
 (const memory-filled 8)
 
@@ -752,6 +759,74 @@
           (set! (segment.bytes s) (i32 (text-start bytes))))))
     (set! joined out)))
 
+;; Adds to a row of code, of its first instruction and its last, what
+;; puts each piece of the joined data in its place.
+(func (add-inits [first (@? instr)] [last (@? instr)])
+      -> ((@? instr) (@? instr))
+  (for (i 0 (vec-count (sure joined)))
+    (let ([s (vec-at (sure joined) i)]
+          [init (num op-memory.init
+                     (i64 (+ (vec-count (sure reached-asides)) i)))]
+          [at (num op-i32.const (i64 (segment.at s)))]
+          [from (num op-i32.const 0)])
+      (set! (instr.next at) from)
+      (set! (instr.next from) (num op-i32.const (i64 (segment.size s))))
+      (set! (instr.args init) at)
+      (set! (values first last) (row-add! first last init))))
+  (values first last))
+
+;; And what lets it go, as every instance does, and then calls `start`,
+;; if there is one. A piece of data is named by a record of its number,
+;; as a definition is.
+(func (add-drops [first (@? instr)] [last (@? instr)] [start (@? fn)])
+      -> ((@? instr) (@? instr))
+  (for (i 0 (vec-count (sure joined)))
+    (let ([index (mem-alloc c-who 4)])
+      (i32.store ((@ i32) index) (+ (vec-count (sure reached-asides)) i))
+      (set! (values first last)
+            (row-add! first last (num op-data.drop (i64-u index))))))
+  (when start
+    (set! (values first last)
+          (row-add! first last (num op-call (i64-u (i32 start))))))
+  (values first last))
+
+;; Returns the code of the function that puts a piece's data in a shared
+;; memory, the piece being the one after which the memory has `upto`
+;; pieces of data; and then calls the piece's own start, if it has one.
+;;
+;;   (if (i32.lt_u (i32.load flag) upto)
+;;       (then (memory.init ...) ...
+;;             (i32.store flag upto)))
+;;   (data.drop ...) ...
+;;   (call start)
+(func (piece-fill [upto i32] [start (@? fn)]) -> (@? instr)
+  (let ([whole (instr-new c-who op-if)]
+        [test (instr-new c-who op-i32.lt_u)]
+        [has (on-flag op-i32.load none none)]
+        [(first last) (add-inits none none)])
+    (set! (values first last)
+          (row-add! first last
+                    (on-flag op-i32.store (num op-i32.const (i64 upto))
+                             none)))
+    (set! (instr.next has) (num op-i32.const (i64 upto)))
+    (set! (instr.args test) has)
+    (set! (instr.a whole) type-none)
+    (set! (instr.args whole) test)
+    (set! (instr.body whole) first)
+    (set! (values first last) (add-drops whole whole start))
+    first))
+
+;; Adds to a module, after its functions, the one that fills a shared
+;; memory, as the module starts.
+(func (add-fill! [m (@ wasm-module)] [code (@? instr)])
+  (let ([w (vec-push! (wasm-module.funcs m))])
+    (set! (wasm-func.type w) (type-index! m 0 0 0))
+    (set! (wasm-func.runs w) 0)
+    (set! (wasm-func.locals w) none)
+    (set! (wasm-func.numbers w) none)
+    (set! (wasm-func.body w) code)
+    (set! (wasm-module.start m) (vec-count (sure reached)))))
+
 ;; Returns the code of the function that fills a shared memory, and then
 ;; calls the module's own start, if it has one.
 ;;
@@ -790,16 +865,7 @@
     (set! (instr.b loop) (i64-u (i32 filling)))
     (set! (instr.body loop) waiting)
     ;; the first fills it: each piece of data to its place
-    (for (i 0 (vec-count (sure joined)))
-      (let ([s (vec-at (sure joined) i)]
-            [init (num op-memory.init
-                       (i64 (+ (vec-count (sure reached-asides)) i)))]
-            [at (num op-i32.const (i64 (segment.at s)))]
-            [from (num op-i32.const 0)])
-        (set! (instr.next at) from)
-        (set! (instr.next from) (num op-i32.const (i64 (segment.size s))))
-        (set! (instr.args init) at)
-        (set! (values first last) (row-add! first last init))))
+    (set! (values first last) (add-inits none none))
     (set! (values first last)
           (row-add! first last
                     (on-flag op-i32.atomic.store (num op-i32.const 2) none)))
@@ -814,18 +880,7 @@
     (set! (instr.body whole) loop)
     (set! (instr.count whole) 1)
     (set! (instr.other whole) (i32 first))
-    ;; the data is let go, by every instance; a piece is named by a
-    ;; record of its number, as a definition is
-    (set! first whole)
-    (set! last whole)
-    (for (i 0 (vec-count (sure joined)))
-      (let ([index (mem-alloc c-who 4)])
-        (i32.store ((@ i32) index) (+ (vec-count (sure reached-asides)) i))
-        (set! (values first last)
-              (row-add! first last (num op-data.drop (i64-u index))))))
-    (when start-fn
-      (set! (values first last)
-            (row-add! first last (num op-call (i64-u (i32 start-fn))))))
+    (set! (values first last) (add-drops whole whole start-fn))
     first))
 
 ;;; ---------------------------------------------------------------- rings
@@ -1235,17 +1290,12 @@
     ;; the function that fills a shared memory is the last of them
     (when shared-pages
       (let ([pages (/u (+ static-top 65535) 65536)]
-            [w (vec-push! (wasm-module.funcs m))]
             [imp (vec-push! (wasm-module.imports m))])
         (when (> pages shared-pages)
           (fail (string-of "the module lays out " (int pages)
                            " pages of memory, and its shared memory is "
                            (int shared-pages) " at most")))
-        (set! (wasm-func.type w) (type-index! m 0 0 0))
-        (set! (wasm-func.runs w) 0)
-        (set! (wasm-func.locals w) none)
-        (set! (wasm-func.numbers w) none)
-        (set! (wasm-func.body w) (memory-fill))
+        (add-fill! m (memory-fill))
         ;; the host makes the memory, of the size that the module says
         ;; in a section of its own, and gives it to every thread's
         ;; instance
@@ -1262,7 +1312,6 @@
           (set! (wasm-custom.size c) (str-len says))
           (set! (wasm-custom.bytes c)
                 (str-bytes (str-make c-who (str-span says)))))
-        (set! (wasm-module.start m) (vec-count (sure reached)))
         (set! (wasm-module.data-count m)
               (if (vec-count (sure joined)) (vec-count (sure joined)) -1))))
     (when (and start-fn (= shared-pages 0))
@@ -1464,6 +1513,31 @@
 (var segments-sent i32 0)               ; how many of the pieces of data
                                         ; that were placed have gone out
 
+;; Where the piece being made goes, of a tree of sessions, each with a
+;; memory and a table of its own (session.schwa): 0, to all of them, or
+;; to the one session there is; 1, to all, as what all must have before
+;; a piece that goes to some: the data placed since the last piece, and
+;; the places of a library's functions whose value was taken since; or
+;; 2, to some, and then it carries no data, and puts in the table only
+;; what is late. Memory and places are laid out for all the sessions at
+;; once, and never again for another, so what one session placed is
+;; nothing to the others but room that they don't use.
+(var piece-apart i32 0)
+
+(func (piece-apart! [where i32])
+  (set! piece-apart where))
+
+;; Whether the sessions all have something to be given before a piece
+;; that goes to some of them: data, or a library's function in its
+;; place.
+(func (piece-owed?) -> i32
+  (when (< segments-sent (vec-count (sure c-segments))) (return 1))
+  (for (i 0 (vec-count (sure c-table-fns)))
+    (let ([f ((@ fn) (vec-i32 (sure c-table-fns) i))])
+      (when (and (not (fn.placed f)) (def.home f) (not (late? f)))
+        (return 1))))
+  0)
+
 ;; Whether a function is called through its place in the table: the
 ;; session's own, and the hooks.
 (func (late? [f (@ fn)]) -> i32
@@ -1664,7 +1738,12 @@
         [tables-given 0]
         [memories-given 0]
         [declared 0]
-        [declared-count 0])
+        [declared-count 0]
+        [slots 0]
+        ;; the function that the piece starts with, and whether it is
+        ;; one that puts data in a memory that threads share
+        [start (@? fn) none]
+        [fills 0])
     (inc! piece-serial)
     (set! named (vec-of c-who i32))
     ;; the late functions of this piece have their places now, so that
@@ -1674,6 +1753,9 @@
         (when (= (def.kind d) def-fn)
           (when (late? (sure-is fn d)) (drop (fn-slot! (sure-is fn d))))
           (bind-late! (sure-is fn d) ((@? instr) (fn.code (sure-is fn d)))))))
+    ;; so the session's table is to be as long as the places given out:
+    ;; the piece fills and calls none past them
+    (set! slots (+ 1 (vec-count (sure c-table-fns))))
     ;; and those that calls may come back round to look as they are
     ;; come into
     (when (and interruptible count)
@@ -1716,10 +1798,22 @@
     (for (i 0 (vec-count (sure c-table-fns)))
       (let ([f ((@ fn) (vec-i32 (sure c-table-fns) i))])
         (when (and (not (fn.placed f))
-                   (or (among? own count (i32 f)) (def.home f)))
+                   (or (among? own count (i32 f))
+                       (and (def.home f)
+                            (case piece-apart
+                              [(1) (not (late? f))]
+                              [(2) (late? f)]
+                              [else 1]))))
           (vec-push-i32! to-place (i32 f))
           (unless (or (among? own count (i32 f)) (seen? others f))
             (vec-push-i32! others (i32 f))))))
+    ;; and a body that a session gave a hook of what is above it has the
+    ;; hook's place, which the table has the hook in
+    (for (i 0 count)
+      (when-is (f fn ((@ def) (i32.load ((@ i32) (+ own (shl i 2))))))
+        (when (and (fn.slot f) (not (fn.placed f))
+                   (!= (vec-i32 (sure c-table-fns) (- (fn.slot f) 1)) (i32 f)))
+          (vec-push-i32! to-place (i32 f)))))
     (when (> (/u (+ static-top 65535) 65536) session-pages)
       (fail (string-of "the session lays out "
                        (int (/u (+ static-top 65535) 65536))
@@ -1788,7 +1882,7 @@
       (set! (wasm-import.name w) "table")
       (set! (wasm-import.kind w) kind-table)
       (set! (wasm-import.type w) #x70)
-      (set! (wasm-import.least w) 1))
+      (set! (wasm-import.least w) (i64 slots)))
     (for (i tables-given (vec-count (sure reached-tables)))
       (let ([t ((@ tabledef) (vec-i32 (sure reached-tables) i))]
             [w (vec-push! (wasm-module.tables m))])
@@ -1913,10 +2007,12 @@
     (for (i 0 (vec-count to-place))
       (add-elem! m fn-table 0 (i64 (fn.slot ((@ fn) (vec-i32 to-place i))))
                  (vec-at to-place i) 1))
-    (when (and start-fn (among? own count (i32 start-fn)))
-      (set! (wasm-module.start m) (def.index (sure start-fn))))
+    (when-some (s start-fn)
+      (when (among? own count (i32 s))
+        (set! start s)
+        (set! (wasm-module.start m) (def.index s))))
     ;; the data kept aside, and the data that was placed since the last
-    ;; piece
+    ;; piece, which is kept aside too where threads share the memory
     (for (i 0 (vec-count (sure reached-asides)))
       (let ([a ((@ asidedef) (vec-i32 (sure reached-asides) i))]
             [d (vec-push! (wasm-module.datas m))])
@@ -1925,18 +2021,23 @@
         (set! (wasm-data.offset d) none)
         (set! (wasm-data.size d) (asidedef.size a))
         (set! (wasm-data.bytes d) ((@ u8) (asidedef.bytes a)))))
-    (join-segments! segments-sent)
+    (join-segments! (if (= piece-apart 2)
+                        (vec-count (sure c-segments))
+                        segments-sent))
+    (set! fills (and shared-pages (vec-count (sure joined))))
+    (when fills
+      (add-fill! m (piece-fill (vec-count (sure c-segments)) start)))
     (for (i 0 (vec-count (sure joined)))
       (let ([s (vec-at (sure joined) i)]
             [d (vec-push! (wasm-module.datas m))]
             [at (instr-new c-who op-i32.const)])
         (set! (instr.a at) (i64 (segment.at s)))
-        (set! (wasm-data.flags d) 0)
+        (set! (wasm-data.flags d) (if fills 1 0))
         (set! (wasm-data.memory d) 0)
         (set! (wasm-data.offset d) at)
         (set! (wasm-data.size d) (segment.size s))
         (set! (wasm-data.bytes d) ((@ u8) (segment.bytes s)))))
-    (when (vec-count (sure reached-asides))
+    (when (or fills (vec-count (sure reached-asides)))
       (set! (wasm-module.data-count m)
             (+ (vec-count (sure reached-asides))
                (vec-count (sure joined)))))
@@ -1965,8 +2066,16 @@
         (set! (wasm-custom.size c) (str-len says))
         (set! (wasm-custom.bytes c)
               (str-bytes (str-make c-who (str-span says))))))
+    ;; and says so in a section, for a host that can't read the import's
+    ;; least, as a browser can't: it makes the table longer first
+    (let ([c (vec-push! (wasm-module.customs m))]
+          [says (string-of (int slots))])
+      (set! (wasm-custom.name c) "table")
+      (set! (wasm-custom.size c) (str-len says))
+      (set! (wasm-custom.bytes c)
+            (str-bytes (str-make c-who (str-span says)))))
     (say-interruptible! m)
-    (put-names! m given 0)
+    (put-names! m given fills)
     (set! piece-defs none)
     ;; it is made: its definitions are at home, its functions in their
     ;; places, and its data gone out
@@ -1974,5 +2083,6 @@
       (set! (def.home ((@ def) (i32.load ((@ i32) (+ own (shl i 2)))))) label))
     (for (i 0 (vec-count to-place))
       (set! (fn.placed ((@ fn) (vec-i32 to-place i))) 1))
-    (set! segments-sent (vec-count (sure c-segments)))
+    (unless (= piece-apart 2)
+      (set! segments-sent (vec-count (sure c-segments))))
     m))

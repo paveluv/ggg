@@ -23,7 +23,11 @@
   // is run with, one for each, in their order, &headless draws its frames
   // where only a test reads them, and &stepped makes a frame only when
   // it is asked for one, at the time it is told (a film is made so).
+  // How the app draws, half a second at a time, is told to an app that
+  // watches, as Monitor does: to this one, if it is such an app, and
+  // to those of other pages of this site (ggg-watch.js).
   import { boot } from '../js/ggg.js';
+  import { Watch } from '../js/ggg-watch.js';
   import { page } from './page.js';
 
   // Has this site's pages served as isolated from other sites, by a
@@ -35,7 +39,7 @@
       return false;
     }
     sessionStorage.setItem('isolating', '1');
-    await navigator.serviceWorker.register('isolate.js');
+    await navigator.serviceWorker.register('../isolate.js');
     await navigator.serviceWorker.ready;
     location.reload();
     return true;
@@ -52,20 +56,29 @@
   const query = new URLSearchParams(location.search);
   const app = query.get('app') ?? 'demos';
   document.title = app;
+  const watch = new Watch(1);
+  const watched = watch.add(0, app);
+  const place = page(document.getElementById('screen'));
+  place.watch = () => watch.board(0);
   // An app that stops as it runs is said to have, over its last frame.
   const stopped = (reason) => {
+    watched.stopped = true;
     const note = document.getElementById('note');
     note.className = 'over';
     note.style.display = 'grid';
     note.textContent = `${app} stopped: ${reason}`;
   };
   try {
-    window.ggg = await boot(page(document.getElementById('screen')),
-                            `${modules}/${app}.wasm`,
+    window.ggg = await boot(place, `${modules}/${app}.wasm`,
                             { headless: query.has('headless'), stopped,
                               args: query.getAll('arg'),
                               stepped: query.has('stepped'), files });
     sessionStorage.removeItem('isolating');
+    setInterval(() => {
+      watched.unseen = document.hidden;
+      watched.add(window.ggg.span());
+      watch.tell();
+    }, 500);
   } catch (e) {
     if (!(e.needsIsolation && await isolate())) {
       const note = document.getElementById('note');

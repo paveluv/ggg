@@ -1,0 +1,88 @@
+;;; ggg/sessions.schwa — the sessions of a desktop, for an app that is a
+;;; console of one: a session is a window's, and what is typed is built
+;;; for it and run by it, whatever thread it has. The compiler is the
+;;; desktop's core's (desktop/core.schwa), in a thread of its own, so
+;;; what an app asks is answered later, by a hook, and in the order that
+;;; it was asked in.
+;;;
+;;; A session is named by its window's number, as ggg/windows.schwa has
+;;; it, the desktop's own by win-desktop. An app that joined one
+;;; (ses-join) is told all that is said of it from then on, by whoever
+;;; it was asked for, and what was said before. On a host with no such
+;;; sessions these functions do nothing.
+
+(library (ggg sessions)
+  (layer 55)
+  (import (ggg base) (ggg shell))
+  (export ses-statement ses-load ses-in ses-list ses-about ses-words
+          ses-join ses-ask ses-stop
+          ses-said ses-answered ses-changed ses-ended))
+
+;; What a session is asked (ses-ask), each with a text.
+(consts 0
+  ses-statement           ; the text is statements: they are built, and
+                          ; run. It is answered, with no text, once what
+                          ; they run is done; and what comes of them is
+                          ; said (ses-said)
+  ses-load                ; the text names a file, as (games fireflies),
+                          ; which is loaded as the session's own; it is
+                          ; answered as a statement is
+  ses-in                  ; the text names a library that was loaded so,
+                          ; as (games tailwind field), and then has
+                          ; statements that are for that library, with
+                          ; its names; it is answered as they are
+  ses-list                ; what the session has defined: the answer is
+                          ; as session-list has it (schwa/shown.schwa)
+  ses-about               ; the text is a name, a tab, and which of
+                          ; those of the name, a digit from 0: the rest
+                          ; of what that is, as session-about has it
+  ses-words)              ; the text is words, a line each: what each is
+                          ; to the session, as session-words has it
+
+;;; ------------------------------------------------------------ what it asks
+
+;; Has this app told of a session from now on, and first of the last
+;; lines that were said of it.
+(host-func (ses-join [session i32]) "sessions" "join")
+
+(host-func (ses-ask [session i32] [what i32] [text (@ str)])
+  "sessions" "ask")
+
+;; Breaks off what the session runs, a statement or a frame that never
+;; ends. Where nothing keeps it, nothing is broken off.
+(host-func (ses-stop [session i32]) "sessions" "stop")
+
+;;; ---------------------------------------------------------- what it is told
+;;; A text is a string that lasts until the hook returns.
+
+;; A line was said of a session: `kind` is what of, as a session's host
+;; numbers them (host/js/ggg-session.js): 0 by the compiler, 1 a mistake,
+;; 2 a value, 3 what it logged, 4 why something stopped; or 5, a
+;; statement that was entered elsewhere.
+(hook (ses-said [session i32] [kind i32] [text (@ str)]) (nop))
+
+;; What this app asked is answered.
+(hook (ses-answered [session i32] [what i32] [text (@ str)]) (nop))
+
+;; What the session has may be another: something was defined in it.
+(hook (ses-changed [session i32]) (nop))
+
+;; The session's window was closed: nothing is said of it any more, and
+;; what it is asked is not answered.
+(hook (ses-ended [session i32]) (nop))
+
+;;; The host calls these, which call the hooks: so that in a session,
+;;; where a hook is given another body as it runs, it calls what they
+;;; are now.
+
+(func (sessions-said [session i32] [kind i32])
+  (ses-said session kind (sure given-text)))
+
+(func (sessions-answered [session i32] [what i32])
+  (ses-answered session what (sure given-text)))
+
+(func (sessions-changed [session i32])
+  (ses-changed session))
+
+(func (sessions-ended [session i32])
+  (ses-ended session))
