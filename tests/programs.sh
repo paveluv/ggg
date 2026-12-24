@@ -61,7 +61,8 @@
 #   each with a memory of its own, which have its names and what it
 #   defines again, and none of each other's; and tests/load.mjs, with
 #   tests/load.txt: files loaded into a session as its own, and loaded
-#   again as they change, and statements for one of their libraries.
+#   again as they change, statements for one of their libraries, and
+#   libraries that every session has loaded again, for all at once.
 #   The session's compiler is the one in schwa, and the one that Chez
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
@@ -128,7 +129,10 @@
 #   tests/desktop-windows.js, tests/desktop-bars.js, tests/desktop-sound.js,
 #   tests/desktop-monitor.js, tests/desktop-console.js,
 #   tests/desktop-theme.js); and an app there has threads of its own,
-#   which end with it (tests/desktop-threads.js);
+#   which end with it (tests/desktop-threads.js); and a library of
+#   ggg's whose file has changed is loaded again under apps at work,
+#   which go on by the new one, seen, heard and in every thread
+#   (tests/desktop-reload.js, and those of the sound and the threads);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -870,28 +874,63 @@ if command -v chromium > /dev/null; then
   # apps are drawn in the desktop's theme, but for one that has its own
   # (tests/desktop-theme.js); and an app in a window has as many threads
   # as the machine runs, which run what is typed, stop, go on and end
-  # with it (tests/desktop-threads.js).
+  # with it (tests/desktop-threads.js); and what the apps, the desktop
+  # and the bars are drawn by, loaded again from its changed file, draws
+  # them from then on (tests/desktop-reload.js).
   # Each is a browser of its own, and they are run side by side
+  top="$PWD"
   desktop() {
-    node --experimental-websocket tools/shot.mjs x --ms 1000 \
-      --size "$2" --no-picture --page "host/web/desktop.html?$3&headless" \
-      --eval "$(cat "tests/$1.js")" > "out/$1.txt" 2>&1 || true
+    (cd "${4:-.}" && node --experimental-websocket "$top/tools/shot.mjs" x \
+      --ms 1000 --size "$2" --no-picture \
+      --page "host/web/desktop.html?$3&headless" \
+      --eval "$(cat "$top/tests/$1.js")") > "out/$1.txt" 2>&1 || true
   }
+  # some have a library's file written as the apps are at work, each in
+  # a tree that is this one but for a ggg/ of its own, and next/, what
+  # some of that is to be: wider buttons, a theme with a field more, a
+  # shader that draws darker, lists with no tree; a sound half as loud;
+  # and a pool of threads that does all that it is given twice
+  for one in reload sound threads; do
+    rm -rf "out/again-$one"
+    mkdir -p "out/again-$one/next/ui"
+    for part in apps desktop games host meta out; do
+      ln -s "../../$part" "out/again-$one/$part"
+    done
+    cp -r ggg "out/again-$one/ggg"
+    # as old as files are that a browser keeps, and doesn't ask for again
+    find "out/again-$one/ggg" -exec touch -t 202001010000 {} +
+  done
+  next() {
+    sed "$3" "ggg/$2" > "out/again-$1/next/$2"
+  }
+  next reload ui/controls.schwa \
+    's/(then (+ p p (text-w/(then (+ 100.0 p p (text-w/'
+  next reload ui/kit.schwa 's/^(layout theme$/(layout theme [extra i32]/'
+  next reload record.schwa 's/(f32x4 (\* rgb a) a)))/(f32x4 (* rgb a 0.5) a)))/'
+  next reload ui/lists.schwa 's/ui-tree-item/ui-tree-row/'
+  next sound sound.schwa \
+    's/(\* (voice.loud v) \([cs]\))/(* 0.5 (voice.loud v) \1)/'
+  next threads pool.schwa \
+    's/^ *(range-body (each-job.body job) .*$/&\n&/'
   desktop desktop 1000x700 "desktop=" &
   desktop desktop-apps 1300x800 "open=games/fireflies,games/tailwind" &
   desktop desktop-windows 1300x800 "open=games/fireflies,apps/sand" &
   desktop desktop-bars 1300x800 "open=games/fireflies,apps/sand" &
-  desktop desktop-sound 1300x800 "desktop=&open=apps/beeps" &
+  desktop desktop-sound 1300x800 "desktop=&open=apps/beeps" \
+    out/again-sound &
   desktop desktop-monitor 1400x900 "open=apps/monitor,games/fireflies" &
   desktop desktop-console 1500x860 "open=games/fireflies" &
   desktop desktop-theme 1500x900 "open=apps/widgets,apps/monitor" &
-  desktop desktop-threads 1300x860 "open=apps/galaxy" &
+  desktop desktop-threads 1300x860 "open=apps/galaxy" out/again-threads &
+  desktop desktop-reload 1500x900 "open=apps/widgets,apps/monitor" \
+    out/again-reload &
   wait
   for one in "desktop:ok" "desktop-apps:apps ok" \
     "desktop-windows:windows ok" "desktop-bars:bars ok" \
     "desktop-sound:sound ok" \
     "desktop-monitor:monitor ok" "desktop-console:console ok" \
-    "desktop-theme:theme ok" "desktop-threads:threads ok"; do
+    "desktop-theme:theme ok" "desktop-threads:threads ok" \
+    "desktop-reload:reload ok"; do
     if ! grep -q "^\[log\] desktop: ${one#*:}" "out/${one%%:*}.txt"; then
       echo "FAIL a desktop in a browser (tests/${one%%:*}.js):"
       grep "desktop:\|sound\|failed" "out/${one%%:*}.txt" | head -6
@@ -908,7 +947,8 @@ in a window is heard, a coin as loud as it is in a module; Monitor \
 is told how each window draws, and an app alone in another page; a \
 console changes, asks and stops an app that goes on, and mends the \
 desktop; the apps are drawn in the desktop's theme, as it changes; and \
-an app has threads of its own, which end with it"
+an app has threads of its own, which end with it; and a library of \
+ggg's that has changed is loaded again under the apps, which go on by it"
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
   # the same functions on the CPU and on the GPU (tests/twin.schwa),

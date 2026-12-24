@@ -251,6 +251,14 @@ at each frame, as a desktop's console does; `ui-begin` does it for the
 rest. `theme-era` counts the times the record was made, so that what
 was laid out in one theme can be laid out again in the next.
 
+The kit can be changed while apps are open. Save a file of it, such as
+`ggg/ui/controls.schwa` or `ggg/ui/themes.schwa`, and enter `:load (ggg
+ui controls)` in a desktop's console: every app is drawn by it at once,
+and goes on where it was ("A session" in README.md). A theme whose maker
+has changed is made again in the apps that are drawn in the desktop's;
+an app that has chosen one for itself has the new one when it next
+chooses.
+
 Over any of them, `(theme-accent! paint)` puts an accent over any
 theme's (0 for the theme's own), and `(theme-text-px! px)` a text size
 (0 for its own), every size growing or shrinking with the text. Each

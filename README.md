@@ -1526,7 +1526,9 @@ statements) runs about six times as fast as under the Chez compiler.
   first value, as by `set!`. Any other definition written just as it
   was changes nothing. One that is built again because of another
   keeps what it holds, where that is the same: a global its value, a
-  buffer its bytes, a table its elements. A function with a new body
+  buffer its bytes, a table its elements. Where it isn't, it begins
+  again: a buffer of a layout with one field more, or a global whose
+  first value is a constant that has changed. A function with a new body
   takes the old one's place, and nothing is built again but what holds
   the function itself: a reference to it, or elements kept aside. A
   field that a layout or a struct no longer has is taken out with it,
@@ -1539,6 +1541,8 @@ statements) runs about six times as fast as under the Chez compiler.
   - "implemented": a hook that an `impl` gave its first body;
   - "reimplemented": a hook that had been given a body before;
   - "recompiled": what else was built again because of the statement;
+  - "begun again": the variables and the memory among those, which no
+    longer hold what they held;
   - "no longer defined": what the statement took out;
   - "imported": the libraries that an `(import ...)` brought in.
 
@@ -1627,8 +1631,10 @@ then (`tests/load.mjs`, with `tests/load.txt`).
   statement's forms are: what is written as it was is "unchanged" and
   keeps what it holds, a global its value and a hook the body that it
   was given; what is not is "redefined", and what was made of it
-  "recompiled". A load that doesn't build is refused whole, and says
-  the file and line. A name that a file no longer defines stays.
+  "recompiled". A variable whose first value is another begins again
+  with that, and is "begun again" too. A load that doesn't build is
+  refused whole, and says the file and line. A name that a file no
+  longer defines stays.
 - The forms of a load, and of a `(begin ...)`, are all defined before
   any is built, so a function may call one that is defined after it,
   as in a file.
@@ -1683,8 +1689,52 @@ then (`tests/load.mjs`, with `tests/load.txt`).
   again unchanged, in 3 ms, with no piece. A frame of its game takes
   10.7 µs of the CPU, against 9.2 µs as its module, a call through the
   table costing that much more (Node, the median of 3,000 frames).
-- A library that is loaded sealed, as ggg's are, isn't loaded again
-  from its file yet: `:load (ggg base)` is refused.
+
+A library that every session has, as they all have ggg's, is loaded
+again in the same way, for all of them at once. Change how a button is
+drawn in `ggg/ui/controls.schwa`, save the file, and enter `:load (ggg
+ui controls)` in any console. The buttons of every open app, of the
+desktop and of the consoles are drawn the new way from the next frame,
+and each app goes on where it was:
+
+```
+> :load (ggg ui controls)
+loaded (ggg ui controls): 1 redefined, 60 unchanged
+redefined in (ggg ui controls): ui-button
+recompiled: 2 functions in (ggg ui controls), 3 in (ggg ui lists),
+3 in (ggg ui dates), 8 in (apps widgets)
+```
+
+- Each session keeps what its variables and memory hold, but for what
+  is of another type or size now, or begins with another value. That
+  begins again in every session, and the answer names it, "begun again
+  in (ggg ui kit): ui-theme". A session's own body for a hook stays,
+  though the library's changes.
+- If an app no longer builds with the change, nothing changes anywhere,
+  and the answer says which app and what of it: "(ggg ui lists) has no
+  ui-tree-item to import now: then page-lists of (apps widgets) no
+  longer builds". So it is with a mistake in the file.
+- A name that the file no longer exports is gone, if nothing uses it. A
+  new one is there for all that import the library, and a library that
+  the file imports now and none had is loaded. A session that begins
+  later has all of it as the file says.
+- What a library's functions call of another library's, they call
+  directly, which is why those of the libraries over the changed one
+  are recompiled too. The compiler takes 2 ms for the button above,
+  with four sessions open, and 7 ms for one field more in the theme's
+  layout, of which 16 pieces are made. A library loaded again as it was
+  takes 1 ms, and nothing is made (Node, medians of 30).
+- A session keeps what it builds: about 1 MB of the compiler's memory
+  for each load of the button, and 5 MB for each of the theme's field.
+  Before 2 GB of it are taken a statement is refused, and says that the
+  session is to be begun again; in a browser, load the page again.
+- Shaders are written again where they have changed, each session's its
+  own. The sound of an app goes on by the new library, and so do its
+  threads (`tests/desktop-reload.js`, `tests/desktop-sound.js`,
+  `tests/desktop-threads.js`).
+- `:in` is for the libraries that a session loaded as its own, and not
+  for these: change the file. `(meta prelude)`, the language's own
+  macros, isn't loaded again.
 
 The compiler lays memory out and gives places in the table for all the
 sessions at once, and never gives an address or a place to another
@@ -1827,13 +1877,15 @@ shows one check at a time, what to do and what you should then see.
   ```
 
   The file itself is not changed: to keep a change, make it there too.
-- The console shows all that the app's session says, whoever asked:
-  what it logs, a mistake, a statement typed elsewhere, and the last
-  200 lines from before it was opened. `:load (games fireflies)` loads
-  the file again, as it is on the disk now, and what changed in it is
-  defined again. An app waits while a statement of its session's runs,
-  as the two share its memory; Escape breaks the statement off.
-  Control-G in a console stops the console's app.
+- The console shows all that the app's session says, whoever asked: what
+  it logs, a mistake, a statement typed elsewhere, and the last 200
+  lines from before it was opened. `:load (games fireflies)` loads the
+  file again, as it is on the disk now, and what changed in it is
+  defined again. `:load (ggg ui controls)` does so with a library of
+  ggg's, for every app and the desktop at once. An app waits while a
+  statement of its session's runs, as the two share its memory; Escape
+  breaks the statement off. Control-G in a console stops the console's
+  app.
 - The desktop has a console too: click the ground, then Alt+C. All of
   the desktop is defined again as it runs, so this says where the next
   window goes:

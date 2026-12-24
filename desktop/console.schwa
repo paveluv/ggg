@@ -12,7 +12,8 @@
 ;;;
 ;;;   :load (games fireflies)   loads the file as the session's own,
 ;;;                             again if it was: what is another in it
-;;;                             is defined again
+;;;                             is defined again; a library of ggg's,
+;;;                             (ggg ui controls), for every app
 ;;;   :in (games tailwind field) (const field-most 40)
 ;;;                             what comes after the name is for that
 ;;;                             library, one of the app's own: it has

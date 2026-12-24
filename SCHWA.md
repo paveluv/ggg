@@ -206,7 +206,10 @@ again, defines again what changed and keeps the state of what didn't
 one of those libraries: it has all the library's names, private ones
 too, and defines there, until the file is loaded again. Two programs
 go in two sessions side by side, and each session's shaders are its
-own, of what it reaches by its imports (`tests/side.mjs`). The desktop
+own, of what it reaches by its imports (`tests/side.mjs`). A library
+that every session has, `:load (ggg ui controls)`, is loaded again for
+all of them at once, or refused if one of them no longer builds with it
+(README.md, A session). The desktop
 in a browser is such a tree, a window for each session
 (`host/web/desktop.html`; README.md, A desktop).
 

@@ -5,7 +5,8 @@
 // says something is to be heard. No device is made for a button that
 // goes down while nothing has been said; then a key that the app plays a
 // coin at makes one, and the coin is heard whole, half as loud as a wave
-// can be, in the middle (as tests/beeps.js hears it of the module). The
+// can be, in the middle (as tests/beeps.js hears it of the module); and
+// again, by the library that mixes it as another file has it. The
 // desktop's own session and the console's, which say nothing, have no
 // sound side. An engine that goes on and on is quiet while the window is
 // stopped, and is heard again once it goes on; and closed, the window
@@ -54,6 +55,16 @@
     }
     if (Math.abs(coin - 0.5 * Math.SQRT1_2) > 0.01) {
       throw new Error(`a coin's loudest sample was ${coin}`);
+    }
+    // the library that mixes what is heard, loaded again, is another in
+    // the sound side too, which goes on: half as loud
+    await shot('put:next/sound.schwa:ggg/sound.schwa');
+    await ggg.ask({ ask: 'load', n: beeps.number, text: '(ggg sound)' });
+    await shot('key:1');
+    const quieter = await heard(beeps, 'a coin of the new library');
+    if (Math.abs(quieter - 0.5 * coin) > 0.01) {
+      throw new Error(`a coin that was ${coin} loud is ${quieter}, by a `
+                      + 'library that makes it half');
     }
     // a button of its bar, pressed as a person presses it
     const press = (text) => {

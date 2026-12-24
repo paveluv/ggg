@@ -10,7 +10,9 @@
 //                   right button, down:X:Y and up:X:Y, the button of a
 //                   drag, key:NAME, or key:alt+NAME and so with ctrl
 //                   and shift, type:TEXT, a key for each of its
-//                   characters, wait:MS
+//                   characters, wait:MS, put:FROM:TO, which writes
+//                   what a file of the tree has over another, as an
+//                   editor that saves a change does
 //     --eval JS     JavaScript to run in the page before the steps, where
 //                   ggg.exports is the module's exports, and ggg.app
 //                   what an app is sent: ggg.app.key(code, mods). What
@@ -51,7 +53,9 @@
 
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 
@@ -93,6 +97,9 @@ const server = createServer((request, response) => {
     const body = readFileSync(join('.', path));
     response.writeHead(200, {
       'content-type': types[extname(path)] ?? 'application/octet-stream',
+      // as most servers say it: a browser may then take a file that is
+      // old for one that stays as it is, and not ask for it again
+      'last-modified': statSync(join('.', path)).mtime.toUTCString(),
       ...(plain ? {} : {
         'cross-origin-opener-policy': 'same-origin',
         'cross-origin-embedder-policy': 'require-corp',
@@ -190,6 +197,8 @@ async function step(text) {
   const at = { x: Number(a), y: Number(b), button: 'left', clickCount: 1 };
   if (what === 'wait') {
     await sleep(Number(a));
+  } else if (what === 'put') {
+    writeFileSync(b, readFileSync(a));
   } else if (what === 'move') {
     await send('Input.dispatchMouseEvent',
                { type: 'mouseMoved', x: at.x, y: at.y, buttons: pressed,
