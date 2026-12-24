@@ -239,14 +239,17 @@ static void why_stopped(wasm_trap_t *trap, wasmtime_error_t *error,
   wasm_byte_vec_t said = { 0 };
   if (trap) wasm_trap_message(trap, &said);
   else wasmtime_error_message(error, &said);
-  snprintf(why, size, "%.*s", (int)said.size, said.data);
+  // where the call was may be longer than there is room for, and why
+  // comes after it
+  char *all = strndup(said.data ? said.data : "", said.size);
   wasm_byte_vec_delete(&said);
-  char *cause = strstr(why, "\nCaused by:\n");
+  const char *cause = all ? strstr(all, "\nCaused by:\n") : NULL;
   if (cause) {
     cause += strlen("\nCaused by:\n");
     while (*cause == ' ') cause++;
-    memmove(why, cause, strlen(cause) + 1);
   }
+  snprintf(why, size, "%s", cause ? cause : all ? all : "");
+  free(all);
   char *line = strchr(why, '\n');
   if (line) *line = 0;
 }
@@ -1580,19 +1583,23 @@ static void leave(void) {
 }
 
 // Runs an app in the window in place of the one there, if any. Returns
-// whether it began.
+// whether it began. One that is apart is sent its size, and that it is
+// to begin, before it has its thread: that thread has it draw a frame
+// after whatever was sent, so it would else, now and then, draw one
+// before it had begun.
 static int apart_runs(void *with);
 
 static bool begin(const char *name) {
   leave();
   if (!run(name)) return false;
+  apart_id = 0;
+  sized();
+  bool began = call("init", 0) || !app.stopped[0];
   if (apart) {
     apart_over = false;
-    apart_id = 0;
     apart_thread = SDL_CreateThread(apart_runs, "the app", NULL);
   }
-  sized();
-  return call("init", 0) || !app.stopped[0];
+  return began;
 }
 
 // The app is told its size in the desktop's units, and how many of the
@@ -2186,9 +2193,14 @@ static void key_step(Uint64 after, SDL_Keycode key, bool goes,
   s->event.key.mod = with;
 }
 
+// strtok_r, here and in what else the host cuts up: where strtok is, is
+// the same for every thread, and a GPU's driver uses it too, in threads
+// of its own that make shaders: a list was cut short by one now and then
 static void planned(char *list) {
   Uint64 wait = 0;
-  for (char *one = strtok(list, ","); one; one = strtok(NULL, ",")) {
+  char *left;
+  for (char *one = strtok_r(list, ",", &left); one;
+       one = strtok_r(NULL, ",", &left)) {
     char *rest = strchr(one, ':');
     if (rest) *rest++ = 0;
     else rest = "";

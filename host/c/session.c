@@ -559,8 +559,9 @@ static void run(char *types) {
   if (!types[0]) return;
   char line[900] = "";
   size_t k = 0;
-  for (char *type = strtok(types, " "); type && k < gave;
-       type = strtok(NULL, " "), k++) {
+  char *left;
+  for (char *type = strtok_r(types, " ", &left); type && k < gave;
+       type = strtok_r(NULL, " ", &left), k++) {
     char one[120];
     written(&results[k], type, one, sizeof one);
     snprintf(line + strlen(line), sizeof line - strlen(line), "%s%s",

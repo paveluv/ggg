@@ -132,7 +132,8 @@ field's caret).
   over everything; while one is open nothing under it takes the
   pointer, and a press outside closes it. `(ui-menu-open! id x y items
   n)` opens a menu, and `(ui-menu id)` says what was chosen in it, or
-  -1, in a later frame. A list longer than the screen scrolls.
+  -1, in a later frame. A row that is an empty string is a line between
+  groups, which the keys go over. A list longer than the screen scrolls.
 - **Dialogs** are drawn last, by the app, between `ui-dialog-begin`,
   which returns the box of its body, and `ui-dialog-end`, which draws
   its buttons and returns which was pressed (or -1): Escape is the

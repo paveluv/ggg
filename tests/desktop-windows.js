@@ -80,30 +80,31 @@
     hear(a);
     hear(b);
     // side by side, as the desktop has them, the last with the keys
-    const w = Math.min(640, (innerWidth - 290) / 2 - 30);
-    const h = Math.min(680, innerHeight - 200);
-    await at(a, [290, 20, w, h], 'opened');
-    await at(b, [290 + w + 20, 20, w, h], 'opened');
+    const w = Math.min(760, (innerWidth - 40) / 2 - 30);
+    const h = Math.min(720, innerHeight - 140);
+    await at(a, [40, 28, w, h], 'opened');
+    await at(b, [40 + w + 20, 28, w, h], 'opened');
     await top(b, 'opened last');
     // the bar, an edge, a corner
-    await drag([330, 32], [40, 60]);
-    await at(a, [330, 80, w, h], 'moved by its bar');
+    await drag([90, 40], [40, 60]);
+    await at(a, [80, 88, w, h], 'moved by its bar');
     await top(a, 'moved');
-    await drag([330 + w + 3, 300], [-70, 25]);
-    await at(a, [330, 80, w - 70, h], 'made smaller by its right edge');
-    await drag([328, 78], [30, 20]);
-    await at(a, [360, 100, w - 100, h - 20], 'made smaller by its corner');
+    await drag([80 + w + 3, 300], [-70, 25]);
+    await at(a, [80, 88, w - 70, h], 'made smaller by its right edge');
+    await drag([78, 86], [30, 20]);
+    await at(a, [110, 108, w - 100, h - 20], 'made smaller by its corner');
     const small = box(a);
     // fills the desktop, and back, by its bar and by a key
     const bar = `click:${small[0] + 30}:${small[1] + 12}`;
+    const filled = [0, 0, innerWidth, innerHeight - 40];
     await shot(bar);
     await shot(bar);
-    await at(a, [0, 0, innerWidth, innerHeight], 'two clicks');
+    await at(a, filled, 'two clicks');
     await shot('click:30:12');
     await shot('click:30:12');
     await at(a, small, 'two clicks more');
     await shot('key:alt+return');
-    await at(a, [0, 0, innerWidth, innerHeight], 'Alt+Return');
+    await at(a, filled, 'Alt+Return');
     await shot('key:alt+return');
     await at(a, small, 'Alt+Return again');
     // the keys: held as they become another window's
@@ -128,7 +129,7 @@
     await say(a, '(import (ggg shell)) (hold-pointer 1)');
     await until(() => told.includes('fireflies freed'),
                 'a window without the keys may hold the pointer');
-    await shot(`click:${Math.round(290 + w + 60)}:300`);
+    await shot(`click:${Math.round(40 + w + 60)}:300`);
     await say(b, '(hold-pointer 1)');
     await until(() => document.pointerLockElement === b.canvas,
                 'the pointer is not held');
@@ -150,20 +151,38 @@
     await until(() => !ggg.windows.has(c.number), 'Alt+W closes nothing');
     await top(a, 'closed, the next');
     // broken, the desktop leaves the windows to the page
+    await shot('key:alt+m');
+    await until(() => a.away, 'Alt+M puts nothing away');
     const pointer = `(impl (win-pointer [window i32] [part i32] [what i32]
                        [x f32] [y f32] [button i32])`;
     await say(ground, `${pointer} (unreachable))`);
-    const onB = `click:${Math.round(290 + w + 60)}:300`;
+    const onB = `click:${Math.round(40 + w + 60)}:300`;
     await shot(onB);
     await until(() => !ground.drawing, 'the desktop is not seen as broken');
+    // and shows bars of its own
+    const own = b.stats.parentElement;
+    await until(() => getComputedStyle(own).display === 'flex',
+                'with the desktop broken there are no bars');
+    // and what was away, with no taskbar to bring it back
+    await until(() => !a.away && a.element.style.visibility === '',
+                'with the desktop broken a window is away still');
     await shot(onB);
     await top(b, 'clicked with the desktop broken');
     // and mended, says it all again
     await say(ground, `${pointer}
-      (when (= what pointer-down)
-        (desk-raise! (desk-find window))
-        (desk-show!)))`);
+      (cond
+        [(= window desk-task) (desk-on-task! what x y button)]
+        [(= what pointer-down)
+         (desk-raise! (desk-find window))
+         (desk-show!)]))`);
     await until(() => ground.drawing, 'the desktop is broken still');
+    await until(() => getComputedStyle(own).display === 'none',
+                "the page's bars are over the desktop's");
+    await until(() => a.away, 'the mended desktop has nothing away');
+    // the core's console, which said what was wrong, is over the taskbar
+    await shot('key:ctrl+backquote');
+    await shot(`click:${92 + 100}:${innerHeight - 20}`);
+    await until(() => !a.away, 'the taskbar brings nothing back');
     await shot(`click:${small[0] + 30}:${small[1] + 12}`);
     await top(a, 'clicked with the desktop mended');
     console.log('desktop: windows ok, placed, moved, sized and filled by '

@@ -123,8 +123,9 @@
 #   stopped by their buttons, made smaller, saying on their bars how
 #   they draw, and heard; and Monitor told how each draws, and an app
 #   alone in another page; and a console of an app's, or of the
-#   desktop's own (tests/desktop.js, tests/desktop-apps.js,
-#   tests/desktop-windows.js, tests/desktop-sound.js,
+#   desktop's own; and the bars, menus and launcher that the desktop
+#   draws (tests/desktop.js, tests/desktop-apps.js,
+#   tests/desktop-windows.js, tests/desktop-bars.js, tests/desktop-sound.js,
 #   tests/desktop-monitor.js, tests/desktop-console.js,
 #   tests/desktop-theme.js); and an app there has threads of its own,
 #   which end with it (tests/desktop-threads.js);
@@ -857,8 +858,10 @@ if command -v chromium > /dev/null; then
   # same canvas (tests/desktop.js); the desktop's ground and two apps
   # opened below it each draw (tests/desktop-apps.js); the desktop says
   # where the windows are and which has the keys, and keeps keys of its
-  # own (tests/desktop-windows.js); an app in a window is heard, by a
-  # sound side made of its session's pieces (tests/desktop-sound.js);
+  # own (tests/desktop-windows.js), and draws their bars, a taskbar,
+  # menus and a launcher, which do what they say (tests/desktop-bars.js);
+  # an app in a window is heard, by a sound side made of its session's
+  # pieces (tests/desktop-sound.js);
   # Monitor is told how every window draws, and an app in a page of its
   # own beside the desktop, and reads it (tests/desktop-monitor.js);
   # a console, an app in a window, has another window's session change as
@@ -876,6 +879,7 @@ if command -v chromium > /dev/null; then
   desktop desktop 1000x700 "desktop=" &
   desktop desktop-apps 1300x800 "open=games/fireflies,games/tailwind" &
   desktop desktop-windows 1300x800 "open=games/fireflies,apps/sand" &
+  desktop desktop-bars 1300x800 "open=games/fireflies,apps/sand" &
   desktop desktop-sound 1300x800 "desktop=&open=apps/beeps" &
   desktop desktop-monitor 1400x900 "open=apps/monitor,games/fireflies" &
   desktop desktop-console 1500x860 "open=games/fireflies" &
@@ -883,7 +887,8 @@ if command -v chromium > /dev/null; then
   desktop desktop-threads 1300x860 "open=apps/galaxy" &
   wait
   for one in "desktop:ok" "desktop-apps:apps ok" \
-    "desktop-windows:windows ok" "desktop-sound:sound ok" \
+    "desktop-windows:windows ok" "desktop-bars:bars ok" \
+    "desktop-sound:sound ok" \
     "desktop-monitor:monitor ok" "desktop-console:console ok" \
     "desktop-theme:theme ok" "desktop-threads:threads ok"; do
     if ! grep -q "^\[log\] desktop: ${one#*:}" "out/${one%%:*}.txt"; then
@@ -896,7 +901,8 @@ if command -v chromium > /dev/null; then
 thread and GPU device: the pointer and the keys go each to its window, \
 one closed ends, one stopped draws nothing until it goes on, one made \
 smaller draws as big as it is; its ground and two games opened below it \
-each draw; it says where the windows are and which has the keys; an app \
+each draw; it says where the windows are and which has the keys, and \
+draws their bars, menus and a launcher, which do as they say; an app \
 in a window is heard, a coin as loud as it is in a module; Monitor \
 is told how each window draws, and an app alone in another page; a \
 console changes, asks and stops an app that goes on, and mends the \

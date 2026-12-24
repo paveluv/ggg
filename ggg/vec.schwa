@@ -113,6 +113,9 @@
   (any T)
   (let ([want (+ (vec.count v) n)])
     (when (>u want (vec.room v))
+      ;; one that was never begun, a buffer of zeros, has elements of no
+      ;; size, which would all be written over one another
+      (when (= (vec.size v) 0) (unreachable))
       (let ([room (max-u 8 (shl (vec.room v) 1))])
         (while (<u room want)
           (set! room (shl room 1)))

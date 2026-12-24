@@ -10,33 +10,38 @@
 // below the desktop's, in a window. Where the windows are, which is
 // over which, and which has the keys, the one with a blue edge, is the
 // desktop's to say (ggg/windows.schwa), as one table, which is applied
-// here (decided). What happens goes to the app it is for straight from
-// here, by that table: the pointer and the wheel to the window it is
-// over, the keys to the one that has them, but for those that the
-// desktop keeps. With no desktop, or while it is broken or busy, a
-// click here has a window come to the top and gives it the keys, its
-// bar moves it, and its edges make it bigger or smaller (byItself). A
-// window's "stop" button, or Control-G, stops its app: it is given no
+// here (decided). The desktop draws the windows' bars too, and what it
+// has over the windows, its taskbar and its menus, each on a canvas of
+// its own that is put where the table says (faceOf; ggg/faces.schwa).
+// What happens goes to the app it is for straight from here, by that
+// table: the pointer and the wheel to the window it is over, the keys
+// to the one that has them, but for those that the desktop keeps. With
+// no desktop, or while it is broken or busy, the windows have bars of
+// the page's own; a click here has a window come to the top and gives
+// it the keys, its bar moves it, and its edges make it bigger or
+// smaller (byItself).
+//
+// A window that is stopped, by its bar or Control-G, is given no
 // frames, and told nothing of the keys and the pointer, and its sound
-// is quiet, until "go on", as the button then reads. Code that runs on
-// and on is broken off, at its next look. The session is kept
-// meanwhile, and runs the statements that it is given. "close" ends its
-// session, and those below it, and their workers are ended, their
+// is quiet, until it is to go on. Code that runs on and on is broken
+// off, at its next look. The session is kept meanwhile, and runs the
+// statements that it is given. A window that is closed has its session
+// ended, and those below it, and their workers are ended, their
 // memories given back. A window that isn't seen, while the page is
-// hidden, or the core's own session's, draws nothing. A window's bar
-// says how it draws: frames a second, those of the screen's that it
-// missed, and how long from a key or the pointer until the frame that
-// answers it is given to the GPU (show). An app that watches the
-// others, as Monitor does, is told all that of every window, of their
-// last two minutes, and of the apps of the other pages of this site
-// that run them (ggg-watch.js).
+// hidden, or while the desktop has it away, or the core's own
+// session's, draws nothing. How each draws is told to the desktop, for
+// its bar: frames a second, those of the screen's that it missed, and
+// how long from a key or the pointer until the frame that answers it is
+// given to the GPU (drawsOf). An app that watches the others, as
+// Monitor does, is told all that of every window, of their last two
+// minutes, and of the apps of the other pages of this site that run
+// them (ggg-watch.js).
 //
 // A console is an app too (desktop/console.schwa), which the desktop
 // opens for a window, or for itself: it joins that one's session
 // (ggg/sessions.schwa), and is told here of all that is said of it,
 // first of the last LINES lines from before, and of what it asks the
-// core, a statement's being done among them. The button "console" of a
-// window's bar is the desktop's to answer.
+// core, a statement's being done among them.
 //
 // The core's own console is the line at the foot, which needs no
 // desktop: Control-` shows it and puts it away, and it shows itself
@@ -220,6 +225,7 @@ function open({ number, label: called, port, given }) {
   const as = next;
   next = null;
   let element = null;
+  let strip = null;
   let stats = null;
   let stopper = null;
   if (number === ground) {
@@ -237,6 +243,10 @@ function open({ number, label: called, port, given }) {
       left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`,
       zIndex: String(++stacked),
     });
+    // the bar that the desktop draws, and the page's own, for when it
+    // can't be asked for one (desktop.html, .alone)
+    strip = document.createElement('div');
+    strip.className = 'strip';
     const bar = document.createElement('div');
     bar.className = 'bar';
     const name = document.createElement('span');
@@ -248,19 +258,19 @@ function open({ number, label: called, port, given }) {
     bar.append(name, stats);
     if (as?.of === undefined) {
       bar.append(button('console', () => {
-        const who = manager();
-        if (who) tellDesktop(who, 'console', number);
-        else {
-          raise(one);
-          giveKeys(one);
-          foot(true);
-          typed.focus();
-        }
+        raise(one);
+        giveKeys(one);
+        foot(true);
+        typed.focus();
       }));
     }
     bar.append(stopper,
                button('close', () => ask({ ask: 'end', n: number })));
-    element.append(bar, pane);
+    const inside = document.createElement('div');
+    inside.className = 'inside';
+    strip.append(bar);
+    inside.append(strip, pane);
+    element.append(inside);
     desk.append(element);
     // it is seen once the desktop says where it is, or soon
     if (desktop) {
@@ -268,7 +278,7 @@ function open({ number, label: called, port, given }) {
       setTimeout(() => { element.style.visibility = ''; }, 1000);
     }
     // its bar, and its edges, a bit each (ggg/windows.schwa)
-    const parts = [[bar, 1]];
+    const parts = [[strip, 1]];
     for (const [name, part] of EDGES) {
       const edge = document.createElement('div');
       edge.className = `edge ${name}`;
@@ -289,14 +299,24 @@ function open({ number, label: called, port, given }) {
       of.addEventListener('pointermove', does(0));
       of.addEventListener('pointerdown', does(1));
       of.addEventListener('pointerup', does(2));
+      of.addEventListener('pointerleave', (e) => {
+        const who = manager();
+        if (who) {
+          tellDesktop(who, 'pointer', number, OFF, 0, e.clientX, e.clientY,
+                      -1);
+        }
+      });
     }
   }
   const worker = new Worker(new URL('../js/ggg-window.js', import.meta.url),
                             { type: 'module' });
   const ends = new AbortController();
   const one = {
-    number, label, worker, element, pane, canvas, word: null,
-    frames: 0, records: 0, reading: [], down: new Map(),
+    number, label, worker, element, strip, pane, canvas, word: null,
+    // whether the desktop has it away, and what it was last told of how
+    // the window draws
+    away: false, toldDraws: '',
+    frames: 0, records: 0, reading: [], readingFaces: [], down: new Map(),
     heard: false, sound: null, told: [],
     // how it draws, for its bar (show) and for an app that watches,
     // and the last mean of how long what happened took to be answered;
@@ -360,6 +380,7 @@ function open({ number, label: called, port, given }) {
   one.sized = () => {
     if (!one.stopped) worker.postMessage({ size: size() });
   };
+  one.seen = () => worker.postMessage({ hidden: unseen(one) });
   new ResizeObserver(one.sized).observe(pane);
   worker.onmessage = ({ data }) => {
     if (data.said) {
@@ -396,6 +417,9 @@ function open({ number, label: called, port, given }) {
       show(one);
     } else if (data.watching) one.watching = true;
     else if (data.pixels) one.reading.shift()?.(data.pixels);
+    else if (data.facePixels !== undefined) {
+      one.readingFaces.shift()?.(data.facePixels);
+    }
     else if (data.answered) hasStopped(one, data.answered);
     else if (data.stopped || data.failed) {
       one.failed = true;
@@ -433,6 +457,7 @@ function close(n) {
   }
   (one.element ?? one.pane).remove();
   windows.delete(n);
+  dropFace(n);
   watch.remove(n);
   for (const [by, as] of one.consoles) {
     tellConsole(by, 'ended', undefined, as);
@@ -518,18 +543,16 @@ window.addEventListener('keydown', wake, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) audio?.suspend();
   else audio?.resume();
-  for (const one of windows.values()) {
-    one.worker.postMessage({ hidden: unseen(one) });
-  }
+  for (const one of windows.values()) one.seen();
 });
 
-// Whether a window is seen: not while the page is hidden, and never the
-// core's own session's. One that isn't is given no frames
-// (ggg-window.js).
-const unseen = (one) => document.hidden
+// Whether a window is seen: not while the page is hidden, or the desktop
+// has it away, and never the core's own session's. One that isn't is
+// given no frames (ggg-window.js).
+const unseen = (one) => document.hidden || one.away
   || one.pane.classList.contains('hidden');
 
-// How a window draws, as its bar says it: of the last two seconds, the
+// How a window draws, for its bar: of the last two seconds, the
 // frames it drew a second; of the screen's frames, those that it missed
 // (ggg-watch.js); and how long from a key or the pointer until the
 // frame that answers it is given to the GPU, at the mean. When that
@@ -545,6 +568,7 @@ const SPANS = 4;                        // of half a second each
 // Twice a second: each window's bar, and what an app that watches is
 // told of them all, and of other pages' apps.
 setInterval(() => {
+  alone();
   inform();
   for (const one of windows.values()) show(one);
   watch.tell();
@@ -555,37 +579,48 @@ setInterval(() => {
   }
 }, 500);
 
-function show(one) {
-  if (!one.stats) return;
+// Returns it as the desktop is told it (win-told): how, for how many
+// seconds, and the three numbers, -1 where there is none.
+const [DRAWS, STILL, STOPS, STUCK, FAILED] = [0, 1, 2, 3, 4];
+function drawsOf(one) {
   const { lastAt, wentOnAt } = one.watched;
-  const stuck = one.stopped && silent(one);
-  one.stopper.textContent = one.stopped && !stuck ? 'go on' : 'stop';
-  if (one.stopped) {
-    one.stats.textContent = stuck ? `no answer for ${stuck} s` : 'stopped';
-    return;
-  }
-  if (!lastAt) return;
+  const none = [0, -1, -1, -1];
+  if (one.failed) return [FAILED, ...none];
+  const stuck = (one.stopped || one.stopping) && silent(one);
+  if (stuck) return [STUCK, stuck, -1, -1, -1];
+  if (one.stopped) return [STOPS, ...none];
+  // or it has just gone on, and its frames since aren't counted yet
+  if (!lastAt || one.away) return [DRAWS, ...none];
   const waited = performance.now() - Math.max(lastAt, shownAt(), wentOnAt);
-  if (waited > 1000) {
-    one.stats.textContent = `no frame for ${Math.floor(waited / 1000)} s`;
-    return;
-  }
-  // it has just gone on, and its frames since aren't counted yet
-  if (lastAt < wentOnAt) {
-    one.stats.textContent = '';
-    return;
-  }
+  if (waited > 1000) return [STILL, Math.floor(waited / 1000), -1, -1, -1];
+  if (lastAt < wentOnAt) return [DRAWS, ...none];
   const [drawn, missed, spent, sum, count] = one.watched.sums(SPANS);
   if (count) one.answers = sum / count;
-  const some = (n) => (n === 0 ? '0' : n < 10 ? n.toFixed(1)
-                                              : String(Math.round(n)));
-  const says = [];
-  if (drawn) {
-    says.push(`${Math.round(drawn * 1000 / spent)} fps`,
-              `${some(100 * missed / (drawn + missed))}% missed`);
+  const tenths = (n) => (n < 0 ? -1 : n < 10 ? Math.round(n * 10) / 10
+                                             : Math.round(n));
+  return [DRAWS, 0, drawn ? Math.round(drawn * 1000 / spent) : -1,
+          drawn ? tenths(100 * missed / (drawn + missed)) : -1,
+          tenths(one.answers)];
+}
+
+// Has the desktop told of it, if it is another than it was, and the
+// page's own bar say it.
+function show(one) {
+  if (!one.stats) return;
+  const draws = drawsOf(one);
+  const [how, waited, fps, missed, answer] = draws;
+  one.stopper.textContent = how === STOPS ? 'go on' : 'stop';
+  one.stats.textContent = how === STUCK ? `no answer for ${waited} s`
+    : how === STOPS ? 'stopped' : how === FAILED ? 'broken'
+      : how === STILL ? `no frame for ${waited} s`
+        : [fps < 0 ? '' : `${fps} fps`, missed < 0 ? '' : `${missed}% missed`,
+           answer < 0 ? '' : `input ${answer} ms`].filter(Boolean)
+          .join(' \u00b7 ');
+  const who = manager();
+  if (who && known.has(one.number) && one.toldDraws !== `${draws}`) {
+    one.toldDraws = `${draws}`;
+    tellDesktop(who, 'told', one.number, ...draws);
   }
-  if (one.answers >= 0) says.push(`input ${some(one.answers)} ms`);
-  one.stats.textContent = says.join(' \u00b7 ');
 }
 
 async function hear(one) {
@@ -647,6 +682,111 @@ function manager() {
 const tellDesktop = (who, ...what) =>
   who.worker.postMessage({ windows: what });
 
+// Shows the page's own bars while there is no such desktop, none of what
+// the desktop has over the windows, and those that it had away, which
+// nothing else would bring back. Once there is one again, all is as it
+// last said.
+let table = null;                       // that, a table of win-show
+function alone() {
+  const is = !manager();
+  if (desk.classList.contains('alone') === is) return;
+  desk.classList.toggle('alone', is);
+  if (!is) {
+    if (table) decided(windows.get(ground), table);
+    return;
+  }
+  for (const one of windows.values()) {
+    if (!one.away) continue;
+    one.away = false;
+    one.element.style.visibility = '';
+    one.watched.hide(false);
+    one.seen();
+  }
+}
+
+// The canvases that the desktop draws on beside its ground, by their
+// numbers: a window's bar, in its strip, or one of the desktop's own
+// (OWN and below), which is as a window with nothing but it. Each is
+// handed to the desktop's worker, and is as big as what is shown of it
+// or bigger, in steps, as a window's is; one of the desktop's own that
+// isn't shown has no room.
+const OWN = -3;
+const OFF = 32;                         // win-off
+const faces = new Map();
+function faceOf(who, number, into, w, h) {
+  let f = faces.get(number);
+  let canvas;
+  if (!f) {
+    const shown = document.createElement('canvas');
+    into.prepend(shown);
+    f = { shown, room: [0, 0], size: '' };
+    faces.set(number, f);
+    canvas = shown.transferControlToOffscreen();
+  }
+  const scale = window.devicePixelRatio || 1;
+  const step = (n, had, by) => Math.max(had, Math.ceil(n / by) * by);
+  f.room = w && h ? [step(w, f.room[0], 256), step(h, f.room[1], 8)] : [0, 0];
+  const size = f.room.map((n) => Math.round(n * scale));
+  if (!canvas && `${size}` === f.size) return;
+  f.size = `${size}`;
+  f.shown.style.width = `${f.room[0]}px`;
+  f.shown.style.height = `${f.room[1]}px`;
+  who.worker.postMessage({ face: { number, canvas, size } },
+                         canvas ? [canvas] : []);
+}
+
+function dropFace(number) {
+  if (!faces.delete(number)) return;
+  windows.get(ground)?.worker.postMessage({ face: { number, size: [0, 0] } });
+}
+
+// A place for one of the desktop's own faces: what the pointer does on
+// it is told to the desktop, and the wheel as over its ground.
+const owns = new Map();
+function ownOf(who, number) {
+  if (!owns.has(number)) {
+    const element = document.createElement('div');
+    element.className = 'own';
+    const does = (what) => (e) => {
+      if (what === 1) {
+        typed.blur();
+        element.setPointerCapture(e.pointerId);
+      }
+      tellDesktop(who, 'pointer', number, 0, what, e.clientX, e.clientY,
+                  e.button);
+    };
+    element.addEventListener('pointermove', does(0));
+    element.addEventListener('pointerdown', does(1));
+    element.addEventListener('pointerup', does(2));
+    element.addEventListener('pointerleave', (e) => tellDesktop(
+      who, 'pointer', number, OFF, 0, e.clientX, e.clientY, -1));
+    element.addEventListener('wheel', (e) => {
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      who.tells.wheel(e.deltaX * unit, e.deltaY * unit, e.timeStamp);
+      e.preventDefault();
+    }, { passive: false });
+    desk.append(element);
+    owns.set(number, { number, element, strip: element, away: false });
+  }
+  return owns.get(number);
+}
+// the right button is the desktop's, with no menu of the browser's
+desk.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// How a window is framed (win-look), each color #xAARRGGBB.
+const rgba = (c) => `#${(((c << 8) | (c >>> 24)) >>> 0).toString(16)
+  .padStart(8, '0')}`;
+function framed({ style }, look) {
+  if (!look) return;
+  const { ground: under, edge, line, round, shade, fall, blur } = look;
+  style.background = rgba(under);
+  style.borderRadius = `${round}px`;
+  style.boxShadow = [
+    line > 0 ? `0 0 0 ${line}px ${rgba(edge)}` : '',
+    shade >>> 24 ? `0 ${fall}px ${blur}px ${rgba(shade)}` : '',
+  ].filter(Boolean).join(', ') || 'none';
+}
+
 // Tells the desktop of the windows that were opened and closed since it
 // was last told: at once, or once it can be.
 const known = new Set();                // those that it was told of
@@ -661,42 +801,63 @@ function inform() {
   for (const [n, one] of windows) {
     if (!one.element || known.has(n)) continue;
     known.add(n);
-    tellDesktop(who, 'opened', n, one.of ?? -2);
+    one.toldDraws = '';
+    who.worker.postMessage({ windows: ['opened', n, one.of ?? -2],
+                             text: one.label });
   }
 }
 
 // What the desktop has done with the windows (ggg/windows.schwa).
 let kept = [];                          // the keys it keeps
-// the colors of the bars and the edges, as win-colors has them, each a
-// variable of the page's style (desktop.html)
-const COLORS = ['ground', 'bar', 'ink', 'dim', 'button', 'edge', 'keys'];
-function decided(who, { show: places, keys: n, keep, paint, open: file,
-                       of, close: ends, stop }) {
+function decided(who, { show: places, keys: n, keep, open: file, of,
+                       close: ends, stop, whole }) {
   if (places) {
+    table = { show: places, keys: n };
     who.decides = who.drawing = true;
     if (!who.countedAt) who.countedAt = performance.now();
-    places.forEach(([number, x, y, w, h], k) => {
-      const one = windows.get(number);
+    const put = new Set();
+    places.forEach(({ number, x, y, w, h, bar, away, look }, k) => {
+      const own = number <= OWN;
+      const one = own ? ownOf(who, number) : windows.get(number);
       if (!one?.element) return;
+      if (own && !away) put.add(number);
       Object.assign(one.element.style, {
         left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`,
-        zIndex: String(k + 1), visibility: '',
+        zIndex: String(k + 1), visibility: away ? 'hidden' : '',
       });
+      framed(one.element, look);
+      if (!own) one.strip.style.height = `${bar}px`;
+      const high = own ? h : bar;
+      if (high > 0 && !away) faceOf(who, number, one.strip, w, high);
+      if (!own && one.away !== away) {
+        one.away = away;
+        one.watched.hide(away);
+        one.seen();
+      }
     });
+    for (const [number, { element }] of owns) {
+      if (put.has(number)) continue;
+      element.style.visibility = 'hidden';
+      faceOf(who, number, element, 0, 0);
+    }
     stacked = Math.max(stacked, places.length);
     giveKeys(windows.get(n)?.element ? windows.get(n) : who);
+    alone();
     inform();
   } else if (keep) kept = keep;
-  else if (paint) {
-    const { style } = document.getElementById('desk');
-    paint.forEach((c, k) => {
-      const rgba = (((c << 8) | (c >>> 24)) >>> 0).toString(16);
-      style.setProperty(`--${COLORS[k]}`, `#${rgba.padStart(8, '0')}`);
-    });
+  else if (whole !== undefined) {
+    // a browser may refuse, and then it is as big as the page
+    if (whole) document.documentElement.requestFullscreen?.().catch(() => {});
+    else if (document.fullscreenElement) document.exitFullscreen();
   } else if (file) openFile(file, of === -2 ? {} : { of });
   else if (windows.get(ends)?.element) ask({ ask: 'end', n: ends });
   else if (windows.get(stop)?.element) stopIn(windows.get(stop));
 }
+
+document.addEventListener('fullscreenchange', () => {
+  const who = !document.fullscreenElement && manager();
+  if (who) tellDesktop(who, 'full-screen-left');
+});
 
 // What the pointer does on a window: on its bar or an edge, or a button
 // that goes down in its app (part 0). It is the desktop's to answer.
@@ -876,8 +1037,10 @@ window.addEventListener('keydown', (e) => {
   const held = mods(e);
   if (!who || (document.activeElement === typed && !(held & ~1))) return;
   // a letter is one by what it types, or, where Alt makes that another
-  // character, by where it is on the keyboard
+  // character, by where it is on the keyboard; and F1 to F12 have codes
+  // for this alone (win-key-f1)
   const key = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase().codePointAt(0)
+    : /^F\d+$/.test(e.key) ? 0x10f000 + Number(e.key.slice(1))
     : held & 4 && /^Key[A-Z]$/.test(e.code) ? e.code.charCodeAt(3) + 32
       : coded(e);
   if (key && kept.some(([k, m]) => k === key && m === held)) {
@@ -955,6 +1118,11 @@ async function readOf(one) {
     new Promise((done) => setTimeout(() => done(null), 2000)),
   ]);
 }
+function face(number) {
+  const who = windows.get(ground);
+  who.worker.postMessage({ readFace: number });
+  return new Promise((done) => who.readingFaces.push(done));
+}
 window.ggg = {
   stopped: null,
   windows,
@@ -987,6 +1155,10 @@ window.ggg = {
   took: -1,
   readOf,
   ask,
+  // a face of the desktop's, by its number, as readOf is a window; and
+  // where its own ones are
+  face,
+  owns,
   async read() {
     const scale = window.devicePixelRatio || 1;
     const width = Math.round(innerWidth * scale);
@@ -995,33 +1167,79 @@ window.ggg = {
     const pen = copy.getContext('2d');
     pen.fillStyle = '#000';
     pen.fillRect(0, 0, width, height);
+    // pixels, whose colors have their alpha in them, over what is there,
+    // at a place of the page and within a box of it
+    const lay = (got, box) => {
+      if (!got) return;
+      const { data } = got;
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        if (a === 0 || a === 255) continue;
+        for (let k = i; k < i + 3; k++) data[k] = data[k] * 255 / a;
+      }
+      const one = new OffscreenCanvas(got.width, got.height);
+      one.getContext('2d').putImageData(
+        new ImageData(data, got.width, got.height), 0, 0);
+      pen.drawImage(one, Math.round(box.left * scale),
+                    Math.round(box.top * scale));
+    };
     const z = (one) => Number(one.element?.style.zIndex ?? 0);
-    const stack = [...windows.values()].sort((a, b) => z(a) - z(b));
+    const own = [...owns.values()].filter(
+      (one) => !desk.classList.contains('alone')
+        && one.element.style.visibility !== 'hidden');
+    const stack = [...windows.values(), ...own].sort((a, b) => z(a) - z(b));
     for (const one of stack) {
-      if (one.pane.classList.contains('hidden')) continue;
+      if (one.away || one.pane?.classList.contains('hidden')) continue;
+      pen.save();
       if (one.element) {
         const at = one.element.getBoundingClientRect();
-        const bar = getComputedStyle(one.stats.parentElement);
-        for (const color of [getComputedStyle(one.element).backgroundColor,
-                             bar.backgroundColor]) {
-          pen.fillStyle = color;
-          pen.fillRect(at.left * scale, at.top * scale, at.width * scale,
-                       24 * scale);
+        const { boxShadow, borderRadius, backgroundColor }
+          = getComputedStyle(one.element);
+        const shape = new Path2D();
+        shape.roundRect(at.left * scale, at.top * scale, at.width * scale,
+                        at.height * scale, parseFloat(borderRadius) * scale);
+        // its shadow, and its edge, which is the first of the two
+        const [, edge, line] = /^(rgba?\(.*?\)) 0px 0px 0px (\S+)px/
+          .exec(boxShadow) ?? [];
+        const [, shade, fall, blur] = /(rgba?\([^()]*\)) 0px (\S+)px (\S+)px/
+          .exec(boxShadow.replace(/^rgba?\(.*?\) 0px 0px 0px \S+px 0px/, ''))
+          ?? [];
+        if (shade) {
+          pen.save();
+          pen.shadowColor = shade;
+          pen.shadowOffsetY = fall * scale;
+          pen.shadowBlur = blur * scale;
+          pen.fill(shape);
+          pen.restore();
         }
-        pen.fillStyle = bar.color;
-        pen.font = `${12 * scale}px sans-serif`;
-        pen.fillText(one.label, (at.left + 6) * scale, (at.top + 16) * scale);
-        const stats = one.stats.getBoundingClientRect();
-        pen.fillStyle = getComputedStyle(one.stats).color;
-        pen.fillText(one.stats.textContent, stats.left * scale,
-                     (at.top + 16) * scale);
+        if (edge) {
+          pen.strokeStyle = edge;
+          pen.lineWidth = 2 * line * scale;
+          pen.stroke(shape);
+        }
+        pen.clip(shape);
+        pen.fillStyle = backgroundColor;
+        pen.fill(shape);
+        if (!desk.classList.contains('alone')) {
+          if (faces.has(one.number)) lay(await face(one.number), at);
+        } else if (one.stats) {
+          const bar = getComputedStyle(one.stats.parentElement);
+          pen.fillStyle = bar.backgroundColor;
+          const high = one.strip.offsetHeight;
+          pen.fillRect(at.left * scale, at.top * scale, at.width * scale,
+                       high * scale);
+          pen.fillStyle = bar.color;
+          pen.font = `${12 * scale}px sans-serif`;
+          pen.fillText(one.label, (at.left + 6) * scale,
+                       (at.top + 16) * scale);
+          const stats = one.stats.getBoundingClientRect();
+          pen.fillStyle = getComputedStyle(one.stats).color;
+          pen.fillText(one.stats.textContent, stats.left * scale,
+                       (at.top + 16) * scale);
+        }
       }
-      const got = await readOf(one);
-      if (!got) continue;
-      const box = one.pane.getBoundingClientRect();
-      pen.putImageData(new ImageData(got.data, got.width, got.height),
-                       Math.round(box.left * scale),
-                       Math.round(box.top * scale));
+      if (one.pane) lay(await readOf(one), one.pane.getBoundingClientRect());
+      pen.restore();
     }
     return { width, height, data: pen.getImageData(0, 0, width, height).data };
   },
