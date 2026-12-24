@@ -67,7 +67,11 @@
 #   tests/pieces.schwa, and must answer every statement the same, a
 #   piece to the byte (tools/sessions.mjs), and a mistake in what is
 #   read in the same words; and so are they tests/imports.schwa, whose
-#   imports are refused, and must leave nothing of what they loaded;
+#   imports are refused, and must leave nothing of what they loaded.
+#   A session's threads run what it defines again, and write what its
+#   data begins as only once; they are as they were after a statement
+#   that was stopped in a lock or in a job, or that trapped in one of
+#   them, over and over (tests/session-threads.mjs);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -122,7 +126,8 @@
 #   desktop's own (tests/desktop.js, tests/desktop-apps.js,
 #   tests/desktop-windows.js, tests/desktop-sound.js,
 #   tests/desktop-monitor.js, tests/desktop-console.js,
-#   tests/desktop-theme.js);
+#   tests/desktop-theme.js); and an app there has threads of its own,
+#   which end with it (tests/desktop-threads.js);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -642,6 +647,7 @@ node tools/sessions.mjs tests/imports.schwa "(ggg base)"
 printf '(func (one) -> i32 1)\n(one #(1))\n#| a |#\n(one) (one 1/2)\n' \
   > out/misread.schwa
 node tools/sessions.mjs out/misread.schwa "(ggg base)"
+node tests/session-threads.mjs
 
 # mistakes, a program each (tests/mistakes.schwa): what both compilers
 # say of each, in the same words and with the line that it is on
@@ -858,7 +864,9 @@ if command -v chromium > /dev/null; then
   # a console, an app in a window, has another window's session change as
   # it runs, and the desktop's own (tests/desktop-console.js); and the
   # apps are drawn in the desktop's theme, but for one that has its own
-  # (tests/desktop-theme.js).
+  # (tests/desktop-theme.js); and an app in a window has as many threads
+  # as the machine runs, which run what is typed, stop, go on and end
+  # with it (tests/desktop-threads.js).
   # Each is a browser of its own, and they are run side by side
   desktop() {
     node --experimental-websocket tools/shot.mjs x --ms 1000 \
@@ -872,11 +880,12 @@ if command -v chromium > /dev/null; then
   desktop desktop-monitor 1400x900 "open=apps/monitor,games/fireflies" &
   desktop desktop-console 1500x860 "open=games/fireflies" &
   desktop desktop-theme 1500x900 "open=apps/widgets,apps/monitor" &
+  desktop desktop-threads 1300x860 "open=apps/galaxy" &
   wait
   for one in "desktop:ok" "desktop-apps:apps ok" \
     "desktop-windows:windows ok" "desktop-sound:sound ok" \
     "desktop-monitor:monitor ok" "desktop-console:console ok" \
-    "desktop-theme:theme ok"; do
+    "desktop-theme:theme ok" "desktop-threads:threads ok"; do
     if ! grep -q "^\[log\] desktop: ${one#*:}" "out/${one%%:*}.txt"; then
       echo "FAIL a desktop in a browser (tests/${one%%:*}.js):"
       grep "desktop:\|sound\|failed" "out/${one%%:*}.txt" | head -6
@@ -891,7 +900,8 @@ each draw; it says where the windows are and which has the keys; an app \
 in a window is heard, a coin as loud as it is in a module; Monitor \
 is told how each window draws, and an app alone in another page; a \
 console changes, asks and stops an app that goes on, and mends the \
-desktop; and the apps are drawn in the desktop's theme, as it changes"
+desktop; the apps are drawn in the desktop's theme, as it changes; and \
+an app has threads of its own, which end with it"
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
   # the same functions on the CPU and on the GPU (tests/twin.schwa),
@@ -1296,14 +1306,14 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   }
   # the directory; a click on the second card, which is the game, and
   # one that begins it: it is heard
-  hosted demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  hosted demos --ms 500 --do click:480:198,wait:900,click:480:300,wait:900
   loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
   if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
     echo "FAIL the host in C: a game that is left for is not heard: $said"
     exit 1
   fi
   # and back from it, to the directory, which has no sound
-  hosted demos --ms 500 --do click:480:218,wait:900,back,wait:700
+  hosted demos --ms 500 --do click:480:198,wait:900,back,wait:700
   if echo "$said" | grep -q '"sound"'; then
     echo "FAIL the host in C: nothing was gone back to: $said"
     exit 1
@@ -1508,13 +1518,13 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
       exit 1
     }
   }
-  vulkaned demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  vulkaned demos --ms 500 --do click:480:198,wait:900,click:480:300,wait:900
   loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
   if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
     echo "FAIL the host on Vulkan: a game that is left for is not heard: $said"
     exit 1
   fi
-  vulkaned demos --ms 500 --do click:480:218,wait:900,back,wait:700
+  vulkaned demos --ms 500 --do click:480:198,wait:900,back,wait:700
   if echo "$said" | grep -q '"sound"'; then
     echo "FAIL the host on Vulkan: nothing was gone back to: $said"
     exit 1
@@ -1848,7 +1858,7 @@ if [ "$(uname)" = Darwin ] \
       exit 1
     fi
   }
-  metaled demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  metaled demos --ms 500 --do click:480:198,wait:900,click:480:300,wait:900
   loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
   if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
     echo "FAIL the host on Metal: a game that is left for is not heard: $said"

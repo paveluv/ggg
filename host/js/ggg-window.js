@@ -108,14 +108,14 @@ function resume() {
   place.frame(f);
 }
 
-// The session's sound side, once the page has made it: its pieces so
-// far, which go there in order, and the port to it; whether the page
-// was asked for one, and what is said meanwhile, until it answers.
-const heard = { pieces: [], port: null, asked: false, held: null };
+// The session's sound side, once the page has made it: the port to it,
+// by which it is sent the session's pieces, those so far and those to
+// come; whether the page was asked for one, and what is said meanwhile,
+// until it answers.
+const heard = { port: null, asked: false, held: null };
 
 // A piece that the session made: its sound side is to have it too.
 function made(library, module) {
-  heard.pieces.push([library, module]);
   heard.port?.postMessage({ piece: [library, module] });
 }
 
@@ -287,17 +287,21 @@ self.onmessage = async ({ data }) => {
     to?.hidden(unseen);
     resume();
   } else if (data.stop !== undefined) {
-    if (data.stop) stopped = true;
+    if (data.stop) {
+      stopped = true;
+      had?.rest(true);
+    }
     postMessage({ answered: performance.now() + apart });
   } else if (data.goOn) {
     stopped = false;
+    had?.rest(false);
     // what it draws may have been broken off
     had?.again();
     resume();
   }
   else if (data.sound) {
     heard.port = data.sound;
-    for (const piece of heard.pieces) {
+    for (const piece of had.pieces) {
       heard.port.postMessage({ piece });
     }
     for (const records of heard.held ?? []) say(records);

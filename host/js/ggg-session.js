@@ -28,6 +28,16 @@
 // whoever has this host's to say. If it stops, by a trap or by being
 // asked to, the app is told, and no more frames are asked of it until
 // the next statement is entered.
+//
+// The session's code may start threads (ggg/thread.schwa), each of
+// which has the session's pieces for itself, on the session's memory
+// (ggg-thread.js). A piece that a statement makes is made in all of
+// them before anything after it runs. If what runs is broken off, or a
+// thread stops, the libraries that keep threads put right what that
+// left half done: a lock that nobody has now (ggg/lock.schwa), and a
+// pool whose threads are at work that nobody waits for (ggg/pool.schwa).
+
+import { GONE, makePiece, threadsOf } from './ggg-thread.js';
 
 // The kinds of line that the app is told (apps/console.schwa).
 export const SAID = 0;          // by the compiler: "defined twice"
@@ -61,10 +71,15 @@ export function session(host) {
   const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1 });
   // a library's name -> what its pieces export
   const kept = { session: { table } };
+  const pieces = [];                    // each [library, module], in order
   let word;                             // what the session's code looks at
   let running = false;                  // a statement runs, or waits
   let stopping = false;                 // it was asked to stop
   let stopped = false;                  // and has been told to
+  let mending = false;                  // what was broken off is put
+                                        // right, which isn't to be
+  let resting = false;                  // its threads wait, but for what
+                                        // a statement runs
   let turn = Promise.resolve();         // the answers, one after another
 
   const text = (at) => {
@@ -76,6 +91,12 @@ export function session(host) {
   // What the session's code asks when its word was raised: to stop, or
   // only to let the rest of this thread have a turn.
   function attention(raised) {
+    if (raised & GONE) {
+      Atomics.or(word, 0, GONE);
+      return 1;
+    }
+    threads.putBack(raised);
+    if (mending) return 0;
     const stop = () => {
       const now = stopping || (raised & 1) !== 0;
       if (now) {
@@ -85,7 +106,8 @@ export function session(host) {
       return now ? 1 : 0;
     };
     if (stop()) return 1;
-    if (!running || !waits) return 0;
+    // the bell is the threads', and no wish to look in
+    if (!running || !waits || (raised & ~5) === 0) return 0;
     return new Promise((go) => setTimeout(() => go(stop()), 0));
   }
   kept.host = {
@@ -93,19 +115,38 @@ export function session(host) {
     attention: waits ? new WebAssembly.Suspending(attention) : attention,
   };
 
+  // The session's threads, which this one is the first of. One that
+  // stops stops what the session draws, as a module's stops the module.
+  const threads = threadsOf({
+    pieces: () => pieces,
+    memory: () => memory,
+    word: () => word,
+    rouse: () => kept['(ggg pool)']?.['pool-rouse'](),
+    log: (text) => host.said(LOGGED, text),
+    wrong() {
+      turn = turn.then(async () => {
+        const reason = threads.why();
+        if (reason === null) return;    // it was said already
+        shown.halted = true;
+        host.said(STOPPED, `it stopped: a thread of it: ${reason}`);
+        await mend(1);
+      });
+    },
+  });
+  kept.thread = threads.group;
+
   // Makes a piece: a module of the bytes, with what it imports found
   // among the host's own and what the pieces before it export. A piece
-  // that another thread made a module of comes as that module.
-  function make(library, hex) {
+  // that another thread made a module of comes as that module, and
+  // with its bytes, for the session's threads.
+  async function make(library, hex, sent) {
+    const bytes = sent ?? (hex instanceof WebAssembly.Module ? null
+      : Uint8Array.from(hex.match(/../g) ?? [],
+                        (pair) => parseInt(pair, 16)));
     const module = hex instanceof WebAssembly.Module ? hex
-      : new WebAssembly.Module(Uint8Array.from(
-        hex.match(/../g) ?? [], (pair) => parseInt(pair, 16)));
-    for (const { module: from, name, kind } of
-         WebAssembly.Module.imports(module)) {
-      if (from.startsWith('(') && kept[from]?.[name] === undefined) {
-        throw new Error(`${name} of ${from} is in no piece (a ${kind})`);
-      }
-    }
+      : new WebAssembly.Module(bytes);
+    // each of them is to hear of it
+    if (threads.count) await threads.here();
     const section = (name) => {
       const [bytes] = WebAssembly.Module.customSections(module, name);
       return bytes && new TextDecoder().decode(bytes);
@@ -128,14 +169,12 @@ export function session(host) {
     if (word && !mark) {
       throw new Error(`a piece of ${library} is not interruptible`);
     }
-    // the places that the piece fills and calls are in the table
-    const slots = Number(section('table') ?? 1);
-    if (table.length < slots) table.grow(slots - table.length);
-    const { exports } = new WebAssembly.Instance(
-      module, host.imports(module, memory, kept));
-    Object.assign(kept[library] ??= {}, exports);
+    const exports = makePiece(library, module, kept,
+                              () => host.imports(module, memory, kept));
     // what a statement runs is its piece's, of whichever session
     if (exports['%run']) toRun = exports['%run'];
+    pieces.push([library, module]);
+    threads.piece(library, bytes);
     host.made?.(library, module);
   }
   let toRun = null;
@@ -159,23 +198,60 @@ export function session(host) {
   }
 
   // Why a call of the session's ended early, as the app is told.
-  const why = (e) => (e instanceof WebAssembly.Exception
-    ? 'it threw, and nothing caught it'
-    : e.message === 'unreachable' && stopped ? 'it was stopped'
-    : `it stopped: ${e.message}`);
+  function why(e) {
+    const reason = threads.why();
+    return reason !== null ? `it stopped: a thread of it: ${reason}`
+      : e instanceof WebAssembly.Exception
+        ? 'it threw, and nothing caught it'
+      : e.message === 'unreachable' && stopped ? 'it was stopped'
+      : `it stopped: ${e.message}`;
+  }
 
   // Calls a function of the session's so that it can be made to wait,
   // and stopped, and returns what it gives. What was asked for before
-  // it began is not for it.
-  async function called(f, ...args) {
-    if (word) Atomics.store(word, 0, 0);
+  // it began is not for it; the bell is the threads'.
+  async function calls(f, ...args) {
+    if (word) Atomics.and(word, 0, ~3);
     stopping = stopped = false;
     running = true;
+    threads.runs(true);
+    threads.rest(false);
     try {
       return waits ? await WebAssembly.promising(f)(...args) : f(...args);
     } finally {
       running = false;
+      threads.runs(false);
+      threads.rest(resting);
     }
+  }
+
+  // The same, and what it left half done, if it is broken off, is put
+  // right. What is thrown then says why it ended.
+  class Ended extends Error {}
+  async function called(f, ...args) {
+    try {
+      return await calls(f, ...args);
+    } catch (e) {
+      const reason = why(e);
+      await mend(threads.why() === null ? 0 : 1);
+      throw new Ended(reason);
+    }
+  }
+
+  // Has the libraries that keep threads put right what was broken off,
+  // and with `thread`, that a thread stopped.
+  async function mend(thread) {
+    mending = true;
+    try {
+      const free = kept['(ggg lock)']?.['lock-broken-off'];
+      const pool = kept['(ggg pool)']?.['pool-broken-off'];
+      if (free) await calls(free);
+      if (pool) await calls(pool, thread);
+    } catch (e) {
+      host.said(STOPPED, `its threads can't go on: ${why(e)}`);
+    }
+    mending = false;
+    threads.forget();
   }
 
   // Calls what a statement asked to have run, and says its values.
@@ -184,7 +260,7 @@ export function session(host) {
     try {
       result = await called(toRun);
     } catch (e) {
-      host.said(STOPPED, why(e));
+      host.said(STOPPED, e.message);
       return;
     }
     if (types.length === 0) return;
@@ -207,7 +283,8 @@ export function session(host) {
       await thing(kept['(ggg shell)']);
     } catch (e) {
       shown.halted = true;
-      host.said(STOPPED, `what the session draws: ${why(e)}`);
+      host.said(STOPPED, `what the session draws: ${
+        e instanceof Ended ? e.message : why(e)}`);
     }
   }
 
@@ -215,9 +292,9 @@ export function session(host) {
   // With a new statement, what the session draws has another go.
   async function act(lines) {
     shown.halted = false;
-    for (const [what, a, b] of lines) {
+    for (const [what, a, b, bytes] of lines) {
       try {
-        if (what === 'piece') make(a, b);
+        if (what === 'piece') await make(a, b, bytes);
         else if (what === 'run') await run(a ? a.split(' ') : []);
         else if (what === 'say') host.said(SAID, plain(a));
         else if (what === 'shader') {
@@ -275,8 +352,8 @@ export function session(host) {
       turn = turn.then(() => act(lines.map((line) => line.split('\t'))));
     },
     // The same, of lines that another thread had answered, each its
-    // words: a piece's may be a module made of its bytes, and a
-    // shader's { text }.
+    // words: a piece's may be a module made of its bytes, with the
+    // bytes after it, and a shader's { text }.
     lines(lines) {
       turn = turn.then(() => act(lines));
     },
@@ -337,6 +414,17 @@ export function session(host) {
     tellText,
     // And a text that is pasted.
     paste: (text) => tellText('(ggg shell)', 'shell-paste', text),
+    // Has the session's threads wait, each where it next looks, while
+    // no statement runs, or go on.
+    rest(is) {
+      resting = is;
+      if (!running) threads.rest(is);
+    },
+    // Ends the session's threads, wherever they are: it is over. In a
+    // browser they end with the worker that the session is in.
+    end: () => threads.end(),
+    // Its pieces so far, each [library, module], in order.
+    pieces,
     // What the session draws has another go, if it had stopped.
     again() {
       shown.halted = false;

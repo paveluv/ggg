@@ -68,10 +68,13 @@ function routed(lines) {
     const [what, a, b, c] = line;
     if (what === 'to') to = a.split(' ').map(Number);
     else if (what === 'piece') {
-      const piece = ['piece', a, new WebAssembly.Module(bytesOf(b))];
+      // the bytes too, for a session that has threads: those can be
+      // handed no module while they are at work (ggg-thread.js)
+      const bytes = bytesOf(b);
+      const piece = ['piece', a, new WebAssembly.Module(bytes)];
       for (const n of to) {
         given.get(n)?.push(piece);
-        send(n, piece);
+        send(n, [...piece, bytes]);
       }
     } else if (what === 'shader') {
       const text = new TextDecoder().decode(bytesOf(b));

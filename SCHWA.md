@@ -720,6 +720,8 @@ a thread, and `parallel-each` the same a piece at a time, each thread
 taking the next as it is done, for pieces whose work is unlike;
 `(i32.atomic.rmw.add at 1)` and the other atomic instructions; `lock!`
 / `unlock!`. A `var` is each thread's own; what is shared is in memory.
+In a session too: after `(import (ggg pool))` and `(pool-start! 7)`,
+what is defined again is what every thread runs.
 
 Files (`ggg/file.schwa`), by a path as the host has it: a file is read
 whole, and a folder's names are listed at once, in memory from `who`:

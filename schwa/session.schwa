@@ -2495,8 +2495,8 @@
                  (unless (and (= (form-length form) 2)
                               (= (form-kind (form-car (form-cdr form)))
                                  kind-int)
-                              (= (form-int-value (form-car (form-cdr form)))
-                                 (i64 shared-pages)))
+                              (<= (form-int-value (form-car (form-cdr form)))
+                                  (i64 shared-pages)))
                    (fail-at path (form-line form)
                             (string-of (str (short-form form))
                                        " is so of a session as it begins, "

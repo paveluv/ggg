@@ -1314,7 +1314,14 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   nothing to a host.
 - `ggg/thread.schwa`: an instance for each thread, on one memory. The
   program in C runs each in a thread of the system's, with a stack of
-  8 MB.
+  8 MB. A session's thread has an instance of each of its pieces, those
+  that come later too, and `end` (`threads-end!` in schwa) ends those
+  that were started with one function. What a host does so that every
+  thread has a piece before anything calls it, and to put right what a
+  stop or a trap left half done, is at the head of `js/ggg-thread.js`.
+  The code of the libraries that it calls for that, `lock-broken-off`,
+  `thread-broken-off`, `pool-broken-off` and `pool-rouse`, it finds
+  among the pieces by name, and leaves out where a session has none.
 - The network, `ggg/host.schwa`'s group "net", and `host` `random`
   (NETWORK.md): a name looked up, a connection begun, bytes handed on
   and taken as the system has them, a connection ended, a sleep until

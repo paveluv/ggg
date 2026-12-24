@@ -11,10 +11,17 @@
 ;;;
 ;;; In a module whose memory isn't shared there is one thread, and
 ;;; lock! and unlock! are nothing at all.
+;;;
+;;; In a session, what a thread runs may be broken off while it has a
+;;; lock: someone stopped it, or it trapped. Its host then has the lock
+;;; given up (lock-broken-off), or nothing would ever have it again. The
+;;; last lock that was taken is the one that is known, which is the
+;;; heap's wherever that is one of them.
 
 (library (ggg lock)
   (layer 0)
-  (export lock! unlock! sleep-while wake no-sleeping!))
+  (export lock! unlock! lock-take lock-give lock-broken-off
+          sleep-while wake no-sleeping!))
 
 ;; Whether this thread may sleep. A browser's first thread may not: its
 ;; host says so, and it asks again and again instead.
@@ -41,14 +48,18 @@
 
 ;; A lock's number is 0 free, 1 held, and 2 held while others may be
 ;; asleep for it, so that a lock that nobody else wants is taken and
-;; given up by one instruction each.
+;; given up by one instruction each. The top of a loop is where what is
+;; interruptible may be broken off, and it is come to here only without
+;; the lock: whoever has it returns.
 (func (lock-take [at (@ i32)])
   (let ([was (i32.atomic.rmw.cmpxchg at 0 1)])
-    (while was
-      ;; held: it is marked as waited for, and slept on until given up
-      (when (or (= was 2) (i32.atomic.rmw.cmpxchg at 1 2))
-        (sleep-while at 2))
-      (set! was (i32.atomic.rmw.cmpxchg at 0 2)))))
+    (when was
+      (loop again
+        ;; held: it is marked as waited for, and slept on until given up
+        (when (or (= was 2) (i32.atomic.rmw.cmpxchg at 1 2))
+          (sleep-while at 2))
+        (set! was (i32.atomic.rmw.cmpxchg at 0 2))
+        (when was (br again))))))
 
 (func (lock-give [at (@ i32)])
   ;; if it was waited for, one of those asleep is woken to take it
@@ -56,8 +67,27 @@
     (i32.atomic.store at 0)
     (wake at 1)))
 
+;; The lock that this thread has, if what it runs may be broken off: the
+;; last that it took and has not given up.
+(var held (@? i32) none)
+
+(func (lock-hold [at (@ i32)])
+  (lock-take at)
+  (set! held at))
+
+(func (lock-let-go [at (@ i32)])
+  (set! held none)
+  (lock-give at))
+
+;; Gives up the lock that what was broken off had. A session's host
+;; calls this, in the instance that it was broken off in.
+(func (lock-broken-off)
+  (when-some (at held) (lock-let-go at)))
+
 (macro (lock! at)
-  (if (shared-memory?) (lock-take at)))
+  (if (shared-memory?)
+      (if (interruptible?) (lock-hold at) (lock-take at))))
 
 (macro (unlock! at)
-  (if (shared-memory?) (lock-give at)))
+  (if (shared-memory?)
+      (if (interruptible?) (lock-let-go at) (lock-give at))))

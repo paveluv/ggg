@@ -61,6 +61,7 @@
 
 import { coded, keyboard, mods, pointing } from './page.js';
 import { Watch, shownAt } from '../js/ggg-watch.js';
+import { GONE } from '../js/ggg-thread.js';
 
 // Every session's memory is shared by its threads, and a page must be
 // isolated from other sites to share memory: where its server didn't
@@ -422,6 +423,9 @@ function close(n) {
   if (!one) return;
   clearInterval(one.stopping);
   one.ends.abort();
+  // what runs in any of its threads stops where it is, which the browser
+  // would let go on for a while
+  if (one.word) Atomics.or(one.word, 0, GONE);
   one.worker.terminate();
   if (one.sound?.port) {
     one.sound.port.postMessage({ end: true });

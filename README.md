@@ -467,12 +467,13 @@ shaders (`tools/measure.mjs`).
   planned: an iPhone app and an Android app.
   - `js/`: what any host in JavaScript does, in a browser or under Node
     with a window. `ggg.js` is the host, and is given a place to run
-    in. `ggg-thread.js` runs a thread of a module, and `ggg-app.js` a
-    module that runs in a thread of its own. `ggg-font.js` draws the
-    glyphs, `ggg-session.js` hosts a session, `ggg-file.js` gives
-    files, and `ggg-net.js` the network. `ggg-core.js` runs a desktop's
-    core, and `ggg-window.js` each of its windows. `ggg-watch.js` counts
-    how the apps of a page draw, for a window's bar and for Monitor.
+    in. `ggg-thread.js` runs a thread of a module or a session, and
+    `ggg-app.js` a module that runs in a thread of its own.
+    `ggg-font.js` draws the glyphs, `ggg-session.js` hosts a session,
+    `ggg-file.js` gives files, and `ggg-net.js` the network.
+    `ggg-core.js` runs a desktop's core, and `ggg-window.js` each of its
+    windows. `ggg-watch.js` counts how the apps of a page draw, for a
+    window's bar and for Monitor.
   - `web/`: a browser's page as that place (`page.js`), and the desktop
     (`desktop.html`). `ggg-sound.js` is the sound of a module or a
     session, in the thread that the browser's sound device calls.
@@ -963,7 +964,8 @@ them). A function's body is WAT in folded form:
   instance; the module gives the size in a custom section. The
   module's data is kept aside and put in memory once, by the first
   instance. So a thread that starts later doesn't write the module's
-  first values over what has changed since.
+  first values over what has changed since. A session has threads too,
+  and they run what you define as it goes (see "A session" below).
 - **Interrupting running code.** Nothing outside a module can stop its
   code, or make it wait, short of ending the thread that it runs in:
   the code has to check. A module whose top file, or one of its
@@ -975,7 +977,8 @@ them). A function's body is WAT in folded form:
   host's `"host" "attention"`. That returns 0 to go on, at once or
   after a wait, or anything else to stop the code there, as a trap.
   The module is left as it was, and can be called again. To ggg's
-  hosts, bit 1 means stop.
+  hosts, bit 1 means stop. Two more bits are for a session: bit 4 is a
+  bell for its threads, and bit 8 says that the session is over.
 
   - The compiler puts the checks in (`schwa/expand.schwa`,
     `schwa/link.schwa`), so you write the code as any other. A
@@ -1389,6 +1392,43 @@ that way. While a statement runs, Control-G, Escape or Control-C
 raises the word that the session's code looks at. The statement stops
 and says "it was stopped", and the session keeps all it had.
 
+A session has threads, at the terminal, in a console in a browser and in
+a desktop's window. `(pool-start! 7)` and then `parallel-for` do there
+what they do in a module (`host/js/ggg-thread.js`). Each thread is a
+worker with an instance of every piece, on the session's memory, with a
+table of its own. When you define something again, all of them run the
+new definition from then on:
+
+- A piece that a statement makes is made in every thread before anything
+  after it runs. A thread that is working, or asleep in its code, gets no
+  messages. So the first thread raises a bell in the word that the
+  thread's code checks, and the thread then looks at a shared memory,
+  where the piece's bytes are. The pool's threads are woken for that. A
+  definition of one line takes 0.1 ms with no threads, 0.7 ms with 3
+  threads, and 6 ms with 47 (under Node).
+- The data of a session's piece is put in memory once, as a module's is,
+  and not by every thread that starts. The word at 8 counts how much of
+  it is there.
+- A statement that is stopped, or that traps, may leave a lock held, or
+  a pool working on a job that nobody waits for. The host has the
+  libraries put that right. `lock-broken-off` releases the lock that the
+  thread held, and `pool-broken-off` ends the pool's threads and starts
+  as many again. A thread that doesn't check the word within a quarter
+  of a second, as in a loop of the host's, is ended where it is.
+- A thread that traps stops the statement that waits for it. The
+  statement says "it stopped: a thread of it:" and why, and what the
+  session draws stops too.
+- In a pool with nothing to do, each thread checks fifty times a second:
+  47 of them take 2% of one core.
+- A session that starts no thread does none of this. The compiler is 82
+  bytes bigger for it, and the session's compiler 703.
+
+The host in C has one thread for a session. A pool there has no threads,
+and the code that asks for the work does it. `tests/session-threads.mjs`
+has jobs that end only if every thread works on them at once. They are
+defined again as they run, and stopped and trapped in a lock and in a
+job.
+
 The console (`apps/console.schwa`) is a session at a screen. It is an
 app with the compiler in it, which calls `session-begin` and
 `session-statement` as its own functions. The compiler tells it about
@@ -1648,11 +1688,10 @@ it is for, `to` and their numbers, and a new session is said with
 the session above it: a host gives the new one a memory, a table, and
 every piece that the one above was given, in order.
 
-Not there yet: threads, since every thread would have to be given
-every piece; a statement that runs while another does; keys, the wheel
-and pasting for what a session draws; and saving a session as a file. Of
-sessions below a session: the compiler's memory of a session that ended,
-which is not given back.
+Not there yet: a session's threads in the host in C; a statement that
+runs while another does; keys, the wheel and pasting for what a session
+draws; and saving a session as a file. Of sessions below a session: the
+compiler's memory of a session that ended, which is not given back.
 
 A library's function that doesn't build in the session is left out,
 and naming it says why: `thread-start` in a session begun without
@@ -1822,8 +1861,17 @@ loaded into a session below the desktop's, in a window of its own.
   that its threads share. In a stopped window that is a statement: its
   bar says "no answer for 3 s", and the button is "stop" until it is
   broken off.
+- An app in a window has threads as it has in a page of its own: Galaxy
+  is in the ground's list, and a step of it on the machine's 48 threads
+  takes 1.1 ms there and 1.0 to 1.1 alone. Stopped, its threads wait
+  where they are, but while a statement runs. A thread that traps stops
+  what the app draws, and a statement that mends it has it go on, with
+  as many threads as before.
 - "close" ends a window's session and those below it: their workers are
-  ended, and their memories with them.
+  ended, and their memories with them. A browser lets a worker that is
+  at work go on for a while (Chromium for two seconds), so the word of
+  the session is raised as well, and its threads stop at their next
+  look, 5 ms after in a test.
 - The core has a console of its own, which needs no desktop: a line at
   the foot of the page. Control-` shows it and puts it away. It shows
   itself when there is no desktop, and when something goes wrong that no
@@ -1897,14 +1945,16 @@ loaded into a session below the desktop's, in a window of its own.
   statement broke it (`tests/desktop-console.js`); and a theme that
   Widgets, Monitor, a console and the bars all follow, that Widgets
   leaves for one of its own, and that is broken and mended
-  (`tests/desktop-theme.js`). Each is run in
+  (`tests/desktop-theme.js`); and Galaxy with every thread of the
+  machine at one job at once, its own job made one that never ends and
+  mended, and a thread that waits while its app is stopped and ends
+  with its window (`tests/desktop-threads.js`). Each is run in
   headless Chromium by `tools/shot.mjs`, which clicks and types for it
   as a person would, with the browser's own mouse and keys.
 
 Not there yet: the windows' bars drawn by the desktop, which are the
-page's; threads in a window; the host in C; and Monitor told of the
-apps by the host in C and by the window under Node, which tell it
-nothing yet. Opening
+page's; the host in C; and Monitor told of the apps by the host in C
+and by the window under Node, which tell it nothing yet. Opening
 Starlings still holds the other windows up a little: what is left is
 likely its shaders being read, which the GPU does in one thread for all.
 
@@ -2931,7 +2981,8 @@ that changes, so that schwa can keep up.
 - A thread that traps, or a piece of shared work that throws
   (`ggg/pool.schwa`), ends a program of the command line with status
   70. In a browser or a window the app is stopped, but a thread that
-  waits for that work may wait for ever.
+  waits for that work may wait for ever. A session's pool is put right,
+  and goes on.
 - The module's own memory has 32-bit addresses, and so do ggg's
   libraries: a memory with 64-bit addresses is another memory, for
   bytes. A memory besides the module's own belongs to one thread, and

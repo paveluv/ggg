@@ -12,13 +12,16 @@
 import {
   Worker as Thread, isMainThread, parentPort, workerData,
 } from 'node:worker_threads';
-import { createCanvas } from '@napi-rs/canvas';
+import { createRequire } from 'node:module';
 
 // Node's threads share a memory with nothing asked.
 globalThis.crossOriginIsolated = true;
 
+// loaded for the first canvas: a thread of an app's has none
+let canvas = null;
 globalThis.OffscreenCanvas = function OffscreenCanvas(width, height) {
-  return createCanvas(width, height);
+  canvas ??= createRequire(import.meta.url)('@napi-rs/canvas');
+  return canvas.createCanvas(width, height);
 };
 
 const threads = new Set();      // the workers made here, while they run

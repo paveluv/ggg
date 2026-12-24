@@ -57,6 +57,12 @@
     const box = one.pane.getBoundingClientRect();
     return `click:${Math.round(box.left + x)}:${Math.round(box.top + y)}`;
   };
+  // A click is for what is on the screen, and a console says what it
+  // shows before the frame that draws it: so its next one is waited for.
+  const click = async (one, x, y) => {
+    await ggg.readOf(one);
+    await shot(at(one, x, y));
+  };
   const foot = () => !document.getElementById('line')
     .classList.contains('away');
   try {
@@ -91,10 +97,10 @@
     await enter('(log "from the game")');
     await shows(its, '\n3 from the game');
     // the first definition, clicked, and what made it, clicked
-    await shot(at(its, 60, 44));
+    await click(its, 60, 44);
     await shows(its, '\n:(const ff-jar-r 60.0)');
     const over = Math.floor(0.44 * (its.pane.offsetHeight - 31));
-    await shot(at(its, 60, over - 61));
+    await click(its, 60, over - 61);
     await shows(its, '--\n(const ff-jar-r 60.0)\n--');
     await shot('key:end');
     for (let k = 0; k < 5; k++) await shot('key:backspace');
@@ -192,16 +198,16 @@
     // the top; and the form that made it, clicked
     const row = (await seen(beside)).split('\n--\n')[2].split('\n')
       .findIndex((r) => r.startsWith('const red '));
-    await shot(at(beside, 60, 44));
+    await click(beside, 60, 44);
     await shows(beside, '\n:(const field-most 600.0)');
     beside.worker.postMessage({ wheel: [0, 19 * row, performance.now()] });
-    await shot(at(beside, 60, 44));
+    await click(beside, 60, 44);
     await shows(beside, '\n:(const red (rgb #xff0000))');
     // above what it makes, which may take a line or some: a click there
     // does nothing
     const under = Math.floor(0.44 * (beside.pane.offsetHeight - 31));
     for (let k = 0; k < 5 && !(await seen(beside)).includes('\n:in'); k++) {
-      await shot(at(beside, 60, under - 61 - 19 * k));
+      await click(beside, 60, under - 61 - 19 * k);
       await sleep(50);
     }
     await shows(beside, '--\n:in (games tailwind fliers)\n'
