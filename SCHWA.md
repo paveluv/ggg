@@ -206,7 +206,10 @@ again, defines again what changed and keeps the state of what didn't
 one of those libraries: it has all the library's names, private ones
 too, and defines there, until the file is loaded again. Two programs
 go in two sessions side by side, and each session's shaders are its
-own, of what it reaches by its imports (`tests/side.mjs`). The desktop
+own, of what it reaches by its imports (`tests/side.mjs`). A library
+that every session has, `:load (ggg ui controls)`, is loaded again for
+all of them at once, or refused if one of them no longer builds with it
+(README.md, A session). The desktop
 in a browser is such a tree, a window for each session
 (`host/web/desktop.html`; README.md, A desktop).
 
@@ -442,8 +445,10 @@ A vector, a map or a text is made as a place that says what it
 holds, by `vec-of`, `map-of` or `text-of`: no maker gives a number.
 `vec-begin!` of a field copies the field's place, as an inline call
 copies what is no variable; `(vec-init! (game.shots g) who (size-of
-shot))` is the same with no copy. `(vec-i32 v i)` and `(vec-push-i32!
-v x)` are of whole numbers.
+shot))` is the same with no copy. A vector that is all zeros, as in a
+buffer, must be begun before anything is added to it: if it wasn't, the
+first push traps. `(vec-i32 v i)` and `(vec-push-i32! v x)` are of whole
+numbers.
 
 A map says what its values are, numbers or places, four bytes each:
 

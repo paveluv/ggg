@@ -1284,19 +1284,31 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   and the window under Node tell nothing yet: the function returns 0.
 - The windows of a desktop's apps (`ggg/windows.schwa`, the group
   "windows"), for the app that is the desktop alone. `show` is a table
-  of where each is, from the lowest to the top one, and which has the
-  keys, and the host does as it says; `keep` is the keys that no app is
+  of the windows, from the lowest to the top one, and which has the
+  keys, and the host does as it says. A row says where a window is, how
+  high its bar is, whether it is put away, and how it is framed: its
+  edge, its corners and its shadow. `keep` is the keys that no app is
   told of; `open` is an app opened for a window, whose number is its
-  argument; `close` and `stop` are of one window. The host calls
-  `windows-opened`, with the window that it was opened for, and
-  `windows-closed`, also for those there were before the desktop first
-  said a table; `windows-console`, for the button on a window's bar;
-  `windows-pointer`, for a window's bar and edges, and for a button that
-  goes down inside; and `windows-key`. What an app is told goes to it
-  straight, by the last table, so that it waits for no other app. While
-  the desktop can't be told, the host sees to the windows itself.
-  `web/desktop.js` does it; another host has no windows, and the
-  functions do nothing.
+  argument; `close` and `stop` are of one window; and `full-screen`
+  takes the whole screen for the desktop, or gives it back. The host
+  calls `windows-opened`, with the window that it was opened for and,
+  as a pasted text, its app's name, and `windows-closed`, also for those
+  there were before the desktop first said a table; `windows-told`, for
+  how a window draws, when that changes; `windows-pointer`, for a
+  window's bar and edges, and for a button that goes down inside;
+  `windows-key`; and `windows-full-screen-left`. What an app is told
+  goes to it straight, by the last table, so that it waits for no other
+  app. While the desktop can't be told, the host sees to the windows
+  itself, with bars of its own.
+- What a desktop draws beside its frame (`ggg/faces.schwa`, the same
+  group's `face`): a picture for a canvas that the host puts on the
+  screen, made of records and extras as a frame is, and drawn by the
+  same shader over nothing. A window's number is the face of its bar,
+  which moves with the window, and numbers from -3 down are faces of the
+  desktop's own, with rows in the table of windows. The desktop says
+  every face again at each frame, and the host draws those that changed.
+  `js/ggg.js` draws them, and `web/desktop.js` has their canvases;
+  another host has no windows, and the functions do nothing.
 - The sessions of a desktop's windows (`ggg/sessions.schwa`, the group
   "sessions"), for an app that is a console of one. `join` has the app
   told of a session, first of the last lines that were said of it;

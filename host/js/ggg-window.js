@@ -55,9 +55,13 @@
 // the session asked for it (ggg/watch.schwa); { stop } true to be given
 // no more frames, or false only to be answered; { goOn } to be given
 // frames again; to the desktop's own session, { windows: [what,
-// ...] }, what it is to be told of the windows (ggg/windows.schwa); and
-// to a console's, { sessions: { what, text, of } }, what it is told of
-// another window's session (ggg/sessions.schwa), `of` being numbers.
+// ...], text }, what it is to be told of the windows (ggg/windows.schwa),
+// with a text if it is told one, { face: { number, canvas, size } } a
+// canvas for one of its faces (ggg/faces.schwa), or without one the size
+// that there is to be of it, in pixels, [0, 0] while it isn't shown, and
+// { readFace } a face's number, for its pixels; and to a console's,
+// { sessions: { what, text, of } }, what it is told of another window's
+// session (ggg/sessions.schwa), `of` being numbers.
 // It sends the page what the session says: { said: { kind, text } } a
 // line of the kinds that ggg-session.js has, { ran } when it has done
 // what one message of the core's had it do, a statement's say, { word }
@@ -68,12 +72,12 @@
 // a second: of frames, and what the session did since the last, as
 // ggg.js tells it (state.span), when each frame was begun by the page's
 // clock, and whether it still draws (`drawing`), or has stopped by a
-// trap; { pixels } as asked, { heard } once the session says something
-// is to be heard, { watching } once it first asks what the page tells
-// of the apps, { offered } what a copy would take now, { windows } what
-// it has done with the windows, which the page hears of the desktop's
-// own session alone, and { sessions } what a console asks of another
-// window's session.
+// trap; { pixels } as asked, { facePixels } too, { heard } once the
+// session says something is to be heard, { watching } once it first
+// asks what the page tells of the apps, { offered } what a copy would
+// take now, { windows } what it has done with the windows, which the
+// page hears of the desktop's own session alone, and { sessions } what
+// a console asks of another window's session.
 
 import { boot } from './ggg.js';
 import { session } from './ggg-session.js';
@@ -130,6 +134,24 @@ function say(records) {
   }
 }
 
+// The canvases that a desktop's session draws its faces on, by their
+// numbers (ggg.js, face): each with its size, which the page says, and
+// how often it was made anew.
+const faces = new Map();
+
+function faceSized({ number, canvas: its, size: [across, down] }) {
+  if (its) {
+    faces.set(number, { canvas: its, context: null, era: 0, width: 0,
+                        height: 0, texture: null });
+  }
+  const f = faces.get(number);
+  if (!f || (f.width === across && f.height === down)) return;
+  Object.assign(f, { width: across, height: down, era: f.era + 1 });
+  // one that isn't shown is a pixel, and its room given back
+  f.canvas.width = Math.max(1, across);
+  f.canvas.height = Math.max(1, down);
+}
+
 // The window as the place of an app (ggg.js): what a page is, but that
 // the canvas is in this thread, and what happens comes as messages.
 const place = {
@@ -173,6 +195,18 @@ const place = {
   cursor: (how) => postMessage({ cursor: how }),
   offered: (text) => postMessage({ offered: text }),
   windows: (what) => postMessage({ windows: what }),
+  face(number, device, format, usage) {
+    const f = faces.get(number);
+    if (!f || !f.width) return null;
+    if (!f.context) {
+      f.context = f.canvas.getContext('webgpu');
+      f.context.configure({
+        device, format, alphaMode: 'premultiplied', usage,
+      });
+      f.texture = () => f.context.getCurrentTexture();
+    }
+    return f;
+  },
   sessions: (what) => postMessage({ sessions: what }),
   // what the page tells of the apps, which it is asked for once
   watch() {
@@ -275,7 +309,12 @@ self.onmessage = async ({ data }) => {
   else if (data.board) ({ board } = data);
   else if (data.windows) {
     const [what, ...args] = data.windows;
-    had?.tellTo('(ggg windows)', `windows-${what}`, ...args);
+    const name = `windows-${what}`;
+    if (data.text === undefined) had?.tellTo('(ggg windows)', name, ...args);
+    else had?.tellText('(ggg windows)', name, data.text, ...args);
+  } else if (data.face) faceSized(data.face);
+  else if (data.readFace !== undefined) {
+    postMessage({ facePixels: await state.readFace(data.readFace) });
   } else if (data.sessions) {
     const { what, text, of } = data.sessions;
     const name = `sessions-${what}`;

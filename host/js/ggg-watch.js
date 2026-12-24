@@ -85,20 +85,34 @@ export class Watched {
     this.begun = performance.now();
     this.unseen = false;        // it is given no frames now
     this.stopped = false;
+    this.away = false;          // its window is put away
     this.restedAt = Infinity;   // when it was last given none, being
-    this.wentOnAt = 0;          // stopped, and when it was to go on
-  }
+    this.wentOnAt = 0;          // stopped or away, and when it was to
+  }                             // go on
 
   // It is given no frames from `at` on, until it is to go on.
   rest(at) {
     this.stopped = true;
-    this.restedAt = at;
-    this.wentOnAt = Infinity;
+    this.idle(at);
   }
 
   goOn() {
     this.stopped = false;
-    this.wentOnAt = performance.now();
+    this.idle();
+  }
+
+  // Its window is put away, or is back: the same, but for its name.
+  hide(is) {
+    this.away = this.unseen = is;
+    this.idle();
+  }
+
+  idle(at = performance.now()) {
+    if (!this.stopped && !this.away) this.wentOnAt = performance.now();
+    else if (this.wentOnAt !== Infinity) {
+      this.restedAt = at;
+      this.wentOnAt = Infinity;
+    }
   }
 
   // A span of what its thread said of the last half second, its times

@@ -40,7 +40,7 @@
           import-named library-file header-layer! export! load-library!
           form-said clause? library-path
           library-folder! mistakes-said! mistakes-text stopped
-          define-form! definition-begins!
+          define-form! definition-begins! sums-later! sums-whole!
           module-shader shader-span shader-seen?))
 
 ;;; ---------------------------------------------------------------- definitions
@@ -224,6 +224,7 @@
       (fail-at c-path line
                (string-of (str (form-name (sure c-forms) name))
                           " doesn't have its hook's signature")))
+    (use! (i32 old))
     (cond
       ;; a hook of the session's own is defined again, as any name of
       ;; the session's is, and is a hook still
@@ -279,7 +280,15 @@
        (set! (fn.placed (sure-is fn old)) 0)
        (set! (fn.expanded (sure-is fn old)) 0)
        (set! (fn.code (sure-is fn old)) 0)
-       (vec-shorten! (fn.locals (sure-is fn old)) 0)])))
+       (vec-shorten! (fn.locals (sure-is fn old)) 0)
+       ;; of the unit that is defined, if a file's is noted: the impl's,
+       ;; which knows the one that declared the hook
+       (when units-noted
+         (let ([f (sure-is fn old)]
+               [was ((@? unit) (def.unit (sure-is fn old)))])
+           (note-unit! f)
+           (when-some (u ((@? unit) (def.unit f)))
+             (unless (= u was) (set! (unit.hook u) was)))))])))
 
 ;; Whether the function being defined is one that is written out where
 ;; it is called: it says so before it has its name, since a session
@@ -709,8 +718,12 @@
 ;; Whether the shader of a number is one of the session's whose shaders
 ;; are written, if any is (defs.schwa, shade-for).
 (func (shader-seen? [k i32]) -> i32
-  (let ([(lib name first second) (shader-at k)])
-    (shade-sees? ((@? lib) lib))))
+  (let ([(in name first second) (shader-at k)])
+    (and (shade-sees? ((@? lib) in))
+         ;; one that a file named, and doesn't since, is none
+         (if-some (l ((@? lib) in))
+           (then (map-has? (lib.defs l) name))
+           (else 1)))))
 
 ;; (start function) names the function that runs as an instance of the
 ;; module is made: one that takes nothing and returns nothing.
@@ -1236,6 +1249,7 @@
         [type (type-named (form-car rest) line)]
         [init (form-cdr rest)]
         [g (gvar-new atom line type 0)])
+    (when init (set! (gvar.first g) (form-car init)))
     (cond
       ;; a reference begins as none, or as what is made of constants as
       ;; the module is
@@ -1466,13 +1480,17 @@
                    "a layout that takes types begins as no other does"))
         ;; a family is closed by its sum: what begins as it does is one
         ;; of the kinds that it says
-        (when (layout-def.sum (sure-is layout-def b))
+        (when (and (layout-def.sum (sure-is layout-def b))
+                   ;; but for one that a session defines again
+                   (not (kind-again? (sure-is layout-def b)
+                                     (form-atom name))))
           (fail-at c-path line
                    (string-of
                     (str (atom-str (sure c-atoms) (def.atom (sure b))))
                               " is one of the layouts that its sum-layout "
                               "says, and " (str (form-name (sure c-forms) name))
                               " is none of them")))
+        (use! (i32 b))
         (set! (layout-def.base (sure l)) (sure-is layout-def b))
         (set! (layout-def.next-sub (sure l))
               (layout-def.subs (sure-is layout-def b)))
@@ -1628,12 +1646,110 @@
       (when-some (was was)
         (let ([now (lib-ref c-lib (form-atom name))]
               [names (layout-def.names (sure l))])
-          (when (= now l) (forget-derived! was names))
+          (when (= now l)
+            (forget-derived! was names)
+            (when-is (was layout-def was) (sum-taken! was (sure l))))
           ;; in a session a field that is as it was stays, and so may
           ;; the layout: each field is of the layout that is kept
           (for (i 0 (vec-count names))
             (when-is (f field (lib-ref c-lib (vec-i32 names i)))
+              (word-changes! ((@ i32) (place-of (field.layout f))))
               (set! (field.layout f) (i32 now)))))))))
+
+;;; In a session a layout that is of a sum-layout may be defined again,
+;;; as a family or as a kind, and so may the sum-layout.
+
+;; Whether a layout of a name is one that a session defines again, which
+;; begins as a family does: one of its kinds; or while a file is loaded
+;; again, any, whose sum-layout is to come (sums-whole!).
+(func (kind-again? [family (@ layout-def)] [name i32]) -> i32
+  (when (= c-session-defs none) (return 0))
+  (when sums-later (return 1))
+  (when-is (k layout-def ((@? def) (map-get (lib.defs (sure c-lib)) name 0)))
+    (return (and (!= k family) (= (layout-def.family k) family))))
+  0)
+
+;; Has a layout take the place of the one that it is defined again as,
+;; `was`, in the sum-layout that this was of.
+(func (sum-taken! [was (@ layout-def)] [now (@ layout-def)])
+  (when-some (family (layout-def.family was))
+    (when-some (s (layout-def.sum family))
+      (for (i 0 (vec-count (sum-def.kinds s)))
+        (let ([row (vec-at (sum-def.kinds s) i)])
+          (when (= (sum-kind.kind row) was)
+            (word-changes! ((@ i32) (place-of (sum-kind.kind row))))
+            (set! (sum-kind.kind row) now)
+            (set! (layout-def.family now) family))))))
+  (when-some (s (layout-def.sum was))
+    (set! (layout-def.sum now) s)
+    (for (i 0 (vec-count (sum-def.kinds s)))
+      (let ([kind (sum-kind.kind (vec-at (sum-def.kinds s) i))])
+        (word-changes! ((@ i32) (place-of (layout-def.family kind))))
+        (set! (layout-def.family kind) now)))))
+
+;; Takes a family's sum from it, for one that is said again, and returns
+;; it, or none.
+(func (sum-parted! [family (@ layout-def)]) -> (@? sum-def)
+  (let ([was (layout-def.sum family)])
+    (when-some (s was)
+      (word-changes! ((@ i32) (place-of (layout-def.sum family))))
+      (set! (layout-def.sum family) none)
+      (for (i 0 (vec-count (sum-def.kinds s)))
+        (let ([kind (sum-kind.kind (vec-at (sum-def.kinds s) i))])
+          (word-changes! ((@ i32) (place-of (layout-def.family kind))))
+          (set! (layout-def.family kind) none))))
+    was))
+
+;; Whether two sums say the same kinds, each by the same numbers.
+(func (same-sum? [a (@ sum-def)] [b (@ sum-def)]) -> i32
+  (unless (= (vec-count (sum-def.kinds a)) (vec-count (sum-def.kinds b)))
+    (return 0))
+  (for (i 0 (vec-count (sum-def.kinds a)))
+    (let ([x (vec-at (sum-def.kinds a) i)]
+          [y (vec-at (sum-def.kinds b) i)])
+      (unless (and (= (sum-kind.kind x) (sum-kind.kind y))
+                   (= (sum-kind.count x) (sum-kind.count y))
+                   (same-types? (sum-kind.numbers x) (sum-kind.numbers y)
+                                (sum-kind.count x)))
+        (return 0))))
+  1)
+
+;; Has what was made of a sum's layouts be made again: it says other
+;; kinds now, or tells them otherwise.
+(func (sum-changed! [family (@ layout-def)] [s (@ sum-def)])
+  (word-changes! ((@ i32) (place-of (layout-def.changed family))))
+  (set! (layout-def.changed family) (next-seq!))
+  (for (i 0 (vec-count (sum-def.kinds s)))
+    (let ([kind (sum-kind.kind (vec-at (sum-def.kinds s) i))])
+      (word-changes! ((@ i32) (place-of (layout-def.changed kind))))
+      (set! (layout-def.changed kind) (next-seq!)))))
+
+;; Whether a file is being loaded again, whose layouts may come before
+;; the sum-layout that says them; and once it is loaded, refuses one
+;; that begins as a family does and is none of the kinds.
+(var sums-later i32 0)
+
+(func (sums-later! [yes i32])
+  (set! sums-later yes))
+
+(func (sums-whole! [l (@ lib)])
+  (let ([defs (lib.defs l)]
+        [i (map-next (lib.defs l) 0)])
+    (while (>= i 0)
+      (when-is (family layout-def ((@ def) (map-value-at defs i)))
+        (when-some (s (layout-def.sum family))
+          (let ([sub (layout-def.subs family)])
+            (while-some (at sub (layout-def.next-sub at))
+              (when (and (still? at) (!= (layout-def.family at) family))
+                (fail-at c-path (layout-def.line at)
+                         (string-of
+                          (str (atom-str (sure c-atoms)
+                                         (layout-def.atom family)))
+                          " is one of the layouts that its sum-layout says, "
+                          "and "
+                          (str (atom-str (sure c-atoms) (layout-def.atom at)))
+                          " is none of them")))))))
+      (set! i (map-next defs (+ i 1))))))
 
 ;; A kind's number, in a sum-layout: known as the module is built, and
 ;; an i32.
@@ -1676,6 +1792,8 @@
           [said (form-name (sure c-forms) (form-car head))]
           [family (lib-ref c-lib (form-atom (form-car head)))]
           [s (sum-new!)]
+          ;; in a session, what it said before, if it did
+          [was (@? sum-def) none]
           ;; every kind's numbers, in a row
           [all (vec-of c-who i32)])
       (unless (and (is? layout-def family)
@@ -1687,6 +1805,9 @@
                  (string-of (str said) " is a layout of "
                             (str (lib-label (def.lib (sure family))))
                             ", and what it is one of is said there")))
+      (when c-session-defs
+        (use! (i32 family))
+        (set! was (sum-parted! (sure-is layout-def family))))
       (when (layout-def.sum (sure-is layout-def family))
         (fail-at c-path line
                  (string-of (str said) " has a sum-layout already")))
@@ -1716,6 +1837,7 @@
                          (= (layout-def.takes (sure-is layout-def kind)) 0))
               (fail-at c-path line
                        (string-of (str named) " is not a layout")))
+            (use! (i32 kind))
             (when (= kind family)
               (fail-at c-path line
                        (string-of (str said) " is the family, and none of "
@@ -1777,7 +1899,7 @@
               (for (i 0 m)
                 (when (= (sum-kind.kind (vec-at kinds i)) sub)
                   (set! found 1)))
-              (unless found (set! lacks sub))))
+              (unless (or found (not (still? at))) (set! lacks sub))))
           (when-some (lacks lacks)
             (fail-at c-path line
                      (string-of
@@ -1815,7 +1937,11 @@
         (set! (layout-def.sum (sure-is layout-def family)) s)
         (for (i 0 m)
           (set! (layout-def.family (sum-kind.kind (vec-at kinds i)))
-                (sure-is layout-def family)))))))
+                (sure-is layout-def family)))
+        (when-some (was was)
+          (unless (same-sum? was s)
+            (sum-changed! (sure-is layout-def family) was)
+            (sum-changed! (sure-is layout-def family) s)))))))
 
 ;; Returns the place's type that a field's type names, (@ shot) or a
 ;; name that a library gave one; or 0 if it names none.
@@ -1905,6 +2031,8 @@
                 (str (atom-str (sure c-atoms) (fn.atom (sure-is fn d))))
                           " is written for any type, and the host is not "
                           "given it: a function of one type calls it")))
+    ;; a session's pieces give the host all that they have
+    (when c-session-defs (return))
     (exposed-once! name line)
     (let ([e (vec-push! (sure c-exports))])
       (set! (export-entry.name e) name)
@@ -2668,8 +2796,21 @@
 ;; one that the form defines.
 (func (defined-or-said! [l (@ lib)] [form (@? form)] [line i32])
   (let ([seq c-seq])
+    (when units-noted
+      (let ([u (mem-new c-who unit)])
+        (memory.fill u 0 (size-of unit))
+        (set! (unit.form u) form)
+        (set! (unit.order u) (next-seq!))
+        (set! (unit.lib u) l)
+        (set! (unit.path u) (lib.path l))
+        (set! (unit.looked u) (vec-of c-who i32))
+        (in-unit! u)
+        (drop (uses-into! (unit.looked u)))))
     (try
       (define-form! form line)
+      (when units-noted
+        (in-unit! none)
+        (drop (uses-into! none)))
       (catch (mistake message path at)
         (said! form none (+ (* seq 2) 1) message path at)
         (let ([defs (lib.defs l)]

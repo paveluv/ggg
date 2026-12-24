@@ -456,9 +456,10 @@ shaders (`tools/measure.mjs`).
   - Demos, the directory of the demos, which the page shows first. To
     add a demo, add a row to its table.
 - `desktop/`: the desktop's own files: its core, which is the compiler
-  of all its windows (`core.schwa`); the ground, the windows and the
-  keys (`desktop.schwa`); and its consoles (`console.schwa`), whose
-  screen the Console demo has too (`console/view.schwa`).
+  of all its windows (`core.schwa`); the windows with their bars, the
+  taskbar, the menus and the launcher (`desktop.schwa`); its consoles
+  (`console.schwa`), whose screen the Console demo has too
+  (`console/view.schwa`); and its manual test (`checks.schwa`).
 - `host/`: the hosts, in JavaScript and C: the only part of ggg that
   isn't written in schwa. There is a folder for each host, and folders
   for what several share.
@@ -623,8 +624,6 @@ numbers here leave room between them.
     is run with.
   - `watch` (`ggg/watch.schwa`): how the apps that the host runs draw,
     for an app that watches them, as Monitor does.
-  - `windows` (`ggg/windows.schwa`): what a desktop asks of its host
-    about its apps' windows, and what the host tells it of them.
 - **20**: schwac's libraries (`schwa/`). They import only libraries of
   layers 0 and 10. Everything else is above them, and they know none
   of it. The top file of schwac adds `(ggg program)`, so that it runs
@@ -693,6 +692,8 @@ numbers here leave room between them.
   - `transform` (`ggg/transform.schwa`): groups of what gfx draws, each
     moved, turned and sized as one.
   - `onto` (`ggg/onto.schwa`): what gfx draws, drawn onto a texture.
+  - `faces` (`ggg/faces.schwa`): what gfx draws, drawn beside the frame
+    on a canvas of its own: a window's bar, or a menu over the windows.
   - `unicode` (`ggg/unicode.schwa`): any Unicode character drawn as
     itself. Without it, gfx draws Latin, General Punctuation, the euro
     sign and the signs ≠ ≤ ≥, and any other character as U+FFFD.
@@ -708,8 +709,11 @@ numbers here leave room between them.
     and the host passes that on when the user copies.
   - `program` (`ggg/program.schwa`): the same for a program with no
     screen: a `main` and its arguments.
-- **55**: `sessions` (`ggg/sessions.schwa`): what a desktop's console
-  asks of the session of another window, and what it is told of it.
+- **55**:
+  - `sessions` (`ggg/sessions.schwa`): what a desktop's console asks of
+    the session of another window, and what it is told of it.
+  - `windows` (`ggg/windows.schwa`): what a desktop asks of its host
+    about its apps' windows, and what the host tells it of them.
 - **60**: the widget kit, `ggg/ui/` (`UI.md`). Each part is a library
   of its own: `kit`, the core; `themes` and `parts`, the themes and
   what they draw; `controls`; `edit`, typed text; `lists`, lists and
@@ -1175,15 +1179,15 @@ one string at build time.
 
 `(data name i32 1 2 3)` puts numbers in memory when the module starts:
 `u8`, `i8`, `u16`, `i16`, `i32`, `i64`, `f32` or `f64`. `(size-of
-name)` is its size in bytes. `(data names (@ str) "one" "two")` is
-data of a place's type, here a table of strings: `names` is an `(@ (@
-str))`, and `(^ (+ names 1))` is the second string. Data of places
-holds strings, places known at build time, or `none` under an
-`(@? T)`. In `i32` data a string is its address, read back with a
-cast: `((@ str) (i32.load p))`. `(data-aside name i32 1 2 3)` keeps
-numbers aside instead, in no memory, until `(memory.init name to from
-n)` copies them to a place, as often as you like: for example, the
-first values of what a program resets to how it began. `(data.drop
+name)` is its size in bytes, and a buffer's too. `(data names (@ str)
+"one" "two")` is data of a place's type, here a table of strings:
+`names` is an `(@ (@ str))`, and `(^ (+ names 1))` is the second
+string. Data of places holds strings, places known at build time, or
+`none` under an `(@? T)`. In `i32` data a string is its address, read
+back with a cast: `((@ str) (i32.load p))`. `(data-aside name i32 1 2
+3)` keeps numbers aside instead, in no memory, until `(memory.init name
+to from n)` copies them to a place, as often as you like: for example,
+the first values of what a program resets to how it began. `(data.drop
 name)` releases them.
 
 An `if` whose test is known at build time compiles to the branch it
@@ -1522,7 +1526,9 @@ statements) runs about six times as fast as under the Chez compiler.
   first value, as by `set!`. Any other definition written just as it
   was changes nothing. One that is built again because of another
   keeps what it holds, where that is the same: a global its value, a
-  buffer its bytes, a table its elements. A function with a new body
+  buffer its bytes, a table its elements. Where it isn't, it begins
+  again: a buffer of a layout with one field more, or a global whose
+  first value is a constant that has changed. A function with a new body
   takes the old one's place, and nothing is built again but what holds
   the function itself: a reference to it, or elements kept aside. A
   field that a layout or a struct no longer has is taken out with it,
@@ -1535,6 +1541,8 @@ statements) runs about six times as fast as under the Chez compiler.
   - "implemented": a hook that an `impl` gave its first body;
   - "reimplemented": a hook that had been given a body before;
   - "recompiled": what else was built again because of the statement;
+  - "begun again": the variables and the memory among those, which no
+    longer hold what they held;
   - "no longer defined": what the statement took out;
   - "imported": the libraries that an `(import ...)` brought in.
 
@@ -1623,8 +1631,10 @@ then (`tests/load.mjs`, with `tests/load.txt`).
   statement's forms are: what is written as it was is "unchanged" and
   keeps what it holds, a global its value and a hook the body that it
   was given; what is not is "redefined", and what was made of it
-  "recompiled". A load that doesn't build is refused whole, and says
-  the file and line. A name that a file no longer defines stays.
+  "recompiled". A variable whose first value is another begins again
+  with that, and is "begun again" too. A load that doesn't build is
+  refused whole, and says the file and line. A name that a file no
+  longer defines stays.
 - The forms of a load, and of a `(begin ...)`, are all defined before
   any is built, so a function may call one that is defined after it,
   as in a file.
@@ -1679,8 +1689,52 @@ then (`tests/load.mjs`, with `tests/load.txt`).
   again unchanged, in 3 ms, with no piece. A frame of its game takes
   10.7 µs of the CPU, against 9.2 µs as its module, a call through the
   table costing that much more (Node, the median of 3,000 frames).
-- A library that is loaded sealed, as ggg's are, isn't loaded again
-  from its file yet: `:load (ggg base)` is refused.
+
+A library that every session has, as they all have ggg's, is loaded
+again in the same way, for all of them at once. Change how a button is
+drawn in `ggg/ui/controls.schwa`, save the file, and enter `:load (ggg
+ui controls)` in any console. The buttons of every open app, of the
+desktop and of the consoles are drawn the new way from the next frame,
+and each app goes on where it was:
+
+```
+> :load (ggg ui controls)
+loaded (ggg ui controls): 1 redefined, 60 unchanged
+redefined in (ggg ui controls): ui-button
+recompiled: 2 functions in (ggg ui controls), 3 in (ggg ui lists),
+3 in (ggg ui dates), 8 in (apps widgets)
+```
+
+- Each session keeps what its variables and memory hold, but for what
+  is of another type or size now, or begins with another value. That
+  begins again in every session, and the answer names it, "begun again
+  in (ggg ui kit): ui-theme". A session's own body for a hook stays,
+  though the library's changes.
+- If an app no longer builds with the change, nothing changes anywhere,
+  and the answer says which app and what of it: "(ggg ui lists) has no
+  ui-tree-item to import now: then page-lists of (apps widgets) no
+  longer builds". So it is with a mistake in the file.
+- A name that the file no longer exports is gone, if nothing uses it. A
+  new one is there for all that import the library, and a library that
+  the file imports now and none had is loaded. A session that begins
+  later has all of it as the file says.
+- What a library's functions call of another library's, they call
+  directly, which is why those of the libraries over the changed one
+  are recompiled too. The compiler takes 2 ms for the button above,
+  with four sessions open, and 7 ms for one field more in the theme's
+  layout, of which 16 pieces are made. A library loaded again as it was
+  takes 1 ms, and nothing is made (Node, medians of 30).
+- A session keeps what it builds: about 1 MB of the compiler's memory
+  for each load of the button, and 5 MB for each of the theme's field.
+  Before 2 GB of it are taken a statement is refused, and says that the
+  session is to be begun again; in a browser, load the page again.
+- Shaders are written again where they have changed, each session's its
+  own. The sound of an app goes on by the new library, and so do its
+  threads (`tests/desktop-reload.js`, `tests/desktop-sound.js`,
+  `tests/desktop-threads.js`).
+- `:in` is for the libraries that a session loaded as its own, and not
+  for these: change the file. `(meta prelude)`, the language's own
+  macros, isn't loaded again.
 
 The compiler lays memory out and gives places in the table for all the
 sessions at once, and never gives an address or a place to another
@@ -1716,10 +1770,13 @@ those pieces has just what the struct needs with it.
 `host/web/desktop.html` is a desktop in a browser: a tree of sessions,
 a window for each. Its first statement begins the tree; the desktop
 (`desktop/desktop.schwa`) is loaded into a session below the first,
-from its source, and draws the ground under the windows, a list of
-apps on it. A click on one opens the app, as a page opens another
-(`open-app`): the desktop says which, by its file, and the page has it
-loaded into a session below the desktop's, in a window of its own.
+from its source. It draws the ground under the windows, a bar on each
+window, and a taskbar along the bottom. F1 opens the launcher: type a
+part of an app's name, and Return opens the app, as a page opens
+another (`open-app`). The desktop says which app, by its file, and the
+page has it loaded into a session below the desktop's, in a window of
+its own. To try all that a desktop does, open Checks in the launcher: it
+shows one check at a time, what to do and what you should then see.
 
 - The compiler of the tree is the core, a module of its own
   (`desktop/core.schwa`, `./build core`): the session's compiler, with
@@ -1774,16 +1831,35 @@ loaded into a session below the desktop's, in a window of its own.
   session has the bodies that the desktop gave the shell's hooks, and
   would begin as the desktop does. An app that can't be loaded is
   said, and its window goes.
-- The desktop says where the windows are, which is over which, and
-  which has the keys, as one table (`ggg/windows.schwa`), and the page
-  does as the table says. So all of it is schwa, in
-  `desktop/desktop.schwa`: a window that is clicked comes to the top
-  and has the keys, its bar moves it, its edges and corners make it
-  bigger or smaller, and two clicks on its bar have it fill the
-  desktop, or go back. Alt+N is the next window, Alt+W closes the one
-  that has the keys, and Alt+Return has it fill the desktop: keys that
-  the desktop keeps, and no app is told of.
-- Alt+C, or "console" on a window's bar, opens a console for the
+- The desktop says where the windows are, which is over which, how each
+  is framed, and which has the keys, as one table (`ggg/windows.schwa`),
+  and the page does as the table says. So all of it is schwa, in
+  `desktop/desktop.schwa`:
+  - A window that you click comes to the top and has the keys. Its bar
+    moves it, and its edges and corners make it bigger or smaller. Two
+    clicks on its bar have it fill the desktop, or put it back.
+  - The buttons on a bar open the window's console, stop its app, put
+    the window away, have it fill the desktop, and close it. Rest the
+    pointer on a button, and a tip says what it does.
+  - The taskbar has a button for each window. It brings the window to
+    the top, or puts it away if it is there already. A window that is
+    put away is given no frames.
+  - A click of the right button on a bar, or on the window's button in
+    the taskbar, opens a menu for the window. On the ground, it opens
+    the desktop's menu, which also puts the windows side by side.
+  - These keys are the desktop's, and no app is told of them: F1 for the
+    launcher, Alt+N for the next window, Alt+M to put a window away,
+    Alt+Return to have it fill the desktop, Alt+F to give it the whole
+    screen, Alt+G to put the windows side by side, and Alt+W to close
+    one. A row of a table in `desktop.schwa` says what each key does.
+- What the desktop draws over and around the windows is on canvases of
+  its own (`ggg/faces.schwa`): a strip for each window's bar, one for the
+  taskbar, a small one for a tip, and one as big as the screen while a
+  menu or the launcher is open. The page moves a window's bar and its
+  app's picture together, so neither is ever a frame behind the other.
+  The desktop draws all of them with its one GPU device, and a canvas
+  whose picture is the same as before is not drawn again.
+- Alt+C, or the arrow on a window's bar, opens a console for the
   window, beside it. What is typed there changes the app as it goes
   on. Try it with Fireflies: `(const ff-jar-r 60.0)`, and Return, and
   the jar is bigger. Alt+C goes back to the app, and to its console
@@ -1801,13 +1877,15 @@ loaded into a session below the desktop's, in a window of its own.
   ```
 
   The file itself is not changed: to keep a change, make it there too.
-- The console shows all that the app's session says, whoever asked:
-  what it logs, a mistake, a statement typed elsewhere, and the last
-  200 lines from before it was opened. `:load (games fireflies)` loads
-  the file again, as it is on the disk now, and what changed in it is
-  defined again. An app waits while a statement of its session's runs,
-  as the two share its memory; Escape breaks the statement off.
-  Control-G in a console stops the console's app.
+- The console shows all that the app's session says, whoever asked: what
+  it logs, a mistake, a statement typed elsewhere, and the last 200
+  lines from before it was opened. `:load (games fireflies)` loads the
+  file again, as it is on the disk now, and what changed in it is
+  defined again. `:load (ggg ui controls)` does so with a library of
+  ggg's, for every app and the desktop at once. An app waits while a
+  statement of its session's runs, as the two share its memory; Escape
+  breaks the statement off. Control-G in a console stops the console's
+  app.
 - The desktop has a console too: click the ground, then Alt+C. All of
   the desktop is defined again as it runs, so this says where the next
   window goes:
@@ -1816,6 +1894,8 @@ loaded into a session below the desktop's, in a window of its own.
   (func (desk-place! [p (@ win-place)] [k i32])
     (desk-put! p 420.0 90.0 300.0 210.0))
   ```
+
+  And `(const desk-bar-h 50.0)` makes every window's bar higher at once.
 
 - The desktop, the windows' bars, the consoles and every app drawn by
   the widget kit share a theme, which one function of the desktop's
@@ -1855,31 +1935,33 @@ loaded into a session below the desktop's, in a window of its own.
   the desktop, and 8.5 to 9.0 alone in a page (headless Chromium at 60
   Hz, three rounds of 300 moves): the wait for the next frame.
 - With no desktop, or while it is broken or busy, the page sees to the
-  windows itself, in the same way but for the desktop's own keys, so
-  that a statement can mend it: once it can be told again, it is told
-  what was opened and closed meanwhile.
-- A window's "stop", or Control-G, stops its app: the frame it is
-  making is done, and it is given no more; it is told nothing of the
-  keys and the pointer; and its sound is quiet. The window shows its
-  last frame, and its bar and Monitor say "stopped". Its session is
+  windows itself. It draws plain bars with a few buttons, moves the
+  windows and gives them the keys, and shows those that were put away;
+  there is no taskbar, launcher or menu. So a statement can mend the
+  desktop. Once it can be told again, the windows are as it last said,
+  and it is told what was opened and closed meanwhile.
+- The square on a window's bar, or Control-G, stops its app: the frame
+  it is making is done, and it is given no more; it is told nothing of
+  the keys and the pointer; and its sound is quiet. The window shows
+  its last frame, and its bar and Monitor say "stopped". Its session is
   there as before, so a statement can look at what it has, or change
-  it. The button is "go on" then: the app goes on from where it was,
-  and is told of a key that was let go meanwhile. Code that never ends
-  keeps the window from answering, and after half a second is broken
-  off at its next look, as every session is interruptible, on a memory
-  that its threads share. In a stopped window that is a statement: its
-  bar says "no answer for 3 s", and the button is "stop" until it is
-  broken off.
+  it. The square is a triangle then, which has the app go on from where
+  it was; it is told of a key that was let go meanwhile. Code that
+  never ends keeps the window from answering, and after half a second
+  is broken off at its next look, as every session is interruptible, on
+  a memory that its threads share. In a stopped window that is a
+  statement: its bar says "no answer for 3 s", and the button stops it
+  until it is broken off.
 - An app in a window has threads as it has in a page of its own: Galaxy
-  is in the ground's list, and a step of it on the machine's 48 threads
+  is in the launcher, and a step of it on the machine's 48 threads
   takes 1.1 ms there and 1.0 to 1.1 alone. Stopped, its threads wait
   where they are, but while a statement runs. A thread that traps stops
   what the app draws, and a statement that mends it has it go on, with
   as many threads as before.
-- "close" ends a window's session and those below it: their workers are
-  ended, and their memories with them. A browser lets a worker that is
-  at work go on for a while (Chromium for two seconds), so the word of
-  the session is raised as well, and its threads stop at their next
+- Closing a window ends its session and those below it: their workers
+  are ended, and their memories with them. A browser lets a worker that
+  is at work go on for a while (Chromium for two seconds), so the word
+  of the session is raised as well, and its threads stop at their next
   look, 5 ms after in a test.
 - The core has a console of its own, which needs no desktop: a line at
   the foot of the page. Control-` shows it and puts it away. It shows
@@ -1895,18 +1977,20 @@ loaded into a session below the desktop's, in a window of its own.
   second; the screen's frames that it missed, a frame that comes two
   refreshes after its last having missed one, and so on; and how long
   from a key or the pointer until the frame that answers it is given to
-  the GPU, at the mean: "60 fps · 0% missed · input 8.1 ms" for
-  Fireflies in headless Chromium. A window that has drawn nothing for a
-  second, as while a long statement runs in it, says so: "no frame for
-  3 s". The time for which it was stopped is not missed. The screen's
-  refresh is what the page's own frames wait, mostly. When a window's
-  frame is on the screen, no browser says, of a canvas drawn by a
-  worker: the only measure a browser has (Event Timing) is the page's,
-  and ends at the page's own next frame. The page tells a window when a
-  key went down by its own clock, and the window's thread has one of
-  its own, which began when the thread was made: the window counts from
-  the page's, so what an app says of it ("host" "latency", Tailwind's
-  ITS) is right in a window too.
+  the GPU, at the mean: "60 fps · input 8.1 ms" for Fireflies in
+  headless Chromium, or "58 fps · 3.3% missed" when it missed some. The
+  page counts, and tells the desktop, which says it on the bar. A
+  window that has drawn nothing for a second, as while a long statement
+  runs in it, says so: "no frame for 3 s". The time for which it was
+  stopped is not missed. The screen's refresh is what the page's own
+  frames wait, mostly. When a window's frame is on the screen, no
+  browser says, of a canvas drawn by a worker: the only measure a
+  browser has (Event Timing) is the page's, and ends at the page's own
+  next frame. The page tells a window when a key went down by its own
+  clock, and the window's thread has one of its own, which began when
+  the thread was made: the window counts from the page's, so what an
+  app says of it ("host" "latency", Tailwind's ITS) is right in a
+  window too.
 - Each window draws with a GPU device of its own, and Chromium puts
   every device's work, and the screen's own, through one thread of
   its GPU process: where one of them waits there for the driver, as
@@ -1922,7 +2006,7 @@ loaded into a session below the desktop's, in a window of its own.
   turn of its own, half again what the frame costs it. Tailwind in a
   window on the ground, on an NVIDIA GPU at 60 Hz, had that thread
   take 369 turns a second, and takes 127: as many as alone, 125.
-- Monitor (`apps/monitor.schwa`), in the ground's list, shows every
+- Monitor (`apps/monitor.schwa`), in the launcher, shows every
   window as a row of a table and a line on each of six charts. The
   page counts how each window draws, half a second at a time, and
   keeps each one's last two minutes (`host/js/ggg-watch.js`). An app
@@ -1942,28 +2026,28 @@ loaded into a session below the desktop's, in a window of its own.
   so are the ground and two games that each draw
   (`tests/desktop-apps.js`); windows placed, dragged, filled and given
   the keys by the desktop, one of its functions defined again, and then
-  broken and mended (`tests/desktop-windows.js`); and Beeps in a
-  window, heard as a coin as loud as its module's is, made a sound side
-  by its first coin, which the desktop's own session never is
-  (`tests/desktop-sound.js`); and Monitor, told of every window, itself
-  marked, and of Tailwind alone in a page beside the desktop, and
-  reading what it was told as the host wrote it
-  (`tests/desktop-monitor.js`); and a console, which changes Fireflies,
-  shows and edits what it is made of, and stops a statement that never
-  ends, with the desktop's own, which mends the desktop after a
-  statement broke it (`tests/desktop-console.js`); and a theme that
-  Widgets, Monitor, a console and the bars all follow, that Widgets
-  leaves for one of its own, and that is broken and mended
+  broken and mended (`tests/desktop-windows.js`); the buttons of the
+  bars, the taskbar, the menus, the launcher and the full screen
+  (`tests/desktop-bars.js`); and Beeps in a window, heard as a coin as
+  loud as its module's is, made a sound side by its first coin, which
+  the desktop's own session never is (`tests/desktop-sound.js`); and
+  Monitor, told of every window, itself marked, and of Tailwind alone
+  in a page beside the desktop, and reading what it was told as the
+  host wrote it (`tests/desktop-monitor.js`); and a console, which
+  changes Fireflies, shows and edits what it is made of, and stops a
+  statement that never ends, with the desktop's own, which mends the
+  desktop after a statement broke it (`tests/desktop-console.js`); and
+  a theme that Widgets, Monitor, a console and the bars all follow,
+  that Widgets leaves for one of its own, and that is broken and mended
   (`tests/desktop-theme.js`); and Galaxy with every thread of the
   machine at one job at once, its own job made one that never ends and
   mended, and a thread that waits while its app is stopped and ends
-  with its window (`tests/desktop-threads.js`). Each is run in
-  headless Chromium by `tools/shot.mjs`, which clicks and types for it
-  as a person would, with the browser's own mouse and keys.
+  with its window (`tests/desktop-threads.js`). Each is run in headless
+  Chromium by `tools/shot.mjs`, which clicks and types for it as a
+  person would, with the browser's own mouse and keys.
 
-Not there yet: the windows' bars drawn by the desktop, which are the
-page's; the host in C; and Monitor told of the apps by the host in C
-and by the window under Node, which tell it nothing yet. Opening
+Not there yet: the host in C; and Monitor told of the apps by the host
+in C and by the window under Node, which tell it nothing yet. Opening
 Starlings still holds the other windows up a little: what is left is
 likely its shaders being read, which the GPU does in one thread for all.
 

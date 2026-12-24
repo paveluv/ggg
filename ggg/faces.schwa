@@ -1,0 +1,58 @@
+;;; ggg/faces.schwa — pictures that a desktop draws beside its frame, each
+;;; on a canvas of the host's: a window's bar, a menu over the windows.
+;;;
+;;;   (draw-face (number x y w h) form ...)
+;;;
+;;; draws the forms on the face of that number: a window's, which is its
+;;; bar, or one of the desktop's own, from win-own down (ggg/windows
+;;; .schwa). All of gfx may be in them, and the widgets of the kit. They
+;;; say places on the desktop, as everything else of it does: the face
+;;; shows what is at x, y, w across and h down. It is for app-draw, and
+;;; is said again at every frame; a face that is as it was the frame
+;;; before is not drawn again, and costs the GPU nothing. Where nothing
+;;; is drawn on a face, what is under it is seen.
+;;;
+;;; Where a face is, and whether it is shown, the desktop's table says
+;;; (win-show). One that isn't shown need not be drawn.
+;;;
+;;; No group and no clip that is around the forms holds in them. What is
+;;; drawn there by a shader of the app's own (draw-with) is the frame's
+;;; still.
+
+(library (ggg faces)
+  (layer 45)
+  (import (ggg base) (ggg math) (ggg record) (ggg gfx))
+  (export draw-face face-begin! face-end!))
+
+;; A face of w by h pixels, by its records, and the extras so far.
+(host-func (face-show [face i32] [w i32] [h i32] [shader i32]
+                      [records (@ rec)] [count i32] [words (@ i32)] [n i32])
+  "windows" "face")
+
+;; Begins a face whose corner is at (x, y) of the desktop, on a whole
+;; pixel. Returns where its records begin.
+(func (face-begin! [x f32] [y f32]) -> (@ rec)
+  (origin-is! (- (nearest (* gfx-scale x))) (- (nearest (* gfx-scale y))))
+  (if (<= (+ extra-top 4) extra-most)
+      (clip-none!)
+      (clip-is! 0))
+  rec-top)
+
+;; Ends it: the records from `from` on are the face's, and none of the
+;; frame's.
+(func (face-end! [face i32] [w f32] [h f32] [from (@ rec)] [clip i32]
+                 [ox f32] [oy f32])
+  (gfx-presenting)
+  (face-show face (i32 (ceil (* gfx-scale w))) (i32 (ceil (* gfx-scale h)))
+             rec-shader from (- rec-top from) extras extra-top)
+  (records-back! from)
+  (clip-is! clip)
+  (origin-is! ox oy))
+
+(macro (draw-face (face x y w h) body ...)
+  (let ([clip clip-bits]
+        [ox gfx-ox]
+        [oy gfx-oy]
+        [from (face-begin! x y)])
+    body ...
+    (face-end! face w h from clip ox oy)))

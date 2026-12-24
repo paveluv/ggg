@@ -79,9 +79,10 @@ if [ "$said" != "67 1 57" ]; then
   exit 1
 fi
 
-# and every program of the tree: the apps, the games and the tests,
-# which are the files there that begin a module. Both build each, for
-# no host, so with no shader: only the compiler in schwa writes one.
+# and every program of the tree: the apps, the games, the desktop and
+# the tests, which are the files there that begin a module. Both build
+# each, for no host, so with no shader: only the compiler in schwa
+# writes one.
 # The compiler that Chez runs may refuse a program for two reasons
 # alone: it says that what the program has is the compiler in schwa's
 # (an interruptible module, or the lanes of a vector of two or three),
@@ -89,7 +90,8 @@ fi
 # know. Any other refusal is a failure.
 programs=0
 alone=0
-for file in $(grep -l "^(module " apps/*.schwa games/*.schwa tests/*.schwa)
+for file in $(grep -l "^(module " apps/*.schwa games/*.schwa desktop/*.schwa \
+  tests/*.schwa)
 do
   name="$(basename "$file" .schwa)"
   if ! said="$(scheme --script meta/build.ss "$file" "compile-$name" \
@@ -113,8 +115,8 @@ do
     exit 1
   fi
 done
-echo "and the $programs programs of the tree: its apps, games and tests, \
-and $alone that are the compiler in schwa's alone"
+echo "and the $programs programs of the tree: its apps, games, \
+desktop and tests, and $alone that are the compiler in schwa's alone"
 
 by_schwa schwa/schwac.schwa out/schwac-self.wasm
 if ! cmp -s out/schwac.wasm out/schwac-self.wasm; then

@@ -99,7 +99,8 @@ unchanged: p.x, p.y, p
 defined p.pad
 redefined p.y, p
 unchanged: p.x
-recompiled: here, get-y, get-x
+begun again: here
+recompiled: get-y, get-x
 > (get-y)
 0
 > (layout p [x i32] [pad i32])
@@ -111,7 +112,8 @@ redefined get-y
 > (layout p [x i32] [pad i32])
 redefined p
 unchanged: p.x, p.pad
-recompiled: here, get-x
+begun again: here
+recompiled: get-x
 no longer defined: p.y
 > (p.y here)
 p.y is not defined
@@ -165,6 +167,38 @@ recompiled: put, got
 0
 > (i32.load (+ room 1))
 77
+> (const lives-most 3)
+defined lives-most
+> (var lives i32 lives-most)
+defined lives
+> (var spare i32 3)
+defined spare
+> (set! lives 1) (set! spare 1)
+> (const lives-most 5)
+redefined lives-most
+begun again: lives
+> lives
+5
+> spare
+1
+> (var first-of-room (@ i32) ((@ i32) (i32 room)))
+defined first-of-room
+> (buffer room i32 8)
+redefined room
+begun again: first-of-room
+recompiled: put, got
+> (= (i32 first-of-room) (i32 room))
+1
+> (signature (turning [n i32]) -> i32)
+defined turning
+> (func (turned [n i32]) -> i32 (+ n 1))
+defined turned
+> (var turner i32 (function turning turned))
+defined turner
+> (func (turned [n i32]) -> i32 (+ n 100))
+redefined turned
+> (turning turner 1)
+101
 > (struct spot [x f32] [y f32])
 defined spot, spot.x, spot.y
 > (struct pair [a spot] [b spot])

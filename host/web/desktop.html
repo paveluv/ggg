@@ -13,20 +13,32 @@
   .pane { position: relative; overflow: hidden; }
   .pane > canvas { position: absolute; left: 0; top: 0; }
   .ground { position: absolute; inset: 0; }
-  /* the colors are the desktop's to say (ggg/windows.schwa), and these
-     until it has */
-  #desk {
-    --ground: #111; --bar: #1c1e26; --ink: #ccd; --dim: #889;
-    --button: #2a2d38; --edge: #333; --keys: #7a8cff;
-  }
+  /* how a window is framed is the desktop's to say (ggg/windows.schwa),
+     and so until it has; its edge is outside of it */
   .window {
-    position: absolute; box-sizing: border-box;
-    display: flex; flex-direction: column;
-    background: var(--ground); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
-    border: 1px solid var(--edge);
+    position: absolute; background: #111;
+    box-shadow: 0 0 0 1px #333, 0 6px 24px rgba(0, 0, 0, 0.6);
   }
-  .window.keys { border-color: var(--keys); }
-  .window > .pane { flex: 1; min-height: 0; }
+  .alone > .window.keys {
+    box-shadow: 0 0 0 1px #7a8cff, 0 6px 24px rgba(0, 0, 0, 0.6) !important;
+  }
+  /* what is cut by its corners: the strip that its bar is on, and its
+     app's picture */
+  .inside {
+    position: absolute; inset: 0; overflow: hidden; border-radius: inherit;
+    display: flex; flex-direction: column;
+  }
+  .inside > .pane { flex: 1; min-height: 0; }
+  .strip {
+    position: relative; flex: none; height: 24px; overflow: hidden;
+    touch-action: none;
+  }
+  .strip > canvas, .own > canvas {
+    position: absolute; left: 0; top: 0; pointer-events: none;
+  }
+  /* a face of the desktop's own, over the windows or among them */
+  .own { position: absolute; overflow: hidden; touch-action: none; }
+  .alone > .own { display: none; }
   /* a window is made bigger or smaller by its edges, just outside it,
      and its corners, which reach in a little */
   .edge { position: absolute; }
@@ -45,19 +57,21 @@
   .edge.top.left, .edge.bottom.right { cursor: nwse-resize; }
   .edge.top.right, .edge.bottom.left { cursor: nesw-resize; }
   .hidden { display: none; }
+  /* the page's own bar, while there is no desktop that draws one */
   .bar {
-    display: flex; align-items: center; gap: 6px; height: 24px;
-    padding: 0 6px; background: var(--bar); color: var(--ink); cursor: move;
-    touch-action: none; overflow: hidden;
-    font: 12px/24px sans-serif; user-select: none;
+    display: none; align-items: center; gap: 6px; height: 100%;
+    position: relative; padding: 0 6px; background: #1c1e26; color: #ccd;
+    cursor: move; overflow: hidden; font: 12px/24px sans-serif;
+    user-select: none;
   }
+  .alone .bar { display: flex; }
   .bar span { flex: 1; overflow: hidden; white-space: nowrap; }
   /* how the window draws, beside its buttons */
-  .bar span.stats { flex: 0 1 auto; color: var(--dim); font-size: 11px;
+  .bar span.stats { flex: 0 1 auto; color: #889; font-size: 11px;
                     text-overflow: ellipsis;
                     font-variant-numeric: tabular-nums; }
   .bar button {
-    font: 11px sans-serif; color: var(--ink); background: var(--button);
+    font: 11px sans-serif; color: #ccd; background: #2a2d38;
     border: 0; border-radius: 3px; padding: 2px 6px;
   }
   #line {
@@ -80,7 +94,7 @@
     padding: 4px 8px; background: #000; color: #eef; font: inherit;
   }
 </style>
-<div id="desk"></div>
+<div id="desk" class="alone"></div>
 <div id="line">
   <button id="away" title="Control-` shows it again">put away</button>
   <div id="said"></div>

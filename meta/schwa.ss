@@ -5704,7 +5704,7 @@
                          (memq (id-name (cadr form)) *any-names*)))))
        (make-node (place-size (place-thing (cadr form) #f)) 'lit)]
       [(and d (layout-def? d)) (make-node (layout-def-size d) 'lit)]
-      ;; and of data, in memory or kept aside, its bytes
+      ;; and of a buffer or data, in memory or kept aside, its bytes
       [(and d (aside? d))
        (make-node (bytevector-length (aside-bytes d)) 'lit)]
       [(and d (hashtable-ref *data-sizes* d #f))
@@ -7030,6 +7030,7 @@
              (hashtable-set! *konst-held* k range)
              at)))
       (hashtable-set! *konst-types* k type)
+      (hashtable-set! *data-sizes* k (* n each))
       (def! (cadr form) k))))
 
 ;; Refuses a number in data that is no whole number, or is past what its
@@ -7298,7 +7299,7 @@
 ;; their address. Data of a place's type, (data names (@ str) "one"
 ;; "two"), is the addresses of what its values are: strings, none where
 ;; the type may be, and places that are known as the module is built.
-(define *data-sizes* (make-eq-hashtable))  ; a constant -> its data's bytes
+(define *data-sizes* (make-eq-hashtable))  ; a buffer or data -> its bytes
 
 (define-definer (data form)
   (want-parts form 2 #f "(data name type value ...)")

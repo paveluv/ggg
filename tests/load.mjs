@@ -123,6 +123,57 @@ const signs = (size) => `(library (out load roomy signs)
 (var from i32 (i32 room))
 `;
 
+// Two libraries that a session imports, so that every session has them,
+// as it has a stack's: the wall is made of the paint, and calls its
+// functions. The paint has what such a library may: a variable, a
+// constant, a macro, an inline function, a function's value, a layout
+// and memory of it, one that has places of itself, and a hook, which
+// the wall gives its body, and another, which nothing does at first.
+const paint = (changes = []) => {
+  let text = `(library (out load paint)
+  (layer 60)
+  (import (ggg base))
+  (export coat! thick thicker shade-of dry drip pot pot-at
+          link link-of texture gloss worn))
+
+(var coats i32 0)
+(func (coat!) -> i32 (inc! coats) coats)
+(const thick 10)
+(macro (thicker x) (+ x thick))
+(func inline (shade-of [n i32]) -> i32 (* n 2))
+(signature (drying [n i32]) -> i32)
+(func (dry [n i32]) -> i32 (+ n 1))
+(var dries i32 (function drying dry))
+(func (drip [n i32]) -> i32 (drying dries n))
+(layout pot [full i32])
+(buffer pots pot 2)
+(func (pot-at [i i32]) -> (@ pot) (+ pots i))
+(layout link [next (@? link)] [of i32])
+(buffer links link 2)
+(func (link-of) -> i32
+  (set! (link.next links) (+ links 1))
+  (link.of (sure (link.next links))))
+(hook (texture [n i32]) -> i32 (* n 100))
+(hook (gloss [n i32]) -> i32 (* n 1000))
+(func (worn) -> i32 (gloss (texture 1)))
+`;
+  for (const [from, to] of changes) {
+    if (!text.includes(from)) throw new Error(`the paint has no ${from}`);
+    text = text.replace(from, to);
+  }
+  return text;
+};
+const wall = `(library (out load wall)
+  (layer 61)
+  (import (ggg base) (out load paint))
+  (export wall-of filled brick texture))
+
+(func (wall-of [n i32]) -> i32 (+ (dry n) (thicker (shade-of n))))
+(func (filled [i i32]) -> i32 (pot.full (pot-at i)))
+(layout brick (sub pot) [baked i32])
+(impl (texture [n i32]) -> i32 (* n 3))
+`;
+
 const steps = [
   ['out/load/app.schwa', app],
   ['out/load/app/shades.schwa', shades(10)],
@@ -260,6 +311,107 @@ const steps = [
   ':load (out load roomy)',
   '(sign-length)',
   '(= from 0)',
+  // libraries that every session has, by an import: two sessions, each
+  // with what it made of them, and its own state in them
+  ['out/load/paint.schwa', paint()],
+  ['out/load/wall.schwa', wall],
+  ':use 0',
+  '(import (out load paint) (out load wall))',
+  '(func (mine [n i32]) -> i32 (+ (wall-of n) (shade-of 1)))',
+  '(mine 1)',
+  ':child',
+  '(func (theirs) -> i32 (+ (thicker 5) (filled 1)))',
+  '(coat!) (coat!)',
+  '(set! (pot.full (pot-at 1)) 7) (theirs)',
+  '(impl (gloss [n i32]) -> i32 (+ n 1))',
+  '(worn)',
+  // loaded again as it is, nothing is made of it
+  ':load (out load paint)',
+  ':load (out load wall)',
+  // a function is another: the wall, which calls it directly, does what
+  // it does now, and so does the value that was taken of it; and what
+  // each session's variables hold is as it was
+  ['out/load/paint.schwa', paint([['(+ n 1)', '(+ n 1000)']])],
+  ':load (out load paint)',
+  '(wall-of 1)',
+  '(drip 1)',
+  '(coat!)',
+  '(theirs)',
+  ':use 0',
+  '(mine 1)',
+  '(coat!)',
+  // a constant, which a macro says, and an inline function
+  ['out/load/paint.schwa', paint([['thick 10', 'thick 20'],
+                                  ['(* n 2)', '(* n 4)']])],
+  ':load (out load paint)',
+  '(mine 1)',
+  // a hook's default, and that of one with a body; the session below
+  // has its own body for the first, and keeps it
+  ['out/load/paint.schwa', paint([['(* n 1000)', '(* n 2000)'],
+                                  ['(* n 100)', '(* n 200)']])],
+  ':load (out load paint)',
+  '(worn)',
+  ':child',
+  '(worn)',
+  ':use 5',
+  '(worn)',
+  // a layout has a field more: its memory begins again, and so what
+  // begins as it does is made again
+  ['out/load/paint.schwa', paint([['[full i32]', '[full i32] [hue i32]']])],
+  ':load (out load paint)',
+  '(theirs)',
+  '(size-of brick)',
+  '(set! (pot.hue (pot-at 1)) 5) (pot.hue (pot-at 1))',
+  '(link-of)',
+  // refused, whole: a name that a session below uses is no more, which
+  // says whose; one that is called another way; a hook of another
+  // signature; and a mistake
+  ['out/load/paint.schwa', paint([['shade-of ', '']])],
+  ':load (out load paint)',
+  ['out/load/paint.schwa', paint([['(coat!) ->', '(coat! [n i32]) ->']])],
+  '(func (again) -> i32 (coat!))',
+  ':load (out load paint)',
+  ['out/load/paint.schwa', paint([['(gloss [n i32]) ->',
+                                   '(gloss [n i32] [m i32]) ->'],
+                                  ['(gloss (texture 1))',
+                                   '(gloss (texture 1) 2)']])],
+  ':load (out load paint)',
+  ['out/load/paint.schwa', paint([['(inc! coats)', '(inc! coat)']])],
+  ':load (out load paint)',
+  '(coat!)',
+  '(worn)',
+  // it loads one more library, which none has, and says a new name,
+  // which those that import it have
+  ['out/load/lamp.schwa', lone.replaceAll('lone', 'lamp')],
+  ['out/load/paint.schwa',
+   paint([['(import (ggg base))', '(import (ggg base) (out load lamp))'],
+          ['(export coat!', '(export lit coat!'],
+          ['(const thick', '(func (lit) -> i32 (+ 1 (lamp)))\n(const thick']])],
+  ':load (out load paint)',
+  '(lit)',
+  'lamp',
+  // and what it imports can't import it
+  ['out/load/lamp.schwa',
+   lone.replaceAll('lone', 'lamp')
+     .replace('(ggg base)', '(ggg base) (out load paint)')],
+  ':load (out load lamp)',
+  // as it was, but for a name that nothing used
+  ['out/load/paint.schwa', paint([[' worn))', '))']])],
+  ':load (out load paint)',
+  'lit',
+  // a variable begins with something else: it begins again, in every
+  // session, and what the others hold stays
+  ['out/load/paint.schwa', paint([['coats i32 0', 'coats i32 50']])],
+  ':load (out load paint)',
+  '(coat!)',
+  '(theirs)',
+  // a session that begins after it all has the last of it
+  ':use 0',
+  ':child',
+  '(wall-of 1)',
+  '(coat!)',
+  // schwa's own macros are no such library
+  ':load (meta prelude)',
 ];
 
 // -- the session, as the terminal has it

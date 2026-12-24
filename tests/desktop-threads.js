@@ -1,7 +1,8 @@
 // tests/desktop-threads.js - what tools/shot.mjs runs in
 // host/web/desktop.html with Galaxy opened, headless: an app in a window
 // has threads of its own, as many as the machine runs, all at one job at
-// once. What is typed is what they all run. A job that never ends is
+// once. What is typed is what they all run, and so is a library that is
+// loaded again. A job that never ends is
 // broken off by the window's button, and the app has all its threads
 // again; while its app is stopped, a thread waits where it is; and it
 // ends with its window. It logs "desktop: threads ok", or what went
@@ -66,6 +67,13 @@
     await all(1);
     await want(one, '(func (worth) -> i32 7)', /^redefined/);
     await all(7);
+    // and so is the pool's own library, loaded again: each number of a
+    // job is done twice by it, in every thread
+    await shot('put:next/pool.schwa:ggg/pool.schwa');
+    const [[, loaded]] = await ggg.ask({ ask: 'load', n: one.number,
+                                         text: '(ggg pool)' });
+    if (!loaded.includes('1 redefined')) fail(`it says "${loaded}"`);
+    await all(14);
 
     // the app's own job never ends: nothing is drawn, and its button
     // has it stop, and go on
@@ -84,7 +92,7 @@
     stopper.click();
     const { frames } = one;
     await until(() => one.frames > frames + 20, 'it does not go on');
-    await all(7);
+    await all(14);
 
     // a thread of its own, which counts in the window's memory
     await want(one, `(func (counts [at i32])

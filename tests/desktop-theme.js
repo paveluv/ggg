@@ -43,10 +43,25 @@
                   () => `${one.label}'s ground is ${last}, not ${color}`);
     }
   };
-  const bars = (color) => until(
-    () => getComputedStyle(document.getElementById('desk'))
-      .getPropertyValue('--ground').trim() === `#${color}ff`,
-    `the bars are not over #${color}`);
+  // a window's bar is drawn by the desktop on a canvas of its own: what
+  // is under its first pixels is the color of all that has no picture on
+  // it, and the window's frame is over the theme's ground
+  const bars = async (color, bar) => {
+    const one = of('widgets');
+    const near = (of, want) => [0, 2, 4].every((at, k) => Math.abs(
+      of[k] - parseInt(want.slice(at, at + 2), 16)) < 3);
+    const seen = async () => {
+      const { width, data } = await ggg.face(one.number);
+      const at = 4 * (3 * width + 40);
+      return [...data.slice(at, at + 3)];
+    };
+    await until(async () => near(await seen(), bar)
+      && near(getComputedStyle(one.element).backgroundColor.match(/\d+/g),
+              color),
+    async () => `the bar of ${one.label} is ${await seen()}, over ${
+      getComputedStyle(one.element).backgroundColor}, not ${bar} over ${
+      color}`);
+  };
   const enter = async (text) => {
     await shot(`type:${text}`);
     await shot('key:return');
@@ -59,16 +74,16 @@
     const widgets = of('widgets');
     const monitor = of('monitor');
     await all(dusk, desk, widgets, monitor);
-    await bars('0c0f22');
+    await bars('0c0f22', '151935');
     // by the desktop's console
-    await shot(`click:100:${innerHeight - 20}`);
+    await shot(`click:20:${innerHeight - 60}`);
     await until(() => ggg.keys === desk, 'the ground has not the keys');
     await shot('key:alt+c');
     await until(() => of('console: desktop')?.frames > 5, 'no console', 400);
     const con = of('console: desktop');
     await enter(theme('(paper t)'));
     await all(paper, desk, widgets, monitor, con);
-    await bars('f4eee3');
+    await bars('f4eee3', 'fffcf6');
     const inks = await value(con, '(i32 (look.ground view-look))');
     if (hex(inks) !== paper) fail(`the console's ground is ${hex(inks)}`);
     // what is written over a theme reaches them too

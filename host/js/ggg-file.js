@@ -100,6 +100,9 @@ export function files(base, string, memory) {
           const request = new XMLHttpRequest();
           request.open('GET', new URL(path, base), false);
           request.responseType = 'arraybuffer';
+          // a browser may else take what it kept of a file that has long
+          // been as it was, though it has just been changed
+          request.setRequestHeader('Cache-Control', 'max-age=0');
           request.send();
           if (request.status === 200) bytes = new Uint8Array(request.response);
         }

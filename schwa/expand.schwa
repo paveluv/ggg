@@ -7107,6 +7107,7 @@ sets, and it is set"))
 (func (ex-rest!)
   (forms-none!)
   (drop (uses-into! none))
+  (in-unit! none)
   (lazy-ok! 0)
   (set! tee-operands none)
   (set! labels none)
@@ -8068,10 +8069,10 @@ sets, and it is set"))
               (node-whole (i64 (at-size (at-thing of 0))))]
              [(is? layout-def d)
               (node-whole (i64 (layout-def.size (sure-is layout-def d))))]
-             ;; and of data, its bytes
+             ;; and of a buffer or data, its bytes, which may be none
              [(and (is? konst d)
-                   (= (konst.what (sure-is konst d)) what-whole)
-                   (konst.size (sure-is konst d)))
+                   (let ([born (konst.born (sure-is konst d))])
+                     (or (= born konst-buffer) (= born konst-data))))
               (node-whole (i64 (konst.size (sure-is konst d))))]
              [(is? asidedef d)
               (node-whole (i64 (asidedef.size (sure-is asidedef d))))]

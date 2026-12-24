@@ -132,7 +132,8 @@ field's caret).
   over everything; while one is open nothing under it takes the
   pointer, and a press outside closes it. `(ui-menu-open! id x y items
   n)` opens a menu, and `(ui-menu id)` says what was chosen in it, or
-  -1, in a later frame. A list longer than the screen scrolls.
+  -1, in a later frame. A row that is an empty string is a line between
+  groups, which the keys go over. A list longer than the screen scrolls.
 - **Dialogs** are drawn last, by the app, between `ui-dialog-begin`,
   which returns the box of its body, and `ui-dialog-end`, which draws
   its buttons and returns which was pressed (or -1): Escape is the
@@ -249,6 +250,14 @@ draws in the theme's colors and has no widgets calls `(theme-follow!)`
 at each frame, as a desktop's console does; `ui-begin` does it for the
 rest. `theme-era` counts the times the record was made, so that what
 was laid out in one theme can be laid out again in the next.
+
+The kit can be changed while apps are open. Save a file of it, such as
+`ggg/ui/controls.schwa` or `ggg/ui/themes.schwa`, and enter `:load (ggg
+ui controls)` in a desktop's console: every app is drawn by it at once,
+and goes on where it was ("A session" in README.md). A theme whose maker
+has changed is made again in the apps that are drawn in the desktop's;
+an app that has chosen one for itself has the new one when it next
+chooses.
 
 Over any of them, `(theme-accent! paint)` puts an accent over any
 theme's (0 for the theme's own), and `(theme-text-px! px)` a text size

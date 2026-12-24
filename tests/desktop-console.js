@@ -140,7 +140,7 @@
     await until(() => !game.stopped, 'Control-G has no game go on');
     // the desktop's own, by the ground
     const ground = ggg.windows.get(ggg.ground);
-    await shot(`click:100:${innerHeight - 20}`);
+    await shot(`click:20:${innerHeight - 60}`);
     await until(() => ggg.keys === ground, 'the ground has not the keys');
     await shot('key:alt+c');
     await opened('console: desktop');
@@ -183,9 +183,10 @@
                 'the line at the foot opens nothing', 400);
     await enter(':in (games tailwind fliers) (const red (rgb #xff0000))');
     await shot('key:ctrl+backquote');
-    // by the button of its bar: the desktop's keys are what was typed
-    [...of('tailwind').element.querySelectorAll('button')]
-      .find((b) => b.textContent === 'console').click();
+    // by the button of its bar, the fifth from the right
+    const { left, top, width } = of('tailwind').element
+      .getBoundingClientRect();
+    await shot(`click:${left + width - 4 - 28 * 4.5}:${top + 14}`);
     await opened('console: tailwind');
     const beside = of('console: tailwind');
     await shows(beside, '5 :in (games tailwind fliers) '

@@ -461,6 +461,16 @@
 
 ;;; ---------------------------------------------------------------- popups
 
+;; The row `by` from row k, 1 or -1, that isn't a line between groups; or
+;; k, if there is none.
+(func (row-by [items (@ (@ str))] [n i32] [k i32] [by i32]) -> i32
+  (let ([to (+ k by)])
+    (while (and (>= to 0) (< to n))
+      (when (> (str-len (^ (+ items to))) 0)
+        (return to))
+      (set! to (+ to by)))
+    k))
+
 ;; Draws the open popup as a list of its rows under what opened it, or
 ;; over that where there is no room below, and takes its input: a row
 ;; pressed, or chosen by Up and Down and taken by Return. A row that is
@@ -491,15 +501,15 @@
     (ui-part part-panel x y w h 0 0.0)
     (each-key (i key mods)
       (case key
-        [(key-down) (set! hot (min (- n 1) (+ hot 1))) (key-take! i)]
-        [(key-up) (set! hot (max 0 (- hot 1))) (key-take! i)]
+        [(key-down) (set! hot (row-by items n hot 1)) (key-take! i)]
+        [(key-up) (set! hot (row-by items n hot -1)) (key-take! i)]
         [(key-home) (set! hot 0) (key-take! i)]
         [(key-end) (set! hot (- n 1)) (key-take! i)]
         [(key-page-down) (set! hot (min (- n 1) (+ hot shown))) (key-take! i)]
         [(key-page-up) (set! hot (max 0 (- hot shown))) (key-take! i)]
         [(key-return key-space)
          (key-take! i)
-         (when (>= hot 0)
+         (when (and (>= hot 0) (> (str-len (^ (+ items hot))) 0))
            (popup-close! hot))]))
     ;; the wheel scrolls it; the first time, and when the keys move the
     ;; light, the light is shown

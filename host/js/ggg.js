@@ -86,6 +86,12 @@ export const SHADING_WGSL = 1;
 //                      can't ask to.offered(); if it has this
 //   windows(what)      what a desktop has done with the windows of its
 //                      apps (ggg/windows.schwa); if it has any
+//   face(number, device, format, usage)
+//                      the canvas that a desktop draws one of its own
+//                      pictures on (ggg/faces.schwa), or null if there
+//                      is none yet: its `width` and `height`, `era`,
+//                      another number whenever what was drawn on it is
+//                      gone, and `texture()`; if it has any
 //   open(name)         leaves for another app
 //   sound(bytes, { stopped, log })
 //                      the sound side of a module that is heard, made
@@ -196,6 +202,11 @@ export async function boot(place, from, options = {}) {
   let untimed = 0;              // frames until the next is timed unasked
   let changed = true;           // what is drawn, since the last frame was,
                                 // besides the frame (sameAsLast)
+  let facesEra = 0;             // and as often as that was, for the faces
+  const touched = () => {
+    changed = true;
+    facesEra++;
+  };
   let reader = null;            // who waits for the next frame's pixels
   // What the app did since the place last asked (state.span): when each
   // frame was begun; from when it was asked for each until that was
@@ -553,7 +564,7 @@ export async function boot(place, from, options = {}) {
         by.making.set(key, device.createRenderPipelineAsync(described).then(
           (made) => {
             by.pipelines.set(key, made);
-            changed = true;
+            touched();
           },
           (e) => refused(by, e)).finally(() => by.making.delete(key)));
       } else by.pipelines.set(key, device.createRenderPipeline(described));
@@ -661,7 +672,7 @@ export async function boot(place, from, options = {}) {
   // anew, as a session's frame does that has just come to (ggg image).
   function shader(name, text) {
     const of = layer(name);
-    changed = true;
+    touched();
     for (const part of text.split(/^(?=\/\/! shader )/m)) {
       const head = part.match(/^\/\/! shader (\d+) (\S+) (\S+)$/m);
       if (!head) continue;
@@ -712,7 +723,7 @@ export async function boot(place, from, options = {}) {
         of.making = replaces;
         fresh.taken.then((taken) => {
           const was = of.shaders[at];
-          changed = true;
+          touched();
           if (taken === false) {
             fresh.broken = true;
             state.refused++;
@@ -765,6 +776,7 @@ export async function boot(place, from, options = {}) {
   // they were given for: its module draws anew, a frame or a pass.
   function takeOver(of) {
     if (!of.waiting.length) return;
+    facesEra++;
     of.waiting.forEach((fresh, at) => {
       if (fresh) of.shaders[at] = fresh;
     });
@@ -784,15 +796,16 @@ export async function boot(place, from, options = {}) {
   // pass draws: so there it has an empty texture of the same kind in
   // its place, for the pass alone. In an app's own shader it is a
   // mistake, and the GPU says so.
-  function bound(of, by, pipeline = by.pipeline, given = null, onto = []) {
+  // A face's are its own buffers, of none that is kept (paintFace).
+  function bound(of, by, pipeline = by.pipeline, given = null, onto = [],
+                 kept = given ? by.givenGroups : by.bindGroups) {
     const drawnOnto = (m, has) => m.view && has?.texture && onto.some(
       (on) => on.has === has && !(m.view === '2d' && on.layer)
         && !(m.storage && on.level));
     const apart = onto.length > 0
       && by.memories.some((m) => m.memory === 'records')
       && by.memories.some((m) => drawnOnto(m, of.memories[m.memory]));
-    const groups = apart ? new Map()
-      : given ? by.givenGroups : by.bindGroups;
+    const groups = apart ? new Map() : kept;
     if (!groups.has(pipeline)) {
       groups.set(pipeline, device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
@@ -1004,7 +1017,7 @@ export async function boot(place, from, options = {}) {
   // is the module's to choose.
   const gpuOf = (name) => {
     const of = layer(name);
-    changed = true;
+    touched();
     const unbound = () => {
       for (const s of of.shaders) {
         s?.bindGroups.clear();
@@ -1111,7 +1124,7 @@ export async function boot(place, from, options = {}) {
             has.texture.destroy();
             has.texture = texture;
             unbound();
-            changed = true;
+            touched();
             return new Uint8Array(new Uint32Array([width, height]).buffer);
           }).catch((e) => {
             console.error(`ggg: no image ${path}: ${e.message}`);
@@ -1723,7 +1736,9 @@ export async function boot(place, from, options = {}) {
     }
     pass.end();
     for (const copy of kept.splice(0)) encoder.copyTextureToTexture(...copy);
-    const reading = reader && readBack(encoder, target, across, down);
+    const reading = reader
+      && readBack(encoder, target, across, down, reader);
+    reader = null;
     device.queue.submit([encoder.finish()]);
     if (surface) keep(frame, clear);
     // How long the frame took to make: until the GPU has done what it
@@ -1745,6 +1760,131 @@ export async function boot(place, from, options = {}) {
     reading?.();
   }
 
+  // ---- faces
+  // The pictures that a desktop draws on canvases of the place's own,
+  // beside its frame: its windows' bars, and what it has over them
+  // (ggg/faces.schwa). Each is records and extras as a frame is, drawn
+  // by the same shader with the same glyphs, over nothing: where it
+  // draws nothing, what is under the canvas is seen. A desktop says all
+  // of them at every frame, and one that is as it was is not drawn
+  // again. What can't be drawn yet, its shader being made or its canvas
+  // not there, is as it is said again, a frame later. Where frames are
+  // only read back, so is a face (state.readFace).
+  const faces = new Map();              // by number
+  let facing = null;                    // the commands of those drawn that
+                                        // the GPU is yet to be given
+
+  // `drawn` is the glyphs' rows that are new, or null.
+  function face(drawn, number, w, h, shader, recordsAt, count, extrasAt,
+                words) {
+    const of = layer('app');
+    if (drawn) inTurn(of, () => brought(of, { drawn }));
+    let f = faces.get(number);
+    if (!f) {
+      f = {
+        bytes: null, count: 0, words: 0, shader: 0, w: 0, h: 0, era: -1,
+        on: -1, screen: null, records: null, extras: null,
+      };
+      faces.set(number, f);
+    }
+    const records = count * RECORD_BYTES;
+    const from = memory.buffer;
+    if (!f.bytes || f.w !== w || f.h !== h || f.shader !== shader
+        || f.count !== count || f.words !== words
+        || !sameBytes(f.bytes, 0, from, recordsAt, records)
+        || !sameBytes(f.bytes, records, from, extrasAt, words * 4)) {
+      const n = records + words * 4;
+      if (!(f.bytes?.length >= n)) f.bytes = new Uint8Array(2 * n);
+      f.bytes.set(new Uint8Array(from, recordsAt, records));
+      f.bytes.set(new Uint8Array(from, extrasAt, words * 4), records);
+      Object.assign(f, { w, h, shader, count, words, era: -1 });
+    }
+    const on = surface && place.face?.(number, device, format, targetUsage);
+    if (!on || (f.era === facesEra && f.on === on.era)) return;
+    if (on.width < w || on.height < h) return;
+    facing ??= device.createCommandEncoder();
+    if (paintFace(f, on.texture, facing)) {
+      f.era = facesEra;
+      f.on = on.era;
+    }
+  }
+
+  // Draws a face on the texture that `texture` gives, and returns
+  // whether it could.
+  function paintFace(f, texture, encoder) {
+    const of = layer('app');
+    const by = of.shaders[f.shader];
+    if (!by || by.computes || by.broken || of.held.length) return false;
+    const pipeline = pipelineOf(by, [format], null, 1);
+    if (!pipeline) return false;
+    const records = f.count * RECORD_BYTES;
+    for (const [name, at, bytes] of [['records', 0, records],
+                                     ['extras', records, f.words * 4]]) {
+      if (!(f[name]?.size >= bytes)) {
+        f[name]?.destroy();
+        f[name] = device.createBuffer({
+          size: Math.max(1024, 2 * bytes),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        });
+      }
+      if (bytes) device.queue.writeBuffer(f[name], 0, f.bytes, at, bytes);
+    }
+    f.screen ??= device.createBuffer({
+      size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(f.screen, 0,
+                             new Float32Array([f.w, f.h, 0, 0]));
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: texture().createView(), clearValue: [0, 0, 0, 0],
+        loadOp: 'clear', storeOp: 'store',
+      }],
+    });
+    pass.setViewport(0, 0, f.w, f.h, 0, 1);
+    pass.setScissorRect(0, 0, f.w, f.h);
+    if (f.count) {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bound(of, by, pipeline, f, [], new Map()));
+      pass.draw(6, f.count);
+    }
+    pass.end();
+    return true;
+  }
+
+  // Gives the GPU the faces that were drawn: before the app may wait,
+  // since a canvas's texture is good only until then.
+  function faced() {
+    if (!facing) return;
+    device.queue.submit([facing.finish()]);
+    facing = null;
+  }
+
+  // Returns a face's pixels, as state.read does a frame's, or null for
+  // one that there isn't.
+  async function readFace(number) {
+    const f = faces.get(number);
+    if (!f?.bytes) return null;
+    const texture = device.createTexture({
+      size: [f.w, f.h], format, usage: targetUsage,
+    });
+    for (let k = 0; k < 100; k++) {
+      const encoder = device.createCommandEncoder();
+      if (paintFace(f, () => texture, encoder)) {
+        const got = await new Promise((done) => {
+          const reading = readBack(encoder, texture, f.w, f.h, done);
+          device.queue.submit([encoder.finish()]);
+          reading();
+        });
+        texture.destroy();
+        return got;
+      }
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    texture.destroy();
+    return null;
+  }
+  state.readFace = readFace;
+
   // The frame that was drawn answers what the app was told of before
   // it: it was given to the screen, or where nobody sees the frames,
   // made.
@@ -1758,9 +1898,7 @@ export async function boot(place, from, options = {}) {
   // Copies the frame on `target` to a buffer as part of the frame's
   // commands, and returns what to call once they are submitted: it hands
   // the pixels to whoever asked.
-  function readBack(encoder, target, width, height) {
-    const done = reader;
-    reader = null;
+  function readBack(encoder, target, width, height, done) {
     const stride = Math.ceil(width * 4 / 256) * 256;
     const buffer = device.createBuffer({
       size: stride * height,
@@ -1901,6 +2039,7 @@ export async function boot(place, from, options = {}) {
       gpu: {
         shading: () => SHADING_WGSL,
         submit(by, recordsAt, count, extrasAt, words, clear) {
+          faced();
           const frame = [{
             name: 'app', shader: by, bytes: memory.buffer, recordsAt, count,
             extrasAt, words, drawn: glyphs.drawn(),
@@ -1990,26 +2129,42 @@ export async function boot(place, from, options = {}) {
       watch: { read: watchRead },
       // what an app that is a desktop has done with the windows of its
       // apps (ggg/windows.schwa), where the place has them: a table of
-      // [window, x, y, w, h], the keys it keeps, the seven colors of
-      // win-colors, an app to open for a window, or a window's number
+      // them, each a win-place with its win-look; the keys it keeps; an
+      // app to open for a window; a window's number; whether the page
+      // is to have the whole screen; and a face, which is drawn here
       windows: {
-        show: (at, n, keys) => place.windows?.({
-          show: Array.from({ length: n }, (_, k) => [
-            new Int32Array(memory.buffer, at + 20 * k, 1)[0],
-            ...new Float32Array(memory.buffer, at + 20 * k + 4, 4),
-          ]),
-          keys,
-        }),
+        show: (at, n, keys) => {
+          const look = (of) => {
+            if (!of) return null;
+            const [ground, edge, , , shade] = new Uint32Array(
+              memory.buffer, of, 7);
+            const [, , line, round, , fall, blur] = new Float32Array(
+              memory.buffer, of, 7);
+            return { ground, edge, line, round, shade, fall, blur };
+          };
+          place.windows?.({
+            show: Array.from({ length: n }, (_, k) => {
+              const from = at + 32 * k;
+              const [x, y, w, h, bar] = new Float32Array(
+                memory.buffer, from + 4, 5);
+              const [away, of] = new Int32Array(memory.buffer, from + 24, 2);
+              return {
+                number: new Int32Array(memory.buffer, from, 1)[0],
+                x, y, w, h, bar, away: !!away, look: look(of),
+              };
+            }),
+            keys,
+          });
+        },
+        face: (...what) => face(glyphs.drawn(), ...what),
         keep: (at, n) => place.windows?.({
           keep: Array.from({ length: n }, (_, k) =>
             [...new Int32Array(memory.buffer, at + 8 * k, 2)]),
         }),
-        paint: (at) => place.windows?.({
-          paint: [...new Uint32Array(memory.buffer, at, 7)],
-        }),
         open: (file, of) => place.windows?.({ open: string(file), of }),
         close: (window) => place.windows?.({ close: window }),
         stop: (window) => place.windows?.({ stop: window }),
+        'full-screen': (is) => place.windows?.({ whole: !!is }),
       },
       // what a console asks of the session of another window
       // (ggg/sessions.schwa)
@@ -2037,7 +2192,10 @@ export async function boot(place, from, options = {}) {
       if (waitsForGpu) {
         for (const name of ['submit', 'compute', 'compute-deep',
                             'compute-by', 'pass-end']) {
-          gpuWaits[name] = new WebAssembly.Suspending(groups.gpu[name]);
+          gpuWaits[name] = new WebAssembly.Suspending((...what) => {
+            faced();
+            return groups.gpu[name](...what);
+          });
         }
       }
       session = options.session({

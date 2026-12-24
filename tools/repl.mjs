@@ -24,6 +24,8 @@
 //                        libraries it imports whose names begin with its
 //                        name, which can be defined again; loaded again,
 //                        what changed in the files is defined again
+//   :load (ggg ui controls)   a library that every session has, loaded
+//                        again: what changed in it is another in them all
 //   :in (games tailwind field) (const field-most 40)
 //                        what comes after the name is for that library,
 //                        one that was loaded so: it has the names that
