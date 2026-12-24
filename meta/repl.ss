@@ -140,7 +140,8 @@
 
 ;; Builds a library's piece: all of its functions that build in a
 ;; session, and what else of it runs. A function that doesn't build is
-;; left out, with why, and so is one that calls it.
+;; left out, with why, and so is one that calls it. One that doesn't has
+;; nothing in memory, where there might have been no room for it.
 (define (library-piece! lib)
   (let ([fns (library-fns lib)])
     ;; a hook of a library that has its piece may have its default in the
@@ -150,8 +151,11 @@
               fns)
     (for-each
      (lambda (f)
-       (guard (c [#t (hashtable-set! *unusable* f (why c (fn-name f)))])
-         (expand-fn! f)))
+       (guard (c [#t (memory-back!)
+                     (hashtable-set! *unusable* f (why c (fn-name f)))])
+         (expand-fn! f)
+         (within-pages!)
+         (memory-keep!)))
      fns)
     (let again ()
       (let ([more #f])
@@ -178,13 +182,28 @@
                     (not (memq d others)))
            (set! others (cons d others))))
        (hashtable-values (lib-defs lib)))
-      ;; in the order they were defined in, and not the table's own
-      (answer-piece! (lib-label lib)
-                     (append (sort (lambda (a b) (< (def-seq a) (def-seq b)))
-                                   others)
-                             (filter (lambda (f)
-                                       (not (hashtable-ref *unusable* f #f)))
-                                     fns))))))
+      ;; what its globals begin as may have no room in memory: then it
+      ;; has no piece, and none of its functions is in the session
+      (guard (c [#t (memory-back!)
+                    (for-each
+                     (lambda (f)
+                       (unless (hashtable-ref *unusable* f #f)
+                         (hashtable-set! *unusable* f (why c (fn-name f)))))
+                     fns)
+                    (answer! "say\t" (lib-label lib)
+                             " is left out, because "
+                             (one-line
+                              (if (schwa-error? c)
+                                  (apply format (condition-message c)
+                                         (condition-irritants c))
+                                  (condition-text c))))])
+        ;; in the order they were defined in, and not the table's own
+        (answer-piece! (lib-label lib)
+                       (append (sort (lambda (a b) (< (def-seq a) (def-seq b)))
+                                     others)
+                               (filter (lambda (f)
+                                         (not (hashtable-ref *unusable* f #f)))
+                                       fns)))))))
 
 ;; Returns where a definition that runs is among the definitions.
 (define (def-seq d)
@@ -526,7 +545,15 @@
                (raise c)])
       (for-each (lambda (spec) (import! session spec)) specs))))
 
+;; Builds a statement. Whether it is refused or not, what it placed in
+;; memory is taken back, but for what is in a piece: nothing else that
+;; runs has its address.
 (define (statement! form)
+  (guard (c [#t (memory-back!) (raise c)])
+    (build-statement! form))
+  (memory-back!))
+
+(define (build-statement! form)
   (fluid-let ([*lib* session] [*cur-fn* #f] [*cur-forms* '()]
               [*cur-where* #f])
     (cond

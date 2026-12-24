@@ -304,6 +304,65 @@ defined text-byte!
 > (text-byte! 2)
 3
 > :end 4
+> :use 0
+> (import (ggg heap))
+imported (ggg heap)
+> (buffer vast i32 5000000)
+defined vast
+> (data odds i32 11 13 17)
+defined odds
+> (hook (told [n i32]) -> i32 0)
+defined told
+> (impl (told [n i32]) -> i32 (+ n 1))
+implemented told
+> (begin (func (odd [n i32]) -> i32 (i32.load (+ odds n)))
+       (func (named) -> (@ str) "a string of this one")
+       (impl (told [n i32]) -> i32 (+ n (odd 1)))
+       (impl (on-call [n i32]) -> i32 (odd n))
+       (var from i32 (i32 vast)))
+the session lays out 307 pages of memory, and has 256 for that
+> (told 1)
+2
+> (on-call 1)
+3
+> (call_ref un (ref.func un on-call) 1)
+3
+> (str-len "a string of this one")
+20
+> (i32.load (+ odds 2))
+17
+> :use 2
+> (str-len "a string of this one")
+20
+> (i32.load (+ odds 1))
+13
+> (told 1)
+2
+> (begin (func (named) -> (@ str) "a string of its own")
+       (var from i32 (i32 vast)))
+the session lays out 307 pages of memory, and has 256 for that
+> (func (named) -> (@ str) "a string of its own")
+defined named
+> (str-len (named))
+19
+> (+ (i32 vast) (str-len "and one that is only run"))
+the session lays out 307 pages of memory, and has 256 for that
+> (str-len "and one that is only run")
+24
+> :use 0
+> (str-len "a string of its own")
+19
+> (str-len "and one that is only run")
+24
+> (+ (un (function un frame-alloc) 8) (i32 vast))
+the session lays out 307 pages of memory, and has 256 for that
+> (begin (func (nothing) -> i32 0) (var from i32 (i32 vast)))
+the session lays out 307 pages of memory, and has 256 for that
+> (> (un (function un frame-alloc) 8) 0)
+1
+> :use 2
+> (> (un (function un frame-alloc) 8) 0)
+1
 > :end 1
 > (twice 5)
 10

@@ -218,6 +218,47 @@ m
 (text-byte! 2)
 :end 4
 
+;; a statement that is refused at a piece after its first, here for the
+;; memory that a variable's first value needs, has given nothing: what
+;; its first piece carried, data and strings, is given again with what
+;; asks for it next, in every session, and a hook's body is what it was
+:use 0
+(import (ggg heap))
+(buffer vast i32 5000000)
+(data odds i32 11 13 17)
+(hook (told [n i32]) -> i32 0)
+(impl (told [n i32]) -> i32 (+ n 1))
+(begin (func (odd [n i32]) -> i32 (i32.load (+ odds n)))
+       (func (named) -> (@ str) "a string of this one")
+       (impl (told [n i32]) -> i32 (+ n (odd 1)))
+       (impl (on-call [n i32]) -> i32 (odd n))
+       (var from i32 (i32 vast)))
+(told 1)
+(on-call 1)
+(call_ref un (ref.func un on-call) 1)
+(str-len "a string of this one")
+(i32.load (+ odds 2))
+:use 2
+(str-len "a string of this one")
+(i32.load (+ odds 1))
+(told 1)
+(begin (func (named) -> (@ str) "a string of its own")
+       (var from i32 (i32 vast)))
+(func (named) -> (@ str) "a string of its own")
+(str-len (named))
+(+ (i32 vast) (str-len "and one that is only run"))
+(str-len "and one that is only run")
+:use 0
+(str-len "a string of its own")
+(str-len "and one that is only run")
+;; and a library's function whose value the first that was refused took
+;; is in its place in the table, which the second's first piece had
+(+ (un (function un frame-alloc) 8) (i32 vast))
+(begin (func (nothing) -> i32 0) (var from i32 (i32 vast)))
+(> (un (function un frame-alloc) 8) 0)
+:use 2
+(> (un (function un frame-alloc) 8) 0)
+
 ;; a session ends with those below it; statements are then for the one
 ;; above, and the ended are none
 :end 1
