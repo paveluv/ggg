@@ -78,16 +78,19 @@
     const box = button.getBoundingClientRect();
     return click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
   }
-  // What a window's bar says of how it draws, once it is like `like`,
-  // in two seconds at most.
+  // What a window's bar says of how it draws, once it is like `like`.
+  // The page looks at a window twice a second, and says that it is
+  // silent after a second and a half: so that may take two seconds, and
+  // this waits for five. What it said last is what is told of it.
   async function bar(one, like) {
-    for (let t = 0; t < 80; t++) {
-      const got = like.exec(one.stats.textContent);
+    let last = '';
+    for (let t = 0; t < 200; t++) {
+      last = one.stats.textContent;
+      const got = like.exec(last);
       if (got) return got;
       await sleep(25);
     }
-    return fail(`window ${one.number}'s bar says `
-                + `"${one.stats.textContent}"`);
+    return fail(`window ${one.number}'s bar says "${last}", not ${like}`);
   }
   const frames = async (one) => {
     const was = one.frames;

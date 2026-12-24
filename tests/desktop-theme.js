@@ -40,7 +40,7 @@
     for (const one of ones) {
       let last = '';
       await until(async () => (last = hex(await ground(one))) === color,
-                  () => `${one.label}'s ground is ${last}, not ${color}`, 40);
+                  () => `${one.label}'s ground is ${last}, not ${color}`);
     }
   };
   const bars = (color) => until(
