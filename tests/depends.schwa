@@ -209,3 +209,21 @@ k2
 (sum-to 100 0)
 (inline sum-to 10 0)
 (call sum-to 10 0)
+
+;; a statement that is refused leaves the table of functions as it was:
+;; a function whose value it took first has no place there, which the
+;; next one defined is given; and nor has one that has no code of its
+;; own, being for any type, and was defined again in it
+(signature (of-float [x f32]) -> f32)
+(func (lost) -> f32 (+ (of-float (function of-float cos) 0.0) (nowhere)))
+(func (nines [x f32]) -> f32 999.0)
+(of-float (function of-float cos) 0.0)
+(of-float (function of-float nines) 0.0)
+(func inline (fifth-of [x (@ T)]) -> f32 (any T) (* 0.2 (f32 (i32 x))))
+(begin
+  (func (fifth-of [x f32]) -> f32 (* 0.2 x))
+  (func (lost) -> f32 (nowhere)))
+(func (eights [x f32]) -> f32 888.0)
+(func (fifth-of [x f32]) -> f32 (* 0.2 x))
+(of-float (function of-float fifth-of) 15.0)
+(of-float (function of-float eights) 0.0)

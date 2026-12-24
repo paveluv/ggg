@@ -250,8 +250,9 @@
 ;; replaces.
 (func (take-place! [new (@ fn)] [old (@ fn)])
   (set! (fn.slot new) (fn.slot old))
-  ;; and what took the old one's value has this one's now
-  (set! (fn.valued new) (fn.valued old))
+  ;; and what took the old one's value has this one's now, which a
+  ;; shader may call where it could not call the old one
+  (when (fn.valued old) (value-taken! new))
   (for (i 0 (vec-count (sure c-table-fns)))
     (when (= (vec-i32 (sure c-table-fns) i) (i32 old))
       (set! (vec-i32 (sure c-table-fns) i) (i32 new)))))
@@ -739,7 +740,9 @@
          (map-put! (lib.scope (sure session)) (session-def.atom e) (i32 old))
          (set! (def.built (sure old)) (session-def.was-built e))
          (set! (def.uses (sure old)) (session-def.was-uses e))
-         (set! (def.unit (sure old)) (session-def.was-unit e))]
+         (set! (def.unit (sure old)) (session-def.was-unit e))
+         ;; which had no place, if it was given one to leave to another
+         (when-is (f fn old) (place-back! f count))]
         [else
          (map-remove! (lib.defs (sure session)) (session-def.atom e))
          (map-remove! (lib.scope (sure session)) (session-def.atom e))])))
@@ -758,6 +761,10 @@
       (set! (def.unit f) (filled-hook.unit h))
       (set! (fn.written f) (filled-hook.written h))
       (set! (fn.placed f) 1)))
+  ;; the functions that it gave places have none, a library's among
+  ;; them: the next that is given one is given the first of theirs
+  (for (i count (vec-count (sure c-table-fns)))
+    (place-back! ((@ fn) (vec-i32 (sure c-table-fns) i)) count))
   (vec-shorten! (sure c-table-fns) 0)
   (for (i 0 count)
     (vec-push-i32! (sure c-table-fns) (i32.load ((@ i32) (+ table (shl i 2))))))
@@ -831,7 +838,7 @@
                 (let ([made (rebuilt ((@ unit) (vec-i32 units i)) d)])
                   (for (k 0 (vec-count made))
                     (vec-push-i32! own (vec-i32 made k)))))))))
-      (set! reshaded (reshade!))
+      (set! reshaded (reshade! (shader-touched?)))
       (answer-piece! session-label (if (vec-count own) (i32 (vec-at own 0)) 0)
                      (vec-count own))
       ;; what it defined, in the order it did: the names that are new,
@@ -925,7 +932,10 @@
     [else (if (or (= t t-v128) (lanes-type? t)) "vector" "reference")]))
 
 ;; A statement that is run: a function of no name is made of it, built,
-;; and called once.
+;; and called once. It may be the first to take the value of a function
+;; that a shader calls so, as one that draws with a new paint does: the
+;; host is given the shader with it before it runs what the statement
+;; does, which may be done once.
 (func (run-statement! [form (@? form)])
   (let ([run (name-atom "%run")]
         [t (form-type (fn-new (name-atom "%run") 0 0 0 0 0 0) form)]
@@ -948,7 +958,9 @@
         (fail (text->str c-who said))))
     (check-usable! f)
     (i32.store ((@ i32) own) (i32 f))
-    (answer-piece! session-label own 1)
+    (let ([reshaded (reshade! (shader-called?))])
+      (answer-piece! session-label own 1)
+      (when reshaded (say-shaded!)))
     (text-str! (sure answers) "run\t")
     (for (i 0 n)
       (when i (text-byte! (sure answers) 32))
@@ -1001,21 +1013,44 @@
         (in-lib! l)
         (throw mistake message path line)))))
 
+;; Builds a statement. One that is refused has taken no function's
+;; value, whatever kind it is and however far it came: a shader would
+;; have the function, and would be refused with it from then on.
 (func (statement! [form (@? form)])
+  (let ([taken values-taken])
+    (try
+      (build-statement! form)
+      (catch (mistake message path line)
+        (values-back! taken)
+        (throw mistake message path line)))))
+
+(func (build-statement! [form (@? form)])
   (ex-rest!)
   (in-lib! session)
   (at-line! 0)
   (cond
     [(headed? form w-import)
      (import-all! (sure session) (form-cdr form))
-     (piece-libraries!)
-     (text-str! (sure answers) "say\timported")
-     (let ([specs (form-cdr form)])
-       (while specs
-         (text-byte! (sure answers) 32)
-         (form-dump! (sure c-forms) (sure answers) (form-car specs))
-         (set! specs (form-cdr specs))))
-     (text-byte! (sure answers) 10)]
+     (let ([taken values-taken])
+       (piece-libraries!)
+       (text-str! (sure answers) "say\timported")
+       (let ([specs (form-cdr form)])
+         (while specs
+           (text-byte! (sure answers) 32)
+           (form-dump! (sure c-forms) (sure answers) (form-car specs))
+           (set! specs (form-cdr specs))))
+       (text-byte! (sure answers) 10)
+       ;; what is imported may have shaders of its own, paints that it
+       ;; takes the values of, and bodies for a shader's hooks. It is
+       ;; the session's by now, and stays though a GPU can't do one of
+       ;; its paints: that is said, and the shaders are without it
+       (try
+         (when (reshade! 1) (say-shaded!))
+         (catch (mistake message path line)
+           (values-back! taken)
+           (text-str! (sure answers)
+                      "say\tthe shaders are left as they were, because ")
+           (one-line! message))))]
     [(and (defines? form) (same-var? form))
      ;; (set! name init)
      (let ([rest (form-cdr (form-cdr (form-cdr form)))])
@@ -1035,15 +1070,20 @@
                   message)])
     (text-clear! (sure answers))
     (text-str! (sure answers) "error\t")
-    (for (i 0 (str-len said))
-      (let ([c (str-byte said i)])
-        (case c
-          [(10) (text-str! (sure answers) "\\n")]
-          [(9) (text-str! (sure answers) "\\t")]
-          [(92) (text-str! (sure answers) "\\\\")]
-          [else (text-byte! (sure answers) c)])))
-    (text-byte! (sure answers) 10)
+    (one-line! said)
     (text->str c-who (sure answers))))
+
+;; Ends a line of the answers with a text, whose own line ends and tabs
+;; are written as \n and \t are.
+(func (one-line! [said (@ str)])
+  (for (i 0 (str-len said))
+    (let ([c (str-byte said i)])
+      (case c
+        [(10) (text-str! (sure answers) "\\n")]
+        [(9) (text-str! (sure answers) "\\t")]
+        [(92) (text-str! (sure answers) "\\\\")]
+        [else (text-byte! (sure answers) c)])))
+  (text-byte! (sure answers) 10))
 
 ;; Begins a session, in memory that `who` gives: `text` names the
 ;; libraries that it imports. Returns what it answers: their pieces.
@@ -1071,8 +1111,9 @@
 
 ;; The shaders as the host has them, the names of the session's
 ;; functions that they are made of, and how many functions had had
-;; their value taken as they were written: a shader that calls through
-;; a function's value is another when one more has.
+;; their value taken as they were written, or since with no change to
+;; them: a shader that calls through a function's value is another when
+;; one more has that it may call.
 (var shader-said (@? str) none) 
 (var shader-names (@? (vec i32)) none)
 (var shader-table i32 0)
@@ -1198,12 +1239,26 @@
   -1)
 
 
+;; Whether a shader is another by what took a function's value since the
+;; shaders were written: one that calls through a value chooses among
+;; the functions whose value something took. The value of any other
+;; function is nothing to a shader.
+(func (shader-called?) -> i32
+  (when (and shader-said (!= values-taken shader-table))
+    (for (i 0 (vec-count (sure c-table-fns)))
+      (let ([f ((@ fn) (vec-i32 (sure c-table-fns) i))])
+        (when (and (> (fn.valued f) shader-table) (shader-calls? f))
+          (return 1))))
+    (set! shader-table values-taken))
+  0)
+
 ;; Whether what a statement defined, built again or gave a body is a
-;; function of the shader's: then the shader is another.
+;; function of the shader's, or takes the value of one that is to be:
+;; then the shader is another.
 (func (shader-touched?) -> i32
   (when (!= (shader-count) shader-named) (return 1))
   (when (= shader-said none) (return 0))
-  (when (!= values-taken shader-table) (return 1))
+  (when (shader-called?) (return 1))
   (for (i 0 (vec-count (sure c-session-defs)))
     (when (or (seen? (sure shader-names)
                      (session-def.atom (vec-at (sure c-session-defs) i)))
@@ -1216,11 +1271,11 @@
   0)
 
 ;; Writes the session's shader again after a statement that changed
-;; what it is made of, and answers it. A statement that leaves it with
-;; what a GPU can't do is refused, as one is that leaves a function
-;; unbuilt.
-(func (reshade!) -> i32
-  (unless (shader-touched?) (return 0))
+;; what it is made of, which is `touched`, and answers it. A statement
+;; that leaves it with what a GPU can't do is refused, as one is that
+;; leaves a function unbuilt.
+(func (reshade! [touched i32]) -> i32
+  (unless touched (return 0))
   (try
     (return (answer-shader!))
     (catch (mistake message path line)

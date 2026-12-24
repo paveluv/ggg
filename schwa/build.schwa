@@ -676,6 +676,7 @@
                      ((@? form) options)
                        across down deep))
         (vec-push-i32! (sure spans) (text-size all))))
+    (shades-done!)
     (text->str c-who all)))
 
 ;; (start function) names the function that runs as an instance of the

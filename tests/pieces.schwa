@@ -9,6 +9,14 @@
 ;;; was made of what changed, and Chez's every function it has
 ;;; (tests/depends.schwa is what the one in schwa must do).
 
+;; a library's function that a refused statement gave a place in the
+;; table first has the place that it is given next, and not that one
+(signature (of-int [x i32]) -> i32)
+(func (lost) -> i32 (+ (of-int (function of-int frame-alloc) 0) (nowhere)))
+(func (nines [x i32]) -> i32 999)
+(of-int (function of-int frame-alloc) 8)
+(of-int (function of-int nines) 0)
+
 ;; what the collector keeps, in pieces that each have their own copy of
 ;; a type
 (struct spot [x f32] [y f32])

@@ -2161,6 +2161,15 @@ mistake of the compiler's, the old shader goes on drawing. A statement
 that would leave a shader with something a GPU can't do is refused,
 and changes nothing.
 
+A new paint is added to the shader that draws records by the first
+statement that paints with it, whether that statement defines something
+or only runs. The host gets the shader before the statement runs, since
+what it draws may be drawn only once, as with `draw-onto`. A statement
+that paints with nothing new has no shader written. An `import` also
+sends the shaders that the library adds or changes. If a GPU can't do
+one of the library's paints, the import stays, the session says why,
+and the shaders are left as they were.
+
 Nothing in how a function is defined says that it runs on the GPU. It
 does when a shader's function calls it, however far down. So the
 session says when that happens, in which shader, and by which calls:
