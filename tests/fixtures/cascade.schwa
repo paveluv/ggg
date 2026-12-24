@@ -28,6 +28,12 @@
 (func (width [p i32]) -> f32
   (box.w ((@ box) p)))
 
+;; a layout that takes types, and is left out: a field and a place of it
+(layout (pile T) [top (@ T)] [tag fuzzy])
+(layout heap [stones (pile i32)])
+(func (weight [p (@ (pile i32))]) -> i32
+  1)
+
 ;; an inline function's body, which two functions have written out
 (func inline (wrong [x i32]) -> i32
   (+ x 1.5))
@@ -35,6 +41,24 @@
   (wrong 1))
 (func (two) -> i32
   (wrong 2))
+
+;; what a macro's use would have defined, and one of a near name
+(macro (counter name)
+  (begin
+    (func (<name>-count [x real]) -> f32
+      x)
+    (func (<name>-left) -> i32
+      1)))
+(counter thing)
+(func (thing-counts) -> i32
+  1)
+(func (things) -> i32
+  (+ (thing-count 1.0) (thing-left)))
+
+;; and several constants, counted from what is not there
+(consts fuzz first-id second-id)
+(func (identified) -> i32
+  (+ first-id second-id))
 
 ;; a name that an import gives: the import's is what is called, as the
 ;; definition would not have it be

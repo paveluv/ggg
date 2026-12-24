@@ -5,7 +5,8 @@
 ;;;
 ;;;   cat      its standard input to its standard output, through 1000
 ;;;            bytes at a time, and how many it read to its error
-;;;   all      its standard input read whole, and its bytes and lines
+;;;   all      its standard input read whole, and its bytes and lines;
+;;;            the string is then given back, by its length
 ;;;   frames   a file written a frame at a time, then added to, then
 ;;;            read back 7 bytes at a time: the file is its second
 ;;;   log      lines logged and written to its output, in that order
@@ -50,6 +51,7 @@
           (when (= (str-byte s i) 10) (inc! lines)))
         (drop (file-put-str std-out (string-of (int (str-len s)) " bytes, "
                                              (int lines) " lines\n")))
+        (mem-free none (i32 s) (str-room (str-len s)))
         0))
     (else (failed "read"))))
 
@@ -105,6 +107,8 @@
   (why! "open a file that is not there")
   (drop (file-size "out/streams/none"))
   (why! "the size of a file that is not there")
+  (drop (file-size "out/streams/huge"))
+  (why! "the size of a file of 4 GB and 10 bytes")
   (drop (file-open "tests" open-write))
   (why! "open a folder to write it")
   (drop (file-open "tests/args.schwa/x" open-read))

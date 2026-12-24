@@ -45,10 +45,69 @@
   (frame-reset!)
   (let ([a (frame-alloc 5)]
         [b (frame-alloc 8)])
-    (check (= a (i32 frame-arena)))
-    (check (= b (+ (i32 frame-arena) 8)))
+    (check (= b (+ a 8)))
     (frame-reset!)
+    ;; with checks a thread has two memories, for its frames by turns
+    (when (built-for? checks)
+      (check (!= (frame-alloc 1) a))
+      (frame-reset!))
     (check (= (frame-alloc 1) a))))
+
+;; A frame memory that does not end at a multiple of 8: what it hands out
+;; begins at one, which once came to be past the end, and then any size
+;; was there.
+(buffer small-frame u8 1008)
+
+(test a-frame-of-1004-bytes
+  (frame-memory! small-frame 1004)
+  (check (= (frame-alloc 993) (i32 small-frame)))
+  (check (= (- frame-end small-frame) 1000)))
+
+(test-trap more-than-a-frame-of-1004-bytes
+  (frame-memory! small-frame 1004)
+  (drop (frame-alloc 1000))
+  (sb-byte 1))
+
+(test-trap more-than-is-left-of-1004-bytes
+  (frame-memory! small-frame 1004)
+  (drop (frame-alloc 993))
+  (drop (frame-alloc 1000)))
+
+;; Nor does it begin at one: it begins at the first in it, and has room
+;; for nothing where there is none.
+(func (small-part [from i32] [bytes i32])
+  (frame-memory! (+ small-frame from) bytes))
+
+(test a-frame-that-begins-at-no-multiple-of-8
+  (small-part 4 1000)
+  (check (= (frame-alloc 990) (i32 (+ small-frame 8))))
+  (check (= (frame-alloc 0) (i32 (+ small-frame 1000))))
+  (small-part 1 6)
+  (check (= (frame-alloc 0) (i32 (+ small-frame 8)))))
+
+(test-trap more-than-a-frame-of-3-bytes
+  (small-part 1 3)
+  (drop (frame-alloc 500)))
+
+(test-trap more-than-a-frame-of-none
+  (small-part 4 0)
+  (drop (frame-alloc 500)))
+
+(test-trap a-string-in-a-frame-of-3-bytes
+  (small-part 1 3)
+  (drop (string-of "longer than that")))
+
+;; with checks this is the thread's second frame memory
+(test-trap more-than-is-left-of-the-next-frame
+  (small-part 4 1000)
+  (frame-reset!)
+  (drop (frame-alloc 993))
+  (drop (frame-alloc 500)))
+
+(test the-frame-is-the-first-again
+  (frame-memory! frame-arena frame-bytes)
+  (check (= (frame-alloc frame-bytes) (i32 frame-arena)))
+  (frame-reset!))
 
 (test strings
   (frame-reset!)
@@ -107,7 +166,9 @@
 
 ;;; ---------------------------------------------------------------- heap
 ;;; These come before any other test that takes memory, so that they find
-;;; the heap as the module starts.
+;;; the heap as the module starts. Where a block is put is said only of a
+;;; module with no checks: one that has them puts more around each, and
+;;; hands none out again soon (tests/heap-checks.schwa).
 
 (test block-classes
   (check (= (class-of 1) 0))
@@ -134,15 +195,17 @@
     (check (!= a 0))
     (check (= (bit-and a 7) 0))
     ;; blocks of 48 bytes, side by side on their page
-    (check (= b (+ a 48)))
+    (unless (built-for? checks) (check (= b (+ a 48))))
     (heap-free a 40)
-    (check (= (heap-alloc 33) a))
-    (heap-free a 33)
+    (let ([c (heap-alloc 33)])
+      (unless (built-for? checks) (check (= c a)))
+      (heap-free c 33))
     (heap-free b 40))
   (let ([p (heap-alloc 20)])
     (set! (i32.load ((@ i32) p)) 1234567)
-    (check (= (heap-resize p 20 24) p))
-    (let ([q (heap-resize p 24 100)])
+    (let ([same (heap-resize p 20 24)]
+          [q (heap-resize same 24 100)])
+      (unless (built-for? checks) (check (= same p)))
       (check (!= q p))
       (check (= (i32.load ((@ i32) q)) 1234567))
       (heap-free q 100)))
@@ -154,6 +217,7 @@
 (macro (run-at a) ((@ page-run) a))
 
 (test heap-pages
+  (when (built-for? checks) (return 0))
   (let ([a (heap-alloc 100000)]
         [b (heap-alloc 70000)]
         [c (heap-alloc 65537)])
@@ -200,15 +264,98 @@
         [p (arena-alloc a 10)]
         [q (arena-alloc a 10)])
     (check (= (bit-and p 7) 0))
-    (check (= q (+ p 16)))
+    (unless (built-for? checks) (check (= q (+ p 16))))
     ;; more than a chunk holds gets a chunk of its own
     (let ([big (arena-alloc a 100000)])
       (set! (i32.load ((@ i32) (+ big 99996))) 7)
       (check (= (i32.load ((@ i32) (+ big 99996))) 7)))
     ;; the first chunk is the first to come back
     (arena-reset! a)
-    (check (= (arena-alloc a 10) p))
+    (let ([again (arena-alloc a 10)])
+      (unless (built-for? checks) (check (= again p))))
     (arena-free! a)))
+
+;; What is asked for is a number of bytes that an i32 can't hold, or is
+;; so near to the most it can that a sum with it goes past: each once
+;; gave a small block, or one before the last, and now stops the module.
+;; A count is worked out as the code runs here, as one from a file is.
+(func (just-past [size i32]) -> i32
+  (+ (/u -1 size) 1))
+
+(test-trap more-of-a-type-than-memory-has
+  (drop (mem-new none i32 (just-past 4))))
+
+;; A type may be of no bytes, a layout with no fields, and there is room
+;; for any number of them.
+(layout nothing)
+
+(test any-number-of-nothing
+  (check (!= (mem-new none nothing (just-past 4)) none))
+  (check (!= (mem-new none nothing 5) none))
+  (check (!= (frame-new nothing (just-past 4)) none))
+  (check (!= (frame-new nothing 5) none)))
+
+(test-trap more-of-a-type-than-a-frame-has
+  (drop (frame-new i32 (just-past 4))))
+
+(test-trap a-block-of-nearly-4-gb
+  (drop (heap-alloc -1)))
+
+(test-trap an-arenas-block-of-nearly-4-gb
+  (let ([a (arena-new)])
+    (drop (arena-alloc a 10))
+    (drop (arena-alloc a -8))))
+
+(test-trap a-frames-block-of-nearly-4-gb
+  (drop (frame-alloc 16))
+  (drop (frame-alloc -8)))
+
+(test-trap a-vectors-room-of-4-gb
+  (vec-reserve! (vec-of none i32) (just-past 2)))
+
+;; What fits is given: a count that is no constant, and an arena's block
+;; that ends where its chunk does.
+(test sizes-that-fit
+  (let ([n (- (just-past 4) 1073741819)]
+        [five (mem-new none i32 n)])
+    (check (= n 5))
+    (for (i 0 n)
+      (set! (^ (+ five i)) i))
+    (check (= (^ (+ five 4)) 4))
+    (mem-free none (i32 five) (* n (size-of i32))))
+  (let ([a (arena-new)])
+    (for (n 65500 65540)
+      (let ([at (arena-alloc a n)])
+        (memory.fill ((@ u8) at) 1 n)
+        (check (= (bit-and at 7) 0))
+        (check (= (bit-and (arena-alloc a 1) 7) 0))))
+    (arena-free! a))
+  ;; a vector's room is a power of two, from 8 up
+  (let ([v (vec-of none u8)])
+    (vec-reserve! v 1)
+    (check (= (vec.room v) 8))
+    (vec-reserve! v 9)
+    (check (= (vec.room v) 16))
+    (vec-reserve! v 1024)
+    (check (= (vec.room v) 1024))
+    (vec-reserve! v 1025)
+    (check (= (vec.room v) 2048))
+    (vec-free! v)))
+
+;; Room for so many in all is asked for as that many less those there are,
+;; which may be fewer than none: there is room then.
+(test room-for-so-many-in-all
+  (let ([v (vec-of none i32)])
+    (for (i 0 20)
+      (vec-add! v i))
+    (vec-reserve! v (- 10 (vec-count v)))
+    (check (= (vec.room v) 32))
+    (vec-reserve! v (- 100 (vec-count v)))
+    (check (= (vec.room v) 128))
+    (vec-free! v)))
+
+(test-trap a-vectors-room-of-fewer-than-none
+  (vec-reserve! (vec-of none u8) -1))
 
 ;;; ---------------------------------------------------------------- collections
 
@@ -3448,6 +3595,264 @@
       (check (= seen 3))
       (check (is? long m)))))
 
+;; What a form found is what was there when it asked. A field, a
+;; variable of the module's and what a place holds are read once, and
+;; may be set while the name is in use. A variable of the function's is
+;; the name's own: what sets it must be of the kind (tests/mistakes).
+(var thing-held (@? thing) none)
+(buffer thing-cell (@? thing) 1)
+(layout box [holds (@? thing)])
+(buffer thing-box box 1)
+
+(test what-a-form-found
+  (let ([b ((@ ball) balls)]
+        [c ((@ crate) crates)]
+        [m (@? thing) none])
+    (set! (ball.kind b) thing-ball)
+    (set! (crate.kind c) thing-crate)
+    (set! thing-held b)
+    (set! (^ thing-cell) b)
+    (set! (box.holds thing-box) b)
+    (set! m b)
+    (when-is (k ball thing-held)
+      (set! thing-held c)
+      (check (= (ball.kind k) thing-ball))
+      (check (is? crate thing-held)))
+    (when-is (k ball (^ thing-cell))
+      (set! (^ thing-cell) c)
+      (check (= (ball.kind k) thing-ball)))
+    (case-is (box.holds thing-box)
+      [(k ball)
+       (set! (box.holds thing-box) c)
+       (check (= (ball.kind k) thing-ball))]
+      [else (check 0)])
+    ;; and so of a variable that a begin copies
+    (when-is (k ball (begin m))
+      (set! m c)
+      (check (= (ball.kind k) thing-ball))
+      (check (is? crate m)))))
+
+;; A parameter that its function sets by the name that a form gave it is
+;; a variable where the call is written out, whatever the call gives: a
+;; buffer, none, or a number that is said to be a place.
+(buffer two-balls ball 2)
+
+(func inline (second-of [t (@? thing)]) -> f32
+  (if-some (some t)
+    (then
+      (if-is (b ball some)
+        (then (set! b (+ two-balls 1)) (thing.x t))
+        (else -1.0)))
+    (else -2.0)))
+
+(func inline (second-by-case [t (@ thing)]) -> f32
+  (case-is t
+    [(b ball) (set! b (+ two-balls 1)) (thing.x t)]
+    [else -1.0]))
+
+;; A function for any type returns what its caller's type says, early or
+;; at its end, and goes round with it.
+(func inline (either [p (@ T)] [q (@ T)] [n i32]) -> (@ T) (any T)
+  (when n (return q))
+  p)
+
+(func inline (turned [p (@ T)] [q (@ T)] [n i32]) -> (@ T) (any T)
+  (if n (return_call turned q p (- n 1)) p))
+
+(test what-a-call-gives-is-set
+  (let ([first ((@ ball) two-balls)]
+        [second ((@ ball) (+ two-balls 1))])
+    (set! (ball.kind first) thing-ball)
+    (set! (ball.x first) 1.5)
+    (set! (ball.kind second) thing-ball)
+    (set! (ball.x second) 2.5)
+    (set! (crate.kind crates) thing-crate)
+    (check (= (second-of two-balls) 2.5))
+    (check (= (second-of crates) -1.0))
+    (check (= (second-of none) -2.0))
+    (check (= (second-by-case two-balls) 2.5))
+    (check (= (second-by-case crates) -1.0))
+    (check (= (ball.x (either first second 0)) 1.5))
+    (check (= (ball.x (either first second 1)) 2.5))
+    (check (= (ball.x (turned first second 2)) 1.5))
+    (check (= (ball.x (turned first second 3)) 2.5))))
+
+;; So is one that it sets by a macro that stands for it. That is found
+;; as the call is written out, which is then done again: what the body
+;; said the first time, its strings, its variables and what it calls, is
+;; not there twice, and a number that it read before is what it was.
+(macro (itself x) x)
+(func (long-of [s (@ str)]) -> i32 (str-len s))
+
+(func inline (said-before [n i32] [m i32]) -> i32
+  (let ([sum (if n (then (long-of "abc")) (else (long-of "")))])
+    (set! (itself n) (+ m 1))
+    (inc! sum (if n (then (* 10 (long-of "defgh"))) (else 100)))
+    sum))
+
+(func inline (two-of-them [m i32] [n i32]) -> i32
+  (set! (itself m) (+ m 1))
+  (unless (= m 1) (set! (itself n) 40))
+  (+ (* 100 m) n))
+
+(func inline (of-lanes [a v128] [b f64] [c i64] [n i32]) -> f64
+  (when n
+    (set! (itself a) (i32x4.splat 9))
+    (set! (values (itself b) (itself c)) (values (f64 2.5) (i64 -3))))
+  (+ (f64 (i32x4.extract_lane 2 a)) b (f64 c)))
+
+(func inline (in-turn [n i32]) -> i32
+  (let ([was (said-before n n)])
+    (set! (itself n) (+ n 1))
+    (+ (* 1000 was) (said-before n -1))))
+
+(test what-a-macro-stands-for-is-set
+  (check (= (said-before 0 5) 50))
+  (check (= (said-before 7 -1) 103))
+  (check (= (two-of-them 0 3) 103))
+  (check (= (two-of-them 1 3) 240))
+  (check (= (of-lanes (v128.const i32x4 1 2 3 4) 1.5 100 0) 104.5))
+  (check (= (of-lanes (v128.const i32x4 1 2 3 4) 1.5 100 1) 8.5))
+  (check (= (in-turn 0) 50103))
+  (check (= (in-turn 2) 53103)))
+
+;; After such a set the number that the call gave is known no more:
+;; nothing is made of it, and nothing is refused for it.
+(buffer row-of-balls ball 4)
+
+(func inline (kind-from [i i32]) -> i32
+  (when (< i 0) (set! (itself i) 0))
+  (ball.kind (+ row-of-balls i)))
+
+(func inline (root-if [n i32] [x f32]) -> f32
+  (set! (itself n) (+ n 1))
+  (let ([r (if n x 1)]) (sqrt r)))
+
+;; A case reads its number for each clause, and reads the variable where
+;; the function set it.
+(func inline (counted-on [n i32]) -> i32
+  (inc! n)
+  (case n [(3) 10] [(4) 20] [else 30]))
+
+(func inline (counted-up [n i32]) -> i32
+  (let ([sum 0])
+    (while (< n 6)
+      (inc! sum (case n [(3) 1] [(4) 10] [(5) 100] [else 1000]))
+      (inc! n))
+    sum))
+
+;; The same of a variable that begins as another and is set after: the
+;; other has the old number still.
+(func (counted-from [j i32]) -> i32
+  (let ([sum 0])
+    (for (k j 3)
+      (set! sum (+ (* sum 10) (case k [(0) 7] [(1) 8] [else 9]))))
+    sum))
+
+(func (counted-past [j i32]) -> i32
+  (let ([v j])
+    (inc! v)
+    (case v [(0) 100] [else 2])))
+
+(test what-a-set-makes-unknown
+  (set! (ball.kind row-of-balls) thing-ball)
+  (check (= (kind-from -1) thing-ball))
+  (check (= (root-if 0 9.0) 3.0))
+  (check (= (root-if -1 9.0) 1.0))
+  (check (= (counted-on 3) 20))
+  (check (= (counted-on 2) 10))
+  (check (= (counted-up 3) 111))
+  (check (= (counted-from 0) 789))
+  (check (= (counted-past -1) 100)))
+
+;; A let's variable that is given no first value is 0, or none, each
+;; time that the let is come to: in a loop, in a function that is
+;; written out in one, and in one that goes round.
+(func inline (ball-of [t (@? thing)]) -> (@? ball)
+  (let ([found (@? ball)])
+    (when-is (b ball t) (set! found b))
+    found))
+
+(func inline (tally [n i32]) -> i32
+  (let ([sum i32])
+    (inc! sum n)
+    sum))
+
+(func inline (tally-twice [n i32]) -> i32
+  (+ (tally n) (tally n)))
+
+(func inline (tally-down [n i32] [sum i32]) -> i32
+  (let ([here i32])
+    (inc! here n)
+    (if n (return_call tally-down (- n 1) (+ sum here)) sum)))
+
+(test what-a-let-begins-as
+  (let ([met 0] [sum 0] [twice 0])
+    (set! (ball.kind balls) thing-ball)
+    (set! (crate.kind crates) thing-crate)
+    (for (i 0 4)
+      (when (ball-of (if (bit-and i 1) ((@? thing) crates) balls))
+        (inc! met))
+      (inc! sum (tally i))
+      (inc! twice (tally-twice i))
+      (let ([a i32] [b i64] [c f32] [d f64] [e v128] [f f32x4] [g i8x16]
+            [h (@? ball)] [j funcref])
+        (check (= a 0))
+        (check (= b 0))
+        (check (= c 0.0))
+        (check (= d 0.0))
+        (check (not (v128.any_true (v128.or e (v128.or f g)))))
+        (check (= h none))
+        (check (ref.is_null j))
+        (set! a 1)
+        (set! b 1)
+        (set! c 1.0)
+        (set! d 1.0)
+        (set! e (f32x4 1.0))
+        (set! f (f32x4 1.0))
+        (set! g (i8x16 1))
+        (set! h balls)
+        (set! j (ref.func long-of))))
+    (check (= met 2))
+    (check (= sum 6))
+    (check (= twice 12))
+    (check (= (tally-down 3 0) 6))))
+
+;; A return inside what a call for any type is given leaves the function
+;; that it is written in, with that function's type; and a function's
+;; last call may be of one for any type.
+(func inline (same [p (@ T)]) -> (@ T) (any T) p)
+(func (other-of [p (@ T)] [q (@ U)]) -> (@ U) (any T U) q)
+
+(var left-early i32 0)
+
+(func (first-or [p (@ T)] [q (@ U)] [n i32]) -> (@ T) (any T U)
+  (drop (same (if n (then (set! left-early 1) (return p)) (else q))))
+  (return_call other-of q p))
+
+;; A loop whose jump back is in a branch that the call leaves out runs
+;; once, and is no mistake.
+(func inline (counted-to [n i32] [on i32]) -> i32
+  (let ([turns 0])
+    (loop again
+      (inc! turns)
+      (when on
+        (when (< turns n) (br again))))
+    turns))
+
+(test what-leaves-an-operand
+  (let ([b ((@ ball) balls)]
+        [c ((@ crate) crates)])
+    (set! (ball.kind b) thing-ball)
+    (set! (crate.kind c) thing-crate)
+    (set! left-early 0)
+    (check (= (ball.kind (first-or b c 0)) thing-ball))
+    (check (= left-early 0))
+    (check (= (crate.kind (first-or c b 1)) thing-crate))
+    (check (= left-early 1))
+    (check (= (counted-to 3 0) 1))
+    (check (= (counted-to 3 1) 3))))
+
 ;;; ---------------------------------------------------------------- json
 
 (test json-reading
@@ -3515,9 +3920,8 @@
       (json-in! (text-start t) (text-size t))
       (check (str=? (json-str none (json-top)) s)))))
 
-;;; What a program that ported a geometry engine found (gggbob's
-;;; PAIN.md): forms that were refused, or took a type that was not
-;;; meant, and are taken now.
+;;; Forms that were refused, or took a type that was not meant, and are
+;;; taken now.
 
 (layout walked [next (@? walked)] [value i32])
 (buffer walk walked 3)
@@ -3534,7 +3938,7 @@
   (when (> n 0) (return (values n walk)))
   (return (values n none)))
 
-(test gggbob-pains
+(test forms-taken-now
   ;; both branches are f64: 2π to an f64's last bit, not an f32's
   (check (= (chosen-f64 0 1) (* 2 (f64 pi))))
   (check (= (chosen-f64 1 0) 1.0))
@@ -3559,3 +3963,8 @@
     (while-some (e (^ walk-from) (walked.next e))
       (set! sum (+ (* sum 10) (walked.value e))))
     (check (= sum 123))))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

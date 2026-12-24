@@ -1,0 +1,1049 @@
+;;; tests/heap-checks.schwa — tests of a module that is built with
+;;; `checks`: that its heap, its arenas and its frame stop the module at
+;;; each mistake that is made with their memory, in a function named for
+;;; the mistake, and stop it at nothing else (ggg/heap.schwa and
+;;; ggg/base.schwa say what is looked at).
+;;;
+;;; tests/heap-checks.mjs runs it. A test that must trap is named for
+;;; the function that is to stop it, and after a / for how it comes to:
+;;; block-freed-twice/later must trap in block-freed-twice. One named
+;;; read/... must trap at a read outside memory. Each of them has an
+;;; instance of the module to itself, since a heap that something wrote
+;;; over may stay so. But most mistakes leave the heap and the frame
+;;; whole: after one, heap-check! must stop at nothing, and the tests that
+;;; begin with the-frame/ must pass, in its instance.
+;;;
+;;; The memory is shared, and may grow to 40 MB: so the heap's lock is
+;;; taken in earnest, and what waits in the heap's queues has to be given
+;;; up where the memory can't grow.
+
+(module (tests heap-checks)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg thread)))
+
+(shared-memory 640)
+
+(layout link [next (@? link)] [value i32])
+(layout body [speed f32] [drag f32] [mass f64])
+(layout world [bodies i32] [spare arena])
+(buffer still u8 64)
+(buffer listed (vec i32) 1)             ; a vector whose record is static
+(buffer own-arena arena 1)
+
+(macro (byte-at at) (i32.load8_u ((@ u8) at)))
+
+(const big-bytes (* 17 (shl 1 20)))
+
+;; Where the memory can't grow, what waits is given up first: there is
+;; no room in 40 MB for three blocks of 14, and the first was freed.
+;; This comes first, and finds the heap in no pieces yet.
+(test what-waits-is-memory-too
+  (let ([n (* 14 (shl 1 20))]
+        [a (heap-alloc n)])
+    (heap-free a n)
+    (let ([b (heap-alloc n)]
+          [c (heap-alloc n)])
+      (heap-free b n)
+      (heap-free c n)))
+  (heap-check!))
+
+;;; ---------------------------------------------------------------- what stops
+
+(test-trap block-freed-twice/at-once
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (heap-free a 40)))
+
+;; A block bigger than all that may wait waits as any other does.
+(test-trap block-freed-twice/a-big-one
+  (let ([a (heap-alloc big-bytes)])
+    (heap-free a big-bytes)
+    (drop (heap-alloc big-bytes))
+    (heap-free a big-bytes)))
+
+;; What was freed is not handed out again soon: so the second time is
+;; known for what it is, whatever was taken in between.
+(test-trap block-freed-twice/later
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (for (i 0 1000)
+      (drop (heap-alloc 40)))
+    (heap-free a 40)))
+
+(test-trap block-freed-twice/of-an-arena
+  (let ([a (arena-new)]
+        [b (mem-alloc a 40)])
+    (mem-free a b 40)
+    (mem-free a b 40)))
+
+;; A block that is to grow after it was given back: here a vector's that
+;; an arena gave, which was reset.
+(test-trap block-used-after-free/pushed-to-after-a-reset
+  (let ([a (arena-new)])
+    (vec-begin! listed a)
+    (for (i 0 8)
+      (vec-push-i32! listed i))
+    (arena-reset! a)
+    (vec-push-i32! listed 8)))
+
+(test-trap block-used-after-free/resized
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (drop (heap-resize a 40 80))))
+
+(test-trap block-used-after-free/resized-in-an-arena
+  (let ([a (arena-new)]
+        [b (mem-alloc a 40)])
+    (mem-free a b 40)
+    (drop (mem-resize a b 40 80))))
+
+(test-trap freed-with-another-size/smaller
+  (heap-free (heap-alloc 40) 39))
+
+;; Of two sizes that are one class of the heap's blocks nothing was ever
+;; seen, in a module with no checks.
+(test-trap freed-with-another-size/of-one-class
+  (heap-free (heap-alloc 40) 48))
+
+(test-trap freed-with-another-size/resized
+  (drop (heap-resize (heap-alloc 40) 80 100)))
+
+(test-trap freed-with-another-size/of-an-arena
+  (let ([a (arena-new)])
+    (mem-free a (mem-alloc a 40) 44)))
+
+(func (write-at [at i32] [n i32])
+  (i32.store8 ((@ u8) (+ at n)) 0))
+
+;; One byte past a block of 13, which is where a string ends that was
+;; given no room for its length.
+(test-trap written-past-a-block/by-one
+  (let ([a (heap-alloc 13)])
+    (write-at a 13)
+    (heap-free a 13)))
+
+;; The guard is all that the heap gave past the block: a block of 600
+;; has 768 bytes of its own.
+(test-trap written-past-a-block/by-more
+  (let ([a (heap-alloc 600)])
+    (write-at a 740)
+    (heap-free a 600)))
+
+(test-trap written-past-a-block/of-pages
+  (let ([a (heap-alloc 100000)])
+    (write-at a 100000)
+    (heap-free a 100000)))
+
+(test-trap written-past-a-block/before-it-moves
+  (let ([a (heap-alloc 40)])
+    (write-at a 40)
+    (drop (heap-resize a 40 80))))
+
+;; A block that is never given back is looked at by heap-check!.
+(test-trap written-past-a-block/still-in-use
+  (let ([a (mem-new none i32 4)])
+    (drop (mem-new none i32 4))
+    (for (i 0 5)
+      (set! (^ (+ a i)) i))
+    (heap-check!)))
+
+;; And as a thread's frame begins, some of them, the newest first and the
+;; next frame those after: all of a program's few blocks in each frame,
+;; and one of five thousand by the sixth. Blocks of 65,537 bytes have
+;; guards of nearly a page, and fewer of them are looked at each time.
+(test-trap written-past-a-block/as-a-frame-begins
+  (let ([a (heap-alloc 40)])
+    (write-at a 40)
+    (frame-reset!)))
+
+(test-trap written-past-a-block/one-of-five-thousand
+  (let ([a (heap-alloc 40)])
+    (write-at a 40)
+    (for (i 0 5000)
+      (drop (heap-alloc 40)))
+    (for (i 0 6)
+      (frame-reset!))))
+
+(test-trap written-past-a-block/one-under-forty-of-pages
+  (let ([a (heap-alloc 40)])
+    (write-at a 40)
+    (for (i 0 40)
+      (drop (heap-alloc 65537)))
+    (for (i 0 12)
+      (frame-reset!))))
+
+(test-trap written-past-a-block/an-arenas-in-use
+  (let ([a (arena-alloc (arena-new) 40)])
+    (write-at a 40)
+    (heap-check!)))
+
+;; A block of an arena is looked at as the arena is reset, and one that
+;; mem-free or mem-resize was given, at once.
+(test-trap written-past-a-block/of-an-arena
+  (let ([a (arena-new)]
+        [b (arena-alloc a 20)])
+    (drop (arena-alloc a 20))
+    (write-at b 20)
+    (arena-reset! a)))
+
+(test-trap written-past-a-block/resized-in-an-arena
+  (let ([a (arena-new)]
+        [b (mem-alloc a 20)])
+    (write-at b 20)
+    (drop (mem-resize a b 20 40))))
+
+(test-trap no-such-block/static
+  (heap-free (i32 (+ still 32)) 32))
+
+(test-trap no-such-block/inside-one
+  (heap-free (+ (heap-alloc 40) 8) 32))
+
+(test-trap no-such-block/at-no-multiple-of-8
+  (heap-free (+ (heap-alloc 40) 4) 36))
+
+(test-trap no-such-block/below-any
+  (heap-free 8 8))
+
+(test-trap no-such-block/past-memory
+  (heap-free #xaaaaaaa8 8))
+
+;; What was given back is said to be that, though what says so in its
+;; head was written over, which is 8 bytes before its first.
+(test-trap written-after-free/before-its-first-byte
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (word-at! (- a 8) 0)
+    (heap-check!)))
+
+(test-trap written-after-free/over-its-whole-head
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (memory.fill ((@ u8) (- a 24)) 0 24)
+    (heap-check!)))
+
+(test-trap written-before-a-block/by-one
+  (let ([a (heap-alloc 40)])
+    (write-at a -1)
+    (heap-free a 40)))
+
+(test-trap written-before-a-block/still-in-use
+  (let ([a (heap-alloc 40)])
+    (drop (heap-alloc 40))
+    (write-at a -1)
+    (heap-check!)))
+
+;; A size in its head that was written over is not gone by: the guard
+;; that it says would be outside memory.
+(func (word-at! [at i32] [n i32])
+  (set! (^ ((@ i32) at)) n))
+
+(test-trap written-before-a-block/over-its-size
+  (let ([a (heap-alloc 40)])
+    (word-at! (- a 12) #x7ffffff0)
+    (heap-free a 40)))
+
+(test-trap written-before-a-block/in-an-arena
+  (let ([a (arena-new)]
+        [b (arena-alloc a 40)])
+    (drop (arena-alloc a 40))
+    (word-at! (- b 24) #x7ffffff0)
+    (arena-reset! a)))
+
+;; What a block's neighbor wrote over is a block all the same: with its
+;; whole head gone it is known by the list of those in use. Zeros are no
+;; head, whatever sum they have.
+(func (over-the-next [with i32]) -> i32
+  (let ([a (heap-alloc 40)]
+        [b (heap-alloc 40)])
+    (memory.fill ((@ u8) a) with (- (+ b 40) a))
+    b))
+
+(test-trap written-before-a-block/by-its-neighbor
+  (heap-free (over-the-next 0) 40))
+
+(test-trap written-before-a-block/by-its-neighbor-and-no-zeros
+  (heap-free (over-the-next 9) 40))
+
+(test-trap written-before-a-block/by-its-neighbor-and-looked-at
+  (drop (over-the-next 0))
+  (heap-check!))
+
+(test-trap no-such-block/an-arenas-given-to-the-heap
+  (heap-free (arena-alloc (arena-new) 40) 40))
+
+(test-trap no-such-block/the-heaps-given-to-an-arena
+  (mem-free (arena-new) (heap-alloc 40) 40))
+
+;; What is written in a block that was freed is seen when the block has
+;; waited its time, and by heap-check!, which waits for nothing. Here is
+;; the first: more than 1 MB of blocks of its class are given back after
+;; it, or 17 MB of blocks that are pages.
+(test-trap written-after-free/pushed-out
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (write-at a 39)
+    (for (i 0 12000)
+      (heap-free (heap-alloc 40) 40))))
+
+(test-trap written-after-free/pages-pushed-out
+  (let ([a (heap-alloc 70000)])
+    (heap-free a 70000)
+    (write-at a 69999)
+    (for (i 0 17)
+      (heap-free (heap-alloc (shl 1 20)) (shl 1 20)))))
+
+(test-trap written-after-free/looked-at
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (write-at a 0)
+    (heap-check!)))
+
+(test-trap written-after-free/past-its-end
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (write-at a 40)
+    (heap-check!)))
+
+(test-trap written-after-free/a-big-one
+  (let ([a (heap-alloc big-bytes)])
+    (heap-free a big-bytes)
+    (let ([b (heap-alloc big-bytes)])
+      (write-at a 100)
+      (heap-free b big-bytes))))
+
+;; The same of a head: what it says of its size, and of what waits after
+;; it, is not gone by.
+(test-trap written-after-free/over-its-size
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (word-at! (- a 12) #x7ffffff0)
+    (heap-check!)))
+
+(test-trap written-after-free/over-what-comes-next
+  (let ([a (heap-alloc 40)]
+        [b (heap-alloc 40)])
+    (heap-free a 40)
+    (heap-free b 40)
+    (word-at! (- a 24) #x7ffffff0)
+    (heap-check!)))
+
+(test-trap written-after-free/an-arenas
+  (let ([a (arena-new)]
+        [b (arena-alloc a 40)])
+    (arena-reset! a)
+    (write-at b 7)
+    (heap-check!)))
+
+;; A vector's element, kept while the vector grew: the vector moved, in
+;; an arena too, where the old elements were once left as they were. An
+;; arena has them until it is reset, which one that lasts as long as its
+;; program never is: they are looked at there.
+(func (push-past [who (@? arena)])
+  (let ([v (vec-of who i32)]
+        [first (vec-push! v)])
+    (for (i 0 8)
+      (vec-push-i32! v i))
+    (set! (^ first) 7)))
+
+(test-trap written-after-free/an-element-kept
+  (push-past none)
+  (heap-check!))
+
+(test-trap written-after-free/an-element-kept-in-an-arena
+  (push-past (arena-new))
+  (heap-check!))
+
+(test-trap written-after-free/an-element-kept-as-a-frame-begins
+  (push-past (arena-new))
+  (frame-reset!))
+
+(test-trap written-after-free/an-element-kept-and-the-arena-reset
+  (let ([a (arena-new)])
+    (push-past a)
+    (arena-reset! a)
+    (heap-check!)))
+
+(test-trap written-after-free/one-that-an-arena-was-given
+  (let ([a (arena-new)]
+        [b (mem-alloc a 40)])
+    (mem-free a b 40)
+    (write-at b 0)
+    (heap-check!)))
+
+(test-trap written-after-free/past-one-that-an-arena-was-given
+  (let ([a (arena-new)]
+        [b (mem-alloc a 40)])
+    (mem-free a b 40)
+    (write-at b 40)
+    (heap-check!)))
+
+(test-trap arena-used-after-free/asked
+  (let ([a (arena-new)])
+    (arena-free! a)
+    (drop (arena-alloc a 8))))
+
+(test-trap arena-used-after-free/twice
+  (let ([a (arena-new)])
+    (arena-free! a)
+    (arena-free! a)))
+
+(test-trap no-such-mark/of-an-earlier-frame
+  (frame-reset!)
+  (drop (frame-alloc 100))
+  (let ([mark (frame-mark)])
+    (frame-reset!)
+    (frame-back! mark)))
+
+;; and though this frame is as long as that one was
+(test-trap no-such-mark/of-an-earlier-frame-as-long
+  (frame-reset!)
+  (drop (frame-alloc 100))
+  (let ([mark (frame-mark)])
+    (frame-reset!)
+    (drop (frame-alloc 200))
+    (frame-back! mark)))
+
+(test-trap no-such-mark/of-other-memory
+  (frame-back! still))
+
+;; What a frame handed out is written in after it: a record, whose place
+;; was kept, while the next frame runs. The frame after that has the same
+;; memory, and finds it.
+(func (kept-body) -> (@ body)
+  (frame-reset!)
+  (let ([b (frame-new body)])
+    (set! (body.speed b) 1.0)
+    (frame-reset!)
+    b))
+
+(test-trap written-after-its-frame/a-record
+  (set! (body.speed (kept-body)) 2.0)
+  (frame-reset!))
+
+;; or it is found as the thread has another frame memory
+(buffer other-frame i64 100)
+
+(test-trap written-after-its-frame/and-another-memory
+  (set! (body.speed (kept-body)) 2.0)
+  (frame-memory! ((@ u8) other-frame) 800))
+
+;; The two memories of a frame are where they are: here the other one is
+;; before the module's own, and then after it.
+(test-trap written-after-its-frame/two-frames-on
+  (frame-reset!)
+  (set! (body.speed (kept-body)) 2.0)
+  (frame-reset!))
+
+;; What is written past all that a frame handed out is found as the next
+;; begins.
+(func (six-in-four)
+  (let ([row (frame-new i32 4)])
+    (for (i 0 6)
+      (set! (^ (+ row i)) i))))
+
+(test-trap written-past-the-frame/numbers
+  (frame-reset!)
+  (six-in-four)
+  (frame-reset!))
+
+(test-trap written-past-the-frame/and-another-memory
+  (frame-reset!)
+  (six-in-four)
+  (frame-memory! ((@ u8) other-frame) 800))
+
+(test-trap written-past-the-frame/in-another-memory
+  (frame-memory! ((@ u8) other-frame) 800)
+  (frame-reset!)
+  (six-in-four)
+  (frame-reset!))
+
+(test-trap written-past-the-frame/its-last-byte
+  (frame-reset!)
+  (write-at (i32 (frame-mark)) (- frame-bytes 1))
+  (frame-reset!))
+
+;; heap-check! finds the same with no new frame, and so does what looks
+;; after each test (tools/test.mjs).
+(test-trap written-past-the-frame/looked-at
+  (frame-reset!)
+  (six-in-four)
+  (heap-check!))
+
+(test-trap written-after-its-frame/looked-at
+  (set! (body.speed (kept-body)) 2.0)
+  (heap-check!))
+
+;; And what is written in what the frame took back.
+(test-trap written-past-the-frame/a-record-taken-back
+  (frame-reset!)
+  (let ([mark (frame-mark)]
+        [b (frame-new body)])
+    (frame-back! mark)
+    (set! (body.speed b) 1.0)
+    (frame-reset!)))
+
+;; A size that is no size is asked for: no block has it, with its head
+;; or without.
+(func (unknown [n i32]) -> i32 n)
+
+(test-trap memory-used-up/a-size-below-0
+  (drop (heap-alloc (unknown -8))))
+
+;; No block is as big as 2 GB with checks: a size of that is worked out
+;; of something that is wrong.
+(test-trap memory-used-up/of-2-GB
+  (drop (heap-alloc (unknown #x80000000))))
+
+(test-trap memory-used-up/of-an-arena
+  (drop (arena-alloc (arena-new) (unknown -8))))
+
+;; A size, a count, a place or an arena that is the fill says itself
+;; what is wrong with it.
+(test-trap freed-or-never-set/a-vector-freed-twice
+  (let ([v (vec-of none i32)])
+    (vec-push-i32! v 1)
+    (vec-free! v)
+    (vec-free! v)))
+
+(test-trap freed-or-never-set/a-vector-pushed-to
+  (let ([v (vec-of none i32)])
+    (vec-push-i32! v 1)
+    (vec-free! v)
+    (vec-push-i32! v 2)))
+
+;; What a vector or a map that was freed is asked is no smaller mistake
+;; than what is put in it, and is named as well.
+(func (freed-vector) -> (@ (vec i32))
+  (let ([v (vec-of none i32)])
+    (vec-push-i32! v 1)
+    (vec-free! v)
+    v))
+
+(test-trap freed-or-never-set/an-element-of-a-freed-vector
+  (drop (vec-i32 (freed-vector) 0)))
+
+(test-trap freed-or-never-set/how-many-a-freed-vector-has
+  (drop (vec-count (freed-vector))))
+
+(test-trap freed-or-never-set/the-last-of-a-freed-vector
+  (drop (vec-pop! (freed-vector))))
+
+(test-trap freed-or-never-set/as-many-as-were-never-said
+  (vec-append! (vec-of none u8) still (world.bodies (mem-new none world))))
+
+(func (freed-map) -> (@ (map i32))
+  (let ([m (map-of none i32)])
+    (map-put! m 1 5)
+    (map-free! m)
+    m))
+
+(test-trap freed-or-never-set/a-key-of-a-freed-map
+  (drop (map-get (freed-map) 1 0)))
+
+;; a key whose search never ended, in a table of so many slots
+(test-trap freed-or-never-set/a-key-that-was-never-found
+  (drop (map-get (freed-map) 4405 0)))
+
+(test-trap freed-or-never-set/a-freed-map-put-to
+  (map-put! (freed-map) 1 6))
+
+(test-trap freed-or-never-set/how-many-a-freed-map-has
+  (drop (map-count (freed-map))))
+
+(test-trap freed-or-never-set/a-freed-map-gone-through
+  (drop (map-next (freed-map) 0)))
+
+(test-trap freed-or-never-set/a-map-freed-twice
+  (let ([m (map-of none i32)])
+    (map-free! m)
+    (map-free! m)))
+
+(test-trap freed-or-never-set/a-vector-never-begun
+  (vec-push-i32! (mem-new none (vec i32)) 1))
+
+(test-trap freed-or-never-set/a-block
+  (heap-free (i32 (link.next (mem-new none link))) (size-of link)))
+
+(test-trap freed-or-never-set/a-count
+  (drop (mem-new none i32 (world.bodies (mem-new none world)))))
+
+(test-trap freed-or-never-set/a-count-of-the-frame
+  (drop (frame-new i32 (world.bodies (mem-new none world)))))
+
+;; A size that was worked out of what was never set is no size either: a
+;; little more than the fill, or twice or four times that, which is as
+;; good as below 0.
+(func (never-set) -> i32
+  (world.bodies (mem-new none world)))
+
+(test-trap freed-or-never-set/a-size-and-ten-more
+  (drop (heap-alloc (+ (never-set) 10))))
+
+(test-trap freed-or-never-set/a-size-four-times
+  (drop (heap-alloc (* (never-set) 4))))
+
+(test-trap freed-or-never-set/a-size-sixty-times
+  (drop (arena-alloc (arena-new) (+ (* (never-set) 60) 1000))))
+
+(test-trap freed-or-never-set/a-count-and-a-hundred-more
+  (drop (mem-new none u8 (+ (never-set) 100))))
+
+(test-trap freed-or-never-set/a-count-twice
+  (drop (mem-new none body (* (never-set) 2))))
+
+(test-trap freed-or-never-set/a-size-of-the-frame-four-times
+  (drop (frame-alloc (* (never-set) 4))))
+
+(test-trap freed-or-never-set/a-size-given-back
+  (heap-free (heap-alloc 40) (never-set)))
+
+;; Two strings are joined, one of the last frame or both.
+(func (joined [a (@ str)] [b (@ str)]) -> (@ str)
+  (let ([n (+ (str-len a) (str-len b))]
+        [s ((@ str) (heap-alloc (str-room n)))])
+    (set! (str-len s) n)
+    (memory.copy (str-bytes s) (str-bytes a) (str-len a))
+    (memory.copy (+ (str-bytes s) (str-len a)) (str-bytes b) (str-len b))
+    s))
+
+(test-trap freed-or-never-set/a-string-joined-to-another
+  (drop (joined (kept-string) "0123456789")))
+
+(test-trap freed-or-never-set/two-strings-joined
+  (let ([s (kept-string)])
+    (drop (joined s s))))
+
+(test-trap freed-or-never-set/a-freed-vector-cleared
+  (vec-clear! (freed-vector)))
+
+(test-trap freed-or-never-set/a-freed-vector-shortened
+  (vec-shorten! (freed-vector) 0))
+
+(test-trap freed-or-never-set/a-string-of-the-last-frame
+  (drop (str-make none (str-span (kept-string)))))
+
+(test-trap freed-or-never-set/a-string-in-another
+  (drop (string-of "was " (str (kept-string)))))
+
+(test-trap freed-or-never-set/a-string-compared
+  (drop (str=? (kept-string) "n5")))
+
+(test-trap freed-or-never-set/a-string-compared-with
+  (drop (str=? "n5" (kept-string))))
+
+;; All that the frame handed out is taken back as the thread is given
+;; another memory for it, in the first frame as in any after.
+(func (named-elsewhere [s (@ str)])
+  (frame-memory! ((@ u8) other-frame) 800)
+  (drop (string-of "was " (str s))))
+
+(test-trap freed-or-never-set/a-string-of-another-memory
+  (named-elsewhere (named 5)))
+
+(test-trap freed-or-never-set/a-string-of-another-memorys-second-frame
+  (frame-reset!)
+  (named-elsewhere (named 5)))
+
+(test-trap arena-used-after-free/never-begun
+  (drop (arena-alloc (mem-new none arena) 8)))
+
+;; What counts by what was never set does not come to its end at once, as
+;; if there were nothing there.
+(test-trap read/as-many-as-were-never-said
+  (let ([w (mem-new none world)])
+    (for (i 0 (world.bodies w))
+      (drop (^ (+ still i))))))
+
+;; A place that was never set, or that is in what was given back, is
+;; past any memory.
+(test-trap read/a-place-never-set
+  (let ([l (mem-new none link)])
+    (drop (link.value (sure (link.next l))))))
+
+(test-trap read/a-place-in-an-arena-never-set
+  (let ([l (mem-new (arena-new) link)])
+    (drop (link.value (sure (link.next l))))))
+
+(test-trap read/a-place-of-what-was-freed
+  (let ([l (mem-new none link)])
+    (set! (link.next l) l)
+    (heap-free (i32 l) (size-of link))
+    (drop (link.value (sure (link.next l))))))
+
+(test-trap read/a-place-of-the-frame-never-set
+  (frame-reset!)
+  (drop (link.value (sure (link.next (frame-new link))))))
+
+(func (named [n i32]) -> (@ str)
+  (string-of "n" (int n)))
+
+;; A string of the frame that is kept past it is none, whatever the next
+;; frame says: it is longer than memory.
+(func (last-byte [s (@ str)]) -> i32
+  (str-byte s (- (str-len s) 1)))
+
+(func (kept-string) -> (@ str)
+  (frame-reset!)
+  (let ([s (named 5)])
+    (frame-reset!)
+    (drop (named 678))
+    s))
+
+(test-trap read/a-string-of-the-last-frame
+  (drop (last-byte (kept-string))))
+
+(test-trap read/a-string-past-its-mark
+  (frame-reset!)
+  (let ([mark (frame-mark)]
+        [s (named 5)])
+    (frame-back! mark)
+    (drop (last-byte s))))
+
+;;; --------------------------------------------------------------- what doesn't
+
+(test it-is-built-with-checks
+  (check (if (built-for? checks) 1 0)))
+
+;; Numbers that were never set are no numbers that a program goes on
+;; with: 2 times 1 less nothing much would be 2.
+(test numbers-never-set-show
+  (let ([b (mem-new none body)])
+    (set! (body.speed b) 2.0)
+    (check (< (* (body.speed b) (- 1.0 (body.drag b))) -1e38))
+    (check (> (body.mass b) 1e306))
+    (mem-free none (i32 b) (size-of body))))
+
+;; A size that is near what the fill comes to is a size: just below it,
+;; and more than 1 MB above, and what is below 0 for some other reason.
+(test sizes-near-the-fill
+  (size-must-be-set 0)
+  (size-must-be-set #x7f7f7f7e)
+  (size-must-be-set #x7f8f7f7f)
+  (size-must-be-set #x80000000)
+  (size-must-be-set #xfefefefd)
+  (size-must-be-set #xff0efefe)
+  (size-must-be-set -8)
+  (size-must-be-set -1)
+  (must-be-set #xfdfdfdfc))
+
+;; A place that was kept of an element reads no old number once a vector
+;; took it out; those that it kept are as they were, and so is its room.
+(test what-a-vector-took-out
+  (let ([v (vec-of none i32)])
+    (for (i 0 20)
+      (vec-push-i32! v i))
+    (let ([first (vec-at v 0)]
+          [third (vec-at v 2)]
+          [last (vec-at v 19)])
+      (vec-shorten! v 2)
+      (check (= (vec-i32 v 1) 1))
+      (check (= (^ third) #x7f7f7f7f))
+      (check (= (^ last) #x7f7f7f7f))
+      (vec-clear! v)
+      (check (= (^ first) #x7f7f7f7f))
+      (vec-clear! v)
+      (vec-push-i32! v 7)
+      (check (= (^ first) 7)))
+    (vec-free! v))
+  (heap-check!))
+
+;; And of a key's value, once the map took the key out.
+(test what-a-map-took-out
+  (let ([m (map-of none i32)]
+        [none-key #x80000000])          ; which a map keeps apart
+    (map-put! m 1 5)
+    (map-put! m none-key 7)
+    (let ([one (sure (map-at m 1))]
+          [apart (sure (map-at m none-key))])
+      (map-remove! m 1)
+      (map-remove! m none-key)
+      (check (= (^ one) #x7f7f7f7f))
+      (check (= (^ apart) #x7f7f7f7f))
+      (check (= (map-get m 1 -1) -1))
+      (check (= (map-get m none-key -1) -1)))
+    (map-free! m))
+  (heap-check!))
+
+;; Whatever a block's size, it is at a multiple of 8, and every byte of
+;; it is its own: here each is written to its end, and none is damaged.
+(test blocks-of-every-size
+  (let ([sizes ((@ i32) (heap-alloc 1600))]
+        [blocks ((@ i32) (heap-alloc 1600))])
+    (for (k 0 400)
+      (let ([n (if (< k 300) k (* (- k 299) 1000))]
+            [a (heap-alloc n)])
+        (check (= (bit-and a 7) 0))
+        (when n (check (= (byte-at (+ a (- n 1))) #x7f)))
+        (memory.fill ((@ u8) a) k n)
+        (set! (^ (+ sizes k)) n)
+        (set! (^ (+ blocks k)) a)))
+    (for (k 0 400)
+      (let ([n (^ (+ sizes k))]
+            [a (^ (+ blocks k))])
+        (when n
+          (check (= (byte-at a) (bit-and k 255)))
+          (check (= (byte-at (+ a (- n 1))) (bit-and k 255))))
+        (heap-free a n)
+        (when n (check (= (byte-at a) #x7f)))))
+    (heap-free (i32 sizes) 1600)
+    (heap-free (i32 blocks) 1600)
+    (heap-check!)))
+
+;; 0 is no block, for the heap and for an arena.
+(test no-block-is-freed
+  (heap-free 0 16)
+  (let ([a (arena-new)])
+    (mem-free a 0 16)
+    (check (!= (mem-resize a 0 0 16) 0))
+    (arena-free! a))
+  (let ([b (heap-resize 0 0 16)])
+    (check (!= b 0))
+    (heap-free b 16)))
+
+;; A block that is resized moves, and what it held goes with it.
+(test a-block-moves
+  (let ([a (heap-alloc 20)])
+    (i32.store ((@ i32) a) 1234567)
+    (let ([b (heap-resize a 20 24)])
+      (check (!= a b))
+      (check (= (i32.load ((@ i32) b)) 1234567))
+      (check (= (byte-at (+ b 20)) #x7f))
+      (let ([c (heap-resize b 24 8)])
+        (check (= (i32.load ((@ i32) c)) 1234567))
+        (heap-free c 8))))
+  (heap-check!))
+
+;; Blocks that are kept among many that are not hold the pages they are
+;; in: as few as may wait of each size, 1 MB. Here one in 500 is kept, of
+;; fourteen sizes in turn: 0.9 MB in all, which are 25 pages in a module
+;; with no checks, and once were more than there may be of memory here.
+(test one-in-many-is-kept
+  (let ([kept (vec-of none i32)]
+        [sizes (vec-of none i32)]
+        [before (memory.size)])
+    (for (k 0 14)
+      (let ([n (class-bytes k)])
+        (for (i 0 (min 400000 (/ 40000000 n)))
+          (let ([a (heap-alloc n)])
+            (cond
+              [(rem i 500) (heap-free a n)]
+              [else
+               (vec-push-i32! kept a)
+               (vec-push-i32! sizes n)])))))
+    (check (< (- (memory.size) before) 320))
+    (for (i 0 (vec-count kept))
+      (heap-free (vec-i32 kept i) (vec-i32 sizes i)))
+    (vec-free! kept)
+    (vec-free! sizes))
+  (heap-check!))
+
+;; 16, 24, 32, 48, ... bytes
+(func (class-bytes [k i32]) -> i32
+  (* (if (bit-and k 1) 24 16) (shl 1 (shr-u k 1))))
+
+;; A program that runs long uses no more memory for its checks than what
+;; may wait: here 400 MB are taken and given back, small blocks and big,
+;; and 17 MB of the big ones may wait, and 1 MB of each of nine classes.
+(test a-long-run
+  (let ([before (memory.size)])
+    (for (i 0 400)
+      (let ([big (heap-alloc 1000000)])
+        (for (k 0 100)
+          (heap-free (heap-alloc (* 5 k)) (* 5 k)))
+        (heap-free big 1000000)))
+    (check (<= (- (memory.size) before) (* (+ 18 9) 16)))
+    (heap-check!)))
+
+;; Where the memory can't grow, what waits is given up, small blocks and
+;; big, and what was cut for one size is had by another: here 30 MB are
+;; held, and one block at a time is taken of what is left, 24 MB of each
+;; of twelve sizes, and one of each size is kept.
+(test sizes-in-turn-in-a-small-memory
+  (let ([held (hold 30)]
+        [kept ((@ i32) (heap-alloc 48))])
+    (for (round 0 2)
+      (for (k 0 12)
+        (let ([n (+ 20 (* k (* k 300)))])
+          (set! (^ (+ kept k)) (heap-alloc n))
+          (for (i 0 (/ 24000000 (+ n 40)))
+            (heap-free (heap-alloc n) n))
+          (heap-free (^ (+ kept k)) n))))
+    (check (= (memory.size) 640))
+    (heap-free (i32 kept) 48)
+    (let-go held 30))
+  (heap-check!))
+
+;; Takes so many MB, as blocks of 16 pages with what the checks put
+;; around each, and says where the list of them is.
+(func (hold [mb i32]) -> (@ i32)
+  (let ([held ((@ i32) (heap-alloc (* 4 mb)))])
+    (for (i 0 mb)
+      (set! (^ (+ held i)) (heap-alloc held-bytes)))
+    held))
+
+(func (let-go [held (@ i32)] [mb i32])
+  (for (i 0 mb)
+    (heap-free (^ (+ held i)) held-bytes))
+  (heap-free (i32 held) (* 4 mb)))
+
+(const held-bytes (- (shl 1 20) 64))
+
+(test arenas-are-used-again
+  (let ([a (arena-new)])
+    (for (round 0 3)
+      (let ([p (arena-alloc a 10)]
+            [big (arena-alloc a 100000)]
+            [q (mem-alloc a 0)])
+        (check (= (bit-and (bit-or p big q) 7) 0))
+        (memory.fill ((@ u8) p) 1 10)
+        (memory.fill ((@ u8) big) 2 100000)
+        (check (= (byte-at (+ p 9)) 1))
+        ;; one that was given back alone goes with the rest, and until
+        ;; then is as it was left
+        (mem-free a p 10)
+        (check (= (byte-at p) #x7f))
+        (heap-check!)
+        (arena-reset! a)
+        (check (= (byte-at big) #x7f))))
+    (arena-free! a))
+  (heap-check!))
+
+;; An arena that nobody asked arena-new for: a static one, or a part of
+;; a record, all zeros, which is what arena-new makes.
+(test arenas-of-ones-own
+  (let ([w (mem-new none world)])
+    (memory.fill w 0 (size-of world))
+    (for (i 0 100)
+      (check (= (byte-at (arena-alloc own-arena 10)) #x7f))
+      (check (= (byte-at (arena-alloc (place-of (world.spare w)) 10)) #x7f)))
+    (arena-reset! own-arena)
+    (arena-reset! (place-of (world.spare w)))
+    (check (!= (arena-alloc own-arena 10) 0))
+    (arena-reset! own-arena)
+    (mem-free none (i32 w) (size-of world)))
+  (heap-check!))
+
+(test collections
+  (for (k 0 2)
+    (let ([who (if k (arena-new) none)]
+          [v (vec-of who i32)]
+          [m (map-of who i32)])
+      (for (i 0 5000)
+        (vec-push-i32! v i)
+        (map-put! m (* i 7) i))
+      (for (i 0 5000)
+        (check (= (vec-i32 v i) i))
+        (check (= (map-get m (* i 7) -1) i)))
+      (vec-free! v)
+      (map-free! m)
+      (when-some (a who) (arena-free! a))))
+  (heap-check!))
+
+;; What a function takes of the frame and gives back leaves the rest as
+;; it was; a mark that is where the frame is taken up to takes nothing.
+(test the-frame/as-it-was
+  (frame-reset!)
+  (let ([a (named 12)]
+        [mark (frame-mark)])
+    (drop (named 34))
+    (frame-back! mark)
+    (frame-back! mark)
+    (check (str=? a "n12"))
+    (check (= (last-byte a) #\2))
+    (check (= (byte-at (frame-alloc 8)) #x7f))))
+
+;; The module's own data is as it was, on both sides of the frame's
+;; memory, and so is a string that is written in the code.
+(test the-frame/and-nothing-else
+  (frame-reset!)
+  (frame-reset!)
+  (for (i 0 64)
+    (check (= (^ (+ still i)) 0)))
+  (check (= (last-byte "as written") #\n)))
+
+;; A number is worked out past where its digits then are, up to the
+;; frame's end, and that is no mistake; nor is a frame that is used up.
+(test a-frame-to-its-end
+  (frame-reset!)
+  (drop (frame-alloc (- frame-bytes 24)))
+  (check (str=? (string-of (int 7)) "7"))
+  (frame-reset!)
+  (memory.fill ((@ u8) (frame-alloc frame-bytes)) 0 frame-bytes)
+  (frame-reset!)
+  (frame-reset!))
+
+;; Blocks come and go between the frames that look at them, a few of so
+;; many each time: the one to look at next may be gone by then.
+(test frames-look-at-blocks-that-come-and-go
+  (let ([blocks ((@ i32) (heap-alloc 12000))])
+    (for (k 0 3000)
+      (set! (^ (+ blocks k)) (heap-alloc 40)))
+    (for (frame 0 200)
+      (frame-reset!)
+      (drop (named frame))
+      (for (k 0 100)
+        (let ([one (+ blocks (rem (+ (* frame 1039) (* k 7)) 3000))])
+          (heap-free (^ one) 40)
+          (set! (^ one) (heap-alloc 40)))))
+    (for (k 0 3000)
+      (heap-free (^ (+ blocks k)) 40))
+    (heap-free (i32 blocks) 12000)
+    (for (frame 0 3)
+      (frame-reset!)))
+  (heap-check!))
+
+(buffer finished i32 1)                 ; how many threads are done
+
+;; Whether `n` threads are done: one that trapped never is, and a minute
+;; is for the slowest.
+(func (done? [n i32]) -> i32
+  (let ([waits 60000])
+    (while (and (< (i32.atomic.load finished) n) (> waits 0))
+      (drop (memory.atomic.wait32 finished (i32.atomic.load finished)
+                                  1000000))
+      (dec! waits)))
+  (= (i32.atomic.load finished) n))
+
+;; A thread that begins frames of its own has two memories for them, and
+;; gives both back as it ends: here thirty threads come one after
+;; another, where all but 3 MB of memory are held, which is less than
+;; one of the two of each.
+(func (three-frames [id i32])
+  (for (k 0 3)
+    (frame-reset!)
+    (drop (named id)))
+  (drop (i32.atomic.rmw.add finished 1)))
+
+(test a-threads-frame-memories-go-back
+  (let ([held (hold 37)])
+    (i32.atomic.store finished 0)
+    (for (id 1 31)
+      (thread-start (function thread-body three-frames) id)
+      (check (done? id)))
+    (let-go held 37))
+  (heap-check!))
+
+;; Threads that take and give back at once, each with frames of its own:
+;; each block is one thread's, and what waits is everyone's, and so is
+;; what is in use, which each looks at some of.
+(func (take-and-give [id i32])
+  (for (round 0 300)
+    (frame-reset!)
+    (drop (named round))
+    (heap-check-some!)
+    (let ([n (+ 1 (rem (* round 37) 3000))]
+          [a (heap-alloc n)]
+          [b (heap-alloc 24)])
+      (memory.fill ((@ u8) a) id n)
+      (heap-free b 24)
+      (when (!= (byte-at (+ a (- n 1))) id) (unreachable))
+      (heap-free a n)))
+  (drop (i32.atomic.rmw.add finished 1)))
+
+(test threads-share-it
+  (i32.atomic.store finished 0)
+  (for (id 1 5)
+    (thread-start (function thread-body take-and-give) id))
+  (check (done? 4))
+  (heap-check!))
+
+(expose "heap-check" heap-check!)

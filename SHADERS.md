@@ -190,7 +190,7 @@ A shader that uses what a GPU must be asked for says so to its host
 - an element of one by its number, as `m[i]` and `m[i].field` are: a
   place, `(+ cells i)` and `(bird.going (+ flock i))`. A place there
   is kept as its word's number, and the word is found with no address
-  made (SCHWA.md, section 9). A place of bytes, `(@ u8 name)`, is
+  made (schwa-manual/shaders.md). A place of bytes, `(@ u8 name)`, is
   what a byte of a word is found by. Records after something else in
   their memory are a layout's field of several, `[hawks hawk 8]`.
 - a uniform buffer: `(shader-memory name type n uniform)`

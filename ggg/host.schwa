@@ -55,7 +55,12 @@
 ;; function returns 0 for the code to go on, at once or after a wait,
 ;; and anything else to stop it where it is. What the bits mean is
 ;; between whoever raises them and the host: to the stack's hosts bit 1
-;; is to stop, and the others are free.
+;; is to stop. The word's top byte means something to the module too. A
+;; library that is uninterruptible, as the heap is, reads that byte alone,
+;; and passes a word by whose top byte is 0. So it finishes what it does
+;; before a stop. A host that is asked for a stop again, while bit 1 is
+;; still up, raises the top bit as well, and the code stops at once. The
+;; bits below the top byte are free.
 
 ;; What the host throws: an error of the host's own, which a function
 ;; of the host's throws where it can't do what it was asked. A try
@@ -97,8 +102,9 @@
 (host-func (host-thread-cores) -> i32 "thread" "cores")
 
 ;; Returns the size in bytes of the file at a path, or -1 if there is
-;; none to read. Each function of a file's below returns -1 where it
-;; fails, and file-error says why.
+;; none to read. A file of 2 GB or more has a size that is no i32's, and
+;; is one that there is no room for: -1. Each function of a file's below
+;; returns -1 where it fails, and file-error says why.
 (host-func (file-size [path (@ str)]) -> i32 "file" "size")
 
 ;; Reads the file at a path into the `bytes` bytes at `at`, from the

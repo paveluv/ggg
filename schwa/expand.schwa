@@ -30,11 +30,16 @@
 
 (library (schwa expand)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa float) (schwa forms) (schwa instrs)
           (schwa wasm)
           (schwa words) (schwa defs) (schwa macro))
-  (export expand-fn! expand-new! const-node const-whole data-bytes
+  (export meant kinds binding may-set? no-type not-a
+          wants-word wants-definer wants-variable wants-hook wants-value
+          wants-type wants-thing wants-definition wants-given wants-any
+          wants-call wants-data wants-same unknown?
+          expand-fn! expand-new! quiet? row-quiet? sets-at
+          const-node const-whole data-bytes
           data-size node lit? str? struct-slots array-elem ref-fns
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
           form-type writing-out
@@ -616,17 +621,28 @@
        (or (>= local (fn.params (sure cur-fn)))
            (!= (fn.param-sets (sure cur-fn)) 0))))
 
+;; What a borrower is known by where a variable has its number: less
+;; than 0, and made of the instruction that left what it borrowed. An
+;; instruction is at a multiple of 8, so an eighth of its address, taken
+;; from 0, is less than 0 wherever in the memory it is: past 2 GB the
+;; address itself would not be.
+(func inline (borrower [i (@ instr)]) -> i32
+  (- 0 (shr-u (i32 i) 3)))
+(func inline (borrowed-of [name i32]) -> (@ instr)
+  ((@ instr) (* name -8)))
+
 (func (sets-more! [local i32])
   (cond
     ;; no variable: what a borrower is known by, a parameter that has a
     ;; number or a let's variable that has another's; when it was set
     ;; is kept with the instruction that it is (number-read)
     [(< local 0)
-     (when (= (instr.other ((@ instr) (- 0 local))) 1)
-       (oops "the compiler took a parameter for one that its body never \
-sets, and it is set"))
+     ;; a number that the body was told it could know: the body is
+     ;; written out again, with a variable for it (written-out)
+     (when (= (instr.other (borrowed-of local)) 1)
+       (throw known-set local))
      (inc! set-clock)
-     (set! (instr.b ((@ instr) (- 0 local))) (i64 set-clock))
+     (set! (instr.b (borrowed-of local)) (i64 set-clock))
      (borrowed-set! local)]
     [(counted? local)
      (inc! set-clock)
@@ -814,7 +830,7 @@ sets, and it is set"))
        (= (instr.next i) none) (= (instr.count i) 0)
        (or (= (instr.other i) 0)
            (and (< (instr.other i) 0)
-                (= (instr.other ((@ instr) (- 0 (instr.other i)))) 1)))))
+                (= (instr.other (borrowed-of (instr.other i))) 1)))))
 
 ;; What an operator, `how`, leaves of whole numbers of `bits` bits, x and
 ;; y with their sign, as its instruction would: 0 in `ok` where that
@@ -983,6 +999,56 @@ sets, and it is set"))
                         (str stem-text) "-u none")
              ""))]
       [else ""])))
+
+;; The kinds of definition that can stand at a place in the code, a bit
+;; for each kind (def.kind). Other bits are for schwa's own words, 0 for
+;; those that begin a form in code and 31 for those that begin a
+;; definition; 30 for a variable that this code may set; 29 for a hook,
+;; which is a function too; 28 for data and buffers, which are constants
+;; too; and 27 is asked with, of a name that is a variable: only one the
+;; same but for its marks is then said.
+(macro (kinds kind ...) (bit-or (shl 1 kind) ...))
+(const wants-word (kinds 0))
+(const wants-definer (kinds 31))
+(const wants-variable (kinds 30))
+(const wants-hook (kinds 29))
+(const wants-data (kinds 28))
+(const wants-same (kinds 27))
+(const wants-call (kinds 0 def-fn def-macro def-field def-sig def-accessor))
+(const wants-value (kinds def-const def-global def-memory))
+(const wants-place (kinds def-field def-accessor def-macro))
+(const wants-type (kinds def-alias def-sig def-struct def-array))
+(const wants-thing (kinds def-layout def-alias))
+(const wants-definition (kinds 31 def-macro))
+(const wants-given (kinds def-fn def-global def-tag def-table def-memory))
+(const wants-any (bit-xor #x1ffffffe wants-same))
+
+;; What is said after a name that is not defined: where it is, the name
+;; that was meant, or nothing (suggest.schwa). `wanted` is the kinds that
+;; can stand there, and `vars` the variables in scope.
+(hook (meant [id (@? form)] [wanted i32] [vars (@? binding)]) -> (@ str)
+  "")
+
+;; Refuses a name, or what is in the place of one: what is before it in
+;; the message, and what it is not, as " is not defined"; and says what
+;; was meant.
+(func (not-a [who (@ str)] [name (@? form)] [said (@ str)] [wanted i32]
+             [vars (@? binding)]) -> never
+  (oops (string-of (str who) (str (short-form name)) (str said)
+                   (str (meant name wanted vars)))))
+
+;; Whether a form is a name that is not defined.
+(func (unknown? [name (@? form)]) -> i32
+  (and (form-id? name) (= (lookup name) none)
+       (not (schwas-own? (form-atom name)))))
+
+;; Refuses a form that is no type. Of (vec shot) where vec isn't defined
+;; it says where vec is, or what was meant, and else `said`.
+(func (no-type [what (@? form)] [said (@ str)]) -> never
+  (let ([head (if (= (form-kind what) kind-pair) (form-car what) none)])
+    (when (and (unknown? head) (str-len (meant head wants-thing none)))
+      (not-a "" head " is not defined" wants-thing none))
+    (oops said)))
 
 ;; What is said after "x is given no value", of a call to a function
 ;; that its head says no result of: the function, and where it is.
@@ -1271,7 +1337,7 @@ sets, and it is set"))
       ;; a borrower's read: of what it is known by, and of the variable
       ;; under it
       [(instr.other i)
-       (not (or (>u (i32 (instr.b ((@ instr) (- 0 (instr.other i)))))
+       (not (or (>u (i32 (instr.b (borrowed-of (instr.other i))))
                     since)
                 (and (= op op-local.get)
                      (set-since? (i32 (instr.a i)) since))))]
@@ -1743,18 +1809,26 @@ sets, and it is set"))
 
 ;; Whether a place of type t is of what an instruction reads: as many
 ;; bytes, and a float if it reads one. A place of a place is read as
-;; the i32 that it is, and a record by its fields alone.
+;; the four bytes that it is, or waited on, and no number is written
+;; there: ^ sets it, to a place. A record is read by its fields alone.
 (func (reads? [op i32] [t i32]) -> i32
   (let ([size (shl 1 (instr-align op))]
         [first (str-byte (instr-name op) 0)]
         [float (one-of (nth-word t) w-f32 w-f64)])
     (cond
       [(or (layout-of t) (at-var t)) 0]
-      [(at-inner t) (and (= size 4) (!= first #\f))]
+      [(at-inner t)
+       (one-of op op-i32.load op-i64.load32_s op-i64.load32_u
+               op-v128.load32_splat op-v128.load32_zero op-v128.load32_lane
+               op-i32.atomic.load op-i64.atomic.load32_u
+               op-memory.atomic.wait32 op-memory.atomic.notify)]
       [(!= (at-size t) size) 0]
       [(= first #\f) float]
       [(= first #\v) 1]
       [else (not float)])))
+
+;; How a place of a place is one of a number, as a mistake says it.
+(const as-number "((@ i32) p) says that it holds a number")
 
 ;; Returns the address that an instruction which goes to memory m is
 ;; given, of a node: a place that it is given is of what it reads, and
@@ -1767,7 +1841,12 @@ sets, and it is set"))
        (when (at-maybe? t) (not-for-at who t))
        (unless (reads? op t)
          (oops (string-of (str who) " takes " (str (reads-says op))
-                          ", and is given " (str (type-name t)))))
+                          ", and is given " (str (type-name t))
+                          (str (if (and (at-inner t)
+                                        (str=? (reads-says op) "(@ i32)"))
+                                   (string-of ": ^ sets it, and "
+                                              (str as-number))
+                                   "")))))
        (holds-there! who at)
        (retyped at (at-word t))]
       [(and (= m none) (or (lit? at) (= t t-i32)))
@@ -2281,7 +2360,10 @@ sets, and it is set"))
 ;; An operator: its operands are expanded, in the order written, and
 ;; then it is. Where its operands are all of one type, the type of one
 ;; is what those after it are wanted as: a choice between numbers
-;; written out, (if far 1 2), is an i64 beside an i64.
+;; written out, (if far 1 2), is an i64 beside an i64. What comes after
+;; a number that settles an and or an or is not expanded, as an if's
+;; branch that is never taken isn't: what it names would be in the
+;; module, though nothing there does it.
 (func (ex-op [op-word i32] [operands (@? form)] [vars (@? binding)])
   -> (@ node)
   (let ([count (form-length operands)]
@@ -2295,10 +2377,14 @@ sets, and it is set"))
         [hint 0]
         [strings 0]                     ; operands that are strings
                                         ; written out
+        [settled (@? node) none]
         [checked (and tee-operands (= operands tee-operands))]) ; ex-check
     (for (i 0 count)
-      (let ([n (ex (form-car operands) vars hint)])
+      (let ([n (some-or settled (ex (form-car operands) vars hint))])
         (set! (word nodes i) n)
+        (when (and (one-of op-word w-and w-or) (lit? n)
+                   (= (lit-is? n 0) (= op-word w-and)))
+          (set! settled n))
         (when (str? n) (set! strings (+ strings 1)))
         (when (and alike (= hint 0) (not (lit? n)) (not (str? n))
                    (one-of (node.type n) t-i32 t-i64 t-f32 t-f64))
@@ -2768,6 +2854,12 @@ sets, and it is set"))
 ;; at `types`, a word each, and returns their row. An operand gives one
 ;; value, or if it has several, as a call of a function that returns
 ;; several, it gives them all, to as many of the types in turn.
+;;
+;; What a call of a function for any type binds is no matter of what is
+;; in its operands. A return there is held to the types of the function
+;; that is being made, which may have names of its own, and so is a call
+;; of one that is for one type. So an operand is expanded with nothing
+;; bound, and only its type then binds.
 (func (ex-args [who (@ str)] [args (@? form)] [types (@ i32)] [count i32]
                [vars (@? binding)])
   -> ((@? instr) (@? instr))
@@ -2781,7 +2873,8 @@ sets, and it is set"))
   -> ((@? instr) (@? instr))
   (let ([first (@? instr) none]
         [last (@? instr) none]
-        [at 0])
+        [at 0]
+        [binding any-binding])
     (while (or ready args)
       (when (= at count) (miscount who count 1))
       (let ([type (word types at)]
@@ -2793,7 +2886,11 @@ sets, and it is set"))
                         type)]
             [n (if-some (ready ready)
                  (then ready)
-                 (else (ex (form-car args) vars wanted)))]
+                 (else
+                  (set! any-binding none)
+                  (let ([n (ex (form-car args) vars wanted)])
+                    (set! any-binding binding)
+                    n)))]
             [nt (node.type n)])
         ;; of a function for any type: the operand says what the names
         ;; in its parameter's type stand for
@@ -3801,8 +3898,8 @@ sets, and it is set"))
     (when (applied-form? what)
       (return (at-like (applied-thing what) (if maybe 2 1) 0)))
     (unless (form-id? what)
-      (oops (string-of "a place's type is (@ type): (@ f32), (@ shot) of "
-                       "a layout, or a place of a place")))
+      (no-type what (str+ "a place's type is (@ type): (@ f32), (@ shot) of "
+                          "a layout, or a place of a place")))
     ;; a name that stands for a type: known, or not yet
     (let ([thing (any-bound-of any-env (form-atom what))])
       (when thing (return (at-like thing (if maybe 2 1) 0))))
@@ -3823,6 +3920,8 @@ sets, and it is set"))
         (when (and (= d none) layout-in-hand)
           (return (at-of (i32 (promise-layout! (form-atom what))) 0 0 0
                          maybe)))
+        (when (unknown? what)
+          (not-a "" what " is not defined" wants-thing none))
         (oops (string-of "(@ " (str (name-of what)) "): a place is of a "
                          "layout's record, of what a field of one can be, "
                          "or of a place")))
@@ -3921,9 +4020,27 @@ sets, and it is set"))
             (row-add! first last (set-of (word locals i) none))))
     (values first last vars)))
 
+;; Whether a value of a type is never none: a reference or a place that
+;; is always one. A variable, a field or an element that begins as 0
+;; would be none, so there is none of such a type.
+(func (never-none? [t i32]) -> i32
+  (or (nonnull? t) (and (at-type? t) (not (at-maybe? t)))))
+
+;; The instruction that leaves what a variable of type t begins as: no
+;; reference, or the number 0, which a place's is too.
+(func (zero-of [t i32]) -> (@ instr)
+  (if (ref-type? t)
+      (instr-with op-ref.null (i64-u t))
+      (lit-instr (node-whole 0) (cond [(at-type? t) t-i32]
+                                      [(= t t-v128) t-i32x4]
+                                      [else t]))))
+
 ;; [name init], [name type init] or [name type]: a variable of the
 ;; function's. Returns the row with what sets it added, and the
-;; variables in scope.
+;; variables in scope. One with no first value is 0, or none, each time
+;; that the let is come to. WebAssembly begins a function's variables so
+;; and nothing sets them again: where the let may be come to again, it
+;; sets the variable itself.
 (func (let-one [b (@? form)] [vars (@? binding)] [first (@? instr)]
                  [last (@? instr)])
   -> ((@? instr) (@? instr) (@? binding))
@@ -3941,7 +4058,8 @@ sets, and it is set"))
     (cond
       [bare (nop)]
       [(= count 2)
-       (unless type (oops "a variable's type is a type"))
+       (unless type
+         (not-a "" (form-car rest) " is not a type" wants-type none))
        (set! init (ex (form-car (form-cdr rest)) vars type))]
       [(= count 1)
        (set! init (materialize (ex (form-car rest) vars 0) 0))
@@ -3952,9 +4070,14 @@ sets, and it is set"))
                        (str (if (= count 1)
                                 (no-result-text (form-car rest))
                                 "")))))
-    (when (and (nonnull? type) (= init none))
+    (when (and (never-none? type) (= init none))
       (oops (string-of (str (name-of name))
-                       " can't be none, and is given no first value")))
+                       " can't be none, and is given no first value: give "
+                       "it one, or say "
+                       (str (type-name (if (at-type? type)
+                                           (at-or-none type)
+                                           (nullable-of type))))
+                       ", which begins as none")))
     (let ([value (if-some (init init)
                    (then (co init type (name-of name)))
                    (else none))])
@@ -3963,20 +4086,21 @@ sets, and it is set"))
         [(and value (let-borrows? (sure value)))
          (let ([r (mem-new c-who borrowing)])
            (set! (borrowing.next r) borrowings)
-           (set! (borrowing.name r) (- 0 (i32 value)))
+           (set! (borrowing.name r) (borrower (sure value)))
            (set! (borrowing.from r) (i32 (instr.a (sure value))))
            (set! (borrowing.set r) 0)
            (set! (borrowing.form r) name)
            (set! (borrowing.type r) type)
            (set! (borrowing.after r) last)
            (set! borrowings r)
-           (values first last (bind vars name (- 0 (i32 value)) type)))]
+           (values first last (bind vars name (borrower (sure value)) type)))]
         [else
          (let ([local (new-local! name type)])
-           (if value
-               (set! (values first last)
-                     (row-add! first last (set-of local value)))
-               (set-later! local))
+           (unless value (set-later! local))
+           (when (or value (come-again?))
+             (set! (values first last)
+                   (row-add! first last
+                             (set-of local (some-or value (zero-of type))))))
            (values first last (bind vars name local type)))]))))
 
 ;; (let ([name init] [name type init] [name type] [(name ...) init] ...)
@@ -4028,7 +4152,7 @@ sets, and it is set"))
             (let ([name (borrowing.name r)]
                   [after (borrowing.after r)]
                   [to (new-local! (borrowing.form r) (borrowing.type r))]
-                  [copy (set-of to ((@ instr) (- 0 name)))])
+                  [copy (set-of to (borrowed-of name))])
               (set-later! to)
               (mend-row! (if-some (after after)
                            (then (instr.next after))
@@ -4129,6 +4253,10 @@ sets, and it is set"))
        (form-id? (form-car form))
        (= (form-atom (form-car form)) word)))
 
+;; How many times an if or a case has been the branch that a number
+;; known as the module is built picks, and the others left out.
+(var picked i32 0)
+
 ;; (if test a b), or (if test (then form ...) (else form ...)). A test
 ;; that is a number written out is no test: the if is the branch it
 ;; takes, and the other is never looked at.
@@ -4143,6 +4271,7 @@ sets, and it is set"))
       (set! test (untyped test 1)))
     (when (lit? test)
       (unless (node.whole test) (oops "if: a float is not a truth"))
+      (inc! picked)
       (return
        (cond
          [(!= (node.value test) 0) (ex-branch (form-car rest) 0 vars hint)]
@@ -4643,7 +4772,7 @@ sets, and it is set"))
          (ex-memory (store-of op) (form-cdr place) value vars)]
         [(and (= d none) (lanes-load (form-atom head)))
          (ex-memory op-v128.store (form-cdr place) value vars)]
-        [else (oops (string-of (str (name-of head)) " is not a place"))]))))
+        [else (not-a "" head " is not a place" wants-place none)]))))
 
 ;; Whether code of a library may set a global: its own library's code
 ;; may, and code that was given the library's internals.
@@ -4654,6 +4783,69 @@ sets, and it is set"))
     (for (i 0 (vec-count seen))
       (when (= (vec-i32 seen i) (i32 (gvar.lib g))) (return 1))))
   0)
+
+;;; A form that tests a variable and names what it found, if-some,
+;;; if-is or case-is, makes no variable: the name it gives is another
+;;; name of the same one, with a narrower type. The variable may have
+;;; older names, and those keep the types they had. So a value that a
+;;; variable is set to must be right for every name the variable has in
+;;; scope, and not only for the name that the set is written with.
+
+;; The first name of b's variable, from `at` on, that whoever wrote b's
+;; name can use in `vars`: no nearer variable has it too, it is not _,
+;; and no macro wrote it unless one wrote b's. b's own is one, and is
+;; the one where there is no other: b may be nearer than `at`.
+(func (seen-name [at (@? binding)] [b (@ binding)] [vars (@? binding)])
+  -> (@ binding)
+  (while-some (at at (binding.next at))
+    (let ([name (binding.name at)])
+      (when (or (= at b)
+                (and (= (binding.local at) (binding.local b))
+                     (= (find-var vars name) at)
+                     (!= (form-atom name) w-_)
+                     (or (= (form-kind name) kind-symbol)
+                         (= (form-kind (binding.name b)) kind-ident))))
+        (return at))))
+  b)
+
+;; Checks that a value of type t, which variable `b` is to be set to, is
+;; of the type of every name that the variable has in `scope`. Only a
+;; place's type can be narrowed. `vars` is what there is in scope where
+;; the set is written.
+(func (fits-names! [b (@ binding)] [scope (@? binding)] [t i32]
+                   [vars (@? binding)])
+  (when (at-type? t)
+    (while-some (at scope (binding.next at))
+      (unless (or (!= (binding.local at) (binding.local b))
+                  (type-fits? t (binding.type at)))
+        ;; the names after it are those that were tested: a copy of
+        ;; what one of them names is a variable apart
+        (let ([seen (seen-name at b vars)]
+              [tested (seen-name (binding.next at) b vars)]
+              [type (type-name (binding.type at))])
+          (oops (string-of (str (name-of (binding.name b))) " is "
+                           (str (if (= seen b)
+                                    (string-of "an " (str type) " here")
+                                    (string-of
+                                     (str (name-of (binding.name seen)))
+                                     " here, an " (str type))))
+                           ": what sets it must be one, and this is an "
+                           (str (type-name t))
+                           ". To set it, test a copy, (let ([copy "
+                           (str (name-of (binding.name tested)))
+                           "]) ...)")))))))
+
+;; Expands the value that a set gives variable `b`, and returns the
+;; instruction that leaves it. `scope` is the names there are where the
+;; set leads: those around the set, or of a jump back to a loop, those
+;; where the loop begins, as the jump leaves the forms that gave more.
+(func (ex-given [b (@ binding)] [value (@? form)] [vars (@? binding)]
+                [scope (@? binding)] [who (@ str)])
+  -> (@ instr)
+  (let ([n (ex value vars (binding.type b))]
+        [i (co n (binding.type b) who)])
+    (fits-names! b scope (node.type n) vars)
+    i))
 
 ;; (set! name value) sets a variable, or a global. A global is set only
 ;; by its own library's code: to the libraries that import it, it is
@@ -4666,9 +4858,10 @@ sets, and it is set"))
       [b
        (node-of t-void
                 (set-of (binding.local (sure b))
-                        (co (ex value vars (binding.type (sure b)))
-                            (binding.type (sure b)) (name-of name))))]
-      [(= d none) (oops (string-of (str (name-of name)) " is not defined"))]
+                        (ex-given (sure b) value vars vars
+                                  (name-of name))))]
+      [(= d none)
+       (not-a "" name " is not defined" wants-variable vars)]
       [(not (and (= (def.kind (sure d)) def-global)
                  (gvar.mutable (sure-is gvar d))))
        (oops (string-of (str (name-of name)) " can't be set"))]
@@ -4718,7 +4911,8 @@ sets, and it is set"))
                (oops (string-of (str (name-of (form-car p))) " is "
                                 (str (type-name (binding.type b)))
                                 ", and is given "
-                                (str (type-name (word types i)))))))
+                                (str (type-name (word types i))))))
+             (fits-names! b vars (word types i) vars))
            (set! p (form-cdr p))))
        (for (i (- count 1) -1 -1)
          (set! (values first last)
@@ -4849,6 +5043,24 @@ sets, and it is set"))
     (set! (label.jumped (sure l)) 1)
     (sure l)))
 
+;; Whether one of the blocks from l on is a loop.
+(func (looped? [l (@? label)]) -> i32
+  (while-some (at l (label.next at))
+    (when (label.loop at) (return 1)))
+  0)
+
+;; Whether what is being made may be come to again before the function
+;; returns: it is in a loop, or in what is written out in one, or in a
+;; function written out that calls itself, which goes round.
+(func (come-again?) -> i32
+  (let ([l labels]
+        [out inlining])
+    (while-some (w out (written.next w))
+      (when (or (looped? l) (= (params-set (written.fn w)) -1))
+        (return 1))
+      (set! l (written.labels w)))
+    (looped? l)))
+
 ;; Word i of a row of words.
 ;; What a row has at an index: a row of words, or of places. And of a
 ;; row of words that is kept as a number, as a type's row of types is.
@@ -4888,7 +5100,9 @@ sets, and it is set"))
         [key (@? form) none]
         [catches 0]
         [count 0]
-        [l (@? label) none])
+        [l (@? label) none]
+        [picks picked])
+    (when loop (loops-here!))
     (when (and rest (form-id? (form-car rest)))
       (set! key (form-car rest))
       (set! rest (form-cdr rest)))
@@ -4922,8 +5136,11 @@ sets, and it is set"))
                  (not (label.jumped (sure l))))
         (return body))
       ;; a loop that nothing goes back to is a block, and is written as
-      ;; one where it is meant: else it is a loop that was to go on
-      (when (and loop (not (and l (label.jumped (sure l)))))
+      ;; one where it is meant: else it is a loop that was to go on. But
+      ;; in a function that is written out, the jump can be in a branch
+      ;; that what the call gives leaves out
+      (when (and loop (not (and l (label.jumped (sure l))))
+                 (or (= inlining none) (= picks picked)))
         (oops (string-of "a loop that nothing jumps back to runs once, as a"
                          " block does: (while test ...) and (forever ...)"
                          " repeat")))
@@ -5093,10 +5310,10 @@ sets, and it is set"))
                             " is no variable from before the loop: a"
                             " jump back to a loop sets one, (br loop v"
                             " value)")))
-         (let ([t (binding.type (sure b))]
-               [set (set-of (binding.local (sure b))
-                            (co (ex (form-car (form-cdr rest)) vars t) t
-                                (name-of name)))])
+         (let ([set (set-of (binding.local (sure b))
+                            (ex-given (sure b) (form-car (form-cdr rest))
+                                      vars (label.vars l)
+                                      (name-of name)))])
            (set! (instr.next set) i)
            (node-new t-never set i)))]
       [else
@@ -5199,12 +5416,13 @@ sets, and it is set"))
          (when (form-cdr form)
            (oops "return: the function returns nothing"))
          (label-carry! l t-void "return")]
+        ;; of a function for any type, its result as the call says it
         [else
-         (let ([(types count) (type-words (fn.result f))])
+         (let ([(types count) (type-words (label.hint l))])
            (set! (instr.args i)
                  (ex-operands "return" (form-cdr form) none ((@ i32) types)
                               count vars)))
-         (label-carry! l (fn.result f) "return")])
+         (label-carry! l (label.hint l) "return")])
       (return (node-of t-never i))))
   (let ([f (sure cur-fn)]
         [i (instr-new c-who op-return)])
@@ -5351,6 +5569,7 @@ sets, and it is set"))
       (set! index (untyped index 1)))
     (when (lit? index)
       (unless (node.whole index) (oops "case: the index is not an i32"))
+      (inc! picked)
       ;; the clause that it picks, and no other is looked at
       (let ([v (case-key (node.value index) "the index")]
             [c clauses]
@@ -5416,8 +5635,7 @@ sets, and it is set"))
           (let ([one (op-on op-i32.eq
                             (if (>= keep 0)
                                 (instr-with op-local.get (i64 keep))
-                                (instr-with (instr.op index)
-                                            (instr.a index)))
+                                (again index))
                             (instr-with op-i32.const
                                         (i64 (vec-i32 keys j))))])
             (set! test (if-some (test test)
@@ -5526,7 +5744,8 @@ sets, and it is set"))
 (func (tag-named [id (@? form)] [who (@ str)]) -> (@ tagdef)
   (let ([d (if (form-id? id) (lookup id) none)])
     (unless (is? tagdef d)
-      (oops (string-of (str who) ": " (str (name-of id)) " is not a tag")))
+      (not-a (string-of (str who) ": ") id " is not a tag" (kinds def-tag)
+             none))
     (sure-is tagdef d)))
 
 ;; (throw tag value ...)
@@ -5915,8 +6134,8 @@ sets, and it is set"))
     (unless b (oops "local.tee: it is (local.tee variable value)"))
     (node-of (binding.type (sure b))
              (tee-of (binding.local (sure b))
-                     (co (ex (list-last form) vars (binding.type (sure b)))
-                         (binding.type (sure b)) "local.tee")))))
+                     (ex-given (sure b) (list-last form) vars vars
+                               "local.tee")))))
 
 ;;; ---------------------------------------------------------------- collected
 ;;; A struct or an array is made where the engine keeps it, and not in
@@ -6079,10 +6298,11 @@ sets, and it is set"))
                        (i64-u (i32 d)))])
     (for (k 0 count)
       (let ([t (slot.type ((@ slot) (+ slots (* k (size-of slot)))))])
-        (when (and default (nonnull? t))
+        (when (and default (never-none? t))
           (oops (string-of "struct.new_default: a field of "
                            (str (atom-str (sure c-atoms) (def.atom d)))
-                           " can't be none, and has no value to begin as")))
+                           " can't be none, and has no value to begin as: "
+                           "struct.new gives each field one")))
         (i32.store ((@ i32) (+ types k)) t)))
     (cond
       [default
@@ -6112,6 +6332,11 @@ sets, and it is set"))
        (i32.store offset=4 types t-i32)
        (set! (instr.args i) (ex-operands who args none types 2 vars))]
       [(w-array.new_default)
+       (when (never-none? type)
+         (oops (string-of "array.new_default: an element of "
+                          (str (atom-str (sure c-atoms) (def.atom d)))
+                          " can't be none, and has no value to begin as: "
+                          "array.new gives every element one")))
        (i32.store types t-i32)
        (set! (instr.args i) (ex-operands who args none types 1 vars))]
       [else
@@ -6229,8 +6454,7 @@ sets, and it is set"))
                   none)]
         [f (if (form-id? (list-last form)) (lookup (list-last form)) none)])
     (unless (and (is? fn f) (<= 2 n) (<= n 3))
-      (oops (string-of "ref.func: " (str (name-of name))
-                       " is not a function")))
+      (not-a "ref.func: " name " is not a function" (kinds def-fn) none))
     (when (= n 3)
       (unless (is? sig kind)
         (oops "ref.func: it is (ref.func kind name), of a signature"))
@@ -6366,9 +6590,15 @@ sets, and it is set"))
           (oops (string-of (str who) ": the array holds "
                            (str (type-name type))
                            ", and the elements are functions")))
-        (when (ref-type? type)
-          (oops (string-of (str who) ": the array holds references, and "
-                           "data is bytes"))))))
+        (when (or (ref-type? type) (at-type? type))
+          (oops (string-of (str who) ": the array holds "
+                           (str (if (at-type? type) "places" "references"))
+                           ", and data is bytes"
+                           (str (if (never-none? type)
+                                    ""
+                                    (str+ ": to make them none, use "
+                                          "array.new_default or "
+                                          "array.fill")))))))))
 
 ;; (array.new_data type data from n) is an array of n elements whose
 ;; bytes are those of data that is kept aside, from its byte `from`;
@@ -6443,6 +6673,7 @@ sets, and it is set"))
                  none)])
       (unless (is? sig s)
         (oops (string-of (str who) ": it wants a signature first")))
+      (runs-on-value!)
       (let ([r (sigref-of (sure-is sig s))]
             [t (ref-to (i32 (sigref-of (sure-is sig s))))]
             [f (co (ex (form-car (form-cdr (form-cdr form))) vars
@@ -6649,8 +6880,10 @@ sets, and it is set"))
                  (let ([made (place-at address (i64 (field.offset f)) gives)])
                    (set! (node.held made) (node.held at))
                    made)))))]
-          ;; a load: its address, and its offset if it has one
-          [(and (= d none) (>= op 0) (= (instr-shape op) shape-memarg))
+          ;; a load: its address, and its offset if it has one. Of the
+          ;; atomic instructions, only those that load are
+          [(and (= d none) (>= op 0) (= (instr-shape op) shape-memarg)
+                (or (< op op-memory.atomic.notify) (>= (store-of op) 0)))
            (while (and args (form-id? (form-car args))
                        (or (>= (word-number (form-name (sure c-forms)
                                                        (form-car args))
@@ -6668,7 +6901,16 @@ sets, and it is set"))
              (oops "place-of: it is of a field or a load"))
            (let ([at (ex (form-car args) vars t-i32)]
                  [m (memory-of at "place-of" 0)]
-                 [address (memory-at at op m)])
+                 [address (memory-at at op m)]
+                 [t (node.type at)])
+             ;; a place of a place is itself where its load goes, and
+             ;; must not be had as a place of a number; and what is at
+             ;; an offset from it may be no place
+             (when (and (at-type? t) (at-inner t))
+               (oops (string-of "place-of takes no load from an "
+                                (str (type-name t)) ": that is where its "
+                                "place is, (+ p 1) is the next, and "
+                                (str as-number))))
              (return
               (if-some (m m)
                 (then (place-in at m (i32 offset) (reads-type op)))
@@ -6830,9 +7072,9 @@ sets, and it is set"))
         [s (lookup kind)]
         [f (lookup name)])
     (unless (is? sig s)
-      (oops (string-of (str (name-of kind)) " is not a signature")))
+      (not-a "" kind " is not a signature" (kinds def-sig) none))
     (unless (is? fn f)
-      (oops (string-of (str (name-of name)) " is not a function")))
+      (not-a "" name " is not a function" (kinds def-fn) none))
     (not-for-any! (sure f) "its value is not taken")
     (unless (and (= (fn.params (sure-is fn f)) (sig.params (sure-is sig s)))
                  (same-types? ((@ i32) (fn.param-types (sure-is fn f)))
@@ -6870,6 +7112,7 @@ sets, and it is set"))
                [args (@? form)]
                [vars (@? binding)] [tail i32])
   -> (@ node)
+  (runs-on-value!)
   (let ([at (if-some (table table)
               (then (place-type table))
               (else t-i32))]
@@ -6953,7 +7196,8 @@ sets, and it is set"))
         [who (atom-str (sure c-atoms) (fn.atom f))]
         [params (fn.params f)]
         [(first last)
-         (ex-args who args ((@ i32) (fn.param-types f)) params vars)])
+         (ex-args who args (written.types (sure w)) params vars)])
+    (loops-here!)
     (unless (written.again (sure w))
       (set! (written.again (sure w)) (label-new none 1 0)))
     ;; the last operand is the first to be taken off
@@ -6997,36 +7241,40 @@ sets, and it is set"))
   (let ([name (form-car (form-cdr form))]
         [d (lookup (form-car (form-cdr form)))]
         [mine (fn.result (sure cur-fn))]
-        [theirs 0])
+        [theirs 0]
+        [args (@? form) none]
+        [call (@? node) none])
     ;; written out, a function that calls itself last goes round
     (when (and exit-label d (= d exit-fn))
       (return (ex-again (sure-is fn d) (form-cdr (form-cdr form)) vars)))
+    ;; an inline function's own code goes round too
+    (when (and (= d cur-fn) (not exit-label)) (loops-here!))
     ;; an inline function's own code calls it as any function's does
     (when (or exit-label
               (and (is? fn d) (fn.inline (sure-is fn d))
                    (!= d (sure cur-fn))))
       (return (untail form vars hint)))
     (unless (and d (one-of (def.kind (sure d)) def-fn def-sig))
-      (oops (string-of "return_call: " (str (name-of name))
-                       " is not a function")))
-    ;; the function called returns in this one's place
-    (set! theirs (if (= (def.kind (sure d)) def-fn) (fn.result (sure-is fn d))
-                     (sig.result (sure-is sig d))))
+      (not-a "return_call: " name " is not a function"
+             (kinds def-fn def-sig) none))
+    (set! args (form-cdr (form-cdr form)))
+    ;; the function called returns in this one's place. What one for any
+    ;; type returns is known by its call
+    (when (= (def.kind (sure d)) def-fn)
+      (set! call (ex-call-of (sure-is fn d) args vars)))
+    (set! theirs (if-some (call call)
+                   (then (if (= (node.type call) t-void) 0 (node.type call)))
+                   (else (sig.result (sure-is sig d)))))
     (unless (or (= theirs mine) (and (= theirs t-never) (= mine 0)))
       (oops (string-of "return_call: " (str (name-of name)) " "
                        (str (returns-says theirs)) ", and this function "
                        (str (returns-says mine)))))
-    (cond
-      [(= (def.kind (sure d)) def-fn)
-       (ref! (sure d))
-       (let ([i (instr-with op-return_call (i64-u (i32 d)))]
-             [(first last) (ex-args (name-of name) (form-cdr (form-cdr form))
-                                    ((@ i32) (fn.param-types (sure-is fn d)))
-                                    (fn.params (sure-is fn d)) vars)])
-         (set! (instr.args i) first)
-         (node-of t-never i))]
-      [else
-       (ex-call-through (sure-is sig d) (form-cdr (form-cdr form)) vars 1)])))
+    (if-some (call call)
+      (then
+        (let ([i (sure (node.first call))])
+          (set! (instr.op i) op-return_call)
+          (node-of t-never i)))
+      (else (ex-call-through (sure-is sig d) args vars 1)))))
 
 ;; Returns the instruction that leaves a constant's value as a type: a
 ;; global's first value, when the module is linked.
@@ -7130,24 +7378,20 @@ sets, and it is set"))
           [else t])))
 
 ;; Returns the instruction that makes a global's first value of a type,
-;; or 0 if the form is anything else than such a value.
+;; or 0 if the form is anything else than such a value. A mistake in the
+;; form is said as it is.
 (func (made-init [form (@? form)] [type i32]) -> (@? instr)
-  (ex-keep!)
-  (try
-    (let ([n (ex form none type)]
-          [i (node.first n)])
-      (return (if (and (not (lit? n)) (not (str? n))
-                       (if (ref-type? type)
-                           (type-fits? (node.type n) type)
-                           (= (node.type n) type))
-                       i
-                       (= (instr.next (sure i)) none)
-                       (constant-instr? (sure i)))
-                  i
-                  none)))
-    (catch (mistake message path line)
-      (ex-back!)
-      (return none))))
+  (let ([n (ex form none type)]
+        [i (node.first n)])
+    (if (and (not (lit? n)) (not (str? n))
+             (if (ref-type? type)
+                 (type-fits? (node.type n) type)
+                 (= (node.type n) type))
+             i
+             (= (instr.next (sure i)) none)
+             (constant-instr? (sure i)))
+        i
+        none)))
 
 ;; Returns the instruction that is a global vector's first value: a
 ;; vector written out, which has the global's lanes as it would
@@ -7202,9 +7446,9 @@ sets, and it is set"))
 ;;; An operand that is a number written out is borrowed too: the
 ;;; parameter is no variable then, and where the body reads it the
 ;;; number is written again. What such a parameter is known by, where a
-;;; variable's number would be, is less than 0: the instruction that
-;;; left the number, taken from 0. Each instruction that reads it says
-;;; so in `other`, which an instruction with a number has no other use
+;;; variable's number would be, is less than 0, and is made of the
+;;; instruction that left the number (borrower). Each instruction that
+;;; reads it says so in `other`, which one with a number has no other use
 ;;; for; and that first one has how many read it, in `count`, and when
 ;;; the parameter was last set, in `b`. So a body that sets
 ;;; the parameter is mended as it is of a variable; and so is one that
@@ -7214,8 +7458,8 @@ sets, and it is set"))
 ;;; built, and it is no place that is known then (untyped, as-address).
 
 ;;; A let's variable that is another variable and no more, [b a],
-;;; borrows as a parameter does: it is known by what is less than 0, the
-;;; instruction that read `a` taken from 0, and each read of it is that
+;;; borrows as a parameter does: it is known by what is less than 0, made
+;;; of the instruction that read `a`, and each read of it is that
 ;;; instruction again, with `other` saying whose it is. Here the body
 ;;; sees both names. So whatever sets a variable looks through the lets
 ;;; that are borrowing, for one whose own name is set or whose variable
@@ -7289,7 +7533,15 @@ sets, and it is set"))
 ;; 2 once the body has set either.
 (layout written
   [next (@? written)] [fn (@ fn)] [locals (@ i32)] [again (@? label)]
-  [borrowed (@ i32)])
+  [borrowed (@ i32)]
+  [types (@ i32)]                       ; its parameters', as called
+  [labels (@? label)])                  ; the blocks around the call
+
+;; Thrown where the body of a function being written out sets a
+;; parameter whose number the body was told it could know. `name` is what
+;; the parameter is known by. The work is left there, before anything
+;; that comes after the set is made of that number.
+(tag (known-set [name i32]))
 
 (var inlining (@? written) none)        ; the ones being written out
 
@@ -7341,7 +7593,7 @@ sets, and it is set"))
 ;; again, or the read of the variable that it adds a distance to; and
 ;; it says whose it is.
 (func (number-read [name i32]) -> (@ instr)
-  (let ([number ((@ instr) (- 0 name))]
+  (let ([number (borrowed-of name)]
         [at (if (= (instr.op number) op-i32.add)
                 (sure (instr.args number))
                 number)]
@@ -7356,7 +7608,7 @@ sets, and it is set"))
 ;; variable's record the record in it is that the parameter borrowed;
 ;; or 0, of a number or of a let's variable.
 (func (borrowed-distance [name i32]) -> i64
-  (let ([what ((@ instr) (- 0 name))])
+  (let ([what (borrowed-of name)])
     (if (= (instr.op what) op-i32.add)
         (instr.a (sure (instr.next (sure (instr.args what)))))
         0)))
@@ -7423,7 +7675,7 @@ sets, and it is set"))
     (when shading-now (return (values 0 0)))
     (when (part-borrows? i type since)
       (set! (instr.count i) 0)
-      (return (values 4 (- 0 (i32 i)))))
+      (return (values 4 (borrower i))))
     (when (one-of op op-local.get op-i32.const op-i64.const op-f32.const
                   op-f64.const op-v128.const)
       (cond
@@ -7431,9 +7683,9 @@ sets, and it is set"))
         ;; (stays!)
         [(and (instr.other i)
               (or (= op op-local.get)
-                  (!= (instr.other ((@ instr) (- 0 (instr.other i)))) 1)))
+                  (!= (instr.other (borrowed-of (instr.other i))) 1)))
          (set! name (instr.other i))
-         (set! how (if (or (>u (i32 (instr.b ((@ instr) (- 0 name)))) since)
+         (set! how (if (or (>u (i32 (instr.b (borrowed-of name))) since)
                            (and (= op op-local.get)
                                 (set-since? (i32 (instr.a i)) since)))
                        0
@@ -7446,7 +7698,7 @@ sets, and it is set"))
         [(or fixed (!= op op-v128.const))
          (set! (instr.count i) 0)
          (set! (instr.other i) fixed)
-         (set! name (- 0 (i32 i)))
+         (set! name (borrower i))
          (set! how 3)]
         [else (set! (instr.other i) 0)]))
     (for (j 0 k)
@@ -7502,7 +7754,7 @@ sets, and it is set"))
     (when (and (one-of (instr.op at) op-i32.const op-i64.const op-f32.const
                        op-f64.const op-v128.const)
                (or (= (instr.other at) 0)
-                   (= (instr.other ((@ instr) (- 0 (instr.other at)))) 1)))
+                   (= (instr.other (borrowed-of (instr.other at))) 1)))
       (return 1)))
   0)
 
@@ -7514,13 +7766,33 @@ sets, and it is set"))
 ;; is built: to its operators, and to an if or a case of it. Not where
 ;; the module must know a number (untyped): a function that is written
 ;; out is checked alone too (check-rest!), where it is given none.
+;;
+;; The body is read here and not expanded. So a parameter is missed that
+;; the body sets by another name, one that if-some, if-is or case-is
+;; gave it, or by a macro that stands for it. The set itself tells of
+;; those, once the body is expanded (known-set).
+;;
+;; A macro may write out what it is given more than once: a `for` has
+;; its body in four places, of which one is taken. So a macro's use is
+;; gone into once, and not again where another writes it out again:
+;; there would be 4^n uses of the innermost of n loops.
+;;
+;; The answer is kept until something else is defined, which in a
+;; session may be a macro of the body's: a build asks thousands of times
+;; for the same few functions.
+(var uses-seen (@? (map i32)) none)     ; the uses gone into, by address
+
 (func (params-set [f (@ fn)]) -> i32
+  (when (= (fn.asked f) c-seq) (return (fn.may-set f)))
   (let ([was code-lib]
         [lent (forms-lent!)])
+    (set! uses-seen (map-of c-who i32))
     (in-code! (fn.body-lib f))
     (let ([set (sets-in ((@? form) (fn.body f)) f)])
       (in-code! was)
       (forms-own! lent)
+      (set! (fn.may-set f) set)
+      (set! (fn.asked f) c-seq)
       set)))
 
 (func (sets-in [form (@? form)] [f (@ fn)]) -> i32
@@ -7536,6 +7808,9 @@ sets, and it is set"))
         (unless (own-word? word)
           (let ([d (lookup head)])
             (when (is? macro-def d)
+              (let ([seen (sure uses-seen)])
+                (when (map-get seen (i32 form) 0) (return 0))
+                (map-put! seen (i32 form) 1))
               (macro-in! (sure d) 1000)
               (set! set (sets-in (macro-expand (sure-is macro-def d) form) f))
               (macro-out!)
@@ -7587,6 +7862,28 @@ sets, and it is set"))
          (inc! n (reads-in ((@? instr) (instr.other at)) name))]
         [else (nop)]))
     n))
+
+;; Gives the parameter of a function being written out that is known by
+;; a number, `told`, a variable instead, and returns what sets that to
+;; the number. `vars` is what the body has in scope, its parameters. The
+;; function keeps which parameter it was, so that its later calls begin
+;; with a variable for it, and no body is written out more often than
+;; its parameters are many.
+(func (vary! [w (@ written)] [told i32] [vars (@? binding)] [types (@ i32)])
+  -> (@ instr)
+  (let ([k 0]
+        [number (borrowed-of told)]
+        [f (written.fn w)])
+    (while (!= (word (written.locals w) k) told) (inc! k))
+    (set! (fn.told f) (bit-or (fn.told f) (shl 1 k)))
+    (let ([local (new-local! ((@? form) (word-of (fn.param-names f) k))
+                             (word types k))])
+      (set! (word (written.locals w) k) local)
+      (set! (word (written.borrowed w) k) 0)
+      (while-some (b vars (binding.next b))
+        (when (= (binding.local b) told) (set! (binding.local b) local)))
+      (set! (instr.other number) 0)
+      (set-of local number))))
 
 (func (ex-inline [f (@ fn)] [args (@? form)] [vars (@? binding)]) -> (@ node)
   (written-out f args vars none none 0))
@@ -7650,7 +7947,9 @@ sets, and it is set"))
          (let ([i row]
                ;; the parameters that the body may set, where a number
                ;; is given
-               [set (if (row-numbers? row) (params-set f) -1)])
+               [set (if (row-numbers? row)
+                        (bit-or (params-set f) (fn.told f))
+                        -1)])
            (for (k 0 params)
              (let ([next (instr.next (sure i))]
                    [name ((@? form) (word-of (fn.param-names f) k))]
@@ -7691,28 +7990,51 @@ sets, and it is set"))
           [was-code code-lib]
           [was-keep rethrow-keep]
           [was-borrowings borrowings])
-      (set! rethrow-keep none)
-      (set! borrowings none)
       (set! (written.next mark) inlining)
       (set! (written.fn mark) f)
       (set! (written.locals mark) locals)
       (set! (written.again mark) none)
       (set! (written.borrowed mark) borrowed)
-      (set! inlining mark)
+      (set! (written.types mark) types)
+      (set! (written.labels mark) labels)
       ;; a jump in the body sees no block of the caller's
       (set! (label.next l) none)
-      (set! labels l)
-      (set! exit-label l)
-      (set! exit-fn f)
-      (in-code! (fn.body-lib f))
-      (any-env! (if-some (cell cell)
-                  (then (^ cell))
-                  (else none)))
-      (any-names! ((@? any-row) (fn.anys f)))
-      (set! any-binding none)
       (let ([lent (forms-lent!)]
+            [in (sure cur-fn)]
+            [locals-were (vec-count (fn.locals in))]
+            [refs-were (vec-count (fn.refs in))]
+            [forms-were (vec-count (sure cur-forms))]
+            [deep macro-deep]
             [body
-             (materialize (ex-body ((@? form) (fn.body f)) inner want) want)])
+             (loop again
+               (set! rethrow-keep none)
+               (set! borrowings none)
+               (set! inlining mark)
+               (set! labels l)
+               (set! exit-label l)
+               (set! exit-fn f)
+               (in-code! (fn.body-lib f))
+               (any-env! (if-some (cell cell)
+                           (then (^ cell))
+                           (else none)))
+               (any-names! ((@? any-row) (fn.anys f)))
+               (set! any-binding none)
+               (try
+                 (materialize (ex-body ((@? form) (fn.body f)) inner want)
+                              want)
+                 (catch (known-set told)
+                   ;; what this added to the function is taken back, and
+                   ;; the parameter is a variable
+                   (vec-shorten! (fn.locals in) locals-were)
+                   (vec-shorten! (fn.refs in) refs-were)
+                   (forms-out! forms-were)
+                   (macro-deep! deep)
+                   (set! (values first last)
+                         (row-add! first last
+                                   (vary! mark told inner types)))
+                   (set! locals-were (vec-count (fn.locals in)))
+                   (set! refs-were (vec-count (fn.refs in)))
+                   (br again))))])
         (forms-own! lent)
         (any-env! was-env)
         (any-names! was-names)
@@ -7751,7 +8073,7 @@ sets, and it is set"))
           ;; own, in all that the body does
           (for (k 0 params)
             (when (= (word borrowed k) 3)
-              (let ([number ((@ instr) (- 0 (word locals k)))])
+              (let ([number (borrowed-of (word locals k))])
                 (set! (instr.count number) (reads-in a (word locals k)))
                 (when (dearer? number)
                   (set! (word borrowed k) 2))))
@@ -7806,8 +8128,8 @@ sets, and it is set"))
       (oops "inline: it is (inline function operand ...)"))
     (let ([f (lookup (form-car rest))])
       (unless (is? fn f)
-        (oops (string-of "inline: " (str (name-of (form-car rest)))
-                         " is not a function")))
+        (not-a "inline: " (form-car rest) " is not a function"
+               (kinds def-fn) none))
       (let ([who (atom-str (sure c-atoms) (fn.atom (sure-is fn f)))])
         (when (fn.module (sure-is fn f))
           (oops (string-of "inline: " (str who) " is the host's, and has no "
@@ -7822,6 +8144,11 @@ sets, and it is set"))
 ;; A call that is a call, whatever the function says of itself.
 (func (ex-call-of [f (@ fn)] [args (@? form)] [vars (@? binding)])
   -> (@ node)
+  (unless (runs-on? f)
+    (when-some (from (uninterruptible-here))
+      (stops! from (string-of (str (atom-str (sure c-atoms) (fn.atom f)))
+                              " of " (str (lib-label (answers-for f)))
+                              ", which isn't"))))
   ;; what a GPU has of its own is a shader's code's to call: a function
   ;; that calls it is shader-only
   (when (and (= shading-now 0) (fn.gpu f) cur-fn)
@@ -8006,34 +8333,29 @@ sets, and it is set"))
          (unless cur-fn
            (oops "shading?: only a function's code asks it"))
          (node-whole (if shading-now 1 0))]
-        ;; and whether the module is built for a target, (built-for?
-        ;; spirv): wasm, which every module is so far, or a language
-        ;; that its shaders are written in beside its code
+        ;; and what the module is built for, (built-for? spirv): wasm,
+        ;; which every module is so far, a language that its shaders are
+        ;; written in beside its code, or checks of what it does
         [(w-built-for?)
          (unless cur-fn
            (oops "built-for?: only a function's code asks it"))
          (let ([name (if (= (form-length form) 2)
                          (form-car (form-cdr form))
-                         none)]
-               [bit 0])
-           (unless (and name (= (form-kind name) kind-symbol))
+                         none)])
+           (unless (and name (form-id? name))
              (oops "built-for?: it is (built-for? name), of a target"))
-           (set! bit
-                 (cond
-                   [(str=? (form-name (sure c-forms) name) "wasm") 0]
-                   [(str=? (form-name (sure c-forms) name) "wgsl")
-                    shading-wgsl]
-                   [(str=? (form-name (sure c-forms) name) "spirv")
-                    shading-spirv]
-                   [(str=? (form-name (sure c-forms) name) "msl")
-                    shading-msl]
-                   [else
-                    (oops (string-of "built-for?: "
-                                     (str (form-name (sure c-forms) name))
-                                     " is no target that schwa knows"))]))
-           (node-whole (if (or (= bit 0) (!= (bit-and shading bit) 0))
-                           1
-                           0)))]
+           (let ([what (form-name (sure c-forms) name)]
+                 [yes (cond
+                        [(str=? what "wasm") 1]
+                        [(str=? what "checks") checks-kept]
+                        [(str=? what "wgsl") (bit-and shading shading-wgsl)]
+                        [(str=? what "spirv") (bit-and shading shading-spirv)]
+                        [(str=? what "msl") (bit-and shading shading-msl)]
+                        [else
+                         (oops (string-of
+                                "built-for?: " (str what)
+                                " is no target that schwa knows"))])])
+             (node-whole (if yes 1 0))))]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]
@@ -8076,10 +8398,14 @@ sets, and it is set"))
              [(and (form-id? of) (!= (field-size of d) 0))
               (node-whole (i64 (field-size of d)))]
              [else
-              (oops (if of
-                        (string-of "size-of is of a layout or of data, and "
-                                   (str (short-form of)) " is neither")
-                        "it is (size-of name)"))]))]
+              (when (unknown? of)
+                (not-a "" of " is not defined"
+                       (bit-or wants-thing wants-data (kinds def-aside))
+                       none))
+              (when of
+                (oops (string-of "size-of is of a layout or of data, and "
+                                 (str (short-form of)) " is neither")))
+              (oops "it is (size-of name)")]))]
         [else
          ;; what is defined, and failing that an instruction by its name
          (let ([op (word-instr word)])
@@ -8097,7 +8423,7 @@ sets, and it is set"))
                    (counts? (alias-def.type (sure-is alias-def d))))
               (to-at (alias-def.type (sure-is alias-def d)) (form-cdr form)
                      vars)]
-             [d (oops (string-of (str (name-of head)) " is not a function"))]
+             [d (not-a "" head " is not a function" wants-call none)]
              ;; what a place holds, (^ p), unless ^ is a name that a
              ;; library has given something of its own; and so (sure p)
              [(= (form-atom head) w-^)
@@ -8120,8 +8446,14 @@ sets, and it is set"))
               (oops (string-of "(any T ...) is first in the body of a "
                                "function that func defines"))]
              [(< op 0)
-              (oops (string-of (str (name-of head)) " is not defined"
-                               (str (undefined-text (form-atom head)))))]
+              (when (find-var vars head)
+                (not-a "" head " is a variable, not a function"
+                       (bit-or wants-call wants-same) none))
+              (let ([said (undefined-text (form-atom head))])
+                (when (str-len said)
+                  (oops (string-of (str (name-of head)) " is not defined"
+                                   (str said))))
+                (not-a "" head " is not defined" wants-call none))]
              [(= (instr-shape op) shape-memarg)
               (ex-memory op (form-cdr form) none vars)]
              [(one-of (instr-shape op) shape-lane shape-memarg-lane)
@@ -8157,13 +8489,16 @@ sets, and it is set"))
                (memdef.holds (sure-is memdef d)))
           (node-of (memdef.holds (sure-is memdef d))
                    (instr-with op-i32.const 0))]
-         [d (oops (string-of (str (name-of form)) " is not a value"))]
+         [d (not-a "" form " is not a value" wants-value vars)]
          ;; no place, unless none is a name of something
          [(= (form-atom form) w-none) (node-none)]
          ;; an instruction that takes nothing may be written bare
          [(and (>= op 0) (!= (instr-shape op) shape-memarg))
           (ex-instr op none vars)]
-         [else (oops (string-of (str (name-of form)) " is not defined"))]))]
+         [else (not-a "" form (if (schwas-own? (form-atom form))
+                                  " is not a value"
+                                  " is not defined")
+                      wants-value vars)]))]
     ;; a mistake in it says the form
     [(kind-pair)
      (let ([depth (form-in! (i32 form))]
@@ -8212,6 +8547,23 @@ sets, and it is set"))
 ;;; It begins again after the call, which is where it was. A loop with
 ;;; a value, and a function, have (if (i32.load 12) (then (if ...)))
 ;;; ahead of what they do.
+;;;
+;;; A library that says (uninterruptible) in its header finishes what its
+;;; functions have begun before the code is stopped, by the first look
+;;; outside them. That is for code that holds a lock, or that has a record
+;;; half changed. Its own looks pass by a word that was raised, unless a
+;;; bit of its top byte is up, which is all that they read. A host sets
+;;; the top bit when it is asked to stop the code a second time, so that
+;;; whatever a library does, there is always a way to stop it. Such a
+;;; library finishes only if nothing that its functions call is stopped
+;;; either. So they may call the host and libraries that say the word too,
+;;; but no function that is a value: its code may be anybody's
+;;; (runs-on-value!). Where one of them is written out in another function,
+;;; it is that function's code and is stopped as that is, so it may have no
+;;; loop (loops-here!). A macro of such a library is its user's code, and
+;;; nothing is asked of it. All this is asked in every module, of the code
+;;; that the module has: lock! of (ggg lock) has a loop only in one that is
+;;; interruptible.
 
 ;; Where the word is: the first 16 bytes of a memory are not laid out,
 ;; and 8 is the word of a shared memory's filling (link.schwa).
@@ -8236,14 +8588,18 @@ sets, and it is set"))
   (ref! (sure attention-fn))
   (sure attention-fn))
 
-;; (i32.load 12)
+;; (i32.load 12); and in a library that is uninterruptible the word's top
+;; byte alone, (i32.load8_u 15): a compare would cost more.
 (func (attention-raised) -> (@ instr)
-  (let ([word (instr-new c-who op-i32.load)])
-    (set! (instr.b word) 2)
+  (let ([late (lib.uninterruptible (sure (fn.body-lib (sure cur-fn))))]
+        [word (instr-new c-who (if late op-i32.load8_u op-i32.load))])
+    (set! (instr.b word) (i64 (if late 0 2)))
     ;; no part of what the function was written to do: whoever reads
     ;; its code for that passes this by (fits.schwa)
     (set! (instr.type word) -1)
-    (set! (instr.args word) (instr-with op-i32.const attention-word))
+    (set! (instr.args word)
+          (instr-with op-i32.const
+                      (i64 (+ attention-word (if late 3 0)))))
     word))
 
 ;; (if (call attention (i32.atomic.rmw.xchg 12 0)) (then (unreachable)))
@@ -8302,6 +8658,39 @@ sets, and it is set"))
     (set! (instr.body i) outer)
     (set! (instr.other i) 0)
     (set! (instr.count i) 0)))
+
+;; The function of an uninterruptible library whose code is being made: the
+;; one being expanded, or one that is written out in it; or none.
+(func (uninterruptible-here) -> (@? fn)
+  (when-some (f cur-fn)
+    (when (lib.uninterruptible (sure (fn.body-lib f))) (return f))
+    (let ([w inlining])
+      (while-some (at w (written.next at))
+        (when (lib.uninterruptible (sure (fn.body-lib (written.fn at))))
+          (return (written.fn at))))))
+  none)
+
+;; Says that such a function calls what can be stopped.
+(func (stops! [f (@ fn)] [what (@ str)])
+  (oops (string-of (str (lib-label (fn.body-lib f)))
+                   " is uninterruptible, and calls " (str what))))
+
+;; Refuses a call of a function that is a value, in such a function.
+(func (runs-on-value!)
+  (when-some (f (uninterruptible-here))
+    (stops! f (string-of "a function that is a value, which may be one "
+                         "that can be stopped"))))
+
+;; Refuses a loop in such a function where that is written out: in one
+;; that is inline, or that (inline name ...) has written out.
+(func (loops-here!)
+  (when-some (f (uninterruptible-here))
+    (when (or (fn.inline f) (!= f cur-fn))
+      (oops (string-of (str (atom-str (sure c-atoms) (fn.atom f)))
+                       (if (fn.inline f) " is inline" " is written out")
+                       " and has a loop, which can be stopped: "
+                       (str (lib-label (fn.body-lib f)))
+                       " is uninterruptible")))))
 
 ;; Puts the looks in the loops of a row of code.
 (func (attend-row! [i (@? instr)])

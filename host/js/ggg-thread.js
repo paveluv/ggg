@@ -8,13 +8,39 @@
 // A thread has the log, the time and threads of its own to start; what
 // draws is the first thread's, and does nothing here.
 
+// Chromium keeps ten of the functions that an error was in unless it is
+// told how many: more are said below, and one that called itself is
+// many of them.
+Error.stackTraceLimit = 50;
+
 // Why a module stopped, from what was thrown out of it: a trap says
-// what it is, as "memory access out of bounds" does, and what the module
-// threw itself and nothing in it caught has no more to say.
+// what it is, as "memory access out of bounds" does, and which of the
+// module's functions it was in, the innermost first, by their names; and
+// what the module threw itself and nothing in it caught has no more to
+// say. A module that checks itself stops in a function that is named for
+// the mistake, so the first name says what it was.
 export function why(e) {
-  return e instanceof WebAssembly.Exception
-    ? 'it threw something that nothing caught'
-    : e.message;
+  if (e instanceof WebAssembly.Exception) {
+    return 'it threw something that nothing caught';
+  }
+  const names = functionsOf(e);
+  return names.length ? `${e.message}, in ${names.join(' < ')}` : e.message;
+}
+
+// The module's functions that an error's stack has, twelve at most, one
+// that called itself said once. A browser writes a line of it as
+// Chromium does, "at name (...wasm-function[7]:0x1f)", or as Firefox,
+// "name@...wasm-function[7]:0x1f", or as Safari,
+// "<?>.wasm-function[name]@[wasm code]".
+function functionsOf(e) {
+  return (e.stack ?? '').split('\n')
+    .map((line) => /^\s*at (\S+) \(.*wasm-function\[/.exec(line)
+      ?? /wasm-function\[([^\]]+)\]@\[wasm code/.exec(line)
+      ?? /^([^\s@]+)@.*wasm-function\[/.exec(line))
+    .filter(Boolean)
+    .map((found) => found[1].replace(/^.*\.wasm\./, ''))
+    .filter((name, i, all) => name !== all[i - 1])
+    .slice(0, 12);
 }
 
 // Starts a thread of `module` on `memory`, to call the function whose
@@ -63,6 +89,21 @@ export function threadGroups(module, memory, stopped, clock) {
       cores: () => navigator.hardwareConcurrency || 1,
     },
   };
+}
+
+// Asks for a stop by a bit of the word that a module looks at: bit 1, or
+// bit 4 where the module's app is to see to the key. If it was asked and
+// the module hasn't looked since, it is to stop at once, though it be in
+// the middle of a change: the top bit, and bit 1 (ggg/host.schwa). A key
+// that is held down and repeats, `again`, doesn't ask for that. It is one
+// step: a second request that comes as what runs ends is not left for
+// what runs next.
+export function raiseStop(word, bit, again) {
+  for (;;) {
+    const was = Atomics.load(word, 0);
+    const now = was | bit | (was & bit && !again ? 1 << 31 | 1 : 0);
+    if (Atomics.compareExchange(word, 0, was, now) === was) return;
+  }
 }
 
 // Returns the imports of a module from groups of functions: a function

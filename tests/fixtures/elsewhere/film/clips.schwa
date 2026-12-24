@@ -1,0 +1,10 @@
+;;; film/clips.schwa — a name that the stack's (ggg clip) exports, and
+;;; the project's own doesn't, which is the one that an import reads: no
+;;; library is said to export it (tests/compile.sh).
+
+(module (film clips)
+  (import (ggg base) (ggg clip)))
+
+(func (main) -> i32
+  (clip-stop (clipped)))
+(expose "main" main)

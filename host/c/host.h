@@ -62,6 +62,12 @@ int32_t *guest_word(GuestMemory memory, const uint8_t *digits, size_t length);
 uint8_t *host_import_span(uint64_t at, uint64_t bytes);
 const uint8_t *host_import_string(uint32_t at, uint32_t *length);
 void host_import_fail(const char *reason);
+// Writes why a call of the module's stopped, in a line, and which of its
+// functions it was in. The words may be so many bytes: twelve functions,
+// by names of some length, are among them.
+enum { WHY_MOST = 480 };
+void host_why(wasm_trap_t *trap, wasmtime_error_t *error, char *why,
+              size_t size);
 wasm_engine_t *host_engine(void);
 const uint8_t *host_section(const uint8_t *bytes, size_t size,
                             const char *name, size_t *length);

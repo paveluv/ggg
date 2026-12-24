@@ -12,12 +12,12 @@
 ;;;            needs none has none of it.
 
 (library (ggg base)
-  (layer 0)
+  (layer 0) (uninterruptible)
   (import (ggg heap))
   (export frame-reset! frame-alloc frame-new frame-memory! frame-bytes rows
-          frame-mark frame-back!
+          frame-mark frame-back! frame-spare-free!
           str-len str-byte str-bytes str-room str-span str=? str-is?
-          str-make char-at bytes-hash digits-at digits-most
+          str-must-be-set str-make char-at bytes-hash digits-at digits-most
           sb-begin sb-byte sb-str sb-int sb-end string-of))
 
 ;;; ---------------------------------------------------------------- the frame
@@ -34,14 +34,28 @@
 (var frame-end (@ u8) (+ frame-arena frame-bytes))
 (var frame-top (@ u8) frame-arena)
 
-;; Makes the `bytes` bytes at `at` this thread's frame memory.
+;; Makes the `bytes` bytes at `at` this thread's frame memory, from the
+;; first multiple of 8 in them to the last: where the next bytes go is
+;; made one, and so is never past the end. Up to 7 bytes at each end are
+;; not used, if `at` or where they end is no such multiple; and of bytes
+;; that end where 4 GB do, none is. All that the frame handed out before
+;; is taken back, as by frame-reset!: a string of it is no string any
+;; more.
 (func (frame-memory! [at (@ u8)] [bytes i32])
-  (set! frame-from at)
-  (set! frame-end (+ at bytes))
-  (set! frame-top at))
+  (when (built-for? checks)
+    (frame-unset! frame-from)
+    (frame-spare-back!))
+  (set! frame-from ((@ u8) (bit-and (+ (i32 at) 7) -8)))
+  (set! frame-end
+        ((@ u8) (max-u (bit-and (+ (i32 at) bytes) -8) (i32 frame-from))))
+  (set! frame-top frame-from)
+  (when (built-for? checks)
+    (set! frame-given frame-from)
+    (frame-say!)))
 
 ;; Takes back everything the frame handed out.
 (func (frame-reset!)
+  (when (built-for? checks) (frame-turn!))
   (set! frame-top frame-from))
 
 ;; Returns where the frame's memory is taken up to, and takes back what
@@ -51,7 +65,135 @@
   frame-top)
 
 (func (frame-back! [mark (@ u8)])
+  (when (built-for? checks)
+    (when (or (< mark frame-from) (> mark frame-top)) (no-such-mark))
+    (frame-unset! mark))
   (set! frame-top mark))
+
+;;; In a module that is built with `checks`, for tests (heap.schwa), what
+;;; the frame hands out, and what it takes back, is filled with #x7f; and
+;;; a thread has two frame memories, which its frames take by turns. So
+;;; what is kept of a frame is the fill for all of the next one, and not
+;;; only until something else is put there. A string has a length then
+;;; that stops the module where it is drawn, copied or compared; but a
+;;; number that is read from a record of the last frame is only a wrong
+;;; number.
+;;;
+;;; The rest of both memories is the fill as well. As a frame begins, all
+;;; of that is looked at, in the memory that the last frame had and in
+;;; the one that this frame takes: what was written where nothing was
+;;; handed out stops the module (written-past-the-frame), and so does
+;;; what was written in the memory that no frame had
+;;; (written-after-its-frame). What was found is filled again, and the
+;;; new frame has begun when the module stops: so the mistake is said
+;;; once, and a test that comes after it has a frame that is well.
+;;; heap-check! looks at the same, at any time.
+;;; What nothing sees is a write in bytes that the frame has handed out
+;;; again since, or from one thing that it handed out into the next; nor
+;;; one past what a thread's first frame handed out, whose memory is not
+;;; filled yet.
+;;;
+;;; As a frame of the first thread's begins, some of the heap's blocks in
+;;; use are looked at too (heap-check-some!): an app has no end where it
+;;; could look at them all, and what it keeps for as long as it runs is
+;;; never given back.
+
+;; The memory that the thread was given; the other, which it takes from
+;; the heap as its second frame begins; and what was found wrong with
+;; the two, which is said once they are in order.
+(var frame-given (@ u8) frame-arena)
+(var frame-spare (@? u8) none)
+(var frame-wrong i32 0)
+(const wrote-past 1)
+(const wrote-after 2)
+
+(func (frame-turn!)
+  ;; the blocks are every thread's, and one is enough to look: the one
+  ;; whose frame memory is the module's own, which no thread is given
+  (when (= frame-given frame-arena) (heap-check-some!))
+  (let ([bytes (- frame-end frame-from)]
+        [spare (some-or frame-spare (frame-other-new bytes))])
+    (frame-unset! frame-from)
+    (frame-look! frame-top (- frame-end frame-top) wrote-past)
+    (set! frame-from (frame-other spare))
+    (set! frame-end (+ frame-from bytes))
+    (set! frame-top frame-from)
+    (frame-look! frame-from bytes wrote-after))
+  (frame-say!))
+
+;; Takes the other memory from the heap, which filled it, as the first
+;; frame ends; and fills what that frame had not handed out.
+(func (frame-other-new [bytes i32]) -> (@ u8)
+  (let ([spare ((@ u8) (heap-alloc bytes))])
+    (mem-unset! frame-top (- frame-end frame-top))
+    (set! frame-spare spare)
+    spare))
+
+;; The one of the two memories that this frame has not.
+(func (frame-other [spare (@ u8)]) -> (@ u8)
+  (if (= frame-from spare) frame-given spare))
+
+;; Notes it if n bytes are not as they were left, and fills them again.
+(func (frame-look! [at (@ u8)] [n i32] [wrong i32])
+  (unless (mem-unset? at n)
+    (mem-unset! at n)
+    (unless frame-wrong (set! frame-wrong wrong))))
+
+;; Stops for what was found, if anything was.
+(func (frame-say!)
+  (let ([wrong frame-wrong])
+    (set! frame-wrong 0)
+    (when (= wrong wrote-past) (written-past-the-frame))
+    (when (= wrong wrote-after) (written-after-its-frame))))
+
+;; Looks at both while a frame runs. The thread has had one frame only if
+;; it has no other memory, and what it did not hand out was never filled.
+(func (frame-look-now!)
+  (when-some (spare frame-spare)
+    (frame-look! frame-top (- frame-end frame-top) wrote-past)
+    (frame-look! (frame-other spare) (- frame-end frame-from) wrote-after)))
+
+;; It is a part of heap-check! (heap.schwa).
+(impl (heap-look-also)
+  (frame-look-now!)
+  (frame-say!))
+
+;; Gives the other one back: a thread's that ends, or is given another
+;; frame memory.
+(func (frame-spare-free!)
+  (frame-spare-back!)
+  (frame-say!))
+
+(func (frame-spare-back!)
+  (frame-look-now!)
+  (when-some (spare frame-spare)
+    (set! frame-spare none)
+    (heap-free (i32 spare) (- frame-end frame-from))))
+
+(func (frame-unset! [from (@ u8)])
+  (mem-unset! from (- frame-top from)))
+
+;; Traps, in such a module: something wrote in the frame's memory where
+;; nothing was handed out. It is past the end of the last thing that the
+;; frame handed out, or in what frame-back! took back. The trace says
+;; who began the next frame, or called heap-check!, which has nothing to
+;; do with it.
+(func (written-past-the-frame) -> never
+  (unreachable))
+
+;; Traps, in such a module: something wrote in what a frame had handed
+;; out, through a place that was kept of it, while the next frame ran.
+;; The trace says who began the frame after that, or called heap-check!.
+(func (written-after-its-frame) -> never
+  (unreachable))
+
+;; Traps, in such a module: the frame was to be taken back to a mark that
+;; is not in what it handed out. It is another thread's, or was made in
+;; the frame before this one. A mark of the frame before that is in the
+;; same memory as this one's, and is not known from it once this frame
+;; is as long.
+(func (no-such-mark) -> never
+  (unreachable))
 
 ;; Traps, as asking for more of the frame than it has does: a mistake in
 ;; the program, and a trap of its own, so that what the host says of it
@@ -65,19 +207,29 @@
 ;; multiple of 8: an address, and no place until its taker says what is
 ;; there. Asking for more than a frame has traps (frame-used-up).
 (func (frame-alloc [n i32]) -> i32
+  (when (built-for? checks) (size-must-be-set n))
   (let ([at (bit-and (+ (i32 frame-top) 7) -8)])
-    (when (>u (+ at n) (i32 frame-end)) (frame-used-up))
+    (when (>u n (- (i32 frame-end) at)) (frame-used-up))
     (set! frame-top ((@ u8) (+ at n)))
+    (when (built-for? checks) (mem-unset! ((@ u8) at) n))
     at))
 
 ;; (frame-new type) takes the frame's memory for one of a type, and is
 ;; its place, an (@ type); (frame-new type count) is the place of the
-;; first of so many.
+;; first of so many. More of them than an i32 can say the bytes of stop
+;; the module in frame-used-up, as mem-new's do in memory-used-up; of a
+;; count that is a constant nothing is asked.
 (macro frame-new
   [(frame-new type)
    ((@ type) (frame-alloc (size-of type)))]
   [(frame-new type count)
-   ((@ type) (frame-alloc (* count (size-of type))))])
+   ((@ type) (frame-alloc (frame-room count (size-of type))))])
+
+(func inline (frame-room [count i32] [size i32]) -> i32
+  (when (built-for? checks) (size-must-be-set count))
+  (when (>u size 1)
+    (when (>u count (/u (i32 -1) size)) (frame-used-up)))
+  (* count size))
 
 ;;; ---------------------------------------------------------------- rows
 ;;; What there is a great deal of, and is worked on a field at a time, is
@@ -119,14 +271,24 @@
 (func inline (str-room [n i32]) -> i32
   (+ n 4))
 
+;; Stops the module, if it is built with checks (heap.schwa), at a string
+;; that is none any more: of a frame that is over, or freed. What reads a
+;; string that a caller gave asks it first, unless str-span or str-is?
+;; does so for it: a length that is only compared, or cut to what there
+;; is room for, would hide that the string is gone.
+(func inline (str-must-be-set [s (@ str)])
+  (when (built-for? checks) (must-be-set (str-len s))))
+
 ;; Returns where a string's bytes are, and how many: what a function that
 ;; takes bytes and their number is given of a string, as in
 ;; (bytes-hash (str-span s)).
 (func inline (str-span [s (@ str)]) -> ((@ u8) i32)
+  (str-must-be-set s)
   (values (str-bytes s) (str-len s)))
 
 ;; Whether string s is the n bytes at `bytes`.
 (func (str-is? [s (@ str)] [bytes (@ u8)] [n i32]) -> i32
+  (str-must-be-set s)
   (unless (= n (str-len s)) (return 0))
   (for (i 0 n)
     (unless (= (str-byte s i) (^ (+ bytes i))) (return 0)))
@@ -189,8 +351,9 @@
   (inc! frame-top))
 
 (func (sb-str [s (@ str)])
+  (str-must-be-set s)
   (let ([n (str-len s)])
-    (when (> (+ frame-top n) frame-end) (frame-used-up))
+    (when (>u n (- frame-end frame-top)) (frame-used-up))
     (memory.copy frame-top (str-bytes s) n)
     (inc! frame-top n)))
 
@@ -227,7 +390,10 @@
     (sb-byte 45)
     (set! n (- 0 n)))
   (when (> (+ frame-top digits-most) frame-end) (frame-used-up))
-  (inc! frame-top (digits-at (i64-u n) frame-top)))
+  (inc! frame-top (digits-at (i64-u n) frame-top))
+  ;; where the digits were worked out is not handed out
+  (when (built-for? checks)
+    (mem-unset! frame-top (min digits-most (- frame-end frame-top)))))
 
 ;; Returns the string built since sb-begin.
 (func (sb-end) -> (@ str)

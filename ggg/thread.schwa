@@ -55,6 +55,7 @@
     (let ([frame (heap-alloc frame-bytes)])
       (frame-memory! ((@ u8) frame) frame-bytes)
       (thread-body body arg)
+      (when (built-for? checks) (frame-spare-free!))
       (heap-free frame frame-bytes))))
 
 (expose "thread" thread-run)

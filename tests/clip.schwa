@@ -623,6 +623,12 @@
     (check (= (wav-read none file 11) none))
     (check (= (wav-load none "out/no-such.wav") none))))
 
+;; Seven hours at 44100 frames a second, which an MP3 of 100 MB can say
+;; that it has: 4 bytes each are more than memory has, and once came out
+;; as none.
+(test-trap a-clip-of-7-hours
+  (drop (clip-new none (shl 1 30) 44100 2 clip-whole)))
+
 ;; Beeps' MP3 (apps/beeps/recording.mp3) is a clip as a WAV is: three
 ;; seconds and a fifth to the frame, as LAME's frame of no sound says,
 ;; and the first bell in the left ear. tests/mp3.mjs holds the samples
@@ -646,3 +652,23 @@
       (clip-free! none c)))
   (check (= (mp3-load none "tests/clip.schwa") none))
   (check (= (mp3-load none "out/no-such.mp3") none)))
+
+;; An MP3 of a day of silence: frames of 24 bytes, each 24 thousandths
+;; of a second long, and so many that they are 2^31 samples. That once
+;; came out as a clip of none.
+(const day-bytes (* 24 3728271))
+
+(test-trap an-mp3-of-a-day
+  (let ([file ((@ u8) (heap-alloc day-bytes))]
+        [have 24])
+    (memory.fill file 0 24)
+    (i32.store ((@ i32) file) #xc014f3ff)
+    (while (< have day-bytes)
+      (memory.copy (+ file have) file (min have (- day-bytes have)))
+      (set! have (* 2 have)))
+    (drop (mp3-read none file day-bytes))))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

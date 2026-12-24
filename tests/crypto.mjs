@@ -743,6 +743,9 @@ console.log(Object.entries(timed).map(([what, ms]) => `${what} ` +
   }
 }
 
+// built with checks, the module looks at all its memory once more
+m['heap-check']();
+
 console.log('SHA-256, -384 and -512, HMAC, HKDF, ChaCha20, Poly1305, ' +
             'the two together, X25519, AES, GCM, big numbers, RSA, ' +
             'P-256 and P-384 give what their ' +

@@ -1,0 +1,103 @@
+;;; tests/misuse.schwa — a program that does something wrong with its
+;;; memory, for the test of programs (tests/programs.sh). Built with
+;;; checks, each host is to say which mistake it was: the first of the
+;;; trap's functions is named for it (ggg/heap.schwa, ggg/base.schwa).
+;;; Its argument says which: a word that is most of that name; or
+;;; late-log and the like, which give the host a string of the frame
+;;; before, whose length says more than memory has. The host stops in the
+;;; function that called it, and does not say that a file is not there.
+
+(module (tests misuse)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg host) (ggg file)
+          (ggg program)))
+
+(func (write-at [at i32] [n i32])
+  (i32.store8 ((@ u8) (+ at n)) 0))
+
+(func (late) -> (@ str)
+  (let ([s (string-of "n = " (int 5))])
+    (frame-reset!)
+    s))
+
+(func (late-log)
+  (host-log (late)))
+
+(func (late-size)
+  (drop (file-size (late))))
+
+(func (late-remove)
+  (drop (file-remove (late))))
+
+(func (late-read)
+  (let ([s (late)])
+    (drop (file-read s (frame-new u8 10) 10))))
+
+(func (late-write)
+  (let ([s (late)])
+    (drop (file-write "out/misuse-late" (str-bytes s) (str-len s)))))
+
+(func (late-put)
+  (drop (file-put-str std-out (late))))
+
+(impl (main) -> i32
+  (let ([how (arg none 0)]
+        [a (heap-alloc 40)])
+    (cond
+      [(str=? how "freed-twice") (heap-free a 40) (heap-free a 40)]
+      [(str=? how "another-size") (heap-free a 44)]
+      [(str=? how "past") (write-at a 40) (heap-free a 40)]
+      [(str=? how "before") (write-at a -1) (heap-free a 40)]
+      [(str=? how "no-block") (heap-free (+ a 8) 32)]
+      [(str=? how "after") (heap-free a 40) (write-at a 0) (heap-check!)]
+      [(str=? how "used-after") (heap-free a 40) (drop (heap-resize a 40 80))]
+      [(str=? how "arena")
+       (let ([of (arena-new)])
+         (arena-free! of)
+         (arena-reset! of))]
+      [(str=? how "never-set")
+       (let ([v (vec-of none i32)])
+         (vec-free! v)
+         (vec-free! v))]
+      [(str=? how "mark") (frame-back! ((@ u8) a))]
+      [(str=? how "frame") (drop (frame-alloc (+ frame-bytes 1)))]
+      [(str=? how "memory") (drop (heap-alloc -1))]
+      [(str=? how "late-log") (late-log)]
+      [(str=? how "late-size") (late-size)]
+      [(str=? how "late-remove") (late-remove)]
+      [(str=? how "late-read") (late-read)]
+      [(str=? how "late-write") (late-write)]
+      [(str=? how "late-put") (late-put)]))
+  0)
+
+;; Tests that fail, for what tools/test.mjs says of them: that the second
+;; wrote in a block that was freed is that test's fault, and not of the
+;; one after it; and the last, which is right, is not told of any of it,
+;; though it has a frame and looks at every block.
+(test a-block-freed-twice
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (heap-free a 40)))
+
+(test an-element-kept-while-it-grows
+  (let ([v (vec-of none i32)]
+        [first (vec-push! v)])
+    (for (i 0 20) (vec-add! v i))
+    (set! (^ first) 7)
+    (vec-free! v)))
+
+(test a-table-that-is-kept
+  (write-at (heap-alloc 40) 40))
+
+(test a-record-of-the-last-frame
+  (frame-reset!)
+  (let ([n (frame-new i32)])
+    (frame-reset!)
+    (set! (^ n) 7)))
+
+(test one-that-is-right
+  (frame-reset!)
+  (check (str=? (string-of "n" (int 5)) "n5"))
+  (heap-free (heap-alloc 40) 40)
+  (heap-check!))
+
+(expose "heap-check" heap-check!)

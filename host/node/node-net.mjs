@@ -39,7 +39,7 @@ export function netBridge(memory, string) {
     Atomics.wait(told, 0, 0);
     return told[1];
   }
-  const bytes = (at, n) => new Uint8Array(memory().buffer, at, n);
+  const bytes = (at, n) => new Uint8Array(memory().buffer, at >>> 0, n);
   return {
     random(at, n) {
       bytes(at, n).set(randomBytes(n));

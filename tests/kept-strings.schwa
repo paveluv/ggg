@@ -1,0 +1,124 @@
+;;; tests/kept-strings.schwa — a string of a frame that is over, given to
+;;; what ggg's libraries take a string for. In a module that is built
+;;; with `checks` such a string is as long as the fill says, and each
+;;; must stop the module there, in freed-or-never-set: also one that only
+;;; compares the length, or cuts it to what there is room for, and would
+;;; go on with a string that is rubbish (str-must-be-set, ggg/base.schwa).
+;;;
+;;; tests/heap-checks.mjs runs it, as it does tests/heap-checks.schwa,
+;;; and says how a test's name is read.
+
+(module (tests kept-strings)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg file) (ggg json)
+          (ggg gfx) (ggg net tcp) (ggg net url) (ggg net http)
+          (ggg ui kit) (ggg ui themes) (ggg ui controls) (ggg ui edit)))
+
+(func (named [n i32]) -> (@ str)
+  (string-of "Level " (int n)))
+
+;; A string of the last frame, on a screen where a frame of the kit has
+;; begun.
+(func (kept) -> (@ str)
+  (frame-reset!)
+  (theme-use! (themes 0))
+  (let ([s (named 5)])
+    (frame-reset!)
+    (gfx-begin)
+    (ui-begin 800.0 600.0)
+    s))
+
+;; What is asked of a JSON text's first value, where it has a name that
+;; is the string.
+(func (names) -> (@? u8)
+  (json-in! (str-span "[\"Level 5\"]"))
+  (json-item (json-top) 0))
+
+(test-trap freed-or-never-set/json-is?
+  (drop (json-is? (names) (kept))))
+
+(test-trap freed-or-never-set/json-key
+  (json-in! (str-span "{\"Level 5\": 5}"))
+  (drop (json-key (json-top) (kept))))
+
+(test-trap freed-or-never-set/json-quote!
+  (json-quote! (text-of none) (kept)))
+
+(test-trap freed-or-never-set/json-in!
+  (let ([s (kept)])
+    (json-in! (str-bytes s) (str-len s))))
+
+(test-trap freed-or-never-set/ui-readout
+  (ui-readout (kept)))
+
+(test-trap freed-or-never-set/ui-readout-key
+  (ui-readout-key (kept) (rgb 5)))
+
+(test-trap freed-or-never-set/ui-label
+  (ui-label 0.0 0.0 100.0 20.0 (kept) 0))
+
+(test-trap freed-or-never-set/ui-wrap
+  (drop (ui-wrap 0.0 0.0 100.0 (kept) 0)))
+
+(test-trap freed-or-never-set/ui-paste
+  (ui-paste (kept)))
+
+(test-trap freed-or-never-set/text-is!
+  (text-is! (text-of none) (kept)))
+
+(test-trap freed-or-never-set/text-width
+  (drop (text-width (kept) (ui-font font-small))))
+
+(test-trap freed-or-never-set/text-str!
+  (text-str! (text-of none) (kept)))
+
+(test-trap freed-or-never-set/path-join
+  (drop (path-join none "a" (kept))))
+
+(test-trap freed-or-never-set/path-join-of-two
+  (let ([s (kept)])
+    (drop (path-join none s s))))
+
+(test-trap freed-or-never-set/file-put-str
+  (drop (file-put-str std-out (kept))))
+
+(test-trap freed-or-never-set/address-read!
+  (let ([s (kept)])
+    (drop (address-read! ((@ u8) (frame-alloc 16)) s))))
+
+(test-trap freed-or-never-set/url-read
+  (drop (url-read none (kept))))
+
+(test-trap freed-or-never-set/url-against
+  (drop (url-against none (url-read none "http://a/b") (kept))))
+
+;; An answer that has no field yet.
+(test-trap freed-or-never-set/http-field
+  (let ([h (mem-new none http)])
+    (memory.fill h 0 (size-of http))
+    (drop (http-field h (kept)))))
+
+(test-trap freed-or-never-set/request-field!
+  (let ([r (request-new none "POST")])
+    (request-field! r "Accept" (kept))))
+
+;; The same with a string that is one.
+(test a-string-of-this-frame
+  (drop (kept))
+  (let ([s (named 5)]
+        [t (text-of none)])
+    (check (json-is? (names) s))
+    (json-in! (str-span "{\"Level 5\": 5}"))
+    (check (= (json-i32 (json-key (json-top) s) 0) 5))
+    (json-quote! t s)
+    (check (= (text-size t) 9))
+    (text-free! t)
+    (ui-readout s)
+    (ui-readout-key s (rgb 5))
+    (check (not (address-read! ((@ u8) (frame-alloc 16)) s)))
+    (let ([u (url-read none s)])
+      (check (url.why u))
+      (url-free! u)))
+  (ui-end)
+  (heap-check!))
+
+(expose "heap-check" heap-check!)

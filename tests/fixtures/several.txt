@@ -9,3 +9,17 @@ tests/fixtures/several.schwa:25: frob is not defined
 tests/fixtures/several.schwa:28: str-len is imported from (ggg base), and can't
 be defined: import (except (ggg base) str-len), or (only (ggg base) name ...)
 tests/fixtures/several.schwa:31: unused: 3.5 is not a whole number, for an i32
+tests/fixtures/several.schwa:37: near: twic is not defined
+  in (twic x)
+tests/fixtures/several.schwa:39: nearer: hafl is not defined: the nearest name
+is half
+  in (hafl x)
+tests/fixtures/several.schwa:43: first-id is not defined
+  in (+ first-id 1)
+tests/fixtures/several.schwa:44: first-id is not defined
+tests/fixtures/several.schwa:48: (fnuc (clamp (x i32)) -> i32 x) is not a
+definition: the nearest name is func
+tests/fixtures/several.schwa:52: (define (halfs (x i32)) -> i32 x) is not a
+definition
+tests/fixtures/several.schwa:55: (fun inline (glow (x i32)) -> i32 x) is not a
+definition

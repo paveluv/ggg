@@ -610,12 +610,12 @@
 ;;; ---------------------------------------------------------------- lists
 
 (data file-names (@ str) "apps" "build" "demo" "ggg" "host" "meta" "schwa"
-  "tests" "tools" "README.md" "SCHWA.md" "UI.md" "SHADERS.md" "PLACES.md"
+  "tests" "tools" "README.md" "NETWORK.md" "UI.md" "SHADERS.md" "PLACES.md"
   "WISHLIST.md" "LICENSE" "sand.schwa" "beeps.schwa" "galaxy.schwa"
   "widgets.schwa" "fireflies.schwa" "tailwind.schwa" "kit.schwa"
   "parts.schwa")
 (const file-count 24)
-(data file-kb i32 0 4 0 0 0 0 0 0 0 9 61 14 33 41 18 1 38 22 17 30 26 44
+(data file-kb i32 0 4 0 0 0 0 0 0 0 9 50 14 33 41 18 1 38 22 17 30 26 44
   49 21)
 ;; How many days ago each was changed.
 (data file-ago i32 6 2 56 0 5 35 0 1 7 16 0 0 11 4 3 336 26 24 136 0 46 21

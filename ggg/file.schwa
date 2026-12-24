@@ -58,7 +58,10 @@
 
 ;; Reads what is left of an open file, to its end, and returns it as a
 ;; string in memory that `who` gives; or none if a read failed. It reads
-;; into room that doubles as it fills.
+;; into room that doubles as it fills. What is left of that at the end
+;; goes back, since who gives back a string says its size by its length
+;; (str-room). An arena has no use for it, but with checks (heap.schwa)
+;; it holds a block to its size as the heap does.
 (func (file-rest [who (@? arena)] [h i32]) -> (@? str)
   (let ([room 4096]
         [s ((@ str) (mem-alloc who (str-room room)))]
@@ -73,6 +76,9 @@
           (mem-free who (i32 s) (str-room room))
           (return none))
         (when (= got 0)
+          (when (or (built-for? checks) (= who none))
+            (set! s ((@ str) (mem-resize who (i32 s) (str-room room)
+                                         (str-room n)))))
           (set! (str-len s) n)
           (return s))
         (set! n (+ n got))))))
@@ -171,6 +177,7 @@
 ;; slash between the two, unless the folder's path ends in one or is "".
 (func (path-join [who (@? arena)] [folder (@ str)] [name (@ str)])
   -> (@ str)
+  (str-must-be-set folder)
   (let ([n (str-len folder)]
         [slash (and (> n 0) (!= (str-byte folder (- n 1)) #\/))]
         [m (+ n slash (str-len name))]

@@ -1,9 +1,10 @@
-;;; bench/why/sieve-split.schwa - bench/why/sieve-while.schwa with its loop
-;;; split where gcc splits it: below the root, each byte is tested and
-;;; marks its multiples; from there on nothing is marked, and what is
-;;; left is to count the bytes that are 0, which is done sixteen at a
-;;; time, a compare, a mask of bits and a count of them (SCHWA.md, "Fast
-;;; code": work four at a time). gcc makes bench/c/sieve.c so of itself.
+;;; bench/why/sieve-split.schwa - bench/why/sieve-while.schwa with its
+;;; loop split where gcc splits it: below the root, each byte is tested
+;;; and marks its multiples; from there on nothing is marked, and what
+;;; is left is to count the bytes that are 0, which is done sixteen at a
+;;; time, a compare, a mask of bits and a count of them
+;;; (schwa-manual/fast-cpu.md: work four at a time). gcc makes
+;;; bench/c/sieve.c so of itself.
 
 (module (bench why sieve-split))
 

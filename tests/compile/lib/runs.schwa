@@ -1,0 +1,11 @@
+;;; tests/compile/lib/runs.schwa — a library that can be stopped, whose
+;;; inline function has a loop, for tests/compile/lib/finished.schwa.
+
+(library (tests compile lib runs)
+  (layer 0)
+  (export run-up))
+
+(func inline (run-up [n i32]) -> i32
+  (let ([s i32 1])
+    (while (< s n) (set! s (* s 2)))
+    s))

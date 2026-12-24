@@ -1033,6 +1033,9 @@
       (let ([q first])
         (while (< q n)
           (set! total (+ total (if (head-lsf w) 576 1152)))
+          ;; 2^31 of them are 4 GB, even of one side: 13 hours and a half
+          ;; at 44100, or a day of speech, which 90 MB can say
+          (when (< total 0) (memory-used-up))
           (set! q (frame-here at (+ q (frame-at at q n w)) n w))))
       (let ([keep (if (< keep 0) total (min keep total))]
             [c (clip-new who (max 0 (- keep skip)) (head-rate w)

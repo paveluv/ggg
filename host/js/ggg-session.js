@@ -29,6 +29,8 @@
 // asked to, the app is told, and no more frames are asked of it until
 // the next statement is entered.
 
+import { raiseStop } from './ggg-thread.js';
+
 // The kinds of line that the app is told (apps/console.schwa).
 export const SAID = 0;          // by the compiler: "defined twice"
 export const MISTAKE = 1;       // a statement that was refused, and why
@@ -60,6 +62,7 @@ export function session(host) {
   let running = false;                  // a statement runs, or waits
   let stopping = false;                 // it was asked to stop
   let stopped = false;                  // and has been told to
+  let atOnce = false;                   // and asked twice
   let turn = Promise.resolve();         // the answers, one after another
 
   const text = (at) => {
@@ -76,6 +79,7 @@ export function session(host) {
       if (now) {
         stopping = false;
         stopped = true;
+        atOnce = raised < 0;
       }
       return now ? 1 : 0;
     };
@@ -122,6 +126,8 @@ export function session(host) {
     if (word && !mark) {
       throw new Error(`a piece of ${library} is not interruptible`);
     }
+    // a stop asked for while it was compiled is not for its start
+    if (word) Atomics.store(word, 0, 0);
     const { exports } = new WebAssembly.Instance(
       module, host.imports(module, memory, kept));
     Object.assign(kept[library] ??= {}, exports);
@@ -148,7 +154,8 @@ export function session(host) {
   // Why a call of the session's ended early, as the app is told.
   const why = (e) => (e instanceof WebAssembly.Exception
     ? 'it threw, and nothing caught it'
-    : e.message === 'unreachable' && stopped ? 'it was stopped'
+    : e.message === 'unreachable' && stopped
+      ? `it was stopped${atOnce ? ', perhaps in the middle of a change' : ''}`
     : `it stopped: ${e.message}`);
 
   // Calls a function of the session's so that it can be made to wait,
@@ -172,6 +179,9 @@ export function session(host) {
       result = await called(kept['(repl)']['%run']);
     } catch (e) {
       host.said(STOPPED, why(e));
+      // the keys that asked twice are the app's to see to yet: before
+      // anything else runs, which they are not to stop
+      if (stopped && atOnce) await new Promise((go) => setTimeout(go, 0));
       return;
     }
     if (types.length === 0) return;
@@ -230,11 +240,12 @@ export function session(host) {
       const lines = host.string(answer).split('\n').filter(Boolean);
       turn = turn.then(() => act(lines));
     },
-    // Stops what runs, at its next look.
+    // Stops what runs, at its next look; or at once, where it was asked
+    // to stop and hasn't looked since (ggg/host.schwa).
     stop() {
       if (!running) return;
       stopping = true;
-      if (word) Atomics.or(word, 0, 1);
+      if (word) raiseStop(word, 1);
     },
     // Asks the session for a frame of w by h, at so many device pixels
     // to one, for time t: its shell is told the size if that is new,

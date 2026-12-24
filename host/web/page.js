@@ -147,7 +147,7 @@ export function page(canvas) {
         const was = down.get(place(e));
         if (was !== undefined && was !== key) to.keyUp(was, mods(e));
         down.set(place(e), key);
-        to.key(key, mods(e), e.timeStamp);
+        to.key(key, mods(e), e.timeStamp, e.repeat);
         e.preventDefault();
       });
       window.addEventListener('keyup', (e) => {

@@ -32,16 +32,13 @@
 ;;;   (json-quote! t s)         writes s to a text (text.schwa) as JSON
 ;;;                             writes a string
 ;;;
-;;; What a string says is what its escapes mean: \n a new line, é
-;;; an é in UTF-8, and 😀 one character, as a pair of them
+;;; What a string says is what its escapes mean: \n a new line, \u00e9
+;;; an é in UTF-8, and \ud83d\ude00 one character, 😀, as a pair of them
 ;;; is; half of a pair alone is U+FFFD. What is written wrongly is not
 ;;; complained of: a walk that meets what it does not know ends, and
 ;;; gives none. Nothing is read past the text's end. An item is found by
 ;;; walking the items before it, and a name by walking the names: a
 ;;; program that comes back to them many times notes where they are.
-;;;
-;;; First written for a picture book's tools, which read a model's
-;;; bones and animations from the JSON of a .glb with it.
 
 (library (ggg json)
   (layer 30)
@@ -60,6 +57,7 @@
 (var text-stop i32 0)                   ; where it ends
 
 (func (json-in! [bytes (@ u8)] [n i32])
+  (when (built-for? checks) (must-be-set n))
   (set! text-from (i32 bytes))
   (set! text-stop (+ (i32 bytes) (max n 0))))
 
@@ -326,6 +324,7 @@
     s))
 
 (func (json-is? [v (@? u8)] [s (@ str)]) -> i32
+  (str-must-be-set s)
   (unless (= (json-kind v) json-string)
     (return 0))
   (let ([(from stop) (inside v)]
@@ -346,6 +345,7 @@
 ;; before a mark and a \, and a byte below a space as \n, \r, \t or
 ;; \u00XX. Its other bytes are written as they are, as UTF-8 may be.
 (func (json-quote! [t (@ (vec u8))] [s (@ str)])
+  (str-must-be-set s)
   (text-byte! t #\")
   (for (i 0 (str-len s))
     (let ([c (str-byte s i)])

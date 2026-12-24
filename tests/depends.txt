@@ -340,6 +340,26 @@ recompiled: thirded
 3
 > (calls-third 18)
 3
+> (macro (poke x) (nop))
+defined poke
+> (func inline (grown [at (@ T)] [n i32]) -> i32
+  (any T)
+  (poke n)
+  (+ (i32 at) n 1))
+defined grown
+> (func (use-grown) -> i32 (grown ((@ u8) 0) 5))
+defined use-grown
+> (use-grown)
+6
+> (grown ((@ u8) 0) 5)
+6
+> (macro (poke x) (set! x (+ x 10)))
+redefined poke
+recompiled: use-grown
+> (use-grown)
+16
+> (grown ((@ u8) 0) 5)
+16
 > (func (through-hook [n i32]) -> i32 (inline on-call n))
 defined through-hook
 > (through-hook 5)

@@ -64,7 +64,9 @@ static FcPattern *wanted_of(const char *family, int weight) {
   FcPattern *wanted = FcPatternCreate();
   char names[120];
   snprintf(names, sizeof names, "%s", family);
-  for (char *name = strtok(names, ","); name; name = strtok(NULL, ",")) {
+  char *others;
+  for (char *name = strtok_r(names, ",", &others); name;
+       name = strtok_r(NULL, ",", &others)) {
     while (*name == ' ' || *name == '"' || *name == '\'') name++;
     char *end = name + strlen(name);
     while (end > name && (end[-1] == ' ' || end[-1] == '"'

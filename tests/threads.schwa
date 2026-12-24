@@ -7,7 +7,8 @@
 ;;; test).
 
 (module (tests threads)
-  (import (ggg lock) (ggg heap) (ggg base) (ggg thread) (ggg pool)))
+  (import (ggg lock) (ggg heap) (ggg base) (ggg vec) (ggg thread)
+          (ggg pool)))
 
 ;; The memory is shared, and may grow to 64 MB.
 (shared-memory 1024)
@@ -223,6 +224,39 @@
   (check (wait-for (place-of (churned.done churn-seen)) 5))
   (check (= (churned.bad churn-seen) 0)))
 
+;; Memory that is used up stops the module, and leaves the heap to
+;; whoever asks it next: here another thread, which the test waits for no
+;; longer than ten seconds.
+(buffer took-one i32 1)
+
+(func (take-one [at i32])
+  (heap-free (heap-alloc 40) 40)
+  (i32.atomic.store ((@ i32) at) 1)
+  (wake ((@ i32) at) 1))
+
+(test-trap memory-used-up
+  (drop (heap-alloc (shl 1 30))))
+
+(test the-heap-answers-after-it
+  (thread-start (function thread-body take-one) (i32 took-one))
+  (check (wait-for took-one 1)))
+
+;; And a vector that could not grow is as it was: it can be added to, and
+;; freed. In a build that checks, its memory was not given up.
+(var grown (@? (vec i32)) none)
+
+(test-trap memory-used-up/as-a-vector-grows
+  (set! grown (vec-of none i32))
+  (for (i 0 8) (vec-add! (sure grown) i))
+  (vec-reserve! (sure grown) (shl 1 28)))
+
+(test a-vector-that-could-not-grow-is-whole
+  (let ([v (sure grown)])
+    (vec-add! v 8)
+    (check (= (vec-count v) 9))
+    (for (i 0 9) (check (= (vec-ref v i) i)))
+    (vec-free! v)))
+
 ;;; ---------------------------------------------------------------- a pool
 
 ;; Adds the squares of the numbers from `from` up to `to` to the sum at
@@ -352,3 +386,8 @@
     (check (pieces-counted 5))
     (check (= (frame-mark) mark))
     (pool-stop!)))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

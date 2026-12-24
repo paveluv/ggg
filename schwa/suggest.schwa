@@ -1,0 +1,457 @@
+;;; schwa/suggest.schwa — what is said after a name that is not defined:
+;;; where it is, or the name that was meant.
+;;;
+;;;   clamp is not defined: (ggg math) exports it
+;;;   thing-cuont is not defined: the nearest name is thing-count
+;;;
+;;; The expander and build.schwa ask meant for it when they have such a
+;;; mistake to say. A build without one does none of this. It looks for,
+;;; in this order:
+;;;
+;;;   1. the name further down in the file itself, where what is wanted
+;;;      must be defined before it is used, as a type, a constant or a
+;;;      macro must;
+;;;   2. the definition itself by another name, which an import with a
+;;;      prefix gave it: m:clamp;
+;;;   3. a loaded library that exports it;
+;;;   4. a file that exports it, in a folder that a loaded library came
+;;;      from. These files are read once, and kept until files-forget!.
+;;;      Where the host lists no folder, there are none;
+;;;   5. a library that this one imports, and that has it and doesn't
+;;;      export it;
+;;;   6. what schwa has for a word of other languages;
+;;;   7. a name that the code can see and that is near this one
+;;;      (nearness). It says one name or two. Of more it says none,
+;;;      which would be a guess.
+;;;
+;;; Of a name that is defined, as something that can't stand there, it
+;;; says only one that is the same but for its marks: arcade! where
+;;; arcade is a layout.
+;;;
+;;; It names only a library that this one may import, and a definition of
+;;; a kind that can stand there. It never names a definition that was
+;;; left out for a mistake of its own: that one is in no library's table.
+;;; The Chez compiler says the same in the same words (meta/suggest.ss).
+
+(library (schwa suggest)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+          (ggg host) (ggg file)
+          (schwa fail) (schwa forms) (schwa reader) (schwa words)
+          (schwa instrs) (schwa defs) (schwa macro) (schwa expand)
+          (schwa build))
+  (export files-forget!))
+
+;; The names found so far, atoms: how many, the first of them by its
+;; letters, and another one, which is the second when there are two.
+(var found i32 0)
+(var first i32 0)
+(var other i32 0)
+
+(func (none-found!)
+  (set! found 0)
+  (set! first -1)
+  (set! other -1))
+
+;; Notes a name. One that is found twice counts once: a header may say
+;; it twice.
+(func (found! [atom i32])
+  (unless (one-of atom first other)
+    (inc! found)
+    (set! other atom)
+    (when (or (= found 1) (name<? atom first))
+      (set! other first)
+      (set! first atom))))
+
+;;; ---------------------------------------------------------------- kinds
+
+;; The kinds that a definition is, as the wants of expand.schwa say
+;; them, to code of a library.
+(func (kinds-of [d (@ def)] [l (@ lib)]) -> i32
+  (bit-or (shl 1 (def.kind d))
+          (case-is d
+            [(f fn) (if (fn.hooked f) wants-hook 0)]
+            [(g gvar)
+             (if (and (gvar.mutable g) (may-set? g l)) wants-variable 0)]
+            [(k konst) (if (konst.size k) wants-data 0)]
+            [else 0])))
+
+;; The same of a definition in a file that is not loaded, by the word
+;; that it begins with.
+(func inline (kinds-by-word [word i32]) -> i32
+  (case word
+    [(w-func w-host-func w-shader-func) (kinds def-fn)]
+    [(w-hook) (bit-or (kinds def-fn) wants-hook)]
+    [(w-macro) (kinds def-macro)]
+    [(w-const w-consts) (kinds def-const)]
+    [(w-data w-buffer) (bit-or (kinds def-const) wants-data)]
+    [(w-data-aside) (kinds def-aside)]
+    [(w-var w-host-var) (kinds def-global)]
+    [(w-layout) (kinds def-layout)]
+    [(w-alias) (kinds def-alias)]
+    [(w-signature) (kinds def-sig)]
+    [(w-tag w-host-tag) (kinds def-tag)]
+    [else 0]))
+
+;;; ---------------------------------------------------------------- files
+
+;; The files that are not loaded, in the folders of those that are: a
+;; path and a text, both strings, one after the other. They are none
+;; before they are read.
+(var near-files (@? (vec i32)) none)
+;; The arena that they are in, and the space there for their forms.
+(var near-who (@? arena) none)
+(var near-forms (@? forms) none)
+
+;; What is loaded, or what is in the folders, may have changed: they are
+;; read again when they are next asked for.
+(func (files-forget!)
+  (when near-files
+    (arena-free! (sure near-who))
+    (set! near-files none)))
+
+(macro (lib-at i) ((@ lib) (vec-i32 (sure c-libs) i)))
+
+;; Whether a text has another one in it.
+(func inline (says? [text (@ str)] [part (@ str)]) -> i32
+  (for (i 0 (- (+ (str-len text) 1) (str-len part)))
+    (when (str-is? part (+ (str-bytes text) i) (str-len part)) (return 1)))
+  0)
+
+;; Reads on to the form that defines a name as a kind that is wanted, and
+;; returns its line. If there is none it returns -1 where the name is
+;; defined as another kind, and 0 where no form defines it: the library
+;; has it from one that it imports, or from a macro's use.
+(func (definition-in [r (@ reader)] [atom i32] [wanted i32]) -> i32
+  (let ([none-line 0])
+    (forever
+      (let ([(read line) (read-form r)]
+            [form ((@? form) read)])
+        (when (= read read-end) (return none-line))
+        (when (defines-name? form atom)
+          (when (bit-and wanted (kinds-by-word (form-atom (form-car form))))
+            (return line))
+          (set! none-line -1))))))
+
+;; Whether an import that names a library reads the file at `path`: the
+;; first that there is of the folders (load-library!).
+(func inline (would-read? [named (@ str)] [path (@ str)]) -> i32
+  (for (k -1 (folder-count))
+    (let ([at (in-folder k named)])
+      (when (str=? at path) (return 1))
+      (when (file-string near-who at) (return 0))))
+  0)
+
+;; A library for header-layer! to give the layer that a header says.
+(buffer asked lib 1)
+
+;; Notes the library that a file is, if it exports a name, and defines
+;; it as a kind that is wanted, or, unless `own`, doesn't define it; and
+;; is of a layer that `l` may import, and doesn't itself import `l`: its
+;; header doesn't name it. What the libraries that it imports import
+;; isn't looked at, nor whether there are such files. A header that has a
+;; mistake is said, and so is none.
+(func inline (file-asked! [r (@ reader)] [path (@ str)] [atom i32]
+                          [wanted i32] [l (@ lib)] [own i32])
+  (let ([(read line) (read-form r)]
+        [header ((@? form) read)]
+        [exports 0])
+    (when (or (= read read-end) (not (headed? header w-library))
+              (< (form-length header) 2))
+      (return))
+    (let ([name (form-car (form-cdr header))]
+          [clauses (form-cdr (form-cdr header))])
+      (each-of clauses w-export (x)
+        (when (and (form-id? x) (= (form-atom x) atom)) (set! exports 1)))
+      (unless exports (return))
+      (header-layer! asked clauses line)
+      (when-some (named (library-path name))
+        (when (and (layer-may-import? (lib.layer l) (lib.layer asked))
+                   (not (says? (form-said header) (lib-label l)))
+                   (would-read? named path)
+                   (>= (definition-in r atom wanted) own))
+          (found! (name-atom (form-said name))))))))
+
+;; Reads the files of a folder that end in .schwa and are not loaded:
+;; `loaded` has the paths of those that are. The host says first how many
+;; bytes the folder's list takes.
+(func inline (folder-read! [path (@ str)] [loaded (@ atoms)])
+  (let ([asked (if (str-len path) path ".")]
+        [n (max (file-list asked ((@ u8) 0) 0) (size-of folder))]
+        [at ((@ folder) (mem-alloc near-who n))])
+    (set! (folder.count at) 0)
+    (when (= (file-list asked ((@ u8) (i32 at)) n) n)
+      (each (e (folder-at at 0) (folder.count at))
+        (let ([out (text-of near-who)])
+          (text-str! out path)
+          (text-str! out ((@ str) (+ (i32 at) (i32 (listed.name e)))))
+          (let ([file (text->str near-who out)]
+                [m (- (str-len file) 6)])
+            (when (and (> m 0) (str-is? ".schwa" (+ (str-bytes file) m) 6)
+                       (< (atom-find loaded (str-span file)) 0))
+              (when-some (text (file-string near-who file))
+                (vec-push-i32! (sure near-files) (i32 file))
+                (vec-push-i32! (sure near-files) (i32 text))))))))))
+
+;; Reads the files of the folders that the loaded libraries came from.
+(func inline (files-read!)
+  (set! near-who (arena-new))
+  (set! near-forms (forms-new near-who (sure c-atoms)))
+  (set! near-files (vec-of near-who i32))
+  (let ([libs (sure c-libs)]
+        ;; the paths of the libraries, and then their folders
+        [paths (atoms-new near-who)])
+    (for (i 0 (vec-count libs))
+      (drop (atom! paths (str-span (lib.path (lib-at i))))))
+    (for (i 0 (vec-count libs))
+      (let ([path (lib.path (lib-at i))]
+            [n (str-len path)]
+            [count (atoms-count paths)])
+        (while (and n (!= (str-byte path (- n 1)) #\/))
+          (dec! n))
+        (let ([folder (atom! paths (str-bytes path) n)])
+          (when (= folder count)
+            (folder-read! (atom-str paths folder) paths)))))))
+
+;; Notes the libraries among these files that export a name. A mistake
+;; in one of them isn't said: it is no part of this build.
+(func inline (files-asked! [atom i32] [wanted i32] [l (@ lib)] [own i32])
+  (unless near-files (files-read!))
+  (let ([files (sure near-files)])
+    (for (i 0 (vec-count files) 2)
+      (let ([path ((@ str) (vec-i32 files i))]
+            [text ((@ str) (vec-i32 files (+ i 1)))])
+        (try
+          (file-asked! (reader-new (sure near-forms) text path) path atom
+                       wanted l own)
+          (catch (mistake message path line) (nop)))))))
+
+;; Returns the line that defines a name, as a kind that is wanted, in the
+;; file of a library that is still loading, or 0. The forms before this
+;; one define no such name, so it is further down.
+(func inline (line-below [l (@ lib)] [atom i32] [wanted i32]) -> i32
+  (try
+    (when-some (text (file-string c-who (lib.path l)))
+      (let ([line (definition-in (reader-new (sure c-forms) text
+                                             (lib.path l))
+                                 atom wanted)])
+        (return (if (> line cur-line) line 0))))
+    (catch (mistake message path line) (nop)))
+  0)
+
+;; Whether a library imports another one of its layer, or one of those
+;; that it imports does. None of another layer can be in a circle with
+;; it. One that many import is looked through once.
+(func (imports? [a (@ lib)] [b (@ lib)]) -> i32
+  (when (and (= (lib.layer a) (lib.layer b)) (!= (lib.apart a) (i32 b)))
+    (for (i 1 (vec-count (lib.imports a)) 2)
+      (let ([c ((@ lib) (vec-i32 (lib.imports a) i))])
+        (when (or (= c b) (imports? c b)) (return 1))))
+    (set! (lib.apart a) (i32 b)))
+  0)
+
+;;; ---------------------------------------------------------------- names
+
+;; How near a name that is written is to another one, whose atom is
+;; `atom`:
+;;
+;;   3  they are the same but for capitals and the marks - _ ! ? *. But a
+;;      ? that is written was meant, and the other must have it too. Too
+;;      many names of two letters are the same so;
+;;   2  the other is an instruction that goes on with _ where this one
+;;      ends, as i32.shr_u does after i32.shr;
+;;   1  they are one slip apart (slip?);
+;;   0  they aren't near.
+(func inline (nearness [a (@ str)] [b (@ str)] [atom i32]) -> i32
+  (let ([x (str-bytes a)]
+        [y (str-bytes b)]
+        [x-end (+ x (str-len a))]
+        [y-end (+ y (str-len b))]
+        [n 0])
+    (forever
+      (let ([c (if (< x x-end) (^ x) 0)]
+            [d (if (< y y-end) (^ y) 0)])
+        (cond
+          [(= (bit-or c 32) (bit-or d 32))
+           (when (= c 0) (return (if (> n 2) 3 0)))
+           (set! x (+ x 1))
+           (set! y (+ y 1))
+           (inc! n)]
+          [(and (= c 0) (= d #\_) (> n 2) (own-word? atom)) (return 2)]
+          [(mark? d) (set! y (+ y 1))]
+          [(and (mark? c) (!= c #\?)) (set! x (+ x 1))]
+          [else (return (slip? a b))])))))
+
+;; Whether a name may be written with or without a character.
+(func (mark? [c i32]) -> i32
+  (one-of c #\- #\_ #\! #\? #\*))
+
+(func (letter? [c i32]) -> i32
+  (<u (- (bit-or c 32) #\a) 26))
+
+;; Whether two different names are one slip apart: a letter more, a
+;; letter less, another letter, or two neighbours swapped. The slip is
+;; in a word, which is letters in a row: thing-cuont has it in cuont. How
+;; long the shorter name must be is by how likely it is that the slip
+;; makes another word of it:
+;;
+;;   3  for a letter that is doubled, as foor is for;
+;;   4  for one that should be, for two that are swapped, for one that is
+;;      missing inside the word, and for an s at its end, which is too
+;;      many or missing: shots, where there is a shot;
+;;   5  for one that is too many inside the word;
+;;   6  for one that is missing at its end;
+;;   8  for one that is too many there, and for another letter, as in
+;;      shaded and shader.
+;;
+;; At its end, and for another letter, the word has at least 3 letters
+;; besides. The slip isn't in the word's first letter, unless two are
+;; swapped.
+(func (slip? [a (@ str)] [b (@ str)]) -> i32
+  (let ([x (str-bytes a)]
+        [y (str-bytes b)]
+        [m (str-len a)]
+        [n (str-len b)]
+        [least (min m n)]
+        [before 0]
+        [after 0])
+    ;; what both begin with, and what both end with, is left out, and
+    ;; the letters are counted that are right before the rest and right
+    ;; after it
+    (while (and (* m n) (= (^ x) (^ y)))
+      (set! before (* (+ before 1) (letter? (^ x))))
+      (set! x (+ x 1))
+      (set! y (+ y 1))
+      (dec! m)
+      (dec! n))
+    (while (and (* m n) (= (^ (- (+ x m) 1)) (^ (- (+ y n) 1))))
+      (dec! m)
+      (dec! n)
+      (set! after (* (+ after 1) (letter? (^ (+ x m))))))
+    (let ([swapped (and (bit-and (= m 2) (= n 2))
+                        (bit-and (= (^ x) (^ (+ y 1)))
+                                 (= (^ (+ x 1)) (^ y))))]
+          [odd (^ (if m x y))])
+      (and (or swapped (and before (= (max m n) 1)))
+           (letter? odd)
+           (letter? (^ (if n y x)))
+           (>= least
+               (cond
+                 [swapped 4]
+                 [(and (!= m n) (= odd (^ (- x 1)))) (- 4 m)]
+                 [(and (!= m n) after) (+ 4 m)]
+                 [(<= (+ before after) 2) 99]
+                 [(and (!= m n) (= odd #\s)) 4]
+                 [else (if m 8 6)]))))))
+
+;; Whether the code can see a name, and it is of a kind that is wanted: a
+;; variable that was made by whoever wrote `id`, the file or the same use
+;; of a macro; a definition; or one of schwa's own words. A function
+;; named def:kind, which tells the kinds of a family, is the compiler's
+;; and isn't suggested, nor is an instruction that the expander refuses
+;; (ex-instr).
+(func inline (in-sight? [atom i32] [wanted i32] [l (@ lib)]
+                        [id (@? form)] [vars (@? binding)]) -> i32
+  (while-some (b vars (binding.next b))
+    (let ([name (binding.name b)])
+      (when (and (= (form-kind name) (form-kind id))
+                 (= (form-atom name) atom)
+                 (or (= (form-kind id) kind-symbol)
+                     (= (form-expn name) (form-expn id))))
+        (return 1))))
+  (if-some (d (lib-ref l atom))
+    (then
+     (and (bit-and wanted (kinds-of d l))
+          (let ([s (atom-str (sure c-atoms) atom)]
+                [n (- (str-len s) 5)])
+            (not (and (> n 0) (str-is? ":kind" (+ (str-bytes s) n) 5))))))
+    (else
+     (or (and (bit-and wanted wants-word) (schwas-own? atom)
+              (or (< atom words-end)
+                  (!= (instr-leaves (word-instr atom)) sig-x)))
+         (and (bit-and wanted wants-definer)
+              (or (defining-word? atom) (= atom w-static-assert)))))))
+
+;; Words that people bring from other languages, each with what schwa has
+;; for it.
+(data foreign (@ str)
+  "%" "rem, for whole numbers"  "mod" "rem, for whole numbers"
+  "xor" "bit-xor"  "bit-not" "(bit-xor x -1)"  "u8" "(bit-and x 255)")
+
+(func (saying [before (@ str)] [name i32] [after (@ str)]) -> (@ str)
+  (string-of (str before) (str (atom-str (sure c-atoms) name)) (str after)))
+
+;; What is said after a name that is not defined, or not what is wanted:
+;; ": (ggg math) exports it", ": the nearest name is thing-count", or
+;; nothing.
+(impl (meant [id (@? form)] [wanted i32] [vars (@? binding)]) -> (@ str)
+  (unless (form-id? id) (return ""))
+  (let ([atoms (sure c-atoms)]
+        [atom (form-atom id)]
+        [name (atom-str atoms atom)]
+        [whose (if (= (form-kind id) kind-ident) (ident-lib id) (base-lib))]
+        [l (some-or whose (return ""))]
+        ;; whether it is defined, as something that can't stand here
+        [known (or (bit-and wanted wants-same) (lib-ref l atom)
+                   (schwas-own? atom))]
+        [nearest (if known 3 0)]
+        [near ""])
+    (unless (or known (lib.ready l))
+      ;; what code calls and the variables that it names may be further
+      ;; down: here it is known as the module is built, and they aren't
+      (let ([line (line-below l atom
+                              (if (bit-and wanted (kinds 0 def-const))
+                                  (bit-and wanted
+                                           (bit-xor (kinds def-fn def-global)
+                                                    -1))
+                                  wanted))])
+        (when line
+          (return (string-of ": it is defined further down, on line "
+                             (int line))))))
+    (none-found!)
+    (for (a 0 (atoms-count atoms))
+      (let ([d (lib-ref l a)]
+            [by (if (and d (= (def.atom (sure d)) atom))
+                    4
+                    (nearness name (atom-str atoms a) a))])
+        (when (and by (>= by nearest) (!= a atom)
+                   (in-sight? a wanted l id vars))
+          (when (> by nearest)
+            (set! nearest by)
+            (none-found!))
+          (found! a))))
+    (when (one-of found 1 2)
+      (set! near (saying ": the nearest name is " first ""))
+      (when (= found 2)
+        (set! near (string-of (str near) (str (saying " or " other ""))))))
+    (when (or known (= nearest 4)) (return near))
+    (none-found!)
+    (for (i 0 (vec-count (sure c-libs)))
+      (let ([from (lib-at i)])
+        (when-some (d ((@? def) (map-get (lib.exports from) atom 0)))
+          (when (and (bit-and wanted (kinds-of d l))
+                     (layer-may-import? (lib.layer l) (lib.layer from))
+                     (not (imports? from l)))
+            (found! (name-atom (lib-label from)))))))
+    ;; a file that has the name from another one doesn't say what kind it
+    ;; is: such files are asked of what is called, which most names are,
+    ;; and where a file that defines it was found
+    (unless found
+      (for (own 1 -1 -1)
+        (when (or own found (bit-and wanted wants-word))
+          (files-asked! atom wanted l own))))
+    (when found
+      (return (saying ": " first (if (= found 1) " exports it"
+                                     " exports it, among others"))))
+    ;; one that exports it was found above: these keep it
+    (for (i 1 (vec-count (lib.imports l)) 2)
+      (let ([from ((@ lib) (vec-i32 (lib.imports l) i))])
+        (when-some (d ((@? def) (map-get (lib.defs from) atom 0)))
+          (when (bit-and wanted (kinds-of d l))
+            (return (saying ": " (name-atom (lib-label from))
+                            " has it, and doesn't export it"))))))
+    (when (bit-and wanted wants-word)
+      (for (k 0 (/ (size-of foreign) 4) 2)
+        (when (str=? (^ (+ foreign k)) name)
+          (return (string-of ": schwa has " (str (^ (+ foreign (+ k 1)))))))))
+    near))

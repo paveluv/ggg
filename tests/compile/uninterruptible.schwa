@@ -1,0 +1,13 @@
+;;; tests/compile/uninterruptible.schwa — a module of a library that is
+;;; uninterruptible: where the module isn't interruptible the word changes
+;;; nothing, and both compilers make the same of it.
+
+(module (tests compile uninterruptible)
+  (import (tests compile lib finished)))
+
+(func (all [n i32]) -> i32
+  (let ([t (stepped n)])
+    (times! 3 (inc! t (step (own-step) t)))
+    (+ t (summed 4))))
+
+(expose "all" all)

@@ -365,6 +365,7 @@ Accept-Encoding are fields that the download writes itself")]
 ;; Which field has a name, given in lower case, from the first after
 ;; `after`; or -1.
 (func (field-after [h (@ http)] [name (@ str)] [after i32]) -> i32
+  (str-must-be-set name)
   (for (i (+ after 1) (vec-count (http.fields h)))
     (let ([f (vec-at (http.fields h) i)])
       (when (lower-is? (head-at h (field.name f)) (field.name-length f)
@@ -681,10 +682,12 @@ sending the body")])
                             "the server's answer has a trailer of more \
 than 64 KB"
                             none)))
-              (stream-take! below line)
-              (when (= (line-length at line) 0)
-                (stream-end! h)
-                (return none)))])]))))
+              ;; looked at before it is taken: it is gone then
+              (let ([length (line-length at line)])
+                (stream-take! below line)
+                (when (= length 0)
+                  (stream-end! h)
+                  (return none))))])]))))
 
 ;; Where the first line ends among n bytes, after its LF; or 0 where it
 ;; has not come whole.

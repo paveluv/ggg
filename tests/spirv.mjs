@@ -74,24 +74,28 @@ if (made.status !== 0 || section('out/spirv-test/none.wasm', 'wgsl')
 // those that it writes
 made = build('tests/shade.schwa', 'out/spirv-test/no.wasm', 'wgsl+glsl');
 if (made.status === 0
-    || !made.said.includes('schwac writes a shader in wgsl, spirv, msl, '
-                           + 'and not in glsl')) {
+    || !made.said.includes('schwac knows no glsl: a module is built for '
+                           + 'wasm, wgsl, spirv, msl, and with places, '
+                           + 'names or checks')) {
   fail(`a language that is not written is refused by name: ${made.said}`);
 }
 
 // (built-for? name) is the same known as a module is built: of one
-// source, a function says which languages its module has
+// source, a function says which languages its module has, and whether it
+// is to check itself, which is a word among them
 writeFileSync('out/built.schwa', `
 (module (out built)
   (import (ggg base)))
 (func (built) -> i32
-  (+ (if (built-for? wasm) 100 0)
+  (+ (if (built-for? checks) 1000 0)
+     (if (built-for? wasm) 100 0)
      (+ (if (built-for? wgsl) 10 0)
         (if (built-for? spirv) 1 0))))
 (expose "built" built)
 `);
 for (const [words, wants] of [[[], 100], [['wgsl'], 110], [['spirv'], 101],
-  [['wgsl+spirv'], 111]]) {
+  [['wgsl+spirv'], 111], [['checks'], 1100], [['wasm+checks'], 1100],
+  [['spirv', 'checks'], 1101]]) {
   made = build('out/built.schwa', 'out/spirv-test/built.wasm', ...words);
   if (made.status !== 0) fail(`(built-for? ...): ${made.said}`);
   const module = new WebAssembly.Module(

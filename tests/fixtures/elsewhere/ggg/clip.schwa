@@ -1,0 +1,10 @@
+;;; ggg/clip.schwa — the project's own library of a name that the stack
+;;; has a library of too: an import reads this one (tests/compile.sh).
+
+(library (ggg clip)
+  (layer 100)
+  (import (ggg base))
+  (export clipped))
+
+(func (clipped) -> i32
+  1)

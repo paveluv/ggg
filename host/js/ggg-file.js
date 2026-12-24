@@ -63,7 +63,7 @@ export function listInto(memory, folder, at, bytes) {
   const answer = disk && listing(folder);
   if (!answer) return -1;
   if (answer.length <= bytes) {
-    new Uint8Array(memory.buffer, at, answer.length).set(answer);
+    new Uint8Array(memory.buffer, at >>> 0, answer.length).set(answer);
   }
   return answer.length;
 }
@@ -82,7 +82,7 @@ export function args(given, memory) {
     count: () => encoded.length,
     size: (i) => encoded[i]?.length ?? 0,
     read(i, at) {
-      if (encoded[i]) new Uint8Array(memory().buffer, at).set(encoded[i]);
+      if (encoded[i]) new Uint8Array(memory().buffer, at >>> 0).set(encoded[i]);
     },
   };
 }
@@ -111,11 +111,15 @@ export function files(base, string, memory) {
     return read.get(path);
   }
   return {
-    size: (path) => file(string(path))?.length ?? -1,
+    // 2 GB and more is no i32's size, and a file that is not read
+    size(path) {
+      const n = file(string(path))?.length ?? -1;
+      return n <= 0x7fffffff ? n : -1;
+    },
     read(path, at, bytes) {
       const data = file(string(path))?.subarray(0, bytes);
       if (!data) return -1;
-      new Uint8Array(memory().buffer, at, data.length).set(data);
+      new Uint8Array(memory().buffer, at >>> 0, data.length).set(data);
       return data.length;
     },
     write: () => -1,

@@ -9,6 +9,9 @@
 ;;;   (read-source bytes path)   the forms of a text, given as its bytes
 ;;;                              of UTF-8; path names it, for a mistake,
 ;;;                              or is #f, and a mistake is said alone
+;;;   (source-reader bytes path) a function of nothing that reads the next
+;;;                              form of such a text, and returns #f after
+;;;                              the last
 ;;;   (form-datum x)             a form that was read, as data
 ;;;   (form-line x)              the line a form begins on, or #f
 ;;;
@@ -33,7 +36,17 @@
            [() #f]
            [(path line char) line]))))
 
+;; How deep forms may be in each other, as schwac has it, which goes into
+;; a form by calling itself (schwa/reader.schwa).
+(define deep-most 1000)
+
 (define (read-source text path)
+  (let ([next (source-reader text path)])
+    (let loop ([forms '()])
+      (let ([x (next)])
+        (if x (loop (cons x forms)) (reverse forms))))))
+
+(define (source-reader text path)
   (let ([end (bytevector-length text)]
         [file (make-source-file-descriptor
                (or path "") (open-bytevector-input-port text))]
@@ -44,7 +57,9 @@
         ;; its line
         [astray 0]
         [astray-bracket #f]
-        [astray-line 0])
+        [astray-line 0]
+        [deep 0])                       ; how many forms are being read,
+                                        ; each in the one before
 
     (define (fail-at line message)
       (if path
@@ -370,6 +385,15 @@
 
     ;; Reads a form, which there must be.
     (define (read-any)
+      (set! deep (+ deep 1))
+      (when (> deep deep-most)
+        (fail (format "forms are more than ~a deep in each other" deep-most)))
+      (let ([x (read-here)])
+        (set! deep (- deep 1))
+        x))
+
+    ;; Reads a form of any kind, for read-any.
+    (define (read-here)
       (skip!)
       (let ([start at]
             [c (peek)])
@@ -396,11 +420,9 @@
                               (list 'quote (annotation-stripped x))))]
           [else (read-token)])))
 
-    ;; the forms, each with astray begun again
-    (let loop ([forms '()])
+    ;; the next form, with astray begun again
+    (lambda ()
       (skip!)
       (set! astray 0)
       (set! astray-bracket #f)
-      (if (peek)
-          (loop (cons (read-any) forms))
-          (reverse forms)))))
+      (and (peek) (read-any)))))

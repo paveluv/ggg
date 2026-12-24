@@ -109,7 +109,7 @@ made = build('tests/shade.schwa', 'out/shade-none.wasm', null);
 if (made.status !== 0) fail(`for no host: ${made.said}`);
 if (shaderOf('out/shade-none.wasm').text) fail('a shader, for no host');
 made = build('tests/shade.schwa', 'out/shade-none.wasm', 'glsl');
-if (made.status === 0 || !made.said.includes('not in glsl')) {
+if (made.status === 0 || !made.said.includes('schwac knows no glsl')) {
   fail(`a language that is not written was taken: ${made.said}`);
 }
 

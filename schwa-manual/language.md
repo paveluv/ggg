@@ -1,0 +1,339 @@
+# The language
+
+The core of schwa: how a file begins, what can be defined, and what an
+expression can be. Read this file first, then [places.md](places.md).
+
+## What it is
+
+Schwa is WebAssembly's text in folded form, with names, types that are
+found for you, constants, layouts of memory, macros and libraries. A
+form's head is an operator, a macro, a function to call, or any
+WebAssembly instruction by its own name. Nothing is hidden: what you
+write is the instructions you get.
+
+```scheme
+(func (glow [lit f32] [s f32]) -> f32
+  (if (< s lit)
+      (min 1.0 (/ s 0.2) (/ (- lit s) 0.2))
+      0.0))
+```
+
+A module's shaders are functions of the same language: the compiler
+writes them for the GPU as well ([shaders.md](shaders.md)).
+
+## Libraries and modules
+
+```scheme
+(library (kits ui button)          ; kits/ui/button.schwa
+  (layer 60)                       ; imports only layers <= its own
+  (import (ggg base) (only (ggg math) clamp) (except (ggg gfx) mix)
+          (prefix (ggg shell) sh:))   ; (sh:now), not (now)
+  (export button-draw button-hit?))
+
+(module (apps starlings)           ; a top file: no layer, no exports
+  (import (ggg base) (ggg gfx) (ggg shell)))
+```
+
+- A name is its library's own unless exported. A library may export
+  what it imports. Two meanings for one name in one file is refused:
+  a name that an import gives can't be defined, and the mistake says
+  how that import leaves it out, `(except (ggg base) rows)` or `(only
+  (ggg base) name ...)`. Where a library's name is one that the file
+  has already, import the library with a prefix: each of its names is
+  then written with the prefix before it, and is nothing without
+  (fields, macros and hooks too: `sh:frame.w`, `(impl (sh:app-init)
+  ...)`). A prefix may be put on an `only` or an `except`. Nor can a
+  name of schwa's own be defined: a form, an operator or an
+  instruction's name (`any`, `lane`, `i32.add`), or a macro of the
+  prelude (`when`). A word that means something only inside a form,
+  `then` or `eq`, may be a name.
+- A build starts from one top file and takes every library it reaches,
+  each once, and only the definitions that are used. Every function of
+  those libraries is checked all the same: a mistake in one that
+  nothing calls is said. (A function that is for one kind of module
+  says so with a `static-assert` in its body, which is no mistake until
+  something calls it.)
+
+## Definitions
+
+```scheme
+(const most 4096)                       ; known as the module is built
+(const face "sans-serif")               ; a string is a constant too
+(consts 0 kind-box kind-line kind-text) ; 0, 1, 2
+(var count i32 0)                       ; a global; each thread's own
+(layout rec [kind i32] [x f32] [y f32] [name u8 16] [flag u8])
+(buffer recs rec most)                  ; static: room for so many recs
+(data primes i32 2 3 5 7)               ; static, with values: of u8,
+                                        ; i8, u16, i16, i32, i64, f32, f64
+(data names (@ str) "one" "two")        ; of places: (^ (+ names 1))
+(func (area [w f32] [h f32]) -> f32 (* w h))
+(func inline (half [x f32]) -> f32 (* x 0.5))
+(func (div-rem [a i32] [b i32]) -> (i32 i32) (values (/ a b) (rem a b)))
+(func (fail [why (@ str)]) -> never (throw mistake why 0))
+(signature (visitor [node i32]) -> i32) ; a kind of function, a type
+(host-func (host-log [s (@ str)]) "host" "log")
+(hook (app-draw [w f32] [h f32]) (nop)) ; a library calls up
+(impl (app-draw [w f32] [h f32]) ...)   ; the app gives the body
+(expose "frame" shell-frame)            ; a name for the host
+(tag (mistake [message (@ str)] [line i32]))
+(macro (twice x) (* 2 x))
+```
+
+- **Order.** Definitions are read from the top. A function's body and a
+  test may use what is defined further on. Everything else names only
+  what is above it: the types in a function's head, a buffer, a
+  variable, a constant, `data`, `expose`, `impl`. So layouts and
+  constants come first. (A field that is a place may name a later
+  layout.) If one stands too low, the mistake says where: `meters is not
+  a type: it is defined further down, on line 12`.
+- **Layout.** `(rec.x p)` reads a field of the record at the place `p`,
+  an `(@ rec)`; a number is refused ([places.md](places.md)). `(set!
+  (rec.x p) 1.0)` writes it, `(size-of rec)` is its bytes (of a
+  type, `data` or a buffer too), `(place-of (rec.x p))` where the field
+  is. Fields are `i32 i64 f32 f64`, `u8 i8
+  u16 i16`, a vector type, a place (`(@ rec)`, `(@? rec)`), several of
+  one, `[name u8 16]`, which reads as where the first is, or a layout
+  defined before, which reads as the place of the record in it: `(layout
+  seg [a pt] [b pt])`, `(pt.y (seg.b p))`; or a name that `(alias paint
+  i64)` gives to one of these. A number written out that doesn't fit a
+  narrow field is refused.
+- **Hooks.** A library below declares `hook`; one library above gives
+  `impl`, with the hook's types said again: one that says others is
+  refused. The hooks of an app and of a program are below.
+  `(show-pointer 0)` hides the host's pointer; `(hold-pointer 1)` has
+  the host hold it for the app, unseen and with no edge to stop at, for
+  a thing that the mouse turns, and `app-pointer` is told
+  `pointer-freed` when a host lets it go. `(input-to-screen)` and
+  `(input-to-present)` say how long what the app was told of took to be
+  on the screen, and to be given to it, since they were last asked
+  (host/README.md, From a key to the screen); 0 where a host can't tell,
+  or nothing was.
+- **Globals** are set only by their own library's code.
+
+An app's entry points are hooks of `ggg/shell`. Each does nothing until
+the app gives it a body, `(impl (app-draw [w f32] [h f32]) ...)`:
+
+```scheme
+(app-init)                              ; once, when the screen has a size
+(app-frame [t f64])                     ; each frame, before the drawing:
+                                        ; the time in ms
+(app-draw [w f32] [h f32])
+(app-pointer [what i32] [x f32] [y f32] [button i32])
+(app-key [key i32] [mods i32])          ; down, and again as it repeats
+(app-key-up [key i32] [mods i32])
+(app-wheel [dx f32] [dy f32])
+(app-paste [text (@ str)])
+(app-read [buffer i32] [at i32] [from (@ i32)] [words i32])    ; gpu.md
+(app-timed [shader i32] [ms f32])                              ; gpu.md
+```
+
+A program of the command line has one, `main` of `ggg/program`, which
+returns the program's status, 0 for success:
+
+```scheme
+(module (film main)
+  (import (ggg base) (ggg host) (ggg program)))
+(impl (main) -> i32
+  (for (i 0 (arg-count)) (host-log (arg none i)))   ; ggg/args
+  0)
+```
+
+## Expressions
+
+Types are `i32 i64 f32 f64`, vectors ([vectors.md](vectors.md)),
+references ("The rest of WebAssembly", below). A literal takes the type
+its place wants: `1` beside an `f32` is `1.0`. Whole numbers are written
+`42`, `#xff`, `#\a` (a character); truths are `i32`, zero or not. There
+are no implicit conversions between variables: `(f32 n)`, `(i32 x)`
+(drops the fraction, never traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`,
+`(i64-u n)`.
+
+- Operands are worked out in the order written, each once: `(min a
+  (local.tee a 9))` is of `a` as it was.
+- A choice between literals takes the type of the operand before it:
+  `(>= n64 (if far 32 64))`; and so an if's second branch takes the
+  first's, `(if sun (f64 1) (if area 2 4))`, and a cond's clauses the
+  first's. Nothing else is guessed: `(i64 ...)` says.
+- Numbers alone are worked out exactly: `(/ 7 2)` is 3.5, and no whole
+  number, so an `i32` place refuses it, and so does a place moved by
+  it. `(i32 (/ 7 2))` is 3, as `(i32 x)` of a float is, and as `/` of
+  two `i32`s is as the code runs: toward 0.
+- A number from 2^31 up fits an `i32` as its bits, a mask or a color.
+  An operator that takes a sign (`< <= > >= / rem shr min max`) refuses
+  it beside an `i32`, where it would be a negative number: `<u`, `/u`,
+  `rem-u`, `shr-u`, `min-u`, `max-u` take it. Those refuse a negative
+  number only beside another number written out, `(<u -1 5)`. Beside a
+  variable it is taken as its bits: `(<u a -1)` builds.
+- A shift by a literal count is by fewer than the bits there are.
+- `mod` and `%` of other languages are `rem`, which is for whole
+  numbers. For floats there is `fmod` in `(ggg math)`.
+- A value that nothing takes is refused among several forms, and `drop`
+  lets it go: `(drop (vec-pop! v))`. The examples in this manual often
+  leave the `drop` out.
+
+```scheme
+(let ([x 1.5]                 ; f32: a float written out
+      [n i64 0]               ; typed
+      [(q r) (div-rem 17 5)]  ; several values
+      [x (* x 2.0)])          ; a new x from here on
+  (set! n (+ n (i64 q)))
+  (inc! n) (dec! n 2)
+  (if (> x 2.0) q r))         ; a value: both branches one type
+
+(if test (then a b c) (else d e))    ; several forms a branch; either
+                                     ; may be one form with no word
+(when test ...) (unless test ...)
+(cond [a ...] [b ...] [else ...])
+(case kind [(0 1) ...] [(2) ...] [else ...])   ; keys are constants
+(while test ...) (forever ...)
+(for (i 0 n) ...) (for (i n 0 -1) ...)         ; i32, or i64 if an end is
+(for (i 0 n) (when (odd? i) (continue)) ...)   ; on to the next turn
+(forever ... (when (done?) (break)) ...)       ; out of the loop
+(block all (for (i 0 n) (for (k 0 n) ... (br all))))  ; out of several
+(block out ... (br out) ... (br_if out test))  ; WAT's, labels checked
+(loop top ... (br top i (+ i 1)))              ; back, with i set so;
+                                               ; a loop that nothing
+                                               ; jumps back to is refused
+(return x) (return_call f x)                   ; a tail call
+(one-of x 1 4 5)                               ; x worked out once
+(select a b test)                              ; both worked out, no jump
+(visitor v node)                               ; a call through a value
+(function visitor f)                           ; f's value, an i32
+```
+
+A variable with no first value, `[t i32]`, is 0 or none each time that
+the `let` is come to, in a loop too. Outside loops that costs nothing. In
+a loop, or in an inline function that is called in one, it costs what
+`[t 0]` does. A variable that is always a place, `(@ T)`, has nothing to
+begin as: give it a value, or say `(@? T)`.
+
+`(break)` leaves the innermost loop of the prelude's (`while`, `for`,
+`forever`, `each`, `while-some`, `while-is`), and `(continue)` goes on
+to its next turn: a `for` counts first, and a walk takes its step. They
+are jumps, the bytes of a `(block ...)` and a `(br ...)` written by
+hand, and a loop with neither has no block for them. One that is in no
+loop is refused, and so is one in a `(loop name ...)` of your own, which
+is left by its name. A jump out of a form that puts something back after
+its body (`with-clip`, `with-translation`, `with-transform`) skips that,
+as a `br` or a `return` does: leave the loop after it.
+
+Operators, by the operands' type: `+ - * / rem min max abs` (and
+`/u rem-u min-u max-u` without a sign), `= != < <= > >=` (`<u <=u >u
+>=u`), `not and or`, `bit-and bit-or bit-xor shl shr shr-u`, `sqrt
+floor ceil trunc nearest copysign`. `+ * min max and or` take any
+number of operands. Any instruction is there by name too:
+`(i32.clz x)`, `(i32.rotl x n)`, `(i32.load8_u offset=4 p)`.
+
+### Memory in short
+
+Loads and stores are WAT's, of a place: `(i32.load p)` of an `(@ i32)`,
+`(f32.store p x)`, `(set! (i32.load p) 1)`; `memory.copy`,
+`memory.fill`. A number is cast first, `(i32.load ((@ i32) a))`. The
+frame, the heap and the collections are in [memory.md](memory.md).
+
+A string in code is its address: its length, an i32, and then its bytes
+(`str-len`, `str-bytes`, `str-byte`, `str=?`). It is a place, an `(@
+str)` ([places.md](places.md)). `(= s "text")` would compare addresses,
+and is refused: `(str=? s "text")` is whether they hold the same, `(=
+(i32 s) (i32 tag))` whether they are one string (a string known as the
+module is built is placed once, so a constant makes a tag). `(string-of
+"n = " (int n) " " (str s))` builds one that lasts the frame; `(str+ "a"
+name 3)` joins strings and numbers as the module is built.
+
+### Exceptions
+
+`(throw mistake "no file" 0)`; `(try body ... (catch (mistake message
+line) ...) (catch_all ... (rethrow)))`. A trap (divide by zero, a read
+outside memory, `(unreachable)`) is not caught.
+
+## Constants and macros
+
+Anything made of numbers alone is worked out as the module is built: `(/
+pi 2)` (`pi` is of `ggg/math`), a buffer's size, a `case`'s keys. An
+`if`, `case` or `br_if` whose test is known is the branch it takes, and
+the other is not even checked: that is how code is chosen at build time.
+Nor is what comes after a number that settles an `and` (a 0) or an `or`
+(any other).
+
+So is an operator of two constants of a type, `(+ (i32 2) (i32 3))` or
+`(* (f32x4 1.0 2.0 3.0 4.0) (f32x4 0.5))`: it is the constant that its
+instruction would leave, an f32's as an f32 does, a vector's lane by
+lane (`+ - * /` of lanes of 32 or 64 bits, and the operators on bits).
+Not where the instruction would trap, `(/ (i32 1) (i32 0))`, nor where
+a NaN is in it: those are left to the engine. And a number given to an
+inline function is such a constant in its body, up to where the body
+sets that parameter: `(smooth x 0.25 0.75)` has `(- high low)` as 0.5,
+and an `if` or `case` of the parameter is the branch that it takes.
+Not where the module must know a number (`unroll`, `static-assert`, a
+case's keys): an inline function's body is checked alone too, where
+it is given none. Nor what a call leaves: `(+ (f 2) 1)` is an add
+though `f` returns its parameter.
+
+```scheme
+(static-assert (= (size-of rec) 32) "a record is 32 bytes")
+(if (shared-memory?) (lock! at) (nop))  ; also (interruptible?), (shading?)
+(when (built-for? spirv) (spirv-target!))    ; wasm, wgsl, spirv, msl,
+                                        ; checks
+(type-is? x i64)                        ; a form's type, known then
+(unroll (k 0 4) (set! s (+ s (lane v k))))   ; written out four times
+```
+
+`(built-for? checks)` is true in a build with checks
+([tools.md](tools.md)) and false in every other. A library may put tests
+of its own behind it, in a macro too, and other builds have nothing of
+them. It is asked in a function's code only.
+
+```scheme
+(macro (until test body ...)            ; one rule
+  (while (not test) body ...))
+(macro cond                             ; several: the first that fits
+  [(cond) (begin)]
+  [(cond ['else body ...]) (begin body ...)]
+  [(cond [test body ...] more ...)
+   (if test (then body ...) (else (cond more ...)))])
+```
+
+- In a pattern a symbol is a variable, `'word` the word itself, `x ...`
+  any number of parts. A template's own names (`out`, `top`) can't clash
+  with the user's; `(user x y)` first in a template says which names are
+  the user's.
+- `body-<field>s` in a template is a name made of what `field` took; so
+  is `"the <field>"` in a string. A macro used among definitions writes
+  definitions, `export` among them.
+- A macro may use itself, and ends by a rule that fits or a known
+  `if`. One that never ends is stopped and said, 1000 uses deep (200
+  among definitions). It can't run code.
+
+Use a macro to name a place, to take forms that aren't values, to write
+definitions. For a helper of values use `func inline`: typed, each
+operand worked out once, and no more bytes than the macro where its
+operands are variables or numbers ([fast-cpu.md](fast-cpu.md)).
+
+## The rest of WebAssembly
+
+- **Tables and references**: `(table things externref 16 256)`,
+  `table.get/set/grow`; `funcref`, `externref`, `exnref`; `(ref.null
+  extern)`.
+- **What the engine collects**: `(struct point [x f32] [y f32])`,
+  `(array bytes u8)`, `struct.new`, `(point.x p)`, `array.get/set`,
+  `ref.test`, `ref.cast`. The stack's own libraries use none of it.
+  Where a field or an element is always a place, or a reference that is
+  never none, `struct.new_default` and `array.new_default` are refused:
+  `struct.new` and `array.new` give each a value. Bytes make no array of
+  places (`array.new_data`, `array.init_data`).
+- **More memories**: `(memory scratch 1 16)`, then a place says its
+  memory: `((@ i32 scratch) a)` is a place of an i32 there, which
+  `(i32.load p)` reads, and `(rec.x p)` of an `(@ rec scratch)`.
+  `(memory film i64 1 262144)` has i64 addresses, and so room past 4
+  GB: grown to 5 GB in Node 26, a store at 4.5 GB read back. The
+  heap, the frame and the buffers stay in the first memory, and
+  `memory.copy` moves bytes from one to another. Not in Safari: keep
+  them out of `ggg/` and the demos.
+- **The host**: `host-func`, `host-var`, `host-table`, `host-memory`,
+  `host-tag`; `(start f)`; `(expose "name" thing)`.
+- **Stopping from outside**: `(interruptible)` in a top file makes the
+  compiler put a look in every loop and ring of calls.
+  `(uninterruptible)` in a library's header has that library's functions
+  finish first: see [memory.md](memory.md#stopping-from-outside).
+- **Limits**: forms may be 1,000 deep in a file. What macros make may go
+  deeper.

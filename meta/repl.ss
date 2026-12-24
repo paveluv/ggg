@@ -159,6 +159,9 @@
                  (set! more #t)))))
          fns)
         (when more (again))))
+    ;; a hook of a library that has its piece already is in its place
+    ;; without this body, and is put there again
+    (for-each (lambda (f) (hashtable-delete! *placed* f)) fns)
     (let ([others '()])
       (vector-for-each
        (lambda (d)
@@ -206,8 +209,7 @@
 ;; when what the functions were built with changes.
 (define *sources* '())                  ; ((form name ...) ...)
 
-;; The hooks that a statement filled, each with what it was: (function
-;; parameters body its-code's-library where place hook?).
+;; The hooks that a statement filled, each with what it was (hook-was).
 (define *hooks-filled* '())
 
 ;; A function's signature: what a call of it must agree with.
@@ -228,11 +230,16 @@
     (let ([f (lookup (caadr form))])
       (when (and f (fn? f) (hashtable-ref *hooks* f #f)
                  (not (eq? (fn-lib f) session)))
-        (set! *hooks-filled*
-              (cons (list f (fn-params f) (fn-body f) (fn-body-lib f)
-                          (fn-where f) (fn-seq f) (fn-hook? f))
-                    *hooks-filled*))
+        (set! *hooks-filled* (cons (hook-was f) *hooks-filled*))
         (fn-hook?-set! f #t)))))
+
+;; What is read again of a form when the functions that it made are built
+;; again. A sum-layout is said once of its family: only the function that
+;; tells a place's kind is made anew.
+(define (source-of form)
+  (if (and (pair? form) (eq? (car form) 'sum-layout))
+      (sum-teller form)
+      form))
 
 ;; Defines what a form defines, and builds its functions. Returns the
 ;; functions and the rest of what it made that runs.
@@ -282,7 +289,8 @@
                                            (cdr s))))
                            *sources*)))
         (when (pair? names)
-          (set! *sources* (append *sources* (list (cons form names))))))
+          (set! *sources* (append *sources*
+                                  (list (cons (source-of form) names))))))
       (append fns
               (filter (lambda (d) (and (runs? d) (not (fn? d))))
                       (map caddr made))))))
@@ -313,14 +321,8 @@
    *session-defs*)
   (for-each
    (lambda (h)
-     (let ([f (car h)])
-       (fn-params-set! f (list-ref h 1))
-       (fn-body-set! f (list-ref h 2))
-       (fn-body-lib-set! f (list-ref h 3))
-       (fn-where-set! f (list-ref h 4))
-       (fn-seq-set! f (list-ref h 5))
-       (fn-hook?-set! f (list-ref h 6))
-       (hashtable-set! *placed* f #t)))
+     (hook-back! h)
+     (hashtable-set! *placed* (car h) #t))
    *hooks-filled*)
   (set! *table-fns* table-fns)
   (set! *sources* sources))
@@ -403,7 +405,7 @@
     (fluid-let ([*cur-fn* f] [*cur-forms* '()] [*lazy-ok* #t] [*locals* '()]
                 [*local-names* (make-eq-hashtable)] [*labels* '()]
                 [*rethrow* #f] [*refs* '()] [*code-lib* #f]
-                [*inlining* '()] [*inline-exit* #f])
+                [*inlining* '()] [*around* '()] [*inline-exit* #f])
       (let* ([n (ex form '() #f)] [t (node-type n)])
         (cond [(eq? t 'lit) (default-type (lit-value n))]
               [(eq? t 'str) 'i32]
@@ -458,6 +460,7 @@
               (equal? (gvar-type old) (resolve-type (caddr form)))))))
 
 (define (statement! form)
+  (settled!)
   (fluid-let ([*lib* session] [*cur-fn* #f] [*cur-forms* '()]
               [*cur-where* #f])
     (cond
@@ -469,7 +472,15 @@
       [(and (defines? form) (same-var? form))
        (run-statement! `(set! ,(cadr form) ,(cadddr form)))]
       [(defines? form) (define-statement! form)]
-      [else (run-statement! form)])))
+      [else
+       ;; a word that is not defined may have been meant to define
+       (let ([head (and (pair? form) (car form))]
+             [wanted (cons 'definer wants-call)])
+         (when (and (unknown? head)
+                    (not (string=? (meant head wanted '()) "")))
+           (fluid-let ([*cur-forms* (list form)])
+             (not-a "" head " is not defined" wanted '()))))
+       (run-statement! form)])))
 
 ;;; ---------------------------------------------------------------- the loop
 
@@ -492,8 +503,11 @@
             ;; each form of the text is a statement of its own, read
             ;; before any is built, as schwa/session.schwa reads them; a
             ;; mistake is said with no place, and the rest of the text is
-            ;; left
+            ;; left. A file beside the libraries may have been written since
+            ;; the last text
+            (files-forget!)
             (guard (c [#t (set! *answers* '())
+                          (taken-back! #f)
                           (answer! "error\t" (one-line (condition-text c)))])
               (for-each (lambda (form) (statement! (form-datum form)))
                         (read-source text #f)))

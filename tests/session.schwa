@@ -18,6 +18,13 @@
 (func (quad [x i32]) -> i32 (nowhere x))
 (quad 5)
 
+;; of a name that isn't defined it says which one is near, of what the
+;; session defined too, or which library exports it, loaded or not
+(func (quadd [x i32]) -> i32 (qaud x))
+(twcie 5)
+(map-get 1)
+(clmap 1 0 2)
+
 ;; a function whose parameters change is refused if a caller no longer
 ;; builds, and taken with its callers built again if they do
 (func (twice [x i32] [y i32]) -> i32 (* x y))
@@ -123,3 +130,19 @@ count
 (const beyond (+ spare nowhere))
 beyond
 beyond
+
+;; a library beside one that was imported since the last mistake is
+;; found too: this session imported (tests fixtures filler)
+(kit-twice 2)
+
+;; a definition whose word is mistaken: a statement may define, and a
+;; form inside one can't, which gets no help
+(fucn (double [x i32]) -> i32 (* x 2))
+(layuot shot [x f32])
+(+ 1 (fucn 2))
+
+;; a library that a mistake kept from loading says it again when it is
+;; imported again, and still exports what it did
+(import (tests fixtures refused))
+(lent 3)
+(import (tests fixtures refused))

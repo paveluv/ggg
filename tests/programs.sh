@@ -25,6 +25,11 @@
 #   processor, static, with its bounds checked under a limit of 800 MB
 #   of addresses, without its names, with every function's frame;
 #   and relaxed SIMD, which wasm2c makes no C of, is said so;
+# - tests/misuse.schwa does something wrong with its memory, eighteen
+#   ways: built with checks, each is to be said by its name, by Node and
+#   with no engine; and tests/misuse-app.schwa, an app that does one of
+#   five, is to be said to have stopped by that name on every host with
+#   a window, or its sound to have;
 # - tests/echo.schwa opens a stream over a connection to servers of
 #   tests/net.mjs's, on this machine, and sends and reads 3 MB both ways,
 #   by a name and by addresses of both kinds; and says why a connection
@@ -38,7 +43,8 @@
 #   each way of signing, each group, a HelloRetryRequest, a
 #   CertificateRequest, a KeyUpdate, a byte at a time, 10 MB; and says
 #   what is wrong, in words, a downgrade on the way among it; by Node
-#   and with no engine;
+#   and with no engine; and all of these three built with checks, by Node,
+#   where what is read after it was given back is seen;
 # - tests/same-bits.schwa works out the functions of f64s of
 #   ggg/math.schwa at many numbers, and the hash of their bits must be
 #   the one written here, by Node and with no engine;
@@ -61,7 +67,9 @@
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
 #   piece to the byte (tools/sessions.mjs), and a mistake in what is
-#   read in the same words;
+#   read, or a definition's word that is mistaken, in the same words;
+#   and in both, a library that is mended after a mistake can be
+#   imported again (tests/mended.mjs);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -70,9 +78,11 @@
 #   has them;
 # - a module that is interruptible (tests/stops.schwa) is stopped in
 #   every kind of code that goes round, made to wait, and left to
-#   finish (tests/stops.mjs); a session's statement is stopped as
-#   ctrl-C stops it (tests/interrupt.mjs); and the compiler built
-#   interruptible builds the compiler as it is;
+#   finish (tests/stops.mjs); a stop where it comes, and a stack that
+#   runs out, leave the heap whole and what is kept in it
+#   (tests/whole.mjs); a session's statement is stopped as ctrl-C stops
+#   it (tests/interrupt.mjs); and the compiler built interruptible
+#   builds the compiler as it is;
 # - a module's shaders are written of its functions, for a host that
 #   takes WGSL, and what a GPU can't do is refused (tests/shade.mjs);
 #   where there is a browser, its own compiler is given the shaders,
@@ -150,6 +160,40 @@ screen() {
   [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ "$(uname)" = Darwin ]
 }
 
+# Whether a host says that tests/misuse-app.schwa, built with checks,
+# stopped, or its sound, and in the functions that each of its mistakes
+# is known by:
+# $1 is the host, for the words of a failure, and what follows runs the
+# app there, with the argument that comes last.
+app_misuses() {
+  host="$1"
+  shift
+  while read -r how functions; do
+    said="$("$@" "$how" 2>&1 < /dev/null)" || true
+    if ! echo "$said" |
+        grep -q "\(stopped\|its sound\): .*, in $functions"; then
+      echo "FAIL $host does not say what an app that checks itself did \
+wrong ($how):"
+      echo "$said" | grep -v "^\[debug\|^Warning: max" | head -6
+      exit 1
+    fi
+  done <<EOF
+freed-twice block-freed-twice <
+deep written-past-a-block <.* < next-level < past-the-foes < app-draw
+kept written-past-a-block <.* < frame-turn! <
+late log-late < app-draw
+heard block-freed-twice <.* < rings-twice <.* < sound-fill\( <\|$\)
+EOF
+}
+
+# The app in a browser, whose page is given the argument, and a key, or
+# nothing would be heard.
+misuse_page() {
+  node --experimental-websocket tools/shot.mjs misuse-app --no-picture \
+    --ms 600 --do key:a,wait:400 \
+    --page "host/web/index.html?app=misuse-app&headless&arg=$1"
+}
+
 # Whether tint is here and writes SPIR-V: Dawn's as it is built for a
 # Mac writes Metal's language and not that.
 tint_spirv() {
@@ -201,6 +245,9 @@ streams() {
   rm -f out/streams/locked
   echo secret > out/streams/locked
   chmod 000 out/streams/locked
+  # a file of no blocks, all of it a hole
+  dd if=/dev/null of=out/streams/huge bs=1 count=0 seek=4294967306 \
+    2> /dev/null
   printf 'one\ntwo' > out/streams/want
   printf 'one\ntwo' | "$@" cat > out/streams/got 2> out/streams/err
   if ! cmp -s out/streams/got out/streams/want ||
@@ -254,6 +301,7 @@ $(cat out/streams/got)"
   why="fresh: 0 0 nothing failed
 open a file that is not there: 2 2 no such file or folder
 the size of a file that is not there: 2 2 no such file or folder
+the size of a file of 4 GB and 10 bytes: 6 27 no room left
 open a folder to write it: 4 21 it is a folder
 open a path through a file: 5 20 a part of the path is no folder
 open a file that nobody may read: 3 13 no permission
@@ -306,6 +354,57 @@ traps() {
   fi
 }
 
+# Runs tests/misuse.schwa, built with checks, by a runner: each of the
+# mistakes is to stop it in the function that is named for it.
+misuses() {
+  while read -r how name; do
+    said="$("$@" "$how" 2>&1 < /dev/null)" && status=0 || status=$?
+    if [ "$status" != 70 ] || ! echo "$said" | grep -q "^  in $name <"; then
+      echo "FAIL $*: $how was to stop in $name: status $status:"
+      echo "$said"
+      exit 1
+    fi
+  done <<EOF
+freed-twice block-freed-twice
+another-size freed-with-another-size
+past written-past-a-block
+before written-before-a-block
+no-block no-such-block
+after written-after-free
+used-after block-used-after-free
+arena arena-used-after-free
+never-set freed-or-never-set
+mark no-such-mark
+frame frame-used-up
+memory memory-used-up
+late-log late-log
+late-size late-size
+late-remove late-remove
+late-read late-read
+late-write late-write
+late-put freed-or-never-set
+EOF
+}
+
+node tools/run.mjs out/schwac.wasm tests/misuse.schwa out/misuse.wasm \
+  checks > /dev/null
+misuses node tools/run.mjs out/misuse.wasm
+# and of its tests, the one that did each is said, and no other
+said="$(node tools/test.mjs out/misuse.wasm 2>&1)" || true
+if [ "$(echo "$said" | sed 's/ < .*//')" != \
+"FAIL a-block-freed-twice: unreachable
+  in block-freed-twice
+FAIL an-element-kept-while-it-grows: unreachable
+  in written-after-free
+FAIL a-table-that-is-kept: unreachable
+  in written-past-a-block
+FAIL a-record-of-the-last-frame: unreachable
+  in written-after-its-frame
+1 of 5 tests pass (out/misuse.wasm)" ]; then
+  echo "FAIL tests that do wrong with memory: which did what is not said:"
+  echo "$said"
+  exit 1
+fi
 node tools/run.mjs out/schwac.wasm tests/streams.schwa out/streams.wasm \
   > /dev/null
 node tools/run.mjs out/schwac.wasm tests/rows.schwa out/rows.wasm > /dev/null
@@ -315,6 +414,10 @@ node tools/run.mjs out/schwac.wasm tests/built.schwa out/built.wasm \
   > /dev/null
 rows="rows: the same with four threads as alone; more than one took part"
 streams node tools/run.mjs out/streams.wasm
+# and once more with checks, which look at what it gives back
+node tools/run.mjs out/schwac.wasm tests/streams.schwa \
+  out/streams-checks.wasm checks > /dev/null
+streams node tools/run.mjs out/streams-checks.wasm
 said="$(node tools/run.mjs out/rows.wasm)"
 if [ "$said" != "$rows" ]; then
   echo "FAIL rows of a picture by threads, under Node: $said"
@@ -363,6 +466,36 @@ if wasm2c_here; then
   ./build program tests/traps.schwa --strip > /dev/null
   if out/traps-program unreachable 2>&1 | grep -q "  in "; then
     echo "FAIL a program built --strip names the functions of a trap"
+    exit 1
+  fi
+  if ./build program tests/traps.schwa --checks --strip \
+      > /dev/null 2>&1; then
+    echo "FAIL a program is built with checks and none of the names that \
+say a mistake"
+    exit 1
+  fi
+  # built with checks, or with names for a trap's functions: those that
+  # only trap do the same, and are to stay apart. Without the word it
+  # does not check, and frees a block twice
+  ./build program tests/misuse.schwa --checks > /dev/null
+  misuses out/misuse-program
+  # and it is said of a program that looks at no block that it keeps
+  said="$(./build program tests/args.schwa --checks)"
+  if ! echo "$said" | grep -q "(heap-check!), and nothing in tests/args" ||
+     ./build program tests/misuse.schwa --checks | grep -q "nothing in"; then
+    echo "FAIL ./build program does not say what a program with checks \
+never looks at: $said"
+    exit 1
+  fi
+  FOR=wasm+checks ./build program tests/misuse.schwa > /dev/null
+  misuses out/misuse-program
+  ./build program tests/misuse.schwa --debug > /dev/null
+  said="$(for how in frame memory freed-twice; do
+    out/misuse-program "$how" 2>&1 || true
+  done)"
+  if [ "$(echo "$said" | sed -n 's/^  in \([^ ]*\).*/\1/p' | tr '\n' ' ')" \
+       != "frame-used-up memory-used-up " ]; then
+    echo "FAIL a program built --debug, of functions that only trap: $said"
     exit 1
   fi
   # for this machine's processor, which may have a multiply and add in
@@ -451,6 +584,18 @@ else
   node tests/http.mjs out/get.wasm
   node tests/tls.mjs out/get.wasm
 fi
+# and built with checks: what is read after it was given back is seen
+node tools/run.mjs out/schwac.wasm tests/echo.schwa out/echo-checks.wasm \
+  wasm+checks > /dev/null
+node tools/run.mjs out/schwac.wasm tests/get.schwa out/get-checks.wasm \
+  wasm+checks > /dev/null
+for of in "net out/echo-checks" "http out/get-checks" "tls out/get-checks"; do
+  said="$(node "tests/${of% *}.mjs" "${of#* }.wasm")" || {
+    echo "built with checks, tests/${of% *}.mjs says: $said"
+    exit 1
+  }
+done
+echo "a stream, a download and TLS do the same built with checks"
 
 # the functions of f64s, the same bits by Node and, where wasm2c is,
 # with no engine: a change to any of them changes the hash here too
@@ -481,8 +626,16 @@ files=0
 for file in $(find . -name '*.schwa' -not -path './out/*' \
                 -not -path './.claude/*' | sort); do
   files=$((files + 1))
-  node tools/run.mjs out/read-forms.wasm "$file" out/forms-schwa.txt
-  scheme --script tests/forms.ss "$file" out/forms-chez.txt
+  # a file of mistakes (tests/fixtures/headers.schwa) may have one that a
+  # reader says: then both must, in the same words
+  if ! node tools/run.mjs out/read-forms.wasm "$file" \
+      out/forms-schwa.txt > out/forms-said.txt 2>&1; then
+    cp out/forms-said.txt out/forms-schwa.txt
+  fi
+  if ! scheme --script tests/forms.ss "$file" \
+      out/forms-chez.txt > out/forms-said.txt 2>&1; then
+    cp out/forms-said.txt out/forms-chez.txt
+  fi
   if ! cmp -s out/forms-schwa.txt out/forms-chez.txt; then
     echo "FAIL the readers differ on $file:"
     diff out/forms-schwa.txt out/forms-chez.txt | head -4 | cut -c1-200
@@ -600,10 +753,31 @@ $(grep -c '^> ' tests/depends.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
 # and a mistake in what is read, which no file of the tree can have:
 # said with no place, and nothing of the text is built; and a name that
-# Scheme would write otherwise, written as it was read
+# Scheme would write otherwise, written as it was read; and a statement
+# that was to define, by a word with two letters changed about
 printf '(func (one) -> i32 1)\n(one #(1))\n#| a |#\n(one) (one 1/2)\n' \
   > out/misread.schwa
+printf '(fucn (two) -> i32 2)\n(+ 1 (fucn 2))\n(cosnt three 3)\n' \
+  >> out/misread.schwa
 node tools/sessions.mjs out/misread.schwa "(ggg base)"
+# and what is written out in others, defined again after a sum-layout:
+# the session on Chez makes the others again, from what it was given
+cat > out/redefined.schwa << 'END'
+(layout thing [kind i32])
+(layout ball (sub thing) [size i32])
+(sum-layout (thing t) (thing.kind t) [1 ball])
+(func inline (size) -> i32 1)
+(func (twice) -> i32 (* 2 (size)))
+(func inline (size) -> i32 21)
+(twice)
+END
+said="$(node tools/repl.mjs --chez < out/redefined.schwa 2>&1 | tail -n 1)"
+if [ "$said" != 42 ]; then
+  echo "FAIL a function defined again after a sum-layout: $said"
+  exit 1
+fi
+echo "and a session on Chez makes again what a sum-layout is before"
+node tests/mended.mjs
 
 # mistakes, a program each (tests/mistakes.schwa): what both compilers
 # say of each, in the same words and with the line that it is on
@@ -686,11 +860,15 @@ echo "of $(cat out/headers/count) files, each with a header mistaken or \
 none, both compilers say the same: the mistake, and its line"
 
 # what is interruptible: a module, whose every kind of code that goes
-# round is stopped; a session, as ctrl-C stops what it runs; and the
+# round is stopped, and whose heap is whole after a stop; a session, as
+# ctrl-C stops what it runs; and the
 # compiler itself built so, which must build the compiler as it is
 node tools/run.mjs out/schwac.wasm tests/stops.schwa out/stops.wasm \
   > /dev/null
 node tests/stops.mjs out/stops.wasm
+node tools/run.mjs out/schwac.wasm tests/whole.schwa out/whole.wasm \
+  > /dev/null
+node tests/whole.mjs out/whole.wasm
 node tests/interrupt.mjs
 node tests/long.mjs
 # the console, an app with the compiler in it, with no screen
@@ -1034,6 +1212,10 @@ and draws as it did when the GPU refuses one"
   fi
   echo "a key that is held is told as up by the code it went down by, \
 whatever it types by then"
+  # an app that checks itself, and does something wrong
+  node tools/run.mjs out/schwac.wasm tests/misuse-app.schwa \
+    out/misuse-app.wasm wgsl+checks > /dev/null
+  app_misuses "a browser" misuse_page
   # an app run with arguments, which the page is given as &arg=
   node tools/run.mjs out/schwac.wasm tests/app-args.schwa out/app-args.wasm \
     wgsl > /dev/null
@@ -1155,6 +1337,10 @@ if [ -d host/node-sdl/node_modules/@kmamal/sdl ] \
     echo "$said" | grep -v "^Warning: max" | head -6
     exit 1
   fi
+  node tools/run.mjs out/schwac.wasm tests/misuse-app.schwa \
+    out/misuse-app.wasm wgsl+checks > /dev/null
+  app_misuses "a window with no browser" node host/node-sdl/shot.mjs \
+    misuse-app out/misuse-app.png --ms 600 --
   echo "and draws text past ASCII, and any character where it is asked"
 else
   echo "no window was tried: host/node-sdl has no packages installed, \
@@ -1240,6 +1426,10 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     echo "FAIL the host in C: an option that is none is taken"
     exit 1
   fi
+  # an app that checks itself, and does something wrong
+  node tools/run.mjs out/schwac.wasm tests/misuse-app.schwa \
+    out/misuse-app.wasm wgsl+checks > /dev/null
+  app_misuses "the host in C" out/ggg misuse-app --hidden --mute --ms 600 --
   # an app that lists a folder, and says what it found
   hosted folders --ms 300
   if ! echo "$said" | grep -qxF "$folders"; then
@@ -1570,6 +1760,11 @@ compiler's SPIR-V than of tint's: out/solid-vulkan.png, out/solid-tint.png"
     echo "FAIL the host on Vulkan: back was to be given its words: $said"
     exit 1
   fi
+  # an app that checks itself, and does something wrong
+  node tools/run.mjs out/schwac.wasm tests/misuse-app.schwa \
+    out/spirv/misuse-app.wasm spirv+checks > /dev/null
+  app_misuses "the host on Vulkan" out/ggg-vulkan misuse-app --hidden \
+    --mute --ms 600 --
   vulkaned pictures --ms 2000
   if ! echo "$said" | grep -q \
     "$pictures_said"
@@ -1686,6 +1881,11 @@ say: $line"
         exit 1
       fi
     done
+    # one that checks itself, which FOR asks for besides the language
+    # that it is built for
+    FOR=wgsl+checks ./build native misuse-app > /dev/null
+    app_misuses "an app with no engine" out/misuse-app-native --hidden \
+      --mute --ms 600 --
     alone solid --ms 1200 --shot out/solid-native.png
     if ! cmp -s out/solid-vulkan.png out/solid-native.png; then
       echo "FAIL an app with no engine draws another frame than the \

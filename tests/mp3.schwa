@@ -18,3 +18,7 @@
 (func (clip-gone [c i32])
   (clip-free! none ((@ clip) c)))
 (expose "free" clip-gone)
+
+;; In a build with checks, looks at every block, in use or freed: for the
+;; end of the test.
+(expose "heap-check" heap-check!)

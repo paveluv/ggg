@@ -185,6 +185,22 @@
     (inc! a)
     (+ a b)))
 
+;; the same where the name is what a case asks of, once for each key
+(func (case-of-set [a i32]) -> i32
+  (let ([b a])
+    (set! a 2)
+    (+ a (case b
+           [(1 2) 3]
+           [else b]))))
+
+(func (case-of-set-by-hand [a i32]) -> i32
+  (let ([b i32])
+    (set! b a)
+    (set! a 2)
+    (+ a (case b
+           [(1 2) 3]
+           [else b]))))
+
 ;; a loop's end is worked out once, whatever its forms set
 (func (counted-down [n i32]) -> i32
   (let ([sum 0])
@@ -427,6 +443,8 @@
 (expose "renamed-and-set-by-hand" renamed-and-set-by-hand)
 (expose "renamed-of-set" renamed-of-set)
 (expose "renamed-of-set-by-hand" renamed-of-set-by-hand)
+(expose "case-of-set" case-of-set)
+(expose "case-of-set-by-hand" case-of-set-by-hand)
 (expose "counted-down" counted-down)
 (expose "counted-down-by-hand" counted-down-by-hand)
 (expose "cells-sum" cells-sum)

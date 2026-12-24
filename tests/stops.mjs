@@ -12,7 +12,8 @@
 // answers the same however often another thread raises the word, and
 // also where the host answers with a promise, which lets the host's
 // own work go on while the code waits. And a loop that this thread is
-// in is stopped from another.
+// in is stopped from another. A library that is uninterruptible finishes
+// what it began before it is stopped, unless the word's top bit is up.
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { nodeMemory } from '../host/node/node.mjs';
@@ -65,6 +66,28 @@ for (const name of spins) {
   }
   if (asked !== 1) fail(`${name} asked ${asked} times`);
   if (x.leaves(15) !== 610) fail(`after ${name}, the instance is not well`);
+}
+
+// what an uninterruptible library began is finished before the stop, and
+// the host is asked once; with the top bit up, it is stopped there
+for (const [name, n] of [['spin_after_loop', 1000],
+                         ['spin_after_calls', 15]]) {
+  for (const [raised, more] of [[1, 1], [1 | 1 << 31, 0]]) {
+    const before = x.throughs();
+    asked = bits = 0;
+    Atomics.store(word, 0, raised);
+    let stopped;
+    try { x[name](n); } catch (e) { stopped = e; }
+    if (!(stopped instanceof WebAssembly.RuntimeError)) {
+      fail(`${name} was not stopped: ${stopped}`);
+    }
+    if (asked !== 1 || bits !== raised) {
+      fail(`${name} asked ${asked} times with ${bits}`);
+    }
+    if (x.throughs() - before !== more) {
+      fail(`${name} with ${raised} raised finished ${x.throughs() - before}`);
+    }
+  }
 }
 
 // another thread, which raises a bit of the word every fifth of a

@@ -16,6 +16,12 @@
 // every other name bound to (+ v 0). Both are built, and every function
 // of the two must return the same, whatever it is given.
 //
+// The bodies have what else a call can change as it is written out: a
+// case of a parameter, which reads it for each clause; a parameter set
+// by a macro that stands for it; and a let's variable with no first
+// value, which is 0 each time that the let is come to, in a loop and
+// in a function that goes round.
+//
 // And then programs of records in records, the same two ways: calls
 // that are written out given a record in a record of a variable's,
 // whose bodies read and write its fields, walk on from it in loops and
@@ -57,6 +63,7 @@ function drawn(seed) {
 // loop ends, it is written between marks, for the two ways of saying it.
 function written(seed) {
   const r = drawn(seed);
+  const round = ['spin', 'turns'];
   const helpers = [['spin', 2]];
   let fresh = 0;
   const name = () =>
@@ -105,11 +112,22 @@ function written(seed) {
     if (k < 0.40 && sets.length) {
       return `(local.tee ${r.one(sets)} ${expr(d - 1, scope, sets)})`;
     }
+    if (k < 0.46) {
+      // few keys are a test each, and more a table
+      const keys = r.next() < 0.7 ? [1, 2] : [0, 1, 2, 3, 5];
+      const clauses = keys.map(key =>
+        `[(${key}) ${expr(d - 2, scope, sets)}]`);
+      const of = sets.length && r.next() < 0.6
+        ? r.one(sets)
+        : operand(d, scope, sets);
+      return `(case ${of} ${clauses.join(' ')} ` +
+             `[else ${expr(d - 1, scope, sets)}])`;
+    }
     if (k < 0.62) return aLet(d, scope, sets);
     if (k < 0.90) {
       const [f, n] = r.one(helpers);
       if (f === 'spin') {
-        return `(spin (bit-and ${operand(d, scope, sets)} 7) ` +
+        return `(${r.one(round)} (bit-and ${operand(d, scope, sets)} 7) ` +
                `${operand(d, scope, sets)})`;
       }
       const given = [];
@@ -124,6 +142,16 @@ function written(seed) {
       }
       return `(${f} ${given.join(' ')})`;
     }
+    if (k < 0.95) {
+      // a case, whose index is read once for each key: few keys, or a
+      // row of them, which is a table
+      const keys = r.one([[[1], [2, 7]], [[0, 3], [5]], [[0], [1, 2], [3, 5]],
+                          [[-1, 9], [64]]]);
+      const clauses = keys.map(
+        of => `[(${of.join(' ')}) ${expr(d - 1, scope, sets)}]`);
+      return `(case ${operand(d, scope, sets)} ${clauses.join(' ')} ` +
+             `[else ${expr(d - 1, scope, sets)}])`;
+    }
     return `(if (bit-and ${expr(d - 1, scope, sets)} 1) ` +
            `${expr(d - 1, scope, sets)} ${expr(d - 1, scope, sets)})`;
   }
@@ -135,6 +163,12 @@ function written(seed) {
     let both = null;
     for (let left = 1 + r.below(3); left > 0; left--) {
       const n = name();
+      if (r.next() < 0.12) {
+        binds.push(`[${n} i32]`);
+        if (!scope.includes(n)) scope.push(n);
+        if (!sets.includes(n)) sets.push(n);
+        continue;
+      }
       const of = scope.length && r.next() < 0.6 ? r.one(scope) : null;
       const init = of ? `@${of}@` : expr(d - 1, scope, sets);
       if (of && of !== n) both = [of, n];
@@ -171,7 +205,11 @@ function written(seed) {
     if (!sets.length || (d <= 0 && k < 0.5)) {
       return `(drop ${expr(d, scope, sets)})`;
     }
-    if (k < 0.35) return `(set! ${r.one(sets)} ${expr(d - 1, scope, sets)})`;
+    if (k < 0.35) {
+      const v = r.one(sets);
+      return `(set! ${r.next() < 0.2 ? `(itself ${v})` : v} ` +
+             `${expr(d - 1, scope, sets)})`;
+    }
     if (k < 0.50) return `(inc! ${r.one(sets)} ${operand(d, scope, sets)})`;
     if (k < 0.70) {
       // the count is read and never set, so the loop ends
@@ -198,27 +236,58 @@ function written(seed) {
   }
 
   const out = [
+    '(macro (itself v) v)\n' +
     '(func inline (spin [n i32] [acc i32]) -> i32\n' +
     '  (if (> n 0)\n' +
     '      (return_call spin (- n 1) (+ acc n))\n' +
-    '      acc))\n'];
+    '      acc))\n',
+    '(func inline (turns [n i32] [acc i32]) -> i32\n' +
+    '  (let ([here i32])\n' +
+    '    (inc! here n)\n' +
+    '    (if (> n 0)\n' +
+    '        (return_call turns (- n 1) (+ acc here))\n' +
+    '        acc)))\n'];
   for (let j = 0, most = 2 + r.below(4); j < most; j++) {
     const n = 1 + r.below(3);
     const params = [];
     for (let k = 0; k < n; k++) params.push(`p${k}`);
     const sets = r.next() < 0.7 ? [...params] : [];
+    // a sum that begins as nothing, in a variable that says no value
+    const summed = r.next() < 0.3;
+    const scope = summed ? [...params, 's'] : [...params];
+    if (summed) sets.push('s');
     const body = [];
     for (let left = r.below(3); left > 0; left--) {
-      body.push(stmt(2, [...params], sets));
+      body.push(stmt(2, scope, sets));
     }
-    const last = r.next() < 0.25 ? r.one(params) : expr(2, [...params], sets);
+    // one parameter counted, and then asked which number it is
+    const counted = sets.length && r.next() < 0.2 ? r.one(params) : null;
+    if (counted) body.push(`(inc! ${counted})`);
+    const last = counted
+      ? `(case ${counted} ${[0, 1, 2, 3, 4, 6, 8, 10]
+          .slice(...r.one([[1, 3], [2, 4], [4, 7], [5, 8]]))
+          .map(key => `[(${key}) ${expr(0, scope, sets)}]`).join(' ')} ` +
+        `[else ${r.one(params)}])`
+      : r.next() < 0.25 ? r.one(params) : expr(2, scope, sets);
+    const code = `${body.join('\n  ')}\n  ${last}`;
     out.push(`(func inline (h${j} ${params.map(p => `[${p} i32]`).join(' ')})` +
-             ` -> i32\n  ${body.join('\n  ')}\n  ${last})\n`);
+             ` -> i32\n  ` +
+             (summed
+               ? `(let ([s i32])\n  (inc! s ${r.one(params)})\n  ${code})`
+               : code) +
+             ')\n');
     helpers.push([`h${j}`, n]);
   }
   for (let k = 0; k < 6; k++) {
-    out.push(`(func (m${k} [a i32] [b i32]) -> i32\n  ` +
-             `${expr(4, ['a', 'b'], ['a', 'b'])})\n` +
+    // the last two call a function again and again, given a number or two
+    const [f, n] = r.one(helpers.slice(1));
+    const given = () => (r.next() < 0.6 ? number() : r.one(['a', 'b', 'i']));
+    const operands = Array.from({ length: n }, given).join(' ');
+    const value = k < 4
+      ? expr(4, ['a', 'b'], ['a', 'b'])
+      : `(let ([sum 0])\n    (for (i 0 (bit-and b 3))\n      ` +
+        `(set! sum (+ (* sum 31) (${f} ${operands}))))\n    sum)`;
+    out.push(`(func (m${k} [a i32] [b i32]) -> i32\n  ${value})\n` +
              `(expose "m${k}" m${k})\n`);
   }
   return out.join('\n');

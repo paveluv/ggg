@@ -1,0 +1,189 @@
+# Building, testing and debugging
+
+How to build, run, test, debug and profile a module, and how mistakes
+are reported.
+
+## Commands
+
+```bash
+./build                 # apps and games into out/, shaders in WGSL
+./build spirv           # the same into out/spirv/, shaders in SPIR-V
+./build msl             # the same into out/msl/, shaders in MSL
+FOR=wgsl+spirv ./build starlings            # one of them, for both
+FOR=wgsl+names ./build starlings            # with its variables' names
+FOR=checks ./build starlings                # looks at its memory's use
+./build starlings           # one of them
+./build test            # every test; the first check is line length
+./build demo            # and then demo/, which is served as it is
+node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl   # one file
+node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wgsl+spirv
+node tools/wgsl.mjs out/starlings.wasm      # the shaders it was given
+node tools/bench.mjs out/fireflies.wasm # frame times, seven runs
+node tools/repl.mjs                     # a session at the terminal
+./build program f.schwa --native        # out/f-program, no engine in it
+node --experimental-websocket tools/shot.mjs starlings out/b.png --ms 3000
+```
+
+What a module is built for is said after the two files: `wgsl`, `spirv`,
+`msl`, or several (`wgsl+spirv`, or two words), and `wasm`, the code
+itself, which is always there. Each language's shaders are in a section
+of the module named for it, and a host takes the one that its GPU does;
+with none said, no shader is written. `(built-for? spirv)` is known as a
+module is built ([language.md](language.md), "Constants and macros").
+
+## A project in a folder of its own
+
+`(film cut)` is the file `film/cut.schwa` in the folder that schwac is
+run in, or else in the first folder that `--lib FOLDER` names: any
+number of them, anywhere among its arguments, looked in in order. Every
+build loads `(meta prelude)`, schwa's own macros, and so the folder of
+schwa's sources is one of them; a missing library is said with every
+folder looked in:
+
+```bash
+cd ~/film               # film/main.schwa begins (module (film main) ...)
+node ~/ggg/tools/run.mjs ~/ggg/out/schwac.wasm --lib ~/ggg \
+  film/main.schwa out/main.wasm
+```
+
+A file's header says where it is, in one of those folders. The compiler
+that Chez runs has no `--lib`: it builds the tree, from its root.
+
+## A program, made a binary
+
+`./build program f.schwa` makes `out/f-program`: the module written as C
+by wabt's `wasm2c`, and compiled with `host/c/program.c` into a binary
+with no engine in it, threads and all. After the file, `--native` builds
+it for this machine's processor, `--static` needs no library where it
+runs, `--bounds` checks the memory's bounds in its code, for a machine
+that gives a program fewer than 8 GB of addresses, `--strip` leaves the
+functions' names out, and `--debug` writes no function out in another,
+so that a trap names every one. A trap says what it was and the
+functions it was in, the innermost first, here as under Node, and the
+program ends with 70. `out/schwac-native --version` says the commit that
+the compiler was built at. host/README.md says the rest.
+
+## Debugging and profiling
+
+**To debug a module, build it with `names`.** A module says its
+functions' names always, so an error's trace reads as the source does.
+It leaves out its variables' names, which nothing that runs reads: they
+were 1 to 12 bytes in a hundred of an app, and 23 of the compiler. A
+debugger then shows a function's variables by their numbers. `names`
+among what it is built for keeps them, `FOR=wgsl+names ./build
+starlings` or `names` after the two files of `tools/run.mjs`; and
+`names` after the module's name does the same of the compiler that Chez
+runs (`scheme --script meta/build.ss apps/starlings.schwa starlings
+names`).
+
+`names` keeps those of the variables that are left: a variable that the
+compiler took out ([fast-cpu.md](fast-cpu.md)) is not there to be shown.
+
+**To find what a module does wrong with its memory, build it with
+`checks`.** It then looks at its heap and its frame as it runs, and stops
+in a function that is named for the mistake; every runner says that name
+first, and then who called it ([memory.md](memory.md), "Memory with
+checks"). `(built-for? checks)` is true in it. Use it for tests, and when
+a value is wrong and you don't know why. A plain build has not a byte of
+it.
+
+```bash
+FOR=wgsl+checks ./build fireflies      # an app; FOR=checks is the same
+./build program f.schwa --checks       # a program
+node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wasm+checks
+scheme --script meta/build.ss f.schwa NAME checks
+```
+
+The compiler built so takes 1.4 times as long, and half as much memory
+again. A program that takes and frees many big blocks is slower still. A
+module with a small `(shared-memory N)` may need a bigger N. `./build
+test` runs most of its modules both ways. Checks are refused for what is
+measured or shipped (`demo`, `bench`, `measure`), and with `--strip`,
+since the names say the mistake.
+
+**To profile, Node's own profiler.** Its functions' names are what a
+module says, so a profile reads as the source does:
+
+```bash
+node --cpu-prof --cpu-prof-dir=out/prof tools/run.mjs out/f.wasm
+node tools/profile.mjs out/prof/*.cpuprofile    # the time by function
+```
+
+A run shorter than a second wants `--cpu-prof-interval 100`, a sample
+every 100 µs, not every 1000. A script of yours that calls what a
+module exposes is profiled the same way, and Chrome's DevTools open
+the file too. A function written out where it is called, by schwa
+(`inline`) or by V8, is its caller's time; there are no lines. `./build
+bench` times programs against C.
+
+## What the tree needs
+
+Node 26 is needed, and Chez Scheme to build the compiler the first
+time. Every source line is at most 80 columns: comments, tests, scripts
+and Markdown too.
+
+## Tests
+
+Tests are definitions in a module. Build it as any other, and run them
+with `node tools/test.mjs out/f.wasm`, whose status is 1 if one fails:
+
+```scheme
+(test strings
+  (check (= (str-len "jar") 3))
+  (check-near (sin 0.5) 0.479 0.001))
+(test-trap past-the-end (drop (i32.load ((@ i32) -4))))
+```
+
+A module in the folder `tests/`, `(module (tests strings) ...)`, may
+`(import (internals library))` for names that aren't exported, besides
+those that are; no other module may. A test's host is Node's: files are
+real, so a test may read its data from one, and what it logs is seen. A
+check that fails says its line and form, and of a comparison of two
+numbers what they were: `FAIL strings: line 141: (= (str-len "jar") 4)
+does not hold of 3 and 4`. They are left in three globals of a module
+that has tests, `check:a`, `check:b` and `check:type`, which
+`tools/test.mjs` reads.
+
+## Mistakes
+
+- A mistake is said with its file, the line of the form it is in, and
+  the two forms around it. Both compilers say it in the same words.
+- The compiler in schwa goes on after a mistake, and says up to 20, in
+  the order they are in: a library's before those of the files that
+  import it. A definition with a mistake is left out (of a function with
+  one in its body, the body), and the next is built. A mistake that only
+  follows from one said is not said: one in a definition that names what
+  was left out (a call of a function whose head was wrong, a layout's
+  field), or an inline function's again where another function has it
+  written out. It writes no module then, and its status is 1. The
+  compiler that Chez runs stops at the first.
+
+**A name that is not defined** is said with where it is, or with what was
+probably meant:
+
+```
+clamp is not defined: (ggg math) exports it
+thing-cuont is not defined: the nearest name is thing-count
+clamp is not defined: the nearest name is m:clamp
+cut-far is not defined: (film cut) has it, and doesn't export it
+meters is not a type: it is defined further down, on line 12
+mod is not defined: schwa has rem, for whole numbers
+```
+
+The compiler looks in the libraries that are loaded and in the files
+beside them, and names only what can stand there and what the file may
+import. A near name is one slip away: a letter more, less or other, or
+two swapped; a plural or a singular; the same name with other capitals or
+marks (`- _ ! ? *`). Of three names that are equally near it says none.
+No suggestion doesn't mean that there is no such thing: search for it.
+Fields are found only for the layouts of loaded libraries. A library that
+is named may still make a circle through a third file. None of this costs
+a build that has no mistake.
+
+In a session, a library that has a mistake can be mended and imported
+again: what the first try had set is taken back.
+
+A bracket that is wrong is said with its column and the bracket that
+it closes: `a ] at column 8 closes the ( at column 4`. Of a list that
+never ends, the first line after it that begins at or left of its
+column is named, as the place where it should probably have ended.

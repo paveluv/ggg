@@ -17,8 +17,10 @@
 // Returns the sound of a module, by its bytes: the thread compiles them
 // for itself, since not every browser hands a compiled module to it.
 // `stopped` is told if the sound side stops, by a trap or by what it
-// throws, and `log` is given what it logs, as bytes of UTF-8.
-export function soundOf(bytes, { stopped, log } = {}) {
+// throws; `why` says that of an error, by its message and its stack
+// (host/js/ggg-thread.js); and `log` is given what the side logs, as
+// bytes of UTF-8.
+export function soundOf(bytes, { stopped, log, why = (e) => e.message } = {}) {
   let context = null;
   let node = null;
   let waiting = [];                     // records, until there is a node
@@ -33,7 +35,7 @@ export function soundOf(bytes, { stopped, log } = {}) {
         processorOptions: { bytes },
       });
       made.port.onmessage = ({ data }) => {
-        if (data.stopped) stopped?.(`its sound: ${data.stopped}`);
+        if (data.stopped) stopped?.(`its sound: ${why(data.stopped)}`);
         else if (data.log) log?.(data.log);
         else if (data.told) asked.shift()?.(data.told);
       };
@@ -86,6 +88,10 @@ export function soundOf(bytes, { stopped, log } = {}) {
 // ---- the device's thread
 
 if (typeof AudioWorkletGlobalScope !== 'undefined') {
+  // as many of the functions that a trap was in as a page is told
+  // (host/js/ggg-thread.js), where Chromium keeps ten
+  Error.stackTraceLimit = 50;
+
   // Returns the memory that a module asks to be given, or undefined if
   // it makes its own (host/js/ggg.js): the pages are in a section named
   // "memory", in digits.
@@ -136,12 +142,15 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
       };
     }
 
-    // The sound side has stopped: it is not called again.
+    // The sound side has stopped: it is not called again. The page is
+    // told of what was thrown as plain texts, since not every error can
+    // be sent to it.
     stop(e) {
       this.its = null;
       this.port.postMessage({
         stopped: e instanceof WebAssembly.Exception
-          ? 'it threw something that nothing caught' : String(e.message ?? e),
+          ? { message: 'it threw something that nothing caught' }
+          : { message: String(e.message ?? e), stack: e.stack },
       });
     }
 

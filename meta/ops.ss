@@ -173,6 +173,17 @@
 ;; Whether a float's sign is -.
 (define (minus? x) (or (fl< x 0.0) (eqv? x -0.0)))
 
+;; The lesser of two numbers, both whole or both floats, and the greater,
+;; as the instructions have them: of 0 and -0, min is -0 and max 0.
+(define (least x y)
+  (cond [(exact? x) (min x y)]
+        [(fl= x y) (if (minus? x) x y)]
+        [else (min x y)]))
+(define (most x y)
+  (cond [(exact? x) (max x y)]
+        [(fl= x y) (if (minus? x) y x)]
+        [else (max x y)]))
+
 ;; A float as it is written into the module: what is no number is the
 ;; one whose sign is clear, whichever sign the machine gave it, as schwac
 ;; writes it.
@@ -228,15 +239,8 @@
                        [(-) (fl- x y)]
                        [(*) (fl* x y)]
                        [(/) (fl/ x y)]
-                       ;; of 0 and -0, min is -0 and max 0
-                       [(min) (cond [(fl< x y) x]
-                                    [(fl< y x) y]
-                                    [(minus? x) x]
-                                    [else y])]
-                       [(max) (cond [(fl> x y) x]
-                                    [(fl> y x) y]
-                                    [(minus? x) y]
-                                    [else x])]
+                       [(min) (least x y)]
+                       [(max) (most x y)]
                        [(copysign) (if (eq? (minus? x) (minus? y))
                                        x
                                        (fl* -1.0 x))]
@@ -322,14 +326,13 @@
          [t (common-type who (list a b))])
     (cond
       [(eq? t 'lit)
-       ;; what has a float in it is a float, but for a truth: Scheme's 0
-       ;; times a float is the whole number 0, and here it is 0.0
-       (let ([v (fold (lit-value a) (lit-value b))])
-         (make-node (if (and (not result) (exact? v)
-                             (or (inexact? (lit-value a))
-                                 (inexact? (lit-value b))))
-                        (inexact v)
-                        v)
+       ;; a whole number beside a float is a float first: to Scheme a
+       ;; whole 0 times a float is a whole 0, and less a float is that
+       ;; float's negation, which makes -0.0 of 0.0
+       (let ([x (lit-value a)] [y (lit-value b)])
+         (make-node (if (and (exact? x) (exact? y))
+                        (fold x y)
+                        (fold (inexact x) (inexact y)))
                     'lit))]
       [(lanes-type? t)
        (typed-node who t
@@ -411,10 +414,14 @@
 (define-op (* a . more) (fold-left mul2 a more))
 (define-op (- a . more)
   (if (null? more) (negate a) (fold-left sub2 a more)))
-;; Returns a over b as a literal: whole if it goes evenly.
+;; Returns a over b as a literal: whole if it goes evenly, and else a
+;; float: one float divided by another, as an engine would, and not the
+;; float nearest to the ratio, which past 2^53 may be another.
 (define (lit/ a b)
   (let ([q (/ a b)])
-    (if (and (exact? q) (not (integer? q))) (inexact q) q)))
+    (if (and (exact? q) (not (integer? q)))
+        (/ (inexact a) (inexact b))
+        q)))
 
 ;; Returns the square root of a literal, which may not be negative.
 (define (lit-sqrt x)
@@ -488,9 +495,9 @@
       [else (binary who fold #f float-op #f a b)])))
 
 (define-op (min a . more)
-  (fold-left (lambda (a b) (pick 'min min 'min 'lt_s a b)) a more))
+  (fold-left (lambda (a b) (pick 'min least 'min 'lt_s a b)) a more))
 (define-op (max a . more)
-  (fold-left (lambda (a b) (pick 'max max 'max 'gt_s a b)) a more))
+  (fold-left (lambda (a b) (pick 'max most 'max 'gt_s a b)) a more))
 ;; Returns an operation on two literals that are taken without a sign.
 ;; A negative one has no value then until its place gives it a width, so
 ;; it is refused, where it would be compared as the small number it

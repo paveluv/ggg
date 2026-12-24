@@ -35,6 +35,7 @@
 
 ;; Reads a string as a URL.
 (func (url-read [who (@? arena)] [s (@ str)]) -> (@ url)
+  (str-must-be-set s)
   (let ([u ((@ url) (mem-alloc who (size-of url)))])
     (set! (url.who u) who)
     (set! (url.why u) (read-into! u (str-bytes s) (str-len s)))

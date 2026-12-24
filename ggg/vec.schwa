@@ -34,7 +34,7 @@
 ;;; variable; (vec-init! v who (size-of T)) is the same with no copy.
 
 (library (ggg vec)
-  (layer 0)
+  (layer 0) (uninterruptible)
   (import (ggg heap))
   (export vec vec-bytes vec-init! vec-drop! vec-free!
           vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
@@ -94,8 +94,11 @@
   (vec-drop! v)
   (mem-free (vec.who v) (i32 v) (size-of vec)))
 
+;; With checks (heap.schwa), a vector that was freed, or never begun, stops
+;; the module where it is asked how many it has, or for one of them.
 (func inline (vec-count [v (@ (vec T))]) -> i32
   (any T)
+  (when (built-for? checks) (must-be-set (vec.count v)))
   (vec.count v))
 
 (func inline (vec-end [v (@ (vec T))]) -> (@ T)
@@ -104,23 +107,30 @@
 
 (func (vec-at [v (@ (vec T))] [i i32]) -> (@ T)
   (any T)
-  (when (>=u i (vec.count v)) (unreachable))
+  (when (>=u i (vec-count v)) (unreachable))
   ((@ T) (+ (i32 (vec.data v)) (* i (vec.size v)))))
 
 ;; Makes room for n more elements: twice the room each time it runs out,
 ;; so that adding one at a time copies each element a few times at most.
+;; n may be below 0, as where it is how many there are to be in all less
+;; how many there are: then there is room already. The room is a power of
+;; two, from 8 up, and is worked out as an i64: one that is more bytes
+;; than memory has stops here, in memory-used-up, and does not come out
+;; as a small number.
 (func (vec-reserve! [v (@ (vec T))] [n i32])
   (any T)
-  (let ([want (+ (vec.count v) n)])
-    (when (>u want (vec.room v))
-      (let ([room (max-u 8 (shl (vec.room v) 1))])
-        (while (<u room want)
-          (set! room (shl room 1)))
+  (when (built-for? checks) (must-be-set n))
+  (let ([want (+ (i64-u (vec-count v)) (i64 n))])
+    (when (>u want (i64-u (vec.room v)))
+      (let ([room (shl (i64 1) (- 64 (i64.clz (bit-or (- want 1) 7))))]
+            [bytes (* room (i64-u (vec.size v)))])
+        ;; fewer than none in all is more than memory has, too
+        (when (i32 (shr-u (bit-or want bytes) 32)) (memory-used-up))
         (set! (vec.data v)
               ((@ T) (mem-resize (vec.who v) (i32 (vec.data v))
                                  (* (vec.room v) (vec.size v))
-                                 (* room (vec.size v)))))
-        (set! (vec.room v) room)))))
+                                 (i32 bytes))))
+        (set! (vec.room v) (i32 room))))))
 
 (func (vec-push! [v (@ (vec T))]) -> (@ T)
   (any T)
@@ -132,7 +142,7 @@
 
 (func (vec-pop! [v (@ (vec T))]) -> (@ T)
   (any T)
-  (when (= (vec.count v) 0) (unreachable))
+  (when (= (vec-count v) 0) (unreachable))
   (dec! (vec.count v))
   (vec-end v))
 
@@ -152,13 +162,23 @@
 ;; Takes every element out; the room stays.
 (func (vec-clear! [v (@ (vec T))])
   (any T)
+  (when (built-for? checks) (vec-unset! v 0))
   (set! (vec.count v) 0))
 
 ;; Leaves a vector its first n elements, and takes the rest out.
 (func (vec-shorten! [v (@ (vec T))] [n i32])
   (any T)
   (when (>u n (vec.count v)) (unreachable))
+  (when (built-for? checks) (vec-unset! v n))
   (set! (vec.count v) n))
+
+;; With checks, what is taken out is as memory that was freed: a place
+;; that was kept of it reads no old value that still looks right. An
+;; element that vec-pop! took off is still there, for who asked for it.
+(func (vec-unset! [v (@ (vec T))] [n i32])
+  (any T)
+  (mem-unset! ((@ u8) (+ (i32 (vec.data v)) (* n (vec.size v))))
+              (* (- (vec-count v) n) (vec.size v))))
 
 ;; Element i of a vector of numbers or of places, itself: a place for
 ;; set! too. And x added at a vector's end.

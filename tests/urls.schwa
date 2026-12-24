@@ -166,3 +166,8 @@ in its xn-- form"))
   (check (address-as? "12345::" ""))
   (check (address-as? "example.org" ""))
   (check (address-as? "1:2:3:4:5:6:7:8::" "")))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

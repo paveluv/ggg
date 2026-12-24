@@ -151,7 +151,7 @@ line 4: f: return_call: g returns f32, and this function returns i32
 line 4: f: return_call: g returns nothing, and this function returns i32
   in (return_call g x)
 > size-of of what is no layout
-line 3: f: size-of is of a layout or of data, and nothing is neither
+line 3: f: nothing is not defined
   in (size-of nothing)
 > a function with no head
 line 3: (func visitor (v1 node) (+ node 1)) has no (name [parameter type] ...)
@@ -181,8 +181,7 @@ line 3: f: @x is not defined
 > and such names are taken
 taken
 > a place's type of nothing that is defined
-line 3: (@ nothing): a place is of a layout's record, of what a field of one
-can be, or of a place
+line 3: nothing is not defined
 > a place's type of no type
 line 3: a place's type is (@ type): (@ f32), (@ shot) of a layout, or a place
 of a place
@@ -395,8 +394,7 @@ line 4: f: sure takes one: a place that may be none
   in (sure s s)
   in (shot.on (sure s s))
 > a buffer of what is no type
-line 3: (@ nothing): a place is of a layout's record, of what a field of one
-can be, or of a place
+line 3: nothing is not defined
 > a buffer of fewer than none
 line 4: a buffer holds none or more, and no more than memory has room for: this
 is -1
@@ -581,8 +579,7 @@ line 3: (@ gun): gun is not defined
 > a field of several of a layout that is defined further on
 line 3: gun is not defined yet, and a field of several needs its size
 > a place of a layout that is defined further on, in no field
-line 3: (@ gun): a place is of a layout's record, of what a field of one can
-be, or of a place
+line 3: gun is not defined: it is defined further down, on line 4
 > two layouts that name each other are taken
 taken
 > a place written out past the end of its buffer
@@ -908,6 +905,274 @@ line 10: f: case-is: fn is one of def's layouts, and disc of shape's
 line 9: f: gvar.type is of a record of gvar, and is given (@ fn)
   in (gvar.type g)
   in (case-is x ((g fn) (gvar.type g)) ((v gvar) 0))
+> a variable set by an older name to what its new name can't be
+line 10: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! x b)
+  in (if-is (z fn y) (then (set! x b) (fn.params z)) (else -1))
+> and set so by a local.tee
+line 10: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (local.tee x b)
+  in (def.kind (local.tee x b))
+> and set among several, to a place of the family
+line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+def). To set it, test a copy, (let ([copy y]) ...)
+  in (set! (values x n) (two y))
+  in (if-is (z fn y) (then (set! (values x n) (two y)) (set! n (fn.params z))))
+> and in a case-is, further down a loop than the name is read
+line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! x b)
+  in (loop again (set! n (+ n (fn.params z))) (set! x b) (when (< n 9) (br
+again)))
+> and by a jump back to a loop that begins where it has the name
+line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (br again x b)
+  in (if n (then (br again x b)))
+> and by a walk inside, whose own name for it is of another kind
+line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (br top x b)
+  in (if-is (v gvar x) (then (inc! n) (br top x b)))
+> and in what a try tries
+line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! x b)
+  in (try (set! x b) (throw gone) (catch_all (set! n (fn.params z))))
+> and in a function that is written out, by its parameter's name
+line 10: g: p is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! p b)
+  in (if-is (z fn y) (then (set! p b) (fn.params z)) (else -1))
+> and by a macro that is given the older name
+line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! x b)
+  in (if-is (z fn y) (then (set! x b) (set! n (fn.params z))))
+> and where the new name is _, and the one before it is narrower too
+line 10: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! x b)
+  in (if-is (_ fn y) (then (set! x b) (fn.params y)) (else -1))
+> and where every name that it was found by is _
+line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy x]) ...)
+  in (set! x b)
+  in (if-is (_ fn _) (then (set! x b) (fn.params _)) (else -1))
+> and where a let hides the new name for a while
+line 10: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! x b)
+  in (let ((z 1)) (set! x b))
+> and where one hides every name that it was found by
+line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy x]) ...)
+  in (set! x b)
+  in (let ((z 1) (y 2)) (set! x b))
+> and where it was tested twice, and each name found another kind
+line 9: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy x]) ...)
+  in (set! x b)
+  in (if-is (z gvar x) (then (set! x b)))
+> several set at once, one of them to another kind
+line 10: f: x is (@ fn), and is given (@ def)
+  in (set! (values x n) (two x))
+  in (let ((n 0)) (set! (values x n) (two x)) n)
+> a variable set by an older name to what its new name can be is taken
+taken
+> a walk's jump back leaves the names that its body gave
+taken
+> a field and a variable of the module's are read once, and may be set
+taken
+> a set that is the last thing done is refused as any other is
+line 10: stripped: f is q here, an (@ quote): what sets it must be one, and
+this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
+  in (set! f (quote.of q))
+  in (if-is (q quote at) (then (set! f (quote.of q))))
+> and one that a jump back to a loop follows
+line 11: value-of: f is q here, an (@ quote): what sets it must be one, and
+this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
+  in (set! f (quote.of q))
+  in (case-is at ((q quote) (set! f (quote.of q)) (br again)) ((n num) (return
+(num.value n))))
+> a copy that is tested is taken, and a jump that sets the variable
+taken
+> a walk of a kind, whose variable is set to another by its older name
+line 10: bare: f is q here, an (@ quote): what sets it must be one, and this is
+an (@ form). To set it, test a copy, (let ([copy at]) ...)
+  in (set! f other)
+  in (if (= (quote.of q) odd) (then (set! f other)))
+> which a copy that walks is free of, as the message says
+taken
+> where a macro wrote the new name, the message has the tested one
+line 11: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy y]) ...)
+  in (set! x b)
+  in (if-is (it fn y) (then (set! x b)))
+> and neither where a macro wrote both
+line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
+gvar). To set it, test a copy, (let ([copy x]) ...)
+  in (set! x b)
+  in (if-is (it fn some) (then (set! x b)))
+> but all of them where the variable is the macro's own
+line 12: f: from is it here, an (@ fn): what sets it must be one, and this is
+an (@ gvar). To set it, test a copy, (let ([copy some]) ...)
+  in (set! from b)
+  in (if-is (it fn some) (then (set! from b)))
+> a parameter set by the name that a form gave it, and given no variable
+taken
+> and one set by a macro that stands for it
+taken
+> and after such a set nothing is made of the number that was given
+taken
+> but before it the number is known, and is no place there
+line 13: f: def.kind: this is the place after the last of fns, which holds 4,
+and nothing is there
+  in (def.kind (+ fns i))
+  in (let ((kind (def.kind (+ fns i)))) (set! (itself i) 0) (+ kind i))
+> a jump back that what the call gives leaves out is no mistake
+taken
+> but a loop with no jump back is one, in a function written out too
+line 4: turns: a loop that nothing jumps back to runs once, as a block does:
+(while test ...) and (forever ...) repeat
+  in (loop again (inc! n))
+> a variable that is always a place, and is given nothing to begin as
+line 8: f: w can't be none, and is given no first value: give it one, or say
+(@? fn), which begins as none
+  in (let ((w (@ fn))) (when n (set! w b)) (fn.params w))
+> and one that may be none, which begins as that
+taken
+> a number stored where a place is kept
+line 8: f: i32.store takes (@ i32), and is given (@ (@ fn)): ^ sets it, and ((@
+i32) p) says that it holds a number
+  in (i32.store at (i32 b))
+> and exchanged there
+line 8: f: i32.atomic.rmw.xchg takes (@ i32), and is given (@ (@? fn)): ^ sets
+it, and ((@ i32) p) says that it holds a number
+  in (i32.atomic.rmw.xchg at (i32 b))
+> and stored at the place of its load, which it is itself
+line 8: f: place-of takes no load from an (@ (@ fn)): that is where its place
+is, (+ p 1) is the next, and ((@ i32) p) says that it holds a number
+  in (place-of (i32.load at))
+  in (i32.store (place-of (i32.load at)) (i32 b))
+> what is at an offset from it may be no place
+line 9: f: place-of takes no load from an (@ (@ fn)): that is where its place
+is, (+ p 1) is the next, and ((@ i32) p) says that it holds a number
+  in (place-of (i32.load offset=4 (place-of (pair.first p))))
+  in (^ (place-of (i32.load offset=4 (place-of (pair.first p)))))
+> a place that is moved on by bytes is a number as it moves
+line 5: skip!: place-of takes no load from an (@ (@ quad)): that is where its
+place is, (+ p 1) is the next, and ((@ i32) p) says that it holds a number
+  in (place-of (i32.load at))
+  in (set! (^ (place-of (i32.load at))) (+ (^ (place-of (i32.load at))) bytes))
+> and is said to be one
+taken
+> eight bytes are not stored there either
+line 8: f: i64.store takes (@ i64), and is given (@ (@ fn))
+  in (i64.store at 1)
+> nor a lane of a vector
+line 8: f: v128.store32_lane takes (@ i32), and is given (@ (@ fn)): ^ sets it,
+and ((@ i32) p) says that it holds a number
+  in (v128.store32_lane 0 at (i32x4.splat 1))
+> nor four bytes of an i64
+line 8: f: i64.store32 takes (@ i32), and is given (@ (@ fn)): ^ sets it, and
+((@ i32) p) says that it holds a number
+  in (i64.store32 at 1)
+> one is loaded, and set as a place, or where a cast says a number is
+taken
+> all that reads four bytes reads a place there, or waits on it
+taken
+> but none reads a float there
+line 8: f: f32.load takes (@ f32), and is given (@ (@? fn))
+  in (f32.load at)
+> there is a place of what a load reads, but of no other's
+line 6: f: place-of: it is of a field or a load
+  in (place-of (memory.atomic.wait32 cell))
+  in (set! (^ (place-of (memory.atomic.wait32 cell))) 5)
+> so of nothing that adds
+line 5: f: place-of: it is of a field or a load
+  in (place-of (i32.atomic.rmw.add cell))
+  in (set! (^ (place-of (i32.atomic.rmw.add cell))) 5)
+> a struct of zeros, one of whose fields is always a place
+line 9: f: struct.new_default: a field of held can't be none, and has no value
+to begin as: struct.new gives each field one
+  in (struct.new_default held)
+  in (held.what (struct.new_default held))
+> and an array of them
+line 9: f: array.new_default: an element of places can't be none, and has no
+value to begin as: array.new gives every element one
+  in (array.new_default places n)
+  in (array.get (array.new_default places n) 0)
+> and one that a variable of the module's begins as
+line 8: array.new_default: an element of places can't be none, and has no value
+to begin as: array.new gives every element one
+  in (array.new_default places 4)
+> and a struct
+line 8: struct.new_default: a field of held can't be none, and has no value to
+begin as: struct.new gives each field one
+  in (struct.new_default held)
+> what begins one so is said to be wrong where it is
+line 4: held takes 1, and is given more
+  in (struct.new held 1 2)
+> and it is made of constants
+line 5: one is a reference: it begins as none, or as what ref.func, struct.new,
+array.new or ref.i31 makes of constants
+> and an array of references that are never none
+line 6: f: array.new_default: an element of spots can't be none, and has no
+value to begin as: array.new gives every element one
+  in (array.new_default spots n)
+  in (array.get (array.new_default spots n) 0)
+> and an array of places that may be none, which begins as them
+taken
+> bytes make no array of places
+line 10: f: array.new_data: the array holds places, and data is bytes: to make
+them none, use array.new_default or array.fill
+  in (array.new_data places bytes 0 3)
+  in (drop (array.new_data places bytes 0 3))
+> nor of places that are never none
+line 10: f: array.new_data: the array holds places, and data is bytes
+  in (array.new_data places bytes 0 3)
+  in (drop (array.new_data places bytes 0 3))
+> and are put in none
+line 10: f: array.init_data: the array holds places, and data is bytes: to make
+them none, use array.new_default or array.fill
+  in (array.init_data (array.new_default places 3) 0 bytes 0 3)
+> a function for any type returns what it was given
+taken
+> and not a thing of another type
+line 11: f: return wants (@ fn), has (@ gvar)
+  in (return q)
+  in (if n (then (return q)))
+> nor goes round with one
+line 10: f: turned wants (@ fn), has (@ gvar)
+  in (return_call turned q q (- n 1))
+  in (if n (return_call turned q q (- n 1)) p)
+> nor leaves with one from what a call for any type is given
+line 9: g: return wants (@ T), has (@ gvar)
+  in (return b)
+  in (if n (then (return b)) (else b))
+> nor from what a function that is written out is given
+line 12: h: return wants (@ T), has (@ U)
+  in (return q)
+  in (if n (then (return q)))
+> nor goes round from there
+line 13: h: g wants (@ T), has (@ U)
+  in (return_call g q q 0)
+  in (if n (then (return_call g q q 0)))
+> nor ends there by another's call
+line 10: g: return_call: second returns (@ T), and this function returns (@ U)
+  in (return_call second q p)
+  in (if n (then (return_call second q p)) (else q))
+> with what the function returns it leaves from there
+taken
+> a function's last call is of one for any type, as its operands say
+taken
+> and is refused where that is another type
+line 9: f: return_call: second returns (@ gvar), and this function returns (@
+fn)
+  in (return_call second a b)
 > the next of a family whose kinds are bigger
 line 6: f: +: (@ def) is one of several layouts, which are not all of its size:
 there is no next
@@ -1063,6 +1328,327 @@ nothing says its type, as a let's [x 0.5] is; [x f64 0.5] says f64
 > an export of a name that is not defined
 line 3: the export "example" names example!, which is not defined here: is the
 library that defines it imported?
+> a name that a library beside the loaded ones exports
+line 4: f: clamp is not defined: (ggg math) exports it
+  in (clamp x 0.0 1.0)
+> a name that a library exports which this one's library imports
+line 5: f: mem-alloc is not defined: (ggg heap) exports it
+  in (mem-alloc none 8)
+  in (i32 (mem-alloc none 8))
+> a layout that another library exports
+line 4: f: vec is not defined: (ggg vec) exports it
+  in ((@ vec) x)
+  in (i32 ((@ vec) x))
+> a function's name with two letters changed about
+line 5: f: thing-cuont is not defined: the nearest name is thing-count
+  in (thing-cuont x)
+> a letter that a function's name doesn't have
+line 5: f: thing-counts is not defined: the nearest name is thing-count
+  in (thing-counts x)
+> a field's name without a letter
+line 5: f: shot.sped is not defined: the nearest name is shot.speed
+  in (shot.sped s)
+> and where it is set
+line 5: f: shot.sped is not a place: the nearest name is shot.speed
+  in (set! (shot.sped s) 1.0)
+> a variable's name without a letter
+line 4: f: totl is not defined: the nearest name is total
+  in (+ totl 1)
+> and where it is set, which is not to a constant of a nearer name
+line 5: f: total is not defined: the nearest name is tottal
+  in (set! total 1)
+> a constant's name with another letter
+line 5: f: most-bullats is not defined: the nearest name is most-bullets
+  in (* most-bullats 2)
+> a macro's name without a letter
+line 5: f: twce is not defined: the nearest name is twice
+  in (twce x)
+> one of schwa's words, and one of its macros
+line 4: f: retrun is not defined: the nearest name is return
+  in (retrun x)
+> an unless with a letter less
+line 4: f: unles is not defined: the nearest name is unless
+  in (unles x (return 1))
+> an instruction with a letter less
+line 4: f: f32.nearst is not defined: the nearest name is f32.nearest
+  in (f32.nearst x)
+> two names that are as near are both said: the two instructions
+line 4: f: i32.shr is not defined: the nearest name is i32.shr_s or i32.shr_u
+  in (i32.shr x 2)
+> and the two that read a byte
+line 4: f: i32.load8 is not defined: the nearest name is i32.load8_s or
+i32.load8_u
+  in (i32.load8 p)
+> and of more than two none is
+line 4: f: i32.trunc is not defined
+  in (i32.trunc x)
+> a name as another language writes it
+line 5: f: drawAllShots is not defined: the nearest name is draw-all-shots
+  in (drawAllShots x)
+> and in capitals
+line 5: f: MAX_SHOTS is not defined: the nearest name is max-shots
+  in (+ MAX_SHOTS 1)
+> and without its mark
+line 5: f: alive is not defined: the nearest name is alive?
+  in (alive x)
+> a definition's word with a letter less
+line 4: (layot shot (x f32)) is not a definition: the nearest name is layout
+> the type of a parameter
+line 4: lenght is not a type: the nearest name is length
+> the layout of a place
+line 4: shoot is not defined: the nearest name is shot
+> the hook of an impl
+line 4: on-strat is not a hook: the nearest name is on-start
+> the function that is given to the host
+line 4: the export "start" names strat!, which is not defined here: the nearest
+name is start!
+> a variable's type, in a let
+line 5: f: lenght is not a type: the nearest name is length
+  in (let ((x lenght 1)) x)
+> a layout's name with two letters changed about
+line 4: satr is not defined: the nearest name is star
+> a field's type, a layout that takes types and that a library exports
+line 4: vec is not defined: (ggg vec) exports it
+> and a field that is such a record
+line 4: vec is not defined: (ggg vec) exports it
+> a constant that a library beside the loaded ones exports
+line 4: f: pi is not defined: (ggg math) exports it
+  in (* 2.0 pi)
+> a type that is defined further down
+line 3: meters is not a type: it is defined further down, on line 4
+> a constant that is, and one of a near name above
+line 4: row-count is not defined: it is defined further down, on line 5
+  in (* row-count 2)
+> a macro that is
+line 3: twice is not defined: it is defined further down, on line 4
+  in (twice 2)
+> a layout that is, in a parameter
+line 3: ship is not defined: it is defined further down, on line 4
+> a hook that is, though a function above has a near name
+line 4: on-stp is not a hook: it is defined further down, on line 5
+> and a function that the host is given
+line 3: the export "start" names start!, which is not defined here: it is
+defined further down, on line 4
+> one of several constants that are
+line 3: row-count is not defined: it is defined further down, on line 4
+  in (* row-count 2)
+> no help: a function further down, which no constant is made of
+line 3: box-area is not defined
+  in (box-area 3 4)
+> no help: nor of a variable
+line 3: cell-count is not defined
+> no help: a variable further down is no type
+line 3: speed is not a type
+> no help: nor is a layout, which a parameter has a place of
+line 3: ship is not a type
+> no help: nor is a function a hook
+line 3: on-start is not a hook: nothing declares it
+> no help: nor a buffer a layout
+line 3: ships is not defined
+> no help: nor a function a definition
+line 3: (defpoint a 1) is not a definition
+> no help: a macro's use further down names it, and defines another
+line 4: foo is not a type
+> no help: a constant that is made of itself
+line 3: total is not defined
+  in (+ total 1)
+> a macro's own variable, in the macro
+line 5: f: totl is not defined: the nearest name is total
+  in (+ 2 totl)
+  in (let ((total 1)) (+ 2 totl))
+> no help: a macro's name and a variable where the macro is used
+line 5: f: totl is not defined
+  in (+ total totl)
+  in (added total)
+> what other languages call rem
+line 4: f: % is not defined: schwa has rem, for whole numbers
+  in (% x 3)
+> and what they call bit-xor
+line 4: f: xor is not defined: schwa has bit-xor
+  in (xor x 3)
+> and what bit-xor does
+line 4: f: bit-not is not defined: schwa has (bit-xor x -1)
+  in (bit-not x)
+> no help: nothing is near
+line 5: f: thing-total is not defined
+  in (thing-total x)
+> no help: names of two letters are near to many
+line 4: f: on is not defined
+  in (+ on 1)
+> no help: and names of four with another letter
+line 5: f: seal is not defined
+  in (seal x)
+> no help: and names that begin otherwise
+line 5: f: faster is not defined
+  in (faster x)
+> no help: a field of one letter, which is near to every other
+line 5: f: foe.vx is not defined
+  in (foe.vx e)
+> a letter that is missing inside a name of five
+line 4: f: indx is not defined: the nearest name is index
+  in (+ indx 1)
+> one that is too many inside a name of five
+line 4: f: indlex is not defined: the nearest name is index
+  in (+ indlex 1)
+> no help: and inside one of four
+line 5: f: sezat is not defined
+  in (sezat x)
+> but one that is there twice
+line 5: f: seaat is not defined: the nearest name is seat
+  in (seaat x)
+> and in a name of three, which is as near to another one
+line 4: f: foor is not defined: the nearest name is floor or for
+  in (foor (i 0 9) (nop))
+> one that is missing at the end of a name of seven
+line 4: f: counte is not defined: the nearest name is counter
+  in (+ counte 1)
+> no help: and at the end of one of six
+line 4: f: shade is not defined
+  in (+ shade 1)
+> but an s that is missing there, of a name of four
+line 4: f: gear is not defined: the nearest name is gears
+  in (+ gear 1)
+> no help: and of a name of three
+line 4: f: arm is not defined
+  in (+ arm 1)
+> and one that is too many: the plural of a layout's name
+line 4: shots is not defined: the nearest name is shot
+> and of a function's
+line 5: f: gauges is not defined: the nearest name is gauge
+  in (gauges x)
+> no help: another letter there makes another word of a short name
+line 5: f: gauged is not defined
+  in (gauged x)
+> no help: an s after two letters
+line 4: f: ups is not defined
+  in (+ ups 1)
+> no help: a function that is another by its last letter
+line 5: f: asinh is not defined
+  in (asinh x)
+> no help: a type of five letters that is another by one of them
+line 4: point is not a type
+> no help: a name of six that is another by its last letter
+line 5: f: shader is not defined
+  in (shader x)
+> no help: an instruction that has another form in schwa, and is refused
+line 4: f: locl.get is not defined
+  in (locl.get x)
+> no help: and one that makes a number
+line 4: f: i32.cosnt is not defined
+  in (i32.cosnt 1)
+> no help: a type that a field can't be is known by its name
+line 4: handle is not a field's type
+> no help: a layout that takes no types
+line 4: a place's type is (@ type): (@ f32), (@ shot) of a layout, or a place
+of a place
+> no help: the first part of a name that goes on with _
+line 5: f: player is not defined
+  in (+ player 1)
+> no help: a constant where a question is meant
+line 5: f: key-down? is not defined
+  in (if key-down? 1 0)
+> but a question that is written otherwise
+line 5: f: key-down? is not defined: the nearest name is key_down?
+  in (key-down? x)
+> of an instruction's name without its end, and one that is the same
+line 4: f: throw! is not defined: the nearest name is throw
+  in (throw! 1)
+> the function of a function's value
+line 6: f: duoble-it is not a function: the nearest name is double-it
+  in (function visitor duoble-it)
+> and its signature
+line 6: f: vistor is not a signature: the nearest name is visitor
+  in (function vistor double-it)
+> and one that a library exports, which is a function
+line 5: f: random-in is not a function: (ggg math) exports it
+  in (function roll random-in)
+> a tag that is thrown
+line 5: f: throw: mistkae is not a tag: the nearest name is mistake
+  in (throw mistkae 1)
+> and one that is caught
+line 5: f: catch: mistke is not a tag: the nearest name is mistake
+  in (try (throw mistake 1) (catch (mistke why) (nop)))
+> a function that is called last
+line 5: f: return_call: duoble-it is not a function: the nearest name is
+double-it
+  in (return_call duoble-it x)
+> and one that is written out
+line 5: f: inline: duoble-it is not a function: the nearest name is double-it
+  in (inline duoble-it x)
+> a place of a layout that a library exports
+line 3: matrix is not defined: (ggg matrix) exports it
+> the size of a layout
+line 5: f: shto is not defined: the nearest name is shot
+  in (size-of shto)
+> and of data
+line 5: f: pallette is not defined: the nearest name is palette
+  in (size-of pallette)
+> and of data further down
+line 3: palette is not defined: it is defined further down, on line 4
+  in (size-of palette)
+> and of a buffer
+line 5: f: palete is not defined: the nearest name is palette
+  in (size-of palete)
+> and of data kept aside
+line 5: f: palete is not defined: the nearest name is palette
+  in (size-of palete)
+> and of that further down
+line 3: palette is not defined: it is defined further down, on line 4
+  in (size-of palette)
+> no help: a constant, which is no data
+line 5: f: palete is not defined
+  in (size-of palete)
+> what is defined, as neither
+line 5: f: size-of is of a layout or of data, and palette is neither
+  in (size-of palette)
+> one of schwa's own words, which is no layout
+line 3: (@ sure): a place is of a layout's record, of what a field of one can
+be, or of a place
+> no help: what schwa doesn't have, and has near names of
+line 4: f: nand is not defined
+  in (nand x 1)
+> no help: one of schwa's own words, which gives no value
+line 4: f: sure is not a value
+  in (+ sure 1)
+> nor does one that chooses an instruction
+line 4: f: bit-and is not a value
+  in (* bit-and 2)
+> no help: a function is no hook
+line 4: on-strat is not a hook: nothing declares it
+> no help: a function where a value is meant
+line 5: f: totl is not defined
+  in (+ totl 1)
+> no help: a variable where a function is meant
+line 4: f: totl is not defined
+  in (totl 1)
+> a function with a mark, where a layout has the name without it
+line 6: f: shot is not a function: the nearest name is shot!
+  in (shot 3.0)
+> and where a variable has it
+line 5: f: score is a variable, not a function: the nearest name is score!
+  in (score score)
+> no help: a variable, which is near another function's name
+line 5: f: score is a variable, not a function
+  in (score 1)
+> and a value, where a function has it
+line 5: f: total is not a value: the nearest name is total!
+  in (+ total 1)
+> no help: a name that is defined, and is near one that isn't it
+line 6: f: shot is not a function
+  in (shot 3.0)
+> no help: a constant where a variable is set
+line 5: f: totl is not defined
+  in (set! totl 1)
+> no help: a value, which a library may export the function of
+line 4: f: clamp is not defined
+  in (+ clamp 1.0)
+> no help: the variable is a macro's own
+line 5: f: totl is not defined
+  in (+ total totl)
+  in (let ((total 1)) (+ total totl))
+> no help: the function that tells the kinds of a family is hidden
+line 8: f: def:kinds is not defined
+  in (def:kinds d)
 > a name that is one of schwa's own words
 line 3: lane is schwa's own, and can't be defined: schwa/words.schwa and
 meta/prelude.schwa say its words
@@ -1089,7 +1675,7 @@ line 1: an import with a prefix is (prefix import p:)
 > a name that an import with a prefix brings, defined again
 line 4: b:str-len is imported from (ggg base), and can't be defined
 > and the name that it has without the prefix, which it does not bring
-line 5: f: str-len is not defined
+line 5: f: str-len is not defined: the nearest name is b:str-len
   in (str-len "two")
 > a prefix on an only, of a name that the library does not export
 line 1: (ggg base) doesn't export nothing-here
@@ -1110,3 +1696,11 @@ line 3: f: lanes: f64x2 is two lanes, and takes both: (lanes v 1 0)
 line 3: f: lanes: i16x8 is no vector of lanes of 32 or 64 bits: i8x16.shuffle
 takes any
   in (lanes v 1 0 3 2)
+> a library that is uninterruptible: its loop isn't written out elsewhere
+line 5: f: map-next is written out and has a loop, which can be stopped: (ggg
+map) is uninterruptible
+  in (loop continue (if (<u i (map.room m)) (then (when (!= (map-slot.key
+(map-slot-at m i)) map-none) (return i)) (inc! i) (br continue))))
+  in (block break (loop continue (if (<u i (map.room m)) (then (when (!=
+(map-slot.key (map-slot-at m i)) map-none) (return i)) (inc! i) (br
+continue)))))

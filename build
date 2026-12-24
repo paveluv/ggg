@@ -18,7 +18,7 @@
 #   ./build program tests/get.schwa   a program of the command line
 #                        the same way, out/get-program; options after
 #                        the file: --native, --static, --bounds,
-#                        --strip, --debug (host/README.md)
+#                        --strip, --debug, --checks (host/README.md)
 #   ./build host         the host in C, out/ggg: a program that runs a
 #                        module in a window, with no JavaScript in it
 #                        (host/README.md says what it needs)
@@ -67,6 +67,17 @@
 # by, and not its variables', which only a debugger reads: they were
 # up to an eighth of an app, and more than a fifth of the compiler.
 # FOR=wgsl+names ./build starlings keeps them.
+#
+# FOR=wgsl+checks ./build starlings makes a module that checks itself as
+# it runs: many of the mistakes that a program makes with its memory
+# stop it, in a function named for the mistake (ggg/heap.schwa says
+# each, and what is not seen). It is slower, and for tests.
+#
+# What FOR says besides a language, names or checks, holds for each way
+# of building an app: ./build spirv, msl, native and wat write the
+# shaders that they are for, and take the rest from FOR. Where FOR says
+# no language, as FOR=checks, the shaders are in WGSL as ever; FOR=wasm
+# is a module with none.
 #
 # The compiler is schwa's own (schwa/), a program that Node runs. Chez
 # builds it the first time, and again when its sources change; the
@@ -174,7 +185,7 @@ one that has" >&2
 # C written in a folder ($2) by wasm2c, of the wabt that $wasm2c and
 # $runtime say, with the host of a program of the command line. Of the
 # options of ./build program: $cpu is flags for the C compiler; $static,
-# $bounds and $strip are each "yes" or "". CC and CFLAGS are the C
+# $bounds, $strip and $apart are each "yes" or "". CC and CFLAGS are the C
 # compiler and flags of the caller's besides.
 binary() {
   mkdir -p "$2"
@@ -218,6 +229,7 @@ there is no ${SIMDE:-/usr/include}/simde/wasm/simd128.h"
     [ -z "$CC" ] && command -v musl-gcc > /dev/null && c=musl-gcc
     with="$with -static -Wl,--eh-frame-hdr"
   fi
+  if [ -n "$apart" ]; then with="$with $(kept_apart "$c")"; fi
   built="$(git describe --always --dirty 2> /dev/null || true)"
   # numbers as WebAssembly has them: no multiply and add made one, on a
   # processor that has an instruction for that
@@ -345,12 +357,59 @@ case "$(uname)" in
     dawn_needs="" ;;
 esac
 
+# What FOR says that is no language of shaders, with a + before each: for
+# what is built with shaders of one language, whatever FOR says.
+besides() {
+  for word in $(echo "$FOR" | tr '+' ' '); do
+    case "$word" in
+      wasm|wgsl|spirv|msl) ;;
+      *) printf '+%s' "$word" ;;
+    esac
+  done
+}
+
+# What a module is built for where the shaders' language is not said by
+# how it is built: what FOR says, and WGSL if that names no language, nor
+# wasm, which is the module by itself.
+wanted() {
+  if [ "$FOR" = "$(besides | sed 's/^+//')" ]; then
+    echo "wgsl$(besides)"
+  else
+    echo "$FOR"
+  fi
+}
+
+# Whether a build is for checks: $1 is what it is for, as FOR says it.
+for_checks() {
+  case "+$1+" in *+checks+*) return 0 ;; esac
+  return 1
+}
+
+# The C compiler's flags that keep each of a module's functions one by
+# itself, for the names of a trap. gcc would make one function of those
+# that do the same, as all do that only trap; clang does not, and does
+# not know the last flag.
+kept_apart() {
+  printf '%s' "-fno-inline -fno-optimize-sibling-calls"
+  if "$1" -Werror -fno-ipa-icf -E -x c /dev/null > /dev/null 2>&1; then
+    printf ' %s' -fno-ipa-icf
+  fi
+}
+
 # Builds a module from its top file, into out/, with its shaders written
 # for the host that the tree has, a browser, whose GPU takes WGSL; or
 # for what FOR says.
 compile() {
   node tools/run.mjs out/schwac.wasm "$1" \
-    "out/$(basename "$1" .schwa).wasm" "${FOR:-wgsl}"
+    "out/$(basename "$1" .schwa).wasm" "$(wanted)"
+}
+
+# Builds a module of the tests to check itself as it runs, into
+# out/checks/.
+with_checks() {
+  mkdir -p out/checks
+  node tools/run.mjs out/schwac.wasm "$1" \
+    "out/checks/$(basename "$1" .schwa).wasm" wgsl+checks
 }
 
 # The files of the apps and the games.
@@ -360,6 +419,34 @@ tops() {
   done
   true
 }
+
+# Most of these take nothing more, and a word that did nothing would
+# seem to have done something.
+case "$1" in
+  program|bench|measure) most=$# ;;
+  wat|native|native-metal) most=2 ;;
+  *) most=1 ;;
+esac
+if [ $# -gt $most ]; then
+  shift $most
+  echo "build: nothing here takes $*. What a module is built for is said \
+by FOR, as FOR=wgsl+checks ./build fireflies" >&2
+  exit 1
+fi
+
+# And what makes no module of the caller's takes no checks from FOR. The
+# tests build theirs both ways. demo/ is kept, and served as it is, and
+# what ./build measure says is what a change is weighed by: neither is
+# to have a module in it that is for tests, only since FOR says so to
+# the whole shell.
+case "$1" in
+  test|bench|demo|measure|schwac-native|wasm2c|host|host-*)
+    if for_checks "$FOR"; then
+      echo "build: ./build $1 takes no checks, which FOR says: an app has \
+them, or a program, as by ./build program FILE --checks" >&2
+      exit 1
+    fi ;;
+esac
 
 case "${1:-all}" in
   all)
@@ -406,6 +493,21 @@ case "${1:-all}" in
     node tests/certs.mjs out/certs.wasm
     compile tests/mp3.schwa
     node tests/mp3.mjs out/mp3.wasm
+    # and the same again of modules that check what they do with their
+    # memory; and that such a module stops at each mistake with it
+    for name in units threads matrix lanes sound clip ui unicode numbers \
+      urls; do
+      with_checks "tests/$name.schwa"
+      node tools/test.mjs "out/checks/$name.wasm"
+    done
+    for name in crypto certs mp3; do
+      with_checks "tests/$name.schwa"
+      node "tests/$name.mjs" "out/checks/$name.wasm"
+    done
+    for name in heap-checks kept-strings; do
+      with_checks "tests/$name.schwa"
+      node tests/heap-checks.mjs "out/checks/$name.wasm" out/threads.wasm
+    done
     tests/programs.sh
     tests/compile.sh
     node tests/checked.mjs
@@ -476,6 +578,7 @@ $runtime has none"
     static=""
     bounds=""
     strip=""
+    apart=""
     binary out/schwac.wasm out/native out/schwac-native
     # it is the compiler if it builds the compiler as the compiler does
     out/schwac-native schwa/schwac.schwa out/native/schwac.wasm > /dev/null
@@ -499,18 +602,30 @@ it builds the compiler as the compiler builds itself; $built" ;;
     static=""
     bounds=""
     strip=""
+    apart=""
+    words="${FOR:-wasm}"
     for option in "$@"; do
       case "$option" in
         --native) cpu="$cpu -march=native" ;;
         --static) static=yes ;;
         --bounds) bounds=yes ;;
         --strip) strip=yes ;;
-        --debug) cpu="$cpu -fno-inline -fno-optimize-sibling-calls" ;;
+        --debug) apart=yes ;;
+        --checks) words="$words+checks" ;;
         *) echo "build: ./build program FILE takes --native, --static, \
---bounds, --strip and --debug, and not $option" >&2
+--bounds, --strip, --debug and --checks, and not $option" >&2
            exit 1 ;;
       esac
     done
+    # a mistake is said by the name of the function that it stops in
+    if for_checks "$words"; then
+      apart=yes
+      if [ -n "$strip" ]; then
+        echo "build: a program with checks says a mistake by a function's \
+name, and --strip takes the names away" >&2
+        exit 1
+      fi
+    fi
     [ -z "$WABT" ] && [ -e host/c/unpacked/wabt/bin/wasm2c ] &&
       WABT=host/c/unpacked/wabt
     wasm2c="${WABT:+$WABT/bin/}wasm2c"
@@ -523,10 +638,17 @@ it builds the compiler as the compiler builds itself; $built" ;;
 $runtime has none"
     compiler
     name="$(basename "$source" .schwa)"
-    said="$(node tools/run.mjs out/schwac.wasm "$source" "out/$name.wasm")" ||
-      { echo "$said" >&2; exit 1; }
+    said="$(node tools/run.mjs out/schwac.wasm "$source" "out/$name.wasm" \
+      "$words")" || { echo "$said" >&2; exit 1; }
     binary "out/$name.wasm" "out/native/$name" "out/$name-program"
-    echo "out/$name-program: $(wc -c < "out/$name-program") bytes" ;;
+    echo "out/$name-program: $(wc -c < "out/$name-program") bytes"
+    # it may end with 0 and never have looked at the blocks that it
+    # keeps: a function that nothing calls is not in the module
+    if for_checks "$words" &&
+        ! grep -aq 'heap-check!' "out/$name.wasm"; then
+      echo "a block is looked at as it is given back; one that is never \
+given back is looked at by (heap-check!), and nothing in $source calls it"
+    fi ;;
   host)
     wasmtime="${WASMTIME:-host/c/unpacked/wasmtime}"
     dawn="${DAWN:-host/c/unpacked/dawn}"
@@ -676,8 +798,9 @@ headers (libvulkan-dev), and pkg-config finds not all of them"
     compiler
     made="out/native/$2-$shaded"
     mkdir -p "out/$shaded" "$made" "$objects"
-    node tools/run.mjs out/schwac.wasm "$top" "out/$shaded/$2.wasm" \
-      "$shaded" > /dev/null
+    said="$(node tools/run.mjs out/schwac.wasm "$top" \
+      "out/$shaded/$2.wasm" "$shaded$(besides)")" ||
+      { echo "$said" >&2; exit 1; }
     # the module as C, and what stands between that and the host
     "$wasm2c" --enable-threads "out/$shaded/$2.wasm" -n app \
       -o "$made/app.c" || {
@@ -690,6 +813,12 @@ has" >&2
       > "$made/glue.c"
     with="${WABT:+-I$WABT/include} -I$runtime ${SIMDE:+-I$SIMDE} \
 -DWASM_RT_ENABLE_SIMD"
+    # with checks, a trap says the functions that it was in
+    apart=""
+    if for_checks "$FOR"; then
+      apart="$(kept_apart gcc)"
+      with="$with -DWASM_RT_TRAP_HANDLER=ggg_trapped"
+    fi
     # the host, with what stands in for an engine where wasmtime's
     # header would be found; and wasm2c's own files
     for file in $gpu host/c/font.c host/c/sound.c host/c/session.c \
@@ -704,7 +833,7 @@ has" >&2
         -o "$objects/$file.o"
     done
     # no multiply and add fused into one rounding, as binary() says
-    gcc -std=gnu11 -O2 -ffp-contract=off -w $with \
+    gcc -std=gnu11 -O2 -ffp-contract=off $apart -w $with \
       -include host/c/native/vectors.h "-I$made" -c "$made/app.c" \
       -o "$made/app.o"
     gcc -std=gnu11 -O2 -Wall -Ihost/c/native $with \
@@ -749,19 +878,20 @@ has" >&2
     mkdir -p out/spirv
     for top in $(tops); do
       node tools/run.mjs out/schwac.wasm "$top" \
-        "out/spirv/$(basename "$top" .schwa).wasm" spirv
+        "out/spirv/$(basename "$top" .schwa).wasm" "spirv$(besides)"
     done ;;
   msl)
     compiler
     mkdir -p out/msl
     for top in $(tops); do
       node tools/run.mjs out/schwac.wasm "$top" \
-        "out/msl/$(basename "$top" .schwa).wasm" msl
+        "out/msl/$(basename "$top" .schwa).wasm" "msl$(besides)"
     done ;;
   wat)
     for top in "apps/$2.schwa" "games/$2.schwa"; do
       if [ -e "$top" ]; then
-        scheme --script meta/build.ss "$top"
+        words="$(besides)"
+        scheme --script meta/build.ss "$top" "$2" ${words#+}
         echo "out/$2.wat"
         exit
       fi

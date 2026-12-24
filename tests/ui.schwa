@@ -5,10 +5,10 @@
 ;;; end.
 
 (module (tests ui)
-  (import (ggg base) (ggg vec) (ggg text) (ggg gfx) (ggg shell) (ggg ui kit)
-          (ggg ui themes) (ggg ui controls) (ggg ui edit) (ggg ui lists)
-          (ggg ui dates) (ggg ui charts) (ggg ui reader) (ggg ui plot)
-          (only (ggg math) pow-f64)))
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg gfx) (ggg shell)
+          (ggg ui kit) (ggg ui themes) (ggg ui controls) (ggg ui edit)
+          (ggg ui lists) (ggg ui dates) (ggg ui charts) (ggg ui reader)
+          (ggg ui plot) (only (ggg math) pow-f64)))
 
 ;; Begins a frame of the kit, on a screen 800 by 600.
 (func (begin!)
@@ -556,3 +556,22 @@
     (doc-clear! d)
     (check (= (doc-count d) 0))
     (doc-free! d)))
+
+;; A document's own record is made of memory that was used before, and
+;; its first words are no deeper than any other's.
+(test a-document-in-used-memory
+  (let ([used ((@ u8) (mem-alloc none (size-of doc)))])
+    (memory.fill used #x7f (size-of doc))
+    (mem-free none (i32 used) (size-of doc)))
+  (let ([d (doc-new)]
+        [(bytes n) (str-span "words\n\nand more")])
+    (doc-markdown! d bytes n)
+    (check (block-is? d 0 doc-text "words"))
+    (check (= (doc-depth d 0) 0))
+    (check (= (doc-depth d 1) 0))
+    (doc-free! d)))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

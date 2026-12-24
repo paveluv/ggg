@@ -374,11 +374,11 @@ key and of what is deciphered, X25519 of its private key, the P-256
 exchange, and the compare of a tag.
 
 - No `if`, `br_if`, loop count or `select` on a secret, and no address
-  that depends on one: a choice is made by masks, `(bit-xor b
-  (bit-and (bit-xor a b) m))`, a where m has bits and b elsewhere,
-  with the mask made by shifts. V8 makes
-  a `select` of floats a jump (SCHWA.md 11), and an engine owes us
-  nothing of the time of any of them: masks are what is left to it.
+  that depends on one: a choice is made by masks, `(bit-xor b (bit-and
+  (bit-xor a b) m))`, a where m has bits and b elsewhere, with the mask
+  made by shifts. V8 makes a `select` of floats a jump
+  (schwa-manual/fast-cpu.md), and an engine owes us nothing of the time
+  of any of them: masks are what is left to it.
 - **AES with no table**: an S-box read from memory at a secret's
   address is the classic leak. Four blocks at a time are bits laid side
   by side in eight `i64`s, and the S-box is a circuit of `bit-and` and
@@ -603,10 +603,10 @@ Each a commit that the suite passes.
 5. **DER, X.509, PEM and the store**, with the chains made by
    `openssl`.
 6. **TLS 1.3** as a stream, against `node:tls`.
-7. **`https` in the download; the demo**; `SCHWA.md` (a section on
-   the network), `host/README.md` (What a host does), `README.md` (the
-   layers, the demo). Measured: each layer's bytes, a handshake's
-   time, the ciphers' speed; this file's tables made true.
+7. **`https` in the download; the demo**; `schwa-manual/network.md`,
+   `host/README.md` (What a host does), `README.md` (the layers, the
+   demo). Measured: each layer's bytes, a handshake's time, the ciphers'
+   speed; this file's tables made true.
 8. **TLS 1.2**, if decision 3 asks for it.
 9. **One real download** from the internet, by the demo and by the
    program, when you say so; and the browser's way (decision 1)
@@ -790,9 +790,9 @@ said here.
   takes (`label-danger`, a style more of `ggg/ui`). Found on the way:
   serve-tls's /big had bytes past its line 94,000 that were not
   letters, a remainder of a number below 0.
-- **10. A request of the app's own**, asked for by an app on
-  2026-12-19 (a POST of JSON with a key in a field, to a service of
-  voices): `request-new`, `request-field!`, `(request.body r)` and
+- **10. A request of the app's own**, 2026-12-19, as one that an app
+  sends to a service (a POST of JSON, say, with a key in a field of
+  its head): `request-new`, `request-field!`, `(request.body r)` and
   `download-send` in `ggg/net/http` and `ggg/net/download`, as What an
   app can do has it. The head is written by `http-request-head!`, for a
   connection of schwa's with ggg's fields and for a browser with the

@@ -84,10 +84,9 @@ function held(name, wanted) {
 }
 // no variable; then a, b, 16, shl, add, and the end
 held('end-of', '00 20 00 20 01 41 10 74 6a 0b');
-// one i32; then a, the let's set of b to a * 3, b + b, add, and the end:
-// no block around the let
-held('let-in-sum', '01 01 7f 20 00 20 00 41 03 6c 21 01 20 01 20 01 6a ' +
-     '6a 0b');
+// one i32; then a, the let's b set to a * 3 and kept on the stack, b,
+// b + b, add, and the end: no block around the let
+held('let-in-sum', '01 01 7f 20 00 20 00 41 03 6c 22 01 20 01 6a 6a 0b');
 
 console.log(`a call that is written out costs what its body does, where ` +
             `its operands are variables or numbers, and a let's variable ` +

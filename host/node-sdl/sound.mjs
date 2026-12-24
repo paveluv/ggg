@@ -17,6 +17,8 @@
 // often as a device would take them, and nobody hears them, which is
 // how a test has it.
 
+import { why } from '../js/ggg-thread.js';
+
 const BLOCK = 256;              // the frames made at a time
 const AHEAD = 0.045;            // the seconds kept in the queue
 
@@ -47,8 +49,7 @@ export function soundOf(sdl, bytes, { stopped, log, mute } = {}) {
 
   function stop(e) {
     its = null;
-    stopped?.(`its sound: ${e instanceof WebAssembly.Exception
-      ? 'it threw something that nothing caught' : String(e.message ?? e)}`);
+    stopped?.(`its sound: ${why(e)}`);
   }
 
   try {

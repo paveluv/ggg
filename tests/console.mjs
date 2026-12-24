@@ -11,7 +11,7 @@
 // A second thread stands in for the page, which raises the word that a
 // running statement looks at whenever it sends something: so the
 // statement waits, and this thread goes on with its keys.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { nodeImports, nodeMemory } from '../host/node/node.mjs';
 import { session } from '../host/js/ggg-session.js';
@@ -477,6 +477,29 @@ key(RETURN);
 await until('1 mixed could run nowhere: it goes to cells, a shader\'s '
             + 'memory, which only a shader does; and it reads level, a '
             + 'global, which no shader does');
+
+// a library that a mistake kept from loading leaves no shader behind:
+// mended and imported again, its shader is the session's once
+mkdirSync('out/mended', { recursive: true });
+const shading = (rest) => writeFileSync('out/mended/shading.schwa',
+  `(library (out mended shading) (layer 5) (import (ggg base)))
+(shader-memory pool i32)
+(func (pour [x i32] [y i32]) (i32.store (+ pool x) (+ x y)))
+(shader pouring pour)
+${rest}`);
+shading('(func (wrong [x nope]))\n');
+type('(import (out mended shading))');
+key(RETURN);
+await until('1 out/mended/shading.schwa:5: nope is not a type');
+shading('');
+type('(import (out mended shading))');
+key(RETURN);
+await until('0 imported (out mended shading)');
+type('(shader again fill)');
+key(RETURN);
+await until('0 the shader again is written, with fill');
+want('the shader of a library that was mended is there once',
+     shaded.match(/^\/\/! shader \d+ pouring/mg)?.length, 1);
 
 // SEEN=1 shows what the console had at the end
 if (process.env.SEEN) console.log(string(app.seen()));

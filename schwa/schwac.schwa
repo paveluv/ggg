@@ -5,6 +5,7 @@
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm wgsl
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm places
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm names
+;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm checks
 ;;;   node tools/run.mjs schwac.wasm --lib ../ggg file.schwa file.wasm
 ;;;
 ;;; The second is for a host whose GPU takes WGSL: the module's shader
@@ -16,10 +17,12 @@
 ;;; in it, for a debugger: a module says its functions' names always,
 ;;; and its variables' only when it is built so, since nothing that
 ;;; runs reads them, and they were more than a fifth of this compiler.
-;;; The last builds a project of another folder, whose libraries are
-;;; looked for in the working folder and then in ../ggg, where schwa's
-;;; own (meta prelude) is, and the stack's: --lib FOLDER, anywhere and
-;;; as often as wanted, says a folder to look in after those before it.
+;;; The fifth is for tests: (built-for? checks) is true in the module,
+;;; and its libraries then check what it does as it runs. The last
+;;; builds a project of another folder, whose libraries are looked for
+;;; in the working folder and then in ../ggg, where schwa's own (meta
+;;; prelude) is, and the stack's: --lib FOLDER, anywhere and as often as
+;;; wanted, says a folder to look in after those before it.
 ;;;
 ;;; `schwac --version` says "schwac", and the commit that it was built at
 ;;; where it is a binary of the machine's (./build schwac-native), which
@@ -36,8 +39,8 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg file)
           (ggg program) (ggg atoms)
           (schwa fail) (schwa defs) (schwa encode) (schwa build)
-          (schwa expand) (schwa shade) (schwa wgsl) (schwa spirv)
-          (schwa msl)))
+          (schwa suggest) (schwa expand) (schwa shade) (schwa wgsl)
+          (schwa spirv) (schwa msl)))
 
 ;; Returns a file's name without the directories it is in and without
 ;; what follows its last dot: games/fireflies.schwa is fireflies.
@@ -56,8 +59,9 @@
 ;; word, or words with + between them, each a language that the
 ;; module's shaders are written in beside its code (wgsl), or wasm,
 ;; which is the code itself and always there. So `wasm+wgsl` says what
-;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does. `places` and
-;; `names` are no languages: each asks one thing more of the build.
+;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does. `places`,
+;; `names` and `checks` are no languages: each asks one thing more of
+;; the build.
 (func (targets! [said (@ str)])
   (let ([from 0])
     (for (i 0 (+ (str-len said) 1))
@@ -67,12 +71,15 @@
             (report-places!))
           (when (str=? name "names")
             (names-kept!))
+          (when (str=? name "checks")
+            (checks-kept!))
           (unless (or (str=? name "wasm") (str=? name "places")
-                      (str=? name "names"))
+                      (str=? name "names") (str=? name "checks"))
             (unless (shade-target-named name)
-              (fail (string-of "schwac writes a shader in "
-                               (str (shade-targets)) ", and not in "
-                               (str name))))
+              (fail (string-of "schwac knows no " (str name)
+                               ": a module is built for wasm, "
+                               (str (shade-targets))
+                               ", and with places, names or checks")))
             (shading! (bit-or shading
                               (writer.bit (sure (shade-target-named name)))))))
         (set! from (+ i 1))))))
@@ -103,8 +110,8 @@
       (unless (>= (vec-count said) 2)
         (fail (string-of "schwac takes a file to build and a file to "
                          "write, and may be told the languages of its "
-                         "shaders, and with --lib FOLDER a folder to look "
-                         "for libraries in")))
+                         "shaders, and places, names or checks, and with "
+                         "--lib FOLDER a folder to look for libraries in")))
       (for (k 2 (vec-count said))
         (targets! ((@ str) (vec-i32 said k))))
       (set! file ((@ str) (vec-i32 said 0)))

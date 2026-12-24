@@ -177,23 +177,18 @@ of message that the compilers do not have.
 
 ## A build that checks
 
-An address of 0 that is read, an index past a buffer's end, and a
-block given back to the heap with another size than it was taken with
-are not caught: the numbers are wrong, or a trap comes far from the
+Built in part, 2026-12-23: the word is `checks`, and the heap and the
+frame look at what is done with their memory (schwa-manual/memory.md,
+"Memory with checks"). The getters of the compiler's forms
+(`schwa/forms.schwa`), which ask nothing, look first in such a build
+too. Not caught yet: an address of 0 that is read, and an index past a
+buffer's end. The numbers are wrong, or a trap comes far from the
 mistake.
 
-Where, as of 2026-12-06: the getters of the compiler's forms
-(`schwa/forms.schwa`), which read a field of what they are given and
-ask nothing. A build in which they look first is made of a constant,
-`(const forms-checked 0)`, that a test writes again as 1 in a copy of
-the compiler's source (`tests/checked.mjs`): the word that would
-build it is that copy.
-
-Where, as of 2026-12-11: a project of films kept apart from the tree,
-whose agent was asked what schwa lacked. A store past the end of a
-`buffer` ran off the end of memory and trapped; had it stayed inside
-memory, it would have written over what was next, unseen. It asked for
-a build that catches a load or a store outside its `buffer`.
+Where, as of 2026-12-24: a gradient that was begun when a frame's
+`extras` were nearly full wrote up to 20 bytes past that buffer, over
+what was next, unseen (`ggg/gfx.schwa`, mended in 0a14bc1). What is
+wanted is a build that catches a load or a store outside its `buffer`.
 
 Considered: a word in a module that builds it with the checks, as
 `(interruptible)` builds its own in, at no cost where it is not said.
@@ -423,7 +418,7 @@ Where, as of 2026-12-06, in `schwa/*.schwa`:
 What it costs today: no bytes. The getters' looking was 34,002 bytes,
 9.9% of the compiler, twelve instructions at each read, and it found
 nothing in 2,000 files with a form mangled in each; it is behind
-`forms-checked` now, and `tests/checked.mjs` holds a compiler that
+`(built-for? checks)` now, and `tests/checked.mjs` holds a compiler that
 looks to the one that doesn't. What is given up is that a read of
 another kind, which only a mistake in the compiler makes, is said
 where it is.
@@ -498,9 +493,7 @@ clause: `[(str=? name "position") 15]`.
 Where, as of 2026-12-20: the compiler's writers of shaders, 276
 clauses, `schwa/spirv.schwa` 171 (builtins, a function's name to its
 instruction), `schwa/msl.schwa` 86, `schwa/shade.schwa` 17,
-`schwa/wgsl.schwa` 2. Asked for, 2026-12-20, by gggbob's PAIN.md (a port
-of a geometry engine): the command and keyword names of its language,
-dozens, by a `one-name?` of its own and chains of `str=?`.
+`schwa/wgsl.schwa` 2.
 
 What it costs today: no byte, the `cond` being what a case of strings
 would be built as; the name again in every clause.
@@ -517,16 +510,11 @@ the body, before each `return`, and in a `catch_all` that throws on.
 
 Where, as of 2026-12-20: `(frame-mark)` and `(frame-back! mark)` in
 `ggg/decimal.schwa` (3), `ggg/pool.schwa` (2), `schwa/session.schwa`
-(2), `schwa/build.schwa` and `ex-check` of `schwa/expand.schwa`. Asked
-for, 2026-12-20, by gggbob's PAIN.md: `scratch-triangles` of its
-`bob/ray-grid.schwa` puts a scratch arena in the scene's stead and puts
-the scene's back on a normal return and in a `catch_all`; and many
-short-lived vectors of three, each a record in the frame, that a
-function with early returns gives back. Beside them, 2026-12-23: gfx's
-`with-clip`, `with-translation` and `with-transform` put back after the
-body alone, and a `(break)`, `(continue)` or `(return)` out of one
-leaves the clip or the group as it is for what is drawn after. No
-drawing here or in the projects read so far leaves one early.
+(2), `schwa/build.schwa` and `ex-check` of `schwa/expand.schwa`.
+Beside them, 2026-12-23: gfx's `with-clip`, `with-translation` and
+`with-transform` put back after the body alone, and a `(break)`,
+`(continue)` or `(return)` out of one leaves the clip or the group as it
+is for what is drawn after. No drawing here leaves one early.
 
 What it costs today: the setting back at each way out, and a way out
 that forgets it, which nothing checks.
@@ -540,9 +528,7 @@ through; and its general form, `(undo-after (set-back form) body
 
 Not the language's: a library's, kept here as the next format that a
 clip may be read of, if one is wanted. MP3 is decoded in schwa since
-2026-12-19 (`ggg/mp3.schwa`): the picture book that asked
-(LETTER-TO-GGG.md of the German project, item 11) asked for MP3 or
-Ogg/Opus, and its narration comes as MP3. Opus is smaller for speech
+2026-12-19 (`ggg/mp3.schwa`). Opus is smaller for speech
 at the same quality, and is two coders in one, SILK's for speech and
 CELT's, with a coder of ranges under both, in Ogg's pages: a decoder
 several times the size of MP3's.
@@ -551,11 +537,11 @@ several times the size of MP3's.
 
 A loop with a call in it anywhere, even on a path that is never taken,
 has V8 store what the loop carries and load it again at each turn
-(SCHWA.md, "No call in a hot loop"). Today such a loop is written as
-two: a loop of what is quick with no call, left by a `br` for the rare
-case, inside a loop that does that case and goes back. A branch hint
-(`branchHinting`, in Chrome, Safari and Node 26 by default, Firefox
-behind a flag) says the same with no second loop.
+(schwa-manual/fast-cpu.md, "No call in a hot loop"). Today such a loop
+is written as two: a loop of what is quick with no call, left by a `br`
+for the rare case, inside a loop that does that case and goes back. A
+branch hint (`branchHinting`, in Chrome, Safari and Node 26 by default,
+Firefox behind a flag) says the same with no second loop.
 
 Where, as of 2026-12-19: `chars-width` and `draw-chars` of
 `ggg/gfx.schwa`, text whose glyphs are drawn against a glyph not drawn
@@ -564,6 +550,47 @@ yet, or a character past ASCII.
 Considered: nothing yet; it is not measured whether V8's hint does
 what the second loop does.
 
+## Smaller code still to be had
+
+What `schwa/trim.schwa` leaves. Each is less than its code would take
+today, or needs a design. In schwac, measured on 2026-12-23:
+
+- `(and p compare)` where p is no compare, by `select`: about 20 sites,
+  64 bytes.
+- The arms of an `if` swapped to lose an `eqz`: 161 bytes.
+- Two or more values that are set one after another and then read in that
+  order, each once, could stay on the stack: 11 sites, about 100 bytes.
+- A variable that is set once and read once, but not at once: 2,688 of
+  schwac's 6,356 variables. Most can't go without moving code past other
+  code, so it must be known that neither can change the other.
+- `not` of two compares that were joined: about 40 bytes.
+- Ranges of an i64, of a module's variable, and with another test between
+  the ends.
+
+## Suggestions for more names
+
+Where a name is not defined, the compilers say what was meant
+(schwa-manual/tools.md, "Mistakes"). They say nothing yet of:
+
+- a name in an import;
+- a name after `place-of`, `(sub ...)`, `is?` and `case-is`, a `data`'s
+  type, and the name of a block;
+- `shot-speed` or `s.speed` for `shot.speed`: about 250 bytes, and none
+  of 127 mistakes that were written down;
+- `(improt ...)` at a session's prompt;
+- more words of other languages: `<<`, `>>`, `logand`, `null?`,
+  `foreach`, `progn`. Each is a row of a table.
+
+`(ggg math-fits)` exports coefficients called `log-2`, `atan-2`, `exp-2`,
+`sin-1` and `cos-0`, so who writes `log-2` for a logarithm is sent there.
+Names such as `fit-log-2` would end it.
+
+## A for in the end of a for
+
+`for` asks the type of its ends, which expands them once more. So a `for`
+in the end of a `for` is expanded twice, and n of them, one in another's
+end, 2^n times: 16 take 400 MB. Only a macro would write so many.
+
 ## Mistakes that are known to be taken
 
 Not wishes: each is to be refused, with a part of
@@ -571,6 +598,13 @@ Not wishes: each is to be refused, with a part of
 
 - A `for` whose step is written out as 0 never ends.
 - A library whose header exports one name twice.
+- `call_indirect` by a signature that names another type of place than
+  the function in the table does.
+- `ref.test` and `ref.cast` between struct types of one shape, which
+  WebAssembly takes for one type.
+- Memory that nothing has written, read as a record: a kind's number that
+  was never set, a field of `(@ T)` that is still 0. SAFETY.md has what
+  is planned.
 - A name with `{`, `}`, `|`, `\`, `,` or a backquote in it, or a `#`
   after its first letter, is a name to the compiler in schwa alone:
   to its reader a name is whatever is no bracket, quote nor space.

@@ -72,6 +72,7 @@
     (set! (doc.gathered d) (text-of none))
     (set! (doc.laid-count d) -1)
     (set! (doc.kind d) doc-text)
+    (set! (doc.depth d) 0)
     (set! (doc.mark d) none)
     (set! (doc.fresh d) 1)
     d))

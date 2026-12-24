@@ -59,6 +59,8 @@ function make(library, hex) {
     throw new Error(`a piece of ${library} is not interruptible`);
   }
   const imports = nodeImports(module, () => memory, [], memory, kept);
+  // a stop that was asked for while it was compiled is not for its start
+  if (word) Atomics.store(word, 0, 0);
   const { exports } = new WebAssembly.Instance(module, imports);
   Object.assign(kept[library] ??= {}, exports);
 }
@@ -86,12 +88,13 @@ function written(value, type) {
 function run(types) {
   let result;
   if (word) Atomics.store(word, 0, 0);
+  stops = 0;
   try {
     result = kept['(repl)']['%run']();
   } catch (e) {
     say(e instanceof WebAssembly.Exception
       ? 'it threw, and nothing caught it'
-      : e.message === 'unreachable' && stopped() ? 'it was stopped'
+      : e.message === 'unreachable' && stopped() ? wasStopped()
       : `it stopped: ${e.message}`);
     return;
   }
@@ -101,8 +104,12 @@ function run(types) {
 }
 
 // Whether the host has just told the code to stop: its "attention" was
-// asked with bit 1.
+// asked with bit 1. And whether that was asked for twice, the top bit:
+// then it may have been in the middle of a change.
 let stops = 0;
+let atOnce = false;
+const wasStopped = () => (atOnce
+  ? 'it was stopped, perhaps in the middle of a change' : 'it was stopped');
 function stopped() {
   const was = stops;
   stops = 0;
@@ -111,6 +118,7 @@ function stopped() {
 kept.host = {
   attention(raised) {
     if (raised & 1) stops++;
+    atOnce = raised < 0;
     return raised & 1;
   },
 };
@@ -137,7 +145,7 @@ function act(answers) {
             .replace(/^%run: /, ''));
       }
     } catch (e) {
-      say(`the host: ${e.message}`);
+      say(stopped() ? wasStopped() : `the host: ${e.message}`);
     }
   }
 }

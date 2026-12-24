@@ -29,17 +29,35 @@
 ;;; Running out of memory is a trap, as is asking a vector for what it
 ;;; doesn't hold: a program that goes on after either is wrong already.
 ;;;
+;;; A module that is built with `checks`, for tests, has a heap that
+;;; looks at what is done with it, and stops the module at a block that
+;;; is freed twice, or with another size, or written past its end or
+;;; after it was freed: see `checks` below. No other build has any of
+;;; that. Such a build is asked for so (host/README.md):
+;;;
+;;;   FOR=wgsl+checks ./build fireflies       an app
+;;;   ./build program tests/get.schwa --checks       a program
+;;;   node tools/run.mjs out/schwac.wasm f.schwa out/f.wasm wasm+checks
+;;;
+;;; (heap-check!) looks at every block at once, and (heap-check-some!) at
+;;; some, the next each time; neither does anything in another build. An
+;;; app's frames call the second. A program of the command line, or a
+;;; test, calls the first at its end, or what it never gives back is not
+;;; looked at.
+;;;
 ;;; The heap is every thread's: where the module's memory is shared, a
 ;;; block is taken and given back under a lock, by whichever thread. An
 ;;; arena is one thread's at a time, and takes the lock only for a chunk,
 ;;; so a thread that makes much does well to make it in an arena.
 
 (library (ggg heap)
-  (layer 0)
+  (layer 0) (uninterruptible)
   (import (ggg lock))
-  (export heap-alloc heap-free heap-resize
+  (export heap-alloc heap-free heap-resize heap-check! heap-check-some!
+          heap-look-also
           arena arena-new arena-alloc arena-reset! arena-free!
-          mem-alloc mem-free mem-resize mem-new))
+          mem-alloc mem-free mem-resize mem-new mem-unset! mem-unset?
+          must-be-set size-must-be-set memory-used-up))
 
 ;;; ---------------------------------------------------------------- pages
 ;;; The heap is the pages that the module's memory grows by, 64 KB each.
@@ -62,13 +80,37 @@
 (func inline (heap-lock) -> (@ i32)
   (place-of (heap-own.lock heap-cells)))
 
+;; Takes the heap for this thread, which all that follows is done under,
+;; and gives it up again.
+;;
+;; A module that is interruptible may be called again after it stopped,
+;; as a session is. A trap can come while the heap is this thread's: the
+;; stack may run out in any function that is called there. So such a
+;; module keeps whether the heap is this thread's, in a variable, which
+;; each thread has of its own; and one that comes to take what it has
+;; goes on, where it would wait for itself for ever. What the trap left
+;; is whole: no list of the heap's is half changed where a function is
+;; called, or memory is asked for; and from where a block is taken, or
+;; given back, to the end of heap-alloc or heap-free, nothing is called.
+(var heap-held i32 0)
+(macro (heap-hold!)
+  (if (and (shared-memory?) (interruptible?))
+      (then (unless heap-held (lock! (heap-lock)))
+            (set! heap-held 1))
+      (else (lock! (heap-lock)))))
+(macro (heap-let-go!)
+  (unlock! (heap-lock))
+  (if (and (shared-memory?) (interruptible?)) (set! heap-held 0)))
+
 ;; The place that a run of n pages ends at, which is where the pages
 ;; after it begin.
 (macro (run-end run n)
   ((@ page-run) (+ ((@ u8) run) (shl n page-shift))))
 
 ;; Traps, as memory that can't grow any more does: a trap of its own,
-;; so that what the host says of it names it.
+;; so that what the host says of it names it. In a build with checks a
+;; size of nearly 2 GB or more stops here too: it is most often one that
+;; was worked out of something that is wrong.
 (func (memory-used-up) -> never
   (unreachable))
 
@@ -88,7 +130,10 @@
           (return (run-end run left))))
       (set! before run)))
   (let ([old (memory.grow n)])
-    (when (= old -1) (memory-used-up))
+    (when (= old -1)
+      ;; the module may be called again, and other threads run on
+      (heap-let-go!)
+      (memory-used-up))
     ((@ page-run) (shl old page-shift))))
 
 ;; Gives back the n pages at `at`.
@@ -166,7 +211,9 @@
 ;; Returns a block of n bytes, the heap being this thread's for now.
 (func (heap-take [n i32]) -> i32
   (when (>u n small-most)
-    (return (i32 (pages-alloc (pages-of n)))))
+    ;; as many as pages-of says, and of nearly 4 GB not none: as many as
+    ;; that is, which memory never has
+    (return (i32 (pages-alloc (+ (shr-u (- n 1) page-shift) 1)))))
   (let ([list (class-list (class-of n))]
         [block (some-or (^ list) (class-refill (class-of n)))])
     (set! (^ list) (free-block.next block))
@@ -185,17 +232,22 @@
 ;; Returns a block of n bytes: an address, and no place until its taker
 ;; says what is there.
 (func (heap-alloc [n i32]) -> i32
-  (lock! (heap-lock))
+  (when (built-for? checks)
+    (return (block-take n block-of-heap none)))
+  (heap-hold!)
   (let ([block (heap-take n)])
-    (unlock! (heap-lock))
+    (heap-let-go!)
     block))
 
 ;; Gives back the block at `at`, of n bytes; 0 is no block, and is left
 ;; alone.
 (func (heap-free [at i32] [n i32])
-  (lock! (heap-lock))
+  (when (built-for? checks)
+    (when at (block-end! at n block-of-heap))
+    (return))
+  (heap-hold!)
   (heap-give at n)
-  (unlock! (heap-lock)))
+  (heap-let-go!))
 
 ;; Whether blocks of a and of b bytes are the same block.
 (func (same-block? [a i32] [b i32]) -> i32
@@ -208,6 +260,7 @@
 ;; that is big enough, or else another, the old one given back.
 (func (heap-resize [at i32] [old i32] [new i32]) -> i32
   (when (= at 0) (return (heap-alloc new)))
+  (when (built-for? checks) (return (block-move none at old new)))
   (when (same-block? old new) (return at))
   (let ([to (heap-alloc new)])
     (memory.copy ((@ u8) to) ((@ u8) at) (min-u old new))
@@ -237,9 +290,12 @@
     (set! (arena.end a) 0)
     a))
 
-;; Takes a chunk that has room for a block of n bytes.
+;; Takes a chunk that has room for a block of n bytes. It is a multiple
+;; of 8 bytes, so that where the next block goes is never past its end.
 (func (arena-grow [a (@ arena)] [n i32])
-  (let ([bytes (max-u (+ n (size-of arena-chunk)) arena-chunk-bytes)]
+  (when (>u n #xfffffff0) (memory-used-up))
+  (let ([bytes (max-u (bit-and (+ n (+ (size-of arena-chunk) 7)) -8)
+                      arena-chunk-bytes)]
         [chunk ((@ arena-chunk) (heap-alloc bytes))])
     (set! (arena-chunk.before chunk) (arena.chunk a))
     (set! (arena-chunk.bytes chunk) bytes)
@@ -250,22 +306,26 @@
 ;; Returns a block of n bytes that lasts until the arena is reset or
 ;; freed, at a multiple of 8.
 (func (arena-alloc [a (@ arena)] [n i32]) -> i32
+  (when (built-for? checks) (return (arena-block a n)))
   (let ([at (bit-and (+ (arena.top a) 7) -8)])
-    (when (or (= (arena.chunk a) none) (>u (+ at n) (arena.end a)))
+    (when (or (= (arena.chunk a) none) (>u n (- (arena.end a) at)))
       (arena-grow a n)
       (set! at (arena.top a)))
     (set! (arena.top a) (+ at n))
     at))
 
-;; Gives back every block the arena handed out.
+;; Gives back every block the arena handed out. A chunk is no longer
+;; the arena's as it is given back, so that none is given back twice if
+;; the stack runs out here.
 (func (arena-reset! [a (@ arena)])
-  (let ([at (arena.chunk a)])
-    (while-some (chunk at)
-      (set! at (arena-chunk.before chunk))
-      (heap-free (i32 chunk) (arena-chunk.bytes chunk))))
-  (set! (arena.chunk a) none)
+  (when (built-for? checks)
+    (arena-blocks-back! a)
+    (set! (arena.chunk a) none))
   (set! (arena.top a) 0)
-  (set! (arena.end a) 0))
+  (set! (arena.end a) 0)
+  (while-some (chunk (arena.chunk a))
+    (set! (arena.chunk a) (arena-chunk.before chunk))
+    (heap-free (i32 chunk) (arena-chunk.bytes chunk))))
 
 ;; Gives back the arena and all it handed out.
 (func (arena-free! [a (@ arena)])
@@ -277,6 +337,7 @@
 ;;; an arena.
 
 (func (mem-alloc [who (@? arena)] [n i32]) -> i32
+  (when (built-for? checks) (place-must-be-set (i32 who)))
   (if-some (a who)
     (then (arena-alloc a n))
     (else (heap-alloc n))))
@@ -284,9 +345,15 @@
 ;; Gives a block back to the heap; an arena gives its blocks back all at
 ;; once, so there this does nothing.
 (func (mem-free [who (@? arena)] [at i32] [n i32])
+  (when (built-for? checks)
+    (place-must-be-set (i32 who))
+    (when (and who at) (block-end! at n block-of-arena)))
   (unless who (heap-free at n)))
 
 (func (mem-resize [who (@? arena)] [at i32] [old i32] [new i32]) -> i32
+  (when (built-for? checks)
+    (place-must-be-set (i32 who))
+    (when at (return (block-move who at old new))))
   (if-some (a who)
     (then (let ([to (arena-alloc a new)])
             (memory.copy ((@ u8) to) ((@ u8) at) (min-u old new))
@@ -296,9 +363,608 @@
 ;; (mem-new who type) takes memory for one of a type from who gives it,
 ;; and is its place, an (@ type); (mem-new who type count) is the place
 ;; of the first of so many. The type is a layout, or what a field can
-;; be.
+;; be. More of them than memory has bytes for stop the module in
+;; memory-used-up; of a count that is a constant nothing is asked as the
+;; code runs.
 (macro mem-new
   [(mem-new who type)
    ((@ type) (mem-alloc who (size-of type)))]
   [(mem-new who type count)
-   ((@ type) (mem-alloc who (* count (size-of type))))])
+   ((@ type) (mem-alloc who (mem-room count (size-of type))))])
+
+;; How many bytes `count` things of `size` bytes take, where that is a
+;; number that an i32 holds: a count that was read from a file, or came
+;; of a sum, may be any, and 2^30 + 1 numbers of four bytes would come
+;; out as 4 bytes.
+(func inline (mem-room [count i32] [size i32]) -> i32
+  (when (built-for? checks) (size-must-be-set count))
+  ;; things of one byte can be as many as they like, and so can those of
+  ;; none: a layout with no fields
+  (when (>u size 1)
+    (when (>u count (/u (i32 -1) size)) (memory-used-up)))
+  (* count size))
+
+;;; ---------------------------------------------------------------- checks
+;;; What is here is in a module only if it is built with `checks`. Each
+;;; block is then taken with a head before it, which says its size and
+;;; whose it is, and a guard after it, of 8 bytes or more:
+;;;
+;;;   head | the block | guard ...
+;;;
+;;; - A new block is filled with #x7f, so that what was never set in it
+;;;   is wrong in a way that shows: as a place it is past what memory
+;;;   there is, and traps when it is read; as a count or a length it is
+;;;   2,139,062,143, and what goes through so many comes to the end of
+;;;   memory; as an f32 or an f64 it is near the most that there is.
+;;; - A block that is given back has to be one, of the size that is said,
+;;;   with its guard as it was. It is filled with #x7f too, so that what
+;;;   reads it later reads no old value that still looks right.
+;;; - It is not handed out again at once: it waits in a queue, until
+;;;   1 MB of blocks of its class have been given back after it, or
+;;;   16 MB of those that are pages. Then it is looked at, and if
+;;;   anything was written in it since, the module stops.
+;;; - A block that is resized always moves.
+;;; - An arena has each of its blocks from the heap, so that all of this
+;;;   holds for them too. mem-free and mem-resize fill the old block
+;;;   where the memory is an arena's as well, and it stays so until the
+;;;   arena is reset, and goes back to the heap with the others.
+;;;
+;;; Each mistake stops the module in a function that is named for it,
+;;; which the trace then says first, and after it who gave the block
+;;; back, or was next to. A block is looked at only when it is given
+;;; back, when it has waited, by heap-check!, and as a frame begins
+;;; (heap-check-some!): so what wrote past a block or in a freed one is
+;;; not in the trace, but it came before; and the same is so of what
+;;; wrote in the frame's memory. To find it, put (heap-check!)
+;;; between the parts of what ran before, and run it again. The first
+;;; call that stops comes after the part that did it: then do the same
+;;; within that part. In a module with no checks the calls do nothing.
+;;;
+;;; A mistake is said once. What was written over is put back as it was
+;;; before the module stops, or what waits in its queue is let go: so
+;;; the tests of a module that run after it find a heap that is whole.
+;;; Only a head that was written over, of a block in use, stays so, and
+;;; stops the module each time that it is looked at.
+;;;
+;;; What nothing here sees: a buffer that is written past its end; a
+;;; store that goes past a block's guard into another block; a read past
+;;; a block, which gives the guard, or of a block that was given back,
+;;; which gives the fill, unless that is used as a place, a count or a
+;;; size; a store in a block that has left the queue; and a block that
+;;; nobody gives back, which is no mistake here, however many there are.
+;;;
+;;; A module takes more memory so: the head and the guard of each block,
+;;; each arena's block by itself, and what waits. For every class that a
+;;; program has blocks of, that is up to 1 MB, which stays the class's;
+;;; and a page that has one block in use is no other class's, so blocks
+;;; that are kept among many that are not may hold as much again. Where
+;;; memory can't grow, what waits is given up first, and the pages with
+;;; no block in use; but a module that says how far its memory may grow,
+;;; (shared-memory 1024), and is near it, may have to say more for a
+;;; build with checks.
+
+;; A block was given back that had been given back before.
+(func (block-freed-twice) -> never (unreachable))
+
+;; A block was to be resized that had been given back before: as by a
+;; vector that is pushed to after its arena was reset.
+(func (block-used-after-free) -> never (unreachable))
+
+;; A block was given back with another size than it was taken with.
+(func (freed-with-another-size) -> never (unreachable))
+
+;; Something wrote after the end of a block: its guard is not whole.
+(func (written-past-a-block) -> never (unreachable))
+
+;; Something wrote over a block's head: from before the block's first
+;; byte, or from past the end of the block before it, and its guard. An
+;; arena's block that was given back is still among those in use. Only
+;; its head says that it was: so if the word that says so was written
+;; over, this is said of it, and not written-after-free.
+(func (written-before-a-block) -> never (unreachable))
+
+;; What was given back is no block: an address that the heap never gave,
+;; or one inside a block, or a block of an arena given back to the heap
+;; or the other way round.
+(func (no-such-block) -> never (unreachable))
+
+;; Something wrote in a block after it was given back, or in its head or
+;; its guard; of an arena's block see written-before-a-block too. The
+;; trace says who gave back the block that pushed it out of the queue, or
+;; asked for the memory that it had, or whose turn it was to look, which
+;; has nothing to do with it.
+(func (written-after-free) -> never (unreachable))
+
+;; An arena was asked for a block, or to give its blocks back, after it
+;; was itself freed; or its record is one that was never set.
+(func (arena-used-after-free) -> never (unreachable))
+
+;; What says how much memory is wanted, or whose it is or where, or how
+;; much there is, was read from memory that was given back, or never
+;; set, or taken back with its frame: it is the fill, or was worked out
+;; of it as a size is (size-must-be-set). A vector or a map that was
+;; freed stops here at its next use, since its record was filled, and so
+;; does a string of the last frame that is drawn, copied or compared.
+(func (freed-or-never-set) -> never (unreachable))
+
+(layout block-head
+  [next (@? block-head)]                ; the next in the queue, or in
+                                        ; its arena the one before it
+  [newer (@? block-head)]               ; the block in use that was taken
+  [older (@? block-head)]               ; after it, and the one before
+  [bytes i32]                           ; the size it was taken with
+  [state i32]                           ; one of the four below
+  [sum i32])                            ; of all these (head-sum)
+(static-assert (= (rem (size-of block-head) 8) 0)
+  "a block after its head is at a multiple of 8")
+
+;; What the state says, which nothing else is likely to be, and is text
+;; for who looks at the memory: "heap", "aren", "free" and "gone". The
+;; last is a block that an arena was given back, once it is filled: it
+;; stays among the blocks in use until the arena is reset.
+(const block-of-heap #x70616568)
+(const block-of-arena #x6e657261)
+(const block-given-up #x65657266)
+(const block-gone #x656e6f67)
+
+(const unset-byte #x7f)
+(const unset-word (* unset-byte #x01010101))
+(const guard-byte #x5e)
+(const guard-least 8)
+
+;; The blocks that were given back and wait: a queue for each class, and
+;; after those one for blocks that are pages; and how many bytes of the
+;; heap's each queue holds.
+(layout block-queue
+  [first (@? block-head)]
+  [last (@? block-head)]
+  [bytes i32])
+(buffer block-queues block-queue (+ class-count 1))
+
+;; How many bytes are given back after a block before it leaves its
+;; queue. A class's blocks wait for less than pages do: they come from
+;; pages that no other class has again while a block of them is in use,
+;; so a program that keeps one block in many would soon hold most of
+;; the pages that ever waited.
+(const class-held-most (shl 1 20))
+(const pages-held-most (shl 16 20))
+
+;; The newest of the blocks in use, and where heap-check-some! goes on.
+(layout blocks-in-use [live (@? block-head)] [looked (@? block-head)])
+(buffer heap-used blocks-in-use 1)
+
+(func inline (head-of [at i32]) -> (@ block-head)
+  ((@ block-head) (- at (size-of block-head))))
+
+(func inline (block-at [h (@ block-head)]) -> (@ u8)
+  ((@ u8) (+ h 1)))
+
+;; A head says a sum of its fields, each taken so many times. So one that
+;; something wrote in is known before anything in it is relied on: a
+;; list that went where it says would leave memory, with the heap locked.
+;; The sum begins with a number of its own, or else a head of zeros
+;; would be whole.
+(func (head-sum [h (@ block-head)]) -> i32
+  (+ block-of-heap
+     (* 3 (i32 (block-head.next h)))
+     (* 5 (i32 (block-head.newer h)))
+     (* 7 (i32 (block-head.older h)))
+     (* 11 (block-head.bytes h))
+     (* 13 (block-head.state h))))
+
+;; Sets a field that the sum has `times` times, and the sum by as much:
+;; if it was wrong before, it still is.
+(macro (head-set! h field times value)
+  (let ([was (i32 (field h))])
+    (set! (field h) value)
+    (inc! (block-head.sum h) (* times (- (i32 (field h)) was)))))
+
+;; Whether a block's head is as the heap left it.
+(func (head-whole? [h (@ block-head)]) -> i32
+  (= (block-head.sum h) (head-sum h)))
+
+;; Stops unless it is, for a block that may be in use. The heap is this
+;; thread's, and nobody's when it stops.
+(func (head-look [h (@ block-head)])
+  (unless (head-whole? h)
+    (heap-let-go!)
+    (if (one-of (block-head.state h) block-given-up block-gone)
+        (written-after-free)
+        (written-before-a-block))))
+
+;; How many bytes the heap is asked for, for a block of n, and how many
+;; it has there.
+(func inline (block-asked [n i32]) -> i32
+  (+ n (size-of block-head) guard-least))
+
+(func (block-room [n i32]) -> i32
+  (let ([asked (block-asked n)])
+    (if (<=u asked small-most)
+        (class-size (class-of asked))
+        (shl (pages-of asked) page-shift))))
+
+;; Whether each of the n bytes at `at` is b.
+(func (all-bytes? [at (@ u8)] [n i32] [b i32]) -> i32
+  (let ([eight (* (i64 b) #x0101010101010101)]
+        [i 0])
+    (while (<=u (+ i 8) n)
+      (when (!= (i64.load align=1 ((@ i64) (+ at i))) eight) (return 0))
+      (inc! i 8))
+    (while (<u i n)
+      (when (!= (^ (+ at i)) b) (return 0))
+      (inc! i))
+    1))
+
+;; Where a block's guard is, and its size: all that the heap gave after
+;; the block.
+(func (block-guard [h (@ block-head)]) -> ((@ u8) i32)
+  (let ([n (block-head.bytes h)])
+    (values (+ (block-at h) n)
+            (- (block-room n) (size-of block-head) n))))
+
+(func (guard-whole? [h (@ block-head)]) -> i32
+  (all-bytes? (block-guard h) guard-byte))
+
+(func (guard-set! [h (@ block-head)])
+  (let ([(guard n) (block-guard h)])
+    (memory.fill guard guard-byte n)))
+
+;; Whether nothing was written in a block since it was given back.
+(func (left-alone? [h (@ block-head)]) -> i32
+  (and (guard-whole? h)
+       (mem-unset? (block-at h) (block-head.bytes h))))
+
+;; Makes n bytes at `at` memory that was never set: what a new block
+;; is, and what is left of one that was given back. A library that hands
+;; out memory of its own may do so with it, in a module with checks.
+(func (mem-unset! [at (@ u8)] [n i32])
+  (memory.fill at unset-byte n))
+
+;; Whether n bytes are as mem-unset! left them.
+(func (mem-unset? [at (@ u8)] [n i32]) -> i32
+  (all-bytes? at n unset-byte))
+
+;; Stops the module if a number is what memory that was never set has, or
+;; up to 1 MB more than that: as the room for a string is of its length,
+;; or the length of two strings together of which one is gone. A library
+;; asks it of a count or a length that it takes from a record, before a
+;; sum hides that it is wrong; in a module with checks, as mem-unset!.
+(func (must-be-set [n i32])
+  (when (<u (- n unset-word) unset-near) (freed-or-never-set)))
+
+(const unset-near (shl 1 20))
+
+;; The same of a size in bytes, or of how many things there is to be room
+;; for, which is never below 0. It may be the fill twice, or 4 times:
+;; an even number of times is so many times unset-twice less than 2^32.
+(func (size-must-be-set [n i32])
+  (must-be-set n)
+  (when (and (< n 0)
+             (>= (rem (bit-xor n -1) unset-twice)
+                 (- unset-twice unset-near)))
+    (freed-or-never-set)))
+
+(const unset-twice (- (shl 1 32) (* 2 unset-word)))
+
+;; The same of a place, or of who gives memory: the fill itself, and
+;; nothing near it, which may be a block's place where a module has more
+;; than 2 GB.
+(func (place-must-be-set [at i32])
+  (when (= at unset-word) (freed-or-never-set)))
+
+;; Returns a new block of n bytes, of the heap or of an arena, whose
+;; block before it is `next`. With checks no block is as big as the fill
+;; says, which is nearly 2 GB: a size of so many bytes or more is one
+;; that was worked out of it, or below 0.
+(func (block-take [n i32] [state i32] [next (@? block-head)]) -> i32
+  (size-must-be-set n)
+  (when (>=u n unset-word) (memory-used-up))
+  (heap-hold!)
+  (heap-ready! (block-asked n))
+  (let ([h ((@ block-head) (heap-take (block-asked n)))]
+        [older (blocks-in-use.live heap-used)])
+    (set! (block-head.next h) next)
+    (set! (block-head.newer h) none)
+    (set! (block-head.older h) older)
+    (set! (block-head.bytes h) n)
+    (set! (block-head.state h) state)
+    (set! (block-head.sum h) (head-sum h))
+    (when-some (o older)
+      (head-set! o block-head.newer 5 h))
+    (set! (blocks-in-use.live heap-used) h)
+    (guard-set! h)
+    (heap-let-go!)
+    (mem-unset! (block-at h) n)
+    (i32 (block-at h))))
+
+;; Sees that the heap has a block of n bytes to give. Where its lists
+;; have none and the memory can't grow, what waits in the queues is
+;; memory too, and is given up; and then the pages that were cut for it
+;; into blocks of other sizes. The heap is this thread's.
+(func (heap-ready! [n i32])
+  (let ([small (<=u n small-most)]
+        [pages (if small 1 (pages-of n))])
+    (unless (heap-has? n small pages)
+      (let ([old (memory.grow pages)])
+        (when (!= old -1)
+          (pages-free ((@ page-run) (shl old page-shift)) pages)
+          (return))
+        (all-back!)
+        (unless (heap-has? n small pages)
+          (pages-gather!))))))
+
+(func (heap-has? [n i32] [small i32] [pages i32]) -> i32
+  (when small
+    (when (^ (class-list (class-of n))) (return 1)))
+  (let ([at (page-runs)])
+    (while-some (run at (page-run.next run))
+      (when (>=u (page-run.pages run) pages) (return 1))))
+  0)
+
+;; Makes pages again of those that are cut into blocks of a class and
+;; have none in use. The heap leaves them cut, since a program that had
+;; blocks of a size will have more. But with checks as many are cut as
+;; wait, 1 MB, for each size in turn that a program goes to. A page's
+;; first block, if it is free, counts the page's free ones.
+(func (pages-gather!)
+  (for (k 0 class-count)
+    (let ([whole (/u page-bytes (class-size k))]
+          [at (^ (class-list k))]
+          [empty (@? free-block) none])
+      (while-some (b at (free-block.next b))
+        (when (= (i32 (page-first b)) (i32 b))
+          (set! (block-head.state (page-first b)) page-counted)
+          (set! (block-head.bytes (page-first b)) 0)))
+      (set! at (^ (class-list k)))
+      (while-some (b at (free-block.next b))
+        (let ([first (page-first b)])
+          (when (= (block-head.state first) page-counted)
+            (inc! (block-head.bytes first)))))
+      (set! at (^ (class-list k)))
+      (set! (^ (class-list k)) none)
+      (while-some (b at)
+        (set! at (free-block.next b))
+        (let ([first (page-first b)])
+          (cond
+            [(or (!= (block-head.state first) page-counted)
+                 (!= (block-head.bytes first) whole))
+             (set! (free-block.next b) (^ (class-list k)))
+             (set! (^ (class-list k)) b)]
+            [(= (i32 first) (i32 b))
+             (set! (free-block.next b) empty)
+             (set! empty b)])))
+      (while-some (b empty)
+        (set! empty (free-block.next b))
+        (pages-free ((@ page-run) (i32 b)) 1)))))
+
+(const page-counted #x65676170)         ; "page"
+
+(func inline (page-first [b (@ free-block)]) -> (@ block-head)
+  ((@ block-head) (bit-and (i32 b) (- 0 page-bytes))))
+
+;; Sees that the block at `at` is one, of n bytes, which nobody wrote
+;; past, and marks it as given back. `moves` says that it is so only
+;; because another takes its place. The heap's is no longer among the
+;; blocks in use; an arena's is, until the arena is reset.
+(func (block-off! [at i32] [n i32] [state i32] [moves i32])
+  (place-must-be-set at)
+  (when (or (<u at (size-of block-head))
+            (>=u (shr-u at page-shift) (memory.size))
+            (bit-and at 7))
+    (no-such-block))
+  (let ([h (head-of at)])
+    ;; two threads may give back one block at the same time
+    (heap-hold!)
+    (let ([was (block-head.state h)])
+      (when (= was state)
+        (head-look h)
+        (when (= state block-of-heap) (block-unlist! h))
+        (head-set! h block-head.state 13 block-given-up))
+      (heap-let-go!)
+      (when (one-of was block-given-up block-gone)
+        (if moves (block-used-after-free) (block-freed-twice)))
+      (when (!= was state) (block-unknown h)))
+    (when (!= (block-head.bytes h) n)
+      (size-must-be-set n)
+      (freed-with-another-size))
+    (unless (guard-whole? h) (written-past-a-block))))
+
+;; Takes a block out of the list of those in use. The heap is this
+;; thread's.
+(func (block-unlist! [h (@ block-head)])
+  (let ([newer (block-head.newer h)]
+        [older (block-head.older h)])
+    (when (= (blocks-in-use.looked heap-used) h)
+      (set! (blocks-in-use.looked heap-used) older))
+    (if-some (b newer)
+      (then (head-set! b block-head.older 7 older))
+      (else (set! (blocks-in-use.live heap-used) older)))
+    (when-some (b older)
+      (head-set! b block-head.newer 5 newer))))
+
+;; Stops for what was given back and does not say that it is a block. If
+;; it is among the blocks in use, or one is that was taken after it and
+;; is not whole, something wrote over its head.
+(func (block-unknown [h (@ block-head)]) -> never
+  (heap-hold!)
+  (let ([at (blocks-in-use.live heap-used)])
+    (block found
+      (while-some (b at (block-head.older b))
+        (head-look b)
+        (when (= b h) (br found)))))
+  (heap-let-go!)
+  (no-such-block))
+
+(func (block-end! [at i32] [n i32] [state i32])
+  (block-off! at n state 0)
+  (mem-unset! ((@ u8) at) n)
+  (block-over! at state))
+
+;; Puts what the block at `at` holds in another of `new` bytes.
+(func (block-move [who (@? arena)] [at i32] [old i32] [new i32]) -> i32
+  ;; the new one first: if there is no memory for it, or the stack runs
+  ;; out, the old one is whoever had it's still
+  (let ([state (if who block-of-arena block-of-heap)]
+        [to (mem-alloc who new)])
+    (block-off! at old state 1)
+    (memory.copy ((@ u8) to) ((@ u8) at) (min-u old new))
+    (mem-unset! ((@ u8) at) old)
+    (block-over! at state)
+    to))
+
+;; What becomes of a block that was given back, once it is filled: the
+;; heap's waits in a queue, and an arena's where it is.
+(func (block-over! [at i32] [state i32])
+  (let ([h (head-of at)])
+    (if (= state block-of-heap)
+        (block-hold! h)
+        (begin
+          (heap-hold!)
+          (head-set! h block-head.state 13 block-gone)
+          (heap-let-go!)))))
+
+;; The queue that a block waits in, of so many bytes that the heap was
+;; asked for.
+(func (queue-of [asked i32]) -> (@ block-queue)
+  (+ block-queues (if (<=u asked small-most) (class-of asked) class-count)))
+
+;; Puts a block that was given back at its queue's end.
+(func (block-hold! [h (@ block-head)])
+  (let ([n (block-head.bytes h)]
+        [q (queue-of (block-asked n))])
+    (heap-hold!)
+    (head-set! h block-head.next 3 none)
+    (if-some (last (block-queue.last q))
+      (then (head-set! last block-head.next 3 h))
+      (else (set! (block-queue.first q) h)))
+    (set! (block-queue.last q) h)
+    (inc! (block-queue.bytes q) (block-room n))
+    (held-back! q (if (<=u (block-asked n) small-most)
+                      class-held-most
+                      pages-held-most))
+    (heap-let-go!)))
+
+;; Has the heap take back a queue's blocks, from the first, but for those
+;; that no more than `most` bytes were given back after; with -1, every
+;; one. The heap is this thread's. Each of them was given back, whatever
+;; its head says by now; and where one's is not whole, nothing says which
+;; is next: the queue is begun anew, and the heap never has those again.
+(func (held-back! [q (@ block-queue)] [most i32])
+  (while-some (h (block-queue.first q))
+    (unless (head-whole? h)
+      (set! (block-queue.first q) none)
+      (set! (block-queue.last q) none)
+      (set! (block-queue.bytes q) 0)
+      (heap-let-go!)
+      (written-after-free))
+    (let ([n (block-head.bytes h)]
+          [after (- (block-queue.bytes q) (block-room n))])
+      (when (and (>= most 0) (<=u after most)) (return))
+      (set! (block-queue.bytes q) after)
+      (set! (block-queue.first q) (block-head.next h))
+      (unless (block-head.next h)
+        (set! (block-queue.last q) none))
+      (unless (and (= (block-head.state h) block-given-up)
+                   (left-alone? h))
+        (heap-let-go!)
+        (written-after-free))
+      (heap-give (i32 h) (block-asked n)))))
+
+;; Has the heap take back every block that waits.
+(func (all-back!)
+  (for (k 0 (+ class-count 1))
+    (held-back! (+ block-queues k) -1)))
+
+;; An arena's newest block is the first of a list of them all.
+(func (arena-block [a (@ arena)] [n i32]) -> i32
+  (arena-look a)
+  (let ([at (block-take n block-of-arena
+                        ((@? block-head) (i32 (arena.chunk a))))])
+    (set! (arena.chunk a) ((@ arena-chunk) (i32 (head-of at))))
+    at))
+
+;; Stops unless an arena is one: its record is the fill if it was freed.
+(func (arena-look [a (@ arena)])
+  (when (= (arena.end a) unset-word) (arena-used-after-free)))
+
+;; Gives back every block of an arena. One that mem-free was given was
+;; looked at then, and is filled.
+(func (arena-blocks-back! [a (@ arena)])
+  (arena-look a)
+  (let ([at ((@? block-head) (i32 (arena.chunk a)))])
+    (while-some (h at)
+      (heap-hold!)
+      (head-look h)
+      (set! at (block-head.next h))
+      (block-unlist! h)
+      (let ([was (block-head.state h)])
+        (head-set! h block-head.state 13 block-given-up)
+        (heap-let-go!)
+        (when (= was block-of-arena)
+          (unless (guard-whole? h) (written-past-a-block))
+          (mem-unset! (block-at h) (block-head.bytes h))))
+      (block-hold! h))))
+
+;; Looks at once at every block: at those that were given back and wait,
+;; which the heap then takes; at the head and the guard of those that
+;; are in use; and at all of those that an arena was given back and
+;; still has. Then it looks at this thread's frame memory. It is for the
+;; end of a test, or of a program: what still waits there is never
+;; looked at, nor what is never given back.
+(func (heap-check!)
+  (when (built-for? checks)
+    (heap-hold!)
+    (all-back!)
+    (let ([at (blocks-in-use.live heap-used)])
+      (while-some (h at (block-head.older h))
+        (block-look h)))
+    (heap-let-go!)
+    (heap-look-also)))
+
+;; What else heap-check! looks at: the frame's memory, which a library
+;; above has (ggg/base.schwa).
+(hook (heap-look-also) (nop))
+
+;; Stops unless a block in use is as it should be. One that an arena was
+;; given back is not while another thread is still filling it. The heap
+;; is this thread's.
+(func (block-look [h (@ block-head)])
+  (head-look h)
+  (case (block-head.state h)
+    [(block-given-up) (nop)]
+    [(block-gone)
+     (unless (left-alone? h)
+       (mem-unset! (block-at h) (block-head.bytes h))
+       (guard-set! h)
+       (heap-let-go!)
+       (written-after-free))]
+    [else
+     (unless (guard-whole? h)
+       (guard-set! h)
+       (heap-let-go!)
+       (written-past-a-block))]))
+
+;; Looks at some of the blocks in use, and the next time at those after
+;; them: as many as take a frame no time that shows, which are 1024, or
+;; fewer where their guards are long, as a block's of pages is, or an
+;; arena was given back big ones. The first thread does so as each of its
+;; frames begins (ggg/base.schwa). So a block that is kept for as long as
+;; the program runs is looked at too, again and again.
+(func (heap-check-some!)
+  (when (built-for? checks)
+    (heap-hold!)
+    (let ([at (some-or (blocks-in-use.looked heap-used)
+                       (blocks-in-use.live heap-used))]
+          [left (* 1024 256)])
+      (block enough
+        (while-some (h at)
+          (when (<= left 0) (br enough))
+          (block-look h)
+          ;; what was read of it, and a little for getting there
+          (let ([(guard n) (block-guard h)])
+            (dec! left (+ 256 n)))
+          (when (= (block-head.state h) block-gone)
+            (dec! left (min-u (block-head.bytes h) left)))
+          (set! at (block-head.older h))))
+      (set! (blocks-in-use.looked heap-used) at))
+    (heap-let-go!)))

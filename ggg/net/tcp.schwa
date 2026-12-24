@@ -100,6 +100,7 @@
 ;; (2606:2800::1, with no brackets and no zone), into the 16 bytes at
 ;; `at`, and returns whether it was one.
 (func (address-read! [at (@ u8)] [s (@ str)]) -> i32
+  (str-must-be-set s)
   (memory.fill at 0 16)
   (if (four-read! (+ at 12) (str-bytes s) (str-len s))
       (then (set! (^ (+ at 10)) #xff)

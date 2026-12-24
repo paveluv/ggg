@@ -44,6 +44,7 @@ static wasmtime_table_t table;
 static wasmtime_tag_t tag;
 static int32_t *word;           // what the session's code looks at
 static bool running, stopping, stopped;
+static bool at_once;                    // stopped so, asked twice
 
 // What the pieces export, by their library's name.
 typedef struct {
@@ -86,16 +87,48 @@ GuestMemory session_memory(void) {
                         wasmtime_memory_data_size(context, &memory) };
 }
 
+// The window's thread raises the word while this one may forget the
+// memory that it is in, so it says that it is at it.
+static int raising;
+static bool left;                       // the app is left: nothing runs on
+
 static void forget_memory(void) {
+  __atomic_store_n(&word, NULL, __ATOMIC_SEQ_CST);
+  while (__atomic_load_n(&raising, __ATOMIC_SEQ_CST)) {}
   if (shared) wasmtime_sharedmemory_delete(shared);
   shared = NULL;
-  word = NULL;
   has_memory = false;
 }
 
-// The word that the window's thread raises to stop what runs, or NULL.
-int32_t *session_word(void) {
-  return word;
+// Asks what runs to stop at its next look, from any thread: bit 1 of the
+// word. If it was asked before and hasn't looked since, the top bit has
+// it stop though it be in the middle of a change (ggg/host.schwa); a key
+// that is held down and repeats doesn't ask for that. It is one step: a
+// second request that comes as what runs ends is not left for what runs
+// next. Once the app is left, nothing is to run on, now or later.
+void session_raise(Stop how) {
+  if (how == STOP_LEFT) __atomic_store_n(&left, true, __ATOMIC_SEQ_CST);
+  __atomic_add_fetch(&raising, 1, __ATOMIC_SEQ_CST);
+  int32_t *at = __atomic_load_n(&word, __ATOMIC_SEQ_CST);
+  if (at) {
+    int32_t was = __atomic_load_n(at, __ATOMIC_SEQ_CST), now;
+    do {
+      now = was | 1;
+      if (how == STOP_LEFT || (how == STOP_PRESSED && (was & 1))) {
+        now |= INT32_MIN;
+      }
+    } while (!__atomic_compare_exchange_n(at, &was, now, false,
+                                          __ATOMIC_SEQ_CST,
+                                          __ATOMIC_SEQ_CST));
+  }
+  __atomic_sub_fetch(&raising, 1, __ATOMIC_SEQ_CST);
+}
+
+// What is about to run was not asked to stop yet, unless the app is left.
+static void word_clear(void) {
+  if (!word) return;
+  __atomic_store_n(word, 0, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&left, __ATOMIC_SEQ_CST)) session_raise(STOP_LEFT);
 }
 
 static Kept *found(const char *library, size_t llen, const char *name,
@@ -137,6 +170,7 @@ static void attention(const wasmtime_val_t *a, wasmtime_val_t *r) {
   if (now) {
     stopping = false;
     stopped = true;
+    at_once = a[0].of.i32 < 0;
   }
   r[0].kind = WASMTIME_I32;
   r[0].of.i32 = now ? 1 : 0;
@@ -242,7 +276,8 @@ static bool make(const char *library, const char *hex, char *why,
     }
     has_memory = true;
     if (mark && shared) {
-      word = guest_word(session_memory(), mark, length);
+      __atomic_store_n(&word, guest_word(session_memory(), mark, length),
+                       __ATOMIC_SEQ_CST);
       if (!word) {
         snprintf(why, room, "a piece of %s has an invalid stop word", library);
         forget_memory();
@@ -336,6 +371,8 @@ static bool make(const char *library, const char *hex, char *why,
   wasmtime_instance_t instance;
   if (ok) {
     wasm_trap_t *trap = NULL;
+    // a stop asked for while it was compiled is not for its start
+    word_clear();
     error = wasmtime_instance_new(context, module, given, wanted.size,
                                   &instance, &trap);
     if (error || trap) {
@@ -385,7 +422,9 @@ static void why_of(char *why, size_t room, wasmtime_error_t *error,
     wasmtime_context_take_exception(context, &thrown);
     snprintf(why, room, "it threw, and nothing caught it");
   } else if (coded && code == WASMTIME_TRAP_CODE_UNREACHABLE_CODE_REACHED) {
-    snprintf(why, room, stopped ? "it was stopped" : "it stopped: unreachable");
+    snprintf(why, room, "%s", !stopped ? "it stopped: unreachable"
+             : at_once ? "it was stopped, perhaps in the middle of a change"
+             : "it was stopped");
   } else if (coded) {
     // in an engine's own words, those of the one that a browser has
     const char *said =
@@ -443,7 +482,7 @@ static bool called(const char *library, const char *name, int count,
   wasm_functype_delete(type);
   wasmtime_val_t none[8];
   if (gave) *gave = gives < 8 ? gives : 8;
-  if (word) __atomic_store_n(word, 0, __ATOMIC_SEQ_CST);
+  word_clear();
   stopping = stopped = false;
   running = true;
   wasm_trap_t *trap = NULL;
@@ -547,8 +586,9 @@ static void run(char *types) {
   if (!types[0]) return;
   char line[900] = "";
   size_t k = 0;
-  for (char *type = strtok(types, " "); type && k < gave;
-       type = strtok(NULL, " "), k++) {
+  char *others;
+  for (char *type = strtok_r(types, " ", &others); type && k < gave;
+       type = strtok_r(NULL, " ", &others), k++) {
     char one[120];
     written(&results[k], type, one, sizeof one);
     snprintf(line + strlen(line), sizeof line - strlen(line), "%s%s",
@@ -734,7 +774,7 @@ void session_do(const char *answer) {
 void session_stop(void) {
   if (!running) return;
   stopping = true;
-  if (word) __atomic_or_fetch(word, 1, __ATOMIC_SEQ_CST);
+  session_raise(STOP_PRESSED);
 }
 
 // Says where the pane is on the screen, in pixels, or that it is not
@@ -856,7 +896,7 @@ void session_left(void) {
   ntasks = 0;
   forget_memory();
   has_table = has_tag = false;
-  running = stopping = stopped = false;
+  running = stopping = stopped = left = false;
   memset(&shown, 0, sizeof shown);
   pane.is = false;
   free(fresh.records);

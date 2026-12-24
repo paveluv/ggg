@@ -1,0 +1,26 @@
+;;; tests/compile/lib/through.schwa — an uninterruptible library whose
+;;; functions go round for long, for tests/stops.schwa: a loop, and calls
+;;; that come back round. It counts what it finished.
+
+(library (tests compile lib through)
+  (layer 1) (uninterruptible)
+  (export through-loop through-calls throughs))
+
+(var finished i32 0)
+
+(func (throughs) -> i32
+  finished)
+
+(func (through-loop [n i32]) -> i32
+  (let ([s 0])
+    (for (i 0 n) (set! s (bit-xor (+ s i) (shl s 1))))
+    (inc! finished)
+    s))
+
+(func (branched [n i32]) -> i32
+  (if (< n 2) n (+ (branched (- n 1)) (branched (- n 2)))))
+
+(func (through-calls [n i32]) -> i32
+  (let ([s (branched n)])
+    (inc! finished)
+    s))
