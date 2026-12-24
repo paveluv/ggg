@@ -194,3 +194,17 @@ after (out load within spots) is what to define or to run in it
 > :child
 > :in (out load within spots) hidden
 (out load within spots) is not a library that this session loaded
+> :load (out load roomy)
+the session lays out 307 pages of memory, and has 256 for that
+> (str-len "another sign")
+12
+> (sign-length)
+sign-length is not defined
+  in (sign-length)
+> :load (out load roomy)
+loaded (out load roomy signs): 4 defined
+loaded (out load roomy): 1 defined
+> (sign-length)
+22
+> (= from 0)
+0

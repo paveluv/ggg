@@ -1,0 +1,18 @@
+;;; tests/fixtures/vast.schwa — a library with a buffer that a session
+;;; has no room for, which one of its functions uses, for a session to
+;;; import (tests/session.schwa).
+
+(library (tests fixtures vast)
+  (layer 60)
+  (import (ggg base))
+  (export vast-clear! vast-name vast-more))
+
+(buffer vast i32 5000000)
+
+(func (vast-clear!)
+  (i32.store vast (str-len "what the vast one begins with")))
+
+(func (vast-name) -> (@ str) "vast")
+
+(func (vast-more)
+  (vast-clear!))

@@ -1486,8 +1486,37 @@
        (let ([value (guard (c [#t (konst-value-set! d v) (raise c)])
                       (v))])
          (konst-value-set! d value)
+         (set! *placed-konsts* (cons (cons d v) *placed-konsts*))
          value)]
       [else (raise later)])))
+
+;;; -- what is placed is kept, or taken back
+;;; What asked for memory may be refused: a statement of a session, or a
+;;; function that doesn't build there. What it had placed is then taken
+;;; back, and is placed again when something else asks for it.
+
+;; What was laid out, placed and noted when it was last all kept; and
+;; the constants that were given a value since, each with what it was.
+(define *kept* (list 16 '() '()))
+(define *placed-konsts* '())            ; ((constant . value) ...)
+
+;; Keeps what is placed: something that stays was built of it.
+(define (memory-keep!)
+  (set! *kept* (list *static-top* *segments* *held*))
+  (set! *placed-konsts* '()))
+
+;; Takes back what was placed since: the constants wait as they did.
+(define (memory-back!)
+  (for-each (lambda (k) (konst-value-set! (car k) (cdr k))) *placed-konsts*)
+  (set! *placed-konsts* '())
+  (set! *static-top* (car *kept*))
+  (set! *segments* (cadr *kept*))
+  (set! *held* (caddr *kept*))
+  (vector-for-each
+   (lambda (s)
+     (when (>= (hashtable-ref *strings* s 0) *static-top*)
+       (hashtable-delete! *strings* s)))
+   (hashtable-keys *strings*)))
 
 ;;; ---------------------------------------------------------------- nodes
 ;;; A node is a form expanded: its WAT and its type. The type is a value

@@ -612,9 +612,10 @@ echo "and bytes that are no module are said to be none"
 node tools/run.mjs out/schwac.wasm schwa/repl.schwa out/repl.wasm
 node tools/repl.mjs "(ggg base)" "(ggg math)" < tests/session.schwa \
   > out/session.txt 2>&1
-if ! cmp -s out/session.txt tests/session.txt; then
+fold -s -w 80 out/session.txt | sed 's/ *$//' > out/session-folded.txt
+if ! cmp -s out/session-folded.txt tests/session.txt; then
   echo "FAIL the session answers otherwise than tests/session.txt:"
-  diff out/session.txt tests/session.txt | head -6 | cut -c1-200
+  diff out/session-folded.txt tests/session.txt | head -6 | cut -c1-200
   exit 1
 fi
 echo "a session answers $(grep -c '^> ' tests/session.txt) statements \

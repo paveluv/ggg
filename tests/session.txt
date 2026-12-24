@@ -182,6 +182,92 @@ defined div
 it stopped: divide by zero
 > (div 9 3)
 3
+> (buffer tiny i32 1)
+defined tiny
+> (buffer broad i32 4)
+defined broad
+> (+ (i32 tiny) (nowhere))
+nowhere is not defined
+  in (nowhere)
+  in (+ (i32 tiny) (nowhere))
+> (i32.load (+ ((@ i32) (i32 broad)) 2))
+0
+> (buffer vast i32 5000000)
+defined vast
+> (buffer cells i32 4)
+defined cells
+> (set! (i32.load cells) 77)
+> (data odds i32 1 3 5)
+defined odds
+> (data replies (@ str) "aye" "nay" "maybe")
+defined replies
+> (const third (+ odds 2))
+defined third
+> (+ (i32 vast) (i32.load third) (str-len (^ (+ replies 2))) (str-len "all"))
+the session lays out 307 pages of memory, and has 256 for that
+> (+ 1 2)
+3
+> (i32.load third)
+5
+> (str-len (^ (+ replies 2)))
+5
+> (str-len "all")
+3
+> (func (over) -> i32 (+ (i32 vast) (str-len "of a function")))
+the session lays out 307 pages of memory, and has 256 for that
+> (func (under) -> i32 (str-len "of a function"))
+defined under
+cpu-only: under (goes to the module's own memory)
+> (under)
+13
+> (var from i32 (i32 vast))
+the session lays out 307 pages of memory, and has 256 for that
+> (var from i32 (i32 cells))
+defined from
+> (= from (i32 cells))
+1
+> (i32.load cells)
+77
+> (buffer half u8 2147483647)
+defined half
+> (buffer other-half u8 2147483647)
+defined other-half
+> (!= (i32 half) (i32 other-half))
+the session lays out 65538 pages of memory, and has 256 for that
+> (buffer third-of i32 1500000)
+defined third-of
+> (buffer another-third i32 1500000)
+defined another-third
+> (buffer last-third i32 1500000)
+defined last-third
+> (+ (i32 third-of) (i32 another-third) (nowhere))
+nowhere is not defined
+  in (nowhere)
+  in (+ (i32 third-of) (i32 another-third) (nowhere))
+> (= 0 (i32 last-third))
+0
+> (= 0 (i32 another-third))
+0
+> (import (tests fixtures vast))
+imported (tests fixtures vast)
+> (vast-clear!)
+vast-clear! is not in this session: the session lays out 490 pages of memory,
+and has 256 for that
+> (vast-more)
+vast-more is not in this session: it calls vast-clear!
+> (str-len (vast-name))
+4
+> (str-len "what the vast one begins with")
+29
+> (import (tests fixtures brim))
+(tests fixtures brim) is left out, because the session lays out 490 pages of
+memory, and has 256 for that
+imported (tests fixtures brim)
+> (str-len (brim-name))
+brim-name is not in this session: the session lays out 490 pages of memory, and
+has 256 for that
+> (+ 1 2)
+3
 > (array bytes u8)
 defined bytes
 > (func (first-of [b bytes]) -> i32 (array.get b 0))

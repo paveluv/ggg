@@ -121,6 +121,54 @@ shaders += await side('games tailwind', 'apps widgets');
   expect('0.75 0.25 0.75', 'given another body in the first');
 }
 
+// a statement that is refused for its memory, once the shaders of the
+// session and of one below it are written again: neither is given any,
+// and both are, with the next statement that changes them so
+{
+  const { c, had, take } = aCore();
+  const gray = (s) => /\/\/ dim\nfn [^\n]*\nlet t1 = p0 \* ([0-9.]+);/
+    .exec(Object.values(had[s] ?? {}).join(''))?.[1];
+  const expect = (wanted, when) => {
+    const got = ['0', '1'].map(gray).join(' ');
+    if (got !== wanted) {
+      fail(`what a paint calls ${when} is ${got} in the sessions, `
+           + `not ${wanted}`);
+    }
+  };
+  const refused = async (text) => {
+    const lines = await c.statement(text);
+    if (lines.length !== 1 || !/^error\t.*has 256 for that/.test(lines[0])) {
+      fail(`${text} is not refused for its memory alone: ${lines[0]}`);
+    }
+  };
+  const dim = (by) => `(func (dim [x f32]) -> f32 (* x ${by}))`;
+  const paint = (name) => `(func (${name} [at f32x2] [with f32x4]) -> f32x4 `
+    + '(f32x4 (dim 1.0) 0.0 0.0 1.0))';
+  take(await c.begun);
+  take(await c.statement('(import (ggg gfx))'));
+  take(await c.statement('(buffer vast i32 5000000)'));
+  take(await c.statement(dim(0.5)));
+  take(await c.statement(paint('red')));
+  take(await c.statement('(func (red-paint) -> i32 (function paint-of red))'));
+  take(await c.child(''));
+  take(await c.statement(paint('rose')));
+  await refused('(begin (drop (function paint-of rose)) (i32 vast))');
+  expect('0.5 0.5', 'at first');
+  if (/\/\/ rose\n/.test(Object.values(had['1']).join(''))) {
+    fail('a paint is in a shader before a statement took its value');
+  }
+  take(await c.statement('(begin (drop (function paint-of rose)) 1)'));
+  if (!/\/\/ rose\n/.test(Object.values(had['1']).join(''))) {
+    fail('a paint that a refused statement drew with is not in the shader');
+  }
+  take(await c.use(0));
+  await refused(`(begin ${dim(0.25)} (var from i32 (i32 vast)))`);
+  take(await c.statement('(+ 1 2)'));
+  expect('0.5 0.5', 'after it was defined again in vain');
+  take(await c.statement(dim(0.25)));
+  expect('0.25 0.25', 'defined again');
+}
+
 console.log(`apps side by side are each given the shaders of their modules, `
             + `${shaders} in three pairs, and a paint's hook the body that `
             + `each session calls`);

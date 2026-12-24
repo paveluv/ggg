@@ -1487,7 +1487,7 @@ function can run, so those lines are left out of the comparison. The
 two differ when a statement changes more than a function's body. The
 Chez compiler then builds every function of the session again, and
 knows no more than that; `tests/depends.schwa` tests what schwac does
-instead. Under schwac, the session's test (`tests/session.schwa`, 98
+instead. Under schwac, the session's test (`tests/session.schwa`, 137
 statements) runs about six times as fast as under the Chez compiler.
 
 - A function of the session's own is called through its place in the
@@ -1547,6 +1547,13 @@ statements) runs about six times as fast as under the Chez compiler.
   names, the session says where each function that it defined can run,
   if not on both the CPU and the GPU ("cpu-only", "shader-only"), and
   which shaders the statement wrote or rewrote (see "Shaders" below).
+- A session has 16 MB for its buffers, data and strings; what is
+  allocated as it runs comes after them. Each is placed when a
+  statement first uses it, and a statement that needs more than there
+  is room for is refused. What it had placed is then free again. A
+  library's function that needs more is left out of the session, and
+  naming it says why. If the library's own globals need it, the whole
+  library is left out, which the import says.
 - A session is a module's top file being written. Its statements, put
   in a file, build as any module does, with every call direct.
 
@@ -1681,7 +1688,9 @@ then (`tests/load.mjs`, with `tests/load.txt`).
 
 The compiler lays memory out and gives places in the table for all the
 sessions at once, and never gives an address or a place to another
-afterwards: what one session placed is room that the others don't use.
+afterwards: what one session placed is room that the others don't use,
+of the 16 MB that they all have together. Only a statement that is
+refused, at whichever of its pieces, gives back what it placed.
 So the data that a statement placed, and the places of a library's
 functions whose value it took, go to every session, in a piece before
 the statement's own, and a session's own pieces go to it and to those

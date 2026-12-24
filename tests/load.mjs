@@ -104,6 +104,25 @@ const spots = `(library (out load within spots)
 (hook (noted [n i32]) -> i32 0)
 `;
 
+// A program and its library, whose variable begins as the address of a
+// buffer: with one too large for a session, a load of them is refused
+// once the pieces before it are made.
+const roomy = `(module (out load roomy)
+  (import (ggg base) (out load roomy signs)))
+
+(func (sign-length) -> i32 (+ (str-len (sign)) (str-len "of its own")))
+`;
+const signs = (size) => `(library (out load roomy signs)
+  (layer 60)
+  (import (ggg base))
+  (export sign from))
+
+(buffer room i32 ${size})
+(data names (@ str) "a sign" "another sign")
+(func (sign) -> (@ str) (^ (+ names 1)))
+(var from i32 (i32 room))
+`;
+
 const steps = [
   ['out/load/app.schwa', app],
   ['out/load/app/shades.schwa', shades(10)],
@@ -230,6 +249,17 @@ const steps = [
   ':in (out load within spots)',
   ':child',
   ':in (out load within spots) hidden',
+  // a load that is refused for its memory leaves none of it taken, and
+  // what it had placed is placed again, by a statement and by a load
+  ['out/load/roomy.schwa', roomy],
+  ['out/load/roomy/signs.schwa', signs(5000000)],
+  ':load (out load roomy)',
+  '(str-len "another sign")',
+  '(sign-length)',
+  ['out/load/roomy/signs.schwa', signs(3000000)],
+  ':load (out load roomy)',
+  '(sign-length)',
+  '(= from 0)',
 ];
 
 // -- the session, as the terminal has it
@@ -237,6 +267,7 @@ const steps = [
 mkdirSync('out/load/app', { recursive: true });
 mkdirSync('out/load/other', { recursive: true });
 mkdirSync('out/load/within', { recursive: true });
+mkdirSync('out/load/roomy', { recursive: true });
 const session = new Worker(new URL('../tools/repl-worker.mjs',
                                    import.meta.url),
                            { workerData: { libraries: ['(ggg base)'],

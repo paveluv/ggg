@@ -502,13 +502,52 @@ await until('0 defined paints-on');
 want('a statement that is refused is not run', order.join(', '), '');
 want('and gives no shader', given - wereGiven, 2);
 
+// one that is refused once its shader is written, for more memory than
+// the session has, gives no shader either: and the session knows that
+// the host hasn't got it, which it gives with the next that paints so
+type('(buffer vast i32 5000000)');
+key(RETURN);
+await until('0 defined vast');
+type('(func (hoops [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.125))');
+key(RETURN);
+await until('0 defined hoops');
+type(`(begin ${paint('hoops')} (i32 vast))`);
+key(RETURN);
+await untilSaid('pages of memory, and has 256 for that');
+type('(+ 100 9)');
+key(RETURN);
+await until('2 109');
+want('what is refused for its memory gives no shader', given - wereGiven, 2);
+want('nor is it said to be in one', seen().has.includes(
+  'func hoops [p f32x2] [with f32x4] -> f32x4'), true);
+order.length = 0;
+type(`(begin (log "hoops") ${paint('hoops')} 110)`);
+key(RETURN);
+await until('2 110');
+want('and the next that paints so gives it', order.join(', '),
+     'a shader, hoops');
+// so it is of a statement that defines a function of the shader's again
+const hoops = (gray, more) => '(begin (func (hoops [p f32x2] [with f32x4])'
+  + ` -> f32x4 (f32x4 ${gray})) (func (at-most) -> i32 ${more}))`;
+type(hoops(0.625, '(i32 vast)'));
+key(RETURN);
+type('(+ 100 11)');
+key(RETURN);
+await until('2 111');
+want('a paint defined again in vain gives no shader', given - wereGiven, 3);
+type(hoops(0.625, '112'));
+key(RETURN);
+await until('0 redefined hoops');
+want('and does where it is not in vain',
+     given - wereGiven === 4 && shaded.includes('0.625'), true);
+
 // a library that is imported gives the shader bodies of its own, and
 // the import itself has the shader rewritten
 type('(import (ggg transform) (ggg record))');
 key(RETURN);
 await until('0 imported (ggg transform) (ggg record)');
 want('an import that fills a hook of the shader\'s gives the shader',
-     given - wereGiven === 3 && shaded.includes('// glyph-cover'), true);
+     given - wereGiven === 5 && shaded.includes('// glyph-cover'), true);
 // one with a paint that a GPU can't do is imported all the same, since
 // its libraries are loaded by then: the paint is in no shader, which is
 // said, and what comes after it is not refused for it
@@ -523,7 +562,7 @@ await until('2 140');
 type('(func (paints-yet) -> i32 108)');
 key(RETURN);
 await until('0 defined paints-yet');
-want('its paint gives no shader', given - wereGiven, 3);
+want('its paint gives no shader', given - wereGiven, 5);
 // and so does a hook of it that the session fills, though a shader was
 // refused since the last was written
 type(`(func (peeking) ${paint('peeks')})`);
@@ -531,7 +570,26 @@ key(RETURN);
 type('(func (still-on) -> i32 107)');
 key(RETURN);
 await until('0 defined still-on');
-want('no shader comes of what is refused', given - wereGiven, 3);
+want('no shader comes of what is refused', given - wereGiven, 5);
+// a body for that hook which calls no paint, refused for its memory,
+// leaves the shader that the host has: a paint that is new goes in it
+type('(func (rings [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.375))');
+key(RETURN);
+await until('0 defined rings');
+type('(begin (impl (rec-pixel [at f32x4] [head i32] [paint i32]');
+key(RETURN);
+type('[box f32x4] [ab f32x2]) -> f32x4 at) (func (at-most) -> i32');
+key(RETURN);
+type('(i32 vast)))');
+key(RETURN);
+type('(+ 100 15)');
+key(RETURN);
+await until('2 115');
+type(`(begin ${paint('rings')} 116)`);
+key(RETURN);
+await until('2 116');
+want('a paint after a hook\'s body that was refused',
+     given - wereGiven === 6 && shaded.includes('// rings'), true);
 type('(impl (rec-pixel [at f32x4] [head i32] [paint i32] [box f32x4]');
 key(RETURN);
 type('[ab f32x2]) -> f32x4 (if head (dots (f32x2 0.0) box) at))');
@@ -569,6 +627,25 @@ type('(fill 1 2)');
 key(RETURN);
 await until('1 what is run here is run on the CPU, and this calls fill, '
             + 'shader-only itself');
+// the module's memory that one of them names is the GPU's to no end,
+// and is not kept: there is no room for it, and what comes next is not
+// refused
+type('(func (fills [x i32] [y i32]) (i32.store (+ cells x) (i32 vast)))');
+key(RETURN);
+await untilSaid('defined fills');
+type('(+ 100 14)');
+key(RETURN);
+await until('2 114');
+// a shader that names no function is refused, and is none from then on:
+// what is defined next is not refused for it, and gives no shader
+type('(shader filling nothing-of)');
+key(RETURN);
+await untilSaid('shader filling: what it names are to be functions of');
+const thenGiven = given;
+type('(func (goes-on) -> i32 113)');
+key(RETURN);
+await until('0 defined goes-on');
+want('a shader that was refused is not given later', given, thenGiven);
 shadedWas = shaded;
 type('(shader filling fill)');
 key(RETURN);

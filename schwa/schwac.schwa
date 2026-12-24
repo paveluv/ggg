@@ -120,7 +120,7 @@
       (wasm-encode-linked (build-file a (sure file)) out)
       ;; the module's memory is what was laid out up to here: what is
       ;; checked next is not in it
-      (let ([laid static-top])
+      (let ([laid (i32 static-top)])
         ;; a mistake in what nothing calls is a mistake still
         (drop (check-rest!))
         (unless (file-save (sure written) (text->str none out))
