@@ -7,7 +7,10 @@
 ;;; The session is a module's top file that is written as it is used: it
 ;;; imports the libraries named, and each statement it is sent is a
 ;;; definition of its own, or a form to run. A statement is built whole
-;;; or not at all: after a mistake, the session is as it was.
+;;; or not at all: after a mistake, the session is as it was. A text may
+;;; hold several statements. They are built in turn, up to the first that
+;;; has a mistake: those before it are answered as they would be alone,
+;;; and stay; those after it are not built.
 ;;;
 ;;; What is built is pieces (piece.ss). A function of the session's own
 ;;; is called through its place in the session's table, so one that is
@@ -26,7 +29,8 @@
 ;;;   run    type              call the last piece's "%run", whose
 ;;;                            result is of that type
 ;;;   say    text              something to tell whoever typed
-;;;   error  text              the statement was refused, and why
+;;;   error  text              the statement was refused, and why, after
+;;;                            what the statements before it answered
 ;;;   done                     the statement is answered
 
 (load "meta/load.ss")
@@ -553,14 +557,17 @@
       (let ([line (read-line in)])
         (when line
           (let* ([n (or (string->number line) 0)]
-                 [text (if (> n 0) (get-bytevector-n in n) (bytevector))])
+                 [text (if (> n 0) (get-bytevector-n in n) (bytevector))]
+                 [kept '()])            ; what whole statements answered
             ;; each form of the text is a statement of its own, read
             ;; before any is built, as schwa/session.schwa reads them; a
-            ;; mistake is said with no place, and the rest of the text is
-            ;; left
-            (guard (c [#t (set! *answers* '())
+            ;; mistake is said with no place, after what the statements
+            ;; before it answered, and the rest of the text is left
+            (guard (c [#t (set! *answers* kept)
                           (answer! "error\t" (one-line (condition-text c)))])
-              (for-each (lambda (form) (statement! (form-datum form)))
+              (for-each (lambda (form)
+                          (statement! (form-datum form))
+                          (set! kept *answers*))
                         (read-source text #f)))
             (send-answers!)
             (loop)))))))

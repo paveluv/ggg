@@ -228,3 +228,11 @@ k
 (pair-first (pair-of 1 2))
 (import (ggg thread))
 (thread-start 0 0)
+
+;; several statements in a text: what comes before a mistake is answered
+;; as it is alone, and then the mistake
+(var paste-a i32 7) (func (paste-b) -> i32 paste-a) (nowhere 1)
+(paste-b)
+(paste-b) (func (bad) (nowhere 1)) (var late i32 1)
+bad
+late

@@ -510,8 +510,8 @@ await until('0 imported (ggg transform) (ggg record)');
 want('an import that fills a hook of the shader\'s gives the shader',
      given - wereGiven === 3 && shaded.includes('// glyph-cover'), true);
 // one with a paint that a GPU can't do is imported all the same, since
-// an import is not undone: the paint is in no shader, which is said,
-// and what comes after it is not refused for it
+// its libraries are loaded by then: the paint is in no shader, which is
+// said, and what comes after it is not refused for it
 type('(import (tests fixtures peeking))');
 key(RETURN);
 await until('0 imported (tests fixtures peeking)');
@@ -607,6 +607,42 @@ key(RETURN);
 await until('1 mixed could run nowhere: it goes to cells, a shader\'s '
             + 'memory, which only a shader does; and it reads level, a '
             + 'global, which no shader does');
+
+// a paste of several statements with a mistake among them: those before
+// it are made, a variable, a function and a shader, and are there to be
+// used; it and those after it are not
+give('(var kept i32 70)\n'
+     + '(func (more [x i32]) -> i32 (+ kept x))\n'
+     + '(shader-memory spots i32)\n'
+     + '(func (spot [x i32] [y i32]) (i32.store (+ spots x) y))\n'
+     + '(shader spotting spot)\n'
+     + '(no-such-thing 1)\n'
+     + '(var late i32 1)');
+app.paste();
+key(RETURN);
+now = await until('1 no-such-thing is not defined');
+for (const line of ['0 defined kept', '0 defined more',
+                    '0 the shader spotting is written, with spot']) {
+  if (!now.lines.includes(line)) {
+    fail(`before a mistake in a paste, "${line}" is not among:\n${
+      now.lines.join('\n')}`);
+  }
+}
+if (!/^\/\/! shader 2 spotting computes$/m.test(shaded)) {
+  fail('a shader before a mistake in a paste is not given to the host');
+}
+if (now.has.some((line) => line.startsWith('var late'))) {
+  fail('what comes after a mistake in a paste was defined');
+}
+type('(more 7)');
+key(RETURN);
+await until('2 77');
+type('(+ spotting kept)');
+key(RETURN);
+await until('2 72');
+type('late');
+key(RETURN);
+await until('1 late is not defined');
 
 // SEEN=1 shows what the console had at the end
 if (process.env.SEEN) console.log(string(app.seen()));

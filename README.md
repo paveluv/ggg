@@ -1405,7 +1405,7 @@ function can run, so those lines are left out of the comparison. The
 two differ when a statement changes more than a function's body. The
 Chez compiler then builds every function of the session again, and
 knows no more than that; `tests/depends.schwa` tests what schwac does
-instead. Under schwac, the session's test (`tests/session.schwa`, 90
+instead. Under schwac, the session's test (`tests/session.schwa`, 98
 statements) runs about six times as fast as under the Chez compiler.
 
 - A function of the session's own is called through its place in the
@@ -1419,6 +1419,11 @@ statements) runs about six times as fast as under the Chez compiler.
   that isn't defined is a mistake. So two functions that call each
   other are defined in one `(begin ...)`, or the second is declared
   first, as a `hook`.
+- Several statements can be entered at once, as a paste. They are built
+  and run in turn, up to the first that has a mistake. Those before it
+  stay, as if you had entered each alone, and those after it are left
+  out. If the text itself can't be read, as when it has a bracket too
+  many, none of it is built.
 - An `import` brings in all the libraries it names, or none. If the
   second isn't there, or a file has a mistake in it, the session has no
   name of the first, and keeps nothing of what was loaded for it: no

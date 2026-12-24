@@ -8,7 +8,10 @@
 ;;; The session is a module's top file that is written as it is used: it
 ;;; imports the libraries named, and each statement it is sent is a
 ;;; definition of its own, or a form to run. A statement is built whole
-;;; or not at all: after a mistake, the session is as it was.
+;;; or not at all: after a mistake, the session is as it was. A text may
+;;; hold several statements, as a paste does. They are built in turn, up
+;;; to the first that has a mistake: those before it are answered as they
+;;; would be alone, and stay; those after it are not built.
 ;;;
 ;;; What is built is pieces (link.schwa), which the host makes into
 ;;; modules on one memory and one table of functions. A function of the
@@ -32,7 +35,9 @@
 ;;;                            which had one; those that are unchanged,
 ;;;                            written as they were; and what was
 ;;;                            recompiled because of it
-;;;   error  text              the statement was refused, and why
+;;;   error  text              the statement was refused, and why: the
+;;;                            last line, after what the statements
+;;;                            before it in the text answered
 
 (library (schwa session)
   (layer 20)
@@ -50,6 +55,8 @@
 
 (var session (@? lib) none)             ; the session's own library
 (var answers (@? (vec u8)) none)        ; the lines to send, a text
+(var answered i32 0)                    ; how much of them a mistake
+                                        ; leaves: what is done
 
 ;;; ---------------------------------------------------------------- answers
 
@@ -1061,14 +1068,20 @@
     [(defines? form) (define-statement! form)]
     [else (run-statement! form)]))
 
-;; A mistake as the answer: its text, with no line ends or tabs in it.
-;; What is the session's own says no file.
+;; An answer begins with nothing in it.
+(func (answer-begins!)
+  (text-clear! (sure answers))
+  (set! answered 0))
+
+;; A mistake as the answer, after what was done before it: its text,
+;; with no line ends or tabs in it. What is the session's own says no
+;; file.
 (func (refusal [message (@ str)] [path (@? str)] [line i32]) -> (@ str)
   (let ([said (if (and path line
                        (not (str=? (sure path) "the session")))
                   (mistake-text message path line)
                   message)])
-    (text-clear! (sure answers))
+    (vec-shorten! (sure answers) answered)
     (text-str! (sure answers) "error\t")
     (one-line! said)
     (text->str c-who (sure answers))))
@@ -1302,6 +1315,7 @@
     (set! shader-pairs none)
     (set! shader-changed (vec-of who i32))
     (set! answers (text-of who))
+    (set! answered 0)
     (set! fills (vec-of who i32))
     (set! session (session-lib (forms-of text)))
     (piece-libraries!)
@@ -1312,8 +1326,8 @@
       (return (refusal message path line)))))
 
 ;; Builds the statements that a text is, each form one, and returns what
-;; the session answers. After a mistake the rest of the text is left,
-;; and the answer is the mistake alone.
+;; the session answers. After a mistake the rest of the text is left:
+;; the answer is what the statements before it did, and the mistake.
 (func (session-statement [text (@ str)]) -> (@ str)
   (let ([mark (frame-mark)]
         [answer (statement-answer text)])
@@ -1321,11 +1335,12 @@
     answer))
 
 (func (statement-answer [text (@ str)]) -> (@ str)
-  (text-clear! (sure answers))
+  (answer-begins!)
   (try
     (let ([forms (forms-of text)])
       (while forms
         (statement! (form-car forms))
+        (set! answered (text-size (sure answers)))
         (set! forms (form-cdr forms))))
     (return (text->str c-who (sure answers)))
     (catch (mistake message path line)
