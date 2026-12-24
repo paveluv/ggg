@@ -145,6 +145,23 @@ defined t
 imported (tests fixtures caller)
 > (call-twice 3)
 3
+> (import (tests fixtures filler) (ggg no-such))
+there is no library (ggg no-such): no file ggg/no-such.schwa here
+> (glow-slot)
+glow-slot is not defined
+  in (glow-slot)
+> (call-twice 3)
+3
+> (import (tests fixtures mistaken))
+tests/fixtures/mistaken.schwa:29: nothing-says-this is not defined
+  in (+ 4 nothing-says-this)
+> mistaken-count
+mistaken-count is not defined
+> (import (tests fixtures mistaken))
+tests/fixtures/mistaken.schwa:29: nothing-says-this is not defined
+  in (+ 4 nothing-says-this)
+> (call-twice 3)
+3
 > (import (tests fixtures filler))
 imported (tests fixtures filler)
 > (call-twice 3)

@@ -986,17 +986,28 @@
          (= (gvar.type (sure-is gvar old))
             (type-of-name (form-car (form-cdr (form-cdr form))))))))
 
+;; Imports into a session's library all that a statement names, or none
+;; of it: after a mistake, in the name of the second library or inside a
+;; file, the session has no name of the first, and no file is loaded.
+(func (import-all! [l (@ lib)] [specs (@? form)])
+  (let ([kept (loads-keep l)])
+    (try
+      (while specs
+        (import! l (form-car specs) 0)
+        (in-lib! l)
+        (set! specs (form-cdr specs)))
+      (catch (mistake message path line)
+        (loads-back! l kept)
+        (in-lib! l)
+        (throw mistake message path line)))))
+
 (func (statement! [form (@? form)])
   (ex-rest!)
   (in-lib! session)
   (at-line! 0)
   (cond
     [(headed? form w-import)
-     (let ([specs (form-cdr form)])
-       (while specs
-         (import! (sure session) (form-car specs) 0)
-         (in-lib! session)
-         (set! specs (form-cdr specs))))
+     (import-all! (sure session) (form-cdr form))
      (piece-libraries!)
      (text-str! (sure answers) "say\timported")
      (let ([specs (form-cdr form)])

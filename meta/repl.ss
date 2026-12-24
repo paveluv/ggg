@@ -139,6 +139,11 @@
 ;; left out, with why, and so is one that calls it.
 (define (library-piece! lib)
   (let ([fns (library-fns lib)])
+    ;; a hook of a library that has its piece may have its default in the
+    ;; table: this library's body takes the place
+    (for-each (lambda (f)
+                (unless (eq? (fn-lib f) lib) (hashtable-delete! *placed* f)))
+              fns)
     (for-each
      (lambda (f)
        (guard (c [#t (hashtable-set! *unusable* f (why c (fn-name f)))])
@@ -220,6 +225,20 @@
   (fn-slot-set! new (fn-slot old))
   (set! *table-fns* (map (lambda (f) (if (eq? f old) new f)) *table-fns*)))
 
+;; Returns a hook with what giving it a body changes, and puts that back.
+(define (hook-was f)
+  (list f (fn-params f) (fn-body f) (fn-body-lib f) (fn-where f)
+        (fn-seq f) (fn-hook? f)))
+
+(define (hook-back! h)
+  (let ([f (car h)])
+    (fn-params-set! f (list-ref h 1))
+    (fn-body-set! f (list-ref h 2))
+    (fn-body-lib-set! f (list-ref h 3))
+    (fn-where-set! f (list-ref h 4))
+    (fn-seq-set! f (list-ref h 5))
+    (fn-hook?-set! f (list-ref h 6))))
+
 ;; If a form gives a body to a hook that had one, makes the hook one
 ;; again, and notes how it was.
 (define (ready-hook! form)
@@ -228,10 +247,7 @@
     (let ([f (lookup (caadr form))])
       (when (and f (fn? f) (hashtable-ref *hooks* f #f)
                  (not (eq? (fn-lib f) session)))
-        (set! *hooks-filled*
-              (cons (list f (fn-params f) (fn-body f) (fn-body-lib f)
-                          (fn-where f) (fn-seq f) (fn-hook? f))
-                    *hooks-filled*))
+        (set! *hooks-filled* (cons (hook-was f) *hooks-filled*))
         (fn-hook?-set! f #t)))))
 
 ;; Defines what a form defines, and builds its functions. Returns the
@@ -313,14 +329,8 @@
    *session-defs*)
   (for-each
    (lambda (h)
-     (let ([f (car h)])
-       (fn-params-set! f (list-ref h 1))
-       (fn-body-set! f (list-ref h 2))
-       (fn-body-lib-set! f (list-ref h 3))
-       (fn-where-set! f (list-ref h 4))
-       (fn-seq-set! f (list-ref h 5))
-       (fn-hook?-set! f (list-ref h 6))
-       (hashtable-set! *placed* f #t)))
+     (hook-back! h)
+     (hashtable-set! *placed* (car h) #t))
    *hooks-filled*)
   (set! *table-fns* table-fns)
   (set! *sources* sources))
@@ -457,12 +467,52 @@
          (and old (gvar? old)
               (equal? (gvar-type old) (resolve-type (caddr form)))))))
 
+;; Imports into the session all that a statement names, or none of it:
+;; after a mistake, in the name of the second library or inside a file,
+;; the session has no name of the first, and no file is loaded. What
+;; loading changes besides is put back as it was (loads-back!,
+;; schwa/defs.schwa).
+(define (import-all! specs)
+  (let ([scope (hashtable-copy (lib-scope session))]
+        [imports (hashtable-ref *imports* session '())]
+        [loaded *loaded*]
+        [promised *promised*]
+        [shaders *shader-names*]
+        [exports *exports*]
+        [shared *shared-memory*]
+        [start *start*]
+        [given *host-memory*]
+        [hooks (map hook-was
+                    (vector->list (hashtable-keys *declared-hooks*)))])
+    (guard (c [#t
+               (vector-for-each
+                (lambda (name)
+                  (unless (hashtable-contains? scope name)
+                    (hashtable-delete! (lib-scope session) name)))
+                (hashtable-keys (lib-scope session)))
+               (hashtable-set! *imports* session imports)
+               ;; one that has a mistake is out of them already
+               (for-each (lambda (lib)
+                           (unless (memq lib loaded)
+                             (hashtable-delete! *libs* (lib-name lib))))
+                         *loaded*)
+               (set! *loaded* loaded)
+               (set! *promised* promised)
+               (set! *shader-names* shaders)
+               (set! *exports* exports)
+               (set! *shared-memory* shared)
+               (set! *start* start)
+               (set! *host-memory* given)
+               (for-each hook-back! hooks)
+               (raise c)])
+      (for-each (lambda (spec) (import! session spec)) specs))))
+
 (define (statement! form)
   (fluid-let ([*lib* session] [*cur-fn* #f] [*cur-forms* '()]
               [*cur-where* #f])
     (cond
       [(and (pair? form) (eq? (car form) 'import))
-       (for-each (lambda (spec) (import! session spec)) (cdr form))
+       (import-all! (cdr form))
        (piece-libraries!)
        (answer! "say\timported "
                 (one-line (format "~{~s~^ ~}" (as-read (cdr form)))))]

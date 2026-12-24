@@ -1,0 +1,29 @@
+;;; tests/fixtures/mistaken.schwa — a library with a mistake at its end,
+;;; for a session to import, and import again (tests/session.schwa,
+;;; tests/pieces.schwa, tests/console.mjs). Before the mistake it
+;;; changes all that a library can besides itself: it fills a hook of
+;;; another's, names a shader, which no GPU can do, says what the module
+;;; begins with and gives the host, and promises a layout.
+
+(library (tests fixtures mistaken)
+  (layer 101)
+  (import (tests fixtures caller) (tests fixtures beside))
+  (export mistaken-count))
+
+(var mistaken-count i32 5)
+
+(impl (on-call [n i32]) -> i32
+  (+ n mistaken-count))
+
+(func (mistaken-fill [x i32] [y i32])
+  (set! mistaken-count (+ x y)))
+(shader mistaken-shader mistaken-fill)
+
+(func (mistaken-begin)
+  (inc! mistaken-count))
+(start mistaken-begin)
+(expose "mistaken-count" mistaken-count)
+
+(layout mistaken-link [next (@? mistaken-later)])
+
+(const mistaken-size (+ 4 nothing-says-this))

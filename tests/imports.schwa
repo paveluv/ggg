@@ -1,0 +1,44 @@
+;;; tests/imports.schwa — imports that a session refuses, a statement at
+;;; a time: nothing is left of what they loaded. The two compilers must
+;;; answer each the same, to the byte (tools/sessions.mjs), and what
+;;; runs is in tests/session.schwa.
+
+(import (tests fixtures caller))
+
+;; the second of two is not there: the first's names are not the
+;; session's, which may define them, and import the library by a prefix
+(import (tests fixtures beside) (tests fixtures no-such))
+(beside-one)
+(func (beside-one) -> i32 7)
+(beside-one)
+(import (tests fixtures beside))
+(import (prefix (tests fixtures beside) by-))
+(+ (by-beside-one) (beside-one))
+
+;; a name that the library doesn't have, which is known once it is loaded
+(import (only (tests fixtures tripler) quadruples))
+triples
+(call-twice 3)
+
+;; a mistake inside a file: it is read again each time, and the mistake
+;; is the same one, not that the file is loading still, nor that what it
+;; did before the mistake is done twice
+(import (tests fixtures mistaken))
+mistaken-count
+(import (tests fixtures tripler) (tests fixtures mistaken))
+(import (tests fixtures mistaken))
+(call-twice 3)
+
+;; and the hook that they had filled is free for one that is imported,
+;; whose names clash with no name left behind
+(var mistaken-count i32 1)
+(import (tests fixtures tripler))
+(call-twice 3)
+(+ triples mistaken-count)
+
+;; a shader's number and a start are free too
+(func (begins))
+(start begins)
+(func (fills [x i32] [y i32]) (begins))
+(shader first-shader fills)
+first-shader

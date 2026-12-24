@@ -48,6 +48,7 @@
    ;; libraries
    lib lib-new lib-label c-lib c-libs c-prelude in-lib! code-lib in-code!
    schwas?
+   loads-kept loads-keep loads-back!
    layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised? promised-since!
    held-range held-note! held-of
@@ -2210,3 +2211,78 @@
         [else (session-note! atom old d)]))
     (map-put! (lib.defs (sure c-lib)) atom (i32 d))
     (map-put! (lib.scope (sure c-lib)) atom (i32 d))))
+
+;;; ---------------------------------------------------------------- an
+;;; import that is refused
+;;; A session's import may be refused once some of what it names is
+;;; loaded, or half of a file is. What loading changed is then put back
+;;; as it was: the session has none of the names, and an import of the
+;;; same files loads them again, and finds nothing of theirs in the way.
+
+;; A hook, and its record as it was: a library that is loaded may give
+;; the hook its body.
+(layout hook-kept [hook (@ fn)] [was fn])
+
+;; How things were before libraries were loaded, but for the libraries
+;; themselves: what the one that imports them could name; how many there
+;; were of its imports, and of the module's libraries, promised layouts,
+;; shaders and exports; what was said of the whole module; and the hooks.
+(layout loads-kept
+  [scope (@ (map i32))] [imports i32]
+  [libs i32] [loaded i32] [promised i32] [shaders i32] [exports i32]
+  [shared-pages i32] [start-fn (@? fn)] [interruptible i32]
+  [own-memory-given i32]
+  [hooks (vec hook-kept)])
+
+;; Notes how things are, before library `l` imports others.
+(func (loads-keep [l (@ lib)]) -> (@ loads-kept)
+  (let ([k (mem-new c-who loads-kept)]
+        [scope (map-of c-who i32)]
+        [i (map-next (lib.scope l) 0)])
+    (while (>= i 0)
+      (map-put! scope (map-key-at (lib.scope l) i)
+                (map-value-at (lib.scope l) i))
+      (set! i (map-next (lib.scope l) (+ i 1))))
+    (set! (loads-kept.scope k) scope)
+    (set! (loads-kept.imports k) (vec-count (lib.imports l)))
+    (set! (loads-kept.libs k) (vec-count (sure c-libs)))
+    (set! (loads-kept.loaded k) (vec-count (sure c-loaded)))
+    (set! (loads-kept.promised k) (vec-count (sure c-promised)))
+    (set! (loads-kept.shaders k) (vec-count (sure shaders)))
+    (set! (loads-kept.exports k) (vec-count (sure c-exports)))
+    (set! (loads-kept.shared-pages k) shared-pages)
+    (set! (loads-kept.start-fn k) start-fn)
+    (set! (loads-kept.interruptible k) interruptible)
+    (set! (loads-kept.own-memory-given k) own-memory-given)
+    (vec-init! (loads-kept.hooks k) c-who (size-of hook-kept))
+    (for (n 0 (vec-count (sure c-loaded)))
+      (let ([defs (lib.defs ((@ lib) (vec-i32 (sure c-loaded) n)))]
+            [i (map-next defs 0)])
+        (while (>= i 0)
+          (when-is (f fn ((@ def) (map-value-at defs i)))
+            (when (fn.hooked f)
+              (let ([h (vec-push! (loads-kept.hooks k))])
+                (set! (hook-kept.hook h) f)
+                (memory.copy (place-of (hook-kept.was h)) f (size-of fn)))))
+          (set! i (map-next defs (+ i 1))))))
+    k))
+
+;; Puts things back as they were noted, after an import by library `l`
+;; that is refused. The records of what was loaded are left where they
+;; are, and nothing leads to them.
+(func (loads-back! [l (@ lib)] [k (@ loads-kept)])
+  (set! (lib.scope l) (loads-kept.scope k))
+  (vec-shorten! (lib.imports l) (loads-kept.imports k))
+  (vec-shorten! (sure c-libs) (loads-kept.libs k))
+  (vec-shorten! (sure c-loaded) (loads-kept.loaded k))
+  (vec-shorten! (sure c-promised) (loads-kept.promised k))
+  (vec-shorten! (sure shaders) (loads-kept.shaders k))
+  (vec-shorten! (sure c-exports) (loads-kept.exports k))
+  (set! shared-pages (loads-kept.shared-pages k))
+  (set! start-fn (loads-kept.start-fn k))
+  (set! interruptible (loads-kept.interruptible k))
+  (set! own-memory-given (loads-kept.own-memory-given k))
+  (for (i 0 (vec-count (loads-kept.hooks k)))
+    (let ([h (vec-at (loads-kept.hooks k) i)])
+      (memory.copy (hook-kept.hook h) (place-of (hook-kept.was h))
+                   (size-of fn)))))

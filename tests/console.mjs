@@ -419,6 +419,18 @@ type('(lane (glow (f32x2 1.0 2.0) (f32x4 0.0)) 0)');
 key(RETURN);
 await until('2 0.75');
 
+// a library that is refused leaves the session none of its shaders,
+// which a GPU could not do: what is defined next would be refused for it
+shadedWas = shaded;
+type('(import (tests fixtures mistaken))');
+key(RETURN);
+await until('1 tests/fixtures/mistaken.schwa:29: nothing-says-this is not '
+            + 'defined');
+type('(func (after-it [x i32]) -> i32 (+ x 1))');
+key(RETURN);
+await until('0 defined after-it');
+want('nothing of a refused library is sent', shaded === shadedWas, true);
+
 // where a function can run is said as it is defined, with what makes
 // it so, by name: one that sets a global is the CPU's alone, and one
 // of numbers alone is said nothing of

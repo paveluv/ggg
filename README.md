@@ -1405,7 +1405,7 @@ function can run, so those lines are left out of the comparison. The
 two differ when a statement changes more than a function's body. The
 Chez compiler then builds every function of the session again, and
 knows no more than that; `tests/depends.schwa` tests what schwac does
-instead. Under schwac, the session's test (`tests/session.schwa`, 83
+instead. Under schwac, the session's test (`tests/session.schwa`, 90
 statements) runs about six times as fast as under the Chez compiler.
 
 - A function of the session's own is called through its place in the
@@ -1419,6 +1419,10 @@ statements) runs about six times as fast as under the Chez compiler.
   that isn't defined is a mistake. So two functions that call each
   other are defined in one `(begin ...)`, or the second is declared
   first, as a `hook`.
+- An `import` brings in all the libraries it names, or none. If the
+  second isn't there, or a file has a mistake in it, the session has no
+  name of the first, and keeps nothing of what was loaded for it: no
+  hook's body, no shader. So you can mend the file and import it again.
 - The session knows what each of its definitions was made of: every
   name that was looked up as it was built. When a statement defines
   something again and it is not as it was, everything made of it is

@@ -96,6 +96,16 @@ count
 ;; and doesn't call it, which is no reason to leave it out
 (import (tests fixtures caller))
 (call-twice 3)
+;; (an import that is refused leaves nothing of what it loaded: no name
+;; of the first of two libraries, no body of a hook, and no half of a
+;; file, which is read again when it is imported again)
+(import (tests fixtures filler) (ggg no-such))
+(glow-slot)
+(call-twice 3)
+(import (tests fixtures mistaken))
+mistaken-count
+(import (tests fixtures mistaken))
+(call-twice 3)
 (import (tests fixtures filler))
 (call-twice 3)
 (> (glow-slot) 0)

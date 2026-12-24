@@ -61,7 +61,8 @@
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
 #   piece to the byte (tools/sessions.mjs), and a mistake in what is
-#   read in the same words;
+#   read in the same words; and so are they tests/imports.schwa, whose
+#   imports are refused, and must leave nothing of what they loaded;
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -599,6 +600,8 @@ fi
 echo "and builds again what was made of what changed, and no more, in \
 $(grep -c '^> ' tests/depends.txt) statements"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
+# and imports that are refused, of which nothing is left
+node tools/sessions.mjs tests/imports.schwa "(ggg base)"
 # and a mistake in what is read, which no file of the tree can have:
 # said with no place, and nothing of the text is built; and a name that
 # Scheme would write otherwise, written as it was read
