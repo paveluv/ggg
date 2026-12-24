@@ -1456,6 +1456,13 @@ statements) runs about six times as fast as under the Chez compiler.
   names, the session says where each function that it defined can run,
   if not on both the CPU and the GPU ("cpu-only", "shader-only"), and
   which shaders the statement wrote or rewrote (see "Shaders" below).
+- A session has 16 MB for its buffers, data and strings; what is
+  allocated as it runs comes after them. Each is placed when a
+  statement first uses it, and a statement that needs more than there
+  is room for is refused. What it had placed is then free again. A
+  library's function that needs more is left out of the session, and
+  naming it says why. If the library's own globals need it, the whole
+  library is left out, which the import says.
 - A session is a module's top file being written. Its statements, put
   in a file, build as any module does, with every call direct.
 

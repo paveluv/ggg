@@ -1347,8 +1347,7 @@
         (set! (konst.size k) size))
       ;; how many bytes it is, is known all the same
       (catch (later)
-        (set! (konst.form k) (i32 form))
-        (set! (konst.pending k) 1)
+        (set! (konst.pending k) form)
         (set! (konst.size k) (data-size form))))
     ;; its name is the place of the first of them
     (set! (konst.type k)

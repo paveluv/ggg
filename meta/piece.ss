@@ -39,6 +39,13 @@
 ;; out; the heap's pages come after them.
 (define session-pages 256)
 
+;; Refuses what was laid out, if it is more than a session has room for.
+(define (within-pages!)
+  (when (> (memory-pages) session-pages)
+    (schwa-error "the session lays out ~a pages of memory, and has ~a \
+                  for that"
+                 (memory-pages) session-pages)))
+
 ;; Whether a definition is something that a module holds as it runs,
 ;; and so is in a piece: the rest are the compiler's alone.
 (define (runs? d)
@@ -155,10 +162,7 @@
          [elems (filter elemdef? named)]
          [new-segments (list-head *segments*
                                   (- (length *segments*) *segments-sent*))])
-    (when (> (memory-pages) session-pages)
-      (schwa-error "the session lays out ~a pages of memory, and has ~a \
-                    for that"
-                   (memory-pages) session-pages))
+    (within-pages!)
     (assign-ids! (append own others types asides elems))
     (line "(module")
     (print-type-defs port types)
@@ -266,7 +270,8 @@
     ;; places, and its data gone out
     (for-each (lambda (d) (hashtable-set! *home* d label)) own)
     (for-each (lambda (f) (hashtable-set! *placed* f #t)) to-place)
-    (set! *segments-sent* (length *segments*))))
+    (set! *segments-sent* (length *segments*))
+    (memory-keep!)))
 
 ;; Returns the bytes of the piece: the module that print-piece writes.
 (define (piece-bytes label own)

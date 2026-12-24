@@ -88,8 +88,9 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa float)
           (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
-  (export shades-begin! shades-done! shade-into! shader-has? shader-fn-in?
-          shader-calls? shader-in-hand shader-writes?
+  (export shades-begin! shades-done! shades-back! shade-into!
+          shader-has? shader-fn-in? shader-calls? shader-in-hand
+          shader-writes?
           ;; a target, and the targets that the compiler has
           writer does does-1 does-2 does-3 does-6 gives gives-1 gives-2
           gives-3 gives-4 gives-5 gives-6 gives-7
@@ -1041,8 +1042,17 @@
   (set! having-sigs (vec-of c-who i32)))
 
 (func (shades-done!)
-  (set! had having)
-  (set! had-sigs having-sigs))
+  (let ([was had]
+        [was-sigs had-sigs])
+    (set! had having)
+    (set! had-sigs having-sigs)
+    (set! having was)
+    (set! having-sigs was-sigs)))
+
+;; Has the shaders be of what they were before they were last written:
+;; what they were written for is refused.
+(func (shades-back!)
+  (shades-done!))
 
 (func (shader-in-hand) -> (@ str)
   (sure in-hand))

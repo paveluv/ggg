@@ -2430,11 +2430,10 @@ sets, and it is set"))
           [(konst-data)
            ;; data whose bytes waited for memory is worked out now
            (when (konst.pending k)
-             (let ([(bytes size) (data-bytes ((@? form) (konst.form k))
+             (let ([(bytes size) (data-bytes (konst.pending k)
                                               (konst.line k))])
                (set! (konst.form k) bytes)
-               (set! (konst.size k) size))
-             (set! (konst.pending k) 0))
+               (set! (konst.size k) size)))
            (set! (konst.value k)
                  (i64 (static-data! (konst.form k) (konst.size k) 16)))
            (when (konst.type k)
@@ -2456,7 +2455,7 @@ sets, and it is set"))
       (in-fn! fn)
       (at-line! line)
       (in-code! code))
-    (set! (konst.state k) konst-ready)))
+    (konst-placed! k)))
 
 ;; What a node that is known is: a whole number, a float or a string.
 (func (node-what [n (@ node)]) -> i32

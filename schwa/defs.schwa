@@ -59,14 +59,15 @@
    shared-pages shared-pages! start-fn start-fn!
    interruptible interruptible! implementing!
    shading shading! shading-wgsl shading-spirv shading-msl
-   shader-count shader-at
+   shader-count shader-at shaders-now shaders-back!
    names-kept names-kept!
    shader!
    shader-more
    shading-now shading-now!
    own-memory-given own-memory-given!
    ;; memory that is laid out
-   static-top static-alloc! static-data! intern-string!
+   static-top static-pages static-alloc! static-data! intern-string!
+   memory-keep! memory-back! konst-placed!
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
    def def-fn def-const def-field def-layout def-macro def-global def-sig
@@ -825,6 +826,8 @@
   (set! c-strings (atoms-new who))
   (set! c-string-places (vec-of who i32))
   (set! static-top 16)
+  (set! c-placed (vec-of who i32))
+  (memory-keep!)
   (set! lazy-ok 0))
 
 ;;; ---------------------------------------------------------------- memory
@@ -834,7 +837,12 @@
 ;;; module holds first names it, so what is loaded and not used takes no
 ;;; memory. Address 0 stays unused, to mean none.
 
-(var static-top i32 16)
+;; It is an i64, since what is laid out may be past what 32 bits can
+;; say: whoever makes a module of it looks at how many pages it is.
+(var static-top i64 16)
+
+(func (static-pages) -> i32
+  (i32 (shr-u (+ static-top 65535) 16)))
 
 ;; Whether memory may be placed now: while a function is expanded, and
 ;; not while definitions are read.
@@ -862,9 +870,9 @@
 ;; Reserves `size` bytes of zeros at a multiple of `align`, and returns
 ;; their address.
 (func (static-alloc! [size i32] [align i32]) -> i32
-  (let ([at (* align (/u (+ static-top (- align 1)) align))])
-    (set! static-top (+ at size))
-    at))
+  (let ([at (* (i64 align) (/u (+ static-top (i64 (- align 1))) (i64 align)))])
+    (set! static-top (+ at (i64 size)))
+    (i32 at)))
 
 ;; Places `size` bytes in memory, and returns their address.
 (func (static-data! [bytes i32] [size i32] [align i32]) -> i32
@@ -1104,8 +1112,9 @@
   [value i64]
   [form i32]
   [size i32]
-  [pending i32]                         ; data whose bytes are not worked
-                                        ; out yet: `form` is its form
+  [pending (@? form)]                   ; of data whose bytes waited for
+                                        ; memory too, the form that they
+                                        ; are worked out of
   [born i32]                            ; the state it was made in, which
                                         ; says what it is once it is
                                         ; ready: a buffer, data, or a
@@ -1125,6 +1134,47 @@
     (set! (konst.born k) state)
     (set! (konst.what k) what-whole)
     k))
+
+;;; -- what is placed is kept, or taken back
+;;; What asked for memory may be refused: a statement of a session, or a
+;;; function that doesn't build there. What it had placed is then taken
+;;; back, and is placed again when something else asks for it.
+
+;; How much was laid out, how many pieces of data were placed, and how
+;; many buffers and data were noted, when it was last all kept; and the
+;; constants that were given a value since.
+(var kept-top i64 16)
+(var kept-segments i32 0)
+(var kept-held i32 0)
+(var c-placed (@? (vec i32)) none)
+
+;; Notes that a constant which waited for memory has its value.
+(func (konst-placed! [k (@ konst)])
+  (set! (konst.state k) konst-ready)
+  (vec-push-i32! (sure c-placed) (i32 k)))
+
+;; Keeps what is placed: something that stays was built of it.
+(func (memory-keep!)
+  (set! kept-top static-top)
+  (set! kept-segments (vec-count (sure c-segments)))
+  (set! kept-held (vec-count (sure c-held)))
+  (vec-shorten! (sure c-placed) 0))
+
+;; Takes back what was placed since: the constants wait as they did.
+(func (memory-back!)
+  (for (i 0 (vec-count (sure c-placed)))
+    (let ([k ((@ konst) (vec-i32 (sure c-placed) i))])
+      ;; one that is worked out of a form was made in the hope that it
+      ;; needn't wait
+      (set! (konst.state k)
+            (if (= (konst.born k) konst-ready) konst-form (konst.born k)))))
+  (vec-shorten! (sure c-placed) 0)
+  (for (i 0 (vec-count (sure c-string-places)))
+    (when (>= (i64-u (vec-i32 (sure c-string-places) i)) kept-top)
+      (set! (vec-i32 (sure c-string-places) i) 0)))
+  (vec-shorten! (sure c-segments) kept-segments)
+  (vec-shorten! (sure c-held) kept-held)
+  (set! static-top kept-top))
 
 ;; A field of a layout, as the operator that reads it and is a place:
 ;; how far into the record it is; the instructions that read and write
@@ -1752,6 +1802,17 @@
       (set! (named-shader.down s) down)
       (set! (named-shader.deep s) deep))
     at))
+
+;; Returns the shaders as they are, to be put back if what is defined
+;; next is refused.
+(func (shaders-now) -> (@ (vec named-shader))
+  (let ([now (vec-of c-who named-shader)])
+    (when (shader-count)
+      (vec-append! now (vec-at (sure shaders) 0) (shader-count)))
+    now))
+
+(func (shaders-back! [were (@ (vec named-shader))])
+  (set! shaders were))
 
 (func (shader-count) -> i32
   (if shaders (vec-count (sure shaders)) 0))

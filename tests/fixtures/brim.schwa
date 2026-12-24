@@ -1,0 +1,16 @@
+;;; tests/fixtures/brim.schwa — a library whose global begins as the
+;;; address of a buffer that a session has no room for, for a session
+;;; to import (tests/session.schwa).
+
+(library (tests fixtures brim)
+  (layer 60)
+  (import (ggg base))
+  (export brim-at brim-name))
+
+(buffer brim i32 5000000)
+
+(var brim-from i32 (i32 brim))
+
+(func (brim-at) -> i32 brim-from)
+
+(func (brim-name) -> (@ str) "brim")

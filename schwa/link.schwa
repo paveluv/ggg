@@ -18,7 +18,7 @@
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
           (schwa macro) (schwa expand) (schwa shade) (schwa fits))
-  (export link piece late? runs? sort-by-seq! calls?))
+  (export link piece late? runs? sort-by-seq! calls? within-pages!))
 
 ;;; ---------------------------------------------------------------- linking
 
@@ -1234,7 +1234,7 @@
     (join-segments! 0)
     ;; the function that fills a shared memory is the last of them
     (when shared-pages
-      (let ([pages (/u (+ static-top 65535) 65536)]
+      (let ([pages (static-pages)]
             [w (vec-push! (wasm-module.funcs m))]
             [imp (vec-push! (wasm-module.imports m))])
         (when (> pages shared-pages)
@@ -1271,7 +1271,7 @@
     ;; section of the module's says; it is the first, as the module's
     ;; own must be, only if it too is given
     (when (and memory-given (= shared-pages 0))
-      (let ([pages (/u (+ static-top 65535) 65536)]
+      (let ([pages (static-pages)]
             [imp (vec-push! (wasm-module.imports m))]
             [c (vec-push! (wasm-module.customs m))])
         (memory.fill imp 0 (size-of wasm-import))
@@ -1343,8 +1343,7 @@
     (unless (or shared-pages memory-given)
       (let ([memory (vec-push! (wasm-module.memories m))])
         (set! (wasm-memory.flags memory) 0)
-        (set! (wasm-memory.least memory)
-              (i64 (/u (+ static-top 65535) 65536)))
+        (set! (wasm-memory.least memory) (i64 (static-pages)))
         (set! (wasm-memory.most memory) 0)))
     (for (i 0 (vec-count (sure reached-memories)))
       (let ([d ((@ memdef) (vec-i32 (sure reached-memories) i))])
@@ -1650,6 +1649,14 @@
                    [else (sure reached-memories)])
                  (i32 d)))
 
+;; Refuses what was laid out, if it is more than a session has room
+;; for.
+(func (within-pages!)
+  (when (> (static-pages) session-pages)
+    (fail (string-of "the session lays out " (int (static-pages))
+                     " pages of memory, and has " (int session-pages)
+                     " for that"))))
+
 ;; Returns the piece of the library called `label` that defines `own`,
 ;; `count` definitions whose functions are expanded: a module, in which
 ;; each of them is exported by its name.
@@ -1720,11 +1727,6 @@
           (vec-push-i32! to-place (i32 f))
           (unless (or (among? own count (i32 f)) (seen? others f))
             (vec-push-i32! others (i32 f))))))
-    (when (> (/u (+ static-top 65535) 65536) session-pages)
-      (fail (string-of "the session lays out "
-                       (int (/u (+ static-top 65535) 65536))
-                       " pages of memory, and has " (int session-pages)
-                       " for that")))
     ;; what the module is made of, by kind: what it takes of others
     ;; first, as the numbers go
     (set! reached (vec-of c-who i32))
@@ -1869,6 +1871,8 @@
              (set! (wasm-global.init w) (first-value m g))
              (in-code! none))])))
     (lazy-ok! 0)
+    ;; all that the piece has is placed by now
+    (within-pages!)
     ;; the code, with the numbers that this piece has for what it names
     (for (i given (vec-count (sure reached)))
       (link-row! m ((@? instr) (fn.code ((@ fn) (vec-i32 (sure reached) i))))))
@@ -1975,4 +1979,5 @@
     (for (i 0 (vec-count to-place))
       (set! (fn.placed ((@ fn) (vec-i32 to-place i))) 1))
     (set! segments-sent (vec-count (sure c-segments)))
+    (memory-keep!)
     m))

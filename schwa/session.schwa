@@ -122,11 +122,14 @@
     (str-make c-who (+ (str-bytes message) from) (- to from))))
 
 ;; Expands a function for the session, and returns why it didn't build
-;; there, or none.
+;; there, or none. One that didn't has nothing in memory, where there
+;; might have been no room for it.
 (func (built-or-why [f (@ fn)]) -> (@? str)
   (ex-keep!)
   (try
     (expand-fn! f)
+    (within-pages!)
+    (memory-keep!)
     ;; one that goes to what only a shader has is shader-only, and none
     ;; of the session's own code
     (return (if (fn.alone f)
@@ -134,6 +137,7 @@
                 none))
     (catch (mistake message path line)
       (ex-back!)
+      (memory-back!)
       (return (why f message)))))
 
 ;; Builds a library's piece: all of its functions that build in a
@@ -189,8 +193,22 @@
     (for (i 0 (vec-count fns))
       (unless (fn.unusable ((@ fn) (vec-i32 fns i)))
         (vec-push-i32! own (vec-i32 fns i))))
-    (when (vec-count own)
-      (answer-piece! (lib-label l) (i32 (vec-at own 0)) (vec-count own)))))
+    (try
+      (when (vec-count own)
+        (answer-piece! (lib-label l) (i32 (vec-at own 0)) (vec-count own)))
+      ;; what its globals begin as may have no room in memory: then it
+      ;; has no piece, and none of its functions is in the session
+      (catch (mistake message path line)
+        (ex-rest!)
+        (memory-back!)
+        (for (i 0 (vec-count fns))
+          (let ([f ((@ fn) (vec-i32 fns i))])
+            (unless (fn.unusable f)
+              (set! (fn.unusable f) (why f message)))))
+        (text-str! (sure answers) "say\t")
+        (text-str! (sure answers) (lib-label l))
+        (text-str! (sure answers) " is left out, because ")
+        (one-line! message)))))
 
 ;; Gives every library that is loaded and has none its piece: each
 ;; after the ones it imports.
@@ -510,7 +528,7 @@
   (case (konst.born new)
     [(konst-buffer) (= (konst.size old) (konst.size new))]
     [(konst-data)
-     (and (= (konst.pending old) 0) (= (konst.pending new) 0)
+     (and (= (konst.pending old) none) (= (konst.pending new) none)
           (= (konst.size old) (konst.size new))
           (same-bytes? (konst.form old) (konst.form new) (konst.size new)))]
     [else
@@ -806,6 +824,7 @@
   (let ([count (vec-count (sure c-table-fns))]
         [table (mem-alloc c-who (max 4 (shl (vec-count (sure c-table-fns)) 2)))]
         [filled (copy-of (sure fills))]
+        [named (shaders-now)]
         [own (vec-of c-who i32)]
         [names 0]
         [own-fills 0]
@@ -838,9 +857,9 @@
                 (let ([made (rebuilt ((@ unit) (vec-i32 units i)) d)])
                   (for (k 0 (vec-count made))
                     (vec-push-i32! own (vec-i32 made k)))))))))
-      (set! reshaded (reshade! (shader-touched?)))
-      (answer-piece! session-label (if (vec-count own) (i32 (vec-at own 0)) 0)
-                     (vec-count own))
+      (set! reshaded
+            (answer-made! (if (vec-count own) (i32 (vec-at own 0)) 0)
+                          (vec-count own) (shader-touched?)))
       ;; what it defined, in the order it did: the names that are new,
       ;; those that had a definition and have another now, and those
       ;; that were written as they were, which changes nothing; the
@@ -866,6 +885,7 @@
       (when reshaded (say-shaded!))
       (catch (mistake message path line)
         (undo! table count filled)
+        (shaders-back! named)
         (session-defs! none)
         (throw mistake message path line)))
     (session-defs! none)))
@@ -931,6 +951,29 @@
     [(t-f64) "f64"]
     [else (if (or (= t t-v128) (lanes-type? t)) "vector" "reference")]))
 
+;; Answers what a statement made: the shaders, if `touched` says that
+;; what they are made of changed, and then the piece of `own`, `count`
+;; definitions. Returns whether the host is given shaders. Where the
+;; piece is refused it is given none, and what is known of those that
+;; it has is as it was.
+(func (answer-made! [own i32] [count i32] [touched i32]) -> i32
+  (let ([said shader-said]
+        [texts shader-texts]
+        [pairs shader-pairs]
+        [named shader-named]
+        [written (reshade! touched)])
+    (try
+      (answer-piece! session-label own count)
+      (return written)
+      (catch (mistake message path line)
+        (when touched
+          (shades-back!)
+          (set! shader-said said)
+          (set! shader-texts texts)
+          (set! shader-pairs pairs)
+          (set! shader-named named))
+        (throw mistake message path line)))))
+
 ;; A statement that is run: a function of no name is made of it, built,
 ;; and called once. It may be the first to take the value of a function
 ;; that a shader calls so, as one that draws with a new paint does: the
@@ -958,9 +1001,7 @@
         (fail (text->str c-who said))))
     (check-usable! f)
     (i32.store ((@ i32) own) (i32 f))
-    (let ([reshaded (reshade! (shader-called?))])
-      (answer-piece! session-label own 1)
-      (when reshaded (say-shaded!)))
+    (when (answer-made! own 1 (shader-called?)) (say-shaded!))
     (text-str! (sure answers) "run\t")
     (for (i 0 n)
       (when i (text-byte! (sure answers) 32))
@@ -1000,13 +1041,17 @@
 
 ;; Builds a statement. One that is refused has taken no function's
 ;; value, whatever kind it is and however far it came: a shader would
-;; have the function, and would be refused with it from then on.
+;; have the function, and would be refused with it from then on. And
+;; whether it is refused or not, what it placed in memory is taken back,
+;; but for what is in a piece: nothing else that runs has its address.
 (func (statement! [form (@? form)])
   (let ([taken values-taken])
     (try
       (build-statement! form)
+      (memory-back!)
       (catch (mistake message path line)
         (values-back! taken)
+        (memory-back!)
         (throw mistake message path line)))))
 
 (func (build-statement! [form (@? form)])
@@ -1098,43 +1143,39 @@
 (var shader-pairs (@? (vec i32)) none)
 (var shader-changed (@? (vec i32)) none)
 
-;; The shaders as the host has them, the names of the session's
-;; functions that they are made of, and how many functions had had
+;; The shaders as the host has them, and how many functions had had
 ;; their value taken as they were written, or since with no change to
 ;; them: a shader that calls through a function's value is another when
 ;; one more has that it may call.
-(var shader-said (@? str) none) 
-(var shader-names (@? (vec i32)) none)
+(var shader-said (@? str) none)
 (var shader-table i32 0)
 
 ;; Writes the shader again, and keeps what it is made of.
 (func (shader-now) -> (@? str)
   (let ([code (module-shader (shade-target shading))]
         [defs (lib.defs (sure session))]
+        [names (vec-of c-who i32)]
         [i 0])
     (when code
       (set! shader-table values-taken)
       (set! shader-named (shader-count))
       ;; of the session's own, and of the hooks that it filled: no
       ;; other function of a shader's can be another
-      (set! shader-names (vec-of c-who i32))
       (set! i (map-next defs 0))
       (while (>= i 0)
         (when (shader-has? (map-key-at defs i))
-          (vec-push-i32! (sure shader-names) (map-key-at defs i)))
+          (vec-push-i32! names (map-key-at defs i)))
         (set! i (map-next defs (+ i 1))))
       (for (k 0 (vec-count (sure fills)))
         (when (shader-has? (def.atom ((@ def) (vec-i32 (sure fills) k))))
-          (vec-push-i32! (sure shader-names)
-                         (def.atom ((@ def) (vec-i32 (sure fills) k))))))
+          (vec-push-i32! names (def.atom ((@ def) (vec-i32 (sure fills) k))))))
       ;; and which shader has which
       (set! shader-pairs (vec-of c-who i32))
       (for (k 0 (shader-count))
-        (for (j 0 (vec-count (sure shader-names)))
-          (when (shader-fn-in? k (vec-i32 (sure shader-names) j))
+        (for (j 0 (vec-count names))
+          (when (shader-fn-in? k (vec-i32 names j))
             (vec-push-i32! (sure shader-pairs) k)
-            (vec-push-i32! (sure shader-pairs)
-                           (vec-i32 (sure shader-names) j))))))
+            (vec-push-i32! (sure shader-pairs) (vec-i32 names j))))))
     code))
 
 ;; Answers the shaders that are not as the host has them, and returns
@@ -1142,21 +1183,22 @@
 ;; has the rest as they are. Which they were is kept, to be said.
 (func (answer-shader!) -> i32
   (let ([code (some-or (shader-now) (return 0))]
+        [texts (copy-of (sure shader-texts))]
         [any 0])
     (set! shader-changed (vec-of c-who i32))
     (for (k 0 (shader-count))
       (let ([(from to) (shader-span k)]
             [part (str-make c-who (+ (str-bytes code) from) (- to from))]
-            [was (if (< k (vec-count (sure shader-texts)))
-                     ((@? str) (vec-i32 (sure shader-texts) k))
+            [was (if (< k (vec-count texts))
+                     ((@? str) (vec-i32 texts k))
                      none)])
         (unless (and was (str=? (sure was) part))
           (vec-push-i32! (sure shader-changed) k)
           (vec-push-i32! (sure shader-changed) (if was 1 0))
           (set! any 1))
-        (while (<= (vec-count (sure shader-texts)) k)
-          (vec-push-i32! (sure shader-texts) 0))
-        (set! (vec-i32 (sure shader-texts) k) (i32 part))))
+        (while (<= (vec-count texts) k) (vec-push-i32! texts 0))
+        (set! (vec-i32 texts k) (i32 part))))
+    (set! shader-texts texts)
     (when any
       (set! shader-said code)
       (text-str! (sure answers) "shader\t")
@@ -1242,9 +1284,7 @@
   (when (= shader-said none) (return 0))
   (when (shader-called?) (return 1))
   (for (i 0 (vec-count (sure c-session-defs)))
-    (when (or (seen? (sure shader-names)
-                     (session-def.atom (vec-at (sure c-session-defs) i)))
-              (shader-has? (session-def.atom (vec-at (sure c-session-defs) i))))
+    (when (shader-has? (session-def.atom (vec-at (sure c-session-defs) i)))
       (return 1)))
   (for (i 0 (vec-count (sure hooks-filled)))
     (when (shader-has?
@@ -1279,7 +1319,6 @@
   (try
     (compiler-begin! who)
     (set! shader-said none)
-    (set! shader-names none)
     (set! shader-texts (vec-of who i32))
     (set! shader-pairs none)
     (set! shader-changed (vec-of who i32))
@@ -1288,6 +1327,7 @@
     (set! session (session-lib (forms-of text)))
     (piece-libraries!)
     (drop (answer-shader!))
+    (memory-back!)
     (return (text->str who (sure answers)))
     (catch (mistake message path line)
       (when (= (sure answers) none) (set! answers (text-of who)))
