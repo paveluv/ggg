@@ -483,6 +483,17 @@ if (/^\/\/! shader 0 /m.test(shaded)) {
 type('filling');
 key(RETURN);
 await until('2 1');
+// what a shader has is said in the order that it was defined in,
+// whatever else was typed before
+type('(begin (func (zeta [x i32]) -> i32 (+ x 1))');
+key(RETURN);
+type('(func (mid [x i32]) -> i32 (* 2 (zeta x)))');
+key(RETURN);
+type('(func (early [x i32]) -> i32 (- (mid x) 3))');
+key(RETURN);
+type('(func (fill [x i32] [y i32]) (i32.store (+ cells x) (early y))))');
+key(RETURN);
+await until('0 the shader filling is rewritten, with zeta, mid, early, fill');
 // and a function that could run nowhere is refused, with both reasons
 type('(func (mixed [x i32]) (i32.store cells (i32 level)))');
 key(RETURN);

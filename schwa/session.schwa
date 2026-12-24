@@ -1081,6 +1081,7 @@
 (func (shader-now) -> (@? str)
   (let ([code (module-shader (shade-target shading))]
         [defs (lib.defs (sure session))]
+        [own (vec-of c-who i32)]
         [i 0])
     (when code
       (set! shader-table values-taken)
@@ -1091,8 +1092,14 @@
       (set! i (map-next defs 0))
       (while (>= i 0)
         (when (shader-has? (map-key-at defs i))
-          (vec-push-i32! (sure shader-names) (map-key-at defs i)))
+          (vec-push-i32! own (map-value-at defs i)))
         (set! i (map-next defs (+ i 1))))
+      ;; in the order they were defined: a map's is by every name that
+      ;; was ever typed
+      (sort-by-seq! own)
+      (for (k 0 (vec-count own))
+        (vec-push-i32! (sure shader-names)
+                       (def.atom ((@ def) (vec-i32 own k)))))
       (for (k 0 (vec-count (sure fills)))
         (when (shader-has? (def.atom ((@ def) (vec-i32 (sure fills) k))))
           (vec-push-i32! (sure shader-names)
