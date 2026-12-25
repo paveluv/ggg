@@ -71,7 +71,12 @@ export function session(host) {
   const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1 });
   // a library's name -> what its pieces export
   const kept = { session: { table } };
-  const pieces = [];                    // each [library, module], in order
+  // the pieces that a thread or a session that begins later needs, each
+  // [library, module, number], in order; what each exports, by its
+  // number; and how many there were
+  const pieces = [];
+  const gave = new Map();
+  let count = 0;
   let word;                             // what the session's code looks at
   let running = false;                  // a statement runs, or waits
   let stopping = false;                 // it was asked to stop
@@ -139,7 +144,7 @@ export function session(host) {
   // among the host's own and what the pieces before it export. A piece
   // that another thread made a module of comes as that module, and
   // with its bytes, for the session's threads.
-  async function make(library, hex, sent) {
+  async function make(library, hex, sent, number) {
     const bytes = sent ?? (hex instanceof WebAssembly.Module ? null
       : Uint8Array.from(hex.match(/../g) ?? [],
                         (pair) => parseInt(pair, 16)));
@@ -173,11 +178,27 @@ export function session(host) {
                               () => host.imports(module, memory, kept));
     // what a statement runs is its piece's, of whichever session
     if (exports['%run']) toRun = exports['%run'];
-    pieces.push([library, module]);
+    pieces.push([library, module, number]);
+    gave.set(number, [library, exports]);
     threads.piece(library, bytes);
     host.made?.(library, module);
   }
   let toRun = null;
+
+  // Forgets pieces that the compiler says nothing needs any more: no
+  // piece after them takes anything from them.
+  function forget(numbers) {
+    const gone = new Set(numbers);
+    pieces.splice(0, pieces.length,
+                  ...pieces.filter(([, , number]) => !gone.has(number)));
+    for (const number of gone) {
+      const [library, exports] = gave.get(number) ?? [];
+      gave.delete(number);
+      for (const name in exports) {
+        if (kept[library][name] === exports[name]) delete kept[library][name];
+      }
+    }
+  }
 
   // A float as the shortest number that is that float.
   function shortest(x, float32) {
@@ -292,9 +313,11 @@ export function session(host) {
   // With a new statement, what the session draws has another go.
   async function act(lines) {
     shown.halted = false;
-    for (const [what, a, b, bytes] of lines) {
+    for (const [what, a, b, bytes, number] of lines) {
       try {
-        if (what === 'piece') await make(a, b, bytes);
+        // a piece goes by its number among all that the compiler made
+        if (what === 'piece') await make(a, b, bytes, number ?? ++count);
+        else if (what === 'forget') forget(a.split(' ').map(Number));
         else if (what === 'run') await run(a ? a.split(' ') : []);
         else if (what === 'say') host.said(SAID, plain(a));
         else if (what === 'shader') {
@@ -353,9 +376,13 @@ export function session(host) {
     },
     // The same, of lines that another thread had answered, each its
     // words: a piece's may be a module made of its bytes, with the
-    // bytes after it, and a shader's { text }.
+    // bytes after it and then its number, and a shader's { text }.
     lines(lines) {
       turn = turn.then(() => act(lines));
+    },
+    // Forgets pieces, by their numbers, once the answers before are done.
+    forget(numbers) {
+      turn = turn.then(() => forget(numbers));
     },
     // Stops what runs, at its next look.
     stop() {
@@ -423,7 +450,8 @@ export function session(host) {
     // Ends the session's threads, wherever they are: it is over. In a
     // browser they end with the worker that the session is in.
     end: () => threads.end(),
-    // Its pieces so far, each [library, module], in order.
+    // Its pieces so far, each [library, module, number], in order, but
+    // for those that were forgotten.
     pieces,
     // What the session draws has another go, if it had stopped.
     again() {

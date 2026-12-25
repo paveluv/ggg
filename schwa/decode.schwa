@@ -135,7 +135,7 @@
     (when (>u flags 127) (bytes-fail in "an alignment past any there is"))
     (set! (instr.b i)
           (if (!= (bit-and flags 64) 0)
-              (bit-or flags (shl (get-uleb in) 8))
+              (bit-or flags (shl (get-uleb in) 32))
               flags))
     (set! (instr.a i) (get-uleb in))))
 
@@ -197,7 +197,7 @@
         [(shape-memarg-lane)
          (get-memarg! in i)
          (set! (instr.b i)
-               (bit-or (instr.b i) (shl (i64 (get-byte in)) 40)))]
+               (bit-or (instr.b i) (shl (i64 (get-byte in)) 8)))]
         [(shape-lane) (set! (instr.a i) (i64 (get-byte in)))]
         [(shape-i32 shape-i64 shape-heap) (set! (instr.a i) (get-sleb in))]
         [(shape-f32) (set! (instr.a i) (i64-u (get-u32 in)))]
@@ -210,7 +210,7 @@
                [label (get-uleb in)]
                [from (get-sleb in)]
                [to (get-sleb in)])
-           (set! (instr.a i) (bit-or flags (shl label 8)))
+           (set! (instr.a i) (bit-or flags (shl label 32)))
            (set! (instr.b i)
                  (bit-or (bit-and from #xffffffff) (shl to 32))))]
         [(shape-types)

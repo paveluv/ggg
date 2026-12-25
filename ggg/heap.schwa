@@ -38,7 +38,7 @@
   (layer 0)
   (import (ggg lock))
   (export heap-alloc heap-free heap-resize
-          arena arena-new arena-alloc arena-reset! arena-free!
+          arena arena-new arena-alloc arena-reset! arena-free! arena-own
           mem-alloc mem-free mem-resize mem-new))
 
 ;;; ---------------------------------------------------------------- pages
@@ -237,8 +237,17 @@
     (set! (arena.end a) 0)
     a))
 
+;; What has memory of its own for an arena, in place of chunks: given an
+;; arena and how many bytes a block is, it returns the block, or 0 if
+;; it has none for that arena. An arena whose `end` is 0 asks for every
+;; block. The compiler of a session has one (schwa/sweep.schwa).
+(hook (arena-own [a (@ arena)] [n i32]) -> i32 0)
+
 ;; Takes a chunk that has room for a block of n bytes.
 (func (arena-grow [a (@ arena)] [n i32])
+  (when-some (at ((@? u8) (arena-own a n)))
+    (set! (arena.top a) (i32 at))
+    (return))
   (let ([bytes (max-u (+ n (size-of arena-chunk)) arena-chunk-bytes)]
         [chunk ((@ arena-chunk) (heap-alloc bytes))])
     (set! (arena-chunk.before chunk) (arena.chunk a))

@@ -1553,8 +1553,9 @@ statements) runs about six times as fast as under the Chez compiler.
   which shaders the statement wrote or rewrote (see "Shaders" below).
 - A session has 16 MB for its buffers, data and strings; what is
   allocated as it runs comes after them. Each is placed when a
-  statement first uses it, and a statement that needs more than there
-  is room for is refused. What it had placed is then free again. A
+  statement first uses it. Once the 16 MB are used up, what has been
+  defined again since gives its room back (see "A session has no end"
+  below), and a statement that needs more than that is refused. A
   library's function that needs more is left out of the session, and
   naming it says why. If the library's own globals need it, the whole
   library is left out, which the import says.
@@ -1724,10 +1725,6 @@ recompiled: 2 functions in (ggg ui controls), 3 in (ggg ui lists),
   with four sessions open, and 7 ms for one field more in the theme's
   layout, of which 16 pieces are made. A library loaded again as it was
   takes 1 ms, and nothing is made (Node, medians of 30).
-- A session keeps what it builds: about 1 MB of the compiler's memory
-  for each load of the button, and 5 MB for each of the theme's field.
-  Before 2 GB of it are taken a statement is refused, and says that the
-  session is to be begun again; in a browser, load the page again.
 - Shaders are written again where they have changed, each session's its
   own. The sound of an app goes on by the new library, and so do its
   threads (`tests/desktop-reload.js`, `tests/desktop-sound.js`,
@@ -1737,10 +1734,10 @@ recompiled: 2 functions in (ggg ui controls), 3 in (ggg ui lists),
   macros, isn't loaded again.
 
 The compiler lays memory out and gives places in the table for all the
-sessions at once, and never gives an address or a place to another
-afterwards: what one session placed is room that the others don't use,
-of the 16 MB that they all have together. Only a statement that is
-refused, at whichever of its pieces, gives back what it placed.
+sessions at once: what one session placed is room that the others don't
+use, of the 16 MB that they all have together. A statement that is
+refused, at whichever of its pieces, gives back what it placed, and a
+session that ends gives back all that it had.
 So the data that a statement placed, and the places of a library's
 functions whose value it took, go to every session, in a piece before
 the statement's own, and a session's own pieces go to it and to those
@@ -1753,8 +1750,7 @@ every piece that the one above was given, in order.
 
 Not there yet: a session's threads in the host in C; a statement that
 runs while another does; keys, the wheel and pasting for what a session
-draws; and saving a session as a file. Of sessions below a session: the
-compiler's memory of a session that ended, which is not given back.
+draws; and saving a session as a file.
 
 A library's function that doesn't build in the session is left out,
 and naming it says why: `thread-start` in a session begun without
@@ -1764,6 +1760,54 @@ Garbage-collected types are written in groups, each group the types
 that refer to one another. To the engine a type is its group. So a
 struct is the same type in every piece that has it only if each of
 those pieces has just what the struct needs with it.
+
+### A session has no end
+
+You can work in one session, or in one desktop, for as long as you
+like: open and close apps, define things again, load libraries again.
+What is no longer used is given back as you go, and there is nothing
+that you have to do.
+
+- **The compiler's memory.** When an answer begins and enough has been
+  made since the last time, the compiler frees what it no longer needs
+  (`schwa/sweep.schwa`). That takes about 8 ms, once in some 2,500
+  statements, in the compiler's own thread, so no app misses a frame.
+  The compiler's memory stays at about 30 MB: it was as much after 900
+  apps opened and closed, and after 60,000 statements.
+- **The 16 MB of buffers, data and strings.** What a session had is
+  free once the session has ended. What you define again takes new room
+  first, since a program may still hold the address of the old one.
+  Only once there is no new room is the old used again, the oldest
+  first. The answer then says so: "there is no new memory left to lay
+  out, so this took what buffers, data and strings had that are defined
+  again since: a program that still uses one may go wrong until it is
+  opened again".
+- **The table of functions.** A function that is defined again keeps
+  its place, and the places of a session that ended are given to the
+  next functions.
+- **The host's modules.** Each statement makes a few modules
+  ("pieces"), and a session that begins later is given those of the
+  libraries. The compiler names those that nothing needs any more, in a
+  line that begins with `forget`, and the host lets go of them.
+- **A console's lines.** A console keeps the last 5,000 to 6,000 lines
+  that were said, and lets the older ones go.
+- **The GPU's shaders.** This one is up to the browser. Chromium keeps
+  about 0.2 MB for each shader that it has made, though nothing holds
+  the shader any more, until the app's window is closed. So an app whose
+  shader you have changed 1,000 times holds 200 MB more, until you close
+  it and open it again. (Measured with the GPU in software, which is
+  what Chromium has without a screen, in a page of WebGPU alone.)
+
+What is there at one time is still limited: a statement that needs more
+than the 16 MB with all else that is defined is refused.
+
+`tests/forever.mjs` defines things again at random in sessions that
+begin and end, until the 16 MB have been used many times over, and
+checks after each step that everything still has its value. Then it
+opens an app 300 times, changes a library 3,000 times and enters 24,000
+statements, and checks that the compiler takes no more memory for it.
+`tests/swept.sh` runs the tests of sessions with a compiler that frees
+at every answer, and overwrites what it frees.
 
 ### A desktop
 

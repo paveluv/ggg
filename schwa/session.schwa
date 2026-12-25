@@ -45,15 +45,24 @@
 ;;; session no longer builds, all of it is undone, and the answer says
 ;;; whose it is.
 ;;;
-;;; A text of statements is the session's from then on, as whoever shows
-;;; a definition is shown it as it was written (def-source!): its memory
-;;; is not given back, nor written to, while the session lasts.
+;;; A session can go on for ever: it holds what there is now, and little
+;;; of what there was. The compiler's memory is swept now and then, as an
+;;; answer begins (sweep.schwa, tidy!). What an open session had in the
+;;; memory that is laid out and in the table is laid out again once it
+;;; has ended (let-end!); and once there is no more, so is what was
+;;; defined again since (defs.schwa, "memory that is laid out again").
+;;; The pieces that nothing needs any more are named to the host, which
+;;; keeps the rest for the sessions and the threads that begin later
+;;; (link.schwa, "the pieces that nothing needs").
 ;;;
 ;;; Each returns what the session answers, a string of lines, a tab
 ;;; between a line's parts:
 ;;;
 ;;;   piece  library  bytes    a module to make, in hex, which the host
 ;;;                            keeps by its library's name
+;;;   forget numbers           pieces that nothing needs any more, a
+;;;                            space between: each by how many there
+;;;                            were with it, the first being 1
 ;;;   run    type              call the last piece's "%run", whose
 ;;;                            result is of that type
 ;;;   say    text              something to tell whoever typed: the
@@ -70,7 +79,8 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
-          (schwa encode) (schwa words) (schwa defs) (schwa macro)
+          (schwa encode) (schwa words) (schwa sweep) (schwa defs)
+          (schwa macro)
           (schwa expand) (schwa build) (schwa link) (schwa float)
           (schwa shade) (schwa fits))
   (export session-begin session-statement session-shading!
@@ -116,7 +126,23 @@
     (answer-module! label own count)
     (piece-apart! 0)))
 
+;; How many pieces the host was given, one line each, and it knows each
+;; by its number; and how many of them it has whatever is refused next.
+(var pieces-said i32 0)
+(var pieces-answered i32 0)
+
+;; Has all that is answered so far stay, whatever comes after it.
+(func (answered-now!)
+  (set! answered (text-size (sure answers)))
+  (set! pieces-answered pieces-said))
+
+;; Takes back what was answered since.
+(func (answers-back!)
+  (vec-shorten! (sure answers) answered)
+  (set! pieces-said pieces-answered))
+
 (func (answer-module! [label (@ str)] [own i32] [count i32])
+  (piece-number! (+ pieces-said 1))
   (let ([bytes (text-of scratch)])
     (wasm-encode-linked (piece label own count) bytes)
     (text-str! (sure answers) "piece\t")
@@ -125,7 +151,8 @@
     (for (i 0 (text-size bytes))
       (text-hex! (sure answers) (i64 (i32.load8_u (+ (text-start bytes) i)))
                  2))
-    (text-byte! (sure answers) 10)))
+    (text-byte! (sure answers) 10)
+    (inc! pieces-said)))
 
 ;; Says which sessions the next piece is for: `l`, and the open sessions
 ;; below it if `below`; or all that are open, where `l` is none. If
@@ -165,6 +192,8 @@
 ;; a statement, or one of a file's, and where its text is.
 (layout written [form (@? form)] [at (@ u8)] [n i32])
 
+;; It is no part of what is swept, where an old one, as it grew, could be
+;; taken for one that is held, and all the forms with it.
 (var writtens (@? (vec written)) none)
 
 ;; Reads what is left of a reader's text, and returns its forms as a
@@ -177,9 +206,13 @@
       (let ([p (form-cons (sure c-forms) ((@? form) form) none line)]
             [(at n) (form-text-of r)])
         (when (= (form-kind ((@? form) form)) kind-pair)
-          (let ([w (vec-push! (sure writtens))])
+          ;; a copy, so that a file's text doesn't stay for one of its
+          ;; forms
+          (let ([w (vec-push! (sure writtens))]
+                [own (mem-new c-who u8 n)])
+            (memory.copy own at n)
             (set! (written.form w) ((@? form) form))
-            (set! (written.at w) at)
+            (set! (written.at w) own)
             (set! (written.n w) n)))
         (if last (form-set-cdr! last p) (set! first p))
         (set! last p))
@@ -358,7 +391,8 @@
 (layout filled-hook
   [fn i32] [param-names i32] [body i32] [body-lib i32] [line i32] [seq i32]
   [hook i32] [empty i32] [built i32] [uses i32] [unit i32] [written i32]
-  [home (@? str)] [same i32])
+  [home (@? str)] [piece i32] [placed i32] [texts (@? (vec i32))]
+  [same i32])
 
 (var hooks-filled (@? (vec filled-hook)) none)
 
@@ -485,6 +519,9 @@
     (set! (filled-hook.unit h) (def.unit f))
     (set! (filled-hook.written h) (fn.written f))
     (set! (filled-hook.home h) (def.home f))
+    (set! (filled-hook.piece h) (def.piece f))
+    (set! (filled-hook.placed h) (max (fn.placed f) 1))
+    (set! (filled-hook.texts h) (def.texts f))
     (set! (filled-hook.same h) 0)
     h))
 
@@ -985,13 +1022,16 @@
 (func (worked-out? [k (@ konst)]) -> i32
   (when (konst.pending k)
     (lazy-ok! 1)
+    (valued! k)
     (try
       (let ([(bytes size) (data-bytes (konst.pending k) (konst.line k))])
         (set! (konst.form k) bytes)
         (set! (konst.size k) size))
       (catch (mistake message path line)
         (lazy-ok! 0)
+        (valued! none)
         (throw mistake message path line)))
+    (valued! none)
     (lazy-ok! 0))
   1)
 
@@ -1381,7 +1421,9 @@
       (set! (def.unit f) (filled-hook.unit h))
       (set! (fn.written f) (filled-hook.written h))
       (set! (def.home f) (filled-hook.home h))
-      (set! (fn.placed f) 1)))
+      (set! (def.piece f) (filled-hook.piece h))
+      (set! (def.texts f) (filled-hook.texts h))
+      (set! (fn.placed f) (filled-hook.placed h))))
   (for (i 0 (vec-count (sure unlent)))
     (let ([u (vec-at (sure unlent) i)])
       (set! (def.built (unlent-def.def u)) (unlent-def.built u))))
@@ -1389,9 +1431,16 @@
   ;; them: the next that is given one is given the first of theirs
   (for (i count (vec-count (sure c-table-fns)))
     (place-back! ((@ fn) (vec-i32 (sure c-table-fns) i)) count))
+  ;; and those that were given a place that had come free
+  (for (i 0 count)
+    (when (and ended-fn
+               (= (i32.load ((@ i32) (+ table (shl i 2)))) (i32 ended-fn))
+               (!= (vec-i32 (sure c-table-fns) i) (i32 ended-fn)))
+      (place-back! ((@ fn) (vec-i32 (sure c-table-fns) i)) 0)))
   (vec-shorten! (sure c-table-fns) 0)
   (for (i 0 count)
     (vec-push-i32! (sure c-table-fns) (i32.load ((@ i32) (+ table (shl i 2))))))
+  (slots-count!)
   (set! fills filled))
 
 ;; A unit that a statement defines again, because what it was made of is
@@ -1841,6 +1890,9 @@
         (session-defs! none)
         (unlent! none)
         (throw mistake message path line)))
+    (for (i 0 (vec-count (sure c-session-defs)))
+      (when-some (old (session-def.old (vec-at (sure c-session-defs) i)))
+        (let-go! old)))
     (session-defs! none)
     (unlent! none)))
 
@@ -2219,13 +2271,17 @@
 ;; is in a piece: nothing else that runs has its address.
 (func (statement! [form (@? form)] [l (@ lib)])
   (let ([taken values-taken])
+    (laid-over! 0)
     (try
       (build-statement! form l)
       (memory-back!)
+      (say-laid-again!)
       (catch (mistake message path line)
         (values-back! taken)
         (memory-back!)
-        (throw mistake message path line)))))
+        (unless (room-made?) (throw mistake message path line))
+        (answers-back!)
+        (statement! form l)))))
 
 (func (build-statement! [form (@? form)] [l (@ lib)])
   (ex-rest!)
@@ -2263,12 +2319,217 @@
     (fail (string-of "the session has built so much that its compiler has "
                      "no more memory: begin it again"))))
 
+;; The compiler's memory is given out by who can sweep it.
+(impl (arena-own [a (@ arena)] [n i32]) -> i32
+  (swept-alloc a n))
+
+;; Gives back what the compiler made and has no more use of, once enough
+;; was made since the last time: here, as an answer begins, where no
+;; function of the compiler's has places in hand but the text that it
+;; was sent.
+(func (tidy! [text (@? str)])
+  (when (> (- pieces-said forgotten-at) forget-after)
+    (pieces-forget!))
+  (when (sweep-due?)
+    (past-forgotten!)
+    (sweep-begin!)
+    (sweep-text! (i32 text))
+    (defs-texts!)
+    (defs-roots!)
+    (build-roots!)
+    (expand-roots!)
+    (link-roots!)
+    (encode-roots!)
+    (shade-roots!)
+    (session-roots!)
+    (forget-written!)
+    (defs-lists!)
+    (drop (sweep-end!))))
+
+;; How many pieces are made before the host is told again which of those
+;; it was given to forget, and how many there were when it was: a host
+;; may keep them for the sessions and the threads that begin later.
+(const forget-after 64)
+(var forgotten-at i32 0)
+
+;; Tells the host which pieces nothing needs any more (link.schwa).
+(func (pieces-forget!)
+  (let ([gone (vec-of scratch i32)])
+    (pieces-forgotten! (names-now) gone)
+    (set! forgotten-at pieces-said)
+    (when (vec-count gone)
+      (text-str! (sure answers) "forget\t")
+      (for (i 0 (vec-count gone))
+        (when i (text-byte! (sure answers) 32))
+        (text-int! (sure answers) (i64 (vec-i32 gone i))))
+      (text-byte! (sure answers) 10))))
+
+;; Goes through all the definitions that there are, and returns which
+;; strings they name: a byte for each, 1 if one does.
+(func (names-now) -> (@ u8)
+  (let ([n (vec-count (sure c-string-for))]
+        [named ((@ u8) (mem-alloc scratch (max n 8)))])
+    (memory.fill named 0 n)
+    (for (i 0 n)
+      (when (= (vec-i32 (sure c-string-for) i) always-named)
+        (i32.store8 (+ named i) 1)))
+    (for (k 0 (vec-count (sure c-libs)))
+      (let ([defs (lib.defs ((@ lib) (vec-i32 (sure c-libs) k)))]
+            [i (map-next defs 0)])
+        (while (>= i 0)
+          (def-needed! ((@ def) (map-value-at defs i)) named)
+          (set! i (map-next defs (+ i 1))))))
+    ;; and what is no name's any more, and whose value a program may have
+    (for (i 0 (vec-count (sure c-table-fns)))
+      (def-needed! ((@ def) (vec-i32 (sure c-table-fns) i)) named))
+    named))
+
+;; Whether there is more memory to lay out than there was when something
+;; was refused for the want of it: that of the strings that no
+;; definition names any more is free then. A program may have kept a
+;; place in one, so it is asked for last.
+(func (room-made?) -> i32
+  (and (> laid-over 0) (strings-free! (names-now))))
+
+;; Says so if what a program may have a place in was laid out again.
+(func (say-laid-again!)
+  (when olds-used
+    (olds-used! 0)
+    (text-str! (sure answers)
+               (str+ "say\tthere is no new memory left to lay out, so "
+                     "this took what buffers, data and strings had that "
+                     "are defined again since: a program that still uses "
+                     "one may go wrong until it is opened again\n"))))
+
+;; Lets go of what there was before it was defined again, where only a
+;; note of what something was made of holds it: a definition's says what
+;; each name was when it was built, and that one's what it was made of
+;; then, and so on back to the first. Each says what the name is now, as
+;; whoever reads them asks for that alone; but a note of the function
+;; itself, which is the one there is, or its reader is stale.
+(func (past-forgotten!)
+  (statement-over!)
+  (sent-forgotten!)
+  (for (k 0 (vec-count (sure c-libs)))
+    (lib-forgets-past! ((@ lib) (vec-i32 (sure c-libs) k))))
+  (for (k 0 (vec-count (sure sessions)))
+    (lib-forgets-past! ((@ lib) (vec-i32 (sure sessions) k)))))
+
+(func (lib-forgets-past! [l (@ lib)])
+  (let ([defs (lib.defs l)]
+        [i (map-next (lib.defs l) 0)])
+    (while (>= i 0)
+      (let ([d ((@ def) (map-value-at defs i))])
+        (now-used! ((@? (vec i32)) (def.uses d)))
+        (when-some (u ((@? unit) (def.unit d)))
+          (now-used! (unit.looked u))
+          (when-some (declared (unit.hook u))
+            (now-used! (unit.looked declared))))
+        (when-is (f fn d)
+          ;; its piece is made, and its code is in it
+          (when (and (fn.placed f) (not (fn.alone f)))
+            (set! (fn.code f) 0)
+            (vec-init! (fn.locals f) c-who (size-of fn-local))
+            (calls-forgotten! (fn.refs f)))))
+      (set! i (map-next defs (+ i 1)))))
+  (map-tidy! (lib.defs l))
+  (map-tidy! (lib.scope l))
+  (map-tidy! (lib.exports l)))
+
+;; Has a definition that another has taken the place of hold none of what
+;; it was made of. Some word that is no place at all may look like one
+;; to it, and so it may stay for good (sweep.schwa): what it led to
+;; would stay with it, each to what was there after it.
+(func (let-go! [d (@ def)])
+  (when-some (l (def.lib d))
+    (when (= (map-get (lib.defs l) (def.atom d) 0) (i32 d)) (return)))
+  (when-is (f fn d)
+    ;; whoever has its value still calls it, by a place that no other
+    ;; has taken
+    (when (and (fn.slot f)
+               (= (vec-i32 (sure c-table-fns) (- (fn.slot f) 1)) (i32 f)))
+      (return))
+    (set! (fn.code f) 0)
+    (vec-init! (fn.locals f) c-who (size-of fn-local))
+    (vec-init! (fn.refs f) c-who (size-of i32)))
+  (when-is (k konst d) (range-old! k))
+  (set! (def.texts d) none)
+  (set! (def.uses d) 0))
+
+(func (now-used! [uses (@? (vec i32))])
+  (when-some (uses uses)
+    (for (i 0 (vec-count uses))
+      (let ([how (bit-and (vec-i32 uses i) 3)]
+            [used ((@ def) (bit-and (vec-i32 uses i) -4))])
+        (when-some (l (if (bit-and how 1) none (def.lib used)))
+          (when (lib-live? l)
+            (when-some (now ((@? def) (map-get (lib.defs l)
+                                               (def.atom used) 0)))
+              (set! (vec-i32 uses i) (bit-or (i32 now) how)))))))))
+
+;; Of what a function names, those that it calls through the table are
+;; asked for no more once its piece is made.
+(func (calls-forgotten! [refs (@ (vec i32))])
+  (let ([kept 0])
+    (for (i 0 (vec-count refs))
+      (unless (if-is (f fn ((@ def) (vec-i32 refs i)))
+                (then (late? f))
+                (else 0))
+        (set! (vec-i32 refs kept) (vec-i32 refs i))
+        (inc! kept)))
+    (for (i kept (vec-count refs))
+      (set! (vec-i32 refs i) 0))
+    (vec-shorten! refs kept)))
+
+;; What a statement notes as it is answered is nothing to the next.
+(func (statement-over!)
+  (set! remades (vec-of c-who remade))
+  (set! hooks-filled (vec-of c-who filled-hook))
+  (set! lent-bodies (vec-of c-who i32))
+  (set! shaders-alone (vec-of c-who i32))
+  (set! cpu-alone (vec-of c-who i32))
+  (words-were!)
+  (expand-over!)
+  (link-over!))
+
+;; Whether something that there is was made of a form, or of one that is
+;; in it, if it is several.
+(func (form-kept? [form (@? form)]) -> i32
+  (when (sweep-kept? (i32 form)) (return 1))
+  (when (headed? form w-begin)
+    (let ([left (form-cdr form)])
+      (while (= (form-kind left) kind-pair)
+        (when (form-kept? (form-car left)) (return 1))
+        (set! left (form-cdr left)))))
+  0)
+
+;; Forgets the text of every form that made nothing of what there is:
+;; the list of them keeps none of them itself, and so is not among the
+;; roots.
+(func (forget-written!)
+  (let ([all (sure writtens)]
+        [kept 0])
+    (for (i 0 (vec-count all))
+      (let ([w (vec-at all i)])
+        (when (form-kept? (written.form w))
+          (sweep-root! (i32 (written.form w)))
+          (sweep-text! (i32 (written.at w)))
+          (memory.copy (vec-at all kept) w (size-of written))
+          (inc! kept))))
+    (vec-shorten! all kept)))
+
 ;; An answer begins with nothing in it, and what the one before it took
-;; for a while is given back, its own text too.
-(func (answer-begins!)
+;; for a while is given back, its own text too. `text` is what it is to
+;; answer, if it is a text.
+(func (answer-begins! [text (@? str)])
+  (answer-empty!)
+  (tidy! text)
+  (answered-now!))
+
+(func (answer-empty!)
   (arena-reset! (sure scratch))
   (text-clear! (sure answers))
-  (set! answered 0))
+  (answered-now!))
 
 ;; A mistake as the answer, after what was done before it: its text,
 ;; with no line ends or tabs in it. What is the session's own says no
@@ -2278,7 +2539,8 @@
                        (not (str=? (sure path) "the session")))
                   (mistake-text message path line)
                   message)])
-    (vec-shorten! (sure answers) answered)
+    (answers-back!)
+    (say-laid-again!)
     (text-str! (sure answers) "error\t")
     (one-line! said)
     (text->str scratch (sure answers))))
@@ -2644,6 +2906,7 @@
 
 (func (begin-answer [who (@? arena)] [text (@ str)]) -> (@ str)
   (try
+    (when-some (a who) (swept! a))
     (compiler-begin! who)
     (set! scratch (arena-new))
     (set! shader-said none)
@@ -2652,8 +2915,15 @@
     (set! shader-changed (vec-of who i32))
     (set! answers (text-of who))
     (set! answered 0)
+    (set! pieces-said 0)
+    (set! pieces-answered 0)
+    (set! forgotten-at 0)
+    (pieces-new! who)
+    (static-limit! (i64 (* session-pages 65536)))
+    (set! ended-lib none)
     (set! fills (vec-of who i32))
-    (set! writtens (vec-of who written))
+    (when-some (all writtens) (vec-free! all))
+    (set! writtens (vec-of none written))
     (set! tree 0)
     (set! sessions (vec-of who i32))
     (units-noted! 1)
@@ -2683,12 +2953,12 @@
     answer))
 
 (func (statement-answer [text (@ str)]) -> (@ str)
-  (answer-begins!)
+  (answer-begins! text)
   (try
     (let ([forms (forms-of text)])
       (while forms
         (statement! (form-car forms) (sure session))
-        (set! answered (text-size (sure answers)))
+        (answered-now!)
         (set! forms (form-cdr forms))))
     (return (text->str scratch (sure answers)))
     (catch (mistake message path line)
@@ -2715,7 +2985,7 @@
     answer))
 
 (func (child-answer [text (@ str)]) -> (@ str)
-  (answer-begins!)
+  (answer-begins! text)
   (let ([above (sure session)]
         [kept (loads-keep (sure session))]
         [taken values-taken])
@@ -2765,8 +3035,9 @@
     (frame-back! mark)
     answer))
 
+;; (It answers nothing at all if it is done, and so tidies nothing.)
 (func (use-answer [n i32]) -> (@ str)
-  (answer-begins!)
+  (answer-empty!)
   (try
     (set! session (open-session n))
     (return (text->str scratch (sure answers)))
@@ -2784,8 +3055,50 @@
     (frame-back! mark)
     answer))
 
+;; Lets go of what sessions had, which end: their libraries, and what
+;; those had in the memory that is laid out and in the table, which is
+;; for others from now on; their shaders; and the sessions themselves.
+;; Their numbers are no other's.
+(func (let-end! [ended (@ (vec i32))])
+  (let ([gone (vec-of scratch i32)])    ; the libraries
+    (for (i 0 (vec-count (sure c-libs)))
+      (when-some (s (lib-session ((@ lib) (vec-i32 (sure c-libs) i))))
+        (when (seen? ended (i32 s))
+          (vec-push-i32! gone (vec-i32 (sure c-libs) i)))))
+    (for (i 0 (vec-count gone))
+      (data-old! ((@ lib) (vec-i32 gone i))))
+    (for (i 0 (vec-count ended))
+      (memory-ended! ((@ lib) (vec-i32 ended i))))
+    (slots-ended! ended)
+    (when (= ended-lib none)
+      (set! ended-lib (lib-new 0 "" 0))
+      (drop (vec-pop! (sure c-libs))))
+    (libs-end! gone (sure ended-lib))
+    (words-out! (sure fills) f
+      (seen? gone (i32 (fn.body-lib ((@ fn) f)))))
+    (for (i (- (vec-count (sure shadings)) 1) -1 -1)
+      (when (seen? ended (shading-kept.lib (vec-at (sure shadings) i)))
+        (memory.copy (vec-at (sure shadings) i) (- (vec-end (sure shadings)) 1)
+                     (size-of shading-kept))
+        (vec-shorten! (sure shadings) (- (vec-count (sure shadings)) 1))
+        (memory.fill (vec-end (sure shadings)) 0 (size-of shading-kept))))
+    (when (seen? ended (i32 hand))
+      (set! hand none)
+      (set! shader-said none)
+      (set! shader-pairs none)
+      (set! shader-texts (vec-of c-who i32))
+      (set! shader-changed (vec-of c-who i32)))
+    (for (k 0 (vec-count (sure sessions)))
+      (when (seen? ended (vec-i32 (sure sessions) k))
+        (set! (vec-i32 (sure sessions) k) (i32 ended-lib))))
+    (for (i 0 (vec-count gone))
+      (lib-ended! ((@ lib) (vec-i32 gone i)) (sure ended-lib)))))
+
+;; A library of no session's, in place of those that have ended.
+(var ended-lib (@? lib) none)
+
 (func (end-answer [n i32]) -> (@ str)
-  (answer-begins!)
+  (answer-begins! none)
   (try
     (let ([l (open-session n)]
           [ended (vec-of c-who i32)])
@@ -2801,8 +3114,7 @@
       (text-byte! (sure answers) 10)
       (when (seen? ended (i32 (sure session)))
         (set! session (lib.above l)))
-      (for (k 0 (vec-count ended))
-        (set! (lib.session ((@ lib) (vec-i32 ended k))) 0))
+      (let-end! ended)
       (return (text->str scratch (sure answers))))
     (catch (mistake message path line)
       (return (refusal message path line)))))
@@ -2862,14 +3174,23 @@
     answer))
 
 (func (load-answer [text (@ str)]) -> (@ str)
-  (answer-begins!)
+  (answer-begins! text)
   (try
     (let ([forms (forms-of text)])
       (unless (and forms (= (form-cdr forms) none))
         (fail (string-of "a load names a file as a library is named, as "
                          "(games tailwind)")))
-      (load! (form-car forms)))
+      (laid-over! 0)
+      (try
+        (load! (form-car forms))
+        (catch (mistake message path line)
+          (ex-rest!)
+          (memory-back!)
+          (unless (room-made?) (throw mistake message path line))
+          (answers-back!)
+          (load! (form-car forms)))))
     (memory-back!)
+    (say-laid-again!)
     (return (text->str scratch (sure answers)))
     (catch (mistake message path line)
       (ex-rest!)
@@ -2888,7 +3209,7 @@
     answer))
 
 (func (in-answer [text (@ str)]) -> (@ str)
-  (answer-begins!)
+  (answer-begins! text)
   (let ([file (@? str) none])           ; the library's
     (try
       (let ([forms (forms-of text)]
@@ -2900,7 +3221,7 @@
                            " is what to define or to run in it")))
         (while forms
           (in-statement! (form-car forms) l)
-          (set! answered (text-size (sure answers)))
+          (answered-now!)
           (set! forms (form-cdr forms))))
       (return (text->str scratch (sure answers)))
       (catch (mistake message path line)
@@ -3168,7 +3489,7 @@
       (in-lib! s)
       (set! pieces 1)
       (piece-libraries!)
-      (set! answered (text-size (sure answers)))
+      (answered-now!)
       ;; a library that every session has may be loaded again among them
       (for (i 0 (vec-count files))
         (let ([l (loading.lib ((@ loading) (vec-i32 files i)))])
@@ -3764,3 +4085,9 @@
        word-form]
       [d word-library]
       [else word-plain])))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (session-roots!)
+  session scratch answers sessions ended-lib unit-path hooks-filled fills
+  lent-bodies shaders-alone cpu-alone remades shader-texts shader-pairs
+  shader-changed shader-said shadings hand)

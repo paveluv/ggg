@@ -11,8 +11,10 @@
 // sent to each session it is for; a session's shaders and what it is
 // to run go to it alone. A session that begins has a port made for it
 // here, which the page is given to hand its window, and is sent every
-// piece that the session above it was, in order, before anything else.
-// What is said, and which sessions ended, go to the page.
+// piece that the session above it was, in order, before anything else;
+// but for those that a line "forget" named since, by their numbers, as
+// nothing needs them any more. What is said, and which sessions ended,
+// go to the page.
 //
 // The page sends { begin: text }, the libraries of the first session,
 // and then { ask, n, text }: ask being statement, child, load, in, use
@@ -30,7 +32,9 @@ import { files } from './ggg-file.js';
 
 let core = null;                        // what the compiler exports
 const ports = new Map();                // a session's number -> its port
-const given = new Map();                // and the pieces it was sent
+const given = new Map();                // and the pieces it was sent,
+                                        // but for those forgotten
+let count = 0;                          // how many pieces there were
 let turn = Promise.resolve();           // what is asked, in turn
 
 // What the compiler answers to a text: written where it has room, then
@@ -71,10 +75,17 @@ function routed(lines) {
       // the bytes too, for a session that has threads: those can be
       // handed no module while they are at work (ggg-thread.js)
       const bytes = bytesOf(b);
-      const piece = ['piece', a, new WebAssembly.Module(bytes)];
+      const module = new WebAssembly.Module(bytes);
+      count++;
       for (const n of to) {
-        given.get(n)?.push(piece);
-        send(n, [...piece, bytes]);
+        given.get(n)?.push(['piece', a, module, undefined, count]);
+        send(n, ['piece', a, module, bytes, count]);
+      }
+    } else if (what === 'forget') {
+      const numbers = a.split(' ').map(Number), gone = new Set(numbers);
+      for (const [n, had] of given) {
+        given.set(n, had.filter(([, , , , number]) => !gone.has(number)));
+        ports.get(n)?.postMessage({ forget: numbers });
       }
     } else if (what === 'shader') {
       const text = new TextDecoder().decode(bytesOf(b));

@@ -79,6 +79,8 @@ const compiler = chez
   ? chezSession(libraries)
   : schwaSession(['(interruptible)', '(shared-memory 16384)', ...libraries]);
 
+let count = 0;                          // how many pieces there were
+
 // Does what the compiler answered. A piece is for the session that
 // statements are for, or for those that the line before it says.
 async function act(answers) {
@@ -88,16 +90,22 @@ async function act(answers) {
     const [what, a, b, c] = line;
     if (what === 'piece') {
       const bytes = Buffer.from(b, 'hex');
-      const piece = ['piece', a, new WebAssembly.Module(bytes), bytes];
+      const piece =
+        ['piece', a, new WebAssembly.Module(bytes), bytes, ++count];
       for (const n of to ?? [at]) await does(sessions[n], [piece]);
       to = undefined;
+    } else if (what === 'forget') {
+      // pieces that nothing needs any more, by their numbers
+      const numbers = a.split(' ').map(Number);
+      for (const n in sessions) sessions[n].host.forget(numbers);
     } else if (what === 'to') {
       to = a.split(' ').map(Number);
     } else if (what === 'session') {
       // a session below another, which has what that one was given
       const s = sessionNew(b, Number(c));
       await does(s, sessions[s.above].host.pieces.map(
-        ([library, module]) => ['piece', library, module]));
+        ([library, module, number]) =>
+          ['piece', library, module, undefined, number]));
       sessions[a] = s;
       at = Number(a);
     } else if (what === 'end') {

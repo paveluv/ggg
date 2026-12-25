@@ -16,10 +16,14 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa bytes)
-          (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
+          (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
+          (schwa defs)
           (schwa macro) (schwa expand) (schwa shade) (schwa fits))
-  (export link piece late? runs? sort-by-seq! calls? within-pages!
-          piece-apart! piece-owed? pieces-begin! pieces-back!))
+  (export link-roots! link-over! link piece late? runs? sort-by-seq! calls?
+          within-pages!
+          piece-apart! piece-owed? pieces-begin! pieces-back!
+          pieces-new! piece-number! def-needed! pieces-forgotten!
+          sent-forgotten! session-pages))
 
 ;;; ---------------------------------------------------------------- linking
 
@@ -396,10 +400,10 @@
       ;; alignment: its number takes the definition's place
       [(shape-memarg shape-memarg-lane)
        (when (!= (bit-and (instr.b at) 64) 0)
-         (let ([m (bit-and (shr-u (instr.b at) 8) #xffffffff)])
+         (let ([m (shr-u (instr.b at) 32)])
            (set! (instr.b at)
-                 (bit-or (bit-xor (instr.b at) (shl m 8))
-                         (shl (i64 (def.index ((@ def) (i32 m)))) 8)))))]
+                 (bit-or (bit-xor (instr.b at) (shl m 32))
+                         (shl (i64 (def.index ((@ def) (i32 m)))) 32)))))]
       ;; two memories, or data and a memory: no memory is the module's
       ;; own
       [(shape-memory2)
@@ -456,10 +460,12 @@
      ((@? instr) (gvar.made g))]
     ;; what it is made of, where that waited, is the global's lookup
     [(gvar.init g)
+     (valued! g)
      (let ([uses (uses-into! ((@? (vec i32)) (def.uses g)))]
            [first (konst-instr ((@ konst) (gvar.init g)) (gvar.type g)
                                (atom-str (sure c-atoms) (def.atom g)))])
        (drop (uses-into! uses))
+       (valued! none)
        first)]
     ;; a reference, which begins as none
     [else
@@ -1511,6 +1517,8 @@
                                         ; is come to
 (var segments-sent i32 0)               ; how many of the pieces of data
                                         ; that were placed have gone out
+(var segments-gone i32 0)               ; and how many of those are no
+                                        ; longer among them
 
 ;; Where the piece being made goes, of a tree of sessions, each with a
 ;; memory and a table of its own (session.schwa): 0, to all of them, or
@@ -1560,6 +1568,140 @@
     (set! (fn.placed ((@ fn) (vec-i32 (sure placed-since) i))) 0))
   (memory-kept! (sure kept-before))
   (set! segments-sent sent-before))
+
+;; The data that has gone out is in its piece, and is kept no longer.
+(func (sent-forgotten!)
+  (let ([all (sure c-segments)]
+        [n segments-sent])
+    (when n
+      (memory.copy (vec-at all 0) (+ (vec-at all 0) n)
+                   (* (- (vec-count all) n) (size-of segment)))
+      (memory.fill (+ (vec-at all 0) (- (vec-count all) n)) 0
+                   (* n (size-of segment)))
+      (vec-shorten! all (- (vec-count all) n))
+      (set! segments-gone (+ segments-gone n))
+      (set! segments-sent 0)
+      (memory-keep!))))
+
+;;; -- the pieces that nothing needs
+;;; A session that begins later, and a thread that does, is given the
+;;; pieces that were made before it, in order. That may be all that
+;;; there ever were: but one is needed only as long as something of it
+;;; is what there is now, or a piece that is needed takes something of
+;;; it. So the compiler notes of each piece which pieces it takes from,
+;;; and of each definition which piece it is in, which one put it in
+;;; the table, and which has the data that it names; and tells the host
+;;; now and then which pieces to forget. A piece goes by its number: how
+;;; many the host was given before it, and it, from 1.
+
+(layout piece-made [number i32] [needed i32] [from (@ (vec i32))])
+
+(var pieces-made (@? (vec piece-made)) none)
+(var piece-number i32 0)                ; the one being made
+
+;; Begins to note the pieces that are made; and says which number the
+;; next has.
+(func (pieces-new! [who (@? arena)])
+  (set! pieces-made (vec-of who piece-made))
+  (set! segments-sent 0)
+  (set! segments-gone 0))
+
+(func (piece-number! [n i32])
+  (set! piece-number n))
+
+;; Notes that the piece being made is made, of what it takes, `others`.
+(func (piece-noted! [others (@ (vec i32))])
+  (let ([from (vec-of c-who i32)]
+        [all (sure pieces-made)])
+    (for (i 0 (vec-count others))
+      (let ([n (def.piece ((@ def) (vec-i32 others i)))])
+        (when (and n (!= n piece-number) (not (vec-has? from n)))
+          (vec-push-i32! from n))))
+    ;; one of the same number was refused
+    (while (and (vec-count all)
+                (>= (piece-made.number (- (vec-end all) 1)) piece-number))
+      (drop (vec-pop! all)))
+    (let ([p (vec-push! all)])
+      (set! (piece-made.number p) piece-number)
+      (set! (piece-made.needed p) 0)
+      (set! (piece-made.from p) from))))
+
+;; And that the data that was placed since the last is in it.
+(func (piece-noted-data!)
+  (for (i segments-sent (vec-count (sure c-segments)))
+    (let ([s (vec-at (sure c-segments) i)])
+      (if (>= (segment.string s) 0)
+          (set! (vec-i32 (sure c-string-given) (segment.string s))
+                piece-number)
+          (when-some (k (segment.const s))
+            (set! (konst.given k) piece-number))))))
+
+(func (piece-needed! [n i32])
+  (let ([low 0]
+        [high (vec-count (sure pieces-made))])
+    (while (< low high)
+      (let ([mid (shr-u (+ low high) 1)]
+            [p (vec-at (sure pieces-made) (shr-u (+ low high) 1))])
+        (cond
+          [(= (piece-made.number p) n)
+           (set! (piece-made.needed p) 1)
+           (return)]
+          [(< (piece-made.number p) n) (set! low (+ mid 1))]
+          [else (set! high mid)])))))
+
+;; Notes that a definition is what there is now: the pieces that it
+;; needs, and in `named`, a byte for each, the strings that it names.
+(func (def-needed! [d (@ def)] [named (@ u8)])
+  (when (def.piece d) (piece-needed! (def.piece d)))
+  (when-some (texts (def.texts d))
+    (for (i 0 (vec-count texts))
+      (i32.store8 (+ named (vec-i32 texts i)) 1)))
+  (case-is d
+    [(d fn) (when (fn.placed d) (piece-needed! (fn.placed d)))]
+    [(d konst) (when (konst.given d) (piece-needed! (konst.given d)))]
+    [(d gvar)
+     (when-some (k ((@? konst) (gvar.init d)))
+       (def-needed! k named))]
+    [else (nop)]))
+
+;; Once every definition that there is has been noted so: adds the
+;; numbers of the pieces that nothing needs to `out`, and notes them no
+;; more. A string whose data was in one is given again with the next
+;; piece that names it.
+(func (pieces-forgotten! [named (@ u8)] [out (@ (vec i32))])
+  (let ([all (sure pieces-made)]
+        [given (sure c-string-given)]
+        [kept 0])
+    (for (i 0 (vec-count given))
+      (when (and (> (vec-i32 given i) 0)
+                 (or (i32.load8_u (+ named i))
+                     (= (vec-i32 (sure c-string-for) i) always-named)))
+        (piece-needed! (vec-i32 given i))))
+    ;; a piece takes only from those before it
+    (for (i (- (vec-count all) 1) -1 -1)
+      (let ([p (vec-at all i)])
+        (when (piece-made.needed p)
+          (for (k 0 (vec-count (piece-made.from p)))
+            (piece-needed! (vec-i32 (piece-made.from p) k))))))
+    (let ([gone (map-of c-who i32)])
+      (for (i 0 (vec-count all))
+        (let ([p (vec-at all i)])
+          (cond
+            [(piece-made.needed p)
+             (set! (piece-made.needed p) 0)
+             (memory.copy (vec-at all kept) p (size-of piece-made))
+             (inc! kept)]
+            [else
+             (map-put! gone (piece-made.number p) 1)
+             (vec-push-i32! out (piece-made.number p))])))
+      (when (< kept (vec-count all))
+        (memory.fill (vec-at all kept) 0
+                     (* (- (vec-count all) kept) (size-of piece-made))))
+      (vec-shorten! all kept)
+      (for (i 0 (vec-count given))
+        (when (and (> (vec-i32 given i) 0)
+                   (map-has? gone (vec-i32 given i)))
+          (set! (vec-i32 given i) 0))))))
 
 ;; Whether a function is called through its place in the table: the
 ;; session's own, and the hooks.
@@ -1665,7 +1807,7 @@
         [(shape-memarg shape-memarg-lane)
          (when (!= (bit-and (instr.b at) 64) 0)
            (note! ((@ def)
-                   (i32 (bit-and (shr-u (instr.b at) 8) #xffffffff)))))]
+                   (i32 (shr-u (instr.b at) 32)))))]
         [(shape-heap) (look-type! (i32 a))]
         [(shape-cast)
          (look-type! (i32 b))
@@ -2054,7 +2196,9 @@
                         segments-sent))
     (set! fills (and shared-pages (vec-count (sure joined))))
     (when fills
-      (add-fill! m (piece-fill (vec-count (sure c-segments)) start)))
+      (add-fill! m (piece-fill (+ segments-gone
+                                  (vec-count (sure c-segments)))
+                               start)))
     (for (i 0 (vec-count (sure joined)))
       (let ([s (vec-at (sure joined) i)]
             [d (vec-push! (wasm-module.datas m))]
@@ -2108,13 +2252,54 @@
     ;; it is made: its definitions are at home, its functions in their
     ;; places, and its data gone out
     (for (i 0 count)
-      (set! (def.home ((@ def) (i32.load ((@ i32) (+ own (shl i 2)))))) label))
+      (let ([d ((@ def) (i32.load ((@ i32) (+ own (shl i 2)))))])
+        (set! (def.home d) label)
+        (set! (def.piece d) piece-number)))
+    (unless (= piece-apart 2) (piece-noted-data!))
+    (piece-noted! others)
     (for (i 0 (vec-count to-place))
       (let ([f ((@ fn) (vec-i32 to-place i))])
         (unless (fn.placed f)
           (when-some (since placed-since) (vec-push-i32! since (i32 f))))
-        (set! (fn.placed f) 1)))
+        (set! (fn.placed f) piece-number)))
     (unless (= piece-apart 2)
       (set! segments-sent (vec-count (sure c-segments))))
     (memory-keep!)
     m))
+
+;; Lets go of what is in hand as a piece is made, between two statements
+;; of a session.
+(func (link-over!)
+  (set! reached none)
+  (set! reached-globals none)
+  (set! reached-tags none)
+  (set! reached-tables none)
+  (set! reached-elems none)
+  (set! reached-memories none)
+  (set! reached-asides none)
+  (set! reached-types none)
+  (set! sigrefs-reached none)
+  (set! joined none)
+  (set! named none)
+  (set! placed-since none)
+  (set! kept-before none)
+  (set! the-types 0)
+  (set! group-number 0)
+  (set! group-low 0)
+  (set! group-on 0)
+  (set! group-stack 0)
+  (set! grouped 0)
+  (set! group-sizes 0)
+  (set! ring-fns 0)
+  (set! ring-number 0)
+  (set! ring-low 0)
+  (set! ring-on 0)
+  (set! ring-stack 0))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (link-roots!)
+  reached reached-globals reached-tags reached-tables reached-elems
+  reached-memories reached-asides reached-types sigrefs-reached
+  piece-defs joined named placed-since kept-before pieces-made the-types
+  group-number group-low group-on group-stack grouped group-sizes
+  ring-fns ring-number ring-low ring-on ring-stack)
