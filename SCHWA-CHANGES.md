@@ -1,10 +1,119 @@
 # Schwa implementation and measurements
 
-Branch `schwa/checked` starts at `acb3890`. It adds measurement tools
-(M0), exercises the narrowing repair already on main (M1), and implements
-single evaluation for updates and counted loops (M2). The next change
-replaces the syntax scan for writes in both compilers. See the
-[language guide](schwa-manual/language.md) and [prelude](meta/prelude.schwa).
+Branch `schwa/checked` starts at `acb3890`. It includes measurement
+tools (M0), logical binding identities and snapshots (M1), and single
+evaluation for updates and counted loops (M2). See the [language
+guide](schwa-manual/language.md) and [prelude](meta/prelude.schwa).
+
+## M1. Logical binding identities and snapshots
+
+Commit `0037b4d` goes directly to the value-binding rule in the design.
+Both compilers apply it to all Schwa code. The interim restriction on
+writes through aliases and the proposed warning period are retired.
+
+```scheme
+(when-some (here cursor)
+  (set! cursor (node.next here))
+  (visit here))
+```
+
+`visit` receives the old node, including when `cursor` just became
+`none`. The same rule covers `if-some`, `if-is`, named `case-is` arms
+and the walks made from them. The original review's `classify` now
+returns **1** when `x` moves from an `fn` to a `gvar`. Both `y` and
+`z` still name the tested address. Assigning to either is an error.
+
+### Migration
+
+- Use the new name for reads that need the narrower type. The source
+  keeps its declared type. If the code needs its new value, test it
+  again. With `(when-some (x x) ...)` the inner `x` shadows the source.
+- To advance the outer cursor, assign it directly in the match body.
+  To advance a private copy, use `(let ([scan (@? node) here])
+  ...)`. A `let` binding can change even if its initial value is a
+  read-only match.
+- Remove any `begin` added to force a copy. The prelude no longer
+  needs this trick in `while-some` or `while-is`. See the [place
+  guide](schwa-manual/places.md) for stepped walks and loop jumps.
+- A snapshot preserves an address. The object can still change through
+  it or another pointer. Preventing invalid tags and use after free
+  requires additional rules for construction and lifetime.
+
+### Identity and cost
+
+Each resolved binding has a unique identity for its lifetime. Schwa
+uses the address of its existing binding record and Chez compares
+binding objects by identity. This avoids another ID table. Two bindings
+can share a Wasm local without sharing write permissions. Shadowing,
+inline parameters and each named arm introduce fresh bindings.
+
+`check-write!` checks the destination before a store can disappear.
+It handles read-only matches and counters, including multi-value
+assignment, `local.tee`, updates and macro expansions. A jump resolves
+its target at the loop head and evaluates its value in the inner scope.
+The old search for narrower names sharing a local is gone.
+
+A direct local read carries its binding through expansion. If the
+source can change, both compilers examine the emitted instruction order
+for a later read of the snapshot. They consider the two arms of an `if`
+separately, join the results and allow for another turn of a loop.
+A required copy can combine with the test as `local.tee`. A computed
+place is evaluated once. This analysis can still keep a conservative
+copy, for example when it cannot rule out a loop back edge.
+
+### M1 measurements
+
+Against `495043f` the compiler grew from **347,428 to 347,618 bytes**
+(+190 bytes, +0.055%). The two compiler sources and prelude added 425
+lines and removed 443, a net reduction of **18 lines**. Since `acb3890`
+the total change is **+2,438 bytes (+0.71%)** and **+109 source lines**.
+
+| Input | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|
+| Compiler | 133.78 → 136.21 | +1.81% | 139.16 → 140.58 |
+| Tailwind | 57.30 → 57.00 | −0.52% | 59.74 → 59.86 |
+| Tiny module | 20.83 → 20.88 | +0.20% | 22.42 → 22.78 |
+
+Each row covers 61 alternating pairs on CPU 3 using the method below.
+Repeat with `495043f` in the baseline checkout. A second run measured
+129.81 → 131.37 ms (+1.21%) for the compiler, +0.21% for Tailwind and
++0.30% for the tiny module. The compiler median rose modestly in both
+runs. A separate 61-pair comparison with `acb3890` gave +1.80%, +0.34%
+and −1.23%, respectively. These are end-to-end build times. Per-phase
+time, peak arena use and edit latency remain unmeasured.
+
+In 31 paired runs with `--inline` the 72-level case took 54.17 → 54.61
+ms (+0.82%) and the wide case 24.35 → 24.05 ms (−1.23%). Both modules
+kept their bytes and results. The earlier cost of retrying inline
+expansion remains a separate issue.
+
+### M1 verification
+
+- The [byte comparisons](tests/compile/borrowed.schwa) now cover 32
+  hand-written Schwa pairs, including six new pairs for snapshots.
+  The constant suite covers 22 more. The review's tuned recurrence
+  and rotated sum still match their 42-byte and 49-byte WAT controls.
+  These comparisons establish parity for the tested bodies.
+- All 13 benchmark modules were byte-identical to `495043f`. Of 63
+  top-level programs, 58 were identical. The only changes in `numbers`
+  and `kept-strings` were local indices. The unit tests grew by 632
+  bytes. The console and desktop core embed the compiler and grew by
+  215 and 193 bytes, respectively.
+- Both compilers produced identical modules for 37 fixtures, 50 shared
+  programs and four checked builds. Thirteen programs require the
+  self-hosted compiler. Repeated self-builds and a heap above 2 GiB
+  passed. All 391 meta checks and 140 units in each build mode passed.
+- Both compilers agreed on 595 diagnostic cases and 70 header cases.
+  The header fixture update in `a0e237a` also matches `495043f`.
+  Both REPL transcripts matched and all 35 redefinition checks passed
+  in each REPL. A memory-checked compiler agreed on 98 programs and
+  the 665 diagnostic cases, and handled 240 malformed inputs.
+- `node tests/narrowing.mjs out/schwac.wasm 400` checked 6,800 generated
+  functions, including 1,452 expected rejections, 1,670,447 typed reads
+  and 48,082 checks of the exact address. All 50 sampled dual builds
+  matched byte for byte. The borrowing tests exercised 342,600 calls.
+- All 75 SPIR-V outputs passed `spirv-val`. The 75 Metal sources passed
+  structural checks. No Metal compiler or physical GPU was exercised.
 
 ## Resolved writes in inline calls
 
@@ -299,13 +408,10 @@ These checks establish parity for those specific implementations.
    Preserve branch diagnostics, argument order, local initialization and
    the byte comparisons above. Retire `known-set` when the replacement
    meets those conditions and improves the stress cases.
-2. **Make narrowing independent of spelling.** The baseline already
-   rejects a write through `x` that invalidates `z` in a nested
-   `if-some` and `if-is`. Testing a copy returns the original kind, 1.
-   Keep that protection. Give narrowed names snapshot semantics and
-   require an explicit write to change the original. Then remove the
-   special behavior that distinguishes `x` from `(begin x)`. Test alias
-   chains and jump writes before removing the current checks.
+2. **Track facts per binding and assignment (M3A).** Start with
+   presence after guards. Keep facts only where every incoming path
+   supports them. Invalidate affected facts at writes and loop edges.
+   Keep snapshot identity independent of facts about mutable memory.
 3. **Replace individual `sure` assertions with checked facts.** Start
    with non-null and range facts that can be invalidated by writes and
    calls. Expose those reasons in diagnostics. Use the WAT sum as the

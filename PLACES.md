@@ -1604,38 +1604,23 @@ does today:
 ```
 
 `sure` and `if-some` are the compiler's own, and the other three are
-macros of the prelude, made of `if-some`. None of them costs anything
-as the code runs: the test is the one that is written today. `sure` is
-for where the writer knows, and is found by looking for the word; the
-cast, `((@ T) p)`, makes no `(@ T)` of a `(@? T)`.
+macros of the prelude, made of `if-some`. `sure` is for where the
+writer knows, and is found by looking for the word. The cast `((@ T) p)`
+makes no `(@ T)` of a `(@? T)`.
 
-**The name is the variable, where the place is one.** `(when-some (r
-run) ...)` copies nothing: `r` is `run` in the body, and `run` is an
-`(@ T)` there by its own name too. So what either is set to there is
-a place and not none, and what sets one sets the other. Of a place
-that is anything else, a field or a call, the name is a new variable,
-set by the instruction that leaves the place for the test.
+**A match keeps a read-only snapshot.** In `(when-some (r run) ...)`
+only `r` has the narrower type. The body can assign `run` even when
+`r` is needed later. The compiler can share the local until such a
+write would affect a read. A match of `(begin run)` behaves the same
+way. See the [place guide](schwa-manual/places.md) for examples.
 
-**A walk says its step in its head.** `(while-some (a args (node.next
-a)) ...)` is a list's walk, as a `for` says its own step: `a` is
-`args`, as `when-some`'s name is a variable's, an `(@ node)` in the
-body that nothing there sets to none; and the step, which may be none,
-is what `args` is set to on the way back to the test. It is the loop
-written by hand with `while` and `sure`, to the byte. With no step,
-`(while-some (a (next-arg)) ...)`, the place is read each time round
-and the name is a variable of its own: for a place that is no
-variable, and for a walk that steps in its middle, whose forms set
-what the place is read from while the name is still what was found.
-`while-is` (7) has the same two heads.
-
-Under the step is one thing of the compiler's own: **a jump back to a
-loop sets a variable on its way**, `(br top args (node.next a))`. The
-variable is the one that the name is where the loop begins, one of
-the function's from before it; and the value is of the type that the
-variable had there, whatever a form between has found it to be. That
-is why nothing is followed to keep it sound: the jump leaves every
-form that found the variable to be more, and comes to where it is
-tested again. `set!` there takes no `(@? node)`, and stays so.
+**A walk says its step in its head.** In `(while-some (a args
+(node.next a)) ...)` the body and step both see the node that passed
+the test. A jump back, `(br top args (node.next a))`, sets the cursor
+that was in scope at the loop head. This jump leaves `a` behind, so
+the ordinary loop needs no copy. With no step, `(while-some (a
+(next-arg)) ...)` tests a fresh result on each turn. `while-is` (7)
+also checks the kind.
 
 Found by measuring, as the first strict library was begun: the four
 were macros that copied the place twice, to a variable of their own

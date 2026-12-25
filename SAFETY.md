@@ -479,11 +479,12 @@ faults that these found, so they stay in the suite. One more was found by
 hand, in the joined compiler: what an undo set was taken for the value that
 waits for it (8.1). It is mended, and the generator writes undos now.
 
-**It rests on two other pieces.** The narrowing repair, one of the five
-fixes: where d may be none, in `(when-some (e d) (when-is (f fn e) (set!
-d other) ...))` f was still taken for an fn after the set, and that is
-refused now. And the rule of part 5 that a
-record's kind is set only through a place of that kind. Without it a write
+**It rests on two other pieces.** The prototype refused a write to `d`
+in `(when-some (e d) (when-is (f fn e) (set! d other) ...))` because `f`
+could then refer to a different kind. On `schwa/checked` the match names
+keep the address they tested and the assignment to `d` is legal. See
+[match semantics](schwa-manual/places.md). Part 5 also requires that a
+record's kind be set only through a place of that kind. Without it a write
 of another kind's number after the test goes unseen. A build that checks
 `sure-is` (9.1) would stop at the one that follows, and with facts there
 is no `sure-is` there.
@@ -2256,8 +2257,9 @@ bytes where it uses a library that was mended. An append to a vector takes
 
 # 13. From the other review
 
-`schwa-review/DESIGN.md` is a design by another expert. Its first
-milestone, the narrowing hole, is mended in this branch. The rest, idea by idea:
+This table records the prototype's decisions about `schwa-review/DESIGN.md`.
+For the later implementation of logical binding identities and read-only
+match names, see [M1](SCHWA-CHANGES.md).
 
 | Its idea | Here |
 | --- | --- |

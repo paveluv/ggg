@@ -822,9 +822,11 @@ them). A function's body is WAT in folded form:
   WebAssembly each is an `i32`, so it costs nothing at run time.
   `(+ p 1)` is the next shot, and `(- p q)` is how many shots apart
   two places are. `(shot.x p)` accepts only a place of a shot.
-  `(when-some (s (find i)) ...)` tests a place that may be none, and
-  names it as one that can't be. A number is not a place, and a place
-  is not a number, without a cast: `((@ shot) a)`, `(i32 p)`.
+  `(when-some (s p) ...)` tests a place that may be none. Only `s`
+  has the narrower type. It keeps the tested address even if the body
+  changes `p`. Assign to `p` or a fresh `let` variable. The match name
+  `s` is read-only. A cast converts between a number and a place,
+  `((@ shot) a)` or `(i32 p)`.
   [PLACES.md](PLACES.md) is the design and says what is built of it,
   and [the manual](schwa-manual/places.md) has every form.
 - **Sum layouts.** `(layout fn (sub def) ...)` is a layout whose first
@@ -836,9 +838,9 @@ them). A function's body is WAT in folded form:
   is wanted. To go down from the family to a kind, use a form that
   tests and names: `(if-is (f fn d) ...)`, `when-is`, `while-is`, or
   `case-is`. A `case-is` with no `else` needs a clause for every kind,
-  and the error names the kinds it lacks. Each costs what the same
-  test written by hand does. The sound's records, and the compiler's
-  forms and definitions, are families.
+  and the error names the kinds it lacks. Each arm's match name keeps
+  the address that passed the test, just as in `when-some`. The sound's
+  records, and the compiler's forms and definitions, are families.
 - **Walking a list.** `(while-some (at n (node.next at)) ...)` walks a
   list that ends in none, as a `for` counts through numbers. It starts
   at `n`. In the body, `at` is the current node, a place that can't be

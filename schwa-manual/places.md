@@ -51,8 +51,8 @@ none                                 ; no place
                                      ; 0, which is no place either
 (when-some (s (find i)) ...)         ; s is an (@ shot) in the body
 (if-some (s m) (then ...) (else ...))
-(while-some (at n (node.next at)) ...)   ; a list's walk: at is n,
-                                     ; set to the step on the way back
+(while-some (at n (node.next at)) ...)   ; at keeps this node
+                                     ; n takes the step on the way back
 (while-some (e (^ at) (edge.next e)) ...)  ; a walk from what is no
                                      ; variable: from one of its own
 (while-some (job (next-job)) ...)    ; any other place, read each time
@@ -128,47 +128,49 @@ none                                 ; no place
 
 ## A place that may be none
 
-- **A form that names a place costs what its test does.** `if-some`
-  is the compiler's own and the three beside it are made of it. Of a
-  variable `m`, `(when-some (s m) ...)` copies nothing: `s` is `m`
-  there, and `m` is an `(@ T)` by its own name too, so neither is set
-  to none in the body, and what sets one sets the other. Of anything
-  else `s` is a new variable, set as it is tested: so of a module's
-  own, `(var boss (@? foe) none)`, which a call in the body may set.
-  That is one instruction more than testing it, and the body reads
-  the function's variable, not the module's again. Write them, and
-  keep `sure` for what no test shows.
-- **A name that a form gives is the same variable, with a narrower
-  type.** So while it is in scope, whatever sets the variable, by any of
-  its names, must be right for all of them. If `x` is tested and named
-  `z`, an `(@ fn)`, then `(set! x b)` of an `(@ gvar)` is refused, even
-  if `z` is not read again:
+- **A match keeps the address it tested.** The test evaluates the
+  place once. Only the new name gets the narrower type. In this example,
+  `cursor` has type `(@? node)` throughout. In the body `here` is an
+  `(@ node)`, even when the assignment advances `cursor` to `none`.
 
-  ```
-  x is z here, an (@ fn): what sets it must be one, and this is an
-  (@ gvar). To set it, test a copy, (let ([copy y]) ...)
+  ```scheme
+  (when-some (here cursor)
+    (set! cursor (node.next here))
+    (visit here))
   ```
 
-  A copy costs two instructions and a variable. A jump back to a loop is
-  held only to the names that were there at the loop's head, so a body
-  may end with `(br again x (fn.next z))` inside the form that named
-  `z`. A field, a module's variable and what a place holds are read
-  once, when the form asks, and may be set meanwhile: the name keeps
-  what was there.
-- **A list's walk says its step in its head**, as a `for` does:
-  `(while-some (at n (node.next at)) ...)`, and `(while-is (p pair l
-  (pair.cdr p)) ...)`. `at` is `n`, an `(@ node)` in the body by
-  either name, which nothing there sets to what may be none; and the
-  step, which may be, is what `n` is set to on the way back to the
-  test. It is the bytes of `(while n ... (set! n (node.next (sure
-  n))))`. The variable is the function's, from before the walk; a
-  walk from anything else, `(while-some (e (^ at) (edge.next e))
-  ...)`, is from a variable of its own that it is put in first. With
-  no step, `(while-some (at place) ...)`, the place is read each time
-  round and the name is a variable of its own, two bytes more, and
-  four where the function has no other: for a place that is no
-  variable, and for a walk that steps in its middle, `(set! n
-  (node.next at)) (free! at)`.
+  To visit the new node, test `cursor` again after the assignment.
+  `(when-some (here (begin cursor)) ...)` means the same as the direct
+  test. A field, a call and a module variable follow the same rule.
+- **The match name is read-only.** `(set! here ...)` is an error,
+  including a write by a macro, a multi-value assignment, `local.tee`
+  or a loop jump. `(when-some (cursor cursor) ...)` shadows the outer
+  name. Choose a different name to keep the outer variable accessible.
+  For a second cursor that can change, bind one explicitly.
+
+  ```scheme
+  (when-some (here cursor)
+    (let ([scan (@? node) here])
+      (while-some (at scan (node.next at)) (visit at))))
+  ```
+
+  This holds the address only. Writing `(set! (node.value here) 7)`
+  changes the same record for everyone who holds its address. The test
+  gives no guarantee about later changes to a record's kind or lifetime.
+- **A walk takes a fresh snapshot each turn.** In `(while-some (at n
+  (node.next at)) ...)`, the body and step see the same `at`. The step
+  assigns `n` on the way back to the test. `(continue)` runs that step
+  once. `(break)` skips it, leaving `n` as the body left it. A computed
+  start such as `(^ p)` gets a private cursor. Without a step, as in
+  `(while-some (job (next-job)) ...)`, the test evaluates the expression
+  on every turn. `while-is` also tests the record's kind.
+- **A local can supply the match directly.** The usual stepped walk
+  costs the same as the loop written by hand. If a write could change
+  what a later read sees, the compiler keeps the tested address in a
+  separate local. A jump such as `(br top n (node.next at))` assigns
+  the variable in scope at `top`. A match that ends at the jump needs
+  no copy for that assignment. One enclosing the loop can still be
+  read on the next turn.
 - **Ask by the form, not by hand and then `sure`.** Of a function's
   variable each of these is the same bytes as the test written out,
   and the compiler then checks the reads: `(when m ...)` with `(sure
@@ -210,9 +212,10 @@ none                                 ; no place
     every kind, or is refused and told which it lacks; its last
     clause is then what is left, untested. `[(_ sig tagdef) ...]` is
     a clause of several kinds, with no name.
-  - Each costs what the test written by hand does: the expression is
-    written out where it is asked, a compare, or a `case`'s jump.
-    Where the place is a variable the name is that variable.
+  - Each named arm keeps a read-only snapshot, just as `if-some` does.
+    In `(case-is d [(f fn) ...] [(g gvar) ...])`, `f` and `g` each
+    have their own scope. Reassigning `d` leaves the match unchanged.
+    Use `_` in a clause that needs no name.
   - **A place that may be none is of no kind.** `is?`, `if-is`,
     `when-is` and `while-is` take an `(@? def)` too, and none is not
     of the kind: one test of the place, and then the number's, as
