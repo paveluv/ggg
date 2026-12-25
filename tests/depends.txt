@@ -271,7 +271,7 @@ cpu-only: safe
 then small no longer builds:
 small: too-big takes 2, and is given fewer
   in (throw too-big n)
-  in (if (> n 9) (then (throw too-big n)))
+  in (when (> n 9) (throw too-big n))
 > (data words i32 1 2 3)
 defined words
 > (const words-end (+ words (/ (size-of words) (size-of i32))))
